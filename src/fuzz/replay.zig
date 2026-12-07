@@ -23,6 +23,7 @@ const pe_icon_fuzz = @import("pe_icon.zig");
 const printf_fmt_fuzz = @import("printf_fmt.zig");
 const path_fuzz = @import("path.zig");
 const reloc_fuzz = @import("reloc.zig");
+const web_ws_fuzz = @import("web_ws.zig");
 
 /// Mutations replayed per target in CI. Small enough to keep the unit-test
 /// gate fast, large enough to reach the truncation and boundary paths.
@@ -235,4 +236,38 @@ test "path: a well-formed virtual path resolves and escapes reject" {
     try testing.expectEqualStrings("drive_c/Desktop/games", buf[0..len]);
     try testing.expectEqual(@as(usize, 0), path_utils.virtualPathToDriveC("../etc/passwd", &buf));
     try testing.expectEqual(@as(usize, 0), path_utils.virtualPathToDriveC("Desktop/../outside", &buf));
+}
+
+test "fuzz: web_ws seeds and mutations hold the dispatch contract" {
+    try replay(&web_ws_fuzz.seeds, web_ws_fuzz.harness);
+}
+
+test "web_ws: well-formed frames dispatch and escapes stay sandboxed" {
+    // Pin the seeds the mutations start from: a launch outside drive_c
+    // must not fire the file callback, and a valid command must.
+    const web_ui = @import("../gui/web_ui.zig");
+    const renderer = @import("../gui/renderer.zig");
+    const saved_file = renderer.on_file_uploaded;
+    const saved_command = renderer.on_command;
+    defer {
+        renderer.on_file_uploaded = saved_file;
+        renderer.on_command = saved_command;
+    }
+    const State = struct {
+        var file_calls: usize = 0;
+        var command_calls: usize = 0;
+        fn onFile(_: []const u8) void {
+            file_calls += 1;
+        }
+        fn onCommand(_: u32) void {
+            command_calls += 1;
+        }
+    };
+    renderer.on_file_uploaded = State.onFile;
+    renderer.on_command = State.onCommand;
+    var out: [8192]u8 = undefined;
+    _ = web_ui.handleSocketMessageForFuzz(testing.allocator, "{\"type\":\"launch\",\"path\":\"../escape.exe\"}", &out);
+    try testing.expectEqual(@as(usize, 0), State.file_calls);
+    _ = web_ui.handleSocketMessageForFuzz(testing.allocator, "{\"type\":\"command\",\"id\":7}", &out);
+    try testing.expectEqual(@as(usize, 1), State.command_calls);
 }

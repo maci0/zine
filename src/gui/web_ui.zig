@@ -788,7 +788,7 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 // A frame the server cannot act on is answered with the error
                 // envelope, like a text frame it cannot read.
                 if (msg.opcode == .text) {
-                    handleSocketMessage(&ws, allocator, msg, client_id);
+                    dispatchSocketMessage(&ws, allocator, msg, client_id);
                 } else {
                     sendError(&ws, "only text messages are accepted");
                 }
@@ -960,12 +960,33 @@ fn respondAssetFromDisk(
     return .keep_serving;
 }
 
+/// Fuzz entry point: drives one client frame through the real dispatch with
+/// an in-memory writer and no guest backend attached. The renderer callbacks
+/// stay null (the caller installs its own recorders) and the backend is
+/// forced to `.none` for the call, so `text_sync`/`clipboard_sync` update the
+/// edit cache instead of broadcasting to sockets that do not exist. Returns
+/// the bytes written to `out` (WebSocket framing included).
+pub fn handleSocketMessageForFuzz(allocator: std.mem.Allocator, data: []const u8, out: []u8) []const u8 {
+    const saved_backend = renderer.active_backend;
+    renderer.active_backend = .none;
+    defer renderer.active_backend = saved_backend;
+    var w: std.Io.Writer = .fixed(out);
+    var ws: std.http.Server.WebSocket = .{ .input = undefined, .output = &w, .key = "" };
+    // SmallMessage.data is []u8 (the read buffer it points into); copy so
+    // const fuzzer input is never cast mutable.
+    const copy = allocator.dupe(u8, data) catch return out[0..0];
+    defer allocator.free(copy);
+    const msg: std.http.Server.WebSocket.SmallMessage = .{ .data = copy, .opcode = .text };
+    dispatchSocketMessage(&ws, allocator, msg, 0);
+    return out[0..w.end];
+}
+
 /// Dispatches one text frame to the renderer callbacks. A message the server
 /// cannot read or does not recognize is answered with the `{"type":"error"}`
 /// envelope and the frame is dropped, so a bad send never desynchronizes the
 /// connection. `allocator` is the connection arena, which owns the parse tree
 /// for the life of the connection.
-fn handleSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allocator, msg: std.http.Server.WebSocket.SmallMessage, client_id: u64) void {
+fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allocator, msg: std.http.Server.WebSocket.SmallMessage, client_id: u64) void {
     const parsed = std.json.parseFromSlice(std.json.Value, allocator, msg.data, .{}) catch {
         log.warn("WebSocket: client {d}: malformed JSON message (len={d})", .{ client_id, msg.data.len });
         sendError(ws, "malformed JSON message");
@@ -1759,7 +1780,7 @@ test "a mouse press with an unusable button is refused, not delivered as a left 
     const w32 = @import("../win32/constants.zig");
 
     // Drives one text frame through the real dispatch. The WebSocket is
-    // never opened: `handleSocketMessage` needs only a writer for the
+    // never opened: `dispatchSocketMessage` needs only a writer for the
     // error frame, and the recorder is the assertion that matters.
     const drive = struct {
         fn drive(body_in: []const u8) void {
@@ -1781,7 +1802,7 @@ test "a mouse press with an unusable button is refused, not delivered as a left 
                 .data = body,
                 .opcode = .text,
             };
-            handleSocketMessage(&ws, std.testing.allocator, msg, 0);
+            dispatchSocketMessage(&ws, std.testing.allocator, msg, 0);
         }
     }.drive;
 
