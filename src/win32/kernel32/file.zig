@@ -1407,11 +1407,13 @@ pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.W
         find_data.nFileSizeHigh = @intCast(st.size >> 32);
         stampFindData(find_data, st);
 
-        // Copy just the filename, not the full path
+        // Copy just the filename, not the full path. Cut on a UTF-8
+        // boundary: a 259-byte cut through a multi-byte character would
+        // hand the guest a lead byte and NUL where the tail belonged.
         const fname = if (has_slash) fixed_buf[last_slash + 1 .. len] else fixed_slice;
-        const copy_len = @min(fname.len, 259);
-        @memcpy(find_data.cFileName[0..copy_len], fname[0..copy_len]);
-        find_data.cFileName[copy_len] = 0;
+        const cut = text_utils.truncateUtf8(fname, 259);
+        @memcpy(find_data.cFileName[0..cut.len], cut);
+        find_data.cFileName[cut.len] = 0;
 
         // Allocate a dummy handle for literal matches. When the pool is
         // exhausted, fail rather than alias slot 0 of an active search.
@@ -1458,9 +1460,9 @@ pub fn FindNextFileA(hFindFile: usize, lpFindFileData_ptr: *align(1) w32.WIN32_F
             stampFindData(find_data, guest_st);
         }
     }
-    const copy_len = @min(name.len, 259);
-    @memcpy(find_data.cFileName[0..copy_len], name[0..copy_len]);
-    find_data.cFileName[copy_len] = 0;
+    const cut = text_utils.truncateUtf8(name, 259);
+    @memcpy(find_data.cFileName[0..cut.len], cut);
+    find_data.cFileName[cut.len] = 0;
     if (trace.enable_tracing) trace.print("KERNEL32: FindNextFileA -> '{s}'\n", .{name});
     return 1;
 }
@@ -2463,6 +2465,20 @@ test "widenFindName stops at the field width and stays terminated" {
     const written = std.mem.len(@as([*:0]const u16, @ptrCast(&wide)));
     try std.testing.expect(written <= 260);
     try std.testing.expectEqualSlices(u16, wide[0..written], wide[0..written]);
+}
+
+test "narrow find names are cut on a UTF-8 boundary, not mid-character" {
+    // 258 ASCII bytes then a two-byte e-acute straddling the 259-byte cut:
+    // a byte cut hands back a lone lead byte; the boundary cut drops the
+    // whole character and still terminates inside the field.
+    var name_buf: [300]u8 = undefined;
+    @memset(name_buf[0..258], 'a');
+    @memcpy(name_buf[258..260], "\u{00E9}");
+    @memcpy(name_buf[260..264], ".txt");
+    const cut = text_utils.truncateUtf8(name_buf[0..264], 259);
+    try std.testing.expectEqual(@as(usize, 258), cut.len);
+    _ = try std.unicode.Utf8View.init(cut);
+    try std.testing.expect(std.mem.endsWith(u8, cut, "aaa"));
 }
 test "FindFirstFile enumerates matching names in sorted order twice" {
     if (comptime !platform.is_native) return error.SkipZigTest;
