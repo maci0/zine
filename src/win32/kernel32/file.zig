@@ -838,6 +838,7 @@ pub fn SearchPathA(lpPath_ptr: usize, lpFileName_ptr: usize, lpExtension_ptr: us
 
 // Pool of find handles for concurrent FindFirstFileA/FindNextFileA
 const MAX_FIND_HANDLES = 16;
+const MAX_FIND_ENTRIES = 512;
 const FIND_HANDLE_BASE = 0xF1AD0000;
 
 const FindHandleState = struct {
@@ -852,6 +853,15 @@ const FindHandleState = struct {
     raw_buf_len: usize = 0,
     raw_pos: usize = 0,
     raw_done: bool = false,
+    // Matching names collected at FindFirstFile time, sorted once. The host
+    // directory order (getdents64 / Io iterate) is filesystem- and
+    // creation-order-dependent, so replaying it would order the guest's
+    // enumeration differently on every host; a fixed sort makes the same
+    // directory contents always enumerate the same way.
+    entries: [MAX_FIND_ENTRIES][256]u8 = @splat(@splat(0)),
+    entry_is_dir: [MAX_FIND_ENTRIES]bool = @splat(false),
+    entry_count: usize = 0,
+    entry_index: usize = 0,
     pattern: [256]u8 = undefined,
     pattern_len: usize = 0,
     dir_path: [1024]u8 = undefined,
@@ -867,6 +877,8 @@ const FindHandleState = struct {
         }
         self.dir = null;
         self.iter = null;
+        self.entry_count = 0;
+        self.entry_index = 0;
         self.in_use = false;
     }
 };
@@ -889,6 +901,83 @@ fn getFindHandle(handle: usize) ?*FindHandleState {
         if (find_handles[idx].in_use) return &find_handles[idx];
     }
     return null;
+}
+
+const FindEntry = struct { name: [256]u8, is_dir: bool };
+
+fn lessFindEntry(_: void, a: FindEntry, b: FindEntry) bool {
+    const an = std.mem.sliceTo(&a.name, 0);
+    const bn = std.mem.sliceTo(&b.name, 0);
+    return std.ascii.orderIgnoreCase(an, bn) == .lt;
+}
+
+/// Drains the host directory behind `state` into its sorted entry list.
+/// Called once from `FindFirstFileA` before the first `FindNextFileA`, so
+/// enumeration order below is a pure function of directory contents.
+fn collectFindEntries(state: *FindHandleState) void {
+    var found: std.ArrayList(FindEntry) = .empty;
+    defer found.deinit(std.heap.page_allocator);
+    const pattern = state.pattern[0..state.pattern_len];
+
+    if (comptime builtin.target.os.tag == .linux) {
+        const linux = std.os.linux;
+        while (true) {
+            if (state.raw_pos >= state.raw_buf_len) {
+                if (state.raw_done) break;
+                const n_rc = linux.getdents64(state.raw_dir_fd, &state.raw_buf, state.raw_buf.len);
+                const n: isize = @bitCast(n_rc);
+                if (n <= 0) {
+                    state.raw_done = true;
+                    break;
+                }
+                state.raw_buf_len = @intCast(n);
+                state.raw_pos = 0;
+            }
+            if (state.raw_pos + @sizeOf(linux.dirent64) > state.raw_buf_len) {
+                state.raw_done = true;
+                break;
+            }
+            const d = @as(*align(1) linux.dirent64, @ptrCast(state.raw_buf[state.raw_pos..].ptr));
+            // A zero or overrunning reclen cannot advance the scan; the
+            // record is malformed, so stop rather than spin or read past the
+            // bytes getdents64 returned.
+            if (d.reclen == 0 or d.reclen < @offsetOf(linux.dirent64, "name") or state.raw_pos + d.reclen > state.raw_buf_len) {
+                state.raw_done = true;
+                break;
+            }
+            const rec_end = state.raw_pos + d.reclen;
+            const name = std.mem.sliceTo(state.raw_buf[state.raw_pos + @offsetOf(linux.dirent64, "name") .. rec_end], 0);
+            state.raw_pos = rec_end;
+            if (matchWildcard(name, pattern)) {
+                var entry: FindEntry = .{ .name = @splat(0), .is_dir = d.type == linux.DT.DIR };
+                const n = @min(name.len, entry.name.len - 1);
+                @memcpy(entry.name[0..n], name[0..n]);
+                found.append(std.heap.page_allocator, entry) catch break;
+            }
+        }
+    } else if (state.iter) |*iter| {
+        while (iter.next(runtime.io()) catch null) |entry| {
+            if (matchWildcard(entry.name, pattern)) {
+                var e: FindEntry = .{ .name = @splat(0), .is_dir = entry.kind == .directory };
+                const n = @min(entry.name.len, e.name.len - 1);
+                @memcpy(e.name[0..n], entry.name[0..n]);
+                found.append(std.heap.page_allocator, e) catch break;
+            }
+        }
+    }
+
+    std.mem.sort(FindEntry, found.items, {}, lessFindEntry);
+    // Keep the sorted names in the handle's own buffers (the pool is fixed
+    // size, so no allocation outlives the search); list length is bounded
+    // by MAX_FIND_ENTRIES.
+    const count = @min(found.items.len, state.entries.len);
+    state.entry_count = count;
+    state.entry_index = 0;
+    var i: usize = 0;
+    while (i < count) : (i += 1) {
+        state.entries[i] = found.items[i].name;
+        state.entry_is_dir[i] = found.items[i].is_dir;
+    }
 }
 
 fn matchWildcard(name: []const u8, pattern: []const u8) bool {
@@ -1019,6 +1108,11 @@ pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.W
             state.iter = d.iterate();
         }
 
+        // Collect matching entries now and sort them: getdents64/Io order
+        // varies across filesystems, so handing it straight to the guest
+        // makes enumeration order host-dependent and unreplayable.
+        collectFindEntries(state);
+
         // Find first matching entry
         const result = FindNextFileA(handle, lpFindFileData_ptr);
         if (result != 0) return handle;
@@ -1055,65 +1149,25 @@ pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.W
 pub fn FindNextFileA(hFindFile: usize, lpFindFileData_ptr: *align(1) w32.WIN32_FIND_DATAA) callconv(w32cc.WINAPI) i32 {
     const state = getFindHandle(hFindFile) orelse return 0;
 
-    if (comptime builtin.target.os.tag == .linux) {
-        const linux = std.os.linux;
-        while (true) {
-            if (state.raw_pos >= state.raw_buf_len) {
-                if (state.raw_done) return 0;
-                const n_rc = linux.getdents64(state.raw_dir_fd, &state.raw_buf, state.raw_buf.len);
-                const n: isize = @bitCast(n_rc);
-                if (n <= 0) {
-                    state.raw_done = true;
-                    return 0;
-                }
-                state.raw_buf_len = @intCast(n);
-                state.raw_pos = 0;
-            }
-            if (state.raw_pos + @sizeOf(linux.dirent64) > state.raw_buf_len) {
-                state.raw_done = true;
-                return 0;
-            }
-            const d = @as(*align(1) linux.dirent64, @ptrCast(state.raw_buf[state.raw_pos..].ptr));
-            // A zero or overrunning reclen cannot advance the scan; the
-            // record is malformed, so stop rather than spin or read past the
-            // bytes getdents64 returned.
-            if (d.reclen == 0 or state.raw_pos + d.reclen > state.raw_buf_len) {
-                state.raw_done = true;
-                return 0;
-            }
-            const rec_end = state.raw_pos + d.reclen;
-            const name = std.mem.sliceTo(state.raw_buf[state.raw_pos + @offsetOf(linux.dirent64, "name") .. rec_end], 0);
-            state.raw_pos = rec_end;
-            if (matchWildcard(name, state.pattern[0..state.pattern_len])) {
-                const find_data = lpFindFileData_ptr;
-                find_data.* = .{};
-                find_data.dwFileAttributes = if (d.type == linux.DT.DIR) w32.FILE_ATTRIBUTE_DIRECTORY else w32.FILE_ATTRIBUTE_NORMAL;
-                const copy_len = @min(name.len, 259);
-                @memcpy(find_data.cFileName[0..copy_len], name[0..copy_len]);
-                find_data.cFileName[copy_len] = 0;
-
-                if (trace.enable_tracing) trace.print("KERNEL32: FindNextFileA -> '{s}'\n", .{name});
-                return 1;
-            }
-        }
+    // Entries were collected and sorted by FindFirstFileA; this walk is a
+    // pure function of that list, independent of host directory order.
+    if (state.entry_count == 0) {
+        // A literal-match handle holds no list; it enumerates nothing more.
+        if (state.raw_dir_fd < 0 and state.dir == null) return 0;
+        collectFindEntries(state);
     }
-
-    if (state.iter) |*iter| {
-        while (iter.next(runtime.io()) catch null) |entry| {
-            if (matchWildcard(entry.name, state.pattern[0..state.pattern_len])) {
-                const find_data = lpFindFileData_ptr;
-                find_data.* = .{};
-                find_data.dwFileAttributes = if (entry.kind == .directory) w32.FILE_ATTRIBUTE_DIRECTORY else w32.FILE_ATTRIBUTE_NORMAL;
-                const copy_len = @min(entry.name.len, 259);
-                @memcpy(find_data.cFileName[0..copy_len], entry.name[0..copy_len]);
-                find_data.cFileName[copy_len] = 0;
-
-                if (trace.enable_tracing) trace.print("KERNEL32: FindNextFileA -> '{s}'\n", .{entry.name});
-                return 1;
-            }
-        }
-    }
-    return 0; // No more files
+    if (state.entry_index >= state.entry_count) return 0;
+    const i = state.entry_index;
+    state.entry_index += 1;
+    const name = std.mem.sliceTo(&state.entries[i], 0);
+    const find_data = lpFindFileData_ptr;
+    find_data.* = .{};
+    find_data.dwFileAttributes = if (state.entry_is_dir[i]) w32.FILE_ATTRIBUTE_DIRECTORY else w32.FILE_ATTRIBUTE_NORMAL;
+    const copy_len = @min(name.len, 259);
+    @memcpy(find_data.cFileName[0..copy_len], name[0..copy_len]);
+    find_data.cFileName[copy_len] = 0;
+    if (trace.enable_tracing) trace.print("KERNEL32: FindNextFileA -> '{s}'\n", .{name});
+    return 1;
 }
 
 /// Closes a file search handle.
@@ -1923,4 +1977,50 @@ test "widenFindName stops at the field width and stays terminated" {
     const written = std.mem.len(@as([*:0]const u16, @ptrCast(&wide)));
     try std.testing.expect(written <= 260);
     try std.testing.expectEqualSlices(u16, wide[0..written], wide[0..written]);
+}
+test "FindFirstFile enumerates matching names in sorted order twice" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const path_utils_test = @import("../../path_utils.zig");
+    const saved_dir = path_utils_test.current_directory;
+    const saved_len = path_utils_test.current_directory_len;
+    const saved_handles = find_handles;
+    defer {
+        path_utils_test.current_directory = saved_dir;
+        path_utils_test.current_directory_len = saved_len;
+        find_handles = saved_handles;
+    }
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Created out of order: host directory order follows hash/creation, not
+    // name, so an unsorted pass-through fails this on a fresh directory.
+    for ([_][]const u8{ "zeta.dat", "alpha.dat", "mu.dat", "Beta.dat" }) |name| {
+        try tmp.dir.writeFile(runtime.io(), .{ .sub_path = name, .data = "x" });
+    }
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
+    path_utils_test.setCurrentDirectory(dir_buf[0..dir_len]);
+
+    const expected = [_][]const u8{ "alpha.dat", "Beta.dat", "mu.dat", "zeta.dat" };
+    var pass: usize = 0;
+    while (pass < 2) : (pass += 1) {
+        find_handles = @as([MAX_FIND_HANDLES]FindHandleState, @splat(.{}));
+        var find_data: w32.WIN32_FIND_DATAA = undefined;
+        const pattern = "*.dat";
+        var pat_buf: [16]u8 = undefined;
+        @memcpy(pat_buf[0..pattern.len], pattern);
+        pat_buf[pattern.len] = 0;
+        const handle = FindFirstFileA(@intFromPtr(&pat_buf), &find_data);
+        try std.testing.expect(handle != w32.INVALID_HANDLE_VALUE);
+        defer _ = FindClose(handle);
+        var idx: usize = 0;
+        while (true) {
+            const got = std.mem.sliceTo(&find_data.cFileName, 0);
+            try std.testing.expect(idx < expected.len);
+            try std.testing.expectEqualStrings(expected[idx], got);
+            idx += 1;
+            if (FindNextFileA(handle, &find_data) == 0) break;
+        }
+        try std.testing.expectEqual(expected.len, idx);
+    }
 }
