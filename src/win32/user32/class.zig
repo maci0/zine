@@ -9,6 +9,8 @@ const user32 = @import("../user32.zig");
 
 /// ERROR_CLASS_ALREADY_EXISTS: a repeat registration of a live class name.
 const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
+/// ERROR_CLASS_NOT_FOUND: UnregisterClassA of a name/atom never registered.
+const ERROR_CLASS_NOT_FOUND: u32 = 1411;
 
 /// Registered class names (Ex variants share the table with RegisterClassA
 /// in window.zig): a duplicate create fails with 0 +
@@ -155,10 +157,58 @@ pub fn RegisterClipboardFormatW(lpszFormat: usize) callconv(w32cc.WINAPI) u32 {
     return registerMessageName("RegisterClipboardFormatW", window.wideToUtf8(lpszFormat));
 }
 
+/// Swap-remove an Ex-table class by name. Mirrors window.zig's plain table.
+fn removeRegisteredClassEx(name: []const u8) bool {
+    if (name.len == 0) return false;
+    var i: usize = 0;
+    while (i < registered_class_count_ex) : (i += 1) {
+        if (!text_utils.eqlIgnoreCaseName(registered_classes_ex[i].buf[0..registered_classes_ex[i].len], name)) continue;
+        registered_class_count_ex -= 1;
+        if (i != registered_class_count_ex) registered_classes_ex[i] = registered_classes_ex[registered_class_count_ex];
+        return true;
+    }
+    return false;
+}
+
+fn removeRegisteredClassExByAtom(atom: u16) bool {
+    var i: usize = 0;
+    while (i < registered_class_count_ex) : (i += 1) {
+        if (registered_classes_ex[i].atom != atom) continue;
+        registered_class_count_ex -= 1;
+        if (i != registered_class_count_ex) registered_classes_ex[i] = registered_classes_ex[registered_class_count_ex];
+        return true;
+    }
+    return false;
+}
+
+/// Frees a registered class (RegisterClass[/Ex] -> UnregisterClass cycles
+/// must recycle the bounded tables instead of filling them once).
+/// Implementation status: Partially implemented (frees table slot; no window check)
 pub fn stub_UnregisterClassA(lpClassName: usize, hInstance: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpClassName;
     _ = hInstance;
-    return 1;
+    if (lpClassName == 0) {
+        kernel32_error.SetLastError(ERROR_CLASS_NOT_FOUND);
+        return 0;
+    }
+    // MAKEINTATOM: low 16 bits nonzero, no name string to read.
+    if (lpClassName <= 0xFFFF) {
+        const atom: u16 = @truncate(lpClassName);
+        if (window.removeRegisteredClassByAtom(atom) or removeRegisteredClassExByAtom(atom)) {
+            if (trace.enable_tracing) trace.print("USER32: UnregisterClass(atom=0x{X}) -> 1\n", .{atom});
+            return 1;
+        }
+        kernel32_error.SetLastError(ERROR_CLASS_NOT_FOUND);
+        return 0;
+    }
+    const name = trace.c_span(lpClassName);
+    // Copy before any wide conversion can reuse a shared buffer.
+    var name_buf: [256]u8 = undefined;
+    const n = @min(name.len, name_buf.len - 1);
+    @memcpy(name_buf[0..n], name[0..n]);
+    if (trace.enable_tracing) trace.print("USER32: UnregisterClassA('{s}')\n", .{name_buf[0..n]});
+    if (window.removeRegisteredClass(name_buf[0..n]) or removeRegisteredClassEx(name_buf[0..n])) return 1;
+    kernel32_error.SetLastError(ERROR_CLASS_NOT_FOUND);
+    return 0;
 }
 
 pub fn stub_SetClassLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w32cc.WINAPI) u32 {
@@ -241,6 +291,21 @@ test "menu item state is keyed by menu and id together" {
     try std.testing.expectEqual(@as(u32, 0x0008), menu.GetMenuState(first, 7, 0));
     try std.testing.expectEqual(@as(u32, 0), menu.GetMenuState(first, 8, 0));
     try std.testing.expectEqual(@as(u32, 0x0008), menu.GetMenuState(second, 8, 0));
+    _ = menu.stub_DestroyMenu(first);
+    try std.testing.expectEqual(@as(u32, 0), menu.GetMenuState(first, 7, 0));
+}
+
+test "UnregisterClassA frees the slot so re-registering succeeds" {
+    const saved_error = kernel32_error.GetLastError();
+    defer kernel32_error.SetLastError(saved_error);
+    var wc: w32.WNDCLASSEXA = .{ .lpszClassName = @as(u32, @truncate(@intFromPtr("CycleExClass".ptr))) };
+    const first = RegisterClassExA(@intFromPtr(&wc));
+    try std.testing.expect(first != 0);
+    try std.testing.expectEqual(@as(i32, 1), stub_UnregisterClassA(@intFromPtr("CycleExClass"), 0));
+    try std.testing.expect(RegisterClassExA(@intFromPtr(&wc)) != 0);
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), stub_UnregisterClassA(@intFromPtr("NoSuchClassZine"), 0));
+    try std.testing.expectEqual(ERROR_CLASS_NOT_FOUND, kernel32_error.GetLastError());
 }
 
 test "RegisterClassExA duplicate registration fails and keeps the atom" {
