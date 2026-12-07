@@ -446,19 +446,67 @@ noinline fn resumeAtEip(eip: u32, esp_val: u32, ebp_val: u32, eax: u32, ebx: u32
     }
 }
 
-/// Last error code for the calling thread.
+/// Last error code for the calling thread. Win32 scopes this per thread,
+/// and guest threads run on host threads, so a single process-wide slot let
+/// one thread's failure overwrite another's before it called GetLastError
+/// (silently wrong error propagation under load). One entry per host thread
+/// that can run guest code — sized like the TLS table in sync.zig, with an
+/// overflow entry whose writes drop (never another thread's slot).
+const MAX_LAST_ERROR_THREADS = @import("process.zig").MAX_GUEST_THREADS + 1;
+
+var last_error_mutex: runtime.Mutex = .{};
+const LastErrorEntry = struct { thread_id: u64, value: u32 };
+var last_error_threads: [MAX_LAST_ERROR_THREADS]LastErrorEntry = @splat(.{ .thread_id = 0, .value = 0 });
+var last_error_overflow: u32 = 0;
+
+fn lastErrorSlot() *u32 {
+    const tid = std.Thread.getCurrentId();
+    for (&last_error_threads) |*e| {
+        if (e.thread_id == tid) return &e.value;
+    }
+    for (&last_error_threads) |*e| {
+        if (e.thread_id == 0) {
+            e.thread_id = tid;
+            return &e.value;
+        }
+    }
+    return &last_error_overflow;
+}
+
+/// Legacy process-wide slot, kept for existing readers. New per-thread
+/// access goes through SetLastError/GetLastError.
 pub var last_error: u32 = 0;
+
+/// Clears the calling thread's entry, so a recycled host thread id starts
+/// at zero instead of inheriting a dead thread's error (same hazard the TLS
+/// release in sync.zig guards). Called from the guest thread exit path.
+pub fn releaseLastErrorForCurrentThread() void {
+    const tid = std.Thread.getCurrentId();
+    last_error_mutex.lock();
+    defer last_error_mutex.unlock();
+    for (&last_error_threads) |*e| {
+        if (e.thread_id == tid) {
+            e.* = .{ .thread_id = 0, .value = 0 };
+            return;
+        }
+    }
+}
 
 /// Sets the last-error code for the calling thread.
 /// Implementation status: Partially implemented
 pub fn SetLastError(dwErrCode: u32) callconv(w32cc.WINAPI) void {
+    last_error_mutex.lock();
+    defer last_error_mutex.unlock();
+    lastErrorSlot().* = dwErrCode;
     last_error = dwErrCode;
 }
 
 /// Retrieves the calling thread's last-error code value.
 /// Implementation status: Partially implemented
 pub fn GetLastError() callconv(w32cc.WINAPI) u32 {
-    return last_error;
+    last_error_mutex.lock();
+    defer last_error_mutex.unlock();
+    return lastErrorSlot().*;
 }
 
 /// Top-level exception filter.

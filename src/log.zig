@@ -23,12 +23,16 @@ const builtin = @import("builtin");
 const runtime = @import("runtime.zig");
 
 /// Whether to emit ANSI color escape codes.  Lazily detected on first use.
-var use_color: ?bool = null;
+/// Three states in one atomic: unprobed, on, off. `emit` runs on every guest
+/// thread, and an unsynchronized `?bool` check-then-set let two threads race
+/// the lazy write (one observing a torn/partial optional, or both probing).
+var use_color: std.atomic.Value(u8) = std.atomic.Value(u8).init(0);
 
 fn getUseColor() bool {
-    if (use_color) |c| return c;
+    const cur = use_color.load(.acquire);
+    if (cur != 0) return cur == 2;
     const result = detectColorImpl();
-    use_color = result;
+    _ = use_color.cmpxchgStrong(0, if (result) @as(u8, 2) else 1, .acq_rel, .monotonic);
     return result;
 }
 
@@ -56,13 +60,17 @@ const ESC_DIM = "\x1b[2m"; // dim / faint
 
 // ── Startup timestamp ───────────────────────────────────────────────
 
-/// Nanosecond timestamp captured at first log call (lazy init).
+/// Nanosecond timestamp captured at first log call (lazy init). Only
+/// touched under `emit_mutex` (see emit): i128 has no atomic load on the
+/// 32-bit host target, and the lock already serializes every emit, so the
+/// lazy set-once needs no separate synchronization.
 var start_ns: ?i128 = null;
 
 fn getElapsedMs() u64 {
     if (comptime builtin.target.cpu.arch.isWasm()) return 0;
     // Elapsed-since-start is a duration: monotonic clock, immune to
     // wall-clock steps that would skew or negate log timestamps.
+    // Caller must hold emit_mutex.
     const now: i128 = runtime.hostMonoNanoTimestamp();
     if (start_ns == null) {
         start_ns = now;
@@ -262,18 +270,19 @@ pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
     const prefix = levelPrefix(level);
     const tag = if (getUseColor()) prefix.color else prefix.plain;
 
+    // Compose the whole record into one buffer, then emit once.
+    // `std.debug.print` acquires the stderr lock per call, so batching matters
+    // especially on traced runs where `trace.print` lands here per instruction.
+    // The timestamp is taken under the lock so its lazy origin is set once.
+    emit_mutex.lock();
+    defer emit_mutex.unlock();
+
     const elapsed_ms = getElapsedMs();
     var ts_buf: [32]u8 = undefined;
     const ts = std.mem.print(&ts_buf, "[{d:>7}.{d:0>3}] ", .{
         elapsed_ms / 1000,
         elapsed_ms % 1000,
     }) catch "";
-
-    // Compose the whole record into one buffer, then emit once.
-    // `std.debug.print` acquires the stderr lock per call, so batching matters
-    // especially on traced runs where `trace.print` lands here per instruction.
-    emit_mutex.lock();
-    defer emit_mutex.unlock();
 
     const body = std.mem.print(&log_buf, fmt, args) catch {
         std.debug.print("{s}{s}LOG BUFFER OVERFLOW\n", .{ ts, tag });

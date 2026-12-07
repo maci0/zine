@@ -1426,6 +1426,7 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
         // spawned on this slot can be given; releasing it here keeps that
         // thread from starting with this one's values.
         @import("sync.zig").releaseTlsEntryForCurrentThread();
+        @import("error.zig").releaseLastErrorForCurrentThread();
         thread_info.setRunning(false);
     }
 

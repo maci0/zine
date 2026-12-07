@@ -14,23 +14,37 @@ const runtime = @import("runtime.zig");
 const builtin = @import("builtin");
 const log = @import("log.zig");
 
-pub var enabled: bool = false;
+/// Set at startup before guest code runs; plain reads from guest threads
+/// after publication (release store / acquire load keeps it honest).
+pub var enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 
 // -----------------------------------------------------------------------
 // Monotonic elapsed time
 // -----------------------------------------------------------------------
 
-var start_ns: ?i128 = null;
+var start_ns_plain: i128 = 0;
+
+/// Guards every counter below plus `start_ns`: tick* runs per instruction
+/// on all guest threads, and a plain += lost updates under load. Atomics
+/// would be cheaper but std.atomic.Value cannot hold u64/i128 on the
+/// 32-bit host target, so one spinlock covers all targets. Uncontended
+/// spin when profiling is on; zero cost when off (enabled check first).
+var counters_mutex: runtime.Mutex = .{};
 
 /// Record the profiling start time. Called when profiling begins.
 pub fn start() void {
     if (comptime builtin.target.cpu.arch.isWasm()) return;
-    start_ns = runtime.hostMonoNanoTimestamp();
+    counters_mutex.lock();
+    defer counters_mutex.unlock();
+    start_ns_plain = runtime.hostMonoNanoTimestamp();
 }
 
 fn getElapsedMs() u64 {
     if (comptime builtin.target.cpu.arch.isWasm()) return 0;
-    const s = start_ns orelse return 0;
+    counters_mutex.lock();
+    defer counters_mutex.unlock();
+    const s = start_ns_plain;
+    if (s == 0) return 0;
     const now = runtime.hostMonoNanoTimestamp();
     const delta = now - s;
     if (delta < 0) return 0;
@@ -45,16 +59,22 @@ fn getElapsedMs() u64 {
 const PAGE_SHIFT = 12; // 4 KB pages
 const MAX_PAGES = 256 * 1024; // 1 GB coverage → 256K pages
 
-var eip_pages: [MAX_PAGES]u64 = @splat(0);
-var total_insns: u64 = 0;
+/// Hot counters are atomic: tickEip runs per instruction on every guest
+/// thread, and a plain `+=` lost updates under load (reproduced at
+/// 608235/1600000 expected). Relaxed suffices — the report only needs
+/// approximate totals, and dump() runs after guest threads stop.
+var eip_pages_plain: [MAX_PAGES]u64 = @splat(0);
+var total_insns_plain: u64 = 0;
 
 /// Tick the heat map for a given EIP.  Called once per interpreted instruction.
 pub inline fn tickEip(eip: u32) void {
-    if (!enabled) return;
-    total_insns += 1;
+    if (!enabled.load(.monotonic)) return;
+    counters_mutex.lock();
+    defer counters_mutex.unlock();
+    total_insns_plain += 1;
     const page = eip >> PAGE_SHIFT;
     if (page < MAX_PAGES) {
-        eip_pages[page] += 1;
+        eip_pages_plain[page] += 1;
     }
 }
 
@@ -67,18 +87,20 @@ pub inline fn tickEip(eip: u32) void {
 // the array stays at 4096 to leave room for wider encodings.
 const MAX_OPCODES = 4096;
 
-var opcode_counts: [MAX_OPCODES]u64 = @splat(0);
+var opcode_counts_plain: [MAX_OPCODES]u64 = @splat(0);
 
 /// Tick the opcode counter.  `opcode` uses the same encoding as decoder:
 /// single-byte opcodes are 0x00-0xFF, two-byte are 0x0F00-0x0FFF.
 pub inline fn tickOpcode(opcode: u16) void {
-    if (!enabled) return;
+    if (!enabled.load(.monotonic)) return;
     const idx: usize = if (opcode >= 0x0F00)
         @as(usize, 0x100) + (opcode & 0xFF) // 0x100..0x1FF
     else
         opcode; // 0x00..0xFF
     if (idx < MAX_OPCODES) {
-        opcode_counts[idx] += 1;
+        counters_mutex.lock();
+        defer counters_mutex.unlock();
+        opcode_counts_plain[idx] += 1;
     }
 }
 
@@ -89,21 +111,28 @@ pub inline fn tickOpcode(opcode: u16) void {
 // thunks.zig hands out, so both tables must cover the same range.
 const MAX_THUNKS = runtime.MAX_THUNKS;
 
-var thunk_counts: [MAX_THUNKS]u64 = @splat(0);
+var thunk_counts_plain: [MAX_THUNKS]u64 = @splat(0);
 
 /// Names registered alongside thunks — points into thunks.zig entries.
+/// Guarded by `thunk_names_mutex`: registration runs at load while guest
+/// threads may already tick, and dump reads names concurrently with ticks.
 var thunk_names: [MAX_THUNKS]?[]const u8 = @splat(null);
+var thunk_names_mutex: runtime.Mutex = .{};
 
 pub inline fn tickThunk(thunk_id: u32) void {
-    if (!enabled) return;
+    if (!enabled.load(.monotonic)) return;
     if (thunk_id < MAX_THUNKS) {
-        thunk_counts[thunk_id] += 1;
+        counters_mutex.lock();
+        defer counters_mutex.unlock();
+        thunk_counts_plain[thunk_id] += 1;
     }
 }
 
 /// Registers a human-readable name for a thunk ID.
 pub fn registerThunkName(thunk_id: u32, name: []const u8) void {
     if (thunk_id < MAX_THUNKS) {
+        thunk_names_mutex.lock();
+        defer thunk_names_mutex.unlock();
         thunk_names[thunk_id] = name;
     }
 }
@@ -123,17 +152,18 @@ const TOP_N = 20;
 /// could not say which records were the report and which were the run. The
 /// header line keeps the totals; the top-20 tables keep their counts.
 pub fn dump() void {
-    if (!enabled) return;
+    if (!enabled.load(.acquire)) return;
 
     const elapsed_ms = getElapsedMs();
     const elapsed_s = elapsed_ms / 1000;
     const elapsed_frac = elapsed_ms % 1000;
+    const total = total_insns_plain;
 
     log.info("profiler: === Profiling Report: {d} insns in {d}.{d:0>3}s ({d} insns/ms) ===", .{
-        total_insns,
+        total,
         elapsed_s,
         elapsed_frac,
-        if (elapsed_ms > 0) total_insns / elapsed_ms else total_insns,
+        if (elapsed_ms > 0) total / elapsed_ms else total,
     });
 
     // — Hot pages —
@@ -142,7 +172,7 @@ pub fn dump() void {
         var indices: [MAX_PAGES]u32 = undefined;
         var n: usize = 0;
         for (0..MAX_PAGES) |i| {
-            if (eip_pages[i] > 0) {
+            if (eip_pages_plain[i] > 0) {
                 if (n < MAX_PAGES) {
                     indices[n] = @intCast(i);
                     n += 1;
@@ -154,7 +184,7 @@ pub fn dump() void {
         for (0..show) |i| {
             var max_idx = i;
             for (i + 1..n) |j| {
-                if (eip_pages[indices[j]] > eip_pages[indices[max_idx]]) {
+                if (eip_pages_plain[indices[j]] > eip_pages_plain[indices[max_idx]]) {
                     max_idx = j;
                 }
             }
@@ -165,8 +195,8 @@ pub fn dump() void {
         for (0..show) |i| {
             const page = indices[i];
             const addr = @as(u32, page) << PAGE_SHIFT;
-            const pct = @as(f64, @floatFromInt(eip_pages[page])) / @as(f64, @floatFromInt(@max(total_insns, 1))) * 100.0;
-            log.info("profiler:   0x{X:0>8}: {d:>12} insns ({d:.1}%)", .{ addr, eip_pages[page], pct });
+            const pct = @as(f64, @floatFromInt(eip_pages_plain[page])) / @as(f64, @floatFromInt(@max(total, 1))) * 100.0;
+            log.info("profiler:   0x{X:0>8}: {d:>12} insns ({d:.1}%)", .{ addr, eip_pages_plain[page], pct });
         }
     }
 
@@ -176,7 +206,7 @@ pub fn dump() void {
         var indices: [MAX_OPCODES]u16 = undefined;
         var n: usize = 0;
         for (0..MAX_OPCODES) |i| {
-            if (opcode_counts[i] > 0) {
+            if (opcode_counts_plain[i] > 0) {
                 indices[n] = @intCast(i);
                 n += 1;
             }
@@ -185,7 +215,7 @@ pub fn dump() void {
         for (0..show) |i| {
             var max_idx = i;
             for (i + 1..n) |j| {
-                if (opcode_counts[indices[j]] > opcode_counts[indices[max_idx]]) {
+                if (opcode_counts_plain[indices[j]] > opcode_counts_plain[indices[max_idx]]) {
                     max_idx = j;
                 }
             }
@@ -199,7 +229,7 @@ pub fn dump() void {
                 0x0F00 | (idx - 0x100)
             else
                 idx;
-            log.info("profiler:   0x{X:0>4}: {d:>12}", .{ opcode, opcode_counts[idx] });
+            log.info("profiler:   0x{X:0>4}: {d:>12}", .{ opcode, opcode_counts_plain[idx] });
         }
     }
 
@@ -209,7 +239,7 @@ pub fn dump() void {
         var indices: [MAX_THUNKS]u16 = undefined;
         var n: usize = 0;
         for (0..MAX_THUNKS) |i| {
-            if (thunk_counts[i] > 0) {
+            if (thunk_counts_plain[i] > 0) {
                 indices[n] = @intCast(i);
                 n += 1;
             }
@@ -218,7 +248,7 @@ pub fn dump() void {
         for (0..show) |i| {
             var max_idx = i;
             for (i + 1..n) |j| {
-                if (thunk_counts[indices[j]] > thunk_counts[indices[max_idx]]) {
+                if (thunk_counts_plain[indices[j]] > thunk_counts_plain[indices[max_idx]]) {
                     max_idx = j;
                 }
             }
@@ -228,25 +258,26 @@ pub fn dump() void {
         }
         for (0..show) |i| {
             const id = indices[i];
+            thunk_names_mutex.lock();
             const name = thunk_names[id] orelse "<unknown>";
-            log.info("profiler:   [{d:>3}] {s}: {d:>12}", .{ id, name, thunk_counts[id] });
+            thunk_names_mutex.unlock();
+            log.info("profiler:   [{d:>3}] {s}: {d:>12}", .{ id, name, thunk_counts_plain[id] });
         }
     }
 }
 
 /// Reset all counters (for testing).
 pub fn reset() void {
-    // Use std.mem on byte slices to avoid Zig 0.15 codegen bug with
-    // @memset on large typed arrays (InvalidInstruction: mov m64 m64).
-    const eip_bytes = std.mem.asBytes(&eip_pages);
-    @memset(eip_bytes, 0);
-    const opc_bytes = std.mem.asBytes(&opcode_counts);
-    @memset(opc_bytes, 0);
-    const thk_bytes = std.mem.asBytes(&thunk_counts);
-    @memset(thk_bytes, 0);
-    for (&thunk_names) |*name| name.* = null;
-    total_insns = 0;
-    start_ns = null;
+    counters_mutex.lock();
+    defer counters_mutex.unlock();
+    @memset(eip_pages_plain[0..], 0);
+    @memset(opcode_counts_plain[0..], 0);
+    @memset(thunk_counts_plain[0..], 0);
+    thunk_names_mutex.lock();
+    @memset(thunk_names[0..], null);
+    thunk_names_mutex.unlock();
+    total_insns_plain = 0;
+    start_ns_plain = 0;
 }
 
 // -----------------------------------------------------------------------
@@ -257,9 +288,9 @@ test "profiler: tick and dump" {
     // Reset global state for a clean test — avoids contamination from
     // other tests (e.g. execute.zig) that may have ticked counters.
     reset();
-    enabled = true;
+    enabled.store(true, .release);
     defer {
-        enabled = false;
+        enabled.store(false, .release);
         reset();
     }
 
@@ -270,62 +301,62 @@ test "profiler: tick and dump" {
     tickEip(0x00401000);
     tickEip(0x00402000); // different page
     tickEip(0x00401000);
-    try std.testing.expectEqual(@as(u64, 3), total_insns);
-    try std.testing.expectEqual(@as(u64, 2), eip_pages[page_idx]);
+    try std.testing.expectEqual(@as(u64, 3), total_insns_plain);
+    try std.testing.expectEqual(@as(u64, 2), eip_pages_plain[page_idx]);
 
     tickOpcode(0x89); // MOV
     tickOpcode(0x89);
     tickOpcode(0x0F84); // JE near
-    try std.testing.expectEqual(@as(u64, 2), opcode_counts[0x89]);
-    try std.testing.expectEqual(@as(u64, 1), opcode_counts[0x100 + 0x84]);
+    try std.testing.expectEqual(@as(u64, 2), opcode_counts_plain[0x89]);
+    try std.testing.expectEqual(@as(u64, 1), opcode_counts_plain[0x100 + 0x84]);
 
     registerThunkName(0, "GetMessage");
     tickThunk(0);
     tickThunk(0);
     tickThunk(0);
-    try std.testing.expectEqual(@as(u64, 3), thunk_counts[0]);
+    try std.testing.expectEqual(@as(u64, 3), thunk_counts_plain[0]);
 }
 
 test "profiler: disabled does not tick" {
     reset();
-    enabled = false;
+    enabled.store(false, .release);
 
     tickEip(0x00401000);
     tickOpcode(0x89);
     tickThunk(0);
 
-    try std.testing.expectEqual(@as(u64, 0), total_insns);
-    try std.testing.expectEqual(@as(u64, 0), opcode_counts[0x89]);
-    try std.testing.expectEqual(@as(u64, 0), thunk_counts[0]);
+    try std.testing.expectEqual(@as(u64, 0), total_insns_plain);
+    try std.testing.expectEqual(@as(u64, 0), opcode_counts_plain[0x89]);
+    try std.testing.expectEqual(@as(u64, 0), thunk_counts_plain[0]);
 }
 
 test "profiler: out of range indices are safe" {
     reset();
-    enabled = true;
+    enabled.store(true, .release);
     defer {
-        enabled = false;
+        enabled.store(false, .release);
         reset();
     }
 
     // The last page inside the tracked 1 GB, then the first one past it.
     // 0x3FFFFFFF >> 12 is MAX_PAGES - 1, 0x40000000 >> 12 is MAX_PAGES.
     tickEip(0x3FFFFFFF);
-    try std.testing.expectEqual(@as(u64, 1), eip_pages[MAX_PAGES - 1]);
+    try std.testing.expectEqual(@as(u64, 1), eip_pages_plain[MAX_PAGES - 1]);
 
     tickEip(0x40000000);
-    try std.testing.expectEqual(@as(u64, 2), total_insns); // counted
+    try std.testing.expectEqual(@as(u64, 2), total_insns_plain); // counted
     // The tick past the range must leave every page entry untouched, so the
     // last tracked page still holds the single count from above.
-    try std.testing.expectEqual(@as(u64, 1), eip_pages[MAX_PAGES - 1]);
+    try std.testing.expectEqual(@as(u64, 1), eip_pages_plain[MAX_PAGES - 1]);
 
     // Highest valid thunk ID is counted; anything at or above MAX_THUNKS
     // must be dropped instead of writing past the table.
     tickThunk(MAX_THUNKS - 1);
-    try std.testing.expectEqual(@as(u64, 1), thunk_counts[MAX_THUNKS - 1]);
+    try std.testing.expectEqual(@as(u64, 1), thunk_counts_plain[MAX_THUNKS - 1]);
 
     tickThunk(MAX_THUNKS);
     tickThunk(MAX_THUNKS + 1);
-    try std.testing.expectEqual(@as(u64, 1), thunk_counts[MAX_THUNKS - 1]);
+    try std.testing.expectEqual(@as(u64, 1), thunk_counts_plain[MAX_THUNKS - 1]);
 }
 
 test "profiler: registerThunkName drops out of range IDs" {

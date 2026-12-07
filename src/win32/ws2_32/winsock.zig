@@ -40,20 +40,25 @@ const WSAEHOSTDOWN: i32 = 10064;
 const WSAEHOSTUNREACH: i32 = 10065;
 
 /// The error the next WSAGetLastError reports. Winsock scopes it to the
-/// calling thread; the emulator runs one guest, and kernel32's last_error
-/// uses the same process-wide slot.
-var last_wsa_error: i32 = 0;
+/// calling thread, so it rides kernel32's per-thread table (error.zig) —
+/// a process-wide slot let one guest thread's failure overwrite another's.
+fn setWsaError(code: i32) void {
+    @import("../kernel32/error.zig").SetLastError(@bitCast(code));
+}
+fn getWsaError() i32 {
+    return @bitCast(@import("../kernel32/error.zig").GetLastError());
+}
 
 /// Records `code` and returns SOCKET_ERROR, so every failing call site both
 /// signals failure and says why through one path.
 fn wsaFail(code: i32) i32 {
-    last_wsa_error = code;
+    setWsaError(code);
     return SOCKET_ERROR;
 }
 
 /// As wsaFail, for the call sites whose return type is a SOCKET handle.
 fn wsaFailSocket(code: i32) usize {
-    last_wsa_error = code;
+    setWsaError(code);
     return INVALID_SOCKET;
 }
 
@@ -101,7 +106,7 @@ fn wsaFailFromHost() i32 {
 
 /// Records the host errno of a failed syscall and returns INVALID_SOCKET.
 fn wsaFailSocketFromHost() usize {
-    last_wsa_error = wsaCodeFromErrno(last_host_errno);
+    setWsaError(wsaCodeFromErrno(last_host_errno));
     return INVALID_SOCKET;
 }
 
@@ -284,12 +289,12 @@ pub fn WSACleanup() callconv(w32cc.WINAPI) i32 {
 /// Reports the code recorded by the last failing socket call.
 /// Implementation status: Fully implemented
 pub fn stub_WSAGetLastError() callconv(w32cc.WINAPI) i32 {
-    return last_wsa_error;
+    return getWsaError();
 }
 
 /// Implementation status: Fully implemented
 pub fn stub_WSASetLastError(iError: i32) callconv(w32cc.WINAPI) void {
-    last_wsa_error = iError;
+    setWsaError(iError);
 }
 
 /// Implementation status: Partially implemented
@@ -1085,8 +1090,8 @@ test "timeval to nanoseconds conversion matches the millisecond rounding" {
 }
 
 test "a failing socket call records a code WSAGetLastError reports" {
-    const saved = last_wsa_error;
-    defer last_wsa_error = saved;
+    const saved = getWsaError();
+    defer setWsaError(saved);
 
     // A descriptor that is not a socket, given a well-formed address so the
     // host syscall is what fails: the guest must be able to read why rather
@@ -1103,8 +1108,8 @@ test "a failing socket call records a code WSAGetLastError reports" {
 }
 
 test "a bad argument reports WSAEINVAL rather than a host code" {
-    const saved = last_wsa_error;
-    defer last_wsa_error = saved;
+    const saved = getWsaError();
+    defer setWsaError(saved);
 
     try testing.expectEqual(SOCKET_ERROR, getsockopt(0, 0, 0, 0, 0));
     try testing.expectEqual(WSAEINVAL, stub_WSAGetLastError());
@@ -1118,8 +1123,8 @@ test "an unmapped host errno still reports a failure code" {
 }
 
 test "WSASetLastError round-trips through WSAGetLastError" {
-    const saved = last_wsa_error;
-    defer last_wsa_error = saved;
+    const saved = getWsaError();
+    defer setWsaError(saved);
 
     stub_WSASetLastError(WSAETIMEDOUT);
     try testing.expectEqual(WSAETIMEDOUT, stub_WSAGetLastError());
