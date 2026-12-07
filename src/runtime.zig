@@ -281,7 +281,10 @@ fn virtualNow() ?i128 {
 /// Returns milliseconds since UNIX epoch using the process-wide io, or the
 /// virtual clock when one is installed.
 pub fn milliTimestamp() i64 {
-    if (virtualNow()) |ns| return @intCast(@divTrunc(ns, std.time.ns_per_ms));
+    // Floor division: a cursor at -1ns is -1ms's floor instant
+    // (1969-12-31 23:59:59.999 with the floor split its callers apply), not
+    // a truncated 0 that disagrees with its own millisecond field.
+    if (virtualNow()) |ns| return @intCast(@divFloor(ns, std.time.ns_per_ms));
     const ts = std.Io.Timestamp.now(io(), .real);
     return ts.toMilliseconds();
 }
@@ -299,7 +302,10 @@ pub fn nanoTimestamp() i128 {
 /// wall-clock steps (NTP, manual setting). Use for measuring elapsed time;
 /// the absolute value is meaningless across processes or boots.
 pub fn monoMilliTimestamp() i64 {
-    if (virtualNow()) |ns| return @intCast(@divTrunc(ns, std.time.ns_per_ms));
+    // Floor, matching milliTimestamp: truncation toward zero would let a
+    // pre-epoch virtual cursor read 0 then step back to -1, breaking the
+    // never-backwards guarantee of the monotonic readings.
+    if (virtualNow()) |ns| return @intCast(@divFloor(ns, std.time.ns_per_ms));
     return hostMonoMilliTimestamp();
 }
 

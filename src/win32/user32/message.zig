@@ -147,7 +147,14 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
                     msg.pt_y = 0;
                 }
                 if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
-                    t.last_fire = now;
+                    // Advance by whole periods from the scheduled fire time,
+                    // as the timer thread does: assigning `now` permanently
+                    // shifts every later firing by the pump's delay, so a
+                    // guest that polls late (or a host hiccup) drifts the
+                    // schedule instead of recomputing per occurrence.
+                    const elapse: i64 = @intCast(t.elapse_ms);
+                    const periods: i64 = @divFloor(elapsed, elapse);
+                    t.last_fire += periods * elapse;
                 }
                 return 1;
             }
