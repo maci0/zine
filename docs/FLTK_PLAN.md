@@ -90,8 +90,8 @@ zig build -Darch=x86_64 -Dfltk=true
 ```
 
 The `-Dfltk=true` option:
-- Compiles `fltk_bridge.cpp` with `-std=c++11 -fno-exceptions -I/usr/include/fltk1.3`
-- Links system FLTK 1.3 (`/usr/lib/fltk1.3/`) and X11 dependencies
+- Compiles `fltk_bridge.cpp` against the system FLTK 1.3 headers, found in `/usr/include/fltk1.3/FL` (Arch) or `/usr/include/FL` (Debian/Ubuntu)
+- Links system FLTK 1.3 (from `/usr/lib/fltk1.3/` in the Arch layout) and X11 dependencies
 - Passes `build_options.use_fltk` to Zig source for conditional compilation
 
 > **Note:** FLTK requires a native x86_64 build. The build fails with the list of
