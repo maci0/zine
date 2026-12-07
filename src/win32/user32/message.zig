@@ -1846,13 +1846,28 @@ pub fn GetMessageTime() callconv(w32cc.WINAPI) i32 {
 
 pub fn stub_MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dwMilliseconds: u32, dwWakeMask: u32) callconv(w32cc.WINAPI) u32 {
     _ = .{ pHandles, fWaitAll, dwWakeMask };
-    // Sleep briefly to avoid burning CPU. Return nCount = message queue signaled.
-    if (dwMilliseconds > 0 and dwMilliseconds != 0xFFFFFFFF) {
-        const ms = @min(dwMilliseconds, 50);
-        const ns = @as(u64, ms) * 1000000;
-        runtime.pauseOrAdvance(ns);
+    // Poll-signal the objects on the monotonic clock, then sleep the
+    // remaining interval in bounded chunks (so a signal landing mid-wait
+    // is seen promptly). Sleeping 50ms at a time under a requested 5s
+    // timeout and then claiming the queue signaled returned the full
+    // 5s early as "signaled" every pass, so a guest waiting on an event
+    // with a long timeout would spin through thousands of wakeups
+    // instead of blocking until the event or the deadline.
+    if (dwMilliseconds == 0) {
+        // Poll once: queue counts as signaled only when a message waits.
+        if (user32.pending_messages_head == user32.pending_messages_tail) return 0xFFFFFFFF; // WAIT_TIMEOUT
+        return nCount;
     }
-    return nCount;
+    const deadline_ms: i64 = if (dwMilliseconds == 0xFFFFFFFF)
+        std.math.maxInt(i64)
+    else
+        runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
+    while (true) {
+        if (user32.pending_messages_head != user32.pending_messages_tail) return nCount;
+        if (runtime.monoMilliTimestamp() >= deadline_ms) return 0xFFFFFFFF; // WAIT_TIMEOUT
+        const chunk_ms: u64 = @min(@as(u64, 10), @as(u64, @intCast(deadline_ms - runtime.monoMilliTimestamp())));
+        runtime.pauseOrAdvance(chunk_ms * std.time.ns_per_ms);
+    }
 }
 
 pub fn stub_CallNextHookEx(hhk: usize, nCode: i32, wParam: usize, lParam: usize) callconv(w32cc.WINAPI) usize {

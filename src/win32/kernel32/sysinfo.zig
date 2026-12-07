@@ -189,8 +189,12 @@ pub fn HeapSetInformation(hHeap: usize, HeapInformationClass: u32, HeapInformati
 /// Implementation status: Partially implemented
 pub fn SleepEx(dwMilliseconds: u32, bAlertable: i32) callconv(w32cc.WINAPI) u32 {
     _ = bAlertable;
+    // WAIT_OBJECT_0 (0): the full interval elapses. Capping at 100ms made a
+    // guest SleepEx(5000) return after 100ms -- a wall-clock-style early
+    // wake that compresses every timeout built on it (retry backoff,
+    // poll-until-deadline loops) by 50x. Sleep() itself is not capped.
     if (dwMilliseconds > 0) {
-        const sleep_ns: u64 = @min(@as(u64, dwMilliseconds) * 1_000_000, 100_000_000); // Cap at 100ms
+        const sleep_ns: u64 = @as(u64, dwMilliseconds) *| 1_000_000;
         @import("../../runtime.zig").pauseOrAdvance(sleep_ns);
     }
     return 0;

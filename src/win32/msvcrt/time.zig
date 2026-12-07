@@ -111,9 +111,11 @@ pub fn ftime(timeb_buf: [*]u8) callconv(.c) void {
     const ms = runtime.milliTimestamp();
     // The wall clock can sit before 1970 (negative ms) or past the 32-bit
     // time_t range; clamp the seconds and take the millisecond remainder in
-    // the sign-safe form instead of casting a negative value to u64.
-    const secs: i32 = @intCast(std.math.clamp(@divTrunc(ms, 1000), std.math.minInt(i32), std.math.maxInt(i32)));
-    const millitm: u16 = @intCast(@mod(@as(i64, @mod(ms, 1000)), 1000));
+    // the sign-safe form instead of casting a negative value to u64. Floor
+    // division keeps secs/millitm a single instant: -1500ms is
+    // secs=-2, millitm=500, not secs=-1 with a wrapped remainder.
+    const secs: i32 = @intCast(std.math.clamp(@divFloor(ms, 1000), std.math.minInt(i32), std.math.maxInt(i32)));
+    const millitm: u16 = @intCast(@mod(ms, 1000));
     @as(*align(1) i32, @ptrCast(timeb_buf[0..4])).* = secs; // time
     @as(*align(1) u16, @ptrCast(timeb_buf[4..6])).* = millitm; // millitm
     @as(*align(1) i16, @ptrCast(timeb_buf[6..8])).* = 0; // timezone
@@ -121,23 +123,55 @@ pub fn ftime(timeb_buf: [*]u8) callconv(.c) void {
     if (trace.enable_tracing) trace.print("MSVCRT: _ftime(time={d}, ms={d})\n", .{ secs, millitm });
 }
 
-/// Set file modification time.
-/// Implementation status: Stub
-pub fn stub_utime(path_ptr: usize, times_ptr: usize) callconv(.c) i32 {
-    _ = times_ptr;
-    if (trace.enable_tracing) {
-        const path = if (path_ptr != 0) trace.c_span(path_ptr) else "<null>";
-        trace.print("MSVCRT: _utime('{s}') -> 0\n", .{path});
+/// struct utimbuf for _utime/_futime: access then modify, as time_t seconds.
+const Utimbuf = extern struct { actime: i32, modtime: i32 };
+
+fn applyUtime(file: std.Io.File, times_ptr: usize) i32 {
+    // Null times means "now" (utime semantics); otherwise both stamps come
+    // from the guest utimbuf. Previously this returned success without
+    // touching the file, so a guest that stamped a file to a DST-era
+    // instant and read it back saw the wall-clock now instead.
+    var atime_ns: i64 = @intCast(@divTrunc(runtime.nanoTimestamp(), std.time.ns_per_s));
+    var mtime_ns: i64 = atime_ns;
+    if (times_ptr >= 0x10000) {
+        const tb: *align(1) const Utimbuf = @ptrFromInt(trace.addr(times_ptr));
+        atime_ns = @as(i64, tb.actime) * std.time.ns_per_s;
+        mtime_ns = @as(i64, tb.modtime) * std.time.ns_per_s;
+    } else if (times_ptr != 0) {
+        return -1;
     }
+    file.setTimestamps(runtime.io(), .{
+        .access_timestamp = .{ .new = .{ .nanoseconds = atime_ns } },
+        .modify_timestamp = .{ .new = .{ .nanoseconds = mtime_ns } },
+    }) catch return -1;
     return 0;
 }
 
+/// Set file modification time.
+/// Implementation status: Partially implemented
+pub fn stub_utime(path_ptr: usize, times_ptr: usize) callconv(.c) i32 {
+    if (path_ptr < 0x10000) return -1;
+    const host_io = @import("../host_io.zig");
+    const path = trace.c_span(path_ptr);
+    var host_buf: [1024]u8 = undefined;
+    const path_utils = @import("../../path_utils.zig");
+    const host_len = path_utils.toHostPath(path, &host_buf);
+    if (host_len == 0) return -1;
+    const file = std.Io.Dir.cwd().openFile(runtime.io(), host_buf[0..host_len], .{}) catch return -1;
+    defer host_io.closeFile(file);
+    const rc = applyUtime(file, times_ptr);
+    if (rc != 0 and trace.enable_tracing) trace.print("MSVCRT: _utime('{s}') -> {d}\n", .{ path, rc });
+    return rc;
+}
+
 /// Set file modification time using file descriptor.
-/// Implementation status: Stub
+/// Implementation status: Partially implemented
 pub fn stub_futime(fd: i32, times_ptr: usize) callconv(.c) i32 {
-    _ = times_ptr;
-    if (trace.enable_tracing) trace.print("MSVCRT: _futime(fd={d}) -> 0\n", .{fd});
-    return 0;
+    const host_io = @import("../host_io.zig");
+    const file = host_io.fileFromFd(fd);
+    const rc = applyUtime(file, times_ptr);
+    if (trace.enable_tracing) trace.print("MSVCRT: _futime(fd={d}) -> {d}\n", .{ fd, rc });
+    return rc;
 }
 
 /// Convert struct tm to time_t.

@@ -105,7 +105,11 @@ pub fn GetLocalTime(lpSystemTime: usize) callconv(w32cc.WINAPI) void {
     st.wHour = @intCast(day_secs.getHoursIntoDay());
     st.wMinute = @intCast(day_secs.getMinutesIntoHour());
     st.wSecond = @intCast(day_secs.getSecondsIntoMinute());
-    st.wMilliseconds = @intCast(if (ms < 0) 0 else @as(u64, @intCast(@mod(ms, 1000))));
+    // Floor remainder: a pre-epoch clock (ms < 0) splits into the previous
+    // second plus a positive millisecond, matching FileTimeToSystemTime.
+    // Truncation here would desync the fields by up to a second across the
+    // 1969/1970 boundary.
+    st.wMilliseconds = @intCast(if (ms < 0) @as(u64, 0) else @as(u64, @intCast(@mod(ms, 1000))));
 }
 
 /// Seconds between the FILETIME epoch (1601-01-01) and the Unix epoch.
@@ -321,6 +325,14 @@ pub fn FileTimeToLocalFileTime(lpFileTime: usize, lpLocalFileTime: usize) callco
     const dst = @as(*w32.FILETIME, @ptrFromInt(lpLocalFileTime));
     dst.* = src.*;
     return 1; // TRUE
+}
+
+/// Local FILETIME -> FILETIME. Guest clock is UTC with zero bias (see
+/// GetLocalTime), so this is the same identity as FileTimeToLocalFileTime;
+/// both directions must stay inverses of each other.
+/// Implementation status: Partially implemented
+pub fn LocalFileTimeToFileTime(lpLocalFileTime: usize, lpFileTime: usize) callconv(w32cc.WINAPI) i32 {
+    return FileTimeToLocalFileTime(lpLocalFileTime, lpFileTime);
 }
 
 const testing = std.testing;
