@@ -12,30 +12,10 @@ const text_utils = @import("../../text_utils.zig");
 // because the returned value slice points into it.
 var ini_content_buf: [16384]u8 = undefined;
 
-fn readIniValue(lpFileName: usize, lpAppName: usize, lpKeyName: usize) ?[]const u8 {
-    if (lpFileName == 0 or lpAppName == 0 or lpKeyName == 0) return null;
-
-    const file_path_raw = trace.c_span(lpFileName);
-    const section_name = trace.c_span(lpAppName);
-    const key_name = trace.c_span(lpKeyName);
-
-    // Use host_io for path conversion + case-insensitive resolution
-    const host_io = @import("../host_io.zig");
-    const fd = host_io.open(file_path_raw, 0, 0); // O_RDONLY
-    if (fd < 0) return null;
-    const file = @import("../host_io.zig").fileFromFd(@intCast(fd));
-    defer file.close(runtime.io());
-
-    // A read fault is not an absent key: the caller substitutes lpDefault on
-    // null, so reporting null here would run the guest on default settings
-    // with nothing saying the file could not be read.
-    const bytes_read = file.readPositionalAll(runtime.io(), &ini_content_buf, 0) catch |err| {
-        log.err("KERNEL32: GetPrivateProfileString: cannot read '{s}': {}", .{ file_path_raw, err });
-        return null;
-    };
-    const content = ini_content_buf[0..bytes_read];
-
-    // Parse INI: find [section] then key=value
+/// INI lookup over raw bytes: `[section]` then `key=value`, both matched
+/// case-insensitively, first match wins. The returned slice points into
+/// `content`. `lookupIniSection` below shares the line walk.
+pub fn lookupIniValue(content: []const u8, section_name: []const u8, key_name: []const u8) ?[]const u8 {
     var in_section = false;
     var iter = std.mem.splitScalar(u8, content, '\n');
     while (iter.next()) |raw_line| {
@@ -61,6 +41,69 @@ fn readIniValue(lpFileName: usize, lpAppName: usize, lpKeyName: usize) ?[]const 
         }
     }
     return null;
+}
+
+/// INI lookup over raw bytes: the section's `key=value` lines, each
+/// NUL-terminated into `out`, then one final NUL (the Win32 double-null
+/// layout). Returns bytes used including the final NUL, or `null` when
+/// `out` cannot hold the double NUL. A line that does not fit ends the
+/// walk, matching `GetPrivateProfileSectionA`.
+pub fn lookupIniSection(content: []const u8, section_name: []const u8, out: []u8) ?usize {
+    if (out.len < 2) return null;
+    const max_pos = out.len - 2;
+    var out_pos: usize = 0;
+    var in_section = false;
+    var iter = std.mem.splitScalar(u8, content, '\n');
+    while (iter.next()) |raw_line| {
+        var line = std.mem.trimEnd(u8, raw_line, "\r \t");
+        line = std.mem.trimStart(u8, line, " \t");
+        if (line.len == 0) continue;
+
+        if (line[0] == '[') {
+            if (in_section) break;
+            if (std.mem.findScalar(u8, line, ']')) |end| {
+                const sec = line[1..end];
+                in_section = text_utils.eqlIgnoreCaseName(sec, section_name);
+            }
+            continue;
+        }
+
+        if (in_section) {
+            if (line.len + 1 > max_pos - out_pos) break;
+            @memcpy(out[out_pos..][0..line.len], line);
+            out_pos += line.len;
+            out[out_pos] = 0;
+            out_pos += 1;
+        }
+    }
+    out[out_pos] = 0;
+    out[out_pos + 1] = 0;
+    return out_pos + 1;
+}
+
+fn readIniValue(lpFileName: usize, lpAppName: usize, lpKeyName: usize) ?[]const u8 {
+    if (lpFileName == 0 or lpAppName == 0 or lpKeyName == 0) return null;
+
+    const file_path_raw = trace.c_span(lpFileName);
+    const section_name = trace.c_span(lpAppName);
+    const key_name = trace.c_span(lpKeyName);
+
+    // Use host_io for path conversion + case-insensitive resolution
+    const host_io = @import("../host_io.zig");
+    const fd = host_io.open(file_path_raw, 0, 0); // O_RDONLY
+    if (fd < 0) return null;
+    const file = @import("../host_io.zig").fileFromFd(@intCast(fd));
+    defer file.close(runtime.io());
+
+    // A read fault is not an absent key: the caller substitutes lpDefault on
+    // null, so reporting null here would run the guest on default settings
+    // with nothing saying the file could not be read.
+    const bytes_read = file.readPositionalAll(runtime.io(), &ini_content_buf, 0) catch |err| {
+        log.err("KERNEL32: GetPrivateProfileString: cannot read '{s}': {}", .{ file_path_raw, err });
+        return null;
+    };
+    const content = ini_content_buf[0..bytes_read];
+    return lookupIniValue(content, section_name, key_name);
 }
 
 /// Retrieves a string from the specified section in an initialization file.
@@ -139,37 +182,13 @@ pub fn GetPrivateProfileSectionA(lpAppName: usize, lpReturnedString: usize, nSiz
     };
     const content = content_buf[0..bytes_read];
 
-    var out_pos: u32 = 0;
-    const max_pos = nSize - 2; // Reserve space for double-null
-    var in_section = false;
-    var iter = std.mem.splitScalar(u8, content, '\n');
-    while (iter.next()) |raw_line| {
-        var line = std.mem.trimEnd(u8, raw_line, "\r \t");
-        line = std.mem.trimStart(u8, line, " \t");
-        if (line.len == 0) continue;
+    // lookupIniSection returns used bytes including the final NUL; the
+    // Win32 return here excludes it (the double NUL is content, not count).
+    const out = @as([*]u8, buf)[0..nSize];
+    const used = lookupIniSection(content, section_name, out) orelse return 0;
 
-        if (line[0] == '[') {
-            if (in_section) break; // End of our section
-            if (std.mem.findScalar(u8, line, ']')) |end| {
-                const sec = line[1..end];
-                in_section = text_utils.eqlIgnoreCaseName(sec, section_name);
-            }
-            continue;
-        }
-
-        if (in_section and line.len > 0) {
-            const needed: u32 = @intCast(line.len + 1); // line + null terminator
-            if (out_pos + needed > max_pos) break;
-            @memcpy(buf[out_pos .. out_pos + @as(u32, @intCast(line.len))], line);
-            out_pos += @intCast(line.len);
-            buf[out_pos] = 0; // null-terminate this entry
-            out_pos += 1;
-        }
-    }
-    buf[out_pos] = 0; // Final null terminator (double-null)
-
-    if (trace.enable_tracing) trace.print("  -> {d} bytes\n", .{out_pos});
-    return out_pos;
+    if (trace.enable_tracing) trace.print("  -> {d} bytes\n", .{used - 1});
+    return @intCast(used - 1);
 }
 
 /// Copies a string into the specified section of an initialization file.
@@ -248,7 +267,12 @@ pub fn GetPrivateProfileStringW(lpAppName: usize, lpKeyName: usize, lpDefault: u
 
     if (a_result > 0) {
         const narrow_len = @min(@as(usize, a_result), narrow_result.len);
-        const len = narrowToWide(narrow_result[0..narrow_len], out);
+        // narrowToWide writes every converted unit without a capacity; cap
+        // the input at the caller's wide slots so it cannot write past
+        // `out`. ASCII/CP1252 is one wide unit per narrow byte, so the
+        // cap still holds for multi-byte UTF-8 (fewer units out than in).
+        const capped_narrow = @min(narrow_len, @as(usize, nSize) - 1);
+        const len = narrowToWide(narrow_result[0..capped_narrow], out);
         const capped = @min(len, @as(usize, nSize) - 1);
         out[capped] = 0;
         return @intCast(capped);

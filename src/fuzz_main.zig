@@ -6,6 +6,7 @@
 //! the WebSocket JSON message dispatch,
 //! the UTF conversion and case-folding boundary,
 //! the operator config and Origin allowlist,
+//! the INI profile parser,
 //! and the reverse base-relocation walk.
 //!
 //! Lives at the src/ root so the harness modules under fuzz/ can reach the
@@ -55,6 +56,7 @@ const reloc_fuzz = @import("fuzz/reloc.zig");
 const web_ws_fuzz = @import("fuzz/web_ws.zig");
 const text_conv_fuzz = @import("fuzz/text_conv.zig");
 const config_origin_fuzz = @import("fuzz/config_origin.zig");
+const ini_fuzz = @import("fuzz/ini.zig");
 
 /// Where failing inputs are written, relative to the working directory.
 const crash_dir = "zig-out/fuzz";
@@ -83,6 +85,7 @@ const targets = [_]Target{
     .{ .name = "web_ws", .seeds = &web_ws_fuzz.seeds, .run = web_ws_fuzz.harness },
     .{ .name = "text_conv", .seeds = &text_conv_fuzz.seeds, .run = text_conv_fuzz.harness },
     .{ .name = "config_origin", .seeds = &config_origin_fuzz.seeds, .run = config_origin_fuzz.harness },
+    .{ .name = "ini", .seeds = &ini_fuzz.seeds, .run = ini_fuzz.harness },
 };
 
 pub fn main(init: std.process.Init) !void {
