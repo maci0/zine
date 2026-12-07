@@ -554,7 +554,10 @@ fn fontCallback(face: [*c]const u8, size: c_int, bold: c_int, italic: c_int, can
     const face_slice = std.mem.span(@as([*:0]const u8, @ptrCast(face)));
     if (renderer.on_font_chosen) |cb| {
         // Copy immediately — the comdlg stub stores the face in its own buffer.
+        // The callback copies synchronously, so release the dupe here or
+        // every ChooseFont leaks it for the life of the process.
         const owned = g_allocator.dupe(u8, face_slice) catch return;
+        defer g_allocator.free(owned);
         cb(owned, size, bold != 0, italic != 0);
     }
 }
@@ -575,8 +578,14 @@ fn findCallback(action: [*c]const u8, find_text: [*c]const u8, replace_text: [*c
         const f = std.mem.span(@as([*:0]const u8, @ptrCast(find_text)));
         const r = std.mem.span(@as([*:0]const u8, @ptrCast(replace_text)));
         const owned_a = g_allocator.dupe(u8, a) catch return;
+        defer g_allocator.free(owned_a);
         const owned_f = g_allocator.dupe(u8, f) catch return;
+        defer g_allocator.free(owned_f);
         const owned_r = g_allocator.dupe(u8, r) catch return;
+        defer g_allocator.free(owned_r);
+        // Callbacks copy synchronously (findWriteBackAndNotify), so the
+        // defers above release every dupe; owned_f/owned_r also release
+        // when a later dupe fails.
         cb(owned_a, owned_f, owned_r, match_case != 0, search_down != 0);
     }
 }
@@ -798,7 +807,10 @@ pub fn showContextMenu(x: i32, y: i32, items_json: []const u8) void {
 /// Displays a standard message box.
 pub fn showMessageBox(title: []const u8, text: []const u8) void {
     const owned_title = g_allocator.dupe(u8, title) catch return;
-    const owned_text = g_allocator.dupe(u8, text) catch return;
+    const owned_text = g_allocator.dupe(u8, text) catch {
+        g_allocator.free(owned_title);
+        return;
+    };
     enqueue(.{ .show_message_box = .{ .title = owned_title, .text = owned_text } });
 }
 
@@ -835,7 +847,10 @@ pub fn showControls(json: []const u8) void {
 /// Adds a control (button/label/status bar/progress bar) to the window.
 pub fn addControl(class: []const u8, hwnd_id: usize, x: i32, y: i32, w: i32, h: i32, style: u32, text: []const u8) void {
     const owned_class = g_allocator.dupe(u8, class) catch return;
-    const owned_text = g_allocator.dupe(u8, text) catch return;
+    const owned_text = g_allocator.dupe(u8, text) catch {
+        g_allocator.free(owned_class);
+        return;
+    };
     enqueue(.{ .add_control = .{
         .class = owned_class,
         .id = hwnd_id,
@@ -908,7 +923,10 @@ pub fn openPrintDialog(from_page: i32, to_page: i32, min_page: i32, max_page: i3
 pub fn openFindDialog(find_text: []const u8, replace_text: []const u8, is_replace: bool) void {
     if (!build_options.use_fltk) return;
     const owned_find = g_allocator.dupe(u8, find_text) catch return;
-    const owned_repl = g_allocator.dupe(u8, replace_text) catch return;
+    const owned_repl = g_allocator.dupe(u8, replace_text) catch {
+        g_allocator.free(owned_find);
+        return;
+    };
     enqueue(.{ .open_find_dialog = .{ .find_text = owned_find, .replace_text = owned_repl, .is_replace = is_replace } });
 }
 

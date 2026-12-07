@@ -870,16 +870,22 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             // OS can recycle the descriptor for a freshly accepted connection (or
             // a file opened by the guest), and frames would be written into that
             // unrelated stream.
+            // A broadcast that already dropped this client closed the fd
+            // under clients_mutex; re-closing here would double-close a
+            // recycled descriptor. The still-registered case (normal exit)
+            // owns the close instead, under the same lock.
             clients_mutex.lock();
+            var still_registered = false;
             for (clients.items, 0..) |entry, i| {
                 if (entry.stream.socket.handle == stream.socket.handle) {
                     _ = clients.swapRemove(i);
+                    still_registered = true;
                     break;
                 }
             }
+            if (still_registered) stream.close(runtime.io());
             clients_mutex.unlock();
             log.info("WebUI: client {d}: WebSocket disconnected", .{client_id});
-            stream.close(runtime.io());
         } else {
             if (!methodAllowed(req.head.method, static_allowed_methods)) {
                 log.warn("WebUI: client {d}: static request refused, method {s} not allowed for {s}", .{ client_id, @tagName(req.head.method), req_path });
