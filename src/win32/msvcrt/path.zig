@@ -147,6 +147,14 @@ pub fn makepath(out: [*]u8, drv: ?[*:0]const u8, dir: ?[*:0]const u8, fname: ?[*
     if (trace.enable_tracing) trace.print("MSVCRT: _makepath -> {s}\n", .{out[0..len]});
 }
 
+/// Reused storage for `_fullpath(NULL, ...)` (sized to the largest request
+/// seen) and `_getcwd(NULL, ...)`: one block each, overwritten per call, so
+/// repeated calls cost a fixed footprint instead of a fresh block per call
+/// on the free-less guest heap. Same bound as the inet_ntoa/asctime statics.
+var fullpath_buf: ?[*]u8 = null;
+var fullpath_buf_len: usize = 0;
+var getcwd_buf: ?[*]u8 = null;
+
 /// Implementation status: Partially implemented
 pub fn fullpath(abs_buf: usize, rel: usize, max: usize) callconv(.c) usize {
     if (rel == 0) return 0;
@@ -156,8 +164,12 @@ pub fn fullpath(abs_buf: usize, rel: usize, max: usize) callconv(.c) usize {
     if (dp == 0) {
         const alloc_size = if (max > 0) max else 4096;
         const stub_common = @import("../shared.zig");
-        const p = stub_common.raw_alloc(alloc_size) orelse return 0;
-        dp = @intFromPtr(p);
+        if (fullpath_buf == null or fullpath_buf_len < alloc_size) {
+            const p = stub_common.raw_alloc(alloc_size) orelse return 0;
+            fullpath_buf = @as([*]u8, @ptrCast(p));
+            fullpath_buf_len = alloc_size;
+        }
+        dp = @intFromPtr(fullpath_buf.?);
         dp_host = dp; // raw_alloc returns a host pointer already
     } else {
         // abs_buf is a GUEST virtual address (usize param — the comptime
@@ -244,12 +256,17 @@ pub fn getcwd(buffer_ptr: usize, maxlen: i32) callconv(.c) ?*anyopaque {
         return @ptrFromInt(host_ptr);
     } else {
         const stub_common = @import("../shared.zig");
-        const raw = stub_common.raw_alloc(path.len + 1) orelse return null;
-        const ptr = @as([*]u8, @ptrCast(raw));
+        if (getcwd_buf == null) {
+            // 1024 matches the stack cwd_buf above: the longest path getCwd
+            // can hand back, so one allocation serves every later call.
+            const raw = stub_common.raw_alloc(1024) orelse return null;
+            getcwd_buf = @as([*]u8, @ptrCast(raw));
+        }
+        const ptr = getcwd_buf.?;
         @memcpy(ptr[0..path.len], path);
         std.mem.replaceScalar(u8, ptr[0..path.len], '/', '\\');
         ptr[path.len] = 0;
-        return raw;
+        return ptr;
     }
 }
 
