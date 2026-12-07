@@ -9,7 +9,16 @@ const renderer = @import("renderer.zig");
 const log = @import("../log.zig");
 const builtin = @import("builtin");
 
-var clients: if (platform.is_native) std.ArrayList(std.Io.net.Stream) else struct {} = if (platform.is_native) .empty else .{};
+/// One registered WebSocket client: the stream broadcasts write to, and the
+/// `client N` id its handler thread stamps into every log record, so a
+/// broadcast drop joins the handshake/read records for the same connection
+/// instead of naming only a raw socket handle.
+const ClientEntry = struct {
+    stream: std.Io.net.Stream,
+    client_id: u64,
+};
+
+var clients: if (platform.is_native) std.ArrayList(ClientEntry) else struct {} = if (platform.is_native) .empty else .{};
 var clients_mutex: if (platform.is_native) runtime.Mutex else struct {
     pub fn lock(_: *@This()) void {}
     pub fn unlock(_: *@This()) void {}
@@ -113,7 +122,7 @@ fn broadcast(parts: []const []const u8, op: std.http.Server.WebSocket.Opcode) vo
 
     var i: usize = 0;
     while (i < clients.items.len) {
-        const stream = clients.items[i];
+        const stream = clients.items[i].stream;
         var out_buf: [4096]u8 = undefined;
         var w = std.Io.net.Stream.writer(stream, runtime.io(), &out_buf);
         var ws: std.http.Server.WebSocket = .{
@@ -125,16 +134,15 @@ fn broadcast(parts: []const []const u8, op: std.http.Server.WebSocket.Opcode) vo
         if (ws.writeMessageVec(bufs[0..parts.len], op)) {
             i += 1;
         } else |write_err| {
-            // Name the drop: an operator otherwise sees a tab vanish with no
-            // log record on the broadcast that killed it (the handler thread
-            // logs its own read failure separately, under its client id).
-            // The stream carries no id here (broadcast has none), so the
-            // socket handle is the correlation key an operator can check
-            // against /proc/net/tcp or lsof; bytes/opcode say what was lost.
+            // Name the drop under the client's own id, so it joins the
+            // handshake and read records the handler thread logs for the
+            // same connection; the socket handle stays as the key an
+            // operator can check against /proc/net/tcp or lsof, and
+            // bytes/opcode say what was lost.
             var payload_len: usize = 0;
             for (bufs[0..parts.len]) |part| payload_len += part.len;
-            log.warn("WebUI: dropped broadcast client socket={d} opcode={s} bytes={d}: {}", .{
-                socketHandleInt(stream.socket.handle), @tagName(op), payload_len, write_err,
+            log.warn("WebUI: client {d}: dropped broadcast socket={d} opcode={s} bytes={d}: {}", .{
+                clients.items[i].client_id, socketHandleInt(stream.socket.handle), @tagName(op), payload_len, write_err,
             });
             // Close before dropping the entry: a swap-removed stream still
             // owns its fd, and the handler thread blocks reading it. Without
@@ -146,7 +154,7 @@ fn broadcast(parts: []const []const u8, op: std.http.Server.WebSocket.Opcode) vo
             // under clients_mutex so deregister-then-close stays atomic
             // against this removal (handlers close after deregistering).
             const dead = clients.swapRemove(i);
-            dead.close(runtime.io());
+            dead.stream.close(runtime.io());
         }
     }
 }
@@ -228,19 +236,27 @@ fn replayCachedState(allocator: std.mem.Allocator) void {
         log.warn("WebUI: replay cache reservation failed: {}", .{err});
     }
     renderer.cache_mutex.lock();
+    var dropped_replay: usize = 0;
     for (renderer.cached_control_text_updates.items) |owned| {
-        const copy = allocator.dupe(u8, owned) catch continue;
+        const copy = allocator.dupe(u8, owned) catch {
+            dropped_replay += 1;
+            continue;
+        };
         // The arena is out of room; drop this entry rather than send a
         // truncated message. Likewise drop it when the reservation failed
         // and the list is full: appendAssumeCapacity past capacity
         // corrupts the heap.
         if (updates.items.len >= updates.capacity) {
             allocator.free(copy);
+            dropped_replay += 1;
             continue;
         }
         updates.appendAssumeCapacity(copy);
     }
     renderer.cache_mutex.unlock();
+    if (dropped_replay > 0) {
+        log.warn("WebUI: replay dropped {d} cached control update(s)", .{dropped_replay});
+    }
 
     for (updates.items) |json| pushMessage(json);
 }
@@ -760,15 +776,18 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
 
         if (std.mem.eql(u8, req_path, "/ws")) {
             if (!originAllowed(&req)) {
+                log.warn("WebUI: client {d}: WebSocket upgrade refused, origin not allowed", .{client_id});
                 try respondStatus(&req, .forbidden, "Forbidden", null);
                 return stream.close(runtime.io());
             }
             if (!methodAllowed(req.head.method, websocket_allowed_methods)) {
+                log.warn("WebUI: client {d}: WebSocket upgrade refused, method {s} not allowed", .{ client_id, @tagName(req.head.method) });
                 try respondStatus(&req, .method_not_allowed, "Method not allowed", websocket_allowed_methods);
                 return stream.close(runtime.io());
             }
             const upgrade = req.upgradeRequested();
             if (upgrade != .websocket) {
+                log.warn("WebUI: client {d}: WebSocket upgrade refused, no upgrade requested", .{client_id});
                 try respondStatus(&req, .bad_request, "Expected websocket upgrade", null);
                 return stream.close(runtime.io());
             }
@@ -776,10 +795,11 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             clients_mutex.lock();
             if (clients.items.len >= max_ws_clients) {
                 clients_mutex.unlock();
+                log.warn("WebUI: client {d}: WebSocket upgrade refused, {d} clients already registered", .{ client_id, max_ws_clients });
                 try respondStatus(&req, .service_unavailable, "Too many clients", null);
                 return stream.close(runtime.io());
             }
-            clients.append(g_allocator, stream) catch |err| {
+            clients.append(g_allocator, .{ .stream = stream, .client_id = client_id }) catch |err| {
                 // Registration failed, so broadcasts will never reach this
                 // client; log it instead of silently dropping the socket from
                 // every later frame. The client is still served by its
@@ -794,8 +814,8 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 // broadcasts keep writing to the closing fd. handleClient
                 // closes the stream on this error return.
                 clients_mutex.lock();
-                for (clients.items, 0..) |client_stream, idx| {
-                    if (client_stream.socket.handle == stream.socket.handle) {
+                for (clients.items, 0..) |entry, idx| {
+                    if (entry.stream.socket.handle == stream.socket.handle) {
                         _ = clients.swapRemove(idx);
                         break;
                     }
@@ -806,6 +826,9 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             ws.flush() catch |err| {
                 log.warn("WebUI: client {d}: WebSocket handshake flush failed: {}", .{ client_id, err });
             };
+            // The connection is live for broadcasts now; this record is the
+            // join point between the HTTP handshake and the frame records.
+            log.info("WebUI: client {d}: WebSocket connected", .{client_id});
 
             // Frame first: it can block on socket writes (up to 4 MiB), so keep
             // it outside the cached-state replay.
@@ -839,16 +862,18 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             // a file opened by the guest), and frames would be written into that
             // unrelated stream.
             clients_mutex.lock();
-            for (clients.items, 0..) |client_stream, i| {
-                if (client_stream.socket.handle == stream.socket.handle) {
+            for (clients.items, 0..) |entry, i| {
+                if (entry.stream.socket.handle == stream.socket.handle) {
                     _ = clients.swapRemove(i);
                     break;
                 }
             }
             clients_mutex.unlock();
+            log.info("WebUI: client {d}: WebSocket disconnected", .{client_id});
             stream.close(runtime.io());
         } else {
             if (!methodAllowed(req.head.method, static_allowed_methods)) {
+                log.warn("WebUI: client {d}: static request refused, method {s} not allowed for {s}", .{ client_id, @tagName(req.head.method), req_path });
                 try respondStatus(&req, .method_not_allowed, "Method not allowed", static_allowed_methods);
                 return stream.close(runtime.io());
             }
@@ -878,6 +903,7 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             // the asset cannot change.
             if (urlDigest(asset_path)) |digest| {
                 const content = embeddedContent(digest) orelse {
+                    log.warn("WebUI: client {d}: digested asset not embedded: {s}", .{ client_id, asset_path });
                     try respondStatus(&req, .not_found, "Not found", null);
                     return stream.close(runtime.io());
                 };
@@ -893,12 +919,14 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 std.mem.find(u8, asset_path, "%00") != null or
                 std.mem.findScalar(u8, asset_path, 0) != null)
             {
+                log.warn("WebUI: client {d}: static request refused, path escapes asset root: {s}", .{ client_id, asset_path });
                 try respondStatus(&req, .forbidden, "Forbidden", null);
                 return stream.close(runtime.io());
             }
 
             // Only allow paths starting with / and containing only safe characters
             if (asset_path.len == 0 or asset_path[0] != '/') {
+                log.warn("WebUI: client {d}: static request refused, path does not start with '/': {s}", .{ client_id, asset_path });
                 try respondStatus(&req, .forbidden, "Forbidden", null);
                 return stream.close(runtime.io());
             }
@@ -909,6 +937,7 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             // the path is a lookup in that list rather than a read of
             // whatever the directory happens to hold.
             if (!isDeclaredAsset(asset_path)) {
+                log.warn("WebUI: client {d}: static request refused, asset not declared: {s}", .{ client_id, asset_path });
                 try respondStatus(&req, .not_found, "Not found", null);
                 return stream.close(runtime.io());
             }

@@ -83,6 +83,12 @@ pub fn UnhandledExceptionFilter(ExceptionInfo: usize) callconv(w32cc.WINAPI) u32
 /// Implementation status: Fully implemented (exits the WASM/native host)
 pub fn ExitProcess(exitCode: u32) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("KERNEL32: ExitProcess({d})\n", .{exitCode});
+    // The guest's own exit is the outcome record for a run: it was trace
+    // only, so a plain captured log never said how the run ended. Name it
+    // at info without the trace gate; the profiler report, if enabled,
+    // belongs with it.
+    log.info("guest exited: ExitProcess({d})", .{exitCode});
+    @import("../../profiler.zig").dump();
     // In WASM child-process mode, store the exit code and halt the child
     // CPU, rather than killing the whole WASM process.
     const shared = @import("../shared.zig");

@@ -437,6 +437,9 @@ pub fn getmainargs(
 /// Implementation status: Partially implemented
 pub fn exit(status: i32) callconv(.c) void {
     if (trace.enable_tracing) trace.print("MSVCRT: exit({d}) called from 0x{X}\n", .{ status, @returnAddress() });
+    // Outcome record, as in ExitProcess: visible without the trace gate.
+    log.info("guest exited: exit({d})", .{status});
+    @import("../../profiler.zig").dump();
     // In child-process mode, store exit code and halt the child CPU.
     // exit() returns to the thunk handler → interpreter step() → run() loop
     // which checks cpu.halted and breaks.

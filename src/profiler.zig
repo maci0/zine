@@ -153,6 +153,9 @@ const TOP_N = 20;
 /// header line keeps the totals; the top-20 tables keep their counts.
 pub fn dump() void {
     if (!enabled.load(.acquire)) return;
+    // One-shot: ExitProcess, MSVCRT exit and the host run paths can all ask
+    // for a report on the way out, and the guest thread races them.
+    if (enabled.swap(false, .acq_rel)) return;
 
     const elapsed_ms = getElapsedMs();
     const elapsed_s = elapsed_ms / 1000;
