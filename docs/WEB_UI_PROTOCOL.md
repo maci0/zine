@@ -10,7 +10,7 @@ reference client is `src/gui/app.js`.
 | Request | Response |
 | --- | --- |
 | `GET /` or `GET /index.html` | The UI shell |
-| `GET /<asset>` | The file under `src/gui/`, or 404 for a path that is missing or names a directory |
+| `GET /<asset>` | A declared asset (see below) read from `src/gui/`, or 404 for a path that is undeclared, missing, or names a directory |
 | `GET /ws` with `Upgrade: websocket` | 101, then the WebSocket protocol below |
 | `GET /ws` without an upgrade header | 400 |
 | Any path escaping `src/gui/` (absolute, `..`, NUL, or a percent-encoded `%2e` / `%00`) | 403 |
@@ -57,8 +57,11 @@ client was told never to revalidates. The document itself cannot carry a
 digest, because it is what names the others, so it answers
 `Cache-Control: private, no-cache`
 and is revalidated on every load, so an edited asset is picked up on the next
-one. Anything else the build did not embed is read from `src/gui/`, under the
-same revalidating policy.
+one. A declared asset requested by its plain name (`/app.js`) is read from
+`src/gui/` on disk, under the same revalidating policy. Only the declared
+assets (`web_asset_paths.zig`, the same list the build embeds) are served
+that way: `src/gui/` also holds the server's own source, and an undeclared
+path is a 404 even when a file under that name exists on disk.
 
 Every asset response, including a 304, carries `X-Content-Type-Options:
 nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`. A 200
@@ -103,7 +106,7 @@ any time.
 | `open_file_dialog`, `open_find_dialog`, `open_font_dialog`, `show_page_setup_dialog`, `show_print_dialog` (`from`, `to`, `min`, `max`, `copies`), `show_color_dialog`, `show_context_menu`, `message_box` | dialog requests |
 | `show_controls`, `add_control`, `set_control_checked`, `set_control_color`, `set_listbox_items`, `update_control_range`, `update_control_text`, `update_control_value` | guest control state |
 | `show_edit_control`, `set_edit_text`, `set_edit_font`, `resize_edit_control`, `edit_setsel`, `edit_replacesel`, `edit_scrollcaret`, `edit_undo` | guest edit control state |
-| `show_dialog`, `close_dialog`, `custom_dialog` | dialog lifecycle |
+| `custom_dialog`, `close_dialog` | dialog lifecycle (`custom_dialog` carries the parsed dialog object: `title`, `cx`, `cy`, `items`) |
 | `error` | `message`: see below |
 
 ### Client to server
@@ -111,8 +114,13 @@ any time.
 A message the server cannot act on is answered with
 `{"type":"error","message":"..."}` and otherwise ignored. That covers a binary
 frame, malformed JSON, a body that is not an object, a missing or non-string
-`type`, an unknown `type`, a missing required field, and a field of the wrong
-JSON type. The connection stays open either way. One exception: a frame larger
+`type`, an unknown `type`, and a required field that is missing, of the wrong
+JSON type, or out of range. An optional field that is absent takes its
+documented default, and so does one of the wrong JSON type, except where the
+row below says otherwise: a present `button` on `mousedown`/`mouseup` and a
+present `copies` on `print_chosen` are refused rather than defaulted, because
+the default would deliver a different click or copy count than the client
+sent. The connection stays open either way. One exception: a frame larger
 than the 66560-byte frame limit is answered with the same envelope and then
 ends the connection, because its bytes were never read and the stream cannot
 be resynchronized behind it.
@@ -121,7 +129,7 @@ be resynchronized behind it.
 | --- | --- |
 | `command` | `id` (integer, required, u32 range) |
 | `keydown`, `keyup` | `key` (string, required; a `KeyboardEvent.code` with no Win32 equivalent is ignored, not an error) |
-| `mousedown`, `mouseup`, `mousemove` | `x`, `y` (integers, required), `button` (integer, default 0; for `mousedown`/`mouseup` only 0 and 2 reach the guest, and any other button is dropped rather than delivered as the primary button; `mousemove` is always delivered as `WM_MOUSEMOVE` regardless of `button`) |
+| `mousedown`, `mouseup`, `mousemove` | `x`, `y` (integers, required), `button` (integer, default 0 when absent; on `mousedown`/`mouseup` a present non-integer or out-of-range value is refused rather than delivered as the primary button, only 0 and 2 reach the guest, and any other integer button is dropped rather than delivered as the primary button; `mousemove` is always delivered as `WM_MOUSEMOVE` regardless of `button`) |
 | `wheel` | `delta` (integer, required), `x`, `y` (integers, default 0; the pointer position the guest's `WM_MOUSEWHEEL` needs) |
 | `resize` | `clientW`, `clientH` (integers, required, both positive), `sizeType` (integer, default 0, negatives clamped to 0, refused with an `error` frame when it does not fit the host's `usize`) |
 | `close` | none |
@@ -130,7 +138,7 @@ be resynchronized behind it.
 | `launch` | `path` (string, required) |
 | `find_action` | `action` (string, required: `find_next`, `replace`, `replace_all`, or `close`), `findText` (string, required), `replaceText` (string, default `""`), `matchCase` (bool, default false), `searchDown` (bool, default true) |
 | `font_chosen` | `face` (string, required), `size` (integer, required, positive), `bold`, `italic` (bools, default false) |
-| `print_chosen` | `from`, `to` (integers, required, both positive), `copies` (integer, default 1, positive) |
+| `print_chosen` | `from`, `to` (integers, required, both positive), `copies` (integer, default 1 when absent, positive; a present non-integer or out-of-range value is refused) |
 | `page_setup_chosen` | `left`, `top` (integers, required), `right`, `bottom`, `paperW`, `paperH`, `orientation` (integers, default 0/0/8500/11000/0; an integer too large for a 32-bit field is refused instead of answered with the default, `paperW` and `paperH` must be positive, and `orientation` must be 0 or 1) |
 | `color_selected` | `color` (integer, required; `0x000000` to `0xFFFFFF`, a negative value means cancel) |
 | `listbox_select` | `id` (integer, required, u32 range), `index` (integer, required, i32 range; a value outside either range is refused with an `error` frame) |

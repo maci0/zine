@@ -415,7 +415,25 @@ fn parsePrintRequest(object: std.json.ObjectMap, reason: []u8) error{Malformed}!
     if (from_page < 1 or to_page < 1) {
         return reject(reason, "print_chosen fields \"from\" and \"to\" must be positive");
     }
-    const copies = jsonIntOr(object, "copies", 1);
+    // `copies` defaults to one only when it is absent. A present value of
+    // the wrong type or outside the callback's i32 is refused by name,
+    // like `from`/`to`: answering a request for four copies (or a count
+    // the callback cannot hold) with one would print a different run than
+    // the client asked for, where `page_setup_chosen` refuses the same
+    // shape instead of substituting its default.
+    const copies: i32 = blk: {
+        if (object.get("copies")) |_| {
+            const raw = jsonInt(object, "copies") orelse return reject(
+                reason,
+                "print_chosen field \"copies\" must be an integer",
+            );
+            break :blk std.math.cast(i32, raw) orelse return reject(
+                reason,
+                "print_chosen field \"copies\" is out of range",
+            );
+        }
+        break :blk 1;
+    };
     if (copies < 1) {
         return reject(reason, "print_chosen field \"copies\" must be positive");
     }
@@ -1083,9 +1101,29 @@ fn handleSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Alloca
             sendError(ws, "mouse event field \"y\" is out of range");
             return;
         };
-        const button = jsonIntOr(root.object, "button", 0);
-        const w32 = @import("../win32/constants.zig");
         const is_move = std.mem.eql(u8, type_val.string, "mousemove");
+        // `button` defaults to the primary button only when it is absent.
+        // A present value of the wrong type or outside i32 must not fall
+        // back to that default on a press: it would deliver a left click
+        // for an event the client never described as one, where the
+        // integer values with no Win32 equivalent (the middle button)
+        // are dropped below. A move carries no button to act on, so it
+        // ignores the field entirely, as the protocol documents.
+        const button: i32 = blk: {
+            if (is_move) break :blk 0;
+            if (root.object.get("button")) |_| {
+                const raw = jsonInt(root.object, "button") orelse {
+                    sendError(ws, "mouse event field \"button\" must be an integer");
+                    return;
+                };
+                break :blk std.math.cast(i32, raw) orelse {
+                    sendError(ws, "mouse event field \"button\" is out of range");
+                    return;
+                };
+            }
+            break :blk 0;
+        };
+        const w32 = @import("../win32/constants.zig");
         // A browser reports the middle button as 1, and the guest window has
         // no use for it. Delivering it as the primary button would click
         // wherever the user scrolled, so a button with no Win32 equivalent is
@@ -1367,6 +1405,10 @@ test "the print dialog answer is validated before it reaches the guest" {
         .{ .body = "{\"type\":\"print_chosen\",\"from\":0,\"to\":2}", .expected = null },
         .{ .body = "{\"type\":\"print_chosen\",\"from\":1,\"to\":-1}", .expected = null },
         .{ .body = "{\"type\":\"print_chosen\",\"from\":1,\"to\":2,\"copies\":0}", .expected = null },
+        // A present copies value the callback cannot hold is refused by
+        // name, like `from`/`to`, rather than answered with one copy.
+        .{ .body = "{\"type\":\"print_chosen\",\"from\":1,\"to\":2,\"copies\":4294967296}", .expected = null },
+        .{ .body = "{\"type\":\"print_chosen\",\"from\":1,\"to\":2,\"copies\":\"4\"}", .expected = null },
     };
     for (cases) |case| {
         var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, case.body, .{});
@@ -1503,6 +1545,82 @@ test "endpoints answer an unsupported method with 405 and their Allow list" {
     try std.testing.expect(std.mem.find(u8, response, "\r\nallow: GET, HEAD\r\n") != null);
     try std.testing.expect(std.mem.find(u8, response, "\r\ncontent-type: text/plain; charset=utf-8\r\n") != null);
     try std.testing.expect(std.mem.endsWith(u8, response, "\r\n\r\nMethod not allowed"));
+}
+
+const mouse_recorder = struct {
+    var calls: usize = 0;
+    var last_msg: u32 = 0;
+
+    fn record(msg_id: u32, _: i32, _: i32) void {
+        calls += 1;
+        last_msg = msg_id;
+    }
+};
+
+test "a mouse press with an unusable button is refused, not delivered as a left click" {
+    const previous = renderer.on_mouse_event;
+    defer renderer.on_mouse_event = previous;
+    renderer.on_mouse_event = &mouse_recorder.record;
+
+    const w32 = @import("../win32/constants.zig");
+
+    // Drives one text frame through the real dispatch. The WebSocket is
+    // never opened: `handleSocketMessage` needs only a writer for the
+    // error frame, and the recorder is the assertion that matters.
+    const drive = struct {
+        fn drive(body_in: []const u8) void {
+            var body_buf: [128]u8 = undefined;
+            @memcpy(body_buf[0..body_in.len], body_in);
+            const body = body_buf[0..body_in.len];
+            var out_buf: [8192]u8 = undefined;
+            const stream = std.Io.net.Stream{
+                .socket = .{
+                    .handle = -1,
+                    .address = std.Io.net.IpAddress.parse("127.0.0.1", 0) catch unreachable,
+                },
+            };
+            var w = std.Io.net.Stream.writer(stream, runtime.io(), &out_buf);
+            var ws: std.http.Server.WebSocket = .{
+                .input = undefined,
+                .output = &w.interface,
+                .key = "",
+            };
+            const msg: std.http.Server.WebSocket.SmallMessage = .{
+                .data = body,
+                .opcode = .text,
+            };
+            handleSocketMessage(&ws, std.testing.allocator, msg);
+        }
+    }.drive;
+
+    const refused = [_][]const u8{
+        "{\"type\":\"mousedown\",\"x\":1,\"y\":2,\"button\":\"2\"}",
+        "{\"type\":\"mousedown\",\"x\":1,\"y\":2,\"button\":4294967296}",
+        "{\"type\":\"mouseup\",\"x\":1,\"y\":2,\"button\":-4294967296}",
+    };
+    for (refused) |body| {
+        mouse_recorder.calls = 0;
+        drive(body);
+        try std.testing.expectEqual(@as(usize, 0), mouse_recorder.calls);
+    }
+
+    // An absent button keeps the documented default (the primary button),
+    // and a middle-button integer keeps the documented drop.
+    mouse_recorder.calls = 0;
+    drive("{\"type\":\"mousedown\",\"x\":1,\"y\":2}");
+    try std.testing.expectEqual(@as(usize, 1), mouse_recorder.calls);
+    try std.testing.expectEqual(w32.WM_LBUTTONDOWN, mouse_recorder.last_msg);
+
+    mouse_recorder.calls = 0;
+    drive("{\"type\":\"mousedown\",\"x\":1,\"y\":2,\"button\":1}");
+    try std.testing.expectEqual(@as(usize, 0), mouse_recorder.calls);
+
+    // A move is delivered whatever `button` holds, including a value a
+    // press would refuse: it carries no button to act on.
+    mouse_recorder.calls = 0;
+    drive("{\"type\":\"mousemove\",\"x\":1,\"y\":2,\"button\":\"0\"}");
+    try std.testing.expectEqual(@as(usize, 1), mouse_recorder.calls);
+    try std.testing.expectEqual(w32.WM_MOUSEMOVE, mouse_recorder.last_msg);
 }
 
 test "error responses share one plain-text envelope" {
