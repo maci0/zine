@@ -76,15 +76,169 @@ fn emitPadded(buf: [*]u8, oi: usize, max: usize, width: usize, pad_char: u8, lef
     return o;
 }
 
+/// Exact decimal expansion of a non-negative finite f64: value is
+/// `0.digits * 10^dec_exp` with digits most-significant first. C's `%f`/`%e`
+/// round the exact binary value (round-half-even), whereas Zig's `{d:.prec}`
+/// pads the shortest repr (0.1 at prec 20 reads `0.10000000000000000000`)
+/// and breaks ties away from zero (2.5 -> "3", C -> "2"; 2.675 -> "2.68",
+/// exact binary 2.67499... -> "2.67"). Generation starts from the integer
+/// mantissa and multiplies/divides by 2: an odd division step appends an
+/// exact decimal 5 digit, so the digit array is the exact value, never a
+/// shortest-round-trip approximation.
+const EXACT_MAX_DIGITS = 800;
+
+const ExactDecimal = struct { digits: [EXACT_MAX_DIGITS]u8, len: usize, dec_exp: i32 };
+
+fn exactDecimal(mag: f64) ExactDecimal {
+    const bits: u64 = @bitCast(mag);
+    const exp_field: i64 = @intCast((bits >> 52) & 0x7FF);
+    const frac: u64 = bits & ((@as(u64, 1) << 52) - 1);
+    var mant: u64 = undefined;
+    var e: i32 = undefined;
+    if (exp_field == 0) {
+        mant = frac;
+        e = -1074;
+    } else {
+        mant = frac | (@as(u64, 1) << 52);
+        e = @intCast(exp_field - 1075);
+    }
+    var d: [EXACT_MAX_DIGITS]u8 = undefined;
+    var nd: usize = 0;
+    var t = mant;
+    if (t == 0) {
+        d[0] = 0;
+        nd = 1;
+    }
+    while (t > 0) {
+        d[nd] = @intCast(t % 10);
+        nd += 1;
+        t /= 10;
+    }
+    var exp10: i32 = 0;
+    if (e >= 0) {
+        var k: i32 = 0;
+        while (k < e) : (k += 1) {
+            var carry: u32 = 0;
+            for (d[0..nd]) |*x| {
+                const v: u32 = @as(u32, x.*) * 2 + carry;
+                x.* = @intCast(v % 10);
+                carry = v / 10;
+            }
+            if (carry > 0 and nd < EXACT_MAX_DIGITS) {
+                d[nd] = @intCast(carry);
+                nd += 1;
+            }
+        }
+    } else {
+        var k: i32 = 0;
+        const steps = -e;
+        while (k < steps) : (k += 1) {
+            var rem: u32 = 0;
+            var idx: usize = nd;
+            while (idx > 0) {
+                idx -= 1;
+                const cur: u32 = rem * 10 + d[idx];
+                d[idx] = @intCast(cur / 2);
+                rem = cur % 2;
+            }
+            while (nd > 1 and d[nd - 1] == 0) nd -= 1;
+            if (rem == 1 and nd < EXACT_MAX_DIGITS) {
+                exp10 -= 1;
+                var i: usize = nd;
+                while (i > 0) {
+                    i -= 1;
+                    d[i + 1] = d[i];
+                }
+                d[0] = 5;
+                nd += 1;
+            }
+        }
+    }
+    while (nd > 1 and d[0] == 0) {
+        var i: usize = 0;
+        while (i + 1 < nd) : (i += 1) d[i] = d[i + 1];
+        nd -= 1;
+        exp10 += 1;
+    }
+    var result: ExactDecimal = .{ .digits = undefined, .len = nd, .dec_exp = @as(i32, @intCast(nd)) + exp10 };
+    for (0..nd) |i| result.digits[i] = d[nd - 1 - i];
+    return result;
+}
+
+/// Round an exact expansion to `n` significant digits, ties to even, with
+/// the discarded tail as the sticky bit.
+fn roundExactToSig(ex: *ExactDecimal, n: usize) void {
+    var len = ex.len;
+    while (len > 1 and ex.digits[len - 1] == 0) len -= 1;
+    ex.len = len;
+    if (len <= n or n == 0) return;
+    const first_disc = ex.digits[n];
+    var sticky = false;
+    for (ex.digits[n + 1 .. len]) |dig| {
+        if (dig != 0) sticky = true;
+    }
+    var up = false;
+    if (first_disc > 5 or (first_disc == 5 and sticky)) {
+        up = true;
+    } else if (first_disc == 5 and !sticky and ex.digits[n - 1] % 2 == 1) {
+        up = true;
+    }
+    ex.len = n;
+    if (!up) return;
+    var i: usize = n;
+    var carry = true;
+    while (carry and i > 0) {
+        i -= 1;
+        if (ex.digits[i] == 9) {
+            ex.digits[i] = 0;
+        } else {
+            ex.digits[i] += 1;
+            carry = false;
+        }
+    }
+    if (carry) {
+        // 999.. rounds to 1000..: length and decimal exponent both grow.
+        var j: usize = ex.len;
+        while (j > 0) {
+            j -= 1;
+            ex.digits[j + 1] = ex.digits[j];
+        }
+        ex.digits[0] = 1;
+        ex.len += 1;
+        ex.dec_exp += 1;
+    }
+}
+
+fn emitByte(buf: []u8, idx: *usize, c: u8) void {
+    if (idx.* < buf.len) {
+        buf[idx.*] = c;
+        idx.* += 1;
+    }
+}
+
 /// %f of a non-negative magnitude, with C's "always keep the point under #"
 /// rule handled by the caller-visible `alt` flag.
 fn formatFixed(mag: f64, prec: usize, alt: bool, out: []u8) []u8 {
-    const s = std.mem.print(out, "{d:.[1]}", .{ mag, @as(u8, @intCast(@min(prec, 20))) }) catch return out[0..0];
-    if (alt and prec == 0 and s.len == 1 and s[0] != 'n' and s[0] != 'i') {
-        out[1] = '.';
-        return out[0..2];
+    var ex = exactDecimal(mag);
+    const need_i: i64 = @as(i64, ex.dec_exp) + @as(i64, @intCast(@min(prec, 100000)));
+    if (need_i > 0) roundExactToSig(&ex, @intCast(need_i));
+    var o: usize = 0;
+    if (ex.dec_exp <= 0) {
+        emitByte(out, &o, '0');
+    } else {
+        const int_digits: usize = @intCast(ex.dec_exp);
+        for (0..int_digits) |i| {
+            emitByte(out, &o, if (i < ex.len) '0' + ex.digits[i] else '0');
+        }
     }
-    return s;
+    if (prec > 0 or alt) emitByte(out, &o, '.');
+    for (0..prec) |i| {
+        const pos: i64 = @as(i64, ex.dec_exp) + @as(i64, @intCast(i));
+        var c: u8 = '0';
+        if (pos >= 0 and pos < @as(i64, @intCast(ex.len))) c = '0' + ex.digits[@intCast(pos)];
+        emitByte(out, &o, c);
+    }
+    return out[0..o];
 }
 
 /// Splits "d.dddde[-]k" into its mantissa and exponent parts.
@@ -96,33 +250,47 @@ fn splitSci(s: []const u8) struct { mant: []const u8, exp: i32 } {
     };
 }
 
+/// Decimal exponent of a magnitude rounded to `prec + 1` significant
+/// digits (the `%e` exponent), from the exact expansion.
+fn exactSciExp(mag: f64, prec: usize) i32 {
+    var ex = exactDecimal(mag);
+    if (ex.len == 1 and ex.digits[0] == 0) return 0;
+    roundExactToSig(&ex, prec + 1);
+    return ex.dec_exp - 1;
+}
+
 /// %e/%E: a mantissa in [1, 10) and an explicitly signed exponent of at least
 /// two digits, which is what C prints and what Zig's `{e}` does not.
 fn formatSci(mag: f64, prec: usize, upper: bool, alt: bool, out: []u8) []u8 {
-    var nb: [64]u8 = undefined;
-    const s = std.mem.print(&nb, "{e:.[1]}", .{ mag, @as(u8, @intCast(@min(prec, 20))) }) catch return out[0..0];
-    const parts = splitSci(s);
-    var mant = parts.mant;
-    if (alt and prec == 0 and mant.len == 1) {
-        out[0] = mant[0];
-        out[1] = '.';
-        mant = out[0..2];
-    } else {
-        @memcpy(out[0..mant.len], mant);
+    var ex = exactDecimal(mag);
+    roundExactToSig(&ex, prec + 1);
+    var o: usize = 0;
+    const d0: u8 = if (ex.len > 0) ex.digits[0] else 0;
+    emitByte(out, &o, '0' + d0);
+    if (prec > 0 or alt) emitByte(out, &o, '.');
+    for (0..prec) |i| {
+        emitByte(out, &o, '0' + if (i + 1 < ex.len) ex.digits[i + 1] else 0);
     }
-    var o = mant.len;
-    out[o] = if (upper) 'E' else 'e';
-    o += 1;
-    out[o] = if (parts.exp < 0) '-' else '+';
-    o += 1;
-    const exp_abs: u32 = @intCast(if (parts.exp < 0) -parts.exp else parts.exp);
-    o += (std.mem.print(out[o..], "{d}", .{exp_abs}) catch return out[0..o]).len;
-    if (exp_abs < 10) {
-        // Two exponent digits minimum; inserting one shifts the rest right.
-        var i = o;
-        while (i > mant.len + 2) : (i -= 1) out[i] = out[i - 1];
-        out[mant.len + 2] = '0';
-        o += 1;
+    emitByte(out, &o, if (upper) 'E' else 'e');
+    const exp: i32 = if (ex.len == 1 and ex.digits[0] == 0) 0 else ex.dec_exp - 1;
+    emitByte(out, &o, if (exp < 0) '-' else '+');
+    var aexp: u32 = if (exp < 0) @intCast(-@as(i64, exp)) else @intCast(exp);
+    var tmp_rev: [12]u8 = undefined;
+    var tn: usize = 0;
+    if (aexp == 0) {
+        tmp_rev[0] = '0';
+        tn = 1;
+    }
+    while (aexp > 0) {
+        tmp_rev[tn] = '0' + @as(u8, @intCast(aexp % 10));
+        tn += 1;
+        aexp /= 10;
+    }
+    if (tn == 1) emitByte(out, &o, '0');
+    var ri: usize = tn;
+    while (ri > 0) {
+        ri -= 1;
+        emitByte(out, &o, tmp_rev[ri]);
     }
     return out[0..o];
 }
@@ -131,9 +299,7 @@ fn formatSci(mag: f64, prec: usize, upper: bool, alt: bool, out: []u8) []u8 {
 /// dropped unless '#' asked to keep them.
 fn formatGeneral(mag: f64, prec_in: usize, upper: bool, alt: bool, out: []u8) []u8 {
     const p: usize = if (prec_in == 0) 1 else prec_in;
-    var nb: [64]u8 = undefined;
-    const probe = std.mem.print(&nb, "{e:.[1]}", .{ mag, @as(u8, @intCast(@min(p - 1, 20))) }) catch return out[0..0];
-    const exp = splitSci(probe).exp;
+    const exp = exactSciExp(mag, p - 1);
     var text: []u8 = undefined;
     if (exp < -4 or exp >= @as(i32, @intCast(p)))
         text = formatSci(mag, p - 1, upper, alt, out)
@@ -300,6 +466,9 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
                     // and an explicit one (including ".0") prints exactly
                     // that many, so "$%.0f" of 3.5 reads "4" and not "3.5".
                     const prec: usize = if (precision_given) @min(precision, 20) else 6;
+                    // The exact %f of a huge magnitude (1e300 needs 309
+                    // integer digits) exceeds the old 512-byte scratch only
+                    // at the margins; 1200 covers 309 + precision + exponent.
                     const sign: ?u8 = if (val < 0 or std.math.signbit(val))
                         '-'
                     else if (force_sign)
@@ -309,7 +478,7 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
                     else
                         null;
                     const mag = if (val < 0) -val else val;
-                    var nb: [512]u8 = undefined;
+                    var nb: [1200]u8 = undefined;
                     const text: []const u8 = if (std.math.isNan(mag) or std.math.isInf(mag))
                         // Neither has a C exponent form, so it passes through
                         // spelled out, with the sign in the field.
@@ -995,4 +1164,39 @@ test "sscanf integer conversions honour length modifiers and %i base prefixes" {
     try testing.expectEqual(@as(u64, 0xff), std.mem.readInt(u64, page[8..16], .little));
     try testing.expectEqual(@as(u32, 0o755), word(page, 16));
     try testing.expectEqual(@as(u32, 4000000000), word(page, 20));
+}
+
+test "vsnprintf float conversions round the exact binary value, ties to even" {
+    var buf: [1200]u8 = undefined;
+    const check = struct {
+        fn run(out_buf: []u8, fmt: [*:0]const u8, v: f64) []u8 {
+            const bits: u64 = @bitCast(v);
+            var a = [_]u32{ @truncate(bits), @truncate(bits >> 32) };
+            return out_buf[0..x86_vsnprintf(out_buf.ptr, out_buf.len, fmt, @intFromPtr(&a))];
+        }
+    }.run;
+    // Exact ties go to the even neighbour, as C printf does; Zig's
+    // shortest-repr formatting broke them away from zero.
+    try std.testing.expectEqualStrings("0", check(&buf, "%.0f", 0.5));
+    try std.testing.expectEqualStrings("2", check(&buf, "%.0f", 1.5));
+    try std.testing.expectEqualStrings("2", check(&buf, "%.0f", 2.5));
+    try std.testing.expectEqualStrings("4", check(&buf, "%.0f", 3.5));
+    try std.testing.expectEqualStrings("4", check(&buf, "%.0f", 4.5));
+    try std.testing.expectEqualStrings("0.12", check(&buf, "%.2f", 0.125));
+    try std.testing.expectEqualStrings("0.38", check(&buf, "%.2f", 0.375));
+    // The exact binary value, not the shortest repr: 2.675 is stored below
+    // the decimal, 0.1 is stored above it.
+    try std.testing.expectEqualStrings("2.67", check(&buf, "%.2f", 2.675));
+    try std.testing.expectEqualStrings("1.00", check(&buf, "%.2f", 1.005));
+    try std.testing.expectEqualStrings("0.10000000000000000555", check(&buf, "%.20f", 0.1));
+    try std.testing.expectEqualStrings("2e+00", check(&buf, "%.0e", 2.5));
+    try std.testing.expectEqualStrings("4e+00", check(&buf, "%.0e", 3.5));
+    try std.testing.expectEqualStrings("0.000000e+00", check(&buf, "%e", 0.0));
+    // %g picks its form from the exponent after rounding: 999.9 at three
+    // significant digits rounds to 1000, which belongs in exponent form.
+    try std.testing.expectEqualStrings("1e+03", check(&buf, "%.3g", 999.9));
+    try std.testing.expectEqualStrings("100", check(&buf, "%.3g", 99.99));
+    // The '#' point rule survives the exact path.
+    try std.testing.expectEqualStrings("2.", check(&buf, "%#.0f", 2.5));
+    try std.testing.expectEqualStrings("0.e+00", check(&buf, "%#.0e", 0.0));
 }

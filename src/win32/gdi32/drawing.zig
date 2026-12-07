@@ -838,10 +838,18 @@ pub fn Ellipse(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callcon
 
     if (rx <= 0 or ry <= 0) return 1;
 
+    // The scan counter is i64: with ry at INT32_MAX (a full-height guest
+    // rectangle) an i32 `y_off += 1` past ry overflows and traps.
+    // Intersecting the span with the surface first also keeps a gigantic
+    // ellipse from scanning billions of off-screen rows; rows outside the
+    // framebuffer cannot draw anything.
+    const row_lo: i64 = @max(-@as(i64, ry), @as(i64, -cy));
+    const row_hi: i64 = @min(@as(i64, ry), @as(i64, fb.h) - 1 - cy);
+
     // Fill using scanlines
     if (!brush_null) {
-        var y_off: i32 = -ry;
-        while (y_off <= ry) : (y_off += 1) {
+        var y_off = row_lo;
+        while (y_off <= row_hi) : (y_off += 1) {
             // x^2/rx^2 + y^2/ry^2 = 1 → x = rx * sqrt(1 - y^2/ry^2)
             const yf: f64 = @floatFromInt(y_off);
             const ryf: f64 = @floatFromInt(ry);
@@ -855,21 +863,22 @@ pub fn Ellipse(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callcon
             // cx ± x_span stays inside [left, right], but twice the span can
             // exceed i32 for a full-width rectangle.
             const span: i32 = @intCast(@min(@as(i64, x_span) * 2 + 1, std.math.maxInt(i32)));
-            fb.fillRect(cx - x_span, cy + y_off, span, 1, brush_color);
+            fb.fillRect(cx - x_span, @intCast(@as(i64, cy) + y_off), span, 1, brush_color);
         }
     }
 
     // Draw outline using midpoint algorithm (simplified: draw 4 border pixels per step)
-    var y_off: i32 = -ry;
-    while (y_off <= ry) : (y_off += 1) {
+    var y_off = row_lo;
+    while (y_off <= row_hi) : (y_off += 1) {
         const yf: f64 = @floatFromInt(y_off);
         const ryf: f64 = @floatFromInt(ry);
         const rxf: f64 = @floatFromInt(rx);
         const ratio = 1.0 - (yf * yf) / (ryf * ryf);
         if (ratio < 0) continue;
         const x_span: i32 = @intFromFloat(rxf * @sqrt(ratio));
-        fb.setPixel(cx + x_span, cy + y_off, pen_color);
-        fb.setPixel(cx - x_span, cy + y_off, pen_color);
+        const yy: i32 = @intCast(@as(i64, cy) + y_off);
+        fb.setPixel(cx + x_span, yy, pen_color);
+        fb.setPixel(cx - x_span, yy, pen_color);
     }
 
     if (fb.is_screen) renderer.markScreenDirty();
@@ -914,8 +923,13 @@ pub fn Polygon(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
             if (pts[i].y < min_y) min_y = pts[i].y;
             if (pts[i].y > max_y) max_y = pts[i].y;
         }
-        var scan_y = min_y;
-        while (scan_y <= max_y) : (scan_y += 1) {
+        // i64 counter: `scan_y += 1` past INT32_MAX would overflow, and
+        // rows outside the surface cannot draw; intersecting with the
+        // framebuffer keeps a full-height polygon off billions of rows.
+        var scan_y_i64: i64 = @max(@as(i64, min_y), 0);
+        const scan_hi: i64 = @min(@as(i64, max_y), @as(i64, fb.h) - 1);
+        while (scan_y_i64 <= scan_hi) : (scan_y_i64 += 1) {
+            const scan_y: i32 = @intCast(scan_y_i64);
             // Count intersections with each edge
             var min_x: i32 = 10000;
             var max_x: i32 = -10000;
@@ -1194,4 +1208,52 @@ test "StretchBlt: negative source origin is a no-op" {
     const rc = StretchBlt(0xCAFE0004, 0, 0, 2, 2, 0xCAFE0003, -4, -4, 1, 1);
     try testing.expectEqual(@as(i32, 1), rc);
     for (dest_px) |px| try testing.expectEqual(@as(u32, 0), px);
+}
+
+test "Ellipse: a full-range guest rectangle returns instead of overflowing the scan counter" {
+    const gdi = @import("../gdi32.zig");
+    const saved_objects = gdi.gdi_objects;
+    const saved_object_count = gdi.gdi_object_count;
+    const saved_dcs = gdi.dc_entries;
+    const saved_dc_count = gdi.dc_count;
+    defer {
+        gdi.gdi_objects = saved_objects;
+        gdi.gdi_object_count = saved_object_count;
+        gdi.dc_entries = saved_dcs;
+        gdi.dc_count = saved_dc_count;
+    }
+    var px = [_]u32{0xFF000000};
+    _ = gdi.registerDib(0xBEEF0010, @intFromPtr(&px), 1, 1, 32, 0, false);
+    try testing.expect(gdi.registerDc(0xCAFE0010));
+    gdi.bindDcBitmap(0xCAFE0010, 0xBEEF0010);
+    // ry is INT32_MAX here; the old i32 counter trapped on y_off += 1.
+    const rc = Ellipse(0xCAFE0010, std.math.minInt(i32), std.math.minInt(i32), std.math.maxInt(i32), std.math.maxInt(i32));
+    try testing.expectEqual(@as(i32, 1), rc);
+    const rc2 = Ellipse(0xCAFE0010, 0, 0, 1, 1);
+    try testing.expectEqual(@as(i32, 1), rc2);
+}
+
+test "Polygon: a full-range guest polygon returns instead of overflowing the scan counter" {
+    const gdi = @import("../gdi32.zig");
+    const saved_objects = gdi.gdi_objects;
+    const saved_object_count = gdi.gdi_object_count;
+    const saved_dcs = gdi.dc_entries;
+    const saved_dc_count = gdi.dc_count;
+    defer {
+        gdi.gdi_objects = saved_objects;
+        gdi.gdi_object_count = saved_object_count;
+        gdi.dc_entries = saved_dcs;
+        gdi.dc_count = saved_dc_count;
+    }
+    var px = [_]u32{0xFF000000};
+    _ = gdi.registerDib(0xBEEF0011, @intFromPtr(&px), 1, 1, 32, 0, false);
+    try testing.expect(gdi.registerDc(0xCAFE0011));
+    gdi.bindDcBitmap(0xCAFE0011, 0xBEEF0011);
+    const pts = [_]w32.POINT{
+        .{ .x = 0, .y = std.math.minInt(i32) },
+        .{ .x = 0, .y = std.math.maxInt(i32) },
+        .{ .x = 1, .y = 0 },
+    };
+    const rc = Polygon(0xCAFE0011, @intFromPtr(&pts), 3);
+    try testing.expectEqual(@as(i32, 1), rc);
 }

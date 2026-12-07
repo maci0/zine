@@ -214,21 +214,33 @@ fn formatRadix(value: u32, radix: u8, out: []u8) []const u8 {
 
 /// Implementation status: Partially implemented
 pub fn strtoul(str_ptr: usize, end_ptr: usize, radix: i32) callconv(.c) u32 {
-    if (str_ptr == 0) return 0;
+    // Saturate instead of overflowing: a long digit run keeps consuming
+    // and pins the result at ULONG_MAX, which is what the C library
+    // reports. Wrapping arithmetic would fold "99999999999" to a small
+    // positive value.
+    const parsed = parseStrtoul(str_ptr, end_ptr, radix);
+    const final_val = if (parsed.negative) ~parsed.magnitude +% 1 else parsed.magnitude;
+    if (trace.enable_tracing) trace.print("MSVCRT: strtoul('{s}', {d}) -> {d}\n", .{ trace.c_span(str_ptr), radix, final_val });
+    return final_val;
+}
+
+/// Signed counterpart of `strtoul`: same parsing, but the magnitude
+/// saturates at the `long` edges instead of wrapping. A bit-cast of the
+/// unsigned result folds "99999999999" to 1215752191 and "-99999999999" to
+/// 1; C requires LONG_MAX and LONG_MIN. Exposing the sign and the saturated
+/// flag from the unsigned parse keeps `end_ptr` behaviour identical.
+fn parseStrtoul(str_ptr: usize, end_ptr: usize, radix: i32) struct { magnitude: u32, negative: bool, saturated: bool } {
+    if (str_ptr == 0) return .{ .magnitude = 0, .negative = false, .saturated = false };
     const str = @as([*:0]const u8, @ptrFromInt(trace.addr(str_ptr)));
     var i: usize = 0;
     while (std.ascii.isWhitespace(str[i])) i += 1;
-    var sign: i32 = 1;
+    var negative = false;
     if (str[i] == '-') {
-        sign = -1;
+        negative = true;
         i += 1;
     } else if (str[i] == '+') i += 1;
 
-    // A radix outside 2..36 has no digit set to convert with; C falls back to
-    // base 10, and a value too large for u8 to hold must not trap the cast.
     var r: u8 = if (radix >= 2 and radix <= 36) @intCast(radix) else 10;
-    // A "0x" prefix alone converts nothing; a leading "0" is a complete octal
-    // digit, so "0" and "00" must count as parsed and advance end_ptr past it.
     var parsed = false;
     if (radix == 0) {
         if (str[i] == '0' and (str[i + 1] == 'x' or str[i + 1] == 'X')) {
@@ -242,28 +254,48 @@ pub fn strtoul(str_ptr: usize, end_ptr: usize, radix: i32) callconv(.c) u32 {
     } else if (r == 16 and str[i] == '0' and (str[i + 1] == 'x' or str[i + 1] == 'X')) i += 2;
 
     var val: u32 = 0;
+    var saturated = false;
     while (str[i] != 0) : (i += 1) {
         const digit = std.fmt.charToDigit(str[i], r) catch break;
-        // Saturate instead of overflowing: a long digit run keeps consuming
-        // and pins the result at ULONG_MAX, which is what the C library
-        // reports. Wrapping arithmetic would fold "99999999999" to a small
-        // positive value.
-        const scaled = std.math.mul(u32, val, r) catch std.math.maxInt(u32);
-        val = std.math.add(u32, scaled, digit) catch std.math.maxInt(u32);
+        if (!saturated) {
+            const scaled = std.math.mul(u32, val, r) catch {
+                saturated = true;
+                val = std.math.maxInt(u32);
+                parsed = true;
+                continue;
+            };
+            val = std.math.add(u32, scaled, digit) catch {
+                saturated = true;
+                val = std.math.maxInt(u32);
+                parsed = true;
+                continue;
+            };
+        }
         parsed = true;
     }
     if (end_ptr != 0) {
         const end_val: u32 = @truncate(if (parsed) str_ptr + i else str_ptr);
         @as(*u32, @ptrFromInt(trace.addr(end_ptr))).* = end_val;
     }
-    const final_val = if (sign == -1) ~val +% 1 else val;
-    if (trace.enable_tracing) trace.print("MSVCRT: strtoul('{s}', {d}) -> {d}\n", .{ trace.c_span(str_ptr), radix, final_val });
-    return final_val;
+    return .{ .magnitude = val, .negative = negative, .saturated = saturated };
+}
+
+fn signedFromStrtoul(str_ptr: usize, end_ptr: usize, radix: i32) i32 {
+    const parsed = parseStrtoul(str_ptr, end_ptr, radix);
+    const limit: u32 = if (parsed.negative) 0x8000_0000 else std.math.maxInt(i32);
+    if (parsed.saturated or parsed.magnitude > limit) {
+        return if (parsed.negative) std.math.minInt(i32) else std.math.maxInt(i32);
+    }
+    if (parsed.negative) {
+        if (parsed.magnitude == 0x8000_0000) return std.math.minInt(i32);
+        return -@as(i32, @intCast(parsed.magnitude));
+    }
+    return @intCast(parsed.magnitude);
 }
 
 /// Implementation status: Partially implemented
 pub fn strtol(str_ptr: usize, end_ptr: usize, radix: i32) callconv(.c) i32 {
-    const val = @as(i32, @bitCast(strtoul(str_ptr, end_ptr, radix)));
+    const val = signedFromStrtoul(str_ptr, end_ptr, radix);
     if (trace.enable_tracing) {
         trace.print("MSVCRT: strtol('{s}', {d}) -> {d}\n", .{ trace.c_span(str_ptr), radix, val });
     }
@@ -272,7 +304,7 @@ pub fn strtol(str_ptr: usize, end_ptr: usize, radix: i32) callconv(.c) i32 {
 
 /// Implementation status: Partially implemented
 pub fn atoi(str_ptr: usize) callconv(.c) i32 {
-    const val = @as(i32, @bitCast(strtoul(str_ptr, 0, 10)));
+    const val = signedFromStrtoul(str_ptr, 0, 10);
     if (trace.enable_tracing) {
         if (str_ptr != 0) {
             trace.print("MSVCRT: atoi('{s}') -> {d} from {x}\n", .{ trace.c_span(str_ptr), val, @returnAddress() });
@@ -700,7 +732,68 @@ pub fn iscntrl(c: i32) callconv(.c) i32 {
 }
 
 pub fn atof(str: [*:0]const u8) callconv(.c) f64 {
-    return std.fmt.parseFloat(f64, std.mem.span(str)) catch 0.0;
+    const s = std.mem.span(str);
+    var i: usize = 0;
+    while (i < s.len and std.ascii.isWhitespace(s[i])) i += 1;
+    // C's strtod consumes the longest valid numeric prefix: "3.5abc" is 3.5,
+    // "  -2.5xyz" is -2.5, and "1e" is 1.0 (the dangling exponent is not part
+    // of the number). Feeding the whole string to parseFloat rejected all
+    // of those to 0.0. Find that prefix, then let parseFloat convert it;
+    // back off over a trailing incomplete exponent or hex exponent.
+    var j = i;
+    if (j < s.len and (s[j] == '+' or s[j] == '-')) j += 1;
+    const rest = s[j..];
+    // inf/infinity/nan[(...)] are the longest valid spellings parseFloat
+    // accepts whole; anything shorter ("infi", "nan(") converts nothing.
+    // parseFloat already handles the full forms, so try the remainder first
+    // in that case, extending only as far as it accepts.
+    if (std.ascii.eqlIgnoreCase(rest, "inf") or std.ascii.eqlIgnoreCase(rest, "infinity") or
+        std.ascii.eqlIgnoreCase(rest, "nan"))
+    {
+        return std.fmt.parseFloat(f64, s[i..]) catch 0.0;
+    }
+    var end = j;
+    var seen_digit = false;
+    if (rest.len >= 2 and rest[0] == '0' and (rest[1] == 'x' or rest[1] == 'X')) {
+        // Hex float: hex digits with an optional binary exponent. A bare
+        // "0x" converts the leading 0 only ("0x" -> 0, end at 'x').
+        var k = j + 2;
+        var hex_digit = false;
+        while (k < s.len and std.ascii.isHex(s[k])) : (k += 1) hex_digit = true;
+        if (k < s.len and s[k] == '.') {
+            var m = k + 1;
+            var frac_digit = false;
+            while (m < s.len and std.ascii.isHex(s[m])) : (m += 1) frac_digit = true;
+            if (hex_digit or frac_digit) {
+                k = m;
+                hex_digit = true;
+            }
+        }
+        if (!hex_digit) return if (j > i) @as(f64, 0.0) else 0.0;
+        end = k;
+        if (end < s.len and (s[end] == 'p' or s[end] == 'P')) {
+            var m = end + 1;
+            if (m < s.len and (s[m] == '+' or s[m] == '-')) m += 1;
+            var exp_digit = false;
+            while (m < s.len and std.ascii.isDigit(s[m])) : (m += 1) exp_digit = true;
+            if (exp_digit) end = m;
+        }
+        if (std.fmt.parseFloat(f64, s[i..end])) |v| return v else |_| return 0.0;
+    }
+    while (end < s.len and std.ascii.isDigit(s[end])) : (end += 1) seen_digit = true;
+    if (end < s.len and s[end] == '.') {
+        end += 1;
+        while (end < s.len and std.ascii.isDigit(s[end])) : (end += 1) seen_digit = true;
+    }
+    if (!seen_digit) return 0.0;
+    if (end < s.len and (s[end] == 'e' or s[end] == 'E')) {
+        var m = end + 1;
+        if (m < s.len and (s[m] == '+' or s[m] == '-')) m += 1;
+        var exp_digit = false;
+        while (m < s.len and std.ascii.isDigit(s[m])) : (m += 1) exp_digit = true;
+        if (exp_digit) end = m;
+    }
+    return std.fmt.parseFloat(f64, s[i..end]) catch 0.0;
 }
 
 /// _strlwr. Folds CP1252 bytes through the same mapping tolower applies, so
@@ -1020,15 +1113,40 @@ test "strtoul saturates a long digit run and rejects a bad radix" {
     // A radix with no digit set converts as base 10 instead of trapping.
     try std.testing.expectEqual(@as(u32, 42), strtoul(@intFromPtr("42"), 0, 300));
     try std.testing.expectEqual(@as(u32, 10), strtoul(@intFromPtr("10"), 0, 1));
-    // Negation still applies to the saturated value, so the result is the
-    // two's complement of ULONG_MAX rather than a clamp at LONG_MIN.
-    try std.testing.expectEqual(@as(i32, 1), strtol(@intFromPtr("-99999999999"), 0, 10));
+    // The signed conversion saturates at the long edges instead of folding
+    // the saturated ULONG_MAX back through a bit-cast.
+    try std.testing.expectEqual(std.math.maxInt(i32), strtol(@intFromPtr("99999999999"), 0, 10));
+    try std.testing.expectEqual(std.math.minInt(i32), strtol(@intFromPtr("-99999999999"), 0, 10));
+    try std.testing.expectEqual(std.math.maxInt(i32), strtol(@intFromPtr("2147483648"), 0, 10));
+    try std.testing.expectEqual(std.math.minInt(i32), strtol(@intFromPtr("-2147483648"), 0, 10));
+    try std.testing.expectEqual(std.math.minInt(i32), strtol(@intFromPtr("-2147483649"), 0, 10));
+    try std.testing.expectEqual(std.math.maxInt(i32), atoi(@intFromPtr("99999999999")));
+    try std.testing.expectEqual(std.math.minInt(i32), atoi(@intFromPtr("-99999999999")));
 }
 
 test "atof parses a float and yields zero for junk" {
     try std.testing.expectApproxEqAbs(@as(f64, 3.5), atof("3.5"), 1e-12);
     try std.testing.expectApproxEqAbs(@as(f64, -0.25), atof("-0.25"), 1e-12);
     try std.testing.expectEqual(@as(f64, 0.0), atof("not a number"));
+    // strtod consumes the longest valid prefix: trailing junk, leading
+    // blanks, and a dangling exponent must not zero the conversion.
+    try std.testing.expectApproxEqAbs(@as(f64, 3.5), atof("3.5abc"), 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 3.5), atof("  3.5"), 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, -2.5), atof("  -2.5xyz"), 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), atof("1e"), 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), atof("1e+"), 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 5.0), atof("5e-"), 1e-12);
+    try std.testing.expectEqual(@as(f64, 0.0), atof(".e3"));
+    try std.testing.expectEqual(@as(f64, 0.0), atof("."));
+    try std.testing.expectEqual(@as(f64, 0.0), atof("+"));
+    try std.testing.expectApproxEqAbs(@as(f64, 16.0), atof("0x10"), 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 3.0), atof("0x1.8p1"), 1e-12);
+    try std.testing.expectEqual(@as(f64, 0.0), atof("0x"));
+    try std.testing.expect(std.math.isPositiveInf(atof("inf")));
+    try std.testing.expect(std.math.isPositiveInf(atof("infinity")));
+    try std.testing.expect(std.math.isNegativeInf(atof("-inf")));
+    try std.testing.expect(std.math.isNan(atof("nan")));
+    try std.testing.expectApproxEqAbs(@as(f64, 1.0), atof("1_000"), 1e-12);
 }
 
 // --- wide strings ---
