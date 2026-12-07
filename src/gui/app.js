@@ -1,5 +1,21 @@
 'use strict';
 
+// A failed chunk must say so instead of leaving a blank window: if van.min.js
+// fails, this script never runs and the handler below it never attaches, so
+// register for both scripts before anything dereferences `van`. The status
+// line is in the document, so it is reachable here; `statusEl` is not yet.
+for (const id of ['asset-van', 'asset-app']) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('error', () => {
+        const status = document.getElementById('status');
+        if (status) {
+            status.textContent = 'Failed to load ' + el.dataset.name + '. Reload the page to try again.';
+            status.classList.add('error');
+            status.style.display = 'block';
+        }
+    });
+}
+
 const {div, span, button, input, select, option, label, fieldset, legend,
        p, u, textarea, img} = van.tags;
 
@@ -19,7 +35,6 @@ document.getElementById('dialog-close-button').addEventListener('click', () => c
 document.getElementById('tray-volume').addEventListener('click', (e) => toggleVolumePopup(e));
 document.getElementById('volume-slider').addEventListener('input', (e) => onVolumeSliderChange(e.target.value));
 document.getElementById('volume-mute').addEventListener('change', (e) => onMuteToggle(e.target.checked));
-for (const id of ['asset-van', 'asset-app']) { const el = document.getElementById(id); if (el) el.addEventListener('error', () => { statusEl.textContent = 'Failed to load ' + el.dataset.name + '. Reload the page to try again.'; statusEl.classList.add('error'); statusEl.style.display = 'block'; }); }
 
 // The host status line has no window of its own, so a message that only
 // matters for a moment goes away on a timer. That timer must not outlive its

@@ -195,7 +195,7 @@ fn neutralizeControlChars(src: []const u8, dst: []u8) []const u8 {
     // it and the copy loop (a byte at a time) is skipped.
     var has_control = false;
     for (src) |c| {
-        if (c < 0x20 and c != '\n' and c != '\t') {
+        if (c < 0x20 and c != '\t') {
             has_control = true;
             break;
         }
