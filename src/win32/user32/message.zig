@@ -535,9 +535,15 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             return 1;
         },
         0x000D => { // WM_GETTEXT
-            return user32.copyAnsiToGuest(renderer.editTextSlice(), @as(usize, @bitCast(lParam)), @intCast(wParam));
+            const text = renderer.copyEditText(runtime.gpa());
+            defer if (text.len > 0) runtime.gpa().free(text);
+            return user32.copyAnsiToGuest(text, @as(usize, @bitCast(lParam)), @intCast(wParam));
         },
-        0x000E => return user32.ansiLen(renderer.editTextSlice()), // WM_GETTEXTLENGTH
+        0x000E => {
+            const text = renderer.copyEditText(runtime.gpa());
+            defer if (text.len > 0) runtime.gpa().free(text);
+            return user32.ansiLen(text);
+        },
         0x00B0 => { // EM_GETSEL: write (start, end) — wParam=start*, lParam=end*
             if (wParam != 0) {
                 @as(*align(1) u32, @ptrFromInt(trace.addr(wParam))).* =
@@ -557,7 +563,8 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             const str = if (lParam != 0) trace.c_span(@as(usize, @bitCast(lParam))) else "";
             const s = @max(user32.edit_sel_start, 0);
             const e = @min(@max(user32.edit_sel_end, s), text_len);
-            const text = renderer.editTextSlice();
+            const text = renderer.copyEditText(runtime.gpa());
+            defer if (text.len > 0) runtime.gpa().free(text);
             var buf: [16384]u8 = undefined;
             const head_len = @min(@as(usize, @intCast(s)), text.len);
             const tail_len = if (e <= @as(i32, @intCast(text.len))) text.len - @as(usize, @intCast(e)) else 0;
@@ -582,7 +589,8 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             const s = @max(user32.edit_sel_start, 0);
             const e = @min(@max(user32.edit_sel_end, s), text_len);
             if (e > s) {
-                const text = renderer.editTextSlice();
+                const text = renderer.copyEditText(runtime.gpa());
+                defer if (text.len > 0) runtime.gpa().free(text);
                 renderer.setClipboard(text[@intCast(s)..@intCast(e)]);
             }
             return 1;
@@ -629,9 +637,10 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             const s = @max(user32.edit_sel_start, 0);
             const e = @min(@max(user32.edit_sel_end, s), text_len);
             if (lParam != 0 and e > s) {
-                const text = renderer.editTextSlice();
+                const text = renderer.copyEditText(runtime.gpa());
+                defer if (text.len > 0) runtime.gpa().free(text);
                 const dst: [*]u8 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
-                const n = @as(usize, @intCast(e - s));
+                const n = @min(@as(usize, @intCast(e - s)), text.len - @as(usize, @intCast(s)));
                 @memcpy(dst[0..n], text[@intCast(s)..][0..n]);
                 dst[n] = 0;
                 return @intCast(n);
@@ -649,9 +658,10 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
                 const s = @max(cp_min, 0);
                 const e = @min(@max(cp_max, s), text_len);
                 if (dst_ptr != 0 and e > s) {
-                    const text = renderer.editTextSlice();
+                    const text = renderer.copyEditText(runtime.gpa());
+                    defer if (text.len > 0) runtime.gpa().free(text);
                     const dst: [*]u8 = @ptrFromInt(trace.addr(dst_ptr));
-                    const n = @as(usize, @intCast(e - s));
+                    const n = @min(@as(usize, @intCast(e - s)), text.len - @as(usize, @intCast(s)));
                     @memcpy(dst[0..n], text[@intCast(s)..][0..n]);
                     dst[n] = 0;
                     return @intCast(n);
@@ -666,7 +676,8 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             if (wParam != 0 and lParam != 0) {
                 const gt: [*]const u8 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
                 const cb = @as(*align(1) const u32, @ptrCast(gt + 0)).*;
-                const text = renderer.editTextSlice();
+                const text = renderer.copyEditText(runtime.gpa());
+                defer if (text.len > 0) runtime.gpa().free(text);
                 const n = @min(text.len, @as(usize, cb) -% 1);
                 const dst: [*]u8 = @ptrFromInt(trace.addr(wParam));
                 @memcpy(dst[0..n], text[0..n]);

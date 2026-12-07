@@ -394,7 +394,9 @@ fn device_GetDeviceState_keyboard(cbData: u32, lpvData: usize) i32 {
     const renderer = @import("../gui/renderer.zig");
     const buf = @as([*]u8, @ptrFromInt(lpvData));
     const copy_len = @min(cbData, @as(u32, 256));
+    renderer.input_mutex.lock();
     @memcpy(buf[0..copy_len], renderer.keyboard_state[0..copy_len]);
+    renderer.input_mutex.unlock();
     if (copy_len < cbData) {
         @memset(buf[copy_len..cbData], 0);
     }

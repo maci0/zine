@@ -134,12 +134,27 @@ fn enqueue(cmd: Command) void {
 
 fn drainQueue() void {
     while (true) {
+        // Take the slot under `queue_mutex` (the same lock every enqueue
+        // holds while writing `cmd_queue[w]` and publishing via
+        // `cmd_write`), and copy the command out before releasing it.
+        // Advancing `cmd_read` without the lock let a concurrent enqueue
+        // reuse the slot after the copy but while `processCommand` /
+        // `freeCommandPayload` still read the local copy — safe — except
+        // the slot copy itself raced the writer's store to the same slot
+        // when the ring wrapped: the drain could copy a half-written
+        // command (torn slice ptr/len) and free the new command's payload
+        // while the guest thread still owned it. Holding the lock only for
+        // the copy keeps process/free outside the critical section.
+        queue_mutex.lock();
         const r = cmd_read.load(.acquire);
         const w = cmd_write.load(.acquire);
-        if (r == w) break;
-
+        if (r == w) {
+            queue_mutex.unlock();
+            break;
+        }
         const cmd = cmd_queue[r];
         cmd_read.store((r + 1) % QUEUE_SIZE, .release);
+        queue_mutex.unlock();
 
         if (build_options.use_fltk) {
             processCommand(cmd);

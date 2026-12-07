@@ -6,6 +6,7 @@ const user32 = @import("../user32.zig");
 const kernel32 = @import("../kernel32.zig");
 const gdi32 = @import("../gdi32.zig");
 const renderer = @import("../../gui/renderer.zig");
+const runtime = @import("../../runtime.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../calling_convention.zig");
 
@@ -1416,13 +1417,14 @@ pub fn stub_FindWindowA(lpClassName: usize, lpWindowName: usize) callconv(w32cc.
 /// The text the window-text APIs report for `hWnd`, or null when the window
 /// has none. GetWindowTextA and GetWindowTextLengthA both read it, so sizing a
 /// buffer with the length API and filling it with the text API cannot disagree.
+fn isEditHwnd(hWnd: usize) bool {
+    return hWnd == user32.edit_hwnd or hWnd == user32.rich_edit_hwnd;
+}
+
 fn windowText(hWnd: usize) ?[]const u8 {
-    // EDIT/RichEdit control: the shared edit buffer (synced from the frontend
-    // textarea and WM_CHAR inserts).
-    if (hWnd == user32.edit_hwnd or hWnd == user32.rich_edit_hwnd) {
-        const text = renderer.editTextSlice();
-        return if (text.len > 0) text else null;
-    }
+    // EDIT/RichEdit is not served here: its buffer is replaced by backend
+    // threads, so callers copy it out via `copyEditText` (see below) instead
+    // of borrowing a slice a concurrent `text_sync` can free.
     // Main window: the cached title (set via CreateWindowEx/SetWindowText).
     if (hWnd == user32.global_hwnd or hWnd == 0) {
         if (user32.main_window_title_len > 0) {
@@ -1438,6 +1440,16 @@ fn windowText(hWnd: usize) ?[]const u8 {
 }
 
 pub fn stub_GetWindowTextA(hWnd: usize, lpString: usize, nMaxCount: i32) callconv(w32cc.WINAPI) i32 {
+    if (isEditHwnd(hWnd)) {
+        const text = renderer.copyEditText(runtime.gpa());
+        defer if (text.len > 0) runtime.gpa().free(text);
+        if (text.len == 0) {
+            if (lpString != 0 and nMaxCount > 0) @as([*]u8, @ptrFromInt(lpString))[0] = 0;
+            return 0;
+        }
+        if (lpString == 0 or nMaxCount <= 0) return user32.ansiLen(text);
+        return user32.copyAnsiToGuest(text, lpString, nMaxCount);
+    }
     const text = windowText(hWnd) orelse {
         if (lpString != 0 and nMaxCount > 0) {
             @as([*]u8, @ptrFromInt(lpString))[0] = 0;
@@ -1449,6 +1461,11 @@ pub fn stub_GetWindowTextA(hWnd: usize, lpString: usize, nMaxCount: i32) callcon
 }
 
 pub fn stub_GetWindowTextLengthA(hWnd: usize) callconv(w32cc.WINAPI) i32 {
+    if (isEditHwnd(hWnd)) {
+        const text = renderer.copyEditText(runtime.gpa());
+        defer if (text.len > 0) runtime.gpa().free(text);
+        return user32.ansiLen(text);
+    }
     const text = windowText(hWnd) orelse return 0;
     return user32.ansiLen(text);
 }
