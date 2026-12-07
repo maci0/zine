@@ -23,6 +23,12 @@ const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_FILE_EXISTS = 80;
 
+/// MOVEFILE_REPLACE_EXISTING: MoveFileEx may replace an existing destination.
+/// Plain MoveFile (and MoveFileEx without it) must fail with
+/// ERROR_FILE_EXISTS instead, so a guest rerun cannot delete the file the
+/// first run produced at the destination.
+const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+
 /// Narrow a guest wide string to the CP1252 bytes its `A` twin takes, leaving
 /// room for the terminator. Truncating each code unit to its low byte instead
 /// would turn a character above U+00FF into an unrelated one and split a
@@ -682,7 +688,19 @@ pub fn MoveFileA(lpExistingFileName: usize, lpNewFileName: usize) callconv(w32cc
     if (trace.enable_tracing) trace.print("KERNEL32: MoveFileA('{s}' -> '{s}')\n", .{ old_name, new_name });
 
     const posix_fs = @import("../msvcrt/posix_fs.zig");
-    return if (posix_fs.moveFileWin32(old_name, new_name) == 0) 1 else 0;
+    return moveResult(posix_fs.moveFileWin32(old_name, new_name, false));
+}
+
+/// Map a `moveFileWin32` outcome onto the Win32 return and last error.
+fn moveResult(outcome: @import("../msvcrt/posix_fs.zig").MoveOutcome) i32 {
+    return switch (outcome) {
+        .ok => 1,
+        .exists => blk: {
+            kernel32_error.SetLastError(ERROR_FILE_EXISTS);
+            break :blk 0;
+        },
+        .failed => 0,
+    };
 }
 
 /// Wide-char variant of MoveFileA (narrowed per the codebase W->A convention).
@@ -699,20 +717,37 @@ pub fn MoveFileW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize) callco
     if (trace.enable_tracing) trace.print("KERNEL32: MoveFileW(len={d} -> len={d})\n", .{ old_name.len, new_name.len });
 
     const posix_fs = @import("../msvcrt/posix_fs.zig");
-    return if (posix_fs.moveFileWin32(old_name, new_name) == 0) 1 else 0;
+    return moveResult(posix_fs.moveFileWin32(old_name, new_name, false));
 }
 
-/// MoveFileExA/W: same as MoveFile; MOVEFILE_* flags only tune failure
-/// modes we don't model (delay-until-reboot, write-through), so they are
-/// accepted and ignored.
+/// MoveFileExA/W: like MoveFile, but MOVEFILE_REPLACE_EXISTING (0x1) opts in
+/// to replacing an existing destination; without it the move fails with
+/// ERROR_FILE_EXISTS and leaves both files alone. The remaining flags
+/// (delay-until-reboot, write-through) tune failure modes we don't model.
 pub fn MoveFileExA(lpExistingFileName: usize, lpNewFileName: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = dwFlags;
-    return MoveFileA(lpExistingFileName, lpNewFileName);
+    if (lpExistingFileName == 0 or lpNewFileName == 0) return 0;
+    const old_name = trace.c_span(lpExistingFileName);
+    const new_name = trace.c_span(lpNewFileName);
+    if (trace.enable_tracing) trace.print("KERNEL32: MoveFileExA('{s}' -> '{s}', flags={x})\n", .{ old_name, new_name, dwFlags });
+
+    const posix_fs = @import("../msvcrt/posix_fs.zig");
+    return moveResult(posix_fs.moveFileWin32(old_name, new_name, (dwFlags & MOVEFILE_REPLACE_EXISTING) != 0));
 }
 
 pub fn MoveFileExW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = dwFlags;
-    return MoveFileW(lpExistingFileName_ptr, lpNewFileName_ptr);
+    if (lpExistingFileName_ptr == 0 or lpNewFileName_ptr == 0) return 0;
+    const wstr = trace.c_span_w(lpExistingFileName_ptr);
+    var old_buf: [1024]u8 = undefined;
+    const old_name = narrowWide(wstr, &old_buf);
+
+    const wstr_new = trace.c_span_w(lpNewFileName_ptr);
+    var new_buf: [1024]u8 = undefined;
+    const new_name = narrowWide(wstr_new, &new_buf);
+
+    if (trace.enable_tracing) trace.print("KERNEL32: MoveFileExW(len={d} -> len={d}, flags={x})\n", .{ old_name.len, new_name.len, dwFlags });
+
+    const posix_fs = @import("../msvcrt/posix_fs.zig");
+    return moveResult(posix_fs.moveFileWin32(old_name, new_name, (dwFlags & MOVEFILE_REPLACE_EXISTING) != 0));
 }
 
 /// Deletes an existing file.
@@ -2027,6 +2062,58 @@ test "native map registry unmaps registered views" {
     // Unknown addresses are ignored without panicking.
     unregisterNativeMap(0xDEAD000);
     try std.testing.expect(native_map_addrs[0] == 0x1234000);
+}
+
+test "MoveFile onto an existing destination fails and only MOVEFILE_REPLACE_EXISTING overwrites" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const path_utils_test = @import("../../path_utils.zig");
+    const saved_error = kernel32_error.GetLastError();
+    const saved_dir = path_utils_test.current_directory;
+    const saved_len = path_utils_test.current_directory_len;
+    defer {
+        kernel32_error.SetLastError(saved_error);
+        path_utils_test.current_directory = saved_dir;
+        path_utils_test.current_directory_len = saved_len;
+    }
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
+    path_utils_test.setCurrentDirectory(dir_buf[0..dir_len]);
+
+    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "mv_src.bin", .data = "new" });
+    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "mv_dst.bin", .data = "old" });
+    const src = "mv_src.bin\x00";
+    const dst = "mv_dst.bin\x00";
+
+    // Plain MoveFile must not replace the destination: a guest rerun
+    // (retry after a lost response) would otherwise delete the file the
+    // first run produced, exactly what host rename(2) does silently.
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), MoveFileA(@intFromPtr(src.ptr), @intFromPtr(dst.ptr)));
+    try std.testing.expectEqual(@as(u32, ERROR_FILE_EXISTS), kernel32_error.GetLastError());
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), MoveFileExA(@intFromPtr(src.ptr), @intFromPtr(dst.ptr), 0));
+    try std.testing.expectEqual(@as(u32, ERROR_FILE_EXISTS), kernel32_error.GetLastError());
+    {
+        const kept = try tmp.dir.openFile(runtime.io(), "mv_dst.bin", .{});
+        defer host_io.closeFile(kept);
+        var contents: [3]u8 = undefined;
+        try std.testing.expectEqual(@as(usize, 3), try host_io.readPositional(kept, &contents, 0));
+        try std.testing.expectEqualStrings("old", &contents);
+    }
+
+    // MOVEFILE_REPLACE_EXISTING (0x1) is the explicit opt-in to overwrite.
+    try std.testing.expectEqual(@as(i32, 1), MoveFileExA(@intFromPtr(src.ptr), @intFromPtr(dst.ptr), MOVEFILE_REPLACE_EXISTING));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "mv_src.bin", .{}));
+    {
+        const moved = try tmp.dir.openFile(runtime.io(), "mv_dst.bin", .{});
+        defer host_io.closeFile(moved);
+        var contents: [3]u8 = undefined;
+        try std.testing.expectEqual(@as(usize, 3), try host_io.readPositional(moved, &contents, 0));
+        try std.testing.expectEqualStrings("new", &contents);
+    }
 }
 
 test "CopyFile of a missing source sets last error and writes nothing" {

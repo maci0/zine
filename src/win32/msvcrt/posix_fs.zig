@@ -419,27 +419,67 @@ pub const RenameOutcome = enum {
     /// Failed because old and new paths live on different filesystems
     /// (Linux EXDEV / Zig error.CrossDevice).
     cross_device,
+    /// Failed because the destination already exists and the caller asked
+    /// for a no-replace rename (CRT `rename`, `MoveFile` without
+    /// MOVEFILE_REPLACE_EXISTING). A rerun must not replace the file the
+    /// first run produced.
+    exists,
     /// Failed for any other reason.
     failed,
 };
 
 /// Raw rename (see fsStat for why std.Io is avoided on Linux). Distinguishes
 /// the cross-filesystem case so Win32 MoveFile can fall back to copy+delete,
-/// matching Windows where moving across volumes succeeds.
-fn fsRename(old_path: []const u8, new_path: []const u8) RenameOutcome {
+/// matching Windows where moving across volumes succeeds. `replace == false`
+/// uses an atomic no-replace rename where the platform offers one
+/// (Linux `renameat2(RENAME_NOREPLACE)`, `renamePreserve` elsewhere), so a
+/// destination created between the caller's existence check and the rename
+/// is reported `.exists` instead of being silently overwritten.
+fn fsRename(old_path: []const u8, new_path: []const u8, replace: bool) RenameOutcome {
     if (comptime builtin.target.os.tag == .linux) {
         var old_buf: [std.posix.PATH_MAX]u8 = undefined;
         var new_buf: [std.posix.PATH_MAX]u8 = undefined;
         const old_nt = nullTermBuf(old_path, &old_buf) orelse return .failed;
         const new_nt = nullTermBuf(new_path, &new_buf) orelse return .failed;
-        const rc = std.os.linux.rename(old_nt, new_nt);
+        const rc = if (replace)
+            std.os.linux.rename(old_nt, new_nt)
+        else
+            std.os.linux.renameat2(std.os.linux.AT.FDCWD, old_nt, std.os.linux.AT.FDCWD, new_nt, .{ .NOREPLACE = true });
         if (@as(isize, @bitCast(rc)) == 0) return .ok;
-        if (rc == @backingInt(std.os.linux.E.XDEV)) return .cross_device;
+        // Syscalls return -errno; compare through linux.errno, not the raw
+        // backing value (the raw form never matches and silently loses the
+        // cross-device and exists distinctions).
+        if (std.os.linux.errno(rc) == .XDEV) return .cross_device;
+        if (!replace and std.os.linux.errno(rc) == .EXIST) return .exists;
+        // Kernels without renameat2 report ENOSYS; fall back to the plain
+        // rename. The caller already checked the destination under the
+        // same single-threaded guest dispatch.
+        if (!replace and std.os.linux.errno(rc) == .NOSYS) {
+            const retry = std.os.linux.rename(old_nt, new_nt);
+            if (@as(isize, @bitCast(retry)) == 0) return .ok;
+            if (std.os.linux.errno(retry) == .XDEV) return .cross_device;
+        }
         return .failed;
     }
     const cwd = std.Io.Dir.cwd();
-    cwd.rename(old_path, cwd, new_path, runtime.io()) catch |err| switch (err) {
+    if (replace) {
+        cwd.rename(old_path, cwd, new_path, runtime.io()) catch |err| switch (err) {
+            error.CrossDevice => return .cross_device,
+            else => return .failed,
+        };
+        return .ok;
+    }
+    cwd.renamePreserve(old_path, cwd, new_path, runtime.io()) catch |err| switch (err) {
         error.CrossDevice => return .cross_device,
+        error.PathAlreadyExists => return .exists,
+        error.OperationUnsupported => {
+            // No atomic no-replace rename here; the caller already checked
+            // the destination under the same single-threaded dispatch.
+            cwd.rename(old_path, cwd, new_path, runtime.io()) catch |rename_err| switch (rename_err) {
+                error.CrossDevice => return .cross_device,
+                else => return .failed,
+            };
+        },
         else => return .failed,
     };
     return .ok;
@@ -449,8 +489,11 @@ fn fsRename(old_path: []const u8, new_path: []const u8) RenameOutcome {
 /// Regular files only (directory trees are not recursed). On Linux this uses
 /// raw syscalls only, so it stays safe inside the compat-mode SIGSEGV
 /// dispatch context (see fsStat for why std.Io is avoided there).
-fn copyDeleteMove(old_p: []const u8, new_p: []const u8) bool {
-    if (comptime builtin.target.os.tag == .linux) return copyDeleteMoveLinux(old_p, new_p);
+/// `replace == false` creates the destination exclusively, so a destination
+/// that appeared since the caller's check is left intact and reported as a
+/// failure here instead of being truncated.
+fn copyDeleteMove(old_p: []const u8, new_p: []const u8, replace: bool) bool {
+    if (comptime builtin.target.os.tag == .linux) return copyDeleteMoveLinux(old_p, new_p, replace);
 
     // Only regular files are copied.
     const st = fsStat(old_p) orelse return false;
@@ -458,7 +501,7 @@ fn copyDeleteMove(old_p: []const u8, new_p: []const u8) bool {
 
     const src = fsOpenFile(old_p, .{ .mode = .read_only }) catch return false;
     defer src.close(runtime.io());
-    const dst = fsCreateFile(new_p, .{ .read = false, .truncate = true, .exclusive = false }) catch return false;
+    const dst = fsCreateFile(new_p, .{ .read = false, .truncate = replace, .exclusive = !replace }) catch return false;
 
     var buf: [8192]u8 = undefined;
     var off: u64 = 0;
@@ -481,7 +524,7 @@ fn copyDeleteMove(old_p: []const u8, new_p: []const u8) bool {
     return true;
 }
 
-fn copyDeleteMoveLinux(old_p: []const u8, new_p: []const u8) bool {
+fn copyDeleteMoveLinux(old_p: []const u8, new_p: []const u8, replace: bool) bool {
     const linux = std.os.linux;
     var old_buf: [std.posix.PATH_MAX]u8 = undefined;
     var new_buf: [std.posix.PATH_MAX]u8 = undefined;
@@ -500,7 +543,10 @@ fn copyDeleteMoveLinux(old_p: []const u8, new_p: []const u8) bool {
     if (@as(isize, @bitCast(stx_rc)) < 0) return false;
     if ((stx.mode & linux.S.IFMT) != linux.S.IFREG) return false;
 
-    const dst_rc = linux.open(new_nt, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o666);
+    const dst_rc = linux.open(new_nt, if (replace)
+        linux.O{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }
+    else
+        linux.O{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o666);
     const dst_fd: isize = @bitCast(dst_rc);
     if (dst_fd < 0) return false;
 
@@ -529,6 +575,8 @@ fn copyDeleteMoveLinux(old_p: []const u8, new_p: []const u8) bool {
     _ = linux.close(@intCast(dst_fd));
     if (failed) {
         // Remove the partial destination instead of leaving debris behind.
+        // A no-replace move created it exclusively above, so it is ours to
+        // remove; a replacing move already destroyed any old destination.
         _ = linux.unlink(new_nt);
         return false;
     }
@@ -537,13 +585,16 @@ fn copyDeleteMoveLinux(old_p: []const u8, new_p: []const u8) bool {
 }
 
 /// Apply fsRename once, optionally falling back to copy+delete when the two
-/// paths turn out to live on different filesystems.
-fn renameOnce(old_p: []const u8, new_p: []const u8, allow_copy_move: bool) bool {
-    switch (fsRename(old_p, new_p)) {
-        .ok => return true,
-        .cross_device => return allow_copy_move and copyDeleteMove(old_p, new_p),
-        .failed => return false,
-    }
+/// paths turn out to live on different filesystems. Reports whether a
+/// destination that already existed was refused (`exists`), which a plain
+/// failure cannot distinguish.
+fn renameOnce(old_p: []const u8, new_p: []const u8, allow_copy_move: bool, replace: bool) RenameOutcome {
+    return switch (fsRename(old_p, new_p, replace)) {
+        .ok => .ok,
+        .exists => .exists,
+        .cross_device => if (allow_copy_move and copyDeleteMove(old_p, new_p, replace)) .ok else .failed,
+        .failed => .failed,
+    };
 }
 
 /// remove / _unlink — delete a file named by a Win32 path. Returns 0 on
@@ -599,40 +650,69 @@ pub fn renameWin32(old_win: []const u8, new_win: []const u8) i32 {
 
     if (fsStat(new_p) != null or isDirectoryPath(new_p)) return -1;
 
-    if (renameOnce(old_p, new_p, false)) return 0;
+    if (renameOnce(old_p, new_p, false, false) == .ok) return 0;
 
     // Lowercased filename fallback
     var old_lower: [1024]u8 = undefined;
     if (tryLower(old_p, &old_lower)) |old_l| {
-        if (renameOnce(old_l, new_p, false)) return 0;
+        if (renameOnce(old_l, new_p, false, false) == .ok) return 0;
     }
 
     return -1;
 }
 
-/// Core of kernel32 MoveFile given Win32-format path slices. Unlike CRT
-/// rename(), Win32 MoveFile works across volumes: when the host refuses the
-/// rename because source and target sit on different filesystems, fall back
-/// to copy + delete of the regular file.
-pub fn moveFileWin32(old_win: []const u8, new_win: []const u8) i32 {
+/// Outcome of `moveFileWin32`, so kernel32 can name the refusal: a
+/// destination that already exists (and replacement was not requested)
+/// is ERROR_FILE_EXISTS, not a generic failure.
+pub const MoveOutcome = enum {
+    ok,
+    exists,
+    failed,
+};
+
+/// Core of kernel32 MoveFile given Win32-format path slices. Win32
+/// MoveFile works across volumes, unlike CRT rename(): when the host
+/// refuses the rename because source and target sit on different
+/// filesystems, fall back to copy + delete of the regular file.
+///
+/// Unlike the host `rename(2)`, a plain MoveFile must not replace an existing
+/// destination: Windows fails with ERROR_FILE_EXISTS unless the caller opted
+/// in with MOVEFILE_REPLACE_EXISTING (`replace == true`), so a guest rerun
+/// (retry after a lost response, replayed setup step) cannot silently
+/// delete the file the first run placed at the destination. The directory
+/// case refuses both ways, matching Windows.
+pub fn moveFileWin32(old_win: []const u8, new_win: []const u8, replace: bool) MoveOutcome {
     var old_buf: [1024]u8 = undefined;
     var new_buf: [1024]u8 = undefined;
     const old_len = path_utils.toHostPath(old_win, &old_buf);
-    if (old_len == 0) return -1;
+    if (old_len == 0) return .failed;
     const new_len = path_utils.toHostPath(new_win, &new_buf);
-    if (new_len == 0) return -1;
+    if (new_len == 0) return .failed;
     const old_p = old_buf[0..old_len];
     const new_p = new_buf[0..new_len];
 
-    if (renameOnce(old_p, new_p, true)) return 0;
+    // A directory destination is refused even when replacing: Windows
+    // MoveFile onto an existing directory fails, and host rename would
+    // move the source inside it or replace an empty one.
+    if (isDirectoryPath(new_p)) return .failed;
+
+    switch (renameOnce(old_p, new_p, true, replace)) {
+        .ok => return .ok,
+        .exists => return .exists,
+        .failed, .cross_device => {},
+    }
 
     // Lowercased filename fallback
     var old_lower: [1024]u8 = undefined;
     if (tryLower(old_p, &old_lower)) |old_l| {
-        if (renameOnce(old_l, new_p, true)) return 0;
+        switch (renameOnce(old_l, new_p, true, replace)) {
+            .ok => return .ok,
+            .exists => return .exists,
+            .failed, .cross_device => {},
+        }
     }
 
-    return -1;
+    return .failed;
 }
 
 // -----------------------------------------------------------------------
@@ -671,9 +751,33 @@ test "moveFileWin32: same-filesystem move renames and drops the source" {
     const dst = try tmpFileRealPath(&tmp_dir, "mv_dst.txt", &dst_buf, false);
     try testing.expect(fsStat(dst) == null);
 
-    try testing.expectEqual(@as(i32, 0), moveFileWin32(src, dst));
+    try testing.expectEqual(MoveOutcome.ok, moveFileWin32(src, dst, false));
     try testing.expect(fsStat(dst) != null);
     try expectFileContent(dst, move_content);
+    try testing.expect(fsStat(src) == null);
+}
+
+test "moveFileWin32: MOVEFILE_REPLACE_EXISTING controls overwriting the destination" {
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const io = runtime.io();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp_dir.dir.realPath(io, &dir_buf);
+    const dir = dir_buf[0..dir_len];
+    try tmp_dir.dir.writeFile(io, .{ .sub_path = "mf_src.txt", .data = "new" });
+    try tmp_dir.dir.writeFile(io, .{ .sub_path = "mf_dst.txt", .data = "old" });
+    var src_buf: [512]u8 = undefined;
+    var dst_buf: [512]u8 = undefined;
+    const src = try std.mem.print(&src_buf, "{s}/mf_src.txt", .{dir});
+    const dst = try std.mem.print(&dst_buf, "{s}/mf_dst.txt", .{dir});
+    // Plain MoveFile: a rerun must fail and leave both files alone, not
+    // replace the destination the first run produced.
+    try testing.expectEqual(MoveOutcome.exists, moveFileWin32(src, dst, false));
+    try expectFileContent(dst, "old");
+    try expectFileContent(src, "new");
+    // MOVEFILE_REPLACE_EXISTING is the explicit opt-in to overwrite.
+    try testing.expectEqual(MoveOutcome.ok, moveFileWin32(src, dst, true));
+    try expectFileContent(dst, "new");
     try testing.expect(fsStat(src) == null);
 }
 
@@ -692,7 +796,7 @@ test "moveFileWin32: Z: drive paths resolve through translation" {
     const src = try std.mem.print(&src_win, "Z:{s}", .{src_posix});
     const dst = try std.mem.print(&dst_win, "Z:{s}", .{dst_posix});
 
-    try testing.expectEqual(@as(i32, 0), moveFileWin32(src, dst));
+    try testing.expectEqual(MoveOutcome.ok, moveFileWin32(src, dst, false));
     try testing.expect(fsStat(dst_posix) != null);
     try expectFileContent(dst_posix, move_content);
     try testing.expect(fsStat(src_posix) == null);
@@ -712,7 +816,7 @@ test "moveFileWin32: missing source fails without creating the target" {
     const missing = try std.mem.print(&src_buf, "{s}/no_such_file.bin", .{dir});
     const dst = try std.mem.print(&dst_buf, "{s}/should_not_exist.bin", .{dir});
 
-    try testing.expectEqual(@as(i32, -1), moveFileWin32(missing, dst));
+    try testing.expectEqual(MoveOutcome.failed, moveFileWin32(missing, dst, false));
     try testing.expect(fsStat(dst) == null);
 }
 
@@ -745,7 +849,7 @@ test "copyDeleteMove: copies content and removes the source" {
     const src = try tmpFileRealPath(&tmp_dir, "cp_src.txt", &src_buf, true);
     const dst = try tmpFileRealPath(&tmp_dir, "cp_dst.txt", &dst_buf, false);
 
-    try testing.expect(copyDeleteMove(src, dst));
+    try testing.expect(copyDeleteMove(src, dst, true));
     try testing.expect(fsStat(src) == null);
     const st = fsStat(dst) orelse return error.TestUnexpectedResult;
     try testing.expectEqual(@as(u64, move_content.len), st.size);
