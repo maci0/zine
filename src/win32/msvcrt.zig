@@ -66,7 +66,14 @@ pub var msvcrt_mbctype: [257]u8 = @as([257]u8, @splat(0));
 /// of re-resolving to the inherited value. Windows env lookups are
 /// case-insensitive, so overrides match names ignoring case.
 pub const EnvVar = struct { key: []const u8, val: []const u8, deleted: bool = false };
-/// List of environment variables.
+/// List of environment variables. Held process-lifetime, so its length is
+/// capped: a guest cycling distinct names through putenv/SetEnvironmentVariable
+/// would otherwise append one page-allocated key+value pair per name forever,
+/// and every env lookup is a linear scan, so the table slows as it grows. The
+/// cap is far above any real environment (the host block a guest inherits is
+/// smaller); past it, new names are refused instead of stored, while updates
+/// and deletes of already-stored names still work (they need no new slot).
+pub const max_env_vars = 4096;
 pub var msvcrt_env_vars: std.ArrayList(EnvVar) = .empty;
 
 /// The first entry a delete emptied: it keeps its slot but has no name, so a
@@ -109,6 +116,7 @@ pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
             slot.* = .{ .key = key_dupe, .val = val_dupe };
             return true;
         }
+        if (msvcrt_env_vars.items.len >= max_env_vars) return false;
         // The errdefers above never fire in this bool-returning fn, so a
         // failed append must free both dupes itself.
         msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = val_dupe }) catch {
@@ -138,6 +146,7 @@ pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
         slot.* = .{ .key = key_dupe, .val = "", .deleted = true };
         return true;
     }
+    if (msvcrt_env_vars.items.len >= max_env_vars) return false;
     msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = "", .deleted = true }) catch {
         std.heap.page_allocator.free(key_dupe);
         return false;

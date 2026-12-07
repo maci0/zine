@@ -756,6 +756,11 @@ pub const ChildProc = struct {
     /// same one and the loser's child is never tracked, so never reaped.
     /// Only touched under `child_procs_mutex`.
     reserved: bool = false,
+    /// Set by CloseHandle while the child is still running: the guest can no
+    /// longer wait on or query this handle, so once the reaper collects the
+    /// exit the slot must become claimable instead of staying pinned to a
+    /// handle nobody can close again. Only touched under `child_procs_mutex`.
+    handle_closed: bool = false,
     child: if (platform.is_native) ?std.process.Child else ?void = null,
     /// Written by whoever reaps the child (the WaitForSingleObject stub or
     /// `reapExitedChildren`, on whichever guest thread got there first) and
@@ -796,7 +801,11 @@ fn reserveChildSlot() ?*ChildProc {
         }
     }
     // Evict an already-reaped child so repeated spawn/wait cycles don't
-    // exhaust the table with finished entries.
+    // exhaust the table with finished entries. A closed child's slot joins
+    // this set the moment the reaper collects its exit (`reapExitedChildren`
+    // runs at the top of every spawn, and a closed entry's handle is
+    // dropped there): evicting it while it is still running would lose the
+    // pid and orphan the zombie, so `handle_closed` alone never evicts.
     for (&child_procs) |*cp| {
         if (!cp.reserved and cp.exitCode() != null) {
             cp.reserved = true;
@@ -817,6 +826,7 @@ pub fn releaseChildSlot(cp: *ChildProc) void {
 fn adoptReservedChild(cp: *ChildProc, child: if (platform.is_native) std.process.Child else void) usize {
     const h = @atomicRmw(usize, &next_process_handle, .Add, 1, .monotonic);
     cp.reserved = false;
+    cp.handle_closed = false;
     cp.handle = h;
     cp.child = child;
     cp.setExitCode(null);
@@ -842,6 +852,11 @@ pub fn reapExitedChildren() void {
         if (waited != id) continue; // still running (0) or error (<0)
         const status: u32 = @bitCast(wait_status);
         cp.setExitCode(if (std.posix.W.IFEXITED(status)) @as(u32, std.posix.W.EXITSTATUS(status)) else 1);
+        // The closed entry's child was reaped above even though no wait
+        // will ever name it again; dropping its handle here makes the slot
+        // evictable by the next `reserveChildSlot` scan (which requires a
+        // recorded exit, so no still-running child is ever evicted).
+        if (cp.handle_closed) cp.handle = 0;
     }
 }
 
@@ -850,7 +865,9 @@ pub fn getChildProc(handle: usize) ?*ChildProc {
     child_procs_mutex.lock();
     defer child_procs_mutex.unlock();
     for (&child_procs) |*cp| {
-        if (cp.handle == handle) return cp;
+        // A closed handle names no process to a later caller, even though
+        // the slot is kept briefly so its child can still be reaped.
+        if (cp.handle == handle and !cp.handle_closed) return cp;
     }
     return null;
 }
@@ -1221,6 +1238,13 @@ pub const MAX_GUEST_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS;
 
 const ThreadInfo = struct {
     handle: usize = 0,
+    /// Set by CloseHandle while the guest thread is still running: callers
+    /// can no longer name this handle, so the slot joins the recyclable set
+    /// as soon as the thread finishes instead of staying pinned to a handle
+    /// nobody can close again. The slot itself must survive the close —
+    /// threadWrapper still writes `running`/exit state into it — so only
+    /// the handle is released here. Only touched under `thread_registry_mutex`.
+    handle_closed: bool = false,
     thread: if (platform.is_native) ?std.Thread else void = if (platform.is_native) null else {},
     /// Cleared by the guest thread as it finishes and read by whichever other
     /// thread calls WaitForSingleObject on this handle, so it is atomic.
@@ -1273,7 +1297,10 @@ fn claimThreadInfo(handle: usize) ?*ThreadInfo {
         if (ti.handle == 0) return claim(ti, handle);
     }
     // Recycle a finished thread's slot so sequential CreateThread cycles
-    // don't exhaust the registry with exited entries.
+    // don't exhaust the registry with exited entries. A closed handle joins
+    // this set only once the wrapper clears `running`: recycling a slot
+    // under a still-running wrapper would let two threads share one slot's
+    // state (and TEB block), so `handle_closed` alone never recycles.
     for (&thread_registry) |*ti| {
         if (!ti.isRunning()) {
             if (comptime platform.is_native) {
@@ -1289,6 +1316,7 @@ fn claimThreadInfo(handle: usize) ?*ThreadInfo {
 /// Stamps a claimed slot. Runs under `thread_registry_mutex`.
 fn claim(ti: *ThreadInfo, handle: usize) *ThreadInfo {
     ti.handle = handle;
+    ti.handle_closed = false;
     ti.setExitCode(0);
     ti.setRunning(true);
     return ti;
@@ -1298,6 +1326,7 @@ fn claim(ti: *ThreadInfo, handle: usize) *ThreadInfo {
 /// `thread_registry_mutex`.
 fn releaseThreadInfo(ti: *ThreadInfo) void {
     ti.handle = 0;
+    ti.handle_closed = false;
     ti.setRunning(false);
     ti.setHostThreadId(0);
 }
@@ -1338,7 +1367,16 @@ pub fn closeThreadHandle(handle: usize) bool {
                 // while the detached thread still writes it.
                 if (ti.thread) |t| t.detach();
                 ti.thread = null;
-                if (ti.isRunning()) return true;
+                if (ti.isRunning()) {
+                    // The guest can no longer wait on or close this handle,
+                    // so mark it closed: `claimThreadInfo` may recycle the
+                    // slot once the wrapper clears `running`, instead of
+                    // pinning one registry entry per closed-while-running
+                    // thread for process life. The slot (and its TEB block)
+                    // stay with the wrapper until it exits.
+                    ti.handle_closed = true;
+                    return true;
+                }
             }
             releaseThreadInfo(ti);
             return true;
@@ -1348,14 +1386,18 @@ pub fn closeThreadHandle(handle: usize) bool {
 }
 
 /// Release a child-process handle via CloseHandle.
-/// Returns true when the handle belonged to this registry. A live child keeps
-/// its slot so WaitForSingleObject can still reap it later; only reaped
-/// children free their slot immediately.
+/// Returns true when the handle belonged to this registry. Inspecting,
+/// terminating, and reaping-after-close contract aside, a guest must be
+/// able to close a live child's handle (the usual terminate-then-close
+/// shape): it reports true and marks the slot closed, so the reaper still
+/// collects the zombie and `reserveChildSlot` can reuse the slot. Freeing
+/// the slot outright here would drop the `Child` needed to reap it.
 pub fn closeChildProcHandle(handle: usize) bool {
     child_procs_mutex.lock();
     defer child_procs_mutex.unlock();
     for (&child_procs) |*cp| {
         if (cp.handle == handle) {
+            cp.handle_closed = true;
             if (cp.exitCode() != null) cp.handle = 0;
             return true;
         }
@@ -1369,7 +1411,9 @@ pub fn getThreadInfo(handle: usize) ?*ThreadInfo {
     thread_registry_mutex.lock();
     defer thread_registry_mutex.unlock();
     for (&thread_registry) |*ti| {
-        if (ti.handle == handle) return ti;
+        // A closed handle names no thread to a later caller, even though
+        // the slot is kept until the wrapper finishes.
+        if (ti.handle == handle and !ti.handle_closed) return ti;
     }
     return null;
 }
@@ -2105,7 +2149,7 @@ test "child proc table recycles reaped slots" {
     try std.testing.expect(allocChildProc(dummy) != null);
 }
 
-test "closeChildProcHandle frees reaped slots only" {
+test "closeChildProcHandle releases live handles and frees reaped slots" {
     const saved_procs = child_procs;
     defer child_procs = saved_procs;
     child_procs = @as([max_child_procs]ChildProc, @splat(.{}));
@@ -2117,9 +2161,18 @@ test "closeChildProcHandle frees reaped slots only" {
 
     try std.testing.expect(closeChildProcHandle(h_done));
     try std.testing.expect(getChildProc(h_done) == null);
-    // Live children keep their slot so they can still be waited on.
+    // Closing a live child's handle (the terminate-then-close shape)
+    // releases it to callers while the slot survives the close so the
+    // reaper can still collect the child: it becomes evictable the moment
+    // its exit is recorded, not before (evicting a running child would
+    // orphan it unreaped).
     try std.testing.expect(closeChildProcHandle(h_live));
-    try std.testing.expect(getChildProc(h_live) != null);
+    try std.testing.expect(getChildProc(h_live) == null);
+    for (&child_procs) |*cp| {
+        if (cp.handle == h_live) cp.setExitCode(0);
+    }
+    const dummy2 = testDummyChild();
+    try std.testing.expect(allocChildProc(dummy2) != null);
 }
 
 test "guest process and thread ids do not depend on the host" {
@@ -2304,7 +2357,7 @@ test "TerminateProcess kills a child that ignores SIGTERM" {
     try std.testing.expectEqual(std.os.linux.E.CHILD, std.os.linux.errno(wrc));
 }
 
-test "closeThreadHandle releases finished entries and reserves running ones" {
+test "closeThreadHandle releases finished entries and closes running ones" {
     // No outer lock: closeThreadHandle()/claimThreadInfo() lock internally.
     const saved_registry = thread_registry;
     defer thread_registry = saved_registry;
@@ -2320,8 +2373,14 @@ test "closeThreadHandle releases finished entries and reserves running ones" {
     try std.testing.expect(getThreadInfo(0xA0010042) == null);
 
     try std.testing.expect(closeThreadHandle(0xA0010043));
-    // A running (detached) thread keeps its slot until it finishes.
-    try std.testing.expect(getThreadInfo(0xA0010043) != null);
+    // A running (detached) thread keeps its slot until it finishes, but the
+    // closed handle no longer resolves to it, and the slot is recyclable
+    // once cleared — one pinned entry per closed-while-running thread
+    // would exhaust the registry.
+    try std.testing.expect(getThreadInfo(0xA0010043) == null);
+    try std.testing.expect(live.handle_closed);
+    live.setRunning(false);
+    try std.testing.expect(claimThreadInfo(0xA0010044) != null);
 }
 
 test "GetProcAddress returns a stable cached address per module+name" {
@@ -2483,7 +2542,7 @@ test "cycling an environment variable reuses its slot" {
 
     // A guest that sets and deletes the same name over and over must not grow
     // the override list by one entry per cycle: a delete empties the entry it
-    // used, so the next set has to reclaim it rather than append.
+    // used, so the next set has to reclaim it rather than append another.
     for (0..8) |_| {
         try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(&name_buf), @intFromPtr(&val_buf)));
         try std.testing.expectEqual(@as(usize, 1), msvcrt.msvcrt_env_vars.items.len);
@@ -2492,4 +2551,39 @@ test "cycling an environment variable reuses its slot" {
         try std.testing.expectEqual(@as(usize, 1), msvcrt.msvcrt_env_vars.items.len);
         try std.testing.expect(getEnvValue("ZINE") == null);
     }
+}
+
+test "environment override table is bounded" {
+    const msvcrt = @import("../msvcrt.zig");
+    const saved_vars = msvcrt.msvcrt_env_vars;
+    var empty_envp: [1]?[*:0]const u8 = .{null};
+    const saved_envp = msvcrt.global_envp;
+    msvcrt.global_envp = &empty_envp;
+    msvcrt.msvcrt_env_vars = .empty;
+    defer {
+        for (msvcrt.msvcrt_env_vars.items) |entry| {
+            if (entry.key.len > 0) std.heap.page_allocator.free(entry.key);
+            if (entry.val.len > 0) std.heap.page_allocator.free(entry.val);
+        }
+        msvcrt.msvcrt_env_vars.deinit(std.heap.page_allocator);
+        msvcrt.msvcrt_env_vars = saved_vars;
+        msvcrt.global_envp = saved_envp;
+    }
+
+    var name_buf: [16]u8 = undefined;
+    var val_buf: [8]u8 = undefined;
+    @memcpy(val_buf[0..2], "v1");
+    val_buf[2] = 0;
+    for (0..msvcrt.max_env_vars) |i| {
+        const name = std.mem.printSentinel(&name_buf, "Z{d}", .{i}, 0) catch unreachable;
+        try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(name.ptr), @intFromPtr(&val_buf)));
+    }
+    try std.testing.expectEqual(@as(usize, msvcrt.max_env_vars), msvcrt.msvcrt_env_vars.items.len);
+
+    const overflow = std.mem.printSentinel(&name_buf, "Z{d}", .{msvcrt.max_env_vars}, 0) catch unreachable;
+    try std.testing.expectEqual(@as(i32, 0), SetEnvironmentVariableA(@intFromPtr(overflow.ptr), @intFromPtr(&val_buf)));
+    try std.testing.expectEqual(@as(usize, msvcrt.max_env_vars), msvcrt.msvcrt_env_vars.items.len);
+
+    const first = std.mem.printSentinel(&name_buf, "Z0", .{}, 0) catch unreachable;
+    try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(first.ptr), @intFromPtr(&val_buf)));
 }
