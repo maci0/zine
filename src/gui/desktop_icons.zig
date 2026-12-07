@@ -7,7 +7,7 @@
 
 const std = @import("std");
 const runtime = @import("../runtime.zig");
-const renderer = @import("renderer.zig");
+const json_escape = @import("json_escape.zig");
 const pe_icon = @import("pe_icon.zig");
 
 /// Builds the `desktop_icons` message for the current Desktop directory.
@@ -30,7 +30,7 @@ pub fn build(allocator: std.mem.Allocator) ![]const u8 {
         first = false;
 
         try json.appendSlice(allocator, "{\"name\":\"");
-        try renderer.jsonEscapeAppend(&json, entry.name);
+        try json_escape.jsonEscapeAppend(allocator, &json, entry.name);
         try json.appendSlice(allocator, "\",\"is_dir\":");
         try json.appendSlice(allocator, if (entry.kind == .directory) "true" else "false");
 
@@ -44,7 +44,7 @@ pub fn build(allocator: std.mem.Allocator) ![]const u8 {
             break :blk "";
         };
         try json.appendSlice(allocator, ",\"ext\":\"");
-        try renderer.jsonEscapeAppend(&json, ext);
+        try json_escape.jsonEscapeAppend(allocator, &json, ext);
         try json.appendSlice(allocator, "\"");
 
         // For .exe files, try to extract icon from PE resources
