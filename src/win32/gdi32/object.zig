@@ -234,14 +234,28 @@ pub fn CreateCompatibleBitmap(hdc: usize, cx: i32, cy: i32) callconv(w32cc.WINAP
 }
 
 /// Create a bitmap with the specified width, height, and color format.
-/// Implementation status: Stub
+/// Implementation status: Partially implemented
 pub fn stub_CreateBitmap(nWidth: i32, nHeight: i32, nPlanes: u32, nBitCount: u32, lpBits: usize) callconv(w32cc.WINAPI) usize {
-    _ = nWidth;
-    _ = nHeight;
     _ = nPlanes;
-    _ = nBitCount;
-    _ = lpBits;
-    return gdi32.nextHandle();
+    const w: u32 = if (nWidth > 0) @intCast(nWidth) else 1;
+    const h: u32 = if (nHeight > 0) @intCast(nHeight) else 1;
+    const bpp: u16 = @truncate(if (nBitCount == 0) @as(u32, 32) else nBitCount);
+    if (trace.enable_tracing) trace.print("GDI32: CreateBitmap({d}x{d} {d}bpp)\n", .{ w, h, bpp });
+    // Sibling: CreateCompatibleBitmap registers a tracked DIB and returns 0
+    // past `max_dib_bytes`; an untracked handle here made GetObjectA and
+    // SelectObject treat a real bitmap as unknown.
+    const total: u64 = gdi32.dibRowStride(w, bpp) * h;
+    if (total > gdi32.max_dib_bytes) return 0;
+    const bytes: usize = @intCast(total);
+    const buf = std.heap.page_allocator.alloc(u8, bytes) catch return 0;
+    @memset(buf, 0);
+    if (lpBits != 0) @memcpy(buf, @as([*]const u8, @ptrFromInt(lpBits))[0..buf.len]);
+    const handle = gdi32.nextHandle();
+    if (!gdi32.registerDib(handle, @intFromPtr(buf.ptr), w, h, bpp, bytes, true)) {
+        std.heap.page_allocator.free(buf);
+        return 0;
+    }
+    return handle;
 }
 
 /// Create a DIB that applications can write to directly.
@@ -327,17 +341,61 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
         return BITMAP_SIZE;
     }
 
-    // Check registered GDI objects
+    // Check registered GDI objects. Sibling: the DIB branch above writes
+    // every field; writing only the size here left successful `GetObjectA`
+    // calls handing guest buffers full of zeroes.
     if (gdi32.copyObject(h)) |obj| {
-        if (pv != 0) {
-            @memset(@as([*]u8, @ptrFromInt(pv))[0..@intCast(@as(u32, @bitCast(c)))], 0);
-        }
-        return switch (obj.obj_type) {
+        const struct_size: i32 = switch (obj.obj_type) {
+            .Bitmap => 24, // sizeof(BITMAP); fields filled below
             .Brush => 12, // sizeof(LOGBRUSH)
             .Pen => 16, // sizeof(LOGPEN)
             .Font => 60, // sizeof(LOGFONT)
-            else => 0,
+            .Palette, .Region => 0,
         };
+        if (struct_size == 0) return 0;
+        if (pv != 0 and c >= struct_size) {
+            const ptr = @as([*]u8, @ptrFromInt(pv));
+            @memset(ptr[0..@intCast(@as(u32, @bitCast(c)))], 0);
+            switch (obj.obj_type) {
+                .Bitmap => {
+                    const dib = obj.data.bitmap;
+                    @as(*i32, @ptrFromInt(pv + 0)).* = 0; // bmType
+                    @as(*i32, @ptrFromInt(pv + 4)).* = @intCast(dib.width); // bmWidth
+                    @as(*i32, @ptrFromInt(pv + 8)).* = @intCast(dib.height); // bmHeight
+                    @as(*i32, @ptrFromInt(pv + 12)).* = @intCast(gdi32.dibRowStride(dib.width, dib.bpp)); // bmWidthBytes
+                    @as(*u16, @ptrFromInt(pv + 16)).* = 1; // bmPlanes
+                    @as(*u16, @ptrFromInt(pv + 18)).* = dib.bpp; // bmBitsPixel
+                    @as(*u32, @ptrFromInt(pv + 20)).* = @truncate(dib.buffer); // bmBits
+                },
+                .Brush => {
+                    const brush = obj.data.brush;
+                    @as(*u32, @ptrFromInt(pv + 0)).* = @bitCast(brush.style); // lbStyle
+                    @as(*u32, @ptrFromInt(pv + 4)).* = brush.color; // lbColor
+                    @as(*u32, @ptrFromInt(pv + 8)).* = 0; // lbHatch
+                },
+                .Pen => {
+                    const pen = obj.data.pen;
+                    @as(*u32, @ptrFromInt(pv + 0)).* = @bitCast(pen.style); // lopnStyle
+                    @as(*align(1) i32, @ptrFromInt(pv + 4)).* = pen.width; // lopnWidth.x
+                    @as(*align(1) i32, @ptrFromInt(pv + 8)).* = pen.width; // lopnWidth.y
+                    @as(*u32, @ptrFromInt(pv + 12)).* = pen.color; // lopnColor
+                },
+                .Font => {
+                    const fd = obj.data.font;
+                    const lf = @as(*align(1) w32.LOGFONTA, @ptrFromInt(pv));
+                    lf.* = .{
+                        .lfHeight = fd.height,
+                        .lfWidth = fd.width,
+                        .lfWeight = fd.weight,
+                        .lfItalic = if (fd.italic) 1 else 0,
+                        .lfCharSet = @truncate(fd.charset),
+                    };
+                    if (fd.face_len > 0) @memcpy(lf.lfFaceName[0..fd.face_len], fd.face_name[0..fd.face_len]);
+                },
+                .Palette, .Region => unreachable,
+            }
+        }
+        return struct_size;
     }
 
     if (pv != 0) {
@@ -375,11 +433,13 @@ pub fn stub_LoadImageA(hInst: usize, name: usize, tp: u32, cx: i32, cy: i32, fuL
 }
 
 /// Create a logical palette.
-/// Implementation status: Stub
+/// Implementation status: Partially implemented
 pub fn stub_CreatePalette(lplgpl: usize) callconv(w32cc.WINAPI) usize {
     _ = lplgpl;
     if (trace.enable_tracing) trace.print("GDI32: CreatePalette\n", .{});
-    return gdi32.nextHandle();
+    const handle = gdi32.nextHandle();
+    if (!gdi32.registerObject(.{ .handle = handle, .obj_type = .Palette, .data = .{ .none = {} } })) return nullGdiObject("CreatePalette");
+    return handle;
 }
 
 /// Select the specified logical palette into the specified device context.
@@ -400,13 +460,16 @@ pub fn stub_RealizePalette(hdc: usize) callconv(w32cc.WINAPI) u32 {
 }
 
 /// Create a rectangular region.
-/// Implementation status: Stub
+/// Implementation status: Partially implemented
 pub fn stub_CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) callconv(w32cc.WINAPI) usize {
     _ = x1;
     _ = y1;
     _ = x2;
     _ = y2;
-    return gdi32.nextHandle();
+    if (trace.enable_tracing) trace.print("GDI32: CreateRectRgn\n", .{});
+    const handle = gdi32.nextHandle();
+    if (!gdi32.registerObject(.{ .handle = handle, .obj_type = .Region, .data = .{ .none = {} } })) return nullGdiObject("CreateRectRgn");
+    return handle;
 }
 
 /// Create a logical brush that has the style, color, and pattern specified in a LOGBRUSH structure.
