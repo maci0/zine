@@ -31,7 +31,7 @@ const mainWindow = gid('main-window');
 gid('minimize-button').addEventListener('click', () => minimizeWindow());
 gid('maximize-button').addEventListener('click', () => maximizeWindow());
 gid('close-button').addEventListener('click', () => closeWindow());
-gid('dialog-close-button').addEventListener('click', () => closeDialog());
+gid('dialog-close-button').addEventListener('click', () => dismissDialog());
 gid('tray-volume').addEventListener('click', (e) => toggleVolumePopup(e));
 gid('volume-slider').addEventListener('input', (e) => onVolumeSliderChange(e.target.value));
 gid('volume-mute').addEventListener('change', (e) => onMuteToggle(e.target.checked));
@@ -1482,13 +1482,31 @@ function connect() {
                         if (i > 0) textEl.appendChild(document.createElement('br'));
                         textEl.appendChild(document.createTextNode(line));
                     });
-                    showDialog(msg.title,
-                        div(
-                            textEl,
-                            div({style: 'text-align:center; padding:0 8px 4px;'},
-                                button({class: 'win2k-button', onclick: () => closeDialog()}, 'OK'))
-                        )
-                    );
+                    // Typed boxes report the chosen id; Escape/X answer cancel.
+                    const buttons = Array.isArray(msg.buttons) && msg.buttons.length > 0
+                        ? msg.buttons : [{id: 1, label: 'OK'}];
+                    const answer = (id) => {
+                        hideDialog();
+                        if (ws && ws.readyState === WebSocket.OPEN) {
+                            ws.send(JSON.stringify({type: 'message_box_select', id}));
+                        } else {
+                            setStatus('Not connected. Your answer was not sent.', true);
+                        }
+                    };
+                    dialogCancel = null;
+                    const btnRow = div({style: 'text-align:center; padding:0 8px 4px; display:flex; gap:6px; justify-content:center;'},
+                        ...buttons.map(b => button({
+                            class: 'win2k-button',
+                            'data-dialog-default': b.id === msg.default ? '' : undefined,
+                            onclick: () => answer(b.id),
+                        }, b.label)));
+                    showDialog(msg.title, div(textEl, btnRow));
+                    if (Array.isArray(msg.buttons) && msg.buttons.length > 0) {
+                        dialogCancel = () => answer(typeof msg.cancel === 'number' ? msg.cancel : buttons[0].id);
+                    }
+                    // Focus default, not the first focusable.
+                    const defBtn = dialogOverlay.querySelector('[data-dialog-default]');
+                    if (defBtn) defBtn.focus();
 
                 } else if (msg.type === "custom_dialog") {
                     const scaleX = 1.75;

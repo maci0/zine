@@ -166,6 +166,7 @@ fn replayCachedState(allocator: std.mem.Allocator) void {
         &renderer.icon_json,
         &renderer.desktop_icons_json,
         &renderer.active_dialog,
+        &renderer.active_message_box,
         &renderer.last_window_pos_json,
         &renderer.last_title_json,
         &renderer.last_edit_control_json,
@@ -1041,6 +1042,18 @@ fn handleSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Alloca
         }
     } else if (std.mem.eql(u8, type_val.string, "cancel_dialog")) {
         if (renderer.on_cancel_dialog) |cb| cb();
+    } else if (std.mem.eql(u8, type_val.string, "message_box_select")) {
+        const raw_id = jsonInt(root.object, "id") orelse {
+            sendError(ws, "message_box_select requires an integer field \"id\"");
+            return;
+        };
+        const chosen_id = std.math.cast(i32, raw_id) orelse {
+            sendError(ws, "message_box_select field \"id\" is out of range");
+            return;
+        };
+        // Result first, so a guest that observes chosen==true sees the id.
+        renderer.message_box_result.store(chosen_id, .release);
+        renderer.message_box_chosen.store(true, .release);
     } else if (std.mem.eql(u8, type_val.string, "find_action")) {
         // Parse: { action: "find_next"|"replace"|"replace_all"|"close",
         //          findText: "...", replaceText: "...",
@@ -1915,8 +1928,9 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 /// Ceiling on each precompressed asset, shared by the negotiation test and the
 /// transfer-budget test so the two cannot drift apart. Measured 2026-12-07 from
 /// the bytes this build embeds, each transferred as gzip: the document 2214
-/// bytes, the stylesheet 11643, the script 29803, and the van 1481, 45141 in
-/// all against the 45 KiB ceiling. The document and the script carry the
+/// bytes, the stylesheet 11643, the script 32010 (remeasured when MessageBox
+/// gained its typed buttons), and the van 1481, 47348 in
+/// all against the 49 KiB ceiling. The document and the script carry the
 /// digested icon names the build rewrites into them (99 and 573 bytes); the
 /// stylesheet names no asset, so its bytes are the file's. The icons themselves
 /// are a few hundred bytes each, are cached under a URL that cannot change, and
@@ -1927,11 +1941,11 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 /// targets and keyboard handling the classic theme had no room for.
 const budget_document: usize = 3 * 1024;
 const budget_stylesheet: usize = 13 * 1024;
-const budget_script: usize = 31 * 1024;
+const budget_script: usize = 32 * 1024;
 const budget_van: usize = 2 * 1024;
 /// Ceiling on what a first visit transfers before the UI is interactive, the
 /// sum of the per-asset limits' measured sizes.
-const budget_total: usize = 49 * 1024;
+const budget_total: usize = 50 * 1024;
 
 test "static assets negotiate gzip without changing decoded content" {
     const built = @import("web_assets");

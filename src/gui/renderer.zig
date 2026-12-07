@@ -140,6 +140,9 @@ pub var dynamic_menu_json: ?[]const u8 = null;
 pub var icon_json: ?[]const u8 = null;
 /// Cached JSON representation of the currently active dialog.
 pub var active_dialog: ?[]const u8 = null;
+/// Cached typed message box awaiting an answer; replayed like a dialog
+/// so a (re)connecting client sees (and can answer) the pending prompt.
+pub var active_message_box: ?[]const u8 = null;
 /// Cached JSON representation of the last window position.
 pub var last_window_pos_json: ?[]const u8 = null;
 /// Cached JSON representation of the last window title.
@@ -208,6 +211,12 @@ pub var on_color_selected: ?*const fn (u32) void = null;
 
 /// Callback for listbox item selection (web/FLTK click).
 pub var on_listbox_select: ?*const fn (u32, i32) void = null;
+
+/// Message-box answer (Win32 id) reported by the frontend. Atomic for the
+/// same reason as the context-menu pair: backend threads store it while the
+/// guest thread polls in `showMessageBoxTyped`.
+pub var message_box_chosen: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+pub var message_box_result: std.atomic.Value(i32) = std.atomic.Value(i32).init(1);
 
 // --- Edit text cache (synced from frontend textarea) ---
 
@@ -775,7 +784,35 @@ pub fn showContextMenu(x: i32, y: i32, items_json: []const u8) void {
 
 // --- Output: Dialogs ---
 
-/// Displays a standard message box.
+/// Win32 MessageBox button layouts (low nibble of uType): (id, label) pairs
+/// in display order. Unknown types fall back to OK so the user always has a
+/// way out. Ids are the Win32 constants (IDOK=1, IDCANCEL=2, ...).
+pub const MessageBoxButton = struct { id: i32, label: []const u8 };
+pub fn messageBoxButtons(u_type: u32) []const MessageBoxButton {
+    return switch (u_type & 0xF) {
+        1 => &.{ .{ .id = 1, .label = "OK" }, .{ .id = 2, .label = "Cancel" } },
+        2 => &.{ .{ .id = 3, .label = "Abort" }, .{ .id = 4, .label = "Retry" }, .{ .id = 5, .label = "Ignore" } },
+        3 => &.{ .{ .id = 6, .label = "Yes" }, .{ .id = 7, .label = "No" }, .{ .id = 2, .label = "Cancel" } },
+        4 => &.{ .{ .id = 6, .label = "Yes" }, .{ .id = 7, .label = "No" } },
+        5 => &.{ .{ .id = 4, .label = "Retry" }, .{ .id = 2, .label = "Cancel" } },
+        else => &.{.{ .id = 1, .label = "OK" }},
+    };
+}
+
+/// Default button: first, or second with MB_DEFBUTTON2 (0x100) in `u_type`.
+pub fn messageBoxDefault(u_type: u32) i32 {
+    const buttons = messageBoxButtons(u_type);
+    return buttons[if ((u_type & 0xF00) == 0x100 and buttons.len > 1) 1 else 0].id;
+}
+
+/// Escape / titlebar-X answer: Cancel when offered, else the default.
+pub fn messageBoxCancelId(u_type: u32) i32 {
+    for (messageBoxButtons(u_type)) |b| {
+        if (b.id == 2) return b.id;
+    }
+    return messageBoxDefault(u_type);
+}
+
 pub fn showMessageBox(title: []const u8, text: []const u8) void {
     switch (active_backend) {
         .web_ui => {
@@ -802,6 +839,44 @@ pub fn showDialog(json: []const u8) void {
         .web_ui => web_ui.pushMessage(json),
         .fltk => fltk_ui.showDialog(json),
         .none => {},
+    }
+}
+
+/// Displays a message box with the buttons `u_type` asks for and blocks the
+/// calling (guest) thread until the user answers one, returning that
+/// button's Win32 id. Before this, every type showed OK and returned IDOK at
+/// once, so a "Delete? Yes/No" prompt proceeded as if the user had agreed.
+/// Headless (`.none`) has nobody to answer, so it returns the default.
+/// Fully implemented for the web backend; FLTK via `fl_choice`.
+pub fn showMessageBoxTyped(title: []const u8, text: []const u8, u_type: u32) i32 {
+    switch (active_backend) {
+        .none => return messageBoxDefault(u_type),
+        .fltk => return fltk_ui.showMessageBoxTyped(title, text, u_type),
+        .web_ui => {
+            var escaped_buf: [4096]u8 = undefined;
+            const esc_len = jsonEscape(text, &escaped_buf);
+            var title_escaped: [512]u8 = undefined;
+            const title_esc_len = jsonEscape(title, &title_escaped);
+            var buttons_buf: [256]u8 = undefined;
+            var blen: usize = 0;
+            for (messageBoxButtons(u_type), 0..) |b, i| {
+                const part = std.fmt.bufPrint(buttons_buf[blen..], "{s}{{\"id\":{d},\"label\":\"{s}\"}}", .{ if (i == 0) "" else ",", b.id, b.label }) catch break;
+                blen += part.len;
+            }
+            var buf: [8192]u8 = undefined;
+            const json = std.mem.print(&buf, "{{\"type\":\"message_box\",\"title\":\"{s}\",\"text\":\"{s}\",\"buttons\":[{s}],\"default\":{d},\"cancel\":{d}}}", .{ title_escaped[0..title_esc_len], escaped_buf[0..esc_len], buttons_buf[0..blen], messageBoxDefault(u_type), messageBoxCancelId(u_type) }) catch return messageBoxDefault(u_type);
+            // Reset BEFORE publishing, as TrackPopupMenu does: a result stored
+            // by a backend thread is only valid after this point.
+            message_box_chosen.store(false, .release);
+            cacheReplace(&active_message_box, json);
+            web_ui.pushMessage(json);
+            while (!message_box_chosen.load(.acquire)) {
+                runtime.pauseOrAdvance(10 * std.time.ns_per_ms);
+            }
+            const answer = message_box_result.load(.acquire);
+            cacheClear(&active_message_box);
+            return answer;
+        },
     }
 }
 
@@ -1428,6 +1503,23 @@ test "appendEscapesMatch" {
     try jsonEscapeAppend(&list, sample);
     try std.testing.expectEqual(@as(usize, n), list.items.len);
     try std.testing.expect(std.mem.eql(u8, list.items, out[0..n]));
+}
+
+test "messageBoxButtons maps uType to the buttons and ids the guest asked for" {
+    try std.testing.expectEqual(@as(i32, 1), messageBoxButtons(0)[0].id);
+    try std.testing.expectEqual(@as(usize, 2), messageBoxButtons(1).len);
+    try std.testing.expectEqual(@as(i32, 2), messageBoxButtons(1)[1].id);
+    try std.testing.expectEqual(@as(i32, 6), messageBoxButtons(4)[0].id);
+    try std.testing.expectEqual(@as(i32, 7), messageBoxButtons(4)[1].id);
+    try std.testing.expectEqual(@as(i32, 2), messageBoxButtons(3)[2].id);
+    // Unknown low nibble falls back to OK, never an empty box.
+    try std.testing.expectEqual(@as(i32, 1), messageBoxButtons(0xFF)[0].id);
+    // MB_DEFBUTTON2 selects the second button; Escape answers Cancel when
+    // offered and the default otherwise.
+    try std.testing.expectEqual(@as(i32, 7), messageBoxDefault(4 | 0x100));
+    try std.testing.expectEqual(@as(i32, 6), messageBoxDefault(4));
+    try std.testing.expectEqual(@as(i32, 2), messageBoxCancelId(1));
+    try std.testing.expectEqual(@as(i32, 6), messageBoxCancelId(4));
 }
 
 test "setVolume sanitises non-finite linear gain to silence" {

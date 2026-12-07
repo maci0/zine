@@ -38,6 +38,7 @@ const Command = union(enum) {
     resize_window: struct { x: i32, y: i32, w: i32, h: i32 },
     set_menu: []const u8,
     show_message_box: struct { title: []const u8, text: []const u8 },
+    show_message_box_typed: struct { title: []const u8, text: []const u8, u_type: u32 },
     set_resolution: struct { w: u32, h: u32 },
     redraw,
     add_control: struct { class: []const u8, id: usize, x: i32, y: i32, w: i32, h: i32, style: u32, text: []const u8 },
@@ -93,6 +94,10 @@ fn freeCommandPayload(cmd: *const Command) void {
         .update_control_text => |ut| g_allocator.free(ut.text),
         .set_listbox_items => |sl| g_allocator.free(sl.items),
         .show_message_box => |mb| {
+            g_allocator.free(mb.title);
+            g_allocator.free(mb.text);
+        },
+        .show_message_box_typed => |mb| {
             g_allocator.free(mb.title);
             g_allocator.free(mb.text);
         },
@@ -196,6 +201,27 @@ fn processCommand(cmd: Command) void {
             _ = text_utils.copyCString(&title_buf, mb.title);
             _ = text_utils.copyCString(&text_buf, mb.text);
             c.fltk_alert(&title_buf, &text_buf);
+        },
+        .show_message_box_typed => |mb| {
+            var title_buf: [256]u8 = undefined;
+            var text_buf: [2048]u8 = undefined;
+            _ = text_utils.copyCString(&title_buf, mb.title);
+            _ = text_utils.copyCString(&text_buf, mb.text);
+            const buttons = renderer.messageBoxButtons(mb.u_type);
+            var bufs: [3][32]u8 = undefined;
+            var labels: [3][*:0]const u8 = .{ "", "", "" };
+            var cancel_index: c_int = 0;
+            for (buttons, 0..) |b, i| {
+                if (i < 3) {
+                    _ = text_utils.copyCString(&bufs[i], b.label);
+                    labels[i] = @ptrCast(&bufs[i]);
+                }
+                if (b.id == renderer.messageBoxCancelId(mb.u_type)) cancel_index = @intCast(i);
+            }
+            const chosen = c.fltk_message_box(&title_buf, &text_buf, labels[0], labels[1], labels[2], cancel_index);
+            const idx: usize = if (chosen < 0 or chosen >= buttons.len) 0 else @intCast(chosen);
+            renderer.message_box_result.store(buttons[idx].id, .release);
+            renderer.message_box_chosen.store(true, .release);
         },
         .set_resolution => |res| {
             // Resolution change — update canvas size
@@ -772,6 +798,24 @@ pub fn showMessageBox(title: []const u8, text: []const u8) void {
     const owned_title = g_allocator.dupe(u8, title) catch return;
     const owned_text = g_allocator.dupe(u8, text) catch return;
     enqueue(.{ .show_message_box = .{ .title = owned_title, .text = owned_text } });
+}
+
+/// Shows an interactive message box and returns the chosen Win32 id.
+/// The choice runs on the FLTK thread via the blocking `fl_choice` in the
+/// bridge, so the guest thread waits here on the shared atomic pair the
+/// web path uses; the bridge result lands in the same slots.
+pub fn showMessageBoxTyped(title: []const u8, text: []const u8, u_type: u32) i32 {
+    const owned_title = g_allocator.dupe(u8, title) catch return renderer.messageBoxDefault(u_type);
+    const owned_text = g_allocator.dupe(u8, text) catch {
+        g_allocator.free(owned_title);
+        return renderer.messageBoxDefault(u_type);
+    };
+    renderer.message_box_chosen.store(false, .release);
+    enqueue(.{ .show_message_box_typed = .{ .title = owned_title, .text = owned_text, .u_type = u_type } });
+    while (!renderer.message_box_chosen.load(.acquire)) {
+        runtime.pauseOrAdvance(10 * std.time.ns_per_ms);
+    }
+    return renderer.message_box_result.load(.acquire);
 }
 
 /// Shows a modal dialog with the given JSON definition.

@@ -25,6 +25,10 @@ void fltk_check_menu_item(int id, int checked);
 
 /* Dialogs */
 void fltk_alert(const char* title, const char* text);
+/* Blocking typed message box: up to 3 buttons labeled b0..b2 in order
+ * ("" entries are dropped). Returns the 0-based index among the non-empty
+ * buttons, or cancel_index on Escape/close. */
+int fltk_message_box(const char* title, const char* text, const char* b0, const char* b1, const char* b2, int cancel_index);
 
 /* Modal dialog: create window, add items, then finish+show */
 void fltk_show_dialog(const char* title, int cx, int cy);
