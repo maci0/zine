@@ -635,6 +635,10 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
            in fltk_init, restated in packed RGBA: selection_color() takes
            an Fl_Color index, not the rgb() form. */
         p->selection_color(fl_rgb_color(0x0A, 0x24, 0x6A));
+        /* Tooltip is the AT name in FLTK; an unnamed bar announces as bare
+           "progress" with no percent (WCAG 4.1.2). Same pattern as the
+           tabs/list/slider below. */
+        p->tooltip(label[0] ? label : "Progress");
         wid = p;
     } else if (cls && strstr(cls, "msctls_statusbar32")) {
         /* Status bar: sunken box pinned to the bottom of the client area */
@@ -671,11 +675,14 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         });
         wid = sp;
     } else if (cls && strstr(cls, "SysDateTimePick32")) {
+        /* The date text is the guest's current value, not a name: a tooltip
+           of "2000-01-01" announced the value as the field's name (WCAG
+           4.1.2). Name it "Date", like the web pick's fallback. */
         Fl_Box* dt = new Fl_Box(x, cy, w, h, label[0] ? label : "2000-01-01");
         dt->box(FL_DOWN_BOX);
         dt->color(FL_WHITE);
         dt->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
-        dt->tooltip(label[0] ? label : "Date");
+        dt->tooltip("Date");
         wid = dt;
     } else {
         Fl_Box* bx = new Fl_Box(x, cy, w, h, label[0] ? label : nullptr);
@@ -703,7 +710,24 @@ void fltk_update_control_text(int id, const char* text) {
 
 void fltk_update_control_value(int id, int value) {
     Fl_Progress* p = dynamic_cast<Fl_Progress*>(find_ctrl(id));
-    if (p) p->value((double)value);
+    if (p) {
+        p->value((double)value);
+        /* The bar's range is fixed 0..100 here, so the value is the percent;
+           restate it in the tooltip so the name carries the progress a
+           screen reader speaks (WCAG 4.1.2), instead of a bare "Progress".
+           Strip the previous ", N percent" first, or the name grows on
+           every update. */
+        char base[64];
+        const char* cur = p->tooltip() ? p->tooltip() : "Progress";
+        const char* comma = strstr(cur, ", ");
+        size_t n = comma ? (size_t)(comma - cur) : strlen(cur);
+        if (n >= sizeof(base)) n = sizeof(base) - 1;
+        memcpy(base, cur, n);
+        base[n] = 0;
+        char tip[80];
+        snprintf(tip, sizeof(tip), "%s, %d percent", base, value);
+        p->tooltip(tip);
+    }
     Fl_Slider* sl = dynamic_cast<Fl_Slider*>(find_ctrl(id));
     if (sl) sl->value((double)value);
     Fl_Spinner* sp = dynamic_cast<Fl_Spinner*>(find_ctrl(id));

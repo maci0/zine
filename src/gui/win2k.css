@@ -299,7 +299,7 @@ body {
 }
 
 .win2k-titlebar-btn:focus-visible {
-    outline: 1px dotted var(--sys-title-text);
+    outline: 2px dotted var(--sys-text);
     outline-offset: -3px;
 }
 
@@ -1957,6 +1957,7 @@ select.win2k-edit:disabled {
     .win2k-listview-row:focus-visible,
     .win2k-treeview-row:focus-visible,
     .win2k-titlebar-btn:focus-visible,
+    .win2k-titlebar-btn:active,
     .taskbar-start:focus-visible,
     .taskbar-window-btn:focus-visible,
     .tray-volume:focus-visible,

@@ -385,11 +385,16 @@ function inertBackground(on) {
     }
 }
 
-function showDialog(title, content, host = false) {
+// Fourth argument: id of the content element that states the dialog's
+// question, so the dialog announces it as its description (WCAG 4.1.2)
+// instead of making the reader hunt the body after the title.
+function showDialog(title, content, host = false, describedById = null) {
     dialogReturnFocus = document.activeElement;
     inertBackground(true);
     const dialogContent = gid('dialog-content');
     setGuestText(gid('dialog-title'), title);
+    if (describedById) dialogOverlay.setAttribute('aria-describedby', describedById);
+    else dialogOverlay.removeAttribute('aria-describedby');
     gid('dialog-titlebar').classList.toggle('host', !!host);
 
     // A string becomes a text node, never innerHTML: guest text must not parse as markup.
@@ -455,6 +460,7 @@ function dialogFocusables() {
 }
 function hideDialog() {
     dialogOverlay.style.display = 'none';
+    dialogOverlay.removeAttribute('aria-describedby');
     dialogOverlay.onkeydown = null;
     inertBackground(false);
     gid('main-titlebar').classList.remove('inactive');
@@ -687,9 +693,15 @@ function markChosenRow(row) {
 }
 /** Choose a list, tree or tab row and tell the guest which one. A pointer and
  * the keyboard share this path, so both move the painted mark and the
- * aria-selected state together. */
+ * aria-selected state together. Picking a tab also re-names its panel:
+ * aria-controls already points at the panel, so the name follows the tab. */
 function chooseListRow(row, id, index) {
     markChosenRow(row);
+    if (row.getAttribute('role') === 'tab') {
+        const panelId = row.getAttribute('aria-controls');
+        const panel = panelId ? document.getElementById(panelId) : null;
+        if (panel) panel.setAttribute('aria-label', row.textContent.trim() || 'Tab panel');
+    }
     row.focus();
     sendCommand(id);
     if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1121,10 +1133,12 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     if (cls === 'SysHeader32') {
         return div({"data-id": item.id, class: 'win2k-header', style: absPos + ' display:flex; flex-direction:row; border-bottom:1px solid var(--sys-shadow); overflow:hidden;'});
     }
-    // SysTabControl32
+    // SysTabControl32. The panel is named for the active tab (WCAG 4.1.2):
+    // a stock "Tab panel" left a reader on a panel with no idea which tab
+    // it belonged to. chooseListRow re-syncs the name on every pick.
     if (cls === 'SysTabControl32') {
         return div({"data-id": item.id, class: 'win2k-tab-control', style: absPos},
-            div({class: 'tab-header-row', role: 'tablist', 'aria-label': 'Tabs'}), div({class: 'tab-content', role: 'tabpanel', id: 'tab-panel-' + item.id, tabindex: '0', 'aria-label': 'Tab panel'}));
+            div({class: 'tab-header-row', role: 'tablist', 'aria-label': siblingCaption(item, allItems) || 'Tabs'}), div({class: 'tab-content', role: 'tabpanel', id: 'tab-panel-' + item.id, tabindex: '0', 'aria-label': 'Tab panel'}));
     }
     // SysListView32
     if (cls === 'SysListView32' || cls === 'SysListView') {
@@ -1141,10 +1155,12 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             style: `position:absolute; left:0; bottom:0; right:0; height:${pcy || 20}px;`},
             div({class: 'win2k-statusbar-pane', dir: 'auto'}, sbText));
     }
-    // msctls_progress32
+    // msctls_progress32. Named from its caption, like the edit box beside
+    // it: a bare "Progress" told a reader a bar existed, not whose it was
+    // (WCAG 4.1.2). The update handler speaks the percentage as valuetext.
     if (cls === 'msctls_progress32') {
         return div({"data-id": item.id, class: 'win2k-progress', role: 'progressbar',
-            'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0', 'aria-label': 'Progress', style: absPos},
+            'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0', 'aria-label': siblingCaption(item, allItems) || 'Progress', style: absPos},
             div({class: 'win2k-progress-fill'}));
     }
     // msctls_trackbar32
@@ -1439,7 +1455,7 @@ function connect() {
                         });
                     }
                 } else if (msg.type === "message_box") {
-                    const textEl = div({style: 'padding:8px 12px; margin:0 0 12px 0;', dir: 'auto'});
+                    const textEl = div({id: 'message-box-text', style: 'padding:8px 12px; margin:0 0 12px 0;', dir: 'auto'});
                     // Safely render message text: escape HTML entities, then
                     // convert newlines to <br> elements to preserve formatting.
                     const rawText = msg.text || '';
@@ -1465,7 +1481,7 @@ function connect() {
                             'data-dialog-default': b.id === msg.default ? '' : undefined,
                             onclick: () => answer(b.id),
                         }, b.label)));
-                    showDialog(msg.title, div(textEl, btnRow), true);
+                    showDialog(msg.title, div(textEl, btnRow), true, 'message-box-text');
                     if (Array.isArray(msg.buttons) && msg.buttons.length > 0) {
                         dialogCancel = () => answer(typeof msg.cancel === 'number' ? msg.cancel : buttons[0].id);
                     }
@@ -1619,6 +1635,11 @@ function connect() {
                                     chooseListRow(t, msg.id, idx);
                                 }}, it);
                                 header.appendChild(t);
+                                // The panel opens on the first tab, so name it now.
+                                if (idx === 0 && el.dataset.id) {
+                                    const panel = document.getElementById('tab-panel-' + el.dataset.id);
+                                    if (panel) panel.setAttribute('aria-label', it.trim() || 'Tab panel');
+                                }
                             });
                         }
                     } else if (el && el.tagName === 'SELECT') {
@@ -1662,6 +1683,9 @@ function connect() {
                             // range is 25% filled but valuenow must be 50.
                             const clampedValue = Math.max(st.min, Math.min(st.max, st.value));
                             el.setAttribute('aria-valuenow', String(clampedValue));
+                            // valuenow is in guest units; a reader speaks the
+                            // percent, which is the number that means something.
+                            el.setAttribute('aria-valuetext', Math.round(pct) + ' percent');
                         }
                         const rangeEl = el.querySelector('input[type=range]');
                         if (rangeEl) {
@@ -2234,9 +2258,11 @@ function connect() {
                     let replaceText = msg.replaceText || '';
                     let matchCase = false;
                     let searchDown = true;
-                    const findInput = input({type: 'text', value: findText, style: 'width:100%;', id: 'find-input',
+                    // min-height matches every other host dialog field: the
+                    // 20px default sat under the 24px target floor (WCAG 2.5.8).
+                    const findInput = input({type: 'text', value: findText, style: 'width:100%; min-height:24px;', id: 'find-input',
                         oninput: (e) => { findText = e.target.value; }});
-                    const replaceInput = input({type: 'text', value: replaceText, style: 'width:100%;', id: 'replace-input',
+                    const replaceInput = input({type: 'text', value: replaceText, style: 'width:100%; min-height:24px;', id: 'replace-input',
                         oninput: (e) => { replaceText = e.target.value; }});
                     const matchCaseCheck = input({type: 'checkbox', id: 'find-match-case',
                         onchange: (e) => { matchCase = e.target.checked; }});
