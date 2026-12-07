@@ -119,7 +119,8 @@ jobs:
           sha512=048e7b41d9e7b5f2db402381bc7cc407256b44258f58de925ba23e917898d79c55a606a70e05198e87d75ec4099c86aba839a51f2dfc2930254f5f2f626bfef6
           mkdir -p .apt-debs
           if [[ ! -f .apt-debs/$deb ]]; then
-            sudo apt-get update
+            # Bounded: an unbounded update can hang the job until the 45-minute timeout with no step to blame.
+            sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 update
             apt-get download "libfltk1.3-dev=$version"
             mv "$deb" .apt-debs/
           fi
@@ -170,3 +171,16 @@ jobs:
         env:
           ZINE_FUZZ_SECONDS: 60
         run: bash tests/check.sh fuzz
+      # The crashing inputs the fuzz step writes to zig-out/fuzz/ are the
+      # reproduction for a failure, and the runner discards them when the job
+      # ends, so a red step otherwise leaves only a log line naming a case
+      # index. Upload on failure and on success alike (a directory with no
+      # crashes uploads nothing), pinned by SHA like the other actions.
+      - name: Upload fuzz crashes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-crashes
+          path: zig-out/fuzz/
+          if-no-files-found: ignore
+          retention-days: 7

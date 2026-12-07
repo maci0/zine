@@ -71,6 +71,14 @@ pub fn main(init: std.process.Init) !void {
         try extra.append(gpa, data);
     }
 
+    // A zero budget runs no inputs and reports success on a step that never
+    // fuzzed anything, so refuse it here as well as in the gate script: a
+    // direct `zig build fuzz -Dfuzz-seconds=0` must not pass either.
+    if (fuzz_options.fuzz_seconds == 0) {
+        std.debug.print("fuzz: fuzz_seconds is 0, so no inputs would run; pass a positive -Dfuzz-seconds\n", .{});
+        return error.InvalidBudget;
+    }
+
     std.Io.Dir.cwd().createDirPath(io, crash_dir) catch |err| {
         std.debug.print("fuzz: cannot create {s}: {t}\n", .{ crash_dir, err });
     };
@@ -86,6 +94,7 @@ pub fn main(init: std.process.Init) !void {
     const rand = prng.random();
     std.debug.print("fuzz: seed 0x{x}\n", .{seed});
 
+    var total_failures: u64 = 0;
     for (targets) |target| {
         // Each target gets its own window so the first one cannot use up the
         // whole budget. Duration budget on the monotonic clock: a wall-clock
@@ -115,6 +124,17 @@ pub fn main(init: std.process.Init) !void {
             }
         }
         std.debug.print("fuzz: {s}: {d} inputs, {d} failures\n", .{ target.name, executed, failures });
+        total_failures += failures;
+        // A target that executed nothing ran no inputs; succeeding on it
+        // would let a truncated budget pass as coverage.
+        if (executed == 0) total_failures += 1;
+    }
+    // The counts and the crash files are the report; the exit status is the
+    // verdict. Without it a harness failure prints and the gate step still
+    // reports success, so CI stays green on a crashing parser.
+    if (total_failures != 0) {
+        std.debug.print("fuzz: {d} failure(s) across all targets; crashing inputs are in {s}/\n", .{ total_failures, crash_dir });
+        return error.FuzzFailures;
     }
 }
 
