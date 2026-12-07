@@ -1583,16 +1583,14 @@ test "a mouse press with an unusable button is refused, not delivered as a left 
             @memcpy(body_buf[0..body_in.len], body_in);
             const body = body_buf[0..body_in.len];
             var out_buf: [8192]u8 = undefined;
-            const stream = std.Io.net.Stream{
-                .socket = .{
-                    .handle = -1,
-                    .address = std.Io.net.IpAddress.parse("127.0.0.1", 0) catch unreachable,
-                },
-            };
-            var w = std.Io.net.Stream.writer(stream, runtime.io(), &out_buf);
+            // An in-memory writer, not a socket with handle -1: `sendError`
+            // flushes through it, and writing a closed fd panics in the
+            // threaded Io backend instead of returning an error to drop.
+            // The recorder is the assertion; the frame bytes are discarded.
+            var w: std.Io.Writer = .fixed(&out_buf);
             var ws: std.http.Server.WebSocket = .{
                 .input = undefined,
-                .output = &w.interface,
+                .output = &w,
                 .key = "",
             };
             const msg: std.http.Server.WebSocket.SmallMessage = .{
