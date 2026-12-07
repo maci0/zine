@@ -61,6 +61,25 @@ if [[ "$have_zig" != "$minimum_zig" ]]; then
     exit 1
 fi
 
+# node only parses the web UI scripts, which is a syntax check a newer node
+# can pass on constructs an older browser rejects (and vice versa), so the
+# gate pins the exact version CI installs rather than whatever the host has.
+# .nvmrc is the one declaration; CI reads it with setup-node and checks the
+# installed version against it, so a bump cannot leave the two on different
+# releases. JSON syntax itself is stable, so an exact pin here is about
+# comparability of the gate, not about byte-identical artifacts.
+pinned_node=$(cat .nvmrc)
+if [[ -z "$pinned_node" ]]; then
+    printf 'cannot read the pinned node version from .nvmrc\n' >&2
+    exit 1
+fi
+have_node=$(node --version)
+if [[ "$have_node" != "v$pinned_node" ]]; then
+    printf 'node %s is installed, this project checks web scripts with exactly %s (see .nvmrc)\n' "$have_node" "$pinned_node" >&2
+    printf 'install it from https://nodejs.org/download/\n' >&2
+    exit 1
+fi
+
 # Build targets run sequentially rather than via -Dall: the CI gate does the
 # same to keep peak memory at one wasm compile. Each name is the handle a
 # caller passes to run that step alone; the order below is the gate's order.
@@ -216,9 +235,9 @@ check_cxx() {
 # Nothing else in the gate reads it: the Zig build only carries the bytes, and
 # the CLI suites drive the emulator, not the Web UI. `node --check` parses the
 # file and stops, so a construct a browser would accept is not the gate's
-# business. node is preinstalled on the CI image, and the vendored VanJS
-# bundle is checked with the rest: it is a local repackaging, not an upstream
-# artifact, and a browser parses it the same way.
+# business. node is the version .nvmrc pins, installed by CI's setup-node
+# step, and the vendored VanJS bundle is checked with the rest: it is a local
+# repackaging, not an upstream artifact, and a browser parses it the same way.
 check_web() {
     # The gate runs each step inside `if ! ...`, which suspends errexit for the
     # whole body, so a failing command in the loop below does not abort it.
@@ -319,13 +338,16 @@ compare_installs() {
     printf 'reproducible (%s): every installed file is byte-identical across builds\n' "$label"
 }
 
-# Byte-for-byte reproducibility of a shipped artifact. Both native executables
-# are built twice into two install prefixes, the second run starting from a copy
-# of the tree at a different path, so anything the compiler records about the
-# checkout directory or the toolchain's own lib path shows up as a byte
-# difference rather than as a report the maintainers have to take on trust.
-# The two native targets are the shipped ELF artifacts; the wasm ones carry no
-# DWARF, so there is nothing left in them for a path to leak into.
+# Byte-for-byte reproducibility of a shipped artifact. Both native executables,
+# both wasm executables and the external-stub DLLs are built twice into two
+# install prefixes, the second run starting from a copy of the tree at a
+# different path, so anything the compiler records about the checkout
+# directory or the toolchain's own lib path shows up as a byte difference
+# rather than as a report the maintainers have to take on trust. The wasm
+# targets ship to browsers and the DLLs ship as the external-stub set, so
+# both count as artifacts a rebuild must match; stripping already removes
+# their DWARF in safe mode today, and comparing them is what stops a
+# re-enabled debug-info path from leaking checkout paths back in unnoticed.
 #
 # The second build also runs under a different locale and timezone, which is
 # what makes the two runs independent of the ambient environment rather than
@@ -352,6 +374,9 @@ reproducible() {
     b="$scratch/out-b"
     zig build -p "$a" --summary all || status=1
     zig build -Darch=x86_64 -p "$a-64" --summary all || status=1
+    zig build -Darch=wasm32 -p "$a-wasm32" --summary all || status=1
+    zig build -Darch=wasm64 -p "$a-wasm64" --summary all || status=1
+    zig build -Ddll=all -p "$a-dll" --summary all || status=1
     mkdir -p "$scratch/tree"
     # -a keeps the copy's timestamps, and only src/ plus the two build files
     # reach the compiler; the rest of the checkout is not an input. zig-pkg
@@ -365,15 +390,21 @@ reproducible() {
     # build and off the rest of the gate.
     (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 zig build -p "$b" --summary all) || status=1
     (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 zig build -Darch=x86_64 -p "$b-64" --summary all) || status=1
+    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 zig build -Darch=wasm32 -p "$b-wasm32" --summary all) || status=1
+    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 zig build -Darch=wasm64 -p "$b-wasm64" --summary all) || status=1
+    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 zig build -Ddll=all -p "$b-dll" --summary all) || status=1
     if ((status != 0)); then
         printf 'reproducible: a build failed, so there is nothing to compare (see above)\n' >&2
         return 1
     fi
-    # Both targets are compared even when the first one fails: a report of what
+    # Every target is compared even when the first one fails: a report of what
     # the gate is about to reject is worth more than the first difference, and
     # either result failing the step is the point.
     compare_installs "$a" "$b" "$scratch" x86 || status=1
     compare_installs "$a-64" "$b-64" "$scratch" x86_64 || status=1
+    compare_installs "$a-wasm32" "$b-wasm32" "$scratch" wasm32 || status=1
+    compare_installs "$a-wasm64" "$b-wasm64" "$scratch" wasm64 || status=1
+    compare_installs "$a-dll" "$b-dll" "$scratch" dll || status=1
     return "$status"
 }
 

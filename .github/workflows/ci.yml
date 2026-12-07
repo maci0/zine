@@ -65,9 +65,17 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ steps.zig-version.outputs.version }}
+      # Node runs the check_web gate step locally and in CI, so its version
+      # is pinned in .nvmrc like zig's is in build.zig.zon. setup-node reads
+      # that file, and tests/check.sh refuses any other installed version.
+      # Pinned by commit SHA like the other actions; bump deliberately.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
       # No separate version check here: tests/check.sh compares the installed
-      # `zig version` against build.zig.zon and reports a mismatch before it
-      # runs anything, and every step below goes through it.
+      # `zig version` against build.zig.zon and the installed node against
+      # .nvmrc, and reports a mismatch before it runs anything, and every
+      # step below goes through it.
       #
       # Every gate step below runs out of tests/check.sh, so each command and
       # each file list has one home. The step names here are the script's step
@@ -98,25 +106,30 @@ jobs:
       # installed from the archive saved below, so a mirror outage or a
       # later archive rebuild cannot change the headers under one commit.
       # A cache hit skips the download; a miss records the .deb that was
-      # actually installed so the next run repeats it.
+      # actually installed so the next run repeats it. The SHA-512 is the
+      # one apt's own noble/universe index records for this exact .deb
+      # (`apt-get download --print-uris`); verifying it here means a
+      # poisoned cache entry or a rebuilt archive fails the install
+      # instead of silently changing the headers a later gate step reads.
       - name: Install the FLTK development headers
         run: |
           set -euo pipefail
           version=1.3.8-6.1build2
           deb=libfltk1.3-dev_${version}_amd64.deb
+          sha512=048e7b41d9e7b5f2db402381bc7cc407256b44258f58de925ba23e917898d79c55a606a70e05198e87d75ec4099c86aba839a51f2dfc2930254f5f2f626bfef6
           mkdir -p .apt-debs
           if [[ ! -f .apt-debs/$deb ]]; then
             sudo apt-get update
             apt-get download "libfltk1.3-dev=$version"
             mv "$deb" .apt-debs/
           fi
+          printf '%s  %s\n' "$sha512" ".apt-debs/$deb" | sha512sum -c -
           sudo apt-get install -y --no-install-recommends "./.apt-debs/$deb"
       - name: C++ sources compile warning-free
         run: bash tests/check.sh check_cxx
       # src/gui/app.js is embedded into the wasm artifact and served to a
-      # browser. The runner image carries node, which parses it; without this
-      # step a syntax error reaches a shipped artifact and only a browser finds
-      # it.
+      # browser. The pinned node parses it; without this step a syntax error
+      # reaches a shipped artifact and only a browser finds it.
       - name: Web UI scripts parse
         run: bash tests/check.sh check_web
       # Compile every shipped target, not just the default: the compiler is
