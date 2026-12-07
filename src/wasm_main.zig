@@ -8,6 +8,7 @@
 //! (--jit) of x86 code. Native x86 execution is not available on WASM.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("platform.zig");
 const pe = @import("pe.zig");
 const teb = @import("win32/teb.zig");
@@ -325,10 +326,11 @@ pub fn main(init: std.process.Init) !void {
     // The settings the run resolved, on one line, matching the native startup
     // line: an operator reads the active configuration here rather than
     // reconstructing it from the environment the runtime passed in.
-    log.info("zine {s} | exe={s} | mode={s} | trace={s} | profile={s} | log={s} | cwd={s}", .{
+    log.info("zine {s} | exe={s} | mode={s} | optimize={s} | trace={s} | profile={s} | log={s} | cwd={s}", .{
         version.string,
         std.fs.path.basename(target_exe),
         if (use_jit) "jit" else "interpret",
+        @tagName(builtin.mode),
         if (trace.enable_tracing and trace.enable_instructions) "all" else if (trace.enable_tracing) "api" else if (trace.enable_instructions) "insn" else "off",
         if (profiler.enabled.load(.acquire)) "on" else "off",
         @tagName(log.min_level),

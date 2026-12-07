@@ -855,12 +855,14 @@ pub fn build(b: *std.Build) void {
             cli_test.addArtifactArg2(exe, .{});
             cli_test_step.dependOn(&cli_test.step);
 
-            // Only add run step for the default (x86) target
+            // Only add run step for the default (x86) target. It runs the
+            // compile artifact directly and does not depend on the install
+            // step: `zig build run -Doptimize=debug` must not overwrite the
+            // shipped-mode binary in zig-out/bin/ that scripts launch.
             if (a == .x86 and !build_all) {
-                const run_step = b.step("run", "Run the app");
+                const run_step = b.step("run", "Run the app (without installing)");
                 const run_cmd = b.addRunArtifact(exe);
                 run_step.dependOn(&run_cmd.step);
-                run_cmd.step.dependOn(b.getInstallStep());
                 run_cmd.addPassthruArgs();
             }
         }

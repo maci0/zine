@@ -12,6 +12,7 @@
 //!   zine [options] [--] <target.exe> [args...]
 
 const std = @import("std");
+const builtin = @import("builtin");
 const teb = @import("win32/teb.zig");
 const teb_layout = @import("win32/teb_layout.zig");
 const Module = @import("loader/module.zig").Module;
@@ -523,10 +524,11 @@ pub fn main(init: std.process.Init) !void {
     // configuration here rather than reconstructing it from the environment it
     // exported. The guest working directory is reported for every build, which
     // only the WASI build reads.
-    log.info("zine {s} | exe={s} | mode={s} | gui={s} | web={s} | trace={s} | profile={s} | log={s} | cwd={s}", .{
+    log.info("zine {s} | exe={s} | mode={s} | optimize={s} | gui={s} | web={s} | trace={s} | profile={s} | log={s} | cwd={s}", .{
         version.string,
         exe_name,
         if (use_jit) "jit" else if (use_interpreter) "interpret" else if (platform.is_x86_64) "compat64" else "native",
+        @tagName(builtin.mode),
         if (renderer.active_backend == .none) "off" else "web",
         if (renderer.active_backend == .none) "off" else web_url,
         if (trace.enable_tracing and trace.enable_instructions) "all" else if (trace.enable_tracing) "api" else if (trace.enable_instructions) "insn" else "off",
