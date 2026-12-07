@@ -147,9 +147,30 @@ test "EqualSid compares SIDs correctly" {
     try std.testing.expectEqual(@as(i32, 0), EqualSid(@ptrCast(&sid1), @ptrCast(&sid2)));
 }
 
+test "EqualSid rejects different identifier authority and subauthority count" {
+    // Boundary: differing only in the authority word, or only in the count
+    // byte (with the first subauthority identical), must still be unequal —
+    // a comparison over fixed 8 bytes, or over count bytes only, passes
+    // both of these while answering wrong.
+    var sid1 = [_]u8{ 1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0 };
+    var sid2 = [_]u8{ 1, 1, 0, 0, 0, 0, 0, 6, 18, 0, 0, 0 };
+    try std.testing.expectEqual(@as(i32, 0), EqualSid(@ptrCast(&sid1), @ptrCast(&sid2)));
+
+    sid2[7] = 5;
+    sid2[8] = 18;
+    sid2[1] = 2; // count differs; byte at [8] unchanged
+    try std.testing.expectEqual(@as(i32, 0), EqualSid(@ptrCast(&sid1), @ptrCast(&sid2)));
+}
+
 test "GetLengthSid returns correct size" {
     var sid = [_]u8{ 1, 2, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0 }; // 2 SubAuthorities
     try std.testing.expectEqual(@as(u32, 16), GetLengthSid(@ptrCast(&sid))); // 8 + 2*4 = 16
+
+    // Boundary counts: 0 subauthorities is the 8-byte header alone.
+    var empty = [_]u8{ 1, 0, 0, 0, 0, 0, 0, 5 };
+    try std.testing.expectEqual(@as(u32, 8), GetLengthSid(@ptrCast(&empty)));
+    var one = [_]u8{ 1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0 };
+    try std.testing.expectEqual(@as(u32, 12), GetLengthSid(@ptrCast(&one)));
 }
 
 test "GetSecurityDescriptorOwner sets NULL owner" {
