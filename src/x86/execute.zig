@@ -346,9 +346,9 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     // Stash the guest ESP/EBP so RaiseException can run WASM SEH handlers on
     // the app's own stack.
     if (comptime @import("../platform.zig").is_wasm) {
-        const except_mod = @import("../win32/msvcrt/except.zig");
-        except_mod.seh_current_guest_esp = cpu.esp;
-        except_mod.seh_current_guest_ebp = cpu.ebp;
+        const seh_state = @import("../platform/seh_state.zig");
+        seh_state.seh_current_guest_esp = cpu.esp;
+        seh_state.seh_current_guest_ebp = cpu.ebp;
     }
 
     const call = thunks.callStub(import_info.call_addr, import_info.conv, import_info.param_bytes, args, cpu.ecx);
@@ -358,9 +358,9 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     // CPU instead of resuming at the import's return address (the handler's
     // catch block continues the app from there).
     if (comptime @import("../platform.zig").is_wasm) {
-        const except_mod = @import("../win32/msvcrt/except.zig");
-        if (except_mod.wasm_seh_redirect) |rd| {
-            except_mod.wasm_seh_redirect = null;
+        const seh_state = @import("../platform/seh_state.zig");
+        if (seh_state.wasm_seh_redirect) |rd| {
+            seh_state.wasm_seh_redirect = null;
             cpu.eip = rd.eip;
             cpu.esp = rd.esp;
             cpu.ebp = rd.ebp;
