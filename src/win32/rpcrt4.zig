@@ -5,6 +5,7 @@ const x86_memory = @import("../x86/memory.zig");
 const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const platform = @import("../platform.zig");
+const runtime = @import("../runtime.zig");
 const w32cc = @import("calling_convention.zig");
 
 /// Registers RPCRT4.dll functions with the environment.
@@ -21,7 +22,13 @@ fn stub_UuidCreate(uuid_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (uuid_ptr != 0) {
         // uuid_ptr is a guest VA (usize param — not auto-translated).
         const out = @as([*]u8, @ptrFromInt(trace.addr(uuid_ptr)));
-        @memset(out[0..16], 0x42); // Deterministic stand-in for a random GUID
+        // Every call draws fresh bytes, so successive GUIDs differ the way
+        // a real UuidCreate's do. The draw comes from the one guest stream
+        // (see runtime.guestRandomBytes): seeded when the run asked for a
+        // seed, host-secure otherwise. The old constant fill made every
+        // GUID in a run identical, which no replay could distinguish from
+        // a guest bug that reused one buffer.
+        runtime.guestRandomBytes(out[0..16]);
     }
     return 0; // RPC_S_OK
 }
@@ -80,4 +87,31 @@ fn stub_RpcStringFreeA(string_ptr: usize) callconv(w32cc.WINAPI) i32 {
         @as(*u32, @ptrFromInt(trace.addr(string_ptr))).* = 0;
     }
     return 0; // RPC_S_OK
+}
+
+test "UuidCreate: seeded draws replay byte-for-byte and successive GUIDs differ" {
+    const testing = std.testing;
+    const saved_gmem = x86_memory.guest_memory;
+    x86_memory.guest_memory = null;
+    defer {
+        x86_memory.guest_memory = saved_gmem;
+        runtime.clearGuestSeed();
+    }
+
+    var first_buf: [16]u8 = undefined;
+    var second_buf: [16]u8 = undefined;
+    runtime.installGuestSeed(0xC0FFEE);
+    try testing.expectEqual(@as(i32, 0), stub_UuidCreate(@intFromPtr(&first_buf)));
+    try testing.expectEqual(@as(i32, 0), stub_UuidCreate(@intFromPtr(&second_buf)));
+    const first = first_buf;
+    const second = second_buf;
+
+    var replay_buf: [16]u8 = undefined;
+    runtime.installGuestSeed(0xC0FFEE);
+    try testing.expectEqual(@as(i32, 0), stub_UuidCreate(@intFromPtr(&replay_buf)));
+    try testing.expectEqualSlices(u8, &first, &replay_buf);
+    try testing.expect(!std.mem.eql(u8, &first, &second));
+
+    // A null buffer still succeeds, as before.
+    try testing.expectEqual(@as(i32, 0), stub_UuidCreate(0));
 }

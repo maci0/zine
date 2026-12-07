@@ -115,6 +115,8 @@ fn fileTimeFromNs(ns: i128) w32.FILETIME {
 /// from atime when reported, write from mtime. Without this the find APIs
 /// handed back 1601-01-01 for every file.
 fn stampFindData(find_data: *align(1) w32.WIN32_FIND_DATAA, st: std.Io.File.Stat) void {
+    // Under a virtual clock host_io already replaced these stamps with the
+    // simulated reading; without one they are the host file's real times.
     find_data.ftCreationTime = fileTimeFromNs(st.ctime.nanoseconds);
     if (st.atime) |atime| find_data.ftLastAccessTime = fileTimeFromNs(atime.nanoseconds);
     find_data.ftLastWriteTime = fileTimeFromNs(st.mtime.nanoseconds);
@@ -1262,7 +1264,8 @@ pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.W
 
     // No wildcard — literal file lookup
     const posix_fs = @import("../msvcrt/posix_fs.zig");
-    if (posix_fs.stat(@as([*:0]const u8, @ptrCast(&fixed_buf)))) |st| {
+    if (posix_fs.stat(@as([*:0]const u8, @ptrCast(&fixed_buf)))) |raw_st| {
+        const st = host_io.guestStat(raw_st);
         const find_data = lpFindFileData_ptr;
         find_data.* = .{};
 
@@ -1309,15 +1312,17 @@ pub fn FindNextFileA(hFindFile: usize, lpFindFileData_ptr: *align(1) w32.WIN32_F
     // names only, and a 1601 write time breaks guest age sorts.
     if (state.raw_dir_fd >= 0) {
         if (statFindEntry(state.raw_dir_fd, name)) |entry_st| {
-            find_data.nFileSizeLow = @intCast(entry_st.size & 0xFFFFFFFF);
-            find_data.nFileSizeHigh = @intCast(entry_st.size >> 32);
-            stampFindData(find_data, entry_st);
+            const guest_st = host_io.guestStat(entry_st);
+            find_data.nFileSizeLow = @intCast(guest_st.size & 0xFFFFFFFF);
+            find_data.nFileSizeHigh = @intCast(guest_st.size >> 32);
+            stampFindData(find_data, guest_st);
         }
     } else if (state.dir) |sd| {
         if ((sd.statFile(runtime.io(), name, .{}) catch null)) |entry_st| {
-            find_data.nFileSizeLow = @intCast(entry_st.size & 0xFFFFFFFF);
-            find_data.nFileSizeHigh = @intCast(entry_st.size >> 32);
-            stampFindData(find_data, entry_st);
+            const guest_st = host_io.guestStat(entry_st);
+            find_data.nFileSizeLow = @intCast(guest_st.size & 0xFFFFFFFF);
+            find_data.nFileSizeHigh = @intCast(guest_st.size >> 32);
+            stampFindData(find_data, guest_st);
         }
     }
     const copy_len = @min(name.len, 259);

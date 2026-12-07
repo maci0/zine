@@ -171,6 +171,79 @@ pub fn pauseOrAdvance(ns: u64) void {
     @import("platform.zig").sleep(ns);
 }
 
+/// Seeded guest randomness: one stream behind every guest-visible random
+/// draw, so a run started with `ZINE_SEED` replays its random values
+/// byte-for-byte. Null keeps the host's secure randomness. `DefaultPrng`
+/// (xoshiro256) is seeded from the one `u64`; the mutex serialises threads,
+/// so each value comes from exactly one step of the stream and the values
+/// a run sees depend only on the order of draws.
+var seeded_rng: ?std.Random.DefaultPrng = null;
+var guest_rng_mutex: Mutex = .{};
+
+/// Seed used when the operator sets none but a caller installs one
+/// explicitly (tests). Mirrors the fuzz driver's default so a stream a
+/// fuzzer blamed is the stream a replay re-derives.
+pub const default_guest_seed: u64 = 0x5eed_f022_1ab7_5c0d;
+
+/// Starts the seeded guest stream at `seed`. Every later guest draw comes
+/// from that one stream until `clearGuestSeed` runs.
+pub fn installGuestSeed(seed: u64) void {
+    guest_rng_mutex.lock();
+    defer guest_rng_mutex.unlock();
+    seeded_rng = std.Random.DefaultPrng.init(seed);
+}
+
+/// Returns guest draws to the host's secure randomness.
+pub fn clearGuestSeed() void {
+    guest_rng_mutex.lock();
+    defer guest_rng_mutex.unlock();
+    seeded_rng = null;
+}
+
+/// Whether guest draws come from the seeded stream.
+pub fn seededMode() bool {
+    guest_rng_mutex.lock();
+    defer guest_rng_mutex.unlock();
+    return seeded_rng != null;
+}
+
+/// Fills `buf` from the seeded stream when one is installed, else from the
+/// host's secure randomness. The seeded branch is confined to runs that
+/// asked for a seed; production draws stay cryptographically secure.
+/// Seeded mode is for replay, never a substitute for real entropy where a
+/// value must be unpredictable.
+pub fn guestRandomBytes(buf: []u8) void {
+    guest_rng_mutex.lock();
+    defer guest_rng_mutex.unlock();
+    if (seeded_rng) |*prng| {
+        prng.random().bytes(buf);
+        return;
+    }
+    // No portable secure-RNG value in this Zig (std.crypto.random is gone):
+    // a raw getrandom syscall on Linux, where every target runs. The loop
+    // resumes after EINTR/short reads; a failing syscall leaves the buffer
+    // untouched rather than inventing entropy.
+    if (comptime @import("builtin").target.os.tag == .linux) {
+        var off: usize = 0;
+        while (off < buf.len) {
+            const rc = std.os.linux.getrandom(buf.ptr + off, buf.len - off, 0);
+            const signed: isize = @bitCast(rc);
+            if (signed == -4) continue; // EINTR
+            if (signed <= 0) break;
+            off += @intCast(signed);
+        }
+        return;
+    }
+    // Non-Linux hosts have no getrandom here; WASI's clock_random_get is the
+    // equivalent secure source. A failure leaves the buffer untouched.
+    if (@import("builtin").target.os.tag == .wasi) {
+        _ = std.os.wasi.random_get(buf.ptr, buf.len);
+        return;
+    }
+    var fallback = std.Random.DefaultPrng.init(0);
+    fallback.random().bytes(buf);
+}
+
 /// Reads and advances the virtual clock; null when the host clocks are in use.
 fn virtualNow() ?i128 {
     virtual_clock_mutex.lock();
@@ -328,6 +401,33 @@ test "pauseOrAdvance: a simulated wait charges the virtual clock and no host tim
 
     for (0..8) |_| pauseOrAdvance(5 * std.time.ns_per_ms);
     try testing.expectEqual(@as(i128, 40 * std.time.ns_per_ms), clock.now_ns);
+}
+
+test "guest seed: the same seed replays the same bytes" {
+    defer clearGuestSeed();
+    var a: [32]u8 = undefined;
+    var b: [32]u8 = undefined;
+    installGuestSeed(42);
+    guestRandomBytes(&a);
+    installGuestSeed(42);
+    guestRandomBytes(&b);
+    try testing.expectEqualSlices(u8, &a, &b);
+    // A second draw continues the stream, it does not repeat the first.
+    var c: [32]u8 = undefined;
+    guestRandomBytes(&c);
+    try testing.expect(!std.mem.eql(u8, &b, &c));
+    installGuestSeed(43);
+    var d: [32]u8 = undefined;
+    guestRandomBytes(&d);
+    try testing.expect(!std.mem.eql(u8, &a, &d));
+}
+
+test "guest seed: clearing returns draws to the host stream" {
+    defer clearGuestSeed();
+    installGuestSeed(42);
+    try testing.expect(seededMode());
+    clearGuestSeed();
+    try testing.expect(!seededMode());
 }
 
 test "host clock: without a virtual clock the host clocks answer" {

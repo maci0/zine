@@ -169,12 +169,21 @@ pub var diagnostics: Diagnostics = .{};
 /// Same lifetime, for the guest working directory.
 pub var guest: Guest = .{};
 
+/// Seed for the guest's random draws (`ZINE_SEED`). Null keeps the host's
+/// secure randomness; a value makes every guest-visible draw replay from
+/// that one seed. A single run's seed, together with
+/// `ZINE_VIRTUAL_CLOCK_NS` when set, is what a replay is restarted from,
+/// so startup rejects a malformed value the way it rejects a bad clock:
+/// a silent fallback would replay a different run than the one that failed.
+pub var guest_seed: ?u64 = null;
+
 pub const InitError = error{
     InvalidWebHost,
     InvalidWebPort,
     InvalidVirtualClock,
     InvalidClockStep,
     InvalidGuestCwd,
+    InvalidGuestSeed,
 };
 
 /// Reads and validates every `ZINE_*` setting: the web server address, the
@@ -215,6 +224,7 @@ const known_env_vars = [_][]const u8{
     "ZINE_VIRTUAL_CLOCK_NS",
     "ZINE_CLOCK_STEP_NS",
     "ZINE_CWD",
+    "ZINE_SEED",
 };
 
 /// The `ZINE_*` variables in `env` that name no setting. A misspelled knob is
@@ -307,6 +317,8 @@ pub fn initErrorMessage(err: InitError) []const u8 {
         error.InvalidGuestCwd => "Error: ZINE_CWD must be an absolute POSIX path of at most " ++
             std.fmt.comptimePrint("{d}", .{max_guest_cwd_len}) ++ " bytes.\n" ++
             "Try 'zine --help' for more information.\n",
+        error.InvalidGuestSeed => "Error: ZINE_SEED must be an unsigned integer seed (decimal or 0x-prefixed) for guest randomness.\n" ++
+            "Try 'zine --help' for more information.\n",
     };
 }
 
@@ -317,11 +329,13 @@ const Shared = struct {
     clock: Clock,
     diagnostics: Diagnostics,
     guest: Guest,
+    seed: ?u64,
 };
 
 fn parseShared(env: *const std.process.Environ.Map) InitError!Shared {
     return .{
         .clock = try parseClock(env),
+        .seed = try parseGuestSeed(env),
         .diagnostics = .{
             .trace = env.get("ZINE_TRACE") != null,
             .trace_insn = env.get("ZINE_TRACE_INSN") != null,
@@ -335,6 +349,16 @@ fn applyShared(shared: Shared) void {
     clock = shared.clock;
     diagnostics = shared.diagnostics;
     guest = shared.guest;
+    guest_seed = shared.seed;
+}
+
+/// Parses `ZINE_SEED`. Base-0 parsing matches the fuzz driver's
+/// `ZINE_FUZZ_SEED`, so a seed copied from a failure line parses the same
+/// way here. An unparsable or empty value is rejected, never defaulted:
+/// replaying with a guessed stream would not be replaying at all.
+fn parseGuestSeed(env: *const std.process.Environ.Map) InitError!?u64 {
+    const text = env.get("ZINE_SEED") orelse return null;
+    return std.fmt.parseInt(u64, text, 0) catch return error.InvalidGuestSeed;
 }
 
 /// Parses the settings a build with no web server still has: the guest clock,
@@ -421,7 +445,7 @@ test "a rejected clock value leaves the active clock untouched" {
 }
 
 test "every startup diagnostic names the setting and points at --help" {
-    for ([_]InitError{ error.InvalidWebHost, error.InvalidWebPort, error.InvalidVirtualClock, error.InvalidClockStep, error.InvalidGuestCwd }) |err| {
+    for ([_]InitError{ error.InvalidWebHost, error.InvalidWebPort, error.InvalidVirtualClock, error.InvalidClockStep, error.InvalidGuestCwd, error.InvalidGuestSeed }) |err| {
         const message = initErrorMessage(err);
         try std.testing.expect(std.mem.startsWith(u8, message, "Error: ZINE_"));
         try std.testing.expect(std.mem.find(u8, message, "Try 'zine --help' for more information.\n") != null);
@@ -620,6 +644,7 @@ test "every rejected value names its variable in the message" {
         .{ error.InvalidVirtualClock, "ZINE_VIRTUAL_CLOCK_NS" },
         .{ error.InvalidClockStep, "ZINE_CLOCK_STEP_NS" },
         .{ error.InvalidGuestCwd, "ZINE_CWD" },
+        .{ error.InvalidGuestSeed, "ZINE_SEED" },
     }) |case| {
         try std.testing.expect(std.mem.find(u8, initErrorMessage(case[0]), case[1]) != null);
     }
@@ -674,4 +699,33 @@ test "only the web settings are reported to a build with no web server" {
     const unknown = try findUnknownVars(&env, allocator);
     defer allocator.free(unknown);
     try std.testing.expectEqual(@as(usize, 0), unknown.len);
+}
+
+test "guest seed parses decimal and hex, rejects bad values untouched" {
+    const saved = guest_seed;
+    defer guest_seed = saved;
+    var env = std.process.Environ.Map.init(std.testing.allocator);
+    defer env.deinit();
+
+    try initFromEnv(&env);
+    try std.testing.expect(guest_seed == null);
+
+    try env.put("ZINE_SEED", "42");
+    try initFromEnv(&env);
+    try std.testing.expectEqual(@as(?u64, 42), guest_seed);
+
+    try env.put("ZINE_SEED", "0x5eed");
+    try initFromEnv(&env);
+    try std.testing.expectEqual(@as(?u64, 0x5eed), guest_seed);
+
+    // The WASI entry point reads the same setting.
+    try env.put("ZINE_SEED", "7");
+    try initClockFromEnv(&env);
+    try std.testing.expectEqual(@as(?u64, 7), guest_seed);
+
+    for ([_][]const u8{ "", "-1", "1e9", "seed" }) |bad| {
+        try env.put("ZINE_SEED", bad);
+        try std.testing.expectError(error.InvalidGuestSeed, initFromEnv(&env));
+        try std.testing.expectEqual(@as(?u64, 7), guest_seed);
+    }
 }

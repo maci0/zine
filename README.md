@@ -38,6 +38,10 @@ promise between versions, so a breaking change takes the next minor.
 
 ### Unreleased
 
+#### Added
+
+- `ZINE_SEED` seeds guest-visible randomness (`UuidCreate`) from one stream, so a run replays byte-for-byte from its seed together with `ZINE_VIRTUAL_CLOCK_NS`; under a virtual clock file stamps and file indexes come from the simulated clock instead of the host's atime, ctime, and inode. Unset, draws keep host secure randomness and file metadata stays real.
+
 #### Fixed
 
 - Documentation counts and toolchain references now match the tree: the unit-test total, the Zig line count, the `trace.addr()` call-site counts in the cross-boundary and phase-0 audits, and the Zig version named in `STATUS.md` and the 0.17 migration audit.
@@ -1024,6 +1028,18 @@ value for either variable. The clock covers time only: file contents, network
 results, and OS thread interleaving still come from the host, so a replay is
 byte-for-byte reproducible only for a guest whose behavior does not depend on
 them.
+
+`ZINE_SEED` seeds the one stream behind guest-visible randomness
+(`UuidCreate`). With it set, successive draws are the replay of that seed's
+stream; unset, draws keep the host's secure randomness. A malformed value
+exits with status 2 rather than falling back to a guessed stream. Together,
+`ZINE_VIRTUAL_CLOCK_NS` and `ZINE_SEED` are the single seed a replay is
+restarted from: the first line of a seeded run logs both, so the seed to
+replay from is on the failure's own output. File metadata follows the same
+rule: under a virtual clock the stamps a guest reads (`GetFileTime`,
+`FindFirstFile`, `GetFileInformationByHandle`) come from the simulated
+clock and the file index is a fixed constant, never the host's atime, ctime,
+or inode, which change between runs.
 
 `ZINE_CWD` is how a WASI runtime tells the build where the guest should run,
 since WASI has no `realpath`. It must be an absolute POSIX path; a relative or
