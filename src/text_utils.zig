@@ -279,6 +279,9 @@ pub const WideFoldIter = struct {
                 break;
             }
             first = false;
+            // Past overflow the pieces are dropped, matching FoldedIter:
+            // 32 buffered plus 32 held already exceed any real name, and
+            // the comparison stays total.
             for (pieces[0..count]) |piece| {
                 const folded = foldCodepoint(piece);
                 if (self.seg_len < self.seg.len) {
