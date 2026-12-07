@@ -27,6 +27,12 @@ set -euo pipefail
 # between its two builds to prove the artifacts do not depend on it.
 export LC_ALL=C TZ=UTC
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
+# Hash randomization seeds Python's hash() and dict/set iteration order per
+# process, and py_compile embeds the source mtime in the .pyc it writes; both
+# make a gate artifact or diagnostic depend on ambient process state, so pin
+# them the same way locale and epoch are pinned above.
+export PYTHONHASHSEED=0
+export PYTHONDONTWRITEBYTECODE=1
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -84,6 +90,27 @@ have_node=$(node --version)
 if [[ "$have_node" != "v$pinned_node" ]]; then
     printf 'node %s is installed, this project checks web scripts with exactly %s (see .nvmrc)\n' "$have_node" "$pinned_node" >&2
     printf 'install it from https://nodejs.org/download/\n' >&2
+    exit 1
+fi
+
+# python3 parses the inline websocket clients and the workflow/menu JSON,
+# so the gate pins the exact interpreter CI installs rather than whatever
+# the host has: a newer interpreter can accept syntax the pinned one
+# rejects (and vice versa), and py_compile diagnostics follow its version.
+# .python-version is the one declaration, like .nvmrc for node; CI reads it
+# with actions/setup-python and this check refuses any other installed
+# version, so a bump cannot leave the two on different releases. Unlike the
+# Zig and Node pins this is about comparability of the gate, not about
+# byte-identical shipped artifacts: python never compiles one.
+pinned_python=$(cat .python-version)
+if [[ -z "$pinned_python" ]]; then
+    printf 'cannot read the pinned python version from .python-version\n' >&2
+    exit 1
+fi
+have_python=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")')
+if [[ "$have_python" != "$pinned_python" ]]; then
+    printf 'python3 %s is installed, this project checks scripts with exactly %s (see .python-version)\n' "$have_python" "$pinned_python" >&2
+    printf 'install it from https://www.python.org/downloads/\n' >&2
     exit 1
 fi
 
@@ -344,14 +371,22 @@ check_web() {
 # syntax error surfaces only when that long script reaches them) and the
 # CI workflow itself, whose YAML nothing else parses. python3 is already
 # a test dependency (tests/requirements.txt), so the gate requires it
-# rather than adding a tool, and PyYAML (preinstalled on the runner
-# image) parses the workflow; a missing copy fails loudly here instead
-# of silently skipping the check. The heredoc bodies are extracted with
+# rather than adding a tool, and PyYAML (the runner image's copy) parses
+# the workflow: an unpinned preinstalled package whose contents this gate
+# never records, unlike the Zig, Node and Python interpreters pinned above.
+# The import is preflighted here with that fact named, so a missing PyYAML
+# fails as a missing required tool under its own name instead of surfacing
+# later as a one-line traceback from the parse below that never names it.
+# The heredoc bodies are extracted with
 # the markers read from the script itself, so a renamed client is still
 # found, and a run that finds no client fails instead of passing on an
 # empty list, the way the other file-list steps do.
 check_scripts() {
     local status=0 count=0
+    if ! python3 -c 'import yaml' >/dev/null 2>&1; then
+        printf 'check_scripts: PyYAML is not importable by python3 %s, so the workflow cannot be parsed\n' "$have_python" >&2
+        return 1
+    fi
     mkdir -p .scratch/check-scripts
     if ! python3 - tests/test_msvc_cli.sh .scratch/check-scripts <<'PYEOF'
 import os, re, sys
