@@ -40,18 +40,15 @@ fn fileExists(path: []const u8) bool {
         // Relative paths normally go through the WASI cwd (fd 3), but hosts
         // may not place the cwd first (zine-host puts "/" at fd 3). Try the
         // path against every preopened dir so it works regardless of order.
-        var fd2: std.os.wasi.fd_t = 3;
-        while (true) : (fd2 += 1) {
-            var prestat: std.os.wasi.prestat_t = undefined;
-            switch (std.os.wasi.fd_prestat_get(fd2, &prestat)) {
-                .SUCCESS => {},
-                else => break,
+        const Opener = struct {
+            path: []const u8,
+            pub fn tryDir(self: @This(), dir: std.Io.Dir) ?std.Io.File {
+                return dir.openFile(runtime.io(), self.path, .{}) catch null;
             }
-            const dir = std.Io.Dir{ .handle = fd2 };
-            if (dir.openFile(runtime.io(), path, .{})) |f| {
-                f.close(runtime.io());
-                return true;
-            } else |_| {}
+        };
+        if (path_utils.tryWasiPreopens(std.Io.File, Opener{ .path = path })) |f| {
+            f.close(runtime.io());
+            return true;
         }
     }
     const file = std.Io.Dir.cwd().openFile(runtime.io(), path, .{}) catch return false;
@@ -215,17 +212,14 @@ fn openDirPortable(path: []const u8, args: std.Io.Dir.OpenOptions) !std.Io.Dir {
         }
         // Relative path: try every preopened dir (cwd fd 3 may be "/" under
         // zine-host, so a cwd-relative open would fail).
-        var fd2: std.os.wasi.fd_t = 3;
-        while (true) : (fd2 += 1) {
-            var prestat: std.os.wasi.prestat_t = undefined;
-            switch (std.os.wasi.fd_prestat_get(fd2, &prestat)) {
-                .SUCCESS => {},
-                else => break,
+        const Opener = struct {
+            path: []const u8,
+            args: std.Io.Dir.OpenOptions,
+            pub fn tryDir(self: @This(), dir: std.Io.Dir) ?std.Io.Dir {
+                return dir.openDir(runtime.io(), self.path, self.args) catch null;
             }
-            const dir = std.Io.Dir{ .handle = fd2 };
-            if (dir.openDir(runtime.io(), path, args)) |d| return d else |_| {}
-        }
-        return error.FileNotFound;
+        };
+        return path_utils.tryWasiPreopens(std.Io.Dir, Opener{ .path = path, .args = args }) orelse error.FileNotFound;
     }
     return std.Io.Dir.cwd().openDir(runtime.io(), path, args);
 }

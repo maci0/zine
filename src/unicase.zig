@@ -39,19 +39,23 @@ const pair_blocks = [_]PairBlock{
     .{ .start = 0x04D0, .end = 0x052F, .upper_first = true },
 };
 
-/// Code points whose case partner sits outside their block, so pairedCase
-/// must leave them alone: y diaeresis (0x0178, whose partner 0x00FF is handled
+/// Code points whose case partner sits outside their block, so the paired
+/// helpers must leave them alone: y diaeresis (0x0178, whose partner 0x00FF is handled
 /// in toUpper/toLower), Eng (0x014A) and yo (0x04C1/0x04C2).
 const unpaired = [_]u16{ 0x014A, 0x0178, 0x04C1, 0x04C2 };
 
-fn pairedCase(c: u16) ?u16 {
-    for (unpaired) |u| {
-        if (c == u) return null;
+fn pairedCaseToUpper(c: u16) ?u16 {
+    if (pairIsUpper(c)) |is_upper| {
+        if (is_upper) return c;
+        return c -% 1;
     }
-    for (pair_blocks) |b| {
-        if (c < b.start or c > b.end) continue;
-        const is_upper = ((c - b.start) % 2 == 0) == b.upper_first;
-        return if (is_upper) c +% 1 else c -% 1;
+    return null;
+}
+
+fn pairedCaseToLower(c: u16) ?u16 {
+    if (pairIsUpper(c)) |is_upper| {
+        if (!is_upper) return c;
+        return c +% 1;
     }
     return null;
 }
@@ -77,7 +81,7 @@ pub fn toUpper(c: u16) u16 {
     if (c >= 0x13F8 and c <= 0x13FC) return c - 8;
     if (c >= 0x0100 and c <= 0x017E) {
         if (c == 0x0130 or c == 0x0131 or c == 0x0138 or c == 0x0149) return c;
-        return pairedCase(c) orelse c;
+        return pairedCaseToUpper(c) orelse c;
     }
 
     // Greek, with 0x03C2 (final sigma) mapping to 0x03A3 outside the
@@ -95,7 +99,7 @@ pub fn toUpper(c: u16) u16 {
     // 0x0450-0x045F the lowercase of 0x0400-0x040F.
     if (c >= 0x0430 and c <= 0x044F) return c - 0x20;
     if (c >= 0x0450 and c <= 0x045F) return c - 0x50;
-    if (c >= 0x0460 and c <= 0x052F) return pairedCase(c) orelse c;
+    if (c >= 0x0460 and c <= 0x052F) return pairedCaseToUpper(c) orelse c;
 
     // Cherokee capitals pair downward across blocks.
     if (c >= 0x13A0 and c <= 0x13EF) return c + 0x97D0;
@@ -117,7 +121,7 @@ pub fn toLower(c: u16) u16 {
 
     if (c >= 0x0100 and c <= 0x17E) {
         if (c == 0x0130 or c == 0x0131 or c == 0x0138 or c == 0x0149) return c;
-        return pairedCase(c) orelse c;
+        return pairedCaseToLower(c) orelse c;
     }
 
     if (c >= 0x0391 and c <= 0x03A1) return c + 0x20;
@@ -130,7 +134,7 @@ pub fn toLower(c: u16) u16 {
 
     if (c >= 0x0410 and c <= 0x042F) return c + 0x20;
     if (c >= 0x0400 and c <= 0x040F) return c + 0x50;
-    if (c >= 0x0460 and c <= 0x052F) return pairedCase(c) orelse c;
+    if (c >= 0x0460 and c <= 0x052F) return pairedCaseToLower(c) orelse c;
 
     if (c == 0x1E9E) return 0x00DF; // capital sharp s
     if (c == 0x212A) return 'k'; // Kelvin sign
@@ -405,6 +409,27 @@ test "Greek mapping, including final sigma" {
     try testing.expectEqual(@as(u16, 0x3AC), toLower(0x386));
     try testing.expectEqual(@as(u16, 0x38C), toUpper(0x3CC));
     try testing.expectEqual(@as(u16, 0x3CC), toLower(0x38C));
+}
+
+test "paired blocks map in the requested direction only" {
+    // A bare partner flip sent capitals to their lowercase in toUpper and
+    // smalls up in toLower for every alternating block; pin both directions
+    // at both parities, Latin Extended-A and the odd=upper Cyrillic block.
+    try testing.expectEqual(@as(u16, 0x100), toUpper(0x100));
+    try testing.expectEqual(@as(u16, 0x101), toLower(0x101));
+    try testing.expectEqual(@as(u16, 0x102), toUpper(0x102));
+    try testing.expectEqual(@as(u16, 0x103), toLower(0x103));
+    try testing.expectEqual(@as(u16, 0x460), toUpper(0x460));
+    try testing.expectEqual(@as(u16, 0x461), toLower(0x461));
+    // 0x4C2.. is odd=upper: 0x4C3 is a capital, 0x4C4 its small letter
+    // (0x4C2 pairs with Yo 0x4C1 outside the block, handled apart above).
+    try testing.expectEqual(@as(u16, 0x4C3), toUpper(0x4C3));
+    try testing.expectEqual(@as(u16, 0x4C4), toLower(0x4C4));
+    try testing.expectEqual(@as(u16, 0x4C3), toUpper(0x4C4));
+    try testing.expectEqual(@as(u16, 0x4C4), toLower(0x4C3));
+    // foldKey follows toLower, so both members share one key.
+    try testing.expectEqual(foldKey(0x100), foldKey(0x101));
+    try testing.expectEqual(foldKey(0x4C3), foldKey(0x4C4));
 }
 
 test "Cyrillic mapping" {
