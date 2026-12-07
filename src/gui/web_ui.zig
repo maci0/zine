@@ -1566,6 +1566,11 @@ test "the frame limit covers the largest payload the protocol documents" {
     // A client that sends a full-length text_sync or clipboard_sync has to
     // reach the handler that reports the payload as too long, not the frame
     // reader, which ends the connection without reading the frame.
+    // Pin the arithmetic, not just >: max_ws_message_len is declared as
+    // payload + envelope, and a 1-byte envelope would still satisfy > while
+    // dropping a maximal escaped payload at the frame reader.
+    try std.testing.expectEqual(@as(usize, 1024), max_message_envelope_len);
+    try std.testing.expectEqual(max_sync_text_len + max_message_envelope_len, max_ws_message_len);
     try std.testing.expect(max_ws_message_len > max_sync_text_len);
 }
 

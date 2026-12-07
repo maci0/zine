@@ -1346,8 +1346,12 @@ test "decode: truncated instruction streams decode defensively" {
     var prefix_run: [300]u8 = undefined;
     for (&prefix_run) |*byte| byte.* = 0x66;
     const run = decode(&prefix_run);
-    try testing.expect(run.length <= max_insn_len);
-    try testing.expect(run.length > 0);
+    // Exactly max_insn_len, not merely <=: 15 prefixes are consumed, the
+    // 16th byte is taken as the (unknown) opcode, then the clamp at the end
+    // of decode() pulls pos back to the cap. A run that stopped at 1 or
+    // reported 14 would desync the next EIP just as surely as 300 would.
+    try testing.expectEqual(max_insn_len, run.length);
+    try testing.expectEqual(@as(u16, 0x66), run.opcode);
 }
 
 test "decode: MOV EAX, imm32 (B8 + dword)" {
