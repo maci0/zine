@@ -1941,13 +1941,11 @@ fn addGlobalAtom(label: []const u8, name: []const u8) u16 {
             return e.atom;
         }
     }
-    var atom = next_global_atom;
+    const atom = @atomicRmw(u16, &next_global_atom, .Add, 1, .monotonic);
     if (atom >= max_global_atom) {
         // Saturate rather than wrap back into the range the guest uses for
         // its own predefined atoms.
-        atom = max_global_atom;
-    } else {
-        next_global_atom += 1;
+        return max_global_atom;
     }
     if (name.len <= global_atoms[0].name.len and global_atom_count < global_atoms.len) {
         const e = &global_atoms[global_atom_count];

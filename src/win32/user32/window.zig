@@ -204,6 +204,10 @@ pub fn RegisterClassA(wc_ptr: ?*const w32.WNDCLASSA) callconv(w32cc.WINAPI) u16 
 }
 
 var wide_conv_buf: [1024]u8 = undefined;
+/// wideToUtf8 returns a slice into the shared buffer, so the fill and the
+/// caller's use must not overlap another guest thread's fill. Callers that
+/// hold two results at once (CreateWindowExW class + title) copy out first.
+var wide_conv_mutex: runtime.Mutex = .{};
 
 /// Converts a null-terminated UTF-16 string to a UTF-8 slice in wide_conv_buf,
 /// decoding surrogate pairs. The buffer holds bytes, so a string longer than
@@ -211,7 +215,20 @@ var wide_conv_buf: [1024]u8 = undefined;
 /// returned slice is valid until the next call.
 pub fn wideToUtf8(ptr: usize) []const u8 {
     if (ptr == 0) return "";
+    wide_conv_mutex.lock();
+    defer wide_conv_mutex.unlock();
     return text_utils.wideToUtf8(trace.c_span_w(ptr), &wide_conv_buf);
+}
+
+/// Copy of `wideToUtf8` that stays valid after the next conversion.
+pub fn wideToUtf8Copy(ptr: usize, buf: []u8) []const u8 {
+    if (ptr == 0) return "";
+    wide_conv_mutex.lock();
+    defer wide_conv_mutex.unlock();
+    const converted = text_utils.wideToUtf8(trace.c_span_w(ptr), &wide_conv_buf);
+    const n = @min(converted.len, buf.len);
+    @memcpy(buf[0..n], converted[0..n]);
+    return buf[0..n];
 }
 
 fn applyWindowSize(dwStyle: u32, dwExStyle: u32, nWidth: i32, nHeight: i32) void {
@@ -339,8 +356,7 @@ fn createWindowExInternal(
     }
 
     // Child window
-    const child_hwnd = next_child_hwnd;
-    next_child_hwnd += 1;
+    const child_hwnd = @atomicRmw(usize, &next_child_hwnd, .Add, 1, .monotonic);
 
     if (trace.enable_tracing) trace.print("USER32: CreateWindowEx child(class={s}, name='{s}', style={x}, parent={x}, pos={d},{d},{d},{d}) -> {x}\n", .{ class_name, window_name, dwStyle, hWndParent, x, y, nWidth, nHeight, child_hwnd });
 
@@ -477,8 +493,10 @@ pub fn CreateWindowExW(
     const is_rich_edit = wideClassEql(lpClassName, "RichEdit20A") or
         wideClassEql(lpClassName, "RICHEDIT") or
         wideClassEql(lpClassName, "RichEdit");
-    const class_name = if (lpClassName > 0xFFFF) wideToUtf8(lpClassName) else "?";
-    const window_name = if (lpWindowName > 0xFFFF) wideToUtf8(lpWindowName) else "";
+    var class_buf: [1024]u8 = undefined;
+    var name_buf: [1024]u8 = undefined;
+    const class_name = if (lpClassName > 0xFFFF) wideToUtf8Copy(lpClassName, &class_buf) else "?";
+    const window_name = if (lpWindowName > 0xFFFF) wideToUtf8Copy(lpWindowName, &name_buf) else "";
 
     return createWindowExInternal(dwExStyle, class_name, window_name, dwStyle, x, y, nWidth, nHeight, hWndParent, hMenu, is_child, is_edit, is_rich_edit);
 }
