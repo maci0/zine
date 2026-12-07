@@ -8,7 +8,7 @@
 # cp312 manylinux wheel hashes; a build on another minor needs its
 # wheel hash added here or the sdist (which needs a C compiler).
 # Upgrade deliberately, then update the hashes from PyPI:
-#   uv pip install -r tests/requirements.txt --require-hashes
+#   python3 -m pip install --require-hashes -r tests/requirements.txt
 websocket-client==1.9.0 \
     --hash=sha256:af248a825037ef591efbf6ed20cc5faa03d3b47b9e5a2230a529eeee1c1fc3ef \
     --hash=sha256:9e813624b6eb619999a97dc7958469217c3176312b3a16a4bd1bc7e08a46ec98

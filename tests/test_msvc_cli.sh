@@ -207,12 +207,27 @@ if [ "$NEEDS_WEBSOCKET" = "true" ]; then
     if ! command -v python3 >/dev/null 2>&1; then
         echo "FATAL: python3 not found in PATH (required by the WebSocket tests)" >&2
         echo "install websocket-client from tests/requirements.txt:" >&2
-        echo "  uv pip install -r tests/requirements.txt --require-hashes" >&2
+        echo "  python3 -m pip install --require-hashes -r tests/requirements.txt" >&2
         exit 1
     fi
     if ! python3 -c 'import websocket' >/dev/null 2>&1; then
         echo "FATAL: python3 websocket-client not installed (required by the WebSocket tests)" >&2
-        echo "install it with: uv pip install -r tests/requirements.txt --require-hashes" >&2
+        echo "install it with: python3 -m pip install --require-hashes -r tests/requirements.txt" >&2
+        exit 1
+    fi
+    # The version is pinned exactly in tests/requirements.txt like PyYAML
+    # is in check_scripts: an ambient other version can change the inline
+    # clients' behaviour after minutes of build and GUI sections, so refuse
+    # it here by name instead. websocket.__version__ is the installed pin.
+    pinned_websocket=$(sed -n 's/^websocket-client==\([^ \\]*\).*/\1/p' "$ROOT/tests/requirements.txt" | head -n 1)
+    have_websocket=$(python3 -c 'import websocket; print(websocket.__version__)' 2>/dev/null || true)
+    if [[ -z "$pinned_websocket" ]]; then
+        echo "FATAL: cannot read the pinned websocket-client version from tests/requirements.txt" >&2
+        exit 1
+    fi
+    if [[ "$have_websocket" != "$pinned_websocket" ]]; then
+        echo "FATAL: websocket-client $have_websocket is installed, tests/requirements.txt pins exactly $pinned_websocket" >&2
+        echo "install it with: python3 -m pip install --require-hashes -r tests/requirements.txt" >&2
         exit 1
     fi
 fi
