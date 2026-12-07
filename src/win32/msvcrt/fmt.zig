@@ -836,7 +836,14 @@ fn scanInteger(buf: []const u8, idx: *usize, specifier: u8, size: u8) ?u64 {
         else => std.math.maxInt(u64),
     };
     const signed = specifier == 'd' or specifier == 'i';
-    val = @min(val, if (signed) unsigned_max >> 1 else unsigned_max);
+    if (signed and negative) {
+        // Magnitude 2^(bits-1) is LONG_MIN itself, not an overflow: "-2147483648"
+        // must yield 0x80000000. Clamping to signed-max first made it 0x80000001.
+        const neg_limit: u64 = (@as(u64, 1) << @as(u6, @intCast(@as(u32, size) * 8 - 1)));
+        val = @min(val, neg_limit);
+    } else {
+        val = @min(val, if (signed) unsigned_max >> 1 else unsigned_max);
+    }
     return if (negative) 0 -% val else val;
 }
 
@@ -1146,6 +1153,13 @@ test "sscanf integer conversions honour length modifiers and %i base prefixes" {
     try testing.expectEqual(@as(u32, 15), word(page, 4));
     try testing.expectEqual(@as(u32, @bitCast(@as(i32, -9))), word(page, 8));
     try testing.expectEqual(@as(u32, 0xEEEEFFFE), word(page, 12));
+
+    // Exact LONG_MIN: magnitude 2^31 negated is 0x80000000, not -1 past it.
+    @memset(page, 0xEE);
+    var args_min = [_]u32{ base, base + 4 };
+    try testing.expectEqual(@as(i32, 2), sscanf_impl("-2147483648 -2147483649", "%d %d", @intFromPtr(&args_min)));
+    try testing.expectEqual(@as(u32, 0x8000_0000), word(page, 0));
+    try testing.expectEqual(@as(u32, 0x8000_0000), word(page, 4));
 
     // %I64u and %llx store 64 bits; %o reads octal; %u reads unsigned.
     @memset(page, 0xEE);

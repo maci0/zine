@@ -676,9 +676,10 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             if (wParam != 0 and lParam != 0) {
                 const gt: [*]const u8 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
                 const cb = @as(*align(1) const u32, @ptrCast(gt + 0)).*;
+                if (cb == 0) return 0;
                 const text = renderer.copyEditText(runtime.gpa());
                 defer if (text.len > 0) runtime.gpa().free(text);
-                const n = @min(text.len, @as(usize, cb) -% 1);
+                const n = @min(text.len, @as(usize, cb) - 1);
                 const dst: [*]u8 = @ptrFromInt(trace.addr(wParam));
                 @memcpy(dst[0..n], text[0..n]);
                 dst[n] = 0;
@@ -2030,4 +2031,38 @@ test "a date the calendar does not have is rejected and leaves the state alone" 
         try testing.expect(!dtpSetSystemTime(&st, &b));
     }
     try testing.expectEqual(DtpState{ .year = 1999, .month = 12, .day = 31, .day_of_week = 5 }, st);
+}
+
+test "EM_GETTEXTEX with cb 0 copies nothing" {
+    // cb=0 room for the NUL only minus one underflowed to a huge copy bound.
+    const renderer = @import("../../gui/renderer.zig");
+    const saved_text = renderer.edit_text_data;
+    const saved_cap = renderer.edit_text_data_cap;
+    const saved_edit = user32.edit_hwnd;
+    const saved_rich = user32.rich_edit_hwnd;
+    defer {
+        renderer.edit_text_mutex.lock();
+        defer renderer.edit_text_mutex.unlock();
+        renderer.edit_text_data = saved_text;
+        renderer.edit_text_data_cap = saved_cap;
+    }
+    defer user32.edit_hwnd = saved_edit;
+    defer user32.rich_edit_hwnd = saved_rich;
+    user32.edit_hwnd = 0xABCD;
+    user32.rich_edit_hwnd = 0;
+    // copyEditText on the cb>0 path reads runtime.gpa(); init it if the
+    // test runner has not (cb=0 returns before touching it).
+    runtime.init(std.Options.debug_io, testing.allocator, .empty);
+    renderer.setEditTextFromSlice("hello");
+    var gt: [16]u8 = @splat(0xEE);
+    std.mem.writeInt(u32, gt[0..4], 0, .little);
+    var out: [8]u8 = @splat(0xEE);
+    const rc = SendMessageA(0xABCD, w32.WM_USER + 94, @intFromPtr(&out), @as(isize, @intCast(@intFromPtr(&gt))));
+    try testing.expectEqual(@as(isize, 0), rc);
+    try testing.expectEqual(@as(u8, 0xEE), out[0]);
+    // cb=1 holds only the NUL: still zero chars copied.
+    std.mem.writeInt(u32, gt[0..4], 1, .little);
+    const rc1 = SendMessageA(0xABCD, w32.WM_USER + 94, @intFromPtr(&out), @as(isize, @intCast(@intFromPtr(&gt))));
+    try testing.expectEqual(@as(isize, 0), rc1);
+    try testing.expectEqual(@as(u8, 0), out[0]);
 }
