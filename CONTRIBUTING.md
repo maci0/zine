@@ -18,7 +18,8 @@ step compiles `src/gui/fltk_bridge.cpp`. The headers are enough: that step
 links nothing, so no FLTK library and no X11 runtime is needed, and the FLTK
 GUI build itself is still optional. The gate names the package and stops if the
 headers are absent. The `check_web` step parses the tracked JavaScript with
-`node --check`, so the gate also needs Node.js on the path. The gate
+`node --check`, so the gate also needs the Node.js version `.nvmrc` pins
+(exactly, like Zig) on the path. The gate
 enumerates sources with `git ls-files`, so it needs a real work tree; a source archive has none and the
 tracked-file steps stop there. Everything below runs from the repository root.
 
@@ -91,8 +92,9 @@ CI sets it to 60, which is why that step passes the budget as an environment
 variable rather than repeating the build command.
 
 The job takes its Zig version from `build.zig.zon` and restores `.zig-cache/`
-and `zig-pkg/` from a cache keyed on `build.zig.zon`, which pins the toolchain
-and the dependency set. Both paths are content addressed, so a restored entry
+and `zig-pkg/` from a cache keyed on a digest of `build.zig`, `build.zig.zon`
+and `src/gui/web_asset_paths.zig`, which pins the toolchain and the dependency
+set. Both paths are content addressed, so a restored entry
 that no longer matches is recompiled rather than reused; a run that misses the
 cache pays the full build. A second cache, keyed on the package version
 rather than the toolchain, holds `.apt-debs/`: the exact `libfltk1.3-dev`

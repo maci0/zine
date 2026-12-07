@@ -179,6 +179,37 @@ VC_LIB="$MSVC_ROOT/VC98/Lib"
 COMMON_BIN="$MSVC_ROOT/Common/MSDev98/Bin"
 COMMON_TOOLS="$MSVC_ROOT/Common/Tools"
 
+# The WebSocket dialog sections (CC, CF, PD, FT, PS) drive the web picker
+# with inline python3 helpers (ws_*.py). Without websocket-client they fail
+# minutes in, after the build and the GUI sections, with a traceback in a
+# capture file: name the missing dependency here, before any of that runs.
+# A filtered run that selects none of those sections needs no python.
+NEEDS_WEBSOCKET=false
+for section in "CC|choosecolor|colordlg" "CF|font|choosefont" "PD|printdlg|print" \
+    "FT|findtext|find" "PS|pagesetup|pagesetupdlg"; do
+    if should_run "$section"; then
+        # The CC/CF/PD/FT/PS sections skip their run in WASM mode (no GUI
+        # renderer), so the helpers never execute there.
+        if [ "$IS_WASM" = "false" ]; then
+            NEEDS_WEBSOCKET=true
+        fi
+        break
+    fi
+done
+if [ "$NEEDS_WEBSOCKET" = "true" ]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "FATAL: python3 not found in PATH (required by the WebSocket tests)" >&2
+        echo "install websocket-client from tests/requirements.txt:" >&2
+        echo "  uv pip install -r tests/requirements.txt --require-hashes" >&2
+        exit 1
+    fi
+    if ! python3 -c 'import websocket' >/dev/null 2>&1; then
+        echo "FATAL: python3 websocket-client not installed (required by the WebSocket tests)" >&2
+        echo "install it with: uv pip install -r tests/requirements.txt --require-hashes" >&2
+        exit 1
+    fi
+fi
+
 PASSED=0
 FAILED=0
 FAILURES=""

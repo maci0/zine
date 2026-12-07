@@ -79,7 +79,7 @@ promise between versions, so a breaking change takes the next minor.
 - `zine-host` (`-Dhost`) preflights Wasmer/`cc` at configure with the missing dependency named, strips its object in shipped modes like every other artifact, and links with PIE, full RELRO, a non-executable stack, and stack canaries; its undeclared system dependencies and exclusion from the byte-identical-rebuild gate are documented in Build.
 - A filtered unit-test run (`zig build test -Dtest-filter=...`) now defaults to a debug-mode compile instead of the shipped `safe` mode, since it compiles the whole test root to run a handful of tests (measured cold on this tree: 3 s against 39 s). The unfiltered run keeps the shipped mode, and `-Doptimize=` overrides either default.
 - `tests/check.sh reproducible` now also rebuilds the wasm32, wasm64 and external-stub DLL artifacts twice and compares them byte for byte, so a checkout-path leak into a shipped wasm or DLL artifact fails the gate instead of passing unnoticed.
-- The gate prints each step's elapsed time beside its name, lists the steps a first failure leaves unrun, and fails a file-list step that finds nothing to check instead of passing on an empty list. CI's build cache key now covers `build.zig` and the web-asset list as well as `build.zig.zon`, and the fuzz-crash upload runs only when the fuzz step fails.
+- The gate prints each step's elapsed time beside its name, lists the steps a first failure leaves unrun, and fails a file-list step that finds nothing to check instead of passing on an empty list. CI's build cache key now covers `build.zig` and the web-asset list as well as `build.zig.zon`, the fuzz-crash upload runs only when the fuzz step fails, and the gate now shellchecks the workflow's inline `run:` blocks (the zig-version extractor, the cache-key digest and the sudo apt install) alongside the tracked scripts.
 - The gate's `node` is pinned exactly in `.nvmrc` (CI installs it with `actions/setup-node` pinned by commit SHA); a mismatched node refuses the gate like a mismatched zig.
 - CI verifies the SHA-512 of the pinned `libfltk1.3-dev` .deb against the noble/universe index before installing it, so a poisoned cache entry cannot change the FLTK headers under a commit.
 - The SBOM now records `websocket-client`'s declared Apache-2.0 license and re-checks its exact pin and both SHA-256 hashes against `tests/requirements.txt` on every configure, so the inventory cannot drift from the manifest it transcribes; a `-Dfltk` or `-Dhost` install also lists the system FLTK 1.3 / libwasmer it actually links.
@@ -957,8 +957,9 @@ hashes the vendored `van.min.js` and fails if the digest is not the one
 recorded in `build.zig`, so the copy that ships is the one that was reviewed.
 Upgrading a component is a deliberate edit of its pin and of the inventory
 together. CI's third-party actions are pinned by commit SHA and the gate's
-`shellcheck`/`readelf`/`node` tools are version-checked, so a moving tag
-cannot change the toolchain under a commit either.
+`node` is version-checked exactly (the Zig pin above it), so a moving tag
+cannot change the toolchain under a commit either; `shellcheck` and
+`readelf` are required to be present, not version-pinned.
 
 ## Usage
 

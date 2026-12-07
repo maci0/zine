@@ -36,6 +36,7 @@ jobs:
       - id: zig-version
         shell: bash
         run: |
+          set -euo pipefail
           version=$(sed -n 's/^ *\.minimum_zig_version = "\(.*\)",*$/\1/p' build.zig.zon)
           if [[ -z "$version" ]]; then
             echo "cannot read .minimum_zig_version from build.zig.zon" >&2
