@@ -94,8 +94,8 @@ fn run(allocator: std.mem.Allocator, data: []const u8) Failure!?[][]const u8 {
     var it = env.env.iterator();
     while (it.next()) |entry| {
         const name = entry.key_ptr.*;
-        if (std.mem.indexOfScalar(u8, name, '=') != null) return error.EnvNameHasEquals;
-        if (std.mem.indexOfScalar(u8, name, 0) != null) return error.EnvNameHasNul;
+        if (std.mem.findScalar(u8, name, '=') != null) return error.EnvNameHasEquals;
+        if (std.mem.findScalar(u8, name, 0) != null) return error.EnvNameHasNul;
         if (entry.value_ptr.*.len == 0) return error.EnvValueEmpty;
     }
     return argv;
@@ -118,6 +118,6 @@ fn checkArgv(argv: ?[][]const u8) Failure!void {
     if (args_slice.len == 0) return error.ArgvEmpty;
     if (args_slice[0].len == 0) return error.ArgvProgramNameEmpty;
     for (args_slice) |arg| {
-        if (std.mem.indexOfScalar(u8, arg, 0) != null) return error.ArgvTokenHasNul;
+        if (std.mem.findScalar(u8, arg, 0) != null) return error.ArgvTokenHasNul;
     }
 }

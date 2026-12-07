@@ -76,7 +76,7 @@ pub fn ctime(time_in: ?*const i32) callconv(.c) [*]const u8 {
     }
     const wday: usize = @intCast(@mod(tm.tm_wday, 7));
     const mon: usize = @intCast(@mod(tm.tm_mon, 12));
-    const result = std.fmt.bufPrint(&ctime_buf, "{s} {s} {d: >2} {d:0>2}:{d:0>2}:{d:0>2} {d}\n", .{
+    const result = std.mem.print(&ctime_buf, "{s} {s} {d: >2} {d:0>2}:{d:0>2}:{d:0>2} {d}\n", .{
         day_names[wday],
         mon_names[mon],
         @as(u32, @intCast(@max(tm.tm_mday, 0))),
@@ -185,7 +185,7 @@ pub fn asctime(tm_ptr: usize) callconv(.c) [*]const u8 {
     }
     const wday: usize = @intCast(@mod(tm.tm_wday, 7));
     const mon: usize = @intCast(@mod(tm.tm_mon, 12));
-    const result = std.fmt.bufPrint(&asctime_buf, "{s} {s}{d:>3} {d:0>2}:{d:0>2}:{d:0>2} {d}\n", .{
+    const result = std.mem.print(&asctime_buf, "{s} {s}{d:>3} {d:0>2}:{d:0>2}:{d:0>2} {d}\n", .{
         day_names[wday],
         mon_names[mon],
         @as(u32, @intCast(@max(tm.tm_mday, 0))),

@@ -129,7 +129,7 @@ fn jitCall(args: [*c]const c.wasm_val_vec_t, results: [*c]c.wasm_val_vec_t) call
         // the trap text is the only record that this happened at all.
         writeErr("Warning: JIT block ");
         var block_buf: [12]u8 = undefined;
-        writeErr(std.fmt.bufPrint(&block_buf, "{d}", .{block_id}) catch "?");
+        writeErr(std.mem.print(&block_buf, "{d}", .{block_id}) catch "?");
         writeErr(" trapped and did not run to completion: ");
         var msg: c.wasm_message_t = undefined;
         c.wasm_trap_message(t, &msg);
@@ -190,7 +190,7 @@ pub fn main(init: std.process.Init) !void {
     _ = sys_args.next(); // skip argv[0]
 
     var wasm_path: ?[]const u8 = null;
-    var guest_args: std.ArrayListUnmanaged([]const u8) = .empty;
+    var guest_args: std.ArrayList([]const u8) = .empty;
     defer guest_args.deinit(allocator);
     var past_separator = false;
 
@@ -238,7 +238,7 @@ pub fn main(init: std.process.Init) !void {
         }
         if (wasm_path == null and !past_separator and arg.len > 1 and arg[0] == '-') {
             var err_buf: [512]u8 = undefined;
-            const msg = std.fmt.bufPrint(&err_buf, "Error: unknown option '{s}'.\nTry 'zine-host --help' for more information.\n", .{arg}) catch "Error: unknown option.\n";
+            const msg = std.mem.print(&err_buf, "Error: unknown option '{s}'.\nTry 'zine-host --help' for more information.\n", .{arg}) catch "Error: unknown option.\n";
             std.debug.print("{s}", .{msg});
             std.process.exit(2);
         }
@@ -538,8 +538,8 @@ pub fn main(init: std.process.Init) !void {
         if (msg.size > 0) {
             const s = msg.data[0..msg.size];
             // wasmer encodes proc_exit as "WASI exited with code: ExitCode::N"
-            if (std.mem.indexOf(u8, s, "WASI exited with code") != null) {
-                if (std.mem.lastIndexOfScalar(u8, s, ':')) |colon| {
+            if (std.mem.find(u8, s, "WASI exited with code") != null) {
+                if (std.mem.findScalarLast(u8, s, ':')) |colon| {
                     // Message is NUL-terminated; cut at the NUL before parsing.
                     const num = std.mem.trim(u8, std.mem.sliceTo(s[colon + 1 ..], 0), " \r\n");
                     exit_code = std.fmt.parseInt(u8, num, 10) catch null;

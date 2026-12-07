@@ -9,7 +9,7 @@ const renderer = @import("renderer.zig");
 const log = @import("../log.zig");
 const builtin = @import("builtin");
 
-var clients: if (platform.is_native) std.ArrayListUnmanaged(std.Io.net.Stream) else struct {} = if (platform.is_native) .empty else .{};
+var clients: if (platform.is_native) std.ArrayList(std.Io.net.Stream) else struct {} = if (platform.is_native) .empty else .{};
 var clients_mutex: if (platform.is_native) runtime.Mutex else struct {
     pub fn lock(_: *@This()) void {}
     pub fn unlock(_: *@This()) void {}
@@ -136,7 +136,7 @@ fn replayCachedState(allocator: std.mem.Allocator) void {
     // The replay list is capped, so one lock for the whole batch costs less
     // than one per entry and still leaves the sends outside the critical
     // section.
-    var updates: std.ArrayListUnmanaged([]const u8) = .empty;
+    var updates: std.ArrayList([]const u8) = .empty;
     renderer.cache_mutex.lock();
     for (renderer.cached_control_text_updates.items) |owned| {
         const copy = allocator.dupe(u8, owned) catch continue;
@@ -242,7 +242,7 @@ const max_error_message_len = 256;
 fn errorFrame(msg: []const u8, buf: []u8) ?[]const u8 {
     var escaped: [max_error_message_len]u8 = undefined;
     const esc_len = renderer.jsonEscape(msg, &escaped);
-    return std.fmt.bufPrint(buf, "{{\"type\":\"error\",\"message\":\"{s}\"}}", .{escaped[0..esc_len]}) catch null;
+    return std.mem.print(buf, "{{\"type\":\"error\",\"message\":\"{s}\"}}", .{escaped[0..esc_len]}) catch null;
 }
 
 fn sendError(ws: *std.http.Server.WebSocket, msg: []const u8) void {
@@ -270,7 +270,7 @@ fn deliverLaunch(resolved_path: []const u8) bool {
 /// array, so a reason that did not fit (`reject` refuses to write it) is not
 /// NUL-terminated and is dropped rather than read as uninitialized bytes.
 fn sendReason(ws: *std.http.Server.WebSocket, reason: []const u8) void {
-    const end = std.mem.indexOfScalar(u8, reason, 0) orelse return;
+    const end = std.mem.findScalar(u8, reason, 0) orelse return;
     sendError(ws, reason[0..end]);
 }
 
@@ -284,7 +284,7 @@ const websocket_allowed_methods = "GET";
 /// list drives the 405 and its `Allow` header, so the two cannot drift.
 fn methodAllowed(method: std.http.Method, allowed: []const u8) bool {
     var rest = allowed;
-    while (std.mem.indexOfScalar(u8, rest, ',')) |i| {
+    while (std.mem.findScalar(u8, rest, ',')) |i| {
         if (std.mem.eql(u8, std.mem.trim(u8, rest[0..i], " \t"), @tagName(method))) return true;
         rest = rest[i + 1 ..];
     }
@@ -505,7 +505,7 @@ fn parsePageSetupRequest(object: std.json.ObjectMap, reason: []u8) error{Malform
 fn narrowToI32(raw: i64, message_type: []const u8, key: []const u8, reason: []u8) error{Malformed}!i32 {
     return std.math.cast(i32, raw) orelse blk: {
         var msg_buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&msg_buf, "{s} field \"{s}\" is out of range", .{ message_type, key }) catch
+        const msg = std.mem.print(&msg_buf, "{s} field \"{s}\" is out of range", .{ message_type, key }) catch
             "field is out of range";
         break :blk reject(reason, msg);
     };
@@ -578,7 +578,7 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
         };
 
         const target = req.head.target;
-        const query_start = std.mem.indexOfScalar(u8, target, '?') orelse target.len;
+        const query_start = std.mem.findScalar(u8, target, '?') orelse target.len;
         const req_path = target[0..query_start];
 
         if (std.mem.eql(u8, req_path, "/ws")) {
@@ -677,11 +677,11 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
 
             // Security: reject path traversal sequences, encoded variants, and null bytes.
             // Check for ".." (literal), "%2e" / "%2E" (percent-encoded dot), and null bytes.
-            if (std.mem.indexOf(u8, asset_path, "..") != null or
-                std.mem.indexOf(u8, asset_path, "%2e") != null or
-                std.mem.indexOf(u8, asset_path, "%2E") != null or
-                std.mem.indexOf(u8, asset_path, "%00") != null or
-                std.mem.indexOfScalar(u8, asset_path, 0) != null)
+            if (std.mem.find(u8, asset_path, "..") != null or
+                std.mem.find(u8, asset_path, "%2e") != null or
+                std.mem.find(u8, asset_path, "%2E") != null or
+                std.mem.find(u8, asset_path, "%00") != null or
+                std.mem.findScalar(u8, asset_path, 0) != null)
             {
                 try respondStatus(&req, .forbidden, "Forbidden", null);
                 return stream.close(runtime.io());
@@ -703,7 +703,7 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
                 return stream.close(runtime.io());
             }
 
-            const full_path = std.fmt.bufPrint(&file_path_buf, "src/gui{s}", .{asset_path}) catch {
+            const full_path = std.mem.print(&file_path_buf, "src/gui{s}", .{asset_path}) catch {
                 return stream.close(runtime.io());
             };
 
@@ -824,7 +824,7 @@ fn handleSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Alloca
             const dir_path = jsonStr(root.object, "dir") orelse "Desktop";
 
             var rel_buf: [1024]u8 = undefined;
-            const rel = std.fmt.bufPrint(&rel_buf, "{s}/{s}", .{ dir_path, file_val }) catch {
+            const rel = std.mem.print(&rel_buf, "{s}/{s}", .{ dir_path, file_val }) catch {
                 sendError(ws, "Path too long");
                 return;
             };
@@ -1199,12 +1199,12 @@ fn precompressedContent(digest: [32]u8) ?[]const u8 {
 /// build gives `/win2k.css`. Null for any other path, including an asset that
 /// is not embedded, so the digest never invents cacheability.
 fn urlDigest(target: []const u8) ?[std.crypto.hash.sha2.Sha256.digest_length]u8 {
-    const query_start = std.mem.indexOfScalar(u8, target, '?') orelse target.len;
+    const query_start = std.mem.findScalar(u8, target, '?') orelse target.len;
     const req_path = target[0..query_start];
     if (req_path.len == 0 or req_path[0] != '/') return null;
     const name = req_path[1..];
-    const dot = std.mem.lastIndexOfScalar(u8, name, '.') orelse return null;
-    const dash = std.mem.lastIndexOfScalar(u8, name[0..dot], '-') orelse return null;
+    const dot = std.mem.findScalarLast(u8, name, '.') orelse return null;
+    const dash = std.mem.findScalarLast(u8, name[0..dot], '-') orelse return null;
     const hex = name[dash + 1 .. dot];
     if (hex.len != 64) return null;
     const stem = name[0..dash];
@@ -1244,7 +1244,7 @@ fn respondStaticContent(req: *std.http.Server.Request, content: []const u8, cont
     const body = compressed orelse content;
     if (compressed != null) std.crypto.hash.sha2.Sha256.hash(body, &digest, .{});
     var etag_buf: [digest.len * 2 + 2]u8 = undefined;
-    const etag = try std.fmt.bufPrint(&etag_buf, "\"{s}\"", .{std.fmt.bytesToHex(digest, .lower)});
+    const etag = try std.mem.print(&etag_buf, "\"{s}\"", .{std.fmt.bytesToHex(digest, .lower)});
 
     if (staticContentNotModified(req, etag)) {
         // A 304 has to describe the representation it revalidated, so a
@@ -1259,7 +1259,7 @@ fn respondStaticContent(req: *std.http.Server.Request, content: []const u8, cont
 
     var ws_buf: [config.max_url_len]u8 = undefined;
     var csp_buf: [512]u8 = undefined;
-    const csp = std.fmt.bufPrint(&csp_buf, "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' {s}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", .{config.web_server.wsUrl(&ws_buf)}) catch "default-src 'self'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+    const csp = std.mem.print(&csp_buf, "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' {s}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", .{config.web_server.wsUrl(&ws_buf)}) catch "default-src 'self'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
     const response_headers = [_]std.http.Header{
         .{ .name = "content-type", .value = content_type },
@@ -1375,7 +1375,7 @@ test "the print dialog answer is validated before it reaches the guest" {
         const request = parsePrintRequest(parsed.value.object, &reason) catch |err| {
             try std.testing.expectEqual(error.Malformed, err);
             try std.testing.expect(case.expected == null);
-            const message = reason[0 .. std.mem.indexOfScalar(u8, &reason, 0) orelse return error.TestUnexpectedResult];
+            const message = reason[0 .. std.mem.findScalar(u8, &reason, 0) orelse return error.TestUnexpectedResult];
             try std.testing.expect(std.mem.startsWith(u8, message, "print_chosen"));
             continue;
         };
@@ -1419,7 +1419,7 @@ test "a page setup answer is validated before it reaches the guest" {
         const request = parsePageSetupRequest(parsed.value.object, &reason) catch |err| {
             try std.testing.expectEqual(error.Malformed, err);
             try std.testing.expect(case.expected == null);
-            const message = reason[0 .. std.mem.indexOfScalar(u8, &reason, 0) orelse return error.TestUnexpectedResult];
+            const message = reason[0 .. std.mem.findScalar(u8, &reason, 0) orelse return error.TestUnexpectedResult];
             try std.testing.expect(std.mem.startsWith(u8, message, "page_setup_chosen"));
             continue;
         };
@@ -1450,7 +1450,7 @@ test "a font answer is validated before it reaches the guest" {
         const request = parseFontRequest(parsed.value.object, &reason) catch |err| {
             try std.testing.expectEqual(error.Malformed, err);
             try std.testing.expect(case.expected == null);
-            const message = reason[0 .. std.mem.indexOfScalar(u8, &reason, 0) orelse return error.TestUnexpectedResult];
+            const message = reason[0 .. std.mem.findScalar(u8, &reason, 0) orelse return error.TestUnexpectedResult];
             try std.testing.expect(std.mem.startsWith(u8, message, "font_chosen"));
             continue;
         };
@@ -1500,8 +1500,8 @@ test "endpoints answer an unsupported method with 405 and their Allow list" {
     try respondStatus(&req, .method_not_allowed, "Method not allowed", static_allowed_methods);
     const response = output.written();
     try std.testing.expect(std.mem.startsWith(u8, response, "HTTP/1.1 405 Method Not Allowed\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, response, "\r\nallow: GET, HEAD\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "\r\ncontent-type: text/plain; charset=utf-8\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, response, "\r\nallow: GET, HEAD\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, response, "\r\ncontent-type: text/plain; charset=utf-8\r\n") != null);
     try std.testing.expect(std.mem.endsWith(u8, response, "\r\n\r\nMethod not allowed"));
 }
 
@@ -1520,8 +1520,8 @@ test "error responses share one plain-text envelope" {
         var req = try server.receiveHead();
         try respondStatus(&req, case.status, case.body, null);
         const response = output.written();
-        try std.testing.expect(std.mem.indexOf(u8, response, "\r\ncontent-type: text/plain; charset=utf-8\r\n") != null);
-        try std.testing.expect(std.mem.indexOf(u8, response, "\r\nallow:") == null);
+        try std.testing.expect(std.mem.find(u8, response, "\r\ncontent-type: text/plain; charset=utf-8\r\n") != null);
+        try std.testing.expect(std.mem.find(u8, response, "\r\nallow:") == null);
         try std.testing.expect(std.mem.endsWith(u8, response, case.body));
     }
 }
@@ -1597,8 +1597,8 @@ test "a 304 describes the gzip representation it revalidated" {
     var req = try server.receiveHead();
     try respondStaticContent(&req, content, "application/javascript; charset=utf-8");
     const response = output.written();
-    const etag_start = (std.mem.indexOf(u8, response, "\r\netag: ") orelse return error.TestUnexpectedResult) + "\r\netag: ".len;
-    const etag_end = std.mem.indexOfPos(u8, response, etag_start, "\r\n") orelse return error.TestUnexpectedResult;
+    const etag_start = (std.mem.find(u8, response, "\r\netag: ") orelse return error.TestUnexpectedResult) + "\r\netag: ".len;
+    const etag_end = std.mem.findPos(u8, response, etag_start, "\r\n") orelse return error.TestUnexpectedResult;
     const etag = response[etag_start..etag_end];
 
     const conditional = try std.testing.allocator.print("GET /app.js HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\nIf-None-Match: {s}\r\n\r\n", .{etag});
@@ -1611,8 +1611,8 @@ test "a 304 describes the gzip representation it revalidated" {
     try respondStaticContent(&conditional_req, content, "application/javascript; charset=utf-8");
     const revalidated = conditional_output.written();
     try std.testing.expect(std.mem.startsWith(u8, revalidated, "HTTP/1.1 304 Not Modified\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, revalidated, "\r\ncontent-encoding: gzip\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, revalidated, "\r\nvary: Accept-Encoding\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, revalidated, "\r\ncontent-encoding: gzip\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, revalidated, "\r\nvary: Accept-Encoding\r\n") != null);
 
     // An identity client revalidates a different ETag and must not be told
     // the resource is gzip encoded.
@@ -1626,7 +1626,7 @@ test "a 304 describes the gzip representation it revalidated" {
     try respondStaticContent(&identity_req, content, "application/javascript; charset=utf-8");
     const identity_response = identity_output.written();
     try std.testing.expect(std.mem.startsWith(u8, identity_response, "HTTP/1.1 200 OK\r\n"));
-    try std.testing.expect(std.mem.indexOf(u8, identity_response, "\r\ncontent-encoding: gzip\r\n") == null);
+    try std.testing.expect(std.mem.find(u8, identity_response, "\r\ncontent-encoding: gzip\r\n") == null);
 }
 
 test "message fields are read by JSON type, missing and wrong-typed alike" {
@@ -1663,13 +1663,13 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
     try respondStaticContent(&req, content, content_type);
     const response = output.written();
     try std.testing.expect(std.mem.startsWith(u8, response, "HTTP/1.1 200 OK\r\n"));
-    const initial_body_start = (std.mem.indexOf(u8, response, "\r\n\r\n") orelse return error.TestUnexpectedResult) + 4;
+    const initial_body_start = (std.mem.find(u8, response, "\r\n\r\n") orelse return error.TestUnexpectedResult) + 4;
     try std.testing.expectEqualStrings(content, response[initial_body_start..]);
-    try std.testing.expect(std.mem.indexOf(u8, response, "\r\netag: \"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, response, "\r\ncache-control: private, no-cache\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, response, "\r\netag: \"") != null);
+    try std.testing.expect(std.mem.find(u8, response, "\r\ncache-control: private, no-cache\r\n") != null);
 
-    const etag_start = (std.mem.indexOf(u8, response, "\r\netag: ") orelse return error.TestUnexpectedResult) + "\r\netag: ".len;
-    const etag_end = std.mem.indexOfPos(u8, response, etag_start, "\r\n") orelse return error.TestUnexpectedResult;
+    const etag_start = (std.mem.find(u8, response, "\r\netag: ") orelse return error.TestUnexpectedResult) + "\r\netag: ".len;
+    const etag_end = std.mem.findPos(u8, response, etag_start, "\r\n") orelse return error.TestUnexpectedResult;
     const etag = response[etag_start..etag_end];
     const conditional = try std.testing.allocator.print("GET /app.js HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: {s}\r\n\r\nGET /win2k.css HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", .{etag});
     defer std.testing.allocator.free(conditional);
@@ -1681,13 +1681,13 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
     try respondStaticContent(&conditional_req, content, content_type);
     const revalidated = conditional_output.written();
     try std.testing.expect(std.mem.startsWith(u8, revalidated, "HTTP/1.1 304 Not Modified\r\n"));
-    const body_start = (std.mem.indexOf(u8, revalidated, "\r\n\r\n") orelse return error.TestUnexpectedResult) + 4;
+    const body_start = (std.mem.find(u8, revalidated, "\r\n\r\n") orelse return error.TestUnexpectedResult) + 4;
     try std.testing.expectEqual(@as(usize, 0), revalidated[body_start..].len);
-    try std.testing.expect(std.mem.indexOf(u8, revalidated, etag) != null);
-    try std.testing.expect(std.mem.indexOf(u8, revalidated, "\r\ncache-control: private, no-cache\r\n") != null);
-    try std.testing.expect(std.mem.indexOf(u8, revalidated, "\r\ncontent-length:") == null);
-    try std.testing.expect(std.mem.indexOf(u8, revalidated, "\r\nconnection: close\r\n") == null);
-    try std.testing.expect(std.mem.indexOf(u8, revalidated, "\r\nx-content-type-options: nosniff\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, revalidated, etag) != null);
+    try std.testing.expect(std.mem.find(u8, revalidated, "\r\ncache-control: private, no-cache\r\n") != null);
+    try std.testing.expect(std.mem.find(u8, revalidated, "\r\ncontent-length:") == null);
+    try std.testing.expect(std.mem.find(u8, revalidated, "\r\nconnection: close\r\n") == null);
+    try std.testing.expect(std.mem.find(u8, revalidated, "\r\nx-content-type-options: nosniff\r\n") != null);
     const next_req = try conditional_server.receiveHead();
     try std.testing.expectEqualStrings("/win2k.css", next_req.head.target);
     var changed_input = std.Io.Reader.fixed(conditional);
@@ -1699,7 +1699,7 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
     const changed = changed_output.written();
     try std.testing.expect(std.mem.startsWith(u8, changed, "HTTP/1.1 200 OK\r\n"));
     try std.testing.expect(std.mem.endsWith(u8, changed, "\r\n\r\nupdated asset"));
-    try std.testing.expect(std.mem.indexOf(u8, changed, etag) == null);
+    try std.testing.expect(std.mem.find(u8, changed, etag) == null);
 }
 
 /// Ceiling on each precompressed asset, shared by the negotiation test and the
@@ -1739,11 +1739,11 @@ test "static assets negotiate gzip without changing decoded content" {
         var req = try server.receiveHead();
         try respondStaticContent(&req, asset[0], asset[1]);
         const response = output.written();
-        try std.testing.expect(std.mem.indexOf(u8, response, "\r\ncontent-encoding: gzip\r\n") != null);
-        try std.testing.expect(std.mem.indexOf(u8, response, "\r\nvary: Accept-Encoding\r\n") != null);
+        try std.testing.expect(std.mem.find(u8, response, "\r\ncontent-encoding: gzip\r\n") != null);
+        try std.testing.expect(std.mem.find(u8, response, "\r\nvary: Accept-Encoding\r\n") != null);
         // The transfer budget per asset belongs to the test that owns it, so
         // this one only checks that the served bytes decompress to the asset.
-        const body_start = (std.mem.indexOf(u8, response, "\r\n\r\n") orelse return error.TestUnexpectedResult) + 4;
+        const body_start = (std.mem.find(u8, response, "\r\n\r\n") orelse return error.TestUnexpectedResult) + 4;
         const body = response[body_start..];
         try std.testing.expect(body.len < asset[0].len);
         var compressed = std.Io.Reader.fixed(body);
@@ -1756,7 +1756,7 @@ test "static assets negotiate gzip without changing decoded content" {
         try std.testing.expectEqualStrings(asset[0], decoded);
         const length_header = try std.testing.allocator.print("\r\ncontent-length: {d}\r\n", .{body.len});
         defer std.testing.allocator.free(length_header);
-        try std.testing.expect(std.mem.indexOf(u8, response, length_header) != null);
+        try std.testing.expect(std.mem.find(u8, response, length_header) != null);
     }
 }
 
@@ -1774,7 +1774,7 @@ test "a static asset keeps the connection open, and closes it when the client as
         var req = try server.receiveHead();
         try respondStaticContent(&req, content, "application/javascript; charset=utf-8");
         const response = output.written();
-        const closes = std.mem.indexOf(u8, response, "\r\nconnection: close\r\n") != null;
+        const closes = std.mem.find(u8, response, "\r\nconnection: close\r\n") != null;
         try std.testing.expectEqual(case.closes, closes);
     }
 }
@@ -1838,10 +1838,10 @@ test "static asset encoding negotiation preserves identity and edited files" {
             try respondStaticContent(&req, body.content, "application/javascript");
             const response = output.written();
             const encoded = case.gzip and body.compressed;
-            try std.testing.expectEqual(encoded, std.mem.indexOf(u8, response, "\r\ncontent-encoding: gzip\r\n") != null);
-            try std.testing.expect(std.mem.indexOf(u8, response, "\r\nvary: Accept-Encoding\r\n") != null);
+            try std.testing.expectEqual(encoded, std.mem.find(u8, response, "\r\ncontent-encoding: gzip\r\n") != null);
+            try std.testing.expect(std.mem.find(u8, response, "\r\nvary: Accept-Encoding\r\n") != null);
             if (!encoded) {
-                const body_start = (std.mem.indexOf(u8, response, "\r\n\r\n") orelse return error.TestUnexpectedResult) + 4;
+                const body_start = (std.mem.find(u8, response, "\r\n\r\n") orelse return error.TestUnexpectedResult) + 4;
                 try std.testing.expectEqualStrings(body.content, response[body_start..]);
             }
         }
@@ -1857,8 +1857,8 @@ test "gzip asset validators distinguish representations and HEAD omits the body"
     var req = try server.receiveHead();
     try respondStaticContent(&req, content, "application/javascript");
     const response = output.written();
-    const etag_start = (std.mem.indexOf(u8, response, "\r\netag: ") orelse return error.TestUnexpectedResult) + "\r\netag: ".len;
-    const etag_end = std.mem.indexOfPos(u8, response, etag_start, "\r\n") orelse return error.TestUnexpectedResult;
+    const etag_start = (std.mem.find(u8, response, "\r\netag: ") orelse return error.TestUnexpectedResult) + "\r\netag: ".len;
+    const etag_end = std.mem.findPos(u8, response, etag_start, "\r\n") orelse return error.TestUnexpectedResult;
     const etag = response[etag_start..etag_end];
     const cases = .{
         .{ "GET", "gzip", etag, true, false },
@@ -1877,10 +1877,10 @@ test "gzip asset validators distinguish representations and HEAD omits the body"
         try respondStaticContent(&next_req, content, "application/javascript");
         const next = next_output.written();
         try std.testing.expect(std.mem.startsWith(u8, next, if (case[3]) "HTTP/1.1 304" else "HTTP/1.1 200"));
-        try std.testing.expect(std.mem.indexOf(u8, next, "\r\nvary: Accept-Encoding\r\n") != null);
-        const body_start = (std.mem.indexOf(u8, next, "\r\n\r\n") orelse return error.TestUnexpectedResult) + 4;
+        try std.testing.expect(std.mem.find(u8, next, "\r\nvary: Accept-Encoding\r\n") != null);
+        const body_start = (std.mem.find(u8, next, "\r\n\r\n") orelse return error.TestUnexpectedResult) + 4;
         try std.testing.expectEqualStrings(if (case[4]) content else "", next[body_start..]);
-        if (case[4]) try std.testing.expect(std.mem.indexOf(u8, next, etag) == null);
+        if (case[4]) try std.testing.expect(std.mem.find(u8, next, etag) == null);
     }
 }
 
@@ -1890,7 +1890,7 @@ test "a digested asset URL is served immutable, and a stale one is a miss" {
     std.crypto.hash.sha2.Sha256.hash(content, &digest, .{});
     const hex = std.fmt.bytesToHex(digest, .lower);
     var stale_buf: [hex.len]u8 = undefined;
-    _ = try std.fmt.bufPrint(&stale_buf, "{s}", .{std.fmt.bytesToHex(@as([32]u8, @splat(0)), .lower)});
+    _ = try std.mem.print(&stale_buf, "{s}", .{std.fmt.bytesToHex(@as([32]u8, @splat(0)), .lower)});
 
     const cases = [_]struct { url: []const u8, status: []const u8, cache_control: ?[]const u8 }{
         .{ .url = "/app.js", .status = "200", .cache_control = "private, no-cache" },
@@ -1914,7 +1914,7 @@ test "a digested asset URL is served immutable, and a stale one is a miss" {
         try std.testing.expect(std.mem.startsWith(u8, response, status_line));
         const control = try std.testing.allocator.print("\r\ncache-control: {s}\r\n", .{case.cache_control.?});
         defer std.testing.allocator.free(control);
-        try std.testing.expect(std.mem.indexOf(u8, response, control) != null);
+        try std.testing.expect(std.mem.find(u8, response, control) != null);
     }
 
     const digested = try std.testing.allocator.print("/app-{s}.js", .{hex});
@@ -1934,7 +1934,7 @@ test "a digested asset URL is served immutable, and a stale one is a miss" {
         const matches = std.mem.eql(u8, url, digested);
         try std.testing.expect(std.mem.startsWith(u8, response, if (matches) "HTTP/1.1 200" else "HTTP/1.1 404"));
         if (matches) {
-            try std.testing.expect(std.mem.indexOf(u8, response, "\r\ncache-control: public, max-age=31536000, immutable\r\n") != null);
+            try std.testing.expect(std.mem.find(u8, response, "\r\ncache-control: public, max-age=31536000, immutable\r\n") != null);
         }
     }
 }
@@ -1967,8 +1967,8 @@ test "the document and the script name the digested assets the build embedded" {
         // the scripts, the stylesheet and the taskbar icon; the script renders
         // the rest of the icons, and it is digested last of the two so the
         // names it carries are part of its own content.
-        const namer = if (std.mem.indexOf(u8, @embedFile("index.html"), asset.path) != null) assets.index_html else @field(assets, "app.js");
-        try std.testing.expect(std.mem.indexOf(u8, namer, url) != null);
+        const namer = if (std.mem.find(u8, @embedFile("index.html"), asset.path) != null) assets.index_html else @field(assets, "app.js");
+        try std.testing.expect(std.mem.find(u8, namer, url) != null);
     }
     // A digest no build produced resolves to nothing, so the request is a
     // miss rather than a 200 that would pin bytes under an immutable URL.
@@ -2028,8 +2028,8 @@ test "a digested asset URL answers the content it names" {
         // The response carries the bytes the name promises, so the digest
         // check passes and the client is told the asset cannot change.
         try std.testing.expect(std.mem.startsWith(u8, response, "HTTP/1.1 200 OK\r\n"));
-        try std.testing.expect(std.mem.indexOf(u8, response, "\r\ncache-control: public, max-age=31536000, immutable\r\n") != null);
-        const body_start = (std.mem.indexOf(u8, response, "\r\n\r\n") orelse return error.TestUnexpectedResult) + 4;
+        try std.testing.expect(std.mem.find(u8, response, "\r\ncache-control: public, max-age=31536000, immutable\r\n") != null);
+        const body_start = (std.mem.find(u8, response, "\r\n\r\n") orelse return error.TestUnexpectedResult) + 4;
         const expected = if (asset.precompress) @field(assets, asset.path ++ "_gzip") else content;
         try std.testing.expectEqualStrings(expected, response[body_start..]);
     }
@@ -2044,7 +2044,7 @@ test "static asset revalidation accepts weak tags and the * matcher" {
     };
     for (cases) |case| {
         var input_buf: [128]u8 = undefined;
-        const request = try std.fmt.bufPrint(&input_buf, "GET /app.js HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: {s}\r\n\r\n", .{case.header});
+        const request = try std.mem.print(&input_buf, "GET /app.js HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: {s}\r\n\r\n", .{case.header});
         var input = std.Io.Reader.fixed(request);
         var output: std.Io.Writer.Allocating = .init(std.testing.allocator);
         defer output.deinit();

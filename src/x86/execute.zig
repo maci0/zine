@@ -2306,8 +2306,8 @@ fn execMovs(cpu: *Cpu, insn: *const Instruction, sz: u32) void {
     const df = cpu.flags.getDF();
     if (insn.rep) {
         // Bulk path for the common forward case: one copy replaces ECX
-        // checked elements. copyForwards preserves the forward-overlap
-        // semantics REP MOVS has.
+        // checked elements. The ascending byte loop keeps the
+        // forward-overlap replication REP MOVS has; @memmove would not.
         if (!df) {
             const total: u64 = @as(u64, cpu.ecx) * sz;
             if (cpu.memory.readRangeInBounds(cpu.esi, total) and
@@ -2315,7 +2315,7 @@ fn execMovs(cpu: *Cpu, insn: *const Instruction, sz: u32) void {
             {
                 const dst = cpu.memory.mutRange(cpu.edi, @intCast(total));
                 const src = cpu.memory.range(cpu.esi, @intCast(total));
-                std.mem.copyForwards(u8, dst, src);
+                for (dst, src) |*d, s| d.* = s;
                 cpu.esi +%= @as(u32, @truncate(total));
                 cpu.edi +%= @as(u32, @truncate(total));
                 cpu.ecx = 0;
@@ -2845,6 +2845,21 @@ test "execute: SHLD word form counts in 0 to 15" {
     run(&cpu);
     // (AX << 4) | (CX >> 12) = 0x2340.
     try testing.expectEqual(@as(u32, 0x00002340), cpu.eax);
+}
+
+test "execute: REP MOVSB with EDI one past ESI replicates the first byte" {
+    // F3 A4 = REP MOVSB. Byte-at-a-time order makes an overlapping forward
+    // copy a fill, which guest code relies on; a memmove would shift instead.
+    var mem: [256]u8 = @splat(0);
+    @memcpy(mem[0..3], &[_]u8{ 0xF3, 0xA4, 0xF4 });
+    mem[0x10] = 0xAB;
+    var cpu = makeCpu(&mem);
+    cpu.esi = 0x10;
+    cpu.edi = 0x11;
+    cpu.ecx = 4;
+    run(&cpu);
+    try testing.expectEqualSlices(u8, &[_]u8{ 0xAB, 0xAB, 0xAB, 0xAB, 0xAB }, mem[0x10..0x15]);
+    try testing.expectEqual(@as(u32, 0), cpu.ecx);
 }
 
 test "execute: MOVSW moves a word, not a dword" {

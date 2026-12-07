@@ -236,7 +236,7 @@ pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
 
     const elapsed_ms = getElapsedMs();
     var ts_buf: [32]u8 = undefined;
-    const ts = std.fmt.bufPrint(&ts_buf, "[{d:>7}.{d:0>3}] ", .{
+    const ts = std.mem.print(&ts_buf, "[{d:>7}.{d:0>3}] ", .{
         elapsed_ms / 1000,
         elapsed_ms % 1000,
     }) catch "";
@@ -246,7 +246,7 @@ pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
     // especially on traced runs where `trace.print` lands here per instruction.
     var log_buf: [16384]u8 = undefined;
 
-    const body = std.fmt.bufPrint(&log_buf, fmt, args) catch {
+    const body = std.mem.print(&log_buf, fmt, args) catch {
         std.debug.print("{s}{s}LOG BUFFER OVERFLOW\n", .{ ts, tag });
         return;
     };

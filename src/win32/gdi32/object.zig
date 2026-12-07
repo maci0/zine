@@ -187,7 +187,7 @@ pub fn CreateFontIndirectA(lplf: ?*align(1) const w32.LOGFONTA) callconv(w32cc.W
         fd.italic = font.lfItalic != 0;
         fd.charset = font.lfCharSet;
         const face = &font.lfFaceName;
-        const len = std.mem.indexOfScalar(u8, face[0..32], 0) orelse 32;
+        const len = std.mem.findScalar(u8, face[0..32], 0) orelse 32;
         const copy_len = @min(len, 31);
         @memcpy(fd.face_name[0..copy_len], face[0..copy_len]);
         fd.face_len = @intCast(copy_len);
@@ -460,7 +460,7 @@ pub fn CreateFontA(nHeight: i32, nWidth: i32, nEscapement: i32, nOrientation: i3
     fd.charset = fdwCharSet;
     if (lpszFace != 0) {
         const face = @as([*]const u8, @ptrFromInt(lpszFace));
-        const len = std.mem.indexOfScalar(u8, face[0..32], 0) orelse 32;
+        const len = std.mem.findScalar(u8, face[0..32], 0) orelse 32;
         const copy_len = @min(len, 31);
         @memcpy(fd.face_name[0..copy_len], face[0..copy_len]);
         fd.face_len = @intCast(copy_len);

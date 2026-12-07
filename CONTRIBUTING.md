@@ -2,7 +2,7 @@
 
 ## Setup
 
-Zig 0.17.0 and a POSIX shell environment. The pinned toolchain lives in
+Zig 0.17.1 and a POSIX shell environment. The pinned toolchain lives in
 `build.zig.zon` (`.minimum_zig_version`); `tests/check.sh` compares it against
 the installed `zig version` for equality and tells you what to install when
 they differ, because a patch release is free to change codegen and the shipped
@@ -164,7 +164,7 @@ flags, the environment variables, and the virtual filesystem behavior can all
 change in any release. A change that would break a consumer gets a minor bump
 and a migration line, not a patch.
 
-`AGENTS.md` holds the project rules that apply to any change: the 0.17.0
+`AGENTS.md` holds the project rules that apply to any change: the 0.17.1
 toolchain, image base `0x70000000` for native executables, `w32cc.WINAPI` for
 Win32 stubs, guest pointers translated in the thunk layer rather than in stubs,
 and the rule that stubs return the documented failure value and set last error

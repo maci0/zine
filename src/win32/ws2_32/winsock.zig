@@ -803,7 +803,7 @@ fn parseIp4Manual(ip_str: []const u8) ?[4]u8 {
 pub fn inet_addr(cp: usize) callconv(w32cc.WINAPI) u32 {
     if (cp == 0) return 0xFFFFFFFF;
     const str = @as([*]const u8, @ptrFromInt(cp));
-    const len = std.mem.indexOfScalar(u8, str[0..256], 0) orelse return 0xFFFFFFFF;
+    const len = std.mem.findScalar(u8, str[0..256], 0) orelse return 0xFFFFFFFF;
     const ip_str = str[0..len];
     const octets = parseIp4Manual(ip_str) orelse return 0xFFFFFFFF;
     return @bitCast(octets);
@@ -818,7 +818,7 @@ var inet_ntoa_guest_buf: ?[*]u8 = null;
 /// Implementation status: Partially implemented
 pub fn inet_ntoa(in_addr: u32) callconv(w32cc.WINAPI) [*:0]const u8 {
     const bytes: [4]u8 = @bitCast(in_addr);
-    const result = std.fmt.bufPrint(&inet_ntoa_buf, "{d}.{d}.{d}.{d}", .{
+    const result = std.mem.print(&inet_ntoa_buf, "{d}.{d}.{d}.{d}", .{
         bytes[0], bytes[1], bytes[2], bytes[3],
     }) catch {
         @memcpy(inet_ntoa_buf[0..7], "0.0.0.0");

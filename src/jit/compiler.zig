@@ -1649,7 +1649,7 @@ fn expectValidWasmModule(wasm_bin: []const u8) !void {
 
     const export_section = findSection(wasm_bin, 7) orelse return error.TestUnexpectedResult;
     // The module must export the "run" entry point.
-    try testing.expect(std.mem.indexOf(u8, export_section, "run") != null);
+    try testing.expect(std.mem.find(u8, export_section, "run") != null);
 }
 
 /// Assert the code section contains each of the given WASM opcode bytes,
@@ -1658,7 +1658,7 @@ fn expectValidWasmModule(wasm_bin: []const u8) !void {
 fn expectCodeSectionContains(wasm_bin: []const u8, opcodes: []const u8) !void {
     const code = findSection(wasm_bin, 10) orelse return error.TestUnexpectedResult;
     for (opcodes) |op| {
-        try testing.expect(std.mem.indexOfScalar(u8, code, op) != null);
+        try testing.expect(std.mem.findScalar(u8, code, op) != null);
     }
 }
 

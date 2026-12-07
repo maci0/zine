@@ -33,7 +33,7 @@ pub fn parseMenuResource(allocator: std.mem.Allocator, data: []const u8) ![]cons
     _ = std.mem.readInt(u16, data[offset + 2 ..][0..2], .little); // cbHeader
     offset += 4;
 
-    var root_items: std.ArrayListUnmanaged(MenuItem) = .empty;
+    var root_items: std.ArrayList(MenuItem) = .empty;
     defer {
         for (root_items.items) |*item| freeMenuItem(allocator, item);
         root_items.deinit(allocator);
@@ -83,7 +83,7 @@ fn parseItem(allocator: std.mem.Allocator, data: []const u8, offset: *usize, dep
         offset.* += 2;
     }
 
-    var name_u16: std.ArrayListUnmanaged(u16) = .empty;
+    var name_u16: std.ArrayList(u16) = .empty;
     defer name_u16.deinit(allocator);
 
     while (true) {
@@ -107,7 +107,7 @@ fn parseItem(allocator: std.mem.Allocator, data: []const u8, offset: *usize, dep
     errdefer freeMenuItem(allocator, &item);
 
     if (is_popup) {
-        var children: std.ArrayListUnmanaged(MenuItem) = .empty;
+        var children: std.ArrayList(MenuItem) = .empty;
         errdefer {
             for (children.items) |*child| freeMenuItem(allocator, child);
             children.deinit(allocator);
@@ -165,7 +165,7 @@ fn u16le(value: u16) [2]u8 {
 }
 
 /// Append one MENUITEMTEMPLATE entry: flags [+ id] + UTF-16LE name + NUL.
-fn appendItem(items: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, flags: u16, id: ?u16, name: []const u16) !void {
+fn appendItem(items: *std.ArrayList(u8), allocator: std.mem.Allocator, flags: u16, id: ?u16, name: []const u16) !void {
     try items.appendSlice(allocator, &u16le(flags));
     if (id) |v| try items.appendSlice(allocator, &u16le(v));
     for (name) |c| try items.appendSlice(allocator, &u16le(c));
@@ -173,7 +173,7 @@ fn appendItem(items: *std.ArrayListUnmanaged(u8), allocator: std.mem.Allocator, 
 }
 
 test "parseMenuResource: flat menu renders items in order" {
-    var data: std.ArrayListUnmanaged(u8) = .empty;
+    var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
     // MENUITEMTEMPLATEHEADER: version 0, cbHeader 0
     try data.appendSlice(testing.allocator, &.{ 0, 0, 0, 0 });
@@ -188,7 +188,7 @@ test "parseMenuResource: flat menu renders items in order" {
 }
 
 test "parseMenuResource: popup submenu nests children" {
-    var data: std.ArrayListUnmanaged(u8) = .empty;
+    var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
     try data.appendSlice(testing.allocator, &.{ 0, 0, 0, 0 });
     // "&File" popup containing Open then Exit; root list ends after the
@@ -212,7 +212,7 @@ test "parseMenuResource: popup submenu nests children" {
 }
 
 test "parseMenuResource: tabs widen and JSON metacharacters escape" {
-    var data: std.ArrayListUnmanaged(u8) = .empty;
+    var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
     try data.appendSlice(testing.allocator, &.{ 0, 0, 0, 0 });
     const name = [_]u16{ 'O', '\t', '"', 'q', '\\', 0 };
@@ -227,7 +227,7 @@ test "parseMenuResource: tabs widen and JSON metacharacters escape" {
 }
 
 test "parseMenuResource: UTF-16 astral text survives as UTF-8" {
-    var data: std.ArrayListUnmanaged(u8) = .empty;
+    var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
     try data.appendSlice(testing.allocator, &.{ 0, 0, 0, 0 });
     try appendItem(&data, testing.allocator, MF_END, 9, &.{ 0xE9, 0xD801, 0xDC00, 'e', 0x301 });
@@ -250,7 +250,7 @@ test "parseMenuResource: malformed UTF-16 is rejected without leaking popup name
         .{ &[_]u16{0xDC00}, error.UnexpectedSecondSurrogateHalf },
     };
     inline for (cases) |case| {
-        var data: std.ArrayListUnmanaged(u8) = .empty;
+        var data: std.ArrayList(u8) = .empty;
         defer data.deinit(testing.allocator);
         try data.appendSlice(testing.allocator, &.{ 0, 0, 0, 0 });
         try appendItem(&data, testing.allocator, MF_POPUP | MF_END, null, &.{0xE9});
@@ -261,7 +261,7 @@ test "parseMenuResource: malformed UTF-16 is rejected without leaking popup name
 }
 
 fn checkMenuAllocationFailures(allocator: std.mem.Allocator) !void {
-    var data: std.ArrayListUnmanaged(u8) = .empty;
+    var data: std.ArrayList(u8) = .empty;
     defer data.deinit(allocator);
     try data.appendSlice(allocator, &.{ 0, 0, 0, 0 });
     try appendItem(&data, allocator, MF_POPUP | MF_END, null, &.{ 0xE9, '\t' });
@@ -283,7 +283,7 @@ test "parseMenuResource: truncated input is rejected" {
     // Header present but first item's flags are cut off.
     try testing.expectError(error.InvalidMenuResource, parseMenuResource(testing.allocator, &.{ 0, 0, 0, 0, 0x80 }));
     for ([_][]const u8{ &.{}, &.{0xE9}, &.{ 0xE9, 0 }, &.{ 0xE9, 0, 0 } }) |name| {
-        var data: std.ArrayListUnmanaged(u8) = .empty;
+        var data: std.ArrayList(u8) = .empty;
         defer data.deinit(testing.allocator);
         try data.appendSlice(testing.allocator, &.{ 0, 0, 0, 0, 0x80, 0, 1, 0 });
         try data.appendSlice(testing.allocator, name);
@@ -294,7 +294,7 @@ test "parseMenuResource: truncated input is rejected" {
 test "parseMenuResource: popup nesting past max_popup_depth is rejected" {
     // A crafted resource nests one popup every four bytes (MF_POPUP, an
     // empty name). Left unbounded this recurses until the stack is gone.
-    var data: std.ArrayListUnmanaged(u8) = .empty;
+    var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
     try data.appendSlice(testing.allocator, &.{ 0, 0, 0, 0 });
     const levels = max_popup_depth + 8;
@@ -305,7 +305,7 @@ test "parseMenuResource: popup nesting past max_popup_depth is rejected" {
 }
 
 test "parseMenuResource: control characters are escaped as \\uXXXX" {
-    var data: std.ArrayListUnmanaged(u8) = .empty;
+    var data: std.ArrayList(u8) = .empty;
     defer data.deinit(testing.allocator);
     try data.appendSlice(testing.allocator, &.{ 0, 0, 0, 0 });
     // Name containing raw ESC (0x1B) and BEL (0x07) from a crafted resource.

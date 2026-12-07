@@ -315,8 +315,8 @@ fn countComponents(path: []const u8) usize {
 /// unusable or does not fit.
 pub fn virtualPathToDriveC(virtual_path: []const u8, out: []u8) usize {
     if (virtual_path.len == 0) return 0;
-    if (std.mem.indexOfScalar(u8, virtual_path, 0) != null) return 0;
-    if (std.mem.indexOfScalar(u8, virtual_path, '\\') != null) return 0;
+    if (std.mem.findScalar(u8, virtual_path, 0) != null) return 0;
+    if (std.mem.findScalar(u8, virtual_path, '\\') != null) return 0;
     if (virtual_path[0] == '/') return 0;
     if (hasDriveLetter(virtual_path)) return 0;
     if (drive_root_len + virtual_path.len >= out.len) return 0;
@@ -849,16 +849,16 @@ test "tryCaseInsensitiveResolve matches on-disk filename casing" {
 
     // Wrong-case query resolves to the on-disk spelling.
     var query_buf: [1024]u8 = undefined;
-    const wrong_case = try std.fmt.bufPrint(&query_buf, "{s}/readme.txt", .{abs_dir});
+    const wrong_case = try std.mem.print(&query_buf, "{s}/readme.txt", .{abs_dir});
     const resolved = tryCaseInsensitiveResolve(wrong_case, &buf) orelse return error.TestUnexpectedResult;
     try testing.expect(std.mem.endsWith(u8, resolved, "/ReadMe.TXT"));
 
     // Exact-case queries still resolve.
-    const exact = try std.fmt.bufPrint(&query_buf, "{s}/ReadMe.TXT", .{abs_dir});
+    const exact = try std.mem.print(&query_buf, "{s}/ReadMe.TXT", .{abs_dir});
     try testing.expect(tryCaseInsensitiveResolve(exact, &buf) != null);
 
     // Missing files return null instead of fabricating a path.
-    const missing = try std.fmt.bufPrint(&query_buf, "{s}/no_such_file.bin", .{abs_dir});
+    const missing = try std.mem.print(&query_buf, "{s}/no_such_file.bin", .{abs_dir});
     try testing.expect(tryCaseInsensitiveResolve(missing, &buf) == null);
 }
 
@@ -880,7 +880,7 @@ test "tryCaseInsensitiveResolve matches non-ASCII filename casing" {
 
     var buf: [1024]u8 = undefined;
     var query_buf: [1024]u8 = undefined;
-    const wrong_case = try std.fmt.bufPrint(&query_buf, "{s}/café.txt", .{abs_dir});
+    const wrong_case = try std.mem.print(&query_buf, "{s}/café.txt", .{abs_dir});
     const resolved = tryCaseInsensitiveResolve(wrong_case, &buf) orelse return error.TestUnexpectedResult;
     try testing.expect(std.mem.endsWith(u8, resolved, "/Café.TXT"));
 }
@@ -1119,7 +1119,7 @@ test "case-insensitive resolution includes parent directories" {
     var absolute: [1024]u8 = undefined;
     const length = try tmp.dir.realPath(io, &absolute);
     var query: [1024]u8 = undefined;
-    const path = try std.fmt.bufPrint(&query, "{s}/data/nested/a_GEB.DAT", .{absolute[0..length]});
+    const path = try std.mem.print(&query, "{s}/data/nested/a_GEB.DAT", .{absolute[0..length]});
     var output: [1024]u8 = undefined;
     const resolved = tryCaseInsensitiveResolve(path, &output) orelse return error.TestUnexpectedResult;
     try testing.expect(std.mem.endsWith(u8, resolved, "/Data/Nested/A_Geb.dat"));

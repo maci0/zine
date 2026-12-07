@@ -436,9 +436,9 @@ pub fn SetDlgItemInt(hDlg: usize, nIDDlgItem: i32, uValue: u32, bSigned: i32) ca
     var buf: [16]u8 = undefined;
     var text: []const u8 = undefined;
     if (bSigned != 0 and (@as(i32, @bitCast(uValue)) < 0)) {
-        text = std.fmt.bufPrint(&buf, "{d}", .{@as(i32, @bitCast(uValue))}) catch buf[0..0];
+        text = std.mem.print(&buf, "{d}", .{@as(i32, @bitCast(uValue))}) catch buf[0..0];
     } else {
-        text = std.fmt.bufPrint(&buf, "{d}", .{uValue}) catch buf[0..0];
+        text = std.mem.print(&buf, "{d}", .{uValue}) catch buf[0..0];
     }
     setCtrlText(nIDDlgItem, text);
     renderer.updateControlText(nIDDlgItem, text);

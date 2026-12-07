@@ -43,7 +43,7 @@ fn readIniValue(lpFileName: usize, lpAppName: usize, lpKeyName: usize) ?[]const 
         if (line.len == 0) continue;
 
         if (line[0] == '[') {
-            if (std.mem.indexOfScalar(u8, line, ']')) |end| {
+            if (std.mem.findScalar(u8, line, ']')) |end| {
                 const sec = line[1..end];
                 in_section = std.ascii.eqlIgnoreCase(sec, section_name);
             }
@@ -51,7 +51,7 @@ fn readIniValue(lpFileName: usize, lpAppName: usize, lpKeyName: usize) ?[]const 
         }
 
         if (in_section) {
-            if (std.mem.indexOfScalar(u8, line, '=')) |eq| {
+            if (std.mem.findScalar(u8, line, '=')) |eq| {
                 const k = std.mem.trimEnd(u8, line[0..eq], " \t");
                 if (std.ascii.eqlIgnoreCase(k, key_name)) {
                     return std.mem.trimStart(u8, line[eq + 1 ..], " \t");
@@ -149,7 +149,7 @@ pub fn GetPrivateProfileSectionA(lpAppName: usize, lpReturnedString: usize, nSiz
 
         if (line[0] == '[') {
             if (in_section) break; // End of our section
-            if (std.mem.indexOfScalar(u8, line, ']')) |end| {
+            if (std.mem.findScalar(u8, line, ']')) |end| {
                 const sec = line[1..end];
                 in_section = std.ascii.eqlIgnoreCase(sec, section_name);
             }

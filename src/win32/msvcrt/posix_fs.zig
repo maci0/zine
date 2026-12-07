@@ -650,7 +650,7 @@ fn tmpFileRealPath(tmp_dir: *testing.TmpDir, name: []const u8, buf: []u8, create
     if (create) try tmp_dir.dir.writeFile(io, .{ .sub_path = name, .data = move_content });
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
     const dir_len = try tmp_dir.dir.realPath(io, &dir_buf);
-    return std.fmt.bufPrint(buf, "{s}/{s}", .{ dir_buf[0..dir_len], name });
+    return std.mem.print(buf, "{s}/{s}", .{ dir_buf[0..dir_len], name });
 }
 
 fn expectFileContent(path: []const u8, expected: []const u8) !void {
@@ -687,8 +687,8 @@ test "moveFileWin32: Z: drive paths resolve through translation" {
 
     var src_win: [516]u8 = undefined;
     var dst_win: [516]u8 = undefined;
-    const src = try std.fmt.bufPrint(&src_win, "Z:{s}", .{src_posix});
-    const dst = try std.fmt.bufPrint(&dst_win, "Z:{s}", .{dst_posix});
+    const src = try std.mem.print(&src_win, "Z:{s}", .{src_posix});
+    const dst = try std.mem.print(&dst_win, "Z:{s}", .{dst_posix});
 
     try testing.expectEqual(@as(i32, 0), moveFileWin32(src, dst));
     try testing.expect(fsStat(dst_posix) != null);
@@ -707,8 +707,8 @@ test "moveFileWin32: missing source fails without creating the target" {
 
     var src_buf: [512]u8 = undefined;
     var dst_buf: [512]u8 = undefined;
-    const missing = try std.fmt.bufPrint(&src_buf, "{s}/no_such_file.bin", .{dir});
-    const dst = try std.fmt.bufPrint(&dst_buf, "{s}/should_not_exist.bin", .{dir});
+    const missing = try std.mem.print(&src_buf, "{s}/no_such_file.bin", .{dir});
+    const dst = try std.mem.print(&dst_buf, "{s}/should_not_exist.bin", .{dir});
 
     try testing.expectEqual(@as(i32, -1), moveFileWin32(missing, dst));
     try testing.expect(fsStat(dst) == null);

@@ -68,20 +68,20 @@ pub const WebServer = struct {
     /// Host as it appears in a URL: IPv6 literals are bracketed.
     pub fn urlHost(self: *const WebServer, buf: []u8) []const u8 {
         const text = self.host();
-        if (std.mem.indexOfScalar(u8, text, ':') == null) return text;
-        return std.fmt.bufPrint(buf, "[{s}]", .{text}) catch text;
+        if (std.mem.findScalar(u8, text, ':') == null) return text;
+        return std.mem.print(buf, "[{s}]", .{text}) catch text;
     }
 
     /// e.g. `http://127.0.0.1:1995`
     pub fn url(self: *const WebServer, buf: []u8) []const u8 {
         var host_buf: [max_url_len]u8 = undefined;
-        return std.fmt.bufPrint(buf, "http://{s}:{d}", .{ self.urlHost(&host_buf), self.port }) catch "http://" ++ default_host;
+        return std.mem.print(buf, "http://{s}:{d}", .{ self.urlHost(&host_buf), self.port }) catch "http://" ++ default_host;
     }
 
     /// e.g. `ws://127.0.0.1:1995/ws`
     pub fn wsUrl(self: *const WebServer, buf: []u8) []const u8 {
         var host_buf: [max_url_len]u8 = undefined;
-        return std.fmt.bufPrint(buf, "ws://{s}:{d}/ws", .{ self.urlHost(&host_buf), self.port }) catch "ws://" ++ default_host;
+        return std.mem.print(buf, "ws://{s}:{d}/ws", .{ self.urlHost(&host_buf), self.port }) catch "ws://" ++ default_host;
     }
 
     /// Browsers send `Origin` on WebSocket handshakes. Without this check any
@@ -99,10 +99,10 @@ pub const WebServer = struct {
         if (!self.isLoopback()) return false;
         for ([_][]const u8{ "127.0.0.1", "localhost", "::1" }) |alias| {
             var alias_buf: [max_url_len]u8 = undefined;
-            const alias_host = if (std.mem.indexOfScalar(u8, alias, ':') == null)
+            const alias_host = if (std.mem.findScalar(u8, alias, ':') == null)
                 alias
             else
-                std.fmt.bufPrint(&alias_buf, "[{s}]", .{alias}) catch alias;
+                std.mem.print(&alias_buf, "[{s}]", .{alias}) catch alias;
             if (originEql(origin, "http", alias_host, self.port, &buf)) return true;
         }
         return false;
@@ -110,7 +110,7 @@ pub const WebServer = struct {
 };
 
 fn originEql(origin: []const u8, scheme: []const u8, host: []const u8, port: u16, buf: []u8) bool {
-    const expected = std.fmt.bufPrint(buf, "{s}://{s}:{d}", .{ scheme, host, port }) catch return false;
+    const expected = std.mem.print(buf, "{s}://{s}:{d}", .{ scheme, host, port }) catch return false;
     return std.mem.eql(u8, origin, expected);
 }
 
@@ -221,7 +221,7 @@ const known_env_vars = [_][]const u8{
 /// the one misconfiguration the run cannot detect by behaving differently: the
 /// value is never read, so the default holds and nothing else goes wrong.
 pub fn findUnknownVars(env: *const std.process.Environ.Map, allocator: std.mem.Allocator) ![][]const u8 {
-    var unknown: std.ArrayListUnmanaged([]const u8) = .empty;
+    var unknown: std.ArrayList([]const u8) = .empty;
     var it = env.iterator();
     while (it.next()) |entry| {
         const key = entry.key_ptr.*;
@@ -249,7 +249,7 @@ const web_only_vars = [_][]const u8{
 
 /// The web-only variables present in `env`.
 pub fn findWebOnlyVars(env: *const std.process.Environ.Map, allocator: std.mem.Allocator) ![][]const u8 {
-    var found: std.ArrayListUnmanaged([]const u8) = .empty;
+    var found: std.ArrayList([]const u8) = .empty;
     for (web_only_vars) |name| {
         if (env.get(name) != null) try found.append(allocator, name);
     }
@@ -374,7 +374,7 @@ fn parseClock(env: *const std.process.Environ.Map) InitError!Clock {
 
 fn isValidHost(host: []const u8) bool {
     if (host.len == 0 or host.len > max_host_len) return false;
-    if (std.mem.indexOfScalar(u8, host, ' ') != null) return false;
+    if (std.mem.findScalar(u8, host, ' ') != null) return false;
     _ = std.Io.net.IpAddress.parse(host, 0) catch return false;
     return true;
 }
@@ -424,7 +424,7 @@ test "every startup diagnostic names the setting and points at --help" {
     for ([_]InitError{ error.InvalidWebHost, error.InvalidWebPort, error.InvalidVirtualClock, error.InvalidClockStep, error.InvalidGuestCwd }) |err| {
         const message = initErrorMessage(err);
         try std.testing.expect(std.mem.startsWith(u8, message, "Error: ZINE_"));
-        try std.testing.expect(std.mem.indexOf(u8, message, "Try 'zine --help' for more information.\n") != null);
+        try std.testing.expect(std.mem.find(u8, message, "Try 'zine --help' for more information.\n") != null);
     }
 }
 
@@ -621,7 +621,7 @@ test "every rejected value names its variable in the message" {
         .{ error.InvalidClockStep, "ZINE_CLOCK_STEP_NS" },
         .{ error.InvalidGuestCwd, "ZINE_CWD" },
     }) |case| {
-        try std.testing.expect(std.mem.indexOf(u8, initErrorMessage(case[0]), case[1]) != null);
+        try std.testing.expect(std.mem.find(u8, initErrorMessage(case[0]), case[1]) != null);
     }
 }
 

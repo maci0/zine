@@ -225,9 +225,9 @@ pub const Registry = struct {
     /// every module (import resolution, or a name that two modules share)
     /// reads this instead of the map, whose iteration order follows the hash
     /// of the keys and so is not the order the guest caused.
-    load_order: std.ArrayListUnmanaged(*Module),
+    load_order: std.ArrayList(*Module),
     /// List of directories to search for DLLs.
-    search_paths: std.ArrayListUnmanaged([]const u8),
+    search_paths: std.ArrayList([]const u8),
 
     /// Initializes a new module registry.
     pub fn init(allocator: std.mem.Allocator) Registry {
@@ -273,7 +273,7 @@ pub const Registry = struct {
 
         var file_path: ?[]const u8 = null;
 
-        if (std.mem.indexOfScalar(u8, name, '/') != null or std.mem.indexOfScalar(u8, name, '\\') != null) {
+        if (std.mem.findScalar(u8, name, '/') != null or std.mem.findScalar(u8, name, '\\') != null) {
             const fixed_path = try self.allocator.alloc(u8, name.len);
             defer self.allocator.free(fixed_path);
             @memcpy(fixed_path, name);
@@ -642,6 +642,6 @@ test "registry: sameFile separates two real files sharing a basename" {
     const dir_a = try tmp.dir.realPathFileAlloc(testing.io, "a", testing.allocator);
     defer testing.allocator.free(dir_a);
     var alias_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const a_alias = try std.fmt.bufPrint(&alias_buf, "{s}/./game.dll", .{dir_a});
+    const a_alias = try std.mem.print(&alias_buf, "{s}/./game.dll", .{dir_a});
     try testing.expect(sameFile(a, a_alias));
 }

@@ -441,7 +441,7 @@ pub fn registerNativeImport(addr: usize, dll_name: []const u8, func_name: []cons
 
     // Check for @N suffix (decorated stdcall names)
     var resolved_bytes = param_bytes;
-    if (std.mem.lastIndexOfScalar(u8, func_name, '@')) |at_pos| {
+    if (std.mem.findScalarLast(u8, func_name, '@')) |at_pos| {
         if (at_pos > 0) {
             const suffix = func_name[at_pos + 1 ..];
             if (std.fmt.parseInt(u32, suffix, 10)) |n| resolved_bytes = n else |_| {}

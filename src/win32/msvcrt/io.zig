@@ -424,7 +424,7 @@ pub fn fopen(filename_ptr: usize, mode_ptr: usize) callconv(.c) ?*anyopaque {
         // _flag: 1 (read), 2 (write), 3 (read/write)
         if (plus_mode) {
             ms_file._flag = 0x0003; // _IOREAD | _IOWRT
-        } else if (std.mem.indexOfScalar(u8, mode_slice, 'r') != null) {
+        } else if (std.mem.findScalar(u8, mode_slice, 'r') != null) {
             ms_file._flag = 0x0001; // _IOREAD
         } else {
             ms_file._flag = 0x0002; // _IOWRT
@@ -794,7 +794,7 @@ pub fn fwprintf(f: ?*anyopaque, format_ptr: usize) callconv(.c) i32 {
         if (format_ptr != 0) {
             const fmt = @as([*]const u16, @ptrFromInt(format_ptr));
             const max_len = 4096;
-            const len = std.mem.indexOfScalar(u16, fmt[0..max_len], 0) orelse max_len;
+            const len = std.mem.findScalar(u16, fmt[0..max_len], 0) orelse max_len;
 
             var buf: [4096]u8 = undefined;
             for (0..len) |i| {

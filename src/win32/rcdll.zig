@@ -144,7 +144,7 @@ fn parseRcMenuitem(rc_text: []const u8, pos: *usize, with_flags: bool) ?RcMenuIt
 fn defineLookup(name: []const u8) ?u32 {
     for (0..define_count) |i| {
         const n = define_names[i];
-        const len = std.mem.indexOfScalar(u8, &n, 0) orelse n.len;
+        const len = std.mem.findScalar(u8, &n, 0) orelse n.len;
         if (std.mem.eql(u8, name, n[0..len])) return define_vals[i];
     }
     return null;

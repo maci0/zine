@@ -81,7 +81,7 @@ pub fn init(allocator: std.mem.Allocator) void {
         const base_key = if (std.ascii.startsWithIgnoreCase(key_path, "app:")) blk: {
             // Split "app:<MODULE>:<KEY>" into module + key.
             const rest = key_path[4..];
-            const colon = std.mem.indexOfScalar(u8, rest, ':') orelse continue;
+            const colon = std.mem.findScalar(u8, rest, ':') orelse continue;
             const module_name = rest[0..colon];
             const upper_module = allocator.alloc(u8, module_name.len) catch continue;
             _ = std.ascii.upperString(upper_module, module_name);

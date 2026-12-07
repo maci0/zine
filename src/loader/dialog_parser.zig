@@ -34,7 +34,7 @@ pub const DialogItem = struct {
 /// form and becomes U+FFFD. `first` is the leading code unit when the caller
 /// has already read it.
 fn readUtf16String(allocator: std.mem.Allocator, reader: *std.Io.Reader, first: ?u16) ![]u8 {
-    var list: std.ArrayListUnmanaged(u8) = .empty;
+    var list: std.ArrayList(u8) = .empty;
     errdefer list.deinit(allocator);
 
     var unit = first orelse try reader.takeInt(u16, .little);
@@ -63,7 +63,7 @@ fn readUtf16String(allocator: std.mem.Allocator, reader: *std.Io.Reader, first: 
     return list.toOwnedSlice(allocator);
 }
 
-fn appendCodepoint(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(u8), cp: u21) !void {
+fn appendCodepoint(allocator: std.mem.Allocator, list: *std.ArrayList(u8), cp: u21) !void {
     var buf: [4]u8 = undefined;
     const n = std.unicode.utf8Encode(cp, &buf) catch return;
     try list.appendSlice(allocator, buf[0..n]);
@@ -157,14 +157,14 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
     }
 
     // Parse items
-    var items = std.ArrayListUnmanaged(DialogItem).empty;
+    var items = std.ArrayList(DialogItem).empty;
     defer {
         for (items.items) |item| {
             allocator.free(item.text);
         }
         items.deinit(allocator);
     }
-    var owned_classes = std.ArrayListUnmanaged([]const u8).empty;
+    var owned_classes = std.ArrayList([]const u8).empty;
     defer {
         for (owned_classes.items) |class| {
             allocator.free(class);
@@ -237,7 +237,7 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
         }
 
         // Title array
-        var text_buf: std.ArrayListUnmanaged(u8) = .empty;
+        var text_buf: std.ArrayList(u8) = .empty;
         defer text_buf.deinit(allocator);
         c = try reader.takeInt(u16, .little);
         if (c == 0xFFFF) {

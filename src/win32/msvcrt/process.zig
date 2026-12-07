@@ -466,7 +466,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     defer arena.deinit();
     const alloc = arena.allocator();
 
-    var args: std.ArrayListUnmanaged([]const u8) = .empty;
+    var args: std.ArrayList([]const u8) = .empty;
     defer args.deinit(alloc);
 
     if (cmdname_ptr == 0) return -1;
@@ -506,7 +506,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
             if (clean_arg0.len >= 2 and clean_arg0[0] == '"' and clean_arg0[clean_arg0.len - 1] == '"') {
                 clean_arg0 = clean_arg0[1 .. clean_arg0.len - 1];
             }
-            if (std.mem.lastIndexOfScalar(u8, clean_arg0, '\\')) |idx| {
+            if (std.mem.findScalarLast(u8, clean_arg0, '\\')) |idx| {
                 clean_arg0 = clean_arg0[idx + 1 ..];
             }
             _ = std.ascii.lowerString(clean_arg0, clean_arg0);
@@ -583,7 +583,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     }
 
     // Prepare argv array for execvpe
-    var c_args: std.ArrayListUnmanaged(?[*:0]const u8) = .empty;
+    var c_args: std.ArrayList(?[*:0]const u8) = .empty;
     defer c_args.deinit(alloc);
     for (args.items) |arg| {
         c_args.append(alloc, @as([*:0]const u8, @ptrCast(arg.ptr))) catch return -1;
@@ -636,7 +636,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     var env_i: usize = 0;
     while (msvcrt.global_envp[env_i]) |e_ptr| : (env_i += 1) {
         const e_str = trace.c_span(@intFromPtr(e_ptr));
-        if (std.mem.indexOfScalar(u8, e_str, '=')) |eq_idx| {
+        if (std.mem.findScalar(u8, e_str, '=')) |eq_idx| {
             const key = e_str[0..eq_idx];
             const val = e_str[eq_idx + 1 ..];
             // ZINE_* configures the emulator, not the guest: the child is a
@@ -667,7 +667,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         // Raw fork/execve/waitpid: std.process.spawn goes through std.Io
         // (TLS), which faults inside the compat-mode SIGSEGV dispatch handler.
         // All allocations happen before fork; the child only calls execve.
-        var envp_items: std.ArrayListUnmanaged(?[*:0]const u8) = .empty;
+        var envp_items: std.ArrayList(?[*:0]const u8) = .empty;
         defer envp_items.deinit(alloc);
         var env_it = new_env_map.iterator();
         while (env_it.next()) |entry| {

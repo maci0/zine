@@ -58,7 +58,7 @@ pub fn main(init: std.process.Init) !void {
     _ = args.next(); // executable name
 
     // Extra inputs (for example a captured resource) are replayed as-is.
-    var extra: std.ArrayListUnmanaged([]const u8) = .empty;
+    var extra: std.ArrayList([]const u8) = .empty;
     defer extra.deinit(gpa);
     while (args.next()) |path| {
         const data = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(mutation.max_input_len));

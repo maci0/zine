@@ -609,7 +609,7 @@ fn filterChar(comptime C: type, wc: C) u8 {
 
 fn parseFilterString(comptime C: type, filter_ptr: u32) ?[]const u8 {
     const ptr = @as([*]const C, @ptrFromInt(filter_ptr));
-    var result: std.ArrayListUnmanaged(u8) = .empty;
+    var result: std.ArrayList(u8) = .empty;
     const alloc = std.heap.page_allocator;
 
     result.appendSlice(alloc, "[") catch return null;

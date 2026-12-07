@@ -30,7 +30,7 @@ pub fn apply(rand: std.Random, input: []u8) usize {
             if (len < input.len) {
                 const at = rand.intRangeLessThan(usize, 0, len);
                 const count = @min(rand.intRangeLessThan(usize, 1, 17), input.len - len);
-                std.mem.copyForwards(u8, input[at + count .. len + count], input[at..len]);
+                @memmove(input[at + count .. len + count], input[at..len]);
                 rand.bytes(input[at .. at + count]);
                 len += count;
             }
@@ -39,7 +39,7 @@ pub fn apply(rand: std.Random, input: []u8) usize {
             if (len > 1) {
                 const at = rand.intRangeLessThan(usize, 0, len);
                 const count = @min(rand.intRangeLessThan(usize, 1, 17), len - at);
-                std.mem.copyForwards(u8, input[at .. len - count], input[at + count .. len]);
+                @memmove(input[at .. len - count], input[at + count .. len]);
                 len -= count;
             }
         },
@@ -49,7 +49,7 @@ pub fn apply(rand: std.Random, input: []u8) usize {
                 const from = rand.intRangeLessThan(usize, 0, len - 4);
                 const to = rand.intRangeLessThan(usize, 0, len - 4);
                 const count = rand.intRangeLessThan(usize, 1, @min(5, len - @max(from, to)));
-                std.mem.copyForwards(u8, input[to .. to + count], input[from .. from + count]);
+                @memmove(input[to .. to + count], input[from .. from + count]);
             }
         },
     }

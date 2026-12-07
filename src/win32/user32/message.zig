@@ -1472,7 +1472,7 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
                     if (!dtpSetSystemTime(st, src[0..16])) return 0;
                     // render a date string for the widget
                     var buf: [64]u8 = undefined;
-                    const formatted = std.fmt.bufPrint(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{ st.year, st.month, st.day }) catch &[_]u8{};
+                    const formatted = std.mem.print(&buf, "{d:0>4}-{d:0>2}-{d:0>2}", .{ st.year, st.month, st.day }) catch &[_]u8{};
                     renderer.updateControlText(@intCast(hWnd), formatted);
                 }
                 return 1;

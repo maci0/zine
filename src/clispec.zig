@@ -68,12 +68,12 @@ fn selected(name: []const u8, filter: []const u8) bool {
     return name.len > filter.len and std.mem.startsWith(u8, name, filter) and name[filter.len] == ' ';
 }
 
-fn emit(list: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, s: []const u8) !void {
+fn emit(list: *std.ArrayList(u8), alloc: std.mem.Allocator, s: []const u8) !void {
     try list.appendSlice(alloc, s);
 }
 
 fn render(alloc: std.mem.Allocator, filter: []const u8) ![]u8 {
-    var list: std.ArrayListUnmanaged(u8) = .empty;
+    var list: std.ArrayList(u8) = .empty;
     errdefer list.deinit(alloc);
     try emit(&list, alloc, "{\"clispec\":\"0.3\",\"name\":\"zine\",\"version\":\"");
     try emit(&list, alloc, version.string);
@@ -111,7 +111,7 @@ pub fn prepare(init: std.process.Init) void {
     var end_of_options = false;
     var saw_positional = false;
     var saw_schema = false;
-    var filt: std.ArrayListUnmanaged(u8) = .empty;
+    var filt: std.ArrayList(u8) = .empty;
     defer filt.deinit(alloc);
 
     while (args.next()) |arg| {

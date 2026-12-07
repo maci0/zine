@@ -496,7 +496,7 @@ pub fn resolveImports(env: *Environment, mod: *Module) !void {
             if ((orig_thunk.u1.Ordinal & 0x80000000) != 0) {
                 const ordinal = orig_thunk.u1.Ordinal & 0xFFFF;
                 var ord_name_buf: [32]u8 = undefined;
-                const ord_name = std.fmt.bufPrint(&ord_name_buf, "ordinal_{d}", .{ordinal}) catch "ordinal_0";
+                const ord_name = std.mem.print(&ord_name_buf, "ordinal_{d}", .{ordinal}) catch "ordinal_0";
 
                 if (env.resolveExport(dll_name, ord_name)) |exp| {
                     patchImport(first_thunk, exp, dll_name, ord_name);
@@ -507,7 +507,7 @@ pub fn resolveImports(env: *Environment, mod: *Module) !void {
                     } else {
                         first_thunk.* = 0;
                     }
-                    const ord_str = std.fmt.bufPrint(&ord_name_buf, "ordinal_{d}", .{ordinal}) catch "ordinal_?";
+                    const ord_str = std.mem.print(&ord_name_buf, "ordinal_{d}", .{ordinal}) catch "ordinal_?";
                     log.warn("Unresolved ordinal import {s} -> {d}", .{ dll_name, ordinal });
                     x86_thunks.registerUnresolvedImport(@intCast(@intFromPtr(first_thunk)), dll_name, ord_str);
                 }

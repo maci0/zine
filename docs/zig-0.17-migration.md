@@ -29,3 +29,23 @@ The full gate is `bash tests/check.sh`. Optional native guest integration is `ba
 - FLTK runtime smoke: 0/20 passed, with x86_64 compat startup faults. A separately built 0.16 release baseline, with only ignored-return and host-glibc build adjustments, reproduces the SMYGB startup trap. This port does not repair the existing x86_64 compat runtime. GUI binding compilation is covered; working FLTK guest execution is not established.
 
 These checks do not establish full gameplay or complete application compatibility. WASM64 is compile-checked; the installed Wasmtime cannot instantiate its memory64 WASI import signatures.
+
+## 0.17.1
+
+Zig publishes no separate 0.17.1 release notes; the download page links the 0.17.0 notes. The delta below comes from diffing the 0.17.0 and 0.17.1 `lib/` trees.
+
+- Standard-library changes that touch public APIs: `HashMap.removeByPtr` takes `*const K`, `Ip6Address.fromAny` returns `?Ip4Address`, `process.execvPath` is gone, `Io.Event.waitTimeout` no longer reports a spurious wakeup as `error.Timeout`, and `testing.checkAllAllocationFailures` no longer depends on in-place resizes. The project calls only the last of these (`src/loader/menu_parser.zig`), and that test passes unchanged.
+- The rest of the delta is bug fixes in compiler-rt, the build runner, `std.Io` backends, and targets outside the four supported builds.
+
+The port also replaces every standard-library declaration the 0.17.1 sources mark deprecated:
+
+| Deprecated | Replacement |
+| --- | --- |
+| `std.ArrayListUnmanaged` | `std.ArrayList` |
+| `std.fmt.bufPrint` | `std.mem.print` |
+| `std.mem.indexOf*`, `lastIndexOf*` | `std.mem.find*`, `findLast*` |
+| `std.mem.copyForwards`, `copyBackwards` | `@memmove`, except the REP MOVS bulk path in `src/x86/execute.zig`, which keeps an ascending byte loop because an overlapping forward copy must replicate bytes; a unit test covers that |
+| `Run.addArtifactArg`, `addOutputFileArg` | `addArtifactArg2`, `addOutputFileArg2` |
+| `LazyPath{ .cwd_relative = ... }` | `b.graph.cwdRelativePath(...)` |
+
+The fuzz mutator's insert-bytes case used `copyForwards` to shift the tail right, which smeared the first byte across it instead of preserving the tail; `@memmove` shifts it as intended.

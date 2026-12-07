@@ -71,7 +71,7 @@ pub fn UnhandledExceptionFilter(ExceptionInfo: usize) callconv(w32cc.WINAPI) u32
 
         const renderer = @import("../../gui/renderer.zig");
         var buf: [512]u8 = undefined;
-        const text = std.fmt.bufPrint(&buf, "This program has performed an illegal operation and will be shut down.\\n\\nException Code: 0x{X}\\nFault Address: 0x{X}", .{ code, addr }) catch "Error";
+        const text = std.mem.print(&buf, "This program has performed an illegal operation and will be shut down.\\n\\nException Code: 0x{X}\\nFault Address: 0x{X}", .{ code, addr }) catch "Error";
         renderer.showMessageBox("Application Error", text);
     }
 
@@ -279,7 +279,7 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
 /// import-registry entry, so an app querying the same export repeatedly
 /// exhausts those fixed-size tables.
 const ProcCacheEntry = struct { hmodule: usize, name: []u8, addr: usize };
-var proc_cache: std.ArrayListUnmanaged(ProcCacheEntry) = .empty;
+var proc_cache: std.ArrayList(ProcCacheEntry) = .empty;
 /// Allocator the cached name copies came from, captured on the first insert.
 var proc_cache_allocator: ?std.mem.Allocator = null;
 /// Guest threads call `GetProcAddress` concurrently. The lookup iterates
