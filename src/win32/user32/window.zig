@@ -486,13 +486,14 @@ pub fn CreateWindowExW(
 fn fillFramebufWhite() void {
     const fb = renderer.global_framebuf;
     const total_pixels = renderer.global_width * renderer.global_height;
-    var i: usize = 0;
-    while (i < total_pixels and (i * 4 + 3) < fb.len) : (i += 1) {
-        fb[i * 4 + 0] = 0xFF; // R
-        fb[i * 4 + 1] = 0xFF; // G
-        fb[i * 4 + 2] = 0xFF; // B
-        fb[i * 4 + 3] = 0xFF; // A
-    }
+    // One memset over the visible bytes: every channel of a white pixel is
+    // 0xFF, so the per-pixel loop (four strided stores per pixel, up to
+    // 1M pixels) collapses to a single fill the compiler turns into wide
+    // stores. Same bytes: the old loop wrote exactly the first
+    // min(total_pixels*4, fb.len) bytes (it stopped when i*4+3 reached
+    // fb.len, and fb.len is a multiple of 4).
+    const nbytes = @min(@as(u64, total_pixels) * 4, @as(u64, fb.len));
+    if (nbytes > 0) @memset(fb[0..@intCast(nbytes)], 0xFF);
     // Ensure WM_ERASEBKGND fires on next BeginPaint to fill with correct color
     user32.bg_needs_erase = true;
 }

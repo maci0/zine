@@ -62,13 +62,19 @@ pub fn init() !void {
     g_allocator = std.heap.page_allocator;
     clients = .empty;
 
-    // Clear buffer to black (BGRA pixel order: B=0, G=0, R=0, A=255)
-    @memset(renderer.global_framebuf[0..renderer.framebuf_bytes], 0);
-    // Set alpha channel to 255 for all pixels
-    {
-        var i: usize = 3;
-        while (i < renderer.framebuf_bytes) : (i += 4) {
-            renderer.global_framebuf[i] = 255;
+    // Clear buffer to black (BGRA pixel order: B=0, G=0, R=0, A=255). One
+    // pixel seeded, then doubling memcopies — the renderer.fillBtnface
+    // shape — instead of 1M strided single-byte stores the compiler cannot
+    // vectorize (stride 4 defeats auto-vectorization). Runs once at init,
+    // so this is size, not rate: 4 MiB either way.
+    const fb = renderer.global_framebuf[0..renderer.framebuf_bytes];
+    if (fb.len >= 4) {
+        @memcpy(fb[0..4], &[4]u8{ 0, 0, 0, 255 });
+        var filled: usize = 4;
+        while (filled < fb.len) {
+            const n = @min(filled, fb.len - filled);
+            @memcpy(fb[filled..][0..n], fb[0..n]);
+            filled += n;
         }
     }
 
