@@ -507,15 +507,13 @@ pub fn main(init: std.process.Init) !void {
         preferred_base,
     );
 
-    // --- Initialize MSVCRT globals ---
-    // Build proper argv and _acmdln from collected guest arguments
     try app_args.append(allocator, null);
 
     stubs_msvcrt.global_argc = @intCast(app_args.items.len - 1);
     stubs_msvcrt.global_argv = app_args.items.ptr;
 
-    // Build _acmdln string (space-joined command line) in guest memory
-    // so the CRT can read it through the interpreter's address translation.
+    // _acmdln in guest memory, so the CRT reads it through the
+    // interpreter's address translation.
     {
         const cmdline_guest_va = thunk_guest_mem.guestAlloc(4096);
         if (cmdline_guest_va != 0) {
@@ -536,8 +534,6 @@ pub fn main(init: std.process.Init) !void {
             combined_buf[cmdline_offset + pos] = 0;
             stubs_msvcrt.msvcrt_acmdln = cmdline_guest_va;
 
-            // Also update the guest memory copy of _acmdln data export
-            // so the CRT can read the pointer through the interpreter
             if (stubs_msvcrt.msvcrt_acmdln_guest != 0) {
                 const acmdln_offset = @as(u32, @intCast(stubs_msvcrt.msvcrt_acmdln_guest)) - preferred_base;
                 @as(*align(1) u32, @ptrCast(combined_buf[acmdln_offset..].ptr)).* = cmdline_guest_va;
@@ -568,8 +564,8 @@ pub fn main(init: std.process.Init) !void {
         path_utils.current_directory_len = cwd_str.len;
     }
 
-    // Pass through host environment variables to the guest.
-    // Convert path-valued env vars (INCLUDE, LIB, PATH, TMP, TEMP) to Win32 style.
+    // Path-valued env vars (INCLUDE, LIB, PATH, TMP, TEMP) are converted
+    // component-wise to Win32 style.
     {
         var env_list: std.ArrayList(?[*:0]u8) = .empty;
         const env_map_ptr: ?*std.process.Environ.Map = init.environ_map;
@@ -579,7 +575,6 @@ pub fn main(init: std.process.Init) !void {
                 const key = entry.key_ptr.*;
                 const val = entry.value_ptr.*;
 
-                // Convert path-valued variables to Win32 style
                 const is_path_var = std.ascii.eqlIgnoreCase(key, "INCLUDE") or
                     std.ascii.eqlIgnoreCase(key, "LIB") or
                     std.ascii.eqlIgnoreCase(key, "PATH") or
@@ -587,7 +582,6 @@ pub fn main(init: std.process.Init) !void {
                     std.ascii.eqlIgnoreCase(key, "TEMP");
 
                 if (is_path_var and val.len > 0) {
-                    // Convert each path component (split by : on POSIX)
                     var win_val_buf: [4096]u8 = undefined;
                     var win_pos: usize = 0;
                     var path_iter = std.mem.splitScalar(u8, val, ':');
@@ -623,7 +617,7 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
         }
-        try env_list.append(allocator, null); // null-terminate
+        try env_list.append(allocator, null);
         stubs_msvcrt.global_envp = env_list.items.ptr;
         stubs_msvcrt.global_env_initialized = true;
     }

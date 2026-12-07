@@ -69,8 +69,9 @@ pub const spawnThread = backend.spawnThread;
 /// replayed from a seed. Every backend reports the same value, so a native and
 /// a wasm run of the same guest agree.
 pub const guest_process_id = backend.guest_process_id;
-/// Returns the process ID the guest sees (`guest_process_id`).
-pub const getProcessId = backend.getProcessId;
+pub fn getProcessId() u32 {
+    return guest_process_id;
+}
 /// Exits the current process with the specified status code.
 pub const exitProcess = backend.exitProcess;
 /// Returns the current timestamp as a Unix epoch value (seconds).
