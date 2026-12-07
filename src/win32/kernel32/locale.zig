@@ -231,20 +231,85 @@ const C1_ALPHA = 0x0100;
 /// Any defined character
 const C1_DEFINED = 0x0200;
 
+/// Unicode space separators (Zs) plus the bidi separators and line/paragraph
+/// separators Windows reports as C1_SPACE. U+00A0 and U+202F are Zs, so they
+/// are spaces with DEFINED; only U+00A0 also carries BLANK in the en-US table.
+fn isUnicodeSpace(cp: u21) bool {
+    return switch (cp) {
+        0x0009...0x000D, 0x0020, 0x00A0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000 => true,
+        else => false,
+    };
+}
+
+/// Decimal digit blocks are ten contiguous values each. The ASCII, Arabic-Indic
+/// and Devanagari blocks a guest most often meets are listed; a digit outside
+/// them still classifies as ALPHA, never as a space or punctuation.
+fn isDecimalDigit(cp: u21) bool {
+    return switch (cp) {
+        '0'...'9', 0x0660...0x0669, 0x06F0...0x06F9, 0x07C0...0x07C9, 0x0966...0x096F, 0x09E6...0x09EF, 0x0A66...0x0A6F, 0x0AE6...0x0AEF, 0x0B66...0x0B6F, 0x0BE6...0x0BEF, 0x0C66...0x0C6F, 0x0CE6...0x0CEF, 0x0D66...0x0D6F, 0x0E50...0x0E59, 0x0ED0...0x0ED9, 0x0F20...0x0F29, 0x1040...0x1049, 0x1090...0x1099, 0x17E0...0x17E9, 0x1810...0x1819, 0x1946...0x194F, 0x19D0...0x19D9, 0x1A80...0x1A89, 0x1A90...0x1A99, 0x1B50...0x1B59, 0x1BB0...0x1BB9, 0x1C40...0x1C49, 0x1C50...0x1C59, 0xA620...0xA629, 0xA8D0...0xA8D9, 0xA900...0xA909, 0xA9D0...0xA9D9, 0xA9F0...0xA9F9, 0xAA50...0xAA59, 0xABF0...0xABF9, 0xFF10...0xFF19 => true,
+        else => false,
+    };
+}
+
 fn getCharTypeW(ch: u16) u16 {
-    if (ch > 0xFF) return C1_ALPHA | C1_DEFINED; // Non-ASCII: assume alpha
-    const c: u8 = @intCast(ch & 0xFF);
+    // A surrogate half is not a character at all: Windows reports it with no
+    // flags set for the unit, rather than as a letter.
+    if (ch >= 0xD800 and ch < 0xE000) return 0;
     var ct: u16 = C1_DEFINED;
-    if (c < 0x20 or c == 0x7F) ct |= C1_CNTRL;
-    if (c >= 'A' and c <= 'Z') ct |= C1_UPPER | C1_ALPHA;
-    if (c >= 'a' and c <= 'z') ct |= C1_LOWER | C1_ALPHA;
-    if (c >= '0' and c <= '9') ct |= C1_DIGIT;
-    if ((c >= '0' and c <= '9') or (c >= 'A' and c <= 'F') or (c >= 'a' and c <= 'f')) ct |= C1_XDIGIT;
-    if (c == ' ' or (c >= 0x09 and c <= 0x0D)) ct |= C1_SPACE;
-    if (c == ' ' or c == 0x09) ct |= C1_BLANK;
-    if ((c >= 0x21 and c <= 0x2F) or (c >= 0x3A and c <= 0x40) or
-        (c >= 0x5B and c <= 0x60) or (c >= 0x7B and c <= 0x7E)) ct |= C1_PUNCT;
+    if (ch < 0x20 or ch == 0x7F or (ch >= 0x80 and ch < 0xA0)) ct |= C1_CNTRL;
+    if (unicase.isUpper(ch)) ct |= C1_UPPER | C1_ALPHA;
+    if (unicase.isLower(ch)) ct |= C1_LOWER | C1_ALPHA;
+    if (unicase.isAlphabetic(ch)) ct |= C1_ALPHA;
+    if (ch >= '0' and ch <= '9') {
+        ct |= C1_DIGIT | C1_XDIGIT;
+    } else if ((ch >= 'A' and ch <= 'F') or (ch >= 'a' and ch <= 'f')) {
+        ct |= C1_XDIGIT;
+    } else if (isDecimalDigit(ch)) {
+        ct |= C1_DIGIT;
+        return ct;
+    }
+    if (isUnicodeSpace(ch)) ct |= C1_SPACE;
+    if (ch == ' ' or ch == 0x09 or ch == 0x00A0) ct |= C1_BLANK;
+    // Punctuation, by general category blocks a guest meets: ASCII punctuation
+    // plus the well-known ranges. Everything else above U+00FF that is not a
+    // letter, digit, or space falls through to DEFINED only, so an emoji or a
+    // symbol is never misreported as ALPHA.
+    if (((ch >= 0x21 and ch <= 0x2F) or (ch >= 0x3A and ch <= 0x40) or
+        (ch >= 0x5B and ch <= 0x60) or (ch >= 0x7B and ch <= 0x7E) or
+        (ch >= 0x2000 and ch <= 0x206F and !isUnicodeSpace(ch)) or
+        (ch >= 0x3001 and ch <= 0x303F) or (ch >= 0xFF01 and ch <= 0xFF0F) or
+        (ch >= 0xFF1A and ch <= 0xFF20) or (ch >= 0xFF3B and ch <= 0xFF40) or
+        (ch >= 0xFF5B and ch <= 0xFF65))) ct |= C1_PUNCT;
     return ct;
+}
+
+test "GetStringTypeW classifies beyond the Latin-1 assumption" {
+    // Latin-1 letters carry their case, not just DEFINED (0x00E9 = e acute).
+    try testing.expectEqual(@as(u16, C1_LOWER | C1_ALPHA | C1_DEFINED), getCharTypeW(0x00E9));
+    try testing.expectEqual(@as(u16, C1_UPPER | C1_ALPHA | C1_DEFINED), getCharTypeW(0x00C9));
+    // Cyrillic and Greek letters above U+00FF are letters with a case.
+    try testing.expectEqual(@as(u16, C1_LOWER | C1_ALPHA | C1_DEFINED), getCharTypeW(0x0436));
+    try testing.expectEqual(@as(u16, C1_UPPER | C1_ALPHA | C1_DEFINED), getCharTypeW(0x0416));
+    try testing.expectEqual(@as(u16, C1_LOWER | C1_ALPHA | C1_DEFINED), getCharTypeW(0x03B1));
+    // A caseless letter (hiragana) is ALPHA without UPPER/LOWER.
+    try testing.expectEqual(@as(u16, C1_ALPHA | C1_DEFINED), getCharTypeW(0x3042));
+    // Unicode spaces are SPACE, not ALPHA: em space, ideographic space, NBSP.
+    try testing.expect((getCharTypeW(0x2003) & C1_SPACE) != 0);
+    try testing.expect((getCharTypeW(0x2003) & C1_ALPHA) == 0);
+    try testing.expect((getCharTypeW(0x3000) & C1_SPACE) != 0);
+    try testing.expectEqual(@as(u16, C1_SPACE | C1_BLANK | C1_DEFINED), getCharTypeW(0x00A0));
+    // A non-ASCII decimal digit is DIGIT, not ALPHA (Arabic-Indic, fullwidth).
+    try testing.expect((getCharTypeW(0x0660) & C1_DIGIT) != 0);
+    try testing.expect((getCharTypeW(0xFF10) & C1_DIGIT) != 0);
+    try testing.expect((getCharTypeW(0xFF21) & C1_ALPHA) != 0);
+    try testing.expect((getCharTypeW(0xFF21) & C1_UPPER) == 0); // fullwidth case pair is not in unicase; ALPHA only
+    // Symbols and emoji are DEFINED only, never ALPHA; a lone surrogate is nothing.
+    try testing.expectEqual(@as(u16, C1_DEFINED), getCharTypeW(0x20AC));
+    try testing.expectEqual(@as(u16, 0), getCharTypeW(0xD83D));
+    try testing.expectEqual(@as(u16, 0), getCharTypeW(0xDE00));
+    // ASCII answers are unchanged.
+    try testing.expectEqual(@as(u16, C1_UPPER | C1_ALPHA | C1_XDIGIT | C1_DEFINED), getCharTypeW('A'));
+    try testing.expectEqual(@as(u16, C1_SPACE | C1_BLANK | C1_DEFINED), getCharTypeW(' '));
 }
 
 /// Retrieves character-type information for the characters in the specified Unicode source string.
@@ -284,7 +349,11 @@ pub fn GetStringTypeA(dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType:
     const out = @as([*]u16, @ptrFromInt(trace.addr(lpCharType)));
 
     if (dwInfoType == 1) {
-        for (0..len) |i| out[i] = getCharTypeW(src[i]);
+        // The A string is CP1252 bytes, not code points: byte 0x93 is a
+        // quotation mark (U+201C) and 0xA0 is a no-break space, neither of
+        // which the byte value names. Decode through the code page first,
+        // as MultiByteToWideChar does.
+        for (0..len) |i| out[i] = getCharTypeW(@truncate(ansi.byteToCodepoint(src[i])));
     } else {
         for (0..len) |i| out[i] = 0;
     }

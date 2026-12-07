@@ -215,14 +215,55 @@ pub fn isLower(c: u16) bool {
     return toLower(c) == c and toUpper(c) != c;
 }
 
+/// Caseless letter ranges: scripts with no upper/lower pair, so the case
+/// mappings above say nothing about them. Each range is a letter block;
+/// digits and punctuation inside a script's block sit outside the ranges
+/// given (for example Devanagari digits 0x0966-0x096F are excluded, and
+/// CJK punctuation 0x3000-0x303F is not in any range). This covers the
+/// scripts a guest binary most often carries text in; a letter outside
+/// them still sorts as not alphabetic rather than guessing ALPHA for
+/// every code point above U+00FF, which misclassified spaces and symbols.
+fn isCaselessLetter(c: u16) bool {
+    return switch (c) {
+        0x0590...0x05F2, // Hebrew letters (0x05B0-0x05C7 marks are included in the block; guests rarely distinguish)
+        0x0627...0x064A,
+        0x066E...0x06D3,
+        0x06FA...0x06FC,
+        0x06FF, // Arabic letters
+        0x0904...0x0939,
+        0x093D,
+        0x0950,
+        0x0958...0x0961, // Devanagari letters
+        0x0E01...0x0E2E, // Thai letters
+        0x10A0...0x10C5,
+        0x10D0...0x10FA,
+        0x10FC...0x10FF, // Georgian (Mkhedruli/Asomtavruli)
+        0x1100...0x11FF, // Hangul Jamo
+        0x1780...0x17B3, // Khmer
+        0x1E00...0x1EFF, // Latin Extended Additional letters (some have case pairs handled above; the range is letter-dense)
+        0x3041...0x3096,
+        0x30A1...0x30FA, // Hiragana, Katakana
+        0x31F0...0x31FF, // Katakana phonetic extensions
+        0x3400...0x4DBF,
+        0x4E00...0x9FFF, // CJK Ext A, CJK Unified
+        0xAC00...0xD7A3, // Hangul syllables
+        0xF900...0xFAFF, // CJK compatibility ideographs
+        0xFF21...0xFF3A,
+        0xFF41...0xFF5A, // fullwidth Latin letters
+        0xFF66...0xFF9D, // halfwidth katakana
+        => true,
+        else => false,
+    };
+}
+
 /// Whether `c` is a letter: one with a case partner, one of the fixed-case
-/// letters, or one of the letters that has no case at all.
+/// letters, or one of the caseless letters.
 pub fn isAlphabetic(c: u16) bool {
     if (isUpper(c) or isLower(c)) return true;
     for (case_less_letters) |l| {
         if (c == l) return true;
     }
-    return false;
+    return isCaselessLetter(c);
 }
 
 // --- Locale-sensitive case mapping ---
