@@ -557,6 +557,15 @@ body {
     margin: -4px 0 6px;
 }
 
+/* A field the inline message names stays marked after focus leaves it, so
+   the eye can find which box to fix (the file dialog's name field and the
+   print dialog's page fields both set aria-invalid). --sys-error keeps the
+   mark in the theme palette instead of a bare red. */
+.win2k-edit[aria-invalid="true"] {
+    border-color: var(--sys-error);
+    box-shadow: inset 0 0 0 1px var(--sys-error);
+}
+
 /* ===================================================================
  * Window Resize Handles  (SM_CXFRAME = 4px)
  *

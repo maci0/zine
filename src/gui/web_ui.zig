@@ -1960,14 +1960,15 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 /// deflate encoder change. Past a limit is weight a reload re-transfers. The
 /// stylesheet and script limits were remeasured for the WCAG 2.2 AA pass,
 /// which added focus rings, 24px targets and keyboard handling the classic
-/// theme had no room for.
+/// theme had no room for, and again for the print dialog's numeric-field
+/// validation (it now explains a non-number instead of clamping to page 1).
 const budget_document: usize = 3 * 1024;
 const budget_stylesheet: usize = 13 * 1024;
-const budget_script: usize = 34 * 1024;
+const budget_script: usize = 34 * 1024 + 256;
 const budget_van: usize = 2 * 1024;
 /// Ceiling on what a first visit transfers before the UI is interactive, the
 /// sum of the per-asset limits' measured sizes.
-const budget_total: usize = 51 * 1024;
+const budget_total: usize = 51 * 1024 + 256;
 
 test "static assets negotiate gzip without changing decoded content" {
     const built = @import("web_assets");

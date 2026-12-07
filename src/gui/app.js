@@ -419,9 +419,12 @@ function hideDialog() {
 }
 function closeDialog(suppressBackend = false) {
     hideDialog();
-    if (!suppressBackend && ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'cancel_dialog' }));
+    if (suppressBackend) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+        setStatus('Not connected. The dialog was not closed.', true);
+        return;
     }
+    ws.send(JSON.stringify({ type: 'cancel_dialog' }));
 }
 // The Escape key and the titlebar close button dismiss the same dialog, so
 // they must reach the guest the same way the dialog's own buttons do.
@@ -2072,9 +2075,9 @@ function connect() {
                     let copies = msg.copies || 1;
                     const minPage = msg.min || 1;
                     const maxPage = msg.max || 100;
-                    const fromInput = input({type: 'text', class: 'win2k-edit', id: 'print-from-input', value: String(fromPage), 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
-                    const toInput = input({type: 'text', class: 'win2k-edit', id: 'print-to-input', value: String(toPage), 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
-                    const copiesInput = input({type: 'text', class: 'win2k-edit', id: 'print-copies-input', value: String(copies), style: 'width:50px; min-height:24px;'});
+                    const fromInput = input({type: 'text', class: 'win2k-edit', id: 'print-from-input', value: String(fromPage), inputmode: 'numeric', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
+                    const toInput = input({type: 'text', class: 'win2k-edit', id: 'print-to-input', value: String(toPage), inputmode: 'numeric', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
+                    const copiesInput = input({type: 'text', class: 'win2k-edit', id: 'print-copies-input', value: String(copies), inputmode: 'numeric', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
                     function clampInt(v, lo, hi) {
                         const n = parseInt(v);
                         if (isNaN(n)) return lo;
@@ -2089,9 +2092,22 @@ function connect() {
                         if (bad) fromInput.focus();
                         return bad;
                     }
-                    fromInput.addEventListener('change', () => { fromPage = clampInt(fromInput.value, minPage, maxPage); fromInput.value = String(fromPage); refreshRangeError(); });
-                    toInput.addEventListener('change', () => { toPage = clampInt(toInput.value, minPage, maxPage); toInput.value = String(toPage); refreshRangeError(); });
-                    copiesInput.addEventListener('change', () => { copies = clampInt(copiesInput.value, 1, 999); copiesInput.value = String(copies); });
+                    function numField(el, label, fallback, lo, hi) {
+                        const raw = el.value.trim();
+                        if (raw === '' || isNaN(parseInt(raw))) {
+                            rangeError.textContent = 'Enter a number for ' + label + '.';
+                            rangeError.style.display = 'block';
+                            el.setAttribute('aria-invalid', 'true');
+                            el.value = String(fallback);
+                            el.focus();
+                            return null;
+                        }
+                        el.setAttribute('aria-invalid', 'false');
+                        return clampInt(raw, lo, hi);
+                    }
+                    fromInput.addEventListener('change', () => { const v = numField(fromInput, 'From', fromPage, minPage, maxPage); if (v !== null) { fromPage = v; fromInput.value = String(v); refreshRangeError(); } });
+                    toInput.addEventListener('change', () => { const v = numField(toInput, 'To', toPage, minPage, maxPage); if (v !== null) { toPage = v; toInput.value = String(v); refreshRangeError(); } });
+                    copiesInput.addEventListener('change', () => { const v = numField(copiesInput, 'Copies', copies, 1, 999); if (v !== null) { copies = v; copiesInput.value = String(v); refreshRangeError(); } });
                     showDialog('Print',
                         div({class: 'fontdlg-body'},
                             div({class: 'fontdlg-col-row', style: 'align-items:flex-end; gap:10px; padding:8px 0;'},
