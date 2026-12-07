@@ -114,7 +114,7 @@ pub fn main(init: std.process.Init) !void {
         trace.enable_instructions = true;
     }
     if (config.diagnostics.profile) {
-        profiler.enabled = true;
+        profiler.enabled.store(true, .release);
     }
 
     var end_of_options = false;
@@ -154,7 +154,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         if (!end_of_options and std.mem.eql(u8, arg, "--profile")) {
-            profiler.enabled = true;
+            profiler.enabled.store(true, .release);
             continue;
         }
         if (!end_of_options and (std.mem.eql(u8, arg, "--quiet") or std.mem.eql(u8, arg, "-q"))) {
@@ -530,7 +530,7 @@ pub fn main(init: std.process.Init) !void {
         if (renderer.active_backend == .none) "off" else "web",
         if (renderer.active_backend == .none) "off" else web_url,
         if (trace.enable_tracing and trace.enable_instructions) "all" else if (trace.enable_tracing) "api" else if (trace.enable_instructions) "insn" else "off",
-        if (profiler.enabled) "on" else "off",
+        if (profiler.enabled.load(.acquire)) "on" else "off",
         @tagName(log.min_level),
         config.guest.cwd() orelse ".",
     });
@@ -630,7 +630,7 @@ pub fn main(init: std.process.Init) !void {
 
     try teb.setupFS(thread_env);
 
-    if (profiler.enabled) profiler.start();
+    if (profiler.enabled.load(.acquire)) profiler.start();
 
     if (use_interpreter or use_jit) {
         // x86 software interpreter path — jump straight to the entry point.

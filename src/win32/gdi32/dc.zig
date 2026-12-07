@@ -60,9 +60,14 @@ var saved_dc_count: usize = 0;
 /// its attributes to a stack.
 /// Implementation status: Partially implemented (uses a fixed-size global stack of 32 states)
 pub fn SaveDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
-    if (gdi32.getDc(hdc)) |dc| {
+    // Save stack is process-global (not per-DC); gdi_mutex serializes
+    // concurrent SaveDC/RestoreDC from guest threads. getDc (unlocked
+    // find) is safe here because the lock is already held.
+    gdi32.gdi_mutex.lock();
+    defer gdi32.gdi_mutex.unlock();
+    if (gdi32.getDc(hdc)) |entry| {
         if (saved_dc_count < saved_dc_stack.len) {
-            saved_dc_stack[saved_dc_count] = dc.*;
+            saved_dc_stack[saved_dc_count] = entry.*;
             saved_dc_count += 1;
             return @intCast(saved_dc_count); // 1-based save ID
         }
@@ -73,15 +78,17 @@ pub fn SaveDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
 /// Restores a device context (DC) to the specified state.
 /// Implementation status: Partially implemented (restores attributes from the global save stack)
 pub fn RestoreDC(hdc: usize, nSavedDC: i32) callconv(w32cc.WINAPI) i32 {
-    if (gdi32.getDc(hdc)) |dc| {
+    gdi32.gdi_mutex.lock();
+    defer gdi32.gdi_mutex.unlock();
+    if (gdi32.getDc(hdc)) |entry| {
         if (nSavedDC == -1 and saved_dc_count > 0) {
             // Restore most recently saved
             saved_dc_count -= 1;
-            dc.* = saved_dc_stack[saved_dc_count];
+            entry.* = saved_dc_stack[saved_dc_count];
             return 1;
         } else if (nSavedDC > 0 and @as(usize, @intCast(nSavedDC)) <= saved_dc_count) {
             const idx: usize = @intCast(nSavedDC - 1);
-            dc.* = saved_dc_stack[idx];
+            entry.* = saved_dc_stack[idx];
             saved_dc_count = idx;
             return 1;
         }
@@ -93,6 +100,8 @@ pub fn RestoreDC(hdc: usize, nSavedDC: i32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Fully implemented (updates the DC's bk_mode attribute)
 pub fn SetBkMode(hdc: usize, mode: i32) callconv(w32cc.WINAPI) i32 {
     var old_mode: i32 = 1; // OPAQUE previous
+    gdi32.gdi_mutex.lock();
+    defer gdi32.gdi_mutex.unlock();
     if (gdi32.getDc(hdc)) |dc_entry| {
         old_mode = dc_entry.bk_mode;
         dc_entry.bk_mode = mode;
@@ -104,6 +113,8 @@ pub fn SetBkMode(hdc: usize, mode: i32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Fully implemented
 pub fn SetBkColor(hdc: usize, crColor: u32) callconv(w32cc.WINAPI) u32 {
     var old_color: u32 = 0x00FFFFFF;
+    gdi32.gdi_mutex.lock();
+    defer gdi32.gdi_mutex.unlock();
     if (gdi32.getDc(hdc)) |dc_entry| {
         old_color = dc_entry.bk_color;
         dc_entry.bk_color = crColor;
@@ -115,6 +126,8 @@ pub fn SetBkColor(hdc: usize, crColor: u32) callconv(w32cc.WINAPI) u32 {
 /// Implementation status: Fully implemented
 pub fn SetTextColor(hdc: usize, crColor: u32) callconv(w32cc.WINAPI) u32 {
     var old_color: u32 = 0;
+    gdi32.gdi_mutex.lock();
+    defer gdi32.gdi_mutex.unlock();
     if (gdi32.getDc(hdc)) |dc_entry| {
         old_color = dc_entry.text_color;
         dc_entry.text_color = crColor;
@@ -125,7 +138,7 @@ pub fn SetTextColor(hdc: usize, crColor: u32) callconv(w32cc.WINAPI) u32 {
 /// Retrieves the text color of the specified device context.
 /// Implementation status: Fully implemented
 pub fn GetTextColor(hdc: usize) callconv(w32cc.WINAPI) u32 {
-    if (gdi32.getDc(hdc)) |dc_entry| {
+    if (gdi32.copyDc(hdc)) |dc_entry| {
         return dc_entry.text_color;
     }
     return 0; // Black
@@ -135,6 +148,8 @@ pub fn GetTextColor(hdc: usize) callconv(w32cc.WINAPI) u32 {
 /// Implementation status: Fully implemented
 pub fn SetStretchBltMode(hdc: usize, mode: i32) callconv(w32cc.WINAPI) i32 {
     var old_mode: i32 = 1; // BLACKONWHITE
+    gdi32.gdi_mutex.lock();
+    defer gdi32.gdi_mutex.unlock();
     if (gdi32.getDc(hdc)) |dc| {
         old_mode = dc.stretch_mode;
         dc.stretch_mode = mode;
@@ -146,6 +161,8 @@ pub fn SetStretchBltMode(hdc: usize, mode: i32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Fully implemented
 pub fn SetMapMode(hdc: usize, iMode: i32) callconv(w32cc.WINAPI) i32 {
     var old_mode: i32 = 1; // MM_TEXT
+    gdi32.gdi_mutex.lock();
+    defer gdi32.gdi_mutex.unlock();
     if (gdi32.getDc(hdc)) |dc| {
         old_mode = dc.map_mode;
         dc.map_mode = iMode;
@@ -157,6 +174,8 @@ pub fn SetMapMode(hdc: usize, iMode: i32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Fully implemented
 pub fn SetROP2(hdc: usize, rop2: i32) callconv(w32cc.WINAPI) i32 {
     var old_rop: i32 = 13; // R2_COPYPEN
+    gdi32.gdi_mutex.lock();
+    defer gdi32.gdi_mutex.unlock();
     if (gdi32.getDc(hdc)) |dc| {
         old_rop = dc.rop2;
         dc.rop2 = rop2;
@@ -166,9 +185,9 @@ pub fn SetROP2(hdc: usize, rop2: i32) callconv(w32cc.WINAPI) i32 {
 
 /// Helper: get the FontData for the font currently selected into a DC.
 fn getSelectedFont(hdc: usize) gdi32.FontData {
-    if (gdi32.getDc(hdc)) |dc_entry| {
+    if (gdi32.copyDc(hdc)) |dc_entry| {
         if (dc_entry.font != 0) {
-            if (gdi32.findObject(dc_entry.font)) |obj| {
+            if (gdi32.copyObject(dc_entry.font)) |obj| {
                 if (obj.obj_type == .Font) return obj.data.font;
             }
         }
@@ -225,6 +244,8 @@ pub fn GetTextExtentPoint32W(hdc: usize, lpString: usize, c: i32, lpSize: usize)
 /// Implementation status: Fully implemented
 pub fn SetTextAlign(hdc: usize, fMode: u32) callconv(w32cc.WINAPI) u32 {
     var old_align: u32 = 0;
+    gdi32.gdi_mutex.lock();
+    defer gdi32.gdi_mutex.unlock();
     if (gdi32.getDc(hdc)) |dc| {
         old_align = dc.text_align;
         dc.text_align = fMode;
@@ -233,7 +254,7 @@ pub fn SetTextAlign(hdc: usize, fMode: u32) callconv(w32cc.WINAPI) u32 {
 }
 
 pub fn GetTextAlign(hdc: usize) callconv(w32cc.WINAPI) u32 {
-    if (gdi32.getDc(hdc)) |dc| return dc.text_align;
+    if (gdi32.copyDc(hdc)) |dc| return dc.text_align;
     return 0;
 }
 
@@ -367,7 +388,7 @@ pub fn stub_RectVisible(hdc: usize, lprc: usize) callconv(w32cc.WINAPI) i32 {
 /// Retrieves the background mix mode of the specified DC.
 /// Implementation status: Fully implemented
 pub fn GetBkMode(hdc: usize) callconv(w32cc.WINAPI) i32 {
-    if (gdi32.getDc(hdc)) |dc_entry| {
+    if (gdi32.copyDc(hdc)) |dc_entry| {
         return dc_entry.bk_mode;
     }
     return 2; // OPAQUE
@@ -376,7 +397,7 @@ pub fn GetBkMode(hdc: usize) callconv(w32cc.WINAPI) i32 {
 /// Retrieves the background color of the specified DC.
 /// Implementation status: Fully implemented
 pub fn GetBkColor(hdc: usize) callconv(w32cc.WINAPI) u32 {
-    if (gdi32.getDc(hdc)) |dc_entry| {
+    if (gdi32.copyDc(hdc)) |dc_entry| {
         return dc_entry.bk_color;
     }
     return 0x00FFFFFF; // RGB(255, 255, 255) = white

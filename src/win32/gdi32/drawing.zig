@@ -14,13 +14,13 @@ const CLR_INVALID: u32 = 0xFFFFFFFF;
 pub fn BitBlt(hdcDest: usize, x: i32, y: i32, cx: i32, cy: i32, hdcSrc: usize, x1: i32, y1: i32, rop: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: BitBlt({d}x{d} @ {d},{d} -> {d},{d} srcDC={x} dstDC={x} rop={x})\n", .{ cx, cy, x1, y1, x, y, hdcSrc, hdcDest, rop });
 
-    const src_dib = gdi32.getDcDib(hdcSrc);
+    const src_dib = gdi32.getDcDibCopy(hdcSrc);
     if (src_dib == null) return 1;
     const src = src_dib.?;
 
-    const dest_dib = gdi32.getDcDib(hdcDest);
+    const dest_dib = gdi32.getDcDibCopy(hdcDest);
     const dest_buf = if (dest_dib) |dib|
-        gdi32.dibSurface(dib)
+        gdi32.dibSurface(&dib)
     else
         renderer.global_framebuf;
 
@@ -151,15 +151,15 @@ pub fn StretchBlt(hdcDest: usize, xDest: i32, yDest: i32, wDest: i32, hDest: i32
     if (trace.enable_tracing) trace.print("GDI32: StretchBlt({d}x{d} -> {d}x{d})\n", .{ wSrc, hSrc, wDest, hDest });
     if (wSrc <= 0 or hSrc <= 0 or wDest <= 0 or hDest <= 0) return 1;
 
-    const src_dib = gdi32.getDcDib(hdcSrc) orelse return 1;
+    const src_dib = gdi32.getDcDibCopy(hdcSrc) orelse return 1;
     const src_ptr = @as([*]const u8, @ptrFromInt(src_dib.buffer));
     const src_w = src_dib.width;
     const src_h = src_dib.height;
     const src_bpp: u32 = @as(u32, src_dib.bpp) / 8;
 
-    const dest_dib = gdi32.getDcDib(hdcDest);
+    const dest_dib = gdi32.getDcDibCopy(hdcDest);
     const dest_buf = if (dest_dib) |dib|
-        gdi32.dibSurface(dib)
+        gdi32.dibSurface(&dib)
     else
         renderer.global_framebuf;
     const dest_w = if (dest_dib) |dib| dib.width else renderer.global_width;
@@ -418,9 +418,9 @@ pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHei
     _ = iUsage;
     if (trace.enable_tracing) trace.print("GDI32: StretchDIBits({d}x{d} -> {d}x{d})\n", .{ SrcWidth, SrcHeight, DestWidth, DestHeight });
 
-    const dest_dib = gdi32.getDcDib(hdc);
+    const dest_dib = gdi32.getDcDibCopy(hdc);
     const dest_buf = if (dest_dib) |dib|
-        gdi32.dibSurface(dib)
+        gdi32.dibSurface(&dib)
     else
         renderer.global_framebuf;
 
@@ -523,9 +523,9 @@ pub const FramebufferInfo = struct {
 };
 
 pub fn getFramebufferForDc(hdc: usize) ?FramebufferInfo {
-    if (gdi32.getDcDib(hdc)) |dib| {
+    if (gdi32.getDcDibCopy(hdc)) |dib| {
         return FramebufferInfo{
-            .buf = gdi32.dibSurface(dib),
+            .buf = gdi32.dibSurface(&dib),
             .w = dib.width,
             .h = dib.height,
             .is_screen = false,
@@ -544,7 +544,7 @@ pub fn TextOutA(hdc: usize, x: i32, y: i32, lpString: usize, c: i32) callconv(w3
     if (lpString == 0 or c <= 0) return 1;
     if (getFramebufferForDc(hdc)) |fb| {
         const font = @import("font5x7.zig");
-        const dc_entry = gdi32.getDc(hdc);
+        const dc_entry = gdi32.copyDc(hdc);
         const bg_color = if (dc_entry) |dc| dc.bk_color else 0x00FFFFFF;
         const fg_color = if (dc_entry) |dc| dc.text_color else 0x00000000;
         const bk_mode = if (dc_entry) |dc| dc.bk_mode else 2;
@@ -612,12 +612,17 @@ pub fn GetPixel(hdc: usize, x: i32, y: i32) callconv(w32cc.WINAPI) u32 {
     return CLR_INVALID;
 }
 
-// Map DC handle to its current path position
+// Map DC handle to its current path position. Process-global today (should
+// be per-DC), so the x/y pair is read and written under gdi_mutex: two guest
+// threads drawing at once otherwise tore the pair (x of one LineTo, y of
+// another) and drew from a point neither moved to.
 var current_pos_x: i32 = 0;
 var current_pos_y: i32 = 0;
 
 pub fn MoveToEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.WINAPI) i32 {
     _ = hdc;
+    gdi32.gdi_mutex.lock();
+    defer gdi32.gdi_mutex.unlock();
     if (lppt != 0) {
         const pt = @as(*w32.POINT, @ptrFromInt(lppt));
         pt.x = current_pos_x;
@@ -631,16 +636,25 @@ pub fn MoveToEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.WINAPI) 
 pub fn LineTo(hdc: usize, x: i32, y: i32) callconv(w32cc.WINAPI) i32 {
     if (getFramebufferForDc(hdc)) |fb| {
         var pen_color: u32 = 0; // Black
-        if (gdi32.getDc(hdc)) |dc| {
-            if (gdi32.findObject(dc.pen)) |obj| {
+        if (gdi32.copyDc(hdc)) |dc| {
+            if (gdi32.copyObject(dc.pen)) |obj| {
                 if (obj.obj_type == .Pen) pen_color = obj.data.pen.color;
             }
         }
-        fb.drawLine(current_pos_x, current_pos_y, x, y, pen_color);
+        gdi32.gdi_mutex.lock();
+        const from_x = current_pos_x;
+        const from_y = current_pos_y;
+        current_pos_x = x;
+        current_pos_y = y;
+        gdi32.gdi_mutex.unlock();
+        fb.drawLine(from_x, from_y, x, y, pen_color);
         if (fb.is_screen) renderer.markScreenDirty();
+    } else {
+        gdi32.gdi_mutex.lock();
+        current_pos_x = x;
+        current_pos_y = y;
+        gdi32.gdi_mutex.unlock();
     }
-    current_pos_x = x;
-    current_pos_y = y;
     return 1;
 }
 
@@ -651,14 +665,14 @@ pub fn Rectangle(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callc
         var brush_color: u32 = 0x00FFFFFF; // White
         var brush_style: i32 = 0; // Solid
 
-        if (gdi32.getDc(hdc)) |dc| {
-            if (gdi32.findObject(dc.pen)) |obj| {
+        if (gdi32.copyDc(hdc)) |dc| {
+            if (gdi32.copyObject(dc.pen)) |obj| {
                 if (obj.obj_type == .Pen) {
                     pen_color = obj.data.pen.color;
                     pen_style = obj.data.pen.style;
                 }
             }
-            if (gdi32.findObject(dc.brush)) |obj| {
+            if (gdi32.copyObject(dc.brush)) |obj| {
                 if (obj.obj_type == .Brush) {
                     brush_color = obj.data.brush.color;
                     brush_style = obj.data.brush.style;
@@ -695,9 +709,9 @@ pub fn SetDIBitsToDevice(hdc: usize, xDest: i32, yDest: i32, w: u32, h: u32, xSr
     const hdr = @as(*const w32.BITMAPINFOHEADER, @ptrFromInt(lpbmi));
     if (trace.enable_tracing) trace.print("GDI32: SetDIBitsToDevice(dst={d},{d} slice={d}x{d} @ {d},{d} start={d} lines={d} bits={x} biW={d} biH={d})\n", .{ xDest, yDest, w, h, xSrc, ySrc, StartScan, cLines, lpvBits, hdr.biWidth, hdr.biHeight });
 
-    const dest_dib = gdi32.getDcDib(hdc);
+    const dest_dib = gdi32.getDcDibCopy(hdc);
     const dest_buf = if (dest_dib) |dib|
-        gdi32.dibSurface(dib)
+        gdi32.dibSurface(&dib)
     else
         renderer.global_framebuf;
 
@@ -743,8 +757,8 @@ pub fn PatBlt(hdc: usize, x: i32, y: i32, w: i32, h: i32, rop: u32) callconv(w32
             color = 0x00FFFFFF; // White
         } else {
             // PATCOPY (0x00F00021) or default: use the DC's selected brush color
-            if (gdi32.getDc(hdc)) |dc| {
-                if (gdi32.findObject(dc.brush)) |obj| {
+            if (gdi32.copyDc(hdc)) |dc| {
+                if (gdi32.copyObject(dc.brush)) |obj| {
                     if (obj.obj_type == .Brush) color = obj.data.brush.color;
                 }
             }
@@ -764,7 +778,7 @@ pub fn ExtTextOutA(hdc: usize, x: i32, y: i32, options: u32, lprect: usize, lpSt
     if (options & 0x0002 != 0 and lprect != 0) {
         // Fill opaque background rectangle
         if (getFramebufferForDc(hdc)) |fb| {
-            const bg_color = if (gdi32.getDc(hdc)) |dc_e| dc_e.bk_color else 0x00FFFFFF;
+            const bg_color = if (gdi32.copyDc(hdc)) |dc_e| dc_e.bk_color else 0x00FFFFFF;
             const left = @as(*const i32, @ptrFromInt(lprect)).*;
             const top = @as(*const i32, @ptrFromInt(lprect + 4)).*;
             const right = @as(*const i32, @ptrFromInt(lprect + 8)).*;
@@ -816,14 +830,14 @@ pub fn Ellipse(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callcon
     var brush_null = false;
     var pen_color: u32 = 0x00000000;
 
-    if (gdi32.getDc(hdc)) |dc| {
-        if (gdi32.findObject(dc.brush)) |obj| {
+    if (gdi32.copyDc(hdc)) |dc| {
+        if (gdi32.copyObject(dc.brush)) |obj| {
             if (obj.obj_type == .Brush) {
                 brush_color = obj.data.brush.color;
                 if (obj.data.brush.style == 1 or obj.data.brush.style == 5) brush_null = true;
             }
         }
-        if (gdi32.findObject(dc.pen)) |obj| {
+        if (gdi32.copyObject(dc.pen)) |obj| {
             if (obj.obj_type == .Pen) pen_color = obj.data.pen.color;
         }
     }
@@ -900,11 +914,11 @@ pub fn Polygon(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
     var brush_color: u32 = 0x00FFFFFF;
     var brush_null = false;
 
-    if (gdi32.getDc(hdc)) |dc| {
-        if (gdi32.findObject(dc.pen)) |obj| {
+    if (gdi32.copyDc(hdc)) |dc| {
+        if (gdi32.copyObject(dc.pen)) |obj| {
             if (obj.obj_type == .Pen) pen_color = obj.data.pen.color;
         }
-        if (gdi32.findObject(dc.brush)) |obj| {
+        if (gdi32.copyObject(dc.brush)) |obj| {
             if (obj.obj_type == .Brush) {
                 brush_color = obj.data.brush.color;
                 if (obj.data.brush.style == 1 or obj.data.brush.style == 5) brush_null = true;
@@ -970,8 +984,8 @@ pub fn Polyline(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
     const fb = getFramebufferForDc(hdc) orelse return 1;
 
     var pen_color: u32 = 0x00000000;
-    if (gdi32.getDc(hdc)) |dc| {
-        if (gdi32.findObject(dc.pen)) |obj| {
+    if (gdi32.copyDc(hdc)) |dc| {
+        if (gdi32.copyObject(dc.pen)) |obj| {
             if (obj.obj_type == .Pen) pen_color = obj.data.pen.color;
         }
     }

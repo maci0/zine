@@ -109,7 +109,7 @@ pub fn main(init: std.process.Init) !void {
         trace.enable_instructions = true;
     }
     if (config.diagnostics.profile) {
-        profiler.enabled = true;
+        profiler.enabled.store(true, .release);
     }
 
     var arg_count: usize = 0;
@@ -158,7 +158,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         if (!end_of_options and std.mem.eql(u8, arg, "--profile")) {
-            profiler.enabled = true;
+            profiler.enabled.store(true, .release);
             continue;
         }
         if (!end_of_options and (std.mem.eql(u8, arg, "--quiet") or std.mem.eql(u8, arg, "-q"))) {
@@ -330,7 +330,7 @@ pub fn main(init: std.process.Init) !void {
         std.fs.path.basename(target_exe),
         if (use_jit) "jit" else "interpret",
         if (trace.enable_tracing and trace.enable_instructions) "all" else if (trace.enable_tracing) "api" else if (trace.enable_instructions) "insn" else "off",
-        if (profiler.enabled) "on" else "off",
+        if (profiler.enabled.load(.acquire)) "on" else "off",
         @tagName(log.min_level),
         config.guest.cwd() orelse ".",
     });
@@ -684,7 +684,7 @@ pub fn main(init: std.process.Init) !void {
         cpu.fs_base,
     });
 
-    if (profiler.enabled) profiler.start();
+    if (profiler.enabled.load(.acquire)) profiler.start();
 
     if (use_jit) {
         if (comptime build_options.enable_jit_host) {

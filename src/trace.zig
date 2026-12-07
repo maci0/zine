@@ -1,6 +1,7 @@
 const std = @import("std");
 const platform = @import("platform.zig");
 const log = @import("log.zig");
+const runtime = @import("runtime.zig");
 const x86_memory = @import("x86/memory.zig");
 
 /// Enables globally visible trace messages.
@@ -9,12 +10,23 @@ pub var enable_tracing: bool = false;
 pub var enable_instructions: bool = false;
 
 var trace_buf: [16384]u8 = undefined;
+/// Serializes `trace_buf`: every guest thread traces through `print`, and
+/// formatting into the shared buffer then emitting it without a lock let one
+/// thread's record overwrite (or tear) another's between the format and the
+/// emit. The lock is held across the emit (lock order: trace, then log's
+/// emit mutex — log never traces back), so the record stays intact; a
+/// thread-local would dodge the lock but faults when FS points at the guest
+/// TEB inside the compat dispatch handler.
+var trace_mutex: runtime.Mutex = .{};
 
 /// Emits a trace-level message if tracing is enabled.
 pub fn print(comptime fmt: []const u8, args: anytype) void {
     if (!enable_tracing) return;
-    // Format into a local buffer to strip trailing newlines before
-    // emitting through log (which appends its own).
+    // Format into the shared buffer to strip trailing newlines before
+    // emitting through log (which appends its own). Static, not stack:
+    // this runs inside the compat-mode signal dispatch on the guest stack.
+    trace_mutex.lock();
+    defer trace_mutex.unlock();
     const s = std.mem.print(&trace_buf, fmt, args) catch {
         std.debug.print("TRACE BUFFER TOO SMALL OR ERROR\n", .{});
         return;

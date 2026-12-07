@@ -6,19 +6,19 @@
 
 const std = @import("std");
 const env = @import("../loader/env.zig");
+const runtime = @import("../runtime.zig");
 
 const object = @import("gdi32/object.zig");
 const dc = @import("gdi32/dc.zig");
 const drawing = @import("gdi32/drawing.zig");
 
-/// Shared handle counter for GDI objects.
-var next_gdi_handle: u32 = 0xA0000001;
+/// Shared handle counter for GDI objects. Atomic: two guest threads
+/// creating objects at once read-modify-wrote it and got the same handle.
+var next_gdi_handle: std.atomic.Value(u32) = std.atomic.Value(u32).init(0xA0000001);
 
 /// Allocates a new unique GDI handle.
 pub fn nextHandle() usize {
-    const h = next_gdi_handle;
-    next_gdi_handle +%= 1;
-    return h;
+    return next_gdi_handle.fetchAdd(1, .monotonic);
 }
 
 /// Tracks pixel buffers returned by CreateDIBSection so that BitBlt can
@@ -128,11 +128,20 @@ pub const GdiObject = struct {
 pub var gdi_objects: [512]GdiObject = @as([512]GdiObject, @splat(.{ .handle = 0, .obj_type = .Bitmap, .data = .{ .none = {} } }));
 pub var gdi_object_count: usize = 0;
 
+/// Guards `gdi_objects`/`gdi_object_count` and the DC table below. Two guest
+/// threads creating/deleting objects concurrently both claimed the same
+/// slot (lost objects, duplicated handles); swap-remove racing a register
+/// could also drop the last entry twice. Sections are table scans only —
+/// no guest calls, no allocation frees inside.
+pub var gdi_mutex: runtime.Mutex = .{};
+
 /// Adds an object to the table. False when all 512 slots are live: the caller
 /// must report the failure to the guest rather than hand out a handle no
 /// lookup can resolve, which would leave FindObject and SelectObject disagreeing
 /// about an object the guest was told exists.
 pub fn registerObject(obj: GdiObject) bool {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
     if (gdi_object_count < gdi_objects.len) {
         gdi_objects[gdi_object_count] = obj;
         gdi_object_count += 1;
@@ -141,7 +150,21 @@ pub fn registerObject(obj: GdiObject) bool {
     return false;
 }
 
+/// Copies the object for `handle` out under the lock. Callers must not hold
+/// a pointer into the table: swap-remove moves entries, so a borrowed
+/// pointer can name a different object after a concurrent unregister.
+pub fn copyObject(handle: usize) ?GdiObject {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    for (gdi_objects[0..gdi_object_count]) |*obj| {
+        if (obj.handle == handle) return obj.*;
+    }
+    return null;
+}
+
 pub fn findObject(handle: usize) ?*const GdiObject {
+    // Borrowed pointer into the table; safe only because old callers read
+    // it immediately on the guest thread. Prefer copyObject/findDibCopy.
     for (gdi_objects[0..gdi_object_count]) |*obj| {
         if (obj.handle == handle) return obj;
     }
@@ -151,6 +174,8 @@ pub fn findObject(handle: usize) ?*const GdiObject {
 /// Removes an object from the table (DeleteObject). Swap-remove keeps the
 /// array compact so create/delete cycles don't exhaust the 512 slots.
 pub fn unregisterObject(handle: usize) bool {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
     for (gdi_objects[0..gdi_object_count], 0..) |*obj, i| {
         if (obj.handle == handle) {
             gdi_objects[i] = gdi_objects[gdi_object_count - 1];
@@ -218,6 +243,13 @@ pub fn findDib(handle: usize) ?*const DibInfo {
     return null;
 }
 
+/// Copies the DibInfo for `handle` out under the lock (see copyObject).
+pub fn findDibCopy(handle: usize) ?DibInfo {
+    const obj = copyObject(handle) orelse return null;
+    if (obj.obj_type != .Bitmap) return null;
+    return obj.data.bitmap;
+}
+
 /// Bytes a blit may touch in this DIB's pixel buffer. A registered bitmap
 /// allocated by zine carries its exact length, and a DIB narrower than 32 bits
 /// per pixel stores fewer bytes than `width * height * 4` claims, so the
@@ -283,6 +315,8 @@ pub var dc_entries: [128]DeviceContext = @as([128]DeviceContext, @splat(empty_dc
 pub var dc_count: usize = 0;
 
 /// Retrieves a pointer to the DeviceContext for the given handle.
+/// Borrowed: swap-remove moves entries, so prefer copyDc for reads that
+/// must survive a concurrent unregisterDc.
 pub fn getDc(handle: usize) ?*DeviceContext {
     for (dc_entries[0..dc_count]) |*dc_entry| {
         if (dc_entry.handle == handle) return dc_entry;
@@ -290,8 +324,20 @@ pub fn getDc(handle: usize) ?*DeviceContext {
     return null;
 }
 
+/// Copies the DeviceContext for `handle` out under `gdi_mutex`.
+pub fn copyDc(handle: usize) ?DeviceContext {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    for (dc_entries[0..dc_count]) |*dc_entry| {
+        if (dc_entry.handle == handle) return dc_entry.*;
+    }
+    return null;
+}
+
 /// Removes a DC from the table (DeleteDC). Returns true when found.
 pub fn unregisterDc(handle: usize) bool {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
     for (dc_entries[0..dc_count], 0..) |*dc_entry, i| {
         if (dc_entry.handle == handle) {
             dc_entries[i] = dc_entries[dc_count - 1];
@@ -308,37 +354,41 @@ pub fn unregisterDc(handle: usize) bool {
 /// names no entry, or SelectObject and TextOut would silently do nothing while
 /// reporting success.
 pub fn registerDc(handle: usize) bool {
-    if (dc_count < dc_entries.len) {
-        // A new DC starts with the BLACK_PEN and WHITE_BRUSH selected (like
-        // real Windows). These stock handles must be registered objects so
-        // SelectObject can restore them: with 0 here, `SelectObject(dc, old)`
-        // with old==0 silently no-oped and the DC kept leaking the previously
-        // selected object (e.g. a blue pen across paint calls).
-        const stock_black_pen = object.GetStockObject(7); // BLACK_PEN
-        const stock_white_brush = object.GetStockObject(0); // WHITE_BRUSH
-        const stock_gui_font = object.GetStockObject(17); // DEFAULT_GUI_FONT
-        dc_entries[dc_count] = .{
-            .handle = handle,
-            .bitmap = 0,
-            .brush = stock_white_brush,
-            .pen = stock_black_pen,
-            .font = stock_gui_font,
-            .bk_mode = 2,
-            .bk_color = 0x00FFFFFF,
-            .text_color = 0x00000000,
-            .rop2 = 13,
-            .stretch_mode = 1,
-            .text_align = 0,
-            .map_mode = 1,
-        };
-        dc_count += 1;
-        return true;
-    }
-    return false;
+    // A new DC starts with the BLACK_PEN and WHITE_BRUSH selected (like
+    // real Windows). These stock handles must be registered objects so
+    // SelectObject can restore them: with 0 here, `SelectObject(dc, old)`
+    // with old==0 silently no-oped and the DC kept leaking the previously
+    // selected object (e.g. a blue pen across paint calls). Resolved before
+    // the lock: GetStockObject takes gdi_mutex via registerObject, and the
+    // runtime mutex is not reentrant.
+    const stock_black_pen = object.GetStockObject(7); // BLACK_PEN
+    const stock_white_brush = object.GetStockObject(0); // WHITE_BRUSH
+    const stock_gui_font = object.GetStockObject(17); // DEFAULT_GUI_FONT
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    if (dc_count >= dc_entries.len) return false;
+    dc_entries[dc_count] = .{
+        .handle = handle,
+        .bitmap = 0,
+        .brush = stock_white_brush,
+        .pen = stock_black_pen,
+        .font = stock_gui_font,
+        .bk_mode = 2,
+        .bk_color = 0x00FFFFFF,
+        .text_color = 0x00000000,
+        .rop2 = 13,
+        .stretch_mode = 1,
+        .text_align = 0,
+        .map_mode = 1,
+    };
+    dc_count += 1;
+    return true;
 }
 
 /// Binds a bitmap to a device context.
 pub fn bindDcBitmap(dc_handle: usize, bmp_handle: usize) void {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
     if (getDc(dc_handle)) |dc_entry| {
         dc_entry.bitmap = bmp_handle;
     }
@@ -350,6 +400,12 @@ pub fn getDcDib(dc_handle: usize) ?*const DibInfo {
         return findDib(dc_entry.bitmap);
     }
     return null;
+}
+
+/// Copies the DIB info selected into a DC out under the lock.
+pub fn getDcDibCopy(dc_handle: usize) ?DibInfo {
+    const entry = copyDc(dc_handle) orelse return null;
+    return findDibCopy(entry.bitmap);
 }
 
 /// Registers GDI32.dll built-in exports in the environment.

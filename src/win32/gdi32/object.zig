@@ -25,7 +25,7 @@ pub fn GetStockObject(fnObject: i32) callconv(w32cc.WINAPI) usize {
     const handle = 0x0B0B0000 | @as(usize, @intCast(@as(u32, @bitCast(fnObject)) & 0xFF));
 
     // Lazy registration of stock objects
-    if (gdi32.findObject(handle) == null) {
+    if (gdi32.copyObject(handle) == null) {
         const stock: gdi32.GdiObject = switch (fnObject) {
             0 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x00FFFFFF, .style = 0 } } }, // WHITE_BRUSH
             1 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x00C0C0C0, .style = 0 } } }, // LTGRAY_BRUSH
@@ -50,7 +50,9 @@ pub fn SelectObject(hdc: usize, h: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("GDI32: SelectObject(dc=0x{x}, obj=0x{x})\n", .{ hdc, h });
     var old_obj: usize = 0;
 
-    if (gdi32.findObject(h)) |obj| {
+    if (gdi32.copyObject(h)) |obj| {
+        gdi32.gdi_mutex.lock();
+        defer gdi32.gdi_mutex.unlock();
         if (gdi32.getDc(hdc)) |dc_entry| {
             switch (obj.obj_type) {
                 .Bitmap => {
@@ -72,8 +74,10 @@ pub fn SelectObject(hdc: usize, h: usize) callconv(w32cc.WINAPI) usize {
                 else => {},
             }
         }
-    } else if (gdi32.findDib(h) != null) {
+    } else if (gdi32.findDibCopy(h) != null) {
         // Handle is a bitmap registered in the DIB registry (e.g. from CreateCompatibleBitmap)
+        gdi32.gdi_mutex.lock();
+        defer gdi32.gdi_mutex.unlock();
         if (gdi32.getDc(hdc)) |dc_entry| {
             old_obj = dc_entry.bitmap;
             dc_entry.bitmap = h;
@@ -95,7 +99,7 @@ pub fn stub_DeleteObject(h: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: DeleteObject(0x{x})\n", .{h});
     // Copy out the buffer info BEFORE unregistering: unregisterObject
     // swap-removes entries, invalidating pointers into the table.
-    if (gdi32.findObject(h)) |obj| {
+    if (gdi32.copyObject(h)) |obj| {
         if (obj.obj_type == .Bitmap and obj.data.bitmap.owned) {
             const dib = obj.data.bitmap;
             const buf: [*]u8 = @ptrFromInt(dib.buffer);
@@ -305,7 +309,7 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
     if (c <= 0) return 0;
 
     // Check if it's a DIB/bitmap
-    if (gdi32.findDib(h)) |dib| {
+    if (gdi32.findDibCopy(h)) |dib| {
         // BITMAP struct: { LONG bmType; LONG bmWidth; LONG bmHeight; LONG bmWidthBytes; WORD bmPlanes; WORD bmBitsPixel; LPVOID bmBits; }
         const BITMAP_SIZE: i32 = 24; // sizeof(BITMAP) on 32-bit
         if (pv == 0) return BITMAP_SIZE;
@@ -324,7 +328,7 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
     }
 
     // Check registered GDI objects
-    if (gdi32.findObject(h)) |obj| {
+    if (gdi32.copyObject(h)) |obj| {
         if (pv != 0) {
             @memset(@as([*]u8, @ptrFromInt(pv))[0..@intCast(@as(u32, @bitCast(c)))], 0);
         }
@@ -345,7 +349,8 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
 /// Retrieve a handle to an object of the specified type that is currently selected into the specified DC.
 /// Implementation status: Partially implemented
 pub fn GetCurrentObject(hdc: usize, tp: u32) callconv(w32cc.WINAPI) usize {
-    if (gdi32.getDc(hdc)) |dc| {
+    if (gdi32.copyDc(hdc)) |entry| {
+        const dc = &entry;
         return switch (tp) {
             1 => dc.pen, // OBJ_PEN
             2 => dc.brush, // OBJ_BRUSH

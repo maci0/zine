@@ -171,17 +171,19 @@ var last_frame_time: ?i64 = null;
 // --- Frame Batching ---
 
 /// Whether the screen contents have changed and need to be flushed to the backend.
-pub var screen_dirty: bool = false;
+/// Atomic: any guest thread marks dirty while the message pump flushes;
+/// a plain check-then-clear lost a mark that landed between the check and
+/// the clear (frame never pushed until the next draw).
+pub var screen_dirty: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 
 /// Marks the screen as dirty, indicating a frame update is needed.
 pub fn markScreenDirty() void {
-    screen_dirty = true;
+    screen_dirty.store(true, .release);
 }
 
 /// Flushes the framebuffer to the backend if it has been marked as dirty.
 pub fn flushScreenIfDirty() void {
-    if (screen_dirty) {
-        screen_dirty = false;
+    if (screen_dirty.swap(false, .acq_rel)) {
         pushFrame();
     }
 }
