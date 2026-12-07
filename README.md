@@ -13,11 +13,12 @@ Windows, BSD, or Alpine/musl-native claim, so do not rely on it there.
 
 ## What works
 
-- Full MSVC 6.0 toolchain: CL.EXE, LINK.EXE, RC.EXE, NMAKE.EXE, and 17 more utilities run to completion
-- 671 unit tests pass (1 skipped, 672 total) on the host with `zig build test`; the gate in
-  `tests/check.sh` adds the CLI suites on native x86 and x86_64
-- 158/128 integration checks on native/WASM, 20 FLTK smoke tests (these need guest
-  binaries and are not part of `tests/check.sh`)
+- MSVC 6.0 toolchain: CL.EXE, LINK.EXE, RC.EXE, and NMAKE.EXE run to completion, and the
+  other utilities in `docs/CLI_STATUS.md` print help or delegate as recorded there
+- Unit tests run on the host with `zig build test`; the gate in `tests/check.sh` adds
+  the CLI suites on native x86 and x86_64
+- Integration suites need the external MSVC binaries, so their last recorded counts
+  and date live in `docs/STATUS.md` as a dated baseline, not a current run
 - x86 interpreter with SSE/SSE2, x87 FPU, SEH, TLS
 - PE loader with import resolution, relocations, resource parsing (dialogs, menus, icons, string tables)
 - 37 Win32 DLL stub modules: kernel32, user32, gdi32, advapi32, shell32, ws2_32, comctl32, ole32, msvcrt, and more
@@ -65,7 +66,7 @@ promise between versions, so a breaking change takes the next minor.
 - Freed guest heap blocks are recycled instead of leaking for the process lifetime: MSVCRT `free`, `HeapFree`/`LocalFree`/`GlobalFree`, `FreeEnvironmentStringsA/W`, and WASM thread stacks now return their blocks to a bounded exact-size free list (`HeapReAlloc` growth frees its source), and native `VirtualFree(MEM_RELEASE)` unmaps the region `VirtualAlloc` mapped (tracked in a capped table) instead of only zeroing it. A guest that alloc/free-cycles no longer consumes the bump heaps or the guest address space monotonically.
 - More handle/thread leaks are closed: MSVCRT `realloc` now frees its old block on both heaps (every growing realloc leaked its source), a failed WebSocket handshake deregisters the client it registered so the 8-slot broadcast table cannot fill with dead entries, web-UI handler threads are capped at 16 concurrent, a reissued `timeSetEvent` slot detaches the previous timer thread instead of pinning its stack, the browser closes its old socket before reconnecting instead of arming parallel reconnect chains, and the platform `spawnThread` helper detaches its fire-and-forget thread.
 - A guest trackbar in the web UI now wears the era slider the volume control already had (sunken inset track, square raised thumb) instead of the browser's stock rounded slider, the Look-in folder glyph's two golds and the menu drop shadows are named tokens, and a selected desktop icon dims without a saturation lift that repainted its colors; the stylesheet gzip budget rises to 14 KiB for the missing slider paint.
-- The web UI's native widgets and link previews now wear the same Win2K tokens as the chrome around them: the color dialog's swatch well is squared into the sunken edit frame, text selection and Firefox scrollbars take the sys highlight and face colors, `color-scheme: light` keeps the date/combo dropdowns out of a dark browser default, and `og:image` names a dedicated 1200x630 card in the era bevel model instead of upscaling the 16px favicon.
+- The web UI's native widgets and link previews now wear the same Win2K tokens as the chrome around them: the color dialog's swatch well is squared into the sunken edit frame, text selection and Firefox scrollbars take the sys highlight and face colors, `color-scheme: light` keeps the date/combo dropdowns out of a dark browser default, and `og:image` names a dedicated 1200x630 card in the era bevel model instead of upscaling the 16px favicon. The native FLTK host dialogs (colour, font, print, page setup, find) now carry the same green accent slab as the web host titlebar, and the "What works" list drops its stale test and utility counts for the dated record in `docs/STATUS.md` / `docs/CLI_STATUS.md`.
 
 #### Added
 
