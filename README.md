@@ -38,6 +38,8 @@ promise between versions, so a breaking change takes the next minor.
 
 ### Unreleased
 
+### 0.12.0 (2026-12-07)
+
 #### Fixed
 
 - `-Dfltk` builds again: it finds the FLTK 1.3 headers in Debian's `/usr/include/FL` as well as Arch's `/usr/include/fltk1.3/FL`, and compiles with glibc's fortify wrappers.
