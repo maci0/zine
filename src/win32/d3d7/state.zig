@@ -160,6 +160,31 @@ test "mat4x4Multiply: bit-identical to scalar reference on random and edge input
     try testing.expectEqual(@as([16]f32, @splat(0)), mat4x4Multiply(@as([16]f32, @splat(0)), finite));
 }
 
+test "mat4x4Multiply: all-negative-zero products keep scalar sign" {
+    // Every product in a lane is -0: (-0)*1 = -0, and (-0)+(-0) = -0, so
+    // the sequential sum is -0. A reduction that seeds +0 and adds (or a
+    // pairwise form) can flip it to +0. The edge matrix above has no such
+    // lane, so pin it directly; bits distinguish +0 from -0.
+    const a: [16]f32 = .{
+        -0.0, -0.0, -0.0, -0.0,
+        0,    0,    0,    0,
+        -1,   -1,   -1,   -1,
+        -0.0, 5,    -0.0, -0.0,
+    };
+    const b: [16]f32 = .{
+        1, -1, 1, 0,
+        1, -1, 1, 0,
+        1, -1, 1, 0,
+        1, -1, 1, 0,
+    };
+    const got = mat4x4Multiply(a, b);
+    const want = mat4x4MultiplyScalar(a, b);
+    for (got, want) |g, w| try expectBitsEqual(w, g);
+    // Lane (0,0): all products -0 -> -0. Lane (0,1): all products +0 -> +0.
+    try testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(got[0])));
+    try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(got[1])));
+}
+
 test "mat4x4Multiply: reassociation-sensitive dot keeps scalar order" {
     // Products are 1e20, 1, -1e20, 1. Left-to-right gives 1; a pairwise
     // reduction ((p0+p1)+(p2+p3)) gives 0. Pinning the scalar result pins
