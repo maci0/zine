@@ -550,16 +550,13 @@ fn renameOnce(old_p: []const u8, new_p: []const u8, allow_copy_move: bool) bool 
     }
 }
 
-fn toHostBuf(path: [*:0]const u8, host_buf: []u8) ?[]const u8 {
-    const host_len = path_utils.toHostPath(std.mem.span(path), host_buf);
-    if (host_len == 0) return null;
-    return host_buf[0..host_len];
-}
-
-/// remove / _unlink — delete a file. Returns 0 on success, -1 on failure.
-pub fn unlink(path: [*:0]const u8) i32 {
+/// remove / _unlink — delete a file named by a Win32 path. Returns 0 on
+/// success, -1 on failure.
+pub fn unlink(path: []const u8) i32 {
     var host_buf: [1024]u8 = undefined;
-    const p = toHostBuf(path, &host_buf) orelse return -1;
+    const host_len = path_utils.toHostPath(path, &host_buf);
+    if (host_len == 0) return -1;
+    const p = host_buf[0..host_len];
 
     // Exact path
     if (fsDelete(p)) return 0;
@@ -577,11 +574,6 @@ pub fn unlink(path: [*:0]const u8) i32 {
     }
 
     return -1;
-}
-
-/// rename — move/rename a file. Returns 0 on success, -1 on failure.
-pub fn rename(old_path: [*:0]const u8, new_path: [*:0]const u8) i32 {
-    return renameWin32(std.mem.span(old_path), std.mem.span(new_path));
 }
 
 /// Core of rename given Win32-format path slices. Shared with
