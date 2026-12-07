@@ -220,10 +220,17 @@ pub const BatEnv = struct {
             const line = unterminated[0 .. std.mem.findScalar(u8, unterminated, 0) orelse unterminated.len];
             if (line.len == 0) continue;
 
-            if (std.ascii.startsWithIgnoreCase(line, "@echo ")) continue;
-            if (std.ascii.startsWithIgnoreCase(line, "echo ")) continue;
-            if (std.ascii.startsWithIgnoreCase(line, "echo.")) continue;
-            if (std.ascii.startsWithIgnoreCase(line, "rem ") or std.ascii.startsWithIgnoreCase(line, "rem")) continue;
+            // A batch keyword counts only as a whole command word: `remark.exe`
+            // is a program, not REM, and a bare `echo`/`rem` is the keyword
+            // with no arguments. `@` suppresses echoing the line, so `@rem`
+            // and `@echo` are the same keywords with the prefix.
+            const body = if (line[0] == '@') line[1..] else line;
+            if (isBareWord(body, "echo") or std.ascii.startsWithIgnoreCase(body, "echo ") or
+                std.ascii.startsWithIgnoreCase(body, "echo\t") or std.ascii.startsWithIgnoreCase(body, "echo."))
+                continue;
+            if (isBareWord(body, "rem") or std.ascii.startsWithIgnoreCase(body, "rem ") or
+                std.ascii.startsWithIgnoreCase(body, "rem\t"))
+                continue;
 
             const expanded = try self.expand(line, args, script_dir);
             defer self.allocator.free(expanded);
@@ -358,6 +365,11 @@ pub const BatEnv = struct {
 // -----------------------------------------------------------------------
 
 const testing = std.testing;
+
+/// Whether `line` is exactly `word` (case-insensitive), nothing after it.
+fn isBareWord(line: []const u8, word: []const u8) bool {
+    return std.ascii.eqlIgnoreCase(line, word);
+}
 
 fn testBatEnv() BatEnv {
     return .{
@@ -583,4 +595,24 @@ test "runScript: a quoted empty program name runs nothing" {
 
     try testing.expectEqual(@as(usize, 1), final_args.?.len);
     try testing.expectEqualStrings("final_target.exe", final_args.?[0]);
+}
+
+test "runScript: remark.exe is a program, bare echo/rem are keywords" {
+    var bat = testBatEnv();
+    defer bat.deinit();
+
+    const remark = try bat.runScript("remark.exe arg\r\n", "C:\\bat", &.{});
+    defer if (remark) |args| {
+        for (args) |arg| testing.allocator.free(arg);
+        testing.allocator.free(args);
+    };
+    try testing.expectEqualStrings("remark.exe", remark.?[0]);
+
+    const bare = try bat.runScript("echo\r\n@rem note\r\nrem\r\nfinal_target.exe\r\n", "C:\\bat", &.{});
+    defer if (bare) |args| {
+        for (args) |arg| testing.allocator.free(arg);
+        testing.allocator.free(args);
+    };
+    try testing.expectEqual(@as(usize, 1), bare.?.len);
+    try testing.expectEqualStrings("final_target.exe", bare.?[0]);
 }

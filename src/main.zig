@@ -336,7 +336,7 @@ pub fn main(init: std.process.Init) !void {
             var err_buf: [512]u8 = undefined;
             const msg = std.mem.print(&err_buf, "Error: cannot open batch file '{s}' ({s}).\n", .{ target_exe, @errorName(err) }) catch "Error: cannot open batch file.\n";
             std.debug.print("{s}", .{msg});
-            std.process.exit(1);
+            clispec.failureExit();
         };
         if (bat_command) |parsed_args| {
             target_exe = parsed_args[0];
@@ -348,7 +348,7 @@ pub fn main(init: std.process.Init) !void {
             final_envp = try bat_env.buildEnvp();
         } else {
             std.debug.print("Error: '{s}' defines no command to run.\n", .{target_exe});
-            std.process.exit(1);
+            clispec.failureExit();
         }
     }
 
@@ -599,7 +599,7 @@ pub fn main(init: std.process.Init) !void {
         const kernel32_mem = @import("win32/kernel32/mem.zig");
         const ptr = kernel32_mem.raw_alloc(env_byte_size) orelse {
             log.fatal("Failed to allocate environment block", .{});
-            std.process.exit(1);
+            clispec.failureExit();
         };
         break :blk @ptrCast(@alignCast(ptr));
     } else blk: {
@@ -640,7 +640,7 @@ pub fn main(init: std.process.Init) !void {
         // the native DllMain dispatch and CRT env logging.
         const ep = main_module.entry_point orelse {
             log.fatal("No entry point found in '{s}'.", .{exe_name});
-            std.process.exit(1);
+            clispec.failureExit();
         };
         const base: u32 = @truncate(main_module.image_base);
         const stack_size = 1 * 1024 * 1024;
@@ -749,7 +749,7 @@ pub fn main(init: std.process.Init) !void {
         }
     } else {
         log.fatal("No entry point found in '{s}'.", .{exe_name});
-        std.process.exit(1);
+        clispec.failureExit();
     }
 }
 
