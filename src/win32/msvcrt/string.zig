@@ -152,23 +152,21 @@ pub fn strcspn(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) usize {
 
 pub fn strdup(s: [*:0]const u8) callconv(.c) ?[*:0]u8 {
     const span = std.mem.span(s);
-    const stub_common = @import("../shared.zig");
-    const raw = stub_common.raw_alloc(span.len + 1) orelse return null;
-    const ptr = @as([*]u8, @ptrCast(raw));
-    @memcpy(ptr[0..span.len], span);
-    ptr[span.len] = 0;
-    return @ptrCast(ptr);
+    return @ptrCast(dupBytes(u8, span));
+}
+
+fn dupBytes(comptime T: type, bytes: []const T) ?[*]T {
+    const raw = @import("../shared.zig").raw_alloc((bytes.len + 1) * @sizeOf(T)) orelse return null;
+    const ptr = @as([*]T, @ptrCast(@alignCast(raw)));
+    @memcpy(ptr[0..bytes.len], bytes);
+    ptr[bytes.len] = 0;
+    return ptr;
 }
 
 /// Implementation status: Partially implemented
 pub fn wcsdup(str: [*]const u16) callconv(.c) ?[*]u16 {
     const len = std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
-    const stub_common = @import("../shared.zig");
-    const raw = stub_common.raw_alloc((len + 1) * 2) orelse return null;
-    const ptr = @as([*]u16, @ptrCast(@alignCast(raw)));
-    @memcpy(ptr[0..len], str[0..len]);
-    ptr[len] = 0;
-    return ptr;
+    return dupBytes(u16, str[0..len]);
 }
 
 /// Implementation status: Partially implemented

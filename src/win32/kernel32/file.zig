@@ -74,10 +74,14 @@ pub fn GetFileAttributesA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) u32 {
     return w32.INVALID_FILE_ATTRIBUTES;
 }
 
+fn handleToFd(hFile: usize) i32 {
+    return @bitCast(@as(u32, @truncate(hFile)));
+}
+
 /// Retrieves the size of the specified file.
 /// Implementation status: Partially implemented
 pub fn GetFileSize(hFile: usize, lpFileSizeHigh: usize) callconv(w32cc.WINAPI) u32 {
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+    const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: GetFileSize(hFile={d})\n", .{fd});
 
     const file = host_io.fileFromFd(fd);
@@ -96,7 +100,7 @@ pub fn GetFileSize(hFile: usize, lpFileSizeHigh: usize) callconv(w32cc.WINAPI) u
 /// Retrieves the type of the specified file.
 /// Implementation status: Partially implemented
 pub fn GetFileType(hFile: usize) callconv(w32cc.WINAPI) u32 {
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+    const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: GetFileType(hFile={d})\n", .{fd});
     if (fd == 0 or fd == 1 or fd == 2) return w32.FILE_TYPE_CHAR;
     return w32.FILE_TYPE_DISK;
@@ -130,7 +134,7 @@ fn stampFindData(find_data: *align(1) w32.WIN32_FIND_DATAA, st: std.Io.File.Stat
 /// Retrieves file information for the specified file.
 /// Implementation status: Partially implemented
 pub fn GetFileInformationByHandle(hFile: usize, file_info: *w32.BY_HANDLE_FILE_INFORMATION) callconv(w32cc.WINAPI) i32 {
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+    const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: GetFileInformationByHandle(hFile={d})\n", .{fd});
 
     {
@@ -391,7 +395,7 @@ pub fn CreateFileMappingA(hFile: usize, lpFileMappingAttributes: usize, flProtec
     _ = lpFileMappingAttributes;
     _ = flProtect;
     _ = dwMaximumSizeHigh;
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+    const fd = handleToFd(hFile);
     const name = if (lpName_ptr != 0) trace.c_span(lpName_ptr) else "";
     if (trace.enable_tracing) trace.print("KERNEL32: CreateFileMappingA(hFile={d}, max_size={d}, name='{s}')\n", .{ fd, dwMaximumSizeLow, name });
 
@@ -690,7 +694,7 @@ pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
 /// Moves the file pointer of the specified file.
 /// Implementation status: Partially implemented
 pub fn SetFilePointer(hFile: usize, lDistanceToMove: i32, lpDistanceToMoveHigh: usize, dwMoveMethod: u32) callconv(w32cc.WINAPI) u32 {
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+    const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: SetFilePointer(hFile={d}, dist={d}, method={d})\n", .{ fd, lDistanceToMove, dwMoveMethod });
 
     const file = host_io.fileFromFd(fd);
@@ -715,7 +719,7 @@ pub fn SetFilePointer(hFile: usize, lDistanceToMove: i32, lpDistanceToMoveHigh: 
 /// Implementation status: Fully implemented
 pub fn ReadFile(hFile: usize, lpBuffer: [*]u8, nNumberOfBytesToRead: u32, lpNumberOfBytesRead: ?*u32, lpOverlapped: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpOverlapped;
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+    const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: ReadFile(hFile={d}, len={d})\n", .{ fd, nNumberOfBytesToRead });
 
     const file = host_io.fileFromFd(fd);
@@ -920,7 +924,7 @@ fn deleteFileWin32(name: []const u8) i32 {
 /// Sets the physical file size for the specified file to the current position of the file pointer.
 /// Implementation status: Fully implemented
 pub fn SetEndOfFile(hFile: usize) callconv(w32cc.WINAPI) i32 {
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+    const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: SetEndOfFile(hFile={d})\n", .{fd});
     const file = host_io.fileFromFd(fd);
     const pos = @import("../../platform.zig").lseek(file.handle, 0, 1); // SEEK_CUR
@@ -1578,7 +1582,7 @@ pub fn GetSystemDirectoryW(lpBuffer: usize, uSize: u32) callconv(w32cc.WINAPI) u
 /// Implementation status: Fully implemented
 pub fn WriteFile(hFile: usize, lpBuffer: [*]const u8, nNumberOfBytesToWrite: u32, lpNumberOfBytesWritten: ?*u32, lpOverlapped: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpOverlapped;
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+    const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: WriteFile(hFile={d}, size={d})\n", .{ fd, nNumberOfBytesToWrite });
 
     const buf = lpBuffer[0..nNumberOfBytesToWrite];
@@ -1661,7 +1665,7 @@ pub fn GetDiskFreeSpaceA(
 /// Retrieves the size of the specified file.
 /// Implementation status: Partially implemented
 pub fn GetFileSizeEx(hFile: usize, lpFileSize: usize) callconv(w32cc.WINAPI) i32 {
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+    const fd = handleToFd(hFile);
     if (trace.enable_tracing) trace.print("KERNEL32: GetFileSizeEx(hFile={d})\n", .{fd});
 
     if (lpFileSize == 0) return 0;
@@ -1677,7 +1681,7 @@ pub fn GetFileSizeEx(hFile: usize, lpFileSize: usize) callconv(w32cc.WINAPI) i32
 /// Moves the file pointer of the specified file.
 /// Implementation status: Partially implemented
 pub fn SetFilePointerEx(hFile: usize, liDistanceToMove_lo: u32, liDistanceToMove_hi: u32, lpNewFilePointer: usize, dwMoveMethod: u32) callconv(w32cc.WINAPI) i32 {
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+    const fd = handleToFd(hFile);
     const distance = @as(i64, @bitCast((@as(u64, liDistanceToMove_hi) << 32) | @as(u64, liDistanceToMove_lo)));
     if (trace.enable_tracing) trace.print("KERNEL32: SetFilePointerEx(hFile={d}, dist={d}, method={d})\n", .{ fd, distance, dwMoveMethod });
 
@@ -1729,7 +1733,7 @@ pub fn FlushFileBuffers(hFile: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: FlushFileBuffers({x})\n", .{hFile});
     // Actually flush the fd if possible (not available on WASM/WASI)
     if (comptime platform.is_native) {
-        const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+        const fd = handleToFd(hFile);
         const file = host_io.fileFromFd(fd);
         if (comptime builtin.target.os.tag == .linux) {
             while (true) {
@@ -1778,7 +1782,7 @@ pub fn GetFileTime(hFile: usize, lpCreationTime: usize, lpLastAccessTime: usize,
     // comparing them across a DST transition or clock step could not tell
     // the stamps apart: a file written before a spring-forward and read
     // after it still reported identical creation and write instants.
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+    const fd = handleToFd(hFile);
     const file = host_io.fileFromFd(fd);
     const st = host_io.statFile(file);
 
@@ -1816,7 +1820,7 @@ fn fileTimeToUnixNs(ft: w32.FILETIME) i128 {
 pub fn stub_SetFileTime(hFile: usize, lpCreationTime: usize, lpLastAccessTime: usize, lpLastWriteTime: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpCreationTime; // POSIX cannot set birth time; Windows permits it
     if (lpLastAccessTime == 0 and lpLastWriteTime == 0) return 1;
-    const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+    const fd = handleToFd(hFile);
     const file = host_io.fileFromFd(fd);
     if (host_io.statFile(file) == null) {
         kernel32_error.SetLastError(ERROR_INVALID_HANDLE);

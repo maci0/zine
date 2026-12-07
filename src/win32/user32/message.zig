@@ -1842,7 +1842,7 @@ pub fn WaitMessage() callconv(w32cc.WINAPI) i32 {
 }
 
 // -------------------------------------------------------------------------
-// Message / hook stubs (moved from misc.zig)
+// Message / hook
 // -------------------------------------------------------------------------
 
 pub fn GetMessageTime() callconv(w32cc.WINAPI) i32 {

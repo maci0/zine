@@ -17,18 +17,15 @@ pub const StackBounds = struct {
     stack_limit: usize,
 };
 
-/// Yields execution to the host environment.
 pub fn yield() void {
     // No-op on WASM
 }
 
-/// Suspends execution for the specified number of nanoseconds.
 pub fn sleep(ns: u64) void {
     _ = ns;
     // No-op on WASM
 }
 
-/// A mutual exclusion lock.
 pub const Mutex = struct {
     /// Locks the mutex.
     pub fn lock(_: *@This()) void {}
@@ -53,8 +50,6 @@ pub fn readExceptionList() u32 {
     return 0xFFFFFFFF;
 }
 
-/// Allocates or maps a memory region.
-/// Parameter names match native.zig for consistency across backends.
 pub fn mmap(
     hint: ?[*]align(4096) u8,
     size: usize,
@@ -85,7 +80,6 @@ pub fn mmap(
     return slice;
 }
 
-/// Unmaps a memory region.
 pub fn munmap(slice: []align(4096) u8) void {
     std.heap.page_allocator.free(slice);
 }
@@ -99,13 +93,10 @@ pub fn exitProcess(code: u8) noreturn {
     std.process.exit(code);
 }
 
-/// Returns the current timestamp as a Unix epoch value (seconds).
-/// Stubbed to 0 on WASM — not needed for current use cases.
 pub fn timestamp() i64 {
     return 0;
 }
 
-/// Returns the bounds of the current thread's stack.
 pub fn getStackBounds(frame_addr: usize) StackBounds {
     _ = frame_addr;
     // On WASM we don't have easy access to stack bounds
@@ -115,7 +106,6 @@ pub fn getStackBounds(frame_addr: usize) StackBounds {
     };
 }
 
-/// Configures the FS segment for the current thread.
 pub fn setupFS(teb_ptr: *anyopaque) !void {
     _ = teb_ptr;
     // No-op on WASM (interpreter uses cpu.fs_base directly)
@@ -131,20 +121,16 @@ pub fn restoreFs(sel: u16) void {
     _ = sel;
 }
 
-/// Installs a handler for segmentation faults and other signals.
 pub fn installSegfaultHandler() void {}
 
-/// Maps a null page at address 0 to catch null pointer dereferences.
 pub fn mapNullPage() void {
     // No-op on WASM
 }
 
-/// Raises the current thread's stack limit if possible.
 pub fn raiseStackLimit() void {
     // No-op on WASM
 }
 
-/// Changes the protection of a memory region.
 pub fn mprotect(addr: usize, len: usize, readable: bool, writable: bool, executable: bool) !void {
     _ = addr;
     _ = len;
@@ -158,12 +144,10 @@ pub fn mprotectExec(addr: *anyopaque, len: usize) !void {
     _ = len;
 }
 
-/// Creates a unidirectional data channel.
 pub fn pipe() ![2]i32 {
     return error.SystemResources;
 }
 
-/// Duplicates a file descriptor.
 pub fn dup(fd: i32) !i32 {
     _ = fd;
     return error.SystemResources;

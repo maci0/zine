@@ -309,22 +309,18 @@ pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
 
 // ── Public API ──────────────────────────────────────────────────────
 
-/// Log a fatal error.  Does NOT exit — caller should exit/trap after.
 pub fn fatal(comptime fmt: []const u8, args: anytype) void {
     emit(.fatal, fmt, args);
 }
 
-/// Log an error condition.
 pub fn err(comptime fmt: []const u8, args: anytype) void {
     emit(.err, fmt, args);
 }
 
-/// Log a warning.
 pub fn warn(comptime fmt: []const u8, args: anytype) void {
     emit(.warn, fmt, args);
 }
 
-/// Log an informational message.
 pub fn info(comptime fmt: []const u8, args: anytype) void {
     emit(.info, fmt, args);
 }

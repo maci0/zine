@@ -225,7 +225,7 @@ test "FreeSid returns NULL" {
 }
 
 // -------------------------------------------------------------------------
-// Security / account lookup stubs (moved from misc.zig)
+// Security / account lookup
 // -------------------------------------------------------------------------
 
 /// LookupAccountNameW — stub returns FALSE (not found).

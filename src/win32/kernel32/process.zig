@@ -1858,7 +1858,7 @@ pub fn stub_SuspendThread(hThread: usize) callconv(w32cc.WINAPI) u32 {
 }
 
 // -------------------------------------------------------------------------
-// Module / atom / env-string functions (moved from misc.zig)
+// Module / atom / env-string
 // -------------------------------------------------------------------------
 
 /// Returns the path of the executable file of the current process.
