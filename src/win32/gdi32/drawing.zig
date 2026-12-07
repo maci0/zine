@@ -1297,7 +1297,10 @@ test "Polygon fill: spans past x=10000 do not inherit the old sentinel edge" {
     }
     const W = 20002;
     const H = 3;
-    const px = std.testing.allocator.alloc(u32, W * H) catch return error.SkipZigTest;
+    // Propagate OOM as a failure, not a skip: skipping here would silently
+    // drop the sentinel-edge regression above on exactly the constrained
+    // runs where it matters.
+    const px = try std.testing.allocator.alloc(u32, W * H);
     defer std.testing.allocator.free(px);
     @memset(px, 0xFF000000);
     _ = gdi.registerDib(0xBEEF0012, @intFromPtr(px.ptr), W, H, 32, 0, false);

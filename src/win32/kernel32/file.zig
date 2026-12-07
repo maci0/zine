@@ -2451,7 +2451,9 @@ test "a failed WriteFile reports a byte count of zero and a last error" {
     kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(i32, 0), WriteFile(@intCast(read_only.handle), "payload", 7, &written, 0));
     try std.testing.expectEqual(@as(u32, 0), written);
-    try std.testing.expect(kernel32_error.GetLastError() != 0);
+    // Exact code, not just nonzero: a regression mapping this to e.g.
+    // ERROR_INVALID_HANDLE (6) still misleads the guest about the fault.
+    try std.testing.expectEqual(@as(u32, ERROR_WRITE_FAULT), kernel32_error.GetLastError());
 }
 
 test "a failed ReadFile reports a byte count of zero and a last error" {
@@ -2473,7 +2475,7 @@ test "a failed ReadFile reports a byte count of zero and a last error" {
     kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(i32, 0), ReadFile(@intCast(reopened.handle), &buf, 4, &read_count, 0));
     try std.testing.expectEqual(@as(u32, 0), read_count);
-    try std.testing.expect(kernel32_error.GetLastError() != 0);
+    try std.testing.expectEqual(@as(u32, ERROR_READ_FAULT), kernel32_error.GetLastError());
 }
 
 test "SetEndOfFile reports a last error when the position is unavailable" {
@@ -2483,7 +2485,7 @@ test "SetEndOfFile reports a last error when the position is unavailable" {
 
     kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(i32, 0), SetEndOfFile(w32.INVALID_HANDLE_VALUE));
-    try std.testing.expect(kernel32_error.GetLastError() != 0);
+    try std.testing.expectEqual(@as(u32, ERROR_INVALID_HANDLE), kernel32_error.GetLastError());
 }
 
 test "CreateFile CREATE_NEW refuses an existing file and TRUNCATE_EXISTING refuses a missing one" {
@@ -2754,5 +2756,5 @@ test "CreateFileMapping fails when extending the backing file fails" {
 
     kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(usize, 0), CreateFileMappingA(@intCast(read_only.handle), 0, 0, 0, 4096, 0));
-    try std.testing.expect(kernel32_error.GetLastError() != 0);
+    try std.testing.expectEqual(@as(u32, ERROR_WRITE_FAULT), kernel32_error.GetLastError());
 }

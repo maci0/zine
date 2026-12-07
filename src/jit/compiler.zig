@@ -2021,6 +2021,15 @@ test "jit compiler movzx/movsx" {
     // MOVZX masks to 8 bits; MOVSX sign-extends via shift left + arithmetic
     // shift right.
     try expectCodeSectionContains(wasm_bin, &.{ @backingInt(wasm.Opcode.i32_and), @backingInt(wasm.Opcode.i32_shr_s) });
+    // Prologue/epilogue emit i32_and/i32_shr_s themselves, so the scan above
+    // holds even if both instructions translate to nothing. Growth past the
+    // first-instruction compile pins that MOVSX was translated too.
+    compiler.module.deinit();
+    compiler.module = @import("emitter.zig").WasmModule.init(std.testing.allocator);
+    const first_only = [_]u8{ 0x0F, 0xB6, 0xC1 }; // MOVZX EAX, CL
+    const wasm_first = try compiler.compile(0x6000, &first_only);
+    defer std.testing.allocator.free(wasm_first);
+    try expectCodeSectionGrows(wasm_first, wasm_bin);
 }
 
 test "jit compiler 66-prefixed movzx/movsx merge into the low 16 bits" {
@@ -2039,6 +2048,14 @@ test "jit compiler 66-prefixed movzx/movsx merge into the low 16 bits" {
     try expectValidWasmModule(wasm_bin);
     // The 66 forms merge (and FFFF mask) instead of a plain local_set.
     try expectCodeSectionContains(wasm_bin, &.{@backingInt(wasm.Opcode.i32_or)});
+    // i32_or also appears in the prologue's state stores; growth past the
+    // first-instruction compile pins that the later 66 forms translated.
+    compiler.module.deinit();
+    compiler.module = @import("emitter.zig").WasmModule.init(std.testing.allocator);
+    const first_only = [_]u8{ 0x66, 0x0F, 0xB6, 0xC0 }; // MOVZX AX, AL
+    const wasm_first = try compiler.compile(0x6100, &first_only);
+    defer std.testing.allocator.free(wasm_first);
+    try expectCodeSectionGrows(wasm_first, wasm_bin);
 }
 
 test "jit compiler lea" {
@@ -2055,6 +2072,13 @@ test "jit compiler lea" {
     try expectValidWasmModule(wasm_bin);
     // SIB addressing scales the index (mul) and adds base + displacement.
     try expectCodeSectionContains(wasm_bin, &.{ @backingInt(wasm.Opcode.i32_mul), @backingInt(wasm.Opcode.i32_add) });
+    // i32_add is emitted by the prologue/epilogue; growth past an empty
+    // compile pins that LEA produced address arithmetic at all.
+    compiler.module.deinit();
+    compiler.module = @import("emitter.zig").WasmModule.init(std.testing.allocator);
+    const wasm_empty = try compiler.compile(0x7000, &.{});
+    defer std.testing.allocator.free(wasm_empty);
+    try expectCodeSectionGrows(wasm_empty, wasm_bin);
 }
 
 test "block index: hit only for the bytes that were compiled" {
