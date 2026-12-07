@@ -944,9 +944,13 @@ pub fn Polygon(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
         const scan_hi: i64 = @min(@as(i64, max_y), @as(i64, fb.h) - 1);
         while (scan_y_i64 <= scan_hi) : (scan_y_i64 += 1) {
             const scan_y: i32 = @intCast(scan_y_i64);
-            // Count intersections with each edge
-            var min_x: i32 = 10000;
-            var max_x: i32 = -10000;
+            // Count intersections with each edge. The span starts empty
+            // (null) rather than at a magic ±10000: a guest polygon past
+            // x=10000 on a wider DIB surface must not inherit the sentinel
+            // as a fill edge, and a polygon entirely left of -10000 must
+            // not fill from its true edge to the sentinel.
+            var min_x: ?i32 = null;
+            var max_x: ?i32 = null;
             var crossings: u32 = 0;
             for (0..count) |i| {
                 const j = (i + 1) % count;
@@ -959,12 +963,19 @@ pub fn Polygon(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
                     // i64: (scan_y - y0) * (x1 - x0) overflows i32 on a tall
                     // edge spanning a wide x range.
                     const ix: i32 = @intCast(x0 + @divTrunc((@as(i64, scan_y) - y0) * (@as(i64, x1) - x0), @as(i64, y1) - y0));
-                    if (ix < min_x) min_x = ix;
-                    if (ix > max_x) max_x = ix;
+                    min_x = if (min_x) |m| @min(m, ix) else ix;
+                    max_x = if (max_x) |m| @max(m, ix) else ix;
                 }
             }
             if (crossings >= 2) {
-                fb.fillRect(min_x, scan_y, max_x - min_x, 1, brush_color);
+                if (min_x) |lo| {
+                    if (max_x) |hi| {
+                        // hi - lo overflows i32 on a full-range span; saturate
+                        // and let fillRect clip to the surface.
+                        const span: i64 = @as(i64, hi) - lo;
+                        fb.fillRect(lo, scan_y, @intCast(@min(span, std.math.maxInt(i32))), 1, brush_color);
+                    }
+                }
             }
         }
     }
@@ -1270,4 +1281,40 @@ test "Polygon: a full-range guest polygon returns instead of overflowing the sca
     };
     const rc = Polygon(0xCAFE0011, @intFromPtr(&pts), 3);
     try testing.expectEqual(@as(i32, 1), rc);
+}
+
+test "Polygon fill: spans past x=10000 do not inherit the old sentinel edge" {
+    const gdi = @import("../gdi32.zig");
+    const saved_objects = gdi.gdi_objects;
+    const saved_object_count = gdi.gdi_object_count;
+    const saved_dcs = gdi.dc_entries;
+    const saved_dc_count = gdi.dc_count;
+    defer {
+        gdi.gdi_objects = saved_objects;
+        gdi.gdi_object_count = saved_object_count;
+        gdi.dc_entries = saved_dcs;
+        gdi.dc_count = saved_dc_count;
+    }
+    const W = 20002;
+    const H = 3;
+    const px = std.testing.allocator.alloc(u32, W * H) catch return error.SkipZigTest;
+    defer std.testing.allocator.free(px);
+    @memset(px, 0xFF000000);
+    _ = gdi.registerDib(0xBEEF0012, @intFromPtr(px.ptr), W, H, 32, 0, false);
+    try testing.expect(gdi.registerDc(0xCAFE0012));
+    gdi.bindDcBitmap(0xCAFE0012, 0xBEEF0012);
+    const pts = [_]w32.POINT{
+        .{ .x = 15000, .y = 0 },
+        .{ .x = 16000, .y = 0 },
+        .{ .x = 15500, .y = 2 },
+    };
+    const rc = Polygon(0xCAFE0012, @intFromPtr(&pts), 3);
+    try testing.expectEqual(@as(i32, 1), rc);
+    // Sentinel-edge regression: x=10000..14999 must stay the black fill.
+    try testing.expectEqual(@as(u32, 0xFF000000), px[10000]);
+    try testing.expectEqual(@as(u32, 0xFF000000), px[14999]);
+    // Interior is white. Endpoints are redrawn by the black outline pass.
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), px[W + 15500]);
+    try testing.expectEqual(@as(u32, 0xFF000000), px[15000]);
+    try testing.expectEqual(@as(u32, 0xFF000000), px[16001]);
 }

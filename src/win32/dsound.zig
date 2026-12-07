@@ -389,8 +389,13 @@ var scratch_buf: [65536]u8 align(2) = undefined;
 
 /// Apply per-buffer volume and pan to 16-bit PCM data into a scratch buffer.
 /// Volume: hundredths of dB (-10000..0), Pan: hundredths of dB (-10000..10000)
-fn applyVolumeAndPan(dst: []u8, src: []const u8, volume: i32, pan: i32, channels: u16, bits: u16) void {
+fn applyVolumeAndPan(dst: []u8, src: []const u8, volume_in: i32, pan_in: i32, channels: u16, bits: u16) void {
     @memcpy(dst[0..src.len], src);
+    // Clamp at the use site as well as in SetVolume/SetPan: state written
+    // through any other path must not turn 10^(vol/2000) into amplification
+    // (vol=+10000 would multiply samples by 100000 and square-wave them).
+    const volume = std.math.clamp(volume_in, w32.DSBVOLUME_MIN, w32.DSBVOLUME_MAX);
+    const pan = std.math.clamp(pan_in, -10000, 10000);
     if (volume == 0 and pan == 0) return; // No attenuation needed
 
     // Convert volume from hundredths of dB to linear: 10^(vol/2000)
@@ -648,4 +653,18 @@ fn stub_DirectSoundEnumerateA(lpDSEnumCallback: usize, lpContext: usize) callcon
         _ = cb(0, @intFromPtr("Primary Sound Driver"), @intFromPtr(""), lpContext);
     }
     return 0;
+}
+
+test "applyVolumeAndPan: out-of-range volume never amplifies" {
+    const testing = std.testing;
+    var dst: [4]u8 align(2) = undefined;
+    // Sample 10000 (LE i16) stereo mono-duplicated; +10000 hundredths-dB
+    // unclamped would gain 10^5 and saturate 15-bit samples to full scale.
+    const src = [_]u8{ 0x10, 0x27, 0x10, 0x27 };
+    applyVolumeAndPan(&dst, &src, 10000, 0, 1, 16);
+    const samples: []align(2) i16 = std.mem.bytesAsSlice(i16, @as([*]align(2) u8, @ptrCast(&dst[0]))[0..dst.len]);
+    try testing.expectEqual(@as(i16, 10000), samples[0]);
+    // -20000 clamps to -10000 (0.00001 gain): 10000 * 1e-5 truncates to 0.
+    applyVolumeAndPan(&dst, &src, -20000, 0, 1, 16);
+    try testing.expectEqual(@as(i16, 0), samples[0]);
 }
