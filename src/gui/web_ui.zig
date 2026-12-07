@@ -586,11 +586,16 @@ fn parseFontRequest(object: std.json.ObjectMap, reason: []u8) error{Malformed}!F
         "font_chosen requires a string field \"face\" and an integer field \"size\"",
     )) orelse return reject(reason, "font_chosen field \"size\" is out of range");
     if (pt_size < 1) return reject(reason, "font_chosen field \"size\" must be positive");
+    // `bold` and `italic` default to off only when absent. A present value of
+    // the wrong type is refused by name, like `copies` in `parsePrintRequest`,
+    // rather than silently answering with the style off.
+    const bold = try optionalBool(object, "bold", false, "font_chosen", reason);
+    const italic = try optionalBool(object, "italic", false, "font_chosen", reason);
     return .{
         .face = face,
         .size = pt_size,
-        .bold = jsonBool(object, "bold", false),
-        .italic = jsonBool(object, "italic", false),
+        .bold = bold,
+        .italic = italic,
     };
 }
 
@@ -654,9 +659,11 @@ fn narrowToI32(raw: i64, message_type: []const u8, key: []const u8, reason: []u8
     };
 }
 
-/// A field with a default: absent or wrong-typed takes the default, as every
-/// optional field does, while a value that is present but too large is refused
-/// by `narrowToI32`.
+/// A field with a default: only an absent field takes the default. A present
+/// value of the wrong type is refused by name, as `copies` in
+/// `parsePrintRequest` is, rather than answered with a margin or paper size
+/// the client never chose; a value too large for the callback is refused by
+/// `narrowToI32`.
 fn optionalI32(
     object: std.json.ObjectMap,
     key: []const u8,
@@ -664,8 +671,34 @@ fn optionalI32(
     message_type: []const u8,
     reason: []u8,
 ) error{Malformed}!i32 {
-    const raw = jsonInt(object, key) orelse return default;
+    if (object.get(key) == null) return default;
+    const raw = jsonInt(object, key) orelse {
+        var msg_buf: [128]u8 = undefined;
+        const msg = std.mem.print(&msg_buf, "{s} field \"{s}\" must be an integer", .{ message_type, key }) catch
+            "field must be an integer";
+        return reject(reason, msg);
+    };
     return narrowToI32(raw, message_type, key, reason);
+}
+
+/// A boolean field with a default: only an absent field takes the default. A
+/// present value of the wrong type is refused by name, as `copies` in
+/// `parsePrintRequest` is.
+fn optionalBool(
+    object: std.json.ObjectMap,
+    key: []const u8,
+    default: bool,
+    message_type: []const u8,
+    reason: []u8,
+) error{Malformed}!bool {
+    const value = object.get(key) orelse return default;
+    if (value != .bool) {
+        var msg_buf: [128]u8 = undefined;
+        const msg = std.mem.print(&msg_buf, "{s} field \"{s}\" must be a boolean", .{ message_type, key }) catch
+            "field must be a boolean";
+        return reject(reason, msg);
+    }
+    return value.bool;
 }
 
 /// Writes `msg` to `reason` and fails, so a rejection reason lives next to the
@@ -1165,8 +1198,19 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
             return;
         };
         const replace_str = jsonStr(root.object, "replaceText") orelse "";
-        const match_case = jsonBool(root.object, "matchCase", false);
-        const search_down = jsonBool(root.object, "searchDown", true);
+        // `matchCase` and `searchDown` default only when absent. A present
+        // value of the wrong type is refused by name, like `copies` in
+        // `parsePrintRequest`, rather than silently searching a different
+        // way than the client asked for.
+        var find_reason: [128]u8 = undefined;
+        const match_case = optionalBool(root.object, "matchCase", false, "find_action", &find_reason) catch {
+            sendReason(ws, &find_reason);
+            return;
+        };
+        const search_down = optionalBool(root.object, "searchDown", true, "find_action", &find_reason) catch {
+            sendReason(ws, &find_reason);
+            return;
+        };
         if (!isFindAction(action)) {
             sendError(ws, "find_action field \"action\" must be \"find_next\", \"replace\", \"replace_all\", or \"close\"");
             return;
@@ -1674,6 +1718,12 @@ test "a page setup answer is validated before it reaches the guest" {
         .{ .body = "{\"type\":\"page_setup_chosen\",\"left\":720,\"top\":1440,\"paperW\":0}", .expected = null },
         .{ .body = "{\"type\":\"page_setup_chosen\",\"left\":720,\"top\":1440,\"paperH\":-1}", .expected = null },
         .{ .body = "{\"type\":\"page_setup_chosen\",\"left\":720,\"top\":1440,\"orientation\":2}", .expected = null },
+        // An optional field of the wrong type is refused by name rather than
+        // answered with a default margin or paper size; an absent one still
+        // takes its default (first case above).
+        .{ .body = "{\"type\":\"page_setup_chosen\",\"left\":720,\"top\":1440,\"right\":\"360\"}", .expected = null },
+        .{ .body = "{\"type\":\"page_setup_chosen\",\"left\":720,\"top\":1440,\"paperW\":null}", .expected = null },
+        .{ .body = "{\"type\":\"page_setup_chosen\",\"left\":720,\"top\":1440,\"orientation\":true}", .expected = null },
     };
     for (cases) |case| {
         var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, case.body, .{});
@@ -1705,6 +1755,10 @@ test "a font answer is validated before it reaches the guest" {
         .{ .body = "{\"type\":\"font_chosen\",\"face\":\"Arial\",\"size\":0}", .expected = null },
         .{ .body = "{\"type\":\"font_chosen\",\"face\":\"Arial\",\"size\":-12}", .expected = null },
         .{ .body = "{\"type\":\"font_chosen\",\"face\":\"Arial\",\"size\":4294967296}", .expected = null },
+        // A style of the wrong type is refused by name rather than silently
+        // answered with the style off; an absent style still defaults off.
+        .{ .body = "{\"type\":\"font_chosen\",\"face\":\"Arial\",\"size\":12,\"bold\":\"yes\"}", .expected = null },
+        .{ .body = "{\"type\":\"font_chosen\",\"face\":\"Arial\",\"size\":12,\"italic\":null}", .expected = null },
     };
     for (cases) |case| {
         var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, case.body, .{});
@@ -1840,6 +1894,56 @@ test "a mouse press with an unusable button is refused, not delivered as a left 
     drive("{\"type\":\"mousemove\",\"x\":1,\"y\":2,\"button\":\"0\"}");
     try std.testing.expectEqual(@as(usize, 1), mouse_recorder.calls);
     try std.testing.expectEqual(w32.WM_MOUSEMOVE, mouse_recorder.last_msg);
+}
+
+const find_recorder = struct {
+    var calls: usize = 0;
+    var last_match_case: bool = false;
+    var last_search_down: bool = false;
+
+    fn record(_: []const u8, _: []const u8, _: []const u8, match_case: bool, search_down: bool) void {
+        calls += 1;
+        last_match_case = match_case;
+        last_search_down = search_down;
+    }
+};
+
+test "a find action with a wrong-typed style flag is refused, not searched differently" {
+    const previous = renderer.on_find_action;
+    defer renderer.on_find_action = previous;
+    renderer.on_find_action = &find_recorder.record;
+
+    const drive = struct {
+        fn drive(body: []const u8) void {
+            var out_buf: [8192]u8 = undefined;
+            var w: std.Io.Writer = .fixed(&out_buf);
+            var ws: std.http.Server.WebSocket = .{
+                .input = undefined,
+                .output = &w,
+                .key = "",
+            };
+            const msg: std.http.Server.WebSocket.SmallMessage = .{
+                .data = @constCast(body),
+                .opcode = .text,
+            };
+            dispatchSocketMessage(&ws, std.testing.allocator, msg, 0);
+        }
+    }.drive;
+
+    find_recorder.calls = 0;
+    drive("{\"type\":\"find_action\",\"action\":\"find_next\",\"findText\":\"x\",\"matchCase\":\"yes\"}");
+    try std.testing.expectEqual(@as(usize, 0), find_recorder.calls);
+
+    find_recorder.calls = 0;
+    drive("{\"type\":\"find_action\",\"action\":\"find_next\",\"findText\":\"x\",\"searchDown\":null}");
+    try std.testing.expectEqual(@as(usize, 0), find_recorder.calls);
+
+    // Absent flags keep their defaults: no match-case, search down.
+    find_recorder.calls = 0;
+    drive("{\"type\":\"find_action\",\"action\":\"find_next\",\"findText\":\"x\"}");
+    try std.testing.expectEqual(@as(usize, 1), find_recorder.calls);
+    try std.testing.expect(!find_recorder.last_match_case);
+    try std.testing.expect(find_recorder.last_search_down);
 }
 
 test "error responses share one plain-text envelope" {
