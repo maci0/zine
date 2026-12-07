@@ -43,7 +43,11 @@ fn findFltk(b: *std.Build) ?FltkLayout {
 /// instead of the 1.3 series the probe accepts: CI pins 1.3.8-6.1build2, so a
 /// series-only entry would describe a different library on every other host.
 /// The header is a configure dependency, so installing a different FLTK
-/// invalidates a cached configuration the way findFltk's directory does.
+/// invalidates a cached configuration the way findFltk's directory does. A
+/// found layout whose version does not parse fails configure: addSbom would
+/// otherwise record the "1.3" series fallback for a library it could not
+/// version, shipping an inventory that describes every 1.3 host identically
+/// while the bytes differ.
 fn fltkVersion(b: *std.Build, layout: FltkLayout) ?[]const u8 {
     const header_path = b.pathJoin(&.{ layout.include_dir, "FL", "Enumerations.H" });
     b.dependOnFileContents(b.graph.cwdRelativePath(header_path));
@@ -583,6 +587,9 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
     const toml_ref = "pkg:github/sam701/zig-toml@" ++ sbom_toml_commit;
     const vanjs_ref = "pkg:npm/vanjs";
     const websocket_ref = "pkg:pypi/websocket-client@" ++ sbom_websocket_version;
+    // The caller fails configure when a linked FLTK's version does not
+    // parse, so no shipped inventory reaches this fallback; it names the
+    // series only for a document that lists no FLTK component at all.
     const fltk_version = fltk_exact_version orelse "1.3";
     // Runtime purl: fltk_version comes from the host headers at configure,
     // so the ref (and every fragment naming it) is formatted, not concatted.
@@ -824,6 +831,10 @@ pub fn build(b: *std.Build) void {
             const van_license = b.addInstallFileWithDir(b.path("src/gui/van.LICENSE"), .prefix, "share/licenses/zine/van.LICENSE");
             b.getInstallStep().dependOn(&van_license.step);
             const fltk_exact = if (use_fltk and fltk != null) fltkVersion(b, fltk.?) else null;
+            if (use_fltk and fltk != null and fltk_exact == null) {
+                std.log.err("FLTK headers at {s} did not declare FL_MAJOR_VERSION/FL_MINOR_VERSION/FL_PATCH_VERSION; cannot record the linked version in the SBOM", .{fltk.?.include_dir});
+                @panic("FLTK version unreadable");
+            }
             if (use_fltk and fltk != null and build_host_early) {
                 addSbom(b, true, true, fltk_exact);
             } else if (use_fltk and fltk != null) {

@@ -97,6 +97,7 @@ promise between versions, so a breaking change takes the next minor.
 - The gate now also compiles the inline Python websocket clients and parses the workflow YAML and menu JSON (), holds the C declaration-after-statement warning on every tracked C source except the one file whose mixed declarations need it, and drops the redundant C++ implicit-int-float-conversion suppression.
 - The gate prints each step's elapsed time beside its name, lists the steps a first failure leaves unrun, and fails a file-list step that finds nothing to check instead of passing on an empty list. CI's build cache key now covers `build.zig` and the web-asset list as well as `build.zig.zon`, the fuzz-crash upload runs only when the fuzz step fails, and the gate now shellchecks the workflow's inline `run:` blocks (the zig-version extractor, the cache-key digest and the sudo apt install) alongside the tracked scripts.
 - The gate's `node` is pinned exactly in `.nvmrc` (CI installs it with `actions/setup-node` pinned by commit SHA); a mismatched node refuses the gate like a mismatched zig.
+- The gate's `python3` is likewise pinned exactly in `.python-version` (CI installs it with `actions/setup-python` pinned by commit SHA); a mismatched interpreter refuses the gate, and a `-Dfltk` configure now fails when the found FLTK headers declare no parseable version instead of recording the `1.3` series in the SBOM.
 - CI verifies the SHA-512 of the pinned `libfltk1.3-dev` .deb against the noble/universe index before installing it, so a poisoned cache entry cannot change the FLTK headers under a commit.
 - The SBOM now records `websocket-client`'s declared Apache-2.0 license and re-checks its exact pin and both SHA-256 hashes against `tests/requirements.txt` on every configure, so the inventory cannot drift from the manifest it transcribes; a `-Dfltk` or `-Dhost` install also lists the system FLTK 1.3 / libwasmer it actually links.
 - The SBOM's FLTK entry now names the exact version the found headers declare (read from `FL_MAJOR_VERSION`/`FL_MINOR_VERSION`/`FL_PATCH_VERSION` at configure, as CI's pinned `1.3.8` here) instead of the `1.3` series alone, carries the SPDX `LGPL-2.0-or-later` id scanners key on beside the static-linking `LicenseRef`, and the `zig-toml` entry carries `build.zig.zon`'s Zig content hash as its SHA-256 hash; the `-Dhost` Wasmer entry stays versionless and `NOASSERTION`, because the preflighted header records neither in-tree.
@@ -979,9 +980,9 @@ hashes the vendored `van.min.js` and fails if the digest is not the one
 recorded in `build.zig`, so the copy that ships is the one that was reviewed.
 Upgrading a component is a deliberate edit of its pin and of the inventory
 together. CI's third-party actions are pinned by commit SHA and the gate's
-`node` is version-checked exactly (the Zig pin above it), so a moving tag
-cannot change the toolchain under a commit either; `shellcheck` and
-`readelf` are required to be present, not version-pinned.
+`node` and `python3` are version-checked exactly (the Zig pin above them),
+so a moving tag cannot change the toolchain under a commit either;
+`shellcheck` and `readelf` are required to be present, not version-pinned.
 
 ## Usage
 
@@ -1195,7 +1196,8 @@ checking log-level validation.
 
 Run from the repository root on x86_64 Linux with 32-bit executable support.
 Besides Zig 0.17.1, the CI checks require Bash, Git, ShellCheck, `node` (for
-`check_web`), `sed`, `awk`, `cmp`, `readelf`, `grep`, `diff`, and GNU coreutils
+`check_web`), the exact `python3` in `.python-version` (for `check_scripts`),
+`sed`, `awk`, `cmp`, `readelf`, `grep`, `diff`, and GNU coreutils
 (including `timeout`, `find` and `sort`). Zig fetches the pinned TOML
 dependency on the first build; no
 Windows fixtures or WASM runtime are needed for these checks. One system
@@ -1204,7 +1206,9 @@ FLTK 1.3 development headers have to be installed (`libfltk1.3-dev` on
 Debian/Ubuntu). The headers alone are enough, because that step links nothing
 and never reaches an X11 runtime. The gate exports
 `LC_ALL=C` and `TZ=UTC` so its own output, and the sort order inside it, do
-not follow the developer's locale.
+not follow the developer's locale, and pins `PYTHONHASHSEED=0` and
+`PYTHONDONTWRITEBYTECODE=1` so Python hash order and `.pyc` mtimes do not
+follow ambient process state either.
 
 ```sh
 bash tests/check.sh
