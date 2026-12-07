@@ -422,6 +422,202 @@ fn replaceAll(allocator: std.mem.Allocator, content: []const u8, needle: []const
     return std.mem.replaceOwned(u8, allocator, content, needle, replacement);
 }
 
+/// The bytes an embedded text asset is served as: the source with its comments
+/// removed. Comments are the largest single block of bytes on the critical path
+/// that no visitor executes -- about half the stylesheet's compressed size and
+/// a quarter of the script's -- so they are deleted here rather than in the
+/// source files, which keep their explanations for the next reader. Only the
+/// embedded copy is stripped: the disk branch in `web_ui.zig` serves the source
+/// as written, so a build never changes what a checkout serves by path.
+///
+/// A stripper that could not tell a comment from a string would corrupt the
+/// asset it is trying to shrink, so both walks track string, template and
+/// (for script) regex context and copy those spans verbatim; a `//` or `/*`
+/// inside one is data, not a comment. Anything the walk cannot classify is
+/// copied through unchanged, which costs bytes but never changes meaning.
+fn strippedAsset(allocator: std.mem.Allocator, path: []const u8, content: []const u8) ![]const u8 {
+    if (std.mem.endsWith(u8, path, ".css")) return stripCssComments(allocator, content);
+    if (std.mem.endsWith(u8, path, ".js")) return stripJsComments(allocator, content);
+    if (std.mem.endsWith(u8, path, ".html")) return stripHtmlComments(allocator, content);
+    return content;
+}
+
+/// Drop `/* ... */` comments, keeping the newlines they span so a line number in
+/// either copy still names the same rule. `/*` inside a quoted string is data.
+fn stripCssComments(allocator: std.mem.Allocator, content: []const u8) ![]const u8 {
+    var out = try std.Io.Writer.Allocating.initCapacity(allocator, content.len);
+    var i: usize = 0;
+    while (i < content.len) {
+        const c = content[i];
+        if (c == '"' or c == '\'') {
+            const quote = c;
+            try out.writer.writeByte(c);
+            i += 1;
+            while (i < content.len) {
+                const s = content[i];
+                try out.writer.writeByte(s);
+                i += 1;
+                if (s == '\\' and i < content.len) {
+                    try out.writer.writeByte(content[i]);
+                    i += 1;
+                } else if (s == quote) break;
+            }
+        } else if (c == '/' and i + 1 < content.len and content[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < content.len and !(content[i] == '*' and content[i + 1] == '/')) {
+                if (content[i] == '\n') try out.writer.writeByte('\n');
+                i += 1;
+            }
+            i += 2;
+        } else {
+            try out.writer.writeByte(c);
+            i += 1;
+        }
+    }
+    return try out.toOwnedSlice();
+}
+
+/// Drop `//` and `/* ... */` comments outside strings, template literals and
+/// regex literals. Newlines inside a dropped comment are kept for the same
+/// reason as the stylesheet's. Whether a `/` opens a regex is decided from the
+/// previous significant token, the same rule a parser uses: after an operand
+/// or a closing bracket it divides, anywhere else it opens a literal.
+fn stripJsComments(allocator: std.mem.Allocator, content: []const u8) ![]const u8 {
+    var out = try std.Io.Writer.Allocating.initCapacity(allocator, content.len);
+    // Whether the last token emitted can end an expression, which is what
+    // tells a division from a regex. `}` is ambiguous in the grammar, so it
+    // counts as an operand end: the assets here close blocks with it and never
+    // put a regex where a statement could not start one anyway, and treating
+    // it as division only ever copies a literal through unshortened.
+    var operand_end = false;
+    var i: usize = 0;
+    while (i < content.len) {
+        const c = content[i];
+        if (c == '"' or c == '\'') {
+            const quote = c;
+            try out.writer.writeByte(c);
+            i += 1;
+            while (i < content.len) {
+                const s = content[i];
+                try out.writer.writeByte(s);
+                i += 1;
+                if (s == '\\' and i < content.len) {
+                    try out.writer.writeByte(content[i]);
+                    i += 1;
+                } else if (s == quote or s == '\n') break;
+            }
+            operand_end = true;
+        } else if (c == '`') {
+            try out.writer.writeByte(c);
+            i += 1;
+            var depth: usize = 0;
+            while (i < content.len) {
+                const s = content[i];
+                try out.writer.writeByte(s);
+                i += 1;
+                if (s == '\\' and i < content.len) {
+                    try out.writer.writeByte(content[i]);
+                    i += 1;
+                } else if (depth == 0 and s == '$' and i < content.len and content[i] == '{') {
+                    try out.writer.writeByte(content[i]);
+                    i += 1;
+                    depth = 1;
+                } else if (depth > 0 and s == '{') {
+                    depth += 1;
+                } else if (depth > 0 and s == '}') {
+                    depth -= 1;
+                } else if (depth == 0 and s == '`') {
+                    break;
+                }
+            }
+            operand_end = true;
+        } else if (c == '/' and i + 1 < content.len and content[i + 1] == '/') {
+            i += 2;
+            while (i < content.len and content[i] != '\n') i += 1;
+        } else if (c == '/' and i + 1 < content.len and content[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < content.len and !(content[i] == '*' and content[i + 1] == '/')) {
+                if (content[i] == '\n') try out.writer.writeByte('\n');
+                i += 1;
+            }
+            i += 2;
+        } else if (c == '/' and !operand_end) {
+            // A regex literal: copy to its closing `/`, honoring `[...]` classes
+            // and escapes, then its flags. An unterminated one is copied as-is.
+            try out.writer.writeByte(c);
+            i += 1;
+            var in_class = false;
+            while (i < content.len) {
+                const s = content[i];
+                try out.writer.writeByte(s);
+                i += 1;
+                if (s == '\\' and i < content.len) {
+                    try out.writer.writeByte(content[i]);
+                    i += 1;
+                } else if (s == '[') {
+                    in_class = true;
+                } else if (s == ']') {
+                    in_class = false;
+                } else if (s == '/' and !in_class) {
+                    while (i < content.len and std.ascii.isAlphabetic(content[i])) {
+                        try out.writer.writeByte(content[i]);
+                        i += 1;
+                    }
+                    break;
+                } else if (s == '\n') break;
+            }
+            operand_end = true;
+        } else {
+            try out.writer.writeByte(c);
+            i += 1;
+            if (std.ascii.isAlphanumeric(c) or c == '_' or c == '$') {
+                // An identifier or number ends an operand, but the keywords that
+                // precede one (`return /re/`) do not: they are spelled out, so a
+                // following `/` still opens a literal.
+                operand_end = !isJsKeywordBefore(content, i);
+            } else if (c == ')' or c == ']' or c == '}') {
+                operand_end = true;
+            } else if (!std.ascii.isWhitespace(c)) {
+                operand_end = false;
+            }
+        }
+    }
+    return try out.toOwnedSlice();
+}
+
+/// Whether the identifier ending at `end` is a keyword that cannot end an
+/// operand. Only consulted for the `/` decision, and only the common ones the
+/// assets use; an unlisted keyword merely leaves the following literal
+/// unstripped around.
+fn isJsKeywordBefore(content: []const u8, end: usize) bool {
+    var start = end;
+    while (start > 0 and (std.ascii.isAlphanumeric(content[start - 1]) or content[start - 1] == '_' or content[start - 1] == '$')) start -= 1;
+    const word = content[start..end];
+    const keywords = [_][]const u8{ "return", "typeof", "case", "delete", "void", "in", "of", "new", "instanceof", "yield", "await", "else", "do" };
+    for (keywords) |keyword| {
+        if (std.mem.eql(u8, word, keyword)) return true;
+    }
+    return false;
+}
+
+/// Drop `<!-- ... -->` comments. Nothing else in the document is text the
+/// browser has to download to paint.
+fn stripHtmlComments(allocator: std.mem.Allocator, content: []const u8) ![]const u8 {
+    var out = try std.Io.Writer.Allocating.initCapacity(allocator, content.len);
+    var i: usize = 0;
+    while (i < content.len) {
+        if (std.mem.startsWith(u8, content[i..], "<!--")) {
+            if (std.mem.find(u8, content[i + 4 ..], "-->")) |rel| {
+                i += 4 + rel + 3;
+                continue;
+            }
+        }
+        try out.writer.writeByte(content[i]);
+        i += 1;
+    }
+    return try out.toOwnedSlice();
+}
+
 fn embeddedWebAssets(b: *std.Build) !*std.Build.Step.Options {
     const options = b.addOptions();
     const allocator = b.allocator;
@@ -435,7 +631,10 @@ fn embeddedWebAssets(b: *std.Build) !*std.Build.Step.Options {
     var references: std.ArrayList(DigestReference) = .empty;
 
     inline for (web_asset_list.assets) |asset| {
-        var content: []const u8 = @embedFile("src/gui/" ++ asset.path);
+        // The embedded copy is what every visitor downloads, so it is the one
+        // stripped of comments; the file on disk keeps them (see
+        // `strippedAsset`). The digest below is over these served bytes.
+        var content: []const u8 = try strippedAsset(allocator, asset.path, @embedFile("src/gui/" ++ asset.path));
         for (references.items) |reference| {
             content = try rewriteReference(allocator, content, reference);
         }

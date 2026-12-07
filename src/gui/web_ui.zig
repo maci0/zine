@@ -2211,13 +2211,18 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 /// about 400 bytes over its limit.
 /// And again for the skip link, text-spacing wrap, and forced-colors
 /// selection fills in the stylesheet, about 100 bytes over its limit.
+/// The embedded copies are served with their comments stripped (see
+/// `strippedAsset` in `build.zig`), which is what remeasured every limit
+/// below: the stylesheet's comments were about half its compressed size and
+/// the script's about a quarter, so the ceilings fell with them rather than
+/// keeping headroom measured against bytes no visitor executes.
 const budget_document: usize = 3 * 1024;
-const budget_stylesheet: usize = 15 * 1024;
-const budget_script: usize = 35 * 1024;
+const budget_stylesheet: usize = 8 * 1024;
+const budget_script: usize = 28 * 1024;
 const budget_van: usize = 2 * 1024;
 /// Ceiling on what a first visit transfers before the UI is interactive, the
 /// sum of the per-asset limits' measured sizes.
-const budget_total: usize = 54 * 1024;
+const budget_total: usize = 41 * 1024;
 
 test "static assets negotiate gzip without changing decoded content" {
     const built = @import("web_assets");
