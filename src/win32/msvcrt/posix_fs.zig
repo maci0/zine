@@ -252,14 +252,8 @@ fn fsFile(
 fn tryLower(path: []const u8, buf: []u8) ?[]const u8 {
     if (path.len > buf.len) return null;
     @memcpy(buf[0..path.len], path);
-    var last_slash: usize = 0;
-    for (0..path.len) |i| {
-        if (buf[i] == '/') last_slash = i + 1;
-    }
-    for (last_slash..path.len) |i| {
-        buf[i] = std.ascii.toLower(buf[i]);
-    }
-    return buf[0..path.len];
+    const len = path_utils.foldFilenameInPlace(buf, path.len);
+    return buf[0..len];
 }
 
 /// Get status information on a file.

@@ -15,6 +15,7 @@
 //! rather than to CP1252; see `src/win32/ansi.zig` for the ANSI side.
 
 const std = @import("std");
+const nfd = @import("nfd.zig");
 const unicase = @import("win32/unicase.zig");
 
 /// U+FFFD REPLACEMENT CHARACTER, the substitution for an unpaired surrogate.
@@ -115,23 +116,15 @@ pub fn copyCString(dst: []u8, src: []const u8) usize {
     return cut.len;
 }
 
-/// Case-insensitive UTF-8 comparison, case-folding per code point. Win32
-/// names files case-insensitively, so a guest opening "CAFÉ.TXT" must find
-/// "café.txt" on disk; byte-wise ASCII folding alone misses the accent and
-/// every non-ASCII letter.
+/// Case-insensitive UTF-8 comparison, case-folding per code point after
+/// canonical decomposition, so an NFC spelling and an NFD spelling of one
+/// name compare equal (see nfd.zig for the covered ranges). Win32 names
+/// files case-insensitively, so a guest opening "CAF\u{00C9}.TXT" must find
+/// "caf\u{00E9}.txt" on disk; byte-wise ASCII folding alone misses the
+/// accent and every non-ASCII letter, and code-point folding alone misses
+/// the decomposed spelling a macOS-created file carries.
 pub fn eqlIgnoreCase(a: []const u8, b: []const u8) bool {
-    const a_view = std.unicode.Utf8View.init(a) catch return false;
-    const b_view = std.unicode.Utf8View.init(b) catch return false;
-    var a_it = a_view.iterator();
-    var b_it = b_view.iterator();
-    while (true) {
-        const lhs = a_it.nextCodepoint();
-        const rhs = b_it.nextCodepoint();
-        if (lhs == null and rhs == null) return true;
-        const l = lhs orelse return false;
-        const r = rhs orelse return false;
-        if (foldCodepoint(l) != foldCodepoint(r)) return false;
-    }
+    return nfd.eqlFolded(a, b, foldCodepoint) orelse false;
 }
 
 /// Case-insensitive comparison for a name the host filesystem holds as
@@ -159,9 +152,7 @@ pub fn foldKeyUtf8(name: []const u8, out: []u8) []const u8 {
     var n: usize = 0;
     var it = view.iterator();
     while (it.nextCodepoint()) |cp| {
-        // unicase maps UTF-16 code units; nothing above the BMP has a simple
-        // case mapping in its tables, so a code point there folds to itself.
-        const folded: u21 = if (cp < 0x10000) unicase.toLower(@intCast(cp)) else cp;
+        const folded = foldCodepoint(cp);
         const width = std.unicode.utf8CodepointSequenceLength(folded) catch continue;
         if (n + width > out.len) break;
         n += std.unicode.utf8Encode(folded, out[n..]) catch continue;
@@ -169,12 +160,36 @@ pub fn foldKeyUtf8(name: []const u8, out: []u8) []const u8 {
     return out[0..n];
 }
 
-/// The Win32 upper/lower APIs fold UTF-16 code units, so a code point outside
-/// the BMP folds per its leading surrogate, which is enough for a case
-/// decision.
-fn foldCodepoint(cp: u21) u16 {
-    const unit: u16 = if (cp < 0x10000) @intCast(cp) else @intCast(0xD800 + ((cp - 0x10000) >> 10));
-    return unicase.foldKey(unit);
+/// Fold one code point for case-insensitive comparison: the BMP folds
+/// through unicase (including its fold-only specials, final sigma and long
+/// s), and the astral scripts whose capitals pair at a fixed offset fold
+/// through foldAstral. Folding the whole code point, never a surrogate
+/// half, keeps two different astral letters sharing a leading surrogate
+/// (U+10400 and U+10401) distinct.
+fn foldCodepoint(cp: u21) u21 {
+    if (cp < 0x10000) return unicase.foldKey(@intCast(cp));
+    return foldAstral(cp);
+}
+
+fn foldAstral(cp: u21) u21 {
+    // Deseret, Osage, Adlam, Medefaidrin, Old Hungarian and Warang Citi
+    // capitals sit a fixed distance below their small letters. Each pair
+    // was verified against the Unicode simple mappings when written.
+    const pairs = [_]struct { lo: u21, hi: u21 }{
+        .{ .lo = 0x10400, .hi = 0x10427 }, // Deseret
+        .{ .lo = 0x104B0, .hi = 0x104D3 }, // Osage
+        .{ .lo = 0x1E900, .hi = 0x1E921 }, // Adlam
+        .{ .lo = 0x16E40, .hi = 0x16E5F }, // Medefaidrin
+        .{ .lo = 0x10C80, .hi = 0x10CB2 }, // Old Hungarian
+        .{ .lo = 0x118A0, .hi = 0x118BF }, // Warang Citi
+    };
+    for (pairs) |p| {
+        const span = p.hi - p.lo;
+        if (cp >= p.lo and cp <= p.hi) return cp + span + 1;
+        const small_lo = p.lo + span + 1;
+        if (cp >= small_lo and cp <= p.hi + span + 1) return cp;
+    }
+    return cp;
 }
 
 const testing = std.testing;
@@ -275,8 +290,10 @@ test "foldKeyUtf8 puts both spellings of one name on one key" {
     var buf: [64]u8 = undefined;
     try testing.expectEqualStrings("café.txt", foldKeyUtf8("CAFÉ.TXT", &buf));
     try testing.expectEqualStrings("москва.dll", foldKeyUtf8("Москва.DLL", &buf));
-    // Astral characters have no simple case mapping and pass through whole.
+    // Astral characters without case pass through whole.
     try testing.expectEqualStrings("\u{1F600}.dll", foldKeyUtf8("\u{1F600}.DLL", &buf));
+    // Astral capitals fold onto their small letters.
+    try testing.expectEqualStrings("\u{10428}.dll", foldKeyUtf8("\u{10400}.DLL", &buf));
     // Invalid UTF-8 folds the ASCII bytes and leaves the rest alone.
     try testing.expectEqualStrings("caf\xE9.txt", foldKeyUtf8("CAF\xE9.TXT", &buf));
 }
@@ -288,4 +305,27 @@ test "foldKeyUtf8 never writes past the destination" {
     const key = foldKeyUtf8("héllo", &buf);
     try testing.expectEqualStrings("hél", key);
     _ = try std.unicode.Utf8View.init(key);
+}
+
+test "eqlIgnoreCase folds astral letters without merging distinct ones" {
+    // Deseret capital and small letter are one name; the next capital is not.
+    try testing.expect(eqlIgnoreCase("\u{10400}.dll", "\u{10428}.dll"));
+    try testing.expect(!eqlIgnoreCase("\u{10400}.dll", "\u{10401}.dll"));
+    try testing.expect(!eqlIgnoreCase("\u{10400}.dll", "\u{10429}.dll"));
+}
+
+test "eqlIgnoreCase meets NFC and NFD spellings of one name" {
+    // Precomposed e acute against e + combining acute, in either case.
+    try testing.expect(eqlIgnoreCase("caf\u{00E9}.txt", "cafe\u{0301}.txt"));
+    try testing.expect(eqlIgnoreCase("CAF\u{00C9}.TXT", "cafe\u{0301}.txt"));
+    try testing.expect(eqlIgnoreCaseName("caf\u{00E9}.txt", "cafe\u{0301}.txt"));
+    // A different accent stays a different name.
+    try testing.expect(!eqlIgnoreCase("caf\u{00E9}.txt", "cafe\u{0300}.txt"));
+}
+
+test "eqlIgnoreCase folds final sigma and sharp s capitals" {
+    try testing.expect(eqlIgnoreCase("\u{03A3}.txt", "\u{03C2}.txt"));
+    try testing.expect(eqlIgnoreCase("\u{03A3}.txt", "\u{03C3}.txt"));
+    try testing.expect(eqlIgnoreCase("\u{1E9E}.txt", "\u{00DF}.txt"));
+    try testing.expect(eqlIgnoreCase("\u{212A}.txt", "k.txt"));
 }

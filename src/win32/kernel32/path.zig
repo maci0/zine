@@ -229,14 +229,8 @@ pub fn RemoveDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
 
     if (!deleteDirHost(host_buf[0..host_len])) {
         // Case-insensitive fallback: lowercase the final component
-        var last_sep: usize = 0;
-        for (0..host_len) |i| {
-            if (host_buf[i] == '/') last_sep = i + 1;
-        }
-        for (last_sep..host_len) |i| {
-            host_buf[i] = std.ascii.toLower(host_buf[i]);
-        }
-        if (!deleteDirHost(host_buf[0..host_len])) return 0;
+        const folded_len = path_utils.foldFilenameInPlace(&host_buf, host_len);
+        if (!deleteDirHost(host_buf[0..folded_len])) return 0;
     }
     return 1;
 }
