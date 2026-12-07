@@ -164,6 +164,12 @@ check_ci() {
 # matches the CI command so a script outside tests/ cannot slip through locally.
 # The NUL-delimited read keeps paths with spaces intact, and the array keeps
 # the argument list off xargs, whose -r is a GNU extension BSD xargs rejects.
+#
+# The workflow's inline `run: |` blocks are shell too, and the apt install
+# among them runs under sudo, so they are extracted and checked here as file
+# scripts: a quoting or word-splitting bug there otherwise reaches CI long
+# after this gate reported clean. Only block scalars are extracted; a
+# one-line `run: bash tests/check.sh ...` carries no logic to check.
 check_shell() {
     local scripts=() script
     while IFS= read -r -d '' script; do
@@ -174,7 +180,54 @@ check_shell() {
         return 1
     fi
     shellcheck -x "${scripts[@]}"
-    printf 'check_shell: %d tracked script(s) clean\n' "${#scripts[@]}"
+    # Blocks land under the gitignored .scratch/ and are removed on return,
+    # so the check leaves nothing in the work tree.
+    local workflow=.github/workflows/ci.yml objdir=".scratch/workflow-shell"
+    mkdir -p "$objdir"
+    rm -f "$objdir"/*.sh
+    # awk strips the block indent (the run: line's indent plus two) and
+    # numbers each file, so a finding names its step. POSIX awk: no gawk
+    # extensions, so the gate runs on mawk and BSD awk too.
+    awk '
+        BEGIN { b = 0; indent = -1 }
+        /^ *run: \|[ \t]*$/ {
+            b++
+            match($0, /^ */); indent = RLENGTH + 2; next
+        }
+        indent >= 0 {
+            line = $0
+            file = dir "/block-" b ".sh"
+            if (line ~ /^[ \t]*$/) { print line > file; next }
+            match(line, /^ */)
+            if (RLENGTH >= indent) { print substr(line, indent + 1) > file; next }
+            indent = -1
+        }
+        END { print b > (dir "/count") }
+    ' dir="$objdir" "$workflow"
+    local count block found=0 status=0
+    count=$(cat "$objdir/count")
+    if ((count == 0)); then
+        printf 'check_shell: no inline run blocks found in %s, so the workflow shell was not checked\n' "$workflow" >&2
+        rm -f "$objdir"/*.sh "$objdir/count"
+        return 1
+    fi
+    for block in "$objdir"/block-*.sh; do
+        [[ -f "$block" ]] || continue
+        found=$((found + 1))
+        # GITHUB_OUTPUT and RUNNER_OS are provided by the runner, not the
+        # script, so shellcheck is told where they come from.
+        printf '#!/usr/bin/env bash\nset -euo pipefail\n' | cat - "$block" >"$block.checked"
+        shellcheck -x -e SC2154 "$block.checked" || status=1
+        rm -f "$block.checked"
+    done
+    if ((found != count)); then
+        printf 'check_shell: extracted %d of %d workflow run blocks from %s\n' "$found" "$count" "$workflow" >&2
+        status=1
+    fi
+    rm -f "$objdir"/*.sh "$objdir/count"
+    rmdir "$objdir" 2>/dev/null || true
+    ((status == 0)) || return 1
+    printf 'check_shell: %d tracked script(s) and %d workflow run block(s) clean\n' "${#scripts[@]}" "$count"
 }
 
 # Nothing else in the gate analyzes the tracked C sources: the Zig build never
