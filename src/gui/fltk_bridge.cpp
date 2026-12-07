@@ -29,6 +29,26 @@ static int               g_img_h   = 0;
 
 static fltk_event_cb     g_event_cb = nullptr;
 
+/* Zine's own mark (--zine-accent in win2k.css, #8BAC0F in the icons): the
+ * green bar worn by host chrome only. Era surfaces keep the sys tokens.
+ * fl_rgb_color() is not a constant expression, so the palette is spelled
+ * at each call site instead of as globals. */
+static Fl_Color zine_accent(void) { return fl_rgb_color(0x8B, 0xAC, 0x0F); }
+static Fl_Color sys_face(void) { return fl_rgb_color(0xD4, 0xD0, 0xC8); }
+static Fl_Color sys_sel(void) { return fl_rgb_color(0x0A, 0x24, 0x6A); }
+
+/* 4px accent slab at the left edge of a host dialog, the FLTK twin of the
+ * web host titlebar's inset slab (.win2k-titlebar.host). A flat Fl_Box is
+ * the slab itself; guest dialogs never call this. */
+static void add_host_accent(Fl_Window* win) {
+    if (!win) return;
+    win->begin();
+    Fl_Box* slab = new Fl_Box(0, 0, 4, win->h());
+    slab->box(FL_FLAT_BOX);
+    slab->color(zine_accent());
+    win->end();
+}
+
 /* Menubar height in pixels */
 static const int MENUBAR_H = 25;
 
@@ -172,12 +192,13 @@ extern "C" {
 void fltk_init(int w, int h, const char* title) {
     Fl::lock();   /* enable FLTK multithreading */
 
-    /* Win2K-like color scheme */
-    Fl::set_color(FL_BACKGROUND_COLOR, 0xD4, 0xD0, 0xC8);
-    Fl::set_color(FL_BACKGROUND2_COLOR, 0xFF, 0xFF, 0xFF);
-    Fl::set_color(FL_FOREGROUND_COLOR, 0x00, 0x00, 0x00);
-    Fl::set_color(FL_SELECTION_COLOR, 0x0A, 0x24, 0x6A);
-    Fl::set_color(FL_INACTIVE_COLOR, 0x80, 0x80, 0x80);
+    /* Win2K-like color scheme: the same tokens as --sys-face/--sys-window/
+     * --sys-text/--sys-sel/--sys-shadow in win2k.css, named once above. */
+    Fl::set_color(FL_BACKGROUND_COLOR, sys_face());
+    Fl::set_color(FL_BACKGROUND2_COLOR, FL_WHITE);
+    Fl::set_color(FL_FOREGROUND_COLOR, FL_BLACK);
+    Fl::set_color(FL_SELECTION_COLOR, sys_sel());
+    Fl::set_color(FL_INACTIVE_COLOR, fl_rgb_color(0x80, 0x80, 0x80));
 
     Fl::scheme("none");  /* classic look, closest to Win2K */
 
@@ -631,10 +652,9 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         p->value(0);
         p->box(FL_DOWN_BOX);
         p->color(FL_WHITE);
-        /* The era selection navy (0x0A246A), as set by FL_SELECTION_COLOR
-           in fltk_init, restated in packed RGBA: selection_color() takes
-           an Fl_Color index, not the rgb() form. */
-        p->selection_color(fl_rgb_color(0x0A, 0x24, 0x6A));
+        /* The era selection navy (sys_sel()), as set by FL_SELECTION_COLOR
+           in fltk_init: selection_color() takes an Fl_Color index. */
+        p->selection_color(sys_sel());
         /* Tooltip is the AT name in FLTK; an unnamed bar announces as bare
            "progress" with no percent (WCAG 4.1.2). Same pattern as the
            tabs/list/slider below. */
@@ -739,6 +759,8 @@ void fltk_open_color_dialog(unsigned initial) {
     static Fl_Window* cw = nullptr;
     if (cw) { delete cw; cw = nullptr; }
     cw = new Fl_Window(320, 220, "Choose Color");
+    cw->color(sys_face());
+    add_host_accent(cw);
     Fl_Color_Chooser* cc = new Fl_Color_Chooser(10, 10, 300, 160);
     /* initial is 0x00RRGGBB */
     cc->rgb((initial >> 16) & 0xFF, (initial >> 8) & 0xFF, initial & 0xFF);
@@ -1130,6 +1152,8 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     }
 
     fw = new Fl_Window(430, 300, "Choose Font");
+    fw->color(sys_face());
+    add_host_accent(fw);
     g_font_choice = new Fl_Choice(50, 25, 250, 25);
     g_font_choice->tooltip("Font");
     for (size_t i = 0; i < g_font_names->size(); i++) {
@@ -1377,6 +1401,8 @@ void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_pa
     if (to_page > max_page) to_page = max_page;
 
     pw = new Fl_Window(300, 150, "Print");
+    pw->color(sys_face());
+    add_host_accent(pw);
     Fl_Box* range_label = new Fl_Box(FL_NO_BOX, 10, 12, 60, 25, "Pages:");
     range_label->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_print_from = new Fl_Input(80, 12, 40, 25);
@@ -1464,6 +1490,8 @@ void fltk_open_find_dialog(const char* find_text, const char* replace_text, int 
     const int W = 360;
     const int H = is_replace ? 190 : 130;
     fw = new Fl_Window(W, H, is_replace ? "Replace" : "Find");
+    fw->color(sys_face());
+    add_host_accent(fw);
 
     Fl_Box* fl = new Fl_Box(FL_NO_BOX, 10, 14, 60, 25, "Find:");
     fl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
@@ -1555,6 +1583,8 @@ void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int p
     static Fl_Window* pw = nullptr;
     if (pw) { delete pw; pw = nullptr; }
     pw = new Fl_Window(320, 210, "Page Setup");
+    pw->color(sys_face());
+    add_host_accent(pw);
 
     Fl_Box* mh = new Fl_Box(FL_NO_BOX, 10, 10, 300, 18, "Margins:");
     mh->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
