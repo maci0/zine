@@ -10,6 +10,7 @@ const loader = @import("loader/loader.zig");
 const x86_cpu = @import("x86/cpu.zig");
 const x86_execute = @import("x86/execute.zig");
 const x86_decoder = @import("x86/decoder.zig");
+const clispec = @import("clispec.zig");
 const log = @import("log.zig");
 const trace = @import("trace.zig");
 const Environment = @import("loader/env.zig").Environment;
@@ -160,7 +161,7 @@ pub fn failTargetLoad(target: []const u8, err: anyerror) noreturn {
             .{ target, @errorName(err) },
         ),
     }
-    std.process.exit(1);
+    clispec.failureExit();
 }
 
 // -----------------------------------------------------------------------

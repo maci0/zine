@@ -20,6 +20,16 @@ pub fn usageExit() noreturn {
     std.process.exit(@as(u8, 2));
 }
 
+/// Exit status 1 for a target that could not be started, with the schema's
+/// `failure` error object appended in explicit JSON mode, mirroring
+/// `usageExit`. A guest exit status is not this error and never comes here.
+pub fn failureExit() noreturn {
+    if (mode == .json) {
+        std.debug.print("{s}", .{"{\"error\":{\"kind\":\"failure\",\"message\":\"target could not be started\"}}\n"});
+    }
+    std.process.exit(@as(u8, 1));
+}
+
 pub fn setMode(value: []const u8) void {
     if (std.mem.eql(u8, value, "auto")) {
         mode = .auto;
@@ -116,6 +126,11 @@ pub fn prepare(init: std.process.Init) void {
     defer filt.deinit(alloc);
 
     while (args.next()) |arg| {
+        // `-o` is documented before the target, and the main parser stops
+        // option handling at the target: guest arguments after it (`-o` as a
+        // guest flag) must not be consumed here. `--help`/`--version` exit
+        // the main parser at once, so nothing after them is an option either.
+        if (saw_positional and !saw_schema) break;
         if (!end_of_options and std.mem.eql(u8, arg, "--")) {
             end_of_options = true;
             continue;
@@ -142,7 +157,14 @@ pub fn prepare(init: std.process.Init) void {
                 runtime.writeCliOut("usage: zine schema [command]\n");
                 std.process.exit(0);
             }
-            continue;
+            break;
+        }
+        if (!end_of_options and (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-v"))) {
+            if (saw_schema) {
+                std.debug.print("{s}", .{"Error: unknown option.\nTry 'zine --help' for more information.\n"});
+                usageExit();
+            }
+            break;
         }
         if (!end_of_options and arg.len > 1 and arg[0] == '-') {
             if (saw_schema) {
@@ -156,7 +178,7 @@ pub fn prepare(init: std.process.Init) void {
             saw_positional = true;
             continue;
         }
-        if (saw_schema and !end_of_options) {
+        if (saw_schema) {
             if (filt.items.len != 0) filt.append(alloc, ' ') catch usageExit();
             filt.appendSlice(alloc, arg) catch usageExit();
             continue;
