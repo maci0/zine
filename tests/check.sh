@@ -19,7 +19,14 @@ set -euo pipefail
 # Sort order, formatted numbers and the tool's own diagnostics follow the
 # ambient locale, and dates follow the ambient timezone, so a gate that runs
 # under a developer's locale can disagree with CI about which step failed.
+# SOURCE_DATE_EPOCH is pinned for the same reason: a toolchain that honours
+# it must not stamp the gate's artifacts with the wall clock, and one that
+# ignores it (Zig derives PE/DLL timestamps from content) is unaffected. A
+# caller-supplied value is kept so a downstream reproducible-build harness
+# can drive the whole gate from one epoch; the reproducible step varies it
+# between its two builds to prove the artifacts do not depend on it.
 export LC_ALL=C TZ=UTC
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -581,12 +588,16 @@ reproducible() {
     # C.UTF-8 and C differ in collation and character classification, and the
     # POSIX TZ form is honoured without a tzdata entry, so neither depends on
     # what the host installed. The subshell keeps the variation off the first
-    # build and off the rest of the gate.
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 zig build -p "$b" --summary all) || status=1
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 zig build -Darch=x86_64 -p "$b-64" --summary all) || status=1
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 zig build -Darch=wasm32 -p "$b-wasm32" --summary all) || status=1
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 zig build -Darch=wasm64 -p "$b-wasm64" --summary all) || status=1
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 zig build -Ddll=all -p "$b-dll" --summary all) || status=1
+    # build and off the rest of the gate. SOURCE_DATE_EPOCH differs between
+    # the builds for the same reason: back-to-back runs share a wall clock
+    # at coarse timestamp granularity, so a stamp truncated to days would
+    # agree unless the epoch itself moves. Zig derives PE timestamps from
+    # content; moving the epoch proves no producer reads it into the bytes.
+    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 zig build -p "$b" --summary all) || status=1
+    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 zig build -Darch=x86_64 -p "$b-64" --summary all) || status=1
+    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 zig build -Darch=wasm32 -p "$b-wasm32" --summary all) || status=1
+    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 zig build -Darch=wasm64 -p "$b-wasm64" --summary all) || status=1
+    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 zig build -Ddll=all -p "$b-dll" --summary all) || status=1
     if ((status != 0)); then
         printf 'reproducible: a build failed, so there is nothing to compare (see above)\n' >&2
         return 1
