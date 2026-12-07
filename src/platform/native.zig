@@ -102,9 +102,13 @@ pub fn restoreFs(sel: u16) void {
     }
 }
 
-/// Spawns a new thread. Returns true on success.
+/// Spawns a new thread. Returns true on success. The thread is detached:
+/// this fire-and-forget helper hands back no handle to join with, so a
+/// joinable thread's stack would stay allocated for the life of the
+/// process, one per spawn.
 pub fn spawnThread(func: anytype, args: anytype) bool {
-    _ = std.Thread.spawn(.{}, func, args) catch return false;
+    const thread = std.Thread.spawn(.{}, func, args) catch return false;
+    thread.detach();
     return true;
 }
 

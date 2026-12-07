@@ -357,7 +357,7 @@ fn win32HeapAlloc(size: usize, zero: bool) ?*anyopaque {
 }
 
 /// Reallocates a block of memory from a heap.
-/// Implementation status: Partially implemented (copies from the Win32 heap header; bump allocations are retained)
+/// Implementation status: Partially implemented (copies from the Win32 heap header and frees the old block)
 pub fn HeapReAlloc(hHeap: ?*anyopaque, dwFlags: u32, lpMem: ?*anyopaque, dwBytes: usize) callconv(w32cc.WINAPI) ?*anyopaque {
     const old = lpMem orelse return null;
     // HeapAlloc has a 16-byte header; raw_realloc's 8-byte header belongs to malloc.
