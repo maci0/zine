@@ -92,4 +92,18 @@ comptime {
     _ = @import("win32/rpcrt4.zig");
     _ = @import("win32/d3d7/rasterizer.zig");
     _ = @import("win32/d3d7/state.zig");
+
+    // Tests whose files are also reached transitively from the imports
+    // above. Naming them here keeps their `test` blocks running if the
+    // importing module is ever refactored to stop referencing them --
+    // otherwise the suite passes with those tests silently gone (the
+    // AGENTS.md rule for files with test blocks).
+    _ = @import("gui/renderer.zig");
+    _ = @import("jit/translate.zig");
+    _ = @import("platform/native.zig");
+    _ = @import("win32/gdi32/font5x7.zig");
+    _ = @import("win32/msvcrt/process.zig");
+    _ = @import("win32/user32/class.zig");
+    _ = @import("win32/user32/resource.zig");
+    _ = @import("win32/winmm.zig");
 }

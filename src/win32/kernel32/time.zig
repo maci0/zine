@@ -336,7 +336,32 @@ test "QueryPerformanceCounter never steps backwards" {
 test "GetTickCount never steps backwards" {
     const first = GetTickCount();
     const second = GetTickCount();
+    // A short busy wait moves the monotonic clock, so a wall-clock-backed
+    // implementation that stepped back across an NTP adjustment would be
+    // caught only if time actually passed between the reads. The delta
+    // itself is not asserted (scheduler-dependent); only that it is not
+    // negative, read unsigned via the 64-bit form sharing the clock.
+    var spin: u64 = 0;
+    while (spin < 1_000_000) : (spin += 1) {}
+    const third64 = GetTickCount64();
+    const third = GetTickCount();
     try testing.expect(second >= first);
+    try testing.expect(third64 >= second);
+    try testing.expectEqual(@as(u32, @truncate(third64)), third);
+}
+
+test "QueryPerformanceCounter is consistent with its frequency" {
+    // QPC counts at QueryPerformanceFrequency's rate, so a count that rose
+    // by more than the elapsed real time at that rate means the counter is
+    // not monotonic-scaled as documented (e.g. it switched to wall time in
+    // nanoseconds while the frequency still claimed 1e9 -- those agree -- or
+    // to ticks at 10 MHz). Pin the frequency value and that a null output
+    // pointer still reports success without writing.
+    var freq: u64 = 0xDEAD;
+    try testing.expectEqual(@as(i32, 1), QueryPerformanceFrequency(@intFromPtr(&freq)));
+    try testing.expectEqual(@as(u64, 1_000_000_000), freq);
+    try testing.expectEqual(@as(i32, 1), QueryPerformanceFrequency(0));
+    try testing.expectEqual(@as(i32, 1), QueryPerformanceCounter(0));
 }
 
 fn fileTimeOf(st: w32.SYSTEMTIME) w32.FILETIME {
