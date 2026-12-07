@@ -71,7 +71,8 @@ pub fn SelectObject(hdc: usize, h: usize) callconv(w32cc.WINAPI) usize {
                     old_obj = dc_entry.font;
                     dc_entry.font = h;
                 },
-                else => {},
+                // Palette/Region cannot be selected into a DC; old_obj stays 0.
+                .Palette, .Region => {},
             }
         }
     } else if (gdi32.findDibCopy(h) != null) {
@@ -350,7 +351,12 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
             .Brush => 12, // sizeof(LOGBRUSH)
             .Pen => 16, // sizeof(LOGPEN)
             .Font => 60, // sizeof(LOGFONT)
-            .Palette, .Region => 0,
+            // LOGPALETTE for a halftone palette: WORD version + WORD n +
+            // 256 PALETTEENTRY (4 bytes each, the halftone palette size).
+            // Returning 0 made a guest that sized its buffer from a first
+            // GetObject call read past c=0 as failure.
+            .Palette => 4 + 256 * 4,
+            .Region => 0,
         };
         if (struct_size == 0) return 0;
         if (pv != 0 and c >= struct_size) {
@@ -392,7 +398,10 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
                     };
                     if (fd.face_len > 0) @memcpy(lf.lfFaceName[0..fd.face_len], fd.face_name[0..fd.face_len]);
                 },
-                .Palette, .Region => unreachable,
+                // Palette data is not stored (objects register `.none`);
+                // the buffer was zeroed above, which is the stub answer.
+                .Palette => {},
+                .Region => unreachable,
             }
         }
         return struct_size;
@@ -414,6 +423,10 @@ pub fn GetCurrentObject(hdc: usize, tp: u32) callconv(w32cc.WINAPI) usize {
             2 => dc.brush, // OBJ_BRUSH
             6 => dc.font, // OBJ_FONT
             7 => dc.bitmap, // OBJ_BITMAP
+            // OBJ_DC=3, OBJ_METAFILE=4, OBJ_PAL=5, OBJ_ENHMETAFILE=8,
+            // OBJ_EXTPEN=11, OBJ_ICDC=12, OBJ_MEMDC=13: none is a currently
+            // selected object on this DC model, so 0 is the documented
+            // "not selected / unknown" answer, not a missing case.
             else => 0,
         };
     }
@@ -586,6 +599,19 @@ pub fn EnumFontsA(hdc: usize, lpLogfont: usize, lpProc: usize, lParam: usize) ca
     _ = lParam;
     if (trace.enable_tracing) trace.print("GDI32: EnumFontsA -> 1 (no fonts enumerated)\n", .{});
     return 1;
+}
+
+test "GetObjectA sizes a halftone palette as LOGPALETTE" {
+    const saved_objects = gdi32.gdi_objects;
+    const saved_count = gdi32.gdi_object_count;
+    defer {
+        gdi32.gdi_objects = saved_objects;
+        gdi32.gdi_object_count = saved_count;
+    }
+    gdi32.gdi_object_count = 0;
+    const h = CreateHalftonePalette(0);
+    try std.testing.expect(h != 0);
+    try std.testing.expectEqual(@as(i32, 4 + 256 * 4), GetObjectA(h, 1, 0));
 }
 
 test "CreateFontIndirectA accepts byte-aligned Delphi records" {
