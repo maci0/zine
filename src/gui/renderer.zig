@@ -189,14 +189,8 @@ pub var edit_text_data_cap: usize = 0;
 /// or socket write runs inside it (spinlock, short sections only).
 pub var edit_text_mutex: runtime.Mutex = .{};
 
-/// Returns a slice of the current edit text data. Caller must hold
-/// `edit_text_mutex`; prefer `copyEditText` on other threads.
-pub fn editTextSlice() []const u8 {
-    return edit_text_data;
-}
-
 /// Copies the current edit text into `allocator`. The result is caller-owned:
-/// a backend thread cannot free it under the reader, unlike `editTextSlice`.
+/// a backend thread cannot free it under the reader.
 pub fn copyEditText(allocator: std.mem.Allocator) []const u8 {
     edit_text_mutex.lock();
     defer edit_text_mutex.unlock();

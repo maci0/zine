@@ -138,6 +138,15 @@ pub fn wideToAnsi(wide: []const u16, out: []u8) []const u8 {
     return wideToAnsiReport(wide, out).bytes;
 }
 
+/// Narrow `wide` into a NUL-terminated CP1252 buffer (`buf` must be
+/// non-empty; one byte is the terminator). The shared narrow form of the
+/// kernel32 `W` twins, which each carried this copy.
+pub fn narrowWide(wide: []const u16, buf: []u8) []const u8 {
+    const n = wideToAnsi(wide, buf[0 .. buf.len - 1]);
+    buf[n.len] = 0;
+    return buf[0..n.len];
+}
+
 test "cp1252 round trip for the 0x80..0x9F range" {
     // The table is written out rather than derived from byteToCodepoint, so a
     // wrong entry in upper_table fails instead of agreeing with itself.
