@@ -467,6 +467,7 @@ zine/
 │   │   ├── native.zig       # Linux-specific implementation
 │   │   ├── signal_context.zig # Host REG indices and glibc-compatible ucontext_t types
 │   │   ├── seh_state.zig    # SEH handoff leaf shared by signal handler, interpreter, stubs
+│   │   ├── interpreter_handoff.zig # Interpreter<->stub handoff leaf (special-stub addrs, filter runner, thread releases)
 │   │   └── wasm.zig         # WASM-specific implementation
 │   ├── x86/
 │   │   ├── cpu.zig          # CPU state struct
@@ -499,6 +500,7 @@ zine/
 │   │   ├── shared.zig       # Shared utilities, allocators, generic N-arg stubs
 │   │   ├── teb.zig          # TEB/PEB allocation and FS segment setup
 │   │   ├── teb_layout.zig   # Dependency-free TEB/PEB/TIB layouts and TEB globals
+│   │   ├── thread_limits.zig # MAX_GUEST_THREADS leaf sizing TLS/last-error tables + thread registry
 │   │   ├── constants.zig    # Shared Win32 constant definitions
 │   │   ├── calling_convention.zig # WINAPI calling convention abstraction
 │   │   ├── civil_time.zig    # Gregorian/UTC calendar arithmetic

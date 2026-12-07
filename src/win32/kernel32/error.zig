@@ -422,7 +422,7 @@ noinline fn resumeAtEip(eip: u32, esp_val: u32, ebp_val: u32, eax: u32, ebx: u32
 /// (silently wrong error propagation under load). One entry per host thread
 /// that can run guest code — sized like the TLS table in sync.zig, with an
 /// overflow entry whose writes drop (never another thread's slot).
-const MAX_LAST_ERROR_THREADS = @import("process.zig").MAX_GUEST_THREADS + 1;
+const MAX_LAST_ERROR_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS + 1;
 
 var last_error_mutex: runtime.Mutex = .{};
 const LastErrorEntry = struct { thread_id: u64, value: u32 };

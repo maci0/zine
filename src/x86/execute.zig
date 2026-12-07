@@ -29,6 +29,9 @@ const fpu = @import("fpu.zig");
 const trace = @import("../trace.zig");
 const log = @import("../log.zig");
 const profiler = @import("../profiler.zig");
+const x86_memory = @import("memory.zig");
+const handoff = @import("../platform/interpreter_handoff.zig");
+const teb_layout = @import("../win32/teb_layout.zig");
 
 const Cpu = cpu_mod.Cpu;
 const Instruction = decoder.Instruction;
@@ -41,8 +44,39 @@ const Segment = cpu_mod.Segment;
 // Entry point
 // -----------------------------------------------------------------------
 
+/// Registers the interpreter-side handoff callbacks the Win32 stub layer
+/// reaches through `platform/interpreter_handoff.zig` instead of importing
+/// this module upward: the guest-filter runner for MSVCRT SEH, and the
+/// guest-heap allocator for its reused SEH buffers. Called lazily on first
+/// dispatch (and by every `run` entry) so no startup ordering can leave the
+/// slots null while guest code is executing.
+fn ensureHandoffRegistered() void {
+    if (handoff.run_guest_filter == null) handoff.run_guest_filter = &runGuestFilter;
+    if (handoff.guest_alloc == null) handoff.guest_alloc = &guestAllocViaMemory;
+}
+
+fn guestAllocViaMemory(size: u32) u32 {
+    const gmem = x86_memory.guest_memory orelse return 0;
+    return gmem.guestAlloc(size);
+}
+
+/// Runs one guest SEH filter on a scratch host stack, mirroring the WASM
+/// path MSVCRT's `_except_handler3` used to inline by importing this module.
+fn runGuestFilter(filter_addr: u32, frame_ebp: u32, fs_base: u32, stack: []u8) i32 {
+    var cpu = Cpu{};
+    if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
+    cpu.fs_base = fs_base;
+    cpu.esp = @truncate(@intFromPtr(stack.ptr) + stack.len - 16);
+    cpu.ebp = frame_ebp;
+    cpu.eip = filter_addr;
+    run(&cpu);
+    if (trace.enable_tracing) trace.print("SEH: wasm filter @{x} -> {d}\n", .{ filter_addr, cpu.eax });
+    return @bitCast(cpu.eax);
+}
+
 /// Continually executes instructions in the provided CPU context until the `halted` flag is set.
 pub fn run(cpu: *Cpu) void {
+    ensureHandoffRegistered();
     while (!cpu.halted) {
         step(cpu);
     }
@@ -291,9 +325,10 @@ fn dispatchNativeCall(cpu: *Cpu) void {
 
     // Special case: _EH_prolog is a naked function with non-standard calling
     // convention — it reads EAX (scope table), manipulates ESP/EBP/FS directly.
-    // Can't dispatch through the generic native call mechanism.
-    const msvcrt_except = @import("../win32/msvcrt/except.zig");
-    if (target_addr == @intFromPtr(msvcrt_except.stub_EH_prolog)) {
+    // Can't dispatch through the generic native call mechanism. The stub
+    // address arrives via the platform handoff leaf (registered by
+    // win32/msvcrt.zig) so this dispatcher never imports the stub layer.
+    if (handoff.eh_prolog_addr != 0 and target_addr == handoff.eh_prolog_addr) {
         // Emulate what _EH_prolog does:
         //   push -1             ; try_level = -1
         //   push eax            ; scope table (passed by caller in eax)
@@ -324,9 +359,9 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     }
 
     // Special case: _ftol reads from x87 FPU stack (ST0), but in interpreter
-    // mode the FPU state is emulated — the real x87 stack is empty.
-    const msvcrt_math = @import("../win32/msvcrt/math.zig");
-    if (target_addr == @intFromPtr(msvcrt_math.ftol)) {
+    // mode the FPU state is emulated — the real x87 stack is empty. Address
+    // via the handoff leaf, as with _EH_prolog above.
+    if (handoff.ftol_addr != 0 and target_addr == handoff.ftol_addr) {
         const fval = cpu.fpu.pop();
         const ival = fpu.safeFloatToInt(i64, fval);
         const uval = @as(u64, @bitCast(ival));
@@ -1758,7 +1793,7 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             // Check if guest has an SEH handler — if so, this is likely a deliberate
             // CPU feature probe (e.g., cpuidsdk uses 0F 3F to trigger #UD and catch
             // it via SEH). Dispatch the exception to SEH so the handler runs properly.
-            const teb_mod = @import("../win32/teb_layout.zig");
+            const teb_mod = teb_layout;
             var seh_head: u32 = 0;
             if (teb_mod.teb_base_addr != 0) {
                 seh_head = @as(*const u32, @ptrFromInt(teb_mod.teb_base_addr)).*;

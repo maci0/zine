@@ -47,6 +47,15 @@ const kernel32_profile = @import("kernel32/profile.zig");
 const kernel32_path = @import("kernel32/path.zig");
 const w32cc = @import("calling_convention.zig");
 
+/// Plain-call adapter publishing KERNEL32 CreateThread in the shared.zig
+/// slot MSVCRT _beginthreadex reaches. CreateThread itself is WINAPI
+/// (stdcall on x86, Win64 on x86_64); this wrapper has the default calling
+/// convention the slot declares, and forwards with a null thread-attributes
+/// argument.
+fn createThreadForCrt(stack_size: usize, start_address: usize, parameter: usize, creation_flags: u32, thread_id: usize) usize {
+    return kernel32_process.CreateThread(0, stack_size, start_address, parameter, creation_flags, thread_id);
+}
+
 /// Registers KERNEL32.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
@@ -289,6 +298,14 @@ pub fn register(environment: *env.Environment) !void {
     // Registered for the native signal handler, which redirects hardware
     // faults here without importing this stub layer (see seh_state.zig).
     @import("../platform/seh_state.zig").raise_exception_addr = @intFromPtr(&kernel32_error.RaiseException);
+    // Guest-thread exit releases its TLS / last-error entries through the
+    // handoff leaf (see platform/interpreter_handoff.zig), not by importing
+    // sync/error from the registry in kernel32/process.zig.
+    @import("shared.zig").create_thread_handler = &createThreadForCrt;
+    @import("../platform/interpreter_handoff.zig").registerThreadReleases(
+        &kernel32_sync.releaseTlsEntryForCurrentThread,
+        &kernel32_error.releaseLastErrorForCurrentThread,
+    );
     try environment.addBuiltinExportComptime(m, "RaiseException", kernel32_error.RaiseException);
     try environment.addBuiltinExportComptime(m, "SetUnhandledExceptionFilter", kernel32_error.SetUnhandledExceptionFilter);
     try environment.addBuiltinExportComptime(m, "UnhandledExceptionFilter", kernel32_process.UnhandledExceptionFilter);

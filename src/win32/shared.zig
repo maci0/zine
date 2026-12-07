@@ -20,6 +20,16 @@ const x86_memory = @import("../x86/memory.zig");
 /// Args: (exe_path, argv_ptr) → exit code, or null if not supported.
 pub var spawn_handler: ?*const fn ([]const u8, usize) i32 = null;
 
+/// KERNEL32 CreateThread, published by `win32/kernel32.zig` at registration.
+/// MSVCRT's `_beginthreadex` wraps CreateThread; reaching it through this
+/// slot keeps `msvcrt/process.zig` from importing `kernel32/process.zig`
+/// (the last stub-to-stub edge between the two process modules). Args mirror
+/// CreateThread's, minus the thread-attributes argument the CRT passes as 0:
+/// (stack_size, start_address, parameter, creation_flags, thread_id) ->
+/// thread handle, 0 on failure. Null until registered; `_beginthreadex`
+/// then fails the way CreateThread failure is reported (0).
+pub var create_thread_handler: ?*const fn (stack_size: usize, start_address: usize, parameter: usize, creation_flags: u32, thread_id: usize) usize = null;
+
 /// When non-null, ExitProcess stores the code here instead of calling
 /// std.process.exit. Used by the WASM spawn handler so a child PE's
 /// ExitProcess doesn't kill the entire WASM process.
@@ -219,6 +229,98 @@ pub fn raw_alloc(size: usize) ?*anyopaque {
     header.* = actual_size;
     return @ptrCast(ptr + 8);
 }
+
+/// --- getenv result cache (shared by MSVCRT and KERNEL32) ---
+/// Lives here, below both stub modules, because KERNEL32's
+/// SetEnvironmentVariableA must invalidate this cache on every write and
+/// MSVCRT's getenv fills it. When the table lived in `msvcrt/process.zig`,
+/// kernel32/process.zig importing `invalidateEnvCache` from there closed a
+/// cycle with msvcrt/process.zig's `_beginthreadex` -> CreateThread edge.
+/// Both stub modules reach the cache through this module instead.
+/// One cached getenv result. raw_alloc never frees, so a guest that looks a
+/// name up per file (the compiler's include search does) would otherwise grow
+/// the heap by the value's length on every call. The pointer is stable until
+/// putenv changes the name, which is the CRT contract: the guest may keep it
+/// until the next putenv of that name.
+const EnvCacheEntry = struct {
+    name: []const u8,
+    value: [*:0]u8,
+};
+
+/// Names a guest looks up repeatedly (PATH, INCLUDE, LIB, TMP, TEMP) plus
+/// room for a few more. Past the cap the oldest entry is replaced, so the
+/// table itself cannot grow.
+const env_cache_cap = 16;
+var env_cache: [env_cache_cap]EnvCacheEntry = undefined;
+var env_cache_len: usize = 0;
+var env_cache_next: usize = 0;
+
+/// Drops the cached copy of `name`, if any. putenv and SetEnvironmentVariableA
+/// must call this: the cached pointer would otherwise keep answering with the
+/// value it replaced.
+pub fn invalidateEnvCache(name: []const u8) void {
+    var i: usize = 0;
+    while (i < env_cache_len) : (i += 1) {
+        if (!std.ascii.eqlIgnoreCase(env_cache[i].name, name)) continue;
+        // Free the cached copy before dropping the entry: raw_alloc blocks
+        // otherwise leak on every putenv of a cached name, growing the
+        // guest heap by the value's length per change.
+        raw_free(@ptrCast(env_cache[i].value));
+        env_cache_len -= 1;
+        if (i != env_cache_len) env_cache[i] = env_cache[env_cache_len];
+        return;
+    }
+}
+
+pub fn cachedEnv(name: []const u8) ?[*:0]u8 {
+    for (env_cache[0..env_cache_len]) |entry| {
+        if (std.ascii.eqlIgnoreCase(entry.name, name)) return entry.value;
+    }
+    return null;
+}
+
+/// Copies `value` once and remembers it under `name`. A later lookup of the
+/// same name returns the same pointer.
+pub fn cacheEnv(name: []const u8, value: []const u8) ?[*:0]u8 {
+    const ptr = @as([*]u8, @ptrCast(raw_alloc(value.len + 1) orelse return null));
+    @memcpy(ptr[0..value.len], value);
+    ptr[value.len] = 0;
+
+    const slot = if (env_cache_len < env_cache_cap) blk: {
+        const i = env_cache_len;
+        env_cache_len += 1;
+        break :blk i;
+    } else blk: {
+        const i = env_cache_next;
+        env_cache_next = (env_cache_next + 1) % env_cache_cap;
+        // Evicted copy goes back to the recycling pool instead of leaking:
+        // a guest cycling more than env_cache_cap distinct names (include
+        // search does) otherwise grows the heap one value per lookup forever.
+        raw_free(@ptrCast(env_cache[i].value));
+        break :blk i;
+    };
+    env_cache[slot] = .{ .name = name, .value = @ptrCast(ptr) };
+    return @ptrCast(ptr);
+}
+
+/// Test-only save/restore for the cache table above, so the putenv/getenv
+/// test in `msvcrt/process.zig` can snapshot and restore it without reaching
+/// into this module's private state.
+pub fn saveEnvCacheForTest() EnvCacheState {
+    return .{ .entries = env_cache, .len = env_cache_len, .next = env_cache_next };
+}
+
+pub fn restoreEnvCacheForTest(state: EnvCacheState) void {
+    env_cache = state.entries;
+    env_cache_len = state.len;
+    env_cache_next = state.next;
+}
+
+pub const EnvCacheState = struct {
+    entries: [env_cache_cap]EnvCacheEntry,
+    len: usize,
+    next: usize,
+};
 
 /// Convert a HOST pointer (as returned by raw_alloc on WASM) into the guest
 /// virtual address that x86 guest code should receive. This is the inverse of
