@@ -257,12 +257,19 @@ check_shell() {
     for block in "$objdir"/block-*.sh; do
         [[ -f "$block" ]] || continue
         found=$((found + 1))
-        # GITHUB_OUTPUT and RUNNER_OS are provided by the runner, not the
-        # script, so they are declared in the checked preamble instead of
-        # excluding SC2154 wholesale: a misspelled runner variable in a
-        # block then still fails, while the runner's own variables pass.
+        # GITHUB_OUTPUT, GITHUB_STEP_SUMMARY and RUNNER_OS are provided by
+        # the runner, not the script, so they are declared in the checked
+        # preamble instead of excluding SC2154 wholesale: a misspelled
+        # runner variable in a block then still fails, while the runner's
+        # own variables pass. GitHub `${{ ... }}` expressions are substituted
+        # by the runner before bash sees the block, so the checked copy
+        # replaces each one with a placeholder variable expansion: a
+        # literal `${{ steps.x.outputs.y }}` is not shell, and shellcheck's
+        # SC2296 on it would fail every block that reads a step output.
+        # A variable (not a literal word) also keeps a constant comparison
+        # from tripping SC2050 on the checked copy.
         # shellcheck disable=SC2016  # the ${...:-} text goes into the checked file verbatim, not expanded here
-        printf '#!/usr/bin/env bash\nset -euo pipefail\nGITHUB_OUTPUT=${GITHUB_OUTPUT:-}\nRUNNER_OS=${RUNNER_OS:-}\n' | cat - "$block" >"$block.checked"
+        printf '#!/usr/bin/env bash\nset -euo pipefail\ngithub_expr=${github_expr:-}\nGITHUB_OUTPUT=${GITHUB_OUTPUT:-}\nGITHUB_STEP_SUMMARY=${GITHUB_STEP_SUMMARY:-}\nRUNNER_OS=${RUNNER_OS:-}\n' | cat - "$block" | sed 's/\${{[^}]*}}/${github_expr}/g' >"$block.checked"
         shellcheck -x "$block.checked" || status=1
         rm -f "$block.checked"
     done
@@ -757,6 +764,27 @@ for i in "${run_indices[@]}"; do
     # shellcheck disable=SC2086
     if ! ${step_commands[$i]}; then
         printf 'FAILED: %s: %s (after %ss)\n' "${step_names[$i]}" "${step_commands[$i]}" "$((SECONDS - start))" >&2
+        # The passing path prints a step-times summary at the end; a failure
+        # used to print none, so the record of how long every earlier step
+        # took (and that this one was the slow one) existed only if someone
+        # had kept the whole log. Print it here too, with the failed step's
+        # own time included, before naming what was skipped.
+        step_times+=("${step_names[$i]} $((SECONDS - start)) FAILED")
+        printf 'step times (seconds): %s\n' "${step_times[*]}" >&2
+        printf 'total: %ss\n' "$((SECONDS - gate_start))" >&2
+        # In CI each step is its own `check.sh <step>` invocation, so this
+        # per-invocation summary alone gives no run-level record to compare
+        # a later run against. Append the same lines to GITHUB_STEP_SUMMARY
+        # when the runner provides it, so the run page keeps the durations
+        # (and the failure) after the log scrolls away. Locally the variable
+        # is unset and nothing is written.
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            {
+                printf 'FAILED step: %s (%ss)\n' "${step_names[$i]}" "$((SECONDS - start))"
+                printf 'gate step times (seconds): %s\n' "${step_times[*]}"
+                printf 'gate total so far: %ss\n' "$((SECONDS - gate_start))"
+            } >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+        fi
         remaining=()
         for j in "${run_indices[@]:pos}"; do
             remaining+=("${step_names[$j]}")
@@ -772,6 +800,16 @@ done
 
 printf '\nstep times (seconds): %s\n' "${step_times[*]}"
 printf 'total: %ss\n' "$((SECONDS - gate_start))"
+# Keep the durations where a later run can be compared: in CI the step
+# summary is the durable form of the log's step-times line, and locally it
+# is simply absent. Writing is best-effort so a summary failure can never
+# turn a passing gate red.
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    {
+        printf 'gate step times (seconds): %s\n' "${step_times[*]}"
+        printf 'gate total: %ss\n' "$((SECONDS - gate_start))"
+    } >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+fi
 if (($# == 0)); then
     printf '\nall checks passed\n'
 else
