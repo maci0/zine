@@ -64,6 +64,19 @@ fn decodeWideAt(wide: []const u16, i: usize) struct { cp: u21, next: usize } {
     if (unit >= 0xD800 and unit < 0xE000) return .{ .cp = 0xFFFD, .next = i + 1 };
     return .{ .cp = unit, .next = i + 1 };
 }
+
+/// Decode one UTF-8 step at `i`: a well-formed sequence of length `seq_len`
+/// wholly inside `len` decodes; anything else is U+FFFD advancing one byte.
+fn decodeUtf8At(mb_str: [*]const u8, len: usize, i: usize) struct { cp: u21, adv: usize } {
+    const seq_len = std.unicode.utf8ByteSequenceLength(mb_str[i]) catch 0;
+    if (seq_len > 0 and i + seq_len <= len) {
+        if (std.unicode.utf8Decode(mb_str[i .. i + seq_len])) |cp| {
+            return .{ .cp = cp, .adv = seq_len };
+        } else |_| {}
+    }
+    return .{ .cp = 0xFFFD, .adv = 1 };
+}
+
 pub fn MultiByteToWideChar(CodePage: u32, dwFlags: u32, lpMultiByteStr_ptr: usize, cbMultiByte: i32, lpWideCharStr_ptr: usize, cchWideChar: i32) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
     const is_utf8 = CodePage == CP_UTF8;
@@ -103,17 +116,9 @@ pub fn MultiByteToWideChar(CodePage: u32, dwFlags: u32, lpMultiByteStr_ptr: usiz
     var required: usize = 0;
     var i: usize = 0;
     while (i < len) {
-        const seq_len = std.unicode.utf8ByteSequenceLength(mb_str[i]) catch 0;
-        var cp: u21 = 0xFFFD;
-        var adv: usize = 1;
-        if (seq_len > 0 and i + seq_len <= len) {
-            if (std.unicode.utf8Decode(mb_str[i .. i + seq_len])) |d| {
-                cp = d;
-                adv = seq_len;
-            } else |_| {}
-        }
-        required += if (cp >= 0x10000) @as(usize, 2) else 1;
-        i += adv;
+        const step = decodeUtf8At(mb_str, len, i);
+        required += if (step.cp >= 0x10000) @as(usize, 2) else 1;
+        i += step.adv;
     }
     if (cchWideChar == 0 or lpWideCharStr_ptr == 0) return @intCast(required);
     if (lpWideCharStr_ptr < 0x10000) return @intCast(required);
@@ -125,25 +130,17 @@ pub fn MultiByteToWideChar(CodePage: u32, dwFlags: u32, lpMultiByteStr_ptr: usiz
     var pos: usize = 0;
     i = 0;
     while (i < len) {
-        const seq_len = std.unicode.utf8ByteSequenceLength(mb_str[i]) catch 0;
-        var cp: u21 = 0xFFFD;
-        var adv: usize = 1;
-        if (seq_len > 0 and i + seq_len <= len) {
-            if (std.unicode.utf8Decode(mb_str[i .. i + seq_len])) |d| {
-                cp = d;
-                adv = seq_len;
-            } else |_| {}
-        }
-        if (cp >= 0x10000) {
-            const v = cp - 0x10000;
+        const step = decodeUtf8At(mb_str, len, i);
+        if (step.cp >= 0x10000) {
+            const v = step.cp - 0x10000;
             wc_str[pos] = @intCast(0xD800 + (v >> 10));
             wc_str[pos + 1] = @intCast(0xDC00 + (v & 0x3FF));
             pos += 2;
         } else {
-            wc_str[pos] = @intCast(cp);
+            wc_str[pos] = @intCast(step.cp);
             pos += 1;
         }
-        i += adv;
+        i += step.adv;
     }
     return @intCast(pos);
 }

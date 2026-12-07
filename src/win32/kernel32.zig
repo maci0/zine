@@ -14,7 +14,6 @@
 const std = @import("std");
 const env = @import("../loader/env.zig");
 const module = @import("../loader/module.zig");
-const w32 = @import("constants.zig");
 
 pub var global_env: ?*env.Environment = null;
 pub var main_module_handle: usize = 0;
@@ -45,7 +44,6 @@ const kernel32_sysinfo = @import("kernel32/sysinfo.zig");
 const kernel32_resource = @import("kernel32/resource.zig");
 const kernel32_profile = @import("kernel32/profile.zig");
 const kernel32_path = @import("kernel32/path.zig");
-const w32cc = @import("calling_convention.zig");
 
 /// Plain-call adapter publishing KERNEL32 CreateThread in the shared.zig
 /// slot MSVCRT _beginthreadex reaches. CreateThread itself is WINAPI

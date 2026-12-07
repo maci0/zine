@@ -126,6 +126,7 @@ pub fn truncateUtf8(text: []const u8, max: usize) []const u8 {
 /// non-empty: one byte is always reserved for the terminator. Returns the
 /// number of bytes copied, excluding the terminator.
 pub fn copyCString(dst: []u8, src: []const u8) usize {
+    std.debug.assert(dst.len > 0);
     const cut = truncateUtf8(src, dst.len - 1);
     @memcpy(dst[0..cut.len], cut);
     dst[cut.len] = 0;

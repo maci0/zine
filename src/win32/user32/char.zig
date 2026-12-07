@@ -120,29 +120,31 @@ pub fn CharNextW(lpsz: usize) callconv(w32cc.WINAPI) usize {
     return lpsz + 2;
 }
 
+fn mapAnsiBuffer(buf: [*]u8, cch: usize, upper: bool) void {
+    for (0..cch) |i| {
+        buf[i] = if (upper) unicase.toUpperAnsiByte(buf[i]) else unicase.toLowerAnsiByte(buf[i]);
+    }
+}
+
 pub fn CharLowerBuffA(lpsz: usize, cch: usize) callconv(w32cc.WINAPI) usize {
     if (lpsz == 0) return 0;
-    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpsz)));
-    for (0..cch) |i| buf[i] = unicase.toLowerAnsiByte(buf[i]);
+    mapAnsiBuffer(@as([*]u8, @ptrFromInt(trace.addr(lpsz))), cch, false);
     return cch;
 }
 
 pub fn CharUpperBuffA(lpsz: usize, cch: usize) callconv(w32cc.WINAPI) usize {
     if (lpsz == 0) return 0;
-    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpsz)));
-    for (0..cch) |i| buf[i] = unicase.toUpperAnsiByte(buf[i]);
+    mapAnsiBuffer(@as([*]u8, @ptrFromInt(trace.addr(lpsz))), cch, true);
     return cch;
 }
 
-pub fn CharLowerBuffW(lpsz: usize, cch: usize) callconv(w32cc.WINAPI) usize {
-    if (lpsz == 0) return 0;
-    const ptr = @as([*]u16, @ptrFromInt(trace.addr(lpsz)));
+fn mapWideCaseBounded(ptr: [*]u16, cch: usize, upper: bool) void {
     var i: usize = 0;
     while (i < cch) {
         const unit = ptr[i];
         if (unit >= 0xD800 and unit < 0xDC00 and i + 1 < cch and ptr[i + 1] >= 0xDC00 and ptr[i + 1] < 0xE000) {
             const cp: u21 = 0x10000 + ((@as(u21, unit) - 0xD800) << 10) + (@as(u21, ptr[i + 1]) - 0xDC00);
-            const mapped = text_utils.lowerCodepoint(cp);
+            const mapped = if (upper) text_utils.upperCodepoint(cp) else text_utils.lowerCodepoint(cp);
             if (mapped != cp) {
                 const v = mapped - 0x10000;
                 ptr[i] = @intCast(0xD800 + (v >> 10));
@@ -151,32 +153,20 @@ pub fn CharLowerBuffW(lpsz: usize, cch: usize) callconv(w32cc.WINAPI) usize {
             i += 2;
             continue;
         }
-        if (unit < 0xD800 or unit >= 0xE000) ptr[i] = unicase.toLower(unit);
+        if (unit < 0xD800 or unit >= 0xE000) ptr[i] = if (upper) unicase.toUpper(unit) else unicase.toLower(unit);
         i += 1;
     }
+}
+
+pub fn CharLowerBuffW(lpsz: usize, cch: usize) callconv(w32cc.WINAPI) usize {
+    if (lpsz == 0) return 0;
+    mapWideCaseBounded(@as([*]u16, @ptrFromInt(trace.addr(lpsz))), cch, false);
     return cch;
 }
 
 pub fn CharUpperBuffW(lpsz: usize, cch: usize) callconv(w32cc.WINAPI) usize {
     if (lpsz == 0) return 0;
-    const ptr = @as([*]u16, @ptrFromInt(trace.addr(lpsz)));
-    var i: usize = 0;
-    while (i < cch) {
-        const unit = ptr[i];
-        if (unit >= 0xD800 and unit < 0xDC00 and i + 1 < cch and ptr[i + 1] >= 0xDC00 and ptr[i + 1] < 0xE000) {
-            const cp: u21 = 0x10000 + ((@as(u21, unit) - 0xD800) << 10) + (@as(u21, ptr[i + 1]) - 0xDC00);
-            const mapped = text_utils.upperCodepoint(cp);
-            if (mapped != cp) {
-                const v = mapped - 0x10000;
-                ptr[i] = @intCast(0xD800 + (v >> 10));
-                ptr[i + 1] = @intCast(0xDC00 + (v & 0x3FF));
-            }
-            i += 2;
-            continue;
-        }
-        if (unit < 0xD800 or unit >= 0xE000) ptr[i] = unicase.toUpper(unit);
-        i += 1;
-    }
+    mapWideCaseBounded(@as([*]u16, @ptrFromInt(trace.addr(lpsz))), cch, true);
     return cch;
 }
 

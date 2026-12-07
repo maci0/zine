@@ -10,7 +10,6 @@ const kernel32_mem = @import("mem.zig");
 const platform = @import("../../platform.zig");
 const text_utils = @import("../../text_utils.zig");
 const w32 = @import("../constants.zig");
-const x86_thunks = @import("../../x86/thunks.zig");
 const w32cc = @import("../calling_convention.zig");
 const ansi = @import("../../ansi.zig");
 

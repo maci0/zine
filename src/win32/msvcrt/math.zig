@@ -16,7 +16,6 @@ pub fn stub_setusermatherr(handler: *anyopaque) callconv(.c) void {
 }
 
 const platform = @import("../../platform.zig");
-const native_arch = @import("builtin").target.cpu.arch;
 
 pub const ftol = if (platform.is_x86)
     &stub_ftol_x86
