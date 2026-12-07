@@ -1,5 +1,6 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
+const text_utils = @import("../../text_utils.zig");
 const w32cc = @import("../calling_convention.zig");
 
 /// Implementation status: Stub
@@ -94,8 +95,8 @@ pub fn SHGetFileInfoA(pszPath: usize, dwFileAttributes: u32, psfi: usize, cbFile
                 }
                 const basename = name[basename_start..];
                 const display_ptr = @as([*]u8, @ptrFromInt(psfi + 12));
-                const copy_len = @min(basename.len, 259);
-                @memcpy(display_ptr[0..copy_len], basename[0..copy_len]);
+                const stored = text_utils.truncateUtf8(basename, 259);
+                @memcpy(display_ptr[0..stored.len], stored);
             }
         }
 

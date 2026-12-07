@@ -4,6 +4,7 @@ const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
 const kernel32_mem = @import("mem.zig");
 const w32cc = @import("../calling_convention.zig");
+const text_utils = @import("../../text_utils.zig");
 
 // --- INI file support ---
 
@@ -45,7 +46,7 @@ fn readIniValue(lpFileName: usize, lpAppName: usize, lpKeyName: usize) ?[]const 
         if (line[0] == '[') {
             if (std.mem.findScalar(u8, line, ']')) |end| {
                 const sec = line[1..end];
-                in_section = std.ascii.eqlIgnoreCase(sec, section_name);
+                in_section = text_utils.eqlIgnoreCaseName(sec, section_name);
             }
             continue;
         }
@@ -53,7 +54,7 @@ fn readIniValue(lpFileName: usize, lpAppName: usize, lpKeyName: usize) ?[]const 
         if (in_section) {
             if (std.mem.findScalar(u8, line, '=')) |eq| {
                 const k = std.mem.trimEnd(u8, line[0..eq], " \t");
-                if (std.ascii.eqlIgnoreCase(k, key_name)) {
+                if (text_utils.eqlIgnoreCaseName(k, key_name)) {
                     return std.mem.trimStart(u8, line[eq + 1 ..], " \t");
                 }
             }
@@ -151,7 +152,7 @@ pub fn GetPrivateProfileSectionA(lpAppName: usize, lpReturnedString: usize, nSiz
             if (in_section) break; // End of our section
             if (std.mem.findScalar(u8, line, ']')) |end| {
                 const sec = line[1..end];
-                in_section = std.ascii.eqlIgnoreCase(sec, section_name);
+                in_section = text_utils.eqlIgnoreCaseName(sec, section_name);
             }
             continue;
         }
@@ -195,12 +196,27 @@ pub fn stub_WritePrivateProfileStringW(lpAppName: usize, lpKeyName: usize, lpStr
 fn wideToNarrow(wide_ptr: usize, buf: []u8) []const u8 {
     if (wide_ptr == 0) return "";
     const wide = @as([*]const u16, @ptrFromInt(wide_ptr));
-    var i: usize = 0;
-    while (i < buf.len - 1 and wide[i] != 0) : (i += 1) {
-        buf[i] = @intCast(wide[i] & 0xFF);
-    }
-    buf[i] = 0;
-    return buf[0..i];
+    const len = std.mem.findScalar(u16, wide[0..2048], 0) orelse 2048;
+    const ansi = @import("../../ansi.zig");
+    const n = ansi.wideToAnsi(wide[0..len], buf[0 .. buf.len - 1]);
+    buf[n.len] = 0;
+    return buf[0..n.len];
+}
+
+/// Widen CP1252 narrow bytes into wide units (the reverse of `wideToNarrow`).
+/// One byte per code unit turned a multi-byte CP1252 character (e.g. U+20AC
+/// in three UTF-8 bytes) into three unrelated wide characters.
+fn narrowToWide(narrow: []const u8, out: [*]u16) usize {
+    const ansi = @import("../../ansi.zig");
+    var utf8_buf: [4096]u8 = undefined;
+    const n = @min(narrow.len, utf8_buf.len);
+    const utf8 = ansi.toUtf8(narrow[0..n], &utf8_buf);
+    // out capacity is the caller's nSize; encode into a bounded view via
+    // a scratch wide buffer sized to the narrow input.
+    var wide_buf: [4096]u16 = undefined;
+    const written = text_utils.utf8ToWide(utf8, &wide_buf);
+    for (0..written) |i| out[i] = wide_buf[i];
+    return written;
 }
 
 /// Retrieves a string from the specified section in an initialization file (Unicode version).
@@ -235,10 +251,11 @@ pub fn GetPrivateProfileStringW(lpAppName: usize, lpKeyName: usize, lpDefault: u
     );
 
     if (a_result > 0) {
-        const len = @min(@as(usize, a_result), @as(usize, nSize) - 1);
-        for (0..len) |i| out[i] = narrow_result[i];
-        out[len] = 0;
-        return @intCast(len);
+        const narrow_len = @min(@as(usize, a_result), narrow_result.len);
+        const len = narrowToWide(narrow_result[0..narrow_len], out);
+        const capped = @min(len, @as(usize, nSize) - 1);
+        out[capped] = 0;
+        return @intCast(capped);
     }
 
     if (lpDefault != 0) {

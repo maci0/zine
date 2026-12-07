@@ -6,6 +6,7 @@ const platform = @import("../../platform.zig");
 const log = @import("../../log.zig");
 const kernel32_error = @import("error.zig");
 const builtin = @import("builtin");
+const text_utils = @import("../../text_utils.zig");
 
 /// ERROR_ALREADY_EXISTS: a named-object create that opens the existing
 /// object reports it here, so a guest retry can tell "created" from
@@ -314,9 +315,12 @@ fn findByNameLocked(obj_type: KernelObjectType, name: []const u8) ?*KernelObject
 }
 
 fn copyName(dest: *[128]u8, dest_len: *u8, name: []const u8) void {
-    const copy_len = @min(name.len, 127);
-    @memcpy(dest[0..copy_len], name[0..copy_len]);
-    dest_len.* = @intCast(copy_len);
+    // Cut on a UTF-8 boundary: a raw byte cut can leave a lead byte whose
+    // continuation bytes the next lookup never sees, so the stored name
+    // would not compare equal to the name that created it.
+    const stored = text_utils.truncateUtf8(name, 127);
+    @memcpy(dest[0..stored.len], stored);
+    dest_len.* = @intCast(stored.len);
 }
 
 /// Finds or creates the named object of `obj_type` under one lock, so two
@@ -359,7 +363,7 @@ fn getOrCreateNamed(obj_type: KernelObjectType, name: []const u8, params: NamedI
     if (name.len == 0) return .{ .ko = null, .created = false };
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
-    const stored_len = @min(name.len, 127);
+    const stored_len = text_utils.truncateUtf8(name, 127).len;
     if (findByNameLocked(obj_type, name[0..stored_len])) |existing| {
         existing.refs += 1;
         return .{ .ko = existing, .created = false };
@@ -387,7 +391,7 @@ fn openNamed(obj_type: KernelObjectType, name: []const u8) ?*KernelObject {
     if (name.len == 0) return null;
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
-    const stored_len = @min(name.len, 127);
+    const stored_len = text_utils.truncateUtf8(name, 127).len;
     const ko = findByNameLocked(obj_type, name[0..stored_len]) orelse return null;
     ko.refs += 1;
     return ko;

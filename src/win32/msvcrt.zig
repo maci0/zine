@@ -8,6 +8,7 @@ const std = @import("std");
 const env = @import("../loader/env.zig");
 const io = @import("msvcrt/io.zig");
 const trace = @import("../trace.zig");
+const text_utils = @import("../text_utils.zig");
 
 // --- Global State ---
 
@@ -87,7 +88,7 @@ pub fn takeEnvTombstone(vars: []EnvVar) ?*EnvVar {
 pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
     if (value) |v| {
         for (msvcrt_env_vars.items) |*entry| {
-            if (!std.ascii.eqlIgnoreCase(entry.key, name)) continue;
+            if (!text_utils.eqlIgnoreCaseName(entry.key, name)) continue;
             const val_dupe = std.heap.page_allocator.dupe(u8, v) catch return false;
             if (entry.deleted) {
                 entry.deleted = false;
@@ -112,7 +113,7 @@ pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
         return true;
     }
     for (msvcrt_env_vars.items) |*entry| {
-        if (!entry.deleted and std.ascii.eqlIgnoreCase(entry.key, name)) {
+        if (!entry.deleted and text_utils.eqlIgnoreCaseName(entry.key, name)) {
             std.heap.page_allocator.free(entry.val);
             std.heap.page_allocator.free(entry.key);
             entry.key = "";

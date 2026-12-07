@@ -4,6 +4,7 @@ const trace = @import("../../trace.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../calling_convention.zig");
 const platform = @import("../../platform.zig");
+const text_utils = @import("../../text_utils.zig");
 const linux = std.os.linux;
 
 /// WS2_32.dll — Winsock 2 (primary implementation on Win2K)
@@ -887,9 +888,9 @@ fn fillHostent(name_str: []const u8, addr_bytes: [4]u8) usize {
         const base_addr: u32 = @truncate(@intFromPtr(base));
 
         // Copy name string at offset 16
-        const copy_len = @min(name_str.len, 255);
-        @memcpy(base[16..][0..copy_len], name_str[0..copy_len]);
-        base[16 + copy_len] = 0;
+        const stored = text_utils.truncateUtf8(name_str, 255);
+        @memcpy(base[16..][0..stored.len], stored);
+        base[16 + stored.len] = 0;
 
         // addr at offset 272
         @as(*align(1) u32, @ptrCast(base[272..276])).* = @bitCast(addr_bytes);

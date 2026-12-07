@@ -653,7 +653,7 @@ fn getEnvValue(name: []const u8) ?[]const u8 {
     // First check overridden vars. A tombstone means the guest deleted the
     // name: it must not fall through to the inherited value.
     for (msvcrt.msvcrt_env_vars.items) |v| {
-        if (std.ascii.eqlIgnoreCase(v.key, name)) {
+        if (text_utils.eqlIgnoreCaseName(v.key, name)) {
             if (v.deleted) return null;
             return v.val;
         }

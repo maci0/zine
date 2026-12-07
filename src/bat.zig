@@ -248,7 +248,7 @@ pub const BatEnv = struct {
                             if (rest2.len > 0 and rest2[0] == '"') {
                                 if (std.mem.findScalarPos(u8, rest2, 1, '"')) |quote2_end| {
                                     const rhs = rest2[1..quote2_end];
-                                    const cond_met = std.ascii.eqlIgnoreCase(lhs, rhs);
+                                    const cond_met = text_utils.eqlIgnoreCaseName(lhs, rhs);
                                     if (cond_met != is_not) {
                                         cmd_line = std.mem.trimStart(u8, rest2[quote2_end + 1 ..], " \t");
                                     } else {

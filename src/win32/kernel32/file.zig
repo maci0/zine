@@ -287,7 +287,7 @@ fn findMappingByName(name: []const u8) ?usize {
     if (name.len == 0) return null;
     // stored may hold a truncated name (see alloc_mapping_named); a
     // truncated entry only matches the same truncated repeat.
-    const wanted = name[0..@min(name.len, 255)];
+    const wanted = text_utils.truncateUtf8(name, 255);
     for (&mapping_names, mapping_name_lens, 0..MAX_MAPPINGS) |*stored, len, i| {
         if (mapping_fds[i] == -1 or len == 0) continue;
         const stored_len = @min(len, stored.len);
@@ -309,9 +309,9 @@ fn alloc_mapping_named(fd: i32, name: []const u8) ?usize {
     const idx = handle & 0xFFFF;
     mapping_refs[idx] = 1;
     if (name.len > 0) {
-        const copy_len = @min(name.len, 255);
-        @memcpy(mapping_names[idx][0..copy_len], name[0..copy_len]);
-        mapping_name_lens[idx] = copy_len;
+        const stored = text_utils.truncateUtf8(name, 255);
+        @memcpy(mapping_names[idx][0..stored.len], stored);
+        mapping_name_lens[idx] = stored.len;
     }
     return handle;
 }
