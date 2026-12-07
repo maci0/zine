@@ -554,6 +554,7 @@ fn copyDeleteMoveLinux(old_p: []const u8, new_p: []const u8, replace: bool) bool
     var failed = false;
     while (true) {
         const r_rc = linux.read(src, &buf, buf.len);
+        if (linux.errno(r_rc) == .INTR) continue;
         const r: isize = @bitCast(r_rc);
         if (r <= 0) {
             failed = r < 0;
@@ -563,6 +564,7 @@ fn copyDeleteMoveLinux(old_p: []const u8, new_p: []const u8, replace: bool) bool
         const r_len: usize = @intCast(r);
         while (written < r_len) {
             const w_rc = linux.write(@intCast(dst_fd), buf[written..r_len].ptr, r_len - written);
+            if (linux.errno(w_rc) == .INTR) continue;
             const w: isize = @bitCast(w_rc);
             if (w <= 0) {
                 failed = true;

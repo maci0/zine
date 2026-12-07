@@ -1300,6 +1300,10 @@ pub fn installSegfaultHandler() void {
     var act = std.posix.Sigaction{
         .handler = .{ .sigaction = &sigsegvHandler },
         .mask = std.posix.sigemptyset(),
+        // No SA_RESTART: a faulting guest instruction is followed by a long
+        // stretch of host code in stub context, and an interrupted blocking
+        // syscall there must surface EINTR (retried where it matters) rather
+        // than restart invisibly against guest memory.
         .flags = std.posix.SA.SIGINFO | std.posix.SA.NODEFER,
     };
     std.posix.sigaction(std.posix.SIG.SEGV, &act, null);

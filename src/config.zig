@@ -268,7 +268,10 @@ pub fn findWebOnlyVars(env: *const std.process.Environ.Map, allocator: std.mem.A
 
 /// Reports each unknown variable once, after the settings are validated.
 fn warnUnknownVars(env: *const std.process.Environ.Map) void {
-    const unknown = findUnknownVars(env, std.heap.page_allocator) catch return;
+    const unknown = findUnknownVars(env, std.heap.page_allocator) catch |err| {
+        log.warn("ignoring unknown-variable check: could not list ZINE_* settings: {t}", .{err});
+        return;
+    };
     defer std.heap.page_allocator.free(unknown);
     for (unknown) |name| {
         log.warn("ignoring {s}: no such setting, the default stands", .{name});
@@ -280,7 +283,10 @@ fn warnUnknownVars(env: *const std.process.Environ.Map) void {
 /// an operator who exported it for a native run would otherwise get a WASI run
 /// with no UI and no explanation.
 fn warnWebOnlyVars(env: *const std.process.Environ.Map) void {
-    const set = findWebOnlyVars(env, std.heap.page_allocator) catch return;
+    const set = findWebOnlyVars(env, std.heap.page_allocator) catch |err| {
+        log.warn("ignoring web-variable check: could not list set variables: {t}", .{err});
+        return;
+    };
     defer std.heap.page_allocator.free(set);
     for (set) |name| {
         log.warn("ignoring {s}: this build has no web server", .{name});

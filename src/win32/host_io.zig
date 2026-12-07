@@ -43,6 +43,7 @@ pub fn writeAllToFile(file: std.Io.File, bytes: []const u8) error{WriteFailed}!v
         var off: usize = 0;
         while (off < bytes.len) {
             const rc = std.os.linux.write(file.handle, bytes.ptr + off, bytes.len - off);
+            if (std.os.linux.errno(rc) == .INTR) continue;
             const signed: isize = @bitCast(rc);
             if (signed <= 0) return error.WriteFailed;
             off += rc;
@@ -57,10 +58,13 @@ pub fn writeAllToFile(file: std.Io.File, bytes: []const u8) error{WriteFailed}!v
 /// Returns bytes read (0 == EOF, < len == partial).
 pub fn readFromFile(file: std.Io.File, buf: []u8) error{ReadFailed}!usize {
     if (comptime builtin.target.os.tag == .linux) {
-        const rc = std.os.linux.read(file.handle, buf.ptr, buf.len);
-        const signed: isize = @bitCast(rc);
-        if (signed < 0) return error.ReadFailed;
-        return rc;
+        while (true) {
+            const rc = std.os.linux.read(file.handle, buf.ptr, buf.len);
+            if (std.os.linux.errno(rc) == .INTR) continue;
+            const signed: isize = @bitCast(rc);
+            if (signed < 0) return error.ReadFailed;
+            return rc;
+        }
     }
     // Sequential read at the CURRENT file position. readPositionalAll(..., 0)
     // reads offset 0 on every call, so repeated fread/fgetc calls would keep
@@ -165,6 +169,7 @@ pub fn writePositional(file: std.Io.File, bytes: []const u8, offset: u64) error{
         var off: usize = 0;
         while (off < bytes.len) {
             const rc = std.os.linux.pwrite(file.handle, bytes.ptr + off, bytes.len - off, @as(i64, @intCast(offset + off)));
+            if (std.os.linux.errno(rc) == .INTR) continue;
             const signed: isize = @bitCast(rc);
             if (signed <= 0) return error.WriteFailed;
             off += rc;

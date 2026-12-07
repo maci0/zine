@@ -1846,6 +1846,7 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
         var offset: u64 = 0;
         while (true) {
             const n_rc = std.os.linux.pread(@intCast(src_fd), &buf, buf.len, @as(i64, @intCast(offset)));
+            if (std.os.linux.errno(n_rc) == .INTR) continue;
             const n: isize = @bitCast(n_rc);
             // pread returns 0 only at end of file; a negative value is an
             // errno. Collapsing both into a clean exit would report success
@@ -1855,6 +1856,7 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
             var woff: usize = 0;
             while (woff < @as(usize, @intCast(n))) {
                 const w_rc = std.os.linux.pwrite(@intCast(dst_fd), buf[woff..].ptr, @as(usize, @intCast(n)) - woff, @as(i64, @intCast(offset + woff)));
+                if (std.os.linux.errno(w_rc) == .INTR) continue;
                 const w: isize = @bitCast(w_rc);
                 if (w == 0) return copyFailed(src_buf, dst_buf, "write", null, null);
                 if (w < 0) return copyFailed(src_buf, dst_buf, "write", std.posix.errno(w_rc), null);

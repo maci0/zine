@@ -1814,7 +1814,15 @@ pub fn stub_TerminateProcess(hProcess: usize, uExitCode: u32) callconv(w32cc.WIN
                         }
                         if (child.id != null) {
                             _ = std.os.linux.kill(pid, std.os.linux.SIG.KILL);
-                            _ = child.wait(runtime.io()) catch {};
+                            // The SIGKILL wait is the reap: a failure here
+                            // leaves a zombie and the slot evictable beside a
+                            // live process. Report it instead of recording a
+                            // clean exit over it.
+                            _ = child.wait(runtime.io()) catch |err| {
+                                log.err("TerminateProcess({x}): SIGKILLed child {d} could not be reaped: {t}", .{ hProcess, pid, err });
+                                return 0;
+                            };
+                            child.id = null;
                         }
                     }
                 }

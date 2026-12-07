@@ -788,7 +788,15 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
                 if (s.len >= 2 and s[0] == '"' and s[s.len - 1] == '"') {
                     s = s[1 .. s.len - 1];
                 }
-                arg_strings.append(std.heap.page_allocator, std.heap.page_allocator.dupe(u8, s) catch "") catch break;
+                const owned = std.heap.page_allocator.dupe(u8, s) catch {
+                    log.err("wasm: spawn handler: out of memory copying argument '{s}'; child not started", .{s});
+                    return -1;
+                };
+                arg_strings.append(std.heap.page_allocator, owned) catch {
+                    std.heap.page_allocator.free(owned);
+                    log.err("wasm: spawn handler: out of memory recording argument '{s}'; child not started", .{s});
+                    return -1;
+                };
             }
         }
     }
@@ -902,7 +910,15 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     // ensureGuestArgs() reads these via std.mem.span() and copies them
     // into the child's guest memory for the interpreter.
     for (arg_strings.items) |s| {
-        child_argv_ptrs.append(std.heap.page_allocator, std.heap.page_allocator.dupeSentinel(u8, s, 0) catch null) catch return -1;
+        const owned = std.heap.page_allocator.dupeSentinel(u8, s, 0) catch {
+            log.err("wasm: spawn handler: out of memory copying argument '{s}' for the child; child not started", .{s});
+            return -1;
+        };
+        child_argv_ptrs.append(std.heap.page_allocator, owned.ptr) catch {
+            std.heap.page_allocator.free(owned);
+            log.err("wasm: spawn handler: out of memory recording argument '{s}' for the child; child not started", .{s});
+            return -1;
+        };
     }
     child_argv_ptrs.append(std.heap.page_allocator, null) catch return -1;
 

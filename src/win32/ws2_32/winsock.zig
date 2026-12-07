@@ -961,7 +961,13 @@ pub fn gethostbyname(name: usize) callconv(w32cc.WINAPI) usize {
             .port = 0,
             .family = .ip4,
         } });
-        defer lookup_future.cancel(io) catch {};
+        // Cancel on every exit so an early return abandons no lookup thread.
+        // A failure to cancel or join leaves that thread running past this
+        // call; it owns only the stack queue above, so report it rather than
+        // discarding the one signal that the abandonment did not take.
+        defer lookup_future.cancel(io) catch |err| {
+            @import("../../log.zig").err("gethostbyname('{s}'): DNS lookup cancel failed: {t}", .{ name_str, err });
+        };
         while (lookup_queue.getOne(io)) |dns_result| {
             switch (dns_result) {
                 .address => |address| if (address == .ip4) {
