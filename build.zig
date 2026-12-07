@@ -783,8 +783,21 @@ pub fn build(b: *std.Build) void {
     // zine-host: native wrapper for running zine.wasm with JIT support
     // Uses the wasmer C API for WASI + custom JIT imports.
     // -----------------------------------------------------------------------
-    const build_host = b.option(bool, "host", "Build zine-host (wasmer wrapper with JIT support)") orelse false;
+    const build_host = b.option(bool, "host", "Build zine-host (wasmer wrapper with JIT support; needs /usr/include/wasmer.h, -lwasmer, and cc on PATH)") orelse false;
     if (build_host) {
+        // Fail configure with the dependency named, not translate-c's raw
+        // FileNotFound. This is the same preflight the FLTK path does.
+        std.Io.Dir.accessAbsolute(b.graph.io, "/usr/include/wasmer.h", .{}) catch {
+            std.log.err("Wasmer C API header not found at /usr/include/wasmer.h. Install the Wasmer C API headers and library (provides -lwasmer), or drop -Dhost.", .{});
+            @panic("Wasmer headers not installed");
+        };
+        const cc_found = std.process.run(b.allocator, b.graph.io, .{
+            .argv = &.{ "cc", "--version" },
+        }) catch std.process.RunResult{ .term = .{ .exited = 1 }, .stdout = "", .stderr = "" };
+        if (!cc_found.term.success()) {
+            std.log.err("system cc not found on PATH; zine-host links with cc, not Zig's linker. Install a C compiler, or drop -Dhost.", .{});
+            @panic("cc not found");
+        }
         // Zig 0.16's lld rejects the .sframe relocations in GCC 16's crt1.o
         // ("unhandled relocation type R_X86_64_PC64"), so compile host_main.zig
         // to an object with Zig and do the final link with the system cc.
@@ -798,6 +811,10 @@ pub fn build(b: *std.Build) void {
         });
         // The system linker does not add Zig compiler-rt (including stack probes).
         host_obj.bundle_compiler_rt = true;
+        // An unstripped .o carries DW_AT_comp_dir per checkout; the shipped
+        // zine-host is linked from this object by cc, so strip it in safe mode
+        // like every other shipped artifact.
+        host_obj.root_module.strip = optimize != .debug;
         const wasmer = b.addTranslateC(.{ .root_source_file = b.graph.cwdRelativePath("/usr/include/wasmer.h"), .target = b.graph.host, .optimize = optimize });
         host_obj.root_module.addImport("wasmer", wasmer.createModule());
         host_obj.root_module.link_libc = true;
@@ -811,7 +828,11 @@ pub fn build(b: *std.Build) void {
         const host_link = b.addSystemCommand(&.{ "cc", "-o" });
         const host_out = host_link.addOutputFileArg2("zine-host", .{});
         host_link.addArtifactArg2(host_obj, .{});
-        host_link.addArgs(&.{ "-lwasmer", "-lc" });
+        // Hardening the native exes get from Zig's linker by default; zine-host
+        // is linked by cc instead, so name them. -pie introduces ASLR the
+        // 0x70000000 image-base exes avoid; host_main installs no guest FS
+        // (no setupFS), so stack canaries are safe here unlike the FLTK exe.
+        host_link.addArgs(&.{ "-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-fstack-protector-strong", "-lwasmer", "-lc" });
         const install_host = b.addInstallFileWithDir(host_out, .{ .custom = "bin" }, "zine-host");
         install_host.step.dependOn(&host_link.step);
         b.getInstallStep().dependOn(&install_host.step);
