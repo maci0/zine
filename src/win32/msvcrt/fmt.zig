@@ -618,6 +618,53 @@ fn accumulateDigit(comptime T: type, val: T, base: T, digit: T) T {
     return std.math.add(T, scaled, digit) catch std.math.maxInt(T);
 }
 
+/// Parses one %d, %i, %u, %o, %x or %X field at `buf[idx.*]` and returns the
+/// bits to store in a `size`-byte target, or null when no digit matches (then
+/// `idx` is unchanged). %i takes base 16 from a `0x` prefix and base 8 from a
+/// leading `0`. A magnitude past the target's range saturates at the signed
+/// maximum for %d and %i and the unsigned maximum otherwise; a leading `-`
+/// then negates modulo 2^(8 * size), as the CRT does for %u.
+fn scanInteger(buf: []const u8, idx: *usize, specifier: u8, size: u8) ?u64 {
+    var i = idx.*;
+    var negative = false;
+    if (i < buf.len and (buf[i] == '-' or buf[i] == '+')) {
+        negative = buf[i] == '-';
+        i += 1;
+    }
+
+    var base: u8 = switch (specifier) {
+        'o' => 8,
+        'x', 'X' => 16,
+        else => 10,
+    };
+    const hex_prefix = i + 2 < buf.len and buf[i] == '0' and (buf[i + 1] == 'x' or buf[i + 1] == 'X') and
+        std.ascii.isHex(buf[i + 2]);
+    if (hex_prefix and (base == 16 or specifier == 'i')) {
+        base = 16;
+        i += 2;
+    } else if (specifier == 'i' and i < buf.len and buf[i] == '0') {
+        base = 8;
+    }
+
+    const digits_start = i;
+    var val: u64 = 0;
+    while (i < buf.len) : (i += 1) {
+        const digit = std.fmt.charToDigit(buf[i], base) catch break;
+        val = accumulateDigit(u64, val, base, digit);
+    }
+    if (i == digits_start) return null;
+    idx.* = i;
+
+    const unsigned_max: u64 = switch (size) {
+        2 => std.math.maxInt(u16),
+        4 => std.math.maxInt(u32),
+        else => std.math.maxInt(u64),
+    };
+    const signed = specifier == 'd' or specifier == 'i';
+    val = @min(val, if (signed) unsigned_max >> 1 else unsigned_max);
+    return if (negative) 0 -% val else val;
+}
+
 fn sscanf_impl(input: [*:0]const u8, fmt_str: [*:0]const u8, ap: usize) i32 {
     const buf = std.mem.span(input);
     const fmt = std.mem.span(fmt_str);
@@ -644,69 +691,37 @@ fn sscanf_impl(input: [*:0]const u8, fmt_str: [*:0]const u8, ap: usize) i32 {
             }
             if (buf_idx >= buf.len) break; // End of input
 
+            // Length modifier: h stores 16 bits, ll and I64 store 64, l and
+            // I32 the default 32 (long is 32 bits on Win32).
+            var size: u8 = 4;
+            const rest = fmt[fmt_idx..];
+            if (std.mem.startsWith(u8, rest, "I64") or std.mem.startsWith(u8, rest, "ll")) {
+                size = 8;
+                fmt_idx += if (rest[0] == 'I') 3 else 2;
+            } else if (std.mem.startsWith(u8, rest, "I32")) {
+                fmt_idx += 3;
+            } else if (rest[0] == 'h') {
+                size = 2;
+                fmt_idx += 1;
+            } else if (rest[0] == 'l') {
+                fmt_idx += 1;
+            }
+            if (fmt_idx >= fmt.len) break;
+
             const specifier = fmt[fmt_idx];
             const out_addr = trace.addr(args[arg_idx]);
             arg_idx += 1;
 
-            if (specifier == 'd' or specifier == 'i' or (specifier == 'l' and fmt_idx + 1 < fmt.len and fmt[fmt_idx + 1] == 'd')) {
-                if (specifier == 'l') fmt_idx += 1;
-
-                var sign: i32 = 1;
-                if (buf_idx < buf.len and (buf[buf_idx] == '-' or buf[buf_idx] == '+')) {
-                    if (buf[buf_idx] == '-') sign = -1;
-                    buf_idx += 1;
-                }
-                var val: i32 = 0;
-                var parsed = false;
-                while (buf_idx < buf.len and std.ascii.isDigit(buf[buf_idx])) {
-                    val = accumulateDigit(i32, val, 10, @as(i32, buf[buf_idx] - '0'));
-                    parsed = true;
-                    buf_idx += 1;
-                }
-
-                if (parsed) {
-                    if (out_addr != 0) {
-                        // val is never negative here, so negation cannot
-                        // overflow even at the saturation point.
-                        @as(*i32, @ptrFromInt(out_addr)).* = if (sign < 0) -val else val;
-                        match_count += 1;
+            if (std.mem.findScalar(u8, "diuoxX", specifier) != null) {
+                const bits = scanInteger(buf, &buf_idx, specifier, size) orelse break;
+                if (out_addr != 0) {
+                    const out: [*]u8 = @ptrFromInt(out_addr);
+                    switch (size) {
+                        2 => std.mem.writeInt(u16, out[0..2], @truncate(bits), .little),
+                        4 => std.mem.writeInt(u32, out[0..4], @truncate(bits), .little),
+                        else => std.mem.writeInt(u64, out[0..8], bits, .little),
                     }
-                } else {
-                    break;
-                }
-            } else if (specifier == 'x' or specifier == 'X') {
-                var parsed = false;
-                var val: u32 = 0;
-
-                // skip optional 0x
-                if (buf_idx + 1 < buf.len and buf[buf_idx] == '0' and (buf[buf_idx + 1] == 'x' or buf[buf_idx + 1] == 'X')) {
-                    buf_idx += 2;
-                }
-
-                while (buf_idx < buf.len) {
-                    const c = buf[buf_idx];
-                    var digit: u32 = 0;
-                    if (c >= '0' and c <= '9') {
-                        digit = c - '0';
-                    } else if (c >= 'a' and c <= 'f') {
-                        digit = c - 'a' + 10;
-                    } else if (c >= 'A' and c <= 'F') {
-                        digit = c - 'A' + 10;
-                    } else {
-                        break;
-                    }
-                    val = accumulateDigit(u32, val, 16, digit);
-                    parsed = true;
-                    buf_idx += 1;
-                }
-
-                if (parsed) {
-                    if (out_addr != 0) {
-                        @as(*u32, @ptrFromInt(out_addr)).* = val;
-                        match_count += 1;
-                    }
-                } else {
-                    break;
+                    match_count += 1;
                 }
             } else if (specifier == 's') {
                 if (out_addr != 0) {
@@ -901,4 +916,44 @@ test "narrowWide truncates and always terminates" {
     const long_out: [*:0]const u8 = narrowWide(&long_in, &buf);
     try testing.expectEqual(@as(usize, 4095), std.mem.span(long_out).len);
     try testing.expectEqual(@as(u8, 0), long_out[4095]);
+}
+
+test "sscanf integer conversions honour length modifiers and %i base prefixes" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    // Output pointers travel as 32-bit guest addresses, so they must lie
+    // below 4 GiB on an x86_64 test host.
+    const page = try platform.mmap(null, 4096, false, -1, 0, false, false);
+    defer platform.munmap(page);
+    const base: u32 = @intCast(@intFromPtr(page.ptr));
+    const word = struct {
+        fn at(p: []align(4096) u8, off: usize) u32 {
+            return std.mem.readInt(u32, p[off..][0..4], .little);
+        }
+    }.at;
+
+    // LINK /VERSION:0.0 reads each part with "%li".
+    @memset(page, 0xEE);
+    var args = [_]u32{ base, base + 8 };
+    try testing.expectEqual(@as(i32, 2), sscanf_impl("1.25", "%li.%li", @intFromPtr(&args)));
+    try testing.expectEqual(@as(u32, 1), word(page, 0));
+    try testing.expectEqual(@as(u32, 25), word(page, 8));
+    try testing.expectEqual(@as(u32, 0xEEEEEEEE), word(page, 4));
+
+    // %i takes its base from the prefix; %hd stores 16 bits and leaves the rest.
+    @memset(page, 0xEE);
+    var args3 = [_]u32{ base, base + 4, base + 8, base + 12 };
+    try testing.expectEqual(@as(i32, 4), sscanf_impl("0x1F 017 -9 -2", "%i %i %i %hd", @intFromPtr(&args3)));
+    try testing.expectEqual(@as(u32, 31), word(page, 0));
+    try testing.expectEqual(@as(u32, 15), word(page, 4));
+    try testing.expectEqual(@as(u32, @bitCast(@as(i32, -9))), word(page, 8));
+    try testing.expectEqual(@as(u32, 0xEEEEFFFE), word(page, 12));
+
+    // %I64u and %llx store 64 bits; %o reads octal; %u reads unsigned.
+    @memset(page, 0xEE);
+    var args64 = [_]u32{ base, base + 8, base + 16, base + 20 };
+    try testing.expectEqual(@as(i32, 4), sscanf_impl("4294967296 ff 755 4000000000", "%I64u %llx %o %u", @intFromPtr(&args64)));
+    try testing.expectEqual(@as(u64, 1 << 32), std.mem.readInt(u64, page[0..8], .little));
+    try testing.expectEqual(@as(u64, 0xff), std.mem.readInt(u64, page[8..16], .little));
+    try testing.expectEqual(@as(u32, 0o755), word(page, 16));
+    try testing.expectEqual(@as(u32, 4000000000), word(page, 20));
 }

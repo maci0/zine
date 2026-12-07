@@ -49,6 +49,7 @@ promise between versions, so a breaking change takes the next minor.
 - On x86_64, MSVC 6 `CL` no longer crashes with exit 139 while loading `C1.DLL`. Every API call reserved about 80 KiB of logging buffers on the guest's stack, which overflowed the 128 KiB stack a DLL entry point runs on.
 - `_unlink`, `remove`, and `rename` delete and rename files instead of reporting success without doing anything, so the MSVC compiler no longer leaves its `000000ex`, `000000gl`, `000000in`, and `000000sy` intermediate files behind.
 - A child emulator started with `_spawnvp` logs at the parent's level, so `--quiet` also silences it.
+- `sscanf` and `swscanf` accept the `h`, `l`, `ll`, `I32`, and `I64` length modifiers and the `%u` and `%o` conversions, and `%i` reads `0x` hex and leading-`0` octal. MSVC 6 `LINK /VERSION:0.0`, which CMake passes on every link, no longer fails with `LNK1147`.
 
 ### 0.10.0 (2026-11-13)
 
