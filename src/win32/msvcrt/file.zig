@@ -19,6 +19,27 @@ pub fn access(path_ptr: usize, mode: i32) callconv(.c) i32 {
     return result;
 }
 
+/// Deletes a file (`_unlink` and `remove`). Returns 0 on success, -1 on failure.
+/// Implementation status: Partially implemented (errno is not set)
+pub fn unlink(path_ptr: usize) callconv(.c) i32 {
+    if (path_ptr == 0) return -1;
+    const path = trace.c_span(path_ptr);
+    const result = @import("posix_fs.zig").unlink(path);
+    if (trace.enable_tracing) trace.print("MSVCRT: _unlink('{s}') -> {d}\n", .{ path, result });
+    return result;
+}
+
+/// Renames or moves a file. Returns 0 on success, -1 on failure.
+/// Implementation status: Partially implemented (errno is not set)
+pub fn rename(old_ptr: usize, new_ptr: usize) callconv(.c) i32 {
+    if (old_ptr == 0 or new_ptr == 0) return -1;
+    const old_path = trace.c_span(old_ptr);
+    const new_path = trace.c_span(new_ptr);
+    const result = @import("posix_fs.zig").renameWin32(old_path, new_path);
+    if (trace.enable_tracing) trace.print("MSVCRT: rename('{s}' -> '{s}') -> {d}\n", .{ old_path, new_path, result });
+    return result;
+}
+
 /// Opens a file with shared access.
 /// Implementation status: Partially implemented
 pub fn sopen(path_ptr: usize, oflag: i32, shflag: i32, pmode: i32) callconv(.c) i32 {
@@ -273,4 +294,29 @@ pub fn acrt_iob_func(index: u32) callconv(.c) usize {
         return @intFromPtr(&io.msvcrt_iob[index]);
     }
     return 0;
+}
+
+test "_unlink deletes the file and rename moves it" {
+    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    const path_utils = @import("../../path_utils.zig");
+    const saved_dir = path_utils.current_directory;
+    const saved_len = path_utils.current_directory_len;
+    defer {
+        path_utils.current_directory = saved_dir;
+        path_utils.current_directory_len = saved_len;
+    }
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
+    path_utils.setCurrentDirectory(dir_buf[0..dir_len]);
+
+    // CL's intermediate files: C2 removes them once it has read them.
+    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "000000ex", .data = "il" });
+    try std.testing.expectEqual(@as(i32, 0), rename(@intFromPtr(".\\000000ex"), @intFromPtr(".\\000000sy")));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "000000ex", .{}));
+    try std.testing.expectEqual(@as(i32, 0), unlink(@intFromPtr(".\\000000sy")));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "000000sy", .{}));
+    try std.testing.expectEqual(@as(i32, -1), unlink(@intFromPtr(".\\000000sy")));
 }

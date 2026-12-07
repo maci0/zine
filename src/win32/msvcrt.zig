@@ -245,13 +245,13 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_get_osfhandle", file.get_osfhandle);
     try environment.addBuiltinExportComptime(m, "_open_osfhandle", file.open_osfhandle);
     try environment.addBuiltinExportComptime(m, "_isatty", misc.stub_ignore_i32);
-    try environment.addBuiltinExportComptime(m, "_unlink", misc.stub_ignore_i32);
+    try environment.addBuiltinExportComptime(m, "_unlink", file.unlink);
     try environment.addBuiltinExportComptime(m, "_dup", misc.stub_ignore_i32);
     try environment.addBuiltinExportComptime(m, "_dup2", misc.stub_ignore_i32);
     try environment.addBuiltinExportComptime(m, "_chdir", misc.stub_ignore_i32);
     try environment.addBuiltinExportComptime(m, "_chdrive", misc.stub_ignore_i32);
-    try environment.addBuiltinExportComptime(m, "remove", misc.stub_ignore_i32);
-    try environment.addBuiltinExportComptime(m, "rename", misc.stub_ignore_i32);
+    try environment.addBuiltinExportComptime(m, "remove", file.unlink);
+    try environment.addBuiltinExportComptime(m, "rename", file.rename);
     try environment.addBuiltinExportComptime(m, "_searchenv", path.searchenv);
     try environment.addBuiltinExportComptime(m, "_setmode", io.stub_setmode);
 

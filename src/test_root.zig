@@ -64,6 +64,7 @@ comptime {
     _ = @import("win32/kernel32/time.zig");
     _ = @import("win32/kernel32/locale.zig");
     _ = @import("win32/kernel32/file.zig");
+    _ = @import("win32/msvcrt/file.zig");
     _ = @import("win32/kernel32/sync.zig");
     _ = @import("win32/kernel32/sysinfo.zig");
     _ = @import("win32/kernel32/process.zig");
