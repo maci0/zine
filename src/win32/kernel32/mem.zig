@@ -196,10 +196,22 @@ var valloc_regions_mutex: runtime.Mutex = .{};
 fn vallocTrack(base: usize, len: usize) void {
     valloc_regions_mutex.lock();
     defer valloc_regions_mutex.unlock();
+    for (valloc_regions[0..valloc_region_count]) |r| {
+        if (r.base == base) return; // already tracked; a duplicate would strand the first entry
+    }
     if (valloc_region_count < valloc_max_tracked) {
         valloc_regions[valloc_region_count] = .{ .base = base, .len = len };
         valloc_region_count += 1;
+        return;
     }
+    // Table full: evict the oldest entry so its slot is reused instead of
+    // stranding every later region untracked (and thus never unmapped).
+    // The evicted region leaks its mapping, but the table stays usable.
+    const drop = valloc_max_tracked / 4;
+    std.mem.copyForwards(VallocRegion, valloc_regions[0 .. valloc_max_tracked - drop], valloc_regions[drop..]);
+    valloc_region_count -= drop;
+    valloc_regions[valloc_region_count] = .{ .base = base, .len = len };
+    valloc_region_count += 1;
 }
 
 fn vallocUnmapNative(lpAddress: usize) void {
