@@ -123,7 +123,6 @@ pub fn main(init: std.process.Init) !void {
             const attached = if (std.mem.startsWith(u8, arg, "--output=")) arg["--output=".len..] else null;
             const value = attached orelse args.next() orelse {
                 std.debug.print("{s}", .{"Error: --output requires auto, text, or json.\nTry 'zine --help' for more information.\n"});
-                clispec.mode = .auto;
                 clispec.usageExit();
             };
             clispec.setMode(value);

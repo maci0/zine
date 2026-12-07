@@ -28,9 +28,10 @@ pub fn setMode(value: []const u8) void {
     } else if (std.mem.eql(u8, value, "json")) {
         mode = .json;
     } else {
-        mode = .auto;
+        // Keep any previously selected mode: a usage exit in explicit JSON
+        // mode ends with the error object, including for a bad --output value.
         std.debug.print("{s}", .{"Error: --output requires auto, text, or json.\nTry 'zine --help' for more information.\n"});
-        std.process.exit(@as(u8, 2));
+        usageExit();
     }
 }
 
@@ -122,7 +123,6 @@ pub fn prepare(init: std.process.Init) void {
         if (!end_of_options and (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output"))) {
             const value = args.next() orelse {
                 std.debug.print("{s}", .{"Error: --output requires auto, text, or json.\nTry 'zine --help' for more information.\n"});
-                mode = .auto;
                 usageExit();
             };
             setMode(value);
