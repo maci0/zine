@@ -6,3 +6,10 @@
 websocket-client==1.9.0 \
     --hash=sha256:af248a825037ef591efbf6ed20cc5faa03d3b47b9e5a2230a529eeee1c1fc3ef \
     --hash=sha256:9e813624b6eb619999a97dc7958469217c3176312b3a16a4bd1bc7e08a46ec98
+# Gate-only Python dependency: check_scripts in tests/check.sh parses
+# .github/workflows/ci.yml with it. Exact-pinned with both of this release's
+# file hashes exercised here (sdist, cp312 manylinux x86_64 wheel), transcribed
+# from PyPI for 6.0.1; install with --require-hashes like the line above.
+PyYAML==6.0.1 \
+    --hash=sha256:bfdf460b1736c775f2ba9f6a92bca30bc2095067b8a9d77876d1fad6cc3b4a43 \
+    --hash=sha256:6c22bec3fbe2524cde73d7ada88f6566758a8f7227bfbf93a408a9d86bcc12a0

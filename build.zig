@@ -482,9 +482,10 @@ fn embeddedWebAssets(b: *std.Build) !*std.Build.Step.Options {
 const sbom_toml_commit = "4a13e49ce7d19ac2df8b87962d9f23c0f5dd5bdd";
 const sbom_toml_version = "0.3.0";
 // The Zig content hash build.zig.zon pins for that tarball, transcribed
-// from the manifest and re-checked against it in addSbom, so the
-// inventory carries the integrity value the build actually verifies
-// instead of leaving a consumer to recover it from the manifest.
+// from the manifest and re-checked against it in addSbom. It is a Zig
+// multihash (base58btc, not a hex SHA-256), so the inventory carries it
+// as the zine:zigContentHash property rather than a SHA-256 hash entry a
+// scanner would compare 64 hex characters against and never match.
 const sbom_toml_hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc";
 
 // The SHA-256 of the vendored VanJS repackaging, as hex. VanJS has no upstream
@@ -509,13 +510,26 @@ const sbom_websocket_sha256 = [_][]const u8{
     "9e813624b6eb619999a97dc7958469217c3176312b3a16a4bd1bc7e08a46ec98",
 };
 
+// Gate-only Python dependency (tests/requirements.txt, used by check_scripts
+// in tests/check.sh to parse .github/workflows/ci.yml). Same discipline as
+// the websocket-client pin above: exact version and both file hashes are
+// transcribed from that manifest (sdist and cp312 manylinux x86_64 wheel)
+// and re-checked on every configure. The license is PyPI's declared value
+// for this release (MIT).
+const sbom_pyyaml_version = "6.0.1";
+const sbom_pyyaml_sha256 = [_][]const u8{
+    "bfdf460b1736c775f2ba9f6a92bca30bc2095067b8a9d77876d1fad6cc3b4a43",
+    "6c22bec3fbe2524cde73d7ada88f6566758a8f7227bfbf93a408a9d86bcc12a0",
+};
+
 /// CycloneDX 1.5 inventory of the third-party components behind a shipped
 /// artifact. Downstream consumers and vulnerability scanners cannot recover
 /// this by reading the manifests, so it is generated and installed next to the
 /// binaries; `zig build sbom` writes it alone.
 ///
-/// websocket-client is listed with scope "excluded": tests/requirements.txt
-/// pins it with hashes, but nothing links it into a shipped artifact.
+/// websocket-client and PyYAML are listed with scope "excluded":
+/// tests/requirements.txt pins them with hashes, but nothing links either
+/// into a shipped artifact.
 ///
 /// The system libraries linked only under -Dfltk (FLTK 1.3 and the X11 stack
 /// its bridge names) and under -Dhost (libwasmer) are undeclared system
@@ -582,11 +596,22 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
             @panic("SBOM dependency pin is stale");
         }
     }
+    if (std.mem.find(u8, requirements, "PyYAML==" ++ sbom_pyyaml_version) == null) {
+        std.log.err("tests/requirements.txt no longer pins PyYAML at {s}; update sbom_pyyaml_version and the SBOM in build.zig", .{sbom_pyyaml_version});
+        @panic("SBOM dependency pin is stale");
+    }
+    for (sbom_pyyaml_sha256) |digest| {
+        if (std.mem.find(u8, requirements, digest) == null) {
+            std.log.err("tests/requirements.txt no longer pins sha256 {s} for PyYAML; update sbom_pyyaml_sha256 and the SBOM in build.zig", .{digest});
+            @panic("SBOM dependency pin is stale");
+        }
+    }
 
     const zine_ref = "pkg:generic/zine@" ++ package_version;
     const toml_ref = "pkg:github/sam701/zig-toml@" ++ sbom_toml_commit;
     const vanjs_ref = "pkg:npm/vanjs";
     const websocket_ref = "pkg:pypi/websocket-client@" ++ sbom_websocket_version;
+    const pyyaml_ref = "pkg:pypi/PyYAML@" ++ sbom_pyyaml_version;
     // The caller fails configure when a linked FLTK's version does not
     // parse, so no shipped inventory reaches this fallback; it names the
     // series only for a document that lists no FLTK component at all.
@@ -600,7 +625,7 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
     // assembled at runtime (not concatenated into the literal below) because
     // whether they belong in this document depends on the build options. Each
     // fragment ends with its own separator, so any combination stays valid
-    // JSON: websocket-client is followed by a comma exactly when a system
+    // JSON: PyYAML is followed by a comma exactly when a system
     // component follows it, and the zine edge lists a system ref exactly when
     // that component is present. FLTK is LGPL-2.0-or-later with a
     // static-linking exception (its own license text,
@@ -681,15 +706,13 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
         "      \"version\": \"" ++ sbom_toml_version ++ "\",\n" ++
         "      \"purl\": \"" ++ toml_ref ++ "\",\n" ++
         "      \"licenses\": [ { \"license\": { \"id\": \"MIT\" } } ],\n" ++
-        "      \"hashes\": [\n" ++
-        "        { \"alg\": \"SHA-256\", \"content\": \"" ++ sbom_toml_hash ++ "\" }\n" ++
-        "      ],\n" ++
         "      \"externalReferences\": [\n" ++
         "        { \"type\": \"vcs\", \"url\": \"https://github.com/sam701/zig-toml\" },\n" ++
         "        { \"type\": \"distribution\", \"url\": \"https://github.com/sam701/zig-toml/archive/" ++ sbom_toml_commit ++ ".tar.gz\" }\n" ++
         "      ],\n" ++
         "      \"properties\": [\n" ++
         "        { \"name\": \"zine:consumer\", \"value\": \"src/win32/advapi32/registry_config.zig\" },\n" ++
+        "        { \"name\": \"zine:zigContentHash\", \"value\": \"" ++ sbom_toml_hash ++ "\" },\n" ++
         "        { \"name\": \"zine:licenseFile\", \"value\": \"share/licenses/zine/zig-toml.LICENSE\" }\n" ++
         "      ]\n" ++
         "    },\n" ++
@@ -740,6 +763,31 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
         "        { \"name\": \"zine:consumer\", \"value\": \"tests/test_msvc_cli.sh\" },\n" ++
         "        { \"name\": \"zine:manifest\", \"value\": \"tests/requirements.txt\" }\n" ++
         "      ]\n" ++
+        "    },\n" ++
+        // Gate-only, like the websocket-client record above. The version
+        // and the two sha256 values are the sdist and cp312 manylinux
+        // x86_64 wheel hashes tests/requirements.txt pins; addSbom
+        // re-checks them against that manifest above. The license is the
+        // release's declared PyPI license.
+        "    {\n" ++
+        "      \"type\": \"library\",\n" ++
+        "      \"scope\": \"excluded\",\n" ++
+        "      \"bom-ref\": \"" ++ pyyaml_ref ++ "\",\n" ++
+        "      \"name\": \"PyYAML\",\n" ++
+        "      \"version\": \"" ++ sbom_pyyaml_version ++ "\",\n" ++
+        "      \"purl\": \"" ++ pyyaml_ref ++ "\",\n" ++
+        "      \"licenses\": [ { \"license\": { \"id\": \"MIT\" } } ],\n" ++
+        "      \"hashes\": [\n" ++
+        "        { \"alg\": \"SHA-256\", \"content\": \"" ++ sbom_pyyaml_sha256[0] ++ "\" },\n" ++
+        "        { \"alg\": \"SHA-256\", \"content\": \"" ++ sbom_pyyaml_sha256[1] ++ "\" }\n" ++
+        "      ],\n" ++
+        "      \"externalReferences\": [\n" ++
+        "        { \"type\": \"distribution\", \"url\": \"https://pypi.org/project/PyYAML/" ++ sbom_pyyaml_version ++ "/\" }\n" ++
+        "      ],\n" ++
+        "      \"properties\": [\n" ++
+        "        { \"name\": \"zine:consumer\", \"value\": \"tests/check.sh (check_scripts)\" },\n" ++
+        "        { \"name\": \"zine:manifest\", \"value\": \"tests/requirements.txt\" }\n" ++
+        "      ]\n" ++
         "    }" ++ (if (include_fltk or include_wasmer) ",\n" else "\n");
     // System libraries, present only in a build that links them; see
     // fltk_component / wasmer_component above for how each block reads.
@@ -750,8 +798,8 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
         std.fmt.allocPrint(b.allocator, ",\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}", .{fltk_ref}) catch @panic("out of memory")
     else
         "";
-    const rest = std.fmt.allocPrint(b.allocator, "  ],\n  \"dependencies\": [\n{s}    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}{s}{s}\n  ]\n}}\n", .{
-        zine_edge,                                                                                     toml_ref, vanjs_ref, websocket_ref, fltk_dep,
+    const rest = std.fmt.allocPrint(b.allocator, "  ],\n  \"dependencies\": [\n{s}    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}{s}{s}\n  ]\n}}\n", .{
+        zine_edge,                                                                                     toml_ref, vanjs_ref, websocket_ref, pyyaml_ref, fltk_dep,
         if (include_wasmer) ",\n    { \"ref\": \"" ++ wasmer_ref ++ "\", \"dependsOn\": [] }" else "",
     }) catch @panic("out of memory");
     const document_full = std.fmt.allocPrint(b.allocator, "{s}{s}{s}{s}", .{
