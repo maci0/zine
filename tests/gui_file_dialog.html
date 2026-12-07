@@ -15,7 +15,7 @@
     <span id="titlebar-icon"></span>
     <div id="game-container"></div>
     <textarea id="edit-control"></textarea>
-    <div id="dialog-overlay">
+    <div id="dialog-overlay" role="dialog" aria-modal="true" aria-labelledby="dialog-title">
         <div id="dialog-titlebar"><span id="dialog-title"></span></div>
         <div id="dialog-content"></div>
         <button id="dialog-close-button"></button>
@@ -92,6 +92,7 @@
             block16();
             block17();
             block18();
+            block19();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -685,6 +686,51 @@
             receive({type: 'close_find_dialog'});
             assert(document.getElementById('dialog-overlay').style.display === 'none',
                 'close_find_dialog must hide the find dialog');
+        }
+
+        // Round two: the message-box text is the dialog's description, the
+        // find fields meet the target floor, a tab pick re-names its panel,
+        // and a progress bar speaks its percent.
+        function block19() {
+            receive({type: 'message_box', title: 'Save?', text: 'Save changes to note.txt?', buttons: [{id: 6, label: 'Yes'}], default: 6, cancel: 6});
+            const overlay = document.getElementById('dialog-overlay');
+            const describedBy = overlay.getAttribute('aria-describedby');
+            assert(describedBy && document.getElementById(describedBy) &&
+                   document.getElementById(describedBy).textContent.includes('Save changes'),
+                'The message-box dialog must be described by its text, got ' + describedBy);
+            closeDialog();
+            assert(!overlay.hasAttribute('aria-describedby'),
+                'Closing must drop the dialog description');
+
+            receive({type: 'open_find_dialog', mode: 'replace', findText: '', replaceText: ''});
+            for (const id of ['find-input', 'replace-input']) {
+                const el = document.getElementById(id);
+                assert(el && el.style.minHeight === '24px',
+                    'The find dialog field must meet the 24px target floor, got ' + (el && el.style.minHeight));
+            }
+            closeDialog();
+
+            // Tab panel takes the active tab's name, on fill and on pick.
+            receive({type: 'show_controls', cx: 200, cy: 80, items: [
+                {id: 70, class: 'Static', x: 0, y: 0, cx: 60, cy: 14, style: 0, text: 'Loading'},
+                {id: 71, class: 'msctls_progress32', x: 70, y: 0, cx: 100, cy: 14, style: 0, text: ''},
+                {id: 72, class: 'SysTabControl32', x: 0, y: 40, cx: 160, cy: 40, style: 0, text: ''}]});
+            const bar = document.querySelector('.win2k-progress');
+            assert(bar && bar.getAttribute('aria-label') === 'Loading',
+                'The progress bar must be named from its caption, got ' + (bar && bar.getAttribute('aria-label')));
+            receive({type: 'update_control_value', id: 71, value: 25});
+            assert(bar.getAttribute('aria-valuetext') === '25 percent',
+                'The progress bar must speak its percent, got ' + bar.getAttribute('aria-valuetext'));
+            receive({type: 'set_listbox_items', id: 72, items: 'General\nAdvanced'});
+            const panel = document.getElementById('tab-panel-72');
+            assert(panel && panel.getAttribute('aria-label') === 'General',
+                'The panel must open named for its first tab, got ' + (panel && panel.getAttribute('aria-label')));
+            const secondTab = document.querySelectorAll('.win2k-tab')[1];
+            assert(secondTab, 'The second tab must exist');
+            secondTab.click();
+            assert(panel.getAttribute('aria-label') === 'Advanced',
+                'Picking a tab must re-name its panel, got ' + panel.getAttribute('aria-label'));
+            document.getElementById('controls-container').remove();
         }
     </script>
 </body>
