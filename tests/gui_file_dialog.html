@@ -14,6 +14,7 @@
     <div id="dialog-overlay">
         <div id="dialog-titlebar"><span id="dialog-title"></span></div>
         <div id="dialog-content"></div>
+        <button id="dialog-close-button"></button>
     </div>
     <div id="taskbar-clock"></div>
     <div id="taskbar-app-btn"></div>
@@ -23,7 +24,17 @@
     <div id="volume-popup"></div>
     <button id="tray-volume"></button>
     <input id="volume-slider">
+    <input type="checkbox" id="volume-mute">
     <div id="maximize-button" tabindex="-1"></div>
+    <div id="minimize-button"></div>
+    <div id="close-button"></div>
+    <div id="game-container"></div>
+    <div id="dialog-title"></div>
+    <span id="window-title"></span>
+    <span id="taskbar-title"></span>
+    <img id="titlebar-icon" alt="">
+    <img id="taskbar-icon" alt="">
+    <textarea id="edit-control" style="display:none;"></textarea>
     <script>
         const sent = [];
         let socket;

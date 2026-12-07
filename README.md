@@ -88,6 +88,7 @@ promise between versions, so a breaking change takes the next minor.
 - The web UI's own notices now carry Zine's mark: `--zine-accent` (the green bar already in `favicon.svg`/`exe.svg`/`gb.svg`) stamps the status line as a left slab and the Start button under the flag, so host chrome reads as Zine's rather than as a stock Win2K window. Guest windows keep the era tokens untouched. The host's waiting and connection lines speak in the era's voice ("Zine is connecting…", "Please wait…") in place of the generic web "Loading...".
 
 - The web UI document now preloads its deferred scripts, so discovery no longer waits until the end of the body; the file-dialog toolbar and Places icons carry `width`/`height` matching their rendered size; and canvas `mousemove`/`touchmove` forwards are coalesced to one send per animation frame instead of a layout read and a socket write per event.
+- Titlebar drags, window-edge resizes and viewport resizes in the web UI now read layout once per gesture or frame instead of per pointer event (the canvas fit no longer zeroes the canvas before measuring it), and `tests/gui_file_dialog.html` carries the elements `app.js` dereferences at load so the harness runs at all.
 
 ### 0.12.0 (2026-12-07)
 
