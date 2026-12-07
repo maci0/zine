@@ -19,6 +19,7 @@ const export_fuzz = @import("export.zig");
 const resource_fuzz = @import("resource.zig");
 const rc_fuzz = @import("rc.zig");
 const decode_fuzz = @import("decode.zig");
+const pe_icon_fuzz = @import("pe_icon.zig");
 
 /// Mutations replayed per target in CI. Small enough to keep the unit-test
 /// gate fast, large enough to reach the truncation and boundary paths.
@@ -111,6 +112,32 @@ test "fuzz: bat seeds and mutations hold the interpreter contract" {
 
 test "fuzz: rc seeds and mutations hold the resource image contract" {
     try replay(&rc_fuzz.seeds, rc_fuzz.harness);
+}
+
+test "fuzz: pe_icon seeds and mutations hold the extractor contract" {
+    try replay(&pe_icon_fuzz.seeds, pe_icon_fuzz.harness);
+}
+
+test "pe_icon: the seed image extracts its icon and the wrapped ones reject" {
+    // The mutations only reach the resource walk if the seed does, so pin
+    // the well-formed image resolving and the `u32`-wrapping sections
+    // answering null instead of overflowing.
+    const pe_icon = @import("../gui/pe_icon.zig");
+    const allocator = testing.allocator;
+    const seed = pe_icon_fuzz.seeds[0];
+    const b64 = pe_icon.extractIconBase64(allocator, seed) orelse return error.SeedDidNotResolve;
+    defer allocator.free(b64);
+    const decoder = std.base64.standard.Decoder;
+    const ico = try allocator.alloc(u8, decoder.calcSizeForSlice(b64) catch return error.SeedDidNotResolve);
+    defer allocator.free(ico);
+    decoder.decode(ico, b64) catch return error.SeedDidNotResolve;
+    try testing.expectEqual(@as(u32, 4), std.mem.readInt(u32, ico[14..18], .little));
+    try testing.expectEqualSlices(u8, &[_]u8{ 0xDE, 0xAD, 0xBE, 0xEF }, ico[22..]);
+
+    // Seeds 3..5 wrap u32 section arithmetic; each must be a clean reject.
+    for (pe_icon_fuzz.seeds[3..6]) |wrapped| {
+        try testing.expectEqual(@as(?[]const u8, null), pe_icon.extractIconBase64(allocator, wrapped));
+    }
 }
 
 test "fuzz: decode seeds and mutations hold the length contract" {
