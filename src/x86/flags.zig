@@ -4,6 +4,8 @@
 //! Computing all 6 status flags on every instruction is ~30% overhead.
 //! Instead, we store the operation context and compute flags on demand.
 
+const std = @import("std");
+
 /// What operation produced the current flag state.
 pub const FlagOp = enum {
     add,
@@ -229,8 +231,12 @@ pub const LazyFlags = struct {
         self.df = (eflags & FLAG_DF) != 0;
     }
 
-    /// Set flags after an ALU operation.
+    /// Set flags after an ALU operation. `op` must name an ALU operation:
+    /// `.none` means "flags were set explicitly" (see `fromEflags`), and
+    /// storing it here would make the next flag read fall through to the
+    /// `unreachable` arms in `getCF`/`getOF`/`getAF`.
     pub fn update(self: *LazyFlags, op: FlagOp, size: OpSize, result: u32, op1: u32, op2: u32) void {
+        std.debug.assert(op != .none);
         self.op = op;
         self.size = size;
         self.result = result;
@@ -240,8 +246,10 @@ pub const LazyFlags = struct {
         self.cf_forced = null;
     }
 
-    /// Set flags after an ALU operation with carry/borrow input.
+    /// Set flags after an ALU operation with carry/borrow input. `op` must
+    /// name an operation (see `update`).
     pub fn updateCarry(self: *LazyFlags, op: FlagOp, size: OpSize, result: u32, op1: u32, op2: u32, carry_in: u32) void {
+        std.debug.assert(op != .none);
         self.op = op;
         self.size = size;
         self.result = result;

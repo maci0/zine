@@ -420,8 +420,10 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
                 },
                 // Palette data is not stored (objects register `.none`);
                 // the buffer was zeroed above, which is the stub answer.
-                .Palette => {},
-                .Region => unreachable,
+                // Region likewise has no stored shape; its struct_size is 0
+                // above so this arm is unreachable today, but a guest-facing
+                // stub must not trap if that size ever becomes non-zero.
+                .Palette, .Region => {},
             }
         }
         return struct_size;
