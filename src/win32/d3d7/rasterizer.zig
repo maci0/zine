@@ -4,8 +4,9 @@
 //! applies perspective divide and viewport mapping, then rasterizes
 //! flat-shaded triangles with z-buffer depth testing.
 //!
-//! Hot paths use `inline` and `@Vector` SIMD. Vertex parsing is
-//! comptime-parameterised on `is_tl` to eliminate branches in the inner loop.
+//! Hot paths use `inline` and (except on x86, see transformVec4) `@Vector`
+//! SIMD. Vertex parsing is comptime-parameterised on `is_tl` to eliminate
+//! branches in the inner loop.
 
 const std = @import("std");
 const trace = @import("../../trace.zig");
@@ -53,8 +54,20 @@ pub fn clearZBuffer(depth: f32) void {
 
 const state = @import("state.zig");
 
-/// Transform a position through a 4×4 matrix using SIMD, returning homogeneous coords.
+/// Transform a position through a 4×4 matrix, returning homogeneous coords.
+/// On x86 (pentium, no SSE) `@reduce` scalarizes through x87 and its result
+/// varies with the caller's register allocation; use the sequential scalar
+/// form there (see dotSequential in state.zig). Elsewhere the vector form's
+/// sequential `@reduce` lowering matches the scalar reference bit-for-bit.
 inline fn transformVec4(m: [16]f32, v: Vec4) Vec4 {
+    if (comptime @import("builtin").target.cpu.arch == .x86) {
+        const va: [4]f32 = v;
+        var r: [4]f32 = undefined;
+        for (0..4) |col| {
+            r[col] = va[0] * m[col] + va[1] * m[4 + col] + va[2] * m[8 + col] + va[3] * m[12 + col];
+        }
+        return r;
+    }
     // Column vectors — each @reduce(.Add, v * col) is a SIMD dot product
     const c0: Vec4 = .{ m[0], m[4], m[8], m[12] };
     const c1: Vec4 = .{ m[1], m[5], m[9], m[13] };
