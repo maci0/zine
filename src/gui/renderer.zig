@@ -1204,11 +1204,13 @@ pub var on_page_setup_chosen: ?*const fn (i32, i32, i32, i32, i32, i32, i32) voi
 pub fn openFontDialog(face_name: []const u8, point_size: i32, bold: bool, italic: bool) void {
     switch (active_backend) {
         .web_ui => {
-            var buf: [512]u8 = undefined;
+            var esc_face: [512]u8 = undefined;
+            const f_len = jsonEscape(face_name, &esc_face);
+            var buf: [1024]u8 = undefined;
             const json = std.mem.print(
                 &buf,
                 "{{\"type\":\"open_font_dialog\",\"face\":\"{s}\",\"size\":{d},\"bold\":{},\"italic\":{}}}",
-                .{ face_name, point_size, bold, italic },
+                .{ esc_face[0..f_len], point_size, bold, italic },
             ) catch return;
             cacheReplace(&active_dialog, json);
             web_ui.pushMessage(json);
