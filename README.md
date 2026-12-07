@@ -42,6 +42,10 @@ promise between versions, so a breaking change takes the next minor.
 
 - `-Dfltk` builds again: it finds the FLTK 1.3 headers in Debian's `/usr/include/FL` as well as Arch's `/usr/include/fltk1.3/FL`, and compiles with glibc's fortify wrappers.
 - The x86_64 FLTK build no longer aborts with `buffer overflow detected` at startup. Linking libc turned on stack canaries, which read `fs:0x28` and broke once FS moved to the guest TEB.
+- `_except_handler3` stores an `EXCEPTION_POINTERS` pointer at `[EBP-14h]`, where `GetExceptionCode()` reads it, and no longer overwrites the SEH frame's Next link at `[EBP-10h]`. An exception whose first `__except` filter declined used to send the dispatcher down a broken chain, which crashed the x86_64 build (MSVC 6 `DUMPBIN /DISASM`).
+- On WASM, `LoadStringA` and `LoadStringW` find strings in the executable's own resources, so MSVC 6 `CL` prints its banner and usage again. The module handle reached them translated as if it were a pointer.
+- `LoadLibrary` looks up a bare DLL name such as `MSDIS110.DLL` along the search path instead of only in the current directory.
+- An `-Dexternal-stubs` build no longer hangs at startup: a DLL that imports itself (the stub `kernel32.dll` imports `KERNEL32.dll`) sent import resolution into endless recursion.
 
 ### 0.11.0 (2026-12-07)
 
@@ -1017,6 +1021,15 @@ zig build test-cli -Dhost       # also checks zine-host; requires Wasmer headers
 
 # FLTK smoke tests (requires Xvfb)
 ./tests/fltk_smoke.sh
+```
+
+CI has no fixtures, so these suites are not part of `tests/check.sh`. With the
+fixtures in place, run them in one go before a pull request that touches the
+loader, the Win32 stubs, or the x86 core:
+
+```sh
+# MSVC suite (native, native64, interpret) and FLTK smoke on a private Xvfb
+bash tests/fixture_check.sh
 ```
 
 ### Fuzzing the PE parsers

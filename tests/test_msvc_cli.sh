@@ -96,7 +96,7 @@ IS_WASM=false
 IS_EXTERNAL=false
 IS_NATIVE64=false
 WASM_RUNTIME=""     # "wasmtime", "wasmer", or "zine-host"
-WASM_RUNS_OUTPUT=false  # true when the runtime can run compiled exe output
+RUNS_OUTPUT=true  # false only where the runtime cannot run compiled exe output
 WASM_EXIT_MAX=255   # max exit code the runtime supports faithfully
 TIMEOUT_SECS=30
 case "$MODE" in
@@ -137,7 +137,6 @@ case "$MODE" in
         WASM_RUNTIME="wasmtime"
         WASM_EXIT_MAX=125  # wasmtime maps exit codes ≥126 to 1
         MODE_LABEL="WASM/wasmtime"
-        WASM_RUNS_OUTPUT=true  # runs compiled exe output; missing markers = regression
         TIMEOUT_SECS=60  # interpreter is slow; 30s flakes under load
         ;;
     --wasmer|wasmer)
@@ -145,6 +144,7 @@ case "$MODE" in
         WASM_RUNTIME="wasmer"
         WASM_EXIT_MAX=255  # wasmer passes all exit codes 0-255
         MODE_LABEL="WASM/wasmer"
+        RUNS_OUTPUT=false  # missing markers are reported as SKIP, not FAIL
         TIMEOUT_SECS=60
         ;;
     --zine-host|zinehost|zine_host)
@@ -152,7 +152,6 @@ case "$MODE" in
         WASM_RUNTIME="zine-host"
         WASM_EXIT_MAX=255  # wasmer passes all exit codes 0-255
         MODE_LABEL="WASM/zine-host"
-        WASM_RUNS_OUTPUT=true  # runs compiled exe output; missing markers = regression
         TIMEOUT_SECS=120  # wasmer JIT compile + interpreter; generous
         ;;
     --native|native|"")
@@ -754,8 +753,8 @@ if [ -f apitest.exe ]; then
     if grep -q "wlit-ok" api_out.txt 2>/dev/null && grep -q "global-ok" api_out.txt 2>/dev/null \
        && grep -q "lib-w:" api_out.txt 2>/dev/null && grep -q "cmdline-ok" api_out.txt 2>/dev/null; then
         pass "APITEST: run apitest.exe" "(wlit/global/envw/cmdline all ok)"
-    elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
-        # wasmtime runs compiled output, so missing markers here is a real
+    elif [ "$RUNS_OUTPUT" = "true" ]; then
+        # The runtime runs compiled output, so missing markers here is a real
         # regression (e.g. wide literals re-corrupting via mbtowc).
         fail "APITEST: run apitest.exe" "exit $rc, missing expected output ($(tail -3 api_out.txt 2>/dev/null | tr '\n' ' '))"
     else
@@ -1138,8 +1137,8 @@ if [ -f mbx_app.exe ]; then
     rc=$(run mbx_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./mbx_app.exe)
     if grep -q "mbx-check: ok" mbx_out.txt 2>/dev/null; then
         pass "MBX: run mbx_app.exe" "(MessageBoxA/W return IDOK, no hang)"
-    elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
-        # wasmtime runs compiled output, so missing markers is a real regression.
+    elif [ "$RUNS_OUTPUT" = "true" ]; then
+        # The runtime runs compiled output, so missing markers is a real regression.
         fail "MBX: run mbx_app.exe" "exit $rc, missing expected output ($(tail -3 mbx_out.txt 2>/dev/null | tr '\n' ' '))"
     else
         # Other runtimes cannot run compiled output yet — aspirational
@@ -1235,7 +1234,7 @@ if [ -f cctl_app.exe ]; then
         rc=$(run cctl_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./cctl_app.exe)
         if grep -q "cctl-check: ok" cctl_out.txt 2>/dev/null; then
             pass "CCTL: run cctl_app.exe" "(SB_SETTEXT + PBM_* round-trip, GETPOS=66)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "CCTL: run cctl_app.exe" "exit $rc, missing expected output ($(tail -3 cctl_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "CCTL: run cctl_app.exe" "(exit $rc, running compiled output not yet supported)"
@@ -1304,7 +1303,7 @@ if [ -f dlgt_app.exe ]; then
     rc=$(run dlgt_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./dlgt_app.exe)
     if grep -q "dlgt-check: ok" dlgt_out.txt 2>/dev/null; then
         pass "DLGT: run dlgt_app.exe" "(A/W text + int round-trip)"
-    elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+    elif [ "$RUNS_OUTPUT" = "true" ]; then
         fail "DLGT: run dlgt_app.exe" "exit $rc, missing expected output ($(tail -3 dlgt_out.txt 2>/dev/null | tr '\n' ' '))"
     else
         printf "  SKIP  %-35s %s\n" "DLGT: run dlgt_app.exe" "(exit $rc, running compiled output not yet supported)"
@@ -1370,12 +1369,12 @@ if [ -f cxt_app.obj ]; then
     fi
 fi
 if [ -f cxt_app.exe ]; then
-    no_gui=""
-    [ "$IS_WASM" = "false" ] && no_gui="--no-gui"
-    rc=$(run cxt_out.txt "${WINLOADER_CMD[@]}" ${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}} "$no_gui" ./cxt_app.exe)
+    no_gui=()
+    if [ "$IS_WASM" = "false" ]; then no_gui=(--no-gui); fi
+    rc=$(run cxt_out.txt "${WINLOADER_CMD[@]}" ${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}} ${no_gui[@]+"${no_gui[@]}"} ./cxt_app.exe)
     if grep -q "cxt-check: ok" cxt_out.txt 2>/dev/null; then
         pass "CXT: run cxt_app.exe" "(popup menu + flags, TrackPopupMenu non-blocking)"
-    elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+    elif [ "$RUNS_OUTPUT" = "true" ]; then
         fail "CXT: run cxt_app.exe" "exit $rc, missing expected output ($(tail -3 cxt_out.txt 2>/dev/null | tr '\n' ' '))"
     else
         printf "  SKIP  %-35s %s\n" "CXT: run cxt_app.exe" "(exit $rc, running compiled output not yet supported)"
@@ -1579,7 +1578,7 @@ if [ -f char_gui.exe ]; then
         rc=$(run char_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./char_gui.exe)
         if grep -q "char-check: ok" char_out.txt 2>/dev/null; then
             pass "CHAR: run char_gui.exe" "(WM_KEYDOWN -> WM_CHAR 'a')"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "CHAR: run char_gui.exe" "exit $rc, missing expected output ($(tail -3 char_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "CHAR: run char_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -1776,7 +1775,7 @@ if [ -f edit_gui.exe ]; then
         rc=$(run edit_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./edit_gui.exe)
         if grep -q "edit-check: ok" edit_out.txt 2>/dev/null; then
             pass "EDIT: run edit_gui.exe" "(WM_CHAR insert + GetWindowText round-trip)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "EDIT: run edit_gui.exe" "exit $rc, missing expected output ($(tail -3 edit_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "EDIT: run edit_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -1883,7 +1882,7 @@ if [ -f dlgkb_gui.exe ]; then
         rc=$(run dlgkb_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./dlgkb_gui.exe)
         if grep -q "dlgkb-check: ok" dlgkb_out.txt 2>/dev/null; then
             pass "DLGKB: run dlgkb_gui.exe" "(Tab/Enter/Escape dialog navigation)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "DLGKB: run dlgkb_gui.exe" "exit $rc, missing expected output ($(tail -3 dlgkb_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "DLGKB: run dlgkb_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -1997,7 +1996,7 @@ if [ -f fockey_gui.exe ]; then
         rc=$(run fockey_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./fockey_gui.exe)
         if grep -q "fockey-check: ok" fockey_out.txt 2>/dev/null; then
             pass "FOCKEY: run fockey_gui.exe" "(focused-EDIT typing + window title)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "FOCKEY: run fockey_gui.exe" "exit $rc, missing expected output ($(tail -3 fockey_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "FOCKEY: run fockey_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -2104,7 +2103,7 @@ if [ -f btnkey_gui.exe ]; then
         rc=$(run btnkey_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./btnkey_gui.exe)
         if grep -q "btnkey-check: ok" btnkey_out.txt 2>/dev/null; then
             pass "BTNKEY: run btnkey_gui.exe" "(Space/Enter activates focused button)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "BTNKEY: run btnkey_gui.exe" "exit $rc, missing expected output ($(tail -3 btnkey_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "BTNKEY: run btnkey_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -2214,7 +2213,7 @@ if [ -f chk_gui.exe ]; then
         rc=$(run chk_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./chk_gui.exe)
         if grep -q "chk-check: ok" chk_out.txt 2>/dev/null; then
             pass "CHK: run chk_gui.exe" "(BM_* state + auto checkbox/radio toggle)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "CHK: run chk_gui.exe" "exit $rc, missing expected output ($(tail -3 chk_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "CHK: run chk_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -2328,7 +2327,7 @@ if [ -f radgrp_gui.exe ]; then
         rc=$(run radgrp_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./radgrp_gui.exe)
         if grep -q "radgrp-check: ok" radgrp_out.txt 2>/dev/null; then
             pass "RADGRP: run radgrp_gui.exe" "(radio group exclusion)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "RADGRP: run radgrp_gui.exe" "exit $rc, missing expected output ($(tail -3 radgrp_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "RADGRP: run radgrp_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -2433,7 +2432,7 @@ if [ -f lst_gui.exe ]; then
         rc=$(run lst_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./lst_gui.exe)
         if grep -q "lst-check: ok" lst_out.txt 2>/dev/null; then
             pass "LST: run lst_gui.exe" "(LB_* item/cursor state)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "LST: run lst_gui.exe" "exit $rc, missing expected output ($(tail -3 lst_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "LST: run lst_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -2538,7 +2537,7 @@ if [ -f combo_gui.exe ]; then
         rc=$(run combo_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./combo_gui.exe)
         if grep -q "combo-check: ok" combo_out.txt 2>/dev/null; then
             pass "COMBO: run combo_gui.exe" "(CB_* item/cursor state)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "COMBO: run combo_gui.exe" "exit $rc, missing expected output ($(tail -3 combo_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "COMBO: run combo_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -2652,7 +2651,7 @@ if [ -f tab_gui.exe ]; then
         rc=$(run tab_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./tab_gui.exe)
         if grep -q "tab-check: ok" tab_out.txt 2>/dev/null; then
             pass "TAB: run tab_gui.exe" "(TCM_* item/cursor state)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "TAB: run tab_gui.exe" "exit $rc, missing expected output ($(tail -3 tab_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "TAB: run tab_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -2759,7 +2758,7 @@ if [ -f clr_gui.exe ]; then
         rc=$(run clr_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./clr_gui.exe)
         if grep -q "clr-check: ok" clr_out.txt 2>/dev/null; then
             pass "CLR: run clr_gui.exe" "(WM_CTLCOLOR delivered + brush accepted)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "CLR: run clr_gui.exe" "exit $rc, missing expected output ($(tail -3 clr_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "CLR: run clr_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -2881,7 +2880,7 @@ if [ -f lv_gui.exe ]; then
         rc=$(run lv_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./lv_gui.exe)
         if grep -q "lv-check: ok" lv_out.txt 2>/dev/null; then
             pass "LV: run lv_gui.exe" "(LVM_* item/selection state)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "LV: run lv_gui.exe" "exit $rc, missing expected output ($(tail -3 lv_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "LV: run lv_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -2996,7 +2995,7 @@ if [ -f tree_gui.exe ]; then
         rc=$(run tree_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./tree_gui.exe)
         if grep -q "tree-check: ok" tree_out.txt 2>/dev/null; then
             pass "TREE: run tree_gui.exe" "(TVM_* item/selection state)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "TREE: run tree_gui.exe" "exit $rc, missing expected output ($(tail -3 tree_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "TREE: run tree_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -3100,7 +3099,7 @@ if [ -f hdr_gui.exe ]; then
         rc=$(run hdr_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./hdr_gui.exe)
         if grep -q "hdr-check: ok" hdr_out.txt 2>/dev/null; then
             pass "HDR: run hdr_gui.exe" "(HDM_* item state)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "HDR: run hdr_gui.exe" "exit $rc, missing expected output ($(tail -3 hdr_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "HDR: run hdr_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -3481,7 +3480,7 @@ if [ -f rich_gui.exe ]; then
         rc=$(run rich_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./rich_gui.exe)
         if grep -q "rich-check: ok" rich_out.txt 2>/dev/null; then
             pass "RICH: run rich_gui.exe" "(RichEdit EM_* round-trip)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "RICH: run rich_gui.exe" "exit $rc, missing expected output ($(tail -3 rich_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "RICH: run rich_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -3591,7 +3590,7 @@ if [ -f gwt_gui.exe ]; then
         rc=$(run gwt_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./gwt_gui.exe)
         if grep -q "gwt-check: ok" gwt_out.txt 2>/dev/null; then
             pass "GWT: run gwt_gui.exe" "(control text read-back)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "GWT: run gwt_gui.exe" "exit $rc, missing expected output ($(tail -3 gwt_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "GWT: run gwt_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -4126,7 +4125,7 @@ if [ -f udt_gui.exe ]; then
         rc=$(run udt_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./udt_gui.exe)
         if grep -q "udt-check: ok" udt_out.txt 2>/dev/null; then
             pass "UDT: run udt_gui.exe" "(UDM_/TBM_/DTM_ state round-trip)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "UDT: run udt_gui.exe" "exit $rc, missing expected output ($(tail -3 udt_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "UDT: run udt_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -4239,7 +4238,7 @@ if [ -f mta_gui.exe ]; then
         rc=$(run mta_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./mta_gui.exe)
         if grep -q "mta-check: ok" mta_out.txt 2>/dev/null; then
             pass "MTA: run mta_gui.exe" "(MCM_/TTM_/ACM_ state round-trip)"
-        elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+        elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "MTA: run mta_gui.exe" "exit $rc, missing expected output ($(tail -3 mta_out.txt 2>/dev/null | tr '\n' ' '))"
         else
             printf "  SKIP  %-35s %s\n" "MTA: run mta_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -4313,7 +4312,7 @@ if [ -f std_gui.exe ]; then
     rc=$(run std_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./std_gui.exe)
     if grep -q "std-check: ok" std_out.txt 2>/dev/null; then
         pass "STD: run std_gui.exe" "(stdio flush/reopen + read-back round-trip)"
-    elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+    elif [ "$RUNS_OUTPUT" = "true" ]; then
         fail "STD: run std_gui.exe" "exit $rc, missing expected output ($(tail -3 std_out.txt 2>/dev/null | tr '\n' ' '))"
     else
         printf "  SKIP  %-35s %s\n" "STD: run std_gui.exe" "(exit $rc, running compiled output not yet supported)"
@@ -4369,7 +4368,7 @@ if [ -f regapp.exe ]; then
     rc=$(run reg_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./regapp.exe)
     if grep -q "reg-check: ok" reg_out.txt 2>/dev/null; then
         pass "REG: run regapp.exe" "(per-app registry override)"
-    elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
+    elif [ "$RUNS_OUTPUT" = "true" ]; then
         fail "REG: run regapp.exe" "exit $rc, missing expected output ($(tail -3 reg_out.txt 2>/dev/null | tr '\n' ' '))"
     else
         printf "  SKIP  %-35s %s\n" "REG: run regapp.exe" "(exit $rc, running compiled output not yet supported)"
@@ -4440,8 +4439,8 @@ if [ -f res_app.exe ]; then
     rc=$(run res_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./res_app.exe)
     if grep -q "res-check: ok" res_out.txt 2>/dev/null; then
         pass "RES: run res_app.exe" "(LoadStringA 1/2/20 all resolve)"
-    elif [ "$WASM_RUNS_OUTPUT" = "true" ]; then
-        # wasmtime runs compiled output, so missing markers here is a real
+    elif [ "$RUNS_OUTPUT" = "true" ]; then
+        # The runtime runs compiled output, so missing markers here is a real
         # regression in the string-table resource pipeline.
         fail "RES: run res_app.exe" "exit $rc, missing expected output ($(tail -3 res_out.txt 2>/dev/null | tr '\n' ' '))"
     else
