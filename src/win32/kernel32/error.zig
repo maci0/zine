@@ -260,11 +260,16 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
                 // the interpreted handler can read them.
                 const except_mod = @import("../msvcrt/except.zig");
                 const teb_mod = @import("../teb_layout.zig");
+                // Reused buffers: a fresh pair per handler walk bumped the
+                // never-rewinding guest heap cursor on every exception, so an
+                // app raising exceptions in a loop exhausted it. Sequential
+                // walks share one copy (the handler runs to completion or
+                // jumps away before the next dispatch).
                 var rec_va: u32 = 0;
                 var ctx_va: u32 = 0;
                 if (x86_memory.guest_memory) |gmem| {
-                    rec_va = gmem.guestAlloc(@sizeOf(EXCEPTION_RECORD));
-                    ctx_va = gmem.guestAlloc(@sizeOf(CONTEXT));
+                    rec_va = except_mod.sehRecordVa();
+                    ctx_va = except_mod.sehContextVa();
                     if (gmem.writeSlice(rec_va, @sizeOf(EXCEPTION_RECORD))) |dst| {
                         @memcpy(dst, @as([*]const u8, @ptrCast(rec))[0..@sizeOf(EXCEPTION_RECORD)]);
                     }
