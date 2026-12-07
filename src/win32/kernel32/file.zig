@@ -96,6 +96,29 @@ pub fn GetFileType(hFile: usize) callconv(w32cc.WINAPI) u32 {
     return w32.FILE_TYPE_DISK;
 }
 
+/// Unix nanoseconds to FILETIME ticks, clamped to the representable span
+/// (1601-01-01 through the last valid FILETIME). Shared by every stub that
+/// surfaces a host file stamp so an out-of-range stamp saturates instead of
+/// failing the call or wrapping into a wrong-era date.
+fn unixNsToFileTimeTicks(ns: i128) u64 {
+    const win_offset: i128 = 11644473600 * 10_000_000;
+    return @intCast(std.math.clamp(@divFloor(ns, 100) + win_offset, 0, std.math.maxInt(i64)));
+}
+
+fn fileTimeFromNs(ns: i128) w32.FILETIME {
+    const ticks = unixNsToFileTimeTicks(ns);
+    return .{ .dwLowDateTime = @intCast(ticks & 0xFFFFFFFF), .dwHighDateTime = @intCast(ticks >> 32) };
+}
+
+/// Stamp a WIN32_FIND_DATAA from a host stat: creation from ctime, access
+/// from atime when reported, write from mtime. Without this the find APIs
+/// handed back 1601-01-01 for every file.
+fn stampFindData(find_data: *align(1) w32.WIN32_FIND_DATAA, st: std.Io.File.Stat) void {
+    find_data.ftCreationTime = fileTimeFromNs(st.ctime.nanoseconds);
+    if (st.atime) |atime| find_data.ftLastAccessTime = fileTimeFromNs(atime.nanoseconds);
+    find_data.ftLastWriteTime = fileTimeFromNs(st.mtime.nanoseconds);
+}
+
 /// Retrieves file information for the specified file.
 /// Implementation status: Partially implemented
 pub fn GetFileInformationByHandle(hFile: usize, file_info: *w32.BY_HANDLE_FILE_INFORMATION) callconv(w32cc.WINAPI) i32 {
@@ -111,6 +134,9 @@ pub fn GetFileInformationByHandle(hFile: usize, file_info: *w32.BY_HANDLE_FILE_I
             file_info.nFileSizeLow = @intCast(stat.size & 0xFFFFFFFF);
             file_info.nNumberOfLinks = 1;
             file_info.nFileIndexLow = @as(u32, @bitCast(@as(i32, @intCast(stat.inode))));
+            file_info.ftCreationTime = fileTimeFromNs(stat.ctime.nanoseconds);
+            if (stat.atime) |atime| file_info.ftLastAccessTime = fileTimeFromNs(atime.nanoseconds);
+            file_info.ftLastWriteTime = fileTimeFromNs(stat.mtime.nanoseconds);
 
             return 1;
         }
@@ -993,6 +1019,46 @@ fn matchWildcard(name: []const u8, pattern: []const u8) bool {
     return std.ascii.eqlIgnoreCase(name, pattern);
 }
 
+/// Raw statx of one entry name relative to the open search directory
+/// (Linux scan path; std.Io touches TLS there). Null when the entry cannot
+/// be stat'd, in which case the find record simply carries no stamp.
+fn statFindEntry(dir_fd: i32, name: []const u8) ?std.Io.File.Stat {
+    if (comptime builtin.target.os.tag != .linux) return null;
+    if (name.len >= std.posix.PATH_MAX) return null;
+    var nt_buf: [std.posix.PATH_MAX]u8 = undefined;
+    @memcpy(nt_buf[0..name.len], name);
+    nt_buf[name.len] = 0;
+    const linux = std.os.linux;
+    var stx = std.mem.zeroes(linux.Statx);
+    const request: linux.STATX = .{ .TYPE = true, .MODE = true, .ATIME = true, .MTIME = true, .CTIME = true, .INO = true, .SIZE = true, .NLINK = true, .BLOCKS = true };
+    const rc = linux.statx(dir_fd, @ptrCast(&nt_buf), 0, request, &stx);
+    if (@as(isize, @bitCast(rc)) < 0) return null;
+    const check: linux.STATX = .{ .TYPE = true, .MODE = true, .ATIME = false, .MTIME = true, .CTIME = true, .INO = true, .SIZE = true, .NLINK = true, .BLOCKS = false };
+    const actual: u32 = @bitCast(stx.mask);
+    const wanted: u32 = @bitCast(check);
+    if ((actual | wanted) != actual) return null;
+    return .{
+        .inode = stx.ino,
+        .nlink = stx.nlink,
+        .size = stx.size,
+        .permissions = .fromMode(stx.mode),
+        .kind = switch (stx.mode & linux.S.IFMT) {
+            linux.S.IFDIR => .directory,
+            linux.S.IFCHR => .character_device,
+            linux.S.IFBLK => .block_device,
+            linux.S.IFREG => .file,
+            linux.S.IFIFO => .named_pipe,
+            linux.S.IFLNK => .sym_link,
+            linux.S.IFSOCK => .unix_domain_socket,
+            else => .unknown,
+        },
+        .atime = if (!stx.mask.ATIME) null else .{ .nanoseconds = @intCast(@as(i128, stx.atime.sec) * std.time.ns_per_s + stx.atime.nsec) },
+        .mtime = .{ .nanoseconds = @intCast(@as(i128, stx.mtime.sec) * std.time.ns_per_s + stx.mtime.nsec) },
+        .ctime = .{ .nanoseconds = @intCast(@as(i128, stx.ctime.sec) * std.time.ns_per_s + stx.ctime.nsec) },
+        .block_size = if (stx.mask.BLOCKS) stx.blksize else 1,
+    };
+}
+
 /// Searches a directory for a file or subdirectory with a name that matches a specific name.
 /// Implementation status: Partially implemented
 pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.WIN32_FIND_DATAA) callconv(w32cc.WINAPI) usize {
@@ -1128,6 +1194,8 @@ pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.W
 
         find_data.dwFileAttributes = if (st.kind == .directory) w32.FILE_ATTRIBUTE_DIRECTORY else w32.FILE_ATTRIBUTE_NORMAL;
         find_data.nFileSizeLow = @intCast(st.size & 0xFFFFFFFF);
+        find_data.nFileSizeHigh = @intCast(st.size >> 32);
+        stampFindData(find_data, st);
 
         // Copy just the filename, not the full path
         const fname = if (has_slash) fixed_buf[last_slash + 1 .. len] else fixed_slice;
@@ -1163,6 +1231,21 @@ pub fn FindNextFileA(hFindFile: usize, lpFindFileData_ptr: *align(1) w32.WIN32_F
     const find_data = lpFindFileData_ptr;
     find_data.* = .{};
     find_data.dwFileAttributes = if (state.entry_is_dir[i]) w32.FILE_ATTRIBUTE_DIRECTORY else w32.FILE_ATTRIBUTE_NORMAL;
+    // stat by name relative to the search dir: the collected list carries
+    // names only, and a 1601 write time breaks guest age sorts.
+    if (state.raw_dir_fd >= 0) {
+        if (statFindEntry(state.raw_dir_fd, name)) |entry_st| {
+            find_data.nFileSizeLow = @intCast(entry_st.size & 0xFFFFFFFF);
+            find_data.nFileSizeHigh = @intCast(entry_st.size >> 32);
+            stampFindData(find_data, entry_st);
+        }
+    } else if (state.dir) |sd| {
+        if ((sd.statFile(runtime.io(), name, .{}) catch null)) |entry_st| {
+            find_data.nFileSizeLow = @intCast(entry_st.size & 0xFFFFFFFF);
+            find_data.nFileSizeHigh = @intCast(entry_st.size >> 32);
+            stampFindData(find_data, entry_st);
+        }
+    }
     const copy_len = @min(name.len, 259);
     @memcpy(find_data.cFileName[0..copy_len], name[0..copy_len]);
     find_data.cFileName[copy_len] = 0;
@@ -1402,26 +1485,24 @@ pub fn FlushFileBuffers(hFile: usize) callconv(w32cc.WINAPI) i32 {
 pub fn GetFileTime(hFile: usize, lpCreationTime: usize, lpLastAccessTime: usize, lpLastWriteTime: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetFileTime({x})\n", .{hFile});
 
-    // Get current time as FILETIME
+    // Fallback stamp when stat is unavailable: now, clamped into the
+    // FILETIME range the same way kernel32/time.zig clamps its clock, so a
+    // pre-1601 or past-30828 host clock cannot fail the whole call.
     const unix_ns = runtime.nanoTimestamp();
     const win_offset: i128 = 11644473600 * 10_000_000;
-    const filetime = std.math.cast(u64, @divFloor(unix_ns, 100) + win_offset) orelse {
-        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
-        return 0;
-    };
+    const filetime: u64 = @intCast(std.math.clamp(@divFloor(unix_ns, 100) + win_offset, 0, std.math.maxInt(i64)));
     const low: u32 = @intCast(filetime & 0xFFFFFFFF);
     const high: u32 = @intCast(filetime >> 32);
 
-    // Try to get actual file times from stat
+    // Try to get actual file times from stat. An mtime outside the FILETIME
+    // span (before 1601 or past year 30828) clamps to the nearest edge
+    // instead of failing: the file exists, only its stamp is out of range.
     const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
     const file = host_io.fileFromFd(fd);
     var actual_low = low;
     var actual_high = high;
     if (host_io.statFile(file)) |st| {
-        const mtime_ft = std.math.cast(u64, @divFloor(st.mtime.nanoseconds, 100) + win_offset) orelse {
-            kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
-            return 0;
-        };
+        const mtime_ft: u64 = @intCast(std.math.clamp(@divFloor(st.mtime.nanoseconds, 100) + win_offset, 0, std.math.maxInt(i64)));
         actual_low = @intCast(mtime_ft & 0xFFFFFFFF);
         actual_high = @intCast(mtime_ft >> 32);
     }
@@ -1747,6 +1828,25 @@ test "GetFileTime preserves file timestamps before the Unix epoch" {
         try std.testing.expectEqual(@as(i32, 1), GetFileTime(@intCast(file.handle), 0, 0, @intFromPtr(&ft)));
         try std.testing.expectEqual(sample.ticks, @as(u64, ft.dwHighDateTime) << 32 | ft.dwLowDateTime);
     }
+}
+
+test "stampFindData carries the host mtime, not the 1601 epoch" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(runtime.io(), "dated.bin", .{});
+    defer host_io.closeFile(file);
+    // 2024-02-29T00:00:00Z in ns; ticks = (unix_secs + offset) * 10^7.
+    try file.setTimestamps(runtime.io(), .{
+        .modify_timestamp = .{ .new = .{ .nanoseconds = 1_709_164_800_000_000_000 } },
+    });
+    const st = host_io.statFile(file) orelse return error.TestUnexpectedResult;
+    var fd: w32.WIN32_FIND_DATAA = .{};
+    stampFindData(&fd, st);
+    const write_ticks = @as(u64, fd.ftLastWriteTime.dwHighDateTime) << 32 | fd.ftLastWriteTime.dwLowDateTime;
+    try std.testing.expectEqual(@as(u64, (1_709_164_800 + 11644473600) * 10_000_000), write_ticks);
+    // Out-of-range stamps saturate at the FILETIME edges, never wrap.
+    try std.testing.expectEqual(@as(u64, 0), unixNsToFileTimeTicks(-(11644473601_000_000_000)));
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(i64)), unixNsToFileTimeTicks(std.math.maxInt(i128) / 2));
 }
 
 test "CloseHandle frees file mapping slots" {

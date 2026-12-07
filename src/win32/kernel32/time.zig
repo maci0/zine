@@ -145,6 +145,15 @@ pub fn GetTickCount() callconv(w32cc.WINAPI) u32 {
     return @intCast(runtime.monoMilliTimestamp() & 0xFFFFFFFF);
 }
 
+/// 64-bit tick count. The 32-bit GetTickCount wraps every 49.7 days, so a
+/// guest measuring a longer uptime or a multi-week elapsed interval needs
+/// this form; it reads the same monotonic clock so the two agree modulo
+/// 2^32.
+/// Implementation status: Partially implemented
+pub fn GetTickCount64() callconv(w32cc.WINAPI) u64 {
+    return @bitCast(runtime.monoMilliTimestamp());
+}
+
 /// Implementation status: Partially implemented
 pub fn Sleep(dwMilliseconds: u32) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("KERNEL32: Sleep({d})\n", .{dwMilliseconds});
@@ -254,6 +263,53 @@ pub fn FileTimeToSystemTime(lpFileTime: usize, lpSystemTime: usize) callconv(w32
     st.wSecond = @intCast(secs_into_day % 60);
     st.wMilliseconds = @intCast(remaining_100ns / 10_000);
     return 1; // TRUE
+}
+
+/// Converts a FILETIME to the packed DOS date/time pair used by FAT-era
+/// file formats: date bits hold years since 1980, month and day; time bits
+/// hold hour, minute and seconds/2. The format spans 1980-01-01 to
+/// 2107-12-31 with two-second resolution, so an odd second truncates and a
+/// FILETIME outside the span fails without touching the outputs (the same
+/// leave-untouched-on-failure contract as FileTimeToSystemTime).
+/// Implementation status: Partially implemented
+pub fn FileTimeToDosDateTime(lpFileTime: usize, lpDosDate: usize, lpDosTime: usize) callconv(w32cc.WINAPI) i32 {
+    if (lpFileTime == 0 or lpDosDate == 0 or lpDosTime == 0) return 0;
+    const ft = @as(*const w32.FILETIME, @ptrFromInt(lpFileTime));
+    const total_100ns: u64 = (@as(u64, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    if (total_100ns > std.math.maxInt(i64)) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    const unix_secs: i64 = @as(i64, @intCast(@as(i128, total_100ns / 10_000_000) - filetime_epoch_offset_secs));
+    const days = @divFloor(unix_secs, 86400);
+    const cd = civil_time.civilFromDays(days);
+    if (cd.year < 1980 or cd.year > 2107) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    const secs_into_day: u17 = @intCast(@mod(unix_secs, 86400));
+    const dos_date: u16 = @intCast(((cd.year - 1980) << 9) | (cd.month << 5) | cd.day);
+    const dos_time: u16 = @intCast((@as(u17, secs_into_day / 3600) << 11) | ((secs_into_day / 60) % 60 << 5) | ((secs_into_day % 60) / 2));
+    @as(*u16, @ptrFromInt(lpDosDate)).* = dos_date;
+    @as(*u16, @ptrFromInt(lpDosTime)).* = dos_time;
+    return 1; // TRUE
+}
+
+/// Inverse of FileTimeToDosDateTime. The packed fields are validated against
+/// the real calendar (2023-02-29 fails, 2024-02-29 passes) by delegating to
+/// SystemTimeToFileTime, which leaves the output untouched on failure.
+/// Implementation status: Partially implemented
+pub fn DosDateTimeToFileTime(wDosDate: u16, wDosTime: u16, lpFileTime: usize) callconv(w32cc.WINAPI) i32 {
+    if (lpFileTime == 0) return 0;
+    const st: w32.SYSTEMTIME = .{
+        .wYear = @intCast(1980 + (wDosDate >> 9)),
+        .wMonth = @intCast((wDosDate >> 5) & 0xF),
+        .wDay = @intCast(wDosDate & 0x1F),
+        .wHour = @intCast(wDosTime >> 11),
+        .wMinute = @intCast((wDosTime >> 5) & 0x3F),
+        .wSecond = @intCast(@as(u16, wDosTime & 0x1F) * 2),
+    };
+    return SystemTimeToFileTime(@intFromPtr(&st), lpFileTime);
 }
 
 /// Implementation status: Partially implemented
@@ -415,6 +471,50 @@ test "Unix nanoseconds convert to FILETIME ticks, including a pre-epoch clock" {
     const ft_hi: u64 = unixNsToFileTime(leap_ns + 999_999_999);
     try testing.expect(ft_hi > ft_lo);
     try testing.expectEqual(@as(u64, 9_999_999), ft_hi - ft_lo);
+}
+
+test "GetTickCount64 agrees with GetTickCount modulo 2^32" {
+    const wide = GetTickCount64();
+    const narrow = GetTickCount();
+    try testing.expectEqual(@as(u32, @truncate(wide)), narrow);
+    try testing.expect(GetTickCount64() >= wide);
+}
+
+test "DOS date/time round trip, odd-second truncation and range" {
+    const st: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDay = 29, .wHour = 23, .wMinute = 59, .wSecond = 59 };
+    const ft = fileTimeOf(st);
+    var dos_date: u16 = 0;
+    var dos_time: u16 = 0;
+    try testing.expectEqual(@as(i32, 1), FileTimeToDosDateTime(@intFromPtr(&ft), @intFromPtr(&dos_date), @intFromPtr(&dos_time)));
+    try testing.expectEqual(@as(u16, ((2024 - 1980) << 9) | (2 << 5) | 29), dos_date);
+    try testing.expectEqual(@as(u16, (23 << 11) | (59 << 5) | 29), dos_time);
+    var back: w32.FILETIME = .{};
+    try testing.expectEqual(@as(i32, 1), DosDateTimeToFileTime(dos_date, dos_time, @intFromPtr(&back)));
+    const back_st = systemTimeOf(back);
+    try testing.expectEqual(@as(u16, 59), back_st.wSecond + 1);
+    try testing.expectEqual(@as(u16, 2024), back_st.wYear);
+
+    const saved_error = kernel32_error.GetLastError();
+    defer kernel32_error.SetLastError(saved_error);
+    for ([_]w32.SYSTEMTIME{
+        .{ .wYear = 1979, .wMonth = 12, .wDay = 31, .wHour = 23, .wMinute = 59, .wSecond = 59 },
+        .{ .wYear = 2108, .wMonth = 1, .wDay = 1 },
+    }) |bad| {
+        const bad_ft = fileTimeOf(bad);
+        var sd: u16 = 0xBEEF;
+        var stm: u16 = 0xCAFE;
+        kernel32_error.SetLastError(0);
+        try testing.expectEqual(@as(i32, 0), FileTimeToDosDateTime(@intFromPtr(&bad_ft), @intFromPtr(&sd), @intFromPtr(&stm)));
+        try testing.expectEqual(ERROR_INVALID_PARAMETER, kernel32_error.GetLastError());
+        try testing.expectEqual(@as(u16, 0xBEEF), sd);
+        try testing.expectEqual(@as(u16, 0xCAFE), stm);
+    }
+
+    const bad_date: u16 = @intCast(((2023 - 1980) << 9) | (2 << 5) | 29);
+    var out: w32.FILETIME = .{ .dwLowDateTime = 7, .dwHighDateTime = 9 };
+    try testing.expectEqual(@as(i32, 0), DosDateTimeToFileTime(bad_date, 0, @intFromPtr(&out)));
+    try testing.expectEqual(@as(u32, 7), out.dwLowDateTime);
+    try testing.expectEqual(@as(u32, 9), out.dwHighDateTime);
 }
 
 test "GetLocalTime and GetSystemTime agree (UTC guest clock policy)" {

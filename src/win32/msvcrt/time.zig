@@ -21,21 +21,28 @@ const Tm = extern struct {
 };
 var localtime_result: Tm = .{};
 
-fn fillTm(tm: *Tm, ts: u64) void {
-    const epoch_secs = std.time.epoch.EpochSeconds{ .secs = ts };
-    const epoch_day = epoch_secs.getEpochDay();
-    const year_day = epoch_day.calculateYearDay();
-    const month_day = year_day.calculateMonthDay();
-    const day_secs = epoch_secs.getDaySeconds();
+/// Broken-down conversion for a signed time_t. EpochSeconds takes an
+/// unsigned count, so split with floor division and feed the civil helpers:
+/// unsigned count, so split with floor division and feed the civil helpers:
+/// -1s is 1969-12-31 23:59:59, not the epoch. The instant is clamped to the
+/// years tm_year (i32) can hold so a wild 64-bit input cannot trap the casts.
+fn fillTmSigned(tm: *Tm, ts_in: i64) void {
+    const min_ts: i64 = civil_time.daysFromCivil(std.math.minInt(i32) + 1900, 1, 1) * 86400;
+    const max_ts: i64 = civil_time.daysFromCivil(std.math.maxInt(i32) + 1900, 12, 31) * 86400 + 86399;
+    const ts = std.math.clamp(ts_in, min_ts, max_ts);
+    const days = @divFloor(ts, 86400);
+    const secs_into_day: u17 = @intCast(@mod(ts, 86400));
+    const cd = civil_time.civilFromDays(days);
+    const jan1_days = civil_time.daysFromCivil(cd.year, 1, 1);
     tm.* = .{
-        .tm_sec = @intCast(day_secs.getSecondsIntoMinute()),
-        .tm_min = @intCast(day_secs.getMinutesIntoHour()),
-        .tm_hour = @intCast(day_secs.getHoursIntoDay()),
-        .tm_mday = @intCast(month_day.day_index + 1),
-        .tm_mon = @intCast(@backingInt(month_day.month) - 1),
-        .tm_year = @as(i32, @intCast(year_day.year)) - 1900,
-        .tm_wday = @intCast((epoch_day.day + 4) % 7),
-        .tm_yday = @intCast(year_day.day),
+        .tm_sec = @intCast(secs_into_day % 60),
+        .tm_min = @intCast((secs_into_day / 60) % 60),
+        .tm_hour = @intCast(secs_into_day / 3600),
+        .tm_mday = @intCast(cd.day),
+        .tm_mon = @intCast(cd.month - 1),
+        .tm_year = @as(i32, @intCast(cd.year)) - 1900,
+        .tm_wday = @intCast(@mod(days + 4, 7)),
+        .tm_yday = @intCast(days - jan1_days),
         .tm_isdst = 0,
     };
 }
@@ -53,11 +60,9 @@ pub fn time(time_out: ?*i32) callconv(.c) i32 {
 
 /// Convert time_t to struct tm as local time.
 pub fn localtime(time_in: *const i32) callconv(.c) *Tm {
-    const raw = time_in.*;
-    // Negative times (pre-1970, or the -1 error sentinel) clamp to the epoch
-    // like ctime() below; a plain @intCast to u64 would panic on safe builds.
-    const ts: u64 = if (raw >= 0) @intCast(raw) else 0;
-    fillTm(&localtime_result, ts);
+    // Signed broken-down conversion: -1 is 1969-12-31 23:59:59, the same
+    // instant mktime of that tm returns, so the pair round-trips pre-epoch.
+    fillTmSigned(&localtime_result, time_in.*);
     return &localtime_result;
 }
 
@@ -70,9 +75,7 @@ const mon_names = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul"
 pub fn ctime(time_in: ?*const i32) callconv(.c) [*]const u8 {
     var tm: Tm = .{};
     if (time_in) |p| {
-        const raw = p.*;
-        const ts: u64 = if (raw >= 0) @intCast(raw) else 0;
-        fillTm(&tm, ts);
+        fillTmSigned(&tm, p.*);
     }
     const wday: usize = @intCast(@mod(tm.tm_wday, 7));
     const mon: usize = @intCast(@mod(tm.tm_mon, 12));
@@ -150,8 +153,13 @@ pub fn mktime(tm: *Tm) callconv(.c) i32 {
 
     const total_secs = total_days * 86400 + @as(i64, tm.tm_hour) * 3600 + @as(i64, tm.tm_min) * 60 + @as(i64, tm.tm_sec);
 
-    if (total_secs < 0 or total_secs > 0x7FFFFFFF) return -1;
-    fillTm(tm, @intCast(total_secs));
+    // The 32-bit mktime return is a signed time_t: values from
+    // 1901-12-13 to 2038-01-19 are representable (negative results before
+    // 1970 included), so only out-of-range results fail with -1. Clamping
+    // every pre-epoch date to -1 made 1969-01-01 indistinguishable from
+    // failure and broke round trips through localtime.
+    if (total_secs < std.math.minInt(i32) or total_secs > std.math.maxInt(i32)) return -1;
+    fillTmSigned(tm, total_secs);
     return @intCast(total_secs);
 }
 
@@ -229,16 +237,15 @@ var tm64_buf: [64]u8 = @as([64]u8, @splat(0));
 /// Implementation status: Partially implemented
 pub fn localtime64(t: usize) callconv(.c) *[64]u8 {
     // A null time pointer yields the epoch, matching the 32-bit localtime.
-    // The 64-bit time_t keeps dates past the 2038 32-bit limit, so the value
-    // is read as i64 and clamped to 0 rather than truncated.
-    var ts: u64 = 0;
+    // The 64-bit time_t keeps dates past the 2038 32-bit limit and before
+    // 1970, so the value is read as i64 and broken down signed.
+    var ts: i64 = 0;
     if (t != 0) {
         const src: *align(1) const i64 = @ptrFromInt(trace.addr(t));
-        const raw = src.*;
-        ts = if (raw >= 0) @intCast(raw) else 0;
+        ts = src.*;
     }
     var tm: Tm = .{};
-    fillTm(&tm, ts);
+    fillTmSigned(&tm, ts);
     // On WASM, allocate in guest memory so x86 can dereference
     const stub_common = @import("../shared.zig");
     if (x86_memory.guest_memory != null) {
@@ -344,10 +351,11 @@ test "mktime updates normalized fields across leap days and year boundaries" {
 }
 
 test "mktime rejects dates outside time_t and leaves tm untouched" {
-    // Before the epoch and past the 32-bit time_t ceiling both fail with -1,
-    // and the caller's struct is not partially normalized.
+    // Past the 32-bit time_t ceiling on either side fails with -1, and the
+    // caller's struct is not partially normalized. Pre-epoch dates inside
+    // the range (1969-01-01 below) are valid signed time_t values.
     const cases = [_]Tm{
-        .{ .tm_mday = 31, .tm_mon = 11, .tm_year = 69, .tm_hour = 23, .tm_isdst = -1 },
+        .{ .tm_mday = 13, .tm_mon = 11, .tm_year = 1, .tm_hour = 20, .tm_min = 45, .tm_sec = 51 },
         .{ .tm_mday = 1, .tm_mon = 0, .tm_year = 200 },
     };
     for (cases) |input| {
@@ -388,12 +396,14 @@ test "localtime64 converts timestamps the 32-bit time_t cannot hold" {
     try testing.expectEqual(@as(i32, 1), null_tm.tm_mday);
     try testing.expectEqual(@as(i32, 4), null_tm.tm_wday);
 
-    // Pre-epoch times clamp to the epoch instead of wrapping into a far-future year.
+    // Pre-epoch times break down to their real civil date, not the epoch.
     const before: i64 = -86400;
     const old_tm = tm64Of(&before);
-    try testing.expectEqual(@as(i32, 70), old_tm.tm_year);
-    try testing.expectEqual(@as(i32, 1), old_tm.tm_mday);
+    try testing.expectEqual(@as(i32, 69), old_tm.tm_year);
+    try testing.expectEqual(@as(i32, 11), old_tm.tm_mon);
+    try testing.expectEqual(@as(i32, 31), old_tm.tm_mday);
     try testing.expectEqual(@as(i32, 0), old_tm.tm_hour);
+    try testing.expectEqual(@as(i32, 3), old_tm.tm_wday); // Wednesday
 }
 
 test "localtime64 keeps tm_isdst at 0 on the UTC guest clock" {

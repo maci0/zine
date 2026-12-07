@@ -82,8 +82,9 @@ pub fn main(init: std.process.Init) !void {
 
     for (targets) |target| {
         // Each target gets its own window so the first one cannot use up the
-        // whole budget.
-        const deadline = std.Io.Timestamp.now(io, .real).nanoseconds +
+        // whole budget. Duration budget on the monotonic clock: a wall-clock
+        // step (NTP correction, manual set) must not extend or truncate it.
+        const deadline = std.Io.Timestamp.now(io, .awake).nanoseconds +
             @as(i128, fuzz_options.fuzz_seconds) * std.time.ns_per_s;
         var cases = try gpa.alloc([]const u8, target.seeds.len + extra.items.len);
         defer gpa.free(cases);
@@ -92,7 +93,7 @@ pub fn main(init: std.process.Init) !void {
 
         var executed: u64 = 0;
         var failures: u64 = 0;
-        while (std.Io.Timestamp.now(io, .real).nanoseconds < deadline) {
+        while (std.Io.Timestamp.now(io, .awake).nanoseconds < deadline) {
             for (cases) |case| {
                 const input = mutation.loadSeed(&buffer, case);
                 _ = arena_state.reset(.retain_capacity);
