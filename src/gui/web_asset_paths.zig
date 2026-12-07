@@ -10,10 +10,13 @@
 //! each asset's bytes are rewritten with the digests of the ones already
 //! listed. The document is last because it names the script.
 //!
-//! `precompress` marks the assets worth a gzip variant. An icon is a few
-//! hundred bytes of already-compact markup, and the server sends whichever of
-//! the two representations is smaller, so compressing one only grows the
-//! binary.
+//! `precompress` marks the assets worth a gzip variant. Only the document,
+//! stylesheet and scripts qualify: they are the bytes every visit transfers
+//! before it can paint or run. The icons under `assets/` are not listed at
+//! all: each is a few hundred bytes and is inlined as a `data:` URI in the
+//! document or script that draws it, so a first paint needs no icon request
+//! and a later one needs none either. Inlining costs about 2.5 KiB more
+//! compressed on the critical path and removes a request per icon.
 
 pub const Asset = struct {
     /// Path under `src/gui`, and the name the build's options module carries
@@ -27,17 +30,6 @@ pub const Asset = struct {
 };
 
 pub const assets = [_]Asset{
-    // Icons first: the script names them by digest, and its own digest covers
-    // the rewritten names.
-    .{ .path = "assets/back.svg", .precompress = false, .digested_url = true },
-    .{ .path = "assets/up.svg", .precompress = false, .digested_url = true },
-    .{ .path = "assets/folder.svg", .precompress = false, .digested_url = true },
-    .{ .path = "assets/file.svg", .precompress = false, .digested_url = true },
-    .{ .path = "assets/exe.svg", .precompress = false, .digested_url = true },
-    .{ .path = "assets/gb.svg", .precompress = false, .digested_url = true },
-    .{ .path = "assets/desktop.svg", .precompress = false, .digested_url = true },
-    .{ .path = "assets/favicon.svg", .precompress = false, .digested_url = true },
-    .{ .path = "assets/start.svg", .precompress = false, .digested_url = true },
     .{ .path = "app.js", .precompress = true, .digested_url = true },
     .{ .path = "win2k.css", .precompress = true, .digested_url = true },
     .{ .path = "van.min.js", .precompress = true, .digested_url = true },
