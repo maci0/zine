@@ -1126,8 +1126,8 @@ an existing MSVC 6.0 installation at `tools/MSVC600/`, including `VC98/Bin`,
 included in a clone. The script builds the selected interpreter automatically;
 WASM execution also requires the selected runtime on `PATH`. WebSocket tests
 require Python 3 and the dependencies in `tests/requirements.txt`, installed
-with `uv pip install -r tests/requirements.txt --require-hashes` so the
-sha256 pins in that file are actually enforced.
+with `python3 -m pip install --require-hashes -r tests/requirements.txt` so the
+sha256 pins in that file are actually enforced (the same command CI runs).
 
 ```sh
 # Unit tests (no Windows binaries or GUI dependencies needed)
