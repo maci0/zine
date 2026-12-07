@@ -249,17 +249,17 @@ test "RegisterClassExA duplicate registration fails and keeps the atom" {
     defer kernel32_error.SetLastError(saved_error);
 
     const name = "IdempotentExClass";
-    var wc: w32.WNDCLASSEXA = .{ .lpszClassName = @intFromPtr(name.ptr) };
+    var wc: w32.WNDCLASSEXA = .{ .lpszClassName = @as(u32, @truncate(@intFromPtr(name.ptr))) };
     const first = RegisterClassExA(@intFromPtr(&wc));
     try std.testing.expect(first != 0);
     kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(u16, 0), RegisterClassExA(@intFromPtr(&wc)));
     try std.testing.expectEqual(ERROR_CLASS_ALREADY_EXISTS, kernel32_error.GetLastError());
     // Case-insensitive repeat is the same class.
-    wc.lpszClassName = @intFromPtr("idempotentexclass".ptr);
+    wc.lpszClassName = @as(u32, @truncate(@intFromPtr("idempotentexclass".ptr)));
     try std.testing.expectEqual(@as(u16, 0), RegisterClassExA(@intFromPtr(&wc)));
     // A different name is a different class with a different atom.
-    wc.lpszClassName = @intFromPtr("OtherExClass".ptr);
+    wc.lpszClassName = @as(u32, @truncate(@intFromPtr("OtherExClass".ptr)));
     const other = RegisterClassExA(@intFromPtr(&wc));
     try std.testing.expect(other != 0 and other != first);
 }

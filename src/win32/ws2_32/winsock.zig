@@ -1118,8 +1118,15 @@ test "a bad argument reports WSAEINVAL rather than a host code" {
 test "an unmapped host errno still reports a failure code" {
     // An errno with no Winsock equivalent must not read back as 0, which a
     // guest would take as "no error".
-    const mapped = wsaCodeFromErrno(.RANGE);
-    try testing.expect(mapped != 0);
+    // The documented fallback is WSAEOPNOTSUPP (10045): an unmapped errno
+    // such as ERANGE must read back as exactly that, not merely nonzero --
+    // a wrong-but-nonzero code still misleads the guest about the failure.
+    try testing.expectEqual(@as(i32, 10045), wsaCodeFromErrno(.RANGE));
+    try testing.expectEqual(WSAEOPNOTSUPP, wsaCodeFromErrno(.RANGE));
+    // A mapped errno keeps its own Winsock code, so the fallback does not
+    // swallow cases the table does cover.
+    try testing.expectEqual(WSAEINVAL, wsaCodeFromErrno(.INVAL));
+    try testing.expectEqual(WSAECONNREFUSED, wsaCodeFromErrno(.CONNREFUSED));
 }
 
 test "WSASetLastError round-trips through WSAGetLastError" {
