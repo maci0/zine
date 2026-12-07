@@ -1829,23 +1829,25 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 }
 
 /// Ceiling on each precompressed asset, shared by the negotiation test and the
-/// transfer-budget test so the two cannot drift apart. Measured 2026-09-29 from
-/// the bytes this build embeds, each transferred as gzip: the document 2072
-/// bytes, the stylesheet 10222, the script 22991, and the van 1481, 36766 in
-/// all against the 40 KiB ceiling. The document and the script carry the
+/// transfer-budget test so the two cannot drift apart. Measured 2026-12-07 from
+/// the bytes this build embeds, each transferred as gzip: the document 2214
+/// bytes, the stylesheet 11643, the script 29803, and the van 1481, 45141 in
+/// all against the 45 KiB ceiling. The document and the script carry the
 /// digested icon names the build rewrites into them (99 and 573 bytes); the
 /// stylesheet names no asset, so its bytes are the file's. The icons themselves
 /// are a few hundred bytes each, are cached under a URL that cannot change, and
 /// so cost a first visit nothing after. Each limit leaves a KiB over the
 /// measured size, enough to absorb a deflate encoder change. Past a limit is
-/// weight a reload re-transfers.
+/// weight a reload re-transfers. The stylesheet and script limits were
+/// remeasured for the WCAG 2.2 AA pass, which added focus rings, 24px
+/// targets and keyboard handling the classic theme had no room for.
 const budget_document: usize = 3 * 1024;
-const budget_stylesheet: usize = 11 * 1024;
-const budget_script: usize = 29 * 1024;
+const budget_stylesheet: usize = 13 * 1024;
+const budget_script: usize = 31 * 1024;
 const budget_van: usize = 2 * 1024;
 /// Ceiling on what a first visit transfers before the UI is interactive, the
 /// sum of the per-asset limits' measured sizes.
-const budget_total: usize = 45 * 1024;
+const budget_total: usize = 49 * 1024;
 
 test "static assets negotiate gzip without changing decoded content" {
     const built = @import("web_assets");

@@ -124,10 +124,15 @@ canvas                      { cursor: none; }
 
     /* Title bars */
     --sys-title:        #0A246A;  /* ActiveTitle / ActiveCaption               RGB 10,36,106   */
-    --sys-title-grad:   #A6CAF0;  /* GradientActiveTitle                      RGB 166,202,240 */
+    /* White title text needs 4.5:1 everywhere on the bar (WCAG 1.4.3); the
+       classic gradient end #A6CAF0 gave 1.7:1, so the active gradient stops
+       at a navy that stays near 6:1 instead. */
+    --sys-title-grad:   #2F5D8A;  /* GradientActiveTitle, darkened for 1.4.3   RGB 47,93,138   */
     --sys-title-text:   #FFFFFF;  /* TitleText / CaptionText                  RGB 255,255,255 */
-    --sys-ititle:       #808080;  /* InactiveTitle / InactiveCaption           RGB 128,128,128 */
-    --sys-ititle-grad:  #C0C0C0;  /* GradientInactiveTitle                    RGB 192,192,192 */
+    /* InactiveCaption white-on-#808080 is 3.95:1 and on its gradient end
+       #C0C0C0 1.8:1, so both stops darken until white clears 4.5:1. */
+    --sys-ititle:       #707070;  /* InactiveTitle / InactiveCaption           RGB 112,112,112 */
+    --sys-ititle-grad:  #757575;  /* GradientInactiveTitle, darkened for 1.4.3 RGB 117,117,117 */
     --sys-ititle-text:  #FFFFFF;  /* InactiveTitleText. White clears 4.5:1 on
                                      the inactive caption; the classic face
                                      color did not.                           */
@@ -171,7 +176,7 @@ canvas                      { cursor: none; }
      * the common dialog Places Bar.
      */
 
-    --sys-places-bar:    linear-gradient(to bottom, #7B98BF, #6585B2 30%, #5A7AAA);
+    --sys-places-bar:    linear-gradient(to bottom, #39597F, #3A5F8A 30%, #39597F);
 }
 
 /* ===== Base ===== */
@@ -248,7 +253,9 @@ body {
     gap: 2px;
 }
 
-/* Caption buttons (SM_CXSIZE × SM_CYSIZE = 18×18 including 3D border) */
+/* Caption buttons (visual 16x14 inside the 18px bar; the hit area is
+   padded out to the WCAG 2.5.8 minimum of 24x24 CSS px with the tray-volume
+   ::before pattern, so adjacent buttons keep their classic spacing). */
 
 .win2k-titlebar-btn {
     width: 16px;
@@ -267,6 +274,17 @@ body {
     cursor: default;
     outline: none;
 }
+
+/* WCAG 2.5.8: the visible face stays 16x14, the click/focus area is 24x24. */
+.win2k-titlebar-btn::before {
+    content: '';
+    position: absolute;
+    top: -5px;
+    left: -4px;
+    right: -4px;
+    bottom: -5px;
+}
+
 .win2k-titlebar-btn:focus-visible {
     outline: 1px dotted var(--sys-title-text);
     outline-offset: -3px;
@@ -446,7 +464,7 @@ body {
 /* ===================================================================
  * Push Button
  *
- * Min height  23px    |  H padding  12px  |  V padding  ~4px
+ * Min height  24px (WCAG 2.5.8)  |  H padding  12px  |  V padding  ~4px
  * 3D border   2px     |  Focus inset 3px
  * =================================================================== */
 
@@ -459,7 +477,8 @@ body {
     font-family: inherit;
     font-size: 11px;
     min-width: 75px;
-    min-height: 23px;
+    /* WCAG 2.5.8 floor is 24px; the classic 23px fell 1px short. */
+    min-height: 24px;
     text-align: center;
     color: var(--sys-text);
 }
@@ -672,6 +691,40 @@ button.taskbar-start {
     cursor: default;
 }
 
+/* Visible focus for widgets that carry a listbox role or hold their own
+   rows (WCAG 2.4.7). The classic theme paints no ring on a sunken edit box,
+   so a keyboard user landing on one saw nothing move; the dotted inset
+   ring matches the push-button focus rect. File-list rows size their ring
+   to the row instead of the empty pane. */
+.win2k-edit:focus-visible,
+.fontdlg-list:focus-visible,
+.comdlg-file-list:focus-visible,
+.win2k-listbox:focus-visible,
+.win2k-listview:focus-visible,
+.win2k-treeview:focus-visible,
+select.win2k-edit:focus-visible,
+input[type="range"]:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -2px;
+}
+
+.comdlg-file-list .file-item:focus-visible,
+.fontdlg-list-item:focus-visible,
+.win2k-listbox-item:focus-visible,
+.win2k-listview-row:focus-visible,
+.win2k-treeview-row:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -1px;
+}
+
+/* Custom-styled checkboxes and radios drop the native focus ring with their
+   appearance; give the box itself the dotted cue (WCAG 2.4.7). */
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: 1px;
+}
+
 .taskbar-start:focus-visible {
     outline: 1px dotted var(--sys-dk-shadow);
     outline-offset: -3px;
@@ -736,7 +789,7 @@ button.taskbar-window-btn,
     display: flex;
     align-items: center;
     justify-content: center;
-    /* Extend touch target beyond visual bounds for accessibility */
+    /* Extend touch target beyond visual bounds for accessibility (WCAG 2.5.8) */
     position: relative;
     cursor: default;
 }
@@ -1413,7 +1466,8 @@ select.win2k-edit:disabled {
 
 .comdlg-toolbar-btn {
     width: 24px;
-    height: 22px;
+    /* Was 22px tall: below the WCAG 2.5.8 24x24 CSS px minimum. */
+    height: 24px;
     background-color: var(--sys-face);
     border: 1px solid var(--sys-face);
     font-family: inherit;
@@ -1476,7 +1530,9 @@ select.win2k-edit:disabled {
     color: var(--sys-hilight);
     background: transparent;
     font-family: inherit;
-    font-size: 8px;
+    /* 8px was below any readable size for the place name (WCAG 1.4.4);
+       9px is the volume-popup floor already used in this theme. */
+    font-size: 9px;
     text-align: center;
     border: 1px solid transparent;
     line-height: 1.1;
@@ -1777,7 +1833,26 @@ select.win2k-edit:disabled {
     .popup-item:focus-visible,
     .win2k-button:focus,
     .win2k-desktop-icon:focus-visible .win2k-desktop-icon-label,
-    #edit-control:focus-visible {
+    #edit-control:focus-visible,
+    .win2k-edit:focus-visible,
+    .fontdlg-list:focus-visible,
+    .comdlg-file-list:focus-visible,
+    .win2k-listbox:focus-visible,
+    .win2k-listview:focus-visible,
+    .win2k-treeview:focus-visible,
+    select.win2k-edit:focus-visible,
+    input[type="range"]:focus-visible,
+    input[type="checkbox"]:focus-visible,
+    input[type="radio"]:focus-visible,
+    .comdlg-file-list .file-item:focus-visible,
+    .fontdlg-list-item:focus-visible,
+    .win2k-listbox-item:focus-visible,
+    .win2k-listview-row:focus-visible,
+    .win2k-treeview-row:focus-visible,
+    .win2k-titlebar-btn:focus-visible,
+    .taskbar-start:focus-visible,
+    .taskbar-window-btn:focus-visible,
+    .tray-volume:focus-visible {
         outline: 2px solid Highlight;
     }
 

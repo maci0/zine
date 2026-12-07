@@ -15,8 +15,12 @@
 
     <div id="status" role="status" aria-live="polite">Zine is connecting…</div>
 
-    <!-- Main Application Window -->
-    <div id="main-window" class="win2k-window" role="application" style="top: 50%; left: 50%; transform: translate(-50%, -50%);">
+    <!-- Main Application Window. No role="application": that role captures
+         every keystroke for the guest and suppresses the screen reader's
+         own navigation, while the titlebar, menus and taskbar are ordinary
+         controls a reader must reach by browsing. The guest display is the
+         canvas below, which is reachable once it carries tabindex. -->
+    <div id="main-window" class="win2k-window" style="top: 50%; left: 50%; transform: translate(-50%, -50%);">
         <div class="resize-handle resize-n" data-dir="n"></div>
         <div class="resize-handle resize-s" data-dir="s"></div>
         <div class="resize-handle resize-w" data-dir="w"></div>
@@ -39,7 +43,12 @@
         <div id="menu-bar" role="menubar"></div>
         <div id="game-container">
             <div class="canvas-inset">
-                <canvas id="screen" aria-label="Application display"></canvas>
+                <!-- tabindex makes the guest display a stop in the tab order:
+                     without it a keyboard user passes the window chrome and
+                     never lands on the thing the window is for. Keystrokes
+                     are forwarded by the window-level handler in app.js,
+                     which already excludes UI input targets. -->
+                <canvas id="screen" tabindex="0" aria-label="Application display"></canvas>
                 <textarea id="edit-control" dir="auto" aria-label="Text editor" style="display:none;"></textarea>
             </div>
         </div>
@@ -59,7 +68,7 @@
     </div>
 
     <!-- Taskbar -->
-    <div id="taskbar">
+    <div id="taskbar" role="region" aria-label="Taskbar">
         <button type="button" class="taskbar-start" id="start-button" aria-haspopup="menu" aria-controls="start-menu" aria-expanded="false">
             <img src="assets/start.svg" class="win-flag" width="16" height="16" alt="">
             <span>Start</span>
