@@ -1746,6 +1746,10 @@ pub fn GetFileTime(hFile: usize, lpCreationTime: usize, lpLastAccessTime: usize,
 /// unixNsToFileTimeTicks (floor ticks, +1601 offset); values outside the
 /// host i64-ns range saturate at its edges. A 0 FILETIME is the documented
 /// "leave unchanged" sentinel and is handled by the caller.
+fn fileTimeIsZero(ft: w32.FILETIME) bool {
+    return ft.dwHighDateTime == 0 and ft.dwLowDateTime == 0;
+}
+
 fn fileTimeToUnixNs(ft: w32.FILETIME) i128 {
     const ticks: i128 = (@as(i128, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
     const unix_ns = (ticks - 11644473600 * 10_000_000) * 100;
@@ -1771,10 +1775,10 @@ pub fn stub_SetFileTime(hFile: usize, lpCreationTime: usize, lpLastAccessTime: u
     }.f;
     const atime_ft = if (lpLastAccessTime != 0) getFt(lpLastAccessTime) else w32.FILETIME{};
     const mtime_ft = if (lpLastWriteTime != 0) getFt(lpLastWriteTime) else w32.FILETIME{};
-    const atime_ns: i128 = if (lpLastAccessTime != 0 and (atime_ft.dwLowDateTime | atime_ft.dwHighDateTime) != 0)
+    const atime_ns: i128 = if (lpLastAccessTime != 0 and !fileTimeIsZero(atime_ft))
         fileTimeToUnixNs(atime_ft)
     else if (st.atime) |a| a.nanoseconds else st.mtime.nanoseconds;
-    const mtime_ns: i128 = if (lpLastWriteTime != 0 and (mtime_ft.dwLowDateTime | mtime_ft.dwHighDateTime) != 0)
+    const mtime_ns: i128 = if (lpLastWriteTime != 0 and !fileTimeIsZero(mtime_ft))
         fileTimeToUnixNs(mtime_ft)
     else
         st.mtime.nanoseconds;

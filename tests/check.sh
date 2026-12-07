@@ -584,6 +584,9 @@ reproducible() {
     # comes along when it exists so the copied tree resolves the pinned TOML
     # dependency from disk rather than over the network.
     cp -a src build.zig build.zig.zon "$scratch/tree/" || status=1
+    # build.zig embeds tests/requirements.txt to check the SBOM pins, so the
+    # copied tree needs it or the second build fails before comparing bytes.
+    mkdir -p "$scratch/tree/tests" && cp -a tests/requirements.txt "$scratch/tree/tests/" || status=1
     if [[ -d zig-pkg ]]; then cp -a zig-pkg "$scratch/tree/" || status=1; fi
     # C.UTF-8 and C differ in collation and character classification, and the
     # POSIX TZ form is honoured without a tzdata entry, so neither depends on
