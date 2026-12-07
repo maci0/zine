@@ -406,12 +406,19 @@ pub fn LCMapStringW(Locale: u32, dwMapFlags: u32, lpSrcStr: usize, cchSrc: i32, 
 pub fn CompareStringA(Locale: u32, dwCmpFlags: u32, lpString1: usize, cchCount1: i32, lpString2: usize, cchCount2: i32) callconv(w32cc.WINAPI) i32 {
     // CP1252 has no 0x130 or 0x131, so the byte folding is locale-independent.
     _ = Locale;
-    const s1 = if (lpString1 != 0) trace.c_span(lpString1) else "";
-    const s2 = if (lpString2 != 0) trace.c_span(lpString2) else "";
-    const len1: usize = if (cchCount1 < 0) s1.len else @intCast(cchCount1);
-    const len2: usize = if (cchCount2 < 0) s2.len else @intCast(cchCount2);
-    const sl1 = s1[0..@min(len1, s1.len)];
-    const sl2 = s2[0..@min(len2, s2.len)];
+    // A counted length compares exactly that many bytes, embedded NULs
+    // included; clamping to the NUL-terminated span made "a\\0b" and "a\\0c"
+    // compare equal. A negative count measures to the terminator.
+    const sl1 = if (lpString1 == 0) "" else blk: {
+        const p = @as([*]const u8, @ptrFromInt(trace.addr(lpString1)));
+        const n: usize = if (cchCount1 < 0) trace.c_span(lpString1).len else @intCast(cchCount1);
+        break :blk p[0..n];
+    };
+    const sl2 = if (lpString2 == 0) "" else blk: {
+        const p = @as([*]const u8, @ptrFromInt(trace.addr(lpString2)));
+        const n: usize = if (cchCount2 < 0) trace.c_span(lpString2).len else @intCast(cchCount2);
+        break :blk p[0..n];
+    };
     if (trace.enable_tracing) trace.print("KERNEL32: CompareStringA('{s}', '{s}', flags={x})\n", .{ sl1, sl2, dwCmpFlags });
 
     const NORM_IGNORECASE = 0x00000001;
@@ -1225,6 +1232,19 @@ test "CompareStringW folds I and dotless i together only in Turkish" {
     try testing.expectEqual(@as(i32, 2), CompareStringW(LANG_TR, NORM_IGNORECASE, d, -1, lo, -1));
     try testing.expect(CompareStringW(LANG_TR, NORM_IGNORECASE, d, -1, l, -1) != 2);
     try testing.expect(CompareStringW(LANG_TR, NORM_IGNORECASE, p, -1, d, -1) != 2);
+}
+
+test "CompareStringA compares the counted span, embedded NUL included" {
+    // cchCount counts bytes, NULs included: "a\0b" and "a\0c" differ at the
+    // third byte. Clamping to the NUL-terminated span reported them equal.
+    var b_str = [_:0]u8{ 'a', 0, 'b' };
+    var c_str = [_:0]u8{ 'a', 0, 'c' };
+    const bp = @intFromPtr(&b_str);
+    const cp = @intFromPtr(&c_str);
+    try testing.expect(CompareStringA(default_lcid, 0, bp, 3, cp, 3) != 2);
+    try testing.expectEqual(@as(i32, 2), CompareStringA(default_lcid, 0, bp, 3, bp, 3));
+    // A counted prefix still compares as that prefix.
+    try testing.expectEqual(@as(i32, 2), CompareStringA(default_lcid, 0, bp, 1, cp, 1));
 }
 
 test "CompareStringW rejects a null string instead of reading address zero" {

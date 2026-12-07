@@ -452,10 +452,16 @@ pub fn wcsstr(haystack: [*]const u16, needle: [*]const u16) callconv(.c) ?[*]con
     return null;
 }
 
+/// Whitespace the wide parsers skip, as whole code units: masking a unit to
+/// its low byte would skip U+0109 (low byte tab) and read U+0131 as digit 1.
+fn isWideSpace(unit: u16) bool {
+    return unit == ' ' or (unit >= 0x09 and unit <= 0x0D);
+}
+
 /// wcstol — keeps end_ptr as usize (writes guest VA back)
 pub fn wcstol(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) i32 {
     var i: usize = 0;
-    while (str[i] != 0 and std.ascii.isWhitespace(@intCast(str[i] & 0xFF))) i += 1;
+    while (str[i] != 0 and isWideSpace(str[i])) i += 1;
     var sign: i32 = 1;
     if (str[i] == '-') {
         sign = -1;
@@ -479,7 +485,8 @@ pub fn wcstol(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) i32 {
     // would fold "99999999999" to a small value.
     var overflow = false;
     while (str[i] != 0) : (i += 1) {
-        const digit = std.fmt.charToDigit(@intCast(str[i] & 0xFF), r) catch break;
+        if (str[i] >= 128) break;
+        const digit = std.fmt.charToDigit(@intCast(str[i]), r) catch break;
         if (overflow) continue;
         const scaled = std.math.mul(i32, val, @intCast(r)) catch {
             overflow = true;
@@ -502,7 +509,7 @@ pub fn wcstol(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) i32 {
 
 pub fn wtoi(str: [*]const u16) callconv(.c) i32 {
     var i: usize = 0;
-    while (str[i] != 0 and std.ascii.isWhitespace(@intCast(str[i] & 0xFF))) i += 1;
+    while (str[i] != 0 and isWideSpace(str[i])) i += 1;
     var sign: i32 = 1;
     if (str[i] == '-') {
         sign = -1;
@@ -1450,6 +1457,23 @@ test "the narrow case mappers are identity past 255, the wide ones fold" {
     // A code point with no case partner is its own answer.
     try std.testing.expectEqual(@as(i32, 0x4E2D), towupper(0x4E2D));
     try std.testing.expectEqual(@as(i32, 0x4E2D), towlower(0x4E2D));
+}
+
+test "wcstol and wtoi do not alias non-ASCII units through their low byte" {
+    // U+0109 (c with caron) has low byte 0x09, U+0131 low byte 0x31 ('1'):
+    // masking to a byte would skip the first as whitespace and fold the
+    // second into a digit.
+    const alien_ws = [_:0]u16{ 0x0109, '4', '2', 0 };
+    try std.testing.expectEqual(@as(i32, 0), wcstol(&alien_ws, 0, 10));
+    try std.testing.expectEqual(@as(i32, 0), wtoi(&alien_ws));
+    const alien_digit = [_:0]u16{ 0x0131, 0 };
+    try std.testing.expectEqual(@as(i32, 0), wcstol(&alien_digit, 0, 10));
+    // The real ASCII forms still parse.
+    const padded = [_:0]u16{ '\t', ' ', '-', '4', '2', 0 };
+    try std.testing.expectEqual(@as(i32, -42), wcstol(&padded, 0, 10));
+    try std.testing.expectEqual(@as(i32, -42), wtoi(&padded));
+    const hex = [_:0]u16{ 'f', 'f', 0 };
+    try std.testing.expectEqual(@as(i32, 255), wcstol(&hex, 0, 16));
 }
 
 test "ismbcspace accepts only the six whitespace code points" {
