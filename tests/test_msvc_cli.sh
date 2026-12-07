@@ -240,7 +240,13 @@ FAILURES=""
 if [ "${SKIP_BUILD:-}" != "1" ]; then
     if $IS_WASM; then
         echo "Building zine for wasm32..."
-        (cd "$ROOT" && zig build -Darch=wasm32) || { echo "FATAL: zig build -Darch=wasm32 failed"; exit 1; }
+        if [ "$WASM_RUNTIME" = "zine-host" ]; then
+            # zine-host supplies jit_compile/jit_call; without -Djit_host
+            # --jit only compiles blocks for validation (see build.zig).
+            (cd "$ROOT" && zig build -Darch=wasm32 -Djit_host=true) || { echo "FATAL: zig build -Darch=wasm32 -Djit_host=true failed"; exit 1; }
+        else
+            (cd "$ROOT" && zig build -Darch=wasm32) || { echo "FATAL: zig build -Darch=wasm32 failed"; exit 1; }
+        fi
     elif $IS_EXTERNAL; then
         echo "Building DLLs + zine with external stubs..."
         EXTERNAL_ARCH=x86
