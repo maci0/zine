@@ -28,10 +28,16 @@ pub var active_backend: Backend = .web_ui;
 
 /// Escapes a string for safe embedding in a JSON string value.
 /// Handles quotes, backslashes, newlines, tabs, and control characters.
-/// Returns the number of bytes written to `out`.
+/// Bytes that are not valid UTF-8 become U+FFFD: guest text reaches this
+/// escaper from CP1252 stores and host filenames, and a raw 0xE9 byte is a
+/// frame no JSON parser accepts. Returns the number of bytes written to
+/// `out`.
 pub fn jsonEscape(text: []const u8, out: []u8) usize {
     var pos: usize = 0;
-    for (text) |c| {
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
+        i += 1;
         if (pos + 6 > out.len) break; // worst case: \u00XX = 6 chars
         switch (c) {
             '"' => {
@@ -76,9 +82,27 @@ pub fn jsonEscape(text: []const u8, out: []u8) usize {
                     out[pos + 4] = hex[byte >> 4];
                     out[pos + 5] = hex[byte & 0x0F];
                     pos += 6;
-                } else {
+                } else if (byte < 0x80) {
                     out[pos] = byte;
                     pos += 1;
+                } else {
+                    // One UTF-8 code point, or U+FFFD for an invalid byte, one
+                    // byte at a time (the utf8ToWide policy above). Written
+                    // whole or not at all, so a short buffer never ends inside
+                    // a sequence.
+                    const seq_len = std.unicode.utf8ByteSequenceLength(byte) catch 0;
+                    var cp: u21 = 0xFFFD;
+                    var width: usize = 1;
+                    if (seq_len > 1 and i - 1 + seq_len <= text.len) {
+                        if (std.unicode.utf8Decode(text[i - 1 .. i - 1 + seq_len])) |decoded| {
+                            cp = decoded;
+                            width = seq_len;
+                        } else |_| {}
+                    }
+                    const enc_len = std.unicode.utf8CodepointSequenceLength(cp) catch 1;
+                    if (pos + enc_len > out.len) break;
+                    pos += std.unicode.utf8Encode(cp, out[pos..]) catch break;
+                    i += width - 1;
                 }
             },
         }
@@ -606,11 +630,13 @@ pub fn setMenu(json: []const u8) void {
 pub fn setEditFont(hwnd: usize, face: []const u8, pt_size: i32, bold: bool, italic: bool) void {
     switch (active_backend) {
         .web_ui => {
-            var buf: [512]u8 = undefined;
+            var esc_face: [512]u8 = undefined;
+            const face_len = jsonEscape(face, &esc_face);
+            var buf: [1024]u8 = undefined;
             const json = std.mem.print(
                 &buf,
                 "{{\"type\":\"set_edit_font\",\"hwnd\":{d},\"face\":\"{s}\",\"size\":{d},\"bold\":{},\"italic\":{}}}",
-                .{ hwnd, face, pt_size, bold, italic },
+                .{ hwnd, esc_face[0..face_len], pt_size, bold, italic },
             ) catch return;
             web_ui.pushMessage(json);
         },
@@ -911,11 +937,13 @@ pub fn addControl(class: []const u8, hwnd_id: usize, x: i32, y: i32, w: i32, h: 
         .web_ui => {
             var escaped: [512]u8 = undefined;
             const esc_len = jsonEscape(text, &escaped);
+            var esc_class: [512]u8 = undefined;
+            const class_len = jsonEscape(class, &esc_class);
             var buf: [2048]u8 = undefined;
             const json = std.mem.print(
                 &buf,
                 "{{\"type\":\"add_control\",\"class\":\"{s}\",\"id\":{d},\"x\":{d},\"y\":{d},\"cx\":{d},\"cy\":{d},\"style\":{d},\"text\":\"{s}\"}}",
-                .{ class, hwnd_id, x, y, w, h, style, escaped[0..esc_len] },
+                .{ esc_class[0..class_len], hwnd_id, x, y, w, h, style, escaped[0..esc_len] },
             ) catch return;
             web_ui.pushMessage(json);
             // Cache for reconnect: like resolution/title, controls created before
@@ -1169,7 +1197,10 @@ pub fn jsonEscapeAppend(json: *std.ArrayList(u8), s: []const u8) error{OutOfMemo
     // Worst case is 6 bytes per input byte (\u00XX); reserving only `s.len`
     // would let a name full of control characters realloc per escape.
     try json.ensureUnusedCapacity(g_allocator, s.len * 6);
-    for (s) |c| {
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
+        i += 1;
         switch (c) {
             '"' => try json.appendSlice(g_allocator, "\\\""),
             '\\' => try json.appendSlice(g_allocator, "\\\\"),
@@ -1183,6 +1214,23 @@ pub fn jsonEscapeAppend(json: *std.ArrayList(u8), s: []const u8) error{OutOfMemo
                 try json.appendSlice(g_allocator, "\\u00");
                 try json.append(g_allocator, hex[c >> 4]);
                 try json.append(g_allocator, hex[c & 0xf]);
+            },
+            0x80...0xFF => {
+                // Same UTF-8 rule as jsonEscape: one code point whole, or one
+                // U+FFFD per invalid byte.
+                const seq_len = std.unicode.utf8ByteSequenceLength(c) catch 0;
+                var cp: u21 = 0xFFFD;
+                var width: usize = 1;
+                if (seq_len > 1 and i - 1 + seq_len <= s.len) {
+                    if (std.unicode.utf8Decode(s[i - 1 .. i - 1 + seq_len])) |decoded| {
+                        cp = decoded;
+                        width = seq_len;
+                    } else |_| {}
+                }
+                var enc: [4]u8 = undefined;
+                const enc_len = std.unicode.utf8Encode(cp, &enc) catch 1;
+                try json.appendSlice(g_allocator, enc[0..enc_len]);
+                i += width - 1;
             },
             else => try json.append(g_allocator, c),
         }
@@ -1476,6 +1524,31 @@ test "jsonEscape keeps guest text inside one JSON string value" {
         defer parsed.deinit();
         try std.testing.expectEqualStrings(case.decoded, parsed.value.object.get("message").?.string);
     }
+}
+
+test "jsonEscape replaces invalid UTF-8 bytes with U+FFFD" {
+    // Guest text is not always valid UTF-8 (a CP1252 byte that reached a
+    // UTF-8 store, a host filename). Raw bytes no JSON parser accepts must
+    // not reach the client: each invalid byte becomes one U+FFFD, matching
+    // the utf8ToWide invalid-input policy.
+    var buf: [64]u8 = undefined;
+    const text = "caf\xE9 \xFF\xC3\x28 ok \xC3\xA9";
+    const len = jsonEscape(text, &buf);
+    const escaped = buf[0..len];
+    _ = try std.unicode.Utf8View.init(escaped);
+    var frame_buf: [128]u8 = undefined;
+    const frame = try std.mem.print(&frame_buf, "{{\"message\":\"{s}\"}}", .{escaped});
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, frame, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("caf\u{FFFD} \u{FFFD}\u{FFFD}( ok \u{00E9}", parsed.value.object.get("message").?.string);
+    // The append form follows the same rule.
+    var list: std.ArrayList(u8) = .empty;
+    defer list.deinit(std.testing.allocator);
+    const saved = g_allocator;
+    defer g_allocator = saved;
+    g_allocator = std.testing.allocator;
+    try jsonEscapeAppend(&list, text);
+    try std.testing.expectEqualStrings(escaped, list.items);
 }
 
 test "jsonEscape never writes past the buffer or half an escape" {
