@@ -559,6 +559,14 @@ body {
 .resize-handle {
     position: absolute;
     z-index: 10;
+    /* A drag, not a scroll: without this the browser claims a touch drag
+       starting on the titlebar or an edge as scrolling and the window
+       never follows the finger. */
+    touch-action: none;
+}
+
+.win2k-titlebar {
+    touch-action: none;
 }
 .resize-n  { top: -4px;    left: 6px;   right: 6px;  height: 6px;  cursor: n-resize;  }
 .resize-s  { bottom: -4px; left: 6px;   right: 6px;  height: 6px;  cursor: s-resize;  }
@@ -1792,6 +1800,14 @@ select.win2k-edit:disabled {
         max-width: calc(100vw - 8px);
         max-height: calc(100vh - 38px);
     }
+
+    /* The 6px edge handles are mouse-sized; widen the hit area so a finger
+       can grab an edge on a phone without pixel-hunting. The visible frame
+       (padding/border) does not change. touch-action:none keeps the drag
+       from becoming a scroll. */
+    .resize-n, .resize-s { height: 16px; }
+    .resize-w, .resize-e { width: 16px; }
+    .resize-nw, .resize-ne, .resize-sw, .resize-se { width: 20px; height: 20px; }
 
     .win2k-dialog {
         min-width: 0;
