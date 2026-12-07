@@ -51,12 +51,17 @@ jobs:
       # missing an input wastes hit rate instead of reusing stale output;
       # adding src/ to it would save a fresh multi-hundred-MB entry per
       # commit and evict the cache without making any run faster.
+      # The runner image is part of the key too: zig-pkg holds the pinned
+      # toml sources (identical from any image) but .zig-cache holds build
+      # output compiled against the image's system libraries, so a key
+      # that ignores the image would restore one image's objects into
+      # another's checkout and let Zig's content hash reuse them there.
       - id: cache-key
         shell: bash
         run: |
           set -euo pipefail
           digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig | sha256sum | awk '{print $1}')
-          echo "key=zig-${RUNNER_OS}-$digest" >> "$GITHUB_OUTPUT"
+          echo "key=zig-${RUNNER_OS}-${ImageOS:-unknown}-$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -64,6 +69,7 @@ jobs:
             zig-pkg
           key: ${{ steps.cache-key.outputs.key }}
           restore-keys: |
+            zig-${{ runner.os }}-${{ env.ImageOS }}-
             zig-${{ runner.os }}-
       # The FLTK headers are the one system package the gate needs, and the
       # key names the exact archive the install step below saves, so bumping
