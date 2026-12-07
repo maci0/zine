@@ -168,6 +168,67 @@ var file_ptr_free_count: usize = 0;
 /// re-enters this module while one is held.
 var file_table_mutex: runtime.Mutex = .{};
 
+/// Per-stream read-ahead for fgetc/fgets. Both used to issue one read
+/// syscall per byte: a guest scanning a file a byte at a time paid a
+/// syscall (and a table lock + 64-slot scan) per byte. One fill now serves
+/// up to `stream_buf_size` bytes; fseek/rewind/fclose/fopen clear the
+/// slot, fread drains it first, and ftell subtracts the unconsumed tail.
+/// Indexed like the streams: dynamic slots 0..max_files, then the three
+/// _iob streams. A fill runs outside `file_table_mutex` (a spinlock must
+/// not wait on a syscall); concurrent use of one FILE* from two threads is
+/// guest UB, as in C, so the owner thread fills its own slot.
+const stream_buf_size = 4096;
+const StreamReadBuf = struct {
+    data: [stream_buf_size]u8 = undefined,
+    len: usize = 0,
+    pos: usize = 0,
+    eof: bool = false,
+};
+var stream_read_bufs: [max_files + 3]StreamReadBuf = @as([max_files + 3]StreamReadBuf, @splat(.{}));
+
+/// Buffer-table index for a FILE* host pointer, mirroring getFile's std
+/// stream and dynamic-slot resolution. Takes the table lock; callers must
+/// not already hold it.
+fn streamBufIndex(ptr_val: usize) ?usize {
+    if (iob_guest_addr != 0) {
+        const iob_host = trace.addr(iob_guest_addr);
+        const iob_end = iob_host + @sizeOf([3]MSVCRT_FILE);
+        if (ptr_val >= iob_host and ptr_val < iob_end) {
+            return max_files + (ptr_val - iob_host) / @sizeOf(MSVCRT_FILE);
+        }
+    } else {
+        const iob_start = @intFromPtr(&msvcrt_iob);
+        if (ptr_val >= iob_start and ptr_val < iob_start + @sizeOf(@TypeOf(msvcrt_iob))) {
+            return max_files + (ptr_val - iob_start) / @sizeOf(MSVCRT_FILE);
+        }
+    }
+    file_table_mutex.lock();
+    defer file_table_mutex.unlock();
+    for (0..max_files) |idx| {
+        if (file_ptrs[idx] == ptr_val and file_handles[idx] != null) return idx;
+    }
+    return null;
+}
+
+/// Next byte from a stream's read-ahead buffer, refilling with one read
+/// when empty. Null is EOF (sticky until the buffer is cleared).
+fn streamGetByte(idx: usize, file: std.Io.File) error{ReadFailed}!?u8 {
+    const sb = &stream_read_bufs[idx];
+    if (sb.pos >= sb.len) {
+        if (sb.eof) return null;
+        const n = @import("../host_io.zig").readFromFile(file, &sb.data) catch return error.ReadFailed;
+        sb.len = n;
+        sb.pos = 0;
+        if (n == 0) {
+            sb.eof = true;
+            return null;
+        }
+    }
+    const c = sb.data[sb.pos];
+    sb.pos += 1;
+    return c;
+}
+
 fn takeFileSlotPtr() usize {
     if (file_ptr_free_count > 0) {
         file_ptr_free_count -= 1;
@@ -395,6 +456,7 @@ pub fn fopen(filename_ptr: usize, mode_ptr: usize) callconv(.c) ?*anyopaque {
     defer file_table_mutex.unlock();
     if (allocateFileSlot()) |idx| {
         file_handles[idx] = file;
+        stream_read_bufs[idx] = .{};
 
         const ptr = takeFileSlotPtr();
         if (ptr == 0) {
@@ -454,6 +516,7 @@ pub fn fclose(f: ?*anyopaque) callconv(.c) i32 {
                     file.close(runtime.io());
                 }
                 file_handles[idx] = null;
+                stream_read_bufs[idx] = .{};
                 recycleFileSlotPtr(file_ptrs[idx]);
                 file_ptrs[idx] = 0;
                 return 0;
@@ -506,6 +569,7 @@ pub fn _fcloseall() callconv(.c) i32 {
                 file.close(runtime.io());
             }
             file_handles[idx] = null;
+            stream_read_bufs[idx] = .{};
             recycleFileSlotPtr(file_ptrs[idx]);
             file_ptrs[idx] = 0;
             closed += 1;
@@ -539,13 +603,26 @@ pub fn fread(buffer: [*]u8, size: usize, count: usize, f: ?*anyopaque) callconv(
         }
         const bytes_to_read = size * count;
         if (bytes_to_read == 0) return 0;
-        const read_bytes = @import("../host_io.zig").readFromFile(file, buffer[0..bytes_to_read]) catch |err| {
+        // Drain any fgetc/fgets read-ahead first, or those bytes would be
+        // skipped once the fd position has run past them.
+        var drained: usize = 0;
+        if (f) |ptr| {
+            if (streamBufIndex(@intFromPtr(ptr))) |bidx| {
+                const sb = &stream_read_bufs[bidx];
+                const avail = sb.len - sb.pos;
+                const n = @min(avail, bytes_to_read);
+                @memcpy(buffer[0..n], sb.data[sb.pos..][0..n]);
+                sb.pos += n;
+                drained = n;
+            }
+        }
+        const read_bytes = drained + (@import("../host_io.zig").readFromFile(file, buffer[drained..bytes_to_read]) catch |err| {
             // A failed read is not EOF: report it through _IOERR so the guest's
             // ferror() sees it. Returning 0 alone makes the guest stop reading
             // a stream that still has data.
             setStreamError(f, "read", err);
             return 0;
-        };
+        });
         const ret_count = read_bytes / size;
         if (read_bytes < bytes_to_read) {
             if (f) |ptr| {
@@ -601,6 +678,10 @@ pub fn fseek(f: ?*anyopaque, offset: i32, origin: i32) callconv(.c) i32 {
     if (getFile(f)) |file| {
         const pos = @import("../../platform.zig").lseek(file.handle, offset, @intCast(origin));
         if (pos < 0) return -1;
+        // Read-ahead bytes were read from the old position; drop them.
+        if (f) |ptr| {
+            if (streamBufIndex(@intFromPtr(ptr))) |bidx| stream_read_bufs[bidx] = .{};
+        }
         return 0;
     }
     return -1;
@@ -645,8 +726,16 @@ pub fn ftell(f: ?*anyopaque) callconv(.c) i32 {
     if (getFile(f)) |file| {
         const pos = @import("../../platform.zig").lseek(file.handle, 0, 1);
         if (pos < 0) return -1;
-        trace.print("MSVCRT_IO: ftell -> {d}\n", .{pos});
-        return @intCast(pos);
+        // The fd sits past the read-ahead tail the guest has not consumed.
+        var logical = pos;
+        if (f) |ptr| {
+            if (streamBufIndex(@intFromPtr(ptr))) |bidx| {
+                const sb = &stream_read_bufs[bidx];
+                logical -= @intCast(sb.len - sb.pos);
+            }
+        }
+        trace.print("MSVCRT_IO: ftell -> {d}\n", .{logical});
+        return @intCast(logical);
     }
     trace.print("MSVCRT_IO: ftell -> failed\n", .{});
     return -1;
@@ -663,19 +752,29 @@ pub fn fgets(buf_ptr: usize, max_count: i32, f: ?*anyopaque) callconv(.c) usize 
         // (@file) expansion then saw no arguments → LNK4001/LNK1561.
         const buf = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
         const limit = @as(usize, @intCast(max_count - 1));
+        const bidx = streamBufIndex(@intFromPtr(f.?)) orelse return 0;
         var i: usize = 0;
+        var hit_eof = false;
         while (i < limit) {
-            var char_buf: [1]u8 = undefined;
-            const read_bytes = @import("../host_io.zig").readFromFile(file, &char_buf) catch |err| {
-                // Do not hand back a half-read line as if it were complete.
+            // Buffered: one syscall per fill, not per byte. A read error
+            // mid-line hands back nothing, as before.
+            const c = streamGetByte(bidx, file) catch |err| {
                 setStreamError(f, "read", err);
                 return 0;
+            } orelse {
+                hit_eof = true;
+                break;
             };
-            if (read_bytes == 0) break;
-            if (char_buf[0] == '\r') continue; // strip carriage return for now
-            buf[i] = char_buf[0];
+            if (c == '\r') continue; // strip carriage return for now
+            buf[i] = c;
             i += 1;
-            if (char_buf[0] == '\n') break;
+            if (c == '\n') break;
+        }
+        if (hit_eof) {
+            if (f) |ptr| {
+                var ms_file = @as(*MSVCRT_FILE, @ptrCast(@alignCast(ptr)));
+                ms_file._flag |= FLAG_IOEOF;
+            }
         }
         if (i == 0) return 0; // EOF
         buf[i] = 0;
@@ -689,23 +788,23 @@ pub fn fgets(buf_ptr: usize, max_count: i32, f: ?*anyopaque) callconv(.c) usize 
 /// Implementation status: Partially implemented
 pub fn fgetc(f: ?*anyopaque) callconv(.c) i32 {
     if (getFile(f)) |file| {
-        var buf: [1]u8 = undefined;
-        const bytes_read = @import("../host_io.zig").readFromFile(file, &buf) catch |err| {
+        const bidx = streamBufIndex(@intFromPtr(f.?)) orelse return -1;
+        // Buffered: one syscall per 4 KiB fill, not per byte.
+        const c = streamGetByte(bidx, file) catch |err| {
             // -1 is also the EOF result, so the only way the guest can see a
             // failed read is the _IOERR indicator.
             setStreamError(f, "read", err);
             return -1;
-        };
-        if (bytes_read == 0) {
+        } orelse {
             if (f) |ptr| {
                 var ms_file = @as(*MSVCRT_FILE, @ptrCast(@alignCast(ptr)));
                 ms_file._flag |= FLAG_IOEOF;
             }
             trace.print("MSVCRT_IO: fgetc -> EOF\n", .{});
             return -1; // EOF
-        }
-        trace.print("MSVCRT_IO: fgetc -> {x:0>2}\n", .{buf[0]});
-        return buf[0];
+        };
+        trace.print("MSVCRT_IO: fgetc -> {x:0>2}\n", .{c});
+        return c;
     }
     trace.print("MSVCRT_IO: fgetc -> failed (null file)\n", .{});
     return -1;
@@ -849,4 +948,47 @@ test "fclose recycles FILE structs across fopen cycles" {
     try std.testing.expect(f2 != null);
     try std.testing.expectEqual(p1, @intFromPtr(f2.?));
     _ = fclose(f2);
+}
+
+test "fgetc/fgets read-ahead stays coherent with fread, ftell and fseek" {
+    const saved_handles = file_handles;
+    const saved_ptrs = file_ptrs;
+    const saved_free_count = file_ptr_free_count;
+    defer {
+        file_handles = saved_handles;
+        file_ptrs = saved_ptrs;
+        file_ptr_free_count = saved_free_count;
+    }
+    file_handles = @as([max_files]?std.Io.File, @splat(null));
+    file_ptrs = @as([max_files]usize, @splat(0));
+    file_ptr_free_count = 0;
+
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const file_name = "read_ahead.txt";
+    try tmp_dir.dir.writeFile(runtime.io(), .{ .sub_path = file_name, .data = "ab\ncdef\ngh" });
+    var path_buf: [std.fs.max_path_bytes + std.fs.max_path_bytes]u8 = undefined;
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp_dir.dir.realPath(runtime.io(), &dir_buf);
+    const name_buf = try std.mem.printSentinel(&path_buf, "{s}/{s}", .{ dir_buf[0..dir_len], file_name }, 0);
+    var mode_buf: [4]u8 = undefined;
+    @memcpy(mode_buf[0..2], "r\x00");
+
+    const f = fopen(@intFromPtr(name_buf.ptr), @intFromPtr(&mode_buf)) orelse return error.TestUnexpectedResult;
+    defer _ = fclose(f);
+
+    try std.testing.expectEqual(@as(i32, 'a'), fgetc(f));
+    var line_buf: [16]u8 = undefined;
+    try std.testing.expectEqual(@intFromPtr(&line_buf), fgets(@intFromPtr(&line_buf), @intCast(line_buf.len), f));
+    try std.testing.expectEqualStrings("b\n", line_buf[0..2]);
+    try std.testing.expectEqual(@as(i32, 3), ftell(f));
+    var chunk: [3]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 1), fread(&chunk, chunk.len, 1, f));
+    try std.testing.expectEqualStrings("cde", &chunk);
+    try std.testing.expectEqual(@as(i32, 6), ftell(f));
+    try std.testing.expectEqual(@as(i32, 0), fseek(f, 1, 0));
+    try std.testing.expectEqual(@as(i32, 'b'), fgetc(f));
+    try std.testing.expectEqual(@as(i32, 0), fseek(f, 0, 2));
+    try std.testing.expectEqual(@as(i32, -1), fgetc(f));
+    try std.testing.expect(feof(f) != 0);
 }

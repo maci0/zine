@@ -152,12 +152,15 @@ fn replayCachedState(allocator: std.mem.Allocator) void {
     // than one per entry and still leaves the sends outside the critical
     // section.
     var updates: std.ArrayList([]const u8) = .empty;
+    // The replay list is capped in renderer; reserve for it once instead of
+    // growing one append at a time.
+    updates.ensureUnusedCapacity(allocator, renderer.MAX_CACHED_CONTROL_UPDATES) catch {};
     renderer.cache_mutex.lock();
     for (renderer.cached_control_text_updates.items) |owned| {
         const copy = allocator.dupe(u8, owned) catch continue;
         // The arena is out of room; drop this entry rather than send a
         // truncated message.
-        updates.append(allocator, copy) catch allocator.free(copy);
+        updates.appendAssumeCapacity(copy);
     }
     renderer.cache_mutex.unlock();
 

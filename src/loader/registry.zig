@@ -506,6 +506,13 @@ pub const Registry = struct {
     /// HINSTANCE form. A handle that names no mapping is not readable: every
     /// offset inside such an image would be unchecked.
     pub fn moduleForHandle(self: *const Registry, handle: usize) ?*Module {
+        // The map values are the same set load_order holds, so either walk
+        // answers identically; prefer load_order when it has been filled
+        // (production loads append to both) and fall back to the map so a
+        // module registered directly in the map still resolves.
+        for (self.load_order.items) |m| {
+            if (@intFromPtr(m.mapped_memory.ptr) == handle) return m;
+        }
         var it = self.modules.valueIterator();
         while (it.next()) |m| {
             if (@intFromPtr(m.*.mapped_memory.ptr) == handle) return m.*;
