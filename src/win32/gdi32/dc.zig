@@ -441,6 +441,23 @@ pub fn GetTextFaceA(hdc: usize, c: i32, lpName: usize) callconv(w32cc.WINAPI) i3
     return @intCast(face.len);
 }
 
+/// Wide twin of `GetTextFaceA`. Sibling: `GetTextMetricsW` and
+/// `GetTextExtentPoint32W` in this file delegate to their ANSI forms as
+/// aliases; `GetTextFaceW` instead returns the generic 0 stub, so a
+/// Unicode caller gets no face name and no length.
+pub fn GetTextFaceW(hdc: usize, c: i32, lpName: usize) callconv(w32cc.WINAPI) i32 {
+    const fd = getSelectedFont(hdc);
+    const face = if (fd.face_len > 0) fd.face_name[0..fd.face_len] else "MS Sans Serif";
+    if (lpName != 0 and c > 0) {
+        const buf = @as([*]u16, @ptrFromInt(lpName));
+        const copy_len = @min(face.len, @as(usize, @intCast(c)) -| 1);
+        for (0..copy_len) |i| buf[i] = face[i];
+        buf[copy_len] = 0;
+        return @intCast(copy_len);
+    }
+    return @intCast(face.len);
+}
+
 test "DeleteDC removes DC entries so create/delete cycles stay bounded" {
     const saved_dcs = gdi32.dc_entries;
     const saved_count = gdi32.dc_count;

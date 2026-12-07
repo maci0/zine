@@ -510,7 +510,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "LPtoDP", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "EnumFontsW", stub.stub_args(4));
     try environment.addBuiltinExportComptime(m, "GetTextFaceA", dc.GetTextFaceA);
-    try environment.addBuiltinExportComptime(m, "GetTextFaceW", stub.stub_args(3));
+    try environment.addBuiltinExportComptime(m, "GetTextFaceW", dc.GetTextFaceW);
     try environment.addBuiltinExportComptime(m, "SetBrushOrgEx", stub.stub_args(4));
     try environment.addBuiltinExportComptime(m, "GetPaletteEntries", stub.stub_args(4));
     try environment.addBuiltinExportComptime(m, "GetTextExtentPointW", stub.stub_args(4));
