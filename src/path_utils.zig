@@ -1162,7 +1162,7 @@ fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8
             const d = @as(*align(1) linux.dirent64, @ptrCast(ent_buf[pos..].ptr));
             // A zero or overrunning reclen cannot advance the scan; the
             // record is malformed, so stop rather than spin or read past n.
-            if (d.reclen == 0 or pos + d.reclen > byte_count) break;
+            if (d.reclen == 0 or d.reclen < @offsetOf(linux.dirent64, "name") or pos + d.reclen > byte_count) break;
             const rec_end = pos + d.reclen;
             const name = std.mem.sliceTo(ent_buf[pos + @offsetOf(linux.dirent64, "name") .. rec_end], 0);
             pos = rec_end;
