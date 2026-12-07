@@ -389,6 +389,11 @@ body {
 .menu-item {
     position: relative;
     padding: 2px 6px;     /* 6px horizontal padding per spec */
+    /* WCAG 2.5.8: 24px minimum target; the box is at least that tall
+       without changing the 6px horizontal inset. */
+    min-height: 24px;
+    display: flex;
+    align-items: center;
 }
 
 .menu-item:hover,
@@ -430,6 +435,10 @@ body {
     color: var(--sys-menu-text);
     white-space: nowrap;
     position: relative;
+    /* WCAG 2.5.8 floor: a text-only row was ~15px tall. */
+    min-height: 24px;
+    display: flex;
+    align-items: center;
 }
 
 .popup-item.checked::before {
@@ -509,7 +518,8 @@ body {
     padding: 1px 2px;
     font-family: inherit;
     font-size: 11px;
-    min-height: 20px;
+    /* WCAG 2.5.8: was 20px. */
+    min-height: 24px;
 }
 
 /* ===================================================================
@@ -578,6 +588,13 @@ canvas {
     display: block;
     image-rendering: pixelated;
     background-color: var(--sys-text);
+}
+
+/* The canvas is the one tab stop the guest needs; an outset ring reads as
+   a frame around the bitmap rather than focus. Inset it instead. */
+#screen:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -3px;
 }
 
 .canvas-inset {
@@ -674,7 +691,8 @@ canvas {
     display: flex;
     align-items: center;
     gap: 4px;
-    height: 22px;
+    /* WCAG 2.5.8: was 22px inside the 30px bar. */
+    min-height: 24px;
     letter-spacing: 0.2px;
 }
 
@@ -748,7 +766,8 @@ button.taskbar-window-btn,
     box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
     padding: 1px 8px;
     font-size: 11px;
-    height: 22px;
+    /* WCAG 2.5.8: was 22px inside the 30px bar. */
+    min-height: 24px;
     max-width: 160px;
     overflow: hidden;
     white-space: nowrap;
@@ -1151,7 +1170,8 @@ select.win2k-edit:disabled {
     border: 1px solid;
     border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
     box-shadow: inset -1px -1px var(--sys-shadow), inset 1px 1px var(--sys-light);
-    padding-top: 22px;
+    /* WCAG 2.5.8: the strip must hold a 24px tab. */
+    padding-top: 24px;
     position: relative;
 }
 
@@ -1160,7 +1180,7 @@ select.win2k-edit:disabled {
     top: 0;
     left: 0;
     right: 0;
-    height: 22px;
+    min-height: 24px;
     display: flex;
     padding-left: 2px;
 }
@@ -1175,11 +1195,12 @@ select.win2k-edit:disabled {
     font-size: 11px;
     display: flex;
     align-items: center;
-    height: 20px;
+    /* WCAG 2.5.8: inactive tabs were 20px tall. */
+    min-height: 24px;
 }
 
 .win2k-tab.active {
-    height: 22px;
+    min-height: 24px;
     padding-bottom: 4px;
     margin-top: -2px;
     border-color: var(--sys-hilight) var(--sys-dk-shadow) transparent var(--sys-hilight);
@@ -1189,7 +1210,7 @@ select.win2k-edit:disabled {
 
 .tab-content {
     width: 100%;
-    height: calc(100% - 22px);
+    height: calc(100% - 24px);
     overflow: hidden;
 }
 
@@ -1447,7 +1468,7 @@ select.win2k-edit:disabled {
 
 .comdlg-lookin {
     flex: 1;
-    height: 21px;
+    min-height: 24px;
     line-height: 17px;
     padding-left: 22px;   /* room for folder icon */
     font-size: 11px;
@@ -1633,7 +1654,7 @@ select.win2k-edit:disabled {
 .comdlg-bottom-row .win2k-edit,
 .comdlg-bottom-row input.win2k-edit {
     flex: 1;
-    height: 21px;
+    min-height: 24px;
 }
 
 .comdlg-bottom-row .win2k-button {
@@ -1852,7 +1873,8 @@ select.win2k-edit:disabled {
     .win2k-titlebar-btn:focus-visible,
     .taskbar-start:focus-visible,
     .taskbar-window-btn:focus-visible,
-    .tray-volume:focus-visible {
+    .tray-volume:focus-visible,
+    #screen:focus-visible {
         outline: 2px solid Highlight;
     }
 

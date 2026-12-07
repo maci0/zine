@@ -612,6 +612,8 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         sl->minimum(0);
         sl->maximum(100);
         sl->value(0);
+        /* Same tooltip-as-name pattern as the font/print fields (WCAG 4.1.2). */
+        sl->tooltip(label[0] ? label : "Slider");
         wid = sl;
     } else if (cls && strstr(cls, "msctls_updown32")) {
         Fl_Spinner* sp = new Fl_Spinner(x, cy, w, h);
@@ -619,6 +621,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         sp->maximum(100);
         sp->value(0);
         sp->textsize(11);
+        sp->tooltip(label[0] ? label : "Value");
         wid = sp;
     } else if (cls && strstr(cls, "SysDateTimePick32")) {
         Fl_Box* dt = new Fl_Box(x, cy, w, h, label[0] ? label : "2000-01-01");

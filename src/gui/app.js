@@ -681,7 +681,10 @@ function onListKey(e) {
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
         e.preventDefault();
         const down = e.key === 'ArrowDown' || e.key === 'ArrowRight';
-        const next = at < 0 ? rows[0] : rows[Math.max(0, Math.min(rows.length - 1, at + (down ? 1 : -1)))];
+        // APG tabs wrap; listboxes clamp at the ends.
+        const next = list.getAttribute('role') === 'tablist'
+            ? rows[(at + (down ? 1 : -1) + rows.length) % rows.length]
+            : (at < 0 ? rows[0] : rows[Math.max(0, Math.min(rows.length - 1, at + (down ? 1 : -1)))]);
         if (list.getAttribute('role') === 'tablist') next.click();
         else next.focus();
     } else if ((e.key === 'Enter' || e.key === ' ') && rows.includes(e.target)) {
@@ -815,6 +818,8 @@ function onMenuKey(e) {
     if (inCtx) {
         if (e.key === 'ArrowDown') { e.preventDefault(); moveMenuFocus(ctxMenuEl, 1); }
         else if (e.key === 'ArrowUp') { e.preventDefault(); moveMenuFocus(ctxMenuEl, -1); }
+        else if (e.key === 'Home') { e.preventDefault(); focusMenuItem(ctxMenuEl, 0); }
+        else if (e.key === 'End') { e.preventDefault(); focusMenuItem(ctxMenuEl, -1); }
         else if ((e.key === 'Enter' || e.key === ' ') && ctxMenuEl.contains(e.target)) {
             e.preventDefault();
             e.target.click();
@@ -825,6 +830,8 @@ function onMenuKey(e) {
     if (inStart) {
         if (e.key === 'ArrowDown') { e.preventDefault(); moveMenuFocus(startMenu, e.target === startButton ? 0 : 1); }
         else if (e.key === 'ArrowUp') { e.preventDefault(); moveMenuFocus(startMenu, -1); }
+        else if (e.key === 'Home') { e.preventDefault(); focusMenuItem(startMenu, 0); }
+        else if (e.key === 'End') { e.preventDefault(); focusMenuItem(startMenu, -1); }
         else if ((e.key === 'Enter' || e.key === ' ') && startMenu.contains(e.target)) {
             e.preventDefault();
             e.target.click();
@@ -853,6 +860,12 @@ function onMenuKey(e) {
     } else if (e.key === 'ArrowUp' && open) {
         e.preventDefault();
         moveMenuFocus(popup, -1);
+    } else if (e.key === 'Home' && open) {
+        e.preventDefault();
+        focusMenuItem(popup, 0);
+    } else if (e.key === 'End' && open) {
+        e.preventDefault();
+        focusMenuItem(popup, -1);
     } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         e.preventDefault();
         if (tops.length === 0 || !top) return;
@@ -1118,7 +1131,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     // SysTabControl32
     if (cls === 'SysTabControl32') {
         return div({"data-id": item.id, class: 'win2k-tab-control', style: absPos},
-            div({class: 'tab-header-row', role: 'tablist', 'aria-label': 'Tabs'}), div({class: 'tab-content'}));
+            div({class: 'tab-header-row', role: 'tablist', 'aria-label': 'Tabs'}), div({class: 'tab-content', role: 'tabpanel', id: 'tab-panel-' + item.id, tabindex: '0', 'aria-label': 'Tab panel'}));
     }
 
     // SysListView32
@@ -1432,7 +1445,12 @@ function connect() {
                 } else if (msg.type === "check_menu_item") {
                     // Toggle checkmark on a menu item by command ID
                     document.querySelectorAll('.popup-item').forEach(el => {
-                        if (el.dataset.cmdId == msg.id) el.classList.toggle('checked', msg.checked);
+                        if (el.dataset.cmdId == msg.id) {
+                            el.classList.toggle('checked', msg.checked);
+                            // The painted tick alone is invisible to AT; the
+                            // pressed state must move with it (WCAG 4.1.2).
+                            el.setAttribute('aria-checked', msg.checked ? 'true' : 'false');
+                        }
                     });
                     // Also update currentMenuData so reconnects show correct state
                     if (currentMenuData) {
@@ -1613,7 +1631,7 @@ function connect() {
                         if (header) {
                             header.innerHTML = '';
                             items.forEach((it, idx) => {
-                                const t = div({class: 'win2k-tab' + (idx === 0 ? ' active' : ''), role: 'tab', tabindex: idx === 0 ? '0' : '-1', 'aria-selected': idx === 0 ? 'true' : 'false', style: 'display:inline-block; padding:2px 10px; border:1px solid; border-color:var(--sys-hilight) var(--sys-shadow) var(--sys-shadow) var(--sys-hilight); font-size:11px; margin-right:2px; cursor:default; background:var(--sys-face);', onclick: (e) => {
+                                const t = div({class: 'win2k-tab' + (idx === 0 ? ' active' : ''), role: 'tab', tabindex: idx === 0 ? '0' : '-1', 'aria-selected': idx === 0 ? 'true' : 'false', 'aria-controls': el.dataset.id ? 'tab-panel-' + el.dataset.id : undefined, style: 'display:inline-block; padding:2px 10px; border:1px solid; border-color:var(--sys-hilight) var(--sys-shadow) var(--sys-shadow) var(--sys-hilight); font-size:11px; margin-right:2px; cursor:default; background:var(--sys-face);', onclick: (e) => {
                                     e.stopPropagation();
                                     chooseListRow(t, msg.id, idx);
                                 }}, it);
@@ -1737,12 +1755,18 @@ function connect() {
                     }
 
                     function updateToolbarState() {
-                        backBtn.style.opacity = pathHistory.length > 0 ? '1' : '0.5';
-                        backBtn.style.pointerEvents = pathHistory.length > 0 ? 'auto' : 'none';
+                        const canBack = pathHistory.length > 0;
+                        backBtn.style.opacity = canBack ? '1' : '0.5';
+                        backBtn.style.pointerEvents = canBack ? 'auto' : 'none';
+                        // A pointer-events-disabled button stays in the tab
+                        // order and fires on Enter/Space; disable it for real
+                        // so keyboard and AT see the same state (WCAG 4.1.2).
+                        backBtn.disabled = !canBack;
                         // Disable Up when at root "Desktop"
                         const atRoot = currentPath === 'Desktop';
                         upBtn.style.opacity = atRoot ? '0.5' : '1';
                         upBtn.style.pointerEvents = atRoot ? 'none' : 'auto';
+                        upBtn.disabled = atRoot;
                     }
 
                     // The rendered item for each name, and the one carrying the
@@ -2000,9 +2024,9 @@ function connect() {
                         return 0;
                     }
 
-                    const fontInput = input({type: 'text', class: 'win2k-edit', value: selFont, 'aria-label': 'Font', style: 'width:160px; height:21px;'});
-                    const styleInput = input({type: 'text', class: 'win2k-edit', value: styles[getStyleIdx()], 'aria-label': 'Font style', style: 'width:100px; height:21px;'});
-                    const sizeInput = input({type: 'text', class: 'win2k-edit', value: String(selSize), 'aria-label': 'Size', style: 'width:50px; height:21px;'});
+                    const fontInput = input({type: 'text', class: 'win2k-edit', value: selFont, 'aria-label': 'Font', style: 'width:160px; min-height:24px;'});
+                    const styleInput = input({type: 'text', class: 'win2k-edit', value: styles[getStyleIdx()], 'aria-label': 'Font style', style: 'width:100px; min-height:24px;'});
+                    const sizeInput = input({type: 'text', class: 'win2k-edit', value: String(selSize), 'aria-label': 'Size', style: 'width:50px; min-height:24px;'});
 
                     const previewEl = div({class: 'fontdlg-preview', style: 'min-height:60px;'}, 'AaBbYyZz');
 
@@ -2156,9 +2180,9 @@ function connect() {
                     const minPage = msg.min || 1;
                     const maxPage = msg.max || 100;
 
-                    const fromInput = input({type: 'text', class: 'win2k-edit', value: String(fromPage), 'aria-label': 'From page', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; height:21px;'});
-                    const toInput = input({type: 'text', class: 'win2k-edit', value: String(toPage), 'aria-label': 'To page', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; height:21px;'});
-                    const copiesInput = input({type: 'text', class: 'win2k-edit', value: String(copies), 'aria-label': 'Copies', style: 'width:50px; height:21px;'});
+                    const fromInput = input({type: 'text', class: 'win2k-edit', value: String(fromPage), 'aria-label': 'From page', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
+                    const toInput = input({type: 'text', class: 'win2k-edit', value: String(toPage), 'aria-label': 'To page', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
+                    const copiesInput = input({type: 'text', class: 'win2k-edit', value: String(copies), 'aria-label': 'Copies', style: 'width:50px; min-height:24px;'});
 
                     function clampInt(v, lo, hi) {
                         const n = parseInt(v);
@@ -2207,13 +2231,13 @@ function connect() {
                     let orientation = msg.orientation || 0;
                     const units = msg.units || '0.001 in';
 
-                    const leftEl = input({type: 'text', class: 'win2k-edit', value: String(left), 'aria-label': 'Left margin', style: 'width:70px; height:21px;'});
+                    const leftEl = input({type: 'text', class: 'win2k-edit', value: String(left), 'aria-label': 'Left margin', style: 'width:70px; min-height:24px;'});
                     leftEl.addEventListener('change', () => { const n = parseInt(leftEl.value); if (!isNaN(n) && n >= 0) { left = n; } leftEl.value = String(left); });
-                    const topEl = input({type: 'text', class: 'win2k-edit', value: String(top), 'aria-label': 'Top margin', style: 'width:70px; height:21px;'});
+                    const topEl = input({type: 'text', class: 'win2k-edit', value: String(top), 'aria-label': 'Top margin', style: 'width:70px; min-height:24px;'});
                     topEl.addEventListener('change', () => { const n = parseInt(topEl.value); if (!isNaN(n) && n >= 0) { top = n; } topEl.value = String(top); });
-                    const rightEl = input({type: 'text', class: 'win2k-edit', value: String(right), 'aria-label': 'Right margin', style: 'width:70px; height:21px;'});
+                    const rightEl = input({type: 'text', class: 'win2k-edit', value: String(right), 'aria-label': 'Right margin', style: 'width:70px; min-height:24px;'});
                     rightEl.addEventListener('change', () => { const n = parseInt(rightEl.value); if (!isNaN(n) && n >= 0) { right = n; } rightEl.value = String(right); });
-                    const bottomEl = input({type: 'text', class: 'win2k-edit', value: String(bottom), 'aria-label': 'Bottom margin', style: 'width:70px; height:21px;'});
+                    const bottomEl = input({type: 'text', class: 'win2k-edit', value: String(bottom), 'aria-label': 'Bottom margin', style: 'width:70px; min-height:24px;'});
                     bottomEl.addEventListener('change', () => { const n = parseInt(bottomEl.value); if (!isNaN(n) && n >= 0) { bottom = n; } bottomEl.value = String(bottom); });
 
                     const landscapeChk = input({type: 'checkbox', id: 'ps-landscape', 'aria-label': 'Landscape', style: 'margin-right:4px;',
@@ -2367,8 +2391,10 @@ function connect() {
                         if (item.dataset.cmdId != msg.id) return;
                         if (msg.enabled) {
                             item.classList.remove('disabled');
+                            item.setAttribute('aria-disabled', 'false');
                         } else {
                             item.classList.add('disabled');
+                            item.setAttribute('aria-disabled', 'true');
                         }
                     });
                     // Also update currentMenuData for persistence
@@ -2476,7 +2502,11 @@ function connect() {
                                 mi.classList.add('disabled');
                                 mi.setAttribute('aria-disabled', 'true');
                             }
-                            if (item.checked) mi.classList.add('checked');
+                            if (item.checked) {
+                                mi.classList.add('checked');
+                                mi.setAttribute('role', 'menuitemcheckbox');
+                                mi.setAttribute('aria-checked', 'true');
+                            }
                             setGuestText(mi, item.text || '');
                             mi.addEventListener('click', () => {
                                 ctxOverlay.remove();
@@ -2516,6 +2546,12 @@ function connect() {
                         } else if (e.key === 'ArrowUp') {
                             e.preventDefault();
                             enabled[(at - 1 + enabled.length) % enabled.length].focus();
+                        } else if (e.key === 'Home') {
+                            e.preventDefault();
+                            enabled[0].focus();
+                        } else if (e.key === 'End') {
+                            e.preventDefault();
+                            enabled[enabled.length - 1].focus();
                         } else if ((e.key === 'Enter' || e.key === ' ') &&
                             enabled.includes(document.activeElement)) {
                             e.preventDefault();
