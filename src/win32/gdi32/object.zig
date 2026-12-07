@@ -145,6 +145,25 @@ test "DeleteObject removes entries so create/delete cycles stay bounded" {
     try std.testing.expectEqual(@as(usize, 0), gdi32.gdi_object_count);
 }
 
+test "GetObjectType reports the OBJ_ constant for each registered type" {
+    const saved_objects = gdi32.gdi_objects;
+    const saved_count = gdi32.gdi_object_count;
+    defer {
+        gdi32.gdi_objects = saved_objects;
+        gdi32.gdi_object_count = saved_count;
+    }
+    gdi32.gdi_object_count = 0;
+    const brush = CreateSolidBrush(0x00FF0000);
+    try std.testing.expectEqual(@as(u32, 2), GetObjectType(brush)); // OBJ_BRUSH
+    const pen = CreatePen(0, 1, 0);
+    try std.testing.expectEqual(@as(u32, 1), GetObjectType(pen)); // OBJ_PEN
+    const pal = stub_CreatePalette(0);
+    try std.testing.expectEqual(@as(u32, 5), GetObjectType(pal)); // OBJ_PAL
+    const rgn = stub_CreateRectRgn(0, 0, 1, 1);
+    try std.testing.expectEqual(@as(u32, 8), GetObjectType(rgn)); // OBJ_REGION
+    try std.testing.expectEqual(@as(u32, 0), GetObjectType(0xDEADBEEF));
+}
+
 test "DeleteObject frees owned DIB buffers but not caller-owned ones" {
     const saved_objects = gdi32.gdi_objects;
     const saved_count = gdi32.gdi_object_count;
@@ -413,6 +432,21 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
+/// Retrieve the type of the specified GDI object.
+/// Implementation status: Partially implemented
+pub fn GetObjectType(h: usize) callconv(w32cc.WINAPI) u32 {
+    if (trace.enable_tracing) trace.print("GDI32: GetObjectType(h=0x{x})\n", .{h});
+    const obj = gdi32.copyObject(h) orelse return 0;
+    return switch (obj.obj_type) {
+        .Pen => 1, // OBJ_PEN
+        .Brush => 2, // OBJ_BRUSH
+        .Palette => 5, // OBJ_PAL
+        .Font => 6, // OBJ_FONT
+        .Bitmap => 7, // OBJ_BITMAP
+        .Region => 8, // OBJ_REGION
+    };
+}
+
 /// Retrieve a handle to an object of the specified type that is currently selected into the specified DC.
 /// Implementation status: Partially implemented
 pub fn GetCurrentObject(hdc: usize, tp: u32) callconv(w32cc.WINAPI) usize {
@@ -423,8 +457,9 @@ pub fn GetCurrentObject(hdc: usize, tp: u32) callconv(w32cc.WINAPI) usize {
             2 => dc.brush, // OBJ_BRUSH
             6 => dc.font, // OBJ_FONT
             7 => dc.bitmap, // OBJ_BITMAP
-            // OBJ_DC=3, OBJ_METAFILE=4, OBJ_PAL=5, OBJ_ENHMETAFILE=8,
-            // OBJ_EXTPEN=11, OBJ_ICDC=12, OBJ_MEMDC=13: none is a currently
+            // OBJ_DC=3, OBJ_METADC=4, OBJ_PAL=5, OBJ_REGION=8,
+            // OBJ_METAFILE=9, OBJ_MEMDC=10, OBJ_EXTPEN=11, OBJ_ENHMETADC=12,
+            // OBJ_ENHMETAFILE=13, OBJ_COLORSPACE=14: none is a currently
             // selected object on this DC model, so 0 is the documented
             // "not selected / unknown" answer, not a missing case.
             else => 0,
