@@ -786,6 +786,23 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     // Both loops above drop every ZINE_* variable, so the child emulator logs
     // at the parent's effective level (--quiet or ZINE_LOG_LEVEL) only if told.
     new_env_map.put("ZINE_LOG_LEVEL", @tagName(log.min_level)) catch return -1;
+    // Deterministic-run settings propagate like the log level: without them
+    // the child emulator replays host time/random while the parent is
+    // seeded/virtual, so one seed cannot replay the whole run. Child
+    // process env only; the guest-visible filters above still strip ZINE_*.
+    {
+        const cfg = @import("../../config.zig");
+        if (cfg.guest_seed) |seed| {
+            const text = alloc.print("{d}", .{seed}) catch return -1;
+            new_env_map.put("ZINE_SEED", text) catch return -1;
+        }
+        if (cfg.clock.start_ns) |start_ns| {
+            const text = alloc.print("{d}", .{start_ns}) catch return -1;
+            new_env_map.put("ZINE_VIRTUAL_CLOCK_NS", text) catch return -1;
+            const step_text = alloc.print("{d}", .{cfg.clock.step_ns}) catch return -1;
+            new_env_map.put("ZINE_CLOCK_STEP_NS", step_text) catch return -1;
+        }
+    }
 
     if (comptime builtin.target.os.tag == .linux) {
         // Raw fork/execve/waitpid: std.process.spawn goes through std.Io
@@ -869,7 +886,10 @@ pub fn getenv(name_ptr: usize) callconv(.c) ?*anyopaque {
         return null;
     }
 
-    // Fallback to global_envp for inherited environment variables
+    // Fallback to global_envp for inherited environment variables.
+    // Operator ZINE_* in the inherited host block are emulator settings:
+    // a guest-set override above still wins, the inherited copy never does.
+    if (std.ascii.startsWithIgnoreCase(name, "ZINE_")) return null;
     if (msvcrt.global_env_initialized) {
         var i: usize = 0;
         while (msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
