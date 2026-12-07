@@ -20,6 +20,7 @@ const resource_fuzz = @import("resource.zig");
 const rc_fuzz = @import("rc.zig");
 const decode_fuzz = @import("decode.zig");
 const pe_icon_fuzz = @import("pe_icon.zig");
+const printf_fmt_fuzz = @import("printf_fmt.zig");
 
 /// Mutations replayed per target in CI. Small enough to keep the unit-test
 /// gate fast, large enough to reach the truncation and boundary paths.
@@ -138,6 +139,10 @@ test "pe_icon: the seed image extracts its icon and the wrapped ones reject" {
     for (pe_icon_fuzz.seeds[3..6]) |wrapped| {
         try testing.expectEqual(@as(?[]const u8, null), pe_icon.extractIconBase64(allocator, wrapped));
     }
+}
+
+test "fuzz: printf_fmt seeds and mutations hold the formatter contract" {
+    try replay(&printf_fmt_fuzz.seeds, printf_fmt_fuzz.harness);
 }
 
 test "fuzz: decode seeds and mutations hold the length contract" {
