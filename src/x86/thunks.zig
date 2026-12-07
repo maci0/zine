@@ -310,7 +310,14 @@ fn dispatchNativeThunk(cpu: *Cpu) void {
         // generates a proper thunk handler. This fallback just returns 0.
         log.warn("x86 thunks: native dispatch unsupported on WASM for {s} (addr=0x{X})", .{ entry.name, target_addr });
         cpu.eax = 0;
-        if (entry.native_conv == .stdcall) cpu.esp +%= entry.native_param_bytes;
+        // Callee-cleanup conventions still pop their stack arguments even
+        // when the call itself is stubbed out; `this` (ECX) is not on the
+        // stack, so thiscall pops param_bytes - 4 (see `callStub`).
+        switch (entry.native_conv) {
+            .stdcall => cpu.esp +%= entry.native_param_bytes,
+            .thiscall => cpu.esp +%= entry.native_param_bytes -| 4,
+            .cdecl => {},
+        }
     }
 
     cpu.eip = ret_addr;
