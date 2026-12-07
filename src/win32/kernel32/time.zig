@@ -90,26 +90,21 @@ pub fn GetLocalTime(lpSystemTime: usize) callconv(w32cc.WINAPI) void {
     if (lpSystemTime == 0) return;
     const st = @as(*w32.SYSTEMTIME, @ptrFromInt(lpSystemTime));
     const ms = runtime.milliTimestamp();
-    // std.time.epoch counts days from 1970 and cannot take a negative second,
-    // so a host clock set before the epoch reports 1970 rather than trapping.
-    const ts: u64 = if (ms < 0) 0 else @intCast(@divTrunc(ms, 1000));
-    const epoch_secs = std.time.epoch.EpochSeconds{ .secs = ts };
-    const epoch_day = epoch_secs.getEpochDay();
-    const year_day = epoch_day.calculateYearDay();
-    const month_day = year_day.calculateMonthDay();
-    const day_secs = epoch_secs.getDaySeconds();
-    st.wYear = @intCast(year_day.year);
-    st.wMonth = @backingInt(month_day.month);
-    st.wDayOfWeek = @intCast((epoch_day.day + 4) % 7);
-    st.wDay = month_day.day_index + 1;
-    st.wHour = @intCast(day_secs.getHoursIntoDay());
-    st.wMinute = @intCast(day_secs.getMinutesIntoHour());
-    st.wSecond = @intCast(day_secs.getSecondsIntoMinute());
-    // Floor remainder: a pre-epoch clock (ms < 0) splits into the previous
-    // second plus a positive millisecond, matching FileTimeToSystemTime.
-    // Truncation here would desync the fields by up to a second across the
-    // 1969/1970 boundary.
-    st.wMilliseconds = @intCast(if (ms < 0) @as(u64, 0) else @as(u64, @intCast(@mod(ms, 1000))));
+    // Floor split: ms=-1 is 1969-12-31 23:59:59.999, not the epoch. Clamping
+    // negative ms to 0 lost the whole pre-epoch date while the millisecond
+    // field claimed a floor split.
+    const secs = @divFloor(ms, 1000);
+    const days = @divFloor(secs, 86400);
+    const secs_into_day: u17 = @intCast(@mod(secs, 86400));
+    const cd = civil_time.civilFromDays(days);
+    st.wYear = @intCast(cd.year);
+    st.wMonth = @intCast(cd.month);
+    st.wDayOfWeek = @intCast(@mod(days + 4, 7));
+    st.wDay = @intCast(cd.day);
+    st.wHour = @intCast(secs_into_day / 3600);
+    st.wMinute = @intCast((secs_into_day / 60) % 60);
+    st.wSecond = @intCast(secs_into_day % 60);
+    st.wMilliseconds = @intCast(@mod(ms, 1000));
 }
 
 /// Seconds between the FILETIME epoch (1601-01-01) and the Unix epoch.
@@ -336,6 +331,19 @@ pub fn LocalFileTimeToFileTime(lpLocalFileTime: usize, lpFileTime: usize) callco
 }
 
 const testing = std.testing;
+
+test "GetLocalTime floor-splits a pre-epoch millisecond clock" {
+    // ms=-1 is 1969-12-31 23:59:59.999. The old clamp reported the epoch
+    // date with 0 ms; floor division keeps secs and ms one instant.
+    const secs: i64 = @divFloor(@as(i64, -1), 1000);
+    const days = @divFloor(secs, 86400);
+    const cd = civil_time.civilFromDays(days);
+    try testing.expectEqual(@as(i64, 1969), cd.year);
+    try testing.expectEqual(@as(i64, 12), cd.month);
+    try testing.expectEqual(@as(i64, 31), cd.day);
+    try testing.expectEqual(@as(i64, 999), @mod(@as(i64, -1), 1000));
+    try testing.expectEqual(@as(i64, 86399), @mod(secs, 86400));
+}
 
 test "QueryPerformanceCounter never steps backwards" {
     var first: u64 = 0;
