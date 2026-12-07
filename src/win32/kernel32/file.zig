@@ -282,8 +282,18 @@ var mapping_name_lens: [MAX_MAPPINGS]usize = @splat(0);
 /// Open handles per slot. Named creates hand out the same handle value
 /// for every open, so the slot (and its name) lives until the last close.
 var mapping_refs: [MAX_MAPPINGS]u32 = @splat(0);
+/// Serializes the mapping slot table, view table, and native-map table:
+/// guest threads create/map/close concurrently, and unlocked scans could
+/// claim one slot twice or tear a view entry mid-register.
+var mapping_mutex: runtime.Mutex = .{};
 
 fn findMappingByName(name: []const u8) ?usize {
+    mapping_mutex.lock();
+    defer mapping_mutex.unlock();
+    return findMappingByNameLocked(name);
+}
+
+fn findMappingByNameLocked(name: []const u8) ?usize {
     if (name.len == 0) return null;
     // stored may hold a truncated name (see alloc_mapping_named); a
     // truncated entry only matches the same truncated repeat.
@@ -299,13 +309,15 @@ fn findMappingByName(name: []const u8) ?usize {
 }
 
 fn alloc_mapping_named(fd: i32, name: []const u8) ?usize {
+    mapping_mutex.lock();
+    defer mapping_mutex.unlock();
     if (name.len > 0) {
-        if (findMappingByName(name)) |existing| {
+        if (findMappingByNameLocked(name)) |existing| {
             mapping_refs[existing & 0xFFFF] += 1;
             return existing;
         }
     }
-    const handle = alloc_mapping(fd) orelse return null;
+    const handle = alloc_mappingLocked(fd) orelse return null;
     const idx = handle & 0xFFFF;
     mapping_refs[idx] = 1;
     if (name.len > 0) {
@@ -334,6 +346,12 @@ var native_map_addrs: [MAX_NATIVE_MAPS]usize = @as([MAX_NATIVE_MAPS]usize, @spla
 var native_map_sizes: [MAX_NATIVE_MAPS]usize = @as([MAX_NATIVE_MAPS]usize, @splat(0));
 
 fn registerNativeMap(addr: usize, size: usize) bool {
+    mapping_mutex.lock();
+    defer mapping_mutex.unlock();
+    return registerNativeMapLocked(addr, size);
+}
+
+fn registerNativeMapLocked(addr: usize, size: usize) bool {
     const page_rounded = (size + 0xFFF) & ~@as(usize, 0xFFF);
     for (&native_map_addrs, &native_map_sizes) |*a, *s| {
         if (a.* == 0) {
@@ -346,6 +364,12 @@ fn registerNativeMap(addr: usize, size: usize) bool {
 }
 
 fn unregisterNativeMap(addr: usize) void {
+    mapping_mutex.lock();
+    defer mapping_mutex.unlock();
+    unregisterNativeMapLocked(addr);
+}
+
+fn unregisterNativeMapLocked(addr: usize) void {
     for (&native_map_addrs, &native_map_sizes) |*a, *s| {
         if (a.* == addr) {
             platform.munmap(@as([*]align(4096) u8, @ptrFromInt(a.*))[0..s.*]);
@@ -357,6 +381,12 @@ fn unregisterNativeMap(addr: usize) void {
 }
 
 fn alloc_mapping(fd: i32) ?usize {
+    mapping_mutex.lock();
+    defer mapping_mutex.unlock();
+    return alloc_mappingLocked(fd);
+}
+
+fn alloc_mappingLocked(fd: i32) ?usize {
     for (0..MAX_MAPPINGS) |i| {
         if (mapping_fds[i] == -1) {
             mapping_fds[i] = fd;
@@ -380,10 +410,14 @@ pub fn CreateFileMappingA(hFile: usize, lpFileMappingAttributes: usize, flProtec
     // its handle, report ERROR_ALREADY_EXISTS, and never extend the file
     // again (a retry with a larger dwMaximumSizeLow must not grow it —
     // the first create owns the size).
-    if (findMappingByName(name)) |existing| {
-        mapping_refs[existing & 0xFFFF] += 1;
-        kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
-        return existing;
+    {
+        mapping_mutex.lock();
+        defer mapping_mutex.unlock();
+        if (findMappingByNameLocked(name)) |existing| {
+            mapping_refs[existing & 0xFFFF] += 1;
+            kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
+            return existing;
+        }
     }
 
     // INVALID_HANDLE_VALUE (pagefile-backed) mappings have no file to
@@ -418,8 +452,11 @@ pub fn CreateFileMappingA(hFile: usize, lpFileMappingAttributes: usize, flProtec
 pub fn MapViewOfFileEx(hFileMappingObject: usize, dwDesiredAccess: u32, dwFileOffsetHigh: u32, dwFileOffsetLow: u32, dwNumberOfBytesToMap: usize, lpBaseAddress: usize) callconv(w32cc.WINAPI) usize {
     if ((hFileMappingObject & 0xFFFF0000) == 0x40000000) {
         const idx = hFileMappingObject & 0xFFFF;
-        if (idx < MAX_MAPPINGS and mapping_fds[idx] != -1) {
-            const fd = mapping_fds[idx];
+        mapping_mutex.lock();
+        const slot_fd: i32 = if (idx < MAX_MAPPINGS) mapping_fds[idx] else -1;
+        mapping_mutex.unlock();
+        if (slot_fd != -1) {
+            const fd = slot_fd;
             if (trace.enable_tracing) trace.print("KERNEL32: MapViewOfFileEx(mapping={x}, fd={d}, offsetHigh={d}, offsetLow={d}, bytes={d}, base={x})\n", .{ hFileMappingObject, fd, dwFileOffsetHigh, dwFileOffsetLow, dwNumberOfBytesToMap, lpBaseAddress });
 
             const file = host_io.fileFromFd(fd);
@@ -459,6 +496,7 @@ pub fn MapViewOfFileEx(hFileMappingObject: usize, dwDesiredAccess: u32, dwFileOf
                     // An unregistered view would silently lose every write on
                     // unmap (LINK.EXE output), so a full table fails the call.
                     var registered = false;
+                    mapping_mutex.lock();
                     for (0..MAX_VIEWS) |vi| {
                         if (view_fds[vi] == -1) {
                             view_fds[vi] = fd;
@@ -470,6 +508,7 @@ pub fn MapViewOfFileEx(hFileMappingObject: usize, dwDesiredAccess: u32, dwFileOf
                             break;
                         }
                     }
+                    mapping_mutex.unlock();
                     if (!registered) return 0;
                     if (trace.enable_tracing) trace.print("KERNEL32: MapViewOfFileEx -> {x} (guest)\n", .{va});
                     return va;
@@ -499,7 +538,10 @@ pub fn MapViewOfFileEx(hFileMappingObject: usize, dwDesiredAccess: u32, dwFileOf
                 // Register the mapping so UnmapViewOfFile munmaps it. A full
                 // table must not strand the address-space reservation: release
                 // it here and fail the call.
-                if (!registerNativeMap(@intFromPtr(memory.ptr), map_size)) {
+                mapping_mutex.lock();
+                const registered_native = registerNativeMapLocked(@intFromPtr(memory.ptr), map_size);
+                mapping_mutex.unlock();
+                if (!registered_native) {
                     platform.munmap(memory);
                     return 0;
                 }
@@ -548,24 +590,29 @@ pub fn DeviceIoControl(hDevice: usize, dwIoControlCode: u32, lpInBuffer: usize, 
 pub fn UnmapViewOfFile(lpBaseAddress: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: UnmapViewOfFile({x})\n", .{lpBaseAddress});
     // Native host: release the real mapping.
-    unregisterNativeMap(lpBaseAddress);
+    mapping_mutex.lock();
+    unregisterNativeMapLocked(lpBaseAddress);
+    mapping_mutex.unlock();
+    // Claim the view entry under the lock, then write back unlocked:
+    // the file write must not hold the mapping lock.
+    var claimed: ?struct { fd: i32, writable: bool, size: usize, offset: u64 } = null;
+    mapping_mutex.lock();
     for (0..MAX_VIEWS) |vi| {
         if (view_fds[vi] == -1 or view_addrs[vi] != lpBaseAddress) continue;
-
-        // The view is unmapped whether or not the writeback below succeeds:
-        // Windows hands the address range back either way. Release the slot
-        // first, so a failed flush reports the error without stranding the
-        // entry and, once MAX_VIEWS of them are stranded, denying every
-        // later MapViewOfFile its only table.
-        const fd = view_fds[vi];
-        const writable = view_writable[vi];
-        const view_size = view_sizes[vi];
-        const file_offset = view_offsets[vi];
+        claimed = .{ .fd = view_fds[vi], .writable = view_writable[vi], .size = view_sizes[vi], .offset = view_offsets[vi] };
         view_fds[vi] = -1;
         view_addrs[vi] = 0;
         view_sizes[vi] = 0;
         view_offsets[vi] = 0;
         view_writable[vi] = false;
+        break;
+    }
+    mapping_mutex.unlock();
+    if (claimed) |view| {
+        const fd = view.fd;
+        const writable = view.writable;
+        const view_size = view.size;
+        const file_offset = view.offset;
 
         if (writable) {
             const gmem = kernel32_mem.guest_memory() orelse {
@@ -606,6 +653,8 @@ pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
     // success over a slot it did not own.
     if ((hObject & 0xFFFF0000) == 0x40000000) {
         const idx = hObject & 0xFFFF;
+        mapping_mutex.lock();
+        defer mapping_mutex.unlock();
         if (idx >= MAX_MAPPINGS or mapping_fds[idx] == -1) {
             kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
             return 0;
@@ -753,8 +802,7 @@ pub fn GetTempFileNameA(lpPathName: usize, lpPrefixString: usize, uUnique: u32, 
         var last_uniq: u32 = 0;
         var attempts: usize = 0;
         while (attempts < 10000) : (attempts += 1) {
-            temp_counter += 1;
-            last_uniq = temp_counter;
+            last_uniq = @atomicRmw(u32, &temp_counter, .Add, 1, .monotonic) + 1;
             var fixed_buf: [256]u8 = undefined;
             const fixed_slice = std.mem.printSentinel(&fixed_buf, "./t_{d}.tmp", .{last_uniq}, 0) catch "./t_999.tmp\x00";
             const rc = posix_fs.open(fixed_slice.ptr, posix_fs.O_CREAT | posix_fs.O_EXCL | posix_fs.O_RDWR, 0o666);
@@ -1048,8 +1096,11 @@ const FindHandleState = struct {
 };
 
 var find_handles: [MAX_FIND_HANDLES]FindHandleState = @as([MAX_FIND_HANDLES]FindHandleState, @splat(.{}));
+var find_handles_mutex: runtime.Mutex = .{};
 
 fn allocFindHandle() ?usize {
+    find_handles_mutex.lock();
+    defer find_handles_mutex.unlock();
     for (0..MAX_FIND_HANDLES) |i| {
         if (!find_handles[i].in_use) {
             find_handles[i].in_use = true;
@@ -1060,6 +1111,8 @@ fn allocFindHandle() ?usize {
 }
 
 fn getFindHandle(handle: usize) ?*FindHandleState {
+    // Callers: FindNextFile* holds the pointer only while that thread owns
+    // the search; CloseHandle closes under the lock below.
     if (handle >= FIND_HANDLE_BASE and handle < FIND_HANDLE_BASE + MAX_FIND_HANDLES) {
         const idx = handle - FIND_HANDLE_BASE;
         if (find_handles[idx].in_use) return &find_handles[idx];
@@ -1072,6 +1125,8 @@ fn getFindHandle(handle: usize) ?*FindHandleState {
 /// CloseHandle-closed search keeps its pool slot and host dir fd forever,
 /// and 16 such closes exhaust every later FindFirstFile.
 fn closeFindHandle(handle: usize) bool {
+    find_handles_mutex.lock();
+    defer find_handles_mutex.unlock();
     const state = getFindHandle(handle) orelse return false;
     state.close();
     return true;

@@ -10,9 +10,12 @@ const w32cc = @import("../calling_convention.zig");
 const DIALOG_HWND: usize = 0x00000456;
 
 // --- Modal dialog state ---
-pub var modal_dialog_active: bool = false;
-var modal_dialog_result: isize = 0;
-var modal_dialog_dismissed: bool = false;
+// Written by the guest thread (DialogBoxParamA loop, EndDialog) and read by
+// the web-UI thread's cancel handler, so flags/results are atomic and the
+// result is stored before the dismissed flag that publishes it.
+pub var modal_dialog_active: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+var modal_dialog_result: std.atomic.Value(isize) = std.atomic.Value(isize).init(0);
+var modal_dialog_dismissed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 var modal_dlgproc: usize = 0;
 
 pub fn MessageBoxA(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32) callconv(w32cc.WINAPI) i32 {
@@ -54,9 +57,9 @@ pub fn DialogBoxParamA(hInstance: usize, lpTemplateName: usize, hWndParent: usiz
         }
 
         // Set up modal state BEFORE calling DlgProc (EndDialog may be called from within)
-        modal_dialog_active = true;
-        modal_dialog_dismissed = false;
-        modal_dialog_result = 0;
+        modal_dialog_result.store(0, .release);
+        modal_dialog_dismissed.store(false, .release);
+        modal_dialog_active.store(true, .release);
         modal_dlgproc = lpDialogFunc;
 
         // Install cancel_dialog handler for browser close button
@@ -76,8 +79,8 @@ pub fn DialogBoxParamA(hInstance: usize, lpTemplateName: usize, hWndParent: usiz
         // Modal message loop — block until EndDialog is called
         modalMessageLoop(lpDialogFunc);
 
-        const result = modal_dialog_result;
-        modal_dialog_active = false;
+        const result = modal_dialog_result.load(.acquire);
+        modal_dialog_active.store(false, .release);
         modal_dlgproc = 0;
 
         // Close the dialog on the frontend
@@ -93,7 +96,7 @@ pub fn DialogBoxParamA(hInstance: usize, lpTemplateName: usize, hWndParent: usiz
 /// Modal message loop: processes messages and routes WM_COMMAND to the DlgProc.
 /// Blocks until EndDialog sets modal_dialog_dismissed.
 fn modalMessageLoop(dlgproc: usize) void {
-    while (!modal_dialog_dismissed) {
+    while (!modal_dialog_dismissed.load(.acquire)) {
         var got_message = false;
 
         // Check for pending command (WM_COMMAND from WebSocket/menu)
@@ -135,8 +138,8 @@ fn modalMessageLoop(dlgproc: usize) void {
         if (queued_msg) |msg| {
             // WM_QUIT should break the modal loop
             if (msg.message == w32.WM_QUIT) {
-                modal_dialog_dismissed = true;
-                modal_dialog_result = 0;
+                modal_dialog_result.store(0, .release);
+                modal_dialog_dismissed.store(true, .release);
                 break;
             }
 
@@ -192,9 +195,9 @@ fn modalMessageLoop(dlgproc: usize) void {
 
 /// Handler for browser dialog close button during modal dialog
 fn handleModalCancel() void {
-    if (modal_dialog_active) {
-        modal_dialog_dismissed = true;
-        modal_dialog_result = 0; // IDCANCEL equivalent
+    if (modal_dialog_active.load(.acquire)) {
+        modal_dialog_result.store(0, .release);
+        modal_dialog_dismissed.store(true, .release); // IDCANCEL equivalent
     }
 }
 
@@ -202,9 +205,9 @@ pub fn EndDialog(hDlg: usize, nResult: isize) callconv(w32cc.WINAPI) i32 {
     _ = hDlg;
     if (trace.enable_tracing) trace.print("USER32: EndDialog(result={d})\n", .{nResult});
 
-    if (modal_dialog_active) {
-        modal_dialog_result = nResult;
-        modal_dialog_dismissed = true;
+    if (modal_dialog_active.load(.acquire)) {
+        modal_dialog_result.store(nResult, .release);
+        modal_dialog_dismissed.store(true, .release);
     }
     return 1;
 }

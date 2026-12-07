@@ -1855,7 +1855,12 @@ pub fn stub_MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i3
     // instead of blocking until the event or the deadline.
     if (dwMilliseconds == 0) {
         // Poll once: queue counts as signaled only when a message waits.
-        if (user32.pending_messages_head == user32.pending_messages_tail) return 0xFFFFFFFF; // WAIT_TIMEOUT
+        // The head/tail pair is written under pending_command_mutex by
+        // PostMessage; reading it unlocked could tear the comparison.
+        user32.pending_command_mutex.lock();
+        const queued = user32.pending_messages_head != user32.pending_messages_tail;
+        user32.pending_command_mutex.unlock();
+        if (!queued) return 0xFFFFFFFF; // WAIT_TIMEOUT
         return nCount;
     }
     const deadline_ms: i64 = if (dwMilliseconds == 0xFFFFFFFF)
@@ -1863,7 +1868,10 @@ pub fn stub_MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i3
     else
         runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
     while (true) {
-        if (user32.pending_messages_head != user32.pending_messages_tail) return nCount;
+        user32.pending_command_mutex.lock();
+        const queued = user32.pending_messages_head != user32.pending_messages_tail;
+        user32.pending_command_mutex.unlock();
+        if (queued) return nCount;
         if (runtime.monoMilliTimestamp() >= deadline_ms) return 0xFFFFFFFF; // WAIT_TIMEOUT
         const chunk_ms: u64 = @min(@as(u64, 10), @as(u64, @intCast(deadline_ms - runtime.monoMilliTimestamp())));
         runtime.pauseOrAdvance(chunk_ms * std.time.ns_per_ms);
