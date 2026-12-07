@@ -1088,11 +1088,19 @@ fn callWndProcSafe_zig(wndproc: usize, hwnd: usize, msg: u32, wParam: usize, lPa
         var cpu = x86_cpu.Cpu{};
         if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
         if (teb_mod.teb_base_addr != 0) cpu.fs_base = @intCast(teb_mod.teb_base_addr);
-        const stack_va = cpu.memory.guestAlloc(stack_size);
+        // Allocate on the process-wide GuestMemory (not the CPU copy, whose
+        // heap cursor is stale) and reuse it: see wndproc_stack_va below.
+        const owner = @as(?*const anyopaque, @ptrCast(x86_memory.guest_memory));
+        if (wndproc_stack_owner != owner) {
+            wndproc_stack_va = if (x86_memory.guest_memory) |gm| gm.guestAlloc(stack_size) else 0;
+            wndproc_stack_owner = owner;
+        }
+        const stack_va = wndproc_stack_va;
         if (stack_va == 0) return 0;
         // HLT byte as the return address so the interpreter halts cleanly.
-        const halt_va = cpu.memory.guestAlloc(1);
-        if (halt_va == 0) return 0;
+        // It lives at the bottom of the reused stack region; the stack grows
+        // down from the top, so no call frame reaches it.
+        const halt_va = stack_va;
         cpu.memory.write8(halt_va, 0xF4); // HLT
         cpu.esp = stack_va + stack_size - 16;
         // stdcall: args pushed right-to-left, then the (halting) return addr.
@@ -1113,6 +1121,17 @@ fn callWndProcSafe_zig(wndproc: usize, hwnd: usize, msg: u32, wParam: usize, lPa
 // =============================================================================
 // Faithful implementations — Tier 3
 // =============================================================================
+
+/// Reused guest stack for the WASM WndProc runs in callWndProcSafe_zig. The
+/// runs are strictly sequential (a WndProc returns before the next message is
+/// dispatched), so one region serves every call. Allocating a fresh 64KB
+/// stack per message bumped the never-rewinding guest heap cursor on every
+/// dispatch - a GUI app posts hundreds of messages a second and exhausted
+/// the heap - and the per-call 1-byte halt allocation leaked the same way.
+/// Reuse bounds both to one allocation per guest-memory instance (mirrors
+/// callComparator).
+var wndproc_stack_va: u32 = 0;
+var wndproc_stack_owner: ?*const anyopaque = null;
 
 const FAKE_HMONITOR: usize = 0xD0000001;
 

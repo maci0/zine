@@ -232,6 +232,37 @@ fn call_seh_filter_x64(filter_addr: usize, frame_ebp: usize) i32 {
     return @bitCast(result);
 }
 
+/// Reused guest copies of the EXCEPTION_RECORD / CONTEXT handed to a WASM
+/// SEH handler, allocated once per guest-memory instance. The dispatch walk
+/// is sequential (one handler invocation runs to its disposition before the
+/// next), so one pair serves every exception; allocating fresh copies per
+/// invocation bumped the never-rewinding guest heap cursor on each raise.
+var seh_record_va: u32 = 0;
+var seh_context_va: u32 = 0;
+var seh_buffers_owner: ?*const anyopaque = null;
+
+fn sehBuffer(comptime size: usize, slot: *u32) u32 {
+    const owner = @as(?*const anyopaque, @ptrCast(x86_memory.guest_memory));
+    if (seh_buffers_owner != owner) {
+        seh_record_va = 0;
+        seh_context_va = 0;
+        seh_buffers_owner = owner;
+    }
+    if (slot.* == 0) {
+        const gmem = x86_memory.guest_memory orelse return 0;
+        slot.* = gmem.guestAlloc(size);
+    }
+    return slot.*;
+}
+
+pub fn sehRecordVa() u32 {
+    return sehBuffer(@sizeOf(@import("../kernel32/error.zig").EXCEPTION_RECORD), &seh_record_va);
+}
+
+pub fn sehContextVa() u32 {
+    return sehBuffer(@sizeOf(@import("../kernel32/error.zig").CONTEXT), &seh_context_va);
+}
+
 /// On WASM, the interpreter stashes the guest ESP/EBP here right before each
 /// native import call, so RaiseException can run SEH handlers on the app's
 /// own stack.

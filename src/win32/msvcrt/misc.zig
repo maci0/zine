@@ -98,10 +98,10 @@ fn callComparator(compare_ptr: usize, a: usize, b: usize) i32 {
     var cpu = x86_cpu.Cpu{};
     if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
     if (teb_mod.teb_base_addr != 0) cpu.fs_base = @intCast(teb_mod.teb_base_addr);
-    // Use a HLT byte as the return address so the interpreter halts cleanly
-    // (EIP 0 logs a spurious "out of bounds" error and is noisier).
-    const halt_va = cpu.memory.guestAlloc(1);
-    if (halt_va == 0) return 0;
+    // The halt byte lives at the bottom of the reused stack region (see
+    // wndproc_stack_va): a per-call guestAlloc(1) bumped the never-rewinding
+    // heap cursor every comparison, so qsort/bsearch alone exhausted it.
+    const halt_va = comparator_stack_va;
     cpu.memory.write8(halt_va, 0xF4); // HLT
     cpu.esp = comparator_stack_va + stack_size - 16;
     // cdecl: push args right-to-left, then the return address (halts).
