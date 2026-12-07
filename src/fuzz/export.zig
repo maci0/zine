@@ -35,7 +35,7 @@ fn buildImage() [image_len]u8 {
     const funcs_rva = ords_rva + 3 * @sizeOf(u16);
     const strings_rva = funcs_rva + 3 * @sizeOf(u32);
 
-    const dir: *pe.IMAGE_EXPORT_DIRECTORY = @ptrCast(@alignCast(buf[seed_export_rva..].ptr));
+    const dir: *align(1) pe.IMAGE_EXPORT_DIRECTORY = @ptrCast(buf[seed_export_rva..].ptr);
     dir.Name = strings_rva;
     dir.Base = 1;
     dir.NumberOfFunctions = 3;

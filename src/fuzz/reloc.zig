@@ -64,10 +64,10 @@ fn buildImage() [image_len]u8 {
     std.mem.writeInt(u32, buf[0..4], seed_import_rva, .little);
     std.mem.writeInt(u32, buf[4..8], seed_reloc_rva, .little);
 
-    const dos: *pe.IMAGE_DOS_HEADER = @ptrCast(@alignCast(&buf));
+    const dos: *align(1) pe.IMAGE_DOS_HEADER = @ptrCast(&buf);
     dos.e_magic = pe.IMAGE_DOS_SIGNATURE;
     dos.e_lfanew = 64;
-    const nt: *pe.IMAGE_NT_HEADERS32 = @ptrCast(@alignCast(buf[64..].ptr));
+    const nt: *align(1) pe.IMAGE_NT_HEADERS32 = @ptrCast(buf[64..].ptr);
     nt.Signature = pe.IMAGE_NT_SIGNATURE;
     nt.FileHeader.Machine = 0x014C; // i386
     nt.FileHeader.SizeOfOptionalHeader = @sizeOf(pe.IMAGE_OPTIONAL_HEADER32);
@@ -85,7 +85,7 @@ fn buildImage() [image_len]u8 {
     // One import descriptor: ILT at seed_ilt_rva, IAT at seed_iat_rva,
     // name RVA 0x1C0 (nonzero so the descriptor scan continues past it;
     // the walk only reads Name==0 as the terminator).
-    const desc: *pe.IMAGE_IMPORT_DESCRIPTOR = @ptrCast(@alignCast(buf[seed_import_rva..].ptr));
+    const desc: *align(1) pe.IMAGE_IMPORT_DESCRIPTOR = @ptrCast(buf[seed_import_rva..].ptr);
     desc.OriginalFirstThunk = seed_ilt_rva;
     desc.Name = 0x1C0;
     desc.FirstThunk = seed_iat_rva;
