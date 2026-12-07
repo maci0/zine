@@ -2,10 +2,46 @@ const std = @import("std");
 const builtin = @import("builtin");
 const package_version = @import("build.zig.zon").version;
 
-// Debian/Ubuntu install FLTK 1.3 here; the bridge's C++ sources and the
-// system libraries it links assume that layout.
-const fltk_include_dir = "/usr/include/fltk1.3";
-const fltk_lib_dir = "/usr/lib/fltk1.3";
+/// Where a system FLTK 1.3 keeps its headers and libraries.
+const FltkLayout = struct {
+    include_dir: []const u8,
+    /// null: the libraries are on the default linker search path.
+    lib_dir: ?[]const u8,
+};
+
+/// Probed in order. Arch installs the 1.3 series beside 1.4 under fltk1.3/;
+/// Debian and Ubuntu (libfltk1.3-dev) put FL/ straight into /usr/include.
+const fltk_layouts = [_]FltkLayout{
+    .{ .include_dir = "/usr/include/fltk1.3", .lib_dir = "/usr/lib/fltk1.3" },
+    .{ .include_dir = "/usr/include", .lib_dir = null },
+};
+
+const fltk_missing_message = "FLTK 1.3 headers not found in /usr/include/fltk1.3/FL or /usr/include/FL. " ++
+    "Install the system FLTK 1.3 packages: libfltk1.3-dev libx11-dev libxext-dev libxft-dev " ++
+    "libfontconfig1-dev libxinerama-dev libxcursor-dev libxrender-dev libxfixes-dev";
+
+/// The first layout whose FL/Fl.H exists. /usr/include, which holds both
+/// candidates, is a configure dependency, so installing the headers
+/// invalidates a cached configuration that found none. A missing directory
+/// cannot be one: the configure phase fails on it.
+fn findFltk(b: *std.Build) ?FltkLayout {
+    b.dependOnDirectoryMetadata(b.graph.cwdRelativePath("/usr/include"));
+    for (fltk_layouts) |layout| {
+        const header = b.pathJoin(&.{ layout.include_dir, "FL", "Fl.H" });
+        std.Io.Dir.accessAbsolute(b.graph.io, header, .{}) catch continue;
+        return layout;
+    }
+    return null;
+}
+
+/// A directory holding only the layout's FL/. Putting /usr/include itself on
+/// the path (the Debian layout) would put the host's libc headers ahead of
+/// the ones Zig supplies for the target.
+fn fltkIncludeDir(b: *std.Build, layout: FltkLayout) std.Build.LazyPath {
+    const wf = b.addWriteFiles();
+    _ = wf.addCopyDirectory(b.graph.cwdRelativePath(b.pathJoin(&.{ layout.include_dir, "FL" })), "FL", .{});
+    return wf.getDirectory();
+}
 
 // One warning set for src/gui/fltk_bridge.cpp, shared by the -Dfltk
 // executable and the gate's check-cxx step: a check that runs in one and not
@@ -21,7 +57,10 @@ const fltk_lib_dir = "/usr/lib/fltk1.3";
 // is every C cast in the file; -Wunsafe-buffer-usage flags the pointer
 // arithmetic the pixel blits are written as. -Wpadded is struct layout noise
 // and the rest reject the C++11 this file is pinned to. Drop a suppression
-// when its findings are fixed, not before.
+// when its findings are fixed, not before. -Wused-but-marked-unused is not a
+// finding in this file: glibc's clang _FORTIFY_SOURCE wrappers
+// (bits/stdio2.h) are static __attribute__((__unused__)), so every fortified
+// snprintf call trips it.
 const fltk_bridge_cxx_flags = [_][]const u8{
     "-std=c++11",
     "-fno-exceptions",
@@ -40,7 +79,7 @@ const fltk_bridge_cxx_flags = [_][]const u8{
     "-Wno-float-conversion",
     "-Wno-implicit-int-float-conversion",
     "-Wno-implicit-float-conversion",
-    "-I" ++ fltk_include_dir,
+    "-Wno-used-but-marked-unused",
 };
 
 comptime {
@@ -108,6 +147,14 @@ fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize,
     return .{ .matched = matched, .total = total };
 }
 
+/// The x86_64 target the FLTK bridge compiles for: the system FLTK libraries
+/// require the host glibc symbol version.
+fn fltkQuery(b: *std.Build) std.Target.Query {
+    var query = queryForArch(.x86_64);
+    query.glibc_version = b.graph.host.result.os.versionRange().gnuLibCVersion();
+    return query;
+}
+
 fn queryForArch(arch: std.Target.Cpu.Arch) std.Target.Query {
     return switch (arch) {
         .x86 => blk: {
@@ -163,7 +210,7 @@ fn addNativeExe(
     target: std.Build.ResolvedTarget,
     optimize: std.lang.Optimize,
     toml_mod: *std.Build.Module,
-    use_fltk: bool,
+    fltk: ?FltkLayout,
     embed_stubs: bool,
     web_assets: *std.Build.Step.Options,
 ) *std.Build.Step.Compile {
@@ -195,7 +242,7 @@ fn addNativeExe(
     // bridge targets the 32-bit build, but the x86_64 compat build links the
     // same C++ bridge against the system FLTK libs fine — and on 64-bit-only
     // hosts (no i386 FLTK packages) that is the only way to get the FLTK UI.
-    if (use_fltk) {
+    if (fltk) |layout| {
         // shortcut: use the supported translation step; switch to the translate-c package before Zig 0.18.
         const bridge = b.addTranslateC(.{ .root_source_file = b.path("src/gui/fltk_bridge.h"), .target = target, .optimize = optimize });
         exe.root_module.addImport("fltk_bridge", bridge.createModule());
@@ -204,8 +251,8 @@ fn addNativeExe(
             .flags = &fltk_bridge_cxx_flags,
         });
         exe.root_module.addIncludePath(b.path("src/gui"));
-        exe.root_module.addSystemIncludePath(b.graph.cwdRelativePath(fltk_include_dir));
-        exe.root_module.addLibraryPath(b.graph.cwdRelativePath(fltk_lib_dir));
+        exe.root_module.addSystemIncludePath(fltkIncludeDir(b, layout));
+        if (layout.lib_dir) |dir| exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
         exe.root_module.addLibraryPath(b.graph.cwdRelativePath("/usr/lib"));
         exe.root_module.linkSystemLibrary("fltk", .{});
         exe.root_module.linkSystemLibrary("fltk_images", .{});
@@ -220,10 +267,14 @@ fn addNativeExe(
         exe.root_module.linkSystemLibrary("pthread", .{});
         exe.root_module.link_libc = true;
         exe.root_module.link_libcpp = true;
+        // Linking libc turns on stack canaries, read from fs:0x28. Host code
+        // runs with FS on the guest TEB after setupFS, so every canary check
+        // spanning the switch fails. The static build has none either.
+        exe.root_module.stack_protector = false;
     }
 
     const options = b.addOptions();
-    options.addOption(bool, "use_fltk", use_fltk);
+    options.addOption(bool, "use_fltk", fltk != null);
     options.addOption(bool, "embed_stubs", embed_stubs);
     exe.root_module.addOptions("build_options", options);
     exe.root_module.addOptions("web_assets", web_assets);
@@ -547,28 +598,22 @@ pub fn build(b: *std.Build) void {
     else
         &.{.x86}; // default
 
+    const fltk = findFltk(b);
     if (use_fltk) {
         if (arch) |a| if (a != .x86_64) {
             std.log.err("-Dfltk needs -Darch=x86_64: the bridge links the 64-bit system FLTK libraries, got -Darch={s}", .{@tagName(a)});
             @panic("unsupported -Dfltk target");
         };
-        // The include and library paths below are hardcoded to the Debian
-        // layout, so name the missing packages instead of failing later with a
-        // C compiler error.
-        b.dependOnDirectoryMetadata(b.graph.cwdRelativePath(fltk_include_dir));
-        std.Io.Dir.accessAbsolute(b.graph.io, fltk_include_dir, .{}) catch {
-            std.log.err("FLTK headers not found in {s}. Install the system FLTK 1.3 packages: " ++
-                "libfltk1.3-dev libx11-dev libxext-dev libxft-dev libfontconfig1-dev " ++
-                "libxinerama-dev libxcursor-dev libxrender-dev libxfixes-dev", .{fltk_include_dir});
+        // Name the missing packages instead of failing later with a C
+        // compiler error.
+        if (fltk == null) {
+            std.log.err(fltk_missing_message, .{});
             @panic("FLTK headers not installed");
-        };
+        }
     }
 
     for (archs_to_build) |a| {
-        var query = queryForArch(a);
-        // System FLTK libraries require the host glibc symbol version.
-        if (use_fltk and a == .x86_64) query.glibc_version = b.graph.host.result.os.versionRange().gnuLibCVersion();
-        const target = b.resolveTargetQuery(query);
+        const target = b.resolveTargetQuery(if (use_fltk and a == .x86_64) fltkQuery(b) else queryForArch(a));
 
         const toml_dep = b.dependency("toml", .{
             .target = target,
@@ -604,7 +649,7 @@ pub fn build(b: *std.Build) void {
         } else {
             // FLTK is only built for x86_64; -Dall also builds x86, which has no
             // FLTK bridge.
-            const exe = addNativeExe(b, a, target, optimize, toml_dep.module("toml"), use_fltk and a == .x86_64, embed_stubs, web_assets);
+            const exe = addNativeExe(b, a, target, optimize, toml_dep.module("toml"), if (use_fltk and a == .x86_64) fltk else null, embed_stubs, web_assets);
             b.installArtifact(exe);
             const cli_test = b.addSystemCommand(&.{"bash"});
             cli_test.addFileArg(b.path("tests/test_cli.sh"));
@@ -856,23 +901,27 @@ pub fn build(b: *std.Build) void {
     // locally and in CI.
     // -----------------------------------------------------------------------
     const check_cxx_step = b.step("check-cxx", "Compile src/gui/fltk_bridge.cpp warning-free");
-    const cxx_check = b.addObject(.{
-        .name = "fltk_bridge_check",
-        .root_module = b.createModule(.{
-            .target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux }),
-            .optimize = optimize,
-        }),
-    });
-    cxx_check.root_module.addCSourceFile(.{
-        .file = b.path("src/gui/fltk_bridge.cpp"),
-        .flags = &fltk_bridge_cxx_flags,
-    });
-    cxx_check.root_module.addIncludePath(b.path("src/gui"));
-    cxx_check.root_module.addSystemIncludePath(b.graph.cwdRelativePath(fltk_include_dir));
-    cxx_check.root_module.link_libc = true;
-    cxx_check.root_module.link_libcpp = true;
     check_cxx_step.dependOn(&fmt_check.step);
-    check_cxx_step.dependOn(&cxx_check.step);
+    if (fltk) |layout| {
+        const cxx_check = b.addObject(.{
+            .name = "fltk_bridge_check",
+            .root_module = b.createModule(.{
+                .target = b.resolveTargetQuery(fltkQuery(b)),
+                .optimize = optimize,
+            }),
+        });
+        cxx_check.root_module.addCSourceFile(.{
+            .file = b.path("src/gui/fltk_bridge.cpp"),
+            .flags = &fltk_bridge_cxx_flags,
+        });
+        cxx_check.root_module.addIncludePath(b.path("src/gui"));
+        cxx_check.root_module.addSystemIncludePath(fltkIncludeDir(b, layout));
+        cxx_check.root_module.link_libc = true;
+        cxx_check.root_module.link_libcpp = true;
+        check_cxx_step.dependOn(&cxx_check.step);
+    } else {
+        check_cxx_step.dependOn(&b.addFail(fltk_missing_message).step);
+    }
 
     // -----------------------------------------------------------------------
     // Fuzz step: mutating fuzzer for the untrusted-input parsers

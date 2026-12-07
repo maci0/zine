@@ -38,6 +38,11 @@ promise between versions, so a breaking change takes the next minor.
 
 ### Unreleased
 
+#### Fixed
+
+- `-Dfltk` builds again: it finds the FLTK 1.3 headers in Debian's `/usr/include/FL` as well as Arch's `/usr/include/fltk1.3/FL`, and compiles with glibc's fortify wrappers.
+- The x86_64 FLTK build no longer aborts with `buffer overflow detected` at startup. Linking libc turned on stack canaries, which read `fs:0x28` and broke once FS moved to the guest TEB.
+
 ### 0.11.0 (2026-12-07)
 
 #### Breaking changes
@@ -834,8 +839,10 @@ zig build -Darch=wasm32
 zig build -Dall
 ```
 
-`-Dfltk` links the system FLTK 1.3 libraries from `/usr/lib/fltk1.3`, so it
-needs them installed first (Debian/Ubuntu):
+`-Dfltk` links the system FLTK 1.3 libraries, so it needs them installed
+first. The build finds the headers in Arch's `/usr/include/fltk1.3/FL` (with
+the libraries in `/usr/lib/fltk1.3`) or Debian's `/usr/include/FL`. On
+Debian/Ubuntu:
 
 ```sh
 sudo apt install libfltk1.3-dev libx11-dev libxext-dev libxft-dev \
