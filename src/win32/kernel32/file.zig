@@ -22,6 +22,9 @@ const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_FILE_EXISTS = 80;
+/// ERROR_ALREADY_EXISTS: a named CreateFileMapping that opens the existing
+/// mapping reports it here.
+const ERROR_ALREADY_EXISTS = 183;
 
 /// MOVEFILE_REPLACE_EXISTING: MoveFileEx may replace an existing destination.
 /// Plain MoveFile (and MoveFileEx without it) must fail with
@@ -250,6 +253,51 @@ pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32
 const MAX_MAPPINGS = 64;
 var mapping_fds: [MAX_MAPPINGS]i32 = @as([MAX_MAPPINGS]i32, @splat(-1));
 
+/// Names of live file mappings, parallel to `mapping_fds`: the name a
+/// CreateFileMappingA registered for each slot, or an empty name for an
+/// unnamed/past-capacity mapping. A repeat create of a live name returns
+/// the existing handle (and reports ERROR_ALREADY_EXISTS) instead of a
+/// second slot, so revisiting the same shared file cannot fork the file
+/// into two mappings a guest then writes through inconsistently.
+var mapping_names: [MAX_MAPPINGS][256]u8 = undefined;
+var mapping_name_lens: [MAX_MAPPINGS]usize = @splat(0);
+/// Open handles per slot. Named creates hand out the same handle value
+/// for every open, so the slot (and its name) lives until the last close.
+var mapping_refs: [MAX_MAPPINGS]u32 = @splat(0);
+
+fn findMappingByName(name: []const u8) ?usize {
+    if (name.len == 0) return null;
+    // stored may hold a truncated name (see alloc_mapping_named); a
+    // truncated entry only matches the same truncated repeat.
+    const wanted = name[0..@min(name.len, 255)];
+    for (&mapping_names, mapping_name_lens, 0..MAX_MAPPINGS) |*stored, len, i| {
+        if (mapping_fds[i] == -1 or len == 0) continue;
+        const stored_len = @min(len, stored.len);
+        if (stored_len == wanted.len and text_utils.eqlIgnoreCaseName(stored[0..stored_len], wanted)) {
+            return 0x40000000 | @as(usize, @intCast(i));
+        }
+    }
+    return null;
+}
+
+fn alloc_mapping_named(fd: i32, name: []const u8) ?usize {
+    if (name.len > 0) {
+        if (findMappingByName(name)) |existing| {
+            mapping_refs[existing & 0xFFFF] += 1;
+            return existing;
+        }
+    }
+    const handle = alloc_mapping(fd) orelse return null;
+    const idx = handle & 0xFFFF;
+    mapping_refs[idx] = 1;
+    if (name.len > 0) {
+        const copy_len = @min(name.len, 255);
+        @memcpy(mapping_names[idx][0..copy_len], name[0..copy_len]);
+        mapping_name_lens[idx] = copy_len;
+    }
+    return handle;
+}
+
 // Track mapped views created in guest memory (WASM) so UnmapViewOfFile can
 // write the guest's modifications back to the file. Without this, LINK.EXE
 // produced an all-zeros output: it writes the image into the mapped view and
@@ -306,10 +354,28 @@ pub fn CreateFileMappingA(hFile: usize, lpFileMappingAttributes: usize, flProtec
     _ = lpFileMappingAttributes;
     _ = flProtect;
     _ = dwMaximumSizeHigh;
-    _ = lpName_ptr;
     const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
-    if (trace.enable_tracing) trace.print("KERNEL32: CreateFileMappingA(hFile={d}, max_size={d})\n", .{ fd, dwMaximumSizeLow });
+    const name = if (lpName_ptr != 0) trace.c_span(lpName_ptr) else "";
+    if (trace.enable_tracing) trace.print("KERNEL32: CreateFileMappingA(hFile={d}, max_size={d}, name='{s}')\n", .{ fd, dwMaximumSizeLow, name });
 
+    // A repeat create of a live name opens the existing mapping: hand back
+    // its handle, report ERROR_ALREADY_EXISTS, and never extend the file
+    // again (a retry with a larger dwMaximumSizeLow must not grow it —
+    // the first create owns the size).
+    if (findMappingByName(name)) |existing| {
+        mapping_refs[existing & 0xFFFF] += 1;
+        kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
+        return existing;
+    }
+
+    // INVALID_HANDLE_VALUE (pagefile-backed) mappings have no file to
+    // extend, but still take a slot: a named repeat must find them.
+    if (hFile == 0xFFFFFFFF) {
+        if (alloc_mapping_named(-2, name)) |mapping_handle| {
+            return mapping_handle;
+        }
+        return 0;
+    }
     if (hFile != 0xFFFFFFFF) {
         if (dwMaximumSizeLow > 0) {
             const file = host_io.fileFromFd(fd);
@@ -322,7 +388,7 @@ pub fn CreateFileMappingA(hFile: usize, lpFileMappingAttributes: usize, flProtec
                 }
             }
         }
-        if (alloc_mapping(fd)) |mapping_handle| {
+        if (alloc_mapping_named(fd, name)) |mapping_handle| {
             return mapping_handle;
         }
     }
@@ -526,6 +592,14 @@ pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
             kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
             return 0;
         }
+        // One close drops one reference: a mapping opened twice (same
+        // handle value) stays live until its last handle closes.
+        if (mapping_refs[idx] > 1) {
+            mapping_refs[idx] -= 1;
+            return 1;
+        }
+        mapping_refs[idx] = 0;
+        mapping_name_lens[idx] = 0;
         mapping_fds[idx] = -1;
         return 1;
     }
@@ -2433,4 +2507,35 @@ test "FindFirstFile enumerates matching names in sorted order twice" {
         }
         try std.testing.expectEqual(expected.len, idx);
     }
+}
+
+test "named CreateFileMapping repeat opens the same mapping" {
+    const saved_fds = mapping_fds;
+    const saved_refs = mapping_refs;
+    const saved_lens = mapping_name_lens;
+    defer {
+        mapping_fds = saved_fds;
+        mapping_refs = saved_refs;
+        mapping_name_lens = saved_lens;
+    }
+    mapping_fds = @as([MAX_MAPPINGS]i32, @splat(-1));
+    mapping_refs = @splat(0);
+    mapping_name_lens = @splat(0);
+
+    const name = "IdemMapping";
+    // hFile = INVALID_HANDLE_VALUE shape: no backing fd needed, the name
+    // alone decides identity.
+    const saved_error = kernel32_error.GetLastError();
+    defer kernel32_error.SetLastError(saved_error);
+    const first = CreateFileMappingA(0xFFFFFFFF, 0, 0, 0, 0, @intFromPtr(name.ptr));
+    try std.testing.expect(first != 0);
+    kernel32_error.SetLastError(0);
+    const again = CreateFileMappingA(0xFFFFFFFF, 0, 0, 0, 4096, @intFromPtr(name.ptr));
+    try std.testing.expectEqual(first, again);
+    try std.testing.expectEqual(@as(u32, ERROR_ALREADY_EXISTS), kernel32_error.GetLastError());
+    // Refcounted: one close leaves the mapping findable, the last frees it.
+    try std.testing.expectEqual(@as(i32, 1), CloseHandle(first));
+    try std.testing.expect(findMappingByName(name) != null);
+    try std.testing.expectEqual(@as(i32, 1), CloseHandle(first));
+    try std.testing.expect(findMappingByName(name) == null);
 }

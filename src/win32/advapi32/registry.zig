@@ -203,6 +203,61 @@ fn releaseHandlePath(handle: u32) bool {
     return false;
 }
 
+/// Full uppercase paths this process has created via RegCreateKeyEx*,
+/// so a repeat create reports REG_OPENED_EXISTING_KEY (2) instead of
+/// claiming REG_CREATED_NEW_KEY (1) again. Bounded with the table: the
+/// 256th distinct new key is reported as created but not remembered, so
+/// its repeat also reports created rather than a wrong "opened".
+const MAX_CREATED_REG_KEYS = 256;
+var created_reg_keys: [MAX_CREATED_REG_KEYS][768]u8 = undefined;
+var created_reg_key_lens: [MAX_CREATED_REG_KEYS]usize = @splat(0);
+var created_reg_key_count: usize = 0;
+
+fn rememberCreatedRegKey(full_path_upper: []const u8) bool {
+    if (full_path_upper.len >= created_reg_keys[0].len) return false;
+    for (created_reg_keys[0..created_reg_key_count], created_reg_key_lens[0..created_reg_key_count]) |*stored, len| {
+        if (std.mem.eql(u8, stored[0..len], full_path_upper)) return false;
+    }
+    if (created_reg_key_count >= MAX_CREATED_REG_KEYS) return false;
+    const stored = &created_reg_keys[created_reg_key_count];
+    @memcpy(stored[0..full_path_upper.len], full_path_upper);
+    created_reg_key_lens[created_reg_key_count] = full_path_upper.len;
+    created_reg_key_count += 1;
+    return true;
+}
+
+fn isCreatedRegKey(full_path_upper: []const u8) bool {
+    for (created_reg_keys[0..created_reg_key_count], created_reg_key_lens[0..created_reg_key_count]) |*stored, len| {
+        if (std.mem.eql(u8, stored[0..len], full_path_upper)) return true;
+    }
+    return false;
+}
+
+/// Disposition for a RegCreateKeyEx* of `full_path_upper`: 2 when the key
+/// already exists (a config-known key, or one this process created
+/// earlier), else 1 — and the creation is remembered for the next call.
+fn regCreateDisposition(full_path_upper: []const u8) u32 {
+    if (reg_config.keyExists(full_path_upper)) return 2;
+    if (isCreatedRegKey(full_path_upper)) return 2;
+    _ = rememberCreatedRegKey(full_path_upper);
+    return 1;
+}
+
+fn forgetCreatedRegKey(full_path_upper: []const u8) void {
+    for (created_reg_keys[0..created_reg_key_count], 0..created_reg_key_count) |*stored, i| {
+        if (std.mem.eql(u8, stored[0..created_reg_key_lens[i]], full_path_upper)) {
+            const last = created_reg_key_count - 1;
+            if (i != last) {
+                @memcpy(stored, &created_reg_keys[last]);
+                created_reg_key_lens[i] = created_reg_key_lens[last];
+            }
+            created_reg_key_lens[last] = 0;
+            created_reg_key_count = last;
+            return;
+        }
+    }
+}
+
 /// Closes a registry key handle (RegCloseKey). Frees the handle-table slot
 /// `RegOpenKeyExA` took, so open/close cycles recycle instead of filling
 /// MAX_HANDLES once for the life of the process. Unknown handles still
@@ -331,21 +386,30 @@ fn writeRegDword(lpType: ?*u32, lpData: ?*align(1) u32, lpcbData: ?*u32, regType
 /// Creates the specified registry key.
 /// Implementation status: Stub (always returns ERROR_SUCCESS, creates a synthetic handle)
 pub fn RegCreateKeyExA(hKey: usize, lpSubKey: usize, reserved: u32, lpClass: usize, dwOptions: u32, samDesired: u32, lpSecurityAttributes: usize, phkResult: usize, lpdwDisposition: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hKey;
     _ = reserved;
     _ = lpClass;
     _ = dwOptions;
     _ = samDesired;
     _ = lpSecurityAttributes;
+    const key = if (lpSubKey != 0) trace.c_span(lpSubKey) else "";
     if (trace.enable_tracing) {
-        const key = if (lpSubKey != 0) trace.c_span(lpSubKey) else "(null)";
         trace.print("ADVAPI32: RegCreateKeyExA('{s}')\n", .{key});
     }
+    // The full path decides created-vs-opened; a key with no subkey is its
+    // parent. Uppercase it once, as keyExists compares case-insensitively.
+    var upper_buf: [768]u8 = undefined;
+    const full_path = buildFullPath(hKey, key);
+    const upper_path = if (full_path.len < upper_buf.len) std.ascii.upperString(&upper_buf, full_path) else full_path;
+    const disposition = regCreateDisposition(upper_path);
     if (phkResult != 0) {
-        @as(*u32, @ptrFromInt(phkResult)).* = allocRegHandle();
+        const handle = allocRegHandle();
+        @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = handle;
+        // Keep the handle→path mapping so the created key resolves to the
+        // same config values RegOpenKeyEx-found keys do.
+        storeHandlePath(handle, full_path);
     }
     if (lpdwDisposition != 0) {
-        @as(*u32, @ptrFromInt(lpdwDisposition)).* = 1; // REG_CREATED_NEW_KEY (no persisted values)
+        @as(*u32, @ptrFromInt(trace.addr(lpdwDisposition))).* = disposition;
     }
     return 0; // ERROR_SUCCESS
 }
@@ -368,9 +432,13 @@ pub fn RegSetValueExA(hKey: usize, lpValueName: usize, reserved: u32, dwType: u3
 /// Deletes a subkey and its values from the specified platform-specific view of the registry.
 /// Implementation status: Stub (always returns ERROR_SUCCESS)
 pub fn RegDeleteKeyA(hKey: usize, lpSubKey: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hKey;
-    _ = lpSubKey;
+    const key = if (lpSubKey != 0) trace.c_span(lpSubKey) else "";
     if (trace.enable_tracing) trace.print("ADVAPI32: RegDeleteKeyA\n", .{});
+    var upper_buf: [768]u8 = undefined;
+    const full_path = buildFullPath(hKey, key);
+    if (full_path.len < upper_buf.len) {
+        forgetCreatedRegKey(std.ascii.upperString(&upper_buf, full_path));
+    }
     return 0;
 }
 
@@ -527,26 +595,14 @@ pub fn RegSetValueExW(hKey: usize, lpValueName: usize, reserved: u32, dwType: u3
 
 /// Implementation status: Stub
 pub fn stub_RegCreateKeyA(hKey: usize, lpSubKey: usize, phkResult: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hKey;
-    if (trace.enable_tracing) {
-        const key = if (lpSubKey != 0) trace.c_span(lpSubKey) else "(null)";
-        trace.print("ADVAPI32: RegCreateKeyA('{s}')\n", .{key});
-    }
-    if (phkResult != 0) {
-        @as(*u32, @ptrFromInt(phkResult)).* = allocRegHandle();
-    }
-    return 0; // ERROR_SUCCESS
+    // Route through RegCreateKeyExA so the created-key record (and its
+    // disposition bookkeeping) stays in one place.
+    return RegCreateKeyExA(hKey, lpSubKey, 0, 0, 0, 0, 0, phkResult, 0);
 }
 
 /// Implementation status: Stub
 pub fn stub_RegCreateKeyW(hKey: usize, lpSubKey: usize, phkResult: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hKey;
-    _ = lpSubKey;
-    if (trace.enable_tracing) trace.print("ADVAPI32: RegCreateKeyW\n", .{});
-    if (phkResult != 0) {
-        @as(*u32, @ptrFromInt(phkResult)).* = allocRegHandle();
-    }
-    return 0; // ERROR_SUCCESS
+    return RegCreateKeyExW(hKey, lpSubKey, 0, 0, 0, 0, 0, phkResult, 0);
 }
 
 /// --- W variant stubs for win2k apps ---
@@ -576,19 +632,34 @@ fn isCpuRegKeyWide(hKey: usize, key: []const u16) bool {
 
 /// Implementation status: Partially implemented
 pub fn RegCreateKeyExW(hKey: usize, lpSubKey: usize, reserved: u32, lpClass: usize, dwOptions: u32, samDesired: u32, lpSecurityAttributes: usize, phkResult: usize, lpdwDisposition: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hKey;
-    _ = lpSubKey;
     _ = reserved;
     _ = lpClass;
     _ = dwOptions;
     _ = samDesired;
     _ = lpSecurityAttributes;
     if (trace.enable_tracing) trace.print("ADVAPI32: RegCreateKeyExW\n", .{});
+    // Narrow the wide subkey to the CP1252 bytes buildFullPath/keyExists
+    // compare against, then take the same disposition path as the A twin.
+    var narrow_buf: [512]u8 = undefined;
+    const wide_key = trace.c_span_w(lpSubKey);
+    var narrow_len: usize = 0;
+    for (wide_key) |cu| {
+        if (narrow_len >= narrow_buf.len) break;
+        if (cu > 0xFF) break;
+        narrow_buf[narrow_len] = @intCast(cu);
+        narrow_len += 1;
+    }
+    const full_path = buildFullPath(hKey, narrow_buf[0..narrow_len]);
+    var upper_buf: [768]u8 = undefined;
+    const upper_path = if (full_path.len < upper_buf.len) std.ascii.upperString(&upper_buf, full_path) else full_path;
+    const disposition = regCreateDisposition(upper_path);
     if (phkResult != 0) {
-        @as(*u32, @ptrFromInt(phkResult)).* = allocRegHandle();
+        const handle = allocRegHandle();
+        @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = handle;
+        storeHandlePath(handle, full_path);
     }
     if (lpdwDisposition != 0) {
-        @as(*u32, @ptrFromInt(lpdwDisposition)).* = 1; // REG_CREATED_NEW_KEY (no persisted values)
+        @as(*u32, @ptrFromInt(trace.addr(lpdwDisposition))).* = disposition;
     }
     return 0;
 }
@@ -604,9 +675,19 @@ pub fn stub_RegOpenKeyW(hKey: usize, lpSubKey: usize, phkResult: usize) callconv
 
 /// Implementation status: Partially implemented
 pub fn RegDeleteKeyW(hKey: usize, lpSubKey: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hKey;
-    _ = lpSubKey;
     if (trace.enable_tracing) trace.print("ADVAPI32: RegDeleteKeyW\n", .{});
+    var narrow_buf: [512]u8 = undefined;
+    var narrow_len: usize = 0;
+    for (trace.c_span_w(lpSubKey)) |cu| {
+        if (narrow_len >= narrow_buf.len or cu > 0xFF) break;
+        narrow_buf[narrow_len] = @intCast(cu);
+        narrow_len += 1;
+    }
+    var upper_buf: [768]u8 = undefined;
+    const full_path = buildFullPath(hKey, narrow_buf[0..narrow_len]);
+    if (full_path.len < upper_buf.len) {
+        forgetCreatedRegKey(std.ascii.upperString(&upper_buf, full_path));
+    }
     return 0;
 }
 
@@ -647,4 +728,23 @@ pub fn stub_RegQueryValueW(hKey: usize, lpSubKey: usize, lpData: usize, lpcbData
     _ = lpcbData;
     if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueW -> ERROR_FILE_NOT_FOUND\n", .{});
     return 2;
+}
+
+test "RegCreateKeyExA reports created once, opened on a repeat" {
+    const saved_count = created_reg_key_count;
+    const saved_handle = next_reg_handle;
+    defer {
+        created_reg_key_count = saved_count;
+        next_reg_handle = saved_handle;
+    }
+    const subkey = "Software\\IdemTestKey";
+    var handle: u32 = 0;
+    var disposition: u32 = 0;
+    try std.testing.expectEqual(@as(u32, 0), RegCreateKeyExA(0x80000001, @intFromPtr(subkey.ptr), 0, 0, 0, 0, 0, @intFromPtr(&handle), @intFromPtr(&disposition)));
+    try std.testing.expect(handle != 0);
+    try std.testing.expectEqual(@as(u32, 1), disposition); // REG_CREATED_NEW_KEY
+    try std.testing.expectEqual(@as(u32, 0), RegCreateKeyExA(0x80000001, @intFromPtr(subkey.ptr), 0, 0, 0, 0, 0, @intFromPtr(&handle), @intFromPtr(&disposition)));
+    try std.testing.expectEqual(@as(u32, 2), disposition); // REG_OPENED_EXISTING_KEY
+    // (Config-known keys also open via regCreateDisposition's keyExists check;
+    //  left unasserted here: the config singleton's init is another test's.)
 }

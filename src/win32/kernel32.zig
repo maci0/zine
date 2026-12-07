@@ -173,7 +173,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "WaitForMultipleObjectsEx", stub_args5);
     try environment.addBuiltinExportComptime(m, "SetVolumeLabelA", stub_args2);
     try environment.addBuiltinExportComptime(m, "QueryDosDeviceW", stub_args3);
-    try environment.addBuiltinExportComptime(m, "OpenMutexA", stub_args3);
+    try environment.addBuiltinExportComptime(m, "OpenMutexA", kernel32_sync.OpenMutexA);
     try environment.addBuiltinExportComptime(m, "GetVolumeInformationA", stub_args8);
     try environment.addBuiltinExportComptime(m, "GetShortPathNameA", stub_args3);
     try environment.addBuiltinExportComptime(m, "GetProfileIntA", stub_args3);
@@ -216,6 +216,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreateMutexA", kernel32_sync.CreateMutexA);
     try environment.addBuiltinExportComptime(m, "ReleaseMutex", kernel32_sync.ReleaseMutex);
     try environment.addBuiltinExportComptime(m, "CreateSemaphoreA", kernel32_sync.CreateSemaphoreA);
+    try environment.addBuiltinExportComptime(m, "OpenSemaphoreA", kernel32_sync.OpenSemaphoreA);
     try environment.addBuiltinExportComptime(m, "WaitForSingleObject", kernel32_sync.WaitForSingleObject);
     try environment.addBuiltinExportComptime(m, "WaitForMultipleObjects", kernel32_sync.WaitForMultipleObjects);
     try environment.addBuiltinExportComptime(m, "ReleaseSemaphore", kernel32_sync.ReleaseSemaphore);
@@ -404,6 +405,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetTempPathW", kernel32_file.GetTempPathA);
     try environment.addBuiltinExportComptime(m, "GetTempFileNameW", stub_args4);
     try environment.addBuiltinExportComptime(m, "CreateMutexW", kernel32_sync.CreateMutexA);
+    try environment.addBuiltinExportComptime(m, "OpenMutexW", kernel32_sync.OpenMutexA);
     try environment.addBuiltinExportComptime(m, "SetProcessShutdownParameters", kernel32_console.stub_ret_true_2);
     try environment.addBuiltinExportComptime(m, "GetPriorityClass", kernel32_process.stub_GetPriorityClass);
     try environment.addBuiltinExportComptime(m, "SetProcessAffinityMask", kernel32_console.stub_ret_true_2);
@@ -472,6 +474,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetDiskFreeSpaceW", stub_args5);
     try environment.addBuiltinExportComptime(m, "GetLogicalDriveStringsW", stub_args2);
     try environment.addBuiltinExportComptime(m, "CreateSemaphoreW", kernel32_sync.CreateSemaphoreA);
+    try environment.addBuiltinExportComptime(m, "OpenSemaphoreW", kernel32_sync.OpenSemaphoreA);
     try environment.addBuiltinExportComptime(m, "LocalFileTimeToFileTime", kernel32_time.FileTimeToLocalFileTime);
     try environment.addBuiltinExportComptime(m, "DosDateTimeToFileTime", kernel32_time.DosDateTimeToFileTime);
 }

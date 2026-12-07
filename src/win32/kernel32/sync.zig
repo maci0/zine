@@ -4,7 +4,14 @@ const trace = @import("../../trace.zig");
 const w32cc = @import("../calling_convention.zig");
 const platform = @import("../../platform.zig");
 const log = @import("../../log.zig");
+const kernel32_error = @import("error.zig");
 const builtin = @import("builtin");
+
+/// ERROR_ALREADY_EXISTS: a named-object create that opens the existing
+/// object reports it here, so a guest retry can tell "created" from
+/// "opened" instead of resetting the first object's state.
+const ERROR_ALREADY_EXISTS: u32 = 183;
+const ERROR_FILE_NOT_FOUND: u32 = 2;
 
 /// Gap between polls of an object that may be signaled by another thread.
 /// Charged to the virtual clock when one is installed, so a simulated run
@@ -193,6 +200,12 @@ const KernelObject = struct {
     /// create could land in the slot the waiter still blocks on). Plain
     /// `u32` under `kernel_objects_mutex`: inc/dec/reset all happen there.
     users: u32 = 0,
+    /// Open handles naming this object. A named create/open of an existing
+    /// object hands out another handle (here, the same handle value), so
+    /// closing one handle must not free the object while another is still
+    /// open: the second close is the one that releases it. Counted under
+    /// `kernel_objects_mutex` like `users`.
+    refs: u32 = 0,
     event: EventData = .{},
     mutex_obj: MutexData = .{},
     semaphore: SemaphoreData = .{},
@@ -217,6 +230,7 @@ fn allocKernelObject(obj_type: KernelObjectType) ?*KernelObject {
         if (ko.handle == 0 and ko.users == 0) {
             ko.* = .{ .obj_type = obj_type };
             ko.handle = @atomicRmw(usize, &next_kernel_handle, .Add, 1, .monotonic);
+            ko.refs = 1;
             return ko;
         }
     }
@@ -261,16 +275,22 @@ pub fn findKernelObject(handle: usize) ?*KernelObject {
 }
 
 /// Release a kernel object handle via CloseHandle. Returns true when the
-/// handle belonged to this registry. Named objects are not refcounted by
-/// handle count: the first close frees the object — but only its name
-/// lookup, immediately; the slot reset waits for in-flight users (see
-/// `KernelObject.users`), so a waiter blocked on the object is not
-/// operating on a slot a new create has already recycled.
+/// handle belonged to this registry. One close drops one reference: a
+/// named object opened twice stays live (and findable by name) until its
+/// last handle closes. The final close frees its name lookup immediately;
+/// the slot reset waits for in-flight users (see `KernelObject.users`),
+/// so a waiter blocked on the object is not operating on a slot a new
+/// create has already recycled.
 pub fn closeKernelObject(handle: usize) bool {
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
     for (&kernel_objects) |*ko| {
         if (ko.handle == handle) {
+            if (ko.refs > 1) {
+                ko.refs -= 1;
+                return true;
+            }
+            ko.refs = 0;
             ko.handle = 0;
             if (ko.users == 0) ko.* = .{};
             return true;
@@ -279,10 +299,7 @@ pub fn closeKernelObject(handle: usize) bool {
     return false;
 }
 
-fn findByName(obj_type: KernelObjectType, name: []const u8) ?*KernelObject {
-    if (name.len == 0) return null;
-    kernel_objects_mutex.lock();
-    defer kernel_objects_mutex.unlock();
+fn findByNameLocked(obj_type: KernelObjectType, name: []const u8) ?*KernelObject {
     for (&kernel_objects) |*ko| {
         if (ko.handle == 0) continue;
         if (ko.obj_type != obj_type) continue;
@@ -302,31 +319,106 @@ fn copyName(dest: *[128]u8, dest_len: *u8, name: []const u8) void {
     dest_len.* = @intCast(copy_len);
 }
 
+/// Finds or creates the named object of `obj_type` under one lock, so two
+/// concurrent creators cannot both miss the lookup and allocate a second
+/// object under one name. An existing object gains a reference and the
+/// caller learns via `created` that this call opened rather than created
+/// it. `params` runs only on the creating call, under the same lock, so
+/// the first creator's parameters win without a second unlocked write.
+/// A name too long for the entry keeps only its truncated form, so a
+/// repeat of that same long name still resolves to the first object.
+const NamedInit = struct {
+    event_manual: bool = false,
+    event_signaled: bool = false,
+    mutex_initial_owner: bool = false,
+    semaphore_count: i32 = 0,
+    semaphore_max: i32 = 1,
+
+    fn apply(self: NamedInit, ko: *KernelObject) void {
+        switch (ko.obj_type) {
+            .event => {
+                ko.event.manual_reset = self.event_manual;
+                ko.event.signaled = self.event_signaled;
+            },
+            .mutex => {
+                if (self.mutex_initial_owner) {
+                    ko.mutex_obj.inner.lock();
+                    ko.mutex_obj.owner.store(std.Thread.getCurrentId(), .release);
+                    ko.mutex_obj.recursion.store(1, .release);
+                }
+            },
+            .semaphore => {
+                ko.semaphore.count = self.semaphore_count;
+                ko.semaphore.max_count = self.semaphore_max;
+            },
+        }
+    }
+};
+
+fn getOrCreateNamed(obj_type: KernelObjectType, name: []const u8, params: NamedInit) struct { ko: ?*KernelObject, created: bool } {
+    if (name.len == 0) return .{ .ko = null, .created = false };
+    kernel_objects_mutex.lock();
+    defer kernel_objects_mutex.unlock();
+    const stored_len = @min(name.len, 127);
+    if (findByNameLocked(obj_type, name[0..stored_len])) |existing| {
+        existing.refs += 1;
+        return .{ .ko = existing, .created = false };
+    }
+    for (&kernel_objects) |*ko| {
+        if (ko.handle == 0 and ko.users == 0) {
+            ko.* = .{ .obj_type = obj_type };
+            ko.handle = @atomicRmw(usize, &next_kernel_handle, .Add, 1, .monotonic);
+            ko.refs = 1;
+            switch (obj_type) {
+                .event => copyName(&ko.event.name, &ko.event.name_len, name),
+                .mutex => copyName(&ko.mutex_obj.name, &ko.mutex_obj.name_len, name),
+                .semaphore => copyName(&ko.semaphore.name, &ko.semaphore.name_len, name),
+            }
+            params.apply(ko);
+            return .{ .ko = ko, .created = true };
+        }
+    }
+    return .{ .ko = null, .created = false };
+}
+
+/// Opens the existing named object, taking a reference. Null when no live
+/// object carries the name.
+fn openNamed(obj_type: KernelObjectType, name: []const u8) ?*KernelObject {
+    if (name.len == 0) return null;
+    kernel_objects_mutex.lock();
+    defer kernel_objects_mutex.unlock();
+    const stored_len = @min(name.len, 127);
+    const ko = findByNameLocked(obj_type, name[0..stored_len]) orelse return null;
+    ko.refs += 1;
+    return ko;
+}
+
 // -----------------------------------------------------------------------
 // Events
 // -----------------------------------------------------------------------
 
 /// CreateEventA: Creates or opens a named or unnamed event object.
+/// A second create of a live name opens the existing event: its manual-
+/// reset and signaled state survive, and the call reports
+/// ERROR_ALREADY_EXISTS so the caller can tell a retry from a fresh create.
 /// Implementation status: Partially implemented
 pub fn CreateEventA(lpEventAttributes: usize, bManualReset: i32, bInitialState: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
     _ = lpEventAttributes;
     if (trace.enable_tracing) trace.print("KERNEL32: CreateEventA(manual={d}, initial={d})\n", .{ bManualReset, bInitialState });
 
-    // Check for existing named event
     if (lpName != 0) {
-        const name = trace.c_span(lpName);
-        if (findByName(.event, name)) |existing| return existing.handle;
+        const found = getOrCreateNamed(.event, trace.c_span(lpName), .{
+            .event_manual = bManualReset != 0,
+            .event_signaled = bInitialState != 0,
+        });
+        const ko = found.ko orelse return 0;
+        if (!found.created) kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
+        return ko.handle;
     }
 
     const ko = allocKernelObject(.event) orelse return 0;
-    ko.event.manual_reset = (bManualReset != 0);
-    ko.event.signaled = (bInitialState != 0);
-
-    if (lpName != 0) {
-        const name = trace.c_span(lpName);
-        copyName(&ko.event.name, &ko.event.name_len, name);
-    }
-
+    ko.event.manual_reset = bManualReset != 0;
+    ko.event.signaled = bInitialState != 0;
     return ko.handle;
 }
 
@@ -368,7 +460,8 @@ pub fn OpenEventA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) call
     if (lpName == 0) return 0;
     const name = trace.c_span(lpName);
     if (trace.enable_tracing) trace.print("KERNEL32: OpenEventA('{s}')\n", .{name});
-    if (findByName(.event, name)) |ko| return ko.handle;
+    if (openNamed(.event, name)) |ko| return ko.handle;
+    kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
     return 0; // Not found
 }
 
@@ -787,16 +880,21 @@ pub fn TlsFree(dwTlsIndex: u32) callconv(w32cc.WINAPI) i32 {
 // -----------------------------------------------------------------------
 
 /// CreateMutexA: Creates or opens a named or unnamed mutex object.
+/// A second create of a live name opens the existing mutex (including
+/// its owner and recursion count) and reports ERROR_ALREADY_EXISTS, so
+/// a guest retry cannot seize a second, unlocked mutex under one name.
 /// Implementation status: Partially implemented
 pub fn CreateMutexA(lpMutexAttributes: usize, bInitialOwner: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
     _ = lpMutexAttributes;
     if (lpName != 0) {
         const name = trace.c_span(lpName);
         if (trace.enable_tracing) trace.print("KERNEL32: CreateMutexA('{s}')\n", .{name});
-        if (findByName(.mutex, name)) |existing| return existing.handle;
-    } else {
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateMutexA(unnamed)\n", .{});
+        const found = getOrCreateNamed(.mutex, name, .{ .mutex_initial_owner = bInitialOwner != 0 });
+        const ko = found.ko orelse return 0;
+        if (!found.created) kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
+        return ko.handle;
     }
+    if (trace.enable_tracing) trace.print("KERNEL32: CreateMutexA(unnamed)\n", .{});
 
     const ko = allocKernelObject(.mutex) orelse return 0;
     if (bInitialOwner != 0) {
@@ -804,13 +902,20 @@ pub fn CreateMutexA(lpMutexAttributes: usize, bInitialOwner: i32, lpName: usize)
         ko.mutex_obj.owner.store(std.Thread.getCurrentId(), .release);
         ko.mutex_obj.recursion.store(1, .release);
     }
-
-    if (lpName != 0) {
-        const name = trace.c_span(lpName);
-        copyName(&ko.mutex_obj.name, &ko.mutex_obj.name_len, name);
-    }
-
     return ko.handle;
+}
+
+/// OpenMutexA: Opens an existing named mutex object.
+/// Implementation status: Partially implemented
+pub fn OpenMutexA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
+    _ = dwDesiredAccess;
+    _ = bInheritHandle;
+    if (lpName == 0) return 0;
+    const name = trace.c_span(lpName);
+    if (trace.enable_tracing) trace.print("KERNEL32: OpenMutexA('{s}')\n", .{name});
+    if (openNamed(.mutex, name)) |ko| return ko.handle;
+    kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
+    return 0;
 }
 
 /// ReleaseMutex: Releases ownership of the specified mutex object.
@@ -836,27 +941,42 @@ pub fn ReleaseMutex(hMutex: usize) callconv(w32cc.WINAPI) i32 {
 // -----------------------------------------------------------------------
 
 /// CreateSemaphoreA: Creates or opens a named or unnamed semaphore object.
+/// A second create of a live name opens the existing semaphore: its count
+/// survives instead of resetting to the retry's initial count, and the
+/// call reports ERROR_ALREADY_EXISTS.
 /// Implementation status: Partially implemented
 pub fn CreateSemaphoreA(lpSemaphoreAttributes: usize, lInitialCount: i32, lMaximumCount: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
     _ = lpSemaphoreAttributes;
     if (lpName != 0) {
         const name = trace.c_span(lpName);
         if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphoreA('{s}')\n", .{name});
-        if (findByName(.semaphore, name)) |existing| return existing.handle;
-    } else {
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphoreA(unnamed, init={d}, max={d})\n", .{ lInitialCount, lMaximumCount });
+        const found = getOrCreateNamed(.semaphore, name, .{
+            .semaphore_count = lInitialCount,
+            .semaphore_max = lMaximumCount,
+        });
+        const ko = found.ko orelse return 0;
+        if (!found.created) kernel32_error.SetLastError(ERROR_ALREADY_EXISTS);
+        return ko.handle;
     }
+    if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphoreA(unnamed, init={d}, max={d})\n", .{ lInitialCount, lMaximumCount });
 
     const ko = allocKernelObject(.semaphore) orelse return 0;
     ko.semaphore.count = lInitialCount;
     ko.semaphore.max_count = lMaximumCount;
-
-    if (lpName != 0) {
-        const name = trace.c_span(lpName);
-        copyName(&ko.semaphore.name, &ko.semaphore.name_len, name);
-    }
-
     return ko.handle;
+}
+
+/// OpenSemaphoreA: Opens an existing named semaphore object.
+/// Implementation status: Partially implemented
+pub fn OpenSemaphoreA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
+    _ = dwDesiredAccess;
+    _ = bInheritHandle;
+    if (lpName == 0) return 0;
+    const name = trace.c_span(lpName);
+    if (trace.enable_tracing) trace.print("KERNEL32: OpenSemaphoreA('{s}')\n", .{name});
+    if (openNamed(.semaphore, name)) |ko| return ko.handle;
+    kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
+    return 0;
 }
 
 /// ReleaseSemaphore: Increases the count of the specified semaphore object.
@@ -1216,6 +1336,49 @@ test "CloseHandle frees kernel object slots" {
     releaseKernelObject(pinned); // last user: slot resets and is reusable
     try std.testing.expectEqual(@as(u32, 0), pinned.users);
     try std.testing.expect(CreateEventA(0, 0, 0, 0) != 0);
+}
+
+test "named kernel objects: a repeat create opens, never resets" {
+    const saved_objects = kernel_objects;
+    defer kernel_objects = saved_objects;
+    kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
+
+    // Event: signaled state and manual-reset survive a duplicate create
+    // that asks for the opposite.
+    const ev_name = "IdemEvent";
+    const ev1 = CreateEventA(0, 1, 1, @intFromPtr(ev_name.ptr));
+    try std.testing.expect(ev1 != 0);
+    kernel32_error.SetLastError(0);
+    const ev2 = CreateEventA(0, 0, 0, @intFromPtr(ev_name.ptr));
+    try std.testing.expectEqual(ev1, ev2);
+    try std.testing.expectEqual(@as(u32, ERROR_ALREADY_EXISTS), kernel32_error.GetLastError());
+    const ev_ko = getKernelObject(ev1) orelse return error.TestUnexpectedResult;
+    defer releaseKernelObject(ev_ko);
+    try std.testing.expect(ev_ko.event.manual_reset);
+    try std.testing.expect(ev_ko.event.signaled);
+    // One close drops one reference; the object stays findable by name.
+    try std.testing.expect(closeKernelObject(ev1));
+    try std.testing.expect(openNamed(.event, ev_name) != null);
+    try std.testing.expect(closeKernelObject(ev1));
+    try std.testing.expect(closeKernelObject(ev1));
+    try std.testing.expect(openNamed(.event, ev_name) == null);
+
+    // Semaphore: the duplicate's initial count never resets the first.
+    const sem_name = "IdemSem";
+    const sem1 = CreateSemaphoreA(0, 1, 4, @intFromPtr(sem_name.ptr));
+    try std.testing.expect(sem1 != 0);
+    const sem_ko = getKernelObject(sem1) orelse return error.TestUnexpectedResult;
+    sem_ko.semaphore.count = 3;
+    releaseKernelObject(sem_ko);
+    try std.testing.expectEqual(sem1, CreateSemaphoreA(0, 0, 4, @intFromPtr(sem_name.ptr)));
+    const sem_ko2 = getKernelObject(sem1) orelse return error.TestUnexpectedResult;
+    defer releaseKernelObject(sem_ko2);
+    try std.testing.expectEqual(@as(i32, 3), sem_ko2.semaphore.count);
+
+    // Open of a missing name fails with ERROR_FILE_NOT_FOUND (2).
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(usize, 0), OpenSemaphoreA(0, 0, @intFromPtr("NoSuchSem".ptr)));
+    try std.testing.expectEqual(@as(u32, 2), kernel32_error.GetLastError());
 }
 
 test "closeKernelObject ignores unknown handles" {
