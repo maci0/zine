@@ -120,9 +120,10 @@ Surface added by build and deployment:
   `.github/workflows/ci.yml:104`); `PYTHONHASHSEED=0` and
   `PYTHONDONTWRITEBYTECODE=1` are pinned in the gate (`tests/check.sh:34`)
   and CI (`.github/workflows/ci.yml:34`). PyYAML, which parses the
-  workflow, is the runner image's unpinned copy, preflighted by import
-  (`tests/check.sh:386`) — recorded here as an unpinned gate input, not a
-  control over shipped artifacts (`7809f93`).
+  workflow, is pinned in `tests/requirements.txt` with sha256 hashes,
+  installed in CI with `--require-hashes`, and version-checked by the gate
+  (`tests/check.sh` `check_scripts`) — a recorded gate input, not a
+  control over shipped artifacts.
 
 ## 2. Trust boundaries and data flow
 
@@ -369,7 +370,7 @@ tenant boundary.
 | Modal-dialog atomics | `src/win32/user32/dialog.zig:16` | the web-UI cancel handler racing the guest dialog loop; result stored before the dismissed flag publishes it (`d5cc21c`) | `modal_dlgproc` stays a plain var (`src/win32/user32/dialog.zig:19`) |
 | Message-queue lock | `src/win32/user32/message.zig:1860`, `src/win32/user32/message.zig:1871` | `MsgWaitForMultipleObjects` tearing the head/tail comparison `PostMessage` writes under `pending_command_mutex` (`d5cc21c`) | — |
 | Atomic counters | `src/win32/kernel32/file.zig:805`, `src/win32/kernel32/process.zig:1944`, `src/win32/user32/window.zig:359` | duplicate temp-file suffixes, global atoms and child hwnds from concurrent guest threads (`d5cc21c`) | the 16-child table itself |
-| Python pin + FLTK-version gate | `tests/check.sh:105`, `build.zig:834` | an unpinned interpreter changing gate results; an unversioned FLTK shipping a series-only SBOM record (`7809f93`) | PyYAML stays the runner image's unpinned copy (`tests/check.sh:374`) |
+| Python pin + FLTK-version gate | `tests/check.sh:105`, `build.zig:834` | an unpinned interpreter changing gate results; an unversioned FLTK shipping a series-only SBOM record (`7809f93`) | a PyYAML copy other than the `tests/requirements.txt` pin parsing the workflow (`check_scripts`) |
 | Resource string bounds | `src/win32/user32/resource.zig:192` | `LoadStringA` reading past a mapped image | other resource walks |
 | Log and trace hygiene | `src/log.zig:292` via `src/log.zig:240`; trace routes through it at `src/trace.zig:23` | home paths and control characters in log and trace records, including embedded newlines (`src/log.zig:200`); identity env values at the tracing sites (`src/log.zig:240`) | anything a stub prints outside `log.emit`/`trace.print` |
 | Response-file trace hygiene | `src/trace.zig:42` | the contents of a response file reaching the log | the read itself (`src/win32/msvcrt/process.zig:689`, `src/main.zig:509`) |
@@ -439,8 +440,9 @@ Each is what the code permits. None is demonstrated here.
   field, and ShellExecute's two `wideToUtf8` slices at
   `src/win32/shell32/shell.zig:206` still share one buffer across calls);
   the gate's `python3` is pinned in `.python-version`
-  (`tests/check.sh:105`, `7809f93`) with PyYAML left as the runner
-  image's unpinned copy (`tests/check.sh:374`); an FLTK with no parseable
+  (`tests/check.sh:105`, `7809f93`) with PyYAML now pinned in
+  `tests/requirements.txt` and version-checked by `check_scripts`; an
+  FLTK with no parseable
   header version fails configure (`build.zig:834`); and the hardening
   step collects build status before reading binaries
   (`tests/check.sh:499`). The `40fd9f8` citations that moved under

@@ -381,12 +381,12 @@ check_web() {
 # syntax error surfaces only when that long script reaches them) and the
 # CI workflow itself, whose YAML nothing else parses. python3 is already
 # a test dependency (tests/requirements.txt), so the gate requires it
-# rather than adding a tool, and PyYAML (the runner image's copy) parses
-# the workflow: an unpinned preinstalled package whose contents this gate
-# never records, unlike the Zig, Node and Python interpreters pinned above.
-# The import is preflighted here with that fact named, so a missing PyYAML
-# fails as a missing required tool under its own name instead of surfacing
-# later as a one-line traceback from the parse below that never names it.
+# rather than adding a tool, and PyYAML parses the workflow. Its release
+# is pinned in tests/requirements.txt with sha256 hashes like every other
+# Python dependency here; preflighted below by version so a runner image's
+# different copy cannot parse this commit's workflow differently, and a
+# missing PyYAML fails as a missing required tool under its own name
+# instead of surfacing later as a one-line traceback.
 # The heredoc bodies are extracted with
 # the markers read from the script itself, so a renamed client is still
 # found, and a run that finds no client fails instead of passing on an
@@ -394,7 +394,14 @@ check_web() {
 check_scripts() {
     local status=0 count=0
     if ! python3 -c 'import yaml' >/dev/null 2>&1; then
-        printf 'check_scripts: PyYAML is not importable by python3 %s, so the workflow cannot be parsed\n' "$have_python" >&2
+        printf 'check_scripts: PyYAML is not importable by python3 %s, so the workflow cannot be parsed; install it from tests/requirements.txt (uv pip install -r tests/requirements.txt --require-hashes)\n' "$have_python" >&2
+        return 1
+    fi
+    pinned_pyyaml=$(sed -n 's/^PyYAML==\([0-9][^ ]*\).*/\1/p' tests/requirements.txt | head -n 1)
+    have_pyyaml=$(python3 -c 'import yaml; print(yaml.__version__)')
+    if [[ "$have_pyyaml" != "$pinned_pyyaml" ]]; then
+        printf 'check_scripts: PyYAML %s is installed, this project checks scripts with exactly %s (see tests/requirements.txt)\n' "$have_pyyaml" "$pinned_pyyaml" >&2
+        printf 'install it with: uv pip install -r tests/requirements.txt --require-hashes\n' >&2
         return 1
     fi
     mkdir -p .scratch/check-scripts

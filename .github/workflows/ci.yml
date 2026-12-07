@@ -149,6 +149,13 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version-file: .python-version
+      # The pinned test-only Python dependencies (websocket-client for the
+      # MSVC suite, PyYAML for check_scripts): one hashed manifest, so the
+      # interpreter's packages are now recorded like zig/node/python are.
+      - name: Install pinned Python test dependencies
+        run: |
+          set -euo pipefail
+          python3 -m pip install --require-hashes -r tests/requirements.txt
       # No separate version check here: tests/check.sh compares the installed
       # `zig version` against build.zig.zon, the installed node against
       # .nvmrc and the installed python3 against .python-version, and
