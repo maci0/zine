@@ -5,8 +5,11 @@ const trace = @import("../../trace.zig");
 /// MSVCRT path utilities: _splitpath, _makepath, _fullpath,
 /// _searchenv, _getcwd, _tempnam, _mktemp.
 /// --- Path utilities ---
-/// _mktemp: Replace trailing 'X' characters in template with unique alphanumeric chars.
-/// On Windows, the last 6 positions XXXXXX are replaced with digit+alpha combinations.
+/// _mktemp: Replace the trailing run of 'X' characters in the template with
+/// characters from a process-wide counter (the rightmost 'X' cycles fastest);
+/// the count of trailing 'X's sets the width, so `XXXXXX` yields six
+/// base-36 digits. Windows reserves six digits on `_mktemp` templates
+/// regardless of the run length, so a shorter run narrows the name space.
 /// Implementation status: Partially implemented (counter-based, not checking file existence)
 var mktemp_counter: u32 = 0;
 pub fn mktemp(template: ?*anyopaque) callconv(.c) ?*anyopaque {

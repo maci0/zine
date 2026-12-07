@@ -48,6 +48,7 @@ promise between versions, so a breaking change takes the next minor.
 
 - `GetStringTypeW`/`A` no longer classify every code point above U+00FF as a letter: Unicode spaces (U+2003, U+3000, U+00A0) report `C1_SPACE`, non-ASCII decimal digits report `C1_DIGIT`, Latin-1/Cyrillic/Greek letters carry their case, symbols report only `C1_DEFINED`, and lone surrogates report no flags; the `A` variant decodes CP1252 bytes first. `FindFirstFile`/`FindNextFile` narrow names are cut on a UTF-8 boundary instead of splitting a multi-byte character at byte 259. `IsCharAlphaW` now recognizes caseless scripts (CJK, kana, Hangul, Hebrew, Arabic).
 - Host file I/O no longer reads a signal interruption as data loss: the raw Linux write, read, pwrite, and the CopyFile/move copy loops retry on EINTR instead of failing the guest's write, so a signal delivered during a stub call cannot turn a successful transfer into a short one. `TerminateProcess` now reports a child it could not reap after SIGKILL instead of recording a clean exit over a live process, MSVCRT `_write` sets errno EIO beside its -1 return, and a WASM spawn that runs out of memory copying an argument fails the spawn rather than handing the child an empty argument. Startup warnings for unknown and web-only `ZINE_*` variables, untranslatable `PATH` entries, and a missing external-stub DLL directory name their cause instead of staying silent.
+- Documentation counts and environment-variable references now match the tree: the Zig line count in the layout section and the ZINE_SEED row in the environment table were missing or stale.
 - Freed guest heap blocks are recycled instead of leaking for the process lifetime: MSVCRT `free`, `HeapFree`/`LocalFree`/`GlobalFree`, `FreeEnvironmentStringsA/W`, and WASM thread stacks now return their blocks to a bounded exact-size free list (`HeapReAlloc` growth frees its source), and native `VirtualFree(MEM_RELEASE)` unmaps the region `VirtualAlloc` mapped (tracked in a capped table) instead of only zeroing it. A guest that alloc/free-cycles no longer consumes the bump heaps or the guest address space monotonically.
 - More handle/thread leaks are closed: MSVCRT `realloc` now frees its old block on both heaps (every growing realloc leaked its source), a failed WebSocket handshake deregisters the client it registered so the 8-slot broadcast table cannot fill with dead entries, web-UI handler threads are capped at 16 concurrent, a reissued `timeSetEvent` slot detaches the previous timer thread instead of pinning its stack, the browser closes its old socket before reconnecting instead of arming parallel reconnect chains, and the platform `spawnThread` helper detaches its fire-and-forget thread.
 
@@ -1010,6 +1011,7 @@ the runtime's environment options, for example
 | `ZINE_VIRTUAL_CLOCK_NS` | Nanoseconds since the Unix epoch that the first guest clock read returns; unset uses the host clock |
 | `ZINE_CLOCK_STEP_NS` | Nanoseconds the virtual clock advances per read, default `1000000`; requires `ZINE_VIRTUAL_CLOCK_NS` |
 | `ZINE_CWD` | Absolute POSIX path used as the guest working directory by the WASI builds, at most 1021 bytes; unset uses `.` |
+| `ZINE_SEED` | Unsigned integer seed (decimal or `0x`-prefixed) for guest-visible randomness (`UuidCreate`); unset keeps host secure randomness |
 | `NO_COLOR` | Any value disables native diagnostic colors; WASI never emits colors |
 
 `ZINE_LOG_LEVEL` filters structured diagnostics on stderr. The default does not
@@ -1257,6 +1259,6 @@ src/
   wasm_main.zig  WASM entry point
 ```
 
-~82K lines of Zig.
+~87K lines of Zig.
 
 See [`docs/`](docs/README.md) for the documentation index: memory layout, JIT strategy, native execution, and Win32 API coverage. `docs/THREAT_MODEL.md` records the attack surface, trust boundaries, and known gaps. The web UI's HTTP routes and WebSocket message types are specified in [`docs/WEB_UI_PROTOCOL.md`](docs/WEB_UI_PROTOCOL.md).
