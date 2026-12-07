@@ -188,7 +188,7 @@ pub fn foldKeyUtf8(name: []const u8, out: []u8) []const u8 {
 /// through foldAstral. Folding the whole code point, never a surrogate
 /// half, keeps two different astral letters sharing a leading surrogate
 /// (U+10400 and U+10401) distinct.
-fn foldCodepoint(cp: u21) u21 {
+pub fn foldCodepoint(cp: u21) u21 {
     if (cp < 0x10000) return unicase.foldKey(@intCast(cp));
     return foldAstral(cp);
 }
@@ -212,12 +212,6 @@ fn foldAstral(cp: u21) u21 {
         if (cp >= small_lo and cp <= p.hi + span + 1) return cp;
     }
     return cp;
-}
-
-/// Fold a code point for case-insensitive wide comparison. Public wrapper
-/// over the private fold so the `W` string stubs share one fold.
-pub fn foldCodepointPub(cp: u21) u21 {
-    return foldCodepoint(cp);
 }
 
 /// Lowercase one code point the way `towlower` does: BMP through unicase,

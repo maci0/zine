@@ -180,11 +180,6 @@ pub fn pauseOrAdvance(ns: u64) void {
 var seeded_rng: ?std.Random.DefaultPrng = null;
 var guest_rng_mutex: Mutex = .{};
 
-/// Seed used when the operator sets none but a caller installs one
-/// explicitly (tests). Mirrors the fuzz driver's default so a stream a
-/// fuzzer blamed is the stream a replay re-derives.
-pub const default_guest_seed: u64 = 0x5eed_f022_1ab7_5c0d;
-
 /// Starts the seeded guest stream at `seed`. Every later guest draw comes
 /// from that one stream until `clearGuestSeed` runs.
 pub fn installGuestSeed(seed: u64) void {

@@ -30,7 +30,7 @@ fn findRegisteredClassEx(name: []const u8) ?u16 {
     }
     // The plain RegisterClassA table lives in window.zig; consult it via
     // its exported lookup so Ex and non-Ex registrations collide too.
-    return window.findRegisteredClassPub(name);
+    return window.findRegisteredClass(name);
 }
 
 fn allocClassAtomEx(name: []const u8) u16 {

@@ -234,15 +234,6 @@ pub fn dibSurface(dib: *const DibInfo) []u8 {
     return @as([*]u8, @ptrFromInt(dib.buffer))[0..dibPixelLen(dib)];
 }
 
-pub fn findDib(handle: usize) ?*const DibInfo {
-    if (findObject(handle)) |obj| {
-        if (obj.obj_type == .Bitmap) {
-            return &obj.data.bitmap;
-        }
-    }
-    return null;
-}
-
 /// Copies the DibInfo for `handle` out under the lock (see copyObject).
 pub fn findDibCopy(handle: usize) ?DibInfo {
     const obj = copyObject(handle) orelse return null;
@@ -392,14 +383,6 @@ pub fn bindDcBitmap(dc_handle: usize, bmp_handle: usize) void {
     if (getDc(dc_handle)) |dc_entry| {
         dc_entry.bitmap = bmp_handle;
     }
-}
-
-/// Retrieves the DIB information for the bitmap currently selected into a DC.
-pub fn getDcDib(dc_handle: usize) ?*const DibInfo {
-    if (getDc(dc_handle)) |dc_entry| {
-        return findDib(dc_entry.bitmap);
-    }
-    return null;
 }
 
 /// Copies the DIB info selected into a DC out under the lock.

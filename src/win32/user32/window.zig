@@ -29,13 +29,7 @@ var registered_class_count: usize = 0;
 /// Returns the atom for `name` when already registered (case-insensitive
 /// by the same fold module names use, so "MyClass" and "MYCLASS" are one
 /// class), else null.
-/// Case-insensitive lookup of a registered class name's atom, for the
-/// RegisterClassEx* twins in class.zig (same table, one namespace).
-pub fn findRegisteredClassPub(name: []const u8) ?u16 {
-    return findRegisteredClass(name);
-}
-
-fn findRegisteredClass(name: []const u8) ?u16 {
+pub fn findRegisteredClass(name: []const u8) ?u16 {
     if (name.len == 0) return null;
     for (registered_classes[0..registered_class_count]) |*entry| {
         if (text_utils.eqlIgnoreCaseName(entry.buf[0..entry.len], name)) return entry.atom;

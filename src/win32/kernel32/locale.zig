@@ -570,7 +570,7 @@ fn nextFoldedForCompare(s: [*]const u16, len: usize, pos: *usize, locale: u32) ?
     if (unit >= 0xD800 and unit < 0xDC00 and pos.* + 1 < len and s[pos.* + 1] >= 0xDC00 and s[pos.* + 1] < 0xE000) {
         const cp: u21 = 0x10000 + ((@as(u21, unit) - 0xD800) << 10) + (@as(u21, s[pos.* + 1]) - 0xDC00);
         pos.* += 2;
-        return text_utils.foldCodepointPub(cp);
+        return text_utils.foldCodepoint(cp);
     }
     pos.* += 1;
     if (unit >= 0xD800 and unit < 0xE000) return 0xFFFD;
