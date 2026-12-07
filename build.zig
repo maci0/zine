@@ -51,32 +51,32 @@ fn fltkIncludeDir(b: *std.Build, layout: FltkLayout) std.Build.LazyPath {
 //
 // -Weverything is the whole clang set rather than the handful -Wall names,
 // and the suppressions below are exactly the warnings the bridge does not yet
-// compile clean under. -Wconversion, -Wsign-conversion, -Wdouble-promotion
-// and the two float-conversion warnings they imply are the findings in the
-// font table lookup and the input replace (lines 999 and 1145); -Wold-style-cast
-// is every C cast in the file; -Wunsafe-buffer-usage flags the pointer
-// arithmetic the pixel blits are written as. -Wpadded is struct layout noise
-// and the rest reject the C++11 this file is pinned to. Drop a suppression
-// when its findings are fixed, not before. -Wused-but-marked-unused is not a
-// finding in this file: glibc's clang _FORTIFY_SOURCE wrappers
-// (bits/stdio2.h) are static __attribute__((__unused__)), so every fortified
-// snprintf call trips it.
+// compile clean under. -Wsign-conversion and the two implicit float
+// conversions it implies fire in the font table lookup and the input
+// replace; -Wold-style-cast is every C cast in the file;
+// -Wunsafe-buffer-usage flags the pointer arithmetic the pixel blits are
+// written as. -Wpadded is struct layout noise and -Wc++98-compat rejects
+// the C++11 this file is pinned to. Drop a suppression when its findings
+// are fixed, not before. The pre-c++14/17-compat, missing-prototypes,
+// conversion, double-promotion and float-conversion suppressions were
+// dropped: compiling without each is clean. -Wused-but-marked-unused is
+// not a finding in this file: glibc's clang _FORTIFY_SOURCE wrappers
+// (bits/stdio2.h) are static __attribute__((__unused__)), so every
+// fortified snprintf call trips it under the gate's build.
+// -Wno-gcc-install-dir-libstdcxx silences a clang driver notice about
+// which host GCC directory would be preferred, not a source finding;
+// -Werror would otherwise promote it before any source is read.
 const fltk_bridge_cxx_flags = [_][]const u8{
     "-std=c++11",
     "-fno-exceptions",
     "-Werror",
     "-Weverything",
+    "-Wno-gcc-install-dir-libstdcxx",
     "-Wno-c++98-compat",
     "-Wno-padded",
     "-Wno-old-style-cast",
     "-Wno-unsafe-buffer-usage",
-    "-Wno-pre-c++17-compat",
-    "-Wno-pre-c++14-compat",
-    "-Wno-missing-prototypes",
-    "-Wno-conversion",
     "-Wno-sign-conversion",
-    "-Wno-double-promotion",
-    "-Wno-float-conversion",
     "-Wno-implicit-int-float-conversion",
     "-Wno-implicit-float-conversion",
     "-Wno-used-but-marked-unused",
