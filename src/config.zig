@@ -49,20 +49,27 @@ pub const WebServer = struct {
     }
 
     /// True when the bind address is a loopback address, i.e. the UI is only
-    /// reachable from this machine.
+    /// reachable from this machine. Parsed through the same `IpAddress`
+    /// model the bind and the host validator use, so every spelling of a
+    /// loopback literal (`::1`, `0:0:0:0:0:0:0:1`, `::ffff:127.0.0.1`,
+    /// `127.0.0.2`) classifies the same way `IpAddress.parse` does; the
+    /// previous text check accepted only the exact `::1` spelling and
+    /// misclassified the rest as non-loopback (spurious bind warning, no
+    /// loopback origin aliases).
     pub fn isLoopback(self: *const WebServer) bool {
-        const text = self.host();
-        if (std.mem.eql(u8, text, "::1")) return true;
-        var octets: [4]u8 = undefined;
-        var it = std.mem.splitScalar(u8, text, '.');
-        var n: usize = 0;
-        while (it.next()) |part| {
-            if (n >= octets.len) return false;
-            octets[n] = std.fmt.parseInt(u8, part, 10) catch return false;
-            n += 1;
-        }
-        if (n != octets.len) return false;
-        return octets[0] == 127;
+        const addr = std.Io.net.IpAddress.parse(self.host(), 0) catch return false;
+        return switch (addr) {
+            .ip4 => |ip4| ip4.bytes[0] == 127,
+            .ip6 => |ip6| blk: {
+                // ::1, plus the IPv4-mapped ::ffff:127.0.0.0/8 form.
+                const b = ip6.bytes;
+                const is_v6_loop = std.mem.eql(u8, &b, &[_]u8{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 });
+                const is_mapped_loop = b[10] == 0xff and b[11] == 0xff and b[12] == 127 and
+                    b[0] == 0 and b[1] == 0 and b[2] == 0 and b[3] == 0 and b[4] == 0 and
+                    b[5] == 0 and b[6] == 0 and b[7] == 0 and b[8] == 0 and b[9] == 0;
+                break :blk is_v6_loop or is_mapped_loop;
+            },
+        };
     }
 
     /// Host as it appears in a URL: IPv6 literals are bracketed.
@@ -542,6 +549,22 @@ test "ipv6 hosts are bracketed in urls" {
     web.setHost("::1");
     try std.testing.expectEqualStrings("http://[::1]:1995", web.url(&buf));
     try std.testing.expect(web.originAllowed("http://[::1]:1995"));
+}
+
+test "every loopback spelling classifies as loopback" {
+    var web = WebServer{};
+    for ([_][]const u8{ "127.0.0.1", "127.0.0.2", "127.255.0.1", "::1", "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1", "::ffff:7f00:1" }) |host| {
+        web.setHost(host);
+        try std.testing.expect(web.isLoopback());
+    }
+    for ([_][]const u8{ "0.0.0.0", "128.0.0.1", "::", "fe80::1", "::ffff:128.0.0.1", "2001:db8::1" }) |host| {
+        web.setHost(host);
+        try std.testing.expect(!web.isLoopback());
+    }
+    web.setHost("0:0:0:0:0:0:0:1");
+    web.port = 3000;
+    try std.testing.expect(web.originAllowed("http://127.0.0.1:3000"));
+    try std.testing.expect(web.originAllowed("http://localhost:3000"));
 }
 
 test "guest clock defaults to the host clocks" {
