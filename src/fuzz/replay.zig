@@ -27,6 +27,7 @@ const web_ws_fuzz = @import("web_ws.zig");
 const text_conv_fuzz = @import("text_conv.zig");
 const config_origin_fuzz = @import("config_origin.zig");
 const ini_fuzz = @import("ini.zig");
+const json_escape_fuzz = @import("json_escape.zig");
 
 /// Mutations replayed per target in CI. Small enough to keep the unit-test
 /// gate fast, large enough to reach the truncation and boundary paths.
@@ -262,6 +263,19 @@ test "fuzz: config_origin seeds and mutations hold the config contract" {
 
 test "fuzz: ini seeds and mutations hold the lookup contract" {
     try replay(&ini_fuzz.seeds, ini_fuzz.harness);
+}
+
+test "fuzz: json_escape seeds and mutations hold the escape contract" {
+    try replay(&json_escape_fuzz.seeds, json_escape_fuzz.harness);
+}
+
+test "json_escape: the injection seed escapes shut" {
+    const je = @import("../gui/json_escape.zig");
+    var buf: [64]u8 = undefined;
+    const n = je.jsonEscape(json_escape_fuzz.seeds[1], &buf);
+    try std.testing.expectEqual(@as(u8, '\\'), buf[2]);
+    try std.testing.expectEqual(@as(u8, '"'), buf[3]);
+    try std.testing.expectEqual(@as(usize, 23), n);
 }
 
 test "ini: the seed file resolves its value section and rejects misses" {
