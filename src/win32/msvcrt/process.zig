@@ -520,6 +520,19 @@ fn appendCrtArgs(alloc: std.mem.Allocator, args: *std.ArrayList([]const u8), cmd
     }
 }
 
+/// Join a bare command name onto the directory of a guest argv[0].
+/// dirname on the host path API only splits on '/', so a guest path
+/// with backslash separators must be folded first or the sibling lookup
+/// silently misses and falls back to PATH. Null when argv[0] has no
+/// directory component; the joined path keeps guest spelling for
+/// toHostPath to translate (arena-owned by the caller).
+fn siblingJoin(alloc: std.mem.Allocator, exe_path: []const u8, cmdname: []const u8) ?[]u8 {
+    const clean = alloc.dupe(u8, exe_path) catch return null;
+    std.mem.replaceScalar(u8, clean, '\\', '/');
+    const dir = std.fs.path.dirname(clean) orelse return null;
+    return std.fs.path.join(alloc, &.{ dir, cmdname }) catch null;
+}
+
 /// Implementation status: Partially implemented
 pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 {
     if (comptime !platform.is_native) {
@@ -614,32 +627,21 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
 
     if (!has_sep and msvcrt.global_argc > 0 and msvcrt.global_argv[0] != null) {
         const exe_path = trace.c_span(@intFromPtr(msvcrt.global_argv[0].?));
-        if (std.fs.path.dirname(exe_path)) |dir| {
-            // exe_path is a guest path: its separators may be '\\' and a
-            // trailing separator makes a naive "{s}/{s}" join wrong twice
-            // over (double separator, or a backslash the host execve
-            // treats as a filename character). Normalize to host
-            // separators, then join with the platform path API.
-            const clean_dir = alloc.dupe(u8, dir) catch null;
-            if (clean_dir) |d| {
-                std.mem.replaceScalar(u8, d, '\\', '/');
-                if (std.fs.path.join(alloc, &.{ d, cmdname })) |fc| {
-                    // `fc` is still a guest path: drive letters, `.`/`..`
-                    // and backslashes in cmdname survive the join above
-                    // (cmdname is bare but the directory came from guest
-                    // argv[0]). Run it through the one translation every
-                    // other loader uses, so `C:\app\..\evil.exe` anchors
-                    // in drive_c/ the same way CreateProcessA does instead
-                    // of handing the host a raw relative path.
-                    const path_utils = @import("../../path_utils.zig");
-                    var host_buf: [1024]u8 = undefined;
-                    const host_len = path_utils.toHostPath(fc, &host_buf);
-                    if (host_len > 0) {
-                        const hosted = alloc.dupe(u8, host_buf[0..host_len]) catch return -1;
-                        args.append(alloc, hosted) catch return -1;
-                        resolved = true;
-                    }
-                } else |_| {}
+        if (siblingJoin(alloc, exe_path, cmdname)) |fc| {
+            // `fc` is still a guest path: drive letters, `.`/`..`
+            // and backslashes in cmdname survive the join above
+            // (cmdname is bare but the directory came from guest
+            // argv[0]). Run it through the one translation every
+            // other loader uses, so `C:\app\..\evil.exe` anchors
+            // in drive_c/ the same way CreateProcessA does instead
+            // of handing the host a raw relative path.
+            const path_utils = @import("../../path_utils.zig");
+            var host_buf: [1024]u8 = undefined;
+            const host_len = path_utils.toHostPath(fc, &host_buf);
+            if (host_len > 0) {
+                const hosted = alloc.dupe(u8, host_buf[0..host_len]) catch return -1;
+                args.append(alloc, hosted) catch return -1;
+                resolved = true;
             }
         }
     }
@@ -1220,4 +1222,13 @@ test "spawn arguments split the way the child's CRT parses its command line" {
     const want = [_][]const u8{ "-lib", "@.\\t_1.tmp", "a b", "c\\d e", "f\"g", "h\"i", "j\\k", "" };
     try std.testing.expectEqual(want.len, args.items.len);
     for (want, args.items) |w, got| try std.testing.expectEqualStrings(w, got);
+}
+
+test "siblingJoin folds guest backslashes before dirname" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    const joined = siblingJoin(alloc, "C:\\tools\\CL.EXE", "LINK.EXE").?;
+    try std.testing.expectEqualStrings("C:/tools/LINK.EXE", joined);
+    try std.testing.expect(siblingJoin(alloc, "CL.EXE", "LINK.EXE") == null);
 }

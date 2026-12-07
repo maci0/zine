@@ -23,7 +23,7 @@ export LC_ALL=C TZ=UTC
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-required=(zig shellcheck node git cmp diff grep sed awk readelf mktemp find sort cp basename)
+required=(zig shellcheck node git cmp diff grep sed awk readelf mktemp find sort cp basename timeout)
 missing=()
 for cmd in "${required[@]}"; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")

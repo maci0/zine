@@ -180,7 +180,13 @@ pub const GuestMemory = struct {
     pub inline fn read16(self: *const GuestMemory, addr: u32) u16 {
         if (self.native_linear) {
             if (addr < 4096) return 0;
-            return @as(*align(1) const u16, @ptrFromInt(addr)).*;
+            // A native load is only the guest value on a little-endian
+            // host; elsewhere assemble it from bytes like the buffered path.
+            if (comptime host_is_little) {
+                return @as(*align(1) const u16, @ptrFromInt(addr)).*;
+            }
+            return @as(*const u8, @ptrFromInt(addr)).* |
+                (@as(u16, @as(*const u8, @ptrFromInt(addr +% 1)).*) << 8);
         }
         const a = self.translate(addr) orelse return 0;
         if (self.base.len < 2 or a > self.base.len - 2) return 0;
@@ -194,7 +200,14 @@ pub const GuestMemory = struct {
     pub inline fn read32(self: *const GuestMemory, addr: u32) u32 {
         if (self.native_linear) {
             if (addr < 4096) return 0;
-            return @as(*align(1) const u32, @ptrFromInt(addr)).*;
+            if (comptime host_is_little) {
+                return @as(*align(1) const u32, @ptrFromInt(addr)).*;
+            }
+            const bytes = @as([*]const u8, @ptrFromInt(addr));
+            return @as(u32, bytes[0]) |
+                (@as(u32, bytes[1]) << 8) |
+                (@as(u32, bytes[2]) << 16) |
+                (@as(u32, bytes[3]) << 24);
         }
         const a = self.translate(addr) orelse return 0;
         if (self.base.len < 4 or a > self.base.len - 4) return 0;
@@ -224,7 +237,15 @@ pub const GuestMemory = struct {
     /// Writes a 16-bit little-endian value to guest memory at `addr`.
     pub inline fn write16(self: *GuestMemory, addr: u32, val: u16) void {
         if (self.native_linear) {
-            if (addr >= 4096) @as(*align(1) u16, @ptrFromInt(addr)).* = val;
+            if (addr >= 4096) {
+                if (comptime host_is_little) {
+                    @as(*align(1) u16, @ptrFromInt(addr)).* = val;
+                } else {
+                    const bytes = @as([*]u8, @ptrFromInt(addr));
+                    bytes[0] = @truncate(val);
+                    bytes[1] = @truncate(val >> 8);
+                }
+            }
             return;
         }
         if (self.isWriteProtected(addr)) return;
@@ -241,7 +262,17 @@ pub const GuestMemory = struct {
     /// Writes a 32-bit little-endian value to guest memory at `addr`.
     pub inline fn write32(self: *GuestMemory, addr: u32, val: u32) void {
         if (self.native_linear) {
-            if (addr >= 4096) @as(*align(1) u32, @ptrFromInt(addr)).* = val;
+            if (addr >= 4096) {
+                if (comptime host_is_little) {
+                    @as(*align(1) u32, @ptrFromInt(addr)).* = val;
+                } else {
+                    const bytes = @as([*]u8, @ptrFromInt(addr));
+                    bytes[0] = @truncate(val);
+                    bytes[1] = @truncate(val >> 8);
+                    bytes[2] = @truncate(val >> 16);
+                    bytes[3] = @truncate(val >> 24);
+                }
+            }
             return;
         }
         if (self.isWriteProtected(addr)) return;
