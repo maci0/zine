@@ -22,6 +22,8 @@ pub const O_CREAT: u32 = 0x40;
 pub const O_TRUNC: u32 = 0x200;
 /// Append data to the end of the file.
 pub const O_APPEND: u32 = 0x400;
+/// Fail the open when O_CREAT names a file that already exists.
+pub const O_EXCL: u32 = 0x80;
 
 fn fileFromFd(fd: std.posix.fd_t) std.Io.File {
     return std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
@@ -345,7 +347,7 @@ pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
                 if (fsCreateFile(p, .{
                     .read = (flags & O_RDWR) != 0,
                     .truncate = is_trunc,
-                    .exclusive = false,
+                    .exclusive = (flags & O_EXCL) != 0,
                 })) |f| {
                     if (is_append) _ = @import("../../platform.zig").lseek(f.handle, 0, 2);
                     return @intCast(f.handle);
@@ -570,9 +572,21 @@ pub fn unlink(path: []const u8) i32 {
     return -1;
 }
 
+/// True when `host_path` names an existing directory. Used only to tell a
+/// rename onto a directory (always refused) from a plain missing target.
+fn isDirectoryPath(host_path: []const u8) bool {
+    const st = fsStat(host_path) orelse return false;
+    return st.kind == .directory;
+}
+
 /// Core of rename given Win32-format path slices. Shared with
 /// kernel32.MoveFileA so the CRT `rename()` (which forwards to MoveFileA)
 /// and direct MoveFile callers take the same path.
+///
+/// CRT `rename()` fails when the destination exists (MSVC sets EEXIST);
+/// host `rename(2)` silently replaces it, so a rerun deletes the file the
+/// first run produced. The existence check runs under the same
+/// single-threaded guest dispatch as the rename itself.
 pub fn renameWin32(old_win: []const u8, new_win: []const u8) i32 {
     var old_buf: [1024]u8 = undefined;
     var new_buf: [1024]u8 = undefined;
@@ -582,6 +596,8 @@ pub fn renameWin32(old_win: []const u8, new_win: []const u8) i32 {
     if (new_len == 0) return -1;
     const old_p = old_buf[0..old_len];
     const new_p = new_buf[0..new_len];
+
+    if (fsStat(new_p) != null or isDirectoryPath(new_p)) return -1;
 
     if (renameOnce(old_p, new_p, false)) return 0;
 
@@ -698,6 +714,26 @@ test "moveFileWin32: missing source fails without creating the target" {
 
     try testing.expectEqual(@as(i32, -1), moveFileWin32(missing, dst));
     try testing.expect(fsStat(dst) == null);
+}
+
+test "renameWin32 refuses to overwrite an existing destination" {
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const io = runtime.io();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp_dir.dir.realPath(io, &dir_buf);
+    const dir = dir_buf[0..dir_len];
+    try tmp_dir.dir.writeFile(io, .{ .sub_path = "rn_src.txt", .data = "new" });
+    try tmp_dir.dir.writeFile(io, .{ .sub_path = "rn_dst.txt", .data = "old" });
+    var src_buf: [512]u8 = undefined;
+    var dst_buf: [512]u8 = undefined;
+    const src = try std.mem.print(&src_buf, "{s}/rn_src.txt", .{dir});
+    const dst = try std.mem.print(&dst_buf, "{s}/rn_dst.txt", .{dir});
+    // CRT rename() must fail rather than replace the destination: a rerun
+    // after a lost response deletes the file the first run produced.
+    try testing.expectEqual(@as(i32, -1), renameWin32(src, dst));
+    try expectFileContent(dst, "old");
+    try expectFileContent(src, "new");
 }
 
 test "copyDeleteMove: copies content and removes the source" {

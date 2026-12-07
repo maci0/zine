@@ -38,9 +38,9 @@ var g_allocator: std.mem.Allocator = undefined;
 /// single-operator UI, not a distributed system, so a per-process sequence
 /// is the whole correlation story: there is no upstream traceparent to
 /// propagate and no second process to join.
-var next_client_id: std.atomic.Value(u64) = .init(0);
+var next_client_id: std.atomic.Value(u32) = .init(0);
 
-fn nextClientId() u64 {
+fn nextClientId() u32 {
     return next_client_id.fetchAdd(1, .monotonic) + 1;
 }
 
