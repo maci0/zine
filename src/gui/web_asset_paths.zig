@@ -12,11 +12,14 @@
 //!
 //! `precompress` marks the assets worth a gzip variant. Only the document,
 //! stylesheet and scripts qualify: they are the bytes every visit transfers
-//! before it can paint or run. The icons under `assets/` are not listed at
-//! all: each is a few hundred bytes and is inlined as a `data:` URI in the
-//! document or script that draws it, so a first paint needs no icon request
-//! and a later one needs none either. Inlining costs about 2.5 KiB more
-//! compressed on the critical path and removes a request per icon.
+//! before it can paint or run. The icons under `assets/` that paint draws
+//! are not listed: each is a few hundred bytes and is inlined as a `data:`
+//! URI in the document or script that draws it, so a first paint needs no
+//! icon request and a later one needs none either. Inlining costs about
+//! 2.5 KiB more compressed on the critical path and removes a request per
+//! icon. The favicon is the exception: the browser fetches it by URL and
+//! link-preview crawlers need a fetchable image, so it is listed here and
+//! served from the build like the document it names.
 
 pub const Asset = struct {
     /// Path under `src/gui`, and the name the build's options module carries
@@ -33,6 +36,7 @@ pub const assets = [_]Asset{
     .{ .path = "app.js", .precompress = true, .digested_url = true },
     .{ .path = "win2k.css", .precompress = true, .digested_url = true },
     .{ .path = "van.min.js", .precompress = true, .digested_url = true },
+    .{ .path = "assets/favicon.svg", .precompress = false, .digested_url = false },
     .{ .path = "index.html", .precompress = true, .digested_url = false },
 };
 

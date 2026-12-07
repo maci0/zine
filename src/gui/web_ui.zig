@@ -804,11 +804,17 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             var asset_path = req_path;
             if (std.mem.eql(u8, asset_path, "/")) asset_path = "/index.html";
 
-            // The document is served from the build, not from disk: it names
-            // the assets by digest, and only this build knows those digests.
+            // The document and the favicon are served from the build, not
+            // from disk: the document names the assets by digest, and only
+            // this build knows those digests. Both keep stable URLs.
             if (std.mem.eql(u8, asset_path, "/index.html")) {
                 const assets = @import("web_assets");
                 try respondStaticContent(&req, assets.index_html, contentTypeForPath(asset_path).?);
+                continue;
+            }
+            if (std.mem.eql(u8, asset_path, "/assets/favicon.svg")) {
+                const assets = @import("web_assets");
+                try respondStaticContent(&req, @field(assets, "assets/favicon.svg"), contentTypeForPath(asset_path).?);
                 continue;
             }
 
