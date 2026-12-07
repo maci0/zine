@@ -504,9 +504,14 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
                         }
                     }
                     if (cp.exitCode() == null) {
-                        const result = child.wait(runtime.io()) catch {
-                            cp.setExitCode(1);
-                            return 0; // WAIT_OBJECT_0
+                        const result = child.wait(runtime.io()) catch |err| {
+                            // Pretending the child exited cleanly (code 1,
+                            // WAIT_OBJECT_0) hides a wait failure: the child
+                            // may still be running unreaped. Report the
+                            // failure and leave the exit code unset.
+                            log.err("WaitForSingleObject(child): reaping child failed: {t}", .{err});
+                            @import("error.zig").SetLastError(6); // ERROR_INVALID_HANDLE
+                            return 0xFFFFFFFF; // WAIT_FAILED
                         };
                         cp.setExitCode(switch (result) {
                             .exited => |code| @as(u32, code),

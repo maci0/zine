@@ -8,9 +8,9 @@ const io = @import("io.zig");
 
 const FILE = io.MSVCRT_FILE;
 
-/// MSVCRT errno for a failed low-level write whose host cause the raw-syscall
-/// layer collapsed to `error.WriteFailed`. EIO is the honest value: the
-/// write did not land, and the guest must not read errno 0 beside -1.
+/// MSVCRT errno for a failed low-level operation whose host cause the
+/// raw-syscall layer collapsed to a generic error. EIO is the honest value:
+/// the operation did not land, and the guest must not read errno 0 beside -1.
 const ERRNO_EIO: i32 = 5;
 
 /// Determines if a file has the specified access permissions.
@@ -90,7 +90,13 @@ pub fn read(fd: i32, buffer: [*]u8, count: u32) callconv(.c) i32 {
     if (count == 0) return 0;
     const file = @import("../host_io.zig").fileFromFd(fd);
     const buf = buffer;
-    const read_bytes = @import("../host_io.zig").readFromFile(file, buf[0..count]) catch return -1;
+    const read_bytes = @import("../host_io.zig").readFromFile(file, buf[0..count]) catch |err| {
+        // -1 is the documented failure return beside errno; returning it with
+        // errno untouched made a failed read look like a clean -1/EOF.
+        @import("../msvcrt.zig").msvcrt_errno_val = ERRNO_EIO;
+        if (trace.enable_tracing) trace.print("MSVCRT: _read(fd={d}, count={d}) failed: {t}\n", .{ fd, count, err });
+        return -1;
+    };
     if (trace.enable_tracing) {
         trace.print("  -> read {d} bytes\n", .{read_bytes});
         for (0..read_bytes) |i| {
@@ -152,7 +158,14 @@ pub fn close(fd: i32) callconv(.c) i32 {
         if (comptime @import("builtin").target.os.tag == .linux) {
             // Raw close: std.Io.File.close goes through Io.Threaded (TLS),
             // which faults inside the compat-mode SIGSEGV dispatch handler.
-            _ = std.os.linux.close(file.handle);
+            // A failed close is reported, not success: the fd stays open (or
+            // its state is unknown) and the guest must not reuse it blindly.
+            const rc = std.os.linux.close(file.handle);
+            if (@as(isize, @bitCast(rc)) < 0) {
+                @import("../msvcrt.zig").msvcrt_errno_val = ERRNO_EIO;
+                if (trace.enable_tracing) trace.print("MSVCRT: _close(fd={d}) failed, errno {t}\n", .{ fd, std.os.linux.errno(rc) });
+                return -1;
+            }
         } else {
             file.close(runtime.io());
         }
@@ -186,10 +199,18 @@ pub fn chsize(fd: i32, size: i32) callconv(.c) i32 {
     if (comptime @import("builtin").target.os.tag == .linux) {
         // Raw ftruncate: std.Io.File.setLength touches TLS (see _close).
         const rc = std.os.linux.ftruncate(file.handle, size);
-        if (@as(isize, @bitCast(rc)) < 0) return -1;
+        if (@as(isize, @bitCast(rc)) < 0) {
+            @import("../msvcrt.zig").msvcrt_errno_val = ERRNO_EIO;
+            if (trace.enable_tracing) trace.print("MSVCRT: _chsize(fd={d}, size={d}) failed, errno {t}\n", .{ fd, size, std.os.linux.errno(rc) });
+            return -1;
+        }
         return 0;
     }
-    file.setLength(runtime.io(), @intCast(size)) catch return -1;
+    file.setLength(runtime.io(), @intCast(size)) catch |err| {
+        @import("../msvcrt.zig").msvcrt_errno_val = ERRNO_EIO;
+        if (trace.enable_tracing) trace.print("MSVCRT: _chsize(fd={d}, size={d}) failed: {t}\n", .{ fd, size, err });
+        return -1;
+    };
     return 0;
 }
 

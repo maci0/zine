@@ -5,6 +5,7 @@ const path_utils = @import("../../path_utils.zig");
 const w32cc = @import("../calling_convention.zig");
 const builtin = @import("builtin");
 const kernel32_error = @import("error.zig");
+const log = @import("../../log.zig");
 
 // The guest's virtual current directory is canonically stored in
 // path_utils so path translation and these stubs share one source of truth.
@@ -242,12 +243,21 @@ pub fn CreateDirectoryA(lpPathName: usize, lpSecurityAttributes: usize) callconv
         nt_buf[host_path.len] = 0;
         const rc = std.os.linux.mkdir(@ptrCast(&nt_buf), 0o777);
         if (@as(isize, @bitCast(rc)) < 0) {
-            if (std.os.linux.errno(rc) == .EXIST) kernel32_error.SetLastError(183);
+            const errno = std.os.linux.errno(rc);
+            log.err("CreateDirectoryA('{s}'): host mkdir failed: {t}", .{ path, errno });
+            kernel32_error.SetLastError(switch (errno) {
+                .EXIST => 183, // ERROR_ALREADY_EXISTS
+                .NOENT, .NOTDIR => 3, // ERROR_PATH_NOT_FOUND
+                .ACCES, .PERM => 5, // ERROR_ACCESS_DENIED
+                else => 5,
+            });
             return 0;
         }
         return 1;
     }
-    std.Io.Dir.cwd().createDir(runtime.io(), host_path, .default_dir) catch {
+    std.Io.Dir.cwd().createDir(runtime.io(), host_path, .default_dir) catch |err| {
+        log.err("CreateDirectoryA('{s}'): host mkdir failed: {t}", .{ path, err });
+        kernel32_error.SetLastError(5); // ERROR_ACCESS_DENIED
         return 0;
     };
     return 1;
@@ -280,9 +290,12 @@ pub fn RemoveDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
     if (host_len == 0) return 0;
 
     if (!deleteDirHost(host_buf[0..host_len])) {
-        // Case-insensitive fallback: lowercase the final component
         const folded_len = path_utils.foldFilenameInPlace(&host_buf, host_len);
-        if (!deleteDirHost(host_buf[0..folded_len])) return 0;
+        if (!deleteDirHost(host_buf[0..folded_len])) {
+            log.err("RemoveDirectoryA('{s}'): host rmdir failed", .{path});
+            kernel32_error.SetLastError(145); // ERROR_DIR_NOT_EMPTY
+            return 0;
+        }
     }
     return 1;
 }

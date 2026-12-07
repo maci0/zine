@@ -528,14 +528,49 @@ pub fn fclose(f: ?*anyopaque) callconv(.c) i32 {
 }
 
 /// Flushes a stream (or all streams when stream is null).
-/// Writes are unbuffered (direct fd), so this is a no-op that reports success.
+/// Writes are unbuffered (direct fd), so flushing is an fsync: it surfaces
+/// delayed writeback errors (full disk, quota) the guest would otherwise
+/// only discover on a later write, after believing fflush succeeded.
 pub fn fflush(f: ?*anyopaque) callconv(.c) i32 {
     if (f == null) {
+        // _flushall reports the open-stream count, not a sync result; sync
+        // the standard streams so a NULL-flush failure is not silent.
+        var failed = false;
+        for ([_]i32{ 0, 1, 2 }) |fd| {
+            const file = @import("../host_io.zig").fileFromFd(fd);
+            if (syncFile(file)) |err| {
+                log.err("MSVCRT_IO: fflush(null) sync of fd {d} failed: {t}", .{ fd, err });
+                failed = true;
+            }
+        }
         _ = _flushall();
+        return if (failed) -1 else 0;
+    }
+    if (getFile(f)) |file| {
+        if (syncFile(file)) |err| {
+            setStreamError(f, "fflush", err);
+            return -1; // EOF
+        }
         return 0;
     }
-    if (getFile(f)) |_| return 0;
     return -1; // EOF
+}
+
+fn syncFile(file: std.Io.File) ?anyerror {
+    if (comptime @import("builtin").target.os.tag == .linux) {
+        while (true) {
+            const rc = std.os.linux.fsync(file.handle);
+            const err = std.os.linux.errno(rc);
+            switch (err) {
+                .SUCCESS => return null,
+                .INTR => continue,
+                .INVAL, .BADF => return null, // pipe/console/no fd: nothing buffered to sync
+                else => return error.WriteFailed,
+            }
+        }
+    }
+    file.sync(runtime.io()) catch |err| return err;
+    return null;
 }
 
 /// Flushes all streams; returns the number of streams open.

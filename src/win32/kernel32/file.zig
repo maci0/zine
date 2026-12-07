@@ -423,8 +423,14 @@ pub fn CreateFileMappingA(hFile: usize, lpFileMappingAttributes: usize, flProtec
             if (host_io.statFile(file)) |stat| {
                 if (stat.size < dwMaximumSizeLow) {
                     if (trace.enable_tracing) trace.print("KERNEL32: extending file to {d}\n", .{dwMaximumSizeLow});
+                    // A mapping of a file that was never extended faults past
+                    // the current size; handing back a handle anyway makes
+                    // the guest's later MapViewOfFile fail far from the cause.
+                    // Fail here, where the extend is known to have failed.
                     host_io.setLength(file, @intCast(dwMaximumSizeLow)) catch |err| {
-                        if (trace.enable_tracing) trace.print("KERNEL32: setEndPos failed: {}\n", .{err});
+                        log.err("CreateFileMappingA(hFile={d}, max_size={d}): extending the file failed: {t}", .{ fd, dwMaximumSizeLow, err });
+                        kernel32_error.SetLastError(ERROR_WRITE_FAULT);
+                        return 0;
                     };
                 }
             }
@@ -1745,6 +1751,7 @@ pub fn FlushFileBuffers(hFile: usize) callconv(w32cc.WINAPI) i32 {
             }
         } else {
             file.sync(runtime.io()) catch |err| {
+                log.err("FlushFileBuffers({d}) failed: {t}", .{ fd, err });
                 kernel32_error.SetLastError(ERROR_WRITE_FAULT);
                 trace.print("KERNEL32: FlushFileBuffers({d}) failed: {t}\n", .{ fd, err });
                 return 0;
@@ -1909,8 +1916,9 @@ fn fileExistsPosix(host_path: []const u8) bool {
 }
 
 /// Reports a copy failure with the paths, the failing direction, and the
-/// host errno, then returns FALSE. The destination is left truncated; the
-/// guest learns of it only from this return value, so it must not be FALSE.
+/// host errno, then returns FALSE. The caller deletes the partial
+/// destination before returning, so a failed copy leaves no truncated file
+/// for a later run to mistake for a completed one.
 fn copyFailed(src_buf: []const u8, dst_buf: []const u8, op: []const u8, errno: ?std.posix.E, err: ?anyerror) i32 {
     log.err("CopyFile '{s}' -> '{s}': host {s} failed, errno {?}, error {?}", .{ src_buf, dst_buf, op, errno, err });
     kernel32_error.SetLastError(copyErrorCode(op, errno));
@@ -1964,14 +1972,26 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
             // errno. Collapsing both into a clean exit would report success
             // for a truncated destination, so distinguish them.
             if (n == 0) break;
-            if (n < 0) return copyFailed(src_buf, dst_buf, "read", std.posix.errno(n_rc), null);
+            if (n < 0) {
+                _ = std.os.linux.close(@intCast(dst_fd));
+                _ = std.os.linux.unlink(@ptrCast(&dst_nt));
+                return copyFailed(src_buf, dst_buf, "read", std.posix.errno(n_rc), null);
+            }
             var woff: usize = 0;
             while (woff < @as(usize, @intCast(n))) {
                 const w_rc = std.os.linux.pwrite(@intCast(dst_fd), buf[woff..].ptr, @as(usize, @intCast(n)) - woff, @as(i64, @intCast(offset + woff)));
                 if (std.os.linux.errno(w_rc) == .INTR) continue;
                 const w: isize = @bitCast(w_rc);
-                if (w == 0) return copyFailed(src_buf, dst_buf, "write", null, null);
-                if (w < 0) return copyFailed(src_buf, dst_buf, "write", std.posix.errno(w_rc), null);
+                if (w == 0) {
+                    _ = std.os.linux.close(@intCast(dst_fd));
+                    _ = std.os.linux.unlink(@ptrCast(&dst_nt));
+                    return copyFailed(src_buf, dst_buf, "write", null, null);
+                }
+                if (w < 0) {
+                    _ = std.os.linux.close(@intCast(dst_fd));
+                    _ = std.os.linux.unlink(@ptrCast(&dst_nt));
+                    return copyFailed(src_buf, dst_buf, "write", std.posix.errno(w_rc), null);
+                }
                 woff += @intCast(w);
             }
             offset += @intCast(n);
@@ -1995,9 +2015,17 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
     var buf: [4096]u8 = undefined;
     var offset: u64 = 0;
     while (true) {
-        const n = host_io.readPositional(src_file, &buf, offset) catch |err| return copyFailed(src_buf, dst_buf, "read", null, err);
+        const n = host_io.readPositional(src_file, &buf, offset) catch |err| {
+            host_io.closeFile(dst_file);
+            _ = host_io.deleteFilePosix(dst_buf);
+            return copyFailed(src_buf, dst_buf, "read", null, err);
+        };
         if (n == 0) break;
-        host_io.writePositional(dst_file, buf[0..n], offset) catch |err| return copyFailed(src_buf, dst_buf, "write", null, err);
+        host_io.writePositional(dst_file, buf[0..n], offset) catch |err| {
+            host_io.closeFile(dst_file);
+            _ = host_io.deleteFilePosix(dst_buf);
+            return copyFailed(src_buf, dst_buf, "write", null, err);
+        };
         offset += n;
     }
     return 1; // TRUE
@@ -2694,4 +2722,33 @@ test "named CreateFileMapping repeat opens the same mapping" {
     try std.testing.expect(findMappingByName(name) != null);
     try std.testing.expectEqual(@as(i32, 1), CloseHandle(first));
     try std.testing.expect(findMappingByName(name) == null);
+}
+
+test "CreateFileMapping fails when extending the backing file fails" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const saved_fds = mapping_fds;
+    const saved_refs = mapping_refs;
+    const saved_lens = mapping_name_lens;
+    const saved_error = kernel32_error.GetLastError();
+    defer {
+        mapping_fds = saved_fds;
+        mapping_refs = saved_refs;
+        mapping_name_lens = saved_lens;
+        kernel32_error.SetLastError(saved_error);
+    }
+    mapping_fds = @as([MAX_MAPPINGS]i32, @splat(-1));
+    mapping_refs = @splat(0);
+    mapping_name_lens = @splat(0);
+
+    // A read-only fd cannot be extended: the create must fail with a last
+    // error rather than hand back a handle over a too-short file.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "map.bin", .data = "x" });
+    const read_only = try tmp.dir.openFile(runtime.io(), "map.bin", .{ .mode = .read_only });
+    defer host_io.closeFile(read_only);
+
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(usize, 0), CreateFileMappingA(@intCast(read_only.handle), 0, 0, 0, 4096, 0));
+    try std.testing.expect(kernel32_error.GetLastError() != 0);
 }
