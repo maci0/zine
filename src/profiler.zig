@@ -115,6 +115,13 @@ pub fn registerThunkName(thunk_id: u32, name: []const u8) void {
 const TOP_N = 20;
 
 /// Dump a profiling report to stderr via the log module.
+///
+/// The report is opt-in (`--profile`) and human-read, so it stays at info,
+/// but every line carries the `profiler:` prefix instead of the bare `---`
+/// headings it used to print: through `log.emit` those headings reached
+/// stderr indistinguishable from any other info line, so a captured log
+/// could not say which records were the report and which were the run. The
+/// header line keeps the totals; the top-20 tables keep their counts.
 pub fn dump() void {
     if (!enabled) return;
 
@@ -122,7 +129,7 @@ pub fn dump() void {
     const elapsed_s = elapsed_ms / 1000;
     const elapsed_frac = elapsed_ms % 1000;
 
-    log.info("=== Profiling Report: {d} insns in {d}.{d:0>3}s ({d} insns/ms) ===", .{
+    log.info("profiler: === Profiling Report: {d} insns in {d}.{d:0>3}s ({d} insns/ms) ===", .{
         total_insns,
         elapsed_s,
         elapsed_frac,
@@ -130,7 +137,7 @@ pub fn dump() void {
     });
 
     // — Hot pages —
-    log.info("--- Top {d} Hot Pages (4KB) ---", .{TOP_N});
+    log.info("profiler: --- Top {d} Hot Pages (4KB) ---", .{TOP_N});
     {
         var indices: [MAX_PAGES]u32 = undefined;
         var n: usize = 0;
@@ -159,12 +166,12 @@ pub fn dump() void {
             const page = indices[i];
             const addr = @as(u32, page) << PAGE_SHIFT;
             const pct = @as(f64, @floatFromInt(eip_pages[page])) / @as(f64, @floatFromInt(@max(total_insns, 1))) * 100.0;
-            log.info("  0x{X:0>8}: {d:>12} insns ({d:.1}%)", .{ addr, eip_pages[page], pct });
+            log.info("profiler:   0x{X:0>8}: {d:>12} insns ({d:.1}%)", .{ addr, eip_pages[page], pct });
         }
     }
 
     // — Top opcodes —
-    log.info("--- Top {d} Opcodes ---", .{TOP_N});
+    log.info("profiler: --- Top {d} Opcodes ---", .{TOP_N});
     {
         var indices: [MAX_OPCODES]u16 = undefined;
         var n: usize = 0;
@@ -192,12 +199,12 @@ pub fn dump() void {
                 0x0F00 | (idx - 0x100)
             else
                 idx;
-            log.info("  0x{X:0>4}: {d:>12}", .{ opcode, opcode_counts[idx] });
+            log.info("profiler:   0x{X:0>4}: {d:>12}", .{ opcode, opcode_counts[idx] });
         }
     }
 
     // — Top stubs —
-    log.info("--- Top {d} Stub Calls ---", .{TOP_N});
+    log.info("profiler: --- Top {d} Stub Calls ---", .{TOP_N});
     {
         var indices: [MAX_THUNKS]u16 = undefined;
         var n: usize = 0;
@@ -222,7 +229,7 @@ pub fn dump() void {
         for (0..show) |i| {
             const id = indices[i];
             const name = thunk_names[id] orelse "<unknown>";
-            log.info("  [{d:>3}] {s}: {d:>12}", .{ id, name, thunk_counts[id] });
+            log.info("profiler:   [{d:>3}] {s}: {d:>12}", .{ id, name, thunk_counts[id] });
         }
     }
 }

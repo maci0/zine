@@ -21,6 +21,18 @@ var clients_mutex: if (platform.is_native) runtime.Mutex else struct {
 const max_ws_clients = 8;
 var g_allocator: std.mem.Allocator = undefined;
 
+/// Connection ids, handed out one per accepted client and stamped into every
+/// log record that client produces, so an operator can follow one connection
+/// through its handshake, requests and frames. The server is a local,
+/// single-operator UI, not a distributed system, so a per-process sequence
+/// is the whole correlation story: there is no upstream traceparent to
+/// propagate and no second process to join.
+var next_client_id: std.atomic.Value(u64) = .init(0);
+
+fn nextClientId() u64 {
+    return next_client_id.fetchAdd(1, .monotonic) + 1;
+}
+
 /// Initializes the Web UI backend.
 pub fn init() !void {
     // Use page allocator for internal web UI data to avoid alignment issues
@@ -239,11 +251,12 @@ fn acceptRetryDelayMs(consecutive_failures: u32) i64 {
 }
 
 fn handleClient(stream: std.Io.net.Stream) void {
+    const client_id = nextClientId();
     // handleClientInner closes the stream on its success paths. On an error
     // return (failed respond, handshake, or file read) nothing else owns the
     // fd: close it here or every failed request leaks one until exit.
-    handleClientInner(stream) catch |err| {
-        log.err("WebUI: request failed: {}", .{err});
+    handleClientInner(stream, client_id) catch |err| {
+        log.err("WebUI: client {d}: request failed: {}", .{ client_id, err });
         stream.close(runtime.io());
     };
 }
@@ -598,7 +611,7 @@ fn originAllowed(req: *const std.http.Server.Request) bool {
     return true;
 }
 
-fn handleClientInner(stream: std.Io.net.Stream) !void {
+fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
     // Each client handler gets its own arena to avoid thread-safety issues
     // with the shared ArenaAllocator from main.
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -619,7 +632,7 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
     while (true) {
         var req = server.receiveHead() catch |err| {
             if (err != error.EndOfStream and err != error.ConnectionResetByPeer) {
-                log.warn("WebUI: HTTP receiveHead error: {}", .{err});
+                log.warn("WebUI: client {d}: HTTP receiveHead error: {}", .{ client_id, err });
             }
             break;
         };
@@ -649,11 +662,19 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
                 try respondStatus(&req, .service_unavailable, "Too many clients", null);
                 return stream.close(runtime.io());
             }
-            clients.append(g_allocator, stream) catch {};
+            clients.append(g_allocator, stream) catch |err| {
+                // Registration failed, so broadcasts will never reach this
+                // client; log it instead of silently dropping the socket from
+                // every later frame. The client is still served by its
+                // handler thread, so this is a warn, not a close.
+                log.warn("WebUI: client {d}: cannot register for broadcasts: {}", .{ client_id, err });
+            };
             clients_mutex.unlock();
 
             var ws = try req.respondWebSocket(.{ .key = upgrade.websocket.? });
-            ws.flush() catch {};
+            ws.flush() catch |err| {
+                log.warn("WebUI: client {d}: WebSocket handshake flush failed: {}", .{ client_id, err });
+            };
 
             // Frame first: it can block on socket writes (up to 4 MiB), so keep
             // it outside the cached-state replay.
@@ -669,14 +690,14 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
                         // either way; the client is told the limit first.
                         error.MessageOversize => sendError(&ws, "message exceeds the maximum frame size"),
                         error.ConnectionClose, error.EndOfStream => {},
-                        else => log.warn("WebUI: WebSocket read error: {}", .{err}),
+                        else => log.warn("WebUI: client {d}: WebSocket read error: {}", .{ client_id, err }),
                     }
                     break;
                 };
                 // A frame the server cannot act on is answered with the error
                 // envelope, like a text frame it cannot read.
                 if (msg.opcode == .text) {
-                    handleSocketMessage(&ws, allocator, msg);
+                    handleSocketMessage(&ws, allocator, msg, client_id);
                 } else {
                     sendError(&ws, "only text messages are accepted");
                 }
@@ -759,7 +780,7 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
                 return stream.close(runtime.io());
             };
 
-            if (try respondAssetFromDisk(&req, asset_path, full_path, allocator) == .close_connection) {
+            if (try respondAssetFromDisk(&req, asset_path, full_path, allocator, client_id) == .close_connection) {
                 return stream.close(runtime.io());
             }
         }
@@ -784,6 +805,7 @@ fn respondAssetFromDisk(
     asset_path: []const u8,
     full_path: []const u8,
     allocator: std.mem.Allocator,
+    client_id: u64,
 ) !ConnectionOutcome {
     var file = std.Io.Dir.cwd().openFile(runtime.io(), full_path, .{}) catch |err| {
         if (err == error.FileNotFound) {
@@ -792,7 +814,7 @@ fn respondAssetFromDisk(
             try respondStatus(req, .internal_server_error, "Internal server error", null);
         }
         if (err != error.FileNotFound) {
-            log.err("WebUI: cannot open {s}: {s}, ending the connection", .{ full_path, @errorName(err) });
+            log.err("WebUI: client {d}: cannot open {s}: {s}, ending the connection", .{ client_id, full_path, @errorName(err) });
         }
         return .close_connection;
     };
@@ -803,7 +825,7 @@ fn respondAssetFromDisk(
     // a status the client can act on. A directory is not an asset.
     const stat = file.stat(runtime.io()) catch |err| {
         try respondStatus(req, .internal_server_error, "Internal server error", null);
-        log.err("WebUI: cannot stat {s}: {s}, ending the connection", .{ full_path, @errorName(err) });
+        log.err("WebUI: client {d}: cannot stat {s}: {s}, ending the connection", .{ client_id, full_path, @errorName(err) });
         return .close_connection;
     };
     if (stat.kind != .file) {
@@ -824,7 +846,7 @@ fn respondAssetFromDisk(
     };
     const bytes_read = file.readPositionalAll(runtime.io(), content, 0) catch |err| {
         try respondStatus(req, .internal_server_error, "Internal server error", null);
-        log.err("WebUI: cannot read {s}: {s}, ending the connection", .{ full_path, @errorName(err) });
+        log.err("WebUI: client {d}: cannot read {s}: {s}, ending the connection", .{ client_id, full_path, @errorName(err) });
         return .close_connection;
     };
     try respondStaticContent(req, content[0..bytes_read], content_type);
@@ -836,9 +858,9 @@ fn respondAssetFromDisk(
 /// envelope and the frame is dropped, so a bad send never desynchronizes the
 /// connection. `allocator` is the connection arena, which owns the parse tree
 /// for the life of the connection.
-fn handleSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allocator, msg: std.http.Server.WebSocket.SmallMessage) void {
+fn handleSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allocator, msg: std.http.Server.WebSocket.SmallMessage, client_id: u64) void {
     const parsed = std.json.parseFromSlice(std.json.Value, allocator, msg.data, .{}) catch {
-        log.warn("WebSocket: malformed JSON message (len={d})", .{msg.data.len});
+        log.warn("WebSocket: client {d}: malformed JSON message (len={d})", .{ client_id, msg.data.len });
         sendError(ws, "malformed JSON message");
         return;
     };
@@ -1626,7 +1648,7 @@ test "a mouse press with an unusable button is refused, not delivered as a left 
                 .data = body,
                 .opcode = .text,
             };
-            handleSocketMessage(&ws, std.testing.allocator, msg);
+            handleSocketMessage(&ws, std.testing.allocator, msg, 0);
         }
     }.drive;
 
@@ -1728,7 +1750,7 @@ test "serving an asset from disk releases its descriptor" {
             defer output.deinit();
             var server = std.http.Server.init(&input, &output.writer);
             var req = try server.receiveHead();
-            const outcome = try respondAssetFromDisk(&req, "/menu.json", "src/gui/menu.json", arena.allocator());
+            const outcome = try respondAssetFromDisk(&req, "/menu.json", "src/gui/menu.json", arena.allocator(), 0);
             try std.testing.expectEqual(ConnectionOutcome.keep_serving, outcome);
             try std.testing.expect(std.mem.startsWith(u8, output.written(), "HTTP/1.1 200 OK\r\n"));
         }
