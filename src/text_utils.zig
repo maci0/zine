@@ -193,23 +193,26 @@ pub fn foldCodepoint(cp: u21) u21 {
     return foldAstral(cp);
 }
 
+/// Astral scripts whose capitals sit a fixed distance below their small
+/// letters: `cap_lo..cap_hi` are the capitals, `offset` is small minus
+/// capital. The offset is not always the capital count plus one: Osage and
+/// Old Hungarian reserve digits and numerals between the cases, so the
+/// offset is wider than the range (verified against the Unicode simple
+/// mappings). One table feeds both directions so they cannot drift.
+const astral_pairs = [_]struct { cap_lo: u21, cap_hi: u21, offset: u21 }{
+    .{ .cap_lo = 0x10400, .cap_hi = 0x10427, .offset = 0x28 }, // Deseret
+    .{ .cap_lo = 0x104B0, .cap_hi = 0x104D3, .offset = 0x28 }, // Osage
+    .{ .cap_lo = 0x1E900, .cap_hi = 0x1E921, .offset = 0x22 }, // Adlam
+    .{ .cap_lo = 0x16E40, .cap_hi = 0x16E5F, .offset = 0x20 }, // Medefaidrin
+    .{ .cap_lo = 0x10C80, .cap_hi = 0x10CB2, .offset = 0x40 }, // Old Hungarian
+    .{ .cap_lo = 0x118A0, .cap_hi = 0x118BF, .offset = 0x20 }, // Warang Citi
+};
+
 fn foldAstral(cp: u21) u21 {
-    // Deseret, Osage, Adlam, Medefaidrin, Old Hungarian and Warang Citi
-    // capitals sit a fixed distance below their small letters. Each pair
-    // was verified against the Unicode simple mappings when written.
-    const pairs = [_]struct { lo: u21, hi: u21 }{
-        .{ .lo = 0x10400, .hi = 0x10427 }, // Deseret
-        .{ .lo = 0x104B0, .hi = 0x104D3 }, // Osage
-        .{ .lo = 0x1E900, .hi = 0x1E921 }, // Adlam
-        .{ .lo = 0x16E40, .hi = 0x16E5F }, // Medefaidrin
-        .{ .lo = 0x10C80, .hi = 0x10CB2 }, // Old Hungarian
-        .{ .lo = 0x118A0, .hi = 0x118BF }, // Warang Citi
-    };
-    for (pairs) |p| {
-        const span = p.hi - p.lo;
-        if (cp >= p.lo and cp <= p.hi) return cp + span + 1;
-        const small_lo = p.lo + span + 1;
-        if (cp >= small_lo and cp <= p.hi + span + 1) return cp;
+    for (astral_pairs) |p| {
+        if (cp >= p.cap_lo and cp <= p.cap_hi) return cp + p.offset;
+        const small_lo = p.cap_lo + p.offset;
+        if (cp >= small_lo and cp <= p.cap_hi + p.offset) return cp;
     }
     return cp;
 }
@@ -226,18 +229,9 @@ pub fn lowerCodepoint(cp: u21) u21 {
 /// other astral code points pass through unchanged.
 pub fn upperCodepoint(cp: u21) u21 {
     if (cp < 0x10000) return unicase.toUpper(@intCast(cp));
-    const pairs = [_]struct { lo: u21, hi: u21 }{
-        .{ .lo = 0x10400, .hi = 0x10427 },
-        .{ .lo = 0x104B0, .hi = 0x104D3 },
-        .{ .lo = 0x1E900, .hi = 0x1E921 },
-        .{ .lo = 0x16E40, .hi = 0x16E5F },
-        .{ .lo = 0x10C80, .hi = 0x10CB2 },
-        .{ .lo = 0x118A0, .hi = 0x118BF },
-    };
-    for (pairs) |p| {
-        const span = p.hi - p.lo;
-        const small_lo = p.lo + span + 1;
-        if (cp >= small_lo and cp <= p.hi + span + 1) return cp - span - 1;
+    for (astral_pairs) |p| {
+        const small_lo = p.cap_lo + p.offset;
+        if (cp >= small_lo and cp <= p.cap_hi + p.offset) return cp - p.offset;
     }
     return cp;
 }
@@ -601,6 +595,34 @@ test "eqlIgnoreCase meets NFC and NFD spellings of one name" {
     try testing.expect(eqlIgnoreCaseName("caf\u{00E9}.txt", "cafe\u{0301}.txt"));
     // A different accent stays a different name.
     try testing.expect(!eqlIgnoreCase("caf\u{00E9}.txt", "cafe\u{0300}.txt"));
+}
+
+test "astral pairs with reserved code points between the cases fold at their true offset" {
+    // Osage capitals U+104B0.. and smalls U+104D8..: digits sit between the
+    // ranges, so the offset (0x28) is wider than the capital count (0x24).
+    try testing.expectEqual(@as(u21, 0x104D8), lowerCodepoint(0x104B0));
+    try testing.expectEqual(@as(u21, 0x104FB), lowerCodepoint(0x104D3));
+    try testing.expectEqual(@as(u21, 0x104B0), upperCodepoint(0x104D8));
+    try testing.expect(eqlIgnoreCase("\u{104B0}.dll", "\u{104D8}.dll"));
+    // Old Hungarian: offset 0x40 over a 0x33-wide capital range.
+    try testing.expectEqual(@as(u21, 0x10CC0), lowerCodepoint(0x10C80));
+    try testing.expectEqual(@as(u21, 0x10CF2), lowerCodepoint(0x10CB2));
+    try testing.expectEqual(@as(u21, 0x10C80), upperCodepoint(0x10CC0));
+    try testing.expect(eqlIgnoreCase("\u{10C80}.dll", "\u{10CC0}.dll"));
+    // The reserved digits between the cases must not fold onto letters:
+    // U+104D4 (Osage digit) and U+10CB3 (Old Hungarian numeral) pass through.
+    try testing.expectEqual(@as(u21, 0x104D4), lowerCodepoint(0x104D4));
+    try testing.expectEqual(@as(u21, 0x104D4), upperCodepoint(0x104D4));
+    try testing.expectEqual(@as(u21, 0x10CB3), lowerCodepoint(0x10CB3));
+    try testing.expectEqual(@as(u21, 0x10CB3), upperCodepoint(0x10CB3));
+    // Every table row folds its whole capital range onto smalls and back.
+    for (astral_pairs) |p| {
+        var cp = p.cap_lo;
+        while (cp <= p.cap_hi) : (cp += 1) {
+            try testing.expectEqual(cp + p.offset, lowerCodepoint(cp));
+            try testing.expectEqual(cp, upperCodepoint(cp + p.offset));
+        }
+    }
 }
 
 test "eqlIgnoreCase folds final sigma and sharp s capitals" {

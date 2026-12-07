@@ -88,6 +88,32 @@ pub const ResolvedPath = struct {
 /// bounded buffer. Longer preopens are skipped rather than truncated.
 const wasi_preopen_name_max = 4096;
 
+/// Most preopened directories probed on WASI. fd_prestat_get fails past the
+/// last preopen, so the walk terminates there; this asserts that bound
+/// instead of relying on the host to fail promptly.
+const wasi_preopen_max = 64;
+
+/// Call `op.tryDir(dir)` for every preopened directory on WASI, in fd order,
+/// returning the first non-null result. The relative-path callers (fd 3 may
+/// be "/" under zine-host rather than the cwd) tried this walk copy-pasted
+/// in four places; one helper now owns the bound and the prestat probe.
+pub fn tryWasiPreopens(comptime T: type, op: anytype) ?T {
+    if (comptime !is_wasi) return null;
+    var fd: std.os.wasi.fd_t = 3;
+    var probed: usize = 0;
+    while (probed < wasi_preopen_max) : (probed += 1) {
+        var prestat: std.os.wasi.prestat_t = undefined;
+        switch (std.os.wasi.fd_prestat_get(fd, &prestat)) {
+            .SUCCESS => {},
+            else => break,
+        }
+        const dir = std.Io.Dir{ .handle = fd };
+        if (op.tryDir(dir)) |value| return value;
+        fd += 1;
+    }
+    return null;
+}
+
 /// The part of `abs_path` below a preopen named `preopen_path`, or null when
 /// that preopen does not own the path. A preopen owns a path only when the
 /// remainder starts at a component boundary, so "/home/user" does not claim

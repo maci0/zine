@@ -233,18 +233,16 @@ fn fsFile(
     // Relative path: the WASI cwd (fd 3) may be "/" rather than the real cwd
     // (zine-host preopens "/" first), so try every preopened dir.
     if (comptime builtin.target.os.tag == .wasi) {
-        var fd2: std.os.wasi.fd_t = 3;
-        while (true) : (fd2 += 1) {
-            var prestat: std.os.wasi.prestat_t = undefined;
-            switch (std.os.wasi.fd_prestat_get(fd2, &prestat)) {
-                .SUCCESS => {},
-                else => break,
+        const Opener = struct {
+            path: []const u8,
+            io: std.Io,
+            create_flags: if (create) std.Io.Dir.CreateFileOptions else std.Io.Dir.OpenFileOptions,
+            pub fn tryDir(self: @This(), dir: std.Io.Dir) ?std.Io.File {
+                const result = if (create) dir.createFile(self.io, self.path, self.create_flags) else dir.openFile(self.io, self.path, self.create_flags);
+                return result catch null;
             }
-            const dir = std.Io.Dir{ .handle = fd2 };
-            const result = if (create) dir.createFile(io, path, flags) else dir.openFile(io, path, flags);
-            if (result) |f| return f else |_| {}
-        }
-        return error.FileNotFound;
+        };
+        return path_utils.tryWasiPreopens(std.Io.File, Opener{ .path = path, .io = io, .create_flags = flags }) orelse error.FileNotFound;
     }
 
     const result = if (create) std.Io.Dir.cwd().createFile(io, path, flags) else std.Io.Dir.cwd().openFile(io, path, flags);

@@ -313,6 +313,12 @@ pub const PEParser = struct {
         // PE32+ stores ImageBase at a different offset; never interpret it as PE32.
         if (nt_headers_ptr.FileHeader.Machine != 0x14c or nt_headers_ptr.OptionalHeader.Magic != 0x10b) return error.UnsupportedArchitecture;
         if (nt_headers_ptr.OptionalHeader.ImageBase & 0xfff != 0) return error.InvalidImageBase;
+        // SizeOfOptionalHeader normally equals @sizeOf(IMAGE_OPTIONAL_HEADER32)
+        // (224). A larger forgery shifts the section table past the claimed
+        // optional header into whatever follows, so the copied headers would
+        // not be the ones the header describes; a smaller one truncates the
+        // fields read above. Reject anything but the exact PE32 size.
+        if (nt_headers_ptr.FileHeader.SizeOfOptionalHeader != @sizeOf(IMAGE_OPTIONAL_HEADER32)) return error.UnsupportedArchitecture;
 
         const num_sections = nt_headers_ptr.FileHeader.NumberOfSections;
         // Bound the headers before allocating: NumberOfSections is a raw u16
@@ -395,6 +401,25 @@ test "parse: rejects truncated section header table" {
     nt.FileHeader.SizeOfOptionalHeader = @sizeOf(IMAGE_OPTIONAL_HEADER32);
 
     try testing.expectError(error.BufferTooSmall, PEParser.parse(testing.allocator, &buf));
+}
+
+test "parse: rejects a SizeOfOptionalHeader that is not the PE32 size" {
+    // A forged size shifts the section table parse copies from; only the
+    // exact PE32 optional-header size keeps header and sections in agreement.
+    var buf: [512]u8 align(8) = undefined;
+    @memset(&buf, 0);
+    const dos: *IMAGE_DOS_HEADER = @ptrCast(@alignCast(&buf));
+    dos.e_magic = IMAGE_DOS_SIGNATURE;
+    dos.e_lfanew = 64;
+    const nt: *IMAGE_NT_HEADERS32 = @ptrCast(@alignCast(buf[64..].ptr));
+    nt.Signature = IMAGE_NT_SIGNATURE;
+    nt.FileHeader.Machine = 0x14c;
+    nt.OptionalHeader.Magic = 0x10b;
+    nt.FileHeader.NumberOfSections = 1;
+    nt.FileHeader.SizeOfOptionalHeader = @sizeOf(IMAGE_OPTIONAL_HEADER32) + 16;
+    try testing.expectError(error.UnsupportedArchitecture, PEParser.parse(testing.allocator, &buf));
+    nt.FileHeader.SizeOfOptionalHeader = @sizeOf(IMAGE_OPTIONAL_HEADER32) - 16;
+    try testing.expectError(error.UnsupportedArchitecture, PEParser.parse(testing.allocator, &buf));
 }
 
 test "parse: accepts well-formed minimal PE" {

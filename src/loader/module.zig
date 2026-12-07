@@ -95,17 +95,13 @@ fn openFilePortable(path: []const u8) !std.Io.File {
         // Relative path: the WASI cwd (fd 3) may not be the actual working
         // dir — zine-host preopens "/" at fd 3, so relative opens against the
         // cwd fail. Try the path against every preopened dir.
-        var fd2: std.os.wasi.fd_t = 3;
-        while (true) : (fd2 += 1) {
-            var prestat: std.os.wasi.prestat_t = undefined;
-            switch (std.os.wasi.fd_prestat_get(fd2, &prestat)) {
-                .SUCCESS => {},
-                else => break,
+        const Opener = struct {
+            path: []const u8,
+            pub fn tryDir(self: @This(), dir: std.Io.Dir) ?std.Io.File {
+                return dir.openFile(runtime.io(), self.path, .{}) catch null;
             }
-            const dir = std.Io.Dir{ .handle = fd2 };
-            if (dir.openFile(runtime.io(), path, .{})) |f| return f else |_| {}
-        }
-        return error.FileNotFound;
+        };
+        return path_utils.tryWasiPreopens(std.Io.File, Opener{ .path = path }) orelse error.FileNotFound;
     }
     return std.Io.Dir.cwd().openFile(runtime.io(), path, .{});
 }
