@@ -599,8 +599,11 @@ canvas {
 }
 
 /* The canvas is the one tab stop the guest needs; an outset ring reads as
-   a frame around the bitmap rather than focus. Inset it instead. */
-#screen:focus-visible {
+   a frame around the bitmap rather than focus. Inset it instead. Show the
+   ring on any focus, not only keyboard focus: focus arrives programmatically
+   from menus and dialogs, which :focus-visible does not always match, and a
+   keyboard user would then see no landing at all (WCAG 2.4.7). */
+#screen:focus {
     outline: 1px dotted var(--sys-text);
     outline-offset: -3px;
 }
@@ -749,6 +752,15 @@ input[type="checkbox"]:focus-visible,
 input[type="radio"]:focus-visible {
     outline: 1px dotted var(--sys-text);
     outline-offset: 1px;
+}
+
+/* Tabs and the up-down spinbutton are divs/spans a keyboard lands on, but
+   neither carried a focus cue: the active tab's raised border is identical
+   for the focused and the merely active tab (WCAG 2.4.7). */
+.win2k-tab:focus-visible,
+.win2k-updown-val:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -2px;
 }
 
 .taskbar-start:focus-visible {
@@ -1882,6 +1894,8 @@ select.win2k-edit:disabled {
     input[type="checkbox"]:focus-visible,
     input[type="radio"]:focus-visible,
     .comdlg-file-list .file-item:focus-visible,
+    .win2k-tab:focus-visible,
+    .win2k-updown-val:focus-visible,
     .fontdlg-list-item:focus-visible,
     .win2k-listbox-item:focus-visible,
     .win2k-listview-row:focus-visible,
@@ -1890,7 +1904,7 @@ select.win2k-edit:disabled {
     .taskbar-start:focus-visible,
     .taskbar-window-btn:focus-visible,
     .tray-volume:focus-visible,
-    #screen:focus-visible {
+    #screen:focus {
         outline: 2px solid Highlight;
     }
 

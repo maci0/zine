@@ -537,6 +537,13 @@ static void register_ctrl(int id, Fl_Widget* w) {
     }
 }
 
+static int ctrl_id_of(Fl_Widget* wgt) {
+    for (int i = 0; i < g_ctrl_count; i++) {
+        if (g_ctrls[i].widget == wgt) return g_ctrls[i].id;
+    }
+    return 0;
+}
+
 /* Strip Win32 '&' accelerator markers for display */
 static void strip_accel(char* out, const char* in, size_t cap) {
     size_t o = 0;
@@ -630,6 +637,11 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         sl->value(0);
         /* Same tooltip-as-name pattern as the font/print fields (WCAG 4.1.2). */
         sl->tooltip(label[0] ? label : "Slider");
+        /* Without this a keyboard arrow changes the value in silence and
+           the guest is never told (WCAG 2.1.1, 4.1.2). */
+        sl->callback([](Fl_Widget* wgt, void*) {
+            if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
+        });
         wid = sl;
     } else if (cls && strstr(cls, "msctls_updown32")) {
         Fl_Spinner* sp = new Fl_Spinner(x, cy, w, h);
@@ -638,12 +650,16 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         sp->value(0);
         sp->textsize(11);
         sp->tooltip(label[0] ? label : "Value");
+        sp->callback([](Fl_Widget* wgt, void*) {
+            if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
+        });
         wid = sp;
     } else if (cls && strstr(cls, "SysDateTimePick32")) {
         Fl_Box* dt = new Fl_Box(x, cy, w, h, label[0] ? label : "2000-01-01");
         dt->box(FL_DOWN_BOX);
         dt->color(FL_WHITE);
         dt->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
+        dt->tooltip(label[0] ? label : "Date");
         wid = dt;
     } else {
         Fl_Box* bx = new Fl_Box(x, cy, w, h, label[0] ? label : nullptr);
@@ -892,11 +908,17 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
     } else if (cls && strstr(cls, "Edit")) {
         Fl_Input* in = new Fl_Input(px, py, pw, ph);
         if (label[0]) in->value(label);
+        /* FLTK exposes the tooltip as the widget's AT name; an unlabeled
+           field is announced as bare "edit" (WCAG 4.1.2), the same trap
+           the font/print fields already avoid. */
+        in->tooltip("Text input");
     } else if (cls && strstr(cls, "ComboBox")) {
         Fl_Input* in = new Fl_Input(px, py, pw, ph);
         if (label[0]) in->value(label);
+        in->tooltip("List");
     } else if (cls && strstr(cls, "ListBox")) {
-        (void)new Fl_Hold_Browser(px, py, pw, ph);
+        Fl_Hold_Browser* lb = new Fl_Hold_Browser(px, py, pw, ph);
+        lb->tooltip("List");
     } else {
         Fl_Box* bx = new Fl_Box(px, py, pw, ph, label[0] ? label : nullptr);
         bx->box(FL_FLAT_BOX);
@@ -1132,6 +1154,9 @@ void fltk_edit_show(int multiline) {
         g_edit_input = new Fl_Input(10, 10, 100, 25);
     }
     g_edit_input->textfont(FL_COURIER);
+    /* Matches the web textarea's aria-label; without it the native editor
+       is announced as a bare edit box (WCAG 4.1.2). */
+    g_edit_input->tooltip("Text editor");
     g_edit_input->callback(edit_input_cb);
     g_edit_input->when(FL_WHEN_CHANGED);
     g_edit_input->show();
