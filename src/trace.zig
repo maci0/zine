@@ -28,7 +28,10 @@ pub fn print(comptime fmt: []const u8, args: anytype) void {
     trace_mutex.lock();
     defer trace_mutex.unlock();
     const s = std.mem.print(&trace_buf, fmt, args) catch {
-        std.debug.print("TRACE BUFFER TOO SMALL OR ERROR\n", .{});
+        // Through log.emit, not std.debug.print bare: the overflow record
+        // joins the run's own log shape (timestamp + level) instead of
+        // landing as an unprefixed line no parser can attribute.
+        log.emit(.trace, "TRACE BUFFER TOO SMALL OR ERROR", .{});
         return;
     };
     const trimmed = std.mem.trimEnd(u8, s, "\n");
