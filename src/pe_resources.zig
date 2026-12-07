@@ -42,8 +42,6 @@ pub const IMAGE_RESOURCE_DATA_ENTRY = extern struct {
     Reserved: u32,
 };
 
-/// Bitmap resource.
-pub const RT_BITMAP = 2;
 /// Hardware-dependent icon resource.
 pub const RT_ICON = 3;
 /// Menu resource.

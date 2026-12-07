@@ -339,6 +339,9 @@ pub fn impl_DrawIndexedPrimitive(this: usize, primType: usize, vertexTypeOrFVF: 
 // -----------------------------------------------------------------------
 
 const testing = std.testing;
+const test_helpers = @import("test_helpers.zig");
+const expectBitsEqual = test_helpers.expectBitsEqual;
+const randomF32 = test_helpers.randomF32;
 
 test "rasterizer: pixelIndex rejects non-finite and out-of-range coordinates" {
     // A guest NaN or Inf coordinate must not reach @intFromFloat.
@@ -353,17 +356,6 @@ test "rasterizer: pixelIndex rejects non-finite and out-of-range coordinates" {
     try testing.expectEqual(@as(?i32, -4), pixelIndex(-4.7, true));
 }
 
-/// Bit-equality: sign of zero matters, any NaN equals any NaN.
-fn expectBitsEqual(expected: f32, actual: f32) !void {
-    if (std.math.isNan(expected) and std.math.isNan(actual)) return;
-    const e: u32 = @bitCast(expected);
-    const a: u32 = @bitCast(actual);
-    if (e != a) {
-        std.debug.print("expected bits 0x{x:0>8} ({d}), got 0x{x:0>8} ({d})\n", .{ e, expected, a, actual });
-        return error.TestUnexpectedResult;
-    }
-}
-
 /// Scalar reference for transformVec4: column dots summed left-to-right.
 fn transformVec4Scalar(m: [16]f32, v: [4]f32) [4]f32 {
     var r: [4]f32 = undefined;
@@ -372,12 +364,6 @@ fn transformVec4Scalar(m: [16]f32, v: [4]f32) [4]f32 {
         r[col] = p[0] + p[1] + p[2] + p[3];
     }
     return r;
-}
-
-fn randomF32(rnd: std.Random) f32 {
-    return @bitCast((rnd.uintLessThan(u32, 2) << 31) |
-        ((0x20 + rnd.uintLessThan(u32, 0xA0)) << 23) |
-        rnd.uintLessThan(u32, 1 << 23));
 }
 
 test "transformVec4: bit-identical to scalar reference on random and edge inputs" {
