@@ -1,6 +1,8 @@
 //! Simple (single code point) Unicode case mapping for the case-folding the
 //! Win32 and MSVCRT string APIs need: LCMapString, CompareString, lstrcmpi,
-//! wcsicmp, towupper/towlower.
+//! wcsicmp, towupper/towlower. Lives at the top level, not under `win32/`:
+//! the core text utilities (`text_utils.zig`) fold through it, so it must
+//! not sit in a layer above them. Its only dependency is `ansi.zig`.
 //!
 //! Covers ASCII, Latin-1 Supplement, Latin Extended-A, Greek and Cyrillic.
 //! Characters whose case mapping changes length (German sharp s uppercasing to

@@ -2,7 +2,7 @@ const std = @import("std");
 const trace = @import("../../trace.zig");
 const msvcrt = @import("../msvcrt.zig");
 const io = @import("io.zig");
-const unicase = @import("../unicase.zig");
+const unicase = @import("../../unicase.zig");
 
 /// Implementation status: Partially implemented
 pub fn strlen(str: [*:0]const u8) callconv(.c) usize {

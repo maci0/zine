@@ -12,11 +12,11 @@
 //!     sequence mid-way would hand the next layer invalid UTF-8.
 //!
 //! The host filesystem is UTF-8, so `W` path APIs convert straight to UTF-8
-//! rather than to CP1252; see `src/win32/ansi.zig` for the ANSI side.
+//! rather than to CP1252; see `src/ansi.zig` for the ANSI side.
 
 const std = @import("std");
 const nfd = @import("nfd.zig");
-const unicase = @import("win32/unicase.zig");
+const unicase = @import("unicase.zig");
 
 /// U+FFFD REPLACEMENT CHARACTER, the substitution for an unpaired surrogate.
 const replacement: u21 = 0xFFFD;

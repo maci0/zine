@@ -4,7 +4,7 @@ const w32 = @import("../constants.zig");
 const w32cc = @import("../calling_convention.zig");
 const platform = @import("../../platform.zig");
 const mem_alloc = @import("../kernel32/mem.zig");
-const unicase = @import("../unicase.zig");
+const unicase = @import("../../unicase.zig");
 
 /// NTDLL stub implementations — NT Native API and CRT intrinsics.
 /// Contains: NtQuerySystemInformation, RtlInitUnicodeString, SID functions,

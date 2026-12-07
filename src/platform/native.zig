@@ -12,7 +12,7 @@ const builtin = @import("builtin");
 const log = @import("../log.zig");
 const teb = @import("../win32/teb_layout.zig");
 const trace = @import("../trace.zig");
-const kernel32_error = @import("../win32/kernel32/error.zig");
+const seh_state = @import("seh_state.zig");
 const compat_thunks = @import("../x86/compat_thunks.zig");
 
 // -------------------------------------------------------------------------
@@ -977,8 +977,8 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
     // dispatch and the handler itself faults, signal the fault and skip the
     // instruction. Do NOT go through the NULL loop detector or AppCompat shims.
     {
-        if (kernel32_error.raise_exception_depth > 0) {
-            kernel32_error.handler_faulted = true;
+        if (seh_state.raise_exception_depth > 0) {
+            seh_state.handler_faulted = true;
             // Skip the faulting instruction to let the handler return
             if (ip != 0 and ip < 0x70000000) {
                 const ptr2 = @as([*]const u8, @ptrFromInt(ip));
@@ -1172,8 +1172,10 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
     else
         0xC0000005; // EXCEPTION_ACCESS_VIOLATION
 
-    // Save hardware context for RaiseException's SEH dispatch
-    const raise_addr = @intFromPtr(&kernel32_error.RaiseException);
+    // Save hardware context for RaiseException's SEH dispatch. The stub
+    // registers its address in seh_state at startup; this handler must not
+    // import the Win32 stub layer to name it.
+    const raise_addr = seh_state.raise_exception_addr;
 
     // Fill a static CONTEXT with the faulting register state
     const hw_ctx = &(struct {
@@ -1191,7 +1193,7 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
     hw_ctx.Esp = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_sp])));
     hw_ctx.Eip = @truncate(ip);
     hw_ctx.EFlags = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[reg_fl])));
-    kernel32_error.saved_hw_context = hw_ctx;
+    seh_state.saved_hw_context = hw_ctx;
 
     // Push RaiseException args on the guest stack (stdcall: right-to-left).
     // Verify ESP is in a plausible mapped range before writing to avoid

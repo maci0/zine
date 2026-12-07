@@ -285,6 +285,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetTimeFormatW", stub_args6);
 
     // --- Misc (error, process, sysinfo, console, path) ---
+    // Registered for the native signal handler, which redirects hardware
+    // faults here without importing this stub layer (see seh_state.zig).
+    @import("../platform/seh_state.zig").raise_exception_addr = @intFromPtr(&kernel32_error.RaiseException);
     try environment.addBuiltinExportComptime(m, "RaiseException", kernel32_error.RaiseException);
     try environment.addBuiltinExportComptime(m, "SetUnhandledExceptionFilter", kernel32_error.SetUnhandledExceptionFilter);
     try environment.addBuiltinExportComptime(m, "UnhandledExceptionFilter", kernel32_process.UnhandledExceptionFilter);
