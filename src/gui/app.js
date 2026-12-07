@@ -208,11 +208,25 @@ function makeDraggable(titlebar, windowElement) {
         dragOffsetY = e.clientY - rect.top;
         e.preventDefault();
     });
+    // Coalesce to one position write per frame: pointermove fires faster
+    // than refresh, and a style write per event invalidates layout each
+    // time only for the next event to replace it. Final position is the
+    // last event's, applied in the frame.
+    let dragPending = null;
+    let dragQueued = false;
     document.addEventListener('pointermove', (e) => {
         if (dragId === null || e.pointerId !== dragId) return;
-        const pos = clampWindowPosition(e.clientX - dragOffsetX, e.clientY - dragOffsetY, dragWidth);
-        windowElement.style.left = pos.x + 'px';
-        windowElement.style.top = pos.y + 'px';
+        dragPending = { x: e.clientX - dragOffsetX, y: e.clientY - dragOffsetY };
+        if (dragQueued) return;
+        dragQueued = true;
+        requestAnimationFrame(() => {
+            dragQueued = false;
+            if (dragId === null || !dragPending) return;
+            const pos = clampWindowPosition(dragPending.x, dragPending.y, dragWidth);
+            windowElement.style.left = pos.x + 'px';
+            windowElement.style.top = pos.y + 'px';
+            dragPending = null;
+        });
     });
     const endDrag = (e) => { if (e.pointerId === dragId) dragId = null; };
     document.addEventListener('pointerup', endDrag);
@@ -280,10 +294,14 @@ function flushFitCanvas() {
             e.stopPropagation();
         });
     });
-    document.addEventListener('pointermove', (e) => {
-        if (resizeId === null || e.pointerId !== resizeId) return;
-        const dx = e.clientX - startX;
-        const dy = e.clientY - startY;
+    // One resize application per frame (see drag coalescing above):
+    // per-event width/height writes force layout for a size the next
+    // event replaces, and fitCanvasToContainer already defers its read.
+    let resizePending = null;
+    let resizeMoveQueued = false;
+    function applyResize(clientX, clientY) {
+        const dx = clientX - startX;
+        const dy = clientY - startY;
         let x = startRect.x, y = startRect.y, w = startRect.w, h = startRect.h;
         if (resizeDir.includes('e')) { w = Math.max(MIN_W, startRect.w + dx); }
         if (resizeDir.includes('s')) { h = Math.max(MIN_H, startRect.h + dy); }
@@ -307,10 +325,25 @@ function flushFitCanvas() {
         mainWindow.style.width = w + 'px';
         mainWindow.style.height = h + 'px';
         fitCanvasToContainer();
+    }
+    document.addEventListener('pointermove', (e) => {
+        if (resizeId === null || e.pointerId !== resizeId) return;
+        resizePending = { x: e.clientX, y: e.clientY };
+        if (resizeMoveQueued) return;
+        resizeMoveQueued = true;
+        requestAnimationFrame(() => {
+            resizeMoveQueued = false;
+            if (resizeId === null || !resizePending) return;
+            applyResize(resizePending.x, resizePending.y);
+            resizePending = null;
+        });
     });
     const endResize = (e) => {
         if (resizeId === null || e.pointerId !== resizeId) return;
         resizeId = null;
+        // Apply the last frame-coalesced size before reporting it, or the
+        // guest is sized to the previous frame's window.
+        if (resizePending) { applyResize(resizePending.x, resizePending.y); resizePending = null; }
         // The last coalesced fit may still be queued; apply it now so the
         // size sent to the guest is the size on screen.
         flushFitCanvas();
