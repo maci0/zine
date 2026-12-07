@@ -46,6 +46,7 @@ promise between versions, so a breaking change takes the next minor.
 
 - A program started with `_spawnvp` receives its arguments split the way the Windows CRT splits a command line, so MSVC 6 `LINK /DLL /EXPORT:` no longer fails with `LNK1104` on its quoted response file. The arguments and environment strings handed to the child are also NUL-terminated instead of relying on the bytes that follow them.
 - `REP MOVS` and `REP STOS` with `ECX=0` no longer panic under `--interpret` when ESI or EDI is 0.
+- On x86_64, MSVC 6 `CL` no longer crashes with exit 139 while loading `C1.DLL`. Every API call reserved about 80 KiB of logging buffers on the guest's stack, which overflowed the 128 KiB stack a DLL entry point runs on.
 - A child emulator started with `_spawnvp` logs at the parent's level, so `--quiet` also silences it.
 
 ### 0.10.0 (2026-11-13)
