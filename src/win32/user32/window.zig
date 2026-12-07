@@ -9,6 +9,63 @@ const renderer = @import("../../gui/renderer.zig");
 const runtime = @import("../../runtime.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../calling_convention.zig");
+const kernel32_error = @import("../kernel32/error.zig");
+
+/// ERROR_CLASS_ALREADY_EXISTS
+const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
+
+/// Class names this process registered, with the atom each was handed.
+/// A duplicate RegisterClass* of a live name must fail (0 +
+/// ERROR_CLASS_ALREADY_EXISTS) instead of returning the same atom as a
+/// fresh success, so a guest retry cannot mistake "already there" for
+/// "just created" — and cannot overwrite the first registration's
+/// window procedure. Bounded: once the table is full a new name is
+/// handed the dummy atom and not recorded, as before this table existed.
+const MAX_REGISTERED_CLASSES = 128;
+const RegisteredClassName = struct { buf: [255]u8 = @splat(0), len: usize = 0, atom: u16 = 0 };
+var registered_classes: [MAX_REGISTERED_CLASSES]RegisteredClassName = @splat(.{});
+var registered_class_count: usize = 0;
+
+/// Returns the atom for `name` when already registered (case-insensitive
+/// by the same fold module names use, so "MyClass" and "MYCLASS" are one
+/// class), else null.
+/// Case-insensitive lookup of a registered class name's atom, for the
+/// RegisterClassEx* twins in class.zig (same table, one namespace).
+pub fn findRegisteredClassPub(name: []const u8) ?u16 {
+    return findRegisteredClass(name);
+}
+
+fn findRegisteredClass(name: []const u8) ?u16 {
+    if (name.len == 0) return null;
+    for (registered_classes[0..registered_class_count]) |*entry| {
+        if (text_utils.eqlIgnoreCaseName(entry.buf[0..entry.len], name)) return entry.atom;
+    }
+    return null;
+}
+
+/// Next dummy atom: one per distinct class name, so two different classes
+/// never share the atom a guest might use to tell them apart.
+var next_class_atom: u16 = 0xC000;
+
+fn allocClassAtom(name: []const u8) u16 {
+    if (findRegisteredClass(name)) |atom| return atom;
+    const atom = next_class_atom;
+    next_class_atom +%= 1;
+    if (name.len > 0 and name.len <= 255 and registered_class_count < MAX_REGISTERED_CLASSES) {
+        const entry = &registered_classes[registered_class_count];
+        @memcpy(entry.buf[0..name.len], name);
+        entry.len = name.len;
+        entry.atom = atom;
+        registered_class_count += 1;
+    }
+    return atom;
+}
+
+/// Reports a duplicate registration: 0 with ERROR_CLASS_ALREADY_EXISTS.
+fn classAlreadyExists() u16 {
+    kernel32_error.SetLastError(ERROR_CLASS_ALREADY_EXISTS);
+    return 0;
+}
 
 pub fn SetRect(lprc: *user32.RECT, xLeft: i32, yTop: i32, xRight: i32, yBottom: i32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: SetRect\n", .{});
@@ -122,6 +179,16 @@ pub fn GetSystemMetrics(nIndex: i32) callconv(w32cc.WINAPI) i32 {
 
 pub fn RegisterClassA(wc_ptr: ?*const w32.WNDCLASSA) callconv(w32cc.WINAPI) u16 {
     if (wc_ptr) |wc| {
+        const class_name = if (wc.lpszClassName != 0) trace.c_span(wc.lpszClassName) else "";
+        // A repeat of a live name fails without touching the first
+        // registration's window procedure or brush: on real Windows a
+        // guest retry that re-registers (double-init, replayed setup)
+        // learns ERROR_CLASS_ALREADY_EXISTS instead of silently
+        // replacing the class.
+        if (findRegisteredClass(class_name) != null) {
+            if (trace.enable_tracing) trace.print("USER32: RegisterClassA('{s}') -> already exists\n", .{class_name});
+            return classAlreadyExists();
+        }
         if (wc.lpfnWndProc != 0) {
             user32.global_wndproc = @as(*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize, @ptrFromInt(wc.lpfnWndProc));
         }
@@ -130,17 +197,16 @@ pub fn RegisterClassA(wc_ptr: ?*const w32.WNDCLASSA) callconv(w32cc.WINAPI) u16 
         user32.wndclass_bg_brush = wc.hbrBackground;
 
         const menu_name = if (wc.lpszMenuName != 0) trace.c_span(wc.lpszMenuName) else "(null)";
-        const class_name = if (wc.lpszClassName != 0) trace.c_span(wc.lpszClassName) else "(null)";
 
         if (wc.lpszMenuName != 0 and menu_name.len > 0) {
             user32.window_has_menu = true;
         }
 
-        if (trace.enable_tracing) trace.print("USER32: RegisterClassA(class='{s}', menu='{s}', hbrBg={x})\n", .{ class_name, menu_name, wc.hbrBackground });
-    } else {
-        if (trace.enable_tracing) trace.print("USER32: RegisterClassA(NULL)\n", .{});
+        if (trace.enable_tracing) trace.print("USER32: RegisterClassA(class='{s}', menu='{s}', hbrBg={x})\n", .{ if (class_name.len == 0) "(null)" else class_name, menu_name, wc.hbrBackground });
+        return allocClassAtom(class_name);
     }
-    return 0x1234; // Dummy ATOM
+    if (trace.enable_tracing) trace.print("USER32: RegisterClassA(NULL)\n", .{});
+    return classAlreadyExists();
 }
 
 var wide_conv_buf: [1024]u8 = undefined;
@@ -1623,4 +1689,25 @@ test "SystemParametersInfo accepts packed nonclient metrics without overwriting 
     try std.testing.expectEqual(@as(i32, -11), metrics.lfCaptionFont.lfHeight);
     try std.testing.expectEqual(@as(u8, 0xaa), bytes[0]);
     try std.testing.expectEqual(@as(u8, 0xaa), bytes[bytes.len - 1]);
+}
+
+test "RegisterClassA duplicate registration fails, first class intact" {
+    const saved_error = kernel32_error.GetLastError();
+    defer kernel32_error.SetLastError(saved_error);
+    const saved_proc = user32.global_wndproc;
+
+    const name = "IdemClass";
+    var wc: w32.WNDCLASSA = .{ .lpszClassName = @as(u32, @truncate(@intFromPtr(name.ptr))), .lpfnWndProc = 0x1111 };
+    const first = RegisterClassA(&wc);
+    try std.testing.expect(first != 0);
+    const first_proc = user32.global_wndproc;
+    try std.testing.expect(first_proc != saved_proc);
+
+    wc.lpfnWndProc = 0x2222;
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(u16, 0), RegisterClassA(&wc));
+    try std.testing.expectEqual(@as(u32, ERROR_CLASS_ALREADY_EXISTS), kernel32_error.GetLastError());
+    // The retry did not replace the first registration's window procedure.
+    try std.testing.expect(user32.global_wndproc == first_proc);
+    user32.global_wndproc = saved_proc;
 }
