@@ -38,7 +38,7 @@ fn readXmm128(cpu: *const Cpu, insn: *const Instruction, op_idx: u1) u128 {
     return switch (kind) {
         .reg => cpu.xmm[reg],
         .mem => cpu.memory.read128(computeAddr(cpu, insn)),
-        else => 0,
+        .none, .imm, .rel => 0,
     };
 }
 
@@ -48,7 +48,7 @@ fn readXmm64(cpu: *const Cpu, insn: *const Instruction, op_idx: u1) u64 {
     return switch (kind) {
         .reg => @truncate(cpu.xmm[reg]),
         .mem => cpu.memory.read64(computeAddr(cpu, insn)),
-        else => 0,
+        .none, .imm, .rel => 0,
     };
 }
 
@@ -58,7 +58,7 @@ fn readXmm32(cpu: *const Cpu, insn: *const Instruction, op_idx: u1) u32 {
     return switch (kind) {
         .reg => @truncate(cpu.xmm[reg]),
         .mem => cpu.memory.read32(computeAddr(cpu, insn)),
-        else => 0,
+        .none, .imm, .rel => 0,
     };
 }
 
@@ -68,7 +68,7 @@ fn writeXmm128(cpu: *Cpu, insn: *const Instruction, op_idx: u1, val: u128) void 
     switch (kind) {
         .reg => cpu.xmm[reg] = val,
         .mem => cpu.memory.write128(computeAddr(cpu, insn), val),
-        else => {},
+        .none, .imm, .rel => {},
     }
 }
 
@@ -78,7 +78,7 @@ fn writeXmm64(cpu: *Cpu, insn: *const Instruction, op_idx: u1, val: u64) void {
     switch (kind) {
         .reg => cpu.xmm[reg] = val,
         .mem => cpu.memory.write64(computeAddr(cpu, insn), val),
-        else => {},
+        .none, .imm, .rel => {},
     }
 }
 
@@ -88,7 +88,7 @@ fn writeXmm32(cpu: *Cpu, insn: *const Instruction, op_idx: u1, val: u32) void {
     switch (kind) {
         .reg => cpu.xmm[reg] = (cpu.xmm[reg] & ~@as(u128, 0xFFFFFFFF)) | val,
         .mem => cpu.memory.write32(computeAddr(cpu, insn), val),
-        else => {},
+        .none, .imm, .rel => {},
     }
 }
 
