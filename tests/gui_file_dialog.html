@@ -21,7 +21,7 @@
         <button id="dialog-close-button"></button>
     </div>
     <div id="taskbar-clock"></div>
-    <div id="taskbar-app-btn"></div>
+    <div id="taskbar-app-btn" tabindex="-1"></div>
     <div id="taskbar-context-menu"></div>
     <button id="start-button"></button>
     <div id="start-menu"></div>
@@ -93,6 +93,7 @@
             block17();
             block18();
             block19();
+            block20();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -731,6 +732,47 @@
             assert(panel.getAttribute('aria-label') === 'Advanced',
                 'Picking a tab must re-name its panel, got ' + panel.getAttribute('aria-label'));
             document.getElementById('controls-container').remove();
+        }
+
+        // Dialogs land on their default button, volume speaks its value,
+        // and minimizing moves focus to the taskbar button that owns the app.
+        function block20() {
+            const realFrame = window.requestAnimationFrame;
+            const queued = [];
+            window.requestAnimationFrame = (fn) => { queued.push(fn); return queued.length; };
+            receive({type: 'message_box', title: 'Save?', text: 'Save?', buttons: [{id: 1, label: 'No'}, {id: 2, label: 'Yes'}], default: 2, cancel: 1});
+            const runFrames = () => { while (queued.length) queued.shift()(); };
+            runFrames();
+            const defBtn = document.querySelector('#dialog-overlay [data-dialog-default]');
+            assert(defBtn && document.activeElement === defBtn,
+                'A dialog must land on its default button, got ' + (document.activeElement && document.activeElement.textContent));
+            assert(document.activeElement !== document.getElementById('dialog-close-button'),
+                'Initial focus must not sit on the titlebar close button');
+            closeDialog();
+            runFrames();
+
+            receive({type: 'open_file_dialog', mode: 'open', path: 'Desktop', folders: [], files: ['a.txt']});
+            runFrames();
+            assert(document.activeElement !== document.getElementById('dialog-close-button'),
+                'A dialog without a default must not land on close, got ' + (document.activeElement && document.activeElement.id));
+            closeDialog();
+            runFrames();
+            window.requestAnimationFrame = realFrame;
+
+            const slider = document.getElementById('volume-slider');
+            onVolumeSliderChange('40');
+            assert(slider.getAttribute('aria-valuetext') === '40%',
+                'The volume slider must speak its percent, got ' + slider.getAttribute('aria-valuetext'));
+            onMuteToggle(true);
+            assert(slider.getAttribute('aria-valuetext') === 'Muted',
+                'A muted volume slider must say Muted, got ' + slider.getAttribute('aria-valuetext'));
+            onMuteToggle(false);
+
+            document.getElementById('minimize-button').focus();
+            minimizeWindow();
+            assert(document.activeElement === document.getElementById('taskbar-app-btn'),
+                'Minimizing must move focus to the taskbar button');
+            gid('taskbar-app-btn').click();
         }
     </script>
 </body>
