@@ -79,6 +79,58 @@ pub fn takeEnvTombstone(vars: []EnvVar) ?*EnvVar {
     return null;
 }
 
+/// Set `name` to `value`, or delete it when `value` is null, in the override
+/// table. Lookups are case-insensitive, so a differently-cased name updates
+/// the entry in place instead of leaving a stale duplicate behind; a delete
+/// tombstones the matching entry (or appends one) so it shadows any inherited
+/// value. Returns false on allocation failure.
+pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
+    if (value) |v| {
+        for (msvcrt_env_vars.items) |*entry| {
+            if (!std.ascii.eqlIgnoreCase(entry.key, name)) continue;
+            const val_dupe = std.heap.page_allocator.dupe(u8, v) catch return false;
+            if (entry.deleted) {
+                entry.deleted = false;
+            } else {
+                std.heap.page_allocator.free(entry.val);
+            }
+            entry.val = val_dupe;
+            return true;
+        }
+        const key_dupe = std.heap.page_allocator.dupe(u8, name) catch return false;
+        errdefer std.heap.page_allocator.free(key_dupe);
+        const val_dupe = std.heap.page_allocator.dupe(u8, v) catch return false;
+        errdefer std.heap.page_allocator.free(val_dupe);
+        // A delete empties the entry it used, so the name no longer matches
+        // it and this set would append a second one. Reclaim that entry
+        // instead: set/delete cycling costs one slot rather than one per cycle.
+        if (takeEnvTombstone(msvcrt_env_vars.items)) |slot| {
+            slot.* = .{ .key = key_dupe, .val = val_dupe };
+            return true;
+        }
+        msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = val_dupe }) catch return false;
+        return true;
+    }
+    for (msvcrt_env_vars.items) |*entry| {
+        if (!entry.deleted and std.ascii.eqlIgnoreCase(entry.key, name)) {
+            std.heap.page_allocator.free(entry.val);
+            std.heap.page_allocator.free(entry.key);
+            entry.key = "";
+            entry.val = "";
+            entry.deleted = true;
+            return true;
+        }
+    }
+    const key_dupe = std.heap.page_allocator.dupe(u8, name) catch return false;
+    errdefer std.heap.page_allocator.free(key_dupe);
+    if (takeEnvTombstone(msvcrt_env_vars.items)) |slot| {
+        slot.* = .{ .key = key_dupe, .val = "", .deleted = true };
+        return true;
+    }
+    msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = "", .deleted = true }) catch return false;
+    return true;
+}
+
 const string = @import("msvcrt/string.zig");
 const process = @import("msvcrt/process.zig");
 const mem = @import("msvcrt/mem.zig");

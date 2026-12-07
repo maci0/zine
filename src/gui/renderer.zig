@@ -363,9 +363,7 @@ pub fn init(allocator: std.mem.Allocator) !void {
     g_allocator = allocator;
     g_allocator_ready = true;
     global_framebuf = try allocator.alloc(u8, 1024 * 1024 * 4);
-    // Initialize to COLOR_BTNFACE gray (0xC0C0C0) with full alpha (BGRA pixel order).
-    // This ensures any unpainted areas default to the correct Win32
-    // button face background color instead of black.
+    // Unpainted areas default to the Win32 button face instead of black.
     fillBtnface(global_framebuf.len);
     switch (active_backend) {
         .web_ui => try web_ui.init(),

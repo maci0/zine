@@ -55,30 +55,14 @@ pub fn stub_open_stream(driver: usize, filename: usize, mem_size: u32) callconv(
 /// Implementation status: Stub
 pub fn stub_noop0() callconv(w32cc.WINAPI) void {}
 /// Implementation status: Stub
-pub fn stub_noop1(a: usize) callconv(w32cc.WINAPI) void {
-    _ = a;
-}
+pub fn stub_noop1(_: usize) callconv(w32cc.WINAPI) void {}
 /// Implementation status: Stub
-pub fn stub_noop2(a: usize, b: usize) callconv(w32cc.WINAPI) void {
-    _ = a;
-    _ = b;
-}
+pub fn stub_noop2(_: usize, _: usize) callconv(w32cc.WINAPI) void {}
 /// Implementation status: Stub
-pub fn stub_noop3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) void {
-    _ = a;
-    _ = b;
-    _ = c;
-}
+pub fn stub_noop3(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) void {}
 /// Implementation status: Stub
-pub fn stub_noop5(a: usize, b: usize, c: usize, d: usize, e: usize) callconv(w32cc.WINAPI) void {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
-    _ = e;
-}
+pub fn stub_noop5(_: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) void {}
 /// Implementation status: Stub
-pub fn stub_ret0_1(a: usize) callconv(w32cc.WINAPI) u32 {
-    _ = a;
+pub fn stub_ret0_1(_: usize) callconv(w32cc.WINAPI) u32 {
     return 0;
 }

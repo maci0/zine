@@ -161,7 +161,6 @@ function updateClock() {
     const now = new Date();
     document.getElementById('taskbar-clock').textContent =
         now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    // Schedule next update at the start of the next minute
     const msToNextMinute = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
     setTimeout(updateClock, msToNextMinute + 50);
 }
@@ -217,7 +216,6 @@ makeDraggable(document.getElementById('dialog-titlebar'), dialogOverlay);
 
 /** Fit canvas into game-container preserving aspect ratio */
 function fitCanvasToContainer() {
-    // Temporarily shrink canvas so it doesn't constrain the container
     canvas.style.width = '0';
     canvas.style.height = '0';
     const container = document.getElementById('game-container');
@@ -291,14 +289,12 @@ function fitCanvasToContainer() {
         mainWindow.style.width = w + 'px';
         mainWindow.style.height = h + 'px';
 
-        // Live resize — fit canvas maintaining aspect ratio
         fitCanvasToContainer();
     });
 
     document.addEventListener('mouseup', () => {
         if (resizing) {
             resizing = false;
-            // Send final size to guest app
             const cw = parseInt(canvas.style.width) || canvas.width;
             const ch = parseInt(canvas.style.height) || canvas.height;
             if (cw > 0 && ch > 0) sendWmSize(cw, ch, 0);
@@ -330,7 +326,6 @@ function showDialog(title, content) {
     const dialogContent = document.getElementById('dialog-content');
     setGuestText(document.getElementById('dialog-title'), title);
 
-    // Accept either a DOM node or an HTML string
     if (typeof content === 'string') {
         dialogContent.innerHTML = content;
     } else {
@@ -381,7 +376,6 @@ function showDialog(title, content) {
         }
     };
 
-    // Move focus into the dialog for accessibility
     requestAnimationFrame(() => {
         const focusables = dialogFocusables();
         if (focusables.length > 0) focusables[0].focus();
@@ -1890,7 +1884,6 @@ function connect() {
                     }
                     ftSel.addEventListener('change', renderFileList);
 
-                    // Store handler on the dialog so directory_listing messages can find it
                     window._fileDialogUpdate = function(folders, files, path) {
                         if (path !== undefined) currentPath = path;
                         listingPending = false;
@@ -1902,7 +1895,6 @@ function connect() {
                         updatePlaceState();
                     };
 
-                    // Populate initial listing
                     renderFileList();
                     updateLookIn();
                     updateToolbarState();
@@ -1932,19 +1924,16 @@ function connect() {
                     // --- Build dialog DOM ---
                     showDialog(dlgTitle,
                         div({class: 'comdlg-body'},
-                            // Toolbar row
                             div({class: 'comdlg-toolbar-row'},
                                 label('Look ', u('i'), 'n:'),
                                 lookInLabel,
                                 div({class: 'comdlg-toolbar-btns'},
                                     backBtn,
                                     upBtn)),
-                            // Main area (places bar + file list)
                             div({class: 'comdlg-main'},
                                 div({class: 'comdlg-places-bar'},
                                     makePlace('Desktop', 'assets/desktop.svg', 'Desktop')),
                                 fileListEl),
-                            // Bottom rows
                             div({class: 'comdlg-bottom-row'},
                                 label('File ', u('n'), 'ame:'),
                                 filenameInput,
@@ -2090,7 +2079,6 @@ function connect() {
                         }}, String(sz)));
                     });
 
-                    // Handle text input changes
                     sizeInput.addEventListener('change', () => {
                         const v = parseInt(sizeInput.value);
                         if (v > 0 && v < 1000) { selSize = v; selectListItem(sizeListEl, String(v)); updatePreview(); }

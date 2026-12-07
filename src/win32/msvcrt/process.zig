@@ -893,59 +893,9 @@ pub fn putenv(envstring_ptr: usize) callconv(.c) i32 {
     // write must replace even though no override entry matches it yet.
     invalidateEnvCache(key);
 
-    const msvcrt_mod = msvcrt;
-
     // MSVC _putenv contract: "varname=" (empty value) removes varname from
     // the environment.
-    if (val.len == 0) {
-        for (msvcrt_mod.msvcrt_env_vars.items) |*v| {
-            if (!v.deleted and std.ascii.eqlIgnoreCase(v.key, key)) {
-                std.heap.page_allocator.free(v.val);
-                std.heap.page_allocator.free(v.key);
-                v.key = "";
-                v.val = "";
-                v.deleted = true;
-                return 0;
-            }
-        }
-        // Not overridden: tombstone it so inherited entries are shadowed.
-        const key_dupe = std.heap.page_allocator.dupe(u8, key) catch return -1;
-        errdefer std.heap.page_allocator.free(key_dupe);
-        if (msvcrt.takeEnvTombstone(msvcrt_mod.msvcrt_env_vars.items)) |slot| {
-            slot.* = .{ .key = key_dupe, .val = "", .deleted = true };
-            return 0;
-        }
-        msvcrt_mod.msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = "", .deleted = true }) catch return -1;
-        return 0;
-    }
-
-    // Update any existing override in place; lookups are case-insensitive,
-    // so an exact-case-only match would leave a stale duplicate behind.
-    for (msvcrt_mod.msvcrt_env_vars.items) |*v| {
-        if (std.ascii.eqlIgnoreCase(v.key, key)) {
-            if (v.deleted) {
-                v.deleted = false;
-                const val_dupe = std.heap.page_allocator.dupe(u8, val) catch return -1;
-                v.val = val_dupe;
-            } else {
-                const val_dupe = std.heap.page_allocator.dupe(u8, val) catch return -1;
-                std.heap.page_allocator.free(v.val);
-                v.val = val_dupe;
-            }
-            return 0;
-        }
-    }
-
-    const key_dupe = std.heap.page_allocator.dupe(u8, key) catch return -1;
-    errdefer std.heap.page_allocator.free(key_dupe);
-    const val_dupe = std.heap.page_allocator.dupe(u8, val) catch return -1;
-    errdefer std.heap.page_allocator.free(val_dupe);
-    if (msvcrt.takeEnvTombstone(msvcrt_mod.msvcrt_env_vars.items)) |slot| {
-        slot.* = .{ .key = key_dupe, .val = val_dupe };
-        return 0;
-    }
-    msvcrt_mod.msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = val_dupe }) catch return -1;
-    return 0;
+    return if (msvcrt.setEnvVar(key, if (val.len == 0) null else val)) 0 else -1;
 }
 
 /// Implementation status: Partially implemented
