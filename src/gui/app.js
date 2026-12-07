@@ -1478,13 +1478,19 @@ function connect() {
                     // Typed boxes report the chosen id; Escape/X answer cancel.
                     const buttons = Array.isArray(msg.buttons) && msg.buttons.length > 0
                         ? msg.buttons : [{id: 1, label: 'OK'}];
+                    // A disconnected answer keeps the box up (and returns
+                    // false) so the question is not lost: hideDialog first
+                    // made Escape/X look answered while the guest stayed
+                    // blocked, and the server replay on reconnect was the
+                    // only way back, with no cue that one was coming.
                     const answer = (id) => {
-                        hideDialog();
-                        if (ws && ws.readyState === WebSocket.OPEN) {
-                            ws.send(JSON.stringify({type: 'message_box_select', id}));
-                        } else {
+                        if (!ws || ws.readyState !== WebSocket.OPEN) {
                             setStatus('Not connected. Your answer was not sent.', true);
+                            return false;
                         }
+                        ws.send(JSON.stringify({type: 'message_box_select', id}));
+                        hideDialog();
+                        return true;
                     };
                     dialogCancel = null;
                     const btnRow = div({style: 'text-align:center; padding:0 8px 4px; display:flex; gap:6px; justify-content:center;'},
@@ -1561,6 +1567,15 @@ function connect() {
                     const initial = '#' + toHex((init >> 16) & 0xFF) + toHex((init >> 8) & 0xFF) + toHex(init & 0xFF);
                     const colorInput = input({type: 'color', class: 'win2k-color', value: initial, 'aria-label': 'Color',
                         style: 'width:100%;'});
+                    const cancelColor = () => {
+                        if (!ws || ws.readyState !== WebSocket.OPEN) {
+                            setStatus('Not connected. The color was not chosen.', true);
+                            return false;
+                        }
+                        ws.send(JSON.stringify({type: 'color_selected', color: -1}));
+                        hideDialog();
+                        return true;
+                    };
                     const sendColor = () => {
                         const v = colorInput.value;
                         const r = parseInt(v.substr(1, 2), 16), g = parseInt(v.substr(3, 2), 16), b = parseInt(v.substr(5, 2), 16);
@@ -1569,7 +1584,7 @@ function connect() {
                             return;
                         }
                         ws.send(JSON.stringify({type: 'color_selected', color: (r << 16) | (g << 8) | b}));
-                        closeDialog(true);
+                        hideDialog();
                     };
                     showDialog('Choose Color',
                         div({style: 'display:flex; flex-direction:column; gap:10px;'},
@@ -1577,14 +1592,14 @@ function connect() {
                             colorInput,
                             div({style: 'display:flex; justify-content:flex-end; gap:6px;'},
                                 button({class: 'win2k-button', 'data-dialog-default': '', onclick: sendColor}, 'OK'),
-                                button({class: 'win2k-button', onclick: () => {
-                                    if (!ws || ws.readyState !== WebSocket.OPEN) {
-                                        setStatus('Not connected. The dialog was not closed.', true);
-                                        return;
-                                    }
-                                    ws.send(JSON.stringify({type: 'color_selected', color: -1}));
-                                    closeDialog(true);
-                                }}, 'Cancel'))), true);
+                                button({class: 'win2k-button', onclick: cancelColor}, 'Cancel'))), true);
+                    // X/Escape must cancel the chooser like its Cancel button:
+                    // dismissDialog alone sent cancel_dialog, which the
+                    // blocking ChooseColor also hears, but only while its
+                    // handler is installed; routing both dismissals through
+                    // color_selected keeps one answer path. A failed (offline)
+                    // cancel leaves the dialog up so the choice is not lost.
+                    dialogCancel = cancelColor;
                     setDialogWidth(260);
                 } else if (msg.type === "set_control_color") {
                     // Background color from the parent's WM_CTLCOLOR handler.
@@ -2229,14 +2244,34 @@ function connect() {
                     let paperH = msg.paperH || 11000;
                     let orientation = msg.orientation || 0;
                     const units = msg.units || '0.001 in';
-                    const leftEl = input({type: 'text', class: 'win2k-edit', id: 'ps-left-input', value: String(left), style: 'width:70px; min-height:24px;'});
-                    leftEl.addEventListener('change', () => { const n = parseInt(leftEl.value); if (!isNaN(n) && n >= 0) { left = n; } leftEl.value = String(left); });
-                    const topEl = input({type: 'text', class: 'win2k-edit', id: 'ps-top-input', value: String(top), style: 'width:70px; min-height:24px;'});
-                    topEl.addEventListener('change', () => { const n = parseInt(topEl.value); if (!isNaN(n) && n >= 0) { top = n; } topEl.value = String(top); });
-                    const rightEl = input({type: 'text', class: 'win2k-edit', id: 'ps-right-input', value: String(right), style: 'width:70px; min-height:24px;'});
-                    rightEl.addEventListener('change', () => { const n = parseInt(rightEl.value); if (!isNaN(n) && n >= 0) { right = n; } rightEl.value = String(right); });
-                    const bottomEl = input({type: 'text', class: 'win2k-edit', id: 'ps-bottom-input', value: String(bottom), style: 'width:70px; min-height:24px;'});
-                    bottomEl.addEventListener('change', () => { const n = parseInt(bottomEl.value); if (!isNaN(n) && n >= 0) { bottom = n; } bottomEl.value = String(bottom); });
+                    const marginError = div({class: 'dlg-error', id: 'ps-margin-error', role: 'alert', style: 'display:none;'}, '');
+                    // Same inline-error pattern as the Print dialog's page
+                    // fields: a non-number or negative margin names the
+                    // field and restores it, instead of silently snapping
+                    // back to the old value with no cue which box was wrong.
+                    function marginField(el, label, fallback) {
+                        const raw = el.value.trim();
+                        const n = parseInt(raw);
+                        if (raw === '' || isNaN(n) || n < 0) {
+                            marginError.textContent = 'Enter a number 0 or more for ' + label + '.';
+                            marginError.style.display = 'block';
+                            el.setAttribute('aria-invalid', 'true');
+                            el.value = String(fallback);
+                            el.focus();
+                            return null;
+                        }
+                        el.setAttribute('aria-invalid', 'false');
+                        marginError.style.display = 'none';
+                        return n;
+                    }
+                    const leftEl = input({type: 'text', inputmode: 'numeric', class: 'win2k-edit', id: 'ps-left-input', value: String(left), 'aria-describedby': 'ps-margin-error', 'aria-invalid': 'false', style: 'width:70px; min-height:24px;'});
+                    leftEl.addEventListener('change', () => { const v = marginField(leftEl, 'Left', left); if (v !== null) { left = v; leftEl.value = String(v); } });
+                    const topEl = input({type: 'text', inputmode: 'numeric', class: 'win2k-edit', id: 'ps-top-input', value: String(top), 'aria-describedby': 'ps-margin-error', 'aria-invalid': 'false', style: 'width:70px; min-height:24px;'});
+                    topEl.addEventListener('change', () => { const v = marginField(topEl, 'Top', top); if (v !== null) { top = v; topEl.value = String(v); } });
+                    const rightEl = input({type: 'text', inputmode: 'numeric', class: 'win2k-edit', id: 'ps-right-input', value: String(right), 'aria-describedby': 'ps-margin-error', 'aria-invalid': 'false', style: 'width:70px; min-height:24px;'});
+                    rightEl.addEventListener('change', () => { const v = marginField(rightEl, 'Right', right); if (v !== null) { right = v; rightEl.value = String(v); } });
+                    const bottomEl = input({type: 'text', inputmode: 'numeric', class: 'win2k-edit', id: 'ps-bottom-input', value: String(bottom), 'aria-describedby': 'ps-margin-error', 'aria-invalid': 'false', style: 'width:70px; min-height:24px;'});
+                    bottomEl.addEventListener('change', () => { const v = marginField(bottomEl, 'Bottom', bottom); if (v !== null) { bottom = v; bottomEl.value = String(v); } });
                     const landscapeChk = input({type: 'checkbox', id: 'ps-landscape', style: 'margin-right:4px;',
                         onchange: (e) => { orientation = e.target.checked ? 1 : 0; }});
                     showDialog('Page Setup',
@@ -2247,6 +2282,7 @@ function connect() {
                                 div({class: 'fontdlg-col'}, label({for: 'ps-top-input'}, 'Top:'), topEl),
                                 div({class: 'fontdlg-col'}, label({for: 'ps-right-input'}, 'Right:'), rightEl),
                                 div({class: 'fontdlg-col'}, label({for: 'ps-bottom-input'}, 'Bottom:'), bottomEl)),
+                            marginError,
                             div({style: 'font-size:11px; margin-bottom:6px;'}, 'Orientation:'),
                             div({style: 'display:flex; align-items:center; gap:6px; margin-bottom:10px;'},
                                 landscapeChk, label({for: 'ps-landscape'}, 'Landscape')),
