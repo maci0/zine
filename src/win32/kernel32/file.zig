@@ -1170,12 +1170,6 @@ fn collectFindEntries(state: *FindHandleState) void {
     state.entry_index = 0;
 }
 
-fn lessFindEntryByName(_: void, a: FindEntry, b: FindEntry) bool {
-    const an = std.mem.sliceTo(&a.name, 0);
-    const bn = std.mem.sliceTo(&b.name, 0);
-    return std.ascii.orderIgnoreCase(an, bn) == .lt;
-}
-
 fn keptFindEntry(state: *FindHandleState, i: usize) FindEntry {
     return .{ .name = state.entries[i], .is_dir = state.entry_is_dir[i] };
 }

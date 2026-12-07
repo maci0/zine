@@ -31,17 +31,10 @@ pub const REG = if (native_arch == .x86) struct {
     pub const EIP = 14;
     pub const CS = 15;
     pub const EFL = 16;
-    pub const UESP = 17;
     pub const SS = 18;
 } else struct {
     pub const R8 = 0;
     pub const R9 = 1;
-    pub const R10 = 2;
-    pub const R11 = 3;
-    pub const R12 = 4;
-    pub const R13 = 5;
-    pub const R14 = 6;
-    pub const R15 = 7;
     pub const RDI = 8;
     pub const RSI = 9;
     pub const RBP = 10;
@@ -55,8 +48,6 @@ pub const REG = if (native_arch == .x86) struct {
     pub const CSGSFS = 18;
     pub const ERR = 19;
     pub const TRAPNO = 20;
-    pub const OLDMASK = 21;
-    pub const CR2 = 22;
 };
 
 // glibc-compatible ucontext_t as delivered by the kernel to signal handlers

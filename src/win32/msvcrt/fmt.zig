@@ -241,15 +241,6 @@ fn formatFixed(mag: f64, prec: usize, alt: bool, out: []u8) []u8 {
     return out[0..o];
 }
 
-/// Splits "d.dddde[-]k" into its mantissa and exponent parts.
-fn splitSci(s: []const u8) struct { mant: []const u8, exp: i32 } {
-    const at = std.mem.findScalarLast(u8, s, 'e') orelse std.mem.findScalarLast(u8, s, 'E') orelse return .{ .mant = s, .exp = 0 };
-    return .{
-        .mant = s[0..at],
-        .exp = std.fmt.parseInt(i32, s[at + 1 ..], 10) catch 0,
-    };
-}
-
 /// Decimal exponent of a magnitude rounded to `prec + 1` significant
 /// digits (the `%e` exponent), from the exact expansion.
 fn exactSciExp(mag: f64, prec: usize) i32 {
