@@ -39,6 +39,11 @@ pub var smc_invalidate_cache: ?*const fn () callconv(.c) void = null;
 const runtime = @import("../runtime.zig");
 
 const heap_chunk_size: usize = 16 * 1024 * 1024; // 16 MB per chunk
+const heap_free_cap: usize = 4096;
+var heap_free_ptrs: [heap_free_cap]?[*]u8 = @as([heap_free_cap]?[*]u8, @splat(null));
+var heap_free_sizes: [heap_free_cap]usize = @as([heap_free_cap]usize, @splat(0));
+var heap_free_count: usize = 0;
+var heap_free_pos: usize = 0;
 var heap_base: ?[*]u8 = null;
 var heap_pos: usize = 0;
 var heap_cap: usize = 0;
@@ -111,6 +116,18 @@ fn heapAlloc(size: usize) ?[*]u8 {
     heap_mutex.lock();
     defer heap_mutex.unlock();
     const aligned = (size + 7) & ~@as(usize, 7); // 8-byte align
+    var i: usize = 0;
+    while (i < heap_free_count) : (i += 1) {
+        if (heap_free_sizes[i] == aligned) {
+            const p = heap_free_ptrs[i].?;
+            const last = heap_free_count - 1;
+            heap_free_ptrs[i] = heap_free_ptrs[last];
+            heap_free_sizes[i] = heap_free_sizes[last];
+            heap_free_count -= 1;
+            @memset(p[0..aligned], 0);
+            return p;
+        }
+    }
     if (heap_base == null or heap_pos + aligned > heap_cap) {
         const chunk_size = @max(aligned + 4096, heap_chunk_size);
         const mem = allocHeapChunk(chunk_size) orelse return null;
@@ -122,6 +139,46 @@ fn heapAlloc(size: usize) ?[*]u8 {
     const ptr = heap_base.? + heap_pos;
     heap_pos += aligned;
     return ptr;
+}
+
+fn heapFreeToList(base: [*]u8, size: usize) void {
+    const aligned = (size + 7) & ~@as(usize, 7);
+    if (aligned == 0) return;
+    heap_mutex.lock();
+    defer heap_mutex.unlock();
+    if (heap_free_count < heap_free_cap) {
+        heap_free_ptrs[heap_free_count] = base;
+        heap_free_sizes[heap_free_count] = aligned;
+        heap_free_count += 1;
+    } else {
+        const evict = heap_free_pos % heap_free_cap;
+        heap_free_ptrs[evict] = base;
+        heap_free_sizes[evict] = aligned;
+        heap_free_pos += 1;
+    }
+}
+
+/// Return a `raw_alloc` block for exact-size reuse. On WASM the block
+/// lives in guest memory; its header (size at -8) and address translate
+/// back to guest VA. Unknown/misaligned pointers are ignored.
+pub fn raw_free(ptr: *anyopaque) void {
+    if (x86_memory.guest_memory) |gmem| {
+        const host = @intFromPtr(ptr);
+        if (host < 8) return;
+        const header_ptr = host - 8;
+        const base = @intFromPtr(gmem.base.ptr);
+        if (header_ptr < base or header_ptr >= base + gmem.base.len) return;
+        const size = @as(*const usize, @ptrCast(@alignCast(@as([*]const u8, @ptrFromInt(header_ptr))))).*;
+        const guest_va = gmem.base_addr +% @as(u32, @intCast(header_ptr - base));
+        // guestAlloc was called with size+16 (the 8-byte header reservation
+        // plus raw_alloc's own +16 in its clamp); free that whole block.
+        gmem.guestFreeSized(guest_va, @intCast(@min(size + 16, 0xFFFFFFFF)));
+        return;
+    }
+    const p = @as([*]u8, @ptrCast(ptr));
+    if (@intFromPtr(p) < 8) return;
+    const hdr = @as(*const usize, @ptrCast(@alignCast(p - 8)));
+    heapFreeToList(p - 8, hdr.* + 8);
 }
 
 /// Allocates memory from the shared guest heap.

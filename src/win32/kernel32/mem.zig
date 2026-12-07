@@ -17,6 +17,7 @@ pub inline fn guest_memory() ?*x86_memory.GuestMemory {
 // Re-export shared allocator functions from stub_common.
 pub const raw_alloc = stub_common.raw_alloc;
 pub const raw_realloc = stub_common.raw_realloc;
+pub const raw_free = stub_common.raw_free;
 pub const get_aligned_hint = stub_common.get_aligned_hint;
 
 /// Reserves, commits, or changes the state of a region of pages in the virtual address space of the calling process.
@@ -84,6 +85,7 @@ pub fn VirtualAlloc(lpAddress: usize, dwSize: usize, flAllocationType: u32, flPr
         // commit pages (their writes fault). Using RW is safer for compatibility.
         const ptr = platform.mmap(@ptrFromInt(hint), dwSize, false, -1, 0, false, false) catch return 0;
         @memset(ptr, 0);
+        vallocTrack(@intFromPtr(ptr.ptr), dwSize);
         if (trace.enable_tracing) trace.print("KERNEL32: VirtualAlloc -> {x} (reserved)\n", .{@intFromPtr(ptr.ptr)});
         return @intFromPtr(ptr.ptr);
     }
@@ -94,6 +96,7 @@ pub fn VirtualAlloc(lpAddress: usize, dwSize: usize, flAllocationType: u32, flPr
     const alloc_size = @max(dwSize, 0x2000); // at least 8KB
     const ptr = platform.mmap(@ptrFromInt(hint), alloc_size, needs_exec, -1, 0, false, false) catch return 0;
     @memset(ptr, 0);
+    vallocTrack(@intFromPtr(ptr.ptr), alloc_size);
 
     if (trace.enable_tracing) trace.print("KERNEL32: VirtualAlloc -> {x}\n", .{@intFromPtr(ptr.ptr)});
     return @intFromPtr(ptr.ptr);
@@ -154,15 +157,57 @@ pub fn VirtualFree(lpAddress: usize, dwSize: usize, dwFreeType: u32) callconv(w3
         const ptr = @as([*]u8, @ptrFromInt(page_start));
         @memset(ptr[0..aligned_size], 0);
     } else if ((dwFreeType & MEM_RELEASE) != 0) {
-        // MEM_RELEASE: zero the region. We can't easily munmap because
-        // we don't track allocation sizes, but zeroing prevents stale data.
-        if (dwSize > 0) {
+        // MEM_RELEASE with dwSize==0 (the documented form) frees the
+        // whole region: unmap it so VirtualAlloc's rolling hint and the
+        // kernel mapping space stop growing. The hint never rewinds
+        // (it must not hand back an address FastMM still models as the
+        // old block), so freed ranges are a one-way leak of address
+        // space only, bounded by actual VirtualAlloc churn.
+        if (dwSize == 0) {
+            vallocUnmapNative(lpAddress);
+        } else {
             const ptr = @as([*]u8, @ptrFromInt(lpAddress));
             @memset(ptr[0..dwSize], 0);
         }
     }
 
     return 1;
+}
+
+/// Native VirtualAlloc regions, so MEM_RELEASE can unmap exactly what
+/// VirtualAlloc mapped. Capped: past the cap, release falls back to the
+/// old zero-only behavior (mapping leaks, address space does not grow
+/// the table). Only the two heap-mapped forms are recorded; hint ranges
+/// for other mmaps never enter this table.
+const valloc_max_tracked = 1024;
+const VallocRegion = struct { base: usize, len: usize };
+var valloc_regions: [valloc_max_tracked]VallocRegion = @as([valloc_max_tracked]VallocRegion, @splat(.{ .base = 0, .len = 0 }));
+var valloc_region_count: usize = 0;
+var valloc_regions_mutex: runtime.Mutex = .{};
+
+fn vallocTrack(base: usize, len: usize) void {
+    valloc_regions_mutex.lock();
+    defer valloc_regions_mutex.unlock();
+    if (valloc_region_count < valloc_max_tracked) {
+        valloc_regions[valloc_region_count] = .{ .base = base, .len = len };
+        valloc_region_count += 1;
+    }
+}
+
+fn vallocUnmapNative(lpAddress: usize) void {
+    valloc_regions_mutex.lock();
+    defer valloc_regions_mutex.unlock();
+    for (valloc_regions[0..valloc_region_count], 0..) |r, i| {
+        if (r.base == lpAddress and r.len > 0) {
+            const last = valloc_region_count - 1;
+            valloc_regions[i] = valloc_regions[last];
+            valloc_regions[last] = .{ .base = 0, .len = 0 };
+            valloc_region_count -= 1;
+            const slice: []align(4096) u8 = @as([*]align(4096) u8, @ptrFromInt(r.base))[0..r.len];
+            @import("../../platform.zig").munmap(slice);
+            return;
+        }
+    }
 }
 
 /// Retrieves information about a range of pages in the virtual address space of the calling process.
@@ -232,6 +277,32 @@ var win32_heap_cap: usize = 0;
 /// mapping too, so two threads cannot pick the same hint range.
 var win32_heap_mutex: runtime.Mutex = .{};
 
+/// Freed win32-heap blocks by exact total size (header+payload), capped
+/// so the free list itself stays bounded. HeapFree was a no-op, so a
+/// guest cycling HeapAlloc/HeapFree (Delphi FastMM does this constantly)
+/// advanced the bump cursor forever. Ring eviction when full: evicted
+/// blocks stay mapped in their chunk, only their reuse claim is lost.
+const win32_free_cap: usize = 4096;
+var win32_free_ptrs: [win32_free_cap]?[*]u8 = @as([win32_free_cap]?[*]u8, @splat(null));
+var win32_free_totals: [win32_free_cap]usize = @as([win32_free_cap]usize, @splat(0));
+var win32_free_count: usize = 0;
+var win32_free_pos: usize = 0;
+
+fn win32FreeToList(base: [*]u8, total: usize) void {
+    win32_heap_mutex.lock();
+    defer win32_heap_mutex.unlock();
+    if (win32_free_count < win32_free_cap) {
+        win32_free_ptrs[win32_free_count] = base;
+        win32_free_totals[win32_free_count] = total;
+        win32_free_count += 1;
+    } else {
+        const evict = win32_free_pos % win32_free_cap;
+        win32_free_ptrs[evict] = base;
+        win32_free_totals[evict] = total;
+        win32_free_pos += 1;
+    }
+}
+
 fn win32HeapAlloc(size: usize, zero: bool) ?*anyopaque {
     _ = zero; // mmap'd chunks are already zeroed
     const actual = if (size == 0) @as(usize, 16) else size;
@@ -250,6 +321,20 @@ fn win32HeapAlloc(size: usize, zero: bool) ?*anyopaque {
 
     win32_heap_mutex.lock();
     defer win32_heap_mutex.unlock();
+    var fi: usize = 0;
+    while (fi < win32_free_count) : (fi += 1) {
+        if (win32_free_totals[fi] == total) {
+            const p = win32_free_ptrs[fi].?;
+            const last = win32_free_count - 1;
+            win32_free_ptrs[fi] = win32_free_ptrs[last];
+            win32_free_totals[fi] = win32_free_totals[last];
+            win32_free_count -= 1;
+            @memset(p[0..total], 0);
+            const header = @as(*usize, @ptrCast(@alignCast(p)));
+            header.* = actual;
+            return @ptrCast(p + 16);
+        }
+    }
     if (win32_heap_base == null or win32_heap_pos + total > win32_heap_cap) {
         // Allocate a new chunk via VirtualAlloc (MEM_COMMIT | MEM_RESERVE)
         // Uses the guest VirtualAlloc hint range so addresses are in the
@@ -274,7 +359,6 @@ fn win32HeapAlloc(size: usize, zero: bool) ?*anyopaque {
 /// Reallocates a block of memory from a heap.
 /// Implementation status: Partially implemented (copies from the Win32 heap header; bump allocations are retained)
 pub fn HeapReAlloc(hHeap: ?*anyopaque, dwFlags: u32, lpMem: ?*anyopaque, dwBytes: usize) callconv(w32cc.WINAPI) ?*anyopaque {
-    _ = hHeap;
     const old = lpMem orelse return null;
     // HeapAlloc has a 16-byte header; raw_realloc's 8-byte header belongs to malloc.
     const header: *usize = @ptrFromInt(@intFromPtr(old) - 16);
@@ -288,15 +372,38 @@ pub fn HeapReAlloc(hHeap: ?*anyopaque, dwFlags: u32, lpMem: ?*anyopaque, dwBytes
     const src: [*]const u8 = @ptrCast(old);
     const dst: [*]u8 = @ptrCast(result);
     @memcpy(dst[0..old_size], src[0..old_size]);
+    _ = HeapFree(hHeap, 0, old);
     return result;
 }
 
 /// Frees a memory block allocated from a heap.
-/// Implementation status: Stub
+/// Implementation status: Partially implemented (exact-size reuse; see win32_free_*)
 pub fn HeapFree(hHeap: ?*anyopaque, dwFlags: u32, lpMem: ?*anyopaque) callconv(w32cc.WINAPI) i32 {
     _ = hHeap;
     _ = dwFlags;
-    _ = lpMem;
+    const old = lpMem orelse return 1;
+    const addr = @intFromPtr(old);
+    if (addr < 16) return 0;
+    if (guest_memory()) |gmem| {
+        // WASM: block came from raw_alloc(total); the 16-byte win32 header
+        // overwrote raw_alloc's 8-byte size field, so compute the total
+        // from the payload size instead of via raw_free.
+        const header = @as(*const usize, @ptrCast(@alignCast(@as([*]const u8, @ptrFromInt(addr - 16)))));
+        const actual = header.*;
+        const aligned = (actual + 15) & ~@as(usize, 15);
+        const base_ptr = @intFromPtr(gmem.base.ptr);
+        const block_host = addr - 16;
+        if (block_host >= base_ptr and block_host < base_ptr + gmem.base.len) {
+            const guest_va = gmem.base_addr +% @as(u32, @intCast(block_host - base_ptr));
+            const tot: usize = aligned + 16;
+            gmem.guestFreeSized(guest_va, @intCast(@min(tot, 0xFFFFFFFF)));
+        }
+        return 1;
+    }
+    const header = @as(*const usize, @ptrCast(@alignCast(@as([*]const u8, @ptrFromInt(addr - 16)))));
+    const actual = header.*;
+    const aligned = (actual + 15) & ~@as(usize, 15);
+    win32FreeToList(@ptrFromInt(addr - 16), aligned + 16);
     return 1;
 }
 
@@ -309,9 +416,9 @@ pub fn LocalAlloc(uFlags: u32, uBytes: usize) callconv(w32cc.WINAPI) ?*anyopaque
 }
 
 /// Frees the specified local memory object and invalidates its handle.
-/// Implementation status: Stub
+/// Implementation status: Partially implemented (recycles via HeapFree)
 pub fn LocalFree(hMem: ?*anyopaque) callconv(w32cc.WINAPI) ?*anyopaque {
-    _ = hMem;
+    if (hMem) |p| _ = HeapFree(null, 0, p);
     return null;
 }
 
@@ -390,10 +497,11 @@ pub fn GlobalAlloc(uFlags: u32, dwBytes: usize) callconv(w32cc.WINAPI) usize {
 }
 
 /// Frees the specified global memory object and invalidates its handle.
-/// Implementation status: Stub
+/// Implementation status: Partially implemented (recycles via raw_free)
 pub fn GlobalFree(hMem: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("KERNEL32: GlobalFree({x})\n", .{hMem});
-    return 0; // Success
+    if (hMem != 0) raw_free(@ptrFromInt(trace.addr(hMem)));
+    return 0; // Success (NULL handle)
 }
 
 /// Locks a global memory object and returns a pointer to the first byte.
@@ -488,4 +596,23 @@ test "heap and local reallocations preserve data and their allocation headers" {
     try testing.expect(resized != 0);
     try testing.expectEqual(@as(usize, 16), LocalSize(resized));
     try testing.expectEqualStrings("test", @as([*]const u8, @ptrFromInt(trace.addr(resized)))[0..4]);
+}
+
+test "HeapFree recycles the block for the next same-size HeapAlloc" {
+    const testing = std.testing;
+    const a = HeapAlloc(null, 0, 24) orelse return error.OutOfMemory;
+    @memset(@as([*]u8, @ptrCast(a))[0..24], 0xAB);
+    try testing.expectEqual(@as(i32, 1), HeapFree(null, 0, a));
+    const b = HeapAlloc(null, 0, 24) orelse return error.OutOfMemory;
+    try testing.expectEqual(@intFromPtr(a), @intFromPtr(b));
+    try testing.expectEqualSlices(u8, &(@as([24]u8, @splat(0))), @as([*]const u8, @ptrCast(b))[0..24]);
+    _ = HeapFree(null, 0, b);
+    const c = HeapAlloc(null, 0, 8) orelse return error.OutOfMemory;
+    const d = HeapReAlloc(null, 0, c, 64) orelse return error.OutOfMemory;
+    const e = HeapAlloc(null, 0, 8) orelse return error.OutOfMemory;
+    try testing.expectEqual(@intFromPtr(c), @intFromPtr(e));
+    _ = HeapFree(null, 0, d);
+    _ = HeapFree(null, 0, e);
+    try testing.expectEqual(@as(i32, 1), HeapFree(null, 0, null));
+    try testing.expectEqual(@as(i32, 0), HeapFree(null, 0, @ptrFromInt(8)));
 }

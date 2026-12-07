@@ -31,11 +31,9 @@ pub fn calloc(num: usize, size: usize) callconv(.c) ?*anyopaque {
     return ptr;
 }
 
-/// Implementation status: Stub
+/// Implementation status: Partially implemented (freed blocks recycle by exact size)
 pub fn stub_free(ptr: ?*anyopaque) callconv(.c) void {
-    _ = ptr;
-    // Bump allocator doesn't support individual frees.
-    // Memory is reclaimed when the process exits.
+    if (ptr) |p| stub_common.raw_free(p);
 }
 
 /// Implementation status: Partially implemented
