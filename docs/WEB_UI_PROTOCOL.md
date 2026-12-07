@@ -49,7 +49,7 @@ representation was compressed.
 
 The document and the assets the document names are embedded in the build and
 served by digest: `/win2k-<64 hex>.css`, `/app-<64 hex>.js`,
-`/van.min-<64 hex>.js`. Those bytes cannot change under one URL, so they
+`/van.min-<64 hex>.js`, `/assets/favicon-<64 hex>.svg`. Those bytes cannot change under one URL, so they
 answer `Cache-Control: public, max-age=31536000, immutable` and are never
 revalidated. A name whose digest no build produced, or one that names different
 bytes, is a 404 rather than a 200 that would pin them in a cache entry the

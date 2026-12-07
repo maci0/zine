@@ -19,7 +19,11 @@
 //! 2.5 KiB more compressed on the critical path and removes a request per
 //! icon. The favicon is the exception: the browser fetches it by URL and
 //! link-preview crawlers need a fetchable image, so it is listed here and
-//! served from the build like the document it names.
+//! served from the build like the document it names, under a digested URL
+//! the document carries, so a repeat visit never revalidates a byte that
+//! cannot change under that name. The plain `/assets/favicon.svg` name
+//! keeps working for crawlers that do not read the document, revalidating
+//! as before.
 
 pub const Asset = struct {
     /// Path under `src/gui`, and the name the build's options module carries
@@ -36,7 +40,7 @@ pub const assets = [_]Asset{
     .{ .path = "app.js", .precompress = true, .digested_url = true },
     .{ .path = "win2k.css", .precompress = true, .digested_url = true },
     .{ .path = "van.min.js", .precompress = true, .digested_url = true },
-    .{ .path = "assets/favicon.svg", .precompress = false, .digested_url = false },
+    .{ .path = "assets/favicon.svg", .precompress = false, .digested_url = true },
     .{ .path = "index.html", .precompress = true, .digested_url = false },
 };
 
