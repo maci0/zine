@@ -12,6 +12,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CoInitializeEx", stubs.stub_CoInitializeEx);
     try environment.addBuiltinExportComptime(m, "CoUninitialize", stubs.stub_CoUninitialize);
     try environment.addBuiltinExportComptime(m, "CoCreateInstance", stubs.stub_CoCreateInstance);
+    try environment.addBuiltinExportComptime(m, "CoCreateGuid", stubs.stub_CoCreateGuid);
     try environment.addBuiltinExportComptime(m, "CoTaskMemAlloc", stubs.CoTaskMemAlloc);
     try environment.addBuiltinExportComptime(m, "CoTaskMemFree", stubs.stub_CoTaskMemFree);
     try environment.addBuiltinExportComptime(m, "DoDragDrop", stubs.stub_DoDragDrop);

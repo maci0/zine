@@ -1809,7 +1809,7 @@ pub fn stub_TerminateProcess(hProcess: usize, uExitCode: u32) callconv(w32cc.WIN
                                 child.id = null;
                                 break;
                             }
-                            platform.sleep(1 * std.time.ns_per_ms);
+                            runtime.pauseOrAdvance(1 * std.time.ns_per_ms);
                         }
                         if (child.id != null) {
                             _ = std.os.linux.kill(pid, std.os.linux.SIG.KILL);
