@@ -1696,58 +1696,84 @@ pub fn FlushFileBuffers(hFile: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 /// Retrieves the date and time that a file was created, last accessed, and last modified.
-/// Implementation status: Partially implemented (uses mtime for all)
+/// Implementation status: Partially implemented (creation from host ctime, access from atime)
 pub fn GetFileTime(hFile: usize, lpCreationTime: usize, lpLastAccessTime: usize, lpLastWriteTime: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetFileTime({x})\n", .{hFile});
 
     // Fallback stamp when stat is unavailable: now, clamped into the
     // FILETIME range the same way kernel32/time.zig clamps its clock, so a
     // pre-1601 or past-30828 host clock cannot fail the whole call.
-    const unix_ns = runtime.nanoTimestamp();
-    const win_offset: i128 = 11644473600 * 10_000_000;
-    const filetime: u64 = @intCast(std.math.clamp(@divFloor(unix_ns, 100) + win_offset, 0, std.math.maxInt(i64)));
-    const low: u32 = @intCast(filetime & 0xFFFFFFFF);
-    const high: u32 = @intCast(filetime >> 32);
+    const now_ft = fileTimeFromNs(runtime.nanoTimestamp());
 
-    // Try to get actual file times from stat. An mtime outside the FILETIME
-    // span (before 1601 or past year 30828) clamps to the nearest edge
-    // instead of failing: the file exists, only its stamp is out of range.
+    // Only the requested fields are stamped, each from its own host stat
+    // field (creation from ctime, access from atime when reported, write
+    // from mtime -- same mapping as stampFindData). Stamping all three
+    // with mtime made creation/access reads equal write time, so a guest
+    // comparing them across a DST transition or clock step could not tell
+    // the stamps apart: a file written before a spring-forward and read
+    // after it still reported identical creation and write instants.
     const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
     const file = host_io.fileFromFd(fd);
-    var actual_low = low;
-    var actual_high = high;
-    if (host_io.statFile(file)) |st| {
-        const mtime_ft: u64 = @intCast(std.math.clamp(@divFloor(st.mtime.nanoseconds, 100) + win_offset, 0, std.math.maxInt(i64)));
-        actual_low = @intCast(mtime_ft & 0xFFFFFFFF);
-        actual_high = @intCast(mtime_ft >> 32);
-    }
+    const st = host_io.statFile(file);
 
     if (lpCreationTime != 0) {
         const ft = @as(*w32.FILETIME, @ptrFromInt(lpCreationTime));
-        ft.dwLowDateTime = actual_low;
-        ft.dwHighDateTime = actual_high;
+        ft.* = if (st) |s| fileTimeFromNs(s.ctime.nanoseconds) else now_ft;
     }
     if (lpLastAccessTime != 0) {
         const ft = @as(*w32.FILETIME, @ptrFromInt(lpLastAccessTime));
-        ft.dwLowDateTime = actual_low;
-        ft.dwHighDateTime = actual_high;
+        ft.* = if (st) |s| fileTimeFromNs(if (s.atime) |a| a.nanoseconds else s.mtime.nanoseconds) else now_ft;
     }
     if (lpLastWriteTime != 0) {
         const ft = @as(*w32.FILETIME, @ptrFromInt(lpLastWriteTime));
-        ft.dwLowDateTime = actual_low;
-        ft.dwHighDateTime = actual_high;
+        ft.* = if (st) |s| fileTimeFromNs(s.mtime.nanoseconds) else now_ft;
     }
     return 1; // TRUE
 }
 
+/// Convert a guest FILETIME instant to host Unix nanoseconds. Inverse of
+/// unixNsToFileTimeTicks (floor ticks, +1601 offset); values outside the
+/// host i64-ns range saturate at its edges. A 0 FILETIME is the documented
+/// "leave unchanged" sentinel and is handled by the caller.
+fn fileTimeToUnixNs(ft: w32.FILETIME) i128 {
+    const ticks: i128 = (@as(i128, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    const unix_ns = (ticks - 11644473600 * 10_000_000) * 100;
+    return std.math.clamp(unix_ns, std.math.minInt(i64), std.math.maxInt(i64));
+}
+
 /// Sets the date and time that a file was created, last accessed, or last modified.
-/// Implementation status: Stub
+/// Implementation status: Partially implemented (access and write applied via utimensat; creation is not settable on POSIX)
 pub fn stub_SetFileTime(hFile: usize, lpCreationTime: usize, lpLastAccessTime: usize, lpLastWriteTime: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpCreationTime;
-    _ = lpLastAccessTime;
-    _ = lpLastWriteTime;
-    if (trace.enable_tracing) trace.print("KERNEL32: SetFileTime({x}) - no-op\n", .{hFile});
-    return 1; // TRUE = success (no-op)
+    _ = lpCreationTime; // POSIX cannot set birth time; Windows permits it
+    if (lpLastAccessTime == 0 and lpLastWriteTime == 0) return 1;
+    const fd = @as(i32, @bitCast(@as(u32, @truncate(hFile))));
+    const file = host_io.fileFromFd(fd);
+    if (host_io.statFile(file) == null) {
+        kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
+        return 0;
+    }
+    const st = host_io.statFile(file).?;
+    const getFt = struct {
+        fn f(p: usize) w32.FILETIME {
+            return @as(*const w32.FILETIME, @ptrFromInt(p)).*;
+        }
+    }.f;
+    const atime_ns: i128 = if (lpLastAccessTime != 0 and (getFt(lpLastAccessTime) != w32.FILETIME{}))
+        fileTimeToUnixNs(getFt(lpLastAccessTime))
+    else if (st.atime) |a| a.nanoseconds else st.mtime.nanoseconds;
+    const mtime_ns: i128 = if (lpLastWriteTime != 0 and (getFt(lpLastWriteTime) != w32.FILETIME{}))
+        fileTimeToUnixNs(getFt(lpLastWriteTime))
+    else
+        st.mtime.nanoseconds;
+    file.setTimestamps(runtime.io(), .{
+        .access_timestamp = .{ .new = .{ .nanoseconds = @intCast(atime_ns) } },
+        .modify_timestamp = .{ .new = .{ .nanoseconds = @intCast(mtime_ns) } },
+    }) catch {
+        kernel32_error.SetLastError(ERROR_ACCESS_DENIED);
+        return 0;
+    };
+    if (trace.enable_tracing) trace.print("KERNEL32: SetFileTime({x})\n", .{hFile});
+    return 1;
 }
 
 /// Copies an existing file to a new file.
@@ -2040,6 +2066,25 @@ test "GetFileTime preserves file timestamps before the Unix epoch" {
         try std.testing.expectEqual(@as(i32, 1), GetFileTime(@intCast(file.handle), 0, 0, @intFromPtr(&ft)));
         try std.testing.expectEqual(sample.ticks, @as(u64, ft.dwHighDateTime) << 32 | ft.dwLowDateTime);
     }
+}
+
+test "GetFileTime maps creation/access/write to ctime/atime/mtime, not all to mtime" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(runtime.io(), "dated3.bin", .{});
+    defer host_io.closeFile(file);
+    try file.setTimestamps(runtime.io(), .{
+        .access_timestamp = .{ .new = .{ .nanoseconds = 2_000_000_000 } },
+        .modify_timestamp = .{ .new = .{ .nanoseconds = 3_000_000_000 } },
+    });
+    const st = host_io.statFile(file) orelse return error.TestUnexpectedResult;
+    var ct: w32.FILETIME = .{};
+    var at: w32.FILETIME = .{};
+    var wt: w32.FILETIME = .{};
+    try std.testing.expectEqual(@as(i32, 1), GetFileTime(@intCast(file.handle), @intFromPtr(&ct), @intFromPtr(&at), @intFromPtr(&wt)));
+    try std.testing.expectEqual(unixNsToFileTimeTicks(st.ctime.nanoseconds), @as(u64, ct.dwHighDateTime) << 32 | ct.dwLowDateTime);
+    try std.testing.expectEqual(unixNsToFileTimeTicks(st.atime.?.nanoseconds), @as(u64, at.dwHighDateTime) << 32 | at.dwLowDateTime);
+    try std.testing.expectEqual(unixNsToFileTimeTicks(st.mtime.nanoseconds), @as(u64, wt.dwHighDateTime) << 32 | wt.dwLowDateTime);
 }
 
 test "stampFindData carries the host mtime, not the 1601 epoch" {

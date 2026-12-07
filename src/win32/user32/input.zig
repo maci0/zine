@@ -119,9 +119,16 @@ fn timerThread() void {
         timers_mutex.lock();
         for (&timers) |*t| {
             if (!t.active) continue;
+            const elapse: i64 = @intCast(t.elapse_ms);
             const elapsed = now - t.last_fire;
-            if (elapsed >= t.elapse_ms) {
-                t.last_fire = now;
+            if (elapsed >= elapse) {
+                // Advance by whole periods from the scheduled fire time, not
+                // to `now`: a dispatcher delayed by host load (or a virtual
+                // clock step) would otherwise permanently shift every later
+                // firing by the delay -- repeating fixed 10ms-from-now blocks
+                // drift the schedule instead of recomputing per occurrence.
+                const periods: i64 = @divFloor(elapsed, elapse);
+                t.last_fire += periods * elapse;
                 due_hwnd[due_count] = t.hwnd;
                 due_id[due_count] = t.id;
                 due_count += 1;

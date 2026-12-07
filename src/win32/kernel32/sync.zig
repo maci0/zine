@@ -562,7 +562,12 @@ fn waitOnKernelObject(ko: *KernelObject, dwMilliseconds: u32) u32 {
                 if (!ko.event.signaled) return 258; // WAIT_TIMEOUT
             } else {
                 // Block until signaled or the monotonic deadline expires.
-                const deadline_ms = runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
+                // INFINITE (0xFFFFFFFF) has no deadline; mono + 0xFFFFFFFF
+                // would be a finite ~49.7-day deadline instead.
+                const deadline_ms = if (dwMilliseconds == 0xFFFFFFFF)
+                    std.math.maxInt(i64)
+                else
+                    runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
                 while (!ko.event.signaled) {
                     if (dwMilliseconds == 0xFFFFFFFF) {
                         ko.event.cond.wait(&ko.event.mutex);
@@ -573,7 +578,11 @@ fn waitOnKernelObject(ko: *KernelObject, dwMilliseconds: u32) u32 {
                         // function of the timeout, not of host speed.
                         runtime.pauseOrAdvance(1_000_000); // 1ms
                         ko.event.mutex.lock();
-                        if (!ko.event.signaled and runtime.monoMilliTimestamp() >= deadline_ms)
+                        // Re-check under the lock: a SetEvent that landed
+                        // while this thread slept off the lock must not race
+                        // the deadline check into a spurious WAIT_TIMEOUT.
+                        if (ko.event.signaled) break;
+                        if (runtime.monoMilliTimestamp() >= deadline_ms)
                             return 258; // WAIT_TIMEOUT (defer releases the mutex)
                     }
                 }
@@ -613,7 +622,10 @@ fn waitOnKernelObject(ko: *KernelObject, dwMilliseconds: u32) u32 {
                 if (ko.semaphore.count <= 0) return 258; // WAIT_TIMEOUT
             } else {
                 // Block until a slot frees or the monotonic deadline expires.
-                const deadline_ms = runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
+                const deadline_ms = if (dwMilliseconds == 0xFFFFFFFF)
+                    std.math.maxInt(i64)
+                else
+                    runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
                 while (ko.semaphore.count <= 0) {
                     if (dwMilliseconds == 0xFFFFFFFF) {
                         ko.semaphore.cond.wait(&ko.semaphore.mutex);
@@ -621,7 +633,8 @@ fn waitOnKernelObject(ko: *KernelObject, dwMilliseconds: u32) u32 {
                         ko.semaphore.mutex.unlock();
                         runtime.pauseOrAdvance(1_000_000);
                         ko.semaphore.mutex.lock();
-                        if (ko.semaphore.count <= 0 and runtime.monoMilliTimestamp() >= deadline_ms)
+                        if (ko.semaphore.count > 0) break;
+                        if (runtime.monoMilliTimestamp() >= deadline_ms)
                             return 258; // WAIT_TIMEOUT (defer releases the mutex)
                     }
                 }
@@ -713,22 +726,30 @@ pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMi
     const handles = @as([*]const u32, @ptrFromInt(lpHandles));
     const count = @min(nCount, 64); // Win32 max is MAXIMUM_WAIT_OBJECTS (64)
 
+    // Timeout is a monotonic-clock deadline (same as WaitForSingleObject),
+    // not an iteration count: counting 1ms polls granted the full timeout
+    // plus a poll interval per counted millisecond whenever a poll took
+    // longer than 1ms of host time, and under a virtual clock a poll that
+    // also advanced the cursor (tryAcquire on some handles) inherited that
+    // as wait time.
+    const deadline_ms: i64 = if (dwMilliseconds == 0xFFFFFFFF)
+        std.math.maxInt(i64)
+    else
+        runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
+
     if (bWaitAll == 0) {
         // Wait for ANY — poll each handle, return first signaled
-        var iterations: u32 = 0;
         while (true) {
             for (0..count) |i| {
                 const h: usize = handles[i];
                 if (tryAcquire(h)) return @intCast(i); // WAIT_OBJECT_0 + i
             }
-            if (dwMilliseconds == 0) return 258; // WAIT_TIMEOUT
-            iterations += 1;
-            if (dwMilliseconds != 0xFFFFFFFF and iterations >= dwMilliseconds) return 258;
+            if (dwMilliseconds == 0 and dwMilliseconds != 0xFFFFFFFF) return 258; // WAIT_TIMEOUT
+            if (runtime.monoMilliTimestamp() >= deadline_ms) return 258;
             runtime.pauseOrAdvance(wait_poll_ns); // 1ms between polls
         }
     } else {
         // Wait for ALL
-        var iterations: u32 = 0;
         while (true) {
             var all_signaled = true;
             for (0..count) |i| {
@@ -742,9 +763,8 @@ pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMi
                 for (0..count) |i| _ = tryAcquire(handles[i]);
                 return 0; // WAIT_OBJECT_0
             }
-            if (dwMilliseconds == 0) return 258;
-            iterations += 1;
-            if (dwMilliseconds != 0xFFFFFFFF and iterations >= dwMilliseconds) return 258;
+            if (dwMilliseconds == 0 and dwMilliseconds != 0xFFFFFFFF) return 258;
+            if (runtime.monoMilliTimestamp() >= deadline_ms) return 258;
             runtime.pauseOrAdvance(wait_poll_ns);
         }
     }
@@ -1452,6 +1472,23 @@ test "WaitForSingleObject times out on a mutex held by another thread" {
     const poll_started = runtime.monoMilliTimestamp();
     try std.testing.expectEqual(@as(u32, 258), WaitForSingleObject(ko.handle, 0));
     try std.testing.expect(runtime.monoMilliTimestamp() - poll_started < 1000);
+}
+
+test "WaitForMultipleObjects times out on unsignaled objects" {
+    const saved_objects = kernel_objects;
+    defer kernel_objects = saved_objects;
+    kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
+
+    const h = CreateEventA(0, 0, 0, 0);
+    try std.testing.expect(h != 0);
+    var handles = [_]u32{@intCast(h)};
+    const started = runtime.monoMilliTimestamp();
+    try std.testing.expectEqual(@as(u32, 258), WaitForMultipleObjects(1, @intFromPtr(&handles), 0, 40));
+    const elapsed = runtime.monoMilliTimestamp() - started;
+    try std.testing.expect(elapsed >= 30);
+    try std.testing.expect(elapsed < 5000);
+    try std.testing.expectEqual(@as(u32, 258), WaitForMultipleObjects(1, @intFromPtr(&handles), 1, 30));
+    try std.testing.expectEqual(@as(u32, 258), WaitForMultipleObjects(1, @intFromPtr(&handles), 0, 0));
 }
 
 test "TLS values belong to the thread that set them and end with the thread" {
