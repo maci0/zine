@@ -849,7 +849,7 @@ fn scanInteger(buf: []const u8, idx: *usize, specifier: u8, size: u8) ?u64 {
     return if (negative) 0 -% val else val;
 }
 
-fn sscanf_impl(input: [*:0]const u8, fmt_str: [*:0]const u8, ap: usize) i32 {
+pub fn sscanf_impl(input: [*:0]const u8, fmt_str: [*:0]const u8, ap: usize) i32 {
     const buf = std.mem.span(input);
     const fmt = std.mem.span(fmt_str);
     if (trace.enable_tracing) trace.print("MSVCRT: sscanf('{s}', '{s}')\n", .{ buf, fmt });
