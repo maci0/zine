@@ -10,6 +10,7 @@ const path_utils = @import("../path_utils.zig");
 const web_ui = @import("web_ui.zig");
 const fltk_ui = @import("fltk_ui.zig");
 const desktop_icons = @import("desktop_icons.zig");
+const json_escape_mod = @import("json_escape.zig");
 const log = @import("../log.zig");
 const text_utils = @import("../text_utils.zig");
 
@@ -33,81 +34,7 @@ pub var active_backend: Backend = .web_ui;
 /// frame no JSON parser accepts. Returns the number of bytes written to
 /// `out`.
 pub fn jsonEscape(text: []const u8, out: []u8) usize {
-    var pos: usize = 0;
-    var i: usize = 0;
-    while (i < text.len) {
-        const c = text[i];
-        i += 1;
-        if (pos + 6 > out.len) break; // worst case: \u00XX = 6 chars
-        switch (c) {
-            '"' => {
-                out[pos] = '\\';
-                out[pos + 1] = '"';
-                pos += 2;
-            },
-            '\\' => {
-                out[pos] = '\\';
-                out[pos + 1] = '\\';
-                pos += 2;
-            },
-            '\n' => {
-                out[pos] = '\\';
-                out[pos + 1] = 'n';
-                pos += 2;
-            },
-            '\r' => {}, // skip CR (Windows CRLF → LF)
-            '\t' => {
-                out[pos] = '\\';
-                out[pos + 1] = 't';
-                pos += 2;
-            },
-            0x08 => { // backspace
-                out[pos] = '\\';
-                out[pos + 1] = 'b';
-                pos += 2;
-            },
-            0x0C => { // form feed
-                out[pos] = '\\';
-                out[pos + 1] = 'f';
-                pos += 2;
-            },
-            else => |byte| {
-                if (byte < 0x20) {
-                    // Other control characters: emit \u00XX
-                    const hex = "0123456789abcdef";
-                    out[pos] = '\\';
-                    out[pos + 1] = 'u';
-                    out[pos + 2] = '0';
-                    out[pos + 3] = '0';
-                    out[pos + 4] = hex[byte >> 4];
-                    out[pos + 5] = hex[byte & 0x0F];
-                    pos += 6;
-                } else if (byte < 0x80) {
-                    out[pos] = byte;
-                    pos += 1;
-                } else {
-                    // One UTF-8 code point, or U+FFFD for an invalid byte, one
-                    // byte at a time (the utf8ToWide policy above). Written
-                    // whole or not at all, so a short buffer never ends inside
-                    // a sequence.
-                    const seq_len = std.unicode.utf8ByteSequenceLength(byte) catch 0;
-                    var cp: u21 = 0xFFFD;
-                    var width: usize = 1;
-                    if (seq_len > 1 and i - 1 + seq_len <= text.len) {
-                        if (std.unicode.utf8Decode(text[i - 1 .. i - 1 + seq_len])) |decoded| {
-                            cp = decoded;
-                            width = seq_len;
-                        } else |_| {}
-                    }
-                    const enc_len = std.unicode.utf8CodepointSequenceLength(cp) catch 1;
-                    if (pos + enc_len > out.len) break;
-                    pos += std.unicode.utf8Encode(cp, out[pos..]) catch break;
-                    i += width - 1;
-                }
-            },
-        }
-    }
-    return pos;
+    return json_escape_mod.jsonEscape(text, out);
 }
 
 // --- Framebuffer (shared rendering surface) ---
@@ -1188,53 +1115,7 @@ fn nextEntry(it: *std.Io.Dir.Iterator, host_path: []const u8) std.Io.Dir.Iterato
 
 /// Append a string to the JSON builder, escaping special JSON characters.
 pub fn jsonEscapeAppend(json: *std.ArrayList(u8), s: []const u8) error{OutOfMemory}!void {
-    // Same rules as jsonEscape: a listing built here and a frame built there
-    // must escape one string the same way, or a name the client can parse in
-    // one message breaks the other. CR is dropped so a Windows CRLF arrives
-    // as LF. Reserve once up front: directory listings append many names,
-    // and per-byte appends would otherwise realloc (doubling, copying) all
-    // the way.
-    // Worst case is 6 bytes per input byte (\u00XX); reserving only `s.len`
-    // would let a name full of control characters realloc per escape.
-    try json.ensureUnusedCapacity(g_allocator, s.len * 6);
-    var i: usize = 0;
-    while (i < s.len) {
-        const c = s[i];
-        i += 1;
-        switch (c) {
-            '"' => try json.appendSlice(g_allocator, "\\\""),
-            '\\' => try json.appendSlice(g_allocator, "\\\\"),
-            '\n' => try json.appendSlice(g_allocator, "\\n"),
-            '\r' => {},
-            '\t' => try json.appendSlice(g_allocator, "\\t"),
-            0x08 => try json.appendSlice(g_allocator, "\\b"),
-            0x0C => try json.appendSlice(g_allocator, "\\f"),
-            0x00...0x07, 0x0B, 0x0E...0x1f => {
-                const hex = "0123456789abcdef";
-                try json.appendSlice(g_allocator, "\\u00");
-                try json.append(g_allocator, hex[c >> 4]);
-                try json.append(g_allocator, hex[c & 0xf]);
-            },
-            0x80...0xFF => {
-                // Same UTF-8 rule as jsonEscape: one code point whole, or one
-                // U+FFFD per invalid byte.
-                const seq_len = std.unicode.utf8ByteSequenceLength(c) catch 0;
-                var cp: u21 = 0xFFFD;
-                var width: usize = 1;
-                if (seq_len > 1 and i - 1 + seq_len <= s.len) {
-                    if (std.unicode.utf8Decode(s[i - 1 .. i - 1 + seq_len])) |decoded| {
-                        cp = decoded;
-                        width = seq_len;
-                    } else |_| {}
-                }
-                var enc: [4]u8 = undefined;
-                const enc_len = std.unicode.utf8Encode(cp, &enc) catch 1;
-                try json.appendSlice(g_allocator, enc[0..enc_len]);
-                i += width - 1;
-            },
-            else => try json.append(g_allocator, c),
-        }
-    }
+    return json_escape_mod.jsonEscapeAppend(g_allocator, json, s);
 }
 
 /// Callback for when a font is chosen in the font dialog.

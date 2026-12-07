@@ -166,9 +166,24 @@ pub fn advanceVirtualClock(ns: u64) bool {
 /// duration the guest asked for.
 pub fn pauseOrAdvance(ns: u64) void {
     if (advanceVirtualClock(ns)) return;
-    // Imported here: platform sleeps without touching std.Io, which reads
-    // per-thread TLS and is unsafe inside the compat-mode dispatch handler.
-    @import("platform.zig").sleep(ns);
+    // Raw nanosleep, the platform backend's sleep: std.Io reads per-thread
+    // TLS and is unsafe inside the compat-mode dispatch handler, and a WASM
+    // host has no thread to suspend, so this is a no-op there. Inlined rather
+    // than imported from platform.zig: platform backends alias this module's
+    // Mutex, so importing platform here would close a cycle
+    // (platform -> runtime -> platform).
+    if (comptime @import("builtin").target.cpu.arch.isWasm()) return;
+    if (comptime @import("builtin").target.os.tag == .linux) {
+        var req = std.os.linux.timespec{
+            .sec = @intCast(ns / std.time.ns_per_s),
+            .nsec = @intCast(ns % std.time.ns_per_s),
+        };
+        var rem: std.os.linux.timespec = undefined;
+        while (std.os.linux.nanosleep(&req, &rem) == @backingInt(std.os.linux.E.INTR)) {
+            if (rem.sec == 0 and rem.nsec == 0) break;
+            req = rem;
+        }
+    }
 }
 
 /// Seeded guest randomness: one stream behind every guest-visible random

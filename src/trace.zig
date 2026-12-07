@@ -1,5 +1,5 @@
 const std = @import("std");
-const platform = @import("platform.zig");
+const builtin = @import("builtin");
 const log = @import("log.zig");
 const runtime = @import("runtime.zig");
 const x86_memory = @import("x86/memory.zig");
@@ -77,7 +77,11 @@ pub fn c_span_w(ptr: usize) []const u16 {
 /// On native x86, this is a no-op (guest addresses ARE host addresses).
 /// On WASM, translates through the GuestMemory buffer.
 pub fn addr(guest_addr: usize) usize {
-    if (comptime !platform.is_native) {
+    // `builtin` target check, not platform.is_native: this low-level bridge
+    // is itself imported by platform backends (via compat_thunks), so
+    // importing platform.zig here would close a cycle. The two predicates
+    // agree: is_native is false exactly on WASM targets.
+    if (comptime builtin.target.cpu.arch.isWasm()) {
         return x86_memory.guestToHost(guest_addr);
     }
     return guest_addr;
