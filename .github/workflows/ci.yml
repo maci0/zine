@@ -82,10 +82,23 @@ jobs:
       # The FLTK headers are the one system package the gate needs, and the
       # key names the exact archive the install step below saves, so bumping
       # that version misses this cache instead of reinstalling a stale .deb.
+      # The version is read from the install step's `version=` line, the one
+      # place it is written, so the cache key cannot keep naming the old
+      # .deb after a bump and restore it under the new install.
+      - id: fltk-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^ *version=\([0-9][^ ]*\).*/\1/p' .github/workflows/ci.yml | head -n 1)
+          if [[ -z "$version" ]]; then
+            echo "cannot read the pinned libfltk1.3-dev version from this workflow" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .apt-debs
-          key: fltk-${{ runner.os }}-libfltk1.3-dev_1.3.8-6.1build2
+          key: fltk-${{ runner.os }}-libfltk1.3-dev_${{ steps.fltk-version.outputs.version }}
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ steps.zig-version.outputs.version }}
