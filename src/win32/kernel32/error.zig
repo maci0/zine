@@ -10,45 +10,15 @@ const w32cc = @import("../calling_convention.zig");
 /// layer (`platform/seh_state.zig`) so `platform/native.zig` never imports
 /// this stub module.
 const seh_state = @import("../../platform/seh_state.zig");
+const teb_layout = @import("../teb_layout.zig");
 
-/// Describes an exception.
-pub const EXCEPTION_RECORD = extern struct {
-    ExceptionCode: u32,
-    ExceptionFlags: u32,
-    ExceptionRecord: u32, // pointer
-    ExceptionAddress: u32, // pointer
-    NumberParameters: u32,
-    ExceptionInformation: [15]u32,
-};
-
-/// Contains processor-specific register data.
-pub const CONTEXT = extern struct {
-    ContextFlags: u32,
-    Dr0: u32,
-    Dr1: u32,
-    Dr2: u32,
-    Dr3: u32,
-    Dr6: u32,
-    Dr7: u32,
-    FloatSave: [112]u8, // dummy
-    SegGs: u32,
-    SegFs: u32,
-    SegEs: u32,
-    SegDs: u32,
-    Edi: u32,
-    Esi: u32,
-    Ebx: u32,
-    Edx: u32,
-    Ecx: u32,
-    Eax: u32,
-    Ebp: u32,
-    Eip: u32,
-    SegCs: u32,
-    EFlags: u32,
-    Esp: u32,
-    SegSs: u32,
-    ExtendedRegisters: [512]u8,
-};
+/// Guest exception record / CPU context handed to SEH handlers. Aliases of
+/// the canonical layouts in `win32/teb_layout.zig` (the same types the PEB/
+/// TEB definitions and `seh_state.saved_hw_context` use), so a handler,
+/// the signal-handler stash, and this walk all share one definition instead
+/// of drifting copies with identical field order.
+pub const EXCEPTION_RECORD = teb_layout.EXCEPTION_RECORD;
+pub const CONTEXT = teb_layout.CONTEXT;
 
 /// Represents an entry in the structured exception handling (SEH) chain.
 pub const EXCEPTION_REGISTRATION_RECORD = extern struct {
@@ -281,8 +251,8 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
                 var cpu = x86_cpu.Cpu{};
                 if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
                 if (teb_mod.teb_base_addr != 0) cpu.fs_base = @intCast(teb_mod.teb_base_addr);
-                cpu.esp = except_mod.seh_current_guest_esp;
-                cpu.ebp = except_mod.seh_current_guest_ebp;
+                cpu.esp = seh_state.seh_current_guest_esp;
+                cpu.ebp = seh_state.seh_current_guest_ebp;
                 // cdecl: push args right-to-left, then a halt return address.
                 cpu.push32(0); // dispatcherContext (arg4)
                 cpu.push32(ctx_va); // arg3
@@ -307,7 +277,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
             // On WASM, a host-side _except_handler3 that accepted sets the
             // redirect for the suspended interpreter — stop the walk.
             if (comptime platform.is_wasm) {
-                if (@import("../msvcrt/except.zig").wasm_seh_redirect != null) {
+                if (seh_state.wasm_seh_redirect != null) {
                     if (trace.enable_tracing) trace.print("  WASM SEH redirect set — stopping walk\n", .{});
                     return;
                 }

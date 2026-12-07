@@ -135,9 +135,9 @@ pub fn dispatch(cpu: *Cpu) void {
         // Stash the guest ESP/EBP so RaiseException can run WASM SEH handlers
         // on the app's own stack (this thunk path is how WASM imports dispatch).
         if (comptime !@import("../platform.zig").is_native) {
-            const except_mod = @import("../win32/msvcrt/except.zig");
-            except_mod.seh_current_guest_esp = cpu.esp;
-            except_mod.seh_current_guest_ebp = cpu.ebp;
+            const seh_state = @import("../platform/seh_state.zig");
+            seh_state.seh_current_guest_esp = cpu.esp;
+            seh_state.seh_current_guest_ebp = cpu.ebp;
         }
 
         entry.handler(cpu);
@@ -146,9 +146,9 @@ pub fn dispatch(cpu: *Cpu) void {
         // apply it to this CPU instead of resuming at the import's return
         // address (the catch block continues the app from there).
         if (comptime !@import("../platform.zig").is_native) {
-            const except_mod = @import("../win32/msvcrt/except.zig");
-            if (except_mod.wasm_seh_redirect) |rd| {
-                except_mod.wasm_seh_redirect = null;
+            const seh_state = @import("../platform/seh_state.zig");
+            if (seh_state.wasm_seh_redirect) |rd| {
+                seh_state.wasm_seh_redirect = null;
                 cpu.eip = rd.eip;
                 cpu.esp = rd.esp;
                 cpu.ebp = rd.ebp;

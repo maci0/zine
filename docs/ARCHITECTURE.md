@@ -466,6 +466,7 @@ zine/
 │   ├── platform/
 │   │   ├── native.zig       # Linux-specific implementation
 │   │   ├── signal_context.zig # Host REG indices and glibc-compatible ucontext_t types
+│   │   ├── seh_state.zig    # SEH handoff leaf shared by signal handler, interpreter, stubs
 │   │   └── wasm.zig         # WASM-specific implementation
 │   ├── x86/
 │   │   ├── cpu.zig          # CPU state struct
@@ -538,6 +539,7 @@ zine/
 │   │   ├── desktop_icons.zig # Desktop directory listing and PE icon extraction
 │   │   ├── web_ui.zig       # WebSocket server & HTTP file serving
 │   │   ├── web_asset_paths.zig # The embedded-and-precompressed asset list
+│   │   ├── json_escape.zig  # JSON string escaping for GUI messages (leaf below renderer)
 │   │   ├── fltk_ui.zig      # FLTK native GUI backend
 │   │   ├── fltk_bridge.h/.cpp # C/C++ bridge to FLTK 1.3 widgets
 │   │   ├── app.js           # Frontend JavaScript
