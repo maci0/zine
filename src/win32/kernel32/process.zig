@@ -125,7 +125,10 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
         // the PE loader at arbitrary host files outside the virtual drive.
         const path_utils = @import("../../path_utils.zig");
         var posix_buf: [1024]u8 = undefined;
-        const posix_len = path_utils.toHostPath(name, &posix_buf);
+        // A bare name ("MSDIS110.DLL") goes through the DLL search path, as
+        // on Windows; toHostPath would pin it to the current directory.
+        const has_dir = std.mem.findAny(u8, name, "/\\:") != null;
+        const posix_len = if (has_dir) path_utils.toHostPath(name, &posix_buf) else 0;
         var load_name = if (posix_len > 0) posix_buf[0..posix_len] else name;
 
         // Strip "./" or ".\" prefix — Windows apps use ".\foo.dll" meaning "same dir as me"
