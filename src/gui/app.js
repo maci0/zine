@@ -48,6 +48,17 @@ function setStatus(text, isError, autoHideMs) {
         }, autoHideMs);
     }
 }
+// Canvas input while disconnected used to vanish with no word: the guards
+// below dropped the stroke before it could say why nothing happened. One
+// shared notice, throttled the way the launch notice is, so a drag does not
+// rewrite the status line per event.
+let lastDisconnectedNotice = 0;
+function noteDisconnected(action) {
+    const now = Date.now();
+    if (now - lastDisconnectedNotice < 2000) return;
+    lastDisconnectedNotice = now;
+    setStatus('Not connected. ' + action, true);
+}
 function clearStatus() {
     if (statusHideTimer !== null) { clearTimeout(statusHideTimer); statusHideTimer = null; }
     statusEl.style.display = 'none';
@@ -578,7 +589,10 @@ function launchDesktopItem(name) {
         return;
     }
     ws.send(JSON.stringify({type: 'launch', path: 'Desktop/' + name}));
-    setStatus('Starting ' + name + '…', false, 3000);
+    // No success is promised yet: outside an open file dialog the host
+    // cannot start a second program and answers with an error that replaces
+    // this line. Showing "Starting…" first reads as a hang when it lands.
+    setStatus('Opening ' + name + '…', false, 3000);
 }
 function closeStartMenu() {
     const wasOpen = startMenu.style.display === 'block';
@@ -2272,7 +2286,7 @@ function connect() {
                     );
                     dialogCancel = closeFindDialog;
                     setDialogWidth(isReplace ? 420 : 380);
-                } else if (msg.type === "close_dialog") {
+                } else if (msg.type === "close_dialog" || msg.type === "close_find_dialog") {
                     hideDialog();
                 } else if (msg.type === "set_edit_font") {
                     // Apply font to a child control by hwnd, fallback to #edit-control
@@ -2680,6 +2694,8 @@ window.addEventListener('keydown', (e) => {
     if (e.altKey || e.code.startsWith('F') && !e.ctrlKey) e.preventDefault();
     if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'keydown', key: e.code }));
+    } else if (!e.ctrlKey && !e.altKey && !e.metaKey) {
+        noteDisconnected('The keystroke was not sent.');
     }
 });
 window.addEventListener('keyup', (e) => {
@@ -2704,6 +2720,8 @@ canvas.addEventListener('mousedown', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN) {
         const c = getCanvasCoords(e);
         ws.send(JSON.stringify({ type: 'mousedown', x: c.x, y: c.y, button: e.button }));
+    } else {
+        noteDisconnected('The click was not sent.');
     }
     e.preventDefault();
 });
@@ -2711,6 +2729,8 @@ canvas.addEventListener('mouseup', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN) {
         const c = getCanvasCoords(e);
         ws.send(JSON.stringify({ type: 'mouseup', x: c.x, y: c.y, button: e.button }));
+    } else {
+        noteDisconnected('The click was not released.');
     }
     e.preventDefault();
 });
@@ -2749,6 +2769,8 @@ canvas.addEventListener('wheel', (e) => {
         // WM_MOUSEWHEEL carries the pointer position, so the guest needs it.
         const c = getCanvasCoords(e);
         ws.send(JSON.stringify({ type: 'wheel', delta, x: c.x, y: c.y }));
+    } else {
+        noteDisconnected('Scrolling was not sent.');
     }
     e.preventDefault();
 });
@@ -2765,6 +2787,8 @@ canvas.addEventListener('touchstart', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN && e.touches.length > 0) {
         const c = getTouchCanvasCoords(e.touches[0]);
         ws.send(JSON.stringify({ type: 'mousedown', x: c.x, y: c.y, button: 0 }));
+    } else if (e.touches.length > 0) {
+        noteDisconnected('The touch was not sent.');
     }
     e.preventDefault();
 }, { passive: false });
@@ -2772,6 +2796,8 @@ canvas.addEventListener('touchend', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN && e.changedTouches.length > 0) {
         const c = getTouchCanvasCoords(e.changedTouches[0]);
         ws.send(JSON.stringify({ type: 'mouseup', x: c.x, y: c.y, button: 0 }));
+    } else if (e.changedTouches.length > 0) {
+        noteDisconnected('The touch was not released.');
     }
     e.preventDefault();
 }, { passive: false });

@@ -1419,9 +1419,24 @@ static void find_replace_cb(Fl_Widget*, void*) { find_emit("replace"); }
 static void find_replace_all_cb(Fl_Widget*, void*) { find_emit("replace_all"); }
 static void find_close_cb(Fl_Widget*, void*) { find_emit("close"); }
 
+static Fl_Window* g_find_window = nullptr;
+
+void fltk_close_find_dialog(void) {
+    if (g_find_window) {
+        g_find_window->hide();
+        delete g_find_window;
+        g_find_window = nullptr;
+        g_find_input = nullptr;
+        g_repl_input = nullptr;
+        g_find_match = nullptr;
+        g_find_down = nullptr;
+        g_find_up = nullptr;
+    }
+}
+
 void fltk_open_find_dialog(const char* find_text, const char* replace_text, int is_replace) {
-    static Fl_Window* fw = nullptr;
-    if (fw) { delete fw; fw = nullptr; }
+    if (g_find_window) { delete g_find_window; g_find_window = nullptr; }
+    Fl_Window* fw = nullptr;
     const int W = 360;
     const int H = is_replace ? 190 : 130;
     fw = new Fl_Window(W, H, is_replace ? "Replace" : "Find");
@@ -1469,6 +1484,7 @@ void fltk_open_find_dialog(const char* find_text, const char* replace_text, int 
     }
 
     fw->end();
+    g_find_window = fw;
     fw->set_modal();
     fw->show();
     if (g_find_input) g_find_input->take_focus();

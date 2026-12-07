@@ -10,6 +10,7 @@ const renderer = if (@import("builtin").target.os.tag != .windows) @import("../.
     pub fn openFindDialog(_: []const u8, _: []const u8, _: bool) void {}
     pub fn openPageSetupDialog(_: i32, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32, _: []const u8) void {}
     pub fn closeDialog() void {}
+    pub fn closeFindDialog() void {}
     pub var on_file_uploaded: ?*const fn ([]const u8) void = null;
     pub var on_cancel_dialog: ?*const fn () void = null;
     pub var on_color_selected: ?*const fn (u32) void = null;
@@ -675,7 +676,9 @@ var find_hwnd: usize = 0;
 fn findWriteBackAndNotify(action: []const u8, find_text: []const u8, replace_text: []const u8, match_case: bool, search_down: bool) void {
     if (find_pfr == 0) return;
     if (std.mem.eql(u8, action, "close")) {
-        renderer.closeDialog();
+        // The find dialog's own close, not the modal one: renderer.closeDialog
+        // would drop whatever modal dialog is cached behind it.
+        renderer.closeFindDialog();
         return;
     }
     const pfr = @as([*]u8, @ptrFromInt(trace.addr(find_pfr)));

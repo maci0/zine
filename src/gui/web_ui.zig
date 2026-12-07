@@ -203,6 +203,7 @@ fn replayCachedState(allocator: std.mem.Allocator) void {
         &renderer.icon_json,
         &renderer.desktop_icons_json,
         &renderer.active_dialog,
+        &renderer.active_find_dialog,
         &renderer.active_message_box,
         &renderer.last_window_pos_json,
         &renderer.last_title_json,
@@ -2154,9 +2155,11 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 /// and again for the dialog HTML-sink closure and add_control dedupe
 /// (28052a8, d704568), which left app.js 12 bytes over its limit,
 /// and for frame-coalesced drag/resize writes in the script.
+/// Then again for one shared disconnected-input notice on the canvas
+/// handlers, which used to drop clicks and keys without a word.
 const budget_document: usize = 3 * 1024;
 const budget_stylesheet: usize = 13 * 1024;
-const budget_script: usize = 34 * 1024 + 1024;
+const budget_script: usize = 35 * 1024;
 const budget_van: usize = 2 * 1024;
 /// Ceiling on what a first visit transfers before the UI is interactive, the
 /// sum of the per-asset limits' measured sizes.
