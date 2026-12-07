@@ -150,7 +150,7 @@ pub fn raiseStackLimit() void {
 }
 
 /// Changes the protection of a memory region.
-pub fn mprotect(addr: usize, len: usize, readable: bool, writable: bool, executable: bool) void {
+pub fn mprotect(addr: usize, len: usize, readable: bool, writable: bool, executable: bool) !void {
     _ = addr;
     _ = len;
     _ = readable;

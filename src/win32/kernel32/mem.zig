@@ -42,7 +42,10 @@ pub fn VirtualAlloc(lpAddress: usize, dwSize: usize, flAllocationType: u32, flPr
             const writable = (flProtect & 0x04) != 0 or (flProtect & 0x08) != 0 or
                 (flProtect & 0x40) != 0 or (flProtect & 0x80) != 0;
             if (writable or needs_exec) {
-                platform.mprotect(lpAddress, dwSize, true, writable, needs_exec);
+                platform.mprotect(lpAddress, dwSize, true, writable, needs_exec) catch {
+                    @import("error.zig").SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+                    return 0;
+                };
             }
             if (trace.enable_tracing) trace.print("KERNEL32: VirtualAlloc(COMMIT) -> {x}\n", .{lpAddress});
             return lpAddress;

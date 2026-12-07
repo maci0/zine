@@ -150,8 +150,11 @@ fn report(
     target.run(allocator, input) catch |err| {
         failures.* += 1;
         // The failure itself is already counted and printed; a crash file is
-        // best effort, and nothing after this line can report its absence.
-        saveCrash(io, target.name, input, failures.*) catch {};
+        // best effort, so a write failure is reported here rather than
+        // silently losing the only copy of a failing input.
+        saveCrash(io, target.name, input, failures.*) catch |save_err| {
+            std.debug.print("fuzz: cannot save crashing input for {s} case {d} ({d} bytes): {t}\n", .{ target.name, case_index, input.len, save_err });
+        };
         // The case index and the seed locate the input in the stream: the seed
         // replays the mutations, the index says which one failed. The time
         // budget decides how far the stream runs, so the index, not the wall

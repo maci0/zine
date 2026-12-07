@@ -1076,7 +1076,7 @@ pub fn register(environment: *env.Environment) !void {
 
     // Finalize PE export directory so games that manually parse PE exports
     // (e.g. Europa 1400 TL) can find Direct3DCreate8 in the fake header.
-    environment.finalizeExports("d3d8.dll");
+    try environment.finalizeExports("d3d8.dll");
 }
 
 fn stub_Direct3DCreate8(SDKVersion: u32) callconv(w32cc.WINAPI) usize {

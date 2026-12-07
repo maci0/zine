@@ -112,21 +112,34 @@ fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize,
     b.dependOnDirectoryContents(b.path("src"));
     var matched: usize = 0;
     var total: usize = 0;
-    var src = b.root.openDir(io, "src", .{ .iterate = true }) catch
+    var src = b.root.openDir(io, "src", .{ .iterate = true }) catch |err| {
+        std.debug.print("warning: -Dtest-filter={s} check inconclusive: cannot open src/: {t}\n", .{ filter, err });
         return .{ .matched = 0, .total = 0 };
+    };
     defer src.close(io);
-    var walker = src.walk(gpa) catch return .{ .matched = 0, .total = 0 };
-    while (walker.next(io) catch return .{ .matched = 0, .total = 0 }) |entry| {
+    var walker = src.walk(gpa) catch |err| {
+        std.debug.print("warning: -Dtest-filter={s} check inconclusive: cannot walk src/: {t}\n", .{ filter, err });
+        return .{ .matched = 0, .total = 0 };
+    };
+    while (walker.next(io) catch |err| {
+        std.debug.print("warning: -Dtest-filter={s} check inconclusive after {d} tests scanned: {t}\n", .{ filter, total, err });
+        return .{ .matched = matched, .total = total };
+    }) |entry| {
         if (entry.kind == .directory) b.dependOnDirectoryContents(b.path(b.pathJoin(&.{ "src", entry.path })));
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".zig")) continue;
         b.dependOnFileContents(b.path(b.pathJoin(&.{ "src", entry.path })));
-        const source = src.readFileAlloc(io, entry.path, gpa, .limited(4 << 20)) catch continue;
+        const source = src.readFileAlloc(io, entry.path, gpa, .limited(4 << 20)) catch |err| {
+            std.debug.print("warning: -Dtest-filter={s} check skipped unreadable file {s}: {t}\n", .{ filter, entry.path, err });
+            continue;
+        };
         defer gpa.free(source);
 
         // The path as it precedes a declared name: separators become dots and
         // the extension is dropped.
-        const dotted = gpa.dupe(u8, entry.path[0 .. entry.path.len - ".zig".len]) catch
-            return .{ .matched = 0, .total = 0 };
+        const dotted = gpa.dupe(u8, entry.path[0 .. entry.path.len - ".zig".len]) catch |err| {
+            std.debug.print("warning: -Dtest-filter={s} check inconclusive after {d} tests scanned: {t}\n", .{ filter, total, err });
+            return .{ .matched = matched, .total = total };
+        };
         defer gpa.free(dotted);
         for (dotted, 0..) |c, i| {
             if (c == '/') dotted[i] = '.';

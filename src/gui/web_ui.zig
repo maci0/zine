@@ -180,14 +180,25 @@ fn replayCachedState(allocator: std.mem.Allocator) void {
     // than one per entry and still leaves the sends outside the critical
     // section.
     var updates: std.ArrayList([]const u8) = .empty;
+    defer updates.deinit(allocator);
     // The replay list is capped in renderer; reserve for it once instead of
-    // growing one append at a time.
-    updates.ensureUnusedCapacity(allocator, renderer.MAX_CACHED_CONTROL_UPDATES) catch {};
+    // growing one append at a time. On failure the list has less capacity
+    // than the cap, so entries beyond it are dropped below rather than
+    // appended past the allocation.
+    if (updates.ensureUnusedCapacity(allocator, renderer.MAX_CACHED_CONTROL_UPDATES)) |_| {} else |err| {
+        log.warn("WebUI: replay cache reservation failed: {}", .{err});
+    }
     renderer.cache_mutex.lock();
     for (renderer.cached_control_text_updates.items) |owned| {
         const copy = allocator.dupe(u8, owned) catch continue;
         // The arena is out of room; drop this entry rather than send a
-        // truncated message.
+        // truncated message. Likewise drop it when the reservation failed
+        // and the list is full: appendAssumeCapacity past capacity
+        // corrupts the heap.
+        if (updates.items.len >= updates.capacity) {
+            allocator.free(copy);
+            continue;
+        }
         updates.appendAssumeCapacity(copy);
     }
     renderer.cache_mutex.unlock();
@@ -294,10 +305,15 @@ fn errorFrame(msg: []const u8, buf: []u8) ?[]const u8 {
 
 fn sendError(ws: *std.http.Server.WebSocket, msg: []const u8) void {
     var buf: [max_error_message_len * 6 + 64]u8 = undefined;
-    const json = errorFrame(msg, &buf) orelse return;
+    const json = errorFrame(msg, &buf) orelse {
+        log.warn("WebUI: error frame for '{s}' did not fit its buffer", .{msg});
+        return;
+    };
     ws_write_mutex.lock();
     defer ws_write_mutex.unlock();
-    _ = ws.writeMessage(json, .text) catch {};
+    ws.writeMessage(json, .text) catch |err| {
+        log.warn("WebUI: failed to send error frame ('{s}'): {}", .{ msg, err });
+    };
 }
 
 /// What the status bar shows after a desktop icon or a Start menu entry is

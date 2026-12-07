@@ -685,7 +685,9 @@ pub const Environment = struct {
     /// Build a real PE export directory in the fake header page so games
     /// that manually parse PE exports (instead of GetProcAddress) can find
     /// the registered exports.  Must be called AFTER all exports are registered.
-    pub fn finalizeExports(self: *Environment, dll_name: []const u8) void {
+    /// Fails when the header page cannot be made executable: the thunks
+    /// would fault on first use, so the caller must see the failure.
+    pub fn finalizeExports(self: *Environment, dll_name: []const u8) !void {
         var lower_buf: [256]u8 = undefined;
         var search: []const u8 = dll_name;
         if (dll_name.len <= lower_buf.len) {
@@ -824,7 +826,7 @@ pub const Environment = struct {
         @as(*align(1) u32, @ptrFromInt(base + 0xBC)).* = 40; // Size
 
         // Make the page executable (thunks need to be executable)
-        platform.mprotect(@intCast(base), 4096, true, true, true);
+        try platform.mprotect(@intCast(base), 4096, true, true, true);
     }
 
     /// Resolves an imported function by name from built-in stubs or loaded PE modules.
