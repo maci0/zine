@@ -20,8 +20,8 @@ GUI build itself is still optional. The gate names the package and stops if the
 headers are absent. The `check_scripts` step likewise needs the pinned
 PyYAML from `tests/requirements.txt` importable by the pinned Python —
 install both test dependencies once with
-`python3 -m pip install -r tests/requirements.txt` (hashes are verified
-when `--require-hashes` is passed, as CI does) — and the gate refuses any
+`python3 -m pip install --require-hashes -r tests/requirements.txt`, so the
+sha256 pins in that manifest are enforced as CI enforces them — and the gate refuses any
 other PyYAML version by name. The `check_web` step parses the tracked JavaScript with
 `node --check`, so the gate also needs the Node.js version `.nvmrc` pins
 (exactly, like Zig) on the path. The gate
