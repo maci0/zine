@@ -178,4 +178,12 @@ test "schema selection keeps an exact command name" {
     try std.testing.expect(selected("run", "run"));
     try std.testing.expect(!selected("run", "schema"));
     try std.testing.expect(!selected("schema", "sche"));
+    // A filter longer than the name, a prefix without the space separator,
+    // and a name that merely starts with the filter all miss; only an exact
+    // name or a space-separated subpath selects.
+    try std.testing.expect(!selected("run", "runx"));
+    try std.testing.expect(!selected("run", "ru"));
+    try std.testing.expect(selected("run extra", "run"));
+    try std.testing.expect(!selected("runx", "run"));
+    try std.testing.expect(selected("schema", "schema"));
 }

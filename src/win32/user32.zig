@@ -1301,6 +1301,35 @@ test "calcFrameAdjustments returns correct bounds" {
     try std.testing.expectEqual(@as(i32, SM_CXBORDER + SM_CXEDGE), adj3.right);
     try std.testing.expectEqual(@as(i32, SM_CYBORDER + SM_CYEDGE), adj3.top);
     try std.testing.expectEqual(@as(i32, SM_CYBORDER + SM_CYEDGE), adj3.bottom);
+
+    // 4. No frame, no caption, no menu: zero adjustments. A stray bit must
+    // not invent a border a frameless guest window does not have.
+    const adj0 = calcFrameAdjustments(0, false, 0);
+    try std.testing.expectEqual(@as(i32, 0), adj0.left);
+    try std.testing.expectEqual(@as(i32, 0), adj0.top);
+    try std.testing.expectEqual(@as(i32, 0), adj0.right);
+    try std.testing.expectEqual(@as(i32, 0), adj0.bottom);
+
+    // 5. Scrollbars widen only right/bottom, caption adds only to top.
+    // WS_CAPTION is both caption bits; a single caption bit adds nothing.
+    const adj_scroll = calcFrameAdjustments(WS_VSCROLL | WS_HSCROLL, false, 0);
+    try std.testing.expectEqual(@as(i32, 0), adj_scroll.left);
+    try std.testing.expectEqual(@as(i32, 0), adj_scroll.top);
+    try std.testing.expectEqual(@as(i32, 17), adj_scroll.right);
+    try std.testing.expectEqual(@as(i32, 17), adj_scroll.bottom);
+    const adj_half_caption = calcFrameAdjustments(WS_CAPTION & ~@as(u32, 0x00C00000), false, 0);
+    try std.testing.expectEqual(@as(i32, 0), adj_half_caption.top);
+
+    // 6. WindowEdge and StaticEdge ex-styles stack with ClientEdge widths.
+    const adj_wedge = calcFrameAdjustments(0, false, WS_EX_WINDOWEDGE);
+    try std.testing.expectEqual(@as(i32, SM_CXEDGE), adj_wedge.left);
+    try std.testing.expectEqual(@as(i32, SM_CXEDGE), adj_wedge.right);
+    try std.testing.expectEqual(@as(i32, SM_CYEDGE), adj_wedge.top);
+    try std.testing.expectEqual(@as(i32, SM_CYEDGE), adj_wedge.bottom);
+    const adj_sedge = calcFrameAdjustments(0, false, WS_EX_STATICEDGE);
+    try std.testing.expectEqual(@as(i32, SM_CXBORDER), adj_sedge.left);
+    try std.testing.expectEqual(@as(i32, SM_CYBORDER), adj_sedge.top);
+    try std.testing.expectEqual(@as(i32, SM_CYBORDER), adj_sedge.bottom);
 }
 
 // IsCharAlphaA/W, IsCharAlphaNumericA/W, IsCharLowerA/W, IsCharUpperA/W.
