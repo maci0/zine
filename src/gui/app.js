@@ -1163,9 +1163,12 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0', 'aria-label': siblingCaption(item, allItems) || 'Progress', style: absPos},
             div({class: 'win2k-progress-fill'}));
     }
-    // msctls_trackbar32
+    // msctls_trackbar32. The wrapper carries the trackbar class so the
+    // stylesheet's sunken track and raised thumb reach this slider the way
+    // they already reach the volume slider; inline min-height stays for
+    // the 24px target (WCAG 2.5.8).
     if (cls === 'msctls_trackbar32') {
-        return div({"data-id": item.id, style: absPos + ' display:flex; align-items:center; gap:4px;'},
+        return div({"data-id": item.id, class: 'win2k-trackbar', style: absPos + ' display:flex; align-items:center; gap:4px;'},
             input({type: 'range', min: 0, max: 100, value: 0, 'aria-label': siblingCaption(item, allItems) || 'Slider', 'aria-valuetext': '0', style: 'flex:1; min-height:24px;', oninput: (e) => {
                 e.target.setAttribute('aria-valuetext', e.target.value);
                 const sibling = e.target.parentElement.querySelector('.win2k-trackbar-val');
