@@ -21,6 +21,7 @@ const rc_fuzz = @import("rc.zig");
 const decode_fuzz = @import("decode.zig");
 const pe_icon_fuzz = @import("pe_icon.zig");
 const printf_fmt_fuzz = @import("printf_fmt.zig");
+const path_fuzz = @import("path.zig");
 
 /// Mutations replayed per target in CI. Small enough to keep the unit-test
 /// gate fast, large enough to reach the truncation and boundary paths.
@@ -192,4 +193,19 @@ test "loadstring: a well-formed string table yields its strings" {
     // neighbouring string.
     var narrow: [64]u8 = undefined;
     try testing.expectEqual(@as(usize, 0), resource.loadStringFromImage(image, 0x20, &narrow, narrow.len));
+}
+
+test "fuzz: path seeds and mutations hold the translation contract" {
+    try replay(&path_fuzz.seeds, path_fuzz.harness);
+}
+
+test "path: a well-formed virtual path resolves and escapes reject" {
+    // The mutations only reach the sandbox check if the seeds do, so pin
+    // the mapping the seed corpus is built around.
+    const path_utils = @import("../path_utils.zig");
+    var buf: [256]u8 = undefined;
+    const len = path_utils.virtualPathToDriveC("Desktop/games", &buf);
+    try testing.expectEqualStrings("drive_c/Desktop/games", buf[0..len]);
+    try testing.expectEqual(@as(usize, 0), path_utils.virtualPathToDriveC("../etc/passwd", &buf));
+    try testing.expectEqual(@as(usize, 0), path_utils.virtualPathToDriveC("Desktop/../outside", &buf));
 }

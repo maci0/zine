@@ -1,7 +1,8 @@
 //! In-process fuzzer driver for the untrusted-input parsers, the x86
 //! instruction decoder, the batch interpreter, the PE string-table walk,
 //! the desktop-listing PE icon extractor,
-//! and the MSVCRT printf/scanf formatter.
+//! the MSVCRT printf/scanf formatter,
+//! and the Win32/POSIX path translation.
 //!
 //! Lives at the src/ root so the harness modules under fuzz/ can reach the
 //! parsers with relative imports, the same reason test_root.zig sits here.
@@ -31,6 +32,7 @@ const rc_fuzz = @import("fuzz/rc.zig");
 const decode_fuzz = @import("fuzz/decode.zig");
 const pe_icon_fuzz = @import("fuzz/pe_icon.zig");
 const printf_fmt_fuzz = @import("fuzz/printf_fmt.zig");
+const path_fuzz = @import("fuzz/path.zig");
 
 /// Where failing inputs are written, relative to the working directory.
 const crash_dir = "zig-out/fuzz";
@@ -54,6 +56,7 @@ const targets = [_]Target{
     .{ .name = "decode", .seeds = &decode_fuzz.seeds, .run = decode_fuzz.harness },
     .{ .name = "pe_icon", .seeds = &pe_icon_fuzz.seeds, .run = pe_icon_fuzz.harness },
     .{ .name = "printf_fmt", .seeds = &printf_fmt_fuzz.seeds, .run = printf_fmt_fuzz.harness },
+    .{ .name = "path", .seeds = &path_fuzz.seeds, .run = path_fuzz.harness },
 };
 
 pub fn main(init: std.process.Init) !void {
