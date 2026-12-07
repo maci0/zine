@@ -845,11 +845,12 @@ pub const Environment = struct {
             }
         }
 
-        // Fallback: check PE DLLs loaded from disk
-        if (self.registry.modules.get(search_dll)) |mod| {
-            if (mod.getExport(func_name)) |exported_addr| {
-                return .{ .addr = exported_addr, .param_bytes = 0, .is_native = false };
-            }
+        // Fallback: check PE DLLs loaded from disk (following forwarded
+        // exports to their target module). `getExport` keys the registry by
+        // folded name; `search_dll` is the ASCII-lowercased spelling, which
+        // folds to the same key.
+        if (self.registry.getExport(search_dll, func_name)) |exported_addr| {
+            return .{ .addr = exported_addr, .param_bytes = 0, .is_native = false };
         }
 
         // Windows API set DLLs: redirect api-ms-win-crt-* to MSVCRT.dll

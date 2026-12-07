@@ -323,6 +323,53 @@ fn isDecimalDigit(cp: u21) bool {
     };
 }
 
+/// CT_CTYPE2 bidi classes (winnls.h C2_*). White space folds onto ES.
+const C2_LEFTTORIGHT: u16 = 0x0001;
+const C2_RIGHTTOLEFT: u16 = 0x0002;
+const C2_EUROPENUMBER: u16 = 0x0003;
+const C2_EUROPESEPARATOR: u16 = 0x0004;
+const C2_EUROPESEPARATOR_TERMINATOR: u16 = 0x0005;
+const C2_ARABICNUMBER: u16 = 0x0006;
+const C2_COMMONNUMBERSEPARATOR: u16 = 0x0007;
+const C2_NONSPACINGMARK: u16 = 0x0008;
+const C2_POPDIRFORMAT: u16 = 0x0009;
+
+fn getCharBidiClass(ch: u16) u16 {
+    if (ch >= 0xD800 and ch < 0xE000) return 0;
+    if (unicase.isAlphabetic(ch)) {
+        if ((ch >= 0x0590 and ch <= 0x05FF) or (ch >= 0x0600 and ch <= 0x06FF) or (ch >= 0x0750 and ch <= 0x077F) or (ch >= 0x08A0 and ch <= 0x08FF) or (ch >= 0xFB1D and ch <= 0xFDFF) or (ch >= 0xFE70 and ch <= 0xFEFF)) return C2_RIGHTTOLEFT;
+        return C2_LEFTTORIGHT;
+    }
+    if (ch >= '0' and ch <= '9') return C2_EUROPENUMBER;
+    if (ch >= 0x0660 and ch <= 0x0669) return C2_ARABICNUMBER;
+    if (isDecimalDigit(ch)) return C2_EUROPENUMBER;
+    if (isUnicodeSpace(ch)) return C2_EUROPESEPARATOR;
+    return switch (ch) {
+        '+', '-' => C2_EUROPESEPARATOR,
+        '.', ',' => C2_COMMONNUMBERSEPARATOR,
+        '#', '$', '%', '@', 0x00A2...0x00A5, 0x20A0...0x20BF => C2_EUROPESEPARATOR_TERMINATOR,
+        0x0300...0x036F, 0x0483...0x0489, 0x0591...0x05BD, 0x05BF, 0x05C1...0x05C2, 0x05C4...0x05C7, 0x0610...0x061A, 0x064B...0x065F, 0x0670, 0x06D6...0x06DC, 0x06DF...0x06E4, 0x06E7...0x06E8, 0x06EA...0x06ED => C2_NONSPACINGMARK,
+        0x202A...0x202E => C2_POPDIRFORMAT,
+        else => C2_LEFTTORIGHT,
+    };
+}
+
+/// CT_CTYPE3 layers a category flag (winnls.h C3_*) over the CT_CTYPE1 bits.
+const C3_KATAKANA: u32 = 0x00010000;
+const C3_HIRAGANA: u32 = 0x00020000;
+const C3_HALFWIDTHKATAKANA: u32 = 0x00040000;
+const C3_FULLWIDTH: u32 = 0x00080000;
+
+fn getCharType3(ch: u16) u32 {
+    const base: u32 = getCharTypeW(ch);
+    if (ch >= 0xD800 and ch < 0xE000) return base;
+    if (ch >= 0x30A1 and ch <= 0x30FA) return base | C3_KATAKANA;
+    if (ch >= 0x3041 and ch <= 0x3096) return base | C3_HIRAGANA;
+    if (ch >= 0xFF66 and ch <= 0xFF9D) return base | C3_HALFWIDTHKATAKANA;
+    if ((ch >= 0xFF01 and ch <= 0xFF60) or (ch >= 0xFFE0 and ch <= 0xFFE6)) return base | C3_FULLWIDTH;
+    return base;
+}
+
 fn getCharTypeW(ch: u16) u16 {
     // A surrogate half is not a character at all: Windows reports it with no
     // flags set for the unit, rather than as a letter.
@@ -397,12 +444,22 @@ pub fn GetStringTypeW(dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType:
     const src = @as([*]const u16, @ptrFromInt(trace.addr(lpSrcStr)));
     const out = @as([*]u16, @ptrFromInt(trace.addr(lpCharType)));
 
-    // CT_CTYPE1 = 1, CT_CTYPE2 = 2, CT_CTYPE3 = 4
-    if (dwInfoType == 1) {
-        for (0..len) |i| out[i] = getCharTypeW(src[i]);
-    } else {
-        // Types 2/3 are less commonly needed; zero-fill for now
-        for (0..len) |i| out[i] = 0;
+    // CT_CTYPE1 = 1, CT_CTYPE2 = 2, CT_CTYPE3 = 4. Type 3's flags exceed a
+    // u16, so its writes truncate to the low word exactly as the guest's
+    // WORD buffer does; the full classification is in `getCharType3`.
+    switch (dwInfoType) {
+        1 => {
+            for (0..len) |i| out[i] = getCharTypeW(src[i]);
+        },
+        2 => {
+            for (0..len) |i| out[i] = getCharBidiClass(src[i]);
+        },
+        4 => {
+            for (0..len) |i| out[i] = @truncate(getCharType3(src[i]));
+        },
+        else => {
+            for (0..len) |i| out[i] = 0;
+        },
     }
     return 1;
 }
@@ -420,14 +477,23 @@ pub fn GetStringTypeA(dwInfoType: u32, lpSrcStr: usize, cchSrc: i32, lpCharType:
     const src = @as([*]const u8, @ptrFromInt(trace.addr(lpSrcStr)));
     const out = @as([*]u16, @ptrFromInt(trace.addr(lpCharType)));
 
-    if (dwInfoType == 1) {
-        // The A string is CP1252 bytes, not code points: byte 0x93 is a
-        // quotation mark (U+201C) and 0xA0 is a no-break space, neither of
-        // which the byte value names. Decode through the code page first,
-        // as MultiByteToWideChar does.
-        for (0..len) |i| out[i] = getCharTypeW(@truncate(ansi.byteToCodepoint(src[i])));
-    } else {
-        for (0..len) |i| out[i] = 0;
+    // The A string is CP1252 bytes, not code points: byte 0x93 is a
+    // quotation mark (U+201C) and 0xA0 is a no-break space, neither of
+    // which the byte value names. Decode through the code page first,
+    // as MultiByteToWideChar does.
+    switch (dwInfoType) {
+        1 => {
+            for (0..len) |i| out[i] = getCharTypeW(@truncate(ansi.byteToCodepoint(src[i])));
+        },
+        2 => {
+            for (0..len) |i| out[i] = getCharBidiClass(@truncate(ansi.byteToCodepoint(src[i])));
+        },
+        4 => {
+            for (0..len) |i| out[i] = @truncate(getCharType3(@truncate(ansi.byteToCodepoint(src[i]))));
+        },
+        else => {
+            for (0..len) |i| out[i] = 0;
+        },
     }
     return 1;
 }
@@ -1506,4 +1572,23 @@ test "WideCharToMultiByte CP_UTF8 encodes without splitting sequences" {
     const k = WideCharToMultiByte(65001, 0, @intFromPtr(&lone), -1, @intFromPtr(&dst2), dst2.len, null, null);
     try testing.expectEqual(@as(i32, 6), k);
     try testing.expectEqualSlices(u8, &.{ 'a', 0xEF, 0xBF, 0xBD, 'b', 0 }, dst2[0..6]);
+}
+
+test "GetStringType CT_CTYPE2 and CT_CTYPE3 classify from the CT_CTYPE1 tables" {
+    try testing.expectEqual(C2_LEFTTORIGHT, getCharBidiClass('A'));
+    try testing.expectEqual(C2_LEFTTORIGHT, getCharBidiClass(0x0061));
+    try testing.expectEqual(C2_RIGHTTOLEFT, getCharBidiClass(0x05D0));
+    try testing.expectEqual(C2_RIGHTTOLEFT, getCharBidiClass(0x0627));
+    try testing.expectEqual(C2_EUROPENUMBER, getCharBidiClass('0'));
+    try testing.expectEqual(C2_ARABICNUMBER, getCharBidiClass(0x0660));
+    try testing.expectEqual(C2_EUROPENUMBER, getCharBidiClass(0x06F0));
+    try testing.expectEqual(C2_EUROPESEPARATOR, getCharBidiClass('+'));
+    try testing.expectEqual(C2_COMMONNUMBERSEPARATOR, getCharBidiClass('.'));
+    try testing.expectEqual(C2_EUROPESEPARATOR_TERMINATOR, getCharBidiClass('$'));
+    try testing.expectEqual(@as(u16, 0), getCharBidiClass(0xD83D));
+    try testing.expect((getCharType3(0x30A2) & C3_KATAKANA) != 0);
+    try testing.expect((getCharType3(0x3042) & C3_HIRAGANA) != 0);
+    try testing.expect((getCharType3(0xFF66) & C3_HALFWIDTHKATAKANA) != 0);
+    try testing.expect((getCharType3(0xFF21) & C3_FULLWIDTH) != 0);
+    try testing.expectEqual(@as(u32, C1_UPPER | C1_XDIGIT | C1_ALPHA | C1_DEFINED), getCharType3('A'));
 }
