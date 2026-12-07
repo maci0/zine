@@ -1453,6 +1453,9 @@ function connect() {
                     }
                 } else if (msg.type === "add_control") {
                     const ctrlContainer = getOrCreateControlsContainer();
+                    // Replays stack a duplicate per id; drop the live one.
+                    const prior = controlById(msg.id);
+                    if (prior) prior.remove();
                     const added = DialogControl({
                         id: msg.id, x: msg.x, y: msg.y, cx: msg.cx, cy: msg.cy,
                         style: msg.style, class: msg.class, text: msg.text || ''
