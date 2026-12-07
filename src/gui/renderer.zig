@@ -214,8 +214,43 @@ pub fn setEditTextFromSlice(text: []const u8) void {
     setEditTextFromSliceLocked(text);
 }
 
+/// Test/fuzz hook: installs the cache allocator without bringing up a
+/// backend (framebuffer, sockets), and reports the previous one so callers
+/// can restore it. Production paths use `init`.
+pub fn swapAllocatorForTest(allocator: std.mem.Allocator) ?std.mem.Allocator {
+    // Null reports "no allocator was installed", so callers skip restores
+    // that would dereference the undefined value init() never set.
+    const previous: ?std.mem.Allocator = if (g_allocator_ready) g_allocator else null;
+    g_allocator = allocator;
+    g_allocator_ready = true;
+    return previous;
+}
+
+/// Restores the allocator `swapAllocatorForTest` displaced (null leaves the
+/// current one installed and the cache unready again).
+pub fn restoreAllocatorForTest(previous: ?std.mem.Allocator) void {
+    if (previous) |allocator| {
+        g_allocator = allocator;
+        g_allocator_ready = true;
+    } else {
+        g_allocator_ready = false;
+    }
+}
+
+/// Frees the edit cache buffer allocated with `allocator` and resets it to
+/// empty. Tests/fuzz restore state through this so no allocation outlives
+/// the allocator that grew it.
+pub fn clearEditText(allocator: std.mem.Allocator) void {
+    edit_text_mutex.lock();
+    defer edit_text_mutex.unlock();
+    if (edit_text_data_cap > 0) allocator.free(edit_text_data.ptr[0..edit_text_data_cap]);
+    edit_text_data = &[_]u8{};
+    edit_text_data_cap = 0;
+}
+
 /// `setEditTextFromSlice` with `edit_text_mutex` already held.
 fn setEditTextFromSliceLocked(text: []const u8) void {
+    if (!g_allocator_ready) return;
     const needed = text.len + 1; // +1 for null terminator
     if (needed > edit_text_data_cap) {
         // Grow buffer
