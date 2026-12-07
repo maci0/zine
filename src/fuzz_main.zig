@@ -31,6 +31,7 @@
 //! input buffer and PRNG stream per worker, so parallelism changes how
 //! many inputs fit in a window, never which contract is judged.
 
+const builtin = @import("builtin");
 const std = @import("std");
 const fuzz_options = @import("fuzz_options");
 const mutation = @import("fuzz/mutation.zig");
@@ -106,7 +107,7 @@ pub fn main(init: std.process.Init) !void {
     };
 
     const seed = try seed_source.fromEnv(init.environ_map.get("ZINE_FUZZ_SEED"));
-    std.debug.print("fuzz: seed 0x{x}\n", .{seed});
+    std.debug.print("fuzz: seed 0x{x} optimize={s}\n", .{ seed, @tagName(builtin.mode) });
 
     // The serial target runs alone (see the file header); every other
     // target is picked up by the pool. Splitting by thread-safety here

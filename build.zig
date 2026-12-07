@@ -836,11 +836,13 @@ pub fn build(b: *std.Build) void {
         "optimize",
         "Prioritize performance, safety, or binary size (default: safe)",
     );
-    const optimize = optimize_opt orelse switch (b.graph.release_mode) {
-        .off, .any, .safe => std.lang.Optimize.safe,
-        .fast => std.lang.Optimize.fast,
-        .small => std.lang.Optimize.small,
+    const release_opt: ?std.lang.Optimize = switch (b.graph.release_mode) {
+        .off, .any => null,
+        .safe => .safe,
+        .fast => .fast,
+        .small => .small,
     };
+    const optimize = optimize_opt orelse release_opt orelse .safe;
     const cli_test_step = b.step("test-cli", "Check native and wasm32 CLI output (wasm32 requires wasmtime)");
 
     const archs_to_build: []const std.Target.Cpu.Arch = if (build_all)
@@ -938,7 +940,7 @@ pub fn build(b: *std.Build) void {
             // plain-install paths share one compile.
             if (a == .x86 and !build_all) {
                 const run_step = b.step("run", "Run the app (without installing; defaults to -Doptimize=debug)");
-                const run_optimize = optimize_opt orelse std.lang.Optimize.debug;
+                const run_optimize = optimize_opt orelse release_opt orelse std.lang.Optimize.debug;
                 const run_exe = if (run_optimize == optimize) exe else blk: {
                     const run_target = b.resolveTargetQuery(queryForArch(a));
                     const run_toml = b.dependency("toml", .{ .target = run_target, .optimize = run_optimize });
@@ -1165,8 +1167,10 @@ pub fn build(b: *std.Build) void {
     // a handful of tests, so it defaults to debug (measured cold: 3 s vs 39 s
     // for the safe compile of the same binary). An unfiltered run is the
     // gate, and keeps the shipped mode so tests whose behavior differs under
-    // optimization still meet it. `-Doptimize=` overrides either default.
-    const test_optimize = optimize_opt orelse if (test_filter != null) .debug else optimize;
+    // optimization still meet it. `-Doptimize=` and `--release=` override
+    // either default, so an explicit release request never silently runs
+    // debug bytes.
+    const test_optimize = optimize_opt orelse release_opt orelse if (test_filter != null) .debug else optimize;
     const toml_test_dep = b.dependency("toml", .{
         .target = b.graph.host,
         .optimize = test_optimize,
@@ -1255,14 +1259,17 @@ pub fn build(b: *std.Build) void {
     // -----------------------------------------------------------------------
     const fuzz_step = b.step("fuzz", "Fuzz the PE header, menu, dialog, and icon parsers, the string-table, resource, and export walks, the batch interpreter, the x86 decoder, the MSVCRT printf/scanf formatter, the WebSocket JSON dispatch, and the path translation and the reverse base-relocation walk");
     const fuzz_seconds = b.option(u32, "fuzz-seconds", "Seconds each fuzz target runs") orelse 10;
+    // Debug keeps the safety checks (integer overflow, bounds) that a
+    // Release fuzzer would drop, so it stays the default. An explicit
+    // -Doptimize=/--release= selects that mode instead, so a timed fuzz
+    // run never silently measures debug bytes.
+    const fuzz_optimize = optimize_opt orelse release_opt orelse .debug;
     const fuzz_exe = b.addExecutable(.{
         .name = "zine-fuzz",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/fuzz_main.zig"),
             .target = b.graph.host,
-            // Debug keeps the safety checks (integer overflow, bounds) that a
-            // Release fuzzer would drop.
-            .optimize = .debug,
+            .optimize = fuzz_optimize,
         }),
     });
     const fuzz_build_options = b.addOptions();
