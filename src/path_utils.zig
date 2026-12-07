@@ -32,13 +32,32 @@ pub var current_directory_mutex: runtime.Mutex = .{};
 
 /// Replaces the virtual current directory. The length and the bytes are
 /// published together so a reader never sees a new length over old bytes.
+/// An overlong path is cut on a UTF-8 code point boundary (through
+/// truncateUtf8, like every other fixed-size text store), never mid-way
+/// through a character, so the stored directory stays decodable.
 pub fn setCurrentDirectory(path: []const u8) void {
-    const copy_len = @min(path.len, current_directory.len - 1);
+    const copy_len = text_utils.truncateUtf8(path, current_directory.len - 1).len;
     current_directory_mutex.lock();
     defer current_directory_mutex.unlock();
     @memcpy(current_directory[0..copy_len], path[0..copy_len]);
     current_directory[copy_len] = 0;
     current_directory_len = copy_len;
+}
+
+/// Lowercase the filename portion of `buf[0..len]` in place by Unicode
+/// code point, returning the new length (folding never grows a name:
+/// U+1E9E and U+212B fold to shorter UTF-8, everything else keeps its
+/// length). This is the fallback several file stubs try after the exact
+/// spelling fails; folding per code point through foldKeyUtf8 makes
+/// "CAF\\u{C9}.TXT" reach "caf\\u{E9}.txt" where ASCII byte folding cannot.
+/// Invalid UTF-8 folds its ASCII bytes, matching foldKeyUtf8.
+pub fn foldFilenameInPlace(buf: []u8, len: usize) usize {
+    var last_slash: usize = 0;
+    for (0..len) |i| {
+        if (buf[i] == '/') last_slash = i + 1;
+    }
+    const folded = text_utils.foldKeyUtf8(buf[last_slash..len], buf[last_slash..len]);
+    return last_slash + folded.len;
 }
 
 /// Copies the virtual current directory out. The caller gets its own storage,
@@ -971,19 +990,19 @@ pub fn tryCaseInsensitiveResolve(path: []const u8, buf: []u8) ?[]const u8 {
 
     var iter = dir.iterate();
     while (iter.next(runtime.io()) catch null) |entry| {
-        if (entry.name.len == filename.len) {
-            if (filenameEqlIgnoreCase(entry.name, filename)) {
-                if (found_slash) {
-                    const total = resolved_dir_len + 1 + entry.name.len;
-                    if (total > buf.len) return null;
-                    @memcpy(buf[0..resolved_dir_len], resolved_dir[0..resolved_dir_len]);
-                    buf[resolved_dir_len] = '/';
-                    @memcpy(buf[resolved_dir_len + 1 .. total], entry.name);
-                    return buf[0..total];
-                } else {
-                    @memcpy(buf[0..entry.name.len], entry.name);
-                    return buf[0..entry.name.len];
-                }
+        // No byte-length pre-check: an NFC name and its NFD spelling differ
+        // in byte length, and filenameEqlIgnoreCase already handles it.
+        if (filenameEqlIgnoreCase(entry.name, filename)) {
+            if (found_slash) {
+                const total = resolved_dir_len + 1 + entry.name.len;
+                if (total > buf.len) return null;
+                @memcpy(buf[0..resolved_dir_len], resolved_dir[0..resolved_dir_len]);
+                buf[resolved_dir_len] = '/';
+                @memcpy(buf[resolved_dir_len + 1 .. total], entry.name);
+                return buf[0..total];
+            } else {
+                @memcpy(buf[0..entry.name.len], entry.name);
+                return buf[0..entry.name.len];
             }
         }
     }
@@ -1074,6 +1093,7 @@ fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8
 
     var ent_buf: [4096]u8 align(8) = undefined;
     var matched_name: [256]u8 = undefined;
+    var matched_len: usize = 0;
     var matched = false;
     while (true) {
         const n_rc = linux.getdents64(@intCast(fd), &ent_buf, ent_buf.len);
@@ -1089,8 +1109,9 @@ fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8
             const rec_end = pos + d.reclen;
             const name = std.mem.sliceTo(ent_buf[pos + @offsetOf(linux.dirent64, "name") .. rec_end], 0);
             pos = rec_end;
-            if (name.len == filename.len and filenameEqlIgnoreCase(name, filename)) {
+            if (filenameEqlIgnoreCase(name, filename)) {
                 @memcpy(matched_name[0..name.len], name);
+                matched_len = name.len;
                 matched = true;
                 break;
             }
@@ -1100,17 +1121,20 @@ fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8
     _ = linux.close(@intCast(fd));
     if (!matched) return null;
 
+    // The matched name keeps its own byte length: an NFD query and the NFC
+    // name on disk differ in length, and copying the query length would
+    // truncate the name or read stale bytes past it.
     if (found_slash) {
-        const total = dir_len + 1 + filename.len;
+        const total = dir_len + 1 + matched_len;
         if (total > buf.len) return null;
         @memcpy(buf[0..dir_len], dir_buf[0..dir_len]);
         buf[dir_len] = '/';
-        @memcpy(buf[dir_len + 1 .. total], matched_name[0..filename.len]);
+        @memcpy(buf[dir_len + 1 .. total], matched_name[0..matched_len]);
         return buf[0..total];
     }
-    if (filename.len > buf.len) return null;
-    @memcpy(buf[0..filename.len], matched_name[0..filename.len]);
-    return buf[0..filename.len];
+    if (matched_len > buf.len) return null;
+    @memcpy(buf[0..matched_len], matched_name[0..matched_len]);
+    return buf[0..matched_len];
 }
 
 test "case-insensitive resolution includes parent directories" {
@@ -1128,4 +1152,50 @@ test "case-insensitive resolution includes parent directories" {
     try testing.expect(std.mem.endsWith(u8, resolved, "/Data/Nested/A_Geb.dat"));
     var short: [4]u8 = undefined;
     try testing.expect(tryCaseInsensitiveResolve(path, &short) == null);
+}
+
+test "foldFilenameInPlace folds the final component per code point" {
+    var buf: [32]u8 = undefined;
+    const path = "drive_c/CAF\u{00C9}.TXT";
+    @memcpy(buf[0..path.len], path);
+    const len = foldFilenameInPlace(&buf, path.len);
+    try testing.expectEqualStrings("drive_c/caf\u{00E9}.txt", buf[0..len]);
+    // Shrinking folds (capital sharp s) return the shorter length.
+    const sharp = "X/\u{1E9E}.TXT";
+    @memcpy(buf[0..sharp.len], sharp);
+    const slen = foldFilenameInPlace(&buf, sharp.len);
+    try testing.expectEqualStrings("X/\u{00DF}.txt", buf[0..slen]);
+}
+
+test "setCurrentDirectory truncates on a code point boundary" {
+    defer setCurrentDirectory("C:\\");
+    // Fill the store so the cut lands inside a two-byte character: the
+    // stored prefix must stay valid UTF-8 and end before that character.
+    var long: [current_directory.len + 8]u8 = undefined;
+    @memset(long[0..], 'a');
+    // A two-byte character straddling the len-1 cut: lead byte at len-2.
+    long[current_directory.len - 2] = 0xC3;
+    long[current_directory.len - 1] = 0xA9;
+    long[current_directory.len] = 'b';
+    setCurrentDirectory(&long);
+    var out: [current_directory.len]u8 = undefined;
+    const n = copyCurrentDirectory(&out);
+    _ = try std.unicode.Utf8View.init(out[0..n]);
+    try testing.expect(n < current_directory.len - 1);
+    try testing.expectEqual(@as(u8, 'a'), out[n - 1]);
+}
+
+test "tryCaseInsensitiveResolve matches NFD query to NFC filename" {
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const io = runtime.io();
+    try tmp_dir.dir.writeFile(io, .{ .sub_path = "caf\u{00E9}.txt", .data = "x" });
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp_dir.dir.realPath(io, &dir_buf);
+    const abs_dir = dir_buf[0..dir_len];
+    var buf: [1024]u8 = undefined;
+    var query_buf: [1024]u8 = undefined;
+    const query = try std.mem.print(&query_buf, "{s}/cafe\u{0301}.txt", .{abs_dir});
+    const resolved = tryCaseInsensitiveResolve(query, &buf) orelse return error.TestUnexpectedResult;
+    try testing.expect(std.mem.endsWith(u8, resolved, "/caf\u{00E9}.txt"));
 }

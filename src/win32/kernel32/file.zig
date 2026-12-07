@@ -192,13 +192,7 @@ pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32
 
         var rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), flags, 0o666);
         if (rc < 0) {
-            var last_slash: usize = 0;
-            for (0..len) |i| {
-                if (fixed_path[i] == '/') last_slash = i + 1;
-            }
-            for (last_slash..len) |i| {
-                fixed_path[i] = std.ascii.toLower(fixed_path[i]);
-            }
+            fixed_path[path_utils.foldFilenameInPlace(&fixed_path, len)] = 0;
             rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), flags, 0o666);
         }
         if (rc >= 0) return @as(usize, @intCast(rc));
@@ -214,13 +208,7 @@ pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32
         if (rc >= 0) return @as(usize, @intCast(rc));
 
         // Try lowercase name RDWR
-        var last_slash: usize = 0;
-        for (0..len) |i| {
-            if (fixed_path[i] == '/') last_slash = i + 1;
-        }
-        for (last_slash..len) |i| {
-            fixed_path[i] = std.ascii.toLower(fixed_path[i]);
-        }
+        fixed_path[path_utils.foldFilenameInPlace(&fixed_path, len)] = 0;
 
         rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), O_RDWR, 0);
         if (rc >= 0) return @as(usize, @intCast(rc));
@@ -726,14 +714,8 @@ fn deleteFileWin32(name: []const u8) i32 {
 
     if (!host_io.deleteFilePosix(fixed_path[0..len])) {
         // Try case-insensitive: lowercase the filename portion
-        var last_slash: usize = 0;
-        for (0..len) |i| {
-            if (fixed_path[i] == '/') last_slash = i + 1;
-        }
-        for (last_slash..len) |i| {
-            fixed_path[i] = std.ascii.toLower(fixed_path[i]);
-        }
-        if (!host_io.deleteFilePosix(fixed_path[0..len])) return 0;
+        const folded_len = path_utils.foldFilenameInPlace(&fixed_path, len);
+        if (!host_io.deleteFilePosix(fixed_path[0..folded_len])) return 0;
     }
     return 1; // TRUE
 }

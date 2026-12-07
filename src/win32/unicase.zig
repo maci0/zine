@@ -65,7 +65,14 @@ pub fn toUpper(c: u16) u16 {
     if (c >= 0xE0 and c <= 0xFE and c != 0xF7) return c - 0x20;
     if (c == 0xFF) return 0x178;
 
+    if (c == 0x0131) return 'I'; // dotless i
+    if (c == 0x017F) return 'S'; // long s
     if (c == 0x04C2) return 0x04C1; // yo
+    // Armenian lowercase letters pair with capitals 0x30 below.
+    if (c >= 0x0561 and c <= 0x0586) return c - 0x30;
+    // Cherokee small letters: U+AB70.. and U+13F8.. pair upward.
+    if (c >= 0xAB70 and c <= 0xABBF) return c - 0x97D0;
+    if (c >= 0x13F8 and c <= 0x13FC) return c - 8;
     if (c >= 0x0100 and c <= 0x017E) {
         if (c == 0x0130 or c == 0x0131 or c == 0x0138 or c == 0x0149) return c;
         return pairedCase(c) orelse c;
@@ -87,6 +94,10 @@ pub fn toUpper(c: u16) u16 {
     if (c >= 0x0430 and c <= 0x044F) return c - 0x20;
     if (c >= 0x0450 and c <= 0x045F) return c - 0x50;
     if (c >= 0x0460 and c <= 0x052F) return pairedCase(c) orelse c;
+
+    // Cherokee capitals pair downward across blocks.
+    if (c >= 0x13A0 and c <= 0x13EF) return c + 0x97D0;
+    if (c >= 0x13F0 and c <= 0x13F4) return c + 8;
 
     return c;
 }
@@ -119,6 +130,15 @@ pub fn toLower(c: u16) u16 {
     if (c >= 0x0400 and c <= 0x040F) return c + 0x50;
     if (c >= 0x0460 and c <= 0x052F) return pairedCase(c) orelse c;
 
+    if (c == 0x1E9E) return 0x00DF; // capital sharp s
+    if (c == 0x212A) return 'k'; // Kelvin sign
+    if (c == 0x212B) return 0x00E5; // Angstrom sign
+    // Armenian capitals pair with lowercase 0x30 above.
+    if (c >= 0x0531 and c <= 0x0556) return c + 0x30;
+    // Cherokee capitals pair downward across blocks.
+    if (c >= 0x13A0 and c <= 0x13EF) return c + 0x97D0;
+    if (c >= 0x13F0 and c <= 0x13F4) return c + 8;
+
     return c;
 }
 
@@ -126,7 +146,17 @@ pub fn toLower(c: u16) u16 {
 /// not symmetric for every character (German sharp s uppercases to two code
 /// points), so comparing the lowercase forms is the stable direction; an
 /// unpaired uppercase code unit keeps its own value.
+///
+/// Three code points fold onto a partner the simple lowercase mapping does
+/// not reach, so a caseless comparison would split one letter in two:
+/// final sigma (U+03C2 folds to U+03C3, while its simple lowercase is
+/// itself), long s (U+017F folds to `s`) and script capital B (U+212C
+/// folds to `b`). They stay out of `toLower` because the classification
+/// helpers read `toLower(c) == c` as "already lowercase".
 pub fn foldKey(c: u16) u16 {
+    if (c == 0x03C2) return 0x03C3;
+    if (c == 0x017F) return 's';
+    if (c == 0x212C) return 'b';
     return toLower(c);
 }
 
@@ -396,4 +426,30 @@ test "the Turkish mapping leaves every other letter alone" {
             }
         }
     }
+}
+
+test "foldKey unifies sigma forms, sharp s capital and sign letters" {
+    try testing.expectEqual(@as(u16, 0x03C3), foldKey(0x03A3));
+    try testing.expectEqual(@as(u16, 0x03C3), foldKey(0x03C2));
+    try testing.expectEqual(@as(u16, 0x03C3), foldKey(0x03C3));
+    try testing.expectEqual(@as(u16, 0x00DF), foldKey(0x1E9E));
+    try testing.expectEqual(@as(u16, 0x00DF), foldKey(0x00DF));
+    try testing.expectEqual(@as(u16, 'k'), foldKey(0x212A));
+    try testing.expectEqual(@as(u16, 0x00E5), foldKey(0x212B));
+    try testing.expectEqual(@as(u16, 's'), foldKey(0x017F));
+    try testing.expectEqual(@as(u16, 's'), foldKey('S'));
+    try testing.expectEqual(@as(u16, 'b'), foldKey(0x212C));
+    // The simple mappings themselves keep their Unicode meanings.
+    try testing.expectEqual(@as(u16, 0x03C2), toLower(0x03C2));
+    try testing.expectEqual(@as(u16, 0x00DF), toLower(0x1E9E));
+}
+
+test "Armenian and Cherokee pairs map both ways" {
+    try testing.expectEqual(@as(u16, 0x0561), toLower(0x0531));
+    try testing.expectEqual(@as(u16, 0x0531), toUpper(0x0561));
+    try testing.expectEqual(@as(u16, 0xAB70), toLower(0x13A0));
+    try testing.expectEqual(@as(u16, 0x13A0), toUpper(0xAB70));
+    try testing.expectEqual(@as(u16, 0x13F8), toLower(0x13F0));
+    try testing.expectEqual(@as(u16, 'I'), toUpper(0x0131));
+    try testing.expectEqual(@as(u16, 'S'), toUpper(0x017F));
 }
