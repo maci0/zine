@@ -46,6 +46,7 @@ promise between versions, so a breaking change takes the next minor.
 
 #### Fixed
 
+- The local test-dependency install documented in `AGENTS.md` and `CONTRIBUTING.md` now carries `--require-hashes`, so the sha256 pins in `tests/requirements.txt` are enforced locally as they are in CI instead of only when a reader passed the flag themselves; the SBOM's vendored VanJS entry now uses a `generic` purl instead of `npm`, since the repackaged bytes match no published npm artifact for a scanner to verify against.
 - `UuidCreate` no longer reports success over stale bytes when the host entropy source fails: `guestRandomBytes` reports failure, the stub zeroes the UUID buffer and returns `RPC_S_UUID_LOCAL_ONLY` (1824), and a null UUID pointer returns the same failure instead of a silent no-op success. Directory-iteration failures in module search, case-insensitive path resolution, and `FindFirstFile` now log the directory and cause instead of reading as end-of-directory, a case-variant module-search directory closes on allocation failure instead of leaking its descriptor, and an `@response-file` trace dump logs open/read failures instead of dropping them.
 - The gate's `shellcheck` and `readelf` (binutils) are now pinned exactly like `zig`/`node`/`python3`: CI installs them from SHA-512-verified pinned `.deb` archives instead of the runner image's ambient copies, and `tests/check.sh` refuses any other installed package version (read from the install step's `version=` lines, the one declaration), so a runner-image change cannot change what `check_shell` or `hardening` accept under a commit.
 - `sscanf` signed conversions now yield the exact minimum for an exact-magnitude input (`%d` of `-2147483648` is `LONG_MIN`, not one past it), `EM_GETTEXTEX` with a zero `cb` in its `GETTEXTEX` copies nothing instead of underflowing the copy bound and writing the whole edit text plus a NUL past the guest buffer, and `GetLocalTime` on a pre-epoch host clock reports the floor date and millisecond (1969-12-31 23:59:59.999 for -1 ms) instead of the epoch date with the fields disagreeing by a second.
@@ -951,6 +952,11 @@ sudo apt install libfltk1.3-dev libx11-dev libxext-dev libxft-dev \
     libfontconfig1-dev libxinerama-dev libxcursor-dev libxrender-dev \
     libxfixes-dev
 ```
+
+CI installs the pinned `libfltk1.3-dev=1.3.8-6.1build2` archive with its
+SHA-512 verified against the distro index (see `.github/workflows/ci.yml`);
+an unpinned local install is fine for development, but the version the
+headers declare is what a `-Dfltk` SBOM records.
 
 `-Dhost` (the `zine-host` JIT wrapper) needs the Wasmer C API headers
 (`/usr/include/wasmer.h`) and library (`-lwasmer`) plus a system `cc` on

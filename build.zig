@@ -609,7 +609,10 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
 
     const zine_ref = "pkg:generic/zine@" ++ package_version;
     const toml_ref = "pkg:github/sam701/zig-toml@" ++ sbom_toml_commit;
-    const vanjs_ref = "pkg:npm/vanjs";
+    // generic, not npm: the vendored bytes are a local repackaging that
+    // matches no published artifact (see sbom_vanjs_sha256), so an npm purl
+    // would name a package the inventory cannot verify against.
+    const vanjs_ref = "pkg:generic/vanjs";
     const websocket_ref = "pkg:pypi/websocket-client@" ++ sbom_websocket_version;
     const pyyaml_ref = "pkg:pypi/PyYAML@" ++ sbom_pyyaml_version;
     // The caller fails configure when a linked FLTK's version does not
