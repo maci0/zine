@@ -664,7 +664,10 @@ fn getEnvValue(name: []const u8) ?[]const u8 {
             return v.val;
         }
     }
-    // Then check global_envp (entries are HOST pointers — no translation)
+    // Then check global_envp (entries are HOST pointers — no translation).
+    // Operator `ZINE_*` entries in the inherited host block are emulator
+    // settings, never guest variables; a guest-set override above still wins.
+    if (std.ascii.startsWithIgnoreCase(name, "ZINE_")) return null;
     var env_i: usize = 0;
     while (msvcrt.global_envp[env_i]) |e_ptr| : (env_i += 1) {
         const e_str = trace.host_c_span(@intFromPtr(e_ptr));
@@ -1062,6 +1065,42 @@ pub fn CreateProcessA(
         child_env.put("ZINE_LOG_LEVEL", @tagName(log.min_level)) catch |err| {
             log.warn("CreateProcessA: cannot set ZINE_LOG_LEVEL for child: {}", .{err});
         };
+        // Deterministic-run settings propagate to the child emulator:
+        // without them the child replays host time/random while the parent
+        // is seeded/virtual, so one seed cannot replay the whole run.
+        // These ride the child process env only; the guest-visible env
+        // filter above still strips every ZINE_* from what the guest reads.
+        const cfg = @import("../../config.zig");
+        // Stack buffers live until the spawn below consumes child_env.
+        var seed_buf: [32]u8 = undefined;
+        var clock_buf: [32]u8 = undefined;
+        var step_buf: [32]u8 = undefined;
+        if (cfg.guest_seed) |seed| {
+            if (std.fmt.bufPrint(&seed_buf, "{d}", .{seed})) |text| {
+                child_env.put("ZINE_SEED", text) catch |err| {
+                    log.warn("CreateProcessA: cannot set ZINE_SEED for child: {}", .{err});
+                };
+            } else |err| {
+                log.warn("CreateProcessA: cannot format ZINE_SEED for child: {}", .{err});
+            }
+        }
+        if (cfg.clock.start_ns) |start_ns| {
+            if (std.fmt.bufPrint(&clock_buf, "{d}", .{start_ns})) |text| {
+                child_env.put("ZINE_VIRTUAL_CLOCK_NS", text) catch |err| {
+                    log.warn("CreateProcessA: cannot set ZINE_VIRTUAL_CLOCK_NS for child: {}", .{err});
+                };
+            } else |err| {
+                log.warn("CreateProcessA: cannot format ZINE_VIRTUAL_CLOCK_NS for child: {}", .{err});
+            }
+            if (std.fmt.bufPrint(&step_buf, "{d}", .{cfg.clock.step_ns})) |step_text| {
+                child_env.put("ZINE_CLOCK_STEP_NS", step_text) catch |err| {
+                    log.warn("CreateProcessA: cannot set ZINE_CLOCK_STEP_NS for child: {}", .{err});
+                };
+            } else |err| {
+                log.warn("CreateProcessA: cannot format ZINE_CLOCK_STEP_NS for child: {}", .{err});
+            }
+        }
+        _ = .{ &seed_buf, &clock_buf, &step_buf };
     }
     const child = std.process.spawn(rt_io, .{ .argv = argv_buf[0..argc], .environ_map = &child_env }) catch |err| {
         releaseChildSlot(reserved_slot);
@@ -1077,8 +1116,11 @@ pub fn CreateProcessA(
         const pi = @as(*align(1) w32.PROCESS_INFORMATION, @ptrFromInt(lpProcessInformation));
         pi.hProcess = @truncate(proc_handle);
         pi.hThread = @truncate(proc_handle + 0x10000); // fake thread handle
-        pi.dwProcessId = @intCast(child.id orelse 0);
-        pi.dwThreadId = @intCast(child.id orelse 0);
+        // Guest-visible ids are guest handles, not the host pid: the host
+        // pid differs on every run, so a guest writing it to output could
+        // not replay byte-for-byte. Same rule as GetCurrentProcessId.
+        pi.dwProcessId = @truncate(proc_handle & 0xFFFF);
+        pi.dwThreadId = @truncate((proc_handle + 0x10000) & 0xFFFF);
     }
 
     log.info("Spawned child process (pid={d}, handle=0x{X})", .{ child.id orelse 0, proc_handle });
@@ -1148,6 +1190,8 @@ pub fn GetEnvironmentStringsA() callconv(w32cc.WINAPI) ?*anyopaque {
         var i: usize = 0;
         while (msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
             const span = trace.host_c_span(@intFromPtr(env_ptr));
+            // Operator ZINE_* settings are not guest variables (see getEnvValue).
+            if (std.ascii.startsWithIgnoreCase(span, "ZINE_")) continue;
             @memcpy(buf[pos .. pos + span.len], span);
             pos += span.len;
             buf[pos] = 0;
@@ -1189,6 +1233,8 @@ pub fn GetEnvironmentStringsW() callconv(w32cc.WINAPI) ?*anyopaque {
         var i: usize = 0;
         while (msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
             const span = trace.host_c_span(@intFromPtr(env_ptr));
+            // Operator ZINE_* settings are not guest variables (see getEnvValue).
+            if (std.ascii.startsWithIgnoreCase(span, "ZINE_")) continue;
             for (span) |c| {
                 buf[pos] = c;
                 pos += 1;
@@ -2551,6 +2597,22 @@ test "cycling an environment variable reuses its slot" {
         try std.testing.expectEqual(@as(usize, 1), msvcrt.msvcrt_env_vars.items.len);
         try std.testing.expect(getEnvValue("ZINE") == null);
     }
+}
+
+test "operator ZINE_ settings are not guest environment variables" {
+    // Inherited host block carries ZINE_SEED; the guest must not read it.
+    const msvcrt = @import("../msvcrt.zig");
+    const saved_vars = msvcrt.msvcrt_env_vars;
+    const saved_envp = msvcrt.global_envp;
+    msvcrt.msvcrt_env_vars = .empty;
+    const block = [_]?[*:0]const u8{ "ZINE_SEED=99", "OTHER=1", null };
+    msvcrt.global_envp = &block;
+    defer {
+        msvcrt.msvcrt_env_vars = saved_vars;
+        msvcrt.global_envp = saved_envp;
+    }
+    try std.testing.expect(getEnvValue("ZINE_SEED") == null);
+    try std.testing.expectEqualStrings("1", getEnvValue("OTHER").?);
 }
 
 test "environment override table is bounded" {

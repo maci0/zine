@@ -1672,10 +1672,14 @@ pub fn stub_GetTopWindow(hWnd: usize) callconv(w32cc.WINAPI) usize {
 
 pub fn GetWindowThreadProcessId(hWnd: usize, lpdwProcessId: usize) callconv(w32cc.WINAPI) u32 {
     _ = hWnd;
+    // Same guest-visible ids GetCurrentProcessId/GetCurrentThreadId report,
+    // so a guest comparing them across APIs sees one pair, and a replay
+    // sees the same pair every run.
+    const pid = @import("../../platform.zig").guest_process_id;
     if (lpdwProcessId != 0) {
-        @as(*u32, @ptrFromInt(lpdwProcessId)).* = 1000; // fake PID
+        @as(*u32, @ptrFromInt(lpdwProcessId)).* = pid;
     }
-    return 1000; // fake thread ID
+    return @import("../kernel32/process.zig").main_thread_id;
 }
 
 /// Adds a new entry or changes an existing entry in the property list of the specified window.
