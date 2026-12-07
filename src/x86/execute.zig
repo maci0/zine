@@ -853,10 +853,17 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             }
         },
 
-        // POP r/m32 (0x8F /0) — e.g. POP DWORD PTR FS:[0] for SEH epilogue
+        // POP r/m (0x8F /0) — e.g. POP DWORD PTR FS:[0] for SEH epilogue.
+        // A 66-prefixed form pops 16 bits (still adding 4 to ESP in 32-bit
+        // mode with a 32-bit stack address size).
         0x8F => {
-            const val = cpu.pop32();
-            writeOperand(cpu, insn, 0, val);
+            if (insn.op_size == .word) {
+                const val = cpu.pop16();
+                writeOperand(cpu, insn, 0, val);
+            } else {
+                const val = cpu.pop32();
+                writeOperand(cpu, insn, 0, val);
+            }
         },
 
         // PUSH imm32/16 (0x68) and PUSH imm8 sign-extended (0x6A)
@@ -887,18 +894,33 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
         // --- INC reg (40-47) ---
         0x40...0x47 => {
             const reg: cpu_mod.RegIndex = @fromBackingInt(@intCast(@as(u3, @truncate(insn.opcode))));
-            const val = cpu.getReg(reg);
-            const result = val +% 1;
-            cpu.setReg(reg, result);
-            cpu.flags.update(.inc, .dword, result, val, 1);
+            if (insn.op_size == .word) {
+                // INC r16: only the low half changes; CF is preserved.
+                const val: u32 = cpu.getReg16(@backingInt(reg));
+                const result = (val +% 1) & 0xFFFF;
+                cpu.setReg16(@backingInt(reg), @truncate(result));
+                cpu.flags.update(.inc, .word, result, val, 1);
+            } else {
+                const val = cpu.getReg(reg);
+                const result = val +% 1;
+                cpu.setReg(reg, result);
+                cpu.flags.update(.inc, .dword, result, val, 1);
+            }
         },
         // --- DEC reg (48-4F) ---
         0x48...0x4F => {
             const reg: cpu_mod.RegIndex = @fromBackingInt(@intCast(@as(u3, @truncate(insn.opcode))));
-            const val = cpu.getReg(reg);
-            const result = val -% 1;
-            cpu.setReg(reg, result);
-            cpu.flags.update(.dec, .dword, result, val, 1);
+            if (insn.op_size == .word) {
+                const val: u32 = cpu.getReg16(@backingInt(reg));
+                const result = (val -% 1) & 0xFFFF;
+                cpu.setReg16(@backingInt(reg), @truncate(result));
+                cpu.flags.update(.dec, .word, result, val, 1);
+            } else {
+                const val = cpu.getReg(reg);
+                const result = val -% 1;
+                cpu.setReg(reg, result);
+                cpu.flags.update(.dec, .dword, result, val, 1);
+            }
         },
 
         // --- Group 1: ALU r/m, imm (80, 81, 83) ---
@@ -975,12 +997,18 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             }
         },
 
-        // XCHG EAX, reg (91-97)
+        // XCHG AX/EAX, reg (91-97)
         0x91...0x97 => {
             const reg: cpu_mod.RegIndex = @fromBackingInt(@intCast(@as(u3, @truncate(insn.opcode))));
-            const tmp = cpu.eax;
-            cpu.eax = cpu.getReg(reg);
-            cpu.setReg(reg, tmp);
+            if (insn.op_size == .word) {
+                const tmp = cpu.getReg16(0);
+                cpu.setReg16(0, cpu.getReg16(@backingInt(reg)));
+                cpu.setReg16(@backingInt(reg), tmp);
+            } else {
+                const tmp = cpu.eax;
+                cpu.eax = cpu.getReg(reg);
+                cpu.setReg(reg, tmp);
+            }
         },
 
         // CBW/CWDE (98)
@@ -1006,10 +1034,23 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             }
         },
 
-        // PUSHFD (9C)
-        0x9C => cpu.push32(cpu.flags.toEflags()),
+        // PUSHFD (9C) — a 66 prefix pushes only the low 16 bits (flags).
+        0x9C => {
+            if (insn.op_size == .word) {
+                cpu.push16(@truncate(cpu.flags.toEflags()));
+            } else {
+                cpu.push32(cpu.flags.toEflags());
+            }
+        },
         // POPFD (9D)
-        0x9D => cpu.flags.fromEflags(cpu.pop32()),
+        0x9D => {
+            if (insn.op_size == .word) {
+                const lo: u32 = cpu.pop16();
+                cpu.flags.fromEflags(lo);
+            } else {
+                cpu.flags.fromEflags(cpu.pop32());
+            }
+        },
 
         // SAHF (9E) — loads SF, ZF, AF, PF, CF from AH
         0x9E => {
@@ -1236,34 +1277,54 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             writeOperand8(cpu, insn, 0, val);
         },
 
-        // MOVZX r32, r/m8 (0F B6)
+        // MOVZX r, r/m8 (0F B6) — the 66 prefix narrows the destination to r16.
         0x0FB6 => {
-            const val: u32 = readOperand(cpu, insn, 1) & 0xFF;
-            cpu.setReg(@fromBackingInt(@intCast(insn.modrm_reg)), val);
+            const val: u32 = readOperandSized(cpu, insn, 1, .byte) & 0xFF;
+            writeRegDest(cpu, insn, val);
         },
-        // MOVZX r32, r/m16 (0F B7)
+        // MOVZX r, r/m16 (0F B7)
         0x0FB7 => {
-            const val: u32 = readOperand(cpu, insn, 1) & 0xFFFF;
-            cpu.setReg(@fromBackingInt(@intCast(insn.modrm_reg)), val);
+            const val: u32 = readOperandSized(cpu, insn, 1, .word) & 0xFFFF;
+            writeRegDest(cpu, insn, val);
         },
-        // MOVSX r32, r/m8 (0F BE)
+        // MOVSX r, r/m8 (0F BE) — a byte source sign-extends through the
+        // destination width, so 66 0F BE gives a 16-bit sign extension.
         0x0FBE => {
-            const val: u8 = @truncate(readOperand(cpu, insn, 1));
-            cpu.setReg(@fromBackingInt(@intCast(insn.modrm_reg)), cpu_mod.signExtend8to32(val));
+            const val: u8 = @truncate(readOperandSized(cpu, insn, 1, .byte));
+            writeRegDest(cpu, insn, if (insn.operand_size_override)
+                @as(u32, cpu_mod.signExtend8to16(val))
+            else
+                cpu_mod.signExtend8to32(val));
         },
-        // MOVSX r32, r/m16 (0F BF)
+        // MOVSX r, r/m16 (0F BF)
         0x0FBF => {
-            const val: u16 = @truncate(readOperand(cpu, insn, 1));
-            cpu.setReg(@fromBackingInt(@intCast(insn.modrm_reg)), cpu_mod.signExtend16to32(val));
+            const val: u16 = @truncate(readOperandSized(cpu, insn, 1, .word));
+            writeRegDest(cpu, insn, if (insn.operand_size_override)
+                @as(u32, val)
+            else
+                cpu_mod.signExtend16to32(val));
         },
 
         0x0FAF => {
-            const a: i32 = @bitCast(cpu.getReg(@fromBackingInt(@intCast(insn.modrm_reg))));
-            const b: i32 = @bitCast(readOperand(cpu, insn, 1));
-            const result: i64 = @as(i64, a) * @as(i64, b);
+            // IMUL r, r/m: a word operand is 16-bit signed arithmetic whose
+            // low 16 bits merge back into the destination register.
+            const a: i64 = if (insn.operand_size_override)
+                @as(i64, @as(i16, @bitCast(@as(u16, @truncate(cpu.getReg16(insn.op0_reg))))))
+            else
+                @as(i64, @as(i32, @bitCast(cpu.getReg(@fromBackingInt(@intCast(insn.op0_reg))))));
+            const b: i64 = if (insn.operand_size_override)
+                @as(i64, @as(i16, @bitCast(@as(u16, @truncate(readOperandSized(cpu, insn, 1, .word))))))
+            else
+                @as(i64, @as(i32, @bitCast(readOperand(cpu, insn, 1))));
+            const result: i64 = a * b;
             const r32: u32 = @truncate(@as(u64, @bitCast(result)));
-            cpu.setReg(@fromBackingInt(@intCast(insn.modrm_reg)), r32);
-            setMulOverflow(cpu, result != @as(i64, @as(i32, @bitCast(r32))));
+            writeRegDest(cpu, insn, r32);
+            if (insn.operand_size_override) {
+                const sext: i64 = @as(i64, @as(i16, @bitCast(@as(u16, @truncate(r32)))));
+                setMulOverflow(cpu, result != sext);
+            } else {
+                setMulOverflow(cpu, result != @as(i64, @as(i32, @bitCast(r32))));
+            }
         },
 
         // CMOVcc (0F 40-4F)
@@ -1271,7 +1332,7 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             const cc: u4 = @truncate(insn.opcode);
             if (cpu.flags.evaluateCC(cc)) {
                 const val = readOperand(cpu, insn, 1);
-                cpu.setReg(@fromBackingInt(@intCast(insn.modrm_reg)), val);
+                writeRegDest(cpu, insn, val);
             }
         },
 
@@ -1373,7 +1434,7 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
                 cpu.flags.update(.logic, .dword, 0, 0, 0); // sets ZF
             } else {
                 const bit: u32 = @ctz(val);
-                cpu.setReg(@fromBackingInt(@intCast(insn.modrm_reg)), bit);
+                writeRegDest(cpu, insn, bit);
                 cpu.flags.update(.logic, .dword, 1, 0, 0); // clears ZF
             }
         },
@@ -1384,7 +1445,7 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
                 cpu.flags.update(.logic, .dword, 0, 0, 0);
             } else {
                 const bit: u32 = 31 - @as(u32, @clz(val));
-                cpu.setReg(@fromBackingInt(@intCast(insn.modrm_reg)), bit);
+                writeRegDest(cpu, insn, bit);
                 cpu.flags.update(.logic, .dword, 1, 0, 0);
             }
         },
@@ -1439,11 +1500,16 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             }
         },
 
-        // BSWAP (0F C8-CF)
+        // BSWAP (0F C8-CF) — word forms byte-swap only the low 16 bits.
         0x0FC8...0x0FCF => {
             const reg: cpu_mod.RegIndex = @fromBackingInt(@intCast(@as(u3, @truncate(insn.opcode))));
-            const val = cpu.getReg(reg);
-            cpu.setReg(reg, @byteSwap(val));
+            if (insn.op_size == .word) {
+                const val: u16 = cpu.getReg16(@backingInt(reg));
+                cpu.setReg16(@backingInt(reg), @byteSwap(val));
+            } else {
+                const val = cpu.getReg(reg);
+                cpu.setReg(reg, @byteSwap(val));
+            }
         },
 
         // SHLD imm8 (0F A4) / SHLD CL (0F A5)
@@ -1507,12 +1573,19 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
 
         // IMUL r, r/m, imm32 (69) / IMUL r, r/m, imm8 (6B)
         0x69, 0x6B => {
+            // Word forms multiply 16-bit signed operands; the immediate is
+            // already sign-extended to 32 bits by the decoder for 6B.
             const src: i32 = @bitCast(readOperand(cpu, insn, 1));
             const imm: i32 = @bitCast(insn.imm);
-            const result: i64 = @as(i64, src) * @as(i64, imm);
+            const result: i64 = @as(i64, src & @as(i32, @intCast(insn.op_size.mask()))) * @as(i64, imm);
             const r32: u32 = @truncate(@as(u64, @bitCast(result)));
-            cpu.setReg(@fromBackingInt(@intCast(insn.modrm_reg)), r32);
-            setMulOverflow(cpu, result != @as(i64, @as(i32, @bitCast(r32))));
+            writeRegDest(cpu, insn, r32);
+            if (insn.op_size == .word) {
+                const sext: i64 = @as(i64, @as(i16, @bitCast(@as(u16, @truncate(r32)))));
+                setMulOverflow(cpu, result != sext);
+            } else {
+                setMulOverflow(cpu, result != @as(i64, @as(i32, @bitCast(r32))));
+            }
         },
 
         // --- Legacy segment PUSH/POP ---
@@ -1630,17 +1703,20 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             const dst = readOperand(cpu, insn, 0);
             const al: u32 = cpu.getReg8(0);
             if (al == (dst & 0xFF)) {
-                writeOperand8(cpu, insn, 0, @truncate(readOperand(cpu, insn, 1)));
+                writeOperand8(cpu, insn, 0, @truncate(readOperandSized(cpu, insn, 1, .byte)));
             } else {
                 cpu.setReg8(0, @truncate(dst));
             }
             cpu.flags.update(.sub, .byte, al -% dst, al, dst);
         },
         0x0FB1 => {
+            // A 66-prefixed form compares against AX and writes r/m16.
             const dst = readOperand(cpu, insn, 0);
-            const acc = cpu.eax;
-            if (acc == dst) {
+            const acc: u32 = if (insn.op_size == .word) cpu.getReg16(0) else cpu.eax;
+            if (acc == (dst & insn.op_size.mask())) {
                 writeOperand(cpu, insn, 0, readOperand(cpu, insn, 1));
+            } else if (insn.op_size == .word) {
+                cpu.setReg16(0, @truncate(dst));
             } else {
                 cpu.eax = dst;
             }
@@ -1856,12 +1932,56 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
 // Operand read/write helpers
 // -----------------------------------------------------------------------
 
+/// Write a full-register destination (the ModR/M `reg` field) at the
+/// instruction's destination width: a 66-prefixed form writes only the low
+/// 16 bits and preserves the upper half, as hardware does for r16.
+fn writeRegDest(cpu: *Cpu, insn: *const Instruction, val: u32) void {
+    // Destination is the ModR/M `reg` operand (op0 for these opcodes);
+    // modrm_reg is the same field, kept here so the width rule reads once.
+    if (insn.operand_size_override) {
+        cpu.setReg16(insn.op0_reg, @truncate(val));
+    } else {
+        cpu.setReg(@fromBackingInt(@intCast(insn.op0_reg)), val);
+    }
+}
+
+/// Read an operand at an explicit size, for the two-width opcodes whose
+/// single `op_size` carries only the source width (MOVZX/MOVSX). The
+/// destination width is the 66 prefix, read from `operand_size_override`.
+fn readOperandSized(cpu: *Cpu, insn: *const Instruction, idx: u1, size: OpSize) u32 {
+    const kind = if (idx == 0) insn.op0_kind else insn.op1_kind;
+    const reg = if (idx == 0) insn.op0_reg else insn.op1_reg;
+    return switch (kind) {
+        .none => 0,
+        .reg => if (size == .byte)
+            @as(u32, cpu.getReg8(reg))
+        else if (size == .word)
+            @as(u32, cpu.getReg16(reg))
+        else
+            cpu.getReg(@fromBackingInt(@intCast(reg))),
+        .mem => blk: {
+            const addr = computeEffectiveAddress(cpu, insn);
+            break :blk switch (size) {
+                .byte => @as(u32, cpu.memory.read8(addr)),
+                .word => @as(u32, cpu.memory.read16(addr)),
+                .dword => cpu.memory.read32(addr),
+            };
+        },
+        .imm, .rel => insn.imm,
+    };
+}
+
 inline fn readOperand(cpu: *Cpu, insn: *const Instruction, idx: u1) u32 {
     const kind = if (idx == 0) insn.op0_kind else insn.op1_kind;
     const reg = if (idx == 0) insn.op0_reg else insn.op1_reg;
     return switch (kind) {
         .none => 0,
-        .reg => if (insn.op_size == .byte) @as(u32, cpu.getReg8(reg)) else cpu.getReg(@fromBackingInt(@intCast(reg))),
+        .reg => if (insn.op_size == .byte)
+            @as(u32, cpu.getReg8(reg))
+        else if (insn.op_size == .word)
+            @as(u32, cpu.getReg16(reg))
+        else
+            cpu.getReg(@fromBackingInt(@intCast(reg))),
         .mem => blk: {
             const addr = computeEffectiveAddress(cpu, insn);
             break :blk switch (insn.op_size) {
@@ -1879,7 +1999,9 @@ inline fn writeOperand(cpu: *Cpu, insn: *const Instruction, idx: u1, val: u32) v
     const reg = if (idx == 0) insn.op0_reg else insn.op1_reg;
     switch (kind) {
         .reg => {
-            if (insn.op_size == .word) {
+            if (insn.op_size == .byte) {
+                cpu.setReg8(reg, @truncate(val));
+            } else if (insn.op_size == .word) {
                 cpu.setReg16(reg, @truncate(val));
             } else {
                 cpu.setReg(@fromBackingInt(@intCast(reg)), val);
@@ -2078,6 +2200,12 @@ fn execGroup3(cpu: *Cpu, insn: *const Instruction) void {
                 const result: u16 = @as(u16, @truncate(cpu.eax & 0xFF)) * @as(u16, @truncate(val));
                 cpu.eax = (cpu.eax & 0xFFFF0000) | result;
                 setMulOverflow(cpu, (result & 0xFF00) != 0);
+            } else if (os == .word) {
+                // MUL r/m16: DX:AX = AX * r/m16; upper halves stay put.
+                const result: u32 = @as(u32, cpu.getReg16(0)) * @as(u32, @as(u16, @truncate(val)));
+                cpu.setReg16(0, @truncate(result));
+                cpu.setReg16(2, @truncate(result >> 16));
+                setMulOverflow(cpu, (result >> 16) != 0);
             } else {
                 const result: u64 = @as(u64, cpu.eax) * @as(u64, val);
                 cpu.eax = @truncate(result);
@@ -2093,6 +2221,15 @@ fn execGroup3(cpu: *Cpu, insn: *const Instruction) void {
                 cpu.eax = (cpu.eax & 0xFFFF0000) | result;
                 const sext: i16 = @as(i8, @bitCast(@as(u8, @truncate(result))));
                 setMulOverflow(cpu, result != @as(u16, @bitCast(sext)));
+            } else if (os == .word) {
+                // IMUL r/m16: DX:AX = AX * r/m16 (signed).
+                const a: i32 = @as(i16, @bitCast(cpu.getReg16(0)));
+                const b: i32 = @as(i16, @bitCast(@as(u16, @truncate(val))));
+                const result: i32 = a * b;
+                cpu.setReg16(0, @truncate(@as(u32, @bitCast(result))));
+                cpu.setReg16(2, @truncate(@as(u32, @bitCast(result)) >> 16));
+                const sext: i32 = @as(i16, @bitCast(@as(u16, @truncate(@as(u32, @bitCast(result))))));
+                setMulOverflow(cpu, result != sext);
             } else {
                 const a: i64 = @as(i32, @bitCast(cpu.eax));
                 const b: i64 = @as(i32, @bitCast(val));
@@ -2120,6 +2257,21 @@ fn execGroup3(cpu: *Cpu, insn: *const Instruction) void {
                 }
                 cpu.setReg8(0, @truncate(quot));
                 cpu.setReg8(4, @truncate(dividend % v16));
+            } else if (os == .word) {
+                // DIV r/m16: quotient in AX, remainder in DX.
+                const dividend: u32 = (@as(u32, cpu.getReg16(2)) << 16) | cpu.getReg16(0);
+                if (val == 0) {
+                    cpu.halted = true;
+                    return;
+                }
+                const divisor: u32 = @as(u16, @truncate(val));
+                const quot: u32 = dividend / divisor;
+                if (quot > std.math.maxInt(u16)) {
+                    cpu.halted = true;
+                    return;
+                }
+                cpu.setReg16(0, @truncate(quot));
+                cpu.setReg16(2, @truncate(dividend % divisor));
             } else {
                 const dividend: u64 = (@as(u64, cpu.edx) << 32) | cpu.eax;
                 if (val == 0) {
@@ -2153,6 +2305,22 @@ fn execGroup3(cpu: *Cpu, insn: *const Instruction) void {
                 const rem_val: i32 = @rem(@as(i32, dividend), @as(i32, divisor));
                 cpu.setReg8(0, @bitCast(@as(i8, @truncate(quot))));
                 cpu.setReg8(4, @bitCast(@as(i8, @truncate(rem_val))));
+            } else if (os == .word) {
+                // IDIV r/m16: quotient in AX, remainder in DX (full DX:AX).
+                const dividend: i32 = @bitCast((@as(u32, cpu.getReg16(2)) << 16) | cpu.getReg16(0));
+                const divisor: i16 = @bitCast(@as(u16, @truncate(val)));
+                if (divisor == 0) {
+                    cpu.halted = true;
+                    return;
+                }
+                const quot = @divTrunc(dividend, @as(i32, divisor));
+                if (quot < std.math.minInt(i16) or quot > std.math.maxInt(i16)) {
+                    cpu.halted = true;
+                    return;
+                }
+                const rem_val = @rem(dividend, @as(i32, divisor));
+                cpu.setReg16(0, @bitCast(@as(i16, @truncate(quot))));
+                cpu.setReg16(2, @bitCast(@as(i16, @truncate(rem_val))));
             } else {
                 const dividend: i64 = @bitCast((@as(u64, cpu.edx) << 32) | cpu.eax);
                 const divisor: i32 = @bitCast(val);
@@ -2907,4 +3075,137 @@ test "execute: MOVSW moves a word, not a dword" {
     try testing.expectEqual(@as(u32, 0x22), cpu.edi);
     // Without a REP prefix MOVSW does not touch ECX.
     try testing.expectEqual(@as(u32, 1), cpu.ecx);
+}
+
+test "execute: 66-prefixed MOVZX/MOVSX/CMOV/BSF narrow only the destination" {
+    // 66 0F B6 C0 = MOVZX AX, AL. Upper half of EAX survives.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..5], &[_]u8{ 0x66, 0x0F, 0xB6, 0xC0, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xDEAD12FF;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xDEAD00FF), cpu.eax);
+    }
+    // 66 0F BE C0 = MOVSX AX, AL on 0x80 -> 0xFF80 in AX only.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..5], &[_]u8{ 0x66, 0x0F, 0xBE, 0xC0, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xDEAD1280;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xDEADFF80), cpu.eax);
+    }
+    // 66 0F BF D8 = MOVSX BX, AX on AX=0x8000 -> BX=0x8000, EAX untouched.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..5], &[_]u8{ 0x66, 0x0F, 0xBF, 0xD8, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xDEAD8000;
+        cpu.ebx = 0x12345678;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0x12348000), cpu.ebx);
+        try testing.expectEqual(@as(u32, 0xDEAD8000), cpu.eax);
+    }
+    // 31 D2 = XOR EDX,EDX (ZF=1); 66 0F 44 C8 = CMOVZ CX, EAX. Only CX
+    // changes; the upper half of ECX and all of EAX survive.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..7], &[_]u8{ 0x31, 0xD2, 0x66, 0x0F, 0x44, 0xC8, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xDEAD1234;
+        cpu.ecx = 0xBEEF5678;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xBEEF1234), cpu.ecx);
+    }
+    // 66 0F BC C0 = BSF AX, EAX on 0xF0 -> AX=4, upper EAX preserved.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..5], &[_]u8{ 0x66, 0x0F, 0xBC, 0xC0, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xDEAD00F0;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xDEAD0004), cpu.eax);
+    }
+    // 0F B7 C8 = MOVZX ECX, AX (no 66): only AX feeds the zero-extension,
+    // so the upper half of EAX must not leak into ECX.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..4], &[_]u8{ 0x0F, 0xB7, 0xC8, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xDEAD00F0;
+        cpu.ecx = 0x11112222;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0x000000F0), cpu.ecx);
+    }
+}
+
+test "execute: word ALU reads and writes only the low 16 bits" {
+    // 66 01 C8 = ADD AX, CX. CX upper bits and EAX upper bits stay out.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..4], &[_]u8{ 0x66, 0x01, 0xC8, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xDEAD0001;
+        cpu.ecx = 0xBEEF0002;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xDEAD0003), cpu.eax);
+        try testing.expectEqual(@as(u32, 0xBEEF0002), cpu.ecx);
+    }
+    // 66 F7 F1 = DIV CX. DX:AX=0x00010000 / 2 -> AX=0x8000, DX=0; the
+    // upper halves of EAX/EDX are untouched.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..4], &[_]u8{ 0x66, 0xF7, 0xF1, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xDEAD0000;
+        cpu.edx = 0xBEEF0001;
+        cpu.ecx = 0xCAFE0002;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xDEAD8000), cpu.eax);
+        try testing.expectEqual(@as(u32, 0xBEEF0000), cpu.edx);
+    }
+}
+
+test "execute: 66-prefixed INC/XCHG/BSWAP/CMPXCHG narrow to 16 bits" {
+    // 66 41 = INC CX (0xFFFF -> 0x0000), upper ECX preserved.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..3], &[_]u8{ 0x66, 0x41, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.ecx = 0xBEEFFFFF;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xBEEF0000), cpu.ecx);
+    }
+    // 66 91 = XCHG AX, CX.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..3], &[_]u8{ 0x66, 0x91, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xDEAD1234;
+        cpu.ecx = 0xBEEF5678;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xDEAD5678), cpu.eax);
+        try testing.expectEqual(@as(u32, 0xBEEF1234), cpu.ecx);
+    }
+    // 66 0F C9 = BSWAP CX swaps only CX.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..4], &[_]u8{ 0x66, 0x0F, 0xC9, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.ecx = 0xBEEF1234;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xBEEF3412), cpu.ecx);
+    }
+    // 66 0F B1 C8 = CMPXCHG AX, CX with AX == CX-low matches: writes CX low.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..5], &[_]u8{ 0x66, 0x0F, 0xB1, 0xC8, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xAAAA1234;
+        cpu.ecx = 0xBBBB1234;
+        run(&cpu);
+        // Match writes the source value; registers keep their upper halves.
+        try testing.expectEqual(@as(u32, 0xAAAA1234), cpu.eax);
+    }
 }

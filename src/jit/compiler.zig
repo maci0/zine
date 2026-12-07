@@ -435,15 +435,17 @@ pub const JitCompiler = struct {
                 try translateAlu(body, insn);
             },
 
-            // ===== INC reg (40-47) =====
+            // ===== INC reg (40-47) — 66 forms merge into the low 16 bits =====
             0x40...0x47 => {
                 const reg: u3 = @truncate(insn.opcode);
                 try body.appendOpcode(.local_get);
                 try body.appendUleb128(reg);
+                try t.emitTruncateToSize(body, insn.op_size);
                 try body.appendOpcode(.i32_const);
                 try body.appendIleb128(1);
                 try body.appendOpcode(.i32_add);
-                try body.appendOpcode(.local_tee);
+                try t.emitStoreRegDest(body, insn, reg);
+                try body.appendOpcode(.local_get);
                 try body.appendUleb128(reg);
                 try t.emitUpdateZfSf(body, insn.op_size);
             },
@@ -453,10 +455,12 @@ pub const JitCompiler = struct {
                 const reg: u3 = @truncate(insn.opcode);
                 try body.appendOpcode(.local_get);
                 try body.appendUleb128(reg);
+                try t.emitTruncateToSize(body, insn.op_size);
                 try body.appendOpcode(.i32_const);
                 try body.appendIleb128(1);
                 try body.appendOpcode(.i32_sub);
-                try body.appendOpcode(.local_tee);
+                try t.emitStoreRegDest(body, insn, reg);
+                try body.appendOpcode(.local_get);
                 try body.appendUleb128(reg);
                 try t.emitUpdateZfSf(body, insn.op_size);
             },
@@ -520,46 +524,70 @@ pub const JitCompiler = struct {
             // ===== MOV Sreg (8C, 8E) — not translatable; fail the block =====
             0x8C, 0x8E => return error.UnsupportedOpcode,
 
-            // ===== XCHG EAX, reg (91-97) =====
+            // ===== XCHG AX/EAX, reg (91-97) =====
             0x91...0x97 => {
                 const reg: u3 = @truncate(insn.opcode);
                 try body.appendOpcode(.local_get);
                 try body.appendUleb128(t.REG_EAX);
+                try t.emitTruncateToSize(body, insn.op_size);
                 try body.appendOpcode(.local_set);
                 try body.appendUleb128(t.LOCAL_SCRATCH);
                 try body.appendOpcode(.local_get);
                 try body.appendUleb128(reg);
-                try body.appendOpcode(.local_set);
-                try body.appendUleb128(t.REG_EAX);
+                try t.emitTruncateToSize(body, insn.op_size);
+                try t.emitStoreRegDest(body, insn, t.REG_EAX);
                 try body.appendOpcode(.local_get);
                 try body.appendUleb128(t.LOCAL_SCRATCH);
-                try body.appendOpcode(.local_set);
-                try body.appendUleb128(reg);
+                try t.emitStoreRegDest(body, insn, reg);
             },
 
             // ===== CBW/CWDE (98) =====
             0x98 => {
-                // Sign-extend AX/AL into EAX (simplified: sign-extend low 16 to 32)
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(t.REG_EAX);
-                try emitSignExtendFrom(body, 16);
-                try body.appendOpcode(.local_set);
-                try body.appendUleb128(t.REG_EAX);
+                if (insn.op_size == .word) {
+                    // CBW: sign-extend AL into AX, upper half of EAX intact.
+                    try body.appendOpcode(.local_get);
+                    try body.appendUleb128(t.REG_EAX);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(@as(i32, 0xFF));
+                    try body.appendOpcode(.i32_and);
+                    try emitSignExtendFrom(body, 8);
+                    try t.emitStoreRegDest(body, insn, t.REG_EAX);
+                } else {
+                    try body.appendOpcode(.local_get);
+                    try body.appendUleb128(t.REG_EAX);
+                    try emitSignExtendFrom(body, 16);
+                    try body.appendOpcode(.local_set);
+                    try body.appendUleb128(t.REG_EAX);
+                }
             },
 
-            // ===== CDQ (99) =====
+            // ===== CDQ/CWD (99) =====
             0x99 => {
-                // EDX = (EAX < 0) ? 0xFFFFFFFF : 0
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(t.REG_EAX);
-                try body.appendOpcode(.i32_const);
-                try body.appendIleb128(31);
-                try body.appendOpcode(.i32_shr_s); // arithmetic shift: fills with sign bit
-                try body.appendOpcode(.local_set);
-                try body.appendUleb128(t.REG_EDX);
+                if (insn.op_size == .word) {
+                    // CWD: DX = AX < 0 ? 0xFFFF : 0, upper half of EDX intact.
+                    try body.appendOpcode(.local_get);
+                    try body.appendUleb128(t.REG_EAX);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(@as(i32, 0xFFFF));
+                    try body.appendOpcode(.i32_and);
+                    try emitSignExtendFrom(body, 16);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(31);
+                    try body.appendOpcode(.i32_shr_s);
+                    try t.emitStoreRegDest(body, insn, t.REG_EDX);
+                } else {
+                    // EDX = (EAX < 0) ? 0xFFFFFFFF : 0
+                    try body.appendOpcode(.local_get);
+                    try body.appendUleb128(t.REG_EAX);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(31);
+                    try body.appendOpcode(.i32_shr_s); // arithmetic shift: fills with sign bit
+                    try body.appendOpcode(.local_set);
+                    try body.appendUleb128(t.REG_EDX);
+                }
             },
 
-            // ===== PUSHFD (9C) =====
+            // ===== PUSHFD (9C) — 66 pushes only the low 16 bits =====
             0x9C => {
                 // Synthesize EFLAGS from flag locals and push
                 try body.appendOpcode(.i32_const);
@@ -569,12 +597,20 @@ pub const JitCompiler = struct {
                 try emitFlagIntoEflags(body, t.LOCAL_SF, 7);
                 try emitFlagIntoEflags(body, t.LOCAL_OF, 11);
                 try emitFlagIntoEflags(body, t.LOCAL_DF, 10);
-                try t.emitPush32(body);
+                if (insn.op_size == .word) {
+                    try t.emitPush16(body);
+                } else {
+                    try t.emitPush32(body);
+                }
             },
 
             // ===== POPFD (9D) =====
             0x9D => {
-                try t.emitPop32(body);
+                if (insn.op_size == .word) {
+                    try t.emitPop16(body);
+                } else {
+                    try t.emitPop32(body);
+                }
                 try body.appendOpcode(.local_set);
                 try body.appendUleb128(t.LOCAL_SCRATCH);
                 // Extract CF (bit 0)
@@ -592,11 +628,25 @@ pub const JitCompiler = struct {
             // ===== SAHF (9E) / LAHF (9F) — not translatable; fail the block =====
             0x9E, 0x9F => return error.UnsupportedOpcode,
 
-            // ===== MOV AL/EAX, moffs (A0, A1) =====
+            // ===== MOV AL/AX/EAX, moffs (A0, A1) =====
             0xA0, 0xA1 => {
                 try t.emitLoadOperand(body, insn, 0);
-                try body.appendOpcode(.local_set);
-                try body.appendUleb128(t.REG_EAX);
+                if (insn.opcode == 0xA0) {
+                    // MOV AL, moffs8: merge into the low byte.
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(0xFF);
+                    try body.appendOpcode(.i32_and);
+                    try body.appendOpcode(.local_get);
+                    try body.appendUleb128(t.REG_EAX);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(@as(i32, @bitCast(@as(u32, 0xFFFFFF00))));
+                    try body.appendOpcode(.i32_and);
+                    try body.appendOpcode(.i32_or);
+                    try body.appendOpcode(.local_set);
+                    try body.appendUleb128(t.REG_EAX);
+                } else {
+                    try t.emitStoreRegDest(body, insn, t.REG_EAX);
+                }
             },
 
             // ===== MOV moffs, AL/EAX (A2, A3) =====
@@ -814,56 +864,59 @@ pub const JitCompiler = struct {
                 try t.emitStoreOperand(body, insn, 0);
             },
 
-            // ===== MOVZX r32, r/m8 (0F B6) =====
+            // ===== MOVZX r, r/m8 (0F B6) — 66 narrows the destination to r16 =====
             0x0FB6 => {
                 if (insn.has_modrm) {
-                    try t.emitLoadOperand(body, insn, 1);
-                    try body.appendOpcode(.i32_const);
-                    try body.appendIleb128(0xFF);
-                    try body.appendOpcode(.i32_and);
-                    try body.appendOpcode(.local_set);
-                    try body.appendUleb128(insn.modrm_reg);
+                    try t.emitLoadOperandSized(body, insn, 1, .byte);
+                    try t.emitStoreRegDest(body, insn, insn.modrm_reg);
                 }
             },
-            // ===== MOVZX r32, r/m16 (0F B7) =====
+            // ===== MOVZX r, r/m16 (0F B7) =====
             0x0FB7 => {
                 if (insn.has_modrm) {
-                    try t.emitLoadOperand(body, insn, 1);
-                    try body.appendOpcode(.i32_const);
-                    try body.appendIleb128(@as(i32, 0xFFFF));
-                    try body.appendOpcode(.i32_and);
-                    try body.appendOpcode(.local_set);
-                    try body.appendUleb128(insn.modrm_reg);
+                    try t.emitLoadOperandSized(body, insn, 1, .word);
+                    try t.emitStoreRegDest(body, insn, insn.modrm_reg);
                 }
             },
-            // ===== MOVSX r32, r/m8 (0F BE) =====
+            // ===== MOVSX r, r/m8 (0F BE) =====
             0x0FBE => {
                 if (insn.has_modrm) {
-                    try t.emitLoadOperand(body, insn, 1);
-                    try emitSignExtendFrom(body, 24);
-                    try body.appendOpcode(.local_set);
-                    try body.appendUleb128(insn.modrm_reg);
+                    try t.emitLoadOperandSized(body, insn, 1, .byte);
+                    // Sign-extend through the destination width (16 with 66,
+                    // else 32); a word store keeps only the low 16 bits.
+                    try emitSignExtendFrom(body, if (insn.operand_size_override) 16 else 24);
+                    try t.emitStoreRegDest(body, insn, insn.modrm_reg);
                 }
             },
-            // ===== MOVSX r32, r/m16 (0F BF) =====
+            // ===== MOVSX r, r/m16 (0F BF) =====
             0x0FBF => {
                 if (insn.has_modrm) {
-                    try t.emitLoadOperand(body, insn, 1);
+                    try t.emitLoadOperandSized(body, insn, 1, .word);
                     try emitSignExtendFrom(body, 16);
-                    try body.appendOpcode(.local_set);
-                    try body.appendUleb128(insn.modrm_reg);
+                    try t.emitStoreRegDest(body, insn, insn.modrm_reg);
                 }
             },
 
-            // ===== IMUL r32, r/m32 (0F AF) =====
+            // ===== IMUL r, r/m (0F AF) — word forms multiply 16-bit values =====
             0x0FAF => {
                 if (insn.has_modrm) {
-                    try body.appendOpcode(.local_get);
-                    try body.appendUleb128(insn.modrm_reg);
-                    try t.emitLoadOperand(body, insn, 1);
+                    if (insn.operand_size_override) {
+                        // AX * r/m16: sign-extend both 16-bit operands first.
+                        try body.appendOpcode(.local_get);
+                        try body.appendUleb128(insn.modrm_reg);
+                        try body.appendOpcode(.i32_const);
+                        try body.appendIleb128(@as(i32, 0xFFFF));
+                        try body.appendOpcode(.i32_and);
+                        try emitSignExtendFrom(body, 16);
+                        try t.emitLoadOperandSized(body, insn, 1, .word);
+                        try emitSignExtendFrom(body, 16);
+                    } else {
+                        try body.appendOpcode(.local_get);
+                        try body.appendUleb128(insn.modrm_reg);
+                        try t.emitLoadOperand(body, insn, 1);
+                    }
                     try body.appendOpcode(.i32_mul);
-                    try body.appendOpcode(.local_set);
-                    try body.appendUleb128(insn.modrm_reg);
+                    try t.emitStoreRegDest(body, insn, insn.modrm_reg);
                 }
             },
 
@@ -875,53 +928,75 @@ pub const JitCompiler = struct {
                     try body.appendOpcode(.if_);
                     try body.append(@backingInt(wasm.BlockType.void));
                     try t.emitLoadOperand(body, insn, 1);
-                    try body.appendOpcode(.local_set);
-                    try body.appendUleb128(insn.modrm_reg);
+                    try t.emitStoreRegDest(body, insn, insn.modrm_reg);
                     try body.appendOpcode(.end);
                 }
             },
 
-            // ===== BSWAP (0F C8-CF) =====
+            // ===== BSWAP (0F C8-CF) — word forms swap only the low 16 bits =====
             0x0FC8...0x0FCF => {
                 const reg: u3 = @truncate(insn.opcode);
-                // val = get reg; byte-swap via shifts
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(reg);
-                try body.appendOpcode(.local_set);
-                try body.appendUleb128(t.LOCAL_SCRATCH);
-                // result = ((v>>24)&0xFF) | ((v>>8)&0xFF00) | ((v<<8)&0xFF0000) | ((v<<24)&0xFF000000)
-                // Simplified: use 4 extractions
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(t.LOCAL_SCRATCH);
-                try body.appendOpcode(.i32_const);
-                try body.appendIleb128(24);
-                try body.appendOpcode(.i32_shr_u);
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(t.LOCAL_SCRATCH);
-                try body.appendOpcode(.i32_const);
-                try body.appendIleb128(8);
-                try body.appendOpcode(.i32_shr_u);
-                try body.appendOpcode(.i32_const);
-                try body.appendIleb128(@as(i32, @bitCast(@as(u32, 0xFF00))));
-                try body.appendOpcode(.i32_and);
-                try body.appendOpcode(.i32_or);
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(t.LOCAL_SCRATCH);
-                try body.appendOpcode(.i32_const);
-                try body.appendIleb128(8);
-                try body.appendOpcode(.i32_shl);
-                try body.appendOpcode(.i32_const);
-                try body.appendIleb128(@as(i32, @bitCast(@as(u32, 0xFF0000))));
-                try body.appendOpcode(.i32_and);
-                try body.appendOpcode(.i32_or);
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(t.LOCAL_SCRATCH);
-                try body.appendOpcode(.i32_const);
-                try body.appendIleb128(24);
-                try body.appendOpcode(.i32_shl);
-                try body.appendOpcode(.i32_or);
-                try body.appendOpcode(.local_set);
-                try body.appendUleb128(reg);
+                if (insn.op_size == .word) {
+                    // result = (v << 8) | (v >> 8), masked, merged into low 16.
+                    try body.appendOpcode(.local_get);
+                    try body.appendUleb128(reg);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(@as(i32, 0xFFFF));
+                    try body.appendOpcode(.i32_and);
+                    try body.appendOpcode(.local_set);
+                    try body.appendUleb128(t.LOCAL_SCRATCH);
+                    try body.appendOpcode(.local_get);
+                    try body.appendUleb128(t.LOCAL_SCRATCH);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(8);
+                    try body.appendOpcode(.i32_shl);
+                    try body.appendOpcode(.local_get);
+                    try body.appendUleb128(t.LOCAL_SCRATCH);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(8);
+                    try body.appendOpcode(.i32_shr_u);
+                    try body.appendOpcode(.i32_or);
+                    try t.emitStoreRegDest(body, insn, reg);
+                } else {
+                    // val = get reg; byte-swap via shifts
+                    try body.appendOpcode(.local_get);
+                    try body.appendUleb128(reg);
+                    try body.appendOpcode(.local_set);
+                    try body.appendUleb128(t.LOCAL_SCRATCH);
+                    // result = ((v>>24)&0xFF) | ((v>>8)&0xFF00) | ((v<<8)&0xFF0000) | ((v<<24)&0xFF000000)
+                    // Simplified: use 4 extractions
+                    try body.appendOpcode(.local_get);
+                    try body.appendUleb128(t.LOCAL_SCRATCH);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(24);
+                    try body.appendOpcode(.i32_shr_u);
+                    try body.appendOpcode(.local_get);
+                    try body.appendUleb128(t.LOCAL_SCRATCH);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(8);
+                    try body.appendOpcode(.i32_shr_u);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(@as(i32, @bitCast(@as(u32, 0xFF00))));
+                    try body.appendOpcode(.i32_and);
+                    try body.appendOpcode(.i32_or);
+                    try body.appendOpcode(.local_get);
+                    try body.appendUleb128(t.LOCAL_SCRATCH);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(8);
+                    try body.appendOpcode(.i32_shl);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(@as(i32, @bitCast(@as(u32, 0xFF0000))));
+                    try body.appendOpcode(.i32_and);
+                    try body.appendOpcode(.i32_or);
+                    try body.appendOpcode(.local_get);
+                    try body.appendUleb128(t.LOCAL_SCRATCH);
+                    try body.appendOpcode(.i32_const);
+                    try body.appendIleb128(24);
+                    try body.appendOpcode(.i32_shl);
+                    try body.appendOpcode(.i32_or);
+                    try body.appendOpcode(.local_set);
+                    try body.appendUleb128(reg);
+                }
             },
 
             // ===== BSF (0F BC) =====
@@ -929,8 +1004,7 @@ pub const JitCompiler = struct {
                 if (insn.has_modrm) {
                     try t.emitLoadOperand(body, insn, 1);
                     try body.appendOpcode(.i32_ctz);
-                    try body.appendOpcode(.local_set);
-                    try body.appendUleb128(insn.modrm_reg);
+                    try t.emitStoreRegDest(body, insn, insn.modrm_reg);
                 }
             },
 
@@ -943,8 +1017,7 @@ pub const JitCompiler = struct {
                     try t.emitLoadOperand(body, insn, 1);
                     try body.appendOpcode(.i32_clz);
                     try body.appendOpcode(.i32_sub);
-                    try body.appendOpcode(.local_set);
-                    try body.appendUleb128(insn.modrm_reg);
+                    try t.emitStoreRegDest(body, insn, insn.modrm_reg);
                 }
             },
 
@@ -952,11 +1025,12 @@ pub const JitCompiler = struct {
             0x69, 0x6B => {
                 if (insn.has_modrm) {
                     try t.emitLoadOperand(body, insn, 1);
+                    // mask to 0xFFFF before multiply for word forms
+                    try t.emitTruncateToSize(body, insn.op_size);
                     try body.appendOpcode(.i32_const);
                     try body.appendIleb128(@as(i32, @bitCast(insn.imm)));
                     try body.appendOpcode(.i32_mul);
-                    try body.appendOpcode(.local_set);
-                    try body.appendUleb128(insn.modrm_reg);
+                    try t.emitStoreRegDest(body, insn, insn.modrm_reg);
                 }
             },
 
@@ -1253,61 +1327,182 @@ fn translateGroup3(body: *Body, insn: *const decoder.Instruction) !void {
             try t.emitUpdateZfSf(body, insn.op_size);
         },
         4 => { // MUL (unsigned): EDX:EAX = EAX * r/m
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(t.REG_EAX);
-            try t.emitLoadOperand(body, insn, 0);
-            try body.appendOpcode(.i32_mul);
-            try body.appendOpcode(.local_set);
-            try body.appendUleb128(t.REG_EAX);
-            // EDX = 0 (simplified — 32x32->32 only)
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(0);
-            try body.appendOpcode(.local_set);
-            try body.appendUleb128(t.REG_EDX);
+            if (insn.op_size == .word) {
+                // DX:AX = AX * r/m16; both halves merge, uppers preserved.
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.REG_EAX);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(@as(i32, 0xFFFF));
+                try body.appendOpcode(.i32_and);
+                try t.emitLoadOperand(body, insn, 0);
+                try body.appendOpcode(.i32_mul);
+                try body.appendOpcode(.local_set);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(16);
+                try body.appendOpcode(.i32_shr_u);
+                try t.emitStoreRegDest(body, insn, t.REG_EDX);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try t.emitStoreRegDest(body, insn, t.REG_EAX);
+            } else {
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.REG_EAX);
+                try t.emitLoadOperand(body, insn, 0);
+                try body.appendOpcode(.i32_mul);
+                try body.appendOpcode(.local_set);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(16);
+                try body.appendOpcode(.i32_shr_u);
+                try body.appendOpcode(.local_set);
+                try body.appendUleb128(t.REG_EDX);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try body.appendOpcode(.local_set);
+                try body.appendUleb128(t.REG_EAX);
+            }
         },
         5 => { // IMUL (signed)
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(t.REG_EAX);
-            try t.emitLoadOperand(body, insn, 0);
-            try body.appendOpcode(.i32_mul);
-            try body.appendOpcode(.local_set);
-            try body.appendUleb128(t.REG_EAX);
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(0);
-            try body.appendOpcode(.local_set);
-            try body.appendUleb128(t.REG_EDX);
+            if (insn.op_size == .word) {
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.REG_EAX);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(@as(i32, 0xFFFF));
+                try body.appendOpcode(.i32_and);
+                try emitSignExtendFrom(body, 16);
+                try t.emitLoadOperand(body, insn, 0);
+                try emitSignExtendFrom(body, 16);
+                try body.appendOpcode(.i32_mul);
+                try body.appendOpcode(.local_set);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(16);
+                try body.appendOpcode(.i32_shr_u);
+                try t.emitStoreRegDest(body, insn, t.REG_EDX);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try t.emitStoreRegDest(body, insn, t.REG_EAX);
+            } else {
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.REG_EAX);
+                try t.emitLoadOperand(body, insn, 0);
+                try body.appendOpcode(.i32_mul);
+                try body.appendOpcode(.local_set);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(16);
+                try body.appendOpcode(.i32_shr_u);
+                try body.appendOpcode(.local_set);
+                try body.appendUleb128(t.REG_EDX);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try body.appendOpcode(.local_set);
+                try body.appendUleb128(t.REG_EAX);
+            }
         },
         6 => { // DIV (unsigned)
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(t.REG_EAX);
-            try body.appendOpcode(.local_tee);
-            try body.appendUleb128(t.LOCAL_SCRATCH);
-            try t.emitLoadOperand(body, insn, 0);
-            try body.appendOpcode(.i32_div_u);
-            try body.appendOpcode(.local_set);
-            try body.appendUleb128(t.REG_EAX);
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(t.LOCAL_SCRATCH);
-            try t.emitLoadOperand(body, insn, 0);
-            try body.appendOpcode(.i32_rem_u);
-            try body.appendOpcode(.local_set);
-            try body.appendUleb128(t.REG_EDX);
+            if (insn.op_size == .word) {
+                // DX:AX / r/m16 -> AX quotient, DX remainder (low halves).
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.REG_EDX);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(@as(i32, 0xFFFF));
+                try body.appendOpcode(.i32_and);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(16);
+                try body.appendOpcode(.i32_shl);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.REG_EAX);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(@as(i32, 0xFFFF));
+                try body.appendOpcode(.i32_and);
+                try body.appendOpcode(.i32_or);
+                try body.appendOpcode(.local_tee);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try t.emitLoadOperand(body, insn, 0);
+                try body.appendOpcode(.i32_div_u);
+                try t.emitStoreRegDest(body, insn, t.REG_EAX);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try t.emitLoadOperand(body, insn, 0);
+                try body.appendOpcode(.i32_rem_u);
+                try t.emitStoreRegDest(body, insn, t.REG_EDX);
+            } else {
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.REG_EAX);
+                try body.appendOpcode(.local_tee);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try t.emitLoadOperand(body, insn, 0);
+                try body.appendOpcode(.i32_div_u);
+                try body.appendOpcode(.local_set);
+                try body.appendUleb128(t.REG_EAX);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try t.emitLoadOperand(body, insn, 0);
+                try body.appendOpcode(.i32_rem_u);
+                try body.appendOpcode(.local_set);
+                try body.appendUleb128(t.REG_EDX);
+            }
         },
         7 => { // IDIV (signed)
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(t.REG_EAX);
-            try body.appendOpcode(.local_tee);
-            try body.appendUleb128(t.LOCAL_SCRATCH);
-            try t.emitLoadOperand(body, insn, 0);
-            try body.appendOpcode(.i32_div_s);
-            try body.appendOpcode(.local_set);
-            try body.appendUleb128(t.REG_EAX);
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(t.LOCAL_SCRATCH);
-            try t.emitLoadOperand(body, insn, 0);
-            try body.appendOpcode(.i32_rem_s);
-            try body.appendOpcode(.local_set);
-            try body.appendUleb128(t.REG_EDX);
+            if (insn.op_size == .word) {
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.REG_EDX);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(@as(i32, 0xFFFF));
+                try body.appendOpcode(.i32_and);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(16);
+                try body.appendOpcode(.i32_shl);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.REG_EAX);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(@as(i32, 0xFFFF));
+                try body.appendOpcode(.i32_and);
+                try body.appendOpcode(.i32_or);
+                try body.appendOpcode(.local_tee);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try t.emitLoadOperand(body, insn, 0);
+                try emitSignExtendFrom(body, 16);
+                try body.appendOpcode(.local_tee);
+                try body.appendUleb128(t.LOCAL_SCRATCH2);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH2);
+                try body.appendOpcode(.i32_div_s);
+                try t.emitStoreRegDest(body, insn, t.REG_EAX);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH2);
+                try body.appendOpcode(.i32_rem_s);
+                try t.emitStoreRegDest(body, insn, t.REG_EDX);
+            } else {
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.REG_EAX);
+                try body.appendOpcode(.local_tee);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try t.emitLoadOperand(body, insn, 0);
+                try body.appendOpcode(.i32_div_s);
+                try body.appendOpcode(.local_set);
+                try body.appendUleb128(t.REG_EAX);
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(t.LOCAL_SCRATCH);
+                try t.emitLoadOperand(body, insn, 0);
+                try body.appendOpcode(.i32_rem_s);
+                try body.appendOpcode(.local_set);
+                try body.appendUleb128(t.REG_EDX);
+            }
         },
     }
 }
@@ -1361,14 +1556,13 @@ fn translateGroup5(body: *Body, insn: *const decoder.Instruction) !void {
     }
 }
 
-/// Operand size (bytes) of a string instruction, matching the interpreter's
-/// single-step implementation exactly: the byte forms (A4/A6/AA/AC/AE) are
-/// always 1, the dword forms (A5/A7/AB/AD/AF) are always 4 (the interpreter
-/// ignores the 0x66 operand-size override for string ops).
+/// Operand size (bytes) of a string instruction: the byte forms
+/// (A4/A6/AA/AC/AE) are 1; the word/dword forms (A5/A7/AB/AD/AF) are 2 with
+/// the 66 prefix and 4 without, matching the interpreter.
 fn stringOpSize(insn: *const decoder.Instruction) u32 {
     return switch (insn.opcode) {
         0xA4, 0xA6, 0xAA, 0xAC, 0xAE => 1,
-        else => 4,
+        else => if (insn.operand_size_override) 2 else 4,
     };
 }
 
@@ -1827,6 +2021,24 @@ test "jit compiler movzx/movsx" {
     // MOVZX masks to 8 bits; MOVSX sign-extends via shift left + arithmetic
     // shift right.
     try expectCodeSectionContains(wasm_bin, &.{ @backingInt(wasm.Opcode.i32_and), @backingInt(wasm.Opcode.i32_shr_s) });
+}
+
+test "jit compiler 66-prefixed movzx/movsx merge into the low 16 bits" {
+    var compiler = JitCompiler.init(std.testing.allocator, 0);
+    defer compiler.deinit();
+
+    const code = [_]u8{
+        0x66, 0x0F, 0xB6, 0xC0, // MOVZX AX, AL
+        0x66, 0x0F, 0xBE, 0xC0, // MOVSX AX, AL
+        0x66, 0x0F, 0xBC, 0xC0, // BSF AX, EAX
+    };
+
+    const wasm_bin = try compiler.compile(0x6100, &code);
+    defer std.testing.allocator.free(wasm_bin);
+
+    try expectValidWasmModule(wasm_bin);
+    // The 66 forms merge (and FFFF mask) instead of a plain local_set.
+    try expectCodeSectionContains(wasm_bin, &.{@backingInt(wasm.Opcode.i32_or)});
 }
 
 test "jit compiler lea" {
