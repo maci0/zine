@@ -1135,15 +1135,15 @@ pub fn GetEnvironmentStringsA() callconv(w32cc.WINAPI) ?*anyopaque {
     return ptr;
 }
 
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (recycles via raw_free)
 pub fn FreeEnvironmentStringsA(penv: usize) callconv(w32cc.WINAPI) i32 {
-    _ = penv;
+    if (penv != 0) kernel32_mem.raw_free(@ptrFromInt(trace.addr(penv)));
     return 1;
 }
 
-/// Implementation status: Partially implemented
+/// Implementation status: Partially implemented (recycles via raw_free)
 pub fn FreeEnvironmentStringsW(penv: usize) callconv(w32cc.WINAPI) i32 {
-    _ = penv;
+    if (penv != 0) kernel32_mem.raw_free(@ptrFromInt(trace.addr(penv)));
     return 1;
 }
 
@@ -1504,9 +1504,11 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
         cpu.eip = @intCast(start_address);
         // Allocate 8MB guest stack (standard Linux thread stack size, Windows default is 1MB but compilers are hungry)
         const stack_size: u32 = 8 * 1024 * 1024;
-        if (shared.raw_alloc(stack_size)) |stack_ptr| {
-            cpu.esp = @intCast(@intFromPtr(stack_ptr) + stack_size - 16);
+        const stack_ptr = shared.raw_alloc(stack_size);
+        if (stack_ptr) |sp| {
+            cpu.esp = @intCast(@intFromPtr(sp) + stack_size - 16);
         }
+        defer if (stack_ptr) |sp| shared.raw_free(sp);
         // Win32 LPTHREAD_START_ROUTINE: push parameter, push return address (0 = halt)
         cpu.push32(@intCast(parameter));
         cpu.push32(0); // Return to address 0 causes halt

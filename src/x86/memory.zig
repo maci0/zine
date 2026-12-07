@@ -6,6 +6,7 @@
 //! allocation.
 
 const builtin = @import("builtin");
+const std = @import("std");
 
 /// Process-wide guest memory instance. Set at startup by wasm_main; null on
 /// native builds (guest addresses are then host addresses). Lives here with
@@ -71,6 +72,14 @@ pub const GuestMemory = struct {
     heap_start: u32 = 0,
     heap_cursor: u32 = 0,
 
+    /// Freed guest-heap blocks. `guestAlloc` never freed, so a guest
+    /// that malloc/free-cycles consumed the fixed heap monotonically
+    /// until every alloc failed. Singly linked list threaded through
+    /// the freed memory (next offset in first 4 bytes; 0 = none, since
+    /// offsets grow from heap_start). Exact-size reuse only: free needs
+    /// no guest-visible size header, and a size class is the ceiling.
+    heap_free_list: u32 = 0,
+
     /// Translate a virtual address to a buffer index, or null when the
     /// address is below the mapping. The subtraction must not wrap: a PE
     /// whose ImageBase sits near the top of the 32-bit space would otherwise
@@ -86,11 +95,37 @@ pub const GuestMemory = struct {
     pub fn guestAlloc(self: *GuestMemory, size: u32) u32 {
         if (self.heap_start == 0) return 0; // heap not configured
 
-        // 64-bit math so a guest-supplied size near u32 max fails the
-        // bounds check instead of overflowing into a bogus allocation.
-        const aligned_size = (@as(u64, size) + 15) & ~@as(u64, 15);
+        const aligned_size_u64 = (@as(u64, size) + 15) & ~@as(u64, 15);
+        if (aligned_size_u64 > 0xFFFFFFFF) return 0;
+        const aligned_size: u32 = @intCast(aligned_size_u64);
+        if (aligned_size == 0) {
+            const off0 = self.heap_cursor;
+            if (off0 > self.base.len) return 0;
+            return self.base_addr +% off0;
+        }
+
+        // Reuse a freed block of the same size before advancing the
+        // cursor. The free list stores the block size in reads 4..8:
+        // free writes it, and alloc overwrites it during zeroing.
+        var link = self.heap_free_list;
+        var prev_link: *u32 = &self.heap_free_list;
+        while (link != 0) {
+            const blk_end = @as(u64, link) + 8;
+            if (blk_end > self.base.len) break;
+            const blk_size = @as(u32, @intCast(std.mem.readInt(u32, self.base[link + 4 ..][0..4], .little)));
+            if (blk_size == aligned_size) {
+                const next = @as(u32, @intCast(std.mem.readInt(u32, self.base[link..][0..4], .little)));
+                prev_link.* = next;
+                @memset(self.base[link..][0..aligned_size], 0);
+                return self.base_addr +% link;
+            }
+            if (link + 4 > self.base.len) break;
+            prev_link = @ptrCast(@alignCast(&self.base[link]));
+            link = @as(u32, @intCast(std.mem.readInt(u32, self.base[link..][0..4], .little)));
+        }
+
         const alloc_offset = self.heap_cursor;
-        const end = @as(u64, alloc_offset) + aligned_size;
+        const end = @as(u64, alloc_offset) + aligned_size_u64;
 
         if (end > self.base.len) return 0; // out of memory
 
@@ -99,6 +134,28 @@ pub const GuestMemory = struct {
 
         self.heap_cursor = @intCast(end);
         return self.base_addr +% @as(u32, @intCast(alloc_offset));
+    }
+
+    /// Sized form: first 4 bytes = next offset, next 4 = aligned size.
+    /// Offsets outside [heap_start, heap_cursor) or non-16-aligned are
+    /// ignored. Double-free is guest UB as in C.
+    pub fn guestFreeSized(self: *GuestMemory, guest_va: u32, size: u32) void {
+        if (self.heap_start == 0) return;
+        if (guest_va < self.base_addr) return;
+        const off = guest_va - self.base_addr;
+        if (off < self.heap_start or off >= self.heap_cursor) return;
+        if (off & 15 != 0) return;
+        const aligned = (@as(u64, size) + 15) & ~@as(u64, 15);
+        if (aligned == 0 or aligned > 0xFFFFFFFF) return;
+        if (@as(u64, off) + aligned > self.base.len) return;
+        if (aligned < 8) return;
+        self.pushFree(off, @intCast(aligned));
+    }
+
+    fn pushFree(self: *GuestMemory, off: u32, aligned_size: u32) void {
+        std.mem.writeInt(u32, self.base[off..][0..4], self.heap_free_list, .little);
+        std.mem.writeInt(u32, self.base[off + 4 ..][0..4], aligned_size, .little);
+        self.heap_free_list = off;
     }
 
     // --- Read operations ---
@@ -495,6 +552,28 @@ test "guest memory: guestAlloc bump allocator" {
     try testing.expectEqual(@as(u32, 0x1000 + 80), addr2); // 8 rounded up to 16
     // Allocation beyond buffer should return 0
     try testing.expectEqual(@as(u32, 0), mem.guestAlloc(1024));
+}
+
+test "guest memory: freed block reuses exact size without advancing cursor" {
+    var buf: [256]u8 = @splat(0xAA);
+    var mem = GuestMemory{ .base = &buf, .base_addr = 0x1000, .heap_start = 64, .heap_cursor = 64 };
+    const a = mem.guestAlloc(32);
+    try testing.expect(a != 0);
+    const cursor_after_a = mem.heap_cursor;
+    @memset(buf[64..96], 0xFF);
+    mem.guestFreeSized(a, 32);
+    const b = mem.guestAlloc(32);
+    try testing.expectEqual(a, b);
+    try testing.expectEqual(cursor_after_a, mem.heap_cursor);
+    try testing.expectEqual(@as(u8, 0), buf[64]); // zeroed on reuse
+    // A different size does not claim the block; cursor advances.
+    mem.guestFreeSized(b, 32);
+    const c = mem.guestAlloc(48);
+    try testing.expect(c != a);
+    try testing.expect(mem.heap_cursor > cursor_after_a);
+    // Bad frees are ignored.
+    mem.guestFreeSized(0x1000 + 8, 32);
+    mem.guestFreeSized(0x1000 + 200, 32);
 }
 
 test "guest memory: guestAlloc returns 0 when heap not configured" {
