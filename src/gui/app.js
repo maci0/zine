@@ -1810,9 +1810,9 @@ function connect() {
                     let listingPending = false;
 
                     const backBtn = button({type: 'button', class: 'comdlg-toolbar-btn', title: 'Go To Last Folder Visited',
-                        'aria-label': 'Go To Last Folder Visited', onclick: () => navigateBack()}, img({src: 'assets/back.svg', alt: '', width: 16, height: 16}));
+                        'aria-label': 'Go To Last Folder Visited', onclick: () => navigateBack()}, img({src: 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMTYgMTYnIHdpZHRoPScxNicgaGVpZ2h0PScxNicgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJyBzaGFwZS1yZW5kZXJpbmc9J2NyaXNwRWRnZXMnPiAgPHBhdGggZD0nTTEwIDFMNCA4bDYgN3YtM0w3IDhsMy00eicgZmlsbD0nI0ZGRkZGRicgc3Ryb2tlPScjNDA0MDQwJyBzdHJva2Utd2lkdGg9JzEnIHN0cm9rZS1saW5lam9pbj0nbWl0ZXInLz4gPHBhdGggZD0nTTEwIDRMNyA4bDMgNHYtMUw4IDhsMi0xeicgZmlsbD0nIzgwODA4MCcvPjwvc3ZnPg==', alt: '', width: 16, height: 16}));
                     const upBtn = button({type: 'button', class: 'comdlg-toolbar-btn', title: 'Up One Level',
-                        'aria-label': 'Up One Level', onclick: () => navigateUp()}, img({src: 'assets/up.svg', alt: '', width: 16, height: 16}));
+                        'aria-label': 'Up One Level', onclick: () => navigateUp()}, img({src: 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMTYgMTYnIHdpZHRoPScxNicgaGVpZ2h0PScxNicgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJyBzaGFwZS1yZW5kZXJpbmc9J2NyaXNwRWRnZXMnPiAgPHBhdGggZD0nTTggMUwyIDhoNHY3aDRWOGg0eicgZmlsbD0nI0ZGRkZGRicgc3Ryb2tlPScjNDA0MDQwJyBzdHJva2Utd2lkdGg9JzEnIHN0cm9rZS1saW5lam9pbj0nbWl0ZXInLz4gPHBhdGggZD0nTTggNEw1IDhoMnY1aDJWOGgyeicgZmlsbD0nI0Q0RDBDOCcvPjwvc3ZnPg==', alt: '', width: 16, height: 16}));
 
                     function updateLookIn() {
                         // Show just the last folder name, like Windows does
@@ -1979,7 +1979,7 @@ function connect() {
                                     selectFile(f);
                                 },
                                 ondblclick: () => navigateTo(currentPath + '/' + f)
-                            }, img({src: 'assets/folder.svg', alt: '', width: 16, height: 16}), span({class: 'file-item-name'}, f));
+                            }, img({src: 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMTYgMTYnIHdpZHRoPScxNicgaGVpZ2h0PScxNicgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJyBzaGFwZS1yZW5kZXJpbmc9J2NyaXNwRWRnZXMnPiAgPHBhdGggZD0nTTEgMmg1bDIgMmg3djlIMXonIGZpbGw9JyNENEQwQzgnIHN0cm9rZT0nIzQwNDA0MCcgc3Ryb2tlLXdpZHRoPScxJyBzdHJva2UtbGluZWpvaW49J21pdGVyJy8+IDxwYXRoIGQ9J00xIDVoMTR2MUgxeicgZmlsbD0nI0ZGRkZGRicvPiA8cGF0aCBkPSdNMiA2aDEydjZIMnonIGZpbGw9JyNGRkZGRkYnIHN0cm9rZT0nIzgwODA4MCcgc3Ryb2tlLXdpZHRoPScxJy8+IDxwYXRoIGQ9J00yIDZoMTJ2MUgyeicgZmlsbD0nI0Q0RDBDOCcvPiA8cGF0aCBkPSdNMSAxMmgxNHYxSDF6JyBmaWxsPScjODA4MDgwJy8+PC9zdmc+', alt: '', width: 16, height: 16}), span({class: 'file-item-name'}, f));
                             van.add(fileListEl, item);
                             itemEls.set(f, item);
                         });
@@ -1998,7 +1998,7 @@ function connect() {
                                     selectFile(f);
                                 },
                                 ondblclick: () => { selectFile(f); openSelectedFile(); }
-                            }, img({src: 'assets/file.svg', alt: '', width: 16, height: 16}), span({class: 'file-item-name'}, f));
+                            }, img({src: 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMTYgMTYnIHdpZHRoPScxNicgaGVpZ2h0PScxNicgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJyBzaGFwZS1yZW5kZXJpbmc9J2NyaXNwRWRnZXMnPiAgPHBhdGggZD0nTTQgMWg1bDMgM3YxMUg0eicgZmlsbD0nI0ZGRkZGRicgc3Ryb2tlPScjNDA0MDQwJyBzdHJva2Utd2lkdGg9JzEnIHN0cm9rZS1saW5lam9pbj0nbWl0ZXInLz4gPHBhdGggZD0nTTkgMXYzaDN6JyBmaWxsPScjRDREMEM4JyBzdHJva2U9JyM0MDQwNDAnIHN0cm9rZS13aWR0aD0nMScgc3Ryb2tlLWxpbmVqb2luPSdtaXRlcicvPiA8cGF0aCBkPSdNNiA3aDRNNiA5aDRNNiAxMWgzJyBzdHJva2U9JyM0MDQwNDAnIHN0cm9rZS13aWR0aD0nMScvPiA8cGF0aCBkPSdNNiAxMmg0djFINnonIGZpbGw9JyM4MDgwODAnLz48L3N2Zz4=', alt: '', width: 16, height: 16}), span({class: 'file-item-name'}, f));
                             van.add(fileListEl, item);
                             itemEls.set(f, item);
                         });
@@ -2051,7 +2051,7 @@ function connect() {
                                     upBtn)),
                             div({class: 'comdlg-main'},
                                 div({class: 'comdlg-places-bar'},
-                                    makePlace('Desktop', 'assets/desktop.svg', 'Desktop')),
+                                    makePlace('Desktop', 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMjQgMjQnIHdpZHRoPScyNCcgaGVpZ2h0PScyNCcgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJyBzaGFwZS1yZW5kZXJpbmc9J2NyaXNwRWRnZXMnPiAgPHJlY3QgeD0nMicgeT0nMicgd2lkdGg9JzIwJyBoZWlnaHQ9JzE1JyBmaWxsPScjM0E2RUE1JyBzdHJva2U9JyM0MDQwNDAnIHN0cm9rZS13aWR0aD0nMScvPiA8cmVjdCB4PSczJyB5PSczJyB3aWR0aD0nMTgnIGhlaWdodD0nMTEnIGZpbGw9JyMwQTI0NkEnLz4gPHJlY3QgeD0nMycgeT0nMycgd2lkdGg9JzE4JyBoZWlnaHQ9JzEnIGZpbGw9JyNBNkNBRjAnLz4gPHBhdGggZD0nTTEwIDE3aDR2MmgtNHonIGZpbGw9JyNENEQwQzgnIHN0cm9rZT0nIzQwNDA0MCcgc3Ryb2tlLXdpZHRoPScxJy8+IDxwYXRoIGQ9J002IDIwaDEydjFINnpNNiAxOWgxdjJINnpNMTcgMTloMXYyaC0xeicgZmlsbD0nIzgwODA4MCcvPiA8cGF0aCBkPSdNNiAyMGgxdjFINnpNMTcgMjBoMXYxaC0xeicgZmlsbD0nI0ZGRkZGRicvPjwvc3ZnPg==', 'Desktop')),
                                 fileListEl),
                             div({class: 'comdlg-bottom-row'},
                                 label('File ', u('n'), 'ame:'),
@@ -2736,11 +2736,11 @@ function connect() {
                     // the Places bar use, so a folder looks like one folder.
                     const iconSrc = item => {
                         if (item.icon) return 'data:image/x-icon;base64,' + item.icon;
-                        if (item.is_dir) return 'assets/folder.svg';
+                        if (item.is_dir) return 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMTYgMTYnIHdpZHRoPScxNicgaGVpZ2h0PScxNicgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJyBzaGFwZS1yZW5kZXJpbmc9J2NyaXNwRWRnZXMnPiAgPHBhdGggZD0nTTEgMmg1bDIgMmg3djlIMXonIGZpbGw9JyNENEQwQzgnIHN0cm9rZT0nIzQwNDA0MCcgc3Ryb2tlLXdpZHRoPScxJyBzdHJva2UtbGluZWpvaW49J21pdGVyJy8+IDxwYXRoIGQ9J00xIDVoMTR2MUgxeicgZmlsbD0nI0ZGRkZGRicvPiA8cGF0aCBkPSdNMiA2aDEydjZIMnonIGZpbGw9JyNGRkZGRkYnIHN0cm9rZT0nIzgwODA4MCcgc3Ryb2tlLXdpZHRoPScxJy8+IDxwYXRoIGQ9J00yIDZoMTJ2MUgyeicgZmlsbD0nI0Q0RDBDOCcvPiA8cGF0aCBkPSdNMSAxMmgxNHYxSDF6JyBmaWxsPScjODA4MDgwJy8+PC9zdmc+';
                         const ext = (item.ext || '').toLowerCase();
-                        if (ext === 'exe') return 'assets/exe.svg';
-                        if (ext === 'gb' || ext === 'gbc' || ext === 'mgb') return 'assets/gb.svg';
-                        return 'assets/file.svg';
+                        if (ext === 'exe') return 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMzIgMzInIHhtbG5zPSdodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2Zycgc2hhcGUtcmVuZGVyaW5nPSdjcmlzcEVkZ2VzJz4gIDxyZWN0IHg9JzQnIHk9JzInIHdpZHRoPScyNCcgaGVpZ2h0PScyOCcgZmlsbD0nI0Q0RDBDOCcgc3Ryb2tlPScjNDA0MDQwJyBzdHJva2Utd2lkdGg9JzEnLz4gPHBhdGggZD0nTTUgM2gyMnYxSDV6JyBmaWxsPScjRkZGRkZGJy8+IDxyZWN0IHg9JzYnIHk9JzUnIHdpZHRoPScyMCcgaGVpZ2h0PScxMCcgZmlsbD0nIzBBMjQ2QScvPiA8cGF0aCBkPSdNNiA1aDIwdjFINnonIGZpbGw9JyNBNkNBRjAnLz4gPHJlY3QgeD0nOCcgeT0nOCcgd2lkdGg9JzUnIGhlaWdodD0nMicgZmlsbD0nIzhCQUMwRicvPiA8cmVjdCB4PScxNScgeT0nOCcgd2lkdGg9JzgnIGhlaWdodD0nMicgZmlsbD0nI0ZGRkZGRicvPiA8cmVjdCB4PSc4JyB5PScxNycgd2lkdGg9JzE2JyBoZWlnaHQ9JzEnIGZpbGw9JyM4MDgwODAnLz4gPHJlY3QgeD0nOCcgeT0nMjAnIHdpZHRoPScxNicgaGVpZ2h0PScyJyBmaWxsPScjRDREMEM4Jy8+IDxyZWN0IHg9JzgnIHk9JzIwJyB3aWR0aD0nMTYnIGhlaWdodD0nMScgZmlsbD0nIzgwODA4MCcvPiA8cmVjdCB4PSc4JyB5PScyNScgd2lkdGg9JzEwJyBoZWlnaHQ9JzInIGZpbGw9JyNENEQwQzgnLz4gPHJlY3QgeD0nOCcgeT0nMjUnIHdpZHRoPScxMCcgaGVpZ2h0PScxJyBmaWxsPScjODA4MDgwJy8+PC9zdmc+';
+                        if (ext === 'gb' || ext === 'gbc' || ext === 'mgb') return 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMzIgMzInIHhtbG5zPSdodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2Zycgc2hhcGUtcmVuZGVyaW5nPSdjcmlzcEVkZ2VzJz4gIDxyZWN0IHg9JzYnIHk9JzEnIHdpZHRoPScyMCcgaGVpZ2h0PSczMCcgZmlsbD0nIzgwODA4MCcgc3Ryb2tlPScjNDA0MDQwJyBzdHJva2Utd2lkdGg9JzEnLz4gPHBhdGggZD0nTTcgMmgxOHYxSDd6JyBmaWxsPScjRDREMEM4Jy8+IDxyZWN0IHg9JzknIHk9JzQnIHdpZHRoPScxNCcgaGVpZ2h0PScxMicgZmlsbD0nIzhCQUMwRicgc3Ryb2tlPScjNDA0MDQwJyBzdHJva2Utd2lkdGg9JzEnLz4gPHJlY3QgeD0nOScgeT0nMTcnIHdpZHRoPSc1JyBoZWlnaHQ9JzQnIGZpbGw9JyM0MDQwNDAnLz4gPHJlY3QgeD0nMTEnIHk9JzE5JyB3aWR0aD0nMScgaGVpZ2h0PSc5JyBmaWxsPScjNDA0MDQwJy8+IDxyZWN0IHg9JzknIHk9JzI3JyB3aWR0aD0nNScgaGVpZ2h0PScxJyBmaWxsPScjNDA0MDQwJy8+IDxjaXJjbGUgY3g9JzIxJyBjeT0nMjEnIHI9JzMnIGZpbGw9JyNBMDAwNTAnLz4gPGNpcmNsZSBjeD0nMTcnIGN5PScyNScgcj0nMicgZmlsbD0nI0EwMDA1MCcvPjwvc3ZnPg==';
+                        return 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMTYgMTYnIHdpZHRoPScxNicgaGVpZ2h0PScxNicgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJyBzaGFwZS1yZW5kZXJpbmc9J2NyaXNwRWRnZXMnPiAgPHBhdGggZD0nTTQgMWg1bDMgM3YxMUg0eicgZmlsbD0nI0ZGRkZGRicgc3Ryb2tlPScjNDA0MDQwJyBzdHJva2Utd2lkdGg9JzEnIHN0cm9rZS1saW5lam9pbj0nbWl0ZXInLz4gPHBhdGggZD0nTTkgMXYzaDN6JyBmaWxsPScjRDREMEM4JyBzdHJva2U9JyM0MDQwNDAnIHN0cm9rZS13aWR0aD0nMScgc3Ryb2tlLWxpbmVqb2luPSdtaXRlcicvPiA8cGF0aCBkPSdNNiA3aDRNNiA5aDRNNiAxMWgzJyBzdHJva2U9JyM0MDQwNDAnIHN0cm9rZS13aWR0aD0nMScvPiA8cGF0aCBkPSdNNiAxMmg0djFINnonIGZpbGw9JyM4MDgwODAnLz48L3N2Zz4=';
                     };
 
                     let selectedIcon = null;

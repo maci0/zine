@@ -1351,9 +1351,9 @@ fn embeddedContent(digest: [32]u8) ?[]const u8 {
 }
 
 /// The gzip variant of the content `digest` names, or null when no embedded
-/// asset has that digest or none of them carries a compressed variant. The
-/// icons are embedded but not compressed, so their own response is the identity
-/// one.
+/// asset has that digest or none of them carries a compressed variant. Every
+/// embedded asset carries one; the icons are not embedded at all, but inlined
+/// as `data:` URIs in the document and script that draw them.
 fn precompressedContent(digest: [32]u8) ?[]const u8 {
     const assets = @import("web_assets");
     const list = @import("web_asset_paths.zig");
@@ -1951,26 +1951,23 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 }
 
 /// Ceiling on each precompressed asset, shared by the negotiation test and the
-/// transfer-budget test so the two cannot drift apart. Measured 2026-12-07 from
-/// the bytes this build embeds, each transferred as gzip: the document 2214
-/// bytes, the stylesheet 11643, the script 32010 (remeasured when MessageBox
-/// gained its typed buttons), and the van 1481, 47348 in
-/// all against the 49 KiB ceiling. The document and the script carry the
-/// digested icon names the build rewrites into them (99 and 573 bytes); the
-/// stylesheet names no asset, so its bytes are the file's. The icons themselves
-/// are a few hundred bytes each, are cached under a URL that cannot change, and
-/// so cost a first visit nothing after. Each limit leaves a KiB over the
-/// measured size, enough to absorb a deflate encoder change. Past a limit is
-/// weight a reload re-transfers. The stylesheet and script limits were
-/// remeasured for the WCAG 2.2 AA pass, which added focus rings, 24px
-/// targets and keyboard handling the classic theme had no room for.
+/// transfer-budget test so the two cannot drift apart. Measured from the bytes
+/// this build embeds, each transferred as gzip: the document, the stylesheet,
+/// the script and the van. The document and the script also carry the inlined
+/// icon markup (each icon is a few hundred bytes and is drawn without a
+/// request); the stylesheet names no asset, so its bytes are the file's.
+/// Each limit leaves about a KiB over the measured size, enough to absorb a
+/// deflate encoder change. Past a limit is weight a reload re-transfers. The
+/// stylesheet and script limits were remeasured for the WCAG 2.2 AA pass,
+/// which added focus rings, 24px targets and keyboard handling the classic
+/// theme had no room for.
 const budget_document: usize = 3 * 1024;
 const budget_stylesheet: usize = 13 * 1024;
-const budget_script: usize = 32 * 1024;
+const budget_script: usize = 34 * 1024;
 const budget_van: usize = 2 * 1024;
 /// Ceiling on what a first visit transfers before the UI is interactive, the
 /// sum of the per-asset limits' measured sizes.
-const budget_total: usize = 50 * 1024;
+const budget_total: usize = 51 * 1024;
 
 test "static assets negotiate gzip without changing decoded content" {
     const built = @import("web_assets");
@@ -2035,9 +2032,8 @@ test "precompressed assets stay inside their transfer budget" {
     // What every visitor downloads before the UI is interactive, as served.
     // Each entry is the compressed variant, which is what a client that
     // accepts gzip receives. The measured sizes are recorded beside the
-    // limits, and the total has to leave room for the icons the document and
-    // the script name: those are a few hundred bytes each and are cached
-    // forever under their digest, so a reload transfers none of them.
+    // limits; the icons are inlined in those bytes, so a reload transfers no
+    // icon request at all.
     const budgets = [_]struct { name: []const u8, bytes: []const u8, limit: usize }{
         .{ .name = "index.html", .bytes = assets.@"index.html_gzip", .limit = budget_document },
         .{ .name = "win2k.css", .bytes = assets.@"win2k.css_gzip", .limit = budget_stylesheet },
@@ -2210,14 +2206,12 @@ test "the document and the script name the digested assets the build embedded" {
         if (asset.precompress) {
             try std.testing.expectEqualStrings(@field(assets, asset.path ++ "_gzip"), precompressedContent(digest).?);
         } else {
-            // An icon gains nothing from a compressed variant, so the response
-            // is the content itself.
             try std.testing.expect(precompressedContent(digest) == null);
         }
         // Whoever names the asset names the digested form. The document loads
-        // the scripts, the stylesheet and the taskbar icon; the script renders
-        // the rest of the icons, and it is digested last of the two so the
-        // names it carries are part of its own content.
+        // the scripts and the stylesheet, and it is digested last of the two
+        // so the names it carries are part of its own content. The icons are
+        // inlined as data: URIs, so no asset is named for them.
         const namer = if (std.mem.find(u8, @embedFile("index.html"), asset.path) != null) assets.index_html else @field(assets, "app.js");
         try std.testing.expect(std.mem.find(u8, namer, url) != null);
     }

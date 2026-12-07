@@ -15,12 +15,16 @@
     <meta name="twitter:description" content="Zine runs Win98 and Win2K era Windows programs on Linux and in the browser, with no Windows and no Wine.">
     <meta name="twitter:image" content="/assets/favicon.svg">
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+    <!-- The stylesheet blocks first paint and is the largest critical
+         transfer, so preload it at high priority ahead of the scripts;
+         the build rewrites these URLs to their digested immutable entries. -->
+    <link rel="preload" as="style" href="/win2k.css" fetchpriority="high">
     <link rel="stylesheet" href="/win2k.css">
     <!-- Warm the deferred scripts: they are discovered at the end of the
          body, execute in order (app.js needs van.min.js), and the build
          rewrites this URL to the same digested immutable entry. -->
-    <link rel="preload" as="script" href="/van.min.js">
-    <link rel="preload" as="script" href="/app.js">
+    <link rel="preload" as="script" href="/van.min.js" fetchpriority="high">
+    <link rel="preload" as="script" href="/app.js" fetchpriority="high">
 </head>
 <body>
     <!-- Desktop Background with File Icons -->
@@ -83,7 +87,7 @@
     <!-- Taskbar -->
     <div id="taskbar" role="region" aria-label="Taskbar">
         <button type="button" class="taskbar-start" id="start-button" aria-haspopup="menu" aria-controls="start-menu" aria-expanded="false">
-            <img src="assets/start.svg" class="win-flag" width="16" height="16" alt="">
+            <img src="data:image/svg+xml,<svg viewBox='0 0 16 16' width='16' height='16' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges'>  <path d='M2 3Q5 1 7 3v5Q5 6 2 8z' fill='%23F05128' stroke='%23404040' stroke-width='1' stroke-linejoin='miter'/> <path d='M9 3Q11 1 14 3v5q-3-2-5 0z' fill='%2380C030' stroke='%23404040' stroke-width='1' stroke-linejoin='miter'/> <path d='M2 8Q5 6 7 8v5Q5 11 2 13z' fill='%2300A0E0' stroke='%23404040' stroke-width='1' stroke-linejoin='miter'/> <path d='M9 8Q11 6 14 8v5q-3-2-5 0z' fill='%23FFC000' stroke='%23404040' stroke-width='1' stroke-linejoin='miter'/></svg>" class="win-flag" width="16" height="16" alt="">
             <span>Start</span>
         </button>
         <button type="button" class="taskbar-window-btn" id="taskbar-app-btn" aria-pressed="true">
