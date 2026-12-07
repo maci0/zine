@@ -159,7 +159,8 @@ pub fn dump() void {
     const elapsed_frac = elapsed_ms % 1000;
     const total = total_insns_plain;
 
-    log.info("profiler: === Profiling Report: {d} insns in {d}.{d:0>3}s ({d} insns/ms) ===", .{
+    log.info("profiler: === Profiling Report (optimize={s}): {d} insns in {d}.{d:0>3}s ({d} insns/ms) ===", .{
+        @tagName(builtin.mode),
         total,
         elapsed_s,
         elapsed_frac,

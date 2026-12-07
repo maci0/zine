@@ -181,6 +181,10 @@ jobs:
         run: bash tests/check.sh external-stubs
       - name: Byte-identical rebuild
         run: bash tests/check.sh reproducible
+      # Every test-bearing source must be reached from src/test_root.zig, or
+      # its tests run nowhere while the suite stays green.
+      - name: Every test file is collected
+        run: bash tests/check.sh check_tests
       - name: Unit tests
         run: bash tests/check.sh test
       - name: CLI tests (x86)

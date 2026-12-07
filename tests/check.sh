@@ -104,6 +104,7 @@ step_names=(
     # that switch and compiles src/dll/ through a different path.
     external-stubs
     reproducible
+    check_tests
     test
     test-cli
     test-cli-x86_64
@@ -125,6 +126,7 @@ step_commands=(
     'zig build -Ddll=all --summary all'
     'zig build -Dexternal-stubs --summary all'
     'reproducible'
+    'check_tests'
     'zig build test --summary all'
     'zig build test-cli --summary all'
     'zig build test-cli -Darch=x86_64 --summary all'
@@ -373,6 +375,64 @@ PYEOF
     python3 -c 'import json; json.load(open("src/gui/menu.json"))' || status=1
     ((status == 0)) || return 1
     printf 'check_scripts: %d inline Python client(s) compile and the workflow and menu JSON parse\n' "$count"
+}
+
+# A test block only runs when src/test_root.zig reaches its file, directly or
+# through another import, so a new test file nobody imports compiles clean and
+# runs nowhere: the suite stays green with its tests silently absent. This
+# walks the static @import graph from the test root and fails on every tracked
+# source holding a `test "` declaration that walk does not reach. The walk
+# follows every literal import textually, including conditional ones, so it
+# can only over-count reachability; a file it calls reached through a branch
+# the host build excludes is the remaining gap, closed by naming the file in
+# src/test_root.zig as AGENTS.md already asks.
+check_tests() {
+    local root=src/test_root.zig decl='^[[:space:]]*test "'
+    if [[ ! -f "$root" ]]; then
+        printf 'check_tests: %s is missing, so no test collection can be checked\n' "$root" >&2
+        return 1
+    fi
+    # BFS over literal relative imports, normalizing "." and ".." segments
+    # textually: the paths are repo-relative and never symlinked here.
+    local -A seen=()
+    local -a queue=("$root")
+    seen["$root"]=1
+    local head=0 file dir imp target
+    while ((head < ${#queue[@]})); do
+        file="${queue[head]}"
+        head=$((head + 1))
+        dir=$(dirname "$file")
+        while IFS= read -r imp; do
+            target="$dir/$imp"
+            # Collapse /./ and a/<seg>/../ repeatedly until stable. A leading
+            # ../ stays (the path would leave src/, which no import here does).
+            while [[ "$target" == *"/./"* ]]; do target="${target//\/.\//\/}"; done
+            while [[ "$target" =~ ^(.*[^/])/\.\./(.*)$ ]]; do
+                target="${BASH_REMATCH[1]%/*}/${BASH_REMATCH[2]}"
+            done
+            [[ "$target" == *".zig" ]] || continue
+            if [[ -z "${seen[$target]:-}" ]]; then
+                seen["$target"]=1
+                queue+=("$target")
+            fi
+        done < <(grep -oE '@import\("[^"]+"\)' "$file" 2>/dev/null | sed 's/^@import("//; s/")$//' || true)
+    done
+    local status=0 total=0 orphans=0 src
+    while IFS= read -r -d '' src; do
+        grep -qE "$decl" "$src" || continue
+        total=$((total + 1))
+        if [[ -z "${seen[$src]:-}" ]]; then
+            printf 'check_tests: %s declares tests no import from %s reaches\n' "$src" "$root" >&2
+            orphans=$((orphans + 1))
+            status=1
+        fi
+    done < <(git ls-files -z 'src/')
+    if ((total == 0)); then
+        printf 'check_tests: no tracked source declares a test, so nothing was checked\n' >&2
+        return 1
+    fi
+    ((status == 0)) || return 1
+    printf 'check_tests: all %d test-bearing source(s) are reached from %s\n' "$total" "$root"
 }
 
 # The link properties the shipped native executables are only able to carry,

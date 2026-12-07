@@ -1769,11 +1769,13 @@ pub fn stub_SetFileTime(hFile: usize, lpCreationTime: usize, lpLastAccessTime: u
             return @as(*const w32.FILETIME, @ptrFromInt(p)).*;
         }
     }.f;
-    const atime_ns: i128 = if (lpLastAccessTime != 0 and (getFt(lpLastAccessTime) != w32.FILETIME{}))
-        fileTimeToUnixNs(getFt(lpLastAccessTime))
+    const atime_ft = if (lpLastAccessTime != 0) getFt(lpLastAccessTime) else w32.FILETIME{};
+    const mtime_ft = if (lpLastWriteTime != 0) getFt(lpLastWriteTime) else w32.FILETIME{};
+    const atime_ns: i128 = if (lpLastAccessTime != 0 and (atime_ft.dwLowDateTime | atime_ft.dwHighDateTime) != 0)
+        fileTimeToUnixNs(atime_ft)
     else if (st.atime) |a| a.nanoseconds else st.mtime.nanoseconds;
-    const mtime_ns: i128 = if (lpLastWriteTime != 0 and (getFt(lpLastWriteTime) != w32.FILETIME{}))
-        fileTimeToUnixNs(getFt(lpLastWriteTime))
+    const mtime_ns: i128 = if (lpLastWriteTime != 0 and (mtime_ft.dwLowDateTime | mtime_ft.dwHighDateTime) != 0)
+        fileTimeToUnixNs(mtime_ft)
     else
         st.mtime.nanoseconds;
     file.setTimestamps(runtime.io(), .{

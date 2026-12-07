@@ -80,7 +80,7 @@ locally and in CI when one file has a step the other does not.
 Each check is a named step, and `bash tests/check.sh <step> [step...]` runs
 just those, still in gate order: `check_ci`, `fmt`, `check_shell`, `check_c`, `check_cxx`,
 `check_web`, `check_scripts`, `build`, `build-x86_64`, `hardening`, `build-wasm32`, `build-wasm64`, `dll`,
-`external-stubs`, `reproducible`, `test`, `test-cli`, `test-cli-x86_64`, `fuzz`.
+`external-stubs`, `reproducible`, `check_tests`, `test`, `test-cli`, `test-cli-x86_64`, `fuzz`.
 `bash tests/check.sh --list` prints the names, and
 `bash tests/check.sh test build` runs those two in gate
 order. Every CI step calls this script by name, so the commands and the
@@ -128,7 +128,10 @@ file holding tests: a file already imported by one that the root imports gets
 its tests through that import (`src/win32/user32/message.zig` through
 `src/win32/user32.zig`, for instance), so a new file is the case that needs the
 line. Write the failing test first and watch it fail for the reason you expect,
-which is also how you know the root can reach it.
+which is also how you know the root can reach it. The gate's `check_tests`
+step walks the import graph from the root and fails on any test-bearing source
+it does not reach, so a forgotten import fails before the suite runs instead
+of passing with the tests absent.
 
 ## Pull requests
 
