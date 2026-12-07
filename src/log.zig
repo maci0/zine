@@ -226,6 +226,14 @@ pub fn redactEnvValue(name: []const u8, value: []const u8) []const u8 {
 
 // ── Core emit function ──────────────────────────────────────────────
 
+/// Buffers for `emit`, static rather than on the stack. `emit` is generic, so
+/// it is inlined into every caller; on x86_64 the compat SIGSEGV dispatcher
+/// runs host code on the guest's stack, which cannot hold 80 KiB more per
+/// frame. `emit_mutex` is a spinlock because TLS is unusable in that handler.
+var emit_mutex: runtime.Mutex = .{};
+var log_buf: [16384]u8 = undefined;
+var clean_buf: [log_buf.len * 4]u8 = undefined;
+
 /// Formats and emits a log message at the specified level.
 pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
     // Level filtering: skip messages below min_level (lower enum value = higher severity)
@@ -244,14 +252,14 @@ pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
     // Compose the whole record into one buffer, then emit once.
     // `std.debug.print` acquires the stderr lock per call, so batching matters
     // especially on traced runs where `trace.print` lands here per instruction.
-    var log_buf: [16384]u8 = undefined;
+    emit_mutex.lock();
+    defer emit_mutex.unlock();
 
     const body = std.mem.print(&log_buf, fmt, args) catch {
         std.debug.print("{s}{s}LOG BUFFER OVERFLOW\n", .{ ts, tag });
         return;
     };
 
-    var clean_buf: [log_buf.len * 4]u8 = undefined;
     const redacted = neutralizeControlChars(redactHome(body), &clean_buf);
     const needs_nl = redacted.len == 0 or redacted[redacted.len - 1] != '\n';
     if (builtin.target.os.tag == .linux) {
