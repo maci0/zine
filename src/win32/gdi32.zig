@@ -425,6 +425,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreateBitmap", object.stub_CreateBitmap);
     try environment.addBuiltinExportComptime(m, "CreateDIBSection", object.CreateDIBSection);
     try environment.addBuiltinExportComptime(m, "GetObjectA", object.GetObjectA);
+    try environment.addBuiltinExportComptime(m, "GetObjectType", object.GetObjectType);
     try environment.addBuiltinExportComptime(m, "GetCurrentObject", object.GetCurrentObject);
     try environment.addBuiltinExportComptime(m, "LoadImageA", object.stub_LoadImageA);
     try environment.addBuiltinExportComptime(m, "CreatePalette", object.stub_CreatePalette);
