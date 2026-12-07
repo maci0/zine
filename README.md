@@ -42,6 +42,10 @@ promise between versions, so a breaking change takes the next minor.
 
 - A filtered unit-test run (`zig build test -Dtest-filter=...`) now defaults to a debug-mode compile instead of the shipped `safe` mode, since it compiles the whole test root to run a handful of tests (measured cold on this tree: 3 s against 39 s). The unfiltered run keeps the shipped mode, and `-Doptimize=` overrides either default.
 
+#### Fixed
+
+- Web UI input validation: a `mousedown`/`mouseup` whose `button` is present but not an integer in range, and a `print_chosen` whose `copies` is present but not an integer in range, are now refused with an `error` frame naming the field. Both used to fall back to the field's default, delivering a left click or one copy for a request that named a different button or count. A `mousemove` still ignores `button`, and an absent field keeps its default.
+
 ### 0.12.0 (2026-12-07)
 
 #### Fixed
