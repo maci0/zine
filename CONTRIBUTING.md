@@ -28,7 +28,7 @@ tracked-file steps stop there. Everything below runs from the repository root.
 | Build (default 32-bit x86) | `zig build` |
 | debug build | `zig build -Doptimize=debug` |
 | Unit tests | `zig build test` |
-| Run the built interpreter | `zig build run -- drive_c/myapp/app.exe` |
+| Run the built interpreter | `zig build run -- drive_c/myapp/app.exe` (debug-mode compile, installs nothing; add `-Doptimize=safe` for the shipped-mode bytes) |
 | One test or module | `zig build test -Dtest-filter=<substring> --summary all` |
 | CLI output and exit status | `zig build test-cli` (add `-Darch=x86_64` or `-Darch=wasm32`) |
 | Fix formatting | `zig fmt src build.zig build.zig.zon` |
@@ -63,6 +63,11 @@ embeds. Pass `-Doptimize=debug` when stepping through code. A filtered
 unit-test run (`-Dtest-filter=...`) defaults to debug instead, since it
 compiles the whole test root to run a handful of tests; the unfiltered run
 keeps the shipped mode, and `-Doptimize=` overrides either default.
+`zig build run` likewise defaults to a debug-mode compile of its own
+artifact and installs nothing, so the edit loop does not pay the safe
+compile or overwrite the shipped-mode binary scripts launch; pass
+`-Doptimize=` to run the shipped-mode bytes. The startup line prints
+the mode either way.
 
 `tests/check.sh` is the single pre-pull-request gate. It runs the same checks,
 in the same order, as the `static-analysis` job in `.github/workflows/ci.yml`:

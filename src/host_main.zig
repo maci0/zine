@@ -14,6 +14,7 @@
 //!         every argument after the module path is passed to the module
 
 const std = @import("std");
+const builtin = @import("builtin");
 const runtime = @import("runtime.zig");
 const version = @import("version.zig");
 const c = @import("wasmer");
@@ -229,7 +230,7 @@ pub fn main(init: std.process.Init) !void {
             std.process.exit(0);
         }
         if (!past_separator and wasm_path == null and (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-v"))) {
-            runtime.writeCliOut("zine-host " ++ version.string ++ "\n");
+            runtime.writeCliOut(std.fmt.allocPrint(allocator, "zine-host {s} (optimize={s})\n", .{ version.string, @tagName(builtin.mode) }) catch "zine-host " ++ version.string ++ "\n");
             std.process.exit(0);
         }
         if (!past_separator and wasm_path == null and std.mem.eql(u8, arg, "--")) {
