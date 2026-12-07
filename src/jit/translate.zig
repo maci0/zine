@@ -178,6 +178,92 @@ pub fn emitLoadOperand(body: *Body, insn: *const decoder.Instruction, idx: u1) !
     }
 }
 
+/// Load an operand at an explicit size (the MOVZX/MOVSX two-width case,
+/// where `insn.op_size` is the source width and the 66 prefix picks the
+/// destination). Byte/word register reads mask to the size, like
+/// `emitLoadOperand`.
+pub fn emitLoadOperandSized(body: *Body, insn: *const decoder.Instruction, idx: u1, size: cpu_mod.OpSize) !void {
+    const kind = if (idx == 0) insn.op0_kind else insn.op1_kind;
+    const reg = if (idx == 0) insn.op0_reg else insn.op1_reg;
+    switch (kind) {
+        .reg => {
+            if (size == .byte and reg >= 4) {
+                const base = reg - 4;
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(base);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(8);
+                try body.appendOpcode(.i32_shr_u);
+                try body.appendOpcode(.i32_const);
+                try body.appendIleb128(0xFF);
+                try body.appendOpcode(.i32_and);
+            } else {
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(reg);
+                try emitTruncateToSize(body, size);
+            }
+        },
+        .mem => {
+            try emitEffectiveAddress(body, insn, idx);
+            if (insn.mem_seg == .fs) {
+                try body.appendOpcode(.local_get);
+                try body.appendUleb128(LOCAL_FS_BASE);
+                try body.appendOpcode(.i32_add);
+            }
+            try body.appendOpcode(.local_get);
+            try body.appendUleb128(LOCAL_MEM_BASE);
+            try body.appendOpcode(.i32_add);
+            switch (size) {
+                .byte => {
+                    try body.appendOpcode(.i32_load8_u);
+                    try body.appendUleb128(0);
+                    try body.appendUleb128(0);
+                },
+                .word => {
+                    try body.appendOpcode(.i32_load16_u);
+                    try body.appendUleb128(1);
+                    try body.appendUleb128(0);
+                },
+                .dword => {
+                    try body.appendOpcode(.i32_load);
+                    try body.appendUleb128(2);
+                    try body.appendUleb128(0);
+                },
+            }
+        },
+        .imm, .rel => {
+            try body.appendOpcode(.i32_const);
+            try body.appendIleb128(@as(i32, @bitCast(insn.imm)));
+        },
+        .none => {
+            try body.appendOpcode(.i32_const);
+            try body.appendIleb128(0);
+        },
+    }
+}
+
+/// Store the stack value to a full-register destination (the ModR/M `reg`
+/// field, held in `reg_local`) at the destination width: a 66-prefixed form
+/// merges only the low 16 bits and preserves the upper half.
+pub fn emitStoreRegDest(body: *Body, insn: *const decoder.Instruction, reg_local: u32) !void {
+    if (insn.operand_size_override) {
+        try body.appendOpcode(.i32_const);
+        try body.appendIleb128(@as(i32, 0xFFFF));
+        try body.appendOpcode(.i32_and);
+        try body.appendOpcode(.local_get);
+        try body.appendUleb128(reg_local);
+        try body.appendOpcode(.i32_const);
+        try body.appendIleb128(@as(i32, @bitCast(@as(u32, 0xFFFF0000))));
+        try body.appendOpcode(.i32_and);
+        try body.appendOpcode(.i32_or);
+        try body.appendOpcode(.local_set);
+        try body.appendUleb128(reg_local);
+    } else {
+        try body.appendOpcode(.local_set);
+        try body.appendUleb128(reg_local);
+    }
+}
+
 /// Store value from Wasm stack to operand destination.
 pub fn emitStoreOperand(body: *Body, insn: *const decoder.Instruction, idx: u1) !void {
     const kind = if (idx == 0) insn.op0_kind else insn.op1_kind;
@@ -580,6 +666,47 @@ pub fn emitPush32(body: *Body) !void {
 }
 
 /// Emit POP: load from [ESP + mem_base], increment ESP. Result on Wasm stack.
+/// Push the low 16 bits, adjusting ESP by 2 (the JIT never corrects the
+/// stack half-pointer the way real 66-prefixed pushes do in 32-bit mode).
+pub fn emitPush16(body: *Body) !void {
+    try body.appendOpcode(.local_set);
+    try body.appendUleb128(LOCAL_SCRATCH);
+    try body.appendOpcode(.local_get);
+    try body.appendUleb128(REG_ESP);
+    try body.appendOpcode(.i32_const);
+    try body.appendIleb128(2);
+    try body.appendOpcode(.i32_sub);
+    try body.appendOpcode(.local_tee);
+    try body.appendUleb128(REG_ESP);
+    try body.appendOpcode(.local_get);
+    try body.appendUleb128(LOCAL_MEM_BASE);
+    try body.appendOpcode(.i32_add);
+    try body.appendOpcode(.local_get);
+    try body.appendUleb128(LOCAL_SCRATCH);
+    try body.appendOpcode(.i32_store16);
+    try body.appendUleb128(1);
+    try body.appendUleb128(0);
+}
+
+/// Pop 16 bits, adjusting ESP by 2. Mirrors `emitPop32` at half width.
+pub fn emitPop16(body: *Body) !void {
+    try body.appendOpcode(.local_get);
+    try body.appendUleb128(REG_ESP);
+    try body.appendOpcode(.local_get);
+    try body.appendUleb128(LOCAL_MEM_BASE);
+    try body.appendOpcode(.i32_add);
+    try body.appendOpcode(.i32_load16_u);
+    try body.appendUleb128(1);
+    try body.appendUleb128(0);
+    try body.appendOpcode(.local_get);
+    try body.appendUleb128(REG_ESP);
+    try body.appendOpcode(.i32_const);
+    try body.appendIleb128(2);
+    try body.appendOpcode(.i32_add);
+    try body.appendOpcode(.local_set);
+    try body.appendUleb128(REG_ESP);
+}
+
 pub fn emitPop32(body: *Body) !void {
     try body.appendOpcode(.local_get);
     try body.appendUleb128(REG_ESP);
