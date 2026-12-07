@@ -12,39 +12,50 @@ pub fn strlen(str: [*:0]const u8) callconv(.c) usize {
     return len;
 }
 
+/// Length of a NUL-terminated slice, or `whole` when the slice holds no
+/// NUL. Bounds every bulk `@memcpy` below to bytes actually present, so a
+/// guest's unterminated buffer is read only within the slice the caller
+/// already vouched for — the word-at-a-time tail never reads past it.
+inline fn spanLen(slice: []const u8) usize {
+    return std.mem.indexOfScalar(u8, slice, 0) orelse slice.len;
+}
+
+inline fn wideSpanLen(slice: []const u16) usize {
+    return std.mem.indexOfScalar(u16, slice, 0) orelse slice.len;
+}
+
 /// Implementation status: Partially implemented
 pub fn strcpy(dest: [*]u8, src: [*:0]const u8) callconv(.c) [*]u8 {
-    var i: usize = 0;
-    while (src[i] != 0) : (i += 1) dest[i] = src[i];
-    dest[i] = 0;
-    if (trace.enable_tracing) trace.print("MSVCRT: _strcpy('{s}', '{s}')\n", .{ std.mem.span(@as([*:0]const u8, @ptrCast(dest))), std.mem.span(src) });
+    const src_span = std.mem.span(src);
+    @memcpy(dest[0..src_span.len], src_span);
+    dest[src_span.len] = 0;
+    if (trace.enable_tracing) trace.print("MSVCRT: _strcpy('{s}', '{s}')\n", .{ std.mem.span(@as([*:0]const u8, @ptrCast(dest))), src_span });
     return dest;
 }
 
 /// Implementation status: Partially implemented
 pub fn strncpy(dest: [*]u8, src: [*:0]const u8, count: usize) callconv(.c) [*]u8 {
-    var i: usize = 0;
-    while (i < count and src[i] != 0) : (i += 1) dest[i] = src[i];
-    if (i < count) @memset(dest[i..count], 0);
+    if (count == 0) return dest;
+    const src_len = @min(spanLen(std.mem.span(src)), count);
+    @memcpy(dest[0..src_len], src[0..src_len]);
+    if (src_len < count) @memset(dest[src_len..count], 0);
     return dest;
 }
 
 pub fn strcat(dest: [*]u8, src: [*:0]const u8) callconv(.c) [*]u8 {
-    var dest_len: usize = 0;
-    while (dest[dest_len] != 0) : (dest_len += 1) {}
-    var i: usize = 0;
-    while (src[i] != 0) : (i += 1) dest[dest_len + i] = src[i];
-    dest[dest_len + i] = 0;
-    if (trace.enable_tracing) trace.print("MSVCRT: _strcat('{s}', '{s}')\n", .{ std.mem.span(@as([*:0]const u8, @ptrCast(dest))), std.mem.span(src) });
+    const dest_len = spanLen(std.mem.span(@as([*:0]const u8, @ptrCast(dest))));
+    const src_span = std.mem.span(src);
+    @memcpy(dest[dest_len..][0..src_span.len], src_span);
+    dest[dest_len + src_span.len] = 0;
+    if (trace.enable_tracing) trace.print("MSVCRT: _strcat('{s}', '{s}')\n", .{ std.mem.span(@as([*:0]const u8, @ptrCast(dest))), src_span });
     return dest;
 }
 
 pub fn strncat(dest: [*]u8, src: [*:0]const u8, count: usize) callconv(.c) [*]u8 {
-    var dest_len: usize = 0;
-    while (dest[dest_len] != 0) : (dest_len += 1) {}
-    var i: usize = 0;
-    while (i < count and src[i] != 0) : (i += 1) dest[dest_len + i] = src[i];
-    dest[dest_len + i] = 0;
+    const dest_len = spanLen(std.mem.span(@as([*:0]const u8, @ptrCast(dest))));
+    const n = @min(spanLen(std.mem.span(src)), count);
+    @memcpy(dest[dest_len..][0..n], src[0..n]);
+    dest[dest_len + n] = 0;
     return dest;
 }
 
@@ -356,25 +367,25 @@ fn mapWideCodePoints(str: [*]u16, upper: bool) void {
 }
 
 pub fn wcscpy(dst: [*]u16, src: [*]const u16) callconv(.c) [*]u16 {
-    var i: usize = 0;
-    while (src[i] != 0) : (i += 1) dst[i] = src[i];
-    dst[i] = 0;
+    const src_len = wideSpanLen(std.mem.sliceTo(src, 0));
+    @memcpy(dst[0..src_len], src[0..src_len]);
+    dst[src_len] = 0;
     return dst;
 }
 
 pub fn wcsncpy(dst: [*]u16, src: [*]const u16, count: usize) callconv(.c) [*]u16 {
-    var i: usize = 0;
-    while (i < count and src[i] != 0) : (i += 1) dst[i] = src[i];
-    while (i < count) : (i += 1) dst[i] = 0;
+    if (count == 0) return dst;
+    const n = @min(wideSpanLen(std.mem.sliceTo(src, 0)), count);
+    @memcpy(dst[0..n], src[0..n]);
+    if (n < count) @memset(dst[n..count], 0);
     return dst;
 }
 
 pub fn wcscat(dst: [*]u16, src: [*]const u16) callconv(.c) [*]u16 {
-    var dst_len: usize = 0;
-    while (dst[dst_len] != 0) : (dst_len += 1) {}
-    var i: usize = 0;
-    while (src[i] != 0) : (i += 1) dst[dst_len + i] = src[i];
-    dst[dst_len + i] = 0;
+    const dst_len = wideSpanLen(std.mem.sliceTo(dst, 0));
+    const src_len = wideSpanLen(std.mem.sliceTo(src, 0));
+    @memcpy(dst[dst_len..][0..src_len], src[0..src_len]);
+    dst[dst_len + src_len] = 0;
     return dst;
 }
 

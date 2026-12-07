@@ -308,17 +308,39 @@ var win32_free_totals: [win32_free_cap]usize = @as([win32_free_cap]usize, @splat
 var win32_free_count: usize = 0;
 var win32_free_pos: usize = 0;
 
+/// Size classes over the pooled blocks above (same scheme as the guest
+/// heap in `shared.zig`): class `c < 12` covers `(16 << c, 16 << (c+1)]`
+/// total bytes (header included); class 12 is exact-size overflow.
+/// Blocks are pooled and carved at their class size, so a lookup never
+/// scans past its own class -- the old exact-size scan walked all 4096
+/// slots on every miss. `total` here is already 16-byte aligned plus
+/// the 16-byte header, so the smallest class (16 B) still covers it.
+const win32_free_class_count: usize = 13;
+
+inline fn win32FreeClass(total: usize) usize {
+    if (total <= 16) return 0;
+    const bit = @bitSizeOf(usize) - 1 - @clz(total -% 1);
+    const cls = bit -% 3;
+    return if (cls >= win32_free_class_count) win32_free_class_count - 1 else @intCast(cls);
+}
+
+inline fn win32ClassSize(cls: usize) usize {
+    return @as(usize, 16) << @intCast(cls);
+}
+
 fn win32FreeToList(base: [*]u8, total: usize) void {
+    const cls = win32FreeClass(total);
+    const stored = if (cls < win32_free_class_count - 1) win32ClassSize(cls) else total;
     win32_heap_mutex.lock();
     defer win32_heap_mutex.unlock();
     if (win32_free_count < win32_free_cap) {
         win32_free_ptrs[win32_free_count] = base;
-        win32_free_totals[win32_free_count] = total;
+        win32_free_totals[win32_free_count] = stored;
         win32_free_count += 1;
     } else {
         const evict = win32_free_pos % win32_free_cap;
         win32_free_ptrs[evict] = base;
-        win32_free_totals[evict] = total;
+        win32_free_totals[evict] = stored;
         win32_free_pos += 1;
     }
 }
@@ -339,27 +361,29 @@ fn win32HeapAlloc(size: usize, zero: bool) ?*anyopaque {
         return @ptrCast(result);
     }
 
+    const cls = win32FreeClass(total);
+    const want = if (cls < win32_free_class_count - 1) win32ClassSize(cls) else total;
     win32_heap_mutex.lock();
     defer win32_heap_mutex.unlock();
     var fi: usize = 0;
     while (fi < win32_free_count) : (fi += 1) {
-        if (win32_free_totals[fi] == total) {
+        if (win32_free_totals[fi] == want) {
             const p = win32_free_ptrs[fi].?;
             const last = win32_free_count - 1;
             win32_free_ptrs[fi] = win32_free_ptrs[last];
             win32_free_totals[fi] = win32_free_totals[last];
             win32_free_count -= 1;
-            @memset(p[0..total], 0);
+            @memset(p[0..want], 0);
             const header = @as(*usize, @ptrCast(@alignCast(p)));
             header.* = actual;
             return @ptrCast(p + 16);
         }
     }
-    if (win32_heap_base == null or win32_heap_pos + total > win32_heap_cap) {
+    if (win32_heap_base == null or win32_heap_pos + want > win32_heap_cap) {
         // Allocate a new chunk via VirtualAlloc (MEM_COMMIT | MEM_RESERVE)
         // Uses the guest VirtualAlloc hint range so addresses are in the
         // same space as VirtualAlloc'd memory (expected by FastMM).
-        const chunk = @max(total + 4096, 256 * 1024); // at least 256KB
+        const chunk = @max(want + 4096, 256 * 1024); // at least 256KB
         const hint = stub_common.get_aligned_hint(chunk);
         const platform = @import("../../platform.zig");
         const mem = platform.mmap(@ptrFromInt(hint), chunk, false, -1, 0, false, false) catch return null;
@@ -372,7 +396,7 @@ fn win32HeapAlloc(size: usize, zero: bool) ?*anyopaque {
     const ptr = win32_heap_base.? + win32_heap_pos;
     const header = @as(*usize, @ptrCast(@alignCast(ptr)));
     header.* = actual;
-    win32_heap_pos += total;
+    win32_heap_pos += want;
     return @ptrCast(ptr + 16);
 }
 
