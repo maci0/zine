@@ -852,14 +852,6 @@ fn n4(a: usize, b: usize, c: usize, d: usize) callconv(w32cc.WINAPI) usize {
     _ = d;
     return 0;
 }
-fn n5(a: usize, b: usize, c: usize, d: usize, e: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
-    _ = e;
-    return 0;
-}
 fn n6(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) callconv(w32cc.WINAPI) usize {
     _ = a;
     _ = b;

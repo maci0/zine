@@ -14,17 +14,6 @@ const x86_thunks = @import("../../x86/thunks.zig");
 const w32cc = @import("../calling_convention.zig");
 const ansi = @import("../../ansi.zig");
 
-/// Narrow a guest wide string to the CP1252 bytes its `A` twin takes, leaving
-/// room for the terminator. Truncating each code unit to its low byte instead
-/// would turn a character above U+00FF into an unrelated one and split a
-/// surrogate pair, so the code point is what gets encoded; what CP1252 cannot
-/// represent becomes the default character.
-fn narrowWide(wide: []const u16, buf: []u8) []const u8 {
-    const n = ansi.wideToAnsi(wide, buf[0 .. buf.len - 1]);
-    buf[n.len] = 0;
-    return buf[0..n.len];
-}
-
 /// Detect if a Win32 path references a system directory.
 /// Matches patterns like C:\Windows\System32\*, C:\WINDOWS\system32\*
 /// (case-insensitive).
@@ -482,7 +471,7 @@ pub fn GetModuleHandleW(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
     }
     // Convert wide string to narrow, then delegate to the A version
     var narrow_buf: [256]u8 = undefined;
-    const name = narrowWide(trace.c_span_w(lpModuleName_ptr), &narrow_buf);
+    const name = ansi.narrowWide(trace.c_span_w(lpModuleName_ptr), &narrow_buf);
     if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleW('{s}')\n", .{name});
     return GetModuleHandleA(@intFromPtr(name.ptr));
 }
@@ -620,7 +609,7 @@ pub fn GetCurrentProcess() callconv(w32cc.WINAPI) usize {
 /// file or a log gets the same bytes on every run, which a host pid could not
 /// deliver.
 pub fn GetCurrentProcessId() callconv(w32cc.WINAPI) u32 {
-    return platform.getProcessId();
+    return platform.guest_process_id;
 }
 
 /// Implementation status: Fully implemented
@@ -695,7 +684,7 @@ pub fn GetEnvironmentVariableW(lpName: usize, lpBuffer: usize, nSize: u32) callc
     // Narrow the name to the code page the A twin takes and look up through
     // the shared helper.
     var narrow_buf: [512]u8 = undefined;
-    const name = narrowWide(name_w, &narrow_buf);
+    const name = ansi.narrowWide(name_w, &narrow_buf);
 
     const value = getEnvValue(name) orelse return 0;
 
@@ -1079,7 +1068,7 @@ pub fn CreateProcessW(
     var narrow_app: [1024]u8 = undefined;
     var narrow_app_addr: usize = 0;
     if (lpApplicationName != 0) {
-        const app = narrowWide(trace.c_span_w(lpApplicationName), &narrow_app);
+        const app = ansi.narrowWide(trace.c_span_w(lpApplicationName), &narrow_app);
         narrow_app_addr = @intFromPtr(app.ptr);
         if (trace.enable_tracing) trace.print("KERNEL32: CreateProcessW(app='{s}')\n", .{app});
     }
@@ -1087,7 +1076,7 @@ pub fn CreateProcessW(
     var narrow_cmd: [4096]u8 = undefined;
     var narrow_cmd_addr: usize = 0;
     if (lpCommandLine != 0) {
-        const cmd = narrowWide(trace.c_span_w(lpCommandLine), &narrow_cmd);
+        const cmd = ansi.narrowWide(trace.c_span_w(lpCommandLine), &narrow_cmd);
         narrow_cmd_addr = @intFromPtr(cmd.ptr);
         if (trace.enable_tracing) trace.print("KERNEL32: CreateProcessW(cmd='{s}')\n", .{cmd});
     }
@@ -1660,7 +1649,7 @@ pub fn LoadLibraryW(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryW (len={d})\n", .{wstr.len});
     // Convert wide to narrow
     var narrow_buf: [1024]u8 = undefined;
-    const name = narrowWide(wstr, &narrow_buf);
+    const name = ansi.narrowWide(wstr, &narrow_buf);
     // Delegate to LoadLibraryA
     return LoadLibraryA(@intFromPtr(name.ptr));
 }
@@ -1737,7 +1726,7 @@ pub fn GetModuleHandleExW(dwFlags: u32, lpModuleName: usize, phModule: usize) ca
     } else {
         // Convert wide to narrow and use existing GetModuleHandleA
         var narrow_buf: [1024]u8 = undefined;
-        handle = GetModuleHandleA(@intFromPtr(narrowWide(trace.c_span_w(lpModuleName), &narrow_buf).ptr));
+        handle = GetModuleHandleA(@intFromPtr(ansi.narrowWide(trace.c_span_w(lpModuleName), &narrow_buf).ptr));
     }
 
     if (phModule != 0) {
@@ -1976,7 +1965,7 @@ pub fn GlobalAddAtomW(lpString: usize) callconv(w32cc.WINAPI) u16 {
     if (lpString == 0) return 0;
     if (lpString < 0xC000) return @truncate(lpString);
     var narrow_buf: [256]u8 = undefined;
-    const name = narrowWide(trace.c_span_w(lpString), &narrow_buf);
+    const name = ansi.narrowWide(trace.c_span_w(lpString), &narrow_buf);
     return addGlobalAtom("GlobalAddAtomW", name);
 }
 

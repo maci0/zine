@@ -743,9 +743,6 @@ fn noop6(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w3
 fn noop7(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
-fn noop8(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
-    return 0;
-}
 fn noop9(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }

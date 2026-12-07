@@ -195,12 +195,8 @@ pub fn stub_WritePrivateProfileStringW(lpAppName: usize, lpKeyName: usize, lpStr
 
 fn wideToNarrow(wide_ptr: usize, buf: []u8) []const u8 {
     if (wide_ptr == 0) return "";
-    const wide = @as([*]const u16, @ptrFromInt(wide_ptr));
-    const len = std.mem.findScalar(u16, wide[0..2048], 0) orelse 2048;
     const ansi = @import("../../ansi.zig");
-    const n = ansi.wideToAnsi(wide[0..len], buf[0 .. buf.len - 1]);
-    buf[n.len] = 0;
-    return buf[0..n.len];
+    return ansi.narrowWide(trace.c_span_w(wide_ptr), buf);
 }
 
 /// Widen CP1252 narrow bytes into wide units (the reverse of `wideToNarrow`).

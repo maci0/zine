@@ -17,11 +17,6 @@ pub var height: u32 = 480;
 /// Current display mode bits per pixel.
 pub var bpp: u32 = 32;
 
-/// Bytes per pixel for the current display mode.
-pub fn bytesPerPixel() u32 {
-    return if (bpp == 16) 2 else 4;
-}
-
 pub inline fn unpack16To32(src: [*]const u8, si: usize, di: usize) void {
     const lo: u16 = src[si * 2];
     const hi: u16 = src[si * 2 + 1];
@@ -47,7 +42,7 @@ pub fn pushFrame() void {
     const vw = renderer.global_width;
     const vh = renderer.global_height;
     const pixels = vw * vh;
-    const src_bpp = bytesPerPixel();
+    const src_bpp: u32 = if (bpp == 16) 2 else 4;
 
     if (buffer.len < pixels * src_bpp) return;
 

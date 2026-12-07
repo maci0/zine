@@ -32,17 +32,6 @@ const ERROR_ALREADY_EXISTS = 183;
 /// first run produced at the destination.
 const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
 
-/// Narrow a guest wide string to the CP1252 bytes its `A` twin takes, leaving
-/// room for the terminator. Truncating each code unit to its low byte instead
-/// would turn a character above U+00FF into an unrelated one and split a
-/// surrogate pair, so the code point is what gets encoded; what CP1252 cannot
-/// represent becomes the default character.
-fn narrowWide(wide: []const u16, buf: []u8) []const u8 {
-    const n = ansi.wideToAnsi(wide, buf[0 .. buf.len - 1]);
-    buf[n.len] = 0;
-    return buf[0..n.len];
-}
-
 /// Widen one `WIN32_FIND_DATAA` name field into the fixed `WIN32_FIND_DATAW`
 /// field next to it. The narrow field carries the host name as UTF-8, so
 /// giving each byte its own code unit would split every non-ASCII character
@@ -848,11 +837,11 @@ pub fn MoveFileW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize) callco
     if (lpExistingFileName_ptr == 0 or lpNewFileName_ptr == 0) return 0;
     const wstr = trace.c_span_w(lpExistingFileName_ptr);
     var old_buf: [1024]u8 = undefined;
-    const old_name = narrowWide(wstr, &old_buf);
+    const old_name = ansi.narrowWide(wstr, &old_buf);
 
     const wstr_new = trace.c_span_w(lpNewFileName_ptr);
     var new_buf: [1024]u8 = undefined;
-    const new_name = narrowWide(wstr_new, &new_buf);
+    const new_name = ansi.narrowWide(wstr_new, &new_buf);
 
     if (trace.enable_tracing) trace.print("KERNEL32: MoveFileW(len={d} -> len={d})\n", .{ old_name.len, new_name.len });
 
@@ -878,11 +867,11 @@ pub fn MoveFileExW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize, dwFl
     if (lpExistingFileName_ptr == 0 or lpNewFileName_ptr == 0) return 0;
     const wstr = trace.c_span_w(lpExistingFileName_ptr);
     var old_buf: [1024]u8 = undefined;
-    const old_name = narrowWide(wstr, &old_buf);
+    const old_name = ansi.narrowWide(wstr, &old_buf);
 
     const wstr_new = trace.c_span_w(lpNewFileName_ptr);
     var new_buf: [1024]u8 = undefined;
-    const new_name = narrowWide(wstr_new, &new_buf);
+    const new_name = ansi.narrowWide(wstr_new, &new_buf);
 
     if (trace.enable_tracing) trace.print("KERNEL32: MoveFileExW(len={d} -> len={d}, flags={x})\n", .{ old_name.len, new_name.len, dwFlags });
 
@@ -901,7 +890,7 @@ pub fn DeleteFileA(lpFileName: usize) callconv(w32cc.WINAPI) i32 {
 pub fn DeleteFileW(lpFileName_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (lpFileName_ptr == 0) return 0;
     var narrow_buf: [1024]u8 = undefined;
-    return deleteFileWin32(narrowWide(trace.c_span_w(lpFileName_ptr), &narrow_buf));
+    return deleteFileWin32(ansi.narrowWide(trace.c_span_w(lpFileName_ptr), &narrow_buf));
 }
 
 fn deleteFileWin32(name: []const u8) i32 {
@@ -1603,7 +1592,7 @@ pub fn CreateFileW(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32
     if (lpFileName_ptr == 0) return w32.INVALID_HANDLE_VALUE;
     // Convert wide string to narrow
     var narrow_buf: [1024]u8 = undefined;
-    const name = narrowWide(trace.c_span_w(lpFileName_ptr), &narrow_buf);
+    const name = ansi.narrowWide(trace.c_span_w(lpFileName_ptr), &narrow_buf);
     if (trace.enable_tracing) trace.print("KERNEL32: CreateFileW -> delegating to CreateFileA('{s}')\n", .{name});
     // Delegate to CreateFileA
     return CreateFileA(@intFromPtr(name.ptr), dwDesiredAccess, dwShareMode, lpSecurityAttributes, dwCreationDisposition, dwFlagsAndAttributes, hTemplateFile);
@@ -1632,7 +1621,7 @@ pub fn GetFileAttributesW(lpFileName_ptr: usize) callconv(w32cc.WINAPI) u32 {
     if (lpFileName_ptr == 0) return w32.INVALID_FILE_ATTRIBUTES;
     // Convert wide to narrow
     var narrow_buf: [1024]u8 = undefined;
-    const name = narrowWide(trace.c_span_w(lpFileName_ptr), &narrow_buf);
+    const name = ansi.narrowWide(trace.c_span_w(lpFileName_ptr), &narrow_buf);
     if (trace.enable_tracing) trace.print("KERNEL32: GetFileAttributesW('{s}')\n", .{name});
     // Delegate to GetFileAttributesA logic
     return GetFileAttributesA(@intFromPtr(name.ptr));
@@ -1895,8 +1884,8 @@ pub fn CopyFileW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize, bFailI
     if (lpExistingFileName_ptr == 0 or lpNewFileName_ptr == 0) return 0;
     var src_narrow: [1024]u8 = undefined;
     var dst_narrow: [1024]u8 = undefined;
-    const src_name = narrowWide(trace.c_span_w(lpExistingFileName_ptr), &src_narrow);
-    const dst_name = narrowWide(trace.c_span_w(lpNewFileName_ptr), &dst_narrow);
+    const src_name = ansi.narrowWide(trace.c_span_w(lpExistingFileName_ptr), &src_narrow);
+    const dst_name = ansi.narrowWide(trace.c_span_w(lpNewFileName_ptr), &dst_narrow);
     if (trace.enable_tracing) trace.print("KERNEL32: CopyFileW -> CopyFileA\n", .{});
     return CopyFileA(@intFromPtr(src_name.ptr), @intFromPtr(dst_name.ptr), bFailIfExists);
 }
@@ -2031,7 +2020,7 @@ pub fn FindFirstFileW(lpFileName: usize, lpFindFileData: usize) callconv(w32cc.W
 
     // Convert wide filename to narrow
     var narrow_buf: [1024]u8 = undefined;
-    const pattern = narrowWide(trace.c_span_w(lpFileName), &narrow_buf);
+    const pattern = ansi.narrowWide(trace.c_span_w(lpFileName), &narrow_buf);
 
     if (trace.enable_tracing) trace.print("KERNEL32: FindFirstFileW('{s}')\\n", .{pattern});
 

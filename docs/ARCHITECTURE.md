@@ -238,7 +238,7 @@ A comptime-selected backend that abstracts OS-specific functionality:
 | `spawnThread` | `std.Thread.spawn` | Stub (single-threaded) |
 | `yield`/`sleep`/`Mutex` | `std.Thread` primitives | No-ops / no-op mutex |
 | `readExceptionList` | Reads `FS:0` (SEH chain head) on x86 | Returns `0xFFFFFFFF` |
-| `getProcessId` | Fixed `guest_process_id` (4) | Same fixed `guest_process_id` |
+| `guest_process_id` | Fixed `guest_process_id` (4) | Same fixed `guest_process_id` |
 | `getStackBounds` | Reads `/proc/self/maps` | Returns zeros (not available on WASM) |
 | `installSegfaultHandler` | `sigaction(SIGSEGV, SIGFPE, SIGILL)` | No-op |
 | `mapNullPage` | `mmap` at address 0 | No-op |
