@@ -538,8 +538,8 @@ echo "=== DUMPBIN.EXE: Disassembly ==="
 
 if [ -f hello.obj ]; then
     rc=$(run dump_disasm.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/DUMPBIN.EXE" /DISASM hello.obj)
-    if grep -qiE "disassembly|_main|push|ret" dump_disasm.txt 2>/dev/null; then
-        pass "DUMPBIN /DISASM hello.obj" "(disasm output)"
+    if grep -qE "^  [0-9A-F]{8}: ([0-9A-F]{2} )+ +(push|mov|ret) " dump_disasm.txt 2>/dev/null; then
+        pass "DUMPBIN /DISASM hello.obj" "(decoded instructions)"
     else
         fail "DUMPBIN /DISASM hello.obj" "exit $rc"
     fi
@@ -4492,7 +4492,7 @@ fi
 # Step 3: dump disassembly (DUMPBIN /HEADERS hangs — known limitation)
 if $e2e_ok; then
     rc=$(run e2e_disasm.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/DUMPBIN.EXE" /DISASM e2e.obj)
-    if grep -qiE "disassembly|_main|push|ret|mov" e2e_disasm.txt 2>/dev/null; then
+    if grep -qE "^  [0-9A-F]{8}: ([0-9A-F]{2} )+ +(push|mov|ret) " e2e_disasm.txt 2>/dev/null; then
         pass "E2E: DUMPBIN /DISASM e2e.obj" ""
     else
         fail "E2E: DUMPBIN /DISASM e2e.obj" "exit $rc"

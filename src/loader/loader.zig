@@ -274,23 +274,36 @@ fn protectFatal(ok: bool) void {
     if (!ok) log.fatal("PE write-protection table overflow ({d} entries)", .{x86_memory.MAX_WRITABLE_SECTIONS});
 }
 
+/// Registers a native export for the interpreter's dispatch and returns the
+/// address the guest calls: the ECX shim for a native x86 thiscall export,
+/// otherwise the stub itself.
+fn registerNativeEntry(exp: BuiltinExport, dll_name: []const u8, func_name: []const u8) usize {
+    if (exp.is_thiscall) {
+        const entry = if (exp.thiscall_entry != 0) exp.thiscall_entry else exp.addr;
+        x86_thunks.registerThiscallImport(entry, exp.addr, exp.param_bytes);
+        return entry;
+    }
+    x86_thunks.registerNativeImport(exp.addr, dll_name, func_name, exp.param_bytes);
+    return exp.addr;
+}
+
 /// Allocate a guest thunk for a builtin export resolved at runtime (e.g. via
 /// GetProcAddress).  Returns the guest VA of the thunk, or 0 on failure.
 /// On native targets this is a no-op and returns the host address unchanged.
 pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: []const u8) usize {
     if (comptime !platform.is_wasm) {
         // Native: register for dispatch and return host addr directly
-        x86_thunks.registerNativeImport(exp.addr, dll_name, func_name, exp.param_bytes);
+        const entry = registerNativeEntry(exp, dll_name, func_name);
         if (comptime platform.is_x86_64) {
             // On x86_64 compat mode, allocate an INT 0xFE stub in the low 4GB pool
             const compat_thunks = @import("../x86/compat_thunks.zig");
-            const is_cdecl_rt = @import("../win32/calling_convention.zig").isCdeclExport(dll_name, func_name);
-            const thunk_id = x86_thunks.registerNativeThunkVA(func_name, exp.addr, exp.param_bytes, is_cdecl_rt, exp.va_fixed);
+            const conv = w32cc.importConvention(dll_name, func_name, exp.is_thiscall);
+            const thunk_id = x86_thunks.registerNativeThunkVA(func_name, exp.addr, exp.param_bytes, conv, exp.va_fixed);
             if (compat_thunks.allocThunk(thunk_id)) |addr32| {
                 return @as(usize, addr32);
             }
         }
-        return exp.addr;
+        return entry;
     }
     if (exp.is_data) return exp.addr;
     if (exp.thunk_handler) |handler| {
@@ -303,7 +316,7 @@ pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: 
             return allocThunkCode(mem, thunk_id);
         }
     } else {
-        const thunk_id = x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, false);
+        const thunk_id = x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, .stdcall);
         if (thunk_memory) |mem| {
             return allocThunkCode(mem, thunk_id);
         }
@@ -347,7 +360,7 @@ fn patchImport(
                     .handler = handler,
                 })
             else
-                x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, false);
+                x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, .stdcall);
             if (thunk_memory) |mem| {
                 const guest_addr = allocThunkCode(mem, thunk_id);
                 first_thunk.* = guest_addr;
@@ -383,16 +396,15 @@ fn patchImport(
             }
         } else if (exp.is_native) {
             // Function export: register as a native thunk for signal dispatch.
-            // Detect cdecl vs stdcall from the DLL name (MSVCRT/MSVCP use cdecl).
-            const is_cdecl = @import("../win32/calling_convention.zig").isCdeclExport(dll_name, func_name);
-            const thunk_id = x86_thunks.registerNativeThunkVA(func_name, exp.addr, exp.param_bytes, is_cdecl, exp.va_fixed);
+            const conv = w32cc.importConvention(dll_name, func_name, exp.is_thiscall);
+            const thunk_id = x86_thunks.registerNativeThunkVA(func_name, exp.addr, exp.param_bytes, conv, exp.va_fixed);
             if (compat_thunks.allocThunk(thunk_id)) |addr32| {
                 first_thunk.* = addr32;
             } else {
                 log.warn("compat: pool full for {s}::{s}", .{ dll_name, func_name });
                 first_thunk.* = 0;
             }
-            x86_thunks.registerNativeImport(exp.addr, dll_name, func_name, exp.param_bytes);
+            _ = registerNativeEntry(exp, dll_name, func_name);
             if (trace.enable_tracing) {
                 trace.print("loader: {s} -> {s} via compat thunk at {X} (native 0x{X})\n", .{ dll_name, func_name, first_thunk.*, exp.addr });
             }
@@ -408,7 +420,7 @@ fn patchImport(
         first_thunk.* = @intCast(exp.addr);
         if (exp.is_native) {
             // Register for dispatchNativeCall
-            x86_thunks.registerNativeImport(exp.addr, dll_name, func_name, exp.param_bytes);
+            first_thunk.* = @intCast(registerNativeEntry(exp, dll_name, func_name));
             if (trace.enable_tracing) {
                 trace.print("loader: {s} -> {s} at {X} (native IAT=0x{x})\n", .{ dll_name, func_name, exp.addr, @intFromPtr(first_thunk) });
             }

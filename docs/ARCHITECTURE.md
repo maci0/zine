@@ -180,6 +180,8 @@ Zine implements 37 DLL stub modules that provide Win32 API compatibility: 36 reg
 
 [`src/win32/calling_convention.zig`](../src/win32/calling_convention.zig) defines `WINAPI` as `.winapi` on x86/x86_64 (stdcall on 32-bit, Win64 on 64-bit) or `.c` on all other targets (WASM, ARM, etc.), abstracting the stdcall (callee pops arguments) vs. cdecl (caller pops arguments) calling convention difference across platforms.
 
+The same file names the three guest conventions a built-in import can have (`Convention`: `cdecl`, `stdcall`, `thiscall`). A `thiscall` export is registered with `addBuiltinExportComptimeCC(..., .thiscall)` and takes `this` as its first parameter; its decorated name must say `__thiscall` (`isThiscallName`). Every dispatcher hands the guest's `ECX` to it as that parameter and pops the stack arguments only: native x86 through a naked shim in `env.zig`, the other modes through `thunks.callStub`.
+
 ---
 
 ### 6. TEB (Thread Environment Block) / PEB (Process Environment Block) and the FS Segment Register

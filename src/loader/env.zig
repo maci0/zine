@@ -35,7 +35,34 @@ pub const BuiltinExport = struct {
     /// Number of fixed params for variadic functions (0 = not variadic).
     /// Used on x86_64 compat mode to pass a guest stack pointer as the va_list arg.
     va_fixed: u8 = 0,
+    /// A C++ member function: the guest passes `this` in ECX and the callee
+    /// pops the stack arguments. The stub takes `this` as its first parameter.
+    is_thiscall: bool = false,
+    /// On native x86, the address the guest calls for a thiscall export: a
+    /// shim that moves ECX onto the stack before jumping to `addr`. Zero
+    /// elsewhere, where the dispatcher passes ECX itself.
+    thiscall_entry: usize = 0,
 };
+
+pub const Convention = @import("../win32/calling_convention.zig").Convention;
+
+/// A native x86 entry point for a thiscall stub declared as stdcall with
+/// `this` first: inserts ECX below the return address, so the stub's stdcall
+/// pop also removes it.
+fn thiscallShim(comptime func: anytype) usize {
+    return @intFromPtr(&struct {
+        fn shim() callconv(.naked) void {
+            asm volatile (
+                \\pop %%eax
+                \\push %%ecx
+                \\push %%eax
+                \\jmp %[target:P]
+                :
+                : [target] "X" (&func),
+            );
+        }
+    }.shim);
+}
 
 /// Represents a built-in module (DLL) with its registered exports.
 pub const BuiltinModule = struct {
@@ -200,15 +227,14 @@ pub const Environment = struct {
     pub fn addBuiltinExportComptime(self: *Environment, comptime dll: []const u8, name: []const u8, comptime func: anytype) !void {
         // Detect cdecl vs stdcall from the DLL name:
         // MSVCRT/MSVCP* functions use cdecl, everything else is stdcall.
-        const comptime_is_cdecl = comptime blk: {
-            break :blk std.ascii.eqlIgnoreCase(dll, "MSVCRT.dll") or
-                std.ascii.startsWithIgnoreCase(dll, "MSVCP");
-        };
-        return self.addBuiltinExportComptimeCC(dll, name, func, comptime_is_cdecl);
+        const conv: Convention = comptime if (std.ascii.eqlIgnoreCase(dll, "MSVCRT.dll") or
+            std.ascii.startsWithIgnoreCase(dll, "MSVCP")) .cdecl else .stdcall;
+        return self.addBuiltinExportComptimeCC(dll, name, func, conv);
     }
 
     /// Register a typed Zig function as a built-in export with explicit calling convention.
-    pub fn addBuiltinExportComptimeCC(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, comptime is_cdecl: bool) !void {
+    pub fn addBuiltinExportComptimeCC(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, comptime conv: Convention) !void {
+        if (conv == .thiscall) std.debug.assert(@import("../win32/calling_convention.zig").isThiscallName(name));
         const info = @typeInfo(@TypeOf(func));
         comptime var param_len: usize = 0;
         comptime var is_bare_fn = false;
@@ -369,10 +395,13 @@ pub const Environment = struct {
                     // Pop return address (pushed by the CALL instruction)
                     const ret_addr = cpu.pop32();
 
-                    // Read parameters from guest stack
+                    // Read parameters from guest stack; a thiscall stub
+                    // takes ECX as its first.
+                    const first_stack_arg: usize = if (conv == .thiscall) 1 else 0;
                     var args: [16]u32 = undefined;
-                    inline for (0..16) |i| {
-                        args[i] = cpu.memory.read32(cpu.esp +% @as(u32, @intCast(i * 4)));
+                    if (conv == .thiscall) args[0] = cpu.ecx;
+                    inline for (first_stack_arg..16) |i| {
+                        args[i] = cpu.memory.read32(cpu.esp +% @as(u32, @intCast((i - first_stack_arg) * 4)));
                     }
 
                     // Call the actual function with the exact right number of params
@@ -381,10 +410,12 @@ pub const Environment = struct {
 
                     cpu.eax = callAndConvert(fptr, args, cpu);
 
-                    // Stdcall (WINAPI): callee pops parameters.
-                    // cdecl (.c, e.g. MSVCRT): caller pops, so we leave ESP alone.
-                    if (!is_cdecl) {
-                        cpu.esp +%= @as(u32, param_len * 4);
+                    // stdcall and thiscall: the callee pops its stack
+                    // parameters. cdecl (MSVCRT): the caller pops them.
+                    switch (conv) {
+                        .cdecl => {},
+                        .stdcall => cpu.esp +%= @as(u32, param_len * 4),
+                        .thiscall => cpu.esp +%= @as(u32, (param_len - 1) * 4),
                     }
 
                     cpu.eip = ret_addr;
@@ -398,6 +429,8 @@ pub const Environment = struct {
             .addr = addr,
             .param_bytes = param_bytes,
             .thunk_handler = handler,
+            .is_thiscall = conv == .thiscall,
+            .thiscall_entry = if (conv == .thiscall and comptime platform.is_x86) thiscallShim(func) else 0,
         });
     }
 

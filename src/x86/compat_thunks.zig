@@ -240,18 +240,12 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
     }
 
     // Call the 64-bit stub
-    const result: u32 = if (entry.native_is_cdecl)
-        thunks.callNativeCdecl(target_addr, args)
-    else
-        thunks.callNativeByArity(target_addr, entry.native_param_bytes, args);
-
-    // For stdcall, callee pops parameters
-    if (!entry.native_is_cdecl) {
-        guest_esp += entry.native_param_bytes;
-    }
+    const guest_ecx: u32 = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RCX])));
+    const result = thunks.callStub(target_addr, entry.native_conv, entry.native_param_bytes, args, guest_ecx);
+    guest_esp += result.pop;
 
     // Set return value and resume guest at the return address
-    uctx.mcontext.gregs[REG.RAX] = @as(usize, result);
+    uctx.mcontext.gregs[REG.RAX] = @as(usize, result.eax);
     uctx.mcontext.gregs[REG.RSP] = @as(usize, guest_esp);
     uctx.mcontext.gregs[REG.RIP] = @as(usize, ret_addr);
 }
