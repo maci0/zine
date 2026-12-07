@@ -13,7 +13,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(realpath "$SCRIPT_DIR/..")"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 MSVC_ROOT="$ROOT/tools/MSVC600"
 # Same fixtures test_msvc_cli.sh needs: proprietary, absent from a clone.
 # Checked before the build so a missing prerequisite is not reported as a
@@ -23,7 +23,7 @@ if [ ! -d "$MSVC_ROOT" ]; then
     echo "see README.md (Testing) for the directories to place there" >&2
     exit 1
 fi
-MSVC_ROOT="$(realpath "$MSVC_ROOT")"
+MSVC_ROOT="$(cd "$MSVC_ROOT" && pwd)"
 VC_BIN="$MSVC_ROOT/VC98/Bin"
 VC_INCLUDE="$MSVC_ROOT/VC98/Include"
 VC_LIB="$MSVC_ROOT/VC98/Lib"

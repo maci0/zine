@@ -201,7 +201,9 @@ const SockAddrInet = extern struct {
     pub fn initIp4(octets: [4]u8, p: u16) SockAddrInet {
         var self: SockAddrInet = .{};
         self.port = p;
-        self.addr = std.mem.bytesToValue(u32, &octets);
+        // Network order bytes: assemble explicitly so a big-endian host
+        // stores the same value as the little-endian hosts this targets.
+        self.addr = std.mem.readInt(u32, &octets, .big);
         const sa_in: *linux.sockaddr.in = @ptrCast(@alignCast(&self.any));
         sa_in.* = .{ .family = linux.AF.INET, .port = @byteSwap(p), .addr = self.addr, .zero = @as([8]u8, @splat(0)) };
         return self;
@@ -1135,6 +1137,11 @@ test "timeval to nanoseconds conversion keeps microseconds exact" {
     // An INFINITE timeval has no finite duration to sleep for.
     try testing.expectEqual(@as(u64, 0), timevalToNs(-1, 0));
     try testing.expectEqual(@as(u64, 0), timevalToNs(0, -1));
+}
+
+test "initIp4 stores the address in network byte order on any host" {
+    const expected: u32 = 0xC0A8_0001;
+    try testing.expectEqual(expected, SockAddrInet.initIp4(.{ 192, 168, 0, 1 }, 80).addr);
 }
 
 test "a failing socket call records a code WSAGetLastError reports" {

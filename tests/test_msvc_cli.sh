@@ -60,6 +60,17 @@ file_size() {
     stat -c%s "$1" 2>/dev/null || stat -f%z "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null || echo 0
 }
 
+# abs_path: absolute form of $1 or empty when missing. Replaces
+# GNU/BSD-divergent realpath; callers only need a usable absolute path
+# for an existing binary, and pwd is POSIX. Symlinks stay unresolved,
+# which later test/exec follows identically.
+abs_path() {
+    case "$1" in
+        /*) printf '%s\n' "$1" ;;
+        *) [ -e "$1" ] || return 0; printf '%s/%s\n' "$PWD" "$1" ;;
+    esac
+}
+
 # should_run: returns 0 (true) if a test section should run based on filter
 should_run() {
     local section_name="$1"
@@ -262,9 +273,7 @@ else
 fi
 
 if $IS_WASM; then
-    # realpath exits non-zero for a missing file, and `set -e` turns that into
-    # an abort, so the guard has to be in the substitution itself.
-    WASM_BIN="$(realpath "$ROOT/zig-out/bin/zine.wasm32.wasm" 2>/dev/null || echo "")"
+    WASM_BIN="$(abs_path "$ROOT/zig-out/bin/zine.wasm32.wasm")"
     if [ ! -f "$WASM_BIN" ]; then
         echo "FATAL: zine.wasm32.wasm not found"
         exit 1
@@ -272,7 +281,7 @@ if $IS_WASM; then
     if ! command -v "$WASM_RUNTIME" &>/dev/null; then
         # zine-host is built into zig-out/bin (not installed on PATH) — accept
         # the project binary as the runtime.
-        if [ "$WASM_RUNTIME" = "zine-host" ] && [ -x "$(realpath "$ROOT/zig-out/bin/zine-host" 2>/dev/null || echo /nonexistent)" ]; then
+        if [ "$WASM_RUNTIME" = "zine-host" ] && [ -x "$ROOT/zig-out/bin/zine-host" ]; then
             :
         else
             echo "FATAL: $WASM_RUNTIME not found in PATH"
@@ -281,9 +290,9 @@ if $IS_WASM; then
     fi
 else
     if $IS_NATIVE64; then
-        WINLOADER="$(realpath "$ROOT/zig-out/bin/zine.x86_64")"
+        WINLOADER="$(abs_path "$ROOT/zig-out/bin/zine.x86_64")"
     else
-        WINLOADER="$(realpath "$ROOT/zig-out/bin/zine.x86")"
+        WINLOADER="$(abs_path "$ROOT/zig-out/bin/zine.x86")"
     fi
     if [ ! -x "$WINLOADER" ]; then
         echo "FATAL: $WINLOADER not found"
