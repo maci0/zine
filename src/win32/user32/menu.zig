@@ -215,46 +215,7 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
             const checked = (it.flags & MF_CHECKED) != 0;
             const written = std.mem.print(&item_json, "{{\"id\":{d},\"text\":\"", .{it.id}) catch return 0;
             item_len = written.len;
-            // JSON-escape the item text
-            for (it.text[0..it.len]) |c| {
-                switch (c) {
-                    '"' => {
-                        if (item_len + 2 <= item_json.len) {
-                            item_json[item_len] = '\\';
-                            item_json[item_len + 1] = '"';
-                            item_len += 2;
-                        }
-                    },
-                    '\\' => {
-                        if (item_len + 2 <= item_json.len) {
-                            item_json[item_len] = '\\';
-                            item_json[item_len + 1] = '\\';
-                            item_len += 2;
-                        }
-                    },
-                    '\n' => {
-                        if (item_len + 2 <= item_json.len) {
-                            item_json[item_len] = '\\';
-                            item_json[item_len + 1] = 'n';
-                            item_len += 2;
-                        }
-                    },
-                    '\r' => {},
-                    '\t' => {
-                        if (item_len + 2 <= item_json.len) {
-                            item_json[item_len] = '\\';
-                            item_json[item_len + 1] = 't';
-                            item_len += 2;
-                        }
-                    },
-                    else => {
-                        if (item_len < item_json.len) {
-                            item_json[item_len] = c;
-                            item_len += 1;
-                        }
-                    },
-                }
-            }
+            item_len += escapeMenuText(it.text[0..it.len], item_json[item_len..]);
             const tail = std.mem.print(item_json[item_len..], "\",\"disabled\":{s},\"checked\":{s}}}", .{ if (disabled) "true" else "false", if (checked) "true" else "false" }) catch return 0;
             item_len += tail.len;
         }
@@ -294,6 +255,66 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
     const chosen = renderer.context_menu_result.load(.acquire);
     if (trace.enable_tracing) trace.print("USER32: TrackPopupMenu -> {d}\n", .{chosen});
     return @intCast(chosen);
+}
+
+/// JSON-escapes guest menu text into `out`, returning bytes written.
+/// CR is dropped (resource text uses LF for line breaks); other control
+/// bytes take the \u00XX form so a raw byte cannot make the whole
+/// show_context_menu frame unparseable - same rule as loader/json_utils.zig.
+fn escapeMenuText(text: []const u8, out: []u8) usize {
+    var n: usize = 0;
+    for (text) |c| {
+        switch (c) {
+            '"' => {
+                if (n + 2 <= out.len) {
+                    out[n] = '\\';
+                    out[n + 1] = '"';
+                    n += 2;
+                }
+            },
+            '\\' => {
+                if (n + 2 <= out.len) {
+                    out[n] = '\\';
+                    out[n + 1] = '\\';
+                    n += 2;
+                }
+            },
+            '\n' => {
+                if (n + 2 <= out.len) {
+                    out[n] = '\\';
+                    out[n + 1] = 'n';
+                    n += 2;
+                }
+            },
+            '\r' => {},
+            '\t' => {
+                if (n + 2 <= out.len) {
+                    out[n] = '\\';
+                    out[n + 1] = 't';
+                    n += 2;
+                }
+            },
+            0x00...0x08, 0x0b, 0x0c, 0x0e...0x1f => {
+                if (n + 6 <= out.len) {
+                    const hex = "0123456789abcdef";
+                    out[n] = '\\';
+                    out[n + 1] = 'u';
+                    out[n + 2] = '0';
+                    out[n + 3] = '0';
+                    out[n + 4] = hex[c >> 4];
+                    out[n + 5] = hex[c & 0xf];
+                    n += 6;
+                }
+            },
+            else => {
+                if (n < out.len) {
+                    out[n] = c;
+                    n += 1;
+                }
+            },
+        }
+    }
+    return n;
 }
 
 // Menu item state tracking: key = (hMenu, uId), value = MF_* flags
@@ -460,4 +481,15 @@ pub fn GetMenuItemInfoA(hMenu: usize, uItem: u32, fByPosition: i32, lpmii: usize
     }
 
     return 1; // success
+}
+
+test "escapeMenuText escapes control bytes so the context-menu frame stays valid JSON" {
+    var out: [64]u8 = undefined;
+    const n = escapeMenuText("a\x01\x1b\tb\"c\\d\re", &out);
+    try std.testing.expectEqualStrings("a\\u0001\\u001b\\tb\\\"c\\\\de", out[0..n]);
+    const wrapped = try std.testing.allocator.print("\"{s}\"", .{out[0..n]});
+    defer std.testing.allocator.free(wrapped);
+    var parsed = try std.json.parseFromSlice([]const u8, std.testing.allocator, wrapped, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("a\x01\x1b\tb\"c\\de", parsed.value);
 }

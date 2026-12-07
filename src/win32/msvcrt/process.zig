@@ -722,6 +722,22 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     var new_env_map = std.process.Environ.Map.init(alloc);
     defer new_env_map.deinit();
 
+    // Host loader variables must not reach a spawned child either: a guest
+    // putenv("LD_PRELOAD=...") forwarded into execve would load the guest's
+    // library into the fresh emit's host process before it starts, escaping
+    // the guest/host boundary the ZINE_* filter below exists to keep. The
+    // child of a CreateProcess is a new emit, so these names are its own
+    // loader surface, not guest configuration.
+    const isHostLoaderVar = struct {
+        fn f(key: []const u8) bool {
+            const names = [_][]const u8{ "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG", "LD_DEBUG_OUTPUT", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH" };
+            for (names) |n| {
+                if (std.ascii.eqlIgnoreCase(key, n)) return true;
+            }
+            return false;
+        }
+    }.f;
+
     // An override with different letter-case than the inherited entry must
     // replace it for children: env lookup in the child is first-match, so
     // keeping both entries would hand the child the stale inherited value.
@@ -747,6 +763,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
             // the host's own settings. The child inherits the operator's
             // environment from the process it was forked out of.
             if (std.mem.startsWith(u8, key, "ZINE_")) continue;
+            if (isHostLoaderVar(key)) continue;
             if (overrideShadows(msvcrt.msvcrt_env_vars, key)) continue;
             // Dropping the entry would hand the child an environment missing
             // a variable the parent set, with no error the caller can see.
@@ -761,6 +778,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         // configures the child emulator, so it is not an environment variable
         // the child program may receive.
         if (std.mem.startsWith(u8, v.key, "ZINE_")) continue;
+        if (isHostLoaderVar(v.key)) continue;
         new_env_map.put(v.key, v.val) catch return -1;
     }
     // Both loops above drop every ZINE_* variable, so the child emulator logs
