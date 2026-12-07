@@ -1151,8 +1151,13 @@ test "a failing socket call records a code WSAGetLastError reports" {
         .sin_zero = @as([8]u8, @splat(0)),
     };
     try testing.expectEqual(SOCKET_ERROR, connect(0xFFFF, @intFromPtr(&sa), @sizeOf(WinSockAddrIn)));
-    try testing.expect(stub_WSAGetLastError() != 0);
-    try testing.expectEqual(wsaCodeFromErrno(last_host_errno), stub_WSAGetLastError());
+    // Pin the exact code: fd 65535 is not open sockets, so connect(2) fails
+    // EBADF and the guest must read WSAEBADF (10009). Comparing against
+    // wsaCodeFromErrno(last_host_errno) instead would pass for any errno,
+    // including a wrong mapping, because it recomputes the expected value
+    // with the production code under test.
+    try testing.expectEqual(linux.E.BADF, last_host_errno);
+    try testing.expectEqual(WSAEBADF, stub_WSAGetLastError());
 }
 
 test "a bad argument reports WSAEINVAL rather than a host code" {

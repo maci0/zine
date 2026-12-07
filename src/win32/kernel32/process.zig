@@ -2154,7 +2154,16 @@ test "thread registry recycles finished slots" {
     }
 
     // Every slot holds a finished thread — allocation must recycle, not fail.
-    try std.testing.expect(claimThreadInfo(0xA0010100) != null);
+    // Pin the recycled slot's identity and stamped state: merely non-null
+    // would also pass if claimThreadInfo handed back a stale slot without
+    // stamping the new handle/running flag, leaving the guest thread
+    // unreachable by handle and its slot immediately re-recyclable.
+    const claimed = claimThreadInfo(0xA0010100) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 0xA0010100), claimed.handle);
+    try std.testing.expect(claimed.isRunning());
+    try std.testing.expectEqual(@as(u32, 0), claimed.exitCode());
+    // The old handle that owned slot 0 is gone; the new one resolves.
+    try std.testing.expectEqual(claimed, getThreadInfo(0xA0010100).?);
 }
 
 test "concurrent claims never hand the same slot to two threads" {
