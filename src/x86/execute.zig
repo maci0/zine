@@ -1575,9 +1575,16 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
         0x69, 0x6B => {
             // Word forms multiply 16-bit signed operands; the immediate is
             // already sign-extended to 32 bits by the decoder for 6B.
-            const src: i32 = @bitCast(readOperand(cpu, insn, 1));
+            const src_full: i32 = @bitCast(readOperand(cpu, insn, 1));
             const imm: i32 = @bitCast(insn.imm);
-            const result: i64 = @as(i64, src & @as(i32, @intCast(insn.op_size.mask()))) * @as(i64, imm);
+            // Zero mask fits i32 only for byte/word; dword must not cast
+            // 0xFFFFFFFF through i32 (panics). Mask unsigned, then cast the
+            // sign-extended operand in like the two-operand IMUL below.
+            const src: i32 = if (insn.op_size == .dword)
+                src_full
+            else
+                @bitCast(@as(u32, @bitCast(src_full)) & insn.op_size.mask());
+            const result: i64 = @as(i64, src) * @as(i64, imm);
             const r32: u32 = @truncate(@as(u64, @bitCast(result)));
             writeRegDest(cpu, insn, r32);
             if (insn.op_size == .word) {
@@ -3137,6 +3144,31 @@ test "execute: 66-prefixed MOVZX/MOVSX/CMOV/BSF narrow only the destination" {
         cpu.ecx = 0x11112222;
         run(&cpu);
         try testing.expectEqual(@as(u32, 0x000000F0), cpu.ecx);
+    }
+}
+
+test "execute: IMUL r, r/m, imm computes a signed dword product" {
+    // 69 C1 03 00 00 00 = IMUL EAX, ECX, 3. Regression: the dword path cast
+    // mask 0xFFFFFFFF through i32 and panicked in debug/safe builds.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..7], &[_]u8{ 0x69, 0xC1, 0x03, 0x00, 0x00, 0x00, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.ecx = 0xFFFFFFFD; // -3
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xFFFFFFF7), cpu.eax); // -9
+    }
+    // 66 69 C1 03 00 = IMUL AX, CX, 3: word form masks CX to 16 bits first,
+    // so CX=0x1234FFFF contributes 0xFFFF (-1) and the product keeps CX intact.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..6], &[_]u8{ 0x66, 0x69, 0xC1, 0x03, 0x00, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.ecx = 0x1234FFFF;
+        cpu.eax = 0xDEAD0000;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xDEADFFFD), cpu.eax); // -3 in AX, upper survives
+        try testing.expectEqual(@as(u32, 0x1234FFFF), cpu.ecx);
     }
 }
 

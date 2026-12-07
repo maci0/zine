@@ -161,6 +161,14 @@ if command -v zig &>/dev/null; then
     echo "Building zine.wasm (fast)..."
     drop_stale "$ZINE_WASM"
     zig build -Darch=wasm32 -Doptimize=fast --summary all || true
+    # Mode 8 (--jit through zine-host) needs the jit_host imports: without
+    # -Djit_host the wasm binary only compiles blocks and steps the
+    # interpreter, so "no host" is measured under a JIT label.
+    if [ -f "$ZINE_WASM" ]; then
+        echo "Rebuilding zine.wasm with JIT host imports for mode 8..."
+        drop_stale "$ZINE_WASM"
+        zig build -Darch=wasm32 -Djit_host=true -Doptimize=fast --summary all || true
+    fi
     echo "Building zine-host..."
     drop_stale "$ZINE_HOST"
     zig build -Dhost -Doptimize=fast --summary all || true

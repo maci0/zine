@@ -323,7 +323,9 @@ pub fn main(init: std.process.Init) !void {
     log.info("zine {s} | exe={s} | mode={s} | optimize={s} | trace={s} | profile={s} | log={s} | cwd={s}", .{
         version.string,
         std.fs.path.basename(target_exe),
-        if (use_jit) "jit" else "interpret",
+        // Only a -Djit_host build executes compiled blocks; a plain build
+        // validates compilation while interpreting. Say which ran.
+        if (use_jit and build_options.enable_jit_host) "jit-host" else if (use_jit) "jit-validate" else "interpret",
         @tagName(builtin.mode),
         if (trace.enable_tracing and trace.enable_instructions) "all" else if (trace.enable_tracing) "api" else if (trace.enable_instructions) "insn" else "off",
         if (profiler.enabled.load(.acquire)) "on" else "off",

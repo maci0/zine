@@ -154,8 +154,12 @@ const TOP_N = 20;
 pub fn dump() void {
     if (!enabled.load(.acquire)) return;
     // One-shot: ExitProcess, MSVCRT exit and the host run paths can all ask
-    // for a report on the way out, and the guest thread races them.
-    if (enabled.swap(false, .acq_rel)) return;
+    // for a report on the way out, and the guest thread races them. Only the
+    // caller whose swap finds enabled still set proceeds; a racing second
+    // caller swaps in false over false and returns here. (Inverting this
+    // made dump() return on every call while profiling was on, so no
+    // report ever printed.)
+    if (!enabled.swap(false, .acq_rel)) return;
 
     const elapsed_ms = getElapsedMs();
     const elapsed_s = elapsed_ms / 1000;
@@ -169,6 +173,12 @@ pub fn dump() void {
         elapsed_frac,
         if (elapsed_ms > 0) total / elapsed_ms else total,
     });
+    // A debug-build profile measures the debug bytes, not the shipped
+    // binary; the mode in the header is only visible to a reader who
+    // already knows to look. Warn in the report itself.
+    if (builtin.mode == .debug) {
+        log.warn("profiler: this profile was taken in a debug build (optimize=debug); rebuild with -Doptimize=safe or fast before quoting these rates", .{});
+    }
 
     // — Hot pages —
     log.info("profiler: --- Top {d} Hot Pages (4KB) ---", .{TOP_N});
@@ -319,6 +329,24 @@ test "profiler: tick and dump" {
     tickThunk(0);
     tickThunk(0);
     try std.testing.expectEqual(@as(u64, 3), thunk_counts_plain[0]);
+}
+
+test "profiler: dump is one-shot and consumes enabled" {
+    // Regression: dump() returned on `enabled.swap(false)` being true (the
+    // previous value), so --profile never printed. The winning caller must
+    // proceed exactly once; a second dump must find enabled cleared.
+    reset();
+    enabled.store(true, .release);
+    defer {
+        enabled.store(false, .release);
+        reset();
+    }
+    start();
+    tickEip(0x00401000);
+    dump();
+    try std.testing.expect(!enabled.load(.acquire));
+    dump(); // second call: no-op, must not re-enable or crash
+    try std.testing.expect(!enabled.load(.acquire));
 }
 
 test "profiler: disabled does not tick" {
