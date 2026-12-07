@@ -44,15 +44,24 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       # The local cache and the pinned package fetch: both are content
       # addressed, so a restored entry is reused only when it still matches.
-      # The key therefore covers the toolchain and dependency set only
-      # (build.zig.zon); adding src/ to it would save a fresh multi-hundred-MB
-      # entry per commit and evict the cache without making any run faster.
+      # The key therefore covers every input that decides what the cache
+      # should hold: the build files and the asset list the build reads.
+      # Zig hashes file contents itself before reusing an entry, so a key
+      # missing an input wastes hit rate instead of reusing stale output;
+      # adding src/ to it would save a fresh multi-hundred-MB entry per
+      # commit and evict the cache without making any run faster.
+      - id: cache-key
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig | sha256sum | awk '{print $1}')
+          echo "key=zig-${RUNNER_OS}-$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             .zig-cache
             zig-pkg
-          key: zig-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
+          key: ${{ steps.cache-key.outputs.key }}
           restore-keys: |
             zig-${{ runner.os }}-
       # The FLTK headers are the one system package the gate needs, and the
@@ -143,7 +152,8 @@ jobs:
         run: bash tests/check.sh build-x86_64
       # The linked artifacts' stack and loader properties, read back out of the
       # binaries rather than taken from build.zig. Both native builds above are
-      # cache hits for it.
+      # cache hits for it; run alone, tests/check.sh hardening rebuilds both
+      # native targets first so the step stands alone.
       - name: Hardening of the linked executables
         run: bash tests/check.sh hardening
       - name: Build wasm32
@@ -167,17 +177,19 @@ jobs:
         run: bash tests/check.sh test-cli-x86_64
       # Untrusted-input parsers: short budget locally, but they must fail the
       # build here when a mutation trips a safety check.
-      - name: Fuzz parsers
+      - id: fuzz
+        name: Fuzz parsers
         env:
           ZINE_FUZZ_SECONDS: 60
         run: bash tests/check.sh fuzz
       # The crashing inputs the fuzz step writes to zig-out/fuzz/ are the
       # reproduction for a failure, and the runner discards them when the job
       # ends, so a red step otherwise leaves only a log line naming a case
-      # index. Upload on failure and on success alike (a directory with no
-      # crashes uploads nothing), pinned by SHA like the other actions.
+      # index. Upload only when the fuzz step failed: a passing run writes
+      # no crashes, so an always() upload spends runner time collecting an
+      # empty directory. pinned by SHA like the other actions.
       - name: Upload fuzz crashes
-        if: always()
+        if: failure() && steps.fuzz.outcome == 'failure'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-crashes
