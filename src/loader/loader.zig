@@ -427,14 +427,16 @@ fn patchImport(
 /// for diagnostics rather than aborting the load.
 pub fn resolveImports(env: *Environment, mod: *Module) !void {
     if (mod.imports_resolved) return;
+    // Set before walking the table so a module importing itself (Zig's
+    // kernel32.dll imports KERNEL32.dll) or an import cycle returns here
+    // instead of recursing without end.
+    mod.imports_resolved = true;
+    errdefer mod.imports_resolved = false;
 
     const opt_header = &mod.parser.getNtHeaders().OptionalHeader;
     const import_dir_entry = opt_header.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_IMPORT];
 
-    if (import_dir_entry.Size == 0) {
-        mod.imports_resolved = true;
-        return;
-    }
+    if (import_dir_entry.Size == 0) return;
 
     var import_desc_offset = import_dir_entry.VirtualAddress;
     while (true) {
@@ -542,8 +544,6 @@ pub fn resolveImports(env: *Environment, mod: *Module) !void {
         }
         import_desc_offset += @sizeOf(pe.IMAGE_IMPORT_DESCRIPTOR);
     }
-
-    mod.imports_resolved = true;
 }
 
 // -----------------------------------------------------------------------
