@@ -468,13 +468,13 @@ as separate APIs (`FindFirstFileA`/`FindNextFileA` keep their own handle pool in
 
 Goal: Stubs use `[*]u8`, `*T`, `?[*:0]const u8` instead of `usize`. The comptime thunk handler auto-translates pointer types. All `trace.addr()` calls removed from stubs.
 
-Status: NOT fully done. 153 `trace.addr()` call sites remain across
+Status: NOT fully done. 185 lines containing `trace.addr(` remain across
 `src/win32/` (concentrated in `kernel32/locale.zig`, `user32/message.zig`,
-`comdlg32/dialogs.zig`, `advapi32/registry.zig`, `kernel32/path.zig`/`mem.zig`,
-and the msvcrt modules below). The other sites
-in the tree are loader or entry-point code: 2 calls in `src/wasm_main.zig`
-(plus comment mentions), for 157 `trace.addr(` lines across `src/`
-including comment mentions in `shared.zig` and `env.zig`.
+`advapi32/registry.zig`, `kernel32/path.zig`, `comdlg32/dialogs.zig`, and
+`user32/char.zig`). The other sites in the tree are loader or entry-point
+code: 3 lines in `src/wasm_main.zig` and 1 in `src/loader/env.zig` (plus
+comment mentions), for 189 `trace.addr(` lines across `src/` including
+comment mentions in `shared.zig` and `env.zig`.
 Verify current counts with: `rg -c "trace\.addr\(" src/win32` (this counts
 lines, so it also counts the one mention in a `shared.zig` doc comment).
 
@@ -514,7 +514,7 @@ an exception to the target design.
 - [ ] `msvcrt/fmt.zig`: `printf`, `sprintf`, `sscanf`, etc. — the WASM and x86_64 stubs already take `fmt: [*:0]const u8` and a typed `[*]u8` output buffer; the native cdecl variants still take `fmt_ptr: usize` and `buf_ptr: usize` because the variadic path needs the raw guest pointer
 - [x] `msvcrt/mem.zig`: `memcpy`, `memset`, `memmove`
   - `dest_ptr: usize` → `dest: [*]u8`
-- [ ] `msvcrt/io.zig`: done for `fclose`, `fread`, `fwrite`; still `usize`: `fopen`, `fgets`, `fsopen`, `freopen`, `fwprintf`, and the native cdecl `fprintf` (`src/win32/io.zig` already types the WASM `fprintf` format)
+- [ ] `msvcrt/io.zig`: done for `fclose`, `fread`, `fwrite`; still `usize`: `fopen`, `fgets`, `fsopen`, `freopen`, `fwprintf`, and the native cdecl `fprintf` (`stub_fprintf_wasm` in the same file already types the WASM/x86_64 `fprintf` format)
   - File pointers, buffers: pointer types
 - [ ] `msvcrt/time.zig`: done for `time`, `localtime`, `ctime`, `ftime`, `mktime`; still `usize`: `stub_utime`, `stub_futime`, `asctime`, `localtime64`
   - Output pointers: `*i32`, `*Tm`, etc.
@@ -534,12 +534,12 @@ an exception to the target design.
 - [ ] `kernel32/path.zig`: `GetCurrentDirectoryA`, `GetWindowsDirectoryA`, `GetFullPathNameA`
 
 **Sub-phase 2d: Convert remaining DLL stubs** [PARTIAL — several groups still contain `trace.addr()`]
-- [ ] `advapi32/registry.zig` (6 sites remain); `advapi32/security.zig`, `advapi32/services.zig` clean
-- [ ] `user32/message.zig` (27 sites), `user32/dialog.zig` (4), `user32.zig` (1) remain; `user32/window.zig`, `user32/resource.zig` clean
-- [ ] `kernel32/locale.zig` (34 sites), `kernel32/path.zig` (9), `kernel32/mem.zig` (6), `kernel32/process.zig` (3), `kernel32/file.zig` (2) remain
+- [ ] `advapi32/registry.zig` (19 sites remain); `advapi32/security.zig`, `advapi32/services.zig` clean
+- [ ] `user32/message.zig` (27 sites), `user32/char.zig` (11), `user32/dialog.zig` (4), `user32.zig` (3), `user32/class.zig` (3) remain; `user32/window.zig`, `user32/resource.zig` clean
+- [ ] `kernel32/locale.zig` (38 sites), `kernel32/path.zig` (12), `kernel32/mem.zig` (8), `kernel32/file.zig` (8), `kernel32/process.zig` (5) remain
 - [ ] `gdi32/drawing.zig` (2 sites remain); `gdi32/object.zig` clean
-- [ ] `rpcrt4.zig` (4 sites), `ole32/com.zig` (1 site), `comdlg32/dialogs.zig` (11 sites) remain; `shell32.zig` clean
-- [ ] `msvcrt/path.zig` (3), `msvcrt/io.zig` (3), `msvcrt/process.zig` (3), `msvcrt/except.zig` (3), `msvcrt/time.zig` (2), `msvcrt/string.zig` (2), `msvcrt/misc.zig` (2), `msvcrt/fmt.zig` (2), `msvcrt/file.zig` (2) remain
+- [ ] `rpcrt4.zig` (4 sites), `ole32/com.zig` (2 sites), `comdlg32/dialogs.zig` (11 sites), `msvcp60/strstream.zig` (1 site) remain; `shell32.zig` clean
+- [ ] `msvcrt/path.zig` (3), `msvcrt/io.zig` (4), `msvcrt/process.zig` (3), `msvcrt/except.zig` (3), `msvcrt/time.zig` (3), `msvcrt/string.zig` (2), `msvcrt/misc.zig` (2), `msvcrt/fmt.zig` (2), `msvcrt/file.zig` (2) remain
 - [ ] `rcdll.zig` (1 site), `imagehlp.zig` (1 site) remain
 - [ ] Register the remaining raw exports through the comptime thunk handler. `msvcrt.zig` (`_EH_prolog`, `_setjmp3`, `longjmp`, `_ftol`) and `ntdll.zig` (`_chkstk`, `_allmul`, `_alldiv`) still go through `addBuiltinExport`, which sets `param_bytes = 0` and no `thunk_handler`. `msvcp60.zig` (two data symbols) and the `TESTDLL.dll` fake handle use the same raw path by design: a data symbol has no parameters to translate, and `TESTDLL.dll` is a fixed value, not a callable.
 

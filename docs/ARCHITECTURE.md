@@ -97,7 +97,7 @@ Defines all PE/COFF (Common Object File Format) data structures (`IMAGE_DOS_HEAD
 
 [`src/loader/`](../src/loader/)
 
-The loader subsystem consists of seven modules: four core modules, `json_utils.zig`, and three resource parsers:
+The loader subsystem consists of eight modules: four core modules, `json_utils.zig`, and three resource parsers:
 
 | Module | Responsibility |
 |--------|---------------|
@@ -145,6 +145,7 @@ The software interpreter is used on WASM (always) and optionally on native (`--i
 | [memory.zig](../src/x86/memory.zig) | `GuestMemory` struct — translates guest virtual addresses to host buffer offsets. Provides inline `read8/16/32`, `write8/16/32`, and `readSlice`/`writeSlice`. Supports `native_linear` mode for direct host memory access when using `--interpret` on native targets. |
 | [thunks.zig](../src/x86/thunks.zig) | Thunk dispatch table. Maps thunk IDs to handlers. On `INT 0xFE`, reads the 4-byte thunk ID from the code stream and calls the registered handler with the CPU state. Also manages the native import registry for stdcall (callee-cleans-stack calling convention) parameter cleanup. |
 | [compat_thunks.zig](../src/x86/compat_thunks.zig) | x86_64 compatibility mode thunk pool. Allocates `INT 0xFE` stubs in a 256KB executable pool in the low 4GB (`MAP_32BIT`). When the SIGSEGV handler detects `CD FE`, `dispatchFromSignal()` reads 32-bit args from the guest stack, calls 64-bit Zig stubs, and writes results back via ucontext. Also provides `enterCompatMode()` which uses `iretq` to switch CS to 0x23 and start the PE. |
+| [compat_abi.zig](../src/x86/compat_abi.zig) | Native adapters for pointer slots in the guest's fixed 32-bit ABI on 64-bit hosts: pointer outputs are staged in host-sized slots, then copied back as exactly four bytes so adjacent guest memory is never overwritten. |
 
 #### Thunk Mechanism (WASM & x86_64 Compat Mode)
 
@@ -235,11 +236,11 @@ A comptime-selected backend that abstracts OS-specific functionality:
 |-----|----------------------|-------------------|
 | `mmap`/`munmap` | Linux `mmap`/`munmap` syscalls | Zig allocator (page-aligned) |
 | `setupFS` | `arch_prctl(ARCH_SET_FS)` or `set_thread_area` | No-op (interpreter uses `cpu.fs_base`) |
-| `spawnThread` | `std.Thread.spawn` | Stub (single-threaded) |
+| `spawnThread` | `std.Thread.spawn` (detached fire-and-forget) | Always returns `false` (single-threaded) |
 | `yield`/`sleep`/`Mutex` | `std.Thread` primitives | No-ops / no-op mutex |
 | `readExceptionList` | Reads `FS:0` (SEH chain head) on x86 | Returns `0xFFFFFFFF` |
 | `guest_process_id` | Fixed `guest_process_id` (4) | Same fixed `guest_process_id` |
-| `getStackBounds` | Reads `/proc/self/maps` | Returns zeros (not available on WASM) |
+| `getStackBounds` | Reads the `/proc/self/maps` `[stack]` mapping containing `frame_addr` (frame-derived fallback if `/proc` is absent) | Returns zeros (not available on WASM) |
 | `installSegfaultHandler` | `sigaction(SIGSEGV, SIGFPE, SIGILL)` | No-op |
 | `mapNullPage` | `mmap` at address 0 | No-op |
 | `raiseStackLimit` | Raises `RLIMIT_STACK` to its hard limit | No-op |
@@ -411,7 +412,7 @@ The build system includes a `test` step that runs embedded unit tests across the
 zig build test
 ```
 
-Tested modules (see `src/test_root.zig` for the authoritative list): `x86/{flags,memory,fpu,cpu,decoder,decode_cache,execute,sse,thunks}.zig`, `jit/compiler.zig`, `loader/{menu_parser,module,registry,loader}.zig`, `fuzz/replay.zig`, `profiler.zig`, `config.zig`, `runtime.zig`, `log.zig`, `path_utils.zig`, `bat.zig`, `pe.zig`, `runner.zig`, `gui/web_ui.zig`, and the `win32/` modules listed there.
+Tested modules (see `src/test_root.zig` for the authoritative list): `x86/{compat_abi,flags,memory,fpu,cpu,decoder,decode_cache,execute,sse,thunks}.zig`, `jit/{compiler,host}.zig`, `loader/{json_utils,menu_parser,module,registry,loader,env}.zig`, `fuzz/{replay,seed}.zig`, `profiler.zig`, `clispec.zig`, `config.zig`, `runtime.zig`, `log.zig`, `path_utils.zig`, `text_utils.zig`, `nfd.zig`, `bat.zig`, `pe.zig`, `runner.zig`, `ansi.zig`, `unicase.zig`, `gui/web_ui.zig`, and the `win32/` modules listed there.
 
 ---
 
@@ -471,6 +472,7 @@ zine/
 │   │   └── wasm.zig         # WASM-specific implementation
 │   ├── x86/
 │   │   ├── cpu.zig          # CPU state struct
+│   │   ├── compat_abi.zig   # 32-bit pointer-slot adapters for 64-bit hosts
 │   │   ├── compat_thunks.zig # x86_64 compat mode thunk pool & signal dispatcher
 │   │   ├── decode_cache.zig # Instruction decode cache (1024-entry, hash-indexed)
 │   │   ├── decoder.zig      # Instruction decoder (compact Instruction struct)
@@ -538,7 +540,8 @@ zine/
 │   │   └── nddeapi.zig, cards.zig, icmp.zig, vdmdbg.zig, mag_hook.zig
 │   ├── gui/
 │   │   ├── renderer.zig     # Rendering API surface & state cache
-│   │   ├── desktop_icons.zig # Desktop directory listing and PE icon extraction
+│   │   ├── desktop_icons.zig # Desktop directory listing (icon bytes via pe_icon.zig)
+│   │   ├── pe_icon.zig      # Raw-bytes PE icon extraction for the desktop (fuzzable)
 │   │   ├── web_ui.zig       # WebSocket server & HTTP file serving
 │   │   ├── web_asset_paths.zig # The embedded-and-precompressed asset list
 │   │   ├── json_escape.zig  # JSON string escaping for GUI messages (leaf below renderer)
@@ -551,8 +554,8 @@ zine/
 │   │   ├── van.min.js       # Vendored JS runtime, SHA-256 pinned in build.zig
 │   │   ├── van.LICENSE      # VanJS license, shipped alongside the vendored copy
 │   │   └── assets/          # SVGs used by the frontend
-│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers
-│   │   ├── pe.zig, resource.zig, export.zig, menu.zig, dialog.zig, icon.zig, loadstring.zig, bat.zig, rc.zig, decode.zig
+│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers (19 targets in src/fuzz_main.zig)
+│   │   ├── pe.zig, resource.zig, export.zig, menu.zig, dialog.zig, icon.zig, loadstring.zig, bat.zig, rc.zig, decode.zig, pe_icon.zig, printf_fmt.zig, path.zig, reloc.zig, web_ws.zig, text_conv.zig, config_origin.zig, ini.zig, json_escape.zig
 │   │   └── mutation.zig, replay.zig, seed.zig
 │   └── dll/                 # Standalone DLL build sources (zig build -Ddll=all)
 │       ├── msvcrt_dll.zig, kernel32_dll.zig, user32_dll.zig, ...
