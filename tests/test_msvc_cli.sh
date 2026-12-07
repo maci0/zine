@@ -57,7 +57,7 @@ done
 should_run() {
     local section_name="$1"
     [ -z "$FILTER" ] && return 0
-    echo "$section_name" | grep -qiE "$FILTER"
+    grep -qiE "$FILTER" <<<"$section_name"
 }
 
 # --both: re-invoke native + interpreted
