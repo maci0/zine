@@ -795,7 +795,7 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 return stream.close(runtime.io());
             };
 
-            if (try respondAssetFromDisk(&req, asset_path, full_path, allocator, client_id) == .close_connection) {
+            if (try respondAssetFromDisk(&req, asset_path, full_path, client_id) == .close_connection) {
                 return stream.close(runtime.io());
             }
         }
@@ -819,7 +819,6 @@ fn respondAssetFromDisk(
     req: *std.http.Server.Request,
     asset_path: []const u8,
     full_path: []const u8,
-    allocator: std.mem.Allocator,
     client_id: u64,
 ) !ConnectionOutcome {
     var file = std.Io.Dir.cwd().openFile(runtime.io(), full_path, .{}) catch |err| {
@@ -855,16 +854,20 @@ fn respondAssetFromDisk(
         try respondStatus(req, .payload_too_large, "File too large", null);
         return .close_connection;
     }
-    const content = allocator.alloc(u8, @intCast(file_size)) catch {
+    // The connection arena lives for the socket, so a per-request page
+    // buffer must not come from it: one keep-alive connection serving
+    // asset after asset would retain every buffer until disconnect.
+    var buffer = std.heap.page_allocator.alloc(u8, @intCast(file_size)) catch {
         try respondStatus(req, .internal_server_error, "Out of memory", null);
         return .close_connection;
     };
-    const bytes_read = file.readPositionalAll(runtime.io(), content, 0) catch |err| {
+    defer std.heap.page_allocator.free(buffer);
+    const bytes_read = file.readPositionalAll(runtime.io(), buffer, 0) catch |err| {
         try respondStatus(req, .internal_server_error, "Internal server error", null);
         log.err("WebUI: client {d}: cannot read {s}: {s}, ending the connection", .{ client_id, full_path, @errorName(err) });
         return .close_connection;
     };
-    try respondStaticContent(req, content[0..bytes_read], content_type);
+    try respondStaticContent(req, buffer[0..bytes_read], content_type);
     return .keep_serving;
 }
 
@@ -1752,10 +1755,6 @@ test "serving an asset from disk releases its descriptor" {
     // The connection loop serves request after request on one socket, so a
     // descriptor that outlives a request is one per request the client makes.
     const before = openFdCount() orelse return error.SkipZigTest;
-    // The response body comes from the connection's arena in the server, so
-    // the test does the same and frees it once the loop is done.
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
     for (0..8) |_| {
         var input = std.Io.Reader.fixed("GET /menu.json HTTP/1.1\r\nHost: localhost\r\n\r\n");
         var output: std.Io.Writer.Allocating = .init(std.testing.allocator);
@@ -1765,7 +1764,7 @@ test "serving an asset from disk releases its descriptor" {
             defer output.deinit();
             var server = std.http.Server.init(&input, &output.writer);
             var req = try server.receiveHead();
-            const outcome = try respondAssetFromDisk(&req, "/menu.json", "src/gui/menu.json", arena.allocator(), 0);
+            const outcome = try respondAssetFromDisk(&req, "/menu.json", "src/gui/menu.json", 0);
             try std.testing.expectEqual(ConnectionOutcome.keep_serving, outcome);
             try std.testing.expect(std.mem.startsWith(u8, output.written(), "HTTP/1.1 200 OK\r\n"));
         }
