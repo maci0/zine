@@ -60,18 +60,32 @@ pub fn toUtf8(ansi: []const u8, out: []u8) []const u8 {
 /// split. Returns the written prefix of `out`.
 pub fn fromUtf8(utf8: []const u8, out: []u8) []const u8 {
     var n: usize = 0;
-    var view = std.unicode.Utf8View.init(utf8) catch {
-        // Not valid UTF-8: pass the bytes through unchanged rather than
-        // dropping the text, matching what the guest handed us.
-        const copied = @min(utf8.len, out.len);
-        @memcpy(out[0..copied], utf8[0..copied]);
-        return out[0..copied];
-    };
-    var it = view.iterator();
-    while (it.nextCodepoint()) |cp| {
+    var i: usize = 0;
+    while (i < utf8.len) {
         if (n >= out.len) break;
+        const seq_len = std.unicode.utf8ByteSequenceLength(utf8[i]) catch {
+            // Invalid byte: one default character, never the raw byte.
+            // Passing UTF-8 bytes through unchanged would manufacture
+            // mojibake ("é" arriving as C3 A9 read back as "Ã©").
+            out[n] = default_char;
+            n += 1;
+            i += 1;
+            continue;
+        };
+        if (i + seq_len > utf8.len) {
+            out[n] = default_char;
+            n += 1;
+            break;
+        }
+        const cp = std.unicode.utf8Decode(utf8[i .. i + seq_len]) catch {
+            out[n] = default_char;
+            n += 1;
+            i += 1;
+            continue;
+        };
         out[n] = codepointToByte(cp) orelse default_char;
         n += 1;
+        i += seq_len;
     }
     return out[0..n];
 }
@@ -172,6 +186,14 @@ test "euro sign decodes to U+20AC and encodes back to 0x80" {
 
     var back: [8]u8 = undefined;
     try std.testing.expectEqualStrings("\x80", fromUtf8(decoded, &back));
+}
+
+test "invalid UTF-8 becomes the default char, not mojibake bytes" {
+    var out: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("a?(b", fromUtf8("a\xC3(b", &out));
+    try std.testing.expectEqualStrings("??", fromUtf8("\xFF\xFE", &out));
+    try std.testing.expectEqualStrings("ab?", fromUtf8("ab\xC3", &out));
+    try std.testing.expectEqualStrings("caf\xE9?", fromUtf8("caf\u{00E9}\xFF", &out));
 }
 
 test "characters outside cp1252 become the default char" {

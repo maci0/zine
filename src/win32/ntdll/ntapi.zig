@@ -5,6 +5,7 @@ const w32cc = @import("../calling_convention.zig");
 const platform = @import("../../platform.zig");
 const mem_alloc = @import("../kernel32/mem.zig");
 const unicase = @import("../../unicase.zig");
+const text_utils = @import("../../text_utils.zig");
 
 /// NTDLL stub implementations — NT Native API and CRT intrinsics.
 /// Contains: NtQuerySystemInformation, RtlInitUnicodeString, SID functions,
@@ -405,16 +406,11 @@ pub fn strrchr(str_ptr: usize, c: i32) callconv(w32cc.WINAPI) usize {
 /// Implementation status: Partially implemented
 pub fn wcsicmp(s1_ptr: usize, s2_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (s1_ptr == 0 or s2_ptr == 0) return 0;
-    const s1 = @as([*]const u16, @ptrFromInt(s1_ptr));
-    const s2 = @as([*]const u16, @ptrFromInt(s2_ptr));
-    var i: usize = 0;
-    while (true) {
-        const c1 = unicase.toLower(s1[i]);
-        const c2 = unicase.toLower(s2[i]);
-        if (c1 != c2) return @as(i32, @intCast(c1)) - @as(i32, @intCast(c2));
-        if (c1 == 0) return 0;
-        i += 1;
-    }
+    // Code-point fold (astral-aware, NFC/NFD-insensitive) so a Deseret
+    // capital equals its small letter instead of differing by low surrogate.
+    const s1 = trace.c_span_w(s1_ptr);
+    const s2 = trace.c_span_w(s2_ptr);
+    return text_utils.eqlWideIgnoreCase(s1, s2);
 }
 
 /// Implementation status: Partially implemented

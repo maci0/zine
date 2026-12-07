@@ -950,10 +950,26 @@ fn closeFindHandle(handle: usize) bool {
 
 const FindEntry = struct { name: [256]u8, is_dir: bool };
 
-fn lessFindEntry(_: void, a: [256]u8, b: [256]u8) bool {
-    const an = std.mem.sliceTo(&a, 0);
-    const bn = std.mem.sliceTo(&b, 0);
+fn lessFindEntry(_: void, a: FindEntry, b: FindEntry) bool {
+    const an = std.mem.sliceTo(&a.name, 0);
+    const bn = std.mem.sliceTo(&b.name, 0);
+    // Compare by folded code points so "CAFÉ" sorts with "café" (and an
+    // NFD twin beside its NFC form) instead of by raw bytes; fall back to
+    // byte order for names that are not valid UTF-8.
+    if (text_utils.eqlIgnoreCase(an, bn)) {
+        return std.mem.order(u8, an, bn) == .lt;
+    }
+    var ka: [768]u8 = undefined;
+    var kb: [768]u8 = undefined;
+    const fa = text_utils.foldKeyUtf8(an, &ka);
+    const fb = text_utils.foldKeyUtf8(bn, &kb);
+    if (Utf8Valid(fa) and Utf8Valid(fb)) return std.mem.order(u8, fa, fb) == .lt;
     return std.ascii.orderIgnoreCase(an, bn) == .lt;
+}
+
+fn Utf8Valid(bytes: []const u8) bool {
+    _ = std.unicode.Utf8View.init(bytes) catch return false;
+    return true;
 }
 
 /// Drains the host directory behind `state` into its sorted entry list.
@@ -999,8 +1015,8 @@ fn collectFindEntries(state: *FindHandleState) void {
             state.raw_pos = rec_end;
             if (matchWildcard(name, pattern)) {
                 var entry: FindEntry = .{ .name = @splat(0), .is_dir = d.type == linux.DT.DIR };
-                const n = @min(name.len, entry.name.len - 1);
-                @memcpy(entry.name[0..n], name[0..n]);
+                const cut = text_utils.truncateUtf8(name, entry.name.len - 1);
+                @memcpy(entry.name[0..cut.len], cut);
                 count = collectFindEntry(state, count, entry);
             }
         }
@@ -1008,8 +1024,8 @@ fn collectFindEntries(state: *FindHandleState) void {
         while (iter.next(runtime.io()) catch null) |entry| {
             if (matchWildcard(entry.name, pattern)) {
                 var e: FindEntry = .{ .name = @splat(0), .is_dir = entry.kind == .directory };
-                const n = @min(entry.name.len, e.name.len - 1);
-                @memcpy(e.name[0..n], entry.name[0..n]);
+                const cut = text_utils.truncateUtf8(entry.name, e.name.len - 1);
+                @memcpy(e.name[0..cut.len], cut);
                 count = collectFindEntry(state, count, e);
             }
         }
@@ -1022,7 +1038,7 @@ fn collectFindEntries(state: *FindHandleState) void {
     for (state.entries[0..count], state.entry_is_dir[0..count], 0..) |name, is_dir, i| {
         paired[i] = .{ .name = name, .is_dir = is_dir };
     }
-    std.mem.sort(FindEntry, paired[0..count], {}, lessFindEntryByName);
+    std.mem.sort(FindEntry, paired[0..count], {}, lessFindEntry);
     for (paired[0..count], 0..) |entry, i| {
         state.entries[i] = entry.name;
         state.entry_is_dir[i] = entry.is_dir;
@@ -1047,28 +1063,34 @@ fn collectFindEntry(state: *FindHandleState, count: usize, entry: FindEntry) usi
         return count + 1;
     }
     var worst: usize = 0;
-    for (state.entries[0..count], 0..) |kept, i| {
-        if (lessFindEntry({}, state.entries[worst], kept)) worst = i;
+    for (0..count) |i| {
+        const kept: FindEntry = .{ .name = state.entries[i], .is_dir = state.entry_is_dir[i] };
+        const worst_entry: FindEntry = .{ .name = state.entries[worst], .is_dir = state.entry_is_dir[worst] };
+        if (lessFindEntry({}, worst_entry, kept)) worst = i;
     }
-    const kept_name = std.mem.sliceTo(&entry.name, 0);
-    const worst_name = std.mem.sliceTo(&state.entries[worst], 0);
-    if (std.ascii.orderIgnoreCase(kept_name, worst_name) != .lt) return count;
+    const worst_entry: FindEntry = .{ .name = state.entries[worst], .is_dir = state.entry_is_dir[worst] };
+    if (!lessFindEntry({}, entry, worst_entry)) return count;
     state.entries[worst] = entry.name;
     state.entry_is_dir[worst] = entry.is_dir;
     return count;
 }
 
 fn matchWildcard(name: []const u8, pattern: []const u8) bool {
-    // Simple *.ext matching (case-insensitive)
+    // Simple *.ext matching (case-insensitive). The suffix test folds both
+    // sides, so "CAFÉ.TXT" matches "*.txt" and an NFD stored name matches
+    // an NFC pattern suffix despite differing byte lengths.
     if (pattern.len >= 2 and pattern[0] == '*' and pattern[1] == '.') {
         const ext = pattern[1..]; // ".ext"
-        if (name.len < ext.len) return false;
-        return std.ascii.eqlIgnoreCase(name[name.len - ext.len ..], ext);
+        var name_key_buf: [768]u8 = undefined;
+        var ext_key_buf: [768]u8 = undefined;
+        const name_key = text_utils.foldKeyUtf8(name, &name_key_buf);
+        const ext_key = text_utils.foldKeyUtf8(ext, &ext_key_buf);
+        return std.mem.endsWith(u8, name_key, ext_key);
     }
     // Simple * matches everything
     if (pattern.len == 1 and pattern[0] == '*') return true;
-    // Literal comparison (case-insensitive)
-    return std.ascii.eqlIgnoreCase(name, pattern);
+    // Literal comparison (case-insensitive, NFC/NFD-insensitive)
+    return text_utils.eqlIgnoreCaseName(name, pattern);
 }
 
 /// Raw statx of one entry name relative to the open search directory

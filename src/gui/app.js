@@ -627,7 +627,7 @@ function menuLabel(name) {
 /** Put guest text in an element, letting the browser pick the paragraph
  * direction from the first strong character of the text itself. */
 function setGuestText(el, text) {
-    el.textContent = text;
+    el.textContent = text.normalize('NFC');
     el.setAttribute('dir', 'auto');
 }
 
@@ -2446,7 +2446,7 @@ function connect() {
                     // Set textarea content from backend
                     const el = gid('edit-control');
                     if (el && msg.text !== undefined) {
-                        el.value = msg.text;
+                        el.value = msg.text.normalize('NFC');
                     }
 
                 } else if (msg.type === "show_context_menu") {

@@ -101,17 +101,20 @@ fn sameFile(a: []const u8, b: []const u8) bool {
 /// is per code point, so a path differing only in the case of a non-ASCII
 /// letter names the same file.
 fn pathsEqualCi(a: []const u8, b: []const u8) bool {
-    if (a.len != b.len or a.len > std.fs.max_path_bytes) return false;
+    if (a.len > std.fs.max_path_bytes or b.len > std.fs.max_path_bytes) return false;
     var norm_a: [std.fs.max_path_bytes]u8 = undefined;
     var norm_b: [std.fs.max_path_bytes]u8 = undefined;
     for (a, 0..) |c, i| norm_a[i] = if (c == '\\') '/' else c;
     for (b, 0..) |c, i| norm_b[i] = if (c == '\\') '/' else c;
-    return text_utils.eqlIgnoreCaseName(norm_a[0..a.len], norm_b[0..a.len]);
+    // No byte-length gate: eqlIgnoreCaseName decomposes, so an NFC path and
+    // its NFD twin (different byte lengths) still name the same file.
+    return text_utils.eqlIgnoreCaseName(norm_a[0..a.len], norm_b[0..b.len]);
 }
 
 /// Case-insensitive exact filename match.
 fn nameEqualsCi(name: []const u8, base: []const u8) bool {
-    return name.len == base.len and text_utils.eqlIgnoreCaseName(name, base);
+    // No byte-length gate: NFC and NFD spellings differ in length.
+    return text_utils.eqlIgnoreCaseName(name, base);
 }
 
 /// Case-insensitive filename match against `base`, `base.exe`, or `base.dll`
@@ -119,9 +122,16 @@ fn nameEqualsCi(name: []const u8, base: []const u8) bool {
 fn nameMatchesModuleCi(name: []const u8, base: []const u8) bool {
     const suffixes = [_][]const u8{ "", ".exe", ".dll" };
     for (suffixes) |sfx| {
-        if (name.len != base.len + sfx.len) continue;
-        if (!text_utils.eqlIgnoreCaseName(name[0..base.len], base)) continue;
-        if (text_utils.eqlIgnoreCaseName(name[base.len..], sfx)) return true;
+        // Compare folded keys so the split point is in folded code points,
+        // not bytes: an NFD base is longer in bytes than its NFC twin, so
+        // slicing the entry at base.len would cut mid-name.
+        var name_key_buf: [768]u8 = undefined;
+        var base_key_buf: [768]u8 = undefined;
+        const name_key = text_utils.foldKeyUtf8(name, &name_key_buf);
+        const base_key = text_utils.foldKeyUtf8(base, &base_key_buf);
+        if (!std.mem.startsWith(u8, name_key, base_key)) continue;
+        const rest = name_key[base_key.len..];
+        if (text_utils.eqlIgnoreCaseName(rest, sfx)) return true;
     }
     return false;
 }
@@ -267,7 +277,7 @@ pub const Registry = struct {
     /// Loads a PE module by name (or path), searching through registered search paths.
     /// Returns the loaded Module or an error if not found.
     pub fn loadModule(self: *Registry, name: []const u8) !*Module {
-        const key_buf = try self.allocator.alloc(u8, name.len);
+        const key_buf = try self.allocator.alloc(u8, name.len * 3 + 1);
         defer self.allocator.free(key_buf);
         const key = text_utils.foldKeyUtf8(name, key_buf);
 
@@ -278,7 +288,7 @@ pub const Registry = struct {
         var file_path: ?[]const u8 = null;
 
         if (std.mem.findScalar(u8, name, '/') != null or std.mem.findScalar(u8, name, '\\') != null) {
-            const fixed_path = try self.allocator.alloc(u8, name.len);
+            const fixed_path = try self.allocator.alloc(u8, name.len * 3 + 1);
             defer self.allocator.free(fixed_path);
             @memcpy(fixed_path, name);
             std.mem.replaceScalar(u8, fixed_path, '\\', '/');
@@ -438,7 +448,7 @@ pub const Registry = struct {
             const mod = try Module.load(self.allocator, path);
             errdefer mod.deinit();
 
-            const mod_key_buf = try self.allocator.alloc(u8, mod.name.len);
+            const mod_key_buf = try self.allocator.alloc(u8, mod.name.len * 3 + 1);
             errdefer self.allocator.free(mod_key_buf);
             const mod_key = text_utils.foldKeyUtf8(mod.name, mod_key_buf);
 
@@ -472,7 +482,7 @@ pub const Registry = struct {
     fn cachedFile(self: *Registry, path: []const u8) ?*Module {
         const base = std.fs.path.basename(path);
         if (base.len == 0) return null;
-        const key_buf = self.allocator.alloc(u8, base.len) catch return null;
+        const key_buf = self.allocator.alloc(u8, base.len * 3 + 1) catch return null;
         defer self.allocator.free(key_buf);
         const key = text_utils.foldKeyUtf8(base, key_buf);
         const mod = self.modules.get(key) orelse return null;
@@ -522,7 +532,7 @@ pub const Registry = struct {
 
     /// Resolves an export from a loaded PE module.
     pub fn getExport(self: *Registry, dll_name: []const u8, func_name: []const u8) ?usize {
-        const key_buf = self.allocator.alloc(u8, dll_name.len) catch return null;
+        const key_buf = self.allocator.alloc(u8, dll_name.len * 3 + 1) catch return null;
         defer self.allocator.free(key_buf);
         const key = text_utils.foldKeyUtf8(dll_name, key_buf);
 
@@ -592,17 +602,21 @@ test "registry: a module name differing only in non-ASCII case is one module" {
     var stand_in: Module = undefined;
     stand_in.name = "café.dll";
     stand_in.path = "bin/café.dll";
-    const key_buf = try testing.allocator.dupe(u8, "café.dll");
-    try reg.modules.put(key_buf, &stand_in);
+    const key_buf = try testing.allocator.alloc(u8, "café.dll".len * 3 + 1);
+    const folded = text_utils.foldKeyUtf8("café.dll", key_buf);
+    try testing.expectEqualStrings("cafe\u{0301}.dll", folded);
+    try reg.modules.put(folded, &stand_in);
     try reg.load_order.append(testing.allocator, &stand_in);
     defer {
-        _ = reg.modules.remove(key_buf);
+        _ = reg.modules.remove(folded);
         testing.allocator.free(key_buf);
     }
 
     // Both spellings name the same image: the registry key and the lookup
     // fold the accent, so the guest does not see two modules for one file.
     try testing.expect(reg.findModuleByName("CAFÉ.DLL") == &stand_in);
+    // NFD spelling of the same name is the same module.
+    try testing.expect(reg.findModuleByName("CAFE\u{0301}.DLL") == &stand_in);
     try testing.expect(reg.findModuleByName("bin\\Café.dll") == &stand_in);
     try testing.expect(reg.cachedFile("bin/CAFÉ.DLL") == &stand_in);
     try testing.expect(reg.findModuleByName("cafe.dll") == null);

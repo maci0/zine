@@ -1175,6 +1175,25 @@ void fltk_edit_replace_sel(const char* text) {
     free(tmp);
 }
 
+/* Byte offset of the start of the last grapheme cluster ending at `end`
+ * in UTF-8 text `s[0..len]`: one code point, extended back over a ZWJ
+ * join. Mirrors text_utils.prevGraphemeStart for the combining case;
+ * the full cluster rules live there. */
+static int edit_prev_cluster_start(const char* s, int end) {
+    if (end <= 0) return 0;
+    int i = end - 1;
+    while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80) i -= 1;
+    /* ZWJ (E2 80 8D) before this code point joins it to the previous one:
+     * extend the deletion over the ZWJ and its base character. */
+    if (i >= 3 && (unsigned char)s[i - 3] == 0xE2 &&
+        (unsigned char)s[i - 2] == 0x80 && (unsigned char)s[i - 1] == 0x8D) {
+        int j = i - 4;
+        while (j > 0 && ((unsigned char)s[j] & 0xC0) == 0x80) j -= 1;
+        return j;
+    }
+    return i;
+}
+
 void fltk_edit_insert_char(unsigned ch) {
     if (!g_edit_input) return;
     char utf8[4];
@@ -1184,15 +1203,24 @@ void fltk_edit_insert_char(unsigned ch) {
     } else if (ch < 0x800) {
         utf8[0] = (char)(0xC0 | (ch >> 6));
         utf8[1] = (char)(0x80 | (ch & 0x3F)); n = 2;
-    } else {
+    } else if (ch < 0x10000) {
         utf8[0] = (char)(0xE0 | (ch >> 12));
         utf8[1] = (char)(0x80 | ((ch >> 6) & 0x3F));
         utf8[2] = (char)(0x80 | (ch & 0x3F)); n = 3;
+    } else if (ch <= 0x10FFFF) {
+        /* Astral code point: four bytes. The three-byte branch alone
+         * truncated the lead byte and handed the field garbage. */
+        utf8[0] = (char)(0xF0 | (ch >> 18));
+        utf8[1] = (char)(0x80 | ((ch >> 12) & 0x3F));
+        utf8[2] = (char)(0x80 | ((ch >> 6) & 0x3F));
+        utf8[3] = (char)(0x80 | (ch & 0x3F)); n = 4;
+    } else {
+        return; /* beyond the Unicode range */
     }
-    if (ch == 0x08) { /* backspace: delete the char before the cursor */
+    if (ch == 0x08) { /* backspace: delete the cluster before the cursor */
         int b, e;
         edit_norm_sel(&b, &e);
-        if (b == e && b > 0) b -= 1;
+        if (b == e && b > 0) b = edit_prev_cluster_start(g_edit_input->value(), b);
         g_edit_guest_change = true;
         g_edit_input->replace(b, e, "");
         g_edit_input->position(b);

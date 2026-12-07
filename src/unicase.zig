@@ -243,7 +243,9 @@ pub const LANG_ENGLISH_US: u16 = 0x0409;
 const LANG_NEUTRAL: u16 = 0x0400;
 const LOCALE_NAME_DEFAULT: u32 = 0x1000;
 
-fn usesDotlessI(lcid: u32) bool {
+/// Whether `lcid` (Turkish/Azerbaijani) maps I/ı specially. Public so the
+/// wide comparison path can keep the locale fold for BMP units.
+pub fn usesDotlessI(lcid: u32) bool {
     const lang: u16 = switch (lcid) {
         LANG_NEUTRAL, LOCALE_NAME_DEFAULT => LANG_ENGLISH_US,
         else => @truncate(lcid),
@@ -272,9 +274,17 @@ pub fn toUpperForLocale(c: u16, lcid: u32) u16 {
 }
 
 /// Case-insensitive comparison key for one UTF-16 code unit under `locale`.
-/// Comparing lowercase forms is the stable direction; see `foldKey`.
+/// Comparing lowercase forms is the stable direction; see `foldKey`. The
+/// locale fold must keep foldKey's specials (final sigma, long s, script
+/// capital B) or a locale-aware compare splits one letter in two.
 pub fn foldKeyForLocale(c: u16, lcid: u32) u16 {
-    return toLowerForLocale(c, lcid);
+    if (!usesDotlessI(lcid)) return foldKey(c);
+    if (c == 'I') return 0x131;
+    if (c == 0x130) return 'i';
+    if (c == 0x03C2) return 0x03C3;
+    if (c == 0x017F) return 's';
+    if (c == 0x212C) return 'b';
+    return toLower(c);
 }
 
 /// Primary language IDs reachable by locale name, for the languages whose

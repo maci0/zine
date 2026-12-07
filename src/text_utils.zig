@@ -97,11 +97,27 @@ pub fn utf8ToWide(utf8: []const u8, out: []u16) usize {
 }
 
 /// The longest prefix of `text` that fits in `max` bytes without splitting a
-/// UTF-8 sequence. Used to truncate text into fixed-size stores.
+/// UTF-8 sequence. Used to truncate text into fixed-size stores. Text that
+/// is not valid UTF-8 (arbitrary host filename bytes) is cut the same way
+/// and then back to the last valid sequence end, so the result is always
+/// valid UTF-8 rather than a lead byte plus an unrelated ASCII byte.
 pub fn truncateUtf8(text: []const u8, max: usize) []const u8 {
     if (text.len <= max) return text;
     var end = max;
     while (end > 0 and (text[end] & 0xC0) == 0x80) end -= 1;
+    if (std.unicode.Utf8View.init(text[0..end]) catch null == null) {
+        // Invalid bytes inside the prefix: keep only the valid head.
+        var valid_end: usize = 0;
+        var i: usize = 0;
+        while (i < end) {
+            const seq_len = std.unicode.utf8ByteSequenceLength(text[i]) catch break;
+            if (i + seq_len > end) break;
+            _ = std.unicode.utf8Decode(text[i .. i + seq_len]) catch break;
+            i += seq_len;
+            valid_end = i;
+        }
+        end = valid_end;
+    }
     return text[0..end];
 }
 
@@ -138,21 +154,27 @@ pub fn eqlIgnoreCaseName(a: []const u8, b: []const u8) bool {
 }
 
 /// Fold a name into the key two spellings of one identity share, writing the
-/// lowercase form into `out` and returning the written prefix. Used for
-/// module-registry keys, where ASCII folding alone gives one module two
-/// entries and loads it twice. Folding preserves the UTF-8 length, so `out`
-/// needs `name.len` bytes; a name that is not valid UTF-8 folds its ASCII
-/// bytes instead, matching what the rest of the comparison falls back to.
+/// folded *decomposed* (NFD) form into `out`, so an NFC spelling
+/// ("caf\u{00E9}.txt") and its NFD twin ("cafe\u{0301}.txt") share one key —
+/// the same equivalence `eqlIgnoreCase` proves, which a plain code-point
+/// fold missed (the two keys differed in length and bytes, so the registry
+/// loaded one module twice). Decomposition can grow a name (one precomposed
+/// code point becomes 2-3), so `out` should hold `name.len * 3`; a shorter
+/// destination stops on a code point boundary. A name that is not valid
+/// UTF-8 folds its ASCII bytes instead, matching the comparison fallback.
 pub fn foldKeyUtf8(name: []const u8, out: []u8) []const u8 {
     const view = std.unicode.Utf8View.init(name) catch {
         const n = @min(name.len, out.len);
         for (0..n) |i| out[i] = std.ascii.toLower(name[i]);
         return out[0..n];
     };
+    _ = view;
+    // FoldedIter decomposes, folds, and canonically orders combining marks
+    // exactly as eqlFolded compares, so a key and a comparison can never
+    // disagree about whether two spellings are one name.
     var n: usize = 0;
-    var it = view.iterator();
-    while (it.nextCodepoint()) |cp| {
-        const folded = foldCodepoint(cp);
+    var iter = nfd.FoldedIter{ .text = name };
+    while (iter.next(foldCodepoint)) |folded| {
         const width = std.unicode.utf8CodepointSequenceLength(folded) catch continue;
         if (n + width > out.len) break;
         n += std.unicode.utf8Encode(folded, out[n..]) catch continue;
@@ -190,6 +212,226 @@ fn foldAstral(cp: u21) u21 {
         if (cp >= small_lo and cp <= p.hi + span + 1) return cp;
     }
     return cp;
+}
+
+/// Fold a code point for case-insensitive wide comparison. Public wrapper
+/// over the private fold so the `W` string stubs share one fold.
+pub fn foldCodepointPub(cp: u21) u21 {
+    return foldCodepoint(cp);
+}
+
+/// Lowercase one code point the way `towlower` does: BMP through unicase,
+/// astral capitals at a fixed offset through foldAstral.
+pub fn lowerCodepoint(cp: u21) u21 {
+    if (cp < 0x10000) return unicase.toLower(@intCast(cp));
+    return foldAstral(cp);
+}
+
+/// Uppercase one code point the way `towupper` does. The astral scripts in
+/// `foldAstral` pair capitals below smalls, so the reverse offset applies;
+/// other astral code points pass through unchanged.
+pub fn upperCodepoint(cp: u21) u21 {
+    if (cp < 0x10000) return unicase.toUpper(@intCast(cp));
+    const pairs = [_]struct { lo: u21, hi: u21 }{
+        .{ .lo = 0x10400, .hi = 0x10427 },
+        .{ .lo = 0x104B0, .hi = 0x104D3 },
+        .{ .lo = 0x1E900, .hi = 0x1E921 },
+        .{ .lo = 0x16E40, .hi = 0x16E5F },
+        .{ .lo = 0x10C80, .hi = 0x10CB2 },
+        .{ .lo = 0x118A0, .hi = 0x118BF },
+    };
+    for (pairs) |p| {
+        const span = p.hi - p.lo;
+        const small_lo = p.lo + span + 1;
+        if (cp >= small_lo and cp <= p.hi + span + 1) return cp - span - 1;
+    }
+    return cp;
+}
+
+/// One step of the decomposed-fold stream over UTF-16 units, mirroring
+/// `nfd.FoldedIter` for wide text: decode a code point, split it into
+/// canonical pieces, fold each piece, and canonically reorder combining
+/// marks within a starter segment. Used by the wide comparison helpers so
+/// an astral letter folds as a whole code point and an NFC spelling meets
+/// its NFD twin, instead of comparing surrogate halves byte-wise.
+pub const WideFoldIter = struct {
+    wide: []const u16,
+    unit_pos: usize = 0,
+    peeked: ?Decoded = null,
+    seg: [32]u21 = undefined,
+    seg_len: usize = 0,
+    seg_pos: usize = 0,
+    overflow: [32]u21 = undefined,
+    overflow_len: usize = 0,
+    done: bool = false,
+
+    const Decoded = struct { cp: u21, next: usize };
+
+    fn readCp(self: *WideFoldIter) ?Decoded {
+        if (self.peeked) |p| {
+            self.peeked = null;
+            return p;
+        }
+        if (self.unit_pos >= self.wide.len) return null;
+        const step = nextCodepoint(self.wide, self.unit_pos);
+        self.unit_pos = step.next;
+        return .{ .cp = step.cp, .next = step.next };
+    }
+
+    fn fillSegment(self: *WideFoldIter) bool {
+        self.seg_len = 0;
+        self.seg_pos = 0;
+        var first = true;
+        while (true) {
+            const decoded = self.readCp() orelse break;
+            var pieces: [nfd.max_decomp]u21 = undefined;
+            const count = nfd.decompose(decoded.cp, &pieces);
+            if (!first and nfd.combiningClass(pieces[0]) == 0) {
+                self.peeked = decoded;
+                break;
+            }
+            first = false;
+            for (pieces[0..count]) |piece| {
+                const folded = foldCodepoint(piece);
+                if (self.seg_len < self.seg.len) {
+                    self.seg[self.seg_len] = folded;
+                    self.seg_len += 1;
+                } else if (self.overflow_len < self.overflow.len) {
+                    self.overflow[self.overflow_len] = folded;
+                    self.overflow_len += 1;
+                }
+            }
+            if (self.seg_len >= self.seg.len) break;
+        }
+        sortMarks(&self.seg, self.seg_len);
+        return self.seg_len > 0;
+    }
+
+    fn sortMarks(seg: []u21, len: usize) void {
+        if (len <= 2) return;
+        for (1..len) |idx| {
+            const key = seg[idx];
+            const kc = nfd.combiningClass(key);
+            var j = idx;
+            while (j > 1 and nfd.combiningClass(seg[j - 1]) > kc) {
+                seg[j] = seg[j - 1];
+                j -= 1;
+            }
+            seg[j] = key;
+        }
+    }
+
+    pub fn nextCp(self: *WideFoldIter) ?u21 {
+        while (true) {
+            if (self.seg_pos < self.seg_len) {
+                const cp = self.seg[self.seg_pos];
+                self.seg_pos += 1;
+                if (self.seg_pos == self.seg_len) {
+                    self.seg_len = 0;
+                    self.seg_pos = 0;
+                }
+                return cp;
+            }
+            if (self.done) return null;
+            if (self.overflow_len > 0) {
+                @memcpy(self.seg[0..self.overflow_len], self.overflow[0..self.overflow_len]);
+                self.seg_len = self.overflow_len;
+                self.overflow_len = 0;
+                self.seg_pos = 0;
+                continue;
+            }
+            if (!self.fillSegment()) {
+                self.done = true;
+                return null;
+            }
+        }
+    }
+};
+
+/// Case-insensitive wide comparison over folded code points (astral-aware,
+/// NFC/NFD-insensitive). Returns -1/0/1 by first differing folded piece,
+/// then by length. Both inputs may be NUL-terminated spans or not: the
+/// NUL unit ends the string when present.
+pub fn eqlWideIgnoreCase(a: []const u16, b: []const u16) i32 {
+    const as = stripWideNul(a);
+    const bs = stripWideNul(b);
+    var ia = WideFoldIter{ .wide = as };
+    var ib = WideFoldIter{ .wide = bs };
+    while (true) {
+        const lhs = ia.nextCp();
+        const rhs = ib.nextCp();
+        if (lhs == null and rhs == null) return 0;
+        if (lhs == null) return -1;
+        if (rhs == null) return 1;
+        if (lhs.? < rhs.?) return -1;
+        if (lhs.? > rhs.?) return 1;
+    }
+}
+
+/// Drop a trailing NUL unit and anything after it: wide spans handed to
+/// the stubs are usually copied out of a fixed buffer past the terminator.
+/// Start byte of the last grapheme cluster in `text[0..end]`: the previous
+/// code point, extended back over combining marks, variation selectors,
+/// skin-tone modifiers, a ZWJ-joined sequence, and a regional-indicator
+/// pair (flag). Backspace uses this so one press removes one user-perceived
+/// character ("e" + combining acute, a ZWJ family emoji, a flag) instead
+/// of leaving half a cluster that no longer renders as typed. Invalid
+/// trailing bytes step back one byte at a time.
+pub fn prevGraphemeStart(text: []const u8, end: usize) usize {
+    if (end == 0 or end > text.len) return 0;
+    var start = prevCodepointStart(text, end) orelse return end -| 1;
+    while (start > 0) {
+        const cp = decodeAt(text, start) orelse break;
+        const prev = prevCodepointStart(text, start) orelse break;
+        const prev_cp = decodeAt(text, prev) orelse break;
+        if (prev_cp == 0x200D) {
+            // This code point is joined over a ZWJ to the one before it.
+            start = prevCodepointStart(text, prev) orelse break;
+            continue;
+        }
+        if (!joinsPrevious(cp)) break;
+        start = prev;
+    }
+    if (start > 0) {
+        const last = decodeAt(text, start) orelse return start;
+        if (last >= 0x1F1E6 and last <= 0x1F1FF) {
+            if (prevCodepointStart(text, start)) |prev| {
+                if (decodeAt(text, prev)) |before| {
+                    if (before >= 0x1F1E6 and before <= 0x1F1FF) start = prev;
+                }
+            }
+        }
+    }
+    return start;
+}
+
+fn joinsPrevious(cp: u21) bool {
+    if (nfd.combiningClass(cp) != 0) return true;
+    if (cp == 0x200D) return true;
+    if (cp >= 0xFE00 and cp <= 0xFE0F) return true;
+    if (cp >= 0x1F3FB and cp <= 0x1F3FF) return true;
+    if (cp >= 0xE0100 and cp <= 0xE01EF) return true;
+    return false;
+}
+
+fn prevCodepointStart(text: []const u8, end: usize) ?usize {
+    if (end == 0) return null;
+    var i = end - 1;
+    while (i > 0 and (text[i] & 0xC0) == 0x80) i -= 1;
+    return i;
+}
+
+fn decodeAt(text: []const u8, at: usize) ?u21 {
+    const seq_len = std.unicode.utf8ByteSequenceLength(text[at]) catch return null;
+    if (at + seq_len > text.len) return null;
+    return std.unicode.utf8Decode(text[at .. at + seq_len]) catch null;
+}
+
+pub fn stripWideNul(wide: []const u16) []const u16 {
+    for (wide, 0..) |unit, idx| {
+        if (unit == 0) return wide[0..idx];
+    }
+    return wide;
 }
 
 const testing = std.testing;
@@ -288,7 +530,12 @@ test "eqlIgnoreCaseName folds non-UTF-8 bytes by their ASCII case" {
 
 test "foldKeyUtf8 puts both spellings of one name on one key" {
     var buf: [64]u8 = undefined;
-    try testing.expectEqualStrings("café.txt", foldKeyUtf8("CAFÉ.TXT", &buf));
+    var buf2: [64]u8 = undefined;
+    // NFC and NFD spellings share the decomposed key (registry identity).
+    const nfc_key = foldKeyUtf8("CAFÉ.TXT", &buf);
+    const nfd_len = foldKeyUtf8("cafe\u{0301}.txt", &buf2).len;
+    try testing.expectEqualStrings("cafe\u{0301}.txt", nfc_key);
+    try testing.expectEqual(nfc_key.len, nfd_len);
     try testing.expectEqualStrings("москва.dll", foldKeyUtf8("Москва.DLL", &buf));
     // Astral characters without case pass through whole.
     try testing.expectEqualStrings("\u{1F600}.dll", foldKeyUtf8("\u{1F600}.DLL", &buf));
@@ -302,9 +549,48 @@ test "foldKeyUtf8 never writes past the destination" {
     var buf: [4]u8 = undefined;
     // Six bytes of name, four of room: each character that fits is written
     // whole, so a short destination loses the tail, never half a character.
+    // The key is decomposed, so "héllo" (é = e + combining acute) yields
+    // "he" + combining acute in four bytes; the next "l" does not fit.
     const key = foldKeyUtf8("héllo", &buf);
-    try testing.expectEqualStrings("hél", key);
+    try testing.expectEqualStrings("he\u{0301}", key);
     _ = try std.unicode.Utf8View.init(key);
+}
+
+test "truncateUtf8 keeps invalid input valid" {
+    // A lead byte followed by "(" must not survive the cut as "\xC3(".
+    try testing.expectEqualStrings("", truncateUtf8("\xC3(zz", 2));
+    try testing.expectEqualStrings("ab", truncateUtf8("ab\xC3(zz", 4));
+    try testing.expectEqual(@as(usize, 0), truncateUtf8("\xFFa", 1).len);
+}
+
+test "prevGraphemeStart removes one cluster on backspace" {
+    // Combining sequence: "e" + U+0301 is one cluster (3 bytes).
+    try testing.expectEqual(@as(usize, 0), prevGraphemeStart("e\u{0301}", 3));
+    try testing.expectEqual(@as(usize, 1), prevGraphemeStart("ae\u{0301}", 4));
+    // Plain ASCII and astral: one code point each.
+    try testing.expectEqual(@as(usize, 2), prevGraphemeStart("abc", 3));
+    try testing.expectEqual(@as(usize, 0), prevGraphemeStart("\u{1F600}", 4));
+    // ZWJ family: man + ZWJ + woman is one cluster.
+    try testing.expectEqual(@as(usize, 0), prevGraphemeStart("\u{1F468}\u{200D}\u{1F469}", 11));
+    // Flag: two regional indicators are one cluster.
+    try testing.expectEqual(@as(usize, 0), prevGraphemeStart("\u{1F1FA}\u{1F1F8}", 8));
+    // Skin tone joins its emoji.
+    try testing.expectEqual(@as(usize, 0), prevGraphemeStart("\u{1F44B}\u{1F3FF}", 8));
+}
+
+test "wide ignore-case folds astral letters and NFC/NFD" {
+    // Deseret capital U+10400 vs small U+10428: one name.
+    const cap: [2]u16 = .{ 0xD801, 0xDC00 };
+    const small: [2]u16 = .{ 0xD801, 0xDC28 };
+    const other: [2]u16 = .{ 0xD801, 0xDC01 };
+    try testing.expectEqual(@as(i32, 0), eqlWideIgnoreCase(&cap, &small));
+    try testing.expect(eqlWideIgnoreCase(&cap, &other) != 0);
+    const nfc: [5]u16 = .{ 'c', 'a', 'f', 0x00E9, 0 };
+    const nfdw: [6]u16 = .{ 'c', 'a', 'f', 'e', 0x0301, 0 };
+    try testing.expectEqual(@as(i32, 0), eqlWideIgnoreCase(&nfc, &nfdw));
+    try testing.expectEqual(@as(i32, 0), eqlWideIgnoreCase(&.{ 'A', 0 }, &.{
+        'a', 0,
+    }));
 }
 
 test "eqlIgnoreCase folds astral letters without merging distinct ones" {
