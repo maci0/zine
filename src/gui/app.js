@@ -2314,7 +2314,24 @@ function connect() {
                         oninput: (e) => { replaceText = e.target.value; }});
                     const matchCaseCheck = input({type: 'checkbox', id: 'find-match-case',
                         onchange: (e) => { matchCase = e.target.checked; }});
+                    // An empty search used to POST anyway: "Find Next" with
+                    // no text did nothing visible, so the user could not
+                    // tell an empty field from a failed search. Name it in
+                    // place, the way the file/print dialogs do, and keep
+                    // focus there so typing the text is the next action.
+                    const findError = div({class: 'dlg-error', id: 'find-error', role: 'alert', style: 'display:none;'}, 'Type text to find.');
+                    findInput.setAttribute('aria-describedby', 'find-error');
+                    findInput.addEventListener('input', () => {
+                        findError.style.display = 'none';
+                        findInput.setAttribute('aria-invalid', 'false');
+                    });
                     function sendFindAction(action) {
+                        if (action !== 'close' && findText.trim() === '') {
+                            findError.style.display = 'block';
+                            findInput.setAttribute('aria-invalid', 'true');
+                            findInput.focus();
+                            return false;
+                        }
                         if (!ws || ws.readyState !== 1) {
                             setStatus('Not connected. The command was not sent.', true);
                             return false;
@@ -2342,6 +2359,7 @@ function connect() {
                             div({style: 'flex:1;'},
                                 div({style: 'display:flex; align-items:center; gap:8px; margin-bottom:8px;'},
                                     label({for: 'find-input', style: 'min-width:80px;'}, 'Find what:'), findInput),
+                                findError,
                                 replaceRow ? replaceRow : '',
                                 div({style: 'display:flex; align-items:center; gap:16px; margin-top:4px;'},
                                     div({style: 'display:flex; align-items:center; gap:4px;'}, matchCaseCheck, label({for: 'find-match-case'}, 'Match case')),

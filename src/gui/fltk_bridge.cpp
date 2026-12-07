@@ -1377,13 +1377,34 @@ static Fl_Input* g_print_from = nullptr;
 static Fl_Input* g_print_to = nullptr;
 static Fl_Input* g_print_copies = nullptr;
 
+/* Parse a whole field, not atoi's leading digits: "abc" must not become
+   page 1 and "2x" must not become page 2 with the dialog closing over it. */
+static bool parse_int_field(Fl_Input* in, int lo, int hi, int* out) {
+    if (!in) return false;
+    const char* s = in->value() ? in->value() : "";
+    /* Skip leading space, require at least one digit, reject trailing junk. */
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s) return false;
+    char* end = nullptr;
+    long v = strtol(s, &end, 10);
+    if (end == s) return false;
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end != '\0' || v < lo || v > hi) return false;
+    *out = (int)v;
+    return true;
+}
+static bool refocus_bad_field(Fl_Input* in) {
+    if (!in) return true;
+    in->take_focus();
+    in->position(0);
+    return false;
+}
 static void print_ok_cb(Fl_Widget* w, void*) {
-    int from = atoi(g_print_from ? g_print_from->value() : "1");
-    int to = atoi(g_print_to ? g_print_to->value() : "1");
-    int copies = atoi(g_print_copies ? g_print_copies->value() : "1");
-    if (from < 1) from = 1;
-    if (to < from) to = from;
-    if (copies < 1) copies = 1;
+    int from, to, copies;
+    if (!parse_int_field(g_print_from, 1, 99999, &from)) { refocus_bad_field(g_print_from); return; }
+    if (!parse_int_field(g_print_to, 1, 99999, &to)) { refocus_bad_field(g_print_to); return; }
+    if (to < from) { refocus_bad_field(g_print_to); return; }
+    if (!parse_int_field(g_print_copies, 1, 999, &copies)) { refocus_bad_field(g_print_copies); return; }
     if (g_print_cb) g_print_cb(from, to, copies, 0);
     if (w->window()) w->window()->hide();
 }
@@ -1456,6 +1477,14 @@ static Fl_Round_Button* g_find_down = nullptr;
 static Fl_Round_Button* g_find_up = nullptr;
 
 static void find_emit(const char* action) {
+    /* Empty search: keep the dialog open on the field instead of posting a
+       no-op the user cannot distinguish from a failed search (web twin
+       shows the same inline error in app.js). Close always passes. */
+    const char* find_text_pre = g_find_input ? g_find_input->value() : "";
+    if (strcmp(action, "close") != 0 && !(find_text_pre && find_text_pre[0])) {
+        if (g_find_input) { g_find_input->take_focus(); g_find_input->position(0); }
+        return;
+    }
     if (g_find_cb) {
         const char* find_text = g_find_input ? g_find_input->value() : "";
         const char* repl_text = g_repl_input ? g_repl_input->value() : "";
@@ -1558,16 +1587,14 @@ static Fl_Input* g_ps_right = nullptr;
 static Fl_Input* g_ps_bottom = nullptr;
 static Fl_Check_Button* g_ps_landscape = nullptr;
 
-static int ps_get_int(Fl_Input* in, int dflt) {
-    if (!in) return dflt;
-    int v = atoi(in->value());
-    return v >= 0 ? v : dflt;
-}
-
 static void ps_ok_cb(Fl_Widget* w, void*) {
+    int left, top, right, bottom;
+    if (!parse_int_field(g_ps_left, 0, 999999, &left)) { refocus_bad_field(g_ps_left); return; }
+    if (!parse_int_field(g_ps_top, 0, 999999, &top)) { refocus_bad_field(g_ps_top); return; }
+    if (!parse_int_field(g_ps_right, 0, 999999, &right)) { refocus_bad_field(g_ps_right); return; }
+    if (!parse_int_field(g_ps_bottom, 0, 999999, &bottom)) { refocus_bad_field(g_ps_bottom); return; }
     if (g_pagesetup_cb) {
-        g_pagesetup_cb(ps_get_int(g_ps_left, 1000), ps_get_int(g_ps_top, 1000),
-                       ps_get_int(g_ps_right, 1000), ps_get_int(g_ps_bottom, 1000),
+        g_pagesetup_cb(left, top, right, bottom,
                        8500, 11000,
                        (g_ps_landscape && g_ps_landscape->value()) ? 1 : 0, 0);
     }
