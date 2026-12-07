@@ -324,8 +324,17 @@ fn cacheControlUpdate(json: []const u8) void {
     const owned = g_allocator.dupe(u8, json) catch return;
     cache_mutex.lock();
     defer cache_mutex.unlock();
-    while (cached_control_text_updates.items.len >= MAX_CACHED_CONTROL_UPDATES) {
-        g_allocator.free(cached_control_text_updates.orderedRemove(0));
+    // Evict in one batch instead of orderedRemove(0) per insert: that
+    // memmoves the surviving 255 pointers on every update once the cap is
+    // reached (progress bars update continuously), so drop a quarter of
+    // the list at a time and append in O(1) amortized. Replay order and
+    // the cap are unchanged; the cache simply holds 192..256 entries.
+    if (cached_control_text_updates.items.len >= MAX_CACHED_CONTROL_UPDATES) {
+        const drop = MAX_CACHED_CONTROL_UPDATES / 4;
+        for (cached_control_text_updates.items[0..drop]) |old| g_allocator.free(old);
+        const rest = cached_control_text_updates.items.len - drop;
+        std.mem.copyForwards([]const u8, cached_control_text_updates.items[0..rest], cached_control_text_updates.items[drop..]);
+        cached_control_text_updates.shrinkRetainingCapacity(rest);
     }
     cached_control_text_updates.append(g_allocator, owned) catch {
         g_allocator.free(owned);
@@ -994,49 +1003,36 @@ fn appendDirectoryListing(json: *std.ArrayList(u8), path: []const u8) !bool {
             break :blk null;
         });
 
-    // Folders
-    try json.appendSlice(g_allocator, ",\"folders\":[");
+    // One pass over the directory, buffering the escaped names per kind:
+    // folders must precede files in the JSON, but a single readdir yields
+    // them interleaved, and re-opening to re-scan (the previous shape)
+    // doubled the syscalls and raced directory changes between passes.
+    var folders_buf: std.ArrayList(u8) = .empty;
+    defer folders_buf.deinit(g_allocator);
+    var files_buf: std.ArrayList(u8) = .empty;
+    defer files_buf.deinit(g_allocator);
     var first_folder = true;
+    var first_file = true;
     if (dir) |*d| {
         defer d.close(runtime.io());
         var it = d.iterate();
         while (try nextEntry(&it, host_path)) |entry| {
-            if (entry.kind == .directory) {
-                if (!first_folder) try json.appendSlice(g_allocator, ",");
-                first_folder = false;
-                try json.appendSlice(g_allocator, "\"");
-                try jsonEscapeAppend(json, entry.name);
-                try json.appendSlice(g_allocator, "\"");
-            }
+            const is_dir = entry.kind == .directory;
+            if (!is_dir and entry.kind != .file) continue;
+            const buf = if (is_dir) &folders_buf else &files_buf;
+            const first = if (is_dir) &first_folder else &first_file;
+            if (!first.*) try buf.appendSlice(g_allocator, ",");
+            first.* = false;
+            try buf.appendSlice(g_allocator, "\"");
+            try jsonEscapeAppend(buf, entry.name);
+            try buf.appendSlice(g_allocator, "\"");
         }
     }
-    try json.appendSlice(g_allocator, "]");
 
-    // Re-open for files (iterator is consumed)
-    var dir2: ?std.Io.Dir = if (host_path_len == 0)
-        null
-    else
-        (std.Io.Dir.cwd().openDir(runtime.io(), host_path, .{ .iterate = true }) catch |e| blk: {
-            log.err("directory listing for '{s}': reopen for files failed ({t}); files omitted", .{ host_path, e });
-            break :blk null;
-        });
-
-    // Files
-    try json.appendSlice(g_allocator, ",\"files\":[");
-    var first_file = true;
-    if (dir2) |*d2| {
-        defer d2.close(runtime.io());
-        var it2 = d2.iterate();
-        while (try nextEntry(&it2, host_path)) |entry| {
-            if (entry.kind == .file) {
-                if (!first_file) try json.appendSlice(g_allocator, ",");
-                first_file = false;
-                try json.appendSlice(g_allocator, "\"");
-                try jsonEscapeAppend(json, entry.name);
-                try json.appendSlice(g_allocator, "\"");
-            }
-        }
-    }
+    try json.appendSlice(g_allocator, ",\"folders\":[");
+    try json.appendSlice(g_allocator, folders_buf.items);
+    try json.appendSlice(g_allocator, "],\"files\":[");
+    try json.appendSlice(g_allocator, files_buf.items);
     try json.appendSlice(g_allocator, "]");
     return true;
 }

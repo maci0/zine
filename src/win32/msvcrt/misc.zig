@@ -113,27 +113,118 @@ fn callComparator(compare_ptr: usize, a: usize, b: usize) i32 {
     return @bitCast(cpu.eax);
 }
 
-pub fn qsort(base: usize, num: usize, width: usize, compare_ptr: usize) callconv(.c) void {
-    if (base == 0 or num == 0 or width == 0 or compare_ptr == 0) return;
-    var i: usize = 0;
-    while (i < num) : (i += 1) {
-        var j: usize = i + 1;
-        while (j < num) : (j += 1) {
-            const ap = base + i * width;
-            const bp = base + j * width;
-            const cmp = callComparator(compare_ptr, ap, bp);
-            if (cmp > 0) {
-                var k: usize = 0;
-                while (k < width) : (k += 1) {
-                    const a = @as(*u8, @ptrFromInt(trace.addr(ap + k)));
-                    const b = @as(*u8, @ptrFromInt(trace.addr(bp + k)));
-                    const t = a.*;
-                    a.* = b.*;
-                    b.* = t;
-                }
+/// Swap the `width` bytes at guest addresses `a` and `b` via `trace.addr`.
+/// Elements are disjoint by construction (distinct indices), so the two
+/// slices never overlap.
+fn qsortSwap(a: usize, b: usize, width: usize) void {
+    if (a == b) return;
+    const pa: [*]u8 = @ptrFromInt(trace.addr(a));
+    const pb: [*]u8 = @ptrFromInt(trace.addr(b));
+    const sa = pa[0..width];
+    const sb = pb[0..width];
+    var k: usize = 0;
+    while (k < width) : (k += 1) {
+        const t = sa[k];
+        sa[k] = sb[k];
+        sb[k] = t;
+    }
+}
+
+/// Sort `num` elements of `width` bytes at `base` with an introsort-shaped
+/// quicksort: median-of-three pivot, insertion sort for small partitions.
+/// Each comparison is a guest comparator call, the expensive operation in
+/// this stub, so dropping from O(n^2) comparisons (selection exchange) to
+/// O(n log n) is the win; element swaps stay in `qsortSwap`. Recursion is
+/// bounded by recursing on the smaller partition and looping on the larger,
+/// so stack depth is O(log n).
+fn qsortRange(base: usize, lo: usize, hi: usize, width: usize, compare_ptr: usize, depth_limit: usize) void {
+    var lo_i = lo;
+    var hi_i = hi;
+    var depth = depth_limit;
+    while (hi_i - lo_i > 16) {
+        if (depth == 0) {
+            // Degenerate partitions (many equal keys): fall back to a
+            // heapsort bound so comparisons stay O(n log n) worst-case.
+            // Insertion sort here would reintroduce O(n^2) on equal keys.
+            heapsortRange(base, lo_i, hi_i, width, compare_ptr);
+            return;
+        }
+        depth -= 1;
+        const mid = lo_i + (hi_i - lo_i) / 2;
+        const last = hi_i - 1;
+        // Median-of-three among first/middle/last into the middle slot.
+        if (callComparator(compare_ptr, base + lo_i * width, base + mid * width) > 0) qsortSwap(base + lo_i * width, base + mid * width, width);
+        if (callComparator(compare_ptr, base + lo_i * width, base + last * width) > 0) qsortSwap(base + lo_i * width, base + last * width, width);
+        if (callComparator(compare_ptr, base + mid * width, base + last * width) > 0) qsortSwap(base + mid * width, base + last * width, width);
+        // Partition around the median now at `mid`: move it to `last`.
+        qsortSwap(base + mid * width, base + last * width, width);
+        var store = lo_i;
+        var i = lo_i;
+        while (i < last) : (i += 1) {
+            if (callComparator(compare_ptr, base + i * width, base + last * width) < 0) {
+                if (store != i) qsortSwap(base + store * width, base + i * width, width);
+                store += 1;
             }
         }
+        qsortSwap(base + store * width, base + last * width, width);
+        // Recurse on the smaller side, loop on the larger.
+        if (store - lo_i < hi_i - (store + 1)) {
+            qsortRange(base, lo_i, store, width, compare_ptr, depth);
+            lo_i = store + 1;
+        } else {
+            qsortRange(base, store + 1, hi_i, width, compare_ptr, depth);
+            hi_i = store;
+        }
     }
+    // Insertion sort for the small remainder (and tiny inputs).
+    var i = lo_i + 1;
+    while (i < hi_i) : (i += 1) {
+        var j = i;
+        while (j > lo_i and callComparator(compare_ptr, base + j * width, base + (j - 1) * width) < 0) {
+            qsortSwap(base + j * width, base + (j - 1) * width, width);
+            j -= 1;
+        }
+    }
+}
+
+fn heapsortRange(base: usize, lo: usize, hi: usize, width: usize, compare_ptr: usize) void {
+    const n = hi - lo;
+    if (n < 2) return;
+    // Build max-heap over [lo, hi).
+    var start: usize = n / 2;
+    while (start > 0) {
+        start -= 1;
+        siftDown(base, lo, start, n, width, compare_ptr);
+    }
+    var end = n;
+    while (end > 1) {
+        end -= 1;
+        qsortSwap(base + (lo) * width, base + (lo + end) * width, width);
+        siftDown(base, lo, 0, end, width, compare_ptr);
+    }
+}
+
+fn siftDown(base: usize, lo: usize, root0: usize, count: usize, width: usize, compare_ptr: usize) void {
+    var root = root0;
+    while (true) {
+        const left = root * 2 + 1;
+        if (left >= count) break;
+        var largest = root;
+        if (callComparator(compare_ptr, base + (lo + left) * width, base + (lo + largest) * width) > 0) largest = left;
+        const right = left + 1;
+        if (right < count and callComparator(compare_ptr, base + (lo + right) * width, base + (lo + largest) * width) > 0) largest = right;
+        if (largest == root) break;
+        qsortSwap(base + (lo + root) * width, base + (lo + largest) * width, width);
+        root = largest;
+    }
+}
+
+pub fn qsort(base: usize, num: usize, width: usize, compare_ptr: usize) callconv(.c) void {
+    if (base == 0 or num == 0 or width == 0 or compare_ptr == 0) return;
+    if (num < 2) return;
+    // 2*floor(log2(num)) depth budget, the standard introsort bound.
+    const depth = 2 * (std.math.log2_int(u64, @as(u64, @intCast(num))) + 1);
+    qsortRange(base, 0, num, width, compare_ptr, depth);
 }
 
 /// Implementation status: Partially implemented
@@ -239,6 +330,57 @@ pub fn stub_noop1(_: usize) callconv(.c) void {}
 pub fn stub_noop3(_: usize, _: usize, _: usize) callconv(.c) void {}
 
 const testing = std.testing;
+
+test "qsort sorts elements through the comparator" {
+    // Comparator over 4-byte ints in a guest-shaped buffer: another test
+    // may leave a stale guest_memory registered, which would make
+    // trace.addr translate these host addresses, so clear it for the
+    // duration and restore it. On x86_64 the comparator runs through the
+    // compat dispatcher, which can only call 32-bit guest code, so a host
+    // comparator cannot be exercised there; the partition logic is
+    // arch-independent and runs on x86 and WASM hosts.
+    if (comptime @import("../../platform.zig").is_x86_64) return;
+    const saved_gmem = x86_memory.guest_memory;
+    x86_memory.guest_memory = null;
+    defer x86_memory.guest_memory = saved_gmem;
+    const cmp = struct {
+        fn f(a: usize, b: usize) callconv(.c) i32 {
+            const x = @as(*align(1) i32, @ptrFromInt(a)).*;
+            const y = @as(*align(1) i32, @ptrFromInt(b)).*;
+            return if (x < y) -1 else if (x > y) 1 else 0;
+        }
+    }.f;
+    var data = [_]i32{ 9, 7, 5, 3, 1, -1, 8, 8, 2, 2, 2, 0, 4, 6, 10, -5, 3, 3, 7, 1, 0, 12, -9, 5, 11 };
+    qsort(@intFromPtr(&data), data.len, @sizeOf(i32), @intFromPtr(&cmp));
+    try testing.expectEqualSlices(i32, &[_]i32{ -9, -5, -1, 0, 0, 1, 1, 2, 2, 2, 3, 3, 3, 4, 5, 5, 6, 7, 7, 8, 8, 9, 10, 11, 12 }, &data);
+
+    // All-equal keys must terminate (depth bound / partition progress).
+    var flat: [48]i32 = @splat(4);
+    qsort(@intFromPtr(&flat), flat.len, @sizeOf(i32), @intFromPtr(&cmp));
+    for (flat) |v| try testing.expectEqual(@as(i32, 4), v);
+
+    // Wide elements move whole.
+    const Wide = struct { a: i32, b: i32 };
+    const wcmp = struct {
+        fn f(a: usize, b: usize) callconv(.c) i32 {
+            const x = @as(*align(1) Wide, @ptrFromInt(a)).*;
+            const y = @as(*align(1) Wide, @ptrFromInt(b)).*;
+            return if (x.a < y.a) -1 else if (x.a > y.a) 1 else if (x.b < y.b) -1 else if (x.b > y.b) 1 else 0;
+        }
+    }.f;
+    var wide = [_]Wide{ .{ .a = 2, .b = 1 }, .{ .a = 1, .b = 9 }, .{ .a = 2, .b = 0 }, .{ .a = 1, .b = 3 } };
+    qsort(@intFromPtr(&wide), wide.len, @sizeOf(Wide), @intFromPtr(&wcmp));
+    try testing.expectEqual(Wide{ .a = 1, .b = 3 }, wide[0]);
+    try testing.expectEqual(Wide{ .a = 1, .b = 9 }, wide[1]);
+    try testing.expectEqual(Wide{ .a = 2, .b = 0 }, wide[2]);
+    try testing.expectEqual(Wide{ .a = 2, .b = 1 }, wide[3]);
+
+    // Degenerate calls are no-ops.
+    qsort(0, 0, 4, @intFromPtr(&cmp));
+    var one = [_]i32{42};
+    qsort(@intFromPtr(&one), 1, 4, @intFromPtr(&cmp));
+    try testing.expectEqual(@as(i32, 42), one[0]);
+}
 
 test "mbtowc decodes the ANSI code page, not the raw byte" {
     var wc: u16 = 0;
