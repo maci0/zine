@@ -97,6 +97,29 @@ fn stub_longjmp_generic(_: usize, _: i32) callconv(.c) void {
     // On WASM, longjmp is handled by the interpreter
 }
 
+/// The EXCEPTION_POINTERS except_handler3 hands to a filter. RaiseException
+/// does not nest (see raise_exception_depth), so one record serves every call.
+var exception_pointers: [2]u32 = .{ 0, 0 };
+/// Guest VA of the WASM copy, allocated on first use.
+var exception_pointers_va: u32 = 0;
+
+/// Fills the EXCEPTION_POINTERS record and returns its guest VA, or 0 when
+/// WASM guest memory has no room for it.
+fn exceptionPointers(record: u32, context: u32) u32 {
+    if (comptime platform.is_wasm) {
+        const gmem = x86_memory.guest_memory orelse return 0;
+        if (exception_pointers_va == 0) exception_pointers_va = gmem.guestAlloc(@sizeOf(@TypeOf(exception_pointers)));
+        if (exception_pointers_va == 0) return 0;
+        gmem.write32(exception_pointers_va, record);
+        gmem.write32(exception_pointers_va + 4, context);
+        return exception_pointers_va;
+    }
+    exception_pointers = .{ record, context };
+    // The native image is based at 0x70000000, so its statics are 32-bit
+    // addressable.
+    return @intCast(@intFromPtr(&exception_pointers));
+}
+
 /// --- SEH Exception Handlers ---
 /// MSVC internal exception handler that walks the scope table to find an __except filter.
 /// Implementation status: Fully implemented
@@ -124,15 +147,12 @@ pub fn except_handler3(
         return 1; // ExceptionContinueSearch
     }
 
-    // Write ExceptionRecord* and Context* directly at [EBP-14h] and [EBP-10h].
-    // This matches MSVC6's _except_handler3 layout where GetExceptionCode() reads
-    // [EBP-14h] as EXCEPTION_RECORD* then [ptr+0] for ExceptionCode (2 dereferences).
-    // Note: later MSVC versions (7+) use an extra indirection through EXCEPTION_POINTERS*.
-    // Apps compiled with MSVC6 (our primary target) expect this direct layout.
-    if (frame_ebp >= 0x14) {
-        const host_ebp = trace.addr(frame_ebp);
-        @as(*align(1) u32, @ptrFromInt(host_ebp -% 0x14)).* = @truncate(exception_record_ptr);
-        @as(*align(1) u32, @ptrFromInt(host_ebp -% 0x10)).* = @truncate(context_record_ptr);
+    // GetExceptionCode() and GetExceptionInformation() read an
+    // EXCEPTION_POINTERS* from [EBP-14h]. [EBP-10h] is the registration's
+    // Next link and must stay intact for the rest of the SEH walk.
+    const pointers_va = exceptionPointers(@truncate(exception_record_ptr), @truncate(context_record_ptr));
+    if (pointers_va != 0 and frame_ebp >= 0x14) {
+        @as(*align(1) u32, @ptrFromInt(trace.addr(frame_ebp -% 0x14))).* = pointers_va;
     }
 
     while (try_level >= 0) {
