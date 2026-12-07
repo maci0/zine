@@ -1,6 +1,7 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
 const shared = @import("../shared.zig");
+const runtime = @import("../../runtime.zig");
 const w32cc = @import("../calling_convention.zig");
 
 /// Implementation status: Stub
@@ -15,6 +16,20 @@ pub fn stub_CoInitializeEx(pvReserved: usize, dwCoInit: u32) callconv(w32cc.WINA
     _ = pvReserved;
     _ = dwCoInit;
     if (trace.enable_tracing) trace.print("OLE32: CoInitializeEx\n", .{});
+    return 0; // S_OK
+}
+
+/// CoCreateGuid: draw a fresh GUID from the one guest stream (see
+/// `runtime.guestRandomBytes`), so `ZINE_SEED` replays it like `UuidCreate`.
+/// Implementation status: Partially implemented
+pub fn stub_CoCreateGuid(guid_ptr: usize) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("OLE32: CoCreateGuid({x})\n", .{guid_ptr});
+    if (guid_ptr == 0) return @as(i32, @bitCast(@as(u32, 0x80070057))); // E_INVALIDARG
+    const out = @as([*]u8, @ptrFromInt(trace.addr(guid_ptr)));
+    if (!runtime.guestRandomBytes(out[0..16])) {
+        @memset(out[0..16], 0);
+        return @as(i32, @bitCast(@as(u32, 0x8007000E))); // E_OUTOFMEMORY
+    }
     return 0; // S_OK
 }
 
@@ -178,4 +193,22 @@ test "BSTR reallocation supports aliases and embedded NULs and preserves the old
     try std.testing.expectEqual(previous, string);
     try std.testing.expectEqual(@as(i32, 1), SysReAllocStringLen(&string, null, 0));
     try std.testing.expectEqual(@as(u16, 0), string.?[0]);
+}
+
+test "CoCreateGuid draws from the seeded guest stream" {
+    const testing = std.testing;
+    defer runtime.clearGuestSeed();
+
+    var first_buf: [16]u8 = undefined;
+    var second_buf: [16]u8 = undefined;
+    runtime.installGuestSeed(0xC0FFEE);
+    try testing.expectEqual(@as(i32, 0), stub_CoCreateGuid(@intFromPtr(&first_buf)));
+    try testing.expectEqual(@as(i32, 0), stub_CoCreateGuid(@intFromPtr(&second_buf)));
+    const first = first_buf;
+
+    var replay_buf: [16]u8 = undefined;
+    runtime.installGuestSeed(0xC0FFEE);
+    try testing.expectEqual(@as(i32, 0), stub_CoCreateGuid(@intFromPtr(&replay_buf)));
+    try testing.expectEqualSlices(u8, &first, &replay_buf);
+    try testing.expectEqual(@as(i32, @bitCast(@as(u32, 0x80070057))), stub_CoCreateGuid(0));
 }

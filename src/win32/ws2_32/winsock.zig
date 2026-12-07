@@ -604,10 +604,18 @@ pub fn select(nfds: i32, readfds: usize, writefds: usize, exceptfds: usize, time
             timeout_ms = timevalToPollMs(tv.tv_sec, tv.tv_usec) orelse -1;
         }
 
-        const n_ready = std.posix.poll(pollfds[0..n_poll], timeout_ms) catch |err| {
+        const n_ready = std.posix.poll(pollfds[0..n_poll], if (@import("../../runtime.zig").useVirtualClock()) 0 else timeout_ms) catch |err| {
             if (trace.enable_tracing) trace.print("WS2_32: select/poll failed: {}\n", .{err});
             return wsaFail(WSAENOTSOCK);
         };
+        // A simulated run charges its waits to the virtual clock instead of
+        // spending real time in poll: poll only to snapshot readiness, then
+        // advance by the requested timeout when nothing was ready.
+        if (n_ready == 0 and timeout != 0) {
+            const tv = @as(*const TimeVal, @ptrFromInt(timeout));
+            const ns = timevalToNs(tv.tv_sec, tv.tv_usec);
+            if (ns > 0) @import("../../runtime.zig").pauseOrAdvance(ns);
+        }
 
         // Write results back into Win32 fd_sets — keep only ready fds
         var poll_idx: usize = 0;
@@ -653,7 +661,6 @@ pub fn select(nfds: i32, readfds: usize, writefds: usize, exceptfds: usize, time
             @as(*u32, @ptrFromInt(exceptfds)).* = out_count;
         }
 
-        _ = n_ready;
         return result_count;
     }
     return 0; // no sockets ready
@@ -1063,6 +1070,32 @@ test "a guest fd_set cannot claim more entries than the fd_array holds" {
     // The clamp has to cover the whole read, not just the first element.
     for (0..fd_setsize) |i| arr[i] = 3;
     try testing.expectEqual(@as(u32, 3), arr[fd_setsize - 1]);
+}
+
+test "select under a virtual clock charges its timeout without blocking" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const runtime = @import("../../runtime.zig");
+    var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+
+    // One pipe read end with nothing written: select must time out on the
+    // simulated clock (advancing exactly the requested 25ms) instead of
+    // spending real time in poll. A socketpair is never readable until its
+    // peer sends, unlike an unbound/listen socket (POLLERR/readable at once).
+    const linux2 = std.os.linux;
+    var fds: [2]i32 = undefined;
+    if (linux2.socketpair(linux2.AF.UNIX, linux2.SOCK.STREAM, 0, &fds) != 0) return error.SkipZigTest;
+    const fd: i32 = fds[0];
+    defer _ = linux2.close(fds[0]);
+    defer _ = linux2.close(fds[1]);
+
+    var read_set: [4 + fd_setsize]u32 = @splat(0);
+    read_set[0] = 1;
+    read_set[1] = @bitCast(@as(u32, @intCast(fd)));
+    const tv = TimeVal{ .tv_sec = 0, .tv_usec = 25_000 };
+    try std.testing.expectEqual(@as(i32, 0), select(0, @intFromPtr(&read_set), 0, 0, @intFromPtr(&tv)));
+    try std.testing.expectEqual(@as(i128, 25 * std.time.ns_per_ms), clock.now_ns - 1_700_000_000_000_000_000);
 }
 
 test "select timeout rounds microseconds up to whole milliseconds" {
