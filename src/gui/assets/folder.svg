@@ -1,4 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
-  <path d="M1 3v10h14V5H7L5 3z" fill="#FFC926" stroke="#996600" stroke-width="0.5"/>
-  <path d="M1 5h14v8H1z" fill="#FFE680" stroke="#996600" stroke-width="0.5"/>
+<svg viewBox="0 0 16 16" width="16" height="16" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">
+  <!-- Folder in the Win2K bevel model. Colors must match the sys
+       tokens in win2k.css: face body, dk-shadow outline, shadow inner line. -->
+  <path d="M1 2h5l2 2h7v9H1z" fill="#D4D0C8" stroke="#404040" stroke-width="1" stroke-linejoin="miter"/>
+  <path d="M1 5h14v1H1z" fill="#FFFFFF"/>
+  <path d="M2 6h12v6H2z" fill="#FFFFFF" stroke="#808080" stroke-width="1"/>
+  <path d="M2 6h12v1H2z" fill="#D4D0C8"/>
+  <path d="M1 12h14v1H1z" fill="#808080"/>
 </svg>
