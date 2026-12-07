@@ -914,9 +914,12 @@ pub fn CreateProcessA(
     // Get our own executable path to re-invoke zine
     var self_exe_buf: [std.fs.max_path_bytes]u8 = undefined;
     const rt_io = runtime.io();
+    // executablePath wraps /proc/self/exe on Linux; on a host without
+    // /proc it fails and the spawn below cannot re-invoke the emulator.
+    // Name the API, not the procfs path, in the diagnosis.
     const self_exe_len = std.process.executablePath(rt_io, &self_exe_buf) catch 0;
     if (self_exe_len == 0) {
-        log.warn("CreateProcessA: failed to read /proc/self/exe", .{});
+        log.warn("CreateProcessA: failed to determine own executable path", .{});
         if (lpProcessInformation != 0) {
             const pi = @as(*align(1) w32.PROCESS_INFORMATION, @ptrFromInt(lpProcessInformation));
             pi.hProcess = 0x1234;

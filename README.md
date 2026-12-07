@@ -5,6 +5,12 @@ native process). Targets Win98/Win2K era applications and games.
 
 No Windows installation, no Wine.
 
+Supported hosts are x86/x86_64 Linux (native, incl. the 32-bit x86 target,
+which needs IA32 emulation enabled on the host) and WASI runtimes
+(wasm32/wasm64). The native backend is Linux-only code (`src/platform/native.zig`:
+`mmap`/`MAP_32BIT`, `arch_prctl`, `/proc/self/maps`); there is no macOS,
+Windows, BSD, or Alpine/musl-native claim, so do not rely on it there.
+
 ## What works
 
 - Full MSVC 6.0 toolchain: CL.EXE, LINK.EXE, RC.EXE, NMAKE.EXE, and 17 more utilities run to completion
@@ -45,6 +51,7 @@ promise between versions, so a breaking change takes the next minor.
 #### Fixed
 
 - Documentation counts and toolchain references now match the tree: the unit-test total, the Zig line count, the `trace.addr()` call-site counts in the cross-boundary and phase-0 audits, and the Zig version named in `STATUS.md` and the 0.17 migration audit.
+- Portability fixes: `getStackBounds` now returns the `[stack]` mapping that contains the calling frame instead of the first `[stack]` in `/proc/self/maps` (a spawned thread previously got the main thread's stack range in its guest TEB), `_spawnvp` joins a sibling executable with the host path API after normalizing guest separators instead of a literal `dir/name` concatenation, and `build.zig` builds its FLTK/Wasmer system paths from the host separator. The supported-host matrix (x86/x86_64 Linux, WASI) is now stated at the top of the README.
 - `CreateFile` `CREATE_NEW` now fails with `ERROR_FILE_EXISTS` over an existing file (exclusive create) and `TRUNCATE_EXISTING` fails with `ERROR_FILE_NOT_FOUND` over a missing one, instead of both silently opening or creating it; `GetTempFileName` with `uUnique=0` and CRT `tempnam` probe with exclusive create so a rerun never reissues a temp name left by an earlier run, and CRT `rename` refuses to overwrite an existing destination instead of replacing it.
 - Web UI diagnostics now name the connection: every WebUI and WebSocket log record carries the per-connection id handed out at accept (`client N`), so a failed handshake, a malformed frame and a failed file read from the same browser tab can be followed through one log; a failed broadcast registration and a failed handshake flush now log instead of being dropped silently. The `--profile` report's lines carry a `profiler:` prefix, so a captured log separates the report from the run's own records.
 - Case-insensitive name comparison now case-folds by code point (final sigma, capital sharp s, Kelvin and Angstrom signs, Armenian, Cherokee, and the astral Deseret/Osage/Adlam/Medefaidrin/Old Hungarian/Warang Citi pairs) instead of by UTF-16 leading surrogate, which had made two different astral letters sharing a surrogate compare equal. Comparisons also decompose both sides canonically, so an NFC name and its NFD spelling ("café.txt" from a guest, `café.txt` from a macOS-created file) match, and the ASCII-only lowercase filename fallbacks in the file stubs fold per code point through the same helper. The virtual current directory truncates on a code point boundary. Resource JSON emission replaces invalid UTF-8 bytes with U+FFFD instead of writing bytes no JSON parser accepts.

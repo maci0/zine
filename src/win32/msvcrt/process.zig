@@ -615,10 +615,18 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     if (!has_sep and msvcrt.global_argc > 0 and msvcrt.global_argv[0] != null) {
         const exe_path = trace.c_span(@intFromPtr(msvcrt.global_argv[0].?));
         if (std.fs.path.dirname(exe_path)) |dir| {
-            const full_cmd = alloc.print("{s}/{s}", .{ dir, cmdname }) catch null;
-            if (full_cmd) |fc| {
-                args.append(alloc, fc) catch return -1;
-                resolved = true;
+            // exe_path is a guest path: its separators may be '\\' and a
+            // trailing separator makes a naive "{s}/{s}" join wrong twice
+            // over (double separator, or a backslash the host execve
+            // treats as a filename character). Normalize to host
+            // separators, then join with the platform path API.
+            const clean_dir = alloc.dupe(u8, dir) catch null;
+            if (clean_dir) |d| {
+                std.mem.replaceScalar(u8, d, '\\', '/');
+                if (std.fs.path.join(alloc, &.{ d, cmdname })) |fc| {
+                    args.append(alloc, fc) catch return -1;
+                    resolved = true;
+                } else |_| {}
             }
         }
     }

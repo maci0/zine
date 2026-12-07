@@ -238,9 +238,14 @@ pub const StackBounds = struct {
 const guest_stack_bytes: usize = 8 * 1024 * 1024;
 
 /// A `/proc/self/maps` line is "start-end perms offset dev inode path"; the
-/// path may contain spaces, so only the first two fields are parsed.
-fn parseStackMapping(line: []const u8, result: *StackBounds) bool {
-    if (std.mem.find(u8, line, "[stack]") == null) return false;
+/// path may contain spaces, so it is the remainder after the inode field.
+/// Only the mapping that actually contains `frame_addr` counts: on a
+/// multi-threaded host `[stack]` is the main thread's stack, and returning
+/// it for a spawned thread hands the guest that thread's TEB the wrong
+/// StackBase/StackLimit (the main stack's range, possibly not even mapped
+/// on this thread's guard). `/proc` absence still falls back to the
+/// frame-derived default in `getStackBounds`.
+fn parseStackMapping(line: []const u8, frame_addr: usize, result: *StackBounds) bool {
     var fields = std.mem.tokenizeScalar(u8, line, ' ');
     const range = fields.next() orelse return false;
     var range_it = std.mem.splitScalar(u8, range, '-');
@@ -249,6 +254,15 @@ fn parseStackMapping(line: []const u8, result: *StackBounds) bool {
 
     const stack_limit = std.fmt.parseInt(usize, start_str, 16) catch return false;
     const stack_base = std.fmt.parseInt(usize, end_str, 16) catch return false;
+    if (frame_addr < stack_limit or frame_addr >= stack_base) return false;
+    // Path is the text after "perms offset dev inode"; require exactly
+    // "[stack]" so a file merely named "[stack]" in its path cannot match.
+    var rest = std.mem.trimStart(u8, line, " ");
+    for (0..5) |_| {
+        const sp = std.mem.findScalar(u8, rest, ' ') orelse return false;
+        rest = std.mem.trimStart(u8, rest[sp..], " ");
+    }
+    if (!std.mem.eql(u8, rest, "[stack]")) return false;
 
     result.stack_base = @truncate(stack_base);
     result.stack_limit = if (stack_base > guest_stack_bytes)
@@ -268,12 +282,13 @@ const maps_chunk_size: usize = 4096;
 /// well under this; a longer line is dropped rather than buffered.
 const maps_line_carry: usize = 512;
 
-/// Scan a chunked `/proc/self/maps` stream for the `[stack]` mapping.
+/// Scan a chunked `/proc/self/maps` stream for the `[stack]` mapping
+/// containing `frame_addr`.
 /// `reader.next(buf)` fills `buf` with the next chunk and returns its
 /// length, or 0 at end of input. `buf` must be at least
 /// `maps_line_carry + maps_chunk_size` bytes; a line split across a chunk
 /// boundary is rejoined from the carried tail.
-fn findStackMapping(reader: anytype, buf: []u8) ?StackBounds {
+fn findStackMapping(reader: anytype, frame_addr: usize, buf: []u8) ?StackBounds {
     var carry: [maps_line_carry]u8 = undefined;
     var carry_len: usize = 0;
     const window: []u8 = buf[0 .. carry.len + maps_chunk_size];
@@ -286,7 +301,7 @@ fn findStackMapping(reader: anytype, buf: []u8) ?StackBounds {
         var lines = std.mem.splitScalar(u8, window[0..total], '\n');
         while (lines.next()) |line| {
             var bounds: StackBounds = undefined;
-            if (parseStackMapping(line, &bounds)) return bounds;
+            if (parseStackMapping(line, frame_addr, &bounds)) return bounds;
         }
 
         // Keep the trailing partial line for the next chunk.
@@ -338,7 +353,7 @@ pub fn getStackBounds(frame_addr: usize) StackBounds {
         };
         var reader = FileReader{ .file = file, .offset = &offset };
         var buf: [maps_line_carry + maps_chunk_size]u8 = undefined;
-        if (findStackMapping(&reader, &buf)) |found| result = found;
+        if (findStackMapping(&reader, frame_addr, &buf)) |found| result = found;
     } else |_| {}
 
     return result;
@@ -347,25 +362,41 @@ pub fn getStackBounds(frame_addr: usize) StackBounds {
 test "parseStackMapping reads the [stack] range and clamps the guest limit" {
     var bounds = StackBounds{ .stack_base = 0, .stack_limit = 0 };
     const line = "7ffe0000-7ffff000 rw-p 00000000 00:00 0                          [stack]";
-    try std.testing.expect(parseStackMapping(line, &bounds));
+    try std.testing.expect(parseStackMapping(line, 0x7fff8000, &bounds));
     try std.testing.expectEqual(@as(u32, 0x7ffff000), bounds.stack_base);
     try std.testing.expectEqual(@as(u32, 0x7ffff000 - guest_stack_bytes), bounds.stack_limit);
 }
 
 test "parseStackMapping ignores unrelated and malformed lines" {
     var bounds = StackBounds{ .stack_base = 0, .stack_limit = 0 };
-    try std.testing.expect(!parseStackMapping("55a1b2000-55a1b3000 rw-p 00000000 00:00 0    /usr/lib/libc.so.6", &bounds));
-    try std.testing.expect(!parseStackMapping("7ffc1b1fe000-7ffc1b3fe000 rw-p 00000000 00:00 0", &bounds));
-    try std.testing.expect(!parseStackMapping("not-a-range rw-p 00000000 00:00 0           [stack]", &bounds));
+    try std.testing.expect(!parseStackMapping("55a1b2000-55a1b3000 rw-p 00000000 00:00 0    /usr/lib/libc.so.6", 0x7fff8000, &bounds));
+    try std.testing.expect(!parseStackMapping("7ffc1b1fe000-7ffc1b3fe000 rw-p 00000000 00:00 0", 0x7fff8000, &bounds));
+    try std.testing.expect(!parseStackMapping("not-a-range rw-p 00000000 00:00 0           [stack]", 0x7fff8000, &bounds));
     try std.testing.expectEqual(@as(u32, 0), bounds.stack_base);
 }
 
 test "parseStackMapping keeps the range when the base is below the probe size" {
     var bounds = StackBounds{ .stack_base = 0, .stack_limit = 0 };
     const line = "00100000-00300000 rw-p 00000000 00:00 0                          [stack]";
-    try std.testing.expect(parseStackMapping(line, &bounds));
+    try std.testing.expect(parseStackMapping(line, 0x200000, &bounds));
     try std.testing.expectEqual(@as(u32, 0x00300000), bounds.stack_base);
     try std.testing.expectEqual(@as(u32, 0x00100000), bounds.stack_limit);
+}
+
+test "parseStackMapping rejects a [stack] that does not contain the frame" {
+    // A spawned thread's frame lies in its own stack mapping, not the main
+    // thread's [stack]; handing it the main range gives the guest TEB a
+    // StackBase that is not this thread's stack.
+    var bounds = StackBounds{ .stack_base = 0, .stack_limit = 0 };
+    const line = "7ffe0000-7ffff000 rw-p 00000000 00:00 0                          [stack]";
+    try std.testing.expect(!parseStackMapping(line, 0x7f0000000000, &bounds));
+    try std.testing.expect(!parseStackMapping(line, 0x7ffd0000, &bounds));
+}
+
+test "parseStackMapping rejects [stack] appearing only in a pathname" {
+    var bounds = StackBounds{ .stack_base = 0, .stack_limit = 0 };
+    const line = "7ffe0000-7ffff000 rw-p 00000000 00:00 0                          /tmp/[stack]";
+    try std.testing.expect(!parseStackMapping(line, 0x7fff8000, &bounds));
 }
 
 test "getStackBounds finds the host [stack] mapping" {
@@ -388,7 +419,7 @@ test "findStackMapping finds a [stack] line past the first chunk" {
 
     var buf: [maps_line_carry + maps_chunk_size]u8 = undefined;
     var reader = SliceReader{ .content = content.items };
-    const bounds = findStackMapping(&reader, &buf) orelse return error.TestUnexpectedResult;
+    const bounds = findStackMapping(&reader, 0x7fff8000, &buf) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(u32, 0x7ffff000), bounds.stack_base);
 }
 
@@ -402,18 +433,18 @@ test "findStackMapping rejoins a [stack] line split across chunks" {
     // Ends mid-line, so the [stack] entry can only be parsed after the carry
     // from the previous chunk is prepended.
     try content.appendSlice(std.testing.allocator, "7ffe0000-7ff");
-    try content.appendSlice(std.testing.allocator, "e0000 rw-p 00000000 00:00 0 [stack]\n");
+    try content.appendSlice(std.testing.allocator, "ff000 rw-p 00000000 00:00 0 [stack]\n");
 
     var buf: [maps_line_carry + maps_chunk_size]u8 = undefined;
     var reader = SliceReader{ .content = content.items };
-    const bounds = findStackMapping(&reader, &buf) orelse return error.TestUnexpectedResult;
-    try std.testing.expectEqual(@as(u32, 0x7ffe0000), bounds.stack_base);
+    const bounds = findStackMapping(&reader, 0x7fff8000, &buf) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u32, 0x7ffff000), bounds.stack_base);
 }
 
 test "findStackMapping returns null when no [stack] line exists" {
     var buf: [maps_line_carry + maps_chunk_size]u8 = undefined;
     var reader = SliceReader{ .content = "7f0000000000-7f0000001000 rw-p 00000000 00:00 0 [heap]\n" };
-    try std.testing.expect(findStackMapping(&reader, &buf) == null);
+    try std.testing.expect(findStackMapping(&reader, 0x7fff8000, &buf) == null);
 }
 
 // -------------------------------------------------------------------------
