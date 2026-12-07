@@ -90,6 +90,7 @@
             block14();
             block15();
             block16();
+            block17();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -339,7 +340,7 @@
             document.querySelector('#dialog-content [data-dialog-default]').click();
             assert(document.getElementById('print-range-error').style.display === 'block',
                 'A backwards page range must be announced');
-            assert(document.activeElement.getAttribute('aria-label') === 'From page',
+            assert(document.activeElement.id === 'print-from-input',
                 'The first invalid field must take focus');
             closeDialog();
         }
@@ -538,12 +539,15 @@
             document.getElementById('controls-container').remove();
 
             // File dialog fields: both the name field and the type selector
-            // announce their purpose; the folder readout is a status.
+            // announce their purpose through their visible labels, and the
+            // folder readout is a status.
             receive({type: 'open_file_dialog', mode: 'save', path: 'Desktop', folders: [], files: []});
-            assert(document.getElementById('dialog_filename').getAttribute('aria-label') === 'File name',
-                'The file-name field must be named');
-            assert(document.getElementById('dialog_filetype').getAttribute('aria-label') === 'Save as type',
-                'The file-type selector must be named');
+            assert(document.getElementById('dialog_filename').labels.length === 1 &&
+                   document.getElementById('dialog_filename').labels[0].textContent.includes('File'),
+                'The file-name field must carry its visible label');
+            assert(document.getElementById('dialog_filetype').labels.length === 1 &&
+                   document.getElementById('dialog_filetype').labels[0].textContent.includes('Save as'),
+                'The file-type selector must carry its visible label');
             const lookIn = document.querySelector('.comdlg-lookin');
             assert(lookIn.getAttribute('role') === 'status',
                 'The current-folder readout must be a status region');
@@ -566,6 +570,85 @@
             closeDialog();
             receive({type: 'custom_dialog', title: 'Guest', cx: 100, cy: 100, items: []});
             assert(!dlgBar.classList.contains('host'), 'A guest dialog must not wear the host accent');
+            closeDialog();
+        }
+
+        // Keyboard forwarding must not steal strokes aimed at host chrome:
+        // Tab on a dialog button, arrows on a spinbutton and Enter on a
+        // Start-menu item belong to the chrome, not the guest. The date
+        // pick is a native control, and the host dialog fields carry
+        // their visible labels natively.
+        function block17() {
+            function sentKeydown(code) {
+                return sent.some(m => m.type === 'keydown' && m.key === code);
+            }
+            function stroke(el, key, code) {
+                el.dispatchEvent(new KeyboardEvent('keydown', {key: key, code: code, bubbles: true}));
+            }
+
+            // A dialog button keeps its Tab and Enter.
+            sent.length = 0;
+            receive({type: 'message_box', title: 'Note', text: 'Hi', buttons: [{id: 1, label: 'OK'}], default: 1, cancel: 1});
+            const dlgBtn = document.querySelector('#dialog-overlay button');
+            assert(dlgBtn, 'The message box must have a button');
+            dlgBtn.focus();
+            stroke(dlgBtn, 'Tab', 'Tab');
+            assert(!sentKeydown('Tab'), 'Tab on a dialog button must not reach the guest');
+            stroke(dlgBtn, 'Enter', 'Enter');
+            assert(!sentKeydown('Enter'), 'Enter on a dialog button must not reach the guest');
+            closeDialog();
+
+            // The canvas still forwards, so guest input is untouched.
+            sent.length = 0;
+            const cv = document.getElementById('screen');
+            cv.focus();
+            stroke(cv, 'KeyA', 'KeyA');
+            assert(sentKeydown('KeyA'), 'A keystroke on the canvas must still reach the guest');
+            stroke(cv, 'Tab', 'Tab');
+            assert(sentKeydown('Tab'), 'Tab on the canvas must still reach the guest');
+
+            // Arrows on the spinbutton step it without reaching the guest.
+            receive({type: 'show_controls', cx: 160, cy: 80, items: [
+                {id: 95, class: 'msctls_updown32', x: 0, y: 0, cx: 30, cy: 20, style: 0, text: ''}]});
+            const spin = document.querySelector('.win2k-updown-val');
+            sent.length = 0;
+            spin.focus();
+            stroke(spin, 'ArrowUp', 'ArrowUp');
+            assert(spin.getAttribute('aria-valuenow') === '1',
+                'ArrowUp must step the spinbutton, got ' + spin.getAttribute('aria-valuenow'));
+            assert(!sentKeydown('ArrowUp'), 'ArrowUp on the spinbutton must not reach the guest');
+            document.getElementById('controls-container').remove();
+
+            // A date pick is a native date input named from its caption.
+            receive({type: 'show_controls', cx: 200, cy: 120, items: [
+                {id: 11, class: 'Static', x: 0, y: 0, cx: 80, cy: 20, style: 0, text: 'Birth date'},
+                {id: 12, class: 'SysDateTimePick32', x: 90, y: 0, cx: 100, cy: 24, style: 0, text: '1990-05-17'}]});
+            const dateInput = document.querySelector('input[type="date"]');
+            assert(dateInput, 'The date pick must be a native date input');
+            assert(dateInput.getAttribute('aria-label') === 'Birth date',
+                'The date input must be named from its caption, got ' + dateInput.getAttribute('aria-label'));
+            assert(dateInput.value === '1990-05-17',
+                'The date input must carry the guest date, got ' + dateInput.value);
+            document.getElementById('controls-container').remove();
+
+            // Host dialog fields carry their visible labels.
+            receive({type: 'open_font_dialog', face: 'Arial', size: 12, bold: false, italic: false});
+            const fontInput = document.getElementById('fontdlg-font-input');
+            assert(fontInput && fontInput.labels.length === 1 &&
+                   fontInput.labels[0].textContent.includes('Font'),
+                'The font field must carry its visible label');
+            closeDialog();
+            receive({type: 'show_page_setup_dialog', left: 1000, top: 1000, right: 1000, bottom: 1000, orientation: 0});
+            const land = document.getElementById('ps-landscape');
+            assert(land && land.labels.length === 1 &&
+                   land.labels[0].textContent.includes('Landscape'),
+                'The Landscape checkbox must carry its visible label');
+            closeDialog();
+            receive({type: 'open_find_dialog', mode: 'find', findText: '', replaceText: ''});
+            const findInputEl = document.getElementById('find-input');
+            assert(findInputEl && findInputEl.labels.length === 1 &&
+                   findInputEl.labels[0].textContent.includes('Find what'),
+                'The find field must carry its visible label');
             closeDialog();
         }
     </script>

@@ -1083,6 +1083,26 @@ input[type="radio"]:checked::before {
     border-radius: 50%;
 }
 
+/* Guest combo boxes reuse the select face; without it the native arrow
+   sat at the 20px classic height and the control fell under the 24px
+   target floor the file dialog selector already meets. */
+select.win2k-combo {
+    min-height: 24px;
+    font-family: inherit;
+    font-size: 11px;
+    background-color: var(--sys-window);
+    color: var(--sys-text);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
+}
+
+input[type="date"].win2k-edit:focus-visible,
+select.win2k-combo:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -2px;
+}
+
 select.win2k-edit {
     -webkit-appearance: none;
     appearance: none;
