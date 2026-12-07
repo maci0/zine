@@ -129,6 +129,14 @@ comptime {
     if (!std.mem.eql(u8, package_version, @import("src/version.zig").string)) {
         @compileError("build.zig.zon version must match src/version.zig");
     }
+    // Exact toolchain pin, enforced by the build itself so a bare
+    // `zig build` cannot silently ship bytes a patch release produced.
+    // `.minimum_zig_version` is only Zig's floor; tests/check.sh already
+    // refuses any other version, and this makes the same refusal hold
+    // outside the gate. Bump the zon field to move the project forward.
+    if (!std.mem.eql(u8, builtin.zig_version_string, @import("build.zig.zon").minimum_zig_version)) {
+        @compileError("zig " ++ builtin.zig_version_string ++ " cannot build this tree; install zig " ++ @import("build.zig.zon").minimum_zig_version ++ " (see build.zig.zon)");
+    }
 }
 
 /// Counts the `test "name"` declarations under src/ that a `-Dtest-filter`
@@ -1032,7 +1040,17 @@ pub fn build(b: *std.Build) void {
         // is linked by cc instead, so name them. -pie introduces ASLR the
         // 0x70000000 image-base exes avoid; host_main installs no guest FS
         // (no setupFS), so stack canaries are safe here unlike the FLTK exe.
-        host_link.addArgs(&.{ "-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-fstack-protector-strong", "-lwasmer", "-lc" });
+        // The cc link is the one shipped artifact Zig's linker does not
+        // produce, so it names reproducibility too: prefix-map keeps the
+        // checkout path the object still carries in shipped mode out of
+        // any path the linker records, -Wdate-time turns a __DATE__/__TIME__
+        // use into a warning instead of a stamp, and the content-hash
+        // build-id stays the default (it is a function of the bytes, so it
+        // is deterministic; --build-id=none would only discard it).
+        var host_cwd_buf: [std.posix.PATH_MAX]u8 = undefined;
+        const host_cwd_len = std.Io.Dir.cwd().realPathFile(b.graph.io, ".", &host_cwd_buf) catch 0;
+        const host_cwd = if (host_cwd_len == 0) "." else host_cwd_buf[0..host_cwd_len];
+        host_link.addArgs(&.{ "-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-fstack-protector-strong", std.fmt.allocPrint(b.allocator, "-ffile-prefix-map={s}=.", .{host_cwd}) catch "-Wdate-time", "-Wdate-time", "-lwasmer", "-lc" });
         const install_host = b.addInstallFileWithDir(host_out, .{ .custom = "bin" }, "zine-host");
         install_host.step.dependOn(&host_link.step);
         b.getInstallStep().dependOn(&install_host.step);

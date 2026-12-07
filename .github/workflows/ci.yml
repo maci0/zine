@@ -22,9 +22,13 @@ jobs:
     # Sorting, number formatting and the toolchain's own diagnostics follow the
     # ambient locale, and logs follow the ambient timezone. Pinning both keeps
     # a failure here comparable with a run on a developer's machine.
+    # SOURCE_DATE_EPOCH is pinned for the same reason tests/check.sh applies
+    # it standalone: a producer that honours it stamps artifacts from the
+    # epoch, not the runner clock. 0 is the reproducible-builds default.
     env:
       LC_ALL: C
       TZ: UTC
+      SOURCE_DATE_EPOCH: '0'
     steps:
       # Pinned by commit SHA (third-party actions execute repo-owned code);
       # update the SHA deliberately when bumping the commented version.
