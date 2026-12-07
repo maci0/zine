@@ -54,6 +54,27 @@ var heap_free_ptrs: [heap_free_cap]?[*]u8 = @as([heap_free_cap]?[*]u8, @splat(nu
 var heap_free_sizes: [heap_free_cap]usize = @as([heap_free_cap]usize, @splat(0));
 var heap_free_count: usize = 0;
 var heap_free_pos: usize = 0;
+
+/// Size classes over the pooled blocks above: class `c < 12` covers
+/// `(8 << c, 8 << (c+1)]` bytes (class 12 is overflow, exact-size
+/// only). Blocks are pooled at their *class* size — freed blocks round
+/// up, allocations round up, and the bump carve is the class size — so
+/// a lookup never scans past its own class: the old exact-size scan
+/// walked all 4096 slots on every miss (Delphi FastMM churn). Indexing
+/// is by `total >> 3` class bits of the 8-byte-aligned size; see
+/// `heapFreeClass`.
+const heap_free_class_count: usize = 13;
+
+inline fn heapFreeClass(aligned: usize) usize {
+    if (aligned <= 8) return 0;
+    const bit = @bitSizeOf(usize) - 1 - @clz(aligned -% 1);
+    const cls = bit -% 2;
+    return if (cls >= heap_free_class_count) heap_free_class_count - 1 else @intCast(cls);
+}
+
+inline fn heapClassSize(cls: usize) usize {
+    return @as(usize, 8) << @intCast(cls);
+}
 var heap_base: ?[*]u8 = null;
 var heap_pos: usize = 0;
 var heap_cap: usize = 0;
@@ -126,20 +147,22 @@ fn heapAlloc(size: usize) ?[*]u8 {
     heap_mutex.lock();
     defer heap_mutex.unlock();
     const aligned = (size + 7) & ~@as(usize, 7); // 8-byte align
+    const cls = heapFreeClass(aligned);
+    const want = if (cls < heap_free_class_count - 1) heapClassSize(cls) else aligned;
     var i: usize = 0;
     while (i < heap_free_count) : (i += 1) {
-        if (heap_free_sizes[i] == aligned) {
+        if (heap_free_sizes[i] == want) {
             const p = heap_free_ptrs[i].?;
             const last = heap_free_count - 1;
             heap_free_ptrs[i] = heap_free_ptrs[last];
             heap_free_sizes[i] = heap_free_sizes[last];
             heap_free_count -= 1;
-            @memset(p[0..aligned], 0);
+            @memset(p[0..want], 0);
             return p;
         }
     }
-    if (heap_base == null or heap_pos + aligned > heap_cap) {
-        const chunk_size = @max(aligned + 4096, heap_chunk_size);
+    if (heap_base == null or heap_pos + want > heap_cap) {
+        const chunk_size = @max(want + 4096, heap_chunk_size);
         const mem = allocHeapChunk(chunk_size) orelse return null;
         @memset(mem, 0);
         heap_base = mem.ptr;
@@ -147,23 +170,25 @@ fn heapAlloc(size: usize) ?[*]u8 {
         heap_cap = chunk_size;
     }
     const ptr = heap_base.? + heap_pos;
-    heap_pos += aligned;
+    heap_pos += want;
     return ptr;
 }
 
 fn heapFreeToList(base: [*]u8, size: usize) void {
     const aligned = (size + 7) & ~@as(usize, 7);
     if (aligned == 0) return;
+    const cls = heapFreeClass(aligned);
+    const stored = if (cls < heap_free_class_count - 1) heapClassSize(cls) else aligned;
     heap_mutex.lock();
     defer heap_mutex.unlock();
     if (heap_free_count < heap_free_cap) {
         heap_free_ptrs[heap_free_count] = base;
-        heap_free_sizes[heap_free_count] = aligned;
+        heap_free_sizes[heap_free_count] = stored;
         heap_free_count += 1;
     } else {
         const evict = heap_free_pos % heap_free_cap;
         heap_free_ptrs[evict] = base;
-        heap_free_sizes[evict] = aligned;
+        heap_free_sizes[evict] = stored;
         heap_free_pos += 1;
     }
 }

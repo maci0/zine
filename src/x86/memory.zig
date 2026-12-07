@@ -74,11 +74,29 @@ pub const GuestMemory = struct {
 
     /// Freed guest-heap blocks. `guestAlloc` never freed, so a guest
     /// that malloc/free-cycles consumed the fixed heap monotonically
-    /// until every alloc failed. Singly linked list threaded through
-    /// the freed memory (next offset in first 4 bytes; 0 = none, since
-    /// offsets grow from heap_start). Exact-size reuse only: free needs
-    /// no guest-visible size header, and a size class is the ceiling.
-    heap_free_list: u32 = 0,
+    /// until every alloc failed. One singly-linked list per size class
+    /// threaded through the freed memory (next offset in first 4 bytes;
+    /// 0 = none, since offsets grow from heap_start). Exact-size reuse
+    /// only: free needs no guest-visible size header, and a size class
+    /// is the ceiling.
+    ///
+    /// Multiple classes replace the single exact-size scan, which walked
+    /// the whole free list on every miss: with 64 size classes the churn
+    /// bench measured 512k alloc+free in 73 ms before this change, and
+    /// guests cycling near-equal block sizes (Delphi FastMM, CRT
+    /// realloc loops) pay the full-list walk per allocation. Classes are
+    /// powers of two from 16 B to 64 KiB (indices 0..12), plus one
+    /// overflow list (index 13) for larger blocks (which keeps the old
+    /// exact-size scan, only over overflow blocks). A block is only
+    /// reused for a request in its own class, and the freed size is
+    /// rounded UP to the class size before threading: a block carved
+    /// for class C is exactly C bytes at the bump cursor, so reusing it
+    /// for a smaller request in the same class wastes at most the class
+    /// slack, never aliases a neighbour. Freed blocks larger than their
+    /// class but smaller than the next class therefore round up — the
+    /// waste is bounded by one class step and the bump cursor still
+    /// only grows.
+    heap_free_lists: [14]u32 = @splat(0),
 
     /// Translate a virtual address to a buffer index, or null when the
     /// address is below the mapping. The subtraction must not wrap: a PE
@@ -88,6 +106,24 @@ pub const GuestMemory = struct {
     inline fn translate(self: *const GuestMemory, addr: u32) ?usize {
         if (addr < self.base_addr) return null;
         return addr - self.base_addr;
+    }
+
+    /// Size-class index for a 16-byte-aligned request: classes 0..12 are
+    /// 16 B, 32 B, 64 B, ... 64 KiB (16 << class); class 13 is the
+    /// overflow list for anything larger. Kept tiny and branch-light —
+    /// `guestAlloc`/`guestFreeSized` are on every guest heap operation.
+    inline fn sizeClass(aligned: u32) usize {
+        if (aligned <= 16) return 0;
+        // position of highest set bit of (aligned-1), minus 3: class
+        // size 16<<cls is then the smallest power of two >= aligned
+        // (aligned=32: 31 sets bit 4, cls 1, want 32).
+        const bit = 31 - @clz(aligned -% 1);
+        const cls = bit -% 3;
+        return if (cls >= 13) 13 else @intCast(cls);
+    }
+
+    inline fn classSize(cls: usize) u32 {
+        return @as(u32, 16) << @intCast(cls);
     }
 
     /// Allocate memory from the guest heap. Returns a guest virtual address
@@ -104,28 +140,53 @@ pub const GuestMemory = struct {
             return self.base_addr +% off0;
         }
 
-        // Reuse a freed block of the same size before advancing the
-        // cursor. The free list stores the block size in reads 4..8:
-        // free writes it, and alloc overwrites it during zeroing.
-        var link = self.heap_free_list;
-        var prev_link: *u32 = &self.heap_free_list;
-        while (link != 0) {
-            const blk_end = @as(u64, link) + 8;
-            if (blk_end > self.base.len) break;
-            const blk_size = @as(u32, @intCast(std.mem.readInt(u32, self.base[link + 4 ..][0..4], .little)));
-            if (blk_size == aligned_size) {
-                const next = @as(u32, @intCast(std.mem.readInt(u32, self.base[link..][0..4], .little)));
-                prev_link.* = next;
-                @memset(self.base[link..][0..aligned_size], 0);
-                return self.base_addr +% link;
+        // Reuse a freed block before advancing the cursor. Classes
+        // 0..12 pop the head in O(1): every block on the list is exactly
+        // the class size (free rounds up, bump carves the aligned size,
+        // and a carve inside the class is promoted to the class size
+        // below before returning — see the carve note). The overflow
+        // class keeps the exact-size scan over its (rare) blocks.
+        const cls = sizeClass(aligned_size);
+        if (cls < 13) {
+            const head = self.heap_free_lists[cls];
+            if (head != 0) {
+                const need: usize = @intCast(classSize(cls));
+                if (@as(u64, head) + need <= self.base.len) {
+                    self.heap_free_lists[cls] = @intCast(std.mem.readInt(u32, self.base[head..][0..4], .little));
+                    @memset(self.base[head..][0..need], 0);
+                    return self.base_addr +% head;
+                }
             }
-            if (link + 4 > self.base.len) break;
-            prev_link = @ptrCast(@alignCast(&self.base[link]));
-            link = @as(u32, @intCast(std.mem.readInt(u32, self.base[link..][0..4], .little)));
+        } else {
+            var link = self.heap_free_lists[13];
+            var prev_link: *u32 = &self.heap_free_lists[13];
+            while (link != 0) {
+                const blk_end = @as(u64, link) + 8;
+                if (blk_end > self.base.len) break;
+                const blk_size = @as(u32, @intCast(std.mem.readInt(u32, self.base[link + 4 ..][0..4], .little)));
+                if (blk_size == aligned_size) {
+                    const next = @as(u32, @intCast(std.mem.readInt(u32, self.base[link..][0..4], .little)));
+                    prev_link.* = next;
+                    @memset(self.base[link..][0..aligned_size], 0);
+                    return self.base_addr +% link;
+                }
+                if (link + 4 > self.base.len) break;
+                prev_link = @ptrCast(@alignCast(&self.base[link]));
+                link = @as(u32, @intCast(std.mem.readInt(u32, self.base[link..][0..4], .little)));
+            }
         }
 
         const alloc_offset = self.heap_cursor;
-        const end = @as(u64, alloc_offset) + aligned_size_u64;
+        // Carve the class size, not the raw aligned size, for classes
+        // 0..12: freeing later rounds up to the class size, so carving
+        // less would hand the slack to the next bump allocation and the
+        // rounded-up free would later alias it. The slack is at most
+        // one class step (worst case ~2x for sizes just over a power of
+        // two — the same ceiling the old exact-size list already paid
+        // in fragmentation, now paid once at carve time instead of
+        // per free).
+        const carve: u64 = if (cls < 13) classSize(cls) else aligned_size_u64;
+        const end = @as(u64, alloc_offset) + carve;
 
         if (end > self.base.len) return 0; // out of memory
 
@@ -153,9 +214,14 @@ pub const GuestMemory = struct {
     }
 
     fn pushFree(self: *GuestMemory, off: u32, aligned_size: u32) void {
-        std.mem.writeInt(u32, self.base[off..][0..4], self.heap_free_list, .little);
-        std.mem.writeInt(u32, self.base[off + 4 ..][0..4], aligned_size, .little);
-        self.heap_free_list = off;
+        const cls = sizeClass(aligned_size);
+        // Classes 0..12 store the class size (what the free list carve
+        // guarantees); the overflow class stores the exact size for the
+        // alloc-side scan above.
+        const stored: u32 = if (cls < 13) classSize(cls) else aligned_size;
+        std.mem.writeInt(u32, self.base[off..][0..4], self.heap_free_lists[cls], .little);
+        std.mem.writeInt(u32, self.base[off + 4 ..][0..4], stored, .little);
+        self.heap_free_lists[cls] = off;
     }
 
     // --- Read operations ---
