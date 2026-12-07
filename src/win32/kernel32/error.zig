@@ -62,15 +62,6 @@ fn readGuestU32(va: u32) u32 {
     return @as(*const u32, @ptrFromInt(va)).*;
 }
 
-/// Guest-memory u32 write (the SEH record slots live in guest memory).
-inline fn gmemWrite(va: u32, val: u32) void {
-    if (comptime platform.is_wasm) {
-        if (x86_memory.guest_memory) |gmem| gmem.write32(va, val);
-    } else {
-        @as(*u32, @ptrFromInt(va)).* = val;
-    }
-}
-
 /// Raises an exception in the calling thread.
 /// Implementation status: Partially implemented
 pub var raise_exception_depth: u32 = 0;
@@ -288,13 +279,6 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
                 if (teb_mod.teb_base_addr != 0) cpu.fs_base = @intCast(teb_mod.teb_base_addr);
                 cpu.esp = except_mod.seh_current_guest_esp;
                 cpu.ebp = except_mod.seh_current_guest_ebp;
-                // MSVC6's _except_handler3 expects the dispatcher to have
-                // written the ExceptionRecord* / Context* at [establisher-0x14]
-                // and [establisher-0x10] (GetExceptionCode reads them).
-                if (current_node >= 0x14) {
-                    gmemWrite(current_node -% 0x14, rec_va);
-                    gmemWrite(current_node -% 0x10, ctx_va);
-                }
                 // cdecl: push args right-to-left, then a halt return address.
                 cpu.push32(0); // dispatcherContext (arg4)
                 cpu.push32(ctx_va); // arg3
