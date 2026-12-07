@@ -4,6 +4,7 @@ const msvcrt = @import("../msvcrt.zig");
 const io = @import("io.zig");
 
 const stub_common = @import("../shared.zig");
+const unicase = @import("../../unicase.zig");
 
 /// Implementation status: Partially implemented
 pub fn malloc(size: usize) callconv(.c) ?*anyopaque {
@@ -75,9 +76,19 @@ pub fn memcmp(s1: [*]const u8, s2: [*]const u8, count: usize) callconv(.c) i32 {
 pub fn memicmp(s1: [*]const u8, s2: [*]const u8, count: usize) callconv(.c) i32 {
     var i: usize = 0;
     while (i < count) : (i += 1) {
-        const c1 = std.ascii.toLower(s1[i]);
-        const c2 = std.ascii.toLower(s2[i]);
+        const c1 = unicase.toLowerAnsiByte(s1[i]);
+        const c2 = unicase.toLowerAnsiByte(s2[i]);
         if (c1 != c2) return @as(i32, c1) - @as(i32, c2);
     }
     return 0;
+}
+
+test "memicmp folds CP1252 letters, not only ASCII" {
+    // 0xC9/0xE9 (E-acute in CP1252) compare equal case-insensitively.
+    const a = [_]u8{ 0xC9, 'A' };
+    const b = [_]u8{ 0xE9, 'a' };
+    try std.testing.expectEqual(@as(i32, 0), memicmp(&a, &b, 2));
+    const c = [_]u8{'a'};
+    const d = [_]u8{'B'};
+    try std.testing.expect(memicmp(&c, &d, 1) < 0);
 }

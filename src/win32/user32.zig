@@ -381,7 +381,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "UnregisterDeviceNotification", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "InvertRect", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "PostThreadMessageW", stub_ret0_4);
-    try environment.addBuiltinExportComptime(m, "CharLowerBuffW", stub_ret0_2);
+    try environment.addBuiltinExportComptime(m, "CharLowerBuffW", char.CharLowerBuffW);
     try environment.addBuiltinExportComptime(m, "GetGuiResources", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "SetMenuDefaultItem", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "EnumWindowStationsW", stub_ret0_2);
@@ -414,8 +414,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetNextDlgTabItem", stub_ret0_3);
 
     // --- Unicode (W) USER32 stubs ---
-    try environment.addBuiltinExportComptime(m, "CharPrevW", char.CharPrevA);
-    try environment.addBuiltinExportComptime(m, "CharUpperBuffW", stub_ret0_2);
+    try environment.addBuiltinExportComptime(m, "CharPrevW", char.CharPrevW);
+    try environment.addBuiltinExportComptime(m, "CharUpperBuffW", char.CharUpperBuffW);
     try environment.addBuiltinExportComptime(m, "CreateIconIndirect", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "DialogBoxIndirectParamW", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "DrawAnimatedRects", stub_ret0_4);
@@ -483,8 +483,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CharPrevExA", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "CharNextExA", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "AttachThreadInput", stub_ret0_3);
-    try environment.addBuiltinExportComptime(m, "CharLowerBuffA", stub_ret0_2);
-    try environment.addBuiltinExportComptime(m, "CharUpperBuffA", stub_ret0_2);
+    try environment.addBuiltinExportComptime(m, "CharLowerBuffA", char.CharLowerBuffA);
+    try environment.addBuiltinExportComptime(m, "CharUpperBuffA", char.CharUpperBuffA);
     try environment.addBuiltinExportComptime(m, "ActivateKeyboardLayout", stub_ret0_2);
 }
 

@@ -49,22 +49,30 @@ pub fn IsDBCSLeadByte(testChar: u8) callconv(w32cc.WINAPI) i32 {
 }
 
 /// --- Conversion functions ---
-/// Both directions convert the ANSI code page reported by GetACP (CP1252):
-/// a single byte maps to one code point, so a surrogate pair in the wide
-/// string has no representation and encodes to `ansi.default_char` ('?').
+/// CP1252 (0 and GetACP()): a single byte maps to one code point, so a
+/// surrogate pair encodes to `ansi.default_char` ('?'). CP_UTF8 (65001):
+/// strict UTF-8 both ways; invalid sequences decode to U+FFFD per byte
+/// (MB_TO_WIDECHAR semantics without MB_ERR_INVALID_CHARS checking).
 /// Implementation status: Fully implemented
+const CP_UTF8: u32 = 65001;
+
+fn decodeWideAt(wide: []const u16, i: usize) struct { cp: u21, next: usize } {
+    const unit = wide[i];
+    if (unit >= 0xD800 and unit < 0xDC00 and i + 1 < wide.len and wide[i + 1] >= 0xDC00 and wide[i + 1] < 0xE000) {
+        return .{ .cp = 0x10000 + ((@as(u21, unit) - 0xD800) << 10) + (@as(u21, wide[i + 1]) - 0xDC00), .next = i + 2 };
+    }
+    if (unit >= 0xD800 and unit < 0xE000) return .{ .cp = 0xFFFD, .next = i + 1 };
+    return .{ .cp = unit, .next = i + 1 };
+}
 pub fn MultiByteToWideChar(CodePage: u32, dwFlags: u32, lpMultiByteStr_ptr: usize, cbMultiByte: i32, lpWideCharStr_ptr: usize, cchWideChar: i32) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
-    if (CodePage != 0 and CodePage != ansi.code_page) {
-        // Only the ACP and the OEM code page are supported; the OEM page is
-        // 437, which differs from 1252, so report the failure rather than
-        // returning a string decoded with the wrong table.
-        kernel32_error.SetLastError(1); // ERROR_INVALID_FUNCTION
+    const is_utf8 = CodePage == CP_UTF8;
+    if (CodePage != 0 and CodePage != ansi.code_page and !is_utf8) {
+        kernel32_error.SetLastError(1);
         return 0;
     }
 
     if (lpMultiByteStr_ptr == 0) return 0;
-    // Both pointers are guest VAs (usize params — not auto-translated).
     const mb_str = @as([*]const u8, @ptrFromInt(trace.addr(lpMultiByteStr_ptr)));
 
     const len: usize = if (cbMultiByte == -1)
@@ -74,28 +82,70 @@ pub fn MultiByteToWideChar(CodePage: u32, dwFlags: u32, lpMultiByteStr_ptr: usiz
 
     if (trace.enable_tracing and len > 0 and len < 1024) {
         trace.print("MB2WC: ptr=0x{x} ", .{lpMultiByteStr_ptr});
-        for (0..@min(len, 16)) |i| {
-            trace.print("{x:0>2} ", .{mb_str[i]});
-        }
+        for (0..@min(len, 16)) |i| trace.print("{x:0>2} ", .{mb_str[i]});
         trace.print(" (cbMultiByte={d}, cchWideChar={d})\n", .{ cbMultiByte, cchWideChar });
     }
 
-    if (cchWideChar == 0 or lpWideCharStr_ptr == 0) return @intCast(len);
-    // Safety: reject obviously invalid output buffer pointers
-    if (lpWideCharStr_ptr < 0x10000) return @intCast(len);
-
-    const wc_str = @as([*]u16, @ptrFromInt(trace.addr(lpWideCharStr_ptr)));
-    if (cchWideChar < len) {
-        if (trace.enable_tracing and len > 0 and len < 1024) trace.print("  -> ERROR_INSUFFICIENT_BUFFER\n", .{});
-        kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
-        return 0;
+    if (!is_utf8) {
+        if (cchWideChar == 0 or lpWideCharStr_ptr == 0) return @intCast(len);
+        if (lpWideCharStr_ptr < 0x10000) return @intCast(len);
+        const wc_str = @as([*]u16, @ptrFromInt(trace.addr(lpWideCharStr_ptr)));
+        if (cchWideChar < 0 or @as(usize, @intCast(cchWideChar)) < len) {
+            kernel32_error.SetLastError(122);
+            return 0;
+        }
+        for (0..len) |i| wc_str[i] = @intCast(ansi.byteToCodepoint(mb_str[i]));
+        return @intCast(len);
     }
 
-    // CP1252 is single-byte: one code point per byte, so the wide count
-    // matches the byte count exactly.
-    for (0..len) |i| wc_str[i] = @intCast(ansi.byteToCodepoint(mb_str[i]));
-    if (trace.enable_tracing and len > 0 and len < 1024) trace.print("  -> success, returning {d}\n", .{len});
-    return @intCast(len);
+    // UTF-8: decode whole code points; invalid byte -> U+FFFD, advance 1.
+    // Required wide count counts UTF-16 units (astral = 2).
+    var required: usize = 0;
+    var i: usize = 0;
+    while (i < len) {
+        const seq_len = std.unicode.utf8ByteSequenceLength(mb_str[i]) catch 0;
+        var cp: u21 = 0xFFFD;
+        var adv: usize = 1;
+        if (seq_len > 0 and i + seq_len <= len) {
+            if (std.unicode.utf8Decode(mb_str[i .. i + seq_len])) |d| {
+                cp = d;
+                adv = seq_len;
+            } else |_| {}
+        }
+        required += if (cp >= 0x10000) @as(usize, 2) else 1;
+        i += adv;
+    }
+    if (cchWideChar == 0 or lpWideCharStr_ptr == 0) return @intCast(required);
+    if (lpWideCharStr_ptr < 0x10000) return @intCast(required);
+    if (cchWideChar < 0 or @as(usize, @intCast(cchWideChar)) < required) {
+        kernel32_error.SetLastError(122);
+        return 0;
+    }
+    const wc_str = @as([*]u16, @ptrFromInt(trace.addr(lpWideCharStr_ptr)));
+    var pos: usize = 0;
+    i = 0;
+    while (i < len) {
+        const seq_len = std.unicode.utf8ByteSequenceLength(mb_str[i]) catch 0;
+        var cp: u21 = 0xFFFD;
+        var adv: usize = 1;
+        if (seq_len > 0 and i + seq_len <= len) {
+            if (std.unicode.utf8Decode(mb_str[i .. i + seq_len])) |d| {
+                cp = d;
+                adv = seq_len;
+            } else |_| {}
+        }
+        if (cp >= 0x10000) {
+            const v = cp - 0x10000;
+            wc_str[pos] = @intCast(0xD800 + (v >> 10));
+            wc_str[pos + 1] = @intCast(0xDC00 + (v & 0x3FF));
+            pos += 2;
+        } else {
+            wc_str[pos] = @intCast(cp);
+            pos += 1;
+        }
+        i += adv;
+    }
+    return @intCast(pos);
 }
 
 /// Maps a UTF-16 (wide character) string to a character string.
@@ -107,13 +157,13 @@ pub fn MultiByteToWideChar(CodePage: u32, dwFlags: u32, lpMultiByteStr_ptr: usiz
 pub fn WideCharToMultiByte(CodePage: u32, dwFlags: u32, lpWideCharStr_ptr: usize, cchWideChar: i32, lpMultiByteStr_ptr: usize, cbMultiByte: i32, lpDefaultChar: ?*const u8, lpUsedDefaultChar: ?*i32) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
     _ = lpDefaultChar;
-    if (CodePage != 0 and CodePage != ansi.code_page) {
-        kernel32_error.SetLastError(1); // ERROR_INVALID_FUNCTION
+    const is_utf8 = CodePage == CP_UTF8;
+    if (CodePage != 0 and CodePage != ansi.code_page and !is_utf8) {
+        kernel32_error.SetLastError(1);
         return 0;
     }
 
     if (lpWideCharStr_ptr == 0) return 0;
-    // Both pointers are guest VAs (usize params — not auto-translated).
     const wc_str = @as([*]const u16, @ptrFromInt(trace.addr(lpWideCharStr_ptr)));
 
     const len: usize = if (cchWideChar < 0)
@@ -121,15 +171,37 @@ pub fn WideCharToMultiByte(CodePage: u32, dwFlags: u32, lpWideCharStr_ptr: usize
     else
         @intCast(cchWideChar);
 
+    if (is_utf8) {
+        var required: usize = 0;
+        var i: usize = 0;
+        while (i < len) {
+            const d = decodeWideAt(wc_str[0..len], i);
+            required += std.unicode.utf8CodepointSequenceLength(d.cp) catch 3;
+            i = d.next;
+        }
+        if (lpUsedDefaultChar) |used| used.* = 0;
+        if (cbMultiByte == 0 or lpMultiByteStr_ptr == 0) return @intCast(required);
+        if (lpMultiByteStr_ptr < 0x10000) return @intCast(required);
+        const cap: usize = if (cbMultiByte < 0) 0 else @intCast(cbMultiByte);
+        const mb_str = @as([*]u8, @ptrFromInt(trace.addr(lpMultiByteStr_ptr)));
+        var pos: usize = 0;
+        i = 0;
+        while (i < len) {
+            const d = decodeWideAt(wc_str[0..len], i);
+            var enc: [4]u8 = undefined;
+            const enc_len = std.unicode.utf8Encode(d.cp, &enc) catch 3;
+            if (pos + enc_len > cap) break;
+            @memcpy(mb_str[pos..][0..enc_len], enc[0..enc_len]);
+            pos += enc_len;
+            i = d.next;
+        }
+        return @intCast(pos);
+    }
+
     if (cbMultiByte == 0 or lpMultiByteStr_ptr == 0) return @intCast(len);
     if (lpMultiByteStr_ptr < 0x10000) return @intCast(len);
 
     const mb_str = @as([*]u8, @ptrFromInt(trace.addr(lpMultiByteStr_ptr)));
-    // CP1252 is single-byte, so the output can never exceed the code units
-    // read: a surrogate pair is one character that takes one byte. Reading
-    // one unit past a pair at the buffer limit is therefore safe, and the
-    // pair must be joined before conversion or it becomes two default
-    // characters and the returned count is one too high.
     const limit = @min(len, @as(usize, @intCast(cbMultiByte)));
     const result = ansi.wideToAnsiReport(wc_str[0..limit], mb_str[0..limit]);
     if (lpUsedDefaultChar) |used| used.* = @intFromBool(result.used_default);
@@ -1396,4 +1468,42 @@ test "GetLocaleInfo rejects an unknown LCType on both widths" {
     var wbuf: [16]u16 = undefined;
     try testing.expectEqual(@as(i32, 0), GetLocaleInfoA(0, 0x7FFF, @intFromPtr(&buf), @intCast(buf.len)));
     try testing.expectEqual(@as(i32, 0), GetLocaleInfoW(0, 0x7FFF, @intFromPtr(&wbuf), @intCast(wbuf.len)));
+}
+
+test "MultiByteToWideChar CP_UTF8 decodes UTF-8, astral counts 2 units" {
+    var src = [_:0]u8{ 0xC3, 0xA9, 0xE4, 0xBD, 0xA0, 0xF0, 0x9F, 0x98, 0x80 };
+    var dst: [16]u16 = undefined;
+    const need = MultiByteToWideChar(65001, 0, @intFromPtr(&src), -1, 0, 0);
+    try testing.expectEqual(@as(i32, 5), need);
+    const n = MultiByteToWideChar(65001, 0, @intFromPtr(&src), -1, @intFromPtr(&dst), dst.len);
+    try testing.expectEqual(@as(i32, 5), n);
+    try testing.expectEqualSlices(u16, &.{ 0xE9, 0x4F60, 0xD83D, 0xDE00, 0 }, dst[0..5]);
+    var bad = [_]u8{ 'a', 0xFF, 'b' };
+    var dst2: [8]u16 = undefined;
+    const m = MultiByteToWideChar(65001, 0, @intFromPtr(&bad), 3, @intFromPtr(&dst2), dst2.len);
+    try testing.expectEqual(@as(i32, 3), m);
+    try testing.expectEqualSlices(u16, &.{ 'a', 0xFFFD, 'b' }, dst2[0..3]);
+    const small = MultiByteToWideChar(65001, 0, @intFromPtr(&src), 9, @intFromPtr(&dst), 2);
+    try testing.expectEqual(@as(i32, 0), small);
+}
+
+test "WideCharToMultiByte CP_UTF8 encodes without splitting sequences" {
+    var src = [_:0]u16{ 0xE9, 0x4F60, 0xD83D, 0xDE00 };
+    var dst: [16]u8 = undefined;
+    var used: i32 = 1;
+    const need = WideCharToMultiByte(65001, 0, @intFromPtr(&src), -1, 0, 0, null, &used);
+    try testing.expectEqual(@as(i32, 10), need);
+    try testing.expectEqual(@as(i32, 0), used);
+    const n = WideCharToMultiByte(65001, 0, @intFromPtr(&src), -1, @intFromPtr(&dst), dst.len, null, &used);
+    try testing.expectEqual(@as(i32, 10), n);
+    try testing.expectEqualSlices(u8, &.{ 0xC3, 0xA9, 0xE4, 0xBD, 0xA0, 0xF0, 0x9F, 0x98, 0x80, 0 }, dst[0..10]);
+    var small: [4]u8 = undefined;
+    const m = WideCharToMultiByte(65001, 0, @intFromPtr(&src), -1, @intFromPtr(&small), small.len, null, null);
+    try testing.expectEqual(@as(i32, 2), m);
+    try testing.expectEqualSlices(u8, &.{ 0xC3, 0xA9 }, small[0..2]);
+    var lone = [_:0]u16{ 'a', 0xD800, 'b' };
+    var dst2: [8]u8 = undefined;
+    const k = WideCharToMultiByte(65001, 0, @intFromPtr(&lone), -1, @intFromPtr(&dst2), dst2.len, null, null);
+    try testing.expectEqual(@as(i32, 6), k);
+    try testing.expectEqualSlices(u8, &.{ 'a', 0xEF, 0xBF, 0xBD, 'b', 0 }, dst2[0..6]);
 }
