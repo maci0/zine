@@ -393,9 +393,10 @@ fn sendError(ws: *std.http.Server.WebSocket, msg: []const u8) void {
 }
 
 /// What the status bar shows after a desktop icon or a Start menu entry is
-/// activated and nothing can start it. A session runs a single program, so the
-/// only handler that ever answers a launch is the open common file dialog's,
-/// and outside one the click would otherwise leave no trace at all.
+/// activated and nothing can start it. A session runs a single program, so
+/// the only handler that ever answers a launch is the open common file
+/// dialog's; outside one the caller reports this instead of dropping the
+/// click without a trace.
 const launch_without_handler_message =
     "Zine runs one program at a time, so the browser cannot start this one. Run it on the host instead.";
 
@@ -1114,8 +1115,19 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
         }
     } else if (std.mem.eql(u8, type_val.string, "open_file")) {
         if (jsonStr(root.object, "filename")) |file_val| {
-            // Use the dir path provided by the client (defaults to Desktop)
-            const dir_path = jsonStr(root.object, "dir") orelse "Desktop";
+            // `dir` defaults to Desktop only when it is absent. A present
+            // value of the wrong type is refused by name, like `copies` in
+            // `parsePrintRequest`, rather than opening a file from a
+            // directory the client did not name.
+            const dir_path: []const u8 = blk: {
+                if (root.object.get("dir")) |_| {
+                    break :blk jsonStr(root.object, "dir") orelse {
+                        sendError(ws, "open_file field \"dir\" must be a string");
+                        return;
+                    };
+                }
+                break :blk "Desktop";
+            };
 
             var rel_buf: [1024]u8 = undefined;
             const rel = std.mem.print(&rel_buf, "{s}/{s}", .{ dir_path, file_val }) catch {
@@ -1128,8 +1140,8 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
             const resolved = path_utils.virtualPathToDriveC(rel, &path_buf);
             if (resolved == 0) {
                 sendError(ws, "Invalid path");
-            } else if (renderer.on_file_uploaded) |cb| {
-                cb(path_buf[0..resolved]);
+            } else if (!deliverLaunch(path_buf[0..resolved])) {
+                sendError(ws, launch_without_handler_message);
             }
         } else {
             sendError(ws, "open_file requires a string field \"filename\"");
@@ -1183,10 +1195,22 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
             return;
         }
         // The callback takes a usize, which is 32 bits wide on
-        // wasm32: a client value above that narrows and panics.
-        const size_type = std.math.cast(usize, @max(jsonInt(root.object, "sizeType") orelse 0, 0)) orelse {
-            sendError(ws, "resize field \"sizeType\" is out of range");
-            return;
+        // wasm32: a client value above that narrows and panics. A present
+        // value of the wrong type is refused by name, like `copies`, rather
+        // than answered with the absent-field default; a negative value
+        // keeps the documented clamp to 0.
+        const size_type: usize = blk: {
+            if (root.object.get("sizeType")) |_| {
+                const raw = jsonInt(root.object, "sizeType") orelse {
+                    sendError(ws, "resize field \"sizeType\" must be an integer");
+                    return;
+                };
+                break :blk std.math.cast(usize, @max(raw, 0)) orelse {
+                    sendError(ws, "resize field \"sizeType\" is out of range");
+                    return;
+                };
+            }
+            break :blk 0;
         };
         if (renderer.on_resize) |cb| cb(new_cw, new_ch, size_type);
     } else if (std.mem.eql(u8, type_val.string, "close")) {
@@ -1248,7 +1272,18 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
             sendError(ws, "find_action requires string fields \"action\" and \"findText\"");
             return;
         };
-        const replace_str = jsonStr(root.object, "replaceText") orelse "";
+        // `replaceText` defaults to empty only when it is absent. A present
+        // value of the wrong type is refused by name, like `matchCase`
+        // below, rather than replacing with empty text.
+        const replace_str: []const u8 = blk: {
+            if (root.object.get("replaceText")) |_| {
+                break :blk jsonStr(root.object, "replaceText") orelse {
+                    sendError(ws, "find_action field \"replaceText\" must be a string");
+                    return;
+                };
+            }
+            break :blk "";
+        };
         // `matchCase` and `searchDown` default only when absent. A present
         // value of the wrong type is refused by name, like `copies` in
         // `parsePrintRequest`, rather than silently searching a different
@@ -1366,17 +1401,36 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
                 return;
             };
             // WM_MOUSEWHEEL carries the pointer position. A client that omits
-            // x and y, or sends a value that is not an integer, wheels at the
-            // window origin, which is where a wheel arrives when the host UI
-            // has no pointer to report. A value that does not fit i32 is
-            // refused rather than landing at a different point.
-            const wheel_x = std.math.cast(i32, jsonInt(root.object, "x") orelse 0) orelse {
-                sendError(ws, "wheel field \"x\" is out of range");
-                return;
+            // x and y wheels at the window origin, which is where a wheel
+            // arrives when the host UI has no pointer to report. A present
+            // value of the wrong type or one that does not fit i32 is
+            // refused by name, like `button` on a press, rather than
+            // landing at a point the client did not send.
+            const wheel_x: i32 = blk: {
+                if (root.object.get("x")) |_| {
+                    const raw = jsonInt(root.object, "x") orelse {
+                        sendError(ws, "wheel field \"x\" must be an integer");
+                        return;
+                    };
+                    break :blk std.math.cast(i32, raw) orelse {
+                        sendError(ws, "wheel field \"x\" is out of range");
+                        return;
+                    };
+                }
+                break :blk 0;
             };
-            const wheel_y = std.math.cast(i32, jsonInt(root.object, "y") orelse 0) orelse {
-                sendError(ws, "wheel field \"y\" is out of range");
-                return;
+            const wheel_y: i32 = blk: {
+                if (root.object.get("y")) |_| {
+                    const raw = jsonInt(root.object, "y") orelse {
+                        sendError(ws, "wheel field \"y\" must be an integer");
+                        return;
+                    };
+                    break :blk std.math.cast(i32, raw) orelse {
+                        sendError(ws, "wheel field \"y\" is out of range");
+                        return;
+                    };
+                }
+                break :blk 0;
             };
             if (renderer.on_wheel_event) |cb| cb(delta, wheel_x, wheel_y);
         } else {
@@ -1995,6 +2049,110 @@ test "a find action with a wrong-typed style flag is refused, not searched diffe
     try std.testing.expectEqual(@as(usize, 1), find_recorder.calls);
     try std.testing.expect(!find_recorder.last_match_case);
     try std.testing.expect(find_recorder.last_search_down);
+}
+
+const file_recorder = struct {
+    var calls: usize = 0;
+    var last: []const u8 = "";
+
+    fn record(path: []const u8) void {
+        calls += 1;
+        last = path;
+    }
+};
+
+const resize_recorder = struct {
+    var calls: usize = 0;
+
+    fn record(_: i32, _: i32, _: usize) void {
+        calls += 1;
+    }
+};
+
+const wheel_recorder = struct {
+    var calls: usize = 0;
+    var last_x: i32 = 0;
+    var last_y: i32 = 0;
+
+    fn record(_: i32, x: i32, y: i32) void {
+        calls += 1;
+        last_x = x;
+        last_y = y;
+    }
+};
+
+test "a present optional field of the wrong type is refused, not defaulted" {
+    const previous_file = renderer.on_file_uploaded;
+    const previous_resize = renderer.on_resize;
+    const previous_wheel = renderer.on_wheel_event;
+    const previous_find = renderer.on_find_action;
+    defer {
+        renderer.on_file_uploaded = previous_file;
+        renderer.on_resize = previous_resize;
+        renderer.on_wheel_event = previous_wheel;
+        renderer.on_find_action = previous_find;
+    }
+    renderer.on_file_uploaded = &file_recorder.record;
+    renderer.on_resize = &resize_recorder.record;
+    renderer.on_wheel_event = &wheel_recorder.record;
+    renderer.on_find_action = &find_recorder.record;
+
+    const drive = struct {
+        fn drive(body: []const u8) void {
+            var out_buf: [8192]u8 = undefined;
+            var w: std.Io.Writer = .fixed(&out_buf);
+            var ws: std.http.Server.WebSocket = .{
+                .input = undefined,
+                .output = &w,
+                .key = "",
+            };
+            const msg: std.http.Server.WebSocket.SmallMessage = .{
+                .data = @constCast(body),
+                .opcode = .text,
+            };
+            dispatchSocketMessage(&ws, std.testing.allocator, msg, 0);
+        }
+    }.drive;
+
+    // `dir` present but not a string is refused instead of opening the
+    // file from Desktop.
+    file_recorder.calls = 0;
+    drive("{\"type\":\"open_file\",\"filename\":\"game.exe\",\"dir\":7}");
+    try std.testing.expectEqual(@as(usize, 0), file_recorder.calls);
+
+    // An absent `dir` keeps its documented default.
+    file_recorder.calls = 0;
+    drive("{\"type\":\"open_file\",\"filename\":\"game.exe\"}");
+    try std.testing.expectEqual(@as(usize, 1), file_recorder.calls);
+    try std.testing.expectEqualStrings("drive_c/Desktop/game.exe", file_recorder.last);
+
+    // `sizeType` present but not an integer is refused instead of
+    // answered with the absent-field default.
+    resize_recorder.calls = 0;
+    drive("{\"type\":\"resize\",\"clientW\":800,\"clientH\":600,\"sizeType\":\"1\"}");
+    try std.testing.expectEqual(@as(usize, 0), resize_recorder.calls);
+
+    // `replaceText` present but not a string is refused instead of
+    // replacing with empty text.
+    find_recorder.calls = 0;
+    drive("{\"type\":\"find_action\",\"action\":\"replace\",\"findText\":\"x\",\"replaceText\":7}");
+    try std.testing.expectEqual(@as(usize, 0), find_recorder.calls);
+
+    // `wheel` x/y present but not integers are refused instead of
+    // wheeling at the window origin.
+    wheel_recorder.calls = 0;
+    drive("{\"type\":\"wheel\",\"delta\":120,\"x\":\"5\"}");
+    try std.testing.expectEqual(@as(usize, 0), wheel_recorder.calls);
+    wheel_recorder.calls = 0;
+    drive("{\"type\":\"wheel\",\"delta\":120,\"y\":null}");
+    try std.testing.expectEqual(@as(usize, 0), wheel_recorder.calls);
+
+    // Absent wheel coordinates keep the documented origin default.
+    wheel_recorder.calls = 0;
+    drive("{\"type\":\"wheel\",\"delta\":120}");
+    try std.testing.expectEqual(@as(usize, 1), wheel_recorder.calls);
+    try std.testing.expectEqual(@as(i32, 0), wheel_recorder.last_x);
+    try std.testing.expectEqual(@as(i32, 0), wheel_recorder.last_y);
 }
 
 test "error responses share one plain-text envelope" {

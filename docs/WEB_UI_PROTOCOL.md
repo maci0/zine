@@ -113,7 +113,7 @@ any time.
 | `message_box` | `title`, `text`; typed boxes add `buttons` (array of `id`, `label`), `default`, `cancel` |
 | `show_controls`, `add_control`, `set_control_checked`, `set_control_color`, `set_listbox_items`, `update_control_range`, `update_control_text`, `update_control_value` | guest control state |
 | `show_edit_control`, `set_edit_text`, `set_edit_font`, `resize_edit_control`, `edit_setsel`, `edit_replacesel`, `edit_scrollcaret`, `edit_undo` | guest edit control state |
-| `custom_dialog`, `close_dialog` | dialog lifecycle (`custom_dialog` carries the parsed dialog object: `title`, `cx`, `cy`, `items`) |
+| `custom_dialog`, `close_dialog`, `close_find_dialog` | dialog lifecycle (`custom_dialog` carries the parsed dialog object: `title`, `cx`, `cy`, `items`; `close_find_dialog` closes only the find/replace dialog) |
 | `error` | `message`: see below |
 
 ### Client to server
@@ -123,11 +123,14 @@ A message the server cannot act on is answered with
 frame, malformed JSON, a body that is not an object, a missing or non-string
 `type`, an unknown `type`, and a required field that is missing, of the wrong
 JSON type, or out of range. An optional field that is absent takes its
-documented default, and so does one of the wrong JSON type, except where the
-row below says otherwise: a present `button` on `mousedown`/`mouseup` and a
-present `copies` on `print_chosen` are refused rather than defaulted, because
-the default would deliver a different click or copy count than the client
-sent. The connection stays open either way. One exception: a frame larger
+documented default. A present optional field of the wrong JSON type is
+refused with the same envelope rather than answered with the default, because
+the default would act on a value the client never sent: that covers
+`replaceText` on `find_action`, `dir` on `open_file`, `x` and `y` on `wheel`,
+and `sizeType` on `resize`, as it already did `button` on
+`mousedown`/`mouseup`, `copies` on `print_chosen`, the style flags on
+`font_chosen`, and the optional fields on `page_setup_chosen`. The connection
+stays open either way. One exception: a frame larger
 than the 66560-byte frame limit is answered with the same envelope and then
 ends the connection, because its bytes were never read and the stream cannot
 be resynchronized behind it.
@@ -173,5 +176,6 @@ listing, because `renderer.listDirectory` resolves the path the same way.
 A `launch` reaches `renderer.on_file_uploaded`, which only the guest's open
 common file dialog installs. A launch with no such handler answers
 `{"type":"error","message":"Zine runs one program at a time, ..."}` so the
-client can say why the click did nothing, and `open_file`, whose handler is
-installed whenever a dialog can ask for a file, is unaffected.
+client can say why the click did nothing. `open_file` reaches the same
+handler and answers with the same error when no dialog is waiting for a file,
+instead of dropping the choice silently.
