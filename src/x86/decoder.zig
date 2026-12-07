@@ -9,8 +9,8 @@
 //!
 //! The Instruction struct uses a flat layout (OpKind enum + register/memory
 //! fields) instead of tagged unions, inspired by Blink's packed RDE format.
-//! This halves the struct size vs. the previous design, improving decode
-//! cache utilization.
+//! The flat layout keeps the struct at 28 bytes with no per-operand tag
+//! overhead, which keeps decode-cache entries dense.
 //!
 //! The decoder is designed as a standalone component used by the x86
 //! execution engine (`execute.zig`) and cached by `decode_cache.zig`.
@@ -35,7 +35,7 @@ pub const OpKind = enum(u3) {
     rel = 4,
 };
 
-/// Compact decoded instruction (~28 bytes instead of ~52).
+/// Compact decoded instruction (28 bytes).
 pub const Instruction = struct {
     opcode: u16 = 0,
     length: u8 = 0,

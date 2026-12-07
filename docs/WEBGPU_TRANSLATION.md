@@ -535,34 +535,34 @@ WebGPU.
 - [ ] Write `vs_fixed` WGSL vertex shader (transform + lighting)
 - [ ] Write `fs_fixed` WGSL fragment shader (texture sampling + fog)
 - [x] Create `d3d7.zig` stub module with `IDirect3D7` / `IDirect3DDevice7` COM interfaces
-- [ ] Port `SetTransform` (`d3d7.zig:907`) to write the matrix into the uniform buffer
+- [ ] Port `SetTransform` (`d3d7.zig:889`) to write the matrix into the uniform buffer
 - [ ] Implement `SetLight` / `LightEnable` → update light array in uniform buffer
 - [ ] Implement `SetMaterial` → write material data to uniform buffer
 - [ ] Port `SetRenderState` → update pipeline state flags
 - [ ] Port `SetTexture` / `SetTextureStageState` → update bind group
-- [ ] Port `DrawPrimitive` (`d3d7/rasterizer.zig:282`) to `pass.draw()`
+- [ ] Port `DrawPrimitive` (`d3d7/rasterizer.zig:295`) to `pass.draw()`
 - [ ] Implement `DrawPrimitiveVB` (vertex buffer path → `pass.draw()`)
 - [ ] Port `DrawIndexedPrimitive` to an indexed draw
 - [ ] Implement `DrawIndexedPrimitiveVB`
 - [ ] Implement FVF parsing → `GPUVertexBufferLayout` creation
 - [ ] Implement pipeline state cache (keyed on blend/cull/depth state)
-- [x] Implement `BeginScene` / `EndScene` (`d3d7.zig:718`/`:724`) → render pass lifecycle
-- [x] Implement `Clear` (`d3d7.zig:731`) → render pass clear values
+- [x] Implement `BeginScene` / `EndScene` (`d3d7.zig:708`/`:714`) → render pass lifecycle
+- [x] Implement `Clear` (`d3d7.zig:721`) → render pass clear values
 - [ ] Port `SetViewport` → `pass.setViewport()`
 - [ ] Verify with a D3D7 game (e.g., Gothic, Deus Ex)
 
 **Implementation Checklist (D3D8 additions):**
 
-The `d3d8` stub module exists (`src/win32/d3d8/`) and presents through
+The `d3d8` stub module exists (`src/win32/d3d8.zig`) and presents through
 `display_surface`; it does not yet share a WebGPU backend with D3D7.
 
 - [x] Create `d3d8.zig` stub sharing the same software backend as D3D7
-- [x] Implement `IDirect3D8::CreateDevice` (`d3d8.zig:430`, separate from DirectDraw)
+- [x] Implement `IDirect3D8::CreateDevice` (`d3d8.zig:447`, separate from DirectDraw)
 - [ ] Port `CreateVertexBuffer` / `CreateIndexBuffer` → `GPUBuffer`
 - [ ] Implement `SetStreamSource` / `SetIndices`
 - [ ] Implement `SetVertexShader(fvf)` → FVF parsing (fixed-function path)
 - [ ] Implement `DrawPrimitiveUP` / `DrawIndexedPrimitiveUP` (inline data)
-- [x] Implement `Present` (`d3d8.zig:501`) → `device.queue.submit()`
+- [x] Implement `Present` (`d3d8.zig:518`) → `device.queue.submit()`
 - [ ] Stub VS/PS 1.0–1.4 creation (log + fall back to fixed-function)
 - [ ] Verify with a D3D8 game (e.g., Morrowind, GTA Vice City)
 

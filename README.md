@@ -31,10 +31,10 @@ Windows, BSD, or Alpine/musl-native claim, so do not rely on it there.
 The `v1` tag (2026-03-22) names the **Win32 Compatibility Milestone**, not
 SemVer 1.0.0. Package version **0.2.0** is the first SemVer release after that
 milestone. `v1` stays a historical name; do not treat it as 1.0.0. No `v0.2.0`
-tag exists in this repository yet, so identify 0.2.0 by the version in
-`build.zig.zon` and the notes below. There is no documented deprecation,
-support-window, or security-backport policy. Pin a commit when reproducing a
-build.
+tag exists in this repository, so identify 0.2.0 by the version in the notes
+below (the current package version is in `build.zig.zon`). There is no
+documented deprecation, support-window, or security-backport policy. Pin a
+commit when reproducing a build.
 
 Changes after the latest release are listed under **Unreleased** below. The
 package version, `--version`, and `build.zig.zon` stay at the last released
@@ -1182,10 +1182,13 @@ bash tests/fixture_check.sh
 
 ### Fuzzing the PE parsers
 
-`zig build fuzz` mutates the seed corpora of the menu, dialog, icon, and PE
-header parsers, the string-table, resource-directory, and export-directory
-walks, the batch script interpreter, the `.rc` resource compiler, and the x86
-instruction decoder, and feeds every input to the parser under Zig's safety
+`zig build fuzz` mutates the seed corpora of its 19 targets (the menu, dialog,
+icon, and PE header parsers, the string-table, resource-directory, and
+export-directory walks, the batch script interpreter, the `.rc` resource
+compiler, the x86 instruction decoder, PE icon extraction, printf formatting,
+path handling, relocations, the WebSocket frame parser, text conversion,
+config origin, INI parsing, and JSON escaping; the list is the `targets` array
+in `src/fuzz_main.zig`) and feeds every input to the parser under Zig's safety
 checks.
 A failing input is written to `zig-out/fuzz/<target>-<n>.bin`; minimize it, fix
 the cause, and add its bytes to the `seeds` array of that target's harness in
@@ -1293,6 +1296,6 @@ src/
   wasm_main.zig  WASM entry point
 ```
 
-~87K lines of Zig.
+~91K lines of Zig under `src/` (including fuzz harnesses).
 
 See [`docs/`](docs/README.md) for the documentation index: memory layout, JIT strategy, native execution, and Win32 API coverage. `docs/THREAT_MODEL.md` records the attack surface, trust boundaries, and known gaps. The web UI's HTTP routes and WebSocket message types are specified in [`docs/WEB_UI_PROTOCOL.md`](docs/WEB_UI_PROTOCOL.md).
