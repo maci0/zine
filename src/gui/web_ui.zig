@@ -84,6 +84,16 @@ const max_message_parts = 2;
 
 /// Sends one WebSocket message to every connected client, dropping the
 /// clients whose write fails.
+fn socketHandleInt(handle: anytype) i64 {
+    // fd_t is i32 on Linux but *anyopaque on Windows; the log line only
+    // needs a stable integer identity for the socket.
+    return switch (@typeInfo(@TypeOf(handle))) {
+        .pointer => @as(i64, @intCast(@intFromPtr(handle))),
+        .int => @as(i64, handle),
+        else => 0,
+    };
+}
+
 fn broadcast(parts: []const []const u8, op: std.http.Server.WebSocket.Opcode) void {
     if (comptime !platform.is_native) return;
     std.debug.assert(parts.len <= max_message_parts);
@@ -118,7 +128,7 @@ fn broadcast(parts: []const []const u8, op: std.http.Server.WebSocket.Opcode) vo
             var payload_len: usize = 0;
             for (bufs[0..parts.len]) |part| payload_len += part.len;
             log.warn("WebUI: dropped broadcast client socket={d} opcode={s} bytes={d}: {}", .{
-                stream.socket.handle, @tagName(op), payload_len, write_err,
+                socketHandleInt(stream.socket.handle), @tagName(op), payload_len, write_err,
             });
             // Close before dropping the entry: a swap-removed stream still
             // owns its fd, and the handler thread blocks reading it. Without
