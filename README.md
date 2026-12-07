@@ -1242,7 +1242,7 @@ bash tests/check.sh check_c        # warning-free compile of every tracked C sou
 bash tests/check.sh check_cxx      # the FLTK bridge, compiled without linking it
 bash tests/check.sh build build-x86_64 build-wasm32 build-wasm64
 bash tests/check.sh hardening       # static link and non-executable stack, read from the binaries
-bash tests/check.sh check_web       # every tracked JavaScript file parses under node --check
+bash tests/check.sh check_web       # every tracked JavaScript file, and every inline script in tracked HTML, parses under node --check
 bash tests/check.sh dll external-stubs
 bash tests/check.sh reproducible  # two builds of one source tree, byte-identical
 bash tests/check.sh test

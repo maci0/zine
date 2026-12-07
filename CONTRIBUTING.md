@@ -79,7 +79,7 @@ in the same order, as the `static-analysis` job in `.github/workflows/ci.yml`:
 the `check_ci` match between the two step lists, `zig fmt --check`,
 shellcheck over every tracked script, a warning-free
 `zig cc` compile of every tracked C source, a warning-free compile of the C++
-FLTK bridge, a parse of every tracked JavaScript file, a compile of the inline Python websocket clients and a parse of the workflow YAML and menu JSON, all four architecture
+FLTK bridge, a parse of every tracked JavaScript file and every inline script in tracked HTML, a warning-free compile of the inline Python websocket clients and a parse of the workflow YAML, menu JSON and GUI SVGs, all four architecture
 builds, the linked-artifact hardening check,
 the external-stub DLL and
 `-Dexternal-stubs` builds, the byte-identical rebuild, the unit tests, both
