@@ -18,11 +18,17 @@ const w32 = @import("constants.zig");
 
 pub var global_env: ?*env.Environment = null;
 pub var main_module_handle: usize = 0;
+/// The module `main_module_handle` names. On WASM that handle is the guest
+/// ImageBase rather than the host mapping, so the registry cannot find it.
+pub var main_module: ?*module.Module = null;
 
 /// Resolves a guest HINSTANCE/HMODULE to the module mapped there. A null
 /// handle names nothing: callers that allow it to mean the running
 /// executable substitute `main_module_handle` first.
 pub fn moduleForInstance(handle: usize) ?*module.Module {
+    if (handle != 0 and handle == main_module_handle) {
+        if (main_module) |m| return m;
+    }
     const genv = global_env orelse return null;
     return genv.registry.moduleForHandle(handle);
 }

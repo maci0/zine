@@ -349,6 +349,7 @@ pub fn main(init: std.process.Init) !void {
     // On WASM, the module handle must be the GUEST base VA (not a host pointer)
     // so the x86 interpreter's address translation works correctly.
     stubs_kernel32.main_module_handle = main_module.parser.getNtHeaders().OptionalHeader.ImageBase;
+    stubs_kernel32.main_module = main_module;
 
     // WASI builds have no browser/FLTK backend — GUI apps (WinMain / windows
     // subsystem) run headless like native `--no-gui`. The renderer stays
