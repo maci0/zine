@@ -26,6 +26,7 @@ const reloc_fuzz = @import("reloc.zig");
 const web_ws_fuzz = @import("web_ws.zig");
 const text_conv_fuzz = @import("text_conv.zig");
 const config_origin_fuzz = @import("config_origin.zig");
+const ini_fuzz = @import("ini.zig");
 
 /// Mutations replayed per target in CI. Small enough to keep the unit-test
 /// gate fast, large enough to reach the truncation and boundary paths.
@@ -257,6 +258,24 @@ test "text_conv: lone surrogate halves replace, pairs combine" {
 
 test "fuzz: config_origin seeds and mutations hold the config contract" {
     try replay(&config_origin_fuzz.seeds, config_origin_fuzz.harness);
+}
+
+test "fuzz: ini seeds and mutations hold the lookup contract" {
+    try replay(&ini_fuzz.seeds, ini_fuzz.harness);
+}
+
+test "ini: the seed file resolves its value section and rejects misses" {
+    // The mutations only reach the match if the seeds do, so pin the
+    // lookups the seed corpus is built around.
+    const profile = @import("../win32/kernel32/profile.zig");
+    try testing.expectEqualStrings("value", profile.lookupIniValue(ini_fuzz.seeds[0], "main", "name").?);
+    try testing.expectEqualStrings("spaced value", profile.lookupIniValue(ini_fuzz.seeds[1], "MAIN", "name").?);
+    try testing.expectEqualStrings("first", profile.lookupIniValue(ini_fuzz.seeds[2], "main", "name").?);
+    try testing.expectEqual(@as(?[]const u8, null), profile.lookupIniValue(ini_fuzz.seeds[0], "main", "missing"));
+    try testing.expectEqual(@as(?[]const u8, null), profile.lookupIniValue(ini_fuzz.seeds[0], "missing", "name"));
+    var out: [64]u8 = undefined;
+    const used = profile.lookupIniSection(ini_fuzz.seeds[0], "main", &out).?;
+    try testing.expectEqualSlices(u8, "name=value\x00other=1\x00\x00", out[0..used]);
 }
 
 test "config_origin: canonical origins pass, cross-site origins refuse" {
