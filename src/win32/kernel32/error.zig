@@ -6,6 +6,10 @@ const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const platform = @import("../../platform.zig");
 const w32cc = @import("../calling_convention.zig");
+/// SEH handoff state shared with the signal handler. Lives in the platform
+/// layer (`platform/seh_state.zig`) so `platform/native.zig` never imports
+/// this stub module.
+const seh_state = @import("../../platform/seh_state.zig");
 
 /// Describes an exception.
 pub const EXCEPTION_RECORD = extern struct {
@@ -64,11 +68,6 @@ fn readGuestU32(va: u32) u32 {
 
 /// Raises an exception in the calling thread.
 /// Implementation status: Partially implemented
-pub var raise_exception_depth: u32 = 0;
-/// Set when a nested exception occurs during handler execution.
-/// The handler dispatch loop checks this to skip the faulting handler.
-pub var handler_faulted: bool = false;
-
 /// When true, suppress ACCESS_VIOLATION exceptions during form initialization.
 /// This prevents Delphi's exception dialog loop from aborting CreateForm.
 pub var suppress_access_violations: bool = false;
@@ -83,13 +82,13 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
     }
 
     // Guard against re-entrant exceptions (e.g., SEH handler itself faults).
-    if (raise_exception_depth >= 1) {
+    if (seh_state.raise_exception_depth >= 1) {
         if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(code={x}) — NESTED, signaling handler fault\n", .{dwExceptionCode});
-        handler_faulted = true;
+        seh_state.handler_faulted = true;
         return;
     }
-    raise_exception_depth += 1;
-    defer raise_exception_depth -= 1;
+    seh_state.raise_exception_depth += 1;
+    defer seh_state.raise_exception_depth -= 1;
     if (trace.enable_tracing) {
         trace.print("KERNEL32: RaiseException(code={x}, flags={x}, nArgs={d})\n", .{ dwExceptionCode, dwExceptionFlags, nNumberOfArguments });
         // For MSVC C++ exceptions (0xE06D7363), dump the exception args
@@ -200,13 +199,13 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
 
     // Use saved CONTEXT from signal handler if available (hardware exceptions),
     // otherwise create a zeroed CONTEXT (software exceptions like C++ throw).
-    ctx.* = if (saved_hw_context) |hwctx|
+    ctx.* = if (seh_state.saved_hw_context) |hwctx|
         @as(*const CONTEXT, @ptrCast(hwctx)).*
     else
         std.mem.zeroes(CONTEXT);
     ctx.ContextFlags = 0x10007; // CONTEXT_FULL
     rec.ExceptionAddress = ctx.Eip; // for ContinueExecution loop detection
-    saved_hw_context = null; // consume it
+    seh_state.saved_hw_context = null; // consume it
 
     var current_node = exception_list;
     var seh_walk_count: u32 = 0;
@@ -229,7 +228,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
 
         if (handler != 0) {
             if (trace.enable_tracing) trace.print("  Calling SEH Handler: {x}\n", .{handler});
-            handler_faulted = false;
+            seh_state.handler_faulted = false;
             const disp = if (comptime platform.is_x86_64) blk: {
                 // On x86_64, SEH handlers are 32-bit PE code — call via compat mode
                 const compat_thunks = @import("../../x86/compat_thunks.zig");
@@ -299,8 +298,8 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
                 break :blk func(rec, current_node, ctx, 0);
             };
             // If the handler itself faulted (nested exception), skip it
-            if (handler_faulted) {
-                handler_faulted = false;
+            if (seh_state.handler_faulted) {
+                seh_state.handler_faulted = false;
                 if (trace.enable_tracing) trace.print("  Handler at {x} faulted, skipping to next\n", .{handler});
                 current_node = readGuestU32(current_node); // Next
                 continue;
@@ -368,12 +367,6 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
     platform.exitProcess(1);
 }
 
-/// Saved signal context when dispatching SEH from a signal handler.
-pub var signal_context: ?*@import("../../platform/signal_context.zig").ucontext_t = null;
-
-/// Saved CONTEXT from signal handler for hardware exceptions (SIGILL/SIGSEGV).
-pub var saved_hw_context: ?*@import("../teb_layout.zig").CONTEXT = null;
-
 /// Unwinds the stack to TargetFrame, calling SEH handlers along the way, then transfer control to TargetIp.
 /// Implementation status: Partially implemented
 pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, returnValue: u32) callconv(w32cc.WINAPI) void {
@@ -415,7 +408,7 @@ pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, retur
     // If called from within signal handler's SEH dispatch, modify the signal
     // context to resume at targetIp with EBP set to the target frame.
     // This prevents the handler from jumping out of the signal handler context.
-    if (signal_context) |uctx| {
+    if (seh_state.signal_context) |uctx| {
         if (targetIp != 0 and comptime platform.is_native) {
             const REG = @import("../../platform/signal_context.zig").REG;
             const frame_ebp = targetFrame +% 8;

@@ -3,7 +3,8 @@
 //! Guest strings that cross an `*A` API boundary are CP1252 bytes, not UTF-8.
 //! Everything downstream of such a boundary (renderer text, control text
 //! stores, JSON payloads to the web UI) is UTF-8, so the conversion happens
-//! once, here, rather than at each call site.
+//! once, here, rather than at each call site. Top-level beside `unicase.zig`
+//! (its only consumer outside `win32/`), not inside the stub layer.
 
 const std = @import("std");
 

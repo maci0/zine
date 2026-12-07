@@ -1,7 +1,7 @@
 const std = @import("std");
 const x86_memory = @import("../../x86/memory.zig");
 const trace = @import("../../trace.zig");
-const unicase = @import("../unicase.zig");
+const unicase = @import("../../unicase.zig");
 
 /// The locale Zine emulates. Every locale-answering stub reports it, so it is
 /// named once here rather than spelled as 1033, 0x0409 and "0409" at each use.
@@ -135,7 +135,7 @@ pub fn WideCharToMultiByte(CodePage: u32, dwFlags: u32, lpWideCharStr_ptr: usize
     return @intCast(result.bytes.len);
 }
 
-const ansi = @import("../ansi.zig");
+const ansi = @import("../../ansi.zig");
 const kernel32_error = @import("error.zig");
 
 const kernel32_mem = @import("mem.zig");

@@ -1,6 +1,6 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
-const ansi = @import("../ansi.zig");
+const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const user32 = @import("../user32.zig");
 const renderer = @import("../../gui/renderer.zig");

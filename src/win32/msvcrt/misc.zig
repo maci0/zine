@@ -2,7 +2,7 @@ const std = @import("std");
 const x86_memory = @import("../../x86/memory.zig");
 const trace = @import("../../trace.zig");
 const msvcrt = @import("../msvcrt.zig");
-const ansi = @import("../ansi.zig");
+const ansi = @import("../../ansi.zig");
 
 /// Miscellaneous MSVCRT stubs: rand/srand, qsort, bsearch, errno,
 /// setlocale, abs, and generic no-op/ignore stubs.
