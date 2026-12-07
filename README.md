@@ -38,6 +38,10 @@ promise between versions, so a breaking change takes the next minor.
 
 ### Unreleased
 
+#### Changed
+
+- A filtered unit-test run (`zig build test -Dtest-filter=...`) now defaults to a debug-mode compile instead of the shipped `safe` mode, since it compiles the whole test root to run a handful of tests (measured cold on this tree: 3 s against 39 s). The unfiltered run keeps the shipped mode, and `-Doptimize=` overrides either default.
+
 ### 0.12.0 (2026-12-07)
 
 #### Fixed
@@ -1012,7 +1016,8 @@ sha256 pins in that file are actually enforced.
 # Unit tests (no Windows binaries or GUI dependencies needed)
 zig build test
 
-# Focus on one module or test-name substring
+# Focus on one module or test-name substring (debug-mode compile: the fast
+# edit loop; add -Doptimize=safe to rerun it in the shipped mode)
 zig build test -Dtest-filter=x86.decoder --summary all
 
 # CLI output and exit status (no Windows binaries needed)

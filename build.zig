@@ -580,11 +580,12 @@ pub fn build(b: *std.Build) void {
     // users run, and Zig's default (debug) leaves them unoptimized and large.
     // -Doptimize=debug is still available for a debugging loop, and
     // --release=<mode> keeps its usual meaning.
-    const optimize = b.option(
+    const optimize_opt = b.option(
         std.lang.Optimize,
         "optimize",
         "Prioritize performance, safety, or binary size (default: safe)",
-    ) orelse switch (b.graph.release_mode) {
+    );
+    const optimize = optimize_opt orelse switch (b.graph.release_mode) {
         .off, .any, .safe => std.lang.Optimize.safe,
         .fast => std.lang.Optimize.fast,
         .small => std.lang.Optimize.small,
@@ -846,9 +847,15 @@ pub fn build(b: *std.Build) void {
     // src/test_root.zig reaches it, so the test root needs the same import the
     // shipped executables carry. Without it the parse path is unanalyzable
     // under `zig build test`.
+    // A filtered run is the edit loop: it compiles the whole test root to run
+    // a handful of tests, so it defaults to debug (measured cold: 3 s vs 39 s
+    // for the safe compile of the same binary). An unfiltered run is the
+    // gate, and keeps the shipped mode so tests whose behavior differs under
+    // optimization still meet it. `-Doptimize=` overrides either default.
+    const test_optimize = optimize_opt orelse if (test_filter != null) .debug else optimize;
     const toml_test_dep = b.dependency("toml", .{
         .target = b.graph.host,
-        .optimize = optimize,
+        .optimize = test_optimize,
     });
     if (test_filter) |filter| {
         const scan = testFilterMatches(b, filter);
@@ -873,7 +880,7 @@ pub fn build(b: *std.Build) void {
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/test_root.zig"),
             .target = b.graph.host,
-            .optimize = optimize,
+            .optimize = test_optimize,
             .imports = &.{
                 .{ .name = "toml", .module = toml_test_dep.module("toml") },
             },
