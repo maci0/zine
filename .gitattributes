@@ -8,7 +8,11 @@
 *.cmd text eol=crlf
 
 # Binary fixtures: a translation pass would corrupt the ROM header the
-# loader tests parse.
+# loader tests parse. Mark the tracked ROMs themselves binary as well:
+# their bytes currently contain no CR/LF, so detection alone holds only
+# until the fixture changes.
+tests/dummy.gb binary
+tests/pokemon with space.gbc binary
 *.gb binary
 *.gbc binary
 *.gbx binary
