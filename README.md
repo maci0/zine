@@ -47,6 +47,7 @@ promise between versions, so a breaking change takes the next minor.
 #### Fixed
 
 - `UuidCreate` no longer reports success over stale bytes when the host entropy source fails: `guestRandomBytes` reports failure, the stub zeroes the UUID buffer and returns `RPC_S_UUID_LOCAL_ONLY` (1824), and a null UUID pointer returns the same failure instead of a silent no-op success. Directory-iteration failures in module search, case-insensitive path resolution, and `FindFirstFile` now log the directory and cause instead of reading as end-of-directory, a case-variant module-search directory closes on allocation failure instead of leaking its descriptor, and an `@response-file` trace dump logs open/read failures instead of dropping them.
+- The gate's `shellcheck` and `readelf` (binutils) are now pinned exactly like `zig`/`node`/`python3`: CI installs them from SHA-512-verified pinned `.deb` archives instead of the runner image's ambient copies, and `tests/check.sh` refuses any other installed package version (read from the install step's `version=` lines, the one declaration), so a runner-image change cannot change what `check_shell` or `hardening` accept under a commit.
 - `sscanf` signed conversions now yield the exact minimum for an exact-magnitude input (`%d` of `-2147483648` is `LONG_MIN`, not one past it), `EM_GETTEXTEX` with a zero `cb` in its `GETTEXTEX` copies nothing instead of underflowing the copy bound and writing the whole edit text plus a NUL past the guest buffer, and `GetLocalTime` on a pre-epoch host clock reports the floor date and millisecond (1969-12-31 23:59:59.999 for -1 ms) instead of the epoch date with the fields disagreeing by a second.
 - Pre-epoch guest clocks now agree across every reading: MSVCRT `time`/`time64` and the `_utime` "now" stamp floor-divide their nanoseconds (`-0.5s` is `-1`), as do the virtual-clock millisecond readings, instead of truncating toward zero and reporting the epoch for half a second before it. `SleepEx(INFINITE)` waits without a finite duration instead of sleeping 49.7 days, a `select` timeout with no descriptors sleeps its exact microseconds instead of rounding up to whole milliseconds, and a `WM_TIMER` delivered through the message pump advances by whole periods from its scheduled fire time, so a late poll no longer drifts every later firing.
 - Web UI dialog answers no longer substitute a default for a field the client sent with the wrong type: `page_setup_chosen` margins/paper/orientation, `font_chosen` bold/italic and `find_action` matchCase/searchDown now refuse a present-but-wrong-typed value by name (as `print_chosen` copies already did) instead of silently searching, printing or laying out with a value the client never chose. An absent optional field still takes its default.
@@ -994,7 +995,9 @@ Upgrading a component is a deliberate edit of its pin and of the inventory
 together. CI's third-party actions are pinned by commit SHA and the gate's
 `node` and `python3` are version-checked exactly (the Zig pin above them),
 so a moving tag cannot change the toolchain under a commit either;
-`shellcheck` and `readelf` are required to be present, not version-pinned.
+`shellcheck` and `readelf` (binutils) are likewise pinned exactly, installed
+in CI from SHA-512-verified `.deb` archives and version-checked by the gate
+against the `version=` lines of that install step.
 
 ## Usage
 

@@ -114,6 +114,36 @@ if [[ "$have_python" != "$pinned_python" ]]; then
     exit 1
 fi
 
+# ShellCheck and readelf (binutils) run gate steps whose findings and output
+# format follow their version, so the gate pins them like the interpreters
+# above instead of taking the host's copy: a newer shellcheck can reject
+# constructs an older one accepts (and vice versa), and readelf column
+# layout is not a stable interface. Check the Debian package version via
+# dpkg (`readelf --version` names only the binutils release, and the
+# package patch revision is what apt installs). The one declaration is the
+# `version=` line of the pinned install in .github/workflows/ci.yml, read
+# out of it here, so a bump cannot leave the gate checking another version
+# than CI installs. A host without dpkg, or without the packages,
+# reports none and fails here by name rather than as a step traceback.
+pinned_shellcheck=$(sed -n 's/^ *shellcheck_version=\([0-9][^ ]*\).*/\1/p' .github/workflows/ci.yml | head -n 1)
+pinned_binutils=$(sed -n 's/^ *binutils_version=\([0-9][^ ]*\).*/\1/p' .github/workflows/ci.yml | head -n 1)
+if [[ -z "$pinned_shellcheck" || -z "$pinned_binutils" ]]; then
+    printf 'cannot read the pinned shellcheck/binutils versions from .github/workflows/ci.yml\n' >&2
+    exit 1
+fi
+have_shellcheck=$(dpkg-query -W -f='${Version}' shellcheck 2>/dev/null || true)
+if [[ "$have_shellcheck" != "$pinned_shellcheck" ]]; then
+    printf 'shellcheck %s is installed, this project checks scripts with exactly %s (see .github/workflows/ci.yml)\n' "${have_shellcheck:-none}" "$pinned_shellcheck" >&2
+    printf 'install it with: sudo apt-get install -y shellcheck=%s\n' "$pinned_shellcheck" >&2
+    exit 1
+fi
+have_binutils=$(dpkg-query -W -f='${Version}' binutils 2>/dev/null || true)
+if [[ "$have_binutils" != "$pinned_binutils" ]]; then
+    printf 'binutils (readelf) %s is installed, this project checks executables with exactly %s (see .github/workflows/ci.yml)\n' "${have_binutils:-none}" "$pinned_binutils" >&2
+    printf 'install it with: sudo apt-get install -y binutils=%s\n' "$pinned_binutils" >&2
+    exit 1
+fi
+
 # Build targets run sequentially rather than via -Dall: the CI gate does the
 # same to keep peak memory at one wasm compile. Each name is the handle a
 # caller passes to run that step alone; the order below is the gate's order.
