@@ -201,7 +201,16 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
             // A width or precision the guest spells out runs no bound; both
             // grow as `x * 10 + digit`, so they saturate instead of trapping
             // the formatter on "%99999999999d".
+            // A '*' width or precision comes from the next argument; a
+            // negative width left-justifies and a negative precision is none.
             var width: usize = 0;
+            if (format[ii] == '*') {
+                const w: i32 = @bitCast(args[ai]);
+                ai += 1;
+                ii += 1;
+                if (w < 0) left = true;
+                width = @abs(w);
+            }
             while (format[ii] >= '0' and format[ii] <= '9') {
                 width = appendDigit(width, format[ii] - '0');
                 ii += 1;
@@ -213,6 +222,13 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
             if (format[ii] == '.') {
                 precision_given = true;
                 ii += 1;
+                if (format[ii] == '*') {
+                    const p: i32 = @bitCast(args[ai]);
+                    ai += 1;
+                    ii += 1;
+                    precision_given = p >= 0;
+                    precision = @max(p, 0);
+                }
                 while (format[ii] >= '0' and format[ii] <= '9') {
                     precision = appendDigit(precision, format[ii] - '0');
                     ii += 1;
@@ -228,7 +244,8 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
                 if (args[ai] >= 0x10000) {
                     const s = @as([*:0]const u8, @ptrFromInt(trace.addr(args[ai])));
                     const len = std.mem.findScalar(u8, s[0..4096], 0) orelse 0;
-                    oi = emitPadded(buf, oi, max, width, pad_char, left, null, s[0..len]);
+                    const shown = if (precision_given) @min(len, precision) else len;
+                    oi = emitPadded(buf, oi, max, width, pad_char, left, null, s[0..shown]);
                 }
                 ai += 1;
             } else if (c == 'd' or c == 'i') {
@@ -268,10 +285,8 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
                 const sign: ?u8 = if (force_sign) '+' else if (space_sign) ' ' else null;
                 oi = emitPadded(buf, oi, max, width, pad_char, left, sign, std.mem.print(&nb, "{d}", .{v}) catch "");
             } else if (c == 'c') {
-                if (oi < max - 1) {
-                    buf[oi] = @as(u8, @truncate(args[ai]));
-                    oi += 1;
-                }
+                const ch = [1]u8{@truncate(args[ai])};
+                oi = emitPadded(buf, oi, max, width, pad_char, left, null, &ch);
                 ai += 1;
             } else if (c == 'f' or c == 'e' or c == 'E' or c == 'g' or c == 'G') {
                 // Floating point: double is 8 bytes (2 x u32 on stack)
@@ -900,6 +915,30 @@ test "vsnprintf honours flags, signs, and the exponent conversions" {
     // The float branch pads to the field width, like the integer branches.
     args = doubleArg(3.14159);
     try testing.expectEqualStrings("      3.14", buf[0..x86_vsnprintf(&buf, 64, "%10.2f", @intFromPtr(&args))]);
+}
+
+test "vsnprintf takes * width and precision from the arguments" {
+    var buf: [64]u8 = undefined;
+    // A guest string lives below 4 GiB, so the argument slot can hold it.
+    const page = try platform.mmap(null, 4096, false, -1, 0, false, false);
+    defer platform.munmap(page);
+    @memcpy(page[0..7], "55 8BEC");
+    page[7] = 0;
+    const str: u32 = @intCast(@intFromPtr(page.ptr));
+
+    // DUMPBIN /DISASM pads the byte column with "%-*s %s".
+    var cols = [_]u32{ 6, str, str };
+    try testing.expectEqualStrings("55 8BEC 55 8BEC", buf[0..x86_vsnprintf(&buf, 64, "%-*s %s", @intFromPtr(&cols))]);
+    cols[0] = 9;
+    try testing.expectEqualStrings("55 8BEC   55 8BEC", buf[0..x86_vsnprintf(&buf, 64, "%-*s %s", @intFromPtr(&cols))]);
+    // A negative * width left-justifies; "%.*s" cuts the string.
+    var neg = [_]u32{ @bitCast(@as(i32, -4)), 7 };
+    try testing.expectEqualStrings("7   |", buf[0..x86_vsnprintf(&buf, 64, "%*d|", @intFromPtr(&neg))]);
+    var cut = [_]u32{ 2, str };
+    try testing.expectEqualStrings("55:", buf[0..x86_vsnprintf(&buf, 64, "%.*s:", @intFromPtr(&cut))]);
+    // "%*c" indents by the width.
+    var indent = [_]u32{ 3, ' ', str };
+    try testing.expectEqualStrings("   55 8BEC", buf[0..x86_vsnprintf(&buf, 64, "%*c%s", @intFromPtr(&indent))]);
 }
 
 test "narrowWide truncates and always terminates" {
