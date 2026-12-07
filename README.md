@@ -57,6 +57,7 @@ promise between versions, so a breaking change takes the next minor.
 
 #### Changed
 
+- `zine-host` (`-Dhost`) preflights Wasmer/`cc` at configure with the missing dependency named, strips its object in shipped modes like every other artifact, and links with PIE, full RELRO, a non-executable stack, and stack canaries; its undeclared system dependencies and exclusion from the byte-identical-rebuild gate are documented in Build.
 - A filtered unit-test run (`zig build test -Dtest-filter=...`) now defaults to a debug-mode compile instead of the shipped `safe` mode, since it compiles the whole test root to run a handful of tests (measured cold on this tree: 3 s against 39 s). The unfiltered run keeps the shipped mode, and `-Doptimize=` overrides either default.
 - `tests/check.sh reproducible` now also rebuilds the wasm32, wasm64 and external-stub DLL artifacts twice and compares them byte for byte, so a checkout-path leak into a shipped wasm or DLL artifact fails the gate instead of passing unnoticed.
 - The gate's `node` is pinned exactly in `.nvmrc` (CI installs it with `actions/setup-node` pinned by commit SHA); a mismatched node refuses the gate like a mismatched zig.
@@ -886,8 +887,12 @@ sudo apt install libfltk1.3-dev libx11-dev libxext-dev libxft-dev \
     libxfixes-dev
 ```
 
-`-Dhost` (the `zine-host` JIT wrapper) needs the Wasmer C API headers and
-library plus a system `cc` on `PATH`.
+`-Dhost` (the `zine-host` JIT wrapper) needs the Wasmer C API headers
+(`/usr/include/wasmer.h`) and library (`-lwasmer`) plus a system `cc` on
+`PATH`. These are undeclared system dependencies: no package name or version
+is pinned, and the final link uses the host `cc` rather than Zig's linker
+(see `build.zig`), so the installed `zine-host` is not covered by the
+byte-identical-rebuild gate above.
 
 ### Third-party code
 
@@ -896,7 +901,7 @@ can be:
 
 | Component | Version | How it arrives |
 |---|---|---|
-| `zig-toml` (the only Zig package dependency, MIT) | commit `a73c94`, package `0.3.0` | `build.zig.zon` names a commit-pinned archive URL with a Zig content hash |
+| `zig-toml` (the only Zig package dependency, MIT) | commit `4a13e49`, package `0.3.0` | `build.zig.zon` names a commit-pinned archive URL with a Zig content hash |
 | VanJS (MIT), embedded in the web UI | repackaged, no upstream release named; SHA-256 pinned | vendored at `src/gui/van.min.js`, shipped as `share/licenses/zine/van.LICENSE` |
 | `websocket-client`, MSVC integration tests only | `1.9.0` | `tests/requirements.txt`, exact pin with two sha256 hashes |
 
@@ -1020,7 +1025,7 @@ native binary too, and only the WASI build reads the accepted one.
 | `-Djit_host` | Enable JIT host imports for WASM builds |
 | `-Dexternal-stubs` | Load Win32 stubs from DLLs instead of embedding |
 | `-Ddll=<name>\|all` | Build Windows DLL stubs as shared libraries |
-| `-Dhost` | Build zine-host (wasmer-based WASM runner) |
+| `-Dhost` | Build zine-host (wasmer-based WASM runner, see [Build](#build) for its undeclared system dependencies) |
 
 ## Testing
 

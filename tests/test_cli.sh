@@ -47,8 +47,13 @@ for flag in --version -v --help -h; do
     else
         grep -q '^Usage: ' "$workdir/stdout"
     fi
+    # /dev/full is the natural failing sink, but sandboxed hosts may deny
+    # opening it (open fails EACCES before the binary runs, so the shell's
+    # status 1 carries the shell's error, not the product's). A read-only
+    # stdout fd fails the same write inside the binary portably.
+    touch "$workdir/full-stdout"
     status=0
-    timeout 60 "$@" "$flag" >/dev/full 2>"$workdir/stderr" || status=$?
+    ( exec 1<"$workdir/full-stdout"; timeout 60 "$@" "$flag" ) 2>"$workdir/stderr" || status=$?
     if [[ "$status" != 1 || ! -s "$workdir/stderr" ]]; then
         printf '%s must report stdout write failure with status 1 (got %s)\n' "$flag" "$status" >&2
         exit 1
