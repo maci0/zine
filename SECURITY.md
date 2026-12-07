@@ -33,12 +33,12 @@ sockets (`src/win32/ws2_32/winsock.zig:142`), and spawn child processes.
 That is by design and is not a sandbox — see `docs/THREAT_MODEL.md`.
 
 The optional native web UI is unauthenticated. Its `Origin` check
-(`src/gui/web_ui.zig:687`) rejects browser pages from other origins; a client
+(`src/gui/web_ui.zig:721`) rejects browser pages from other origins; a client
 that sends no `Origin` is accepted. Concurrent WebSocket clients are capped
 at 8 (`src/gui/web_ui.zig:32`) and handler threads at 16
 (`src/gui/web_ui.zig:38`). The default bind is loopback
 (`src/config.zig:19`). Do not expose it to a network you do not trust.
 
 Records of past fixes live under "Security fixes" and "Security fixes and
-migration" in `README.md` (`README.md:477`, `README.md:851`). The threat model in
+migration" in `README.md` (`README.md:484`, `README.md:858`). The threat model in
 `docs/THREAT_MODEL.md` carries the file references for every boundary above.
