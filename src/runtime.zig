@@ -156,7 +156,11 @@ pub fn advanceVirtualClock(ns: u64) bool {
     virtual_clock_mutex.lock();
     defer virtual_clock_mutex.unlock();
     const clock = virtual_clock orelse return false;
-    clock.now_ns += ns;
+    // Saturate at the largest millisecond reading an i64 can name: a guest
+    // wait or clock step past it must freeze the cursor, not overflow i128
+    // or trap the narrower @intCast in milliTimestamp.
+    const cap: i128 = @as(i128, std.math.maxInt(i64)) * std.time.ns_per_ms;
+    clock.now_ns = @min(clock.now_ns + @as(i128, ns), cap);
     return true;
 }
 
@@ -260,7 +264,10 @@ fn virtualNow() ?i128 {
     defer virtual_clock_mutex.unlock();
     const clock = virtual_clock orelse return null;
     const now = clock.now_ns;
-    clock.now_ns += clock.step_ns;
+    // Same saturation as advanceVirtualClock: repeated steps at the cap
+    // leave the cursor pinned instead of wrapping past the i64-ms range.
+    const cap: i128 = @as(i128, std.math.maxInt(i64)) * std.time.ns_per_ms;
+    clock.now_ns = @min(clock.now_ns + clock.step_ns, cap);
     return now;
 }
 
@@ -402,6 +409,19 @@ test "virtual clock: waits are charged to it and never to the host clock" {
     // not land on that value, so it is what proves the wait was not charged
     // to the host.
     try testing.expectEqual(@as(i128, std.time.ns_per_s + 1), nanoTimestamp());
+}
+
+test "virtual clock: waits saturate at the largest i64 millisecond" {
+    const cap: i128 = @as(i128, std.math.maxInt(i64)) * std.time.ns_per_ms;
+    var clock = VirtualClock{ .now_ns = cap - 1000, .step_ns = 0 };
+    installVirtualClock(&clock);
+    defer useHostClock();
+    try testing.expect(advanceVirtualClock(std.math.maxInt(u64)));
+    try testing.expectEqual(cap, clock.now_ns);
+    // A second max wait stays pinned instead of overflowing.
+    try testing.expect(advanceVirtualClock(std.math.maxInt(u64)));
+    try testing.expectEqual(cap, clock.now_ns);
+    try testing.expectEqual(std.math.maxInt(i64), milliTimestamp());
 }
 
 test "pauseOrAdvance: a simulated wait charges the virtual clock and no host time" {

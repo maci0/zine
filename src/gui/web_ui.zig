@@ -312,7 +312,10 @@ const accept_retry_max_delay_ms = 60;
 /// `accept_retry_max_delay_ms`, so a blip retries at once and an exhausted
 /// process backs off.
 fn acceptRetryDelayMs(consecutive_failures: u32) i64 {
-    const shift: u5 = @intCast(@min(consecutive_failures - 1, 8));
+    // 0 is "no failure yet" to the caller, never a retry count: saturating
+    // subtraction keeps the helper total instead of wrapping to u32 max
+    // (2^31-shift trap in safe builds, base delay in release).
+    const shift: u5 = @intCast(@min(consecutive_failures -| 1, 8));
     return @min(@as(i64, accept_retry_base_delay_ms) << shift, accept_retry_max_delay_ms);
 }
 
@@ -1559,6 +1562,8 @@ test "a desktop launch with no waiting handler is reported, not dropped" {
 }
 
 test "accept retries back off from the base delay and stop at the ceiling" {
+    // 0 wraps `failures - 1` without the saturating subtraction.
+    try std.testing.expectEqual(accept_retry_base_delay_ms, acceptRetryDelayMs(0));
     try std.testing.expectEqual(accept_retry_base_delay_ms, acceptRetryDelayMs(1));
     try std.testing.expectEqual(@as(i64, 2), acceptRetryDelayMs(2));
     try std.testing.expectEqual(@as(i64, 4), acceptRetryDelayMs(3));
