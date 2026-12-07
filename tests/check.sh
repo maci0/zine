@@ -383,10 +383,13 @@ check_web() {
 # a test dependency (tests/requirements.txt), so the gate requires it
 # rather than adding a tool, and PyYAML parses the workflow. Its release
 # is pinned in tests/requirements.txt with sha256 hashes like every other
-# Python dependency here; preflighted below by version so a runner image's
-# different copy cannot parse this commit's workflow differently, and a
-# missing PyYAML fails as a missing required tool under its own name
-# instead of surfacing later as a one-line traceback.
+# Python dependency here, from the same hash-pinned manifest as the Zig,
+# Node and Python pins: the runner image's ambient copy is a different
+# parser on every run, and a gate that rejects no version of it passes on
+# one machine and fails on the next for a reason no file in the tree
+# records. Preflighted below by version so a missing or wrong-version
+# PyYAML fails by name, with the install command, instead of surfacing
+# later as a one-line traceback.
 # The heredoc bodies are extracted with
 # the markers read from the script itself, so a renamed client is still
 # found, and a run that finds no client fails instead of passing on an
@@ -394,14 +397,24 @@ check_web() {
 check_scripts() {
     local status=0 count=0
     if ! python3 -c 'import yaml' >/dev/null 2>&1; then
-        printf 'check_scripts: PyYAML is not importable by python3 %s, so the workflow cannot be parsed; install it from tests/requirements.txt (uv pip install -r tests/requirements.txt --require-hashes)\n' "$have_python" >&2
+        printf 'check_scripts: PyYAML is not importable by python3 %s, so the workflow cannot be parsed; install it from tests/requirements.txt (python3 -m pip install --require-hashes -r tests/requirements.txt)\n' "$have_python" >&2
         return 1
     fi
-    pinned_pyyaml=$(sed -n 's/^PyYAML==\([0-9][^ ]*\).*/\1/p' tests/requirements.txt | head -n 1)
-    have_pyyaml=$(python3 -c 'import yaml; print(yaml.__version__)')
+    # tests/requirements.txt is the one declaration, like .nvmrc and
+    # build.zig.zon for the interpreters: the pin is read out of it, not
+    # restated here, so a bump cannot leave the gate checking another
+    # version than CI installs. An unparseable pin or a version mismatch
+    # fails here with the install command, not as a traceback below.
+    local pinned_pyyaml have_pyyaml
+    pinned_pyyaml=$(sed -n 's/^PyYAML==\([^ \\]*\).*/\1/p' tests/requirements.txt | head -n 1)
+    if [[ -z "$pinned_pyyaml" ]]; then
+        printf 'check_scripts: cannot read the pinned PyYAML version from tests/requirements.txt\n' >&2
+        return 1
+    fi
+    have_pyyaml=$(python3 -c 'import yaml; print(yaml.__version__)' 2>/dev/null || true)
     if [[ "$have_pyyaml" != "$pinned_pyyaml" ]]; then
-        printf 'check_scripts: PyYAML %s is installed, this project checks scripts with exactly %s (see tests/requirements.txt)\n' "$have_pyyaml" "$pinned_pyyaml" >&2
-        printf 'install it with: uv pip install -r tests/requirements.txt --require-hashes\n' >&2
+        printf 'check_scripts: PyYAML %s is available to python3 %s, this gate checks the workflow with exactly %s (see tests/requirements.txt)\n' "${have_pyyaml:-none}" "$have_python" "$pinned_pyyaml" >&2
+        printf 'install it with: python3 -m pip install --require-hashes -r tests/requirements.txt\n' >&2
         return 1
     fi
     mkdir -p .scratch/check-scripts

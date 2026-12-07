@@ -1,7 +1,13 @@
-# Test-only Python dependency: the inline websocket clients in
-# test_msvc_cli.sh use it to drive zine's web UI (ws://127.0.0.1:1995/ws).
-# Exact-pinned with sha256 hashes so installs are reproducible and reviewed.
-# Upgrade deliberately, then update both hashes from PyPI:
+# Test/gate Python dependencies.
+#
+# websocket-client: used by the inline websocket clients in
+# test_msvc_cli.sh to drive zine's web UI (ws://127.0.0.1:1995/ws).
+# PyYAML: parses .github/workflows/ci.yml in tests/check.sh
+# check_scripts. Both are exact-pinned with sha256 hashes so installs
+# are reproducible and reviewed. PyYAML carries the sdist and the
+# cp312 manylinux wheel hashes; a build on another minor needs its
+# wheel hash added here or the sdist (which needs a C compiler).
+# Upgrade deliberately, then update the hashes from PyPI:
 #   uv pip install -r tests/requirements.txt --require-hashes
 websocket-client==1.9.0 \
     --hash=sha256:af248a825037ef591efbf6ed20cc5faa03d3b47b9e5a2230a529eeee1c1fc3ef \

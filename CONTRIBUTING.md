@@ -17,7 +17,12 @@ development headers, `libfltk1.3-dev` on Debian/Ubuntu, because its `check_cxx`
 step compiles `src/gui/fltk_bridge.cpp`. The headers are enough: that step
 links nothing, so no FLTK library and no X11 runtime is needed, and the FLTK
 GUI build itself is still optional. The gate names the package and stops if the
-headers are absent. The `check_web` step parses the tracked JavaScript with
+headers are absent. The `check_scripts` step likewise needs the pinned
+PyYAML from `tests/requirements.txt` importable by the pinned Python —
+install both test dependencies once with
+`python3 -m pip install -r tests/requirements.txt` (hashes are verified
+when `--require-hashes` is passed, as CI does) — and the gate refuses any
+other PyYAML version by name. The `check_web` step parses the tracked JavaScript with
 `node --check`, so the gate also needs the Node.js version `.nvmrc` pins
 (exactly, like Zig) on the path. The gate
 enumerates sources with `git ls-files`, so it needs a real work tree; a source archive has none and the
