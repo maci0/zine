@@ -386,11 +386,13 @@ fn normalizePath(buf: []u8, len: usize, anchor: usize) usize {
             // Pop last component if we have one (but never go below anchor)
             if (n_comps > 0) n_comps -= 1;
         } else {
-            if (n_comps < comp_starts.len) {
-                comp_starts[n_comps] = start;
-                comp_lens[n_comps] = comp.len;
-                n_comps += 1;
-            }
+            // Past the component stack the tail would be silently
+            // dropped, retargeting the caller at a different path.
+            // Refuse, like virtualPathToDriveC does for the same cap.
+            if (n_comps >= comp_starts.len) return 0;
+            comp_starts[n_comps] = start;
+            comp_lens[n_comps] = comp.len;
+            n_comps += 1;
         }
     }
 
@@ -1227,4 +1229,22 @@ test "tryCaseInsensitiveResolve matches NFD query to NFC filename" {
     const query = try std.mem.print(&query_buf, "{s}/cafe\u{0301}.txt", .{abs_dir});
     const resolved = tryCaseInsensitiveResolve(query, &buf) orelse return error.TestUnexpectedResult;
     try testing.expect(std.mem.endsWith(u8, resolved, "/caf\u{00E9}.txt"));
+}
+
+test "toHostPath: deeper than the component stack is refused, not truncated" {
+    setCurrentDirectory("C:\\game");
+    defer setCurrentDirectory("C:\\");
+    var buf: [4096]u8 = undefined;
+    var deep: [512]u8 = undefined;
+    var pos: usize = 0;
+    for (0..140) |_| {
+        deep[pos] = 'a';
+        deep[pos + 1] = '/';
+        pos += 2;
+    }
+    const tail = "file.txt";
+    @memcpy(deep[pos..][0..tail.len], tail);
+    pos += tail.len;
+    const len = toHostPath(deep[0..pos], &buf);
+    try std.testing.expectEqual(@as(usize, 0), len);
 }
