@@ -38,6 +38,42 @@ fn findFltk(b: *std.Build) ?FltkLayout {
     return null;
 }
 
+/// The exact FLTK version the found headers declare, as "major.minor.patch",
+/// or null when the header does not parse. The SBOM names this exact version
+/// instead of the 1.3 series the probe accepts: CI pins 1.3.8-6.1build2, so a
+/// series-only entry would describe a different library on every other host.
+/// The header is a configure dependency, so installing a different FLTK
+/// invalidates a cached configuration the way findFltk's directory does.
+fn fltkVersion(b: *std.Build, layout: FltkLayout) ?[]const u8 {
+    const header_path = b.pathJoin(&.{ layout.include_dir, "FL", "Enumerations.H" });
+    b.dependOnFileContents(b.graph.cwdRelativePath(header_path));
+    const file = std.Io.Dir.openFileAbsolute(b.graph.io, header_path, .{}) catch return null;
+    defer file.close(b.graph.io);
+    var buf: [4096]u8 = undefined;
+    var reader = file.reader(b.graph.io, &buf);
+    const source = reader.interface.allocRemaining(b.allocator, .limited(64 << 10)) catch return null;
+    defer b.allocator.free(source);
+    const major = fltkHeaderValue(source, "FL_MAJOR_VERSION") orelse return null;
+    const minor = fltkHeaderValue(source, "FL_MINOR_VERSION") orelse return null;
+    const patch = fltkHeaderValue(source, "FL_PATCH_VERSION") orelse return null;
+    return std.fmt.allocPrint(b.allocator, "{d}.{d}.{d}", .{ major, minor, patch }) catch null;
+}
+
+fn fltkHeaderValue(source: []const u8, name: []const u8) ?u32 {
+    // Runtime concat: the macro names are call-site literals, but finding
+    // one inside the header text is a runtime search, so build the needle
+    // with the allocator-independent mem.print into a stack buffer.
+    var needle_buf: [64]u8 = undefined;
+    const needle = std.mem.print(&needle_buf, "#define {s}", .{name}) catch return null;
+    const at = std.mem.find(u8, source, needle) orelse return null;
+    var rest = source[at + needle.len ..];
+    rest = std.mem.trimStart(u8, rest, " \t");
+    var end: usize = 0;
+    while (end < rest.len and std.ascii.isDigit(rest[end])) : (end += 1) {}
+    if (end == 0) return null;
+    return std.fmt.parseInt(u32, rest[0..end], 10) catch null;
+}
+
 /// A directory holding only the layout's FL/. Putting /usr/include itself on
 /// the path (the Debian layout) would put the host's libc headers ahead of
 /// the ones Zig supplies for the target.
@@ -430,6 +466,11 @@ fn embeddedWebAssets(b: *std.Build) !*std.Build.Step.Options {
 // inventory describing the dependency the build no longer uses.
 const sbom_toml_commit = "4a13e49ce7d19ac2df8b87962d9f23c0f5dd5bdd";
 const sbom_toml_version = "0.3.0";
+// The Zig content hash build.zig.zon pins for that tarball, transcribed
+// from the manifest and re-checked against it in addSbom, so the
+// inventory carries the integrity value the build actually verifies
+// instead of leaving a consumer to recover it from the manifest.
+const sbom_toml_hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc";
 
 // The SHA-256 of the vendored VanJS repackaging, as hex. VanJS has no upstream
 // version recorded in this tree (the vendored file is a re-wrap, so it matches
@@ -469,9 +510,12 @@ const sbom_websocket_sha256 = [_][]const u8{
 /// build that produced this document actually links them, so a default
 /// install never claims a component it does not contain — and a -Dfltk
 /// install names the LGPL-licensed library a consumer would otherwise miss.
-/// Only the FLTK series (1.3) the build probes for is recorded, because that
-/// is all the tree pins; the exact host version is the operator's package
-/// manager's record, not this inventory's.
+/// FLTK records the exact version its own headers declare (fltkVersion),
+/// read at configure from the layout findFltk selected. The series the probe
+/// accepts is still 1.3, but the inventory names the library that linked:
+/// recording only the series would let a 1.3.8 host and a 1.3.9 host ship
+/// byte-identical SBOMs for different libraries. Wasmer has no version
+/// macro in the header this build preflights, so it stays unrecorded.
 ///
 /// No timestamp and no serial number: the byte-identical rebuild gate compares
 /// two builds of one commit, and a generated identity would differ between
@@ -482,7 +526,7 @@ const sbom_websocket_sha256 = [_][]const u8{
 /// the one build.zig.zon asks for. tests/check.sh refuses to run the gate on
 /// any other version, so a rebuild only reproduces the artifact when the two
 /// agree, and the inventory is what tells a consumer whether it does.
-fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: bool) void {
+fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: bool, fltk_exact_version: ?[]const u8) void {
     const zon = @embedFile("build.zig.zon");
     if (std.mem.find(u8, zon, sbom_toml_commit) == null) {
         std.log.err("build.zig.zon no longer pins zig-toml at {s}; update sbom_toml_commit and the SBOM in build.zig", .{sbom_toml_commit});
@@ -494,6 +538,10 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
     if (std.mem.find(u8, zon, "toml-" ++ sbom_toml_version ++ "-") == null) {
         std.log.err("build.zig.zon no longer resolves zig-toml {s}; update sbom_toml_version and the SBOM in build.zig", .{sbom_toml_version});
         @panic("SBOM dependency version is stale");
+    }
+    if (std.mem.find(u8, zon, sbom_toml_hash) == null) {
+        std.log.err("build.zig.zon no longer pins zig-toml hash {s}; update sbom_toml_hash and the SBOM in build.zig", .{sbom_toml_hash});
+        @panic("SBOM dependency hash is stale");
     }
 
     var vendored_vanjs: [32]u8 = undefined;
@@ -524,7 +572,10 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
     const toml_ref = "pkg:github/sam701/zig-toml@" ++ sbom_toml_commit;
     const vanjs_ref = "pkg:npm/vanjs";
     const websocket_ref = "pkg:pypi/websocket-client@" ++ sbom_websocket_version;
-    const fltk_ref = "pkg:generic/fltk@1.3";
+    const fltk_version = fltk_exact_version orelse "1.3";
+    // Runtime purl: fltk_version comes from the host headers at configure,
+    // so the ref (and every fragment naming it) is formatted, not concatted.
+    const fltk_ref = std.fmt.allocPrint(b.allocator, "pkg:generic/fltk@{s}", .{fltk_version}) catch @panic("out of memory");
     const wasmer_ref = "pkg:generic/wasmer";
 
     // The system-library components and the dependency edges that name them:
@@ -535,26 +586,31 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
     // component follows it, and the zine edge lists a system ref exactly when
     // that component is present. FLTK is LGPL-2.0-or-later with a
     // static-linking exception (its own license text,
-    // /usr/share/doc/libfltk1.3-dev/copyright on Debian); only the 1.3 series
-    // is recorded because that is all the build probes for, and Wasmer's
-    // license is not recorded in-tree, so it stays NOASSERTION rather than a
-    // guess.
-    const fltk_component =
-        "    {\n" ++
-        "      \"type\": \"library\",\n" ++
-        "      \"bom-ref\": \"" ++ fltk_ref ++ "\",\n" ++
-        "      \"name\": \"fltk\",\n" ++
-        "      \"version\": \"1.3\",\n" ++
-        "      \"purl\": \"" ++ fltk_ref ++ "\",\n" ++
-        "      \"licenses\": [ { \"license\": { \"id\": \"LicenseRef-FLTK\" } } ],\n" ++
-        "      \"externalReferences\": [\n" ++
-        "        { \"type\": \"website\", \"url\": \"https://www.fltk.org\" }\n" ++
-        "      ],\n" ++
-        "      \"properties\": [\n" ++
-        "        { \"name\": \"zine:consumer\", \"value\": \"src/gui/fltk_bridge.cpp (only under -Dfltk)\" },\n" ++
-        "        { \"name\": \"zine:unpinnedSystemDependency\", \"value\": \"true\" }\n" ++
-        "      ]\n" ++
-        "    }" ++ (if (include_wasmer) ",\n" else "\n");
+    // /usr/share/doc/libfltk1.3-dev/copyright on Debian), so the SPDX id
+    // names the LGPL grant a scanner keys on and a LicenseRef carries the
+    // exception itself; Wasmer's license is not recorded in-tree, so it
+    // stays NOASSERTION rather than a guess.
+    // Runtime formatting throughout: fltk_ref and fltk_version are
+    // configure-time values, so the component cannot be a comptime concat.
+    const fltk_component = std.fmt.allocPrint(
+        b.allocator,
+        "    {{\n" ++
+            "      \"type\": \"library\",\n" ++
+            "      \"bom-ref\": \"{s}\",\n" ++
+            "      \"name\": \"fltk\",\n" ++
+            "      \"version\": \"{s}\",\n" ++
+            "      \"purl\": \"{s}\",\n" ++
+            "      \"licenses\": [ {{ \"license\": {{ \"id\": \"LGPL-2.0-or-later\" }} }}, {{ \"expression\": \"LicenseRef-FLTK-static-linking-exception\" }} ],\n" ++
+            "      \"externalReferences\": [\n" ++
+            "        {{ \"type\": \"website\", \"url\": \"https://www.fltk.org\" }}\n" ++
+            "      ],\n" ++
+            "      \"properties\": [\n" ++
+            "        {{ \"name\": \"zine:consumer\", \"value\": \"src/gui/fltk_bridge.cpp (only under -Dfltk)\" }},\n" ++
+            "        {{ \"name\": \"zine:unpinnedSystemDependency\", \"value\": \"true\" }}\n" ++
+            "      ]\n" ++
+            "    }}{s}",
+        .{ fltk_ref, fltk_version, fltk_ref, if (include_wasmer) ",\n" else "\n" },
+    ) catch @panic("out of memory");
     const wasmer_component =
         "    {\n" ++
         "      \"type\": \"library\",\n" ++
@@ -570,11 +626,13 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
         "        { \"name\": \"zine:unpinnedSystemDependency\", \"value\": \"true\" }\n" ++
         "      ]\n" ++
         "    }\n";
-    const zine_edge =
-        "    { \"ref\": \"" ++ zine_ref ++ "\", \"dependsOn\": [ \"" ++ toml_ref ++ "\", \"" ++ vanjs_ref ++ "\"" ++
-        (if (include_fltk) ", \"" ++ fltk_ref ++ "\"" else "") ++
-        (if (include_wasmer) ", \"" ++ wasmer_ref ++ "\"" else "") ++
-        " ] },\n";
+    const zine_edge = blk: {
+        const head = "    { \"ref\": \"" ++ zine_ref ++ "\", \"dependsOn\": [ \"" ++ toml_ref ++ "\", \"" ++ vanjs_ref ++ "\"";
+        if (include_fltk) {
+            break :blk std.fmt.allocPrint(b.allocator, "{s}, \"{s}\"{s} ] }},\n", .{ head, fltk_ref, if (include_wasmer) ", \"" ++ wasmer_ref ++ "\"" else "" }) catch @panic("out of memory");
+        }
+        break :blk std.fmt.allocPrint(b.allocator, "{s}{s} ] }},\n", .{ head, if (include_wasmer) ", \"" ++ wasmer_ref ++ "\"" else "" }) catch @panic("out of memory");
+    };
 
     const document =
         "{\n" ++
@@ -605,6 +663,9 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
         "      \"version\": \"" ++ sbom_toml_version ++ "\",\n" ++
         "      \"purl\": \"" ++ toml_ref ++ "\",\n" ++
         "      \"licenses\": [ { \"license\": { \"id\": \"MIT\" } } ],\n" ++
+        "      \"hashes\": [\n" ++
+        "        { \"alg\": \"SHA-256\", \"content\": \"" ++ sbom_toml_hash ++ "\" }\n" ++
+        "      ],\n" ++
         "      \"externalReferences\": [\n" ++
         "        { \"type\": \"vcs\", \"url\": \"https://github.com/sam701/zig-toml\" },\n" ++
         "        { \"type\": \"distribution\", \"url\": \"https://github.com/sam701/zig-toml/archive/" ++ sbom_toml_commit ++ ".tar.gz\" }\n" ++
@@ -661,25 +722,29 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
         "        { \"name\": \"zine:consumer\", \"value\": \"tests/test_msvc_cli.sh\" },\n" ++
         "        { \"name\": \"zine:manifest\", \"value\": \"tests/requirements.txt\" }\n" ++
         "      ]\n" ++
-        "    }" ++ (if (include_fltk or include_wasmer) ",\n" else "\n") ++
-        // System libraries, present only in a build that links them; see
-        // fltk_component / wasmer_component above for how each block reads.
-        (if (include_fltk) fltk_component else "") ++
-        (if (include_wasmer) wasmer_component else "") ++
-        "  ],\n" ++
-        "  \"dependencies\": [\n" ++
-        zine_edge ++
-        "    { \"ref\": \"" ++ toml_ref ++ "\", \"dependsOn\": [] },\n" ++
-        "    { \"ref\": \"" ++ vanjs_ref ++ "\", \"dependsOn\": [] },\n" ++
-        "    { \"ref\": \"" ++ websocket_ref ++ "\", \"dependsOn\": [] }" ++
-        (if (include_fltk) ",\n    { \"ref\": \"" ++ fltk_ref ++ "\", \"dependsOn\": [] }" else "") ++
-        (if (include_wasmer) ",\n    { \"ref\": \"" ++ wasmer_ref ++ "\", \"dependsOn\": [] }" else "") ++
-        "\n" ++
-        "  ]\n" ++
-        "}\n";
+        "    }" ++ (if (include_fltk or include_wasmer) ",\n" else "\n");
+    // System libraries, present only in a build that links them; see
+    // fltk_component / wasmer_component above for how each block reads.
+    // The tail joins the comptime document head to the runtime fragments
+    // (fltk_component, zine_edge, the FLTK dependency line) with the
+    // allocator, because ++ on a runtime slice is a comptime error.
+    const fltk_dep = if (include_fltk)
+        std.fmt.allocPrint(b.allocator, ",\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}", .{fltk_ref}) catch @panic("out of memory")
+    else
+        "";
+    const rest = std.fmt.allocPrint(b.allocator, "  ],\n  \"dependencies\": [\n{s}    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}{s}{s}\n  ]\n}}\n", .{
+        zine_edge,                                                                                     toml_ref, vanjs_ref, websocket_ref, fltk_dep,
+        if (include_wasmer) ",\n    { \"ref\": \"" ++ wasmer_ref ++ "\", \"dependsOn\": [] }" else "",
+    }) catch @panic("out of memory");
+    const document_full = std.fmt.allocPrint(b.allocator, "{s}{s}{s}{s}", .{
+        document,
+        if (include_fltk) fltk_component else "",
+        if (include_wasmer) wasmer_component else "",
+        rest,
+    }) catch @panic("out of memory");
 
     const generated = b.addWriteFiles();
-    const document_path = generated.add("zine.cdx.json", document);
+    const document_path = generated.add("zine.cdx.json", document_full);
     const install_document = b.addInstallFileWithDir(document_path, .prefix, "share/zine/sbom/zine.cdx.json");
     b.getInstallStep().dependOn(&install_document.step);
     const sbom_step = b.step("sbom", "Write the CycloneDX SBOM to the install prefix");
@@ -747,14 +812,15 @@ pub fn build(b: *std.Build) void {
             // license text alongside it keeps the attribution grant traceable.
             const van_license = b.addInstallFileWithDir(b.path("src/gui/van.LICENSE"), .prefix, "share/licenses/zine/van.LICENSE");
             b.getInstallStep().dependOn(&van_license.step);
+            const fltk_exact = if (use_fltk and fltk != null) fltkVersion(b, fltk.?) else null;
             if (use_fltk and fltk != null and build_host_early) {
-                addSbom(b, true, true);
+                addSbom(b, true, true, fltk_exact);
             } else if (use_fltk and fltk != null) {
-                addSbom(b, true, false);
+                addSbom(b, true, false, fltk_exact);
             } else if (build_host_early) {
-                addSbom(b, false, true);
+                addSbom(b, false, true, null);
             } else {
-                addSbom(b, false, false);
+                addSbom(b, false, false, null);
             }
         }
 
