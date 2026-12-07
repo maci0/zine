@@ -339,3 +339,73 @@ test "rasterizer: pixelIndex rejects non-finite and out-of-range coordinates" {
     try testing.expectEqual(@as(?i32, -5), pixelIndex(-4.2, false));
     try testing.expectEqual(@as(?i32, -4), pixelIndex(-4.7, true));
 }
+
+/// Bit-equality: sign of zero matters, any NaN equals any NaN.
+fn expectBitsEqual(expected: f32, actual: f32) !void {
+    if (std.math.isNan(expected) and std.math.isNan(actual)) return;
+    const e: u32 = @bitCast(expected);
+    const a: u32 = @bitCast(actual);
+    if (e != a) {
+        std.debug.print("expected bits 0x{x:0>8} ({d}), got 0x{x:0>8} ({d})\n", .{ e, expected, a, actual });
+        return error.TestUnexpectedResult;
+    }
+}
+
+/// Scalar reference for transformVec4: column dots summed left-to-right.
+fn transformVec4Scalar(m: [16]f32, v: [4]f32) [4]f32 {
+    var r: [4]f32 = undefined;
+    for (0..4) |col| {
+        const p = [4]f32{ v[0] * m[col], v[1] * m[4 + col], v[2] * m[8 + col], v[3] * m[12 + col] };
+        r[col] = p[0] + p[1] + p[2] + p[3];
+    }
+    return r;
+}
+
+fn randomF32(rnd: std.Random) f32 {
+    return @bitCast((rnd.uintLessThan(u32, 2) << 31) |
+        ((0x20 + rnd.uintLessThan(u32, 0xA0)) << 23) |
+        rnd.uintLessThan(u32, 1 << 23));
+}
+
+test "transformVec4: bit-identical to scalar reference on random and edge inputs" {
+    var prng = std.Random.DefaultPrng.init(0xCAFE);
+    const rnd = prng.random();
+    for (0..2000) |_| {
+        var m: [16]f32 = undefined;
+        var v_arr: [4]f32 = undefined;
+        for (&m) |*x| x.* = randomF32(rnd);
+        for (&v_arr) |*x| x.* = randomF32(rnd);
+        const v: Vec4 = v_arr;
+        const got = transformVec4(m, v);
+        const want = transformVec4Scalar(m, v_arr);
+        inline for (0..4) |i| try expectBitsEqual(want[i], got[i]);
+    }
+
+    const edge_m: [16]f32 = .{
+        0,                      -0.0,                    1,                 -1,
+        std.math.inf(f32),      -std.math.inf(f32),      std.math.nan(f32), @bitCast(@as(u32, 1)),
+        std.math.floatMax(f32), -std.math.floatMax(f32), 1e20,              1e-20,
+        0,                      1,                       -1,                0,
+    };
+    const edge_v: [4]f32 = .{ std.math.nan(f32), -0.0, 1e20, 1 };
+    {
+        const got = transformVec4(edge_m, edge_v);
+        const want = transformVec4Scalar(edge_m, edge_v);
+        inline for (0..4) |i| try expectBitsEqual(want[i], got[i]);
+    }
+    // Identity through the scalar reference (a -0 lane sums to +0, so
+    // identity is numeric here, not bitwise, on signed-zero inputs).
+    {
+        const v_arr: [4]f32 = .{ 1.5, -0.0, 0, -2.5 };
+        const got = transformVec4(state.identity_4x4, v_arr);
+        const want = transformVec4Scalar(state.identity_4x4, v_arr);
+        inline for (0..4) |i| try expectBitsEqual(want[i], got[i]);
+    }
+}
+
+test "transformVec4: reassociation-sensitive dot keeps scalar order" {
+    // Products 1e20, 1, -1e20, 1 in lane 0: scalar order gives 1, pairwise 0.
+    const m: [16]f32 = .{ 1, 0, 0, 0, 1, 0, 0, 0, -1, 0, 0, 0, 1, 0, 0, 0 };
+    const got = transformVec4(m, .{ 1e20, 1, 1e20, 1 });
+    try expectBitsEqual(@as(f32, 1), got[0]);
+}
