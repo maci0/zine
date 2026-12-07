@@ -11,6 +11,16 @@ const menuBar = document.getElementById('menu-bar');
 const dialogOverlay = document.getElementById('dialog-overlay');
 const mainWindow = document.getElementById('main-window');
 
+// Chrome wiring lives here, not in inline handlers, so CSP can drop unsafe-inline.
+document.getElementById('minimize-button').addEventListener('click', () => minimizeWindow());
+document.getElementById('maximize-button').addEventListener('click', () => maximizeWindow());
+document.getElementById('close-button').addEventListener('click', () => closeWindow());
+document.getElementById('dialog-close-button').addEventListener('click', () => closeDialog());
+document.getElementById('tray-volume').addEventListener('click', (e) => toggleVolumePopup(e));
+document.getElementById('volume-slider').addEventListener('input', (e) => onVolumeSliderChange(e.target.value));
+document.getElementById('volume-mute').addEventListener('change', (e) => onMuteToggle(e.target.checked));
+for (const id of ['asset-van', 'asset-app']) { const el = document.getElementById(id); if (el) el.addEventListener('error', () => { statusEl.textContent = 'Failed to load ' + el.dataset.name + '. Reload the page to try again.'; statusEl.classList.add('error'); statusEl.style.display = 'block'; }); }
+
 // The host status line has no window of its own, so a message that only
 // matters for a moment goes away on a timer. That timer must not outlive its
 // own text: a disconnect or a load failure replaces the message, and a
