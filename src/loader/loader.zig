@@ -380,14 +380,10 @@ fn patchImport(
         const compat_thunks = @import("../x86/compat_thunks.zig");
         if (exp.is_data) {
             // Data export: copy into pool so guest has a <4GB address
-            if (exp.addr <= 0xFFFFFFFF) {
+            if (exp.addr <= 0xFFFFFFFF or exp.data_size == 0) {
                 first_thunk.* = @truncate(exp.addr);
-            } else if (exp.data_size > 0) {
-                if (compat_thunks.allocData(@ptrFromInt(exp.addr), exp.data_size)) |addr32| {
-                    first_thunk.* = addr32;
-                } else {
-                    first_thunk.* = @truncate(exp.addr);
-                }
+            } else if (compat_thunks.allocData(@ptrFromInt(exp.addr), exp.data_size)) |addr32| {
+                first_thunk.* = addr32;
             } else {
                 first_thunk.* = @truncate(exp.addr);
             }

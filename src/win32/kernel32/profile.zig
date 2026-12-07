@@ -2,7 +2,6 @@ const std = @import("std");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
-const kernel32_mem = @import("mem.zig");
 const w32cc = @import("../calling_convention.zig");
 const text_utils = @import("../../text_utils.zig");
 

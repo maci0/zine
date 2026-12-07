@@ -289,31 +289,25 @@ pub fn main(init: std.process.Init) !void {
                 const next_slash = std.mem.findScalar(u8, rest, '/') orelse rest.len;
                 break :blk if (colon < next_slash) colon + 1 else null;
             };
+            var converted: ?[]const u8 = null;
+            var win_buf: [1024]u8 = undefined;
             if (opt_value_colon) |colon_idx| {
                 // Convert the value after ':' if it is an absolute POSIX path;
                 // otherwise pass the option through unchanged.
                 const value = arg[colon_idx + 1 ..];
                 if (value.len > 0 and value[0] == '/') {
-                    var win_buf: [1024]u8 = undefined;
                     const win_len = try path_utils.posixToWin32(value, &win_buf);
                     if (win_len > 0) {
-                        const joined = try allocator.print("{s}{s}", .{ arg[0 .. colon_idx + 1], win_buf[0..win_len] });
-                        try app_args.append(allocator, try allocator.dupeSentinel(u8, joined, 0));
-                        continue;
+                        converted = try allocator.print("{s}{s}", .{ arg[0 .. colon_idx + 1], win_buf[0..win_len] });
                     }
                 }
-                try app_args.append(allocator, try allocator.dupeSentinel(u8, arg, 0));
             } else if (is_posix_path) {
-                var win_buf: [1024]u8 = undefined;
                 const win_len = try path_utils.posixToWin32(arg, &win_buf);
                 if (win_len > 0) {
-                    try app_args.append(allocator, try allocator.dupeSentinel(u8, win_buf[0..win_len], 0));
-                } else {
-                    try app_args.append(allocator, try allocator.dupeSentinel(u8, arg, 0));
+                    converted = win_buf[0..win_len];
                 }
-            } else {
-                try app_args.append(allocator, try allocator.dupeSentinel(u8, arg, 0));
             }
+            try app_args.append(allocator, try allocator.dupeSentinel(u8, converted orelse arg, 0));
         }
     }
 

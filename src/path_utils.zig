@@ -1153,10 +1153,9 @@ fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8
     const fd: isize = @bitCast(open_rc);
     if (fd < 0) return null;
 
+    defer _ = linux.close(@intCast(fd));
+
     var ent_buf: [4096]u8 align(8) = undefined;
-    var matched_name: [256]u8 = undefined;
-    var matched_len: usize = 0;
-    var matched = false;
     while (true) {
         const n_rc = linux.getdents64(@intCast(fd), &ent_buf, ent_buf.len);
         const n: isize = @bitCast(n_rc);
@@ -1172,31 +1171,25 @@ fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8
             const name = std.mem.sliceTo(ent_buf[pos + @offsetOf(linux.dirent64, "name") .. rec_end], 0);
             pos = rec_end;
             if (filenameEqlIgnoreCase(name, filename)) {
-                @memcpy(matched_name[0..name.len], name);
-                matched_len = name.len;
-                matched = true;
-                break;
+                // Copy straight into `buf`: the on-disk name keeps its own
+                // byte length (an NFD query and the NFC name on disk differ
+                // in length), and an intermediate fixed-size name buffer
+                // would overflow on a fold-equal name longer than it.
+                if (found_slash) {
+                    const total = dir_len + 1 + name.len;
+                    if (total > buf.len) return null;
+                    @memcpy(buf[0..dir_len], dir_buf[0..dir_len]);
+                    buf[dir_len] = '/';
+                    @memcpy(buf[dir_len + 1 .. total], name);
+                    return buf[0..total];
+                }
+                if (name.len > buf.len) return null;
+                @memcpy(buf[0..name.len], name);
+                return buf[0..name.len];
             }
         }
-        if (matched) break;
     }
-    _ = linux.close(@intCast(fd));
-    if (!matched) return null;
-
-    // The matched name keeps its own byte length: an NFD query and the NFC
-    // name on disk differ in length, and copying the query length would
-    // truncate the name or read stale bytes past it.
-    if (found_slash) {
-        const total = dir_len + 1 + matched_len;
-        if (total > buf.len) return null;
-        @memcpy(buf[0..dir_len], dir_buf[0..dir_len]);
-        buf[dir_len] = '/';
-        @memcpy(buf[dir_len + 1 .. total], matched_name[0..matched_len]);
-        return buf[0..total];
-    }
-    if (matched_len > buf.len) return null;
-    @memcpy(buf[0..matched_len], matched_name[0..matched_len]);
-    return buf[0..matched_len];
+    return null;
 }
 
 test "case-insensitive resolution includes parent directories" {
