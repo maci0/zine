@@ -78,11 +78,31 @@ pub fn closeFile(file: std.Io.File) void {
     file.close(runtime.io());
 }
 
+/// Guest-visible stat with simulated timestamps under a virtual clock.
+/// A replay installs `ZINE_VIRTUAL_CLOCK_NS` so GetTickCount reads a fixed
+/// cursor; if file stamps still came from the host, the same guest run
+/// would read different FILETIME values on every execution and could not
+/// replay byte-for-byte. Under a virtual clock every stamp is the clock's
+/// current (advancing) reading and the file index is a fixed constant, so
+/// two sims of one run see identical metadata. Without a virtual clock the
+/// host stat is returned unchanged, so normal runs keep real file times.
+pub fn guestStat(stat_in: std.Io.File.Stat) std.Io.File.Stat {
+    if (!runtime.useVirtualClock()) return stat_in;
+    var out = stat_in;
+    const now: i96 = @intCast(runtime.nanoTimestamp());
+    out.atime = .{ .nanoseconds = now };
+    out.mtime = .{ .nanoseconds = now };
+    out.ctime = .{ .nanoseconds = now };
+    out.inode = 1;
+    return out;
+}
+
 pub fn statFile(file: std.Io.File) ?std.Io.File.Stat {
-    if (comptime builtin.target.os.tag == .linux) {
-        return posix_fs.fstatFdLinux(file.handle);
-    }
-    return file.stat(runtime.io()) catch null;
+    const raw = if (comptime builtin.target.os.tag == .linux)
+        posix_fs.fstatFdLinux(file.handle)
+    else
+        file.stat(runtime.io()) catch null;
+    return if (raw) |s| guestStat(s) else null;
 }
 
 /// Raw setLength (ftruncate) on Linux; std.Io elsewhere.
@@ -189,7 +209,8 @@ pub fn access(win32_path: []const u8, mode: i32) i32 {
 pub fn stat(win32_path: []const u8) ?std.Io.File.Stat {
     var ntz_buf: [1025]u8 = undefined;
     const ntz = nullTerminate(win32_path, &ntz_buf) orelse return null;
-    return posix_fs.stat(ntz);
+    const raw = posix_fs.stat(ntz) orelse return null;
+    return guestStat(raw);
 }
 
 /// Delete a file given a Win32 path. Returns true on success.
@@ -343,4 +364,41 @@ fn nullTerminate(s: []const u8, buf: *[1025]u8) ?[*:0]const u8 {
     @memcpy(buf[0..s.len], s);
     buf[s.len] = 0;
     return @ptrCast(buf);
+}
+
+test "guestStat: virtual clock replaces host stamps and inode, host mode passes through" {
+    const testing = std.testing;
+    const raw: std.Io.File.Stat = .{
+        .inode = 987654,
+        .nlink = 1,
+        .size = 12,
+        .permissions = .fromMode(0o644),
+        .kind = .file,
+        .mtime = .{ .nanoseconds = 111 },
+        .atime = .{ .nanoseconds = 222 },
+        .ctime = .{ .nanoseconds = 333 },
+        .block_size = 4096,
+    };
+    // Host mode: unchanged, so a normal run keeps real file times.
+    runtime.useHostClock();
+    try std.testing.expectEqual(raw, guestStat(raw));
+
+    // Virtual mode: stamps come from the simulated clock and the inode is
+    // a fixed constant. Two runs of the same guest calls then see identical
+    // metadata, which is what a byte-for-byte replay needs; the host's
+    // atime/ctime/inode would differ on every execution.
+    defer runtime.useHostClock();
+    var vc = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 1_000_000 };
+    runtime.installVirtualClock(&vc);
+    const first = guestStat(raw);
+    try testing.expectEqual(@as(u64, 1), first.inode);
+    try testing.expectEqual(@as(i96, 1_700_000_000_000_000_000), first.mtime.nanoseconds);
+    try testing.expectEqual(first.mtime.nanoseconds, first.ctime.nanoseconds);
+    try testing.expectEqual(12, first.size);
+
+    // Restarting the clock restarts the stamps: replay is byte-identical.
+    runtime.useHostClock();
+    var vc2 = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 1_000_000 };
+    runtime.installVirtualClock(&vc2);
+    try testing.expectEqual(first.mtime.nanoseconds, guestStat(raw).mtime.nanoseconds);
 }

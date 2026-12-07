@@ -97,6 +97,10 @@ pub fn main(init: std.process.Init) !void {
         runtime.installConfiguredClock(start_ns, config.clock.step_ns);
         log.info("virtual clock: first read {d} ns, {d} ns per read", .{ start_ns, config.clock.step_ns });
     }
+    if (config.guest_seed) |seed| {
+        runtime.installGuestSeed(seed);
+        log.info("guest seed: {d} (0x{x})", .{ seed, seed });
+    }
 
     if (config.diagnostics.trace) {
         trace.enable_tracing = true;
@@ -203,6 +207,7 @@ pub fn main(init: std.process.Init) !void {
                 \\                      epoch; unset uses the host clock
                 \\  ZINE_CLOCK_STEP_NS  Guest clock advance per read, ns
                 \\                      (default: 1000000; needs ZINE_VIRTUAL_CLOCK_NS)
+                \\  ZINE_SEED             Seed every guest-visible random draw (UuidCreate) from one stream; unset keeps host secure randomness
                 \\
                 \\Examples:
                 \\  wasmtime --dir=. zine.wasm32.wasm -- myapp.exe

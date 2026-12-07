@@ -306,6 +306,38 @@ if [[ "$expected_version" == zine\ * ]]; then
     fi
     cmp "$workdir/expected" "$workdir/stdout"
     grep -q 'virtual clock: first read 1700000000000000000 ns' "$workdir/stderr"
+
+    # The guest seed is validated on every build like the virtual clock: a
+    # malformed seed must not silently replay a different run.
+    for value in '' -1 1e9 seed; do
+        if [[ "$1" == wasmtime ]]; then
+            seed_cmd=("$1" "$2" --env "ZINE_SEED=$value" "${@:3}")
+        else
+            seed_cmd=(env "ZINE_SEED=$value" "$@")
+        fi
+        status=0
+        timeout 60 "${seed_cmd[@]}" --version >"$workdir/stdout" 2>"$workdir/stderr" || status=$?
+        if [[ "$status" != 2 || -s "$workdir/stdout" ]]; then
+            printf 'ZINE_SEED=<%s> must exit with status 2 and no stdout (got %s)\n' "$value" "$status" >&2
+            exit 1
+        fi
+        grep -q 'Error: ZINE_SEED must be' "$workdir/stderr"
+        grep -q "Try 'zine --help'" "$workdir/stderr"
+    done
+    if [[ "$1" == wasmtime ]]; then
+        seed_cmd=("$1" "$2" --env ZINE_SEED=42 "${@:3}")
+    else
+        seed_cmd=(env ZINE_SEED=42 "$@")
+    fi
+    status=0
+    timeout 60 "${seed_cmd[@]}" --version >"$workdir/stdout" 2>"$workdir/stderr" || status=$?
+    if [[ "$status" != 0 ]]; then
+        printf 'ZINE_SEED must be accepted (got %s)\n' "$status" >&2
+        cat "$workdir/stderr" >&2
+        exit 1
+    fi
+    cmp "$workdir/expected" "$workdir/stdout"
+    grep -q 'guest seed: 42 (0x2a)' "$workdir/stderr"
 fi
 
 if [[ "$expected_version" == zine-host\ * ]]; then
