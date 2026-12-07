@@ -943,8 +943,7 @@ pub fn gethostbyname(name: usize) callconv(w32cc.WINAPI) usize {
         return fillHostent("localhost", .{ 127, 0, 0, 1 });
     }
 
-    // Real DNS resolution (native only), via the HostName lookup the TODO
-    // above named: validate with HostName.init, then drain a bounded
+    // Real DNS resolution (native only): validate with HostName.init, then drain a bounded
     // LookupResult queue (the shape HostName.connectMany uses in std) and
     // take the first IPv4 address. WASM has no netLookup vtable entry, so
     // this stays native-only; failure returns null like the dotted-IP miss.

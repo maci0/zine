@@ -22,7 +22,7 @@ run.
 | WASM32 (wasmtime) | **128 PASS / 0 FAIL** | `SKIP_BUILD=1 ./tests/test_msvc_cli.sh --wasmtime` |
 | FLTK (x86_64, Xvfb) | **20 PASS / 0 FAIL** | `SKIP_BUILD=1 ./tests/fltk_smoke.sh` |
 
-Builds (Zig 0.16 — do **not** pass `--` between `zig build` and `-D` flags):
+Builds (Zig 0.17.1 — do **not** pass `--` between `zig build` and `-D` flags):
 
 ```
 zig build -Darch=x86        # native 32-bit interpreter, web backend → zine.x86
@@ -79,7 +79,7 @@ context menu are FLTK-verified manually under Xvfb.
 ## Implemented Windows GUI surface (web + FLTK backends)
 
 Both backends share one command/replay protocol (`src/gui/renderer.zig` +
-`gui/app.js` for web, `gui/fltk_ui.zig` + `gui/fltk_bridge.{h,cpp}` for FLTK);
+`src/gui/app.js` for web, `src/gui/fltk_ui.zig` + `src/gui/fltk_bridge.{h,cpp}` for FLTK);
 each Win32 message/control op is implemented once and rendered by both.
 
 - **Window & framebuffer** — CreateWindowExA/SetWindowPos/MoveWindow,
@@ -224,15 +224,16 @@ whole CLI suite (158/0), including LINK.EXE (ReadSymbolTable) and LIB.EXE
 - **Win32 API layers** — KERNEL32, MSVCRT, USER32, GDI32, NTDLL, COMDLG32,
   ADVAPI32 (registry via `registry.toml`), SHELL32, COMCTL32, SHLWAPI,
   DDRAW/D3D7, D3D8, DSOUND, DINPUT(8), WINMM, WS2_32/WSOCK32, OLEAUT32, MSS32,
-  MFC42 (dummy), IMAGEHLP, RPCRT4, and ~14 other stub or implemented DLL
-  modules. See `ARCHITECTURE.md` for the module map.
+  MFC42 (ordinal dummy stubs), IMAGEHLP, RPCRT4, and the remaining stub
+  modules (37 in total, mspdb60 WASM-only). See `ARCHITECTURE.md` for the module map.
 - **MSVC CLI toolchain** — CL, LINK, RC (incl. `NAME ICON "file.ico"` →
   RT_ICON + RT_GROUP_ICON), CVTRES, DUMPBIN, LIB, NMAKE, UNDNAME, EDITBIN,
   MIDL, MC, and more; `.bat`/`.cmd` wrappers (VCVARS32.BAT) parsed
   natively. See `CLI_STATUS.md`.
 - **PE loading** — imports/relocations, resource trees (dialogs, menus, icons,
   string tables, version), DLL mode (36 stub DLLs built as real Windows DLLs by
-  `zig build -Ddll=all`).
+  `zig build -Ddll=all`; the 37th embedded module, `mpr`, has no external DLL
+  entry point in `build.zig`).
 - **x86 core** — interpreter with decode cache, SSE/SSE2, x87 FPU, JIT
   x86→WASM compiler with end-to-end host execution (see the JIT section
   above).

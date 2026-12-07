@@ -8,7 +8,7 @@ No Windows installation, no Wine.
 ## What works
 
 - Full MSVC 6.0 toolchain: CL.EXE, LINK.EXE, RC.EXE, NMAKE.EXE, and 17 more utilities run to completion
-- 516 unit tests pass (1 skipped, 517 total) on the host with `zig build test`; the gate in
+- 616 unit tests pass (1 skipped, 617 total) on the host with `zig build test`; the gate in
   `tests/check.sh` adds the CLI suites on native x86 and x86_64
 - 158/128 integration checks on native/WASM, 20 FLTK smoke tests (these need guest
   binaries and are not part of `tests/check.sh`)
@@ -40,6 +40,7 @@ promise between versions, so a breaking change takes the next minor.
 
 #### Fixed
 
+- Documentation counts and toolchain references now match the tree: the unit-test total, the Zig line count, the `trace.addr()` call-site counts in the cross-boundary and phase-0 audits, and the Zig version named in `STATUS.md` and the 0.17 migration audit.
 - `CreateFile` `CREATE_NEW` now fails with `ERROR_FILE_EXISTS` over an existing file (exclusive create) and `TRUNCATE_EXISTING` fails with `ERROR_FILE_NOT_FOUND` over a missing one, instead of both silently opening or creating it; `GetTempFileName` with `uUnique=0` and CRT `tempnam` probe with exclusive create so a rerun never reissues a temp name left by an earlier run, and CRT `rename` refuses to overwrite an existing destination instead of replacing it.
 - Web UI diagnostics now name the connection: every WebUI and WebSocket log record carries the per-connection id handed out at accept (`client N`), so a failed handshake, a malformed frame and a failed file read from the same browser tab can be followed through one log; a failed broadcast registration and a failed handshake flush now log instead of being dropped silently. The `--profile` report's lines carry a `profiler:` prefix, so a captured log separates the report from the run's own records.
 - Case-insensitive name comparison now case-folds by code point (final sigma, capital sharp s, Kelvin and Angstrom signs, Armenian, Cherokee, and the astral Deseret/Osage/Adlam/Medefaidrin/Old Hungarian/Warang Citi pairs) instead of by UTF-16 leading surrogate, which had made two different astral letters sharing a surrogate compare equal. Comparisons also decompose both sides canonically, so an NFC name and its NFD spelling ("café.txt" from a guest, `café.txt` from a macOS-created file) match, and the ASCII-only lowercase filename fallbacks in the file stubs fold per code point through the same helper. The virtual current directory truncates on a code point boundary. Resource JSON emission replaces invalid UTF-8 bytes with U+FFFD instead of writing bytes no JSON parser accepts.
@@ -1196,6 +1197,6 @@ src/
   wasm_main.zig  WASM entry point
 ```
 
-~70K lines of Zig.
+~82K lines of Zig.
 
 See [`docs/`](docs/README.md) for the documentation index: memory layout, JIT strategy, native execution, and Win32 API coverage. `docs/THREAT_MODEL.md` records the attack surface, trust boundaries, and known gaps. The web UI's HTTP routes and WebSocket message types are specified in [`docs/WEB_UI_PROTOCOL.md`](docs/WEB_UI_PROTOCOL.md).

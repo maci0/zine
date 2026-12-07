@@ -468,12 +468,13 @@ as separate APIs (`FindFirstFileA`/`FindNextFileA` keep their own handle pool in
 
 Goal: Stubs use `[*]u8`, `*T`, `?[*:0]const u8` instead of `usize`. The comptime thunk handler auto-translates pointer types. All `trace.addr()` calls removed from stubs.
 
-Status: NOT fully done. 135 `trace.addr()` call sites remain across
+Status: NOT fully done. 153 `trace.addr()` call sites remain across
 `src/win32/` (concentrated in `kernel32/locale.zig`, `user32/message.zig`,
 `comdlg32/dialogs.zig`, `advapi32/registry.zig`, `kernel32/path.zig`/`mem.zig`,
-and the msvcrt modules below; count checked 2026-09-29). The other four sites
-in the tree are loader or entry-point code: 3 in `src/wasm_main.zig`, 1 in
-`src/loader/env.zig`, for 139 across `src/`.
+and the msvcrt modules below). The other sites
+in the tree are loader or entry-point code: 2 calls in `src/wasm_main.zig`
+(plus comment mentions), for 157 `trace.addr(` lines across `src/`
+including comment mentions in `shared.zig` and `env.zig`.
 Verify current counts with: `rg -c "trace\.addr\(" src/win32` (this counts
 lines, so it also counts the one mention in a `shared.zig` doc comment).
 
