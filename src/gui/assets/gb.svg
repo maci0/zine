@@ -1,7 +1,7 @@
 <svg viewBox="0 0 32 32" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">
   <!-- Game Boy cartridge, the shape Zine is usually pointed at. Surface
        colors follow the sys tokens in win2k.css; the button magenta is
-       --sys-cart-button, the one non-sys paint beside the accent. -->
+       sys-cart-button var, the one non-sys paint beside the accent. -->
   <rect x="6" y="1" width="20" height="30" fill="#808080" stroke="#404040" stroke-width="1"/>
   <path d="M7 2h18v1H7z" fill="#D4D0C8"/>
   <rect x="9" y="4" width="14" height="12" fill="#8BAC0F" stroke="#404040" stroke-width="1"/>
