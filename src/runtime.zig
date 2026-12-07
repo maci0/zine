@@ -326,19 +326,32 @@ fn hostMonoMilliTimestamp() i64 {
     return ts.toMilliseconds();
 }
 
+/// Nanoseconds on the host monotonic clock, without touching `std.Io`
+/// (see `hostMonoMilliTimestamp` for why the raw syscall matters here:
+/// guest RDTSC and timer deltas are read from inside the compat-mode
+/// dispatch handler, where TLS-based `std.Io.Timestamp.now` faults).
+/// Pairs with `hostMonoMilliTimestamp` (same clock, nanosecond grain).
+fn hostMonoNanoTimestampRaw() i128 {
+    if (comptime @import("builtin").target.os.tag == .linux) {
+        var ts: std.os.linux.timespec = .{ .sec = 0, .nsec = 0 };
+        _ = std.os.linux.clock_gettime(std.os.linux.CLOCK.MONOTONIC, &ts);
+        return @as(i128, ts.sec) * 1_000_000_000 + ts.nsec;
+    }
+    return std.Io.Timestamp.now(io(), .awake).nanoseconds;
+}
+
 /// Nanoseconds on the monotonic clock. Pairs with `monoMilliTimestamp`
 /// (same underlying clock); never comparable with `nanoTimestamp`.
 pub fn monoNanoTimestamp() i128 {
     if (virtualNow()) |ns| return ns;
-    const ts = std.Io.Timestamp.now(io(), .awake);
-    return ts.nanoseconds;
+    return hostMonoNanoTimestampRaw();
 }
 
 /// Elapsed time measured by the emulator itself (log timestamps, profiler).
 /// Always the host monotonic clock: instrumentation must not report the
 /// simulated time a guest asked for.
 pub fn hostMonoNanoTimestamp() i128 {
-    return std.Io.Timestamp.now(io(), .awake).nanoseconds;
+    return hostMonoNanoTimestampRaw();
 }
 
 /// Spin-based condition variable (see `Mutex` above for why we avoid
@@ -488,4 +501,21 @@ test "host clock: without a virtual clock the host clocks answer" {
     // sit well past 2001-01-01T00:00:00Z (978307200000 ms).
     const epoch_ms = milliTimestamp();
     try testing.expect(epoch_ms > 978_307_200_000);
+}
+
+test "host clock: milli and nano readings share one source" {
+    // The raw-syscall pair must agree within scheduling noise: a milli
+    // reading bracketed by nano readings stays between them (the nano
+    // reading floors to the milli one at the same instant), and the nano
+    // clock never steps backwards.
+    const n0 = hostMonoNanoTimestamp();
+    const m = hostMonoMilliTimestamp();
+    const n1 = hostMonoNanoTimestamp();
+    try testing.expect(n1 >= n0);
+    try testing.expect(@divFloor(n0, std.time.ns_per_ms) <= m);
+    try testing.expect(m <= @divFloor(n1, std.time.ns_per_ms));
+    // monoNanoTimestamp without a virtual clock is the same host clock.
+    const g0 = monoNanoTimestamp();
+    const g1 = monoNanoTimestamp();
+    try testing.expect(g1 >= g0);
 }

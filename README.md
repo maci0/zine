@@ -44,6 +44,10 @@ promise between versions, so a breaking change takes the next minor.
 
 ### Unreleased
 
+#### Performance
+
+- Native-call dispatch reads the 16-dword guest argument block with one address translation instead of sixteen per-dword bounds checks (`GuestMemory.readDwords`), and the nanosecond monotonic-clock readings (`monoNanoTimestamp`, `hostMonoNanoTimestamp`) use a raw `clock_gettime` on Linux like the millisecond form already did, instead of per-thread-TLS `std.Io.Timestamp.now` on the RDTSC/timer path. No guest-visible behavior changes.
+
 #### Fixed
 
 - The local test-dependency install documented in `AGENTS.md` and `CONTRIBUTING.md` now carries `--require-hashes`, so the sha256 pins in `tests/requirements.txt` are enforced locally as they are in CI instead of only when a reader passed the flag themselves; the SBOM's vendored VanJS entry now uses a `generic` purl instead of `npm`, since the repackaged bytes match no published npm artifact for a scanner to verify against.
