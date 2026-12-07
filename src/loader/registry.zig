@@ -14,6 +14,15 @@ const path_utils = @import("../path_utils.zig");
 const text_utils = @import("../text_utils.zig");
 const is_wasi = builtin.target.os.tag == .wasi;
 
+/// Size of the fold-key scratch for a name: `name.len * 3 + 1`, refusing a
+/// length whose triple would wrap `usize` (a 32-bit host wraps near 1.4 GiB;
+/// a guest-supplied DLL name that long would otherwise allocate a tiny
+/// buffer whose bounded fold silently truncates onto another module's key).
+fn foldKeyBufLen(name: []const u8) ?usize {
+    const scaled = std.math.mul(usize, name.len, 3) catch return null;
+    return std.math.add(usize, scaled, 1) catch return null;
+}
+
 /// Check if a file exists by trying to open it. Works on WASI (unlike Dir.access).
 fn fileExists(path: []const u8) bool {
     if (comptime builtin.target.os.tag == .linux) {
@@ -272,7 +281,7 @@ pub const Registry = struct {
     /// Loads a PE module by name (or path), searching through registered search paths.
     /// Returns the loaded Module or an error if not found.
     pub fn loadModule(self: *Registry, name: []const u8) !*Module {
-        const key_buf = try self.allocator.alloc(u8, name.len * 3 + 1);
+        const key_buf = try self.allocator.alloc(u8, foldKeyBufLen(name) orelse return error.NameTooLong);
         defer self.allocator.free(key_buf);
         const key = text_utils.foldKeyUtf8(name, key_buf);
 
@@ -283,7 +292,7 @@ pub const Registry = struct {
         var file_path: ?[]const u8 = null;
 
         if (std.mem.findScalar(u8, name, '/') != null or std.mem.findScalar(u8, name, '\\') != null) {
-            const fixed_path = try self.allocator.alloc(u8, name.len * 3 + 1);
+            const fixed_path = try self.allocator.alloc(u8, foldKeyBufLen(name) orelse return error.NameTooLong);
             defer self.allocator.free(fixed_path);
             @memcpy(fixed_path, name);
             std.mem.replaceScalar(u8, fixed_path, '\\', '/');
@@ -443,7 +452,7 @@ pub const Registry = struct {
             const mod = try Module.load(self.allocator, path);
             errdefer mod.deinit();
 
-            const mod_key_buf = try self.allocator.alloc(u8, mod.name.len * 3 + 1);
+            const mod_key_buf = try self.allocator.alloc(u8, foldKeyBufLen(mod.name) orelse return error.NameTooLong);
             errdefer self.allocator.free(mod_key_buf);
             const mod_key = text_utils.foldKeyUtf8(mod.name, mod_key_buf);
 
@@ -477,7 +486,7 @@ pub const Registry = struct {
     fn cachedFile(self: *Registry, path: []const u8) ?*Module {
         const base = std.fs.path.basename(path);
         if (base.len == 0) return null;
-        const key_buf = self.allocator.alloc(u8, base.len * 3 + 1) catch return null;
+        const key_buf = self.allocator.alloc(u8, foldKeyBufLen(base) orelse return null) catch return null;
         defer self.allocator.free(key_buf);
         const key = text_utils.foldKeyUtf8(base, key_buf);
         const mod = self.modules.get(key) orelse return null;
@@ -527,7 +536,7 @@ pub const Registry = struct {
 
     /// Resolves an export from a loaded PE module.
     pub fn getExport(self: *Registry, dll_name: []const u8, func_name: []const u8) ?usize {
-        const key_buf = self.allocator.alloc(u8, dll_name.len * 3 + 1) catch return null;
+        const key_buf = self.allocator.alloc(u8, foldKeyBufLen(dll_name) orelse return null) catch return null;
         defer self.allocator.free(key_buf);
         const key = text_utils.foldKeyUtf8(dll_name, key_buf);
 
@@ -587,6 +596,12 @@ test "registry: cachedFile reuses a mapping only for the same file" {
     try testing.expect(reg.cachedFile("other/game.dll") == null);
     try testing.expect(reg.cachedFile("bin/other.dll") == null);
     try testing.expect(reg.cachedFile("") == null);
+}
+
+test "registry: fold-key scratch size is triple-plus-one for ordinary names" {
+    try testing.expectEqual(@as(?usize, 1), foldKeyBufLen(""));
+    try testing.expectEqual(@as(?usize, 4), foldKeyBufLen("a"));
+    try testing.expectEqual(@as(?usize, 3 * "café.dll".len + 1), foldKeyBufLen("café.dll"));
 }
 
 test "registry: a module name differing only in non-ASCII case is one module" {

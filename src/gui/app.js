@@ -345,10 +345,11 @@ function showDialog(title, content, host = false) {
     setGuestText(gid('dialog-title'), title);
     gid('dialog-titlebar').classList.toggle('host', !!host);
 
+    // A string becomes a text node, never innerHTML: guest text must not parse as markup.
+    dialogContent.innerHTML = '';
     if (typeof content === 'string') {
-        dialogContent.innerHTML = content;
+        dialogContent.appendChild(document.createTextNode(content));
     } else {
-        dialogContent.innerHTML = '';
         dialogContent.appendChild(content);
     }
     indexControls(dialogContent);

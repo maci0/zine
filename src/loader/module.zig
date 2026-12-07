@@ -151,6 +151,15 @@ pub const Module = struct {
             try fileLengthLinux(file)
         else
             try file.length(runtime.io());
+        // A PE larger than the 32-bit guest address space cannot be mapped
+        // (its SizeOfImage is a u32); refusing before the allocation keeps a
+        // multi-gigabyte file from becoming a multi-gigabyte read on a host
+        // that could size it, and keeps `@intCast` from trapping on one that
+        // cannot widen it.
+        if (file_size > std.math.maxInt(u32)) {
+            log.err("Module.load: '{s}': file size {d} exceeds the 32-bit guest address space", .{ path, file_size });
+            return error.InvalidPELayout;
+        }
         const file_data = try allocator.alloc(u8, @intCast(file_size));
         errdefer allocator.free(file_data);
 
