@@ -629,16 +629,33 @@ test "lseek normalizes native errors and preserves file positions" {
     try std.testing.expectEqual(large_offset - 1, lseek(file.handle, -1, 1));
 }
 
-/// Creates a unidirectional data channel.
+/// Creates a unidirectional data channel. Both ends are close-on-exec:
+/// a guest pipe handed to CreateProcess must not leak into the child,
+/// where it would keep the pipe (and any port behind it) alive past
+/// its owner. Linux-only; other native targets keep plain pipe().
 pub fn pipe() ![2]std.posix.fd_t {
     var fds: [2]i32 = undefined;
-    const rc = std.os.linux.pipe(&fds);
-    if (rc != 0) return error.PipeFailed;
+    if (comptime builtin.target.os.tag == .linux) {
+        const rc = std.os.linux.pipe2(&fds, .{ .CLOEXEC = true });
+        const signed: isize = @bitCast(rc);
+        if (signed < 0) return error.PipeFailed;
+    } else {
+        const rc = std.os.linux.pipe(&fds);
+        if (@as(isize, @bitCast(rc)) < 0) return error.PipeFailed;
+    }
     return fds;
 }
 
-/// Duplicates a file descriptor.
+/// Duplicates a file descriptor, close-on-exec on Linux (see pipe()).
 pub fn dup(fd: std.posix.fd_t) !std.posix.fd_t {
+    if (comptime builtin.target.os.tag == .linux) {
+        // F_DUPFD_CLOEXEC picks the lowest free descriptor >= 0 with
+        // close-on-exec set (dup3 would need a chosen target fd).
+        const fcntl_rc = std.os.linux.fcntl(fd, std.os.linux.F.DUPFD_CLOEXEC, 0);
+        const signed: isize = @bitCast(fcntl_rc);
+        if (signed < 0) return error.DupFailed;
+        return @intCast(fcntl_rc);
+    }
     const rc = std.os.linux.dup(fd);
     const signed: isize = @bitCast(rc);
     if (signed < 0) return error.DupFailed;
