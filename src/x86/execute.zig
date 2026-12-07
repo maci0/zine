@@ -343,8 +343,6 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     // Call the native function through a generic function pointer.
     // Single lookup to get both calling convention and param count.
     const import_info = thunks.getImportInfo(target_addr);
-    var result: u32 = 0;
-
     // Stash the guest ESP/EBP so RaiseException can run WASM SEH handlers on
     // the app's own stack.
     if (comptime @import("../platform.zig").is_wasm) {
@@ -353,11 +351,8 @@ fn dispatchNativeCall(cpu: *Cpu) void {
         except_mod.seh_current_guest_ebp = cpu.ebp;
     }
 
-    if (import_info.is_cdecl) {
-        result = thunks.callNativeCdecl(target_addr, args);
-    } else {
-        result = thunks.callNativeByArity(target_addr, import_info.param_bytes, args);
-    }
+    const call = thunks.callStub(import_info.call_addr, import_info.conv, import_info.param_bytes, args, cpu.ecx);
+    const result = call.eax;
 
     // On WASM, an SEH handler that accepted sets a redirect — apply it to this
     // CPU instead of resuming at the import's return address (the handler's
@@ -376,9 +371,9 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     cpu.eax = result;
     cpu.eip = ret_addr;
 
-    // Adjust guest ESP for stdcall cleanup — the PE code expects the
-    // callee to have popped parameter bytes, but our cdecl call didn't.
-    const cleanup = import_info.param_bytes;
+    // Adjust guest ESP for callee cleanup: the PE code expects a stdcall or
+    // thiscall callee to have popped its stack parameters.
+    const cleanup = call.pop;
 
     if (trace.enable_tracing) {
         // Try to identify the function name for unresolved imports.
@@ -394,18 +389,14 @@ fn dispatchNativeCall(cpu: *Cpu) void {
             }
         }
         if (func_name) |name| {
-            trace.print("x86_execute: Native call to {X:0>8} [{s}] (cleanup={d} is_cdecl={}) ret={X}\n", .{ target_addr, name, cleanup, import_info.is_cdecl, result });
+            trace.print("x86_execute: Native call to {X:0>8} [{s}] (cleanup={d} conv={t}) ret={X}\n", .{ target_addr, name, cleanup, import_info.conv, result });
         } else {
-            trace.print("x86_execute: Native call to {X:0>8} (cleanup={d} is_cdecl={}) ret={X}\n", .{ target_addr, cleanup, import_info.is_cdecl, result });
+            trace.print("x86_execute: Native call to {X:0>8} (cleanup={d} conv={t}) ret={X}\n", .{ target_addr, cleanup, import_info.conv, result });
         }
     }
 
-    // For cdecl functions, the caller cleans up — the guest code will
-    // do `add esp, N` itself. We should NOT adjust ESP here.
-    // For stdcall, the callee cleans up — we must simulate that.
-    if (!import_info.is_cdecl) {
-        cpu.esp +%= cleanup;
-    }
+    // cdecl: the guest's own `add esp, N` cleans up, so `cleanup` is 0.
+    cpu.esp +%= cleanup;
 
     // On WASM, check if _initterm enqueued any guest init functions.
     // If so, build an x86 trampoline in guest memory to execute them.

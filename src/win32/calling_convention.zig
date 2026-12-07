@@ -18,6 +18,24 @@ pub const WINAPI: std.lang.CallingConvention = if (arch == .x86 or arch == .x86_
 else
     .c;
 
+/// How a built-in stub receives its arguments and who pops them.
+pub const Convention = enum {
+    /// Caller pops (MSVCRT, MSVCP free functions).
+    cdecl,
+    /// Callee pops (WINAPI).
+    stdcall,
+    /// `this` in ECX, callee pops the stack arguments (C++ members). The stub
+    /// declares `this` as its first parameter.
+    thiscall,
+};
+
+/// The convention dispatch uses for an import: thiscall when the export was
+/// registered as one, otherwise cdecl or stdcall by DLL and name.
+pub fn importConvention(dll: []const u8, name: []const u8, is_thiscall: bool) Convention {
+    if (is_thiscall) return .thiscall;
+    return if (isCdeclExport(dll, name)) .cdecl else .stdcall;
+}
+
 /// Fully implemented: USER32's variadic formatters use cdecl like the CRT.
 pub fn isCdeclExport(dll: []const u8, name: []const u8) bool {
     return std.ascii.eqlIgnoreCase(dll, "MSVCRT.dll") or std.ascii.startsWithIgnoreCase(dll, "MSVCP") or
@@ -31,4 +49,30 @@ test "only USER32 variadic formatters use caller stack cleanup" {
     try std.testing.expect(!isCdeclExport("user32.dll", "wvsprintfW"));
     try std.testing.expect(!isCdeclExport("other.dll", "wsprintfA"));
     try std.testing.expect(isCdeclExport("msvcrt.dll", "sprintf"));
+}
+
+/// True when `name` is an MSVC-decorated non-static member function with the
+/// __thiscall convention: after the qualified name's `@@` comes a member
+/// access code (private, protected or public; plain or virtual), the `this`
+/// cv-qualifier (A-D) and the convention code E.
+pub fn isThiscallName(name: []const u8) bool {
+    if (name.len == 0 or name[0] != '?') return false;
+    var i: usize = 0;
+    while (std.mem.findPos(u8, name, i, "@@")) |at| : (i = at + 1) {
+        const rest = name[at + 2 ..];
+        if (rest.len >= 3 and std.mem.findScalar(u8, "ABEFIJMNQRUV", rest[0]) != null and
+            rest[1] >= 'A' and rest[1] <= 'D' and rest[2] == 'E') return true;
+    }
+    return false;
+}
+
+test "member functions decode as thiscall, free and static functions do not" {
+    try std.testing.expect(isThiscallName("??0ostrstream@std@@QAE@PADHH@Z"));
+    try std.testing.expect(isThiscallName("??1ostrstream@std@@UAE@XZ"));
+    try std.testing.expect(isThiscallName("??6?$basic_ostream@DU?$char_traits@D@std@@@std@@QAEAAV01@K@Z"));
+    try std.testing.expect(isThiscallName("?find@?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QBEIPBDI@Z"));
+    try std.testing.expect(!isThiscallName("??6std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@0@AAV10@PBD@Z"));
+    try std.testing.expect(!isThiscallName("?setw@std@@YA?AU?$_Smanip@H@1@H@Z"));
+    try std.testing.expect(!isThiscallName("?_Fpz@std@@3_JB"));
+    try std.testing.expect(!isThiscallName("strlen"));
 }

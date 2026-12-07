@@ -75,6 +75,26 @@ pub fn register(environment: *env.Environment) !void {
     // --- _Lockit ---
     try environment.addBuiltinExportComptime(m, "??0_Lockit@std@@QAE@XZ", stub_noop_thiscall);
     try environment.addBuiltinExportComptime(m, "??1_Lockit@std@@QAE@XZ", stub_noop_thiscall);
+
+    // --- ostrstream and the basic_ostream<char> inserters ---
+    const ss = @import("msvcp60/strstream.zig");
+    const os = "?$basic_ostream@DU?$char_traits@D@std@@@std@@";
+    try environment.addBuiltinExportComptimeCC(m, "??0ostrstream@std@@QAE@PADHH@Z", ss.construct, .thiscall);
+    try environment.addBuiltinExportComptimeCC(m, "??1ostrstream@std@@UAE@XZ", ss.destroy, .thiscall);
+    try environment.addBuiltinExportComptimeCC(m, "??1?$basic_ios@DU?$char_traits@D@std@@@std@@UAE@XZ", ss.destroy, .thiscall);
+    try environment.addBuiltinExportComptimeCC(m, "??1ios_base@std@@UAE@XZ", ss.destroy, .thiscall);
+    try environment.addBuiltinExportComptimeCC(m, "??6" ++ os ++ "QAEAAV01@K@Z", ss.putUnsignedLong, .thiscall);
+    try environment.addBuiltinExportComptimeCC(m, "??6" ++ os ++ "QAEAAV01@I@Z", ss.putUnsignedInt, .thiscall);
+    try environment.addBuiltinExportComptimeCC(m, "??6" ++ os ++ "QAEAAV01@H@Z", ss.putInt, .thiscall);
+    try environment.addBuiltinExportComptimeCC(m, "??6" ++ os ++ "QAEAAV01@G@Z", ss.putUnsignedShort, .thiscall);
+    try environment.addBuiltinExportComptimeCC(m, "??6" ++ os ++ "QAEAAV01@F@Z", ss.putShort, .thiscall);
+    try environment.addBuiltinExportComptime(m, "??6std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@0@AAV10@D@Z", ss.putChar);
+    try environment.addBuiltinExportComptime(m, "??6std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@0@AAV10@PBD@Z", ss.putString);
+    try environment.addBuiltinExportComptime(m, "?ends@std@@YAAAV?$basic_ostream@DU?$char_traits@D@std@@@1@AAV21@@Z", ss.ends);
+    try environment.addBuiltinExportComptime(m, "?setw@std@@YA?AU?$_Smanip@H@1@H@Z", ss.setw);
+    try environment.addBuiltinExportComptime(m, ss.setw_fn_name, ss.setWidth);
+    try environment.addBuiltinDataExport(m, "??_7?$basic_ios@DU?$char_traits@D@std@@@std@@6B@", ss.vftableAddr(), 16);
+    try environment.addBuiltinDataExport(m, "?_Fpz@std@@3_JB", @intFromPtr(&ss.fpz), @sizeOf(@TypeOf(ss.fpz)));
 }
 
 var npos_value: u32 = 0xFFFFFFFF;

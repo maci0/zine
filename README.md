@@ -48,6 +48,10 @@ promise between versions, so a breaking change takes the next minor.
 - An `-Dexternal-stubs` build no longer hangs at startup: a DLL that imports itself (the stub `kernel32.dll` imports `KERNEL32.dll`) sent import resolution into endless recursion.
 - `printf` and friends take a `*` width or precision from the argument list, `%.*s` cuts its string, and `%c` honours its width. A `*` was read as an unknown conversion, so the rest of the spec printed as text (`%-*s` printed `s`).
 
+#### Added
+
+- MSVCP60 `std::ostrstream`: the constructor, destructors, `operator<<` for characters, strings, and the integer types, `ends`, and `setw`, on the MSVC 6 object layout. Imports declared `__thiscall` receive the guest's `ECX` as `this`. With it, MSVC 6 `DUMPBIN /DISASM` prints decoded instructions instead of raw bytes.
+
 ### 0.11.0 (2026-12-07)
 
 #### Breaking changes

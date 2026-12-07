@@ -120,17 +120,17 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_MREDrvFSuccessfulCompile@16", mre_stub_4);
 
     // PDB functions (cdecl — must specify explicitly)
-    try environment.addBuiltinExportComptimeCC(m, "?OpenValidate3@PDB@@SAHPBD0PAJQAD2PAK3PAPAU1@@Z", pdb_open_validate3, true);
-    try environment.addBuiltinExportComptimeCC(m, "TruncStFromSz", trunc_st_from_sz, true);
-    try environment.addBuiltinExportComptimeCC(m, "SigForPbCb", sig_for_pb_cb, true);
+    try environment.addBuiltinExportComptimeCC(m, "?OpenValidate3@PDB@@SAHPBD0PAJQAD2PAK3PAPAU1@@Z", pdb_open_validate3, .cdecl);
+    try environment.addBuiltinExportComptimeCC(m, "TruncStFromSz", trunc_st_from_sz, .cdecl);
+    try environment.addBuiltinExportComptimeCC(m, "SigForPbCb", sig_for_pb_cb, .cdecl);
 
     // C1.DLL PDB imports (cdecl)
-    try environment.addBuiltinExportComptimeCC(m, "?OpenEx@PDB@@SAHPAD0KJPAJQADPAPAU1@@Z", pdb_open_ex, true);
-    try environment.addBuiltinExportComptimeCC(m, "?open@NameMap@@SAHPAUPDB@@HPAPAU1@@Z", pdb_open_3, true);
-    try environment.addBuiltinExportComptimeCC(m, "?open@ILStore@@SAHPAUPDB@@HPAPAU1@@Z", pdb_open_3, true);
-    try environment.addBuiltinExportComptimeCC(m, "PDBQueryLastError", pdb_query_last_error, true);
-    try environment.addBuiltinExportComptimeCC(m, "PDBExportValidateInterface", pdb_export_validate, true);
-    try environment.addBuiltinExportComptimeCC(m, "TypesQueryTiForCVRecordEx", types_query_ti, true);
+    try environment.addBuiltinExportComptimeCC(m, "?OpenEx@PDB@@SAHPAD0KJPAJQADPAPAU1@@Z", pdb_open_ex, .cdecl);
+    try environment.addBuiltinExportComptimeCC(m, "?open@NameMap@@SAHPAUPDB@@HPAPAU1@@Z", pdb_open_3, .cdecl);
+    try environment.addBuiltinExportComptimeCC(m, "?open@ILStore@@SAHPAUPDB@@HPAPAU1@@Z", pdb_open_3, .cdecl);
+    try environment.addBuiltinExportComptimeCC(m, "PDBQueryLastError", pdb_query_last_error, .cdecl);
+    try environment.addBuiltinExportComptimeCC(m, "PDBExportValidateInterface", pdb_export_validate, .cdecl);
+    try environment.addBuiltinExportComptimeCC(m, "TypesQueryTiForCVRecordEx", types_query_ti, .cdecl);
 
     // C1.DLL MREngine import (stdcall — @Z suffix with SGH = stdcall)
     try environment.addBuiltinExportComptime(m, "?FOpen@MREngine@@SGHPAPAU1@PAUMreToPdb@@HH@Z", mr_fopen);
