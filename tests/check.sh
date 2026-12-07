@@ -179,7 +179,12 @@ check_shell() {
         printf 'check_shell: no tracked shell scripts found, so nothing was checked\n' >&2
         return 1
     fi
-    shellcheck -x "${scripts[@]}"
+    # The gate runs each step inside `if ! ...`, which suspends errexit for
+    # the whole body, so a failing shellcheck here would be printed and then
+    # forgotten: the status is collected and returned, the way the workflow
+    # block loop below does.
+    local status=0
+    shellcheck -x "${scripts[@]}" || status=1
     # Blocks land under the gitignored .scratch/ and are removed on return,
     # so the check leaves nothing in the work tree.
     local workflow=.github/workflows/ci.yml objdir=".scratch/workflow-shell"
@@ -204,7 +209,7 @@ check_shell() {
         }
         END { print b > (dir "/count") }
     ' dir="$objdir" "$workflow"
-    local count block found=0 status=0
+    local count block found=0
     count=$(cat "$objdir/count")
     if ((count == 0)); then
         printf 'check_shell: no inline run blocks found in %s, so the workflow shell was not checked\n' "$workflow" >&2
@@ -533,6 +538,8 @@ if ((${#run_indices[@]} != ${#selected[@]})); then
 fi
 
 pos=0
+gate_start=$SECONDS
+step_times=()
 for i in "${run_indices[@]}"; do
     pos=$((pos + 1))
     printf '\n== %s: %s\n' "${step_names[$i]}" "${step_commands[$i]}"
@@ -558,9 +565,12 @@ for i in "${run_indices[@]}"; do
         fi
         exit 1
     fi
+    step_times+=("${step_names[$i]} $((SECONDS - start))")
     printf '== %s: ok (%ss)\n' "${step_names[$i]}" "$((SECONDS - start))"
 done
 
+printf '\nstep times (seconds): %s\n' "${step_times[*]}"
+printf 'total: %ss\n' "$((SECONDS - gate_start))"
 if (($# == 0)); then
     printf '\nall checks passed\n'
 else

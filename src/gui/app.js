@@ -1,6 +1,5 @@
 'use strict';
 const gid = (id) => document.getElementById(id);
-
 // A failed chunk must say so instead of leaving a blank window: if van.min.js
 // fails, this script never runs and the handler below it never attaches, so
 // register for both scripts before anything dereferences `van`. The status
@@ -16,17 +15,14 @@ for (const id of ['asset-van', 'asset-app']) {
         }
     });
 }
-
 const {div, span, button, input, select, option, label, fieldset, legend,
        p, u, textarea, img} = van.tags;
-
 const canvas = gid('screen');
 const ctx = canvas.getContext('2d');
 const statusEl = gid('status');
 const menuBar = gid('menu-bar');
 const dialogOverlay = gid('dialog-overlay');
 const mainWindow = gid('main-window');
-
 // Chrome wiring lives here, not in inline handlers, so CSP can drop unsafe-inline.
 gid('minimize-button').addEventListener('click', () => minimizeWindow());
 gid('maximize-button').addEventListener('click', () => maximizeWindow());
@@ -35,7 +31,6 @@ gid('dialog-close-button').addEventListener('click', () => dismissDialog());
 gid('tray-volume').addEventListener('click', (e) => toggleVolumePopup(e));
 gid('volume-slider').addEventListener('input', (e) => onVolumeSliderChange(e.target.value));
 gid('volume-mute').addEventListener('change', (e) => onMuteToggle(e.target.checked));
-
 // The host status line has no window of its own, so a message that only
 // matters for a moment goes away on a timer. That timer must not outlive its
 // own text: a disconnect or a load failure replaces the message, and a
@@ -58,7 +53,6 @@ function clearStatus() {
     statusEl.style.display = 'none';
     statusEl.classList.remove('error');
 }
-
 let ws;
 let currentRenderWidth = 1;
 let currentRenderHeight = 1;
@@ -71,7 +65,6 @@ let frameImage = null;
 // out of it and one already waiting is overwritten in place.
 let framePending = null;
 let framePaintQueued = false;
-
 function queueFrame(bytes) {
     if (framePending) framePending.set(bytes);
     else framePending = bytes.slice();
@@ -89,7 +82,6 @@ function queueFrame(bytes) {
         ctx.putImageData(frameImage, 0, 0);
     });
 }
-
 const appIconUrl = van.state("");
 const hasEditControl = van.state(false);
 // Progress-bar state per control id: {value, min, max} -> fill width.
@@ -99,20 +91,17 @@ const controlRanges = {};
 // input inside its label, so the element and its contents are both recorded.
 const controlsById = new Map();
 let currentMenuData = null;
-
 function rememberControl(el) {
     if (!el || !el.querySelectorAll) return;
     if (el.dataset && el.dataset.id !== undefined) controlsById.set(String(el.dataset.id), el);
     el.querySelectorAll('[data-id]').forEach(node => controlsById.set(String(node.dataset.id), node));
 }
-
 function controlById(id) {
     const el = controlsById.get(String(id));
     if (el && el.isConnected) return el;
     if (el) controlsById.delete(String(id));
     return null;
 }
-
 let audioCtx = null;
 let audioProcessor = null;
 let audioGainNode = null;
@@ -125,7 +114,6 @@ const AUDIO_RING_SIZE = 131072;
 let audioRing = new Float32Array(AUDIO_RING_SIZE);
 let audioRingW = 0;
 let audioRingR = 0;
-
 function setupAudio(sampleRate, channels, bitsPerSample) {
     audioSampleRate = sampleRate;
     audioChannels = channels;
@@ -155,7 +143,6 @@ function setupAudio(sampleRate, channels, bitsPerSample) {
     audioGainNode.connect(audioCtx.destination);
     audioCtx.resume().catch(function(){});
 }
-
 function handleAudioData(data) {
     if (!audioCtx) return;
     if (audioBitsPerSample === 16) {
@@ -172,13 +159,11 @@ function handleAudioData(data) {
         }
     }
 }
-
 function resumeAudio() {
     if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
 }
 document.addEventListener('click', resumeAudio);
 document.addEventListener('keydown', resumeAudio);
-
 function updateClock() {
     const now = new Date();
     gid('taskbar-clock').textContent =
@@ -187,12 +172,10 @@ function updateClock() {
     setTimeout(updateClock, msToNextMinute + 50);
 }
 updateClock();
-
 // The titlebar is the only handle that moves a window, so a window dragged
 // past the edge of the page can be lost for good. Keep this much of it, and
 // the whole title bar, on screen.
 const TITLEBAR_ON_SCREEN = 120;
-
 function clampWindowPosition(x, y, width) {
     const keep = Math.min(TITLEBAR_ON_SCREEN, width, window.innerWidth);
     return {
@@ -200,7 +183,6 @@ function clampWindowPosition(x, y, width) {
         y: Math.max(0, y),
     };
 }
-
 function makeDraggable(titlebar, windowElement) {
     let dragId = null;
     let dragOffsetX = 0;
@@ -209,39 +191,32 @@ function makeDraggable(titlebar, windowElement) {
     // move: a move handler that reads layout after writing style pays a
     // synchronous layout per event, and the size cannot change mid-drag.
     let dragWidth = 0;
-
     // Pointer events: a finger drag fires no mousemove.
     titlebar.addEventListener('pointerdown', (e) => {
         if (e.target.closest('.win2k-titlebar-btn')) return;
         if (e.pointerType === 'mouse' && e.button !== 0) return;
         dragId = e.pointerId;
-
         const rect = windowElement.getBoundingClientRect();
         dragWidth = rect.width;
         windowElement.style.transform = 'none';
         windowElement.style.left = rect.left + 'px';
         windowElement.style.top = rect.top + 'px';
-
         dragOffsetX = e.clientX - rect.left;
         dragOffsetY = e.clientY - rect.top;
         e.preventDefault();
     });
-
     document.addEventListener('pointermove', (e) => {
         if (dragId === null || e.pointerId !== dragId) return;
         const pos = clampWindowPosition(e.clientX - dragOffsetX, e.clientY - dragOffsetY, dragWidth);
         windowElement.style.left = pos.x + 'px';
         windowElement.style.top = pos.y + 'px';
     });
-
     const endDrag = (e) => { if (e.pointerId === dragId) dragId = null; };
     document.addEventListener('pointerup', endDrag);
     document.addEventListener('pointercancel', endDrag);
 }
-
 makeDraggable(gid('main-titlebar'), mainWindow);
 makeDraggable(gid('dialog-titlebar'), dialogOverlay);
-
 /** Fit canvas into game-container preserving aspect ratio */
 function fitCanvasNow() {
     // Read the container before writing the canvas. The old zero-size write
@@ -251,7 +226,6 @@ function fitCanvasNow() {
     const maxW = container.clientWidth - 4;
     const maxH = container.clientHeight - 4;
     if (maxW <= 0 || maxH <= 0) return;
-
     const gameW = currentRenderWidth || 1;
     const gameH = currentRenderHeight || 1;
     const scale = Math.min(maxW / gameW, maxH / gameH);
@@ -260,7 +234,6 @@ function fitCanvasNow() {
     canvas.style.width = w + 'px';
     canvas.style.height = h + 'px';
 }
-
 // Pointermove and resize fire faster than a frame, and every pass read two
 // layout sizes after invalidating them. One fit per frame carries the same
 // final size; a caller that reads the canvas size right after must flush.
@@ -278,14 +251,12 @@ function flushFitCanvas() {
     fitQueued = false;
     fitCanvasNow();
 }
-
 (function() {
     let resizeId = null;
     let resizeDir = '';
     let startX, startY, startRect;
     const MIN_W = 112;  // SM_CXMINTRACK
     const MIN_H = 27;   // SM_CYMINTRACK
-
     mainWindow.querySelectorAll('.resize-handle').forEach(handle => {
         // Pointer events: 6px handles need touch + wider CSS hit area.
         handle.addEventListener('pointerdown', (e) => {
@@ -306,13 +277,11 @@ function flushFitCanvas() {
             e.stopPropagation();
         });
     });
-
     document.addEventListener('pointermove', (e) => {
         if (resizeId === null || e.pointerId !== resizeId) return;
         const dx = e.clientX - startX;
         const dy = e.clientY - startY;
         let x = startRect.x, y = startRect.y, w = startRect.w, h = startRect.h;
-
         if (resizeDir.includes('e')) { w = Math.max(MIN_W, startRect.w + dx); }
         if (resizeDir.includes('s')) { h = Math.max(MIN_H, startRect.h + dy); }
         if (resizeDir.includes('w')) {
@@ -325,21 +294,17 @@ function flushFitCanvas() {
             y = startRect.y + startRect.h - nh;
             h = nh;
         }
-
         // A drag of the top or left edge past the page would put the titlebar
         // out of reach, so the window stays where it can be grabbed again.
         const pos = clampWindowPosition(x, y, w);
         x = pos.x;
         y = pos.y;
-
         mainWindow.style.left = x + 'px';
         mainWindow.style.top = y + 'px';
         mainWindow.style.width = w + 'px';
         mainWindow.style.height = h + 'px';
-
         fitCanvasToContainer();
     });
-
     const endResize = (e) => {
         if (resizeId === null || e.pointerId !== resizeId) return;
         resizeId = null;
@@ -353,7 +318,6 @@ function flushFitCanvas() {
     document.addEventListener('pointerup', endResize);
     document.addEventListener('pointercancel', endResize);
 })();
-
 // Dialog width is clamped to the viewport (phones in portrait).
 const DIALOG_VIEWPORT_MARGIN = 16;
 const DIALOG_MIN_WIDTH = 240;
@@ -362,13 +326,11 @@ let dialogPreferredWidth = 0;
 let dialogCancel = null;
 // Focus held before the dialog opened, restored on close.
 let dialogReturnFocus = null;
-
 function setDialogWidth(px) {
     dialogPreferredWidth = px;
     const available = Math.max(DIALOG_MIN_WIDTH, window.innerWidth - DIALOG_VIEWPORT_MARGIN);
     dialogOverlay.style.width = Math.min(px, available) + 'px';
 }
-
 // Modal background stays out of tab order and the AT tree (WCAG 2.4.3).
 function inertBackground(on) {
     for (const el of [mainWindow, gid('taskbar'), gid('desktop-area'), gid('status')]) {
@@ -390,7 +352,6 @@ function showDialog(title, content, host = false) {
         dialogContent.appendChild(content);
     }
     indexControls(dialogContent);
-
     dialogOverlay.style.display = 'flex';
     dialogOverlay.style.transform = 'translate(-50%, -50%)';
     dialogOverlay.style.left = '50%';
@@ -399,9 +360,7 @@ function showDialog(title, content, host = false) {
     dialogPreferredWidth = 0;
     dialogCancel = null;
     dialogOverlay.style.zIndex = 3000;
-
     gid('main-titlebar').classList.add('inactive');
-
     // Trap focus, and let Enter in a text field run the dialog's action
     // button, the way a Win32 dialog does. The button marks itself with
     // data-dialog-default; a dialog without one ignores Enter.
@@ -432,13 +391,11 @@ function showDialog(title, content, host = false) {
             }
         }
     };
-
     requestAnimationFrame(() => {
         const focusables = dialogFocusables();
         if (focusables.length > 0) focusables[0].focus();
     });
 }
-
 // What Tab cycles through while a dialog is up. A disabled control and a
 // control the author took out of the tab order are not among them, and the
 // titlebar close button is, so the trap has a way out.
@@ -448,7 +405,6 @@ function dialogFocusables() {
         .filter(el => !el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
             el.tabIndex >= 0);
 }
-
 function hideDialog() {
     dialogOverlay.style.display = 'none';
     dialogOverlay.onkeydown = null;
@@ -461,14 +417,12 @@ function hideDialog() {
     dialogReturnFocus = null;
     if (restore && document.body.contains(restore)) restore.focus();
 }
-
 function closeDialog(suppressBackend = false) {
     hideDialog();
     if (!suppressBackend && ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'cancel_dialog' }));
     }
 }
-
 // The Escape key and the titlebar close button dismiss the same dialog, so
 // they must reach the guest the same way the dialog's own buttons do.
 function dismissDialog() {
@@ -480,11 +434,9 @@ function dismissDialog() {
     }
     closeDialog();
 }
-
 let isMinimized = false;
 let isMaximized = false;
 let restoreRect = null;
-
 function minimizeWindow() {
     if (!isMinimized) {
         isMinimized = true;
@@ -494,13 +446,11 @@ function minimizeWindow() {
         appBtn.setAttribute('aria-pressed', 'false');
     }
 }
-
 function sendWmSize(clientW, clientH, sizeType) {
     if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'resize', clientW, clientH, sizeType }));
     }
 }
-
 // The caption button keeps saying "Maximize" after the window is maximized, so
 // the next click is a surprise. Its glyph and label follow the state.
 function updateMaximizeButton() {
@@ -516,7 +466,6 @@ function updateMaximizeButton() {
     // the label flip alone reads as two different buttons.
     btn.setAttribute('aria-expanded', isMaximized ? 'true' : 'false');
 }
-
 function maximizeWindow() {
     if (isMaximized) {
         if (restoreRect) {
@@ -535,14 +484,12 @@ function maximizeWindow() {
         const cw = parseInt(canvas.style.width) || canvas.width;
         const ch = parseInt(canvas.style.height) || canvas.height;
         restoreRect = { x: rect.left, y: rect.top, w: rect.width, h: rect.height, clientW: cw, clientH: ch };
-
         mainWindow.style.transform = 'none';
         mainWindow.style.left = '0px';
         mainWindow.style.top = '0px';
         mainWindow.style.width = '100vw';
         mainWindow.style.height = 'calc(100vh - 30px)';
         isMaximized = true;
-
         requestAnimationFrame(() => {
             // Already inside a frame: fit synchronously, then read it back.
             fitCanvasNow();
@@ -553,7 +500,6 @@ function maximizeWindow() {
     }
     updateMaximizeButton();
 }
-
 function closeWindow() {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
         setStatus('Not connected. The window was not closed.', true);
@@ -561,7 +507,6 @@ function closeWindow() {
     }
     ws.send(JSON.stringify({ type: 'close' }));
 }
-
 gid('taskbar-app-btn').addEventListener('click', () => {
     const appBtn = gid('taskbar-app-btn');
     // The taskbar button toggles: a click on a visible window minimizes it,
@@ -576,7 +521,6 @@ gid('taskbar-app-btn').addEventListener('click', () => {
     appBtn.classList.add('active');
     appBtn.setAttribute('aria-pressed', 'true');
 });
-
 // Lists the launchable programs on the virtual Desktop so a guest can be
 // started without double-clicking a desktop icon.
 const startButton = gid('start-button');
@@ -588,7 +532,6 @@ let desktopItems = [];
 const DESKTOP_LISTING_GRACE_MS = 2000;
 let desktopItemsLoaded = false;
 let desktopItemsWaitStart = 0;
-
 function launchDesktopItem(name) {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
         setStatus('Not connected. The program was not started.', true);
@@ -597,7 +540,6 @@ function launchDesktopItem(name) {
     ws.send(JSON.stringify({type: 'launch', path: 'Desktop/' + name}));
     setStatus('Starting ' + name + '...', false, 3000);
 }
-
 function closeStartMenu() {
     const wasOpen = startMenu.style.display === 'block';
     startMenu.style.display = 'none';
@@ -605,14 +547,12 @@ function closeStartMenu() {
     // A keyboard opened it, so the keyboard needs somewhere to land when it closes.
     if (wasOpen) startButton.focus();
 }
-
 function renderStartMenu() {
     startMenu.innerHTML = '';
     const programs = desktopItems.filter(item =>
         !item.is_dir && LAUNCHABLE_EXTENSIONS.includes((item.ext || '').toLowerCase()));
     const listingPending = !desktopItemsLoaded &&
         Date.now() - desktopItemsWaitStart < DESKTOP_LISTING_GRACE_MS;
-
     van.add(startMenu, div({class: 'popup-header', role: 'presentation'}, 'Programs'));
     if (listingPending) {
         van.add(startMenu, div({class: 'popup-item disabled', role: 'menuitem', 'aria-disabled': 'true'}, 'Please wait…'));
@@ -630,7 +570,6 @@ function renderStartMenu() {
     van.add(startMenu, div({class: 'popup-separator', role: 'separator'}));
     van.add(startMenu, div({class: 'popup-item', role: 'menuitem', tabindex: '-1', onclick: closeStartMenu}, 'Cancel'));
 }
-
 startButton.addEventListener('click', (e) => {
     e.stopPropagation();
     if (startMenu.style.display === 'block') {
@@ -642,11 +581,8 @@ startButton.addEventListener('click', (e) => {
     startButton.setAttribute('aria-expanded', 'true');
     focusMenuItem(startMenu, 0);
 });
-
-
 // Placeholder for an escaped "&&" while the accelerator markers are split out.
 const AMPERSAND = '\u0000';
-
 /** Parse "&File" → DOM fragment with <u>F</u>ile */
 function menuLabel(name) {
     const frag = document.createDocumentFragment();
@@ -665,14 +601,12 @@ function menuLabel(name) {
     }
     return frag;
 }
-
 /** Put guest text in an element, letting the browser pick the paragraph
  * direction from the first strong character of the text itself. */
 function setGuestText(el, text) {
     el.textContent = text.normalize('NFC');
     el.setAttribute('dir', 'auto');
 }
-
 /** The caption of the Static that sits immediately left of a control, which is
  * the only name a guest dialog gives an edit box or a combo box. */
 function siblingCaption(item, allItems) {
@@ -681,7 +615,6 @@ function siblingCaption(item, allItems) {
         Math.abs(other.y - item.y) < 10 && other.x < item.x);
     return sibling ? sibling.text.replace(/&/g, '') : '';
 }
-
 /** Mark the row or tab the user just chose and clear the previous one,
  * so a list shows which entry is current instead of only reporting it.
  * The class is the painted mark; aria-selected is what a screen reader reads. */
@@ -698,7 +631,6 @@ function markChosenRow(row) {
     if (row.hasAttribute('aria-selected')) row.setAttribute('aria-selected', 'true');
     if (isTab) row.tabIndex = 0;
 }
-
 /** Choose a list, tree or tab row and tell the guest which one. A pointer and
  * the keyboard share this path, so both move the painted mark and the
  * aria-selected state together. */
@@ -710,7 +642,6 @@ function chooseListRow(row, id, index) {
         ws.send(JSON.stringify({type: 'listbox_select', id, index}));
     }
 }
-
 /** Arrow keys walk the rows of a list, tree or tab strip, and Enter or Space
  * chooses the row under focus. The rows sit at tabindex -1, so without this a
  * keyboard can reach the list and no further. */
@@ -746,7 +677,6 @@ function onListKey(e) {
         else next.focus();
     }
 }
-
 /** Send a WM_COMMAND; while disconnected say so, not a dead click. */
 function sendCommand(id) {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -755,7 +685,6 @@ function sendCommand(id) {
     }
     ws.send(JSON.stringify({ type: 'command', id }));
 }
-
 /**
  * Build a keyboard handler for a listbox that keeps focus on the container
  * and moves the active row with aria-activedescendant (the APG single-select
@@ -795,7 +724,6 @@ function makeListboxKey(listEl, onPick) {
         next.scrollIntoView({block: 'nearest'});
     };
 }
-
 /** Build a single popup menu item (VanJS node) */
 function PopupItem(sub, onAfterClick) {
     if (!sub.name || sub.name === '') {
@@ -810,7 +738,6 @@ function PopupItem(sub, onAfterClick) {
         if (onAfterClick) onAfterClick();
     }}, menuLabel(sub.name));
 }
-
 // A dropdown opens on :hover, which a finger never produces, so a tap opens
 // it too and keeps it open once the finger lifts.
 function closeOtherMenus(except) {
@@ -825,17 +752,14 @@ function closeOtherMenus(except) {
     });
     return closed;
 }
-
 function closeAllMenus() {
     return closeOtherMenus(null);
 }
-
 // The rows of a menu a keyboard can land on. Disabled rows stay listed so arrow
 // keys move past them, and they are skipped when choosing where focus starts.
 function menuRows(menu) {
     return [...menu.querySelectorAll(':scope > [role^="menuitem"]')];
 }
-
 function focusMenuItem(menu, index) {
     const rows = menuRows(menu);
     if (rows.length === 0) return;
@@ -843,14 +767,12 @@ function focusMenuItem(menu, index) {
     const pool = enabled.length > 0 ? enabled : rows;
     pool[((index % pool.length) + pool.length) % pool.length].focus();
 }
-
 function moveMenuFocus(menu, delta) {
     const enabled = menuRows(menu).filter(r => r.getAttribute('aria-disabled') !== 'true');
     if (enabled.length === 0) return;
     const at = enabled.indexOf(document.activeElement);
     focusMenuItem(menu, (at < 0 ? 0 : at) + delta);
 }
-
 // Arrow keys walk a menu, Enter and Space activate the row under focus, and
 // Left and Right move between the menus of the menu bar. A menu that only
 // opens on hover has no keyboard equivalent otherwise.
@@ -862,7 +784,6 @@ function onMenuKey(e) {
     // rows the same arrow/Enter handling or they are mouse-only.
     const inCtx = gid('taskbar-context-menu').style.display === 'block' && gid('taskbar-context-menu').contains(e.target);
     if (!inBar && !inStart && !inCtx) return;
-
     if (inCtx) {
         if (e.key === 'ArrowDown') { e.preventDefault(); moveMenuFocus(gid('taskbar-context-menu'), 1); }
         else if (e.key === 'ArrowUp') { e.preventDefault(); moveMenuFocus(gid('taskbar-context-menu'), -1); }
@@ -874,7 +795,6 @@ function onMenuKey(e) {
         }
         return;
     }
-
     if (inStart) {
         if (e.key === 'ArrowDown') { e.preventDefault(); moveMenuFocus(startMenu, e.target === startButton ? 0 : 1); }
         else if (e.key === 'ArrowUp') { e.preventDefault(); moveMenuFocus(startMenu, -1); }
@@ -886,12 +806,10 @@ function onMenuKey(e) {
         }
         return;
     }
-
     const top = e.target.closest('.menu-item');
     const tops = [...menuBar.querySelectorAll(':scope > .menu-item')];
     const popup = top ? top.querySelector(':scope > .popup-menu') : null;
     const open = top && top.classList.contains('open');
-
     if ((e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') && top && e.target === top) {
         e.preventDefault();
         if (popup) {
@@ -927,7 +845,6 @@ function onMenuKey(e) {
         e.target.click();
     }
 }
-
 function renderMenu(menuData) {
     currentMenuData = menuData;
     menuBar.innerHTML = '';
@@ -958,18 +875,14 @@ function renderMenu(menuData) {
         van.add(menuBar, menuItem);
     });
 }
-
 gid('taskbar-app-btn').addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
     if (!currentMenuData || currentMenuData.length === 0) return;
-
     const ctxMenu = gid('taskbar-context-menu');
     ctxMenu.innerHTML = '';
-
     currentMenuData.forEach((topItem, idx) => {
         if (idx > 0) van.add(ctxMenu, div({class: 'popup-separator'}));
-
         if (topItem.popup && topItem.popup.length > 0) {
             van.add(ctxMenu, div({class: 'popup-header'}, menuLabel(topItem.name)));
             topItem.popup.forEach(sub => {
@@ -982,7 +895,6 @@ gid('taskbar-app-btn').addEventListener('contextmenu', (e) => {
             }}, menuLabel(topItem.name)));
         }
     });
-
     ctxMenu.style.display = 'block';
     const btnRect = e.currentTarget.getBoundingClientRect();
     const menuRect = ctxMenu.getBoundingClientRect();
@@ -997,7 +909,6 @@ gid('taskbar-app-btn').addEventListener('contextmenu', (e) => {
     // do; Escape already returns focus to the taskbar button.
     focusMenuItem(ctxMenu, 0);
 });
-
 // Dismiss context menus on outside clicks
 document.addEventListener('click', (e) => {
     // A dropdown a tap opened outlives the finger, so a click elsewhere closes it.
@@ -1018,16 +929,13 @@ document.addEventListener('contextmenu', (e) => {
         ctxMenu.style.display = 'none';
     }
 });
-
 // Escape dismisses the topmost transient surface, in stacking order.
 document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') { onMenuKey(e); onListKey(e); return; }
-
     if (startMenu.style.display === 'block') {
         closeStartMenu();
         return;
     }
-
     const volumePopup = gid('volume-popup');
     if (volumePopup && volumePopup.style.display === 'flex') {
         volumePopup.style.display = 'none';
@@ -1036,14 +944,12 @@ document.addEventListener('keydown', (e) => {
         tray.focus();
         return;
     }
-
     const ctxMenu = gid('taskbar-context-menu');
     if (ctxMenu && ctxMenu.style.display === 'block') {
         ctxMenu.style.display = 'none';
         gid('taskbar-app-btn').focus();
         return;
     }
-
     const ctxOverlay = gid('context-menu-overlay');
     if (ctxOverlay) {
         ctxOverlay.remove();
@@ -1055,10 +961,8 @@ document.addEventListener('keydown', (e) => {
         canvas.focus();
         return;
     }
-
     // A dropdown a tap opened is the topmost transient surface too.
     if (closeAllMenus() > 0) return;
-
     const popups = document.querySelectorAll('.popup-menu');
     let closedMenu = false;
     popups.forEach(p => {
@@ -1070,14 +974,11 @@ document.addEventListener('keydown', (e) => {
         }
     });
     if (closedMenu) return;
-
     // Same dismissal path as the dialog's Cancel button.
     if (window.getComputedStyle(dialogOverlay).display === 'flex') {
         dismissDialog();
     }
 });
-
-
 // The name shared by the radio buttons of one group box. A button inside a
 // group box joins that box; one inside none joins the dialog-wide group.
 function radioGroupName(item, allItems) {
@@ -1093,7 +994,6 @@ function radioGroupName(item, allItems) {
     }
     return group ? 'radio-group-' + group.id : 'radio-group';
 }
-
 function DialogControl(item, scaleX, scaleY, allItems = []) {
     const px = Math.round(item.x * scaleX);
     const py = Math.round(item.y * scaleY);
@@ -1102,7 +1002,6 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     const cls = item.class || '';
     const sty = item.style || 0;
     const absPos = `position:absolute; left:${px}px; top:${py}px; width:${pcx}px; height:${pcy}px;`;
-
     // Button
     if (cls === 'Button') {
         const bsType = sty & 0xF;
@@ -1132,7 +1031,6 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         }
         return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => sendCommand(item.id)}, item.text);
     }
-
     // Static
     if (cls === 'Static') {
         const ssType = sty & 0x1F;
@@ -1148,43 +1046,36 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         const align = (ssType === 1) ? 'text-align:center;' : '';
         return div({style: absPos + ` ${align} white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;`, dir: 'auto', "data-id": item.id}, item.text);
     }
-
     // Edit
     if (cls === 'Edit') {
         return input({type: 'text', class: 'win2k-edit', style: absPos, dir: 'auto', value: item.text,
             "aria-label": siblingCaption(item, allItems) || 'Text input', "data-id": item.id});
     }
-
     // ListBox
     if (cls === 'ListBox') {
         return div({class: 'win2k-listbox', role: 'listbox', tabindex: '0',
             'aria-label': siblingCaption(item, allItems) || 'List', style: absPos, "data-id": item.id});
     }
-
     // ComboBox. A bare select has no accessible name, so it borrows the caption
     // of the Static drawn beside it, the same way an edit box does.
     if (cls === 'ComboBox') {
         return select({class: 'win2k-combo', style: absPos, "data-id": item.id,
             'aria-label': siblingCaption(item, allItems) || 'List'});
     }
-
     // SysHeader32
     if (cls === 'SysHeader32') {
         return div({"data-id": item.id, class: 'win2k-header', style: absPos + ' display:flex; flex-direction:row; border-bottom:1px solid var(--sys-shadow); overflow:hidden;'});
     }
-
     // SysTabControl32
     if (cls === 'SysTabControl32') {
         return div({"data-id": item.id, class: 'win2k-tab-control', style: absPos},
             div({class: 'tab-header-row', role: 'tablist', 'aria-label': 'Tabs'}), div({class: 'tab-content', role: 'tabpanel', id: 'tab-panel-' + item.id, tabindex: '0', 'aria-label': 'Tab panel'}));
     }
-
     // SysListView32
     if (cls === 'SysListView32' || cls === 'SysListView') {
         return div({"data-id": item.id, class: 'win2k-listview', role: 'listbox', tabindex: '0',
             'aria-label': siblingCaption(item, allItems) || 'List', style: absPos});
     }
-
     // msctls_statusbar32
     if (cls === 'msctls_statusbar32') {
         const sbText = (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&');
@@ -1195,14 +1086,12 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             style: `position:absolute; left:0; bottom:0; right:0; height:${pcy || 20}px;`},
             div({class: 'win2k-statusbar-pane', dir: 'auto'}, sbText));
     }
-
     // msctls_progress32
     if (cls === 'msctls_progress32') {
         return div({"data-id": item.id, class: 'win2k-progress', role: 'progressbar',
             'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0', 'aria-label': 'Progress', style: absPos},
             div({class: 'win2k-progress-fill'}));
     }
-
     // msctls_trackbar32
     if (cls === 'msctls_trackbar32') {
         return div({"data-id": item.id, style: absPos + ' display:flex; align-items:center; gap:4px;'},
@@ -1214,7 +1103,6 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             }}),
             span({class: 'win2k-trackbar-val', style: 'font-size:11px; min-width:24px; text-align:right;'}, '0'));
     }
-
     // msctls_updown32: focusable spinbutton (WCAG 2.1.1, 4.1.2).
     if (cls === 'msctls_updown32') {
         let spinVal = 0;
@@ -1241,19 +1129,16 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         return div({"data-id": item.id, class: 'win2k-updown', style: absPos + ' display:flex; align-items:center; justify-content:center; border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); background:var(--sys-window);'},
             spinEl);
     }
-
     // SysDateTimePick32
     if (cls === 'SysDateTimePick32') {
         return div({"data-id": item.id, class: 'win2k-dtp', style: absPos + ' display:flex; align-items:center; justify-content:center; border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); background:var(--sys-window);'},
             span({role: 'textbox', 'aria-readonly': 'true', 'aria-label': 'Date', style: 'font-size:11px;', dir: 'auto'}, item.text || '2000-01-01'));
     }
-
     // SysTreeView32
     if (cls === 'SysTreeView32') {
         return div({"data-id": item.id, class: 'win2k-treeview', role: 'tree', tabindex: '0',
             'aria-label': siblingCaption(item, allItems) || 'Tree', style: absPos});
     }
-
     // Fallback
     if (item.text && item.text !== '') {
         // An item the parser could not classify is a button when the guest
@@ -1266,10 +1151,8 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         }
         return div({style: absPos + ' white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;', dir: 'auto'}, item.text);
     }
-
     return div({style: absPos + ' border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);', "data-id": item.id});
 }
-
 function toggleVolumePopup(e) {
     e.stopPropagation();
     var popup = gid('volume-popup');
@@ -1279,7 +1162,6 @@ function toggleVolumePopup(e) {
     if (open) gid('volume-slider').focus();
     else gid('tray-volume').focus();
 }
-
 document.addEventListener('click', function(e) {
     var popup = gid('volume-popup');
     if (popup.style.display === 'flex' && !popup.contains(e.target) &&
@@ -1289,21 +1171,18 @@ document.addEventListener('click', function(e) {
         if (popup.contains(document.activeElement)) gid('tray-volume').focus();
     }
 });
-
 function updateVolumeIcon() {
     var muted = audioMuted.val || audioVolume.val === 0;
     gid('vol-wave1').style.display = (!muted && audioVolume.val > 0.1) ? '' : 'none';
     gid('vol-wave2').style.display = (!muted && audioVolume.val > 0.5) ? '' : 'none';
     gid('vol-mute-line').style.display = muted ? '' : 'none';
 }
-
 function applyVolume() {
     if (audioGainNode) {
         audioGainNode.gain.value = audioMuted.val ? 0.0 : audioVolume.val;
     }
     updateVolumeIcon();
 }
-
 function onVolumeSliderChange(val) {
     audioVolume.val = parseInt(val) / 100.0;
     applyVolume();
@@ -1311,7 +1190,6 @@ function onVolumeSliderChange(val) {
         ws.send(JSON.stringify({ type: 'set_volume', volume: parseInt(val) }));
     }
 }
-
 function onMuteToggle(checked) {
     audioMuted.val = checked;
     applyVolume();
@@ -1319,7 +1197,6 @@ function onMuteToggle(checked) {
         ws.send(JSON.stringify({ type: 'set_volume', volume: checked ? 0 : Math.round(audioVolume.val * 100) }));
     }
 }
-
 // Record the controls a container holds, dropping the ones it replaced. A
 // dialog and the in-window controls can both be on screen, so only this
 // container's own entries go.
@@ -1329,7 +1206,6 @@ function indexControls(root) {
     }
     if (root) rememberControl(root);
 }
-
 function getOrCreateControlsContainer() {
     canvas.style.display = 'none';
     let c = gid('controls-container');
@@ -1345,7 +1221,6 @@ function getOrCreateControlsContainer() {
     }
     return c;
 }
-
 // A disconnect retries forever at first, but a server that is gone for good
 // would hammer it once a second and say the same word each time. Back off to
 // a ceiling, name the attempt so progress is visible, and confirm the
@@ -1355,11 +1230,9 @@ const RECONNECT_MAX_MS = 15000;
 let reconnectAttempts = 0;
 let reconnectTimer = null;
 let everConnected = false;
-
 function connect() {
     ws = new WebSocket(`ws://${window.location.host}/ws`);
     ws.binaryType = 'arraybuffer';
-
     ws.onopen = () => {
         const reconnected = everConnected && reconnectAttempts > 0;
         everConnected = true;
@@ -1367,7 +1240,6 @@ function connect() {
         if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null; }
         if (reconnected) setStatus('Reconnected.', false, 3000);
         else clearStatus();
-
         closeDialog(true);
         closeStartMenu();
         menuBar.innerHTML = '';
@@ -1376,7 +1248,6 @@ function connect() {
         desktopItemsLoaded = false;
         desktopItemsWaitStart = Date.now();
         dialogOverlay.style.display = 'none';
-
         // Reset window title. The taskbar button names the running window,
         // so it falls back to the same word instead of sitting blank until
         // the guest's first title arrives.
@@ -1385,7 +1256,6 @@ function connect() {
         if (titleEl) titleEl.textContent = '';
         const taskbarTitleEl = gid('taskbar-title');
         if (taskbarTitleEl) taskbarTitleEl.textContent = 'Zine';
-
         // Reset edit control
         if (hasEditControl.val) {
             hasEditControl.val = false;
@@ -1399,26 +1269,22 @@ function connect() {
             editCtrl.style.fontStyle = '';
             editCtrl.style.display = 'none';
         }
-
         // Clear in-place controls container
         const controlsContainer = gid('controls-container');
         if (controlsContainer) controlsContainer.remove();
         const dialogContent = gid('dialog-content');
         if (dialogContent) dialogContent.innerHTML = '';
-
         // Reset canvas inset sizing
         const inset = document.querySelector('.canvas-inset');
         if (inset) {
             inset.style.width = '';
             inset.style.height = '';
         }
-
         // Reset icon
         ['titlebar-icon', 'taskbar-icon'].forEach(id => {
             const iconEl = gid(id);
             if (iconEl) iconEl.style.display = 'none';
         });
-
         if (isMaximized) {
             const container = gid('game-container');
             const cw = container.clientWidth - 4;
@@ -1428,7 +1294,6 @@ function connect() {
             }
         }
     };
-
     ws.onclose = () => {
         reconnectAttempts += 1;
         const attempt = reconnectAttempts === 1 ? '' : ` (attempt ${reconnectAttempts})`;
@@ -1436,7 +1301,6 @@ function connect() {
         const delay = Math.min(RECONNECT_BASE_MS * 2 ** (reconnectAttempts - 1), RECONNECT_MAX_MS);
         reconnectTimer = setTimeout(connect, delay);
     };
-
     ws.onmessage = (event) => {
         if (event.data instanceof ArrayBuffer) {
             const view = new Uint8Array(event.data);
@@ -1450,7 +1314,6 @@ function connect() {
         } else {
             try {
                 const msg = JSON.parse(event.data);
-
                 if (msg.type === "error") {
                     console.error("Zine API Error:", msg.message);
                     // The host writes these for the person at the keyboard
@@ -1481,13 +1344,10 @@ function connect() {
                         canvas.style.width = currentRenderWidth + 'px';
                         canvas.style.height = currentRenderHeight + 'px';
                     }
-
                 } else if (msg.type === "audio_format") {
                     setupAudio(msg.sampleRate, msg.channels, msg.bitsPerSample);
-
                 } else if (msg.type === "menu") {
                     renderMenu(msg.menu);
-
                 } else if (msg.type === "check_menu_item") {
                     // Toggle checkmark on a menu item by command ID
                     document.querySelectorAll('.popup-item').forEach(el => {
@@ -1511,7 +1371,6 @@ function connect() {
                             }
                         });
                     }
-
                 } else if (msg.type === "message_box") {
                     const textEl = div({style: 'padding:8px 12px; margin:0 0 12px 0;', dir: 'auto'});
                     // Safely render message text: escape HTML entities, then
@@ -1546,45 +1405,37 @@ function connect() {
                     // Focus default, not the first focusable.
                     const defBtn = dialogOverlay.querySelector('[data-dialog-default]');
                     if (defBtn) defBtn.focus();
-
                 } else if (msg.type === "custom_dialog") {
                     const scaleX = 1.75;
                     const scaleY = 1.875;
                     const dlgW = Math.round(msg.cx * scaleX);
                     const dlgH = Math.round(msg.cy * scaleY);
-
                     const container = div({style: `position:relative; width:${dlgW}px; height:${dlgH}px; background-color:var(--sys-face);`},
                         ...(msg.items || []).map(item => DialogControl(item, scaleX, scaleY, msg.items))
                     );
                     showDialog(msg.title, container);
                     setDialogWidth(dlgW + 14);
-
                 } else if (msg.type === "show_controls") {
                     const scaleX = 1.75;
                     const scaleY = 1.875;
                     const dlgW = Math.round(msg.cx * scaleX);
                     const dlgH = Math.round(msg.cy * scaleY);
-
                     const ctrlContainer = getOrCreateControlsContainer();
                     ctrlContainer.style.width = dlgW + 'px';
                     ctrlContainer.style.height = dlgH + 'px';
                     ctrlContainer.innerHTML = '';
-
                     (msg.items || []).forEach(item => {
                         van.add(ctrlContainer, DialogControl(item, scaleX, scaleY, msg.items));
                     });
                     indexControls(ctrlContainer);
-
                     const inset = canvas.parentElement;
                     inset.style.width = dlgW + 'px';
                     inset.style.height = dlgH + 'px';
-
                     if (msg.title && msg.title.length > 0) {
                         document.title = msg.title;
                         setGuestText(gid('window-title'), msg.title);
                         setGuestText(gid('taskbar-title'), msg.title);
                     }
-
                 } else if (msg.type === "add_control") {
                     const ctrlContainer = getOrCreateControlsContainer();
                     const added = DialogControl({
@@ -1593,7 +1444,6 @@ function connect() {
                     }, 1, 1);
                     van.add(ctrlContainer, added);
                     rememberControl(added);
-
                 } else if (msg.type === "update_control_text") {
                     const el = controlById(msg.id);
                     if (el) {
@@ -1607,12 +1457,10 @@ function connect() {
                             el.textContent = displayText;
                         }
                     }
-
                 } else if (msg.type === "show_color_dialog") {
                     const init = msg.initial >>> 0;
                     const toHex = (v) => v.toString(16).padStart(2, '0');
                     const initial = '#' + toHex((init >> 16) & 0xFF) + toHex((init >> 8) & 0xFF) + toHex(init & 0xFF);
-
                     const colorInput = input({type: 'color', value: initial, 'aria-label': 'Color',
                         style: 'width:100%; height:34px; padding:0; background:transparent; border:none;'});
                     const sendColor = () => {
@@ -1625,7 +1473,6 @@ function connect() {
                         ws.send(JSON.stringify({type: 'color_selected', color: (r << 16) | (g << 8) | b}));
                         closeDialog(true);
                     };
-
                     showDialog('Choose Color',
                         div({style: 'display:flex; flex-direction:column; gap:10px;'},
                             div({style: 'font-size:11px;'}, 'Color:'),
@@ -1641,7 +1488,6 @@ function connect() {
                                     closeDialog(true);
                                 }}, 'Cancel'))), true);
                     setDialogWidth(260);
-
                 } else if (msg.type === "set_control_color") {
                     // Background color from the parent's WM_CTLCOLOR handler.
                     const el = controlById(msg.id);
@@ -1650,7 +1496,6 @@ function connect() {
                         const r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
                         el.style.backgroundColor = 'rgb(' + r + ',' + g + ',' + b + ')';
                     }
-
                 } else if (msg.type === "set_listbox_items") {
                     // Fill a listbox control with items (newline-joined string).
                     const el = controlById(msg.id);
@@ -1721,14 +1566,12 @@ function connect() {
                             if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'listbox_select', id: msg.id, index: parseInt(e.target.value, 10) || 0}));
                         };
                     }
-
                 } else if (msg.type === "set_control_checked") {
                     // Checkbox/radio checked state pushed from the backend.
                     const el = controlById(msg.id);
                     if (el && (el.type === 'checkbox' || el.type === 'radio')) {
                         el.checked = !!msg.checked;
                     }
-
                 } else if (msg.type === "update_control_value" || msg.type === "update_control_range") {
                     // Progress-bar state: value (position) + range (min/max) per
                     // control id; fill width = (value - min) / (max - min).
@@ -1765,15 +1608,12 @@ function connect() {
                             spinEl._spinValue = st.value;
                         }
                     }
-
                 } else if (msg.type === "open_file_dialog") {
                     const isSave = msg.mode === 'save';
                     const dlgTitle = isSave ? 'Save As' : 'Open';
                     const dlgAction = isSave ? 'Save' : 'Open';
-
                     let currentPath = msg.path || 'Desktop';
                     let pathHistory = [];
-
                     const filenameInput = input({type: 'text', id: 'dialog_filename', class: 'win2k-edit', dir: 'auto',
                         'aria-label': 'File name',
                         'aria-describedby': 'dialog-name-error', 'aria-invalid': 'false'});
@@ -1794,7 +1634,6 @@ function connect() {
                     // status role announces it when navigation changes it,
                     // so a screen-reader user hears which folder arrived.
                     const lookInLabel = div({class: 'win2k-edit comdlg-lookin', dir: 'auto', role: 'status', 'aria-label': 'Current folder'});
-
                     // The guest sends filter descriptions ("Text files (*.txt)"),
                     // so the pattern lives in the label and narrows the list here.
                     const filterOptions = (msg.filters && msg.filters.length > 0)
@@ -1808,7 +1647,6 @@ function connect() {
                     // showing the previous folder's entries under the new name,
                     // or the user opens a file from the wrong directory.
                     let listingPending = false;
-
                     const backBtn = button({type: 'button', class: 'comdlg-toolbar-btn', title: 'Go To Last Folder Visited',
                         'aria-label': 'Go To Last Folder Visited', onclick: () => navigateBack()}, img({src: 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMTYgMTYnIHdpZHRoPScxNicgaGVpZ2h0PScxNicgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJyBzaGFwZS1yZW5kZXJpbmc9J2NyaXNwRWRnZXMnPiAgPHBhdGggZD0nTTEwIDFMNCA4bDYgN3YtM0w3IDhsMy00eicgZmlsbD0nI0ZGRkZGRicgc3Ryb2tlPScjNDA0MDQwJyBzdHJva2Utd2lkdGg9JzEnIHN0cm9rZS1saW5lam9pbj0nbWl0ZXInLz4gPHBhdGggZD0nTTEwIDRMNyA4bDMgNHYtMUw4IDhsMi0xeicgZmlsbD0nIzgwODA4MCcvPjwvc3ZnPg==', alt: '', width: 16, height: 16}));
                     const upBtn = button({type: 'button', class: 'comdlg-toolbar-btn', title: 'Up One Level',
@@ -1819,7 +1657,6 @@ function connect() {
                         const parts = currentPath.split('/');
                         lookInLabel.textContent = parts[parts.length - 1] || currentPath;
                     }
-
                     function updateToolbarState() {
                         const canBack = pathHistory.length > 0;
                         backBtn.style.opacity = canBack ? '1' : '0.5';
@@ -1834,14 +1671,12 @@ function connect() {
                         upBtn.style.pointerEvents = atRoot ? 'none' : 'auto';
                         upBtn.disabled = atRoot;
                     }
-
                     // The rendered item for each name, and the one carrying the
                     // selection. A directory listing can run to thousands of
                     // entries, so selecting walks the map rather than querying
                     // every row the list holds.
                     const itemEls = new Map();
                     let selectedItemEl = null;
-
                     function markSelected(el) {
                         if (selectedItemEl === el) return;
                         if (selectedItemEl) {
@@ -1854,13 +1689,11 @@ function connect() {
                             el.setAttribute('aria-selected', 'true');
                         }
                     }
-
                     function selectFile(f) {
                         filenameInput.value = f;
                         hideNameError();
                         markSelected(itemEls.get(f));
                     }
-
                     function openSelectedFile() {
                         const f = filenameInput.value.trim();
                         // An empty name has nothing to open and nothing to
@@ -1875,7 +1708,6 @@ function connect() {
                         }
                         ws.send(JSON.stringify({ type: 'open_file', filename: f, dir: currentPath }));
                     }
-
                     function navigateTo(newPath, record = true) {
                         if (record) pathHistory.push(currentPath);
                         currentPath = newPath;
@@ -1900,19 +1732,16 @@ function connect() {
                         }
                         ws.send(JSON.stringify({ type: 'browse_directory', path: newPath }));
                     }
-
                     function navigateBack() {
                         if (pathHistory.length === 0) return;
                         navigateTo(pathHistory.pop(), false);
                     }
-
                     function navigateUp() {
                         const parts = currentPath.split('/');
                         if (parts.length <= 1) return; // Already at root
                         const parentPath = parts.slice(0, -1).join('/');
                         navigateTo(parentPath);
                     }
-
                     // The patterns depend only on the "Files of type" selection,
                     // so they are compiled when it changes instead of once per
                     // name. A directory of a few thousand files used to rebuild
@@ -1932,7 +1761,6 @@ function connect() {
                                 .replace(/\?/g, '.') + '$'));
                         return filterRegexps;
                     }
-
                     /** Does a name pass the active "Files of type" description?
                      * The pattern list is the parenthesized part, e.g.
                      * "Text files (*.txt;*.asc)". A description without one
@@ -1943,7 +1771,6 @@ function connect() {
                         const lower = name.toLowerCase();
                         return patterns.some(re => re.test(lower));
                     }
-
                     function renderFileList() {
                         fileListEl.innerHTML = '';
                         itemEls.clear();
@@ -2004,7 +1831,6 @@ function connect() {
                         });
                     }
                     ftSel.addEventListener('change', renderFileList);
-
                     window._fileDialogUpdate = function(folders, files, path) {
                         if (path !== undefined) currentPath = path;
                         listingPending = false;
@@ -2015,11 +1841,9 @@ function connect() {
                         updateToolbarState();
                         updatePlaceState();
                     };
-
                     renderFileList();
                     updateLookIn();
                     updateToolbarState();
-
                     // The guest browses drive_c/Desktop, so only that place has
                     // a backing path. The other Win2K places are not listed.
                     const placeItems = [];
@@ -2032,7 +1856,6 @@ function connect() {
                         placeItems.push({el: el, path: targetPath});
                         return el;
                     }
-
                     function updatePlaceState() {
                         placeItems.forEach(p => {
                             const here = currentPath === p.path;
@@ -2040,7 +1863,6 @@ function connect() {
                             p.el.setAttribute('aria-pressed', here ? 'true' : 'false');
                         });
                     }
-
                     showDialog(dlgTitle,
                         div({class: 'comdlg-body'},
                             div({class: 'comdlg-toolbar-row'},
@@ -2074,13 +1896,11 @@ function connect() {
                     );
                     setDialogWidth(475);
                     updatePlaceState();
-
                 } else if (msg.type === "directory_listing") {
                     // Server response to browse_directory — update the file dialog
                     if (window._fileDialogUpdate) {
                         window._fileDialogUpdate(msg.folders, msg.files, msg.path);
                     }
-
                 } else if (msg.type === "open_font_dialog") {
                     const fonts = [
                         'Arial', 'Arial Black', 'Comic Sans MS', 'Courier New',
@@ -2091,32 +1911,26 @@ function connect() {
                     ];
                     const styles = ['Regular', 'Italic', 'Bold', 'Bold Italic'];
                     const sizes = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
-
                     let selFont = msg.face || 'Lucida Console';
                     let selSize = msg.size || 10;
                     let selBold = msg.bold || false;
                     let selItalic = msg.italic || false;
-
                     function getStyleIdx() {
                         if (selBold && selItalic) return 3;
                         if (selBold) return 2;
                         if (selItalic) return 1;
                         return 0;
                     }
-
                     const fontInput = input({type: 'text', class: 'win2k-edit', value: selFont, 'aria-label': 'Font', style: 'width:160px; min-height:24px;'});
                     const styleInput = input({type: 'text', class: 'win2k-edit', value: styles[getStyleIdx()], 'aria-label': 'Font style', style: 'width:100px; min-height:24px;'});
                     const sizeInput = input({type: 'text', class: 'win2k-edit', value: String(selSize), 'aria-label': 'Size', style: 'width:50px; min-height:24px;'});
-
                     const previewEl = div({class: 'fontdlg-preview', style: 'min-height:60px;'}, 'AaBbYyZz');
-
                     function updatePreview() {
                         previewEl.style.fontFamily = "'" + selFont + "', sans-serif";
                         previewEl.style.fontSize = Math.min(selSize, 48) + 'pt';
                         previewEl.style.fontWeight = selBold ? 'bold' : 'normal';
                         previewEl.style.fontStyle = selItalic ? 'italic' : 'normal';
                     }
-
                     function selectListItem(listEl, value) {
                         listEl.querySelectorAll('.fontdlg-list-item').forEach(el => {
                             const on = el.textContent === String(value);
@@ -2132,14 +1946,12 @@ function connect() {
                             }
                         });
                     }
-
                     // Font list. The options carry aria-activedescendant via
                     // the listbox container: keyboard focus stays on the
                     // listbox and arrows move the active descendant, which
                     // is the pattern the file list below uses through
                     // onListKey. Enter picks the option under the descendant.
                     const fontListEl = div({class: 'fontdlg-list', role: 'listbox', tabindex: '0', 'aria-label': 'Font', style: 'width:160px;'});
-
                     const fontListKey = makeListboxKey(fontListEl, (el) => {
                         const v = el.textContent;
                         selFont = v;
@@ -2156,7 +1968,6 @@ function connect() {
                             updatePreview();
                         }}, f));
                     });
-
                     // Style list
                     const styleListEl = div({class: 'fontdlg-list', role: 'listbox', tabindex: '0', 'aria-label': 'Font style', style: 'width:100px;'});
                     const styleListKey = makeListboxKey(styleListEl, (el) => {
@@ -2178,7 +1989,6 @@ function connect() {
                             updatePreview();
                         }}, s));
                     });
-
                     // Size list
                     const sizeListEl = div({class: 'fontdlg-list', role: 'listbox', tabindex: '0', 'aria-label': 'Size', style: 'width:50px;'});
                     const sizeListKey = makeListboxKey(sizeListEl, (el) => {
@@ -2196,7 +2006,6 @@ function connect() {
                             updatePreview();
                         }}, String(sz)));
                     });
-
                     sizeInput.addEventListener('change', () => {
                         const v = parseInt(sizeInput.value);
                         if (v > 0 && v < 1000) { selSize = v; selectListItem(sizeListEl, String(v)); updatePreview(); }
@@ -2217,7 +2026,6 @@ function connect() {
                         selectListItem(styleListEl, styles[i]);
                         updatePreview();
                     });
-
                     function onOK() {
                         if (!ws || ws.readyState !== WebSocket.OPEN) {
                             setStatus('Not connected. The font was not chosen.', true);
@@ -2225,9 +2033,7 @@ function connect() {
                         }
                         ws.send(JSON.stringify({ type: 'font_chosen', face: selFont, size: selSize, bold: selBold, italic: selItalic }));
                     }
-
                     updatePreview();
-
                     showDialog('Font',
                         div({class: 'fontdlg-body'},
                             div({class: 'fontdlg-col-row'},
@@ -2246,25 +2052,21 @@ function connect() {
                                     button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel')))), true
                     );
                     setDialogWidth(440);
-
                     // Scroll to initial selections. This also seeds each
                     // listbox's aria-activedescendant, which must be set
                     // before the dialog takes focus, not 50ms after it.
                     selectListItem(fontListEl, selFont);
                     selectListItem(styleListEl, styles[getStyleIdx()]);
                     selectListItem(sizeListEl, String(selSize));
-
                 } else if (msg.type === "show_print_dialog") {
                     let fromPage = msg.from || 1;
                     let toPage = msg.to || 1;
                     let copies = msg.copies || 1;
                     const minPage = msg.min || 1;
                     const maxPage = msg.max || 100;
-
                     const fromInput = input({type: 'text', class: 'win2k-edit', value: String(fromPage), 'aria-label': 'From page', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
                     const toInput = input({type: 'text', class: 'win2k-edit', value: String(toPage), 'aria-label': 'To page', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
                     const copiesInput = input({type: 'text', class: 'win2k-edit', value: String(copies), 'aria-label': 'Copies', style: 'width:50px; min-height:24px;'});
-
                     function clampInt(v, lo, hi) {
                         const n = parseInt(v);
                         if (isNaN(n)) return lo;
@@ -2282,7 +2084,6 @@ function connect() {
                     fromInput.addEventListener('change', () => { fromPage = clampInt(fromInput.value, minPage, maxPage); fromInput.value = String(fromPage); refreshRangeError(); });
                     toInput.addEventListener('change', () => { toPage = clampInt(toInput.value, minPage, maxPage); toInput.value = String(toPage); refreshRangeError(); });
                     copiesInput.addEventListener('change', () => { copies = clampInt(copiesInput.value, 1, 999); copiesInput.value = String(copies); });
-
                     showDialog('Print',
                         div({class: 'fontdlg-body'},
                             div({class: 'fontdlg-col-row', style: 'align-items:flex-end; gap:10px; padding:8px 0;'},
@@ -2302,7 +2103,6 @@ function connect() {
                                 button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel'))), true
                     );
                     setDialogWidth(360);
-
                 } else if (msg.type === "show_page_setup_dialog") {
                     let left = msg.left || 1000;
                     let top = msg.top || 1000;
@@ -2312,7 +2112,6 @@ function connect() {
                     let paperH = msg.paperH || 11000;
                     let orientation = msg.orientation || 0;
                     const units = msg.units || '0.001 in';
-
                     const leftEl = input({type: 'text', class: 'win2k-edit', value: String(left), 'aria-label': 'Left margin', style: 'width:70px; min-height:24px;'});
                     leftEl.addEventListener('change', () => { const n = parseInt(leftEl.value); if (!isNaN(n) && n >= 0) { left = n; } leftEl.value = String(left); });
                     const topEl = input({type: 'text', class: 'win2k-edit', value: String(top), 'aria-label': 'Top margin', style: 'width:70px; min-height:24px;'});
@@ -2321,10 +2120,8 @@ function connect() {
                     rightEl.addEventListener('change', () => { const n = parseInt(rightEl.value); if (!isNaN(n) && n >= 0) { right = n; } rightEl.value = String(right); });
                     const bottomEl = input({type: 'text', class: 'win2k-edit', value: String(bottom), 'aria-label': 'Bottom margin', style: 'width:70px; min-height:24px;'});
                     bottomEl.addEventListener('change', () => { const n = parseInt(bottomEl.value); if (!isNaN(n) && n >= 0) { bottom = n; } bottomEl.value = String(bottom); });
-
                     const landscapeChk = input({type: 'checkbox', id: 'ps-landscape', 'aria-label': 'Landscape', style: 'margin-right:4px;',
                         onchange: (e) => { orientation = e.target.checked ? 1 : 0; }});
-
                     showDialog('Page Setup',
                         div({class: 'fontdlg-body'},
                             div({style: 'font-size:11px; margin-bottom:6px;'}, 'Margins (' + units + '):'),
@@ -2349,7 +2146,6 @@ function connect() {
                                 button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel'))), true
                     );
                     setDialogWidth(420);
-
                 } else if (msg.type === "open_find_dialog") {
                     const isReplace = msg.mode === 'replace';
                     const dialogTitle = isReplace ? 'Replace' : 'Find';
@@ -2357,14 +2153,12 @@ function connect() {
                     let replaceText = msg.replaceText || '';
                     let matchCase = false;
                     let searchDown = true;
-
                     const findInput = input({type: 'text', value: findText, style: 'width:100%;', id: 'find-input',
                         'aria-label': 'Find what', oninput: (e) => { findText = e.target.value; }});
                     const replaceInput = input({type: 'text', value: replaceText, style: 'width:100%;', id: 'replace-input',
                         'aria-label': 'Replace with', oninput: (e) => { replaceText = e.target.value; }});
                     const matchCaseCheck = input({type: 'checkbox', id: 'find-match-case', 'aria-label': 'Match case',
                         onchange: (e) => { matchCase = e.target.checked; }});
-
                     function sendFindAction(action) {
                         if (!ws || ws.readyState !== 1) {
                             setStatus('Not connected. The command was not sent.', true);
@@ -2377,21 +2171,17 @@ function connect() {
                         }));
                         return true;
                     }
-
                     // The find dialog is the guest's, so closing it reports a
                     // close the way its own Cancel button does.
                     function closeFindDialog() {
                         if (sendFindAction('close')) hideDialog();
                     }
-
                     const replaceRow = isReplace ? div({style: 'display:flex; align-items:center; gap:8px; margin-bottom:8px;'},
                         label({style: 'min-width:80px;'}, 'Replace with:'), replaceInput) : null;
-
                     const replaceButtons = isReplace ? [
                         button({class: 'win2k-button', style: 'min-width:80px;', onclick: () => sendFindAction('replace')}, 'Replace'),
                         button({class: 'win2k-button', style: 'min-width:80px;', onclick: () => sendFindAction('replace_all')}, 'Replace All')
                     ] : [];
-
                     showDialog(dialogTitle,
                         div({style: 'display:flex; gap:12px;'},
                             div({style: 'flex:1;'},
@@ -2415,10 +2205,8 @@ function connect() {
                     );
                     dialogCancel = closeFindDialog;
                     setDialogWidth(isReplace ? 420 : 380);
-
                 } else if (msg.type === "close_dialog") {
                     hideDialog();
-
                 } else if (msg.type === "set_edit_font") {
                     // Apply font to a child control by hwnd, fallback to #edit-control
                     let el = Array.from(document.querySelectorAll('[data-hwnd]')).find(e => e.dataset.hwnd == msg.hwnd);
@@ -2429,7 +2217,6 @@ function connect() {
                         el.style.fontWeight = msg.bold ? 'bold' : 'normal';
                         el.style.fontStyle = msg.italic ? 'italic' : 'normal';
                     }
-
                 } else if (msg.type === "edit_setsel") {
                     // EM_SETSEL: set textarea selection
                     const el = gid('edit-control');
@@ -2439,7 +2226,6 @@ function connect() {
                         el.setSelectionRange(start, end);
                         el.focus();
                     }
-
                 } else if (msg.type === "edit_replacesel") {
                     // EM_REPLACESEL: replace selected text
                     const el = gid('edit-control');
@@ -2452,14 +2238,12 @@ function connect() {
                         el.value = before + newText + after;
                         el.setSelectionRange(start + newText.length, start + newText.length);
                     }
-
                 } else if (msg.type === "edit_undo") {
                     const el = gid('edit-control');
                     if (el) {
                         el.focus();
                         document.execCommand('undo');
                     }
-
                 } else if (msg.type === "edit_scrollcaret") {
                     const el = gid('edit-control');
                     if (el) {
@@ -2469,7 +2253,6 @@ function connect() {
                         el.focus();
                         el.setSelectionRange(pos, pos);
                     }
-
                 } else if (msg.type === "enable_menu_item") {
                     // EnableMenuItem: add/remove .disabled class from menu items
                     document.querySelectorAll('[data-cmd-id]').forEach(item => {
@@ -2498,7 +2281,6 @@ function connect() {
                         }
                         updateMenuEnabled(currentMenuData, msg.id, msg.enabled);
                     }
-
                 } else if (msg.type === "set_statusbar_parts") {
                     // Create status bar panes
                     const sb = document.querySelector('.win2k-statusbar');
@@ -2515,7 +2297,6 @@ function connect() {
                         }
                         if (grip) sb.appendChild(grip);
                     }
-
                 } else if (msg.type === "set_statusbar_text") {
                     // Update status bar pane text
                     const sb = document.querySelector('.win2k-statusbar');
@@ -2529,7 +2310,6 @@ function connect() {
                             setGuestText(firstPane, msg.text);
                         }
                     }
-
                 } else if (msg.type === "set_clipboard") {
                     // Backend → browser clipboard
                     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -2538,14 +2318,12 @@ function connect() {
                             setStatus('The browser blocked clipboard access.', true);
                         });
                     }
-
                 } else if (msg.type === "set_edit_text") {
                     // Set textarea content from backend
                     const el = gid('edit-control');
                     if (el && msg.text !== undefined) {
                         el.value = msg.text.normalize('NFC');
                     }
-
                 } else if (msg.type === "show_context_menu") {
                     // Render a context menu popup at (x, y) with items array.
                     // A keyboard/screen-reader user reaches this menu without
@@ -2559,7 +2337,6 @@ function connect() {
                         ctxOverlay.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;z-index:9999;';
                         document.body.appendChild(ctxOverlay);
                     }
-
                     const menuDiv = document.createElement('div');
                     menuDiv.className = 'popup-menu';
                     menuDiv.setAttribute('role', 'menu');
@@ -2569,7 +2346,6 @@ function connect() {
                     menuDiv.style.left = msg.x + 'px';
                     menuDiv.style.top = msg.y + 'px';
                     menuDiv.style.zIndex = '10000';
-
                     const items = msg.items || [];
                     const ctxItems = [];
                     items.forEach(item => {
@@ -2604,7 +2380,6 @@ function connect() {
                             ctxItems.push(mi);
                         }
                     });
-
                     ctxOverlay.innerHTML = '';
                     ctxOverlay.appendChild(menuDiv);
                     ctxOverlay.addEventListener('click', (e) => {
@@ -2646,33 +2421,26 @@ function connect() {
                     menuDiv.addEventListener('keydown', menuDiv._ctxKeyHandler);
                     const firstEnabled = ctxItems.find(el => el.getAttribute('aria-disabled') !== 'true');
                     if (firstEnabled) firstEnabled.focus();
-
                 } else if (msg.type === "set_title") {
                     document.title = msg.title;
                     setGuestText(gid('window-title'), msg.title);
                     setGuestText(gid('taskbar-title'), msg.title);
-
                 } else if (msg.type === "set_window_pos") {
                     const clientWidth = msg.clientW || Math.max(1, msg.cx - 8);
                     const clientHeight = msg.clientH || Math.max(1, msg.cy - 46);
-
                     mainWindow.style.width = '';
                     const gameContainer = gid('game-container');
                     gameContainer.style.width = '';
                     gameContainer.style.height = '';
-
                     canvas.style.width = clientWidth + 'px';
                     canvas.style.height = clientHeight + 'px';
-
                     const inset = canvas.parentElement;
                     inset.style.width = clientWidth + 'px';
                     inset.style.height = clientHeight + 'px';
-
                 } else if (msg.type === "set_volume") {
                     audioVolume.val = (msg.volume || 0) / 100.0;
                     gid('volume-slider').value = msg.volume || 0;
                     applyVolume();
-
                 } else if (msg.type === "show_edit_control") {
                     hasEditControl.val = true;
                     const editEl = gid('edit-control');
@@ -2684,7 +2452,6 @@ function connect() {
                         inset.style.height = '100%';
                     }
                     editEl.focus();
-
                     // Sync textarea content to backend on input (debounced)
                     // Remove previous listener to prevent duplicates
                     if (editEl._textSyncHandler) {
@@ -2700,7 +2467,6 @@ function connect() {
                         }, 150);
                     };
                     editEl.addEventListener('input', editEl._textSyncHandler);
-
                 } else if (msg.type === "resize_edit_control") {
                     const editEl = gid('edit-control');
                     if (editEl) {
@@ -2709,7 +2475,6 @@ function connect() {
                         editEl.style.left = msg.x + 'px';
                         editEl.style.top = msg.y + 'px';
                     }
-
                 } else if (msg.type === "set_icon") {
                     const iconUrl = "data:image/x-icon;base64," + msg.base64;
                     appIconUrl.val = iconUrl;
@@ -2717,7 +2482,6 @@ function connect() {
                     gid('titlebar-icon').style.display = 'block';
                     gid('taskbar-icon').src = iconUrl;
                     gid('taskbar-icon').style.display = 'block';
-
                     let link = document.querySelector("link[rel~='icon']");
                     if (!link) {
                         link = document.createElement('link');
@@ -2742,7 +2506,6 @@ function connect() {
                         if (ext === 'gb' || ext === 'gbc' || ext === 'mgb') return 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMzIgMzInIHhtbG5zPSdodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2Zycgc2hhcGUtcmVuZGVyaW5nPSdjcmlzcEVkZ2VzJz4gIDxyZWN0IHg9JzYnIHk9JzEnIHdpZHRoPScyMCcgaGVpZ2h0PSczMCcgZmlsbD0nIzgwODA4MCcgc3Ryb2tlPScjNDA0MDQwJyBzdHJva2Utd2lkdGg9JzEnLz4gPHBhdGggZD0nTTcgMmgxOHYxSDd6JyBmaWxsPScjRDREMEM4Jy8+IDxyZWN0IHg9JzknIHk9JzQnIHdpZHRoPScxNCcgaGVpZ2h0PScxMicgZmlsbD0nIzhCQUMwRicgc3Ryb2tlPScjNDA0MDQwJyBzdHJva2Utd2lkdGg9JzEnLz4gPHJlY3QgeD0nOScgeT0nMTcnIHdpZHRoPSc1JyBoZWlnaHQ9JzQnIGZpbGw9JyM0MDQwNDAnLz4gPHJlY3QgeD0nMTEnIHk9JzE5JyB3aWR0aD0nMScgaGVpZ2h0PSc5JyBmaWxsPScjNDA0MDQwJy8+IDxyZWN0IHg9JzknIHk9JzI3JyB3aWR0aD0nNScgaGVpZ2h0PScxJyBmaWxsPScjNDA0MDQwJy8+IDxjaXJjbGUgY3g9JzIxJyBjeT0nMjEnIHI9JzMnIGZpbGw9JyNBMDAwNTAnLz4gPGNpcmNsZSBjeD0nMTcnIGN5PScyNScgcj0nMicgZmlsbD0nI0EwMDA1MCcvPjwvc3ZnPg==';
                         return 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMTYgMTYnIHdpZHRoPScxNicgaGVpZ2h0PScxNicgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJyBzaGFwZS1yZW5kZXJpbmc9J2NyaXNwRWRnZXMnPiAgPHBhdGggZD0nTTQgMWg1bDMgM3YxMUg0eicgZmlsbD0nI0ZGRkZGRicgc3Ryb2tlPScjNDA0MDQwJyBzdHJva2Utd2lkdGg9JzEnIHN0cm9rZS1saW5lam9pbj0nbWl0ZXInLz4gPHBhdGggZD0nTTkgMXYzaDN6JyBmaWxsPScjRDREMEM4JyBzdHJva2U9JyM0MDQwNDAnIHN0cm9rZS13aWR0aD0nMScgc3Ryb2tlLWxpbmVqb2luPSdtaXRlcicvPiA8cGF0aCBkPSdNNiA3aDRNNiA5aDRNNiAxMWgzJyBzdHJva2U9JyM0MDQwNDAnIHN0cm9rZS13aWR0aD0nMScvPiA8cGF0aCBkPSdNNiAxMmg0djFINnonIGZpbGw9JyM4MDgwODAnLz48L3N2Zz4=';
                     };
-
                     let selectedIcon = null;
                     (msg.items || []).forEach(item => {
                         const iconEl = document.createElement('div');
@@ -2751,7 +2514,6 @@ function connect() {
                         iconEl.tabIndex = 0;
                         iconEl.setAttribute('role', 'button');
                         iconEl.setAttribute('aria-label', item.name);
-
                         const imgContainer = document.createElement('div');
                         const img = document.createElement('img');
                         img.src = iconSrc(item);
@@ -2760,12 +2522,10 @@ function connect() {
                         img.style.imageRendering = 'pixelated';
                         imgContainer.appendChild(img);
                         iconEl.appendChild(imgContainer);
-
                         const lbl = document.createElement('div');
                         lbl.className = 'win2k-desktop-icon-label';
                         setGuestText(lbl, item.name);
                         iconEl.appendChild(lbl);
-
                         // Click selects; second click on it opens it.
                         iconEl.addEventListener('click', (e) => {
                             e.stopPropagation();
@@ -2778,7 +2538,6 @@ function connect() {
                             iconEl.classList.add('selected');
                             selectedIcon = iconEl;
                         });
-
                         // Enter activates the selected icon
                         iconEl.addEventListener('keydown', (e) => {
                             if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -2786,17 +2545,13 @@ function connect() {
                             e.stopPropagation();
                             launchDesktopItem(item.name);
                         });
-
                         iconEl.title = 'Double-click to open ' + item.name + ' (or click again once selected)';
-
                         // Double-click to launch
                         iconEl.addEventListener('dblclick', () => {
                             launchDesktopItem(item.name);
                         });
-
                         newDesktop.appendChild(iconEl);
                     });
-
                     // Click empty area to deselect
                     newDesktop.addEventListener('click', () => {
                         if (selectedIcon) { selectedIcon.classList.remove('selected'); selectedIcon = null; }
@@ -2808,7 +2563,6 @@ function connect() {
         }
     };
 }
-
 // Resize fires per pointer step while a window is dragged; coalesce to one
 // pass per frame, as the canvas fits above. The dialog width is a write of
 // the same value, so only the maximized send needs the frame.
@@ -2833,12 +2587,10 @@ window.addEventListener('resize', () => {
         }
     });
 });
-
 // Keystrokes aimed at a dialog control belong to that control, not the guest.
 function isUiInputTarget(t) {
     return t instanceof Element && t.matches('input, textarea, select, [contenteditable="true"]');
 }
-
 window.addEventListener('keydown', (e) => {
     if (isUiInputTarget(e.target)) return;
     if (hasEditControl.val && document.activeElement === gid('edit-control')) {
@@ -2862,7 +2614,6 @@ window.addEventListener('keyup', (e) => {
         ws.send(JSON.stringify({ type: 'keyup', key: e.code }));
     }
 });
-
 function getCanvasCoords(e) {
     const rect = canvas.getBoundingClientRect();
     // Scale from CSS pixels to actual canvas (framebuffer) pixels
@@ -2873,7 +2624,6 @@ function getCanvasCoords(e) {
         y: Math.round((e.clientY - rect.top) * scaleY)
     };
 }
-
 canvas.addEventListener('mousedown', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN) {
         const c = getCanvasCoords(e);
@@ -2881,7 +2631,6 @@ canvas.addEventListener('mousedown', (e) => {
     }
     e.preventDefault();
 });
-
 canvas.addEventListener('mouseup', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN) {
         const c = getCanvasCoords(e);
@@ -2889,7 +2638,6 @@ canvas.addEventListener('mouseup', (e) => {
     }
     e.preventDefault();
 });
-
 // One pending mousemove per animation frame: browsers fire these faster
 // than a display refresh, and every send forced a getBoundingClientRect
 // (layout) plus a socket write for a position the next event replaced. The
@@ -2910,15 +2658,12 @@ function queueMousemove(clientX, clientY, button) {
         ws.send(JSON.stringify({ type: 'mousemove', x: c.x, y: c.y, button: move.button }));
     });
 }
-
 canvas.addEventListener('mousemove', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN) {
         queueMousemove(e.clientX, e.clientY, e.button);
     }
 });
-
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-
 canvas.addEventListener('wheel', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN) {
         // Normalize the delta to Win32 wheel units (120 per notch).
@@ -2931,7 +2676,6 @@ canvas.addEventListener('wheel', (e) => {
     }
     e.preventDefault();
 });
-
 function getTouchCanvasCoords(touch) {
     const rect = canvas.getBoundingClientRect();
     const scaleX = canvas.width / rect.width;
@@ -2941,7 +2685,6 @@ function getTouchCanvasCoords(touch) {
         y: Math.round((touch.clientY - rect.top) * scaleY)
     };
 }
-
 canvas.addEventListener('touchstart', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN && e.touches.length > 0) {
         const c = getTouchCanvasCoords(e.touches[0]);
@@ -2949,7 +2692,6 @@ canvas.addEventListener('touchstart', (e) => {
     }
     e.preventDefault();
 }, { passive: false });
-
 canvas.addEventListener('touchend', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN && e.changedTouches.length > 0) {
         const c = getTouchCanvasCoords(e.changedTouches[0]);
@@ -2957,7 +2699,6 @@ canvas.addEventListener('touchend', (e) => {
     }
     e.preventDefault();
 }, { passive: false });
-
 canvas.addEventListener('touchmove', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN && e.touches.length > 0) {
         const t = e.touches[0];
@@ -2965,5 +2706,4 @@ canvas.addEventListener('touchmove', (e) => {
     }
     e.preventDefault();
 }, { passive: false });
-
 connect();
