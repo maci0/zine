@@ -197,6 +197,22 @@ canvas                      { cursor: none; }
 
 /* ===== Base ===== */
 
+/* Native widgets this stylesheet does not repaint (the color chooser's
+ * swatch well, the date picker's calendar button, the combo dropdown
+ * list) take the browser's default palette unless told otherwise.
+ * Declaring the era as light-only keeps them in the sys tokens instead
+ * of a dark-mode browser default that matches nothing here. */
+:root { color-scheme: light; }
+
+::selection {
+    background-color: var(--sys-sel);
+    color: var(--sys-sel-text);
+}
+
+/* Firefox paints its scrollbars from the generic palette; point it at
+ * the same face/shadow pair the WebKit scrollbar rules below use. */
+html { scrollbar-color: var(--sys-face) var(--sys-scrollbar); }
+
 body {
     background-color: var(--sys-desktop);
     color: var(--sys-text);
@@ -1153,6 +1169,40 @@ input[type="file"]::file-selector-button:active {
     border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
     box-shadow: inset 1px 1px var(--sys-shadow);
     padding: 3px 5px 1px 7px;
+}
+
+/* The color dialog's swatch well is a native input; without this it
+ * keeps the browser's rounded, padded well beside the era OK/Cancel
+ * buttons. Square the well into the sunken edit frame instead. */
+input[type="color"].win2k-color {
+    -webkit-appearance: none;
+    appearance: none;
+    background-color: var(--sys-window);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
+    padding: 2px;
+    font-family: inherit;
+    font-size: 11px;
+    color: var(--sys-text);
+    min-height: 34px;
+}
+
+input[type="color"].win2k-color::-webkit-color-swatch-wrapper { padding: 0; }
+
+input[type="color"].win2k-color::-webkit-color-swatch {
+    border: 1px solid var(--sys-dk-shadow);
+    border-radius: 0;
+}
+
+input[type="color"].win2k-color::-moz-color-swatch {
+    border: 1px solid var(--sys-dk-shadow);
+    border-radius: 0;
+}
+
+input[type="color"].win2k-color:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -4px;
 }
 
 /* ===================================================================
