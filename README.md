@@ -79,6 +79,7 @@ promise between versions, so a breaking change takes the next minor.
 - The gate prints each step's elapsed time beside its name, lists the steps a first failure leaves unrun, and fails a file-list step that finds nothing to check instead of passing on an empty list. CI's build cache key now covers `build.zig` and the web-asset list as well as `build.zig.zon`, and the fuzz-crash upload runs only when the fuzz step fails.
 - The gate's `node` is pinned exactly in `.nvmrc` (CI installs it with `actions/setup-node` pinned by commit SHA); a mismatched node refuses the gate like a mismatched zig.
 - CI verifies the SHA-512 of the pinned `libfltk1.3-dev` .deb against the noble/universe index before installing it, so a poisoned cache entry cannot change the FLTK headers under a commit.
+- The SBOM now records `websocket-client`'s declared Apache-2.0 license and re-checks its exact pin and both SHA-256 hashes against `tests/requirements.txt` on every configure, so the inventory cannot drift from the manifest it transcribes; a `-Dfltk` or `-Dhost` install also lists the system FLTK 1.3 / libwasmer it actually links.
 - The web UI's own notices now carry Zine's mark: `--zine-accent` (the green bar already in `favicon.svg`/`exe.svg`/`gb.svg`) stamps the status line as a left slab and the Start button under the flag, so host chrome reads as Zine's rather than as a stock Win2K window. Guest windows keep the era tokens untouched. The host's waiting and connection lines speak in the era's voice ("Zine is connecting…", "Please wait…") in place of the generic web "Loading...".
 
 - The web UI document now preloads its deferred scripts, so discovery no longer waits until the end of the body; the file-dialog toolbar and Places icons carry `width`/`height` matching their rendered size; and canvas `mousemove`/`touchmove` forwards are coalesced to one send per animation frame instead of a layout read and a socket write per event.
@@ -931,16 +932,30 @@ can be:
 |---|---|---|
 | `zig-toml` (the only Zig package dependency, MIT) | commit `4a13e49`, package `0.3.0` | `build.zig.zon` names a commit-pinned archive URL with a Zig content hash |
 | VanJS (MIT), embedded in the web UI | repackaged, no upstream release named; SHA-256 pinned | vendored at `src/gui/van.min.js`, shipped as `share/licenses/zine/van.LICENSE` |
-| `websocket-client`, MSVC integration tests only | `1.9.0` | `tests/requirements.txt`, exact pin with two sha256 hashes |
+| `websocket-client` (Apache-2.0), MSVC integration tests only | `1.9.0` | `tests/requirements.txt`, exact pin with two sha256 hashes |
 
-`zig build sbom` writes a CycloneDX 1.5 inventory of these (plus zine itself)
-to `zig-out/share/zine/sbom/zine.cdx.json`, and every install ships it. The
-build re-checks the `zig-toml` commit and version in the inventory against
-`build.zig.zon` and fails if they have drifted, so the list cannot describe a
-dependency the build no longer uses. It also hashes the vendored `van.min.js`
-and fails if the digest is not the one recorded in `build.zig`, so the copy
-that ships is the one that was reviewed. Upgrading a component is a deliberate
-edit of its pin and of the inventory together.
+Two optional builds link system libraries that arrive from the host package
+manager instead of a manifest, so no patch version is pinned in-tree:
+
+| Component | When it is linked | Version recorded in-tree |
+|---|---|---|
+| FLTK 1.3 (+ the X11 libraries its bridge names), LGPL-2.0-or-later with a static-linking exception | `-Dfltk` | the `1.3` series only; the exact host build is the package manager's record |
+| Wasmer C API (`-lwasmer`, `/usr/include/wasmer.h`) plus a system `cc` | `-Dhost` | none; header presence is preflighted at configure |
+
+`zig build sbom` writes a CycloneDX 1.5 inventory of the pinned components
+(plus zine itself) to `zig-out/share/zine/sbom/zine.cdx.json`, and every
+install ships it; a `-Dfltk` or `-Dhost` build lists the system library it
+links as well, so the inventory never describes a component the artifact does
+not contain. The build re-checks the `zig-toml` commit and version in the
+inventory against `build.zig.zon`, and the `websocket-client` pin and both of
+its hashes against `tests/requirements.txt`, and fails if they have drifted,
+so the list cannot describe a dependency the build no longer uses. It also
+hashes the vendored `van.min.js` and fails if the digest is not the one
+recorded in `build.zig`, so the copy that ships is the one that was reviewed.
+Upgrading a component is a deliberate edit of its pin and of the inventory
+together. CI's third-party actions are pinned by commit SHA and the gate's
+`shellcheck`/`readelf`/`node` tools are version-checked, so a moving tag
+cannot change the toolchain under a commit either.
 
 ## Usage
 
