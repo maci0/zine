@@ -169,9 +169,14 @@ fn checkToHost(data: []const u8) Failure!u64 {
         if (std.mem.findScalar(u8, result, '\\') != null) return error.MappingWrong;
         switch (shape) {
             .passthrough => {
-                // Absolute POSIX input is handed through with slashes
-                // converted and nothing normalized.
-                if (!eqlConverted(result, normalizedSrc(data))) return error.MappingWrong;
+                // Absolute POSIX input is normalized at the host root:
+                // `.`/`..`/`//` never survive, and the result stays
+                // absolute. (It used to pass through verbatim, which let
+                // `/drive_c/x/../../etc/passwd` escape unresolved.)
+                if (!std.mem.startsWith(u8, result, "/")) return error.MappingWrong;
+                if (hasTraversalComponent(result)) return error.TraversalComponent;
+                // No empty components beyond the leading separator.
+                if (std.mem.find(u8, result, "//") != null) return error.MappingWrong;
             },
             .z_drive => {
                 if (!std.mem.startsWith(u8, result, "/")) return error.MappingWrong;
