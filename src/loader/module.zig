@@ -9,6 +9,7 @@ const runtime = @import("../runtime.zig");
 const pe = @import("../pe.zig");
 const log = @import("../log.zig");
 const pe_resources = @import("../pe_resources.zig");
+const path_utils = @import("../path_utils.zig");
 const builtin = @import("builtin");
 
 /// statx mask for raw fstat (see openFilePortable for why std.Io is avoided
@@ -85,31 +86,11 @@ fn openFilePortable(path: []const u8) !std.Io.File {
     }
     if (comptime builtin.target.os.tag == .wasi) {
         if (std.fs.path.isAbsolute(path)) {
-            // Iterate WASI preopened fds (start at fd 3, after stdin/stdout/stderr)
-            var fd: std.os.wasi.fd_t = 3;
-            while (true) : (fd += 1) {
-                var prestat: std.os.wasi.prestat_t = undefined;
-                switch (std.os.wasi.fd_prestat_get(fd, &prestat)) {
-                    .SUCCESS => {},
-                    .OPNOTSUPP, .BADF => break,
-                    else => break,
-                }
-                const name_len = prestat.u.dir.pr_name_len;
-                var name_buf: [4096]u8 = undefined;
-                if (name_len > name_buf.len) continue;
-                switch (std.os.wasi.fd_prestat_dir_name(fd, &name_buf, name_len)) {
-                    .SUCCESS => {},
-                    else => continue,
-                }
-                const preopen_path = name_buf[0..name_len];
-                if (std.mem.startsWith(u8, path, preopen_path)) {
-                    var rest = path[preopen_path.len..];
-                    if (rest.len > 0 and rest[0] == '/') rest = rest[1..];
-                    const dir = std.Io.Dir{ .handle = fd };
-                    return dir.openFile(runtime.io(), rest, .{});
-                }
-            }
-            return error.FileNotFound;
+            // resolveWasiPath claims only component-boundary matches and
+            // picks the longest preopen; a bare prefix test would open
+            // "/home/username/file" through a "/home/user" preopen.
+            const resolved = path_utils.resolveWasiPath(path) orelse return error.FileNotFound;
+            return resolved.dir.openFile(runtime.io(), resolved.rel_path, .{});
         }
         // Relative path: the WASI cwd (fd 3) may not be the actual working
         // dir — zine-host preopens "/" at fd 3, so relative opens against the

@@ -1069,10 +1069,21 @@ pub fn FindNextFileA(hFindFile: usize, lpFindFileData_ptr: *align(1) w32.WIN32_F
                 state.raw_buf_len = @intCast(n);
                 state.raw_pos = 0;
             }
+            if (state.raw_pos + @sizeOf(linux.dirent64) > state.raw_buf_len) {
+                state.raw_done = true;
+                return 0;
+            }
             const d = @as(*align(1) linux.dirent64, @ptrCast(state.raw_buf[state.raw_pos..].ptr));
-            const name_ptr: [*:0]const u8 = @ptrCast(&d.name);
-            const name = std.mem.sliceTo(name_ptr, 0);
-            state.raw_pos += d.reclen;
+            // A zero or overrunning reclen cannot advance the scan; the
+            // record is malformed, so stop rather than spin or read past the
+            // bytes getdents64 returned.
+            if (d.reclen == 0 or state.raw_pos + d.reclen > state.raw_buf_len) {
+                state.raw_done = true;
+                return 0;
+            }
+            const rec_end = state.raw_pos + d.reclen;
+            const name = std.mem.sliceTo(state.raw_buf[state.raw_pos + @offsetOf(linux.dirent64, "name") .. rec_end], 0);
+            state.raw_pos = rec_end;
             if (matchWildcard(name, state.pattern[0..state.pattern_len])) {
                 const find_data = lpFindFileData_ptr;
                 find_data.* = .{};

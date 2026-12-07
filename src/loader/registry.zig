@@ -146,11 +146,15 @@ fn scanDirEntriesCi(dir_path: []const u8, base: []const u8, out: []u8, comptime 
         const n: isize = @bitCast(n_rc);
         if (n <= 0) break;
         var pos: usize = 0;
-        while (pos < @as(usize, @intCast(n))) {
+        const byte_count: usize = @intCast(n);
+        while (pos + @sizeOf(linux.dirent64) <= byte_count) {
             const d = @as(*align(1) linux.dirent64, @ptrCast(ent_buf[pos..].ptr));
-            const name_ptr: [*:0]const u8 = @ptrCast(&d.name);
-            const name = std.mem.sliceTo(name_ptr, 0);
-            pos += d.reclen;
+            // A zero or overrunning reclen cannot advance the scan; the
+            // record is malformed, so stop rather than spin or read past n.
+            if (d.reclen == 0 or pos + d.reclen > byte_count) break;
+            const rec_end = pos + d.reclen;
+            const name = std.mem.sliceTo(ent_buf[pos + @offsetOf(linux.dirent64, "name") .. rec_end], 0);
+            pos = rec_end;
             if (matches(name, base)) {
                 const total = dir_path.len + 1 + name.len;
                 if (total >= out.len) return null;
