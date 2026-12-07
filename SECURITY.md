@@ -28,17 +28,17 @@ concept exploit code in a public issue.
 Zine loads and runs an untrusted 32-bit Windows PE in the host process. The
 guest runs with the host user's privileges: it can read and write the host
 filesystem (`Z:\` and absolute POSIX paths are anchored at the host root,
-`src/path_utils.zig:476`, `src/path_utils.zig:507`), open real network
+`src/path_utils.zig:477`, `src/path_utils.zig:508`), open real network
 sockets (`src/win32/ws2_32/winsock.zig:142`), and spawn child processes.
 That is by design and is not a sandbox — see `docs/THREAT_MODEL.md`.
 
 The optional native web UI is unauthenticated. Its `Origin` check
-(`src/gui/web_ui.zig:721`) rejects browser pages from other origins; a client
+(`src/gui/web_ui.zig:746`) rejects browser pages from other origins; a client
 that sends no `Origin` is accepted. Concurrent WebSocket clients are capped
-at 8 (`src/gui/web_ui.zig:32`) and handler threads at 16
-(`src/gui/web_ui.zig:38`). The default bind is loopback
+at 8 (`src/gui/web_ui.zig:41`) and handler threads at 16
+(`src/gui/web_ui.zig:47`). The default bind is loopback
 (`src/config.zig:19`). Do not expose it to a network you do not trust.
 
 Records of past fixes live under "Security fixes" and "Security fixes and
-migration" in `README.md` (`README.md:484`, `README.md:858`). The threat model in
+migration" in `README.md` (`README.md:495`, `README.md:869`). The threat model in
 `docs/THREAT_MODEL.md` carries the file references for every boundary above.
