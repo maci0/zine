@@ -1732,7 +1732,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
     if (GetWindowTextA(edit, buf, sizeof(buf)) != 2 || strcmp(buf, "ab") != 0) ok = 0;
 
     /* WM_GETTEXT / WM_GETTEXTLENGTH read the same shared buffer */
-    if (SendMessageA(edit, WM_GETTEXTLENGTH, 0, 0) != 3) ok = 0; /* incl. NUL */
+    if (SendMessageA(edit, WM_GETTEXTLENGTH, 0, 0) != 2) ok = 0; /* excl. NUL */
     if (SendMessageA(edit, WM_GETTEXT, (WPARAM)sizeof(buf), (LPARAM)buf) != 2 || strcmp(buf, "ab") != 0) ok = 0;
 
     /* PostMessage WM_CHAR must be dispatched to the edit class too */
