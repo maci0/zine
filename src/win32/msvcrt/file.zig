@@ -8,6 +8,11 @@ const io = @import("io.zig");
 
 const FILE = io.MSVCRT_FILE;
 
+/// MSVCRT errno for a failed low-level write whose host cause the raw-syscall
+/// layer collapsed to `error.WriteFailed`. EIO is the honest value: the
+/// write did not land, and the guest must not read errno 0 beside -1.
+const ERRNO_EIO: i32 = 5;
+
 /// Determines if a file has the specified access permissions.
 /// Implementation status: Fully implemented
 pub fn access(path_ptr: usize, mode: i32) callconv(.c) i32 {
@@ -111,8 +116,12 @@ pub fn write(fd: i32, buffer_ptr: usize, count: u32) callconv(.c) i32 {
         break :blk @as([*]const u8, @ptrFromInt(trace.addr(buffer_ptr)))[0..count];
     } else @as([*]const u8, @ptrFromInt(trace.addr(buffer_ptr)))[0..count];
     const out_file = @import("../host_io.zig").fileFromFd(fd);
-    @import("../host_io.zig").writeAllToFile(out_file, slice) catch {
-        if (trace.enable_tracing) trace.print("  -> _write failed\n", .{});
+    @import("../host_io.zig").writeAllToFile(out_file, slice) catch |err| {
+        // _write's contract is -1 plus errno; a trace-only note left the
+        // guest with errno 0 beside the failure, indistinguishable from a
+        // clean zero-byte write.
+        @import("../msvcrt.zig").msvcrt_errno_val = ERRNO_EIO;
+        if (trace.enable_tracing) trace.print("MSVCRT: _write(fd={d}, count={d}) failed: {t}\n", .{ fd, count, err });
         return -1;
     };
     return @intCast(count);

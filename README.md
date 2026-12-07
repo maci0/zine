@@ -44,6 +44,10 @@ promise between versions, so a breaking change takes the next minor.
 
 ### Unreleased
 
+#### Fixed
+
+- Host file I/O no longer reads a signal interruption as data loss: the raw Linux write, read, pwrite, and the CopyFile/move copy loops retry on EINTR instead of failing the guest's write, so a signal delivered during a stub call cannot turn a successful transfer into a short one. `TerminateProcess` now reports a child it could not reap after SIGKILL instead of recording a clean exit over a live process, MSVCRT `_write` sets errno EIO beside its -1 return, and a WASM spawn that runs out of memory copying an argument fails the spawn rather than handing the child an empty argument. Startup warnings for unknown and web-only `ZINE_*` variables, untranslatable `PATH` entries, and a missing external-stub DLL directory name their cause instead of staying silent.
+
 #### Added
 
 - WASM guest threads now start on the stack their PE header reserves (`SizeOfStackReserve`, floored at 64KB and capped at 16MB) instead of a fixed 64KB that overflowed into the image below, and the TEB stack bounds on WASM name that stack so `_chkstk` fires at the real edge instead of never; DllMain calls on WASM reuse one guest stack allocation per guest memory instead of leaking the never-rewinding heap cursor on every `LoadLibrary`.

@@ -76,11 +76,13 @@ pub fn registerAllStubs(environment: *Environment, not_implemented_addr: usize) 
         if (std.process.executableDirPath(runtime.io(), &dll_path_buf)) |self_dir_len| {
             const self_dir = dll_path_buf[0..self_dir_len];
             var buf: [std.fs.max_path_bytes]u8 = undefined;
-            const dll_dir = std.mem.print(&buf, "{s}/dll", .{self_dir}) catch self_dir;
+            const dll_dir = std.mem.print(&buf, "{s}/dll", .{self_dir}) catch |err| {
+                log.warn("Cannot form the external-stub DLL directory from '{s}' ({t}); external stubs are then found only through paths the caller registers", .{ self_dir, err });
+                return;
+            };
             try environment.registry.addSearchPath(dll_dir);
-        } else |_| {
-            // No executable path to derive a DLL directory from; external
-            // stubs are then found only through paths the caller registers.
+        } else |err| {
+            log.warn("Cannot locate the executable directory for external stubs ({t}); external stubs are then found only through paths the caller registers", .{err});
         }
         return;
     }
@@ -227,7 +229,11 @@ pub fn getHostPathDirs(allocator: std.mem.Allocator) !std.ArrayList([]const u8) 
                 var posix_buf: [1024]u8 = undefined;
                 if (path_utils.win32ToPosix(p, &posix_buf)) |posix_len| {
                     try dirs.append(allocator, try allocator.dupe(u8, posix_buf[0..posix_len]));
-                } else |_| {
+                } else |err| {
+                    // An untranslatable entry (over-long or empty) must not
+                    // silently vanish from the search path: the module miss
+                    // it causes would blame a missing file.
+                    log.warn("PATH entry '{s}' cannot be translated ({t}); searching it as written", .{ p, err });
                     try dirs.append(allocator, try allocator.dupe(u8, p));
                 }
             }
