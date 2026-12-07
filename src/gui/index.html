@@ -8,6 +8,11 @@
     <meta name="theme-color" content="#3A6EA5">
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/win2k.css">
+    <!-- Warm the deferred scripts: they are discovered at the end of the
+         body, execute in order (app.js needs van.min.js), and the build
+         rewrites this URL to the same digested immutable entry. -->
+    <link rel="preload" as="script" href="/van.min.js">
+    <link rel="preload" as="script" href="/app.js">
 </head>
 <body>
     <!-- Desktop Background with File Icons -->

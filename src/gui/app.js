@@ -1722,9 +1722,9 @@ function connect() {
 
                     // --- Toolbar buttons (created early so we can reference them) ---
                     const backBtn = button({type: 'button', class: 'comdlg-toolbar-btn', title: 'Go To Last Folder Visited',
-                        'aria-label': 'Go To Last Folder Visited', onclick: () => navigateBack()}, img({src: 'assets/back.svg', alt: ''}));
+                        'aria-label': 'Go To Last Folder Visited', onclick: () => navigateBack()}, img({src: 'assets/back.svg', alt: '', width: 16, height: 16}));
                     const upBtn = button({type: 'button', class: 'comdlg-toolbar-btn', title: 'Up One Level',
-                        'aria-label': 'Up One Level', onclick: () => navigateUp()}, img({src: 'assets/up.svg', alt: ''}));
+                        'aria-label': 'Up One Level', onclick: () => navigateUp()}, img({src: 'assets/up.svg', alt: '', width: 16, height: 16}));
 
                     function updateLookIn() {
                         // Show just the last folder name, like Windows does
@@ -1918,7 +1918,7 @@ function connect() {
                             class: 'comdlg-place-item', title: title, dir: 'auto',
                             'aria-pressed': 'false',
                             onclick: () => { if (currentPath !== targetPath) navigateTo(targetPath); }
-                        }, img({src: iconSrc, alt: ''}), span(title));
+                        }, img({src: iconSrc, alt: '', width: 24, height: 24}), span(title));
                         placeItems.push({el: el, path: targetPath});
                         return el;
                     }
@@ -2757,10 +2757,29 @@ canvas.addEventListener('mouseup', (e) => {
     e.preventDefault();
 });
 
+// One pending mousemove per animation frame: browsers fire these faster
+// than a display refresh, and every send forced a getBoundingClientRect
+// (layout) plus a socket write for a position the next event replaced.
+let pendingMove = null;
+let movePaintQueued = false;
+function queueMousemove(x, y, button) {
+    pendingMove = { x, y, button };
+    if (movePaintQueued) return;
+    movePaintQueued = true;
+    requestAnimationFrame(() => {
+        movePaintQueued = false;
+        const move = pendingMove;
+        pendingMove = null;
+        if (move && ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'mousemove', x: move.x, y: move.y, button: move.button }));
+        }
+    });
+}
+
 canvas.addEventListener('mousemove', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN) {
         const c = getCanvasCoords(e);
-        ws.send(JSON.stringify({ type: 'mousemove', x: c.x, y: c.y, button: e.button }));
+        queueMousemove(c.x, c.y, e.button);
     }
 });
 
@@ -2809,7 +2828,7 @@ canvas.addEventListener('touchend', (e) => {
 canvas.addEventListener('touchmove', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN && e.touches.length > 0) {
         const c = getTouchCanvasCoords(e.touches[0]);
-        ws.send(JSON.stringify({ type: 'mousemove', x: c.x, y: c.y, button: 0 }));
+        queueMousemove(c.x, c.y, 0);
     }
     e.preventDefault();
 }, { passive: false });
