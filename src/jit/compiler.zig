@@ -1181,7 +1181,6 @@ fn translateShift(body: *Body, insn: *const decoder.Instruction) !void {
 
     try t.emitLoadOperand(body, insn, 0);
 
-    // Get shift count
     switch (insn.opcode) {
         0xD0, 0xD1 => {
             try body.appendOpcode(.i32_const);

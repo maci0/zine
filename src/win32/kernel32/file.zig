@@ -54,6 +54,13 @@ fn widenFindName(narrow: []const u8, wide: []u16) void {
     @memset(wide[n..], 0);
 }
 
+/// Copy the fixed fields, then widen `cFileName` and `cAlternateFileName`.
+fn narrowFindDataToWide(nfd_bytes: []const u8, out: [*]u8) void {
+    @memcpy(out[0..44], nfd_bytes[0..44]);
+    widenFindName(nfd_bytes[44..304], @as([*]u16, @ptrCast(@alignCast(out + 44)))[0..260]);
+    widenFindName(nfd_bytes[304..318], @as([*]u16, @ptrCast(@alignCast(out + 44 + 520)))[0..14]);
+}
+
 // KERNEL32.dll file I/O functions.
 /// Retrieves file system attributes for a specified file or directory.
 /// Implementation status: Partially implemented (supports basic attributes and directory detection)
@@ -1927,22 +1934,8 @@ pub fn FindFirstFileW(lpFileName: usize, lpFindFileData: usize) callconv(w32cc.W
         return 0xFFFFFFFF;
     }
 
-    // Copy narrow find data to wide find data
-    // WIN32_FIND_DATAW: same layout but cFileName is [260]u16 and cAlternateFileName is [14]u16
     const out = @as([*]u8, @ptrFromInt(lpFindFileData));
-    // Copy the fixed fields (dwFileAttributes through dwReserved1 = 44 bytes)
-    const nfd_bytes = @as([*]const u8, @ptrCast(&narrow_find_data));
-    @memcpy(out[0..44], nfd_bytes[0..44]);
-
-    // Widen cFileName (260 bytes narrow -> 260 u16 = 520 bytes wide)
-    const narrow_name = nfd_bytes[44..304]; // 260 bytes
-    const wide_name = @as([*]u16, @ptrCast(@alignCast(out + 44)));
-    widenFindName(narrow_name, wide_name[0..260]);
-
-    // Widen cAlternateFileName (14 bytes narrow -> 14 u16 = 28 bytes wide)
-    const narrow_alt = nfd_bytes[304..318];
-    const wide_alt = @as([*]u16, @ptrCast(@alignCast(out + 44 + 520)));
-    widenFindName(narrow_alt, wide_alt[0..14]);
+    narrowFindDataToWide(@as([*]const u8, @ptrCast(&narrow_find_data))[0..318], out);
 
     if (trace.enable_tracing) trace.print("KERNEL32: FindFirstFileW -> {d}\n", .{result});
     return result;
@@ -1953,22 +1946,11 @@ pub fn FindFirstFileW(lpFileName: usize, lpFindFileData: usize) callconv(w32cc.W
 pub fn FindNextFileW(hFindFile: usize, lpFindFileData: usize) callconv(w32cc.WINAPI) i32 {
     if (lpFindFileData == 0) return 0;
 
-    // Get the next narrow result, then widen it
     var nfd: w32.WIN32_FIND_DATAA = .{};
     const result = FindNextFileA(hFindFile, &nfd);
     if (result == 0) return 0;
 
-    const nfd_b = @as([*]const u8, @ptrCast(&nfd));
-    const out = @as([*]u8, @ptrFromInt(lpFindFileData));
-    @memcpy(out[0..44], nfd_b[0..44]);
-
-    const narrow_name = nfd_b[44..304];
-    const wide_name = @as([*]u16, @ptrCast(@alignCast(out + 44)));
-    widenFindName(narrow_name, wide_name[0..260]);
-
-    const narrow_alt = nfd_b[304..318];
-    const wide_alt = @as([*]u16, @ptrCast(@alignCast(out + 44 + 520)));
-    widenFindName(narrow_alt, wide_alt[0..14]);
+    narrowFindDataToWide(@as([*]const u8, @ptrCast(&nfd))[0..318], @as([*]u8, @ptrFromInt(lpFindFileData)));
 
     return 1;
 }

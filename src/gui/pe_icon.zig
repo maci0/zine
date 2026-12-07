@@ -12,40 +12,27 @@ const std = @import("std");
 /// Returns null for any malformed or icon-less image; callers ignore null.
 pub fn extractIconBase64(allocator: std.mem.Allocator, data: []const u8) ?[]const u8 {
     if (data.len < 64) return null;
-
-    // Check MZ signature
     if (data[0] != 'M' or data[1] != 'Z') return null;
 
-    // Get PE offset
     const pe_offset = std.mem.readInt(u32, data[0x3C..0x40], .little);
     if (@as(u64, pe_offset) + 4 > data.len) return null;
-
-    // Check PE signature
     if (data[pe_offset] != 'P' or data[pe_offset + 1] != 'E' or data[pe_offset + 2] != 0 or data[pe_offset + 3] != 0) return null;
 
-    // COFF header
-    const coff_start: u32 = blk: {
-        const v = std.math.add(u32, pe_offset, 4) catch return null;
-        break :blk v;
-    };
+    const coff_start = std.math.add(u32, pe_offset, 4) catch return null;
     if (@as(u64, coff_start) + 20 > data.len) return null;
     const num_sections = std.mem.readInt(u16, data[coff_start + 2 ..][0..2], .little);
     const optional_header_size = std.mem.readInt(u16, data[coff_start + 16 ..][0..2], .little);
 
-    // Optional header
     const opt_start = coff_start + 20;
     if (opt_start + optional_header_size > data.len) return null;
 
-    // Data directories start at offset 96 in PE32 optional header
-    const data_dir_start = opt_start + 96;
-    // Resource table is data directory index 2
-    const rsrc_rva_offset = data_dir_start + 2 * 8;
+    // Data directories start at offset 96 in PE32 optional header; resource table is index 2.
+    const rsrc_rva_offset = opt_start + 96 + 2 * 8;
     if (rsrc_rva_offset + 8 > data.len) return null;
     const rsrc_rva = std.mem.readInt(u32, data[rsrc_rva_offset..][0..4], .little);
     const rsrc_size = std.mem.readInt(u32, data[rsrc_rva_offset + 4 ..][0..4], .little);
     if (rsrc_rva == 0 or rsrc_size == 0) return null;
 
-    // Find the section containing the resource RVA
     const section_start = opt_start + optional_header_size;
     var rsrc_file_offset: u32 = 0;
 
@@ -98,12 +85,10 @@ fn parseResourceDirForIcon(allocator: std.mem.Allocator, data: []const u8, rsrc_
     // Navigate: type dir → first name/id → first language → data entry
     const group_data = getFirstResourceData(data, group_icon_offset, rsrc_offset, rsrc_rva) orelse return null;
 
-    // Parse GROUP_ICON header
     if (group_data.len < 20) return null;
     const id_type = std.mem.readInt(u16, group_data[2..4], .little);
     if (id_type != 1) return null;
 
-    // Get first icon entry
     const bWidth = group_data[6];
     const bHeight = group_data[7];
     const bColorCount = group_data[8];
@@ -113,12 +98,10 @@ fn parseResourceDirForIcon(allocator: std.mem.Allocator, data: []const u8, rsrc_
     const dwBytesInRes = std.mem.readInt(u32, group_data[14..18], .little);
     const nId = std.mem.readInt(u16, group_data[18..20], .little);
 
-    // Now find the RT_ICON data for this nId
     if (icon_dir_offset == 0) return null;
     const icon_data = getResourceDataById(data, icon_dir_offset, rsrc_offset, rsrc_rva, nId) orelse return null;
     _ = dwBytesInRes;
 
-    // Build ICO file
     var aw: std.Io.Writer.Allocating = .init(allocator);
     defer aw.deinit();
     const writer = &aw.writer;
@@ -137,7 +120,6 @@ fn parseResourceDirForIcon(allocator: std.mem.Allocator, data: []const u8, rsrc_
 
     const ico_bytes = writer.buffer[0..writer.end];
 
-    // Base64 encode
     const b64_encoder = std.base64.standard.Encoder;
     const b64_len = b64_encoder.calcSize(ico_bytes.len);
     const b64_buf = allocator.alloc(u8, b64_len) catch return null;
@@ -173,7 +155,6 @@ fn getFirstResourceData(data: []const u8, dir_offset: u32, rsrc_base: u32, rsrc_
         const total = @as(u32, num_named) + @as(u32, num_id);
         if (total == 0) return null;
 
-        // Take first entry
         const first_entry = offset + 16;
         if (@as(u64, first_entry) + 8 > data.len) return null;
         const sub_offset = std.mem.readInt(u32, data[first_entry + 4 ..][0..4], .little);

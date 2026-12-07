@@ -300,11 +300,9 @@ pub const Environment = struct {
                 }
 
                 fn callAndConvert(fptr: anytype, args: [16]u32, cpu: *Cpu) u32 {
-                    // Get the actual function type info to know each parameter's type
                     const FnType = if (is_bare_fn) @TypeOf(func) else @typeInfo(@TypeOf(func)).pointer.child;
                     const fn_info = @typeInfo(FnType).@"fn";
 
-                    // Build a tuple of correctly-typed arguments
                     var call_args: std.meta.ArgsTuple(FnType) = undefined;
                     var pointer_slots: [param_len]usize = @splat(0);
                     inline for (0..param_len) |i| {
@@ -404,7 +402,6 @@ pub const Environment = struct {
                         args[i] = cpu.memory.read32(cpu.esp +% @as(u32, @intCast((i - first_stack_arg) * 4)));
                     }
 
-                    // Call the actual function with the exact right number of params
                     const FnPtr = if (is_bare_fn) *const @TypeOf(func) else @TypeOf(func);
                     const fptr: FnPtr = if (is_bare_fn) &func else func;
 

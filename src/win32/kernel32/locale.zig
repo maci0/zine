@@ -602,8 +602,7 @@ pub fn stub_IsValidLocale(Locale: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 
 pub fn EnumSystemLocalesA(lpLocaleEnumProc: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
     if (lpLocaleEnumProc != 0) {
-        // Call callback with "00000409" (English US)
-        var buf: [9]u8 = .{ '0', '0', '0', '0', '0', '4', '0', '9', 0 };
+        var buf: [9]u8 = .{ '0', '0', '0', '0', '0', '4', '0', '9', 0 }; // "00000409", English US
         callGuestCallback1(lpLocaleEnumProc, @intFromPtr(&buf));
     }
     return 1;
@@ -614,8 +613,7 @@ pub fn EnumSystemLocalesA(lpLocaleEnumProc: usize, dwFlags: u32) callconv(w32cc.
 pub fn EnumSystemLocalesW(lpLocaleEnumProc: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
     if (lpLocaleEnumProc != 0) {
-        // Call callback with L"00000409" (English US)
-        var buf: [9]u16 = .{ '0', '0', '0', '0', '0', '4', '0', '9', 0 };
+        var buf: [9]u16 = .{ '0', '0', '0', '0', '0', '4', '0', '9', 0 }; // L"00000409", English US
         callGuestCallback1(lpLocaleEnumProc, @intFromPtr(&buf));
     }
     return 1;

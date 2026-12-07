@@ -171,7 +171,6 @@ fn wbemClassGet(
     // VARIANT at pVal: [vt:u16][pad:6][data:8]
     @memset(@as([*]u8, @ptrFromInt(pVal))[0..16], 0);
 
-    // Return property values for Win32_Processor
     if (std.ascii.eqlIgnoreCase(name, "Name") or std.ascii.eqlIgnoreCase(name, "Caption")) {
         setVariantBstr(pVal, "Intel Compatible Processor");
     } else if (std.ascii.eqlIgnoreCase(name, "MaxClockSpeed") or std.ascii.eqlIgnoreCase(name, "CurrentClockSpeed")) {
@@ -203,11 +202,8 @@ fn wbemClassGet(
     } else if (std.ascii.eqlIgnoreCase(name, "Size")) {
         setVariantI4(pVal, 100); // table size
     } else if (std.ascii.eqlIgnoreCase(name, "SMBiosData")) {
-        // Return a minimal SMBIOS table with Type 4 (Processor Information)
-        // VT_ARRAY|VT_UI1 = 0x2011
         setVariantSmbios(pVal);
     } else {
-        // Return VT_NULL for unknown properties
         @as(*u16, @ptrFromInt(pVal)).* = 1; // VT_NULL
     }
     return 0; // S_OK
@@ -323,7 +319,6 @@ fn setVariantSmbios(pVal: usize) void {
     smbios_data[pos] = 0;
     pos += 1; // double-null
 
-    // Create a SAFEARRAY(VT_UI1) containing the SMBIOS data
     // SAFEARRAY: cDims(2), fFeatures(2), cbElements(4), cLocks(4),
     //            pvData(4), rgsabound[0]={cElements(4), lLbound(4)}
     const data_size: u32 = @intCast(pos);
@@ -336,11 +331,9 @@ fn setVariantSmbios(pVal: usize) void {
     @as(*align(1) u32, @ptrFromInt(sa + 4)).* = 1; // cbElements = 1 byte
     @as(*align(1) u32, @ptrFromInt(sa + 12)).* = @intCast(sa + 24); // pvData
     @as(*align(1) u32, @ptrFromInt(sa + 16)).* = data_size; // rgsabound[0].cElements
-    // Copy SMBIOS data
     @memcpy(@as([*]u8, @ptrFromInt(sa + 24))[0..data_size], smbios_data[0..data_size]);
 
-    // Set VARIANT: VT_ARRAY|VT_UI1 = 0x2011
-    @as(*u16, @ptrFromInt(pVal)).* = 0x2011;
+    @as(*u16, @ptrFromInt(pVal)).* = 0x2011; // VT_ARRAY|VT_UI1
     @as(*align(1) u32, @ptrFromInt(pVal + 8)).* = @intCast(sa);
 }
 
