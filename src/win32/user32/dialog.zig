@@ -468,7 +468,7 @@ pub fn MessageBoxW(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32) cal
 }
 
 // -------------------------------------------------------------------------
-// Dialog utility stubs (moved from misc.zig)
+// Dialog utility
 // -------------------------------------------------------------------------
 
 /// Sends WM_COMMAND to a dialog's DlgProc (the per-hwnd WndProc registered by

@@ -232,7 +232,7 @@ pub fn stub_GetQueueStatus(flags: u32) callconv(w32cc.WINAPI) u32 {
 }
 
 // -------------------------------------------------------------------------
-// Keyboard / cursor / input stubs (moved from misc.zig)
+// Keyboard / cursor / input
 // -------------------------------------------------------------------------
 
 pub fn stub_MessageBeep(uType: u32) callconv(w32cc.WINAPI) i32 {

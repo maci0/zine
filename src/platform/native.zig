@@ -28,7 +28,6 @@ pub const is_x86_64 = builtin.target.cpu.arch == .x86_64;
 // Threading
 // -------------------------------------------------------------------------
 
-/// Yields execution to the host environment.
 pub fn yield() void {
     // A host that refuses to yield is not an error the guest can act on.
     std.Thread.yield() catch {};
@@ -128,7 +127,6 @@ pub fn readExceptionList() u32 {
 // Memory Mapping
 // -------------------------------------------------------------------------
 
-/// Allocates or maps a memory region.
 pub fn mmap(
     hint: ?*anyopaque,
     size: usize,
@@ -181,7 +179,6 @@ pub fn mmap(
     }
 }
 
-/// Unmaps a memory region.
 pub fn munmap(slice: []align(4096) u8) void {
     std.posix.munmap(slice);
 }
@@ -329,7 +326,6 @@ const SliceReader = struct {
     }
 };
 
-/// Returns the bounds of the current thread's stack.
 pub fn getStackBounds(frame_addr: usize) StackBounds {
     // Defaults based on frame address
     var result = StackBounds{

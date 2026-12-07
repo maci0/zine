@@ -1494,7 +1494,7 @@ pub fn stub_DrawMenuBar(hWnd: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 // -------------------------------------------------------------------------
-// Window query / property / rect functions (moved from misc.zig)
+// Window query / property / rect
 // -------------------------------------------------------------------------
 
 pub fn stub_SetActiveWindow(hWnd: usize) callconv(w32cc.WINAPI) usize {
