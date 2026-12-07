@@ -70,7 +70,8 @@ jobs:
           set -euo pipefail
           digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig | sha256sum | awk '{print $1}')
           echo "key=zig-${RUNNER_OS}-${ImageOS:-unknown}-$digest" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - id: zig-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             .zig-cache
@@ -79,6 +80,26 @@ jobs:
           restore-keys: |
             zig-${{ runner.os }}-${{ env.ImageOS }}-
             zig-${{ runner.os }}-
+      # Say which cache outcome happened, in the log and in the step summary:
+      # exact hit, prefix restore, or miss decide whether the builds below
+      # compile or reuse, and a cache that never hits still costs its
+      # restore/upload time on every run while looking like a saving.
+      - name: Report build cache outcome
+        run: |
+          set -euo pipefail
+          hit=${{ steps.zig-cache.outputs.cache-hit }}
+          if [[ "$hit" == "true" ]]; then
+            echo "build cache: exact hit on ${{ steps.cache-key.outputs.key }}"
+          elif [[ -d .zig-cache ]]; then
+            echo "build cache: prefix restore (key ${{ steps.cache-key.outputs.key }} missed exactly); Zig rehashes restored entries itself"
+          else
+            echo "build cache: miss (no .zig-cache restored for key ${{ steps.cache-key.outputs.key }}); builds below compile cold"
+          fi
+          {
+            echo "### Build cache"
+            echo "key: \`${{ steps.cache-key.outputs.key }}\`"
+            echo "exact hit: \`${{ steps.zig-cache.outputs.cache-hit }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
       # The FLTK headers are the one system package the gate needs, and the
       # key names the exact archive the install step below saves, so bumping
       # that version misses this cache instead of reinstalling a stale .deb.
@@ -95,10 +116,21 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - id: fltk-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .apt-debs
           key: fltk-${{ runner.os }}-libfltk1.3-dev_${{ steps.fltk-version.outputs.version }}
+      # Same reporting as the build cache: a miss here is the install step's
+      # apt download, and the log should say which happened.
+      - name: Report FLTK cache outcome
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.fltk-cache.outputs.cache-hit }}" == "true" ]]; then
+            echo "fltk cache: exact hit; the pinned .deb is reused"
+          else
+            echo "fltk cache: miss; the install step below downloads the pinned .deb"
+          fi
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ steps.zig-version.outputs.version }}

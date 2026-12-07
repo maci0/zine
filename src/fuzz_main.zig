@@ -17,6 +17,19 @@
 //!
 //! Coverage-guided fuzzers (libFuzzer, AFL++, honggfuzz) can drive the same
 //! harnesses by linking any module under `fuzz/` and calling `harness` per input.
+//!
+//! Targets run on a worker pool (one worker per online CPU, capped at the
+//! target count) because each target already gets its own full time window:
+//! serially, fifteen targets at a 60-second budget hold the gate for fifteen
+//! minutes on one core while the rest of the machine idles. The `path`
+//! target is the exception. Its harness pins and restores the process-wide
+//! virtual CWD in `path_utils` (and stages through a function-local static
+//! buffer), so running it beside any other target would let the pin leak
+//! into a neighbour's translation. It runs alone on the main thread after
+//! the pool drains, for the same window, so no target's verdict depends on
+//! a neighbour's global state. Every other target gets only its own arena,
+//! input buffer and PRNG stream per worker, so parallelism changes how
+//! many inputs fit in a window, never which contract is judged.
 
 const std = @import("std");
 const fuzz_options = @import("fuzz_options");
@@ -92,51 +105,84 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("fuzz: cannot create {s}: {t}\n", .{ crash_dir, err });
     };
 
-    // One arena reset per input bounds memory without freeing on the error
-    // paths; leak detection belongs to the replay tests, which use
-    // std.testing.allocator.
-    var arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer arena_state.deinit();
-    var buffer: [mutation.max_input_len]u8 = undefined;
     const seed = try seed_source.fromEnv(init.environ_map.get("ZINE_FUZZ_SEED"));
-    var prng = std.Random.DefaultPrng.init(seed);
-    const rand = prng.random();
     std.debug.print("fuzz: seed 0x{x}\n", .{seed});
 
-    var total_failures: u64 = 0;
-    for (targets) |target| {
-        // Each target gets its own window so the first one cannot use up the
-        // whole budget. Duration budget on the monotonic clock: a wall-clock
-        // step (NTP correction, manual set) must not extend or truncate it.
-        const deadline = std.Io.Timestamp.now(io, .awake).nanoseconds +
-            @as(i128, fuzz_options.fuzz_seconds) * std.time.ns_per_s;
-        var cases = try gpa.alloc([]const u8, target.seeds.len + extra.items.len);
-        defer gpa.free(cases);
-        for (target.seeds, 0..) |case_bytes, i| cases[i] = case_bytes;
-        for (extra.items, 0..) |item, i| cases[target.seeds.len + i] = item;
-
-        var executed: u64 = 0;
-        var failures: u64 = 0;
-        while (std.Io.Timestamp.now(io, .awake).nanoseconds < deadline) {
-            for (cases) |case| {
-                const input = mutation.loadSeed(&buffer, case);
-                _ = arena_state.reset(.retain_capacity);
-                report(target, input, executed, seed, &failures, io, arena_state.allocator());
-                executed += 1;
-            }
-            for (cases) |case_bytes| {
-                const input = mutation.loadSeed(&buffer, case_bytes);
-                const len = mutation.apply(rand, input);
-                _ = arena_state.reset(.retain_capacity);
-                report(target, input[0..len], executed, seed, &failures, io, arena_state.allocator());
-                executed += 1;
-            }
+    // The serial target runs alone (see the file header); every other
+    // target is picked up by the pool. Splitting by thread-safety here
+    // rather than in each harness keeps the exception in one place: a new
+    // harness that touches process-wide state must be named serial to run.
+    const serial = struct {
+        fn isSerial(name: []const u8) bool {
+            return std.mem.eql(u8, name, "path");
         }
-        std.debug.print("fuzz: {s}: {d} inputs, {d} failures\n", .{ target.name, executed, failures });
-        total_failures += failures;
+    };
+    var pool_targets: [targets.len]Target = undefined;
+    var pool_count: usize = 0;
+    var serial_target: ?Target = null;
+    for (targets) |target| {
+        if (serial.isSerial(target.name)) {
+            serial_target = target;
+        } else {
+            pool_targets[pool_count] = target;
+            pool_count += 1;
+        }
+    }
+    const pool = pool_targets[0..pool_count];
+
+    const worker_count = blk: {
+        const cpus = std.Thread.getCpuCount() catch 1;
+        break :blk @max(1, @min(cpus, pool.len));
+    };
+    var shared = Shared{
+        .targets = pool,
+        .gpa = gpa,
+        .io = io,
+        .seed = seed,
+        .extra = extra.items,
+        .next = .init(0),
+        .budget_ns = @as(i128, fuzz_options.fuzz_seconds) * std.time.ns_per_s,
+        .results = try gpa.alloc(TargetResult, pool.len),
+    };
+    defer gpa.free(shared.results);
+    for (shared.results) |*result| result.* = .{ .executed = 0, .failures = 0 };
+
+    var threads: [targets.len]std.Thread = undefined;
+    var spawned: usize = 0;
+    for (0..worker_count) |worker| {
+        threads[spawned] = std.Thread.spawn(.{}, runWorker, .{ &shared, worker }) catch break;
+        spawned += 1;
+    }
+    if (spawned == 0) {
+        // No worker could start: run the pool targets on this thread
+        // instead of reporting a step that fuzzed nothing. Spawned
+        // workers drain the shared counter to the end, so a partial
+        // spawn still covers every target.
+        runWorker(&shared, 0);
+    } else {
+        for (threads[0..spawned]) |thread| thread.join();
+    }
+
+    var total_failures: u64 = 0;
+    for (pool, shared.results) |target, result| {
+        std.debug.print("fuzz: {s}: {d} inputs, {d} failures\n", .{ target.name, result.executed, result.failures });
+        total_failures += result.failures;
         // A target that executed nothing ran no inputs; succeeding on it
         // would let a truncated budget pass as coverage.
-        if (executed == 0) total_failures += 1;
+        if (result.executed == 0) total_failures += 1;
+    }
+
+    if (serial_target) |target| {
+        // One arena reset per input bounds memory without freeing on the error
+        // paths; leak detection belongs to the replay tests, which use
+        // std.testing.allocator.
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        var buffer: [mutation.max_input_len]u8 = undefined;
+        const result = try runTarget(&shared, target, 0, &arena_state, &buffer);
+        std.debug.print("fuzz: {s}: {d} inputs, {d} failures\n", .{ target.name, result.executed, result.failures });
+        total_failures += result.failures;
+        if (result.executed == 0) total_failures += 1;
     }
     // The counts and the crash files are the report; the exit status is the
     // verdict. Without it a harness failure prints and the gate step still
@@ -147,7 +193,101 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-fn report(
+/// One target's verdict, written by the single worker that ran it and read
+/// only after every worker has joined, so no result needs a lock.
+const TargetResult = struct {
+    executed: u64,
+    failures: u64,
+    /// Set when allocating the case list failed; the target still counts
+    /// as failed rather than letting an allocation error vanish on a
+    /// worker thread that cannot return it to main.
+    oom: bool = false,
+};
+
+/// State shared by the pool workers. `next` hands targets out one at a
+/// time, so a worker that finishes a fast target takes the next one
+/// instead of waiting behind the slowest; `results` is indexed parallel
+/// to `targets`, each slot owned by exactly one worker.
+const Shared = struct {
+    targets: []const Target,
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    seed: u64,
+    extra: []const []const u8,
+    next: std.atomic.Value(usize),
+    budget_ns: i128,
+    results: []TargetResult,
+};
+
+/// Mix a worker index into the shared seed, so workers mutate different
+/// streams instead of replaying the same one. Worker 0 stays on the
+/// serial stream (`xor 0`); its targets still get a full window.
+fn expandingSeed(worker_index: u64) u64 {
+    return worker_index *% 0x9e37_79b9_7f4a_7c15;
+}
+
+/// Run targets until none remain. Each worker owns its arena and input
+/// buffer and reuses them across the targets it picks up. An allocation
+/// failure for one target's case list is recorded in that target's
+/// result (executed 0, failures 1) and the worker moves on: a thread
+/// cannot return an error to main, and silently dropping the target
+/// would pass it.
+fn runWorker(shared: *Shared, worker_index: usize) void {
+    var arena_state = std.heap.ArenaAllocator.init(shared.gpa);
+    defer arena_state.deinit();
+    var buffer: [mutation.max_input_len]u8 = undefined;
+    while (true) {
+        const index = shared.next.fetchAdd(1, .monotonic);
+        if (index >= shared.targets.len) return;
+        shared.results[index] = runTarget(shared, shared.targets[index], worker_index, &arena_state, &buffer) catch .{
+            .executed = 0,
+            .failures = 1,
+            .oom = true,
+        };
+    }
+}
+
+/// Fuzz one target for one full budget window on the calling thread's
+/// arena and buffer. The window is per target, not per run: a target
+/// picked up late still gets its whole budget, so parallelism never
+/// trades coverage on one parser for inputs on another.
+fn runTarget(shared: *Shared, target: Target, worker_index: usize, arena_state: *std.heap.ArenaAllocator, buffer: *[mutation.max_input_len]u8) !TargetResult {
+    const io = shared.io;
+    // Each target gets its own window so the first one cannot use up the
+    // whole budget. Duration budget on the monotonic clock: a wall-clock
+    // step (NTP correction, manual set) must not extend or truncate it.
+    const deadline = std.Io.Timestamp.now(io, .awake).nanoseconds + shared.budget_ns;
+    var cases = try shared.gpa.alloc([]const u8, target.seeds.len + shared.extra.len);
+    defer shared.gpa.free(cases);
+    for (target.seeds, 0..) |case_bytes, i| cases[i] = case_bytes;
+    for (shared.extra, 0..) |item, i| cases[target.seeds.len + i] = item;
+
+    var prng = std.Random.DefaultPrng.init(shared.seed ^ expandingSeed(@intCast(worker_index)));
+    const rand = prng.random();
+
+    var executed: u64 = 0;
+    var failures: u64 = 0;
+    while (std.Io.Timestamp.now(io, .awake).nanoseconds < deadline) {
+        for (cases) |case| {
+            const input = mutation.loadSeed(buffer, case);
+            _ = arena_state.reset(.retain_capacity);
+            report_one(target, input, executed, shared.seed, &failures, io, arena_state.allocator());
+            executed += 1;
+        }
+        for (cases) |case_bytes_mut| {
+            const input = mutation.loadSeed(buffer, case_bytes_mut);
+            const len = mutation.apply(rand, input);
+            _ = arena_state.reset(.retain_capacity);
+            report_one(target, input[0..len], executed, shared.seed, &failures, io, arena_state.allocator());
+            executed += 1;
+        }
+    }
+    return .{ .executed = executed, .failures = failures };
+}
+
+// Per-input verdict: run the harness once and count a failure, saving
+// the crashing input beside the failure line that names its case.
+fn report_one(
     target: Target,
     input: []u8,
     case_index: u64,
