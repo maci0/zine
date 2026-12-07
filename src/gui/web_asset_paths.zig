@@ -23,7 +23,9 @@
 //! the document carries, so a repeat visit never revalidates a byte that
 //! cannot change under that name. The plain `/assets/favicon.svg` name
 //! keeps working for crawlers that do not read the document, revalidating
-//! as before.
+//! as before. The social card (`assets/og.png`, 1200x630) rides the same
+//! digested route: the document names it in `og:image`, and crawlers that
+//! resolve it get the card at preview size instead of the 16px favicon.
 
 pub const Asset = struct {
     /// Path under `src/gui`, and the name the build's options module carries
@@ -41,6 +43,7 @@ pub const assets = [_]Asset{
     .{ .path = "win2k.css", .precompress = true, .digested_url = true },
     .{ .path = "van.min.js", .precompress = true, .digested_url = true },
     .{ .path = "assets/favicon.svg", .precompress = false, .digested_url = true },
+    .{ .path = "assets/og.png", .precompress = false, .digested_url = true },
     .{ .path = "index.html", .precompress = true, .digested_url = false },
 };
 

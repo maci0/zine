@@ -1550,8 +1550,8 @@ function connect() {
                     const init = msg.initial >>> 0;
                     const toHex = (v) => v.toString(16).padStart(2, '0');
                     const initial = '#' + toHex((init >> 16) & 0xFF) + toHex((init >> 8) & 0xFF) + toHex(init & 0xFF);
-                    const colorInput = input({type: 'color', value: initial, 'aria-label': 'Color',
-                        style: 'width:100%; height:34px; padding:0; background:transparent; border:none;'});
+                    const colorInput = input({type: 'color', class: 'win2k-color', value: initial, 'aria-label': 'Color',
+                        style: 'width:100%;'});
                     const sendColor = () => {
                         const v = colorInput.value;
                         const r = parseInt(v.substr(1, 2), 16), g = parseInt(v.substr(3, 2), 16), b = parseInt(v.substr(5, 2), 16);

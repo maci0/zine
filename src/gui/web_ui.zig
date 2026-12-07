@@ -895,6 +895,11 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 try respondStaticContent(&req, @field(assets, "assets/favicon.svg"), contentTypeForPath(asset_path).?);
                 continue;
             }
+            if (std.mem.eql(u8, asset_path, "/assets/og.png")) {
+                const assets = @import("web_assets");
+                try respondStaticContent(&req, @field(assets, "assets/og.png"), contentTypeForPath(asset_path).?);
+                continue;
+            }
 
             // The digested assets the document names exist only inside this
             // build: no file on disk carries those names, so they resolve here
