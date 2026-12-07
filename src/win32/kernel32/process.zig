@@ -652,17 +652,33 @@ pub fn SetEnvironmentVariableA(lpName: usize, lpValue: usize) callconv(w32cc.WIN
     return if (msvcrt.setEnvVar(name, null)) 1 else 0;
 }
 
-/// Look up an environment variable by narrow name, returning a slice into the
-/// host-side env storage (overridden vars first, then global_envp).
-fn getEnvValue(name: []const u8) ?[]const u8 {
+const EnvLookup = struct { value: []const u8, owned: bool };
+
+/// Look up an environment variable by narrow name as a caller-owned copy in
+/// both branches (override values are duped under the lock; the inherited
+/// fallback slices process-lifetime host storage and is duped here too), so
+/// every caller frees unconditionally and no live table slice escapes its
+/// lock. A tombstone means the guest deleted the name: it must not fall
+/// through to the inherited value. Null when absent (or allocation fails).
+fn getEnvValue(name: []const u8) ?EnvLookup {
     const msvcrt = @import("../msvcrt.zig");
-    // First check overridden vars. A tombstone means the guest deleted the
-    // name: it must not fall through to the inherited value.
-    for (msvcrt.msvcrt_env_vars.items) |v| {
-        if (text_utils.eqlIgnoreCaseName(v.key, name)) {
-            if (v.deleted) return null;
-            return v.val;
+    // First check overridden vars under the lock and dupe the value out: a
+    // concurrent putenv frees the old value in place, so the live slice
+    // cannot escape the lock.
+    const override: union(enum) { none, tombstone, value: []const u8 } = blk: {
+        msvcrt.env_vars_mutex.lock();
+        defer msvcrt.env_vars_mutex.unlock();
+        for (msvcrt.msvcrt_env_vars.items) |v| {
+            if (!text_utils.eqlIgnoreCaseName(v.key, name)) continue;
+            if (v.deleted) break :blk .tombstone;
+            break :blk .{ .value = std.heap.page_allocator.dupe(u8, v.val) catch break :blk .none };
         }
+        break :blk .none;
+    };
+    switch (override) {
+        .value => |v| return .{ .value = v, .owned = true },
+        .tombstone => return null,
+        .none => {},
     }
     // Then check global_envp (entries are HOST pointers — no translation).
     // Operator `ZINE_*` entries in the inherited host block are emulator
@@ -672,10 +688,22 @@ fn getEnvValue(name: []const u8) ?[]const u8 {
     while (msvcrt.global_envp[env_i]) |e_ptr| : (env_i += 1) {
         const e_str = trace.host_c_span(@intFromPtr(e_ptr));
         if (std.ascii.startsWithIgnoreCase(e_str, name) and e_str.len > name.len and e_str[name.len] == '=') {
-            return e_str[name.len + 1 ..];
+            const inherited = e_str[name.len + 1 ..];
+            const dupe = std.heap.page_allocator.dupe(u8, inherited) catch return null;
+            return .{ .value = dupe, .owned = true };
         }
     }
     return null;
+}
+
+/// Test view of `getEnvValue`: copies the value into `out`, frees the owned
+/// lookup copy, and returns the `out` slice.
+fn envValueForTest(name: []const u8, out: []u8) []const u8 {
+    const lookup = getEnvValue(name).?;
+    defer std.heap.page_allocator.free(lookup.value);
+    const n = @min(lookup.value.len, out.len);
+    @memcpy(out[0..n], lookup.value[0..n]);
+    return out[0..n];
 }
 
 /// Implementation status: Partially implemented
@@ -683,7 +711,9 @@ pub fn GetEnvironmentVariableA(lpName: usize, lpBuffer: usize, nSize: u32) callc
     const name = trace.c_span(lpName);
     if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentVariableA('{s}')\n", .{name});
 
-    const value = getEnvValue(name) orelse return 0; // Not found
+    const lookup = getEnvValue(name) orelse return 0; // Not found
+    defer std.heap.page_allocator.free(lookup.value);
+    const value = lookup.value;
 
     if (lpBuffer != 0 and nSize > value.len) {
         // lpBuffer is a guest VA (usize param — not auto-translated)
@@ -706,7 +736,9 @@ pub fn GetEnvironmentVariableW(lpName: usize, lpBuffer: usize, nSize: u32) callc
     var narrow_buf: [512]u8 = undefined;
     const name = ansi.narrowWide(name_w, &narrow_buf);
 
-    const value = getEnvValue(name) orelse return 0;
+    const lookup = getEnvValue(name) orelse return 0;
+    defer std.heap.page_allocator.free(lookup.value);
+    const value = lookup.value;
 
     if (lpBuffer != 0 and @as(usize, nSize) > value.len) {
         // lpBuffer is a guest VA (usize param — not auto-translated).
@@ -2036,8 +2068,15 @@ const max_global_atoms = 256;
 var global_atoms: [max_global_atoms]GlobalAtom = undefined;
 var global_atom_count: usize = 0;
 var next_global_atom: u16 = 0xC000;
+/// Guards the table + count: GlobalAddAtom is a check-then-insert on
+/// `global_atom_count`, so two guest threads adding distinct names at once
+/// both write slot `global_atom_count` and lose one entry (and can hit the
+/// same-name lookup twice and mint two atoms for one name).
+var global_atom_mutex: runtime.Mutex = .{};
 
 fn addGlobalAtom(label: []const u8, name: []const u8) u16 {
+    global_atom_mutex.lock();
+    defer global_atom_mutex.unlock();
     for (global_atoms[0..global_atom_count]) |*e| {
         if (e.len == name.len and std.mem.eql(u8, e.name[0..e.len], name)) {
             if (trace.enable_tracing) trace.print("KERNEL32: {s}('{s}') -> 0x{X} (cached)\n", .{ label, name, e.atom });
@@ -2518,7 +2557,8 @@ test "SetEnvironmentVariableA NULL value deletes and shadows inherited vars" {
 
     // Set an override (different case than a typical inherited "PATH").
     try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(&name_buf), @intFromPtr(&val_buf)));
-    try std.testing.expectEqualStrings("newdir/", getEnvValue("path").?);
+    var out_buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("newdir/", envValueForTest("path", &out_buf));
 
     // Delete via lpValue == NULL (Win32 contract).
     try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(&name_buf), 0));
@@ -2585,6 +2625,7 @@ test "cycling an environment variable reuses its slot" {
     var val_buf: [16]u8 = undefined;
     @memcpy(val_buf[0..6], "value1");
     val_buf[6] = 0;
+    var out_buf: [32]u8 = undefined;
 
     // A guest that sets and deletes the same name over and over must not grow
     // the override list by one entry per cycle: a delete empties the entry it
@@ -2592,7 +2633,7 @@ test "cycling an environment variable reuses its slot" {
     for (0..8) |_| {
         try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(&name_buf), @intFromPtr(&val_buf)));
         try std.testing.expectEqual(@as(usize, 1), msvcrt.msvcrt_env_vars.items.len);
-        try std.testing.expectEqualStrings("value1", getEnvValue("zine").?);
+        try std.testing.expectEqualStrings("value1", envValueForTest("zine", &out_buf));
         try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(&name_buf), 0));
         try std.testing.expectEqual(@as(usize, 1), msvcrt.msvcrt_env_vars.items.len);
         try std.testing.expect(getEnvValue("ZINE") == null);

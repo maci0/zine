@@ -25,12 +25,25 @@ const MAX_REGISTERED_CLASSES = 128;
 const RegisteredClassName = struct { buf: [255]u8 = @splat(0), len: usize = 0, atom: u16 = 0 };
 var registered_classes: [MAX_REGISTERED_CLASSES]RegisteredClassName = @splat(.{});
 var registered_class_count: usize = 0;
+/// Guards this table (and `next_class_atom`): RegisterClass is
+/// check-then-insert, so two guest threads registering at once both pass the
+/// duplicate check, both write slot `registered_class_count`, and one class
+/// is lost while both report success.
+pub var class_table_mutex: runtime.Mutex = .{};
 
 /// Returns the atom for `name` when already registered (case-insensitive
 /// by the same fold module names use, so "MyClass" and "MYCLASS" are one
 /// class), else null.
 pub fn findRegisteredClass(name: []const u8) ?u16 {
     if (name.len == 0) return null;
+    class_table_mutex.lock();
+    defer class_table_mutex.unlock();
+    return findRegisteredClassLocked(name);
+}
+
+/// `findRegisteredClass` without the lock, for callers already holding
+/// `class_table_mutex` (a spinlock is not reentrant).
+fn findRegisteredClassLocked(name: []const u8) ?u16 {
     for (registered_classes[0..registered_class_count]) |*entry| {
         if (text_utils.eqlIgnoreCaseName(entry.buf[0..entry.len], name)) return entry.atom;
     }
@@ -42,7 +55,9 @@ pub fn findRegisteredClass(name: []const u8) ?u16 {
 var next_class_atom: u16 = 0xC000;
 
 fn allocClassAtom(name: []const u8) u16 {
-    if (findRegisteredClass(name)) |atom| return atom;
+    class_table_mutex.lock();
+    defer class_table_mutex.unlock();
+    if (findRegisteredClassLocked(name)) |atom| return atom;
     const atom = next_class_atom;
     next_class_atom +%= 1;
     if (name.len > 0 and name.len <= 255 and registered_class_count < MAX_REGISTERED_CLASSES) {
@@ -60,6 +75,8 @@ fn allocClassAtom(name: []const u8) u16 {
 /// with fresh names exhausted it and later classes went unrecorded.
 pub fn removeRegisteredClass(name: []const u8) bool {
     if (name.len == 0) return false;
+    class_table_mutex.lock();
+    defer class_table_mutex.unlock();
     var i: usize = 0;
     while (i < registered_class_count) : (i += 1) {
         if (!text_utils.eqlIgnoreCaseName(registered_classes[i].buf[0..registered_classes[i].len], name)) continue;
@@ -72,6 +89,8 @@ pub fn removeRegisteredClass(name: []const u8) bool {
 
 /// Swap-remove a registered class by atom (UnregisterClassA with a MAKEINTATOM).
 pub fn removeRegisteredClassByAtom(atom: u16) bool {
+    class_table_mutex.lock();
+    defer class_table_mutex.unlock();
     var i: usize = 0;
     while (i < registered_class_count) : (i += 1) {
         if (registered_classes[i].atom != atom) continue;

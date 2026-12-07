@@ -740,12 +740,25 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         }
     }.f;
 
+    // Snapshot the override table under its lock: another guest thread may
+    // putenv (update in place / append) while this spawn reads it. The copy
+    // is arena-owned, so the lock is dropped before any use of the slices.
+    const override_snapshot: []msvcrt.EnvVar = blk: {
+        msvcrt.env_vars_mutex.lock();
+        defer msvcrt.env_vars_mutex.unlock();
+        const snap = alloc.dupe(msvcrt.EnvVar, msvcrt.msvcrt_env_vars.items) catch return -1;
+        for (snap) |*v| {
+            v.key = alloc.dupe(u8, v.key) catch return -1;
+            v.val = alloc.dupe(u8, v.val) catch return -1;
+        }
+        break :blk snap;
+    };
     // An override with different letter-case than the inherited entry must
     // replace it for children: env lookup in the child is first-match, so
     // keeping both entries would hand the child the stale inherited value.
     const overrideShadows = struct {
-        fn f(vars: anytype, key: []const u8) bool {
-            for (vars.items) |v| {
+        fn f(vars: []const msvcrt.EnvVar, key: []const u8) bool {
+            for (vars) |v| {
                 if (std.ascii.eqlIgnoreCase(v.key, key)) return true;
             }
             return false;
@@ -766,15 +779,14 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
             // environment from the process it was forked out of.
             if (std.mem.startsWith(u8, key, "ZINE_")) continue;
             if (isHostLoaderVar(key)) continue;
-            if (overrideShadows(msvcrt.msvcrt_env_vars, key)) continue;
+            if (overrideShadows(override_snapshot, key)) continue;
             // Dropping the entry would hand the child an environment missing
             // a variable the parent set, with no error the caller can see.
             new_env_map.put(key, val) catch return -1;
         }
     }
 
-    for (msvcrt.msvcrt_env_vars.items) |v| {
-        // Deleted variables must not reach spawned children.
+    for (override_snapshot) |v| {
         if (v.deleted) continue;
         // See the inherited-environment loop: a guest-set ZINE_* variable
         // configures the child emulator, so it is not an environment variable
@@ -866,19 +878,27 @@ pub fn getenv(name_ptr: usize) callconv(.c) ?*anyopaque {
     if (cachedEnv(name)) |cached| return @ptrCast(cached);
 
     var deleted_shadow = false;
-    for (msvcrt.msvcrt_env_vars.items) |v| {
-        // Tombstones shadow the inherited value too: a deleted name reads
-        // as absent, not as the pre-delete inherited string.
-        if (!std.ascii.eqlIgnoreCase(v.key, name)) continue;
-        if (v.deleted) {
-            deleted_shadow = true;
+    // Hold the lock across the cache insert: cacheEnv copies the value and
+    // stores the key slice, and the table owns that key until a delete frees
+    // it — but every delete invalidates the cache before taking this lock
+    // (putenv/SetEnvironmentVariableA order), so the stored slice cannot be
+    // freed under the entry. Lock order env_vars -> env_cache -> heap is
+    // the only nesting; no path inverts it.
+    {
+        msvcrt.env_vars_mutex.lock();
+        for (msvcrt.msvcrt_env_vars.items) |v| {
+            if (!std.ascii.eqlIgnoreCase(v.key, name)) continue;
+            if (v.deleted) {
+                deleted_shadow = true;
+            } else {
+                if (trace.enable_tracing) trace.print("MSVCRT: getenv '{s}' -> '{s}'\n", .{ name, log.redactEnvValue(name, v.val) });
+                const result = cacheEnv(v.key, v.val);
+                msvcrt.env_vars_mutex.unlock();
+                return @ptrCast(result);
+            }
             break;
         }
-        if (trace.enable_tracing) trace.print("MSVCRT: getenv '{s}' -> '{s}'\n", .{ name, log.redactEnvValue(name, v.val) });
-        // The cache key must outlive the call. The override table owns its
-        // key for as long as the entry exists, which is what invalidateEnvCache
-        // drops the copy against.
-        return @ptrCast(cacheEnv(v.key, v.val));
+        msvcrt.env_vars_mutex.unlock();
     }
 
     if (deleted_shadow) {

@@ -24,19 +24,36 @@ const RegisteredClassNameEx = struct { buf: [255]u8 = @splat(0), len: usize = 0,
 var registered_classes_ex: [MAX_REGISTERED_CLASSES_EX]RegisteredClassNameEx = @splat(.{});
 var registered_class_count_ex: usize = 0;
 var next_class_atom_ex: u16 = 0xD000;
+/// Guards this table + atom counter; same check-then-insert race as the
+/// plain table in window.zig. The cross-table check in `findRegisteredClassEx`
+/// runs after this lock is released, so no path holds both table locks.
+var class_table_ex_mutex = @import("../../runtime.zig").Mutex{};
 
 fn findRegisteredClassEx(name: []const u8) ?u16 {
     if (name.len == 0) return null;
+    class_table_ex_mutex.lock();
+    defer class_table_ex_mutex.unlock();
     for (registered_classes_ex[0..registered_class_count_ex]) |*entry| {
         if (text_utils.eqlIgnoreCaseName(entry.buf[0..entry.len], name)) return entry.atom;
     }
-    // The plain RegisterClassA table lives in window.zig; consult it via
-    // its exported lookup so Ex and non-Ex registrations collide too.
+    return null;
+}
+
+/// Ex-table lookup plus the plain table in window.zig, in two separate
+/// critical sections so neither lock is held while taking the other.
+fn findRegisteredClassAny(name: []const u8) ?u16 {
+    if (findRegisteredClassEx(name)) |atom| return atom;
     return window.findRegisteredClass(name);
 }
 
 fn allocClassAtomEx(name: []const u8) u16 {
-    if (findRegisteredClassEx(name)) |atom| return atom;
+    class_table_ex_mutex.lock();
+    defer class_table_ex_mutex.unlock();
+    if (name.len != 0) {
+        for (registered_classes_ex[0..registered_class_count_ex]) |*entry| {
+            if (text_utils.eqlIgnoreCaseName(entry.buf[0..entry.len], name)) return entry.atom;
+        }
+    }
     const atom = next_class_atom_ex;
     next_class_atom_ex +%= 1;
     if (name.len > 0 and name.len <= 255 and registered_class_count_ex < MAX_REGISTERED_CLASSES_EX) {
@@ -60,7 +77,7 @@ pub fn RegisterClassExA(lpwcx: usize) callconv(w32cc.WINAPI) u16 {
     if (lpwcx == 0) return classAlreadyExistsEx();
     const wc: *const w32.WNDCLASSEXA = @ptrFromInt(trace.addr(lpwcx));
     const name = if (wc.lpszClassName != 0) trace.c_span(wc.lpszClassName) else "";
-    if (findRegisteredClassEx(name) != null) {
+    if (findRegisteredClassAny(name) != null) {
         if (trace.enable_tracing) trace.print("USER32: RegisterClassExA('{s}') -> already exists\n", .{name});
         return classAlreadyExistsEx();
     }
@@ -78,7 +95,7 @@ pub fn RegisterClassExW(lpwcx: usize) callconv(w32cc.WINAPI) u16 {
     var name_buf: [256]u8 = undefined;
     const n = text_utils.truncateUtf8(name, name_buf.len).len;
     @memcpy(name_buf[0..n], name[0..n]);
-    if (findRegisteredClassEx(name_buf[0..n]) != null) {
+    if (findRegisteredClassAny(name_buf[0..n]) != null) {
         if (trace.enable_tracing) trace.print("USER32: RegisterClassExW -> already exists\n", .{});
         return classAlreadyExistsEx();
     }
@@ -87,6 +104,10 @@ pub fn RegisterClassExW(lpwcx: usize) callconv(w32cc.WINAPI) u16 {
 }
 
 var next_registered_msg: u32 = 0xC000;
+/// Guards `reg_msgs`/`reg_msg_count`/`next_registered_msg` below: registration
+/// is check-then-insert, so concurrent guest threads could mint two ids for
+/// one name (breaking the same-name-same-id contract) or lose an entry.
+var reg_msg_mutex = @import("../../runtime.zig").Mutex{};
 
 /// Registered message and clipboard format names → ids. Win32 guarantees an
 /// identical string maps to a single id for the life of the process, and both
@@ -102,6 +123,8 @@ var reg_msg_count: usize = 0;
 /// Return the id for `name`, minting one on first use. `label` names the calling
 /// API for the trace record.
 fn registerMessageName(label: []const u8, name: []const u8) u32 {
+    reg_msg_mutex.lock();
+    defer reg_msg_mutex.unlock();
     for (reg_msgs[0..reg_msg_count]) |*e| {
         if (e.len == name.len and std.mem.eql(u8, e.name[0..e.len], name)) {
             if (trace.enable_tracing) trace.print("USER32: {s}('{s}') -> 0x{X} (cached)\n", .{ label, name, e.id });
@@ -121,21 +144,23 @@ fn registerMessageName(label: []const u8, name: []const u8) u32 {
     return id;
 }
 
-pub fn RegisterWindowMessageA(lpString: usize) callconv(w32cc.WINAPI) u32 {
-    if (lpString != 0 and lpString > 0xFFFF) {
-        return registerMessageName("RegisterWindowMessageA", trace.c_span(lpString));
-    }
+fn nextRegisteredMsgId() u32 {
+    reg_msg_mutex.lock();
+    defer reg_msg_mutex.unlock();
     const id = next_registered_msg;
     next_registered_msg += 1;
     return id;
 }
 
-pub fn RegisterWindowMessageW(lpString: usize) callconv(w32cc.WINAPI) u32 {
-    if (lpString == 0) {
-        const id = next_registered_msg;
-        next_registered_msg += 1;
-        return id;
+pub fn RegisterWindowMessageA(lpString: usize) callconv(w32cc.WINAPI) u32 {
+    if (lpString != 0 and lpString > 0xFFFF) {
+        return registerMessageName("RegisterWindowMessageA", trace.c_span(lpString));
     }
+    return nextRegisteredMsgId();
+}
+
+pub fn RegisterWindowMessageW(lpString: usize) callconv(w32cc.WINAPI) u32 {
+    if (lpString == 0) return nextRegisteredMsgId();
     return registerMessageName("RegisterWindowMessageW", window.wideToUtf8(lpString));
 }
 
@@ -143,23 +168,19 @@ pub fn RegisterClipboardFormatA(lpszFormat: usize) callconv(w32cc.WINAPI) u32 {
     if (lpszFormat != 0 and lpszFormat > 0xFFFF) {
         return registerMessageName("RegisterClipboardFormatA", trace.c_span(lpszFormat));
     }
-    const id = next_registered_msg;
-    next_registered_msg += 1;
-    return id;
+    return nextRegisteredMsgId();
 }
 
 pub fn RegisterClipboardFormatW(lpszFormat: usize) callconv(w32cc.WINAPI) u32 {
-    if (lpszFormat == 0) {
-        const id = next_registered_msg;
-        next_registered_msg += 1;
-        return id;
-    }
+    if (lpszFormat == 0) return nextRegisteredMsgId();
     return registerMessageName("RegisterClipboardFormatW", window.wideToUtf8(lpszFormat));
 }
 
 /// Swap-remove an Ex-table class by name. Mirrors window.zig's plain table.
 fn removeRegisteredClassEx(name: []const u8) bool {
     if (name.len == 0) return false;
+    class_table_ex_mutex.lock();
+    defer class_table_ex_mutex.unlock();
     var i: usize = 0;
     while (i < registered_class_count_ex) : (i += 1) {
         if (!text_utils.eqlIgnoreCaseName(registered_classes_ex[i].buf[0..registered_classes_ex[i].len], name)) continue;
@@ -171,6 +192,8 @@ fn removeRegisteredClassEx(name: []const u8) bool {
 }
 
 fn removeRegisteredClassExByAtom(atom: u16) bool {
+    class_table_ex_mutex.lock();
+    defer class_table_ex_mutex.unlock();
     var i: usize = 0;
     while (i < registered_class_count_ex) : (i += 1) {
         if (registered_classes_ex[i].atom != atom) continue;
