@@ -37,10 +37,7 @@ pub fn responseFile(path: []const u8, bytes: usize) void {
 pub fn c_span(ptr: usize) []const u8 {
     if (ptr < 0x10000) return ""; // NULL or near-NULL pointer guard
     const p = @as([*]const u8, @ptrFromInt(addr(ptr)));
-    var len: usize = 0;
-    while (len < 65536 and p[len] != 0) {
-        len += 1;
-    }
+    const len = std.mem.findScalarPos(u8, p[0..65536], 0, 0) orelse 65536;
     return p[0..len];
 }
 
@@ -52,10 +49,7 @@ pub fn c_span(ptr: usize) []const u8 {
 pub fn host_c_span(ptr: usize) []const u8 {
     if (ptr == 0) return "";
     const p = @as([*]const u8, @ptrFromInt(ptr));
-    var len: usize = 0;
-    while (len < 65536 and p[len] != 0) {
-        len += 1;
-    }
+    const len = std.mem.findScalarPos(u8, p[0..65536], 0, 0) orelse 65536;
     return p[0..len];
 }
 
@@ -63,10 +57,7 @@ pub fn host_c_span(ptr: usize) []const u8 {
 pub fn c_span_w(ptr: usize) []const u16 {
     if (ptr < 0x10000) return &[_]u16{};
     const p = @as([*]const u16, @ptrFromInt(addr(ptr)));
-    var len: usize = 0;
-    while (len < 65536 and p[len] != 0) {
-        len += 1;
-    }
+    const len = std.mem.findScalarPos(u16, p[0..65536], 0, 0) orelse 65536;
     return p[0..len];
 }
 

@@ -314,7 +314,7 @@ fn cacheClear(field: *?[]const u8) void {
 /// continuously (progress bars, status text, window titles); each entry is a
 /// heap string kept forever, and every web-client reconnect replays the whole
 /// list, so without a cap both memory and reconnect cost grow without bound.
-const MAX_CACHED_CONTROL_UPDATES = 256;
+pub const MAX_CACHED_CONTROL_UPDATES = 256;
 
 /// Caches a control-update JSON for replay to (re)connecting web clients,
 /// dropping the oldest entries once over the cap. Duplicates `json`; takes
@@ -1053,7 +1053,10 @@ pub fn jsonEscapeAppend(json: *std.ArrayList(u8), s: []const u8) error{OutOfMemo
     // Same rules as jsonEscape: a listing built here and a frame built there
     // must escape one string the same way, or a name the client can parse in
     // one message breaks the other. CR is dropped so a Windows CRLF arrives
-    // as LF.
+    // as LF. Reserve once up front: directory listings append many names,
+    // and per-byte appends would otherwise realloc (doubling, copying) all
+    // the way.
+    try json.ensureUnusedCapacity(g_allocator, s.len);
     for (s) |c| {
         switch (c) {
             '"' => try json.appendSlice(g_allocator, "\\\""),

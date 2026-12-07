@@ -148,6 +148,11 @@ fn initHomeRedaction(env: *const std.process.Environ.Map) void {
 /// overtakes the read cursor.
 fn redactHome(body: []u8) []const u8 {
     if (home_forms_len[0] == 0) return body;
+    // No first byte of either form in the record means no match can start:
+    // skip the copy loop (and its per-byte work) entirely.
+    const first0 = home_forms[0][0];
+    const first1 = if (home_forms_len[1] > 0) home_forms[1][0] else first0;
+    if (std.mem.findScalar(u8, body, first0) == null and std.mem.findScalar(u8, body, first1) == null) return body;
     var read: usize = 0;
     var write: usize = 0;
     while (read < body.len) {
@@ -186,6 +191,19 @@ fn redactHome(body: []u8) []const u8 {
 /// room and never truncates.
 fn neutralizeControlChars(src: []const u8, dst: []u8) []const u8 {
     std.debug.assert(src.len * 4 <= dst.len);
+    // Most records contain no control byte at all; one vector scan proves
+    // it and the copy loop (a byte at a time) is skipped.
+    var has_control = false;
+    for (src) |c| {
+        if (c < 0x20 and c != '\n' and c != '\t') {
+            has_control = true;
+            break;
+        }
+    }
+    if (!has_control) {
+        @memcpy(dst[0..src.len], src);
+        return dst[0..src.len];
+    }
     var read: usize = 0;
     var write: usize = 0;
     while (read < src.len) : (read += 1) {
