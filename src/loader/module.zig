@@ -375,7 +375,8 @@ pub const Module = struct {
 
     /// Resolves a named exported symbol and returns its virtual address.
     /// Returns null for forwarded exports (e.g. NTDLL.RtlAllocateHeap →
-    /// KERNEL32.HeapAlloc) which are not yet followed.
+    /// KERNEL32.HeapAlloc): the target lives in another module, so callers
+    /// that hold the registry follow `getForwardedExport` instead.
     pub fn getExport(self: *Module, name: []const u8) ?usize {
         const export_dir = self.parser.getNtHeaders().OptionalHeader
             .DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_EXPORT];
@@ -386,6 +387,22 @@ pub const Module = struct {
             name,
         ) orelse return null;
         return self.image_base + func_rva;
+    }
+
+    /// The forwarder string ("OTHERDLL.Func") when the named export
+    /// forwards, or null when it resolves locally or is absent.
+    pub fn getForwardedExport(self: *Module, name: []const u8) ?[]const u8 {
+        const export_dir = self.parser.getNtHeaders().OptionalHeader
+            .DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_EXPORT];
+        var forwarder: ?[]const u8 = null;
+        _ = findExportInImage(
+            self.mapped_memory,
+            export_dir.VirtualAddress,
+            export_dir.Size,
+            name,
+            &forwarder,
+        );
+        return forwarder;
     }
 
     /// RVA the resource directory lives at, or 0 when the image declares none.
@@ -413,6 +430,17 @@ pub const Module = struct {
     /// UTF-16 name string in the resource directory.
     pub fn getResourceByName(self: *Module, resource_type: u32, name: []const u8) ?[]const u8 {
         return findResourceByNameInImage(self.mapped_memory, self.resourceDirRva(), resource_type, name);
+    }
+
+    /// Look up a resource by string type name and integer ID. `FindResource`
+    /// accepts a string type, held as a named entry in the type table.
+    pub fn getResourceByTypeName(self: *Module, resource_id: u32, type_name: []const u8) ?[]const u8 {
+        return findResourceByTypeNameInImage(self.mapped_memory, self.resourceDirRva(), type_name, resource_id);
+    }
+
+    /// Look up a resource by string type name and string name.
+    pub fn getResourceByTypeAndName(self: *Module, type_name: []const u8, name: []const u8) ?[]const u8 {
+        return findResourceByTypeAndNameInImage(self.mapped_memory, self.resourceDirRva(), type_name, name);
     }
 };
 
@@ -518,45 +546,80 @@ pub fn findFirstResourceInImage(image: []const u8, res_dir_rva: u32, resource_ty
     return resourceDataSlice(image, table.res_dir_rva, name_off);
 }
 
+/// Case-insensitive comparison of a named resource entry's UTF-16 name
+/// against an ASCII `name`. Bounds-checks the whole string first: the name
+/// data is a many-pointer, so indexing it past the image would read host
+/// memory beyond the mapping.
+fn resourceNameMatches(image: []const u8, res_dir_rva: u32, name_or_id: u32, name: []const u8) bool {
+    if (name_or_id & RESOURCE_DATA_IS_DIRECTORY == 0) return false;
+    const str_off = @as(u64, res_dir_rva) + (name_or_id & RESOURCE_OFFSET_MASK);
+    if (!inImage(image, str_off, 2 + 2 * @as(u64, name.len))) return false;
+    const str_len = std.mem.readInt(u16, image[@intCast(str_off)..][0..2], .little);
+    if (str_len != name.len) return false;
+    const str_data = @as([*]align(1) const u16, @ptrCast(&image[@intCast(str_off + 2)]));
+    for (0..name.len) |j| {
+        const wc = str_data[j];
+        const nc: u16 = name[j];
+        const wl = if (wc >= 'A' and wc <= 'Z') wc + 32 else wc;
+        const nl = if (nc >= 'A' and nc <= 'Z') nc + 32 else nc;
+        if (wl != nl) return false;
+    }
+    return true;
+}
+
+/// The type-level subdirectory for a string type name (e.g. "MYTYPE"),
+/// matching named type entries the same way `findResourceByNameInImage`
+/// matches named name entries.
+fn namedTypeSubdirOffset(image: []const u8, table: ResourceTypeTable, type_name: []const u8) ?u32 {
+    for (table.entries) |entry| {
+        if (!resourceNameMatches(image, table.res_dir_rva, entry.NameOrId, type_name)) continue;
+        const type_off = entry.OffsetToData & RESOURCE_OFFSET_MASK;
+        if (!inImage(image, @as(u64, table.res_dir_rva) + type_off, @sizeOf(pe_resources.IMAGE_RESOURCE_DIRECTORY) + @sizeOf(pe_resources.IMAGE_RESOURCE_DIRECTORY_ENTRY))) return null;
+        return type_off;
+    }
+    return null;
+}
+
+/// Walks `table`'s name entries under `type_off`, returning the selected
+/// entry's language-directory offset. `id` returns null unless an entry
+/// matches it; `name` returns null unless a named entry matches it.
+fn selectedNameOffset(image: []const u8, table: ResourceTypeTable, type_off: u32, comptime mode: enum { by_id, by_name }, key: union(enum) { id: u32, name: []const u8 }) ?u32 {
+    _ = mode;
+    const name_entries = nameEntryTable(image, table, type_off) orelse return null;
+    for (name_entries) |entry| {
+        const hit = switch (key) {
+            .id => |id| (entryNameValue(image, table.res_dir_rva, entry.NameOrId) orelse continue) == id,
+            .name => |name| resourceNameMatches(image, table.res_dir_rva, entry.NameOrId, name),
+        };
+        if (hit) return entry.OffsetToData & RESOURCE_OFFSET_MASK;
+    }
+    return null;
+}
+
 /// Looks a resource up by a UTF-16 string name (e.g. Delphi form resources).
 /// Named entries have bit 31 set in NameOrId, pointing at the name string.
 pub fn findResourceByNameInImage(image: []const u8, res_dir_rva: u32, resource_type: u32, name: []const u8) ?[]const u8 {
     const table = resourceTypeTable(image, res_dir_rva) orelse return null;
     const type_off = typeSubdirOffset(image, table, resource_type, false) orelse return null;
-    const name_entries = nameEntryTable(image, table, type_off) orelse return null;
+    const name_off = selectedNameOffset(image, table, type_off, .by_name, .{ .name = name }) orelse return null;
+    return resourceDataSlice(image, table.res_dir_rva, name_off);
+}
 
-    var name_offset: ?u32 = null;
-    for (name_entries) |entry| {
-        if (entry.NameOrId & RESOURCE_DATA_IS_DIRECTORY != 0) {
-            // Named entry — compare with the UTF-16 name. Bounds-check the
-            // whole string (length word + str_len wchars): str_data is a
-            // many-pointer, so indexing it past the image would read host
-            // memory beyond the mapping.
-            const name_rva = entry.NameOrId & RESOURCE_OFFSET_MASK;
-            const str_off = @as(u64, table.res_dir_rva) + name_rva;
-            if (!inImage(image, str_off, 2 + 2 * @as(u64, name.len))) continue;
-            const str_len = std.mem.readInt(u16, image[@intCast(str_off)..][0..2], .little);
-            if (str_len != name.len) continue;
-            const str_data = @as([*]align(1) const u16, @ptrCast(&image[@intCast(str_off + 2)]));
-            var matches = true;
-            for (0..name.len) |j| {
-                const wc = str_data[j];
-                const nc: u16 = name[j];
-                // Case-insensitive compare
-                const wl = if (wc >= 'A' and wc <= 'Z') wc + 32 else wc;
-                const nl = if (nc >= 'A' and nc <= 'Z') nc + 32 else nc;
-                if (wl != nl) {
-                    matches = false;
-                    break;
-                }
-            }
-            if (matches) {
-                name_offset = entry.OffsetToData & RESOURCE_OFFSET_MASK;
-                break;
-            }
-        }
-    }
-    const name_off = name_offset orelse return null;
+/// The same walk with the type given as a string name instead of an ID:
+/// `FindResource` accepts a string type, and the type table holds it as a
+/// named entry.
+pub fn findResourceByTypeNameInImage(image: []const u8, res_dir_rva: u32, type_name: []const u8, resource_id: u32) ?[]const u8 {
+    const table = resourceTypeTable(image, res_dir_rva) orelse return null;
+    const type_off = namedTypeSubdirOffset(image, table, type_name) orelse return null;
+    const name_off = selectedNameOffset(image, table, type_off, .by_id, .{ .id = resource_id }) orelse return null;
+    return resourceDataSlice(image, table.res_dir_rva, name_off);
+}
+
+/// The same walk with both type and name given as strings.
+pub fn findResourceByTypeAndNameInImage(image: []const u8, res_dir_rva: u32, type_name: []const u8, name: []const u8) ?[]const u8 {
+    const table = resourceTypeTable(image, res_dir_rva) orelse return null;
+    const type_off = namedTypeSubdirOffset(image, table, type_name) orelse return null;
+    const name_off = selectedNameOffset(image, table, type_off, .by_name, .{ .name = name }) orelse return null;
     return resourceDataSlice(image, table.res_dir_rva, name_off);
 }
 
@@ -573,9 +636,17 @@ pub fn stringAtInImage(image: []const u8, rva: u32) ?[]const u8 {
 /// The export walk proper, over the mapped image rather than a `Module`: it
 /// reads the name, ordinal, and function tables the export directory declares,
 /// so every table offset and every count comes from the file. Returns the RVA
-/// of the named export, or null when the directory is malformed, the name is
-/// absent, or the export is a forwarder (not yet followed).
+/// of the named export, or null when the directory is malformed or the name
+/// is absent. A forwarded export is reported through `forwarder` instead of
+/// an RVA: the string ("OTHERDLL.Func") names the target, since the target
+/// may live in another module this walk cannot see.
 pub fn findExportRvaInImage(image: []const u8, export_dir_rva: u32, export_dir_size: u32, name: []const u8) ?u32 {
+    var ignored: ?[]const u8 = null;
+    return findExportInImage(image, export_dir_rva, export_dir_size, name, &ignored);
+}
+
+/// Same walk with the forwarder string captured when the export forwards.
+pub fn findExportInImage(image: []const u8, export_dir_rva: u32, export_dir_size: u32, name: []const u8, forwarder_out: *?[]const u8) ?u32 {
     if (export_dir_rva == 0) return null;
     if (!inImage(image, export_dir_rva, @sizeOf(pe.IMAGE_EXPORT_DIRECTORY))) return null;
     // The forwarder range and the directory's own extent are file-supplied
@@ -624,8 +695,8 @@ pub fn findExportRvaInImage(image: []const u8, export_dir_rva: u32, export_dir_s
                 // Check for forwarded exports: if func_rva points inside the export directory, it's a forwarder
                 if (@as(u64, func_rva) >= export_dir_rva and @as(u64, func_rva) < dir_end) {
                     const forwarder = stringAtInImage(image, func_rva) orelse return null;
+                    forwarder_out.* = forwarder;
                     log.warn("Forwarded export {s} -> {s}", .{ name, forwarder });
-                    // Forwarded export (not yet implemented)
                     return null;
                 }
 
@@ -726,6 +797,17 @@ const TestImage = struct {
     fn putDirHeader(self: *TestImage, dir_rva: u32, num_id: u16) void {
         self.put16(dir_rva + 12, 0); // NumberOfNamedEntries
         self.put16(dir_rva + 14, num_id); // NumberOfIdEntries
+    }
+
+    fn putDirHeaderCounts(self: *TestImage, dir_rva: u32, num_named: u16, num_id: u16) void {
+        self.put16(dir_rva + 12, num_named);
+        self.put16(dir_rva + 14, num_id);
+    }
+
+    /// Write a UTF-16 length-prefixed resource name string at `img_off`.
+    fn putNameString(self: *TestImage, img_off: u32, name: []const u8) void {
+        self.put16(img_off, @intCast(name.len));
+        for (name, 0..) |c, i| self.put16(img_off + 2 + 2 * @as(u32, @intCast(i)), c);
     }
 };
 
@@ -835,4 +917,29 @@ test "getResource reads a resource tree at an unaligned RVA" {
 
     const data = ti.mod.getResource(pe_resources.RT_ICON, 1) orelse return error.TestUnexpectedResult;
     try testing.expectEqualStrings("ICONDATA", data);
+}
+
+test "getResourceByTypeName resolves a named type entry" {
+    var ti = try TestImage.create(testing.allocator);
+    defer ti.destroy(testing.allocator);
+
+    const rva = TestImage.res_rva;
+    ti.putDirHeaderCounts(rva, 1, 0);
+    ti.putNameString(rva + 0x40, "MYTYPE");
+    ti.put32(rva + 16, 0x80000040);
+    ti.put32(rva + 20, 0x80000080);
+    ti.putDirHeader(rva + 0x80, 1);
+    ti.put32(rva + 0x80 + 16, 7);
+    ti.put32(rva + 0x80 + 20, 0x800000C0);
+    ti.putDirHeader(rva + 0xC0, 1);
+    ti.put32(rva + 0xC0 + 16, 0x409);
+    ti.put32(rva + 0xC0 + 20, 0x100);
+    ti.put32(rva + 0x100, rva + 0x200);
+    ti.put32(rva + 0x104, 8);
+    @memcpy(ti.image[rva + 0x200 ..][0..8], "ICONDATA");
+
+    const data = ti.mod.getResourceByTypeName(7, "mytype") orelse return error.TestUnexpectedResult;
+    try testing.expectEqualStrings("ICONDATA", data);
+    try testing.expectEqual(@as(?[]const u8, null), ti.mod.getResourceByTypeName(7, "OTHER"));
+    try testing.expectEqual(@as(?[]const u8, null), ti.mod.getResourceByTypeName(8, "MYTYPE"));
 }

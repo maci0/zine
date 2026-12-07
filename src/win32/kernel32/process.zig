@@ -392,7 +392,9 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
             } else {
                 const name = trace.c_span(lpProcName_ptr);
                 if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress('{s}')\n", .{name});
-                if (mod.getExport(name)) |addr| {
+                // Follow a forwarded export to its target module: the
+                // registry walk is the one `resolveExport` shares.
+                if (genv.registry.getExport(mod.name, name)) |addr| {
                     if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress -> {x}\n", .{addr});
                     return addr;
                 }

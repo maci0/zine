@@ -552,14 +552,34 @@ pub const Registry = struct {
         return null;
     }
 
-    /// Resolves an export from a loaded PE module.
+    /// Resolves an export from a loaded PE module, following forwarded
+    /// exports ("OTHERDLL.Func", or "OTHERDLL.#123" by ordinal) to their
+    /// target module. A forwarder chain that cycles back to a module and
+    /// name already visited yields null instead of looping.
     pub fn getExport(self: *Registry, dll_name: []const u8, func_name: []const u8) ?usize {
-        const key_buf = self.allocator.alloc(u8, foldKeyBufLen(dll_name) orelse return null) catch return null;
-        defer self.allocator.free(key_buf);
-        const key = text_utils.foldKeyUtf8(dll_name, key_buf);
+        var cur_dll = dll_name;
+        var cur_func = func_name;
+        var hops: usize = 0;
+        while (hops < 16) : (hops += 1) {
+            const key_buf = self.allocator.alloc(u8, foldKeyBufLen(cur_dll) orelse return null) catch return null;
+            defer self.allocator.free(key_buf);
+            const key = text_utils.foldKeyUtf8(cur_dll, key_buf);
 
-        if (self.modules.get(key)) |mod| {
-            return mod.getExport(func_name);
+            const mod = self.modules.get(key) orelse return null;
+            if (mod.getExport(cur_func)) |addr| return addr;
+            const fwd = mod.getForwardedExport(cur_func) orelse return null;
+            const dot = std.mem.indexOfScalar(u8, fwd, '.') orelse return null;
+            const target_dll = fwd[0..dot];
+            const target_func = fwd[dot + 1 ..];
+            if (target_func.len == 0) return null;
+            // Ordinal forwarders ("DLL.#123") name a function-table slot the
+            // named walk cannot reach; leave them unresolved.
+            if (target_func[0] == '#') return null;
+            cur_dll = target_dll;
+            cur_func = target_func;
+            // The forwarder string points into `mod`'s image, which outlives
+            // this call; the next iteration's lookup copies the key before
+            // any free could matter.
         }
         return null;
     }

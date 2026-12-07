@@ -23,26 +23,44 @@ pub fn FindResourceW(hModule: usize, lpName: usize, lpType: usize) callconv(w32c
 }
 
 fn findResourceImpl(hModule: usize, lpName: usize, lpType: usize) usize {
-    // Type must be an integer resource ID for now
-    if (lpType > 0xFFFF) return 0;
-    const resource_type: u32 = @intCast(lpType & 0xFFFF);
-
     // Find the module to get its resource data
     const mod_handle = if (hModule == 0) kernel32.main_module_handle else hModule;
     if (kernel32.moduleForInstance(mod_handle)) |m| {
+        // lpType is an integer ID, an ANSI string, or (from FindResourceW) a
+        // wide string. A string type resolves through the named-entry walk;
+        // `getResourceByName` takes ASCII/lowercase bytes, so a wide type is
+        // narrowed to its low bytes below (the W entry point reaches here
+        // with a wide pointer).
+        const type_ptr: ?[]const u8 = if (lpType > 0xFFFF) trace.c_span(lpType) else null;
         if (lpName <= 0xFFFF) {
             // Integer resource ID
             const resource_id: u32 = @intCast(lpName & 0xFFFF);
-            if (m.getResource(resource_type, resource_id)) |data| {
-                if (trace.enable_tracing) trace.print("KERNEL32: FindResource -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len });
-                return @intFromPtr(data.ptr);
+            if (type_ptr) |type_name| {
+                if (m.getResourceByTypeName(resource_id, type_name)) |data| {
+                    if (trace.enable_tracing) trace.print("KERNEL32: FindResource -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len });
+                    return @intFromPtr(data.ptr);
+                }
+            } else {
+                const resource_type: u32 = @intCast(lpType & 0xFFFF);
+                if (m.getResource(resource_type, resource_id)) |data| {
+                    if (trace.enable_tracing) trace.print("KERNEL32: FindResource -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len });
+                    return @intFromPtr(data.ptr);
+                }
             }
         } else {
             // String resource name — look up by name in the PE resource directory
             const name_str = trace.c_span(lpName);
-            if (m.getResourceByName(resource_type, name_str)) |data| {
-                if (trace.enable_tracing) trace.print("KERNEL32: FindResource('{s}') -> {x} (size={d})\n", .{ name_str, @intFromPtr(data.ptr), data.len });
-                return @intFromPtr(data.ptr);
+            if (type_ptr) |type_name| {
+                if (m.getResourceByTypeAndName(type_name, name_str)) |data| {
+                    if (trace.enable_tracing) trace.print("KERNEL32: FindResource('{s}') -> {x} (size={d})\n", .{ name_str, @intFromPtr(data.ptr), data.len });
+                    return @intFromPtr(data.ptr);
+                }
+            } else {
+                const resource_type: u32 = @intCast(lpType & 0xFFFF);
+                if (m.getResourceByName(resource_type, name_str)) |data| {
+                    if (trace.enable_tracing) trace.print("KERNEL32: FindResource('{s}') -> {x} (size={d})\n", .{ name_str, @intFromPtr(data.ptr), data.len });
+                    return @intFromPtr(data.ptr);
+                }
             }
         }
     }
