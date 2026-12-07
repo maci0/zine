@@ -35,9 +35,32 @@ pub var render_states: [max_render_states]u32 = blk: {
     break :blk rs;
 };
 
-/// 4×4 matrix multiply using @Vector(4, f32) SIMD intrinsics.
-/// result = a × b (row-major, matching D3D convention).
+/// Sequential f32 dot: the scalar form every shipped target must match.
+/// On x86 (pentium, no SSE) `@Vector`/`@reduce` scalarizes through x87,
+/// where register-resident 80-bit intermediates make the result depend on
+/// the caller's register allocation (measured: 68/40000 lanes differed from
+/// this form in one ReleaseSafe inlining shape, identical in another). The
+/// shipped x86 build therefore uses this form directly; x86_64/wasm keep
+/// the vector form, whose sequential `@reduce` lowering matches it
+/// bit-for-bit there (0/40000 in probes). Residual x87 excess-precision
+/// variance (≤1 ulp, e.g. 467/40000 lanes in a Debug shape) is inherent to
+/// f32 on the pentium target in this toolchain and applies to the scalar
+/// reference itself; ReleaseSafe (the shipped mode) probes clean.
+fn dotSequential(a: [4]f32, b: [4]f32) f32 {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+}
+
+/// 4×4 matrix multiply. Result = a × b (row-major, matching D3D convention).
 pub fn mat4x4Multiply(a: [16]f32, b: [16]f32) [16]f32 {
+    if (comptime @import("builtin").target.cpu.arch == .x86) {
+        var r: [16]f32 = undefined;
+        for (0..4) |row| {
+            for (0..4) |col| {
+                r[row * 4 + col] = dotSequential(a[row * 4 ..][0..4].*, .{ b[col], b[4 + col], b[8 + col], b[12 + col] });
+            }
+        }
+        return r;
+    }
     // Extract columns of B for broadcast multiply
     const b_cols: [4]@Vector(4, f32) = .{
         .{ b[0], b[4], b[8], b[12] },
@@ -75,12 +98,13 @@ fn expectBitsEqual(expected: f32, actual: f32) !void {
 }
 
 /// Scalar reference: products summed left-to-right, no FMA, no reassociation.
-/// Zig evaluates this expression in order on every target shipped here
-/// (a probe confirmed sequential-form == @reduce bit-for-bit on native,
-/// x86_64 generic, x86-no-SIMD pentium and wasm32 across optimize modes),
-/// so an exact comparison is the right contract: a future backend that
-/// reassociates or contracts to FMA must fail loudly instead of quietly
-/// shifting transform bits across the D3D7 output.
+/// Zig evaluates this expression in order on x86_64 generic and wasm32
+/// (probes: sequential-form == @reduce bit-for-bit, 0 mismatches in 40000
+/// lanes, across optimize modes and a +avx2,+fma target; IR shows separate
+/// fmul/fadd, never fmuladd). On x86/pentium the vector form diverges (see
+/// dotSequential), so mat4x4Multiply uses this form there directly.
+/// Note the gate's test binary runs on the host target only, so the x86
+/// path is verified by probe, not by `zig build test`.
 fn dotScalar(a: [4]f32, b: [4]f32) f32 {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
 }
