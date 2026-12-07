@@ -508,11 +508,16 @@ pub fn main(init: std.process.Init) !void {
 
                 if (span.len > 1 and span[0] == '@') {
                     if (std.Io.Dir.cwd().openFile(io, span[1..], .{})) |f| {
+                        defer f.close(io);
                         var buf: [4096]u8 = undefined;
-                        const rb = f.readPositionalAll(io, &buf, 0) catch 0;
+                        const rb = f.readPositionalAll(io, &buf, 0) catch |read_err| blk: {
+                            log.warn("Cannot read response file '{s}': {}", .{ span[1..], read_err });
+                            break :blk @as(usize, 0);
+                        };
                         trace.responseFile(span[1..], rb);
-                        f.close(io);
-                    } else |_| {}
+                    } else |open_err| {
+                        log.warn("Cannot open response file '{s}': {}", .{ span[1..], open_err });
+                    }
                 }
             }
         }

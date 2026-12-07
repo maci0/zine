@@ -311,7 +311,13 @@ pub const Registry = struct {
                         var d = openDirPortable(dir, .{ .iterate = true }) catch return error.ModuleNotFound;
                         defer d.close(runtime.io());
                         var it = d.iterate();
-                        while (it.next(runtime.io()) catch null) |entry| {
+                        while (it.next(runtime.io()) catch |iter_err| blk: {
+                            // An iteration error is not EOF: treating it as
+                            // end-of-directory reports ModuleNotFound for a
+                            // module that may exist past the failed read.
+                            log.warn("Module search in '{s}': directory iteration failed: {}", .{ dir, iter_err });
+                            break :blk @as(?std.Io.Dir.Entry, null);
+                        }) |entry| {
                             if (text_utils.eqlIgnoreCaseName(entry.name, base)) {
                                 file_path = try self.allocator.print("{s}/{s}", .{ dir, entry.name });
                                 break;
@@ -367,7 +373,10 @@ pub const Registry = struct {
 
                         var found_real_base: ?[]const u8 = null;
                         var p_it = parent_dir.iterate();
-                        while (p_it.next(runtime.io()) catch null) |entry| {
+                        while (p_it.next(runtime.io()) catch |iter_err| blk: {
+                            log.warn("Module search in '{s}': directory iteration failed: {}", .{ parent, iter_err });
+                            break :blk @as(?std.Io.Dir.Entry, null);
+                        }) |entry| {
                             if (entry.kind == .directory and text_utils.eqlIgnoreCaseName(entry.name, base)) {
                                 found_real_base = try self.allocator.dupe(u8, entry.name);
                                 break;
@@ -379,13 +388,20 @@ pub const Registry = struct {
                             const real_path = try self.allocator.print("{s}/{s}", .{ parent, real_base });
                             defer self.allocator.free(real_path);
                             var real_dir = openDirPortable(real_path, .{ .iterate = true }) catch continue;
+                            // Closed on every exit, including `try` failures
+                            // below: an explicit close after the loop leaked
+                            // the fd when print/dupe returned OutOfMemory.
+                            defer real_dir.close(runtime.io());
 
                             var it = real_dir.iterate();
                             const real_name_exe = try self.allocator.print("{s}.exe", .{name});
                             defer self.allocator.free(real_name_exe);
                             const real_name_dll = try self.allocator.print("{s}.dll", .{name});
                             defer self.allocator.free(real_name_dll);
-                            while (it.next(runtime.io()) catch null) |entry| {
+                            while (it.next(runtime.io()) catch |iter_err| blk: {
+                                log.warn("Module search in '{s}': directory iteration failed: {}", .{ real_path, iter_err });
+                                break :blk @as(?std.Io.Dir.Entry, null);
+                            }) |entry| {
                                 if (text_utils.eqlIgnoreCaseName(entry.name, name)) {
                                     file_path = try self.allocator.print("{s}/{s}", .{ real_path, entry.name });
                                     break;
@@ -399,7 +415,6 @@ pub const Registry = struct {
                                     break;
                                 }
                             }
-                            real_dir.close(runtime.io());
                             if (file_path != null) break;
                         }
                         continue;
@@ -414,7 +429,10 @@ pub const Registry = struct {
                     defer self.allocator.free(name_exe);
                     const name_dll = try self.allocator.print("{s}.dll", .{name});
                     defer self.allocator.free(name_dll);
-                    while (it.next(runtime.io()) catch null) |entry| {
+                    while (it.next(runtime.io()) catch |iter_err| blk: {
+                        log.warn("Module search in '{s}': directory iteration failed: {}", .{ path, iter_err });
+                        break :blk @as(?std.Io.Dir.Entry, null);
+                    }) |entry| {
                         if (text_utils.eqlIgnoreCaseName(entry.name, name)) {
                             file_path = try self.allocator.print("{s}/{s}", .{ path, entry.name });
                             break;
