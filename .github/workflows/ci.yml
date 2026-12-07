@@ -152,7 +152,13 @@ jobs:
       # The pinned test-only Python dependencies (websocket-client for the
       # MSVC suite, PyYAML for check_scripts): one hashed manifest, so the
       # interpreter's packages are now recorded like zig/node/python are.
+      # PyYAML parses this workflow in the check_scripts gate step, so it
+      # is installed from that same manifest rather than taken from the
+      # runner image's ambient copy: an unpinned parser can accept or
+      # reject this file differently on the next image. --require-hashes
+      # makes pip refuse any archive whose digest is not in the manifest.
       - name: Install pinned Python test dependencies
+        shell: bash
         run: |
           set -euo pipefail
           python3 -m pip install --require-hashes -r tests/requirements.txt
