@@ -91,6 +91,7 @@ promise between versions, so a breaking change takes the next minor.
 - The gate's `node` is pinned exactly in `.nvmrc` (CI installs it with `actions/setup-node` pinned by commit SHA); a mismatched node refuses the gate like a mismatched zig.
 - CI verifies the SHA-512 of the pinned `libfltk1.3-dev` .deb against the noble/universe index before installing it, so a poisoned cache entry cannot change the FLTK headers under a commit.
 - The SBOM now records `websocket-client`'s declared Apache-2.0 license and re-checks its exact pin and both SHA-256 hashes against `tests/requirements.txt` on every configure, so the inventory cannot drift from the manifest it transcribes; a `-Dfltk` or `-Dhost` install also lists the system FLTK 1.3 / libwasmer it actually links.
+- The SBOM's FLTK entry now names the exact version the found headers declare (read from `FL_MAJOR_VERSION`/`FL_MINOR_VERSION`/`FL_PATCH_VERSION` at configure, as CI's pinned `1.3.8` here) instead of the `1.3` series alone, carries the SPDX `LGPL-2.0-or-later` id scanners key on beside the static-linking `LicenseRef`, and the `zig-toml` entry carries `build.zig.zon`'s Zig content hash as its SHA-256 hash; the `-Dhost` Wasmer entry stays versionless and `NOASSERTION`, because the preflighted header records neither in-tree.
 - The web UI's own notices now carry Zine's mark: `--zine-accent` (the green bar already in `favicon.svg`/`exe.svg`/`gb.svg`) stamps the status line as a left slab and the Start button under the flag, so host chrome reads as Zine's rather than as a stock Win2K window. Guest windows keep the era tokens untouched. The host's waiting and connection lines speak in the era's voice ("Zine is connecting…", "Please wait…") in place of the generic web "Loading...".
 - Host dialogs (message boxes and the common dialogs) now wear the same `--zine-accent` slab on their title bar, so a Zine-owned prompt reads as Zine's at a glance while a guest dialog keeps the untouched era bar; the served icons' caption highlight follows `--sys-title-grad` instead of the classic gradient end the CSS darkened for contrast, and the document's theme color is the active caption navy with Open Graph/Twitter cards naming the favicon window.
 
@@ -948,11 +949,12 @@ can be:
 | `websocket-client` (Apache-2.0), MSVC integration tests only | `1.9.0` | `tests/requirements.txt`, exact pin with two sha256 hashes |
 
 Two optional builds link system libraries that arrive from the host package
-manager instead of a manifest, so no patch version is pinned in-tree:
+manager instead of a manifest, so no patch version is pinned in-tree for
+Wasmer; FLTK's exact linked version is read from its headers (below):
 
 | Component | When it is linked | Version recorded in-tree |
 |---|---|---|
-| FLTK 1.3 (+ the X11 libraries its bridge names), LGPL-2.0-or-later with a static-linking exception | `-Dfltk` | the `1.3` series only; the exact host build is the package manager's record |
+| FLTK 1.3 (+ the X11 libraries its bridge names), LGPL-2.0-or-later with a static-linking exception | `-Dfltk` | the exact version the found headers declare (`FL_MAJOR_VERSION`/`FL_MINOR_VERSION`/`FL_PATCH_VERSION`), read at configure; CI pins `1.3.8-6.1build2` |
 | Wasmer C API (`-lwasmer`, `/usr/include/wasmer.h`) plus a system `cc` | `-Dhost` | none; header presence is preflighted at configure |
 
 `zig build sbom` writes a CycloneDX 1.5 inventory of the pinned components
@@ -960,7 +962,8 @@ manager instead of a manifest, so no patch version is pinned in-tree:
 install ships it; a `-Dfltk` or `-Dhost` build lists the system library it
 links as well, so the inventory never describes a component the artifact does
 not contain. The build re-checks the `zig-toml` commit and version in the
-inventory against `build.zig.zon`, and the `websocket-client` pin and both of
+inventory against `build.zig.zon` (including its Zig content hash, carried
+as the component's SHA-256 hash), and the `websocket-client` pin and both of
 its hashes against `tests/requirements.txt`, and fails if they have drifted,
 so the list cannot describe a dependency the build no longer uses. It also
 hashes the vendored `van.min.js` and fails if the digest is not the one
