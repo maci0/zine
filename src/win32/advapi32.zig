@@ -77,8 +77,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(advapi32, "LookupAccountNameW", security.stub_LookupAccountNameW);
     try environment.addBuiltinExportComptime(advapi32, "LookupAccountSidA", security.stub_LookupAccountSidA);
     try environment.addBuiltinExportComptime(advapi32, "DeleteAce", security.stub_DeleteAce);
-    try environment.addBuiltinExportComptime(advapi32, "RegSetValueA", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(advapi32, "RegQueryValueA", kernel32.stub_args4);
+    try environment.addBuiltinExportComptime(advapi32, "RegSetValueA", registry.stub_RegSetValueA);
+    try environment.addBuiltinExportComptime(advapi32, "RegQueryValueA", registry.stub_RegQueryValueA);
     try environment.addBuiltinExportComptime(advapi32, "RegEnumValueW", kernel32.stub_args8);
     try environment.addBuiltinExportComptime(advapi32, "RegEnumValueA", kernel32.stub_args8);
     try environment.addBuiltinExportComptime(advapi32, "MapGenericMask", kernel32.stub_args2);
