@@ -678,10 +678,9 @@ function setGuestText(el, text) {
 /** The caption of the Static that sits immediately left of a control, which is
  * the only name a guest dialog gives an edit box or a combo box. */
 function siblingCaption(item, allItems) {
-    const sibling = allItems.find(other =>
-        other.class === 'Static' && other.text &&
-        Math.abs(other.y - item.y) < 10 && other.x < item.x);
-    return sibling ? sibling.text.replace(/&/g, '') : '';
+    let s = null;
+    for (const o of allItems) if (o.class === 'Static' && o.text && Math.abs(o.y - item.y) < 10 && o.x < item.x && (!s || o.x > s.x)) s = o;
+    return s ? s.text.replace(/&/g, '') : '';
 }
 /** Mark the row or tab the user just chose and clear the previous one,
  * so a list shows which entry is current instead of only reporting it.
@@ -1739,7 +1738,7 @@ function connect() {
                     // The folder name is shown as the "Look in" value; a
                     // status role announces it when navigation changes it,
                     // so a screen-reader user hears which folder arrived.
-                    const lookInLabel = div({class: 'win2k-edit comdlg-lookin', dir: 'auto', role: 'status', 'aria-label': 'Current folder'});
+                    const lookInLabel = div({id: 'dialog-lookin', class: 'win2k-edit comdlg-lookin', dir: 'auto', role: 'status', 'aria-labelledby': 'dialog-lookin-label'});
                     // The guest sends filter descriptions ("Text files (*.txt)"),
                     // so the pattern lives in the label and narrows the list here.
                     const filterOptions = (msg.filters && msg.filters.length > 0)
@@ -1971,7 +1970,7 @@ function connect() {
                     showDialog(dlgTitle,
                         div({class: 'comdlg-body'},
                             div({class: 'comdlg-toolbar-row'},
-                                label('Look ', u('i'), 'n:'),
+                                label({for: 'dialog-lookin', id: 'dialog-lookin-label'}, 'Look ', u('i'), 'n:'),
                                 lookInLabel,
                                 div({class: 'comdlg-toolbar-btns'},
                                     backBtn,

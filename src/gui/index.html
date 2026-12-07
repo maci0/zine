@@ -39,6 +39,7 @@
 <body>
     <a class="skip-link" href="#screen">Skip to application display</a>
     <!-- Desktop Background with File Icons -->
+    <h1 class="sr-only">Zine</h1>
     <div id="desktop-area"></div>
 
     <div id="status" role="status" aria-live="polite">Zine is connecting…</div>
@@ -48,7 +49,7 @@
          own navigation, while the titlebar, menus and taskbar are ordinary
          controls a reader must reach by browsing. The guest display is the
          canvas below, which is reachable once it carries tabindex. -->
-    <div id="main-window" class="win2k-window" role="region" aria-label="Application window" style="top: 50%; left: 50%; transform: translate(-50%, -50%);">
+    <div id="main-window" class="win2k-window" role="region" aria-labelledby="window-title" style="top: 50%; left: 50%; transform: translate(-50%, -50%);">
         <div class="resize-handle resize-n" data-dir="n"></div>
         <div class="resize-handle resize-s" data-dir="s"></div>
         <div class="resize-handle resize-w" data-dir="w"></div>
@@ -76,7 +77,8 @@
                      never lands on the thing the window is for. Keystrokes
                      are forwarded by the window-level handler in app.js,
                      which already excludes UI input targets. -->
-                <canvas id="screen" tabindex="0" aria-label="Application display"></canvas>
+                <p id="screen-help" class="sr-only">Guest display. Keys go here.</p>
+                <canvas id="screen" tabindex="0" aria-label="Application display" aria-describedby="screen-help"></canvas>
                 <textarea id="edit-control" dir="auto" aria-label="Text editor" style="display:none;"></textarea>
             </div>
         </div>
