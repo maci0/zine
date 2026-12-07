@@ -30,6 +30,14 @@ var ws_write_mutex: runtime.Mutex = .{};
 /// unbounded count is a thread/fd exhaustion path for any peer that can
 /// reach the bind address; past the cap the upgrade is refused.
 const max_ws_clients = 8;
+
+/// Concurrent handler threads. The WS cap bounds long-lived upgrades, but a
+/// peer can also hold static-request threads open (slow-loris) or connect
+/// faster than handlers drain; past this cap the connection is closed
+/// unserved instead of spawning another thread.
+const max_ws_handlers = 16;
+var active_handlers: std.atomic.Value(u32) = .init(0);
+
 var g_allocator: std.mem.Allocator = undefined;
 
 /// Connection ids, handed out one per accepted client and stamped into every
@@ -260,7 +268,14 @@ fn serverLoop() void {
         };
         consecutive_failures = 0;
 
+        if (active_handlers.load(.monotonic) >= max_ws_handlers) {
+            log.warn("WebUI: dropping connection, {d} handler threads already active", .{max_ws_handlers});
+            stream.close(io);
+            continue;
+        }
+        _ = active_handlers.fetchAdd(1, .monotonic);
         const client_thread = std.Thread.spawn(.{}, handleClient, .{stream}) catch |err| {
+            _ = active_handlers.fetchSub(1, .monotonic);
             log.warn("WebUI: dropping connection, cannot spawn a client thread: {}", .{err});
             stream.close(io);
             continue;
@@ -290,6 +305,7 @@ fn acceptRetryDelayMs(consecutive_failures: u32) i64 {
 }
 
 fn handleClient(stream: std.Io.net.Stream) void {
+    defer _ = active_handlers.fetchSub(1, .monotonic);
     const client_id = nextClientId();
     // handleClientInner closes the stream on its success paths. On an error
     // return (failed respond, handshake, or file read) nothing else owns the
@@ -717,7 +733,21 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             };
             clients_mutex.unlock();
 
-            var ws = try req.respondWebSocket(.{ .key = upgrade.websocket.? });
+            var ws = req.respondWebSocket(.{ .key = upgrade.websocket.? }) catch |err| {
+                // Registered above, but the handshake failed: deregister or
+                // the entry occupies one of max_ws_clients slots forever and
+                // broadcasts keep writing to the closing fd. handleClient
+                // closes the stream on this error return.
+                clients_mutex.lock();
+                for (clients.items, 0..) |client_stream, idx| {
+                    if (client_stream.socket.handle == stream.socket.handle) {
+                        _ = clients.swapRemove(idx);
+                        break;
+                    }
+                }
+                clients_mutex.unlock();
+                return err;
+            };
             ws.flush() catch |err| {
                 log.warn("WebUI: client {d}: WebSocket handshake flush failed: {}", .{ client_id, err });
             };

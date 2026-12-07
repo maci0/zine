@@ -477,8 +477,14 @@ pub fn timeSetEvent(uDelay: u32, uResolution: u32, fptc: usize, dwUser: usize, f
 
     // A thread from a previous timer may still be winding down on this slot;
     // the new generation tells it to stop instead of firing this timer's
-    // callback.
+    // callback. Its handle is overwritten below, so detach it first: an
+    // exited joinable thread's stack stays allocated until joined or
+    // detached, and overwriting the handle pins it for the life of the
+    // process, one per arm/kill cycle on this slot.
     const generation = mm_timers[idx].generation +% 1;
+    if (platform.is_native) {
+        if (mm_timers[idx].thread) |prev| prev.detach();
+    }
 
     mm_timers[idx] = .{
         .active = std.atomic.Value(bool).init(true),
@@ -689,6 +695,41 @@ test "concurrent timeSetEvent arms distinct timer slots" {
     for (ctx.ids, 0..) |id, i| {
         try std.testing.expect(id != 0);
         for (ctx.ids[0..i]) |other| try std.testing.expect(other != id);
+        try std.testing.expectEqual(@as(u32, 0), timeKillEvent(id));
+    }
+}
+
+test "timeSetEvent slot reuse detaches the previous timer thread" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+
+    const saved_timers = mm_timers;
+    const saved_counter = timer_id_counter;
+    defer {
+        for (&mm_timers) |*t| {
+            t.active.store(false, .release);
+            if (t.thread) |thread| thread.detach();
+            t.thread = null;
+        }
+        mm_timers = saved_timers;
+        timer_id_counter = saved_counter;
+    }
+    mm_timers = @as([MAX_MM_TIMERS]MmTimer, @splat(.{}));
+    timer_id_counter = 1;
+
+    // Repeated arm/kill cycles reuse slot 0. Each reissue overwrites the
+    // previous thread handle; without detach the exited thread's stack is
+    // pinned for the life of the process. The observable contract here is
+    // that reuse keeps working (fresh id, live handle published) instead
+    // of the slot jamming or returning a corpse handle.
+    var prev_id: u32 = 0;
+    for (0..20) |_| {
+        const id = timeSetEvent(50, 0, 0, 0, 1);
+        try std.testing.expect(id != 0 and id != prev_id);
+        prev_id = id;
+        mm_timers_mutex.lock();
+        const published = mm_timers[0].thread != null;
+        mm_timers_mutex.unlock();
+        try std.testing.expect(published);
         try std.testing.expectEqual(@as(u32, 0), timeKillEvent(id));
     }
 }

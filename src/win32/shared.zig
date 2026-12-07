@@ -259,6 +259,9 @@ pub fn raw_realloc(old_ptr: ?*anyopaque, new_size: usize) ?*anyopaque {
             const dst = gmem.base[new_offset..][0..copy_len];
             @memcpy(dst, src);
         }
+        // Realloc moves the block: free the old one (size + 16, as raw_free
+        // does) or a guest realloc loop advances the bump cursor forever.
+        gmem.guestFreeSized(old_guest_va -% 8, @intCast(@min(@as(u64, old_size) + 16, 0xFFFFFFFF)));
         return new_mem;
     }
 
@@ -275,6 +278,9 @@ pub fn raw_realloc(old_ptr: ?*anyopaque, new_size: usize) ?*anyopaque {
     const new_data = new_mem + 8;
     @memcpy(new_data[0..copy_len], old_data[0..copy_len]);
 
+    // Realloc moves the block: return the old one to the free list (8-byte
+    // header + payload, as raw_free does) or every realloc leaks its block.
+    heapFreeToList(old_u8_ptr, old_size + 8);
     return @ptrCast(new_data);
 }
 
@@ -407,4 +413,32 @@ pub fn stub_args(comptime argc: usize) StubType(argc) {
         }.f,
         else => @compileError("max stub unsupported"),
     };
+}
+
+test "raw_realloc frees the old block for reuse" {
+    if (x86_memory.guest_memory != null) return error.SkipZigTest;
+    heap_mutex.lock();
+    const before = heap_free_count;
+    heap_mutex.unlock();
+
+    const a = raw_alloc(24) orelse return error.OutOfMemory;
+    const a_ptr: [*]u8 = @ptrCast(a);
+    @memset(a_ptr[0..24], 0xAB);
+
+    // Growing realloc moves the block; the old 32-byte (header+payload)
+    // block must land on the free list, not leak in the bump arena.
+    const b = raw_realloc(a, 64) orelse return error.OutOfMemory;
+    const b_ptr: [*]u8 = @ptrCast(b);
+    try std.testing.expectEqual(@as(u8, 0xAB), b_ptr[0]);
+
+    heap_mutex.lock();
+    const after = heap_free_count;
+    heap_mutex.unlock();
+    try std.testing.expect(after > before);
+
+    // The recycled block is handed out again for a same-size raw_alloc.
+    const c = raw_alloc(24) orelse return error.OutOfMemory;
+    try std.testing.expectEqual(@intFromPtr(c), @intFromPtr(a));
+    raw_free(c);
+    raw_free(b);
 }

@@ -1244,6 +1244,8 @@ let reconnectAttempts = 0;
 let reconnectTimer = null;
 let everConnected = false;
 function connect() {
+    if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    if (ws) { ws.onclose = null; ws.close(); }
     ws = new WebSocket(`ws://${window.location.host}/ws`);
     ws.binaryType = 'arraybuffer';
     ws.onopen = () => {
