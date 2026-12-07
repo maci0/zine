@@ -943,10 +943,35 @@ pub fn gethostbyname(name: usize) callconv(w32cc.WINAPI) usize {
         return fillHostent("localhost", .{ 127, 0, 0, 1 });
     }
 
-    // Real DNS resolution (native only) - disabled: std.net.Address.resolveIp gone in 0.16
-    // TODO: reimplement via HostName lookup or getaddrinfo
+    // Real DNS resolution (native only), via the HostName lookup the TODO
+    // above named: validate with HostName.init, then drain a bounded
+    // LookupResult queue (the shape HostName.connectMany uses in std) and
+    // take the first IPv4 address. WASM has no netLookup vtable entry, so
+    // this stays native-only; failure returns null like the dotted-IP miss.
     if (comptime platform.is_native) {
-        return 0;
+        const io = @import("../../runtime.zig").io();
+        const host_name = std.Io.net.HostName.init(name_str) catch return 0;
+        var lookup_buffer: [32]std.Io.net.HostName.LookupResult = undefined;
+        var lookup_queue: std.Io.Queue(std.Io.net.HostName.LookupResult) = .init(&lookup_buffer);
+        var lookup_future = io.async(std.Io.net.HostName.lookup, .{ host_name, io, &lookup_queue, .{
+            .port = 0,
+            .family = .ip4,
+        } });
+        defer lookup_future.cancel(io) catch {};
+        while (lookup_queue.getOne(io)) |dns_result| {
+            switch (dns_result) {
+                .address => |address| if (address == .ip4) {
+                    return fillHostent(name_str, address.ip4.bytes);
+                },
+                .canonical_name => continue,
+            }
+        } else |err| switch (err) {
+            error.Canceled => return 0,
+            error.Closed => {
+                lookup_future.await(io) catch return 0;
+                return 0;
+            },
+        }
     }
     return 0;
 }
