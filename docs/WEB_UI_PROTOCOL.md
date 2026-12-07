@@ -13,6 +13,7 @@ reference client is `src/gui/app.js`.
 | `GET /<asset>` | A declared asset (see below) read from `src/gui/`, or 404 for a path that is undeclared, missing, or names a directory |
 | `GET /ws` with `Upgrade: websocket` | 101, then the WebSocket protocol below |
 | `GET /ws` without an upgrade header | 400 |
+| `GET /ws` when 8 WebSocket clients are already connected | 503 |
 | Any path escaping `src/gui/` (absolute, `..`, NUL, or a percent-encoded `%2e` / `%00`) | 403 |
 | Any method other than `GET` or `HEAD` on a static path | 405 with `Allow: GET, HEAD` |
 | Any method other than `GET` on `/ws` | 405 with `Allow: GET` (after the origin check) |
@@ -42,10 +43,9 @@ Assets carrying a build-time gzip variant (see `precompressedContent` in
 negotiates gzip. `Vary: Accept-Encoding` is always sent, and the ETag covers
 the representation actually sent, so a client that revalidates with
 `If-None-Match` gets a 304 only for the encoding it asked for. A 304 repeats
-`ETag`, `Cache-Control`, `Vary`, the three security headers
-below, and `Content-Encoding: gzip` when the revalidated representation was
-compressed. It does not repeat `Content-Security-Policy`, which is sent only
-with the 200.
+`ETag`, `Cache-Control`, `Vary`, the security headers below (including
+`Content-Security-Policy`), and `Content-Encoding: gzip` when the revalidated
+representation was compressed.
 
 The document and the assets the document names are embedded in the build and
 served by digest: `/win2k-<64 hex>.css`, `/app-<64 hex>.js`,
@@ -64,9 +64,9 @@ that way: `src/gui/` also holds the server's own source, and an undeclared
 path is a 404 even when a file under that name exists on disk.
 
 Every asset response, including a 304, carries `X-Content-Type-Options:
-nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`. A 200
-adds a `Content-Security-Policy` of
-`default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' <ws-url>; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`.
+nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a
+`Content-Security-Policy` of
+`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' <ws-url>; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`.
 
 Assets read from disk over 10 MiB are refused with 413. The build-embedded
 assets (the HTML shell and the digested, precompressed files) are served
@@ -103,7 +103,14 @@ any time.
 | `directory_listing` | answer to `browse_directory`: `path` (the path asked for), `folders` and `files` (arrays of names) |
 | `desktop_icons` | desktop listing: `items`, an array of `name`, `is_dir`, `ext`, optional `icon` |
 | `set_icon` | `base64` (the window icon image, for titlebar, taskbar, and favicon) |
-| `open_file_dialog`, `open_find_dialog`, `open_font_dialog`, `show_page_setup_dialog`, `show_print_dialog` (`from`, `to`, `min`, `max`, `copies`), `show_color_dialog`, `show_context_menu`, `message_box` | dialog requests |
+| `open_file_dialog` | initial Desktop listing (`folders`, `files`, `path`), optional `mode` (`"save"`), optional `filters` |
+| `open_find_dialog` | `mode` (`"find"` or `"replace"`), `findText`, `replaceText` |
+| `open_font_dialog` | `face`, `size`, `bold`, `italic` |
+| `show_page_setup_dialog` | `left`, `top`, `right`, `bottom`, `paperW`, `paperH`, `orientation`, `units` |
+| `show_print_dialog` | `from`, `to`, `min`, `max`, `copies` |
+| `show_color_dialog` | `initial` (0xRRGGBB) |
+| `show_context_menu` | `x`, `y`, `items` |
+| `message_box` | `title`, `text`; typed boxes add `buttons` (array of `id`, `label`), `default`, `cancel` |
 | `show_controls`, `add_control`, `set_control_checked`, `set_control_color`, `set_listbox_items`, `update_control_range`, `update_control_text`, `update_control_value` | guest control state |
 | `show_edit_control`, `set_edit_text`, `set_edit_font`, `resize_edit_control`, `edit_setsel`, `edit_replacesel`, `edit_scrollcaret`, `edit_undo` | guest edit control state |
 | `custom_dialog`, `close_dialog` | dialog lifecycle (`custom_dialog` carries the parsed dialog object: `title`, `cx`, `cy`, `items`) |
@@ -141,6 +148,7 @@ be resynchronized behind it.
 | `print_chosen` | `from`, `to` (integers, required, both positive), `copies` (integer, default 1 when absent, positive; a present non-integer or out-of-range value is refused) |
 | `page_setup_chosen` | `left`, `top` (integers, required), `right`, `bottom`, `paperW`, `paperH`, `orientation` (integers, default 0/0/8500/11000/0; an integer too large for a 32-bit field is refused instead of answered with the default, `paperW` and `paperH` must be positive, and `orientation` must be 0 or 1) |
 | `color_selected` | `color` (integer, required; `0x000000` to `0xFFFFFF`, a negative value means cancel) |
+| `message_box_select` | `id` (integer, required, i32 range) |
 | `listbox_select` | `id` (integer, required, u32 range), `index` (integer, required, i32 range; a value outside either range is refused with an `error` frame) |
 | `context_menu_select` | `id` (integer, required, u32 range; 0 dismisses the menu) |
 | `cancel_dialog` | none |
