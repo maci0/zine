@@ -57,7 +57,10 @@ host. Only `test-cli` varies by architecture.
 
 `-Doptimize` defaults to safe so the installed artifacts are the
 optimized ones and stay free of the absolute build path that a debug binary
-embeds. Pass `-Doptimize=debug` when stepping through code.
+embeds. Pass `-Doptimize=debug` when stepping through code. A filtered
+unit-test run (`-Dtest-filter=...`) defaults to debug instead, since it
+compiles the whole test root to run a handful of tests; the unfiltered run
+keeps the shipped mode, and `-Doptimize=` overrides either default.
 
 `tests/check.sh` is the single pre-pull-request gate. It runs the same checks,
 in the same order, as the `static-analysis` job in `.github/workflows/ci.yml`:
