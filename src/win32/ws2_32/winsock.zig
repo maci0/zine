@@ -134,7 +134,10 @@ const PosixCompat = struct {
     pub const O = linux.O;
 
     pub fn socket(domain: u32, stype: u32, proto: u32) !socket_t {
-        const ret = try sys_ok(linux.socket(domain, stype, proto));
+        // SOCK_CLOEXEC: a guest socket must not survive into a child zine
+        // spawned by CreateProcess/_spawnvp, or the child keeps the port
+        // bound after the guest closes its copy.
+        const ret = try sys_ok(linux.socket(domain, stype | linux.SOCK.CLOEXEC, proto));
         return @intCast(ret);
     }
     pub fn bind(fd: socket_t, addr: *const sockaddr, addrlen: socklen_t) !void {
@@ -340,7 +343,7 @@ pub fn accept(s: usize, addr: usize, addrlen: usize) callconv(w32cc.WINAPI) usiz
     if (comptime platform.is_native) {
         var address: SockAddrInet = SockAddrInet.initIp4(.{ 0, 0, 0, 0 }, 0);
         var addr_len: PosixCompat.socklen_t = 16; // sizeof(sockaddr_in)
-        const new_fd = PosixCompat.accept(socketToFd(s), &address.any, &addr_len, 0) catch |err| {
+        const new_fd = PosixCompat.accept(socketToFd(s), &address.any, &addr_len, linux.SOCK.CLOEXEC) catch |err| {
             if (trace.enable_tracing) trace.print("WS2_32: accept failed: {}\n", .{err});
             return wsaFailSocketFromHost();
         };

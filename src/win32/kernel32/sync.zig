@@ -343,15 +343,35 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
         if (comptime platform.is_native) {
             if (cp.child) |*child| {
                 if (cp.exitCode() == null) {
-                    // Actually wait for the child process
-                    const result = child.wait(runtime.io()) catch {
-                        cp.setExitCode(1);
-                        return 0; // WAIT_OBJECT_0
-                    };
-                    cp.setExitCode(switch (result) {
-                        .exited => |code| @as(u32, code),
-                        else => 1,
-                    });
+                    // Poll with the caller's timeout instead of blocking
+                    // forever in child.wait: a guest polling a long-lived
+                    // helper with WaitForSingleObject(h, 0) must get
+                    // WAIT_TIMEOUT, not hang. Reap via the shared WNOHANG
+                    // pass once the deadline passes with no exit.
+                    const deadline_ms = if (dwMilliseconds == 0xFFFFFFFF)
+                        std.math.maxInt(i64)
+                    else
+                        runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
+                    // Poll path needs the WNOHANG reaper (Linux); elsewhere
+                    // fall through to the blocking wait below.
+                    if (comptime @import("builtin").target.os.tag == .linux) {
+                        while (cp.exitCode() == null) {
+                            process.reapExitedChildren();
+                            if (cp.exitCode() != null) break;
+                            if (runtime.monoMilliTimestamp() >= deadline_ms) return 258; // WAIT_TIMEOUT
+                            runtime.pauseOrAdvance(wait_poll_ns);
+                        }
+                    }
+                    if (cp.exitCode() == null) {
+                        const result = child.wait(runtime.io()) catch {
+                            cp.setExitCode(1);
+                            return 0; // WAIT_OBJECT_0
+                        };
+                        cp.setExitCode(switch (result) {
+                            .exited => |code| @as(u32, code),
+                            else => 1,
+                        });
+                    }
                 }
                 return 0; // WAIT_OBJECT_0
             }
@@ -361,12 +381,20 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
     // Check if this is a thread handle
     if (process.getThreadInfo(hHandle)) |ti| {
         if (comptime platform.is_native) {
-            // The registry hands the thread over under its lock; the join
-            // itself runs outside it so the joined thread's exit path can
-            // still reach the registry.
-            if (ti.isRunning()) {
-                if (process.takeThreadForJoin(ti)) |thread| thread.join();
+            // Poll until the deadline instead of joining unconditionally:
+            // WaitForSingleObject(thread, 0) must report WAIT_TIMEOUT for a
+            // running thread, not block. The registry hands the thread over
+            // under its lock; the join itself runs outside it so the joined
+            // thread's exit path can still reach the registry.
+            const deadline_ms = if (dwMilliseconds == 0xFFFFFFFF)
+                std.math.maxInt(i64)
+            else
+                runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
+            while (ti.isRunning()) {
+                if (runtime.monoMilliTimestamp() >= deadline_ms) return 258; // WAIT_TIMEOUT
+                runtime.pauseOrAdvance(wait_poll_ns);
             }
+            if (process.takeThreadForJoin(ti)) |thread| thread.join();
         }
         // On WASM, thread already ran synchronously
         return 0; // WAIT_OBJECT_0
@@ -590,6 +618,10 @@ pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMi
 var tls_mutex: runtime.Mutex = .{};
 var tls_next: u32 = 0;
 const MAX_TLS_SLOTS = 64;
+/// Slots handed out by TlsAlloc and not yet returned by TlsFree. TlsAlloc
+/// used to only advance `tls_next`, so a guest cycling alloc/free exhausted
+/// all 64 slots for the life of the process.
+var tls_in_use: [MAX_TLS_SLOTS]bool = @as([MAX_TLS_SLOTS]bool, @splat(false));
 /// One entry per host thread that runs guest code: every slot in
 /// process.zig's guest thread registry, plus the main thread the guest
 /// starts on. The two tables describe the same population, so sizing this
@@ -657,10 +689,16 @@ pub fn releaseTlsEntryForCurrentThread() void {
 pub fn TlsAlloc() callconv(w32cc.WINAPI) u32 {
     tls_mutex.lock();
     defer tls_mutex.unlock();
-    if (tls_next >= MAX_TLS_SLOTS) return 0xFFFFFFFF; // TLS_OUT_OF_INDEXES
-    const idx = tls_next;
-    tls_next += 1;
-    return idx;
+    // Reuse a slot TlsFree returned before advancing past never-used ones,
+    // so alloc/free cycles do not exhaust the table.
+    for (&tls_in_use, 0..) |*used, i| {
+        if (!used.*) {
+            used.* = true;
+            if (i >= tls_next) tls_next = @intCast(i + 1);
+            return @intCast(i);
+        }
+    }
+    return 0xFFFFFFFF; // TLS_OUT_OF_INDEXES
 }
 
 /// Implementation status: Partially implemented
@@ -687,6 +725,7 @@ pub fn TlsFree(dwTlsIndex: u32) callconv(w32cc.WINAPI) i32 {
     tls_mutex.lock();
     defer tls_mutex.unlock();
     if (dwTlsIndex >= MAX_TLS_SLOTS) return 0;
+    tls_in_use[dwTlsIndex] = false;
     // Clear the value in all thread entries
     for (&tls_threads) |*entry| {
         if (entry.thread_id != 0) {
@@ -1045,12 +1084,15 @@ test "critical sections serialize recursive access during concurrent registratio
 
 test "TLS allocation and values remain isolated across concurrent threads" {
     const saved_next = tls_next;
+    const saved_in_use = tls_in_use;
     const saved_threads = tls_threads;
     defer {
         tls_next = saved_next;
+        tls_in_use = saved_in_use;
         tls_threads = saved_threads;
     }
     tls_next = 0;
+    tls_in_use = @as([MAX_TLS_SLOTS]bool, @splat(false));
     for (&tls_threads) |*entry| entry.* = .{ .thread_id = 0, .slots = @as([MAX_TLS_SLOTS]usize, @splat(0)) };
 
     const Context = struct {
@@ -1064,7 +1106,6 @@ test "TLS allocation and values remain isolated across concurrent threads" {
             for (0..1000) |iteration| {
                 const value = (worker + 1) * 1000 + iteration;
                 if (TlsSetValue(0, value) != 1 or TlsGetValue(0) != value) ctx.valid[worker] = false;
-                _ = TlsFree(1);
             }
         }
     };
@@ -1092,6 +1133,9 @@ test "TLS allocation and values remain isolated across concurrent threads" {
     }
     try std.testing.expectEqual(@as(u32, MAX_TLS_SLOTS), tls_next);
     try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), TlsAlloc());
+    // A freed slot is reusable: alloc/free cycles must not exhaust the table.
+    try std.testing.expectEqual(@as(i32, 1), TlsFree(ctx.indices[0][0]));
+    try std.testing.expectEqual(ctx.indices[0][0], TlsAlloc());
 }
 
 test "CloseHandle frees kernel object slots" {
@@ -1191,12 +1235,15 @@ test "TLS values belong to the thread that set them and end with the thread" {
     // they are put back, so a later test that counts slots or expects a given
     // index would see whatever this one left behind.
     const saved_next = tls_next;
+    const saved_in_use = tls_in_use;
     const saved_threads = tls_threads;
     defer {
         tls_next = saved_next;
+        tls_in_use = saved_in_use;
         tls_threads = saved_threads;
     }
     tls_next = 0;
+    tls_in_use = @as([MAX_TLS_SLOTS]bool, @splat(false));
     for (&tls_threads) |*entry| entry.* = .{ .thread_id = 0, .slots = @as([MAX_TLS_SLOTS]usize, @splat(0)) };
 
     const idx = TlsAlloc();
