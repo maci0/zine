@@ -22,6 +22,7 @@ const decode_fuzz = @import("decode.zig");
 const pe_icon_fuzz = @import("pe_icon.zig");
 const printf_fmt_fuzz = @import("printf_fmt.zig");
 const path_fuzz = @import("path.zig");
+const reloc_fuzz = @import("reloc.zig");
 
 /// Mutations replayed per target in CI. Small enough to keep the unit-test
 /// gate fast, large enough to reach the truncation and boundary paths.
@@ -193,6 +194,32 @@ test "loadstring: a well-formed string table yields its strings" {
     // neighbouring string.
     var narrow: [64]u8 = undefined;
     try testing.expectEqual(@as(usize, 0), resource.loadStringFromImage(image, 0x20, &narrow, narrow.len));
+}
+
+test "fuzz: reloc seeds and mutations hold the relocation contract" {
+    try replay(&reloc_fuzz.seeds, reloc_fuzz.harness);
+}
+
+test "reloc: the seed image patches outside the IAT and skips inside it" {
+    // Pin the seed the mutations start from: word at seed_patch_rva gains
+    // reverse_delta exactly once; the IAT slot the second block targets
+    // is untouched. Bases match the harness constants replicated here so
+    // the test names the arithmetic, not just the outcome.
+    const loader = @import("../loader/loader.zig");
+    const allocator = testing.allocator;
+    const seed = reloc_fuzz.seeds[0];
+    const buf = try allocator.alloc(u8, seed.len);
+    defer allocator.free(buf);
+    @memcpy(buf, seed);
+    const pe = @import("../pe.zig");
+    var parser = try pe.PEParser.parse(allocator, buf);
+    defer parser.deinit(allocator);
+    // Harness contribution: it syncs Sizes to 0xFFFF_FFFF; here the seed
+    // headers already carry the RVAs, and Sizes are only needed nonzero.
+    loader.applyReverseRelocations(buf, &parser, @intCast(buf.len), 0x7000_0000, 0x0040_0000);
+    const delta: u32 = @as(u32, 0x0040_0000) -% @as(u32, 0x7000_0000);
+    try testing.expectEqual(reloc_fuzz.seed_patch_value +% delta, std.mem.readInt(u32, buf[reloc_fuzz.seed_patch_rva..][0..4], .little));
+    try testing.expectEqual(@as(u32, 0xAAAA_AAAA), std.mem.readInt(u32, buf[0x1A0..][0..4], .little));
 }
 
 test "fuzz: path seeds and mutations hold the translation contract" {
