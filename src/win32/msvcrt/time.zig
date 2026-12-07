@@ -52,7 +52,10 @@ fn fillTmSigned(tm: *Tm, ts_in: i64) void {
 pub fn time(time_out: ?*i32) callconv(.c) i32 {
     // time_t is 32 bits here, so a clock past 2038 saturates instead of
     // trapping in @intCast. -1 stays reserved for the error return.
-    const secs = @divTrunc(runtime.nanoTimestamp(), std.time.ns_per_s);
+    // Floor division: a pre-epoch clock at -0.5s is -1s (1969-12-31
+    // 23:59:59), matching the floor split GetLocalTime and ftime use;
+    // truncating reported the epoch with the second lost.
+    const secs = @divFloor(runtime.nanoTimestamp(), std.time.ns_per_s);
     const t = @as(i32, @intCast(std.math.clamp(secs, std.math.minInt(i32), std.math.maxInt(i32))));
     if (time_out) |p| p.* = t;
     return t;
@@ -131,7 +134,9 @@ fn applyUtime(file: std.Io.File, times_ptr: usize) i32 {
     // from the guest utimbuf. Previously this returned success without
     // touching the file, so a guest that stamped a file to a DST-era
     // instant and read it back saw the wall-clock now instead.
-    var atime_ns: i64 = @intCast(@divTrunc(runtime.nanoTimestamp(), std.time.ns_per_s));
+    // Floor: the "now" stamp must name the same instant time() returns,
+    // including a pre-epoch clock's -1s rather than a truncated 0.
+    var atime_ns: i64 = @intCast(@divFloor(runtime.nanoTimestamp(), std.time.ns_per_s));
     var mtime_ns: i64 = atime_ns;
     if (times_ptr >= 0x10000) {
         const tb: *align(1) const Utimbuf = @ptrFromInt(trace.addr(times_ptr));
@@ -258,7 +263,8 @@ pub fn asctime(tm_ptr: usize) callconv(.c) [*]const u8 {
 /// 64-bit version of time().
 /// Implementation status: Partially implemented
 pub fn time64(t: ?*align(1) i64) callconv(.c) i64 {
-    const ts: i64 = @intCast(@divTrunc(runtime.nanoTimestamp(), std.time.ns_per_s));
+    // Floor, same instant as time(): -0.5s is -1, not a truncated 0.
+    const ts: i64 = @intCast(@divFloor(runtime.nanoTimestamp(), std.time.ns_per_s));
     if (t) |p| p.* = ts;
     return ts;
 }

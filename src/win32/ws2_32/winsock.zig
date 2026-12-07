@@ -503,12 +503,17 @@ fn timevalToPollMs(tv_sec: i32, tv_usec: i32) ?i32 {
     return @intCast(ms);
 }
 
-/// Convert a guest timeval to nanoseconds for sleep(). Same rounding up as
-/// timevalToPollMs: a wait shorter than a nanosecond still yields at least 1ns
-/// so a non-zero timeout is never silently dropped.
+/// Convert a guest timeval to nanoseconds for sleep(). Microseconds are kept
+/// exact here (poll's millisecond ceiling does not apply to a sleep): a
+/// 999us wait sleeps 999us, not a full millisecond, and a sub-microsecond
+/// field cannot vanish because tv_usec is integral. A negative member is
+/// INFINITE, which has no finite duration to sleep.
 fn timevalToNs(tv_sec: i32, tv_usec: i32) u64 {
-    const ms = timevalToPollMs(tv_sec, tv_usec) orelse return 0;
-    return @as(u64, @intCast(ms)) * std.time.ns_per_ms;
+    if (tv_sec < 0 or tv_usec < 0) return 0;
+    const total_us: i64 = @as(i64, tv_sec) * std.time.us_per_s + tv_usec;
+    if (total_us <= 0) return 0;
+    const capped: i64 = @min(total_us, @divFloor(std.math.maxInt(u64), std.time.ns_per_us));
+    return @as(u64, @intCast(capped)) * std.time.ns_per_us;
 }
 
 /// Read a guest fd_set's fd_count, capped at FD_SETSIZE. The count comes from
@@ -1085,12 +1090,15 @@ test "select timeout never exceeds what poll(2) can express" {
     try testing.expectEqual(@as(?i32, std.math.maxInt(i32)), timevalToPollMs(std.math.maxInt(i32), 0));
 }
 
-test "timeval to nanoseconds conversion matches the millisecond rounding" {
+test "timeval to nanoseconds conversion keeps microseconds exact" {
     try testing.expectEqual(@as(u64, 0), timevalToNs(0, 0));
     try testing.expectEqual(@as(u64, std.time.ns_per_ms), timevalToNs(0, 1000));
     try testing.expectEqual(@as(u64, 1500 * std.time.ns_per_ms), timevalToNs(1, 500_000));
-    // Sub-millisecond waits keep at least one millisecond instead of vanishing.
-    try testing.expectEqual(@as(u64, std.time.ns_per_ms), timevalToNs(0, 1));
+    // Sub-millisecond waits keep their exact microsecond value instead of
+    // rounding up to a whole millisecond.
+    try testing.expectEqual(@as(u64, std.time.ns_per_us), timevalToNs(0, 1));
+    try testing.expectEqual(@as(u64, 999 * std.time.ns_per_us), timevalToNs(0, 999));
+    try testing.expectEqual(@as(u64, 1500 * std.time.ns_per_ms), timevalToNs(0, 1_500_000));
     // An INFINITE timeval has no finite duration to sleep for.
     try testing.expectEqual(@as(u64, 0), timevalToNs(-1, 0));
     try testing.expectEqual(@as(u64, 0), timevalToNs(0, -1));
