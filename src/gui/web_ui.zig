@@ -100,7 +100,18 @@ fn broadcast(parts: []const []const u8, op: std.http.Server.WebSocket.Opcode) vo
 
         if (ws.writeMessageVec(bufs[0..parts.len], op)) {
             i += 1;
-        } else |_| {
+        } else |write_err| {
+            // Name the drop: an operator otherwise sees a tab vanish with no
+            // log record on the broadcast that killed it (the handler thread
+            // logs its own read failure separately, under its client id).
+            // The stream carries no id here (broadcast has none), so the
+            // socket handle is the correlation key an operator can check
+            // against /proc/net/tcp or lsof; bytes/opcode say what was lost.
+            var payload_len: usize = 0;
+            for (bufs[0..parts.len]) |part| payload_len += part.len;
+            log.warn("WebUI: dropped broadcast client socket={d} opcode={s} bytes={d}: {}", .{
+                stream.socket.handle, @tagName(op), payload_len, write_err,
+            });
             // Close before dropping the entry: a swap-removed stream still
             // owns its fd, and the handler thread blocks reading it. Without
             // the close every dead browser tab leaks one fd plus its handler
@@ -812,6 +823,12 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             }
 
             const full_path = std.mem.print(&file_path_buf, "src/gui{s}", .{asset_path}) catch {
+                // Buffer overflow on a 256-byte path: a 500, or the close
+                // alone leaves the operator unable to tell a client bug
+                // from a dead storage path. Named so a run of these is
+                // visible as one failure mode, not a dropped socket.
+                log.err("WebUI: client {d}: asset path too long for buffer: {s}", .{ client_id, asset_path });
+                try respondStatus(&req, .internal_server_error, "Internal server error", null);
                 return stream.close(runtime.io());
             };
 
@@ -878,6 +895,7 @@ fn respondAssetFromDisk(
     // buffer must not come from it: one keep-alive connection serving
     // asset after asset would retain every buffer until disconnect.
     var buffer = std.heap.page_allocator.alloc(u8, @intCast(file_size)) catch {
+        log.err("WebUI: client {d}: cannot allocate {d} bytes for {s}", .{ client_id, file_size, full_path });
         try respondStatus(req, .internal_server_error, "Out of memory", null);
         return .close_connection;
     };
@@ -913,10 +931,12 @@ fn handleSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Alloca
         return;
     }
     const type_val = root.object.get("type") orelse {
+        log.warn("WebUI: client {d}: message without a type field (len={d})", .{ client_id, msg.data.len });
         sendError(ws, "missing string field \"type\"");
         return;
     };
     if (type_val != .string) {
+        log.warn("WebUI: client {d}: message type field is not a string (len={d})", .{ client_id, msg.data.len });
         sendError(ws, "field \"type\" must be a string");
         return;
     }
@@ -1245,6 +1265,11 @@ fn handleSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Alloca
         }
         if (renderer.on_mouse_event) |cb| cb(msg_id, x, y);
     } else {
+        // The client is told, but an operator debugging a stale or
+        // forward-versioned tab otherwise cannot see which type the
+        // server refused. Quote the type prefix only: the frame is
+        // client-controlled and log.emit neutralizes control characters.
+        log.warn("WebUI: client {d}: unknown message type '{s}' (len={d})", .{ client_id, type_val.string[0..@min(type_val.string.len, 64)], msg.data.len });
         sendError(ws, "unknown message type");
     }
 }
