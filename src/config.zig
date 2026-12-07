@@ -222,11 +222,6 @@ pub fn parseClockForFuzz(env: *const std.process.Environ.Map) InitError!Clock {
     return parseClock(env);
 }
 
-/// Fuzz seam: parses `ZINE_SEED` from `env` exactly as startup does.
-pub fn parseGuestSeedForFuzz(env: *const std.process.Environ.Map) InitError!?u64 {
-    return parseGuestSeed(env);
-}
-
 /// Fuzz seam: parses `ZINE_CWD` from `env` exactly as startup does,
 /// without touching the globals.
 pub fn parseGuestCwdForFuzz(env: *const std.process.Environ.Map) InitError!Guest {
