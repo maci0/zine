@@ -445,10 +445,9 @@ pub fn wcsstr(haystack: [*]const u16, needle: [*]const u16) callconv(.c) ?[*]con
     const n_len = std.mem.findScalar(u16, needle[0..65536], 0) orelse 0;
     if (n_len == 0) return haystack;
     if (h_len < n_len) return null;
-    var i: usize = 0;
-    while (i <= h_len - n_len) : (i += 1) {
-        if (std.mem.eql(u16, haystack[i..][0..n_len], needle[0..n_len])) return haystack + i;
-    }
+    // std.mem.find skips by the needle's first unit (memmem), replacing the
+    // per-offset compare with its worst case on a long haystack.
+    if (std.mem.find(u16, haystack[0..h_len], needle[0..n_len])) |idx| return haystack + idx;
     return null;
 }
 

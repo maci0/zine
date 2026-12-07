@@ -602,28 +602,40 @@ pub fn findExportRvaInImage(image: []const u8, export_dir_rva: u32, export_dir_s
     const funcs = @as([*]align(1) const u32, @ptrCast(&image[funcs_rva]));
     const ords = @as([*]align(1) const u16, @ptrCast(&image[ords_rva]));
 
-    for (0..export_dir.NumberOfNames) |i| {
-        const func_name = stringAtInImage(image, names[i]) orelse continue;
+    // AddressOfNames is sorted lexicographically (PE spec), so binary
+    // search replaces the linear scan over up to thousands of exports:
+    // import resolution resolves every import this way, so a miss cost
+    // O(n) string compares each. A table the file left unsorted is
+    // malformed; the walk then simply finds nothing along that path.
+    var lo: usize = 0;
+    var hi: usize = export_dir.NumberOfNames;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        const func_name = stringAtInImage(image, names[mid]) orelse return null;
+        const ord = std.mem.order(u8, func_name, name);
+        switch (ord) {
+            .lt => lo = mid + 1,
+            .gt => hi = mid,
+            .eq => {
+                const ordinal = ords[mid];
+                if (ordinal >= export_dir.NumberOfFunctions) return null;
+                const func_rva = funcs[ordinal];
 
-        if (std.mem.eql(u8, func_name, name)) {
-            const ordinal = ords[i];
-            if (ordinal >= export_dir.NumberOfFunctions) return null;
-            const func_rva = funcs[ordinal];
+                // Check for forwarded exports: if func_rva points inside the export directory, it's a forwarder
+                if (@as(u64, func_rva) >= export_dir_rva and @as(u64, func_rva) < dir_end) {
+                    const forwarder = stringAtInImage(image, func_rva) orelse return null;
+                    log.warn("Forwarded export {s} -> {s}", .{ name, forwarder });
+                    // Forwarded export (not yet implemented)
+                    return null;
+                }
 
-            // Check for forwarded exports: if func_rva points inside the export directory, it's a forwarder
-            if (@as(u64, func_rva) >= export_dir_rva and @as(u64, func_rva) < dir_end) {
-                const forwarder = stringAtInImage(image, func_rva) orelse return null;
-                log.warn("Forwarded export {s} -> {s}", .{ name, forwarder });
-                // Forwarded export (not yet implemented)
-                return null;
-            }
+                // The function table holds an RVA like any other file-supplied
+                // one, and a caller turns it into a guest address, so it has to
+                // name a byte of this image.
+                if (func_rva >= image.len) return null;
 
-            // The function table holds an RVA like any other file-supplied
-            // one, and a caller turns it into a guest address, so it has to
-            // name a byte of this image.
-            if (func_rva >= image.len) return null;
-
-            return func_rva;
+                return func_rva;
+            },
         }
     }
 
