@@ -354,16 +354,13 @@ function flushFitCanvas() {
     document.addEventListener('pointercancel', endResize);
 })();
 
-// Dialogs are authored at a desktop width. A phone in portrait is narrower, so
-// the requested width is clamped to the viewport and re-applied on rotate.
+// Dialog width is clamped to the viewport (phones in portrait).
 const DIALOG_VIEWPORT_MARGIN = 16;
 const DIALOG_MIN_WIDTH = 240;
 let dialogPreferredWidth = 0;
-// A modeless dialog the guest owns (Find and Replace) has to be told it is
-// closed; a modal one only has to be cancelled. The dialog in view says which.
+// Modeless guest dialogs get a close report; modal ones a cancel.
 let dialogCancel = null;
-// The element that held focus when the dialog opened, so closing it puts the
-// keyboard back there instead of dropping it on the document.
+// Focus held before the dialog opened, restored on close.
 let dialogReturnFocus = null;
 
 function setDialogWidth(px) {
@@ -372,8 +369,16 @@ function setDialogWidth(px) {
     dialogOverlay.style.width = Math.min(px, available) + 'px';
 }
 
+// Modal background stays out of tab order and the AT tree (WCAG 2.4.3).
+function inertBackground(on) {
+    for (const el of [mainWindow, gid('taskbar'), gid('desktop-area'), gid('status')]) {
+        if (el) el.inert = on;
+    }
+}
+
 function showDialog(title, content) {
     dialogReturnFocus = document.activeElement;
+    inertBackground(true);
     const dialogContent = gid('dialog-content');
     setGuestText(gid('dialog-title'), title);
 
@@ -446,6 +451,7 @@ function dialogFocusables() {
 function hideDialog() {
     dialogOverlay.style.display = 'none';
     dialogOverlay.onkeydown = null;
+    inertBackground(false);
     gid('main-titlebar').classList.remove('inactive');
     window._fileDialogUpdate = null; // Clean up file dialog navigation handler
     dialogCancel = null;
@@ -1199,25 +1205,23 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     // msctls_trackbar32
     if (cls === 'msctls_trackbar32') {
         return div({"data-id": item.id, style: absPos + ' display:flex; align-items:center; gap:4px;'},
-            input({type: 'range', min: 0, max: 100, value: 0, 'aria-label': siblingCaption(item, allItems) || 'Slider', 'aria-valuetext': '0', style: 'flex:1; height:20px;', oninput: (e) => {
+            input({type: 'range', min: 0, max: 100, value: 0, 'aria-label': siblingCaption(item, allItems) || 'Slider', 'aria-valuetext': '0', style: 'flex:1; min-height:24px;', oninput: (e) => {
                 e.target.setAttribute('aria-valuetext', e.target.value);
+                const sibling = e.target.parentElement.querySelector('.win2k-trackbar-val');
+                if (sibling) sibling.textContent = e.target.value;
                 sendCommand(item.id);
             }}),
             span({class: 'win2k-trackbar-val', style: 'font-size:11px; min-width:24px; text-align:right;'}, '0'));
     }
 
-    // msctls_updown32
+    // msctls_updown32: focusable spinbutton (WCAG 2.1.1, 4.1.2).
     if (cls === 'msctls_updown32') {
-        // A real spinbutton: focusable, keyboard adjustable, with the
-        // bounds a native spinbutton carries. It used to be a bare span
-        // with a spinbutton role — announced as interactive, operable by
-        // nothing (WCAG 2.1.1, 4.1.2). Arrow keys step the value and
-        // report it like the host's spin control does.
         let spinVal = 0;
         const spinEl = span({class: 'win2k-updown-val', role: 'spinbutton', tabindex: '0',
             'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0',
             'aria-label': siblingCaption(item, allItems) || 'Value', style: 'font-size:11px;'}, '0');
         spinEl.addEventListener('keydown', (e) => {
+            spinVal = spinEl._spinValue ?? spinVal;
             if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' &&
                 e.key !== 'PageUp' && e.key !== 'PageDown' &&
                 e.key !== 'Home' && e.key !== 'End') return;
@@ -1230,6 +1234,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             spinEl.textContent = String(spinVal);
             spinEl.setAttribute('aria-valuenow', String(spinVal));
             spinEl.setAttribute('aria-valuetext', String(spinVal));
+            spinEl._spinValue = spinVal;
             sendCommand(item.id);
         });
         return div({"data-id": item.id, class: 'win2k-updown', style: absPos + ' display:flex; align-items:center; justify-content:center; border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); background:var(--sys-window);'},
@@ -1271,6 +1276,7 @@ function toggleVolumePopup(e) {
     popup.style.display = open ? 'flex' : 'none';
     gid('tray-volume').setAttribute('aria-expanded', open ? 'true' : 'false');
     if (open) gid('volume-slider').focus();
+    else gid('tray-volume').focus();
 }
 
 document.addEventListener('click', function(e) {
@@ -1279,6 +1285,7 @@ document.addEventListener('click', function(e) {
         !gid('tray-volume').contains(e.target)) {
         popup.style.display = 'none';
         gid('tray-volume').setAttribute('aria-expanded', 'false');
+        if (popup.contains(document.activeElement)) gid('tray-volume').focus();
     }
 });
 
@@ -1754,6 +1761,7 @@ function connect() {
                             spinEl.textContent = String(st.value);
                             spinEl.setAttribute('aria-valuenow', String(st.value));
                             spinEl.setAttribute('aria-valuetext', String(st.value));
+                            spinEl._spinValue = st.value;
                         }
                     }
 

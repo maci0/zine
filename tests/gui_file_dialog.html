@@ -10,7 +10,11 @@
     <div id="status"></div>
     <div id="desktop-area"></div>
     <div id="menu-bar"></div>
-    <div id="main-window"><div id="main-titlebar"></div></div>
+    <div id="main-window"><div id="main-titlebar"></div><span id="window-title"></span><button id="minimize-button"></button><button id="maximize-button" tabindex="-1"></button><button id="close-button"></button></div>
+    <div id="taskbar"><span id="taskbar-title"></span><img id="taskbar-icon" alt=""></div>
+    <span id="titlebar-icon"></span>
+    <div id="game-container"></div>
+    <textarea id="edit-control"></textarea>
     <div id="dialog-overlay">
         <div id="dialog-titlebar"><span id="dialog-title"></span></div>
         <div id="dialog-content"></div>
@@ -25,16 +29,9 @@
     <button id="tray-volume"></button>
     <input id="volume-slider">
     <input type="checkbox" id="volume-mute">
-    <div id="maximize-button" tabindex="-1"></div>
-    <div id="minimize-button"></div>
-    <div id="close-button"></div>
-    <div id="game-container"></div>
-    <div id="dialog-title"></div>
-    <span id="window-title"></span>
-    <span id="taskbar-title"></span>
-    <img id="titlebar-icon" alt="">
-    <img id="taskbar-icon" alt="">
-    <textarea id="edit-control" style="display:none;"></textarea>
+    <span id="vol-mute-line"></span>
+    <span id="vol-wave1"></span>
+    <span id="vol-wave2"></span>
     <script>
         const sent = [];
         let socket;
@@ -532,6 +529,12 @@
             spin.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true}));
             assert(spin.getAttribute('aria-valuenow') === '1' && spin.textContent === '1',
                 'ArrowUp must step the spinbutton, got ' + spin.getAttribute('aria-valuenow'));
+            // A host-pushed value must become the next keyboard step's base,
+            // or the keypress jumps back to the stale local value.
+            receive({type: 'update_control_value', id: 95, value: 40});
+            spin.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true}));
+            assert(spin.getAttribute('aria-valuenow') === '41',
+                'A host-pushed spinbutton value must be the keyboard base, got ' + spin.getAttribute('aria-valuenow'));
             document.getElementById('controls-container').remove();
 
             // File dialog fields: both the name field and the type selector
@@ -544,7 +547,16 @@
             const lookIn = document.querySelector('.comdlg-lookin');
             assert(lookIn.getAttribute('role') === 'status',
                 'The current-folder readout must be a status region');
+            // A modal dialog must inert the background, not only trap Tab:
+            // the canvas and taskbar stay out of tab order and the
+            // accessibility tree while the dialog is open.
+            assert(document.getElementById('main-window').inert === true,
+                'An open modal must inert the main window');
+            assert(document.getElementById('taskbar').inert === true,
+                'An open modal must inert the taskbar');
             closeDialog();
+            assert(document.getElementById('main-window').inert === false,
+                'Closing the dialog must un-inert the main window; got ' + document.getElementById('main-window').inert);
         }
     </script>
 </body>
