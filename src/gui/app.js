@@ -505,13 +505,18 @@ function closeWindow() {
 
 // --- Taskbar ---
 document.getElementById('taskbar-app-btn').addEventListener('click', () => {
-    if (isMinimized) {
-        isMinimized = false;
-        mainWindow.style.display = 'flex';
-        const appBtn = document.getElementById('taskbar-app-btn');
-        appBtn.classList.add('active');
-        appBtn.setAttribute('aria-pressed', 'true');
+    const appBtn = document.getElementById('taskbar-app-btn');
+    // The taskbar button toggles: a click on a visible window minimizes it,
+    // the way Win2K does, instead of doing nothing until the caption button
+    // has been used.
+    if (!isMinimized && mainWindow.style.display !== 'none') {
+        minimizeWindow();
+        return;
     }
+    isMinimized = false;
+    mainWindow.style.display = 'flex';
+    appBtn.classList.add('active');
+    appBtn.setAttribute('aria-pressed', 'true');
 });
 
 // --- Start Menu ---
@@ -528,9 +533,12 @@ let desktopItemsLoaded = false;
 let desktopItemsWaitStart = 0;
 
 function launchDesktopItem(name) {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({type: 'launch', path: 'Desktop/' + name}));
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+        setStatus('Not connected. The program was not started.', true);
+        return;
     }
+    ws.send(JSON.stringify({type: 'launch', path: 'Desktop/' + name}));
+    setStatus('Starting ' + name + '...', false, 3000);
 }
 
 function closeStartMenu() {
@@ -1174,12 +1182,27 @@ function getOrCreateControlsContainer() {
 }
 
 // --- WebSocket Connection ---
+// A disconnect retries forever at first, but a server that is gone for good
+// would hammer it once a second and say the same word each time. Back off to
+// a ceiling, name the attempt so progress is visible, and confirm the
+// reconnection instead of silently clearing the notice.
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_MAX_MS = 15000;
+let reconnectAttempts = 0;
+let reconnectTimer = null;
+let everConnected = false;
+
 function connect() {
     ws = new WebSocket(`ws://${window.location.host}/ws`);
     ws.binaryType = 'arraybuffer';
 
     ws.onopen = () => {
-        clearStatus();
+        const reconnected = everConnected && reconnectAttempts > 0;
+        everConnected = true;
+        reconnectAttempts = 0;
+        if (reconnectTimer !== null) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+        if (reconnected) setStatus('Reconnected.', false, 3000);
+        else clearStatus();
 
         // --- Full UI reset for clean session ---
         closeDialog(true);
@@ -1191,10 +1214,14 @@ function connect() {
         desktopItemsWaitStart = Date.now();
         dialogOverlay.style.display = 'none';
 
-        // Reset window title
+        // Reset window title. The taskbar button names the running window,
+        // so it falls back to the same word instead of sitting blank until
+        // the guest's first title arrives.
         document.title = 'Zine';
         const titleEl = document.getElementById('window-title');
         if (titleEl) titleEl.textContent = '';
+        const taskbarTitleEl = document.getElementById('taskbar-title');
+        if (taskbarTitleEl) taskbarTitleEl.textContent = 'Zine';
 
         // Reset edit control
         if (hasEditControl.val) {
@@ -1240,8 +1267,11 @@ function connect() {
     };
 
     ws.onclose = () => {
-        setStatus("Zine disconnected. Trying again…", true);
-        setTimeout(connect, 1000);
+        reconnectAttempts += 1;
+        const attempt = reconnectAttempts === 1 ? '' : ` (attempt ${reconnectAttempts})`;
+        setStatus(`Zine disconnected. Reconnecting${attempt}…`, true);
+        const delay = Math.min(RECONNECT_BASE_MS * 2 ** (reconnectAttempts - 1), RECONNECT_MAX_MS);
+        reconnectTimer = setTimeout(connect, delay);
     };
 
     ws.onmessage = (event) => {
@@ -1275,9 +1305,15 @@ function connect() {
                     frameImage = null;
                     canvas.width = currentRenderWidth;
                     canvas.height = currentRenderHeight;
-                    // Set initial CSS size to match pixel resolution
-                    canvas.style.width = currentRenderWidth + 'px';
-                    canvas.style.height = currentRenderHeight + 'px';
+                    // Fit the new resolution into the window that is open
+                    // instead of pinning the guest's pixel size on it: a
+                    // 1024-wide guest on a phone viewport would push the
+                    // window's right edge off-screen with no way back.
+                    fitCanvasToContainer();
+                    if (!canvas.style.width || canvas.style.width === '0px') {
+                        canvas.style.width = currentRenderWidth + 'px';
+                        canvas.style.height = currentRenderHeight + 'px';
+                    }
 
                 } else if (msg.type === "audio_format") {
                     setupAudio(msg.sampleRate, msg.channels, msg.bitsPerSample);

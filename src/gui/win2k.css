@@ -1708,8 +1708,28 @@ select.win2k-edit:disabled {
  * =================================================================== */
 
 @media (max-width: 520px) {
+    /* The main window opens at its guest size, which is wider than a phone;
+       without a clamp its title bar and close button sit off-screen and the
+       only way back is the taskbar. Keep the whole window reachable. */
+    #main-window {
+        max-width: calc(100vw - 8px);
+        max-height: calc(100vh - 38px);
+    }
+
     .win2k-dialog {
         min-width: 0;
+        max-width: calc(100vw - 16px);
+        max-height: calc(100vh - 46px);
+    }
+
+    .win2k-content {
+        overflow-y: auto;
+        min-height: 0;
+    }
+
+    .fontdlg-body {
+        min-width: 0;
+        width: auto;
     }
 
     .comdlg-body {
