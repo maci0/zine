@@ -394,7 +394,10 @@ pub fn main(init: std.process.Init) !void {
 
     const preferred_base: u32 = main_module.parser.getNtHeaders().OptionalHeader.ImageBase;
 
-    const STACK_SIZE: u32 = 64 * 1024;
+    // The PE header's stack reserve, floored and capped: the fixed 64KB this
+    // used to lay out overflowed into the image below for every PE that
+    // reserved a normal 1MB, and the interpreter's bounds checks never saw it.
+    const STACK_SIZE: u32 = pe.guestStackReserve(main_module.parser.getNtHeaders().OptionalHeader.SizeOfStackReserve);
     const THUNK_RESERVE: u32 = 32 * 1024;
     // MSVC c1.dll's CHeap requests multi-MB arenas (its default limit is
     // ~50MB); a small guest heap made those VirtualAlloc calls fail and the
@@ -629,6 +632,14 @@ pub fn main(init: std.process.Init) !void {
     // On WASM, setupFS is a no-op (interpreter uses cpu.fs_base directly)
     try teb.setupFS(thread_env);
 
+    // initTEB left the stack bounds zero on WASM (no host stack to read), so
+    // `_chkstk`'s ESP comparison never fired and overflow ran into the image
+    // below. Point them at the combined-buffer stack the CPU starts on:
+    // StackBase is the top (just below thunks), StackLimit the bottom above
+    // the image, matching the native paths in main.zig.
+    thread_env.NtTib.StackBase = thunk_base_addr;
+    thread_env.NtTib.StackLimit = preferred_base +% image_size;
+
     // --- Set up CPU and run interpreter ---
     const ep_rva: u32 = main_module.parser.getNtHeaders().OptionalHeader.AddressOfEntryPoint;
     if (ep_rva == 0) {
@@ -839,7 +850,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     };
 
     const child_image_size: u32 = @truncate(child_module.mapped_memory.len);
-    const CHILD_STACK: u32 = 64 * 1024;
+    const CHILD_STACK: u32 = pe.guestStackReserve(child_module.parser.getNtHeaders().OptionalHeader.SizeOfStackReserve);
     const CHILD_THUNK: u32 = 32 * 1024;
     // LINK.EXE (spawned by CL.EXE) needs tens of MB for symbol tables and the
     // output image; a 16MB child heap produced LNK1102 "out of memory". 128MB

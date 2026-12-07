@@ -464,3 +464,31 @@ test "parse: rejects PE32+ and unaligned image bases before mapping" {
     nt.OptionalHeader.ImageBase = 1;
     try testing.expectError(error.InvalidImageBase, PEParser.parse(testing.allocator, &buf));
 }
+
+/// Stack size to reserve for the main guest thread when its PE header asks
+/// for less than `minimum`, and the cap the reserve is honoured up to. The
+/// WASM combined buffer laid the guest stack out at a fixed 64KB regardless
+/// of the header, so a PE reserving the usual 1MB overflowed into the image
+/// below it (the interpreter only checks the buffer bounds, so the clobber
+/// was silently in-bounds) and `_chkstk` against zero TEB bounds never
+/// fired. The cap keeps a forged multi-gigabyte reserve from eating the
+/// heap the layout exists for; the TEB bounds tell the guest where the real
+/// edge is regardless, because the buffer is allocated at the cap.
+///
+/// `reserve` is the header's `SizeOfStackReserve`; 0 means the header was
+/// never filled in (some linkers write 0 stack fields) and the minimum
+/// stands.
+pub fn guestStackReserve(reserve: u32) u32 {
+    const minimum: u32 = 64 * 1024;
+    const maximum: u32 = 16 * 1024 * 1024;
+    if (reserve == 0) return minimum;
+    return @min(@max(reserve, minimum), maximum);
+}
+
+test "guestStackReserve honours the header between its floor and cap" {
+    // 0 is an unfilled header, not a request for no stack.
+    try testing.expectEqual(@as(u32, 64 * 1024), guestStackReserve(0));
+    try testing.expectEqual(@as(u32, 64 * 1024), guestStackReserve(4096));
+    try testing.expectEqual(@as(u32, 1024 * 1024), guestStackReserve(1024 * 1024));
+    try testing.expectEqual(@as(u32, 16 * 1024 * 1024), guestStackReserve(0xFFFFFFFF));
+}

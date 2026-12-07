@@ -25,7 +25,7 @@ The combined buffer is typically laid out as follows:
 
 ### 2. Stack
 - **Location**: Immediately follows the PE image.
-- **Size**: 64 KB (`STACK_SIZE` in `wasm_main.zig`).
+- **Size**: the PE header's `SizeOfStackReserve` (`pe.guestStackReserve` in `src/pe.zig`: floored at 64 KB, capped at 16 MB, 0 falls back to the floor). The TEB `StackBase`/`StackLimit` name this region (top just below thunks, bottom above the image), so `_chkstk` fires at the real edge.
 - **Purpose**: The guest x86 stack. `ESP` is initialized to the top of this region.
 
 ### 3. Thunks
@@ -35,7 +35,7 @@ The combined buffer is typically laid out as follows:
 
 ### 4. Heap
 - **Location**: Follows the thunks.
-- **Size**: 512 MB (`HEAP_RESERVE` in `wasm_main.zig`; raised from an earlier 32 MB because MSVC `c1.dll` requests ~50 MB+ compiler arenas). An in-process child PE spawned by `_spawnvp` gets its own buffer laid out the same way, with a 128 MB heap and a 64 KB stack (`CHILD_HEAP`, `CHILD_STACK`, `CHILD_THUNK`).
+- **Size**: 512 MB (`HEAP_RESERVE` in `wasm_main.zig`; raised from an earlier 32 MB because MSVC `c1.dll` requests ~50 MB+ compiler arenas). An in-process child PE spawned by `_spawnvp` gets its own buffer laid out the same way, with a 128 MB heap and the same header-sized stack (`CHILD_HEAP`, `CHILD_STACK`, `CHILD_THUNK`).
 - **Purpose**: The guest heap, used by `HeapAlloc`, `malloc`, and other guest memory allocation functions.
 
 ## Address Translation
