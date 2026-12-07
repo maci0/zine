@@ -53,6 +53,7 @@ const Command = union(enum) {
     show_dialog: []const u8,
     show_controls: []const u8,
     close_dialog,
+    close_find_dialog,
     set_clipboard: []const u8,
     set_icon: []const u8,
     open_file_dialog: struct { filters: []const u8, is_save: bool },
@@ -268,6 +269,7 @@ fn processCommand(cmd: Command) void {
         .show_dialog => |json| processDialogJson(json),
         .show_controls => |json| processControlsJson(json),
         .close_dialog => c.fltk_close_dialog(),
+        .close_find_dialog => c.fltk_close_find_dialog(),
         .set_clipboard => |text| {
             var buf: [4096]u8 = undefined;
             _ = text_utils.copyCString(&buf, text);
@@ -920,6 +922,11 @@ pub fn openPageSetupDialog(left: i32, top: i32, right: i32, bottom: i32, paper_w
 /// Closes the currently active modal dialog.
 pub fn closeDialog() void {
     enqueue(.close_dialog);
+}
+
+/// Closes the modeless find dialog.
+pub fn closeFindDialog() void {
+    enqueue(.close_find_dialog);
 }
 
 // --- Audio ---

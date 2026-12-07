@@ -91,7 +91,8 @@
             block15();
             block16();
             block17();
-            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y';
+            block18();
+            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
         }
@@ -650,6 +651,40 @@
                    findInputEl.labels[0].textContent.includes('Find what'),
                 'The find field must carry its visible label');
             closeDialog();
+        }
+
+        // Disconnected canvas input and a find-dialog close both need a word
+        // or a hide, not silence: a click/key while the socket is down must
+        // say so in the status line, and the host closing the find dialog
+        // must hide it (and only it) without a live socket.
+        function block18() {
+            const status = document.getElementById('status');
+            const cv = document.getElementById('screen');
+            const savedWs = ws;
+            ws = {readyState: 3, OPEN: 1, send: () => { throw new Error('must not send while disconnected'); }};
+            lastDisconnectedNotice = 0;
+            status.textContent = '';
+            cv.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, button: 0}));
+            assert(status.textContent.includes('Not connected') && status.textContent.includes('click was not sent'),
+                'A disconnected canvas click must say so, got "' + status.textContent + '"');
+            status.textContent = '';
+            lastDisconnectedNotice = 0;
+            cv.focus();
+            cv.dispatchEvent(new KeyboardEvent('keydown', {key: 'a', code: 'KeyA', bubbles: true}));
+            assert(status.textContent.includes('keystroke was not sent'),
+                'A disconnected keystroke must say so, got "' + status.textContent + '"');
+            status.textContent = 'sentinel';
+            cv.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, button: 0}));
+            assert(status.textContent === 'sentinel',
+                'Disconnected notices must be throttled, got "' + status.textContent + '"');
+            ws = savedWs;
+
+            receive({type: 'open_find_dialog', mode: 'find', findText: 'note'});
+            assert(document.getElementById('dialog-overlay').style.display === 'flex',
+                'Find dialog must be open before the host close');
+            receive({type: 'close_find_dialog'});
+            assert(document.getElementById('dialog-overlay').style.display === 'none',
+                'close_find_dialog must hide the find dialog');
         }
     </script>
 </body>

@@ -74,6 +74,7 @@ void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_pa
 typedef void (*fltk_find_cb)(const char* action, const char* find_text, const char* replace_text, int match_case, int search_down);
 void fltk_set_find_callback(fltk_find_cb cb);
 void fltk_open_find_dialog(const char* find_text, const char* replace_text, int is_replace);
+void fltk_close_find_dialog(void);
 
 /* Page Setup dialog (PageSetupDlg) */
 typedef void (*fltk_pagesetup_cb)(int left, int top, int right, int bottom, int paper_w, int paper_h, int orientation, int cancelled);

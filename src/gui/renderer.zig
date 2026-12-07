@@ -91,6 +91,10 @@ pub var dynamic_menu_json: ?[]const u8 = null;
 pub var icon_json: ?[]const u8 = null;
 /// Cached JSON representation of the currently active dialog.
 pub var active_dialog: ?[]const u8 = null;
+/// Cached modeless find dialog, replayed like a modal one so a reconnecting
+/// client gets its find window back. Kept apart from active_dialog: closing
+/// the find dialog must not drop a modal prompt cached behind it.
+pub var active_find_dialog: ?[]const u8 = null;
 /// Cached typed message box awaiting an answer; replayed like a dialog
 /// so a (re)connecting client sees (and can answer) the pending prompt.
 pub var active_message_box: ?[]const u8 = null;
@@ -1216,7 +1220,7 @@ pub fn openFindDialog(find_text: []const u8, replace_text: []const u8, is_replac
                 "{{\"type\":\"open_find_dialog\",\"mode\":\"{s}\",\"findText\":\"{s}\",\"replaceText\":\"{s}\"}}",
                 .{ if (is_replace) "replace" else "find", esc_find[0..f_len], esc_repl[0..r_len] },
             ) catch return;
-            cacheReplace(&active_dialog, json);
+            cacheReplace(&active_find_dialog, json);
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.openFindDialog(find_text, replace_text, is_replace),
@@ -1242,6 +1246,18 @@ pub fn openPageSetupDialog(left: i32, top: i32, right: i32, bottom: i32, paper_w
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.openPageSetupDialog(left, top, right, bottom, paper_w, paper_h, orientation, units_label),
+        .none => {},
+    }
+}
+
+/// Closes the modeless find dialog and drops its replay cache, so a
+/// reconnecting client is not handed a find window the user closed.
+/// The modal cache is left alone: the two can be open at once.
+pub fn closeFindDialog() void {
+    cacheClear(&active_find_dialog);
+    switch (active_backend) {
+        .web_ui => web_ui.pushMessage("{\"type\":\"close_find_dialog\"}"),
+        .fltk => fltk_ui.closeFindDialog(),
         .none => {},
     }
 }
@@ -1369,6 +1385,41 @@ test "closeDialog frees the dialog it drops from the cache" {
         closeDialog();
         try std.testing.expect(active_dialog == null);
     }
+}
+
+test "closeFindDialog drops only the find cache, not a modal behind it" {
+    const saved_allocator = g_allocator;
+    const saved_backend = active_backend;
+    const saved_dialog = active_dialog;
+    const saved_find = active_find_dialog;
+    defer {
+        g_allocator = saved_allocator;
+        active_backend = saved_backend;
+        active_dialog = saved_dialog;
+        active_find_dialog = saved_find;
+    }
+    g_allocator = std.testing.allocator;
+    active_backend = .none;
+    active_dialog = null;
+    active_find_dialog = null;
+    defer {
+        if (active_dialog) |d| {
+            g_allocator.free(d);
+            active_dialog = null;
+        }
+        if (active_find_dialog) |d| {
+            g_allocator.free(d);
+            active_find_dialog = null;
+        }
+    }
+
+    cacheReplace(&active_dialog, "{\"type\":\"show_dialog\"}");
+    cacheReplace(&active_find_dialog, "{\"type\":\"open_find_dialog\"}");
+    closeFindDialog();
+    // The closed find window must not replay on reconnect, and the modal
+    // prompt cached behind it must survive for its own close.
+    try std.testing.expect(active_find_dialog == null);
+    try std.testing.expect(active_dialog != null);
 }
 
 test "fillBtnface covers every whole pixel and stops at a partial tail" {
