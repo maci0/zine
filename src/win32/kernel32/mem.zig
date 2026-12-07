@@ -6,6 +6,7 @@ const runtime = @import("../../runtime.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../calling_convention.zig");
 const x86_memory = @import("../../x86/memory.zig");
+const log = @import("../../log.zig");
 pub const stub_common = @import("../shared.zig");
 
 /// Access the shared guest memory global.
@@ -43,7 +44,8 @@ pub fn VirtualAlloc(lpAddress: usize, dwSize: usize, flAllocationType: u32, flPr
             const writable = (flProtect & 0x04) != 0 or (flProtect & 0x08) != 0 or
                 (flProtect & 0x40) != 0 or (flProtect & 0x80) != 0;
             if (writable or needs_exec) {
-                platform.mprotect(lpAddress, dwSize, true, writable, needs_exec) catch {
+                platform.mprotect(lpAddress, dwSize, true, writable, needs_exec) catch |err| {
+                    log.err("VirtualAlloc(COMMIT): mprotect(addr=0x{X}, size={d}, writable={}, exec={}) failed: {t}", .{ lpAddress, dwSize, writable, needs_exec, err });
                     @import("error.zig").SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
                     return 0;
                 };
@@ -83,7 +85,10 @@ pub fn VirtualAlloc(lpAddress: usize, dwSize: usize, flAllocationType: u32, flPr
         // MEM_RESERVE without MEM_COMMIT: allocate the region as RW.
         // Windows would use PROT_NONE but that breaks apps that don't properly
         // commit pages (their writes fault). Using RW is safer for compatibility.
-        const ptr = platform.mmap(@ptrFromInt(hint), dwSize, false, -1, 0, false, false) catch return 0;
+        const ptr = platform.mmap(@ptrFromInt(hint), dwSize, false, -1, 0, false, false) catch |err| {
+            log.err("VirtualAlloc(reserve): mmap(size={d}) failed: {t}", .{ dwSize, err });
+            return 0;
+        };
         @memset(ptr, 0);
         vallocTrack(@intFromPtr(ptr.ptr), dwSize);
         if (trace.enable_tracing) trace.print("KERNEL32: VirtualAlloc -> {x} (reserved)\n", .{@intFromPtr(ptr.ptr)});
@@ -94,7 +99,10 @@ pub fn VirtualAlloc(lpAddress: usize, dwSize: usize, flAllocationType: u32, flPr
     // fill pages with trampoline stubs and may read metadata past the page
     // boundary into the next page. Providing an extra page prevents faults.
     const alloc_size = @max(dwSize, 0x2000); // at least 8KB
-    const ptr = platform.mmap(@ptrFromInt(hint), alloc_size, needs_exec, -1, 0, false, false) catch return 0;
+    const ptr = platform.mmap(@ptrFromInt(hint), alloc_size, needs_exec, -1, 0, false, false) catch |err| {
+        log.err("VirtualAlloc: mmap(size={d}, exec={}) failed: {t}", .{ alloc_size, needs_exec, err });
+        return 0;
+    };
     @memset(ptr, 0);
     vallocTrack(@intFromPtr(ptr.ptr), alloc_size);
 
