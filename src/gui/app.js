@@ -1129,10 +1129,20 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         return div({"data-id": item.id, class: 'win2k-updown', style: absPos + ' display:flex; align-items:center; justify-content:center; border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); background:var(--sys-window);'},
             spinEl);
     }
-    // SysDateTimePick32
+    // SysDateTimePick32. A native date input replaces the inert
+    // role="textbox" span (WCAG 4.1.2): the span promised an editable text
+    // field a keyboard could never reach or operate, while the native
+    // control is focusable, named from the caption beside it, and steps
+    // its value with the keyboard the platform already provides.
     if (cls === 'SysDateTimePick32') {
+        const dtpValue = /^\d{4}-\d{2}-\d{2}$/.test(item.text || '') ? item.text : '2000-01-01';
+        const dtpInput = input({type: 'date', class: 'win2k-edit', value: dtpValue,
+            'aria-label': siblingCaption(item, allItems) || 'Date',
+            'data-dtp-id': item.id,
+            style: 'width:100%; height:100%; min-height:24px; font-size:11px;',
+            onchange: (e) => { sendCommand(item.id); void e; }});
         return div({"data-id": item.id, class: 'win2k-dtp', style: absPos + ' display:flex; align-items:center; justify-content:center; border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); background:var(--sys-window);'},
-            span({role: 'textbox', 'aria-readonly': 'true', 'aria-label': 'Date', style: 'font-size:11px;', dir: 'auto'}, item.text || '2000-01-01'));
+            dtpInput);
     }
     // SysTreeView32
     if (cls === 'SysTreeView32') {
@@ -1615,7 +1625,6 @@ function connect() {
                     let currentPath = msg.path || 'Desktop';
                     let pathHistory = [];
                     const filenameInput = input({type: 'text', id: 'dialog_filename', class: 'win2k-edit', dir: 'auto',
-                        'aria-label': 'File name',
                         'aria-describedby': 'dialog-name-error', 'aria-invalid': 'false'});
                     const nameErrorEl = div({class: 'dlg-error', id: 'dialog-name-error', role: 'alert', style: 'display:none;'});
                     filenameInput.addEventListener('input', hideNameError);
@@ -1639,8 +1648,7 @@ function connect() {
                     const filterOptions = (msg.filters && msg.filters.length > 0)
                         ? msg.filters.map(f => option(f))
                         : [option('All Files (*.*)')];
-                    const ftSel = select({id: 'dialog_filetype', class: 'win2k-edit',
-                        'aria-label': isSave ? 'Save as type' : 'Files of type'}, ...filterOptions);
+                    const ftSel = select({id: 'dialog_filetype', class: 'win2k-edit'}, ...filterOptions);
                     let listFolders = msg.folders || [];
                     let listFiles = msg.files || [];
                     // A browse request is in flight: the list must not keep
@@ -1876,7 +1884,7 @@ function connect() {
                                     makePlace('Desktop', 'data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PScwIDAgMjQgMjQnIHdpZHRoPScyNCcgaGVpZ2h0PScyNCcgeG1sbnM9J2h0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnJyBzaGFwZS1yZW5kZXJpbmc9J2NyaXNwRWRnZXMnPiAgPHJlY3QgeD0nMicgeT0nMicgd2lkdGg9JzIwJyBoZWlnaHQ9JzE1JyBmaWxsPScjM0E2RUE1JyBzdHJva2U9JyM0MDQwNDAnIHN0cm9rZS13aWR0aD0nMScvPiA8cmVjdCB4PSczJyB5PSczJyB3aWR0aD0nMTgnIGhlaWdodD0nMTEnIGZpbGw9JyMwQTI0NkEnLz4gPHJlY3QgeD0nMycgeT0nMycgd2lkdGg9JzE4JyBoZWlnaHQ9JzEnIGZpbGw9JyNBNkNBRjAnLz4gPHBhdGggZD0nTTEwIDE3aDR2MmgtNHonIGZpbGw9JyNENEQwQzgnIHN0cm9rZT0nIzQwNDA0MCcgc3Ryb2tlLXdpZHRoPScxJy8+IDxwYXRoIGQ9J002IDIwaDEydjFINnpNNiAxOWgxdjJINnpNMTcgMTloMXYyaC0xeicgZmlsbD0nIzgwODA4MCcvPiA8cGF0aCBkPSdNNiAyMGgxdjFINnpNMTcgMjBoMXYxaC0xeicgZmlsbD0nI0ZGRkZGRicvPjwvc3ZnPg==', 'Desktop')),
                                 fileListEl),
                             div({class: 'comdlg-bottom-row'},
-                                label('File ', u('n'), 'ame:'),
+                                label({for: 'dialog_filename'}, 'File ', u('n'), 'ame:'),
                                 filenameInput,
                                 button({class: 'win2k-button', 'data-dialog-default': '', onclick: () => {
                                     // If a folder name is typed, navigate into it
@@ -1890,7 +1898,7 @@ function connect() {
                                 }}, dlgAction)),
                             nameErrorEl,
                             div({class: 'comdlg-bottom-row'},
-                                label(isSave ? ['Save as ', u('t'), 'ype:'] : ['Files of ', u('t'), 'ype:']),
+                                label({for: 'dialog_filetype'}, isSave ? ['Save as ', u('t'), 'ype:'] : ['Files of ', u('t'), 'ype:']),
                                 ftSel,
                                 button({class: 'win2k-button', onclick: () => closeDialog()}, 'Cancel'))), true
                     );
@@ -1921,9 +1929,9 @@ function connect() {
                         if (selItalic) return 1;
                         return 0;
                     }
-                    const fontInput = input({type: 'text', class: 'win2k-edit', value: selFont, 'aria-label': 'Font', style: 'width:160px; min-height:24px;'});
-                    const styleInput = input({type: 'text', class: 'win2k-edit', value: styles[getStyleIdx()], 'aria-label': 'Font style', style: 'width:100px; min-height:24px;'});
-                    const sizeInput = input({type: 'text', class: 'win2k-edit', value: String(selSize), 'aria-label': 'Size', style: 'width:50px; min-height:24px;'});
+                    const fontInput = input({type: 'text', class: 'win2k-edit', id: 'fontdlg-font-input', value: selFont, style: 'width:160px; min-height:24px;'});
+                    const styleInput = input({type: 'text', class: 'win2k-edit', id: 'fontdlg-style-input', value: styles[getStyleIdx()], style: 'width:100px; min-height:24px;'});
+                    const sizeInput = input({type: 'text', class: 'win2k-edit', id: 'fontdlg-size-input', value: String(selSize), style: 'width:50px; min-height:24px;'});
                     const previewEl = div({class: 'fontdlg-preview', style: 'min-height:60px;'}, 'AaBbYyZz');
                     function updatePreview() {
                         previewEl.style.fontFamily = "'" + selFont + "', sans-serif";
@@ -2038,11 +2046,11 @@ function connect() {
                         div({class: 'fontdlg-body'},
                             div({class: 'fontdlg-col-row'},
                                 div({class: 'fontdlg-col', style: 'flex:1;'},
-                                    label('Font:'), fontInput, fontListEl),
+                                    label({for: 'fontdlg-font-input'}, 'Font:'), fontInput, fontListEl),
                                 div({class: 'fontdlg-col'},
-                                    label('Font st' + 'yle:'), styleInput, styleListEl),
+                                    label({for: 'fontdlg-style-input'}, 'Font st' + 'yle:'), styleInput, styleListEl),
                                 div({class: 'fontdlg-col'},
-                                    label('Size:'), sizeInput, sizeListEl)),
+                                    label({for: 'fontdlg-size-input'}, 'Size:'), sizeInput, sizeListEl)),
                             div({style: 'display:flex; gap:8px; align-items:flex-start; margin-bottom:8px;'},
                                 fieldset({style: 'border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); margin:0; padding:4px 8px; flex:1;'},
                                     legend({style: 'font-size:11px; padding:0 4px;'}, 'Sample'),
@@ -2064,9 +2072,9 @@ function connect() {
                     let copies = msg.copies || 1;
                     const minPage = msg.min || 1;
                     const maxPage = msg.max || 100;
-                    const fromInput = input({type: 'text', class: 'win2k-edit', value: String(fromPage), 'aria-label': 'From page', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
-                    const toInput = input({type: 'text', class: 'win2k-edit', value: String(toPage), 'aria-label': 'To page', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
-                    const copiesInput = input({type: 'text', class: 'win2k-edit', value: String(copies), 'aria-label': 'Copies', style: 'width:50px; min-height:24px;'});
+                    const fromInput = input({type: 'text', class: 'win2k-edit', id: 'print-from-input', value: String(fromPage), 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
+                    const toInput = input({type: 'text', class: 'win2k-edit', id: 'print-to-input', value: String(toPage), 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
+                    const copiesInput = input({type: 'text', class: 'win2k-edit', id: 'print-copies-input', value: String(copies), style: 'width:50px; min-height:24px;'});
                     function clampInt(v, lo, hi) {
                         const n = parseInt(v);
                         if (isNaN(n)) return lo;
@@ -2087,9 +2095,9 @@ function connect() {
                     showDialog('Print',
                         div({class: 'fontdlg-body'},
                             div({class: 'fontdlg-col-row', style: 'align-items:flex-end; gap:10px; padding:8px 0;'},
-                                div({class: 'fontdlg-col'}, label('From:'), fromInput),
-                                div({class: 'fontdlg-col'}, label('To:'), toInput),
-                                div({class: 'fontdlg-col'}, label('Copies:'), copiesInput)),
+                                div({class: 'fontdlg-col'}, label({for: 'print-from-input'}, 'From:'), fromInput),
+                                div({class: 'fontdlg-col'}, label({for: 'print-to-input'}, 'To:'), toInput),
+                                div({class: 'fontdlg-col'}, label({for: 'print-copies-input'}, 'Copies:'), copiesInput)),
                             rangeError,
                             div({style: 'display:flex; justify-content:flex-end; gap:8px; margin-top:10px;'},
                                 button({class: 'win2k-button', style: 'min-width:73px;', 'data-dialog-default': '', onclick: () => {
@@ -2112,27 +2120,27 @@ function connect() {
                     let paperH = msg.paperH || 11000;
                     let orientation = msg.orientation || 0;
                     const units = msg.units || '0.001 in';
-                    const leftEl = input({type: 'text', class: 'win2k-edit', value: String(left), 'aria-label': 'Left margin', style: 'width:70px; min-height:24px;'});
+                    const leftEl = input({type: 'text', class: 'win2k-edit', id: 'ps-left-input', value: String(left), style: 'width:70px; min-height:24px;'});
                     leftEl.addEventListener('change', () => { const n = parseInt(leftEl.value); if (!isNaN(n) && n >= 0) { left = n; } leftEl.value = String(left); });
-                    const topEl = input({type: 'text', class: 'win2k-edit', value: String(top), 'aria-label': 'Top margin', style: 'width:70px; min-height:24px;'});
+                    const topEl = input({type: 'text', class: 'win2k-edit', id: 'ps-top-input', value: String(top), style: 'width:70px; min-height:24px;'});
                     topEl.addEventListener('change', () => { const n = parseInt(topEl.value); if (!isNaN(n) && n >= 0) { top = n; } topEl.value = String(top); });
-                    const rightEl = input({type: 'text', class: 'win2k-edit', value: String(right), 'aria-label': 'Right margin', style: 'width:70px; min-height:24px;'});
+                    const rightEl = input({type: 'text', class: 'win2k-edit', id: 'ps-right-input', value: String(right), style: 'width:70px; min-height:24px;'});
                     rightEl.addEventListener('change', () => { const n = parseInt(rightEl.value); if (!isNaN(n) && n >= 0) { right = n; } rightEl.value = String(right); });
-                    const bottomEl = input({type: 'text', class: 'win2k-edit', value: String(bottom), 'aria-label': 'Bottom margin', style: 'width:70px; min-height:24px;'});
+                    const bottomEl = input({type: 'text', class: 'win2k-edit', id: 'ps-bottom-input', value: String(bottom), style: 'width:70px; min-height:24px;'});
                     bottomEl.addEventListener('change', () => { const n = parseInt(bottomEl.value); if (!isNaN(n) && n >= 0) { bottom = n; } bottomEl.value = String(bottom); });
-                    const landscapeChk = input({type: 'checkbox', id: 'ps-landscape', 'aria-label': 'Landscape', style: 'margin-right:4px;',
+                    const landscapeChk = input({type: 'checkbox', id: 'ps-landscape', style: 'margin-right:4px;',
                         onchange: (e) => { orientation = e.target.checked ? 1 : 0; }});
                     showDialog('Page Setup',
                         div({class: 'fontdlg-body'},
                             div({style: 'font-size:11px; margin-bottom:6px;'}, 'Margins (' + units + '):'),
                             div({class: 'fontdlg-col-row', style: 'align-items:flex-end; gap:10px; margin-bottom:10px;'},
-                                div({class: 'fontdlg-col'}, label('Left:'), leftEl),
-                                div({class: 'fontdlg-col'}, label('Top:'), topEl),
-                                div({class: 'fontdlg-col'}, label('Right:'), rightEl),
-                                div({class: 'fontdlg-col'}, label('Bottom:'), bottomEl)),
+                                div({class: 'fontdlg-col'}, label({for: 'ps-left-input'}, 'Left:'), leftEl),
+                                div({class: 'fontdlg-col'}, label({for: 'ps-top-input'}, 'Top:'), topEl),
+                                div({class: 'fontdlg-col'}, label({for: 'ps-right-input'}, 'Right:'), rightEl),
+                                div({class: 'fontdlg-col'}, label({for: 'ps-bottom-input'}, 'Bottom:'), bottomEl)),
                             div({style: 'font-size:11px; margin-bottom:6px;'}, 'Orientation:'),
                             div({style: 'display:flex; align-items:center; gap:6px; margin-bottom:10px;'},
-                                landscapeChk, label('Landscape')),
+                                landscapeChk, label({for: 'ps-landscape'}, 'Landscape')),
                             div({style: 'display:flex; justify-content:flex-end; gap:8px;'},
                                 button({class: 'win2k-button', style: 'min-width:73px;', 'data-dialog-default': '', onclick: () => {
                                     if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -2154,10 +2162,10 @@ function connect() {
                     let matchCase = false;
                     let searchDown = true;
                     const findInput = input({type: 'text', value: findText, style: 'width:100%;', id: 'find-input',
-                        'aria-label': 'Find what', oninput: (e) => { findText = e.target.value; }});
+                        oninput: (e) => { findText = e.target.value; }});
                     const replaceInput = input({type: 'text', value: replaceText, style: 'width:100%;', id: 'replace-input',
-                        'aria-label': 'Replace with', oninput: (e) => { replaceText = e.target.value; }});
-                    const matchCaseCheck = input({type: 'checkbox', id: 'find-match-case', 'aria-label': 'Match case',
+                        oninput: (e) => { replaceText = e.target.value; }});
+                    const matchCaseCheck = input({type: 'checkbox', id: 'find-match-case',
                         onchange: (e) => { matchCase = e.target.checked; }});
                     function sendFindAction(action) {
                         if (!ws || ws.readyState !== 1) {
@@ -2177,7 +2185,7 @@ function connect() {
                         if (sendFindAction('close')) hideDialog();
                     }
                     const replaceRow = isReplace ? div({style: 'display:flex; align-items:center; gap:8px; margin-bottom:8px;'},
-                        label({style: 'min-width:80px;'}, 'Replace with:'), replaceInput) : null;
+                        label({for: 'replace-input', style: 'min-width:80px;'}, 'Replace with:'), replaceInput) : null;
                     const replaceButtons = isReplace ? [
                         button({class: 'win2k-button', style: 'min-width:80px;', onclick: () => sendFindAction('replace')}, 'Replace'),
                         button({class: 'win2k-button', style: 'min-width:80px;', onclick: () => sendFindAction('replace_all')}, 'Replace All')
@@ -2186,7 +2194,7 @@ function connect() {
                         div({style: 'display:flex; gap:12px;'},
                             div({style: 'flex:1;'},
                                 div({style: 'display:flex; align-items:center; gap:8px; margin-bottom:8px;'},
-                                    label({style: 'min-width:80px;'}, 'Find what:'), findInput),
+                                    label({for: 'find-input', style: 'min-width:80px;'}, 'Find what:'), findInput),
                                 replaceRow ? replaceRow : '',
                                 div({style: 'display:flex; align-items:center; gap:16px; margin-top:4px;'},
                                     div({style: 'display:flex; align-items:center; gap:4px;'}, matchCaseCheck, label({for: 'find-match-case'}, 'Match case')),
@@ -2588,8 +2596,17 @@ window.addEventListener('resize', () => {
     });
 });
 // Keystrokes aimed at a dialog control belong to that control, not the guest.
+// A stroke aimed at any host chrome — a button, a menuitem, a listbox row, a
+// spinbutton — belongs to the chrome too: forwarding it leaves the keyboard
+// trapped there, since Tab and the arrows would reach the guest and never
+// move focus (WCAG 2.1.1, 2.4.3). Only the canvas and the in-window guest
+// surfaces forward keys, so every other element stops the forwarder.
 function isUiInputTarget(t) {
-    return t instanceof Element && t.matches('input, textarea, select, [contenteditable="true"]');
+    return t instanceof Element && !t.matches('#screen') &&
+        !t.closest('.win2k-updown, .win2k-tab-control') &&
+        (t.matches('input, textarea, select, [contenteditable="true"]') ||
+         t.closest('#dialog-overlay, #menu-bar, #start-menu, #taskbar-context-menu, #taskbar, #desktop-area, #context-menu-overlay') ||
+         t.matches('[role="menuitem"], [role="menuitemcheckbox"], [role="listbox"], [role="tree"], [role="tab"], [role="option"], [role="treeitem"], .win2k-desktop-icon, .win2k-titlebar-btn, button'));
 }
 window.addEventListener('keydown', (e) => {
     if (isUiInputTarget(e.target)) return;
