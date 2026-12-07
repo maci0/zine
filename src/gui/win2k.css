@@ -240,6 +240,13 @@ body {
     color: var(--sys-ititle-text);
 }
 
+/* Host dialogs (common dialogs, message boxes) wear Zine's accent as an
+ * inset slab on the title bar, the same mark as the status line and Start
+ * button. Guest dialogs and the main window keep the era bar untouched. */
+.win2k-titlebar.host {
+    box-shadow: inset 4px 0 0 var(--zine-accent);
+}
+
 .win2k-titlebar-text {
     display: flex;
     align-items: center;

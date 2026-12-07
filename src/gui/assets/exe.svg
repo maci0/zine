@@ -4,7 +4,7 @@
   <rect x="4" y="2" width="24" height="28" fill="#D4D0C8" stroke="#404040" stroke-width="1"/>
   <path d="M5 3h22v1H5z" fill="#FFFFFF"/>
   <rect x="6" y="5" width="20" height="10" fill="#0A246A"/>
-  <path d="M6 5h20v1H6z" fill="#A6CAF0"/>
+  <path d="M6 5h20v1H6z" fill="#2F5D8A"/>
   <rect x="8" y="8" width="5" height="2" fill="#8BAC0F"/>
   <rect x="15" y="8" width="8" height="2" fill="#FFFFFF"/>
   <rect x="8" y="17" width="16" height="1" fill="#808080"/>

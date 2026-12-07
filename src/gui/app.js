@@ -376,11 +376,12 @@ function inertBackground(on) {
     }
 }
 
-function showDialog(title, content) {
+function showDialog(title, content, host = false) {
     dialogReturnFocus = document.activeElement;
     inertBackground(true);
     const dialogContent = gid('dialog-content');
     setGuestText(gid('dialog-title'), title);
+    gid('dialog-titlebar').classList.toggle('host', !!host);
 
     if (typeof content === 'string') {
         dialogContent.innerHTML = content;
@@ -1538,7 +1539,7 @@ function connect() {
                             'data-dialog-default': b.id === msg.default ? '' : undefined,
                             onclick: () => answer(b.id),
                         }, b.label)));
-                    showDialog(msg.title, div(textEl, btnRow));
+                    showDialog(msg.title, div(textEl, btnRow), true);
                     if (Array.isArray(msg.buttons) && msg.buttons.length > 0) {
                         dialogCancel = () => answer(typeof msg.cancel === 'number' ? msg.cancel : buttons[0].id);
                     }
@@ -1638,7 +1639,7 @@ function connect() {
                                     }
                                     ws.send(JSON.stringify({type: 'color_selected', color: -1}));
                                     closeDialog(true);
-                                }}, 'Cancel'))));
+                                }}, 'Cancel'))), true);
                     setDialogWidth(260);
 
                 } else if (msg.type === "set_control_color") {
@@ -2069,7 +2070,7 @@ function connect() {
                             div({class: 'comdlg-bottom-row'},
                                 label(isSave ? ['Save as ', u('t'), 'ype:'] : ['Files of ', u('t'), 'ype:']),
                                 ftSel,
-                                button({class: 'win2k-button', onclick: () => closeDialog()}, 'Cancel')))
+                                button({class: 'win2k-button', onclick: () => closeDialog()}, 'Cancel'))), true
                     );
                     setDialogWidth(475);
                     updatePlaceState();
@@ -2242,7 +2243,7 @@ function connect() {
                                     previewEl),
                                 div({style: 'display:flex; flex-direction:column; gap:4px;'},
                                     button({class: 'win2k-button', style: 'min-width:73px;', 'data-dialog-default': '', onclick: onOK}, 'OK'),
-                                    button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel'))))
+                                    button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel')))), true
                     );
                     setDialogWidth(440);
 
@@ -2298,7 +2299,7 @@ function connect() {
                                     }
                                     ws.send(JSON.stringify({ type: 'print_chosen', from: fromPage, to: toPage, copies: copies }));
                                 }}, 'Print'),
-                                button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel')))
+                                button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel'))), true
                     );
                     setDialogWidth(360);
 
@@ -2345,7 +2346,7 @@ function connect() {
                                         left: left, top: top, right: right, bottom: bottom,
                                         paperW: paperW, paperH: paperH, orientation: orientation }));
                                 }}, 'OK'),
-                                button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel')))
+                                button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel'))), true
                     );
                     setDialogWidth(420);
 
@@ -2410,7 +2411,7 @@ function connect() {
                             div({style: 'display:flex; flex-direction:column; gap:4px;'},
                                 button({class: 'win2k-button', style: 'min-width:80px;', 'data-dialog-default': '', onclick: () => sendFindAction('find_next')}, 'Find Next'),
                                 ...replaceButtons,
-                                button({class: 'win2k-button', style: 'min-width:80px;', onclick: closeFindDialog}, 'Cancel')))
+                                button({class: 'win2k-button', style: 'min-width:80px;', onclick: closeFindDialog}, 'Cancel'))), true
                     );
                     dialogCancel = closeFindDialog;
                     setDialogWidth(isReplace ? 420 : 380);

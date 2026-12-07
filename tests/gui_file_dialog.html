@@ -557,6 +557,16 @@
             closeDialog();
             assert(document.getElementById('main-window').inert === false,
                 'Closing the dialog must un-inert the main window; got ' + document.getElementById('main-window').inert);
+
+            // Host dialogs wear Zine's accent on the title bar; a guest
+            // custom dialog keeps the era bar untouched.
+            const dlgBar = document.getElementById('dialog-titlebar');
+            receive({type: 'message_box', title: 'Save?', text: 'Save changes?', buttons: [{id: 6, label: 'Yes'}, {id: 7, label: 'No'}], default: 6, cancel: 7});
+            assert(dlgBar.classList.contains('host'), 'A message box must wear the host accent');
+            closeDialog();
+            receive({type: 'custom_dialog', title: 'Guest', cx: 100, cy: 100, items: []});
+            assert(!dlgBar.classList.contains('host'), 'A guest dialog must not wear the host accent');
+            closeDialog();
         }
     </script>
 </body>
