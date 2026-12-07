@@ -300,11 +300,24 @@ fn lookupCachedProcAddress(hModule: usize, name: []const u8) ?usize {
     return null;
 }
 
+/// Cap on distinct (module, name) entries. A guest probing many names
+/// (including misses that get cached by callers) must not grow this
+/// process-lifetime list without bound; evict oldest quarter like the
+/// renderer replay cache.
+const max_proc_cache_entries = 4096;
+
 fn cacheProcAddress(alloc: std.mem.Allocator, hModule: usize, name: []const u8, addr: usize) void {
     const owned = alloc.dupe(u8, name) catch return;
     proc_cache_mutex.lock();
     defer proc_cache_mutex.unlock();
     proc_cache_allocator = alloc;
+    if (proc_cache.items.len >= max_proc_cache_entries) {
+        const drop = max_proc_cache_entries / 4;
+        for (proc_cache.items[0..drop]) |old| alloc.free(old.name);
+        const rest = proc_cache.items.len - drop;
+        std.mem.copyForwards(ProcCacheEntry, proc_cache.items[0..rest], proc_cache.items[drop..]);
+        proc_cache.shrinkRetainingCapacity(rest);
+    }
     proc_cache.append(alloc, .{ .hmodule = hModule, .name = owned, .addr = addr }) catch alloc.free(owned);
 }
 
@@ -1734,9 +1747,21 @@ pub fn stub_ResumeThread(hThread: usize) callconv(w32cc.WINAPI) u32 {
     return 1; // Previous suspend count = 1
 }
 
-/// Implementation status: No-op fallback
+/// Implementation status: Partially implemented (tracked native children)
 pub fn stub_TerminateProcess(hProcess: usize, uExitCode: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: TerminateProcess({x}, {d})\n", .{ hProcess, uExitCode });
+    // Kill the tracked child and record its exit code, so the slot becomes
+    // evictable. A no-op left a guest that spawns and terminates helpers
+    // accumulating live processes until the table filled.
+    if (comptime platform.is_native) {
+        if (getChildProc(hProcess)) |cp| {
+            if (cp.exitCode() == null) {
+                if (cp.child) |*child| child.kill(runtime.io());
+                cp.setExitCode(uExitCode);
+            }
+            return 1;
+        }
+    }
     return 1; // TRUE
 }
 
