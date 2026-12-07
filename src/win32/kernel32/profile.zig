@@ -190,25 +190,191 @@ pub fn GetPrivateProfileSectionA(lpAppName: usize, lpReturnedString: usize, nSiz
     return @intCast(used - 1);
 }
 
+/// Rewrites `content` with `key=value` stored under `[section]`, in memory.
+/// Naturally idempotent: (section, key) is the natural key, so a second
+/// call with the same value rewrites the one existing line in place and
+/// the result equals one call — a guest retry, double-init, or rerun of a
+/// setup step cannot stack a duplicate line. A null `value` deletes the
+/// key line (Win32 deletion), and deleting an absent key or section is a
+/// no-op. Existing key casing, line endings, comments, and unrelated
+/// lines are preserved; only the matched line's value is replaced. A new
+/// key goes at the end of its section (before the next `[` header or at
+/// EOF); a new section goes at EOF. Lines are matched case-insensitively,
+/// first match wins, exactly as `lookupIniValue` reads them. Caller owns
+/// `out` slice (written into `out_buf`); returns bytes used or null when
+/// `out_buf` cannot hold the result.
+pub fn upsertIniValue(content: []const u8, section_name: []const u8, key_name: []const u8, value: ?[]const u8, out_buf: []u8) ?usize {
+    // A "line" here includes its terminator: [start, next) over \n, with
+    // a trailing \r part of the terminator kept on replacement.
+    var in_section = false;
+    var section_seen = false;
+    var pos: usize = 0;
+    while (pos < content.len) {
+        const line_end = std.mem.indexOfScalar(u8, content[pos..], '\n') orelse content.len - pos;
+        const nl_end = pos + line_end + @as(usize, if (pos + line_end < content.len) 1 else 0);
+        const raw = content[pos..nl_end];
+        var line = std.mem.trimEnd(u8, raw, "\r\n");
+        line = std.mem.trimStart(u8, line, " \t");
+
+        if (line.len > 0 and line[0] == '[') {
+            if (in_section) {
+                // Key absent from the section: it goes just before this
+                // header, i.e. at `pos` in the original content.
+                return appendIniKey(content, pos, key_name, value, out_buf);
+            }
+            if (std.mem.findScalar(u8, line, ']')) |end| {
+                const sec = line[1..end];
+                in_section = text_utils.eqlIgnoreCaseName(sec, section_name);
+                if (in_section) section_seen = true;
+            }
+        } else if (in_section and line.len > 0) {
+            if (std.mem.findScalar(u8, line, '=')) |eq| {
+                const k = std.mem.trimEnd(u8, line[0..eq], " \t");
+                if (text_utils.eqlIgnoreCaseName(k, key_name)) {
+                    return replaceIniLine(content, pos, nl_end, raw, key_name, value, out_buf);
+                }
+            }
+        }
+        pos = nl_end;
+    }
+    if (in_section) return appendIniKey(content, content.len, key_name, value, out_buf);
+    if (value == null) return writeIniBytes(content, out_buf); // absent section: delete is a no-op
+    if (!section_seen) {
+        // New section at EOF: "[section]\nkey=value\n".
+        var w: usize = 0;
+        w = writeIniSlice(content, out_buf, w) orelse return null;
+        if (w > 0 and out_buf[w - 1] != '\n') w = writeIniSlice("\n", out_buf, w) orelse return null;
+        w = writeIniSlice("[", out_buf, w) orelse return null;
+        w = writeIniSlice(section_name, out_buf, w) orelse return null;
+        w = writeIniSlice("]\n", out_buf, w) orelse return null;
+        w = writeIniSlice(key_name, out_buf, w) orelse return null;
+        w = writeIniSlice("=", out_buf, w) orelse return null;
+        w = writeIniSlice(value.?, out_buf, w) orelse return null;
+        w = writeIniSlice("\n", out_buf, w) orelse return null;
+        return w;
+    }
+    return writeIniBytes(content, out_buf);
+}
+
+fn writeIniBytes(bytes: []const u8, out_buf: []u8) ?usize {
+    if (bytes.len > out_buf.len) return null;
+    @memcpy(out_buf[0..bytes.len], bytes);
+    return bytes.len;
+}
+
+fn writeIniSlice(bytes: []const u8, out_buf: []u8, w: usize) ?usize {
+    if (bytes.len > out_buf.len - w) return null;
+    @memcpy(out_buf[w..][0..bytes.len], bytes);
+    return w + bytes.len;
+}
+
+/// Replaces the matched key line at [start, nl_end) of `content`: same key
+/// spelling and terminator, new value — or nothing when deleting.
+fn replaceIniLine(content: []const u8, start: usize, nl_end: usize, raw: []const u8, key_name: []const u8, value: ?[]const u8, out_buf: []u8) ?usize {
+    _ = key_name;
+    var w: usize = 0;
+    w = writeIniSlice(content[0..start], out_buf, w) orelse return null;
+    if (value) |v| {
+        // Keep the original line's key spelling and its terminator bytes.
+        const eq = std.mem.findScalar(u8, raw, '=') orelse return null;
+        w = writeIniSlice(raw[0 .. eq + 1], out_buf, w) orelse return null;
+        w = writeIniSlice(v, out_buf, w) orelse return null;
+        if (std.mem.endsWith(u8, raw, "\r\n")) {
+            w = writeIniSlice("\r\n", out_buf, w) orelse return null;
+        } else if (std.mem.endsWith(u8, raw, "\n")) {
+            w = writeIniSlice("\n", out_buf, w) orelse return null;
+        }
+    }
+    w = writeIniSlice(content[nl_end..], out_buf, w) orelse return null;
+    return w;
+}
+
+/// Inserts `key=value\n` at `insert_at` (section end), or copies content
+/// unchanged when deleting an absent key.
+fn appendIniKey(content: []const u8, insert_at: usize, key_name: []const u8, value: ?[]const u8, out_buf: []u8) ?usize {
+    if (value == null) return writeIniBytes(content, out_buf);
+    var w: usize = 0;
+    w = writeIniSlice(content[0..insert_at], out_buf, w) orelse return null;
+    if (w > 0 and out_buf[w - 1] != '\n') w = writeIniSlice("\n", out_buf, w) orelse return null;
+    w = writeIniSlice(key_name, out_buf, w) orelse return null;
+    w = writeIniSlice("=", out_buf, w) orelse return null;
+    w = writeIniSlice(value.?, out_buf, w) orelse return null;
+    w = writeIniSlice("\n", out_buf, w) orelse return null;
+    w = writeIniSlice(content[insert_at..], out_buf, w) orelse return null;
+    return w;
+}
+
+/// Writes `section`/`key`/`value` (null value deletes the key) into the
+/// INI file `lpFileName`, creating it when absent. Returns Win32 success
+/// (1) or 0 with last error set. Re-running the same write converges on
+/// the same bytes (`upsertIniValue`), and a write that finds the value
+/// already stored leaves the file untouched.
+fn writePrivateProfileValue(section: []const u8, key: []const u8, value: ?[]const u8, lpFileName: usize) i32 {
+    const host_io = @import("../host_io.zig");
+    const file_path_raw = trace.c_span(lpFileName);
+    if (file_path_raw.len == 0 or section.len == 0) return 0;
+
+    var content_buf: [16384]u8 = undefined;
+    var content_len: usize = 0;
+    var exists = false;
+    const read_fd = host_io.open(file_path_raw, host_io.O_RDONLY, 0);
+    if (read_fd >= 0) {
+        exists = true;
+        const file = host_io.fileFromFd(read_fd);
+        defer file.close(runtime.io());
+        content_len = file.readPositionalAll(runtime.io(), &content_buf, 0) catch |err| {
+            log.err("KERNEL32: WritePrivateProfileString: cannot read '{s}': {}", .{ file_path_raw, err });
+            return 0;
+        };
+    }
+    const content = content_buf[0..content_len];
+
+    var out_buf: [16384]u8 = undefined;
+    const out_len = upsertIniValue(content, section, key, value, &out_buf) orelse return 0;
+    if (exists and out_len == content_len and std.mem.eql(u8, out_buf[0..out_len], content)) {
+        return 1; // Already stored: a retry changes nothing, file included.
+    }
+
+    const fd = host_io.open(file_path_raw, host_io.O_RDWR | host_io.O_CREAT | host_io.O_TRUNC, 0o666);
+    if (fd < 0) return 0;
+    const file = host_io.fileFromFd(fd);
+    defer file.close(runtime.io());
+    host_io.writeAllToFile(file, out_buf[0..out_len]) catch |err| {
+        log.err("KERNEL32: WritePrivateProfileString: cannot write '{s}': {}", .{ file_path_raw, err });
+        return 0;
+    };
+    return 1;
+}
+
 /// Copies a string into the specified section of an initialization file.
-/// Implementation status: No-op fallback
+/// Implementation status: Partially implemented (upsert over the host file; a null key deletes the section's keys, still unsupported)
 pub fn stub_WritePrivateProfileStringA(lpAppName: usize, lpKeyName: usize, lpString: usize, lpFileName: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpAppName;
-    _ = lpKeyName;
-    _ = lpString;
-    _ = lpFileName;
-    return 1; // Success
+    if (lpAppName == 0 or lpFileName == 0) return 0;
+    const section = trace.c_span(lpAppName);
+    const value: ?[]const u8 = if (lpString == 0) null else trace.c_span(lpString);
+    if (lpKeyName == 0) return 0; // Section-wide delete: not supported.
+    const key = trace.c_span(lpKeyName);
+    const rc = writePrivateProfileValue(section, key, value, lpFileName);
+    if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileStringA('{s}', '{s}', file='{s}') -> {d}\n", .{ section, key, trace.c_span(lpFileName), rc });
+    return rc;
 }
 
 /// Copies a string into the specified section of an initialization file (Unicode version).
-/// Implementation status: No-op fallback
+/// Implementation status: Partially implemented (wraps the ANSI version)
 pub fn stub_WritePrivateProfileStringW(lpAppName: usize, lpKeyName: usize, lpString: usize, lpFileName: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpAppName;
-    _ = lpKeyName;
-    _ = lpString;
-    _ = lpFileName;
-    if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileStringW\n", .{});
-    return 1; // Success
+    if (lpAppName == 0 or lpFileName == 0) return 0;
+    var sec_buf: [256]u8 = undefined;
+    var key_buf: [256]u8 = undefined;
+    var str_buf: [1024]u8 = undefined;
+    var fname_buf: [512]u8 = undefined;
+    const section = wideToNarrow(lpAppName, &sec_buf);
+    if (lpKeyName == 0) return 0;
+    const key = wideToNarrow(lpKeyName, &key_buf);
+    const value: ?[]const u8 = if (lpString == 0) null else wideToNarrow(lpString, &str_buf);
+    _ = wideToNarrow(lpFileName, &fname_buf);
+    const rc = writePrivateProfileValue(section, key, value, @intFromPtr(&fname_buf));
+    if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileStringW('{s}', '{s}') -> {d}\n", .{ section, key, rc });
+    return rc;
 }
 
 fn wideToNarrow(wide_ptr: usize, buf: []u8) []const u8 {
@@ -289,6 +455,56 @@ pub fn GetPrivateProfileStringW(lpAppName: usize, lpKeyName: usize, lpDefault: u
 
     out[0] = 0;
     return 0;
+}
+
+test "upsertIniValue: writing the same key twice converges on one line" {
+    var buf: [256]u8 = undefined;
+    var buf2: [256]u8 = undefined;
+    const once_len = upsertIniValue("[Setup]\nOld=1\n[Other]\nx=y\n", "Setup", "Old", "2", &buf).?;
+    const once = buf[0..once_len];
+    try std.testing.expectEqualStrings("[Setup]\nOld=2\n[Other]\nx=y\n", once);
+    // Second execution of the same write: identical bytes, no second line.
+    const twice_len = upsertIniValue(once, "Setup", "Old", "2", &buf2).?;
+    try std.testing.expectEqualStrings(once, buf2[0..twice_len]);
+    // A new key lands at its section end, and re-running that also converges.
+    const add_len = upsertIniValue(once, "Setup", "New", "3", &buf2).?;
+    try std.testing.expectEqualStrings("[Setup]\nOld=2\nNew=3\n[Other]\nx=y\n", buf2[0..add_len]);
+    const added = buf2[0..add_len];
+    const add2_len = upsertIniValue(added, "Setup", "New", "3", &buf).?;
+    try std.testing.expectEqualStrings(added, buf[0..add2_len]);
+    // A new section appends once; a null value deletes the key line only.
+    const sec_len = upsertIniValue("[Setup]\nOld=2\n[Other]\nx=y\n", "Fresh", "k", "v", &buf2).?;
+    try std.testing.expectEqualStrings("[Setup]\nOld=2\n[Other]\nx=y\n[Fresh]\nk=v\n", buf2[0..sec_len]);
+    const del_len = upsertIniValue("[Setup]\nOld=2\n[Other]\nx=y\n", "Setup", "Old", null, &buf).?;
+    try std.testing.expectEqualStrings("[Setup]\n[Other]\nx=y\n", buf[0..del_len]);
+    const del2_len = upsertIniValue(buf[0..del_len], "Setup", "Old", null, &buf2).?;
+    try std.testing.expectEqualStrings(buf[0..del_len], buf2[0..del2_len]);
+}
+
+test "WritePrivateProfileStringA: rerun stores same value once" {
+    const path_utils = @import("../../path_utils.zig");
+    var saved_dir: [1024]u8 = undefined;
+    @memcpy(saved_dir[0..path_utils.current_directory_len], path_utils.current_directory[0..path_utils.current_directory_len]);
+    const saved_len = path_utils.current_directory_len;
+    defer {
+        @memcpy(path_utils.current_directory[0..saved_len], saved_dir[0..saved_len]);
+        path_utils.current_directory_len = saved_len;
+    }
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = runtime.io();
+    try tmp.dir.writeFile(io, .{ .sub_path = "zine.ini", .data = "[Setup]\nOld=1\n" });
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(io, &dir_buf);
+    path_utils.setCurrentDirectory(dir_buf[0..dir_len]);
+
+    const fname = "zine.ini\x00";
+    try std.testing.expectEqual(@as(i32, 1), stub_WritePrivateProfileStringA(@intFromPtr("Setup".ptr), @intFromPtr("Old".ptr), @intFromPtr("2".ptr), @intFromPtr(fname.ptr)));
+    try std.testing.expectEqual(@as(i32, 1), stub_WritePrivateProfileStringA(@intFromPtr("Setup".ptr), @intFromPtr("Old".ptr), @intFromPtr("2".ptr), @intFromPtr(fname.ptr)));
+    const got = try tmp.dir.readFileAlloc(io, "zine.ini", std.testing.allocator, .unlimited);
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings("[Setup]\nOld=2\n", got);
 }
 
 /// Retrieves a string from the specified section in the Win.ini file.
