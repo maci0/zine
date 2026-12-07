@@ -38,6 +38,10 @@ promise between versions, so a breaking change takes the next minor.
 
 ### Unreleased
 
+#### Breaking changes
+
+- Building now requires Zig 0.17.1. Install it from https://ziglang.org/download/; the gate refuses 0.17.0.
+
 ### 0.10.0 (2026-11-13)
 
 #### Fixed
@@ -795,7 +799,7 @@ command table, and pull-request expectations.
 
 ## Build
 
-Requires [Zig 0.17.0](https://ziglang.org/download/); the gate requires that
+Requires [Zig 0.17.1](https://ziglang.org/download/); the gate requires that
 exact version. Builds are safe by
 default; add `-Doptimize=debug` for a debugging loop. Every build except
 `-Doptimize=debug` strips debug info: unstripped DWARF records the checkout
@@ -1039,7 +1043,7 @@ checking log-level validation.
 ### Before opening a pull request
 
 Run from the repository root on x86_64 Linux with 32-bit executable support.
-Besides Zig 0.17.0, the CI checks require Bash, Git, ShellCheck, `node` (for
+Besides Zig 0.17.1, the CI checks require Bash, Git, ShellCheck, `node` (for
 `check_web`), `sed`, `awk`, `cmp`, `readelf`, `grep`, `diff`, and GNU coreutils
 (including `timeout`, `find` and `sort`). Zig fetches the pinned TOML
 dependency on the first build; no

@@ -60,14 +60,7 @@ pub fn memcpy(dest: [*]u8, src: [*]const u8, count: usize) callconv(.c) [*]u8 {
 }
 
 pub fn memmove(dest: [*]u8, src: [*]const u8, count: usize) callconv(.c) [*]u8 {
-    if (count == 0) return dest;
-    const d = dest[0..count];
-    const s = src[0..count];
-    if (@intFromPtr(dest) < @intFromPtr(src)) {
-        std.mem.copyForwards(u8, d, s);
-    } else if (@intFromPtr(dest) > @intFromPtr(src)) {
-        std.mem.copyBackwards(u8, d, s);
-    }
+    @memmove(dest[0..count], src[0..count]);
     return dest;
 }
 

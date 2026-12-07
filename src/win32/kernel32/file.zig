@@ -1749,10 +1749,10 @@ test "guest view writeback failure reports the error and releases the view" {
     // The view is gone whatever the writeback did, so its slot is available
     // again and a guest that hits a permanent flush failure cannot fill the
     // table and deny itself every later mapping.
-    try std.testing.expect(std.mem.indexOfScalar(usize, &view_addrs, address) == null);
+    try std.testing.expect(std.mem.findScalar(usize, &view_addrs, address) == null);
     const retry_address = MapViewOfFileEx(mapping, 2, 0, 0, 8, 0);
     try std.testing.expect(retry_address != 0);
-    const vi = std.mem.indexOfScalar(usize, &view_addrs, retry_address) orelse return error.TestUnexpectedResult;
+    const vi = std.mem.findScalar(usize, &view_addrs, retry_address) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(usize, 8), view_sizes[vi]);
     @memcpy(backing[retry_address - memory.base_addr ..][0..8], "modified");
     view_fds[vi] = @intCast(writable.handle);

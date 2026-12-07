@@ -98,8 +98,8 @@ fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize,
             const rest = std.mem.trimStart(u8, line, " \t");
             if (!std.mem.startsWith(u8, rest, "test \"")) continue;
             total += 1;
-            if (std.mem.indexOf(u8, rest, filter) != null or
-                std.mem.indexOf(u8, dotted, filter) != null)
+            if (std.mem.find(u8, rest, filter) != null or
+                std.mem.find(u8, dotted, filter) != null)
             {
                 matched += 1;
             }
@@ -204,9 +204,9 @@ fn addNativeExe(
             .flags = &fltk_bridge_cxx_flags,
         });
         exe.root_module.addIncludePath(b.path("src/gui"));
-        exe.root_module.addSystemIncludePath(.{ .cwd_relative = fltk_include_dir });
-        exe.root_module.addLibraryPath(.{ .cwd_relative = fltk_lib_dir });
-        exe.root_module.addLibraryPath(.{ .cwd_relative = "/usr/lib" });
+        exe.root_module.addSystemIncludePath(b.graph.cwdRelativePath(fltk_include_dir));
+        exe.root_module.addLibraryPath(b.graph.cwdRelativePath(fltk_lib_dir));
+        exe.root_module.addLibraryPath(b.graph.cwdRelativePath("/usr/lib"));
         exe.root_module.linkSystemLibrary("fltk", .{});
         exe.root_module.linkSystemLibrary("fltk_images", .{});
         exe.root_module.linkSystemLibrary("X11", .{});
@@ -299,7 +299,7 @@ fn rewriteReference(allocator: std.mem.Allocator, content: []const u8, reference
 }
 
 fn replaceAll(allocator: std.mem.Allocator, content: []const u8, needle: []const u8, replacement: []const u8) ![]const u8 {
-    if (std.mem.indexOf(u8, content, needle) == null) return content;
+    if (std.mem.find(u8, content, needle) == null) return content;
     return std.mem.replaceOwned(u8, allocator, content, needle, replacement);
 }
 
@@ -393,14 +393,14 @@ const sbom_vanjs_sha256 = "8070c4c7934b98ce80bd7aa604d98877cef2236c695a1e3203b5c
 /// agree, and the inventory is what tells a consumer whether it does.
 fn addSbom(b: *std.Build) void {
     const zon = @embedFile("build.zig.zon");
-    if (std.mem.indexOf(u8, zon, sbom_toml_commit) == null) {
+    if (std.mem.find(u8, zon, sbom_toml_commit) == null) {
         std.log.err("build.zig.zon no longer pins zig-toml at {s}; update sbom_toml_commit and the SBOM in build.zig", .{sbom_toml_commit});
         @panic("SBOM dependency pin is stale");
     }
     // The package id in the manifest hash carries the dependency's own version
     // ("toml-0.3.0-<multihash>"), so the pin and the version are both read
     // from the manifest rather than from the fetched tree.
-    if (std.mem.indexOf(u8, zon, "toml-" ++ sbom_toml_version ++ "-") == null) {
+    if (std.mem.find(u8, zon, "toml-" ++ sbom_toml_version ++ "-") == null) {
         std.log.err("build.zig.zon no longer resolves zig-toml {s}; update sbom_toml_version and the SBOM in build.zig", .{sbom_toml_version});
         @panic("SBOM dependency version is stale");
     }
@@ -555,7 +555,7 @@ pub fn build(b: *std.Build) void {
         // The include and library paths below are hardcoded to the Debian
         // layout, so name the missing packages instead of failing later with a
         // C compiler error.
-        b.dependOnDirectoryMetadata(.{ .cwd_relative = fltk_include_dir });
+        b.dependOnDirectoryMetadata(b.graph.cwdRelativePath(fltk_include_dir));
         std.Io.Dir.accessAbsolute(b.graph.io, fltk_include_dir, .{}) catch {
             std.log.err("FLTK headers not found in {s}. Install the system FLTK 1.3 packages: " ++
                 "libfltk1.3-dev libx11-dev libxext-dev libxft-dev libfontconfig1-dev " ++
@@ -591,7 +591,7 @@ pub fn build(b: *std.Build) void {
                 const cli_test = b.addSystemCommand(&.{"bash"});
                 cli_test.addFileArg(b.path("tests/test_cli.sh"));
                 cli_test.addArgs(&.{ "zine " ++ package_version, "wasmtime", "run" });
-                cli_test.addArtifactArg(wasm_lib);
+                cli_test.addArtifactArg2(wasm_lib, .{});
                 cli_test_step.dependOn(&cli_test.step);
             } else if (!build_all) {
                 // Asking for wasm64 (or wasm32 + jit_host) alone means the CLI
@@ -609,7 +609,7 @@ pub fn build(b: *std.Build) void {
             const cli_test = b.addSystemCommand(&.{"bash"});
             cli_test.addFileArg(b.path("tests/test_cli.sh"));
             cli_test.addArg("zine " ++ package_version);
-            cli_test.addArtifactArg(exe);
+            cli_test.addArtifactArg2(exe, .{});
             cli_test_step.dependOn(&cli_test.step);
 
             // Only add run step for the default (x86) target
@@ -752,7 +752,7 @@ pub fn build(b: *std.Build) void {
         });
         // The system linker does not add Zig compiler-rt (including stack probes).
         host_obj.bundle_compiler_rt = true;
-        const wasmer = b.addTranslateC(.{ .root_source_file = .{ .cwd_relative = "/usr/include/wasmer.h" }, .target = b.graph.host, .optimize = optimize });
+        const wasmer = b.addTranslateC(.{ .root_source_file = b.graph.cwdRelativePath("/usr/include/wasmer.h"), .target = b.graph.host, .optimize = optimize });
         host_obj.root_module.addImport("wasmer", wasmer.createModule());
         host_obj.root_module.link_libc = true;
         // wasmer's pkg-config has stale build-machine paths (-L/build/.wasmer/lib
@@ -760,11 +760,11 @@ pub fn build(b: *std.Build) void {
         // object — lld then fails on the missing library dir. The object only
         // needs the header (wasmer.h lives in /usr/include); the final link with
         // -lwasmer happens in the cc step below.
-        host_obj.root_module.addSystemIncludePath(.{ .cwd_relative = "/usr/include" });
+        host_obj.root_module.addSystemIncludePath(b.graph.cwdRelativePath("/usr/include"));
 
         const host_link = b.addSystemCommand(&.{ "cc", "-o" });
-        const host_out = host_link.addOutputFileArg("zine-host");
-        host_link.addArtifactArg(host_obj);
+        const host_out = host_link.addOutputFileArg2("zine-host", .{});
+        host_link.addArtifactArg2(host_obj, .{});
         host_link.addArgs(&.{ "-lwasmer", "-lc" });
         const install_host = b.addInstallFileWithDir(host_out, .{ .custom = "bin" }, "zine-host");
         install_host.step.dependOn(&host_link.step);
@@ -868,7 +868,7 @@ pub fn build(b: *std.Build) void {
         .flags = &fltk_bridge_cxx_flags,
     });
     cxx_check.root_module.addIncludePath(b.path("src/gui"));
-    cxx_check.root_module.addSystemIncludePath(.{ .cwd_relative = fltk_include_dir });
+    cxx_check.root_module.addSystemIncludePath(b.graph.cwdRelativePath(fltk_include_dir));
     cxx_check.root_module.link_libc = true;
     cxx_check.root_module.link_libcpp = true;
     check_cxx_step.dependOn(&fmt_check.step);

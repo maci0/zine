@@ -15,7 +15,7 @@ pub fn print(comptime fmt: []const u8, args: anytype) void {
     if (!enable_tracing) return;
     // Format into a local buffer to strip trailing newlines before
     // emitting through log (which appends its own).
-    const s = std.fmt.bufPrint(&trace_buf, fmt, args) catch {
+    const s = std.mem.print(&trace_buf, fmt, args) catch {
         std.debug.print("TRACE BUFFER TOO SMALL OR ERROR\n", .{});
         return;
     };

@@ -19,7 +19,7 @@ Contains constants and enums defining the binary structure of WASM.
 
 ### 2. Bytecode Emitter (`emitter.zig`)
 Provides binary serialization utilities required for generating a standard `.wasm` module.
-- **`Buffer`**: A wrapper around `std.ArrayListUnmanaged(u8)` to accumulate bytecode reliably.
+- **`Buffer`**: A wrapper around `std.ArrayList(u8)` to accumulate bytecode reliably.
 - **LEB128 Encoders**: Functions to encode unsigned (`appendUleb128`) and signed (`appendIleb128`) integers, which WebAssembly uses for most immediate values.
 - **`WasmModule`**: Manages the construction of the final WASM binary by tracking distinct sections (Type, Import, Func, Export, Code) and writing them out with proper sizes. Every emitted module imports its memory from `"env"`, so the Import section is load-bearing, not optional.
 

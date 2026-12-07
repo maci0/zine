@@ -79,7 +79,7 @@ fn emitPadded(buf: [*]u8, oi: usize, max: usize, width: usize, pad_char: u8, lef
 /// %f of a non-negative magnitude, with C's "always keep the point under #"
 /// rule handled by the caller-visible `alt` flag.
 fn formatFixed(mag: f64, prec: usize, alt: bool, out: []u8) []u8 {
-    const s = std.fmt.bufPrint(out, "{d:.[1]}", .{ mag, @as(u8, @intCast(@min(prec, 20))) }) catch return out[0..0];
+    const s = std.mem.print(out, "{d:.[1]}", .{ mag, @as(u8, @intCast(@min(prec, 20))) }) catch return out[0..0];
     if (alt and prec == 0 and s.len == 1 and s[0] != 'n' and s[0] != 'i') {
         out[1] = '.';
         return out[0..2];
@@ -89,7 +89,7 @@ fn formatFixed(mag: f64, prec: usize, alt: bool, out: []u8) []u8 {
 
 /// Splits "d.dddde[-]k" into its mantissa and exponent parts.
 fn splitSci(s: []const u8) struct { mant: []const u8, exp: i32 } {
-    const at = std.mem.lastIndexOfScalar(u8, s, 'e') orelse std.mem.lastIndexOfScalar(u8, s, 'E') orelse return .{ .mant = s, .exp = 0 };
+    const at = std.mem.findScalarLast(u8, s, 'e') orelse std.mem.findScalarLast(u8, s, 'E') orelse return .{ .mant = s, .exp = 0 };
     return .{
         .mant = s[0..at],
         .exp = std.fmt.parseInt(i32, s[at + 1 ..], 10) catch 0,
@@ -100,7 +100,7 @@ fn splitSci(s: []const u8) struct { mant: []const u8, exp: i32 } {
 /// two digits, which is what C prints and what Zig's `{e}` does not.
 fn formatSci(mag: f64, prec: usize, upper: bool, alt: bool, out: []u8) []u8 {
     var nb: [64]u8 = undefined;
-    const s = std.fmt.bufPrint(&nb, "{e:.[1]}", .{ mag, @as(u8, @intCast(@min(prec, 20))) }) catch return out[0..0];
+    const s = std.mem.print(&nb, "{e:.[1]}", .{ mag, @as(u8, @intCast(@min(prec, 20))) }) catch return out[0..0];
     const parts = splitSci(s);
     var mant = parts.mant;
     if (alt and prec == 0 and mant.len == 1) {
@@ -116,7 +116,7 @@ fn formatSci(mag: f64, prec: usize, upper: bool, alt: bool, out: []u8) []u8 {
     out[o] = if (parts.exp < 0) '-' else '+';
     o += 1;
     const exp_abs: u32 = @intCast(if (parts.exp < 0) -parts.exp else parts.exp);
-    o += (std.fmt.bufPrint(out[o..], "{d}", .{exp_abs}) catch return out[0..o]).len;
+    o += (std.mem.print(out[o..], "{d}", .{exp_abs}) catch return out[0..o]).len;
     if (exp_abs < 10) {
         // Two exponent digits minimum; inserting one shifts the rest right.
         var i = o;
@@ -132,7 +132,7 @@ fn formatSci(mag: f64, prec: usize, upper: bool, alt: bool, out: []u8) []u8 {
 fn formatGeneral(mag: f64, prec_in: usize, upper: bool, alt: bool, out: []u8) []u8 {
     const p: usize = if (prec_in == 0) 1 else prec_in;
     var nb: [64]u8 = undefined;
-    const probe = std.fmt.bufPrint(&nb, "{e:.[1]}", .{ mag, @as(u8, @intCast(@min(p - 1, 20))) }) catch return out[0..0];
+    const probe = std.mem.print(&nb, "{e:.[1]}", .{ mag, @as(u8, @intCast(@min(p - 1, 20))) }) catch return out[0..0];
     const exp = splitSci(probe).exp;
     var text: []u8 = undefined;
     if (exp < -4 or exp >= @as(i32, @intCast(p)))
@@ -144,9 +144,9 @@ fn formatGeneral(mag: f64, prec_in: usize, upper: bool, alt: bool, out: []u8) []
     if (alt) return text;
     // Strip trailing fractional zeros, then a bare trailing point. In the
     // exponent form they sit before the 'e'.
-    const at_e = std.mem.indexOfAny(u8, text, "eE") orelse text.len;
+    const at_e = std.mem.findAny(u8, text, "eE") orelse text.len;
     var mant_end = at_e;
-    if (std.mem.indexOfScalar(u8, text[0..mant_end], '.') != null) {
+    if (std.mem.findScalar(u8, text[0..mant_end], '.') != null) {
         while (mant_end > 0 and text[mant_end - 1] == '0') mant_end -= 1;
         if (mant_end > 0 and text[mant_end - 1] == '.') mant_end -= 1;
     }
@@ -227,7 +227,7 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
             if (c == 's') {
                 if (args[ai] >= 0x10000) {
                     const s = @as([*:0]const u8, @ptrFromInt(trace.addr(args[ai])));
-                    const len = std.mem.indexOfScalar(u8, s[0..4096], 0) orelse 0;
+                    const len = std.mem.findScalar(u8, s[0..4096], 0) orelse 0;
                     oi = emitPadded(buf, oi, max, width, pad_char, left, null, s[0..len]);
                 }
                 ai += 1;
@@ -246,7 +246,7 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
                 // A negative value prints its magnitude, so the sign lands
                 // where the field expects it rather than inside the digits.
                 const mag: u32 = if (v < 0) @as(u32, @bitCast(~@as(u32, @bitCast(v)) +% 1)) else @as(u32, @bitCast(v));
-                oi = emitPadded(buf, oi, max, width, pad_char, left, sign, std.fmt.bufPrint(&nb, "{d}", .{mag}) catch "");
+                oi = emitPadded(buf, oi, max, width, pad_char, left, sign, std.mem.print(&nb, "{d}", .{mag}) catch "");
             } else if (c == 'x' or c == 'X' or c == 'p') {
                 const v = args[ai];
                 ai += 1;
@@ -254,9 +254,9 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
                 var prefix: []const u8 = "";
                 if (c != 'p' and alt and v != 0) prefix = if (c == 'x') "0x" else "0X";
                 const ns = if (c == 'X')
-                    std.fmt.bufPrint(&nb, "{X}", .{v}) catch ""
+                    std.mem.print(&nb, "{X}", .{v}) catch ""
                 else
-                    std.fmt.bufPrint(&nb, "{x}", .{v}) catch "";
+                    std.mem.print(&nb, "{x}", .{v}) catch "";
                 var pb: [34]u8 = undefined;
                 @memcpy(pb[0..prefix.len], prefix);
                 @memcpy(pb[prefix.len .. prefix.len + ns.len], ns);
@@ -266,7 +266,7 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
                 ai += 1;
                 var nb: [32]u8 = undefined;
                 const sign: ?u8 = if (force_sign) '+' else if (space_sign) ' ' else null;
-                oi = emitPadded(buf, oi, max, width, pad_char, left, sign, std.fmt.bufPrint(&nb, "{d}", .{v}) catch "");
+                oi = emitPadded(buf, oi, max, width, pad_char, left, sign, std.mem.print(&nb, "{d}", .{v}) catch "");
             } else if (c == 'c') {
                 if (oi < max - 1) {
                     buf[oi] = @as(u8, @truncate(args[ai]));
@@ -601,7 +601,7 @@ fn swscanf_impl(input: [*:0]const u16, fmt: [*:0]const u16, ap: usize) i32 {
 /// terminating. Format handling downstream is single-byte, matching the rest of
 /// this module's wide support.
 fn narrowWide(w: [*]const u16, buf: *[4096]u8) [*:0]const u8 {
-    const w_len = std.mem.indexOfScalar(u16, w[0..4096], 0) orelse 4096;
+    const w_len = std.mem.findScalar(u16, w[0..4096], 0) orelse 4096;
     const copy_len = @min(w_len, 4095);
     for (0..copy_len) |i| {
         buf[i] = @truncate(w[i]);

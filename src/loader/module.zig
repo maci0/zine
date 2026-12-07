@@ -580,7 +580,7 @@ pub fn findResourceByNameInImage(image: []const u8, res_dir_rva: u32, resource_t
 pub fn stringAtInImage(image: []const u8, rva: u32) ?[]const u8 {
     if (rva >= image.len) return null;
     const rest = image[rva..];
-    const end = std.mem.indexOfScalar(u8, rest, 0) orelse return null;
+    const end = std.mem.findScalar(u8, rest, 0) orelse return null;
     return rest[0..end];
 }
 

@@ -12,7 +12,7 @@ pub const Buffer = struct {
     /// The allocator used for the buffer's backing storage.
     allocator: std.mem.Allocator,
     /// The raw bytes currently in the buffer.
-    bytes: std.ArrayListUnmanaged(u8),
+    bytes: std.ArrayList(u8),
 
     /// Initializes a new, empty Buffer.
     pub fn init(allocator: std.mem.Allocator) Buffer {

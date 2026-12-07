@@ -624,7 +624,7 @@ fn localToken(op: wasm.Opcode, index: u32) Token {
 /// Split an emitted body into one token per opcode, dropping the immediates of
 /// `i32.const` and the local index of the local.* opcodes so a constant or a
 /// local number cannot be mistaken for an operation.
-fn decodeTokens(bytes: []const u8, out: *std.ArrayListUnmanaged(Token)) !void {
+fn decodeTokens(bytes: []const u8, out: *std.ArrayList(Token)) !void {
     var i: usize = 0;
     while (i < bytes.len) {
         const op = bytes[i];
@@ -663,7 +663,7 @@ fn decodeTokens(bytes: []const u8, out: *std.ArrayListUnmanaged(Token)) !void {
 }
 
 fn expectTokens(expected: []const Token, bytes: []const u8) !void {
-    var actual: std.ArrayListUnmanaged(Token) = .empty;
+    var actual: std.ArrayList(Token) = .empty;
     defer actual.deinit(std.testing.allocator);
     try decodeTokens(bytes, &actual);
     try std.testing.expectEqualSlices(Token, expected, actual.items);

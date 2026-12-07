@@ -98,7 +98,7 @@ pub fn main(init: std.process.Init) !void {
 
     var target_exe_opt: ?[]const u8 = null;
     var argv0_opt: ?[]const u8 = null;
-    var app_args: std.ArrayListUnmanaged(?[*:0]u8) = .empty;
+    var app_args: std.ArrayList(?[*:0]u8) = .empty;
     var use_interpreter = false;
     var use_jit = false;
     var no_gui = false;
@@ -257,7 +257,7 @@ pub fn main(init: std.process.Init) !void {
         }
         if (!end_of_options and target_exe_opt == null and arg.len > 1 and arg[0] == '-') {
             var err_buf: [512]u8 = undefined;
-            const msg = std.fmt.bufPrint(&err_buf, "Error: unknown option '{s}'.\nTry 'zine --help' for more information.\n", .{arg}) catch "Error: unknown option.\n";
+            const msg = std.mem.print(&err_buf, "Error: unknown option '{s}'.\nTry 'zine --help' for more information.\n", .{arg}) catch "Error: unknown option.\n";
             std.debug.print("{s}", .{msg});
             clispec.usageExit();
         }
@@ -322,14 +322,14 @@ pub fn main(init: std.process.Init) !void {
         bat_env_opt = try BatEnv.init(allocator);
         var bat_env = &bat_env_opt.?;
 
-        var bat_args: std.ArrayListUnmanaged([]const u8) = .empty;
+        var bat_args: std.ArrayList([]const u8) = .empty;
         for (app_args.items) |arg| {
             if (arg) |a| try bat_args.append(allocator, std.mem.span(a));
         }
 
         const bat_command = bat_env.parseFile(target_exe, bat_args.items) catch |err| {
             var err_buf: [512]u8 = undefined;
-            const msg = std.fmt.bufPrint(&err_buf, "Error: cannot open batch file '{s}' ({s}).\n", .{ target_exe, @errorName(err) }) catch "Error: cannot open batch file.\n";
+            const msg = std.mem.print(&err_buf, "Error: cannot open batch file '{s}' ({s}).\n", .{ target_exe, @errorName(err) }) catch "Error: cannot open batch file.\n";
             std.debug.print("{s}", .{msg});
             std.process.exit(1);
         };
@@ -360,7 +360,7 @@ pub fn main(init: std.process.Init) !void {
     }
 
     // Search paths: CWD + the target's directory + BAT PATH or host PATH
-    var extra_paths: std.ArrayListUnmanaged([]const u8) = .empty;
+    var extra_paths: std.ArrayList([]const u8) = .empty;
     defer {
         for (extra_paths.items) |p| allocator.free(p);
         extra_paths.deinit(allocator);

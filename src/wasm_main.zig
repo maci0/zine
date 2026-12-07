@@ -63,7 +63,7 @@ fn parseJitMaxEip(val: []const u8) u32 {
     }
     return std.fmt.parseInt(u32, val, 0) catch {
         var err_buf: [512]u8 = undefined;
-        const msg = std.fmt.bufPrint(&err_buf, "Error: --jit-max-eip requires a u32 value (decimal or 0x-prefixed hex), got '{s}'.\nTry 'zine --help' for more information.\n", .{val}) catch "Error: --jit-max-eip requires a u32 value.\nTry 'zine --help' for more information.\n";
+        const msg = std.mem.print(&err_buf, "Error: --jit-max-eip requires a u32 value (decimal or 0x-prefixed hex), got '{s}'.\nTry 'zine --help' for more information.\n", .{val}) catch "Error: --jit-max-eip requires a u32 value.\nTry 'zine --help' for more information.\n";
         std.debug.print("{s}", .{msg});
         std.process.exit(2);
     };
@@ -80,7 +80,7 @@ pub fn main(init: std.process.Init) !void {
 
     var target_exe_opt: ?[]const u8 = null;
     var argv0_opt: ?[]const u8 = null;
-    var app_args: std.ArrayListUnmanaged(?[*:0]u8) = .empty;
+    var app_args: std.ArrayList(?[*:0]u8) = .empty;
     var use_jit = false;
     var jit_max_eip: u32 = 0xFFFFFFFF;
     var end_of_options = false;
@@ -239,7 +239,7 @@ pub fn main(init: std.process.Init) !void {
         }
         if (!end_of_options and target_exe_opt == null and arg.len > 1 and arg[0] == '-') {
             var err_buf: [512]u8 = undefined;
-            const msg = std.fmt.bufPrint(&err_buf, "Error: unknown option '{s}'.\nTry 'zine --help' for more information.\n", .{arg}) catch "Error: unknown option.\n";
+            const msg = std.mem.print(&err_buf, "Error: unknown option '{s}'.\nTry 'zine --help' for more information.\n", .{arg}) catch "Error: unknown option.\n";
             std.debug.print("{s}", .{msg});
             std.process.exit(2);
         }
@@ -269,7 +269,7 @@ pub fn main(init: std.process.Init) !void {
             const is_posix_path = blk: {
                 if (arg.len <= 2 or arg[0] != '/') break :blk false;
                 const rest = arg[1..];
-                const next_slash = std.mem.indexOfScalar(u8, rest, '/') orelse break :blk false;
+                const next_slash = std.mem.findScalar(u8, rest, '/') orelse break :blk false;
                 // First path component must be >= 3 chars to distinguish from
                 // MSVC options like /Fo, /Fe, /I, /O1, /Ob, /Od, /Zi, etc.
                 break :blk next_slash >= 3;
@@ -279,8 +279,8 @@ pub fn main(init: std.process.Init) !void {
             const opt_value_colon = blk: {
                 if (arg.len <= 2 or arg[0] != '/') break :blk null;
                 const rest = arg[1..];
-                const colon = std.mem.indexOfScalar(u8, rest, ':') orelse break :blk null;
-                const next_slash = std.mem.indexOfScalar(u8, rest, '/') orelse rest.len;
+                const colon = std.mem.findScalar(u8, rest, ':') orelse break :blk null;
+                const next_slash = std.mem.findScalar(u8, rest, '/') orelse rest.len;
                 break :blk if (colon < next_slash) colon + 1 else null;
             };
             if (opt_value_colon) |colon_idx| {
@@ -560,7 +560,7 @@ pub fn main(init: std.process.Init) !void {
     // Pass through host environment variables to the guest.
     // Convert path-valued env vars (INCLUDE, LIB, PATH, TMP, TEMP) to Win32 style.
     {
-        var env_list: std.ArrayListUnmanaged(?[*:0]u8) = .empty;
+        var env_list: std.ArrayList(?[*:0]u8) = .empty;
         const env_map_ptr: ?*std.process.Environ.Map = init.environ_map;
         if (env_map_ptr) |env_map| {
             var it = env_map.iterator();
@@ -734,8 +734,8 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
 
     // If cmdname is a bare name without path separators, try to
     // find it in the main PE's directory (e.g. CL.EXE spawning "c1").
-    if (exe_path.len > 0 and std.mem.indexOfScalar(u8, exe_path, '/') == null and
-        std.mem.indexOfScalar(u8, exe_path, '\\') == null)
+    if (exe_path.len > 0 and std.mem.findScalar(u8, exe_path, '/') == null and
+        std.mem.findScalar(u8, exe_path, '\\') == null)
     {
         if (runtime.main_exe_dir_len > 0) {
             const dir = runtime.main_exe_dir[0..runtime.main_exe_dir_len];
@@ -759,7 +759,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     // Collect argv strings from parent's guest memory (translate guest VAs).
     // argv_ptr is a guest VA pointing to a null-terminated array of guest VA
     // string pointers. Each must be translated through the parent's GuestMemory.
-    var arg_strings: std.ArrayListUnmanaged([]const u8) = .empty;
+    var arg_strings: std.ArrayList([]const u8) = .empty;
     if (argv_ptr != 0) {
         if (argv_ptr >= 0x10000) {
             const host_argv_addr = trace.addr(argv_ptr);
@@ -787,7 +787,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     const child_alloc = std.heap.page_allocator;
     var child_env = Environment.init(child_alloc);
     var child_buf: ?[]u8 = null;
-    var child_argv_ptrs: std.ArrayListUnmanaged(?[*:0]u8) = .empty;
+    var child_argv_ptrs: std.ArrayList(?[*:0]u8) = .empty;
 
     // The argv copies live in the parent's address space and must outlive
     // the defer that restores it; the child only reads them.

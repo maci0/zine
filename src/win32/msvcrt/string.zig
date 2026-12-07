@@ -118,7 +118,7 @@ pub fn strchr(s: [*:0]const u8, c: i32) callconv(.c) ?[*:0]const u8 {
     const target = @as(u8, @intCast(c & 0xFF));
     const span = std.mem.span(s);
     if (target == 0) return @ptrCast(s + span.len);
-    if (std.mem.indexOfScalar(u8, span, target)) |idx| return @ptrCast(s + idx);
+    if (std.mem.findScalar(u8, span, target)) |idx| return @ptrCast(s + idx);
     return null;
 }
 
@@ -126,7 +126,7 @@ pub fn strrchr(s: [*:0]const u8, c: i32) callconv(.c) ?[*:0]const u8 {
     const target = @as(u8, @intCast(c & 0xFF));
     const span = std.mem.span(s);
     if (target == 0) return @ptrCast(s + span.len);
-    if (std.mem.lastIndexOfScalar(u8, span, target)) |idx| return @ptrCast(s + idx);
+    if (std.mem.findScalarLast(u8, span, target)) |idx| return @ptrCast(s + idx);
     return null;
 }
 
@@ -134,19 +134,19 @@ pub fn strstr(haystack: [*:0]const u8, needle: [*:0]const u8) callconv(.c) ?[*:0
     const h = std.mem.span(haystack);
     const n = std.mem.span(needle);
     if (n.len == 0) return haystack;
-    if (std.mem.indexOf(u8, h, n)) |idx| return @ptrCast(haystack + idx);
+    if (std.mem.find(u8, h, n)) |idx| return @ptrCast(haystack + idx);
     return null;
 }
 
 pub fn strpbrk(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) ?[*]u8 {
     const sp1 = std.mem.span(s1);
     const sp2 = std.mem.span(s2);
-    if (std.mem.indexOfAny(u8, sp1, sp2)) |idx| return @ptrFromInt(@intFromPtr(s1) + idx);
+    if (std.mem.findAny(u8, sp1, sp2)) |idx| return @ptrFromInt(@intFromPtr(s1) + idx);
     return null;
 }
 
 pub fn strcspn(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) usize {
-    return std.mem.indexOfAny(u8, std.mem.span(s1), std.mem.span(s2)) orelse std.mem.span(s1).len;
+    return std.mem.findAny(u8, std.mem.span(s1), std.mem.span(s2)) orelse std.mem.span(s1).len;
 }
 
 pub fn strdup(s: [*:0]const u8) callconv(.c) ?[*:0]u8 {
@@ -161,7 +161,7 @@ pub fn strdup(s: [*:0]const u8) callconv(.c) ?[*:0]u8 {
 
 /// Implementation status: Partially implemented
 pub fn wcsdup(str: [*]const u16) callconv(.c) ?[*]u16 {
-    const len = std.mem.indexOfScalar(u16, str[0..65536], 0) orelse 0;
+    const len = std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
     const stub_common = @import("../shared.zig");
     const raw = stub_common.raw_alloc((len + 1) * 2) orelse return null;
     const ptr = @as([*]u16, @ptrCast(@alignCast(raw)));
@@ -283,13 +283,13 @@ pub fn atoi(str_ptr: usize) callconv(.c) i32 {
 
 /// --- Wide String ---
 pub fn wcslen(str: [*]const u16) callconv(.c) usize {
-    return std.mem.indexOfScalar(u16, str[0..65536], 0) orelse 0;
+    return std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
 }
 
 /// _wcsupr. Case mapping is the same one towupper applies, so a string
 /// uppercased here compares equal to one uppercased there.
 pub fn wcsupr(str: [*]u16) callconv(.c) [*]u16 {
-    const len = std.mem.indexOfScalar(u16, str[0..65536], 0) orelse 0;
+    const len = std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
     for (str[0..len]) |*ch| {
         ch.* = unicase.toUpper(ch.*);
     }
@@ -298,7 +298,7 @@ pub fn wcsupr(str: [*]u16) callconv(.c) [*]u16 {
 
 /// _wcslwr
 pub fn wcslwr(str: [*]u16) callconv(.c) [*]u16 {
-    const len = std.mem.indexOfScalar(u16, str[0..65536], 0) orelse 0;
+    const len = std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
     for (str[0..len]) |*ch| {
         ch.* = unicase.toLower(ch.*);
     }
@@ -366,23 +366,23 @@ pub fn wcsnicmp(s1: [*]const u16, s2: [*]const u16, count: usize) callconv(.c) i
 
 pub fn wcschr(str: [*]const u16, c: i32) callconv(.c) ?[*]const u16 {
     const target = @as(u16, @intCast(c & 0xFFFF));
-    const len = std.mem.indexOfScalar(u16, str[0..65536], 0) orelse 0;
+    const len = std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
     if (target == 0) return str + len;
-    if (std.mem.indexOfScalar(u16, str[0..len], target)) |idx| return str + idx;
+    if (std.mem.findScalar(u16, str[0..len], target)) |idx| return str + idx;
     return null;
 }
 
 pub fn wcsrchr(str: [*]const u16, c: i32) callconv(.c) ?[*]const u16 {
     const target = @as(u16, @intCast(c & 0xFFFF));
-    const len = std.mem.indexOfScalar(u16, str[0..65536], 0) orelse 0;
+    const len = std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
     if (target == 0) return str + len;
-    if (std.mem.lastIndexOfScalar(u16, str[0..len], target)) |idx| return str + idx;
+    if (std.mem.findScalarLast(u16, str[0..len], target)) |idx| return str + idx;
     return null;
 }
 
 pub fn wcsstr(haystack: [*]const u16, needle: [*]const u16) callconv(.c) ?[*]const u16 {
-    const h_len = std.mem.indexOfScalar(u16, haystack[0..65536], 0) orelse 0;
-    const n_len = std.mem.indexOfScalar(u16, needle[0..65536], 0) orelse 0;
+    const h_len = std.mem.findScalar(u16, haystack[0..65536], 0) orelse 0;
+    const n_len = std.mem.findScalar(u16, needle[0..65536], 0) orelse 0;
     if (n_len == 0) return haystack;
     if (h_len < n_len) return null;
     var i: usize = 0;
@@ -741,7 +741,7 @@ pub fn strtok(str: ?[*:0]u8, delim: ?[*:0]const u8) callconv(.c) ?[*:0]u8 {
 
     // Skip leading delimiters
     var start: usize = 0;
-    while (start < s.len and std.mem.indexOfScalar(u8, d, s[start]) != null) : (start += 1) {}
+    while (start < s.len and std.mem.findScalar(u8, d, s[start]) != null) : (start += 1) {}
 
     if (start == s.len) {
         strtok_state = null;
@@ -750,7 +750,7 @@ pub fn strtok(str: ?[*:0]u8, delim: ?[*:0]const u8) callconv(.c) ?[*:0]u8 {
 
     // Find next delimiter
     var end = start;
-    while (end < s.len and std.mem.indexOfScalar(u8, d, s[end]) == null) : (end += 1) {}
+    while (end < s.len and std.mem.findScalar(u8, d, s[end]) == null) : (end += 1) {}
 
     if (end < s.len) {
         s[end] = 0;

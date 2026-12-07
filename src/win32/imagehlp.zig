@@ -78,7 +78,7 @@ fn appendMsType(code: u8, out: []u8, wp: *usize) bool {
 /// unrecognized is returned verbatim so callers still get the decorated text.
 fn demangleMsName(name: []const u8, out: *[1024]u8) []const u8 {
     if (name.len < 4 or name[0] != '?') return name;
-    const sep = std.mem.indexOfPos(u8, name, 1, "@@") orelse return name;
+    const sep = std.mem.findPos(u8, name, 1, "@@") orelse return name;
     const qualified = name[1..sep];
     const sig = name[sep + 2 ..];
     if (sig.len < 2) return name;
@@ -93,7 +93,7 @@ fn demangleMsName(name: []const u8, out: *[1024]u8) []const u8 {
     };
 
     // Leaf component of a qualified name (last '@'-separated piece).
-    const leaf = if (std.mem.lastIndexOfScalar(u8, qualified, '@')) |at| qualified[at + 1 ..] else qualified;
+    const leaf = if (std.mem.findScalarLast(u8, qualified, '@')) |at| qualified[at + 1 ..] else qualified;
 
     // Collect the parameter list (with commas) into a scratch area.
     var params_buf: [512]u8 = undefined;

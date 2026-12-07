@@ -111,7 +111,7 @@ pub const BatEnv = struct {
                     continue;
                 }
 
-                if (std.mem.indexOfScalarPos(u8, input, i + 1, '%')) |end_idx| {
+                if (std.mem.findScalarPos(u8, input, i + 1, '%')) |end_idx| {
                     const var_name = input[i + 1 .. end_idx];
                     var found = false;
 
@@ -180,7 +180,7 @@ pub const BatEnv = struct {
         const lead: []const u8 = if (parent_dir.len > 0 and parent_dir[0] == '/') "C:" else "C:\\";
         const total = lead.len + parent_dir.len;
         if (total > buf.len) return error.NameTooLong;
-        const out = std.fmt.bufPrint(buf[0..total], "{s}{s}", .{ lead, parent_dir }) catch return error.NameTooLong;
+        const out = std.mem.print(buf[0..total], "{s}{s}", .{ lead, parent_dir }) catch return error.NameTooLong;
         std.mem.replaceScalar(u8, out, '/', '\\');
         return self.allocator.dupe(u8, out);
     }
@@ -200,7 +200,7 @@ pub const BatEnv = struct {
             // launcher would. Carrying the rest of the line on would put a
             // NUL inside an argument and silently truncate it.
             const unterminated = std.mem.trim(u8, raw_line, " \r\t");
-            const line = unterminated[0 .. std.mem.indexOfScalar(u8, unterminated, 0) orelse unterminated.len];
+            const line = unterminated[0 .. std.mem.findScalar(u8, unterminated, 0) orelse unterminated.len];
             if (line.len == 0) continue;
 
             if (std.ascii.startsWithIgnoreCase(line, "@echo ")) continue;
@@ -223,13 +223,13 @@ pub const BatEnv = struct {
                 }
 
                 if (cmd_line.len > 0 and cmd_line[0] == '"') {
-                    if (std.mem.indexOfScalarPos(u8, cmd_line, 1, '"')) |quote_end| {
+                    if (std.mem.findScalarPos(u8, cmd_line, 1, '"')) |quote_end| {
                         const lhs = cmd_line[1..quote_end];
                         const rest1 = std.mem.trimStart(u8, cmd_line[quote_end + 1 ..], " \t");
                         if (std.ascii.startsWithIgnoreCase(rest1, "==")) {
                             const rest2 = std.mem.trimStart(u8, rest1[2..], " \t");
                             if (rest2.len > 0 and rest2[0] == '"') {
-                                if (std.mem.indexOfScalarPos(u8, rest2, 1, '"')) |quote2_end| {
+                                if (std.mem.findScalarPos(u8, rest2, 1, '"')) |quote2_end| {
                                     const rhs = rest2[1..quote2_end];
                                     const cond_met = std.ascii.eqlIgnoreCase(lhs, rhs);
                                     if (cond_met != is_not) {
@@ -246,7 +246,7 @@ pub const BatEnv = struct {
 
             if (std.ascii.startsWithIgnoreCase(cmd_line, "set ")) {
                 const assign = std.mem.trimStart(u8, cmd_line[4..], " \t");
-                if (std.mem.indexOfScalar(u8, assign, '=')) |eq_idx| {
+                if (std.mem.findScalar(u8, assign, '=')) |eq_idx| {
                     const key = std.mem.trim(u8, assign[0..eq_idx], " \t");
                     const val = std.mem.trim(u8, assign[eq_idx + 1 ..], " \t");
 
@@ -260,7 +260,7 @@ pub const BatEnv = struct {
                 var call_target = std.mem.trimStart(u8, cmd_line[5..], " \t");
                 if (call_target.len == 0) continue;
                 if (call_target[0] == '"') {
-                    if (std.mem.indexOfScalarPos(u8, call_target, 1, '"')) |q| {
+                    if (std.mem.findScalarPos(u8, call_target, 1, '"')) |q| {
                         call_target = call_target[1..q];
                     }
                 }

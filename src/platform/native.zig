@@ -240,7 +240,7 @@ const guest_stack_bytes: usize = 8 * 1024 * 1024;
 /// A `/proc/self/maps` line is "start-end perms offset dev inode path"; the
 /// path may contain spaces, so only the first two fields are parsed.
 fn parseStackMapping(line: []const u8, result: *StackBounds) bool {
-    if (std.mem.indexOf(u8, line, "[stack]") == null) return false;
+    if (std.mem.find(u8, line, "[stack]") == null) return false;
     var fields = std.mem.tokenizeScalar(u8, line, ' ');
     const range = fields.next() orelse return false;
     var range_it = std.mem.splitScalar(u8, range, '-');
@@ -290,7 +290,7 @@ fn findStackMapping(reader: anytype, buf: []u8) ?StackBounds {
         }
 
         // Keep the trailing partial line for the next chunk.
-        const last_nl = std.mem.lastIndexOfScalar(u8, window[0..total], '\n') orelse {
+        const last_nl = std.mem.findScalarLast(u8, window[0..total], '\n') orelse {
             carry_len = @min(total, carry.len);
             @memcpy(carry[0..carry_len], window[0..carry_len]);
             continue;

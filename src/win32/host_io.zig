@@ -283,12 +283,7 @@ pub fn getFullPath(rel_path: []const u8, buf: []u8) usize {
         pos += 1;
     }
     if (pos >= buf.len or rel_path.len >= buf.len - pos) return 0;
-    const dest = buf[pos..][0..rel_path.len];
-    if (@intFromPtr(dest.ptr) > @intFromPtr(rel_path.ptr)) {
-        std.mem.copyBackwards(u8, dest, rel_path);
-    } else {
-        std.mem.copyForwards(u8, dest, rel_path);
-    }
+    @memmove(buf[pos..][0..rel_path.len], rel_path);
     @memcpy(buf[0..pos], cwd_buf[0..pos]);
     pos += rel_path.len;
 

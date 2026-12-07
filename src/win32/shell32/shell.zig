@@ -206,7 +206,7 @@ pub fn ShellAboutW(hWnd: usize, szApp: usize, szOtherStuff: usize, hIcon: usize)
     const extra = if (szOtherStuff != 0) window.wideToUtf8(szOtherStuff) else "";
 
     var buf: [1024]u8 = undefined;
-    const text = std.fmt.bufPrint(
+    const text = std.mem.print(
         &buf,
         "{s}\n" ++
             "{s}" ++
@@ -225,7 +225,7 @@ pub fn ShellAboutW(hWnd: usize, szApp: usize, szOtherStuff: usize, hIcon: usize)
     ) catch app_name;
 
     var title_buf: [128]u8 = undefined;
-    const title = std.fmt.bufPrint(&title_buf, "About {s}", .{app_name}) catch "About";
+    const title = std.mem.print(&title_buf, "About {s}", .{app_name}) catch "About";
 
     renderer.showMessageBox(title, text);
     return 1;

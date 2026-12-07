@@ -196,7 +196,7 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
         } else {
             const disabled = (it.flags & (MF_GRAYED | MF_DISABLED)) != 0;
             const checked = (it.flags & MF_CHECKED) != 0;
-            const written = std.fmt.bufPrint(&item_json, "{{\"id\":{d},\"text\":\"", .{it.id}) catch return 0;
+            const written = std.mem.print(&item_json, "{{\"id\":{d},\"text\":\"", .{it.id}) catch return 0;
             item_len = written.len;
             // JSON-escape the item text
             for (it.text[0..it.len]) |c| {
@@ -238,7 +238,7 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
                     },
                 }
             }
-            const tail = std.fmt.bufPrint(item_json[item_len..], "\",\"disabled\":{s},\"checked\":{s}}}", .{ if (disabled) "true" else "false", if (checked) "true" else "false" }) catch return 0;
+            const tail = std.mem.print(item_json[item_len..], "\",\"disabled\":{s},\"checked\":{s}}}", .{ if (disabled) "true" else "false", if (checked) "true" else "false" }) catch return 0;
             item_len += tail.len;
         }
         if (idx > 0) {

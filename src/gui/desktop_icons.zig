@@ -12,7 +12,7 @@ const renderer = @import("renderer.zig");
 /// Builds the `desktop_icons` message for the current Desktop directory.
 /// The caller owns the returned bytes and frees them with `allocator`.
 pub fn build(allocator: std.mem.Allocator) ![]const u8 {
-    var json: std.ArrayListUnmanaged(u8) = .empty;
+    var json: std.ArrayList(u8) = .empty;
     json.appendSlice(allocator, "{\"type\":\"desktop_icons\",\"items\":[") catch return error.OutOfMemory;
     errdefer json.deinit(allocator);
 
@@ -72,7 +72,7 @@ pub fn build(allocator: std.mem.Allocator) ![]const u8 {
 fn extractExeIconBase64(allocator: std.mem.Allocator, filename: []const u8) ?[]const u8 {
     // Build path to the exe
     var path_buf: [512]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buf, "drive_c/Desktop/{s}", .{filename}) catch return null;
+    const path = std.mem.print(&path_buf, "drive_c/Desktop/{s}", .{filename}) catch return null;
 
     // Read the file into memory
     const file = std.Io.Dir.cwd().openFile(runtime.io(), path, .{}) catch return null;

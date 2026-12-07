@@ -76,7 +76,7 @@ pub fn registerAllStubs(environment: *Environment, not_implemented_addr: usize) 
         if (std.process.executableDirPath(runtime.io(), &dll_path_buf)) |self_dir_len| {
             const self_dir = dll_path_buf[0..self_dir_len];
             var buf: [std.fs.max_path_bytes]u8 = undefined;
-            const dll_dir = std.fmt.bufPrint(&buf, "{s}/dll", .{self_dir}) catch self_dir;
+            const dll_dir = std.mem.print(&buf, "{s}/dll", .{self_dir}) catch self_dir;
             try environment.registry.addSearchPath(dll_dir);
         } else |_| {
             // No executable path to derive a DLL directory from; external
@@ -191,9 +191,9 @@ pub fn setupSearchPaths(
 }
 
 /// Build a list of search paths from the host PATH environment variable.
-pub fn getHostPathDirs(allocator: std.mem.Allocator) !std.ArrayListUnmanaged([]const u8) {
+pub fn getHostPathDirs(allocator: std.mem.Allocator) !std.ArrayList([]const u8) {
     const path_utils = @import("path_utils.zig");
-    var dirs: std.ArrayListUnmanaged([]const u8) = .empty;
+    var dirs: std.ArrayList([]const u8) = .empty;
     // A PATH that cannot be read is not the same as a PATH that is not set: a
     // read failure here would otherwise yield an empty search path and make
     // every later module miss look like a missing file. A genuinely unset PATH
@@ -242,7 +242,7 @@ pub fn getHostPathDirs(allocator: std.mem.Allocator) !std.ArrayListUnmanaged([]c
 }
 
 /// Free a list from getHostPathDirs, including each path it owns.
-pub fn freeHostPathDirs(allocator: std.mem.Allocator, dirs: *std.ArrayListUnmanaged([]const u8)) void {
+pub fn freeHostPathDirs(allocator: std.mem.Allocator, dirs: *std.ArrayList([]const u8)) void {
     for (dirs.items) |d| allocator.free(d);
     dirs.deinit(allocator);
 }
@@ -262,7 +262,7 @@ pub fn resolveAllImports(environment: *Environment, allocator: std.mem.Allocator
 
         // A copy: resolving a module's imports appends to the load order, and
         // the slice must not change under this pass.
-        var pending: std.ArrayListUnmanaged(*Module) = .empty;
+        var pending: std.ArrayList(*Module) = .empty;
         defer pending.deinit(allocator);
         try pending.appendSlice(allocator, to_resolve);
 

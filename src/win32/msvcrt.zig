@@ -66,7 +66,7 @@ pub var msvcrt_mbctype: [257]u8 = @as([257]u8, @splat(0));
 /// case-insensitive, so overrides match names ignoring case.
 pub const EnvVar = struct { key: []const u8, val: []const u8, deleted: bool = false };
 /// List of environment variables.
-pub var msvcrt_env_vars: std.ArrayListUnmanaged(EnvVar) = .empty;
+pub var msvcrt_env_vars: std.ArrayList(EnvVar) = .empty;
 
 /// The first entry a delete emptied: it keeps its slot but has no name, so a
 /// later set or delete of any name cannot match it and would append a second
