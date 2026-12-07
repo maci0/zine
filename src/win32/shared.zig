@@ -279,11 +279,21 @@ const env_cache_cap = 16;
 var env_cache: [env_cache_cap]EnvCacheEntry = undefined;
 var env_cache_len: usize = 0;
 var env_cache_next: usize = 0;
+/// Guards the cache table above: getenv/putenv/SetEnvironmentVariableA run
+/// on any guest thread, and an unsynchronized insert is check-then-act on
+/// `env_cache_len` — two threads both claim the same slot and one entry
+/// overwrites the other. Held only for table ops; the raw_alloc copy is made
+/// before taking it (thread-safe via heap_mutex) so no alloc happens under it
+/// except the eviction raw_free, whose lock order (cache -> heap) already
+/// holds elsewhere and never inverts.
+var env_cache_mutex: runtime.Mutex = .{};
 
 /// Drops the cached copy of `name`, if any. putenv and SetEnvironmentVariableA
 /// must call this: the cached pointer would otherwise keep answering with the
 /// value it replaced.
 pub fn invalidateEnvCache(name: []const u8) void {
+    env_cache_mutex.lock();
+    defer env_cache_mutex.unlock();
     var i: usize = 0;
     while (i < env_cache_len) : (i += 1) {
         if (!std.ascii.eqlIgnoreCase(env_cache[i].name, name)) continue;
@@ -298,6 +308,8 @@ pub fn invalidateEnvCache(name: []const u8) void {
 }
 
 pub fn cachedEnv(name: []const u8) ?[*:0]u8 {
+    env_cache_mutex.lock();
+    defer env_cache_mutex.unlock();
     for (env_cache[0..env_cache_len]) |entry| {
         if (std.ascii.eqlIgnoreCase(entry.name, name)) return entry.value;
     }
@@ -311,6 +323,8 @@ pub fn cacheEnv(name: []const u8, value: []const u8) ?[*:0]u8 {
     @memcpy(ptr[0..value.len], value);
     ptr[value.len] = 0;
 
+    env_cache_mutex.lock();
+    defer env_cache_mutex.unlock();
     const slot = if (env_cache_len < env_cache_cap) blk: {
         const i = env_cache_len;
         env_cache_len += 1;

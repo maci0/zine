@@ -75,6 +75,11 @@ pub const EnvVar = struct { key: []const u8, val: []const u8, deleted: bool = fa
 /// and deletes of already-stored names still work (they need no new slot).
 pub const max_env_vars = 4096;
 pub var msvcrt_env_vars: std.ArrayList(EnvVar) = .empty;
+/// Guards `msvcrt_env_vars`: getenv reads it by value while putenv/
+/// SetEnvironmentVariableA update entries in place and may `append`
+/// (reallocating the backing store) from another guest thread. Unsynchronized,
+/// a reader iterates freed storage and two writers both append over one slot.
+pub var env_vars_mutex = @import("../runtime.zig").Mutex{};
 
 /// The first entry a delete emptied: it keeps its slot but has no name, so a
 /// later set or delete of any name cannot match it and would append a second
@@ -93,6 +98,8 @@ pub fn takeEnvTombstone(vars: []EnvVar) ?*EnvVar {
 /// tombstones the matching entry (or appends one) so it shadows any inherited
 /// value. Returns false on allocation failure.
 pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
+    env_vars_mutex.lock();
+    defer env_vars_mutex.unlock();
     if (value) |v| {
         for (msvcrt_env_vars.items) |*entry| {
             if (!text_utils.eqlIgnoreCaseName(entry.key, name)) continue;

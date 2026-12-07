@@ -5,6 +5,10 @@ const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const user32 = @import("../user32.zig");
 const w32cc = @import("../calling_convention.zig");
+/// Guards the popup-menu table, item-state table, and handle counter in
+/// this module: guest threads may call menu APIs concurrently, and each is
+/// check-then-insert on its count or a read-modify-write counter.
+var menu_mutex = @import("../../runtime.zig").Mutex{};
 
 pub fn stub_GetMenu(hWnd: usize) callconv(w32cc.WINAPI) usize {
     _ = hWnd;
@@ -55,7 +59,7 @@ const PopupMenu = struct {
 var popup_menus: [16]PopupMenu = undefined;
 var popup_menu_count: usize = 0;
 
-fn findPopupMenu(hMenu: usize) ?*PopupMenu {
+fn findPopupMenuLocked(hMenu: usize) ?*PopupMenu {
     var i: usize = popup_menu_count;
     while (i > 0) {
         i -= 1;
@@ -65,11 +69,23 @@ fn findPopupMenu(hMenu: usize) ?*PopupMenu {
     return null;
 }
 
+fn findPopupMenu(hMenu: usize) ?*PopupMenu {
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    return findPopupMenuLocked(hMenu);
+}
+
 /// Null when the table holds its 16 menus already. Handing back the last one
 /// instead would alias a new menu onto an unrelated one, and every item the
 /// guest appended to it would appear in the other menu.
 fn getOrCreatePopupMenu(hMenu: usize) ?*PopupMenu {
-    if (findPopupMenu(hMenu)) |pm| return pm;
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    return getOrCreatePopupMenuLocked(hMenu);
+}
+
+fn getOrCreatePopupMenuLocked(hMenu: usize) ?*PopupMenu {
+    if (findPopupMenuLocked(hMenu)) |pm| return pm;
     if (popup_menu_count < popup_menus.len) {
         const pm = &popup_menus[popup_menu_count];
         popup_menu_count += 1;
@@ -84,6 +100,8 @@ fn getOrCreatePopupMenu(hMenu: usize) ?*PopupMenu {
 /// DestroyMenu left the 16-entry table holding a dead handle forever, so a
 /// create/append/destroy loop exhausted it and later menus showed nothing.
 fn releasePopupMenu(hMenu: usize) void {
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
     var i: usize = popup_menu_count;
     while (i > 0) {
         i -= 1;
@@ -98,7 +116,9 @@ fn releasePopupMenu(hMenu: usize) void {
 }
 
 fn addPopupItem(hMenu: usize, id: i32, text: []const u8, flags: u32) bool {
-    const pm = getOrCreatePopupMenu(hMenu) orelse return false;
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    const pm = getOrCreatePopupMenuLocked(hMenu) orelse return false;
     if (pm.count >= pm.items.len) return false;
     const it = &pm.items[pm.count];
     pm.count += 1;
@@ -333,7 +353,7 @@ fn menuItemKey(hMenu: usize, uId: u32) MenuItemKey {
 /// Null when the table is full: the item then has no recorded state, which
 /// reads back as no flags set. Reusing a live slot instead would report one
 /// item's flags as another's.
-fn findOrAllocMenuSlot(key: MenuItemKey) ?*MenuItemState {
+fn findOrAllocMenuSlotLocked(key: MenuItemKey) ?*MenuItemState {
     // Find existing
     for (&menu_item_states) |*s| {
         if (s.used and s.key.hMenu == key.hMenu and s.key.uId == key.uId) return s;
@@ -350,11 +370,19 @@ fn findOrAllocMenuSlot(key: MenuItemKey) ?*MenuItemState {
     return null;
 }
 
+fn findOrAllocMenuSlot(key: MenuItemKey) ?*MenuItemState {
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    return findOrAllocMenuSlotLocked(key);
+}
+
 pub fn CheckMenuItem(hMenu: usize, uIDCheckItem: u32, uCheck: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("USER32: CheckMenuItem(menu={X}, item={d}, check={x})\n", .{ hMenu, uIDCheckItem, uCheck });
     const MF_CHECKED: u32 = 0x0008;
     const key = menuItemKey(hMenu, uIDCheckItem);
-    const slot = findOrAllocMenuSlot(key) orelse return 0;
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    const slot = findOrAllocMenuSlotLocked(key) orelse return 0;
     const prev = slot.flags & MF_CHECKED;
     if ((uCheck & MF_CHECKED) != 0) {
         slot.flags |= MF_CHECKED;
@@ -367,15 +395,13 @@ pub fn CheckMenuItem(hMenu: usize, uIDCheckItem: u32, uCheck: u32) callconv(w32c
 var next_menu_handle: usize = 0x00001000;
 
 pub fn CreateMenu() callconv(w32cc.WINAPI) usize {
-    const handle = next_menu_handle;
-    next_menu_handle += 1;
+    const handle = @atomicRmw(usize, &next_menu_handle, .Add, 1, .monotonic);
     if (trace.enable_tracing) trace.print("USER32: CreateMenu() -> 0x{X}\n", .{handle});
     return handle;
 }
 
 pub fn CreatePopupMenu() callconv(w32cc.WINAPI) usize {
-    const handle = next_menu_handle;
-    next_menu_handle += 1;
+    const handle = @atomicRmw(usize, &next_menu_handle, .Add, 1, .monotonic);
     if (trace.enable_tracing) trace.print("USER32: CreatePopupMenu() -> 0x{X}\n", .{handle});
     return handle;
 }
@@ -384,7 +410,9 @@ pub fn EnableMenuItem(hMenu: usize, uIDEnableItem: u32, uEnable: u32) callconv(w
     const MF_GRAYED: u32 = 0x0001;
     const MF_DISABLED: u32 = 0x0002;
     const key = menuItemKey(hMenu, uIDEnableItem);
-    const slot = findOrAllocMenuSlot(key) orelse return 0;
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    const slot = findOrAllocMenuSlotLocked(key) orelse return 0;
     const prev: i32 = @bitCast(slot.flags & (MF_GRAYED | MF_DISABLED));
     // Clear old enable state, set new
     slot.flags &= ~(MF_GRAYED | MF_DISABLED);
@@ -425,6 +453,8 @@ pub fn GetMenuState(hMenu: usize, uId: u32, uFlags: u32) callconv(w32cc.WINAPI) 
     _ = uFlags;
     const key = menuItemKey(hMenu, uId);
     if (trace.enable_tracing) trace.print("USER32: GetMenuState(menu={X}, id={d})\n", .{ hMenu, uId });
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
     for (&menu_item_states) |*s| {
         if (s.used and s.key.hMenu == key.hMenu and s.key.uId == key.uId) return s.flags;
     }

@@ -373,8 +373,7 @@ var next_dialog_hwnd: usize = DIALOG_HWND;
 pub fn CreateDialogParamA(hInstance: usize, lpTemplateName: usize, hWndParent: usize, lpDialogFunc: usize, dwInitParam: usize) callconv(w32cc.WINAPI) usize {
     _ = hWndParent;
 
-    const dialog_hwnd = next_dialog_hwnd;
-    next_dialog_hwnd += 1;
+    const dialog_hwnd = @atomicRmw(usize, &next_dialog_hwnd, .Add, 1, .monotonic);
 
     if (trace.enable_tracing) trace.print("USER32: CreateDialogParamA(dlgproc={x}, template={x}) -> hwnd={x}\n", .{ lpDialogFunc, lpTemplateName, dialog_hwnd });
 
