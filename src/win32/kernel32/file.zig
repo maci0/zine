@@ -1887,6 +1887,26 @@ pub fn stub_OpenFile(lpFileName: usize, lpReOpenBuff: usize, uStyle: u32) callco
 // Tests
 // -------------------------------------------------------------------------
 
+test "pipe and dup set close-on-exec so children do not inherit guest fds" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const fds = try platform.pipe();
+    defer host_io.closeFile(host_io.fileFromFd(fds[0]));
+    defer host_io.closeFile(host_io.fileFromFd(fds[1]));
+    for (fds) |fd| {
+        const flags_rc = std.os.linux.fcntl(fd, std.os.linux.F.GETFD, 0);
+        const flags: isize = @bitCast(flags_rc);
+        try std.testing.expect(flags >= 0);
+        try std.testing.expect(flags & std.os.linux.FD_CLOEXEC != 0);
+    }
+    const dup_fd = try platform.dup(fds[0]);
+    defer host_io.closeFile(host_io.fileFromFd(dup_fd));
+    const dup_flags_rc = std.os.linux.fcntl(dup_fd, std.os.linux.F.GETFD, 0);
+    const dup_flags: isize = @bitCast(dup_flags_rc);
+    try std.testing.expect(dup_flags >= 0);
+    try std.testing.expect(dup_flags & std.os.linux.FD_CLOEXEC != 0);
+}
+
 test "FlushFileBuffers reports native sync failures" {
     if (comptime !platform.is_native) return error.SkipZigTest;
     const saved_error = kernel32_error.GetLastError();

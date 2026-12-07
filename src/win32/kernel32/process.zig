@@ -1775,7 +1775,34 @@ pub fn stub_TerminateProcess(hProcess: usize, uExitCode: u32) callconv(w32cc.WIN
     if (comptime platform.is_native) {
         if (getChildProc(hProcess)) |cp| {
             if (cp.exitCode() == null) {
-                if (cp.child) |*child| child.kill(runtime.io());
+                if (cp.child) |*child| {
+                    if (child.id) |pid| {
+                        // Child.kill sends SIGTERM then blocks in waitpid:
+                        // a child that ignores SIGTERM hangs this guest
+                        // thread forever, holding the slot and the process.
+                        // Escalate to SIGKILL (uncatchable) on a short grace
+                        // so TerminateProcess always reaps, as on Windows.
+                        _ = std.os.linux.kill(pid, std.os.linux.SIG.TERM);
+                        var spins: usize = 0;
+                        while (spins < 100) : (spins += 1) {
+                            var wait_status: i32 = 0;
+                            const wrc = std.os.linux.waitpid(pid, &wait_status, std.os.linux.W.NOHANG);
+                            if (std.os.linux.errno(wrc) == .SUCCESS and wrc != 0) {
+                                child.id = null;
+                                break;
+                            }
+                            if (std.os.linux.errno(wrc) == .CHILD) {
+                                child.id = null;
+                                break;
+                            }
+                            platform.sleep(1 * std.time.ns_per_ms);
+                        }
+                        if (child.id != null) {
+                            _ = std.os.linux.kill(pid, std.os.linux.SIG.KILL);
+                            _ = child.wait(runtime.io()) catch {};
+                        }
+                    }
+                }
                 cp.setExitCode(uExitCode);
             }
             return 1;
@@ -2149,6 +2176,63 @@ test "reapExitedChildren records exit codes of finished children" {
 
     // A reaped entry is evictable again.
     try std.testing.expect(allocChildProc(testDummyChild()) != null);
+}
+
+test "TerminateProcess kills a child that ignores SIGTERM" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+
+    const saved_procs = child_procs;
+    defer child_procs = saved_procs;
+    child_procs = @as([max_child_procs]ChildProc, @splat(.{}));
+
+    const fork_rc = std.os.linux.fork();
+    const pid_signed: isize = @bitCast(fork_rc);
+    if (pid_signed < 0) return error.SkipZigTest;
+    if (pid_signed == 0) {
+        // Child: ignore SIGTERM, then sleep until killed. TerminateProcess
+        // must escalate to SIGKILL or its blocking wait never returns.
+        const ign = struct {
+            fn handler(_: std.os.linux.SIG) callconv(.c) void {}
+        }.handler;
+        std.posix.sigaction(std.posix.SIG.TERM, &.{
+            .handler = .{ .handler = ign },
+            .mask = std.posix.sigemptyset(),
+            .flags = std.posix.SA.RESTART,
+        }, null);
+        while (true) platform.sleep(10 * std.time.ns_per_ms);
+    }
+    const pid: i32 = @intCast(pid_signed);
+    defer {
+        // Cleanup if the assertion failed before the kill landed.
+        _ = std.os.linux.kill(pid, std.os.linux.SIG.KILL);
+        var st: i32 = 0;
+        _ = std.os.linux.waitpid(@intCast(pid), &st, 0);
+    }
+
+    child_procs[0] = .{
+        .handle = 0xCA000002,
+        .child = .{
+            .id = pid,
+            .thread_handle = {},
+            .stdin = null,
+            .stdout = null,
+            .stderr = null,
+            .request_resource_usage_statistics = false,
+        },
+        .exit_code = std.atomic.Value(u32).init(child_still_running),
+    };
+
+    // Give the child a moment to install its SIGTERM handler.
+    platform.sleep(50 * std.time.ns_per_ms);
+    try std.testing.expectEqual(@as(i32, 1), stub_TerminateProcess(0xCA000002, 42));
+    try std.testing.expectEqual(@as(?u32, 42), child_procs[0].exitCode());
+
+    // The child must be gone (reaped), not merely signalled: waitpid from
+    // here fails with ECHILD because TerminateProcess already collected it.
+    var wait_status: i32 = 0;
+    const wrc = std.os.linux.waitpid(@intCast(pid), &wait_status, std.os.linux.W.NOHANG);
+    try std.testing.expectEqual(std.os.linux.E.CHILD, std.os.linux.errno(wrc));
 }
 
 test "closeThreadHandle releases finished entries and reserves running ones" {
