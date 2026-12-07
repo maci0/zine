@@ -14,7 +14,7 @@ Windows, BSD, or Alpine/musl-native claim, so do not rely on it there.
 ## What works
 
 - Full MSVC 6.0 toolchain: CL.EXE, LINK.EXE, RC.EXE, NMAKE.EXE, and 17 more utilities run to completion
-- 616 unit tests pass (1 skipped, 617 total) on the host with `zig build test`; the gate in
+- 671 unit tests pass (1 skipped, 672 total) on the host with `zig build test`; the gate in
   `tests/check.sh` adds the CLI suites on native x86 and x86_64
 - 158/128 integration checks on native/WASM, 20 FLTK smoke tests (these need guest
   binaries and are not part of `tests/check.sh`)
@@ -100,6 +100,7 @@ promise between versions, so a breaking change takes the next minor.
 - The SBOM's FLTK entry now names the exact version the found headers declare (read from `FL_MAJOR_VERSION`/`FL_MINOR_VERSION`/`FL_PATCH_VERSION` at configure, as CI's pinned `1.3.8` here) instead of the `1.3` series alone, carries the SPDX `LGPL-2.0-or-later` id scanners key on beside the static-linking `LicenseRef`, and the `zig-toml` entry carries `build.zig.zon`'s Zig content hash as its SHA-256 hash; the `-Dhost` Wasmer entry stays versionless and `NOASSERTION`, because the preflighted header records neither in-tree.
 - The web UI's own notices now carry Zine's mark: `--zine-accent` (the green bar already in `favicon.svg`/`exe.svg`/`gb.svg`) stamps the status line as a left slab and the Start button under the flag, so host chrome reads as Zine's rather than as a stock Win2K window. Guest windows keep the era tokens untouched. The host's waiting and connection lines speak in the era's voice ("Zine is connecting…", "Please wait…") in place of the generic web "Loading...".
 - Host dialogs (message boxes and the common dialogs) now wear the same `--zine-accent` slab on their title bar, so a Zine-owned prompt reads as Zine's at a glance while a guest dialog keeps the untouched era bar; the served icons' caption highlight follows `--sys-title-grad` instead of the classic gradient end the CSS darkened for contrast, and the document's theme color is the active caption navy with Open Graph/Twitter cards naming the favicon window.
+- The launch notice now ends in the same ellipsis character as the connecting and waiting lines, so no host message trails three dots; the Places Bar state tints are tokens beside the bar gradient instead of bare rgba values in the item rules, and the FLTK progress fill takes the era navy through fl_rgb_color instead of a packed literal marked approximate.
 
 - The web UI document now preloads its deferred scripts, so discovery no longer waits until the end of the body; the file-dialog toolbar and Places icons carry `width`/`height` matching their rendered size; and canvas `mousemove`/`touchmove` forwards are coalesced to one send per animation frame instead of a layout read and a socket write per event.
 - Titlebar drags, window-edge resizes and viewport resizes in the web UI now read layout once per gesture or frame instead of per pointer event (the canvas fit no longer zeroes the canvas before measuring it), and `tests/gui_file_dialog.html` carries the elements `app.js` dereferences at load so the harness runs at all.

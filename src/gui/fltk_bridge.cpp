@@ -618,7 +618,10 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         p->value(0);
         p->box(FL_DOWN_BOX);
         p->color(FL_WHITE);
-        p->selection_color(0x0A246A00 | 0x24); /* ~FL_SELECTION_COLOR */
+        /* The era selection navy (0x0A246A), as set by FL_SELECTION_COLOR
+           in fltk_init, restated in packed RGBA: selection_color() takes
+           an Fl_Color index, not the rgb() form. */
+        p->selection_color(fl_rgb_color(0x0A, 0x24, 0x6A));
         wid = p;
     } else if (cls && strstr(cls, "msctls_statusbar32")) {
         /* Status bar: sunken box pinned to the bottom of the client area */

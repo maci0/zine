@@ -177,6 +177,12 @@ canvas                      { cursor: none; }
      */
 
     --sys-places-bar:    linear-gradient(to bottom, #39597F, #3A5F8A 30%, #39597F);
+    /* Places-bar item states, as tints of its white label and its black
+       shadow: the same mixes the item rules below spelled as bare rgba(). */
+    --sys-place-hover-border: rgba(255,255,255,0.4);
+    --sys-place-hover-bg:     rgba(255,255,255,0.12);
+    --sys-place-active-bg:    rgba(0,0,0,0.15);
+    --sys-place-active-shadow: rgba(0,0,0,0.2);
 }
 
 /* ===== Base ===== */
@@ -1616,14 +1622,14 @@ select.win2k-edit:disabled {
 }
 
 .comdlg-place-item:hover {
-    border-color: rgba(255,255,255,0.4);
-    background-color: rgba(255,255,255,0.12);
+    border-color: var(--sys-place-hover-border);
+    background-color: var(--sys-place-hover-bg);
 }
 
 .comdlg-place-item.active {
     border-color: var(--sys-dk-shadow);
-    background-color: rgba(0,0,0,0.15);
-    box-shadow: inset 1px 1px 0 rgba(0,0,0,0.2);
+    background-color: var(--sys-place-active-bg);
+    box-shadow: inset 1px 1px 0 var(--sys-place-active-shadow);
 }
 
 .comdlg-place-item svg {
