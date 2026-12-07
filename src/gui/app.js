@@ -1579,9 +1579,11 @@ function connect() {
                     const sendColor = () => {
                         const v = colorInput.value;
                         const r = parseInt(v.substr(1, 2), 16), g = parseInt(v.substr(3, 2), 16), b = parseInt(v.substr(5, 2), 16);
-                        if (ws && ws.readyState === WebSocket.OPEN) {
-                            ws.send(JSON.stringify({type: 'color_selected', color: (r << 16) | (g << 8) | b}));
+                        if (!ws || ws.readyState !== WebSocket.OPEN) {
+                            setStatus('Not connected. The color was not chosen.', true);
+                            return;
                         }
+                        ws.send(JSON.stringify({type: 'color_selected', color: (r << 16) | (g << 8) | b}));
                         closeDialog(true);
                     };
 
@@ -1592,9 +1594,11 @@ function connect() {
                             div({style: 'display:flex; justify-content:flex-end; gap:6px;'},
                                 button({class: 'win2k-button', 'data-dialog-default': '', onclick: sendColor}, 'OK'),
                                 button({class: 'win2k-button', onclick: () => {
-                                    if (ws && ws.readyState === WebSocket.OPEN) {
-                                        ws.send(JSON.stringify({type: 'color_selected', color: -1}));
+                                    if (!ws || ws.readyState !== WebSocket.OPEN) {
+                                        setStatus('Not connected. The dialog was not closed.', true);
+                                        return;
                                     }
+                                    ws.send(JSON.stringify({type: 'color_selected', color: -1}));
                                     closeDialog(true);
                                 }}, 'Cancel'))));
                     setDialogWidth(260);
@@ -2175,9 +2179,11 @@ function connect() {
                     });
 
                     function onOK() {
-                        if (ws && ws.readyState === WebSocket.OPEN) {
-                            ws.send(JSON.stringify({ type: 'font_chosen', face: selFont, size: selSize, bold: selBold, italic: selItalic }));
+                        if (!ws || ws.readyState !== WebSocket.OPEN) {
+                            setStatus('Not connected. The font was not chosen.', true);
+                            return;
                         }
+                        ws.send(JSON.stringify({ type: 'font_chosen', face: selFont, size: selSize, bold: selBold, italic: selItalic }));
                     }
 
                     updatePreview();
@@ -2247,9 +2253,11 @@ function connect() {
                             div({style: 'display:flex; justify-content:flex-end; gap:8px; margin-top:10px;'},
                                 button({class: 'win2k-button', style: 'min-width:73px;', 'data-dialog-default': '', onclick: () => {
                                     if (refreshRangeError()) return;
-                                    if (ws && ws.readyState === WebSocket.OPEN) {
-                                        ws.send(JSON.stringify({ type: 'print_chosen', from: fromPage, to: toPage, copies: copies }));
+                                    if (!ws || ws.readyState !== WebSocket.OPEN) {
+                                        setStatus('Not connected. The print settings were not sent.', true);
+                                        return;
                                     }
+                                    ws.send(JSON.stringify({ type: 'print_chosen', from: fromPage, to: toPage, copies: copies }));
                                 }}, 'Print'),
                                 button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel')))
                     );
@@ -2290,11 +2298,13 @@ function connect() {
                                 landscapeChk, label('Landscape')),
                             div({style: 'display:flex; justify-content:flex-end; gap:8px;'},
                                 button({class: 'win2k-button', style: 'min-width:73px;', 'data-dialog-default': '', onclick: () => {
-                                    if (ws && ws.readyState === WebSocket.OPEN) {
-                                        ws.send(JSON.stringify({ type: 'page_setup_chosen',
-                                            left: left, top: top, right: right, bottom: bottom,
-                                            paperW: paperW, paperH: paperH, orientation: orientation }));
+                                    if (!ws || ws.readyState !== WebSocket.OPEN) {
+                                        setStatus('Not connected. The page setup was not sent.', true);
+                                        return;
                                     }
+                                    ws.send(JSON.stringify({ type: 'page_setup_chosen',
+                                        left: left, top: top, right: right, bottom: bottom,
+                                        paperW: paperW, paperH: paperH, orientation: orientation }));
                                 }}, 'OK'),
                                 button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel')))
                     );
@@ -2316,20 +2326,22 @@ function connect() {
                         onchange: (e) => { matchCase = e.target.checked; }});
 
                     function sendFindAction(action) {
-                        if (ws && ws.readyState === 1) {
-                            ws.send(JSON.stringify({
-                                type: 'find_action', action: action,
-                                findText: findText, replaceText: replaceText,
-                                matchCase: matchCase, searchDown: searchDown
-                            }));
+                        if (!ws || ws.readyState !== 1) {
+                            setStatus('Not connected. The command was not sent.', true);
+                            return false;
                         }
+                        ws.send(JSON.stringify({
+                            type: 'find_action', action: action,
+                            findText: findText, replaceText: replaceText,
+                            matchCase: matchCase, searchDown: searchDown
+                        }));
+                        return true;
                     }
 
                     // The find dialog is the guest's, so closing it reports a
                     // close the way its own Cancel button does.
                     function closeFindDialog() {
-                        sendFindAction('close');
-                        hideDialog();
+                        if (sendFindAction('close')) hideDialog();
                     }
 
                     const replaceRow = isReplace ? div({style: 'display:flex; align-items:center; gap:8px; margin-bottom:8px;'},
