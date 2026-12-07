@@ -3,6 +3,7 @@ const std = @import("std");
 const trace = @import("../../trace.zig");
 const gdi32 = @import("../gdi32.zig");
 const kernel32_error = @import("../kernel32/error.zig");
+const text_utils = @import("../../text_utils.zig");
 
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 const log = @import("../../log.zig");
@@ -212,9 +213,9 @@ pub fn CreateFontIndirectA(lplf: ?*align(1) const w32.LOGFONTA) callconv(w32cc.W
         fd.charset = font.lfCharSet;
         const face = &font.lfFaceName;
         const len = std.mem.findScalar(u8, face[0..32], 0) orelse 32;
-        const copy_len = @min(len, 31);
-        @memcpy(fd.face_name[0..copy_len], face[0..copy_len]);
-        fd.face_len = @intCast(copy_len);
+        const stored = text_utils.truncateUtf8(face[0..len], 31);
+        @memcpy(fd.face_name[0..stored.len], stored);
+        fd.face_len = @intCast(stored.len);
         if (trace.enable_tracing) trace.print("GDI32: CreateFontIndirectA(face='{s}', h={d})\n", .{ fd.face_name[0..fd.face_len], fd.height });
     } else {
         if (trace.enable_tracing) trace.print("GDI32: CreateFontIndirectA(NULL)\n", .{});
@@ -577,9 +578,9 @@ pub fn CreateFontA(nHeight: i32, nWidth: i32, nEscapement: i32, nOrientation: i3
     if (lpszFace != 0) {
         const face = @as([*]const u8, @ptrFromInt(lpszFace));
         const len = std.mem.findScalar(u8, face[0..32], 0) orelse 32;
-        const copy_len = @min(len, 31);
-        @memcpy(fd.face_name[0..copy_len], face[0..copy_len]);
-        fd.face_len = @intCast(copy_len);
+        const stored = text_utils.truncateUtf8(face[0..len], 31);
+        @memcpy(fd.face_name[0..stored.len], stored);
+        fd.face_len = @intCast(stored.len);
     }
     if (trace.enable_tracing) trace.print("GDI32: CreateFontA(h={d}, face='{s}')\n", .{ nHeight, fd.face_name[0..fd.face_len] });
     const handle = gdi32.nextHandle();

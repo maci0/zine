@@ -383,9 +383,25 @@ pub fn prevGraphemeStart(text: []const u8, end: usize) usize {
     if (start > 0) {
         const last = decodeAt(text, start) orelse return start;
         if (last >= 0x1F1E6 and last <= 0x1F1FF) {
-            if (prevCodepointStart(text, start)) |prev| {
-                if (decodeAt(text, prev)) |before| {
-                    if (before >= 0x1F1E6 and before <= 0x1F1FF) start = prev;
+            // A flag is a PAIR of regional indicators. Count the run
+            // ending at `end`: even length means `last` is the second
+            // half of a pair (delete both); odd length means it starts
+            // a new flag (delete it alone). Checking only the immediate
+            // predecessor always deleted two for a 4-RI run.
+            var run: usize = 0;
+            var cursor: usize = end;
+            while (cursor > 0) {
+                const at = prevCodepointStart(text, cursor) orelse break;
+                const cp = decodeAt(text, at) orelse break;
+                if (cp < 0x1F1E6 or cp > 0x1F1FF) break;
+                run += 1;
+                cursor = at;
+            }
+            if (run % 2 == 0) {
+                if (prevCodepointStart(text, start)) |prev| {
+                    if (decodeAt(text, prev)) |before| {
+                        if (before >= 0x1F1E6 and before <= 0x1F1FF) start = prev;
+                    }
                 }
             }
         }
@@ -395,6 +411,9 @@ pub fn prevGraphemeStart(text: []const u8, end: usize) usize {
 
 fn joinsPrevious(cp: u21) bool {
     if (nfd.combiningClass(cp) != 0) return true;
+    if (cp >= 0x1F1E6 and cp <= 0x1F1FF) return false; // regional indicators pair up in prevGraphemeStart, not here
+    if (cp >= 0x1F188 and cp <= 0x1F1FF) return true; // enclosing marks/keycaps beyond U+036F have CCC 0
+    if (cp >= 0x20D0 and cp <= 0x20F0) return true; // enclosing marks (incl. U+20E3 keycap)
     if (cp == 0x200D) return true;
     if (cp >= 0xFE00 and cp <= 0xFE0F) return true;
     if (cp >= 0x1F3FB and cp <= 0x1F3FF) return true;
@@ -564,6 +583,11 @@ test "prevGraphemeStart removes one cluster on backspace" {
     try testing.expectEqual(@as(usize, 0), prevGraphemeStart("\u{1F1FA}\u{1F1F8}", 8));
     // Skin tone joins its emoji.
     try testing.expectEqual(@as(usize, 0), prevGraphemeStart("\u{1F44B}\u{1F3FF}", 8));
+    // Four regional indicators are two flags: backspace takes only the
+    // second pair, leaving the first flag whole.
+    try testing.expectEqual(@as(usize, 8), prevGraphemeStart("\u{1F1FA}\u{1F1F8}\u{1F1E8}\u{1F1E6}", 16));
+    // Keycap sequence: '1' + variation selector + U+20E3 is one cluster.
+    try testing.expectEqual(@as(usize, 0), prevGraphemeStart("1\u{FE0F}\u{20E3}", 7));
 }
 
 test "wide ignore-case folds astral letters and NFC/NFD" {

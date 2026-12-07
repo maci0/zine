@@ -125,8 +125,10 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
         if (wide_len >= wide_buf_len) return error.WideStringOverflowedBuffer;
         if (wide_len > 0 and wide[wide_len] != 0) return error.UnterminatedWideString;
 
-        // Both walks resolve the same length-prefixed string, so the wide
-        // copy must return the same character count as the narrow one.
-        if (narrow_len != wide_len) return error.WalkerLengthMismatch;
+        // The narrow walk returns CP1252 bytes (one per code point), the
+        // wide walk UTF-16 code units: an astral character is two wide
+        // units but one narrow byte, so the counts differ there by design.
+        // They must still agree that the string is non-empty.
+        if ((narrow_len == 0) != (wide_len == 0)) return error.WalkerLengthMismatch;
     }
 }

@@ -238,12 +238,9 @@ fn applyWindowSize(dwStyle: u32, dwExStyle: u32, nWidth: i32, nHeight: i32) void
 // Check if an ANSI class name matches a target (case-insensitive)
 fn ansiClassEql(class_ptr: usize, target: []const u8) bool {
     if (class_ptr == 0 or class_ptr <= 0xFFFF) return false;
-    const name = trace.c_span(class_ptr);
-    if (name.len != target.len) return false;
-    for (0..name.len) |i| {
-        if (std.ascii.toLower(name[i]) != std.ascii.toLower(target[i])) return false;
-    }
-    return true;
+    // Byte-wise ASCII folding misses NFC/NFD pairs and non-ASCII case;
+    // the name comparison used for class identity folds code points.
+    return text_utils.eqlIgnoreCaseName(trace.c_span(class_ptr), target);
 }
 
 fn createWindowExInternal(
@@ -420,14 +417,12 @@ fn createWindowExInternal(
 // Detect if a wide class name matches an ASCII string (case-insensitive)
 fn wideClassEql(class_ptr: usize, target: []const u8) bool {
     if (class_ptr == 0 or class_ptr <= 0xFFFF) return false; // ATOM, not a string
-    const wide = @as([*]const u16, @ptrFromInt(class_ptr));
-    for (0..target.len) |i| {
-        const wc = wide[i];
-        if (wc == 0) return false;
-        const c: u8 = if (wc < 128) @intCast(wc) else return false;
-        if (std.ascii.toLower(c) != std.ascii.toLower(target[i])) return false;
-    }
-    return wide[target.len] == 0;
+    // Convert to UTF-8 first: a per-unit ASCII check rejected every
+    // non-ASCII class name and stopped at a surrogate half, while the
+    // fold compares code points (NFC/NFD included).
+    var buf: [512]u8 = undefined;
+    const name = text_utils.wideToUtf8(trace.c_span_w(class_ptr), &buf);
+    return text_utils.eqlIgnoreCaseName(name, target);
 }
 
 var next_child_hwnd: usize = 0x00001000;

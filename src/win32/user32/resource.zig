@@ -182,17 +182,43 @@ fn findBlockString(image: []const u8, uID: u32) ?BlockString {
 }
 
 /// Narrow copy of string `uID` out of a mapped image. `image` is one loaded
-/// module, so every byte read is inside its mapping.
+/// module, so every byte read is inside its mapping. The string is UTF-16,
+/// so each code point goes through CP1252 (`ansi.wideToAnsi`): truncating
+/// the code unit to its low byte turned U+2019 into 0x19 (a control) and
+/// split surrogate pairs into two unrelated bytes. One CP1252 byte per
+/// code point, so a surrogate pair is one byte ('?') and the narrow and
+/// wide walks return counts in different units for astral text.
+/// Stops when `out_buf` can no longer hold a whole code point.
 pub fn loadStringFromImage(image: []const u8, uID: u32, out_buf: [*]u8, max_len: usize) usize {
     if (max_len == 0) return 0;
     const s = findBlockString(image, uID) orelse return 0;
     const avail = (s.end - s.off) / 2;
-    const copy_len = @min(@as(usize, s.len), @min(max_len - 1, avail));
-    for (0..copy_len) |i| {
-        out_buf[i] = @intCast(std.mem.readInt(u16, image[s.off + i * 2 ..][0..2], .little) & 0xFF);
+    const want = @min(@as(usize, s.len), avail);
+    const ansi = @import("../../ansi.zig");
+    var written: usize = 0;
+    var i: usize = 0;
+    while (i < want) {
+        if (written >= max_len - 1) break;
+        var unit = std.mem.readInt(u16, image[s.off + i * 2 ..][0..2], .little);
+        i += 1;
+        var cp: u21 = unit;
+        if (unit >= 0xD800 and unit < 0xDC00) {
+            if (i < want) {
+                const lo = std.mem.readInt(u16, image[s.off + i * 2 ..][0..2], .little);
+                if (lo >= 0xDC00 and lo < 0xE000) {
+                    cp = 0x10000 + ((@as(u21, unit) - 0xD800) << 10) + (@as(u21, lo) - 0xDC00);
+                    i += 1;
+                } else cp = 0xFFFD;
+            } else cp = 0xFFFD;
+        } else if (unit >= 0xDC00 and unit < 0xE000) {
+            cp = 0xFFFD;
+        }
+        _ = &unit;
+        out_buf[written] = ansi.codepointToByte(cp) orelse ansi.default_char;
+        written += 1;
     }
-    out_buf[copy_len] = 0;
-    return copy_len;
+    out_buf[written] = 0;
+    return written;
 }
 
 /// Wide copy of string `uID` out of a mapped image. Same walk as
