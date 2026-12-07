@@ -226,6 +226,7 @@ pub fn register(environment: *env.Environment) !void {
 
     // --- Time & Version (time.zig) ---
     try environment.addBuiltinExportComptime(m, "GetTickCount", kernel32_time.GetTickCount);
+    try environment.addBuiltinExportComptime(m, "GetTickCount64", kernel32_time.GetTickCount64);
     try environment.addBuiltinExportComptime(m, "Sleep", kernel32_time.Sleep);
     try environment.addBuiltinExportComptime(m, "QueryPerformanceCounter", kernel32_time.QueryPerformanceCounter);
     try environment.addBuiltinExportComptime(m, "QueryPerformanceFrequency", kernel32_time.QueryPerformanceFrequency);
@@ -424,7 +425,7 @@ pub fn register(environment: *env.Environment) !void {
 
     // --- hgb.exe KERNEL32 stubs ---
     try environment.addBuiltinExportComptime(m, "TerminateThread", stub_args2);
-    try environment.addBuiltinExportComptime(m, "FileTimeToDosDateTime", stub_args3);
+    try environment.addBuiltinExportComptime(m, "FileTimeToDosDateTime", kernel32_time.FileTimeToDosDateTime);
 
     // --- DxWrapper / MSVC CRT stubs ---
     try environment.addBuiltinExportComptime(m, "LoadLibraryExW", kernel32_process.LoadLibraryExW);
@@ -469,7 +470,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetLogicalDriveStringsW", stub_args2);
     try environment.addBuiltinExportComptime(m, "CreateSemaphoreW", kernel32_sync.CreateSemaphoreA);
     try environment.addBuiltinExportComptime(m, "LocalFileTimeToFileTime", kernel32_time.FileTimeToLocalFileTime);
-    try environment.addBuiltinExportComptime(m, "DosDateTimeToFileTime", stub_args3);
+    try environment.addBuiltinExportComptime(m, "DosDateTimeToFileTime", kernel32_time.DosDateTimeToFileTime);
 }
 
 // Re-export generic stubs from stub_common for backward compatibility
