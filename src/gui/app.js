@@ -1019,8 +1019,9 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             );
         }
         if (bsType === 2 || bsType === 3) {
-            // BS_CHECKBOX / BS_AUTOCHECKBOX
-            return label({style: absPos + ' display:flex; align-items:center; gap:4px; font-size:11px; overflow:hidden; white-space:nowrap;'},
+            // BS_CHECKBOX / BS_AUTOCHECKBOX. The label is the target, so it
+            // carries the 2.5.8 floor the 13px box alone falls short of.
+            return label({style: absPos + ' display:flex; align-items:center; gap:4px; font-size:11px; overflow:hidden; white-space:nowrap; min-height:24px;'},
                 input({type:'checkbox', class:'win2k-check', "data-id": item.id, style:'width:13px;height:13px;margin:0;flex:none;', onclick: (e) => { e.stopPropagation(); sendCommand(item.id); }}),
                 span({style:'overflow:hidden;text-overflow:ellipsis;', dir: 'auto'}, (item.text||'').replace(/&([^&])/g,'$1').replace(/&&/g,'&'))
             );
@@ -1031,7 +1032,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             // button in one box shares a name. A name of the control's own id
             // left each button in a group of one, and clicking one could never
             // clear another.
-            return label({style: absPos + ' display:flex; align-items:center; gap:4px; font-size:11px; overflow:hidden; white-space:nowrap;'},
+            return label({style: absPos + ' display:flex; align-items:center; gap:4px; font-size:11px; overflow:hidden; white-space:nowrap; min-height:24px;'},
                 input({type:'radio', class:'win2k-check', "data-id": item.id, name: radioGroupName(item, allItems), style:'width:13px;height:13px;margin:0;flex:none;', onclick: (e) => { e.stopPropagation(); sendCommand(item.id); }}),
                 span({style:'overflow:hidden;text-overflow:ellipsis;', dir: 'auto'}, (item.text||'').replace(/&([^&])/g,'$1').replace(/&&/g,'&'))
             );

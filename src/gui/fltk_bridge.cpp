@@ -592,12 +592,25 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         wid = b;
     } else if (cls && strstr(cls, "SysTabControl32")) {
         Fl_Tabs* tabs = new Fl_Tabs(x, cy, w, h);
+        /* FLTK exposes the tooltip as the AT name; a tab strip without one
+           is announced as bare "tabs" (WCAG 4.1.2). */
+        tabs->tooltip(label[0] ? label : "Tabs");
         wid = tabs;
     } else if (cls && strstr(cls, "SysListView32")) {
         Fl_Hold_Browser* lb = new Fl_Hold_Browser(x, cy, w, h);
+        lb->tooltip(label[0] ? label : "List");
+        /* Keyboard selection must reach the guest, or arrowing through
+           the list changes the highlight in silence (WCAG 2.1.1). */
+        lb->callback([](Fl_Widget* wgt, void*) {
+            if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
+        });
         wid = lb;
     } else if (cls && strstr(cls, "SysTreeView32")) {
         Fl_Hold_Browser* tb = new Fl_Hold_Browser(x, cy, w, h);
+        tb->tooltip(label[0] ? label : "Tree");
+        tb->callback([](Fl_Widget* wgt, void*) {
+            if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
+        });
         wid = tb;
     } else if (cls && strstr(cls, "ComboBox")) {
         Fl_Choice* c = new Fl_Choice(x, cy, w, h, label[0] ? label : nullptr);
@@ -921,7 +934,14 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
         in->tooltip("List");
     } else if (cls && strstr(cls, "ListBox")) {
         Fl_Hold_Browser* lb = new Fl_Hold_Browser(px, py, pw, ph);
-        lb->tooltip("List");
+        /* The control's own text is its value in the sibling Edit branch;
+           for a list it is unused, so name it from the caption the guest
+           sent, with the generic fallback (WCAG 4.1.2). */
+        lb->tooltip(label[0] ? label : "List");
+        lb->callback([](Fl_Widget* wgt, void* data) {
+            if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, (int)(intptr_t)data, 0);
+            (void)wgt;
+        }, (void*)(intptr_t)id);
     } else {
         Fl_Box* bx = new Fl_Box(px, py, pw, ph, label[0] ? label : nullptr);
         bx->box(FL_FLAT_BOX);
@@ -935,6 +955,16 @@ void fltk_finish_dialog(void) {
     g_dialog->set_modal();
     g_dialog->show();
     g_dialog->redraw();
+    /* A modal dialog that never takes focus leaves a keyboard user
+       outside it: Tab starts from the main window behind it (WCAG 2.4.3).
+       Land on the first focusable child, as the web dialog does. */
+    for (int i = 0; i < g_dialog->children(); i++) {
+        Fl_Widget* child = g_dialog->child(i);
+        if (child && child->visible() && child->active()) {
+            child->take_focus();
+            break;
+        }
+    }
 }
 
 void fltk_close_dialog(void) {

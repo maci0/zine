@@ -1698,6 +1698,20 @@ select.win2k-edit:disabled {
     color: var(--sys-gray-text);
 }
 
+/* Interactive rows (list/tree/file/font) and the spinbutton value: one
+   grouped rule so each keeps a 24px target (WCAG 2.5.8) at one transfer cost. */
+.win2k-listbox-item, .win2k-listview-row, .win2k-treeview-row,
+.fontdlg-list-item, .comdlg-file-list .file-item, .win2k-updown-val {
+    min-height: 24px;
+    display: flex;
+    align-items: center;
+}
+
+.win2k-updown-val {
+    min-width: 24px;
+    justify-content: center;
+}
+
 /* --- Bottom rows (File name / Files of type) --- */
 
 .comdlg-bottom-row {
