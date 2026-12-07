@@ -226,13 +226,11 @@ fn surface_BltFast(this: *IDirectDrawSurface, dwX: u32, dwY: u32, lpDDSrcSurface
 
     if (lpDDSrcSurface_raw == 0) return w32.DD_OK;
 
-    // Get destination buffer
     const dst_buf = getOrAllocSurfaceBuffer(@intFromPtr(this)) orelse return w32.DD_OK;
     const dst_dims = getSurfaceDims(this);
     const dst_w = dst_dims.w;
     const dst_h = dst_dims.h;
 
-    // Get source buffer
     const src_buf = getOrAllocSurfaceBuffer(lpDDSrcSurface_raw) orelse return w32.DD_OK;
     const src_surf: *IDirectDrawSurface = @ptrFromInt(lpDDSrcSurface_raw);
     const src_dims = getSurfaceDims(src_surf);
@@ -951,7 +949,6 @@ fn surface_GetAttachedSurface(this: *IDirectDrawSurface, lpDDSCaps: usize, lplpD
     _ = this;
     _ = lpDDSCaps;
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::GetAttachedSurface\n", .{});
-    // Return the back buffer
     if (backbuffer_surface) |bb| {
         lplpDDAttachedSurface.* = bb;
     } else {

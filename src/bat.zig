@@ -477,7 +477,6 @@ test "parseFile: state machine and env tracking" {
     const abs_path = try tmp_dir.dir.realPathFileAlloc(test_io, bat_name, testing.allocator);
     defer testing.allocator.free(abs_path);
 
-    // Call parseFile
     const final_args = try bat.parseFile(abs_path, &[_][]const u8{});
     defer if (final_args) |args| {
         for (args) |arg| testing.allocator.free(arg);
