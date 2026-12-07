@@ -36,6 +36,7 @@ tracked-file steps stop there. Everything below runs from the repository root.
 | Check C sources | `bash tests/check.sh check_c` |
 | Check the C++ FLTK bridge | `bash tests/check.sh check_cxx` (needs the FLTK headers named above) |
 | Check the Web UI scripts parse | `bash tests/check.sh check_web` |
+| Check inline Python clients and workflow YAML parse | `bash tests/check.sh check_scripts` |
 | One gate step by name | `bash tests/check.sh <step>` (see below) |
 | Full gate, same as CI | `bash tests/check.sh` |
 | List gate step names | `bash tests/check.sh --list` |
@@ -68,7 +69,7 @@ in the same order, as the `static-analysis` job in `.github/workflows/ci.yml`:
 the `check_ci` match between the two step lists, `zig fmt --check`,
 shellcheck over every tracked script, a warning-free
 `zig cc` compile of every tracked C source, a warning-free compile of the C++
-FLTK bridge, a parse of every tracked JavaScript file, all four architecture
+FLTK bridge, a parse of every tracked JavaScript file, a compile of the inline Python websocket clients and a parse of the workflow YAML and menu JSON, all four architecture
 builds, the linked-artifact hardening check,
 the external-stub DLL and
 `-Dexternal-stubs` builds, the byte-identical rebuild, the unit tests, both
@@ -78,7 +79,7 @@ locally and in CI when one file has a step the other does not.
 
 Each check is a named step, and `bash tests/check.sh <step> [step...]` runs
 just those, still in gate order: `check_ci`, `fmt`, `check_shell`, `check_c`, `check_cxx`,
-`check_web`, `build`, `build-x86_64`, `hardening`, `build-wasm32`, `build-wasm64`, `dll`,
+`check_web`, `check_scripts`, `build`, `build-x86_64`, `hardening`, `build-wasm32`, `build-wasm64`, `dll`,
 `external-stubs`, `reproducible`, `test`, `test-cli`, `test-cli-x86_64`, `fuzz`.
 `bash tests/check.sh --list` prints the names, and
 `bash tests/check.sh test build` runs those two in gate

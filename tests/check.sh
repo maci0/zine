@@ -23,7 +23,7 @@ export LC_ALL=C TZ=UTC
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-required=(zig shellcheck node git cmp diff grep sed awk readelf mktemp find sort cp basename timeout)
+required=(zig shellcheck node python3 git cmp diff grep sed awk readelf mktemp find sort cp basename timeout)
 missing=()
 for cmd in "${required[@]}"; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
@@ -90,6 +90,7 @@ step_names=(
     check_c
     check_cxx
     check_web
+    check_scripts
     build
     build-x86_64
     hardening
@@ -115,6 +116,7 @@ step_commands=(
     'check_c'
     'check_cxx'
     'check_web'
+    'check_scripts'
     'zig build --summary all'
     'zig build -Darch=x86_64 --summary all'
     'hardening'
@@ -247,13 +249,15 @@ check_c() {
     local objdir=".scratch/c-check"
     mkdir -p "$objdir"
     # -Weverything is the whole clang set rather than the handful -Wall names,
-    # and every tracked source compiles clean under it except the two
-    # suppressions below. -Wdeclaration-after-statement rejects the mixed
-    # declarations tests/cpubench_win32.c uses, which C99 allows and this gate
-    # compiles as C99; -Wunsafe-buffer-usage flags the pointer arithmetic the
-    # benchmark loops are written as. Drop a suppression when its findings
-    # are fixed, not before. -Wpadded was dropped: no tracked source trips
-    # it, verified by compiling without it.
+    # and every tracked source compiles clean under it except the suppressions
+    # below. -Wunsafe-buffer-usage flags the pointer arithmetic both benchmark
+    # loops are written as; drop it only with those loops. -Wdeclaration-after-
+    # statement rejects only the mixed declarations in tests/cpubench_win32.c
+    # (2 sites), which C99 allows and this gate compiles as C99, so it rides
+    # only on that file's command below rather than on cpubench_int.c too,
+    # which compiles clean with it enabled. Drop a suppression when its
+    # findings are fixed, not before. -Wpadded was dropped: no tracked source
+    # trips it, verified by compiling without it.
     # -Wno-gcc-install-dir-libstdcxx is not a source finding at all: it is a
     # clang driver notice about which host GCC directory would be preferred
     # (both 13 and 14 are installed on some hosts), and -Werror promotes the
@@ -262,7 +266,7 @@ check_c() {
     local flags=(
         -std=c99
         -Werror -Weverything -Wno-gcc-install-dir-libstdcxx
-        -Wno-declaration-after-statement -Wno-unsafe-buffer-usage
+        -Wno-unsafe-buffer-usage
     )
     # The gate runs each step inside `if ! ...`, which suspends errexit for the
     # whole body, so a compile that fails does not stop the loop. The status is
@@ -279,7 +283,8 @@ check_c() {
         return 1
     fi
     zig cc -c -o "$objdir/cpubench_win32.o" -target x86-windows-gnu \
-        "${flags[@]}" tests/cpubench_win32.c || status=1
+        "${flags[@]}" -Wno-declaration-after-statement \
+        tests/cpubench_win32.c || status=1
     return "$status"
 }
 
@@ -322,6 +327,52 @@ check_web() {
     fi
     ((status == 0)) || return 1
     printf 'check_web: every tracked script parses (%d)\n' "$count"
+}
+
+# The secondary languages the main gate steps do not reach: the inline
+# Python websocket clients tests/test_msvc_cli.sh writes from heredocs
+# (they are not tracked files, so no .py file list ever sees them, and a
+# syntax error surfaces only when that long script reaches them) and the
+# CI workflow itself, whose YAML nothing else parses. python3 is already
+# a test dependency (tests/requirements.txt), so the gate requires it
+# rather than adding a tool, and PyYAML (preinstalled on the runner
+# image) parses the workflow; a missing copy fails loudly here instead
+# of silently skipping the check. The heredoc bodies are extracted with
+# the markers read from the script itself, so a renamed client is still
+# found, and a run that finds no client fails instead of passing on an
+# empty list, the way the other file-list steps do.
+check_scripts() {
+    local status=0 count=0
+    mkdir -p .scratch/check-scripts
+    if ! python3 - tests/test_msvc_cli.sh .scratch/check-scripts <<'PYEOF'
+import os, re, sys
+src = open(sys.argv[1]).read()
+outdir = sys.argv[2]
+found = re.findall(r"cat > (ws_[A-Za-z0-9_]+\.py) <<'[^']+'\n(.*?)\n[A-Z_]+_EOF\n", src, re.S)
+for name, body in found:
+    open(os.path.join(outdir, name), "w").write(body + "\n")
+print(len(found))
+PYEOF
+    then
+        printf 'check_scripts: extracting the inline Python clients failed\n' >&2
+        rm -rf .scratch/check-scripts
+        return 1
+    fi
+    local client
+    for client in .scratch/check-scripts/*.py; do
+        [[ -f "$client" ]] || continue
+        count=$((count + 1))
+        python3 -m py_compile "$client" || status=1
+    done
+    rm -rf .scratch/check-scripts
+    if ((count == 0)); then
+        printf 'check_scripts: no inline Python clients found in tests/test_msvc_cli.sh, so nothing was checked\n' >&2
+        return 1
+    fi
+    python3 -c 'import yaml; yaml.safe_load(open(".github/workflows/ci.yml"))' || status=1
+    python3 -c 'import json; json.load(open("src/gui/menu.json"))' || status=1
+    ((status == 0)) || return 1
+    printf 'check_scripts: %d inline Python client(s) compile and the workflow and menu JSON parse\n' "$count"
 }
 
 # The link properties the shipped native executables are only able to carry,
