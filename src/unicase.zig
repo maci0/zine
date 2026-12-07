@@ -21,6 +21,11 @@ const PairBlock = struct {
 };
 
 const pair_blocks = [_]PairBlock{
+    // Latin Extended Additional: adjacent upper/lower pairs, even=upper,
+    // 0x1E96-0x1E9A are lone lowercase forms and 0x1E9B/0x1E9E are handled
+    // apart in toUpper/toLower.
+    .{ .start = 0x1E00, .end = 0x1E95, .upper_first = true },
+    .{ .start = 0x1EA0, .end = 0x1EFF, .upper_first = true },
     // Latin Extended-A: uppercase, lowercase, uppercase, ... from each block
     // start. 0x0138 and 0x0149 are lone lowercase forms, and 0x014A pairs with
     // 0x0149 rather than with its own block, so all three are handled apart
@@ -73,12 +78,15 @@ pub fn toUpper(c: u16) u16 {
 
     if (c == 0x0131) return 'I'; // dotless i
     if (c == 0x017F) return 'S'; // long s
+    if (c == 0x1E9B) return 0x1E60; // long s with dot above
     if (c == 0x04C2) return 0x04C1; // yo
     // Armenian lowercase letters pair with capitals 0x30 below.
     if (c >= 0x0561 and c <= 0x0586) return c - 0x30;
     // Cherokee small letters: U+AB70.. and U+13F8.. pair upward.
     if (c >= 0xAB70 and c <= 0xABBF) return c - 0x97D0;
     if (c >= 0x13F8 and c <= 0x13FC) return c - 8;
+    if (c >= 0x1E00 and c <= 0x1E95) return pairedCaseToUpper(c) orelse c;
+    if (c >= 0x1EA1 and c <= 0x1EFF) return pairedCaseToUpper(c) orelse c;
     if (c >= 0x0100 and c <= 0x017E) {
         if (c == 0x0130 or c == 0x0131 or c == 0x0138 or c == 0x0149) return c;
         return pairedCaseToUpper(c) orelse c;
@@ -144,6 +152,8 @@ pub fn toLower(c: u16) u16 {
     // Cherokee capitals pair downward across blocks.
     if (c >= 0x13A0 and c <= 0x13EF) return c + 0x97D0;
     if (c >= 0x13F0 and c <= 0x13F4) return c + 8;
+    if (c >= 0x1E00 and c <= 0x1E95) return pairedCaseToLower(c) orelse c;
+    if (c >= 0x1EA0 and c <= 0x1EFF) return pairedCaseToLower(c) orelse c;
 
     return c;
 }
@@ -180,7 +190,7 @@ pub fn foldKey(c: u16) u16 {
 const upper_case_only = [_]u16{ 0x0130, 0x0178 };
 
 /// Letters that are lower case and map only to themselves.
-const lower_case_only = [_]u16{ 0x00DF, 0x0131, 0x0138, 0x0149, 0x017F, 0x0180 };
+const lower_case_only = [_]u16{ 0x00DF, 0x0131, 0x0138, 0x0149, 0x017F, 0x0180, 0x1E96, 0x1E97, 0x1E98, 0x1E99, 0x1E9A };
 
 /// Letters with no case at all, neither upper nor lower.
 const case_less_letters = [_]u16{ 0x00AA, 0x00B5, 0x00BA };
@@ -530,4 +540,23 @@ test "Armenian and Cherokee pairs map both ways" {
     try testing.expectEqual(@as(u16, 0x13F8), toLower(0x13F0));
     try testing.expectEqual(@as(u16, 'I'), toUpper(0x0131));
     try testing.expectEqual(@as(u16, 'S'), toUpper(0x017F));
+}
+
+test "Latin Extended Additional pairs map both ways" {
+    try testing.expectEqual(@as(u16, 0x1E00), toUpper(0x1E01));
+    try testing.expectEqual(@as(u16, 0x1E01), toLower(0x1E00));
+    try testing.expectEqual(@as(u16, 0x1EA0), toUpper(0x1EA1));
+    try testing.expectEqual(@as(u16, 0x1EA1), toLower(0x1EA0));
+    try testing.expectEqual(@as(u16, 0x1E60), toUpper(0x1E9B));
+    try testing.expect(isLower(0x1E96));
+    try testing.expect(!isUpper(0x1E96));
+    var c: u32 = 0x1E00;
+    while (c < 0x1F00) : (c += 1) {
+        const cp: u16 = @intCast(c);
+        if (cp == 0x1E96 or cp == 0x1E97 or cp == 0x1E98 or cp == 0x1E99 or cp == 0x1E9A or cp == 0x1E9B or cp == 0x1E9E) continue;
+        const lower = toLower(cp);
+        const upper = toUpper(cp);
+        if (lower != cp) try testing.expectEqual(cp, toUpper(lower));
+        if (upper != cp) try testing.expectEqual(cp, toLower(upper));
+    }
 }

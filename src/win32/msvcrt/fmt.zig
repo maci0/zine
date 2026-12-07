@@ -776,12 +776,12 @@ fn swscanf_impl(input: [*:0]const u16, fmt: [*:0]const u16, ap: usize) i32 {
 /// terminating. Format handling downstream is single-byte, matching the rest of
 /// this module's wide support.
 fn narrowWide(w: [*]const u16, buf: *[4096]u8) [*:0]const u8 {
+    // CP1252 narrowing (surrogate pairs combined), not low-byte truncation:
+    // @truncate(w[i]) turned U+20AC into 0xAC and U+4F60 into '`'.
+    const ansi = @import("../../ansi.zig");
     const w_len = std.mem.findScalar(u16, w[0..4096], 0) orelse 4096;
-    const copy_len = @min(w_len, 4095);
-    for (0..copy_len) |i| {
-        buf[i] = @truncate(w[i]);
-    }
-    buf[copy_len] = 0;
+    const converted = ansi.wideToAnsi(w[0..w_len], buf[0..4095]);
+    buf[converted.len] = 0;
     return @ptrCast(buf);
 }
 

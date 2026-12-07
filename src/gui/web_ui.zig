@@ -1,6 +1,7 @@
 //! Web-based graphical user interface.
 
 const std = @import("std");
+const text_utils = @import("../text_utils.zig");
 const config = @import("../config.zig");
 const runtime = @import("../runtime.zig");
 const platform = @import("../platform.zig");
@@ -1441,7 +1442,7 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
         // forward-versioned tab otherwise cannot see which type the
         // server refused. Quote the type prefix only: the frame is
         // client-controlled and log.emit neutralizes control characters.
-        log.warn("WebUI: client {d}: unknown message type '{s}' (len={d})", .{ client_id, type_val.string[0..@min(type_val.string.len, 64)], msg.data.len });
+        log.warn("WebUI: client {d}: unknown message type '{s}' (len={d})", .{ client_id, type_val.string[0..text_utils.truncateUtf8(type_val.string, 64).len], msg.data.len });
         sendError(ws, "unknown message type");
     }
 }
