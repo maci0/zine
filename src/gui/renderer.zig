@@ -1081,7 +1081,9 @@ pub fn jsonEscapeAppend(json: *std.ArrayList(u8), s: []const u8) error{OutOfMemo
     // as LF. Reserve once up front: directory listings append many names,
     // and per-byte appends would otherwise realloc (doubling, copying) all
     // the way.
-    try json.ensureUnusedCapacity(g_allocator, s.len);
+    // Worst case is 6 bytes per input byte (\u00XX); reserving only `s.len`
+    // would let a name full of control characters realloc per escape.
+    try json.ensureUnusedCapacity(g_allocator, s.len * 6);
     for (s) |c| {
         switch (c) {
             '"' => try json.appendSlice(g_allocator, "\\\""),

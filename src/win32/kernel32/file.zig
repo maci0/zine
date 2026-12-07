@@ -925,9 +925,9 @@ fn closeFindHandle(handle: usize) bool {
 
 const FindEntry = struct { name: [256]u8, is_dir: bool };
 
-fn lessFindEntry(_: void, a: FindEntry, b: FindEntry) bool {
-    const an = std.mem.sliceTo(&a.name, 0);
-    const bn = std.mem.sliceTo(&b.name, 0);
+fn lessFindEntry(_: void, a: [256]u8, b: [256]u8) bool {
+    const an = std.mem.sliceTo(&a, 0);
+    const bn = std.mem.sliceTo(&b, 0);
     return std.ascii.orderIgnoreCase(an, bn) == .lt;
 }
 
@@ -935,8 +935,12 @@ fn lessFindEntry(_: void, a: FindEntry, b: FindEntry) bool {
 /// Called once from `FindFirstFileA` before the first `FindNextFileA`, so
 /// enumeration order below is a pure function of directory contents.
 fn collectFindEntries(state: *FindHandleState) void {
-    var found: std.ArrayList(FindEntry) = .empty;
-    defer found.deinit(std.heap.page_allocator);
+    // Bounded selection directly into the handle's fixed pool: a host
+    // directory can hold far more matches than MAX_FIND_ENTRIES, so an
+    // unbounded staging list would grow without limit, and keeping the
+    // first arrivals would sort the wrong subset. Keep the smallest
+    // MAX_FIND_ENTRIES names (case-insensitive), then sort that set.
+    var count: usize = 0;
     const pattern = state.pattern[0..state.pattern_len];
 
     if (comptime builtin.target.os.tag == .linux) {
@@ -972,7 +976,7 @@ fn collectFindEntries(state: *FindHandleState) void {
                 var entry: FindEntry = .{ .name = @splat(0), .is_dir = d.type == linux.DT.DIR };
                 const n = @min(name.len, entry.name.len - 1);
                 @memcpy(entry.name[0..n], name[0..n]);
-                found.append(std.heap.page_allocator, entry) catch break;
+                count = collectFindEntry(state, count, entry);
             }
         }
     } else if (state.iter) |*iter| {
@@ -981,23 +985,52 @@ fn collectFindEntries(state: *FindHandleState) void {
                 var e: FindEntry = .{ .name = @splat(0), .is_dir = entry.kind == .directory };
                 const n = @min(entry.name.len, e.name.len - 1);
                 @memcpy(e.name[0..n], entry.name[0..n]);
-                found.append(std.heap.page_allocator, e) catch break;
+                count = collectFindEntry(state, count, e);
             }
         }
     }
 
-    std.mem.sort(FindEntry, found.items, {}, lessFindEntry);
-    // Keep the sorted names in the handle's own buffers (the pool is fixed
-    // size, so no allocation outlives the search); list length is bounded
-    // by MAX_FIND_ENTRIES.
-    const count = @min(found.items.len, state.entries.len);
+    // Sort (name, is_dir) pairs together, then split them back out: the
+    // pool stores the two fields in parallel arrays, and sorting names
+    // alone would leave each is_dir flag attached to another entry.
+    var paired: [MAX_FIND_ENTRIES]FindEntry = undefined;
+    for (state.entries[0..count], state.entry_is_dir[0..count], 0..) |name, is_dir, i| {
+        paired[i] = .{ .name = name, .is_dir = is_dir };
+    }
+    std.mem.sort(FindEntry, paired[0..count], {}, lessFindEntryByName);
+    for (paired[0..count], 0..) |entry, i| {
+        state.entries[i] = entry.name;
+        state.entry_is_dir[i] = entry.is_dir;
+    }
     state.entry_count = count;
     state.entry_index = 0;
-    var i: usize = 0;
-    while (i < count) : (i += 1) {
-        state.entries[i] = found.items[i].name;
-        state.entry_is_dir[i] = found.items[i].is_dir;
+}
+
+fn lessFindEntryByName(_: void, a: FindEntry, b: FindEntry) bool {
+    const an = std.mem.sliceTo(&a.name, 0);
+    const bn = std.mem.sliceTo(&b.name, 0);
+    return std.ascii.orderIgnoreCase(an, bn) == .lt;
+}
+
+/// Admits `entry` to the pool's kept set (the `count` smallest names seen
+/// so far), evicting the largest kept name when the pool is full and the
+/// new name sorts before it. Returns the new kept count.
+fn collectFindEntry(state: *FindHandleState, count: usize, entry: FindEntry) usize {
+    if (count < state.entries.len) {
+        state.entries[count] = entry.name;
+        state.entry_is_dir[count] = entry.is_dir;
+        return count + 1;
     }
+    var worst: usize = 0;
+    for (state.entries[0..count], 0..) |kept, i| {
+        if (lessFindEntry({}, state.entries[worst], kept)) worst = i;
+    }
+    const kept_name = std.mem.sliceTo(&entry.name, 0);
+    const worst_name = std.mem.sliceTo(&state.entries[worst], 0);
+    if (std.ascii.orderIgnoreCase(kept_name, worst_name) != .lt) return count;
+    state.entries[worst] = entry.name;
+    state.entry_is_dir[worst] = entry.is_dir;
+    return count;
 }
 
 fn matchWildcard(name: []const u8, pattern: []const u8) bool {

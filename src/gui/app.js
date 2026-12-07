@@ -1,13 +1,14 @@
 'use strict';
+const gid = (id) => document.getElementById(id);
 
 // A failed chunk must say so instead of leaving a blank window: if van.min.js
 // fails, this script never runs and the handler below it never attaches, so
 // register for both scripts before anything dereferences `van`. The status
 // line is in the document, so it is reachable here; `statusEl` is not yet.
 for (const id of ['asset-van', 'asset-app']) {
-    const el = document.getElementById(id);
+    const el = gid(id);
     if (el) el.addEventListener('error', () => {
-        const status = document.getElementById('status');
+        const status = gid('status');
         if (status) {
             status.textContent = 'Failed to load ' + el.dataset.name + '. Reload the page to try again.';
             status.classList.add('error');
@@ -19,22 +20,21 @@ for (const id of ['asset-van', 'asset-app']) {
 const {div, span, button, input, select, option, label, fieldset, legend,
        p, u, textarea, img} = van.tags;
 
-// --- DOM References ---
-const canvas = document.getElementById('screen');
+const canvas = gid('screen');
 const ctx = canvas.getContext('2d');
-const statusEl = document.getElementById('status');
-const menuBar = document.getElementById('menu-bar');
-const dialogOverlay = document.getElementById('dialog-overlay');
-const mainWindow = document.getElementById('main-window');
+const statusEl = gid('status');
+const menuBar = gid('menu-bar');
+const dialogOverlay = gid('dialog-overlay');
+const mainWindow = gid('main-window');
 
 // Chrome wiring lives here, not in inline handlers, so CSP can drop unsafe-inline.
-document.getElementById('minimize-button').addEventListener('click', () => minimizeWindow());
-document.getElementById('maximize-button').addEventListener('click', () => maximizeWindow());
-document.getElementById('close-button').addEventListener('click', () => closeWindow());
-document.getElementById('dialog-close-button').addEventListener('click', () => closeDialog());
-document.getElementById('tray-volume').addEventListener('click', (e) => toggleVolumePopup(e));
-document.getElementById('volume-slider').addEventListener('input', (e) => onVolumeSliderChange(e.target.value));
-document.getElementById('volume-mute').addEventListener('change', (e) => onMuteToggle(e.target.checked));
+gid('minimize-button').addEventListener('click', () => minimizeWindow());
+gid('maximize-button').addEventListener('click', () => maximizeWindow());
+gid('close-button').addEventListener('click', () => closeWindow());
+gid('dialog-close-button').addEventListener('click', () => closeDialog());
+gid('tray-volume').addEventListener('click', (e) => toggleVolumePopup(e));
+gid('volume-slider').addEventListener('input', (e) => onVolumeSliderChange(e.target.value));
+gid('volume-mute').addEventListener('change', (e) => onMuteToggle(e.target.checked));
 
 // The host status line has no window of its own, so a message that only
 // matters for a moment goes away on a timer. That timer must not outlive its
@@ -59,7 +59,6 @@ function clearStatus() {
     statusEl.classList.remove('error');
 }
 
-// --- Reactive State ---
 let ws;
 let currentRenderWidth = 1;
 let currentRenderHeight = 1;
@@ -114,7 +113,6 @@ function controlById(id) {
     return null;
 }
 
-// --- Audio ---
 let audioCtx = null;
 let audioProcessor = null;
 let audioGainNode = null;
@@ -181,17 +179,15 @@ function resumeAudio() {
 document.addEventListener('click', resumeAudio);
 document.addEventListener('keydown', resumeAudio);
 
-// --- Clock ---
 function updateClock() {
     const now = new Date();
-    document.getElementById('taskbar-clock').textContent =
+    gid('taskbar-clock').textContent =
         now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const msToNextMinute = (60 - now.getSeconds()) * 1000 - now.getMilliseconds();
     setTimeout(updateClock, msToNextMinute + 50);
 }
 updateClock();
 
-// --- Window Dragging ---
 // The titlebar is the only handle that moves a window, so a window dragged
 // past the edge of the page can be lost for good. Keep this much of it, and
 // the whole title bar, on screen.
@@ -236,14 +232,14 @@ function makeDraggable(titlebar, windowElement) {
     document.addEventListener('mouseup', () => { isDragging = false; });
 }
 
-makeDraggable(document.getElementById('main-titlebar'), mainWindow);
-makeDraggable(document.getElementById('dialog-titlebar'), dialogOverlay);
+makeDraggable(gid('main-titlebar'), mainWindow);
+makeDraggable(gid('dialog-titlebar'), dialogOverlay);
 
 /** Fit canvas into game-container preserving aspect ratio */
 function fitCanvasToContainer() {
     canvas.style.width = '0';
     canvas.style.height = '0';
-    const container = document.getElementById('game-container');
+    const container = gid('game-container');
     const maxW = container.clientWidth - 4;
     const maxH = container.clientHeight - 4;
     if (maxW <= 0 || maxH <= 0) return;
@@ -257,7 +253,6 @@ function fitCanvasToContainer() {
     canvas.style.height = h + 'px';
 }
 
-// --- Window Resize ---
 (function() {
     let resizing = false;
     let resizeDir = '';
@@ -327,7 +322,6 @@ function fitCanvasToContainer() {
     });
 })();
 
-// --- Dialog Management ---
 // Dialogs are authored at a desktop width. A phone in portrait is narrower, so
 // the requested width is clamped to the viewport and re-applied on rotate.
 const DIALOG_VIEWPORT_MARGIN = 16;
@@ -348,8 +342,8 @@ function setDialogWidth(px) {
 
 function showDialog(title, content) {
     dialogReturnFocus = document.activeElement;
-    const dialogContent = document.getElementById('dialog-content');
-    setGuestText(document.getElementById('dialog-title'), title);
+    const dialogContent = gid('dialog-content');
+    setGuestText(gid('dialog-title'), title);
 
     if (typeof content === 'string') {
         dialogContent.innerHTML = content;
@@ -368,7 +362,7 @@ function showDialog(title, content) {
     dialogCancel = null;
     dialogOverlay.style.zIndex = 3000;
 
-    document.getElementById('main-titlebar').classList.add('inactive');
+    gid('main-titlebar').classList.add('inactive');
 
     // Trap focus, and let Enter in a text field run the dialog's action
     // button, the way a Win32 dialog does. The button marks itself with
@@ -420,7 +414,7 @@ function dialogFocusables() {
 function hideDialog() {
     dialogOverlay.style.display = 'none';
     dialogOverlay.onkeydown = null;
-    document.getElementById('main-titlebar').classList.remove('inactive');
+    gid('main-titlebar').classList.remove('inactive');
     window._fileDialogUpdate = null; // Clean up file dialog navigation handler
     dialogCancel = null;
     // Focus left the dialog when it closed; put it back where it was taken from.
@@ -448,7 +442,6 @@ function dismissDialog() {
     closeDialog();
 }
 
-// --- Window State (Minimize / Maximize / Close) ---
 let isMinimized = false;
 let isMaximized = false;
 let restoreRect = null;
@@ -457,7 +450,7 @@ function minimizeWindow() {
     if (!isMinimized) {
         isMinimized = true;
         mainWindow.style.display = 'none';
-        const appBtn = document.getElementById('taskbar-app-btn');
+        const appBtn = gid('taskbar-app-btn');
         appBtn.classList.remove('active');
         appBtn.setAttribute('aria-pressed', 'false');
     }
@@ -472,7 +465,7 @@ function sendWmSize(clientW, clientH, sizeType) {
 // The caption button keeps saying "Maximize" after the window is maximized, so
 // the next click is a surprise. Its glyph and label follow the state.
 function updateMaximizeButton() {
-    const btn = document.getElementById('maximize-button');
+    const btn = gid('maximize-button');
     if (!btn) return;
     const glyph = btn.querySelector('.btn-glyph');
     if (glyph) {
@@ -527,9 +520,8 @@ function closeWindow() {
     }
 }
 
-// --- Taskbar ---
-document.getElementById('taskbar-app-btn').addEventListener('click', () => {
-    const appBtn = document.getElementById('taskbar-app-btn');
+gid('taskbar-app-btn').addEventListener('click', () => {
+    const appBtn = gid('taskbar-app-btn');
     // The taskbar button toggles: a click on a visible window minimizes it,
     // the way Win2K does, instead of doing nothing until the caption button
     // has been used.
@@ -543,11 +535,10 @@ document.getElementById('taskbar-app-btn').addEventListener('click', () => {
     appBtn.setAttribute('aria-pressed', 'true');
 });
 
-// --- Start Menu ---
 // Lists the launchable programs on the virtual Desktop so a guest can be
 // started without double-clicking a desktop icon.
-const startButton = document.getElementById('start-button');
-const startMenu = document.getElementById('start-menu');
+const startButton = gid('start-button');
+const startMenu = gid('start-menu');
 const LAUNCHABLE_EXTENSIONS = ['exe', 'com', 'bat', 'cmd'];
 let desktopItems = [];
 // The listing arrives once after connecting, and not at all when the guest has
@@ -610,7 +601,6 @@ startButton.addEventListener('click', (e) => {
     focusMenuItem(startMenu, 0);
 });
 
-// --- Menu Helpers ---
 
 // Placeholder for an escaped "&&" while the accelerator markers are split out.
 const AMPERSAND = '\u0000';
@@ -826,16 +816,15 @@ function onMenuKey(e) {
         (startMenu.contains(e.target) || e.target === startButton);
     // The taskbar context menu opens from the same button as Start; give its
     // rows the same arrow/Enter handling or they are mouse-only.
-    const ctxMenuEl = document.getElementById('taskbar-context-menu');
-    const inCtx = ctxMenuEl.style.display === 'block' && ctxMenuEl.contains(e.target);
+    const inCtx = gid('taskbar-context-menu').style.display === 'block' && gid('taskbar-context-menu').contains(e.target);
     if (!inBar && !inStart && !inCtx) return;
 
     if (inCtx) {
-        if (e.key === 'ArrowDown') { e.preventDefault(); moveMenuFocus(ctxMenuEl, 1); }
-        else if (e.key === 'ArrowUp') { e.preventDefault(); moveMenuFocus(ctxMenuEl, -1); }
-        else if (e.key === 'Home') { e.preventDefault(); focusMenuItem(ctxMenuEl, 0); }
-        else if (e.key === 'End') { e.preventDefault(); focusMenuItem(ctxMenuEl, -1); }
-        else if ((e.key === 'Enter' || e.key === ' ') && ctxMenuEl.contains(e.target)) {
+        if (e.key === 'ArrowDown') { e.preventDefault(); moveMenuFocus(gid('taskbar-context-menu'), 1); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); moveMenuFocus(gid('taskbar-context-menu'), -1); }
+        else if (e.key === 'Home') { e.preventDefault(); focusMenuItem(gid('taskbar-context-menu'), 0); }
+        else if (e.key === 'End') { e.preventDefault(); focusMenuItem(gid('taskbar-context-menu'), -1); }
+        else if ((e.key === 'Enter' || e.key === ' ') && gid('taskbar-context-menu').contains(e.target)) {
             e.preventDefault();
             e.target.click();
         }
@@ -895,7 +884,6 @@ function onMenuKey(e) {
     }
 }
 
-// --- Menu Rendering ---
 function renderMenu(menuData) {
     currentMenuData = menuData;
     menuBar.innerHTML = '';
@@ -927,13 +915,12 @@ function renderMenu(menuData) {
     });
 }
 
-// --- Context Menu (Taskbar right-click) ---
-document.getElementById('taskbar-app-btn').addEventListener('contextmenu', (e) => {
+gid('taskbar-app-btn').addEventListener('contextmenu', (e) => {
     e.preventDefault();
     e.stopPropagation();
     if (!currentMenuData || currentMenuData.length === 0) return;
 
-    const ctxMenu = document.getElementById('taskbar-context-menu');
+    const ctxMenu = gid('taskbar-context-menu');
     ctxMenu.innerHTML = '';
 
     currentMenuData.forEach((topItem, idx) => {
@@ -975,15 +962,15 @@ document.addEventListener('click', (e) => {
         !startButton.contains(e.target)) {
         closeStartMenu();
     }
-    const ctxMenu = document.getElementById('taskbar-context-menu');
+    const ctxMenu = gid('taskbar-context-menu');
     if (ctxMenu.style.display === 'block' && !ctxMenu.contains(e.target)) {
         ctxMenu.style.display = 'none';
     }
 });
 document.addEventListener('contextmenu', (e) => {
-    const ctxMenu = document.getElementById('taskbar-context-menu');
+    const ctxMenu = gid('taskbar-context-menu');
     if (ctxMenu.style.display === 'block' && !ctxMenu.contains(e.target) &&
-        !document.getElementById('taskbar-app-btn').contains(e.target)) {
+        !gid('taskbar-app-btn').contains(e.target)) {
         ctxMenu.style.display = 'none';
     }
 });
@@ -997,23 +984,23 @@ document.addEventListener('keydown', (e) => {
         return;
     }
 
-    const volumePopup = document.getElementById('volume-popup');
+    const volumePopup = gid('volume-popup');
     if (volumePopup && volumePopup.style.display === 'flex') {
         volumePopup.style.display = 'none';
-        const tray = document.getElementById('tray-volume');
+        const tray = gid('tray-volume');
         tray.setAttribute('aria-expanded', 'false');
         tray.focus();
         return;
     }
 
-    const ctxMenu = document.getElementById('taskbar-context-menu');
+    const ctxMenu = gid('taskbar-context-menu');
     if (ctxMenu && ctxMenu.style.display === 'block') {
         ctxMenu.style.display = 'none';
-        document.getElementById('taskbar-app-btn').focus();
+        gid('taskbar-app-btn').focus();
         return;
     }
 
-    const ctxOverlay = document.getElementById('context-menu-overlay');
+    const ctxOverlay = gid('context-menu-overlay');
     if (ctxOverlay) {
         ctxOverlay.remove();
         if (ws && ws.readyState === WebSocket.OPEN) {
@@ -1046,7 +1033,6 @@ document.addEventListener('keydown', (e) => {
     }
 });
 
-// --- Dialog Control Rendering (VanJS) ---
 
 // The name shared by the radio buttons of one group box. A button inside a
 // group box joins that box; one inside none joins the dialog-wide group.
@@ -1241,30 +1227,29 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     return div({style: absPos + ' border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);', "data-id": item.id});
 }
 
-// --- Volume Control ---
 function toggleVolumePopup(e) {
     e.stopPropagation();
-    var popup = document.getElementById('volume-popup');
+    var popup = gid('volume-popup');
     var open = popup.style.display !== 'flex';
     popup.style.display = open ? 'flex' : 'none';
-    document.getElementById('tray-volume').setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (open) document.getElementById('volume-slider').focus();
+    gid('tray-volume').setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) gid('volume-slider').focus();
 }
 
 document.addEventListener('click', function(e) {
-    var popup = document.getElementById('volume-popup');
+    var popup = gid('volume-popup');
     if (popup.style.display === 'flex' && !popup.contains(e.target) &&
-        !document.getElementById('tray-volume').contains(e.target)) {
+        !gid('tray-volume').contains(e.target)) {
         popup.style.display = 'none';
-        document.getElementById('tray-volume').setAttribute('aria-expanded', 'false');
+        gid('tray-volume').setAttribute('aria-expanded', 'false');
     }
 });
 
 function updateVolumeIcon() {
     var muted = audioMuted.val || audioVolume.val === 0;
-    document.getElementById('vol-wave1').style.display = (!muted && audioVolume.val > 0.1) ? '' : 'none';
-    document.getElementById('vol-wave2').style.display = (!muted && audioVolume.val > 0.5) ? '' : 'none';
-    document.getElementById('vol-mute-line').style.display = muted ? '' : 'none';
+    gid('vol-wave1').style.display = (!muted && audioVolume.val > 0.1) ? '' : 'none';
+    gid('vol-wave2').style.display = (!muted && audioVolume.val > 0.5) ? '' : 'none';
+    gid('vol-mute-line').style.display = muted ? '' : 'none';
 }
 
 function applyVolume() {
@@ -1300,10 +1285,9 @@ function indexControls(root) {
     if (root) rememberControl(root);
 }
 
-// --- Helper: ensure controls container exists ---
 function getOrCreateControlsContainer() {
     canvas.style.display = 'none';
-    let c = document.getElementById('controls-container');
+    let c = gid('controls-container');
     if (!c) {
         c = document.createElement('div');
         c.id = 'controls-container';
@@ -1317,7 +1301,6 @@ function getOrCreateControlsContainer() {
     return c;
 }
 
-// --- WebSocket Connection ---
 // A disconnect retries forever at first, but a server that is gone for good
 // would hammer it once a second and say the same word each time. Back off to
 // a ceiling, name the attempt so progress is visible, and confirm the
@@ -1340,7 +1323,6 @@ function connect() {
         if (reconnected) setStatus('Reconnected.', false, 3000);
         else clearStatus();
 
-        // --- Full UI reset for clean session ---
         closeDialog(true);
         closeStartMenu();
         menuBar.innerHTML = '';
@@ -1354,16 +1336,16 @@ function connect() {
         // so it falls back to the same word instead of sitting blank until
         // the guest's first title arrives.
         document.title = 'Zine';
-        const titleEl = document.getElementById('window-title');
+        const titleEl = gid('window-title');
         if (titleEl) titleEl.textContent = '';
-        const taskbarTitleEl = document.getElementById('taskbar-title');
+        const taskbarTitleEl = gid('taskbar-title');
         if (taskbarTitleEl) taskbarTitleEl.textContent = 'Zine';
 
         // Reset edit control
         if (hasEditControl.val) {
             hasEditControl.val = false;
         }
-        const editCtrl = document.getElementById('edit-control');
+        const editCtrl = gid('edit-control');
         if (editCtrl) {
             editCtrl.value = '';
             editCtrl.style.fontFamily = '';
@@ -1374,9 +1356,9 @@ function connect() {
         }
 
         // Clear in-place controls container
-        const controlsContainer = document.getElementById('controls-container');
+        const controlsContainer = gid('controls-container');
         if (controlsContainer) controlsContainer.remove();
-        const dialogContent = document.getElementById('dialog-content');
+        const dialogContent = gid('dialog-content');
         if (dialogContent) dialogContent.innerHTML = '';
 
         // Reset canvas inset sizing
@@ -1388,12 +1370,12 @@ function connect() {
 
         // Reset icon
         ['titlebar-icon', 'taskbar-icon'].forEach(id => {
-            const iconEl = document.getElementById(id);
+            const iconEl = gid(id);
             if (iconEl) iconEl.style.display = 'none';
         });
 
         if (isMaximized) {
-            const container = document.getElementById('game-container');
+            const container = gid('game-container');
             const cw = container.clientWidth - 4;
             const ch = container.clientHeight - 4;
             if (cw > 0 && ch > 0) {
@@ -1532,8 +1514,8 @@ function connect() {
 
                     if (msg.title && msg.title.length > 0) {
                         document.title = msg.title;
-                        setGuestText(document.getElementById('window-title'), msg.title);
-                        setGuestText(document.getElementById('taskbar-title'), msg.title);
+                        setGuestText(gid('window-title'), msg.title);
+                        setGuestText(gid('taskbar-title'), msg.title);
                     }
 
                 } else if (msg.type === "add_control") {
@@ -1717,11 +1699,9 @@ function connect() {
                     const dlgTitle = isSave ? 'Save As' : 'Open';
                     const dlgAction = isSave ? 'Save' : 'Open';
 
-                    // --- Navigation state ---
                     let currentPath = msg.path || 'Desktop';
                     let pathHistory = [];
 
-                    // --- File selection logic ---
                     const filenameInput = input({type: 'text', id: 'dialog_filename', class: 'win2k-edit', dir: 'auto',
                         'aria-label': 'File name',
                         'aria-describedby': 'dialog-name-error', 'aria-invalid': 'false'});
@@ -1757,7 +1737,6 @@ function connect() {
                     // or the user opens a file from the wrong directory.
                     let listingPending = false;
 
-                    // --- Toolbar buttons (created early so we can reference them) ---
                     const backBtn = button({type: 'button', class: 'comdlg-toolbar-btn', title: 'Go To Last Folder Visited',
                         'aria-label': 'Go To Last Folder Visited', onclick: () => navigateBack()}, img({src: 'assets/back.svg', alt: '', width: 16, height: 16}));
                     const upBtn = button({type: 'button', class: 'comdlg-toolbar-btn', title: 'Up One Level',
@@ -1952,7 +1931,6 @@ function connect() {
                     updateLookIn();
                     updateToolbarState();
 
-                    // --- Places bar ---
                     // The guest browses drive_c/Desktop, so only that place has
                     // a backing path. The other Win2K places are not listed.
                     const placeItems = [];
@@ -1974,7 +1952,6 @@ function connect() {
                         });
                     }
 
-                    // --- Build dialog DOM ---
                     showDialog(dlgTitle,
                         div({class: 'comdlg-body'},
                             div({class: 'comdlg-toolbar-row'},
@@ -2016,7 +1993,6 @@ function connect() {
                     }
 
                 } else if (msg.type === "open_font_dialog") {
-                    // --- Font Dialog ---
                     const fonts = [
                         'Arial', 'Arial Black', 'Comic Sans MS', 'Courier New',
                         'Fixedsys', 'Georgia', 'Impact', 'Lucida Console',
@@ -2188,7 +2164,6 @@ function connect() {
                     selectListItem(sizeListEl, String(selSize));
 
                 } else if (msg.type === "show_print_dialog") {
-                    // --- Print Dialog ---
                     let fromPage = msg.from || 1;
                     let toPage = msg.to || 1;
                     let copies = msg.copies || 1;
@@ -2236,7 +2211,6 @@ function connect() {
                     setDialogWidth(360);
 
                 } else if (msg.type === "show_page_setup_dialog") {
-                    // --- Page Setup Dialog ---
                     let left = msg.left || 1000;
                     let top = msg.top || 1000;
                     let right = msg.right || 1000;
@@ -2282,7 +2256,6 @@ function connect() {
                     setDialogWidth(420);
 
                 } else if (msg.type === "open_find_dialog") {
-                    // --- Find/Replace Dialog (modeless) ---
                     const isReplace = msg.mode === 'replace';
                     const dialogTitle = isReplace ? 'Replace' : 'Find';
                     let findText = msg.findText || '';
@@ -2352,7 +2325,7 @@ function connect() {
                 } else if (msg.type === "set_edit_font") {
                     // Apply font to a child control by hwnd, fallback to #edit-control
                     let el = Array.from(document.querySelectorAll('[data-hwnd]')).find(e => e.dataset.hwnd == msg.hwnd);
-                    if (!el) el = document.getElementById('edit-control');
+                    if (!el) el = gid('edit-control');
                     if (el) {
                         el.style.fontFamily = "'" + msg.face + "', monospace";
                         el.style.fontSize = msg.size + 'pt';
@@ -2362,7 +2335,7 @@ function connect() {
 
                 } else if (msg.type === "edit_setsel") {
                     // EM_SETSEL: set textarea selection
-                    const el = document.getElementById('edit-control');
+                    const el = gid('edit-control');
                     if (el) {
                         const start = msg.start < 0 ? 0 : msg.start;
                         const end = msg.end < 0 ? el.value.length : Math.min(msg.end, el.value.length);
@@ -2372,7 +2345,7 @@ function connect() {
 
                 } else if (msg.type === "edit_replacesel") {
                     // EM_REPLACESEL: replace selected text
-                    const el = document.getElementById('edit-control');
+                    const el = gid('edit-control');
                     if (el) {
                         const start = el.selectionStart;
                         const end = el.selectionEnd;
@@ -2384,14 +2357,14 @@ function connect() {
                     }
 
                 } else if (msg.type === "edit_undo") {
-                    const el = document.getElementById('edit-control');
+                    const el = gid('edit-control');
                     if (el) {
                         el.focus();
                         document.execCommand('undo');
                     }
 
                 } else if (msg.type === "edit_scrollcaret") {
-                    const el = document.getElementById('edit-control');
+                    const el = gid('edit-control');
                     if (el) {
                         // Scroll textarea to make caret visible
                         const pos = el.selectionEnd;
@@ -2471,7 +2444,7 @@ function connect() {
 
                 } else if (msg.type === "set_edit_text") {
                     // Set textarea content from backend
-                    const el = document.getElementById('edit-control');
+                    const el = gid('edit-control');
                     if (el && msg.text !== undefined) {
                         el.value = msg.text;
                     }
@@ -2482,7 +2455,7 @@ function connect() {
                     // a pointer (Shift+F10, Menu key), so it needs the menu
                     // role, named items and focus — the siblings in the menu
                     // bar and Start menu already have all three (WCAG 2.1.1).
-                    let ctxOverlay = document.getElementById('context-menu-overlay');
+                    let ctxOverlay = gid('context-menu-overlay');
                     if (!ctxOverlay) {
                         ctxOverlay = document.createElement('div');
                         ctxOverlay.id = 'context-menu-overlay';
@@ -2579,15 +2552,15 @@ function connect() {
 
                 } else if (msg.type === "set_title") {
                     document.title = msg.title;
-                    setGuestText(document.getElementById('window-title'), msg.title);
-                    setGuestText(document.getElementById('taskbar-title'), msg.title);
+                    setGuestText(gid('window-title'), msg.title);
+                    setGuestText(gid('taskbar-title'), msg.title);
 
                 } else if (msg.type === "set_window_pos") {
                     const clientWidth = msg.clientW || Math.max(1, msg.cx - 8);
                     const clientHeight = msg.clientH || Math.max(1, msg.cy - 46);
 
                     mainWindow.style.width = '';
-                    const gameContainer = document.getElementById('game-container');
+                    const gameContainer = gid('game-container');
                     gameContainer.style.width = '';
                     gameContainer.style.height = '';
 
@@ -2600,12 +2573,12 @@ function connect() {
 
                 } else if (msg.type === "set_volume") {
                     audioVolume.val = (msg.volume || 0) / 100.0;
-                    document.getElementById('volume-slider').value = msg.volume || 0;
+                    gid('volume-slider').value = msg.volume || 0;
                     applyVolume();
 
                 } else if (msg.type === "show_edit_control") {
                     hasEditControl.val = true;
-                    const editEl = document.getElementById('edit-control');
+                    const editEl = gid('edit-control');
                     const inset = editEl.parentElement;
                     editEl.style.display = 'block';
                     canvas.style.display = 'none';
@@ -2632,7 +2605,7 @@ function connect() {
                     editEl.addEventListener('input', editEl._textSyncHandler);
 
                 } else if (msg.type === "resize_edit_control") {
-                    const editEl = document.getElementById('edit-control');
+                    const editEl = gid('edit-control');
                     if (editEl) {
                         editEl.style.width = msg.width + 'px';
                         editEl.style.height = msg.height + 'px';
@@ -2643,10 +2616,10 @@ function connect() {
                 } else if (msg.type === "set_icon") {
                     const iconUrl = "data:image/x-icon;base64," + msg.base64;
                     appIconUrl.val = iconUrl;
-                    document.getElementById('titlebar-icon').src = iconUrl;
-                    document.getElementById('titlebar-icon').style.display = 'block';
-                    document.getElementById('taskbar-icon').src = iconUrl;
-                    document.getElementById('taskbar-icon').style.display = 'block';
+                    gid('titlebar-icon').src = iconUrl;
+                    gid('titlebar-icon').style.display = 'block';
+                    gid('taskbar-icon').src = iconUrl;
+                    gid('taskbar-icon').style.display = 'block';
 
                     let link = document.querySelector("link[rel~='icon']");
                     if (!link) {
@@ -2656,7 +2629,7 @@ function connect() {
                     }
                     link.href = iconUrl;
                 } else if (msg.type === "desktop_icons") {
-                    const desktop = document.getElementById('desktop-area');
+                    const desktop = gid('desktop-area');
                     // Replace the element to remove all old event listeners
                     const newDesktop = desktop.cloneNode(false);
                     desktop.parentNode.replaceChild(newDesktop, desktop);
@@ -2737,13 +2710,12 @@ function connect() {
     };
 }
 
-// --- Window Resize Event ---
 window.addEventListener('resize', () => {
     if (dialogPreferredWidth > 0) {
         setDialogWidth(dialogPreferredWidth);
     }
     if (isMaximized) {
-        const container = document.getElementById('game-container');
+        const container = gid('game-container');
         const cw = container.clientWidth - 4;
         const ch = container.clientHeight - 4;
         if (cw > 0 && ch > 0) {
@@ -2754,7 +2726,6 @@ window.addEventListener('resize', () => {
     }
 });
 
-// --- Keyboard Input ---
 // Keystrokes aimed at a dialog control belong to that control, not the guest.
 function isUiInputTarget(t) {
     return t instanceof Element && t.matches('input, textarea, select, [contenteditable="true"]');
@@ -2762,7 +2733,7 @@ function isUiInputTarget(t) {
 
 window.addEventListener('keydown', (e) => {
     if (isUiInputTarget(e.target)) return;
-    if (hasEditControl.val && document.activeElement === document.getElementById('edit-control')) {
+    if (hasEditControl.val && document.activeElement === gid('edit-control')) {
         if (e.ctrlKey && !e.altKey) {
             if (ws && ws.readyState === WebSocket.OPEN) {
                 ws.send(JSON.stringify({ type: 'keydown', key: e.code }));
@@ -2777,14 +2748,13 @@ window.addEventListener('keydown', (e) => {
 });
 window.addEventListener('keyup', (e) => {
     if (isUiInputTarget(e.target)) return;
-    if (hasEditControl.val && document.activeElement === document.getElementById('edit-control')) return;
+    if (hasEditControl.val && document.activeElement === gid('edit-control')) return;
     if (e.altKey || e.code.startsWith('F') && !e.ctrlKey) e.preventDefault();
     if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'keyup', key: e.code }));
     }
 });
 
-// --- Mouse Input (forwarded to emulator) ---
 function getCanvasCoords(e) {
     const rect = canvas.getBoundingClientRect();
     // Scale from CSS pixels to actual canvas (framebuffer) pixels
@@ -2853,7 +2823,6 @@ canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
 });
 
-// --- Touch Input (mapped to mouse events for mobile support) ---
 function getTouchCanvasCoords(touch) {
     const rect = canvas.getBoundingClientRect();
     const scaleX = canvas.width / rect.width;
@@ -2888,5 +2857,4 @@ canvas.addEventListener('touchmove', (e) => {
     e.preventDefault();
 }, { passive: false });
 
-// --- Initialize ---
 connect();
