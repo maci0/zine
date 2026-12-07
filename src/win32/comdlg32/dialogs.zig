@@ -610,6 +610,28 @@ fn filterChar(comptime C: type, wc: C) u8 {
 
 fn parseFilterString(comptime C: type, filter_ptr: u32) ?[]const u8 {
     const ptr = @as([*]const C, @ptrFromInt(filter_ptr));
+    return parseFilterStringPtr(C, ptr);
+}
+
+/// One filter byte escaped for JSON. A raw control byte (LF, CR, ESC, ...)
+/// is invalid JSON and would corrupt the whole frame broadcast to every
+/// client, so it takes the \u00XX form like loader/json_utils.zig.
+fn appendFilterEscaped(result: *std.ArrayList(u8), alloc: std.mem.Allocator, c: u8) error{OutOfMemory}!void {
+    if (c == '"') {
+        try result.appendSlice(alloc, "\\\"");
+    } else if (c == '\\') {
+        try result.appendSlice(alloc, "\\\\");
+    } else if (c < 0x20) {
+        const hex = "0123456789abcdef";
+        try result.appendSlice(alloc, "\\u00");
+        try result.append(alloc, hex[c >> 4]);
+        try result.append(alloc, hex[c & 0xf]);
+    } else {
+        try result.append(alloc, c);
+    }
+}
+
+fn parseFilterStringPtr(comptime C: type, ptr: [*]const C) ?[]const u8 {
     var result: std.ArrayList(u8) = .empty;
     const alloc = std.heap.page_allocator;
 
@@ -639,14 +661,7 @@ fn parseFilterString(comptime C: type, filter_ptr: u32) ?[]const u8 {
         // description half-written and still hand the dialog a filter list
         // that parsed as valid JSON, so a name the guest set disappeared.
         for (desc) |wc| {
-            const c = filterChar(C, wc);
-            if (c == '"') {
-                result.appendSlice(alloc, "\\\"") catch return null;
-            } else if (c == '\\') {
-                result.appendSlice(alloc, "\\\\") catch return null;
-            } else {
-                result.append(alloc, c) catch return null;
-            }
+            appendFilterEscaped(&result, alloc, filterChar(C, wc)) catch return null;
         }
         result.appendSlice(alloc, "\"") catch return null;
     }
@@ -892,6 +907,21 @@ pub fn stub_ret0_3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) i32 {
     _ = b;
     _ = c;
     return 0;
+}
+
+test "parseFilterString escapes control bytes so the frame stays valid JSON" {
+    // Guest-controlled description carrying LF/ESC/quote/backslash: a raw
+    // control byte would make the whole open_file_dialog frame unparseable
+    // by every client it is broadcast to.
+    const raw = "Bad\x01\n\x1b\"desc\\name\x00*.txt\x00\x00";
+    var buf: [64]u8 = undefined;
+    @memcpy(buf[0..raw.len], raw);
+    const json = parseFilterStringPtr(u8, &buf).?;
+    defer std.heap.page_allocator.free(json);
+    try std.testing.expectEqualStrings("[\"Bad\\u0001\\u000a\\u001b\\\"desc\\\\name\"]", json);
+    const parsed = try std.json.parseFromSlice([]const []const u8, std.testing.allocator, json, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("Bad\x01\n\x1b\"desc\\name", parsed.value[0]);
 }
 
 test "chooseFontPointSize converts a huge lfHeight without wrapping" {
