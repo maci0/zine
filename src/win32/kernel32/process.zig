@@ -52,6 +52,15 @@ const EXCEPTION_POINTERS = extern struct {
     ContextRecord: *const @import("../teb_layout.zig").CONTEXT,
 };
 
+/// Reused guest stack for the WASM DllMain runs below, one allocation per
+/// GuestMemory instance (mirrors wndproc_stack_va in user32.zig). The heap
+/// cursor guestAlloc bumps never rewinds, so a fresh 64-byte allocation per
+/// LoadLibrary leaked on every call and a guest loading DLLs in a loop
+/// exhausted the heap; the runs are strictly sequential, so one region
+/// serves every DllMain. 64 bytes holds the four pushes the run makes.
+var dllmain_stack_va: u32 = 0;
+var dllmain_stack_owner: ?*const anyopaque = null;
+
 /// Called when an exception occurs that is not handled by any exception handlers.
 /// Implementation status: Fully implemented (logs and exits)
 pub fn UnhandledExceptionFilter(ExceptionInfo: usize) callconv(w32cc.WINAPI) u32 {
@@ -186,7 +195,12 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
                     } else {
                         const shared = @import("../shared.zig");
                         if (x86_memory.guest_memory) |gmem| {
-                            const stack_base = gmem.guestAlloc(64);
+                            const stack_owner = @as(?*const anyopaque, @ptrCast(x86_memory.guest_memory));
+                            if (dllmain_stack_owner != stack_owner) {
+                                dllmain_stack_va = gmem.guestAlloc(64);
+                                dllmain_stack_owner = stack_owner;
+                            }
+                            const stack_base = dllmain_stack_va;
                             if (stack_base != 0) {
                                 const x86_cpu = @import("../../x86/cpu.zig");
                                 const x86_execute = @import("../../x86/execute.zig");
