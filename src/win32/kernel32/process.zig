@@ -320,6 +320,16 @@ fn cacheProcAddress(alloc: std.mem.Allocator, hModule: usize, name: []const u8, 
     proc_cache_mutex.lock();
     defer proc_cache_mutex.unlock();
     proc_cache_allocator = alloc;
+    // Two guest threads can both miss the lookup and both allocate a thunk
+    // for one (module, name); the second insert must not append a duplicate
+    // that shadows the first and burns a thunk-pool slot per retry. The
+    // first entry wins so every caller of one name gets one address.
+    for (proc_cache.items) |entry| {
+        if (entry.hmodule == hModule and std.mem.eql(u8, entry.name, name)) {
+            alloc.free(owned);
+            return;
+        }
+    }
     if (proc_cache.items.len >= max_proc_cache_entries) {
         const drop = max_proc_cache_entries / 4;
         for (proc_cache.items[0..drop]) |old| alloc.free(old.name);
@@ -2012,6 +2022,30 @@ fn testDummyChild() if (platform.is_native) std.process.Child else void {
     }
 }
 
+test "caching one proc address twice keeps one entry" {
+    const saved_cache = proc_cache;
+    const saved_alloc = proc_cache_allocator;
+    proc_cache = .empty;
+    proc_cache_allocator = null;
+    defer {
+        for (proc_cache.items) |entry| std.heap.page_allocator.free(entry.name);
+        proc_cache.deinit(std.heap.page_allocator);
+        proc_cache = saved_cache;
+        proc_cache_allocator = saved_alloc;
+    }
+
+    // Two threads resolving one export both miss the lookup and both reach
+    // here: the second insert must not append a duplicate entry.
+    cacheProcAddress(std.heap.page_allocator, 0x1000, "Func", 0xAAAA);
+    cacheProcAddress(std.heap.page_allocator, 0x1000, "Func", 0xBBBB);
+    try std.testing.expectEqual(@as(usize, 1), proc_cache.items.len);
+    try std.testing.expectEqual(@as(usize, 0xAAAA), lookupCachedProcAddress(0x1000, "Func").?);
+    // A different name or module is a distinct entry.
+    cacheProcAddress(std.heap.page_allocator, 0x1000, "Other", 0xCCCC);
+    cacheProcAddress(std.heap.page_allocator, 0x2000, "Func", 0xDDDD);
+    try std.testing.expectEqual(@as(usize, 3), proc_cache.items.len);
+}
+
 test "GlobalAddAtom returns one atom per string" {
     const saved_atoms = global_atoms;
     const saved_count = global_atom_count;
@@ -2369,6 +2403,43 @@ test "SetEnvironmentVariableA NULL value deletes and shadows inherited vars" {
     // Delete via lpValue == NULL (Win32 contract).
     try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(&name_buf), 0));
     try std.testing.expect(getEnvValue("PATH") == null);
+}
+
+test "deleting an absent environment variable twice keeps one tombstone" {
+    const msvcrt = @import("../msvcrt.zig");
+    const saved_vars = msvcrt.msvcrt_env_vars;
+    const saved_envp = msvcrt.global_envp;
+    var empty_envp: [1]?[*:0]const u8 = .{null};
+    msvcrt.msvcrt_env_vars = .empty;
+    msvcrt.global_envp = &empty_envp;
+    defer {
+        for (msvcrt.msvcrt_env_vars.items) |v| {
+            if (v.key.len > 0) std.heap.page_allocator.free(v.key);
+            if (v.val.len > 0) std.heap.page_allocator.free(v.val);
+        }
+        msvcrt.msvcrt_env_vars.deinit(std.heap.page_allocator);
+        msvcrt.msvcrt_env_vars = saved_vars;
+        msvcrt.global_envp = saved_envp;
+    }
+
+    var name_buf: [8]u8 = undefined;
+    @memcpy(name_buf[0..5], "ZINE2");
+    name_buf[5] = 0;
+
+    // A setup step that deletes a variable it never set, retried verbatim,
+    // must leave the same state as one delete: one tombstone, not one per
+    // attempt. The tombstone still shadows any inherited value.
+    try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(&name_buf), 0));
+    const after_one = msvcrt.msvcrt_env_vars.items.len;
+    try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(&name_buf), 0));
+    try std.testing.expectEqual(after_one, msvcrt.msvcrt_env_vars.items.len);
+    try std.testing.expect(getEnvValue("ZINE2") == null);
+    // A different absent name still gets its own tombstone.
+    var other_buf: [8]u8 = undefined;
+    @memcpy(other_buf[0..5], "OTHER");
+    other_buf[5] = 0;
+    try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(&other_buf), 0));
+    try std.testing.expectEqual(after_one + 1, msvcrt.msvcrt_env_vars.items.len);
 }
 
 test "cycling an environment variable reuses its slot" {

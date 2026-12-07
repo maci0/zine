@@ -356,6 +356,17 @@ fn cacheControlUpdate(json: []const u8) void {
     const owned = g_allocator.dupe(u8, json) catch return;
     cache_mutex.lock();
     defer cache_mutex.unlock();
+    // A guest that re-issues the identical set (same control, same text or
+    // value) has already been cached: appending again only makes a
+    // reconnecting client apply the same set twice and evicts distinct
+    // updates sooner. Consecutive duplicates drop; a repeat after a
+    // different update is a fresh entry, as replay order requires.
+    if (cached_control_text_updates.items.len > 0) {
+        if (std.mem.eql(u8, cached_control_text_updates.items[cached_control_text_updates.items.len - 1], json)) {
+            g_allocator.free(owned);
+            return;
+        }
+    }
     // Evict in one batch instead of orderedRemove(0) per insert: that
     // memmoves the surviving 255 pointers on every update once the cap is
     // reached (progress bars update continuously), so drop a quarter of
@@ -1565,4 +1576,36 @@ test "setVolume sanitises non-finite linear gain to silence" {
     try std.testing.expectEqual(@as(f32, 0.0), sanitiseLinearGain(std.math.inf(f32)));
     try std.testing.expectEqual(@as(f32, 1.0), sanitiseLinearGain(2.0));
     try std.testing.expectEqual(@as(f32, 0.5), sanitiseLinearGain(0.5));
+}
+
+test "caching the same control update twice keeps one replay entry" {
+    const previous = swapAllocatorForTest(std.testing.allocator);
+    defer restoreAllocatorForTest(previous);
+    cache_mutex.lock();
+    const saved = cached_control_text_updates;
+    cached_control_text_updates = .empty;
+    cache_mutex.unlock();
+    defer {
+        cache_mutex.lock();
+        for (cached_control_text_updates.items) |old| g_allocator.free(old);
+        cached_control_text_updates.deinit(g_allocator);
+        cached_control_text_updates = saved;
+        cache_mutex.unlock();
+    }
+
+    const json = "{\"type\":\"update_control_text\",\"id\":7,\"text\":\"hi\"}";
+    cacheControlUpdate(json);
+    cacheControlUpdate(json);
+    cache_mutex.lock();
+    const count = cached_control_text_updates.items.len;
+    cache_mutex.unlock();
+    try std.testing.expectEqual(@as(usize, 1), count);
+    // A different update still appends, and a repeat of the first after
+    // another update is a new entry again (only consecutive duplicates drop).
+    cacheControlUpdate("{\"type\":\"update_control_value\",\"id\":7,\"value\":3}");
+    cacheControlUpdate(json);
+    cache_mutex.lock();
+    const grown = cached_control_text_updates.items.len;
+    cache_mutex.unlock();
+    try std.testing.expectEqual(@as(usize, 3), grown);
 }
