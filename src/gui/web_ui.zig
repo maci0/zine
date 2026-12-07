@@ -14,6 +14,11 @@ var clients_mutex: if (platform.is_native) runtime.Mutex else struct {
     pub fn lock(_: *@This()) void {}
     pub fn unlock(_: *@This()) void {}
 } = .{};
+
+/// Concurrent WebSocket clients. One thread serves each connection, so an
+/// unbounded count is a thread/fd exhaustion path for any peer that can
+/// reach the bind address; past the cap the upgrade is refused.
+const max_ws_clients = 8;
 var g_allocator: std.mem.Allocator = undefined;
 
 /// Initializes the Web UI backend.
@@ -303,18 +308,29 @@ fn methodAllowed(method: std.http.Method, allowed: []const u8) bool {
 
 /// Single body for every non-file response: a plain-text reason carrying the
 /// `Content-Type` a client needs to read it. `Allow` is set on 405.
+const security_headers = [_]std.http.Header{
+    .{ .name = "x-content-type-options", .value = "nosniff" },
+    .{ .name = "x-frame-options", .value = "DENY" },
+    .{ .name = "referrer-policy", .value = "no-referrer" },
+    .{ .name = "content-security-policy", .value = "default-src 'none'; sandbox" },
+};
+
 fn respondStatus(
     req: *std.http.Server.Request,
     status: std.http.Status,
     body: []const u8,
     allow: ?[]const u8,
 ) !void {
-    var headers: [2]std.http.Header = undefined;
+    var headers: [6]std.http.Header = undefined;
     var count: usize = 1;
     headers[0] = .{ .name = "content-type", .value = "text/plain; charset=utf-8" };
+    for (security_headers) |h| {
+        headers[count] = h;
+        count += 1;
+    }
     if (allow) |methods| {
-        headers[1] = .{ .name = "allow", .value = methods };
-        count = 2;
+        headers[count] = .{ .name = "allow", .value = methods };
+        count += 1;
     }
     try req.respond(body, .{ .status = status, .extra_headers = headers[0..count] });
 }
@@ -624,12 +640,17 @@ fn handleClientInner(stream: std.Io.net.Stream) !void {
                 return stream.close(runtime.io());
             }
 
-            var ws = try req.respondWebSocket(.{ .key = upgrade.websocket.? });
-            ws.flush() catch {};
-
             clients_mutex.lock();
+            if (clients.items.len >= max_ws_clients) {
+                clients_mutex.unlock();
+                try respondStatus(&req, .service_unavailable, "Too many clients", null);
+                return stream.close(runtime.io());
+            }
             clients.append(g_allocator, stream) catch {};
             clients_mutex.unlock();
+
+            var ws = try req.respondWebSocket(.{ .key = upgrade.websocket.? });
+            ws.flush() catch {};
 
             // Frame first: it can block on socket writes (up to 4 MiB), so keep
             // it outside the cached-state replay.
@@ -1273,6 +1294,11 @@ fn isEmbeddedName(stem: []const u8, ext: []const u8) bool {
     return false;
 }
 
+fn staticCsp(buf: []u8) []const u8 {
+    var ws_buf: [config.max_url_len]u8 = undefined;
+    return std.mem.print(buf, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' {s}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", .{config.web_server.wsUrl(&ws_buf)}) catch "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+}
+
 fn respondStaticContent(req: *std.http.Server.Request, content: []const u8, content_type: []const u8) !void {
     var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
     std.crypto.hash.sha2.Sha256.hash(content, &digest, .{});
@@ -1294,6 +1320,8 @@ fn respondStaticContent(req: *std.http.Server.Request, content: []const u8, cont
     var etag_buf: [digest.len * 2 + 2]u8 = undefined;
     const etag = try std.mem.print(&etag_buf, "\"{s}\"", .{std.fmt.bytesToHex(digest, .lower)});
 
+    var csp_buf: [512]u8 = undefined;
+    const csp = staticCsp(&csp_buf);
     if (staticContentNotModified(req, etag)) {
         // A 304 has to describe the representation it revalidated, so a
         // client that negotiated gzip sees the same Content-Encoding it would
@@ -1301,13 +1329,9 @@ fn respondStaticContent(req: *std.http.Server.Request, content: []const u8, cont
         // Request.respond can omit content-length only by forcing the
         // connection closed, and that would cost a new handshake for the next
         // asset on the page.
-        try respondNotModified(req, etag, cache_control, compressed != null);
+        try respondNotModified(req, etag, cache_control, compressed != null, csp);
         return;
     }
-
-    var ws_buf: [config.max_url_len]u8 = undefined;
-    var csp_buf: [512]u8 = undefined;
-    const csp = std.mem.print(&csp_buf, "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' {s}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", .{config.web_server.wsUrl(&ws_buf)}) catch "default-src 'self'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
     const response_headers = [_]std.http.Header{
         .{ .name = "content-type", .value = content_type },
@@ -1330,7 +1354,7 @@ fn respondStaticContent(req: *std.http.Server.Request, content: []const u8, cont
 /// for GET and HEAD, which carry no request body, so the reader is ready for
 /// the next head. The security headers are repeated so a client that treats
 /// the 304 as a full header replacement does not drop them.
-fn respondNotModified(req: *std.http.Server.Request, etag: []const u8, cache_control: []const u8, compressed: bool) !void {
+fn respondNotModified(req: *std.http.Server.Request, etag: []const u8, cache_control: []const u8, compressed: bool, csp: []const u8) !void {
     const keep_alive = req.head.keep_alive;
     req.server.reader.state = if (keep_alive) .ready else .closing;
     const out = req.server.out;
@@ -1339,7 +1363,9 @@ fn respondNotModified(req: *std.http.Server.Request, etag: []const u8, cache_con
     try out.writeAll(etag);
     try out.writeAll("\r\ncache-control: ");
     try out.writeAll(cache_control);
-    try out.writeAll("\r\nx-content-type-options: nosniff\r\nx-frame-options: DENY\r\nreferrer-policy: no-referrer\r\nvary: Accept-Encoding\r\n");
+    try out.writeAll("\r\nx-content-type-options: nosniff\r\nx-frame-options: DENY\r\nreferrer-policy: no-referrer\r\nvary: Accept-Encoding\r\ncontent-security-policy: ");
+    try out.writeAll(csp);
+    try out.writeAll("\r\n");
     if (compressed) try out.writeAll("content-encoding: gzip\r\n");
     if (!keep_alive) try out.writeAll("connection: close\r\n");
     try out.writeAll("\r\n");

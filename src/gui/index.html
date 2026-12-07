@@ -35,9 +35,9 @@
                 <span id="window-title" dir="auto"></span>
             </div>
             <div class="win2k-titlebar-buttons">
-                <button class="win2k-titlebar-btn" onclick="minimizeWindow()" aria-label="Minimize"><span class="btn-glyph btn-minimize"></span></button>
-                <button class="win2k-titlebar-btn" id="maximize-button" onclick="maximizeWindow()" aria-label="Maximize"><span class="btn-glyph btn-maximize"></span></button>
-                <button class="win2k-titlebar-btn" onclick="closeWindow()" aria-label="Close"><span class="btn-glyph btn-close"></span></button>
+                <button class="win2k-titlebar-btn" id="minimize-button" aria-label="Minimize"><span class="btn-glyph btn-minimize"></span></button>
+                <button class="win2k-titlebar-btn" id="maximize-button" aria-label="Maximize"><span class="btn-glyph btn-maximize"></span></button>
+                <button class="win2k-titlebar-btn" id="close-button" aria-label="Close"><span class="btn-glyph btn-close"></span></button>
             </div>
         </div>
         <div id="menu-bar" role="menubar"></div>
@@ -61,7 +61,7 @@
                 <span id="dialog-title" dir="auto">Dialog</span>
             </div>
             <div class="win2k-titlebar-buttons">
-                <button class="win2k-titlebar-btn" onclick="closeDialog()" aria-label="Close dialog"><span class="btn-glyph btn-close"></span></button>
+                <button class="win2k-titlebar-btn" id="dialog-close-button" aria-label="Close dialog"><span class="btn-glyph btn-close"></span></button>
             </div>
         </div>
         <div class="win2k-content" id="dialog-content"></div>
@@ -78,7 +78,7 @@
             <span id="taskbar-title" dir="auto"></span>
         </button>
         <div class="taskbar-tray">
-            <button type="button" class="tray-volume" id="tray-volume" aria-label="Volume" aria-haspopup="dialog" aria-expanded="false" aria-controls="volume-popup" onclick="toggleVolumePopup(event)">
+            <button type="button" class="tray-volume" id="tray-volume" aria-label="Volume" aria-haspopup="dialog" aria-expanded="false" aria-controls="volume-popup">
                 <svg viewBox="0 0 16 16" width="16" height="16" class="volume-icon">
                     <polygon points="2,6 2,10 5,10 9,13 9,3 5,6" fill="currentColor"/>
                     <path id="vol-wave1" d="M10,5.5 Q12,8 10,10.5" fill="none" stroke="currentColor" stroke-width="1.2"/>
@@ -92,11 +92,11 @@
                     <div class="volume-label-hi">High</div>
                     <input type="range" id="volume-slider" min="0" max="100" value="100"
                            class="volume-range" aria-label="Volume"
-                           oninput="onVolumeSliderChange(this.value)">
+                           >
                     <div class="volume-label-lo">Low</div>
                 </div>
                 <label class="volume-mute-label">
-                    <input type="checkbox" id="volume-mute" onchange="onMuteToggle(this.checked)">
+                    <input type="checkbox" id="volume-mute" >
                     Mute
                 </label>
             </div>
@@ -110,18 +110,7 @@
     <!-- Taskbar Right-Click Context Menu -->
     <div id="taskbar-context-menu" class="taskbar-context-menu" role="menu" aria-label="Window"></div>
 
-    <script>
-        // Both scripts are deferred, so a load failure is indistinguishable
-        // from a slow guest: the status line would sit on "Zine is connecting…"
-        // forever. Report it instead.
-        function assetFailed(name) {
-            const status = document.getElementById('status');
-            status.textContent = 'Failed to load ' + name + '. Reload the page to try again.';
-            status.classList.add('error');
-            status.style.display = 'block';
-        }
-    </script>
-    <script defer src="/van.min.js" onerror="assetFailed('van.min.js')"></script>
-    <script defer src="/app.js" onerror="assetFailed('app.js')"></script>
+    <script defer src="/van.min.js" id="asset-van" data-name="van.min.js"></script>
+    <script defer src="/app.js" id="asset-app" data-name="app.js"></script>
 </body>
 </html>

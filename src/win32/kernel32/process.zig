@@ -982,8 +982,27 @@ pub fn CreateProcessA(
 
     // Spawn the child process. The slot stays reserved across this call, so
     // a concurrent CreateProcessA cannot claim it and a reaper cannot see the
-    // half-published entry.
-    const child = std.process.spawn(rt_io, .{ .argv = argv_buf[0..argc] }) catch |err| {
+    // half-published entry. The child is a fresh emulator: pass it a copy of
+    // the host environment with the operator's `ZINE_*` settings removed, so
+    // a guest that can read its own environment (GetEnvironmentVariable)
+    // does not receive the operator's settings, and the child's log level is
+    // the parent's effective level, as on the MSVCRT spawn path.
+    var child_env = std.process.Environ.Map.init(std.heap.page_allocator);
+    defer child_env.deinit();
+    {
+        var host_map = runtime.environ().createMap(std.heap.page_allocator) catch null;
+        if (host_map) |*hm| {
+            defer hm.deinit();
+            var it = hm.iterator();
+            while (it.next()) |entry| {
+                const key = entry.key_ptr.*;
+                if (std.mem.startsWith(u8, key, "ZINE_")) continue;
+                child_env.put(key, entry.value_ptr.*) catch break;
+            }
+        }
+        child_env.put("ZINE_LOG_LEVEL", @tagName(log.min_level)) catch {};
+    }
+    const child = std.process.spawn(rt_io, .{ .argv = argv_buf[0..argc], .environ_map = &child_env }) catch |err| {
         releaseChildSlot(reserved_slot);
         log.warn("CreateProcessA: spawn failed: {}", .{err});
         return 0; // FALSE

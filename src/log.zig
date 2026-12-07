@@ -178,8 +178,10 @@ fn redactHome(body: []u8) []const u8 {
 /// of them drives the terminal that renders the log (OSC 52 rewrites the
 /// clipboard, OSC 0/2 rewrites the window title, CSI erases earlier output),
 /// and a carriage return replays a line over an earlier one. Both hide records
-/// from whoever reads the log. Newline and tab survive: multi-line records are
-/// legitimate and callers end their format string with one.
+/// from whoever reads the log. Tab survives; newline does not, so guest text
+/// cannot forge a log record that reads as a host record. Callers end their
+/// format string with a newline, which this escapes to `\x0a`; `emit` then
+/// appends the record's own terminator.
 /// Each byte becomes at most `\xNN`, so a body of `n` bytes needs 4n of
 /// room and never truncates.
 fn neutralizeControlChars(src: []const u8, dst: []u8) []const u8 {
@@ -188,7 +190,7 @@ fn neutralizeControlChars(src: []const u8, dst: []u8) []const u8 {
     var write: usize = 0;
     while (read < src.len) : (read += 1) {
         const c = src[read];
-        if (c < 0x20 and c != '\n' and c != '\t') {
+        if (c < 0x20 and c != '\t') {
             const digits = "0123456789abcdef";
             dst[write] = '\\';
             dst[write + 1] = 'x';
@@ -385,7 +387,7 @@ test "control characters from guest text cannot drive the terminal" {
     const cases = .{
         .{ "CreateFileA(\"a\x1b[2J\rb.txt\")", "CreateFileA(\"a\\x1b[2J\\x0db.txt\")" },
         .{ "title\x07", "title\\x07" },
-        .{ "line one\nline two\ttabbed", "line one\nline two\ttabbed" },
+        .{ "line one\nline two\ttabbed", "line one\\x0aline two\ttabbed" },
     };
     inline for (cases) |case| {
         var dst: [case[0].len * 4]u8 = undefined;
