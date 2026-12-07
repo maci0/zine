@@ -796,7 +796,7 @@ var tls_in_use: [MAX_TLS_SLOTS]bool = @as([MAX_TLS_SLOTS]bool, @splat(false));
 /// starts on. The two tables describe the same population, so sizing this
 /// one lower let a guest with more live threads than the registry bound hand
 /// two threads the same storage.
-const MAX_TLS_THREADS = @import("process.zig").MAX_GUEST_THREADS + 1;
+const MAX_TLS_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS + 1;
 
 const TlsThreadEntry = struct {
     thread_id: u64,

@@ -239,28 +239,35 @@ fn call_seh_filter_x64(filter_addr: usize, frame_ebp: usize) i32 {
 /// invocation bumped the never-rewinding guest heap cursor on each raise.
 var seh_record_va: u32 = 0;
 var seh_context_va: u32 = 0;
-var seh_buffers_owner: ?*const anyopaque = null;
 
 fn sehBuffer(comptime size: usize, slot: *u32) u32 {
+    // Owner + allocation go through the handoff leaf (bound by the x86
+    // layer to the process-wide guest-memory instance), so this stub module
+    // no longer reaches into x86 memory/execute internals. The owner var
+    // itself lives in the leaf next to the callback it guards.
+    const handoff = @import("../../platform/interpreter_handoff.zig");
+    const alloc = handoff.guest_alloc orelse return 0;
     const owner = @as(?*const anyopaque, @ptrCast(x86_memory.guest_memory));
-    if (seh_buffers_owner != owner) {
+    if (handoff.seh_buffers_owner != owner) {
         seh_record_va = 0;
         seh_context_va = 0;
-        seh_buffers_owner = owner;
+        handoff.seh_buffers_owner = owner;
     }
     if (slot.* == 0) {
-        const gmem = x86_memory.guest_memory orelse return 0;
-        slot.* = gmem.guestAlloc(size);
+        slot.* = alloc(@intCast(size));
     }
     return slot.*;
 }
 
 pub fn sehRecordVa() u32 {
-    return sehBuffer(@sizeOf(@import("../kernel32/error.zig").EXCEPTION_RECORD), &seh_record_va);
+    // Size from the canonical leaf layout in teb_layout.zig, not the
+    // kernel32/error.zig aliases of it: that edge closed a cycle
+    // (error -> except -> error) for two @sizeOf lookups.
+    return sehBuffer(@sizeOf(@import("../teb_layout.zig").EXCEPTION_RECORD), &seh_record_va);
 }
 
 pub fn sehContextVa() u32 {
-    return sehBuffer(@sizeOf(@import("../kernel32/error.zig").CONTEXT), &seh_context_va);
+    return sehBuffer(@sizeOf(@import("../teb_layout.zig").CONTEXT), &seh_context_va);
 }
 
 /// The WASM SEH handoff (guest ESP/EBP stash and redirect) lives in
@@ -270,21 +277,15 @@ pub fn sehContextVa() u32 {
 pub const wasm_seh_redirect = &@import("../../platform/seh_state.zig").wasm_seh_redirect;
 
 /// On WASM, SEH filter functions are x86 code at guest VAs — run them via the
-/// interpreter (mirrors callComparator's WASM path).
+/// interpreter (mirrors callComparator's WASM path). The runner is the
+/// callback the x86 layer registered in the handoff leaf; importing
+/// `x86/execute.zig` here closed the execute <-> except cycle.
 fn call_seh_filter_wasm(filter_addr: usize, frame_ebp: usize) i32 {
-    const x86_cpu = @import("../../x86/cpu.zig");
-    const x86_execute = @import("../../x86/execute.zig");
     const teb_mod = @import("../teb_layout.zig");
-    var cpu = x86_cpu.Cpu{};
-    if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
-    if (teb_mod.teb_base_addr != 0) cpu.fs_base = @intCast(teb_mod.teb_base_addr);
+    const run_filter = @import("../../platform/interpreter_handoff.zig").run_guest_filter orelse return 1;
     var stack: [4096]u8 = undefined;
-    cpu.esp = @truncate(@intFromPtr(&stack) + stack.len - 16);
-    cpu.ebp = @intCast(frame_ebp);
-    cpu.eip = @intCast(filter_addr);
-    x86_execute.run(&cpu);
-    if (trace.enable_tracing) trace.print("SEH: wasm filter @{x} -> {d}\n", .{ filter_addr, cpu.eax });
-    return @bitCast(cpu.eax);
+    const fs_base: u32 = if (teb_mod.teb_base_addr != 0) @intCast(teb_mod.teb_base_addr) else 0;
+    return run_filter(@intCast(filter_addr), @intCast(frame_ebp), fs_base, &stack);
 }
 
 /// Jumps to a SEH handler function with the specified frame EBP.

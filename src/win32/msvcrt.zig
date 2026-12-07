@@ -419,7 +419,12 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_setmbcp", misc.stub_ignore_i32);
     try environment.addBuiltinExportComptime(m, "_getmbcp", misc.stub_ignore_i32);
 
-    // Jmp
+    // Jmp. Publish the two stub addresses the interpreter special-cases in
+    // its native-call dispatcher (_EH_prolog, _ftol below) through the
+    // platform handoff leaf, so x86/execute.zig never imports this layer.
+    const handoff = @import("../platform/interpreter_handoff.zig");
+    handoff.eh_prolog_addr = @intFromPtr(except.stub_EH_prolog);
+    handoff.ftol_addr = @intFromPtr(math.ftol);
     try environment.addBuiltinExport(m, "_EH_prolog", @intFromPtr(except.stub_EH_prolog));
     try environment.addBuiltinExport(m, "_setjmp3", @intFromPtr(except.setjmp3));
     try environment.addBuiltinExport(m, "longjmp", @intFromPtr(except.longjmp));

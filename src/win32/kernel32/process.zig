@@ -641,7 +641,7 @@ pub fn SetEnvironmentVariableA(lpName: usize, lpValue: usize) callconv(w32cc.WIN
     const name = trace.c_span(lpName);
     // The name may be cached from the inherited block; drop that copy before
     // the override below replaces it.
-    @import("../msvcrt/process.zig").invalidateEnvCache(name);
+    @import("../shared.zig").invalidateEnvCache(name);
     const msvcrt = @import("../msvcrt.zig");
     // Win32 contract: lpValue == NULL deletes the variable.
     if (lpValue != 0) {
@@ -1216,7 +1216,9 @@ fn currentGuestThreadId() u32 {
 
 // --- Thread Handle Registry ---
 // Tracks guest threads for lifecycle management (WaitForSingleObject, ExitThread).
-pub const MAX_GUEST_THREADS = 32;
+// The capacity itself lives in the `thread_limits.zig` leaf so the TLS and
+// last-error tables can size from it without importing this module.
+pub const MAX_GUEST_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS;
 
 const ThreadInfo = struct {
     handle: usize = 0,
@@ -1432,8 +1434,13 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
         // The TLS entry is keyed by host thread id, which the next thread
         // spawned on this slot can be given; releasing it here keeps that
         // thread from starting with this one's values.
-        @import("sync.zig").releaseTlsEntryForCurrentThread();
-        @import("error.zig").releaseLastErrorForCurrentThread();
+        // Released through the handoff leaf (callbacks published by
+        // kernel32.zig at registration) instead of importing those sibling
+        // stub modules here: registry -> sync/error and error/sync sizing
+        // back into this module closed a cycle. No-ops until registered.
+        const handoff = @import("../../platform/interpreter_handoff.zig");
+        if (handoff.release_tls_entry) |release_tls| release_tls();
+        if (handoff.release_last_error) |release_err| release_err();
         thread_info.setRunning(false);
     }
 
