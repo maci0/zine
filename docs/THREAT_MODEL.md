@@ -1,6 +1,6 @@
 # Threat model
 
-Last reviewed: 2026-12-07, against commit `9c73f4a`. Owner and review cadence
+Last reviewed: 2026-12-07, against commit `c318be7`. Owner and review cadence
 are organizational and are not recorded here.
 
 This is the host process that loads and runs an untrusted 32-bit Windows PE.
@@ -14,12 +14,12 @@ service other than the optional web UI.
 | Rank | Risk | Why it is this high | State |
 |---|---|---|---|
 | 1 | Guest code runs with the host's privileges and can read and write the host filesystem and network | `Z:\` maps to the host root and absolute POSIX paths normalize anchored at `/` (`src/path_utils.zig:453`, `src/path_utils.zig:476`, `src/path_utils.zig:507`); Winsock opens real sockets (`src/win32/ws2_32/winsock.zig:142`) | by design, documented, not a sandbox |
-| 2 | Native web UI is unauthenticated and can launch a guest, read files, and set the clipboard | every client that connects is trusted; the only check is `Origin` on the WebSocket upgrade (`src/gui/web_ui.zig:687`), and a request that omits it is accepted (`src/gui/web_ui.zig:687`); the default bind is loopback (`src/config.zig:19`) | mitigated only by the bind address and an `Origin` check; concurrent WebSocket clients capped at 8 (`src/gui/web_ui.zig:32`, `src/gui/web_ui.zig:743`), handler threads capped at 16 (`src/gui/web_ui.zig:38`, `src/gui/web_ui.zig:289`) |
+| 2 | Native web UI is unauthenticated and can launch a guest, read files, and set the clipboard | every client that connects is trusted; the only check is `Origin` on the WebSocket upgrade (`src/gui/web_ui.zig:721`), and a request that omits it is accepted (`src/gui/web_ui.zig:721`); the default bind is loopback (`src/config.zig:19`) | mitigated only by the bind address and an `Origin` check; concurrent WebSocket clients capped at 8 (`src/gui/web_ui.zig:32`, `src/gui/web_ui.zig:777`), handler threads capped at 16 (`src/gui/web_ui.zig:38`, `src/gui/web_ui.zig:290`) |
 | 3 | A guest can make a spawner read an arbitrary host file through a response-file argument | `src/win32/msvcrt/process.zig:689` opens `@path` and reads up to 4096 bytes; the bytes are discarded and the name and size are traced. The same read happens once on the operator's own argv when tracing (`src/main.zig:509`) | no path restriction; read side effect only |
 | 4 | Guest-controlled input reaches executable mappings with no size cap below the address-space limit | `src/loader/module.zig:163` allocates `file_size` bytes and `src/loader/module.zig:206` maps `SizeOfImage`; files over `maxInt(u32)` are refused before allocation (`src/loader/module.zig:159`, `28052a8`) | bounds checks exist; no quota below 4 GiB |
 | 5 | Shared host state is mutated from the guest and from web clients without a registry lock | `src/loader/registry.zig:237` holds the module table with no lock field; the mapping, find-handle, wide-conversion and modal-dialog tables now lock or atomically publish (`d5cc21c`, §5) | open for the module registry; the `d5cc21c` tables closed |
-| 6 | ~~A `304 Not Modified` asset response omits `Content-Security-Policy`~~ — closed in `8502553` | `respondNotModified` now repeats the policy (`src/gui/web_ui.zig:1535`); error responses also carry the full header set (`src/gui/web_ui.zig:410`, `src/gui/web_ui.zig:426`) | fixed; retained as history |
-| 7 | ~~Guest dialog text parsed as HTML in web UI~~ — closed in `28052a8` | string dialog content becomes a text node, never `innerHTML` (`src/gui/app.js:354`); title also via `setGuestText` (`src/gui/app.js:613`) | fixed; retained as history |
+| 6 | ~~A `304 Not Modified` asset response omits `Content-Security-Policy`~~ — closed in `8502553` | `respondNotModified` now repeats the policy (`src/gui/web_ui.zig:1580`); error responses also carry the full header set (`src/gui/web_ui.zig:411`, `src/gui/web_ui.zig:427`) | fixed; retained as history |
+| 7 | ~~Guest dialog text parsed as HTML in web UI~~ — closed in `28052a8` | string dialog content becomes a text node, never `innerHTML` (`src/gui/app.js:398`); title also via `setGuestText` (`src/gui/app.js:660`) | fixed; retained as history |
 
 ## 1. Attack surface inventory
 
@@ -32,7 +32,9 @@ Entry points that accept data from outside the process:
   names, resources, and the code itself.
 - **Batch scripts.** `src/bat.zig:164` reads a `.bat` up to 10 MiB
   (`src/bat.zig:176`) and `src/bat.zig:211` interprets it into an argv the
-  emulator then executes.
+  emulator then executes. Only a whole command word counts as the
+  `echo`/`rem` keyword (`src/bat.zig:228`, `3c9a15f`), so `remark.exe`
+  stays a program rather than a comment.
 - **Host CLI and environment.** `src/main.zig:66` walks argv before any
   guest runs. `src/config.zig:193` reads and validates `ZINE_WEB_HOST`,
   `ZINE_WEB_PORT`, `ZINE_VIRTUAL_CLOCK_NS`, `ZINE_CLOCK_STEP_NS`,
@@ -40,23 +42,26 @@ Entry points that accept data from outside the process:
   name it does not recognize rather than honoring it (the default stands;
   startup does not fail). `src/log.zig:341` reads `ZINE_LOG_LEVEL`.
   `src/fuzz/seed.zig:20` reads `ZINE_FUZZ_SEED`, reached only from the
-  fuzz harness (`src/fuzz_main.zig:101`), not from a `zine` run.
-- **The native web UI.** `serverLoop` (`src/gui/web_ui.zig:247`) binds
+  fuzz harness (`src/fuzz_main.zig:108`), not from a `zine` run.
+  The pre-config scan honours `-o`/`--output` only before the target
+  positional (`src/clispec.zig:133`): a guest argument after the target
+  is not consumed as a host output mode (`3c9a15f`).
+- **The native web UI.** `serverLoop` (`src/gui/web_ui.zig:248`) binds
   from `config.web_server`, which defaults to `127.0.0.1:1995`
   (`src/config.zig:19`, `src/config.zig:20`). One thread serves each
-  connection (`src/gui/web_ui.zig:328`); `handleClientInner`
-  (`src/gui/web_ui.zig:697`) serves static assets and the `/ws` upgrade.
+  connection (`src/gui/web_ui.zig:296`); `handleClientInner`
+  (`src/gui/web_ui.zig:731`) serves static assets and the `/ws` upgrade.
   Concurrent WebSocket clients are capped at 8 (`src/gui/web_ui.zig:32`,
-  enforced at `src/gui/web_ui.zig:743`); concurrent handler threads are
+  enforced at `src/gui/web_ui.zig:777`); concurrent handler threads are
   capped at 16 (`src/gui/web_ui.zig:38`, enforced at
-  `src/gui/web_ui.zig:289`), which bounds slow-loris and connect-rate
+  `src/gui/web_ui.zig:290`), which bounds slow-loris and connect-rate
   thread exhaustion but not per-connection message rate. Messages are
-  dispatched in `dispatchSocketMessage` (`src/gui/web_ui.zig:995`):
-  `command` (`src/gui/web_ui.zig:1021`), `open_file`
-  (`src/gui/web_ui.zig:1031`), `browse_directory`
-  (`src/gui/web_ui.zig:1053`), `launch` (`src/gui/web_ui.zig:1062`),
-  `text_sync` (`src/gui/web_ui.zig:1175`), and `clipboard_sync`
-  (`src/gui/web_ui.zig:1186`), among others.
+  dispatched in `dispatchSocketMessage` (`src/gui/web_ui.zig:1029`):
+  `command` (`src/gui/web_ui.zig:1055`), `open_file`
+  (`src/gui/web_ui.zig:1065`), `browse_directory`
+  (`src/gui/web_ui.zig:1087`), `launch` (`src/gui/web_ui.zig:1096`),
+  `text_sync` (`src/gui/web_ui.zig:1220`), and `clipboard_sync`
+  (`src/gui/web_ui.zig:1231`), among others.
 - **Guest filesystem calls.** `src/win32/host_io.zig:30` and
   `src/win32/msvcrt/posix_fs.zig:316` turn a guest path into a host
   `open`. `src/win32/kernel32/profile.zig:15` reads an INI the guest
@@ -83,11 +88,16 @@ Entry points that accept data from outside the process:
 - **The WASI host.** On wasm the same entry points exist, but filesystem
   reach is bounded by the host's preopens (`src/path_utils.zig:82`,
   `src/path_utils.zig:100`).
+- **The fuzz harness.** `src/fuzz_main.zig:108` splits targets by
+  thread-safety: `path` runs serially while the rest run in a CPU-sized
+  pool (`src/fuzz_main.zig:115`, `3e31981`), so a harness touching
+  process-wide state must be named serial or it shares state with the
+  pool.
 
 Inputs the code treats as trusted that arrive from outside:
 
 - **Request headers.** `Origin` is checked when present
-  (`src/gui/web_ui.zig:687`); a request that omits it is accepted (the
+  (`src/gui/web_ui.zig:721`); a request that omits it is accepted (the
   function returns `true` when no `Origin` header is found). No other
   header is authenticated. `Accept-Encoding` only selects a
   precompressed body.
@@ -108,16 +118,16 @@ Inputs the code treats as trusted that arrive from outside:
 Surface added by build and deployment:
 
 - `-Dexternal-stubs` makes the loader search `<exe>/dll` for stub DLLs
-  (`src/runner.zig:79`). A stub planted there runs as the host.
+  (`src/runner.zig:87`). A stub planted there runs as the host.
 - `-Dfltk` links a native GUI backend (`src/gui/renderer.zig:18`). It
   adds no network listener.
-- `zig build sbom` emits a CycloneDX inventory (step at `build.zig:768`,
-  generator `addSbom` at `build.zig:544`). It is a record of what shipped,
+- `zig build sbom` emits a CycloneDX inventory (step at `build.zig:816`,
+  generator `addSbom` at `build.zig:558`). It is a record of what shipped,
   not a control.
 - The gate's Python toolchain. `tests/check.sh:105` pins `python3` exactly
   in `.python-version` and refuses any other interpreter (CI installs it
   with `actions/setup-python` pinned by commit SHA,
-  `.github/workflows/ci.yml:104`); `PYTHONHASHSEED=0` and
+  `.github/workflows/ci.yml:149`); `PYTHONHASHSEED=0` and
   `PYTHONDONTWRITEBYTECODE=1` are pinned in the gate (`tests/check.sh:34`)
   and CI (`.github/workflows/ci.yml:34`). PyYAML, which parses the
   workflow, is pinned in `tests/requirements.txt` with sha256 hashes
@@ -141,25 +151,27 @@ executes inside the host address space, and a stub call runs with the
 host's uid, file descriptors, and network. On native targets guest
 addresses are host addresses (`src/loader/env.zig:333`); that translation
 is a correctness boundary, not a privilege boundary. There is no seccomp,
-no namespace, and no drop of credentials. `src/platform/native.zig:1318`
+no namespace, and no drop of credentials. `src/platform/native.zig:1313`
 sets `PR_SET_NO_NEW_PRIVS` on x86_64 Linux, which stops a later privilege
 gain; it does not reduce the privileges the process already holds.
 
-**Browser to web UI.** `originAllowed` (`src/gui/web_ui.zig:687`) is the
+**Browser to web UI.** `originAllowed` (`src/gui/web_ui.zig:721`) is the
 only check, and it compares `Origin` against the bound host and port
 (`src/config.zig:92`). A missing `Origin` is accepted. A web client that
 passes can do everything the message list above allows, including
 `launch`.
 
-**Web UI to guest.** `open_file` (`src/gui/web_ui.zig:1031`), `launch`
-(`src/gui/web_ui.zig:1062`), and `browse_directory`
-(`src/gui/renderer.zig:1099`) are confined to `drive_c/` by
+**Web UI to guest.** `open_file` (`src/gui/web_ui.zig:1065`), `launch`
+(`src/gui/web_ui.zig:1096`), and `browse_directory`
+(`src/gui/renderer.zig:1103`) are confined to `drive_c/` by
 `virtualPathToDriveC` (`src/path_utils.zig:365`). The other message types
 write shared renderer state that the guest later reads.
 
 **Guest to host filesystem.** `toHostPath` (`src/path_utils.zig:453`) is
-the single translation point. `C:` is anchored inside `drive_c/` so `..`
-cannot escape it; `Z:` is anchored at `/` (`src/path_utils.zig:476`),
+the single translation point. `C:` is anchored inside `drive_c/` so a
+lexical `..` cannot escape it (a symlink inside `drive_c/` still
+resolves through the host open - no canonicalization step exists in
+`src/path_utils.zig`); `Z:` is anchored at `/` (`src/path_utils.zig:476`),
 which confines it to the host root and no further. An absolute POSIX
 path is normalized anchored at `/` (`src/path_utils.zig:507`), so `..`
 cannot escape above `/` — but `/` is the host root, so any absolute
@@ -179,14 +191,16 @@ has always had (`src/win32/msvcrt/process.zig:746`,
 therefore cannot reconfigure the child emulator through either path;
 non-`ZINE_*` host variables still pass through.
 
-**Build to runtime.** `build.zig:565` hashes the vendored
+**Build to runtime.** `build.zig:579` hashes the vendored
 `src/gui/van.min.js` and refuses to build on drift against
-`sbom_vanjs_sha256` (`build.zig:496`). The zig-toml pin is checked the
-same way (`build.zig:488`, `build.zig:553`, `build.zig:557`). A linked
+`sbom_vanjs_sha256` (`build.zig:497`). The zig-toml pin is checked the
+same way (`build.zig:489`, `build.zig:571`, `build.zig:715`). A linked
 FLTK whose headers declare no parseable version now fails configure
 instead of entering the SBOM as the bare `1.3` series
-(`build.zig:834`). The web assets are compiled
-into the binary with their content hashes (`src/gui/web_ui.zig:1475`), so
+(`build.zig:884`), and the gate's PyYAML is pinned at 6.0.1 with both
+wheel hashes re-checked against `tests/requirements.txt` at configure
+time (`build.zig:604`, `6869bdc`). The web assets are compiled
+into the binary with their content hashes (`src/gui/web_ui.zig:1522`), so
 a client fetches what the build embedded.
 
 **Secrets.** The process reads no credential and stores none. Two things
@@ -218,13 +232,13 @@ tenant boundary.
 - **Host compute and file descriptors.** One PE is mapped whole
   (`src/loader/module.zig:163`, `src/loader/module.zig:206`), one web
   client sends frames up to `max_ws_message_len`
-  (`src/gui/web_ui.zig:475`); concurrent WebSocket clients are capped at
+  (`src/gui/web_ui.zig:476`); concurrent WebSocket clients are capped at
   8 (`src/gui/web_ui.zig:32`) and handler threads at 16
   (`src/gui/web_ui.zig:38`), and the guest can spawn 16 children
   (`src/win32/kernel32/process.zig:741`). Exhausting these stalls the
   host process, not a quota bucket.
 - **The operator's clipboard and terminal.** `clipboard_sync` writes the
-  shared clipboard (`src/gui/web_ui.zig:1186`). Guest text in a log or
+  shared clipboard (`src/gui/web_ui.zig:1231`). Guest text in a log or
   trace record passes through `log.emit` (`src/log.zig:266`), which now
   escapes newline as well as other controls (`src/log.zig:200`), so a
   guest string cannot forge a log record that reads as a host record.
@@ -303,28 +317,33 @@ tenant boundary.
 **Browser to web UI**
 
 - Spoofing: no credential. Anyone who can open a TCP connection to the
-  bind address and speak HTTP is a client (`src/gui/web_ui.zig:247`).
+  bind address and speak HTTP is a client (`src/gui/web_ui.zig:248`).
 - Elevation: `launch` runs a PE the client names, confined to
-  `drive_c/` (`src/gui/web_ui.zig:1062`).
+  `drive_c/` (`src/gui/web_ui.zig:1096`).
 - Tampering: `clipboard_sync` and `text_sync` overwrite shared state
-  the guest reads (`src/gui/web_ui.zig:1175`, `src/gui/web_ui.zig:1186`).
+  the guest reads (`src/gui/web_ui.zig:1220`, `src/gui/web_ui.zig:1231`).
+  Dialog answers are type-checked before they reach the guest: a
+  present-but-wrong-typed or out-of-range field is refused by name
+  instead of silently taking the absent-field default
+  (`src/gui/web_ui.zig:688`, `src/gui/web_ui.zig:668`,
+  `src/gui/web_ui.zig:532`, `486dc37`); absent fields still default.
 - Denial of service: one frame is capped at `max_ws_message_len`
-  (`src/gui/web_ui.zig:475`), one text payload at 64 KiB
-  (`src/gui/web_ui.zig:459`), and `accept` gives up after repeated
-  failures (`src/gui/web_ui.zig:278`). One thread is spawned per
+  (`src/gui/web_ui.zig:476`), one text payload at 64 KiB
+  (`src/gui/web_ui.zig:460`), and `accept` gives up after repeated
+  failures (`src/gui/web_ui.zig:279`). One thread is spawned per
   connection up to 16 concurrent handlers (`src/gui/web_ui.zig:38`,
-  `src/gui/web_ui.zig:289`); concurrent WebSocket clients are capped at
-  8 (`src/gui/web_ui.zig:32`, `src/gui/web_ui.zig:743`). There is still
+  `src/gui/web_ui.zig:290`); concurrent WebSocket clients are capped at
+  8 (`src/gui/web_ui.zig:32`, `src/gui/web_ui.zig:777`). There is still
   no message-rate limit.
 - Header gap — closed in `8502553`: error responses now carry the full
-  security header set (`src/gui/web_ui.zig:410`, applied at
-  `src/gui/web_ui.zig:426`) and a `304` repeats
-  `Content-Security-Policy` too (`src/gui/web_ui.zig:1535`).
+  security header set (`src/gui/web_ui.zig:411`, applied at
+  `src/gui/web_ui.zig:427`) and a `304` repeats
+  `Content-Security-Policy` too (`src/gui/web_ui.zig:1580`).
 - Tampering (closed in `28052a8`): guest dialog strings are inserted as
-  text nodes, never `innerHTML` (`src/gui/app.js:354`); dialog title and
-  other guest labels go through `setGuestText` (`src/gui/app.js:613`).
+  text nodes, never `innerHTML` (`src/gui/app.js:398`); dialog title and
+  other guest labels go through `setGuestText` (`src/gui/app.js:660`).
   Element dialog content is appended as a DOM node built by the client
-  (`src/gui/app.js:356`), not parsed from guest markup.
+  (`src/gui/app.js:400`), not parsed from guest markup.
 
 **Guest to logs**
 
@@ -339,10 +358,10 @@ tenant boundary.
 **Build to runtime**
 
 - Tampering: a changed `van.min.js` or zig-toml pin fails the build
-  (`build.zig:565`, `build.zig:553`, `build.zig:557`). A linked FLTK with
-  no parseable header version fails configure (`build.zig:834`) rather
+  (`build.zig:579`, `build.zig:571`, `build.zig:715`). A linked FLTK with
+  no parseable header version fails configure (`build.zig:884`) rather
   than shipping a series-only SBOM record. A stub DLL dropped beside an
-  `-Dexternal-stubs` binary is loaded with no hash check (`src/runner.zig:79`).
+  `-Dexternal-stubs` binary is loaded with no hash check (`src/runner.zig:87`).
 
 ## 5. Mitigations mapping
 
@@ -351,34 +370,35 @@ tenant boundary.
 | Loopback bind by default | `src/config.zig:19`, `src/config.zig:20`; `isLoopback` at `src/config.zig:53` | remote attackers under the default configuration | a non-loopback `ZINE_WEB_HOST`; the bind is not authentication |
 | Startup validation | `src/config.zig:193` | a malformed host, port, clock, or guest cwd | anything after startup; shape only |
 | Unknown `ZINE_*` warning | `src/config.zig:270` | a misspelled knob passing silently | enforcement: the default stands and startup continues |
-| `Origin` allowlist | `src/gui/web_ui.zig:687`, `src/config.zig:92` | a browser page on another origin opening `/ws` | a client that sends no `Origin` (accepted by `originAllowed`); on a non-loopback bind only the bound host's own origin passes (`src/config.zig:99`) |
-| `virtualPathToDriveC` | `src/gui/web_ui.zig:1031`, `src/gui/web_ui.zig:1062`, `src/gui/renderer.zig:1099` | `open_file`, `browse_directory`, `launch` | every other message type; the static-file branch |
-| Declared-asset allowlist | `src/gui/web_ui.zig:877`, lookup at `src/gui/web_ui.zig:1410` | a request for a file under `src/gui/` that the build did not list (`src/gui/web_asset_paths.zig:35`); `..`/`%2e`/`%00` rejected first (`src/gui/web_ui.zig:856`) | the disk path is still derived from the request and served by `respondAssetFromDisk` (`src/gui/web_ui.zig:912`); safety is the lookup, not the prefix |
-| Content hashing of web assets | `src/gui/web_ui.zig:1475` | a stale or swapped embedded asset (digest mismatch is a 404) | assets served from disk in a dev tree via `respondAssetFromDisk` (`src/gui/web_ui.zig:912`) |
-| Security response headers | `src/gui/web_ui.zig:410`, `src/gui/web_ui.zig:1535` | clickjacking, sniffing, and script injection on asset responses; error responses too (`src/gui/web_ui.zig:410`, applied at `src/gui/web_ui.zig:426`); `304` repeats the policy (`src/gui/web_ui.zig:1535`) | asset CSP still allows `'unsafe-inline'` for styles (`src/gui/web_ui.zig:1475`) |
+| `Origin` allowlist | `src/gui/web_ui.zig:721`, `src/config.zig:92` | a browser page on another origin opening `/ws` | a client that sends no `Origin` (accepted by `originAllowed`); on a non-loopback bind only the bound host's own origin passes (`src/config.zig:99`) |
+| `virtualPathToDriveC` | `src/gui/web_ui.zig:1065`, `src/gui/web_ui.zig:1096`, `src/gui/renderer.zig:1103` | `open_file`, `browse_directory`, `launch` | every other message type; the static-file branch |
+| Declared-asset allowlist | `src/gui/web_ui.zig:911`, lookup at `src/gui/web_ui.zig:1455` | a request for a file under `src/gui/` that the build did not list (`src/gui/web_asset_paths.zig:35`); `..`/`%2e`/`%00` rejected first (`src/gui/web_ui.zig:890`) | the disk path is still derived from the request and served by `respondAssetFromDisk` (`src/gui/web_ui.zig:946`); safety is the lookup, not the prefix |
+| Content hashing of web assets | `src/gui/web_ui.zig:1522` | a stale or swapped embedded asset (digest mismatch is a 404) | assets served from disk in a dev tree via `respondAssetFromDisk` (`src/gui/web_ui.zig:946`) |
+| Security response headers | `src/gui/web_ui.zig:411`, `src/gui/web_ui.zig:1580` | clickjacking, sniffing, and script injection on asset responses; error responses too (`src/gui/web_ui.zig:411`, applied at `src/gui/web_ui.zig:427`); `304` repeats the policy (`src/gui/web_ui.zig:1580`) | asset CSP still allows `'unsafe-inline'` for styles (`src/gui/web_ui.zig:1522`) |
 | `toHostPath` anchoring | `src/path_utils.zig:453`, `src/path_utils.zig:476`, `src/path_utils.zig:507` | `..` escaping `drive_c/` or `/` unresolved; absolute POSIX `.`/`..`/`//` smuggling (`5b9c395`) | `Z:` and absolute POSIX paths, which are anchored at the host root |
 | Child-process cap | `src/win32/kernel32/process.zig:741`, `src/win32/kernel32/process.zig:950` | unbounded `CreateProcessA` | the 16 children that do run |
 | Spawn separator and env filter | `src/win32/kernel32/process.zig:954`, `src/win32/msvcrt/process.zig:620`; env filter at `src/win32/kernel32/process.zig:1030`, `src/win32/msvcrt/process.zig:746` | guest argv parsed as host flags; guest-set `ZINE_*` configuring the child emulator (both spawners, since `8502553`) | non-`ZINE_*` host environment still passes to the child |
-| WebSocket frame, client, and handler caps | `src/gui/web_ui.zig:475`, `src/gui/web_ui.zig:459`; client cap `src/gui/web_ui.zig:32` (enforced `src/gui/web_ui.zig:743`), handler cap `src/gui/web_ui.zig:38` (enforced `src/gui/web_ui.zig:289`) | an oversized `text_sync`; unbounded concurrent WebSocket clients and handler threads (thread/fd exhaustion, slow-loris) | message rate |
+| WebSocket frame, client, and handler caps | `src/gui/web_ui.zig:476`, `src/gui/web_ui.zig:460`; client cap `src/gui/web_ui.zig:32` (enforced `src/gui/web_ui.zig:777`), handler cap `src/gui/web_ui.zig:38` (enforced `src/gui/web_ui.zig:290`) | an oversized `text_sync`; unbounded concurrent WebSocket clients and handler threads (thread/fd exhaustion, slow-loris) | message rate |
 | PE layout bounds | `src/loader/module.zig:221`, `src/loader/loader.zig:532` | header sizes and import names walking off the mapped image | the allocation and mapping themselves; no size quota below 4 GiB |
 | PE file-size ceiling | `src/loader/module.zig:159` | a >4 GiB file becoming a >4 GiB read or trapping `@intCast` (`28052a8`) | files up to 4 GiB still allocate whole |
 | DLL-name fold scratch | `src/loader/registry.zig:21` | `name.len*3+1` wrapping on a 32-bit host and truncating onto another module's key (`28052a8`) | — |
 | Dirent `reclen` guard | `src/loader/registry.zig:171`, `src/path_utils.zig:1165` | a short `reclen` slicing before the name field or spinning the scan (`2ce02d6`) | — |
-| Guest-text-as-text-node | `src/gui/app.js:354`, `src/gui/app.js:613` | guest dialog strings parsing as markup/HTML (`28052a8`) | element (non-string) dialog content is still appended as a node (`src/gui/app.js:356`) |
-| `add_control` replay dedupe | `src/gui/app.js:1460` | one id stacking duplicate visible controls on reconnect replay (`d704568`) | — |
+| Guest-text-as-text-node | `src/gui/app.js:398`, `src/gui/app.js:660` | guest dialog strings parsing as markup/HTML (`28052a8`) | element (non-string) dialog content is still appended as a node (`src/gui/app.js:400`) |
+| Dialog-answer type validation | `src/gui/web_ui.zig:688`, `src/gui/web_ui.zig:668`, `src/gui/web_ui.zig:532` | a present-but-wrong-typed `bold`/`italic`/`matchCase`/`searchDown`, or an out-of-range `size`/`copies`/page-setup integer, silently becoming the default the guest then acts on (`486dc37`) | absent fields still take the dialog defaults; other message types keep their own checks |
+| `add_control` replay dedupe | `src/gui/app.js:1509` | one id stacking duplicate visible controls on reconnect replay (`d704568`) | — |
 | Mapping-table mutex | `src/win32/kernel32/file.zig:288` | concurrent guest threads claiming one mapping slot twice or tearing a view entry mid-register (`d5cc21c`) | the module registry (§2) |
 | Find-handle mutex | `src/win32/kernel32/file.zig:1099` | concurrent alloc/close of the 16-slot find pool (`d5cc21c`) | a `FindNextFile*` pointer held across another thread's close (caller-owned, `src/win32/kernel32/file.zig:1114`) |
 | Wide-conversion mutex + copy-out | `src/win32/user32/window.zig:210`, `src/win32/user32/window.zig:224` | two guest threads overwriting each other's shared `wide_conv_buf` slice; `CreateWindowExW` class+title copies out (`src/win32/user32/window.zig:496`, `d5cc21c`) | single-slice callers that hold the result across a later conversion on the same thread, e.g. ShellExecute (`src/win32/shell32/shell.zig:206`) |
 | Modal-dialog atomics | `src/win32/user32/dialog.zig:16` | the web-UI cancel handler racing the guest dialog loop; result stored before the dismissed flag publishes it (`d5cc21c`) | `modal_dlgproc` stays a plain var (`src/win32/user32/dialog.zig:19`) |
 | Message-queue lock | `src/win32/user32/message.zig:1860`, `src/win32/user32/message.zig:1871` | `MsgWaitForMultipleObjects` tearing the head/tail comparison `PostMessage` writes under `pending_command_mutex` (`d5cc21c`) | — |
 | Atomic counters | `src/win32/kernel32/file.zig:805`, `src/win32/kernel32/process.zig:1944`, `src/win32/user32/window.zig:359` | duplicate temp-file suffixes, global atoms and child hwnds from concurrent guest threads (`d5cc21c`) | the 16-child table itself |
-| Python pin + FLTK-version gate | `tests/check.sh:105`, `build.zig:834` | an unpinned interpreter changing gate results; an unversioned FLTK shipping a series-only SBOM record (`7809f93`) | a PyYAML copy other than the `tests/requirements.txt` pin parsing the workflow (`check_scripts` refuses any other version) |
+| Python pin + FLTK-version gate | `tests/check.sh:105`, `build.zig:884` | an unpinned interpreter changing gate results; an unversioned FLTK shipping a series-only SBOM record (`7809f93`) | a PyYAML copy other than the `tests/requirements.txt` pin parsing the workflow (`check_scripts` refuses any other version) |
 | Resource string bounds | `src/win32/user32/resource.zig:192` | `LoadStringA` reading past a mapped image | other resource walks |
 | Log and trace hygiene | `src/log.zig:292` via `src/log.zig:240`; trace routes through it at `src/trace.zig:23` | home paths and control characters in log and trace records, including embedded newlines (`src/log.zig:200`); identity env values at the tracing sites (`src/log.zig:240`) | anything a stub prints outside `log.emit`/`trace.print` |
 | Response-file trace hygiene | `src/trace.zig:42` | the contents of a response file reaching the log | the read itself (`src/win32/msvcrt/process.zig:689`, `src/main.zig:509`) |
-| Vendored-digest gate | `build.zig:488`, `build.zig:553`, `build.zig:557`, `build.zig:565` | a drifted `van.min.js` or zig-toml pin | stub DLLs under `-Dexternal-stubs` |
-| Linked-artifact hardening gate | `tests/check.sh:499` | a native binary built with an interpreter segment or an executable stack; a failed rebuild no longer falls through to checking stale binaries (`tests/check.sh:501`) | in-process guest execution; the deliberate absence of PIE/RELRO/stack protector (fixed image base, static link, no libc) |
-| `PR_SET_NO_NEW_PRIVS` | `src/platform/native.zig:1318` | a later privilege gain on x86_64 Linux | the privileges already held; other targets |
+| Vendored-digest gate | `build.zig:489`, `build.zig:571`, `build.zig:715`, `build.zig:579`, `build.zig:604` | a drifted `van.min.js`, zig-toml pin, or PyYAML pin/wheel hash (`6869bdc`) | stub DLLs under `-Dexternal-stubs` |
+| Linked-artifact hardening gate | `tests/check.sh:554` | a native binary built with an interpreter segment or an executable stack; a failed rebuild no longer falls through to checking stale binaries (`tests/check.sh:558`) | in-process guest execution; the deliberate absence of PIE/RELRO/stack protector (fixed image base, static link, no libc) |
+| `PR_SET_NO_NEW_PRIVS` | `src/platform/native.zig:1313` | a later privilege gain on x86_64 Linux | the privileges already held; other targets |
 
 No control carries the guest-to-host boundary. The loopback bind is the
 single control between the web UI and the network, and it is an operator
@@ -404,18 +424,18 @@ Each is what the code permits. None is demonstrated here.
   but the operator already chose that path.
 - **Drive the web UI from another local user.** With the default
   loopback bind, any local process can connect, send `launch`, and run a
-  PE under `drive_c/` (`src/gui/web_ui.zig:1062`). No `Origin` is
+  PE under `drive_c/` (`src/gui/web_ui.zig:1096`). No `Origin` is
   required for a non-browser client.
 - **Expose the web UI.** `ZINE_WEB_HOST=0.0.0.0` binds every interface
   (`src/config.zig:41`). `originAllowed` then rejects browser origins
   other than the bound host's own (`src/config.zig:99`), but a client
-  that sends no `Origin` is still accepted (`src/gui/web_ui.zig:687`).
+  that sends no `Origin` is still accepted (`src/gui/web_ui.zig:721`).
 - **Inherit the operator's environment.** A guest calls either spawner
   and the child program receives the exported host environment minus
   `ZINE_*`, other secrets included (`src/win32/kernel32/process.zig:1030`,
   `src/win32/msvcrt/process.zig:746`).
 - **Overwrite the clipboard.** A client sends `clipboard_sync`
-  (`src/gui/web_ui.zig:1186`) and the guest reads the result back.
+  (`src/gui/web_ui.zig:1231`) and the guest reads the result back.
 - **Exhaust the host.** A guest maps a PE whose `SizeOfImage` is large
   (`src/loader/module.zig:206`), opens sockets without limit
   (`src/win32/ws2_32/winsock.zig:302`), or holds handler threads open
@@ -423,7 +443,7 @@ Each is what the code permits. None is demonstrated here.
   and 8 WebSocket clients, `src/gui/web_ui.zig:32`). All stop at host
   resource limits only.
 - **Plant a stub DLL.** An `-Dexternal-stubs` build loads whatever is in
-  `<exe>/dll` (`src/runner.zig:79`) and runs its entry point in-process.
+  `<exe>/dll` (`src/runner.zig:87`) and runs its entry point in-process.
 
 ## 7. Document quality
 
@@ -432,11 +452,22 @@ Each is what the code permits. None is demonstrated here.
   backport policy is documented (`README.md:35`), and gives the private
   reporting route. There is no dedicated security contact address in the
   repository, and none is invented here. README "Security fixes and
-  migration" (`README.md:851`) records past fixes and states the limits
+  migration" (`README.md:858`) records past fixes and states the limits
   that are real: path normalization is not a sandbox, and host-path
   access remains available through other mappings.
 - This file is the only threat model. Every `file:line` above was
-  re-derived against `9c73f4a`. Since the `40fd9f8` revision:
+  re-derived against `c318be7`. Since the `9c73f4a` revision: web dialog
+  answers refuse a present-but-wrong-typed or out-of-range field instead
+  of defaulting (`486dc37`, `src/gui/web_ui.zig:688`); the `-o` pre-scan
+  stops at the target positional (`3c9a15f`, `src/clispec.zig:133`) and
+  batch `echo`/`rem` count only as whole words (`src/bat.zig:228`); the
+  SBOM re-checks the PyYAML 6.0.1 pin and both wheel hashes against
+  `tests/requirements.txt` (`6869bdc`, `build.zig:604`); and the fuzz
+  harness runs thread-safe targets in a pool with `path` serial
+  (`3e31981`, `src/fuzz_main.zig:115`). The `C:`-anchoring sentence in
+  section 2 is narrowed to lexical `..`: no canonicalization step
+  exists, so a symlink inside `drive_c/` still resolves through the
+  host open. Since the `40fd9f8` revision:
   concurrent guest-thread tables gained locks/atomics (`d5cc21c`, §4–§5;
   the module registry at `src/loader/registry.zig:237` still has no lock
   field, and ShellExecute's two `wideToUtf8` slices at
@@ -445,9 +476,9 @@ Each is what the code permits. None is demonstrated here.
   (`tests/check.sh:105`, `7809f93`) with PyYAML now pinned in
   `tests/requirements.txt` with sha256 hashes and version-checked by
   `check_scripts`, refused at any other version; an FLTK with no parseable
-  header version fails configure (`build.zig:834`); and the hardening
+  header version fails configure (`build.zig:884`); and the hardening
   step collects build status before reading binaries
-  (`tests/check.sh:499`). The `40fd9f8` citations that moved under
+  (`tests/check.sh:554`). The `40fd9f8` citations that moved under
   `ef3953f`/`9c73f4a` (`src/gui/app.js`, `build.zig`, `tests/check.sh`)
   are corrected in place above. The prior revision (against `36b0d70`)
   had drifted again, in places later commits closed: absolute POSIX
@@ -456,7 +487,7 @@ Each is what the code permits. None is demonstrated here.
   `spawnvp` sibling resolution now routes through `toHostPath`
   (`src/win32/msvcrt/process.zig:640`); HTTP handler threads were
   uncapped — they are now capped at 16 (`src/gui/web_ui.zig:38`,
-  enforced at `src/gui/web_ui.zig:289`); and the response-file read
+  enforced at `src/gui/web_ui.zig:290`); and the response-file read
   existed only in the MSVCRT spawner in the old model — `main` reads an
   operator `@arg` too when tracing (`src/main.zig:509`). Earlier still:
   `trace.print` bypassed log redaction (now `src/trace.zig:23`), and a
@@ -466,21 +497,24 @@ Each is what the code permits. None is demonstrated here.
   (`src/win32/advapi32/registry.zig:157`). The `304`/`Content-Security-Policy`,
   error-header, log-newline, and `CreateProcessA` env-filter closures
   from `8502553` retain their citations in §4–§5. Since `1f18124`:
-  guest dialog strings no longer parse as HTML (`src/gui/app.js:354`,
-  `28052a8`; title via `setGuestText` at `src/gui/app.js:613`); PE files
+  guest dialog strings no longer parse as HTML (`src/gui/app.js:398`,
+  `28052a8`; title via `setGuestText` at `src/gui/app.js:660`); PE files
   over `maxInt(u32)` are refused before allocation (`src/loader/module.zig:159`,
   `28052a8`) and DLL-name fold scratch refuses a wrapping `len*3+1`
   (`src/loader/registry.zig:21`, `28052a8`); directory scans reject a
   `reclen` below the name offset (`src/loader/registry.zig:171`,
   `src/path_utils.zig:1165`, `2ce02d6`); a replayed `add_control` drops the
-  live control with that id before re-adding (`src/gui/app.js:1460`,
+  live control with that id before re-adding (`src/gui/app.js:1509`,
   `d704568`).
 - Claims to re-check next time: every `file:line` above, the `toHostPath`
   cases, the web UI message list, `originAllowed` on a non-loopback
   bind, the response-file reads (both), whether `trace.print` still
   routes through `log.emit`, the WebSocket client cap
   (`src/gui/web_ui.zig:32`) and handler cap (`src/gui/web_ui.zig:38`),
-  whether both spawners still filter `ZINE_*`, and whether the module
+  whether both spawners still filter `ZINE_*`, whether web dialog
+  answers still refuse wrong-typed present fields (`src/gui/web_ui.zig:688`),
+  whether the `-o` pre-scan still stops at the target positional
+  (`src/clispec.zig:133`), and whether the module
   registry (`src/loader/registry.zig:237`) has gained the lock the
   `d5cc21c` tables now have.
 
@@ -493,16 +527,16 @@ Note only. No infrastructure is proposed here.
   through `ZINE_TRACE` and `ZINE_TRACE_INSN` (`src/main.zig:111`), and
   profiling through `ZINE_PROFILE` and `--profile` (`src/main.zig:157`).
   A web client is now correlated by client id (`8722c6c`): failures log
-  `WebUI: client {d}: ...` (`src/gui/web_ui.zig:335`,
-  `src/gui/web_ui.zig:887`) and a malformed JSON message logs its client
-  id and length (`src/gui/web_ui.zig:997`). Still absent: peer address,
+  `WebUI: client {d}: ...` (`src/gui/web_ui.zig:336`,
+  `src/gui/web_ui.zig:921`) and a malformed JSON message logs its client
+  id and length (`src/gui/web_ui.zig:1031`). Still absent: peer address,
   connection count and duration; the `403` from a rejected `Origin`
-  remains silent (`src/gui/web_ui.zig:728`); a WebSocket command has no
+  remains silent (`src/gui/web_ui.zig:762`); a WebSocket command has no
   per-command record. A spawned child logs a pid and a handle and no
   path (`src/win32/kernel32/process.zig:1043`); its argv is traced only
   when `ZINE_TRACE` is on (`src/win32/kernel32/process.zig:994`).
 - Path from a reported vulnerability to a shipped fix: `SECURITY.md`
   now documents the reporting route and the supported version.
   `CONTRIBUTING.md` covers the release procedure. README "Security
-  fixes and migration" (`README.md:851`) is a record of past fixes, not
+  fixes and migration" (`README.md:858`) is a record of past fixes, not
   a process.
