@@ -11,12 +11,16 @@ const FltkLayout = struct {
 
 /// Probed in order. Arch installs the 1.3 series beside 1.4 under fltk1.3/;
 /// Debian and Ubuntu (libfltk1.3-dev) put FL/ straight into /usr/include.
+/// Built from the host separator so the strings stay valid paths if the
+/// build host ever stops being POSIX (the paths are host paths, probed
+/// with accessAbsolute; "/" on POSIX only, by accident of Unix).
+const usr_include = "/usr" ++ std.fs.path.sep_str ++ "include";
 const fltk_layouts = [_]FltkLayout{
-    .{ .include_dir = "/usr/include/fltk1.3", .lib_dir = "/usr/lib/fltk1.3" },
-    .{ .include_dir = "/usr/include", .lib_dir = null },
+    .{ .include_dir = usr_include ++ std.fs.path.sep_str ++ "fltk1.3", .lib_dir = "/usr" ++ std.fs.path.sep_str ++ "lib" ++ std.fs.path.sep_str ++ "fltk1.3" },
+    .{ .include_dir = usr_include, .lib_dir = null },
 };
 
-const fltk_missing_message = "FLTK 1.3 headers not found in /usr/include/fltk1.3/FL or /usr/include/FL. " ++
+const fltk_missing_message = "FLTK 1.3 headers not found under " ++ usr_include ++ std.fs.path.sep_str ++ "fltk1.3" ++ std.fs.path.sep_str ++ "FL or " ++ usr_include ++ std.fs.path.sep_str ++ "FL. " ++
     "Install the system FLTK 1.3 packages: libfltk1.3-dev libx11-dev libxext-dev libxft-dev " ++
     "libfontconfig1-dev libxinerama-dev libxcursor-dev libxrender-dev libxfixes-dev";
 
@@ -25,7 +29,7 @@ const fltk_missing_message = "FLTK 1.3 headers not found in /usr/include/fltk1.3
 /// invalidates a cached configuration that found none. A missing directory
 /// cannot be one: the configure phase fails on it.
 fn findFltk(b: *std.Build) ?FltkLayout {
-    b.dependOnDirectoryMetadata(b.graph.cwdRelativePath("/usr/include"));
+    b.dependOnDirectoryMetadata(b.graph.cwdRelativePath(usr_include));
     for (fltk_layouts) |layout| {
         const header = b.pathJoin(&.{ layout.include_dir, "FL", "Fl.H" });
         std.Io.Dir.accessAbsolute(b.graph.io, header, .{}) catch continue;
@@ -266,7 +270,7 @@ fn addNativeExe(
         exe.root_module.addIncludePath(b.path("src/gui"));
         exe.root_module.addSystemIncludePath(fltkIncludeDir(b, layout));
         if (layout.lib_dir) |dir| exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
-        exe.root_module.addLibraryPath(b.graph.cwdRelativePath("/usr/lib"));
+        exe.root_module.addLibraryPath(b.graph.cwdRelativePath("/usr" ++ std.fs.path.sep_str ++ "lib"));
         exe.root_module.linkSystemLibrary("fltk", .{});
         exe.root_module.linkSystemLibrary("fltk_images", .{});
         exe.root_module.linkSystemLibrary("X11", .{});
@@ -800,8 +804,9 @@ pub fn build(b: *std.Build) void {
     if (build_host) {
         // Fail configure with the dependency named, not translate-c's raw
         // FileNotFound. This is the same preflight the FLTK path does.
-        std.Io.Dir.accessAbsolute(b.graph.io, "/usr/include/wasmer.h", .{}) catch {
-            std.log.err("Wasmer C API header not found at /usr/include/wasmer.h. Install the Wasmer C API headers and library (provides -lwasmer), or drop -Dhost.", .{});
+        const wasmer_header = b.pathJoin(&.{ usr_include, "wasmer.h" });
+        std.Io.Dir.accessAbsolute(b.graph.io, wasmer_header, .{}) catch {
+            std.log.err("Wasmer C API header not found at {s}. Install the Wasmer C API headers and library (provides -lwasmer), or drop -Dhost.", .{wasmer_header});
             @panic("Wasmer headers not installed");
         };
         const cc_found = std.process.run(b.allocator, b.graph.io, .{
@@ -828,7 +833,7 @@ pub fn build(b: *std.Build) void {
         // zine-host is linked from this object by cc, so strip it in safe mode
         // like every other shipped artifact.
         host_obj.root_module.strip = optimize != .debug;
-        const wasmer = b.addTranslateC(.{ .root_source_file = b.graph.cwdRelativePath("/usr/include/wasmer.h"), .target = b.graph.host, .optimize = optimize });
+        const wasmer = b.addTranslateC(.{ .root_source_file = b.graph.cwdRelativePath(wasmer_header), .target = b.graph.host, .optimize = optimize });
         host_obj.root_module.addImport("wasmer", wasmer.createModule());
         host_obj.root_module.link_libc = true;
         // wasmer's pkg-config has stale build-machine paths (-L/build/.wasmer/lib
@@ -836,7 +841,7 @@ pub fn build(b: *std.Build) void {
         // object — lld then fails on the missing library dir. The object only
         // needs the header (wasmer.h lives in /usr/include); the final link with
         // -lwasmer happens in the cc step below.
-        host_obj.root_module.addSystemIncludePath(b.graph.cwdRelativePath("/usr/include"));
+        host_obj.root_module.addSystemIncludePath(b.graph.cwdRelativePath(usr_include));
 
         const host_link = b.addSystemCommand(&.{ "cc", "-o" });
         const host_out = host_link.addOutputFileArg2("zine-host", .{});
