@@ -3,6 +3,8 @@ const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const path_utils = @import("../../path_utils.zig");
 const w32cc = @import("../calling_convention.zig");
+const builtin = @import("builtin");
+const kernel32_error = @import("error.zig");
 
 // The guest's virtual current directory is canonically stored in
 // path_utils so path translation and these stubs share one source of truth.
@@ -202,7 +204,13 @@ pub fn GetFullPathNameW(lpFileName: usize, nBufferLength: u32, lpBuffer: usize, 
 }
 
 /// Creates a new directory.
-/// Implementation status: Partially implemented (maps to Zig's makeDir)
+/// Implementation status: Partially implemented (single directory; see below)
+///
+/// Windows fails with ERROR_ALREADY_EXISTS (183) when the directory already
+/// exists, including under a different case spelling: the guest's
+/// create-or-fail guard must not report success on a rerun, and must not
+/// create a second directory the case-insensitive namespace cannot tell
+/// apart from the first. Parent directories are not created implicitly.
 pub fn CreateDirectoryA(lpPathName: usize, lpSecurityAttributes: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpSecurityAttributes;
     if (lpPathName == 0) return 0;
@@ -213,8 +221,52 @@ pub fn CreateDirectoryA(lpPathName: usize, lpSecurityAttributes: usize) callconv
     // guest cannot create directories outside the virtual drive.
     const len = path_utils.toHostPath(path, &host_buf);
     if (len == 0) return 0;
-    std.Io.Dir.cwd().createDirPath(runtime.io(), host_buf[0..len]) catch return 0;
+    const host_path = host_buf[0..len];
+    // Already-exists covers any case variant (and the folded spelling), so
+    // a rerun fails instead of succeeding silently a second time.
+    var ci_buf: [1024]u8 = undefined;
+    var folded_buf: [1024]u8 = undefined;
+    @memcpy(folded_buf[0..len], host_path);
+    const folded_len = path_utils.foldFilenameInPlace(&folded_buf, len);
+    if (hostDirExists(host_path) or
+        hostDirExists(folded_buf[0..folded_len]) or
+        path_utils.tryCaseInsensitiveResolve(host_path, &ci_buf) != null)
+    {
+        kernel32_error.SetLastError(183); // ERROR_ALREADY_EXISTS
+        return 0;
+    }
+    if (comptime builtin.target.os.tag == .linux) {
+        var nt_buf: [std.posix.PATH_MAX]u8 = undefined;
+        if (host_path.len >= nt_buf.len) return 0;
+        @memcpy(nt_buf[0..host_path.len], host_path);
+        nt_buf[host_path.len] = 0;
+        const rc = std.os.linux.mkdir(@ptrCast(&nt_buf), 0o777);
+        if (@as(isize, @bitCast(rc)) < 0) {
+            if (std.os.linux.errno(rc) == .EXIST) kernel32_error.SetLastError(183);
+            return 0;
+        }
+        return 1;
+    }
+    std.Io.Dir.cwd().createDir(runtime.io(), host_path, .default_dir) catch {
+        return 0;
+    };
     return 1;
+}
+
+fn hostDirExists(path: []const u8) bool {
+    if (comptime builtin.target.os.tag == .linux) {
+        var nt: [std.posix.PATH_MAX]u8 = undefined;
+        if (path.len >= nt.len) return false;
+        @memcpy(nt[0..path.len], path);
+        nt[path.len] = 0;
+        var stx: std.os.linux.Statx = undefined;
+        const rc = std.os.linux.statx(std.os.linux.AT.FDCWD, @ptrCast(&nt), std.os.linux.AT.NO_AUTOMOUNT, .{ .TYPE = true }, &stx);
+        if (@as(isize, @bitCast(rc)) != 0) return false;
+        return (stx.mode & std.os.linux.S.IFMT) == std.os.linux.S.IFDIR;
+    }
+    var file = std.Io.Dir.cwd().openDir(runtime.io(), path, .{}) catch return false;
+    file.close(runtime.io());
+    return true;
 }
 
 /// Deletes an existing empty directory. Returns TRUE on success.
@@ -280,4 +332,36 @@ pub fn GetLongPathNameW(lpszShortPath: usize, lpszLongPath: usize, cchBuffer: u3
     for (0..len) |i| dst[i] = src[i];
     dst[len] = 0;
     return @intCast(len);
+}
+
+test "CreateDirectoryA fails on rerun and on a case variant, without creating parents" {
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const saved_error = kernel32_error.GetLastError();
+    const saved_dir = path_utils.current_directory;
+    const saved_len = path_utils.current_directory_len;
+    defer {
+        kernel32_error.SetLastError(saved_error);
+        path_utils.current_directory = saved_dir;
+        path_utils.current_directory_len = saved_len;
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
+    path_utils.setCurrentDirectory(dir_buf[0..dir_len]);
+
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 1), CreateDirectoryA(@intFromPtr("NewDir"), 0));
+    // Rerun: same spelling.
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), CreateDirectoryA(@intFromPtr("NewDir"), 0));
+    try std.testing.expectEqual(@as(u32, 183), kernel32_error.GetLastError());
+    // Rerun under a different case: still already exists, no second dir.
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), CreateDirectoryA(@intFromPtr("newdir"), 0));
+    try std.testing.expectEqual(@as(u32, 183), kernel32_error.GetLastError());
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "newdir", .{}));
+    // Missing parent: fails rather than creating the parent implicitly.
+    try std.testing.expectEqual(@as(i32, 0), CreateDirectoryA(@intFromPtr("nope\\child"), 0));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "nope", .{}));
 }

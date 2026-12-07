@@ -216,7 +216,18 @@ pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32
         if (dwCreationDisposition == w32.CREATE_ALWAYS or dwCreationDisposition == w32.TRUNCATE_EXISTING) flags |= O_TRUNC;
 
         var rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), flags, 0o666);
-        if (rc < 0) {
+        if (rc < 0 and dwCreationDisposition == w32.CREATE_NEW) {
+            // posix_fs.open already refused an existing case variant; the
+            // folded retry below must not create the folded spelling of a
+            // file that exists under another spelling.
+            var ci_buf: [1024]u8 = undefined;
+            if (path_utils.tryCaseInsensitiveResolve(fixed_slice, &ci_buf) != null) {
+                kernel32_error.SetLastError(ERROR_FILE_EXISTS);
+                return w32.INVALID_HANDLE_VALUE;
+            }
+            fixed_path[path_utils.foldFilenameInPlace(&fixed_path, len)] = 0;
+            rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), flags, 0o666);
+        } else if (rc < 0) {
             fixed_path[path_utils.foldFilenameInPlace(&fixed_path, len)] = 0;
             rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), flags, 0o666);
         }
@@ -1794,8 +1805,26 @@ pub fn CopyFileA(lpExistingFileName: usize, lpNewFileName: usize, bFailIfExists:
     const dst_len = path_utils.toHostPath(dst_name, &dst_buf);
     if (dst_len == 0) return 0;
 
-    // Win32 contract: fail when the destination exists and bFailIfExists is TRUE
-    if (bFailIfExists != 0 and fileExistsPosix(dst_buf[0..dst_len])) return 0;
+    // Win32 contract: fail when the destination exists and bFailIfExists is
+    // TRUE. The namespace is case-insensitive, so a variant spelling of an
+    // existing destination also fails (and sets ERROR_FILE_EXISTS, which a
+    // caller retrying after a lost response relies on to know the first
+    // copy already landed). A copy onto itself must fail too: truncating
+    // the destination first would erase the source.
+    {
+        var ci_buf: [1024]u8 = undefined;
+        const dst_ci = path_utils.tryCaseInsensitiveResolve(dst_buf[0..dst_len], &ci_buf);
+        if (std.mem.eql(u8, src_buf[0..src_len], dst_buf[0..dst_len]) or
+            (dst_ci != null and std.mem.eql(u8, dst_ci.?, src_buf[0..src_len])))
+        {
+            kernel32_error.SetLastError(80); // ERROR_FILE_EXISTS
+            return 0;
+        }
+        if (bFailIfExists != 0 and (dst_ci != null or fileExistsPosix(dst_buf[0..dst_len]))) {
+            kernel32_error.SetLastError(80); // ERROR_FILE_EXISTS
+            return 0;
+        }
+    }
 
     return copyFileHost(src_buf[0..src_len], dst_buf[0..dst_len]);
 }
@@ -2257,6 +2286,40 @@ test "MoveFile onto an existing destination fails and only MOVEFILE_REPLACE_EXIS
         try std.testing.expectEqual(@as(usize, 3), try host_io.readPositional(moved, &contents, 0));
         try std.testing.expectEqualStrings("new", &contents);
     }
+}
+
+test "CopyFile onto itself and onto a case variant fails without truncating" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const path_utils_test = @import("../../path_utils.zig");
+    const saved_error = kernel32_error.GetLastError();
+    const saved_dir = path_utils_test.current_directory;
+    const saved_len = path_utils_test.current_directory_len;
+    defer {
+        kernel32_error.SetLastError(saved_error);
+        path_utils_test.current_directory = saved_dir;
+        path_utils_test.current_directory_len = saved_len;
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
+    path_utils_test.setCurrentDirectory(dir_buf[0..dir_len]);
+    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "Data.TXT", .data = "ORIGINAL" });
+
+    // Onto itself: must fail and leave contents alone (no truncate-then-copy).
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), CopyFileA(@intFromPtr("Data.TXT"), @intFromPtr("Data.TXT"), 0));
+    try std.testing.expectEqual(@as(u32, 80), kernel32_error.GetLastError());
+    const data = try tmp.dir.readFileAlloc(runtime.io(), "Data.TXT", std.testing.allocator, .unlimited);
+    defer std.testing.allocator.free(data);
+    try std.testing.expectEqualStrings("ORIGINAL", data);
+
+    // Fail-if-exists under a different case spelling: the first copy already
+    // landed at Data.TXT, so a retry naming data.txt must fail, not overwrite.
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), CopyFileA(@intFromPtr("Data.TXT"), @intFromPtr("data.txt"), 1));
+    try std.testing.expectEqual(@as(u32, 80), kernel32_error.GetLastError());
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "data.txt", .{}));
 }
 
 test "CopyFile of a missing source sets last error and writes nothing" {

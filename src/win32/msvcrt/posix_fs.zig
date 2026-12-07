@@ -337,6 +337,16 @@ pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
     const p1 = tryLower(p0, &lower_buf);
     const p2 = path_utils.tryCaseInsensitiveResolve(p0, &ci_buf);
 
+    // O_CREAT|O_EXCL is the guest's create-only-if-absent guard. The Win32
+    // namespace is case-insensitive, so a variant spelling of an existing
+    // file must fail here, not create a second file the guest cannot tell
+    // apart from the first. Host O_EXCL only sees the exact spelling.
+    if (is_create and (flags & O_EXCL) != 0) {
+        for ([_]?[]const u8{ p0, p1, p2 }) |maybe| {
+            if (fsStat(maybe orelse continue) != null) return -1;
+        }
+    }
+
     const candidates = [_]?[]const u8{ p0, p1, p2 };
 
     for (candidates) |maybe_path| {
@@ -840,6 +850,27 @@ test "renameWin32 refuses to overwrite an existing destination" {
     try testing.expectEqual(@as(i32, -1), renameWin32(src, dst));
     try expectFileContent(dst, "old");
     try expectFileContent(src, "new");
+}
+
+test "open O_CREAT|O_EXCL does not create a second spelling of an existing file" {
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
+    var tmp_dir = testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const io = runtime.io();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp_dir.dir.realPath(io, &dir_buf);
+    const dir = dir_buf[0..dir_len];
+    try tmp_dir.dir.writeFile(io, .{ .sub_path = "Data.TXT", .data = "ORIGINAL" });
+    var query_buf: [512]u8 = undefined;
+    const query = try std.mem.print(&query_buf, "{s}/data.txt", .{dir});
+    var nt_buf: [512]u8 = undefined;
+    @memcpy(nt_buf[0..query.len], query);
+    nt_buf[query.len] = 0;
+    const fd = open(@ptrCast(&nt_buf), O_CREAT | O_EXCL | O_WRONLY, 0o666);
+    if (fd >= 0) _ = std.os.linux.close(@intCast(fd));
+    try testing.expectEqual(@as(i32, -1), fd);
+    try testing.expectError(error.FileNotFound, tmp_dir.dir.statFile(io, "data.txt", .{}));
+    try expectFileContent(try std.mem.print(&query_buf, "{s}/Data.TXT", .{dir}), "ORIGINAL");
 }
 
 test "copyDeleteMove: copies content and removes the source" {
