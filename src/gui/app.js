@@ -445,8 +445,13 @@ function showDialog(title, content, host = false, describedById = null) {
         }
     };
     requestAnimationFrame(() => {
-        const focusables = dialogFocusables();
+        // Land on the default button (WCAG 2.4.3), not the titlebar close
+        // button that leads the trap: Enter must answer the prompt asked.
+        const def = dialogOverlay.querySelector('[data-dialog-default]:not([disabled])');
+        if (def) { def.focus(); return; }
+        const focusables = dialogFocusables().filter(el => el !== gid('dialog-close-button'));
         if (focusables.length > 0) focusables[0].focus();
+        else gid('dialog-close-button').focus();
     });
 }
 // What Tab cycles through while a dialog is up. A disabled control and a
@@ -501,6 +506,9 @@ function minimizeWindow() {
         const appBtn = gid('taskbar-app-btn');
         appBtn.classList.remove('active');
         appBtn.setAttribute('aria-pressed', 'false');
+        // Focus was inside the hidden window; strand it on the taskbar
+        // button that now owns the app (WCAG 2.4.3).
+        if (mainWindow.contains(document.activeElement)) appBtn.focus();
     }
 }
 function sendWmSize(clientW, clientH, sizeType) {
@@ -1265,6 +1273,8 @@ function applyVolume() {
     if (audioGainNode) {
         audioGainNode.gain.value = audioMuted.val ? 0.0 : audioVolume.val;
     }
+    const slider = gid('volume-slider');
+    if (slider) slider.setAttribute('aria-valuetext', audioMuted.val ? 'Muted' : Math.round(audioVolume.val * 100) + '%');
     updateVolumeIcon();
 }
 function onVolumeSliderChange(val) {

@@ -2017,8 +2017,14 @@ select.win2k-edit:disabled {
     }
 }
 
+.skip-link { position: absolute; top: -48px; left: 8px; z-index: 10001; padding: 6px 10px; min-height: 24px; background-color: var(--sys-face); color: var(--sys-text); border: 1px solid var(--sys-dk-shadow); }
+.skip-link:focus-visible { top: 8px; outline: 2px solid var(--sys-text); outline-offset: 1px; }
+/* WCAG 1.4.12: labels grow under raised text spacing instead of clipping. */
+.menu-item, .popup-item, .win2k-button, .win2k-desktop-icon-label,
+.taskbar-window-btn, .comdlg-place-item span, label { overflow-wrap: anywhere; }
+
 /* ===================================================================
- * Reduced Motion
+ * Reduced Motion (WCAG 2.3.3)
  * =================================================================== */
 
 @media (prefers-reduced-motion: reduce) {
@@ -2059,9 +2065,24 @@ select.win2k-edit:disabled {
     .taskbar-start:focus-visible,
     .taskbar-window-btn:focus-visible,
     .tray-volume:focus-visible,
+    .skip-link:focus-visible,
     #screen:focus {
         outline: 2px solid Highlight;
     }
+
+    /* Selection is background-only in author colors; forced-colors needs
+       a system Highlight fill or the chosen row vanishes (WCAG 1.4.1). */
+    .file-item.selected, .fontdlg-list-item.selected,
+    .win2k-listbox-item.selected, .win2k-listview-row.selected,
+    .win2k-treeview-row.selected, .popup-item.checked,
+    .win2k-desktop-icon.selected .win2k-desktop-icon-label,
+    .taskbar-window-btn.active, .win2k-tab.active {
+        background-color: Highlight;
+        color: HighlightText;
+        forced-color-adjust: none;
+    }
+
+    .skip-link { background-color: Canvas; color: CanvasText; }
 
     .win2k-titlebar,
     .win2k-titlebar.inactive {
