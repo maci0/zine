@@ -38,6 +38,8 @@ promise between versions, so a breaking change takes the next minor.
 
 ### Unreleased
 
+### 0.11.0 (2026-12-07)
+
 #### Breaking changes
 
 - Building now requires Zig 0.17.1. Install it from https://ziglang.org/download/; the gate refuses 0.17.0.
