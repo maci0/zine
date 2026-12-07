@@ -10,10 +10,6 @@ const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
 const platform_mod = @import("../../platform.zig");
 
-fn log_call(comptime name: []const u8) void {
-    trace.print("MSVCRT_IO: {s}\n", .{name});
-}
-
 /// MSVCRT FILE._flag bits for stream error indicators. The guest reads these
 /// through ferror/feof, so a host read or write failure has to set _IOERR
 /// rather than look like a clean end of file.

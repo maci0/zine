@@ -951,6 +951,9 @@ var global_jit_ptr: ?*jit_compiler.JitCompiler = null;
 var global_block_index_ptr: ?*jit_compiler.BlockIndex = null;
 
 fn flushJitCache() callconv(.c) void {
+    // The host's fixed block table only frees ids on reset, so flushing the
+    // guest index alone would leave it full and every later compile rejected.
+    @import("jit/host_wasm.zig").resetAll();
     if (global_block_index_ptr) |index| {
         index.invalidateAll();
     }

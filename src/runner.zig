@@ -139,11 +139,8 @@ var dll_path_buf: [std.fs.max_path_bytes]u8 = undefined;
 // Target Load Failure Reporting
 // -----------------------------------------------------------------------
 
-/// Exit status for a target image that could not be loaded: the invocation was
-/// well-formed, the file it names was not usable.
-pub const target_load_failure_status: u8 = 1;
-
-/// Reports a target image that failed to load and exits. A mistyped path or a
+/// Reports a target image that failed to load and exits with status 1: the
+/// invocation was well-formed, the file it names was not usable. A mistyped path or a
 /// file that is not a PE is a user error, so the message names the argument the
 /// user typed instead of letting the Zig error trace escape. Every other cause
 /// keeps the error name, so an unreadable file, an exhausted address space, or
@@ -161,7 +158,7 @@ pub fn failTargetLoad(target: []const u8, err: anyerror) noreturn {
             .{ target, @errorName(err) },
         ),
     }
-    std.process.exit(target_load_failure_status);
+    std.process.exit(1);
 }
 
 // -----------------------------------------------------------------------
