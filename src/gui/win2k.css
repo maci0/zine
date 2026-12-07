@@ -149,6 +149,16 @@ canvas                      { cursor: none; }
      * by host chrome; guest surfaces keep the era tokens above. */
     --zine-accent:      #8BAC0F;
 
+    /* The Places-bar folder glyph in the file dialog's Look-in row is a
+     * stock folder in two golds no sys token names, so the glyph states
+     * its own pair here instead of spending bare hex in the rule. */
+    --sys-folder-glyph: #FFC860;
+    --sys-folder-line:  #996600;
+
+    /* Menu and popup drop shadows, one token each: the same 2px/3px
+     * offset in three rules pointed at one strength instead. */
+    --sys-drop-shadow:  rgba(0,0,0,0.3);
+
     /* Menu */
     --sys-menu:         #D4D0C8;  /* Menu                                     RGB 212,208,200 */
     --sys-menu-text:    #000000;  /* MenuText                                 RGB 0,0,0       */
@@ -430,7 +440,7 @@ body {
     border: 1px solid var(--sys-frame);
     box-shadow: inset 1px 1px 0 var(--sys-hilight),
                 inset -1px -1px 0 var(--sys-shadow),
-                2px 2px 3px rgba(0,0,0,0.3);
+                2px 2px 3px var(--sys-drop-shadow);
     min-width: 160px;
     z-index: 3000;
     padding: 2px 0;
@@ -885,7 +895,7 @@ button.taskbar-window-btn,
     border: 1px solid;
     border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
     box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light),
-                2px 2px 3px rgba(0,0,0,0.25);
+                2px 2px 3px var(--sys-drop-shadow);
     padding: 6px 4px;
     z-index: 6000;
 }
@@ -1156,7 +1166,7 @@ input[type="file"]::file-selector-button:active {
     border: 1px solid var(--sys-frame);
     box-shadow: inset 1px 1px 0 var(--sys-hilight),
                 inset -1px -1px 0 var(--sys-shadow),
-                2px 2px 3px rgba(0,0,0,0.3);
+                2px 2px 3px var(--sys-drop-shadow);
     min-width: 160px;
     z-index: 7000;
     padding: 2px 0;
@@ -1536,6 +1546,7 @@ select.win2k-edit:disabled {
     font-size: 11px;
     display: flex;
     align-items: center;
+    /* Golds are --sys-folder-glyph/-line; data URIs restate them. */
     background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M1 3h5l1 2h7v8H1z" fill="%23FFC860" stroke="%23996600" stroke-width="0.5"/></svg>');
     background-repeat: no-repeat;
     background-position: 3px center;
@@ -1749,6 +1760,41 @@ select.win2k-edit:disabled {
     padding: 0 6px;
 }
 
+/* Guest trackbar: volume slider's track/thumb, so it reads as the era
+   control, not the browser's rounded stock one. */
+.win2k-trackbar input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    margin: 0;
+    min-height: 24px;
+}
+
+.win2k-trackbar input[type="range"]::-webkit-slider-runnable-track,
+.win2k-trackbar input[type="range"]::-moz-range-track {
+    height: 4px;
+    background-color: var(--sys-face);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
+}
+
+.win2k-trackbar input[type="range"]::-webkit-slider-thumb,
+.win2k-trackbar input[type="range"]::-moz-range-thumb {
+    width: 11px;
+    height: 21px;
+    background-color: var(--sys-face);
+    border: 1px solid;
+    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
+    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
+}
+
+.win2k-trackbar input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    margin-top: -10px;
+}
+
 /* ===================================================================
  * ListBox  (standalone, distinct from win2k-edit)
  * =================================================================== */
@@ -1821,7 +1867,7 @@ select.win2k-edit:disabled {
     /* White on the desktop blue is about 5:1; the shadow keeps it readable
        where an icon sits over a lighter part of the wallpaper. */
     color: var(--sys-hilight);
-    text-shadow: 1px 1px 2px rgba(0,0,0,0.8);
+    text-shadow: 1px 1px 0 var(--sys-dk-shadow);
     text-align: center;
     max-width: 70px;
     overflow: hidden;
@@ -1843,7 +1889,9 @@ select.win2k-edit:disabled {
 
 .win2k-desktop-icon.selected svg,
 .win2k-desktop-icon.selected img {
-    filter: brightness(0.6) saturate(2.5);
+    /* Dim only: brightness keeps the icon's own colors beside the navy
+       label; a saturation lift would repaint them. */
+    filter: brightness(0.6);
     outline: 1px dotted var(--sys-sel-text);
 }
 
@@ -1976,5 +2024,11 @@ select.win2k-edit:disabled {
         color: CanvasText;
         font-weight: bold;
         outline: 1px solid CanvasText;
+    }
+
+    /* Forced colors drop the thumb fill; give it a system edge. */
+    .win2k-trackbar input[type="range"]::-webkit-slider-thumb,
+    .win2k-trackbar input[type="range"]::-moz-range-thumb {
+        border: 1px solid CanvasText;
     }
 }
