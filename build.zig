@@ -878,9 +878,25 @@ pub fn build(b: *std.Build) void {
             // compile artifact directly and does not depend on the install
             // step: `zig build run -Doptimize=debug` must not overwrite the
             // shipped-mode binary in zig-out/bin/ that scripts launch.
+            // Without an explicit -Doptimize the run loop defaults to debug:
+            // it compiles the same single-unit exe, so reusing the shipped
+            // safe exe makes every edit-only loop pay the safe compile
+            // (cold here: 45 s for safe vs 13 s for debug on zig build).
+            // An explicit -Doptimize (or --release) selects that mode for
+            // both install and run, so a timed/profiled run never silently
+            // uses debug bytes; the startup line prints builtin.mode either
+            // way. The run artifact is separate from the installed exe
+            // only when its mode differs, so the common explicit-mode and
+            // plain-install paths share one compile.
             if (a == .x86 and !build_all) {
-                const run_step = b.step("run", "Run the app (without installing)");
-                const run_cmd = b.addRunArtifact(exe);
+                const run_step = b.step("run", "Run the app (without installing; defaults to -Doptimize=debug)");
+                const run_optimize = optimize_opt orelse std.lang.Optimize.debug;
+                const run_exe = if (run_optimize == optimize) exe else blk: {
+                    const run_target = b.resolveTargetQuery(queryForArch(a));
+                    const run_toml = b.dependency("toml", .{ .target = run_target, .optimize = run_optimize });
+                    break :blk addNativeExe(b, a, run_target, run_optimize, run_toml.module("toml"), null, embed_stubs, web_assets);
+                };
+                const run_cmd = b.addRunArtifact(run_exe);
                 run_step.dependOn(&run_cmd.step);
                 run_cmd.addPassthruArgs();
             }

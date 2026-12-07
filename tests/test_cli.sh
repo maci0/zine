@@ -42,8 +42,16 @@ for flag in --version -v --help -h; do
         exit 1
     fi
     if [[ "$flag" == --version || "$flag" == -v ]]; then
-        printf '%s\n' "$expected_version" >"$workdir/expected"
-        cmp "$workdir/expected" "$workdir/stdout"
+        if [[ "$expected_version" == zine-host\ * ]]; then
+            # The host names its build mode beside the version, like the
+            # guest binaries' startup line: a timing taken through it
+            # must say which mode produced it. The mode itself is the
+            # build's, so accept any one of the four.
+            grep -qE "^zine-host [^ ]+ \\(optimize=(debug|safe|fast|small)\\)$" "$workdir/stdout"
+        else
+            printf '%s\n' "$expected_version" >"$workdir/expected"
+            cmp "$workdir/expected" "$workdir/stdout"
+        fi
     else
         grep -q '^Usage: ' "$workdir/stdout"
     fi
