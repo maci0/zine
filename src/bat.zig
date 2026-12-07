@@ -7,6 +7,7 @@
 const std = @import("std");
 const runtime = @import("runtime.zig");
 const path_utils = @import("path_utils.zig");
+const text_utils = @import("text_utils.zig");
 
 /// Longest `%~dp0` string `scriptDir` builds, including the drive prefix.
 const max_script_dir_len = 1024;
@@ -54,24 +55,38 @@ pub const BatEnv = struct {
             self.removeVariable(name);
             return;
         }
-        const key_copy = try self.allocator.dupe(u8, name);
-        errdefer self.allocator.free(key_copy);
         const value_copy = try self.allocator.dupe(u8, value);
         errdefer self.allocator.free(value_copy);
-        const gop = try self.env.getOrPut(key_copy);
-        if (gop.found_existing) {
-            self.allocator.free(gop.key_ptr.*);
-            self.allocator.free(gop.value_ptr.*);
+        // One entry per variable however it was cased when set: reuse the
+        // existing key (found by folded comparison, so a non-ASCII name
+        // folds too) instead of leaving a second, differently-cased entry
+        // for buildEnvp to emit twice.
+        var it = self.env.iterator();
+        while (it.next()) |entry| {
+            if (text_utils.eqlIgnoreCaseName(entry.key_ptr.*, name)) {
+                self.allocator.free(entry.value_ptr.*);
+                entry.value_ptr.* = value_copy;
+                return;
+            }
         }
-        gop.key_ptr.* = key_copy;
-        gop.value_ptr.* = value_copy;
+        const key_copy = try self.allocator.dupe(u8, name);
+        errdefer self.allocator.free(key_copy);
+        try self.env.put(key_copy, value_copy);
     }
 
-    /// Removes a variable, freeing its owned key and value.
+    /// Removes a variable, freeing its owned key and value. Matching is
+    /// folded like expansion, so `set Path=` removes a `PATH` entry.
     fn removeVariable(self: *BatEnv, name: []const u8) void {
-        if (self.env.fetchRemove(name)) |kv| {
-            self.allocator.free(kv.key);
-            self.allocator.free(kv.value);
+        var it = self.env.iterator();
+        while (it.next()) |entry| {
+            if (text_utils.eqlIgnoreCaseName(entry.key_ptr.*, name)) {
+                const key = entry.key_ptr.*;
+                const value = entry.value_ptr.*;
+                _ = self.env.remove(key);
+                self.allocator.free(key);
+                self.allocator.free(value);
+                return;
+            }
         }
     }
 
@@ -115,10 +130,12 @@ pub const BatEnv = struct {
                     const var_name = input[i + 1 .. end_idx];
                     var found = false;
 
-                    // Case insensitive matching for environment variables
+                    // Case-insensitive matching for environment variables,
+                    // folded per code point so a non-ASCII name set in one
+                    // case expands in another.
                     var env_it = self.env.iterator();
                     while (env_it.next()) |entry| {
-                        if (std.ascii.eqlIgnoreCase(entry.key_ptr.*, var_name)) {
+                        if (text_utils.eqlIgnoreCaseName(entry.key_ptr.*, var_name)) {
                             try out.appendSlice(self.allocator, entry.value_ptr.*);
                             found = true;
                             break;

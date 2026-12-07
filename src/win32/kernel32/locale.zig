@@ -2,6 +2,7 @@ const std = @import("std");
 const x86_memory = @import("../../x86/memory.zig");
 const trace = @import("../../trace.zig");
 const unicase = @import("../../unicase.zig");
+const text_utils = @import("../../text_utils.zig");
 
 /// The locale Zine emulates. Every locale-answering stub reports it, so it is
 /// named once here rather than spelled as 1033, 0x0409 and "0409" at each use.
@@ -359,17 +360,45 @@ pub fn LCMapStringW(Locale: u32, dwMapFlags: u32, lpSrcStr: usize, cchSrc: i32, 
     const dst = @as([*]u16, @ptrFromInt(trace.addr(lpDestStr)));
     const copy_len = @min(counted.src_len, @as(usize, @intCast(cchDest)));
 
-    for (0..copy_len) |i| {
+    // Map whole code points: an astral letter is a surrogate pair, and
+    // mapping either half alone would leave Deseret capitals unfolded.
+    // A pair the destination would cut in half is not written.
+    var written: usize = 0;
+    var i: usize = 0;
+    while (i < copy_len) {
         const ch = src[i];
-        if ((dwMapFlags & LCMAP_UPPERCASE) != 0) {
-            dst[i] = unicase.toUpperForLocale(ch, Locale);
-        } else if ((dwMapFlags & LCMAP_LOWERCASE) != 0) {
-            dst[i] = unicase.toLowerForLocale(ch, Locale);
-        } else {
-            dst[i] = ch;
+        if (ch >= 0xD800 and ch < 0xDC00 and i + 1 < copy_len and src[i + 1] >= 0xDC00 and src[i + 1] < 0xE000) {
+            if (written + 2 > @min(counted.src_len, @as(usize, @intCast(cchDest)))) break;
+            const cp: u21 = 0x10000 + ((@as(u21, ch) - 0xD800) << 10) + (@as(u21, src[i + 1]) - 0xDC00);
+            var mapped = cp;
+            if ((dwMapFlags & LCMAP_UPPERCASE) != 0) {
+                mapped = text_utils.upperCodepoint(cp);
+            } else if ((dwMapFlags & LCMAP_LOWERCASE) != 0) {
+                mapped = text_utils.lowerCodepoint(cp);
+            }
+            if (mapped >= 0x10000) {
+                const v = mapped - 0x10000;
+                dst[written] = @intCast(0xD800 + (v >> 10));
+                dst[written + 1] = @intCast(0xDC00 + (v & 0x3FF));
+            } else {
+                dst[written] = @intCast(mapped);
+                dst[written + 1] = 0;
+            }
+            written += 2;
+            i += 2;
+            continue;
         }
+        if ((dwMapFlags & LCMAP_UPPERCASE) != 0) {
+            dst[written] = unicase.toUpperForLocale(ch, Locale);
+        } else if ((dwMapFlags & LCMAP_LOWERCASE) != 0) {
+            dst[written] = unicase.toLowerForLocale(ch, Locale);
+        } else {
+            dst[written] = ch;
+        }
+        written += 1;
+        i += 1;
     }
-    return @intCast(counted.report(copy_len));
+    return @intCast(counted.report(written));
 }
 
 /// Compares two character strings, for a specified locale.
@@ -423,20 +452,53 @@ pub fn CompareStringW(Locale: u32, dwCmpFlags: u32, lpString1: usize, cchCount1:
     const NORM_IGNORECASE = 0x00000001;
     const ignore_case = (dwCmpFlags & NORM_IGNORECASE) != 0;
 
+    if (ignore_case) {
+        // Fold whole code points (astral-aware). The Turkish dotless-i
+        // distinction lives in foldKeyForLocale for BMP units; astral
+        // letters have no Turkish case partner.
+        const cmp = compareWideFolded(s1, s2, len1, len2, Locale);
+        return if (cmp < 0) 1 else if (cmp > 0) 3 else 2;
+    }
     const min_len = @min(len1, len2);
     for (0..min_len) |i| {
-        var c1 = s1[i];
-        var c2 = s2[i];
-        if (ignore_case) {
-            c1 = unicase.foldKeyForLocale(c1, Locale);
-            c2 = unicase.foldKeyForLocale(c2, Locale);
-        }
+        const c1 = s1[i];
+        const c2 = s2[i];
         if (c1 < c2) return 1; // CSTR_LESS_THAN
         if (c1 > c2) return 3; // CSTR_GREATER_THAN
     }
     if (len1 < len2) return 1;
     if (len1 > len2) return 3;
     return 2; // CSTR_EQUAL
+}
+
+fn compareWideFolded(s1: [*]const u16, s2: [*]const u16, len1: usize, len2: usize, locale: u32) i32 {
+    if (!unicase.usesDotlessI(locale)) {
+        return text_utils.eqlWideIgnoreCase(s1[0..len1], s2[0..len2]);
+    }
+    var pos1: usize = 0;
+    var pos2: usize = 0;
+    while (true) {
+        const a = nextFoldedForCompare(s1, len1, &pos1, locale);
+        const b = nextFoldedForCompare(s2, len2, &pos2, locale);
+        if (a == null and b == null) return 0;
+        if (a == null) return -1;
+        if (b == null) return 1;
+        if (a.? < b.?) return -1;
+        if (a.? > b.?) return 1;
+    }
+}
+
+fn nextFoldedForCompare(s: [*]const u16, len: usize, pos: *usize, locale: u32) ?u21 {
+    if (pos.* >= len) return null;
+    const unit = s[pos.*];
+    if (unit >= 0xD800 and unit < 0xDC00 and pos.* + 1 < len and s[pos.* + 1] >= 0xDC00 and s[pos.* + 1] < 0xE000) {
+        const cp: u21 = 0x10000 + ((@as(u21, unit) - 0xD800) << 10) + (@as(u21, s[pos.* + 1]) - 0xDC00);
+        pos.* += 2;
+        return text_utils.foldCodepointPub(cp);
+    }
+    pos.* += 1;
+    if (unit >= 0xD800 and unit < 0xE000) return 0xFFFD;
+    return unicase.foldKeyForLocale(unit, locale);
 }
 
 /// Returns the locale identifier for the system default locale.

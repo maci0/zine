@@ -44,19 +44,24 @@ pub fn setCurrentDirectory(path: []const u8) void {
     current_directory_len = copy_len;
 }
 
-/// Lowercase the filename portion of `buf[0..len]` in place by Unicode
-/// code point, returning the new length (folding never grows a name:
-/// U+1E9E and U+212B fold to shorter UTF-8, everything else keeps its
-/// length). This is the fallback several file stubs try after the exact
-/// spelling fails; folding per code point through foldKeyUtf8 makes
-/// "CAF\\u{C9}.TXT" reach "caf\\u{E9}.txt" where ASCII byte folding cannot.
-/// Invalid UTF-8 folds its ASCII bytes, matching foldKeyUtf8.
+/// Lowercase the filename portion of `buf[0..len]` in place, returning the
+/// new length. The fold is the decomposed (NFD) key form from
+/// `foldKeyUtf8`, so a precomposed name becomes its decomposed spelling:
+/// an exact open of that spelling can miss an NFC-stored file, but every
+/// caller retries after an exact-spelling failure and the
+/// case-insensitive resolver that follows matches NFC/NFD, so the
+/// decomposed fallback reaches files ASCII folding missed. Decomposition
+/// can grow the component, so the fold writes into the rest of `buf` (one
+/// byte reserved for the callers' terminator) and stops whole at its
+/// end. Invalid UTF-8 folds its ASCII bytes, matching foldKeyUtf8.
 pub fn foldFilenameInPlace(buf: []u8, len: usize) usize {
     var last_slash: usize = 0;
     for (0..len) |i| {
         if (buf[i] == '/') last_slash = i + 1;
     }
-    const folded = text_utils.foldKeyUtf8(buf[last_slash..len], buf[last_slash..len]);
+    if (buf.len <= last_slash + 1) return len;
+    const room = buf[last_slash .. buf.len - 1];
+    const folded = text_utils.foldKeyUtf8(buf[last_slash..len], room);
     return last_slash + folded.len;
 }
 
@@ -1159,7 +1164,7 @@ test "foldFilenameInPlace folds the final component per code point" {
     const path = "drive_c/CAF\u{00C9}.TXT";
     @memcpy(buf[0..path.len], path);
     const len = foldFilenameInPlace(&buf, path.len);
-    try testing.expectEqualStrings("drive_c/caf\u{00E9}.txt", buf[0..len]);
+    try testing.expectEqualStrings("drive_c/cafe\u{0301}.txt", buf[0..len]);
     // Shrinking folds (capital sharp s) return the shorter length.
     const sharp = "X/\u{1E9E}.TXT";
     @memcpy(buf[0..sharp.len], sharp);

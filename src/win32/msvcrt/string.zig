@@ -3,6 +3,7 @@ const trace = @import("../../trace.zig");
 const msvcrt = @import("../msvcrt.zig");
 const io = @import("io.zig");
 const unicase = @import("../../unicase.zig");
+const text_utils = @import("../../text_utils.zig");
 
 /// Implementation status: Partially implemented
 pub fn strlen(str: [*:0]const u8) callconv(.c) usize {
@@ -319,22 +320,41 @@ pub fn wcslen(str: [*]const u16) callconv(.c) usize {
 }
 
 /// _wcsupr. Case mapping is the same one towupper applies, so a string
-/// uppercased here compares equal to one uppercased there.
+/// uppercased here compares equal to one uppercased there. Astral letters
+/// map as whole code points: a surrogate pair is rewritten in place, never
+/// one half at a time.
 pub fn wcsupr(str: [*]u16) callconv(.c) [*]u16 {
-    const len = std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
-    for (str[0..len]) |*ch| {
-        ch.* = unicase.toUpper(ch.*);
-    }
+    mapWideCodePoints(str, true);
     return str;
 }
 
 /// _wcslwr
 pub fn wcslwr(str: [*]u16) callconv(.c) [*]u16 {
-    const len = std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
-    for (str[0..len]) |*ch| {
-        ch.* = unicase.toLower(ch.*);
-    }
+    mapWideCodePoints(str, false);
     return str;
+}
+
+fn mapWideCodePoints(str: [*]u16, upper: bool) void {
+    const len = std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
+    const span = str[0..len];
+    var i: usize = 0;
+    while (i < len) {
+        const unit = span[i];
+        if (unit >= 0xD800 and unit < 0xDC00 and i + 1 < len and span[i + 1] >= 0xDC00 and span[i + 1] < 0xE000) {
+            const cp: u21 = 0x10000 + ((@as(u21, unit) - 0xD800) << 10) + (@as(u21, span[i + 1]) - 0xDC00);
+            const mapped = if (upper) text_utils.upperCodepoint(cp) else text_utils.lowerCodepoint(cp);
+            if (mapped != cp) {
+                const v = mapped - 0x10000;
+                str[i] = @intCast(0xD800 + (v >> 10));
+                str[i + 1] = @intCast(0xDC00 + (v & 0x3FF));
+            }
+            i += 2;
+            continue;
+        }
+        if (unit < 0xD800 or unit >= 0xE000) str[i] = if (upper) unicase.toUpper(unit) else unicase.toLower(unit);
+        // Lone surrogate halves pass through untouched.
+        i += 1;
+    }
 }
 
 pub fn wcscpy(dst: [*]u16, src: [*]const u16) callconv(.c) [*]u16 {
@@ -375,25 +395,33 @@ pub fn wcsncmp(s1: [*]const u16, s2: [*]const u16, count: usize) callconv(.c) i3
 }
 
 pub fn wcsicmp(s1: [*]const u16, s2: [*]const u16) callconv(.c) i32 {
-    var i: usize = 0;
-    while (s1[i] != 0 and s2[i] != 0) : (i += 1) {
-        const c1 = unicase.foldKey(s1[i]);
-        const c2 = unicase.foldKey(s2[i]);
-        if (c1 != c2) return @as(i32, c1) - @as(i32, c2);
-    }
-    return @as(i32, s1[i]) - @as(i32, s2[i]);
+    // Fold whole code points (astral-aware, NFC/NFD-insensitive), never
+    // surrogate halves: Deseret U+10400 must equal U+10428.
+    const len1 = std.mem.findScalar(u16, s1[0..65536], 0) orelse 65536;
+    const len2 = std.mem.findScalar(u16, s2[0..65536], 0) orelse 65536;
+    const cmp = text_utils.eqlWideIgnoreCase(s1[0..len1], s2[0..len2]);
+    if (cmp != 0) return cmp;
+    return 0;
 }
 
 pub fn wcsnicmp(s1: [*]const u16, s2: [*]const u16, count: usize) callconv(.c) i32 {
     if (count == 0) return 0;
-    var i: usize = 0;
-    while (i < count and s1[i] != 0 and s2[i] != 0) : (i += 1) {
-        const c1 = unicase.foldKey(s1[i]);
-        const c2 = unicase.foldKey(s2[i]);
-        if (c1 != c2) return @as(i32, c1) - @as(i32, c2);
-    }
-    if (i == count) return 0;
-    return @as(i32, s1[i]) - @as(i32, s2[i]);
+    // `count` limits compared code units, as before, but each unit pair is
+    // compared as code points: take spans up to the counted length (never
+    // past a NUL) and strip any surrogate pair the count cut in half.
+    const full1 = std.mem.findScalar(u16, s1[0..65536], 0) orelse 65536;
+    const full2 = std.mem.findScalar(u16, s2[0..65536], 0) orelse 65536;
+    const lim1 = trimToCount(text_utils.stripWideNul(s1[0..full1]), count);
+    const lim2 = trimToCount(text_utils.stripWideNul(s2[0..full2]), count);
+    return text_utils.eqlWideIgnoreCase(lim1, lim2);
+}
+
+fn trimToCount(units: []const u16, count: usize) []const u16 {
+    var n = @min(units.len, count);
+    // A trailing high surrogate whose pair the count cut off decodes to
+    // U+FFFD in the iterator; drop the dangling half instead.
+    if (n > 0 and units[n - 1] >= 0xD800 and units[n - 1] < 0xDC00) n -= 1;
+    return units[0..n];
 }
 
 pub fn wcschr(str: [*]const u16, c: i32) callconv(.c) ?[*]const u16 {
@@ -681,12 +709,21 @@ pub fn iswctype(c: i32, desc: i32) callconv(.c) i32 {
 
 /// Implementation status: Partially implemented
 pub fn towupper(c: i32) callconv(.c) i32 {
-    return unicase.toUpper(@as(u16, @intCast(c & 0xFFFF)));
+    // The input is a whole code point (the guest passes wchar values);
+    // astral capitals map through the code point helper, BMP through
+    // unicase. A lone surrogate half is returned unchanged.
+    if (c < 0) return c;
+    const cp: u21 = @intCast(@as(u32, @bitCast(c)) & 0xFFFFF);
+    if (cp >= 0xD800 and cp < 0xE000 or cp > 0x10FFFF) return c;
+    return @intCast(text_utils.upperCodepoint(cp));
 }
 
 /// Implementation status: Partially implemented
 pub fn towlower(c: i32) callconv(.c) i32 {
-    return unicase.toLower(@as(u16, @intCast(c & 0xFFFF)));
+    if (c < 0) return c;
+    const cp: u21 = @intCast(@as(u32, @bitCast(c)) & 0xFFFFF);
+    if (cp >= 0xD800 and cp < 0xE000 or cp > 0x10FFFF) return c;
+    return @intCast(text_utils.lowerCodepoint(cp));
 }
 
 /// Implementation status: Partially implemented
@@ -1205,12 +1242,21 @@ test "wcsupr and wcslwr fold the same characters towupper and towlower do" {
     try std.testing.expectEqual(@intFromPtr(p), @intFromPtr(wcsupr(p)));
     try std.testing.expectEqualSlices(u16, &.{ 0x00C9, 0x0410, 'A', '9', 0 }, buf[0..5]);
 
-    // A surrogate pair is outside the simple mapping and is left alone.
+    // An emoji surrogate pair has no case and is left alone; a Deseret
+    // pair maps as one code point.
     var astral: [4]u16 = .{ 0xD83D, 0xDE00, 0, 0 };
     const ap: [*]u16 = @ptrCast(&astral);
     _ = wcsupr(ap);
     _ = wcslwr(ap);
     try std.testing.expectEqualSlices(u16, &.{ 0xD83D, 0xDE00, 0 }, astral[0..3]);
+    var des: [4]u16 = .{ 0xD801, 0xDC28, 0, 0 };
+    const dp: [*]u16 = @ptrCast(&des);
+    _ = wcsupr(dp);
+    try std.testing.expectEqualSlices(u16, &.{ 0xD801, 0xDC00, 0 }, des[0..3]);
+    _ = wcslwr(dp);
+    try std.testing.expectEqualSlices(u16, &.{ 0xD801, 0xDC28, 0 }, des[0..3]);
+    try std.testing.expectEqual(@as(i32, 0x10428), towlower(0x10400));
+    try std.testing.expectEqual(@as(i32, 0x10400), towupper(0x10428));
 }
 
 test "strlwr and strupr fold CP1252 the way tolower and toupper do" {
@@ -1234,7 +1280,7 @@ test "strlwr and strupr fold CP1252 the way tolower and toupper do" {
     try std.testing.expectEqualSlices(u8, &.{ 0x80, 0 }, euro[0..2]);
 }
 
-test "wcs family comparisons fold case only below 256" {
+test "wcs family comparisons fold case per code point" {
     var a = wide("abc");
     var a2 = wide("abc");
     var abd = wide("abd");
@@ -1255,10 +1301,22 @@ test "wcs family comparisons fold case only below 256" {
     try std.testing.expect(wcsicmp(&mixed, &folded) == 0);
     try std.testing.expect(wcsicmp(&prefix, &folded) < 0);
     try std.testing.expectEqual(@as(i32, 'a' - 'b'), wcsicmp(&.{ 'A', 0 }, &.{ 'b', 0 }));
-    // Code units above 255 are compared as-is, never folded.
+    // Cyrillic folds per code point: capital A (0x0410) equals small a.
     const high_a = [_]u16{ 0x0410, 0 };
-    const high_b = [_]u16{ 0x0411, 0 };
-    try std.testing.expect(wcsicmp(&high_a, &high_b) < 0);
+    const high_b = [_]u16{ 0x0430, 0 };
+    try std.testing.expectEqual(@as(i32, 0), wcsicmp(&high_a, &high_b));
+    // Astral letters fold as whole code points, not surrogate halves:
+    // Deseret capital U+10400 equals small U+10428, differs from U+10401.
+    const des_cap = [_]u16{ 0xD801, 0xDC00, 0 };
+    const des_small = [_]u16{ 0xD801, 0xDC28, 0 };
+    const des_next = [_]u16{ 0xD801, 0xDC01, 0 };
+    try std.testing.expectEqual(@as(i32, 0), wcsicmp(&des_cap, &des_small));
+    try std.testing.expect(wcsicmp(&des_cap, &des_next) != 0);
+    try std.testing.expectEqual(@as(i32, 0), wcsnicmp(&des_cap, &des_small, 2));
+    // NFC and NFD spellings meet.
+    const nfcw = [_]u16{ 'c', 'a', 'f', 0x00E9, 0 };
+    const nfdw = [_]u16{ 'c', 'a', 'f', 'e', 0x0301, 0 };
+    try std.testing.expectEqual(@as(i32, 0), wcsicmp(&nfcw, &nfdw));
 
     try std.testing.expect(wcsnicmp(&mixed, &longer, 5) == 0);
     try std.testing.expect(wcsnicmp(&mixed, &longer, 6) < 0);

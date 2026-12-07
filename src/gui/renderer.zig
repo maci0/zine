@@ -11,6 +11,7 @@ const web_ui = @import("web_ui.zig");
 const fltk_ui = @import("fltk_ui.zig");
 const desktop_icons = @import("desktop_icons.zig");
 const log = @import("../log.zig");
+const text_utils = @import("../text_utils.zig");
 
 /// Available rendering backends.
 pub const Backend = enum {
@@ -271,10 +272,9 @@ pub fn editInsertChar(cp: u21) void {
         edit_text_mutex.lock();
         defer edit_text_mutex.unlock();
         if (cp == 0x08) {
-            // Backspace: drop the last UTF-8 code point. Shrink in place.
-            var end = edit_text_data.len;
-            while (end > 0 and (edit_text_data[end - 1] & 0xC0) == 0x80) end -= 1;
-            if (end > 0) end -= 1;
+            // Backspace: drop the last grapheme cluster (combining marks, ZWJ
+            // sequences and flags go whole). Shrink in place.
+            const end = text_utils.prevGraphemeStart(edit_text_data, edit_text_data.len);
             edit_text_data.len = end;
             edit_text_data.ptr[end] = 0;
             break :blk g_allocator.dupe(u8, edit_text_data[0..end]) catch null;
