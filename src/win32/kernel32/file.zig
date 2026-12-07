@@ -1199,7 +1199,11 @@ fn collectFindEntries(state: *FindHandleState) void {
             }
         }
     } else if (state.iter) |*iter| {
-        while (iter.next(runtime.io()) catch null) |entry| {
+        while (iter.next(runtime.io()) catch |iter_err| blk: {
+            // Not EOF: the guest must not see a truncated listing as complete.
+            log.warn("FindFirstFile '{s}' in '{s}': directory iteration failed: {}", .{ pattern, state.dir_path[0..state.dir_path_len], iter_err });
+            break :blk @as(?std.Io.Dir.Entry, null);
+        }) |entry| {
             if (matchWildcard(entry.name, wildcard)) {
                 var e: FindEntry = .{ .name = @splat(0), .is_dir = entry.kind == .directory };
                 const cut = text_utils.truncateUtf8(entry.name, e.name.len - 1);

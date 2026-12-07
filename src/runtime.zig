@@ -226,39 +226,43 @@ pub fn seededMode() bool {
 /// asked for a seed; production draws stay cryptographically secure.
 /// Seeded mode is for replay, never a substitute for real entropy where a
 /// value must be unpredictable.
-pub fn guestRandomBytes(buf: []u8) void {
+///
+/// Returns false when the host entropy source fails before filling `buf`.
+/// Callers must not report success on false: a partly-filled or untouched
+/// buffer handed to a guest as a fresh UUID is silent data corruption.
+pub fn guestRandomBytes(buf: []u8) bool {
     guest_rng_mutex.lock();
     defer guest_rng_mutex.unlock();
     if (seeded_rng) |*prng| {
         prng.random().bytes(buf);
-        return;
+        return true;
     }
     // No portable secure-RNG value in this Zig (std.crypto.random is gone):
     // a raw getrandom syscall on Linux, where every target runs. The loop
-    // resumes after EINTR/short reads; a failing syscall leaves the buffer
-    // untouched rather than inventing entropy.
+    // resumes after EINTR/short reads; a failing syscall reports false
+    // rather than padding the remainder with invented entropy.
     if (comptime @import("builtin").target.os.tag == .linux) {
         var off: usize = 0;
         while (off < buf.len) {
             const rc = std.os.linux.getrandom(buf.ptr + off, buf.len - off, 0);
             const signed: isize = @bitCast(rc);
             if (signed == -4) continue; // EINTR
-            if (signed <= 0) break;
+            if (signed <= 0) return false;
             off += @intCast(signed);
         }
-        return;
+        return true;
     }
-    // Non-Linux hosts have no getrandom here; WASI's clock_random_get is the
-    // equivalent secure source. A failure leaves the buffer untouched.
+    // Non-Linux hosts have no getrandom here; WASI's random_get is the
+    // equivalent secure source.
     if (@import("builtin").target.os.tag == .wasi) {
-        _ = std.os.wasi.random_get(buf.ptr, buf.len);
-        return;
+        return std.os.wasi.random_get(buf.ptr, buf.len) == .SUCCESS;
     }
     // Other hosts (no supported build targets one): the stdlib Io random
     // source is the portable secure draw. A fixed-seed PRNG here would hand
     // every such run the same bytes while claiming `production draws stay
     // cryptographically secure` above, so it must not be the fallback.
     io().random(buf);
+    return true;
 }
 
 /// Reads and advances the virtual clock; null when the host clocks are in use.
@@ -441,17 +445,17 @@ test "guest seed: the same seed replays the same bytes" {
     var a: [32]u8 = undefined;
     var b: [32]u8 = undefined;
     installGuestSeed(42);
-    guestRandomBytes(&a);
+    try testing.expect(guestRandomBytes(&a));
     installGuestSeed(42);
-    guestRandomBytes(&b);
+    try testing.expect(guestRandomBytes(&b));
     try testing.expectEqualSlices(u8, &a, &b);
     // A second draw continues the stream, it does not repeat the first.
     var c: [32]u8 = undefined;
-    guestRandomBytes(&c);
+    try testing.expect(guestRandomBytes(&c));
     try testing.expect(!std.mem.eql(u8, &b, &c));
     installGuestSeed(43);
     var d: [32]u8 = undefined;
-    guestRandomBytes(&d);
+    try testing.expect(guestRandomBytes(&d));
     try testing.expect(!std.mem.eql(u8, &a, &d));
 }
 

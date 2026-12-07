@@ -6,7 +6,11 @@ const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const platform = @import("../platform.zig");
 const runtime = @import("../runtime.zig");
+const log = @import("../log.zig");
 const w32cc = @import("calling_convention.zig");
+
+/// RPC_S_UUID_LOCAL_ONLY: UuidCreate could not draw local entropy.
+const rpc_s_uuid_local_only: i32 = 1824;
 
 /// Registers RPCRT4.dll functions with the environment.
 /// Implementation status: Partially implemented
@@ -19,16 +23,25 @@ pub fn register(environment: *env.Environment) !void {
 
 fn stub_UuidCreate(uuid_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("RPCRT4: UuidCreate({x})\n", .{uuid_ptr});
-    if (uuid_ptr != 0) {
-        // uuid_ptr is a guest VA (usize param — not auto-translated).
-        const out = @as([*]u8, @ptrFromInt(trace.addr(uuid_ptr)));
-        // Every call draws fresh bytes, so successive GUIDs differ the way
-        // a real UuidCreate's do. The draw comes from the one guest stream
-        // (see runtime.guestRandomBytes): seeded when the run asked for a
-        // seed, host-secure otherwise. The old constant fill made every
-        // GUID in a run identical, which no replay could distinguish from
-        // a guest bug that reused one buffer.
-        runtime.guestRandomBytes(out[0..16]);
+    if (uuid_ptr == 0) {
+        log.err("RPCRT4: UuidCreate: null UUID pointer", .{});
+        return rpc_s_uuid_local_only;
+    }
+    // uuid_ptr is a guest VA (usize param — not auto-translated).
+    const out = @as([*]u8, @ptrFromInt(trace.addr(uuid_ptr)));
+    // Every call draws fresh bytes, so successive GUIDs differ the way
+    // a real UuidCreate's do. The draw comes from the one guest stream
+    // (see runtime.guestRandomBytes): seeded when the run asked for a
+    // seed, host-secure otherwise. The old constant fill made every
+    // GUID in a run identical, which no replay could distinguish from
+    // a guest bug that reused one buffer.
+    if (!runtime.guestRandomBytes(out[0..16])) {
+        // Host entropy failed: no fresh GUID exists to hand back. Zero the
+        // buffer so no partial/stale bytes survive as a plausible UUID,
+        // and signal failure instead of RPC_S_OK.
+        @memset(out[0..16], 0);
+        log.err("RPCRT4: UuidCreate: host entropy source failed", .{});
+        return rpc_s_uuid_local_only;
     }
     return 0; // RPC_S_OK
 }
@@ -112,6 +125,11 @@ test "UuidCreate: seeded draws replay byte-for-byte and successive GUIDs differ"
     try testing.expectEqualSlices(u8, &first, &replay_buf);
     try testing.expect(!std.mem.eql(u8, &first, &second));
 
-    // A null buffer still succeeds, as before.
-    try testing.expectEqual(@as(i32, 0), stub_UuidCreate(0));
+    // A null buffer is a caller error, not a successful no-op GUID.
+    {
+        const saved_level = log.min_level;
+        defer log.min_level = saved_level;
+        log.min_level = .fatal;
+        try testing.expectEqual(rpc_s_uuid_local_only, stub_UuidCreate(0));
+    }
 }

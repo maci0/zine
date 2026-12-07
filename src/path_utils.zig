@@ -8,6 +8,7 @@
 /// Otherwise, absolute POSIX paths map through `Z:\`.
 const std = @import("std");
 const runtime = @import("runtime.zig");
+const log = @import("log.zig");
 const text_utils = @import("text_utils.zig");
 
 /// The host-side folder that represents the C: drive root.
@@ -1046,7 +1047,11 @@ pub fn tryCaseInsensitiveResolve(path: []const u8, buf: []u8) ?[]const u8 {
     defer @constCast(&dir).close(runtime.io());
 
     var iter = dir.iterate();
-    while (iter.next(runtime.io()) catch null) |entry| {
+    while (iter.next(runtime.io()) catch |iter_err| blk: {
+        // Not EOF: a failed read must not read as "name not found".
+        log.warn("Case-insensitive resolve of '{s}' in '{s}': directory iteration failed: {}", .{ filename, resolved_dir[0..resolved_dir_len], iter_err });
+        break :blk @as(?std.Io.Dir.Entry, null);
+    }) |entry| {
         // No byte-length pre-check: an NFC name and its NFD spelling differ
         // in byte length, and filenameEqlIgnoreCase already handles it.
         if (filenameEqlIgnoreCase(entry.name, filename)) {
