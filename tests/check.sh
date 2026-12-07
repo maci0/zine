@@ -169,7 +169,12 @@ check_shell() {
     while IFS= read -r -d '' script; do
         scripts+=("$script")
     done < <(git ls-files -z '*.sh')
-    ((${#scripts[@]} == 0)) || shellcheck -x "${scripts[@]}"
+    if ((${#scripts[@]} == 0)); then
+        printf 'check_shell: no tracked shell scripts found, so nothing was checked\n' >&2
+        return 1
+    fi
+    shellcheck -x "${scripts[@]}"
+    printf 'check_shell: %d tracked script(s) clean\n' "${#scripts[@]}"
 }
 
 # Nothing else in the gate analyzes the tracked C sources: the Zig build never
@@ -206,10 +211,15 @@ check_c() {
     # collected and returned here: without it a warning in the first source is
     # printed and then forgotten, and the step reports success on a C file that
     # does not compile.
-    local src status=0
+    local src status=0 count=0
     while IFS= read -r src; do
+        count=$((count + 1))
         zig cc -c -o "$objdir/$(basename "$src").o" "${flags[@]}" "$src" || status=1
     done < <(git ls-files 'tests/*.c' ':!tests/cpubench_win32.c')
+    if ((count == 0)); then
+        printf 'check_c: no tracked C sources found, so nothing was checked\n' >&2
+        return 1
+    fi
     zig cc -c -o "$objdir/cpubench_win32.o" -target x86-windows-gnu \
         "${flags[@]}" tests/cpubench_win32.c || status=1
     return "$status"
@@ -243,12 +253,17 @@ check_web() {
     # whole body, so a failing command in the loop below does not abort it.
     # The status is collected and returned here instead, or the step would
     # report success on a script that does not parse.
-    local script status=0
+    local script status=0 count=0
     while IFS= read -r script; do
+        count=$((count + 1))
         node --check "$script" || status=1
     done < <(git ls-files '*.js')
+    if ((count == 0)); then
+        printf 'check_web: no tracked scripts found, so nothing was checked\n' >&2
+        return 1
+    fi
     ((status == 0)) || return 1
-    printf 'check_web: every tracked script parses\n'
+    printf 'check_web: every tracked script parses (%d)\n' "$count"
 }
 
 # The link properties the shipped native executables are only able to carry,
@@ -430,6 +445,25 @@ selected=("$@")
 if (($# == 0)); then
     selected=("${step_names[@]}")
 fi
+# Repeating a step name runs it once: the count check below compares
+# selected against matched indices, so a duplicate would read as unknown
+# and name every known step instead of saying the repeat was ignored.
+unique=()
+for name in "${selected[@]}"; do
+    seen=0
+    for kept in "${unique[@]:-}"; do
+        if [[ -n "$kept" && "$kept" == "$name" ]]; then
+            seen=1
+            break
+        fi
+    done
+    if ((seen == 0)); then
+        unique+=("$name")
+    else
+        printf 'note: step %s named more than once, running it once\n' "$name"
+    fi
+done
+selected=("${unique[@]}")
 
 run_indices=()
 for i in "${!step_names[@]}"; do
@@ -445,8 +479,11 @@ if ((${#run_indices[@]} != ${#selected[@]})); then
     exit 2
 fi
 
+pos=0
 for i in "${run_indices[@]}"; do
+    pos=$((pos + 1))
     printf '\n== %s: %s\n' "${step_names[$i]}" "${step_commands[$i]}"
+    start=$SECONDS
     # The `if !` suspends errexit for the whole command, including the body of
     # a step function it calls and including a `set -e` in that body, so a step
     # made of more than one command has to collect its own status: without that,
@@ -458,9 +495,17 @@ for i in "${run_indices[@]}"; do
     # is a literal from this file, not input, so SC2086 is disabled here.
     # shellcheck disable=SC2086
     if ! ${step_commands[$i]}; then
-        printf 'FAILED: %s: %s\n' "${step_names[$i]}" "${step_commands[$i]}" >&2
+        printf 'FAILED: %s: %s (after %ss)\n' "${step_names[$i]}" "${step_commands[$i]}" "$((SECONDS - start))" >&2
+        remaining=()
+        for j in "${run_indices[@]:pos}"; do
+            remaining+=("${step_names[$j]}")
+        done
+        if ((${#remaining[@]} > 0)); then
+            printf 'skipped (not run because %s failed): %s\n' "${step_names[$i]}" "${remaining[*]}" >&2
+        fi
         exit 1
     fi
+    printf '== %s: ok (%ss)\n' "${step_names[$i]}" "$((SECONDS - start))"
 done
 
 if (($# == 0)); then
