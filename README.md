@@ -46,6 +46,7 @@ promise between versions, so a breaking change takes the next minor.
 - On WASM, `LoadStringA` and `LoadStringW` find strings in the executable's own resources, so MSVC 6 `CL` prints its banner and usage again. The module handle reached them translated as if it were a pointer.
 - `LoadLibrary` looks up a bare DLL name such as `MSDIS110.DLL` along the search path instead of only in the current directory.
 - An `-Dexternal-stubs` build no longer hangs at startup: a DLL that imports itself (the stub `kernel32.dll` imports `KERNEL32.dll`) sent import resolution into endless recursion.
+- `printf` and friends take a `*` width or precision from the argument list, `%.*s` cuts its string, and `%c` honours its width. A `*` was read as an unknown conversion, so the rest of the spec printed as text (`%-*s` printed `s`).
 
 ### 0.11.0 (2026-12-07)
 
