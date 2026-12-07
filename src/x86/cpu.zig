@@ -63,6 +63,11 @@ pub const Cpu = struct {
     /// Base address of the FS segment (used for TEB/PEB access).
     fs_base: u32 = 0,
 
+    /// Base address of the GS segment. Zero until a guest loads GS
+    /// (POP GS / MOV Sreg, r/m16); the selector alone carries no base
+    /// under the flat model, so GS-relative accesses stay flat until then.
+    gs_base: u32 = 0,
+
     /// Lazy EFLAGS state (computation deferred until needed).
     flags: LazyFlags = .{},
 
@@ -233,6 +238,7 @@ pub const Cpu = struct {
     pub fn resolveSegmentAddress(self: *const Cpu, seg: Segment, offset: u32) u32 {
         return switch (seg) {
             .fs => self.fs_base +% offset,
+            .gs => self.gs_base +% offset,
             else => offset, // flat model, base = 0
         };
     }
@@ -303,6 +309,10 @@ test "cpu: segment resolution" {
     try testing.expectEqual(@as(u32, 0x7FFE0000), cpu.resolveSegmentAddress(.fs, 0));
     try testing.expectEqual(@as(u32, 0x7FFE0018), cpu.resolveSegmentAddress(.fs, 0x18));
     try testing.expectEqual(@as(u32, 0x00401000), cpu.resolveSegmentAddress(.ds, 0x00401000));
+    // GS starts flat (base 0) and resolves through gs_base once set, like FS.
+    try testing.expectEqual(@as(u32, 0x10), cpu.resolveSegmentAddress(.gs, 0x10));
+    cpu.gs_base = 0x00401000;
+    try testing.expectEqual(@as(u32, 0x00401010), cpu.resolveSegmentAddress(.gs, 0x10));
 }
 
 test "cpu: push32 and pop32" {
