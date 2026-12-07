@@ -441,10 +441,17 @@ fn mmTimerThread(ctx: MmTimerCtx) void {
     // reissue of the slot does not detach an already-exited thread and
     // timeKillEvent does not detach a corpse. Only clear when the slot
     // still names this generation's thread: a reissued slot holds the new
-    // timer's handle, not ours.
+    // timer's handle, not ours. This thread's own handle is taken out and
+    // detached on the spot: nobody can join it (the slot handle must go
+    // null before it can be reissued), and dropping joinable handles
+    // outright pins every exited thread's stack for process life, one per
+    // one-shot arm/kill cycle.
     if (comptime platform.is_native) {
         mm_timers_mutex.lock();
-        if (mm_timers[idx].generation == ctx.generation) mm_timers[idx].thread = null;
+        if (mm_timers[idx].generation == ctx.generation) {
+            if (mm_timers[idx].thread) |own| own.detach();
+            mm_timers[idx].thread = null;
+        }
         mm_timers_mutex.unlock();
     }
 }
