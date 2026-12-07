@@ -518,11 +518,13 @@ pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
     }
 
     // Registries with per-handle release paths (thread, child process,
-    // event/mutex/semaphore). Each returns true only if it owned the handle.
+    // event/mutex/semaphore, find search). Each returns true only if it
+    // owned the handle.
     const process_mod = @import("process.zig");
     if (process_mod.closeThreadHandle(hObject)) return 1;
     if (process_mod.closeChildProcHandle(hObject)) return 1;
     if (@import("sync.zig").closeKernelObject(hObject)) return 1;
+    if (closeFindHandle(hObject)) return 1;
 
     // Don't close other synthetic handles
     if (hObject >= 0x10000) return 1;
@@ -927,6 +929,16 @@ fn getFindHandle(handle: usize) ?*FindHandleState {
         if (find_handles[idx].in_use) return &find_handles[idx];
     }
     return null;
+}
+
+/// Releases a find-search handle via CloseHandle. Guests close search
+/// handles through either FindClose or CloseHandle; without this path a
+/// CloseHandle-closed search keeps its pool slot and host dir fd forever,
+/// and 16 such closes exhaust every later FindFirstFile.
+fn closeFindHandle(handle: usize) bool {
+    const state = getFindHandle(handle) orelse return false;
+    state.close();
+    return true;
 }
 
 const FindEntry = struct { name: [256]u8, is_dir: bool };
@@ -2043,6 +2055,20 @@ test "CloseHandle releases a mapping slot and rejects one that was never allocat
     // a live mapping, so neither may report success.
     try std.testing.expectEqual(@as(i32, 0), CloseHandle(handle));
     try std.testing.expectEqual(@as(i32, 0), CloseHandle(0x40000000 | MAX_MAPPINGS));
+}
+
+test "CloseHandle releases a find-search slot" {
+    const saved = find_handles;
+    defer find_handles = saved;
+    find_handles = @as([MAX_FIND_HANDLES]FindHandleState, @splat(.{}));
+    // A search closed through CloseHandle rather than FindClose must free
+    // its pool slot, or 16 of them exhaust every later FindFirstFile. The
+    // second close reports success too: CloseHandle accepts any synthetic
+    // handle >= 0x10000 (see its tail), so only the pool state is pinned.
+    find_handles[0].in_use = true;
+    const handle = FIND_HANDLE_BASE;
+    try std.testing.expectEqual(@as(i32, 1), CloseHandle(handle));
+    try std.testing.expect(!find_handles[0].in_use);
 }
 
 test "widenFindName gives a non-ASCII host name one unit per character" {

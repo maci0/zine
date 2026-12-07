@@ -13,7 +13,7 @@ pub fn register(environment: *env.Environment) !void {
     const advapi32 = "ADVAPI32.dll";
     try environment.addBuiltinExportComptime(advapi32, "RegOpenKeyExA", registry.RegOpenKeyExA);
     try environment.addBuiltinExportComptime(advapi32, "RegQueryValueExA", registry.RegQueryValueExA);
-    try environment.addBuiltinExportComptime(advapi32, "RegCloseKey", kernel32.stub_args1);
+    try environment.addBuiltinExportComptime(advapi32, "RegCloseKey", registry.RegCloseKey);
     try environment.addBuiltinExportComptime(advapi32, "RegCreateKeyExA", registry.RegCreateKeyExA);
     try environment.addBuiltinExportComptime(advapi32, "RegSetValueExA", registry.RegSetValueExA);
     try environment.addBuiltinExportComptime(advapi32, "RegDeleteKeyA", registry.RegDeleteKeyA);

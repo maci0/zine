@@ -68,7 +68,17 @@ fn broadcast(parts: []const []const u8, op: std.http.Server.WebSocket.Opcode) vo
         if (ws.writeMessageVec(bufs[0..parts.len], op)) {
             i += 1;
         } else |_| {
-            _ = clients.swapRemove(i);
+            // Close before dropping the entry: a swap-removed stream still
+            // owns its fd, and the handler thread blocks reading it. Without
+            // the close every dead browser tab leaks one fd plus its handler
+            // thread until process exit, and the handler's own close then
+            // double-closes a recycled fd. The handler deregisters by fd
+            // match after its read fails, so it finds no entry and its
+            // second close races the recycle window here — keep the close
+            // under clients_mutex so deregister-then-close stays atomic
+            // against this removal (handlers close after deregistering).
+            const dead = clients.swapRemove(i);
+            dead.close(runtime.io());
         }
     }
 }
