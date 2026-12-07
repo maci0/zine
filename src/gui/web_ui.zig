@@ -149,7 +149,9 @@ pub fn pushFrame() void {
 
 /// Sends a JSON-encoded message to all connected Web UI clients.
 pub fn pushMessage(json: []const u8) void {
-    // TODO(zig-0.16): reinstate socket liveness check via std.Io.net. std.posix.getsockopt removed.
+    // No socket liveness check before broadcast: `std.posix.getsockopt` was
+    // removed and the replacement has no liveness query, so dead clients are
+    // only dropped when a send fails (see `broadcast`).
     broadcast(&.{json}, .text);
 }
 

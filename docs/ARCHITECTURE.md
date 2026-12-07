@@ -61,23 +61,25 @@ The native entry point handles:
   - `--jit` — use JIT compiler (x86-to-WASM translation)
   - `--profile` — enable profiling (hot code pages, opcodes, stub calls)
   - `-q`, `--quiet` — report only warnings and errors on stderr
-  - `--argv0 <name>` — override argv[0] passed to the target
+  - `--argv0 <name>` (also `--argv0=<name>`) — override argv[0] passed to the target
+  - `-o`, `--output <auto|text|json>` (also `--output=<fmt>`) — diagnostic output format; `auto` stays text on a pipe
+  - `schema` — print the CLI Spec document and exit (as first argument; `zine -- schema` runs a file named `schema`)
   - `--fltk` — use native FLTK GUI instead of web UI
   - `--no-gui` — disable GUI (no web server), even for GUI subsystem apps
   - `-h`, `--help` — show help
   - `-v`, `--version` — show version
   - `--` — end of zine options (allows target names starting with `-`)
-  - Environment variables: `ZINE_LOG_LEVEL` (log level), `ZINE_TRACE` (API tracing), `ZINE_TRACE_INSN` (instruction tracing), `ZINE_PROFILE` (profiling), `ZINE_WEB_HOST` / `ZINE_WEB_PORT` (web UI bind address), `ZINE_VIRTUAL_CLOCK_NS` / `ZINE_CLOCK_STEP_NS` (virtual guest clock), `ZINE_CWD` (WASI guest working directory), `NO_COLOR` (diagnostic colors)
+  - Environment variables: `ZINE_LOG_LEVEL` (log level), `ZINE_TRACE` (API tracing), `ZINE_TRACE_INSN` (instruction tracing), `ZINE_PROFILE` (profiling), `ZINE_WEB_HOST` / `ZINE_WEB_PORT` (web UI bind address), `ZINE_VIRTUAL_CLOCK_NS` / `ZINE_CLOCK_STEP_NS` (virtual guest clock), `ZINE_CWD` (WASI guest working directory), `ZINE_SEED` (guest-visible randomness seed), `NO_COLOR` (diagnostic colors)
 - `.bat`/`.cmd` file preprocessing via `bat.zig`
 - SIGSEGV/SIGFPE (segmentation fault / floating-point exception) signal handler for SEH (Structured Exception Handling) dispatch and AppCompat (Application Compatibility) shims
 - Environment setup (combining BAT-defined PATH, argv, envp)
 - Module loading and import resolution
 - GUI subsystem detection (checking PE subsystem field for `IMAGE_SUBSYSTEM_WINDOWS_GUI`)
-- Three execution modes: **direct native execution** (default, jump to entry point), **software interpreter** (`--interpret`), or **JIT compiler** (`--jit`, x86-to-WASM translation)
+- Three execution modes on native: **direct native execution** (default on x86; on x86_64 the compat layer runs the guest through thunks), **software interpreter** (`--interpret`), or **JIT-validated interpretation** (`--jit` compiles blocks to WASM for validation while the interpreter executes them; compiled-block execution needs `-Djit_host=true` with a runtime providing `jit_compile`/`jit_call`)
 
 **WASM** — [`src/wasm_main.zig`](../src/wasm_main.zig)
 
-The WASM entry point runs under a WASI runtime (e.g. wasmtime). It always uses the software interpreter since there is no way to directly execute x86 machine code in WebAssembly. It allocates a combined memory buffer laid out as `[PE image] [stack (PE SizeOfStackReserve, 64KB-16MB)] [thunks (32 KB)] [heap (512 MB)]`, keeping thunks in a separate region beyond the PE's `SizeOfImage` so they don't overwrite import tables or data sections.
+The WASM entry point runs under a WASI runtime (e.g. wasmtime). It defaults to the software interpreter; `--jit` compiles blocks to WASM through the JIT host imports (`jit_compile`/`jit_call`), which only a host that provides them (such as zine-host) can execute. It allocates a combined memory buffer laid out as `[PE image] [stack (PE SizeOfStackReserve, 64KB-16MB)] [thunks (32 KB)] [heap (512 MB)]`, keeping thunks in a separate region beyond the PE's `SizeOfImage` so they don't overwrite import tables or data sections.
 
 ---
 
@@ -95,14 +97,16 @@ Defines all PE/COFF (Common Object File Format) data structures (`IMAGE_DOS_HEAD
 
 [`src/loader/`](../src/loader/)
 
-The loader subsystem consists of four core modules and three resource parsers:
+The loader subsystem consists of seven modules: four core modules, `json_utils.zig`, and three resource parsers:
 
 | Module | Responsibility |
 |--------|---------------|
 | [module.zig](../src/loader/module.zig) | Loads a PE file from disk, maps it into memory via `platform.mmap`, copies section data, and applies base relocations if the image was loaded at a non-preferred address. |
 | [registry.zig](../src/loader/registry.zig) | Maintains a name → `Module*` mapping and search path list. Handles DLL (Dynamic Link Library) search order. `modulesInLoadOrder` and `findModuleByName` read the insertion-ordered list rather than the map, so import resolution and a name two modules share resolve the same way on every run. |
-| [env.zig](../src/loader/env.zig) | The `Environment` struct ties together the module registry and built-in stub exports. Provides `resolveExport()` which first checks built-in stubs (our verified implementations), then falls back to PE DLLs loaded from disk. Also contains `addBuiltinExportComptime()`, which registers a comptime thunk handler as a builtin export and picks the cdecl calling convention for the `MSVCRT.dll` and `MSVCP*` modules. |
+| [env.zig](../src/loader/env.zig) | The `Environment` struct ties together the module registry and built-in stub exports. Provides `resolveExport()` which first checks built-in stubs (our verified implementations), then falls back to PE DLLs loaded from disk. Also contains `addBuiltinExportComptime()`, which registers a comptime thunk handler as a builtin export and picks the cdecl calling convention for the `MSVCRT.dll` and `MSVCP*` modules (USER32 `wsprintfA`/`wsprintfW` take the variadic path instead). |
 | [loader.zig](../src/loader/loader.zig) | Walks the PE import directory, resolves each function by name or ordinal, and patches the IAT (Import Address Table). On native targets, writes host function addresses directly. On WASM, allocates `INT 0xFE` thunk stubs in guest memory. The `DllMain` (`DLL_PROCESS_ATTACH`) call for a loaded PE DLL belongs to KERNEL32's `LoadLibraryA` path ([kernel32/process.zig](../src/win32/kernel32/process.zig)), not here. |
+| [json_utils.zig](../src/loader/json_utils.zig) | Shared JSON reader for the resource parsers (dialog, icon, menu). |
+| [dialog_parser.zig](../src/loader/dialog_parser.zig), [icon_parser.zig](../src/loader/icon_parser.zig), [menu_parser.zig](../src/loader/menu_parser.zig) | Parsers for PE dialog, icon, and menu resources. |
 
 #### Import Resolution Flow
 
@@ -163,7 +167,7 @@ On WASM and x86_64, Win32 API calls can't be dispatched by jumping to native fun
 
 [`src/win32/`](../src/win32/)
 
-Zine implements 37 DLL stub modules that provide Win32 API compatibility: 36 registered on every target, plus `mspdb60` (WASM only), for 37 in total. `rcdll` is registered on every target because the real RCDLL.DLL fails to compile DIALOG templates on native. Each registered module exports a `register()` function that adds its exports to the `Environment`. The two entries the table below lists that are not registered modules of their own are `display_surface.zig` (state shared by `ddraw` and `d3d7`) and `d3d7/d3d7.zig`, whose `registerVtables` is called by `ddraw.zig`. Unresolved functions fall back to `not_implemented`, which prints a diagnostic and exits.
+Zine implements 37 DLL stub modules that provide Win32 API compatibility: 36 registered on every target, plus `mspdb60` (WASM only), for 37 in total (`mpr` has no standalone DLL under `src/dll/`, so `-Dexternal-stubs` builds do not produce an `mpr.dll`). `rcdll` is registered on every target because the real RCDLL.DLL fails to compile DIALOG templates on native. Each registered module exports a `register()` function that adds its exports to the `Environment`. The two entries the table below lists that are not registered modules of their own are `display_surface.zig` (state shared by `ddraw` and `d3d7`) and `d3d7/d3d7.zig`, whose `registerVtables` is called by `ddraw.zig`. Unresolved functions fall back to `not_implemented`, which prints a diagnostic and exits.
 
 | Category | Stubs |
 |----------|-------|
@@ -315,7 +319,7 @@ On native targets, Zine installs a `SIGSEGV`/`SIGFPE`/`SIGILL` handler that impl
 | **runtime.zig** | [`src/runtime.zig`](../src/runtime.zig) | Process-global singletons (`std.Io`, allocator, environment, main-exe dir) for code that cannot take parameters: Win32 stubs called from guest code, signal handlers, and thunks. Also the seam the guest's time passes through: `installVirtualClock` swaps the wall and monotonic readings for a fixed cursor (`ZINE_VIRTUAL_CLOCK_NS`), `pauseOrAdvance` charges a guest wait or a host-waiting poll to that cursor instead of blocking the host, and `hostMonoNanoTimestamp` keeps emulator instrumentation on the real clock. |
 | **bat.zig** | [`src/bat.zig`](../src/bat.zig) | Parses `.bat`/`.cmd` launcher scripts, expands `%VARIABLE%` references, and extracts the final command to execute. |
 | **log.zig** | [`src/log.zig`](../src/log.zig) | Structured diagnostic logging with colored level prefixes (`[FATAL]`, `[ERROR]`, `[WARN]`, `[INFO]`, `[TRACE]`). Auto-detects TTY for color; respects `NO_COLOR` env var. Redacts the host home directory (`HOME`/`USERPROFILE`) from every record, and `redactEnvValue` withholds the value of the identity variables (`USER`, `USERNAME`, `LOGNAME`, `EMAIL`) from environment traces. |
-| **config.zig** | [`src/config.zig`](../src/config.zig) | Runtime configuration read from `ZINE_*` environment variables at startup. Validates each value before use and exits with status 2 on a rejected one. Owns the web UI bind address (`ZINE_WEB_HOST`, `ZINE_WEB_PORT`), the URL printed at startup, the CSP `connect-src` origin, and the WebSocket origin allowlist. Also parses the guest clock settings (`ZINE_VIRTUAL_CLOCK_NS`, `ZINE_CLOCK_STEP_NS`) that `main` hands to `runtime.installConfiguredClock`, the instrumentation toggles (`ZINE_TRACE`, `ZINE_TRACE_INSN`, `ZINE_PROFILE`), and the WASI guest working directory (`ZINE_CWD`). A `ZINE_*` name that matches none of these is reported at startup instead of ignored. |
+| **config.zig** | [`src/config.zig`](../src/config.zig) | Runtime configuration read from `ZINE_*` environment variables at startup. Validates each value before use and exits with status 2 on a rejected one. Owns the web UI bind address (`ZINE_WEB_HOST`, `ZINE_WEB_PORT`), the URL printed at startup, the CSP `connect-src` origin, and the WebSocket origin allowlist. Also parses the guest clock settings (`ZINE_VIRTUAL_CLOCK_NS`, `ZINE_CLOCK_STEP_NS`) that `main` hands to `runtime.installConfiguredClock`, the instrumentation toggles (`ZINE_TRACE`, `ZINE_TRACE_INSN`, `ZINE_PROFILE`), the guest randomness seed (`ZINE_SEED`), and the WASI guest working directory (`ZINE_CWD`). A `ZINE_*` name that matches none of these is reported at startup instead of ignored. |
 | **trace.zig** | [`src/trace.zig`](../src/trace.zig) | Conditional debug printing. Activated by `--trace`, `--trace-api`, `--trace-insn` flags or `ZINE_TRACE`/`ZINE_TRACE_INSN` environment variables. |
 | **profiler.zig** | [`src/profiler.zig`](../src/profiler.zig) | Lightweight profiling: EIP heat map (per-4KB page), opcode frequency table, and stub call counters. Activated by `--profile` flag or `ZINE_PROFILE` environment variable. |
 | **path_utils.zig** | [`src/path_utils.zig`](../src/path_utils.zig) | Converts between POSIX and Win32 paths (`drive_c/... ↔ C:\...`). |
@@ -353,7 +357,7 @@ preferred_base
      │ .text, .data, .rdata │
      │ Import Address Table │ ← Patched with thunk addresses (not host pointers)
      ├──────────────────────┤
-     │ Stack (64 KB)        │ ← ESP starts near the top of this region
+     │ Stack (SizeOfStackReserve, 64 KB–16 MB) │ ← ESP starts near the top of this region
      ├──────────────────────┤
      │ Thunks (32 KB)       │ ← INT 0xFE stubs (CD FE + 4-byte ID), filled with 0xCC
      ├──────────────────────┤
@@ -401,7 +405,7 @@ sequenceDiagram
 
 ## Testing
 
-The build system includes a `test` step that runs embedded unit tests in the x86 interpreter modules:
+The build system includes a `test` step that runs embedded unit tests across the interpreter, loader, JIT, and Win32 stub modules:
 
 ```bash
 zig build test
@@ -451,6 +455,10 @@ zine/
 │   ├── config.zig           # ZINE_* runtime configuration and validation
 │   ├── path_utils.zig       # POSIX ↔ Win32 path conversion
 │   ├── text_utils.zig       # Shared text encoding and UTF helpers
+│   ├── ansi.zig             # CP1252 (ANSI code page) conversion and UTF-8 truncation
+│   ├── unicase.zig          # Case mapping tables, locale-sensitive where the language differs
+│   ├── nfd.zig              # Canonical decomposition for case-insensitive name comparison
+│   ├── clispec.zig          # CLI Spec document (`zine schema`) and -o/--output handling
 │   ├── platform.zig         # Platform abstraction (re-export)
 │   ├── runtime.zig          # Process-global Io/allocator/env + exe dir
 │   ├── profiler.zig         # Profiling (EIP heat map, opcodes, stubs)
@@ -494,8 +502,6 @@ zine/
 │   │   ├── calling_convention.zig # WINAPI calling convention abstraction
 │   │   ├── civil_time.zig    # Gregorian/UTC calendar arithmetic
 │   │   ├── host_io.zig      # I/O abstraction layer (native/WASM)
-│   │   ├── ansi.zig         # CP1252 (ANSI code page) conversion and UTF-8 truncation
-│   │   ├── unicase.zig      # Case mapping tables, locale-sensitive where the language differs
 │   │   ├── ordinals.zig     # Ordinal-to-name mapping
 │   │   ├── kernel32.zig, kernel32/   # Process, memory, file I/O, sync, time
 │   │   ├── msvcrt.zig, msvcrt/       # C runtime (io, math, mem, string, process)
