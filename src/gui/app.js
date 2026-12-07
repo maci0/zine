@@ -202,13 +202,15 @@ function clampWindowPosition(x, y, width) {
 }
 
 function makeDraggable(titlebar, windowElement) {
-    let isDragging = false;
+    let dragId = null;
     let dragOffsetX = 0;
     let dragOffsetY = 0;
 
-    titlebar.addEventListener('mousedown', (e) => {
+    // Pointer events: a finger drag fires no mousemove.
+    titlebar.addEventListener('pointerdown', (e) => {
         if (e.target.closest('.win2k-titlebar-btn')) return;
-        isDragging = true;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        dragId = e.pointerId;
 
         const rect = windowElement.getBoundingClientRect();
         windowElement.style.transform = 'none';
@@ -220,16 +222,17 @@ function makeDraggable(titlebar, windowElement) {
         e.preventDefault();
     });
 
-    document.addEventListener('mousemove', (e) => {
-        if (isDragging) {
-            const rect = windowElement.getBoundingClientRect();
-            const pos = clampWindowPosition(e.clientX - dragOffsetX, e.clientY - dragOffsetY, rect.width);
-            windowElement.style.left = pos.x + 'px';
-            windowElement.style.top = pos.y + 'px';
-        }
+    document.addEventListener('pointermove', (e) => {
+        if (dragId === null || e.pointerId !== dragId) return;
+        const rect = windowElement.getBoundingClientRect();
+        const pos = clampWindowPosition(e.clientX - dragOffsetX, e.clientY - dragOffsetY, rect.width);
+        windowElement.style.left = pos.x + 'px';
+        windowElement.style.top = pos.y + 'px';
     });
 
-    document.addEventListener('mouseup', () => { isDragging = false; });
+    const endDrag = (e) => { if (e.pointerId === dragId) dragId = null; };
+    document.addEventListener('pointerup', endDrag);
+    document.addEventListener('pointercancel', endDrag);
 }
 
 makeDraggable(gid('main-titlebar'), mainWindow);
@@ -254,16 +257,18 @@ function fitCanvasToContainer() {
 }
 
 (function() {
-    let resizing = false;
+    let resizeId = null;
     let resizeDir = '';
     let startX, startY, startRect;
     const MIN_W = 112;  // SM_CXMINTRACK
     const MIN_H = 27;   // SM_CYMINTRACK
 
     mainWindow.querySelectorAll('.resize-handle').forEach(handle => {
-        handle.addEventListener('mousedown', (e) => {
+        // Pointer events: 6px handles need touch + wider CSS hit area.
+        handle.addEventListener('pointerdown', (e) => {
             if (isMaximized) return;
-            resizing = true;
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            resizeId = e.pointerId;
             resizeDir = handle.dataset.dir;
             startX = e.clientX;
             startY = e.clientY;
@@ -279,8 +284,8 @@ function fitCanvasToContainer() {
         });
     });
 
-    document.addEventListener('mousemove', (e) => {
-        if (!resizing) return;
+    document.addEventListener('pointermove', (e) => {
+        if (resizeId === null || e.pointerId !== resizeId) return;
         const dx = e.clientX - startX;
         const dy = e.clientY - startY;
         let x = startRect.x, y = startRect.y, w = startRect.w, h = startRect.h;
@@ -312,14 +317,15 @@ function fitCanvasToContainer() {
         fitCanvasToContainer();
     });
 
-    document.addEventListener('mouseup', () => {
-        if (resizing) {
-            resizing = false;
-            const cw = parseInt(canvas.style.width) || canvas.width;
-            const ch = parseInt(canvas.style.height) || canvas.height;
-            if (cw > 0 && ch > 0) sendWmSize(cw, ch, 0);
-        }
-    });
+    const endResize = (e) => {
+        if (resizeId === null || e.pointerId !== resizeId) return;
+        resizeId = null;
+        const cw = parseInt(canvas.style.width) || canvas.width;
+        const ch = parseInt(canvas.style.height) || canvas.height;
+        if (cw > 0 && ch > 0) sendWmSize(cw, ch, 0);
+    };
+    document.addEventListener('pointerup', endResize);
+    document.addEventListener('pointercancel', endResize);
 })();
 
 // Dialogs are authored at a desktop width. A phone in portrait is narrower, so
@@ -515,9 +521,11 @@ function maximizeWindow() {
 }
 
 function closeWindow() {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'close' }));
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+        setStatus('Not connected. The window was not closed.', true);
+        return;
     }
+    ws.send(JSON.stringify({ type: 'close' }));
 }
 
 gid('taskbar-app-btn').addEventListener('click', () => {
@@ -705,11 +713,13 @@ function onListKey(e) {
     }
 }
 
-/** Send a WM_COMMAND to the backend */
+/** Send a WM_COMMAND; while disconnected say so, not a dead click. */
 function sendCommand(id) {
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'command', id }));
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+        setStatus('Not connected. The command was not sent.', true);
+        return;
     }
+    ws.send(JSON.stringify({ type: 'command', id }));
 }
 
 /**
@@ -1797,9 +1807,11 @@ function connect() {
                             ? 'Type a file name to save.'
                             : 'Type a file name to open.'); return; }
                         hideNameError();
-                        if (ws && ws.readyState === WebSocket.OPEN) {
-                            ws.send(JSON.stringify({ type: 'open_file', filename: f, dir: currentPath }));
+                        if (!ws || ws.readyState !== WebSocket.OPEN) {
+                            showNameError('Not connected. The file was not opened.');
+                            return;
                         }
+                        ws.send(JSON.stringify({ type: 'open_file', filename: f, dir: currentPath }));
                     }
 
                     function navigateTo(newPath, record = true) {
@@ -1815,10 +1827,16 @@ function connect() {
                         listFolders = [];
                         listFiles = [];
                         renderFileList();
-                        // Request directory listing from server
-                        if (ws && ws.readyState === WebSocket.OPEN) {
-                            ws.send(JSON.stringify({ type: 'browse_directory', path: newPath }));
+                        // Request listing; offline would wait forever.
+                        if (!ws || ws.readyState !== WebSocket.OPEN) {
+                            listingPending = false;
+                            listFolders = [];
+                            listFiles = [];
+                            renderFileList();
+                            setStatus('Not connected. The folder was not opened.', true);
+                            return;
                         }
+                        ws.send(JSON.stringify({ type: 'browse_directory', path: newPath }));
                     }
 
                     function navigateBack() {
@@ -1883,6 +1901,7 @@ function connect() {
                             return;
                         }
                         // Folders are places, not files, so a filter never hides them.
+                        // Second click on selected row opens it.
                         listFolders.forEach(f => {
                             const item = div({
                                 class: 'file-item',
@@ -1892,7 +1911,11 @@ function connect() {
                                 dir: 'auto',
                                 'data-name': f,
                                 'data-type': 'folder',
-                                onclick: () => selectFile(f),
+                                title: 'Select, then click again (or double-click) to open ' + f,
+                                onclick: () => {
+                                    if (selectedItemEl === item) { navigateTo(currentPath + '/' + f); return; }
+                                    selectFile(f);
+                                },
                                 ondblclick: () => navigateTo(currentPath + '/' + f)
                             }, img({src: 'assets/folder.svg', alt: '', width: 16, height: 16}), span({class: 'file-item-name'}, f));
                             van.add(fileListEl, item);
@@ -1907,7 +1930,11 @@ function connect() {
                                 dir: 'auto',
                                 'data-name': f,
                                 'data-type': 'file',
-                                onclick: () => selectFile(f),
+                                title: 'Select, then click again (or double-click) to open ' + f,
+                                onclick: () => {
+                                    if (selectedItemEl === item) { selectFile(f); openSelectedFile(); return; }
+                                    selectFile(f);
+                                },
                                 ondblclick: () => { selectFile(f); openSelectedFile(); }
                             }, img({src: 'assets/file.svg', alt: '', width: 16, height: 16}), span({class: 'file-item-name'}, f));
                             van.add(fileListEl, item);
@@ -2669,10 +2696,14 @@ function connect() {
                         setGuestText(lbl, item.name);
                         iconEl.appendChild(lbl);
 
-                        // Click to select
+                        // Click selects; second click on it opens it.
                         iconEl.addEventListener('click', (e) => {
                             e.stopPropagation();
                             closeStartMenu();
+                            if (selectedIcon === iconEl) {
+                                launchDesktopItem(item.name);
+                                return;
+                            }
                             if (selectedIcon) selectedIcon.classList.remove('selected');
                             iconEl.classList.add('selected');
                             selectedIcon = iconEl;
@@ -2686,9 +2717,7 @@ function connect() {
                             launchDesktopItem(item.name);
                         });
 
-                        // A desktop icon launches on a double click, which nothing
-                        // on screen says; the tooltip is the one place it can.
-                        iconEl.title = 'Double-click to open ' + item.name;
+                        iconEl.title = 'Double-click to open ' + item.name + ' (or click again once selected)';
 
                         // Double-click to launch
                         iconEl.addEventListener('dblclick', () => {
