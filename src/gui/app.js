@@ -541,7 +541,7 @@ function launchDesktopItem(name) {
         return;
     }
     ws.send(JSON.stringify({type: 'launch', path: 'Desktop/' + name}));
-    setStatus('Starting ' + name + '...', false, 3000);
+    setStatus('Starting ' + name + '…', false, 3000);
 }
 function closeStartMenu() {
     const wasOpen = startMenu.style.display === 'block';
