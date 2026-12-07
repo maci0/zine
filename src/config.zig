@@ -193,11 +193,12 @@ pub const InitError = error{
     InvalidGuestSeed,
 };
 
-/// Reads and validates every `ZINE_*` setting: the web server address, the
-/// guest clock, the instrumentation toggles, and the guest working directory.
-/// Leaves the globals untouched when a value is rejected, so a failed startup
-/// never runs on a half-applied configuration.
-pub fn initFromEnv(env: *const std.process.Environ.Map) InitError!void {
+/// Fuzz seam: parses only the web host/port from `env` into a fresh
+/// `WebServer` (defaults when unset), without touching the globals or
+/// warning about unknown variables. `initFromEnv` applies the same
+/// host/port validation to the live configuration; the fuzz harness in
+/// `src/fuzz/config_origin.zig` drives hostile values through here.
+pub fn parseWebConfigForFuzz(env: *const std.process.Environ.Map) InitError!WebServer {
     var parsed = WebServer{};
 
     if (env.get("ZINE_WEB_HOST")) |host| {
@@ -212,6 +213,32 @@ pub fn initFromEnv(env: *const std.process.Environ.Map) InitError!void {
         if (port == 0) return error.InvalidWebPort;
         parsed.port = port;
     }
+    return parsed;
+}
+
+/// Fuzz seam: parses `ZINE_VIRTUAL_CLOCK_NS`/`ZINE_CLOCK_STEP_NS` from
+/// `env` exactly as startup does, without touching the globals.
+pub fn parseClockForFuzz(env: *const std.process.Environ.Map) InitError!Clock {
+    return parseClock(env);
+}
+
+/// Fuzz seam: parses `ZINE_SEED` from `env` exactly as startup does.
+pub fn parseGuestSeedForFuzz(env: *const std.process.Environ.Map) InitError!?u64 {
+    return parseGuestSeed(env);
+}
+
+/// Fuzz seam: parses `ZINE_CWD` from `env` exactly as startup does,
+/// without touching the globals.
+pub fn parseGuestCwdForFuzz(env: *const std.process.Environ.Map) InitError!Guest {
+    return parseGuestCwd(env);
+}
+
+/// Reads and validates every `ZINE_*` setting: the web server address, the
+/// guest clock, the instrumentation toggles, and the guest working directory.
+/// Leaves the globals untouched when a value is rejected, so a failed startup
+/// never runs on a half-applied configuration.
+pub fn initFromEnv(env: *const std.process.Environ.Map) InitError!void {
+    const parsed = try parseWebConfigForFuzz(env);
 
     const shared = try parseShared(env);
     warnUnknownVars(env);

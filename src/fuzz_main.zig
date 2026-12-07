@@ -4,6 +4,8 @@
 //! the MSVCRT printf/scanf formatter,
 //! the Win32/POSIX path translation,
 //! the WebSocket JSON message dispatch,
+//! the UTF conversion and case-folding boundary,
+//! the operator config and Origin allowlist,
 //! and the reverse base-relocation walk.
 //!
 //! Lives at the src/ root so the harness modules under fuzz/ can reach the
@@ -51,6 +53,8 @@ const printf_fmt_fuzz = @import("fuzz/printf_fmt.zig");
 const path_fuzz = @import("fuzz/path.zig");
 const reloc_fuzz = @import("fuzz/reloc.zig");
 const web_ws_fuzz = @import("fuzz/web_ws.zig");
+const text_conv_fuzz = @import("fuzz/text_conv.zig");
+const config_origin_fuzz = @import("fuzz/config_origin.zig");
 
 /// Where failing inputs are written, relative to the working directory.
 const crash_dir = "zig-out/fuzz";
@@ -77,6 +81,8 @@ const targets = [_]Target{
     .{ .name = "path", .seeds = &path_fuzz.seeds, .run = path_fuzz.harness },
     .{ .name = "reloc", .seeds = &reloc_fuzz.seeds, .run = reloc_fuzz.harness },
     .{ .name = "web_ws", .seeds = &web_ws_fuzz.seeds, .run = web_ws_fuzz.harness },
+    .{ .name = "text_conv", .seeds = &text_conv_fuzz.seeds, .run = text_conv_fuzz.harness },
+    .{ .name = "config_origin", .seeds = &config_origin_fuzz.seeds, .run = config_origin_fuzz.harness },
 };
 
 pub fn main(init: std.process.Init) !void {

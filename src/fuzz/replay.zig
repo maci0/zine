@@ -24,6 +24,8 @@ const printf_fmt_fuzz = @import("printf_fmt.zig");
 const path_fuzz = @import("path.zig");
 const reloc_fuzz = @import("reloc.zig");
 const web_ws_fuzz = @import("web_ws.zig");
+const text_conv_fuzz = @import("text_conv.zig");
+const config_origin_fuzz = @import("config_origin.zig");
 
 /// Mutations replayed per target in CI. Small enough to keep the unit-test
 /// gate fast, large enough to reach the truncation and boundary paths.
@@ -236,6 +238,41 @@ test "path: a well-formed virtual path resolves and escapes reject" {
     try testing.expectEqualStrings("drive_c/Desktop/games", buf[0..len]);
     try testing.expectEqual(@as(usize, 0), path_utils.virtualPathToDriveC("../etc/passwd", &buf));
     try testing.expectEqual(@as(usize, 0), path_utils.virtualPathToDriveC("Desktop/../outside", &buf));
+}
+
+test "fuzz: text_conv seeds and mutations hold the conversion contract" {
+    try replay(&text_conv_fuzz.seeds, text_conv_fuzz.harness);
+}
+
+test "text_conv: lone surrogate halves replace, pairs combine" {
+    const text_utils = @import("../text_utils.zig");
+    // A high half followed by a low half is one code point (U+10000);
+    // halves followed by a non-pairing unit each become U+FFFD.
+    const paired = [_]u16{ 0xD83D, 0xDE00, 'a', 0xD800, 0xDC00, 'b' };
+    var out: [32]u8 = undefined;
+    try testing.expectEqualStrings("\u{1F600}a\u{10000}b", text_utils.wideToUtf8(&paired, &out));
+    const lone = [_]u16{ 'a', 0xD800, 'b', 0xDC00, 'c' };
+    try testing.expectEqualStrings("a\u{FFFD}b\u{FFFD}c", text_utils.wideToUtf8(&lone, &out));
+}
+
+test "fuzz: config_origin seeds and mutations hold the config contract" {
+    try replay(&config_origin_fuzz.seeds, config_origin_fuzz.harness);
+}
+
+test "config_origin: canonical origins pass, cross-site origins refuse" {
+    const config = @import("../config.zig");
+    var env = std.process.Environ.Map.init(testing.allocator);
+    defer env.deinit();
+    try env.put("ZINE_WEB_HOST", "127.0.0.1");
+    try env.put("ZINE_WEB_PORT", "1995");
+    const server = try config.parseWebConfigForFuzz(&env);
+    try testing.expect(server.originAllowed("http://127.0.0.1:1995"));
+    try testing.expect(server.originAllowed("http://localhost:1995"));
+    try testing.expect(!server.originAllowed("http://evil.example:1995"));
+    try testing.expect(!server.originAllowed("https://127.0.0.1:1995"));
+    try testing.expect(!server.originAllowed("http://127.0.0.1:1996"));
+    try env.put("ZINE_WEB_HOST", "127.0.0.1:1995");
+    try testing.expectError(error.InvalidWebHost, config.parseWebConfigForFuzz(&env));
 }
 
 test "fuzz: web_ws seeds and mutations hold the dispatch contract" {
