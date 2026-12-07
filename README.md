@@ -41,6 +41,7 @@ promise between versions, so a breaking change takes the next minor.
 #### Fixed
 
 - `FindFirstFile`/`FindNextFile` enumerate a directory in case-insensitive name order instead of host `getdents64` order, so the same directory contents produce the same guest-visible sequence on every host and filesystem -- a replay no longer depends on creation order or filesystem hashing. Directories with more than 512 matches still enumerate the first 512 in that order.
+- Handle-close leaks are fixed: `CloseHandle` now releases a find-search handle (previously only `FindClose` did, so 16 `CloseHandle` closes exhausted the search pool), `RegCloseKey` frees its handle-table slot so open/close cycles recycle instead of filling the table once for the process, a dead web-UI broadcast client closes its socket fd instead of leaking it and its blocked handler thread, and an expired `timeSetEvent` timer clears its thread handle instead of leaving a corpse for the next occupant of the slot to detach.
 
 - Web UI input validation: a `mousedown`/`mouseup` whose `button` is present but not an integer in range, and a `print_chosen` whose `copies` is present but not an integer in range, are now refused with an `error` frame naming the field. Both used to fall back to the field's default, delivering a left click or one copy for a request that named a different button or count. A `mousemove` still ignores `button`, and an absent field keeps its default.
 

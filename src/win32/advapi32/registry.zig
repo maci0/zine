@@ -155,6 +155,19 @@ fn allocRegHandle() u32 {
 fn storeHandlePath(handle: u32, path: []const u8) void {
     registry_mutex.lock();
     defer registry_mutex.unlock();
+    // Reuse a slot freed by RegCloseKey, else append. Without reuse a guest
+    // opening/closing keys in a loop fills MAX_HANDLES once for the process:
+    // later opens still return a handle but store no path, so queries stop
+    // resolving. Scan for a free slot first so closed keys recycle.
+    for (&handle_paths) |*entry| {
+        if (entry.handle == 0) {
+            entry.handle = handle;
+            const copy_len = @min(path.len, entry.path.len);
+            @memcpy(entry.path[0..copy_len], path[0..copy_len]);
+            entry.len = @intCast(copy_len);
+            return;
+        }
+    }
     if (handle_count >= MAX_HANDLES) return;
     var entry = &handle_paths[handle_count];
     entry.handle = handle;
@@ -173,6 +186,32 @@ fn lookupHandlePath(handle: u32) ?[]const u8 {
         if (entry.handle == handle) return entry.path[0..entry.len];
     }
     return null;
+}
+
+/// Frees a handle's slot so a later open can reuse it. Returns true when the
+/// handle named a live entry. CPU_REG_HANDLE is never stored, so it misses.
+fn releaseHandlePath(handle: u32) bool {
+    registry_mutex.lock();
+    defer registry_mutex.unlock();
+    for (&handle_paths) |*entry| {
+        if (entry.handle == handle) {
+            entry.handle = 0;
+            entry.len = 0;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Closes a registry key handle (RegCloseKey). Frees the handle-table slot
+/// `RegOpenKeyExA` took, so open/close cycles recycle instead of filling
+/// MAX_HANDLES once for the life of the process. Unknown handles still
+/// report success: most key handles are synthetic counters with no slot.
+/// Implementation status: Partially implemented
+pub fn RegCloseKey(hKey: usize) callconv(w32cc.WINAPI) u32 {
+    _ = releaseHandlePath(@truncate(hKey));
+    if (trace.enable_tracing) trace.print("ADVAPI32: RegCloseKey(0x{X})\n", .{hKey});
+    return 0; // ERROR_SUCCESS
 }
 
 /// Build full registry path from a root key handle + subkey.

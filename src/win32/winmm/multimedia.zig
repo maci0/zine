@@ -437,6 +437,16 @@ fn mmTimerThread(ctx: MmTimerCtx) void {
             break;
         }
     }
+    // Clear the thread handle this thread was spawned with, so a later
+    // reissue of the slot does not detach an already-exited thread and
+    // timeKillEvent does not detach a corpse. Only clear when the slot
+    // still names this generation's thread: a reissued slot holds the new
+    // timer's handle, not ours.
+    if (comptime platform.is_native) {
+        mm_timers_mutex.lock();
+        if (mm_timers[idx].generation == ctx.generation) mm_timers[idx].thread = null;
+        mm_timers_mutex.unlock();
+    }
 }
 
 /// Implementation status: Partially implemented
