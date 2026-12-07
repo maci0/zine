@@ -155,6 +155,11 @@ canvas                      { cursor: none; }
     --sys-folder-glyph: #FFC860;
     --sys-folder-line:  #996600;
 
+    /* The Game Boy cartridge buttons in gb.svg (and its inlined twin in
+     * app.js) are magenta no other surface uses, so the pair states its
+     * own token instead of spending bare hex in the file. */
+    --sys-cart-button:  #A00050;
+
     /* Menu and popup drop shadows, one token each: the same 2px/3px
      * offset in three rules pointed at one strength instead. */
     --sys-drop-shadow:  rgba(0,0,0,0.3);
@@ -906,9 +911,11 @@ button.taskbar-window-btn,
     background-color: var(--sys-face);
     border: 1px solid;
     border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light),
+    /* Host tray popup: the mark sits on the left edge the way it does on
+       the status line, over the bevel layers; the drop shadow stays last. */
+    box-shadow: inset 4px 0 0 var(--zine-accent), inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light),
                 2px 2px 3px var(--sys-drop-shadow);
-    padding: 6px 4px;
+    padding: 6px 4px 6px 8px;
     z-index: 6000;
 }
 
@@ -1243,12 +1250,15 @@ input[type="color"].win2k-color:focus-visible {
     font-weight: bold;
 }
 
-/* Start menu drops above the taskbar's left edge */
-
+/* Start menu drops above the taskbar's left edge. It is host chrome
+   opening from the Start button that wears the mark, so it carries
+   the same 4px slab as the button and the status line; the taskbar
+   window's own context menu (guest chrome) has none. */
 #start-menu {
     left: 3px;
     bottom: 32px;
     min-width: 180px;
+    border-left: 4px solid var(--zine-accent);
 }
 
 /* ===================================================================
