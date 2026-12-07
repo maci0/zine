@@ -254,8 +254,11 @@ pub fn guestRandomBytes(buf: []u8) void {
         _ = std.os.wasi.random_get(buf.ptr, buf.len);
         return;
     }
-    var fallback = std.Random.DefaultPrng.init(0);
-    fallback.random().bytes(buf);
+    // Other hosts (no supported build targets one): the stdlib Io random
+    // source is the portable secure draw. A fixed-seed PRNG here would hand
+    // every such run the same bytes while claiming `production draws stay
+    // cryptographically secure` above, so it must not be the fallback.
+    io().random(buf);
 }
 
 /// Reads and advances the virtual clock; null when the host clocks are in use.
