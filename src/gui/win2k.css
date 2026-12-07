@@ -802,14 +802,10 @@ input[type="radio"]:focus-visible {
     outline-offset: 1px;
 }
 
-/* Tabs and the up-down spinbutton are divs/spans a keyboard lands on, but
-   neither carried a focus cue: the active tab's raised border is identical
-   for the focused and the merely active tab (WCAG 2.4.7). */
-.win2k-tab:focus-visible,
-.win2k-updown-val:focus-visible {
-    outline: 1px dotted var(--sys-text);
-    outline-offset: -2px;
-}
+/* Focus cue (WCAG 2.4.7). */
+.win2k-tab:focus-visible,.win2k-updown-val:focus-visible,.comdlg-place-item:focus-visible,.comdlg-toolbar-btn:focus-visible{outline:1px dotted var(--sys-text)}
+
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 
 .taskbar-start:focus-visible {
     outline: 1px dotted var(--sys-dk-shadow);

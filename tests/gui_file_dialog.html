@@ -6,11 +6,12 @@
 </head>
 <body>
     <pre id="result">RUNNING</pre>
-    <canvas id="screen" tabindex="0"></canvas>
+    <p id="screen-help">Guest display. Keys go here.</p>
+    <canvas id="screen" tabindex="0" role="img" aria-label="Application display" aria-describedby="screen-help"></canvas>
     <div id="status"></div>
     <div id="desktop-area"></div>
     <div id="menu-bar"></div>
-    <div id="main-window"><div id="main-titlebar"></div><span id="window-title"></span><button id="minimize-button"></button><button id="maximize-button" tabindex="-1"></button><button id="close-button"></button></div>
+    <div id="main-window" role="region" aria-labelledby="window-title"><div id="main-titlebar"></div><span id="window-title"></span><button id="minimize-button"></button><button id="maximize-button" tabindex="-1"></button><button id="close-button"></button></div>
     <div id="taskbar"><span id="taskbar-title"></span><img id="taskbar-icon" alt=""></div>
     <span id="titlebar-icon"></span>
     <div id="game-container"></div>
@@ -94,7 +95,8 @@
             block18();
             block19();
             block20();
-            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input';
+            block21();
+            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
         }
@@ -773,6 +775,45 @@
             assert(document.activeElement === document.getElementById('taskbar-app-btn'),
                 'Minimizing must move focus to the taskbar button');
             gid('taskbar-app-btn').click();
+        }
+
+        // Round three: a row of two fields names each from the caption
+        // beside it (not the first caption on the row), the file dialog's
+        // Look-in readout is labelled by its visible label, and the guest
+        // display and window carry their names.
+        function block21() {
+            receive({type: 'show_controls', cx: 320, cy: 120, items: [
+                {id: 81, class: 'Static', x: 0, y: 10, cx: 80, cy: 14, style: 0, text: 'Name'},
+                {id: 82, class: 'Edit', x: 90, y: 10, cx: 60, cy: 20, style: 0, text: ''},
+                {id: 83, class: 'Static', x: 160, y: 10, cx: 80, cy: 14, style: 0, text: 'Path'},
+                {id: 84, class: 'Edit', x: 250, y: 10, cx: 60, cy: 20, style: 0, text: ''}]});
+            const edits = document.querySelectorAll('#controls-container input');
+            assert(edits.length === 2, 'Both row fields must render, got ' + edits.length);
+            assert(edits[0].getAttribute('aria-label') === 'Name',
+                'First field must take its own caption, got ' + edits[0].getAttribute('aria-label'));
+            assert(edits[1].getAttribute('aria-label') === 'Path',
+                'Second field must take the nearest caption, got ' + edits[1].getAttribute('aria-label'));
+            const hostCanvas = document.getElementById('screen');
+            assert(hostCanvas.getAttribute('aria-describedby') === 'screen-help' &&
+                   document.getElementById('screen-help').textContent.includes('Keys go here'),
+                'The guest display must describe keyboard forwarding');
+            document.getElementById('controls-container').remove();
+
+            receive({type: 'set_title', title: 'Notepad'});
+            const region = document.getElementById('main-window');
+            assert(region.getAttribute('aria-labelledby') === 'window-title' &&
+                   document.getElementById('window-title').textContent === 'Notepad',
+                'The window region must be named by the guest title');
+
+            receive({type: 'open_file_dialog', mode: 'open', path: 'Desktop', folders: [], files: []});
+            const lookin = document.getElementById('dialog-lookin');
+            assert(lookin && lookin.getAttribute('aria-labelledby') === 'dialog-lookin-label',
+                'The Look-in readout must be labelled by its visible label');
+            const lookinLabel = document.getElementById('dialog-lookin-label');
+            assert(lookinLabel && lookinLabel.textContent.includes('Look') &&
+                   lookinLabel.htmlFor === 'dialog-lookin',
+                'The Look label must associate with the readout');
+            closeDialog();
         }
     </script>
 </body>

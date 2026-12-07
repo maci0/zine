@@ -211,6 +211,7 @@ void fltk_init(int w, int h, const char* title) {
     g_canvas = new Fl_Box(0, MENUBAR_H, w, h);
     g_canvas->color(FL_BLACK);
     g_canvas->box(FL_FLAT_BOX);
+    g_canvas->tooltip("Application display");
 
     g_window->end();
     g_window->resizable(g_canvas);
@@ -977,7 +978,7 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
     } else if (cls && strstr(cls, "ComboBox")) {
         Fl_Input* in = new Fl_Input(px, py, pw, ph);
         if (label[0]) in->value(label);
-        in->tooltip("List");
+        in->tooltip("Text input");
     } else if (cls && strstr(cls, "ListBox")) {
         Fl_Hold_Browser* lb = new Fl_Hold_Browser(px, py, pw, ph);
         /* The control's own text is its value in the sibling Edit branch;
