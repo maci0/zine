@@ -1019,7 +1019,12 @@ fn collectFindEntries(state: *FindHandleState) void {
     // first arrivals would sort the wrong subset. Keep the smallest
     // MAX_FIND_ENTRIES names (case-insensitive), then sort that set.
     var count: usize = 0;
+    var worst_idx: usize = 0;
     const pattern = state.pattern[0..state.pattern_len];
+    // Fold the pattern once for the whole scan: matchWildcard used to fold
+    // its extension again for every directory entry.
+    var ext_key_buf: [768]u8 = undefined;
+    const wildcard = prepWildcard(pattern, &ext_key_buf);
 
     if (comptime builtin.target.os.tag == .linux) {
         const linux = std.os.linux;
@@ -1050,20 +1055,20 @@ fn collectFindEntries(state: *FindHandleState) void {
             const rec_end = state.raw_pos + d.reclen;
             const name = std.mem.sliceTo(state.raw_buf[state.raw_pos + @offsetOf(linux.dirent64, "name") .. rec_end], 0);
             state.raw_pos = rec_end;
-            if (matchWildcard(name, pattern)) {
+            if (matchWildcard(name, wildcard)) {
                 var entry: FindEntry = .{ .name = @splat(0), .is_dir = d.type == linux.DT.DIR };
                 const cut = text_utils.truncateUtf8(name, entry.name.len - 1);
                 @memcpy(entry.name[0..cut.len], cut);
-                count = collectFindEntry(state, count, entry);
+                count = collectFindEntry(state, count, entry, &worst_idx);
             }
         }
     } else if (state.iter) |*iter| {
         while (iter.next(runtime.io()) catch null) |entry| {
-            if (matchWildcard(entry.name, pattern)) {
+            if (matchWildcard(entry.name, wildcard)) {
                 var e: FindEntry = .{ .name = @splat(0), .is_dir = entry.kind == .directory };
                 const cut = text_utils.truncateUtf8(entry.name, e.name.len - 1);
                 @memcpy(e.name[0..cut.len], cut);
-                count = collectFindEntry(state, count, e);
+                count = collectFindEntry(state, count, e, &worst_idx);
             }
         }
     }
@@ -1090,44 +1095,63 @@ fn lessFindEntryByName(_: void, a: FindEntry, b: FindEntry) bool {
     return std.ascii.orderIgnoreCase(an, bn) == .lt;
 }
 
+fn keptFindEntry(state: *FindHandleState, i: usize) FindEntry {
+    return .{ .name = state.entries[i], .is_dir = state.entry_is_dir[i] };
+}
+
 /// Admits `entry` to the pool's kept set (the `count` smallest names seen
 /// so far), evicting the largest kept name when the pool is full and the
-/// new name sorts before it. Returns the new kept count.
-fn collectFindEntry(state: *FindHandleState, count: usize, entry: FindEntry) usize {
+/// new name sorts before it. Returns the new kept count. `worst_idx` tracks
+/// the largest kept name so a non-evicting entry costs one comparison
+/// instead of a scan of the whole pool; the rescan runs only on eviction.
+fn collectFindEntry(state: *FindHandleState, count: usize, entry: FindEntry, worst_idx: *usize) usize {
     if (count < state.entries.len) {
         state.entries[count] = entry.name;
         state.entry_is_dir[count] = entry.is_dir;
+        if (count == 0 or lessFindEntry({}, keptFindEntry(state, worst_idx.*), entry)) {
+            worst_idx.* = count;
+        }
         return count + 1;
     }
+    if (!lessFindEntry({}, entry, keptFindEntry(state, worst_idx.*))) return count;
+    state.entries[worst_idx.*] = entry.name;
+    state.entry_is_dir[worst_idx.*] = entry.is_dir;
     var worst: usize = 0;
-    for (0..count) |i| {
-        const kept: FindEntry = .{ .name = state.entries[i], .is_dir = state.entry_is_dir[i] };
-        const worst_entry: FindEntry = .{ .name = state.entries[worst], .is_dir = state.entry_is_dir[worst] };
-        if (lessFindEntry({}, worst_entry, kept)) worst = i;
+    for (1..count) |i| {
+        if (lessFindEntry({}, keptFindEntry(state, worst), keptFindEntry(state, i))) worst = i;
     }
-    const worst_entry: FindEntry = .{ .name = state.entries[worst], .is_dir = state.entry_is_dir[worst] };
-    if (!lessFindEntry({}, entry, worst_entry)) return count;
-    state.entries[worst] = entry.name;
-    state.entry_is_dir[worst] = entry.is_dir;
+    worst_idx.* = worst;
     return count;
 }
 
-fn matchWildcard(name: []const u8, pattern: []const u8) bool {
+/// A guest pattern prepared once for a whole directory scan, so the
+/// extension fold is not repeated for every entry matchWildcard sees.
+const WildcardMatch = struct {
+    kind: enum { all, extension, literal },
+    ext_key: []const u8 = &.{},
+    literal: []const u8 = &.{},
+};
+
+fn prepWildcard(pattern: []const u8, ext_key_buf: []u8) WildcardMatch {
+    if (pattern.len == 1 and pattern[0] == '*') return .{ .kind = .all };
     // Simple *.ext matching (case-insensitive). The suffix test folds both
     // sides, so "CAFÉ.TXT" matches "*.txt" and an NFD stored name matches
     // an NFC pattern suffix despite differing byte lengths.
     if (pattern.len >= 2 and pattern[0] == '*' and pattern[1] == '.') {
-        const ext = pattern[1..]; // ".ext"
-        var name_key_buf: [768]u8 = undefined;
-        var ext_key_buf: [768]u8 = undefined;
-        const name_key = text_utils.foldKeyUtf8(name, &name_key_buf);
-        const ext_key = text_utils.foldKeyUtf8(ext, &ext_key_buf);
-        return std.mem.endsWith(u8, name_key, ext_key);
+        return .{ .kind = .extension, .ext_key = text_utils.foldKeyUtf8(pattern[1..], ext_key_buf) };
     }
-    // Simple * matches everything
-    if (pattern.len == 1 and pattern[0] == '*') return true;
+    return .{ .kind = .literal, .literal = pattern };
+}
+
+fn matchWildcard(name: []const u8, wildcard: WildcardMatch) bool {
+    if (wildcard.kind == .all) return true;
+    if (wildcard.kind == .extension) {
+        var name_key_buf: [768]u8 = undefined;
+        const name_key = text_utils.foldKeyUtf8(name, &name_key_buf);
+        return std.mem.endsWith(u8, name_key, wildcard.ext_key);
+    }
     // Literal comparison (case-insensitive, NFC/NFD-insensitive)
-    return text_utils.eqlIgnoreCaseName(name, pattern);
+    return text_utils.eqlIgnoreCaseName(name, wildcard.literal);
 }
 
 /// Raw statx of one entry name relative to the open search directory

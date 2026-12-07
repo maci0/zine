@@ -120,17 +120,18 @@ fn nameEqualsCi(name: []const u8, base: []const u8) bool {
 /// Case-insensitive filename match against `base`, `base.exe`, or `base.dll`
 /// (Windows module-search semantics).
 fn nameMatchesModuleCi(name: []const u8, base: []const u8) bool {
+    // Compare folded keys so the split point is in folded code points,
+    // not bytes: an NFD base is longer in bytes than its NFC twin, so
+    // slicing the entry at base.len would cut mid-name. Both keys fold
+    // once, before the suffix loop, instead of once per suffix.
+    var name_key_buf: [768]u8 = undefined;
+    var base_key_buf: [768]u8 = undefined;
+    const name_key = text_utils.foldKeyUtf8(name, &name_key_buf);
+    const base_key = text_utils.foldKeyUtf8(base, &base_key_buf);
+    if (!std.mem.startsWith(u8, name_key, base_key)) return false;
+    const rest = name_key[base_key.len..];
     const suffixes = [_][]const u8{ "", ".exe", ".dll" };
     for (suffixes) |sfx| {
-        // Compare folded keys so the split point is in folded code points,
-        // not bytes: an NFD base is longer in bytes than its NFC twin, so
-        // slicing the entry at base.len would cut mid-name.
-        var name_key_buf: [768]u8 = undefined;
-        var base_key_buf: [768]u8 = undefined;
-        const name_key = text_utils.foldKeyUtf8(name, &name_key_buf);
-        const base_key = text_utils.foldKeyUtf8(base, &base_key_buf);
-        if (!std.mem.startsWith(u8, name_key, base_key)) continue;
-        const rest = name_key[base_key.len..];
         if (text_utils.eqlIgnoreCaseName(rest, sfx)) return true;
     }
     return false;
