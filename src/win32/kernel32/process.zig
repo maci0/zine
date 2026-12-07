@@ -1003,17 +1003,25 @@ pub fn CreateProcessA(
     var child_env = std.process.Environ.Map.init(std.heap.page_allocator);
     defer child_env.deinit();
     {
-        var host_map = runtime.environ().createMap(std.heap.page_allocator) catch null;
+        var host_map = runtime.environ().createMap(std.heap.page_allocator) catch |err| blk: {
+            log.warn("CreateProcessA: host environment unreadable ({}); child starts with a bare environment", .{err});
+            break :blk null;
+        };
         if (host_map) |*hm| {
             defer hm.deinit();
             var it = hm.iterator();
             while (it.next()) |entry| {
                 const key = entry.key_ptr.*;
                 if (std.mem.startsWith(u8, key, "ZINE_")) continue;
-                child_env.put(key, entry.value_ptr.*) catch break;
+                child_env.put(key, entry.value_ptr.*) catch |err| {
+                    log.warn("CreateProcessA: dropping environment variable '{s}' for child: {}", .{ key, err });
+                    break;
+                };
             }
         }
-        child_env.put("ZINE_LOG_LEVEL", @tagName(log.min_level)) catch {};
+        child_env.put("ZINE_LOG_LEVEL", @tagName(log.min_level)) catch |err| {
+            log.warn("CreateProcessA: cannot set ZINE_LOG_LEVEL for child: {}", .{err});
+        };
     }
     const child = std.process.spawn(rt_io, .{ .argv = argv_buf[0..argc], .environ_map = &child_env }) catch |err| {
         releaseChildSlot(reserved_slot);
@@ -1408,9 +1416,12 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
         const teb_size = @sizeOf(teb_mod.TEB);
         const thread_teb_mem = blk: {
             if (thread_info.teb_mem) |m| break :blk m;
-            const m = std.heap.page_allocator.alloc(u8, teb_size) catch {
+            const m = std.heap.page_allocator.alloc(u8, teb_size) catch |err| {
+                log.err("CreateThread: TEB allocation failed ({d} bytes): {}, sharing main TEB", .{ teb_size, err });
                 // Fallback: share main thread's TEB
-                teb_setup.setupFS(@ptrFromInt(teb_mod.teb_base_addr)) catch {};
+                teb_setup.setupFS(@ptrFromInt(teb_mod.teb_base_addr)) catch |fs_err| {
+                    log.err("CreateThread: setupFS(main TEB) failed: {}", .{fs_err});
+                };
                 if (start_address != 0) {
                     const func = @as(ThreadStartFn, @ptrFromInt(start_address));
                     thread_info.setExitCode(func(parameter));
@@ -1445,8 +1456,13 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
         const thread_teb = @as(*teb_mod.TEB, @ptrCast(@alignCast(thread_teb_mem.ptr)));
         thread_teb.NtTib.ExceptionList = 0xFFFFFFFF; // Empty SEH chain
         thread_teb.NtTib.Self = @truncate(@intFromPtr(thread_teb_mem.ptr) + 0x18); // Self pointer
-        // Set up FS to point to this thread's TEB
-        teb_setup.setupFS(@ptrCast(@alignCast(thread_teb_mem.ptr))) catch {};
+        // Set up FS to point to this thread's TEB. Without it the guest
+        // thread runs with the host FS base: every FS-relative access
+        // (TEB fields, SEH chain) reads host TLS, so fail loudly instead
+        // of letting the thread fault later with no trace to this cause.
+        teb_setup.setupFS(@ptrCast(@alignCast(thread_teb_mem.ptr))) catch |err| {
+            log.err("CreateThread: setupFS(thread TEB at 0x{X}) failed: {}", .{ @intFromPtr(thread_teb_mem.ptr), err });
+        };
     }
 
     if (start_address == 0) {

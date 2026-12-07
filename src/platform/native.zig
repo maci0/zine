@@ -535,12 +535,16 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
 // -------------------------------------------------------------------------
 
 /// Changes the protection of a memory region.
-pub fn mprotect(addr: usize, len: usize, readable: bool, writable: bool, executable: bool) void {
+pub fn mprotect(addr: usize, len: usize, readable: bool, writable: bool, executable: bool) !void {
     var prot: std.posix.PROT = .{};
     if (readable) prot.READ = true;
     if (writable) prot.WRITE = true;
     if (executable) prot.EXEC = true;
-    _ = std.os.linux.mprotect(@ptrFromInt(addr), len, prot);
+    const rc = std.os.linux.mprotect(@ptrFromInt(addr), len, prot);
+    if (@as(isize, @bitCast(rc)) < 0) {
+        log.err("mprotect(0x{X}, {d}) failed: errno {}", .{ addr, len, std.os.linux.errno(rc) });
+        return error.MprotectFailed;
+    }
 }
 
 /// Mark a memory region as read-write-execute. Used when VirtualAlloc
@@ -549,7 +553,11 @@ pub fn mprotectExec(addr: *anyopaque, len: usize) !void {
     const aligned_addr = @intFromPtr(addr) & ~@as(usize, 4095);
     const aligned_len = ((@intFromPtr(addr) + len + 4095) & ~@as(usize, 4095)) - aligned_addr;
     const prot: std.posix.PROT = .{ .READ = true, .WRITE = true, .EXEC = true };
-    _ = std.os.linux.mprotect(@ptrFromInt(aligned_addr), aligned_len, prot);
+    const rc = std.os.linux.mprotect(@ptrFromInt(aligned_addr), aligned_len, prot);
+    if (@as(isize, @bitCast(rc)) < 0) {
+        log.err("mprotectExec(0x{X}, {d}) failed: errno {}", .{ aligned_addr, aligned_len, std.os.linux.errno(rc) });
+        return error.MprotectFailed;
+    }
 }
 
 // -------------------------------------------------------------------------
