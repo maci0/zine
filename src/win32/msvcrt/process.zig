@@ -442,6 +442,57 @@ pub fn beginthreadex(
     return kernel32_process.CreateThread(0, stack_size, start_address, arglist, 0, thrdaddr);
 }
 
+/// Splits `cmdline` into arguments by the VC6 CRT's `parse_cmdline` rules and
+/// appends them to `args`. Windows `_spawnvp` joins argv with single spaces and
+/// the child's CRT splits that line again, so quotes inside an argument (LINK's
+/// `@".\t_1.tmp"`) are consumed rather than delivered.
+///
+/// Rules: space or tab outside quotes ends an argument. 2n backslashes before a
+/// `"` give n backslashes and a quote toggle; 2n+1 give n backslashes and a
+/// literal `"`. Inside quotes, `""` gives a literal `"` and ends the quoted span.
+/// Other backslashes are literal.
+fn appendCrtArgs(alloc: std.mem.Allocator, args: *std.ArrayList([]const u8), cmdline: []const u8) error{OutOfMemory}!void {
+    var i: usize = 0;
+    while (true) {
+        while (i < cmdline.len and (cmdline[i] == ' ' or cmdline[i] == '\t')) i += 1;
+        if (i == cmdline.len) return;
+
+        var arg: std.ArrayList(u8) = .empty;
+        var in_quote = false;
+        while (i < cmdline.len) {
+            const c = cmdline[i];
+            if (!in_quote and (c == ' ' or c == '\t')) break;
+            if (c == '\\') {
+                const start = i;
+                while (i < cmdline.len and cmdline[i] == '\\') i += 1;
+                const slashes = i - start;
+                if (i < cmdline.len and cmdline[i] == '"') {
+                    try arg.appendNTimes(alloc, '\\', slashes / 2);
+                    if (slashes % 2 == 1) {
+                        try arg.append(alloc, '"');
+                        i += 1;
+                    }
+                } else {
+                    try arg.appendNTimes(alloc, '\\', slashes);
+                }
+                continue;
+            }
+            if (c == '"') {
+                if (in_quote and i + 1 < cmdline.len and cmdline[i + 1] == '"') {
+                    try arg.append(alloc, '"');
+                    i += 1;
+                }
+                in_quote = !in_quote;
+                i += 1;
+                continue;
+            }
+            try arg.append(alloc, c);
+            i += 1;
+        }
+        try args.append(alloc, try arg.toOwnedSlice(alloc));
+    }
+}
+
 /// Implementation status: Partially implemented
 pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 {
     if (comptime !platform.is_native) {
@@ -565,31 +616,28 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     if (argv_ptr != 0) {
         const ArgPtrType2 = if (comptime platform.wide_host) u32 else usize;
         const argv2 = @as([*]const ArgPtrType2, @ptrFromInt(argv_ptr));
-        var i: usize = 0;
-        while (argv2[i] != 0) : (i += 1) {
-            if (i > 0) {
-                const arg = trace.c_span(@as(usize, argv2[i]));
-                var clean_arg: []const u8 = arg;
-                if (clean_arg.len >= 2 and clean_arg[0] == '"' and clean_arg[clean_arg.len - 1] == '"') {
-                    clean_arg = clean_arg[1 .. clean_arg.len - 1];
-                }
-                // Copy to host-owned memory: the slice points into guest memory
-                // (the parent's heap), which is not stable across the fork/exec
-                // used to launch the child.
-                const owned = alloc.dupe(u8, clean_arg) catch return -1;
-                args.append(alloc, owned) catch return -1;
+        // Rebuild the command line Windows would hand the child, then split it
+        // into host-owned copies: the guest strings live in the parent's heap.
+        var cmdline: std.ArrayList(u8) = .empty;
+        if (argv2[0] != 0) {
+            var i: usize = 1;
+            while (argv2[i] != 0) : (i += 1) {
+                if (i > 1) cmdline.append(alloc, ' ') catch return -1;
+                cmdline.appendSlice(alloc, trace.c_span(@as(usize, argv2[i]))) catch return -1;
             }
         }
+        appendCrtArgs(alloc, &args, cmdline.items) catch return -1;
     }
 
     // Prepare argv array for execvpe
     var c_args: std.ArrayList(?[*:0]const u8) = .empty;
     defer c_args.deinit(alloc);
     for (args.items) |arg| {
-        c_args.append(alloc, @as([*:0]const u8, @ptrCast(arg.ptr))) catch return -1;
+        // execve reads C strings; the slices in `args` carry no terminator.
+        c_args.append(alloc, (alloc.dupeSentinel(u8, arg, 0) catch return -1).ptr) catch return -1;
 
         if (arg.len > 1 and arg[0] == '@') {
-            const rsp_file = arg[1 .. arg.len - 1]; // remove null char? arg is [*:0] but arg.len doesn't include null
+            const rsp_file = arg[1..];
             if (comptime builtin.target.os.tag == .linux) {
                 // Raw open/read/close (std.Io touches TLS in the signal context).
                 var nt: [1025]u8 = undefined;
@@ -662,6 +710,9 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         if (std.mem.startsWith(u8, v.key, "ZINE_")) continue;
         new_env_map.put(v.key, v.val) catch return -1;
     }
+    // Both loops above drop every ZINE_* variable, so the child emulator logs
+    // at the parent's effective level (--quiet or ZINE_LOG_LEVEL) only if told.
+    new_env_map.put("ZINE_LOG_LEVEL", @tagName(log.min_level)) catch return -1;
 
     if (comptime builtin.target.os.tag == .linux) {
         // Raw fork/execve/waitpid: std.process.spawn goes through std.Io
@@ -671,8 +722,8 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         defer envp_items.deinit(alloc);
         var env_it = new_env_map.iterator();
         while (env_it.next()) |entry| {
-            const kv = alloc.print("{s}={s}", .{ entry.key_ptr.*, entry.value_ptr.* }) catch return -1;
-            envp_items.append(alloc, @as([*:0]const u8, @ptrCast(kv.ptr))) catch return -1;
+            const kv = alloc.printSentinel("{s}={s}", .{ entry.key_ptr.*, entry.value_ptr.* }, 0) catch return -1;
+            envp_items.append(alloc, kv.ptr) catch return -1;
         }
         envp_items.append(alloc, null) catch return -1;
         c_args.append(alloc, null) catch return -1;
@@ -684,7 +735,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
             // Child: exec the loader (no allocation, no locks).
             const argv_z: [*:null]const ?[*:0]const u8 = @ptrCast(c_args.items.ptr);
             const envp_z: [*:null]const ?[*:0]const u8 = @ptrCast(envp_items.items.ptr);
-            _ = std.os.linux.execve(@as([*:0]const u8, @ptrCast(args.items[0].ptr)), argv_z, envp_z);
+            _ = std.os.linux.execve(c_args.items[0].?, argv_z, envp_z);
             _ = std.os.linux.exit(127);
         }
         var wait_status: i32 = 0;
@@ -1158,4 +1209,17 @@ test "putenv empty value deletes; getenv sees deletion" {
     const replaced = getenv(@intFromPtr(&name_buf)) orelse return error.TestUnexpectedResult;
     try std.testing.expect(@intFromPtr(replaced) != @intFromPtr(found));
     try std.testing.expectEqualStrings("2", std.mem.span(@as([*:0]const u8, @ptrCast(@alignCast(replaced)))));
+}
+
+test "spawn arguments split the way the child's CRT parses its command line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var args: std.ArrayList([]const u8) = .empty;
+    // LINK /EXPORT spawns `LINK -lib @".\t_1.tmp"`; the response-file name
+    // must reach the child without its quotes.
+    try appendCrtArgs(alloc, &args, "-lib @\".\\t_1.tmp\"  \"a b\" c\\\\\"d e\" f\\\"g \"h\"\"i j\\k \"\"");
+    const want = [_][]const u8{ "-lib", "@.\\t_1.tmp", "a b", "c\\d e", "f\"g", "h\"i", "j\\k", "" };
+    try std.testing.expectEqual(want.len, args.items.len);
+    for (want, args.items) |w, got| try std.testing.expectEqualStrings(w, got);
 }
