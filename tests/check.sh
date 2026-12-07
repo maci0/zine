@@ -165,16 +165,22 @@ check_c() {
     local objdir=".scratch/c-check"
     mkdir -p "$objdir"
     # -Weverything is the whole clang set rather than the handful -Wall names,
-    # and every tracked source compiles clean under it except the three
+    # and every tracked source compiles clean under it except the two
     # suppressions below. -Wdeclaration-after-statement rejects the mixed
     # declarations tests/cpubench_win32.c uses, which C99 allows and this gate
     # compiles as C99; -Wunsafe-buffer-usage flags the pointer arithmetic the
-    # benchmark loops are written as; -Wpadded is struct-layout noise. Drop a
-    # suppression when its findings are fixed, not before.
+    # benchmark loops are written as. Drop a suppression when its findings
+    # are fixed, not before. -Wpadded was dropped: no tracked source trips
+    # it, verified by compiling without it.
+    # -Wno-gcc-install-dir-libstdcxx is not a source finding at all: it is a
+    # clang driver notice about which host GCC directory would be preferred
+    # (both 13 and 14 are installed on some hosts), and -Werror promotes the
+    # notice to a failure before any source is read. Silencing the driver
+    # notice keeps -Weverything -Werror meaningful for the sources.
     local flags=(
         -std=c99
-        -Werror -Weverything
-        -Wno-declaration-after-statement -Wno-unsafe-buffer-usage -Wno-padded
+        -Werror -Weverything -Wno-gcc-install-dir-libstdcxx
+        -Wno-declaration-after-statement -Wno-unsafe-buffer-usage
     )
     # The gate runs each step inside `if ! ...`, which suspends errexit for the
     # whole body, so a compile that fails does not stop the loop. The status is
@@ -407,7 +413,8 @@ for i in "${run_indices[@]}"; do
     # then forgotten. A step that needs errexit has to return the status of the
     # command that failed rather than the status of the last one it ran.
     #
-    # Word splitting is what runs each step; the list is a literal, not input.
+    # Word splitting is what runs each step; the command in step_commands
+    # is a literal from this file, not input, so SC2086 is disabled here.
     # shellcheck disable=SC2086
     if ! ${step_commands[$i]}; then
         printf 'FAILED: %s: %s\n' "${step_names[$i]}" "${step_commands[$i]}" >&2

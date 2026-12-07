@@ -6,3 +6,6 @@ enable=check-script-has-shebang
 enable=deprecate-which
 enable=quote-safe-variables
 enable=useless-use-of-cat
+# Verified clean over every tracked script when added, so findings are
+# blocking from now on:
+enable=check-function-pipe
