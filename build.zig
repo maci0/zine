@@ -439,16 +439,39 @@ const sbom_toml_version = "0.3.0";
 // inventory carries the same value so a consumer can verify the shipped copy.
 const sbom_vanjs_sha256 = "8070c4c7934b98ce80bd7aa604d98877cef2236c695a1e3203b5c180479ac82b";
 
+// Test-only Python dependency (tests/requirements.txt, used by the inline
+// clients in tests/test_msvc_cli.sh). Its exact pin and the two SHA-256 values
+// below are transcribed from that manifest and re-checked against it on every
+// configure, the same way the zig-toml pin above is re-checked against
+// build.zig.zon: a bump in the manifest that leaves the inventory and these
+// constants behind fails the build instead of shipping a stale record. The
+// license is PyPI's declared value for this release (Apache-2.0); it is a
+// transcription of the published metadata, not a guess.
+const sbom_websocket_version = "1.9.0";
+const sbom_websocket_sha256 = [_][]const u8{
+    "af248a825037ef591efbf6ed20cc5faa03d3b47b9e5a2230a529eeee1c1fc3ef",
+    "9e813624b6eb619999a97dc7958469217c3176312b3a16a4bd1bc7e08a46ec98",
+};
+
 /// CycloneDX 1.5 inventory of the third-party components behind a shipped
 /// artifact. Downstream consumers and vulnerability scanners cannot recover
 /// this by reading the manifests, so it is generated and installed next to the
 /// binaries; `zig build sbom` writes it alone.
 ///
 /// websocket-client is listed with scope "excluded": tests/requirements.txt
-/// pins it with hashes, but nothing links it into a shipped artifact. Its
-/// license is NOASSERTION because neither the manifest nor the pinned
-/// distribution's metadata is recorded in-tree, and a guess would be worse
-/// than an admission.
+/// pins it with hashes, but nothing links it into a shipped artifact.
+///
+/// The system libraries linked only under -Dfltk (FLTK 1.3 and the X11 stack
+/// its bridge names) and under -Dhost (libwasmer) are undeclared system
+/// dependencies: no version is pinned in-tree, they arrive from the host
+/// package manager, and the FLTK binary is not covered by the
+/// byte-identical-rebuild gate. They appear in the inventory only when the
+/// build that produced this document actually links them, so a default
+/// install never claims a component it does not contain — and a -Dfltk
+/// install names the LGPL-licensed library a consumer would otherwise miss.
+/// Only the FLTK series (1.3) the build probes for is recorded, because that
+/// is all the tree pins; the exact host version is the operator's package
+/// manager's record, not this inventory's.
 ///
 /// No timestamp and no serial number: the byte-identical rebuild gate compares
 /// two builds of one commit, and a generated identity would differ between
@@ -459,7 +482,7 @@ const sbom_vanjs_sha256 = "8070c4c7934b98ce80bd7aa604d98877cef2236c695a1e3203b5c
 /// the one build.zig.zon asks for. tests/check.sh refuses to run the gate on
 /// any other version, so a rebuild only reproduces the artifact when the two
 /// agree, and the inventory is what tells a consumer whether it does.
-fn addSbom(b: *std.Build) void {
+fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: bool) void {
     const zon = @embedFile("build.zig.zon");
     if (std.mem.find(u8, zon, sbom_toml_commit) == null) {
         std.log.err("build.zig.zon no longer pins zig-toml at {s}; update sbom_toml_commit and the SBOM in build.zig", .{sbom_toml_commit});
@@ -481,10 +504,77 @@ fn addSbom(b: *std.Build) void {
         @panic("vendored VanJS digest is stale");
     }
 
+    // websocket-client is test-only, but its record is kept honest the same
+    // way: the exact pin and both hashes must still be the ones
+    // tests/requirements.txt carries, or the inventory would describe a
+    // release the manifest no longer installs.
+    const requirements = @embedFile("tests/requirements.txt");
+    if (std.mem.find(u8, requirements, "websocket-client==" ++ sbom_websocket_version) == null) {
+        std.log.err("tests/requirements.txt no longer pins websocket-client at {s}; update sbom_websocket_version and the SBOM in build.zig", .{sbom_websocket_version});
+        @panic("SBOM dependency pin is stale");
+    }
+    for (sbom_websocket_sha256) |digest| {
+        if (std.mem.find(u8, requirements, digest) == null) {
+            std.log.err("tests/requirements.txt no longer pins sha256 {s} for websocket-client; update sbom_websocket_sha256 and the SBOM in build.zig", .{digest});
+            @panic("SBOM dependency pin is stale");
+        }
+    }
+
     const zine_ref = "pkg:generic/zine@" ++ package_version;
     const toml_ref = "pkg:github/sam701/zig-toml@" ++ sbom_toml_commit;
     const vanjs_ref = "pkg:npm/vanjs";
-    const websocket_ref = "pkg:pypi/websocket-client@1.9.0";
+    const websocket_ref = "pkg:pypi/websocket-client@" ++ sbom_websocket_version;
+    const fltk_ref = "pkg:generic/fltk@1.3";
+    const wasmer_ref = "pkg:generic/wasmer";
+
+    // The system-library components and the dependency edges that name them:
+    // assembled at runtime (not concatenated into the literal below) because
+    // whether they belong in this document depends on the build options. Each
+    // fragment ends with its own separator, so any combination stays valid
+    // JSON: websocket-client is followed by a comma exactly when a system
+    // component follows it, and the zine edge lists a system ref exactly when
+    // that component is present. FLTK is LGPL-2.0-or-later with a
+    // static-linking exception (its own license text,
+    // /usr/share/doc/libfltk1.3-dev/copyright on Debian); only the 1.3 series
+    // is recorded because that is all the build probes for, and Wasmer's
+    // license is not recorded in-tree, so it stays NOASSERTION rather than a
+    // guess.
+    const fltk_component =
+        "    {\n" ++
+        "      \"type\": \"library\",\n" ++
+        "      \"bom-ref\": \"" ++ fltk_ref ++ "\",\n" ++
+        "      \"name\": \"fltk\",\n" ++
+        "      \"version\": \"1.3\",\n" ++
+        "      \"purl\": \"" ++ fltk_ref ++ "\",\n" ++
+        "      \"licenses\": [ { \"license\": { \"id\": \"LicenseRef-FLTK\" } } ],\n" ++
+        "      \"externalReferences\": [\n" ++
+        "        { \"type\": \"website\", \"url\": \"https://www.fltk.org\" }\n" ++
+        "      ],\n" ++
+        "      \"properties\": [\n" ++
+        "        { \"name\": \"zine:consumer\", \"value\": \"src/gui/fltk_bridge.cpp (only under -Dfltk)\" },\n" ++
+        "        { \"name\": \"zine:unpinnedSystemDependency\", \"value\": \"true\" }\n" ++
+        "      ]\n" ++
+        "    }" ++ (if (include_wasmer) ",\n" else "\n");
+    const wasmer_component =
+        "    {\n" ++
+        "      \"type\": \"library\",\n" ++
+        "      \"bom-ref\": \"" ++ wasmer_ref ++ "\",\n" ++
+        "      \"name\": \"wasmer\",\n" ++
+        "      \"purl\": \"" ++ wasmer_ref ++ "\",\n" ++
+        "      \"licenses\": [ { \"license\": { \"id\": \"NOASSERTION\" } } ],\n" ++
+        "      \"externalReferences\": [\n" ++
+        "        { \"type\": \"website\", \"url\": \"https://wasmer.io\" }\n" ++
+        "      ],\n" ++
+        "      \"properties\": [\n" ++
+        "        { \"name\": \"zine:consumer\", \"value\": \"src/host_main.zig (only under -Dhost)\" },\n" ++
+        "        { \"name\": \"zine:unpinnedSystemDependency\", \"value\": \"true\" }\n" ++
+        "      ]\n" ++
+        "    }\n";
+    const zine_edge =
+        "    { \"ref\": \"" ++ zine_ref ++ "\", \"dependsOn\": [ \"" ++ toml_ref ++ "\", \"" ++ vanjs_ref ++ "\"" ++
+        (if (include_fltk) ", \"" ++ fltk_ref ++ "\"" else "") ++
+        (if (include_wasmer) ", \"" ++ wasmer_ref ++ "\"" else "") ++
+        " ] },\n";
 
     const document =
         "{\n" ++
@@ -548,31 +638,43 @@ fn addSbom(b: *std.Build) void {
         "        { \"name\": \"zine:licenseFile\", \"value\": \"share/licenses/zine/van.LICENSE\" }\n" ++
         "      ]\n" ++
         "    },\n" ++
-        // Test-only. The two sha256 values are the ones tests/requirements.txt
-        // pins, copied rather than re-fetched.
+        // Test-only. The version and the two sha256 values are the ones
+        // tests/requirements.txt pins; addSbom re-checks them against that
+        // manifest above, so this transcription cannot drift from it. The
+        // license is the release's declared PyPI license.
         "    {\n" ++
         "      \"type\": \"library\",\n" ++
         "      \"scope\": \"excluded\",\n" ++
         "      \"bom-ref\": \"" ++ websocket_ref ++ "\",\n" ++
         "      \"name\": \"websocket-client\",\n" ++
-        "      \"version\": \"1.9.0\",\n" ++
+        "      \"version\": \"" ++ sbom_websocket_version ++ "\",\n" ++
         "      \"purl\": \"" ++ websocket_ref ++ "\",\n" ++
-        "      \"licenses\": [ { \"license\": { \"id\": \"NOASSERTION\" } } ],\n" ++
+        "      \"licenses\": [ { \"license\": { \"id\": \"Apache-2.0\" } } ],\n" ++
         "      \"hashes\": [\n" ++
-        "        { \"alg\": \"SHA-256\", \"content\": \"af248a825037ef591efbf6ed20cc5faa03d3b47b9e5a2230a529eeee1c1fc3ef\" },\n" ++
-        "        { \"alg\": \"SHA-256\", \"content\": \"9e813624b6eb619999a97dc7958469217c3176312b3a16a4bd1bc7e08a46ec98\" }\n" ++
+        "        { \"alg\": \"SHA-256\", \"content\": \"" ++ sbom_websocket_sha256[0] ++ "\" },\n" ++
+        "        { \"alg\": \"SHA-256\", \"content\": \"" ++ sbom_websocket_sha256[1] ++ "\" }\n" ++
+        "      ],\n" ++
+        "      \"externalReferences\": [\n" ++
+        "        { \"type\": \"distribution\", \"url\": \"https://pypi.org/project/websocket-client/" ++ sbom_websocket_version ++ "/\" }\n" ++
         "      ],\n" ++
         "      \"properties\": [\n" ++
         "        { \"name\": \"zine:consumer\", \"value\": \"tests/test_msvc_cli.sh\" },\n" ++
         "        { \"name\": \"zine:manifest\", \"value\": \"tests/requirements.txt\" }\n" ++
         "      ]\n" ++
-        "    }\n" ++
+        "    }" ++ (if (include_fltk or include_wasmer) ",\n" else "\n") ++
+        // System libraries, present only in a build that links them; see
+        // fltk_component / wasmer_component above for how each block reads.
+        (if (include_fltk) fltk_component else "") ++
+        (if (include_wasmer) wasmer_component else "") ++
         "  ],\n" ++
         "  \"dependencies\": [\n" ++
-        "    { \"ref\": \"" ++ zine_ref ++ "\", \"dependsOn\": [ \"" ++ toml_ref ++ "\", \"" ++ vanjs_ref ++ "\" ] },\n" ++
+        zine_edge ++
         "    { \"ref\": \"" ++ toml_ref ++ "\", \"dependsOn\": [] },\n" ++
         "    { \"ref\": \"" ++ vanjs_ref ++ "\", \"dependsOn\": [] },\n" ++
-        "    { \"ref\": \"" ++ websocket_ref ++ "\", \"dependsOn\": [] }\n" ++
+        "    { \"ref\": \"" ++ websocket_ref ++ "\", \"dependsOn\": [] }" ++
+        (if (include_fltk) ",\n    { \"ref\": \"" ++ fltk_ref ++ "\", \"dependsOn\": [] }" else "") ++
+        (if (include_wasmer) ",\n    { \"ref\": \"" ++ wasmer_ref ++ "\", \"dependsOn\": [] }" else "") ++
+        "\n" ++
         "  ]\n" ++
         "}\n";
 
@@ -590,6 +692,7 @@ pub fn build(b: *std.Build) void {
     const build_all = b.option(bool, "all", "Build all targets (x86 + x86_64 + wasm32 + wasm64)") orelse false;
 
     const use_fltk = b.option(bool, "fltk", "Enable FLTK native GUI backend (requires -Darch=x86_64)") orelse false;
+    const build_host_early = b.option(bool, "host", "Build zine-host (wasmer wrapper with JIT support; needs /usr/include/wasmer.h, -lwasmer, and cc on PATH)") orelse false;
     const embed_stubs = !(b.option(bool, "external-stubs", "Load Win32 stubs from external DLLs instead of embedding them") orelse false);
     const enable_jit_host = b.option(bool, "jit_host", "Enable JIT host imports (requires zine-host or browser)") orelse false;
 
@@ -644,7 +747,15 @@ pub fn build(b: *std.Build) void {
             // license text alongside it keeps the attribution grant traceable.
             const van_license = b.addInstallFileWithDir(b.path("src/gui/van.LICENSE"), .prefix, "share/licenses/zine/van.LICENSE");
             b.getInstallStep().dependOn(&van_license.step);
-            addSbom(b);
+            if (use_fltk and fltk != null and build_host_early) {
+                addSbom(b, true, true);
+            } else if (use_fltk and fltk != null) {
+                addSbom(b, true, false);
+            } else if (build_host_early) {
+                addSbom(b, false, true);
+            } else {
+                addSbom(b, false, false);
+            }
         }
 
         if (a == .wasm32 or a == .wasm64) {
@@ -800,7 +911,7 @@ pub fn build(b: *std.Build) void {
     // zine-host: native wrapper for running zine.wasm with JIT support
     // Uses the wasmer C API for WASI + custom JIT imports.
     // -----------------------------------------------------------------------
-    const build_host = b.option(bool, "host", "Build zine-host (wasmer wrapper with JIT support; needs /usr/include/wasmer.h, -lwasmer, and cc on PATH)") orelse false;
+    const build_host = build_host_early;
     if (build_host) {
         // Fail configure with the dependency named, not translate-c's raw
         // FileNotFound. This is the same preflight the FLTK path does.
