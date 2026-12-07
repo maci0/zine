@@ -55,6 +55,7 @@ promise between versions, so a breaking change takes the next minor.
 - `tests/check.sh reproducible` now also rebuilds the wasm32, wasm64 and external-stub DLL artifacts twice and compares them byte for byte, so a checkout-path leak into a shipped wasm or DLL artifact fails the gate instead of passing unnoticed.
 - The gate's `node` is pinned exactly in `.nvmrc` (CI installs it with `actions/setup-node` pinned by commit SHA); a mismatched node refuses the gate like a mismatched zig.
 - CI verifies the SHA-512 of the pinned `libfltk1.3-dev` .deb against the noble/universe index before installing it, so a poisoned cache entry cannot change the FLTK headers under a commit.
+- The web UI's own notices now carry Zine's mark: `--zine-accent` (the green bar already in `favicon.svg`/`exe.svg`/`gb.svg`) stamps the status line as a left slab and the Start button under the flag, so host chrome reads as Zine's rather than as a stock Win2K window. Guest windows keep the era tokens untouched. The host's waiting and connection lines speak in the era's voice ("Zine is connecting…", "Please wait…") in place of the generic web "Loading...".
 
 ### 0.12.0 (2026-12-07)
 

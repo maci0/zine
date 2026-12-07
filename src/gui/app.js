@@ -550,7 +550,7 @@ function renderStartMenu() {
 
     van.add(startMenu, div({class: 'popup-header', role: 'presentation'}, 'Programs'));
     if (listingPending) {
-        van.add(startMenu, div({class: 'popup-item disabled', role: 'menuitem', 'aria-disabled': 'true'}, 'Loading...'));
+        van.add(startMenu, div({class: 'popup-item disabled', role: 'menuitem', 'aria-disabled': 'true'}, 'Please wait…'));
     } else if (programs.length === 0) {
         van.add(startMenu, div({class: 'popup-item disabled', role: 'menuitem', 'aria-disabled': 'true'},
             'No programs on the Desktop'));
@@ -1240,7 +1240,7 @@ function connect() {
     };
 
     ws.onclose = () => {
-        setStatus("Disconnected. Reconnecting...", true);
+        setStatus("Zine disconnected. Trying again…", true);
         setTimeout(connect, 1000);
     };
 
@@ -1697,7 +1697,7 @@ function connect() {
                         itemEls.clear();
                         selectedItemEl = null;
                         if (listingPending) {
-                            van.add(fileListEl, div({class: 'comdlg-empty'}, 'Loading...'));
+                            van.add(fileListEl, div({class: 'comdlg-empty'}, 'Please wait…'));
                             return;
                         }
                         const files = listFiles.filter(filterMatches);

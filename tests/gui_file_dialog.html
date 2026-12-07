@@ -165,7 +165,7 @@
                 return [...document.querySelectorAll('#start-menu .popup-item')].map(el => el.textContent).join('|');
             };
             socket.onopen();
-            assert(openStart().includes('Loading'), 'Start must wait for the listing, got ' + openStart());
+            assert(openStart().includes('Please wait'), 'Start must wait for the listing, got ' + openStart());
             receive({type: 'desktop_icons', items: [{name: 'Sol.exe', ext: 'exe'}, {name: 'notes.txt', ext: 'txt'}]});
             const listed = openStart();
             assert(listed.includes('Sol.exe') && !listed.includes('notes.txt'),
@@ -219,7 +219,7 @@
             assert(sent.length === 1 && sent[0].type === 'browse_directory', 'Double click must browse');
             assert(document.querySelectorAll('#dialog-content .file-item').length === 0,
                 'The listing of the folder just left must not stay on screen');
-            assert(document.querySelector('#dialog-content .comdlg-empty').textContent === 'Loading...',
+            assert(document.querySelector('#dialog-content .comdlg-empty').textContent === 'Please wait…',
                 'A browse in progress must say so');
             receive({type: 'directory_listing', path: 'Desktop/Documents', folders: [], files: ['note.txt']});
             assert(document.querySelectorAll('#dialog-content .file-item').length === 1,
