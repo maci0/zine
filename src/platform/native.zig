@@ -195,11 +195,6 @@ pub fn munmap(slice: []align(4096) u8) void {
 /// could not replay byte-for-byte under a virtual clock.
 pub const guest_process_id: u32 = 4;
 
-/// Returns the process ID the guest sees.
-pub fn getProcessId() u32 {
-    return guest_process_id;
-}
-
 /// Terminates the current process with the given exit code.
 /// On x86_64, use a raw syscall to avoid Zig's TLS-dependent cleanup
 /// (FS segment is set to TEB, not Zig's TLS, so cleanup would crash).

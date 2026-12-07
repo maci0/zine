@@ -93,11 +93,6 @@ pub fn munmap(slice: []align(4096) u8) void {
 /// See `platform.guest_process_id`.
 pub const guest_process_id: u32 = 4;
 
-/// Returns the process ID the guest sees.
-pub fn getProcessId() u32 {
-    return guest_process_id;
-}
-
 /// Terminates the current process with the given exit code.
 /// Note: wasmtime clamps exit codes ≥126 to 1; wasmer passes them through.
 pub fn exitProcess(code: u8) noreturn {

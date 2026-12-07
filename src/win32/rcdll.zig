@@ -85,6 +85,29 @@ fn clampU16(value: u32) u16 {
     return std.math.cast(u16, value) orelse std.math.maxInt(u16);
 }
 
+fn skipSeparators(text: []const u8, i: *usize) void {
+    while (i.* < text.len and (std.ascii.isWhitespace(text[i.*]) or text[i.*] == ',')) i.* += 1;
+}
+
+fn readDefineOrNumber(text: []const u8, i: *usize) ?u32 {
+    if (i.* < text.len and text[i.*] >= '0' and text[i.*] <= '9') {
+        var v: u32 = 0;
+        while (i.* < text.len and text[i.*] >= '0' and text[i.*] <= '9') {
+            v = accumulateU32(v, text[i.*] - '0');
+            i.* += 1;
+        }
+        return v;
+    }
+    var end = i.*;
+    while (end < text.len and !std.ascii.isWhitespace(text[end]) and text[end] != ',') end += 1;
+    if (end == i.*) return null;
+    if (defineLookup(text[i.*..end])) |v| {
+        i.* = end;
+        return v;
+    }
+    return null;
+}
+
 /// Parses one MENUITEM clause at *pos: `MENUITEM SEPARATOR` or
 /// `MENUITEM "text", id[, CHECKED|GRAYED|INACTIVE|HELP]` (flags only when
 /// `with_flags`). Advances *pos past the consumed text even on failure.
@@ -92,41 +115,22 @@ fn clampU16(value: u32) u16 {
 fn parseRcMenuitem(rc_text: []const u8, pos: *usize, with_flags: bool) ?RcMenuItem {
     if (!startsWithIgnoreCase(rc_text[pos.*..], "MENUITEM")) return null;
     var ci = pos.* + 8;
-    while (ci < rc_text.len and (std.ascii.isWhitespace(rc_text[ci]) or rc_text[ci] == ',')) ci += 1;
+    skipSeparators(rc_text, &ci);
     var item = RcMenuItem{};
     if (startsWithIgnoreCase(rc_text[ci..], "SEPARATOR")) {
         item.flags = 0x0800;
         ci += 9;
     } else {
         item.name = parseQuotedString(rc_text, &ci);
-        while (ci < rc_text.len and (std.ascii.isWhitespace(rc_text[ci]) or rc_text[ci] == ',')) ci += 1;
-        var val: u32 = 0;
-        var have_num = false;
-        if (ci < rc_text.len and rc_text[ci] >= '0' and rc_text[ci] <= '9') {
-            while (ci < rc_text.len and rc_text[ci] >= '0' and rc_text[ci] <= '9') {
-                val = accumulateU32(val, rc_text[ci] - '0');
-                ci += 1;
-            }
-            have_num = true;
-        } else {
-            // try a #define name
-            var ne2 = ci;
-            while (ne2 < rc_text.len and !std.ascii.isWhitespace(rc_text[ne2]) and rc_text[ne2] != ',') ne2 += 1;
-            if (defineLookup(rc_text[ci..ne2])) |v| {
-                val = v;
-                have_num = true;
-                ci = ne2;
-            }
-        }
-        if (!have_num) {
+        skipSeparators(rc_text, &ci);
+        const val = readDefineOrNumber(rc_text, &ci) orelse {
             pos.* = ci;
             return null;
-        }
+        };
         item.id = @intCast(val & 0xFFFF);
         if (with_flags) {
-            // optional flags
             var lk = ci;
-            while (lk < rc_text.len and (std.ascii.isWhitespace(rc_text[lk]) or rc_text[lk] == ',')) lk += 1;
+            skipSeparators(rc_text, &lk);
             if (lk < rc_text.len and rc_text[lk] != '\n' and rc_text[lk] != '}') {
                 var fend = lk;
                 while (fend < rc_text.len and !std.ascii.isWhitespace(rc_text[fend]) and rc_text[fend] != ',') fend += 1;
@@ -1377,26 +1381,18 @@ fn parseDialogControl(text: []const u8, idx: *usize, out: *DlgItem) bool {
     if (t == null) return false;
     const ct = t.?;
 
-    // skip whitespace
-    while (idx.* < text.len and (std.ascii.isWhitespace(text[idx.*]) or text[idx.*] == ',')) idx.* += 1;
+    skipSeparators(text, idx);
 
     var ctl_text: []const u8 = "";
     if (ct.needs_text or ct.text_is_id) {
         if (idx.* >= text.len or text[idx.*] != '"') return false;
         ctl_text = parseQuotedString(text, idx);
-        while (idx.* < text.len and (std.ascii.isWhitespace(text[idx.*]) or text[idx.*] == ',')) idx.* += 1;
+        skipSeparators(text, idx);
     }
 
-    // id (numeric or #define name)
     var id: u32 = 0;
     var have_numeric = false;
-    while (idx.* < text.len and text[idx.*] >= '0' and text[idx.*] <= '9') {
-        id = accumulateU32(id, text[idx.*] - '0');
-        idx.* += 1;
-        have_numeric = true;
-    }
-    if (!have_numeric) {
-        // optional negative id (-1)
+    {
         var look = idx.*;
         while (look < text.len and std.ascii.isWhitespace(text[look])) look += 1;
         if (look < text.len and text[look] == '-') {
@@ -1406,28 +1402,21 @@ fn parseDialogControl(text: []const u8, idx: *usize, out: *DlgItem) bool {
                 neg = accumulateU32(neg, text[idx.*] - '0');
                 idx.* += 1;
             }
-            id = (~neg) +% 1; // two's complement
+            id = (~neg) +% 1;
             have_numeric = true;
         }
     }
     if (!have_numeric) {
-        // try a #define name
-        var name_end = idx.*;
-        while (name_end < text.len and !std.ascii.isWhitespace(text[name_end]) and text[name_end] != ',') name_end += 1;
-        if (name_end > idx.*) {
-            if (defineLookup(text[idx.*..name_end])) |v| {
-                id = v;
-                have_numeric = true;
-                idx.* = name_end;
-            }
+        if (readDefineOrNumber(text, idx)) |v| {
+            id = v;
+            have_numeric = true;
         }
     }
     if (!have_numeric) return false;
 
-    // coords x, y, cx, cy
     var vals: [4]i32 = undefined;
     for (0..4) |vi| {
-        while (idx.* < text.len and (std.ascii.isWhitespace(text[idx.*]) or text[idx.*] == ',')) idx.* += 1;
+        skipSeparators(text, idx);
         var v: i32 = 0;
         var neg = false;
         if (idx.* < text.len and text[idx.*] == '-') {
