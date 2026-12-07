@@ -206,19 +206,45 @@ pub var on_listbox_select: ?*const fn (u32, i32) void = null;
 pub var edit_text_data: []u8 = &[_]u8{};
 /// Capacity of the edit text data buffer.
 pub var edit_text_data_cap: usize = 0;
+/// Guards `edit_text_data`: web/FLTK backend threads replace it wholesale
+/// (`text_sync` / edit callback) while the guest thread reads it in the
+/// EDIT wndproc and appends via `editInsertChar`. Without it a grow frees
+/// the buffer under a reader (torn len/ptr, use-after-free) and two writers
+/// lose each other's text. Readers copy out under this lock; no guest call
+/// or socket write runs inside it (spinlock, short sections only).
+pub var edit_text_mutex: runtime.Mutex = .{};
 
-/// Returns a slice of the current edit text data.
+/// Returns a slice of the current edit text data. Caller must hold
+/// `edit_text_mutex`; prefer `copyEditText` on other threads.
 pub fn editTextSlice() []const u8 {
     return edit_text_data;
 }
 
-/// Returns the length of the current edit text data.
+/// Copies the current edit text into `allocator`. The result is caller-owned:
+/// a backend thread cannot free it under the reader, unlike `editTextSlice`.
+pub fn copyEditText(allocator: std.mem.Allocator) []const u8 {
+    edit_text_mutex.lock();
+    defer edit_text_mutex.unlock();
+    return allocator.dupe(u8, edit_text_data) catch &[_]u8{};
+}
+
+/// Returns the length of the current edit text data. Takes
+/// `edit_text_mutex`; do not call with it held (spinlock is not reentrant).
 pub fn editTextLen() usize {
+    edit_text_mutex.lock();
+    defer edit_text_mutex.unlock();
     return edit_text_data.len;
 }
 
 /// Sets the edit text data from a slice, growing the buffer if necessary.
 pub fn setEditTextFromSlice(text: []const u8) void {
+    edit_text_mutex.lock();
+    defer edit_text_mutex.unlock();
+    setEditTextFromSliceLocked(text);
+}
+
+/// `setEditTextFromSlice` with `edit_text_mutex` already held.
+fn setEditTextFromSliceLocked(text: []const u8) void {
     const needed = text.len + 1; // +1 for null terminator
     if (needed > edit_text_data_cap) {
         // Grow buffer
@@ -238,41 +264,44 @@ pub fn setEditTextFromSlice(text: []const u8) void {
 /// new text to the frontend so the native textarea stays in sync with
 /// guest-driven input (SendMessage/PostMessage WM_CHAR).
 pub fn editInsertChar(cp: u21) void {
-    const text = editTextSlice();
-
-    if (cp == 0x08) {
-        // Backspace: drop the last UTF-8 code point. Shrink in place —
-        // setEditTextFromSlice(trimmed) would alias the same buffer.
-        var end = text.len;
-        while (end > 0 and (text[end - 1] & 0xC0) == 0x80) end -= 1;
-        if (end > 0) end -= 1;
-        edit_text_data.len = end;
-        edit_text_data.ptr[end] = 0;
-        setEditText(edit_text_data[0..end]);
-        return;
-    }
-
-    if (cp < 0x20 and cp != '\t') return; // other control chars are ignored
-
-    const n = std.unicode.utf8CodepointSequenceLength(cp) catch return;
-
-    const old_len = edit_text_data.len;
-    const needed = old_len + n + 1; // +1 null terminator
-    if (needed > edit_text_data_cap) {
-        const new_cap = @max(needed, edit_text_data_cap * 2);
-        const new_buf = g_allocator.alloc(u8, new_cap) catch return;
-        if (edit_text_data_cap > 0) {
-            // Preserve existing content across the realloc.
-            @memcpy(new_buf[0..old_len], edit_text_data.ptr[0..old_len]);
-            g_allocator.free(edit_text_data.ptr[0..edit_text_data_cap]);
+    // Mutate and snapshot under the lock, push after releasing it:
+    // `setEditText` writes sockets / enqueues, and a backend thread replacing
+    // the buffer meanwhile must not free the slice being pushed.
+    const snapshot: ?[]const u8 = blk: {
+        edit_text_mutex.lock();
+        defer edit_text_mutex.unlock();
+        if (cp == 0x08) {
+            // Backspace: drop the last UTF-8 code point. Shrink in place.
+            var end = edit_text_data.len;
+            while (end > 0 and (edit_text_data[end - 1] & 0xC0) == 0x80) end -= 1;
+            if (end > 0) end -= 1;
+            edit_text_data.len = end;
+            edit_text_data.ptr[end] = 0;
+            break :blk g_allocator.dupe(u8, edit_text_data[0..end]) catch null;
         }
-        edit_text_data.ptr = new_buf.ptr;
-        edit_text_data_cap = new_cap;
-    }
-    _ = std.unicode.utf8Encode(cp, edit_text_data.ptr[old_len .. old_len + n]) catch return;
-    edit_text_data.ptr[old_len + n] = 0;
-    edit_text_data.len = old_len + n;
-    setEditText(edit_text_data[0..edit_text_data.len]);
+        if (cp < 0x20 and cp != '\t') break :blk null; // other control chars are ignored
+        const n = std.unicode.utf8CodepointSequenceLength(cp) catch break :blk null;
+        const old_len = edit_text_data.len;
+        const needed = old_len + n + 1; // +1 null terminator
+        if (needed > edit_text_data_cap) {
+            const new_cap = @max(needed, edit_text_data_cap * 2);
+            const new_buf = g_allocator.alloc(u8, new_cap) catch break :blk null;
+            if (edit_text_data_cap > 0) {
+                // Preserve existing content across the realloc.
+                @memcpy(new_buf[0..old_len], edit_text_data.ptr[0..old_len]);
+                g_allocator.free(edit_text_data.ptr[0..edit_text_data_cap]);
+            }
+            edit_text_data.ptr = new_buf.ptr;
+            edit_text_data_cap = new_cap;
+        }
+        _ = std.unicode.utf8Encode(cp, edit_text_data.ptr[old_len .. old_len + n]) catch break :blk null;
+        edit_text_data.ptr[old_len + n] = 0;
+        edit_text_data.len = old_len + n;
+        break :blk g_allocator.dupe(u8, edit_text_data) catch null;
+    };
+    const text = snapshot orelse return;
+    defer g_allocator.free(text);
+    setEditText(text);
 }
 
 // --- Context menu blocking ---

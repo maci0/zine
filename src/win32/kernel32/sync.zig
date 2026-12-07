@@ -184,6 +184,15 @@ const SemaphoreData = struct {
 const KernelObject = struct {
     handle: usize = 0,
     obj_type: KernelObjectType = .event,
+    /// In-flight users: every `getKernelObject` pins the slot, and the
+    /// caller must `releaseKernelObject` when done. `closeKernelObject`
+    /// only marks the slot closing (`handle` cleared, unreachable by new
+    /// lookups); the `ko.* = .{}` reset that frees the slot for reuse
+    /// waits until the last user drops. Without this a CloseHandle racing
+    /// a wait zeroed the live object (torn `signaled`/`cond`, and a fresh
+    /// create could land in the slot the waiter still blocks on). Plain
+    /// `u32` under `kernel_objects_mutex`: inc/dec/reset all happen there.
+    users: u32 = 0,
     event: EventData = .{},
     mutex_obj: MutexData = .{},
     semaphore: SemaphoreData = .{},
@@ -202,7 +211,10 @@ fn allocKernelObject(obj_type: KernelObjectType) ?*KernelObject {
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
     for (&kernel_objects) |*ko| {
-        if (ko.handle == 0) {
+        // A closed slot (`handle == 0`) with users still pinned is not
+        // free: resetting it would hand its storage to the new object
+        // while the old waiter is still blocked on it.
+        if (ko.handle == 0 and ko.users == 0) {
             ko.* = .{ .obj_type = obj_type };
             ko.handle = @atomicRmw(usize, &next_kernel_handle, .Add, 1, .monotonic);
             return ko;
@@ -211,9 +223,35 @@ fn allocKernelObject(obj_type: KernelObjectType) ?*KernelObject {
     return null;
 }
 
-/// Look up a kernel object by handle.
+/// Look up a kernel object by handle and pin its slot against reuse.
+/// Every caller must pair a non-null result with `releaseKernelObject`
+/// once it stops touching the object; the returned `*KernelObject` is
+/// valid until then even if a concurrent thread closes the handle.
 /// Used by WaitForSingleObject/WaitForMultipleObjects.
 pub fn getKernelObject(handle: usize) ?*KernelObject {
+    kernel_objects_mutex.lock();
+    defer kernel_objects_mutex.unlock();
+    for (&kernel_objects) |*ko| {
+        if (ko.handle == handle) {
+            ko.users += 1;
+            return ko;
+        }
+    }
+    return null;
+}
+
+/// Drops one pin taken by `getKernelObject`. When the last user of a
+/// closed slot drops, the slot is reset and reusable.
+pub fn releaseKernelObject(ko: *KernelObject) void {
+    kernel_objects_mutex.lock();
+    defer kernel_objects_mutex.unlock();
+    ko.users -= 1;
+    if (ko.users == 0 and ko.handle == 0) ko.* = .{};
+}
+
+/// Unpinned lookup for callers that only read the handle value itself and
+/// touch nothing else (tests); never safe for dereferencing the object.
+pub fn findKernelObject(handle: usize) ?*KernelObject {
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
     for (&kernel_objects) |*ko| {
@@ -222,15 +260,19 @@ pub fn getKernelObject(handle: usize) ?*KernelObject {
     return null;
 }
 
-/// Release a kernel object handle via CloseHandle, freeing its registry slot.
-/// Returns true when the handle belonged to this registry. Named objects are
-/// not refcounted: the first close frees the object.
+/// Release a kernel object handle via CloseHandle. Returns true when the
+/// handle belonged to this registry. Named objects are not refcounted by
+/// handle count: the first close frees the object — but only its name
+/// lookup, immediately; the slot reset waits for in-flight users (see
+/// `KernelObject.users`), so a waiter blocked on the object is not
+/// operating on a slot a new create has already recycled.
 pub fn closeKernelObject(handle: usize) bool {
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
     for (&kernel_objects) |*ko| {
         if (ko.handle == handle) {
-            ko.* = .{};
+            ko.handle = 0;
+            if (ko.users == 0) ko.* = .{};
             return true;
         }
     }
@@ -293,6 +335,7 @@ pub fn CreateEventA(lpEventAttributes: usize, bManualReset: i32, bInitialState: 
 pub fn SetEvent(hEvent: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: SetEvent({x})\n", .{hEvent});
     const ko = getKernelObject(hEvent) orelse return 1; // Unknown handle — succeed silently
+    defer releaseKernelObject(ko);
     if (ko.obj_type != .event) return 0;
     ko.event.mutex.lock();
     defer ko.event.mutex.unlock();
@@ -309,6 +352,7 @@ pub fn SetEvent(hEvent: usize) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Partially implemented
 pub fn ResetEvent(hEvent: usize) callconv(w32cc.WINAPI) i32 {
     const ko = getKernelObject(hEvent) orelse return 1;
+    defer releaseKernelObject(ko);
     if (ko.obj_type != .event) return 0;
     ko.event.mutex.lock();
     defer ko.event.mutex.unlock();
@@ -402,6 +446,7 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
 
     // Check if this is a kernel object (event, mutex, semaphore)
     if (getKernelObject(hHandle)) |ko| {
+        defer releaseKernelObject(ko);
         return waitOnKernelObject(ko, dwMilliseconds);
     }
 
@@ -503,6 +548,7 @@ fn tryAcquire(handle: usize) bool {
     }
     // Kernel object?
     const ko = getKernelObject(handle) orelse return true; // Unknown handle = signaled
+    defer releaseKernelObject(ko);
     switch (ko.obj_type) {
         .event => {
             ko.event.mutex.lock();
@@ -543,6 +589,7 @@ fn isSignaled(handle: usize) bool {
     const process = @import("process.zig");
     if (process.getThreadInfo(handle)) |ti| return !ti.isRunning();
     const ko = getKernelObject(handle) orelse return true;
+    defer releaseKernelObject(ko);
     // Each flag is written under its own object lock by the setter, so the
     // poll has to read it under that lock too.
     return switch (ko.obj_type) {
@@ -771,6 +818,7 @@ pub fn CreateMutexA(lpMutexAttributes: usize, bInitialOwner: i32, lpName: usize)
 pub fn ReleaseMutex(hMutex: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: ReleaseMutex({x})\n", .{hMutex});
     const ko = getKernelObject(hMutex) orelse return 1; // Unknown handle — succeed silently
+    defer releaseKernelObject(ko);
     if (ko.obj_type != .mutex) return 0;
     const recursion = ko.mutex_obj.recursion.load(.acquire);
     if (recursion > 1) {
@@ -818,6 +866,7 @@ pub fn ReleaseSemaphore(hSemaphore: usize, lReleaseCount: i32, lpPreviousCount: 
         if (lpPreviousCount != 0) @as(*i32, @ptrFromInt(lpPreviousCount)).* = 0;
         return 1;
     };
+    defer releaseKernelObject(ko);
     if (ko.obj_type != .semaphore) {
         if (lpPreviousCount != 0) @as(*i32, @ptrFromInt(lpPreviousCount)).* = 0;
         return 1;
@@ -1145,12 +1194,27 @@ test "CloseHandle frees kernel object slots" {
 
     const h = CreateEventA(0, 0, 0, 0);
     try std.testing.expect(h != 0);
-    try std.testing.expect(getKernelObject(h) != null);
+    try std.testing.expect(findKernelObject(h) != null);
 
     // Closing must free the slot: a fresh create succeeds and the old handle
     // is gone from the registry.
     try std.testing.expect(closeKernelObject(h));
-    try std.testing.expect(getKernelObject(h) == null);
+    try std.testing.expect(findKernelObject(h) == null);
+
+    // A close racing an in-flight user frees the slot only after the last
+    // pin drops: the pinned slot still holds the old object, and a new
+    // create must not land in it.
+    const h2 = CreateEventA(0, 1, 1, 0); // manual-reset, signaled
+    try std.testing.expect(h2 != 0);
+    const pinned = getKernelObject(h2) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(closeKernelObject(h2));
+    try std.testing.expect(findKernelObject(h2) == null);
+    try std.testing.expect(pinned.event.signaled); // old object intact
+    const h3 = CreateEventA(0, 0, 0, 0);
+    try std.testing.expect(h3 != 0 and h3 != h2);
+    try std.testing.expect(@intFromPtr(pinned) != @intFromPtr(findKernelObject(h3).?));
+    releaseKernelObject(pinned); // last user: slot resets and is reusable
+    try std.testing.expectEqual(@as(u32, 0), pinned.users);
     try std.testing.expect(CreateEventA(0, 0, 0, 0) != 0);
 }
 

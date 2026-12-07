@@ -14,6 +14,17 @@ var clients_mutex: if (platform.is_native) runtime.Mutex else struct {
     pub fn lock(_: *@This()) void {}
     pub fn unlock(_: *@This()) void {}
 } = .{};
+/// Serializes every WebSocket frame write to a client stream. Two writers
+/// share each fd: the per-connection handler thread (`sendError` replies on
+/// its own `WebSocket` + 8 KiB writer) and any thread broadcasting
+/// (`broadcast` builds a fresh `WebSocket` + 4 KiB writer over the same fd).
+/// `writeMessageVec` emits header and payload as separate writes and flushes
+/// after, so unsynchronized writers interleave header/payload bytes and the
+/// client receives corrupt frames. Acquisition order is always
+/// `clients_mutex` -> `ws_write_mutex` (broadcast); `sendError` takes only
+/// `ws_write_mutex` and never reaches for `clients_mutex` while holding it,
+/// so no lock-order inversion is possible.
+var ws_write_mutex: runtime.Mutex = .{};
 
 /// Concurrent WebSocket clients. One thread serves each connection, so an
 /// unbounded count is a thread/fd exhaustion path for any peer that can
@@ -67,6 +78,8 @@ fn broadcast(parts: []const []const u8, op: std.http.Server.WebSocket.Opcode) vo
     std.debug.assert(parts.len <= max_message_parts);
     clients_mutex.lock();
     defer clients_mutex.unlock();
+    ws_write_mutex.lock();
+    defer ws_write_mutex.unlock();
 
     var bufs: [max_message_parts][]const u8 = undefined;
     for (parts, 0..) |part, n| bufs[n] = part;
@@ -279,6 +292,8 @@ fn errorFrame(msg: []const u8, buf: []u8) ?[]const u8 {
 fn sendError(ws: *std.http.Server.WebSocket, msg: []const u8) void {
     var buf: [max_error_message_len * 6 + 64]u8 = undefined;
     const json = errorFrame(msg, &buf) orelse return;
+    ws_write_mutex.lock();
+    defer ws_write_mutex.unlock();
     _ = ws.writeMessage(json, .text) catch {};
 }
 

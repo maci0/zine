@@ -149,7 +149,12 @@ fn modalMessageLoop(dlgproc: usize) void {
                 const vk = msg.wParam & 0xFF;
                 const handled = switch (vk) {
                     0x09 => blk: { // VK_TAB
-                        const shift = (renderer.keyboard_state[0x10] & 0x80) != 0;
+                        const shift_val = blk2: {
+                            renderer.input_mutex.lock();
+                            defer renderer.input_mutex.unlock();
+                            break :blk2 (renderer.keyboard_state[0x10] & 0x80) != 0;
+                        };
+                        const shift = shift_val;
                         const next = nextTabStop(DIALOG_HWND, user32.focused_hwnd, shift);
                         if (next != user32.focused_hwnd) {
                             _ = @import("window.zig").stub_SetFocus(next);
@@ -561,7 +566,11 @@ pub fn IsDialogMessageA(hDlg: usize, lpMsg: usize) callconv(w32cc.WINAPI) i32 {
         const vk = wparam & 0xFF;
         switch (vk) {
             DLGKB_VK_TAB => {
-                const shift = (renderer.keyboard_state[0x10] & 0x80) != 0; // VK_SHIFT
+                const shift = blk: {
+                    renderer.input_mutex.lock();
+                    defer renderer.input_mutex.unlock();
+                    break :blk (renderer.keyboard_state[0x10] & 0x80) != 0; // VK_SHIFT
+                };
                 const next = nextTabStop(hDlg, user32.focused_hwnd, shift);
                 if (next != user32.focused_hwnd) {
                     _ = @import("window.zig").stub_SetFocus(next);
