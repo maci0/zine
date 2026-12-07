@@ -1658,7 +1658,11 @@ function connect() {
                             fill.style.width = pct + '%';
                             el.setAttribute('aria-valuemin', String(st.min));
                             el.setAttribute('aria-valuemax', String(st.max));
-                            el.setAttribute('aria-valuenow', String(Math.round(pct)));
+                            // aria-valuenow is in the control's own units
+                            // (min..max), not percent: value 50 of a 0..200
+                            // range is 25% filled but valuenow must be 50.
+                            const clampedValue = Math.max(st.min, Math.min(st.max, st.value));
+                            el.setAttribute('aria-valuenow', String(clampedValue));
                         }
                         const rangeEl = el.querySelector('input[type=range]');
                         if (rangeEl) {

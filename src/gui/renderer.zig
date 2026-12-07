@@ -1186,9 +1186,17 @@ pub var on_volume_change: ?*const fn (f32) void = null;
 
 // --- Output: Audio ---
 
+/// Sanitises a linear gain (0.0 to 1.0) for the audio backends: a NaN
+/// compares false against every bound, so `clamp(NaN, 0, 1)` would report
+/// full volume (100) to the web UI. Non-finite input is silence.
+pub fn sanitiseLinearGain(linear: f32) f32 {
+    if (!std.math.isFinite(linear)) return 0.0;
+    return std.math.clamp(linear, 0.0, 1.0);
+}
+
 /// Sets the master audio volume (0.0 to 1.0).
 pub fn setVolume(linear: f32) void {
-    const clamped = std.math.clamp(linear, 0.0, 1.0);
+    const clamped = sanitiseLinearGain(linear);
     switch (active_backend) {
         .web_ui => {
             // Round rather than truncate: a linear gain of 0.9998 is a
@@ -1381,4 +1389,11 @@ test "appendEscapesMatch" {
     try jsonEscapeAppend(&list, sample);
     try std.testing.expectEqual(@as(usize, n), list.items.len);
     try std.testing.expect(std.mem.eql(u8, list.items, out[0..n]));
+}
+
+test "setVolume sanitises non-finite linear gain to silence" {
+    try std.testing.expectEqual(@as(f32, 0.0), sanitiseLinearGain(std.math.nan(f32)));
+    try std.testing.expectEqual(@as(f32, 0.0), sanitiseLinearGain(std.math.inf(f32)));
+    try std.testing.expectEqual(@as(f32, 1.0), sanitiseLinearGain(2.0));
+    try std.testing.expectEqual(@as(f32, 0.5), sanitiseLinearGain(0.5));
 }

@@ -92,9 +92,20 @@ pub fn register(environment: *env.Environment) !void {
     renderer.on_volume_change = &handleVolumeFromUI;
 }
 
-fn handleVolumeFromUI(linear: f32) void {
+/// Sanitise a linear gain before it reaches the dB conversion and the
+/// waveOut scaling: NaN compares false against every bound, so
+/// `clamp(NaN, 0, 1)` returns the upper bound (full volume) and
+/// `@log10(NaN)` would trap `@intFromFloat`. Silence is the safe value;
+/// +inf likewise clamps to the 0..1 range below only via this guard.
+fn sanitiseLinear(linear: f32) f32 {
+    if (!std.math.isFinite(linear)) return 0.0;
+    return std.math.clamp(linear, 0.0, 1.0);
+}
+
+fn handleVolumeFromUI(linear_in: f32) void {
+    const linear = sanitiseLinear(linear_in);
     // UI slider changed — sync waveOut and DirectSound volume state
-    const vol16: u32 = @intFromFloat(std.math.clamp(linear, 0.0, 1.0) * 65535.0);
+    const vol16: u32 = @intFromFloat(linear * 65535.0);
     stubs.waveout_volume = vol16 | (vol16 << 16);
 
     if (linear <= 0.0001) {
@@ -104,4 +115,20 @@ fn handleVolumeFromUI(linear: f32) void {
         dsound_stubs.dsound_volume = std.math.clamp(db100, -10000, 0);
     }
     if (trace.enable_tracing) trace.print("WINMM: UI volume -> linear={d:.3}, waveOut=0x{x:0>8}, dsound={d}\n", .{ linear, stubs.waveout_volume, dsound_stubs.dsound_volume });
+}
+
+test "volume: non-finite linear gain is silence, not full volume" {
+    const testing = std.testing;
+    try testing.expectEqual(@as(f32, 0.0), sanitiseLinear(std.math.nan(f32)));
+    try testing.expectEqual(@as(f32, 0.0), sanitiseLinear(std.math.inf(f32)));
+    try testing.expectEqual(@as(f32, 0.0), sanitiseLinear(-std.math.inf(f32)));
+    try testing.expectEqual(@as(f32, 0.5), sanitiseLinear(0.5));
+    try testing.expectEqual(@as(f32, 1.0), sanitiseLinear(2.0));
+    try testing.expectEqual(@as(f32, 0.0), sanitiseLinear(-1.0));
+    handleVolumeFromUI(std.math.nan(f32));
+    try testing.expectEqual(@as(u32, 0), stubs.waveout_volume);
+    try testing.expectEqual(@as(i32, -10000), dsound_stubs.dsound_volume);
+    handleVolumeFromUI(1.0);
+    try testing.expectEqual(@as(u32, 0xFFFF_FFFF), stubs.waveout_volume);
+    try testing.expectEqual(@as(i32, 0), dsound_stubs.dsound_volume);
 }

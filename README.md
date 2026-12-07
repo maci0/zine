@@ -606,6 +606,15 @@ promise between versions, so a breaking change takes the next minor.
 - `wcstol` and `_wtoi` saturate on a digit run that overflows `int`, matching
   the narrow `strtoul` and `atoi`, and `wcstol` falls back to base 10 for a
   radix outside 2..36 instead of trapping the conversion.
+- `strtol` and `atoi` saturate at the `long` edges on an overflowing digit
+  run instead of wrapping through a bit-cast, so `strtol("99999999999")` is
+  `LONG_MAX` and `strtol("-99999999999")` is `LONG_MIN`; `atof` consumes the
+  longest valid numeric prefix like `strtod`, so `atof("3.5abc")` and
+  `atof("  -2.5xyz")` parse instead of returning zero.
+- The `printf` float conversions (`%f`, `%e`, `%g`) round the exact binary
+  value ties-to-even instead of the shortest decimal repr, so `%.2f` of
+  2.675 prints `2.67`, `%.0f` of 2.5 prints `2`, and `%.20f` of 0.1 shows the
+  stored value rather than padded zeros.
 - The web UI's font dialog applies the chosen face, size, and style again. The
   OK button ran its handler instead of registering it, so the dialog never
   closed and the guest never saw the selection.

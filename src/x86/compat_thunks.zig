@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const platform = @import("../platform.zig");
+const fpu_mod = @import("fpu.zig");
 const thunks = @import("thunks.zig");
 const log = @import("../log.zig");
 const trace = @import("../trace.zig");
@@ -207,7 +208,13 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
         for (0..8) |i| {
             const st_i = &fpregs.st[i];
             const candidate_fval: f80 = @as(*align(1) f80, @ptrCast(st_i)).*;
-            const candidate_res: i64 = @intFromFloat(candidate_fval);
+            // A guest can leave +inf, -inf or an out-of-range value in a
+            // stack slot while scanning: `@intFromFloat` traps on those in
+            // safe modes. `safeFloatToInt` yields the x87 integer
+            // indefinite (INT64_MIN) for them, which the scan below already
+            // treats as "not the parameter". The f80->f64 narrowing only
+            // matters past f64 range, where the result is indefinite too.
+            const candidate_res: i64 = fpu_mod.safeFloatToInt(i64, @as(f64, @floatCast(candidate_fval)));
             if (trace.enable_tracing) trace.print("compat: ST[{d}] parsed i64 = {d}\n", .{ i, candidate_res });
             if (candidate_res != 0 and candidate_res != -9223372036854775808) {
                 result = candidate_res;
