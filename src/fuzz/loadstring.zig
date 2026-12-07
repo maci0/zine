@@ -24,11 +24,11 @@ pub const seed_strings = [_][]const u16{ &.{ 'H', 'e', 'l', 'l', 'o' }, &.{ 'W',
 /// Returned by value so the seed corpus is a compile-time constant.
 fn buildImage() [image_len]u8 {
     var buf = @as([image_len]u8, @splat(0));
-    const dos: *pe.IMAGE_DOS_HEADER = @ptrCast(@alignCast(&buf));
+    const dos: *align(1) pe.IMAGE_DOS_HEADER = @ptrCast(&buf);
     dos.e_magic = pe.IMAGE_DOS_SIGNATURE;
     dos.e_lfanew = 64;
 
-    const nt: *pe.IMAGE_NT_HEADERS32 = @ptrCast(@alignCast(buf[64..].ptr));
+    const nt: *align(1) pe.IMAGE_NT_HEADERS32 = @ptrCast(buf[64..].ptr);
     nt.Signature = pe.IMAGE_NT_SIGNATURE;
     nt.FileHeader.Machine = 0x014C; // i386
     nt.FileHeader.SizeOfOptionalHeader = @sizeOf(pe.IMAGE_OPTIONAL_HEADER32);
@@ -42,9 +42,9 @@ fn buildImage() [image_len]u8 {
     // Root -> RT_STRING(6) -> block 1 -> language 0x409 -> data entry.
     const dir = struct {
         fn write(image: []u8, off: u32, id: u32, target: u32, is_dir: bool) void {
-            const d: *pe.IMAGE_RESOURCE_DIRECTORY = @ptrCast(@alignCast(image[off..].ptr));
+            const d: *align(1) pe.IMAGE_RESOURCE_DIRECTORY = @ptrCast(image[off..].ptr);
             d.NumberOfIdEntries = 1;
-            const e: *pe.IMAGE_RESOURCE_DIRECTORY_ENTRY = @ptrCast(@alignCast(image[off + @sizeOf(pe.IMAGE_RESOURCE_DIRECTORY) ..].ptr));
+            const e: *align(1) pe.IMAGE_RESOURCE_DIRECTORY_ENTRY = @ptrCast(image[off + @sizeOf(pe.IMAGE_RESOURCE_DIRECTORY) ..].ptr);
             e.NameOrId = id;
             e.OffsetToData = target | if (is_dir) 0x80000000 else 0;
         }
@@ -54,16 +54,16 @@ fn buildImage() [image_len]u8 {
     dir(&buf, res_rva + 0x80, 1, 0xC0, true);
     dir(&buf, res_rva + 0xC0, 0x409, 0x100, false);
 
-    const data_entry: *pe.IMAGE_RESOURCE_DATA_ENTRY = @ptrCast(@alignCast(buf[res_rva + 0x100 ..].ptr));
+    const data_entry: *align(1) pe.IMAGE_RESOURCE_DATA_ENTRY = @ptrCast(buf[res_rva + 0x100 ..].ptr);
     data_entry.OffsetToData = data_rva;
     data_entry.Size = 0x40;
 
     var off: u32 = data_rva;
     for (seed_strings) |s| {
-        const len: *u16 = @ptrCast(@alignCast(buf[off..].ptr));
+        const len: *align(1) u16 = @ptrCast(buf[off..].ptr);
         len.* = @intCast(s.len);
         for (s, 0..) |wc, i| {
-            const dst: *u16 = @ptrCast(@alignCast(buf[off + 2 + 2 * i ..].ptr));
+            const dst: *align(1) u16 = @ptrCast(buf[off + 2 + 2 * i ..].ptr);
             dst.* = wc;
         }
         off += 2 + 2 * @as(u32, @intCast(s.len));

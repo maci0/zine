@@ -53,6 +53,13 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# file_size: byte size of $1, portable across GNU stat (-c%s), BSD/macOS
+# stat (-f%z) and hosts with neither (wc -c tracks the same size). Replaces
+# direct GNU-only stat uses that silently reported 0 off GNU userlands.
+file_size() {
+    stat -c%s "$1" 2>/dev/null || stat -f%z "$1" 2>/dev/null || wc -c < "$1" 2>/dev/null || echo 0
+}
+
 # should_run: returns 0 (true) if a test section should run based on filter
 should_run() {
     local section_name="$1"
@@ -411,8 +418,7 @@ EOF
 
 rc=$(run cl_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/CL.EXE" /nologo /c /Fohello.obj hello.c)
 if [ "$rc" = "0" ] && [ -f hello.obj ]; then
-    # stat's size syntax differs: GNU takes -c%s, BSD and macOS take -f%z.
-    objsize=$(stat -c%s hello.obj 2>/dev/null || stat -f%z hello.obj 2>/dev/null || echo "0")
+    objsize=$(file_size hello.obj)
     pass "CL /c hello.c" "($objsize bytes)"
 else
     fail "CL /c hello.c" "exit $rc $(tail -3 cl_out.txt 2>/dev/null)"
@@ -455,7 +461,7 @@ EOF
 
 rc=$(run cl_link_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/CL.EXE" /nologo /Feadd.exe add.c /link /NOLOGO)
 if [ "$rc" = "0" ] && [ -f add.exe ]; then
-    exesize=$(stat -c%s add.exe 2>/dev/null || echo "0")
+    exesize=$(file_size add.exe)
     pass "CL /Fe add.exe" "($exesize bytes)"
 else
     fail "CL /Fe add.exe" "exit $rc $(tail -5 cl_link_out.txt 2>/dev/null)"
@@ -606,7 +612,7 @@ echo "=== LIB.EXE: Create .lib ==="
 if [ -f hello.obj ]; then
     rc=$(run lib_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LIB.EXE" /NOLOGO /OUT:hello.lib hello.obj)
     if [ -f hello.lib ]; then
-        libsize=$(stat -c%s hello.lib 2>/dev/null || echo "0")
+        libsize=$(file_size hello.lib)
         pass "LIB /OUT hello.lib" "($libsize bytes)"
     else
         printf "  SKIP  %-35s %s\n" "LIB /OUT hello.lib" "(known: LNK1102 out of memory)"
@@ -650,7 +656,7 @@ EOF
 
 rc=$(run rc_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$COMMON_BIN/RC.EXE" /fo simple.res /I"$VC_INCLUDE" simple.rc)
 if [ -f simple.res ]; then
-    ressize=$(stat -c%s simple.res 2>/dev/null || echo "0")
+    ressize=$(file_size simple.res)
     pass "RC simple.rc" "($ressize bytes)"
 else
     fail "RC simple.rc" "exit $rc $(tail -5 rc_out.txt 2>/dev/null)"
@@ -772,7 +778,7 @@ fi
 if [ -f apitest.obj ]; then
     rc=$(run api_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /OUT:apitest.exe /LIBPATH:"$VC_LIB" /SUBSYSTEM:CONSOLE apitest.obj)
     if [ "$rc" = "0" ] && [ -f apitest.exe ]; then
-        pass "APITEST: LINK apitest.obj" "($(stat -c%s apitest.exe) bytes)"
+        pass "APITEST: LINK apitest.obj" "($(file_size apitest.exe) bytes)"
     else
         fail "APITEST: LINK apitest.obj" "exit $rc $(tail -3 api_link.txt 2>/dev/null)"
     fi
@@ -872,7 +878,7 @@ fi
 if [ -f gui_smoke.obj ]; then
     rc=$(run gui_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:gui_smoke.exe /LIBPATH:"$VC_LIB" gui_smoke.obj user32.lib gdi32.lib)
     if [ "$rc" = "0" ] && [ -f gui_smoke.exe ]; then
-        pass "GUI: LINK gui_smoke.obj" "($(stat -c%s gui_smoke.exe) bytes)"
+        pass "GUI: LINK gui_smoke.obj" "($(file_size gui_smoke.exe) bytes)"
     else
         fail "GUI: LINK gui_smoke.obj" "exit $rc $(tail -3 gui_link.txt 2>/dev/null)"
     fi
@@ -974,7 +980,7 @@ fi
 if [ -f gdi_draw.obj ]; then
     rc=$(run gdi_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:gdi_draw.exe /LIBPATH:"$VC_LIB" gdi_draw.obj user32.lib gdi32.lib)
     if [ "$rc" = "0" ] && [ -f gdi_draw.exe ]; then
-        pass "GDI: LINK gdi_draw.obj" "($(stat -c%s gdi_draw.exe) bytes)"
+        pass "GDI: LINK gdi_draw.obj" "($(file_size gdi_draw.exe) bytes)"
     else
         fail "GDI: LINK gdi_draw.obj" "exit $rc $(tail -3 gdi_link.txt 2>/dev/null)"
     fi
@@ -1034,7 +1040,7 @@ DLG_C_EOF
 
 rc=$(run dlg_rc.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/RC.EXE" /nologo /fodlg_about.res dlg_about.rc)
 if [ "$rc" = "0" ] && [ -f dlg_about.res ]; then
-    pass "DLG: RC dlg_about.rc" "($(stat -c%s dlg_about.res) bytes)"
+    pass "DLG: RC dlg_about.rc" "($(file_size dlg_about.res) bytes)"
 else
     fail "DLG: RC dlg_about.rc" "exit $rc $(tail -3 dlg_rc.txt 2>/dev/null)"
 fi
@@ -1055,7 +1061,7 @@ fi
 if [ -f dlg_app.obj ] && [ -f dlg_about.obj ]; then
     rc=$(run dlg_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:dlg_app.exe /LIBPATH:"$VC_LIB" dlg_app.obj dlg_about.obj user32.lib gdi32.lib)
     if [ "$rc" = "0" ] && [ -f dlg_app.exe ]; then
-        pass "DLG: LINK dlg_app.obj" "($(stat -c%s dlg_app.exe) bytes)"
+        pass "DLG: LINK dlg_app.obj" "($(file_size dlg_app.exe) bytes)"
     else
         fail "DLG: LINK dlg_app.obj" "exit $rc $(tail -3 dlg_link.txt 2>/dev/null)"
     fi
@@ -1091,7 +1097,7 @@ MENU_RC_EOF
 
 rc=$(run menu_rc.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/RC.EXE" /nologo /fomenu_res.res menu_res.rc)
 if [ "$rc" = "0" ] && [ -f menu_res.res ]; then
-    pass "MENU: RC menu_res.rc" "($(stat -c%s menu_res.res) bytes)"
+    pass "MENU: RC menu_res.rc" "($(file_size menu_res.res) bytes)"
 else
     fail "MENU: RC menu_res.rc" "exit $rc $(tail -3 menu_rc.txt 2>/dev/null)"
 fi
@@ -1107,7 +1113,7 @@ fi
 if [ -f menu_res.obj ]; then
     rc=$(run menu_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:menu_res.exe /LIBPATH:"$VC_LIB" gui_smoke.obj menu_res.obj user32.lib gdi32.lib)
     if [ "$rc" = "0" ] && [ -f menu_res.exe ]; then
-        pass "MENU: LINK menu_res.obj" "($(stat -c%s menu_res.exe) bytes)"
+        pass "MENU: LINK menu_res.obj" "($(file_size menu_res.exe) bytes)"
     else
         fail "MENU: LINK menu_res.obj" "exit $rc $(tail -3 menu_link.txt 2>/dev/null)"
     fi
@@ -1159,7 +1165,7 @@ fi
 if [ -f mbx_app.obj ]; then
     rc=$(run mbx_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /OUT:mbx_app.exe /LIBPATH:"$VC_LIB" mbx_app.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f mbx_app.exe ]; then
-        pass "MBX: LINK mbx_app.obj" "($(stat -c%s mbx_app.exe) bytes)"
+        pass "MBX: LINK mbx_app.obj" "($(file_size mbx_app.exe) bytes)"
     else
         fail "MBX: LINK mbx_app.obj" "exit $rc $(tail -3 mbx_link.txt 2>/dev/null)"
     fi
@@ -1253,7 +1259,7 @@ fi
 if [ -f cctl_app.obj ]; then
     rc=$(run cctl_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:cctl_app.exe /LIBPATH:"$VC_LIB" cctl_app.obj user32.lib gdi32.lib comctl32.lib)
     if [ "$rc" = "0" ] && [ -f cctl_app.exe ]; then
-        pass "CCTL: LINK cctl_app.obj" "($(stat -c%s cctl_app.exe) bytes)"
+        pass "CCTL: LINK cctl_app.obj" "($(file_size cctl_app.exe) bytes)"
     else
         fail "CCTL: LINK cctl_app.obj" "exit $rc $(tail -3 cctl_link.txt 2>/dev/null)"
     fi
@@ -1325,7 +1331,7 @@ fi
 if [ -f dlgt_app.obj ]; then
     rc=$(run dlgt_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /OUT:dlgt_app.exe /LIBPATH:"$VC_LIB" dlgt_app.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f dlgt_app.exe ]; then
-        pass "DLGT: LINK dlgt_app.obj" "($(stat -c%s dlgt_app.exe) bytes)"
+        pass "DLGT: LINK dlgt_app.obj" "($(file_size dlgt_app.exe) bytes)"
     else
         fail "DLGT: LINK dlgt_app.obj" "exit $rc $(tail -3 dlgt_link.txt 2>/dev/null)"
     fi
@@ -1394,7 +1400,7 @@ fi
 if [ -f cxt_app.obj ]; then
     rc=$(run cxt_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:cxt_app.exe /LIBPATH:"$VC_LIB" cxt_app.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f cxt_app.exe ]; then
-        pass "CXT: LINK cxt_app.obj" "($(stat -c%s cxt_app.exe) bytes)"
+        pass "CXT: LINK cxt_app.obj" "($(file_size cxt_app.exe) bytes)"
     else
         fail "CXT: LINK cxt_app.obj" "exit $rc $(tail -3 cxt_link.txt 2>/dev/null)"
     fi
@@ -1500,7 +1506,7 @@ fi
 if [ -f sz_app.obj ]; then
     rc=$(run sz_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:sz_app.exe /LIBPATH:"$VC_LIB" sz_app.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f sz_app.exe ]; then
-        pass "SZ: LINK sz_app.obj" "($(stat -c%s sz_app.exe) bytes)"
+        pass "SZ: LINK sz_app.obj" "($(file_size sz_app.exe) bytes)"
     else
         fail "SZ: LINK sz_app.obj" "exit $rc $(tail -3 sz_link.txt 2>/dev/null)"
     fi
@@ -1597,7 +1603,7 @@ fi
 if [ -f char_gui.obj ]; then
     rc=$(run char_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:char_gui.exe /LIBPATH:"$VC_LIB" char_gui.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f char_gui.exe ]; then
-        pass "CHAR: LINK char_gui.obj" "($(stat -c%s char_gui.exe) bytes)"
+        pass "CHAR: LINK char_gui.obj" "($(file_size char_gui.exe) bytes)"
     else
         fail "CHAR: LINK char_gui.obj" "exit $rc $(tail -3 char_link.txt 2>/dev/null)"
     fi
@@ -1685,7 +1691,7 @@ fi
 if [ -f timer_gui.obj ]; then
     rc=$(run timer_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:timer_gui.exe /LIBPATH:"$VC_LIB" timer_gui.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f timer_gui.exe ]; then
-        pass "TIMER: LINK timer_gui.obj" "($(stat -c%s timer_gui.exe) bytes)"
+        pass "TIMER: LINK timer_gui.obj" "($(file_size timer_gui.exe) bytes)"
     else
         fail "TIMER: LINK timer_gui.obj" "exit $rc $(tail -3 timer_link.txt 2>/dev/null)"
     fi
@@ -1794,7 +1800,7 @@ fi
 if [ -f edit_gui.obj ]; then
     rc=$(run edit_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:edit_gui.exe /LIBPATH:"$VC_LIB" edit_gui.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f edit_gui.exe ]; then
-        pass "EDIT: LINK edit_gui.obj" "($(stat -c%s edit_gui.exe) bytes)"
+        pass "EDIT: LINK edit_gui.obj" "($(file_size edit_gui.exe) bytes)"
     else
         fail "EDIT: LINK edit_gui.obj" "exit $rc $(tail -3 edit_link.txt 2>/dev/null)"
     fi
@@ -1901,7 +1907,7 @@ fi
 if [ -f dlgkb_gui.obj ]; then
     rc=$(run dlgkb_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:dlgkb_gui.exe /LIBPATH:"$VC_LIB" dlgkb_gui.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f dlgkb_gui.exe ]; then
-        pass "DLGKB: LINK dlgkb_gui.obj" "($(stat -c%s dlgkb_gui.exe) bytes)"
+        pass "DLGKB: LINK dlgkb_gui.obj" "($(file_size dlgkb_gui.exe) bytes)"
     else
         fail "DLGKB: LINK dlgkb_gui.obj" "exit $rc $(tail -3 dlgkb_link.txt 2>/dev/null)"
     fi
@@ -2015,7 +2021,7 @@ fi
 if [ -f fockey_gui.obj ]; then
     rc=$(run fockey_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:fockey_gui.exe /LIBPATH:"$VC_LIB" fockey_gui.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f fockey_gui.exe ]; then
-        pass "FOCKEY: LINK fockey_gui.obj" "($(stat -c%s fockey_gui.exe) bytes)"
+        pass "FOCKEY: LINK fockey_gui.obj" "($(file_size fockey_gui.exe) bytes)"
     else
         fail "FOCKEY: LINK fockey_gui.obj" "exit $rc $(tail -3 fockey_link.txt 2>/dev/null)"
     fi
@@ -2122,7 +2128,7 @@ fi
 if [ -f btnkey_gui.obj ]; then
     rc=$(run btnkey_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:btnkey_gui.exe /LIBPATH:"$VC_LIB" btnkey_gui.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f btnkey_gui.exe ]; then
-        pass "BTNKEY: LINK btnkey_gui.obj" "($(stat -c%s btnkey_gui.exe) bytes)"
+        pass "BTNKEY: LINK btnkey_gui.obj" "($(file_size btnkey_gui.exe) bytes)"
     else
         fail "BTNKEY: LINK btnkey_gui.obj" "exit $rc $(tail -3 btnkey_link.txt 2>/dev/null)"
     fi
@@ -2232,7 +2238,7 @@ fi
 if [ -f chk_gui.obj ]; then
     rc=$(run chk_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:chk_gui.exe /LIBPATH:"$VC_LIB" chk_gui.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f chk_gui.exe ]; then
-        pass "CHK: LINK chk_gui.obj" "($(stat -c%s chk_gui.exe) bytes)"
+        pass "CHK: LINK chk_gui.obj" "($(file_size chk_gui.exe) bytes)"
     else
         fail "CHK: LINK chk_gui.obj" "exit $rc $(tail -3 chk_link.txt 2>/dev/null)"
     fi
@@ -2346,7 +2352,7 @@ fi
 if [ -f radgrp_gui.obj ]; then
     rc=$(run radgrp_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:radgrp_gui.exe /LIBPATH:"$VC_LIB" radgrp_gui.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f radgrp_gui.exe ]; then
-        pass "RADGRP: LINK radgrp_gui.obj" "($(stat -c%s radgrp_gui.exe) bytes)"
+        pass "RADGRP: LINK radgrp_gui.obj" "($(file_size radgrp_gui.exe) bytes)"
     else
         fail "RADGRP: LINK radgrp_gui.obj" "exit $rc $(tail -3 radgrp_link.txt 2>/dev/null)"
     fi
@@ -2451,7 +2457,7 @@ fi
 if [ -f lst_gui.obj ]; then
     rc=$(run lst_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:lst_gui.exe /LIBPATH:"$VC_LIB" lst_gui.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f lst_gui.exe ]; then
-        pass "LST: LINK lst_gui.obj" "($(stat -c%s lst_gui.exe) bytes)"
+        pass "LST: LINK lst_gui.obj" "($(file_size lst_gui.exe) bytes)"
     else
         fail "LST: LINK lst_gui.obj" "exit $rc $(tail -3 lst_link.txt 2>/dev/null)"
     fi
@@ -2556,7 +2562,7 @@ fi
 if [ -f combo_gui.obj ]; then
     rc=$(run combo_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:combo_gui.exe /LIBPATH:"$VC_LIB" combo_gui.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f combo_gui.exe ]; then
-        pass "COMBO: LINK combo_gui.obj" "($(stat -c%s combo_gui.exe) bytes)"
+        pass "COMBO: LINK combo_gui.obj" "($(file_size combo_gui.exe) bytes)"
     else
         fail "COMBO: LINK combo_gui.obj" "exit $rc $(tail -3 combo_link.txt 2>/dev/null)"
     fi
@@ -2670,7 +2676,7 @@ fi
 if [ -f tab_gui.obj ]; then
     rc=$(run tab_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:tab_gui.exe /LIBPATH:"$VC_LIB" tab_gui.obj comctl32.lib user32.lib)
     if [ "$rc" = "0" ] && [ -f tab_gui.exe ]; then
-        pass "TAB: LINK tab_gui.obj" "($(stat -c%s tab_gui.exe) bytes)"
+        pass "TAB: LINK tab_gui.obj" "($(file_size tab_gui.exe) bytes)"
     else
         fail "TAB: LINK tab_gui.obj" "exit $rc $(tail -3 tab_link.txt 2>/dev/null)"
     fi
@@ -2777,7 +2783,7 @@ fi
 if [ -f clr_gui.obj ]; then
     rc=$(run clr_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:clr_gui.exe /LIBPATH:"$VC_LIB" clr_gui.obj user32.lib gdi32.lib)
     if [ "$rc" = "0" ] && [ -f clr_gui.exe ]; then
-        pass "CLR: LINK clr_gui.obj" "($(stat -c%s clr_gui.exe) bytes)"
+        pass "CLR: LINK clr_gui.obj" "($(file_size clr_gui.exe) bytes)"
     else
         fail "CLR: LINK clr_gui.obj" "exit $rc $(tail -3 clr_link.txt 2>/dev/null)"
     fi
@@ -2899,7 +2905,7 @@ fi
 if [ -f lv_gui.obj ]; then
     rc=$(run lv_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:lv_gui.exe /LIBPATH:"$VC_LIB" lv_gui.obj comctl32.lib user32.lib)
     if [ "$rc" = "0" ] && [ -f lv_gui.exe ]; then
-        pass "LV: LINK lv_gui.obj" "($(stat -c%s lv_gui.exe) bytes)"
+        pass "LV: LINK lv_gui.obj" "($(file_size lv_gui.exe) bytes)"
     else
         fail "LV: LINK lv_gui.obj" "exit $rc $(tail -3 lv_link.txt 2>/dev/null)"
     fi
@@ -3014,7 +3020,7 @@ fi
 if [ -f tree_gui.obj ]; then
     rc=$(run tree_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:tree_gui.exe /LIBPATH:"$VC_LIB" tree_gui.obj comctl32.lib user32.lib)
     if [ "$rc" = "0" ] && [ -f tree_gui.exe ]; then
-        pass "TREE: LINK tree_gui.obj" "($(stat -c%s tree_gui.exe) bytes)"
+        pass "TREE: LINK tree_gui.obj" "($(file_size tree_gui.exe) bytes)"
     else
         fail "TREE: LINK tree_gui.obj" "exit $rc $(tail -3 tree_link.txt 2>/dev/null)"
     fi
@@ -3118,7 +3124,7 @@ fi
 if [ -f hdr_gui.obj ]; then
     rc=$(run hdr_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:hdr_gui.exe /LIBPATH:"$VC_LIB" hdr_gui.obj comctl32.lib user32.lib)
     if [ "$rc" = "0" ] && [ -f hdr_gui.exe ]; then
-        pass "HDR: LINK hdr_gui.obj" "($(stat -c%s hdr_gui.exe) bytes)"
+        pass "HDR: LINK hdr_gui.obj" "($(file_size hdr_gui.exe) bytes)"
     else
         fail "HDR: LINK hdr_gui.obj" "exit $rc $(tail -3 hdr_link.txt 2>/dev/null)"
     fi
@@ -3233,7 +3239,7 @@ fi
 if [ -f cc_gui.obj ]; then
     rc=$(run cc_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:cc_gui.exe /LIBPATH:"$VC_LIB" cc_gui.obj comdlg32.lib user32.lib)
     if [ "$rc" = "0" ] && [ -f cc_gui.exe ]; then
-        pass "CC: LINK cc_gui.obj" "($(stat -c%s cc_gui.exe) bytes)"
+        pass "CC: LINK cc_gui.obj" "($(file_size cc_gui.exe) bytes)"
     else
         fail "CC: LINK cc_gui.obj" "exit $rc $(tail -3 cc_link.txt 2>/dev/null)"
     fi
@@ -3364,7 +3370,7 @@ fi
 if [ -f cf_gui.obj ]; then
     rc=$(run cf_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:cf_gui.exe /LIBPATH:"$VC_LIB" cf_gui.obj comdlg32.lib user32.lib)
     if [ "$rc" = "0" ] && [ -f cf_gui.exe ]; then
-        pass "CF: LINK cf_gui.obj" "($(stat -c%s cf_gui.exe) bytes)"
+        pass "CF: LINK cf_gui.obj" "($(file_size cf_gui.exe) bytes)"
     else
         fail "CF: LINK cf_gui.obj" "exit $rc $(tail -3 cf_link.txt 2>/dev/null)"
     fi
@@ -3499,7 +3505,7 @@ fi
 if [ -f rich_gui.obj ]; then
     rc=$(run rich_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:rich_gui.exe /LIBPATH:"$VC_LIB" rich_gui.obj user32.lib gdi32.lib)
     if [ "$rc" = "0" ] && [ -f rich_gui.exe ]; then
-        pass "RICH: LINK rich_gui.obj" "($(stat -c%s rich_gui.exe) bytes)"
+        pass "RICH: LINK rich_gui.obj" "($(file_size rich_gui.exe) bytes)"
     else
         fail "RICH: LINK rich_gui.obj" "exit $rc $(tail -3 rich_link.txt 2>/dev/null)"
     fi
@@ -3609,7 +3615,7 @@ fi
 if [ -f gwt_gui.obj ]; then
     rc=$(run gwt_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:gwt_gui.exe /LIBPATH:"$VC_LIB" gwt_gui.obj user32.lib gdi32.lib)
     if [ "$rc" = "0" ] && [ -f gwt_gui.exe ]; then
-        pass "GWT: LINK gwt_gui.obj" "($(stat -c%s gwt_gui.exe) bytes)"
+        pass "GWT: LINK gwt_gui.obj" "($(file_size gwt_gui.exe) bytes)"
     else
         fail "GWT: LINK gwt_gui.obj" "exit $rc $(tail -3 gwt_link.txt 2>/dev/null)"
     fi
@@ -3742,7 +3748,7 @@ fi
 if [ -f pd_gui.obj ]; then
     rc=$(run pd_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:pd_gui.exe /LIBPATH:"$VC_LIB" pd_gui.obj comdlg32.lib user32.lib)
     if [ "$rc" = "0" ] && [ -f pd_gui.exe ]; then
-        pass "PD: LINK pd_gui.obj" "($(stat -c%s pd_gui.exe) bytes)"
+        pass "PD: LINK pd_gui.obj" "($(file_size pd_gui.exe) bytes)"
     else
         fail "PD: LINK pd_gui.obj" "exit $rc $(tail -3 pd_link.txt 2>/dev/null)"
     fi
@@ -3888,7 +3894,7 @@ fi
 if [ -f ft_gui.obj ]; then
     rc=$(run ft_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:ft_gui.exe /LIBPATH:"$VC_LIB" ft_gui.obj comdlg32.lib user32.lib)
     if [ "$rc" = "0" ] && [ -f ft_gui.exe ]; then
-        pass "FT: LINK ft_gui.obj" "($(stat -c%s ft_gui.exe) bytes)"
+        pass "FT: LINK ft_gui.obj" "($(file_size ft_gui.exe) bytes)"
     else
         fail "FT: LINK ft_gui.obj" "exit $rc $(tail -3 ft_link.txt 2>/dev/null)"
     fi
@@ -4028,7 +4034,7 @@ fi
 if [ -f ps_gui.obj ]; then
     rc=$(run ps_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:ps_gui.exe /LIBPATH:"$VC_LIB" ps_gui.obj comdlg32.lib user32.lib)
     if [ "$rc" = "0" ] && [ -f ps_gui.exe ]; then
-        pass "PS: LINK ps_gui.obj" "($(stat -c%s ps_gui.exe) bytes)"
+        pass "PS: LINK ps_gui.obj" "($(file_size ps_gui.exe) bytes)"
     else
         fail "PS: LINK ps_gui.obj" "exit $rc $(tail -3 ps_link.txt 2>/dev/null)"
     fi
@@ -4144,7 +4150,7 @@ fi
 if [ -f udt_gui.obj ]; then
     rc=$(run udt_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /SUBSYSTEM:WINDOWS /OUT:udt_gui.exe /LIBPATH:"$VC_LIB" udt_gui.obj comctl32.lib user32.lib)
     if [ "$rc" = "0" ] && [ -f udt_gui.exe ]; then
-        pass "UDT: LINK udt_gui.obj" "($(stat -c%s udt_gui.exe) bytes)"
+        pass "UDT: LINK udt_gui.obj" "($(file_size udt_gui.exe) bytes)"
     else
         fail "UDT: LINK udt_gui.obj" "exit $rc $(tail -3 udt_link.txt 2>/dev/null)"
     fi
@@ -4257,7 +4263,7 @@ fi
 if [ -f mta_gui.obj ]; then
     rc=$(run mta_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /OUT:mta_gui.exe /LIBPATH:"$VC_LIB" mta_gui.obj comctl32.lib user32.lib)
     if [ "$rc" = "0" ] && [ -f mta_gui.exe ]; then
-        pass "MTA: LINK mta_gui.obj" "($(stat -c%s mta_gui.exe) bytes)"
+        pass "MTA: LINK mta_gui.obj" "($(file_size mta_gui.exe) bytes)"
     else
         fail "MTA: LINK mta_gui.obj" "exit $rc $(tail -3 mta_link.txt 2>/dev/null)"
     fi
@@ -4334,7 +4340,7 @@ fi
 if [ -f std_gui.obj ]; then
     rc=$(run std_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /OUT:std_gui.exe /LIBPATH:"$VC_LIB" std_gui.obj)
     if [ "$rc" = "0" ] && [ -f std_gui.exe ]; then
-        pass "STD: LINK std_gui.obj" "($(stat -c%s std_gui.exe) bytes)"
+        pass "STD: LINK std_gui.obj" "($(file_size std_gui.exe) bytes)"
     else
         fail "STD: LINK std_gui.obj" "exit $rc $(tail -3 std_link.txt 2>/dev/null)"
     fi
@@ -4390,7 +4396,7 @@ fi
 if [ -f regapp.obj ]; then
     rc=$(run reg_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /OUT:regapp.exe /LIBPATH:"$VC_LIB" regapp.obj advapi32.lib)
     if [ "$rc" = "0" ] && [ -f regapp.exe ]; then
-        pass "REG: LINK regapp.obj" "($(stat -c%s regapp.exe) bytes)"
+        pass "REG: LINK regapp.obj" "($(file_size regapp.exe) bytes)"
     else
         fail "REG: LINK regapp.obj" "exit $rc $(tail -3 reg_link.txt 2>/dev/null)"
     fi
@@ -4440,7 +4446,7 @@ RES_C_EOF
 
 rc=$(run res_rc.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/RC.EXE" /nologo /fores_st.res res_st.rc)
 if [ "$rc" = "0" ] && [ -f res_st.res ]; then
-    pass "RES: RC res_st.rc" "($(stat -c%s res_st.res) bytes)"
+    pass "RES: RC res_st.rc" "($(file_size res_st.res) bytes)"
 else
     fail "RES: RC res_st.rc" "exit $rc $(tail -3 res_rc.txt 2>/dev/null)"
 fi
@@ -4461,7 +4467,7 @@ fi
 if [ -f res_app.obj ] && [ -f res_st.obj ]; then
     rc=$(run res_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /OUT:res_app.exe /LIBPATH:"$VC_LIB" res_app.obj res_st.obj user32.lib)
     if [ "$rc" = "0" ] && [ -f res_app.exe ]; then
-        pass "RES: LINK res_app.obj" "($(stat -c%s res_app.exe) bytes)"
+        pass "RES: LINK res_app.obj" "($(file_size res_app.exe) bytes)"
     else
         fail "RES: LINK res_app.obj" "exit $rc $(tail -3 res_link.txt 2>/dev/null)"
     fi
@@ -4513,7 +4519,7 @@ fi
 if $e2e_ok; then
     rc=$(run e2e_link.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/LINK.EXE" /NOLOGO /OUT:e2e.exe /LIBPATH:"$VC_LIB" /SUBSYSTEM:CONSOLE e2e.obj)
     if [ "$rc" = "0" ] && [ -f e2e.exe ]; then
-        pass "E2E: LINK e2e.obj" "($(stat -c%s e2e.exe) bytes)"
+        pass "E2E: LINK e2e.obj" "($(file_size e2e.exe) bytes)"
     else
         fail "E2E: LINK e2e.obj" "exit $rc $(tail -3 e2e_link.txt 2>/dev/null)"
         e2e_ok=false

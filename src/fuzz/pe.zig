@@ -10,11 +10,11 @@ const pe = @import("../pe.zig");
 /// Returned by value so the seed corpus is a compile-time constant.
 fn buildImage(comptime sections: u16, comptime file_len: usize) [file_len]u8 {
     var buf = @as([file_len]u8, @splat(0));
-    const dos: *pe.IMAGE_DOS_HEADER = @ptrCast(@alignCast(&buf));
+    const dos: *align(1) pe.IMAGE_DOS_HEADER = @ptrCast(&buf);
     dos.e_magic = pe.IMAGE_DOS_SIGNATURE;
     dos.e_lfanew = 64;
 
-    const nt: *pe.IMAGE_NT_HEADERS32 = @ptrCast(@alignCast(buf[64..].ptr));
+    const nt: *align(1) pe.IMAGE_NT_HEADERS32 = @ptrCast(buf[64..].ptr);
     nt.Signature = pe.IMAGE_NT_SIGNATURE;
     nt.FileHeader.Machine = 0x014C; // i386
     nt.FileHeader.NumberOfSections = sections;
@@ -26,9 +26,9 @@ fn buildImage(comptime sections: u16, comptime file_len: usize) [file_len]u8 {
     nt.OptionalHeader.Subsystem = pe.IMAGE_SUBSYSTEM_WINDOWS_GUI;
 
     for (0..sections) |i| {
-        const header: *pe.IMAGE_SECTION_HEADER = @ptrCast(@alignCast(
+        const header: *align(1) pe.IMAGE_SECTION_HEADER = @ptrCast(
             buf[64 + @sizeOf(pe.IMAGE_NT_HEADERS32) + i * @sizeOf(pe.IMAGE_SECTION_HEADER) ..].ptr,
-        ));
+        );
         @memcpy(&header.Name, ".text\x00\x00\x00");
         header.Misc.VirtualSize = 0x1000;
         header.VirtualAddress = 0x1000 * (i + 1);

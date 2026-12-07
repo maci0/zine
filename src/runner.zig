@@ -76,11 +76,14 @@ pub fn registerAllStubs(environment: *Environment, not_implemented_addr: usize) 
         // Add the default DLL directory next to the zine binary.
         if (std.process.executableDirPath(runtime.io(), &dll_path_buf)) |self_dir_len| {
             const self_dir = dll_path_buf[0..self_dir_len];
-            var buf: [std.fs.max_path_bytes]u8 = undefined;
-            const dll_dir = std.mem.print(&buf, "{s}/dll", .{self_dir}) catch |err| {
+            // Host path API, not a literal '/': the join must stay valid if
+            // a non-POSIX host is ever targeted, and join rejects a
+            // trailing separator instead of doubling it.
+            const dll_dir = std.fs.path.join(environment.allocator, &.{ self_dir, "dll" }) catch |err| {
                 log.warn("Cannot form the external-stub DLL directory from '{s}' ({t}); external stubs are then found only through paths the caller registers", .{ self_dir, err });
                 return;
             };
+            defer environment.allocator.free(dll_dir);
             try environment.registry.addSearchPath(dll_dir);
         } else |err| {
             log.warn("Cannot locate the executable directory for external stubs ({t}); external stubs are then found only through paths the caller registers", .{err});
