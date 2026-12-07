@@ -608,70 +608,15 @@ pub fn SetEnvironmentVariableA(lpName: usize, lpValue: usize) callconv(w32cc.WIN
     // The name may be cached from the inherited block; drop that copy before
     // the override below replaces it.
     @import("../msvcrt/process.zig").invalidateEnvCache(name);
+    const msvcrt = @import("../msvcrt.zig");
     // Win32 contract: lpValue == NULL deletes the variable.
     if (lpValue != 0) {
         const value = trace.c_span(lpValue);
         if (trace.enable_tracing) trace.print("KERNEL32: SetEnvironmentVariableA('{s}', '{s}')\n", .{ name, log.redactEnvValue(name, value) });
-
-        const msvcrt = @import("../msvcrt.zig");
-
-        // Update any existing override in place. Lookups elsewhere are
-        // case-insensitive, so matching by exact bytes only would let a
-        // differently-cased name coexist with the inherited entry and
-        // children would then see the stale inherited value first.
-        for (msvcrt.msvcrt_env_vars.items) |*v| {
-            if (std.ascii.eqlIgnoreCase(v.key, name)) {
-                if (v.deleted) {
-                    v.deleted = false;
-                    const val_dupe = std.heap.page_allocator.dupe(u8, value) catch return 0;
-                    v.val = val_dupe;
-                } else {
-                    const val_dupe = std.heap.page_allocator.dupe(u8, value) catch return 0;
-                    std.heap.page_allocator.free(v.val);
-                    v.val = val_dupe;
-                }
-                return 1;
-            }
-        }
-
-        const key_dupe = std.heap.page_allocator.dupe(u8, name) catch return 0;
-        errdefer std.heap.page_allocator.free(key_dupe);
-        const val_dupe = std.heap.page_allocator.dupe(u8, value) catch return 0;
-        errdefer std.heap.page_allocator.free(val_dupe);
-        // A delete empties the entry it used, so the name no longer matches it
-        // and this set would append a second one. Reclaim that entry instead:
-        // set/delete cycling costs one slot rather than one per cycle.
-        if (msvcrt.takeEnvTombstone(msvcrt.msvcrt_env_vars.items)) |slot| {
-            slot.* = .{ .key = key_dupe, .val = val_dupe };
-            return 1;
-        }
-        msvcrt.msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = val_dupe }) catch return 0;
-
-        return 1;
+        return if (msvcrt.setEnvVar(name, value)) 1 else 0;
     }
-
-    // Delete: record a tombstone so reads stop resolving to the inherited
-    // value and spawned children no longer receive the variable.
     if (trace.enable_tracing) trace.print("KERNEL32: SetEnvironmentVariableA('{s}', DELETE)\n", .{name});
-    const msvcrt = @import("../msvcrt.zig");
-    for (msvcrt.msvcrt_env_vars.items) |*v| {
-        if (!v.deleted and std.ascii.eqlIgnoreCase(v.key, name)) {
-            std.heap.page_allocator.free(v.val);
-            std.heap.page_allocator.free(v.key);
-            v.key = "";
-            v.val = "";
-            v.deleted = true;
-            return 1;
-        }
-    }
-    const key_dupe = std.heap.page_allocator.dupe(u8, name) catch return 0;
-    errdefer std.heap.page_allocator.free(key_dupe);
-    if (msvcrt.takeEnvTombstone(msvcrt.msvcrt_env_vars.items)) |slot| {
-        slot.* = .{ .key = key_dupe, .val = "", .deleted = true };
-        return 1;
-    }
-    msvcrt.msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = "", .deleted = true }) catch return 0;
-    return 1;
+    return if (msvcrt.setEnvVar(name, null)) 1 else 0;
 }
 
 /// Look up an environment variable by narrow name, returning a slice into the

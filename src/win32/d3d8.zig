@@ -722,76 +722,31 @@ fn device_CreatePixelShader(this: *IDirect3DDevice8, pFunction: usize, pHandle: 
 }
 
 // Typed no-ops for unimplemented device methods (stdcall must pop correct arg count)
-fn noop1(a: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
+fn noop1(_: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
-fn noop2(a: usize, b: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
+fn noop2(_: usize, _: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
-fn noop3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    _ = c;
+fn noop3(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
-fn noop4(a: usize, b: usize, c: usize, d: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
+fn noop4(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
-fn noop5(a: usize, b: usize, c: usize, d: usize, e: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
-    _ = e;
+fn noop5(_: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
-fn noop6(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
-    _ = e;
-    _ = f;
+fn noop6(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
-fn noop7(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
-    _ = e;
-    _ = f;
-    _ = g;
+fn noop7(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
-fn noop8(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
-    _ = e;
-    _ = f;
-    _ = g;
-    _ = h;
+fn noop8(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
-fn noop9(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize, i: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
-    _ = e;
-    _ = f;
-    _ = g;
-    _ = h;
-    _ = i;
+fn noop9(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
 

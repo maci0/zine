@@ -158,7 +158,6 @@ pub const LazyFlags = struct {
         return (@popCount(low_byte) & 1) == 0;
     }
 
-    /// Return the Direction Flag (DF) — O(1), no flag materialization needed.
     pub inline fn getDF(self: *const LazyFlags) bool {
         return self.df;
     }

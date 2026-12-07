@@ -351,9 +351,7 @@ fn ddraw_Dummy(this: *anyopaque) callconv(w32cc.WINAPI) i32 {
 }
 
 // Dummy stubs for different argument counts (stdcall requires callee cleanup)
-fn ddraw_Dum2(a: usize, b: usize) callconv(w32cc.WINAPI) i32 {
-    _ = a;
-    _ = b;
+fn ddraw_Dum2(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: Dummy2\n", .{});
     return w32.DD_OK;
 }
@@ -363,11 +361,7 @@ fn ddraw_Dum3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) i32 {
     return w32.DD_OK;
 }
 
-fn ddraw_Dum4(a: usize, b: usize, c: usize, d: usize) callconv(w32cc.WINAPI) i32 {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
+fn ddraw_Dum4(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: Dummy4\n", .{});
     return w32.DD_OK;
 }
