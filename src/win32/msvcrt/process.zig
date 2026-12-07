@@ -68,8 +68,27 @@ pub fn ensureGuestGlobals() u32 {
 
         gmem.write32(addr + g_timezone, @bitCast(msvcrt.msvcrt_timezone));
         gmem.write32(addr + g_daylight, @bitCast(msvcrt.msvcrt_daylight));
-        gmem.write32(addr + g_tzname, 0); // null ptrs for now
-        gmem.write32(addr + g_tzname + 4, 0);
+        // _tzname[0..1] point at copies of the host strings in the tail of
+        // the block that holds _pctype/_mbctype (offsets 857..2048), the
+        // same bytes initGuestIob's guestAlloc mirrors for the _iob buffers.
+        // Fall back to null only when no slot fits — the two defaults are
+        // 5 bytes each, so the first slot always has room in practice.
+        const tzname_slot: u32 = g_mbctype_array + 257;
+        if (msvcrt.msvcrt_tzname[0]) |tz0| {
+            if (msvcrt.msvcrt_tzname[1]) |tz1| {
+                const s0 = std.mem.span(@as([*:0]const u8, @ptrCast(tz0)));
+                const s1 = std.mem.span(@as([*:0]const u8, @ptrCast(tz1)));
+                if (tzname_slot + s0.len + 1 + s1.len + 1 <= guest_globals_size) {
+                    const base = addr - gmem.base_addr;
+                    @memcpy(gmem.base[base + tzname_slot ..][0..s0.len], s0);
+                    gmem.base[base + tzname_slot + s0.len] = 0;
+                    @memcpy(gmem.base[base + tzname_slot + s0.len + 1 ..][0..s1.len], s1);
+                    gmem.base[base + tzname_slot + s0.len + 1 + s1.len] = 0;
+                    gmem.write32(addr + g_tzname, addr + tzname_slot);
+                    gmem.write32(addr + g_tzname + 4, addr + tzname_slot + @as(u32, @intCast(s0.len)) + 1);
+                }
+            }
+        }
 
         gmem.write32(addr + g_adjust_fdiv, @bitCast(msvcrt.msvcrt_adjust_fdiv));
         gmem.write32(addr + g_mb_cur_max, @bitCast(msvcrt.msvcrt_mb_cur_max));
@@ -125,6 +144,16 @@ pub fn ensureGuestGlobals() u32 {
         else
             @as(u32, 0);
 
+        // Copy _tzname strings (host defaults are "UTC\0" — see msvcrt.zig).
+        const tzname0_off = if (msvcrt.msvcrt_tzname[0]) |tz|
+            copyStr(ptr, &str_cursor, @intFromPtr(tz), @intCast(block_size))
+        else
+            @as(u32, 0);
+        const tzname1_off = if (msvcrt.msvcrt_tzname[1]) |tz|
+            copyStr(ptr, &str_cursor, @intFromPtr(tz), @intCast(block_size))
+        else
+            @as(u32, 0);
+
         writeU32(ptr, g_argc, @bitCast(msvcrt.global_argc));
         // argv/envp: these are arrays of pointers. The pointers themselves
         // may be in low 4GB (from arena+mmap), just truncate for now.
@@ -145,10 +174,8 @@ pub fn ensureGuestGlobals() u32 {
 
         writeU32(ptr, g_timezone, @bitCast(msvcrt.msvcrt_timezone));
         writeU32(ptr, g_daylight, @bitCast(msvcrt.msvcrt_daylight));
-        // TZ strings are not mirrored into guest memory yet; _tzname stays
-        // null there (the host-side default is UTC, matching the zero bias).
-        writeU32(ptr, g_tzname, 0);
-        writeU32(ptr, g_tzname + 4, 0);
+        writeU32(ptr, g_tzname, if (tzname0_off != 0) addr + tzname0_off else 0);
+        writeU32(ptr, g_tzname + 4, if (tzname1_off != 0) addr + tzname1_off else 0);
 
         writeU32(ptr, g_adjust_fdiv, @bitCast(msvcrt.msvcrt_adjust_fdiv));
         writeU32(ptr, g_mb_cur_max, @bitCast(msvcrt.msvcrt_mb_cur_max));

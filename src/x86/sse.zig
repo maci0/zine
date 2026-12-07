@@ -607,7 +607,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
         0x0FF4 => execPmuludq(cpu, insn, pfx), // PMULUDQ
         0x0FF5 => execPmaddwd(cpu, insn, pfx), // PMADDWD
         0x0FF6 => execPsadbw(cpu, insn, pfx), // PSADBW
-        0x0FF7 => {}, // MASKMOVDQU — NOP for now
+        0x0FF7 => execMaskmov(cpu, insn, pfx), // MASKMOVDQU/MASKMOVQ
         0x0FF8 => execIntBin(cpu, insn, pfx, 1, .sub), // PSUBB
         0x0FF9 => execIntBin(cpu, insn, pfx, 2, .sub), // PSUBW
         0x0FFA => execIntBin(cpu, insn, pfx, 4, .sub), // PSUBD
@@ -633,8 +633,11 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             }
         },
 
-        // --- SSE NOP/stub opcodes ---
-        0x0FD0, 0x0FF0 => {}, // ADDSUBPD/LDDQU — SSE3 stubs
+        0x0FD0 => execAddsub(cpu, insn, pfx), // ADDSUBPD/ADDSUBPS
+        0x0FF0 => { // LDDQU xmm, m128 — unaligned load, like MOVUPS (0F10 .none)
+            const dst = getRegIdx(insn, 0);
+            cpu.xmm[dst] = readXmm128(cpu, insn, 1);
+        },
 
         else => {
             log.warn("sse: unhandled opcode 0x{X:0>4} (pfx={s})", .{ insn.opcode, @tagName(pfx) });
@@ -1196,6 +1199,42 @@ fn execPmaddwd(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
     }
 }
 
+/// ADDSUBPD (66 0F D0) / ADDSUBPS (F2 0F D0): even lanes dst+src, odd lanes
+/// dst-src — the alternating pair the `.add`/`.sub` arms of execBinFloat use.
+fn execAddsub(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
+    const dst = getRegIdx(insn, 0);
+    if (pfx == .pF2) { // ADDSUBPS
+        const a = cpu.getXmmF32(dst);
+        const b: [4]f32 = @bitCast(readXmm128(cpu, insn, 1));
+        cpu.setXmmF32(dst, .{ a[0] + b[0], a[1] - b[1], a[2] + b[2], a[3] - b[3] });
+    } else { // ADDSUBPD
+        const a = cpu.getXmmF64(dst);
+        const b: [2]f64 = @bitCast(readXmm128(cpu, insn, 1));
+        cpu.setXmmF64(dst, .{ a[0] + b[0], a[1] - b[1] });
+    }
+}
+
+/// MASKMOVDQU (66 0F F7) / MASKMOVQ (0F F7): store to DS:EDI each byte of
+/// src where the matching mask byte's sign bit is set. Source is the ModRM
+/// reg operand (op0), mask is the r/m operand (op1). EDI resolves through
+/// mem_seg like the string ops in execute.zig resolve theirs.
+fn execMaskmov(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
+    const addr = cpu.resolveSegmentAddress(insn.mem_seg, cpu.edi);
+    if (pfx == .p66) {
+        const src: [16]u8 = @bitCast(cpu.xmm[getRegIdx(insn, 0)]);
+        const mask: [16]u8 = @bitCast(readXmm128(cpu, insn, 1));
+        for (0..16) |i| {
+            if (mask[i] & 0x80 != 0) cpu.memory.write8(addr +% @as(u32, @intCast(i)), src[i]);
+        }
+    } else {
+        const src: [8]u8 = @bitCast(cpu.getMmx(getRegIdx(insn, 0)));
+        const mask: [8]u8 = @bitCast(readXmm64(cpu, insn, 1));
+        for (0..8) |i| {
+            if (mask[i] & 0x80 != 0) cpu.memory.write8(addr +% @as(u32, @intCast(i)), src[i]);
+        }
+    }
+}
+
 fn execPsadbw(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
     const dst = getRegIdx(insn, 0);
     if (pfx == .p66) {
@@ -1327,6 +1366,96 @@ test "CVTPI2PS converts both packed MMX i32 lanes and leaves the high lanes" {
     try testing.expectEqual(@as(f32, 7.0), r[1]);
     try testing.expectEqual(@as(f32, 3.5), r[2]);
     try testing.expectEqual(@as(f32, -1.25), r[3]);
+}
+
+test "MASKMOVDQU stores only mask-sign bytes to EDI and LDDQU loads unaligned" {
+    var cpu = Cpu{ .memory = undefined };
+    var mem: [64]u8 = @splat(0xEE);
+    cpu.memory = .{ .base = &mem };
+    cpu.edi = 4;
+    // MASKMOVDQU xmm1, xmm2 (66 0F F7): src=op0 reg 1, mask=op1 reg 2.
+    const mm = &decoder.Instruction{
+        .opcode = 0x0FF7,
+        .length = 4,
+        .has_modrm = true,
+        .operand_size_override = true,
+        .op0_kind = .reg,
+        .op0_reg = 1,
+        .op1_kind = .reg,
+        .op1_reg = 2,
+    };
+    cpu.xmm[1] = @bitCast([16]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 });
+    cpu.xmm[2] = @bitCast([16]u8{ 0x80, 0, 0xFF, 0, 0x80, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0, 0x80 });
+    execute(&cpu, mm, 0);
+    try testing.expectEqual(@as(u8, 1), mem[4]);
+    try testing.expectEqual(@as(u8, 0xEE), mem[5]);
+    try testing.expectEqual(@as(u8, 3), mem[6]);
+    try testing.expectEqual(@as(u8, 0xEE), mem[7]);
+    try testing.expectEqual(@as(u8, 5), mem[8]);
+    try testing.expectEqual(@as(u8, 0xEE), mem[9]);
+    try testing.expectEqual(@as(u8, 0xEE), mem[10]);
+    try testing.expectEqual(@as(u8, 8), mem[11]);
+    try testing.expectEqual(@as(u8, 16), mem[19]);
+
+    // LDDQU xmm0, m128 at odd address 5 (F2 0F F0): unaligned load via read128.
+    @memset(&mem, 0);
+    @memcpy(mem[5..9], "abcd");
+    const lddqu = &decoder.Instruction{
+        .opcode = 0x0FF0,
+        .length = 5,
+        .has_modrm = true,
+        .repne = true,
+        .op0_kind = .reg,
+        .op0_reg = 0,
+        .op1_kind = .mem,
+        .op1_reg = 0,
+        .mem_base = 0xF,
+        .mem_disp = 5,
+    };
+    execute(&cpu, lddqu, 0);
+    const loaded: [16]u8 = @bitCast(cpu.xmm[0]);
+    try testing.expectEqualSlices(u8, "abcd", loaded[0..4]);
+}
+
+test "ADDSUBPS/ADDSUBPD alternate add and sub per lane" {
+    var cpu = Cpu{ .memory = undefined };
+    var mem: [64]u8 = @splat(0);
+    cpu.memory = .{ .base = &mem };
+    cpu.xmm[0] = @bitCast([4]f32{ 10, 10, 10, 10 });
+    cpu.xmm[1] = @bitCast([4]f32{ 1, 2, 3, 4 });
+    const ps = &decoder.Instruction{
+        .opcode = 0x0FD0,
+        .length = 4,
+        .has_modrm = true,
+        .repne = true,
+        .op0_kind = .reg,
+        .op0_reg = 0,
+        .op1_kind = .reg,
+        .op1_reg = 1,
+    };
+    execute(&cpu, ps, 0);
+    const r: [4]f32 = @bitCast(cpu.xmm[0]);
+    try testing.expectEqual(@as(f32, 11), r[0]);
+    try testing.expectEqual(@as(f32, 8), r[1]);
+    try testing.expectEqual(@as(f32, 13), r[2]);
+    try testing.expectEqual(@as(f32, 6), r[3]);
+
+    cpu.xmm[0] = @bitCast([2]f64{ 10, 10 });
+    cpu.xmm[1] = @bitCast([2]f64{ 1, 2 });
+    const pd = &decoder.Instruction{
+        .opcode = 0x0FD0,
+        .length = 5,
+        .has_modrm = true,
+        .operand_size_override = true,
+        .op0_kind = .reg,
+        .op0_reg = 0,
+        .op1_kind = .reg,
+        .op1_reg = 1,
+    };
+    execute(&cpu, pd, 0);
+    const d: [2]f64 = @bitCast(cpu.xmm[0]);
+    try testing.expectEqual(@as(f64, 11), d[0]);
+    try testing.expectEqual(@as(f64, 8), d[1]);
 }
 
 test "CVTPS2PI rounds and CVTTPS2PI truncates the two low lanes into MMX" {
