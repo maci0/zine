@@ -17,6 +17,7 @@
 | [DX_VTABLES.md](DX_VTABLES.md) | DirectX COM vtable layouts |
 | [THREAT_MODEL.md](THREAT_MODEL.md) | Attack surface, trust boundaries, risks |
 | [phase0-audit-results.md](phase0-audit-results.md) | Historical phase 0 codebase audit (dated, not current) |
+| [zig-0.17-migration.md](zig-0.17-migration.md) | Zig 0.17.0/0.17.1 migration audit and verification results (dated) |
 
 Plan documents (`FLTK_PLAN.md`, `WASM_PLAN.md`, `cross-boundary-data-design.md`,
 `JIT.md`) mix shipped work with remaining work. Read their status lines and
