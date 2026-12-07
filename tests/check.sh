@@ -410,26 +410,40 @@ check_web() {
         printf 'check_web: no tracked scripts found, so nothing was checked\n' >&2
         return 1
     fi
-    local objdir=".scratch/web-check" html_count=0 inline_count=0
+    local objdir=".scratch/web-check" html_count=0 inline_count=0 inline_expected=0
     mkdir -p "$objdir"
     rm -f "$objdir"/*.js
+    # Basenames only would collide: two pages in different directories with
+    # inline blocks would stage under one name, the later overwriting the
+    # earlier, and the count below would still pass on the survivors. Number
+    # each staged file by its position in the tracked list instead.
+    local html_index=0
     while IFS= read -r script; do
         html_count=$((html_count + 1))
-        if ! python3 - "$script" "$objdir" <<'PYEOF'
+        html_index=$((html_index + 1))
+        local blocks
+        if ! blocks=$(python3 - "$script" "$objdir" "$html_index" <<'PYEOF'
 import re, sys, os
 html = open(sys.argv[1]).read()
 outdir = sys.argv[2]
+index = sys.argv[3]
 blocks = re.findall(r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>", html, re.S | re.I)
-base = os.path.basename(sys.argv[1]).removesuffix(".html")
 for i, body in enumerate(blocks):
-    open(os.path.join(outdir, "%s-inline-%d.js" % (base, i)), "w").write(body + "\n")
+    open(os.path.join(outdir, "%s-inline-%d.js" % (index, i)), "w").write(body + "\n")
 print(len(blocks))
 PYEOF
+        )
         then
             printf 'check_web: extracting inline scripts from %s failed\n' "$script" >&2
             rm -f "$objdir"/*.js
             return 1
         fi
+        if [[ ! "$blocks" =~ ^[0-9]+$ ]]; then
+            printf 'check_web: extracting inline scripts from %s printed no block count\n' "$script" >&2
+            rm -f "$objdir"/*.js
+            return 1
+        fi
+        inline_expected=$((inline_expected + blocks))
     done < <(git ls-files '*.html')
     if ((html_count == 0)); then
         printf 'check_web: no tracked HTML found, so no inline scripts were checked\n' >&2
@@ -447,6 +461,10 @@ PYEOF
     done
     rm -f "$objdir"/*.js
     rmdir "$objdir" 2>/dev/null || true
+    if ((inline_count != inline_expected)); then
+        printf 'check_web: staged %d of %d inline script(s) from tracked HTML, so some were not checked\n' "$inline_count" "$inline_expected" >&2
+        return 1
+    fi
     if ((inline_count == 0)); then
         printf 'check_web: no inline scripts found in tracked HTML, so nothing was checked\n' >&2
         return 1
@@ -499,17 +517,38 @@ check_scripts() {
         return 1
     fi
     mkdir -p .scratch/check-scripts
-    if ! python3 - tests/test_msvc_cli.sh .scratch/check-scripts <<'PYEOF'
+    rm -f .scratch/check-scripts/*.py
+    # The count printed is every `cat > *.py` heredoc header in the script,
+    # extracted or not; the compile loop below must stage that many files.
+    # Matching the ws_* names and *_EOF delimiters only would let a renamed
+    # client, or a body holding a line like AWS_X_EOF, pass unchecked while
+    # this step still reports the rest as covered. Capture the actual
+    # delimiter and require every header to yield one extracted file.
+    local found_msgs
+    if ! found_msgs=$(python3 - tests/test_msvc_cli.sh .scratch/check-scripts <<'PYEOF'
 import os, re, sys
 src = open(sys.argv[1]).read()
 outdir = sys.argv[2]
-found = re.findall(r"cat > (ws_[A-Za-z0-9_]+\.py) <<'[^']+'\n(.*?)\n[A-Z_]+_EOF\n", src, re.S)
-for name, body in found:
-    open(os.path.join(outdir, name), "w").write(body + "\n")
-print(len(found))
+headers = re.findall(r"^cat > ([A-Za-z0-9_./-]+\.py) <<'([^']+)'[ \t]*$", src, re.M)
+found = []
+for name, delim in headers:
+    body = re.search(r"^cat > %s <<'%s'[ \t]*\n(.*?)\n%s[ \t]*$" % (re.escape(name), re.escape(delim), re.escape(delim)), src, re.S | re.M)
+    if body is None:
+        print("no terminating %s for %s" % (delim, name))
+        continue
+    found.append(name)
+    open(os.path.join(outdir, name), "w").write(body.group(1) + "\n")
+print("%d/%d" % (len(found), len(headers)))
 PYEOF
+    )
     then
         printf 'check_scripts: extracting the inline Python clients failed\n' >&2
+        rm -rf .scratch/check-scripts
+        return 1
+    fi
+    local extracted="${found_msgs##*$'\n'}"
+    if [[ "$extracted" != */* || "${extracted%/*}" != "${extracted#*/}" ]]; then
+        printf 'check_scripts: extracting the inline Python clients from tests/test_msvc_cli.sh failed:\n%s\n' "$found_msgs" >&2
         rm -rf .scratch/check-scripts
         return 1
     fi
@@ -528,6 +567,10 @@ PYEOF
     rm -rf .scratch/check-scripts
     if ((count == 0)); then
         printf 'check_scripts: no inline Python clients found in tests/test_msvc_cli.sh, so nothing was checked\n' >&2
+        return 1
+    fi
+    if ((count != ${extracted#*/})); then
+        printf 'check_scripts: staged %d of %s inline Python client(s) from tests/test_msvc_cli.sh, so some were not compile-checked\n' "$count" "${extracted#*/}" >&2
         return 1
     fi
     # Strict parsers: safe_load / plain json.load silently keep the last
@@ -866,10 +909,33 @@ fi
 pos=0
 gate_start=$SECONDS
 step_times=()
+current_step='' current_command='' current_start=0
+# A cancelled run (the job's concurrency group, a timeout, SIGINT) kills this
+# script mid-step: without a record the summary loses the step times already
+# collected, the very evidence a slow or flaky step leaves behind. Trapping
+# TERM/INT appends them before exiting; the trap is cleared where a step
+# exits normally below so a passing run is not recorded twice.
+record_interrupted() {
+    local elapsed=$((SECONDS - current_start))
+    printf 'INTERRUPTED: %s: %s (after %ss)\n' "$current_step" "$current_command" "$elapsed" >&2
+    step_times+=("$current_step $elapsed INTERRUPTED")
+    printf 'step times (seconds): %s\n' "${step_times[*]}" >&2
+    printf 'total: %ss\n' "$((SECONDS - gate_start))" >&2
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+        {
+            printf 'INTERRUPTED step: %s (%ss)\n' "$current_step" "$elapsed"
+            printf 'gate step times (seconds): %s\n' "${step_times[*]}"
+            printf 'gate total so far: %ss\n' "$((SECONDS - gate_start))"
+        } >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+    fi
+    exit 130
+}
+trap record_interrupted INT TERM
 for i in "${run_indices[@]}"; do
     pos=$((pos + 1))
     printf '\n== %s: %s\n' "${step_names[$i]}" "${step_commands[$i]}"
     start=$SECONDS
+    current_step="${step_names[$i]}" current_command="${step_commands[$i]}" current_start=$start
     # The `if !` suspends errexit for the whole command, including the body of
     # a step function it calls and including a `set -e` in that body, so a step
     # made of more than one command has to collect its own status: without that,
@@ -912,12 +978,14 @@ for i in "${run_indices[@]}"; do
         if ((${#remaining[@]} > 0)); then
             printf 'skipped (not run because %s failed): %s\n' "${step_names[$i]}" "${remaining[*]}" >&2
         fi
+        trap - INT TERM
         exit 1
     fi
     step_times+=("${step_names[$i]} $((SECONDS - start))")
     printf '== %s: ok (%ss)\n' "${step_names[$i]}" "$((SECONDS - start))"
 done
 
+trap - INT TERM
 printf '\nstep times (seconds): %s\n' "${step_times[*]}"
 printf 'total: %ss\n' "$((SECONDS - gate_start))"
 # Keep the durations where a later run can be compared: in CI the step

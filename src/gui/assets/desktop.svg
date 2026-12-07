@@ -1,7 +1,7 @@
 <svg viewBox="0 0 24 24" width="24" height="24" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">
   <!-- Monitor and stand in the Win2K bevel model. Colors must match the sys
        tokens in win2k.css: desktop, dk-shadow, shadow, hilight, face. The
-       green bar on the screen is --zine-accent, as in favicon/exe/gb.svg. -->
+       green bar on the screen is the zine-accent var, as in favicon/exe/gb.svg. -->
   <rect x="2" y="2" width="20" height="15" fill="#3A6EA5" stroke="#404040" stroke-width="1"/>
   <rect x="3" y="3" width="18" height="11" fill="#0A246A"/>
   <rect x="3" y="3" width="18" height="1" fill="#2F5D8A"/>
