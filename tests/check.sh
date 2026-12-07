@@ -258,9 +258,12 @@ check_shell() {
         [[ -f "$block" ]] || continue
         found=$((found + 1))
         # GITHUB_OUTPUT and RUNNER_OS are provided by the runner, not the
-        # script, so shellcheck is told where they come from.
-        printf '#!/usr/bin/env bash\nset -euo pipefail\n' | cat - "$block" >"$block.checked"
-        shellcheck -x -e SC2154 "$block.checked" || status=1
+        # script, so they are declared in the checked preamble instead of
+        # excluding SC2154 wholesale: a misspelled runner variable in a
+        # block then still fails, while the runner's own variables pass.
+        # shellcheck disable=SC2016  # the ${...:-} text goes into the checked file verbatim, not expanded here
+        printf '#!/usr/bin/env bash\nset -euo pipefail\nGITHUB_OUTPUT=${GITHUB_OUTPUT:-}\nRUNNER_OS=${RUNNER_OS:-}\n' | cat - "$block" >"$block.checked"
+        shellcheck -x "$block.checked" || status=1
         rm -f "$block.checked"
     done
     if ((found != count)); then
@@ -413,8 +416,46 @@ PYEOF
         printf 'check_scripts: no inline Python clients found in tests/test_msvc_cli.sh, so nothing was checked\n' >&2
         return 1
     fi
-    python3 -c 'import yaml; yaml.safe_load(open(".github/workflows/ci.yml"))' || status=1
-    python3 -c 'import json; json.load(open("src/gui/menu.json"))' || status=1
+    # Strict parsers: safe_load / plain json.load silently keep the last
+    # value when a key repeats, so a duplicated step name or env key in
+    # the workflow (or a duplicated menu entry) would parse clean and the
+    # earlier definition would vanish unnoticed. Reject duplicates here.
+    if ! python3 - <<'PYEOF'
+import json, yaml
+
+class StrictLoader(yaml.SafeLoader):
+    pass
+
+def _construct_mapping(loader, node):
+    seen = {}
+    for key_node, _value_node in node.value:
+        key = loader.construct_object(key_node, deep=True)
+        try:
+            duplicate = key in seen
+        except TypeError:
+            duplicate = False
+        if duplicate:
+            raise ValueError("duplicate key %r at line %d" % (key, key_node.start_mark.line + 1))
+        seen[key] = True
+    return yaml.SafeLoader.construct_mapping(loader, node)
+
+StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
+yaml.load(open(".github/workflows/ci.yml"), Loader=StrictLoader)
+
+def _no_duplicates(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate key %r" % (key,))
+        obj[key] = value
+    return obj
+
+json.load(open("src/gui/menu.json"), object_pairs_hook=_no_duplicates)
+PYEOF
+    then
+        printf 'check_scripts: the workflow or menu JSON failed to parse (duplicate keys included)\n' >&2
+        status=1
+    fi
     ((status == 0)) || return 1
     printf 'check_scripts: %d inline Python client(s) compile and the workflow and menu JSON parse\n' "$count"
 }
