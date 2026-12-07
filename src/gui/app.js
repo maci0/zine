@@ -205,6 +205,10 @@ function makeDraggable(titlebar, windowElement) {
     let dragId = null;
     let dragOffsetX = 0;
     let dragOffsetY = 0;
+    // Width the clamp needs on every move. Read on pointerdown, not per
+    // move: a move handler that reads layout after writing style pays a
+    // synchronous layout per event, and the size cannot change mid-drag.
+    let dragWidth = 0;
 
     // Pointer events: a finger drag fires no mousemove.
     titlebar.addEventListener('pointerdown', (e) => {
@@ -213,6 +217,7 @@ function makeDraggable(titlebar, windowElement) {
         dragId = e.pointerId;
 
         const rect = windowElement.getBoundingClientRect();
+        dragWidth = rect.width;
         windowElement.style.transform = 'none';
         windowElement.style.left = rect.left + 'px';
         windowElement.style.top = rect.top + 'px';
@@ -224,8 +229,7 @@ function makeDraggable(titlebar, windowElement) {
 
     document.addEventListener('pointermove', (e) => {
         if (dragId === null || e.pointerId !== dragId) return;
-        const rect = windowElement.getBoundingClientRect();
-        const pos = clampWindowPosition(e.clientX - dragOffsetX, e.clientY - dragOffsetY, rect.width);
+        const pos = clampWindowPosition(e.clientX - dragOffsetX, e.clientY - dragOffsetY, dragWidth);
         windowElement.style.left = pos.x + 'px';
         windowElement.style.top = pos.y + 'px';
     });
@@ -239,9 +243,10 @@ makeDraggable(gid('main-titlebar'), mainWindow);
 makeDraggable(gid('dialog-titlebar'), dialogOverlay);
 
 /** Fit canvas into game-container preserving aspect ratio */
-function fitCanvasToContainer() {
-    canvas.style.width = '0';
-    canvas.style.height = '0';
+function fitCanvasNow() {
+    // Read the container before writing the canvas. The old zero-size write
+    // first forced the read to measure an emptied canvas, and flashed a
+    // collapsed frame.
     const container = gid('game-container');
     const maxW = container.clientWidth - 4;
     const maxH = container.clientHeight - 4;
@@ -254,6 +259,24 @@ function fitCanvasToContainer() {
     const h = Math.round(gameH * scale);
     canvas.style.width = w + 'px';
     canvas.style.height = h + 'px';
+}
+
+// Pointermove and resize fire faster than a frame, and every pass read two
+// layout sizes after invalidating them. One fit per frame carries the same
+// final size; a caller that reads the canvas size right after must flush.
+let fitQueued = false;
+function fitCanvasToContainer() {
+    if (fitQueued) return;
+    fitQueued = true;
+    requestAnimationFrame(() => {
+        fitQueued = false;
+        fitCanvasNow();
+    });
+}
+function flushFitCanvas() {
+    if (!fitQueued) return;
+    fitQueued = false;
+    fitCanvasNow();
 }
 
 (function() {
@@ -320,6 +343,9 @@ function fitCanvasToContainer() {
     const endResize = (e) => {
         if (resizeId === null || e.pointerId !== resizeId) return;
         resizeId = null;
+        // The last coalesced fit may still be queued; apply it now so the
+        // size sent to the guest is the size on screen.
+        flushFitCanvas();
         const cw = parseInt(canvas.style.width) || canvas.width;
         const ch = parseInt(canvas.style.height) || canvas.height;
         if (cw > 0 && ch > 0) sendWmSize(cw, ch, 0);
@@ -511,7 +537,8 @@ function maximizeWindow() {
         isMaximized = true;
 
         requestAnimationFrame(() => {
-            fitCanvasToContainer();
+            // Already inside a frame: fit synchronously, then read it back.
+            fitCanvasNow();
             const cw = parseInt(canvas.style.width) || canvas.width;
             const ch = parseInt(canvas.style.height) || canvas.height;
             if (cw > 0 && ch > 0) sendWmSize(cw, ch, 2);
@@ -1436,8 +1463,12 @@ function connect() {
                     // Fit the new resolution into the window that is open
                     // instead of pinning the guest's pixel size on it: a
                     // 1024-wide guest on a phone viewport would push the
-                    // window's right edge off-screen with no way back.
-                    fitCanvasToContainer();
+                    // window's right edge off-screen with no way back. The
+                    // coalesced fit runs this frame; run it now so an
+                    // empty container falls back to the pixel size below
+                    // in the same turn instead of a frame later.
+                    flushFitCanvas();
+                    fitCanvasNow();
                     if (!canvas.style.width || canvas.style.width === '0px') {
                         canvas.style.width = currentRenderWidth + 'px';
                         canvas.style.height = currentRenderHeight + 'px';
@@ -2769,20 +2800,29 @@ function connect() {
     };
 }
 
+// Resize fires per pointer step while a window is dragged; coalesce to one
+// pass per frame, as the canvas fits above. The dialog width is a write of
+// the same value, so only the maximized send needs the frame.
+let resizeQueued = false;
 window.addEventListener('resize', () => {
-    if (dialogPreferredWidth > 0) {
-        setDialogWidth(dialogPreferredWidth);
-    }
-    if (isMaximized) {
-        const container = gid('game-container');
-        const cw = container.clientWidth - 4;
-        const ch = container.clientHeight - 4;
-        if (cw > 0 && ch > 0) {
-            canvas.style.width = cw + 'px';
-            canvas.style.height = ch + 'px';
-            sendWmSize(cw, ch, 2);
+    if (resizeQueued) return;
+    resizeQueued = true;
+    requestAnimationFrame(() => {
+        resizeQueued = false;
+        if (dialogPreferredWidth > 0) {
+            setDialogWidth(dialogPreferredWidth);
         }
-    }
+        if (isMaximized) {
+            const container = gid('game-container');
+            const cw = container.clientWidth - 4;
+            const ch = container.clientHeight - 4;
+            if (cw > 0 && ch > 0) {
+                canvas.style.width = cw + 'px';
+                canvas.style.height = ch + 'px';
+                sendWmSize(cw, ch, 2);
+            }
+        }
+    });
 });
 
 // Keystrokes aimed at a dialog control belong to that control, not the guest.
@@ -2843,27 +2883,28 @@ canvas.addEventListener('mouseup', (e) => {
 
 // One pending mousemove per animation frame: browsers fire these faster
 // than a display refresh, and every send forced a getBoundingClientRect
-// (layout) plus a socket write for a position the next event replaced.
+// (layout) plus a socket write for a position the next event replaced. The
+// client point is kept raw and converted inside the frame, so replaced
+// events never pay the layout read either.
 let pendingMove = null;
 let movePaintQueued = false;
-function queueMousemove(x, y, button) {
-    pendingMove = { x, y, button };
+function queueMousemove(clientX, clientY, button) {
+    pendingMove = { x: clientX, y: clientY, button };
     if (movePaintQueued) return;
     movePaintQueued = true;
     requestAnimationFrame(() => {
         movePaintQueued = false;
         const move = pendingMove;
         pendingMove = null;
-        if (move && ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'mousemove', x: move.x, y: move.y, button: move.button }));
-        }
+        if (!move || !ws || ws.readyState !== WebSocket.OPEN) return;
+        const c = getCanvasCoords(move);
+        ws.send(JSON.stringify({ type: 'mousemove', x: c.x, y: c.y, button: move.button }));
     });
 }
 
 canvas.addEventListener('mousemove', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN) {
-        const c = getCanvasCoords(e);
-        queueMousemove(c.x, c.y, e.button);
+        queueMousemove(e.clientX, e.clientY, e.button);
     }
 });
 
@@ -2910,8 +2951,8 @@ canvas.addEventListener('touchend', (e) => {
 
 canvas.addEventListener('touchmove', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN && e.touches.length > 0) {
-        const c = getTouchCanvasCoords(e.touches[0]);
-        queueMousemove(c.x, c.y, 0);
+        const t = e.touches[0];
+        queueMousemove(t.clientX, t.clientY, 0);
     }
     e.preventDefault();
 }, { passive: false });
