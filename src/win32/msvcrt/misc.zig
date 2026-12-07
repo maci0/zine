@@ -7,10 +7,6 @@ const ansi = @import("../ansi.zig");
 /// Miscellaneous MSVCRT stubs: rand/srand, qsort, bsearch, errno,
 /// setlocale, abs, and generic no-op/ignore stubs.
 /// Implementation status: Partially implemented
-pub fn log_call(comptime name: []const u8) void {
-    if (trace.enable_tracing) trace.print("MSVCRT: {s}\n", .{name});
-}
-
 var rand_seed: u32 = 1;
 
 /// The LCG step is `seed * 214013 + 2531011`, a read-modify-write on

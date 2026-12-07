@@ -56,18 +56,15 @@ pub fn environ() std.process.Environ {
     return environ_instance;
 }
 
-/// Exit status for a CLI that could not write its own output to stdout (a
-/// closed pipe, a full device). Separate from the usage-error status 2.
-pub const cli_write_failure_status: u8 = 1;
-
 /// Writes emulator-owned output (help, version) to stdout. A failed write is
 /// reported on stderr and ends the process: help and version text are the
 /// entire result of a successful run, so a partial write is a failure the
 /// caller cannot recover from. Guest output is not routed through here.
+/// Exit status 1 on failure, separate from the usage-error status 2.
 pub fn writeCliOut(bytes: []const u8) void {
     std.Io.File.stdout().writeStreamingAll(io(), bytes) catch {
         std.debug.print("Error: failed to write to stdout.\n", .{});
-        std.process.exit(cli_write_failure_status);
+        std.process.exit(1);
     };
 }
 
@@ -216,7 +213,7 @@ pub fn monoMilliTimestamp() i64 {
 /// share this clock with the message pump's `monoMilliTimestamp` readings:
 /// the two diff `last_fire`, and a split source makes that delta the host's
 /// boot offset instead of the elapsed time.
-pub fn hostMonoMilliTimestamp() i64 {
+fn hostMonoMilliTimestamp() i64 {
     if (comptime @import("builtin").target.os.tag == .linux) {
         var ts: std.os.linux.timespec = .{ .sec = 0, .nsec = 0 };
         _ = std.os.linux.clock_gettime(std.os.linux.CLOCK.MONOTONIC, &ts);
@@ -256,10 +253,13 @@ pub const Condition = struct {
         m.lock();
     }
     pub fn signal(self: *Condition) void {
+        // `signal` and `broadcast` are this one op: waiters re-check their
+        // predicate under the mutex, so waking every epoch waiter is correct
+        // for both. Kept as two names because callers speak Win32 events.
         _ = self.epoch.fetchAdd(1, .release);
     }
     pub fn broadcast(self: *Condition) void {
-        _ = self.epoch.fetchAdd(1, .release);
+        self.signal();
     }
 };
 

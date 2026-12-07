@@ -13,8 +13,6 @@ pub const IMAGE_NT_SIGNATURE = 0x00004550;
 
 /// Windows GUI subsystem.
 pub const IMAGE_SUBSYSTEM_WINDOWS_GUI = 2;
-/// Windows CUI (console) subsystem.
-pub const IMAGE_SUBSYSTEM_WINDOWS_CUI = 3;
 
 /// Section contains executable code.
 pub const IMAGE_SCN_CNT_CODE = 0x00000020;
@@ -25,26 +23,8 @@ pub const IMAGE_DIRECTORY_ENTRY_EXPORT = 0;
 pub const IMAGE_DIRECTORY_ENTRY_IMPORT = 1;
 /// Index of the Resource Directory in the Data Directory.
 pub const IMAGE_DIRECTORY_ENTRY_RESOURCE = 2;
-/// Index of the Exception Directory in the Data Directory.
-pub const IMAGE_DIRECTORY_ENTRY_EXCEPTION = 3;
-/// Index of the Security Directory in the Data Directory.
-pub const IMAGE_DIRECTORY_ENTRY_SECURITY = 4;
 /// Index of the Base Relocation Table in the Data Directory.
 pub const IMAGE_DIRECTORY_ENTRY_BASERELOC = 5;
-/// Index of the Debug Directory in the Data Directory.
-pub const IMAGE_DIRECTORY_ENTRY_DEBUG = 6;
-/// Index of the Architecture Specific Data in the Data Directory.
-pub const IMAGE_DIRECTORY_ENTRY_ARCHITECTURE = 7;
-/// Index of the Global Pointer Register in the Data Directory.
-pub const IMAGE_DIRECTORY_ENTRY_GLOBALPTR = 8;
-/// Index of the Thread Local Storage Directory in the Data Directory.
-pub const IMAGE_DIRECTORY_ENTRY_TLS = 9;
-/// Index of the Load Configuration Directory in the Data Directory.
-pub const IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG = 10;
-/// Index of the Bound Import Directory in the Data Directory.
-pub const IMAGE_DIRECTORY_ENTRY_BOUND_IMPORT = 11;
-/// Index of the Import Address Table in the Data Directory.
-pub const IMAGE_DIRECTORY_ENTRY_IAT = 12;
 
 /// Standard MS-DOS header.
 pub const IMAGE_DOS_HEADER = extern struct {
