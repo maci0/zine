@@ -21,6 +21,7 @@ const ERROR_DISK_FULL = 112;
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_ACCESS_DENIED = 5;
+const ERROR_FILE_EXISTS = 80;
 
 /// Narrow a guest wide string to the CP1252 bytes its `A` twin takes, leaving
 /// room for the terminator. Truncating each code unit to its low byte instead
@@ -187,7 +188,13 @@ pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32
     const O_TRUNC = posix_fs.O_TRUNC;
 
     if (dwCreationDisposition == w32.CREATE_NEW or dwCreationDisposition == w32.CREATE_ALWAYS or dwCreationDisposition == w32.OPEN_ALWAYS or dwCreationDisposition == w32.TRUNCATE_EXISTING) {
-        var flags: u32 = O_CREAT | O_RDWR;
+        var flags: u32 = O_RDWR;
+        // CREATE_NEW is the guest's create-only-if-absent guard (O_EXCL):
+        // a rerun must fail with ERROR_FILE_EXISTS instead of reopening the
+        // first run's file for a second writer. TRUNCATE_EXISTING never
+        // creates: O_TRUNC without O_CREAT below.
+        if (dwCreationDisposition != w32.TRUNCATE_EXISTING) flags |= O_CREAT;
+        if (dwCreationDisposition == w32.CREATE_NEW) flags |= posix_fs.O_EXCL;
         if (dwCreationDisposition == w32.CREATE_ALWAYS or dwCreationDisposition == w32.TRUNCATE_EXISTING) flags |= O_TRUNC;
 
         var rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), flags, 0o666);
@@ -197,6 +204,16 @@ pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32
         }
         if (rc >= 0) return @as(usize, @intCast(rc));
 
+        // Name the refusal: CREATE_NEW over an existing file is
+        // ERROR_FILE_EXISTS, TRUNCATE_EXISTING of a missing one is
+        // ERROR_FILE_NOT_FOUND, anything else keeps the open's own failure.
+        if (dwCreationDisposition == w32.CREATE_NEW and fileExistsPosix(fixed_path[0..len])) {
+            kernel32_error.SetLastError(ERROR_FILE_EXISTS);
+        } else if (dwCreationDisposition == w32.TRUNCATE_EXISTING and !fileExistsPosix(fixed_path[0..len])) {
+            kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
+        } else {
+            kernel32_error.SetLastError(ERROR_PATH_NOT_FOUND);
+        }
         if (trace.enable_tracing) trace.print("  -> createFile failed\n", .{});
     } else {
         // Try original name RDWR
@@ -623,25 +640,33 @@ pub fn GetTempFileNameA(lpPathName: usize, lpPrefixString: usize, uUnique: u32, 
     if (lpTempFileName != 0) {
         // lpTempFileName is a guest VA (usize param) — translate before writing.
         const buf = @as([*]u8, @ptrFromInt(trace.addr(lpTempFileName)));
-        temp_counter += 1;
-        const uniq = if (uUnique == 0) temp_counter else uUnique;
-
-        var name_buf: [256]u8 = undefined;
-        const name_slice = std.mem.printSentinel(&name_buf, ".\\t_{d}.tmp", .{uniq}, 0) catch ".\\t_999.tmp\x00";
-
-        @memcpy(buf[0 .. name_slice.len + 1], name_slice.ptr[0 .. name_slice.len + 1]);
-
-        if (uUnique == 0) {
-            const posix_fs = @import("../msvcrt/posix_fs.zig");
+        if (uUnique != 0) {
+            var name_buf: [256]u8 = undefined;
+            const name_slice = std.mem.printSentinel(&name_buf, ".\\t_{d}.tmp", .{uUnique}, 0) catch ".\\t_999.tmp\x00";
+            @memcpy(buf[0 .. name_slice.len + 1], name_slice.ptr[0 .. name_slice.len + 1]);
+            return uUnique; // Unique ID
+        }
+        // uUnique == 0: Win32 creates the file. Probe with O_EXCL so a name
+        // left by an earlier run (temp_counter resets every process) is
+        // skipped instead of handed to a second writer that truncates it.
+        const posix_fs = @import("../msvcrt/posix_fs.zig");
+        var last_uniq: u32 = 0;
+        var attempts: usize = 0;
+        while (attempts < 10000) : (attempts += 1) {
+            temp_counter += 1;
+            last_uniq = temp_counter;
             var fixed_buf: [256]u8 = undefined;
-            const fixed_slice = std.mem.printSentinel(&fixed_buf, "./t_{d}.tmp", .{uniq}, 0) catch "./t_999.tmp\x00";
-            const rc = posix_fs.open(fixed_slice.ptr, 64 | 2, 0o666);
+            const fixed_slice = std.mem.printSentinel(&fixed_buf, "./t_{d}.tmp", .{last_uniq}, 0) catch "./t_999.tmp\x00";
+            const rc = posix_fs.open(fixed_slice.ptr, posix_fs.O_CREAT | posix_fs.O_EXCL | posix_fs.O_RDWR, 0o666);
             if (rc >= 0) {
-                const f = host_io.fileFromFd(@intCast(rc));
-                host_io.closeFile(f);
+                host_io.closeFile(host_io.fileFromFd(@intCast(rc)));
+                var name_buf: [256]u8 = undefined;
+                const name_slice = std.mem.printSentinel(&name_buf, ".\\t_{d}.tmp", .{last_uniq}, 0) catch ".\\t_999.tmp\x00";
+                @memcpy(buf[0 .. name_slice.len + 1], name_slice.ptr[0 .. name_slice.len + 1]);
+                return last_uniq;
             }
         }
-        return uniq; // Unique ID
+        return 0;
     }
     return 0;
 }
@@ -2053,6 +2078,92 @@ test "SetEndOfFile reports a last error when the position is unavailable" {
     kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(i32, 0), SetEndOfFile(w32.INVALID_HANDLE_VALUE));
     try std.testing.expect(kernel32_error.GetLastError() != 0);
+}
+
+test "CreateFile CREATE_NEW refuses an existing file and TRUNCATE_EXISTING refuses a missing one" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const path_utils_test = @import("../../path_utils.zig");
+    const saved_error = kernel32_error.GetLastError();
+    const saved_dir = path_utils_test.current_directory;
+    const saved_len = path_utils_test.current_directory_len;
+    defer {
+        kernel32_error.SetLastError(saved_error);
+        path_utils_test.current_directory = saved_dir;
+        path_utils_test.current_directory_len = saved_len;
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
+    path_utils_test.setCurrentDirectory(dir_buf[0..dir_len]);
+
+    // CREATE_NEW is the guest's create-only-if-absent guard: a second run
+    // (retry after a lost response, rerun of a setup step) must fail with
+    // ERROR_FILE_EXISTS and leave the first file's contents alone, not
+    // silently reopen it for a second writer.
+    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "guard.bin", .data = "first" });
+    const guard = "guard.bin\x00";
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(w32.INVALID_HANDLE_VALUE, CreateFileA(@intFromPtr(guard.ptr), 0, 1, 0, w32.CREATE_NEW, 0, 0));
+    try std.testing.expectEqual(@as(u32, 80), kernel32_error.GetLastError()); // ERROR_FILE_EXISTS
+    const guard_file = try tmp.dir.openFile(runtime.io(), "guard.bin", .{});
+    defer host_io.closeFile(guard_file);
+    var contents: [5]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 5), try host_io.readPositional(guard_file, &contents, 0));
+    try std.testing.expectEqualStrings("first", &contents);
+
+    // TRUNCATE_EXISTING must not create the file it was asked to truncate.
+    const missing = "absent.bin\x00";
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(w32.INVALID_HANDLE_VALUE, CreateFileA(@intFromPtr(missing.ptr), 0, 1, 0, w32.TRUNCATE_EXISTING, 0, 0));
+    try std.testing.expectEqual(@as(u32, 2), kernel32_error.GetLastError()); // ERROR_FILE_NOT_FOUND
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "absent.bin", .{}));
+
+    // The dispositions that do create still do: CREATE_NEW on a missing
+    // name, and TRUNCATE_EXISTING zeroes an existing file.
+    const fresh = CreateFileA(@intFromPtr(missing.ptr), 0, 1, 0, w32.CREATE_NEW, 0, 0);
+    try std.testing.expect(fresh != w32.INVALID_HANDLE_VALUE);
+    defer _ = CloseHandle(fresh);
+    const trunc = CreateFileA(@intFromPtr(guard.ptr), 0, 1, 0, w32.TRUNCATE_EXISTING, 0, 0);
+    try std.testing.expect(trunc != w32.INVALID_HANDLE_VALUE);
+    defer _ = CloseHandle(trunc);
+    const st = host_io.statFile(host_io.fileFromFd(@as(i32, @intCast(@as(u32, @truncate(trunc)))))) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u64, 0), st.size);
+}
+
+test "GetTempFileName with uUnique=0 never reissues a name that already exists" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const path_utils_test = @import("../../path_utils.zig");
+    const saved_dir = path_utils_test.current_directory;
+    const saved_len = path_utils_test.current_directory_len;
+    const saved_counter = temp_counter;
+    defer {
+        path_utils_test.current_directory = saved_dir;
+        path_utils_test.current_directory_len = saved_len;
+        temp_counter = saved_counter;
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
+    path_utils_test.setCurrentDirectory(dir_buf[0..dir_len]);
+
+    // A previous run (or process restart, which resets temp_counter) left
+    // t_1.tmp holding output. The next run's first temp name must skip past
+    // it instead of handing the same name to a second writer.
+    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "t_1.tmp", .data = "keep" });
+    temp_counter = 0;
+    var out_buf: [64]u8 = undefined;
+    @memset(&out_buf, 0);
+    const uniq = GetTempFileNameA(0, 0, 0, @intFromPtr(&out_buf));
+    try std.testing.expect(uniq != 0);
+    const got = std.mem.sliceTo(&out_buf, 0);
+    try std.testing.expect(!std.mem.eql(u8, got, ".\\t_1.tmp"));
+    const kept_file = try tmp.dir.openFile(runtime.io(), "t_1.tmp", .{});
+    defer host_io.closeFile(kept_file);
+    var kept: [4]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 4), try host_io.readPositional(kept_file, &kept, 0));
+    try std.testing.expectEqualStrings("keep", &kept);
 }
 
 test "CloseHandle releases a mapping slot and rejects one that was never allocated" {

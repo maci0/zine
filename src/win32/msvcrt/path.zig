@@ -258,29 +258,64 @@ pub fn tempnam(dir_ptr: usize, prefix_ptr: usize) callconv(.c) usize {
     const prefix = if (prefix_ptr != 0) trace.c_span(prefix_ptr) else "tmp";
     _ = dir_ptr;
 
-    const count = @atomicRmw(u32, &tempnam_counter, .Add, 1, .monotonic);
-
-    var name_buf: [256]u8 = undefined;
-    const name = std.mem.print(&name_buf, "{s}_{d}.tmp\x00", .{ prefix, count }) catch "zine_tmp.tmp\x00";
-
-    const alloc_ptr = std.heap.page_allocator.alloc(u8, name.len) catch return 0;
-    @memcpy(alloc_ptr[0..name.len], name[0..name.len]);
-    if (trace.enable_tracing) trace.print("MSVCRT: _tempnam -> '{s}'\n", .{alloc_ptr[0 .. name.len - 1]});
-
-    if (comptime @import("builtin").target.os.tag == .linux) {
-        // Raw create: std.Io.Dir.createFile touches TLS (see _close).
-        var nt_buf: [512]u8 = undefined;
-        const name_slice = alloc_ptr[0 .. name.len - 1];
-        if (name_slice.len < nt_buf.len) {
-            @memcpy(nt_buf[0..name_slice.len], name_slice);
-            nt_buf[name_slice.len] = 0;
-            const rc = std.os.linux.open(@ptrCast(&nt_buf), .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o666);
-            const fd: isize = @bitCast(rc);
-            if (fd >= 0) _ = std.os.linux.close(@intCast(fd));
+    // Probe with O_EXCL: the counter resets every process, so a name left
+    // by an earlier run must be skipped, not recreated (truncated) here.
+    var attempts: usize = 0;
+    while (attempts < 10000) : (attempts += 1) {
+        const count = @atomicRmw(u32, &tempnam_counter, .Add, 1, .monotonic);
+        var name_buf: [256]u8 = undefined;
+        const name = std.mem.print(&name_buf, "{s}_{d}.tmp\x00", .{ prefix, count }) catch "zine_tmp.tmp\x00";
+        const name_slice = name[0 .. name.len - 1];
+        if (tryCreateExclusive(name_slice)) {
+            const alloc_ptr = std.heap.page_allocator.alloc(u8, name.len) catch return 0;
+            @memcpy(alloc_ptr[0..name.len], name[0..name.len]);
+            if (trace.enable_tracing) trace.print("MSVCRT: _tempnam -> '{s}'\n", .{name_slice});
+            return @intFromPtr(alloc_ptr.ptr);
         }
-    } else if (std.Io.Dir.cwd().createFile(runtime.io(), alloc_ptr[0 .. name.len - 1], .{})) |file| {
-        file.close(runtime.io());
-    } else |_| {}
+    }
+    return 0;
+}
 
-    return @intFromPtr(alloc_ptr.ptr);
+/// Create `name` empty, failing when it already exists. Raw create on
+/// Linux: std.Io.Dir.createFile touches TLS (see _close).
+fn tryCreateExclusive(name_slice: []const u8) bool {
+    if (comptime @import("builtin").target.os.tag == .linux) {
+        var nt_buf: [512]u8 = undefined;
+        if (name_slice.len >= nt_buf.len) return false;
+        @memcpy(nt_buf[0..name_slice.len], name_slice);
+        nt_buf[name_slice.len] = 0;
+        const rc = std.os.linux.open(@ptrCast(&nt_buf), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, 0o666);
+        const fd: isize = @bitCast(rc);
+        if (fd >= 0) {
+            _ = std.os.linux.close(@intCast(fd));
+            return true;
+        }
+        return false;
+    }
+    const file = std.Io.Dir.cwd().createFile(runtime.io(), name_slice, .{ .read = false, .truncate = false, .exclusive = true }) catch return false;
+    file.close(runtime.io());
+    return true;
+}
+
+test "tempnam skips a name left by an earlier run" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const saved = tempnam_counter;
+    defer tempnam_counter = saved;
+    // tempnam creates in the process cwd, so the colliding file goes
+    // there and is removed on exit; the returned name must skip it.
+    const collide = "tmp_1.tmp\x00";
+    const cfd = std.os.linux.open(@ptrCast(&collide), .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o666);
+    try std.testing.expect(@as(isize, @bitCast(cfd)) >= 0);
+    _ = std.os.linux.close(@as(std.os.linux.fd_t, @intCast(@as(isize, @bitCast(cfd)))));
+    defer _ = std.os.linux.unlink(@ptrCast(&collide));
+    tempnam_counter = 0;
+    const got_ptr = tempnam(0, @intFromPtr("tmp\x00"));
+    try std.testing.expect(got_ptr != 0);
+    const got = std.mem.span(@as([*:0]const u8, @ptrFromInt(got_ptr)));
+    try std.testing.expect(!std.mem.eql(u8, got, "tmp_1.tmp"));
+    var got_nt: [64]u8 = undefined;
+    @memcpy(got_nt[0..got.len], got);
+    got_nt[got.len] = 0;
+    defer _ = std.os.linux.unlink(@ptrCast(&got_nt));
+    std.heap.page_allocator.free(@as([*]u8, @ptrFromInt(got_ptr))[0 .. got.len + 1]);
 }
