@@ -99,10 +99,14 @@ fn fltkIncludeDir(b: *std.Build, layout: FltkLayout) std.Build.LazyPath {
 // the C++11 this file is pinned to. Drop a suppression when its findings
 // are fixed, not before. The pre-c++14/17-compat, missing-prototypes,
 // conversion, double-promotion and float-conversion suppressions were
-// dropped: compiling without each is clean. -Wused-but-marked-unused is
+// dropped: compiling without each is clean. The
+// implicit-int-float-conversion suppression was dropped as subsumed by
+// -Wno-implicit-float-conversion here. -Wused-but-marked-unused is
 // not a finding in this file: glibc's clang _FORTIFY_SOURCE wrappers
 // (bits/stdio2.h) are static __attribute__((__unused__)), so every
-// fortified snprintf call trips it under the gate's build.
+// fortified snprintf call trips it under the gate's build (verified:
+// dropping it fails check-cxx with 12 errors on those wrappers, even
+// though a bare zig c++ probe without fortify stays clean).
 // -Wno-gcc-install-dir-libstdcxx silences a clang driver notice about
 // which host GCC directory would be preferred, not a source finding;
 // -Werror would otherwise promote it before any source is read.
@@ -117,7 +121,6 @@ const fltk_bridge_cxx_flags = [_][]const u8{
     "-Wno-old-style-cast",
     "-Wno-unsafe-buffer-usage",
     "-Wno-sign-conversion",
-    "-Wno-implicit-int-float-conversion",
     "-Wno-implicit-float-conversion",
     "-Wno-used-but-marked-unused",
 };
