@@ -396,6 +396,7 @@ pub fn main(init: std.process.Init) !void {
     // Per-application registry overrides (app:<MODULE>: sections).
     @import("win32/advapi32/registry.zig").setAppModule(exe_name);
     stubs_kernel32.main_module_handle = @intFromPtr(main_module.mapped_memory.ptr);
+    stubs_kernel32.main_module = main_module;
 
     // Set app code bounds from the PE's .text section for SIGSEGV recovery
     {

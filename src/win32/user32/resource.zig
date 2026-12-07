@@ -214,20 +214,18 @@ pub fn loadStringFromImageW(image: []const u8, uID: u32, out_buf: [*]u16, max_le
 /// nothing inside it can be read within bounds.
 fn imageForHandle(handle: usize) ?[]const u8 {
     if (handle == 0) return null;
-    const genv = kernel32.global_env orelse return null;
-    const mod = genv.registry.moduleForHandle(handle) orelse return null;
+    const mod = kernel32.moduleForInstance(handle) orelse return null;
     return mod.mapped_memory;
 }
 
-pub fn LoadStringA(hInstance: ?*anyopaque, uID: u32, lpBuffer: [*]u8, nBufferMax: i32) callconv(w32cc.WINAPI) i32 {
+pub fn LoadStringA(hInstance: usize, uID: u32, lpBuffer: [*]u8, nBufferMax: i32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) {
-        trace.print("USER32: LoadStringA(hInst={*}, uID={d}, max={d})\n", .{ hInstance, uID, nBufferMax });
+        trace.print("USER32: LoadStringA(hInst=0x{x}, uID={d}, max={d})\n", .{ hInstance, uID, nBufferMax });
     }
     if (nBufferMax > 0) {
         const max_len = @as(usize, @intCast(nBufferMax));
 
-        var hInst: usize = if (hInstance != null) @intFromPtr(hInstance.?) else 0;
-        if (hInst == 0) hInst = kernel32.main_module_handle;
+        const hInst = if (hInstance != 0) hInstance else kernel32.main_module_handle;
 
         if (imageForHandle(hInst)) |image| {
             const len = loadStringFromImage(image, uID, lpBuffer, max_len);
@@ -244,16 +242,15 @@ pub fn LoadStringA(hInstance: ?*anyopaque, uID: u32, lpBuffer: [*]u8, nBufferMax
     return 0;
 }
 
-pub fn LoadStringW(hInstance: ?*anyopaque, uID: u32, lpBuffer_ptr: usize, nBufferMax: i32) callconv(w32cc.WINAPI) i32 {
+pub fn LoadStringW(hInstance: usize, uID: u32, lpBuffer_ptr: usize, nBufferMax: i32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) {
-        trace.print("USER32: LoadStringW(hInst={*}, uID={d}, buffer={x}, max={d})\n", .{ hInstance, uID, lpBuffer_ptr, nBufferMax });
+        trace.print("USER32: LoadStringW(hInst=0x{x}, uID={d}, buffer={x}, max={d})\n", .{ hInstance, uID, lpBuffer_ptr, nBufferMax });
     }
     if (nBufferMax > 0 and lpBuffer_ptr > 0x10000) {
         const lpBuffer = @as([*]u16, @ptrFromInt(lpBuffer_ptr));
         const max_len = @as(usize, @intCast(nBufferMax));
 
-        var hInst: usize = if (hInstance != null) @intFromPtr(hInstance.?) else 0;
-        if (hInst == 0) hInst = kernel32.main_module_handle;
+        const hInst = if (hInstance != 0) hInstance else kernel32.main_module_handle;
 
         if (imageForHandle(hInst)) |image| {
             const len = loadStringFromImageW(image, uID, lpBuffer, max_len);
@@ -444,14 +441,38 @@ test "a handle that names no mapping resolves to no image" {
     // The stubs must clear the caller's buffer and report zero for an
     // unregistered handle, rather than walking a length they never learned.
     var decoy: [64]u8 = @splat('A');
-    try testing.expectEqual(@as(i32, 0), LoadStringA(@ptrFromInt(base + 1), 1, &decoy, decoy.len));
+    try testing.expectEqual(@as(i32, 0), LoadStringA(base + 1, 1, &decoy, decoy.len));
     try testing.expectEqual(@as(u8, 0), decoy[0]);
     // The rest of the buffer is the caller's to reuse; the stub writes only
     // the terminator it promises.
     try testing.expectEqual(@as(u8, 'A'), decoy[1]);
 
     var wide: [64]u16 = @splat(0x0041);
-    try testing.expectEqual(@as(i32, 0), LoadStringW(@ptrFromInt(base + 1), 1, @intFromPtr(&wide), wide.len));
+    try testing.expectEqual(@as(i32, 0), LoadStringW(base + 1, 1, @intFromPtr(&wide), wide.len));
     try testing.expectEqual(@as(u16, 0), wide[0]);
     try testing.expectEqual(@as(u16, 0x0041), wide[1]);
+}
+
+test "the main module's handle resolves even when it is not the host mapping" {
+    // WASM hands the guest its ImageBase as the main module's HINSTANCE, so
+    // LoadStringA(GetModuleHandleA(NULL), ...) must find the image by that
+    // value rather than by the host address of the mapping.
+    const Module = @import("../../loader/module.zig").Module;
+    const testing = std.testing;
+
+    const saved_handle = kernel32.main_module_handle;
+    const saved_module = kernel32.main_module;
+    defer {
+        kernel32.main_module_handle = saved_handle;
+        kernel32.main_module = saved_module;
+    }
+
+    var image: [4096]u8 align(4096) = @splat(0);
+    var stand_in: Module = undefined;
+    stand_in.mapped_memory = &image;
+    kernel32.main_module = &stand_in;
+    kernel32.main_module_handle = 0x400000;
+
+    try testing.expectEqual(@as([*]const u8, &image), imageForHandle(0x400000).?.ptr);
+    try testing.expect(imageForHandle(0x400001) == null);
 }
