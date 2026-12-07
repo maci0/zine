@@ -318,7 +318,9 @@ pub fn ChooseColorA(lpcc_ptr: usize) callconv(w32cc.WINAPI) i32 {
 
     renderer.on_color_selected = prev_color_cb;
     renderer.on_cancel_dialog = prev_cancel_cb;
-    renderer.closeDialog();
+    // The color chooser's own cache, not the modal one: closeDialog would
+    // leave last_color_dialog_json to replay the answered chooser.
+    renderer.closeColorDialog();
 
     const color_opt: ?u32 = blk: {
         dlg_result_mutex.lock();

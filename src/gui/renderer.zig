@@ -108,7 +108,8 @@ pub var last_resolution_json: ?[]const u8 = null;
 pub var last_edit_control_json: ?[]const u8 = null;
 /// Cached JSON representation of the last audio format.
 pub var last_audio_format_json: ?[]const u8 = null;
-/// Cached JSON for the color dialog, replayed to reconnecting clients.
+/// Pending color dialog, replayed to reconnecting clients until answered;
+/// closeColorDialog clears it like the sibling dialog caches.
 pub var last_color_dialog_json: ?[]const u8 = null;
 /// Cached JSON representation of the last controls state.
 pub var last_controls_json: ?[]const u8 = null;
@@ -959,7 +960,8 @@ pub fn updateControlColor(nIDDlgItem: i32, color: u32) void {
     }
 }
 
-/// Opens the host color chooser dialog (ChooseColor).
+/// Opens the host color chooser dialog (ChooseColor). The request is cached
+/// for reconnect replay until answered; closeColorDialog drops that cache.
 pub fn openColorDialog(initial: u32) void {
     switch (active_backend) {
         .web_ui => {
@@ -969,6 +971,21 @@ pub fn openColorDialog(initial: u32) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.openColorDialog(initial),
+        .none => {},
+    }
+}
+
+/// Drops the color-dialog replay cache, so a reconnecting client is not
+/// handed a chooser the guest already answered. Every sibling dialog clears
+/// its cache on close (active_dialog, active_find_dialog, the typed message
+/// box); the color field was the one left behind, and replaying it after
+/// ChooseColor returned stranded the user behind a second, unanswered
+/// chooser whose OK/Cancel answers nobody is waiting for.
+pub fn closeColorDialog() void {
+    cacheClear(&last_color_dialog_json);
+    switch (active_backend) {
+        .web_ui => web_ui.pushMessage("{\"type\":\"close_dialog\"}"),
+        .fltk => fltk_ui.closeDialog(),
         .none => {},
     }
 }
@@ -1608,4 +1625,25 @@ test "caching the same control update twice keeps one replay entry" {
     const grown = cached_control_text_updates.items.len;
     cache_mutex.unlock();
     try std.testing.expectEqual(@as(usize, 3), grown);
+}
+
+test "closeColorDialog drops the color replay cache" {
+    const saved_allocator = g_allocator;
+    const saved_backend = active_backend;
+    const saved_color = last_color_dialog_json;
+    defer {
+        g_allocator = saved_allocator;
+        active_backend = saved_backend;
+        last_color_dialog_json = saved_color;
+    }
+    g_allocator = std.testing.allocator;
+    active_backend = .none;
+    last_color_dialog_json = null;
+
+    // Reconnecting after ChooseColor returned used to replay the answered
+    // chooser, stranding the user behind a dialog nobody waits on.
+    cacheReplace(&last_color_dialog_json, "{\"type\":\"show_color_dialog\"}");
+    try std.testing.expect(last_color_dialog_json != null);
+    closeColorDialog();
+    try std.testing.expect(last_color_dialog_json == null);
 }
