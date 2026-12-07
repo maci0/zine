@@ -17,7 +17,6 @@ var modal_dlgproc: usize = 0;
 
 pub fn MessageBoxA(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
-    _ = uType;
     // The guest hands over CP1252 bytes; the renderer and the web UI take UTF-8.
     var caption_buf: [256]u8 = undefined;
     var text_buf: [2048]u8 = undefined;
@@ -26,9 +25,7 @@ pub fn MessageBoxA(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32) cal
 
     if (trace.enable_tracing) trace.print("USER32: MessageBoxA(caption='{s}', text='{s}')\n", .{ caption, text });
 
-    renderer.showMessageBox(caption, text);
-
-    return 1; // IDOK
+    return renderer.showMessageBoxTyped(caption, text, uType);
 }
 
 pub fn DialogBoxParamA(hInstance: usize, lpTemplateName: usize, hWndParent: usize, lpDialogFunc: usize, dwInitParam: isize) callconv(w32cc.WINAPI) isize {
@@ -452,7 +449,6 @@ pub fn SetDlgItemInt(hDlg: usize, nIDDlgItem: i32, uValue: u32, bSigned: i32) ca
 
 pub fn MessageBoxW(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
-    _ = uType;
     if (trace.enable_tracing) trace.print("USER32: MessageBoxW\n", .{});
     // Convert wide (UTF-16LE) strings to UTF-8 for the renderer. The old
     // @truncate-per-wchar approach garbled any non-ASCII text.
@@ -463,9 +459,9 @@ pub fn MessageBoxW(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32) cal
         var text_buf: [2048]u8 = undefined;
         const caption = text_utils.wideToUtf8(caption_w, &caption_buf);
         const body = text_utils.wideToUtf8(text_w, &text_buf);
-        renderer.showMessageBox(caption, body);
+        return renderer.showMessageBoxTyped(caption, body, uType);
     }
-    return 1; // IDOK
+    return renderer.messageBoxDefault(uType);
 }
 
 // -------------------------------------------------------------------------

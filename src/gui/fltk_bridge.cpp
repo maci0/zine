@@ -463,6 +463,22 @@ void fltk_alert(const char* title, const char* text) {
     fl_alert("%s", text);
 }
 
+int fltk_message_box(const char* title, const char* text, const char* b0, const char* b1, const char* b2, int cancel_index) {
+    fl_message_title(title);
+    const char* labels[3] = {b0 ? b0 : "", b1 ? b1 : "", b2 ? b2 : ""};
+    const char* present[3];
+    int n = 0;
+    for (int i = 0; i < 3; i++) if (labels[i][0]) present[n++] = labels[i];
+    if (n == 0) { fl_alert("%s", text); return cancel_index; }
+    if (n == 1) { fl_choice("%s", present[0], nullptr, nullptr, text); return 0; }
+    if (n == 2) {
+        int r = fl_choice("%s", present[0], present[1], nullptr, text);
+        return (r < 0 || r > 1) ? cancel_index : r;
+    }
+    int r = fl_choice("%s", present[0], present[1], present[2], text);
+    return (r < 0 || r > 2) ? cancel_index : r;
+}
+
 void fltk_awake(void) {
     Fl::awake();
 }
