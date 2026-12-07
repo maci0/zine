@@ -466,13 +466,17 @@ pub fn toHostPath(win_path: []const u8, out: []u8) usize {
         }
     }
 
-    // Step 4: Absolute POSIX path — pass through
+    // Step 4: Absolute POSIX path — normalize, anchored at the host root
+    // so `..` cannot escape above `/` (every other branch normalizes;
+    // passing `.`/`..`/`//` through verbatim let a guest-supplied absolute
+    // path escape the drive it names, e.g. `/drive_c/x/../../etc/passwd`
+    // survived to host open() and resolved outside drive_c/).
     if (src.len > 0 and src[0] == '/') {
         if (src.len >= out.len) return 0;
         const abs_len = src.len;
         @memcpy(out[0..abs_len], src[0..abs_len]);
         out[abs_len] = 0;
-        return abs_len;
+        return normalizePath(out, abs_len, 1);
     }
 
     // Step 5: already inside drive_c/
@@ -700,6 +704,26 @@ test "toHostPath: C: drive traversal is blocked" {
     // ".." cannot escape the sandbox: game/ is popped and the surplus
     // components are dropped once the drive root is reached.
     try testing.expectEqualStrings("drive_c/etc/passwd", buf[0..len]);
+}
+
+test "toHostPath: absolute POSIX traversal is anchored at the root" {
+    // The absolute branch used to pass `.`/`..`/`//` through verbatim, so
+    // `/drive_c/x/../../etc/passwd` reached host open() unresolved. It now
+    // normalizes like every other branch, anchored at `/`.
+    const cases = [_]struct { input: []const u8, expected: []const u8 }{
+        .{ .input = "/drive_c/x/../../etc/passwd", .expected = "/etc/passwd" },
+        .{ .input = "/a/b/../../c", .expected = "/c" },
+        .{ .input = "/../etc/passwd", .expected = "/etc/passwd" },
+        .{ .input = "/./a/./b", .expected = "/a/b" },
+        .{ .input = "//double//slash", .expected = "/double/slash" },
+        .{ .input = "/plain/path.txt", .expected = "/plain/path.txt" },
+    };
+    var buf: [256]u8 = undefined;
+    for (cases) |case| {
+        const len = toHostPath(case.input, &buf);
+        try testing.expectEqualStrings(case.expected, buf[0..len]);
+        try testing.expectEqual(@as(u8, 0), buf[len]);
+    }
 }
 
 test "win32ToPosix: empty string" {

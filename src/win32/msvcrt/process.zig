@@ -624,8 +624,21 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
             if (clean_dir) |d| {
                 std.mem.replaceScalar(u8, d, '\\', '/');
                 if (std.fs.path.join(alloc, &.{ d, cmdname })) |fc| {
-                    args.append(alloc, fc) catch return -1;
-                    resolved = true;
+                    // `fc` is still a guest path: drive letters, `.`/`..`
+                    // and backslashes in cmdname survive the join above
+                    // (cmdname is bare but the directory came from guest
+                    // argv[0]). Run it through the one translation every
+                    // other loader uses, so `C:\app\..\evil.exe` anchors
+                    // in drive_c/ the same way CreateProcessA does instead
+                    // of handing the host a raw relative path.
+                    const path_utils = @import("../../path_utils.zig");
+                    var host_buf: [1024]u8 = undefined;
+                    const host_len = path_utils.toHostPath(fc, &host_buf);
+                    if (host_len > 0) {
+                        const hosted = alloc.dupe(u8, host_buf[0..host_len]) catch return -1;
+                        args.append(alloc, hosted) catch return -1;
+                        resolved = true;
+                    }
                 } else |_| {}
             }
         }
