@@ -109,7 +109,13 @@ pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
             slot.* = .{ .key = key_dupe, .val = val_dupe };
             return true;
         }
-        msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = val_dupe }) catch return false;
+        // The errdefers above never fire in this bool-returning fn, so a
+        // failed append must free both dupes itself.
+        msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = val_dupe }) catch {
+            std.heap.page_allocator.free(key_dupe);
+            std.heap.page_allocator.free(val_dupe);
+            return false;
+        };
         return true;
     }
     for (msvcrt_env_vars.items) |*entry| {
@@ -128,7 +134,10 @@ pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
         slot.* = .{ .key = key_dupe, .val = "", .deleted = true };
         return true;
     }
-    msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = "", .deleted = true }) catch return false;
+    msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = "", .deleted = true }) catch {
+        std.heap.page_allocator.free(key_dupe);
+        return false;
+    };
     return true;
 }
 

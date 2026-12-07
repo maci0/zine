@@ -220,7 +220,13 @@ fn replayCachedState(allocator: std.mem.Allocator) void {
         &renderer.last_controls_json,
         &renderer.last_color_dialog_json,
     }) |field| {
-        if (copyCached(allocator, field)) |json| pushMessage(json);
+        // copyCached dupes into the connection arena, which lives until
+        // disconnect; free each copy after sending or every reconnect
+        // strands one copy of every cached field for that connection's life.
+        if (copyCached(allocator, field)) |json| {
+            pushMessage(json);
+            allocator.free(json);
+        }
     }
 
     // The replay list is capped, so one lock for the whole batch costs less
@@ -258,7 +264,10 @@ fn replayCachedState(allocator: std.mem.Allocator) void {
         log.warn("WebUI: replay dropped {d} cached control update(s)", .{dropped_replay});
     }
 
-    for (updates.items) |json| pushMessage(json);
+    for (updates.items) |json| {
+        pushMessage(json);
+        allocator.free(json);
+    }
 }
 
 fn serverLoop() void {
