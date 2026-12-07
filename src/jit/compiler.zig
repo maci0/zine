@@ -1738,8 +1738,15 @@ test "jit compiler group1 sub imm" {
     defer std.testing.allocator.free(wasm_bin);
 
     try expectValidWasmModule(wasm_bin);
-    // SUB must lower to the WASM i32.sub operation.
+    // SUB must lower to the WASM i32.sub operation. The prologue/epilogue
+    // emit i32.add/sub for state stores, so a byte scan passes even if SUB
+    // translated to nothing; the body must also grow past an empty compile.
     try expectCodeSectionContains(wasm_bin, &.{@backingInt(wasm.Opcode.i32_sub)});
+    compiler.module.deinit();
+    compiler.module = @import("emitter.zig").WasmModule.init(std.testing.allocator);
+    const wasm_empty = try compiler.compile(0x3000, &.{});
+    defer std.testing.allocator.free(wasm_empty);
+    try expectCodeSectionGrows(wasm_empty, wasm_bin);
 }
 
 test "jit compiler stops at control flow" {
@@ -1795,6 +1802,14 @@ test "jit compiler shifts" {
         @backingInt(wasm.Opcode.i32_shr_u),
         @backingInt(wasm.Opcode.i32_shr_s),
     });
+    // Growth past the first-instruction compile pins that SHR and SAR after
+    // SHL were translated, not just that their opcodes appear somewhere.
+    compiler.module.deinit();
+    compiler.module = @import("emitter.zig").WasmModule.init(std.testing.allocator);
+    const first_only = [_]u8{ 0xC1, 0xE0, 0x04 };
+    const wasm_first = try compiler.compile(0x5000, &first_only);
+    defer std.testing.allocator.free(wasm_first);
+    try expectCodeSectionGrows(wasm_first, wasm_bin);
 }
 
 test "jit compiler movzx/movsx" {

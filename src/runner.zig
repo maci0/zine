@@ -372,4 +372,11 @@ test "scanBlock: non-terminator opcodes do not end the block" {
     // CALL rel32 (E8) continues the block; the following RET ends it.
     const code = [_]u8{ 0xE8, 0x00, 0x00, 0x00, 0x00, 0xC3 };
     try testing.expectEqual(@as(usize, 6), scanBlock(&code));
+    // RET imm16 (C2) and INT3 (CC) terminate, including their operands;
+    // a RET byte inside a MOV immediate is data, not a terminator.
+    try testing.expectEqual(@as(usize, 3), scanBlock(&.{ 0xC2, 0x04, 0x00, 0x90 }));
+    try testing.expectEqual(@as(usize, 2), scanBlock(&.{ 0x90, 0xCC, 0x90 }));
+    try testing.expectEqual(@as(usize, 6), scanBlock(&.{ 0xB8, 0xC3, 0x00, 0x00, 0x00, 0xC3 }));
+    // JMP rel8 ends after its operand byte; bytes past it are excluded.
+    try testing.expectEqual(@as(usize, 2), scanBlock(&.{ 0xEB, 0x05, 0x90 }));
 }

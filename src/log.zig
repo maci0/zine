@@ -406,6 +406,13 @@ test "control characters from guest text cannot drive the terminal" {
         .{ "CreateFileA(\"a\x1b[2J\rb.txt\")", "CreateFileA(\"a\\x1b[2J\\x0db.txt\")" },
         .{ "title\x07", "title\\x07" },
         .{ "line one\nline two\ttabbed", "line one\\x0aline two\ttabbed" },
+        // Newline-only / tab-only inputs: the fast scan must not skip the
+        // copy loop when the sole control byte is '\n' (tab alone is kept).
+        .{ "a\nb", "a\\x0ab" },
+        .{ "\n", "\\x0a" },
+        .{ "a\tb", "a\tb" },
+        .{ "plain", "plain" },
+        .{ "", "" },
     };
     inline for (cases) |case| {
         var dst: [case[0].len * 4]u8 = undefined;
