@@ -13,7 +13,7 @@
     <!-- Desktop Background with File Icons -->
     <div id="desktop-area"></div>
 
-    <div id="status" role="status" aria-live="polite">Connecting...</div>
+    <div id="status" role="status" aria-live="polite">Zine is connecting…</div>
 
     <!-- Main Application Window -->
     <div id="main-window" class="win2k-window" role="application" style="top: 50%; left: 50%; transform: translate(-50%, -50%);">
@@ -103,7 +103,7 @@
 
     <script>
         // Both scripts are deferred, so a load failure is indistinguishable
-        // from a slow guest: the status line would sit on "Connecting..."
+        // from a slow guest: the status line would sit on "Zine is connecting…"
         // forever. Report it instead.
         function assetFailed(name) {
             const status = document.getElementById('status');

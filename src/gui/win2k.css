@@ -140,6 +140,10 @@ canvas                      { cursor: none; }
     --sys-error:        #9E0000;  /* Inline validation text. 7:1 on the dialog
                                      face, so the message is not color alone. */
 
+    /* Zine's own mark (the green bar in favicon/exe/gb.svg), worn only
+     * by host chrome; guest surfaces keep the era tokens above. */
+    --zine-accent:      #8BAC0F;
+
     /* Menu */
     --sys-menu:         #D4D0C8;  /* Menu                                     RGB 212,208,200 */
     --sys-menu-text:    #000000;  /* MenuText                                 RGB 0,0,0       */
@@ -603,15 +607,17 @@ canvas {
     background-color: var(--sys-info);
     color: var(--sys-info-text);
     border: 1px solid var(--sys-frame);
-    padding: 1px 4px;
+    /* Zine's mark on its own notice, as a 4px slab in the bevel model. */
+    border-left: 4px solid var(--zine-accent);
+    padding: 1px 4px 1px 6px;
     font-size: 10px;
     z-index: 100;
 }
 
 #status.error {
-    /* The tooltip surface is near white, so the dialog-face error red would
-       drop under 4.5:1 here. */
-    color: #9E0000;
+    /* Reuses --sys-error (7:1 on face, above 4.5:1 here) instead of
+       restating it as a bare hex that can drift. */
+    color: var(--sys-error);
     font-weight: bold;
 }
 
@@ -640,8 +646,10 @@ canvas {
     background-color: var(--sys-face);
     border: 1px solid;
     border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
-    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
-    padding: 2px 5px 2px 3px;
+    /* Zine's mark under the flag, on the shadow layer so the inset does
+       not repaint it. The guest task button beside this one has none. */
+    box-shadow: inset 4px 0 0 var(--zine-accent), inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
+    padding: 2px 5px 2px 7px;
     font-weight: bold;
     font-size: 11px;
     display: flex;
@@ -654,8 +662,8 @@ canvas {
 .taskbar-start:active,
 .taskbar-start[aria-expanded="true"] {
     border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
-    box-shadow: inset 1px 1px 0 var(--sys-shadow);
-    padding: 3px 4px 1px 4px;
+    box-shadow: inset 4px 0 0 var(--zine-accent), inset 1px 1px 0 var(--sys-shadow);
+    padding: 3px 4px 1px 8px;
 }
 
 button.taskbar-start {
