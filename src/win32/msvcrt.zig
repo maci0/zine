@@ -127,6 +127,10 @@ pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
             entry.deleted = true;
             return true;
         }
+        // Already deleted: a retried delete of the same name is a no-op, not
+        // a second tombstone. Without this a setup step deleting an absent
+        // variable grows the override list by one entry per attempt.
+        if (entry.deleted and text_utils.eqlIgnoreCaseName(entry.key, name)) return true;
     }
     const key_dupe = std.heap.page_allocator.dupe(u8, name) catch return false;
     errdefer std.heap.page_allocator.free(key_dupe);
