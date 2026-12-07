@@ -23,7 +23,7 @@ export LC_ALL=C TZ=UTC
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-required=(zig shellcheck node git timeout cmp diff grep sed awk readelf mktemp find sort cp basename)
+required=(zig shellcheck node git cmp diff grep sed awk readelf mktemp find sort cp basename)
 missing=()
 for cmd in "${required[@]}"; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
@@ -308,8 +308,18 @@ hardening() {
 # The untrusted-input parsers. A function rather than a literal command, so
 # the budget expands here: 10 seconds keeps the local gate short, and CI
 # raises it with ZINE_FUZZ_SECONDS.
+#
+# The budget is validated before it reaches zig: an empty, non-numeric or zero
+# value is a configuration error here, not a fuzz run. Zig's build would
+# otherwise take a non-numeric value as a usage error with no name for the
+# variable at fault, and a zero would run no inputs and report success.
 fuzz() {
-    zig build fuzz -Dfuzz-seconds="${ZINE_FUZZ_SECONDS:-10}" --summary all
+    local seconds="${ZINE_FUZZ_SECONDS:-10}"
+    if [[ ! "$seconds" =~ ^[0-9]+$ ]] || ((seconds == 0)); then
+        printf 'ZINE_FUZZ_SECONDS must be a positive integer, got <%s>\n' "$seconds" >&2
+        return 1
+    fi
+    zig build fuzz -Dfuzz-seconds="$seconds" --summary all
 }
 
 # Two install trees of the same target must be identical. A file one build
