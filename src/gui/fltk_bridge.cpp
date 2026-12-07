@@ -1046,6 +1046,10 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     g_font_choice->value(preselect);
 
     g_font_size = new Fl_Input(330, 25, 60, 25);
+    /* FLTK has no ATK name separate from label/tooltip: an unlabeled field
+       is announced by its value alone. Name the size field the way the
+       choice above is named, or a screen reader never says what it edits. */
+    g_font_size->tooltip("Size");
     char sizebuf[16];
     snprintf(sizebuf, sizeof(sizebuf), "%d", size >= 1 ? size : 10);
     g_font_size->value(sizebuf);
@@ -1072,6 +1076,10 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     fw->end();
     fw->set_modal();
     fw->show();
+    /* The first control takes focus, as on the web path: opening a modal
+       dialog with focus still on the hidden guest window leaves a keyboard
+       user tabbing through the window behind it. */
+    if (g_font_choice) g_font_choice->take_focus();
     Fl::check();
 }
 
@@ -1243,7 +1251,11 @@ void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_pa
     Fl_Box* range_label = new Fl_Box(FL_NO_BOX, 10, 12, 60, 25, "Pages:");
     range_label->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_print_from = new Fl_Input(80, 12, 40, 25);
+    /* The neighboring Fl_Box labels are decoration, not associations: name
+       each field so a screen reader says what it edits (WCAG 4.1.2). */
+    g_print_from->tooltip("From page");
     g_print_to = new Fl_Input(140, 12, 40, 25);
+    g_print_to->tooltip("To page");
     Fl_Box* dash = new Fl_Box(FL_NO_BOX, 122, 12, 16, 25, "-");
     dash->align(FL_ALIGN_INSIDE | FL_ALIGN_CENTER);
     char buf[16];
@@ -1255,6 +1267,7 @@ void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_pa
     Fl_Box* copies_label = new Fl_Box(FL_NO_BOX, 10, 50, 60, 25, "Copies:");
     copies_label->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_print_copies = new Fl_Input(80, 50, 40, 25);
+    g_print_copies->tooltip("Copies");
     snprintf(buf, sizeof(buf), "%d", copies);
     g_print_copies->value(buf);
 
@@ -1266,6 +1279,7 @@ void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_pa
     pw->end();
     pw->set_modal();
     pw->show();
+    if (g_print_from) g_print_from->take_focus();
     Fl::check();
 }
 
@@ -1310,6 +1324,7 @@ void fltk_open_find_dialog(const char* find_text, const char* replace_text, int 
     Fl_Box* fl = new Fl_Box(FL_NO_BOX, 10, 14, 60, 25, "Find:");
     fl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_find_input = new Fl_Input(80, 14, 250, 25);
+    g_find_input->tooltip("Find what");
     g_find_input->value(find_text ? find_text : "");
 
     int y = 48;
@@ -1317,6 +1332,7 @@ void fltk_open_find_dialog(const char* find_text, const char* replace_text, int 
         Fl_Box* rl = new Fl_Box(FL_NO_BOX, 10, y, 60, 25, "Replace:");
         rl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
         g_repl_input = new Fl_Input(80, y, 250, 25);
+        g_repl_input->tooltip("Replace with");
         g_repl_input->value(replace_text ? replace_text : "");
         y += 34;
     } else {
@@ -1350,6 +1366,7 @@ void fltk_open_find_dialog(const char* find_text, const char* replace_text, int 
     fw->end();
     fw->set_modal();
     fw->show();
+    if (g_find_input) g_find_input->take_focus();
     Fl::check();
 }
 
@@ -1400,16 +1417,20 @@ void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int p
     Fl_Box* ll = new Fl_Box(FL_NO_BOX, 10, 34, 60, 25, "Left:");
     ll->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_ps_left = new Fl_Input(78, 34, 60, 25);
+    g_ps_left->tooltip("Left margin");
     Fl_Box* tl = new Fl_Box(FL_NO_BOX, 150, 34, 60, 25, "Top:");
     tl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_ps_top = new Fl_Input(218, 34, 60, 25);
+    g_ps_top->tooltip("Top margin");
 
     Fl_Box* rl = new Fl_Box(FL_NO_BOX, 10, 66, 60, 25, "Right:");
     rl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_ps_right = new Fl_Input(78, 66, 60, 25);
+    g_ps_right->tooltip("Right margin");
     Fl_Box* bl = new Fl_Box(FL_NO_BOX, 150, 66, 60, 25, "Bottom:");
     bl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_ps_bottom = new Fl_Input(218, 66, 60, 25);
+    g_ps_bottom->tooltip("Bottom margin");
 
     char buf[16];
     snprintf(buf, sizeof(buf), "%d", left); g_ps_left->value(buf);
@@ -1428,5 +1449,6 @@ void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int p
     pw->end();
     pw->set_modal();
     pw->show();
+    if (g_ps_left) g_ps_left->take_focus();
     Fl::check();
 }

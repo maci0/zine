@@ -456,9 +456,14 @@ function updateMaximizeButton() {
     const btn = document.getElementById('maximize-button');
     if (!btn) return;
     const glyph = btn.querySelector('.btn-glyph');
-    glyph.classList.toggle('btn-restore', isMaximized);
-    glyph.classList.toggle('btn-maximize', !isMaximized);
+    if (glyph) {
+        glyph.classList.toggle('btn-restore', isMaximized);
+        glyph.classList.toggle('btn-maximize', !isMaximized);
+    }
     btn.setAttribute('aria-label', isMaximized ? 'Restore' : 'Maximize');
+    // aria-expanded is what a screen reader offers for the state change;
+    // the label flip alone reads as two different buttons.
+    btn.setAttribute('aria-expanded', isMaximized ? 'true' : 'false');
 }
 
 function maximizeWindow() {
@@ -664,6 +669,10 @@ function onListKey(e) {
     if (!list || e.target !== list && !e.target.matches('[role="option"], [role="treeitem"], [role="tab"]')) return;
     const rows = [...list.querySelectorAll('[role="option"], [role="treeitem"], [role="tab"]')];
     if (rows.length === 0) return;
+    // Listboxes that keep focus on the container and track the active row
+    // with aria-activedescendant (the font dialog lists) are driven by
+    // makeListboxKey; this roving-focus path owns the rest.
+    if (list.hasAttribute('aria-activedescendant')) return;
     const at = rows.indexOf(document.activeElement);
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
         e.preventDefault();
@@ -674,6 +683,13 @@ function onListKey(e) {
     } else if ((e.key === 'Enter' || e.key === ' ') && rows.includes(e.target)) {
         e.preventDefault();
         e.target.click();
+    } else if (e.key === 'Home' || e.key === 'End') {
+        // APG listbox/tab pattern: Home and End jump to the ends. Without
+        // them a long list (font names, files) is one arrow press per row.
+        e.preventDefault();
+        const next = e.key === 'Home' ? rows[0] : rows[rows.length - 1];
+        if (list.getAttribute('role') === 'tablist') next.click();
+        else next.focus();
     }
 }
 
@@ -682,6 +698,46 @@ function sendCommand(id) {
     if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'command', id }));
     }
+}
+
+/**
+ * Build a keyboard handler for a listbox that keeps focus on the container
+ * and moves the active row with aria-activedescendant (the APG single-select
+ * listbox pattern). Rows already carry the selected mark from the pointer
+ * handlers; arrows move the descendant and the highlighted row with it,
+ * Enter/Space chooses. onPick runs with the chosen row element.
+ */
+function makeListboxKey(listEl, onPick) {
+    return (e) => {
+        const rows = [...listEl.querySelectorAll('[role="option"]')];
+        if (rows.length === 0) return;
+        const curId = listEl.getAttribute('aria-activedescendant');
+        let at = rows.findIndex(el => el.id && el.id === curId);
+        if (at < 0) at = rows.findIndex(el => el.classList.contains('selected'));
+        if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+            e.preventDefault();
+            at = at < 0 ? 0 : Math.min(rows.length - 1, at + 1);
+        } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+            e.preventDefault();
+            at = at < 0 ? 0 : Math.max(0, at - 1);
+        } else if (e.key === 'Home') {
+            e.preventDefault();
+            at = 0;
+        } else if (e.key === 'End') {
+            e.preventDefault();
+            at = rows.length - 1;
+        } else if ((e.key === 'Enter' || e.key === ' ') && at >= 0) {
+            e.preventDefault();
+            onPick(rows[at]);
+            return;
+        } else {
+            return;
+        }
+        const next = rows[at];
+        listEl.setAttribute('aria-activedescendant', next.id);
+        rows.forEach(el => el.classList.toggle('selected', el === next));
+        next.scrollIntoView({block: 'nearest'});
+    };
 }
 
 /** Build a single popup menu item (VanJS node) */
@@ -746,7 +802,21 @@ function onMenuKey(e) {
     const inBar = menuBar.contains(e.target);
     const inStart = startMenu.style.display === 'block' &&
         (startMenu.contains(e.target) || e.target === startButton);
-    if (!inBar && !inStart) return;
+    // The taskbar context menu opens from the same button as Start; give its
+    // rows the same arrow/Enter handling or they are mouse-only.
+    const ctxMenuEl = document.getElementById('taskbar-context-menu');
+    const inCtx = ctxMenuEl.style.display === 'block' && ctxMenuEl.contains(e.target);
+    if (!inBar && !inStart && !inCtx) return;
+
+    if (inCtx) {
+        if (e.key === 'ArrowDown') { e.preventDefault(); moveMenuFocus(ctxMenuEl, 1); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); moveMenuFocus(ctxMenuEl, -1); }
+        else if ((e.key === 'Enter' || e.key === ' ') && ctxMenuEl.contains(e.target)) {
+            e.preventDefault();
+            e.target.click();
+        }
+        return;
+    }
 
     if (inStart) {
         if (e.key === 'ArrowDown') { e.preventDefault(); moveMenuFocus(startMenu, e.target === startButton ? 0 : 1); }
@@ -843,7 +913,7 @@ document.getElementById('taskbar-app-btn').addEventListener('contextmenu', (e) =
                 van.add(ctxMenu, PopupItem(sub, () => ctxMenu.style.display = 'none'));
             });
         } else {
-            van.add(ctxMenu, div({class: 'popup-item', onclick: () => {
+            van.add(ctxMenu, div({class: 'popup-item', role: 'menuitem', tabindex: '-1', onclick: () => {
                 ctxMenu.style.display = 'none';
                 sendCommand(topItem.id);
             }}, menuLabel(topItem.name)));
@@ -860,6 +930,9 @@ document.getElementById('taskbar-app-btn').addEventListener('contextmenu', (e) =
     ctxMenu.style.left = Math.max(0, left) + 'px';
     ctxMenu.style.bottom = (window.innerHeight - btnRect.top + 2) + 'px';
     ctxMenu.style.top = 'auto';
+    // Keyboard focus follows the menu it opened, as Start and the menu bar
+    // do; Escape already returns focus to the taskbar button.
+    focusMenuItem(ctxMenu, 0);
 });
 
 // Dismiss context menus on outside clicks
@@ -904,6 +977,7 @@ document.addEventListener('keydown', (e) => {
     const ctxMenu = document.getElementById('taskbar-context-menu');
     if (ctxMenu && ctxMenu.style.display === 'block') {
         ctxMenu.style.display = 'none';
+        document.getElementById('taskbar-app-btn').focus();
         return;
     }
 
@@ -913,6 +987,9 @@ document.addEventListener('keydown', (e) => {
         if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'context_menu_select', id: 0 }));
         }
+        // Focus was inside the removed menu; land it on the canvas so the
+        // guest keeps receiving keys instead of focus vanishing to <body>.
+        canvas.focus();
         return;
     }
 
@@ -1049,7 +1126,10 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     // msctls_statusbar32
     if (cls === 'msctls_statusbar32') {
         const sbText = (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&');
-        return div({"data-id": item.id, class: 'win2k-statusbar',
+        // role="status": pane text is how the guest reports progress and
+        // readiness, and a live status region is the one place a reader
+        // announces it without the user hunting for the bar.
+        return div({"data-id": item.id, class: 'win2k-statusbar', role: 'status',
             style: `position:absolute; left:0; bottom:0; right:0; height:${pcy || 20}px;`},
             div({class: 'win2k-statusbar-pane', dir: 'auto'}, sbText));
     }
@@ -1064,7 +1144,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     // msctls_trackbar32
     if (cls === 'msctls_trackbar32') {
         return div({"data-id": item.id, style: absPos + ' display:flex; align-items:center; gap:4px;'},
-            input({type: 'range', min: 0, max: 100, value: 0, 'aria-label': 'Slider', 'aria-valuetext': '0', style: 'flex:1; height:20px;', oninput: (e) => {
+            input({type: 'range', min: 0, max: 100, value: 0, 'aria-label': siblingCaption(item, allItems) || 'Slider', 'aria-valuetext': '0', style: 'flex:1; height:20px;', oninput: (e) => {
                 e.target.setAttribute('aria-valuetext', e.target.value);
                 sendCommand(item.id);
             }}),
@@ -1073,8 +1153,32 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
 
     // msctls_updown32
     if (cls === 'msctls_updown32') {
+        // A real spinbutton: focusable, keyboard adjustable, with the
+        // bounds a native spinbutton carries. It used to be a bare span
+        // with a spinbutton role — announced as interactive, operable by
+        // nothing (WCAG 2.1.1, 4.1.2). Arrow keys step the value and
+        // report it like the host's spin control does.
+        let spinVal = 0;
+        const spinEl = span({class: 'win2k-updown-val', role: 'spinbutton', tabindex: '0',
+            'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0',
+            'aria-label': siblingCaption(item, allItems) || 'Value', style: 'font-size:11px;'}, '0');
+        spinEl.addEventListener('keydown', (e) => {
+            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' &&
+                e.key !== 'PageUp' && e.key !== 'PageDown' &&
+                e.key !== 'Home' && e.key !== 'End') return;
+            e.preventDefault();
+            e.stopPropagation();
+            const step = e.key === 'PageUp' ? 10 : e.key === 'PageDown' ? -10 : 1;
+            if (e.key === 'Home') spinVal = 0;
+            else if (e.key === 'End') spinVal = 100;
+            else spinVal = Math.max(0, Math.min(100, spinVal + (e.key === 'ArrowDown' || e.key === 'PageDown' ? -step : step)));
+            spinEl.textContent = String(spinVal);
+            spinEl.setAttribute('aria-valuenow', String(spinVal));
+            spinEl.setAttribute('aria-valuetext', String(spinVal));
+            sendCommand(item.id);
+        });
         return div({"data-id": item.id, class: 'win2k-updown', style: absPos + ' display:flex; align-items:center; justify-content:center; border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); background:var(--sys-window);'},
-            span({class: 'win2k-updown-val', role: 'spinbutton', 'aria-valuenow': '0', 'aria-label': 'Value', style: 'font-size:11px;'}, '0'));
+            spinEl);
     }
 
     // SysDateTimePick32
@@ -1563,6 +1667,7 @@ function connect() {
                         if (spinEl) {
                             spinEl.textContent = String(st.value);
                             spinEl.setAttribute('aria-valuenow', String(st.value));
+                            spinEl.setAttribute('aria-valuetext', String(st.value));
                         }
                     }
 
@@ -1577,6 +1682,7 @@ function connect() {
 
                     // --- File selection logic ---
                     const filenameInput = input({type: 'text', id: 'dialog_filename', class: 'win2k-edit', dir: 'auto',
+                        'aria-label': 'File name',
                         'aria-describedby': 'dialog-name-error', 'aria-invalid': 'false'});
                     const nameErrorEl = div({class: 'dlg-error', id: 'dialog-name-error', role: 'alert', style: 'display:none;'});
                     filenameInput.addEventListener('input', hideNameError);
@@ -1591,14 +1697,18 @@ function connect() {
                         filenameInput.setAttribute('aria-invalid', 'false');
                     }
                     const fileListEl = div({class: 'win2k-edit comdlg-file-list', role: 'listbox', tabindex: '0', 'aria-label': 'Files'});
-                    const lookInLabel = div({class: 'win2k-edit comdlg-lookin', dir: 'auto'});
+                    // The folder name is shown as the "Look in" value; a
+                    // status role announces it when navigation changes it,
+                    // so a screen-reader user hears which folder arrived.
+                    const lookInLabel = div({class: 'win2k-edit comdlg-lookin', dir: 'auto', role: 'status', 'aria-label': 'Current folder'});
 
                     // The guest sends filter descriptions ("Text files (*.txt)"),
                     // so the pattern lives in the label and narrows the list here.
                     const filterOptions = (msg.filters && msg.filters.length > 0)
                         ? msg.filters.map(f => option(f))
                         : [option('All Files (*.*)')];
-                    const ftSel = select({id: 'dialog_filetype', class: 'win2k-edit'}, ...filterOptions);
+                    const ftSel = select({id: 'dialog_filetype', class: 'win2k-edit',
+                        'aria-label': isSave ? 'Save as type' : 'Files of type'}, ...filterOptions);
                     let listFolders = msg.folders || [];
                     let listFiles = msg.files || [];
                     // A browse request is in flight: the list must not keep
@@ -1906,15 +2016,33 @@ function connect() {
                             el.classList.toggle('selected', on);
                             el.setAttribute('aria-selected', on ? 'true' : 'false');
                             if (on) {
+                                // Keep the activedescendant in step with the
+                                // chosen row, from typing or pointer as well
+                                // as arrows, so the next arrow starts there.
+                                if (!el.id) el.id = 'fontdlg-opt-' + Math.random().toString(36).slice(2, 9) + '-' + [...listEl.children].indexOf(el);
+                                listEl.setAttribute('aria-activedescendant', el.id);
                                 el.scrollIntoView({block: 'nearest'});
                             }
                         });
                     }
 
-                    // Font list
+                    // Font list. The options carry aria-activedescendant via
+                    // the listbox container: keyboard focus stays on the
+                    // listbox and arrows move the active descendant, which
+                    // is the pattern the file list below uses through
+                    // onListKey. Enter picks the option under the descendant.
                     const fontListEl = div({class: 'fontdlg-list', role: 'listbox', tabindex: '0', 'aria-label': 'Font', style: 'width:160px;'});
+
+                    const fontListKey = makeListboxKey(fontListEl, (el) => {
+                        const v = el.textContent;
+                        selFont = v;
+                        fontInput.value = v;
+                        selectListItem(fontListEl, v);
+                        updatePreview();
+                    });
+                    fontListEl.addEventListener('keydown', fontListKey);
                     fonts.forEach(f => {
-                        van.add(fontListEl, div({class: 'fontdlg-list-item' + (f === selFont ? ' selected' : ''), role: 'option', tabindex: '-1', 'aria-selected': f === selFont ? 'true' : 'false', onclick: () => {
+                        van.add(fontListEl, div({id: 'fontdlg-font-' + f.replace(/[^A-Za-z0-9_-]/g, ''), class: 'fontdlg-list-item' + (f === selFont ? ' selected' : ''), role: 'option', tabindex: '-1', 'aria-selected': f === selFont ? 'true' : 'false', onclick: () => {
                             selFont = f;
                             fontInput.value = f;
                             selectListItem(fontListEl, f);
@@ -1924,8 +2052,18 @@ function connect() {
 
                     // Style list
                     const styleListEl = div({class: 'fontdlg-list', role: 'listbox', tabindex: '0', 'aria-label': 'Font style', style: 'width:100px;'});
+                    const styleListKey = makeListboxKey(styleListEl, (el) => {
+                        const i = styles.indexOf(el.textContent);
+                        if (i < 0) return;
+                        selBold = (i === 2 || i === 3);
+                        selItalic = (i === 1 || i === 3);
+                        styleInput.value = styles[i];
+                        selectListItem(styleListEl, styles[i]);
+                        updatePreview();
+                    });
+                    styleListEl.addEventListener('keydown', styleListKey);
                     styles.forEach((s, i) => {
-                        van.add(styleListEl, div({class: 'fontdlg-list-item' + (i === getStyleIdx() ? ' selected' : ''), role: 'option', tabindex: '-1', 'aria-selected': i === getStyleIdx() ? 'true' : 'false', onclick: () => {
+                        van.add(styleListEl, div({id: 'fontdlg-style-' + s.replace(/[^A-Za-z0-9_-]/g, ''), class: 'fontdlg-list-item' + (i === getStyleIdx() ? ' selected' : ''), role: 'option', tabindex: '-1', 'aria-selected': i === getStyleIdx() ? 'true' : 'false', onclick: () => {
                             selBold = (i === 2 || i === 3);
                             selItalic = (i === 1 || i === 3);
                             styleInput.value = s;
@@ -1936,8 +2074,15 @@ function connect() {
 
                     // Size list
                     const sizeListEl = div({class: 'fontdlg-list', role: 'listbox', tabindex: '0', 'aria-label': 'Size', style: 'width:50px;'});
+                    const sizeListKey = makeListboxKey(sizeListEl, (el) => {
+                        selSize = parseInt(el.textContent) || selSize;
+                        sizeInput.value = String(selSize);
+                        selectListItem(sizeListEl, String(selSize));
+                        updatePreview();
+                    });
+                    sizeListEl.addEventListener('keydown', sizeListKey);
                     sizes.forEach(sz => {
-                        van.add(sizeListEl, div({class: 'fontdlg-list-item' + (sz === selSize ? ' selected' : ''), role: 'option', tabindex: '-1', 'aria-selected': sz === selSize ? 'true' : 'false', onclick: () => {
+                        van.add(sizeListEl, div({id: 'fontdlg-size-' + sz, class: 'fontdlg-list-item' + (sz === selSize ? ' selected' : ''), role: 'option', tabindex: '-1', 'aria-selected': sz === selSize ? 'true' : 'false', onclick: () => {
                             selSize = sz;
                             sizeInput.value = String(sz);
                             selectListItem(sizeListEl, String(sz));
@@ -1994,12 +2139,12 @@ function connect() {
                     );
                     setDialogWidth(440);
 
-                    // Scroll to initial selections
-                    setTimeout(() => {
-                        selectListItem(fontListEl, selFont);
-                        selectListItem(styleListEl, styles[getStyleIdx()]);
-                        selectListItem(sizeListEl, String(selSize));
-                    }, 50);
+                    // Scroll to initial selections. This also seeds each
+                    // listbox's aria-activedescendant, which must be set
+                    // before the dialog takes focus, not 50ms after it.
+                    selectListItem(fontListEl, selFont);
+                    selectListItem(styleListEl, styles[getStyleIdx()]);
+                    selectListItem(sizeListEl, String(selSize));
 
                 } else if (msg.type === "show_print_dialog") {
                     // --- Print Dialog ---
@@ -2289,7 +2434,11 @@ function connect() {
                     }
 
                 } else if (msg.type === "show_context_menu") {
-                    // Render a context menu popup at (x, y) with items array
+                    // Render a context menu popup at (x, y) with items array.
+                    // A keyboard/screen-reader user reaches this menu without
+                    // a pointer (Shift+F10, Menu key), so it needs the menu
+                    // role, named items and focus — the siblings in the menu
+                    // bar and Start menu already have all three (WCAG 2.1.1).
                     let ctxOverlay = document.getElementById('context-menu-overlay');
                     if (!ctxOverlay) {
                         ctxOverlay = document.createElement('div');
@@ -2300,6 +2449,8 @@ function connect() {
 
                     const menuDiv = document.createElement('div');
                     menuDiv.className = 'popup-menu';
+                    menuDiv.setAttribute('role', 'menu');
+                    menuDiv.setAttribute('aria-label', 'Context menu');
                     menuDiv.style.display = 'block';
                     menuDiv.style.position = 'absolute';
                     menuDiv.style.left = msg.x + 'px';
@@ -2307,15 +2458,22 @@ function connect() {
                     menuDiv.style.zIndex = '10000';
 
                     const items = msg.items || [];
+                    const ctxItems = [];
                     items.forEach(item => {
                         if (item.separator) {
                             const sep = document.createElement('div');
                             sep.className = 'popup-separator';
+                            sep.setAttribute('role', 'separator');
                             menuDiv.appendChild(sep);
                         } else {
                             const mi = document.createElement('div');
                             mi.className = 'popup-item';
-                            if (item.disabled) mi.classList.add('disabled');
+                            mi.setAttribute('role', 'menuitem');
+                            mi.tabIndex = -1;
+                            if (item.disabled) {
+                                mi.classList.add('disabled');
+                                mi.setAttribute('aria-disabled', 'true');
+                            }
                             if (item.checked) mi.classList.add('checked');
                             setGuestText(mi, item.text || '');
                             mi.addEventListener('click', () => {
@@ -2323,8 +2481,10 @@ function connect() {
                                 if (ws.readyState === WebSocket.OPEN) {
                                     ws.send(JSON.stringify({ type: 'context_menu_select', id: item.id }));
                                 }
+                                canvas.focus();
                             });
                             menuDiv.appendChild(mi);
+                            ctxItems.push(mi);
                         }
                     });
 
@@ -2336,8 +2496,33 @@ function connect() {
                             if (ws.readyState === WebSocket.OPEN) {
                                 ws.send(JSON.stringify({ type: 'context_menu_select', id: 0 }));
                             }
+                            canvas.focus();
                         }
                     });
+                    // Arrow keys and Enter/Space walk the menu; Escape is
+                    // handled by the document-level dismiss above. Replace
+                    // any keyboard handler from a previous menu so a second
+                    // context menu does not stack handlers.
+                    if (menuDiv._ctxKeyHandler) menuDiv.removeEventListener('keydown', menuDiv._ctxKeyHandler);
+                    menuDiv._ctxKeyHandler = (e) => {
+                        const enabled = ctxItems.filter(el => el.getAttribute('aria-disabled') !== 'true');
+                        if (enabled.length === 0) return;
+                        const at = enabled.indexOf(document.activeElement);
+                        if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            enabled[(at + 1) % enabled.length].focus();
+                        } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            enabled[(at - 1 + enabled.length) % enabled.length].focus();
+                        } else if ((e.key === 'Enter' || e.key === ' ') &&
+                            enabled.includes(document.activeElement)) {
+                            e.preventDefault();
+                            document.activeElement.click();
+                        }
+                    };
+                    menuDiv.addEventListener('keydown', menuDiv._ctxKeyHandler);
+                    const firstEnabled = ctxItems.find(el => el.getAttribute('aria-disabled') !== 'true');
+                    if (firstEnabled) firstEnabled.focus();
 
                 } else if (msg.type === "set_title") {
                     document.title = msg.title;

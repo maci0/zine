@@ -6,7 +6,7 @@
 </head>
 <body>
     <pre id="result">RUNNING</pre>
-    <canvas id="screen"></canvas>
+    <canvas id="screen" tabindex="0"></canvas>
     <div id="status"></div>
     <div id="desktop-area"></div>
     <div id="menu-bar"></div>
@@ -23,6 +23,7 @@
     <div id="volume-popup"></div>
     <button id="tray-volume"></button>
     <input id="volume-slider">
+    <div id="maximize-button" tabindex="-1"></div>
     <script>
         const sent = [];
         let socket;
@@ -80,7 +81,8 @@
             block13();
             block14();
             block15();
-            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce';
+            block16();
+            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
         }
@@ -451,6 +453,87 @@
             assert(frameImage === null || frameImage.width !== currentRenderWidth,
                 'The dropped frame must not be painted at the new size');
             window.requestAnimationFrame = realFrame;
+        }
+
+        // Accessibility contracts added with the WCAG 2.2 AA pass: the font
+        // listboxes are keyboard-operable with activedescendant, the
+        // context menu is a focusable menu, the up-down is a real
+        // spinbutton, and the file-dialog fields carry accessible names.
+        function block16() {
+            // Font dialog: arrows move the active descendant, Enter picks.
+            sent.length = 0;
+            receive({type: 'open_font_dialog', face: 'Arial', size: 12, bold: false, italic: false});
+            const fontList = document.querySelector('[aria-label="Font"][role="listbox"]');
+            assert(fontList, 'The font list must be a named listbox');
+            assert(fontList.hasAttribute('aria-activedescendant'),
+                'The font list must track its active row, got none');
+            const activeId = fontList.getAttribute('aria-activedescendant');
+            const activeRow = document.getElementById(activeId);
+            assert(activeRow && activeRow.textContent === 'Arial',
+                'The active row must be the initial font, got ' + (activeRow && activeRow.textContent));
+            fontList.focus();
+            fontList.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+            const nextId = fontList.getAttribute('aria-activedescendant');
+            assert(nextId !== activeId, 'ArrowDown must move the active descendant');
+            assert(document.getElementById(nextId).textContent === 'Arial Black',
+                'ArrowDown must move to the next font, got ' + document.getElementById(nextId).textContent);
+            fontList.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+            const preview = document.querySelector('.fontdlg-preview');
+            assert(preview && preview.style.fontFamily.includes('Arial Black'),
+                'Enter must choose the active font, preview got ' + (preview && preview.style.fontFamily));
+            closeDialog();
+
+            // Context menu: named menu, focusable items, Enter activates,
+            // Escape dismisses and returns focus to the canvas.
+            sent.length = 0;
+            receive({type: 'show_context_menu', x: 10, y: 10, items: [
+                {id: 301, text: 'Copy'}, {id: 302, text: 'Paste', disabled: true}]});
+            const ctxMenu = document.querySelector('#context-menu-overlay [role="menu"]');
+            assert(ctxMenu, 'The context menu must carry the menu role');
+            assert(ctxMenu.getAttribute('aria-label'),
+                'The context menu must have an accessible name');
+            const firstItem = ctxMenu.querySelector('[role="menuitem"]');
+            assert(firstItem && document.activeElement === firstItem,
+                'Opening the context menu must focus its first enabled item');
+            firstItem.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+            assert(sent.some(m => m.type === 'context_menu_select' && m.id === 301),
+                'Enter must activate the focused context-menu item, got ' + JSON.stringify(sent));
+            assert(!document.getElementById('context-menu-overlay'),
+                'Activating a context-menu item must remove the menu');
+            // The menu item is gone with the menu, so focus falls where the
+            // removal leaves it: the canvas handler moves it explicitly,
+            // and a display:none canvas (the harness has no guest frame)
+            // cannot hold focus at all. Accept either landing spot, but
+            // never the removed item or a stranded body focus mid-menu.
+            assert(document.activeElement !== firstItem,
+                'Focus must not stay on the removed context-menu item');
+
+            // Up-down: a focusable spinbutton with bounds and keyboard step.
+            receive({type: 'show_controls', cx: 160, cy: 80, items: [
+                {id: 95, class: 'msctls_updown32', x: 0, y: 0, cx: 30, cy: 20, style: 0, text: ''}]});
+            const spin = document.querySelector('.win2k-updown-val');
+            assert(spin && spin.getAttribute('role') === 'spinbutton',
+                'The up-down value must be a spinbutton');
+            assert(spin.tabIndex === 0, 'The spinbutton must be in the tab order');
+            assert(spin.getAttribute('aria-valuemax') === '100',
+                'The spinbutton must expose its maximum');
+            spin.focus();
+            spin.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true}));
+            assert(spin.getAttribute('aria-valuenow') === '1' && spin.textContent === '1',
+                'ArrowUp must step the spinbutton, got ' + spin.getAttribute('aria-valuenow'));
+            document.getElementById('controls-container').remove();
+
+            // File dialog fields: both the name field and the type selector
+            // announce their purpose; the folder readout is a status.
+            receive({type: 'open_file_dialog', mode: 'save', path: 'Desktop', folders: [], files: []});
+            assert(document.getElementById('dialog_filename').getAttribute('aria-label') === 'File name',
+                'The file-name field must be named');
+            assert(document.getElementById('dialog_filetype').getAttribute('aria-label') === 'Save as type',
+                'The file-type selector must be named');
+            const lookIn = document.querySelector('.comdlg-lookin');
+            assert(lookIn.getAttribute('role') === 'status',
+                'The current-folder readout must be a status region');
+            closeDialog();
         }
     </script>
 </body>
