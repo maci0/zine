@@ -9,6 +9,7 @@ const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
 const platform_mod = @import("../../platform.zig");
+const ansi = @import("../../ansi.zig");
 
 /// MSVCRT FILE._flag bits for stream error indicators. The guest reads these
 /// through ferror/feof, so a host read or write failure has to set _IOERR
@@ -927,14 +928,12 @@ pub fn fwprintf(f: ?*anyopaque, format_ptr: usize) callconv(.c) i32 {
             const len = std.mem.findScalar(u16, fmt[0..max_len], 0) orelse max_len;
 
             var buf: [4096]u8 = undefined;
-            for (0..len) |i| {
-                buf[i] = @intCast(fmt[i] & 0xFF);
-            }
-            @import("../host_io.zig").writeAllToFile(file, buf[0..len]) catch |err| {
+            const outer = ansi.wideToAnsi(fmt[0..len], &buf);
+            @import("../host_io.zig").writeAllToFile(file, outer) catch |err| {
                 setStreamError(f, "write", err);
                 return -1;
             };
-            return @intCast(len);
+            return @intCast(outer.len);
         }
         return -1;
     }

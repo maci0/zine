@@ -172,7 +172,15 @@ pub fn eqlIgnoreCaseName(a: []const u8, b: []const u8) bool {
     // path; asking again here would rescan both strings. One side
     // non-ASCII (the CP1252-fallback case) keeps the ASCII retry.
     if (isPureAscii(a) and isPureAscii(b)) return eqlIgnoreCase(a, b);
-    return eqlIgnoreCase(a, b) or std.ascii.eqlIgnoreCase(a, b);
+    if (eqlIgnoreCase(a, b)) return true;
+    // Invalid UTF-8 reaches here as CP1252 bytes (registry value names,
+    // module names): fold each byte through the ANSI code page so
+    // 0xC9/0xE9 compare equal, not only ASCII case.
+    if (a.len != b.len) return false;
+    for (a, b) |ca, cb| {
+        if (unicase.toLowerAnsiByte(ca) != unicase.toLowerAnsiByte(cb)) return false;
+    }
+    return true;
 }
 
 /// Fold a name into the key two spellings of one identity share, writing the
@@ -186,8 +194,11 @@ pub fn eqlIgnoreCaseName(a: []const u8, b: []const u8) bool {
 /// UTF-8 folds its ASCII bytes instead, matching the comparison fallback.
 pub fn foldKeyUtf8(name: []const u8, out: []u8) []const u8 {
     const view = std.unicode.Utf8View.init(name) catch {
+        // CP1252 fallback, matching eqlIgnoreCaseName: fold accented
+        // bytes (0xC9 -> 0xE9), not only ASCII, or a key and a comparison
+        // disagree about whether two spellings are one name.
         const n = @min(name.len, out.len);
-        for (0..n) |i| out[i] = std.ascii.toLower(name[i]);
+        for (0..n) |i| out[i] = unicase.toLowerAnsiByte(name[i]);
         return out[0..n];
     };
     _ = view;
@@ -552,6 +563,12 @@ test "eqlIgnoreCase rejects invalid UTF-8 rather than matching" {
     try testing.expect(eqlIgnoreCase("\xC3\xA9", "\xC3\xA9"));
 }
 
+test "eqlIgnoreCaseName folds CP1252 accented bytes" {
+    try testing.expect(eqlIgnoreCaseName("CAFÉ.TXT", "café.txt"));
+    var k1: [32]u8 = undefined;
+    var k2: [32]u8 = undefined;
+    try testing.expectEqualStrings(foldKeyUtf8("café.txt", &k1), foldKeyUtf8("CAFÉ.TXT", &k2));
+}
 test "eqlIgnoreCaseName folds non-UTF-8 bytes by their ASCII case" {
     // A host name that is not valid UTF-8 still resolves to itself in another
     // case, which is what the filesystem accepts.

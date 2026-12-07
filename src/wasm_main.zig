@@ -554,8 +554,10 @@ pub fn main(init: std.process.Init) !void {
             }
             cwd_str = cwd_buf[0..j];
         }
-        @memcpy(path_utils.current_directory[0..cwd_str.len], cwd_str);
-        path_utils.current_directory_len = cwd_str.len;
+        const cwd_cut = text_utils.truncateUtf8(cwd_str, path_utils.current_directory.len - 1);
+        @memcpy(path_utils.current_directory[0..cwd_cut.len], cwd_cut);
+        path_utils.current_directory[cwd_cut.len] = 0;
+        path_utils.current_directory_len = cwd_cut.len;
     }
 
     // Path-valued env vars (INCLUDE, LIB, PATH, TMP, TEMP) are converted

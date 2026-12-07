@@ -6,6 +6,7 @@ const w32cc = @import("../calling_convention.zig");
 const builtin = @import("builtin");
 const kernel32_error = @import("error.zig");
 const log = @import("../../log.zig");
+const ansi = @import("../../ansi.zig");
 
 // The guest's virtual current directory is canonically stored in
 // path_utils so path translation and these stubs share one source of truth.
@@ -78,14 +79,14 @@ pub fn SetCurrentDirectoryW(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
     if (lpPathName == 0) return 0;
     // lpPathName is a guest VA (usize param, not auto-translated).
     const wstr = @as([*]const u16, @ptrFromInt(trace.addr(lpPathName)));
+    // Convert wide to the CP1252 store the A form and setCurrentDirectory
+    // use, one code point at a time: &0xFF turned U+20AC into 0xAC and
+    // U+4F60 into 0x60, corrupting any non-Latin directory name.
+    const wlen = std.mem.findScalar(u16, wstr[0..1023], 0) orelse 1023;
     var narrow: [1024]u8 = undefined;
-    var i: usize = 0;
-    while (i < 1023 and wstr[i] != 0) : (i += 1) {
-        narrow[i] = @intCast(wstr[i] & 0xFF);
-    }
-    narrow[i] = 0;
-    if (trace.enable_tracing) trace.print("KERNEL32: SetCurrentDirectoryW('{s}')\n", .{narrow[0..i]});
-    path_utils.setCurrentDirectory(narrow[0..i]);
+    const converted = ansi.wideToAnsi(wstr[0..wlen], narrow[0..1023]);
+    if (trace.enable_tracing) trace.print("KERNEL32: SetCurrentDirectoryW('{s}')\n", .{converted});
+    path_utils.setCurrentDirectory(converted);
     return 1;
 }
 

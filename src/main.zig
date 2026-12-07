@@ -427,7 +427,7 @@ pub fn main(init: std.process.Init) !void {
             // Convert the exe directory to Win32 path
             var win_dir_buf: [1024]u8 = undefined;
             const win_dir_len = try path_utils.posixToWin32(dir, &win_dir_buf);
-            const copy_len = @min(win_dir_len, runtime.main_exe_dir.len - 2);
+            const copy_len = text_utils.truncateUtf8(win_dir_buf[0..win_dir_len], runtime.main_exe_dir.len - 2).len;
             @memcpy(runtime.main_exe_dir[0..copy_len], win_dir_buf[0..copy_len]);
             var pos = copy_len;
             // Ensure trailing backslash
@@ -442,7 +442,7 @@ pub fn main(init: std.process.Init) !void {
             if (std.Io.Dir.cwd().realPathFileAlloc(io, ".", allocator)) |real_cwd| {
                 var cwd_win_buf: [1024]u8 = undefined;
                 const cwd_win_len = try path_utils.posixToWin32(real_cwd, &cwd_win_buf);
-                const cwd_copy_len = @min(cwd_win_len, path_utils.current_directory.len - 1);
+                const cwd_copy_len = text_utils.truncateUtf8(cwd_win_buf[0..cwd_win_len], path_utils.current_directory.len - 1).len;
                 @memcpy(path_utils.current_directory[0..cwd_copy_len], cwd_win_buf[0..cwd_copy_len]);
                 path_utils.current_directory_len = cwd_copy_len;
             } else |err| {
@@ -451,8 +451,10 @@ pub fn main(init: std.process.Init) !void {
                 // it got rather than letting relative opens land somewhere the
                 // user never named.
                 log.warn("Cannot resolve the current directory ({}), relative paths resolve against the target's directory", .{err});
-                @memcpy(path_utils.current_directory[0..win_dir_len], win_dir_buf[0..win_dir_len]);
-                path_utils.current_directory_len = win_dir_len;
+                const fb_len = text_utils.truncateUtf8(win_dir_buf[0..win_dir_len], path_utils.current_directory.len - 1).len;
+                @memcpy(path_utils.current_directory[0..fb_len], win_dir_buf[0..fb_len]);
+                path_utils.current_directory[fb_len] = 0;
+                path_utils.current_directory_len = fb_len;
             }
         }
     }

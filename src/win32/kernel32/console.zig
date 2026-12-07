@@ -5,6 +5,8 @@ const w32cc = @import("../calling_convention.zig");
 const host_io = @import("../host_io.zig");
 const log = @import("../../log.zig");
 const kernel32_error = @import("error.zig");
+const ansi = @import("../../ansi.zig");
+const text_utils = @import("../../text_utils.zig");
 
 const ERROR_READ_FAULT = 30;
 const ERROR_WRITE_FAULT = 29;
@@ -52,10 +54,12 @@ pub fn ReadConsoleW(hConsoleInput: usize, lpBuffer: [*]u16, nNumberOfCharsToRead
     };
     if (bytes_read == 0) return 0;
 
-    for (0..bytes_read) |i| {
-        lpBuffer[i] = narrow_buf[i];
-    }
-    if (lpNumberOfCharsRead) |p| p.* = @intCast(bytes_read);
+    // Host stdin is UTF-8; the guest buffer is UTF-16. Decoding through
+    // utf8ToWide keeps multi-byte input (é, CJK, emoji) whole instead of
+    // storing each UTF-8 byte as a separate code unit (mojibake).
+    const cap: usize = @intCast(@min(@as(usize, nNumberOfCharsToRead), bytes_read));
+    const wide_n = text_utils.utf8ToWide(narrow_buf[0..bytes_read], lpBuffer[0..cap]);
+    if (lpNumberOfCharsRead) |p| p.* = @intCast(wide_n);
     return 1;
 }
 
@@ -63,11 +67,11 @@ pub fn ReadConsoleW(hConsoleInput: usize, lpBuffer: [*]u16, nNumberOfCharsToRead
 pub fn WriteConsoleW(hConsoleOutput: usize, lpBuffer: [*]const u16, nNumberOfCharsToWrite: u32, lpNumberOfCharsWritten: ?*u32, lpReserved: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpReserved;
     const fd = @as(i32, @bitCast(@as(u32, @truncate(hConsoleOutput))));
+    // CP1252 narrow form, surrogate pairs combined: taking the low byte
+    // turned U+20AC into 0xAC and split astral characters into two bytes.
     var buf_a: [4096]u8 = undefined;
-    const len = @min(nNumberOfCharsToWrite, buf_a.len);
-    for (0..len) |i| {
-        buf_a[i] = @intCast(lpBuffer[i] & 0xFF);
-    }
+    const want: usize = @intCast(@min(nNumberOfCharsToWrite, buf_a.len));
+    const len = ansi.wideToAnsi(lpBuffer[0..want], &buf_a).len;
     const file = host_io.fileFromFd(fd);
     const io = runtime.io();
     file.writeStreamingAll(io, buf_a[0..len]) catch |err| {

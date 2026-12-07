@@ -76,7 +76,7 @@ pub fn RegisterClassExW(lpwcx: usize) callconv(w32cc.WINAPI) u16 {
     // wideToUtf8 returns a slice into a shared buffer valid until the next
     // call; copy into a stack buffer before the recorded-name compare.
     var name_buf: [256]u8 = undefined;
-    const n = @min(name.len, name_buf.len);
+    const n = text_utils.truncateUtf8(name, name_buf.len).len;
     @memcpy(name_buf[0..n], name[0..n]);
     if (findRegisteredClassEx(name_buf[0..n]) != null) {
         if (trace.enable_tracing) trace.print("USER32: RegisterClassExW -> already exists\n", .{});
