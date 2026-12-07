@@ -310,6 +310,40 @@ pub const GuestMemory = struct {
         self.write64(addr +% 8, @truncate(val >> 64));
     }
 
+    /// Fills `out` with the consecutive dwords at `addr`, `addr+4`, …,
+    /// zeroing every slot first, and returns how many landed in bounds.
+    /// One translate for the whole span instead of sixteen per-dword
+    /// checks: native-call dispatch reads the guest argument block on
+    /// every API call, where most stubs take only the first few dwords.
+    /// Dwords past the end of the readable span read as zero, exactly as
+    /// repeated `read32` returning 0 out of bounds.
+    pub fn readDwords(self: *const GuestMemory, addr: u32, out: *[16]u32) usize {
+        @memset(out, 0);
+        if (self.native_linear) {
+            if (addr < 4096) return 0;
+            // Per-dword, as read32: the span up to +64 can cross an
+            // unmapped page at its tail, so only the dwords the address
+            // arithmetic proves in range are read natively.
+            var n: usize = 0;
+            while (n < out.len and @as(u64, addr) + @as(u64, n) * 4 + 4 <= 0x1_0000_0000) : (n += 1) {
+                out[n] = self.read32(addr +% @as(u32, @intCast(n * 4)));
+            }
+            return n;
+        }
+        const a = self.translate(addr) orelse return 0;
+        if (a >= self.base.len) return 0;
+        // One translate for the whole span, one bounds comparison per
+        // dword against the remaining length (a couple of integer ops,
+        // no slice length recomputation): the only per-dword work left
+        // is the load itself.
+        const slice = self.base[a..];
+        var n: usize = 0;
+        while (n < out.len and (n + 1) * 4 <= slice.len) : (n += 1) {
+            out[n] = std.mem.readInt(u32, slice[n * 4 ..][0..4], .little);
+        }
+        return n;
+    }
+
     /// Get a read-only slice of guest memory.
     ///
     /// All-or-nothing: returns null unless the whole `[addr, addr+len)` range
@@ -530,6 +564,48 @@ test "guest memory: an empty range at an unmapped address is an empty slice" {
         try testing.expectEqual(@as(usize, 0), mem.range(0, 0).len);
         try testing.expectEqual(@as(usize, 0), mem.mutRange(0, 0).len);
     }
+}
+
+test "guest memory: readDwords fills the in-bounds prefix and zeroes the rest" {
+    // The span runs past the buffer end: dwords inside land, the rest
+    // read as zero like repeated read32, and the count says where the
+    // readable prefix stopped.
+    var buf: [24]u8 = @splat(0);
+    var mem = GuestMemory{ .base = &buf, .base_addr = 0x1000 };
+    mem.write32(0x1000, 0x11223344);
+    mem.write32(0x1004, 0xCAFEBABE);
+    mem.write32(0x1014, 0x0BADF00D);
+    var out: [16]u32 = @splat(0xDEAD);
+    try testing.expectEqual(@as(usize, 6), mem.readDwords(0x1000, &out));
+    try testing.expectEqual(@as(u32, 0x11223344), out[0]);
+    try testing.expectEqual(@as(u32, 0xCAFEBABE), out[1]);
+    try testing.expectEqual(@as(u32, 0x0BADF00D), out[5]);
+    // Truncated dword at the buffer end is not read (24 = 6 whole dwords),
+    // and slots past the prefix are zeroed, not left holding 0xDEAD.
+    try testing.expectEqual(@as(u32, 0), out[6]);
+    try testing.expectEqual(@as(u32, 0), out[15]);
+
+    // Below the mapping the whole block is zero, matching read32.
+    var low: [16]u32 = @splat(0xDEAD);
+    try testing.expectEqual(@as(usize, 0), mem.readDwords(0x0800, &low));
+    try testing.expectEqual(@as(u32, 0), low[0]);
+}
+
+test "guest memory: readDwords on native_linear guards the null page" {
+    var buf: [16]u8 = undefined;
+    var mem = GuestMemory{ .base = &buf, .native_linear = true };
+    var out: [16]u32 = @splat(0xDEAD);
+    try testing.expectEqual(@as(usize, 0), mem.readDwords(0, &out));
+    try testing.expectEqual(@as(u32, 0), out[0]);
+    // A readable host address fills all sixteen slots. The guest address
+    // is 32-bit, so a host pointer above 4 GiB cannot be named; on such a
+    // host this leg is skipped (the null-page guard above is the point).
+    if (@intFromPtr(&out) > std.math.maxInt(u32)) return;
+    var words: [16]u32 = @splat(0);
+    for (0..16) |i| words[i] = @intCast(0xA0000000 + i);
+    const n = mem.readDwords(@intCast(@intFromPtr(&words)), &out);
+    try testing.expectEqual(@as(usize, 16), n);
+    try testing.expectEqualDeep(words, out);
 }
 
 test "guest memory: readSlice refuses a range that straddles the end" {

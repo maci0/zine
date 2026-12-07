@@ -276,12 +276,12 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     // The return address was pushed by the CALL instruction
     const ret_addr = cpu.pop32();
 
-    // Read up to 16 dword arguments from guest stack for the native call.
-    // Stdcall/cdecl functions won't read more than they need.
+    // Read up to 16 dword arguments from guest stack for the native call,
+    // in one bounded span: sixteen separate read32 calls paid sixteen
+    // bounds checks on every API call for the dwords past the stub's
+    // arity. Stdcall/cdecl functions won't read more than they need.
     var args: [16]u32 = undefined;
-    for (0..16) |i| {
-        args[i] = cpu.memory.read32(cpu.esp +% @as(u32, @intCast(i * 4)));
-    }
+    _ = cpu.memory.readDwords(cpu.esp, &args);
     // Check if this is a call to the not_implemented stub — decode the guest's
     // CALL instruction to identify which unresolved API is being called.
     // Must happen before the call because not_implemented exits the process.

@@ -289,11 +289,9 @@ fn dispatchNativeThunk(cpu: *Cpu) void {
     }
 
     if (comptime platform.is_native) {
-        // Read up to 16 dword arguments from guest stack
+        // Read up to 16 dword arguments from guest stack, one bounded span
         var args: [16]u32 = undefined;
-        for (0..16) |i| {
-            args[i] = cpu.memory.read32(cpu.esp +% @as(u32, @intCast(i * 4)));
-        }
+        _ = cpu.memory.readDwords(cpu.esp, &args);
 
         if (entry.native_va_fixed > 0) {
             const va_idx = entry.native_va_fixed;
