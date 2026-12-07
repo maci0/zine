@@ -325,15 +325,15 @@ check_c() {
     local objdir=".scratch/c-check"
     mkdir -p "$objdir"
     # -Weverything is the whole clang set rather than the handful -Wall names,
-    # and every tracked source compiles clean under it except the suppressions
+    # and every tracked source compiles clean under it except the suppression
     # below. -Wunsafe-buffer-usage flags the pointer arithmetic both benchmark
-    # loops are written as; drop it only with those loops. -Wdeclaration-after-
-    # statement rejects only the mixed declarations in tests/cpubench_win32.c
-    # (2 sites), which C99 allows and this gate compiles as C99, so it rides
-    # only on that file's command below rather than on cpubench_int.c too,
-    # which compiles clean with it enabled. Drop a suppression when its
-    # findings are fixed, not before. -Wpadded was dropped: no tracked source
-    # trips it, verified by compiling without it.
+    # loops are written as; drop it only with those loops. Drop a suppression
+    # when its findings are fixed, not before. -Wpadded was dropped: no tracked
+    # source trips it, verified by compiling without it. The per-file
+    # -Wno-declaration-after-statement for tests/cpubench_win32.c was dropped
+    # the same way once its two mixed-declaration sites moved to the top of
+    # their blocks, so both tracked C sources now compile under the one flag
+    # set; only the x86-windows-gnu target still differs for that file.
     # -Wno-gcc-install-dir-libstdcxx is not a source finding at all: it is a
     # clang driver notice about which host GCC directory would be preferred
     # (both 13 and 14 are installed on some hosts), and -Werror promotes the
@@ -359,7 +359,7 @@ check_c() {
         return 1
     fi
     zig cc -c -o "$objdir/cpubench_win32.o" -target x86-windows-gnu \
-        "${flags[@]}" -Wno-declaration-after-statement \
+        "${flags[@]}" \
         tests/cpubench_win32.c || status=1
     return "$status"
 }
@@ -387,6 +387,15 @@ check_cxx() {
 # business. node is the version .nvmrc pins, installed by CI's setup-node
 # step, and the vendored VanJS bundle is checked with the rest: it is a local
 # repackaging, not an upstream artifact, and a browser parses it the same way.
+# Inline <script> blocks in tracked HTML are scripts too and *.js never
+# sees them: tests/gui_file_dialog.html carries its harness inline, so a
+# syntax error there passed this step and surfaced only when someone opened
+# the page. They are extracted (src-bearing tags skipped, those files are
+# checked above) and parsed the same way. Extraction is the python3 the
+# gate preflight already pins, writing under the gitignored .scratch/ the
+# way check_shell and check_scripts stage their extracted bodies. A tree
+# with tracked HTML but no inline block at all fails rather than passing
+# on an empty list, the way the other file-list steps do.
 check_web() {
     # The gate runs each step inside `if ! ...`, which suspends errexit for the
     # whole body, so a failing command in the loop below does not abort it.
@@ -401,8 +410,50 @@ check_web() {
         printf 'check_web: no tracked scripts found, so nothing was checked\n' >&2
         return 1
     fi
+    local objdir=".scratch/web-check" html_count=0 inline_count=0
+    mkdir -p "$objdir"
+    rm -f "$objdir"/*.js
+    while IFS= read -r script; do
+        html_count=$((html_count + 1))
+        if ! python3 - "$script" "$objdir" <<'PYEOF'
+import re, sys, os
+html = open(sys.argv[1]).read()
+outdir = sys.argv[2]
+blocks = re.findall(r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>", html, re.S | re.I)
+base = os.path.basename(sys.argv[1]).removesuffix(".html")
+for i, body in enumerate(blocks):
+    open(os.path.join(outdir, "%s-inline-%d.js" % (base, i)), "w").write(body + "\n")
+print(len(blocks))
+PYEOF
+        then
+            printf 'check_web: extracting inline scripts from %s failed\n' "$script" >&2
+            rm -f "$objdir"/*.js
+            return 1
+        fi
+    done < <(git ls-files '*.html')
+    if ((html_count == 0)); then
+        printf 'check_web: no tracked HTML found, so no inline scripts were checked\n' >&2
+        rm -f "$objdir"/*.js
+        return 1
+    fi
+    # Total the extracted files actually staged: the per-file extraction
+    # above runs in heredoc subshells, so a counter there cannot reach
+    # this loop.
+    local inline
+    for inline in "$objdir"/*.js; do
+        [[ -f "$inline" ]] || continue
+        inline_count=$((inline_count + 1))
+        node --check "$inline" || status=1
+    done
+    rm -f "$objdir"/*.js
+    rmdir "$objdir" 2>/dev/null || true
+    if ((inline_count == 0)); then
+        printf 'check_web: no inline scripts found in tracked HTML, so nothing was checked\n' >&2
+        return 1
+    fi
+    count=$((count + inline_count))
     ((status == 0)) || return 1
-    printf 'check_web: every tracked script parses (%d)\n' "$count"
+    printf 'check_web: every tracked script parses (%d, including %d inline)\n' "$count" "$inline_count"
 }
 
 # The secondary languages the main gate steps do not reach: the inline
@@ -462,11 +513,17 @@ PYEOF
         rm -rf .scratch/check-scripts
         return 1
     fi
+    # -W error turns compile-time warnings (invalid escape sequences and
+    # other SyntaxWarnings) into failures: without it py_compile prints
+    # them and still returns 0, so a client carrying a warning passes the
+    # gate and only shows it when test_msvc_cli.sh runs it. Every extracted
+    # client compiles warning-free under the pinned python3, verified by
+    # running them under -W error before enabling it here.
     local client
     for client in .scratch/check-scripts/*.py; do
         [[ -f "$client" ]] || continue
         count=$((count + 1))
-        python3 -m py_compile "$client" || status=1
+        python3 -W error -m py_compile "$client" || status=1
     done
     rm -rf .scratch/check-scripts
     if ((count == 0)); then
@@ -477,8 +534,13 @@ PYEOF
     # value when a key repeats, so a duplicated step name or env key in
     # the workflow (or a duplicated menu entry) would parse clean and the
     # earlier definition would vanish unnoticed. Reject duplicates here.
+    # The GUI SVGs are XML served to the browser and nothing else parses
+    # them, so a malformed one ships a broken icon silently; ElementTree
+    # parses well-formedness for the same stdlib reason YAML/JSON are
+    # parsed here, and it does not resolve external entities. A missing
+    # asset directory fails rather than parsing an empty list.
     if ! python3 - <<'PYEOF'
-import json, yaml
+import glob, json, xml.etree.ElementTree, yaml
 
 class StrictLoader(yaml.SafeLoader):
     pass
@@ -508,13 +570,19 @@ def _no_duplicates(pairs):
     return obj
 
 json.load(open("src/gui/menu.json"), object_pairs_hook=_no_duplicates)
+
+svgs = sorted(glob.glob("src/gui/assets/*.svg"))
+if not svgs:
+    raise ValueError("no GUI SVGs found under src/gui/assets, so nothing was checked")
+for svg in svgs:
+    xml.etree.ElementTree.parse(svg)
 PYEOF
     then
-        printf 'check_scripts: the workflow or menu JSON failed to parse (duplicate keys included)\n' >&2
+        printf 'check_scripts: the workflow or menu JSON failed to parse (duplicate keys included), or a GUI SVG is not well-formed XML\n' >&2
         status=1
     fi
     ((status == 0)) || return 1
-    printf 'check_scripts: %d inline Python client(s) compile and the workflow and menu JSON parse\n' "$count"
+    printf 'check_scripts: %d inline Python client(s) compile and the workflow, menu JSON and GUI SVGs parse\n' "$count"
 }
 
 # A test block only runs when src/test_root.zig reaches its file, directly or
@@ -810,8 +878,10 @@ for i in "${run_indices[@]}"; do
     # command that failed rather than the status of the last one it ran.
     #
     # Word splitting is what runs each step; the command in step_commands
-    # is a literal from this file, not input, so SC2086 is disabled here.
-    # shellcheck disable=SC2086
+    # is a literal from this file, not input. No SC2086 suppression is
+    # needed here: shellcheck does not flag an unquoted expansion in
+    # command position, which is the intentional-splitting case (verified
+    # by running shellcheck with the old bare disable removed).
     if ! ${step_commands[$i]}; then
         printf 'FAILED: %s: %s (after %ss)\n' "${step_names[$i]}" "${step_commands[$i]}" "$((SECONDS - start))" >&2
         # The passing path prints a step-times summary at the end; a failure

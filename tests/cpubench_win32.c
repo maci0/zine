@@ -102,16 +102,16 @@ static long bench_string(void) {
         for (i = 0; i < BENCH_BATCH; i++) {
             /* manual strcpy */
             const char* s = "The quick brown fox jumps over the lazy dog 0123456789";
+            const char* s2 = " ABCDEFGHIJKLMNOPQRSTUVWXYZ";
             int j = 0;
+            int k = 0;
+            int l = 0;
             while (s[j]) { a[j] = s[j]; j++; }
             a[j] = 0;
             /* manual strcat */
-            const char* s2 = " ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-            int k = 0;
             while (s2[k]) { a[j+k] = s2[k]; k++; }
             a[j+k] = 0;
             /* manual strcpy */
-            int l = 0;
             while (a[l]) { b[l] = a[l]; l++; }
             b[l] = 0;
         }
@@ -137,8 +137,8 @@ static long bench_memory(void) {
 void mainCRTStartup(void);
 
 void mainCRTStartup(void) {
-    hStdout = GetStdHandle(STD_OUTPUT_HANDLE);
     long r;
+    hStdout = GetStdHandle(STD_OUTPUT_HANDLE);
 
     print("=== CPU Benchmark ===\n");
     print_num(SECONDS);
