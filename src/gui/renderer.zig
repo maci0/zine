@@ -88,6 +88,14 @@ pub fn jsonEscape(text: []const u8, out: []u8) usize {
 
 // --- Framebuffer (shared rendering surface) ---
 
+/// Shared BGRA framebuffer surface capacity in pixels (1024x1024).
+/// Single owner of the size: init, backends clearing the surface, and
+/// tests derive lengths from it instead of restating the byte count,
+/// so a capacity change cannot leave a backend clearing past (or
+/// short of) the allocation.
+pub const framebuf_pixels: usize = 1024 * 1024;
+pub const framebuf_bytes: usize = framebuf_pixels * 4;
+
 /// Shared BGRA framebuffer surface.
 pub var global_framebuf: []u8 = &[_]u8{};
 /// Current width of the framebuffer in pixels.
@@ -400,7 +408,7 @@ fn fillBtnface(len: usize) void {
 pub fn init(allocator: std.mem.Allocator) !void {
     g_allocator = allocator;
     g_allocator_ready = true;
-    global_framebuf = try allocator.alloc(u8, 1024 * 1024 * 4);
+    global_framebuf = try allocator.alloc(u8, framebuf_bytes);
     // Unpainted areas default to the Win32 button face instead of black.
     fillBtnface(global_framebuf.len);
     switch (active_backend) {
@@ -1344,7 +1352,7 @@ test "fillBtnface covers every whole pixel and stops at a partial tail" {
 test "clampResolution keeps guest dimensions inside the framebuffer" {
     const saved = global_framebuf;
     defer global_framebuf = saved;
-    global_framebuf = try std.testing.allocator.alloc(u8, 1024 * 1024 * 4);
+    global_framebuf = try std.testing.allocator.alloc(u8, framebuf_bytes);
     defer std.testing.allocator.free(global_framebuf);
 
     const ordinary = clampResolution(800, 600);

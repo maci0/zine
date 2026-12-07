@@ -38,6 +38,9 @@ var g_allocator: std.mem.Allocator = undefined;
 /// single-operator UI, not a distributed system, so a per-process sequence
 /// is the whole correlation story: there is no upstream traceparent to
 /// propagate and no second process to join.
+// u32, not u64: std.atomic.Value.fetchAdd rejects 64-bit operands on
+// 32-bit targets (x86 host build), and a per-process connection sequence
+// cannot wrap in practice. Widen the counter, not the atomic.
 var next_client_id: std.atomic.Value(u32) = .init(0);
 
 fn nextClientId() u32 {
@@ -52,11 +55,11 @@ pub fn init() !void {
     clients = .empty;
 
     // Clear buffer to black (BGRA pixel order: B=0, G=0, R=0, A=255)
-    @memset(renderer.global_framebuf[0 .. 1024 * 1024 * 4], 0);
+    @memset(renderer.global_framebuf[0..renderer.framebuf_bytes], 0);
     // Set alpha channel to 255 for all pixels
     {
         var i: usize = 3;
-        while (i < 1024 * 1024 * 4) : (i += 4) {
+        while (i < renderer.framebuf_bytes) : (i += 4) {
             renderer.global_framebuf[i] = 255;
         }
     }
