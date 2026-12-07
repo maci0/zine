@@ -216,6 +216,12 @@ pub fn clock() callconv(.c) i32 {
 }
 
 var asctime_buf: [48]u8 = undefined;
+/// Guest-side storage for asctime results. MSVC's asctime returns a static
+/// buffer overwritten on every call; allocating fresh raw_alloc memory per
+/// call made a guest that formats times in a loop grow the (free-less)
+/// guest heap until allocation started failing. One persistent guest block,
+/// reused like `inet_ntoa`'s in ws2_32, bounds it instead.
+var asctime_guest_buf: ?[*]u8 = null;
 
 /// Convert struct tm to string. Returns a static buffer formatted like C
 /// asctime: "Www Mmm dd hh:mm:ss yyyy\n" with dd right-aligned in 3 columns.
@@ -247,11 +253,16 @@ pub fn asctime(tm_ptr: usize) callconv(.c) [*]const u8 {
         return &asctime_buf;
     };
     asctime_buf[result.len] = 0;
-    // On WASM, allocate in guest memory so x86 code can read it
+    // On WASM, serve from one persistent guest-memory buffer so x86 code can
+    // read it and repeated calls don't grow the heap.
     const stub_common = @import("../shared.zig");
     if (x86_memory.guest_memory != null) {
-        if (stub_common.raw_alloc(result.len + 1)) |raw| {
-            const ptr = @as([*]u8, @ptrCast(raw));
+        if (asctime_guest_buf == null) {
+            if (stub_common.raw_alloc(asctime_buf.len)) |raw| {
+                asctime_guest_buf = @as([*]u8, @ptrCast(raw));
+            }
+        }
+        if (asctime_guest_buf) |ptr| {
             @memcpy(ptr[0..result.len], result);
             ptr[result.len] = 0;
             return ptr;
@@ -270,6 +281,10 @@ pub fn time64(t: ?*align(1) i64) callconv(.c) i64 {
 }
 
 var tm64_buf: [64]u8 = @as([64]u8, @splat(0));
+/// Guest-side storage for localtime64 results: one persistent block reused
+/// per call (see asctime_guest_buf), so a guest calling it in a loop does
+/// not grow the free-less guest heap one 64-byte block at a time.
+var tm64_guest_buf: ?*[64]u8 = null;
 
 /// 64-bit version of localtime(). Returns a static buffer.
 /// struct tm is 40 bytes; the buffer is oversized so a guest that reads past
@@ -286,18 +301,23 @@ pub fn localtime64(t: usize) callconv(.c) *[64]u8 {
     }
     var tm: Tm = .{};
     fillTmSigned(&tm, ts);
-    // On WASM, allocate in guest memory so x86 can dereference
+    // On WASM, serve from one persistent guest-memory block so x86 can
+    // dereference it and repeated calls don't grow the heap.
     const stub_common = @import("../shared.zig");
     if (x86_memory.guest_memory != null) {
-        const raw = stub_common.raw_alloc(64) orelse {
-            @memset(&tm64_buf, 0);
-            @memcpy(tm64_buf[0..@sizeOf(Tm)], std.mem.asBytes(&tm));
-            return &tm64_buf;
-        };
-        const ptr = @as(*[64]u8, @ptrCast(raw));
-        @memset(ptr, 0);
-        @memcpy(ptr[0..@sizeOf(Tm)], std.mem.asBytes(&tm));
-        return ptr;
+        if (tm64_guest_buf == null) {
+            if (stub_common.raw_alloc(64)) |raw| {
+                tm64_guest_buf = @as(*[64]u8, @ptrCast(raw));
+            }
+        }
+        if (tm64_guest_buf) |ptr| {
+            @memset(ptr, 0);
+            @memcpy(ptr[0..@sizeOf(Tm)], std.mem.asBytes(&tm));
+            return ptr;
+        }
+        @memset(&tm64_buf, 0);
+        @memcpy(tm64_buf[0..@sizeOf(Tm)], std.mem.asBytes(&tm));
+        return &tm64_buf;
     }
     @memset(&tm64_buf, 0);
     @memcpy(tm64_buf[0..@sizeOf(Tm)], std.mem.asBytes(&tm));

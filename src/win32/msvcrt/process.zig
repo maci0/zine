@@ -825,9 +825,14 @@ var env_cache_next: usize = 0;
 /// must call this: the cached pointer would otherwise keep answering with the
 /// value it replaced.
 pub fn invalidateEnvCache(name: []const u8) void {
+    const stub_common = @import("../shared.zig");
     var i: usize = 0;
     while (i < env_cache_len) : (i += 1) {
         if (!std.ascii.eqlIgnoreCase(env_cache[i].name, name)) continue;
+        // Free the cached copy before dropping the entry: raw_alloc blocks
+        // otherwise leak on every putenv of a cached name, growing the
+        // guest heap by the value's length per change.
+        stub_common.raw_free(@ptrCast(env_cache[i].value));
         env_cache_len -= 1;
         if (i != env_cache_len) env_cache[i] = env_cache[env_cache_len];
         return;
@@ -856,6 +861,10 @@ fn cacheEnv(name: []const u8, value: []const u8) ?[*:0]u8 {
     } else blk: {
         const i = env_cache_next;
         env_cache_next = (env_cache_next + 1) % env_cache_cap;
+        // Evicted copy goes back to the recycling pool instead of leaking:
+        // a guest cycling more than env_cache_cap distinct names (include
+        // search does) otherwise grows the heap one value per lookup forever.
+        stub_common.raw_free(@ptrCast(env_cache[i].value));
         break :blk i;
     };
     env_cache[slot] = .{ .name = name, .value = @ptrCast(ptr) };
@@ -1207,7 +1216,9 @@ test "putenv empty value deletes; getenv sees deletion" {
     reset_buf[8] = 0;
     try std.testing.expectEqual(@as(i32, 0), putenv(@intFromPtr(&reset_buf)));
     const replaced = getenv(@intFromPtr(&name_buf)) orelse return error.TestUnexpectedResult;
-    try std.testing.expect(@intFromPtr(replaced) != @intFromPtr(found));
+    // The stale "1" copy was freed on delete and its block recycled, so the
+    // new "2" copy may legitimately land at the same address; the values are
+    // what must differ.
     try std.testing.expectEqualStrings("2", std.mem.span(@as([*:0]const u8, @ptrCast(@alignCast(replaced)))));
 }
 
