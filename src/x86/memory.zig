@@ -319,15 +319,20 @@ pub const GuestMemory = struct {
     }
 
     /// Mutable slice over an already-validated in-bounds guest range
-    /// (see readRangeInBounds/writeRangeAllowed).
+    /// (see readRangeInBounds/writeRangeAllowed). Both checks accept an empty
+    /// range at any address, so an empty one is answered without forming a
+    /// pointer from `addr`.
     pub fn mutRange(self: *GuestMemory, addr: u32, len: usize) []u8 {
+        if (len == 0) return &.{};
         if (self.native_linear) return @as([*]u8, @ptrFromInt(addr))[0..len];
         const a = addr -% self.base_addr;
         return self.base[a..][0..len];
     }
 
-    /// Read-only slice over an already-validated in-bounds guest range.
+    /// Read-only slice over an already-validated in-bounds guest range; empty
+    /// for `len == 0` at any address, as `mutRange`.
     pub fn range(self: *const GuestMemory, addr: u32, len: usize) []const u8 {
+        if (len == 0) return &.{};
         if (self.native_linear) return @as([*]const u8, @ptrFromInt(addr))[0..len];
         const a = addr -% self.base_addr;
         return self.base[a..][0..len];
@@ -423,6 +428,20 @@ test "guest memory: read64/write64" {
     // Low 32 bits at offset 0, high 32 bits at offset 4
     try testing.expectEqual(@as(u32, 0xCAFEBABE), mem.read32(0));
     try testing.expectEqual(@as(u32, 0xDEADBEEF), mem.read32(4));
+}
+
+test "guest memory: an empty range at an unmapped address is an empty slice" {
+    // REP MOVS/STOS with ECX=0 validates and slices a zero-length range at
+    // whatever ESI/EDI hold, often 0. Both checks accept any empty range, so
+    // slicing must not form a pointer from the address.
+    var buf: [8]u8 = @splat(0);
+    var below_base = GuestMemory{ .base = &buf, .base_addr = 0x1000 };
+    var linear = GuestMemory{ .base = &buf, .native_linear = true };
+    for ([_]*GuestMemory{ &below_base, &linear }) |mem| {
+        try testing.expect(mem.readRangeInBounds(0, 0) and mem.writeRangeAllowed(0, 0));
+        try testing.expectEqual(@as(usize, 0), mem.range(0, 0).len);
+        try testing.expectEqual(@as(usize, 0), mem.mutRange(0, 0).len);
+    }
 }
 
 test "guest memory: readSlice refuses a range that straddles the end" {
