@@ -38,6 +38,10 @@ promise between versions, so a breaking change takes the next minor.
 
 ### Unreleased
 
+#### Fixed
+
+- `FindFirstFile`/`FindNextFile` enumerate a directory in case-insensitive name order instead of host `getdents64` order, so the same directory contents produce the same guest-visible sequence on every host and filesystem -- a replay no longer depends on creation order or filesystem hashing. Directories with more than 512 matches still enumerate the first 512 in that order.
+
 #### Changed
 
 - A filtered unit-test run (`zig build test -Dtest-filter=...`) now defaults to a debug-mode compile instead of the shipped `safe` mode, since it compiles the whole test root to run a handful of tests (measured cold on this tree: 3 s against 39 s). The unfiltered run keeps the shipped mode, and `-Doptimize=` overrides either default.
