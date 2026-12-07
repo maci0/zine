@@ -1312,6 +1312,103 @@ test "execUnaryFloat: reciprocal of zero yields zero, not IEEE inf" {
     for (q) |lane| try testing.expectEqual(@as(f32, 0), lane);
 }
 
+test "execUnaryFloat SD and PD: scalar lanes and untouched lanes" {
+    // SD: only lane 0 of the f64 pair changes; rcp/rsqrt of -0 and +0 lanes
+    // must not come out as IEEE inf (the guest contract tested above for PS).
+    var cpu = Cpu{ .memory = undefined };
+    var mem: [64]u8 = @splat(0);
+    cpu.memory = .{ .base = &mem };
+    const insn = &decoder.Instruction{
+        .opcode = 0x0F53,
+        .length = 4,
+        .has_modrm = true,
+        .modrm_reg = 1,
+        .op0_kind = .reg,
+        .op0_reg = 0,
+        .op1_kind = .reg,
+        .op1_reg = 1,
+    };
+    cpu.xmm[1] = @bitCast([2]f64{ -0.0, 0 }); // -0.0 in lane 0
+    cpu.xmm[0] = @bitCast([2]f64{ 9.0, 7.0 });
+    execUnaryFloat(&cpu, insn, .pF2, .rcp);
+    var r: [2]f64 = @bitCast(cpu.xmm[0]);
+    try testing.expectEqual(@as(f64, 0), r[0]);
+    try testing.expectEqual(@as(f64, 7.0), r[1]); // high lane untouched
+    execUnaryFloat(&cpu, insn, .pF2, .rsqrt);
+    r = @bitCast(cpu.xmm[0]);
+    try testing.expectEqual(@as(f64, 0), r[0]);
+    try testing.expectEqual(@as(f64, 7.0), r[1]);
+
+    // PD: lane 0 = 4 (rcp 0.25, rsqrt 0.5), lane 1 = -0.25 (rcp -4, rsqrt NaN).
+    const src = [2]f64{ 4.0, -0.25 };
+    cpu.xmm[1] = @bitCast(src);
+    execUnaryFloat(&cpu, insn, .p66, .rcp);
+    var q: [2]f64 = @bitCast(cpu.xmm[0]);
+    try testing.expectEqual(@as(f64, 0.25), q[0]);
+    try testing.expectEqual(@as(f64, -4.0), q[1]);
+    execUnaryFloat(&cpu, insn, .p66, .rsqrt);
+    q = @bitCast(cpu.xmm[0]);
+    try testing.expectEqual(@as(f64, 0.5), q[0]);
+    try testing.expect(std.math.isNan(q[1]));
+}
+
+test "execUnaryFloat SS: scalar lane only, high lanes untouched" {
+    var cpu = Cpu{ .memory = undefined };
+    var mem: [64]u8 = @splat(0);
+    cpu.memory = .{ .base = &mem };
+    const insn = &decoder.Instruction{
+        .opcode = 0x0F53,
+        .length = 4,
+        .has_modrm = true,
+        .modrm_reg = 1,
+        .op0_kind = .reg,
+        .op0_reg = 0,
+        .op1_kind = .reg,
+        .op1_reg = 1,
+    };
+    cpu.xmm[1] = @bitCast([4]f32{ 0, 0, 0, 0 }); // +0.0 scalar
+    cpu.xmm[0] = @bitCast([4]f32{ 9.0, 7.0, 5.0, 3.0 });
+    execUnaryFloat(&cpu, insn, .pF3, .rcp);
+    const r: [4]f32 = @bitCast(cpu.xmm[0]);
+    try testing.expectEqual(@as(f32, 0), r[0]);
+    try testing.expectEqual(@as(f32, 7.0), r[1]);
+    try testing.expectEqual(@as(f32, 5.0), r[2]);
+    try testing.expectEqual(@as(f32, 3.0), r[3]);
+}
+
+test "execBinFloat SS and SD: scalar lane only, high lanes untouched" {
+    var cpu = Cpu{ .memory = undefined };
+    var mem: [64]u8 = @splat(0);
+    cpu.memory = .{ .base = &mem };
+    const insn = &decoder.Instruction{
+        .opcode = 0x0F58,
+        .length = 4,
+        .has_modrm = true,
+        .modrm_reg = 1,
+        .op0_kind = .reg,
+        .op0_reg = 0,
+        .op1_kind = .reg,
+        .op1_reg = 1,
+    };
+    // SS add: lane 0 = 1.5 + 2.25; lanes 1..3 keep their seeded values.
+    cpu.xmm[0] = @bitCast([4]f32{ 1.5, 7.0, 5.0, 3.0 });
+    cpu.xmm[1] = @bitCast([4]f32{ 2.25, 100.0, 100.0, 100.0 });
+    execBinFloat(&cpu, insn, .pF3, .add);
+    const rf: [4]f32 = @bitCast(cpu.xmm[0]);
+    try testing.expectEqual(@as(f32, 3.75), rf[0]);
+    try testing.expectEqual(@as(f32, 7.0), rf[1]);
+    try testing.expectEqual(@as(f32, 5.0), rf[2]);
+    try testing.expectEqual(@as(f32, 3.0), rf[3]);
+
+    // SD mul: lane 0 = 1.5 * 4; lane 1 untouched.
+    cpu.xmm[0] = @bitCast([2]f64{ 1.5, 7.0 });
+    cpu.xmm[1] = @bitCast([2]f64{ 4.0, 100.0 });
+    execBinFloat(&cpu, insn, .pF2, .mul);
+    const rd: [2]f64 = @bitCast(cpu.xmm[0]);
+    try testing.expectEqual(@as(f64, 6.0), rd[0]);
+    try testing.expectEqual(@as(f64, 7.0), rd[1]);
+}
+
 test "execUnaryFloat: reciprocal and rsqrt of a non-zero lane compute it" {
     var cpu = Cpu{ .memory = undefined };
     var mem: [64]u8 = @splat(0);
