@@ -55,6 +55,33 @@ fn allocClassAtom(name: []const u8) u16 {
     return atom;
 }
 
+/// Swap-remove a registered class by name (UnregisterClassA). Without this
+/// the bounded table filled once for the process: Register+Unregister cycles
+/// with fresh names exhausted it and later classes went unrecorded.
+pub fn removeRegisteredClass(name: []const u8) bool {
+    if (name.len == 0) return false;
+    var i: usize = 0;
+    while (i < registered_class_count) : (i += 1) {
+        if (!text_utils.eqlIgnoreCaseName(registered_classes[i].buf[0..registered_classes[i].len], name)) continue;
+        registered_class_count -= 1;
+        if (i != registered_class_count) registered_classes[i] = registered_classes[registered_class_count];
+        return true;
+    }
+    return false;
+}
+
+/// Swap-remove a registered class by atom (UnregisterClassA with a MAKEINTATOM).
+pub fn removeRegisteredClassByAtom(atom: u16) bool {
+    var i: usize = 0;
+    while (i < registered_class_count) : (i += 1) {
+        if (registered_classes[i].atom != atom) continue;
+        registered_class_count -= 1;
+        if (i != registered_class_count) registered_classes[i] = registered_classes[registered_class_count];
+        return true;
+    }
+    return false;
+}
+
 /// Reports a duplicate registration: 0 with ERROR_CLASS_ALREADY_EXISTS.
 fn classAlreadyExists() u16 {
     kernel32_error.SetLastError(ERROR_CLASS_ALREADY_EXISTS);
@@ -778,6 +805,7 @@ pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     user32.removeWindowInfo(hWnd);
     user32.removeHwndText(hWnd);
     @import("message.zig").releaseControlState(hWnd);
+    @import("input.zig").killTimersForWindow(hWnd);
     // Keyboard input is delivered to focused_hwnd. Leaving it pointing at a
     // window that no longer exists routes every later key to a dead hwnd.
     if (user32.focused_hwnd == hWnd) user32.focused_hwnd = 0;

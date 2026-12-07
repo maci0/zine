@@ -215,6 +215,17 @@ pub fn KillTimer(hWnd: usize, uIDEvent: usize) callconv(w32cc.WINAPI) i32 {
     return 0; // Timer not found
 }
 
+/// Deactivate every timer owned by `hWnd`. Real Windows kills a window's
+/// timers in DestroyWindow; without this the 16 slots stay active for a
+/// dead hwnd and a create/destroy loop exhausts them for the process.
+pub fn killTimersForWindow(hWnd: usize) void {
+    timers_mutex.lock();
+    defer timers_mutex.unlock();
+    for (&timers) |*t| {
+        if (t.active and t.hwnd == hWnd) t.active = false;
+    }
+}
+
 pub fn stub_GetQueueStatus(flags: u32) callconv(w32cc.WINAPI) u32 {
     _ = flags;
     return 0;
@@ -297,6 +308,22 @@ test "SetTimer reports failure once every slot is taken" {
     try testing.expectEqual(@as(usize, 0), armTimer(0x2000, 99, 50));
     // An id already in use is re-armed in place even when the table is full.
     try testing.expectEqual(@as(usize, 3), armTimer(0x1002, 3, 50));
+}
+
+test "killTimersForWindow frees only that window's slots" {
+    timers_mutex.lock();
+    const saved = timers;
+    timers_mutex.unlock();
+    defer {
+        timers_mutex.lock();
+        timers = saved;
+        timers_mutex.unlock();
+    }
+    _ = armTimer(0xCAFE, 7, 50);
+    _ = armTimer(0xBEEF, 8, 50);
+    killTimersForWindow(0xCAFE);
+    try testing.expectEqual(@as(i32, 0), KillTimer(0xCAFE, 7));
+    try testing.expectEqual(@as(i32, 1), KillTimer(0xBEEF, 8));
 }
 
 /// Implementation status: Fully implemented (emulates an enhanced US keyboard).

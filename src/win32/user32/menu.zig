@@ -26,7 +26,7 @@ pub fn SetMenu(hWnd: usize, hMenu: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 pub fn stub_DestroyMenu(hMenu: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hMenu;
+    releasePopupMenu(hMenu);
     return 1;
 }
 
@@ -78,6 +78,23 @@ fn getOrCreatePopupMenu(hMenu: usize) ?*PopupMenu {
     }
     log.err("USER32: cannot track popup menu 0x{x}, the {d}-menu table is full", .{ hMenu, popup_menus.len });
     return null;
+}
+
+/// Swap-remove the tracked popup menu and its per-item state. Without this
+/// DestroyMenu left the 16-entry table holding a dead handle forever, so a
+/// create/append/destroy loop exhausted it and later menus showed nothing.
+fn releasePopupMenu(hMenu: usize) void {
+    var i: usize = popup_menu_count;
+    while (i > 0) {
+        i -= 1;
+        if (popup_menus[i].hMenu != hMenu) continue;
+        popup_menu_count -= 1;
+        if (i != popup_menu_count) popup_menus[i] = popup_menus[popup_menu_count];
+        break;
+    }
+    for (&menu_item_states) |*s| {
+        if (s.used and s.key.hMenu == hMenu) s.used = false;
+    }
 }
 
 fn addPopupItem(hMenu: usize, id: i32, text: []const u8, flags: u32) bool {
