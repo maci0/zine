@@ -46,16 +46,54 @@ fn buildCmdLineString(allocator: std.mem.Allocator, app_args_items: []const ?[*:
     var cmdline_buf = try allocator.alloc(u8, 4096);
     @memset(cmdline_buf, 0);
     var pos: usize = 0;
+    var first = true;
     for (app_args_items) |arg_opt| {
         if (arg_opt) |arg| {
             const span = std.mem.span(arg);
-            if (pos > 0 and pos < 4095) {
+            // Quote an argument that contains a blank or a quote (or is
+            // empty) so the CRT's split of _acmdln/GetCommandLineA returns
+            // the same argv the guest was launched with; an argument that
+            // arrives already quoted keeps its quotes without doubling.
+            const already_quoted = span.len >= 2 and span[0] == '"' and span[span.len - 1] == '"';
+            var needs_quotes = span.len == 0;
+            for (span) |c| {
+                if (c == ' ' or c == '\t' or c == '"') needs_quotes = true;
+            }
+            const write_arg = if (already_quoted) span[1 .. span.len - 1] else span;
+            if (!first and pos < 4095) {
                 cmdline_buf[pos] = ' ';
                 pos += 1;
             }
-            const copy_len = text_utils.truncateUtf8(span, 4095 - pos).len;
-            @memcpy(cmdline_buf[pos .. pos + copy_len], span[0..copy_len]);
-            pos += copy_len;
+            first = false;
+            if (needs_quotes and pos < 4095) {
+                cmdline_buf[pos] = '"';
+                pos += 1;
+            }
+            var ai: usize = 0;
+            while (ai < write_arg.len) {
+                const c = write_arg[ai];
+                // Escape an embedded quote, matching the GetCommandLineA
+                // builder in kernel32/process.zig.
+                if (c == '"' and pos < 4095) {
+                    cmdline_buf[pos] = '\\';
+                    pos += 1;
+                }
+                // Copy one UTF-8 scalar at a time so truncation never
+                // splits a multibyte character.
+                var clen: usize = 1;
+                if (c >= 0xC0) clen = if (c >= 0xF0) 4 else if (c >= 0xE0) 3 else 2;
+                if (clen > write_arg.len - ai) clen = write_arg.len - ai;
+                const avail = 4095 - pos;
+                const take = text_utils.truncateUtf8(write_arg[ai .. ai + clen], @min(avail, clen)).len;
+                if (take == 0) break;
+                @memcpy(cmdline_buf[pos .. pos + take], write_arg[ai .. ai + take]);
+                pos += take;
+                ai += clen;
+            }
+            if (needs_quotes and pos < 4095) {
+                cmdline_buf[pos] = '"';
+                pos += 1;
+            }
         }
     }
     return @intFromPtr(cmdline_buf.ptr);

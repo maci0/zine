@@ -136,6 +136,52 @@ pub fn GetPrivateProfileStringA(lpAppName: usize, lpKeyName: usize, lpDefault: u
     return 0;
 }
 
+/// Parses an INI integer the way Win32 does: skip blanks, take an optional
+/// sign, then the leading digit run (trailing junk is ignored, so
+/// `name=  -42x` is -42). No digits at all yields `nDefault`. The value
+/// saturates at the i32 edges, matching `atoi` in `../msvcrt/string.zig`.
+fn parseIniInt(value: []const u8, nDefault: i32) i32 {
+    var i: usize = 0;
+    while (i < value.len and (value[i] == ' ' or value[i] == '\t')) i += 1;
+    var negative = false;
+    if (i < value.len and (value[i] == '-' or value[i] == '+')) {
+        negative = value[i] == '-';
+        i += 1;
+    }
+    var magnitude: u64 = 0;
+    var digits = false;
+    var saturated = false;
+    while (i < value.len and value[i] >= '0' and value[i] <= '9') {
+        digits = true;
+        if (!saturated) {
+            const scaled = std.math.mul(u64, magnitude, 10) catch {
+                saturated = true;
+                magnitude = std.math.maxInt(u64);
+                i += 1;
+                continue;
+            };
+            const next = std.math.add(u64, scaled, value[i] - '0') catch {
+                saturated = true;
+                magnitude = std.math.maxInt(u64);
+                i += 1;
+                continue;
+            };
+            magnitude = next;
+        }
+        i += 1;
+    }
+    if (!digits) return nDefault;
+    const limit: u64 = if (negative) 2147483648 else std.math.maxInt(i32);
+    if (saturated or magnitude > limit) {
+        return if (negative) std.math.minInt(i32) else std.math.maxInt(i32);
+    }
+    if (negative) {
+        if (magnitude == 2147483648) return std.math.minInt(i32);
+        return -@as(i32, @intCast(magnitude));
+    }
+    return @intCast(magnitude);
+}
+
 /// Retrieves an integer associated with a key in the specified section of an initialization file.
 /// Implementation status: Partially implemented (supports basic key-value parsing from INI files)
 pub fn GetPrivateProfileIntA(lpAppName: usize, lpKeyName: usize, nDefault: i32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
@@ -145,11 +191,48 @@ pub fn GetPrivateProfileIntA(lpAppName: usize, lpKeyName: usize, nDefault: i32, 
         trace.print("KERNEL32: GetPrivateProfileIntA('{s}', '{s}', default={d})\n", .{ app, key, nDefault });
     }
     if (readIniValue(lpFileName, lpAppName, lpKeyName)) |value| {
-        const result = std.fmt.parseInt(i32, value, 10) catch return @bitCast(nDefault);
+        const result = parseIniInt(value, nDefault);
         if (trace.enable_tracing) trace.print("  -> {d}\n", .{result});
         return @bitCast(result);
     }
     return @bitCast(nDefault);
+}
+
+/// Unicode twin of `GetPrivateProfileIntA`: the section, key and file name
+/// arrive as wide strings, so they are narrowed first. Registering the A
+/// form directly read each wide string as narrow bytes (`"Setup"` becomes
+/// `"S"` at the first NUL) and always returned the default.
+pub fn GetPrivateProfileIntW(lpAppName: usize, lpKeyName: usize, nDefault: i32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
+    var app_buf: [256]u8 = undefined;
+    var key_buf: [256]u8 = undefined;
+    var fname_buf: [512]u8 = undefined;
+    _ = wideToNarrow(lpAppName, &app_buf);
+    _ = wideToNarrow(lpKeyName, &key_buf);
+    _ = wideToNarrow(lpFileName, &fname_buf);
+    if (trace.enable_tracing) {
+        const app = if (lpAppName != 0) app_buf[0 .. std.mem.indexOfScalar(u8, &app_buf, 0) orelse app_buf.len] else "(null)";
+        const key = if (lpKeyName != 0) key_buf[0 .. std.mem.indexOfScalar(u8, &key_buf, 0) orelse key_buf.len] else "(null)";
+        trace.print("KERNEL32: GetPrivateProfileIntW('{s}', '{s}', default={d})\n", .{ app, key, nDefault });
+    }
+    if (readIniValue(@intFromPtr(&fname_buf), @intFromPtr(&app_buf), @intFromPtr(&key_buf))) |value| {
+        const result = parseIniInt(value, nDefault);
+        if (trace.enable_tracing) trace.print("  -> {d}\n", .{result});
+        return @bitCast(result);
+    }
+    return @bitCast(nDefault);
+}
+
+test "parseIniInt: leading integer wins, junk and overflow follow Win32" {
+    try std.testing.expectEqual(@as(i32, -42), parseIniInt("  -42x", 7));
+    try std.testing.expectEqual(@as(i32, 12), parseIniInt("12!", 7));
+    try std.testing.expectEqual(@as(i32, 7), parseIniInt("junk", 7));
+    try std.testing.expectEqual(@as(i32, 7), parseIniInt("", 7));
+    try std.testing.expectEqual(@as(i32, 7), parseIniInt("-", 7));
+    try std.testing.expectEqual(@as(i32, 42), parseIniInt("+42", 7));
+    try std.testing.expectEqual(std.math.maxInt(i32), parseIniInt("2147483648", 7));
+    try std.testing.expectEqual(std.math.minInt(i32), parseIniInt("-2147483648", 7));
+    try std.testing.expectEqual(std.math.minInt(i32), parseIniInt("-2147483649", 7));
+    try std.testing.expectEqual(std.math.maxInt(i32), parseIniInt("99999999999999999999", 7));
 }
 
 /// Retrieves all keys and values for the specified section of an INI file.

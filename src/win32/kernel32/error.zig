@@ -516,3 +516,15 @@ pub fn OutputDebugStringA(lpOutputString: usize) callconv(w32cc.WINAPI) void {
         trace.print("KERNEL32: OutputDebugStringA('{s}')\n", .{s});
     }
 }
+
+/// Unicode twin of `OutputDebugStringA`: the guest string arrives wide.
+/// Registering the A form read UTF-16 bytes as narrow text, so the trace
+/// stopped at the first character's trailing NUL.
+pub fn OutputDebugStringW(lpOutputString: usize) callconv(w32cc.WINAPI) void {
+    if (trace.enable_tracing and lpOutputString != 0) {
+        const ansi = @import("../../ansi.zig");
+        var buf: [1024]u8 = undefined;
+        const s = ansi.narrowWide(trace.c_span_w(lpOutputString), buf[0..]);
+        trace.print("KERNEL32: OutputDebugStringW('{s}')\n", .{s});
+    }
+}

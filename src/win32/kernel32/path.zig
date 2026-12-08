@@ -214,6 +214,25 @@ pub fn GetFullPathNameW(lpFileName: usize, nBufferLength: u32, lpBuffer: usize, 
 /// create a second directory the case-insensitive namespace cannot tell
 /// apart from the first. Parent directories are not created implicitly.
 pub fn CreateDirectoryA(lpPathName: usize, lpSecurityAttributes: usize) callconv(w32cc.WINAPI) i32 {
+    return createDirectoryImpl(lpPathName, lpSecurityAttributes);
+}
+
+/// Unicode twin of `CreateDirectoryA`: the path arrives wide, so it is
+/// narrowed first. Registering the A form directly read the wide path as
+/// narrow bytes (the first character followed by a NUL).
+pub fn CreateDirectoryW(lpPathName: usize, lpSecurityAttributes: usize) callconv(w32cc.WINAPI) i32 {
+    if (lpPathName == 0) return 0;
+    const wstr = trace.c_span_w(lpPathName);
+    var narrow: [1024]u8 = undefined;
+    const converted = ansi.narrowWide(wstr, narrow[0..]);
+    if (converted.len >= 1024) return 0;
+    var buf: [1024]u8 = @splat(0);
+    @memcpy(buf[0..converted.len], converted);
+    if (trace.enable_tracing) trace.print("KERNEL32: CreateDirectoryW('{s}')\n", .{converted});
+    return createDirectoryImpl(@intFromPtr(&buf), lpSecurityAttributes);
+}
+
+fn createDirectoryImpl(lpPathName: usize, lpSecurityAttributes: usize) i32 {
     _ = lpSecurityAttributes;
     if (lpPathName == 0) return 0;
     const path = trace.c_span(lpPathName);
