@@ -1,7 +1,8 @@
 //! In-process fuzzer driver for the untrusted-input parsers, the x86
 //! instruction decoder, the batch interpreter, the PE string-table walk,
 //! the desktop-listing PE icon extractor,
-//! the MSVCRT printf/scanf formatter,
+//! the MSVCRT printf/scanf and wide-string formatters and the guest
+//! SYSTEMTIME date/time formatters,
 //! the Win32/POSIX path translation,
 //! the WebSocket JSON message dispatch,
 //! the UTF conversion and case-folding boundary,
@@ -52,6 +53,8 @@ const rc_fuzz = @import("fuzz/rc.zig");
 const decode_fuzz = @import("fuzz/decode.zig");
 const pe_icon_fuzz = @import("fuzz/pe_icon.zig");
 const printf_fmt_fuzz = @import("fuzz/printf_fmt.zig");
+const wide_printf_fuzz = @import("fuzz/wide_printf.zig");
+const datetime_fuzz = @import("fuzz/datetime.zig");
 const path_fuzz = @import("fuzz/path.zig");
 const reloc_fuzz = @import("fuzz/reloc.zig");
 const web_ws_fuzz = @import("fuzz/web_ws.zig");
@@ -89,6 +92,8 @@ const targets = [_]Target{
     .{ .name = "config_origin", .seeds = &config_origin_fuzz.seeds, .run = config_origin_fuzz.harness },
     .{ .name = "ini", .seeds = &ini_fuzz.seeds, .run = ini_fuzz.harness },
     .{ .name = "json_escape", .seeds = &json_escape_fuzz.seeds, .run = json_escape_fuzz.harness },
+    .{ .name = "wide_printf", .seeds = &wide_printf_fuzz.seeds, .run = wide_printf_fuzz.harness },
+    .{ .name = "datetime", .seeds = &datetime_fuzz.seeds, .run = datetime_fuzz.harness },
 };
 
 pub fn main(init: std.process.Init) !void {

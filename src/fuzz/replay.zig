@@ -21,6 +21,8 @@ const rc_fuzz = @import("rc.zig");
 const decode_fuzz = @import("decode.zig");
 const pe_icon_fuzz = @import("pe_icon.zig");
 const printf_fmt_fuzz = @import("printf_fmt.zig");
+const wide_printf_fuzz = @import("wide_printf.zig");
+const datetime_fuzz = @import("datetime.zig");
 const path_fuzz = @import("path.zig");
 const reloc_fuzz = @import("reloc.zig");
 const web_ws_fuzz = @import("web_ws.zig");
@@ -276,6 +278,38 @@ test "json_escape: the injection seed escapes shut" {
     try std.testing.expectEqual(@as(u8, '\\'), buf[2]);
     try std.testing.expectEqual(@as(u8, '"'), buf[3]);
     try std.testing.expectEqual(@as(usize, 23), n);
+}
+
+test "fuzz: wide_printf seeds and mutations hold the wrapper contract" {
+    try replay(&wide_printf_fuzz.seeds, wide_printf_fuzz.harness);
+}
+
+test "fuzz: datetime seeds and mutations hold the format contract" {
+    try replay(&datetime_fuzz.seeds, datetime_fuzz.harness);
+}
+
+test "datetime: the leap-day seed derives its weekday from the calendar" {
+    // The mutations only reach the name tables if the seeds do, so pin
+    // the calendar derivation the corpus is built around.
+    const locale = @import("../win32/kernel32/locale.zig");
+    const seed = datetime_fuzz.seeds[0];
+    const year = std.mem.readInt(u16, seed[0..2], .little);
+    const month = std.mem.readInt(u16, seed[2..4], .little);
+    const day = std.mem.readInt(u16, seed[6..8], .little);
+    try std.testing.expectEqual(@as(u16, 2024), year);
+    try std.testing.expectEqual(@as(u16, 2), month);
+    try std.testing.expectEqual(@as(u16, 29), day);
+    var st: @import("../win32/constants.zig").SYSTEMTIME = .{
+        .wYear = year,
+        .wMonth = month,
+        .wDay = day,
+    };
+    var buf: [64]u8 = undefined;
+    const n = locale.stub_GetDateFormatA(0, 0x2, @intFromPtr(&st), 0, @intFromPtr(&buf), @intCast(buf.len));
+    try std.testing.expectEqualStrings("Thursday, February 29, 2024", buf[0..@as(usize, @intCast(n - 1))]);
+    st.wMonth = 25; // garbage month folds, never indexes out of bounds
+    const m = locale.stub_GetDateFormatA(0, 0x2, @intFromPtr(&st), 0, @intFromPtr(&buf), @intCast(buf.len));
+    try std.testing.expect(m > 0);
 }
 
 test "ini: the seed file resolves its value section and rejects misses" {

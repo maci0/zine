@@ -396,6 +396,7 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
                 format[ii] == 'I' or format[ii] == 'z' or format[ii] == 'j' or
                 format[ii] == 't' or format[ii] == 'q') ii += 1;
             if (ii > 0 and format[ii - 1] == 'I' and format[ii] == '6' and format[ii + 1] == '4') ii += 2;
+            if (format[ii] == 0) break;
             const c = format[ii];
             if (c == 's') {
                 if (args[ai] >= 0x10000) {
@@ -650,7 +651,9 @@ fn stub_swprintf_native(buf_ptr: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
     return swprintf_impl(@ptrFromInt(buf_ptr), @ptrFromInt(fmt_ptr), va_list_to_usize(ap));
 }
 
-fn swprintf_impl(out: [*]u16, fmt_w: [*]const u16, ap: usize) i32 {
+/// Exposed for the fuzz harness (see `src/fuzz/wide_printf.zig`), like
+/// `sscanf_impl`.
+pub fn swprintf_impl(out: [*]u16, fmt_w: [*]const u16, ap: usize) i32 {
     // Convert wide format to narrow
     var fmt_buf: [4096]u8 = undefined;
     const fmt_narrow = narrowWide(fmt_w, &fmt_buf);
@@ -680,7 +683,9 @@ fn stub_sprintf_native(buf_ptr: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
     return sprintf_impl(@ptrFromInt(buf_ptr), @ptrFromInt(fmt_ptr), va_list_to_usize(ap));
 }
 
-fn sprintf_impl(out: [*]u8, fmt: [*:0]const u8, ap: usize) i32 {
+/// Exposed for the fuzz harness (see `src/fuzz/wide_printf.zig`), like
+/// `sscanf_impl`.
+pub fn sprintf_impl(out: [*]u8, fmt: [*:0]const u8, ap: usize) i32 {
     var buf: [4096]u8 = undefined;
     const len = x86_vsnprintf(&buf, 4096, fmt, ap);
     if (trace.enable_tracing) trace.print("MSVCRT: sprintf '{s}'\n", .{buf[0..len]});
@@ -993,6 +998,15 @@ test "vsnprintf rounds to the requested precision and survives a huge width" {
     }.of;
 
     var buf: [64]u8 = undefined;
+    // A truncated conversion stops at the terminator: bytes past it are
+    // not format text, so a garbage-filled tail cannot leak into output.
+    var tail_fmt: [16]u8 = @splat(0x41);
+    @memcpy(tail_fmt[0..3], "%99");
+    tail_fmt[3] = 0;
+    const tail: [*:0]const u8 = @ptrCast(&tail_fmt);
+    var tail_args = [_]u32{7};
+    try testing.expectEqual(@as(usize, 0), x86_vsnprintf(&buf, 64, tail, @intFromPtr(&tail_args)));
+
     var args = doubleArg(3.5);
     try testing.expectEqualStrings("4", buf[0..x86_vsnprintf(&buf, 64, "%.0f", @intFromPtr(&args))]);
 
