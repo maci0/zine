@@ -364,12 +364,12 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetProfileIntW", stub_args3);
     try environment.addBuiltinExportComptime(m, "GetProfileStringW", stub_args5);
     try environment.addBuiltinExportComptime(m, "WriteProfileStringW", stub_args3);
-    try environment.addBuiltinExportComptime(m, "GetPrivateProfileIntW", kernel32_profile.GetPrivateProfileIntA);
+    try environment.addBuiltinExportComptime(m, "GetPrivateProfileIntW", kernel32_profile.GetPrivateProfileIntW);
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileStringW", kernel32_profile.GetPrivateProfileStringW);
     try environment.addBuiltinExportComptime(m, "WritePrivateProfileStringW", kernel32_profile.stub_WritePrivateProfileStringW);
     try environment.addBuiltinExportComptime(m, "CreateProcessW", kernel32_process.CreateProcessW);
     try environment.addBuiltinExportComptime(m, "ExpandEnvironmentStringsW", stub_args3);
-    try environment.addBuiltinExportComptime(m, "CreateDirectoryW", kernel32_path.CreateDirectoryA);
+    try environment.addBuiltinExportComptime(m, "CreateDirectoryW", kernel32_path.CreateDirectoryW);
     try environment.addBuiltinExportComptime(m, "SetCurrentDirectoryW", kernel32_path.SetCurrentDirectoryW);
     try environment.addBuiltinExportComptime(m, "GetCurrentDirectoryW", kernel32_path.GetCurrentDirectoryW);
     try environment.addBuiltinExportComptime(m, "GetShortPathNameW", stub_args3);
@@ -381,7 +381,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GlobalDeleteAtom", stub_args1);
     try environment.addBuiltinExportComptime(m, "GetEnvironmentVariableW", kernel32_process.GetEnvironmentVariableW);
     try environment.addBuiltinExportComptime(m, "SetEnvironmentVariableW", stub_args2);
-    try environment.addBuiltinExportComptime(m, "OutputDebugStringW", kernel32_error.OutputDebugStringA);
+    try environment.addBuiltinExportComptime(m, "OutputDebugStringW", kernel32_error.OutputDebugStringW);
     try environment.addBuiltinExportComptime(m, "SetConsoleTitleW", stub_args1);
     try environment.addBuiltinExportComptime(m, "GetWindowsDirectoryW", kernel32_path.GetWindowsDirectoryW);
     try environment.addBuiltinExportComptime(m, "GetFullPathNameW", kernel32_path.GetFullPathNameW);
@@ -417,7 +417,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CmdBatNotification", stub_args1);
     try environment.addBuiltinExportComptime(m, "MoveFileW", kernel32_file.MoveFileW);
     try environment.addBuiltinExportComptime(m, "GetDiskFreeSpaceExW", stub_args4);
-    try environment.addBuiltinExportComptime(m, "GetTempPathW", kernel32_file.GetTempPathA);
+    try environment.addBuiltinExportComptime(m, "GetTempPathW", kernel32_file.GetTempPathW);
     try environment.addBuiltinExportComptime(m, "GetTempFileNameW", stub_args4);
     try environment.addBuiltinExportComptime(m, "CreateMutexW", kernel32_sync.CreateMutexA);
     try environment.addBuiltinExportComptime(m, "OpenMutexW", kernel32_sync.OpenMutexA);

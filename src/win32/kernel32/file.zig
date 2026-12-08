@@ -775,6 +775,23 @@ pub fn GetTempPathA(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.WINAPI) 
     return temp_path.len;
 }
 
+/// Unicode twin of `GetTempPathA`: the path is written as wide units.
+/// Registering the A form wrote narrow bytes into the wide buffer, so a
+/// guest reading UTF-16 saw one packed character per unit.
+pub fn GetTempPathW(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.WINAPI) u32 {
+    const temp_path = ".\\";
+    if (trace.enable_tracing) trace.print("KERNEL32: GetTempPathW(len={d})\n", .{nBufferLength});
+    // The buffer holds units, so the byte length of the A form plus its
+    // NUL is the unit count the sizing call must report.
+    if (lpBuffer != 0 and nBufferLength >= temp_path.len + 1) {
+        const buf = @as([*]u16, @ptrFromInt(trace.addr(lpBuffer)));
+        for (temp_path, 0..) |c, i| buf[i] = c;
+        buf[temp_path.len] = 0;
+        return temp_path.len;
+    }
+    return temp_path.len + 1;
+}
+
 var temp_counter: u32 = 0;
 
 /// Creates a name for a temporary file.
