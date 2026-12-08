@@ -4,6 +4,8 @@ const gid = (id) => document.getElementById(id);
 // fails, this script never runs and the handler below it never attaches, so
 // register for both scripts before anything dereferences `van`. The status
 // line is in the document, so it is reachable here; `statusEl` is not yet.
+// watchdog.js, deferred ahead of this script, covers the case where this
+// script itself is the one that fails to load.
 for (const id of ['asset-van', 'asset-app']) {
     const el = gid(id);
     if (el) el.addEventListener('error', () => {
@@ -17,6 +19,10 @@ for (const id of ['asset-van', 'asset-app']) {
 }
 const {div, span, button, input, select, option, label, fieldset, legend,
        p, u, textarea, img} = van.tags;
+// Disarm the watchdog now that this script's own chunk handlers are
+// attached and `van` is live; a missing watchdog.js (the test harness
+// loads van/app directly) leaves the flag unset, harmlessly.
+window.__zineAppReady = true;
 const canvas = gid('screen');
 const ctx = canvas.getContext('2d');
 const statusEl = gid('status');
