@@ -13,6 +13,7 @@ const text_utils = @import("../../text_utils.zig");
 /// "opened" instead of resetting the first object's state.
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_INVALID_HANDLE: u32 = 6;
 
 /// Gap between polls of an object that may be signaled by another thread.
 /// Charged to the virtual clock when one is installed, so a simulated run
@@ -430,7 +431,12 @@ pub fn CreateEventA(lpEventAttributes: usize, bManualReset: i32, bInitialState: 
 /// Implementation status: Partially implemented
 pub fn SetEvent(hEvent: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: SetEvent({x})\n", .{hEvent});
-    const ko = getKernelObject(hEvent) orelse return 1; // Unknown handle — succeed silently
+    const ko = getKernelObject(hEvent) orelse {
+        // Reporting success for a handle that names no event hides a guest
+        // bug (closed or never-created handle) as a set that never happened.
+        kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
+        return 0;
+    };
     defer releaseKernelObject(ko);
     if (ko.obj_type != .event) return 0;
     ko.event.mutex.lock();
@@ -447,7 +453,10 @@ pub fn SetEvent(hEvent: usize) callconv(w32cc.WINAPI) i32 {
 /// ResetEvent: Resets the specified event object to the nonsignaled state.
 /// Implementation status: Partially implemented
 pub fn ResetEvent(hEvent: usize) callconv(w32cc.WINAPI) i32 {
-    const ko = getKernelObject(hEvent) orelse return 1;
+    const ko = getKernelObject(hEvent) orelse {
+        kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
+        return 0;
+    };
     defer releaseKernelObject(ko);
     if (ko.obj_type != .event) return 0;
     ko.event.mutex.lock();
@@ -552,12 +561,13 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
         return waitOnKernelObject(ko, dwMilliseconds);
     }
 
-    // Fallback: unknown handle — yield
-    if (dwMilliseconds > 0) {
-        const sleep_ns: u64 = @min(@as(u64, dwMilliseconds) * 1_000_000, 10_000_000); // Cap at 10ms
-        runtime.pauseOrAdvance(sleep_ns);
-    }
-    return 0; // WAIT_OBJECT_0
+    // Not a child, thread, kernel object, or (above) a reaped child: the
+    // handle names nothing waitable. Real Windows returns WAIT_FAILED
+    // (0xFFFFFFFF) with ERROR_INVALID_HANDLE; reporting WAIT_OBJECT_0 here
+    // told the guest its wait succeeded on an object that does not exist.
+    log.err("WaitForSingleObject: unknown handle {x}", .{hHandle});
+    kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
+    return 0xFFFFFFFF; // WAIT_FAILED
 }
 
 /// Wait on a kernel object with timeout.
@@ -662,7 +672,7 @@ fn tryAcquire(handle: usize) bool {
         return !ti.isRunning(); // Signaled when thread has finished
     }
     // Kernel object?
-    const ko = getKernelObject(handle) orelse return true; // Unknown handle = signaled
+    const ko = getKernelObject(handle) orelse return false; // Unknown handle is not signaled
     defer releaseKernelObject(ko);
     switch (ko.obj_type) {
         .event => {
@@ -703,7 +713,7 @@ fn tryAcquire(handle: usize) bool {
 fn isSignaled(handle: usize) bool {
     const process = @import("process.zig");
     if (process.getThreadInfo(handle)) |ti| return !ti.isRunning();
-    const ko = getKernelObject(handle) orelse return true;
+    const ko = getKernelObject(handle) orelse return false;
     defer releaseKernelObject(ko);
     // Each flag is written under its own object lock by the setter, so the
     // poll has to read it under that lock too.
@@ -730,7 +740,10 @@ fn isSignaled(handle: usize) bool {
 pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMilliseconds: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: WaitForMultipleObjects(n={d}, all={d}, ms={d})\n", .{ nCount, bWaitAll, dwMilliseconds });
 
-    if (nCount == 0 or lpHandles == 0) return 258; // WAIT_TIMEOUT
+    if (nCount == 0 or lpHandles == 0) {
+        kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
+        return 0xFFFFFFFF; // WAIT_FAILED
+    }
 
     const handles = @as([*]const u32, @ptrFromInt(lpHandles));
     const count = @min(nCount, 64); // Win32 max is MAXIMUM_WAIT_OBJECTS (64)
@@ -951,7 +964,10 @@ pub fn OpenMutexA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) call
 /// Implementation status: Partially implemented
 pub fn ReleaseMutex(hMutex: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: ReleaseMutex({x})\n", .{hMutex});
-    const ko = getKernelObject(hMutex) orelse return 1; // Unknown handle — succeed silently
+    const ko = getKernelObject(hMutex) orelse {
+        kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
+        return 0;
+    };
     defer releaseKernelObject(ko);
     if (ko.obj_type != .mutex) return 0;
     const recursion = ko.mutex_obj.recursion.load(.acquire);
@@ -1498,6 +1514,30 @@ test "WaitForMultipleObjects times out on unsignaled objects" {
     try std.testing.expect(elapsed < 5000);
     try std.testing.expectEqual(@as(u32, 258), WaitForMultipleObjects(1, @intFromPtr(&handles), 1, 30));
     try std.testing.expectEqual(@as(u32, 258), WaitForMultipleObjects(1, @intFromPtr(&handles), 0, 0));
+}
+
+test "invalid sync handles fail instead of reporting success" {
+    const saved_objects = kernel_objects;
+    defer kernel_objects = saved_objects;
+    kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
+
+    // An unknown handle must not read as signaled/success: that hid closed
+    // or never-created handles behind a wait or set that never happened.
+    const bogus: usize = 0xE0009999;
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), WaitForSingleObject(bogus, 0));
+    try std.testing.expectEqual(@as(u32, ERROR_INVALID_HANDLE), kernel32_error.GetLastError());
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), WaitForSingleObject(bogus, 1000));
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), SetEvent(bogus));
+    try std.testing.expectEqual(@as(u32, ERROR_INVALID_HANDLE), kernel32_error.GetLastError());
+    try std.testing.expectEqual(@as(i32, 0), ResetEvent(bogus));
+    try std.testing.expectEqual(@as(i32, 0), ReleaseMutex(bogus));
+    var handles = [_]u32{@intCast(bogus)};
+    const started = runtime.monoMilliTimestamp();
+    try std.testing.expectEqual(@as(u32, 258), WaitForMultipleObjects(1, @intFromPtr(&handles), 0, 0));
+    try std.testing.expect(runtime.monoMilliTimestamp() - started < 1000);
+    try std.testing.expectEqual(@as(u32, 0xFFFFFFFF), WaitForMultipleObjects(0, @intFromPtr(&handles), 0, 0));
 }
 
 test "TLS values belong to the thread that set them and end with the thread" {
