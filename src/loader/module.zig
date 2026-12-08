@@ -405,6 +405,26 @@ pub const Module = struct {
         return forwarder;
     }
 
+    /// One export walk for both answers: the guest address when the named
+    /// export resolves in this image, else the forwarder string when it
+    /// forwards. `Registry.getExport` follows forwarder chains, so a
+    /// separate walk per question would binary-search the same table twice
+    /// for every forwarded or absent name.
+    pub fn getExportOrForward(self: *Module, name: []const u8) union(enum) { addr: usize, forward: []const u8, absent: void } {
+        const export_dir = self.parser.getNtHeaders().OptionalHeader
+            .DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_EXPORT];
+        var forwarder: ?[]const u8 = null;
+        if (findExportInImage(
+            self.mapped_memory,
+            export_dir.VirtualAddress,
+            export_dir.Size,
+            name,
+            &forwarder,
+        )) |func_rva| return .{ .addr = self.image_base + func_rva };
+        if (forwarder) |fwd| return .{ .forward = fwd };
+        return .absent;
+    }
+
     /// RVA the resource directory lives at, or 0 when the image declares none.
     fn resourceDirRva(self: *Module) u32 {
         return self.parser.getNtHeaders().OptionalHeader

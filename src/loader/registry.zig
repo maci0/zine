@@ -560,14 +560,31 @@ pub const Registry = struct {
         var cur_dll = dll_name;
         var cur_func = func_name;
         var hops: usize = 0;
+        // One fold scratch for the whole chain: DLL names are short, so the
+        // common length folds on the stack (as `loadModule`'s callers do for
+        // search paths) and only an over-long name takes the heap buffer.
+        // The previous form allocated and freed per hop, on the import
+        // resolution path every PE import walks.
+        var stack_key_buf: [256]u8 = undefined;
         while (hops < 16) : (hops += 1) {
-            const key_buf = self.allocator.alloc(u8, foldKeyBufLen(cur_dll) orelse return null) catch return null;
-            defer self.allocator.free(key_buf);
+            var heap_key_buf: ?[]u8 = null;
+            defer if (heap_key_buf) |b| self.allocator.free(b);
+            const key_buf: []u8 = blk: {
+                if (foldKeyBufLen(cur_dll)) |need| {
+                    if (need <= stack_key_buf.len) break :blk stack_key_buf[0..need];
+                    heap_key_buf = self.allocator.alloc(u8, need) catch return null;
+                    break :blk heap_key_buf.?;
+                }
+                return null;
+            };
             const key = text_utils.foldKeyUtf8(cur_dll, key_buf);
 
             const mod = self.modules.get(key) orelse return null;
-            if (mod.getExport(cur_func)) |addr| return addr;
-            const fwd = mod.getForwardedExport(cur_func) orelse return null;
+            const fwd = switch (mod.getExportOrForward(cur_func)) {
+                .addr => |addr| return addr,
+                .absent => return null,
+                .forward => |f| f,
+            };
             const dot = std.mem.indexOfScalar(u8, fwd, '.') orelse return null;
             const target_dll = fwd[0..dot];
             const target_func = fwd[dot + 1 ..];
@@ -578,8 +595,8 @@ pub const Registry = struct {
             cur_dll = target_dll;
             cur_func = target_func;
             // The forwarder string points into `mod`'s image, which outlives
-            // this call; the next iteration's lookup copies the key before
-            // any free could matter.
+            // this call; the next iteration refolds its DLL half before any
+            // free could matter.
         }
         return null;
     }
