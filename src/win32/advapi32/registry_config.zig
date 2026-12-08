@@ -7,14 +7,58 @@ const std = @import("std");
 const toml = @import("toml");
 const log = @import("../../log.zig");
 const unicase = @import("../../unicase.zig");
+const ansi = @import("../../ansi.zig");
 
-/// CP1252-aware uppercasing for key identity, matching registry.zig: an
-/// ASCII-only fold left accented key bytes distinct by case.
-fn upperAnsi(dst: []u8, src: []const u8) []const u8 {
-    for (dst[0..src.len], src) |*d, c| {
-        d.* = unicase.toUpperAnsiByte(c);
-    }
-    return dst[0..src.len];
+/// Fold a registry identity (key path, value name, module name) to the
+/// uppercase CP1252 bytes the maps key on, matching registry.zig: an
+/// ASCII-only fold left accented bytes distinct by case. Two source
+/// encodings meet here: embedded TOML and a host exe basename are
+/// UTF-8, guest A-API names are CP1252 bytes. Valid UTF-8 folds per
+/// code point (a UTF-8 "café" folds its é, whose second byte alone is
+/// not a letter) and encodes CP1252, unmappable code points taking '?'
+/// as `fromUtf8` does; invalid UTF-8 folds per CP1252 byte. The result
+/// never exceeds `dst` and may be shorter than `src`.
+fn upperIdentity(dst: []u8, src: []const u8) []const u8 {
+    if (std.unicode.Utf8View.init(src)) |view| {
+        var it = view.iterator();
+        var n: usize = 0;
+        while (it.nextCodepoint()) |cp| {
+            if (n >= dst.len) break;
+            const up: u21 = if (cp < 0x10000) unicase.toUpper(@intCast(cp)) else cp;
+            dst[n] = ansi.codepointToByte(up) orelse '?';
+            n += 1;
+        }
+        return dst[0..n];
+    } else |_| {}
+    const n = @min(dst.len, src.len);
+    for (dst[0..n], src[0..n]) |*d, c| d.* = unicase.toUpperAnsiByte(c);
+    return dst[0..n];
+}
+
+/// `upperIdentity` into owned storage, trimmed to the folded length so
+/// map keys and their frees see exact slices.
+fn upperIdentityAlloc(allocator: std.mem.Allocator, src: []const u8) ![]u8 {
+    const buf = try allocator.alloc(u8, src.len);
+    errdefer allocator.free(buf);
+    const folded = upperIdentity(buf, src);
+    if (folded.len == buf.len) return buf;
+    const trimmed = try allocator.dupe(u8, folded);
+    allocator.free(buf);
+    return trimmed;
+}
+
+/// TOML string values are UTF-8; the A APIs serve CP1252 bytes, so the
+/// stored form is the code-page encoding (unmappable code points take
+/// '?', never raw UTF-8 bytes). The W twin expands these bytes back to
+/// code points, so both APIs read the same value.
+fn ansiString(allocator: std.mem.Allocator, utf8: []const u8) ![]u8 {
+    const buf = try allocator.alloc(u8, utf8.len);
+    errdefer allocator.free(buf);
+    const enc = ansi.fromUtf8(utf8, buf);
+    if (enc.len == buf.len) return buf;
+    const trimmed = try allocator.dupe(u8, enc);
+    allocator.free(buf);
+    return trimmed;
 }
 
 /// A registry value: either a string or a DWORD.
@@ -48,7 +92,7 @@ const embedded_toml = @embedFile("registry.toml");
 pub fn setAppModule(module_basename: []const u8) void {
     if (module_basename.len == 0) return;
     const upper = std.heap.page_allocator.alloc(u8, module_basename.len) catch return;
-    _ = upperAnsi(upper, module_basename);
+    _ = upperIdentity(upper, module_basename);
     current_app_module = upper;
 }
 
@@ -93,11 +137,12 @@ pub fn init(allocator: std.mem.Allocator) void {
             const rest = key_path[4..];
             const colon = std.mem.findScalar(u8, rest, ':') orelse continue;
             const module_name = rest[0..colon];
-            const upper_module = allocator.alloc(u8, module_name.len) catch continue;
-            _ = upperAnsi(upper_module, module_name);
+            const upper_module = upperIdentityAlloc(allocator, module_name) catch continue;
             const key_part = rest[colon + 1 ..];
-            const upper_key = allocator.alloc(u8, key_part.len) catch continue;
-            _ = upperAnsi(upper_key, key_part);
+            const upper_key = upperIdentityAlloc(allocator, key_part) catch {
+                allocator.free(upper_module);
+                continue;
+            };
             break :blk .{ .module = upper_module, .key = upper_key };
         } else null;
 
@@ -111,10 +156,12 @@ pub fn init(allocator: std.mem.Allocator) void {
             while (val_it.next()) |val_entry| {
                 const value_name = val_entry.key_ptr.*;
                 const value = val_entry.value_ptr.*;
-                const lookup_key = allocator.print("{s}\x00{s}\x00{s}", .{ bk.module, bk.key, value_name }) catch continue;
+                const upper_val = upperIdentityAlloc(allocator, value_name) catch continue;
+                defer allocator.free(upper_val);
+                const lookup_key = allocator.print("{s}\x00{s}\x00{s}", .{ bk.module, bk.key, upper_val }) catch continue;
                 switch (value) {
                     .string => |s| {
-                        const copy = allocator.dupe(u8, s) catch {
+                        const copy = ansiString(allocator, s) catch {
                             allocator.free(lookup_key);
                             continue;
                         };
@@ -137,8 +184,7 @@ pub fn init(allocator: std.mem.Allocator) void {
         }
 
         // Register the key path as known (for RegOpenKeyEx)
-        const upper_key = allocator.alloc(u8, key_path.len) catch continue;
-        _ = upperAnsi(upper_key, key_path);
+        const upper_key = upperIdentityAlloc(allocator, key_path) catch continue;
         config.keys.put(upper_key, {}) catch {
             allocator.free(upper_key);
             continue;
@@ -149,11 +195,13 @@ pub fn init(allocator: std.mem.Allocator) void {
             const value_name = val_entry.key_ptr.*;
             const value = val_entry.value_ptr.*;
 
-            const lookup_key = allocator.print("{s}\x00{s}", .{ upper_key, value_name }) catch continue;
+            const upper_val = upperIdentityAlloc(allocator, value_name) catch continue;
+            defer allocator.free(upper_val);
+            const lookup_key = allocator.print("{s}\x00{s}", .{ upper_key, upper_val }) catch continue;
 
             switch (value) {
                 .string => |s| {
-                    const copy = allocator.dupe(u8, s) catch {
+                    const copy = ansiString(allocator, s) catch {
                         allocator.free(lookup_key);
                         continue;
                     };
@@ -203,7 +251,10 @@ fn freeEntries(allocator: std.mem.Allocator, map: *std.StringHashMap(RegValue)) 
     map.deinit();
 }
 
-/// Look up a registry value by key path and value name (case-insensitive path).
+/// Look up a registry value by key path and value name, both
+/// case-insensitively (Win32 registry names are). Value names fold
+/// exactly like key paths: every spelling of "ProductName" meets the
+/// TOML row, not only the TOML's own casing.
 /// Per-application overrides (keyed by the current module) take precedence.
 pub fn lookup(key_path: []const u8, value_name: []const u8) ?RegValue {
     const config = global_config orelse return null;
@@ -211,25 +262,24 @@ pub fn lookup(key_path: []const u8, value_name: []const u8) ?RegValue {
     var buf: [1024]u8 = undefined;
     if (key_path.len + 1 + value_name.len > buf.len) return null;
 
-    _ = upperAnsi(buf[0..key_path.len], key_path);
-    buf[key_path.len] = 0;
-    @memcpy(buf[key_path.len + 1 ..][0..value_name.len], value_name);
+    const upper_key = upperIdentity(buf[0..key_path.len], key_path);
+    buf[upper_key.len] = 0;
+    const upper_val = upperIdentity(buf[upper_key.len + 1 ..][0..value_name.len], value_name);
+    const total = upper_key.len + 1 + upper_val.len;
 
     // Per-app override first.
     if (current_app_module.len > 0) {
         var abuf: [2048]u8 = undefined;
-        const akey_len = current_app_module.len + 1 + key_path.len + 1 + value_name.len;
+        const akey_len = current_app_module.len + 1 + total;
         if (akey_len <= abuf.len) {
             @memcpy(abuf[0..current_app_module.len], current_app_module);
             abuf[current_app_module.len] = 0;
-            @memcpy(abuf[current_app_module.len + 1 ..][0..key_path.len], buf[0..key_path.len]);
-            abuf[current_app_module.len + 1 + key_path.len] = 0;
-            @memcpy(abuf[current_app_module.len + 2 + key_path.len ..][0..value_name.len], value_name);
+            @memcpy(abuf[current_app_module.len + 1 ..][0..total], buf[0..total]);
             if (config.app_entries.get(abuf[0..akey_len])) |v| return v;
         }
     }
 
-    return config.entries.get(buf[0 .. key_path.len + 1 + value_name.len]);
+    return config.entries.get(buf[0..total]);
 }
 
 /// Check if a registry key path exists in the configuration.
@@ -237,8 +287,8 @@ pub fn keyExists(key_path: []const u8) bool {
     const config = global_config orelse return false;
     var buf: [512]u8 = undefined;
     if (key_path.len > buf.len) return false;
-    _ = upperAnsi(buf[0..key_path.len], key_path);
-    return config.keys.contains(buf[0..key_path.len]);
+    const folded = upperIdentity(buf[0..key_path.len], key_path);
+    return config.keys.contains(folded);
 }
 
 const cpu_key = "HKLM\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0";

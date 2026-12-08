@@ -19,6 +19,7 @@
 /// which owns the `--trace` / `--trace-api` gating flag and calls back into
 /// `log.emit` at this level.
 const std = @import("std");
+const nfd = @import("nfd.zig");
 const builtin = @import("builtin");
 const runtime = @import("runtime.zig");
 
@@ -126,7 +127,12 @@ fn levelPrefix(level: Level) struct { plain: []const u8, color: []const u8 } {
 /// about the path changes, and a run with no `HOME` in the environment
 /// redacts nothing.
 const redacted_home = "~";
-const max_home_forms = 2;
+// POSIX form, separators flipped, plus the home name held only in its
+// NFD bytes: a path rebuilt by a tool that decomposes (`~/café` logged
+// after decomposition, or the reverse) must still redact. See
+// `initHomeRedaction` for why the extra form is NFD bytes only, never
+// a second encoding invention.
+const max_home_forms = 3;
 const max_home_len = 512;
 
 /// `home` in its POSIX form and with separators flipped, each without the
@@ -148,7 +154,51 @@ fn initHomeRedaction(env: *const std.process.Environ.Map) void {
 
     @memcpy(home_forms[0][0..rel.len], rel);
     for (rel, 0..) |c, i| home_forms[1][i] = if (c == '/') '\\' else c;
-    home_forms_len = .{ rel.len, rel.len };
+    home_forms_len = .{ rel.len, rel.len, 0 };
+
+    // Form 2: the same home name as NFD bytes, for records whose path
+    // text was decomposed (and, when `rel` is already NFD, its NFC
+    // counterpart is forms 0/1 themselves only when the decomposition
+    // is in-pattern; see below). NFD bytes are produced only by
+    // expanding single precomposed letters (é -> e + U+0301) with the
+    // table in nfd.zig: a home whose accented letters decompose to
+    // a starter plus one mark stays in-pattern; one needing anything
+    // else (Hangul, a three-way split, reordering) skips this form
+    // rather than holding a wrong pattern. Redaction is best-effort:
+    // a skipped form never leaks where forms 0/1 already matched the
+    // literal bytes, it only misses the cross-form spelling.
+    if (nfdPatternBytes(rel, &home_forms[2])) |nfd_len| {
+        if (nfd_len < rel.len) home_forms_len[2] = nfd_len;
+    }
+}
+
+/// If every non-ASCII code point in `utf8` decomposes (one step, table
+/// only) to a starter plus exactly one combining mark, write the NFD
+/// byte form to `dst` and return its length; otherwise null. ASCII
+/// bytes pass through. Invalid UTF-8 is null: the literal forms still
+/// match its bytes.
+fn nfdPatternBytes(utf8: []const u8, dst: *[max_home_len]u8) ?usize {
+    var view = std.unicode.Utf8View.init(utf8) catch return null;
+    var it = view.iterator();
+    var n: usize = 0;
+    while (it.nextCodepoint()) |cp| {
+        if (cp < 0x80) {
+            if (n >= dst.len) return null;
+            dst[n] = @intCast(cp);
+            n += 1;
+            continue;
+        }
+        const d = nfd.decomposition(cp) orelse return null;
+        if (d.len != 2 or nfd.combiningClass(d[1]) == 0) return null;
+        for (d) |piece| {
+            var enc_buf: [4]u8 = undefined;
+            const enc_len = std.unicode.utf8Encode(piece, &enc_buf) catch return null;
+            if (n + enc_len > dst.len) return null;
+            @memcpy(dst[n..][0..enc_len], enc_buf[0..enc_len]);
+            n += enc_len;
+        }
+    }
+    return n;
 }
 
 /// Replaces home path occurrences in `body` in place. Every replacement is one
