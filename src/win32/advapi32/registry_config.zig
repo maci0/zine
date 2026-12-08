@@ -6,6 +6,16 @@
 const std = @import("std");
 const toml = @import("toml");
 const log = @import("../../log.zig");
+const unicase = @import("../../unicase.zig");
+
+/// CP1252-aware uppercasing for key identity, matching registry.zig: an
+/// ASCII-only fold left accented key bytes distinct by case.
+fn upperAnsi(dst: []u8, src: []const u8) []const u8 {
+    for (dst[0..src.len], src) |*d, c| {
+        d.* = unicase.toUpperAnsiByte(c);
+    }
+    return dst[0..src.len];
+}
 
 /// A registry value: either a string or a DWORD.
 pub const RegValue = union(enum) {
@@ -38,7 +48,7 @@ const embedded_toml = @embedFile("registry.toml");
 pub fn setAppModule(module_basename: []const u8) void {
     if (module_basename.len == 0) return;
     const upper = std.heap.page_allocator.alloc(u8, module_basename.len) catch return;
-    _ = std.ascii.upperString(upper, module_basename);
+    _ = upperAnsi(upper, module_basename);
     current_app_module = upper;
 }
 
@@ -84,10 +94,10 @@ pub fn init(allocator: std.mem.Allocator) void {
             const colon = std.mem.findScalar(u8, rest, ':') orelse continue;
             const module_name = rest[0..colon];
             const upper_module = allocator.alloc(u8, module_name.len) catch continue;
-            _ = std.ascii.upperString(upper_module, module_name);
+            _ = upperAnsi(upper_module, module_name);
             const key_part = rest[colon + 1 ..];
             const upper_key = allocator.alloc(u8, key_part.len) catch continue;
-            _ = std.ascii.upperString(upper_key, key_part);
+            _ = upperAnsi(upper_key, key_part);
             break :blk .{ .module = upper_module, .key = upper_key };
         } else null;
 
@@ -128,7 +138,7 @@ pub fn init(allocator: std.mem.Allocator) void {
 
         // Register the key path as known (for RegOpenKeyEx)
         const upper_key = allocator.alloc(u8, key_path.len) catch continue;
-        _ = std.ascii.upperString(upper_key, key_path);
+        _ = upperAnsi(upper_key, key_path);
         config.keys.put(upper_key, {}) catch {
             allocator.free(upper_key);
             continue;
@@ -201,7 +211,7 @@ pub fn lookup(key_path: []const u8, value_name: []const u8) ?RegValue {
     var buf: [1024]u8 = undefined;
     if (key_path.len + 1 + value_name.len > buf.len) return null;
 
-    _ = std.ascii.upperString(buf[0..key_path.len], key_path);
+    _ = upperAnsi(buf[0..key_path.len], key_path);
     buf[key_path.len] = 0;
     @memcpy(buf[key_path.len + 1 ..][0..value_name.len], value_name);
 
@@ -227,7 +237,7 @@ pub fn keyExists(key_path: []const u8) bool {
     const config = global_config orelse return false;
     var buf: [512]u8 = undefined;
     if (key_path.len > buf.len) return false;
-    _ = std.ascii.upperString(buf[0..key_path.len], key_path);
+    _ = upperAnsi(buf[0..key_path.len], key_path);
     return config.keys.contains(buf[0..key_path.len]);
 }
 
