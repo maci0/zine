@@ -908,13 +908,13 @@ const ListBoxState = struct {
     items: [MAX_LB_ITEMS][MAX_LB_ITEM_LEN]u8 = undefined,
     item_lens: [MAX_LB_ITEMS]u8 = undefined,
     count: u16 = 0,
+    /// ListView column tallies by index, kept apart from item `count`.
+    col_counts: [MAX_LB_ITEMS]u16 = @splat(0),
     cursor: i32 = -1,
     used: bool = false,
 };
 var listbox_states: [16]ListBoxState = undefined;
 var listbox_state_count: usize = 0;
-/// ListView column counter (shared, per-process).
-var col_count: u32 = 0;
 
 /// Null when the table is full: a listbox with no entry has no items and no
 /// cursor. Handing back another listbox's entry would report its items as this
@@ -1115,9 +1115,20 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
             const text = if ((mask & 0x1) != 0 and psz != 0) trace.c_span(psz) else "";
             return listBoxAddString(st, @intCast(@as(i32, @bitCast(@as(u32, @truncate(wParam))))), text);
         },
-        0x01A2 => { // LVM_INSERTCOLUMNA: bump a column counter
-            col_count +%= 1;
-            return @intCast(col_count - 1);
+        0x01A2 => { // LVM_INSERTCOLUMNA: index is the natural key, per control.
+            // A retry/rerun at an existing index replaces that column (same
+            // index back, no new column); an index past the end appends.
+            // Was a process-global increment, so a second list view (or a
+            // rerun) inherited indices it never created.
+            const idx = w32val(@intCast(wParam));
+            if (idx < 0) return -1;
+            var cols: usize = 0;
+            for (st.col_counts) |c| cols += c;
+            const at = @min(@as(usize, @intCast(idx)), cols);
+            if (at < cols) return @intCast(at);
+            if (cols >= MAX_LB_ITEMS) return -1;
+            st.col_counts[cols] = 1;
+            return @intCast(cols);
         },
         0x01A3 => { // LVM_SETITEMTEXTA: replace item text (LVITEM* pszText at +20)
             const idx: usize = @intCast(wParam);
@@ -2072,4 +2083,25 @@ test "EM_GETTEXTEX with cb 0 copies nothing" {
     const rc1 = SendMessageA(0xABCD, w32.WM_USER + 94, @intFromPtr(&out), @as(isize, @intCast(@intFromPtr(&gt))));
     try testing.expectEqual(@as(isize, 0), rc1);
     try testing.expectEqual(@as(u8, 0), out[0]);
+}
+
+test "LVM_INSERTCOLUMN at same index twice converges on one column" {
+    const hwnd: usize = 0x10001;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "SysListView32");
+    var lvc: [32]u8 = @splat(0);
+    std.mem.writeInt(u32, lvc[0..4], 0x0001, .little);
+    const name = "Name\x00";
+    std.mem.writeInt(u32, lvc[24..28], @intCast(@intFromPtr(name.ptr)), .little);
+    const lp = @as(isize, @bitCast(@intFromPtr(&lvc)));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x101B, 0, lp));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x101B, 0, lp));
+    const st = listBoxStateFind(hwnd).?;
+    var cols0: u16 = 0;
+    for (st.col_counts) |c| cols0 += c;
+    try testing.expectEqual(@as(u16, 1), cols0);
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x101B, 1, lp));
+    var cols1: u16 = 0;
+    for (st.col_counts) |c| cols1 += c;
+    try testing.expectEqual(@as(u16, 2), cols1);
 }
