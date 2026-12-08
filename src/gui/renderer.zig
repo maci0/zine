@@ -37,6 +37,18 @@ pub fn jsonEscape(text: []const u8, out: []u8) usize {
     return json_escape_mod.jsonEscape(text, out);
 }
 
+/// `jsonEscape` stops when the output buffer fills, with no error and no
+/// marker in the result, so a long guest string reaches the browser cut in
+/// half and nobody can tell from the log that the frame was short. Name the
+/// drop at the call sites that quote unbounded guest text. The escaper
+/// breaks out as soon as fewer than 6 bytes remain, so a result within 6
+/// bytes of the buffer is whole only when the input ended exactly there.
+fn warnIfEscapeTruncated(kind: []const u8, text_len: usize, esc_len: usize, cap: usize) void {
+    if (cap > 6 and esc_len + 6 > cap) {
+        log.warn("WebUI: {s} truncated by {d}-byte escape buffer (input {d} bytes)", .{ kind, cap, text_len });
+    }
+}
+
 // --- Framebuffer (shared rendering surface) ---
 
 /// Shared BGRA framebuffer surface capacity in pixels (1024x1024).
@@ -642,6 +654,7 @@ pub fn replaceEditSelection(text: []const u8) void {
         .web_ui => {
             var escaped_buf: [4096]u8 = undefined;
             const esc_len = jsonEscape(text, &escaped_buf);
+            warnIfEscapeTruncated("edit replacement text", text.len, esc_len, escaped_buf.len);
             const escaped = escaped_buf[0..esc_len];
 
             var buf: [8192]u8 = undefined;
@@ -649,7 +662,10 @@ pub fn replaceEditSelection(text: []const u8) void {
                 &buf,
                 "{{\"type\":\"edit_replacesel\",\"text\":\"{s}\"}}",
                 .{escaped},
-            ) catch return;
+            ) catch {
+                log.warn("WebUI: edit_replacesel frame did not fit its buffer (text {d} bytes); edit replace dropped", .{text.len});
+                return;
+            };
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.replaceEditSelection(text),
@@ -739,8 +755,12 @@ pub fn setClipboard(text: []const u8) void {
         .web_ui => {
             var escaped: [4096]u8 = undefined;
             const esc_len = jsonEscape(text, &escaped);
+            warnIfEscapeTruncated("clipboard text", text.len, esc_len, escaped.len);
             var buf: [8192]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_clipboard\",\"text\":\"{s}\"}}", .{escaped[0..esc_len]}) catch return;
+            const json = std.mem.print(&buf, "{{\"type\":\"set_clipboard\",\"text\":\"{s}\"}}", .{escaped[0..esc_len]}) catch {
+                log.warn("WebUI: set_clipboard frame did not fit its buffer (text {d} bytes); clipboard update dropped", .{text.len});
+                return;
+            };
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setClipboard(text),
@@ -756,10 +776,14 @@ pub fn setEditText(text: []const u8) void {
         .web_ui => {
             var escaped_buf: [8192]u8 = undefined;
             const esc_len = jsonEscape(text, &escaped_buf);
+            warnIfEscapeTruncated("edit control text", text.len, esc_len, escaped_buf.len);
             const escaped = escaped_buf[0..esc_len];
 
             var buf: [16384]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_edit_text\",\"len\":{d},\"text\":\"{s}\"}}", .{ text.len, escaped }) catch return;
+            const json = std.mem.print(&buf, "{{\"type\":\"set_edit_text\",\"len\":{d},\"text\":\"{s}\"}}", .{ text.len, escaped }) catch {
+                log.warn("WebUI: set_edit_text frame did not fit its buffer (text {d} bytes); edit text update dropped", .{text.len});
+                return;
+            };
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setEditText(text),
@@ -818,13 +842,18 @@ pub fn showMessageBox(title: []const u8, text: []const u8) void {
         .web_ui => {
             var escaped_buf: [4096]u8 = undefined;
             const esc_len = jsonEscape(text, &escaped_buf);
+            warnIfEscapeTruncated("message box text", text.len, esc_len, escaped_buf.len);
             const escaped = escaped_buf[0..esc_len];
 
             var title_escaped: [512]u8 = undefined;
             const title_esc_len = jsonEscape(title, &title_escaped);
+            warnIfEscapeTruncated("message box title", title.len, title_esc_len, title_escaped.len);
 
             var buf: [8192]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"message_box\",\"title\":\"{s}\",\"text\":\"{s}\"}}", .{ title_escaped[0..title_esc_len], escaped }) catch return;
+            const json = std.mem.print(&buf, "{{\"type\":\"message_box\",\"title\":\"{s}\",\"text\":\"{s}\"}}", .{ title_escaped[0..title_esc_len], escaped }) catch {
+                log.warn("WebUI: message_box frame did not fit its buffer (text {d} bytes, title {d} bytes); dialog not sent", .{ text.len, title.len });
+                return;
+            };
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.showMessageBox(title, text),
@@ -855,8 +884,10 @@ pub fn showMessageBoxTyped(title: []const u8, text: []const u8, u_type: u32) i32
         .web_ui => {
             var escaped_buf: [4096]u8 = undefined;
             const esc_len = jsonEscape(text, &escaped_buf);
+            warnIfEscapeTruncated("message box text", text.len, esc_len, escaped_buf.len);
             var title_escaped: [512]u8 = undefined;
             const title_esc_len = jsonEscape(title, &title_escaped);
+            warnIfEscapeTruncated("message box title", title.len, title_esc_len, title_escaped.len);
             var buttons_buf: [256]u8 = undefined;
             var blen: usize = 0;
             for (messageBoxButtons(u_type), 0..) |b, i| {
@@ -864,7 +895,13 @@ pub fn showMessageBoxTyped(title: []const u8, text: []const u8, u_type: u32) i32
                 blen += part.len;
             }
             var buf: [8192]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"message_box\",\"title\":\"{s}\",\"text\":\"{s}\",\"buttons\":[{s}],\"default\":{d},\"cancel\":{d}}}", .{ title_escaped[0..title_esc_len], escaped_buf[0..esc_len], buttons_buf[0..blen], messageBoxDefault(u_type), messageBoxCancelId(u_type) }) catch return messageBoxDefault(u_type);
+            const json = std.mem.print(&buf, "{{\"type\":\"message_box\",\"title\":\"{s}\",\"text\":\"{s}\",\"buttons\":[{s}],\"default\":{d},\"cancel\":{d}}}", .{ title_escaped[0..title_esc_len], escaped_buf[0..esc_len], buttons_buf[0..blen], messageBoxDefault(u_type), messageBoxCancelId(u_type) }) catch {
+                // The guest thread blocks awaiting an answer that will never
+                // arrive if the prompt is dropped silently; name it here so
+                // an operator sees why the run hung instead of proceeded.
+                log.err("WebUI: message_box frame did not fit its buffer (text {d} bytes, title {d} bytes); returning the default button without asking", .{ text.len, title.len });
+                return messageBoxDefault(u_type);
+            };
             // Reset BEFORE publishing, as TrackPopupMenu does: a result stored
             // by a backend thread is only valid after this point.
             message_box_chosen.store(false, .release);
@@ -998,8 +1035,12 @@ pub fn setControlItems(nIDDlgItem: i32, items: []const u8) void {
             // JSON-escape and send as an array of strings.
             var esc: [8192]u8 = undefined;
             const esc_len = jsonEscape(items, &esc);
+            warnIfEscapeTruncated("listbox items", items.len, esc_len, esc.len);
             var buf: [16384]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_listbox_items\",\"id\":{d},\"items\":\"{s}\"}}", .{ nIDDlgItem, esc[0..esc_len] }) catch return;
+            const json = std.mem.print(&buf, "{{\"type\":\"set_listbox_items\",\"id\":{d},\"items\":\"{s}\"}}", .{ nIDDlgItem, esc[0..esc_len] }) catch {
+                log.warn("WebUI: set_listbox_items frame did not fit its buffer (id {d}, items {d} bytes); listbox update dropped", .{ nIDDlgItem, items.len });
+                return;
+            };
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setListboxItems(nIDDlgItem, items),

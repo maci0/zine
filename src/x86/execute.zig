@@ -2344,7 +2344,6 @@ fn execGroup3(cpu: *Cpu, insn: *const Instruction) void {
 /// Executes Group 5 indirect control flow and arithmetic (FF).
 /// Handles INC, DEC, CALL, JMP, PUSH.
 fn execGroup5(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
-    _ = eip;
     if (!insn.has_modrm) return;
     const sub_op = insn.modrm_reg;
     switch (sub_op) {
@@ -2372,7 +2371,9 @@ fn execGroup5(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             cpu.push32(readOperand(cpu, insn, 0));
         },
         else => {
-            log.err("x86: unimplemented Group 5 sub-op {d} at EIP", .{sub_op});
+            // `eip` is the instruction address (cpu.eip already advanced past
+            // it); log the real address so a halt names where it stopped.
+            log.err("x86: unimplemented Group 5 sub-op {d} at 0x{X}", .{ sub_op, eip });
             cpu.halted = true;
         },
     }

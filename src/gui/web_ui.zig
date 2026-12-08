@@ -1090,6 +1090,7 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
     // {"type":"error",...} envelope as a message whose fields fail
     // validation, so a client has one way to learn a send failed.
     if (root != .object) {
+        log.warn("WebUI: client {d}: message is not a JSON object (len={d})", .{ client_id, msg.data.len });
         sendError(ws, "message must be a JSON object");
         return;
     }
