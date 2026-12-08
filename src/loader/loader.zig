@@ -297,7 +297,7 @@ pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: 
         if (comptime platform.is_x86_64) {
             // On x86_64 compat mode, allocate an INT 0xFE stub in the low 4GB pool
             const compat_thunks = @import("../x86/compat_thunks.zig");
-            const conv = w32cc.importConvention(dll_name, func_name, exp.is_thiscall);
+            const conv = w32cc.registeredConvention(exp.conv, dll_name, func_name, exp.is_thiscall);
             const thunk_id = x86_thunks.registerNativeThunkVA(func_name, exp.addr, exp.param_bytes, conv, exp.va_fixed);
             if (compat_thunks.allocThunk(thunk_id)) |addr32| {
                 return @as(usize, addr32);
@@ -316,7 +316,7 @@ pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: 
             return allocThunkCode(mem, thunk_id);
         }
     } else {
-        const thunk_id = x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, .stdcall);
+        const thunk_id = x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, w32cc.registeredConvention(exp.conv, dll_name, func_name, exp.is_thiscall));
         if (thunk_memory) |mem| {
             return allocThunkCode(mem, thunk_id);
         }
@@ -360,7 +360,7 @@ fn patchImport(
                     .handler = handler,
                 })
             else
-                x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, .stdcall);
+                x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, w32cc.registeredConvention(exp.conv, dll_name, func_name, exp.is_thiscall));
             if (thunk_memory) |mem| {
                 const guest_addr = allocThunkCode(mem, thunk_id);
                 first_thunk.* = guest_addr;
@@ -392,7 +392,7 @@ fn patchImport(
             }
         } else if (exp.is_native) {
             // Function export: register as a native thunk for signal dispatch.
-            const conv = w32cc.importConvention(dll_name, func_name, exp.is_thiscall);
+            const conv = w32cc.registeredConvention(exp.conv, dll_name, func_name, exp.is_thiscall);
             const thunk_id = x86_thunks.registerNativeThunkVA(func_name, exp.addr, exp.param_bytes, conv, exp.va_fixed);
             if (compat_thunks.allocThunk(thunk_id)) |addr32| {
                 first_thunk.* = addr32;
