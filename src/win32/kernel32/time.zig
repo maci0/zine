@@ -248,7 +248,15 @@ pub fn FileTimeToSystemTime(lpFileTime: usize, lpSystemTime: usize) callconv(w32
     const st = @as(*w32.SYSTEMTIME, @ptrFromInt(lpSystemTime));
 
     const total_100ns: u64 = (@as(u64, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-    if (total_100ns > std.math.maxInt(i64)) {
+    // Reject above the last SYSTEMTIME-representable tick (30827-12-31
+    // 23:59:59.999): accepting up to maxInt(i64) named years past 30827,
+    // whose @intCast to u16 wrapped them into small years (ReleaseFast)
+    // or trapped (Debug) instead of failing like every other bad input.
+    // The i64 guard stays for the subtraction below.
+    const ticks_per_day: i64 = 86_400 * 10_000_000;
+    const max_filetime_ticks: u64 = @intCast((civil_time.daysFromCivil(30827, 12, 31) - civil_time.daysFromCivil(1601, 1, 1)) * ticks_per_day +
+        86_399 * 10_000_000 + 999 * 10_000);
+    if (total_100ns > max_filetime_ticks) {
         kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }
@@ -468,20 +476,48 @@ test "SystemTimeToFileTime rejects invalid dates without changing output" {
     }
 }
 
-test "FileTimeToSystemTime preserves the last valid FILETIME date" {
-    const ft: w32.FILETIME = .{ .dwLowDateTime = 0xFFFFFFFF, .dwHighDateTime = 0x7FFFFFFF };
-    var st: w32.SYSTEMTIME = .{};
-    try testing.expectEqual(@as(i32, 1), FileTimeToSystemTime(@intFromPtr(&ft), @intFromPtr(&st)));
+test "FileTimeToSystemTime rejects ticks past the last SYSTEMTIME date" {
+    // One tick past 30827-12-31 23:59:59.999 (0x7FFF35F4F06C58F0) named a
+    // year u16 cannot hold; the old maxInt(i64) ceiling let it wrap into a
+    // small year in ReleaseFast and trap the u16 cast in Debug.
+    const past_last: w32.FILETIME = .{ .dwLowDateTime = 0xF06C58F1, .dwHighDateTime = 0x7FFF35F4 };
+    const sentinel: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDay = 29 };
+    const saved_error = kernel32_error.GetLastError();
+    defer kernel32_error.SetLastError(saved_error);
+    var st = sentinel;
+    kernel32_error.SetLastError(0);
+    try testing.expectEqual(@as(i32, 0), FileTimeToSystemTime(@intFromPtr(&past_last), @intFromPtr(&st)));
+    try testing.expectEqual(ERROR_INVALID_PARAMETER, kernel32_error.GetLastError());
+    try testing.expectEqualDeep(sentinel, st);
+
+    // The last representable tick itself still converts.
+    const last: w32.FILETIME = .{ .dwLowDateTime = 0xF06C58F0, .dwHighDateTime = 0x7FFF35F4 };
+    try testing.expectEqual(@as(i32, 1), FileTimeToSystemTime(@intFromPtr(&last), @intFromPtr(&st)));
     try testing.expectEqualDeep(w32.SYSTEMTIME{
-        .wYear = 30828,
-        .wMonth = 9,
-        .wDay = 14,
-        .wDayOfWeek = 4,
-        .wHour = 2,
-        .wMinute = 48,
-        .wSecond = 5,
-        .wMilliseconds = 477,
+        .wYear = 30827,
+        .wMonth = 12,
+        .wDay = 31,
+        .wDayOfWeek = 5, // Friday
+        .wHour = 23,
+        .wMinute = 59,
+        .wSecond = 59,
+        .wMilliseconds = 999,
     }, st);
+}
+
+test "FileTimeToSystemTime rejects the 0x7FFFFFFF-high FILETIME" {
+    // 0x7FFFFFFF_FFFFFFFF is past 30827-12-31: it used to convert anyway
+    // and @intCast its year 30828 into fields that disagreed with
+    // SystemTimeToFileTime's own 30827 ceiling.
+    const ft: w32.FILETIME = .{ .dwLowDateTime = 0xFFFFFFFF, .dwHighDateTime = 0x7FFFFFFF };
+    const sentinel: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDay = 29 };
+    const saved_error = kernel32_error.GetLastError();
+    defer kernel32_error.SetLastError(saved_error);
+    var st = sentinel;
+    kernel32_error.SetLastError(0);
+    try testing.expectEqual(@as(i32, 0), FileTimeToSystemTime(@intFromPtr(&ft), @intFromPtr(&st)));
+    try testing.expectEqual(ERROR_INVALID_PARAMETER, kernel32_error.GetLastError());
+    try testing.expectEqualDeep(sentinel, st);
 }
 
 test "FileTimeToSystemTime rejects high-bit timestamps without changing output" {

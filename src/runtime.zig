@@ -130,6 +130,11 @@ pub fn installConfiguredClock(start_ns: i64, step_ns: i64) void {
 pub fn installVirtualClock(clock: *VirtualClock) void {
     virtual_clock_mutex.lock();
     defer virtual_clock_mutex.unlock();
+    // Saturate an out-of-range start at the same cap the readers apply:
+    // a cursor past it would trap the i64 cast in milliTimestamp on the
+    // first read instead of reading pinned at the cap.
+    const cap: i128 = @as(i128, std.math.maxInt(i64)) * std.time.ns_per_ms;
+    if (clock.now_ns > cap) clock.now_ns = cap;
     virtual_clock = clock;
 }
 
@@ -446,6 +451,19 @@ test "virtual clock: waits saturate at the largest i64 millisecond" {
     try testing.expectEqual(cap, clock.now_ns);
     // A second max wait stays pinned instead of overflowing.
     try testing.expect(advanceVirtualClock(std.math.maxInt(u64)));
+    try testing.expectEqual(cap, clock.now_ns);
+    try testing.expectEqual(std.math.maxInt(i64), milliTimestamp());
+}
+
+test "virtual clock: an out-of-range start saturates at install instead of trapping a read" {
+    // A cursor past the i64-millisecond cap would trap milliTimestamp's
+    // cast on the first guest read; install pins it at the cap instead.
+    // (Reachable only via the API: ZINE_VIRTUAL_CLOCK_NS itself is i64 ns,
+    // more than a million times smaller.)
+    const cap: i128 = @as(i128, std.math.maxInt(i64)) * std.time.ns_per_ms;
+    var clock = VirtualClock{ .now_ns = cap + std.time.ns_per_s, .step_ns = 0 };
+    installVirtualClock(&clock);
+    defer useHostClock();
     try testing.expectEqual(cap, clock.now_ns);
     try testing.expectEqual(std.math.maxInt(i64), milliTimestamp());
 }

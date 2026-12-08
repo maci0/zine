@@ -976,6 +976,17 @@ fn monthIndex(st: *const w32.SYSTEMTIME) usize {
     return @intCast(@mod(@as(i64, st.wMonth) - 1, 12));
 }
 fn dayOfWeekIndex(st: *const w32.SYSTEMTIME) usize {
+    // The weekday is a function of the date, not a free field: real
+    // Windows recomputes it (the parameter is ignored), so a caller that
+    // zeroes the struct before the call used to be told every date is a
+    // Sunday. Recompute for a real calendar date; only garbage month/day
+    // falls back to folding the caller's wDayOfWeek.
+    if (st.wYear >= 1601 and st.wYear <= 30827 and st.wMonth >= 1 and st.wMonth <= 12 and
+        st.wDay >= 1 and st.wDay <= std.time.epoch.getDaysInMonth(st.wYear, @fromBackingInt(@intCast(st.wMonth))))
+    {
+        const civil_time = @import("../civil_time.zig");
+        return @intCast(@mod(civil_time.daysFromCivil(st.wYear, st.wMonth, st.wDay) + 4, 7));
+    }
     return @intCast(@mod(@as(i64, st.wDayOfWeek), 7));
 }
 
@@ -1309,6 +1320,18 @@ test "lstrcmpiA folds accented CP1252 bytes" {
     const upper = [_:0]u8{0xC9}; // E acute
     const lower = [_:0]u8{0xE9}; // e acute
     try testing.expectEqual(@as(i32, 0), lstrcmpiA(@intFromPtr(&upper), @intFromPtr(&lower)));
+}
+
+test "GetDateFormatA derives the weekday from the date, not the caller field" {
+    // The usual zeroed-struct idiom stores wDayOfWeek = 0 (Sunday); real
+    // Windows ignores the field and recomputes it, so a leap-day date must
+    // still print Thursday.
+    const zeroed: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDay = 29 };
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("Thursday, February 29, 2024", formatDate(&zeroed, 0x2, &buf));
+    // A wrong weekday is corrected the same way (2024-02-29 was Thursday).
+    const wrong: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDayOfWeek = 1, .wDay = 29 };
+    try testing.expectEqualStrings("Thursday, February 29, 2024", formatDate(&wrong, 0x2, &buf));
 }
 
 test "GetDateFormatA honors the caller's SYSTEMTIME" {
