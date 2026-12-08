@@ -322,6 +322,14 @@ fn addNativeExe(
         exe.root_module.addSystemIncludePath(fltkIncludeDir(b, layout));
         if (layout.lib_dir) |dir| exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
         exe.root_module.addLibraryPath(b.graph.cwdRelativePath("/usr" ++ std.fs.path.sep_str ++ "lib"));
+        // Debian/Ubuntu multiarch: system libs live in /usr/lib/<triplet>,
+        // not /usr/lib. Only the x86_64 FLTK target exists (see the -Dfltk
+        // gate in build()), so its triplet is the one probed here; add it
+        // only when present so Arch's /usr/lib layout gains no bogus path.
+        const multiarch_lib = "/usr" ++ std.fs.path.sep_str ++ "lib" ++ std.fs.path.sep_str ++ "x86_64-linux-gnu";
+        if (std.Io.Dir.accessAbsolute(b.graph.io, multiarch_lib, .{})) |_| {
+            exe.root_module.addLibraryPath(b.graph.cwdRelativePath(multiarch_lib));
+        } else |_| {}
         exe.root_module.linkSystemLibrary("fltk", .{});
         exe.root_module.linkSystemLibrary("fltk_images", .{});
         exe.root_module.linkSystemLibrary("X11", .{});
