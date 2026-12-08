@@ -61,6 +61,11 @@ fn ansiString(allocator: std.mem.Allocator, utf8: []const u8) ![]u8 {
     return trimmed;
 }
 
+fn oomFatal(what: []const u8) noreturn {
+    log.fatal("registry.toml: out of memory {s}", .{what});
+    std.process.exit(1);
+}
+
 /// A registry value: either a string or a DWORD.
 pub const RegValue = union(enum) {
     string: []const u8,
@@ -98,6 +103,9 @@ pub fn setAppModule(module_basename: []const u8) void {
 
 /// Initialize the registry config from the embedded TOML.
 /// Call once at startup. Subsequent calls are no-ops.
+/// An allocation failure stops the process like malformed TOML: silently
+/// dropping entries would leave guest lookups reporting "not found" for a
+/// host fault, and the file is embedded so the fault is never a guest input.
 pub fn init(allocator: std.mem.Allocator) void {
     if (global_config != null) return;
 
@@ -137,12 +145,9 @@ pub fn init(allocator: std.mem.Allocator) void {
             const rest = key_path[4..];
             const colon = std.mem.findScalar(u8, rest, ':') orelse continue;
             const module_name = rest[0..colon];
-            const upper_module = upperIdentityAlloc(allocator, module_name) catch continue;
+            const upper_module = upperIdentityAlloc(allocator, module_name) catch oomFatal("allocating a module name");
             const key_part = rest[colon + 1 ..];
-            const upper_key = upperIdentityAlloc(allocator, key_part) catch {
-                allocator.free(upper_module);
-                continue;
-            };
+            const upper_key = upperIdentityAlloc(allocator, key_part) catch oomFatal("allocating a key path");
             break :blk .{ .module = upper_module, .key = upper_key };
         } else null;
 
@@ -156,26 +161,16 @@ pub fn init(allocator: std.mem.Allocator) void {
             while (val_it.next()) |val_entry| {
                 const value_name = val_entry.key_ptr.*;
                 const value = val_entry.value_ptr.*;
-                const upper_val = upperIdentityAlloc(allocator, value_name) catch continue;
+                const upper_val = upperIdentityAlloc(allocator, value_name) catch oomFatal("allocating a value name");
                 defer allocator.free(upper_val);
-                const lookup_key = allocator.print("{s}\x00{s}\x00{s}", .{ bk.module, bk.key, upper_val }) catch continue;
+                const lookup_key = allocator.print("{s}\x00{s}\x00{s}", .{ bk.module, bk.key, upper_val }) catch oomFatal("allocating a lookup key");
                 switch (value) {
                     .string => |s| {
-                        const copy = ansiString(allocator, s) catch {
-                            allocator.free(lookup_key);
-                            continue;
-                        };
-                        config.app_entries.put(lookup_key, .{ .string = copy }) catch {
-                            allocator.free(copy);
-                            allocator.free(lookup_key);
-                            continue;
-                        };
+                        const copy = ansiString(allocator, s) catch oomFatal("allocating a value");
+                        config.app_entries.put(lookup_key, .{ .string = copy }) catch oomFatal("inserting a value");
                     },
                     .integer => |i| {
-                        config.app_entries.put(lookup_key, .{ .dword = @truncate(@as(u64, @bitCast(i))) }) catch {
-                            allocator.free(lookup_key);
-                            continue;
-                        };
+                        config.app_entries.put(lookup_key, .{ .dword = @truncate(@as(u64, @bitCast(i))) }) catch oomFatal("inserting a value");
                     },
                     else => allocator.free(lookup_key),
                 }
@@ -184,38 +179,25 @@ pub fn init(allocator: std.mem.Allocator) void {
         }
 
         // Register the key path as known (for RegOpenKeyEx)
-        const upper_key = upperIdentityAlloc(allocator, key_path) catch continue;
-        config.keys.put(upper_key, {}) catch {
-            allocator.free(upper_key);
-            continue;
-        };
+        const upper_key = upperIdentityAlloc(allocator, key_path) catch oomFatal("allocating a key path");
+        config.keys.put(upper_key, {}) catch oomFatal("inserting a key path");
 
         var val_it = sub_table.iterator();
         while (val_it.next()) |val_entry| {
             const value_name = val_entry.key_ptr.*;
             const value = val_entry.value_ptr.*;
 
-            const upper_val = upperIdentityAlloc(allocator, value_name) catch continue;
+            const upper_val = upperIdentityAlloc(allocator, value_name) catch oomFatal("allocating a value name");
             defer allocator.free(upper_val);
-            const lookup_key = allocator.print("{s}\x00{s}", .{ upper_key, upper_val }) catch continue;
+            const lookup_key = allocator.print("{s}\x00{s}", .{ upper_key, upper_val }) catch oomFatal("allocating a lookup key");
 
             switch (value) {
                 .string => |s| {
-                    const copy = ansiString(allocator, s) catch {
-                        allocator.free(lookup_key);
-                        continue;
-                    };
-                    config.entries.put(lookup_key, .{ .string = copy }) catch {
-                        allocator.free(copy);
-                        allocator.free(lookup_key);
-                        continue;
-                    };
+                    const copy = ansiString(allocator, s) catch oomFatal("allocating a value");
+                    config.entries.put(lookup_key, .{ .string = copy }) catch oomFatal("inserting a value");
                 },
                 .integer => |i| {
-                    config.entries.put(lookup_key, .{ .dword = @truncate(@as(u64, @bitCast(i))) }) catch {
-                        allocator.free(lookup_key);
-                        continue;
-                    };
+                    config.entries.put(lookup_key, .{ .dword = @truncate(@as(u64, @bitCast(i))) }) catch oomFatal("inserting a value");
                 },
                 else => allocator.free(lookup_key),
             }

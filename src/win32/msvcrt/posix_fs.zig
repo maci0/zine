@@ -528,7 +528,10 @@ fn copyDeleteMove(old_p: []const u8, new_p: []const u8, replace: bool) bool {
         off += n;
     }
     dst.close(runtime.io());
-    _ = fsDelete(old_p);
+    if (!fsDelete(old_p)) {
+        log.err("copyDeleteMove: copied '{s}' to '{s}' but could not delete the source", .{ old_p, new_p });
+        return false;
+    }
     return true;
 }
 
@@ -590,7 +593,10 @@ fn copyDeleteMoveLinux(old_p: []const u8, new_p: []const u8, replace: bool) bool
         _ = linux.unlink(new_nt);
         return false;
     }
-    _ = linux.unlink(old_nt);
+    if (@as(isize, @bitCast(linux.unlink(old_nt))) != 0) {
+        log.err("copyDeleteMove: copied '{s}' to '{s}' but could not delete the source", .{ old_p, new_p });
+        return false;
+    }
     return true;
 }
 
