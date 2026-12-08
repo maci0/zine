@@ -57,7 +57,26 @@ function noteDisconnected(action) {
     const now = Date.now();
     if (now - lastDisconnectedNotice < 2000) return;
     lastDisconnectedNotice = now;
-    setStatus('Not connected. ' + action, true);
+    reportDisconnected(action);
+}
+// A failed send while a modal dialog is up must be announced inside the
+// dialog: the host status line sits in the inert background, so a message
+// written only there never reaches a screen reader and is hidden behind
+// the dialog for sighted users too (WCAG 4.1.3). The in-dialog alert is
+// created empty by showDialog, so setting its text here is a live-region
+// change that announces without moving focus off the control that failed.
+function reportDisconnected(action) {
+    const text = 'Not connected. ' + action;
+    if (dialogOverlay.style.display !== 'none' &&
+        dialogOverlay.contains(document.activeElement)) {
+        const alertEl = dialogOverlay.querySelector('[data-host-alert]');
+        if (alertEl) {
+            alertEl.textContent = text;
+            alertEl.style.display = 'block';
+            return;
+        }
+    }
+    setStatus(text, true);
 }
 function clearStatus() {
     if (statusHideTimer !== null) { clearTimeout(statusHideTimer); statusHideTimer = null; }
@@ -392,9 +411,17 @@ function showDialog(title, content, host = false, describedById = null) {
     dialogReturnFocus = document.activeElement;
     inertBackground(true);
     const dialogContent = gid('dialog-content');
+    // The empty alert slot for reportDisconnected: created and left hidden
+    // before focus moves in, so filling it later is a live-region change
+    // that announces without moving focus off the control that failed.
+    const hostAlert = van.tags.div({id: 'dialog-host-alert', class: 'dlg-error',
+        'data-host-alert': '', role: 'alert', style: 'display:none;'});
     setGuestText(gid('dialog-title'), title);
+    // A dialog with no description of its own (every host dialog except a
+    // message box) describes itself by the alert slot, so a failed send is
+    // part of what a reader hears about the dialog, not a stray line.
     if (describedById) dialogOverlay.setAttribute('aria-describedby', describedById);
-    else dialogOverlay.removeAttribute('aria-describedby');
+    else dialogOverlay.setAttribute('aria-describedby', 'dialog-host-alert');
     gid('dialog-titlebar').classList.toggle('host', !!host);
 
     // A string becomes a text node, never innerHTML: guest text must not parse as markup.
@@ -404,6 +431,7 @@ function showDialog(title, content, host = false, describedById = null) {
     } else {
         dialogContent.appendChild(content);
     }
+    dialogContent.appendChild(hostAlert);
     indexControls(dialogContent);
     dialogOverlay.style.display = 'flex';
     dialogOverlay.style.transform = 'translate(-50%, -50%)';
@@ -480,7 +508,7 @@ function closeDialog(suppressBackend = false) {
     hideDialog();
     if (suppressBackend) return;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-        setStatus('Not connected. The dialog was not closed.', true);
+        reportDisconnected('The dialog was not closed.');
         return;
     }
     ws.send(JSON.stringify({ type: 'cancel_dialog' }));
@@ -567,7 +595,7 @@ function maximizeWindow() {
 }
 function closeWindow() {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-        setStatus('Not connected. The window was not closed.', true);
+        reportDisconnected('The window was not closed.');
         return;
     }
     ws.send(JSON.stringify({ type: 'close' }));
@@ -599,7 +627,7 @@ let desktopItemsLoaded = false;
 let desktopItemsWaitStart = 0;
 function launchDesktopItem(name) {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-        setStatus('Not connected. The program was not started.', true);
+        reportDisconnected('The program was not started.');
         return;
     }
     ws.send(JSON.stringify({type: 'launch', path: 'Desktop/' + name}));
@@ -707,7 +735,12 @@ function chooseListRow(row, id, index) {
     if (row.getAttribute('role') === 'tab') {
         const panelId = row.getAttribute('aria-controls');
         const panel = panelId ? document.getElementById(panelId) : null;
-        if (panel) panel.setAttribute('aria-label', row.textContent.trim() || 'Tab panel');
+        if (panel) {
+            // Name it by the tab itself, in step with aria-selected,
+            // rather than a copy of the caption that can drift.
+            if (row.id) { panel.setAttribute('aria-labelledby', row.id); panel.removeAttribute('aria-label'); }
+            else panel.setAttribute('aria-label', row.textContent.trim() || 'Tab panel');
+        }
     }
     row.focus();
     sendCommand(id);
@@ -753,7 +786,7 @@ function onListKey(e) {
 /** Send a WM_COMMAND; while disconnected say so, not a dead click. */
 function sendCommand(id) {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-        setStatus('Not connected. The command was not sent.', true);
+        reportDisconnected('The command was not sent.');
         return;
     }
     ws.send(JSON.stringify({ type: 'command', id }));
@@ -800,7 +833,7 @@ function makeListboxKey(listEl, onPick) {
 /** Build a single popup menu item (VanJS node) */
 function PopupItem(sub, onAfterClick) {
     if (!sub.name || sub.name === '') {
-        return div({class: 'popup-separator'});
+        return div({class: 'popup-separator', role: 'separator'});
     }
     const isChecked = (sub.flags & 0x0008) !== 0; // MF_CHECKED
     const isDisabled = (sub.flags & 0x0003) !== 0; // MF_GRAYED | MF_DISABLED
@@ -955,7 +988,7 @@ gid('taskbar-app-btn').addEventListener('contextmenu', (e) => {
     const ctxMenu = gid('taskbar-context-menu');
     ctxMenu.innerHTML = '';
     currentMenuData.forEach((topItem, idx) => {
-        if (idx > 0) van.add(ctxMenu, div({class: 'popup-separator'}));
+        if (idx > 0) van.add(ctxMenu, div({class: 'popup-separator', role: 'separator'}));
         if (topItem.popup && topItem.popup.length > 0) {
             van.add(ctxMenu, div({class: 'popup-header'}, menuLabel(topItem.name)));
             topItem.popup.forEach(sub => {
@@ -1244,7 +1277,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             const label = (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&');
             return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => {
                 if (!ws || ws.readyState !== WebSocket.OPEN) {
-                    setStatus('Not connected. The command was not sent.', true);
+                    reportDisconnected('The command was not sent.');
                     return;
                 }
                 closeDialog(true);
@@ -1500,7 +1533,7 @@ function connect() {
                     // only way back, with no cue that one was coming.
                     const answer = (id) => {
                         if (!ws || ws.readyState !== WebSocket.OPEN) {
-                            setStatus('Not connected. Your answer was not sent.', true);
+                            reportDisconnected('Your answer was not sent.');
                             return false;
                         }
                         ws.send(JSON.stringify({type: 'message_box_select', id}));
@@ -1584,7 +1617,7 @@ function connect() {
                         style: 'width:100%;'});
                     const cancelColor = () => {
                         if (!ws || ws.readyState !== WebSocket.OPEN) {
-                            setStatus('Not connected. The color was not chosen.', true);
+                            reportDisconnected('The color was not chosen.');
                             return false;
                         }
                         ws.send(JSON.stringify({type: 'color_selected', color: -1}));
@@ -1595,7 +1628,7 @@ function connect() {
                         const v = colorInput.value;
                         const r = parseInt(v.substr(1, 2), 16), g = parseInt(v.substr(3, 2), 16), b = parseInt(v.substr(5, 2), 16);
                         if (!ws || ws.readyState !== WebSocket.OPEN) {
-                            setStatus('Not connected. The color was not chosen.', true);
+                            reportDisconnected('The color was not chosen.');
                             return;
                         }
                         ws.send(JSON.stringify({type: 'color_selected', color: (r << 16) | (g << 8) | b}));
@@ -1678,9 +1711,16 @@ function connect() {
                                 }}, it);
                                 header.appendChild(t);
                                 // The panel opens on the first tab, so name it now.
+                                // Give the tab the id the panel references, so
+                                // aria-labelledby names the panel by the tab
+                                // (WCAG 4.1.2) instead of a copied caption.
+                                if (el.dataset.id) {
+                                    t.id = 'tab-' + el.dataset.id + '-' + idx;
+                                    t.setAttribute('aria-controls', 'tab-panel-' + el.dataset.id);
+                                }
                                 if (idx === 0 && el.dataset.id) {
                                     const panel = document.getElementById('tab-panel-' + el.dataset.id);
-                                    if (panel) panel.setAttribute('aria-label', it.trim() || 'Tab panel');
+                                    if (panel) { panel.setAttribute('aria-labelledby', t.id); panel.removeAttribute('aria-label'); }
                                 }
                             });
                         }
@@ -1862,7 +1902,7 @@ function connect() {
                             listFolders = [];
                             listFiles = [];
                             renderFileList();
-                            setStatus('Not connected. The folder was not opened.', true);
+                            reportDisconnected('The folder was not opened.');
                             return;
                         }
                         ws.send(JSON.stringify({ type: 'browse_directory', path: newPath }));
@@ -2163,7 +2203,7 @@ function connect() {
                     });
                     function onOK() {
                         if (!ws || ws.readyState !== WebSocket.OPEN) {
-                            setStatus('Not connected. The font was not chosen.', true);
+                            reportDisconnected('The font was not chosen.');
                             return;
                         }
                         ws.send(JSON.stringify({ type: 'font_chosen', face: selFont, size: selSize, bold: selBold, italic: selItalic }));
@@ -2244,7 +2284,7 @@ function connect() {
                                 button({class: 'win2k-button', style: 'min-width:73px;', 'data-dialog-default': '', onclick: () => {
                                     if (refreshRangeError()) return;
                                     if (!ws || ws.readyState !== WebSocket.OPEN) {
-                                        setStatus('Not connected. The print settings were not sent.', true);
+                                        reportDisconnected('The print settings were not sent.');
                                         return;
                                     }
                                     ws.send(JSON.stringify({ type: 'print_chosen', from: fromPage, to: toPage, copies: copies }));
@@ -2307,7 +2347,7 @@ function connect() {
                             div({style: 'display:flex; justify-content:flex-end; gap:8px;'},
                                 button({class: 'win2k-button', style: 'min-width:73px;', 'data-dialog-default': '', onclick: () => {
                                     if (!ws || ws.readyState !== WebSocket.OPEN) {
-                                        setStatus('Not connected. The page setup was not sent.', true);
+                                        reportDisconnected('The page setup was not sent.');
                                         return;
                                     }
                                     ws.send(JSON.stringify({ type: 'page_setup_chosen',
@@ -2352,7 +2392,7 @@ function connect() {
                             return false;
                         }
                         if (!ws || ws.readyState !== 1) {
-                            setStatus('Not connected. The command was not sent.', true);
+                            reportDisconnected('The command was not sent.');
                             return false;
                         }
                         ws.send(JSON.stringify({
@@ -2711,6 +2751,7 @@ function connect() {
                         iconEl.tabIndex = 0;
                         iconEl.setAttribute('role', 'button');
                         iconEl.setAttribute('aria-label', item.name);
+                        iconEl.setAttribute('aria-pressed', 'false');
                         const imgContainer = document.createElement('div');
                         const img = document.createElement('img');
                         img.src = iconSrc(item);
@@ -2731,15 +2772,23 @@ function connect() {
                                 launchDesktopItem(item.name);
                                 return;
                             }
-                            if (selectedIcon) selectedIcon.classList.remove('selected');
+                            if (selectedIcon) { selectedIcon.classList.remove('selected'); selectedIcon.setAttribute('aria-pressed', 'false'); }
                             iconEl.classList.add('selected');
+                            iconEl.setAttribute('aria-pressed', 'true');
                             selectedIcon = iconEl;
                         });
-                        // Enter activates the selected icon
+                        // Enter launches; Space selects first, then launches
+                        // on the already-selected icon, matching the click
+                        // two-step so a keyboard user is not launched by a
+                        // key that a pointer user only selects with.
                         iconEl.addEventListener('keydown', (e) => {
                             if (e.key !== 'Enter' && e.key !== ' ') return;
                             e.preventDefault();
                             e.stopPropagation();
+                            if (e.key === ' ' && selectedIcon !== iconEl) {
+                                iconEl.click();
+                                return;
+                            }
                             launchDesktopItem(item.name);
                         });
                         iconEl.title = 'Double-click to open ' + item.name + ' (or click again once selected)';
@@ -2751,7 +2800,7 @@ function connect() {
                     });
                     // Click empty area to deselect
                     newDesktop.addEventListener('click', () => {
-                        if (selectedIcon) { selectedIcon.classList.remove('selected'); selectedIcon = null; }
+                        if (selectedIcon) { selectedIcon.classList.remove('selected'); selectedIcon.setAttribute('aria-pressed', 'false'); selectedIcon = null; }
                     });
                 }
             } catch (e) {
