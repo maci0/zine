@@ -1196,6 +1196,11 @@ var fls_next: u32 = 0;
 const MAX_FLS_SLOTS = 128;
 var fls_values: [MAX_FLS_SLOTS]usize = @as([MAX_FLS_SLOTS]usize, @splat(0));
 var fls_callbacks: [MAX_FLS_SLOTS]usize = @as([MAX_FLS_SLOTS]usize, @splat(0));
+/// Slots handed out by FlsAlloc and not yet returned by FlsFree. FlsAlloc
+/// used to only advance `fls_next`, so a guest cycling alloc/free exhausted
+/// all 128 slots for the life of the process (TlsAlloc already recycles
+/// through tls_in_use; FLS was the unconverted twin).
+var fls_in_use: [MAX_FLS_SLOTS]bool = @as([MAX_FLS_SLOTS]bool, @splat(false));
 /// The tables above are shared by every guest thread, so allocation (a
 /// check-then-claim over `fls_next`) and value access take the same lock the
 /// TLS stubs use. Without it two threads calling FlsAlloc race for one index
@@ -1207,13 +1212,19 @@ var fls_mutex: runtime.Mutex = .{};
 pub fn FlsAlloc(lpCallback: usize) callconv(w32cc.WINAPI) u32 {
     fls_mutex.lock();
     defer fls_mutex.unlock();
-    if (fls_next >= MAX_FLS_SLOTS) return 0xFFFFFFFF; // FLS_OUT_OF_INDEXES
-    const idx = fls_next;
-    fls_callbacks[idx] = lpCallback;
-    fls_values[idx] = 0;
-    fls_next += 1;
-    if (trace.enable_tracing) trace.print("KERNEL32: FlsAlloc -> {d}\n", .{idx});
-    return idx;
+    // Reuse a slot FlsFree returned before advancing past never-used ones,
+    // so alloc/free cycles do not exhaust the table (mirrors TlsAlloc).
+    for (&fls_in_use, 0..) |*used, i| {
+        if (!used.*) {
+            used.* = true;
+            if (i >= fls_next) fls_next = @intCast(i + 1);
+            fls_callbacks[i] = lpCallback;
+            fls_values[i] = 0;
+            if (trace.enable_tracing) trace.print("KERNEL32: FlsAlloc -> {d}\n", .{i});
+            return @intCast(i);
+        }
+    }
+    return 0xFFFFFFFF; // FLS_OUT_OF_INDEXES
 }
 
 /// Implementation status: Partially implemented
@@ -1240,7 +1251,35 @@ pub fn FlsFree(dwFlsIndex: u32) callconv(w32cc.WINAPI) i32 {
     defer fls_mutex.unlock();
     fls_values[dwFlsIndex] = 0;
     fls_callbacks[dwFlsIndex] = 0;
+    fls_in_use[dwFlsIndex] = false;
     return 1; // TRUE
+}
+
+test "FlsAlloc recycles slots freed by FlsFree across cycles" {
+    const saved_next = fls_next;
+    const saved_values = fls_values;
+    const saved_callbacks = fls_callbacks;
+    const saved_in_use = fls_in_use;
+    defer {
+        fls_next = saved_next;
+        fls_values = saved_values;
+        fls_callbacks = saved_callbacks;
+        fls_in_use = saved_in_use;
+    }
+    fls_next = 0;
+    fls_in_use = @as([MAX_FLS_SLOTS]bool, @splat(false));
+
+    // More cycles than slots: without recycling this fails at slot 128.
+    var i: usize = 0;
+    while (i < MAX_FLS_SLOTS + 64) : (i += 1) {
+        const idx = FlsAlloc(0x1234);
+        try std.testing.expect(idx != 0xFFFFFFFF);
+        try std.testing.expectEqual(@as(i32, 1), FlsSetValue(idx, 0xBEEF));
+        try std.testing.expectEqual(@as(usize, 0xBEEF), FlsGetValue(idx));
+        try std.testing.expectEqual(@as(i32, 1), FlsFree(idx));
+        // A recycled slot must start zeroed for its next owner.
+        try std.testing.expectEqual(@as(usize, 0), FlsGetValue(idx));
+    }
 }
 
 // -------------------------------------------------------------------------
