@@ -679,7 +679,14 @@ pub fn fread(buffer: [*]u8, size: usize, count: usize, f: ?*anyopaque) callconv(
 /// Writes data to a stream.
 /// Implementation status: Partially implemented
 pub fn fwrite(buffer: [*]const u8, size: usize, count: usize, f: ?*anyopaque) callconv(.c) usize {
-    const bytes_to_write = size *% count;
+    // Same checked product as fread: on the 32-bit guest target a wrapping
+    // `size *% count` silently shrinks (or zeroes) the write, reporting a
+    // short write for data the guest never under-counted.
+    if (size != 0 and count > std.math.maxInt(usize) / size) {
+        setStreamError(f, "write", error.Overflow);
+        return 0;
+    }
+    const bytes_to_write = size * count;
     trace.print("MSVCRT_IO: fwrite (size: {d}, count: {d}, total: {d})\n", .{ size, count, bytes_to_write });
     // A size > 256MB is almost certainly a sign-extension bug in the guest, and
     // the allocation it implies would take the emulator down. Refusing it
@@ -1025,4 +1032,41 @@ test "fgetc/fgets read-ahead stays coherent with fread, ftell and fseek" {
     try std.testing.expectEqual(@as(i32, 0), fseek(f, 0, 2));
     try std.testing.expectEqual(@as(i32, -1), fgetc(f));
     try std.testing.expect(feof(f) != 0);
+}
+
+test "fwrite rejects a wrapping size*count instead of writing the wrapped length" {
+    // On the 32-bit guest target usize is u32: 0x10000 * 0x10000 wraps to 0
+    // under `*%`, which read as a clean zero-length write with no error.
+    // The reject must also set _IOERR so ferror() reports it.
+    const saved_handles = file_handles;
+    const saved_ptrs = file_ptrs;
+    const saved_free_count = file_ptr_free_count;
+    defer {
+        file_handles = saved_handles;
+        file_ptrs = saved_ptrs;
+        file_ptr_free_count = saved_free_count;
+    }
+    file_handles = @as([max_files]?std.Io.File, @splat(null));
+    file_ptrs = @as([max_files]usize, @splat(0));
+    file_ptr_free_count = 0;
+
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const file_name = "fwrite_overflow.txt";
+    try tmp_dir.dir.writeFile(runtime.io(), .{ .sub_path = file_name, .data = "" });
+    var path_buf: [std.fs.max_path_bytes + std.fs.max_path_bytes]u8 = undefined;
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp_dir.dir.realPath(runtime.io(), &dir_buf);
+    const name_buf = try std.mem.printSentinel(&path_buf, "{s}/{s}", .{ dir_buf[0..dir_len], file_name }, 0);
+    var mode_buf: [4]u8 = undefined;
+    @memcpy(mode_buf[0..2], "a\x00");
+
+    const f = fopen(@intFromPtr(name_buf.ptr), @intFromPtr(&mode_buf)) orelse return error.TestUnexpectedResult;
+    defer _ = fclose(f);
+
+    const data = [_]u8{'x'};
+    // Only overflows where usize is 32-bit (the guest target); on a 64-bit
+    // host the product fits and the 256MB cap rejects it the same way.
+    try std.testing.expectEqual(@as(usize, 0), fwrite(&data, 0x10000, 0x10000, f));
+    try std.testing.expect(ferror(f) != 0);
 }

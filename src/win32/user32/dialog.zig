@@ -354,12 +354,24 @@ pub fn GetDlgItemInt(hDlg: usize, nIDDlgItem: i32, lpTranslated: usize, bSigned:
         i += 1;
     }
     var value: u32 = 0;
+    var overflow = false;
     const start = i;
     while (i < text.len and text[i] >= '0' and text[i] <= '9') {
-        value = value *% 10 +% (text[i] - '0');
+        const digit: u32 = text[i] - '0';
+        // Saturate like the CRT parsers: wrapping "4294967296" to 0 while
+        // reporting translated=1 hands the guest a successful parse of a
+        // value nobody typed.
+        if (!overflow) {
+            if (value > (std.math.maxInt(u32) - digit) / 10) {
+                overflow = true;
+                value = std.math.maxInt(u32);
+            } else {
+                value = value * 10 + digit;
+            }
+        }
         i += 1;
     }
-    const ok = i > start;
+    const ok = i > start and !overflow;
     if (lpTranslated != 0) {
         @as(*i32, @ptrFromInt(trace.addr(lpTranslated))).* = if (ok) 1 else 0;
     }
@@ -527,8 +539,12 @@ fn nextTabStop(hDlg: usize, from_hwnd: usize, backward: bool) usize {
 
     var i: usize = 0;
     while (i < n) : (i += 1) {
+        // Both directions wrap modulo n: the backward walk is a subtraction
+        // in wrapping arithmetic, so without `% n` a step below index 0
+        // (e.g. Shift+Tab from the first control when the focused one is
+        // not a tab stop) indexes past the collected children.
         const idx = if (backward)
-            (from_idx orelse 0) +% n -% (i + 1)
+            ((from_idx orelse 0) +% n -% (i + 1)) % n
         else
             ((from_idx orelse n -% 1) +% 1 +% i) % n;
         if ((styles[idx] & DLGKB_WS_TABSTOP) != 0 and (styles[idx] & DLGKB_WS_VISIBLE) != 0) {
@@ -629,4 +645,42 @@ pub fn stub_WinHelpA(hWndMain: usize, lpszHelp: usize, uCommand: u32, dwData: us
     _ = dwData;
     if (trace.enable_tracing) trace.print("USER32: WinHelpA\n", .{});
     return 1;
+}
+
+test "GetDlgItemInt reports an overflowing decimal as untranslated" {
+    const saved_count = ctrl_text_count;
+    defer ctrl_text_count = saved_count;
+    ctrl_text_count = 0;
+
+    setCtrlText(9101, "4294967296"); // 2^32: wraps to 0 under `*% 10`
+    var translated: i32 = -1;
+    try std.testing.expectEqual(@as(u32, 0), GetDlgItemInt(0, 9101, @intFromPtr(&translated), 0));
+    try std.testing.expectEqual(@as(i32, 0), translated);
+
+    setCtrlText(9102, "4294967295"); // maxInt(u32): still a clean parse
+    translated = -1;
+    try std.testing.expectEqual(@as(u32, std.math.maxInt(u32)), GetDlgItemInt(0, 9102, @intFromPtr(&translated), 0));
+    try std.testing.expectEqual(@as(i32, 1), translated);
+}
+
+test "nextTabStop backward wraps from the first control to the last tab stop" {
+    const saved_count = user32.window_info_count;
+    const saved_focused = user32.focused_hwnd;
+    defer {
+        user32.window_info_count = saved_count;
+        user32.focused_hwnd = saved_focused;
+    }
+    const dlg: usize = 0xD1A60001;
+    const style: i32 = @bitCast(@as(u32, DLGKB_WS_TABSTOP) | @as(u32, DLGKB_WS_VISIBLE));
+    user32.window_info_table[0] = .{ .hwnd = 0xA001, .style = style, .parent = dlg };
+    user32.window_info_table[1] = .{ .hwnd = 0xA002, .style = style, .parent = dlg };
+    user32.window_info_table[2] = .{ .hwnd = 0xA003, .style = style, .parent = dlg };
+    user32.window_info_count = 3;
+
+    // Shift+Tab from the first control wraps to the last; from an unknown
+    // hwnd the backward walk starts at the last control (index n-1), which
+    // the missing `% n` read past the end of the collected children.
+    try std.testing.expectEqual(@as(usize, 0xA003), nextTabStop(dlg, 0xA001, true));
+    try std.testing.expectEqual(@as(usize, 0xA003), nextTabStop(dlg, 0, true));
+    try std.testing.expectEqual(@as(usize, 0xA002), nextTabStop(dlg, 0xA001, false));
 }
