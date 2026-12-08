@@ -35,8 +35,15 @@ pub const BuiltinExport = struct {
     /// Number of fixed params for variadic functions (0 = not variadic).
     /// Used on x86_64 compat mode to pass a guest stack pointer as the va_list arg.
     va_fixed: u8 = 0,
+    /// Calling convention, fixed at registration: the one place the cdecl /
+    /// stdcall / thiscall split is decided. Dispatch reads it from here
+    /// instead of re-deriving it from DLL+name, so registration and dispatch
+    /// cannot drift. Raw/data exports carry no typed signature; dispatch
+    /// falls back to naming for those.
+    conv: ?Convention = null,
     /// A C++ member function: the guest passes `this` in ECX and the callee
     /// pops the stack arguments. The stub takes `this` as its first parameter.
+    /// Kept in sync with `conv == .thiscall` at registration.
     is_thiscall: bool = false,
     /// On native x86, the address the guest calls for a thiscall export: a
     /// shim that moves ECX onto the stack before jumping to `addr`. Zero
@@ -225,11 +232,48 @@ pub const Environment = struct {
     /// On WASM, this generates an intelligent thunk handler that unwraps
     /// guest arguments into the native function signature safely.
     pub fn addBuiltinExportComptime(self: *Environment, comptime dll: []const u8, name: []const u8, comptime func: anytype) !void {
-        // Detect cdecl vs stdcall from the DLL name:
-        // MSVCRT/MSVCP* functions use cdecl, everything else is stdcall.
-        const conv: Convention = comptime if (std.ascii.eqlIgnoreCase(dll, "MSVCRT.dll") or
-            std.ascii.startsWithIgnoreCase(dll, "MSVCP")) .cdecl else .stdcall;
-        return self.addBuiltinExportComptimeCC(dll, name, func, conv);
+        // The convention split lives in `isCdeclExport`, the single source
+        // naming the caller-pops exports (MSVCRT, MSVCP, USER32 wsprintf*).
+        // `name` is runtime here (ordinal registrations print it), so this
+        // cannot be a comptime branch; the recorded value is what matters.
+        // On WASM the generated handler needs the convention at comptime;
+        // name is comptime-known at every WASM registration site except
+        // printed ordinal names (MFC42, native-only dummy, stdcall), where
+        // the runtime branch below is taken on native builds.
+        if (comptime platform.is_wasm) {
+            // `dll` is comptime; of `isCdeclExport`'s tests only the USER32
+            // name test needs `name`. USER32 variadics register via VA, so
+            // on WASM the generic path is cdecl iff the DLL is CRT.
+            const conv: Convention = comptime if (std.ascii.eqlIgnoreCase(dll, "MSVCRT.dll") or std.ascii.startsWithIgnoreCase(dll, "MSVCP")) .cdecl else .stdcall;
+            return self.addBuiltinExportComptimeCC(dll, name, func, conv);
+        }
+        const conv: Convention = if (@import("../win32/calling_convention.zig").isCdeclExport(dll, name)) .cdecl else .stdcall;
+        return self.addBuiltinExportComptimeCCRuntime(dll, name, func, conv);
+    }
+
+    /// Native-only registration with a runtime-known convention (printed
+    /// ordinal names). No WASM handler is generated, so the convention need
+    /// not be comptime-known; dispatch reads the recorded value.
+    fn addBuiltinExportComptimeCCRuntime(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, conv: Convention) !void {
+        comptime std.debug.assert(!platform.is_wasm);
+        const info = @typeInfo(@TypeOf(func));
+        comptime var param_len: usize = 0;
+        if (info == .pointer and @typeInfo(info.pointer.child) == .@"fn") {
+            param_len = @typeInfo(info.pointer.child).@"fn".param_types.len;
+        } else if (info == .@"fn") {
+            param_len = info.@"fn".param_types.len;
+        } else {
+            @compileError("addBuiltinExportComptime requires a function or function pointer");
+        }
+        const addr = @import("../x86/compat_abi.zig").nativeAddress(func);
+        const builtin = try self.getOrCreateModule(dll);
+        try builtin.exports.put(name, .{
+            .addr = addr,
+            .param_bytes = @intCast(param_len * 4),
+            .conv = conv,
+            .is_thiscall = conv == .thiscall,
+            .thiscall_entry = if (conv == .thiscall and comptime platform.is_x86) thiscallShim(func) else 0,
+        });
     }
 
     /// Register a typed Zig function as a built-in export with explicit calling convention.
@@ -426,6 +470,7 @@ pub const Environment = struct {
             .addr = addr,
             .param_bytes = param_bytes,
             .thunk_handler = handler,
+            .conv = conv,
             .is_thiscall = conv == .thiscall,
             .thiscall_entry = if (conv == .thiscall and comptime platform.is_x86) thiscallShim(func) else 0,
         });
@@ -607,6 +652,9 @@ pub const Environment = struct {
             .param_bytes = fixed_params * 4,
             .thunk_handler = handler,
             .va_fixed = @intCast(fixed_params),
+            // Variadic exports are caller-pops (see the handler above); store
+            // it so dispatch never re-derives it from the name.
+            .conv = .cdecl,
         });
     }
 
