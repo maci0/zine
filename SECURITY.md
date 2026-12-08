@@ -40,5 +40,5 @@ at 8 (`src/gui/web_ui.zig:42`) and handler threads at 16
 (`src/config.zig:19`). Do not expose it to a network you do not trust.
 
 Records of past fixes live under "Security fixes" and "Security fixes and
-migration" in `README.md` (`README.md:501`, `README.md:875`). The threat model in
+migration" in `README.md` (`README.md:513`, `README.md:887`). The threat model in
 `docs/THREAT_MODEL.md` carries the file references for every boundary above.
