@@ -78,7 +78,12 @@
                      are forwarded by the window-level handler in app.js,
                      which already excludes UI input targets. -->
                 <p id="screen-help" class="sr-only">Guest display. Keys go here.</p>
-                <canvas id="screen" tabindex="0" aria-label="Application display" aria-describedby="screen-help"></canvas>
+                <!-- width/height reserve the guest's opening size before
+                     app.js fits it to the window: without them the canvas
+                     is the 300x150 default and the window opens tiny, then
+                     jumps when set_resolution arrives over the socket.
+                     app.js overwrites both attributes on that message. -->
+                <canvas id="screen" tabindex="0" width="640" height="480" aria-label="Application display" aria-describedby="screen-help"></canvas>
                 <textarea id="edit-control" dir="auto" aria-label="Text editor" style="display:none;"></textarea>
             </div>
         </div>
