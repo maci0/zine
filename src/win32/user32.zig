@@ -742,6 +742,18 @@ pub var pending_messages: [32]MSG = undefined;
 pub var pending_messages_head: usize = 0;
 pub var pending_messages_tail: usize = 0;
 
+/// Enqueue one message on the pending-messages ring. Caller must hold
+/// `pending_command_mutex`. Returns false without touching the ring when
+/// it is full: `head + 1 == tail` would make full indistinguishable from
+/// empty, so one slot is always kept unused.
+pub fn enqueuePendingMessage(msg: MSG) bool {
+    const next_head = (pending_messages_head + 1) % pending_messages.len;
+    if (next_head == pending_messages_tail) return false;
+    pending_messages[pending_messages_head] = msg;
+    pending_messages_head = next_head;
+    return true;
+}
+
 // --- Shared Helpers ---
 
 pub fn calcFrameAdjustments(dwStyle: u32, bMenu: bool, dwExStyle: u32) struct { left: i32, top: i32, right: i32, bottom: i32 } {
@@ -829,19 +841,15 @@ pub fn postGenericMessage(msg_id: u32, wParam: usize, lParam: isize) void {
     pending_command_mutex.lock();
     defer pending_command_mutex.unlock();
 
-    const next_head = (pending_messages_head + 1) % pending_messages.len;
-    if (next_head != pending_messages_tail) {
-        pending_messages[pending_messages_head] = .{
-            .hwnd = @intCast(global_hwnd),
-            .message = msg_id,
-            .wParam = @intCast(wParam),
-            .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),
-            .time = msgTime(),
-            .pt_x = 0,
-            .pt_y = 0,
-        };
-        pending_messages_head = next_head;
-    }
+    _ = enqueuePendingMessage(.{
+        .hwnd = @intCast(global_hwnd),
+        .message = msg_id,
+        .wParam = @intCast(wParam),
+        .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),
+        .time = msgTime(),
+        .pt_x = 0,
+        .pt_y = 0,
+    });
 }
 
 // --- Renderer Input Callbacks ---
