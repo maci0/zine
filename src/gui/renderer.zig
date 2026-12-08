@@ -565,11 +565,7 @@ pub fn showEditControl(multiline: bool) void {
     switch (active_backend) {
         .web_ui => {
             const msg = if (multiline) "{\"type\":\"show_edit_control\",\"multiline\":true}" else "{\"type\":\"show_edit_control\",\"multiline\":false}";
-            {
-                cache_mutex.lock();
-                defer cache_mutex.unlock();
-                last_edit_control_json = msg;
-            }
+            cacheReplace(&last_edit_control_json, msg);
             web_ui.pushMessage(msg);
         },
         .fltk => fltk_ui.showEditControl(multiline),
@@ -990,6 +986,7 @@ pub fn updateControlColor(nIDDlgItem: i32, color: u32) void {
         .web_ui => {
             var buf: [256]u8 = undefined;
             const json = std.mem.print(&buf, "{{\"type\":\"set_control_color\",\"id\":{d},\"color\":{d}}}", .{ nIDDlgItem, color }) catch return;
+            cacheControlUpdate(json);
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setControlColor(nIDDlgItem, color),
@@ -1041,6 +1038,7 @@ pub fn setControlItems(nIDDlgItem: i32, items: []const u8) void {
                 log.warn("WebUI: set_listbox_items frame did not fit its buffer (id {d}, items {d} bytes); listbox update dropped", .{ nIDDlgItem, items.len });
                 return;
             };
+            cacheControlUpdate(json);
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setListboxItems(nIDDlgItem, items),
@@ -1052,6 +1050,7 @@ pub fn setControlItems(nIDDlgItem: i32, items: []const u8) void {
 pub fn updateControlChecked(nIDDlgItem: i32, checked: bool) void {
     var buf: [256]u8 = undefined;
     const json = std.mem.print(&buf, "{{\"type\":\"set_control_checked\",\"id\":{d},\"checked\":{}}}", .{ nIDDlgItem, checked }) catch return;
+    cacheControlUpdate(json);
     switch (active_backend) {
         .web_ui => web_ui.pushMessage(json),
         .fltk => fltk_ui.updateControlChecked(nIDDlgItem, checked),
