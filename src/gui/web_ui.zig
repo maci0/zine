@@ -2375,14 +2375,19 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 /// `strippedAsset` in `build.zig`), which is what remeasured every limit
 /// below: the stylesheet's comments were about half its compressed size and
 /// the script's about a quarter, so the ceilings fell with them rather than
-/// keeping headroom measured against bytes no visitor executes.
+/// keeping headroom measured against bytes no visitor executes. The same
+/// pass then collapsed each line's leading indentation: the script's
+/// 24 KiB, the stylesheet's 7 KiB and the van's 1 KiB are the measured
+/// sizes after it (the document is unchanged at about 2.3 KiB), and the
+/// limits below keep the same roughly-a-KiB headroom over them. Measured
+/// total transfer before interactive is about 35 KiB.
 const budget_document: usize = 3 * 1024;
 const budget_stylesheet: usize = 8 * 1024;
-const budget_script: usize = 28 * 1024;
+const budget_script: usize = 26 * 1024;
 const budget_van: usize = 2 * 1024;
 /// Ceiling on what a first visit transfers before the UI is interactive, the
 /// sum of the per-asset limits' measured sizes.
-const budget_total: usize = 41 * 1024;
+const budget_total: usize = 39 * 1024;
 
 test "static assets negotiate gzip without changing decoded content" {
     const built = @import("web_assets");

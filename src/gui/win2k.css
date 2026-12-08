@@ -149,12 +149,6 @@ canvas                      { cursor: none; }
      * by host chrome; guest surfaces keep the era tokens above. */
     --zine-accent:      #8BAC0F;
 
-    /* The Places-bar folder glyph in the file dialog's Look-in row is a
-     * stock folder in two golds no sys token names, so the glyph states
-     * its own pair here instead of spending bare hex in the rule. */
-    --sys-folder-glyph: #FFC860;
-    --sys-folder-line:  #996600;
-
     /* The Game Boy cartridge buttons in gb.svg (and its inlined twin in
      * app.js) are magenta no other surface uses, so the pair states its
      * own token instead of spending bare hex in the file. */
@@ -1602,7 +1596,7 @@ select.win2k-edit:disabled {
     font-size: 11px;
     display: flex;
     align-items: center;
-    /* Golds are --sys-folder-glyph/-line; data URIs restate them. */
+    /* Golds below are restated hex; the data URI cannot read a token. */
     background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M1 3h5l1 2h7v8H1z" fill="%23FFC860" stroke="%23996600" stroke-width="0.5"/></svg>');
     background-repeat: no-repeat;
     background-position: 3px center;
