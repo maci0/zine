@@ -173,34 +173,33 @@ pub fn dump() void {
     // — Hot pages —
     log.info("profiler: --- Top {d} Hot Pages (4KB) ---", .{TOP_N});
     {
-        var indices: [MAX_PAGES]u32 = undefined;
-        var n: usize = 0;
+        // Single pass keeping the top TOP_N (index, count) pairs sorted
+        // descending by count, ties by lower index first. The old form
+        // materialised every hot page (up to MAX_PAGES u32, 1 MiB) on the
+        // stack and rescanned it TOP_N times.
+        var top_idx: [TOP_N]u32 = @splat(0);
+        var top_cnt: [TOP_N]u64 = @splat(0);
+        var top_n: usize = 0;
         for (0..MAX_PAGES) |i| {
-            if (eip_pages_plain[i] > 0) {
-                if (n < MAX_PAGES) {
-                    indices[n] = @intCast(i);
-                    n += 1;
-                }
+            const cnt = eip_pages_plain[i];
+            if (cnt == 0) continue;
+            var pos: usize = 0;
+            while (pos < top_n and top_cnt[pos] > cnt) : (pos += 1) {}
+            if (pos == TOP_N) continue;
+            const upto = @min(top_n, TOP_N - 1);
+            var k = upto;
+            while (k > pos) : (k -= 1) {
+                top_idx[k] = top_idx[k - 1];
+                top_cnt[k] = top_cnt[k - 1];
             }
+            top_idx[pos] = @intCast(i);
+            top_cnt[pos] = cnt;
+            if (top_n < TOP_N) top_n += 1;
         }
-        // Partial selection sort for top-N
-        const show = @min(n, TOP_N);
-        for (0..show) |i| {
-            var max_idx = i;
-            for (i + 1..n) |j| {
-                if (eip_pages_plain[indices[j]] > eip_pages_plain[indices[max_idx]]) {
-                    max_idx = j;
-                }
-            }
-            const tmp = indices[i];
-            indices[i] = indices[max_idx];
-            indices[max_idx] = tmp;
-        }
-        for (0..show) |i| {
-            const page = indices[i];
-            const addr = @as(u32, page) << PAGE_SHIFT;
-            const pct = @as(f64, @floatFromInt(eip_pages_plain[page])) / @as(f64, @floatFromInt(@max(total, 1))) * 100.0;
-            log.info("profiler:   0x{X:0>8}: {d:>12} insns ({d:.1}%)", .{ addr, eip_pages_plain[page], pct });
+        for (top_idx[0..top_n], top_cnt[0..top_n]) |page, cnt| {
+            const addr = page << PAGE_SHIFT;
+            const pct = @as(f64, @floatFromInt(cnt)) / @as(f64, @floatFromInt(@max(total, 1))) * 100.0;
+            log.info("profiler:   0x{X:0>8}: {d:>12} insns ({d:.1}%)", .{ addr, cnt, pct });
         }
     }
 
