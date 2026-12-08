@@ -946,105 +946,147 @@ pub fn SetEndOfFile(hFile: usize) callconv(w32cc.WINAPI) i32 {
 /// Searches for a specified file in a specified path.
 /// Implementation status: Partially implemented
 pub fn SearchPathA(lpPath_ptr: usize, lpFileName_ptr: usize, lpExtension_ptr: usize, nBufferLength: u32, lpBuffer_ptr: ?[*]u8, lpFilePart_ptr: usize) callconv(w32cc.WINAPI) u32 {
-    _ = lpPath_ptr;
     if (lpFileName_ptr == 0) return 0;
     const filename = trace.c_span(lpFileName_ptr);
     const extension = if (lpExtension_ptr != 0) trace.c_span(lpExtension_ptr) else "";
+    const lp_path = if (lpPath_ptr != 0) trace.c_span(lpPath_ptr) else "";
 
-    if (trace.enable_tracing) trace.print("KERNEL32: SearchPathA('{s}')\n", .{filename});
+    if (trace.enable_tracing) trace.print("KERNEL32: SearchPathA(lpPath='{s}', '{s}')\n", .{ lp_path, filename });
 
-    var fixed_path: [1024]u8 = undefined;
-
-    // Helper to check if file exists
+    const path_utils = @import("../../path_utils.zig");
     const posix_fs = @import("../msvcrt/posix_fs.zig");
-    const check_exists = struct {
-        fn check(path: []const u8, buf: *[1024]u8) bool {
-            const len = @min(path.len, 1023);
-            @memcpy(buf[0..len], path[0..len]);
-            std.mem.replaceScalar(u8, buf[0..len], '\\', '/');
-            buf[len] = 0;
-            return posix_fs.access(@as([*:0]const u8, @ptrCast(buf)), 0) == 0; // F_OK
-        }
-    }.check;
 
-    var found_path: ?[]const u8 = null;
-
-    // First try exactly as provided
-    if (check_exists(filename, &fixed_path)) {
-        found_path = filename;
-    } else {
-        // Try with extension if it doesn't have one and extension is provided
-        var has_ext = false;
-        for (filename) |c| {
-            if (c == '.') has_ext = true;
+    // Probe through toHostPath, the one translation every other file stub
+    // uses: a guest name is anchored in drive_c/ (or at the host root for
+    // Z:\) and its `..` segments resolve there, instead of resolving
+    // verbatim against the host working directory. The probe is a pure
+    // existence check (F_OK); the name returned is the Win32 spelling of
+    // the host path that matched, so a hit under drive_c/ reads back as
+    // C:\... and stays reopenable through the same translation.
+    const Probe = struct {
+        fn exists(win_path: []const u8, host_buf: *[1024]u8, win_buf: *[1024]u8) ?[]const u8 {
+            const host_len = path_utils.toHostPath(win_path, host_buf);
+            if (host_len == 0) return null;
+            const nt = host_buf[0..host_len];
+            host_buf[host_len] = 0;
+            if (posix_fs.access(@as([*:0]const u8, @ptrCast(host_buf)), 0) != 0) return null;
+            const win_len = path_utils.posixToWin32(nt, win_buf) catch return null;
+            return win_buf[0..win_len];
         }
-        if (!has_ext and extension.len > 0) {
-            var ext_path: [1024]u8 = undefined;
-            if (filename.len + extension.len < 1023) {
-                @memcpy(ext_path[0..filename.len], filename);
-                @memcpy(ext_path[filename.len .. filename.len + extension.len], extension);
-                const full = ext_path[0 .. filename.len + extension.len];
-                if (check_exists(full, &fixed_path)) {
-                    found_path = full;
-                }
+    };
+
+    var host_buf: [1024]u8 = undefined;
+    var win_buf: [1024]u8 = undefined;
+    var found: ?[]const u8 = null;
+    var found_buf: [1024]u8 = undefined;
+    var found_len: usize = 0;
+    const remember = struct {
+        fn f(dst: *[1024]u8, dst_len: *usize, src: []const u8) void {
+            @memcpy(dst[0..src.len], src);
+            dst_len.* = src.len;
+        }
+    }.f;
+
+    // Candidates in Win32 search order: lpPath directories, then the
+    // application directory and current directory (the guest name itself,
+    // which toHostPath resolves against the virtual CWD), then PATH.
+    var candidates: [64][1024]u8 = undefined;
+    var candidate_lens: [64]usize = undefined;
+    var n_candidates: usize = 0;
+    const addCandidate = struct {
+        fn f(list: *[64][1024]u8, lens: *[64]usize, n: *usize, text: []const u8) void {
+            if (text.len == 0 or text.len >= 1024 or n.* >= 64) return;
+            @memcpy(list[n.*][0..text.len], text);
+            lens[n.*] = text.len;
+            n.* += 1;
+        }
+    }.f;
+
+    if (lp_path.len > 0) {
+        var start: usize = 0;
+        while (start <= lp_path.len) {
+            var stop = start;
+            while (stop < lp_path.len and lp_path[stop] != ';') : (stop += 1) {}
+            const dir = lp_path[start..stop];
+            if (dir.len > 0 and dir.len + 1 + filename.len < 1024) {
+                var joined: [1024]u8 = undefined;
+                @memcpy(joined[0..dir.len], dir);
+                joined[dir.len] = '/';
+                @memcpy(joined[dir.len + 1 .. dir.len + 1 + filename.len], filename);
+                addCandidate(&candidates, &candidate_lens, &n_candidates, joined[0 .. dir.len + 1 + filename.len]);
             }
+            if (stop >= lp_path.len) break;
+            start = stop + 1;
+        }
+    }
+    addCandidate(&candidates, &candidate_lens, &n_candidates, filename);
+    if (!std.mem.containsAtLeast(u8, filename, 1, ".")) {
+        if (extension.len > 0 and filename.len + extension.len < 1024) {
+            var extended: [1024]u8 = undefined;
+            @memcpy(extended[0..filename.len], filename);
+            @memcpy(extended[filename.len .. filename.len + extension.len], extension);
+            addCandidate(&candidates, &candidate_lens, &n_candidates, extended[0 .. filename.len + extension.len]);
         }
     }
 
-    // If not found, try PATH
-    var resolved_path: [1024]u8 = undefined;
-    if (found_path == null) {
+    for (0..n_candidates) |ci| {
+        if (Probe.exists(candidates[ci][0..candidate_lens[ci]], &host_buf, &win_buf)) |hit| {
+            remember(&found_buf, &found_len, hit);
+            found = found_buf[0..found_len];
+            break;
+        }
+    }
+
+    if (found == null) {
         const msvcrt = @import("../msvcrt.zig");
         var env_i: usize = 0;
         while (msvcrt.global_envp[env_i]) |e_ptr| : (env_i += 1) {
             const e_str = trace.host_c_span(@intFromPtr(e_ptr));
             if (e_str.len > 5 and e_str[0] == 'P' and e_str[1] == 'A' and e_str[2] == 'T' and e_str[3] == 'H' and e_str[4] == '=') {
                 const paths = e_str[5..];
-                var path_start: usize = 0;
-                while (path_start < paths.len) {
-                    var path_end = path_start;
-                    while (path_end < paths.len and paths[path_end] != ':' and paths[path_end] != ';') : (path_end += 1) {}
-                    const p = paths[path_start..path_end];
-
-                    if (p.len > 0 and p.len + 1 + filename.len < 1023) {
-                        @memcpy(resolved_path[0..p.len], p);
-                        resolved_path[p.len] = '/';
-                        @memcpy(resolved_path[p.len + 1 .. p.len + 1 + filename.len], filename);
-                        const p_full = resolved_path[0 .. p.len + 1 + filename.len];
-                        if (check_exists(p_full, &fixed_path)) {
-                            found_path = p_full;
-                            break;
+                var start: usize = 0;
+                while (start <= paths.len) {
+                    var stop = start;
+                    while (stop < paths.len and paths[stop] != ';') : (stop += 1) {}
+                    const dir = paths[start..stop];
+                    if (dir.len > 0 and dir.len + 1 + filename.len < 1024) {
+                        var joined: [1024]u8 = undefined;
+                        @memcpy(joined[0..dir.len], dir);
+                        joined[dir.len] = '/';
+                        @memcpy(joined[dir.len + 1 .. dir.len + 1 + filename.len], filename);
+                        if (Probe.exists(joined[0 .. dir.len + 1 + filename.len], &host_buf, &win_buf)) |hit| {
+                            remember(&found_buf, &found_len, hit);
+                            found = found_buf[0..found_len];
                         }
                     }
-                    path_start = path_end + 1;
+                    if (found != null or stop >= paths.len) break;
+                    start = stop + 1;
                 }
                 break;
             }
         }
     }
 
-    if (found_path) |found| {
-        const len = found.len;
+    if (found) |hit| {
+        const len = hit.len;
         if (lpBuffer_ptr != null and nBufferLength > len) {
             const out_buf = lpBuffer_ptr orelse return 0;
-            @memcpy(out_buf[0..len], found);
-            // Replace forward slashes back to backslashes for Win32 callers
-            std.mem.replaceScalar(u8, out_buf[0..len], '/', '\\');
+            @memcpy(out_buf[0..len], hit);
             out_buf[len] = 0;
             if (lpFilePart_ptr != 0) {
-                // Find last slash for file part
-                var last_slash: usize = 0;
+                var last_sep: usize = 0;
                 for (0..len) |i| {
-                    if (out_buf[i] == '\\') last_slash = i + 1;
+                    if (out_buf[i] == '\\' or out_buf[i] == '/') last_sep = i + 1;
                 }
-                @as(*u32, @ptrFromInt(lpFilePart_ptr)).* = @truncate(@intFromPtr(out_buf) + last_slash);
+                @as(*u32, @ptrFromInt(lpFilePart_ptr)).* = @truncate(@intFromPtr(out_buf) + last_sep);
             }
             return @intCast(len);
         }
         return @intCast(len + 1);
     }
 
-    return 0; // Not found
+    kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
+    return 0;
 }
 
 // Pool of find handles for concurrent FindFirstFileA/FindNextFileA

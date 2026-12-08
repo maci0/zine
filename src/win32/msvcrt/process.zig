@@ -692,11 +692,22 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         c_args.append(alloc, (alloc.dupeSentinel(u8, arg, 0) catch return -1).ptr) catch return -1;
 
         if (arg.len > 1 and arg[0] == '@') {
-            const rsp_file = arg[1..];
+            // A guest-chosen response-file name goes through toHostPath
+            // like every other guest path: `C:\\x\\@rsp` and relative
+            // names anchor in drive_c/ (or at the virtual CWD) instead of
+            // resolving verbatim against the host working directory, so
+            // `@..\\..\\secret` cannot walk out unresolved. The bytes are
+            // read only to be traced by size; nothing reaches the child.
+            const path_utils = @import("../../path_utils.zig");
+            var rsp_host_buf: [1024]u8 = undefined;
+            const rsp_host_len = path_utils.toHostPath(arg[1..], &rsp_host_buf);
+            if (rsp_host_len == 0) continue;
+            const rsp_file = rsp_host_buf[0..rsp_host_len];
             if (comptime builtin.target.os.tag == .linux) {
                 // Raw open/read/close (std.Io touches TLS in the signal context).
                 var nt: [1025]u8 = undefined;
-                if (rsp_file.len < nt.len) {
+                rsp_host_buf[rsp_host_len] = 0;
+                if (rsp_host_len < nt.len) {
                     @memcpy(nt[0..rsp_file.len], rsp_file);
                     nt[rsp_file.len] = 0;
                     const orc = std.os.linux.open(@ptrCast(&nt), .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
@@ -730,15 +741,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     // the guest/host boundary the ZINE_* filter below exists to keep. The
     // child of a CreateProcess is a new emit, so these names are its own
     // loader surface, not guest configuration.
-    const isHostLoaderVar = struct {
-        fn f(key: []const u8) bool {
-            const names = [_][]const u8{ "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG", "LD_DEBUG_OUTPUT", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH" };
-            for (names) |n| {
-                if (std.ascii.eqlIgnoreCase(key, n)) return true;
-            }
-            return false;
-        }
-    }.f;
+    const isHostLoaderVar = @import("../shared.zig").isHostLoaderVar;
 
     // Snapshot the override table under its lock: another guest thread may
     // putenv (update in place / append) while this spawn reads it. The copy

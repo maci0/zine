@@ -255,6 +255,30 @@ pub fn raw_alloc(size: usize) ?*anyopaque {
     return @ptrCast(ptr + 8);
 }
 
+/// Host dynamic-loader variables a spawned child must never inherit: a
+/// guest `putenv("LD_PRELOAD=...")` forwarded through CreateProcessA or
+/// _spawnvp would load a guest library into the fresh child's host process
+/// before it starts, escaping the guest/host boundary. Case-insensitive,
+/// like every Windows env lookup, so a differently-cased spelling in either
+/// the host block or the guest override table is dropped too.
+pub fn isHostLoaderVar(key: []const u8) bool {
+    const names = [_][]const u8{ "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG", "LD_DEBUG_OUTPUT", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH" };
+    for (names) |n| {
+        if (std.ascii.eqlIgnoreCase(key, n)) return true;
+    }
+    return false;
+}
+
+test "isHostLoaderVar drops loader names case-insensitively" {
+    try std.testing.expect(isHostLoaderVar("LD_PRELOAD"));
+    try std.testing.expect(isHostLoaderVar("ld_preload"));
+    try std.testing.expect(isHostLoaderVar("DyLd_InSeRt_LiBrArIeS"));
+    try std.testing.expect(isHostLoaderVar("LD_LIBRARY_PATH"));
+    try std.testing.expect(!isHostLoaderVar("LD_PRELOADX"));
+    try std.testing.expect(!isHostLoaderVar("PATH"));
+    try std.testing.expect(!isHostLoaderVar("ZINE_SEED"));
+}
+
 /// --- getenv result cache (shared by MSVCRT and KERNEL32) ---
 /// Lives here, below both stub modules, because KERNEL32's
 /// SetEnvironmentVariableA must invalidate this cache on every write and
