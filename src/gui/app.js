@@ -1025,10 +1025,14 @@ document.addEventListener('keydown', (e) => {
     }
     const ctxOverlay = gid('context-menu-overlay');
     if (ctxOverlay) {
-        ctxOverlay.remove();
-        if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'context_menu_select', id: 0 }));
+        // Offline the selection never reaches the blocked guest, so the
+        // menu stays up for the reconnect instead of vanishing silently.
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+            noteDisconnected('The menu choice was not sent.');
+            return;
         }
+        ctxOverlay.remove();
+        ws.send(JSON.stringify({ type: 'context_menu_select', id: 0 }));
         // Focus was inside the removed menu; land it on the canvas so the
         // guest keeps receiving keys instead of focus vanishing to <body>.
         canvas.focus();
@@ -1238,7 +1242,14 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         const isButton = cls === 'Button' || (cls === '' || cls === 'Unknown') && item.id !== 0;
         if (isButton) {
             const label = (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&');
-            return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => { closeDialog(); sendCommand(item.id); }}, label);
+            return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => {
+                if (!ws || ws.readyState !== WebSocket.OPEN) {
+                    setStatus('Not connected. The command was not sent.', true);
+                    return;
+                }
+                closeDialog(true);
+                sendCommand(item.id);
+            }}, label);
         }
         return div({style: absPos + ' white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;', dir: 'auto'}, item.text);
     }
@@ -1281,6 +1292,8 @@ function onVolumeSliderChange(val) {
     applyVolume();
     if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'set_volume', volume: parseInt(val) }));
+    } else {
+        noteDisconnected('The volume was not sent.');
     }
 }
 function onMuteToggle(checked) {
@@ -1288,6 +1301,8 @@ function onMuteToggle(checked) {
     applyVolume();
     if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'set_volume', volume: checked ? 0 : Math.round(audioVolume.val * 100) }));
+    } else {
+        noteDisconnected('The volume was not sent.');
     }
 }
 // Record the controls a container holds, dropping the ones it replaced. A
@@ -1681,7 +1696,7 @@ function connect() {
                         });
                         el.onchange = (e) => {
                             sendCommand(msg.id);
-                            if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'listbox_select', id: msg.id, index: parseInt(e.target.value, 10) || 0}));
+                            if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'listbox_select', id: msg.id, index: parseInt(e.target.value, 10) || 0}));
                         };
                     }
                 } else if (msg.type === "set_control_checked") {
@@ -1826,6 +1841,7 @@ function connect() {
                             return;
                         }
                         ws.send(JSON.stringify({ type: 'open_file', filename: f, dir: currentPath }));
+                        hideDialog();
                     }
                     function navigateTo(newPath, record = true) {
                         if (record) pathHistory.push(currentPath);
@@ -2151,6 +2167,7 @@ function connect() {
                             return;
                         }
                         ws.send(JSON.stringify({ type: 'font_chosen', face: selFont, size: selSize, bold: selBold, italic: selItalic }));
+                        hideDialog();
                     }
                     updatePreview();
                     showDialog('Font',
@@ -2231,6 +2248,7 @@ function connect() {
                                         return;
                                     }
                                     ws.send(JSON.stringify({ type: 'print_chosen', from: fromPage, to: toPage, copies: copies }));
+                                    hideDialog();
                                 }}, 'Print'),
                                 button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel'))), true
                     );
@@ -2295,6 +2313,7 @@ function connect() {
                                     ws.send(JSON.stringify({ type: 'page_setup_chosen',
                                         left: left, top: top, right: right, bottom: bottom,
                                         paperW: paperW, paperH: paperH, orientation: orientation }));
+                                    hideDialog();
                                 }}, 'OK'),
                                 button({class: 'win2k-button', style: 'min-width:73px;', onclick: () => closeDialog()}, 'Cancel'))), true
                     );
@@ -2543,10 +2562,12 @@ function connect() {
                             }
                             setGuestText(mi, item.text || '');
                             mi.addEventListener('click', () => {
-                                ctxOverlay.remove();
-                                if (ws.readyState === WebSocket.OPEN) {
-                                    ws.send(JSON.stringify({ type: 'context_menu_select', id: item.id }));
+                                if (!ws || ws.readyState !== WebSocket.OPEN) {
+                                    noteDisconnected('The menu choice was not sent.');
+                                    return;
                                 }
+                                ctxOverlay.remove();
+                                ws.send(JSON.stringify({ type: 'context_menu_select', id: item.id }));
                                 canvas.focus();
                             });
                             menuDiv.appendChild(mi);
@@ -2557,10 +2578,12 @@ function connect() {
                     ctxOverlay.appendChild(menuDiv);
                     ctxOverlay.addEventListener('click', (e) => {
                         if (e.target === ctxOverlay) {
-                            ctxOverlay.remove();
-                            if (ws.readyState === WebSocket.OPEN) {
-                                ws.send(JSON.stringify({ type: 'context_menu_select', id: 0 }));
+                            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                                noteDisconnected('The menu choice was not sent.');
+                                return;
                             }
+                            ctxOverlay.remove();
+                            ws.send(JSON.stringify({ type: 'context_menu_select', id: 0 }));
                             canvas.focus();
                         }
                     });
