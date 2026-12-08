@@ -120,8 +120,12 @@ pub const Module = struct {
     /// registry compares it to tell a re-request of the same file apart from a
     /// different file that happens to share the basename.
     path: []const u8,
-    /// Raw bytes of the PE file as loaded from disk.
-    file_data: []u8,
+    /// Raw bytes of the PE file as loaded from disk. Empty once `load` has
+    /// copied the image into `mapped_memory`: the file bytes duplicate the
+    /// mapping, and `parser` reads headers from the mapping instead, so the
+    /// copy is freed at load rather than retained for the module's lifetime.
+    /// Only the synthetic test module keeps this populated.
+    file_data: []u8 = &.{},
     /// The mapped PE image in guest memory (aligned to 4096).
     mapped_memory: []align(4096) u8,
     /// The actual base address where the image was mapped.
@@ -218,13 +222,21 @@ pub const Module = struct {
         const delta: isize = @as(isize, @bitCast(actual_base)) -% @as(isize, @intCast(opt_header.ImageBase));
         log.info("Mapped {s} at 0x{X} (preferred: 0x{X}, delta: 0x{X})", .{ std.fs.path.basename(path), actual_base, opt_header.ImageBase, delta });
 
-        if (opt_header.SizeOfHeaders > mapped_slice.len or opt_header.SizeOfHeaders > file_data.len) {
-            log.err("Module.load: '{s}': SizeOfHeaders {d} exceeds image ({d}) or file size ({d})", .{
-                std.fs.path.basename(path), opt_header.SizeOfHeaders, mapped_slice.len, file_data.len,
+        // The parser keeps reading headers after the file bytes are freed
+        // below, so the copied header region must cover the whole header
+        // block (DOS + NT + section table), not only the declared
+        // SizeOfHeaders: a PE may declare the latter smaller than the
+        // section table the parser already validated.
+        const headers_end = parser.nt_headers_offset + @sizeOf(u32) + @sizeOf(pe.IMAGE_FILE_HEADER) +
+            @sizeOf(pe.IMAGE_OPTIONAL_HEADER32) + parser.sections.len * @sizeOf(pe.IMAGE_SECTION_HEADER);
+        const header_copy_len = @max(@as(usize, opt_header.SizeOfHeaders), headers_end);
+        if (header_copy_len > mapped_slice.len or header_copy_len > file_data.len) {
+            log.err("Module.load: '{s}': header block {d} exceeds image ({d}) or file size ({d})", .{
+                std.fs.path.basename(path), header_copy_len, mapped_slice.len, file_data.len,
             });
             return error.InvalidPELayout;
         }
-        @memcpy(mapped_slice[0..opt_header.SizeOfHeaders], file_data[0..opt_header.SizeOfHeaders]);
+        @memcpy(mapped_slice[0..header_copy_len], file_data[0..header_copy_len]);
 
         const sections = parser.getSectionHeaders();
         for (sections) |section| {
@@ -340,11 +352,16 @@ pub const Module = struct {
             actual_base + entry_rva
         else
             null;
+        // The file bytes were only a staging buffer for the mapping above.
+        // Repoint the parser at the mapped header page (same offsets, guest
+        // relocations applied to it like any other image byte) and free the
+        // staging copy now: retaining it doubled every loaded PE's memory.
+        parser.data = mapped_slice;
+        allocator.free(file_data);
         mod.* = .{
             .allocator = allocator,
             .name = name,
             .path = loaded_path,
-            .file_data = file_data,
             .mapped_memory = mapped_slice,
             .image_base = actual_base,
             .entry_point = entry_point,
@@ -358,7 +375,8 @@ pub const Module = struct {
     pub fn deinit(self: *Module) void {
         const platform = @import("../platform.zig");
         platform.munmap(self.mapped_memory);
-        self.allocator.free(self.file_data);
+        self.parser.deinit(self.allocator);
+        if (self.file_data.len > 0) self.allocator.free(self.file_data);
         self.allocator.free(self.name);
         self.allocator.free(self.path);
         self.allocator.destroy(self);
@@ -813,6 +831,41 @@ const TestImage = struct {
         for (name, 0..) |c, i| self.put16(img_off + 2 + 2 * @as(u32, @intCast(i)), c);
     }
 };
+
+test "load frees the staging file bytes and keeps headers readable" {
+    if (comptime !@import("../platform.zig").is_native) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [1024]u8 align(8) = @splat(0);
+    const Dh = pe.IMAGE_DOS_HEADER;
+    const Nt = pe.IMAGE_NT_HEADERS32;
+    const dos = @as(*Dh, @ptrCast(@alignCast(&buf)));
+    dos.e_magic = pe.IMAGE_DOS_SIGNATURE;
+    dos.e_lfanew = 64;
+    const nt = @as(*Nt, @ptrCast(@alignCast(buf[64..].ptr)));
+    nt.Signature = pe.IMAGE_NT_SIGNATURE;
+    nt.FileHeader.Machine = 0x14c;
+    nt.FileHeader.NumberOfSections = 1;
+    nt.FileHeader.SizeOfOptionalHeader = @sizeOf(pe.IMAGE_OPTIONAL_HEADER32);
+    nt.OptionalHeader.Magic = 0x10b;
+    nt.OptionalHeader.ImageBase = 0x10000000;
+    nt.OptionalHeader.SizeOfImage = 4096;
+    nt.OptionalHeader.SizeOfHeaders = 512;
+    nt.OptionalHeader.AddressOfEntryPoint = 0x1000;
+    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "tiny.dll", .data = &buf });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const plen = try tmp.dir.realPath(runtime.io(), &path_buf);
+    @memcpy(path_buf[plen..][0..9], "/tiny.dll");
+    const full = path_buf[0 .. plen + 9];
+
+    const mod = try Module.load(std.testing.allocator, full);
+    defer mod.deinit();
+    try std.testing.expectEqual(@as(usize, 0), mod.file_data.len);
+    try std.testing.expectEqual(@intFromPtr(mod.mapped_memory.ptr), @intFromPtr(mod.parser.data.ptr));
+    try std.testing.expectEqual(@as(u32, 0x10000000), mod.parser.getNtHeaders().OptionalHeader.ImageBase);
+    try std.testing.expectEqual(@as(usize, 1), mod.parser.sections.len);
+    try std.testing.expect(mod.entry_point == null);
+}
 
 test "getResource resolves a well-formed resource tree" {
     var ti = try TestImage.create(testing.allocator);

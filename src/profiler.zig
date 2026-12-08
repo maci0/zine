@@ -66,16 +66,20 @@ const MAX_PAGES = 256 * 1024; // 1 GB coverage → 256K pages
 var eip_pages_plain: [MAX_PAGES]u64 = @splat(0);
 var total_insns_plain: u64 = 0;
 
-/// Tick the heat map for a given EIP.  Called once per interpreted instruction.
-pub inline fn tickEip(eip: u32) void {
-    if (!enabled.load(.monotonic)) return;
-    counters_mutex.lock();
-    defer counters_mutex.unlock();
+fn tickEipLocked(eip: u32) void {
     total_insns_plain += 1;
     const page = eip >> PAGE_SHIFT;
     if (page < MAX_PAGES) {
         eip_pages_plain[page] += 1;
     }
+}
+
+/// Tick the heat map for a given EIP.  Called once per interpreted instruction.
+pub inline fn tickEip(eip: u32) void {
+    if (!enabled.load(.monotonic)) return;
+    counters_mutex.lock();
+    defer counters_mutex.unlock();
+    tickEipLocked(eip);
 }
 
 // -----------------------------------------------------------------------
@@ -89,19 +93,39 @@ const MAX_OPCODES = 4096;
 
 var opcode_counts_plain: [MAX_OPCODES]u64 = @splat(0);
 
+fn opcodeIndex(opcode: u16) usize {
+    return if (opcode >= 0x0F00)
+        @as(usize, 0x100) + (opcode & 0xFF) // 0x100..0x1FF
+    else
+        opcode; // 0x00..0xFF
+}
+
+fn tickOpcodeLocked(opcode: u16) void {
+    const idx = opcodeIndex(opcode);
+    if (idx < MAX_OPCODES) opcode_counts_plain[idx] += 1;
+}
+
 /// Tick the opcode counter.  `opcode` uses the same encoding as decoder:
 /// single-byte opcodes are 0x00-0xFF, two-byte are 0x0F00-0x0FFF.
 pub inline fn tickOpcode(opcode: u16) void {
     if (!enabled.load(.monotonic)) return;
-    const idx: usize = if (opcode >= 0x0F00)
-        @as(usize, 0x100) + (opcode & 0xFF) // 0x100..0x1FF
-    else
-        opcode; // 0x00..0xFF
+    const idx = opcodeIndex(opcode);
     if (idx < MAX_OPCODES) {
         counters_mutex.lock();
         defer counters_mutex.unlock();
         opcode_counts_plain[idx] += 1;
     }
+}
+
+/// Tick EIP heat map and opcode table under one lock acquisition. The
+/// interpreter ticks both per instruction, so separate ticks paid two
+/// spinlock round-trips (plus two enabled loads) per instruction.
+pub inline fn tickInsn(eip: u32, opcode: u16) void {
+    if (!enabled.load(.monotonic)) return;
+    counters_mutex.lock();
+    defer counters_mutex.unlock();
+    tickEipLocked(eip);
+    tickOpcodeLocked(opcode);
 }
 
 // -----------------------------------------------------------------------
@@ -313,6 +337,12 @@ test "profiler: tick and dump" {
     try std.testing.expectEqual(@as(u64, 2), opcode_counts_plain[0x89]);
     try std.testing.expectEqual(@as(u64, 1), opcode_counts_plain[0x100 + 0x84]);
 
+    // Batched tick drives both tables from one call, as the interpreter does.
+    tickInsn(0x00401000, 0x89);
+    try std.testing.expectEqual(@as(u64, 4), total_insns_plain);
+    try std.testing.expectEqual(@as(u64, 3), eip_pages_plain[page_idx]);
+    try std.testing.expectEqual(@as(u64, 3), opcode_counts_plain[0x89]);
+
     registerThunkName(0, "GetMessage");
     tickThunk(0);
     tickThunk(0);
@@ -326,6 +356,7 @@ test "profiler: disabled does not tick" {
 
     tickEip(0x00401000);
     tickOpcode(0x89);
+    tickInsn(0x00401000, 0x89);
     tickThunk(0);
 
     try std.testing.expectEqual(@as(u64, 0), total_insns_plain);
