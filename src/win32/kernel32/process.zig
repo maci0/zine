@@ -1781,11 +1781,9 @@ pub fn ExitThread(dwExitCode: u32) callconv(w32cc.WINAPI) void {
             }
         }
     }
-    // Note: On native x86, this returns to the caller (threadWrapper) which
-    // then sets running=false. On WASM, the interpreter continues until halt.
+    // On native x86 this returns to threadWrapper, which then sets
+    // running=false. On WASM the interpreter continues until halt.
 }
-
-// Deprecated: cmdline_w_buf is removed because pointers to .bss truncate on 64-bit systems.
 
 /// Implementation status: Partially implemented
 pub fn GetModuleFileNameW(hModule: usize, lpFilename: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {

@@ -733,7 +733,7 @@ pub fn resizeEditControl(x: i32, y: i32, w: i32, h: i32) void {
     if (build_options.use_fltk) enqueue(.{ .edit_resize = .{ .x = x, .y = y, .w = w, .h = h } });
 }
 
-/// Sets the font for the native edit control.
+/// Unimplemented in the FLTK backend.
 pub fn setEditFont(_: usize, _: []const u8, _: i32, _: bool, _: bool) void {}
 
 /// Sets the text selection in the native edit control.
@@ -776,10 +776,10 @@ fn editTextCallback(text: [*c]const u8) callconv(.c) void {
 
 // --- Status Bar ---
 
-/// Configures the number of parts in the status bar.
+/// Unimplemented in the FLTK backend.
 pub fn setStatusBarParts(_: usize) void {}
 
-/// Sets the text for a specific part of the status bar.
+/// Unimplemented in the FLTK backend.
 pub fn setStatusBarText(_: usize, _: []const u8) void {}
 
 // --- Clipboard ---
@@ -949,11 +949,11 @@ pub fn closeFindDialog() void {
 
 // --- Audio ---
 
-/// Sets the global audio playback volume.
+/// Unimplemented in the FLTK backend.
 pub fn setVolume(_: f32) void {}
 
-/// Sets the audio format for subsequent PCM playback.
+/// Unimplemented in the FLTK backend.
 pub fn setAudioFormat(_: u32, _: u16, _: u16) void {}
 
-/// Pushes PCM audio data to the output buffer.
+/// Unimplemented in the FLTK backend.
 pub fn pushAudio(_: []const u8) void {}

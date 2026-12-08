@@ -7,7 +7,7 @@ const io = @import("io.zig");
 const string = @import("string.zig");
 const platform = @import("../../platform.zig");
 
-/// Helper to convert C va_list to a raw usize address.
+/// Converts a C va_list to a raw usize address.
 /// Implementation status: Fully implemented
 pub inline fn va_list_to_usize(ap: anytype) usize {
     const T = @TypeOf(ap);
