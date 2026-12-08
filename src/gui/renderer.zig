@@ -51,13 +51,12 @@ fn warnIfEscapeTruncated(kind: []const u8, text_len: usize, esc_len: usize, cap:
 
 // --- Framebuffer (shared rendering surface) ---
 
-/// Shared BGRA framebuffer surface capacity in pixels (1024x1024).
+/// Shared BGRA framebuffer surface capacity (1024x1024 pixels, 4 bytes each).
 /// Single owner of the size: init, backends clearing the surface, and
 /// tests derive lengths from it instead of restating the byte count,
 /// so a capacity change cannot leave a backend clearing past (or
 /// short of) the allocation.
-pub const framebuf_pixels: usize = 1024 * 1024;
-pub const framebuf_bytes: usize = framebuf_pixels * 4;
+pub const framebuf_bytes: usize = 1024 * 1024 * 4;
 
 /// Shared BGRA framebuffer surface.
 pub var global_framebuf: []u8 = &[_]u8{};

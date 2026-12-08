@@ -36,14 +36,8 @@ pub const Convention = enum {
 pub fn registeredConvention(recorded: ?Convention, dll: []const u8, name: []const u8, is_thiscall: bool) Convention {
     if (recorded) |conv| return conv;
     // Raw/data exports carry no recorded convention; name derivation is the
-    // only signal they have.
-    return importConvention(dll, name, is_thiscall);
-}
-
-/// The convention dispatch uses for an import with no recorded convention:
-/// thiscall when the export was registered as one, otherwise cdecl or
-/// stdcall by DLL and name.
-pub fn importConvention(dll: []const u8, name: []const u8, is_thiscall: bool) Convention {
+    // only signal they have: thiscall when registered as one, otherwise
+    // cdecl or stdcall by DLL and name.
     if (is_thiscall) return .thiscall;
     return if (isCdeclExport(dll, name)) .cdecl else .stdcall;
 }
