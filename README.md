@@ -45,6 +45,9 @@ promise between versions, so a breaking change takes the next minor.
 
 ### Unreleased
 
+#### Fixed
+
+- Deterministic replay (`ZINE_SEED`/`ZINE_VIRTUAL_CLOCK_NS`) now covers the remaining guest-visible draws: MSVCRT `rand()` draws from the seeded guest stream instead of always restarting at the fixed LCG default, the MSVCRT spawn environment block is sorted like the startup block instead of hash order, and the web desktop-icon and directory listings sort readdir results by name instead of host filesystem order, so one seed replays the whole run byte-for-byte. Without a seed nothing changes.
 #### Performance
 
 - Native-call dispatch reads the 16-dword guest argument block with one address translation instead of sixteen per-dword bounds checks (`GuestMemory.readDwords`), and the nanosecond monotonic-clock readings (`monoNanoTimestamp`, `hostMonoNanoTimestamp`) use a raw `clock_gettime` on Linux like the millisecond form already did, instead of per-thread-TLS `std.Io.Timestamp.now` on the RDTSC/timer path. No guest-visible behavior changes.
