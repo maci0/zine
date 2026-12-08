@@ -96,7 +96,8 @@
             block19();
             block20();
             block21();
-            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming';
+            block22();
+            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
         }
@@ -814,6 +815,46 @@
                    lookinLabel.htmlFor === 'dialog-lookin',
                 'The Look label must associate with the readout');
             closeDialog();
+        }
+
+        // Offline choices are kept or named, never dropped silently: a
+        // context-menu pick stays on screen for the reconnect (the guest
+        // blocks on it), a volume change names the drop, and a guest
+        // dialog button neither closes nor cancels while offline.
+        function block22() {
+            const savedWs = ws;
+            const status = document.getElementById('status');
+            ws.readyState = 3;
+
+            sent.length = 0;
+            receive({type: 'show_context_menu', x: 10, y: 10, items: [{id: 401, text: 'Copy'}]});
+            document.querySelector('#context-menu-overlay [role="menuitem"]').click();
+            assert(document.getElementById('context-menu-overlay'),
+                'An offline context-menu pick must keep the menu up');
+            assert(!sent.some(m => m.type === 'context_menu_select'),
+                'An offline context-menu pick must not pretend to send');
+            document.getElementById('context-menu-overlay').remove();
+
+            status.textContent = '';
+            lastDisconnectedNotice = 0;
+            onVolumeSliderChange('30');
+            assert(status.textContent.includes('volume was not sent'),
+                'An offline volume change must name the drop, got "' + status.textContent + '"');
+            ws = savedWs;
+
+            const savedCancel = dialogCancel;
+            let cancelled = false;
+            dialogCancel = () => { cancelled = true; };
+            receive({type: 'custom_dialog', title: 'Go?', cx: 100, cy: 40, items: [
+                {id: 42, class: 'Button', x: 0, y: 0, cx: 60, cy: 20, style: 0, text: 'Go'}]});
+            ws.readyState = 3;
+            document.querySelector('#dialog-overlay button[data-id="42"]').click();
+            assert(document.getElementById('dialog-overlay').style.display === 'flex',
+                'An offline dialog button must not close the dialog');
+            assert(!cancelled, 'An offline dialog button must not cancel the dialog');
+            ws = savedWs;
+            closeDialog(true);
+            dialogCancel = savedCancel;
         }
     </script>
 </body>
