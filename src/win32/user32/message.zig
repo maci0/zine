@@ -281,7 +281,7 @@ pub fn DispatchMessageA(lpMsg: *user32.MSG) callconv(w32cc.WINAPI) isize {
             if ((vk == 0x20 or vk == 0x0D) and hwnd != user32.edit_hwnd) {
                 if (controlClassOf(hwnd)) |cls| {
                     if (std.ascii.eqlIgnoreCase(cls, "Button")) {
-                        if (user32.getWindowInfo(hwnd)) |info| {
+                        if (user32.findWindowInfo(hwnd)) |info| {
                             const parent = info.parent;
                             const ctrl_id: u32 = @intCast(info.id);
                             const parent_proc = user32.getWndProc(parent) orelse
@@ -783,7 +783,7 @@ fn buttonStateAlloc(hwnd: usize) ?*ButtonState {
 
 /// Control id of a child window (window_info.id, stored at creation).
 fn controlIdOf(hwnd: usize) i32 {
-    if (user32.getWindowInfo(hwnd)) |info| return info.id;
+    if (user32.findWindowInfo(hwnd)) |info| return info.id;
     return @intCast(hwnd);
 }
 
@@ -791,7 +791,7 @@ fn controlIdOf(hwnd: usize) i32 {
 /// (9) becomes checked (radios can't be un-checked by clicking). Returns true
 /// if the state changed.
 fn applyAutoButtonClick(bs: *ButtonState, hwnd: usize) bool {
-    const bs_type = if (user32.getWindowInfo(hwnd)) |info|
+    const bs_type = if (user32.findWindowInfo(hwnd)) |info|
         @as(u32, @bitCast(info.style)) & 0xF
     else
         0;
@@ -814,7 +814,7 @@ const DLG_WS_GROUP: u32 = 0x00020000;
 /// `hwnd` itself). The group spans the parent's children from just after the
 /// previous WS_GROUP control to just before the next one.
 fn uncheckRadioGroup(hwnd: usize) void {
-    const info = user32.getWindowInfo(hwnd) orelse return;
+    const info = user32.findWindowInfo(hwnd) orelse return;
     const parent = info.parent;
 
     // Collect sibling auto-radio hwnds + their styles in creation order.
@@ -873,7 +873,7 @@ fn uncheckRadioGroup(hwnd: usize) void {
 /// Sends WM_COMMAND(BN_CLICKED) to a button's parent (per-hwnd WndProc, else
 /// the global WndProc) — used by BM_CLICK and the renderer click path.
 fn notifyButtonParent(hwnd: usize, ctrl_id: i32) void {
-    const parent = if (user32.getWindowInfo(hwnd)) |info| info.parent else 0;
+    const parent = if (user32.findWindowInfo(hwnd)) |info| info.parent else 0;
     const parent_proc = user32.getWndProc(parent) orelse
         (if (user32.global_wndproc) |p| @intFromPtr(p) else 0);
     if (parent_proc != 0) {
@@ -1259,7 +1259,7 @@ fn systemColor(index: usize) u32 {
 /// pushes it to the renderer so the web/FLTK widget uses the background.
 /// Returns the color, or 0xFFFFFFFF if the parent returned 0 (default).
 pub fn applyCtlColor(control_hwnd: usize, class_name: []const u8) u32 {
-    const parent = if (user32.getWindowInfo(control_hwnd)) |info| info.parent else 0;
+    const parent = if (user32.findWindowInfo(control_hwnd)) |info| info.parent else 0;
     const parent_proc = user32.getWndProc(parent) orelse
         (if (user32.global_wndproc) |p| @intFromPtr(p) else 0);
     if (parent_proc == 0) return 0xFFFFFFFF;
