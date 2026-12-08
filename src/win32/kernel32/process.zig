@@ -2653,7 +2653,11 @@ test "operator ZINE_ settings are not guest environment variables" {
         msvcrt.global_envp = saved_envp;
     }
     try std.testing.expect(getEnvValue("ZINE_SEED") == null);
-    try std.testing.expectEqualStrings("1", getEnvValue("OTHER").?.value);
+    // getEnvValue returns an owned copy the caller frees; read its value
+    // through EnvLookup rather than expecting a bare slice.
+    const other = getEnvValue("OTHER").?;
+    defer std.heap.page_allocator.free(other.value);
+    try std.testing.expectEqualStrings("1", other.value);
 }
 
 test "environment override table is bounded" {
