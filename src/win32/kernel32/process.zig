@@ -371,29 +371,30 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
                 if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress('{s}') -> {x} (cached)\n", .{ name, cached });
                 return cached;
             }
-            var it = genv.builtins.iterator();
-            while (it.next()) |entry| {
-                const builtin = entry.value_ptr.*;
-                if (builtin.handle == hModule) {
-                    if (builtin.exports.get(name)) |exp| {
-                        const loader_mod = @import("../../loader/loader.zig");
-                        const result = loader_mod.allocThunkForExport(exp, entry.key_ptr.*, name);
-                        // Cache successful results; names must be duped because
-                        // c_span points into mutable guest memory.
-                        if (result != 0) {
-                            cacheProcAddress(genv.allocator, hModule, name, result);
-                        }
-                        if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress('{s}') -> {x} (from builtin)\n", .{ name, result });
-                        return result;
+            // O(1) by handle instead of scanning every builtin module: a
+            // guest probing one DLL's exports pays per call, and there are
+            // dozens of builtin modules. The DLL key feeds only the thunk
+            // registration, recovered from the handle index's module.
+            if (genv.builtins_by_handle.get(hModule)) |indexed| {
+                if (indexed.module.exports.get(name)) |exp| {
+                    const loader_mod = @import("../../loader/loader.zig");
+                    const result = loader_mod.allocThunkForExport(exp, indexed.dll_name, name);
+                    // Cache successful results; names must be duped because
+                    // c_span points into mutable guest memory.
+                    if (result != 0) {
+                        cacheProcAddress(genv.allocator, hModule, name, result);
                     }
+                    if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress('{s}') -> {x} (from builtin)\n", .{ name, result });
+                    return result;
                 }
             }
         }
 
+        // One walk over load order (the guest's own sequence) instead of a
+        // map scan: same first match, and load order is the registry's
+        // canonical sequence for same-named modules.
         var target_mod: ?*env.Module = null;
-        var it = genv.registry.modules.iterator();
-        while (it.next()) |entry| {
-            const mod = entry.value_ptr.*;
+        for (genv.registry.modulesInLoadOrder()) |mod| {
             if (mod.image_base == hModule) {
                 target_mod = mod;
                 break;
@@ -410,6 +411,10 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
                 // Follow a forwarded export to its target module: the
                 // registry walk is the one `resolveExport` shares.
                 if (genv.registry.getExport(mod.name, name)) |addr| {
+                    // Cache PE-module hits like builtin hits: the address is
+                    // stable for the module's lifetime, and an uncached
+                    // guest re-walks the export table on every call.
+                    cacheProcAddress(genv.allocator, hModule, name, addr);
                     if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress -> {x}\n", .{addr});
                     return addr;
                 }

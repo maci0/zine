@@ -84,6 +84,10 @@ pub const BuiltinModule = struct {
     exports: std.StringHashMap(BuiltinExport),
 };
 
+/// A builtin module reached by guest handle: the module plus the
+/// lowercased DLL name the `builtins` map keys it by (borrowed key).
+pub const BuiltinByHandle = struct { module: *BuiltinModule, dll_name: []const u8 };
+
 /// The Win32 environment, managing module registration and import resolution.
 pub const Environment = struct {
     /// The allocator used for environment metadata.
@@ -92,6 +96,10 @@ pub const Environment = struct {
     registry: Registry,
     /// Mapping from DLL name to built-in/stubbed module metadata.
     builtins: std.StringHashMap(BuiltinModule),
+    /// The same modules keyed by guest handle, so `GetProcAddress` resolves
+    /// its module in O(1) instead of scanning every builtin per call.
+    /// `dll_name` borrows the `builtins` map key (freed with it in deinit).
+    builtins_by_handle: std.AutoHashMap(usize, BuiltinByHandle),
 
     /// Initializes a new Win32 environment.
     pub fn init(allocator: std.mem.Allocator) Environment {
@@ -99,6 +107,7 @@ pub const Environment = struct {
             .allocator = allocator,
             .registry = Registry.init(allocator),
             .builtins = std.StringHashMap(BuiltinModule).init(allocator),
+            .builtins_by_handle = std.AutoHashMap(usize, BuiltinByHandle).init(allocator),
         };
     }
 
@@ -116,6 +125,7 @@ pub const Environment = struct {
             self.allocator.free(entry.key_ptr.*);
         }
         self.builtins.deinit();
+        self.builtins_by_handle.deinit();
         self.registry.deinit();
     }
 
@@ -153,8 +163,13 @@ pub const Environment = struct {
             .handle_is_mapped = comptime platform.is_x86_64,
             .exports = std.StringHashMap(BuiltinExport).init(self.allocator),
         };
-        try self.builtins.put(try self.allocator.dupe(u8, lower_dll), new_builtin);
-        return self.builtins.getPtr(lower_dll).?;
+        const stored_name = try self.allocator.dupe(u8, lower_dll);
+        errdefer self.allocator.free(stored_name);
+        try self.builtins.put(stored_name, new_builtin);
+        const created = self.builtins.getPtr(stored_name).?;
+        errdefer _ = self.builtins.remove(stored_name);
+        try self.builtins_by_handle.put(new_builtin.handle, .{ .module = created, .dll_name = stored_name });
+        return created;
     }
 
     /// Register a raw pointer as a built-in export.
