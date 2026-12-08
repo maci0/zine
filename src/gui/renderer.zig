@@ -1181,22 +1181,46 @@ fn appendDirectoryListing(json: *std.ArrayList(u8), path: []const u8) !bool {
     defer folders_buf.deinit(g_allocator);
     var files_buf: std.ArrayList(u8) = .empty;
     defer files_buf.deinit(g_allocator);
-    var first_folder = true;
-    var first_file = true;
+    // readdir order is host filesystem order: buffer names per kind and
+    // sort, so the listing replays byte-for-byte.
+    var folder_names: std.ArrayList([]u8) = .empty;
+    defer {
+        for (folder_names.items) |n| g_allocator.free(n);
+        folder_names.deinit(g_allocator);
+    }
+    var file_names: std.ArrayList([]u8) = .empty;
+    defer {
+        for (file_names.items) |n| g_allocator.free(n);
+        file_names.deinit(g_allocator);
+    }
     if (dir) |*d| {
         defer d.close(runtime.io());
         var it = d.iterate();
         while (try nextEntry(&it, host_path)) |entry| {
             const is_dir = entry.kind == .directory;
             if (!is_dir and entry.kind != .file) continue;
-            const buf = if (is_dir) &folders_buf else &files_buf;
-            const first = if (is_dir) &first_folder else &first_file;
-            if (!first.*) try buf.appendSlice(g_allocator, ",");
-            first.* = false;
-            try buf.appendSlice(g_allocator, "\"");
-            try jsonEscapeAppend(buf, entry.name);
-            try buf.appendSlice(g_allocator, "\"");
+            const list = if (is_dir) &folder_names else &file_names;
+            try list.append(g_allocator, try g_allocator.dupe(u8, entry.name));
         }
+    }
+    const byName = struct {
+        fn lessThan(_: void, lhs: []const u8, rhs: []const u8) bool {
+            return std.mem.order(u8, lhs, rhs) == .lt;
+        }
+    }.lessThan;
+    std.mem.sort([]u8, folder_names.items, {}, byName);
+    std.mem.sort([]u8, file_names.items, {}, byName);
+    for (folder_names.items, 0..) |name, idx| {
+        if (idx > 0) try folders_buf.appendSlice(g_allocator, ",");
+        try folders_buf.appendSlice(g_allocator, "\"");
+        try jsonEscapeAppend(&folders_buf, name);
+        try folders_buf.appendSlice(g_allocator, "\"");
+    }
+    for (file_names.items, 0..) |name, idx| {
+        if (idx > 0) try files_buf.appendSlice(g_allocator, ",");
+        try files_buf.appendSlice(g_allocator, "\"");
+        try jsonEscapeAppend(&files_buf, name);
+        try files_buf.appendSlice(g_allocator, "\"");
     }
 
     try json.appendSlice(g_allocator, ",\"folders\":[");

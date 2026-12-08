@@ -827,6 +827,15 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
             const kv = alloc.printSentinel("{s}={s}", .{ entry.key_ptr.*, entry.value_ptr.* }, 0) catch return -1;
             envp_items.append(alloc, kv.ptr) catch return -1;
         }
+        // Windows expects a sorted environment block (see main.zig); sort the
+        // shadow copy so a guest reading its own environment replays in
+        // ZINE_SEED runs instead of hash order. The ZINE_* entries sort with
+        // the rest: a child emulator reads them by name, so order is inert.
+        std.mem.sort(?[*:0]const u8, envp_items.items, {}, struct {
+            fn lessThan(_: void, lhs: ?[*:0]const u8, rhs: ?[*:0]const u8) bool {
+                return std.ascii.orderIgnoreCase(std.mem.span(lhs.?), std.mem.span(rhs.?)) == .lt;
+            }
+        }.lessThan);
         envp_items.append(alloc, null) catch return -1;
         c_args.append(alloc, null) catch return -1;
 

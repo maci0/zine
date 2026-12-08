@@ -31,9 +31,46 @@ pub fn srand(seed: u32) callconv(.c) void {
 
 /// Implementation status: Partially implemented
 pub fn rand() callconv(.c) i32 {
+    // Seeded runs draw from the one guest stream: a guest that never calls
+    // srand still replays byte-for-byte under ZINE_SEED instead of always
+    // starting at the fixed LCG default. Without a seed the LCG runs as
+    // before, so production behaviour is unchanged.
+    const runtime = @import("../../runtime.zig");
+    if (runtime.seededMode()) {
+        var buf: [4]u8 = undefined;
+        const result = if (runtime.guestRandomBytes(&buf))
+            @as(i32, @intCast((std.mem.readInt(u32, &buf, .little) >> 16) & 0x7fff))
+        else
+            @as(i32, @intCast((nextRandSeed() >> 16) & 0x7fff));
+        if (trace.enable_tracing) trace.print("MSVCRT: rand() -> {d}\n", .{result});
+        return result;
+    }
     const result = @as(i32, @intCast((nextRandSeed() >> 16) & 0x7fff));
     if (trace.enable_tracing) trace.print("MSVCRT: rand() -> {d}\n", .{result});
     return result;
+}
+
+test "rand draws replay under a guest seed" {
+    const runtime = @import("../../runtime.zig");
+    defer runtime.clearGuestSeed();
+    const saved_seed = rand_seed;
+    defer @atomicStore(u32, &rand_seed, saved_seed, .monotonic);
+    runtime.installGuestSeed(42);
+    const a = rand();
+    const b = rand();
+    runtime.installGuestSeed(42);
+    try std.testing.expectEqual(a, rand());
+    try std.testing.expectEqual(b, rand());
+}
+
+test "srand sequence is unchanged without a guest seed" {
+    const runtime = @import("../../runtime.zig");
+    defer runtime.clearGuestSeed();
+    const saved_seed = rand_seed;
+    defer @atomicStore(u32, &rand_seed, saved_seed, .monotonic);
+    srand(1);
+    // MSVC LCG from seed 1: (1*214013+2531011)>>16 & 0x7fff == 41.
+    try std.testing.expectEqual(@as(i32, 41), rand());
 }
 
 /// Implementation status: Stub

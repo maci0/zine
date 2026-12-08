@@ -20,14 +20,30 @@ pub fn build(allocator: std.mem.Allocator) ![]const u8 {
     var dir = std.Io.Dir.cwd().openDir(runtime.io(), "drive_c/Desktop", .{ .iterate = true }) catch return error.DesktopMissing;
     defer dir.close(runtime.io());
 
-    var first = true;
-    var it = dir.iterate();
-    while (it.next(runtime.io()) catch |e| return e) |entry| {
-        // Skip hidden files
+    // readdir order is host filesystem order, not run order: buffering the
+    // entries and sorting by name makes the listing replay byte-for-byte.
+    const DesktopEntry = struct { name: []u8, kind: std.Io.File.Kind };
+    var entries: std.ArrayList(DesktopEntry) = .empty;
+    defer {
+        for (entries.items) |e| allocator.free(e.name);
+        entries.deinit(allocator);
+    }
+    var scan_it = dir.iterate();
+    while (scan_it.next(runtime.io()) catch |e| return e) |entry| {
         if (entry.name.len > 0 and entry.name[0] == '.') continue;
+        try entries.append(allocator, .{
+            .name = try allocator.dupe(u8, entry.name),
+            .kind = entry.kind,
+        });
+    }
+    std.mem.sort(DesktopEntry, entries.items, {}, struct {
+        fn lessThan(_: void, lhs: DesktopEntry, rhs: DesktopEntry) bool {
+            return std.mem.order(u8, lhs.name, rhs.name) == .lt;
+        }
+    }.lessThan);
 
-        if (!first) try json.appendSlice(allocator, ",");
-        first = false;
+    for (entries.items, 0..) |entry, idx| {
+        if (idx > 0) try json.appendSlice(allocator, ",");
 
         try json.appendSlice(allocator, "{\"name\":\"");
         try json_escape.jsonEscapeAppend(allocator, &json, entry.name);
