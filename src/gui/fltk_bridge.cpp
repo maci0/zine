@@ -756,8 +756,28 @@ void fltk_update_control_value(int id, int value) {
 }
 
 
+/* Focus held before a modal/host dialog opened, restored when it hides.
+ * Without it focus is left on the hidden dialog: a keyboard user tabs into
+ * nothing and a screen reader has no anchor in the main window (WCAG 2.4.3).
+ * Mirrors hideDialog's dialogReturnFocus on the web path. */
+static Fl_Widget* saved_dialog_focus = nullptr;
+static void save_dialog_focus(void) {
+    saved_dialog_focus = Fl::focus();
+}
+static void restore_dialog_focus(void) {
+    Fl_Widget* saved = saved_dialog_focus;
+    saved_dialog_focus = nullptr;
+    if (saved && saved->window() && saved->window()->shown() &&
+        saved->visible() && saved->active()) {
+        saved->take_focus();
+    } else if (g_window && g_window->shown()) {
+        g_window->take_focus();
+    }
+}
+
 void fltk_open_color_dialog(unsigned initial) {
     static Fl_Window* cw = nullptr;
+    save_dialog_focus();
     if (cw) { delete cw; cw = nullptr; }
     cw = new Fl_Window(320, 220, "Choose Color");
     cw->color(sys_face());
@@ -778,9 +798,11 @@ void fltk_open_color_dialog(unsigned initial) {
         if (g_event_cb) g_event_cb(FLTK_EVT_COLOR_SEL, (int)rgb, 0);
         Fl_Window* ww = w->window();
         ww->hide();
+        restore_dialog_focus();
     }, cc);
     cancel->callback([](Fl_Widget* w, void*) {
         w->window()->hide();
+        restore_dialog_focus();
     });
     cw->end();
     cw->set_modal();
@@ -943,10 +965,12 @@ static void dialog_button_cb(Fl_Widget* wgt, void* data) {
         delete g_dialog;
         g_dialog = nullptr;
     }
+    restore_dialog_focus();
     (void)wgt;
 }
 
 void fltk_show_dialog(const char* title, int cx, int cy) {
+    save_dialog_focus();
     if (g_dialog) { delete g_dialog; g_dialog = nullptr; }
     g_dialog = new Fl_Window((int)(cx * DLG_SCALE_X), (int)(cy * DLG_SCALE_Y), title);
     g_dialog->begin();
@@ -1020,6 +1044,7 @@ void fltk_close_dialog(void) {
         delete g_dialog;
         g_dialog = nullptr;
     }
+    restore_dialog_focus();
 }
 
 /* ─────────────────────────────── clipboard + icon */
@@ -1133,15 +1158,18 @@ static void font_ok_cb(Fl_Widget* w, void*) {
                              (g_font_bold && g_font_bold->value()) ? 1 : 0,
                              (g_font_italic && g_font_italic->value()) ? 1 : 0, 0);
     if (w->window()) w->window()->hide();
+    restore_dialog_focus();
 }
 
 static void font_cancel_cb(Fl_Widget* w, void*) {
     if (g_font_cb) g_font_cb("", 0, 0, 0, 1);
     if (w->window()) w->window()->hide();
+    restore_dialog_focus();
 }
 
 void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     static Fl_Window* fw = nullptr;
+    save_dialog_focus();
     if (fw) { delete fw; fw = nullptr; }
     if (!g_font_names) g_font_names = new std::vector<std::string>();
     g_font_names->clear();
@@ -1407,15 +1435,18 @@ static void print_ok_cb(Fl_Widget* w, void*) {
     if (!parse_int_field(g_print_copies, 1, 999, &copies)) { refocus_bad_field(g_print_copies); return; }
     if (g_print_cb) g_print_cb(from, to, copies, 0);
     if (w->window()) w->window()->hide();
+    restore_dialog_focus();
 }
 
 static void print_cancel_cb(Fl_Widget* w, void*) {
     if (g_print_cb) g_print_cb(0, 0, 0, 1);
     if (w->window()) w->window()->hide();
+    restore_dialog_focus();
 }
 
 void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_page, int copies) {
     static Fl_Window* pw = nullptr;
+    save_dialog_focus();
     if (pw) { delete pw; pw = nullptr; }
     if (copies < 1) copies = 1;
     if (from_page < min_page) from_page = min_page;
@@ -1599,16 +1630,19 @@ static void ps_ok_cb(Fl_Widget* w, void*) {
                        (g_ps_landscape && g_ps_landscape->value()) ? 1 : 0, 0);
     }
     if (w->window()) w->window()->hide();
+    restore_dialog_focus();
 }
 
 static void ps_cancel_cb(Fl_Widget* w, void*) {
     if (g_pagesetup_cb) g_pagesetup_cb(0, 0, 0, 0, 0, 0, 0, 1);
     if (w->window()) w->window()->hide();
+    restore_dialog_focus();
 }
 
 void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int paper_w, int paper_h, int orientation) {
     (void)paper_w; (void)paper_h;
     static Fl_Window* pw = nullptr;
+    save_dialog_focus();
     if (pw) { delete pw; pw = nullptr; }
     pw = new Fl_Window(320, 210, "Page Setup");
     pw->color(sys_face());

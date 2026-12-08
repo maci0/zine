@@ -793,6 +793,14 @@ input[type="range"]:focus-visible {
     outline-offset: -1px;
 }
 
+/* Listboxes driven by aria-activedescendant keep focus on the container
+   while the active row moves; the container ring above never moves with
+   it, so the active row itself carries the cue (WCAG 2.4.7). */
+[aria-activedescendant]:focus-within > [role="option"][aria-selected="true"] {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -1px;
+}
+
 /* Custom-styled checkboxes and radios drop the native focus ring with their
    appearance; give the box itself the dotted cue (WCAG 2.4.7). */
 input[type="checkbox"]:focus-visible,
@@ -1098,14 +1106,40 @@ input[type="radio"] {
     align-items: center;
     justify-content: center;
     vertical-align: middle;
+    /* WCAG 2.5.8: the visible box stays 13px like the era control, the
+       hit area grows to 24x24 the way the titlebar buttons do. Without
+       it a motor-impaired user must hit a 13px box to toggle (2.5.8). */
+    position: relative;
+    flex: none;
+}
+
+input[type="checkbox"]::before,
+input[type="radio"]::before {
+    content: '';
+    position: absolute;
+    top: -6px;
+    left: -6px;
+    right: -6px;
+    bottom: -6px;
 }
 
 input[type="radio"] {
     border-radius: 50%;
 }
 
-input[type="checkbox"]:checked::before {
+/* The tick/dot lives on ::after so ::before stays the hit area above in
+   both states; reusing it for the mark would shrink the target back to
+   13px the moment the box is checked. */
+input[type="checkbox"]:checked::after,
+input[type="radio"]:checked::after {
     content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+}
+
+input[type="checkbox"]:checked::after {
     width: 7px;
     height: 7px;
     background-image: url('data:image/svg+xml;utf8,<svg width="7" height="7" viewBox="0 0 7 7" xmlns="http://www.w3.org/2000/svg"><path d="M2 3 L3 4 L6 1 L7 2 L3 6 L1 4 Z" fill="black"/></svg>');
@@ -1113,8 +1147,7 @@ input[type="checkbox"]:checked::before {
     background-repeat: no-repeat;
 }
 
-input[type="radio"]:checked::before {
-    content: "";
+input[type="radio"]:checked::after {
     width: 5px;
     height: 5px;
     background-color: var(--sys-text);
@@ -1487,7 +1520,10 @@ select.win2k-edit:disabled {
 .win2k-updown {
     display: flex;
     flex-direction: column;
-    width: 15px;
+    /* Was 15px (the classic buddy width): under the WCAG 2.5.8 24px
+       minimum for the spinbutton value inside it. */
+    width: 24px;
+    min-width: 24px;
 }
 
 /* ===================================================================
