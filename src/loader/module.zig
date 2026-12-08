@@ -376,7 +376,7 @@ pub const Module = struct {
     /// Resolves a named exported symbol and returns its virtual address.
     /// Returns null for forwarded exports (e.g. NTDLL.RtlAllocateHeap →
     /// KERNEL32.HeapAlloc): the target lives in another module, so callers
-    /// that hold the registry follow `getForwardedExport` instead.
+    /// that hold the registry follow `getExportOrForward` instead.
     pub fn getExport(self: *Module, name: []const u8) ?usize {
         const export_dir = self.parser.getNtHeaders().OptionalHeader
             .DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_EXPORT];
@@ -387,22 +387,6 @@ pub const Module = struct {
             name,
         ) orelse return null;
         return self.image_base + func_rva;
-    }
-
-    /// The forwarder string ("OTHERDLL.Func") when the named export
-    /// forwards, or null when it resolves locally or is absent.
-    pub fn getForwardedExport(self: *Module, name: []const u8) ?[]const u8 {
-        const export_dir = self.parser.getNtHeaders().OptionalHeader
-            .DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_EXPORT];
-        var forwarder: ?[]const u8 = null;
-        _ = findExportInImage(
-            self.mapped_memory,
-            export_dir.VirtualAddress,
-            export_dir.Size,
-            name,
-            &forwarder,
-        );
-        return forwarder;
     }
 
     /// One export walk for both answers: the guest address when the named
@@ -603,8 +587,7 @@ fn namedTypeSubdirOffset(image: []const u8, table: ResourceTypeTable, type_name:
 /// Walks `table`'s name entries under `type_off`, returning the selected
 /// entry's language-directory offset. `id` returns null unless an entry
 /// matches it; `name` returns null unless a named entry matches it.
-fn selectedNameOffset(image: []const u8, table: ResourceTypeTable, type_off: u32, comptime mode: enum { by_id, by_name }, key: union(enum) { id: u32, name: []const u8 }) ?u32 {
-    _ = mode;
+fn selectedNameOffset(image: []const u8, table: ResourceTypeTable, type_off: u32, key: union(enum) { id: u32, name: []const u8 }) ?u32 {
     const name_entries = nameEntryTable(image, table, type_off) orelse return null;
     for (name_entries) |entry| {
         const hit = switch (key) {
@@ -621,7 +604,7 @@ fn selectedNameOffset(image: []const u8, table: ResourceTypeTable, type_off: u32
 pub fn findResourceByNameInImage(image: []const u8, res_dir_rva: u32, resource_type: u32, name: []const u8) ?[]const u8 {
     const table = resourceTypeTable(image, res_dir_rva) orelse return null;
     const type_off = typeSubdirOffset(image, table, resource_type, false) orelse return null;
-    const name_off = selectedNameOffset(image, table, type_off, .by_name, .{ .name = name }) orelse return null;
+    const name_off = selectedNameOffset(image, table, type_off, .{ .name = name }) orelse return null;
     return resourceDataSlice(image, table.res_dir_rva, name_off);
 }
 
@@ -631,7 +614,7 @@ pub fn findResourceByNameInImage(image: []const u8, res_dir_rva: u32, resource_t
 pub fn findResourceByTypeNameInImage(image: []const u8, res_dir_rva: u32, type_name: []const u8, resource_id: u32) ?[]const u8 {
     const table = resourceTypeTable(image, res_dir_rva) orelse return null;
     const type_off = namedTypeSubdirOffset(image, table, type_name) orelse return null;
-    const name_off = selectedNameOffset(image, table, type_off, .by_id, .{ .id = resource_id }) orelse return null;
+    const name_off = selectedNameOffset(image, table, type_off, .{ .id = resource_id }) orelse return null;
     return resourceDataSlice(image, table.res_dir_rva, name_off);
 }
 
@@ -639,7 +622,7 @@ pub fn findResourceByTypeNameInImage(image: []const u8, res_dir_rva: u32, type_n
 pub fn findResourceByTypeAndNameInImage(image: []const u8, res_dir_rva: u32, type_name: []const u8, name: []const u8) ?[]const u8 {
     const table = resourceTypeTable(image, res_dir_rva) orelse return null;
     const type_off = namedTypeSubdirOffset(image, table, type_name) orelse return null;
-    const name_off = selectedNameOffset(image, table, type_off, .by_name, .{ .name = name }) orelse return null;
+    const name_off = selectedNameOffset(image, table, type_off, .{ .name = name }) orelse return null;
     return resourceDataSlice(image, table.res_dir_rva, name_off);
 }
 

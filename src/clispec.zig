@@ -79,33 +79,29 @@ fn selected(name: []const u8, filter: []const u8) bool {
     return name.len > filter.len and std.mem.startsWith(u8, name, filter) and name[filter.len] == ' ';
 }
 
-fn emit(list: *std.ArrayList(u8), alloc: std.mem.Allocator, s: []const u8) !void {
-    try list.appendSlice(alloc, s);
-}
-
 fn render(alloc: std.mem.Allocator, filter: []const u8) ![]u8 {
     var list: std.ArrayList(u8) = .empty;
     errdefer list.deinit(alloc);
-    try emit(&list, alloc, "{\"clispec\":\"0.3\",\"name\":\"zine\",\"version\":\"");
-    try emit(&list, alloc, version.string);
-    try emit(&list, alloc, "\",\"description\":\"Run a Win32 PE executable on Linux.\",\"output\":{\"tty\":\"text\",\"piped\":\"text\"},\"global_args\":[{\"name\":\"--output\",\"short\":\"-o\",\"type\":\"string\",\"required\":false,\"description\":\"Before the target. auto stays text when piped. Guest stdout is unchanged.\",\"default\":\"auto\",\"enum\":[\"auto\",\"text\",\"json\"]}],\"commands\":[");
+    try list.appendSlice(alloc, "{\"clispec\":\"0.3\",\"name\":\"zine\",\"version\":\"");
+    try list.appendSlice(alloc, version.string);
+    try list.appendSlice(alloc, "\",\"description\":\"Run a Win32 PE executable on Linux.\",\"output\":{\"tty\":\"text\",\"piped\":\"text\"},\"global_args\":[{\"name\":\"--output\",\"short\":\"-o\",\"type\":\"string\",\"required\":false,\"description\":\"Before the target. auto stays text when piped. Guest stdout is unchanged.\",\"default\":\"auto\",\"enum\":[\"auto\",\"text\",\"json\"]}],\"commands\":[");
     var count: usize = 0;
     for (cmds) |cmd| {
         if (!selected(cmd.name, filter)) continue;
-        if (count != 0) try emit(&list, alloc, ",");
-        try emit(&list, alloc, "{\"name\":\"");
-        try emit(&list, alloc, cmd.name);
-        try emit(&list, alloc, "\",\"description\":\"");
-        try emit(&list, alloc, cmd.description);
-        try emit(&list, alloc, "\",\"effects\":\"");
-        try emit(&list, alloc, cmd.effects);
-        try emit(&list, alloc, "\",");
-        try emit(&list, alloc, cmd.body);
-        try emit(&list, alloc, "}");
+        if (count != 0) try list.appendSlice(alloc, ",");
+        try list.appendSlice(alloc, "{\"name\":\"");
+        try list.appendSlice(alloc, cmd.name);
+        try list.appendSlice(alloc, "\",\"description\":\"");
+        try list.appendSlice(alloc, cmd.description);
+        try list.appendSlice(alloc, "\",\"effects\":\"");
+        try list.appendSlice(alloc, cmd.effects);
+        try list.appendSlice(alloc, "\",");
+        try list.appendSlice(alloc, cmd.body);
+        try list.appendSlice(alloc, "}");
         count += 1;
     }
     if (count == 0) return error.UnknownPath;
-    try emit(&list, alloc, "],\"errors\":[{\"kind\":\"usage\",\"exit_code\":2,\"retryable\":false,\"description\":\"The arguments are not valid, or a ZINE_* setting was rejected.\"},{\"kind\":\"failure\",\"exit_code\":1,\"retryable\":false,\"description\":\"The target could not be started. A guest exit status is not this error.\"}]}\n");
+    try list.appendSlice(alloc, "],\"errors\":[{\"kind\":\"usage\",\"exit_code\":2,\"retryable\":false,\"description\":\"The arguments are not valid, or a ZINE_* setting was rejected.\"},{\"kind\":\"failure\",\"exit_code\":1,\"retryable\":false,\"description\":\"The target could not be started. A guest exit status is not this error.\"}]}\n");
     return list.toOwnedSlice(alloc);
 }
 

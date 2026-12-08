@@ -77,13 +77,8 @@ fn findPopupMenu(hMenu: usize) ?*PopupMenu {
 
 /// Null when the table holds its 16 menus already. Handing back the last one
 /// instead would alias a new menu onto an unrelated one, and every item the
-/// guest appended to it would appear in the other menu.
-fn getOrCreatePopupMenu(hMenu: usize) ?*PopupMenu {
-    menu_mutex.lock();
-    defer menu_mutex.unlock();
-    return getOrCreatePopupMenuLocked(hMenu);
-}
-
+/// guest appended to it would appear in the other menu. Caller holds
+/// `menu_mutex`.
 fn getOrCreatePopupMenuLocked(hMenu: usize) ?*PopupMenu {
     if (findPopupMenuLocked(hMenu)) |pm| return pm;
     if (popup_menu_count < popup_menus.len) {
