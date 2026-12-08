@@ -3,6 +3,8 @@ const trace = @import("../../trace.zig");
 const w32cc = @import("../calling_convention.zig");
 const reg_config = @import("registry_config.zig");
 const runtime = @import("../../runtime.zig");
+const ansi = @import("../../ansi.zig");
+const unicase = @import("../../unicase.zig");
 
 fn wideEqualsAsciiIgnoreCase(wide: []const u16, ascii: []const u8) bool {
     if (wide.len != ascii.len) return false;
@@ -10,6 +12,49 @@ fn wideEqualsAsciiIgnoreCase(wide: []const u16, ascii: []const u8) bool {
         if (wc > 0x7f or std.ascii.toLower(@as(u8, @intCast(wc))) != std.ascii.toLower(ac)) return false;
     }
     return true;
+}
+
+/// Uppercase a CP1252 byte string for a registry key identity. ASCII-only
+/// upperString left byte 0xE9 distinct from 0xC9, so a key created through
+/// the A API and opened through W with the accented letter never met.
+/// CP1252 folding goes through the ANSI code page, matching
+/// `eqlIgnoreCaseName`.
+fn upperAnsiString(dst: []u8, src: []const u8) []const u8 {
+    for (dst[0..src.len], src) |*d, c| {
+        d.* = unicase.toUpperAnsiByte(c);
+    }
+    return dst[0..src.len];
+}
+
+fn eqlNameIgnoreCaseAnsi(a: []const u8, b: []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |ca, cb| {
+        if (unicase.toLowerAnsiByte(ca) != unicase.toLowerAnsiByte(cb)) return false;
+    }
+    return true;
+}
+
+/// Narrow a wide registry name to the CP1252 bytes the A APIs and the
+/// embedded config compare against. Returns null (never a truncated
+/// prefix) when the name does not fit or a code point has no CP1252
+/// form: two distinct W names must not alias onto one A key by sharing
+/// the printable prefix before an unmappable character.
+fn narrowWideName(wide: []const u16, buf: []u8) ?[]const u8 {
+    const report = ansi.wideToAnsiReport(wide, buf);
+    if (report.used_default or report.bytes.len != wideCodepointLen(wide)) return null;
+    return report.bytes;
+}
+
+fn wideCodepointLen(wide: []const u16) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < wide.len) {
+        n += 1;
+        const unit = wide[i];
+        i += 1;
+        if (unit >= 0xD800 and unit < 0xDC00 and i < wide.len and wide[i] >= 0xDC00 and wide[i] < 0xE000) i += 1;
+    }
+    return n;
 }
 
 test "wide registry value names do not alias ASCII through their low byte" {
@@ -112,7 +157,7 @@ pub fn RegOpenKeyExA(hKey: usize, lpSubKey: usize, ulOptions: u32, samDesired: u
         @memcpy(snap_buf[0..full_path.len], full_path);
         break :blk snap_buf[0..full_path.len];
     } else full_path;
-    const upper_full = if (full_snap.len < upper_buf.len) std.ascii.upperString(&upper_buf, full_snap) else full_snap;
+    const upper_full = if (full_snap.len < upper_buf.len) upperAnsiString(&upper_buf, full_snap) else full_snap;
     const guest_created = isCreatedRegKey(upper_full);
     // Check TOML config first
     if (guest_created or reg_config.keyExists(full_path)) {
@@ -298,7 +343,7 @@ fn regValueKeyMatches(entry: *const GuestRegValue, key_path_upper: []const u8) b
 
 fn upperGuestKey(key_path: []const u8, buf: *[MAX_GUEST_REG_KEY_LEN]u8) ?[]const u8 {
     if (key_path.len > buf.len) return null;
-    return std.ascii.upperString(buf, key_path);
+    return upperAnsiString(buf, key_path);
 }
 
 fn findGuestRegValue(key_path_upper: []const u8, value_name: []const u8) ?*GuestRegValue {
@@ -306,7 +351,7 @@ fn findGuestRegValue(key_path_upper: []const u8, value_name: []const u8) ?*Guest
     defer registry_mutex.unlock();
     for (guest_reg_values[0..guest_reg_value_count]) |*entry| {
         if (regValueKeyMatches(entry, key_path_upper) and
-            std.ascii.eqlIgnoreCase(entry.name[0..entry.name_len], value_name)) return entry;
+            eqlNameIgnoreCaseAnsi(entry.name[0..entry.name_len], value_name)) return entry;
     }
     return null;
 }
@@ -321,7 +366,7 @@ fn storeGuestRegValue(key_path: []const u8, value_name: []const u8, reg_type: u3
     defer registry_mutex.unlock();
     for (guest_reg_values[0..guest_reg_value_count]) |*entry| {
         if (regValueKeyMatches(entry, key_upper) and
-            std.ascii.eqlIgnoreCase(entry.name[0..entry.name_len], value_name))
+            eqlNameIgnoreCaseAnsi(entry.name[0..entry.name_len], value_name))
         {
             // A rerun of the same set overwrites in place: same slot, same
             // bytes, same state as running once.
@@ -351,7 +396,7 @@ fn deleteGuestRegValue(key_path: []const u8, value_name: []const u8) bool {
     defer registry_mutex.unlock();
     for (guest_reg_values[0..guest_reg_value_count], 0..guest_reg_value_count) |*entry, i| {
         if (regValueKeyMatches(entry, key_upper) and
-            std.ascii.eqlIgnoreCase(entry.name[0..entry.name_len], value_name))
+            eqlNameIgnoreCaseAnsi(entry.name[0..entry.name_len], value_name))
         {
             const last = guest_reg_value_count - 1;
             if (i != last) guest_reg_values[i] = guest_reg_values[last];
@@ -599,7 +644,7 @@ pub fn RegCreateKeyExA(
         @memcpy(snap_buf[0..full_path.len], full_path);
         break :blk snap_buf[0..full_path.len];
     } else full_path;
-    const upper_path = if (full_snap.len < upper_buf.len) std.ascii.upperString(&upper_buf, full_snap) else full_snap;
+    const upper_path = if (full_snap.len < upper_buf.len) upperAnsiString(&upper_buf, full_snap) else full_snap;
     const disposition = regCreateDisposition(upper_path);
     if (phkResult != 0) {
         const handle = allocRegHandle();
@@ -641,7 +686,7 @@ pub fn RegDeleteKeyA(hKey: usize, lpSubKey: usize) callconv(w32cc.WINAPI) u32 {
     var upper_buf: [768]u8 = undefined;
     const full_path = buildFullPath(hKey, key);
     if (full_path.len < upper_buf.len) {
-        const upper = std.ascii.upperString(&upper_buf, full_path);
+        const upper = upperAnsiString(&upper_buf, full_path);
         deleteGuestRegValuesForKey(upper);
         forgetCreatedRegKey(upper);
     }
@@ -772,21 +817,11 @@ pub fn RegQueryValueExW(hKey: usize, lpValueName: usize, lpReserved: usize, lpTy
     // value name cannot have been stored by the W set (it narrows the
     // same way), so the miss falls through to not-found.
     var narrow_buf: [MAX_GUEST_REG_NAME_LEN]u8 = undefined;
-    var narrow_len: usize = 0;
-    var narrow_ok = true;
-    for (name) |cu| {
-        if (cu > 0xFF or narrow_len >= narrow_buf.len) {
-            narrow_ok = false;
-            break;
-        }
-        narrow_buf[narrow_len] = @intCast(cu);
-        narrow_len += 1;
-    }
-    if (narrow_ok) {
+    if (narrowWideName(name, &narrow_buf)) |narrow| {
         if (lookupHandlePath(@truncate(hKey))) |key_path| {
             var g_upper: [MAX_GUEST_REG_KEY_LEN]u8 = undefined;
             if (upperGuestKey(key_path, &g_upper)) |key_upper| {
-                if (findGuestRegValue(key_upper, narrow_buf[0..narrow_len])) |gv| {
+                if (findGuestRegValue(key_upper, narrow)) |gv| {
                     return writeGuestRegValueW(lpType, lpData, lpcbData, gv);
                 }
             }
@@ -826,14 +861,9 @@ pub fn RegSetValueExW(hKey: usize, lpValueName: usize, reserved: u32, dwType: u3
     if (hKey == CPU_REG_HANDLE or cbData == 0 or lpData == 0) return 87; // ERROR_INVALID_PARAMETER
     const key_path = lookupHandlePath(@truncate(hKey)) orelse return 2; // ERROR_FILE_NOT_FOUND
     var narrow_buf: [MAX_GUEST_REG_NAME_LEN]u8 = undefined;
-    var narrow_len: usize = 0;
-    for (trace.c_span_w(lpValueName)) |cu| {
-        if (cu > 0xFF or narrow_len >= narrow_buf.len) return 234; // ERROR_MORE_DATA
-        narrow_buf[narrow_len] = @intCast(cu);
-        narrow_len += 1;
-    }
+    const narrow = narrowWideName(trace.c_span_w(lpValueName), &narrow_buf) orelse return 234; // ERROR_MORE_DATA
     const data = @as([*]const u8, @ptrFromInt(trace.addr(lpData)))[0..cbData];
-    return storeGuestRegValue(key_path, narrow_buf[0..narrow_len], dwType, data);
+    return storeGuestRegValue(key_path, narrow, dwType, data);
 }
 
 /// Implementation status: Stub
@@ -866,22 +896,11 @@ pub fn RegOpenKeyExW(hKey: usize, lpSubKey: usize, ulOptions: u32, samDesired: u
     // narrow create (and vice versa): the created-key record is keyed
     // by the narrowed full path.
     var narrow_buf: [768]u8 = undefined;
-    var narrow_len: usize = 0;
-    var narrow_ok = true;
-    for (key) |cu| {
-        if (cu > 0xFF or narrow_len >= narrow_buf.len - 1) {
-            narrow_ok = false;
-            break;
-        }
-        narrow_buf[narrow_len] = @intCast(cu);
-        narrow_len += 1;
-    }
-    if (narrow_ok) {
-        const narrow = narrow_buf[0..narrow_len];
+    if (narrowWideName(key, &narrow_buf)) |narrow| {
         const full_path = buildFullPath(hKey, narrow);
         var upper_buf: [768]u8 = undefined;
         if (full_path.len < upper_buf.len and
-            isCreatedRegKey(std.ascii.upperString(&upper_buf, full_path)))
+            isCreatedRegKey(upperAnsiString(&upper_buf, full_path)))
         {
             const handle = allocRegHandle();
             if (phkResult != 0) @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = handle;
@@ -913,17 +932,10 @@ pub fn RegCreateKeyExW(hKey: usize, lpSubKey: usize, reserved: u32, lpClass: usi
     // Narrow the wide subkey to the CP1252 bytes buildFullPath/keyExists
     // compare against, then take the same disposition path as the A twin.
     var narrow_buf: [512]u8 = undefined;
-    const wide_key = trace.c_span_w(lpSubKey);
-    var narrow_len: usize = 0;
-    for (wide_key) |cu| {
-        if (narrow_len >= narrow_buf.len) break;
-        if (cu > 0xFF) break;
-        narrow_buf[narrow_len] = @intCast(cu);
-        narrow_len += 1;
-    }
-    const full_path = buildFullPath(hKey, narrow_buf[0..narrow_len]);
+    const narrow = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 234; // ERROR_MORE_DATA
+    const full_path = buildFullPath(hKey, narrow);
     var upper_buf: [768]u8 = undefined;
-    const upper_path = if (full_path.len < upper_buf.len) std.ascii.upperString(&upper_buf, full_path) else full_path;
+    const upper_path = if (full_path.len < upper_buf.len) upperAnsiString(&upper_buf, full_path) else full_path;
     const disposition = regCreateDisposition(upper_path);
     if (phkResult != 0) {
         const handle = allocRegHandle();
@@ -949,16 +961,11 @@ pub fn stub_RegOpenKeyW(hKey: usize, lpSubKey: usize, phkResult: usize) callconv
 pub fn RegDeleteKeyW(hKey: usize, lpSubKey: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: RegDeleteKeyW\n", .{});
     var narrow_buf: [512]u8 = undefined;
-    var narrow_len: usize = 0;
-    for (trace.c_span_w(lpSubKey)) |cu| {
-        if (narrow_len >= narrow_buf.len or cu > 0xFF) break;
-        narrow_buf[narrow_len] = @intCast(cu);
-        narrow_len += 1;
-    }
+    const narrow = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 2; // ERROR_FILE_NOT_FOUND
     var upper_buf: [768]u8 = undefined;
-    const full_path = buildFullPath(hKey, narrow_buf[0..narrow_len]);
+    const full_path = buildFullPath(hKey, narrow);
     if (full_path.len < upper_buf.len) {
-        const upper = std.ascii.upperString(&upper_buf, full_path);
+        const upper = upperAnsiString(&upper_buf, full_path);
         deleteGuestRegValuesForKey(upper);
         forgetCreatedRegKey(upper);
     }
@@ -969,19 +976,9 @@ pub fn RegDeleteKeyW(hKey: usize, lpSubKey: usize) callconv(w32cc.WINAPI) u32 {
 pub fn stub_RegDeleteValueW(hKey: usize, lpValueName: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: RegDeleteValueW\n", .{});
     var narrow_buf: [MAX_GUEST_REG_NAME_LEN]u8 = undefined;
-    var narrow_len: usize = 0;
-    var narrow_ok = true;
-    for (trace.c_span_w(lpValueName)) |cu| {
-        if (cu > 0xFF or narrow_len >= narrow_buf.len) {
-            narrow_ok = false;
-            break;
-        }
-        narrow_buf[narrow_len] = @intCast(cu);
-        narrow_len += 1;
-    }
-    if (narrow_ok) {
+    if (narrowWideName(trace.c_span_w(lpValueName), &narrow_buf)) |narrow| {
         if (lookupHandlePath(@truncate(hKey))) |key_path| {
-            _ = deleteGuestRegValue(key_path, narrow_buf[0..narrow_len]);
+            _ = deleteGuestRegValue(key_path, narrow);
         }
     }
     return 0;
@@ -994,13 +991,8 @@ pub fn stub_RegSetValueW(hKey: usize, lpSubKey: usize, dwType: u32, lpData: usiz
     if (trace.enable_tracing) trace.print("ADVAPI32: RegSetValueW\n", .{});
     if (hKey == CPU_REG_HANDLE or cbData == 0 or lpData == 0) return 87; // ERROR_INVALID_PARAMETER
     var narrow_buf: [768]u8 = undefined;
-    var narrow_len: usize = 0;
-    for (trace.c_span_w(lpSubKey)) |cu| {
-        if (cu > 0xFF or narrow_len >= narrow_buf.len) return 234; // ERROR_MORE_DATA
-        narrow_buf[narrow_len] = @intCast(cu);
-        narrow_len += 1;
-    }
-    const full_path = buildFullPath(hKey, narrow_buf[0..narrow_len]);
+    const narrow = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 234; // ERROR_MORE_DATA
+    const full_path = buildFullPath(hKey, narrow);
     const data = @as([*]const u8, @ptrFromInt(trace.addr(lpData)))[0..cbData];
     // Created keys open by name too, so RegSetValue on a created-then-
     // reopened subkey lands under the same full path.
@@ -1051,13 +1043,8 @@ pub fn RegEnumKeyW(hKey: usize, dwIndex: u32, lpName: usize, cchName: u32) callc
 pub fn stub_RegQueryValueW(hKey: usize, lpSubKey: usize, lpData: usize, lpcbData: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueW\n", .{});
     var narrow_buf: [768]u8 = undefined;
-    var narrow_len: usize = 0;
-    for (trace.c_span_w(lpSubKey)) |cu| {
-        if (cu > 0xFF or narrow_len >= narrow_buf.len) return 2; // ERROR_FILE_NOT_FOUND
-        narrow_buf[narrow_len] = @intCast(cu);
-        narrow_len += 1;
-    }
-    const full_path = buildFullPath(hKey, narrow_buf[0..narrow_len]);
+    const narrow = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 2; // ERROR_FILE_NOT_FOUND
+    const full_path = buildFullPath(hKey, narrow);
     var g_upper: [MAX_GUEST_REG_KEY_LEN]u8 = undefined;
     if (upperGuestKey(full_path, &g_upper)) |key_upper| {
         if (findGuestRegValue(key_upper, "")) |gv| {
@@ -1123,4 +1110,24 @@ test "RegSetValueExA rerun stores once and reads back; delete hides it" {
     var again_size: u32 = @intCast(out_buf.len);
     try std.testing.expectEqual(@as(u32, 2), RegQueryValueExA(handle, "Mode", 0, null, &out_buf, &again_size));
     try std.testing.expectEqual(@as(u32, 0), stub_RegDeleteValueA(handle, @intFromPtr("Mode")));
+}
+
+test "wide registry names encode CP1252 and never alias on a prefix" {
+    var buf: [64]u8 = undefined;
+    const euro = std.unicode.utf8ToUtf16LeStringLiteral("Price\u{20AC}Key");
+    try std.testing.expectEqualStrings("Price\x80Key", narrowWideName(euro, &buf).?);
+    const cjk = std.unicode.utf8ToUtf16LeStringLiteral("A\u{4F60}B");
+    try std.testing.expect(narrowWideName(cjk, &buf) == null);
+    var up: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("\xC9", upperAnsiString(&up, "\xE9"));
+    try std.testing.expect(eqlNameIgnoreCaseAnsi("\xE9", "\xC9"));
+}
+
+test "RegCreateKeyExW with unmappable character creates no aliased key" {
+    const saved_count = created_reg_key_count;
+    defer created_reg_key_count = saved_count;
+    const subkey = std.unicode.utf8ToUtf16LeStringLiteral("Software\\A\u{4F60}B");
+    var handle: u32 = 0;
+    try std.testing.expectEqual(@as(u32, 234), RegCreateKeyExW(0x80000001, @intFromPtr(subkey), 0, 0, 0, 0, 0, @intFromPtr(&handle), 0));
+    try std.testing.expectEqual(saved_count, created_reg_key_count);
 }

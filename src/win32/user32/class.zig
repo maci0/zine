@@ -224,9 +224,11 @@ pub fn stub_UnregisterClassA(lpClassName: usize, hInstance: usize) callconv(w32c
         return 0;
     }
     const name = trace.c_span(lpClassName);
-    // Copy before any wide conversion can reuse a shared buffer.
+    // Copy before any wide conversion can reuse a shared buffer. Truncate
+    // on a UTF-8 boundary like RegisterClassExW: a byte cut here made an
+    // overlong unregister name alias the stored prefix class.
     var name_buf: [256]u8 = undefined;
-    const n = @min(name.len, name_buf.len - 1);
+    const n = text_utils.truncateUtf8(name, name_buf.len - 1).len;
     @memcpy(name_buf[0..n], name[0..n]);
     if (trace.enable_tracing) trace.print("USER32: UnregisterClassA('{s}')\n", .{name_buf[0..n]});
     if (window.removeRegisteredClass(name_buf[0..n]) or removeRegisteredClassEx(name_buf[0..n])) return 1;

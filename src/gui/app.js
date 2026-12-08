@@ -1874,7 +1874,7 @@ function connect() {
                         filterSource = value;
                         const paren = /\(([^)]*)\)/.exec(value);
                         filterRegexps = (paren ? paren[1].split(';').map(p => p.trim()).filter(Boolean) : [])
-                            .map(p => new RegExp('^' + p.toLowerCase()
+                            .map(p => new RegExp('^' + p.normalize('NFC').toLowerCase()
                                 .replace(/[.+^${}()|[\]\\]/g, '\\$&')
                                 .replace(/\*/g, '.*')
                                 .replace(/\?/g, '.') + '$'));
@@ -1887,7 +1887,7 @@ function connect() {
                     function filterMatches(name) {
                         const patterns = activeFilter();
                         if (patterns.length === 0) return true;
-                        const lower = name.toLowerCase();
+                        const lower = name.normalize('NFC').toLowerCase();
                         return patterns.some(re => re.test(lower));
                     }
                     function renderFileList() {
