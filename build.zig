@@ -436,10 +436,30 @@ fn replaceAll(allocator: std.mem.Allocator, content: []const u8, needle: []const
 /// inside one is data, not a comment. Anything the walk cannot classify is
 /// copied through unchanged, which costs bytes but never changes meaning.
 fn strippedAsset(allocator: std.mem.Allocator, path: []const u8, content: []const u8) ![]const u8 {
-    if (std.mem.endsWith(u8, path, ".css")) return stripCssComments(allocator, content);
-    if (std.mem.endsWith(u8, path, ".js")) return stripJsComments(allocator, content);
+    if (std.mem.endsWith(u8, path, ".css")) return collapseLeadingWhitespace(allocator, try stripCssComments(allocator, content));
+    if (std.mem.endsWith(u8, path, ".js")) return collapseLeadingWhitespace(allocator, try stripJsComments(allocator, content));
     if (std.mem.endsWith(u8, path, ".html")) return stripHtmlComments(allocator, content);
     return content;
+}
+
+/// Collapse each line's leading spaces to nothing. Runs only on the
+/// comment-stripped copy, whose strippers already copied every string,
+/// template and regex span verbatim but left the indentation they walked
+/// past: in the stripped bytes no line begins inside such a span (a span
+/// that does cannot occur: quoted strings end at their newline and the
+/// assets' template literals are single-line), so leading spaces are pure
+/// layout. Tabs are left alone: neither asset indents with them, and a tab
+/// at a line start in source is inside a literal the walker copied whole.
+fn collapseLeadingWhitespace(allocator: std.mem.Allocator, content: []const u8) ![]const u8 {
+    var out = try std.Io.Writer.Allocating.initCapacity(allocator, content.len);
+    defer out.deinit();
+    var at_line_start = true;
+    for (content) |c| {
+        if (at_line_start and c == ' ') continue;
+        try out.writer.writeByte(c);
+        at_line_start = c == '\n';
+    }
+    return try out.toOwnedSlice();
 }
 
 /// Drop `/* ... */` comments, keeping the newlines they span so a line number in

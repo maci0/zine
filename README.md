@@ -48,6 +48,7 @@ promise between versions, so a breaking change takes the next minor.
 #### Performance
 
 - Native-call dispatch reads the 16-dword guest argument block with one address translation instead of sixteen per-dword bounds checks (`GuestMemory.readDwords`), and the nanosecond monotonic-clock readings (`monoNanoTimestamp`, `hostMonoNanoTimestamp`) use a raw `clock_gettime` on Linux like the millisecond form already did, instead of per-thread-TLS `std.Io.Timestamp.now` on the RDTSC/timer path. No guest-visible behavior changes.
+- The web UI's embedded stylesheet and script now also drop their line-leading indentation at embed time, after the existing comment stripping, so a first visit transfers about 35 KiB of gzip instead of about 41 KiB; the sources on disk keep their indentation, and no guest-visible behavior changes.
 
 #### Fixed
 
