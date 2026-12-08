@@ -164,7 +164,7 @@ fn modalMessageLoop(dlgproc: usize) void {
                     0x0D => blk: { // VK_RETURN
                         const def_btn = findDefaultButton(DIALOG_HWND);
                         if (def_btn != 0) {
-                            const id = if (user32.getWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
+                            const id = if (user32.findWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
                             sendDialogCommand(DIALOG_HWND, id);
                         }
                         break :blk true;
@@ -579,7 +579,7 @@ pub fn IsDialogMessageA(hDlg: usize, lpMsg: usize) callconv(w32cc.WINAPI) i32 {
             DLGKB_VK_RETURN => {
                 const def_btn = findDefaultButton(hDlg);
                 if (def_btn != 0) {
-                    const id = if (user32.getWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
+                    const id = if (user32.findWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
                     sendDialogCommand(hDlg, id);
                 }
                 return 1;

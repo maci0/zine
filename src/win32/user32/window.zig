@@ -406,8 +406,13 @@ fn createWindowExInternal(
 
     if (trace.enable_tracing) trace.print("USER32: CreateWindowEx child(class={s}, name='{s}', style={x}, parent={x}, pos={d},{d},{d},{d}) -> {x}\n", .{ class_name, window_name, dwStyle, hWndParent, x, y, nWidth, nHeight, child_hwnd });
 
-    // Store window info so GetWindowLong works for child windows
+    // Store window info so GetWindowLong works for child windows. Reset
+    // first so a slot reused from a destroyed window cannot leak the old
+    // window's proc/id/style into the new child (message dispatch would
+    // route to a dead proc).
     if (user32.getWindowInfo(child_hwnd)) |info| {
+        const keep_hwnd = info.hwnd;
+        info.* = .{ .hwnd = keep_hwnd };
         info.style = @bitCast(dwStyle);
         info.exstyle = @bitCast(dwExStyle);
         info.parent = hWndParent;
@@ -679,7 +684,7 @@ pub fn stub_GetWindowLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 
     const is_main = (hWnd == user32.global_hwnd) or (hWnd == 0);
     var result: i32 = 0;
 
-    if (user32.getWindowInfo(hWnd)) |info| {
+    if (user32.findWindowInfo(hWnd)) |info| {
         result = switch (nIndex) {
             w32.GWL_STYLE => if (is_main) @bitCast(user32.window_style) else info.style,
             w32.GWL_EXSTYLE => if (is_main) @bitCast(user32.window_exstyle) else info.exstyle,
@@ -820,16 +825,42 @@ pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
         _ = user32.callWndProcSafe(@intFromPtr(wndproc), hWnd, w32.WM_DESTROY, 0, 0, &err);
     }
     // Release the per-window registry entries so create/destroy cycles don't
-    // exhaust the fixed tables.
-    user32.removeWindowInfo(hWnd);
-    user32.removeHwndText(hWnd);
-    @import("message.zig").releaseControlState(hWnd);
-    @import("input.zig").killTimersForWindow(hWnd);
+    // exhaust the fixed tables. Descendants first (deepest last is fine —
+    // every slot is dropped either way): a parent destroy must not leave
+    // children pinned in the 128-slot tables with their timers armed, or
+    // dialog controls that can never be reached again exhaust both.
+    var doomed: [128]usize = undefined;
+    var doomed_count: usize = 0;
+    doomed[doomed_count] = hWnd;
+    doomed_count += 1;
+    var scan: usize = 0;
+    while (scan < doomed_count) : (scan += 1) {
+        const parent = doomed[scan];
+        for (user32.window_info_table[0..user32.window_info_count]) |*entry| {
+            if (entry.parent == parent and doomed_count < doomed.len) {
+                var seen = false;
+                for (doomed[0..doomed_count]) |d| if (d == entry.hwnd) {
+                    seen = true;
+                };
+                if (!seen) {
+                    doomed[doomed_count] = entry.hwnd;
+                    doomed_count += 1;
+                }
+            }
+        }
+    }
+    for (doomed[0..doomed_count]) |dead| {
+        user32.removeWindowInfo(dead);
+        user32.removeHwndText(dead);
+        @import("message.zig").releaseControlState(dead);
+        @import("input.zig").killTimersForWindow(dead);
+        if (user32.focused_hwnd == dead) user32.focused_hwnd = 0;
+        if (user32.edit_hwnd == dead) user32.edit_hwnd = 0;
+        if (user32.rich_edit_hwnd == dead) user32.rich_edit_hwnd = 0;
+    }
     // Keyboard input is delivered to focused_hwnd. Leaving it pointing at a
-    // window that no longer exists routes every later key to a dead hwnd.
-    if (user32.focused_hwnd == hWnd) user32.focused_hwnd = 0;
-    if (user32.edit_hwnd == hWnd) user32.edit_hwnd = 0;
-    if (user32.rich_edit_hwnd == hWnd) user32.rich_edit_hwnd = 0;
+    // window that no longer exists routes every later key to a dead hwnd
+    // (cleared per doomed window above).
     return 1;
 }
 
@@ -1503,7 +1534,13 @@ pub fn stub_GetUpdateRect(hWnd: usize, lpRect: usize, bErase: i32) callconv(w32c
 }
 
 pub fn stub_GetWindowDC(hWnd: usize) callconv(w32cc.WINAPI) usize {
+    // Same registration as GetDC: a DC handed out without a table entry
+    // makes every later SelectObject/drawing call fall back to defaults.
     _ = hWnd;
+    if (!window_dc_registered) {
+        _ = gdi32.registerDc(0xDC123);
+        window_dc_registered = true;
+    }
     return 0xDC123; // same as GetDC
 }
 

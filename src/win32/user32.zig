@@ -625,6 +625,19 @@ pub fn getWindowInfo(hwnd: usize) ?*WindowInfo {
     return null;
 }
 
+/// Lookup without allocating: a read-only probe must not consume one of the
+/// 128 slots for a window that may never be created, stored, or destroyed.
+/// Without this, probing dead hwnds (GetWindowLong on a destroyed handle,
+/// GetWndProc after DestroyWindow) pins entries forever — DestroyWindow's
+/// removeWindowInfo only runs for live destroys — until the table fills
+/// and every later CreateWindowEx child loses its info.
+pub fn findWindowInfo(hwnd: usize) ?*WindowInfo {
+    for (window_info_table[0..window_info_count]) |*entry| {
+        if (entry.hwnd == hwnd) return entry;
+    }
+    return null;
+}
+
 /// Drops a destroyed window's entry so create/destroy cycles don't exhaust
 /// the 128-slot table (after which WndProc lookup silently fails).
 pub fn removeWindowInfo(hwnd: usize) void {
@@ -646,7 +659,7 @@ pub fn setWndProc(hwnd: usize, proc_addr: usize) void {
 }
 
 pub fn getWndProc(hwnd: usize) ?usize {
-    if (getWindowInfo(hwnd)) |info| {
+    if (findWindowInfo(hwnd)) |info| {
         if (info.proc != 0) return info.proc;
     }
     return null;
@@ -1448,6 +1461,27 @@ test "removeWindowInfo drops destroyed windows" {
 
     removeWindowInfo(0x1111);
     removeWindowInfo(0x3333);
+    try std.testing.expectEqual(@as(usize, 0), window_info_count);
+}
+
+test "read-only probes neither allocate nor resurrect dead windows" {
+    const saved_table = window_info_table;
+    const saved_count = window_info_count;
+    defer {
+        window_info_table = saved_table;
+        window_info_count = saved_count;
+    }
+
+    window_info_count = 0;
+    setWndProc(0x7777, 0xBEEF);
+    try std.testing.expectEqual(@as(usize, 1), window_info_count);
+    removeWindowInfo(0x7777);
+    try std.testing.expectEqual(@as(usize, 0), window_info_count);
+    try std.testing.expectEqual(@as(?usize, null), getWndProc(0x7777));
+    try std.testing.expectEqual(@as(?*WindowInfo, null), findWindowInfo(0x7777));
+    for (0..MAX_WINDOWS) |i| {
+        _ = findWindowInfo(0x9000 + i);
+    }
     try std.testing.expectEqual(@as(usize, 0), window_info_count);
 }
 
