@@ -815,7 +815,8 @@ pub fn RegQueryValueExW(hKey: usize, lpValueName: usize, lpReserved: usize, lpTy
 
     // Guest-written values, narrowed like the CPU names. A non-ASCII
     // value name cannot have been stored by the W set (it narrows the
-    // same way), so the miss falls through to not-found.
+    // same way), so the miss falls through to not-found. A guest value
+    // overrides the embedded config, exactly as the A twin orders them.
     var narrow_buf: [MAX_GUEST_REG_NAME_LEN]u8 = undefined;
     if (narrowWideName(name, &narrow_buf)) |narrow| {
         if (lookupHandlePath(@truncate(hKey))) |key_path| {
@@ -825,6 +826,22 @@ pub fn RegQueryValueExW(hKey: usize, lpValueName: usize, lpReserved: usize, lpTy
                     return writeGuestRegValueW(lpType, lpData, lpcbData, gv);
                 }
             }
+            // The embedded config serves the W twin too: same key path
+            // and value name the A query used, narrowed to the CP1252
+            // bytes the config keys on. Stored strings are CP1252, so
+            // `writeRegStringW` expands each byte to its code point.
+            if (reg_config.lookup(key_path, narrow)) |val| {
+                return switch (val) {
+                    .string => |s| writeRegStringW(lpType, lpData, lpcbData, 1, s),
+                    .dword => |d| writeRegDword(
+                        if (lpType != 0) @as(?*u32, @ptrFromInt(lpType)) else null,
+                        if (lpData != 0) @as(?*align(1) u32, @ptrFromInt(lpData)) else null,
+                        if (lpcbData != 0) @as(?*u32, @ptrFromInt(lpcbData)) else null,
+                        4,
+                        d,
+                    ),
+                };
+            }
         }
     }
 
@@ -833,8 +850,20 @@ pub fn RegQueryValueExW(hKey: usize, lpValueName: usize, lpReserved: usize, lpTy
 }
 
 fn writeRegStringW(lpType: usize, lpData: usize, lpcbData: usize, regType: u32, value: []const u8) u32 {
-    // Guest-written values are found before the CPU table in the caller;
-    // this helper only expands the hardcoded narrow strings.
+    // `value` is CP1252 bytes (hardcoded strings are ASCII, config
+    // strings were encoded at insert): expand each byte through the
+    // code page to its code point instead of copying the byte as a
+    // UTF-16 unit, or 0x80 (euro) would arrive as U+0080.
+    var units: [2048]u16 = undefined;
+    if (value.len + 1 > units.len) {
+        // Longer than the scratch: report the needed size only.
+        if (lpType != 0) @as(*u32, @ptrFromInt(lpType)).* = regType;
+        if (lpcbData != 0) @as(*u32, @ptrFromInt(lpcbData)).* = @intCast((value.len + 1) * 2);
+        return if (lpData == 0) 0 else 234;
+    }
+    // Every CP1252 code point is in the BMP (table max U+2122).
+    for (value, 0..) |b, i| units[i] = @intCast(ansi.byteToCodepoint(b));
+    units[value.len] = 0;
     const needed: u32 = @intCast((value.len + 1) * 2); // UTF-16 bytes
     if (lpType != 0) @as(*u32, @ptrFromInt(lpType)).* = regType;
     if (lpcbData != 0) {
@@ -842,8 +871,7 @@ fn writeRegStringW(lpType: usize, lpData: usize, lpcbData: usize, regType: u32, 
         @as(*u32, @ptrFromInt(lpcbData)).* = needed;
         if (lpData != 0 and buf_size >= needed) {
             const dst = @as([*]u16, @ptrFromInt(lpData));
-            for (0..value.len) |i| dst[i] = value[i];
-            dst[value.len] = 0;
+            @memcpy(dst[0 .. value.len + 1], units[0 .. value.len + 1]);
             return 0;
         }
         if (lpData == 0) return 0;
@@ -900,7 +928,7 @@ pub fn RegOpenKeyExW(hKey: usize, lpSubKey: usize, ulOptions: u32, samDesired: u
         const full_path = buildFullPath(hKey, narrow);
         var upper_buf: [768]u8 = undefined;
         if (full_path.len < upper_buf.len and
-            isCreatedRegKey(upperAnsiString(&upper_buf, full_path)))
+            (isCreatedRegKey(upperAnsiString(&upper_buf, full_path)) or reg_config.keyExists(full_path)))
         {
             const handle = allocRegHandle();
             if (phkResult != 0) @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = handle;
