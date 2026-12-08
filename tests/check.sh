@@ -36,7 +36,7 @@ export PYTHONDONTWRITEBYTECODE=1
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-required=(zig shellcheck node python3 git cmp diff grep sed awk readelf mktemp find sort cp basename timeout head dpkg-query)
+required=(zig shellcheck node python3 git cmp diff grep sed awk readelf mktemp find sort cp basename timeout head)
 missing=()
 for cmd in "${required[@]}"; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
@@ -131,9 +131,11 @@ if [[ -z "$pinned_shellcheck" || -z "$pinned_binutils" ]]; then
     printf 'cannot read the pinned shellcheck/binutils versions from .github/workflows/ci.yml\n' >&2
     exit 1
 fi
-have_shellcheck=$(dpkg-query -W -f='${Version}' shellcheck 2>/dev/null || true)
-have_binutils=$(dpkg-query -W -f='${Version}' binutils 2>/dev/null || true)
+have_shellcheck=""
+have_binutils=""
 if command -v dpkg-query >/dev/null 2>&1; then
+    have_shellcheck=$(dpkg-query -W -f='${Version}' shellcheck 2>/dev/null || true)
+    have_binutils=$(dpkg-query -W -f='${Version}' binutils 2>/dev/null || true)
     if [[ "$have_shellcheck" != "$pinned_shellcheck" ]]; then
         printf 'shellcheck %s is installed, this project checks scripts with exactly %s (see .github/workflows/ci.yml)\n' "${have_shellcheck:-none}" "$pinned_shellcheck" >&2
         printf 'install it with: sudo apt-get install -y shellcheck=%s\n' "$pinned_shellcheck" >&2
