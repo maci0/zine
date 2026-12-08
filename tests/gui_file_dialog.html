@@ -702,9 +702,13 @@
             assert(describedBy && document.getElementById(describedBy) &&
                    document.getElementById(describedBy).textContent.includes('Save changes'),
                 'The message-box dialog must be described by its text, got ' + describedBy);
+            assert(overlay.classList.contains('host'),
+                'A host message box must wear the accent slab');
             closeDialog();
             assert(!overlay.hasAttribute('aria-describedby'),
                 'Closing must drop the dialog description');
+            assert(!overlay.classList.contains('host'),
+                'Closing must drop the host slab');
 
             receive({type: 'open_find_dialog', mode: 'replace', findText: '', replaceText: ''});
             for (const id of ['find-input', 'replace-input']) {

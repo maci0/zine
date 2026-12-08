@@ -278,6 +278,13 @@ body {
     box-shadow: inset 4px 0 0 var(--zine-accent);
 }
 
+/* A host window with no title bar (the file dialog's frame hole, whose
+ * title lives in the dialog header) wears the slab down its left edge
+ * instead, the FLTK twin's full-height bar in add_host_accent. */
+.win2k-window.host {
+    box-shadow: inset 1px 1px var(--sys-light), inset -1px -1px var(--sys-shadow), inset 4px 0 0 var(--zine-accent);
+}
+
 .win2k-titlebar-text {
     display: flex;
     align-items: center;

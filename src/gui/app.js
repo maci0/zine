@@ -429,6 +429,7 @@ function showDialog(title, content, host = false, describedById = null) {
     if (describedById) dialogOverlay.setAttribute('aria-describedby', describedById);
     else dialogOverlay.setAttribute('aria-describedby', 'dialog-host-alert');
     gid('dialog-titlebar').classList.toggle('host', !!host);
+    dialogOverlay.classList.toggle('host', !!host);
 
     // A string becomes a text node, never innerHTML: guest text must not parse as markup.
     dialogContent.innerHTML = '';
@@ -499,6 +500,7 @@ function dialogFocusables() {
 }
 function hideDialog() {
     dialogOverlay.style.display = 'none';
+    dialogOverlay.classList.remove('host');
     dialogOverlay.removeAttribute('aria-describedby');
     dialogOverlay.onkeydown = null;
     inertBackground(false);
