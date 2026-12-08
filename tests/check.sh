@@ -132,16 +132,37 @@ if [[ -z "$pinned_shellcheck" || -z "$pinned_binutils" ]]; then
     exit 1
 fi
 have_shellcheck=$(dpkg-query -W -f='${Version}' shellcheck 2>/dev/null || true)
-if [[ "$have_shellcheck" != "$pinned_shellcheck" ]]; then
-    printf 'shellcheck %s is installed, this project checks scripts with exactly %s (see .github/workflows/ci.yml)\n' "${have_shellcheck:-none}" "$pinned_shellcheck" >&2
-    printf 'install it with: sudo apt-get install -y shellcheck=%s\n' "$pinned_shellcheck" >&2
-    exit 1
-fi
 have_binutils=$(dpkg-query -W -f='${Version}' binutils 2>/dev/null || true)
-if [[ "$have_binutils" != "$pinned_binutils" ]]; then
-    printf 'binutils (readelf) %s is installed, this project checks executables with exactly %s (see .github/workflows/ci.yml)\n' "${have_binutils:-none}" "$pinned_binutils" >&2
-    printf 'install it with: sudo apt-get install -y binutils=%s\n' "$pinned_binutils" >&2
-    exit 1
+if command -v dpkg-query >/dev/null 2>&1; then
+    if [[ "$have_shellcheck" != "$pinned_shellcheck" ]]; then
+        printf 'shellcheck %s is installed, this project checks scripts with exactly %s (see .github/workflows/ci.yml)\n' "${have_shellcheck:-none}" "$pinned_shellcheck" >&2
+        printf 'install it with: sudo apt-get install -y shellcheck=%s\n' "$pinned_shellcheck" >&2
+        exit 1
+    fi
+    if [[ "$have_binutils" != "$pinned_binutils" ]]; then
+        printf 'binutils (readelf) %s is installed, this project checks executables with exactly %s (see .github/workflows/ci.yml)\n' "${have_binutils:-none}" "$pinned_binutils" >&2
+        printf 'install it with: sudo apt-get install -y binutils=%s\n' "$pinned_binutils" >&2
+        exit 1
+    fi
+else
+    # Non-Debian hosts (Arch, Fedora, Alpine, ...): no dpkg to ask, so fall
+    # back to the tools' own version lines. Strip the Debian patch revision
+    # (0.9.0-1 -> 0.9.0, 2.42-4ubuntu2.10 -> 2.42) before comparing, since
+    # only the upstream release is observable without dpkg.
+    tool_shellcheck=$(shellcheck --version 2>/dev/null | sed -n 's/^version: //p' | head -n 1)
+    pinned_shellcheck_upstream=${pinned_shellcheck%%-*}
+    if [[ "$tool_shellcheck" != "$pinned_shellcheck_upstream" ]]; then
+        printf 'shellcheck %s is installed, this project checks scripts with exactly %s (see .github/workflows/ci.yml)\n' "${tool_shellcheck:-none}" "$pinned_shellcheck_upstream" >&2
+        printf 'install shellcheck %s from https://github.com/koalaman/shellcheck/releases\n' "$pinned_shellcheck_upstream" >&2
+        exit 1
+    fi
+    tool_binutils=$(readelf --version 2>/dev/null | sed -n 's/.*(\(GNU Binutils.*\)) \([0-9][0-9.]*\).*/\2/p' | head -n 1)
+    pinned_binutils_upstream=${pinned_binutils%%-*}
+    if [[ "$tool_binutils" != "$pinned_binutils_upstream" ]]; then
+        printf 'binutils (readelf) %s is installed, this project checks executables with exactly %s (see .github/workflows/ci.yml)\n' "${tool_binutils:-none}" "$pinned_binutils_upstream" >&2
+        printf 'install binutils %s with your package manager\n' "$pinned_binutils_upstream" >&2
+        exit 1
+    fi
 fi
 
 # Build targets run sequentially rather than via -Dall: the CI gate does the
