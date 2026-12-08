@@ -2385,6 +2385,9 @@ const budget_document: usize = 3 * 1024;
 const budget_stylesheet: usize = 8 * 1024;
 const budget_script: usize = 26 * 1024;
 const budget_van: usize = 2 * 1024;
+/// watchdog.js served as-is (comments stripped at embed time); the limit
+/// leaves headroom over its measured size like the others.
+const budget_watchdog: usize = 1 * 1024;
 /// Ceiling on what a first visit transfers before the UI is interactive, the
 /// sum of the per-asset limits' measured sizes.
 const budget_total: usize = 39 * 1024;
@@ -2459,6 +2462,10 @@ test "precompressed assets stay inside their transfer budget" {
         .{ .name = "win2k.css", .bytes = assets.@"win2k.css_gzip", .limit = budget_stylesheet },
         .{ .name = "app.js", .bytes = assets.@"app.js_gzip", .limit = budget_script },
         .{ .name = "van.min.js", .bytes = assets.@"van.min.js_gzip", .limit = budget_van },
+        // watchdog.js is served identity (no gzip variant), so its bytes are
+        // the file's served size; it still counts toward the total every
+        // first visit transfers before the UI is interactive.
+        .{ .name = "watchdog.js", .bytes = assets.@"watchdog.js", .limit = budget_watchdog },
     };
     var total: usize = 0;
     inline for (budgets) |budget| {

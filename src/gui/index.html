@@ -35,6 +35,9 @@
          anyway. -->
     <link rel="preload" as="script" href="/van.min.js" fetchpriority="high">
     <link rel="preload" as="script" href="/app.js" fetchpriority="low">
+    <!-- The watchdog is tiny and must run before van/app to report their
+         failure; preload it high like van. -->
+    <link rel="preload" as="script" href="/watchdog.js" fetchpriority="high">
 </head>
 <body>
     <a class="skip-link" href="#screen">Skip to application display</a>
@@ -145,6 +148,7 @@
     <!-- Taskbar Right-Click Context Menu -->
     <div id="taskbar-context-menu" class="taskbar-context-menu" role="menu" aria-label="Window"></div>
 
+    <script defer src="/watchdog.js" id="asset-watchdog" data-name="watchdog.js"></script>
     <script defer src="/van.min.js" id="asset-van" data-name="van.min.js"></script>
     <script defer src="/app.js" id="asset-app" data-name="app.js"></script>
 </body>

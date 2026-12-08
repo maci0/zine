@@ -39,6 +39,10 @@ pub const Asset = struct {
 };
 
 pub const assets = [_]Asset{
+    // watchdog.js only needs a digested URL for the document's script tag;
+    // it is a few hundred bytes even uncompressed and runs first, so its
+    // bytes are not worth a gzip variant or a budget slot of their own.
+    .{ .path = "watchdog.js", .precompress = false, .digested_url = true },
     .{ .path = "app.js", .precompress = true, .digested_url = true },
     .{ .path = "win2k.css", .precompress = true, .digested_url = true },
     .{ .path = "van.min.js", .precompress = true, .digested_url = true },
