@@ -10,6 +10,7 @@ const renderer = if (@import("builtin").target.os.tag != .windows) @import("../.
     pub fn openFindDialog(_: []const u8, _: []const u8, _: bool) void {}
     pub fn openPageSetupDialog(_: i32, _: i32, _: i32, _: i32, _: i32, _: i32, _: i32, _: []const u8) void {}
     pub fn closeDialog() void {}
+    pub fn closeColorDialog() void {}
     pub fn closeFindDialog() void {}
     pub var on_file_uploaded: ?*const fn ([]const u8) void = null;
     pub var on_cancel_dialog: ?*const fn () void = null;

@@ -5,10 +5,24 @@
 
 const builtin = @import("builtin");
 
-const backend = if (builtin.target.cpu.arch.isWasm())
-    @import("platform/wasm.zig")
-else
-    @import("platform/native.zig");
+/// Native backend targets: Linux x86/x86_64 hosts, plus x86-windows for
+/// the stub DLL builds (`zig build -Ddll=all`), which compile the same
+/// win32 modules through this dispatcher. Everything else (macOS, BSD,
+/// aarch64 Linux, freestanding) has no backend: `native.zig` is Linux
+/// syscalls and x86 inline asm behind `comptime is_x86/is_x86_64` gates
+/// that silently fall through to wrong defaults, so fail at compile time
+/// instead of linking a binary that misbehaves only at runtime.
+const native_supported = (builtin.target.os.tag == .linux and
+    (builtin.target.cpu.arch == .x86 or builtin.target.cpu.arch == .x86_64)) or
+    (builtin.target.os.tag == .windows and builtin.target.cpu.arch == .x86);
+
+const backend = blk: {
+    if (builtin.target.cpu.arch.isWasm()) break :blk @import("platform/wasm.zig");
+    if (!native_supported) {
+        @compileError("unsupported target for zine platform backend: " ++ @tagName(builtin.target.cpu.arch) ++ "-" ++ @tagName(builtin.target.os.tag) ++ "; supported hosts are x86/x86_64 Linux, WASI (wasm32/wasm64), and x86-windows (stub DLLs only)");
+    }
+    break :blk @import("platform/native.zig");
+};
 
 pub const is_wasm = backend.is_wasm;
 pub const is_native = backend.is_native;
