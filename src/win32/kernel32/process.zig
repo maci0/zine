@@ -1089,13 +1089,58 @@ pub fn CreateProcessA(
         };
         if (host_map) |*hm| {
             defer hm.deinit();
+            const shared_mod = @import("../shared.zig");
+            // Guest overrides (putenv/SetEnvironmentVariable) shadow the
+            // host block below, tombstones included: a name the guest set
+            // or deleted must not re-resolve to its inherited value in the
+            // child, and a guest override is what the loader filter must
+            // judge. Snapshot under the lock; copies outlive the lock.
+            const msvcrt_mod = @import("../msvcrt.zig");
+            const override_snapshot: []msvcrt_mod.EnvVar = blk: {
+                msvcrt_mod.env_vars_mutex.lock();
+                defer msvcrt_mod.env_vars_mutex.unlock();
+                const snap = std.heap.page_allocator.dupe(msvcrt_mod.EnvVar, msvcrt_mod.msvcrt_env_vars.items) catch break :blk &[_]msvcrt_mod.EnvVar{};
+                for (snap) |*v| {
+                    // A failed dupe keeps the table slice, which the table
+                    // still owns: blank it so the deferred free below does
+                    // not free the table's copy a second time.
+                    if (std.heap.page_allocator.dupe(u8, v.key)) |kd| v.key = kd else |_| v.key = "";
+                    if (std.heap.page_allocator.dupe(u8, v.val)) |vd| v.val = vd else |_| v.val = "";
+                }
+                break :blk snap;
+            };
+            defer {
+                for (override_snapshot) |v| {
+                    std.heap.page_allocator.free(v.key);
+                    std.heap.page_allocator.free(v.val);
+                }
+                std.heap.page_allocator.free(override_snapshot);
+            }
+            const guestShadows = struct {
+                fn f(vars: []const msvcrt_mod.EnvVar, key: []const u8) bool {
+                    for (vars) |v| {
+                        if (std.ascii.eqlIgnoreCase(v.key, key)) return true;
+                    }
+                    return false;
+                }
+            }.f;
             var it = hm.iterator();
             while (it.next()) |entry| {
                 const key = entry.key_ptr.*;
                 if (std.mem.startsWith(u8, key, "ZINE_")) continue;
+                if (shared_mod.isHostLoaderVar(key)) continue;
+                if (guestShadows(override_snapshot, key)) continue;
                 child_env.put(key, entry.value_ptr.*) catch |err| {
                     log.warn("CreateProcessA: dropping environment variable '{s}' for child: {}", .{ key, err });
                     break;
+                };
+            }
+            for (override_snapshot) |v| {
+                if (v.deleted) continue;
+                if (std.mem.startsWith(u8, v.key, "ZINE_")) continue;
+                if (shared_mod.isHostLoaderVar(v.key)) continue;
+                child_env.put(v.key, v.val) catch |err| {
+                    log.warn("CreateProcessA: dropping environment variable '{s}' for child: {}", .{ v.key, err });
                 };
             }
         }

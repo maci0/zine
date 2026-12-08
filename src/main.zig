@@ -509,7 +509,13 @@ pub fn main(init: std.process.Init) !void {
                 trace.print("  {s}\n", .{span});
 
                 if (span.len > 1 and span[0] == '@') {
-                    if (std.Io.Dir.cwd().openFile(io, span[1..], .{})) |f| {
+                    // Spawned children receive guest argv verbatim, so this
+                    // name is guest-chosen here too: anchor it in drive_c/
+                    // via toHostPath instead of opening it against the host
+                    // working directory.
+                    var rsp_host_buf: [1024]u8 = undefined;
+                    const rsp_host_len = path_utils.toHostPath(span[1..], &rsp_host_buf);
+                    if (std.Io.Dir.cwd().openFile(io, rsp_host_buf[0..rsp_host_len], .{})) |f| {
                         defer f.close(io);
                         var buf: [4096]u8 = undefined;
                         const rb = f.readPositionalAll(io, &buf, 0) catch |read_err| blk: {

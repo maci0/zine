@@ -47,6 +47,7 @@ promise between versions, so a breaking change takes the next minor.
 
 #### Fixed
 
+- Guest-controlled paths and environment no longer cross the host boundary verbatim: `CreateProcessA` drops host dynamic-loader variables (`LD_PRELOAD` and kin, case-insensitively) from both the host block and guest `putenv`/`SetEnvironmentVariable` overrides before spawning, matching the MSVCRT spawn path, so a guest cannot load a library into a child's host process; `SearchPathA` probes through the drive_c-anchored translation (and honors its path argument) instead of resolving names against the host working directory; guest `@response` files and batch `CALL` targets anchor in drive_c/ the same way, instead of opening verbatim host paths.
 - Deterministic replay (`ZINE_SEED`/`ZINE_VIRTUAL_CLOCK_NS`) now covers the remaining guest-visible draws: MSVCRT `rand()` draws from the seeded guest stream instead of always restarting at the fixed LCG default, the MSVCRT spawn environment block is sorted like the startup block instead of hash order, and the web desktop-icon and directory listings sort readdir results by name instead of host filesystem order, so one seed replays the whole run byte-for-byte. Without a seed nothing changes.
 #### Performance
 

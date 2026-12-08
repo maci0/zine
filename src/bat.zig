@@ -289,10 +289,17 @@ pub const BatEnv = struct {
                     }
                 }
 
-                // Call target might be a Windows path, convert back to POSIX
-                const unix_target = try self.allocator.dupe(u8, call_target);
+                // The CALL target is script (guest) text, so it anchors in
+                // drive_c/ like every other guest path instead of resolving
+                // verbatim against the host working directory: a target of
+                // `..\..\secret.bat` (or an absolute host path) must not
+                // read a host file outside the sandbox. parseFile keeps its
+                // host-path contract for the operator's own .bat argument.
+                var host_buf: [1024]u8 = undefined;
+                const host_len = path_utils.toHostPath(call_target, &host_buf);
+                if (host_len == 0) continue;
+                const unix_target = try self.allocator.dupe(u8, host_buf[0..host_len]);
                 defer self.allocator.free(unix_target);
-                std.mem.replaceScalar(u8, unix_target, '\\', '/');
 
                 // cmd.exe runs the called script but launches the calling
                 // script's own final command, so the result is not what this
