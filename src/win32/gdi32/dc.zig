@@ -183,7 +183,7 @@ pub fn SetROP2(hdc: usize, rop2: i32) callconv(w32cc.WINAPI) i32 {
     return old_rop;
 }
 
-/// Helper: get the FontData for the font currently selected into a DC.
+/// Font selected into the DC, defaulting to zeros (13px derived height) when none is.
 fn getSelectedFont(hdc: usize) gdi32.FontData {
     if (gdi32.copyDc(hdc)) |dc_entry| {
         if (dc_entry.font != 0) {
@@ -192,7 +192,7 @@ fn getSelectedFont(hdc: usize) gdi32.FontData {
             }
         }
     }
-    return gdi32.FontData{}; // Default: MS Sans Serif 13px
+    return gdi32.FontData{};
 }
 
 /// Retrieves the metrics for the currently selected font.

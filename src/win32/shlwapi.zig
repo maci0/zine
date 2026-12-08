@@ -77,11 +77,9 @@ fn stub_identity(ptr: usize) callconv(.c) usize {
     return ptr;
 }
 
-// --- Proper SHLWAPI path implementations ---
-
 const w32cc = @import("calling_convention.zig");
 
-// Helper: get wide string length
+/// Wide string length, or 0 for a null pointer.
 fn wcslen(ptr: usize) usize {
     if (ptr == 0) return 0;
     const s = @as([*]const u16, @ptrFromInt(ptr));
@@ -90,9 +88,8 @@ fn wcslen(ptr: usize) usize {
     return i;
 }
 
-// PathRemoveFileSpecW: removes the trailing filename from a path
-// "C:\foo\bar.exe" → "C:\foo"
-// Returns TRUE if something was removed
+/// Removes the trailing filename: "C:\foo\bar.exe" becomes "C:\foo".
+/// Returns TRUE when something was removed.
 fn stub_PathRemoveFileSpecW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
     if (pszPath == 0) return 0;
     const path = @as([*]u16, @ptrFromInt(pszPath));
@@ -124,7 +121,6 @@ fn stub_PathRemoveFileSpecW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
-// PathFindFileNameW: returns pointer to the filename part
 fn stub_PathFindFileNameW(pszPath: usize) callconv(w32cc.WINAPI) usize {
     if (pszPath == 0) return pszPath;
     const path = @as([*]const u16, @ptrFromInt(pszPath));
@@ -138,7 +134,7 @@ fn stub_PathFindFileNameW(pszPath: usize) callconv(w32cc.WINAPI) usize {
     return pszPath + last_sep * 2; // * 2 for u16 offset
 }
 
-// PathFindExtensionW: returns pointer to the extension start (including '.')
+/// Pointer to the extension start, including the '.'.
 fn stub_PathFindExtensionW(pszPath: usize) callconv(w32cc.WINAPI) usize {
     if (pszPath == 0) return pszPath;
     const path = @as([*]const u16, @ptrFromInt(pszPath));
@@ -163,7 +159,7 @@ fn stub_PathFindExtensionW(pszPath: usize) callconv(w32cc.WINAPI) usize {
     return pszPath + len * 2;
 }
 
-// PathGetDriveNumberW: returns drive number (0=A, 1=B, 2=C, etc.) or -1
+/// Drive number (0=A, 1=B, 2=C, ...) or -1.
 fn stub_PathGetDriveNumberW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
     if (pszPath == 0) return -1;
     const path = @as([*]const u16, @ptrFromInt(pszPath));
@@ -175,7 +171,6 @@ fn stub_PathGetDriveNumberW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
     return -1;
 }
 
-// PathIsRelativeW: returns TRUE if the path does not begin with drive letter or UNC
 fn stub_PathIsRelativeW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
     if (pszPath == 0) return 1; // null = relative
     const path = @as([*]const u16, @ptrFromInt(pszPath));

@@ -45,37 +45,21 @@ pub fn GetUserNameW(lpBuffer: ?[*]u16, pcbBuffer: ?*u32) callconv(w32cc.WINAPI) 
     return 0;
 }
 
-// -------------------------------------------------------------------------
-// Generic stub helpers (returns TRUE)
-// -------------------------------------------------------------------------
+// Generic stubs returning TRUE.
 
-/// Helper function that takes 1 argument and always returns TRUE (1).
-pub fn stub_ret_true_1(a: usize) callconv(w32cc.WINAPI) i32 {
-    _ = a;
-    return 1; // TRUE
-}
-
-/// Helper function that takes 2 arguments and always returns TRUE (1).
-pub fn stub_ret_true_2(a: usize, b: usize) callconv(w32cc.WINAPI) i32 {
-    _ = a;
-    _ = b;
+pub fn stub_ret_true_1(_: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
-/// Helper function that takes 3 arguments and always returns TRUE (1).
-pub fn stub_ret_true_3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) i32 {
-    _ = a;
-    _ = b;
-    _ = c;
+pub fn stub_ret_true_2(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
-/// Helper function that takes 4 arguments and always returns TRUE (1).
-pub fn stub_ret_true_4(a: usize, b: usize, c: usize, d: usize) callconv(w32cc.WINAPI) i32 {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
+pub fn stub_ret_true_3(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
+    return 1;
+}
+
+pub fn stub_ret_true_4(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
