@@ -20,10 +20,6 @@ inline fn spanLen(slice: []const u8) usize {
     return std.mem.indexOfScalar(u8, slice, 0) orelse slice.len;
 }
 
-inline fn wideSpanLen(slice: []const u16) usize {
-    return std.mem.indexOfScalar(u16, slice, 0) orelse slice.len;
-}
-
 /// Implementation status: Partially implemented
 pub fn strcpy(dest: [*]u8, src: [*:0]const u8) callconv(.c) [*]u8 {
     const src_span = std.mem.span(src);
@@ -158,7 +154,8 @@ pub fn strpbrk(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) ?[*]u8 {
 }
 
 pub fn strcspn(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) usize {
-    return std.mem.findAny(u8, std.mem.span(s1), std.mem.span(s2)) orelse std.mem.span(s1).len;
+    const sp1 = std.mem.span(s1);
+    return std.mem.findAny(u8, sp1, std.mem.span(s2)) orelse sp1.len;
 }
 
 pub fn strdup(s: [*:0]const u8) callconv(.c) ?[*:0]u8 {
@@ -367,25 +364,27 @@ fn mapWideCodePoints(str: [*]u16, upper: bool) void {
 }
 
 pub fn wcscpy(dst: [*]u16, src: [*]const u16) callconv(.c) [*]u16 {
-    const src_len = wideSpanLen(std.mem.sliceTo(src, 0));
-    @memcpy(dst[0..src_len], src[0..src_len]);
-    dst[src_len] = 0;
+    // sliceTo already stops at the NUL; rescan through wideSpanLen doubled
+    // the scan for every copy.
+    const src_span = std.mem.sliceTo(src, 0);
+    @memcpy(dst[0..src_span.len], src_span);
+    dst[src_span.len] = 0;
     return dst;
 }
 
 pub fn wcsncpy(dst: [*]u16, src: [*]const u16, count: usize) callconv(.c) [*]u16 {
     if (count == 0) return dst;
-    const n = @min(wideSpanLen(std.mem.sliceTo(src, 0)), count);
+    const n = @min(std.mem.sliceTo(src, 0).len, count);
     @memcpy(dst[0..n], src[0..n]);
     if (n < count) @memset(dst[n..count], 0);
     return dst;
 }
 
 pub fn wcscat(dst: [*]u16, src: [*]const u16) callconv(.c) [*]u16 {
-    const dst_len = wideSpanLen(std.mem.sliceTo(dst, 0));
-    const src_len = wideSpanLen(std.mem.sliceTo(src, 0));
-    @memcpy(dst[dst_len..][0..src_len], src[0..src_len]);
-    dst[dst_len + src_len] = 0;
+    const dst_len = std.mem.sliceTo(dst, 0).len;
+    const src_span = std.mem.sliceTo(src, 0);
+    @memcpy(dst[dst_len..][0..src_span.len], src_span);
+    dst[dst_len + src_span.len] = 0;
     return dst;
 }
 
@@ -884,9 +883,14 @@ pub fn strtok(str: ?[*:0]u8, delim: ?[*:0]const u8) callconv(.c) ?[*:0]u8 {
     var s = std.mem.span(s_ptr);
     const d = std.mem.span(d_ptr);
 
+    // 256-bit membership set: the rescans below asked findScalar(d) once
+    // per input byte, making every token O(len * delim.len).
+    var is_delim: [32]u8 = @splat(0);
+    for (d) |c| is_delim[c >> 3] |= @as(u8, 1) << @intCast(c & 7);
+
     // Skip leading delimiters
     var start: usize = 0;
-    while (start < s.len and std.mem.findScalar(u8, d, s[start]) != null) : (start += 1) {}
+    while (start < s.len and (is_delim[s[start] >> 3] >> @intCast(s[start] & 7)) & 1 != 0) : (start += 1) {}
 
     if (start == s.len) {
         strtok_state = null;
@@ -895,7 +899,7 @@ pub fn strtok(str: ?[*:0]u8, delim: ?[*:0]const u8) callconv(.c) ?[*:0]u8 {
 
     // Find next delimiter
     var end = start;
-    while (end < s.len and std.mem.findScalar(u8, d, s[end]) == null) : (end += 1) {}
+    while (end < s.len and (is_delim[s[end] >> 3] >> @intCast(s[end] & 7)) & 1 == 0) : (end += 1) {}
 
     if (end < s.len) {
         s[end] = 0;
