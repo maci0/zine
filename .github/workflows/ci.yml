@@ -253,13 +253,13 @@ jobs:
           mkdir -p .apt-debs
           if [[ ! -f ".apt-debs/$shellcheck_deb" ]]; then
             sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 update
-            apt-get download "shellcheck=$shellcheck_version"
+            apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 download "shellcheck=$shellcheck_version"
             mv "$shellcheck_deb" .apt-debs/
           fi
           printf '%s  %s\n' "$shellcheck_sha512" ".apt-debs/$shellcheck_deb" | sha512sum -c -
           for deb in "${binutils_debs[@]}"; do
             if [[ ! -f ".apt-debs/$deb" ]]; then
-              apt-get download "${deb%%_*}=$binutils_version"
+              apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 download "${deb%%_*}=$binutils_version"
               mv "$deb" .apt-debs/
             fi
           done
