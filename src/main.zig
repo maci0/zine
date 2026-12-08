@@ -501,6 +501,9 @@ pub fn main(init: std.process.Init) !void {
     const is_gui = (subsystem == pe.IMAGE_SUBSYSTEM_WINDOWS_GUI);
     if (is_gui) {
         if (trace.enable_tracing) trace.print("Detected GUI application (subsystem={d})\n", .{subsystem});
+        // GUI subsystem defaults to the web backend; --fltk already selected
+        // above wins, --no-gui below overrides.
+        if (renderer.active_backend == .none) renderer.active_backend = .web_ui;
     } else {
         if (trace.enable_tracing) trace.print("Detected console application (subsystem={d})\n", .{subsystem});
         renderer.active_backend = .none;
@@ -580,7 +583,7 @@ pub fn main(init: std.process.Init) !void {
         exe_name,
         if (use_jit) "jit" else if (use_interpreter) "interpret" else if (platform.is_x86_64) "compat64" else "native",
         @tagName(builtin.mode),
-        if (renderer.active_backend == .none) "off" else "web",
+        @tagName(renderer.active_backend),
         if (renderer.active_backend == .none) "off" else web_url,
         if (trace.enable_tracing and trace.enable_instructions) "all" else if (trace.enable_tracing) "api" else if (trace.enable_instructions) "insn" else "off",
         if (profiler.enabled.load(.acquire)) "on" else "off",

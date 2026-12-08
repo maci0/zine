@@ -24,8 +24,10 @@ pub const Backend = enum {
     none,
 };
 
-/// The currently active rendering backend.
-pub var active_backend: Backend = .web_ui;
+/// The currently active rendering backend. No backend until an entry point
+/// selects one: entry points that never call `init` (WASM, tests) must not
+/// inherit a web server by default.
+pub var active_backend: Backend = .none;
 
 /// Escapes a string for safe embedding in a JSON string value.
 /// Handles quotes, backslashes, newlines, tabs, and control characters.

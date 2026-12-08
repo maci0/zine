@@ -2170,20 +2170,279 @@ pub fn GlobalAddAtomW(lpString: usize) callconv(w32cc.WINAPI) u16 {
     return addGlobalAtom("GlobalAddAtomW", name);
 }
 
+/// The guest computer name both twins report: one source of truth, so a
+/// guest comparing A and W results sees the same machine.
+/// Implementation status: Partially implemented (fixed name, no host lookup)
+pub const computer_name = "ZINE";
+const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+
+/// Identifies the local computer. On too-small buffer (or a null/in-size
+/// probe) reports the required size in characters incl. NUL via
+/// `nSize` and fails, per the Win32 contract.
+pub fn GetComputerNameA(lpBuffer: usize, nSize: *u32) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: GetComputerNameA\n", .{});
+    const required: u32 = computer_name.len + 1;
+    if (lpBuffer == 0 or nSize.* < required) {
+        nSize.* = required;
+        @import("error.zig").SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
+    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpBuffer)));
+    @memcpy(buf[0..computer_name.len], computer_name);
+    buf[computer_name.len] = 0;
+    nSize.* = required;
+    return 1;
+}
+
+/// Wide twin of `GetComputerNameA`, reporting the same name.
+pub fn GetComputerNameW(lpBuffer: usize, nSize: *u32) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: GetComputerNameW\n", .{});
+    const required: u32 = computer_name.len + 1;
+    if (lpBuffer == 0 or nSize.* < required) {
+        nSize.* = required;
+        @import("error.zig").SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
+    const buf = @as([*]u16, @ptrFromInt(trace.addr(lpBuffer)));
+    for (computer_name, 0..) |c, i| buf[i] = c;
+    buf[computer_name.len] = 0;
+    nSize.* = required;
+    return 1;
+}
+
+/// Wide twin of `SetEnvironmentVariableA`: narrows name/value through the
+/// A twin's store, so a variable set through either entry reads back
+/// through both. A null value deletes.
+pub fn SetEnvironmentVariableW(lpName: usize, lpValue: usize) callconv(w32cc.WINAPI) i32 {
+    if (lpName == 0) return 0;
+    const name_w = trace.c_span_w(lpName);
+    if (name_w.len == 0) return 0;
+    var name_buf: [512]u8 = undefined;
+    const name = ansi.narrowWide(name_w, &name_buf);
+    // Copy before the value conversion reuses any shared scratch: narrowWide
+    // writes into name_buf, and SetEnvironmentVariableA reads name first.
+    var name_copy: [512]u8 = undefined;
+    const name_len = @min(name.len, name_copy.len);
+    @memcpy(name_copy[0..name_len], name[0..name_len]);
+    name_copy[name_len] = 0;
+    if (lpValue == 0) {
+        return SetEnvironmentVariableA(@intFromPtr(&name_copy), 0);
+    }
+    var value_buf: [1024]u8 = undefined;
+    const value = ansi.narrowWide(trace.c_span_w(lpValue), &value_buf);
+    var value_copy: [1024]u8 = undefined;
+    const value_len = @min(value.len, value_copy.len);
+    @memcpy(value_copy[0..value_len], value[0..value_len]);
+    value_copy[value_len] = 0;
+    return SetEnvironmentVariableA(@intFromPtr(&name_copy), @intFromPtr(&value_copy));
+}
+
+/// Expands every `%NAME%` in `src` through the guest environment (guest
+/// overrides, then the inherited block; an unknown name stays literal),
+/// appending to `out`. An unterminated `%` stays literal, as does `%%`.
+/// Returns false only on allocation failure.
+fn expandEnvironmentInto(alloc: std.mem.Allocator, src: []const u8, out: *std.ArrayList(u8)) bool {
+    var i: usize = 0;
+    while (i < src.len) {
+        if (src[i] != '%') {
+            out.append(alloc, src[i]) catch return false;
+            i += 1;
+            continue;
+        }
+        const end = std.mem.indexOfScalarPos(u8, src, i + 1, '%') orelse {
+            out.appendSlice(alloc, src[i..]) catch return false;
+            return true;
+        };
+        if (end == i + 1) {
+            out.appendSlice(alloc, "%%") catch return false;
+            i = end + 1;
+            continue;
+        }
+        const name = src[i + 1 .. end];
+        if (getEnvValue(name)) |lookup| {
+            defer std.heap.page_allocator.free(lookup.value);
+            out.appendSlice(alloc, lookup.value) catch return false;
+        } else {
+            out.appendSlice(alloc, src[i .. end + 1]) catch return false;
+        }
+        i = end + 1;
+    }
+    return true;
+}
+
+/// Copies `expanded` (narrow) chars into a guest narrow buffer, returning
+/// the required size incl. NUL. Writes only when the buffer holds the
+/// whole string plus NUL; a null/short buffer just reports the size.
+fn copyExpandedA(expanded: []const u8, lpDst: usize, nSize: u32) u32 {
+    if (lpDst != 0 and @as(usize, nSize) > expanded.len) {
+        const dst = @as([*]u8, @ptrFromInt(trace.addr(lpDst)));
+        @memcpy(dst[0..expanded.len], expanded);
+        dst[expanded.len] = 0;
+    }
+    return @intCast(expanded.len + 1);
+}
+
 /// ExpandEnvironmentStringsA — expands %VARIABLE% references in a string.
+/// The return value is the required size incl. NUL (WIN32: the full
+/// expanded length, or 0 with ERROR_INVALID_PARAMETER for a null source).
+/// Implementation status: Partially implemented (unknown names stay literal;
+/// an allocation failure returns 0)
 pub fn ExpandEnvironmentStringsA(lpSrc: usize, lpDst: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
-    if (lpSrc == 0) return 0;
+    if (lpSrc == 0) {
+        @import("error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
+        return 0;
+    }
     const src = trace.c_span(lpSrc);
     if (trace.enable_tracing) trace.print("KERNEL32: ExpandEnvironmentStringsA('{s}')\n", .{src});
 
-    // Simple passthrough — copy src to dst without expansion
-    const copy_len = @min(src.len, if (nSize > 0) nSize - 1 else 0);
-    if (lpDst != 0 and copy_len > 0) {
-        const dst = @as([*]u8, @ptrFromInt(lpDst));
-        for (0..copy_len) |i| dst[i] = src[i];
-        dst[copy_len] = 0;
+    var expanded: std.ArrayList(u8) = .empty;
+    defer expanded.deinit(std.heap.page_allocator);
+    if (!expandEnvironmentInto(std.heap.page_allocator, src, &expanded)) return 0;
+    return copyExpandedA(expanded.items, lpDst, nSize);
+}
+
+/// Wide twin of `ExpandEnvironmentStringsA`: expands in the narrow store,
+/// then widens. The return value is the required size in WCHARs incl. NUL.
+pub fn ExpandEnvironmentStringsW(lpSrc: usize, lpDst: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
+    if (lpSrc == 0) {
+        @import("error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
+        return 0;
     }
-    return @intCast(src.len + 1);
+    const src_w = trace.c_span_w(lpSrc);
+    var narrow_src: [2048]u8 = undefined;
+    const src = ansi.narrowWide(src_w, &narrow_src);
+    var expanded: std.ArrayList(u8) = .empty;
+    defer expanded.deinit(std.heap.page_allocator);
+    if (!expandEnvironmentInto(std.heap.page_allocator, src, &expanded)) return 0;
+    // Widen through UTF-8-aware conversion so a CP1252 value byte does not
+    // widen as one code unit per byte for values above 0x7F differently
+    // from GetEnvironmentVariableW (which widens byte-by-byte): values here
+    // reached the store as CP1252 bytes, so decode CP1252 to code points.
+    var wide_buf: [2048]u16 = undefined;
+    var wide_len: usize = 0;
+    for (expanded.items) |b| {
+        if (wide_len >= wide_buf.len) break;
+        wide_buf[wide_len] = @intCast(ansi.byteToCodepoint(b));
+        wide_len += 1;
+    }
+    const wide = wide_buf[0..wide_len];
+    if (lpDst != 0 and @as(usize, nSize) > wide.len) {
+        const dst = @as([*]u16, @ptrFromInt(trace.addr(lpDst)));
+        @memcpy(dst[0..wide.len], wide);
+        dst[wide.len] = 0;
+    }
+    return @intCast(wide.len + 1);
+}
+
+test "GetComputerNameA/W report the same name and size contract" {
+    var buf_a: [16]u8 = @splat(0);
+    var size_a: u32 = @intCast(buf_a.len);
+    try std.testing.expectEqual(@as(i32, 1), GetComputerNameA(@intFromPtr(&buf_a), &size_a));
+    try std.testing.expectEqualStrings(computer_name, std.mem.span(@as([*:0]u8, @ptrCast(&buf_a))));
+    try std.testing.expectEqual(@as(u32, @intCast(computer_name.len + 1)), size_a);
+
+    var buf_w: [16]u16 = @splat(0);
+    var size_w: u32 = @intCast(buf_w.len);
+    try std.testing.expectEqual(@as(i32, 1), GetComputerNameW(@intFromPtr(&buf_w), &size_w));
+    try std.testing.expectEqual(@as(u32, @intCast(computer_name.len + 1)), size_w);
+    for (computer_name, 0..) |c, i| try std.testing.expectEqual(@as(u16, c), buf_w[i]);
+    try std.testing.expectEqual(@as(u16, 0), buf_w[computer_name.len]);
+
+    // Too-small and null-buffer probes report the required size and fail.
+    var small: u32 = 2;
+    try std.testing.expectEqual(@as(i32, 0), GetComputerNameA(@intFromPtr(&buf_a), &small));
+    try std.testing.expectEqual(@as(u32, @intCast(computer_name.len + 1)), small);
+    try std.testing.expectEqual(@as(i32, 0), GetComputerNameW(0, &small));
+    try std.testing.expectEqual(@as(u32, @intCast(computer_name.len + 1)), small);
+}
+
+test "ExpandEnvironmentStringsA expands guest vars and keeps unknowns literal" {
+    const msvcrt = @import("../msvcrt.zig");
+    const saved_vars = msvcrt.msvcrt_env_vars;
+    const saved_envp = msvcrt.global_envp;
+    var empty_envp: [1]?[*:0]const u8 = .{null};
+    msvcrt.msvcrt_env_vars = .empty;
+    msvcrt.global_envp = &empty_envp;
+    defer {
+        for (msvcrt.msvcrt_env_vars.items) |entry| {
+            if (entry.key.len > 0) std.heap.page_allocator.free(entry.key);
+            if (entry.val.len > 0) std.heap.page_allocator.free(entry.val);
+        }
+        msvcrt.msvcrt_env_vars.deinit(std.heap.page_allocator);
+        msvcrt.msvcrt_env_vars = saved_vars;
+        msvcrt.global_envp = saved_envp;
+    }
+    const name: [*:0]const u8 = "ZINE_EXPAND_TEST_VAR";
+    const value: [*:0]const u8 = "world";
+    _ = SetEnvironmentVariableA(@intFromPtr(name), @intFromPtr(value));
+
+    const src: [*:0]const u8 = "hello %ZINE_EXPAND_TEST_VAR% %NO_SUCH_ZINE_VAR% end%";
+    var dst: [128]u8 = @splat(0);
+    const required = ExpandEnvironmentStringsA(@intFromPtr(src), @intFromPtr(&dst), @intCast(dst.len));
+    const expected = "hello world %NO_SUCH_ZINE_VAR% end%";
+    try std.testing.expectEqual(@as(u32, @intCast(expected.len + 1)), required);
+    try std.testing.expectEqualStrings(expected, std.mem.span(@as([*:0]u8, @ptrCast(&dst))));
+
+    // Size probe (null dst) reports the same required size without writing.
+    try std.testing.expectEqual(required, ExpandEnvironmentStringsA(@intFromPtr(src), 0, 0));
+    // Null source fails.
+    try std.testing.expectEqual(@as(u32, 0), ExpandEnvironmentStringsA(0, @intFromPtr(&dst), @intCast(dst.len)));
+    _ = SetEnvironmentVariableA(@intFromPtr(name), 0);
+}
+
+test "ExpandEnvironmentStringsW widens the A expansion" {
+    const msvcrt = @import("../msvcrt.zig");
+    const saved_vars = msvcrt.msvcrt_env_vars;
+    const saved_envp = msvcrt.global_envp;
+    var empty_envp: [1]?[*:0]const u8 = .{null};
+    msvcrt.msvcrt_env_vars = .empty;
+    msvcrt.global_envp = &empty_envp;
+    defer {
+        for (msvcrt.msvcrt_env_vars.items) |entry| {
+            if (entry.key.len > 0) std.heap.page_allocator.free(entry.key);
+            if (entry.val.len > 0) std.heap.page_allocator.free(entry.val);
+        }
+        msvcrt.msvcrt_env_vars.deinit(std.heap.page_allocator);
+        msvcrt.msvcrt_env_vars = saved_vars;
+        msvcrt.global_envp = saved_envp;
+    }
+    const name: [*:0]const u8 = "ZINE_EXPAND_TEST_VAR";
+    const value: [*:0]const u8 = "world";
+    _ = SetEnvironmentVariableA(@intFromPtr(name), @intFromPtr(value));
+
+    const src_w = [_]u16{ '%', 'Z', 'I', 'N', 'E', '_', 'E', 'X', 'P', 'A', 'N', 'D', '_', 'T', 'E', 'S', 'T', '_', 'V', 'A', 'R', '%', 0 };
+    var dst_w: [64]u16 = @splat(0);
+    const required = ExpandEnvironmentStringsW(@intFromPtr(&src_w), @intFromPtr(&dst_w), @intCast(dst_w.len));
+    try std.testing.expectEqual(@as(u32, 6), required);
+    try std.testing.expectEqual(@as(u16, 'w'), dst_w[0]);
+    try std.testing.expectEqual(@as(u16, 0), dst_w[5]);
+    _ = SetEnvironmentVariableA(@intFromPtr(name), 0);
+}
+
+test "SetEnvironmentVariableW shares the A store" {
+    const msvcrt = @import("../msvcrt.zig");
+    const saved_vars = msvcrt.msvcrt_env_vars;
+    const saved_envp = msvcrt.global_envp;
+    var empty_envp: [1]?[*:0]const u8 = .{null};
+    msvcrt.msvcrt_env_vars = .empty;
+    msvcrt.global_envp = &empty_envp;
+    defer {
+        for (msvcrt.msvcrt_env_vars.items) |entry| {
+            if (entry.key.len > 0) std.heap.page_allocator.free(entry.key);
+            if (entry.val.len > 0) std.heap.page_allocator.free(entry.val);
+        }
+        msvcrt.msvcrt_env_vars.deinit(std.heap.page_allocator);
+        msvcrt.msvcrt_env_vars = saved_vars;
+        msvcrt.global_envp = saved_envp;
+    }
+    const name_w = [_]u16{ 'Z', 'I', 'N', 'E', '_', 'W', '_', 'S', 'E', 'T', '_', 'V', 'A', 'R', 0 };
+    const value_w = [_]u16{ 'v', 'a', 'l', 0 };
+    try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableW(@intFromPtr(&name_w), @intFromPtr(&value_w)));
+    var out: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("val", envValueForTest("ZINE_W_SET_VAR", &out));
+    // Deleting through W deletes through A too.
+    try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableW(@intFromPtr(&name_w), 0));
+    try std.testing.expect(getEnvValue("ZINE_W_SET_VAR") == null);
 }
 
 // -------------------------------------------------------------------------
