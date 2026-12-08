@@ -77,10 +77,18 @@ pub fn CoTaskMemAlloc(cb: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
 
-/// Implementation status: Stub
+/// Frees a block from CoTaskMemAlloc back to the shared heap's free list.
+/// The guest hands back the VA CoTaskMemAlloc returned (which the thunk
+/// reverse-translated from the host pointer on WASM), so translate it with
+/// trace.addr before raw_free reads its size header. Without this every
+/// CoTaskMemAlloc/CoTaskMemFree cycle (shell/PIDl and string APIs do this
+/// per call) advances the bump cursor by the block size forever. A null or
+/// foreign pointer is ignored by raw_free's header bounds check.
+/// Implementation status: Partially implemented
 pub fn stub_CoTaskMemFree(pv: usize) callconv(w32cc.WINAPI) void {
-    _ = pv;
-    if (trace.enable_tracing) trace.print("OLE32: CoTaskMemFree\n", .{});
+    if (trace.enable_tracing) trace.print("OLE32: CoTaskMemFree({x})\n", .{pv});
+    if (pv == 0) return;
+    shared.raw_free(@ptrFromInt(trace.addr(pv)));
 }
 
 /// Implementation status: No-op fallback
@@ -93,10 +101,19 @@ pub fn stub_DoDragDrop(pDataObj: usize, pDropSource: usize, dwOKEffects: u32, pd
     return @as(i32, @bitCast(@as(u32, 0x80004001))); // E_NOTIMPL
 }
 
+/// Frees a BSTR from SysAllocStringLen back to the shared heap: the block
+/// starts 4 bytes before the string (its byte-length prefix) behind
+/// raw_alloc's 8-byte size header, so free from there. The guest passes the
+/// VA SysAllocStringLen returned; trace.addr maps it to the host pointer
+/// raw_alloc handed out. Without this every SysAllocString/SysFreeString
+/// cycle (per-call in COM/VARIANT churn) leaks the string forever.
 /// Implementation status: Partially implemented
 pub fn SysFreeString(bstrString: usize) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("OLEAUT32: SysFreeString(0x{X})\n", .{bstrString});
-    // Bump allocator doesn't support freeing; memory is reclaimed at exit
+    if (bstrString == 0) return;
+    const host = trace.addr(bstrString);
+    if (host < 12) return;
+    shared.raw_free(@ptrFromInt(host - 4));
 }
 
 /// SysAllocStringLen — allocate a BSTR (length-prefixed wide string)
@@ -120,11 +137,21 @@ fn allocateBstr(source: ?[*]const u16, len: u32) ?[*]u16 {
     return result;
 }
 
-/// Implementation status: Partially implemented (replaces the string; bump storage is reclaimed at exit).
+/// Implementation status: Partially implemented (reallocates, freeing the replaced string)
 pub fn SysReAllocStringLen(destination: *?[*]u16, source: ?[*]const u16, len: u32) callconv(w32cc.WINAPI) i32 {
     trace.print("OLEAUT32: SysReAllocStringLen(len={d})\n", .{len});
     const replacement = allocateBstr(source, len) orelse return 0;
+    const old = destination.*;
     destination.* = replacement;
+    // The old BSTR is replaced even when the new content aliases it (the
+    // copy above already ran, from the old block, into the new one). Free
+    // its block — length prefix at -4 behind raw_alloc's header — or every
+    // realloc leaks one string. Heap pointers here are host pointers
+    // (typed-pointer dispatch), so no guest translation applies.
+    if (old) |old_ptr| {
+        const old_host = @intFromPtr(old_ptr);
+        if (old_host >= 12) shared.raw_free(@ptrFromInt(old_host - 4));
+    }
     return 1;
 }
 
@@ -211,4 +238,24 @@ test "CoCreateGuid draws from the seeded guest stream" {
     try testing.expectEqual(@as(i32, 0), stub_CoCreateGuid(@intFromPtr(&replay_buf)));
     try testing.expectEqualSlices(u8, &first, &replay_buf);
     try testing.expectEqual(@as(i32, @bitCast(@as(u32, 0x80070057))), stub_CoCreateGuid(0));
+}
+
+test "CoTaskMemFree and SysFreeString return blocks for reuse" {
+    if (@import("../../x86/memory.zig").guest_memory != null) return error.SkipZigTest;
+    const a = CoTaskMemAlloc(24);
+    if (a == 0) return error.OutOfMemory;
+    @memcpy(@as([*]u8, @ptrFromInt(a))[0..4], "data");
+    stub_CoTaskMemFree(a);
+    const b = CoTaskMemAlloc(24);
+    if (b == 0) return error.OutOfMemory;
+    try std.testing.expectEqual(a, b);
+    stub_CoTaskMemFree(b);
+
+    var input = [_]u16{ 'h', 'i', 0 };
+    const first = SysAllocStringLen(@intFromPtr(&input), 2);
+    try std.testing.expect(first != 0);
+    SysFreeString(first);
+    const second = SysAllocStringLen(@intFromPtr(&input), 2);
+    try std.testing.expectEqual(first, second);
+    SysFreeString(second);
 }
