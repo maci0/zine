@@ -52,6 +52,7 @@ promise between versions, so a breaking change takes the next minor.
 
 - Native-call dispatch reads the 16-dword guest argument block with one address translation instead of sixteen per-dword bounds checks (`GuestMemory.readDwords`), and the nanosecond monotonic-clock readings (`monoNanoTimestamp`, `hostMonoNanoTimestamp`) use a raw `clock_gettime` on Linux like the millisecond form already did, instead of per-thread-TLS `std.Io.Timestamp.now` on the RDTSC/timer path. No guest-visible behavior changes.
 - The web UI's embedded stylesheet and script now also drop their line-leading indentation at embed time, after the existing comment stripping, so a first visit transfers about 35 KiB of gzip instead of about 41 KiB; the sources on disk keep their indentation, and no guest-visible behavior changes.
+- The web UI reserves its opening layout before any script runs: the guest canvas carries `640x480` width/height attributes (overwritten by `set_resolution` when the guest reports its real size) instead of the 300x150 default, so the main window opens at guest size rather than jumping there when the socket connects, and the taskbar clock floors its box at the populated 66x21 instead of growing from 18x6 when the first time lands.
 
 #### Fixed
 

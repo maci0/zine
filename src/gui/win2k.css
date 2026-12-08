@@ -1018,6 +1018,12 @@ button.taskbar-window-btn,
     border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
     padding: 2px 8px;
     font-size: 11px;
+    /* Reserve the populated box (a clock string plus padding and border)
+       so the tray does not jump when app.js writes the first time: an
+       empty clock is padding and border only, 18x6 against 66x21 filled.
+       Longer locales still grow the box; this only floors it. */
+    min-width: 66px;
+    min-height: 21px;
 }
 
 /* ===================================================================
