@@ -676,10 +676,13 @@ fn execUnaryFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, op: Unary
         .pF3 => { // SS
             const f: f32 = @bitCast(readXmm32(cpu, insn, 1));
             var r = cpu.getXmmF32(dst);
+            // Plain IEEE division: rcp/rsqrt of +/-0 is +/-Inf on hardware
+            // (sign preserved), never 0; a zero branch here turned it into a
+            // finite 0 a guest's comparisons then treat as a real value.
             r[0] = switch (op) {
                 .sqrt => @sqrt(f),
-                .rsqrt => if (f != 0) 1.0 / @sqrt(f) else 0,
-                .rcp => if (f != 0) 1.0 / f else 0,
+                .rsqrt => 1.0 / @sqrt(f),
+                .rcp => 1.0 / f,
             };
             cpu.setXmmF32(dst, r);
         },
@@ -688,8 +691,8 @@ fn execUnaryFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, op: Unary
             var r = cpu.getXmmF64(dst);
             r[0] = switch (op) {
                 .sqrt => @sqrt(f),
-                .rsqrt => if (f != 0) 1.0 / @sqrt(f) else 0,
-                .rcp => if (f != 0) 1.0 / f else 0,
+                .rsqrt => 1.0 / @sqrt(f),
+                .rcp => 1.0 / f,
             };
             cpu.setXmmF64(dst, r);
         },
@@ -698,8 +701,8 @@ fn execUnaryFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, op: Unary
             var r: [2]f64 = undefined;
             for (0..2) |i| r[i] = switch (op) {
                 .sqrt => @sqrt(src[i]),
-                .rsqrt => if (src[i] != 0) 1.0 / @sqrt(src[i]) else 0,
-                .rcp => if (src[i] != 0) 1.0 / src[i] else 0,
+                .rsqrt => 1.0 / @sqrt(src[i]),
+                .rcp => 1.0 / src[i],
             };
             cpu.setXmmF64(dst, r);
         },
@@ -708,8 +711,8 @@ fn execUnaryFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, op: Unary
             var r: [4]f32 = undefined;
             for (0..4) |i| r[i] = switch (op) {
                 .sqrt => @sqrt(src[i]),
-                .rsqrt => if (src[i] != 0) 1.0 / @sqrt(src[i]) else 0,
-                .rcp => if (src[i] != 0) 1.0 / src[i] else 0,
+                .rsqrt => 1.0 / @sqrt(src[i]),
+                .rcp => 1.0 / src[i],
             };
             cpu.setXmmF32(dst, r);
         },
@@ -753,7 +756,7 @@ fn applyBinOp(comptime T: type, a: T, b: T, op: BinOp) T {
         .add => a + b,
         .sub => a - b,
         .mul => a * b,
-        .div => if (b != 0) a / b else 0,
+        .div => a / b,
         .min => @min(a, b),
         .max => @max(a, b),
     };
@@ -1277,13 +1280,17 @@ test "floatToI32: NaN and out-of-range yield integer indefinite" {
     try testing.expectEqual(indefinite, floatToI32(f32, 0b11, 3e9));
 }
 
-test "applyBinOp: division by zero yields zero, not IEEE exception values" {
-    try testing.expectEqual(@as(f32, 0), applyBinOp(f32, 5.0, 0.0, .div));
-    try testing.expectEqual(@as(f64, 0), applyBinOp(f64, -5.0, 0.0, .div));
+test "applyBinOp: division by zero follows IEEE, not zero" {
+    // Hardware DIVPS/DIVPD: x/+0 is +/-Inf (sign of x), 0/0 is NaN. A guest
+    // branching on `result == HUGE_VAL` or an infinity check never fires on
+    // a fabricated 0, and a later reciprocal reads 0 as a real value.
+    try testing.expectEqual(std.math.inf(f32), applyBinOp(f32, 5.0, 0.0, .div));
+    try testing.expectEqual(-std.math.inf(f64), applyBinOp(f64, -5.0, 0.0, .div));
     try testing.expectEqual(@as(f32, 2.5), applyBinOp(f32, 5.0, 2.0, .div));
+    try testing.expect(std.math.isNan(applyBinOp(f32, 0.0, 0.0, .div)));
 }
 
-test "execUnaryFloat: reciprocal of zero yields zero, not IEEE inf" {
+test "execUnaryFloat: reciprocal of zero is IEEE infinity, not zero" {
     var cpu = Cpu{ .memory = undefined };
     var mem: [64]u8 = @splat(0);
     cpu.memory = .{ .base = &mem };
@@ -1301,20 +1308,20 @@ test "execUnaryFloat: reciprocal of zero yields zero, not IEEE inf" {
         .op1_reg = 1,
     };
     cpu.xmm[1] = @bitCast(@as(u128, 0)); // all-zero source: +0.0 in every lane
-    // The destination is written in full, so seeding it proves the zeros come
-    // from the zero branch rather than from a register that was never touched.
+    // The destination is written in full, so seeding it proves the
+    // infinities come from the division rather than a register never touched.
     cpu.xmm[0] = @bitCast([4]f32{ std.math.nan(f32), 1.0, 2.0, 3.0 });
     execUnaryFloat(&cpu, insn, .none, .rcp);
     const r: [4]f32 = @bitCast(cpu.xmm[0]);
-    for (r) |lane| try testing.expectEqual(@as(f32, 0), lane);
+    for (r) |lane| try testing.expectEqual(std.math.inf(f32), lane);
     execUnaryFloat(&cpu, insn, .none, .rsqrt);
     const q: [4]f32 = @bitCast(cpu.xmm[0]);
-    for (q) |lane| try testing.expectEqual(@as(f32, 0), lane);
+    for (q) |lane| try testing.expectEqual(std.math.inf(f32), lane);
 }
 
 test "execUnaryFloat SD and PD: scalar lanes and untouched lanes" {
-    // SD: only lane 0 of the f64 pair changes; rcp/rsqrt of -0 and +0 lanes
-    // must not come out as IEEE inf (the guest contract tested above for PS).
+    // SD: only lane 0 of the f64 pair changes; rcp/rsqrt of -0 is -Inf
+    // (sign preserved), matching hardware.
     var cpu = Cpu{ .memory = undefined };
     var mem: [64]u8 = @splat(0);
     cpu.memory = .{ .base = &mem };
@@ -1332,11 +1339,11 @@ test "execUnaryFloat SD and PD: scalar lanes and untouched lanes" {
     cpu.xmm[0] = @bitCast([2]f64{ 9.0, 7.0 });
     execUnaryFloat(&cpu, insn, .pF2, .rcp);
     var r: [2]f64 = @bitCast(cpu.xmm[0]);
-    try testing.expectEqual(@as(f64, 0), r[0]);
+    try testing.expectEqual(-std.math.inf(f64), r[0]);
     try testing.expectEqual(@as(f64, 7.0), r[1]); // high lane untouched
     execUnaryFloat(&cpu, insn, .pF2, .rsqrt);
     r = @bitCast(cpu.xmm[0]);
-    try testing.expectEqual(@as(f64, 0), r[0]);
+    try testing.expectEqual(-std.math.inf(f64), r[0]);
     try testing.expectEqual(@as(f64, 7.0), r[1]);
 
     // PD: lane 0 = 4 (rcp 0.25, rsqrt 0.5), lane 1 = -0.25 (rcp -4, rsqrt NaN).
@@ -1370,7 +1377,7 @@ test "execUnaryFloat SS: scalar lane only, high lanes untouched" {
     cpu.xmm[0] = @bitCast([4]f32{ 9.0, 7.0, 5.0, 3.0 });
     execUnaryFloat(&cpu, insn, .pF3, .rcp);
     const r: [4]f32 = @bitCast(cpu.xmm[0]);
-    try testing.expectEqual(@as(f32, 0), r[0]);
+    try testing.expectEqual(std.math.inf(f32), r[0]);
     try testing.expectEqual(@as(f32, 7.0), r[1]);
     try testing.expectEqual(@as(f32, 5.0), r[2]);
     try testing.expectEqual(@as(f32, 3.0), r[3]);

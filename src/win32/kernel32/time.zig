@@ -89,7 +89,10 @@ pub fn GetLocalTime(lpSystemTime: usize) callconv(w32cc.WINAPI) void {
     // built on top of them.
     if (lpSystemTime == 0) return;
     const st = @as(*w32.SYSTEMTIME, @ptrFromInt(lpSystemTime));
-    const ms = runtime.milliTimestamp();
+    // A virtual clock can name years SYSTEMTIME's u16 cannot hold; clamp to
+    // the representable span instead of trapping the @intCast below (debug)
+    // or wrapping into a wrong year (release).
+    const ms = std.math.clamp(runtime.milliTimestamp(), minSystemTimeMs, maxSystemTimeMs);
     // Floor split: ms=-1 is 1969-12-31 23:59:59.999, not the epoch. Clamping
     // negative ms to 0 lost the whole pre-epoch date while the millisecond
     // field claimed a floor split.
@@ -109,6 +112,12 @@ pub fn GetLocalTime(lpSystemTime: usize) callconv(w32cc.WINAPI) void {
 
 /// Seconds between the FILETIME epoch (1601-01-01) and the Unix epoch.
 const filetime_epoch_offset_secs: i128 = 11644473600;
+
+/// Millisecond bounds of the span SYSTEMTIME can name (years 1601..=30827),
+/// the same span SystemTimeToFileTime accepts, so GetLocalTime's fields
+/// always fit their u16 destinations for any clock reading.
+const minSystemTimeMs: i64 = @intCast(civil_time.daysFromCivil(1601, 1, 1) * 86_400_000);
+const maxSystemTimeMs: i64 = @intCast((civil_time.daysFromCivil(30827, 12, 31) * 86_400 + 86_399) * 1000 + 999);
 
 /// Convert Unix nanoseconds to a FILETIME tick count (100ns since 1601-01-01).
 /// FILETIME is unsigned: a host clock set before the Unix epoch produces a
@@ -583,4 +592,19 @@ test "GetLocalTime and GetSystemTime agree (UTC guest clock policy)" {
     const diff = if (lu > su) lu - su else su - lu;
     try testing.expect(diff <= 2 * 10_000_000);
     try testing.expect(local.wMilliseconds < 1000);
+}
+
+test "GetLocalTime clamps a far-future virtual clock into SYSTEMTIME range" {
+    // A virtual clock past year 30827 (or before 1601) must not trap the
+    // u16 year cast: the reading saturates at the representable edge.
+    var clock = runtime.VirtualClock{ .now_ns = std.math.maxInt(i64) * 1000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+
+    var st: w32.SYSTEMTIME = .{};
+    GetLocalTime(@intFromPtr(&st));
+    try testing.expectEqual(@as(u16, 30827), st.wYear);
+    try testing.expectEqual(@as(u16, 12), st.wMonth);
+    try testing.expectEqual(@as(u16, 31), st.wDay);
+    try testing.expectEqual(@as(u16, 999), st.wMilliseconds);
 }

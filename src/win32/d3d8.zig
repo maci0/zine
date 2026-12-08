@@ -842,6 +842,10 @@ fn resource_LockRect(this: *D3D8Resource, Level: u32, locked: *align(1) w32.D3DL
     if (rows == 0 or owner.width == 0) return @bitCast(w32.D3DERR_INVALIDCALL);
     const pitch = desc[4] / rows;
     if (pitch > std.math.maxInt(i32)) return @bitCast(w32.D3DERR_INVALIDCALL);
+    // Uncompressed bytes-per-pixel is derived from the pitch below; a pitch
+    // narrower than the row width truncates to 0 and would silently drop
+    // the x term from every rect offset.
+    if (!compressed and pitch / owner.width == 0) return @bitCast(w32.D3DERR_INVALIDCALL);
     var offset: usize = 0;
     if (rect) |r| {
         if (r.left < 0 or r.top < 0 or r.right <= r.left or r.bottom <= r.top or r.right > owner.width or r.bottom > owner.height)
@@ -1175,4 +1179,17 @@ test "D3D8 surface locks share texture storage without overwriting buffers" {
     // buffer length, so the pointer would start past the allocation.
     const past = w32.RECT{ .left = 0, .top = 4, .right = 1, .bottom = 4 };
     try std.testing.expect(surface_LockRect(surface.?, &locked, &past, 0) < 0);
+}
+
+test "D3D8 LockRect derives bytes-per-pixel from pitch without truncation" {
+    // 8x4 A8R8G8B8: pitch 32, width 8, so bpp is exactly 4 and a rect at
+    // (2,1) lands at 1*32 + 2*4 = 40. A pitch/width truncation to 0 would
+    // drop the x term and hand back offset 32.
+    var texture = D3D8Resource{ .lpVtbl = &texture_vtbl, .width = 8, .height = 4, .format = 21 };
+    var locked: w32.D3DLOCKED_RECT = undefined;
+    try std.testing.expectEqual(@as(i32, 0), resource_LockRect(&texture, 0, &locked, null, 0));
+    const data_base = @intFromPtr(texture.data.?);
+    const rect = w32.RECT{ .left = 2, .top = 1, .right = 4, .bottom = 3 };
+    try std.testing.expectEqual(@as(i32, 0), resource_LockRect(&texture, 0, &locked, &rect, 0));
+    try std.testing.expectEqual(@as(u32, @intCast(@import("../x86/memory.zig").hostToGuest(data_base + 40))), locked.pBits);
 }
