@@ -31,6 +31,7 @@ comptime {
     // Loader tests
     _ = @import("loader/json_utils.zig");
     _ = @import("loader/menu_parser.zig");
+    _ = @import("loader/dialog_parser.zig");
     _ = @import("loader/module.zig");
     _ = @import("loader/registry.zig");
     _ = @import("loader/loader.zig");

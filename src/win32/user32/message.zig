@@ -183,19 +183,15 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
 pub fn postMessageTo(hwnd: usize, msg_id: u32, wParam: usize, lParam: isize) void {
     user32.pending_command_mutex.lock();
     defer user32.pending_command_mutex.unlock();
-    const next_head = (user32.pending_messages_head + 1) % user32.pending_messages.len;
-    if (next_head != user32.pending_messages_tail) {
-        user32.pending_messages[user32.pending_messages_head] = .{
-            .hwnd = @intCast(hwnd),
-            .message = msg_id,
-            .wParam = @intCast(wParam),
-            .lParam = @intCast(lParam),
-            .time = user32.msgTime(),
-            .pt_x = 0,
-            .pt_y = 0,
-        };
-        user32.pending_messages_head = next_head;
-    }
+    _ = user32.enqueuePendingMessage(.{
+        .hwnd = @intCast(hwnd),
+        .message = msg_id,
+        .wParam = @intCast(wParam),
+        .lParam = @intCast(lParam),
+        .time = user32.msgTime(),
+        .pt_x = 0,
+        .pt_y = 0,
+    });
 }
 
 /// TranslateMessage: converts WM_KEYDOWN/WM_SYSKEYDOWN into WM_CHAR/
@@ -376,19 +372,15 @@ pub fn PostMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
     // Queue the message in the pending messages ring buffer
     user32.pending_command_mutex.lock();
     defer user32.pending_command_mutex.unlock();
-    const next_head = (user32.pending_messages_head + 1) % user32.pending_messages.len;
-    if (next_head != user32.pending_messages_tail) {
-        user32.pending_messages[user32.pending_messages_head] = .{
-            .hwnd = @intCast(if (hWnd == 0) user32.global_hwnd else hWnd),
-            .message = Msg,
-            .wParam = @intCast(wParam),
-            .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),
-            .time = user32.msgTime(),
-            .pt_x = 0,
-            .pt_y = 0,
-        };
-        user32.pending_messages_head = next_head;
-    }
+    _ = user32.enqueuePendingMessage(.{
+        .hwnd = @intCast(if (hWnd == 0) user32.global_hwnd else hWnd),
+        .message = Msg,
+        .wParam = @intCast(wParam),
+        .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),
+        .time = user32.msgTime(),
+        .pt_x = 0,
+        .pt_y = 0,
+    });
     return 1;
 }
 
@@ -397,19 +389,15 @@ pub fn PostQuitMessage(nExitCode: i32) callconv(w32cc.WINAPI) void {
     // Queue WM_QUIT in the message queue to allow cleanup
     user32.pending_command_mutex.lock();
     defer user32.pending_command_mutex.unlock();
-    const next_head = (user32.pending_messages_head + 1) % user32.pending_messages.len;
-    if (next_head != user32.pending_messages_tail) {
-        user32.pending_messages[user32.pending_messages_head] = .{
-            .hwnd = @intCast(user32.global_hwnd),
-            .message = w32.WM_QUIT,
-            .wParam = @intCast(@as(u32, @bitCast(nExitCode))),
-            .lParam = 0,
-            .time = user32.msgTime(),
-            .pt_x = 0,
-            .pt_y = 0,
-        };
-        user32.pending_messages_head = next_head;
-    }
+    _ = user32.enqueuePendingMessage(.{
+        .hwnd = @intCast(user32.global_hwnd),
+        .message = w32.WM_QUIT,
+        .wParam = @intCast(@as(u32, @bitCast(nExitCode))),
+        .lParam = 0,
+        .time = user32.msgTime(),
+        .pt_x = 0,
+        .pt_y = 0,
+    });
 }
 
 pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
@@ -695,13 +683,13 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             return 0;
         },
         WM_USER + 95 => { // EM_GETTEXTLENGTHEX: lParam = GETTEXTLENGTHEX* {flags, codepage}
+            // GTL_NUMCHARS (8) / GTL_NUMBYTES (16): plain count; otherwise
+            // includes the NUL terminator (like WM_GETTEXTLENGTH). A null
+            // lParam has no flags to read, so it takes the plain-count arm.
             if (lParam != 0) {
                 const gl: [*]const u8 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
                 const flags = @as(*align(1) const u32, @ptrCast(gl + 0)).*;
-                // GTL_NUMCHARS (8) / GTL_NUMBYTES (16): plain count; otherwise
-                // includes the NUL terminator (like WM_GETTEXTLENGTH).
                 if ((flags & 0x18) != 0) return @intCast(renderer.editTextLen());
-                return @intCast(renderer.editTextLen() + 1);
             }
             return @intCast(renderer.editTextLen() + 1);
         },

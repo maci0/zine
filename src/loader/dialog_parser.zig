@@ -224,8 +224,10 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
                 else => "Unknown",
             };
         } else {
-            // String class name — capture it (e.g. SysTabControl32, SysListView32)
-            const class_buf = try readUtf16String(allocator, &reader, null);
+            // String class name — capture it (e.g. SysTabControl32, SysListView32).
+            // `c` is the first code unit, already consumed; pass it on or the
+            // first character of every string class name is lost.
+            const class_buf = try readUtf16String(allocator, &reader, c);
             if (class_buf.len > 0) {
                 class_name = class_buf;
                 // The atom names above are string literals, so only the parsed
@@ -289,4 +291,53 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
     var list = aw.toArrayList();
     const slice = try list.toOwnedSlice(allocator);
     return slice;
+}
+
+const testing = std.testing;
+
+test "parseDialogData: string class name keeps its first character" {
+    // DIALOG (not DIALOGEX), one item whose class is the string
+    // "SysTabControl32" and whose title is "Hi". The first class code unit
+    // is read by the caller before dispatching on it, so it must be handed
+    // to the string reader or the class comes out as "ysTabControl32".
+    const data = [_]u8{
+        0, 0, 0, 0, // style
+        0, 0, 0, 0, // exStyle
+        1, 0, // cdit 1
+        0, 0, 0, 0, 0, 0, 0, 0, // x, y, cx, cy
+        0, 0, // menu name: empty
+        0, 0, // window class: empty string
+        'T', 0, 0, 0, // title "T" (ends on the DWORD boundary, no pad needed)
+        0, 0, // padding to the DWORD boundary the item starts on
+        0x50, 0, 0, 0, // item style
+        0, 0, 0, 0, // item exStyle
+        10, 0, 10, 0, 60, 0, 20, 0, // x, y, cx, cy
+        1,   0, // id 1
+        'S', 0,
+        'y', 0,
+        's', 0,
+        'T', 0,
+        'a', 0,
+        'b', 0,
+        'C', 0,
+        'o', 0,
+        'n', 0,
+        't', 0,
+        'r', 0,
+        'o', 0,
+        'l', 0,
+        '3', 0,
+        '2', 0,
+        0,   0,
+        'H', 0, 'i', 0, 0, 0, // title "Hi"
+        0, 0, // creation data length 0
+    };
+    const json = (try parseDialogData(testing.allocator, &data)).?;
+    defer testing.allocator.free(json);
+    var parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, json, .{});
+    defer parsed.deinit();
+    const items = parsed.value.object.get("items").?.array;
+    try testing.expectEqual(@as(usize, 1), items.items.len);
+    try testing.expectEqualStrings("SysTabControl32", items.items[0].object.get("class").?.string);
+    try testing.expectEqualStrings("Hi", items.items[0].object.get("text").?.string);
 }
