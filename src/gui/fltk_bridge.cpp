@@ -8,6 +8,7 @@
 #include <FL/Fl.H>
 #include <FL/Fl_Double_Window.H>
 #include <FL/Fl_Box.H>
+#include <FL/Fl_Button.H>
 #include <FL/Fl_Menu_Bar.H>
 #include <FL/Fl_RGB_Image.H>
 #include <FL/fl_ask.H>
@@ -480,25 +481,81 @@ void fltk_check_menu_item(int id, int checked) {
     }
 }
 
+/* Host message box in the era bevel model, the FLTK twin of the web
+ * message box (.win2k-titlebar.host + #message-box-text in app.js):
+ * sys_face window, Zine's 4px slab, wrapped guest text on the face, push
+ * buttons centered below. fl_alert/fl_choice painted FLTK's stock
+ * rounded dialog, so a Zine-owned prompt was the one surface that read
+ * as generic FLTK instead of the era host. save_dialog_focus and
+ * add_host_accent live below in the controls section, so the dialog is
+ * built here without them: focus returns by re-taking the recorded
+ * widget, and the slab is the same flat box add_host_accent adds. */
+static int mb_result = -1;
+static void mb_answer(Fl_Widget* w, void* data) {
+    mb_result = (int)(long)data;
+    if (w && w->window()) w->window()->hide();
+}
+static int host_message_box(const char* title, const char* text,
+                            const char* const* labels, int n,
+                            int cancel_index, Fl_Widget* saved_focus) {
+    const int W = 440;
+    const int BTN_W = 80;
+    const int BTN_H = 26;
+    const int GAP = 8;
+    const int TEXT_H = 96;
+    const int H = 12 + TEXT_H + 10 + BTN_H + 12;
+    Fl_Window win(W, H, title ? title : "");
+    win.color(sys_face());
+    win.begin();
+    Fl_Box slab(0, 0, 4, H);
+    slab.box(FL_FLAT_BOX);
+    slab.color(zine_accent());
+    Fl_Box body(4, 12, W - 4, TEXT_H, text ? text : "");
+    body.box(FL_NO_BOX);
+    body.align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+    body.labelcolor(FL_FOREGROUND_COLOR);
+    body.labelsize(11);
+    Fl_Button* first = nullptr;
+    const int total = n * BTN_W + (n > 0 ? (n - 1) * GAP : 0);
+    int x = (W - total) / 2;
+    for (int i = 0; i < n; i++) {
+        Fl_Button* b = new Fl_Button(x, 12 + TEXT_H + 10, BTN_W, BTN_H, labels[i]);
+        b->callback(mb_answer, (void*)(long)i);
+        if (!first) first = b;
+        x += BTN_W + GAP;
+    }
+    win.end();
+    win.set_modal();
+    win.show();
+    if (first) first->take_focus();
+    mb_result = -1;
+    while (win.shown()) Fl::wait();
+    win.hide();
+    if (saved_focus && saved_focus->window() && saved_focus->visible() &&
+        saved_focus->active()) {
+        saved_focus->take_focus();
+    } else if (g_window && g_window->shown()) {
+        g_window->take_focus();
+    }
+    if (mb_result < 0 || mb_result >= n) return cancel_index;
+    return mb_result;
+}
+
 void fltk_alert(const char* title, const char* text) {
-    fl_message_title(title);
-    fl_alert("%s", text);
+    const char* labels[] = {"OK"};
+    (void)host_message_box(title, text, labels, 1, 0, Fl::focus());
 }
 
 int fltk_message_box(const char* title, const char* text, const char* b0, const char* b1, const char* b2, int cancel_index) {
-    fl_message_title(title);
     const char* labels[3] = {b0 ? b0 : "", b1 ? b1 : "", b2 ? b2 : ""};
-    const char* present[3];
+    const char* present[3] = {nullptr, nullptr, nullptr};
     int n = 0;
     for (int i = 0; i < 3; i++) if (labels[i][0]) present[n++] = labels[i];
-    if (n == 0) { fl_alert("%s", text); return cancel_index; }
-    if (n == 1) { fl_choice("%s", present[0], nullptr, nullptr, text); return 0; }
-    if (n == 2) {
-        int r = fl_choice("%s", present[0], present[1], nullptr, text);
-        return (r < 0 || r > 1) ? cancel_index : r;
+    if (n == 0) {
+        const char* ok[] = {"OK"};
+        return host_message_box(title, text, ok, 1, cancel_index, Fl::focus());
     }
-    int r = fl_choice("%s", present[0], present[1], present[2], text);
-    return (r < 0 || r > 2) ? cancel_index : r;
+    return host_message_box(title, text, present, n, cancel_index, Fl::focus());
 }
 
 void fltk_awake(void) {
