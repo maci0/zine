@@ -138,8 +138,7 @@ pub fn step(cpu: *Cpu) void {
         trace.print("x86: [EIP={X:0>8}] opcode={X:0>2} len={d} EAX={X}\n", .{ eip, insn.opcode, insn.length, cpu.eax });
     }
 
-    profiler.tickEip(eip);
-    profiler.tickOpcode(insn.opcode);
+    profiler.tickInsn(eip, insn.opcode);
 
     executeInsn(cpu, &insn, eip);
 
@@ -160,8 +159,7 @@ pub fn step(cpu: *Cpu) void {
             if (trace.enable_instructions) {
                 trace.print("x86: [EIP={X:0>8}] fused short Jcc {X:0>2}\n", .{ next_eip, next_byte });
             }
-            profiler.tickEip(next_eip);
-            profiler.tickOpcode(@as(u16, next_byte));
+            profiler.tickInsn(next_eip, @as(u16, next_byte));
 
             if (cpu.flags.evaluateCC(cc)) {
                 cpu.eip = cpu.eip +% @as(u32, @bitCast(rel8));
@@ -183,8 +181,7 @@ pub fn step(cpu: *Cpu) void {
                     if (trace.enable_instructions) {
                         trace.print("x86: [EIP={X:0>8}] fused near Jcc 0F {X:0>2}\n", .{ next_eip, next2 });
                     }
-                    profiler.tickEip(next_eip);
-                    profiler.tickOpcode(0x0F00 | @as(u16, next2));
+                    profiler.tickInsn(next_eip, 0x0F00 | @as(u16, next2));
 
                     if (cpu.flags.evaluateCC(cc)) {
                         cpu.eip = cpu.eip +% rel32;
