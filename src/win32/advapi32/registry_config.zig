@@ -8,25 +8,38 @@ const toml = @import("toml");
 const log = @import("../../log.zig");
 const unicase = @import("../../unicase.zig");
 const ansi = @import("../../ansi.zig");
+const nfd = @import("../../nfd.zig");
 
 /// Fold a registry identity (key path, value name, module name) to the
-/// uppercase CP1252 bytes the maps key on, matching registry.zig: an
-/// ASCII-only fold left accented bytes distinct by case. Two source
-/// encodings meet here: embedded TOML and a host exe basename are
-/// UTF-8, guest A-API names are CP1252 bytes. Valid UTF-8 folds per
-/// code point (a UTF-8 "café" folds its é, whose second byte alone is
-/// not a letter) and encodes CP1252, unmappable code points taking '?'
-/// as `fromUtf8` does; invalid UTF-8 folds per CP1252 byte. The result
-/// never exceeds `dst` and may be shorter than `src`.
+/// uppercase bytes the maps key on, matching registry.zig: an ASCII-only
+/// fold left accented bytes distinct by case. Two source encodings meet
+/// here: embedded TOML and a host exe basename are UTF-8, guest A-API
+/// names are CP1252 bytes. Valid UTF-8 folds per code point after
+/// canonical decomposition, so an NFC spelling ("Café") and its NFD twin
+/// ("Cafe" + combining acute) share one key — the same equivalence
+/// text_utils.eqlIgnoreCase proves for filenames. The key alphabet is
+/// uppercase UTF-8, not CP1252: in CP1252 a decomposed combining mark has
+/// no byte and would take '?', aliasing "café" with "cafè" on one key,
+/// and a code point outside CP1252 would likewise collapse onto '?'.
+/// ASCII identities fold to the same bytes as before. Invalid UTF-8
+/// folds per CP1252 byte, as before. The result never exceeds `dst` and
+/// may be shorter than `src`; `dst` must hold the decomposed form
+/// (callers size it by the input length, and decomposition of a
+/// precomposed code point never needs more bytes than the code point
+/// itself took, combining marks included).
 fn upperIdentity(dst: []u8, src: []const u8) []const u8 {
     if (std.unicode.Utf8View.init(src)) |view| {
         var it = view.iterator();
         var n: usize = 0;
         while (it.nextCodepoint()) |cp| {
-            if (n >= dst.len) break;
-            const up: u21 = if (cp < 0x10000) unicase.toUpper(@intCast(cp)) else cp;
-            dst[n] = ansi.codepointToByte(up) orelse '?';
-            n += 1;
+            var pieces: [nfd.max_decomp]u21 = undefined;
+            const piece_count = nfd.decompose(cp, &pieces);
+            for (pieces[0..piece_count]) |piece| {
+                const up: u21 = if (piece < 0x10000) unicase.toUpper(@intCast(piece)) else piece;
+                const width = std.unicode.utf8CodepointSequenceLength(up) catch continue;
+                if (n + width > dst.len) return dst[0..n];
+                n += std.unicode.utf8Encode(up, dst[n..]) catch continue;
+            }
         }
         return dst[0..n];
     } else |_| {}
@@ -38,7 +51,12 @@ fn upperIdentity(dst: []u8, src: []const u8) []const u8 {
 /// `upperIdentity` into owned storage, trimmed to the folded length so
 /// map keys and their frees see exact slices.
 fn upperIdentityAlloc(allocator: std.mem.Allocator, src: []const u8) ![]u8 {
-    const buf = try allocator.alloc(u8, src.len);
+    // Decomposition can grow the byte count past `src.len` in one case
+    // only: a two-byte precomposed code point splitting into three
+    // pieces whose uppercase forms are multi-byte (e.g. a Greek letter
+    // with dialytika and tonos). Size for that ceiling plus the
+    // decomposed form, so the fold is never cut mid-identity here.
+    const buf = try allocator.alloc(u8, src.len * 3 + 3);
     errdefer allocator.free(buf);
     const folded = upperIdentity(buf, src);
     if (folded.len == buf.len) return buf;
@@ -96,9 +114,8 @@ const embedded_toml = @embedFile("registry.toml");
 /// startup with the main executable's name so `app:<MODULE>:` overrides apply.
 pub fn setAppModule(module_basename: []const u8) void {
     if (module_basename.len == 0) return;
-    const upper = std.heap.page_allocator.alloc(u8, module_basename.len) catch return;
-    _ = upperIdentity(upper, module_basename);
-    current_app_module = upper;
+    const upper = std.heap.page_allocator.alloc(u8, module_basename.len * 3 + 3) catch return;
+    current_app_module = upperIdentity(upper, module_basename);
 }
 
 /// Initialize the registry config from the embedded TOML.
@@ -241,12 +258,12 @@ fn freeEntries(allocator: std.mem.Allocator, map: *std.StringHashMap(RegValue)) 
 pub fn lookup(key_path: []const u8, value_name: []const u8) ?RegValue {
     const config = global_config orelse return null;
 
-    var buf: [1024]u8 = undefined;
+    var buf: [3072]u8 = undefined;
     if (key_path.len + 1 + value_name.len > buf.len) return null;
 
-    const upper_key = upperIdentity(buf[0..key_path.len], key_path);
+    const upper_key = upperIdentity(buf[0 .. key_path.len * 3 + 3], key_path);
     buf[upper_key.len] = 0;
-    const upper_val = upperIdentity(buf[upper_key.len + 1 ..][0..value_name.len], value_name);
+    const upper_val = upperIdentity(buf[upper_key.len + 1 ..][0 .. value_name.len * 3 + 3], value_name);
     const total = upper_key.len + 1 + upper_val.len;
 
     // Per-app override first.
@@ -267,9 +284,9 @@ pub fn lookup(key_path: []const u8, value_name: []const u8) ?RegValue {
 /// Check if a registry key path exists in the configuration.
 pub fn keyExists(key_path: []const u8) bool {
     const config = global_config orelse return false;
-    var buf: [512]u8 = undefined;
+    var buf: [1536]u8 = undefined;
     if (key_path.len > buf.len) return false;
-    const folded = upperIdentity(buf[0..key_path.len], key_path);
+    const folded = upperIdentity(buf[0 .. key_path.len * 3 + 3], key_path);
     return config.keys.contains(folded);
 }
 
@@ -303,6 +320,15 @@ test "the embedded config serves keys, strings, dwords, and app overrides" {
     setAppModule("regapp.exe");
     const overridden = lookup(nt_key, "ProductName").?;
     try std.testing.expectEqualStrings("Microsoft Windows 2000 (regapp)", overridden.string);
+
+    // NFC and NFD spellings of one accented identity share a key, and
+    // distinct accents stay distinct (the combining mark is kept, not
+    // folded to a substitute byte).
+    var nfc_buf: [64]u8 = undefined;
+    var nfd_buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings(upperIdentity(&nfc_buf, "Caf\u{00E9}"), upperIdentity(&nfd_buf, "Cafe\u{0301}"));
+    try std.testing.expect(!std.mem.eql(u8, upperIdentity(&nfc_buf, "Caf\u{00E9}"), upperIdentity(&nfd_buf, "Cafe\u{0300}")));
+    try std.testing.expectEqualStrings("PRODUCTNAME", upperIdentity(&nfc_buf, "productname"));
 
     // A value the override table does not carry still resolves globally.
     const build = lookup(nt_key, "CurrentBuildNumber").?;
