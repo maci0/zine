@@ -297,10 +297,19 @@ pub const Registry = struct {
         self.search_paths.deinit(self.allocator);
     }
 
-    /// Adds a directory to the search path list.
+    /// Adds a directory to the search path list. Re-adding a path already
+    /// held (compared by `pathsEqualCi`, so a backslash or case spelling of
+    /// the same directory counts) is a no-op: setup runs once per process,
+    /// but a nested spawn re-running it — or two callers registering one
+    /// directory after an ambiguous failure — must not duplicate the entry,
+    /// which would only slow every later module probe and grow the list
+    /// without bound for a caller that retries in a loop.
     pub fn addSearchPath(self: *Registry, path: []const u8) !void {
         self.mutex.lock();
         defer self.mutex.unlock();
+        for (self.search_paths.items) |existing| {
+            if (pathsEqualCi(existing, path)) return;
+        }
         try self.search_paths.append(self.allocator, try self.allocator.dupe(u8, path));
     }
 
@@ -753,6 +762,20 @@ test "registry: cachedFile reuses a mapping only for the same file" {
     try testing.expect(reg.cachedFile("other/game.dll") == null);
     try testing.expect(reg.cachedFile("bin/other.dll") == null);
     try testing.expect(reg.cachedFile("") == null);
+}
+
+test "registry: addSearchPath ignores a path already present" {
+    var reg = Registry.init(testing.allocator);
+    defer reg.deinit();
+
+    try reg.addSearchPath(".");
+    try reg.addSearchPath(".");
+    try reg.addSearchPath("bin");
+    try reg.addSearchPath("BIN");
+    // "." and "bin" are distinct; "BIN" is the same directory as "bin".
+    try testing.expectEqual(@as(usize, 2), reg.search_paths.items.len);
+    try testing.expectEqualStrings(".", reg.search_paths.items[0]);
+    try testing.expectEqualStrings("bin", reg.search_paths.items[1]);
 }
 
 test "registry: fold-key scratch size is triple-plus-one for ordinary names" {

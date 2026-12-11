@@ -345,26 +345,52 @@ pub fn cachedEnv(name: []const u8) ?[*:0]u8 {
 }
 
 /// Copies `value` once and remembers it under `name`. A later lookup of the
-/// same name returns the same pointer.
+/// same name returns the same pointer. Re-caching a name already held with
+/// the same value returns the existing pointer without a second copy or a
+/// second slot, so a retry of the same lookup (two guest threads missing
+/// the cache together, or a repeat after an ambiguous failure) is
+/// indistinguishable from running it once.
 pub fn cacheEnv(name: []const u8, value: []const u8) ?[*:0]u8 {
+    env_cache_mutex.lock();
+    for (env_cache[0..env_cache_len]) |entry| {
+        if (text_utils.eqlIgnoreCaseName(entry.name, name) and
+            std.mem.eql(u8, std.mem.sliceTo(entry.value, 0), value))
+        {
+            env_cache_mutex.unlock();
+            return entry.value;
+        }
+    }
+    env_cache_mutex.unlock();
+
     const ptr = @as([*]u8, @ptrCast(raw_alloc(value.len + 1) orelse return null));
     @memcpy(ptr[0..value.len], value);
     ptr[value.len] = 0;
 
     env_cache_mutex.lock();
     defer env_cache_mutex.unlock();
-    const slot = if (env_cache_len < env_cache_cap) blk: {
-        const i = env_cache_len;
-        env_cache_len += 1;
-        break :blk i;
-    } else blk: {
-        const i = env_cache_next;
-        env_cache_next = (env_cache_next + 1) % env_cache_cap;
-        // Evicted copy goes back to the recycling pool instead of leaking:
-        // a guest cycling more than env_cache_cap distinct names (include
-        // search does) otherwise grows the heap one value per lookup forever.
-        raw_free(@ptrCast(env_cache[i].value));
-        break :blk i;
+    // A racing thread may have cached this name+value while raw_alloc ran.
+    const slot = blk: {
+        for (env_cache[0..env_cache_len]) |entry| {
+            if (text_utils.eqlIgnoreCaseName(entry.name, name) and
+                std.mem.eql(u8, std.mem.sliceTo(entry.value, 0), value))
+            {
+                raw_free(ptr);
+                return entry.value;
+            }
+        }
+        break :blk if (env_cache_len < env_cache_cap) blk2: {
+            const i = env_cache_len;
+            env_cache_len += 1;
+            break :blk2 i;
+        } else blk3: {
+            const i = env_cache_next;
+            env_cache_next = (env_cache_next + 1) % env_cache_cap;
+            // Evicted copy goes back to the recycling pool instead of leaking:
+            // a guest cycling more than env_cache_cap distinct names (include
+            // search does) otherwise grows the heap one value per lookup forever.
+            raw_free(@ptrCast(env_cache[i].value));
+            break :blk3 i;
+        };
     };
     env_cache[slot] = .{ .name = name, .value = @ptrCast(ptr) };
     return @ptrCast(ptr);
