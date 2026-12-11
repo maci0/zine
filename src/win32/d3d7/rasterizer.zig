@@ -20,8 +20,9 @@ const display_surface = @import("../display_surface.zig");
 const ScreenVertex = struct {
     x: f32,
     y: f32,
-    z: f32, // depth (0..1) for z-buffer
+    z: f32, // depth (0..1) for z-buffer (perspective-correct: see inv_w)
     color: u32, // ARGB packed color
+    inv_w: f32 = 1.0, // 1/clip-w; screen-linear interpolation is wrong under perspective
 };
 
 /// Guest vertex layouts the rasterizer reads (D3D7 fixed-function).
@@ -167,7 +168,7 @@ inline fn transformToScreen(pos: Vec4, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w:
     // behind-eye case below; the old (0,0,z=0) sentinel drew a stray
     // triangle at the origin and, z=0 passing every depth compare,
     // stuck in the z-buffer.
-    if (w == 0) return .{ .x = -1.0e9, .y = -1.0e9, .z = 2.0, .color = 0 };
+    if (w == 0) return .{ .x = -1.0e9, .y = -1.0e9, .z = 2.0, .color = 0, .inv_w = 0 };
     const inv_w = 1.0 / w;
 
     // NDC: [-1,1] → viewport. One Y flip here (NDC y-up to framebuffer
@@ -193,6 +194,7 @@ inline fn transformToScreen(pos: Vec4, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w:
         .y = sy,
         .z = sz,
         .color = 0,
+        .inv_w = if (behind) 0 else inv_w,
     };
 }
 
@@ -234,6 +236,24 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
     const inv_area = 1.0 / area;
     const positive_area = area > 0;
 
+    // Shading mode: D3DRS_SHADEMODE (9): D3DSHADE_FLAT=1, GOURAUD=2
+    // (the D3D default when unset). Flat uses v0's color; Gouraud
+    // interpolates vertex colors per pixel with the same
+    // perspective-correct weights as depth (TL vertices have inv_w=1,
+    // so their weights reduce to screen-linear, as on hardware).
+    const shade_gouraud = state.render_states[9] != 1;
+    const r0: u32 = (v0.color >> 16) & 0xFF;
+    const r1: u32 = (v1.color >> 16) & 0xFF;
+    const r2: u32 = (v2.color >> 16) & 0xFF;
+    const g0: u32 = (v0.color >> 8) & 0xFF;
+    const g1: u32 = (v1.color >> 8) & 0xFF;
+    const g2: u32 = (v2.color >> 8) & 0xFF;
+    const b0: u32 = v0.color & 0xFF;
+    const b1: u32 = v1.color & 0xFF;
+    const b2: u32 = v2.color & 0xFF;
+    const a0: u32 = (v0.color >> 24) & 0xFF;
+    const a1: u32 = (v1.color >> 24) & 0xFF;
+    const a2: u32 = (v2.color >> 24) & 0xFF;
     // Use first vertex color for flat shading. The framebuffer is BGRA
     // (byte0=B, byte2=R — see display_surface.unpack16To32 and the
     // presenters, which swap R/B once for their RGBA targets), so red
@@ -249,6 +269,9 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
     // below. D3DRS_ALPHATESTENABLE=15, ALPHAREF=24, ALPHAFUNC=25;
     // D3DRS_ALPHABLENDENABLE=27, SRCBLEND=19, DESTBLEND=20. Blend
     // factors: ZERO=1 ONE=2 SRCALPHA=5 INVSRCALPHA=6.
+    // D3DRS_COLORWRITEENABLE=171 (bits R=1,G=2,B=4,A=8): a disabled
+    // channel keeps its old value (incl. opaque-alpha forcing below).
+    const colorwrite: u32 = state.render_states[171];
     const alpha_test_enabled = state.render_states[15] != 0;
     const alpha_ref: u32 = state.render_states[24];
     const alpha_func = state.render_states[25];
@@ -298,20 +321,61 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
                 (w0 > 0 or w1 > 0 or w2 > 0);
             if (outside) continue;
 
-            // Interpolate depth
-            const z = v0.z * (w1 * inv_area) + v1.z * (w2 * inv_area) + v2.z * (w0 * inv_area);
+            // Interpolate depth perspective-correctly. NDC z and 1/w are
+            // both linear in clip space, so (z/w) and (1/w) are each
+            // screen-linear: interpolate both, then divide. Interpolating
+            // z directly (the old form) bows depth for tilted triangles
+            // and orders overlapping surfaces wrongly. Falls back to the
+            // linear form when inv_w is degenerate (TL vertices, w==0).
+            const bary0 = w1 * inv_area;
+            const bary1 = w2 * inv_area;
+            const bary2 = w0 * inv_area;
+            const iw = bary0 * v0.inv_w + bary1 * v1.inv_w + bary2 * v2.inv_w;
+            const z = if (iw != 0 and std.math.isFinite(iw)) (bary0 * (v0.z * v0.inv_w) + bary1 * (v1.z * v1.inv_w) + bary2 * (v2.z * v2.inv_w)) / iw else v0.z * bary0 + v1.z * bary1 + v2.z * bary2;
+
+            // Per-pixel source colour: flat = v0, Gouraud = weighted
+            // vertex colours (same weights as depth). bp/ap/rp/gp are
+            // [0,255] after clamp; non-finite weights fall back to v0.
+            var pr: u32 = r;
+            var pg: u32 = g;
+            var pb: u32 = b;
+            var pa: u32 = sa;
+            if (shade_gouraud) {
+                const chan = struct {
+                    fn f(q0: f32, q1: f32, q2: f32, x0: u32, x1: u32, x2: u32) u32 {
+                        const v = q0 * @as(f32, @floatFromInt(x0)) + q1 * @as(f32, @floatFromInt(x1)) + q2 * @as(f32, @floatFromInt(x2));
+                        if (!std.math.isFinite(v)) return x0;
+                        const c = @min(@max(v + 0.5, 0.0), 255.0);
+                        return @intFromFloat(c);
+                    }
+                }.f;
+                if (iw != 0 and std.math.isFinite(iw)) {
+                    const q0 = bary0 * v0.inv_w / iw;
+                    const q1 = bary1 * v1.inv_w / iw;
+                    const q2 = bary2 * v2.inv_w / iw;
+                    pr = chan(q0, q1, q2, r0, r1, r2);
+                    pg = chan(q0, q1, q2, g0, g1, g2);
+                    pb = chan(q0, q1, q2, b0, b1, b2);
+                    pa = chan(q0, q1, q2, a0, a1, a2);
+                } else {
+                    pr = chan(bary0, bary1, bary2, r0, r1, r2);
+                    pg = chan(bary0, bary1, bary2, g0, g1, g2);
+                    pb = chan(bary0, bary1, bary2, b0, b1, b2);
+                    pa = chan(bary0, bary1, bary2, a0, a1, a2);
+                }
+            }
 
             // Alpha test (D3DRS_ALPHATESTENABLE): discard before any
             // depth/color write, D3DCMP_* func on (src alpha, ALPHAREF).
             if (alpha_test_enabled) {
                 const a_pass = switch (alpha_func) {
                     1 => false,
-                    2 => sa < alpha_ref,
-                    3 => sa == alpha_ref,
-                    4 => sa <= alpha_ref,
-                    5 => sa > alpha_ref,
-                    6 => sa != alpha_ref,
-                    7 => sa >= alpha_ref,
+                    2 => pa < alpha_ref,
+                    3 => pa == alpha_ref,
+                    4 => pa <= alpha_ref,
+                    5 => pa > alpha_ref,
+                    6 => pa != alpha_ref,
+                    7 => pa >= alpha_ref,
                     8 => true,
                     else => true, // D3DCMP_ALWAYS default
                 };
@@ -349,7 +413,7 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
                 if (idx < z_len and z_enabled and z_write) z_buffer[idx] = z;
                 const di = idx * 4;
                 if (di + 3 < buf.len) {
-                    if (alpha_blend_enabled and sa != 255) {
+                    if (alpha_blend_enabled and pa != 255) {
                         // Generic SRC/DEST factors in the stored gamma
                         // bytes: the framebuffer is sRGB bytes end to
                         // end, never decoded, so no linear conversion
@@ -371,20 +435,20 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
                                 return @intCast(@min((num + 127) / 255, 255));
                             }
                         }.f;
-                        buf[di + 0] = blend(src_blend, dest_blend, b, buf[di + 0], sa);
-                        buf[di + 1] = blend(src_blend, dest_blend, g, buf[di + 1], sa);
-                        buf[di + 2] = blend(src_blend, dest_blend, r, buf[di + 2], sa);
+                        if (colorwrite & 4 != 0) buf[di + 0] = blend(src_blend, dest_blend, pb, buf[di + 0], pa);
+                        if (colorwrite & 2 != 0) buf[di + 1] = blend(src_blend, dest_blend, pg, buf[di + 1], pa);
+                        if (colorwrite & 1 != 0) buf[di + 2] = blend(src_blend, dest_blend, pr, buf[di + 2], pa);
                         // Alpha stays opaque: every presenter forces
                         // 255 (display_surface unpackers) or treats
                         // <255 as premultiplied transparency (Canvas2D
                         // putImageData, FLTK RGBA), so a blended alpha
                         // of e.g. 191 would darken the presented pixel.
-                        buf[di + 3] = 255;
+                        if (colorwrite & 8 != 0) buf[di + 3] = 255;
                     } else {
-                        buf[di + 0] = b;
-                        buf[di + 1] = g;
-                        buf[di + 2] = r;
-                        buf[di + 3] = 255;
+                        if (colorwrite & 4 != 0) buf[di + 0] = @intCast(pb);
+                        if (colorwrite & 2 != 0) buf[di + 1] = @intCast(pg);
+                        if (colorwrite & 1 != 0) buf[di + 2] = @intCast(pr);
+                        if (colorwrite & 8 != 0) buf[di + 3] = 255;
                     }
                 }
             }
@@ -829,6 +893,52 @@ test "transformVec4: bit-identical in tiny and huge exponent bands" {
     }
 }
 
+test "rasterizeTriangle: perspective depth, Gouraud and colorwrite" {
+    var pixbuf: [16 * 16 * 4]u8 = @splat(0);
+    var zb: [16 * 16]f32 = @splat(1.0);
+    const old_z = z_buffer;
+    const old_rs = state.render_states;
+    defer {
+        z_buffer = old_z;
+        state.render_states = old_rs;
+    }
+    z_buffer = &zb;
+    state.render_states[22] = 1;
+    state.render_states[9] = 1;
+    const near = ScreenVertex{ .x = 2, .y = 2, .z = 0.2, .color = 0xFFFF0000, .inv_w = 1.0 };
+    const fa = ScreenVertex{ .x = 2, .y = 14, .z = 0.9, .color = 0xFFFF0000, .inv_w = 1.0 / 3.0 };
+    const fbv = ScreenVertex{ .x = 14, .y = 14, .z = 0.9, .color = 0xFFFF0000, .inv_w = 1.0 / 3.0 };
+    rasterizeTriangle(near, fa, fbv, &pixbuf, 16, 16);
+    try testing.expect(zb[8 * 16 + 8] < 0.5);
+    const q0 = ScreenVertex{ .x = 1, .y = 1, .z = 0.5, .color = 0xFF00FF00, .inv_w = 1 };
+    const q1 = ScreenVertex{ .x = 1, .y = 15, .z = 0.5, .color = 0xFF00FF00, .inv_w = 1 };
+    const q2 = ScreenVertex{ .x = 15, .y = 15, .z = 0.5, .color = 0xFF00FF00, .inv_w = 1 };
+    rasterizeTriangle(q0, q1, q2, &pixbuf, 16, 16);
+    try testing.expectEqual(@as(u8, 255), pixbuf[(3 * 16 + 3) * 4 + 2]);
+    try testing.expectEqual(@as(u8, 255), pixbuf[(13 * 16 + 13) * 4 + 1]);
+    state.render_states[7] = 0;
+    state.render_states[9] = 2;
+    var small: [8 * 8 * 4]u8 = @splat(0xEE);
+    const gv0 = ScreenVertex{ .x = 1, .y = 1, .z = 0.5, .color = 0xFFFF0000 };
+    const gv1 = ScreenVertex{ .x = 1, .y = 6, .z = 0.5, .color = 0xFFFF0000 };
+    const gv2 = ScreenVertex{ .x = 6, .y = 1, .z = 0.5, .color = 0xFF0000FF };
+    rasterizeTriangle(gv0, gv1, gv2, &small, 8, 8);
+    const mid = (2 * 8 + 3) * 4;
+    try testing.expect(small[mid + 2] > small[mid + 0]);
+    try testing.expect(small[mid + 0] > 0);
+    @memset(&small, 0xEE);
+    state.render_states[9] = 1;
+    rasterizeTriangle(gv0, gv1, gv2, &small, 8, 8);
+    try testing.expectEqual(@as(u8, 0), small[mid + 0]);
+    try testing.expectEqual(@as(u8, 255), small[mid + 2]);
+    @memset(&small, 0xEE);
+    state.render_states[171] = 1;
+    rasterizeTriangle(gv0, gv1, gv2, &small, 8, 8);
+    try testing.expectEqual(@as(u8, 0xEE), small[mid + 0]);
+    try testing.expectEqual(@as(u8, 0xEE), small[mid + 1]);
+    try testing.expectEqual(@as(u8, 255), small[mid + 2]);
+    try testing.expectEqual(@as(u8, 0xEE), small[mid + 3]);
+}
 test "rasterizeTriangle: vertex color lands in BGRA slots" {
     var pix: [8 * 8 * 4]u8 = @splat(0);
     var zb: [8 * 8]f32 = @splat(1.0);

@@ -566,6 +566,23 @@ fn device_Reset(this: *IDirect3DDevice8, pPresentationParameters: usize) callcon
     return 0;
 }
 
+/// Grow `surface_buffer` to cover the current frame, keeping the old
+/// buffer when allocation fails. Returns false when the buffer is still
+/// too small: callers then fail the call instead of silently
+/// presenting/clearing a stale smaller frame after a resize to a
+/// larger back buffer. With no environment (tests swap in stack
+/// buffers) the caller owns sizing and this returns false.
+fn ensureSurfaceBuffer() bool {
+    const need = surfaceBufferBytes();
+    if (surface_buffer.len >= need) return true;
+    const genv = state.global_env orelse return false;
+    const fresh = genv.allocator.alloc(u8, need) catch return false;
+    @memcpy(fresh[0..surface_buffer.len], surface_buffer);
+    if (surface_buffer.len > 0) genv.allocator.free(surface_buffer);
+    surface_buffer = fresh;
+    return true;
+}
+
 fn device_Present(this: *IDirect3DDevice8, pSourceRect: usize, pDestRect: usize, hDestWindowOverride: usize, pDirtyRegion: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     _ = pSourceRect;
@@ -575,6 +592,7 @@ fn device_Present(this: *IDirect3DDevice8, pSourceRect: usize, pDestRect: usize,
     // Present the frame
     const pixels = renderer.frameWidth() * renderer.frameHeight();
     const bytes = @as(usize, pixels) * 4;
+    if (!ensureSurfaceBuffer() or surface_buffer.len < bytes) return @bitCast(w32.D3DERR_INVALIDCALL);
     if (surface_buffer.len >= bytes) {
         // surface_buffer is already BGRA (device_Clear writes B,G,R,A), and
         // global_framebuf is BGRA: copy verbatim, preserving alpha. The old
@@ -609,6 +627,7 @@ fn device_Clear(this: *IDirect3DDevice8, Count: u32, pRects: usize, Flags: u32, 
     // Clear the surface buffer with the given color
     const pixels = renderer.frameWidth() * renderer.frameHeight();
     const bytes = @as(usize, pixels) * 4;
+    if (!ensureSurfaceBuffer() or surface_buffer.len < bytes) return @bitCast(w32.D3DERR_INVALIDCALL);
     if (surface_buffer.len >= bytes) {
         const b: u8 = @intCast(Color & 0xFF);
         const g: u8 = @intCast((Color >> 8) & 0xFF);
@@ -1370,4 +1389,26 @@ test "D3D8 resourceData refuses a surface length past both caps before allocatin
     try std.testing.expect(huge.data == null);
     var zero = D3D8Resource{ .lpVtbl = undefined, .data_len = 0 };
     try std.testing.expect(resourceData(&zero) == null);
+}
+
+test "D3D8 Present and Clear fail instead of silently skipping after a grow" {
+    const old_fb = renderer.global_framebuf;
+    const old_sb = surface_buffer;
+    const old_w = renderer.frameWidth();
+    const old_h = renderer.frameHeight();
+    defer {
+        renderer.global_framebuf = old_fb;
+        surface_buffer = old_sb;
+        renderer.setFrameWidth(old_w);
+        renderer.setFrameHeight(old_h);
+    }
+    var fb: [8 * 8 * 4]u8 = @splat(0xEE);
+    var sb: [4]u8 = .{ 1, 2, 3, 4 };
+    renderer.global_framebuf = &fb;
+    surface_buffer = &sb;
+    renderer.setFrameWidth(8);
+    renderer.setFrameHeight(8);
+    try std.testing.expect(device_Present(&global_d3d8_device, 0, 0, 0, 0) < 0);
+    try std.testing.expect(device_Clear(&global_d3d8_device, 0, 0, 3, 0x00A1B2C3, 0, 0) < 0);
+    for (fb) |b| try std.testing.expectEqual(@as(u8, 0xEE), b);
 }
