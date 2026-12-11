@@ -487,7 +487,6 @@ pub fn OpenEventA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) call
 pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: WaitForSingleObject({x}, {d})\n", .{ hHandle, dwMilliseconds });
 
-    // Check if this is a child process handle
     const process = @import("process.zig");
     if (process.getChildProc(hHandle)) |cp| {
         if (comptime platform.is_native) {
@@ -533,7 +532,6 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
         }
     }
 
-    // Check if this is a thread handle
     if (process.getThreadInfo(hHandle)) |ti| {
         if (comptime platform.is_native) {
             // Poll until the deadline instead of joining unconditionally:
@@ -555,7 +553,6 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
         return 0; // WAIT_OBJECT_0
     }
 
-    // Check if this is a kernel object (event, mutex, semaphore)
     if (getKernelObject(hHandle)) |ko| {
         defer releaseKernelObject(ko);
         return waitOnKernelObject(ko, dwMilliseconds);
@@ -577,7 +574,6 @@ fn waitOnKernelObject(ko: *KernelObject, dwMilliseconds: u32) u32 {
             ko.event.mutex.lock();
             defer ko.event.mutex.unlock();
             if (dwMilliseconds == 0) {
-                // Poll mode
                 if (!ko.event.signaled) return 258; // WAIT_TIMEOUT
             } else {
                 // Block until signaled or the monotonic deadline expires.

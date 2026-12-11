@@ -303,8 +303,6 @@ pub fn freeHostPathDirs(allocator: std.mem.Allocator, dirs: *std.ArrayList([]con
     dirs.deinit(allocator);
 }
 
-// Import Resolution
-
 /// Iteratively resolve all PE imports until no new modules are loaded.
 /// Modules are visited in load order, so the sequence of loads a run performs
 /// is the one the guest's import tables ask for.

@@ -679,12 +679,10 @@ fn fltkEventLoop() void {
     // only pumps events and drains commands.
     init_ready.store(true, .release);
 
-    // Main event loop
     while (true) {
         // Process FLTK events (non-blocking would spin CPU, so use a brief wait)
         c.fltk_run_check();
 
-        // Drain enqueued commands from worker thread
         drainQueue();
 
         // Brief sleep to avoid burning CPU (FLTK check() returns immediately)

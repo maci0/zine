@@ -1666,7 +1666,6 @@ pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.W
     const pattern = if (has_slash) fixed_buf[last_slash + 1 .. len] else fixed_slice;
     const dir_path = if (has_slash) fixed_buf[0..last_slash] else ".";
 
-    // Check if pattern has wildcards
     var has_wildcard = false;
     for (pattern) |c| {
         if (c == '*' or c == '?') {

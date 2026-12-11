@@ -157,7 +157,7 @@ fn nameMatchesModuleCi(name: []const u8, base: []const u8) bool {
 
 /// Raw getdents64 scan of `dir_path` for an entry matching `base` via
 /// `matches`. Returns a "dir/EntryName" path in `out`, or null.
-fn scanDirEntriesCi(dir_path: []const u8, base: []const u8, out: []u8, comptime matches: fn ([]const u8, []const u8) bool) ?[]const u8 {
+fn scanDirEntriesCi(dir_path: []const u8, base: []const u8, out: []u8, comptime matchesFn: fn ([]const u8, []const u8) bool) ?[]const u8 {
     const linux = std.os.linux;
     if (base.len == 0 or base.len > 255) return null;
     var buf: [std.posix.PATH_MAX]u8 = undefined;
@@ -169,32 +169,22 @@ fn scanDirEntriesCi(dir_path: []const u8, base: []const u8, out: []u8, comptime 
     if (fd < 0) return null;
     defer _ = linux.close(@intCast(fd));
 
-    var ent_buf: [4096]u8 align(8) = undefined;
-    while (true) {
-        const n_rc = linux.getdents64(@intCast(fd), &ent_buf, ent_buf.len);
-        const n: isize = @bitCast(n_rc);
-        if (n <= 0) break;
-        var pos: usize = 0;
-        const byte_count: usize = @intCast(n);
-        while (pos + @sizeOf(linux.dirent64) <= byte_count) {
-            const d = @as(*align(1) linux.dirent64, @ptrCast(ent_buf[pos..].ptr));
-            // A zero or overrunning reclen cannot advance the scan; the
-            // record is malformed, so stop rather than spin or read past n.
-            if (d.reclen == 0 or d.reclen < @offsetOf(linux.dirent64, "name") or pos + d.reclen > byte_count) break;
-            const rec_end = pos + d.reclen;
-            const name = std.mem.sliceTo(ent_buf[pos + @offsetOf(linux.dirent64, "name") .. rec_end], 0);
-            pos = rec_end;
-            if (matches(name, base)) {
-                const total = dir_path.len + 1 + name.len;
-                if (total >= out.len) return null;
-                @memcpy(out[0..dir_path.len], dir_path);
-                out[dir_path.len] = '/';
-                @memcpy(out[dir_path.len + 1 .. total], name);
-                return out[0..total];
-            }
+    const Matcher = struct {
+        dir_path: []const u8,
+        base: []const u8,
+        out: []u8,
+        fn matches(self: @This(), name: []const u8) error{Stop}!?[]const u8 {
+            if (!matchesFn(name, self.base)) return null;
+            const total = self.dir_path.len + 1 + name.len;
+            if (total >= self.out.len) return error.Stop;
+            @memcpy(self.out[0..self.dir_path.len], self.dir_path);
+            self.out[self.dir_path.len] = '/';
+            @memcpy(self.out[self.dir_path.len + 1 .. total], name);
+            return self.out[0..total];
         }
-    }
-    return null;
+    };
+    const matcher = Matcher{ .dir_path = dir_path, .base = base, .out = out };
+    return path_utils.scanDirFdCi(@intCast(fd), matcher, Matcher.matches);
 }
 
 /// Raw getdents64 scan for a case-insensitive filename match (Linux only).

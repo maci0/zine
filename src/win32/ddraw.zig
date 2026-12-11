@@ -912,7 +912,6 @@ fn surface_ReleaseDC(this: *IDirectDrawSurface, hDC: u32) callconv(w32cc.WINAPI)
 fn surface_Unlock(this: *IDirectDrawSurface, lpRect: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpRect;
     if (trace.enable_tracing) {
-        // Check if the surface buffer has any non-zero data
         if (getOrAllocSurfaceBuffer(@intFromPtr(this))) |buf| {
             var non_zero: u32 = 0;
             const check_len: usize = @min(1024 * 768 * 2, 4096); // check first 4KB
@@ -1211,7 +1210,6 @@ pub fn register(environment: *env.Environment) !void {
     environment.addBuiltinVtableComptime(IDirectDrawSurfaceVtbl, &surface_vtbl);
     environment.addBuiltinVtableComptime(IDirectDrawClipperVtbl, &clipper_vtbl);
 
-    // Initialize and register D3D7 vtables
     d3d7.init();
     d3d7.registerVtables(environment);
 }

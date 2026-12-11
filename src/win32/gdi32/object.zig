@@ -347,7 +347,6 @@ pub fn CreateDIBSection(_: usize, pbmi: usize, _: u32, ppvBits: usize, _: usize,
 pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
     if (c <= 0) return 0;
 
-    // Check if it's a DIB/bitmap
     if (state.findDibCopy(h)) |dib| {
         // BITMAP struct: { LONG bmType; LONG bmWidth; LONG bmHeight; LONG bmWidthBytes; WORD bmPlanes; WORD bmBitsPixel; LPVOID bmBits; }
         const BITMAP_SIZE: i32 = 24; // sizeof(BITMAP) on 32-bit
