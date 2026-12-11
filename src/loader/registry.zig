@@ -609,6 +609,23 @@ pub const Registry = struct {
         return null;
     }
 
+    /// Finds the loaded module whose image base is `handle`, in load order.
+    /// `GetProcAddress`, called per-query by guests probing a PE module,
+    /// needs only the base identity and does not pay `modulesInLoadOrder`'s
+    /// heap snapshot (one dupe of every module pointer, per call).
+    pub fn moduleForImageBase(self: *Registry, handle: usize) ?*Module {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        for (self.load_order.items) |m| {
+            if (m.image_base == handle) return m;
+        }
+        var it = self.modules.valueIterator();
+        while (it.next()) |m| {
+            if (m.*.image_base == handle) return m.*;
+        }
+        return null;
+    }
+
     /// Finds the loaded module whose mapping starts at `handle`, the guest
     /// HINSTANCE form. A handle that names no mapping is not readable: every
     /// offset inside such an image would be unchecked.
