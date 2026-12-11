@@ -272,18 +272,21 @@ fn compileRcText(rc_text: []const u8, output: ?[]const u8) i32 {
     }
     const host_io = @import("host_io.zig");
     const out_file = host_io.fileFromFd(@intCast(out_fd));
-    // Raw close — std.Io's close(runtime.io()) hits TLS (%fs:0x308) and
-    // faults inside the native64 compat dispatch context.
-    defer host_io.closeFile(out_file);
-
     // The output file was already created and truncated by the open above, so
     // a failed write leaves a partial .res on disk that a later build step
     // would link as if it were complete. Say which file and how much is
     // missing, then fail.
     host_io.writeAllToFile(out_file, out_alloc[0..ob]) catch |err| {
         log.err("RCDLL: writing {d} bytes to '{s}' failed: {t}; the output file is truncated", .{ ob, res_host_buf[0..res_host_len], err });
+        host_io.closeFile(out_file);
         return 1;
     };
+    // A failed close drops buffered .res data after a clean write: fail
+    // the compile instead of reporting success over a torn output.
+    if (!host_io.closeFileChecked(out_file)) {
+        log.err("RCDLL: closing '{s}' after writing {d} bytes failed; the output file may be truncated", .{ res_host_buf[0..res_host_len], ob });
+        return 1;
+    }
     if (trace.enable_tracing) trace.print("RCDLL: wrote {d} bytes to '{s}'\n", .{ ob, res_host_buf[0..res_host_len] });
     return 0; // success
 }

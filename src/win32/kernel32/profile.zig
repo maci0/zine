@@ -452,11 +452,18 @@ fn writePrivateProfileValue(section: []const u8, key: []const u8, value: ?[]cons
     const fd = host_io.open(file_path_raw, host_io.O_RDWR | host_io.O_CREAT | host_io.O_TRUNC, 0o666);
     if (fd < 0) return 0;
     const file = host_io.fileFromFd(fd);
-    defer file.close(runtime.io());
     host_io.writeAllToFile(file, out_buf[0..out_len]) catch |err| {
         log.err("KERNEL32: WritePrivateProfileString: cannot write '{s}': {}", .{ file_path_raw, err });
+        host_io.closeFile(file);
         return 0;
     };
+    // The write reached the fd, but a failed close drops buffered INI
+    // data (the file was already truncated above, so the old contents
+    // are gone): report failure instead of success over a torn file.
+    if (!host_io.closeFileChecked(file)) {
+        log.err("KERNEL32: WritePrivateProfileString: closing '{s}' failed, written INI data may be incomplete", .{file_path_raw});
+        return 0;
+    }
     return 1;
 }
 

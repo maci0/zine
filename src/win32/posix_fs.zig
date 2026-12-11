@@ -531,6 +531,15 @@ fn copyDeleteMove(old_p: []const u8, new_p: []const u8, replace: bool) bool {
         };
         off += n;
     }
+    // Sync before reporting success so a delayed writeback failure (full
+    // disk, quota) fails the move with the partial destination removed,
+    // instead of surfacing only when the source is already gone.
+    dst.sync(runtime.io()) catch |err| {
+        log.err("copyDeleteMove: syncing copied '{s}' from '{s}' failed: {t}", .{ new_p, old_p, err });
+        dst.close(runtime.io());
+        _ = fsDelete(new_p);
+        return false;
+    };
     dst.close(runtime.io());
     if (!fsDelete(old_p)) {
         log.err("copyDeleteMove: copied '{s}' to '{s}' but could not delete the source", .{ old_p, new_p });
@@ -589,12 +598,19 @@ fn copyDeleteMoveLinux(old_p: []const u8, new_p: []const u8, replace: bool) bool
         }
         if (failed) break;
     }
-    _ = linux.close(@intCast(dst_fd));
+    const dst_close_rc = linux.close(@intCast(dst_fd));
     if (failed) {
         // Remove the partial destination instead of leaving debris behind.
         // A no-replace move created it exclusively above, so it is ours to
         // remove; a replacing move already destroyed any old destination.
         _ = linux.unlink(new_nt);
+        return false;
+    }
+    // A failed close drops buffered destination data while the source
+    // still exists: deleting the source would turn that into total loss
+    // reported as success, so fail the move and leave both files in place.
+    if (@as(isize, @bitCast(dst_close_rc)) < 0) {
+        log.err("copyDeleteMove: closing copied '{s}' failed, not deleting source '{s}'", .{ new_p, old_p });
         return false;
     }
     if (@as(isize, @bitCast(linux.unlink(old_nt))) != 0) {
