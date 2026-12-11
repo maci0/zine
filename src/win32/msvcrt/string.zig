@@ -249,8 +249,12 @@ fn parseStrtoul(str_ptr: usize, end_ptr: usize, radix: i32) struct { magnitude: 
 
     var r: u8 = if (radix >= 2 and radix <= 36) @intCast(radix) else 10;
     var parsed = false;
+    // A "0x" prefix is consumed only when a hex digit follows; a bare
+    // "0x" converts as the lone "0" like C (end after the 0, not at start).
+    const hex_prefix = str[i] == '0' and (str[i + 1] == 'x' or str[i + 1] == 'X');
+    const has_hex_digit = hex_prefix and (std.fmt.charToDigit(str[i + 2], 16) catch null) != null;
     if (radix == 0) {
-        if (str[i] == '0' and (str[i + 1] == 'x' or str[i + 1] == 'X')) {
+        if (has_hex_digit) {
             r = 16;
             i += 2;
         } else if (str[i] == '0') {
@@ -258,7 +262,12 @@ fn parseStrtoul(str_ptr: usize, end_ptr: usize, radix: i32) struct { magnitude: 
             i += 1;
             parsed = true;
         } else r = 10;
-    } else if (r == 16 and str[i] == '0' and (str[i + 1] == 'x' or str[i + 1] == 'X')) i += 2;
+    } else if (r == 16) {
+        if (has_hex_digit) i += 2 else if (hex_prefix) {
+            parsed = true;
+            i += 1;
+        }
+    }
 
     var val: u32 = 0;
     var saturated = false;
@@ -465,44 +474,57 @@ fn isWideSpace(unit: u16) bool {
     return unit == ' ' or (unit >= 0x09 and unit <= 0x0D);
 }
 
-/// wcstol — keeps end_ptr as usize (writes guest VA back)
-pub fn wcstol(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) i32 {
+fn parseWcstoul(str: [*]const u16, end_ptr: usize, radix: i32) struct { magnitude: u32, negative: bool, saturated: bool } {
     var i: usize = 0;
     while (str[i] != 0 and isWideSpace(str[i])) i += 1;
-    var sign: i32 = 1;
+    var negative = false;
     if (str[i] == '-') {
-        sign = -1;
+        negative = true;
         i += 1;
     } else if (str[i] == '+') i += 1;
     // A radix outside 2..36 has no digit set to convert with; C falls back to
     // base 10 rather than trapping on the u8 cast.
     var r: u8 = if (radix >= 2 and radix <= 36) @intCast(radix) else 10;
+    var parsed = false;
+    // Same prefix rules as the narrow parser: "0x" only with a following
+    // hex digit, and a bare radix-0 "0" counts as a conversion (the narrow
+    // fix the wide twin missed, so end_ptr stayed at the start).
+    const hex_prefix = str[i] == '0' and (str[i + 1] == 'x' or str[i + 1] == 'X');
+    const has_hex_digit = hex_prefix and str[i + 2] < 128 and (std.fmt.charToDigit(@intCast(str[i + 2]), 16) catch null) != null;
     if (radix == 0) {
-        if (str[i] == '0' and (str[i + 1] == 'x' or str[i + 1] == 'X')) {
+        if (has_hex_digit) {
             r = 16;
             i += 2;
         } else if (str[i] == '0') {
             r = 8;
             i += 1;
+            parsed = true;
         } else r = 10;
-    } else if (r == 16 and str[i] == '0' and (str[i + 1] == 'x' or str[i + 1] == 'X')) i += 2;
-    var val: i32 = 0;
-    var parsed = false;
-    // Saturate on a long digit run, matching strtoul: wrapping arithmetic
-    // would fold "99999999999" to a small value.
-    var overflow = false;
+    } else if (r == 16) {
+        if (has_hex_digit) i += 2 else if (hex_prefix) {
+            parsed = true;
+            i += 1;
+        }
+    }
+    var val: u32 = 0;
+    var saturated = false;
     while (str[i] != 0) : (i += 1) {
         if (str[i] >= 128) break;
         const digit = std.fmt.charToDigit(@intCast(str[i]), r) catch break;
-        if (overflow) continue;
-        const scaled = std.math.mul(i32, val, @intCast(r)) catch {
-            overflow = true;
-            continue;
-        };
-        val = std.math.add(i32, scaled, @intCast(digit)) catch {
-            overflow = true;
-            continue;
-        };
+        if (!saturated) {
+            const scaled = std.math.mul(u32, val, r) catch {
+                saturated = true;
+                val = std.math.maxInt(u32);
+                parsed = true;
+                continue;
+            };
+            val = std.math.add(u32, scaled, digit) catch {
+                saturated = true;
+                val = std.math.maxInt(u32);
+                parsed = true;
+                continue;
+            };
+        }
         parsed = true;
     }
     // end_ptr stays usize — writes back a guest VA for x86 code
@@ -510,8 +532,29 @@ pub fn wcstol(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) i32 {
         const end_val: u32 = @truncate(if (parsed) @intFromPtr(str) + i * 2 else @intFromPtr(str));
         @as(*u32, @ptrFromInt(end_ptr)).* = end_val;
     }
-    if (overflow) return if (sign == -1) std.math.minInt(i32) else std.math.maxInt(i32);
-    return val *% sign;
+    return .{ .magnitude = val, .negative = negative, .saturated = saturated };
+}
+
+/// wcstol — keeps end_ptr as usize (writes guest VA back)
+pub fn wcstol(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) i32 {
+    const parsed = parseWcstoul(str, end_ptr, radix);
+    const limit: u32 = if (parsed.negative) 0x8000_0000 else std.math.maxInt(i32);
+    if (parsed.saturated or parsed.magnitude > limit) {
+        return if (parsed.negative) std.math.minInt(i32) else std.math.maxInt(i32);
+    }
+    if (parsed.negative) {
+        if (parsed.magnitude == 0x8000_0000) return std.math.minInt(i32);
+        return -@as(i32, @intCast(parsed.magnitude));
+    }
+    return @intCast(parsed.magnitude);
+}
+
+/// wcstoul — unsigned twin: negate modulo 2^32 and saturate at ULONG_MAX,
+/// like strtoul. Registering the signed parser here folded "2147483648"
+/// to LONG_MAX and a long digit run to 0x7FFFFFFF.
+pub fn wcstoul(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) u32 {
+    const parsed = parseWcstoul(str, end_ptr, radix);
+    return if (parsed.negative) ~parsed.magnitude +% 1 else parsed.magnitude;
 }
 
 pub fn wtoi(str: [*]const u16) callconv(.c) i32 {
@@ -1210,6 +1253,14 @@ test "strtoul infers the radix from the prefix when radix is 0" {
     const zero = try check("0");
     try std.testing.expectEqual(@as(u32, 0), zero.val);
     try std.testing.expectEqual(@as(u32, 1), zero.end - @intFromPtr("0"));
+
+    // A bare "0x" with no hex digit converts as the lone "0": end after it.
+    const bare_hex = try check("0x");
+    try std.testing.expectEqual(@as(u32, 0), bare_hex.val);
+    try std.testing.expectEqual(@as(u32, 1), bare_hex.end - @intFromPtr("0x"));
+    var hex_end: u32 = 0xDEAD_BEEF;
+    try std.testing.expectEqual(@as(u32, 0), strtoul(@intFromPtr("0x"), @intFromPtr(&hex_end), 16));
+    try std.testing.expectEqual(@as(u32, 1), hex_end - @as(u32, @truncate(@intFromPtr("0x"))));
 }
 
 test "strtoul reports an unparsable string by leaving end at the start" {
@@ -1572,6 +1623,27 @@ test "wcstol and wtoi do not alias non-ASCII units through their low byte" {
     try std.testing.expectEqual(@as(i32, -42), wtoi(&padded));
     const hex = [_:0]u16{ 'f', 'f', 0 };
     try std.testing.expectEqual(@as(i32, 255), wcstol(&hex, 0, 16));
+}
+
+test "wcstol reports a bare zero and wcstoul saturates unsigned" {
+    // Wide twin of the narrow bare-0 fix: radix 0 "0" is one digit.
+    const zero = [_:0]u16{ '0', 0 };
+    var end: u32 = 0xDEAD_BEEF;
+    try std.testing.expectEqual(@as(i32, 0), wcstol(@ptrCast(&zero), @intFromPtr(&end), 0));
+    try std.testing.expectEqual(@as(u32, 2), end - @as(u32, @truncate(@intFromPtr(&zero))));
+    const bare_hex = [_:0]u16{ '0', 'x', 0 };
+    var end2: u32 = 0xDEAD_BEEF;
+    try std.testing.expectEqual(@as(i32, 0), wcstol(@ptrCast(&bare_hex), @intFromPtr(&end2), 0));
+    try std.testing.expectEqual(@as(u32, 2), end2 - @as(u32, @truncate(@intFromPtr(&bare_hex))));
+    // Unsigned twin: above LONG_MAX stays, long runs pin at ULONG_MAX,
+    // and a leading minus negates modulo 2^32 like strtoul.
+    const mid = wide("2147483648");
+    try std.testing.expectEqual(@as(u32, 2147483648), wcstoul(&mid, 0, 10));
+    try std.testing.expectEqual(std.math.maxInt(i32), wcstol(&mid, 0, 10));
+    const big = wide("99999999999");
+    try std.testing.expectEqual(std.math.maxInt(u32), wcstoul(&big, 0, 10));
+    const neg = wide("-1");
+    try std.testing.expectEqual(@as(u32, 0xFFFF_FFFF), wcstoul(&neg, 0, 10));
 }
 
 test "ismbcspace accepts only the six whitespace code points" {
