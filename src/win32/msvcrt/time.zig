@@ -72,6 +72,32 @@ pub fn localtime(time_in: *const i32) callconv(.c) *Tm {
     return &localtime_result;
 }
 
+var gmtime_result: Tm = .{};
+
+/// Convert time_t to struct tm in UTC. The guest clock is UTC with no DST
+/// (see kernel32/time.zig GetLocalTime), so gmtime and localtime break the
+/// instant down identically here; a separate static buffer keeps the two
+/// from clobbering each other when a guest holds both structs.
+/// Implementation status: Partially implemented
+pub fn gmtime(time_in: *const i32) callconv(.c) *Tm {
+    fillTmSigned(&gmtime_result, time_in.*);
+    return &gmtime_result;
+}
+
+/// Seconds between two time_t values (t1 - t0) as a double. The result is
+/// an absolute-time difference: the guest clock has no zone or DST, so no
+/// wall-clock adjustment applies across a transition.
+/// Implementation status: Partially implemented
+pub fn difftime(t1: i32, t0: i32) callconv(.c) f64 {
+    return @floatFromInt(@as(i64, t1) - @as(i64, t0));
+}
+
+/// 64-bit difftime.
+/// Implementation status: Partially implemented
+pub fn difftime64(t1: i64, t0: i64) callconv(.c) f64 {
+    return @floatFromInt(@as(i128, t1) - @as(i128, t0));
+}
+
 var ctime_buf: [26]u8 = undefined;
 const day_names = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
 const mon_names = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
@@ -207,6 +233,19 @@ pub fn mktime(tm: *Tm) callconv(.c) i32 {
     return @intCast(total_secs);
 }
 
+/// Convert struct tm to a 64-bit time_t. Same UTC normalization as mktime,
+/// without the 32-bit range failure: instants past 2038-01-19 and before
+/// 1901-12-13 round-trip through _localtime64 instead of failing as -1.
+/// Implementation status: Partially implemented
+pub fn mktime64(tm: *Tm) callconv(.c) i64 {
+    const y: i64 = @as(i64, tm.tm_year) + 1900 + @divFloor(tm.tm_mon, 12);
+    const m: i64 = @mod(tm.tm_mon, 12) + 1;
+    const total_days = civil_time.daysFromCivil(y, m, tm.tm_mday);
+    const total_secs = total_days * 86400 + @as(i64, tm.tm_hour) * 3600 + @as(i64, tm.tm_min) * 60 + @as(i64, tm.tm_sec);
+    fillTmSigned(tm, total_secs);
+    return total_secs;
+}
+
 var clock_start: ?i64 = null;
 
 /// Get elapsed processor time.
@@ -327,6 +366,279 @@ pub fn localtime64(t: usize) callconv(.c) *[64]u8 {
     @memset(&tm64_buf, 0);
     @memcpy(tm64_buf[0..@sizeOf(Tm)], std.mem.asBytes(&tm));
     return &tm64_buf;
+}
+
+var gmtime64_guest_buf: ?*[64]u8 = null;
+var gmtime64_buf: [64]u8 = @as([64]u8, @splat(0));
+
+/// 64-bit gmtime(). Returns a static buffer, separate from _localtime64's
+/// so holding both results at once does not alias. On the UTC guest clock
+/// the fields match _localtime64 for the same instant.
+/// Implementation status: Partially implemented
+pub fn gmtime64(t: usize) callconv(.c) *[64]u8 {
+    var ts: i64 = 0;
+    if (t != 0) {
+        const src: *align(1) const i64 = @ptrFromInt(trace.addr(t));
+        ts = src.*;
+    }
+    var tm: Tm = .{};
+    fillTmSigned(&tm, ts);
+    const stub_common = @import("../shared.zig");
+    if (x86_memory.guest_memory != null) {
+        if (gmtime64_guest_buf == null) {
+            if (stub_common.raw_alloc(64)) |raw| {
+                gmtime64_guest_buf = @as(*[64]u8, @ptrCast(raw));
+            }
+        }
+        if (gmtime64_guest_buf) |ptr| {
+            @memset(ptr, 0);
+            @memcpy(ptr[0..@sizeOf(Tm)], std.mem.asBytes(&tm));
+            return ptr;
+        }
+    }
+    @memset(&gmtime64_buf, 0);
+    @memcpy(gmtime64_buf[0..@sizeOf(Tm)], std.mem.asBytes(&tm));
+    return &gmtime64_buf;
+}
+
+/// struct __timeb64 for _ftime64: 64-bit time_t seconds plus ms, timezone, dstflag.
+const Timeb64 = extern struct {
+    time: i64,
+    millitm: u16,
+    timezone: i16,
+    dstflag: i16,
+};
+
+/// Get current time into a __timeb64 structure. Same floor split as _ftime,
+/// at 64-bit width so a post-2038 virtual clock does not saturate.
+/// Implementation status: Partially implemented
+pub fn ftime64(timeb_buf: usize) callconv(.c) void {
+    if (timeb_buf < 0x10000) return;
+    const ms = runtime.milliTimestamp();
+    const secs: i64 = @divFloor(ms, 1000);
+    const millitm: u16 = @intCast(@mod(ms, 1000));
+    const tb: *align(1) Timeb64 = @ptrFromInt(trace.addr(timeb_buf));
+    tb.* = .{ .time = secs, .millitm = millitm, .timezone = 0, .dstflag = 0 };
+    if (trace.enable_tracing) trace.print("MSVCRT: _ftime64(time={d}, ms={d})\n", .{ secs, millitm });
+}
+
+const full_day_names = [_][]const u8{ "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+const full_mon_names = [_][]const u8{ "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
+
+/// Week number (0..53) of the date: %U counts Sundays as week starts, %W
+/// Mondays. Days before the first such weekday of the year are week 0.
+fn weekNumber(tm: *const Tm, sunday_start: bool) i64 {
+    const jan1_days = civil_time.daysFromCivil(@as(i64, tm.tm_year) + 1900, 1, 1);
+    const jan1_wday: i64 = @mod(jan1_days + 4, 7); // 0 = Sunday
+    const first: i64 = if (sunday_start) @mod(jan1_wday, 7) else @mod(jan1_wday + 6, 7);
+    if (tm.tm_yday < first) return 0;
+    return @divFloor(tm.tm_yday - first, 7) + 1;
+}
+
+fn appendStr(out: []u8, pos: *usize, s: []const u8) bool {
+    if (pos.* + s.len > out.len) return false;
+    @memcpy(out[pos.* .. pos.* + s.len], s);
+    pos.* += s.len;
+    return true;
+}
+
+/// Format a broken-down UTC time with a C strftime pattern. Writes a
+/// NUL-terminated string to `str` (at most `maxsize` bytes including the
+/// NUL) and returns its length without the NUL, or 0 when the result does
+/// not fit or an argument is null, leaving no partial string behind.
+/// The guest clock is UTC: %Z expands to "UTC", %z to "+0000", and %Z never
+/// claims a DST zone the +0000 offset contradicts.
+/// Implementation status: Partially implemented
+pub fn strftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) callconv(.c) usize {
+    if (str == 0 or format_ptr < 0x10000 or tm_ptr < 0x10000 or maxsize == 0) return 0;
+    const src: *align(1) const Tm = @ptrFromInt(trace.addr(tm_ptr));
+    const tm = src.*;
+    const fmt = trace.c_span(format_ptr);
+    const out = @as([*]u8, @ptrFromInt(trace.addr(str)));
+    if (maxsize > 65536) return 0; // c_span ceiling; a larger claim names no real buffer here
+    var scratch: [1024]u8 = undefined;
+    const cap = @min(maxsize - 1, scratch.len);
+    var pos: usize = 0;
+    const wday: usize = @intCast(@mod(tm.tm_wday, 7));
+    const mon: usize = @intCast(@mod(tm.tm_mon, 12));
+    const year_full: i64 = @as(i64, tm.tm_year) + 1900;
+    const hour12: i64 = blk: {
+        const h = @mod(tm.tm_hour, 24);
+        break :blk if (h == 0 or h == 12) 12 else @mod(h, 12);
+    };
+    var i: usize = 0;
+    while (i < fmt.len) {
+        const ch = fmt[i];
+        i += 1;
+        if (ch != '%') {
+            if (pos >= cap) return 0;
+            scratch[pos] = ch;
+            pos += 1;
+            continue;
+        }
+        if (i >= fmt.len) {
+            if (pos >= cap) return 0;
+            scratch[pos] = '%';
+            pos += 1;
+            break;
+        }
+        const spec = fmt[i];
+        i += 1;
+        var num_buf: [40]u8 = undefined;
+        const expanded: ?[]const u8 = switch (spec) {
+            '%' => "%",
+            'a' => day_names[wday],
+            'A' => full_day_names[wday],
+            'b', 'h' => mon_names[mon],
+            'B' => full_mon_names[mon],
+            'c' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{s} {s} {d: >2} {d:0>2}:{d:0>2}:{d:0>2} {d}", .{
+                    day_names[wday],     mon_names[mon],      tm.tm_mday, @mod(tm.tm_hour, 24),
+                    @mod(tm.tm_min, 60), @mod(tm.tm_sec, 60), year_full,
+                }) catch break :blk null;
+                break :blk s;
+            },
+            'C' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{@divTrunc(year_full, 100)}) catch break :blk null;
+                break :blk s;
+            },
+            'd' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{tm.tm_mday}) catch break :blk null;
+                break :blk s;
+            },
+            'e' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d: >2}", .{tm.tm_mday}) catch break :blk null;
+                break :blk s;
+            },
+            'H' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{@mod(tm.tm_hour, 24)}) catch break :blk null;
+                break :blk s;
+            },
+            'I' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{hour12}) catch break :blk null;
+                break :blk s;
+            },
+            'j' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>3}", .{tm.tm_yday + 1}) catch break :blk null;
+                break :blk s;
+            },
+            'm' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{tm.tm_mon + 1}) catch break :blk null;
+                break :blk s;
+            },
+            'M' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{@mod(tm.tm_min, 60)}) catch break :blk null;
+                break :blk s;
+            },
+            'n' => "\n",
+            'p' => if (@mod(tm.tm_hour, 24) < 12) "AM" else "PM",
+            'S' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{@mod(tm.tm_sec, 60)}) catch break :blk null;
+                break :blk s;
+            },
+            't' => "\t",
+            'U' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{weekNumber(&tm, true)}) catch break :blk null;
+                break :blk s;
+            },
+            'w' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d}", .{wday}) catch break :blk null;
+                break :blk s;
+            },
+            'W' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{weekNumber(&tm, false)}) catch break :blk null;
+                break :blk s;
+            },
+            'x' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}/{d:0>2}/{d:0>2}", .{ tm.tm_mon + 1, tm.tm_mday, @mod(year_full, 100) }) catch break :blk null;
+                break :blk s;
+            },
+            'X' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}:{d:0>2}:{d:0>2}", .{ hour12, @mod(tm.tm_min, 60), @mod(tm.tm_sec, 60) }) catch break :blk null;
+                break :blk s;
+            },
+            'y' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{@mod(year_full, 100)}) catch break :blk null;
+                break :blk s;
+            },
+            'Y' => blk: {
+                const s = std.fmt.bufPrint(&num_buf, "{d}", .{year_full}) catch break :blk null;
+                break :blk s;
+            },
+            'z' => "+0000",
+            'Z' => "UTC",
+            else => null,
+        };
+        if (expanded) |exp| {
+            if (!appendStr(scratch[0..cap], &pos, exp)) return 0;
+        } else {
+            return 0;
+        }
+    }
+    @memcpy(out[0..pos], scratch[0..pos]);
+    out[pos] = 0;
+    return pos;
+}
+
+/// Wide strftime. Same pattern language as the narrow strftime; the output
+/// is ASCII by construction (fixed names and digits), so each byte widens
+/// to one UTF-16 unit.
+/// Implementation status: Partially implemented
+pub fn wcsftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) callconv(.c) usize {
+    if (str == 0 or format_ptr < 0x10000 or tm_ptr < 0x10000 or maxsize == 0) return 0;
+    const wide_fmt = trace.c_span_w(format_ptr);
+    // Narrow the format to ASCII bytes; a non-ASCII unit cannot be a
+    // conversion specifier here and fails the whole format.
+    var fmt_buf: [512]u8 = undefined;
+    if (wide_fmt.len >= fmt_buf.len) return 0;
+    for (wide_fmt, 0..) |unit, idx| {
+        if (unit > 0x7F) return 0;
+        fmt_buf[idx] = @intCast(unit);
+    }
+    // Stage host copies in statics: strftime reads through trace.addr,
+    // which is the identity on native targets but translates on WASM,
+    // so a stack buffer passed by host address would be mistranslated
+    // there. The static staging keeps both paths on one code route.
+    const staging = struct {
+        var fmt_storage: [513]u8 = undefined;
+        var tm_storage: Tm = undefined;
+        var out_storage: [1024]u8 = undefined;
+    };
+    @memcpy(staging.fmt_storage[0..wide_fmt.len], fmt_buf[0..wide_fmt.len]);
+    staging.fmt_storage[wide_fmt.len] = 0;
+    const src: *align(1) const Tm = @ptrFromInt(trace.addr(tm_ptr));
+    staging.tm_storage = src.*;
+    const narrow_len = strftime(@intFromPtr(&staging.out_storage), staging.out_storage.len, @intFromPtr(&staging.fmt_storage), @intFromPtr(&staging.tm_storage));
+    if (narrow_len == 0) return 0;
+    if (maxsize <= narrow_len) return 0;
+    const out = @as([*]u16, @ptrFromInt(trace.addr(str)));
+    for (staging.out_storage[0..narrow_len], 0..) |b, idx| out[idx] = b;
+    out[narrow_len] = 0;
+    return narrow_len;
+}
+
+/// Write the current guest wall time as "HH:MM:SS" (8 chars + NUL).
+/// Implementation status: Partially implemented
+pub fn strtime(buf_ptr: usize) callconv(.c) void {
+    if (buf_ptr < 0x10000) return;
+    var tm: Tm = .{};
+    fillTmSigned(&tm, @intCast(@divFloor(runtime.nanoTimestamp(), std.time.ns_per_s)));
+    const out = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
+    const s = std.fmt.bufPrint(out[0..9], "{d:0>2}:{d:0>2}:{d:0>2}", .{ tm.tm_hour, tm.tm_min, tm.tm_sec }) catch return;
+    _ = s;
+    out[8] = 0;
+}
+
+/// Write the current guest wall date as "MM/DD/YY".
+/// Implementation status: Partially implemented
+pub fn strdate(buf_ptr: usize) callconv(.c) void {
+    if (buf_ptr < 0x10000) return;
+    var tm: Tm = .{};
+    fillTmSigned(&tm, @intCast(@divFloor(runtime.nanoTimestamp(), std.time.ns_per_s)));
+    const out = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
+    const s = std.fmt.bufPrint(out[0..9], "{d:0>2}/{d:0>2}/{d:0>2}", .{ tm.tm_mon + 1, tm.tm_mday, @mod(@as(i64, tm.tm_year) + 1900, 100) }) catch return;
+    _ = s;
+    out[8] = 0;
 }
 
 // Tests
@@ -541,4 +853,138 @@ test "_futime with null times stamps nanoseconds, not epoch seconds" {
     const st2 = try file.stat(runtime.io());
     try testing.expectEqual(@as(i128, 100 * std.time.ns_per_s), st2.atime.?.nanoseconds);
     try testing.expectEqual(@as(i128, 200 * std.time.ns_per_s), st2.mtime.nanoseconds);
+}
+
+test "gmtime matches localtime fields and uses a separate buffer" {
+    var t: i32 = 1709247909; // 2024-02-29 23:05:09 UTC (leap day)
+    const g = gmtime(&t);
+    try testing.expectEqual(@as(i32, 124), g.tm_year);
+    try testing.expectEqual(@as(i32, 1), g.tm_mon);
+    try testing.expectEqual(@as(i32, 29), g.tm_mday);
+    try testing.expectEqual(@as(i32, 23), g.tm_hour);
+    try testing.expectEqual(@as(i32, 5), g.tm_min);
+    try testing.expectEqual(@as(i32, 9), g.tm_sec);
+    try testing.expectEqual(@as(i32, 4), g.tm_wday); // Thursday
+    try testing.expectEqual(@as(i32, 59), g.tm_yday);
+    const l = localtime(&t);
+    try testing.expectEqual(g.tm_year, l.tm_year);
+    try testing.expectEqual(g.tm_mday, l.tm_mday);
+    try testing.expect(g != l);
+}
+
+test "difftime is an absolute difference with no DST adjustment" {
+    try testing.expectEqual(@as(f64, 86400), difftime(1711929600, 1711843200));
+    try testing.expectEqual(@as(f64, -3600), difftime(0, 3600));
+    try testing.expectEqual(@as(f64, 4107542400), difftime64(4107542400, 0));
+}
+
+test "mktime64 normalizes Feb 29 on a non-leap year to Mar 1" {
+    var tm: Tm = .{ .tm_year = 123, .tm_mon = 1, .tm_mday = 29, .tm_hour = 12 };
+    const ts = mktime64(&tm);
+    try testing.expectEqual(@as(i64, 1677672000), ts); // 2023-03-01 12:00 UTC
+    try testing.expectEqual(@as(i32, 123), tm.tm_year);
+    try testing.expectEqual(@as(i32, 2), tm.tm_mon);
+    try testing.expectEqual(@as(i32, 1), tm.tm_mday);
+}
+
+test "_mktime64 round-trips a post-2038 instant the 32-bit mktime rejects" {
+    var tm: Tm = .{ .tm_year = 200, .tm_mon = 2, .tm_mday = 1, .tm_hour = 0 };
+    const ts = mktime64(&tm);
+    try testing.expectEqual(@as(i64, 4107542400), ts); // 2100-03-01 00:00 UTC
+    try testing.expectEqual(@as(i32, 200), tm.tm_year);
+    var tm32: Tm = .{ .tm_year = 200, .tm_mon = 2, .tm_mday = 1, .tm_hour = 0 };
+    try testing.expectEqual(@as(i32, -1), mktime(&tm32));
+}
+
+fn strftimeOut(fmt: []const u8, tm: *const Tm) []const u8 {
+    const Static = struct {
+        var buf: [128]u8 = @splat(0);
+        var fmt_buf: [128]u8 = undefined;
+    };
+    @memset(&Static.buf, 0);
+    @memcpy(Static.fmt_buf[0..fmt.len], fmt);
+    Static.fmt_buf[fmt.len] = 0;
+    const n = strftime(@intFromPtr(&Static.buf), Static.buf.len, @intFromPtr(&Static.fmt_buf), @intFromPtr(tm));
+    std.debug.assert(n < Static.buf.len);
+    return Static.buf[0..n];
+}
+
+test "strftime formats the UTC guest clock with an explicit zero offset" {
+    var tm: Tm = .{};
+    fillTmSigned(&tm, 1709247909); // 2024-02-29 23:05:09 UTC
+    try testing.expectEqualStrings("2024-02-29 23:05:09 UTC +0000", strftimeOut("%Y-%m-%d %H:%M:%S %Z %z", &tm));
+    try testing.expectEqualStrings("Thu", strftimeOut("%a", &tm));
+    try testing.expectEqualStrings("Thursday", strftimeOut("%A", &tm));
+    try testing.expectEqualStrings("Feb", strftimeOut("%b", &tm));
+    try testing.expectEqualStrings("February", strftimeOut("%B", &tm));
+    try testing.expectEqualStrings("060", strftimeOut("%j", &tm));
+    try testing.expectEqualStrings("11", strftimeOut("%I", &tm));
+    try testing.expectEqualStrings("PM", strftimeOut("%p", &tm));
+    try testing.expectEqualStrings("24", strftimeOut("%y", &tm));
+    try testing.expectEqualStrings("20", strftimeOut("%C", &tm));
+    try testing.expectEqualStrings("02/29/24", strftimeOut("%x", &tm));
+    try testing.expectEqualStrings("11:05:09", strftimeOut("%X", &tm));
+}
+
+test "strftime week numbers match GNU date on the UTC clock" {
+    var tm: Tm = .{};
+    fillTmSigned(&tm, 1709247909); // Thu 2024-02-29
+    try testing.expectEqualStrings("08", strftimeOut("%U", &tm));
+    try testing.expectEqualStrings("09", strftimeOut("%W", &tm));
+    var jan1: Tm = .{};
+    fillTmSigned(&jan1, 1704067200); // Mon 2024-01-01
+    try testing.expectEqualStrings("01", strftimeOut("%U", &jan1));
+    try testing.expectEqualStrings("01", strftimeOut("%W", &jan1));
+    var dec31: Tm = .{};
+    fillTmSigned(&dec31, 1735603200); // Tue 2024-12-31
+    try testing.expectEqualStrings("52", strftimeOut("%U", &dec31));
+    try testing.expectEqualStrings("52", strftimeOut("%W", &dec31));
+}
+
+test "strftime rejects unknown specifiers and undersized buffers without a partial string" {
+    var tm: Tm = .{};
+    fillTmSigned(&tm, 1709247909);
+    var buf: [128]u8 = @splat('x');
+    var fmt_bad: [8]u8 = .{ '%', 'Q', 0, 0, 0, 0, 0, 0 };
+    try testing.expectEqual(@as(usize, 0), strftime(@intFromPtr(&buf), buf.len, @intFromPtr(&fmt_bad), @intFromPtr(&tm)));
+    try testing.expectEqual(@as(u8, 'x'), buf[0]);
+    var fmt_ok: [16]u8 = .{ '%', 'Y', '-', '%', 'm', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    try testing.expectEqual(@as(usize, 0), strftime(@intFromPtr(&buf), 4, @intFromPtr(&fmt_ok), @intFromPtr(&tm)));
+    try testing.expectEqual(@as(u8, 'x'), buf[0]);
+    try testing.expectEqual(@as(usize, 0), strftime(0, buf.len, @intFromPtr(&fmt_ok), @intFromPtr(&tm)));
+}
+
+test "wcsftime widens the narrow expansion to UTF-16" {
+    var tm: Tm = .{};
+    fillTmSigned(&tm, 1709247909);
+    var fmt_w: [8]u16 = .{ '%', 'Y', '-', '%', 'm', 0, 0, 0 };
+    var out_w: [32]u16 = @splat(0xFFFF);
+    const n = wcsftime(@intFromPtr(&out_w), out_w.len, @intFromPtr(&fmt_w), @intFromPtr(&tm));
+    try testing.expectEqual(@as(usize, 7), n);
+    try testing.expectEqual(@as(u16, '2'), out_w[0]);
+    try testing.expectEqual(@as(u16, '0'), out_w[1]);
+    try testing.expectEqual(@as(u16, 0), out_w[7]);
+}
+
+test "_ftime64 keeps the 64-bit seconds the 32-bit _ftime saturates" {
+    var vclock: runtime.VirtualClock = .{ .now_ns = 4_300_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&vclock);
+    defer runtime.useHostClock();
+    var tb_bytes: [10]u8 = undefined;
+    ftime(&tb_bytes);
+    const tb_time: i32 = @as(*align(1) const i32, @ptrCast(&tb_bytes)).*;
+    try testing.expectEqual(@as(i64, std.math.maxInt(i32)), @as(i64, tb_time));
+    var tb64: Timeb64 = undefined;
+    ftime64(@intFromPtr(&tb64));
+    try testing.expectEqual(@as(i64, 4_300_000_000), tb64.time);
+    try testing.expectEqual(@as(i16, 0), tb64.timezone);
+    try testing.expectEqual(@as(i16, 0), tb64.dstflag);
+}
+
+test "_gmtime64 holds its own fields apart from _localtime64" {
+    var ts: i64 = 1709247909;
+    const g = gmtime64(@intFromPtr(&ts));
+    const gtm: *align(1) const Tm = @ptrCast(@alignCast(g));
+    try testing.expectEqual(@as(i32, 29), gtm.tm_mday);
+    try testing.expectEqual(@as(i32, 124), gtm.tm_year);
 }

@@ -86,5 +86,16 @@ comptime {
     @export(&time_mod.mktime, .{ .name = "mktime" });
     @export(&time_mod.clock, .{ .name = "clock" });
     @export(&time_mod.time64, .{ .name = "_time64" });
+    @export(&time_mod.difftime, .{ .name = "difftime" });
+    @export(&time_mod.difftime64, .{ .name = "_difftime64" });
+    @export(&time_mod.gmtime, .{ .name = "gmtime" });
+    @export(&time_mod.gmtime64, .{ .name = "_gmtime64" });
+    @export(&time_mod.localtime64, .{ .name = "_localtime64" });
+    @export(&time_mod.mktime64, .{ .name = "_mktime64" });
+    @export(&time_mod.ftime64, .{ .name = "_ftime64" });
+    @export(&time_mod.strftime, .{ .name = "strftime" });
+    @export(&time_mod.wcsftime, .{ .name = "wcsftime" });
+    @export(&time_mod.strtime, .{ .name = "_strtime" });
+    @export(&time_mod.strdate, .{ .name = "_strdate" });
     @export(&time_mod.tzset, .{ .name = "_tzset" });
 }
