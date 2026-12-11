@@ -223,28 +223,36 @@ void mainCRTStartup(void) {
        kept as iters*64*3/2 to stay in 32-bit: iters*192/2 = iters*96). */
     /* per_sec without overflow: r*1000 wraps 32-bit long at native
        rates, so split r into quotient/remainder over the elapsed ms.
-       bench_elapsed_ms is set by each bench before it returns; the
-       DURATION_MS fallback only guards a clock that never advanced. */
+       bench_elapsed_ms is set by each bench before it returns. A
+       non-positive elapsed means the clock never advanced (budget 0,
+       or a virtual/frozen guest clock): refuse by exiting non-zero
+       with r printed per test missing, rather than dividing by a
+       fallback budget and printing a rate for work that did not run.
+       Checked after every bench below, before its rate prints. */
     {
         long e;
         print("1. Integer Arithmetic... ");
         r = bench_integer();
-        e = bench_elapsed_ms > 0 ? bench_elapsed_ms : DURATION_MS;
+        if (bench_elapsed_ms <= 0) { print("REFUSED: non-positive elapsed ms (clock did not advance); no rate measured\n"); ExitProcess(1); }
+        e = bench_elapsed_ms;
         print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) / 1000); print(" Kops/s "); print(BENCH_RANK); print("\n");
 
         print("2. Memory Bandwidth...   ");
         r = bench_memory();
-        e = bench_elapsed_ms > 0 ? bench_elapsed_ms : DURATION_MS;
+        if (bench_elapsed_ms <= 0) { print("REFUSED: non-positive elapsed ms (clock did not advance); no rate measured\n"); ExitProcess(1); }
+        e = bench_elapsed_ms;
         print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) * 96); print(" KB/s "); print(BENCH_RANK); print("\n");
 
         print("3. String Operations...  ");
         r = bench_string();
-        e = bench_elapsed_ms > 0 ? bench_elapsed_ms : DURATION_MS;
+        if (bench_elapsed_ms <= 0) { print("REFUSED: non-positive elapsed ms (clock did not advance); no rate measured\n"); ExitProcess(1); }
+        e = bench_elapsed_ms;
         print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) / 1000); print(" Kops/s "); print(BENCH_RANK); print("\n");
 
         print("4. Sieve (primes)...     ");
         r = bench_sieve();
-        e = bench_elapsed_ms > 0 ? bench_elapsed_ms : DURATION_MS;
+        if (bench_elapsed_ms <= 0) { print("REFUSED: non-positive elapsed ms (clock did not advance); no rate measured\n"); ExitProcess(1); }
+        e = bench_elapsed_ms;
         print_num((r / e) * 1000L + ((r % e) * 1000L) / e); print(" iterations/sec "); print(BENCH_RANK); print("\n");
     }
 
