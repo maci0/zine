@@ -714,24 +714,31 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
             const w = renderer.global_width;
             const h = renderer.global_height;
             const pixels = @as(usize, w) * @as(usize, h);
+            if (pixels == 0) return w32.DD_OK;
             if (display_surface.bpp == 16) {
-                // In 16bpp mode, fill_color is a raw 16-bit value
+                // In 16bpp mode, fill_color is a raw 16-bit value. Seed one
+                // word, then double the written prefix with memcpy (as
+                // renderer.fillBtnface does): log2 vectorized block copies
+                // instead of a per-pixel loop over the whole surface.
                 const fill16: u16 = @truncate(fill_color);
-                const lo: u8 = @truncate(fill16);
-                const hi: u8 = @truncate(fill16 >> 8);
-                for (0..pixels) |i| {
-                    buf[i * 2 + 0] = lo;
-                    buf[i * 2 + 1] = hi;
+                const words = buf[0 .. pixels * 2];
+                std.mem.writeInt(u16, words[0..2], fill16, .little);
+                var filled: usize = 2;
+                while (filled < words.len) {
+                    const n = @min(filled, words.len - filled);
+                    @memcpy(words[filled..][0..n], words[0..n]);
+                    filled += n;
                 }
             } else {
-                const b: u8 = @intCast(fill_color & 0xFF);
-                const g: u8 = @intCast((fill_color >> 8) & 0xFF);
-                const r: u8 = @intCast((fill_color >> 16) & 0xFF);
-                for (0..pixels) |i| {
-                    buf[i * 4 + 0] = b;
-                    buf[i * 4 + 1] = g;
-                    buf[i * 4 + 2] = r;
-                    buf[i * 4 + 3] = 255;
+                // 32bpp: seed one BGRA word, double the prefix the same way.
+                const px: u32 = (fill_color & 0x00FFFFFF) | 0xFF000000;
+                const words = buf[0 .. pixels * 4];
+                std.mem.writeInt(u32, words[0..4], px, .little);
+                var filled: usize = 4;
+                while (filled < words.len) {
+                    const n = @min(filled, words.len - filled);
+                    @memcpy(words[filled..][0..n], words[0..n]);
+                    filled += n;
                 }
             }
             // Don't push frame here — the game will call Flip() to present.
@@ -790,23 +797,13 @@ fn pushSurfaceFrameFrom(src: [*]u8, declared_w: u32, declared_h: u32, src_len: u
     const h = fit_h;
 
     if (w == vw and h == vh) {
-        // Fast path: source matches viewport — direct pixel copy
+        // Fast path: source matches viewport — one contiguous bulk pass
+        // instead of two nested loops recomputing both bases per pixel.
+        const pixels = @as(usize, vw) * @as(usize, vh);
         if (display_surface.bpp == 16) {
-            for (0..@as(usize, vh)) |y| {
-                for (0..@as(usize, vw)) |x| {
-                    const si = y * @as(usize, w) + x;
-                    const di = y * @as(usize, vw) + x;
-                    display_surface.unpack16To32(src, si, di);
-                }
-            }
+            display_surface.unpack16Block(src, renderer.global_framebuf.ptr, pixels);
         } else {
-            for (0..@as(usize, vh)) |y| {
-                for (0..@as(usize, vw)) |x| {
-                    const si = y * @as(usize, w) + x;
-                    const di = y * @as(usize, vw) + x;
-                    display_surface.unpack32To32(src, si, di);
-                }
-            }
+            display_surface.unpack32Block(src, renderer.global_framebuf.ptr, pixels);
         }
     } else {
         // Scaled path: nearest-neighbor resampling from source to viewport
