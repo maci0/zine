@@ -69,3 +69,4 @@ pub const mss32 = struct {
 pub const rpcrt4 = @import("win32/rpcrt4.zig");
 
 pub const calling_convention = @import("win32/calling_convention.zig");
+pub const shared = @import("win32/shared.zig");

@@ -787,17 +787,6 @@ pub fn ReplaceTextA(lpfr: usize) callconv(w32cc.WINAPI) usize {
     return commonFindText(lpfr, true);
 }
 
-/// Stub function returning 0.
-/// Implementation status: Stub
-pub fn stub_ret0_0() callconv(w32cc.WINAPI) u32 {
-    return 0;
-}
-/// Stub function returning 0 with one argument.
-/// Implementation status: Stub
-pub fn stub_ret0_1(_: usize) callconv(w32cc.WINAPI) usize {
-    return 0;
-}
-
 // --- PageSetupDlgA/W ---
 // PAGESETUPDLG layout (32-bit): +0 lStructSize, +4 hwndOwner, +8 hDevMode,
 // +12 hDevNames, +16 Flags, +20 ptPaperSize (POINT), +28 rtMinMargin (RECT),
@@ -899,11 +888,6 @@ pub fn PageSetupDlgA(lppsd: usize) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Host page-setup dialog (FLTK / web).
 pub fn PageSetupDlgW(lppsd: usize) callconv(w32cc.WINAPI) i32 {
     return commonPageSetupDlg(lppsd);
-}
-/// Stub function returning 0 with three arguments.
-/// Implementation status: Stub
-pub fn stub_ret0_3(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-    return 0;
 }
 
 test "parseFilterString escapes control bytes so the frame stays valid JSON" {

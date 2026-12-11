@@ -1,19 +1,10 @@
 //! VDMDBG.dll export definitions
 
-const w32cc = @import("win32").calling_convention;
+const stub_args = @import("win32").shared.stub_args;
 
 comptime {
     _ = @import("dll_common.zig");
 
-    @export(&stub2, .{ .name = "VDMTerminateTaskWOW" });
-    @export(&stub3, .{ .name = "VDMEnumTaskWOWEx" });
-}
-
-fn stub2(a: usize, b: usize) callconv(w32cc.WINAPI) usize {
-    _ = .{ a, b };
-    return 0;
-}
-fn stub3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) usize {
-    _ = .{ a, b, c };
-    return 0;
+    @export(stub_args(2), .{ .name = "VDMTerminateTaskWOW" });
+    @export(stub_args(3), .{ .name = "VDMEnumTaskWOWEx" });
 }

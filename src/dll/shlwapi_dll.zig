@@ -2,6 +2,7 @@
 //! Stubs written directly since the original file mixes registration code with implementations.
 
 const w32cc = @import("win32").calling_convention;
+const stub_args = @import("win32").shared.stub_args;
 
 comptime {
     _ = @import("dll_common.zig");
@@ -13,73 +14,53 @@ comptime {
     @export(&stub_PathIsRelativeW, .{ .name = "PathIsRelativeW" });
     @export(&stub_identity, .{ .name = "StrDupA" });
     @export(&stub_identity, .{ .name = "StrDupW" });
-    @export(&stub_ret0_1, .{ .name = "PathFileExistsW" });
-    @export(&stub_ret0_1, .{ .name = "PathIsRootW" });
-    @export(&stub_ret0_1, .{ .name = "PathIsUNCW" });
-    @export(&stub_ret0_1, .{ .name = "PathIsDirectoryW" });
-    @export(&stub_ret0_1, .{ .name = "PathQuoteSpacesW" });
-    @export(&stub_ret0_1, .{ .name = "PathStripToRootW" });
-    @export(&stub_ret0_1, .{ .name = "PathUnquoteSpacesW" });
-    @export(&stub_ret0_2, .{ .name = "PathAppendW" });
-    @export(&stub_ret0_2, .{ .name = "PathCanonicalizeW" });
-    @export(&stub_ret0_2, .{ .name = "PathMatchSpecW" });
-    @export(&stub_ret0_2, .{ .name = "PathRenameExtensionW" });
-    @export(&stub_ret0_2, .{ .name = "SHAutoComplete" });
-    @export(&stub_ret0_2, .{ .name = "StrCatW" });
-    @export(&stub_ret0_2, .{ .name = "StrChrA" });
-    @export(&stub_ret0_2, .{ .name = "StrChrIA" });
-    @export(&stub_ret0_2, .{ .name = "StrChrIW" });
-    @export(&stub_ret0_2, .{ .name = "StrChrW" });
-    @export(&stub_ret0_2, .{ .name = "StrCmpIW" });
-    @export(&stub_ret0_2, .{ .name = "StrCmpW" });
-    @export(&stub_ret0_2, .{ .name = "StrCpyW" });
-    @export(&stub_ret0_2, .{ .name = "StrIsPrefixW" });
-    @export(&stub_ret0_2, .{ .name = "StrRChrW" });
-    @export(&stub_ret0_2, .{ .name = "StrStrA" });
-    @export(&stub_ret0_2, .{ .name = "StrStrIA" });
-    @export(&stub_ret0_2, .{ .name = "StrStrIW" });
-    @export(&stub_ret0_2, .{ .name = "StrStrW" });
-    @export(&stub_ret0_2, .{ .name = "StrTrimA" });
-    @export(&stub_ret0_2, .{ .name = "StrTrimW" });
-    @export(&stub_ret0_3, .{ .name = "PathCommonPrefixW" });
-    @export(&stub_ret0_3, .{ .name = "PathCompactPathExW" });
-    @export(&stub_ret0_3, .{ .name = "StrCatBuffA" });
-    @export(&stub_ret0_3, .{ .name = "StrCatBuffW" });
-    @export(&stub_ret0_3, .{ .name = "StrCmpNA" });
-    @export(&stub_ret0_3, .{ .name = "StrCmpNIA" });
-    @export(&stub_ret0_3, .{ .name = "StrCmpNIW" });
-    @export(&stub_ret0_3, .{ .name = "StrCpyNW" });
-    @export(&stub_ret0_3, .{ .name = "StrFormatByteSizeW" });
-    @export(&stub_ret0_3, .{ .name = "StrNCatW" });
-    @export(&stub_ret0_3, .{ .name = "PathUnExpandEnvStringsW" });
-    @export(&stub_ret0_4, .{ .name = "StrRetToBufW" });
-    @export(&stub_ret0_4, .{ .name = "UrlEscapeW" });
-    @export(&stub_ret0_4, .{ .name = "UrlUnescapeW" });
-    @export(&stub_ret0_5, .{ .name = "PathRelativePathToW" });
+    @export(stub_args(1), .{ .name = "PathFileExistsW" });
+    @export(stub_args(1), .{ .name = "PathIsRootW" });
+    @export(stub_args(1), .{ .name = "PathIsUNCW" });
+    @export(stub_args(1), .{ .name = "PathIsDirectoryW" });
+    @export(stub_args(1), .{ .name = "PathQuoteSpacesW" });
+    @export(stub_args(1), .{ .name = "PathStripToRootW" });
+    @export(stub_args(1), .{ .name = "PathUnquoteSpacesW" });
+    @export(stub_args(2), .{ .name = "PathAppendW" });
+    @export(stub_args(2), .{ .name = "PathCanonicalizeW" });
+    @export(stub_args(2), .{ .name = "PathMatchSpecW" });
+    @export(stub_args(2), .{ .name = "PathRenameExtensionW" });
+    @export(stub_args(2), .{ .name = "SHAutoComplete" });
+    @export(stub_args(2), .{ .name = "StrCatW" });
+    @export(stub_args(2), .{ .name = "StrChrA" });
+    @export(stub_args(2), .{ .name = "StrChrIA" });
+    @export(stub_args(2), .{ .name = "StrChrIW" });
+    @export(stub_args(2), .{ .name = "StrChrW" });
+    @export(stub_args(2), .{ .name = "StrCmpIW" });
+    @export(stub_args(2), .{ .name = "StrCmpW" });
+    @export(stub_args(2), .{ .name = "StrCpyW" });
+    @export(stub_args(2), .{ .name = "StrIsPrefixW" });
+    @export(stub_args(2), .{ .name = "StrRChrW" });
+    @export(stub_args(2), .{ .name = "StrStrA" });
+    @export(stub_args(2), .{ .name = "StrStrIA" });
+    @export(stub_args(2), .{ .name = "StrStrIW" });
+    @export(stub_args(2), .{ .name = "StrStrW" });
+    @export(stub_args(2), .{ .name = "StrTrimA" });
+    @export(stub_args(2), .{ .name = "StrTrimW" });
+    @export(stub_args(3), .{ .name = "PathCommonPrefixW" });
+    @export(stub_args(3), .{ .name = "PathCompactPathExW" });
+    @export(stub_args(3), .{ .name = "StrCatBuffA" });
+    @export(stub_args(3), .{ .name = "StrCatBuffW" });
+    @export(stub_args(3), .{ .name = "StrCmpNA" });
+    @export(stub_args(3), .{ .name = "StrCmpNIA" });
+    @export(stub_args(3), .{ .name = "StrCmpNIW" });
+    @export(stub_args(3), .{ .name = "StrCpyNW" });
+    @export(stub_args(3), .{ .name = "StrFormatByteSizeW" });
+    @export(stub_args(3), .{ .name = "StrNCatW" });
+    @export(stub_args(3), .{ .name = "PathUnExpandEnvStringsW" });
+    @export(stub_args(4), .{ .name = "StrRetToBufW" });
+    @export(stub_args(4), .{ .name = "UrlEscapeW" });
+    @export(stub_args(4), .{ .name = "UrlUnescapeW" });
+    @export(stub_args(5), .{ .name = "PathRelativePathToW" });
 }
 
 fn stub_identity(ptr: usize) callconv(.c) usize {
     return ptr;
-}
-fn stub_ret0_1(a: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    return 0;
-}
-fn stub_ret0_2(a: usize, b: usize) callconv(w32cc.WINAPI) usize {
-    _ = .{ a, b };
-    return 0;
-}
-fn stub_ret0_3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) usize {
-    _ = .{ a, b, c };
-    return 0;
-}
-fn stub_ret0_4(a: usize, b: usize, c: usize, d: usize) callconv(w32cc.WINAPI) usize {
-    _ = .{ a, b, c, d };
-    return 0;
-}
-fn stub_ret0_5(a: usize, b: usize, c: usize, d: usize, e: usize) callconv(w32cc.WINAPI) usize {
-    _ = .{ a, b, c, d, e };
-    return 0;
 }
 
 fn wcslen_helper(ptr: usize) usize {

@@ -21,7 +21,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(builtin_module, "RpcStringFreeA", stub_RpcStringFreeA);
 }
 
-fn stub_UuidCreate(uuid_ptr: usize) callconv(w32cc.WINAPI) i32 {
+pub fn stub_UuidCreate(uuid_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("RPCRT4: UuidCreate({x})\n", .{uuid_ptr});
     if (uuid_ptr == 0) {
         log.err("RPCRT4: UuidCreate: null UUID pointer", .{});
@@ -46,7 +46,7 @@ fn stub_UuidCreate(uuid_ptr: usize) callconv(w32cc.WINAPI) i32 {
     return 0; // RPC_S_OK
 }
 
-fn stub_UuidToStringA(uuid_ptr: usize, string_ptr: usize) callconv(w32cc.WINAPI) i32 {
+pub fn stub_UuidToStringA(uuid_ptr: usize, string_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("RPCRT4: UuidToStringA(uuid={x}, string_ptr={x})\n", .{ uuid_ptr, string_ptr });
     if (string_ptr == 0) return 0;
 
@@ -93,7 +93,7 @@ fn stub_UuidToStringA(uuid_ptr: usize, string_ptr: usize) callconv(w32cc.WINAPI)
     return 0; // RPC_S_OK
 }
 
-fn stub_RpcStringFreeA(string_ptr: usize) callconv(w32cc.WINAPI) i32 {
+pub fn stub_RpcStringFreeA(string_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("RPCRT4: RpcStringFreeA({x})\n", .{string_ptr});
     if (string_ptr != 0) {
         // string_ptr is a guest VA pointing to the caller's RPC_CSTR slot.
