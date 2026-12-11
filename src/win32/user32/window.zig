@@ -409,8 +409,11 @@ fn createWindowExInternal(
     // Store window info so GetWindowLong works for child windows. Reset
     // first so a slot reused from a destroyed window cannot leak the old
     // window's proc/id/style into the new child (message dispatch would
-    // route to a dead proc).
-    if (user32.getWindowInfo(child_hwnd)) |info| {
+    // route to a dead proc). One locked section: two guest threads
+    // creating children at once must not each reset the other's fields.
+    user32.window_table_mutex.lock();
+    defer user32.window_table_mutex.unlock();
+    if (user32.getWindowInfoLockedForUpdate(child_hwnd)) |info| {
         const keep_hwnd = info.hwnd;
         info.* = .{ .hwnd = keep_hwnd };
         info.style = @bitCast(dwStyle);
@@ -462,9 +465,7 @@ fn createWindowExInternal(
             const control_id: usize = if (is_std_control and hMenu != 0) hMenu else child_hwnd;
             // Store the control id so IsDialogMessage / GetDlgCtrlID can report
             // the WM_COMMAND id for the default button / tab navigation.
-            if (user32.getWindowInfo(child_hwnd)) |info| {
-                info.id = @intCast(control_id);
-            }
+            user32.updateWindowInfo(child_hwnd, .id, @intCast(control_id));
             renderer.addControl(class_name, control_id, x, y, nWidth, nHeight, dwStyle, window_name);
             // Remember the class per-hwnd so SendMessage SB_*/PBM_* dispatch
             // (which share WM_USER numbers) can tell status bars from progress bars.
@@ -684,7 +685,7 @@ pub fn stub_GetWindowLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 
     const is_main = (hWnd == user32.global_hwnd) or (hWnd == 0);
     var result: i32 = 0;
 
-    if (user32.findWindowInfo(hWnd)) |info| {
+    if (user32.copyWindowInfo(hWnd)) |info| {
         result = switch (nIndex) {
             w32.GWL_STYLE => if (is_main) @bitCast(user32.window_style) else info.style,
             w32.GWL_EXSTYLE => if (is_main) @bitCast(user32.window_exstyle) else info.exstyle,
@@ -718,21 +719,28 @@ pub fn stub_SetWindowLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w3
     const is_main = (hWnd == user32.global_hwnd) or (hWnd == 0);
     var return_value = old;
 
-    if (user32.getWindowInfo(hWnd)) |info| {
-        switch (nIndex) {
-            w32.GWL_STYLE => {
-                info.style = dwNewLong;
-                if (is_main) user32.window_style = @bitCast(dwNewLong);
-            },
-            w32.GWL_EXSTYLE => {
-                info.exstyle = dwNewLong;
-                if (is_main) user32.window_exstyle = @bitCast(dwNewLong);
-            },
-            w32.GWL_USERDATA => info.userdata = dwNewLong,
-            w32.GWL_ID => info.id = dwNewLong,
-            w32.GWL_WNDPROC => {
-                if (dwNewLong != 0) {
-                    const old_u: u32 = @bitCast(old);
+    // The entry is re-resolved under `window_table_mutex` for each store:
+    // a pointer taken here could be moved by a concurrent swap-remove
+    // before the store lands. The WNDPROC arm additionally has to keep
+    // `original_proc` consistent with `proc` in one critical section.
+    switch (nIndex) {
+        w32.GWL_STYLE => {
+            user32.updateWindowInfo(hWnd, .style, dwNewLong);
+            if (is_main) user32.window_style = @bitCast(dwNewLong);
+        },
+        w32.GWL_EXSTYLE => {
+            user32.updateWindowInfo(hWnd, .exstyle, dwNewLong);
+            if (is_main) user32.window_exstyle = @bitCast(dwNewLong);
+        },
+        w32.GWL_USERDATA => user32.updateWindowInfo(hWnd, .userdata, dwNewLong),
+        w32.GWL_ID => user32.updateWindowInfo(hWnd, .id, dwNewLong),
+        w32.GWL_WNDPROC => {
+            if (dwNewLong != 0) {
+                const old_u: u32 = @bitCast(old);
+                const new_proc = @as(usize, @bitCast(@as(isize, dwNewLong)));
+                user32.window_table_mutex.lock();
+                defer user32.window_table_mutex.unlock();
+                if (user32.getWindowInfoLockedForUpdate(hWnd)) |info| {
                     // Track the original (non-trampoline) WndProc for this window.
                     // Delphi's MakeObjectInstance creates x86 trampolines via VirtualAlloc
                     // (addresses >= 0x20000000). When SetWindowLong replaces one trampoline
@@ -745,12 +753,12 @@ pub fn stub_SetWindowLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w3
                     if (old_u >= 0x20000000 and info.original_proc != 0) {
                         return_value = @bitCast(info.original_proc);
                     }
-                    info.proc = @as(usize, @bitCast(@as(isize, dwNewLong)));
-                    if (is_main) user32.global_wndproc = @ptrFromInt(info.proc);
+                    info.proc = new_proc;
+                    if (is_main) user32.global_wndproc = @ptrFromInt(new_proc);
                 }
-            },
-            else => {},
-        }
+            }
+        },
+        else => {},
     }
 
     if (trace.enable_tracing) trace.print("USER32: SetWindowLongA(hwnd={x}, index={d}, val={x}) -> old={x}\n", .{ hWnd, nIndex, @as(u32, @bitCast(dwNewLong)), @as(u32, @bitCast(return_value)) });
@@ -836,7 +844,8 @@ pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     var scan: usize = 0;
     while (scan < doomed_count) : (scan += 1) {
         const parent = doomed[scan];
-        for (user32.window_info_table[0..user32.window_info_count]) |*entry| {
+        var snapshot: [128]user32.WindowInfo = undefined;
+        for (user32.snapshotWindowInfos(&snapshot)) |*entry| {
             if (entry.parent == parent and doomed_count < doomed.len) {
                 var seen = false;
                 for (doomed[0..doomed_count]) |d| if (d == entry.hwnd) {
@@ -1579,21 +1588,22 @@ fn isEditHwnd(hWnd: usize) bool {
     return hWnd == user32.edit_hwnd or hWnd == user32.rich_edit_hwnd;
 }
 
-fn windowText(hWnd: usize) ?[]const u8 {
+fn windowText(hWnd: usize, out: []u8) ?[]u8 {
     // EDIT/RichEdit is not served here: its buffer is replaced by backend
     // threads, so callers copy it out via `copyEditText` (see below) instead
     // of borrowing a slice a concurrent `text_sync` can free.
     // Main window: the cached title (set via CreateWindowEx/SetWindowText).
+    // Copied out under the same rule: a concurrent SetWindowText can
+    // overwrite the title buffer (or a dialog/listbox read below can
+    // swap-remove its slot) while the caller is still copying it to the
+    // guest, so the borrowed-slice form is only safe inside the lock.
     if (hWnd == user32.global_hwnd or hWnd == 0) {
-        if (user32.main_window_title_len > 0) {
-            return user32.main_window_title[0..user32.main_window_title_len];
-        }
-        return null;
+        return user32.copyMainWindowTitle(out) orelse null;
     }
     // Other controls (control-ization): dialog children, ListBox/ComboBox
     // selection text, and per-hwnd texts set via SetWindowTextA.
     const msg_mod = @import("message.zig");
-    const text = msg_mod.getControlText(hWnd);
+    const text = msg_mod.getControlText(hWnd, out);
     return if (text.len > 0) text else null;
 }
 
@@ -1608,7 +1618,8 @@ pub fn stub_GetWindowTextA(hWnd: usize, lpString: usize, nMaxCount: i32) callcon
         if (lpString == 0 or nMaxCount <= 0) return user32.ansiLen(text);
         return user32.copyAnsiToGuest(text, lpString, nMaxCount);
     }
-    const text = windowText(hWnd) orelse {
+    var text_buf: [512]u8 = undefined;
+    const text = windowText(hWnd, &text_buf) orelse {
         if (lpString != 0 and nMaxCount > 0) {
             @as([*]u8, @ptrFromInt(lpString))[0] = 0;
         }
@@ -1624,7 +1635,8 @@ pub fn stub_GetWindowTextLengthA(hWnd: usize) callconv(w32cc.WINAPI) i32 {
         defer if (text.len > 0) runtime.gpa().free(text);
         return user32.ansiLen(text);
     }
-    const text = windowText(hWnd) orelse return 0;
+    var text_buf: [512]u8 = undefined;
+    const text = windowText(hWnd, &text_buf) orelse return 0;
     return user32.ansiLen(text);
 }
 

@@ -838,9 +838,20 @@ var inet_ntoa_buf: [16]u8 = undefined;
 /// raw_alloc memory per call made a guest that formats addresses in a loop
 /// grow the (free-less) guest heap until allocation started failing.
 var inet_ntoa_guest_buf: ?[*]u8 = null;
+/// Serializes the static result buffers below (`inet_ntoa_buf`,
+/// `inet_ntoa_guest_buf`, and the hostent statics): Win32 contracts them
+/// as single-threaded caller-owned storage, but guest threads call
+/// `inet_ntoa`/`gethostbyname` concurrently, and an unlocked format can
+/// hand thread A a string thread B half-overwrote (or two lazy guest
+/// allocations race and leak one). Held only across the format/copy, never
+/// across the guest's later read of the returned pointer — that aliasing
+/// is the documented Win32 contract, not a race this lock can fix.
+var winsock_static_mutex = @import("../../runtime.zig").Mutex{};
 /// Implementation status: Partially implemented
 pub fn inet_ntoa(in_addr: u32) callconv(w32cc.WINAPI) [*:0]const u8 {
     const bytes: [4]u8 = @bitCast(in_addr);
+    winsock_static_mutex.lock();
+    defer winsock_static_mutex.unlock();
     const result = std.mem.print(&inet_ntoa_buf, "{d}.{d}.{d}.{d}", .{
         bytes[0], bytes[1], bytes[2], bytes[3],
     }) catch {
@@ -892,6 +903,12 @@ var hostent_alias_list: [1]u32 = .{0};
 var hostent_guest_buf: ?[*]u8 = null;
 
 fn fillHostent(name_str: []const u8, addr_bytes: [4]u8) usize {
+    winsock_static_mutex.lock();
+    defer winsock_static_mutex.unlock();
+    return fillHostentLocked(name_str, addr_bytes);
+}
+
+fn fillHostentLocked(name_str: []const u8, addr_bytes: [4]u8) usize {
     // On WASM, build the entire hostent + data in one reused guest block
     const shared = @import("../shared.zig");
     if (x86_memory.guest_memory != null) {
