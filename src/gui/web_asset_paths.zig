@@ -10,9 +10,12 @@
 //! each asset's bytes are rewritten with the digests of the ones already
 //! listed. The document is last because it names the script.
 //!
-//! `precompress` marks the assets worth a gzip variant. Only the document,
-//! stylesheet and scripts qualify: they are the bytes every visit transfers
-//! before it can paint or run. The icons under `assets/` that paint draws
+//! `precompress` marks the assets worth a gzip variant. The document,
+//! stylesheet, scripts and favicon qualify: they are the bytes every visit
+//! transfers before it can paint or run, or that the browser requests by
+//! URL on every visit (raw favicon 961 B, gzip 457 B). The already
+//! compressed social card (`assets/og.png`) does not: gzipping a PNG buys
+//! nothing. The icons under `assets/` that paint draws
 //! are not listed: each is a few hundred bytes and is inlined as a `data:`
 //! URI in the document or script that draws it, so a first paint needs no
 //! icon request and a later one needs none either. Inlining costs about
@@ -39,14 +42,17 @@ pub const Asset = struct {
 };
 
 pub const assets = [_]Asset{
-    // watchdog.js only needs a digested URL for the document's script tag;
-    // it is a few hundred bytes even uncompressed and runs first, so its
-    // bytes are not worth a gzip variant or a budget slot of their own.
-    .{ .path = "watchdog.js", .precompress = false, .digested_url = true },
+    // watchdog.js carries a gzip variant like the other scripts: it is
+    // preloaded at high priority and runs before van/app, so its identity
+    // bytes sat in the initial congestion window ahead of van (raw 1404 B,
+    // gzip 745 B; served stripped the same ratio, about 350 B saved per
+    // first visit). The variant costs nothing per request: it is
+    // precompressed at build time and served directly when negotiated.
+    .{ .path = "watchdog.js", .precompress = true, .digested_url = true },
     .{ .path = "app.js", .precompress = true, .digested_url = true },
     .{ .path = "win2k.css", .precompress = true, .digested_url = true },
     .{ .path = "van.min.js", .precompress = true, .digested_url = true },
-    .{ .path = "assets/favicon.svg", .precompress = false, .digested_url = true },
+    .{ .path = "assets/favicon.svg", .precompress = true, .digested_url = true },
     .{ .path = "assets/og.png", .precompress = false, .digested_url = true },
     .{ .path = "index.html", .precompress = true, .digested_url = false },
 };
