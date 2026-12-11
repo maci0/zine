@@ -246,18 +246,6 @@ pub fn parseWebConfigForFuzz(env: *const std.process.Environ.Map) InitError!WebS
     return parsed;
 }
 
-/// Fuzz seam: parses `ZINE_VIRTUAL_CLOCK_NS`/`ZINE_CLOCK_STEP_NS` from
-/// `env` exactly as startup does, without touching the globals.
-pub fn parseClockForFuzz(env: *const std.process.Environ.Map) InitError!Clock {
-    return parseClock(env);
-}
-
-/// Fuzz seam: parses `ZINE_CWD` from `env` exactly as startup does,
-/// without touching the globals.
-pub fn parseGuestCwdForFuzz(env: *const std.process.Environ.Map) InitError!Guest {
-    return parseGuestCwd(env);
-}
-
 /// Reads and validates every `ZINE_*` setting: the web server address, the
 /// guest clock, the instrumentation toggles, and the guest working directory.
 /// Leaves the globals untouched when a value is rejected, so a failed startup
@@ -355,7 +343,7 @@ fn warnWebOnlyVars(env: *const std.process.Environ.Map) void {
 /// Parses `ZINE_CWD`. A relative or empty path is rejected rather than run
 /// against the process's own working directory, which on WASI is a preopen the
 /// runtime chose and not the host path the operator named.
-fn parseGuestCwd(env: *const std.process.Environ.Map) InitError!Guest {
+pub fn parseGuestCwd(env: *const std.process.Environ.Map) InitError!Guest {
     var parsed = Guest{};
     const cwd = env.get("ZINE_CWD") orelse return parsed;
     if (cwd.len == 0 or cwd.len > max_guest_cwd_len or cwd[0] != '/') {
@@ -439,7 +427,7 @@ pub fn initClockFromEnv(env: *const std.process.Environ.Map) InitError!void {
 
 /// Parses `ZINE_VIRTUAL_CLOCK_NS` and `ZINE_CLOCK_STEP_NS`. A step without a
 /// start is rejected: the operator set a clock no reading would ever consult.
-fn parseClock(env: *const std.process.Environ.Map) InitError!Clock {
+pub fn parseClock(env: *const std.process.Environ.Map) InitError!Clock {
     var parsed = Clock{};
     var step_given = false;
 

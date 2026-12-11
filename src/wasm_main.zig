@@ -350,7 +350,7 @@ pub fn main(init: std.process.Init) !void {
         runner.failTargetLoad(target_exe, err);
     };
     // Per-application registry overrides (app:<MODULE>: sections).
-    @import("win32/advapi32/registry.zig").setAppModule(exe_name);
+    @import("win32/advapi32/registry_config.zig").setAppModule(exe_name);
     // On WASM, the module handle must be the GUEST base VA (not a host pointer)
     // so the x86 interpreter's address translation works correctly.
     state.main_module_handle = main_module.parser.getNtHeaders().OptionalHeader.ImageBase;
@@ -1257,7 +1257,7 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
         if (block_counts[idx] == 0) break;
         log.info("JIT: hot block #{d}: EIP=0x{X} executed {d} times ({d}% of block calls)", .{
             j + 1,
-            block_index.keyAt(idx),
+            block_index.keys[idx],
             block_counts[idx],
             @as(u32, @intCast((@as(u64, block_counts[idx]) * 100) / @max(blocks_executed, 1))),
         });

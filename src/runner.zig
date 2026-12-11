@@ -93,7 +93,7 @@ pub fn registerAllStubs(environment: *Environment, not_implemented_addr: usize) 
     try stubs_msvcrt.register(environment);
     try stubs_kernel32.register(environment);
     try stubs_advapi32.register(environment);
-    @import("win32/advapi32/registry.zig").initConfig(environment.allocator);
+    @import("win32/advapi32/registry_config.zig").init(environment.allocator);
     try stubs_imagehlp.register(environment);
     try stubs_user32.register(environment);
     try stubs_rpcrt4.register(environment);

@@ -238,7 +238,7 @@ pub const Module = struct {
         }
         @memcpy(mapped_slice[0..header_copy_len], file_data[0..header_copy_len]);
 
-        const sections = parser.getSectionHeaders();
+        const sections = parser.sections;
         for (sections) |section| {
             const vsize = section.Misc.VirtualSize;
             if (section.SizeOfRawData > 0) {

@@ -295,8 +295,6 @@ pub fn register(environment: *env.Environment) !void {
     @import("../platform/interpreter_handoff.zig").registerThreadReleases(
         &kernel32_sync.releaseTlsEntryForCurrentThread,
         &kernel32_error.releaseLastErrorForCurrentThread,
-    );
-    @import("../platform/interpreter_handoff.zig").registerErrnoRelease(
         &@import("msvcrt.zig").releaseErrnoForCurrentThread,
     );
     try environment.addBuiltinExportComptime(m, "RaiseException", kernel32_error.RaiseException);

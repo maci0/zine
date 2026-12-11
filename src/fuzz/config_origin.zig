@@ -176,7 +176,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
     // parser accepts must be non-negative, a cwd value absolute and in
     // range. Rejection is always acceptable.
     if (fields.clock.len > 0) {
-        if (config.parseClockForFuzz(&env)) |clock| {
+        if (config.parseClock(&env)) |clock| {
             if (clock.start_ns) |start| {
                 if (start < 0) return error.AcceptedValueOutOfRange;
             }
@@ -184,7 +184,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
         } else |_| {}
     }
     if (fields.cwd.len > 0) {
-        if (config.parseGuestCwdForFuzz(&env)) |guest| {
+        if (config.parseGuestCwd(&env)) |guest| {
             const cwd = guest.cwd() orelse return error.AcceptedValueOutOfRange;
             if (cwd.len == 0 or cwd.len > config.max_guest_cwd_len or cwd[0] != '/')
                 return error.AcceptedValueOutOfRange;

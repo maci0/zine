@@ -282,7 +282,7 @@ pub fn main(init: std.process.Init) !void {
             std.process.exit(0);
         }
         if (!end_of_options and (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-v"))) {
-            if (clispec.wantsJson()) {
+            if (clispec.mode == .json) {
                 runtime.writeCliOut("{\"version\":\"" ++ version.string ++ "\"}\n");
             } else {
                 runtime.writeCliOut("zine " ++ version.string ++ " (optimize=" ++ @tagName(builtin.mode) ++ ")\n");
@@ -454,7 +454,7 @@ pub fn main(init: std.process.Init) !void {
         runner.failTargetLoad(target_exe, err);
     };
     // Per-application registry overrides (app:<MODULE>: sections).
-    @import("win32/advapi32/registry.zig").setAppModule(exe_name);
+    @import("win32/advapi32/registry_config.zig").setAppModule(exe_name);
     state.main_module_handle = @intFromPtr(main_module.mapped_memory.ptr);
     state.main_module = main_module;
 

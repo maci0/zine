@@ -1619,7 +1619,7 @@ fn windowText(hWnd: usize, out: []u8) ?[]u8 {
     // Other controls (control-ization): dialog children, ListBox/ComboBox
     // selection text, and per-hwnd texts set via SetWindowTextA.
     const msg_mod = @import("message.zig");
-    const text = msg_mod.getControlText(hWnd, out);
+    const text = out[0..msg_mod.getControlTextInto(hWnd, out).len];
     return if (text.len > 0) text else null;
 }
 

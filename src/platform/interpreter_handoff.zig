@@ -56,10 +56,8 @@ pub var release_errno: ?*const fn () void = null;
 /// Publishes the TLS / last-error release callbacks. Each owning module
 /// calls this from its own registration path; repeated stores of the same
 /// pointers are harmless.
-pub fn registerThreadReleases(tls_release: *const fn () void, last_error_release: *const fn () void) void {
+pub fn registerThreadReleases(tls_release: *const fn () void, last_error_release: *const fn () void, errno_release: *const fn () void) void {
     release_tls_entry = tls_release;
     release_last_error = last_error_release;
-}
-pub fn registerErrnoRelease(errno_release: *const fn () void) void {
     release_errno = errno_release;
 }

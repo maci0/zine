@@ -108,12 +108,6 @@ pub const BlockIndex = struct {
         if (self.keys[idx] == eip) self.keys[idx] = EMPTY_KEY;
     }
 
-    /// Guest EIP held by `slot`, or EMPTY_KEY when the slot is empty. Used by
-    /// the hot-block report, which counts per slot rather than per EIP.
-    pub fn keyAt(self: *const BlockIndex, slot: u32) u32 {
-        return self.keys[slot];
-    }
-
     /// Drop every entry.
     pub fn invalidateAll(self: *BlockIndex) void {
         @memset(self.keys, EMPTY_KEY);
