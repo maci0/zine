@@ -387,7 +387,10 @@ check_shell() {
 }
 
 # Nothing else in the gate analyzes the tracked C sources: the Zig build never
-# sees them. `zig cc` is already a required tool and is pinned to the same
+# sees them (the benchmark sources under tests/ are compiled by benchmark.sh,
+# not by `zig build`). Every tracked C source is enumerated repo-wide, so a
+# C file added outside tests/ is analyzed instead of merging unseen.
+# `zig cc` is already a required tool and is pinned to the same
 # version CI installs, so it is the analyzer, and the warnings it would print
 # are errors here. Only compilation runs, so the objects land in the gitignored
 # .scratch/ instead of the repo root.
@@ -426,7 +429,7 @@ check_c() {
     while IFS= read -r src; do
         count=$((count + 1))
         zig cc -c -o "$objdir/$(basename "$src").o" "${flags[@]}" "$src" || status=1
-    done < <(git ls-files 'tests/*.c' ':!tests/cpubench_win32.c')
+    done < <(git ls-files '*.c' ':!tests/cpubench_win32.c')
     if ((count == 0)); then
         printf 'check_c: no tracked C sources found, so nothing was checked\n' >&2
         return 1
@@ -434,6 +437,16 @@ check_c() {
     zig cc -c -o "$objdir/cpubench_win32.o" -target x86-windows-gnu \
         "${flags[@]}" \
         tests/cpubench_win32.c || status=1
+    # fltk_bridge.h is the one tracked header, consumed as C by zig's
+    # translate-c (which carries no warning flags) and as C++ by the bridge
+    # (check_cxx above), so its C face is analyzed nowhere. Compile it as a
+    # C translation unit under the same flag set; a warning there then
+    # blocks here instead of surfaceing only in a -Dfltk build. The staged
+    # TU is regenerated each run under .scratch/ and needs no tracked file.
+    if [[ -f src/gui/fltk_bridge.h ]]; then
+        printf '#include "fltk_bridge.h"\n' >"$objdir/fltk_bridge_hdr.c"
+        zig cc -c -o "$objdir/fltk_bridge_hdr.o" "${flags[@]}" -Isrc/gui "$objdir/fltk_bridge_hdr.c" || status=1
+    fi
     return "$status"
 }
 
@@ -855,7 +868,10 @@ PYEOF
 # through another import, so a new test file nobody imports compiles clean and
 # runs nowhere: the suite stays green with its tests silently absent. This
 # walks the static @import graph from the test root and fails on every tracked
-# source holding a test declaration that walk does not reach. Every spelling
+# source holding a test declaration that walk does not reach, and on every
+# test-bearing source not named directly in the root: transitive reach can
+# vanish with one import refactor while the suite stays green, so a note
+# nobody reads is the silent-loss case this check exists to close. Every spelling
 # counts — `test "name" {`, anonymous `test {`, and `test decl {` — or a file
 # using one of the others held tests this walk never looked for. An unreadable
 # file fails by name rather than counting as test-free. The walk follows every
@@ -926,7 +942,9 @@ check_tests() {
             orphans=$((orphans + 1))
             status=1
         elif [[ -z "${direct[$src]:-}" ]]; then
-            printf 'check_tests: note: %s is reached only transitively; name it directly in %s so its tests cannot vanish with an import refactor\n' "$src" "$root"
+            printf 'check_tests: %s is reached only transitively; name it directly in %s so its tests cannot vanish with an import refactor\n' "$src" "$root" >&2
+            orphans=$((orphans + 1))
+            status=1
         fi
     done < <(git ls-files -z 'src/')
     if ((total == 0)); then
