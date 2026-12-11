@@ -247,14 +247,21 @@ pub fn CreateDirectoryW(lpPathName: usize, lpSecurityAttributes: usize) callconv
 
 fn createDirectoryImpl(lpPathName: usize, lpSecurityAttributes: usize) i32 {
     _ = lpSecurityAttributes;
-    if (lpPathName == 0) return 0;
+    if (lpPathName == 0) {
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
+        return 0;
+    }
     const path = trace.c_span(lpPathName);
     if (trace.enable_tracing) trace.print("KERNEL32: CreateDirectoryA('{s}')\n", .{path});
     var host_buf: [1024]u8 = undefined;
     // toHostPath maps Win32 paths into drive_c/ and anchors ".." there, so a
     // guest cannot create directories outside the virtual drive.
     const len = path_utils.toHostPath(path, &host_buf);
-    if (len == 0) return 0;
+    if (len == 0) {
+        log.err("CreateDirectoryA('{s}'): cannot resolve to a host path", .{path});
+        kernel32_error.SetLastError(3); // ERROR_PATH_NOT_FOUND
+        return 0;
+    }
     const host_path = host_buf[0..len];
     // Already-exists covers any case variant (and the folded spelling), so
     // a rerun fails instead of succeeding silently a second time.
@@ -271,7 +278,11 @@ fn createDirectoryImpl(lpPathName: usize, lpSecurityAttributes: usize) i32 {
     }
     if (comptime builtin.target.os.tag == .linux) {
         var nt_buf: [std.posix.PATH_MAX]u8 = undefined;
-        if (host_path.len >= nt_buf.len) return 0;
+        if (host_path.len >= nt_buf.len) {
+            log.err("CreateDirectoryA('{s}'): host path too long ({d} bytes)", .{ path, host_path.len });
+            kernel32_error.SetLastError(3); // ERROR_PATH_NOT_FOUND
+            return 0;
+        }
         @memcpy(nt_buf[0..host_path.len], host_path);
         nt_buf[host_path.len] = 0;
         const rc = std.os.linux.mkdir(@ptrCast(&nt_buf), 0o777);
@@ -290,7 +301,12 @@ fn createDirectoryImpl(lpPathName: usize, lpSecurityAttributes: usize) i32 {
     }
     std.Io.Dir.cwd().createDir(runtime.io(), host_path, .default_dir) catch |err| {
         log.err("CreateDirectoryA('{s}'): host mkdir failed: {t}", .{ path, err });
-        kernel32_error.SetLastError(5); // ERROR_ACCESS_DENIED
+        kernel32_error.SetLastError(switch (err) {
+            error.PathAlreadyExists => 183, // ERROR_ALREADY_EXISTS
+            error.FileNotFound, error.NotDir => 3, // ERROR_PATH_NOT_FOUND
+            error.AccessDenied => 5, // ERROR_ACCESS_DENIED
+            else => 5,
+        });
         return 0;
     };
     return 1;
@@ -315,12 +331,19 @@ fn hostDirExists(path: []const u8) bool {
 /// Deletes an existing empty directory. Returns TRUE on success.
 /// Implementation status: Fully implemented
 pub fn RemoveDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpPathName == 0) return 0;
+    if (lpPathName == 0) {
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
+        return 0;
+    }
     const path = trace.c_span(lpPathName);
     if (trace.enable_tracing) trace.print("KERNEL32: RemoveDirectoryA('{s}')\n", .{path});
     var host_buf: [1024]u8 = undefined;
     const host_len = path_utils.toHostPath(path, &host_buf);
-    if (host_len == 0) return 0;
+    if (host_len == 0) {
+        log.err("RemoveDirectoryA('{s}'): cannot resolve to a host path", .{path});
+        kernel32_error.SetLastError(3); // ERROR_PATH_NOT_FOUND (also missing dir)
+        return 0;
+    }
 
     if (!deleteDirHost(host_buf[0..host_len])) {
         const folded_len = path_utils.foldFilenameInPlace(&host_buf, host_len);
@@ -422,8 +445,14 @@ test "CreateDirectoryA fails on rerun and on a case variant, without creating pa
     try std.testing.expectEqual(@as(u32, 183), kernel32_error.GetLastError());
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "newdir", .{}));
     // Missing parent: fails rather than creating the parent implicitly.
+    kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(i32, 0), CreateDirectoryA(@intFromPtr("nope\\child"), 0));
+    try std.testing.expectEqual(@as(u32, 3), kernel32_error.GetLastError()); // ERROR_PATH_NOT_FOUND
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "nope", .{}));
+    // Null path: invalid parameter, not a silent 0.
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), CreateDirectoryA(0, 0));
+    try std.testing.expectEqual(@as(u32, 87), kernel32_error.GetLastError());
 }
 
 test "Get/SetCurrentDirectoryA buffer boundary: exactly len+1 succeeds, len reports size" {

@@ -1084,10 +1084,14 @@ pub fn DuplicateHandle(
     if (comptime platform.is_native) {
         if (hSourceHandle < 0x10000) {
             const src_fd = @as(i32, @bitCast(@as(u32, @truncate(hSourceHandle))));
-            const new_fd = platform.dup(src_fd) catch {
-                // Fallback to fake handle
-                @as(*u32, @ptrFromInt(lpTargetHandle)).* = @atomicRmw(u32, &next_dup_handle, .Add, 1, .wrapping);
-                return 1;
+            const new_fd = platform.dup(src_fd) catch |dup_err| {
+                // A failed dup must not masquerade as a usable handle:
+                // writing a synthetic value and returning TRUE left the
+                // guest to read/write a handle that aliases no fd, losing
+                // data silently. Fail the call so the guest sees it.
+                log.warn("DuplicateHandle(src_fd={d}): dup failed: {t}", .{ src_fd, dup_err });
+                kernel32_error.SetLastError(ERROR_INVALID_HANDLE);
+                return 0;
             };
             if (trace.enable_tracing) trace.print("KERNEL32: DuplicateHandle fd {d} -> {d}\n", .{ src_fd, new_fd });
             @as(*u32, @ptrFromInt(lpTargetHandle)).* = @as(u32, @bitCast(new_fd));
@@ -1096,7 +1100,7 @@ pub fn DuplicateHandle(
     }
 
     // Synthetic handle: return a new fake one
-    @as(*u32, @ptrFromInt(lpTargetHandle)).* = @atomicRmw(u32, &next_dup_handle, .Add, 1, .wrapping);
+    @as(*u32, @ptrFromInt(lpTargetHandle)).* = @atomicRmw(u32, &next_dup_handle, .Add, 1, .monotonic);
     return 1; // TRUE = success
 }
 

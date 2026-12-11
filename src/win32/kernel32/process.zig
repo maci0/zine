@@ -12,6 +12,7 @@ const text_utils = @import("../../text_utils.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const ansi = @import("../../ansi.zig");
+const kernel32_error = @import("error.zig");
 
 /// Signal a tracked child and, when it leads its own process group
 /// (`CreateProcessA` spawns with `pgid = 0`), its whole group. Killing
@@ -1068,6 +1069,7 @@ pub fn CreateProcessA(
 
     if (target_path_len == 0) {
         log.warn("CreateProcessA: no target executable specified", .{});
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
         return 0;
     }
 
@@ -1077,7 +1079,13 @@ pub fn CreateProcessA(
     const path_utils = @import("../../path_utils.zig");
     var posix_buf: [1024]u8 = undefined;
     const posix_len = path_utils.toHostPath(target_path_buf[0..target_path_len], &posix_buf);
-    if (posix_len == 0) return 0;
+    if (posix_len == 0) {
+        // Cannot be distinguished from a missing file by the guest, so
+        // name the offending path for the operator instead of a silent 0.
+        log.warn("CreateProcessA: cannot resolve target '{s}' to a host path", .{target_path_buf[0..target_path_len]});
+        kernel32_error.SetLastError(3); // ERROR_PATH_NOT_FOUND
+        return 0;
+    }
 
     if (trace.enable_tracing) trace.print("KERNEL32: CreateProcessA -> spawning '{s}'\n", .{posix_buf[0..posix_len]});
 
@@ -1087,9 +1095,15 @@ pub fn CreateProcessA(
     // executablePath wraps /proc/self/exe on Linux; on a host without
     // /proc it fails and the spawn below cannot re-invoke the emulator.
     // Name the API, not the procfs path, in the diagnosis.
-    const self_exe_len = std.process.executablePath(rt_io, &self_exe_buf) catch 0;
+    const self_exe_len = std.process.executablePath(rt_io, &self_exe_buf) catch |exe_err| blk: {
+        log.warn("CreateProcessA('{s}'): failed to determine own executable path: {t}", .{ target_path_buf[0..target_path_len], exe_err });
+        break :blk @as(usize, 0);
+    };
     if (self_exe_len == 0) {
-        log.warn("CreateProcessA: failed to determine own executable path", .{});
+        // Fake handles with a TRUE return: the guest must not chase a
+        // spawn that never happened, so keep the documented fallback but
+        // record why a real child does not exist.
+        kernel32_error.SetLastError(50); // ERROR_NOT_SUPPORTED
         if (lpProcessInformation != 0) {
             const pi = @as(*align(1) w32.PROCESS_INFORMATION, @ptrFromInt(lpProcessInformation));
             pi.hProcess = 0x1234;
@@ -1161,7 +1175,8 @@ pub fn CreateProcessA(
     child_procs_mutex.lock();
     const reserved_slot = reserveChildSlot() orelse {
         child_procs_mutex.unlock();
-        log.warn("CreateProcessA: child process table full ({d} live children)", .{max_child_procs});
+        log.warn("CreateProcessA('{s}'): child process table full ({d} live children)", .{ target_path_buf[0..target_path_len], max_child_procs });
+        kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
         return 0; // FALSE
     };
     child_procs_mutex.unlock();
@@ -1319,7 +1334,13 @@ pub fn CreateProcessA(
     const child_pgid: ?std.posix.pid_t = if (comptime platform.is_native and @import("builtin").target.os.tag == .linux) 0 else null;
     const child = std.process.spawn(rt_io, .{ .argv = argv_buf[0..argc], .environ_map = &child_env, .pgid = child_pgid }) catch |err| {
         releaseChildSlot(reserved_slot);
-        log.warn("CreateProcessA: spawn failed: {}", .{err});
+        log.warn("CreateProcessA('{s}'): spawn failed: {t}", .{ target_path_buf[0..target_path_len], err });
+        kernel32_error.SetLastError(switch (err) {
+            error.FileNotFound => 2, // ERROR_FILE_NOT_FOUND
+            error.AccessDenied => 5, // ERROR_ACCESS_DENIED
+            error.OutOfMemory => 8, // ERROR_NOT_ENOUGH_MEMORY
+            else => 50, // ERROR_NOT_SUPPORTED
+        });
         return 0; // FALSE
     };
 
