@@ -384,16 +384,44 @@ fn errorFrame(msg: []const u8, buf: []u8) ?[]const u8 {
     return std.mem.print(buf, "{{\"type\":\"error\",\"message\":\"{s}\"}}", .{escaped[0..esc_len]}) catch null;
 }
 
+/// The client a `sendError` warning names. Threadlocal: set by the
+/// connection handler for the life of one connection (`handleClientInner`),
+/// so a rejection joins that client's handshake/read records instead of
+/// standing alone. Zero outside a connection (the fuzz entry point),
+/// where no id exists. One handler thread serves one connection, and
+/// `sendError` only runs on that thread, so no synchronization is needed.
+threadlocal var current_client_id: u64 = 0;
+
 fn sendError(ws: *std.http.Server.WebSocket, msg: []const u8) void {
+    const client_id = current_client_id;
+    // Every rejection message reaches the operator log as well as the
+    // client: before this, the dozens of validation failures below
+    // (bad field, out of range, oversize payload) were visible only to
+    // the browser tab, so a stale or buggy client was indistinguishable
+    // host-side from a silent drop. Name the client so the rejection
+    // joins its `WebSocket connected`/`disconnected` records.
+    if (client_id != 0) {
+        log.warn("WebUI: client {d}: rejected client message: {s}", .{ client_id, msg });
+    } else {
+        log.warn("WebUI: rejected client message: {s}", .{msg});
+    }
     var buf: [max_error_message_len * 6 + 64]u8 = undefined;
     const json = errorFrame(msg, &buf) orelse {
-        log.warn("WebUI: error frame for '{s}' did not fit its buffer", .{msg});
+        if (client_id != 0) {
+            log.warn("WebUI: client {d}: error frame for '{s}' did not fit its buffer", .{ client_id, msg });
+        } else {
+            log.warn("WebUI: error frame for '{s}' did not fit its buffer", .{msg});
+        }
         return;
     };
     ws_write_mutex.lock();
     defer ws_write_mutex.unlock();
     ws.writeMessage(json, .text) catch |err| {
-        log.warn("WebUI: failed to send error frame ('{s}'): {}", .{ msg, err });
+        if (client_id != 0) {
+            log.warn("WebUI: client {d}: failed to send error frame ('{s}'): {}", .{ client_id, msg, err });
+        } else {
+            log.warn("WebUI: failed to send error frame ('{s}'): {}", .{ msg, err });
+        }
     };
 }
 
@@ -780,6 +808,10 @@ fn hostAllowed(req: *const std.http.Server.Request) bool {
 }
 
 fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
+    // Name this connection's rejections in `sendError` (see its comment):
+    // one handler thread serves one connection, so the threadlocal holds
+    // exactly this client's id for every frame it dispatches.
+    current_client_id = client_id;
     // Each client handler gets its own arena to avoid thread-safety issues
     // with the shared ArenaAllocator from main.
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -892,6 +924,7 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 if (msg.opcode == .text) {
                     dispatchSocketMessage(&ws, allocator, msg, client_id);
                 } else {
+                    log.warn("WebUI: client {d}: rejected non-text WebSocket message (opcode={s})", .{ client_id, @tagName(msg.opcode) });
                     sendError(&ws, "only text messages are accepted");
                 }
             }
@@ -2043,6 +2076,36 @@ test "endpoints answer an unsupported method with 405 and their Allow list" {
     try std.testing.expect(std.mem.find(u8, response, "\r\nallow: GET, HEAD\r\n") != null);
     try std.testing.expect(std.mem.find(u8, response, "\r\ncontent-type: text/plain; charset=utf-8\r\n") != null);
     try std.testing.expect(std.mem.endsWith(u8, response, "\r\n\r\nMethod not allowed"));
+}
+
+test "a rejected client message is logged with its client id, not only answered" {
+    // The rejection must reach the operator log as well as the client:
+    // a stale tab's bad frame was previously visible only in the browser.
+    // `current_client_id` is the threadlocal `sendError` reads; set it
+    // for this thread, drive a refusal through the real dispatch, and
+    // check the error frame still comes back (the log line itself goes
+    // to stderr at .fatal minimum in tests, so it is not asserted here —
+    // the frame and the absence of a crash are what this pins).
+    const saved = current_client_id;
+    defer current_client_id = saved;
+    current_client_id = 4242;
+
+    var out_buf: [8192]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&out_buf);
+    var ws: std.http.Server.WebSocket = .{
+        .input = undefined,
+        .output = &w,
+        .key = "",
+    };
+    // An unknown type is refused and answered, never delivered.
+    const body = "{\"type\":\"no_such_type\"}";
+    const msg: std.http.Server.WebSocket.SmallMessage = .{
+        .data = @constCast(body),
+        .opcode = .text,
+    };
+    dispatchSocketMessage(&ws, std.testing.allocator, msg, 4242);
+    try std.testing.expect(w.end > 0);
+    try std.testing.expect(std.mem.indexOf(u8, out_buf[0..w.end], "unknown message type") != null);
 }
 
 const mouse_recorder = struct {

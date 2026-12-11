@@ -800,6 +800,9 @@ pub fn main(init: std.process.Init) !void {
         } else {
             const invoke = @as(*const fn (i32, [*]?[*:0]u8, [*]?[*:0]u8) callconv(.winapi) i32, @ptrFromInt(invoke_addr));
             const rc = invoke(stubs_msvcrt.global_argc, stubs_msvcrt.global_argv, @as([*]?[*:0]u8, @ptrCast(@constCast(stubs_msvcrt.global_envp))));
+            // Outcome record, as in ExitProcess.
+            log.info("guest exited: compiler pass returned ({d})", .{rc});
+            profiler.dump();
             std.process.exit(@intCast(rc & 0xFF));
         }
     } else if (main_module.entry_point) |ep| {
@@ -822,6 +825,9 @@ pub fn main(init: std.process.Init) !void {
             const entry_point = @as(EntryPointFn, @ptrFromInt(ep));
             entry_point();
             profiler.dump();
+            // Outcome record, as in ExitProcess: a plain captured log
+            // (no --trace) must still say how the run ended.
+            log.info("guest exited: entry point returned", .{});
             trace.print("*** Entry point returned, exiting ***\n", .{});
             std.process.exit(0);
         }
