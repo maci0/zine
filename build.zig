@@ -1733,11 +1733,15 @@ pub fn build(b: *std.Build) void {
     // Shipped-level exactness: the host test binary above proves bit
     // results only for the build machine's CPU. The D3D7 vector lanes
     // ship at baseline x86_64 (SSE, no FMA), pentium x86 (scalar x87
-    // form) and wasm32; rebuild the same test root for the two native
-    // shipped levels in the shipped optimize mode and run only the
-    // lane/pool exactness filters there, so a level-specific
-    // reassociation or fusion fails the gate instead of a probe.
-    const shipped_test_step = b.step("test-shipped", "Run D3D7 lane and fuzz-pool exactness tests at shipped x86_64-baseline and pentium levels");
+    // form) and wasm32; rebuild the same test root for the three shipped
+    // levels in the shipped optimize mode and run only the lane/pool
+    // exactness filters there, so a level-specific reassociation or
+    // fusion fails the gate instead of a probe. The wasm32 binary runs
+    // under Node's WASI (a gate preflight tool) through
+    // tests/wasm_test_runner.mjs, so no wasmtime is required; the Zig
+    // test runner executes natively where the target allows it and as a
+    // WASI command where it does not.
+    const shipped_test_step = b.step("test-shipped", "Run D3D7 lane and fuzz-pool exactness tests at shipped x86_64-baseline, pentium, and wasm32 levels");
     shipped_test_step.dependOn(&fmt_check.step);
     for ([_]std.Target.Query{
         .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu },
@@ -1759,6 +1763,33 @@ pub fn build(b: *std.Build) void {
         lvl_test.root_module.addOptions("build_options", test_options);
         lvl_test.root_module.addOptions("web_assets", web_assets);
         shipped_test_step.dependOn(&b.addRunArtifact(lvl_test).step);
+    }
+    {
+        // wasm32 ships the same @Vector form (see the step comment above):
+        // run its lane filters under Node's WASI. The pool-claim filter is
+        // native-only: wasm32 here is single-threaded, so its threads
+        // cannot spawn and the every-job-once claim is already pinned by
+        // the two native levels above.
+        const wasm_target = b.resolveTargetQuery(queryForArch(.wasm32));
+        const wasm_toml = b.dependency("toml", .{ .target = wasm_target, .optimize = optimize });
+        const wasm_test = b.addTest(.{
+            .filters = &.{ "mat4x4Multiply", "transformVec4", "transformDotSequential", "dotSequential", "getWVPMatrix" },
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/test_root.zig"),
+                .target = wasm_target,
+                .optimize = optimize,
+                .single_threaded = true,
+                .imports = &.{
+                    .{ .name = "toml", .module = wasm_toml.module("toml") },
+                },
+            }),
+        });
+        wasm_test.root_module.addOptions("build_options", test_options);
+        wasm_test.root_module.addOptions("web_assets", web_assets);
+        const wasm_run = b.addSystemCommand(&.{"node"});
+        wasm_run.addFileArg(b.path("tests/wasm_test_runner.mjs"));
+        wasm_run.addArtifactArg(wasm_test);
+        shipped_test_step.dependOn(&wasm_run.step);
     }
 
     // -----------------------------------------------------------------------
