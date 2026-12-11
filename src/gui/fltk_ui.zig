@@ -497,11 +497,12 @@ fn processIconJson(json: []const u8) void {
         log.warn("fltk: set_icon record dropped, base64 sizing failed: {} (len={d})", .{ e, b64.string.len });
         return;
     };
-    if (dec_len > 64 * 1024) {
-        log.warn("fltk: set_icon record dropped, decoded size {d} exceeds the 64 KiB icon limit", .{dec_len});
+    const max_icon_bytes = @import("../loader/icon_parser.zig").max_icon_bytes;
+    if (dec_len > max_icon_bytes) {
+        log.warn("fltk: set_icon record dropped, decoded size {d} exceeds the {d}-byte icon limit", .{ dec_len, max_icon_bytes });
         return;
     }
-    var dec_buf: [64 * 1024]u8 = undefined;
+    var dec_buf: [max_icon_bytes]u8 = undefined;
     std.base64.standard.Decoder.decode(dec_buf[0..dec_len], b64.string) catch |e| {
         log.warn("fltk: set_icon record dropped, base64 decode failed: {} (len={d})", .{ e, b64.string.len });
         return;

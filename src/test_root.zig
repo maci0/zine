@@ -36,6 +36,8 @@ comptime {
     _ = @import("loader/registry.zig");
     _ = @import("loader/loader.zig");
     _ = @import("loader/env.zig");
+    _ = @import("loader/icon_parser.zig");
+    _ = @import("win32/gdi32/state.zig");
 
     // Profiler tests
     _ = @import("profiler.zig");

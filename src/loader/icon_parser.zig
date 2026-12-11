@@ -44,6 +44,15 @@ fn groupIconId(data: []const u8) ?u16 {
 /// Bytes a group directory must have for the first entry to be readable:
 /// 6-byte header plus one 14-byte ICONDIRENTRY.
 const group_dir_len = 6 + 14;
+
+/// Cap on the decoded ICO handed to the UI. The FLTK backend already
+/// refuses a base64 payload decoding past 64 KiB (`processIconJson`);
+/// without the same bound here, every icon-bearing PE made the parser
+/// allocate the whole RT_ICON blob plus its base64 form before that
+/// refusal, on the guest thread at startup. Refusing at the parser --
+/// charged on the source length, before either allocation -- lets both
+/// backends share one limit.
+pub const max_icon_bytes: usize = 64 * 1024;
 const entry_offset = 6;
 
 /// Parses a raw RT_GROUP_ICON directory together with the RT_ICON blob it
@@ -65,6 +74,10 @@ pub fn parseIconData(allocator: std.mem.Allocator, data: []const u8, icon_data: 
     if (icon_data.len != dwBytesInRes) {
         log.warn("Icon data length mismatch: expected {}, got {}", .{ dwBytesInRes, icon_data.len });
         // Size mismatch is common with compressed icons; proceed with actual data length
+    }
+    if (icon_data.len > max_icon_bytes - 22) {
+        log.warn("Icon payload {d} bytes past the {d}-byte cap; refusing", .{ icon_data.len, max_icon_bytes });
+        return null;
     }
 
     // Build ICO buffer
@@ -100,4 +113,18 @@ pub fn parseIconData(allocator: std.mem.Allocator, data: []const u8, icon_data: 
 
     if (trace.enable_tracing) trace.print("ICON PARSER: Successfully extracted icon and encoded to base64\n", .{});
     return json_str;
+}
+
+test "parseIconData refuses an RT_ICON payload past the cap before allocating" {
+    const group = [_]u8{ 0, 0, 1, 0, 1, 0, 32, 32, 0, 0, 1, 0, 32, 0, 0xFF, 0xFF, 0xFF, 0xFF, 1, 0 };
+    const alloc = std.testing.allocator;
+    const big = try alloc.alloc(u8, max_icon_bytes);
+    defer alloc.free(big);
+    @memset(big, 0xAB);
+    try std.testing.expect((try parseIconData(alloc, &group, big)) == null);
+    // A well-formed small icon still round-trips.
+    const small = [_]u8{ 1, 2, 3, 4 };
+    const json = (try parseIconData(alloc, &group, &small)).?;
+    defer alloc.free(json);
+    try std.testing.expect(std.mem.startsWith(u8, json, "{\"type\":\"set_icon\""));
 }

@@ -19,6 +19,7 @@ var ini_buf_mutex = runtime.Mutex{};
 /// silently truncated: a truncated view would miss keys past the cap, and
 /// `WritePrivateProfileString` rewriting from it would delete the tail.
 pub const max_ini_file_bytes: usize = 16384;
+const tmp_path_max: usize = 1024;
 var ini_content_buf: [max_ini_file_bytes]u8 = undefined;
 
 // --- INI file support ---
@@ -476,19 +477,40 @@ fn writePrivateProfileValue(section: []const u8, key: []const u8, value: ?[]cons
         return 1; // Already stored: a retry changes nothing, file included.
     }
 
-    const fd = host_io.open(file_path_raw, host_io.O_RDWR | host_io.O_CREAT | host_io.O_TRUNC, 0o666);
+    // Rewrite atomically: write the new bytes to a sibling temp file,
+    // close it checked, then rename over the destination. O_TRUNC on the
+    // destination destroys the old contents before any byte lands, so a
+    // failed write/close left a torn or empty file behind while reporting
+    // failure. The temp lives beside the destination (same directory,
+    // same filesystem) so the rename is atomic; a failed write removes
+    // only the temp and leaves the destination byte-identical.
+    const suffix = ".zine-tmp";
+    if (file_path_raw.len + suffix.len > tmp_path_max) return 0;
+    var tmp_path: [tmp_path_max]u8 = undefined;
+    @memcpy(tmp_path[0..file_path_raw.len], file_path_raw);
+    @memcpy(tmp_path[file_path_raw.len..][0..suffix.len], suffix);
+    const tmp_name = tmp_path[0 .. file_path_raw.len + suffix.len];
+    // A leftover temp from a crashed earlier write must not block this
+    // one; ini_buf_mutex serializes writers in this process.
+    _ = host_io.deleteFile(tmp_name);
+    const fd = host_io.open(tmp_name, host_io.O_WRONLY | host_io.O_CREAT | host_io.O_EXCL, 0o666);
     if (fd < 0) return 0;
     const file = host_io.fileFromFd(fd);
     host_io.writeAllToFile(file, out_buf[0..out_len]) catch |err| {
         log.err("KERNEL32: WritePrivateProfileString: cannot write '{s}': {}", .{ file_path_raw, err });
         host_io.closeFile(file);
+        _ = host_io.deleteFile(tmp_name);
         return 0;
     };
-    // The write reached the fd, but a failed close drops buffered INI
-    // data (the file was already truncated above, so the old contents
-    // are gone): report failure instead of success over a torn file.
     if (!host_io.closeFileChecked(file)) {
         log.err("KERNEL32: WritePrivateProfileString: closing '{s}' failed, written INI data may be incomplete", .{file_path_raw});
+        _ = host_io.deleteFile(tmp_name);
+        return 0;
+    }
+    const posix_fs = @import("../posix_fs.zig");
+    if (posix_fs.moveFileWin32(tmp_name, file_path_raw, true) != .ok) {
+        log.err("KERNEL32: WritePrivateProfileString: cannot publish '{s}' from temp file", .{file_path_raw});
+        _ = host_io.deleteFile(tmp_name);
         return 0;
     }
     return 1;

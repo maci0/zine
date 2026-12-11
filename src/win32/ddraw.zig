@@ -475,11 +475,15 @@ fn ddraw_CreateSurface(this: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface
     _ = this;
     _ = pUnkOuter;
 
-    // Ensure shared surface buffer exists (fallback for shared operations)
+    // Ensure shared surface buffer exists (fallback for shared operations).
+    // Sized to the framebuffer capacity, not a fixed 2048x2048 staging
+    // copy: every reader (D3D7 clear/rasterizer, Blt fallbacks here)
+    // bounds its copy by the clamped viewport, which setResolution caps
+    // at renderer.framebuf_bytes.
     if (display_surface.buffer.len == 0) {
         if (@import("kernel32/state.zig").global_env) |genv| {
-            display_surface.buffer = genv.allocator.alloc(u8, 2048 * 2048 * 4) catch {
-                log.err("ddraw: failed to allocate 16MB surface buffer", .{});
+            display_surface.buffer = genv.allocator.alloc(u8, renderer.framebuf_bytes) catch {
+                log.err("ddraw: failed to allocate {d}-byte surface buffer", .{renderer.framebuf_bytes});
                 return @bitCast(@as(u32, 0x8007000E)); // E_OUTOFMEMORY
             };
             @memset(display_surface.buffer, 0);
