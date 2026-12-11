@@ -94,6 +94,15 @@ pub fn ensureAndClearZBuffer(w: u32, h: u32, depth: f32) void {
 
 const state = @import("state.zig");
 
+/// Sequential f32 dot: the shipped x86/pentium form of transformVec4's
+/// lanes (see transformVec4). Named, like dotSequential in state.zig, so a
+/// test can pin it on host builds where the `comptime arch == .x86` branch
+/// in transformVec4 is dead and the expression would otherwise be tested
+/// by no build at all.
+fn transformDotSequential(v: [4]f32, m_col: [4]f32) f32 {
+    return v[0] * m_col[0] + v[1] * m_col[1] + v[2] * m_col[2] + v[3] * m_col[3];
+}
+
 /// Transform a position through a 4×4 matrix, returning homogeneous coords.
 /// On x86 (pentium, no SSE) `@reduce` scalarizes through x87 and its result
 /// varies with the caller's register allocation; use the sequential scalar
@@ -104,7 +113,7 @@ inline fn transformVec4(m: [16]f32, v: Vec4) Vec4 {
         const va: [4]f32 = v;
         var r: [4]f32 = undefined;
         for (0..4) |col| {
-            r[col] = va[0] * m[col] + va[1] * m[4 + col] + va[2] * m[8 + col] + va[3] * m[12 + col];
+            r[col] = transformDotSequential(va, .{ m[col], m[4 + col], m[8 + col], m[12 + col] });
         }
         return r;
     }
@@ -595,6 +604,62 @@ test "transformVec4: every lane rejects pairwise reassociation and fused terms" 
         const want = transformVec4Scalar(m, c.v);
         inline for (0..4) |i| try expectBitsEqual(want[i], got[i]);
         inline for (0..4) |i| try expectBitsEqual(@as(f32, 0), got[i]);
+    }
+}
+
+test "transformDotSequential: bit-identical to scalar reference on random, edge and band inputs" {
+    // transformDotSequential is the shipped x86/pentium lane form:
+    // transformVec4 there calls it directly, so its bit-exactness on that
+    // target is this function's, not @reduce's. The host test binary never
+    // takes the x86 branch, so on host builds its body was reachable by no
+    // test at all. Pin it against the same sequential scalar reference the
+    // vector form is pinned against (mirrors dotSequential's pin in
+    // state.zig).
+    var prng = std.Random.DefaultPrng.init(0xD0C7);
+    const rnd = prng.random();
+    for (0..2000) |_| {
+        var v: [4]f32 = undefined;
+        var c: [4]f32 = undefined;
+        for (&v) |*x| x.* = randomF32(rnd);
+        for (&c) |*x| x.* = randomF32(rnd);
+        try expectBitsEqual(v[0] * c[0] + v[1] * c[1] + v[2] * c[2] + v[3] * c[3], transformDotSequential(v, c));
+    }
+    const Band = struct { base: u32, span: u32, seed: u64 };
+    for ([_]Band{
+        .{ .base = 20, .span = 40, .seed = 0xD0C71 },
+        .{ .base = 180, .span = 70, .seed = 0xD0C72 },
+    }) |band| {
+        var band_prng = std.Random.DefaultPrng.init(band.seed);
+        const band_rnd = band_prng.random();
+        for (0..2000) |_| {
+            var v: [4]f32 = undefined;
+            var c: [4]f32 = undefined;
+            for (&v) |*x| x.* = test_helpers.randomF32Band(band_rnd, band.base, band.span);
+            for (&c) |*x| x.* = test_helpers.randomF32Band(band_rnd, band.base, band.span);
+            try expectBitsEqual(v[0] * c[0] + v[1] * c[1] + v[2] * c[2] + v[3] * c[3], transformDotSequential(v, c));
+        }
+    }
+    {
+        const v: [4]f32 = .{ -0.0, -0.0, -0.0, -0.0 };
+        const c: [4]f32 = .{ 1, 1, 1, 1 };
+        try expectBitsEqual(v[0] * c[0] + v[1] * c[1] + v[2] * c[2] + v[3] * c[3], transformDotSequential(v, c));
+        try testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(transformDotSequential(v, c))));
+    }
+    {
+        const v: [4]f32 = .{ 1e20, 1, 1e20, 1 };
+        const c: [4]f32 = .{ 1, 1, -1, 1 };
+        try expectBitsEqual(@as(f32, 1), transformDotSequential(v, c));
+    }
+    const e: f32 = 0x1p-12;
+    const op: f32 = 1 + e;
+    const neg: f32 = -(1 + 2 * e);
+    for ([_][2][4]f32{
+        .{ .{ neg, op, 0, 0 }, .{ 1, op, 0, 0 } },
+        .{ .{ neg, 0, op, 0 }, .{ 1, 0, op, 0 } },
+        .{ .{ 0, 0, neg, op }, .{ 0, 0, 1, op } },
+    }) |pair| {
+        try expectBitsEqual(pair[0][0] * pair[1][0] + pair[0][1] * pair[1][1] + pair[0][2] * pair[1][2] + pair[0][3] * pair[1][3], transformDotSequential(pair[0], pair[1]));
+        try expectBitsEqual(@as(f32, 0), transformDotSequential(pair[0], pair[1]));
     }
 }
 
