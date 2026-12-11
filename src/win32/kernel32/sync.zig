@@ -314,7 +314,10 @@ fn findByNameLocked(obj_type: KernelObjectType, name: []const u8) ?*KernelObject
             .mutex => ko.mutex_obj.name[0..ko.mutex_obj.name_len],
             .semaphore => ko.semaphore.name[0..ko.semaphore.name_len],
         };
-        if (std.mem.eql(u8, stored, name)) return ko;
+        // Named-object identity is case-insensitive (like filenames and
+        // file mappings): "GLOBAL\CAFÉ" and "global\cafe\u{0301}" name
+        // one object. Byte equality split NFC/NFD and upper/lower pairs.
+        if (text_utils.eqlIgnoreCaseName(stored, name)) return ko;
     }
     return null;
 }
@@ -1606,4 +1609,25 @@ test "TLS values belong to the thread that set them and end with the thread" {
     releaseTlsEntryForCurrentThread();
     try std.testing.expectEqual(@as(usize, 0), TlsGetValue(idx));
     _ = TlsFree(idx);
+}
+
+test "named kernel objects match case-insensitively across NFC and NFD" {
+    // Create under one spelling, reopen under the folded twin: Windows
+    // object names are case-insensitive, so NFC upper-case and NFD
+    // lower-case spellings are one mutex, not two.
+    var name_buf: [64]u8 = undefined;
+    const nfc = "ZineTestCaf\u{00C9}Mutex";
+    @memcpy(name_buf[0..nfc.len], nfc);
+    name_buf[nfc.len] = 0;
+    const created = CreateMutexA(0, 0, @intFromPtr(name_buf[0..].ptr));
+    try std.testing.expect(created != 0);
+    defer _ = closeKernelObject(created);
+
+    var twin_buf: [64]u8 = undefined;
+    const twin = "zinetestcafe\u{0301}mutex";
+    @memcpy(twin_buf[0..twin.len], twin);
+    twin_buf[twin.len] = 0;
+    const opened = OpenMutexA(0, 0, @intFromPtr(twin_buf[0..].ptr));
+    try std.testing.expectEqual(created, opened);
+    if (opened == created) _ = closeKernelObject(opened);
 }

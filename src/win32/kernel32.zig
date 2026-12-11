@@ -90,7 +90,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SetCommState", stub_args2);
     try environment.addBuiltinExportComptime(m, "SetCommTimeouts", stub_args2);
     try environment.addBuiltinExportComptime(m, "GetOverlappedResult", stub_args4);
-    try environment.addBuiltinExportComptime(m, "CreateFileMappingW", kernel32_file.CreateFileMappingA);
+    try environment.addBuiltinExportComptime(m, "CreateFileMappingW", kernel32_file.CreateFileMappingW);
     try environment.addBuiltinExportComptime(m, "DeleteFileW", kernel32_file.DeleteFileW);
 
     // --- Memory (mem.zig) ---
@@ -405,7 +405,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "FillConsoleOutputAttribute", stub_args5);
     try environment.addBuiltinExportComptime(m, "SetFileAttributesW", stub_args2);
     try environment.addBuiltinExportComptime(m, "CopyFileW", kernel32_file.CopyFileW);
-    try environment.addBuiltinExportComptime(m, "RemoveDirectoryW", kernel32_path.RemoveDirectoryA);
+    try environment.addBuiltinExportComptime(m, "RemoveDirectoryW", kernel32_path.RemoveDirectoryW);
     try environment.addBuiltinExportComptime(m, "RemoveDirectoryA", kernel32_path.RemoveDirectoryA);
     try environment.addBuiltinExportComptime(m, "CompareFileTime", kernel32_time.CompareFileTime);
     try environment.addBuiltinExportComptime(m, "GetConsoleOutputCP", kernel32_console.stub_GetConsoleOutputCP);
@@ -481,7 +481,7 @@ pub fn register(environment: *env.Environment) !void {
 
     // --- 7-Zip KERNEL32 stubs ---
     try environment.addBuiltinExportComptime(m, "OpenEventW", kernel32_sync.OpenEventA);
-    try environment.addBuiltinExportComptime(m, "OpenFileMappingW", stub_args3);
+    try environment.addBuiltinExportComptime(m, "OpenFileMappingW", kernel32_file.OpenFileMappingW);
     try environment.addBuiltinExportComptime(m, "GetDiskFreeSpaceW", stub_args5);
     try environment.addBuiltinExportComptime(m, "GetLogicalDriveStringsW", stub_args2);
     try environment.addBuiltinExportComptime(m, "CreateSemaphoreW", kernel32_sync.CreateSemaphoreA);
