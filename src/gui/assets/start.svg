@@ -1,7 +1,7 @@
 <svg viewBox="0 0 16 16" width="16" height="16" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges">
-  <!-- Start flag in the Win2K bevel model. Colors must match the sys
-       tokens in win2k.css: dk-shadow outline; pane fills are the flag's
-       own four panes. -->
+  <!-- Start flag in the Win2K bevel model. Colors must match the tokens
+       in win2k.css: dk-shadow outline; pane fills are the flag's own
+       --zine-flag-* tokens (red, green, blue, yellow in order). -->
   <path d="M2 3Q5 1 7 3v5Q5 6 2 8z" fill="#F05128" stroke="#404040" stroke-width="1" stroke-linejoin="miter"/>
   <path d="M9 3Q11 1 14 3v5q-3-2-5 0z" fill="#80C030" stroke="#404040" stroke-width="1" stroke-linejoin="miter"/>
   <path d="M2 8Q5 6 7 8v5Q5 11 2 13z" fill="#00A0E0" stroke="#404040" stroke-width="1" stroke-linejoin="miter"/>
