@@ -36,6 +36,19 @@ export PYTHONDONTWRITEBYTECODE=1
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# Zig resolves packages and compiler-rt out of the global cache by default
+# (~/.cache/zig), so an ambient ZIG_GLOBAL_CACHE_DIR (or a poisoned global
+# cache left by another project) can change what a build fetches or reuses
+# without any in-tree input changing. Pin both caches inside the gitignored
+# .zig-cache/ so the gate is hermetic to the checkout and the host $HOME;
+# a caller that sets either explicitly is kept, like SOURCE_DATE_EPOCH above.
+# Absolute paths: the exports run before this script's callers change
+# directory, and a relative pin would name whatever directory zig runs in.
+mkdir -p "$PWD/.zig-cache/global" "$PWD/.zig-cache/local"
+export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$PWD/.zig-cache/global}"
+export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-$PWD/.zig-cache/local}"
+export ZIG_LOCAL_PKG_DIR="${ZIG_LOCAL_PKG_DIR:-$PWD/zig-pkg}";
+
 required=(zig shellcheck node python3 git cmp diff grep sed awk readelf mktemp find sort cp basename timeout head)
 missing=()
 for cmd in "${required[@]}"; do
