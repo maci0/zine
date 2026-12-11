@@ -307,6 +307,39 @@ var texture_stage_states: [MAX_TEXTURE_STAGES][MAX_TSS_STATES]u32 = @as([MAX_TEX
 /// Active texture handles per stage.
 var texture_handles: [MAX_TEXTURE_STAGES]usize = @as([MAX_TEXTURE_STAGES]usize, @splat(0));
 
+/// Viewport background for IDirect3DViewport3::Clear (no color/z args):
+/// SetBackground stores a D3DCOLORVALUE, SetBackgroundDepth a depth.
+/// Defaults black / far (1.0), the D3D viewport defaults.
+var viewport_bg_color: u32 = 0;
+var viewport_bg_depth: f32 = 1.0;
+
+/// IDirect3DViewport3::SetBackground(this, lpColor).
+fn vp_SetBackground(this: usize, lpColor: usize) callconv(w32cc.WINAPI) i32 {
+    _ = this;
+    if (lpColor != 0) {
+        const c = @as(*const [4]f32, @ptrFromInt(lpColor));
+        const chan = struct {
+            fn f(v: f32) u32 {
+                if (!std.math.isFinite(v)) return 0;
+                const clamped = @min(@max(v, 0.0), 1.0);
+                return @intFromFloat(clamped * 255.0 + 0.5);
+            }
+        }.f;
+        viewport_bg_color = (chan(c[3]) << 24) | (chan(c[0]) << 16) | (chan(c[1]) << 8) | chan(c[2]);
+    }
+    return w32.D3D_OK;
+}
+
+fn vp_SetBackgroundDepth(this: usize, lpDepth: usize) callconv(w32cc.WINAPI) i32 {
+    _ = this;
+    if (lpDepth != 0) viewport_bg_depth = @as(*const f32, @ptrFromInt(lpDepth)).*;
+    return w32.D3D_OK;
+}
+
+fn vp_SetBackgroundDepth2(this: usize, lpDepth: usize) callconv(w32cc.WINAPI) i32 {
+    return vp_SetBackgroundDepth(this, lpDepth);
+}
+
 // ===== Viewport Implementations =====
 
 /// IDirect3DViewport3::SetViewport2(this, lpViewport2)
@@ -734,41 +767,91 @@ fn device7_EndScene(this: *IDirect3DDevice7) callconv(w32cc.WINAPI) i32 {
     return w32.D3D_OK;
 }
 
-fn device7_Clear(this: *IDirect3DDevice7, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32, dwStencil: u32) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    _ = dwCount;
-    _ = lpRects;
-    _ = dwStencil;
-    if (trace.enable_tracing) trace.print("D3D7: Clear(flags=0x{x}, color=0x{x:0>8}, z={d})\n", .{ dwFlags, dwColor, @as(u32, @bitCast(dvZ)) });
-
+/// Clear target+z-buffer over `rects` (null/empty count = whole surface),
+/// packed-color channel decode shared by device/viewport Clear. Rects are
+/// guest D3DRECTs {x1,y1,x2,y2} as i32, one per count; out-of-surface and
+/// inverted rects clip to nothing instead of wrapping. Color clear never
+/// touches pixels outside the rect(s): the old full-surface fill erased
+/// the frame a viewport Clear meant to preserve outside its rect.
+fn clearRects(dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32) void {
+    const vw = renderer.frameWidth();
+    const vh = renderer.frameHeight();
+    if (vw == 0 or vh == 0) return;
     const D3DCLEAR_TARGET: u32 = 0x1;
     const D3DCLEAR_ZBUFFER: u32 = 0x2;
-
-    // Clear color buffer
-    if (dwFlags & D3DCLEAR_TARGET != 0) {
-        const vw = renderer.frameWidth();
-        const vh = renderer.frameHeight();
-        const pixels = vw * vh;
-
-        if (display_surface.buffer.len >= pixels * 4) {
-            const b: u8 = @intCast(dwColor & 0xFF);
-            const g: u8 = @intCast((dwColor >> 8) & 0xFF);
-            const r: u8 = @intCast((dwColor >> 16) & 0xFF);
-            for (0..pixels) |i| {
-                display_surface.buffer[i * 4 + 0] = b;
-                display_surface.buffer[i * 4 + 1] = g;
-                display_surface.buffer[i * 4 + 2] = r;
-                display_surface.buffer[i * 4 + 3] = 255;
+    const b: u8 = @intCast(dwColor & 0xFF);
+    const g: u8 = @intCast((dwColor >> 8) & 0xFF);
+    const r: u8 = @intCast((dwColor >> 16) & 0xFF);
+    const has_color = dwFlags & D3DCLEAR_TARGET != 0;
+    const has_z = dwFlags & D3DCLEAR_ZBUFFER != 0;
+    if (!has_color and !has_z) return;
+    // Depth first so a later draw in the same call frame sees the clear
+    // even when no color buffer exists yet.
+    if (has_z) rasterizer.ensureAndClearZBuffer(vw, vh, dvZ);
+    const rect_count: usize = if (lpRects == 0) 0 else dwCount;
+    var ri: usize = 0;
+    while (ri < @max(rect_count, 1)) : (ri += 1) {
+        var x0: i64 = 0;
+        var y0: i64 = 0;
+        var x1: i64 = vw;
+        var y1: i64 = vh;
+        if (rect_count > 0) {
+            const rect = @as(*const [4]i32, @ptrFromInt(lpRects + ri * 16));
+            x0 = rect[0];
+            y0 = rect[1];
+            x1 = rect[2];
+            y1 = rect[3];
+        }
+        const cx0: i64 = @max(x0, 0);
+        const cy0: i64 = @max(y0, 0);
+        const cx1: i64 = @min(x1, @as(i64, vw));
+        const cy1: i64 = @min(y1, @as(i64, vh));
+        if (cx1 <= cx0 or cy1 <= cy0) continue;
+        if (has_color and display_surface.buffer.len >= @as(usize, vw) * @as(usize, vh) * 4) {
+            var y: i64 = cy0;
+            while (y < cy1) : (y += 1) {
+                const row = (@as(usize, @intCast(y)) * @as(usize, vw));
+                var x: i64 = cx0;
+                while (x < cx1) : (x += 1) {
+                    const di = (row + @as(usize, @intCast(x))) * 4;
+                    display_surface.buffer[di + 0] = b;
+                    display_surface.buffer[di + 1] = g;
+                    display_surface.buffer[di + 2] = r;
+                    display_surface.buffer[di + 3] = 255;
+                }
             }
         }
+        if (has_z and rect_count > 0) {
+            // Scoped z clear: re-clear only this rect (the full clear
+            // above already handled the whole-surface case).
+            rasterizer.clearZRect(@intCast(cx0), @intCast(cy0), @intCast(cx1), @intCast(cy1), dvZ);
+        }
     }
+}
 
-    // Clear z-buffer (ensure first: a Clear before any draw must not be
-    // overwritten by ensureZBuffer's far-plane fill on the next draw)
-    if (dwFlags & D3DCLEAR_ZBUFFER != 0) {
-        rasterizer.ensureAndClearZBuffer(renderer.frameWidth(), renderer.frameHeight(), dvZ);
-    }
+fn device7_Clear(this: *IDirect3DDevice7, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32, dwStencil: u32) callconv(w32cc.WINAPI) i32 {
+    _ = this;
+    _ = dwStencil;
+    if (trace.enable_tracing) trace.print("D3D7: Clear(count={d}, flags=0x{x}, color=0x{x:0>8}, z={d})\n", .{ dwCount, dwFlags, dwColor, @as(u32, @bitCast(dvZ)) });
+    clearRects(dwCount, lpRects, dwFlags, dwColor, dvZ);
+    return w32.D3D_OK;
+}
 
+/// IDirect3DViewport3::Clear(this, dwCount, lpRects, dwFlags).
+fn vp_Clear(this: usize, dwCount: u32, lpRects: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
+    _ = this;
+    if (trace.enable_tracing) trace.print("D3D7: Viewport3::Clear(count={d}, flags=0x{x})\n", .{ dwCount, dwFlags });
+    // No color/z arguments: clear to the stored viewport background
+    // (SetBackground/SetBackgroundDepth).
+    clearRects(dwCount, lpRects, dwFlags, viewport_bg_color, viewport_bg_depth);
+    return w32.D3D_OK;
+}
+
+fn vp_Clear2(this: usize, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32, dwStencil: u32) callconv(w32cc.WINAPI) i32 {
+    _ = this;
+    _ = dwStencil;
+    if (trace.enable_tracing) trace.print("D3D7: Viewport3::Clear2(count={d}, flags=0x{x})\n", .{ dwCount, dwFlags });
+    clearRects(dwCount, lpRects, dwFlags, dwColor, dvZ);
     return w32.D3D_OK;
 }
 
@@ -995,7 +1078,6 @@ pub fn init() void {
     const N3 = comPtr(n3, "IDirect3DDevice7::noop3");
     const N4 = comPtr(n4, "IDirect3DDevice7::noop4");
     const N6 = comPtr(n6, "IDirect3DDevice7::noop6");
-    const N7 = comPtr(n7, "IDirect3DDevice7::noop7");
     const N8 = comPtr(n8, "IDirect3DDevice7::noop8");
 
     d3d7_vtbl = .{
@@ -1134,19 +1216,19 @@ pub fn init() void {
         .SetViewport = comPtr(vp_SetViewport, "IDirect3DViewport3::SetViewport"), // 5
         .TransformVertices = N4, // 6
         .LightElements = N3, // 7
-        .SetBackground = N2, // 8
+        .SetBackground = comPtr(vp_SetBackground, "IDirect3DViewport3::SetBackground"), // 8
         .GetBackground = N3, // 9
-        .SetBackgroundDepth = N2, // 10
+        .SetBackgroundDepth = comPtr(vp_SetBackgroundDepth, "IDirect3DViewport3::SetBackgroundDepth"), // 10
         .GetBackgroundDepth = N3, // 11
-        .Clear = N4, // 12: this, count, rects, flags
+        .Clear = comPtr(vp_Clear, "IDirect3DViewport3::Clear"), // 12: this, count, rects, flags
         .AddLight = N2, // 13
         .DeleteLight = N2, // 14
         .NextLight = N4, // 15
         .GetViewport2 = comPtr(vp_GetViewport2, "IDirect3DViewport3::GetViewport2"), // 16
         .SetViewport2 = comPtr(vp_SetViewport2, "IDirect3DViewport3::SetViewport2"), // 17
-        .SetBackgroundDepth2 = N2, // 18
+        .SetBackgroundDepth2 = comPtr(vp_SetBackgroundDepth2, "IDirect3DViewport3::SetBackgroundDepth2"), // 18
         .GetBackgroundDepth2 = N3, // 19
-        .Clear2 = N7, // 20: this, count, rects, flags, color, z, stencil
+        .Clear2 = comPtr(vp_Clear2, "IDirect3DViewport3::Clear2"), // 20: this, count, rects, flags, color, z, stencil
     };
 
     // IDirect3DMaterial3 vtable — 6 methods

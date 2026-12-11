@@ -92,6 +92,24 @@ pub fn ensureAndClearZBuffer(w: u32, h: u32, depth: f32) void {
     clearZBuffer(depth);
 }
 
+/// Clear only rect [x0,x1)x[y0,y1) of the z-buffer (Clear with rects):
+/// pixels outside keep their depth, unlike a full-surface clear.
+pub fn clearZRect(x0: u32, y0: u32, x1: u32, y1: u32, depth: f32) void {
+    if (z_buffer.len == 0 or z_buffer_w == 0) return;
+    const clamped: f32 = if (!std.math.isFinite(depth)) 1.0 else @min(@max(depth, 0.0), 1.0);
+    const cx1 = @min(x1, z_buffer_w);
+    const cy1 = @min(y1, z_buffer_h);
+    if (cx1 <= x0 or cy1 <= y0) return;
+    var y: u32 = y0;
+    while (y < cy1) : (y += 1) {
+        const row = @as(usize, y) * @as(usize, z_buffer_w);
+        for (x0..cx1) |x| {
+            const idx = row + x;
+            if (idx < z_buffer.len) z_buffer[idx] = clamped;
+        }
+    }
+}
+
 // ===== Transform Pipeline =====
 
 const state = @import("state.zig");
@@ -145,7 +163,11 @@ inline fn getWVPMatrix() [16]f32 {
 inline fn transformToScreen(pos: Vec4, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32) ScreenVertex {
     const clip = transformVec4(wvp, pos);
     const w = clip[3];
-    if (w == 0) return .{ .x = 0, .y = 0, .z = 0, .color = 0 };
+    // w==0 (vertex on the eye plane) must map off-screen like the
+    // behind-eye case below; the old (0,0,z=0) sentinel drew a stray
+    // triangle at the origin and, z=0 passing every depth compare,
+    // stuck in the z-buffer.
+    if (w == 0) return .{ .x = -1.0e9, .y = -1.0e9, .z = 2.0, .color = 0 };
     const inv_w = 1.0 / w;
 
     // NDC: [-1,1] → viewport. One Y flip here (NDC y-up to framebuffer
@@ -218,9 +240,21 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
     // must land in byte2: writing r to byte0 swapped every drawn
     // triangle's red and blue channels.
     const color = v0.color;
+    const sa: u32 = (color >> 24) & 0xFF;
     const r: u8 = @intCast((color >> 16) & 0xFF);
     const g: u8 = @intCast((color >> 8) & 0xFF);
     const b: u8 = @intCast(color & 0xFF);
+
+    // Alpha path inputs, read once per triangle like the depth state
+    // below. D3DRS_ALPHATESTENABLE=15, ALPHAREF=24, ALPHAFUNC=25;
+    // D3DRS_ALPHABLENDENABLE=27, SRCBLEND=19, DESTBLEND=20. Blend
+    // factors: ZERO=1 ONE=2 SRCALPHA=5 INVSRCALPHA=6.
+    const alpha_test_enabled = state.render_states[15] != 0;
+    const alpha_ref: u32 = state.render_states[24];
+    const alpha_func = state.render_states[25];
+    const alpha_blend_enabled = state.render_states[27] != 0;
+    const src_blend = state.render_states[19];
+    const dest_blend = state.render_states[20];
 
     // Per-triangle edge deltas and render states hoisted verbatim out of
     // the per-pixel loop: nothing in the loop writes them (the z-buffer
@@ -267,15 +301,37 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
             // Interpolate depth
             const z = v0.z * (w1 * inv_area) + v1.z * (w2 * inv_area) + v2.z * (w0 * inv_area);
 
+            // Alpha test (D3DRS_ALPHATESTENABLE): discard before any
+            // depth/color write, D3DCMP_* func on (src alpha, ALPHAREF).
+            if (alpha_test_enabled) {
+                const a_pass = switch (alpha_func) {
+                    1 => false,
+                    2 => sa < alpha_ref,
+                    3 => sa == alpha_ref,
+                    4 => sa <= alpha_ref,
+                    5 => sa > alpha_ref,
+                    6 => sa != alpha_ref,
+                    7 => sa >= alpha_ref,
+                    8 => true,
+                    else => true, // D3DCMP_ALWAYS default
+                };
+                if (!a_pass) continue;
+            }
+
             // Z-buffer test honoring D3DRS_ZFUNC (23), then pixel write.
             // Default is D3DCMP_LESSEQUAL(4): equal-depth redraws (coplanar
             // decals, second pass at same depth) must pass; the old strict
             // `<` dropped them. D3DRS_ZENABLE(7)=0 disables the test and the
             // write; D3DRS_ZWRITEENABLE(14)=0 tests without writing.
+            // A missing z-buffer (never allocated: allocation failed, or
+            // ensureZBuffer skipped on a zero size) must not fail every
+            // pixel when depth testing is on but nothing was ever
+            // cleared: passing untested matches a cleared-to-far buffer
+            // (LESSEQUAL vs 1.0) for in-range depth, while the old
+            // `idx >= z_len -> false` blanked the whole frame.
             const idx = row_base + @as(usize, @intCast(px));
             const z_pass: bool = blk: {
-                if (idx >= z_len) break :blk false;
-                if (!z_enabled) break :blk true; // ZENABLE off
+                if (!z_enabled or idx >= z_len) break :blk true;
                 const stored = z_buffer[idx];
                 break :blk switch (zfunc) {
                     1 => false, // NEVER
@@ -289,14 +345,47 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
                     else => z <= stored, // unknown: D3D default
                 };
             };
-            if (idx < z_len and z_pass) {
-                if (z_enabled and z_write) z_buffer[idx] = z;
+            if (z_pass) {
+                if (idx < z_len and z_enabled and z_write) z_buffer[idx] = z;
                 const di = idx * 4;
                 if (di + 3 < buf.len) {
-                    buf[di + 0] = b;
-                    buf[di + 1] = g;
-                    buf[di + 2] = r;
-                    buf[di + 3] = 255;
+                    if (alpha_blend_enabled and sa != 255) {
+                        // Generic SRC/DEST factors in the stored gamma
+                        // bytes: the framebuffer is sRGB bytes end to
+                        // end, never decoded, so no linear conversion
+                        // here. out = (src*Fs + dst*Fd + 127)/255, one
+                        // rounding of the sum. sa==255 and blend-off
+                        // keep the old verbatim store bit-identical.
+                        const blend = struct {
+                            fn factor255(factor: u32, a: u32) u32 {
+                                return switch (factor) {
+                                    1 => 0, // ZERO
+                                    2 => 255, // ONE
+                                    5 => a, // SRCALPHA
+                                    6 => 255 - a, // INVSRCALPHA
+                                    else => 255, // unknown: ONE
+                                };
+                            }
+                            fn f(src_factor: u32, dst_factor: u32, src_c: u32, dst_c: u32, a: u32) u8 {
+                                const num = src_c * factor255(src_factor, a) + dst_c * factor255(dst_factor, a);
+                                return @intCast(@min((num + 127) / 255, 255));
+                            }
+                        }.f;
+                        buf[di + 0] = blend(src_blend, dest_blend, b, buf[di + 0], sa);
+                        buf[di + 1] = blend(src_blend, dest_blend, g, buf[di + 1], sa);
+                        buf[di + 2] = blend(src_blend, dest_blend, r, buf[di + 2], sa);
+                        // Alpha stays opaque: every presenter forces
+                        // 255 (display_surface unpackers) or treats
+                        // <255 as premultiplied transparency (Canvas2D
+                        // putImageData, FLTK RGBA), so a blended alpha
+                        // of e.g. 191 would darken the presented pixel.
+                        buf[di + 3] = 255;
+                    } else {
+                        buf[di + 0] = b;
+                        buf[di + 1] = g;
+                        buf[di + 2] = r;
+                        buf[di + 3] = 255;
+                    }
                 }
             }
         }
@@ -754,6 +843,46 @@ test "rasterizeTriangle: vertex color lands in BGRA slots" {
     rasterizeTriangle(.{ .x = 1, .y = 1, .z = 0.5, .color = 0x80112233 }, .{ .x = 6, .y = 1, .z = 0.5, .color = 0x80112233 }, .{ .x = 1, .y = 6, .z = 0.5, .color = 0x80112233 }, &pix, 8, 8);
     const di = (2 * 8 + 2) * 4;
     try testing.expectEqual([4]u8{ 0x33, 0x22, 0x11, 255 }, pix[di..][0..4].*);
+}
+
+test "rasterizeTriangle: alpha blend source-over and alpha test discard" {
+    var pix: [8 * 8 * 4]u8 = @splat(0);
+    var zb: [8 * 8]f32 = @splat(1.0);
+    const old_z = z_buffer;
+    const old_rs = state.render_states;
+    defer {
+        z_buffer = old_z;
+        state.render_states = old_rs;
+    }
+    z_buffer = &zb;
+    state.render_states[22] = 1; // CULL_NONE
+    state.render_states[7] = 0; // ZENABLE off: isolate color path
+    const di = (2 * 8 + 2) * 4;
+    // Destination (B,G,R,A) = (32,32,32,255); source alpha 128,
+    // source (B,G,R) = (16,32,48): source-over -> src/2 + dst/2 rounded:
+    // B (16*128 + 32*127 + 127)/255 = 24, G 32, R (48*128+32*127+127)/255 = 40.
+    pix[di..][0..4].* = .{ 32, 32, 32, 255 };
+    state.render_states[27] = 1; // ALPHABLENDENABLE
+    state.render_states[19] = 5; // SRCBLEND = SRCALPHA
+    state.render_states[20] = 6; // DESTBLEND = INVSRCALPHA
+    rasterizeTriangle(.{ .x = 1, .y = 1, .z = 0.5, .color = 0x80302010 }, .{ .x = 6, .y = 1, .z = 0.5, .color = 0x80302010 }, .{ .x = 1, .y = 6, .z = 0.5, .color = 0x80302010 }, &pix, 8, 8);
+    try testing.expectEqual([4]u8{ 24, 32, 40, 255 }, pix[di..][0..4].*);
+    // Alpha test: GREATER than ref 200 discards alpha 128, no write.
+    state.render_states[15] = 1; // ALPHATESTENABLE
+    state.render_states[24] = 200; // ALPHAREF
+    state.render_states[25] = 5; // ALPHAFUNC = GREATER
+    rasterizeTriangle(.{ .x = 1, .y = 1, .z = 0.5, .color = 0x80302010 }, .{ .x = 6, .y = 1, .z = 0.5, .color = 0x80302010 }, .{ .x = 1, .y = 6, .z = 0.5, .color = 0x80302010 }, &pix, 8, 8);
+    try testing.expectEqual([4]u8{ 24, 32, 40, 255 }, pix[di..][0..4].*);
+    // Missing z-buffer with ZENABLE on must still draw (not blank).
+    state.render_states[7] = 1;
+    state.render_states[15] = 0;
+    state.render_states[27] = 0;
+    z_buffer = &[_]f32{};
+    rasterizeTriangle(.{ .x = 1, .y = 1, .z = 0.5, .color = 0xFF0000FF }, .{ .x = 6, .y = 1, .z = 0.5, .color = 0xFF0000FF }, .{ .x = 1, .y = 6, .z = 0.5, .color = 0xFF0000FF }, &pix, 8, 8);
+    try testing.expectEqual([4]u8{ 255, 0, 0, 255 }, pix[di..][0..4].*);
+    // w==0 maps off-screen, never to the origin at z=0.
+    const bad = transformToScreen(.{ 0, 0, 0, 0 }, state.identity_4x4, 0, 0, 8, 8);
+    try testing.expect(bad.x < -100 and bad.z > 1);
 }
 
 test "parseVertex: D3DLVERTEX stride steps whole records" {
