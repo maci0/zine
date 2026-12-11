@@ -1348,3 +1348,67 @@ test "Ellipse: brushed filled ellipse keeps white fill, black outline at boundar
     try testing.expectEqual(@as(u32, 0xFFFFFFFF), px[8 * W + 14]);
     try testing.expectEqual(@as(u32, 0), px[0]);
 }
+
+test "StretchBlt: stepping matches division form byte for byte on odd/clipped sizes" {
+    // Extends the 2x-upscale pin: every size below against the division
+    // reference floor(dx*wSrc/wd), dest pre-filled, incl. downscale,
+    // dest offsets, and BPP<4 final-row path via 24bpp.
+    const saved_objects = state.gdi_objects;
+    const saved_object_count = state.gdi_object_count;
+    const saved_dcs = state.dc_entries;
+    const saved_dc_count = state.dc_count;
+    defer {
+        state.gdi_objects = saved_objects;
+        state.gdi_object_count = saved_object_count;
+        state.dc_entries = saved_dcs;
+        state.dc_count = saved_dc_count;
+    }
+    const Case = struct { sw: u32, sh: u32, dw: u32, dh: u32, ws: i32, hs: i32, xd: i32, yd: i32, bpp: u32, tag: u32 };
+    const cases = [_]Case{
+        .{ .sw = 3, .sh = 2, .dw = 7, .dh = 5, .ws = 3, .hs = 2, .xd = 0, .yd = 0, .bpp = 32, .tag = 0xB100 },
+        .{ .sw = 7, .sh = 5, .dw = 3, .dh = 2, .ws = 7, .hs = 5, .xd = 0, .yd = 0, .bpp = 32, .tag = 0xB101 },
+        .{ .sw = 5, .sh = 5, .dw = 9, .dh = 9, .ws = 5, .hs = 5, .xd = 0, .yd = 0, .bpp = 32, .tag = 0xB102 },
+        .{ .sw = 4, .sh = 3, .dw = 6, .dh = 6, .ws = 4, .hs = 3, .xd = 4, .yd = 4, .bpp = 32, .tag = 0xB103 },
+        .{ .sw = 6, .sh = 4, .dw = 10, .dh = 7, .ws = 6, .hs = 4, .xd = 0, .yd = 0, .bpp = 24, .tag = 0xB104 },
+        .{ .sw = 2, .sh = 9, .dw = 11, .dh = 3, .ws = 2, .hs = 9, .xd = 1, .yd = 0, .bpp = 32, .tag = 0xB105 },
+    };
+    for (cases) |c| {
+        const repr: u32 = if (c.bpp == 32) 4 else 3;
+        const src_len = @as(usize, c.sw) * c.sh * repr;
+        var src: [4096]u8 = undefined;
+        for (0..src_len) |i| src[i] = @truncate(i * 29 + 3);
+        var dest: [4096]u8 = @splat(0xEE);
+        const src_base: u32 = if (c.bpp == 24) 0xB200 else c.tag * 0x1000 + 0x100;
+        const dst_base: u32 = c.tag * 0x1000 + 0x200;
+        _ = state.registerDib(src_base, @intFromPtr(&src), c.sw, c.sh, @intCast(c.bpp), 0, false);
+        _ = state.registerDib(dst_base, @intFromPtr(&dest), c.dw, c.dh, 32, 0, false);
+        const src_hdc: u32 = src_base + 1;
+        const dst_hdc: u32 = dst_base + 1;
+        try testing.expect(state.registerDc(src_hdc));
+        state.bindDcBitmap(src_hdc, src_base);
+        try testing.expect(state.registerDc(dst_hdc));
+        state.bindDcBitmap(dst_hdc, dst_base);
+        _ = StretchBlt(dst_hdc, c.xd, c.yd, @intCast(c.dw), @intCast(c.dh), src_hdc, 0, 0, @intCast(c.ws), @intCast(c.hs));
+
+        // Reference: per-pixel division form, same clipping (dest only).
+        var want: [4096]u8 = @splat(0xEE);
+        for (0..@as(usize, c.dh)) |dy| {
+            for (0..@as(usize, c.dw)) |dx| {
+                const screen_x = @as(i64, @intCast(dx)) + c.xd;
+                const screen_y = @as(i64, @intCast(dy)) + c.yd;
+                if (screen_x < 0 or screen_y < 0 or screen_x >= c.dw or screen_y >= c.dh) continue;
+                const sx = (dx * @as(usize, @intCast(c.ws))) / @as(usize, c.dw);
+                const sy = (dy * @as(usize, @intCast(c.hs))) / @as(usize, c.dh);
+                if (sx >= c.sw or sy >= c.sh) continue;
+                const si = (sy * @as(usize, c.sw) + sx) * repr;
+                const di = (@as(usize, @intCast(screen_y)) * c.dw + @as(usize, @intCast(screen_x))) * 4;
+                want[di + 0] = src[si + 0];
+                want[di + 1] = src[si + 1];
+                want[di + 2] = src[si + 2];
+                want[di + 3] = if (repr == 4) src[si + 3] else 255;
+            }
+        }
+        const dest_len = @as(usize, c.dw) * c.dh * 4;
+        try testing.expectEqualSlices(u8, want[0..dest_len], dest[0..dest_len]);
+    }
+}
