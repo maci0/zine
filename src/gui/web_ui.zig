@@ -2477,18 +2477,26 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 /// total transfer before interactive is about 35 KiB. A later pass also
 /// drops the whitespace-only lines the strippers leave where a comment
 /// stood and collapses the document's indentation the same way (about
-/// 0.5 KiB gzip across the five); the limits keep their headroom.
+/// 0.5 KiB gzip across the five); the limits keep their headroom. The
+/// common-dialog builders then moved to dialogs.js, loaded on first use:
+/// app.js fell to 18855 bytes gzip and the deferred chunk measures 7564,
+/// so the interactive total falls by the chunk's size while the dialogs
+/// budget ceilings the lazy chunk on its own. Measure before interactive
+/// is the five assets above; dialogs.js is not among them.
 const budget_document: usize = 3 * 1024;
 const budget_stylesheet: usize = 8 * 1024;
-const budget_script: usize = 26 * 1024;
+const budget_script: usize = 20 * 1024;
+const budget_dialogs: usize = 9 * 1024;
 const budget_van: usize = 2 * 1024;
 /// watchdog.js precompressed like the other scripts (comments stripped at
 /// embed time); the limit leaves headroom over its measured gzip size like
 /// the others.
 const budget_watchdog: usize = 1 * 1024;
-/// Ceiling on what a first visit transfers before the UI is interactive, the
-/// sum of the per-asset limits' measured sizes.
-const budget_total: usize = 39 * 1024;
+/// Ceiling on what a first visit transfers before the UI is interactive:
+/// document, stylesheet, app.js, van and watchdog. dialogs.js transfers
+/// only when the guest first opens a common dialog, so it is ceilinged
+/// separately and not counted here.
+const budget_total: usize = 32 * 1024;
 
 test "static assets negotiate gzip without changing decoded content" {
     const built = @import("web_assets");
@@ -2496,6 +2504,7 @@ test "static assets negotiate gzip without changing decoded content" {
         // What the server holds is the build's asset, not the file on disk:
         // the script and the document name the other assets by digest.
         .{ @field(built, "app.js"), "application/javascript" },
+        .{ @field(built, "dialogs.js"), "application/javascript" },
         .{ @field(built, "win2k.css"), "text/css" },
         .{ built.index_html, "text/html" },
         .{ @field(built, "van.min.js"), "application/javascript" },
@@ -2555,15 +2564,18 @@ test "precompressed assets stay inside their transfer budget" {
     // accepts gzip receives. The measured sizes are recorded beside the
     // limits; the icons are inlined in those bytes, so a reload transfers no
     // icon request at all.
-    const budgets = [_]struct { name: []const u8, bytes: []const u8, limit: usize }{
-        .{ .name = "index.html", .bytes = assets.@"index.html_gzip", .limit = budget_document },
-        .{ .name = "win2k.css", .bytes = assets.@"win2k.css_gzip", .limit = budget_stylesheet },
-        .{ .name = "app.js", .bytes = assets.@"app.js_gzip", .limit = budget_script },
-        .{ .name = "van.min.js", .bytes = assets.@"van.min.js_gzip", .limit = budget_van },
+    const budgets = [_]struct { name: []const u8, bytes: []const u8, limit: usize, deferred: bool }{
+        .{ .name = "index.html", .bytes = assets.@"index.html_gzip", .limit = budget_document, .deferred = false },
+        .{ .name = "win2k.css", .bytes = assets.@"win2k.css_gzip", .limit = budget_stylesheet, .deferred = false },
+        .{ .name = "app.js", .bytes = assets.@"app.js_gzip", .limit = budget_script, .deferred = false },
+        // dialogs.js loads on first dialog use, not before interactive, so
+        // it carries its own ceiling and stays out of the total below.
+        .{ .name = "dialogs.js", .bytes = assets.@"dialogs.js_gzip", .limit = budget_dialogs, .deferred = true },
+        .{ .name = "van.min.js", .bytes = assets.@"van.min.js_gzip", .limit = budget_van, .deferred = false },
         // watchdog.js transferred as gzip like the other scripts; it still
         // counts toward the total every first visit transfers before the
         // UI is interactive.
-        .{ .name = "watchdog.js", .bytes = assets.@"watchdog.js_gzip", .limit = budget_watchdog },
+        .{ .name = "watchdog.js", .bytes = assets.@"watchdog.js_gzip", .limit = budget_watchdog, .deferred = false },
     };
     var total: usize = 0;
     inline for (budgets) |budget| {
@@ -2571,7 +2583,7 @@ test "precompressed assets stay inside their transfer budget" {
             std.debug.print("{s} is {d} bytes compressed, over its {d} byte budget\n", .{ budget.name, budget.bytes.len, budget.limit });
             return err;
         };
-        total += budget.bytes.len;
+        if (!budget.deferred) total += budget.bytes.len;
     }
     try std.testing.expect(total <= budget_total);
 }

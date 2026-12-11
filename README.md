@@ -52,6 +52,9 @@ minor.
 
 ### Unreleased
 
+#### Performance
+- The web UI's common-dialog builders (file, font, print, page setup, find, color) now load as a separate digested script on first use instead of with the shell script, so a first visit transfers about 7.5 KiB less gzip before the UI is interactive (shell app.js now 18855 bytes gzip; the 7564-byte dialog chunk transfers only on first dialog use); the dialog chunk is gzip-precompressed, content-digested and cached immutable like the other scripts, and a message arriving while it loads is queued and shown when it lands, with a failed load reported in the status line instead of a missing dialog.
+
 #### Fixed
 - Multithreaded guests no longer corrupt shared stub state: MSVCRT errno is now per guest thread (one failure no longer overwrites another before it is read, matching kernel32 last-error), handle counters (service-manager, image-list, status-bar, deferred window-pos, D3D8 resource, find-dialog) advance atomically so two threads cannot be handed the same handle, SetCapture swaps the capture window atomically, fopen builds its name/mode on the stack instead of shared statics, and the MSVCRT static-buffer formatters (localtime/ctime/asctime/localtime64/_fullpath/_getcwd/clock) fill under a mutex so concurrent calls cannot interleave a torn date, time or path; Winsock captured host errno is atomic so a failing call reports its own WSA code. Documented static-buffer aliasing after return is unchanged, as in MSVCRT on Windows.
 - The D3D7 software rasterizer now reads guest vertices at their real

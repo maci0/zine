@@ -452,8 +452,9 @@ check_cxx() {
     zig build check-cxx --summary all
 }
 
-# src/gui/app.js is embedded into the wasm artifact and served to a browser,
-# so a syntax error in it ships and surfaces only as a page that does not run.
+# src/gui/app.js and src/gui/dialogs.js are embedded into the wasm artifact
+# and served to a browser, so a syntax error in either ships and surfaces
+# only as a page that does not run.
 # Nothing else in the gate reads it: the Zig build only carries the bytes, and
 # the CLI suites drive the emulator, not the Web UI. `node --check` parses the
 # file and stops, so a construct a browser would accept is not the gate's
