@@ -540,7 +540,18 @@ pub fn strftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) ca
                 break :blk s;
             },
             'C' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@divTrunc(year_full, 100))}) catch break :blk null;
+                // The signed floor century, zero-padded: %C and %y must
+                // recombine to the year (floor*100 + floored %y == year).
+                // Truncating put year -1 in century 0 with %y=99, reading
+                // back as year 99, and pad2's @mod folded every negative
+                // century to 99/98.. with no sign. A format on the signed
+                // century wider than two digits (100, 199, -2) prints in
+                // full, matching the C library: the pad is a minimum width.
+                const century = @divFloor(year_full, 100);
+                const s = if (century >= 0)
+                    std.fmt.bufPrint(&num_buf, "{d:0>2}", .{@as(u64, @intCast(century))}) catch break :blk null
+                else
+                    std.fmt.bufPrint(&num_buf, "-{d}", .{@as(u64, @intCast(-century))}) catch break :blk null;
                 break :blk s;
             },
             'd' => blk: {
@@ -978,6 +989,29 @@ test "strftime formats the UTC guest clock with an explicit zero offset" {
     try testing.expectEqualStrings("20", strftimeOut("%C", &tm));
     try testing.expectEqualStrings("02/29/24", strftimeOut("%x", &tm));
     try testing.expectEqualStrings("11:05:09", strftimeOut("%X", &tm));
+}
+
+test "strftime %C and %y recombine for negative years" {
+    // Concrete bad inputs: year -1 (tm_year -1901) and -101. Truncating
+    // %C gave century 0 (year -1 -> "00"/"99", reading back as 99) and
+    // pad2 folded negative centuries unsigned, dropping the sign. The
+    // signed floor century -1/-2 with the floored %y recombines exactly:
+    // -1*100+99 = -1, -2*100+99 = -101.
+    var neg_one: Tm = .{ .tm_year = -1901, .tm_mon = 0, .tm_mday = 1 };
+    try testing.expectEqualStrings("-1", strftimeOut("%C", &neg_one));
+    try testing.expectEqualStrings("99", strftimeOut("%y", &neg_one));
+    try testing.expectEqualStrings("-1", strftimeOut("%Y", &neg_one));
+    var neg_101: Tm = .{ .tm_year = -2001, .tm_mon = 0, .tm_mday = 1 };
+    try testing.expectEqualStrings("-2", strftimeOut("%C", &neg_101));
+    try testing.expectEqualStrings("99", strftimeOut("%y", &neg_101));
+    // Exact centuries are unaffected by the floor/trunc choice; a
+    // three-digit century prints in full rather than modulo 100.
+    var neg_100: Tm = .{ .tm_year = -2000, .tm_mon = 0, .tm_mday = 1 };
+    try testing.expectEqualStrings("-1", strftimeOut("%C", &neg_100));
+    try testing.expectEqualStrings("00", strftimeOut("%y", &neg_100));
+    var big: Tm = .{ .tm_year = 18099, .tm_mon = 0, .tm_mday = 1 }; // year 19999
+    try testing.expectEqualStrings("199", strftimeOut("%C", &big));
+    try testing.expectEqualStrings("99", strftimeOut("%y", &big));
 }
 
 test "strftime week numbers match GNU date on the UTC clock" {

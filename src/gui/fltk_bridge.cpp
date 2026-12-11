@@ -1450,6 +1450,17 @@ void fltk_show_context_menu(int x, int y, const char* json, int len) {
 static const float DLG_SCALE_X = 1.75f;
 static const float DLG_SCALE_Y = 1.875f;
 
+// Dialog-unit -> pixel conversion shared with the web renderer, which
+// rounds (Math.round in app.js). A bare (int) cast truncates: a 10-unit
+// control lands at 17px here and 18px on the web path (10 * 1.75 = 17.5),
+// and consecutive controls drift apart by a pixel each. Round to nearest,
+// half away from zero for negative origins, matching the web path and
+// MapDialogRect.
+static int dlgToPx(float units, float scale) {
+    float px = units * scale;
+    return (int)(px >= 0.0f ? px + 0.5f : px - 0.5f);
+}
+
 static Fl_Window* g_dialog = nullptr;
 
 /* Static captions placed in the open dialog, in dialog units, so a field
@@ -1534,17 +1545,17 @@ void fltk_show_dialog(const char* title, int cx, int cy) {
     save_dialog_focus();
     if (g_dialog) { delete g_dialog; g_dialog = nullptr; }
     g_dialog_default = nullptr;
-    g_dialog = new ZineDialogWindow((int)(cx * DLG_SCALE_X), (int)(cy * DLG_SCALE_Y), title);
+    g_dialog = new ZineDialogWindow(dlgToPx((float)cx, DLG_SCALE_X), dlgToPx((float)cy, DLG_SCALE_Y), title);
     g_dialog->begin();
 }
 
 void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
                           const char* text, unsigned style) {
     if (!g_dialog) return;
-    int px = (int)(x * DLG_SCALE_X);
-    int py = (int)(y * DLG_SCALE_Y);
-    int pw = (int)(cx * DLG_SCALE_X);
-    int ph = (int)(cy * DLG_SCALE_Y);
+    int px = dlgToPx((float)x, DLG_SCALE_X);
+    int py = dlgToPx((float)y, DLG_SCALE_Y);
+    int pw = dlgToPx((float)cx, DLG_SCALE_X);
+    int ph = dlgToPx((float)cy, DLG_SCALE_Y);
     if (pw < 1) pw = 1;
     if (ph < 1) ph = 1;
 

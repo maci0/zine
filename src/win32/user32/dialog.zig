@@ -659,10 +659,65 @@ pub fn stub_DefDlgProcA(hDlg: usize, Msg: u32, wParam: usize, lParam: usize) cal
     return 0;
 }
 
+/// MapDialogRect: convert a RECT from dialog units to pixels in place,
+/// using the same base units GetDialogBaseUnits reports (one dialog unit
+/// is baseX/4 by baseY/8 pixels) and the same nearest rounding the web
+/// renderer applies (Math.round). Width and height scale as sizes, so
+/// (right-left)*scale rather than scaling the absolute right edge: a rect
+/// at left=100, right=150 is 50 units wide and must stay 50 units wide in
+/// pixels (88), not grow with its offset (263-175). A null or unreadable
+/// rect fails with FALSE; the dialog handle does not select different
+/// units here (every dialog shares the system base units).
 pub fn stub_MapDialogRect(hDlg: usize, lpRect: usize) callconv(w32cc.WINAPI) i32 {
     _ = hDlg;
-    _ = lpRect;
+    if (lpRect == 0) return 0;
+    const base = @import("../user32.zig");
+    const rect: *align(1) w32.RECT = @ptrFromInt(trace.addr(lpRect));
+    const scale = struct {
+        fn mul(v: i32, num: i64, den: i64) i32 {
+            // Round half away from zero (MapDialogRect's documented
+            // rounding for negative coordinates), in i64 so INT32_MAX
+            // units cannot overflow the multiply before the clamp.
+            const prod = @as(i64, v) * num;
+            const rounded = if (prod >= 0)
+                @divFloor(prod + @divTrunc(den, 2), den)
+            else
+                -@divFloor(-prod + @divTrunc(den, 2), den);
+            return @intCast(std.math.clamp(rounded, std.math.minInt(i32), std.math.maxInt(i32)));
+        }
+    };
+    const left = rect.left;
+    const top = rect.top;
+    const width = @as(i64, rect.right) - left;
+    const height = @as(i64, rect.bottom) - top;
+    rect.left = scale.mul(left, base.dialog_base_units_x, 4);
+    rect.top = scale.mul(top, base.dialog_base_units_y, 8);
+    rect.right = @intCast(std.math.clamp(@as(i64, rect.left) + scale.mul(@intCast(std.math.clamp(width, std.math.minInt(i32), std.math.maxInt(i32))), base.dialog_base_units_x, 4), std.math.minInt(i32), std.math.maxInt(i32)));
+    rect.bottom = @intCast(std.math.clamp(@as(i64, rect.top) + scale.mul(@intCast(std.math.clamp(height, std.math.minInt(i32), std.math.maxInt(i32))), base.dialog_base_units_y, 8), std.math.minInt(i32), std.math.maxInt(i32)));
     return 1;
+}
+
+test "MapDialogRect scales sizes (not edges) by the reported base units" {
+    // Concrete bad input for the old no-op: a guest that maps {100,100,
+    // 150,120} itself gets 175x... but the no-op left dialog units in the
+    // rect, so the guest used 100 as pixels. Scaling every edge instead
+    // would make the width grow with the offset; sizes scale, origins scale.
+    const testing = std.testing;
+    var rect: w32.RECT = .{ .left = 100, .top = 100, .right = 150, .bottom = 120 };
+    const addr = @intFromPtr(&rect);
+    try testing.expectEqual(@as(i32, 1), stub_MapDialogRect(0, addr));
+    // 100*7/4=175, 100*15/8=187.5->188; width 50*7/4=87.5->88, height 20*15/8=37.5->38.
+    try testing.expectEqual(@as(i32, 175), rect.left);
+    try testing.expectEqual(@as(i32, 188), rect.top);
+    try testing.expectEqual(@as(i32, 263), rect.right);
+    try testing.expectEqual(@as(i32, 226), rect.bottom);
+    try testing.expectEqual(@as(i32, 0), stub_MapDialogRect(0, 0));
+    // Negative coordinates round half away from zero, like the edge case
+    // -10*15/8 = -18.75 -> -19 (not the toward-zero -18).
+    var neg: w32.RECT = .{ .left = -10, .top = -10, .right = 10, .bottom = 10 };
+    try testing.expectEqual(@as(i32, 1), stub_MapDialogRect(0, @intFromPtr(&neg)));
+    try testing.expectEqual(@as(i32, -18), neg.left); // -17.5 -> -18 (away from zero)
+    try testing.expectEqual(@as(i32, -19), neg.top);
 }
 
 pub fn stub_MessageBoxIndirectA(lpmbp: usize) callconv(w32cc.WINAPI) i32 {
