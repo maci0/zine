@@ -49,8 +49,8 @@ truncating the live file (`rewriteIniFileLocked`,
 `src/win32/kernel32/profile.zig:495`).
 
 The optional native web UI is unauthenticated. Its `Host` check
-(`src/gui/web_ui.zig:772`, predicate `src/config.zig:129`) runs before
-its `Origin` check (`src/gui/web_ui.zig:753`, predicate
+(`src/gui/web_ui.zig:790`, predicate `src/config.zig:129`) runs before
+its `Origin` check (`src/gui/web_ui.zig:771`, predicate
 `src/config.zig:99`) and rejects browser pages naming another host or
 from another origin, including forged `Host` headers; a request with no
 `Host` header is refused, while a request with no `Origin` is accepted,
