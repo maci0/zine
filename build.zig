@@ -162,8 +162,18 @@ fn fltkIncludeDir(b: *std.Build, layout: FltkLayout) std.Build.LazyPath {
 // -Wno-gcc-install-dir-libstdcxx silences a clang driver notice about
 // which host GCC directory would be preferred, not a source finding;
 // -Werror would otherwise promote it before any source is read.
+// -Wdate-time is named explicitly although -Weverything already enables
+// it: the shipped -Dfltk exe is the coarser gate besides check-cxx, and a
+// `__DATE__`/`__TIME__` use must fail by name in both instead of by a
+// warning-set side effect a future suppression could lift. The bridge
+// carries checkout and toolchain paths in its DWARF and type strings
+// (DW_AT_comp_dir, absolute libcxx headers), so every shipped compile
+// names prefix maps stripping them; a debug (-O0) compile is exempt
+// like the other artifacts, whose debug DWARF is path-dependent by
+// design (see the `strip` notes on the native exes).
 const fltk_bridge_cxx_flags = [_][]const u8{
     "-std=c++11",
+    "-Wdate-time",
     // _FORTIFY_SOURCE needs optimization to wrap the fortified libc calls
     // (glibc disables it at -O0); level 2 is the widely deployed setting.
     // A debug (-O0) compile simply compiles without the wrappers.
@@ -407,6 +417,70 @@ fn nameForArch(arch: std.Target.Cpu.Arch) []const u8 {
     };
 }
 
+/// `-ffile-prefix-map`/`-fdebug-prefix-map` arguments mapping the checkout
+/// and the toolchain lib dir to `.`, for the C/C++ translation units Zig's
+/// linker does not strip the way it strips the native exes. Both spellings
+/// of the checkout are mapped: the compiler records the logical `$PWD`
+/// (a symlinked checkout path) in DWARF, while the build runner's paths
+/// are physical, so mapping only one spelling leaves the other in the
+/// bytes (verified on this pinned toolchain: a physical map alone does
+/// not rewrite a logical comp_dir, both maps together do). The lib dir
+/// comes from `zig env`'s own report shape (`b.graph.zig_exe`'s parent's
+/// `lib/`); an unresolvable spelling is skipped rather than failing a
+/// build whose artifacts strip anyway. Caller frees the slice and
+/// strings. A debug compile needs no maps (its DWARF is path-dependent
+/// by design, see the `strip` notes), so the caller gates on optimize.
+fn prefixMapFlags(b: *std.Build) []const []const u8 {
+    var flags: std.ArrayList([]const u8) = .empty;
+    errdefer flags.deinit(b.allocator);
+    var seen: std.StringHashMap(void) = .init(b.allocator);
+    defer seen.deinit();
+    const add_map = struct {
+        fn addMap(allocator: std.mem.Allocator, out: *std.ArrayList([]const u8), dedup: *std.StringHashMap(void), old: []const u8) !void {
+            if (old.len == 0) return;
+            const key = try std.fmt.allocPrint(allocator, "-ffile-prefix-map={s}=.", .{old});
+            defer allocator.free(key);
+            if (dedup.contains(key)) return;
+            try dedup.put(key, {});
+            try out.append(allocator, try allocator.dupe(u8, key));
+            try out.append(allocator, try std.fmt.allocPrint(allocator, "-fdebug-prefix-map={s}=.", .{old}));
+            try out.append(allocator, try std.fmt.allocPrint(allocator, "-fmacro-prefix-map={s}=.", .{old}));
+        }
+    }.addMap;
+    // Physical checkout: realpath of the build root.
+    var buf: [std.posix.PATH_MAX]u8 = undefined;
+    if (std.Io.Dir.cwd().realPathFile(b.graph.io, ".", &buf)) |len| {
+        if (len > 0) add_map(b.allocator, &flags, &seen, buf[0..len]) catch {};
+    } else |_| {}
+    // Logical checkout: `$PWD`, which clang prefers for DW_AT_comp_dir
+    // when it still names this directory. Validated against the physical
+    // path so a stale `$PWD` from another directory maps nothing.
+    if (b.graph.environ_map.get("PWD")) |pwd| {
+        if (pwd.len > 0 and std.fs.path.isAbsolute(pwd)) {
+            var pbuf: [std.posix.PATH_MAX]u8 = undefined;
+            if (std.Io.Dir.realPathFileAbsolute(b.graph.io, pwd, &pbuf)) |plen| {
+                const real = pbuf[0..plen];
+                var rbuf: [std.posix.PATH_MAX]u8 = undefined;
+                var same = false;
+                if (std.Io.Dir.cwd().realPathFile(b.graph.io, ".", &rbuf)) |rlen| {
+                    same = std.mem.eql(u8, real, rbuf[0..rlen]);
+                } else |_| {}
+                if (same) add_map(b.allocator, &flags, &seen, pwd) catch {};
+            } else |_| {}
+        }
+    }
+    // Toolchain lib dir: the parent of the zig executable's directory is
+    // the install root; its `lib/` holds the stdlib and libcxx headers
+    // absolute paths reach into DWARF and type strings.
+    if (std.fs.path.dirname(b.graph.zig_exe)) |zig_dir| {
+        if (std.fs.path.dirname(zig_dir)) |install_root| {
+            const lib_dir = b.pathJoin(&.{ install_root, "lib" });
+            add_map(b.allocator, &flags, &seen, lib_dir) catch {};
+        }
+    }
+    return flags.toOwnedSlice(b.allocator) catch &.{};
+}
+
 fn addNativeExe(
     b: *std.Build,
     arch: std.Target.Cpu.Arch,
@@ -449,9 +523,19 @@ fn addNativeExe(
         // shortcut: use the supported translation step; switch to the translate-c package before Zig 0.18.
         const bridge = b.addTranslateC(.{ .root_source_file = b.path("src/gui/fltk_bridge.h"), .target = target, .optimize = optimize });
         exe.root_module.addImport("fltk_bridge", bridge.createModule());
+        // Shipped modes strip the Zig side but not the C++ TU's DWARF/type
+        // strings, so the bridge needs its prefix maps whenever the exe
+        // strips; a debug exe keeps paths by design.
+        const bridge_flags = blk: {
+            if (optimize == .debug) break :blk &fltk_bridge_cxx_flags;
+            var combined: std.ArrayList([]const u8) = .empty;
+            combined.appendSlice(b.allocator, &fltk_bridge_cxx_flags) catch break :blk &fltk_bridge_cxx_flags;
+            combined.appendSlice(b.allocator, prefixMapFlags(b)) catch {};
+            break :blk combined.toOwnedSlice(b.allocator) catch &fltk_bridge_cxx_flags;
+        };
         exe.root_module.addCSourceFile(.{
             .file = b.path("src/gui/fltk_bridge.cpp"),
-            .flags = &fltk_bridge_cxx_flags,
+            .flags = bridge_flags,
         });
         exe.root_module.addIncludePath(b.path("src/gui"));
         exe.root_module.addSystemIncludePath(fltkIncludeDir(b, layout));
@@ -1550,14 +1634,15 @@ pub fn build(b: *std.Build) void {
         // use into a warning instead of a stamp, and the content-hash
         // build-id stays the default (it is a function of the bytes, so it
         // is deterministic; --build-id=none would only discard it).
-        var host_cwd_buf: [std.posix.PATH_MAX]u8 = undefined;
-        const host_cwd_len = std.Io.Dir.cwd().realPathFile(b.graph.io, ".", &host_cwd_buf) catch 0;
-        const host_cwd = if (host_cwd_len == 0) "." else host_cwd_buf[0..host_cwd_len];
-        // OOM here must fail configure, not silently drop the prefix-map (the
-        // old `catch "-Wdate-time"` fallback shipped the checkout path in the
-        // shipped artifact exactly when the build was already degraded).
-        const host_prefix_map = std.fmt.allocPrint(b.allocator, "-ffile-prefix-map={s}=.", .{host_cwd}) catch @panic("out of memory");
-        host_link.addArgs(&.{ "-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2", host_prefix_map, "-Wdate-time", "-lwasmer", "-lc" });
+        const host_maps = if (optimize == .debug) &[_][]const u8{} else prefixMapFlags(b);
+        // prefixMapFlags swallows allocation failure (`catch {}` / `catch &.{}`),
+        // which would silently drop the prefix-maps from the shipped zine-host
+        // link; fail configure instead when every map was dropped, as the
+        // single-map version did with `@panic("out of memory")` on OOM.
+        if (optimize != .debug and host_maps.len == 0) @panic("out of memory");
+        host_link.addArgs(&.{ "-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2" });
+        host_link.addArgs(host_maps);
+        host_link.addArgs(&.{ "-Wdate-time", "-lwasmer", "-lc" });
         const install_host = b.addInstallFileWithDir(host_out, .{ .custom = "bin" }, "zine-host");
         install_host.step.dependOn(&host_link.step);
         b.getInstallStep().dependOn(&install_host.step);
@@ -1696,9 +1781,19 @@ pub fn build(b: *std.Build) void {
                 .optimize = optimize,
             }),
         });
+        // The check object carries the same DWARF the shipped bridge
+        // would, so it compiles with the same prefix maps in shipped
+        // modes; the warning set stays the shared one either way.
+        const check_flags = blk: {
+            if (optimize == .debug) break :blk &fltk_bridge_cxx_flags;
+            var combined: std.ArrayList([]const u8) = .empty;
+            combined.appendSlice(b.allocator, &fltk_bridge_cxx_flags) catch break :blk &fltk_bridge_cxx_flags;
+            combined.appendSlice(b.allocator, prefixMapFlags(b)) catch {};
+            break :blk combined.toOwnedSlice(b.allocator) catch &fltk_bridge_cxx_flags;
+        };
         cxx_check.root_module.addCSourceFile(.{
             .file = b.path("src/gui/fltk_bridge.cpp"),
-            .flags = &fltk_bridge_cxx_flags,
+            .flags = check_flags,
         });
         cxx_check.root_module.addIncludePath(b.path("src/gui"));
         cxx_check.root_module.addSystemIncludePath(fltkIncludeDir(b, layout));
