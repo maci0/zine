@@ -10,7 +10,12 @@ const text_utils = @import("../../text_utils.zig");
 /// contents between the read and the value copy. Held only for the
 /// read+lookup+copy, which is bounded by the buffer size.
 var ini_buf_mutex = runtime.Mutex{};
-var ini_content_buf: [16384]u8 = undefined;
+/// Cap on INI/profile files read whole into scratch. Checked against the
+/// file length before the read so a larger file is refused whole instead of
+/// silently truncated: a truncated view would miss keys past the cap, and
+/// `WritePrivateProfileString` rewriting from it would delete the tail.
+pub const max_ini_file_bytes: usize = 16384;
+var ini_content_buf: [max_ini_file_bytes]u8 = undefined;
 
 // --- INI file support ---
 
@@ -282,7 +287,7 @@ pub fn GetPrivateProfileSectionA(lpAppName: usize, lpReturnedString: usize, nSiz
     const file = host_io.fileFromFd(@intCast(fd));
     defer file.close(runtime.io());
 
-    var content_buf: [16384]u8 = undefined;
+    var content_buf: [max_ini_file_bytes]u8 = undefined;
     const bytes_read = file.readPositionalAll(runtime.io(), &content_buf, 0) catch |err| {
         log.err("GetPrivateProfileSectionA: reading '{s}' failed, the section is reported as empty: {t}", .{ file_path_raw, err });
         return 0;
@@ -423,7 +428,7 @@ fn writePrivateProfileValue(section: []const u8, key: []const u8, value: ?[]cons
     const file_path_raw = trace.c_span(lpFileName);
     if (file_path_raw.len == 0 or section.len == 0) return 0;
 
-    var content_buf: [16384]u8 = undefined;
+    var content_buf: [max_ini_file_bytes]u8 = undefined;
     var content_len: usize = 0;
     var exists = false;
     const read_fd = host_io.open(file_path_raw, host_io.O_RDONLY, 0);
@@ -435,13 +440,23 @@ fn writePrivateProfileValue(section: []const u8, key: []const u8, value: ?[]cons
             log.err("KERNEL32: WritePrivateProfileString: cannot read '{s}': {}", .{ file_path_raw, err });
             return 0;
         };
+        if (content_len == content_buf.len) {
+            // Buffer-full read may hide a longer file; rewriting from a
+            // partial view would delete the tail past the cap. Refuse whole
+            // (file length checked before the O_TRUNC rewrite open below).
+            const flen = file.length(runtime.io()) catch content_len;
+            if (flen > max_ini_file_bytes) {
+                log.err("KERNEL32: WritePrivateProfileString: '{s}' is {d} bytes, past the {d}-byte cap; refusing rewrite", .{ file_path_raw, flen, max_ini_file_bytes });
+                return 0;
+            }
+        }
     }
     const content = content_buf[0..content_len];
     // upsertIniValue strips a leading BOM from its view; carry the BOM bytes
     // across the rewrite so a write never silently de-encodes the file.
     const bom_len = content.len - stripUtf8Bom(content).len;
 
-    var out_buf: [16384]u8 = undefined;
+    var out_buf: [max_ini_file_bytes]u8 = undefined;
     const body_len = upsertIniValue(content, section, key, value, out_buf[bom_len..]) orelse return 0;
     const out_len = bom_len + body_len;
     if (bom_len > 0) @memcpy(out_buf[0..bom_len], content[0..bom_len]);

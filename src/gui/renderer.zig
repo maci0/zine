@@ -191,6 +191,12 @@ pub var message_box_result: std.atomic.Value(i32) = std.atomic.Value(i32).init(1
 
 // --- Edit text cache (synced from frontend textarea) ---
 
+/// Cap on the shared edit cache, matching the web `text_sync`/`clipboard_sync`
+/// payload limit (`max_sync_text_len` in web_ui.zig). Guest `WM_SETTEXT` and
+/// FLTK typing reach the same cache without that check, so the bound lives
+/// here, checked before any growth allocation.
+pub const max_edit_text_len: usize = 65536;
+
 /// Shared buffer for edit control text data.
 pub var edit_text_data: []u8 = &[_]u8{};
 /// Capacity of the edit text data buffer.
@@ -263,6 +269,10 @@ pub fn clearEditText(allocator: std.mem.Allocator) void {
 /// `setEditTextFromSlice` with `edit_text_mutex` already held.
 fn setEditTextFromSliceLocked(text: []const u8) void {
     if (!g_allocator_ready) return;
+    if (text.len > max_edit_text_len) {
+        log.warn("renderer: edit text of {d} bytes exceeds {d}-byte cap; update dropped", .{ text.len, max_edit_text_len });
+        return;
+    }
     const needed = text.len + 1; // +1 for null terminator
     if (needed > edit_text_data_cap) {
         // Grow buffer
@@ -299,6 +309,7 @@ pub fn editInsertChar(cp: u21) void {
         if (cp < 0x20 and cp != '\t') break :blk null; // other control chars are ignored
         const n = std.unicode.utf8CodepointSequenceLength(cp) catch break :blk null;
         const old_len = edit_text_data.len;
+        if (old_len + n > max_edit_text_len) break :blk null;
         const needed = old_len + n + 1; // +1 null terminator
         if (needed > edit_text_data_cap) {
             const new_cap = @max(needed, edit_text_data_cap * 2);
@@ -1694,6 +1705,24 @@ test "messageBoxButtons maps uType to the buttons and ids the guest asked for" {
     try std.testing.expectEqual(@as(i32, 6), messageBoxDefault(4));
     try std.testing.expectEqual(@as(i32, 2), messageBoxCancelId(1));
     try std.testing.expectEqual(@as(i32, 6), messageBoxCancelId(4));
+}
+
+test "edit cache refuses text past max_edit_text_len before allocating" {
+    const previous = swapAllocatorForTest(std.testing.allocator);
+    defer restoreAllocatorForTest(previous);
+    clearEditText(std.testing.allocator);
+    defer clearEditText(std.testing.allocator);
+
+    const big = try std.testing.allocator.alloc(u8, max_edit_text_len + 1);
+    defer std.testing.allocator.free(big);
+    @memset(big, 'A');
+    setEditTextFromSlice(big);
+    try std.testing.expectEqual(@as(usize, 0), editTextLen());
+
+    setEditTextFromSlice(big[0..max_edit_text_len]);
+    try std.testing.expectEqual(max_edit_text_len, editTextLen());
+    editInsertChar('B');
+    try std.testing.expectEqual(max_edit_text_len, editTextLen());
 }
 
 test "setVolume sanitises non-finite linear gain to silence" {
