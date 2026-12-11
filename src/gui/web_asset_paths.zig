@@ -48,6 +48,13 @@ pub const assets = [_]Asset{
     // costs a budget slot the total already absorbs. Served stripped it
     // is ~0.5 KiB, and gzip saves about 200 bytes of it per first visit.
     .{ .path = "watchdog.js", .precompress = true, .digested_url = true },
+    // dialogs.js is the common-dialog builders app.js loads on first use.
+    // Precompressed like the other scripts: the visit that opens a dialog
+    // pays its gzip bytes once, and the digested URL makes every later
+    // dialog open a cache hit. Listed before app.js because app.js names
+    // the bare `/dialogs.js` route it loads, and a reference is only
+    // rewritten with the digests of assets already listed.
+    .{ .path = "dialogs.js", .precompress = true, .digested_url = true },
     .{ .path = "app.js", .precompress = true, .digested_url = true },
     .{ .path = "win2k.css", .precompress = true, .digested_url = true },
     .{ .path = "van.min.js", .precompress = true, .digested_url = true },

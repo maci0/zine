@@ -53,7 +53,7 @@ representation was compressed.
 
 The document and the assets the document names are embedded in the build and
 served by digest: `/win2k-<64 hex>.css`, `/app-<64 hex>.js`,
-`/van.min-<64 hex>.js`, `/assets/favicon-<64 hex>.svg`. Those bytes cannot change under one URL, so they
+`/dialogs-<64 hex>.js`, `/van.min-<64 hex>.js`, `/assets/favicon-<64 hex>.svg`. Those bytes cannot change under one URL, so they
 answer `Cache-Control: public, max-age=31536000, immutable` and are never
 revalidated. A name whose digest no build produced, or one that names different
 bytes, is a 404 rather than a 200 that would pin them in a cache entry the
@@ -121,6 +121,16 @@ any time.
 | `show_edit_control`, `set_edit_text`, `set_edit_font`, `resize_edit_control`, `edit_setsel`, `edit_replacesel`, `edit_scrollcaret`, `edit_undo` | guest edit control state |
 | `custom_dialog`, `close_dialog`, `close_find_dialog` | dialog lifecycle (`custom_dialog` carries the parsed dialog object: `title`, `cx`, `cy`, `items`; `close_find_dialog` closes only the find/replace dialog) |
 | `error` | `message`: see below |
+
+The common-dialog requests (`open_file_dialog`, `open_font_dialog`,
+`show_print_dialog`, `show_page_setup_dialog`, `open_find_dialog`,
+`show_color_dialog`) are handled by `dialogs.js`, which the client loads
+on the first such message and caches under its digested URL. A dialog
+message arriving while the chunk is in flight is queued and replayed in
+order once it lands; a chunk that fails to load is reported in the
+status line and the queued message is dropped. `directory_listing`
+answers stay in the core script and are dropped when no file dialog is
+open.
 
 ### Client to server
 
