@@ -3,7 +3,13 @@
 #include <string.h>
 #include <time.h>
 
-#define DURATION 3
+/* Guest budget in milliseconds (the runner overrides it with
+   -DDURATION_MS= for short runs). Rates divide by the measured
+   elapsed, so any budget stays per-second comparable. */
+#ifndef DURATION_MS
+#define DURATION_MS 3000
+#endif
+#define DURATION (DURATION_MS / 1000.0)
 
 /* Rank tag printed on every result line. The runner
    (tests/benchmark.sh) refuses a run whose lines do not carry the
@@ -112,6 +118,15 @@ static long bench_sieve(void) {
         return iters + (sink & 255);
     }
 }
+static int refuse_if_frozen(void) {
+    /* A non-positive elapsed means the clock never advanced: refuse
+       (no rate for this test, non-zero exit) rather than dividing by
+       zero and printing inf/undefined rates for work that did not run. */
+    if (bench_elapsed > 0) return 0;
+    printf("REFUSED: non-positive elapsed (clock did not advance); no rate measured\n");
+    return 1;
+}
+
 int main(void) {
     long r;
     { const char *e = getenv("ZINE_BENCH_DURATION_MS");
@@ -119,16 +134,24 @@ int main(void) {
     printf("=== CPU Benchmark (Integer) ===\n");
     printf("Running 4 tests, %.3f seconds each...\n\n", bench_duration);
     printf("1. Integer Arithmetic... "); fflush(stdout);
-    r=bench_integer(); printf("%ld Kops/s %s\n", (long)((double)r/bench_elapsed/1000.0), BENCH_RANK);
+    r=bench_integer();
+    if (refuse_if_frozen()) return 1;
+    printf("%ld Kops/s %s\n", (long)((double)r/bench_elapsed/1000.0), BENCH_RANK);
     printf("2. Memory Bandwidth...   "); fflush(stdout);
     /* Bytes written per iteration: 1 MiB memset + 512 KiB memcpy
        destination = 1.5 MiB. The MB/s label reads MiB-based rates;
        the factor is exact for bytes written (reads not counted). */
-    r=bench_memory(); printf("%.0f MB/s %s\n", (double)r*1.5/bench_elapsed, BENCH_RANK);
+    r=bench_memory();
+    if (refuse_if_frozen()) return 1;
+    printf("%.0f MB/s %s\n", (double)r*1.5/bench_elapsed, BENCH_RANK);
     printf("3. String Operations...  "); fflush(stdout);
-    r=bench_string(); printf("%ld Kops/s %s\n", (long)((double)r/bench_elapsed/1000.0), BENCH_RANK);
+    r=bench_string();
+    if (refuse_if_frozen()) return 1;
+    printf("%ld Kops/s %s\n", (long)((double)r/bench_elapsed/1000.0), BENCH_RANK);
     printf("4. Sieve (primes)...     "); fflush(stdout);
-    r=bench_sieve(); printf("%ld iterations/sec %s\n", (long)((double)r/bench_elapsed), BENCH_RANK);
+    r=bench_sieve();
+    if (refuse_if_frozen()) return 1;
+    printf("%ld iterations/sec %s\n", (long)((double)r/bench_elapsed), BENCH_RANK);
     printf("\n=== Done ===\n");
     return 0;
 }

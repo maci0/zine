@@ -30,6 +30,18 @@
 #                        setting it also takes the short A/A smoke path)
 #   ZINE_BENCH_SKIP_BUILD set to skip building zine/wasm/zine-host
 #                        (smoke runs over the host modes only)
+#   ZINE_BENCH_ROUNDS    runs per mode (default 1 = one sample, no noise
+#                        floor; 3+ recommended before quoting a difference)
+#   ZINE_BENCH_TIMEOUT, ZINE_BENCH_TIMEOUT_INTERP, ZINE_BENCH_TIMEOUT_WASM
+#                        wall-clock seconds a mode may take (positive ints)
+#
+# ZINE_VIRTUAL_CLOCK_NS / ZINE_CLOCK_STEP_NS must not be set for a measured
+# run: with a virtual clock the guest tick advances by a fixed step per
+# read, so the printed rates are counts per simulated millisecond, not
+# per wall second (a step of 0 never advances the guest clock at all).
+# The script refuses such a run before building anything. A per-user
+# config or seed file reaches the guest the same way, so unset the
+# variables rather than labelling their output a measurement.
 #
 # Every mode the run cannot build is reported SKIPPED, and the numbers printed
 # are the ones the binaries this run produced.
@@ -55,7 +67,7 @@ KEEP="${ZINE_BENCH_KEEP:-}"
 # Clean up temp files on exit
 cleanup() {
     if [ -n "$KEEP" ]; then return; fi
-    rm -f "$BENCH_LINUX64" "$BENCH_LINUX32" "$BENCH_WIN32" "$BENCH_WIN32_SLOW" "$SCRATCH"/*.pdb "$SCRATCH"/mode.log "$SCRATCH"/aa-first.log
+    rm -f "$BENCH_LINUX64" "$BENCH_LINUX32" "$BENCH_WIN32" "$BENCH_WIN32_SLOW" "$ZINE_WASM_PLAIN" "$ZINE_WASM_JIT" "$SCRATCH"/*.pdb "$SCRATCH"/mode.log "$SCRATCH"/aa-first.log
     rmdir "$SCRATCH" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -102,6 +114,15 @@ HOST_MS=$((10#$HOST_MS))
 ZINE="./zig-out/bin/zine.x86"
 ZINE_WASM="./zig-out/bin/zine.wasm32.wasm"
 ZINE_HOST="./zig-out/bin/zine-host"
+# Mode 8 executes JIT blocks, which needs a wasm build linked with the
+# jit host imports (-Djit_host=true); the plain build only validates
+# compilation while the interpreter executes (see AGENTS.md). Both
+# builds install to the same zig-out path, so each is copied aside
+# under the scratch dir and modes 6-7 and 8 never share bytes: running
+# the plain build under --jit and labelling it "JIT enabled" times the
+# interpreter plus compile validation, a different workload.
+ZINE_WASM_PLAIN="$SCRATCH/zine.wasm32.wasm"
+ZINE_WASM_JIT="$SCRATCH/zine_jit.wasm32.wasm"
 
 # Guest milliseconds each test runs. The two software interpreters execute a
 # given guest millisecond one to three orders of magnitude slower than native
@@ -129,6 +150,34 @@ BATCH_SLOW="${ZINE_BENCH_BATCH_SLOW:-200}"
 TIMEOUT="${ZINE_BENCH_TIMEOUT:-30}"                    # native binaries
 TIMEOUT_INTERP="${ZINE_BENCH_TIMEOUT_INTERP:-180}"    # zine interpreted
 TIMEOUT_WASM="${ZINE_BENCH_TIMEOUT_WASM:-300}"        # zine WASM (interpreter)
+ROUNDS="${ZINE_BENCH_ROUNDS:-1}"
+
+# Every knob that sizes the work or bounds the run must be a positive
+# integer. A zero or negative guest budget builds a PE whose loops exit
+# before doing any work and whose rates divide by a fallback budget
+# (all zeros); a non-numeric budget fails the guest C parse and every
+# mode reports SKIPPED as if the tool were missing. Refuse here, before
+# any build, naming the variable: a refused run decides nothing, and
+# must not scroll past as a skipped mode or a table of zeros.
+positive_int() {
+    local name=$1 value=$2
+    if [[ ! $value =~ ^[0-9]+$ ]] || ((value == 0)); then
+        echo "Error: $name must be a positive integer, got <$value>" >&2
+        exit 1
+    fi
+}
+if [[ -n "${ZINE_VIRTUAL_CLOCK_NS:-}" || -n "${ZINE_CLOCK_STEP_NS:-}" ]]; then
+    echo "Error: ZINE_VIRTUAL_CLOCK_NS/ZINE_CLOCK_STEP_NS are set; the guest clock would advance by a fixed step per read, so the rates would be per simulated millisecond, not per wall second. Unset them for a measured run." >&2
+    exit 1
+fi
+positive_int ZINE_BENCH_MS "$DURATION_MS"
+positive_int ZINE_BENCH_BATCH "$BATCH"
+positive_int ZINE_BENCH_MS_SLOW "$DURATION_MS_SLOW"
+positive_int ZINE_BENCH_BATCH_SLOW "$BATCH_SLOW"
+positive_int ZINE_BENCH_TIMEOUT "$TIMEOUT"
+positive_int ZINE_BENCH_TIMEOUT_INTERP "$TIMEOUT_INTERP"
+positive_int ZINE_BENCH_TIMEOUT_WASM "$TIMEOUT_WASM"
+positive_int ZINE_BENCH_ROUNDS "$ROUNDS"
 
 RED='\033[0;31m'
 YELLOW='\033[1;33m'
@@ -167,6 +216,24 @@ AA_MEASURED=0
 
 inconclusive() { echo -e "${YELLOW}  INCONCLUSIVE: $1${NC}"; }
 
+# Fingerprint of the bytes about to run: size plus SHA-256 when python3
+# is at hand (the gate requires it; this manual script must not assume
+# it, so the fallback says so instead of printing a size as a hash).
+# A reader comparing two runs can only trust the numbers if this reads
+# the same on both sides; a rebuild between rounds changes it.
+fingerprint() {
+    local path=$1 size hash=""
+    size=$(wc -c < "$path" | tr -d ' ')
+    if command -v python3 >/dev/null 2>&1; then
+        hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$path" | cut -c1-16)
+    fi
+    if [ -n "$hash" ]; then
+        echo "${hash}/size=${size}"
+    else
+        echo "size=${size}"
+    fi
+}
+
 # run <limit> <reason> <guest_ms> <command...> — the body of a mode.
 # Output is streamed and kept, and a non-zero exit reports the status
 # and the reason instead of hiding both behind a "crashed or timed
@@ -201,10 +268,10 @@ inconclusive() { echo -e "${YELLOW}  INCONCLUSIVE: $1${NC}"; }
 # cannot tell a refused run from an accepted one except by parsing
 # the stream. SKIPPED modes (missing tool or binary) do not fail
 # the run. Each failed mode counts: the report names how many.
-run() {
-    local limit=$1 reason=$2 guest_ms=$3
-    shift 3
-    local log="$SCRATCH/mode.log" status=0 floor_ms=$((4 * guest_ms))
+run_once() {
+    local limit=$1 reason=$2 guest_ms=$3 log=$4
+    shift 4
+    local status=0 floor_ms=$((4 * guest_ms))
     local started_ns ended_ns elapsed_ms
     started_ns=$(date +%s%N)
     timeout "$limit" "$@" 2>&1 | tee "$log" || status=$?
@@ -213,14 +280,14 @@ run() {
     if ((status != 0)); then
         fail "$reason (exit status $status)"
         FAILED_MODES=$((FAILED_MODES + 1))
-        return 0
+        return 1
     fi
     local untagged units
     untagged=$({ grep -E 'Kops/s|MB/s|KB/s|iterations/sec' "$log" | grep -vcF "$RANK" || true; })
     if [[ "$untagged" != "0" ]]; then
         fail "$reason ($untagged rate line(s) carry no <$RANK> tag; wrong or stale binary, rates refused)"
         FAILED_MODES=$((FAILED_MODES + 1))
-        return 0
+        return 1
     fi
     units=$({ grep -oE '(Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" "$log" | awk '{print $1}' | paste -sd, - || true; })
     case "$units" in
@@ -228,13 +295,86 @@ run() {
         *)
             fail "$reason (tagged result lines are <$units>, not the 4 cases in order; rates refused)"
             FAILED_MODES=$((FAILED_MODES + 1))
-            return 0
+            return 1
             ;;
     esac
     if ((elapsed_ms + 250 < floor_ms)); then
         inconclusive "$reason (finished in ${elapsed_ms}ms wall; below the ${floor_ms}ms guest budget, rates refused; rerun on a quiet machine with the real clock)"
         INCONCLUSIVE_MODES=$((INCONCLUSIVE_MODES + 1))
-        return 0
+        return 1
+    fi
+    return 0
+}
+
+# run <limit> <reason> <guest_ms> <binaries...> -- <command...>
+# One sample per mode (ROUNDS=1, the default) carries no noise floor: a
+# reader cannot tell a real difference from run-to-run spread. With
+# ROUNDS>=2 every round is printed and the median per test is the
+# headline figure beside its min/max spread, so a difference past the
+# spread is distinguishable from one inside it. Rounds repeat one mode
+# back to back; they do not interleave modes (the mode order is fixed
+# for readability), so they shrink sampling noise without removing
+# drift between modes -- set ROUNDS=3 before quoting a cross-mode gap.
+# A refused round fails the mode at once; later rounds do not retry it
+# into a pass. The fingerprint line names the exact bytes and budgets
+# each mode ran, so two runs are comparable only when those match.
+run() {
+    local limit=$1 reason=$2 guest_ms=$3
+    shift 3
+    local bins=()
+    while (($# > 0)) && [[ $1 != "--" ]]; do
+        bins+=("$1")
+        shift
+    done
+    shift # the --
+    local fps=()
+    local b
+    for b in "${bins[@]}"; do
+        if [[ -f $b ]]; then
+            fps+=("$(basename "$b")=$(fingerprint "$b")")
+        fi
+    done
+    echo "  [run guest_ms=${guest_ms} limit=${limit}s rounds=${ROUNDS} ${fps[*]:-}] $reason: $*"
+    local round log="$SCRATCH/mode.log"
+    local -a rates1=() rates2=() rates3=() rates4=()
+    for ((round = 1; round <= ROUNDS; round++)); do
+        if ! run_once "$limit" "$reason" "$guest_ms" "$log" "$@"; then
+            return 0
+        fi
+        local -a vals=()
+        local num
+        while IFS= read -r num; do
+            vals+=("$num")
+        done < <(grep -oE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec)' "$log" | cut -d' ' -f1)
+        if ((${#vals[@]} == 4)); then
+            rates1+=("${vals[0]}")
+            rates2+=("${vals[1]}")
+            rates3+=("${vals[2]}")
+            rates4+=("${vals[3]}")
+        fi
+        echo "  [round $round/$ROUNDS done]"
+    done
+    if ((ROUNDS > 1 && ${#rates1[@]} == ROUNDS)); then
+        median_line() {
+            local -a v=("$@")
+            local sorted a b
+            sorted=$(printf '%s\n' "${v[@]}" | sort -n)
+            local n=${#v[@]}
+            local mid_idx=$((n / 2))
+            if ((n % 2 == 1)); then
+                printf '%s' "$(printf '%s\n' "$sorted" | sed -n "$((mid_idx + 1))p")"
+            else
+                a=$(printf '%s\n' "$sorted" | sed -n "${mid_idx}p")
+                b=$(printf '%s\n' "$sorted" | sed -n "$((mid_idx + 1))p")
+                if command -v python3 >/dev/null 2>&1; then
+                    python3 -c "print(($a + $b) / 2)"
+                else
+                    printf '%s' "$a"
+                fi
+            fi
+        }
+        echo "  [median of ${ROUNDS} rounds] int=$(median_line "${rates1[@]}") mem=$(median_line "${rates2[@]}") str=$(median_line "${rates3[@]}") sieve=$(median_line "${rates4[@]}")"
+        echo "  [spread min..max] int: $(printf '%s\n' "${rates1[@]}" | sort -n | head -1)..$(printf '%s\n' "${rates1[@]}" | sort -n | tail -1) mem: $(printf '%s\n' "${rates2[@]}" | sort -n | head -1)..$(printf '%s\n' "${rates2[@]}" | sort -n | tail -1) str: $(printf '%s\n' "${rates3[@]}" | sort -n | head -1)..$(printf '%s\n' "${rates3[@]}" | sort -n | tail -1) sieve: $(printf '%s\n' "${rates4[@]}" | sort -n | head -1)..$(printf '%s\n' "${rates4[@]}" | sort -n | tail -1)"
     fi
 }
 
@@ -262,7 +402,7 @@ aa_within() {
         END { exit bad }'
 }
 
-# run_aa <limit> <reason> <guest_ms> <command...> — run the identical
+# run_aa <limit> <reason> <guest_ms> <binaries...> -- <command...> — run the identical
 # command twice (A/A) and compare the accepted rates. The spread
 # between the two is the noise floor: beyond 2x on any rate the
 # machine's numbers cannot be trusted at all, so the mode is
@@ -311,12 +451,17 @@ if command -v zig &>/dev/null; then
     # absence) is what run() judges.
     if [ -z "${ZINE_BENCH_LINUX64:-}" ]; then
         drop_stale "$BENCH_LINUX64"
-        zig cc -target x86_64-linux-musl -O2 -std=c99 -static -DBENCH_RANK="\"$RANK\"" -o "$BENCH_LINUX64" "$BENCH_SRC" || \
-            cc -O2 -std=c99 -static -DBENCH_RANK="\"$RANK\"" -o "$BENCH_LINUX64" "$BENCH_SRC" || true
+        # The host bench takes the same -DDURATION_MS= budget and rank
+        # as the PE: without the budget the host modes ran a hardcoded
+        # 3 s per test whatever ZINE_BENCH_MS said, so the printed
+        # budget label and the wall floor described work the binary
+        # never did.
+        zig cc -target x86_64-linux-musl -O2 -std=c99 -static "-DDURATION_MS=$DURATION_MS" -DBENCH_RANK="\"$RANK\"" -o "$BENCH_LINUX64" "$BENCH_SRC" || \
+            cc -O2 -std=c99 -static "-DDURATION_MS=$DURATION_MS" -DBENCH_RANK="\"$RANK\"" -o "$BENCH_LINUX64" "$BENCH_SRC" || true
     fi
     if [ -z "${ZINE_BENCH_LINUX32:-}" ]; then
         drop_stale "$BENCH_LINUX32"
-        zig cc -target x86-linux-musl -O2 -std=c99 -static -DBENCH_RANK="\"$RANK\"" -o "$BENCH_LINUX32" "$BENCH_SRC" || true
+        zig cc -target x86-linux-musl -O2 -std=c99 -static "-DDURATION_MS=$DURATION_MS" -DBENCH_RANK="\"$RANK\"" -o "$BENCH_LINUX32" "$BENCH_SRC" || true
     fi
     # Win32 benchmark: no CRT, only KERNEL32.dll — works in all modes (native,
     # interpret, WASM). -fno-builtin keeps the source's hand-written string
@@ -339,11 +484,11 @@ if command -v zig &>/dev/null; then
 else
     if [ -z "${ZINE_BENCH_LINUX64:-}" ]; then
         drop_stale "$BENCH_LINUX64"
-        cc -O2 -std=c99 -static -DBENCH_RANK="\"$RANK\"" -o "$BENCH_LINUX64" "$BENCH_SRC" || true
+        cc -O2 -std=c99 -static "-DDURATION_MS=$DURATION_MS" -DBENCH_RANK="\"$RANK\"" -o "$BENCH_LINUX64" "$BENCH_SRC" || true
     fi
     if [ -z "${ZINE_BENCH_LINUX32:-}" ]; then
         drop_stale "$BENCH_LINUX32"
-        cc -m32 -O2 -std=c99 -static -DBENCH_RANK="\"$RANK\"" -o "$BENCH_LINUX32" "$BENCH_SRC" || true
+        cc -m32 -O2 -std=c99 -static "-DDURATION_MS=$DURATION_MS" -DBENCH_RANK="\"$RANK\"" -o "$BENCH_LINUX32" "$BENCH_SRC" || true
     fi
 fi
 
@@ -370,7 +515,13 @@ if command -v zig &>/dev/null && [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ]; then
     # the plain build reports interpreter numbers. Both builds install
     # to the same path, so mode 8 rebuilds after modes 6-7 have run.
     drop_stale "$ZINE_WASM"
+    drop_stale "$ZINE_WASM_PLAIN"
+    drop_stale "$ZINE_WASM_JIT"
     zig build -Darch=wasm32 -Doptimize=fast --summary all || true
+    if [ -f "$ZINE_WASM" ]; then cp "$ZINE_WASM" "$ZINE_WASM_PLAIN"; fi
+    echo "Building zine.wasm jit_host (fast, for mode 8)..."
+    zig build -Darch=wasm32 -Djit_host=true -Doptimize=fast --summary all || true
+    if [ -f "$ZINE_WASM" ]; then cp "$ZINE_WASM" "$ZINE_WASM_JIT"; fi
     echo "Building zine-host..."
     drop_stale "$ZINE_HOST"
     zig build -Dhost -Doptimize=fast --summary all || true
@@ -388,9 +539,9 @@ echo "================================================================"
 header "1. Linux Native (64-bit, -O2)"
 if [ -x "$BENCH_LINUX64" ]; then
     if [ -n "${ZINE_BENCH_DURATION_MS:-}" ]; then
-        run_aa "$TIMEOUT" "host binary failed" "$HOST_MS" env ZINE_BENCH_DURATION_MS="$HOST_MS" "$BENCH_LINUX64"
+        run_aa "$TIMEOUT" "host binary failed" "$HOST_MS" "$BENCH_LINUX64" -- env ZINE_BENCH_DURATION_MS="$HOST_MS" "$BENCH_LINUX64"
     else
-        run "$TIMEOUT" "host binary failed" "$HOST_MS" env ZINE_BENCH_DURATION_MS="$HOST_MS" "$BENCH_LINUX64"
+        run "$TIMEOUT" "host binary failed" "$HOST_MS" "$BENCH_LINUX64" -- env ZINE_BENCH_DURATION_MS="$HOST_MS" "$BENCH_LINUX64"
     fi
 else
     skip "could not compile 64-bit binary"
@@ -400,9 +551,9 @@ fi
 header "2. Linux Native (32-bit, -O2)"
 if [ -x "$BENCH_LINUX32" ]; then
     if [ -n "${ZINE_BENCH_DURATION_MS:-}" ]; then
-        run_aa "$TIMEOUT" "host binary failed" "$HOST_MS" env ZINE_BENCH_DURATION_MS="$HOST_MS" "$BENCH_LINUX32"
+        run_aa "$TIMEOUT" "host binary failed" "$HOST_MS" "$BENCH_LINUX32" -- env ZINE_BENCH_DURATION_MS="$HOST_MS" "$BENCH_LINUX32"
     else
-        run "$TIMEOUT" "host binary failed" "$HOST_MS" env ZINE_BENCH_DURATION_MS="$HOST_MS" "$BENCH_LINUX32"
+        run "$TIMEOUT" "host binary failed" "$HOST_MS" "$BENCH_LINUX32" -- env ZINE_BENCH_DURATION_MS="$HOST_MS" "$BENCH_LINUX32"
     fi
 else
     skip "could not compile 32-bit binary"
@@ -411,7 +562,7 @@ fi
 # --- 3. Wine ---
 header "3. Wine (Win32 PE)"
 if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && command -v wine &>/dev/null && [ -f "$BENCH_WIN32" ]; then
-    run "$TIMEOUT" "wine failed" $((DURATION_MS)) wine "$BENCH_WIN32"
+    run "$TIMEOUT" "wine failed" $((DURATION_MS)) "$BENCH_WIN32" -- wine "$BENCH_WIN32"
 else
     skip "wine not installed or Win32 binary missing"
 fi
@@ -419,7 +570,7 @@ fi
 # --- 4. Zine native ---
 header "4. Zine Native (Win32 PE on x86-linux)"
 if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && [ -x "$ZINE" ] && [ -f "$BENCH_WIN32" ]; then
-    run "$TIMEOUT" "zine failed" $((DURATION_MS)) "$ZINE" "$BENCH_WIN32"
+    run "$TIMEOUT" "zine failed" $((DURATION_MS)) "$ZINE" "$BENCH_WIN32" -- "$ZINE" "$BENCH_WIN32"
 else
     skip "zine or Win32 binary missing"
 fi
@@ -432,39 +583,48 @@ fi
 # this line never executed.
 header "5. Zine Interpreted (x86 software interpreter)"
 if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && [ -x "$ZINE" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
-    run "$TIMEOUT_INTERP" "zine --interpret failed" "$DURATION_MS_SLOW" "$ZINE" --interpret "$BENCH_WIN32_SLOW"
+    run "$TIMEOUT_INTERP" "zine --interpret failed" $((DURATION_MS_SLOW)) "$ZINE" "$BENCH_WIN32_SLOW" -- "$ZINE" --interpret "$BENCH_WIN32_SLOW"
 else
     skip "zine or Win32 binary missing"
 fi
 
 # --- 6. Zine WASM via wasmtime ---
 header "6. Zine WASM (wasmtime)"
-if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && command -v wasmtime &>/dev/null && [ -f "$ZINE_WASM" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
-    run "$TIMEOUT_WASM" "wasmtime failed" "$DURATION_MS_SLOW" wasmtime --dir=. "$ZINE_WASM" -- "$BENCH_WIN32_SLOW"
+if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && command -v wasmtime &>/dev/null && [ -f "$ZINE_WASM_PLAIN" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
+    run "$TIMEOUT_WASM" "wasmtime failed" $((DURATION_MS_SLOW)) "$ZINE_WASM_PLAIN" "$BENCH_WIN32_SLOW" -- wasmtime --dir=. "$ZINE_WASM_PLAIN" -- "$BENCH_WIN32_SLOW"
 else
     skip "wasmtime not installed or WASM binary missing"
 fi
 
 # --- 7. Zine WASM via wasmer ---
 header "7. Zine WASM (wasmer)"
-if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && command -v wasmer &>/dev/null && [ -f "$ZINE_WASM" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
+if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && command -v wasmer &>/dev/null && [ -f "$ZINE_WASM_PLAIN" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
     PROJECT_DIR="$(pwd)"
-    run "$TIMEOUT_WASM" "wasmer failed" "$DURATION_MS_SLOW"         wasmer run --volume "$PROJECT_DIR:$PROJECT_DIR" --volume . \
-        "$ZINE_WASM" -- "$PROJECT_DIR/$BENCH_WIN32_SLOW"
+    run "$TIMEOUT_WASM" "wasmer failed" $((DURATION_MS_SLOW)) "$ZINE_WASM_PLAIN" "$BENCH_WIN32_SLOW" -- wasmer run --volume "$PROJECT_DIR:$PROJECT_DIR" --volume . \
+        "$ZINE_WASM_PLAIN" -- "$PROJECT_DIR/$BENCH_WIN32_SLOW"
 else
     skip "wasmer not installed or WASM binary missing"
 fi
 
 # --- 8. Zine WASM via zine-host (JIT executed by the host) ---
 header "8. Zine WASM + JIT (zine-host)"
-if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && [ -x "$ZINE_HOST" ] && [ -f "$BENCH_WIN32_SLOW" ] && command -v zig >/dev/null 2>&1; then
-    echo "Building zine.wasm with JIT host execution (-Djit_host=true)..."
-    drop_stale "$ZINE_WASM"
-    if zig build -Darch=wasm32 -Djit_host=true -Doptimize=fast --summary all; then
-        run "$TIMEOUT_WASM" "zine-host failed" "$DURATION_MS_SLOW" \
-            "$ZINE_HOST" "$ZINE_WASM" -- --jit "$BENCH_WIN32_SLOW"
+if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && [ -x "$ZINE_HOST" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
+    if [ -f "$ZINE_WASM_JIT" ]; then
+        run "$TIMEOUT_WASM" "zine-host failed" $((DURATION_MS_SLOW)) \
+            "$ZINE_HOST" "$ZINE_WASM_JIT" "$BENCH_WIN32_SLOW" -- "$ZINE_HOST" "$ZINE_WASM_JIT" -- --jit "$BENCH_WIN32_SLOW"
+    elif command -v zig >/dev/null 2>&1; then
+        echo "Building zine.wasm with JIT host execution (-Djit_host=true)..."
+        drop_stale "$ZINE_WASM"
+        drop_stale "$ZINE_WASM_JIT"
+        if zig build -Darch=wasm32 -Djit_host=true -Doptimize=fast --summary all; then
+            if [ -f "$ZINE_WASM" ]; then cp "$ZINE_WASM" "$ZINE_WASM_JIT"; fi
+            run "$TIMEOUT_WASM" "zine-host failed" $((DURATION_MS_SLOW)) \
+                "$ZINE_HOST" "$ZINE_WASM_JIT" "$BENCH_WIN32_SLOW" -- "$ZINE_HOST" "$ZINE_WASM_JIT" -- --jit "$BENCH_WIN32_SLOW"
+        else
+            skip "zine.wasm JIT-host build failed"
+        fi
     else
-        skip "zine.wasm JIT-host build failed"
+        skip "zine-host or WASM binary missing (build with -Dhost)"
     fi
 else
     skip "zine-host or WASM binary missing (build with -Dhost)"
