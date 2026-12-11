@@ -1357,9 +1357,18 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         return select({class: 'win2k-combo', style: absPos, "data-id": item.id,
             'aria-label': siblingCaption(item, allItems) || 'List'});
     }
-    // SysHeader32
+    // SysHeader32. Each column is a named, focusable header (WCAG 1.3.1,
+    // 4.1.2): the guest updates refill the row through the same
+    // handler, so the semantics live here once, not only in the
+    // initial render. Columns are not sortable from the host: the
+    // guest owns sorting, and a host-invented click would send a
+    // listbox_select the guest never asked for.
     if (cls === 'SysHeader32') {
-        return div({"data-id": item.id, class: 'win2k-header', style: absPos + ' display:flex; flex-direction:row; border-bottom:1px solid var(--sys-shadow); overflow:hidden;'});
+        const headerEl = div({"data-id": item.id, class: 'win2k-header', role: 'row', 'aria-label': siblingCaption(item, allItems) || 'Columns', style: absPos + ' display:flex; flex-direction:row; border-bottom:1px solid var(--sys-shadow); overflow:hidden;'});
+        (item.text || '').split('\n').filter(Boolean).forEach((name) => {
+            van.add(headerEl, div({class: 'win2k-header-item', role: 'columnheader', tabindex: '-1', 'aria-sort': 'none', dir: 'auto', style: 'padding:2px 8px; font-size:11px; font-weight:bold; border-right:1px solid var(--sys-shadow); white-space:nowrap; overflow:hidden;'}, name));
+        });
+        return headerEl;
     }
     // SysTabControl32. The panel is named for the active tab (WCAG 4.1.2):
     // a stock "Tab panel" left a reader on a panel with no idea which tab
@@ -1411,6 +1420,14 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         const spinEl = span({class: 'win2k-updown-val', role: 'spinbutton', tabindex: '0',
             'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0', 'aria-valuetext': '0',
             'aria-label': siblingCaption(item, allItems) || 'Value', style: 'font-size:11px;'}, '0');
+        function stepSpin(delta) {
+            spinVal = Math.max(0, Math.min(100, (spinEl._spinValue ?? spinVal) + delta));
+            spinEl.textContent = String(spinVal);
+            spinEl.setAttribute('aria-valuenow', String(spinVal));
+            spinEl.setAttribute('aria-valuetext', String(spinVal));
+            spinEl._spinValue = spinVal;
+            sendCommand(item.id);
+        }
         spinEl.addEventListener('keydown', (e) => {
             spinVal = spinEl._spinValue ?? spinVal;
             if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' &&
@@ -1433,8 +1450,14 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             spinEl._spinValue = spinVal;
             sendCommand(item.id);
         });
-        return div({"data-id": item.id, class: 'win2k-updown', style: absPos + ' display:flex; align-items:center; justify-content:center; border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); background:var(--sys-window);'},
-            spinEl);
+        const spinName = siblingCaption(item, allItems) || 'Value';
+        const stepBtn = (glyph, label, delta) => button({
+            type: 'button', class: 'win2k-button win2k-updown-btn',
+            'aria-label': label + ' ' + spinName, title: label,
+            style: 'min-width:24px; min-height:24px; padding:0 4px; font-size:11px; line-height:1;',
+            onclick: (e) => { e.stopPropagation(); stepSpin(delta); }}, glyph);
+        return div({"data-id": item.id, class: 'win2k-updown', style: absPos + ' display:flex; align-items:center; justify-content:center; gap:2px; border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); background:var(--sys-window);'},
+            stepBtn('\u25B2', 'Increase', 1), spinEl, stepBtn('\u25BC', 'Decrease', -1));
     }
     // SysDateTimePick32. A native date input replaces the inert
     // role="textbox" span (WCAG 4.1.2): the span promised an editable text
@@ -1872,7 +1895,7 @@ function connect() {
                         const items = (msg.items || '').split('\n');
                         el.innerHTML = '';
                         items.forEach((it) => {
-                            const d = div({class: 'win2k-header-item', style: 'padding:2px 8px; font-size:11px; font-weight:bold; border-right:1px solid var(--sys-shadow); white-space:nowrap; overflow:hidden;'}, it);
+                            const d = div({class: 'win2k-header-item', role: 'columnheader', tabindex: '-1', 'aria-sort': 'none', dir: 'auto', style: 'padding:2px 8px; font-size:11px; font-weight:bold; border-right:1px solid var(--sys-shadow); white-space:nowrap; overflow:hidden;'}, it);
                             el.appendChild(d);
                         });
                     } else if (el && el.classList.contains('win2k-treeview')) {
@@ -2243,6 +2266,10 @@ function connect() {
                     document.title = msg.title;
                     setGuestText(gid('window-title'), msg.title);
                     setGuestText(gid('taskbar-title'), msg.title);
+                    // The canvas is where keyboard and screen-reader focus
+                    // lands (WCAG 4.1.2): its static name never said which
+                    // guest window it holds, so the title joins the name.
+                    if (msg.title) canvas.setAttribute('aria-label', 'Zine guest application screen: ' + msg.title);
                 } else if (msg.type === "set_window_pos") {
                     const clientWidth = msg.clientW || Math.max(1, msg.cx - 8);
                     const clientHeight = msg.clientH || Math.max(1, msg.cy - 46);

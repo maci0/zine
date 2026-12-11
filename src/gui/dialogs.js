@@ -13,7 +13,7 @@ function showColorDialog(msg) {
     const init = msg.initial >>> 0;
     const toHex = (v) => v.toString(16).padStart(2, '0');
     const initial = '#' + toHex((init >> 16) & 0xFF) + toHex((init >> 8) & 0xFF) + toHex(init & 0xFF);
-    const colorInput = input({type: 'color', class: 'win2k-color', value: initial, 'aria-label': 'Color',
+    const colorInput = input({type: 'color', id: 'color-picker', class: 'win2k-color', value: initial,
         style: 'width:100%;'});
     const cancelColor = () => {
         if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -36,7 +36,7 @@ function showColorDialog(msg) {
     };
     showDialog('Choose Color',
         div({style: 'display:flex; flex-direction:column; gap:10px;'},
-            div({style: 'font-size:11px;'}, 'Color:'),
+            label({for: 'color-picker', style: 'font-size:11px;'}, 'Color:'),
             colorInput,
             div({style: 'display:flex; justify-content:flex-end; gap:6px;'},
                 button({class: 'win2k-button', 'data-dialog-default': '', onclick: sendColor}, 'OK'),
@@ -71,7 +71,8 @@ function openFileDialog(msg) {
         nameErrorEl.style.display = 'none';
         filenameInput.setAttribute('aria-invalid', 'false');
     }
-    const fileListEl = div({class: 'win2k-edit comdlg-file-list', role: 'listbox', tabindex: '0', 'aria-label': 'Files'});
+    const fileListEl = div({class: 'win2k-edit comdlg-file-list', role: 'listbox', tabindex: '0', 'aria-label': 'Files', 'aria-describedby': 'file-list-hint'});
+    const fileListHint = div({id: 'file-list-hint', class: 'sr-only'}, 'Press Enter on a selected folder to open it, or on a selected file to choose it.');
     // The folder name is shown as the "Look in" value; a
     // status role announces it when navigation changes it,
     // so a screen-reader user hears which folder arrived.
@@ -316,7 +317,7 @@ function openFileDialog(msg) {
     showDialog(dlgTitle,
         div({class: 'comdlg-body'},
             div({class: 'comdlg-toolbar-row'},
-                label({for: 'dialog-lookin', id: 'dialog-lookin-label'}, 'Look ', u('i'), 'n:'),
+                div({id: 'dialog-lookin-label'}, 'Look ', u('i'), 'n:'),
                 lookInLabel,
                 div({class: 'comdlg-toolbar-btns'},
                     backBtn,
@@ -324,7 +325,7 @@ function openFileDialog(msg) {
             div({class: 'comdlg-main'},
                 div({class: 'comdlg-places-bar'},
                     makePlace('Desktop', "data:image/svg+xml;utf8,<svg viewBox='0 0 24 24' width='24' height='24' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges'>  <rect x='2' y='2' width='20' height='15' fill='%233A6EA5' stroke='%23404040' stroke-width='1'/> <rect x='3' y='3' width='18' height='11' fill='%230A246A'/> <rect x='3' y='3' width='18' height='1' fill='%232F5D8A'/> <rect x='5' y='6' width='8' height='2' fill='%238BAC0F'/> <path d='M10 17h4v2h-4z' fill='%23D4D0C8' stroke='%23404040' stroke-width='1'/> <path d='M6 20h12v1H6zM6 19h1v2H6zM17 19h1v2h-1z' fill='%23808080'/> <path d='M6 20h1v1H6zM17 20h1v1h-1z' fill='%23FFFFFF'/></svg>", 'Desktop')),
-                fileListEl),
+                fileListEl, fileListHint),
             div({class: 'comdlg-bottom-row'},
                 label({for: 'dialog_filename'}, 'File ', u('n'), 'ame:'),
                 filenameInput,
@@ -384,12 +385,15 @@ function openFontDialog(msg) {
         styleInput.setAttribute('aria-invalid', 'false');
         sizeInput.setAttribute('aria-invalid', 'false');
     }
-    const previewEl = div({class: 'fontdlg-preview', style: 'min-height:60px;'}, 'AaBbYyZz');
+    const previewEl = div({class: 'fontdlg-preview', role: 'img', 'aria-label': 'Font preview', style: 'min-height:60px;'}, 'AaBbYyZz');
     function updatePreview() {
         previewEl.style.fontFamily = "'" + selFont + "', sans-serif";
         previewEl.style.fontSize = Math.min(selSize, 48) + 'pt';
         previewEl.style.fontWeight = selBold ? 'bold' : 'normal';
         previewEl.style.fontStyle = selItalic ? 'italic' : 'normal';
+        // The sample glyphs alone name nothing for a reader who cannot
+        // see the rendering (WCAG 1.1.1); the label carries the choice.
+        previewEl.setAttribute('aria-label', 'Preview in ' + selFont + (selBold ? ' Bold' : '') + (selItalic ? ' Italic' : '') + ', ' + selSize + ' point');
     }
     function selectListItem(listEl, value) {
         listEl.querySelectorAll('.fontdlg-list-item').forEach(el => {

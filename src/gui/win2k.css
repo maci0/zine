@@ -2175,6 +2175,46 @@ select.win2k-edit:disabled {
        tone needs a system-color ring to survive it (WCAG 1.4.11). */
     #screen:focus { box-shadow: inset 0 0 0 2px Highlight; }
 
+    /* Raised and sunken bevels are box-shadow pairs, which forced colors
+       drops: without a real border the buttons, dialog, menus and header
+       columns merge into the canvas background (WCAG 1.4.11). */
+    .win2k-window, .win2k-dialog {
+        border: 1px solid CanvasText;
+    }
+
+    .win2k-button, .taskbar-start, .taskbar-window-btn,
+    .win2k-titlebar-btn, .comdlg-toolbar-btn, .comdlg-place-item {
+        border: 1px solid ButtonText;
+        background-color: ButtonFace;
+        color: ButtonText;
+    }
+
+    .win2k-edit, .comdlg-file-list, .fontdlg-list,
+    .win2k-listbox, .win2k-listview, .win2k-treeview,
+    .win2k-updown, .win2k-dtp {
+        border: 1px solid CanvasText;
+    }
+
+    .popup-menu, .menu-item .popup-menu, #start-menu,
+    #taskbar-context-menu, .volume-popup, .context-menu-overlay .popup-menu {
+        border: 1px solid CanvasText;
+        background-color: Canvas;
+        color: CanvasText;
+    }
+
+    .win2k-header-item {
+        border-right: 1px solid CanvasText;
+    }
+
+    .win2k-progress {
+        border: 1px solid CanvasText;
+    }
+
+    .win2k-progress-fill {
+        background-color: Highlight;
+        forced-color-adjust: none;
+    }
+
     .skip-link { background-color: Canvas; color: CanvasText; }
 
     .win2k-titlebar,

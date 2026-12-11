@@ -107,7 +107,8 @@
             block27();
             block28();
             block29();
-            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard';
+            block30();
+            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
         }
@@ -841,8 +842,8 @@
                 'The Look-in readout must be labelled by its visible label');
             const lookinLabel = document.getElementById('dialog-lookin-label');
             assert(lookinLabel && lookinLabel.textContent.includes('Look') &&
-                   lookinLabel.htmlFor === 'dialog-lookin',
-                'The Look label must associate with the readout');
+                   !lookinLabel.htmlFor,
+                'The Look label must name the readout without claiming a non-labelable element');
             closeDialog();
         }
 
@@ -1188,6 +1189,75 @@
                 'ArrowUp on a controls-surface spinbutton must not reach the guest');
             assert(spin.getAttribute('aria-valuenow') === '1', 'The spinbutton must still step');
             container.remove();
+        }
+
+        // Remaining WCAG 2.2 AA gaps: header columns keep their semantics
+        // across a guest refill, the up-down value can be stepped by
+        // pointer as well as keys, the font sample names the choice it
+        // shows, the color field carries its visible label, the Look-in
+        // label does not claim a non-labelable readout, the file list
+        // carries its activation hint for AT, and the canvas name follows
+        // the guest title it holds.
+        function block30() {
+            receive({type: 'show_controls', cx: 320, cy: 120, items: [
+                {id: 410, class: 'SysHeader32', x: 0, y: 0, cx: 200, cy: 20, style: 0, text: 'Name\nSize'}]});
+            let cols = [...document.querySelectorAll('#controls-container .win2k-header-item')];
+            assert(cols.length === 2 && cols[0].getAttribute('role') === 'columnheader' &&
+                   cols[0].tabIndex === -1 && cols[0].getAttribute('aria-sort'),
+                'Header columns must keep columnheader semantics on first render');
+            receive({type: 'set_listbox_items', id: 410, items: 'Name\nDate'});
+            cols = [...document.querySelectorAll('#controls-container .win2k-header-item')];
+            assert(cols.length === 2 && cols[1].textContent === 'Date' &&
+                   cols[1].getAttribute('role') === 'columnheader' && cols[1].tabIndex === -1,
+                'A guest header refill must not strip column semantics');
+            document.getElementById('controls-container').remove();
+
+            receive({type: 'show_controls', cx: 200, cy: 80, items: [
+                {id: 95, class: 'Static', x: 0, y: 0, cx: 80, cy: 20, style: 0, text: 'Amount:'},
+                {id: 96, class: 'msctls_updown32', x: 84, y: 0, cx: 90, cy: 24, style: 0, text: ''}]});
+            const spin = document.querySelector('#controls-container [role="spinbutton"]');
+            const inc = document.querySelector('#controls-container button[aria-label^="Increase"]');
+            const dec = document.querySelector('#controls-container button[aria-label^="Decrease"]');
+            assert(inc && dec, 'The up-down value must offer Increase/Decrease buttons');
+            sent.length = 0;
+            inc.click();
+            assert(spin.getAttribute('aria-valuenow') === '1' &&
+                   sent.some(m => m.type === 'button_click' || m.type === 'command' || m.id === 96),
+                'Increase must step the spinbutton, got ' + spin.getAttribute('aria-valuenow'));
+            dec.click();
+            assert(spin.getAttribute('aria-valuenow') === '0',
+                'Decrease must step back down, got ' + spin.getAttribute('aria-valuenow'));
+            document.getElementById('controls-container').remove();
+
+            receive({type: 'open_font_dialog', face: 'Arial', size: 12, bold: false, italic: false});
+            const preview = document.querySelector('.fontdlg-preview');
+            assert(preview && preview.getAttribute('role') === 'img' &&
+                   /Arial/.test(preview.getAttribute('aria-label') || ''),
+                'The font sample must name the choice it shows, got "' + (preview && preview.getAttribute('aria-label')) + '"');
+            closeDialog();
+
+            receive({type: 'show_color_dialog', initial: 0});
+            const colorInput = document.getElementById('color-picker');
+            assert(colorInput && colorInput.labels.length === 1 &&
+                   colorInput.labels[0].textContent.includes('Color'),
+                'The color field must carry its visible label');
+            closeDialog();
+
+            receive({type: 'open_file_dialog', mode: 'open', path: 'Desktop', folders: [], files: []});
+            const lookinLabel = document.getElementById('dialog-lookin-label');
+            assert(lookinLabel && !lookinLabel.htmlFor,
+                'The Look-in label must not claim the non-labelable readout');
+            const fileList = document.querySelector('.comdlg-file-list');
+            const hintId = fileList && fileList.getAttribute('aria-describedby');
+            assert(hintId && document.getElementById(hintId) &&
+                   document.getElementById(hintId).textContent.length > 0,
+                'The file list must carry a spoken activation hint');
+            closeDialog();
+
+            receive({type: 'set_title', title: 'Notepad'});
+            const cv = document.getElementById('screen');
+            assert((cv.getAttribute('aria-label') || '').includes('Notepad'),
+                'The canvas name must follow the guest title, got "' + cv.getAttribute('aria-label') + '"');
         }
     </script>
 </body>
