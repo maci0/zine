@@ -2505,20 +2505,24 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 /// app.js fell to 18855 bytes gzip and the deferred chunk measures 7564,
 /// so the interactive total falls by the chunk's size while the dialogs
 /// budget ceilings the lazy chunk on its own. Measure before interactive
-/// is the five assets above; dialogs.js is not among them.
+/// is the five assets above; dialogs.js is not among them. The dialog
+/// rules then split the same way: win2k.css falls by their ~1.2 KiB gzip
+/// and dialogs.css carries its own ceiling beside dialogs.js, still out
+/// of the interactive total.
 const budget_document: usize = 3 * 1024;
 const budget_stylesheet: usize = 8 * 1024;
 const budget_script: usize = 20 * 1024;
 const budget_dialogs: usize = 9 * 1024;
+const budget_dialogs_css: usize = 2 * 1024;
 const budget_van: usize = 2 * 1024;
 /// watchdog.js precompressed like the other scripts (comments stripped at
 /// embed time); the limit leaves headroom over its measured gzip size like
 /// the others.
 const budget_watchdog: usize = 1 * 1024;
 /// Ceiling on what a first visit transfers before the UI is interactive:
-/// document, stylesheet, app.js, van and watchdog. dialogs.js transfers
-/// only when the guest first opens a common dialog, so it is ceilinged
-/// separately and not counted here.
+/// document, stylesheet, app.js, van and watchdog. dialogs.js and
+/// dialogs.css transfer only when the guest first opens a common dialog,
+/// so they are ceilinged separately and not counted here.
 const budget_total: usize = 32 * 1024;
 
 test "static assets negotiate gzip without changing decoded content" {
@@ -2528,6 +2532,7 @@ test "static assets negotiate gzip without changing decoded content" {
         // the script and the document name the other assets by digest.
         .{ @field(built, "app.js"), "application/javascript" },
         .{ @field(built, "dialogs.js"), "application/javascript" },
+        .{ @field(built, "dialogs.css"), "text/css" },
         .{ @field(built, "win2k.css"), "text/css" },
         .{ built.index_html, "text/html" },
         .{ @field(built, "van.min.js"), "application/javascript" },
@@ -2594,6 +2599,7 @@ test "precompressed assets stay inside their transfer budget" {
         // dialogs.js loads on first dialog use, not before interactive, so
         // it carries its own ceiling and stays out of the total below.
         .{ .name = "dialogs.js", .bytes = assets.@"dialogs.js_gzip", .limit = budget_dialogs, .deferred = true },
+        .{ .name = "dialogs.css", .bytes = assets.@"dialogs.css_gzip", .limit = budget_dialogs_css, .deferred = true },
         .{ .name = "van.min.js", .bytes = assets.@"van.min.js_gzip", .limit = budget_van, .deferred = false },
         // watchdog.js transferred as gzip like the other scripts; it still
         // counts toward the total every first visit transfers before the
@@ -2772,7 +2778,7 @@ test "the document and the script name the digested assets the build embedded" {
         // the scripts and the stylesheet, and it is digested last of the two
         // so the names it carries are part of its own content. The icons are
         // inlined as data: URIs, so no asset is named for them.
-        const namer = if (std.mem.find(u8, @embedFile("index.html"), asset.path) != null) assets.index_html else @field(assets, "app.js");
+        const namer = if (std.mem.find(u8, @embedFile("index.html"), "/" ++ asset.path) != null) assets.index_html else @field(assets, "app.js");
         try std.testing.expect(std.mem.find(u8, namer, url) != null);
     }
     // A digest no build produced resolves to nothing, so the request is a

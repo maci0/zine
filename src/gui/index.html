@@ -43,6 +43,12 @@
          stylesheet for the bytes first paint waits on. Deferred scripts
          still execute in document order, watchdog first. -->
     <link rel="preload" as="script" href="/watchdog.js" fetchpriority="low">
+    <!-- The common-dialog stylesheet waits with dialogs.js (its rules
+         never paint before a guest opens a common dialog), so warm it
+         low: a visit that never opens one pays no transfer for it, and
+         the one that does finds it already fetched or in flight when
+         app.js appends the link. -->
+    <link rel="preload" as="style" href="/dialogs.css" fetchpriority="low">
 </head>
 <body>
     <a class="skip-link" href="#screen">Skip to application display</a>

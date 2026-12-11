@@ -1,0 +1,359 @@
+/* Common-dialog styles, loaded with dialogs.js on first use instead of
+ * with the shell: nothing on the first paint opens a file, font, print,
+ * page-setup, find or color dialog, so these rules wait like the dialog
+ * builders do (see queueDialogMessage in app.js). app.js appends this
+ * stylesheet before dialogs.js executes, so the first dialog already
+ * paints styled and a stylesheet failure never blocks the builders.
+ * Variables and base controls (buttons, edits, listboxes) stay in
+ * win2k.css, which this file cascades after. */
+
+/* The color dialog's swatch well is a native input; without this it
+ * keeps the browser's rounded, padded well beside the era OK/Cancel
+ * buttons. Square the well into the sunken edit frame instead. */
+input[type="color"].win2k-color {
+    -webkit-appearance: none;
+    appearance: none;
+    background-color: var(--sys-window);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
+    padding: 2px;
+    font-family: inherit;
+    font-size: 11px;
+    color: var(--sys-text);
+    min-height: 34px;
+}
+
+input[type="color"].win2k-color::-webkit-color-swatch-wrapper { padding: 0; }
+
+input[type="color"].win2k-color::-webkit-color-swatch {
+    border: 1px solid var(--sys-dk-shadow);
+    border-radius: 0;
+}
+
+input[type="color"].win2k-color::-moz-color-swatch {
+    border: 1px solid var(--sys-dk-shadow);
+    border-radius: 0;
+}
+
+input[type="color"].win2k-color:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -4px;
+}
+
+/* ===================================================================
+ * Common Dialog — Font Picker (ChooseFont)
+ *
+ * Layout:
+ *   [Font: ___list___]  [Style: ___list___]  [Size: ___list___]
+ *   [Effects group]          [Sample preview]
+ *   [Script: ___]       [OK]  [Cancel]  [Apply]
+ * =================================================================== */
+
+.fontdlg-body {
+    padding: 8px;
+    font-size: 11px;
+    min-width: 420px;
+}
+
+.fontdlg-col-row {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+.fontdlg-col {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.fontdlg-col label {
+    font-size: 11px;
+}
+
+.fontdlg-list {
+    background-color: var(--sys-window);
+    color: var(--sys-window-text);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
+    overflow-y: auto;
+    font-size: 11px;
+    height: 80px;
+}
+
+.fontdlg-list-item {
+    padding: 1px 4px;
+}
+
+.fontdlg-list-item:hover,
+.fontdlg-list-item.selected {
+    background-color: var(--sys-sel);
+    color: var(--sys-sel-text);
+}
+
+.fontdlg-preview {
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    background-color: var(--sys-window);
+    padding: 8px;
+    text-align: center;
+    min-height: 48px;
+    max-height: 80px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+
+/* ===================================================================
+ * Common Dialog — Open/Save File Dialog (comdlg32 style)
+ *
+ * Replicates the Windows 2000 "Places Bar" Open dialog layout:
+ *   [Look in: ___________  ← ↑ 📁 ☰]
+ *   [Places |  File List Area       ]
+ *   [  Bar  |                       ]
+ *   [File name:  [______] [Open  ]  ]
+ *   [Files of type:[____] [Cancel]  ]
+ * =================================================================== */
+
+.comdlg-body {
+    padding: 6px 8px 8px;
+    font-family: var(--font-ui);
+    font-size: 11px;
+    width: 440px;
+    max-width: 100%;
+}
+
+/* --- "Look in:" toolbar row --- */
+
+.comdlg-toolbar-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-bottom: 6px;
+}
+
+.comdlg-toolbar-row label {
+    white-space: nowrap;
+}
+
+.comdlg-lookin {
+    flex: 1;
+    min-height: 24px;
+    line-height: 17px;
+    padding-left: 22px;   /* room for folder icon */
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    /* Golds below are restated hex; the data URI cannot read a token. */
+    background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M1 3h5l1 2h7v8H1z" fill="%23FFC860" stroke="%23996600" stroke-width="0.5"/></svg>');
+    background-repeat: no-repeat;
+    background-position: 3px center;
+    background-size: 16px 16px;
+}
+
+.comdlg-toolbar-btns {
+    display: flex;
+    gap: 0;
+}
+
+.comdlg-toolbar-btn {
+    width: 24px;
+    /* Was 22px tall: below the WCAG 2.5.8 24x24 CSS px minimum. */
+    height: 24px;
+    background-color: var(--sys-face);
+    border: 1px solid var(--sys-face);
+    font-family: inherit;
+    color: var(--sys-text);
+    cursor: default;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+}
+
+.comdlg-toolbar-btn:hover {
+    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
+    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
+}
+
+.comdlg-toolbar-btn:active {
+    border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
+    box-shadow: inset 1px 1px 0 var(--sys-shadow);
+}
+
+.comdlg-toolbar-btn svg {
+    width: 16px;
+    height: 16px;
+}
+
+/* --- Main content area (Places Bar + file list) --- */
+
+.comdlg-main {
+    display: flex;
+    gap: 0;
+    margin-bottom: 6px;
+    height: 180px;
+}
+
+/* --- Places Bar (left sidebar) --- */
+
+.comdlg-places-bar {
+    width: 80px;
+    min-width: 80px;
+    background: var(--sys-places-bar);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 6px 0 4px;
+    gap: 0;
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow), inset -1px -1px 0 var(--sys-light);
+    overflow: hidden;
+}
+
+.comdlg-place-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    padding: 4px 2px 3px;
+    width: 72px;
+    color: var(--sys-hilight);
+    background: transparent;
+    font-family: inherit;
+    /* 8px was below any readable size for the place name (WCAG 1.4.4);
+       9px is the volume-popup floor already used in this theme. */
+    font-size: 9px;
+    text-align: center;
+    border: 1px solid transparent;
+    line-height: 1.1;
+}
+
+.comdlg-place-item:hover {
+    border-color: var(--sys-place-hover-border);
+    background-color: var(--sys-place-hover-bg);
+}
+
+.comdlg-place-item.active {
+    border-color: var(--sys-dk-shadow);
+    background-color: var(--sys-place-active-bg);
+    box-shadow: inset 1px 1px 0 var(--sys-place-active-shadow);
+}
+
+/* The current place must not read by tint alone (WCAG 1.4.1): a bold
+   label plus a full-strength edge survives where the 15% tint does not. */
+.comdlg-place-item.active span {
+    font-weight: bold;
+    text-decoration: underline;
+}
+
+.comdlg-place-item svg {
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+}
+
+.comdlg-place-item span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 70px;
+}
+
+/* --- File list area --- */
+
+.comdlg-file-list {
+    flex: 1;
+    background-color: var(--sys-window);
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+.comdlg-file-list .file-item {
+    padding: 2px 4px;
+    width: 100%;
+    box-sizing: border-box;
+    font-size: 11px;
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+/* The name is a flex item of its own so it can shrink and ellipsize: a bare
+   text node inside the row becomes an anonymous flex item, which neither
+   inherits text-overflow nor drops below its min-content width, so a long
+   German compound or a run of CJK would push the row wider than the pane. */
+.comdlg-file-list .file-item-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.comdlg-file-list .file-item:hover {
+    background-color: var(--sys-sel);
+    color: var(--sys-sel-text);
+}
+
+.comdlg-file-list .file-item.selected {
+    background-color: var(--sys-sel);
+    color: var(--sys-sel-text);
+}
+
+.comdlg-file-list .file-item svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+}
+
+/* Shown when the folder is empty, or when the selected type hides everything */
+.comdlg-empty {
+    padding: 6px 8px;
+    font-size: 11px;
+    color: var(--sys-gray-text);
+}
+
+/* Interactive rows (list/tree/file/font) and the spinbutton value: one
+   grouped rule so each keeps a 24px target (WCAG 2.5.8) at one transfer cost. */
+.win2k-listbox-item, .win2k-listview-row, .win2k-treeview-row,
+.fontdlg-list-item, .comdlg-file-list .file-item, .win2k-updown-val {
+    min-height: 24px;
+    display: flex;
+    align-items: center;
+}
+
+.win2k-updown-val {
+    min-width: 24px;
+    min-height: 24px;
+    flex: 1 1 auto;
+    justify-content: center;
+}
+
+/* --- Bottom rows (File name / Files of type) --- */
+
+.comdlg-bottom-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+}
+
+.comdlg-bottom-row label {
+    min-width: 72px;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.comdlg-bottom-row .win2k-edit,
+.comdlg-bottom-row input.win2k-edit {
+    flex: 1;
+    min-height: 24px;
+}
+
+.comdlg-bottom-row .win2k-button {
+    min-width: 73px;
+}

@@ -55,6 +55,12 @@ pub const assets = [_]Asset{
     // the bare `/dialogs.js` route it loads, and a reference is only
     // rewritten with the digests of assets already listed.
     .{ .path = "dialogs.js", .precompress = true, .digested_url = true },
+    // dialogs.css is the common-dialog rules app.js loads with dialogs.js
+    // on first use (see queueDialogMessage there). Precompressed and
+    // digested like the stylesheet it split from: the first dialog paints
+    // styled from an immutable cache entry, later opens fetch nothing.
+    // Listed before app.js for the same rewrite reason as dialogs.js.
+    .{ .path = "dialogs.css", .precompress = true, .digested_url = true },
     .{ .path = "app.js", .precompress = true, .digested_url = true },
     .{ .path = "win2k.css", .precompress = true, .digested_url = true },
     .{ .path = "van.min.js", .precompress = true, .digested_url = true },
