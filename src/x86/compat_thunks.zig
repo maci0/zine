@@ -235,7 +235,10 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
             // indefinite (INT64_MIN) for them, which the scan below already
             // treats as "not the parameter". The f80->f64 narrowing only
             // matters past f64 range, where the result is indefinite too.
-            const candidate_res: i64 = fpu_mod.safeFloatToInt(i64, @as(f64, @floatCast(candidate_fval)));
+            // Round nearest-even (the reset default RC): bare truncation
+            // here would misread a fractional stack slot the interpreter
+            // paths convert with the control word.
+            const candidate_res: i64 = fpu_mod.safeFloatToInt(i64, fpu_mod.roundPerRc(0b00, @as(f64, @floatCast(candidate_fval))));
             if (trace.enable_tracing) trace.print("compat: ST[{d}] parsed i64 = {d}\n", .{ i, candidate_res });
             if (candidate_res != 0 and candidate_res != -9223372036854775808) {
                 result = candidate_res;

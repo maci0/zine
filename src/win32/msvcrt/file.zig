@@ -341,10 +341,15 @@ const CRT_FIND_DATA = extern struct {
 };
 
 fn fileTimeToUnixSeconds(ft: @import("../constants.zig").FILETIME) i64 {
-    const ticks: u64 = (@as(u64, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-    const epoch_diff: u64 = 11644473600; // seconds between 1601 and 1970
-    if (ticks < epoch_diff * 10_000_000) return 0;
-    return @intCast((ticks - epoch_diff * 10_000_000) / 10_000_000);
+    // Signed i128: a pre-1970 stamp is a negative Unix time (1969-12-31
+    // 23:59:59 is -1), not the epoch. Clamping it to 0 made every
+    // pre-1970 file look exactly epoch-born, and the unsigned subtraction
+    // had no way to say so. The 1601 lower bound reaches -11644473600,
+    // well inside i64, and the u64 tick range tops out near year 30828,
+    // also inside i64 seconds.
+    const ticks: i128 = (@as(i128, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    const epoch_diff: i128 = 11644473600; // seconds between 1601 and 1970
+    return @intCast(@divFloor(ticks, 10_000_000) - epoch_diff);
 }
 
 fn stampCrtFindData(out: *align(1) CRT_FIND_DATA, fd: *align(1) @import("../constants.zig").WIN32_FIND_DATAA) void {
@@ -498,6 +503,23 @@ test "_sopen _O_CREAT|_O_EXCL refuses a rerun and preserves the first file" {
     const got = try tmp.dir.readFileAlloc(runtime.io(), "guard.bin", std.testing.allocator, .limited(1024));
     defer std.testing.allocator.free(got);
     try std.testing.expectEqualStrings("first", got);
+}
+
+test "fileTimeToUnixSeconds keeps pre-1970 stamps negative, not epoch" {
+    const ft = struct {
+        fn fromTicks(ticks: u64) @import("../constants.zig").FILETIME {
+            return .{
+                .dwLowDateTime = @intCast(ticks & 0xFFFFFFFF),
+                .dwHighDateTime = @intCast(ticks >> 32),
+            };
+        }
+    }.fromTicks;
+    const epoch_ticks: u64 = 11644473600 * 10_000_000;
+    try std.testing.expectEqual(@as(i64, -1), fileTimeToUnixSeconds(ft(epoch_ticks - 10_000_000)));
+    try std.testing.expectEqual(@as(i64, -1), fileTimeToUnixSeconds(ft(epoch_ticks - 1)));
+    try std.testing.expectEqual(@as(i64, -11644473600), fileTimeToUnixSeconds(ft(0)));
+    try std.testing.expectEqual(@as(i64, 0), fileTimeToUnixSeconds(ft(epoch_ticks)));
+    try std.testing.expectEqual(@as(i64, 1), fileTimeToUnixSeconds(ft(epoch_ticks + 10_000_000)));
 }
 
 test "_findfirst enumerates matches in sorted order and _findclose releases" {

@@ -72,6 +72,18 @@ pub fn roundPerRc(rc: u2, val: f64) f64 {
     };
 }
 
+/// Convert per an x87 control word's rounding-control field (bits 10-11):
+/// the guest's FLDCW setting governs FISTP and `_ftol` alike. Routing
+/// `_ftol` through the bare truncating conversion below dropped the RC:
+/// with RC=up a ST(0) of 1.9 read back 1 where the hardware stub's
+/// `fistpll` gives 2, and a 3.5 tie under the default RC=nearest-even
+/// read back 3 instead of 4. NaN/out-of-range still yield the integer
+/// indefinite (most-negative), never a clamp.
+pub fn ftolFromControlWord(control_word: u16, val: f64) i64 {
+    const rc: u2 = @truncate(control_word >> 10);
+    return safeFloatToInt(i64, roundPerRc(rc, val));
+}
+
 /// Safe float-to-int conversion with masked-x87 semantics: truncate toward
 /// zero; NaN and out-of-range inputs produce the integer indefinite value
 /// (most-negative), matching real FISTP/_ftol instead of saturating.
@@ -186,6 +198,23 @@ test "fpu: float-to-int truncates and returns integer indefinite" {
     try testing.expectEqual(@as(i16, 32767), safeFloatToInt(i16, 32767.9));
     try testing.expectEqual(@as(i32, 2147483647), safeFloatToInt(i32, 2147483647.9));
     try testing.expectEqual(@as(i64, 9223372036854774784), safeFloatToInt(i64, 9223372036854774784.0));
+}
+
+test "ftolFromControlWord honors the x87 rounding-control field" {
+    // RC=00 nearest-even (default 0x037F): 3.5 ties to 4, 2.5 ties to 2.
+    try testing.expectEqual(@as(i64, 4), ftolFromControlWord(0x037F, 3.5));
+    try testing.expectEqual(@as(i64, 2), ftolFromControlWord(0x037F, 2.5));
+    try testing.expectEqual(@as(i64, -2), ftolFromControlWord(0x037F, -2.5));
+    // RC=10 up (0x0B7F): 1.9 -> 2, -1.9 -> -1.
+    try testing.expectEqual(@as(i64, 2), ftolFromControlWord(0x0B7F, 1.9));
+    try testing.expectEqual(@as(i64, -1), ftolFromControlWord(0x0B7F, -1.9));
+    // RC=01 down (0x077F) and RC=11 toward zero (0x0F7F).
+    try testing.expectEqual(@as(i64, 1), ftolFromControlWord(0x077F, 1.9));
+    try testing.expectEqual(@as(i64, 1), ftolFromControlWord(0x0F7F, 1.9));
+    try testing.expectEqual(@as(i64, -1), ftolFromControlWord(0x0F7F, -1.9));
+    // NaN/out-of-range stay the integer indefinite under every RC.
+    try testing.expectEqual(std.math.minInt(i64), ftolFromControlWord(0x0B7F, std.math.nan(f64)));
+    try testing.expectEqual(std.math.minInt(i64), ftolFromControlWord(0x037F, 1e19));
 }
 
 test "fpu: 80-bit extended decode/encode round-trips real values" {
