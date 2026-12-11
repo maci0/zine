@@ -13,6 +13,14 @@ const text_utils = @import("text_utils.zig");
 /// Longest `%~dp0` string `scriptDir` builds, including the drive prefix.
 const max_script_dir_len = 1024;
 
+/// Whether `path` names a batch script, by suffix case-insensitively:
+/// ".Bat"/".cMd" are batch files too, and testing only the all-lower and
+/// all-upper spellings let a mixed-case name fall through to the PE loader.
+pub fn isBatchFile(path: []const u8) bool {
+    return std.ascii.endsWithIgnoreCase(path, ".bat") or
+        std.ascii.endsWithIgnoreCase(path, ".cmd");
+}
+
 pub const BatEnv = struct {
     allocator: std.mem.Allocator,
     env: std.StringHashMap([]const u8),
@@ -382,6 +390,16 @@ fn testBatEnv() BatEnv {
         .allocator = testing.allocator,
         .env = std.StringHashMap([]const u8).init(testing.allocator),
     };
+}
+
+test "isBatchFile folds every case of the suffix" {
+    try testing.expect(isBatchFile("vcvars32.bat"));
+    try testing.expect(isBatchFile("VCVARS32.BAT"));
+    try testing.expect(isBatchFile("setup.Bat"));
+    try testing.expect(isBatchFile("setup.cMd"));
+    try testing.expect(!isBatchFile("game.exe"));
+    try testing.expect(!isBatchFile("notes.bat.txt"));
+    try testing.expect(!isBatchFile("bat"));
 }
 
 test "expand: literal text passes through" {

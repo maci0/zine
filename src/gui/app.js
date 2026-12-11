@@ -2141,7 +2141,12 @@ function connect() {
                     // Set textarea content from backend
                     const el = gid('edit-control');
                     if (el && msg.text !== undefined) {
-                        el.value = msg.text.normalize('NFC');
+                        // Keep the guest spelling verbatim: EM_SETSEL/
+                        // EM_REPLACESEL offsets arrive as UTF-16 indices
+                        // into this exact text (renderer.zig), so an NFC
+                        // rewrite here would shift every later selection
+                        // by one unit per composed character.
+                        el.value = msg.text;
                     }
                 } else if (msg.type === "show_context_menu") {
                     // Render a context menu popup at (x, y) with items array.

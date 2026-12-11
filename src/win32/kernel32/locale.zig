@@ -312,11 +312,18 @@ pub fn FormatMessageW(dwFlags: u32, lpSource: ?*anyopaque, dwMessageId: u32, _: 
     } else if (dwMessageId == 2101) {
         msg = "invalid directive in preprocessed RC file\n";
     }
-    const wide_len = text_utils.utf16Len(msg);
+    // `msg` is ANSI/CP1252 here (the W twin narrows its wide source through
+    // `ansi.narrowWide` above, and the built-in text is ASCII), so decode it
+    // through the code page before widening. Feeding the bytes to the UTF-8
+    // wideners turned every byte >= 0x80 into U+FFFD: a CP1252 "é" (0xE9)
+    // reached the wide guest as U+FFFD, and "€" (0x80) as well.
+    var utf8_buf: [8192]u8 = undefined;
+    const utf8_msg = ansi.toUtf8(msg, &utf8_buf);
+    const wide_len = text_utils.utf16Len(utf8_msg);
     if ((dwFlags & FORMAT_MESSAGE_ALLOCATE_BUFFER) != 0) {
         const ptr = kernel32_mem.raw_alloc((wide_len + 1) * 2) orelse return 0;
         const out_w = @as([*]u16, @ptrCast(@alignCast(ptr)));
-        const n = text_utils.utf8ToWide(msg, out_w[0 .. wide_len + 1]);
+        const n = text_utils.utf8ToWide(utf8_msg, out_w[0 .. wide_len + 1]);
         out_w[n] = 0;
         const shared = @import("../shared.zig");
         const out_ptr = @as(*?[*]u16, @ptrCast(@alignCast(lpBuffer)));
@@ -328,10 +335,14 @@ pub fn FormatMessageW(dwFlags: u32, lpSource: ?*anyopaque, dwMessageId: u32, _: 
     const copy_units = @min(wide_len, capacity - 1);
     var tmp: [4096]u16 = undefined;
     const avail = @min(tmp.len, wide_len + 1);
-    const n = text_utils.utf8ToWide(msg, tmp[0..avail]);
-    @memcpy(lpBuffer[0..@min(copy_units, n)], tmp[0..@min(copy_units, n)]);
-    lpBuffer[@min(copy_units, n)] = 0;
-    return @intCast(@min(copy_units, n));
+    const n = text_utils.utf8ToWide(utf8_msg, tmp[0..avail]);
+    var units = @min(copy_units, n);
+    // A cap landing between a surrogate pair must not emit the lone high
+    // half: back off one unit so the guest never sees half a character.
+    if (units > 0 and tmp[units - 1] >= 0xD800 and tmp[units - 1] < 0xDC00) units -= 1;
+    @memcpy(lpBuffer[0..units], tmp[0..units]);
+    lpBuffer[units] = 0;
+    return @intCast(units);
 }
 
 // --- String type/comparison functions ---
@@ -1829,6 +1840,20 @@ test "FormatMessageW widens FormatMessageA text" {
     const k = FormatMessageW(0, null, 2101, 0, &buf, 3, null);
     try testing.expectEqual(@as(u32, 2), k);
     try testing.expectEqualSlices(u16, &.{ 'i', 'n', 0 }, buf[0..3]);
+}
+
+test "FormatMessageW decodes CP1252 bytes, not UTF-8, and keeps pairs whole" {
+    var buf2: [64]u16 = undefined;
+    // CP1252 0xE9 is "e-acute", 0x80 is the euro sign: widening the ANSI
+    // bytes as UTF-8 turned each into U+FFFD.
+    const src_w: [5]u16 = .{ 'c', 'a', 'f', 0x00E9, 0 };
+    const m = FormatMessageW(0x0400, @ptrCast(@constCast(&src_w)), 0, 0, &buf2, @intCast(buf2.len), null);
+    try testing.expectEqual(@as(u32, 4), m);
+    try testing.expectEqualSlices(u16, &.{ 'c', 'a', 'f', 0x00E9, 0 }, buf2[0..5]);
+    const euro_w: [3]u16 = .{ 'a', 0x20AC, 0 };
+    const e = FormatMessageW(0x0400, @ptrCast(@constCast(&euro_w)), 0, 0, &buf2, @intCast(buf2.len), null);
+    try testing.expectEqual(@as(u32, 2), e);
+    try testing.expectEqualSlices(u16, &.{ 'a', 0x20AC, 0 }, buf2[0..3]);
 }
 
 test "lstrcmpiW folds astral letters as code points" {

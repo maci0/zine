@@ -21,7 +21,8 @@ const Environment = @import("loader/env.zig").Environment;
 const loader = @import("loader/loader.zig");
 const stubs_msvcrt = @import("win32/msvcrt/state.zig");
 const state = @import("win32/kernel32/state.zig");
-const BatEnv = @import("bat.zig").BatEnv;
+const bat_module = @import("bat.zig");
+const BatEnv = bat_module.BatEnv;
 const renderer = @import("gui/renderer.zig");
 const platform = @import("platform.zig");
 const x86_cpu = @import("x86/cpu.zig");
@@ -364,9 +365,7 @@ pub fn main(init: std.process.Init) !void {
     var final_envp: ?[*]?[*:0]u8 = null;
     var bat_env_opt: ?BatEnv = null;
 
-    if (std.mem.endsWith(u8, target_exe, ".bat") or std.mem.endsWith(u8, target_exe, ".BAT") or
-        std.mem.endsWith(u8, target_exe, ".cmd") or std.mem.endsWith(u8, target_exe, ".CMD"))
-    {
+    if (bat_module.isBatchFile(target_exe)) {
         bat_env_opt = try BatEnv.init(allocator);
         var bat_env = &bat_env_opt.?;
 
