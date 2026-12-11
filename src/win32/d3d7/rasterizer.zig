@@ -40,8 +40,10 @@ const color_offset_tl = 16;
 comptime {
     // Pin the layout sizes/offsets above against the specification so a
     // future edit cannot silently reintroduce a mismatched stride.
-    std.debug.assert(vertex_stride_l == 40 and vertex_stride_tl == 32);
-    std.debug.assert(diffuse_offset_l == 28 and color_offset_tl == 16);
+    std.debug.assert(vertex_stride_l == 40);
+    std.debug.assert(vertex_stride_tl == 32);
+    std.debug.assert(diffuse_offset_l == 28);
+    std.debug.assert(color_offset_tl == 16);
 }
 
 /// 4-component vector for homogeneous coordinates.

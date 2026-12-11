@@ -10,9 +10,10 @@ pub fn CharNextA(lpsz: [*:0]const u8) callconv(w32cc.WINAPI) [*:0]const u8 {
 }
 
 pub fn CharPrevA(lpszStart: usize, lpszCurrent: usize) callconv(w32cc.WINAPI) usize {
-    _ = lpszStart;
-    if (lpszCurrent > 0) return lpszCurrent - 1;
-    return 0;
+    // Mirror CharPrevW: at the start (or before it) the result is the
+    // start itself, never one byte before the string the guest named.
+    if (lpszCurrent <= lpszStart) return lpszStart;
+    return lpszCurrent - 1;
 }
 
 pub fn CharPrevW(lpszStart: usize, lpszCurrent: usize) callconv(w32cc.WINAPI) usize {
@@ -185,6 +186,13 @@ test "CharLowerA/CharUpperA fold CP1252 bytes" {
     try testing.expectEqual(@as(usize, 0xE9), CharLowerA(0xC9));
     try testing.expectEqual(@as(usize, 0xC9), CharUpperA(0xE9));
     try testing.expectEqual(@as(usize, 'a'), CharLowerA('A'));
+}
+
+test "CharPrevA stops at lpszStart" {
+    try testing.expectEqual(@as(usize, 0x1000), CharPrevA(0x1000, 0x1000));
+    try testing.expectEqual(@as(usize, 0x1000), CharPrevA(0x1000, 0x0FFF));
+    try testing.expectEqual(@as(usize, 0x1000), CharPrevA(0x1000, 0x1001));
+    try testing.expectEqual(@as(usize, 0x1001), CharPrevA(0x1000, 0x1002));
 }
 
 test "CharNextW/CharPrevW step over surrogate pairs" {

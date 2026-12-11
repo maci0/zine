@@ -1213,7 +1213,14 @@ fn ampmSuffix(st: *const w32.SYSTEMTIME, show: bool) []const u8 {
 /// Copies a specified number of characters from a source string into a buffer.
 /// Implementation status: Partially implemented
 pub fn lstrcpynA(lpString1: usize, lpString2: usize, iMaxLength: i32) callconv(w32cc.WINAPI) usize {
-    if (lpString1 == 0 or lpString2 == 0 or iMaxLength <= 0) return lpString1;
+    if (lpString1 == 0 or iMaxLength <= 0) return lpString1;
+    const dst0 = @as([*]u8, @ptrFromInt(trace.addr(lpString1)));
+    if (lpString2 == 0) {
+        // Match lstrcpynW: a null source still yields an empty,
+        // NUL-terminated destination instead of untouched buffer bytes.
+        dst0[0] = 0;
+        return lpString1;
+    }
     const src = trace.c_span(lpString2);
     const dst = @as([*]u8, @ptrFromInt(trace.addr(lpString1)));
     const max_len: usize = @intCast(iMaxLength);
@@ -1465,6 +1472,12 @@ test "GetDateFormatA derives the weekday from the date, not the caller field" {
     // A wrong weekday is corrected the same way (2024-02-29 was Thursday).
     const wrong: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDayOfWeek = 1, .wDay = 29 };
     try testing.expectEqualStrings("Thursday, February 29, 2024", formatDate(&wrong, 0x2, &buf));
+}
+
+test "lstrcpynA with null source writes an empty string" {
+    var dst: [4]u8 = @splat(0xFF);
+    _ = lstrcpynA(@intFromPtr(&dst), 0, 4);
+    try testing.expectEqualSlices(u8, &[_]u8{0}, dst[0..1]);
 }
 
 test "lstrcpynW never splits a surrogate pair" {
