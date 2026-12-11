@@ -183,17 +183,40 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
     const g: u8 = @intCast((color >> 8) & 0xFF);
     const b: u8 = @intCast(color & 0xFF);
 
+    // Per-triangle edge deltas and render states hoisted verbatim out of
+    // the per-pixel loop: nothing in the loop writes them (the z-buffer
+    // stores below touch only the depth values). Each product and
+    // subtraction keeps its original operands and order, so every
+    // barycentric value is bit-identical to the unhoisted form.
+    const e01x = v1.x - v0.x;
+    const e01y = v1.y - v0.y;
+    const e12x = v2.x - v1.x;
+    const e12y = v2.y - v1.y;
+    const e20x = v0.x - v2.x;
+    const e20y = v0.y - v2.y;
+    const z_enabled = state.render_states[7] != 0; // D3DRS_ZENABLE
+    const z_write = state.render_states[14] != 0; // D3DRS_ZWRITEENABLE
+    const zfunc = state.render_states[23]; // D3DRS_ZFUNC
+    const z_len = z_buffer.len;
+    const w_usize: usize = @intCast(w);
+
     var py = min_y;
     while (py <= max_y) : (py += 1) {
+        const fy: f32 = @floatFromInt(py);
+        // Row-constant terms of each edge function, hoisted verbatim.
+        const w0_row = e01x * (fy - v0.y);
+        const w1_row = e12x * (fy - v1.y);
+        const w2_row = e20x * (fy - v2.y);
+        const row_base = @as(usize, @intCast(py)) * w_usize;
+
         var px = min_x;
         while (px <= max_x) : (px += 1) {
             const fx: f32 = @floatFromInt(px);
-            const fy: f32 = @floatFromInt(py);
 
             // Barycentric coordinates via edge functions
-            const w0 = (v1.x - v0.x) * (fy - v0.y) - (v1.y - v0.y) * (fx - v0.x);
-            const w1 = (v2.x - v1.x) * (fy - v1.y) - (v2.y - v1.y) * (fx - v1.x);
-            const w2 = (v0.x - v2.x) * (fy - v2.y) - (v0.y - v2.y) * (fx - v2.x);
+            const w0 = w0_row - e01y * (fx - v0.x);
+            const w1 = w1_row - e12y * (fx - v1.x);
+            const w2 = w2_row - e20y * (fx - v2.x);
 
             // Inside test (handle both CW and CCW winding)
             const outside = if (positive_area)
@@ -210,12 +233,12 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
             // decals, second pass at same depth) must pass; the old strict
             // `<` dropped them. D3DRS_ZENABLE(7)=0 disables the test and the
             // write; D3DRS_ZWRITEENABLE(14)=0 tests without writing.
-            const idx = @as(usize, @intCast(py)) * @as(usize, w) + @as(usize, @intCast(px));
+            const idx = row_base + @as(usize, @intCast(px));
             const z_pass: bool = blk: {
-                if (idx >= z_buffer.len) break :blk false;
-                if (state.render_states[7] == 0) break :blk true; // ZENABLE off
+                if (idx >= z_len) break :blk false;
+                if (!z_enabled) break :blk true; // ZENABLE off
                 const stored = z_buffer[idx];
-                break :blk switch (state.render_states[23]) { // ZFUNC
+                break :blk switch (zfunc) {
                     1 => false, // NEVER
                     2 => z < stored, // LESS
                     3 => z == stored, // EQUAL
@@ -227,8 +250,8 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
                     else => z <= stored, // unknown: D3D default
                 };
             };
-            if (idx < z_buffer.len and z_pass) {
-                if (state.render_states[7] != 0 and state.render_states[14] != 0) z_buffer[idx] = z;
+            if (idx < z_len and z_pass) {
+                if (z_enabled and z_write) z_buffer[idx] = z;
                 const di = idx * 4;
                 if (di + 3 < buf.len) {
                     buf[di + 0] = r;
