@@ -14,6 +14,7 @@ const trace = @import("../trace.zig");
 /// implemented yet but needs a valid entry point.
 const w32cc = @import("calling_convention.zig");
 const x86_memory = @import("../x86/memory.zig");
+const text_utils = @import("../text_utils.zig");
 
 /// Spawn handler for WASM mode. Set by wasm_main.zig.
 /// Called by _spawnvp to load and execute a child PE in-process.
@@ -314,13 +315,16 @@ var env_cache_mutex: runtime.Mutex = .{};
 
 /// Drops the cached copy of `name`, if any. putenv and SetEnvironmentVariableA
 /// must call this: the cached pointer would otherwise keep answering with the
-/// value it replaced.
+/// value it replaced. Names are CP1252 bytes (the A APIs), so the match goes
+/// through `eqlIgnoreCaseName`, whose CP1252 fallback folds 0xC9/0xE9 alike;
+/// ASCII-only folding left a cached accented name answering under the wrong
+/// spelling after the other spelling was set.
 pub fn invalidateEnvCache(name: []const u8) void {
     env_cache_mutex.lock();
     defer env_cache_mutex.unlock();
     var i: usize = 0;
     while (i < env_cache_len) : (i += 1) {
-        if (!std.ascii.eqlIgnoreCase(env_cache[i].name, name)) continue;
+        if (!text_utils.eqlIgnoreCaseName(env_cache[i].name, name)) continue;
         // Free the cached copy before dropping the entry: raw_alloc blocks
         // otherwise leak on every putenv of a cached name, growing the
         // guest heap by the value's length per change.
@@ -335,7 +339,7 @@ pub fn cachedEnv(name: []const u8) ?[*:0]u8 {
     env_cache_mutex.lock();
     defer env_cache_mutex.unlock();
     for (env_cache[0..env_cache_len]) |entry| {
-        if (std.ascii.eqlIgnoreCase(entry.name, name)) return entry.value;
+        if (text_utils.eqlIgnoreCaseName(entry.name, name)) return entry.value;
     }
     return null;
 }

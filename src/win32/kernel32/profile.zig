@@ -11,10 +11,19 @@ const text_utils = @import("../../text_utils.zig");
 // because the returned value slice points into it.
 var ini_content_buf: [16384]u8 = undefined;
 
+/// Strip a leading UTF-8 BOM. Editors save INI files with one; without
+/// stripping, the first line starts with 0xEF, never `[`, so the first
+/// section (and every key under it) reads as absent.
+fn stripUtf8Bom(content: []const u8) []const u8 {
+    if (std.mem.startsWith(u8, content, "\xEF\xBB\xBF")) return content[3..];
+    return content;
+}
+
 /// INI lookup over raw bytes: `[section]` then `key=value`, both matched
 /// case-insensitively, first match wins. The returned slice points into
 /// `content`. `lookupIniSection` below shares the line walk.
-pub fn lookupIniValue(content: []const u8, section_name: []const u8, key_name: []const u8) ?[]const u8 {
+pub fn lookupIniValue(content_in: []const u8, section_name: []const u8, key_name: []const u8) ?[]const u8 {
+    const content = stripUtf8Bom(content_in);
     var in_section = false;
     var iter = std.mem.splitScalar(u8, content, '\n');
     while (iter.next()) |raw_line| {
@@ -47,7 +56,8 @@ pub fn lookupIniValue(content: []const u8, section_name: []const u8, key_name: [
 /// layout). Returns bytes used including the final NUL, or `null` when
 /// `out` cannot hold the double NUL. A line that does not fit ends the
 /// walk, matching `GetPrivateProfileSectionA`.
-pub fn lookupIniSection(content: []const u8, section_name: []const u8, out: []u8) ?usize {
+pub fn lookupIniSection(content_in: []const u8, section_name: []const u8, out: []u8) ?usize {
+    const content = stripUtf8Bom(content_in);
     if (out.len < 2) return null;
     const max_pos = out.len - 2;
     var out_pos: usize = 0;
@@ -286,7 +296,8 @@ pub fn GetPrivateProfileSectionA(lpAppName: usize, lpReturnedString: usize, nSiz
 /// first match wins, exactly as `lookupIniValue` reads them. Caller owns
 /// `out` slice (written into `out_buf`); returns bytes used or null when
 /// `out_buf` cannot hold the result.
-pub fn upsertIniValue(content: []const u8, section_name: []const u8, key_name: []const u8, value: ?[]const u8, out_buf: []u8) ?usize {
+pub fn upsertIniValue(content_in: []const u8, section_name: []const u8, key_name: []const u8, value: ?[]const u8, out_buf: []u8) ?usize {
+    const content = stripUtf8Bom(content_in);
     // A "line" here includes its terminator: [start, next) over \n, with
     // a trailing \r part of the terminator kept on replacement.
     var in_section = false;
@@ -411,9 +422,14 @@ fn writePrivateProfileValue(section: []const u8, key: []const u8, value: ?[]cons
         };
     }
     const content = content_buf[0..content_len];
+    // upsertIniValue strips a leading BOM from its view; carry the BOM bytes
+    // across the rewrite so a write never silently de-encodes the file.
+    const bom_len = content.len - stripUtf8Bom(content).len;
 
     var out_buf: [16384]u8 = undefined;
-    const out_len = upsertIniValue(content, section, key, value, &out_buf) orelse return 0;
+    const body_len = upsertIniValue(content, section, key, value, out_buf[bom_len..]) orelse return 0;
+    const out_len = bom_len + body_len;
+    if (bom_len > 0) @memcpy(out_buf[0..bom_len], content[0..bom_len]);
     if (exists and out_len == content_len and std.mem.eql(u8, out_buf[0..out_len], content)) {
         return 1; // Already stored: a retry changes nothing, file included.
     }
@@ -562,6 +578,21 @@ test "upsertIniValue: writing the same key twice converges on one line" {
     try std.testing.expectEqualStrings("[Setup]\n[Other]\nx=y\n", buf[0..del_len]);
     const del2_len = upsertIniValue(buf[0..del_len], "Setup", "Old", null, &buf2).?;
     try std.testing.expectEqualStrings(buf[0..del_len], buf2[0..del2_len]);
+}
+
+test "INI lookup skips a UTF-8 BOM before the first section" {
+    // Not stripped, the BOM's 0xEF heads the first line, so `[Setup]`
+    // never matches and the key reads as absent.
+    const with_bom = "\xEF\xBB\xBF[Setup]\nOld=1\n";
+    try std.testing.expectEqualStrings("1", lookupIniValue(with_bom, "Setup", "Old").?);
+    var out: [32]u8 = undefined;
+    const used = lookupIniSection(with_bom, "Setup", &out).?;
+    try std.testing.expectEqualStrings("Old=1", std.mem.span(@as([*:0]u8, @ptrCast(&out))));
+    _ = used;
+    // Upsert finds the section instead of appending a duplicate one.
+    var buf: [256]u8 = undefined;
+    const n = upsertIniValue(with_bom, "Setup", "Old", "2", &buf).?;
+    try std.testing.expectEqualStrings("[Setup]\nOld=2\n", buf[0..n]);
 }
 
 test "WritePrivateProfileStringA: rerun stores same value once" {

@@ -692,11 +692,16 @@ fn getEnvValue(name: []const u8) ?EnvLookup {
     var env_i: usize = 0;
     while (msvcrt.global_envp[env_i]) |e_ptr| : (env_i += 1) {
         const e_str = trace.host_c_span(@intFromPtr(e_ptr));
-        if (std.ascii.startsWithIgnoreCase(e_str, name) and e_str.len > name.len and e_str[name.len] == '=') {
-            const inherited = e_str[name.len + 1 ..];
-            const dupe = std.heap.page_allocator.dupe(u8, inherited) catch return null;
-            return .{ .value = dupe, .owned = true };
-        }
+        // Split at '=' and compare names with eqlIgnoreCaseName, not a byte
+        // prefix test: the host block is UTF-8 while the guest name is
+        // CP1252, so a non-ASCII name (CP1252 0xE9 against host UTF-8
+        // C3 A9) needs the folded comparison, and a prefix test would also
+        // match a longer host name whose next byte merely folds alike.
+        const eq = std.mem.findScalar(u8, e_str, '=') orelse continue;
+        if (!text_utils.eqlIgnoreCaseName(e_str[0..eq], name)) continue;
+        const inherited = e_str[eq + 1 ..];
+        const dupe = std.heap.page_allocator.dupe(u8, inherited) catch return null;
+        return .{ .value = dupe, .owned = true };
     }
     return null;
 }
@@ -747,9 +752,12 @@ pub fn GetEnvironmentVariableW(lpName: usize, lpBuffer: usize, nSize: u32) callc
 
     if (lpBuffer != 0 and @as(usize, nSize) > value.len) {
         // lpBuffer is a guest VA (usize param — not auto-translated).
+        // Widen through CP1252, not byte identity: 0x80 is U+20AC and 0x93
+        // is U+201C, so copying the byte as a code unit handed the guest a
+        // C1 control instead of the character its A twin returned.
         const buf = @as([*]u16, @ptrFromInt(trace.addr(lpBuffer)));
         for (value, 0..) |c, i| {
-            buf[i] = c;
+            buf[i] = @intCast(ansi.byteToCodepoint(c));
         }
         buf[value.len] = 0;
         return @intCast(value.len);
@@ -1855,7 +1863,9 @@ pub fn GetCommandLineW() callconv(w32cc.WINAPI) usize {
         const wbuf = @as([*]u16, @ptrFromInt(cmdline_w_host_addr));
         const copy_len = @min(narrow.len, 4095);
         for (0..copy_len) |i| {
-            wbuf[i] = narrow[i];
+            // Widen through CP1252 (see GetEnvironmentVariableW): a byte in
+            // 0x80..0x9F is its code page character, not a C1 control.
+            wbuf[i] = @intCast(ansi.byteToCodepoint(narrow[i]));
         }
         wbuf[copy_len] = 0;
         cmdline_w_initialized = true;
@@ -2994,6 +3004,46 @@ test "operator ZINE_ settings are not guest environment variables" {
         defer std.heap.page_allocator.free(other.value);
         try std.testing.expectEqualStrings("1", other.value);
     }
+}
+
+test "GetEnvironmentVariableW widens CP1252 bytes, not C1 controls" {
+    const msvcrt = @import("../msvcrt.zig");
+    const saved_vars = msvcrt.msvcrt_env_vars;
+    const saved_envp = msvcrt.global_envp;
+    var empty_envp: [1]?[*:0]const u8 = .{null};
+    msvcrt.msvcrt_env_vars = .empty;
+    msvcrt.global_envp = &empty_envp;
+    defer {
+        for (msvcrt.msvcrt_env_vars.items) |entry| {
+            if (entry.key.len > 0) std.heap.page_allocator.free(entry.key);
+            if (entry.val.len > 0) std.heap.page_allocator.free(entry.val);
+        }
+        msvcrt.msvcrt_env_vars.deinit(std.heap.page_allocator);
+        msvcrt.msvcrt_env_vars = saved_vars;
+        msvcrt.global_envp = saved_envp;
+    }
+    // 0x80 is the euro sign and 0x93 a left double quote in CP1252; byte
+    // widening handed the guest U+0080/U+0093 controls instead.
+    var name_buf: [16]u8 = undefined;
+    @memcpy(name_buf[0..9], "ZINE_WCP\x00");
+    var val_buf: [4]u8 = .{ 0x80, 0x93, 'x', 0 };
+    try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(&name_buf), @intFromPtr(&val_buf)));
+    // Set via A under one spelling, read via W under the case-swapped one.
+    const name_w = [_]u16{ 'z', 'i', 'n', 'e', '_', 'w', 'c', 'p', 0 };
+    var out_w: [8]u16 = @splat(0);
+    const len = GetEnvironmentVariableW(@intFromPtr(&name_w), @intFromPtr(&out_w), @intCast(out_w.len));
+    try std.testing.expectEqual(@as(u32, 3), len);
+    try std.testing.expectEqualSlices(u16, &.{ 0x20AC, 0x201C, 'x', 0 }, out_w[0..4]);
+
+    // The env cache agrees under CP1252 folding: a name cached as
+    // "CAF\xE9" (lowercase e-acute byte) must answer for "CAF\xC9".
+    const shared = @import("../shared.zig");
+    var acc_name: [5]u8 = .{ 'C', 'A', 'F', 0xE9, 0 };
+    const cached = shared.cacheEnv(&acc_name, "v").?;
+    const upper_name: [5]u8 = .{ 'c', 'a', 'f', 0xC9, 0 };
+    try std.testing.expectEqual(@intFromPtr(cached), @intFromPtr(shared.cachedEnv(&upper_name).?));
+    shared.invalidateEnvCache(&upper_name);
+    try std.testing.expect(shared.cachedEnv(&acc_name) == null);
 }
 
 test "environment override table is bounded" {
