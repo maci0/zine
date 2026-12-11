@@ -12,6 +12,14 @@ done < <(compgen -A variable | command grep '^ZINE_')
 
 expected_version=$1
 shift
+
+# --version names the build mode beside the version (zine and zine-host
+# alike): the expected argument is the `zine <ver>` prefix, and the mode
+# suffix is the build's, so a later exact --version check compares the
+# prefix and requires one of the four modes after it.
+check_version() {
+    grep -qE "^${expected_version} \\(optimize=(debug|safe|fast|small)\\)$" "$1"
+}
 # The wasm32 gate step runs the artifact through a runtime named here rather
 # than through the binary. Without one the first case reports a 127 status
 # from the shell and calls it a product failure, so the missing tool is named
@@ -49,8 +57,14 @@ for flag in --version -v --help -h; do
             # build's, so accept any one of the four.
             grep -qE "^zine-host [^ ]+ \\(optimize=(debug|safe|fast|small)\\)$" "$workdir/stdout"
         else
-            printf '%s\n' "$expected_version" >"$workdir/expected"
-            cmp "$workdir/expected" "$workdir/stdout"
+            # zine names its build mode beside the version like zine-host: a
+            # timing taken through it must say which mode produced it. The
+            # mode itself is the build's, so accept any one of the four
+            # after the expected version.
+            printf '%s' "$expected_version" >"$workdir/expected-prefix"
+            head -c "$(wc -c <"$workdir/expected-prefix")" "$workdir/stdout" >"$workdir/actual-prefix"
+            cmp "$workdir/expected-prefix" "$workdir/actual-prefix"
+            grep -qE " \\(optimize=(debug|safe|fast|small)\\)$" "$workdir/stdout"
         fi
     else
         grep -q '^Usage: ' "$workdir/stdout"
@@ -111,15 +125,13 @@ if [[ "$expected_version" == zine\ * ]]; then
         for value in 0 42 0x00400000 4294967295 0xFFFFFFFF; do
             timeout 60 "$@" "--jit-max-eip=$value" --version >"$workdir/stdout" 2>"$workdir/stderr"
             [[ ! -s "$workdir/stderr" ]]
-            printf '%s\n' "$expected_version" >"$workdir/expected"
-            cmp "$workdir/expected" "$workdir/stdout"
+            check_version "$workdir/stdout"
         done
         # The value may also stand as its own argument, like --argv0.
         for value in 0 42 0x00400000 4294967295 0xFFFFFFFF; do
             timeout 60 "$@" --jit-max-eip "$value" --version >"$workdir/stdout" 2>"$workdir/stderr"
             [[ ! -s "$workdir/stderr" ]]
-            printf '%s\n' "$expected_version" >"$workdir/expected"
-            cmp "$workdir/expected" "$workdir/stdout"
+            check_version "$workdir/stdout"
         done
         for value in invalid 0x -1 ''; do
             status=0
@@ -150,8 +162,7 @@ if [[ "$expected_version" == zine\ * ]]; then
         case "$level" in
             fatal|error|err|warn|info|trace)
                 [[ "$status" == 0 && ! -s "$workdir/stderr" ]]
-                printf '%s\n' "$expected_version" >"$workdir/expected"
-                cmp "$workdir/expected" "$workdir/stdout"
+                check_version "$workdir/stdout"
                 ;;
             *)
                 [[ "$status" == 2 && ! -s "$workdir/stdout" ]]
@@ -306,13 +317,12 @@ if [[ "$expected_version" == zine\ * ]]; then
     fi
     status=0
     timeout 60 "${clock_cmd[@]}" --version >"$workdir/stdout" 2>"$workdir/stderr" || status=$?
-    printf '%s\n' "$expected_version" >"$workdir/expected"
     if [[ "$status" != 0 ]]; then
         printf 'ZINE_VIRTUAL_CLOCK_NS must be accepted (got %s)\n' "$status" >&2
         cat "$workdir/stderr" >&2
         exit 1
     fi
-    cmp "$workdir/expected" "$workdir/stdout"
+    check_version "$workdir/stdout"
     grep -q 'virtual clock: first read 1700000000000000000 ns' "$workdir/stderr"
 
     # The guest seed is validated on every build like the virtual clock: a
@@ -344,7 +354,7 @@ if [[ "$expected_version" == zine\ * ]]; then
         cat "$workdir/stderr" >&2
         exit 1
     fi
-    cmp "$workdir/expected" "$workdir/stdout"
+    check_version "$workdir/stdout"
     grep -q 'guest seed: 42 (0x2a)' "$workdir/stderr"
 fi
 

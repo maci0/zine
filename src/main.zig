@@ -280,7 +280,7 @@ pub fn main(init: std.process.Init) !void {
             if (clispec.wantsJson()) {
                 runtime.writeCliOut("{\"version\":\"" ++ version.string ++ "\"}\n");
             } else {
-                runtime.writeCliOut("zine " ++ version.string ++ "\n");
+                runtime.writeCliOut("zine " ++ version.string ++ " (optimize=" ++ @tagName(builtin.mode) ++ ")\n");
             }
             std.process.exit(0);
         }
