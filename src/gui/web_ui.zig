@@ -760,6 +760,20 @@ fn originAllowed(req: *const std.http.Server.Request) bool {
     return true;
 }
 
+/// True if the request's `Host` header, when present, names this server.
+/// A DNS-rebinding page reaches loopback under the attacker's name, so its
+/// `Host` is that name even though the peer is local; a missing header is
+/// allowed, matching the `Origin` rule above (HTTP/1.0 and test clients).
+fn hostAllowed(req: *const std.http.Server.Request) bool {
+    var it = req.iterateHeaders();
+    while (it.next()) |header| {
+        if (std.ascii.eqlIgnoreCase(header.name, "host")) {
+            return config.web_server.hostAllowed(header.value);
+        }
+    }
+    return true;
+}
+
 fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
     // Each client handler gets its own arena to avoid thread-safety issues
     // with the shared ArenaAllocator from main.
@@ -791,6 +805,11 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
         const req_path = target[0..query_start];
 
         if (std.mem.eql(u8, req_path, "/ws")) {
+            if (!hostAllowed(&req)) {
+                log.warn("WebUI: client {d}: WebSocket upgrade refused, host not allowed", .{client_id});
+                try respondStatus(&req, .forbidden, "Forbidden", null);
+                return stream.close(runtime.io());
+            }
             if (!originAllowed(&req)) {
                 log.warn("WebUI: client {d}: WebSocket upgrade refused, origin not allowed", .{client_id});
                 try respondStatus(&req, .forbidden, "Forbidden", null);

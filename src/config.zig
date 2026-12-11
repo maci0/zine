@@ -114,7 +114,37 @@ pub const WebServer = struct {
         }
         return false;
     }
+
+    /// True when a `Host` header names this server: the bound host and port,
+    /// plus the loopback aliases `originAllowed` accepts, on a loopback
+    /// bind. The peer a rebinding page reaches is chosen by the name it
+    /// resolved, so its `Host` carries that name even when the TCP peer is
+    /// loopback; requiring the named host to be one this server is served
+    /// under refuses that shape before the `Origin` check is consulted. A
+    /// header without a port names the scheme default, which never equals
+    /// the configured port, so it is refused as well. Case folds, as DNS
+    /// names do. The caller treats a missing header as allowed, like
+    /// `Origin`: HTTP/1.0 and non-browser test clients send none.
+    pub fn hostAllowed(self: *const WebServer, host_header: []const u8) bool {
+        var host_buf: [max_url_len]u8 = undefined;
+        const url_host = self.urlHost(&host_buf);
+        if (hostHeaderEql(host_header, url_host, self.port)) return true;
+        if (!self.isLoopback()) return false;
+        for ([_][]const u8{ "127.0.0.1", "localhost", "[::1]" }) |alias_host| {
+            if (hostHeaderEql(host_header, alias_host, self.port)) return true;
+        }
+        return false;
+    }
 };
+
+/// `host_header` is `name:port` (bracketed for IPv6); `expected_host` is the
+/// URL spelling. The name compares case-insensitively, the port exactly as
+/// decimal digits.
+fn hostHeaderEql(host_header: []const u8, expected_host: []const u8, port: u16) bool {
+    var buf: [max_origin_len]u8 = undefined;
+    const expected = std.mem.print(&buf, "{s}:{d}", .{ expected_host, port }) catch return false;
+    return std.ascii.eqlIgnoreCase(host_header, expected);
+}
 
 fn originEql(origin: []const u8, scheme: []const u8, host: []const u8, port: u16, buf: []u8) bool {
     const expected = std.mem.print(buf, "{s}://{s}:{d}", .{ scheme, host, port }) catch return false;
@@ -552,6 +582,23 @@ test "urls and origins follow the configured port" {
     try std.testing.expect(!web.originAllowed("http://127.0.0.1:1995"));
     try std.testing.expect(!web.originAllowed("https://127.0.0.1:3000"));
     try std.testing.expect(!web.originAllowed("http://evil.example:3000"));
+}
+
+test "host headers follow the configured bind, with loopback aliases" {
+    var web = WebServer{ .port = 3000 };
+    try std.testing.expect(web.hostAllowed("127.0.0.1:3000"));
+    try std.testing.expect(web.hostAllowed("localhost:3000"));
+    try std.testing.expect(web.hostAllowed("LOCALHOST:3000"));
+    try std.testing.expect(web.hostAllowed("[::1]:3000"));
+    try std.testing.expect(!web.hostAllowed("127.0.0.1:1995"));
+    try std.testing.expect(!web.hostAllowed("evil.example:3000"));
+    // No port names the scheme default, never the configured one.
+    try std.testing.expect(!web.hostAllowed("localhost"));
+
+    web.setHost("0.0.0.0");
+    try std.testing.expect(web.hostAllowed("0.0.0.0:3000"));
+    try std.testing.expect(!web.hostAllowed("localhost:3000"));
+    try std.testing.expect(!web.hostAllowed("127.0.0.1:3000"));
 }
 
 test "a non-loopback bind does not widen the origin allowlist" {

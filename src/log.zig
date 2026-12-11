@@ -245,15 +245,27 @@ fn redactHome(body: []u8) []const u8 {
 /// cannot forge a log record that reads as a host record. Callers end their
 /// format string with a newline, which this escapes to `\x0a`; `emit` then
 /// appends the record's own terminator.
+/// The C0 range alone is not enough: DEL and the C1 controls (U+0080..U+009F,
+/// CSI among them — raw or UTF-8-encoded) drive terminals the same way, and
+/// the Unicode bidi controls (U+061C, U+200E..U+200F, U+202A..U+202E,
+/// U+2066..U+2069) reorder the rendered record so a guest name can make the
+/// displayed path or value read as another one. Those code points are
+/// escaped too; a raw C1 byte that is not part of a valid UTF-8 sequence is
+/// escaped as well, while the continuation bytes of a printable character
+/// pass through.
 /// Each byte becomes at most `\xNN`, so a body of `n` bytes needs 4n of
 /// room and never truncates.
 fn neutralizeControlChars(src: []const u8, dst: []u8) []const u8 {
     std.debug.assert(src.len * 4 <= dst.len);
     // Most records contain no control byte at all; one vector scan proves
-    // it and the copy loop (a byte at a time) is skipped.
+    // it and the copy loop (a byte at a time) is skipped. The scan flags
+    // every byte that can start an escaped sequence: C0/C1/DEL bytes and
+    // the lead bytes of the UTF-8 forms of the bidi controls (0xD8 for
+    // U+061C, 0xE2 for the rest), so a record holding only a bidi control
+    // still takes the copy loop and the loop decides per code point.
     var has_control = false;
     for (src) |c| {
-        if (c < 0x20 and c != '\t') {
+        if ((c < 0x20 and c != '\t') or c == 0x7f or (c >= 0x80 and c <= 0x9f) or c == 0xd8 or c == 0xe2) {
             has_control = true;
             break;
         }
@@ -262,12 +274,53 @@ fn neutralizeControlChars(src: []const u8, dst: []u8) []const u8 {
         @memcpy(dst[0..src.len], src);
         return dst[0..src.len];
     }
+    const digits = "0123456789abcdef";
     var read: usize = 0;
     var write: usize = 0;
-    while (read < src.len) : (read += 1) {
+    while (read < src.len) {
         const c = src[read];
-        if (c < 0x20 and c != '\t') {
-            const digits = "0123456789abcdef";
+        if (c >= 0x80) {
+            // Decode one UTF-8 sequence when there is a valid one; an
+            // invalid or truncated sequence is handled byte by byte below,
+            // escaping a stray C1 byte and copying any other byte verbatim.
+            const seq_len = std.unicode.utf8ByteSequenceLength(c) catch 0;
+            if (seq_len > 1 and read + seq_len <= src.len) {
+                if (std.unicode.utf8Decode(src[read..][0..seq_len])) |cp| {
+                    if ((cp >= 0x80 and cp <= 0x9f) or cp == 0x061c or
+                        (cp >= 0x200e and cp <= 0x200f) or
+                        (cp >= 0x202a and cp <= 0x202e) or
+                        (cp >= 0x2066 and cp <= 0x2069))
+                    {
+                        for (src[read..][0..seq_len]) |b| {
+                            dst[write] = '\\';
+                            dst[write + 1] = 'x';
+                            dst[write + 2] = digits[b >> 4];
+                            dst[write + 3] = digits[b & 0xf];
+                            write += 4;
+                        }
+                        read += seq_len;
+                        continue;
+                    }
+                    @memcpy(dst[write..][0..seq_len], src[read..][0..seq_len]);
+                    write += seq_len;
+                    read += seq_len;
+                    continue;
+                } else |_| {}
+            }
+            if (c >= 0x80 and c <= 0x9f) {
+                dst[write] = '\\';
+                dst[write + 1] = 'x';
+                dst[write + 2] = digits[c >> 4];
+                dst[write + 3] = digits[c & 0xf];
+                write += 4;
+            } else {
+                dst[write] = c;
+                write += 1;
+            }
+            read += 1;
+            continue;
+        }
+        if ((c < 0x20 and c != '\t') or c == 0x7f) {
             dst[write] = '\\';
             dst[write + 1] = 'x';
             dst[write + 2] = digits[c >> 4];
@@ -277,6 +330,7 @@ fn neutralizeControlChars(src: []const u8, dst: []u8) []const u8 {
             dst[write] = c;
             write += 1;
         }
+        read += 1;
     }
     return dst[0..write];
 }
@@ -518,6 +572,19 @@ test "control characters from guest text cannot drive the terminal" {
         .{ "a\tb", "a\tb" },
         .{ "plain", "plain" },
         .{ "", "" },
+        // DEL and C1 controls, raw and UTF-8-encoded (U+009B CSI), drive
+        // terminals the same way ESC does.
+        .{ "a\x7fb", "a\\x7fb" },
+        .{ "a\x9bb", "a\\x9bb" },
+        .{ "a\u{009b}b", "a\\xc2\\x9bb" },
+        // Bidi controls reorder the rendered record; escape each byte of
+        // the UTF-8 form. A printable character sharing the lead byte
+        // (an em dash) passes through untouched.
+        .{ "a\u{202e}b", "a\\xe2\\x80\\xaeb" },
+        .{ "a\u{2066}b", "a\\xe2\\x81\\xa6b" },
+        .{ "a\u{061c}b", "a\\xd8\\x9cb" },
+        .{ "a\u{2014}b", "a\u{2014}b" },
+        .{ "a\u{00e9}b", "a\u{00e9}b" },
     };
     inline for (cases) |case| {
         var dst: [case[0].len * 4]u8 = undefined;

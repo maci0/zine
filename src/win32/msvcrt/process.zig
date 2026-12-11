@@ -789,7 +789,10 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
             // guest can set them with putenv, so forwarding one would hand it
             // the host's own settings. The child inherits the operator's
             // environment from the process it was forked out of.
-            if (std.mem.startsWith(u8, key, "ZINE_")) continue;
+            // Fold case like the guest-visible filter (getEnvValue): the
+            // child reads its block case-insensitively as a guest, so a
+            // differently-cased guest `ZINE_` name must not ride along.
+            if (std.ascii.startsWithIgnoreCase(key, "ZINE_")) continue;
             if (isHostLoaderVar(key)) continue;
             if (overrideShadows(override_snapshot, key)) continue;
             // Dropping the entry would hand the child an environment missing
@@ -803,7 +806,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         // See the inherited-environment loop: a guest-set ZINE_* variable
         // configures the child emulator, so it is not an environment variable
         // the child program may receive.
-        if (std.mem.startsWith(u8, v.key, "ZINE_")) continue;
+        if (std.ascii.startsWithIgnoreCase(v.key, "ZINE_")) continue;
         if (isHostLoaderVar(v.key)) continue;
         new_env_map.put(v.key, v.val) catch return -1;
     }

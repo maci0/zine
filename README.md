@@ -57,6 +57,19 @@ minor.
 
 #### Fixed
 - Multithreaded guests no longer corrupt shared stub state: MSVCRT errno is now per guest thread (one failure no longer overwrites another before it is read, matching kernel32 last-error), handle counters (service-manager, image-list, status-bar, deferred window-pos, D3D8 resource, find-dialog) advance atomically so two threads cannot be handed the same handle, SetCapture swaps the capture window atomically, fopen builds its name/mode on the stack instead of shared statics, and the MSVCRT static-buffer formatters (localtime/ctime/asctime/localtime64/_fullpath/_getcwd/clock) fill under a mutex so concurrent calls cannot interleave a torn date, time or path; Winsock captured host errno is atomic so a failing call reports its own WSA code. Documented static-buffer aliasing after return is unchanged, as in MSVCRT on Windows.
+- Log records now escape DEL, C1 controls (CSI included, raw or
+  UTF-8-encoded), and Unicode bidi controls in guest-controlled text,
+  not only C0 controls, so a guest file name or window title cannot
+  drive the terminal or reorder the rendered record.
+- Spawned child emulators no longer inherit any host loader variable:
+  the `CreateProcessA`/`_spawnvp` env filter drops the whole `LD_`/
+  `DYLD_` prefix (plus `GCONV_PATH`) instead of a fixed name list, so
+  an unlisted knob (`LD_PROFILE`, `LD_USE_LD_SO`, `DYLD_ROOT_PATH`)
+  cannot load a guest library into the child, and the `ZINE_` filter
+  folds case like the guest-visible one. WebSocket upgrades also
+  require a present `Host` header to name the bound host and port,
+  closing the DNS-rebinding shape where the name resolves to loopback
+  but is not loopback.
 - The D3D7 software rasterizer now reads guest vertices at their real
   layout sizes and writes colors in the framebuffer's BGRA order:
   D3DLVERTEX records step 40 bytes with diffuse at +28 (was a fixed
