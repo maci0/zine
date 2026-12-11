@@ -517,7 +517,8 @@ pub fn timeSetEvent(uDelay: u32, _: u32, fptc: usize, dwUser: usize, fuEvent: u3
 
     // Spawn timer thread (only on native — WASM is single-threaded)
     if (comptime platform.is_native) {
-        mm_timers[idx].thread = std.Thread.spawn(.{}, mmTimerThread, .{MmTimerCtx{ .idx = idx, .generation = generation }}) catch {
+        mm_timers[idx].thread = std.Thread.spawn(.{}, mmTimerThread, .{MmTimerCtx{ .idx = idx, .generation = generation }}) catch |err| {
+            @import("../../log.zig").err("WINMM: timeSetEvent: cannot spawn timer thread: {t}", .{err});
             mm_timers[idx].active.store(false, .release);
             return 0;
         };

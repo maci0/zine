@@ -1090,15 +1090,24 @@ pub fn stub_GetDateFormatA(Locale: u32, dwFlags: u32, lpDate: usize, lpFormat: u
             full_month_names[monthIndex(&st)],
             st.wDay,
             st.wYear,
-        }) catch return 0;
+        }) catch {
+            kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
+            return 0;
+        };
     } else if (dwFlags & 0x8 != 0) blk: {
         break :blk std.mem.print(&buf, "{s} {d:0>4}", .{
             full_month_names[monthIndex(&st)],
             st.wYear,
-        }) catch return 0;
+        }) catch {
+            kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
+            return 0;
+        };
     } else blk: {
         _ = lpFormat;
-        break :blk std.mem.print(&buf, "{d}/{d}/{d:0>4}", .{ st.wMonth, st.wDay, st.wYear }) catch return 0;
+        break :blk std.mem.print(&buf, "{d}/{d}/{d:0>4}", .{ st.wMonth, st.wDay, st.wYear }) catch {
+            kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
+            return 0;
+        };
     };
     return writeFormattedOut(lpDateStr, cchDate, formatted);
 }
@@ -1122,20 +1131,38 @@ pub fn stub_GetTimeFormatA(Locale: u32, dwFlags: u32, lpTime: usize, lpFormat: u
     var formatted: []const u8 = "";
     if (dwFlags & 0x1 != 0) { // TIME_NOMINUTESORSECONDS
         formatted = if (force24)
-            std.mem.print(&buf, "{d:0>2}", .{st.wHour}) catch return 0
+            std.mem.print(&buf, "{d:0>2}", .{st.wHour}) catch {
+                kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
+                return 0;
+            }
         else
-            std.mem.print(&buf, "{d}{s}", .{ hour12(st.wHour), ampmSuffix(&st, show_marker) }) catch return 0;
+            std.mem.print(&buf, "{d}{s}", .{ hour12(st.wHour), ampmSuffix(&st, show_marker) }) catch {
+                kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
+                return 0;
+            };
     } else if (dwFlags & 0x2 != 0) { // TIME_NOSECONDS
         formatted = if (force24)
-            std.mem.print(&buf, "{d:0>2}:{d:0>2}", .{ st.wHour, st.wMinute }) catch return 0
+            std.mem.print(&buf, "{d:0>2}:{d:0>2}", .{ st.wHour, st.wMinute }) catch {
+                kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
+                return 0;
+            }
         else
-            std.mem.print(&buf, "{d}:{d:0>2}{s}", .{ hour12(st.wHour), st.wMinute, ampmSuffix(&st, show_marker) }) catch return 0;
+            std.mem.print(&buf, "{d}:{d:0>2}{s}", .{ hour12(st.wHour), st.wMinute, ampmSuffix(&st, show_marker) }) catch {
+                kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
+                return 0;
+            };
     } else if (force24) {
-        formatted = std.mem.print(&buf, "{d:0>2}:{d:0>2}:{d:0>2}", .{ st.wHour, st.wMinute, st.wSecond }) catch return 0;
+        formatted = std.mem.print(&buf, "{d:0>2}:{d:0>2}:{d:0>2}", .{ st.wHour, st.wMinute, st.wSecond }) catch {
+            kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
+            return 0;
+        };
     } else {
         formatted = std.mem.print(&buf, "{d}:{d:0>2}:{d:0>2}{s}", .{
             hour12(st.wHour), st.wMinute, st.wSecond, ampmSuffix(&st, show_marker),
-        }) catch return 0;
+        }) catch {
+            kernel32_error.SetLastError(122); // ERROR_INSUFFICIENT_BUFFER
+            return 0;
+        };
     }
     return writeFormattedOut(lpTimeStr, cchTime, formatted);
 }

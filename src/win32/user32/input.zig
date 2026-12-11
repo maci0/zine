@@ -100,7 +100,8 @@ fn ensureTimerThread() void {
     // libc state via %fs, so temporarily restore the host TLS for the spawn.
     const platform = @import("../../platform.zig");
     const saved_fs = platform.useHostFs();
-    const thread = std.Thread.spawn(.{}, timerThread, .{}) catch {
+    const thread = std.Thread.spawn(.{}, timerThread, .{}) catch |err| {
+        @import("../../log.zig").err("USER32: SetTimer: cannot spawn WM_TIMER dispatcher thread: {t}", .{err});
         timer_thread_started.store(false, .release);
         platform.restoreFs(saved_fs);
         return;

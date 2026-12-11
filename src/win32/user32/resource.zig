@@ -382,7 +382,11 @@ fn loadBitmapFromPE(hInst: usize, lpBitmapName: usize) usize {
                 const w: u32 = @intCast(w64);
                 const h: u32 = @intCast(h64);
                 const bytes: usize = @intCast(total);
-                const buf = std.heap.page_allocator.alloc(u8, bytes) catch return 0;
+                const buf = std.heap.page_allocator.alloc(u8, bytes) catch |err| {
+                    @import("../../log.zig").err("USER32: LoadBitmap: cannot allocate {d} bytes for {d}x{d} resource: {t}", .{ bytes, w, h, err });
+                    @import("../kernel32/error.zig").SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+                    return 0;
+                };
                 @memset(buf, 0);
 
                 const palette_num_colors: u32 = if (hdr.biClrUsed > 0) hdr.biClrUsed else if (bitcount <= 8) @as(u32, 1) << @as(u5, @intCast(bitcount)) else 0;

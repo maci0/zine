@@ -251,14 +251,18 @@ pub fn CreateCompatibleBitmap(_: usize, cx: i32, cy: i32) callconv(w32cc.WINAPI)
         return 0;
     }
     const bytes: usize = @intCast(total);
-    const buf = std.heap.page_allocator.alloc(u8, bytes) catch return 0;
+    const buf = std.heap.page_allocator.alloc(u8, bytes) catch |err| {
+        log.err("GDI32: CreateCompatibleBitmap({d}x{d}): cannot allocate {d} bytes: {t}", .{ w, h, bytes, err });
+        kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    };
     @memset(buf, 0);
 
     // If the table is full the buffer would be unreachable forever, so
     // fail the call and release it instead of registering nothing.
     if (!state.registerDib(handle, @intFromPtr(buf.ptr), w, h, bitcount, bytes, true)) {
         std.heap.page_allocator.free(buf);
-        return 0;
+        return nullGdiObject("CreateCompatibleBitmap");
     }
     return handle;
 }
@@ -274,15 +278,23 @@ pub fn stub_CreateBitmap(nWidth: i32, nHeight: i32, _: u32, nBitCount: u32, lpBi
     // past `max_dib_bytes`; an untracked handle here made GetObjectA and
     // SelectObject treat a real bitmap as unknown.
     const total: u64 = state.dibRowStride(w, bpp) * h;
-    if (total > state.max_dib_bytes) return 0;
+    if (total > state.max_dib_bytes) {
+        log.err("GDI32: CreateBitmap({d}x{d} {d}bpp): {d} bytes past the {d}-byte cap", .{ w, h, bpp, total, state.max_dib_bytes });
+        kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    }
     const bytes: usize = @intCast(total);
-    const buf = std.heap.page_allocator.alloc(u8, bytes) catch return 0;
+    const buf = std.heap.page_allocator.alloc(u8, bytes) catch |err| {
+        log.err("GDI32: CreateBitmap({d}x{d} {d}bpp): cannot allocate {d} bytes: {t}", .{ w, h, bpp, bytes, err });
+        kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    };
     @memset(buf, 0);
     if (lpBits != 0) @memcpy(buf, @as([*]const u8, @ptrFromInt(lpBits))[0..buf.len]);
     const handle = state.nextHandle();
     if (!state.registerDib(handle, @intFromPtr(buf.ptr), w, h, bpp, bytes, true)) {
         std.heap.page_allocator.free(buf);
-        return 0;
+        return nullGdiObject("CreateBitmap");
     }
     return handle;
 }
