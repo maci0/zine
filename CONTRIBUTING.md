@@ -107,14 +107,16 @@ and `zig-pkg/` from a cache keyed on a digest of `build.zig`, `build.zig.zon`,
 `src/gui/web_asset_paths.zig` and `tests/requirements.txt` (plus the runner
 OS and image), which pins the toolchain and the dependency set. Both paths are content addressed, so a restored entry
 that no longer matches is recompiled rather than reused; a run that misses the
-cache pays the full build. A second cache, keyed on the pinned package
-version in the install step (`version=` line), holds `.apt-debs/`: the exact `libfltk1.3-dev`
-archive the job installed. The step names
+cache pays the full build. A second cache, keyed on every pinned package
+version in its install step (`version=` for `libfltk1.3-dev`,
+`shellcheck_version=` and `binutils_version=` for the gate tools), holds
+`.apt-debs/`: the exact archives the job installed. The step names
 `libfltk1.3-dev_1.3.8-6.1build2_amd64.deb` (the version ubuntu-24.04 shipped)
-and reinstalls the saved archive on a hit, so a mirror outage or a later
-archive rebuild cannot change the headers under one commit, and bumping the
-version misses that cache instead of reinstalling a stale archive. A miss
-still downloads that one version and records it for the next run.
+and reinstalls the saved archives on an exact hit, so a mirror outage or a
+later archive rebuild cannot change the headers or gate tools under one
+commit, and bumping any of the three versions misses that cache instead of
+reinstalling a stale set. A miss still downloads those versions (each
+SHA-512-verified in its install step) and records them for the next run.
 
 Tests that need more than Zig are opt-in and say so in the README: the MSVC
 integration suite (`tests/test_msvc_cli.sh`, needs MSVC 6.0 fixtures under

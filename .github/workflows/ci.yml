@@ -10,12 +10,23 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Only pull requests cancel: a push to main cancelling the previous main
+  # run can starve main of a completed run entirely under frequent pushes,
+  # leaving no green run at the tip to bisect from. PR runs still cancel
+  # superseded attempts so a stale head never burns the full gate budget.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   static-analysis:
-    # Pinned OS image: a moving tag changes the compiler, libc and linker
-    # under the build, so two runs of one commit are not comparable.
+    # ubuntu-24.04 is a floating alias (it advances to each new 24.04
+    # runner image), not a dated pin: a moving image changes the compiler,
+    # libc and linker under the build, so two runs of one commit days
+    # apart are not strictly comparable. The gate pins every tool version
+    # that decides a verdict (zig/node/python/shellcheck/binutils/FLTK
+    # headers, see tests/check.sh), which is what makes runs comparable;
+    # pinning a dated ubuntu-24.04-<date> image instead would break the
+    # job outright when GitHub retires that image. ubuntu-24.04 is also
+    # what the SHA-512 pins below were recorded against (noble indexes).
     runs-on: ubuntu-24.04
     # Builds default to safe, which is slower to compile than debug.
     timeout-minutes: 45
@@ -112,40 +123,53 @@ jobs:
             echo "key: \`${{ steps.cache-key.outputs.key }}\`"
             echo "exact hit: \`${{ steps.zig-cache.outputs.cache-hit }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
-      # The FLTK headers are the one system package the gate needs, and the
-      # key names the exact archive the install step below saves, so bumping
-      # that version misses this cache instead of reinstalling a stale .deb.
-      # The version is read from the install step's `version=` line, the one
-      # place it is written, so the cache key cannot keep naming the old
-      # .deb after a bump and restore it under the new install. Exactly one
-      # line may match: a second `version=<digit>` line anywhere earlier in
-      # this file would otherwise be taken as the .deb version and the key
-      # would name an archive the install step never saves.
-      - id: fltk-version
+      # The pinned system packages all land in .apt-debs/: the FLTK headers
+      # below and the shellcheck/binutils gate tools, whose install step
+      # runs later in this job. The cache key names every pinned version
+      # that decides what that directory should hold, so bumping any one
+      # of them misses this cache instead of restoring a stale set: with
+      # only the FLTK version in the key, a shellcheck/binutils bump would
+      # restore the old archives under the unchanged key, download the new
+      # ones every run, and never save them (actions/cache cannot
+      # overwrite an existing key), while looking like a hit.
+      # Each version is read from its own install step's `<name>_version=`
+      # (or `version=`) line, the one place it is written, so the key
+      # cannot keep naming the old .deb after a bump. Each read requires
+      # exactly one matching line: a second matching line anywhere in
+      # this file would otherwise be taken as the pinned version.
+      - id: apt-debs-version
         shell: bash
         run: |
           set -euo pipefail
-          versions=$(sed -n 's/^ *version=\([0-9][^ ]*\).*/\1/p' .github/workflows/ci.yml)
-          version=$(printf '%s\n' "$versions" | head -n 1)
-          if [[ -z "$version" || $(printf '%s\n' "$versions" | grep -c .) -ne 1 ]]; then
-            echo "expected exactly one pinned libfltk1.3-dev version= line in this workflow, found: $versions" >&2
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - id: fltk-cache
+          read_one() {
+            local pattern="$1" label="$2"
+            local matches
+            matches=$(sed -n "s/^ *${pattern}=\([0-9][^ ]*\).*/\1/p" .github/workflows/ci.yml)
+            if [[ -z "$matches" || $(printf '%s\n' "$matches" | grep -c .) -ne 1 ]]; then
+              echo "expected exactly one pinned $label version line in this workflow, found: $matches" >&2
+              exit 1
+            fi
+            printf '%s\n' "$matches"
+          }
+          {
+            echo "fltk=$(read_one version 'libfltk1.3-dev')"
+            echo "shellcheck=$(read_one shellcheck_version shellcheck)"
+            echo "binutils=$(read_one binutils_version binutils)"
+          } >> "$GITHUB_OUTPUT"
+      - id: apt-debs-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .apt-debs
-          key: fltk-${{ runner.os }}-libfltk1.3-dev_${{ steps.fltk-version.outputs.version }}
-      # Same reporting as the build cache: a miss here is the install step's
-      # apt download, and the log should say which happened.
-      - name: Report FLTK cache outcome
+          key: apt-debs-${{ runner.os }}-libfltk1.3-dev_${{ steps.apt-debs-version.outputs.fltk }}-shellcheck_${{ steps.apt-debs-version.outputs.shellcheck }}-binutils_${{ steps.apt-debs-version.outputs.binutils }}
+      # Same reporting as the build cache: a miss here is the install
+      # steps' apt downloads, and the log should say which happened.
+      - name: Report apt-debs cache outcome
         run: |
           set -euo pipefail
-          if [[ "${{ steps.fltk-cache.outputs.cache-hit }}" == "true" ]]; then
-            echo "fltk cache: exact hit; the pinned .deb is reused"
+          if [[ "${{ steps.apt-debs-cache.outputs.cache-hit }}" == "true" ]]; then
+            echo "apt-debs cache: exact hit; the pinned .debs are reused"
           else
-            echo "fltk cache: miss; the install step below downloads the pinned .deb"
+            echo "apt-debs cache: miss; the install steps below download the pinned .debs"
           fi
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:

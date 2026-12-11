@@ -29,9 +29,23 @@ done
 # accepts connections, so no fixed display can collide with a running one.
 mkdir -p .scratch
 display_file=$(mktemp .scratch/xvfb-display.XXXXXX)
+# Arm cleanup before starting Xvfb: a signal landing between the
+# background launch and the trap line would orphan the server on a
+# private display. Cleanup reaps the child (kill, then wait) instead
+# of only signalling it, so the EXIT path cannot leave a zombie or a
+# still-running Xvfb holding a lock the next run collides with.
+xvfb_pid=''
+cleanup_xvfb() {
+    trap - EXIT INT TERM
+    if [[ -n "$xvfb_pid" ]]; then
+        kill "$xvfb_pid" 2>/dev/null || true
+        wait "$xvfb_pid" 2>/dev/null || true
+    fi
+    rm -f "$display_file"
+}
+trap cleanup_xvfb EXIT INT TERM
 Xvfb -displayfd 3 -nolisten tcp 3>"$display_file" 2>/dev/null &
 xvfb_pid=$!
-trap 'kill "$xvfb_pid" 2>/dev/null; rm -f "$display_file"' EXIT
 for _ in $(seq 100); do
     [[ -s "$display_file" ]] && break
     kill -0 "$xvfb_pid" 2>/dev/null || { printf 'fixture_check: Xvfb exited at startup\n' >&2; exit 1; }
