@@ -452,8 +452,8 @@ const full_mon_names = [_][]const u8{ "January", "February", "March", "April", "
 fn weekNumber(tm: *const Tm, sunday_start: bool) i64 {
     const jan1_days = civil_time.daysFromCivil(@as(i64, tm.tm_year) + 1900, 1, 1);
     const jan1_wday: i64 = @mod(jan1_days + 4, 7); // 0 = Sunday
-    const start: i64 = if (sunday_start) 0 else 1;
-    const first: i64 = @mod(start - jan1_wday, 7);
+    const start_wday: i64 = if (sunday_start) 0 else 1; // 0 = Sunday, 1 = Monday
+    const first: i64 = @mod(start_wday - jan1_wday, 7); // yday of first start weekday
     if (tm.tm_yday < first) return 0;
     return @divFloor(tm.tm_yday - first, 7) + 1;
 }
@@ -464,6 +464,9 @@ fn weekNumber(tm: *const Tm, sunday_start: bool) i64 {
 /// @mod/@max to u32 -- the same form ctime/asctime already use.
 fn pad2(v: i64) u32 {
     return @intCast(@mod(v, 100));
+}
+fn pad3(v: anytype) u32 {
+    return @intCast(@max(v, 0));
 }
 
 fn appendStr(out: []u8, pos: *usize, s: []const u8) bool {
@@ -550,7 +553,7 @@ pub fn strftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) ca
                 break :blk s;
             },
             'j' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>3}", .{@as(u32, @intCast(@max(tm.tm_yday + 1, 0)))}) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>3}", .{pad3(tm.tm_yday + 1)}) catch break :blk null;
                 break :blk s;
             },
             'm' => blk: {
