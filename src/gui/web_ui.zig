@@ -2617,6 +2617,25 @@ test "precompressed assets stay inside their transfer budget" {
     try std.testing.expect(total <= budget_total);
 }
 
+// The deferred dialog chunk must not be fetched before first use. The
+// document preloads the deferred scripts it needs before interactive
+// (van, app, watchdog); `dialogs.css` is not one of them, so a preload
+// for it would transfer its bytes on every visit whether or not a guest
+// ever opens a common dialog. `app.js` appends it on first use instead.
+// The digested form is rewritten by the build, so the check is over the
+// served document: neither its plain nor its digested name may appear
+// as a preload target there. The script, which appends the stylesheet,
+// is the one place either name belongs.
+test "the document does not preload the deferred dialog stylesheet" {
+    const assets = @import("web_assets");
+    const doc = assets.index_html;
+    try std.testing.expect(std.mem.find(u8, doc, "rel=\"preload\" as=\"style\" href=\"/dialogs.css\"") == null);
+    const digest = @field(assets, "dialogs.css_digest");
+    const url = try std.testing.allocator.print("/dialogs-{s}.css", .{std.fmt.bytesToHex(digest, .lower)});
+    defer std.testing.allocator.free(url);
+    try std.testing.expect(std.mem.find(u8, doc, url) == null);
+}
+
 test "static asset encoding negotiation preserves identity and edited files" {
     const cases = [_]struct { encoding: []const u8, gzip: bool }{
         .{ .encoding = "", .gzip = false },
