@@ -1236,7 +1236,7 @@ hardening() {
 # (each is its own slow door; the gate already builds zine elsewhere,
 # and modes 3-8 verdicts rest on the same run() this step exercises).
 #
-# Three verdicts, each against a constructed wrong run:
+# Five verdicts, each against a constructed wrong run:
 #   1. unchanged host binary twice (A/A): accepted, and the A/A line
 #      says the pair agreed. Mode 2's 32-bit binary cannot build
 #      everywhere, so only mode 1 must appear; a missing 32-bit
@@ -1249,6 +1249,15 @@ hardening() {
 #      the guest budget its rates claim (a doubled sample in the only
 #      form exact on any machine): refused as INCONCLUSIVE — exit 1
 #      and an INCONCLUSIVE line, no success banner.
+#   4. a stateful binary whose second A/A run prints rates 1000x the
+#      first (a planted spread past the noise floor): the pair must
+#      be INCONCLUSIVE, not "agree within 2x". This is the verdict
+#      aa_within() exists for; case 1 alone cannot tell a working
+#      comparison from one that never compares.
+#   5. a binary printing zero rates that take the full wall budget:
+#      two identical zero runs must not read as A/A agreement -- a
+#      printed 0 is a run that did no counted work, not a stable
+#      measurement.
 # The scratch binaries are built here and handed to benchmark.sh by
 # path; benchmark.sh preserves supplied binaries, so the prebuilt
 # ranks are exactly what its run() judges.
@@ -1320,6 +1329,43 @@ check_bench() {
     elif ! grep -qF 'INCONCLUSIVE:' "$scratch/slow.log"; then
         printf 'check_bench: doubled-budget run refused but not named INCONCLUSIVE; log follows\n' >&2
         cat "$scratch/slow.log" >&2
+        status=1
+    fi
+    # 4. Stateful binary: first A/A run prints 100, the identical
+    # second run prints 100000. It sleeps past the 800 ms wall floor
+    # (4 x 200 ms guest) so only the A/A comparison can refuse it.
+    # The invocation counter lives in the scratch dir, which
+    # benchmark.sh's cleanup never removes (it unlinks named files).
+    # shellcheck disable=SC2016  # the $c/$n text goes into the fake binary verbatim, expanded only when it runs
+    printf '#!/bin/sh\nc="%s/stateful-count"\nn=0\n[ -f "$c" ] && n=$(cat "$c")\nn=$((n + 1))\necho "$n" > "$c"\nsleep 1\nif [ "$n" = "1" ]; then r=100; else r=100000; fi\nprintf "1. Integer Arithmetic... %%s Kops/s benchgate\\n2. Memory Bandwidth...   %%s MB/s benchgate\\n3. String Operations...  %%s Kops/s benchgate\\n4. Sieve (primes)...     %%s iterations/sec benchgate\\n" "$r" "$r" "$r" "$r"\n' "$scratch" > "$scratch/stateful64"
+    chmod +x "$scratch/stateful64"
+    printf 'check_bench: A/A pair spread 1000x must be inconclusive\n'
+    if env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/stateful64" \
+        ZINE_BENCH_DIR="$scratch/spread" bash tests/benchmark.sh >"$scratch/spread.log" 2>&1; then
+        printf 'check_bench: 1000x-spread A/A pair was accepted; log follows\n' >&2
+        cat "$scratch/spread.log" >&2
+        status=1
+    elif ! grep -qF 'A/A identical runs spread beyond 2x' "$scratch/spread.log"; then
+        printf 'check_bench: 1000x-spread A/A pair refused but not named as a spread; log follows\n' >&2
+        cat "$scratch/spread.log" >&2
+        status=1
+    fi
+    # 5. Zero rates at full wall budget: identical zero runs are not
+    # agreement. Sleep clears the wall floor so only the zero check
+    # in aa_within() can refuse the pair.
+    printf '#!/bin/sh\nsleep 1\nprintf "1. Integer Arithmetic... 0 Kops/s benchgate\\n2. Memory Bandwidth...   0 MB/s benchgate\\n3. String Operations...  0 Kops/s benchgate\\n4. Sieve (primes)...     0 iterations/sec benchgate\\n"\n' > "$scratch/zero64"
+    chmod +x "$scratch/zero64"
+    printf 'check_bench: zero-rate A/A pair must be inconclusive\n'
+    if env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/zero64" \
+        ZINE_BENCH_DIR="$scratch/zero" bash tests/benchmark.sh >"$scratch/zero.log" 2>&1; then
+        printf 'check_bench: zero-rate A/A pair was accepted; log follows\n' >&2
+        cat "$scratch/zero.log" >&2
+        status=1
+    elif ! grep -qF 'INCONCLUSIVE:' "$scratch/zero.log"; then
+        printf 'check_bench: zero-rate A/A pair refused but not named INCONCLUSIVE; log follows\n' >&2
+        cat "$scratch/zero.log" >&2
         status=1
     fi
     rm -rf "$scratch"

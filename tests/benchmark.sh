@@ -388,18 +388,31 @@ extract_rates() {
 # every rate. The factor is deliberately gross: it catches a machine
 # or workload whose numbers move by multiples between back-to-back
 # identical runs, not ordinary jitter, and it is the only noise
-# floor this script measures.
+# floor this script measures. A zero rate is no measurement either:
+# the guest divides its op count by the elapsed budget, so a printed
+# 0 means the batch that should have filled the budget ran no work
+# (or the count overflowed it), and two zero runs "agreeing" within
+# 2x proved nothing. Both files are handed to awk separately: the
+# NR == FNR first-file idiom only fires across two input files, so
+# concatenating the rates into one stream left every record in the
+# "first file" branch and the comparison never ran (a 100x spread
+# read back as agreement).
 aa_within() {
-    local rates_a rates_b
-    rates_a=$(extract_rates "$1")
-    rates_b=$(extract_rates "$2")
-    printf '%s\n%s\n' "$rates_a" "$rates_b" | awk '
-        NR == FNR { if (FNR <= 4) a[FNR] = $1; next }
-        FNR <= 4 {
-            if (a[FNR] <= 0 || $1 <= 0) bad = 1
-            else { r = $1 / a[FNR]; if (r < 0.5 || r > 2.0) bad = 1 }
-        }
-        END { exit bad }'
+    local -a ra=() rb=()
+    local num
+    while IFS= read -r num; do ra+=("$num"); done < <(extract_rates "$1")
+    while IFS= read -r num; do rb+=("$num"); done < <(extract_rates "$2")
+    if (( ${#ra[@]} != 4 || ${#rb[@]} != 4 )); then
+        return 1
+    fi
+    local i
+    for i in 0 1 2 3; do
+        # Integer form of 0.5 <= rb/ra <= 2.0, no float needed.
+        if (( ra[i] <= 0 || rb[i] <= 0 || rb[i] * 2 < ra[i] || ra[i] * 2 < rb[i] )); then
+            return 1
+        fi
+    done
+    return 0
 }
 
 # run_aa <limit> <reason> <guest_ms> <binaries...> -- <command...> — run the identical

@@ -37,6 +37,17 @@ static double elapsed_sec(void) { return (double)(clock() - bench_start) / CLOCK
    it is still the wrong denominator. */
 static double bench_elapsed;
 
+/* Observable sink for the timed loops' results. The sink must keep
+   every batch live at -O2 without being counted as work done: it
+   used to be folded into the returned op count masked to 255,
+   which inflated the printed rate by up to 255 phantom ops --
+   negligible at native speed, but on the 100 ms interpreter PE the
+   sieve runs only ~40 iterations, so the phantom count overstated
+   its rate by over 10%. A volatile file-scope accumulator is an
+   observable use the compiler cannot delete or fold, and it stays
+   out of `iters`, so the rate is exactly ops/elapsed. */
+static volatile long bench_sink;
+
 static long bench_integer(void) {
     long iters = 0; int a = 13, b = 7, c = 31, d = 0;
     start_timer();
@@ -47,9 +58,10 @@ static long bench_integer(void) {
         } iters += 20000;
     }
     bench_elapsed = elapsed_sec();
-    /* Result sink: without it -O2 deletes the batch (a..d dead) and
-       test 1 times only clock(). Bounded so the rate cannot wrap. */
-    return iters + ((a ^ b ^ c ^ d) & 255);
+    /* Result sink (see bench_sink): without an observable use -O2
+       deletes the batch (a..d dead) and test 1 times only clock(). */
+    bench_sink = (long)(a ^ b ^ c ^ d);
+    return iters;
 }
 static long bench_memory(void) {
     long iters = 0; char *buf = (char*)malloc(1024*1024);
@@ -70,7 +82,8 @@ static long bench_memory(void) {
     { long sink = batch_sink; int j;
       for (j = 0; j < 512; j++) sink += (unsigned char)buf[512*1024 + j];
       for (j = 0; j < 4096; j += 64) sink += (unsigned char)buf[j];
-      free(buf); return iters + (sink & 255); }
+      bench_sink = sink;
+      free(buf); return iters; }
 }
 static long bench_string(void) {
     long iters = 0; char a[256], b[256];
@@ -98,7 +111,8 @@ static long bench_string(void) {
         int j; long sink = batch_sink;
         for (j = 0; a[j]; j++) sink += (unsigned char)a[j];
         for (j = 0; b[j]; j++) sink += (unsigned char)b[j];
-        return iters + (sink & 255);
+        bench_sink = sink;
+        return iters;
     }
 }
 static long bench_sieve(void) {
@@ -110,19 +124,27 @@ static long bench_sieve(void) {
         iters++;
     }
     bench_elapsed = elapsed_sec();
-    /* Result sink: the final sieve state was unread, so the last
-       iteration was dead. Count surviving flags once, outside. */
+    /* Result sink (see bench_sink): the final sieve state was
+       unread, so the last iteration was dead. Count surviving
+       flags once, outside the timed loop. */
     {
         int i; long sink = 0;
         for (i = 0; i < 8192; i++) sink += flags[i];
-        return iters + (sink & 255);
+        bench_sink = sink;
+        return iters;
     }
 }
 static int refuse_if_frozen(void) {
     /* A non-positive elapsed means the clock never advanced: refuse
        (no rate for this test, non-zero exit) rather than dividing by
        zero and printing inf/undefined rates for work that did not run. */
-    if (bench_elapsed > 0) return 0;
+    if (bench_elapsed > 0) {
+        /* Read the sink so its volatile writes stay observable end
+           to end; the value itself decides nothing. */
+        volatile long sink_read = bench_sink;
+        (void)sink_read;
+        return 0;
+    }
     printf("REFUSED: non-positive elapsed (clock did not advance); no rate measured\n");
     return 1;
 }
