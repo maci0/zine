@@ -7,7 +7,7 @@
 
 const std = @import("std");
 const runtime = @import("../runtime.zig");
-const json_escape = @import("json_escape.zig");
+const json_escape = @import("../json_escape.zig");
 const pe_icon = @import("pe_icon.zig");
 
 /// Builds the `desktop_icons` message for the current Desktop directory.

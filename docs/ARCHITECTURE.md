@@ -465,6 +465,7 @@ zine/
 │   ├── profiler.zig         # Profiling (EIP heat map, opcodes, stubs)
 │   ├── version.zig          # Single source of truth for version string
 │   ├── teb_layout.zig       # Dependency-free TEB/PEB/TIB layouts and TEB globals
+│   ├── json_escape.zig      # JSON string escaping shared by gui/win32/loader (src-level leaf below renderer)
 │   ├── calling_convention.zig # WINAPI alias + recorded-convention derivation (loader/x86/win32 leaf)
 │   ├── platform/
 │   │   ├── native.zig       # Linux-specific implementation
@@ -546,7 +547,6 @@ zine/
 │   │   ├── pe_icon.zig      # Raw-bytes PE icon extraction for the desktop (fuzzable)
 │   │   ├── web_ui.zig       # WebSocket server & HTTP file serving
 │   │   ├── web_asset_paths.zig # The embedded-and-precompressed asset list
-│   │   ├── json_escape.zig  # JSON string escaping for GUI messages (leaf below renderer)
 │   │   ├── fltk_ui.zig      # FLTK native GUI backend
 │   │   ├── fltk_bridge.h/.cpp # C/C++ bridge to FLTK 1.3 widgets
 │   │   ├── app.js           # Frontend JavaScript

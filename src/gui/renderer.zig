@@ -10,7 +10,7 @@ const path_utils = @import("../path_utils.zig");
 const web_ui = @import("web_ui.zig");
 const fltk_ui = @import("fltk_ui.zig");
 const desktop_icons = @import("desktop_icons.zig");
-const json_escape_mod = @import("json_escape.zig");
+const json_escape_mod = @import("../json_escape.zig");
 const log = @import("../log.zig");
 const text_utils = @import("../text_utils.zig");
 

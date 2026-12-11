@@ -1,10 +1,14 @@
-//! JSON string escaping for GUI messages.
+//! JSON string escaping shared by every layer that builds frames for
+//! the web UI: the renderer and desktop-icon listing in `gui/`, the
+//! USER32/COMDLG32 stubs in `win32/`, and (via `writeJsonString` in
+//! `loader/json_utils.zig`, which keeps its own `\uXXXX` spelling) the
+//! PE resource parsers.
 //!
-//! Lives below `renderer.zig` so leaf modules (the desktop icon listing)
-//! can escape names without importing the backend dispatcher, which
-//! imports them: that edge would close a cycle
-//! (renderer -> desktop_icons -> renderer). Renderer re-exports both
-//! functions for its many existing callers.
+//! Lives at `src/` level, below all of those, so leaf modules (the
+//! desktop icon listing) can escape names without importing the
+//! backend dispatcher `gui/renderer.zig`, which imports them: that
+//! edge would close a cycle (renderer -> desktop_icons -> renderer).
+//! Renderer re-exports both functions for its many existing callers.
 
 const std = @import("std");
 

@@ -5,6 +5,7 @@ const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const user32 = @import("state.zig");
 const w32cc = @import("../../calling_convention.zig");
+const json_escape = @import("../../json_escape.zig");
 /// Guards the popup-menu table, item-state table, and handle counter in
 /// this module: guest threads may call menu APIs concurrently, and each is
 /// check-then-insert on its count or a read-modify-write counter.
@@ -335,95 +336,13 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
 }
 
 /// JSON-escapes guest menu text into `out`, returning bytes written.
-/// CR is dropped (resource text uses LF for line breaks); other control
-/// bytes take the \u00XX form so a raw byte cannot make the whole
-/// show_context_menu frame unparseable - same rule as loader/json_utils.zig.
-/// High bytes are validated as UTF-8 like gui/json_escape.zig: a valid
-/// sequence passes through whole, an invalid byte takes the \uFFFD escape,
-/// because the stored text can end mid-character (the fixed-size stores
-/// above cut on a code point boundary, but a CP1252-sourced byte that was
-/// never UTF-8 still lands here) and raw invalid bytes would make the
-/// whole frame unparseable.
+/// Thin wrapper on the shared fixed-buffer escaper in `json_escape.zig`
+/// so menu text cannot drift from the escapers the renderer and the fuzz
+/// harness pin (CR dropped, controls escaped, invalid UTF-8 -> U+FFFD --
+/// menu stores are fixed-size and can end mid-character, and CP1252 bytes
+/// reach here without ever becoming UTF-8).
 fn escapeMenuText(text: []const u8, out: []u8) usize {
-    var n: usize = 0;
-    var i: usize = 0;
-    while (i < text.len) {
-        const c = text[i];
-        i += 1;
-        switch (c) {
-            '"' => {
-                if (n + 2 <= out.len) {
-                    out[n] = '\\';
-                    out[n + 1] = '"';
-                    n += 2;
-                }
-            },
-            '\\' => {
-                if (n + 2 <= out.len) {
-                    out[n] = '\\';
-                    out[n + 1] = '\\';
-                    n += 2;
-                }
-            },
-            '\n' => {
-                if (n + 2 <= out.len) {
-                    out[n] = '\\';
-                    out[n + 1] = 'n';
-                    n += 2;
-                }
-            },
-            '\r' => {},
-            '\t' => {
-                if (n + 2 <= out.len) {
-                    out[n] = '\\';
-                    out[n + 1] = 't';
-                    n += 2;
-                }
-            },
-            0x00...0x08, 0x0b, 0x0c, 0x0e...0x1f => {
-                if (n + 6 <= out.len) {
-                    const hex = "0123456789abcdef";
-                    out[n] = '\\';
-                    out[n + 1] = 'u';
-                    out[n + 2] = '0';
-                    out[n + 3] = '0';
-                    out[n + 4] = hex[c >> 4];
-                    out[n + 5] = hex[c & 0xf];
-                    n += 6;
-                }
-            },
-            else => {
-                if (c < 0x80) {
-                    if (n < out.len) {
-                        out[n] = c;
-                        n += 1;
-                    }
-                } else {
-                    // One whole UTF-8 sequence, or \uFFFD for this byte.
-                    const seq_len = std.unicode.utf8ByteSequenceLength(c) catch 0;
-                    var width: usize = 1;
-                    var valid = false;
-                    if (seq_len > 1 and i - 1 + seq_len <= text.len) {
-                        if (std.unicode.utf8Decode(text[i - 1 .. i - 1 + seq_len])) |_| {
-                            valid = true;
-                            width = seq_len;
-                        } else |_| {}
-                    }
-                    if (valid) {
-                        if (n + width <= out.len) {
-                            @memcpy(out[n..][0..width], text[i - 1 .. i - 1 + width]);
-                            n += width;
-                        }
-                    } else if (n + 6 <= out.len) {
-                        @memcpy(out[n..][0..6], "\\uFFFD");
-                        n += 6;
-                    }
-                    i += width - 1;
-                }
-            },
-        }
-    }
-    return n;
+    return json_escape.jsonEscape(text, out);
 }
 
 // Menu item state tracking: key = (hMenu, uId), value = MF_* flags
@@ -790,7 +709,9 @@ test "escapeMenuText replaces invalid UTF-8 bytes instead of emitting them raw" 
     // frame unparseable by the client. Valid text passes through whole.
     var out: [64]u8 = undefined;
     const n = escapeMenuText("caf\xe9 \u{00e9}\xc3", &out);
-    try std.testing.expectEqualStrings("caf\\uFFFD \u{00e9}\\uFFFD", out[0..n]);
+    // Shared escaper spells invalid bytes as raw U+FFFD (not \uFFFD);
+    // decoded value below is the contract, spelling follows json_escape.
+    try std.testing.expectEqualStrings("caf\u{FFFD} \u{00e9}\u{FFFD}", out[0..n]);
     const wrapped = try std.testing.allocator.print("\"{s}\"", .{out[0..n]});
     defer std.testing.allocator.free(wrapped);
     var parsed = try std.json.parseFromSlice([]const u8, std.testing.allocator, wrapped, .{});

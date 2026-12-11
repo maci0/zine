@@ -276,7 +276,7 @@ test "fuzz: json_escape seeds and mutations hold the escape contract" {
 }
 
 test "json_escape: the injection seed escapes shut" {
-    const je = @import("../gui/json_escape.zig");
+    const je = @import("../json_escape.zig");
     var buf: [64]u8 = undefined;
     const n = je.jsonEscape(json_escape_fuzz.seeds[1], &buf);
     try std.testing.expectEqual(@as(u8, '\\'), buf[2]);
