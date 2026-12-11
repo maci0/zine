@@ -3177,6 +3177,11 @@ test "GetEnvironmentVariableW widens CP1252 bytes, not C1 controls" {
     const cached = shared.cacheEnv(&acc_name, "v").?;
     const upper_name: [5]u8 = .{ 'c', 'a', 'f', 0xC9, 0 };
     try std.testing.expectEqual(@intFromPtr(cached), @intFromPtr(shared.cachedEnv(&upper_name).?));
+    // Re-caching same name+value (retry / racing threads) returns same pointer, no second slot.
+    const slots_before = shared.saveEnvCacheForTest().len;
+    const again = shared.cacheEnv(&upper_name, "v").?;
+    try std.testing.expectEqual(@intFromPtr(cached), @intFromPtr(again));
+    try std.testing.expectEqual(slots_before, shared.saveEnvCacheForTest().len);
     shared.invalidateEnvCache(&upper_name);
     try std.testing.expect(shared.cachedEnv(&acc_name) == null);
 }
