@@ -204,13 +204,16 @@ pub fn loadStringFromImage(image: []const u8, uID: u32, out_buf: [*]u8, max_len:
         i += 1;
         var cp: u21 = unit;
         if (unit >= 0xD800 and unit < 0xDC00) {
+            // High surrogate: only a following low surrogate completes the
+            // pair; a trailing or mismatched high surrogate is one U+FFFD.
+            cp = 0xFFFD;
             if (i < want) {
                 const lo = std.mem.readInt(u16, image[s.off + i * 2 ..][0..2], .little);
                 if (lo >= 0xDC00 and lo < 0xE000) {
                     cp = 0x10000 + ((@as(u21, unit) - 0xD800) << 10) + (@as(u21, lo) - 0xDC00);
                     i += 1;
-                } else cp = 0xFFFD;
-            } else cp = 0xFFFD;
+                }
+            }
         } else if (unit >= 0xDC00 and unit < 0xE000) {
             cp = 0xFFFD;
         }
