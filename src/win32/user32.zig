@@ -685,11 +685,6 @@ pub fn snapshotWindowInfo(hwnd: usize) ?WindowInfo {
     return entry.*;
 }
 
-/// Alias for `snapshotWindowInfo`.
-pub fn copyWindowInfo(hwnd: usize) ?WindowInfo {
-    return snapshotWindowInfo(hwnd);
-}
-
 /// Value copies of every entry, in table order. The sanctioned walk for a
 /// caller sweeping the whole table: the caller copies under the lock, then
 /// acts on the copies after releasing it, so a guest callback during the
@@ -700,17 +695,6 @@ pub fn snapshotAllWindowInfo() struct { entries: [MAX_WINDOWS]WindowInfo, count:
     defer window_info_mutex.unlock();
     const out: [MAX_WINDOWS]WindowInfo = window_info_table;
     return .{ .entries = out, .count = window_info_count };
-}
-
-/// Snapshot of every live window-info entry into `out`, copied under the lock
-/// for scans that cannot hold it across guest-code calls (paint dispatch,
-/// descendant collection in DestroyWindow).
-pub fn snapshotWindowInfos(out: []WindowInfo) []WindowInfo {
-    window_info_mutex.lock();
-    defer window_info_mutex.unlock();
-    const n = @min(window_info_count, out.len);
-    @memcpy(out[0..n], window_info_table[0..n]);
-    return out[0..n];
 }
 
 /// Lookup without allocating: a read-only probe must not consume one of the
@@ -771,13 +755,6 @@ pub fn updateWindowInfo(hwnd: usize, comptime field: std.meta.FieldEnum(WindowIn
     defer window_info_mutex.unlock();
     const info = getWindowInfoLocked(hwnd) orelse return;
     @field(info, @tagName(field)) = value;
-}
-
-/// `getWindowInfoLocked` alias for callers updating several fields in one
-/// critical section they already hold `window_info_mutex` for. The
-/// returned pointer is valid only while that lock is held.
-pub fn getWindowInfoLockedForUpdate(hwnd: usize) ?*WindowInfo {
-    return getWindowInfoLocked(hwnd);
 }
 
 fn FieldType(comptime field: std.meta.FieldEnum(WindowInfo)) type {
@@ -860,12 +837,6 @@ pub fn getHwndText(hwnd: usize) []const u8 {
         if (e.hwnd == hwnd) return e.text[0..e.len];
     }
     return "";
-}
-
-/// Alias for `copyHwndText` (byte-slice return) for callers that read past
-/// the lock. Zig has one slice type, so this delegates.
-pub fn copyHwndTextOut(hwnd: usize, out: []u8) []u8 {
-    return copyHwndText(hwnd, out);
 }
 
 /// Drops a destroyed window's text entry so the 64-slot store doesn't fill

@@ -803,15 +803,6 @@ fn controlClassOf(hwnd: usize) ?[]const u8 {
     return null;
 }
 
-/// Alias under the copy-out name: the borrowed slice from `controlClassOf`
-/// points into the table a concurrent `releaseControlState` swap-remove
-/// overwrites, so callers that compare past a guest call (or a renderer
-/// callback on another thread) take this form instead. Zig has one slice
-/// type, so this delegates.
-fn copyControlClassOut(hwnd: usize, out: []u8) ?[]u8 {
-    return copyControlClass(hwnd, out);
-}
-
 /// Recorded class name for `hwnd`, for peer modules (GetClassName) that
 /// must report the same class SendMessage dispatched on.
 pub fn getControlClass(hwnd: usize) ?[]const u8 {
@@ -1083,21 +1074,6 @@ pub fn copyListBoxSelectedText(hwnd: usize, buf: []u8) []const u8 {
     const n = @min(item.len, buf.len);
     @memcpy(buf[0..n], item[0..n]);
     return buf[0..n];
-}
-
-/// Text of the currently selected ListBox/ComboBox item, if any.
-pub fn listBoxSelectedText(hwnd: usize) []const u8 {
-    listbox_mutex.lock();
-    defer listbox_mutex.unlock();
-    const st = blk: {
-        for (listbox_states[0..listbox_state_count]) |*s| {
-            if (s.hwnd == hwnd) break :blk s;
-        }
-        break :blk null;
-    } orelse return "";
-    if (st.cursor < 0 or st.cursor >= @as(i32, @intCast(st.count))) return "";
-    const idx: usize = @intCast(st.cursor);
-    return st.items[idx][0..st.item_lens[idx]];
 }
 
 /// Copy-out variant of `getControlText`: every branch fills `buf`, so the
