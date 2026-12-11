@@ -194,7 +194,9 @@ BOLD='\033[1m'
 NC='\033[0m'
 
 header() { echo -e "\n${BOLD}${CYAN}=== $1 ===${NC}"; }
-skip()   { echo -e "${YELLOW}  SKIPPED: $1${NC}"; }
+# SKIPPED_MODES is declared with the other counters below; skip() is
+# defined before them only so the function exists for every caller.
+skip()   { echo -e "${YELLOW}  SKIPPED: $1${NC}"; SKIPPED_MODES=$((SKIPPED_MODES + 1)); }
 fail()   { echo -e "${RED}  FAILED: $1${NC}"; }
 
 # Modes that were attempted but produced no usable numbers. A run the
@@ -217,6 +219,11 @@ fail()   { echo -e "${RED}  FAILED: $1${NC}"; }
 # the banner names separately.
 FAILED_MODES=0
 INCONCLUSIVE_MODES=0
+# Modes never attempted (tool or binary absent). Counted so the final
+# report names how many of the eight modes produced no numbers: a run
+# where every mode skipped printed the same success banner as a full
+# run, with the SKIPPED lines only mid-log.
+SKIPPED_MODES=0
 # Set when a host mode ran the A/A pair (run_aa below); the final
 # report says so when none did, so a single-run rate is never read as
 # if its noise floor were known.
@@ -726,6 +733,9 @@ if ((FAILED_MODES > 0)); then
 fi
 if ((INCONCLUSIVE_MODES > 0)); then
     echo -e "${YELLOW}${BOLD}Benchmark complete with ${INCONCLUSIVE_MODES} inconclusive mode(s) (rates refused; rerun on a quiet machine).${NC}"
+fi
+if ((SKIPPED_MODES > 0)); then
+    echo -e "${YELLOW}Note: ${SKIPPED_MODES} mode(s) SKIPPED (tool or binary absent); those modes produced no numbers.${NC}"
 fi
 if ((AA_MEASURED == 0)); then
     echo "Note: host modes ran once; no A/A noise floor was measured."

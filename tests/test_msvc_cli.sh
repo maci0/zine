@@ -230,10 +230,12 @@ if [ "$NEEDS_WEBSOCKET" = "true" ]; then
     # is in check_scripts: an ambient other version can change the inline
     # clients' behaviour after minutes of build and GUI sections, so refuse
     # it here by name instead. websocket.__version__ is the installed pin.
-    pinned_websocket=$(sed -n 's/^websocket-client==\([^ \\]*\).*/\1/p' "$ROOT/tests/requirements.txt" | head -n 1)
+    pinned_websocket=$(sed -n 's/^websocket-client==\([^ \\]*\).*/\1/p' "$ROOT/tests/requirements.txt")
     have_websocket=$(python3 -c 'import websocket; print(websocket.__version__)' 2>/dev/null || true)
-    if [[ -z "$pinned_websocket" ]]; then
-        echo "FATAL: cannot read the pinned websocket-client version from tests/requirements.txt" >&2
+    # Exactly one pin line: head -n 1 silently took the first of two, so
+    # a duplicated second pin never fired (same fix as check_scripts).
+    if [[ -z "$pinned_websocket" || $(printf '%s\n' "$pinned_websocket" | grep -c .) -ne 1 ]]; then
+        echo "FATAL: expected exactly one pinned websocket-client version line in tests/requirements.txt, found: ${pinned_websocket:-none}" >&2
         exit 1
     fi
     if [[ "$have_websocket" != "$pinned_websocket" ]]; then
@@ -245,7 +247,22 @@ fi
 
 PASSED=0
 FAILED=0
+SKIPPED=0
 FAILURES=""
+SKIPS=""
+
+# skip_test: the SKIP counterpart of pass()/fail() below. Every
+# not-run section prints through here so the summary can name how
+# many tests did not run and why; the SKIP printf lines this replaced
+# left no count behind, so a run where a whole section skipped (a
+# missing tool, a WASM mode with no GUI renderer) read as a pass of
+# the remaining tests alone.
+skip_test() {
+    local name="$1"; shift
+    printf "  SKIP  %-35s %s\n" "$name" "$*"
+    SKIPPED=$((SKIPPED + 1))
+    SKIPS="$SKIPS\n--- $name ---\n$*"
+}
 
 # Build zine (skip if SKIP_BUILD is set, useful when testing a specific arch)
 if [ "${SKIP_BUILD:-}" != "1" ]; then
@@ -376,7 +393,7 @@ echo "=== Tool Startup (no-args help) [$MODE_LABEL] ==="
 check_startup() {
     local name="$1" exe="$2" expected_rc="$3" grep_pattern="$4"
     if [ ! -f "$exe" ]; then
-        printf "  SKIP  %-35s (not found)\n" "$name"
+        skip_test "$name" "(not found)"
         return
     fi
     local rc
@@ -639,7 +656,7 @@ if [ -f hello.obj ]; then
         libsize=$(file_size hello.lib)
         pass "LIB /OUT hello.lib" "($libsize bytes)"
     else
-        printf "  SKIP  %-35s %s\n" "LIB /OUT hello.lib" "(known: LNK1102 out of memory)"
+        skip_test "LIB /OUT hello.lib" "(known: LNK1102 out of memory)"
     fi
 else
     fail "LIB /OUT hello.lib" "skipped"
@@ -820,7 +837,7 @@ if [ -f apitest.exe ]; then
         fail "APITEST: run apitest.exe" "exit $rc, missing expected output ($(tail -3 api_out.txt 2>/dev/null | tr '\n' ' '))"
     else
         # Other runtimes cannot run compiled output yet — aspirational
-        printf "  SKIP  %-35s %s\n" "APITEST: run apitest.exe" "(exit $rc, running compiled output not yet supported)"
+        skip_test "APITEST: run apitest.exe" "(exit $rc, running compiled output not yet supported)"
     fi
 fi
 fi  # end APITEST
@@ -914,7 +931,7 @@ fi
 # setResolution), so skip there.
 if [ -f gui_smoke.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "GUI: run gui_smoke.exe" "(WASM build has no GUI renderer)"
+        skip_test "GUI: run gui_smoke.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run gui_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./gui_smoke.exe)
         if [ "$rc" = "0" ]; then
@@ -1011,7 +1028,7 @@ if [ -f gdi_draw.obj ]; then
 fi
 if [ -f gdi_draw.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "GDI: run gdi_draw.exe" "(WASM build has no GUI renderer)"
+        skip_test "GDI: run gdi_draw.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run gdi_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./gdi_draw.exe)
         okcount=$(grep -ac ": ok" gdi_out.txt 2>/dev/null || true)
@@ -1092,7 +1109,7 @@ if [ -f dlg_app.obj ] && [ -f dlg_about.obj ]; then
 fi
 if [ -f dlg_app.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "DLG: run dlg_app.exe" "(WASM build has no GUI renderer)"
+        skip_test "DLG: run dlg_app.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run dlg_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./dlg_app.exe)
         if grep -q "dialog-result: 42" dlg_out.txt 2>/dev/null; then
@@ -1144,7 +1161,7 @@ if [ -f menu_res.obj ]; then
 fi
 if [ -f menu_res.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "MENU: run menu_res.exe" "(WASM build has no GUI renderer)"
+        skip_test "MENU: run menu_res.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run menu_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./menu_res.exe)
         if [ "$rc" = "0" ]; then
@@ -1203,7 +1220,7 @@ if [ -f mbx_app.exe ]; then
         fail "MBX: run mbx_app.exe" "exit $rc, missing expected output ($(tail -3 mbx_out.txt 2>/dev/null | tr '\n' ' '))"
     else
         # Other runtimes cannot run compiled output yet — aspirational
-        printf "  SKIP  %-35s %s\n" "MBX: run mbx_app.exe" "(exit $rc, running compiled output not yet supported)"
+        skip_test "MBX: run mbx_app.exe" "(exit $rc, running compiled output not yet supported)"
     fi
 fi
 fi  # end MBX
@@ -1290,7 +1307,7 @@ if [ -f cctl_app.obj ]; then
 fi
 if [ -f cctl_app.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "CCTL: run cctl_app.exe" "(WASM build has no GUI renderer)"
+        skip_test "CCTL: run cctl_app.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run cctl_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./cctl_app.exe)
         if grep -q "cctl-check: ok" cctl_out.txt 2>/dev/null; then
@@ -1298,7 +1315,7 @@ if [ -f cctl_app.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "CCTL: run cctl_app.exe" "exit $rc, missing expected output ($(tail -3 cctl_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "CCTL: run cctl_app.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "CCTL: run cctl_app.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -1367,7 +1384,7 @@ if [ -f dlgt_app.exe ]; then
     elif [ "$RUNS_OUTPUT" = "true" ]; then
         fail "DLGT: run dlgt_app.exe" "exit $rc, missing expected output ($(tail -3 dlgt_out.txt 2>/dev/null | tr '\n' ' '))"
     else
-        printf "  SKIP  %-35s %s\n" "DLGT: run dlgt_app.exe" "(exit $rc, running compiled output not yet supported)"
+        skip_test "DLGT: run dlgt_app.exe" "(exit $rc, running compiled output not yet supported)"
     fi
 fi
 fi  # end DLGT
@@ -1438,7 +1455,7 @@ if [ -f cxt_app.exe ]; then
     elif [ "$RUNS_OUTPUT" = "true" ]; then
         fail "CXT: run cxt_app.exe" "exit $rc, missing expected output ($(tail -3 cxt_out.txt 2>/dev/null | tr '\n' ' '))"
     else
-        printf "  SKIP  %-35s %s\n" "CXT: run cxt_app.exe" "(exit $rc, running compiled output not yet supported)"
+        skip_test "CXT: run cxt_app.exe" "(exit $rc, running compiled output not yet supported)"
     fi
 fi
 fi  # end CXT
@@ -1537,7 +1554,7 @@ if [ -f sz_app.obj ]; then
 fi
 if [ -f sz_app.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "SZ: run sz_app.exe" "(WASM build has no GUI renderer)"
+        skip_test "SZ: run sz_app.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run sz_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./sz_app.exe)
         if grep -q "sz-check: ok" sz_out.txt 2>/dev/null; then
@@ -1634,7 +1651,7 @@ if [ -f char_gui.obj ]; then
 fi
 if [ -f char_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "CHAR: run char_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "CHAR: run char_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run char_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./char_gui.exe)
         if grep -q "char-check: ok" char_out.txt 2>/dev/null; then
@@ -1642,7 +1659,7 @@ if [ -f char_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "CHAR: run char_gui.exe" "exit $rc, missing expected output ($(tail -3 char_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "CHAR: run char_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "CHAR: run char_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -1729,7 +1746,7 @@ if [ -f timer_gui.exe ]; then
     elif [ "$IS_WASM" = "true" ]; then
         fail "TIMER: run timer_gui.exe" "exit $rc, missing expected output ($(tail -3 timer_out.txt 2>/dev/null | tr '\n' ' '))"
     else
-        printf "  SKIP  %-35s %s\n" "TIMER: run timer_gui.exe" "(exit $rc, running compiled output not yet supported)"
+        skip_test "TIMER: run timer_gui.exe" "(exit $rc, running compiled output not yet supported)"
     fi
 fi
 fi  # end TIMER
@@ -1831,7 +1848,7 @@ if [ -f edit_gui.obj ]; then
 fi
 if [ -f edit_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "EDIT: run edit_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "EDIT: run edit_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run edit_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./edit_gui.exe)
         if grep -q "edit-check: ok" edit_out.txt 2>/dev/null; then
@@ -1839,7 +1856,7 @@ if [ -f edit_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "EDIT: run edit_gui.exe" "exit $rc, missing expected output ($(tail -3 edit_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "EDIT: run edit_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "EDIT: run edit_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -1938,7 +1955,7 @@ if [ -f dlgkb_gui.obj ]; then
 fi
 if [ -f dlgkb_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "DLGKB: run dlgkb_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "DLGKB: run dlgkb_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run dlgkb_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./dlgkb_gui.exe)
         if grep -q "dlgkb-check: ok" dlgkb_out.txt 2>/dev/null; then
@@ -1946,7 +1963,7 @@ if [ -f dlgkb_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "DLGKB: run dlgkb_gui.exe" "exit $rc, missing expected output ($(tail -3 dlgkb_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "DLGKB: run dlgkb_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "DLGKB: run dlgkb_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -2052,7 +2069,7 @@ if [ -f fockey_gui.obj ]; then
 fi
 if [ -f fockey_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "FOCKEY: run fockey_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "FOCKEY: run fockey_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run fockey_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./fockey_gui.exe)
         if grep -q "fockey-check: ok" fockey_out.txt 2>/dev/null; then
@@ -2060,7 +2077,7 @@ if [ -f fockey_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "FOCKEY: run fockey_gui.exe" "exit $rc, missing expected output ($(tail -3 fockey_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "FOCKEY: run fockey_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "FOCKEY: run fockey_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -2159,7 +2176,7 @@ if [ -f btnkey_gui.obj ]; then
 fi
 if [ -f btnkey_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "BTNKEY: run btnkey_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "BTNKEY: run btnkey_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run btnkey_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./btnkey_gui.exe)
         if grep -q "btnkey-check: ok" btnkey_out.txt 2>/dev/null; then
@@ -2167,7 +2184,7 @@ if [ -f btnkey_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "BTNKEY: run btnkey_gui.exe" "exit $rc, missing expected output ($(tail -3 btnkey_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "BTNKEY: run btnkey_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "BTNKEY: run btnkey_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -2269,7 +2286,7 @@ if [ -f chk_gui.obj ]; then
 fi
 if [ -f chk_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "CHK: run chk_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "CHK: run chk_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run chk_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./chk_gui.exe)
         if grep -q "chk-check: ok" chk_out.txt 2>/dev/null; then
@@ -2277,7 +2294,7 @@ if [ -f chk_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "CHK: run chk_gui.exe" "exit $rc, missing expected output ($(tail -3 chk_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "CHK: run chk_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "CHK: run chk_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -2383,7 +2400,7 @@ if [ -f radgrp_gui.obj ]; then
 fi
 if [ -f radgrp_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "RADGRP: run radgrp_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "RADGRP: run radgrp_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run radgrp_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./radgrp_gui.exe)
         if grep -q "radgrp-check: ok" radgrp_out.txt 2>/dev/null; then
@@ -2391,7 +2408,7 @@ if [ -f radgrp_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "RADGRP: run radgrp_gui.exe" "exit $rc, missing expected output ($(tail -3 radgrp_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "RADGRP: run radgrp_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "RADGRP: run radgrp_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -2488,7 +2505,7 @@ if [ -f lst_gui.obj ]; then
 fi
 if [ -f lst_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "LST: run lst_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "LST: run lst_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run lst_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./lst_gui.exe)
         if grep -q "lst-check: ok" lst_out.txt 2>/dev/null; then
@@ -2496,7 +2513,7 @@ if [ -f lst_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "LST: run lst_gui.exe" "exit $rc, missing expected output ($(tail -3 lst_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "LST: run lst_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "LST: run lst_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -2593,7 +2610,7 @@ if [ -f combo_gui.obj ]; then
 fi
 if [ -f combo_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "COMBO: run combo_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "COMBO: run combo_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run combo_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./combo_gui.exe)
         if grep -q "combo-check: ok" combo_out.txt 2>/dev/null; then
@@ -2601,7 +2618,7 @@ if [ -f combo_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "COMBO: run combo_gui.exe" "exit $rc, missing expected output ($(tail -3 combo_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "COMBO: run combo_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "COMBO: run combo_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -2707,7 +2724,7 @@ if [ -f tab_gui.obj ]; then
 fi
 if [ -f tab_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "TAB: run tab_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "TAB: run tab_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run tab_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./tab_gui.exe)
         if grep -q "tab-check: ok" tab_out.txt 2>/dev/null; then
@@ -2715,7 +2732,7 @@ if [ -f tab_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "TAB: run tab_gui.exe" "exit $rc, missing expected output ($(tail -3 tab_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "TAB: run tab_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "TAB: run tab_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -2814,7 +2831,7 @@ if [ -f clr_gui.obj ]; then
 fi
 if [ -f clr_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "CLR: run clr_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "CLR: run clr_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run clr_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./clr_gui.exe)
         if grep -q "clr-check: ok" clr_out.txt 2>/dev/null; then
@@ -2822,7 +2839,7 @@ if [ -f clr_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "CLR: run clr_gui.exe" "exit $rc, missing expected output ($(tail -3 clr_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "CLR: run clr_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "CLR: run clr_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -2936,7 +2953,7 @@ if [ -f lv_gui.obj ]; then
 fi
 if [ -f lv_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "LV: run lv_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "LV: run lv_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run lv_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./lv_gui.exe)
         if grep -q "lv-check: ok" lv_out.txt 2>/dev/null; then
@@ -2944,7 +2961,7 @@ if [ -f lv_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "LV: run lv_gui.exe" "exit $rc, missing expected output ($(tail -3 lv_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "LV: run lv_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "LV: run lv_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -3051,7 +3068,7 @@ if [ -f tree_gui.obj ]; then
 fi
 if [ -f tree_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "TREE: run tree_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "TREE: run tree_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run tree_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./tree_gui.exe)
         if grep -q "tree-check: ok" tree_out.txt 2>/dev/null; then
@@ -3059,7 +3076,7 @@ if [ -f tree_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "TREE: run tree_gui.exe" "exit $rc, missing expected output ($(tail -3 tree_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "TREE: run tree_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "TREE: run tree_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -3155,7 +3172,7 @@ if [ -f hdr_gui.obj ]; then
 fi
 if [ -f hdr_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "HDR: run hdr_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "HDR: run hdr_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run hdr_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./hdr_gui.exe)
         if grep -q "hdr-check: ok" hdr_out.txt 2>/dev/null; then
@@ -3163,7 +3180,7 @@ if [ -f hdr_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "HDR: run hdr_gui.exe" "exit $rc, missing expected output ($(tail -3 hdr_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "HDR: run hdr_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "HDR: run hdr_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -3270,7 +3287,7 @@ if [ -f cc_gui.obj ]; then
 fi
 if [ -f cc_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "CC: run cc_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "CC: run cc_gui.exe" "(WASM build has no GUI renderer)"
     else
         timeout 30 "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./cc_gui.exe > cc_out.txt 2>&1 &
         CC_APP_PID=$!
@@ -3401,7 +3418,7 @@ if [ -f cf_gui.obj ]; then
 fi
 if [ -f cf_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "CF: run cf_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "CF: run cf_gui.exe" "(WASM build has no GUI renderer)"
     else
         timeout 30 "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./cf_gui.exe > cf_out.txt 2>&1 &
         CF_APP_PID=$!
@@ -3536,7 +3553,7 @@ if [ -f rich_gui.obj ]; then
 fi
 if [ -f rich_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "RICH: run rich_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "RICH: run rich_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run rich_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./rich_gui.exe)
         if grep -q "rich-check: ok" rich_out.txt 2>/dev/null; then
@@ -3544,7 +3561,7 @@ if [ -f rich_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "RICH: run rich_gui.exe" "exit $rc, missing expected output ($(tail -3 rich_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "RICH: run rich_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "RICH: run rich_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -3646,7 +3663,7 @@ if [ -f gwt_gui.obj ]; then
 fi
 if [ -f gwt_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "GWT: run gwt_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "GWT: run gwt_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run gwt_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./gwt_gui.exe)
         if grep -q "gwt-check: ok" gwt_out.txt 2>/dev/null; then
@@ -3654,7 +3671,7 @@ if [ -f gwt_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "GWT: run gwt_gui.exe" "exit $rc, missing expected output ($(tail -3 gwt_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "GWT: run gwt_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "GWT: run gwt_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -3779,7 +3796,7 @@ if [ -f pd_gui.obj ]; then
 fi
 if [ -f pd_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "PD: run pd_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "PD: run pd_gui.exe" "(WASM build has no GUI renderer)"
     else
         timeout 30 "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./pd_gui.exe > pd_out.txt 2>&1 &
         PD_APP_PID=$!
@@ -3925,7 +3942,7 @@ if [ -f ft_gui.obj ]; then
 fi
 if [ -f ft_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "FT: run ft_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "FT: run ft_gui.exe" "(WASM build has no GUI renderer)"
     else
         timeout 30 "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./ft_gui.exe > ft_out.txt 2>&1 &
         FT_APP_PID=$!
@@ -4065,7 +4082,7 @@ if [ -f ps_gui.obj ]; then
 fi
 if [ -f ps_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "PS: run ps_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "PS: run ps_gui.exe" "(WASM build has no GUI renderer)"
     else
         timeout 30 "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./ps_gui.exe > ps_out.txt 2>&1 &
         PS_APP_PID=$!
@@ -4181,7 +4198,7 @@ if [ -f udt_gui.obj ]; then
 fi
 if [ -f udt_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "UDT: run udt_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "UDT: run udt_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run udt_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./udt_gui.exe)
         if grep -q "udt-check: ok" udt_out.txt 2>/dev/null; then
@@ -4189,7 +4206,7 @@ if [ -f udt_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "UDT: run udt_gui.exe" "exit $rc, missing expected output ($(tail -3 udt_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "UDT: run udt_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "UDT: run udt_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -4294,7 +4311,7 @@ if [ -f mta_gui.obj ]; then
 fi
 if [ -f mta_gui.exe ]; then
     if $IS_WASM; then
-        printf "  SKIP  %-35s %s\n" "MTA: run mta_gui.exe" "(WASM build has no GUI renderer)"
+        skip_test "MTA: run mta_gui.exe" "(WASM build has no GUI renderer)"
     else
         rc=$(run mta_out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./mta_gui.exe)
         if grep -q "mta-check: ok" mta_out.txt 2>/dev/null; then
@@ -4302,7 +4319,7 @@ if [ -f mta_gui.exe ]; then
         elif [ "$RUNS_OUTPUT" = "true" ]; then
             fail "MTA: run mta_gui.exe" "exit $rc, missing expected output ($(tail -3 mta_out.txt 2>/dev/null | tr '\n' ' '))"
         else
-            printf "  SKIP  %-35s %s\n" "MTA: run mta_gui.exe" "(exit $rc, running compiled output not yet supported)"
+            skip_test "MTA: run mta_gui.exe" "(exit $rc, running compiled output not yet supported)"
         fi
     fi
 fi
@@ -4376,7 +4393,7 @@ if [ -f std_gui.exe ]; then
     elif [ "$RUNS_OUTPUT" = "true" ]; then
         fail "STD: run std_gui.exe" "exit $rc, missing expected output ($(tail -3 std_out.txt 2>/dev/null | tr '\n' ' '))"
     else
-        printf "  SKIP  %-35s %s\n" "STD: run std_gui.exe" "(exit $rc, running compiled output not yet supported)"
+        skip_test "STD: run std_gui.exe" "(exit $rc, running compiled output not yet supported)"
     fi
 fi
 fi  # end STD
@@ -4432,7 +4449,7 @@ if [ -f regapp.exe ]; then
     elif [ "$RUNS_OUTPUT" = "true" ]; then
         fail "REG: run regapp.exe" "exit $rc, missing expected output ($(tail -3 reg_out.txt 2>/dev/null | tr '\n' ' '))"
     else
-        printf "  SKIP  %-35s %s\n" "REG: run regapp.exe" "(exit $rc, running compiled output not yet supported)"
+        skip_test "REG: run regapp.exe" "(exit $rc, running compiled output not yet supported)"
     fi
 fi
 fi  # end REG
@@ -4506,7 +4523,7 @@ if [ -f res_app.exe ]; then
         fail "RES: run res_app.exe" "exit $rc, missing expected output ($(tail -3 res_out.txt 2>/dev/null | tr '\n' ' '))"
     else
         # Other runtimes cannot run compiled output yet — aspirational
-        printf "  SKIP  %-35s %s\n" "RES: run res_app.exe" "(exit $rc, running compiled output not yet supported)"
+        skip_test "RES: run res_app.exe" "(exit $rc, running compiled output not yet supported)"
     fi
 fi
 fi  # end RES
@@ -4577,7 +4594,7 @@ if $e2e_ok && [ -f e2e.exe ]; then
         pass "E2E: Run e2e.exe" "(output: len=10)"
     else
         # Don't fail - running compiled output is aspirational
-        printf "  SKIP  %-35s %s\n" "E2E: Run e2e.exe" "(exit $rc, running compiled output not yet supported)"
+        skip_test "E2E: Run e2e.exe" "(exit $rc, running compiled output not yet supported)"
     fi
 fi
 
@@ -4587,7 +4604,26 @@ echo ""
 echo "==============================="
 echo "  PASSED:  $PASSED"
 echo "  FAILED:  $FAILED"
+echo "  SKIPPED: $SKIPPED"
 echo "==============================="
+
+# A filter matching no section, or a mode where every selected section
+# skipped, used to exit 0 on zero tests run: the summary read as a pass
+# of a suite that never executed. Name it as a failure here; a caller
+# that deliberately filters to nothing gets exit 1 with the filter
+# named, not a silent green.
+if [ "$PASSED" -eq 0 ] && [ "$FAILED" -eq 0 ]; then
+    echo "FATAL: no tests ran (filter: ${FILTER:-none}); every selected section was skipped or none matched" >&2
+    if [ -n "$SKIPS" ]; then
+        echo "Skipped tests:" >&2
+        printf '%b\n' "$SKIPS" >&2
+    fi
+    exit 1
+fi
+if [ "$SKIPPED" -gt 0 ]; then
+    echo "Skipped tests ($SKIPPED):"
+    printf '%b\n' "$SKIPS"
+fi
 
 if [ "$FAILED" -gt 0 ]; then
     echo ""
