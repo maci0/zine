@@ -658,17 +658,6 @@ fn parseFilterString(comptime C: type, filter_ptr: u32) ?[]const u8 {
     return parseFilterStringPtr(C, ptr);
 }
 
-/// JSON-escapes a filter description. A raw control byte is invalid
-/// JSON and would corrupt the frame broadcast to every client, so
-/// escaping is delegated to the shared builder escaper in
-/// json_escape.zig instead of a per-byte copy that can drift.
-/// Input is already ASCII-folded by filterChar, so UTF-8 validation
-/// is a no-op and the CR drop only removes a CR byte a filter
-/// description should never carry as content.
-fn appendFilterEscaped(result: *std.ArrayList(u8), alloc: std.mem.Allocator, desc: []const u8) error{OutOfMemory}!void {
-    return json_escape.jsonEscapeAppend(alloc, result, desc);
-}
-
 fn parseFilterStringPtr(comptime C: type, ptr: [*]const C) ?[]const u8 {
     var result: std.ArrayList(u8) = .empty;
     const alloc = std.heap.page_allocator;
@@ -700,7 +689,7 @@ fn parseFilterStringPtr(comptime C: type, ptr: [*]const C) ?[]const u8 {
         // that parsed as valid JSON, so a name the guest set disappeared.
         var folded: [4096]u8 = undefined;
         for (desc, 0..) |wc, i| folded[i] = filterChar(C, wc);
-        appendFilterEscaped(&result, alloc, folded[0..desc.len]) catch return null;
+        json_escape.jsonEscapeAppend(alloc, &result, folded[0..desc.len]) catch return null;
         result.appendSlice(alloc, "\"") catch return null;
     }
 

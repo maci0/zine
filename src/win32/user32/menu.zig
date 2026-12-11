@@ -293,7 +293,7 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
             const checked = (it.flags & MF_CHECKED) != 0;
             const written = std.mem.print(&item_json, "{{\"id\":{d},\"text\":\"", .{it.id}) catch return 0;
             item_len = written.len;
-            item_len += escapeMenuText(it.text[0..it.len], item_json[item_len..]);
+            item_len += json_escape.jsonEscape(it.text[0..it.len], item_json[item_len..]);
             const tail = std.mem.print(item_json[item_len..], "\",\"disabled\":{s},\"checked\":{s}}}", .{ if (disabled) "true" else "false", if (checked) "true" else "false" }) catch return 0;
             item_len += tail.len;
         }
@@ -333,16 +333,6 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
     const chosen = renderer.context_menu_result.load(.acquire);
     if (trace.enable_tracing) trace.print("USER32: TrackPopupMenu -> {d}\n", .{chosen});
     return @intCast(chosen);
-}
-
-/// JSON-escapes guest menu text into `out`, returning bytes written.
-/// Thin wrapper on the shared fixed-buffer escaper in `json_escape.zig`
-/// so menu text cannot drift from the escapers the renderer and the fuzz
-/// harness pin (CR dropped, controls escaped, invalid UTF-8 -> U+FFFD --
-/// menu stores are fixed-size and can end mid-character, and CP1252 bytes
-/// reach here without ever becoming UTF-8).
-fn escapeMenuText(text: []const u8, out: []u8) usize {
-    return json_escape.jsonEscape(text, out);
 }
 
 // Menu item state tracking: key = (hMenu, uId), value = MF_* flags
@@ -692,9 +682,9 @@ pub fn GetMenuItemInfoA(hMenu: usize, uItem: u32, fByPosition: i32, lpmii: usize
     return 1; // success
 }
 
-test "escapeMenuText escapes control bytes so the context-menu frame stays valid JSON" {
+test "menu text escapes control bytes so the context-menu frame stays valid JSON" {
     var out: [64]u8 = undefined;
-    const n = escapeMenuText("a\x01\x1b\tb\"c\\d\re", &out);
+    const n = json_escape.jsonEscape("a\x01\x1b\tb\"c\\d\re", &out);
     try std.testing.expectEqualStrings("a\\u0001\\u001b\\tb\\\"c\\\\de", out[0..n]);
     const wrapped = try std.testing.allocator.print("\"{s}\"", .{out[0..n]});
     defer std.testing.allocator.free(wrapped);
@@ -703,12 +693,12 @@ test "escapeMenuText escapes control bytes so the context-menu frame stays valid
     try std.testing.expectEqualStrings("a\x01\x1b\tb\"c\\de", parsed.value);
 }
 
-test "escapeMenuText replaces invalid UTF-8 bytes instead of emitting them raw" {
+test "menu text replaces invalid UTF-8 bytes instead of emitting them raw" {
     // A lone 0xE9 (a CP1252 byte that never became UTF-8) and a truncated
     // sequence at the end: raw, both would make the show_context_menu
     // frame unparseable by the client. Valid text passes through whole.
     var out: [64]u8 = undefined;
-    const n = escapeMenuText("caf\xe9 \u{00e9}\xc3", &out);
+    const n = json_escape.jsonEscape("caf\xe9 \u{00e9}\xc3", &out);
     // Shared escaper spells invalid bytes as raw U+FFFD (not \uFFFD);
     // decoded value below is the contract, spelling follows json_escape.
     try std.testing.expectEqualStrings("caf\u{FFFD} \u{00e9}\u{FFFD}", out[0..n]);
