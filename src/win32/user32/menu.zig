@@ -31,6 +31,9 @@ pub fn SetMenu(hWnd: usize, hMenu: usize) callconv(w32cc.WINAPI) i32 {
 
 pub fn stub_DestroyMenu(hMenu: usize) callconv(w32cc.WINAPI) i32 {
     releasePopupMenu(hMenu);
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    releaseMenuHandleLocked(hMenu);
     return 1;
 }
 
@@ -448,14 +451,63 @@ pub fn CheckMenuItem(hMenu: usize, uIDCheckItem: u32, uCheck: u32) callconv(w32c
 
 var next_menu_handle: usize = 0x00001000;
 
+/// Live menus created here, so DestroyMenu can recycle the handle value.
+/// CreateMenu handed out a bare counter and DestroyMenu only released
+/// tracking: a create/destroy loop burned handle space forever (and the
+/// counter eventually wrapped into dummy ranges). Pool it like the
+/// 16-entry tracking table already is. Caller need not hold menu_mutex.
+fn allocMenuHandle() usize {
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    // Reuse the lowest handle not currently live/tracked.
+    var candidate: usize = 0x1000;
+    while (candidate < next_menu_handle) : (candidate += 1) {
+        if (findPopupMenuLocked(candidate) == null and !menuHandleLiveLocked(candidate)) break;
+    } else {
+        candidate = next_menu_handle;
+    }
+    if (candidate >= next_menu_handle) next_menu_handle = candidate + 1;
+    live_menu_handles[live_menu_handle_count] = candidate;
+    live_menu_handle_count += 1;
+    return candidate;
+}
+
+fn menuHandleLiveLocked(handle: usize) bool {
+    for (live_menu_handles[0..live_menu_handle_count]) |h| {
+        if (h == handle) return true;
+    }
+    return false;
+}
+
+const MAX_LIVE_MENUS = 64;
+var live_menu_handles: [MAX_LIVE_MENUS]usize = @splat(0);
+var live_menu_handle_count: usize = 0;
+
+fn releaseMenuHandleLocked(handle: usize) void {
+    for (live_menu_handles[0..live_menu_handle_count], 0..) |h, i| {
+        if (h != handle) continue;
+        live_menu_handle_count -= 1;
+        if (i != live_menu_handle_count) live_menu_handles[i] = live_menu_handles[live_menu_handle_count];
+        return;
+    }
+}
+
 pub fn CreateMenu() callconv(w32cc.WINAPI) usize {
-    const handle = @atomicRmw(usize, &next_menu_handle, .Add, 1, .monotonic);
+    menu_mutex.lock();
+    const full = live_menu_handle_count >= MAX_LIVE_MENUS;
+    menu_mutex.unlock();
+    if (full) return 0;
+    const handle = allocMenuHandle();
     if (trace.enable_tracing) trace.print("USER32: CreateMenu() -> 0x{X}\n", .{handle});
     return handle;
 }
 
 pub fn CreatePopupMenu() callconv(w32cc.WINAPI) usize {
-    const handle = @atomicRmw(usize, &next_menu_handle, .Add, 1, .monotonic);
+    menu_mutex.lock();
+    const full = live_menu_handle_count >= MAX_LIVE_MENUS;
+    menu_mutex.unlock();
+    if (full) return 0;
+    const handle = allocMenuHandle();
     if (trace.enable_tracing) trace.print("USER32: CreatePopupMenu() -> 0x{X}\n", .{handle});
     return handle;
 }
@@ -568,16 +620,61 @@ pub fn stub_InsertMenuItemA(hMenu: usize, item: u32, fByPosition: i32, lpmi: usi
     return 1;
 }
 
+/// Deletes a menu item (by position when MF_BYPOSITION set, else by
+/// command id), freeing its item-state slot. RemoveMenu shares this stub:
+/// it deletes the item but keeps the submenu. Previously a no-op, so a
+/// guest rebuilding a menu in a loop (delete old item, append new) grew
+/// the tracked popup list and the 64-entry item-state table until both
+/// were full for the process lifetime.
 pub fn stub_DeleteMenu(hMenu: usize, uPosition: u32, uFlags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = hMenu;
-    _ = uPosition;
-    _ = uFlags;
+    const MF_BYPOSITION: u32 = 0x0400;
+    if (trace.enable_tracing) trace.print("USER32: DeleteMenu(menu={X}, pos={d}, flags={x})\n", .{ hMenu, uPosition, uFlags });
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    const pm = findPopupMenuLocked(hMenu) orelse return 1;
+    const by_position = (uFlags & MF_BYPOSITION) != 0;
+    var idx: ?usize = null;
+    for (pm.items[0..pm.count], 0..) |it, i| {
+        if (by_position) {
+            if (i == uPosition) {
+                idx = i;
+                break;
+            }
+        } else if (it.id >= 0 and @as(u32, @intCast(it.id)) == uPosition) {
+            idx = i;
+            break;
+        } else if (it.id < 0 and uPosition == 0xFFFF_FFFF) {
+            idx = i;
+            break;
+        }
+    }
+    const at = idx orelse {
+        // Nothing tracked at that key: still drop any stale item state
+        // for a by-command delete so the slot can be reused.
+        if (!by_position) {
+            for (&menu_item_states) |*s| {
+                if (s.used and s.key.hMenu == hMenu and s.key.uId == uPosition) s.used = false;
+            }
+        }
+        return 1;
+    };
+    const removed_id = pm.items[at].id;
+    var i = at;
+    while (i + 1 < pm.count) : (i += 1) pm.items[i] = pm.items[i + 1];
+    pm.count -= 1;
+    if (removed_id >= 0) {
+        for (&menu_item_states) |*s| {
+            if (s.used and s.key.hMenu == hMenu and s.key.uId == @as(u32, @intCast(removed_id))) s.used = false;
+        }
+    }
     return 1;
 }
 
 pub fn stub_GetMenuItemCount(hMenu: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hMenu;
-    return 0;
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    const pm = findPopupMenuLocked(hMenu) orelse return 0;
+    return @intCast(pm.count);
 }
 
 pub fn GetMenuState(hMenu: usize, uId: u32, uFlags: u32) callconv(w32cc.WINAPI) u32 {
@@ -717,4 +814,35 @@ test "retry: InsertMenuItemA by position twice keeps one item" {
     const pm2 = findPopupMenu(0x7773).?;
     try std.testing.expectEqual(@as(usize, 1), pm2.count);
     try std.testing.expectEqualStrings("Print Preview", pm2.items[0].text[0..pm2.items[0].len]);
+}
+
+test "DeleteMenu removes the item and frees its state slot" {
+    defer releasePopupMenu(0x7774);
+    const mf_string: u32 = 0x0000;
+    const mf_bypposition: u32 = 0x0400;
+    const mf_checked: u32 = 0x0008;
+    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7774, mf_string | mf_checked, 930, @intFromPtr("Open\x00".ptr)));
+    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7774, mf_string, 931, @intFromPtr("Save\x00".ptr)));
+    try std.testing.expectEqual(@as(i32, 2), stub_GetMenuItemCount(0x7774));
+    try std.testing.expectEqual(@as(u32, mf_checked), GetMenuState(0x7774, 930, 0));
+    try std.testing.expectEqual(@as(i32, 1), stub_DeleteMenu(0x7774, 930, mf_string));
+    try std.testing.expectEqual(@as(i32, 1), stub_GetMenuItemCount(0x7774));
+    try std.testing.expectEqual(@as(u32, 0), GetMenuState(0x7774, 930, 0));
+    try std.testing.expectEqual(@as(i32, 1), stub_DeleteMenu(0x7774, 0, mf_bypposition));
+    try std.testing.expectEqual(@as(i32, 0), stub_GetMenuItemCount(0x7774));
+    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7774, mf_string, 930, @intFromPtr("Open\x00".ptr)));
+    try std.testing.expectEqual(@as(i32, 1), stub_GetMenuItemCount(0x7774));
+}
+
+test "CreateMenu/DestroyMenu cycle recycles handle values" {
+    for (0..200) |_| {
+        const h = CreateMenu();
+        try std.testing.expect(h != 0);
+        try std.testing.expectEqual(@as(i32, 1), stub_DestroyMenu(h));
+    }
+    const a = CreatePopupMenu();
+    const b = CreatePopupMenu();
+    try std.testing.expect(a != 0 and b != 0 and a != b);
+    _ = stub_DestroyMenu(a);
+    _ = stub_DestroyMenu(b);
 }

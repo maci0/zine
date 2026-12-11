@@ -1,8 +1,27 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
 const w32cc = @import("../calling_convention.zig");
+const runtime = @import("../../runtime.zig");
+const kernel32_error = @import("../kernel32/error.zig");
 
 var next_imagelist_handle: usize = 0xCC000001;
+
+/// Live image lists, bounded. ImageList_Create handed out a bare counter
+/// value and ImageList_Destroy freed nothing, so a guest create/destroy
+/// loop burned handle space forever and the handle values eventually
+/// collided with other fake ranges. A fixed pool makes destroy free the
+/// slot; past the cap Create fails (0) instead of leaking.
+const MAX_IMAGELISTS = 64;
+const ImageListEntry = struct { handle: usize = 0, image_count: i32 = 0 };
+var imagelists: [MAX_IMAGELISTS]ImageListEntry = @splat(.{});
+var imagelists_mutex: runtime.Mutex = .{};
+
+fn findImageListLocked(himl: usize) ?*ImageListEntry {
+    for (&imagelists) |*e| {
+        if (e.handle != 0 and e.handle == himl) return e;
+    }
+    return null;
+}
 
 /// Registers and initializes the common control window classes.
 /// Implementation status: No-op fallback
@@ -26,27 +45,41 @@ pub fn ImageList_Create(cx: i32, cy: i32, flags: u32, cInitial: i32, cGrow: i32)
     _ = flags;
     _ = cInitial;
     _ = cGrow;
-    const h = @atomicRmw(usize, &next_imagelist_handle, .Add, 1, .monotonic);
-    if (trace.enable_tracing) trace.print("COMCTL32: ImageList_Create -> 0x{x}\n", .{h});
-    return h;
+    imagelists_mutex.lock();
+    defer imagelists_mutex.unlock();
+    for (&imagelists) |*e| {
+        if (e.handle == 0) {
+            const h = @atomicRmw(usize, &next_imagelist_handle, .Add, 1, .monotonic);
+            e.* = .{ .handle = h, .image_count = 0 };
+            if (trace.enable_tracing) trace.print("COMCTL32: ImageList_Create -> 0x{x}\n", .{h});
+            return h;
+        }
+    }
+    kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+    return 0;
 }
 
-/// Destroys an image list.
-/// Implementation status: No-op fallback
+/// Destroys an image list, freeing its pool slot for reuse.
 pub fn stub_ImageList_Destroy(himl: usize) callconv(w32cc.WINAPI) i32 {
-    _ = himl;
     if (trace.enable_tracing) trace.print("COMCTL32: ImageList_Destroy\n", .{});
+    imagelists_mutex.lock();
+    defer imagelists_mutex.unlock();
+    if (findImageListLocked(himl)) |e| e.* = .{};
     return 1;
 }
 
 /// Adds an image or images to an image list.
 /// Implementation status: Stub
 pub fn stub_ImageList_Add(himl: usize, hbmImage: usize, hbmMask: usize) callconv(w32cc.WINAPI) i32 {
-    _ = himl;
     _ = hbmImage;
     _ = hbmMask;
     if (trace.enable_tracing) trace.print("COMCTL32: ImageList_Add\n", .{});
-    return 0;
+    imagelists_mutex.lock();
+    defer imagelists_mutex.unlock();
+    const e = findImageListLocked(himl) orelse return -1;
+    const at = e.image_count;
+    e.image_count += 1;
+    return at;
 }
 
 /// Replaces an image with an icon or cursor.
@@ -60,10 +93,11 @@ pub fn stub_ImageList_ReplaceIcon(himl: usize, i: i32, hicon: usize) callconv(w3
 }
 
 /// Retrieves the number of images in an image list.
-/// Implementation status: Stub (returns 0)
 pub fn stub_ImageList_GetImageCount(himl: usize) callconv(w32cc.WINAPI) i32 {
-    _ = himl;
-    return 0;
+    imagelists_mutex.lock();
+    defer imagelists_mutex.unlock();
+    const e = findImageListLocked(himl) orelse return 0;
+    return e.image_count;
 }
 
 /// Sets the background color for an image list.
@@ -141,4 +175,21 @@ pub fn ImageList_GetIconSize(himl: usize, cx: usize, cy: usize) callconv(w32cc.W
     if (cx != 0) @as(*align(1) i32, @ptrFromInt(cx)).* = 16;
     if (cy != 0) @as(*align(1) i32, @ptrFromInt(cy)).* = 16;
     return 1;
+}
+
+test "ImageList create/destroy cycle recycles its pool slot" {
+    const first = ImageList_Create(16, 16, 0, 1, 1);
+    try std.testing.expect(first != 0);
+    // Add appends and reports the new index; count tracks it.
+    try std.testing.expectEqual(@as(i32, 0), stub_ImageList_Add(first, 0, 0));
+    try std.testing.expectEqual(@as(i32, 1), stub_ImageList_Add(first, 0, 0));
+    try std.testing.expectEqual(@as(i32, 2), stub_ImageList_GetImageCount(first));
+    // Destroy frees the slot: many create/destroy cycles stay bounded.
+    for (0..128) |_| {
+        const h = ImageList_Create(16, 16, 0, 1, 1);
+        try std.testing.expect(h != 0);
+        try std.testing.expectEqual(@as(i32, 1), stub_ImageList_Destroy(h));
+    }
+    try std.testing.expectEqual(@as(i32, 1), stub_ImageList_Destroy(first));
+    try std.testing.expectEqual(@as(i32, 0), stub_ImageList_GetImageCount(first));
 }
