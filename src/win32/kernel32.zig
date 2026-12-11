@@ -165,7 +165,7 @@ pub fn register(environment: *env.Environment) !void {
 
     // --- Additional Win32 stubs ---
     try environment.addBuiltinExportComptime(m, "WriteProcessMemory", stub_args5);
-    try environment.addBuiltinExportComptime(m, "WritePrivateProfileSectionA", stub_args3);
+    try environment.addBuiltinExportComptime(m, "WritePrivateProfileSectionA", kernel32_profile.stub_WritePrivateProfileSectionA);
     try environment.addBuiltinExportComptime(m, "WaitForMultipleObjectsEx", stub_args5);
     try environment.addBuiltinExportComptime(m, "SetVolumeLabelA", stub_args2);
     try environment.addBuiltinExportComptime(m, "QueryDosDeviceW", stub_args3);
@@ -435,7 +435,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "FindCloseChangeNotification", stub_args1);
     try environment.addBuiltinExportComptime(m, "GetLongPathNameW", kernel32_path.GetLongPathNameW);
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileSectionW", stub_args4);
-    try environment.addBuiltinExportComptime(m, "WritePrivateProfileSectionW", stub_args3);
+    try environment.addBuiltinExportComptime(m, "WritePrivateProfileSectionW", kernel32_profile.stub_WritePrivateProfileSectionW);
 
     // --- hgb.exe KERNEL32 stubs ---
     try environment.addBuiltinExportComptime(m, "TerminateThread", stub_args2);
