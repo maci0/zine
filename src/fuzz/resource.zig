@@ -27,6 +27,11 @@ const checked_ids = [_]u32{ 0, 1, 2, 16, 0xFFFF_FFFF };
 /// length word and the character loop both run.
 const checked_names = [_][]const u8{ "MAINICON", "mainicon", "a", "" };
 
+/// String type names driven through the named-type lookups: the seed
+/// type, its case variants, and misses.
+const checked_type_names = [_][]const u8{ "MYTYPE", "mytype", "MyType", "", "RT_ICON" };
+const checked_type_ids = [_]u32{ 1, 0, 0xFFFF_FFFF };
+
 /// Build a mapped image whose resource tree resolves, so the fuzzer starts
 /// from a walk that actually reaches the data entry. Returned by value so the
 /// seed corpus is a compile-time constant.
@@ -50,10 +55,22 @@ fn buildImage() [image_len]u8 {
         }
     };
 
-    // Root: RT_ICON(3) -> id dir, and RT_DIALOG(5) -> a dir holding the named
-    // entry "MAINICON". The second type is a plain id entry the by-name walk
-    // matches on raw.
-    dir.write(&buf, seed_res_rva, &.{ pe_resources.RT_ICON, pe_resources.RT_DIALOG }, &.{ 0x80, 0x40 }, true);
+    // Root: RT_ICON(3) -> id dir, RT_DIALOG(5) -> a dir holding the named
+    // entry "MAINICON", and a named type "MYTYPE" -> id-1 dir. The named
+    // type is what findResourceByTypeNameInImage / ByTypeAndNameInImage
+    // resolve; without it those walks return at the first entry.
+    dir.write(&buf, seed_res_rva, &.{ pe_resources.RT_ICON, pe_resources.RT_DIALOG, 0x80000000 | 0x380 }, &.{ 0x80, 0x40, 0x340 }, true);
+    // "MYTYPE" name string for the third root entry.
+    std.mem.writeInt(u16, buf[seed_res_rva + 0x380 ..][0..2], 6, .little);
+    for ("MYTYPE", 0..) |c, i| {
+        std.mem.writeInt(u16, buf[seed_res_rva + 0x380 + 2 + 2 * i ..][0..2], c, .little);
+    }
+    // MYTYPE name dir: id 1 -> language dir -> "TYPEDATA".
+    dir.write(&buf, seed_res_rva + 0x340, &.{1}, &.{0x3A0}, true);
+    dir.write(&buf, seed_res_rva + 0x3A0, &.{0x409}, &.{0x320}, false);
+    std.mem.writeInt(u32, buf[seed_res_rva + 0x320 ..][0..4], seed_res_rva + 0x360, .little);
+    std.mem.writeInt(u32, buf[seed_res_rva + 0x324 ..][0..4], 8, .little);
+    @memcpy(buf[seed_res_rva + 0x360 ..][0..8], "TYPEDATA");
     dir.write(&buf, seed_res_rva + 0x80, &.{1}, &.{0xC0}, true);
     dir.write(&buf, seed_res_rva + 0xC0, &.{0x409}, &.{0x100}, false);
 
@@ -140,6 +157,21 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
 
         for (checked_names) |name| {
             try checkResult(data, module.findResourceByNameInImage(data, res_dir_rva, resource_type, name));
+        }
+    }
+
+    for (checked_type_names) |type_name| {
+        for (checked_type_ids) |resource_id| {
+            const found = module.findResourceByTypeNameInImage(data, res_dir_rva, type_name, resource_id);
+            try checkResult(data, found);
+            const again = module.findResourceByTypeNameInImage(data, res_dir_rva, type_name, resource_id);
+            if (found == null and again == null) continue;
+            if (found == null or again == null or !std.mem.eql(u8, found.?, again.?)) {
+                return error.LookupNotRepeatable;
+            }
+        }
+        for (checked_names) |name| {
+            try checkResult(data, module.findResourceByTypeAndNameInImage(data, res_dir_rva, type_name, name));
         }
     }
 }

@@ -101,6 +101,19 @@ test "export: the seed directory resolves its names and rejects the rest" {
     try testing.expectEqual(@as(?u32, null), module.findExportRvaInImage(image, rva, size, "zinethird2"));
     try testing.expectEqual(@as(?u32, null), module.findExportRvaInImage(image, rva, size, "Missing"));
     try testing.expectEqual(@as(?u32, null), module.findExportRvaInImage(image, 0, size, "ZineFirst"));
+    // Ordinal walk: Base 1, slot 4 is the ordinal-only export (0xB00),
+    // slot 3 forwards, holes and wrap-around ordinals miss.
+    var fwd: ?[]const u8 = null;
+    try testing.expectEqual(@as(?u32, 0xB00), module.findExportRvaByOrdinalInImage(image, rva, size, 5, &fwd));
+    try testing.expectEqual(@as(?[]const u8, null), fwd);
+    try testing.expectEqual(@as(?u32, null), module.findExportRvaByOrdinalInImage(image, rva, size, 4, &fwd));
+    try testing.expectEqualStrings("OTHERDLL.Forwarded", fwd.?);
+    try testing.expectEqual(@as(?u32, null), module.findExportRvaByOrdinalInImage(image, rva, size, 0, &fwd));
+    try testing.expectEqual(@as(?u32, null), module.findExportRvaByOrdinalInImage(image, rva, size, 0xFFFFFFFF, &fwd));
+    // Named forwarder: null RVA, string captured.
+    fwd = null;
+    try testing.expectEqual(@as(?u32, null), module.findExportInImage(image, rva, size, "ZineFwd", &fwd));
+    try testing.expectEqualStrings("OTHERDLL.Forwarded", fwd.?);
 }
 
 test "resource: the seed tree resolves by id and by name" {
@@ -118,6 +131,12 @@ test "resource: the seed tree resolves by id and by name" {
     // the image walks nothing at all.
     try testing.expectEqual(@as(?[]const u8, null), module.findResourceInImage(image, res_rva, pe_resources.RT_ICON, 2));
     try testing.expectEqual(@as(?[]const u8, null), module.findResourceInImage(image, 0xFFFF_0000, pe_resources.RT_ICON, 1));
+    // The named-type walk resolves the seed's "MYTYPE" type (case-folded)
+    // to its id-1 resource; unknown type names miss.
+    try testing.expectEqualStrings("TYPEDATA", module.findResourceByTypeNameInImage(image, res_rva, "MYTYPE", 1).?);
+    try testing.expectEqualStrings("TYPEDATA", module.findResourceByTypeNameInImage(image, res_rva, "mytype", 1).?);
+    try testing.expectEqual(@as(?[]const u8, null), module.findResourceByTypeNameInImage(image, res_rva, "MYTYPE", 2));
+    try testing.expectEqual(@as(?[]const u8, null), module.findResourceByTypeNameInImage(image, res_rva, "NOPE", 1));
 }
 
 test "fuzz: bat seeds and mutations hold the interpreter contract" {
