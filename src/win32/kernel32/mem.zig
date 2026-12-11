@@ -7,7 +7,7 @@ const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const x86_memory = @import("../../x86/memory.zig");
 const log = @import("../../log.zig");
-pub const stub_common = @import("../shared.zig");
+const stub_common = @import("../shared.zig");
 
 /// Access the shared guest memory global.
 /// Implementation status: Fully implemented

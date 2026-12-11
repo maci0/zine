@@ -34,6 +34,7 @@ const handoff = @import("../platform/interpreter_handoff.zig");
 const teb_layout = @import("../teb_layout.zig");
 
 const Cpu = cpu_mod.Cpu;
+pub const DecodeCache = decode_cache.DecodeCache;
 const Instruction = decoder.Instruction;
 const OpKind = decoder.OpKind;
 const OpSize = flags_mod.OpSize;
@@ -73,15 +74,21 @@ fn runGuestFilter(filter_addr: u32, frame_ebp: u32, fs_base: u32, stack: []u8) i
 }
 
 /// Continually executes instructions in the provided CPU context until the `halted` flag is set.
+/// The decode cache lives here, not on `Cpu`: cpu.zig is the low-level
+/// register/state module every stub imports, and embedding the cache
+/// there pulled decoder.zig (via decode_cache.zig) into all of them.
+/// Callers that drive `step` directly (runGuestFilter below, tests)
+/// pass their own cache; `run` owns one for the whole dispatch.
 pub fn run(cpu: *Cpu) void {
     ensureHandoffRegistered();
+    var cache: DecodeCache = .{};
     while (!cpu.halted) {
-        step(cpu);
+        step(cpu, &cache);
     }
 }
 
 /// Executes a single x86 instruction at the current EIP.
-pub fn step(cpu: *Cpu) void {
+pub fn step(cpu: *Cpu, cache: *DecodeCache) void {
     const eip = cpu.eip;
 
     // Check if EIP points to a native Zig stub (resolved import).
@@ -114,10 +121,10 @@ pub fn step(cpu: *Cpu) void {
         return;
     };
 
-    const insn = cpu.decode_cache.lookup(eip, code) orelse blk: {
+    const insn = cache.lookup(eip, code) orelse blk: {
         const decoded = decoder.decode(code);
         if (decoded.length > 0) {
-            cpu.decode_cache.store(eip, code, decoded);
+            cache.store(eip, code, decoded);
         }
         break :blk decoded;
     };
@@ -2621,6 +2628,11 @@ fn makeCpu(mem: []u8) Cpu {
     return Cpu{ .memory = GuestMemory{ .base = mem } };
 }
 
+fn step1(cpu: *Cpu) void {
+    var cache: DecodeCache = .{};
+    step(cpu, &cache);
+}
+
 test "execute: MOV EAX, 0x12345678 + NOP + HLT" {
     // B8 78 56 34 12 = MOV EAX, 0x12345678
     // 90             = NOP
@@ -2646,12 +2658,13 @@ test "execute: cached instruction observes a changed immediate tail" {
     var mem: [32]u8 = @splat(0x90);
     @memcpy(mem[0..5], &[_]u8{ 0xB8, 0x78, 0x56, 0x34, 0x12 });
     var cpu = makeCpu(&mem);
+    var cache: DecodeCache = .{};
 
-    step(&cpu);
+    step(&cpu, &cache);
     try testing.expectEqual(@as(u32, 0x12345678), cpu.eax);
     cpu.memory.write8(4, 0x56);
     cpu.eip = 0;
-    step(&cpu);
+    step(&cpu, &cache);
     try testing.expectEqual(@as(u32, 0x56345678), cpu.eax);
 }
 
@@ -2840,18 +2853,18 @@ test "execute: ADD and flags" {
         cpu.eax = case.lhs;
         cpu.esp = 200;
         cpu.flags.fromEflags(status_mask ^ case.flags);
-        step(&cpu);
+        step1(&cpu);
 
         try testing.expectEqual(@as(u32, 5), cpu.eip);
         try testing.expectEqual(case.result, cpu.eax);
         try testing.expectEqual(case.flags, cpu.flags.toEflags() & status_mask);
 
-        step(&cpu);
+        step1(&cpu);
         try testing.expectEqual(@as(u32, 10), cpu.eip);
         try testing.expectEqual(case.result, cpu.eax);
         try testing.expectEqual(flags_mod.FLAG_ZF | flags_mod.FLAG_PF, cpu.flags.toEflags() & status_mask);
 
-        step(&cpu);
+        step1(&cpu);
         try testing.expect(cpu.halted);
         try testing.expectEqual(@as(u32, 11), cpu.eip);
     }
@@ -2899,7 +2912,7 @@ test "execute: conditional jump" {
 
         for (0..4) |_| {
             if (cpu.halted) break;
-            step(&cpu);
+            step1(&cpu);
         }
         try testing.expect(cpu.halted);
         try testing.expectEqual(@as(u32, 10), cpu.eip);

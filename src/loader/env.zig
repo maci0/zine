@@ -6,7 +6,6 @@
 
 const std = @import("std");
 const pe = @import("../pe.zig");
-pub const Module = @import("module.zig").Module;
 const Registry = @import("registry.zig").Registry;
 const x86_cpu = @import("../x86/cpu.zig");
 const x86_thunks = @import("../x86/thunks.zig");
