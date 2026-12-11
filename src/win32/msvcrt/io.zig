@@ -512,7 +512,14 @@ pub fn fclose(f: ?*anyopaque) callconv(.c) i32 {
                 if (comptime @import("builtin").target.os.tag == .linux) {
                     // Raw close: std.Io.File.close touches TLS, which faults
                     // inside the compat-mode SIGSEGV dispatch handler.
-                    _ = std.os.linux.close(file.handle);
+                    // A failed close flushes nothing and loses buffered
+                    // data silently; report EOF (-1) and keep the slot so
+                    // the caller can retry instead of believing success.
+                    const rc = std.os.linux.close(file.handle);
+                    if (@as(isize, @bitCast(rc)) < 0) {
+                        @import("../msvcrt.zig").msvcrt_errno_val = 5; // EIO
+                        return -1;
+                    }
                 } else {
                     file.close(runtime.io());
                 }
