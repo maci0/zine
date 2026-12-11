@@ -114,6 +114,17 @@ fn addPopupItem(hMenu: usize, id: i32, text: []const u8, flags: u32) bool {
     menu_mutex.lock();
     defer menu_mutex.unlock();
     const pm = getOrCreatePopupMenuLocked(hMenu) orelse return false;
+    // A command id names its item: a retry/rerun of the same setup step
+    // (same menu, same id) replaces that item in place instead of
+    // stacking a second entry the user would see twice. Separators
+    // (id -1) have no key and always append.
+    if (id >= 0) for (pm.items[0..pm.count]) |*it| {
+        if (it.id == id) {
+            it.flags = flags;
+            it.len = @intCast(text_utils.copyCString(&it.text, text));
+            return true;
+        }
+    };
     if (pm.count >= pm.items.len) return false;
     const it = &pm.items[pm.count];
     pm.count += 1;
@@ -517,4 +528,19 @@ test "escapeMenuText escapes control bytes so the context-menu frame stays valid
     var parsed = try std.json.parseFromSlice([]const u8, std.testing.allocator, wrapped, .{});
     defer parsed.deinit();
     try std.testing.expectEqualStrings("a\x01\x1b\tb\"c\\de", parsed.value);
+}
+
+test "retry: AppendMenuA same id twice keeps one popup item" {
+    defer releasePopupMenu(0x7771);
+    const mf_string: u32 = 0x0000;
+    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 901, @intFromPtr("Open\x00".ptr)));
+    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 901, @intFromPtr("Open\x00".ptr)));
+    const pm = findPopupMenu(0x7771).?;
+    try std.testing.expectEqual(@as(usize, 1), pm.count);
+    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 902, @intFromPtr("Save\x00".ptr)));
+    try std.testing.expectEqual(@as(usize, 2), findPopupMenu(0x7771).?.count);
+    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 902, @intFromPtr("Save As\x00".ptr)));
+    const pm2 = findPopupMenu(0x7771).?;
+    try std.testing.expectEqual(@as(usize, 2), pm2.count);
+    try std.testing.expectEqualStrings("Save As", pm2.items[1].text[0..pm2.items[1].len]);
 }
