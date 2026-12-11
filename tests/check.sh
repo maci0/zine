@@ -322,7 +322,10 @@ check_shell() {
     # forgotten: the status is collected and returned, the way the workflow
     # block loop below does.
     local status=0
-    shellcheck -x "${scripts[@]}" || status=1
+    # --severity=style is also the .shellcheckrc severity; passing it here keeps the
+    # gate strict even where an ambient rc (or `--norc` in a wrapper) would
+    # otherwise drop style findings to warnings nobody reads.
+    shellcheck -x --severity=style "${scripts[@]}" || status=1
     # Blocks land under the gitignored .scratch/ and are removed on return,
     # so the check leaves nothing in the work tree.
     local workflow=.github/workflows/ci.yml objdir=".scratch/workflow-shell"
@@ -370,7 +373,7 @@ check_shell() {
         # from tripping SC2050 on the checked copy.
         # shellcheck disable=SC2016  # the ${...:-} text goes into the checked file verbatim, not expanded here
         printf '#!/usr/bin/env bash\nset -euo pipefail\ngithub_expr=${github_expr:-}\nGITHUB_OUTPUT=${GITHUB_OUTPUT:-}\nGITHUB_STEP_SUMMARY=${GITHUB_STEP_SUMMARY:-}\nRUNNER_OS=${RUNNER_OS:-}\n' | cat - "$block" | sed 's/\${{[^}]*}}/${github_expr}/g' >"$block.checked"
-        shellcheck -x "$block.checked" || status=1
+        shellcheck -x --severity=style "$block.checked" || status=1
         rm -f "$block.checked"
     done
     if ((found != count)); then
@@ -643,10 +646,69 @@ PYEOF
         printf 'check_scripts: staged %d of %s inline Python client(s) from tests/test_msvc_cli.sh, so some were not compile-checked\n' "$count" "${extracted#*/}" >&2
         return 1
     fi
+    # This script's own heredoc Python runs as `python3 -` (stdin),
+    # where -W error does not promote SyntaxWarnings (verified: a
+    # stdin program with an invalid escape sequence exits 0 under
+    # -W error), so the bodies get the same py_compile -W error the
+    # extracted clients get: stage each heredoc body and compile it,
+    # failing if none is found. The extractor below is itself one of
+    # the bodies it stages, so the count includes it.
+    local heredoc_py=".scratch/check-scripts/heredoc"
+    mkdir -p "$heredoc_py"
+    rm -f "$heredoc_py"/*.py
+    if ! found_heredocs=$(python3 - "$heredoc_py" <<'PYEOF'
+import os, sys
+outdir = sys.argv[1]
+cur = None
+found = 0
+for line in open("tests/check.sh"):
+    if cur is None and "<<'PYEOF'" in line:
+        cur = []
+    elif cur is not None and line.rstrip("\n") == "PYEOF":
+        open(os.path.join(outdir, "heredoc-%d.py" % found), "w").write("\n".join(cur) + "\n")
+        found += 1
+        cur = None
+    elif cur is not None:
+        cur.append(line.rstrip("\n"))
+print(found)
+PYEOF
+)
+    then
+        printf 'check_scripts: extracting the gate heredoc Python failed\n' >&2
+        rm -rf "$heredoc_py"
+        return 1
+    fi
+    if [[ ! "$found_heredocs" =~ ^[0-9]+$ ]]; then
+        printf 'check_scripts: extracting the gate heredoc Python printed no block count\n' >&2
+        rm -rf "$heredoc_py"
+        return 1
+    fi
+    local hcount=0 heredoc_client
+    for heredoc_client in "$heredoc_py"/*.py; do
+        [[ -f "$heredoc_client" ]] || continue
+        hcount=$((hcount + 1))
+        python3 -W error -m py_compile "$heredoc_client" || status=1
+    done
+    rm -rf "$heredoc_py"
+    if ((hcount == 0)); then
+        printf 'check_scripts: no heredoc Python found in tests/check.sh, so the gate scripts were not compile-checked\n' >&2
+        return 1
+    fi
+    if ((hcount != found_heredocs)); then
+        printf 'check_scripts: staged %d of %s heredoc Python block(s), so some were not compile-checked\n' "$hcount" "$found_heredocs" >&2
+        return 1
+    fi
     # Strict parsers: safe_load / plain json.load silently keep the last
     # value when a key repeats, so a duplicated step name or env key in
     # the workflow (or a duplicated menu entry) would parse clean and the
     # earlier definition would vanish unnoticed. Reject duplicates here.
+    # dependabot.yml gets the same StrictLoader parse as ci.yml: a
+    # duplicate key there would silently drop an update entry or a pin
+    # rule, and nothing else parses the file. registry.toml is embedded
+    # and only parsed at guest startup (a malformed edit exits the guest
+    # process, not the gate), so tomllib parses it here ahead of time;
+    # tomllib already rejects duplicate keys/tables, the strictness the
+    # YAML/JSON parsers above have to add themselves.
     # The GUI SVGs are XML served to the browser and nothing else parses
     # them, so a malformed one ships a broken icon silently; ElementTree
     # parses well-formedness for the same stdlib reason YAML/JSON are
@@ -664,7 +726,7 @@ PYEOF
     # An empty file list for any of them fails rather than passing on
     # nothing, the way the other file-list steps do.
     if ! python3 - <<'PYEOF'
-import glob, json, xml.etree.ElementTree, yaml
+import glob, json, tomllib, xml.etree.ElementTree, yaml
 from html.parser import HTMLParser
 
 class StrictLoader(yaml.SafeLoader):
@@ -685,6 +747,7 @@ def _construct_mapping(loader, node):
 
 StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
 yaml.load(open(".github/workflows/ci.yml"), Loader=StrictLoader)
+yaml.load(open(".github/dependabot.yml"), Loader=StrictLoader)
 
 def _no_duplicates(pairs):
     obj = {}
@@ -695,6 +758,7 @@ def _no_duplicates(pairs):
     return obj
 
 json.load(open("src/gui/menu.json"), object_pairs_hook=_no_duplicates)
+tomllib.load(open("src/win32/advapi32/registry.toml", "rb"))
 
 svgs = sorted(glob.glob("src/gui/assets/*.svg"))
 if not svgs:
@@ -779,11 +843,11 @@ for path in css_files:
         raise ValueError("%s: unbalanced braces or unterminated string/comment" % path)
 PYEOF
     then
-        printf 'check_scripts: the workflow or menu JSON failed to parse (duplicate keys included), or a GUI/docs SVG, tracked HTML tag balance, or shipped stylesheet brace balance failed\n' >&2
+        printf 'check_scripts: the workflow, dependabot config, menu JSON or registry TOML failed to parse (duplicate keys included), or a GUI/docs SVG, tracked HTML tag balance, or shipped stylesheet brace balance failed\n' >&2
         status=1
     fi
     ((status == 0)) || return 1
-    printf 'check_scripts: %d inline Python client(s) compile and the workflow, menu JSON, GUI/docs SVGs, HTML tag balance and stylesheet braces parse\n' "$count"
+    printf 'check_scripts: %d inline Python client(s) compile and the workflow, dependabot config, menu JSON, registry TOML, GUI/docs SVGs, HTML tag balance and stylesheet braces parse\n' "$count"
 }
 
 # A test block only runs when src/test_root.zig reaches its file, directly or
