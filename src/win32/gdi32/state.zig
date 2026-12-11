@@ -151,6 +151,11 @@ pub fn stockObject(fnObject: i32, handle: usize) ?GdiObject {
         6 => .{ .handle = handle, .obj_type = .Pen, .data = .{ .pen = .{ .color = 0x00FFFFFF, .width = 1, .style = 0 } } },
         7 => .{ .handle = handle, .obj_type = .Pen, .data = .{ .pen = .{ .color = 0x00000000, .width = 1, .style = 0 } } },
         8 => .{ .handle = handle, .obj_type = .Pen, .data = .{ .pen = .{ .color = 0, .width = 0, .style = 5 } } },
+        // 9 (NULL_BRUSH) is deliberately absent: it is a valid stock object
+        // (BS_NULL brush, draws nothing), but no caller registers it here
+        // and SelectObject rejects it below, so adding a data row without
+        // the type/drawing path would hand out a handle that cannot be
+        // selected. See object.GetStockObject.
         10...17 => .{ .handle = handle, .obj_type = .Font, .data = .{ .font = FontData{} } },
         else => null,
     };

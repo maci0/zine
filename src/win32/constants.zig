@@ -666,6 +666,9 @@ pub const INVALID_FILE_SIZE: u32 = 0xFFFFFFFF;
 pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 /// File attribute: Directory.
 pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+/// File attribute: Reparse point (symlink). Win32 reports links this way
+/// and not as NORMAL, so a guest can tell a link from a regular file.
+pub const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 /// File type: Disk.
 pub const FILE_TYPE_DISK: u32 = 1;
