@@ -66,10 +66,14 @@ static long bench_integer(void) {
 static long bench_memory(void) {
     long iters = 0; char *buf = (char*)malloc(1024*1024);
     long batch_sink = 0;
-    if (!buf) return 0;
+    /* A failed allocation did no work: leave bench_elapsed a
+       non-positive value so main refuses this test (no rate for
+       work that did not run) instead of dividing by the previous
+       test's elapsed under a fresh-looking rate. */
+    if (!buf) { bench_elapsed = 0; return 0; }
     start_timer();
     while (elapsed_sec() < bench_duration) {
-        memset(buf,0xAA,1024*1024); memcpy(buf+512*1024,buf,512*1024); iters+=2;
+        memset(buf,0xAA,1024*1024); memcpy(buf+512*1024,buf,512*1024); iters+=1;
         /* Per-iteration sink into a masked accumulator: without an
            observable use the -O2 loop was deleted whole (buf freed
            unread) and test 2 timed only clock(). One byte per 1.5 MiB. */
@@ -161,8 +165,9 @@ int main(void) {
     printf("%ld Kops/s %s\n", (long)((double)r/bench_elapsed/1000.0), BENCH_RANK);
     printf("2. Memory Bandwidth...   "); fflush(stdout);
     /* Bytes written per iteration: 1 MiB memset + 512 KiB memcpy
-       destination = 1.5 MiB. The MB/s label reads MiB-based rates;
-       the factor is exact for bytes written (reads not counted). */
+       destination = 1.5 MiB. bench_memory counts one op per
+       iteration, so r * 1.5 is MiB written per second; the label
+       reads MiB-based rates (reads not counted). */
     r=bench_memory();
     if (refuse_if_frozen()) return 1;
     printf("%.0f MB/s %s\n", (double)r*1.5/bench_elapsed, BENCH_RANK);

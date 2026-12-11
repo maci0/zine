@@ -171,8 +171,10 @@ static long bench_string(void) {
         }
         /* Per-batch sink, same reason as bench_memory: the post-loop
            sum observes only the last batch. Masked so the op count
-           iters stays exact. */
-        iters += 4 * BENCH_BATCH;
+           iters stays exact: three string ops per iteration
+           (strcpy, strcat, strcpy) -- the strcmp the host bench
+           counts as its fourth op has no counterpart here. */
+        iters += 3 * BENCH_BATCH;
         batch_sink = (batch_sink + (unsigned char)a[0] + (unsigned char)b[0]) & 255;
     }
     bench_elapsed_ms = get_ms() - start;
@@ -233,7 +235,7 @@ void mainCRTStartup(void) {
     print(" second(s) per test, 4 tests\n\n");
 
     /* Per-second rates from the measured elapsed ms: ops*1000/elapsed.
-       Integer/string count 2/4 ops per inner iteration (see the
+       Integer/string count 2/3 ops per inner iteration (see the
        benches); memory moves 64 KiB per iteration (64 KiB fill +
        32 KiB copy = 96 KiB in the host build's units was 1.5 MiB;
        here print KB/s = iters*96 KiB = iters*98304 B ~ iters*96 KB,
