@@ -798,15 +798,39 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         if (isHostLoaderVar(v.key)) continue;
         new_env_map.put(v.key, v.val) catch return -1;
     }
-    // Both loops above drop every ZINE_* variable, so the child emulator logs
-    // at the parent's effective level (--quiet or ZINE_LOG_LEVEL) only if told.
+    // Both loops above drop every ZINE_* variable, so the child emulator
+    // would run on defaults the operator never chose for it: wrong log
+    // level, no tracing, a different web bind, or (WASI) a different guest
+    // root. Re-add the parent's *effective* settings from the live globals
+    // (which already fold in --quiet/--trace/--profile), never the raw
+    // inherited strings: a guest putenv of any of these names is dropped
+    // above, so only the operator's own values can reach the child.
+    // Diagnostics and the web bind are presence/value settings the child
+    // re-validates at startup; trace/profile ride as presence-only, the
+    // form main already accepts (`ZINE_TRACE=` enables). Child process
+    // env only; the guest-visible filters above still strip ZINE_*.
     new_env_map.put("ZINE_LOG_LEVEL", @tagName(log.min_level)) catch return -1;
-    // Deterministic-run settings propagate like the log level: without them
-    // the child emulator replays host time/random while the parent is
-    // seeded/virtual, so one seed cannot replay the whole run. Child
-    // process env only; the guest-visible filters above still strip ZINE_*.
     {
         const cfg = @import("../../config.zig");
+        const prof = @import("../../profiler.zig");
+        if (trace.enable_tracing) new_env_map.put("ZINE_TRACE", "") catch return -1;
+        if (trace.enable_instructions) new_env_map.put("ZINE_TRACE_INSN", "") catch return -1;
+        if (prof.enabled.load(.acquire)) new_env_map.put("ZINE_PROFILE", "") catch return -1;
+        if (cfg.guest.cwd()) |cwd| {
+            new_env_map.put("ZINE_CWD", cwd) catch return -1;
+        }
+        // Only a non-default bind needs telling: the child defaults to
+        // loopback:1995 itself, and re-sending the default would look
+        // configured on a run that happens to bind elsewhere by default.
+        const web = cfg.web_server;
+        if (!std.mem.eql(u8, web.host(), cfg.default_host) or web.port != cfg.default_port) {
+            new_env_map.put("ZINE_WEB_HOST", web.host()) catch return -1;
+            const port_text = alloc.print("{d}", .{web.port}) catch return -1;
+            new_env_map.put("ZINE_WEB_PORT", port_text) catch return -1;
+        }
+        // Deterministic-run settings propagate like the log level: without
+        // them the child emulator replays host time/random while the parent
+        // is seeded/virtual, so one seed cannot replay the whole run.
         if (cfg.guest_seed) |seed| {
             const text = alloc.print("{d}", .{seed}) catch return -1;
             new_env_map.put("ZINE_SEED", text) catch return -1;
