@@ -35,12 +35,14 @@ static fltk_event_cb     g_event_cb = nullptr;
 
 /* Zine's own mark (--zine-accent in win2k.css, #8BAC0F in the icons): the
  * green bar worn by host chrome only. Era surfaces keep the sys tokens.
- * fl_rgb_color() is not a constant expression, so each token is spelled
- * once here as a function instead of as globals. */
-static Fl_Color zine_accent(void) { return fl_rgb_color(0x8B, 0xAC, 0x0F); }
+ * The bridge darkens the brand green to #446104, the same value as
+ * --zine-accent, so the slab clears 3:1 on the face (WCAG 1.4.11);
+ * the brand value itself stays in the icons. fl_rgb_color() is not a
+ * constant expression, so each token is spelled once here as a
+ * function instead of as globals. */
+static Fl_Color zine_accent(void) { return fl_rgb_color(0x44, 0x61, 0x04); }
 static Fl_Color sys_face(void) { return fl_rgb_color(0xD4, 0xD0, 0xC8); }
 static Fl_Color sys_sel(void) { return fl_rgb_color(0x0A, 0x24, 0x6A); }
-static Fl_Color sys_shadow(void) { return fl_rgb_color(0x80, 0x80, 0x80); }
 static Fl_Color sys_error(void) { return fl_rgb_color(0x9E, 0x00, 0x00); }
 
 /* The era UI face (--font-ui's first cross-platform entry: MS Sans Serif /
@@ -234,7 +236,10 @@ void fltk_init(int w, int h, const char* title) {
     Fl::set_color(FL_BACKGROUND2_COLOR, FL_WHITE);
     Fl::set_color(FL_FOREGROUND_COLOR, FL_BLACK);
     Fl::set_color(FL_SELECTION_COLOR, sys_sel());
-    Fl::set_color(FL_INACTIVE_COLOR, sys_shadow());
+    /* Disabled text is the inactive color: #808080 is 2.7:1 on the
+       face, below the 4.5:1 floor for text (WCAG 1.4.3). #595959 is
+       4.6:1, the same value as --sys-gray in win2k.css. */
+    Fl::set_color(FL_INACTIVE_COLOR, fl_rgb_color(0x59, 0x59, 0x59));
 
     Fl::scheme("none");  /* classic look, closest to Win2K */
 
@@ -830,6 +835,11 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         /* FLTK exposes the tooltip as the AT name; a tab strip without one
            is announced as bare "tabs" (WCAG 4.1.2). */
         tabs->tooltip(label[0] ? label : "Tabs");
+        /* Selecting a tab must reach the guest, or the panel changes in
+           silence (WCAG 2.1.1, 4.1.2), mirroring the web tab strip. */
+        tabs->callback([](Fl_Widget* wgt, void*) {
+            if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
+        });
         wid = tabs;
     } else if (cls && strstr(cls, "SysListView32")) {
         Fl_Hold_Browser* lb = new Fl_Hold_Browser(x, cy, w, h);
