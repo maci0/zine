@@ -359,11 +359,6 @@ pub const PEParser = struct {
     pub fn getNtHeaders(self: *const PEParser) *align(1) const IMAGE_NT_HEADERS32 {
         return @ptrCast(self.data.ptr + self.nt_headers_offset);
     }
-
-    /// Returns the parsed section headers.
-    pub fn getSectionHeaders(self: *const PEParser) []IMAGE_SECTION_HEADER {
-        return self.sections;
-    }
 };
 
 /// Canonical definition of a resource directory.

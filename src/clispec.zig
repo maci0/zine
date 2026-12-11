@@ -9,10 +9,6 @@ const version = @import("version.zig");
 pub const Mode = enum { auto, text, json };
 pub var mode: Mode = .auto;
 
-pub fn wantsJson() bool {
-    return mode == .json;
-}
-
 pub fn usageExit() noreturn {
     if (mode == .json) {
         std.debug.print("{s}", .{"{\"error\":{\"kind\":\"usage\",\"message\":\"invalid arguments\"}}\n"});

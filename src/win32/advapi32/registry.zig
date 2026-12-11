@@ -123,17 +123,6 @@ test "RegQueryValueExW copies the value out and reports a short buffer" {
 var next_reg_handle: u32 = 0xDE000001;
 const CPU_REG_HANDLE: u32 = 0xDE00C000;
 
-/// Initialize the registry from the embedded TOML config.
-/// Call once at startup from main.zig / wasm_main.zig.
-pub fn initConfig(allocator: std.mem.Allocator) void {
-    reg_config.init(allocator);
-}
-
-/// Set the current application module so `app:<MODULE>:` overrides apply.
-pub fn setAppModule(module_basename: []const u8) void {
-    reg_config.setAppModule(module_basename);
-}
-
 /// Opens the specified registry key.
 /// Implementation status: Stub (always returns ERROR_FILE_NOT_FOUND)
 /// Fake registry handle for HKLM\HARDWARE\DESCRIPTION\System\CentralProcessor\0

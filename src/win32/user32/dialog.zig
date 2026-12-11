@@ -275,18 +275,6 @@ pub fn copyCtrlText(id: i32, buf: []u8) []const u8 {
     return "";
 }
 
-pub fn getCtrlText(id: i32) []const u8 {
-    ctrl_text_mutex.lock();
-    defer ctrl_text_mutex.unlock();
-    var i: usize = ctrl_text_count;
-    while (i > 0) {
-        i -= 1;
-        const e = &ctrl_texts[i];
-        if (e.id == id) return e.text[0..e.len];
-    }
-    return "";
-}
-
 pub fn SetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize) callconv(w32cc.WINAPI) i32 {
     _ = hDlg;
     var buf: [512]u8 = undefined;

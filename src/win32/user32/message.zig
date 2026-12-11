@@ -864,28 +864,6 @@ pub fn copyControlClass(hwnd: usize, buf: []u8) ?[]const u8 {
     return null;
 }
 
-fn controlClassOf(hwnd: usize) ?[]const u8 {
-    control_class_mutex.lock();
-    defer control_class_mutex.unlock();
-    var i: usize = control_class_count;
-    while (i > 0) {
-        i -= 1;
-        const e = &control_classes[i];
-        if (e.hwnd == hwnd) return e.class[0..e.len];
-    }
-    return null;
-}
-
-/// Recorded class name for `hwnd`, copied into `buf`, for peer modules
-/// (GetClassName) that must report the same class SendMessage dispatched
-/// on. The prior form returned a slice into `control_classes` after
-/// dropping `control_class_mutex`: a concurrent destroy swap-removes the
-/// entry, so the slice could alias another control's class. Copy-out is
-/// the sanctioned pattern here (see `copyControlClass`).
-pub fn getControlClass(hwnd: usize, buf: []u8) ?[]const u8 {
-    return copyControlClass(hwnd, buf);
-}
-
 // --- Button state (checkboxes / radio buttons) ---
 
 /// Value copy of a button entry. The pointer form escapes
@@ -1234,15 +1212,6 @@ pub fn getControlTextInto(hWnd: usize, buf: []u8) []const u8 {
         }
     }
     return user32.copyHwndText(hWnd, buf);
-}
-
-/// Uniform control text lookup for GetWindowTextA / WM_GETTEXT: dialog child
-/// texts (by control id), ListBox/ComboBox selection text, and per-hwnd texts
-/// set via SetWindowTextA / CreateWindowEx. Delegates to `getControlTextInto`
-/// (every arm copies out under its table lock); `out` is mutable, so the
-/// copy is narrowed by length, discarding const.
-pub fn getControlText(hWnd: usize, out: []u8) []u8 {
-    return out[0..getControlTextInto(hWnd, out).len];
 }
 
 /// Push the current items of a listbox to the renderer (web/FLTK display).
