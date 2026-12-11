@@ -8,7 +8,6 @@
 const flags_mod = @import("flags.zig");
 const fpu_mod = @import("fpu.zig");
 const mem_mod = @import("memory.zig");
-const cache_mod = @import("decode_cache.zig");
 
 pub const LazyFlags = flags_mod.LazyFlags;
 pub const FlagOp = flags_mod.FlagOp;
@@ -83,9 +82,6 @@ pub const Cpu = struct {
 
     /// Guest memory reference (maps virtual guest addresses to host memory).
     memory: GuestMemory = .{ .base = &.{} },
-
-    /// Instruction decode cache — avoids re-decoding instructions in loops.
-    decode_cache: cache_mod.DecodeCache = .{},
 
     /// If true, the CPU has encountered a HLT instruction or fatal error.
     halted: bool = false,

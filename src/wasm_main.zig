@@ -1073,7 +1073,8 @@ fn flushJitCache() callconv(.c) void {
 /// Runs the guest to completion without the JIT. Used when the block cache
 /// cannot be allocated.
 fn runInterpretedOnly(cpu: *x86_cpu.Cpu) void {
-    while (!cpu.halted) x86_execute.step(cpu);
+    var cache = x86_execute.DecodeCache{};
+    while (!cpu.halted) x86_execute.step(cpu, &cache);
 }
 
 /// JIT-integrated execution loop with host execution support.
@@ -1120,6 +1121,7 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
 
     var blocks_compiled: u32 = 0;
     var blocks_executed: u32 = 0;
+    var decode_cache = x86_execute.DecodeCache{};
     // Linear continuation: the EIP the interpreter would land on after a
     // straight-line instruction (start + length). A branch/call/ret changes
     // EIP to something else, marking that target as a basic-block entry.
@@ -1225,14 +1227,14 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
         const start_eip = cpu.eip;
         var insn_len: u8 = 1;
         if (cpu.memory.readSlice(start_eip, 16)) |code| {
-            if (cpu.decode_cache.lookup(start_eip, code)) |insn| {
+            if (decode_cache.lookup(start_eip, code)) |insn| {
                 insn_len = insn.length;
             } else {
                 const decoded = x86_decoder.decode(code);
                 if (decoded.length > 0) insn_len = decoded.length;
             }
         }
-        x86_execute.step(cpu);
+        x86_execute.step(cpu, &decode_cache);
         expected_next_eip = start_eip +% insn_len;
     }
 
