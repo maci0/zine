@@ -900,11 +900,13 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     }
 
     var child = std.process.spawn(rt_io, .{ .argv = args.items, .environ_map = &new_env_map }) catch return -1;
-    const term = child.wait(rt_io) catch {
+    const term = child.wait(rt_io) catch |err| {
         // A failed wait must not abandon a live child: kill it, then reap
         // best-effort so no zombie outlives this call.
         child.kill(rt_io);
-        _ = child.wait(rt_io) catch {};
+        _ = child.wait(rt_io) catch |reap_err| {
+            log.err("MSVCRT spawn: child {d} could not be reaped after kill (wait: {t}; reap: {t})", .{ child.id orelse -1, err, reap_err });
+        };
         return -1;
     };
     switch (term) {

@@ -308,9 +308,14 @@ fn serverLoop() void {
                 });
                 return;
             }
-            std.Io.sleep(io, .fromMilliseconds(acceptRetryDelayMs(consecutive_failures)), .awake) catch {};
+            std.Io.sleep(io, .fromMilliseconds(acceptRetryDelayMs(consecutive_failures)), .awake) catch |sleep_err| {
+                log.warn("WebUI: accept retry backoff interrupted: {}", .{sleep_err});
+            };
             continue;
         };
+        if (consecutive_failures > 0) {
+            log.info("WebUI: accept recovered after {d} consecutive failure(s)", .{consecutive_failures});
+        }
         consecutive_failures = 0;
 
         if (active_handlers.load(.monotonic) >= max_ws_handlers) {

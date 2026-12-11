@@ -107,6 +107,7 @@ pub fn main(init: std.process.Init) !void {
         trace.enable_tracing = true;
     }
     if (config.diagnostics.trace_insn) {
+        trace.enable_tracing = true;
         trace.enable_instructions = true;
     }
     if (config.diagnostics.profile) {
@@ -134,6 +135,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         if (!end_of_options and std.mem.eql(u8, arg, "--trace-insn")) {
+            trace.enable_tracing = true;
             trace.enable_instructions = true;
             continue;
         }
