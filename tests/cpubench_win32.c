@@ -44,11 +44,19 @@ static void print_num(long n) {
    (zine: runtime.monoMilliTimestamp; Windows: uptime ms) and returns
    ms directly, so no 64-bit division is needed — ___divdi3 has no
    definition under -nostdlib and the link would fail. 32-bit rates
-   below divide `r` (up to ~2e9 for integer at native speed) by
-   SECONDS (1, 3, ...); that division is 32-bit and links. */
+   below divide `r` (up to ~2e9 for integer at native speed) over the
+   measured elapsed ms; that division is 32-bit and links. */
 static long get_ms(void) {
     return (long)GetTickCount64();
 }
+
+/* Measured elapsed guest ms of the last timed loop, set by each
+   bench_* at loop exit. main divides by this, not DURATION_MS: a
+   loop checked once per BENCH_BATCH overshoots the budget by up to
+   one batch, and at the 100 ms slow budget that overshoot is a
+   large share of the run. Dividing by the budget credits the
+   overshoot batch's work to time it did not take. */
+static long bench_elapsed_ms;
 
 /* How long each test runs, in guest milliseconds. The runner overrides it
    (-DDURATION_MS=) for the modes whose interpreter makes 3 seconds of guest
@@ -65,10 +73,12 @@ static long get_ms(void) {
 #ifndef BENCH_BATCH
 #define BENCH_BATCH 10000
 #endif
-/* Rates are per guest second: divide by the actual duration in ms
-   (x1000 below via the *1000 forms in main), never by a rounded-up
-   SECONDS — at the 100 ms interpreter budget that divisor was 1 s,
-   understating every slow-mode rate 10x against the 3000 ms modes. */
+/* Rates are per guest second: ops * 1000 / elapsed_ms (the *1000
+   forms in main). Never a rounded SECONDS divisor — at the 100 ms
+   interpreter budget that divisor was 1 s, understating every
+   slow-mode rate 10x against the 3000 ms modes — and never the
+   budget DURATION_MS either, which overstates by the final batch's
+   overshoot. bench_elapsed_ms is the measured loop time. */
 
 static long bench_sieve(void) {
     long iters = 0;
@@ -81,7 +91,16 @@ static long bench_sieve(void) {
             if (flags[i]) for (k = i+i; k < 8192; k += i) flags[k] = 0;
         iters++;
     }
-    return iters;
+    bench_elapsed_ms = get_ms() - start;
+    /* Result sink: the final sieve state is otherwise unread, so the
+       last batch is dead and an optimizing compiler may drop more.
+       Count the surviving flags once, outside the loops. */
+    {
+        int i;
+        long sink = 0;
+        for (i = 0; i < 8192; i++) sink += flags[i];
+        return iters + (sink & 255);
+    }
 }
 
 static long bench_integer(void) {
@@ -96,6 +115,7 @@ static long bench_integer(void) {
         }
         iters += 2 * BENCH_BATCH;
     }
+    bench_elapsed_ms = get_ms() - start;
     /* Result sink: without an observable use the -O2 compiler proves
        a..d dead and deletes the whole batch (add $0x4e20, no imul
        in the loop), so test 1 timed only the clock read. Folding the
@@ -106,6 +126,7 @@ static long bench_integer(void) {
 
 static long bench_string(void) {
     long iters = 0;
+    long batch_sink = 0;
     char a[256], b[256];
     long start = get_ms();
     while (get_ms() - start < DURATION_MS) {
@@ -126,31 +147,50 @@ static long bench_string(void) {
             while (a[l]) { b[l] = a[l]; l++; }
             b[l] = 0;
         }
+        /* Per-batch sink, same reason as bench_memory: the post-loop
+           sum observes only the last batch. Masked so the op count
+           iters stays exact. */
         iters += 4 * BENCH_BATCH;
+        batch_sink = (batch_sink + (unsigned char)a[0] + (unsigned char)b[0]) & 255;
     }
+    bench_elapsed_ms = get_ms() - start;
     /* Result sink, same reason as bench_integer: the strcpy/strcat
        writes to stack a[]/b[] were dead at -O2 and deleted. Sum the
        final buffers so each batch's writes stay observable. */
     {
         int j;
-        long sink = 0;
+        long sink = batch_sink;
         for (j = 0; a[j]; j++) sink += a[j];
         for (j = 0; b[j]; j++) sink += b[j];
-        return iters + sink;
+        return iters + (sink & 255);
     }
 }
 
 static long bench_memory(void) {
     long iters = 0;
+    long batch_sink = 0;
     static char buf[65536];
     long start = get_ms();
     while (get_ms() - start < DURATION_MS) {
         int i;
         for (i = 0; i < 65536; i++) buf[i] = (char)0xAA;
         for (i = 0; i < 32768; i++) buf[32768+i] = buf[i];
+        /* Per-iteration sink into a masked accumulator: the count
+           iters stays exact, and every fill/copy stays observable.
+           One byte read per 96 KiB moved. */
         iters++;
+        batch_sink = (batch_sink + (unsigned char)buf[0]) & 255;
     }
-    return iters;
+    bench_elapsed_ms = get_ms() - start;
+    /* Result sink, same reason as bench_integer: the fill and copy
+       touch only a static buffer nothing else reads, so -O2 may
+       delete every batch but the last on another compiler. */
+    {
+        int i;
+        long sink = batch_sink;
+        for (i = 0; i < 65536; i += 64) sink += (unsigned char)buf[i];
+        return iters + (sink & 255);
+    }
 }
 
 /* The mingw entry point: named by the linker, not called from here. */
@@ -168,29 +208,38 @@ void mainCRTStartup(void) {
     print_num(DURATION_MS % 10);
     print(" second(s) per test, 4 tests\n\n");
 
-    /* Per-second rates from the actual ms budget: ops*1000/DURATION_MS.
+    /* Per-second rates from the measured elapsed ms: ops*1000/elapsed.
        Integer/string count 2/4 ops per inner iteration (see the
        benches); memory moves 64 KiB per iteration (64 KiB fill +
        32 KiB copy = 96 KiB in the host build's units was 1.5 MiB;
        here print KB/s = iters*96 KiB = iters*98304 B ~ iters*96 KB,
        kept as iters*64*3/2 to stay in 32-bit: iters*192/2 = iters*96). */
     /* per_sec without overflow: r*1000 wraps 32-bit long at native
-       rates, so split r into quotient/remainder over DURATION_MS. */
-    print("1. Integer Arithmetic... ");
-    r = bench_integer();
-    print_num(((r / DURATION_MS) * 1000L + ((r % DURATION_MS) * 1000L) / DURATION_MS) / 1000); print(" Kops/s\n");
+       rates, so split r into quotient/remainder over the elapsed ms.
+       bench_elapsed_ms is set by each bench before it returns; the
+       DURATION_MS fallback only guards a clock that never advanced. */
+    {
+        long e;
+        print("1. Integer Arithmetic... ");
+        r = bench_integer();
+        e = bench_elapsed_ms > 0 ? bench_elapsed_ms : DURATION_MS;
+        print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) / 1000); print(" Kops/s\n");
 
-    print("2. Memory Bandwidth...   ");
-    r = bench_memory();
-    print_num(((r / DURATION_MS) * 1000L + ((r % DURATION_MS) * 1000L) / DURATION_MS) * 96); print(" KB/s\n");
+        print("2. Memory Bandwidth...   ");
+        r = bench_memory();
+        e = bench_elapsed_ms > 0 ? bench_elapsed_ms : DURATION_MS;
+        print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) * 96); print(" KB/s\n");
 
-    print("3. String Operations...  ");
-    r = bench_string();
-    print_num(((r / DURATION_MS) * 1000L + ((r % DURATION_MS) * 1000L) / DURATION_MS) / 1000); print(" Kops/s\n");
+        print("3. String Operations...  ");
+        r = bench_string();
+        e = bench_elapsed_ms > 0 ? bench_elapsed_ms : DURATION_MS;
+        print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) / 1000); print(" Kops/s\n");
 
-    print("4. Sieve (primes)...     ");
-    r = bench_sieve();
-    print_num((r / DURATION_MS) * 1000L + ((r % DURATION_MS) * 1000L) / DURATION_MS); print(" iterations/sec\n");
+        print("4. Sieve (primes)...     ");
+        r = bench_sieve();
+        e = bench_elapsed_ms > 0 ? bench_elapsed_ms : DURATION_MS;
+        print_num((r / e) * 1000L + ((r % e) * 1000L) / e); print(" iterations/sec\n");
+    }
 
     print("\n=== Done ===\n");
     ExitProcess(0);

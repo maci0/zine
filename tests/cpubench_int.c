@@ -9,6 +9,14 @@ static clock_t bench_start;
 static void start_timer(void) { bench_start = clock(); }
 static double elapsed_sec(void) { return (double)(clock() - bench_start) / CLOCKS_PER_SEC; }
 
+/* Measured elapsed seconds of the last timed loop. Rates divide by
+   this, not by DURATION: a loop that checks the clock once per batch
+   overshoots DURATION by up to one batch, and dividing the count by
+   the budget credits that overshoot batch's work to a second it did
+   not run in. At 3 s native the overshoot is a fraction of a percent;
+   it is still the wrong denominator. */
+static double bench_elapsed;
+
 static long bench_integer(void) {
     long iters = 0; int a = 13, b = 7, c = 31, d = 0;
     start_timer();
@@ -18,26 +26,35 @@ static long bench_integer(void) {
             d=a*b+c; a=d^b; b=(c+a)>>1; c=d-b+17;
         } iters += 20000;
     }
+    bench_elapsed = elapsed_sec();
     /* Result sink: without it -O2 deletes the batch (a..d dead) and
        test 1 times only clock(). Bounded so the rate cannot wrap. */
     return iters + ((a ^ b ^ c ^ d) & 255);
 }
 static long bench_memory(void) {
     long iters = 0; char *buf = (char*)malloc(1024*1024);
+    long batch_sink = 0;
     if (!buf) return 0;
     start_timer();
-    while (elapsed_sec() < DURATION) { memset(buf,0xAA,1024*1024); memcpy(buf+512*1024,buf,512*1024); iters+=2; }
-    /* Result sink: buf was freed unread, so -O2 deleted the whole
-       memset/memcpy loop as dead stores and test 2 timed only clock().
-       Summing the final half keeps the writes live; buf[512K] was
-       copied from buf[0] after the last fill, so it is 0xAA unless
-       the final iteration stopped between fill and copy. */
-    { long sink = 0; int j;
+    while (elapsed_sec() < DURATION) {
+        memset(buf,0xAA,1024*1024); memcpy(buf+512*1024,buf,512*1024); iters+=2;
+        /* Per-iteration sink into a masked accumulator: without an
+           observable use the -O2 loop was deleted whole (buf freed
+           unread) and test 2 timed only clock(). One byte per 1.5 MiB. */
+        batch_sink = (batch_sink + (unsigned char)buf[0] + (unsigned char)buf[512*1024]) & 255;
+    }
+    bench_elapsed = elapsed_sec();
+    /* Result sink: summing the final bytes keeps the writes live;
+       buf[512K] was copied from buf[0] after the last fill, so it is
+       0xAA unless the final iteration stopped between fill and copy. */
+    { long sink = batch_sink; int j;
       for (j = 0; j < 512; j++) sink += (unsigned char)buf[512*1024 + j];
+      for (j = 0; j < 4096; j += 64) sink += (unsigned char)buf[j];
       free(buf); return iters + (sink & 255); }
 }
 static long bench_string(void) {
     long iters = 0; char a[256], b[256];
+    long batch_sink = 0;
     a[0] = 0; b[0] = 0;
     start_timer();
     while (elapsed_sec() < DURATION) {
@@ -45,15 +62,23 @@ static long bench_string(void) {
             strcpy(a,"The quick brown fox jumps over the lazy dog 0123456789");
             strcat(a," ABCDEFGHIJKLMNOPQRSTUVWXYZ"); strcpy(b,a);
             if(strcmp(a,b)!=0) break;
-        } iters += 40000;
+        }
+        /* Per-batch sink: the post-loop sum alone observes only the
+           last batch, so a compiler that proves a/b constant could
+           collapse earlier batches. Folding one byte per batch into
+           a masked accumulator keeps every batch live without
+           inflating the op count. */
+        iters += 40000;
+        batch_sink = (batch_sink + (unsigned char)a[0] + (unsigned char)b[0]) & 255;
     }
+    bench_elapsed = elapsed_sec();
     /* Result sink: keeps the strcpy/strcat writes live at -O2 (they
        were deleted as dead stores; only the strcmp escaped). */
     {
-        int j; long sink = 0;
+        int j; long sink = batch_sink;
         for (j = 0; a[j]; j++) sink += (unsigned char)a[j];
         for (j = 0; b[j]; j++) sink += (unsigned char)b[j];
-        return iters + sink;
+        return iters + (sink & 255);
     }
 }
 static long bench_sieve(void) {
@@ -63,20 +88,31 @@ static long bench_sieve(void) {
         int i, k; memset(flags,1,sizeof(flags));
         for(i=2;i<8192;i++) if(flags[i]) for(k=i+i;k<8192;k+=i) flags[k]=0;
         iters++;
-    } return iters;
+    }
+    bench_elapsed = elapsed_sec();
+    /* Result sink: the final sieve state was unread, so the last
+       iteration was dead. Count surviving flags once, outside. */
+    {
+        int i; long sink = 0;
+        for (i = 0; i < 8192; i++) sink += flags[i];
+        return iters + (sink & 255);
+    }
 }
 int main(void) {
     long r;
     printf("=== CPU Benchmark (Integer) ===\n");
     printf("Running 4 tests, %d seconds each...\n\n", DURATION);
     printf("1. Integer Arithmetic... "); fflush(stdout);
-    r=bench_integer(); printf("%ld Kops/s\n", r/DURATION/1000);
+    r=bench_integer(); printf("%ld Kops/s\n", (long)((double)r/bench_elapsed/1000.0));
     printf("2. Memory Bandwidth...   "); fflush(stdout);
-    r=bench_memory(); printf("%.0f MB/s\n", (double)r*1.5/DURATION);
+    /* Bytes written per iteration: 1 MiB memset + 512 KiB memcpy
+       destination = 1.5 MiB. The MB/s label reads MiB-based rates;
+       the factor is exact for bytes written (reads not counted). */
+    r=bench_memory(); printf("%.0f MB/s\n", (double)r*1.5/bench_elapsed);
     printf("3. String Operations...  "); fflush(stdout);
-    r=bench_string(); printf("%ld Kops/s\n", r/DURATION/1000);
+    r=bench_string(); printf("%ld Kops/s\n", (long)((double)r/bench_elapsed/1000.0));
     printf("4. Sieve (primes)...     "); fflush(stdout);
-    r=bench_sieve(); printf("%ld iterations/sec\n", r/DURATION);
+    r=bench_sieve(); printf("%ld iterations/sec\n", (long)((double)r/bench_elapsed));
     printf("\n=== Done ===\n");
     return 0;
 }
