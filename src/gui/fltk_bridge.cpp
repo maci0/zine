@@ -73,6 +73,9 @@ static void era_input(Fl_Input* w) {
     w->color(FL_WHITE);
     w->textcolor(FL_BLACK);
     w->cursor_color(FL_BLACK);
+    /* Navy selection, the ::selection twin (win2k.css): text selected in
+       an edit reads sys-sel under sys-sel-text white, as on the web. */
+    w->selection_color(sys_sel());
 }
 
 /* 4px accent slab at the left edge of a host dialog, the FLTK twin of the
@@ -248,6 +251,12 @@ void fltk_init(int w, int h, const char* title) {
 
     g_menubar = new Fl_Menu_Bar(0, 0, w, MENUBAR_H);
     era_text(g_menubar);
+    /* Menu items take their face from textfont/textsize/textcolor, not
+       the label font era_text spells; without them the bar read at
+       FLTK's stock 14px beside every other host surface's 11px. */
+    g_menubar->textfont(FL_HELVETICA);
+    g_menubar->textsize(kEraTextSize);
+    g_menubar->textcolor(FL_BLACK);
 
     g_canvas = new Fl_Box(0, MENUBAR_H, w, h);
     g_canvas->color(FL_BLACK);
@@ -730,6 +739,35 @@ void fltk_set_event_callback(fltk_event_cb cb) {
 #include <FL/Fl_PNG_Image.H>
 #include <cstdint>
 
+/* Era wells for the list/combo family: the FLTK twins of the web theme's
+ * sunk white wells with navy selection (select.win2k-combo, ::selection).
+ * Defined here, below the widget includes that complete Fl_Browser_ and
+ * Fl_Choice; the top-of-file helpers predate those includes and cannot
+ * name the types. The navy is sys_sel(), as FL_SELECTION_COLOR in
+ * fltk_init already banks it -- spelled per widget, as the progress bar
+ * below does, so the well does not depend on the global surviving a
+ * future scheme change. POPUP list frames take the sunk box too. */
+static void era_browser(Fl_Browser_* w) {
+    if (!w) return;
+    w->textfont(FL_HELVETICA);
+    w->textsize(kEraTextSize);
+    w->textcolor(FL_BLACK);
+    w->box(FL_DOWN_BOX);
+    w->color(FL_WHITE);
+    w->selection_color(sys_sel());
+}
+static void era_choice(Fl_Choice* w) {
+    if (!w) return;
+    era_text(w);
+    w->textfont(FL_HELVETICA);
+    w->textsize(kEraTextSize);
+    w->textcolor(FL_BLACK);
+    w->box(FL_THIN_DOWN_BOX);
+    w->color(FL_WHITE);
+    w->selection_color(sys_sel());
+    w->down_box(FL_DOWN_BOX);
+}
+
 /* Control registry: Win32 control id -> FLTK widget. The class is kept so
    a text update routes by kind: a value control's text is its value, not
    its name (WCAG 4.1.2) — see fltk_update_control_text. */
@@ -832,6 +870,12 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
     } else if (cls && strstr(cls, "SysTabControl32")) {
         Fl_Tabs* tabs = new Fl_Tabs(x, cy, w, h);
         era_text(tabs);
+        /* Face panel and face tabs like .win2k-tab-control/.win2k-tab:
+           the active tab is told apart by FLTK's raised tab box, not by
+           a navy fill the web tab strip never paints. */
+        tabs->color(sys_face());
+        tabs->selection_color(sys_face());
+        tabs->box(FL_UP_BOX);
         /* FLTK exposes the tooltip as the AT name; a tab strip without one
            is announced as bare "tabs" (WCAG 4.1.2). */
         tabs->tooltip(label[0] ? label : "Tabs");
@@ -843,8 +887,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         wid = tabs;
     } else if (cls && strstr(cls, "SysListView32")) {
         Fl_Hold_Browser* lb = new Fl_Hold_Browser(x, cy, w, h);
-        lb->textfont(FL_HELVETICA);
-        lb->textsize(kEraTextSize);
+        era_browser(lb);
         lb->tooltip(label[0] ? label : "List");
         /* Keyboard selection must reach the guest, or arrowing through
            the list changes the highlight in silence (WCAG 2.1.1). */
@@ -854,8 +897,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         wid = lb;
     } else if (cls && strstr(cls, "SysTreeView32")) {
         Fl_Hold_Browser* tb = new Fl_Hold_Browser(x, cy, w, h);
-        tb->textfont(FL_HELVETICA);
-        tb->textsize(kEraTextSize);
+        era_browser(tb);
         tb->tooltip(label[0] ? label : "Tree");
         tb->callback([](Fl_Widget* wgt, void*) {
             if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
@@ -863,9 +905,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         wid = tb;
     } else if (cls && strstr(cls, "ComboBox")) {
         Fl_Choice* c = new Fl_Choice(x, cy, w, h, label[0] ? label : nullptr);
-        era_text(c);
-        c->textfont(FL_HELVETICA);
-        c->textsize(kEraTextSize);
+        era_choice(c);
         c->callback([](Fl_Widget* wgt, void*) {
             if (g_event_cb) {
                 int cid = 0;
@@ -909,6 +949,11 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         sl->minimum(0);
         sl->maximum(100);
         sl->value(0);
+        /* Sunk face track like the web trackbar well (cf. the volume
+           slider's sunken track); the thumb keeps the classic raised
+           box over the face global. */
+        sl->box(FL_DOWN_BOX);
+        sl->color(sys_face());
         /* Same tooltip-as-name pattern as the font/print fields (WCAG 4.1.2). */
         sl->tooltip(label[0] ? label : "Slider");
         /* Without this a keyboard arrow changes the value in silence and
@@ -924,6 +969,11 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         sp->value(0);
         sp->textfont(FL_HELVETICA);
         sp->textsize(kEraTextSize);
+        /* White well with navy selection like era_input's, spelled on
+           the inner input the spinner delegates color() to. */
+        sp->textcolor(FL_BLACK);
+        sp->color(FL_WHITE);
+        sp->selection_color(sys_sel());
         sp->tooltip(label[0] ? label : "Value");
         sp->callback([](Fl_Widget* wgt, void*) {
             if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
@@ -1180,6 +1230,11 @@ void fltk_open_color_dialog(unsigned initial) {
     cw->color(sys_face());
     add_host_accent(cw);
     Fl_Color_Chooser* cc = new Fl_Color_Chooser(10, 10, 300, 160);
+    /* Face ground like the host window it floats on. The chooser's own
+       mode Fl_Choice is a private member the bridge cannot reach; it
+       takes the global palette (FL_SELECTION_COLOR/sys_sel in fltk_init)
+       instead -- the one stock control left unspelled here. */
+    cc->color(sys_face());
     /* FLTK exposes the tooltip as the AT name; an unnamed chooser is
        announced bare, with no word for what it picks (WCAG 4.1.2). */
     cc->tooltip("Color");
@@ -1254,6 +1309,9 @@ void fltk_set_listbox_items(int id, const char* items) {
                 if (ch) ch->add(tmp);
                 if (tabs) {
                     Fl_Group* g = new Fl_Group(0, 0, tabs->w(), tabs->h() - 20, tmp);
+                    era_text(g);
+                    g->color(sys_face());
+                    g->selection_color(sys_face());
                     tabs->add(g);
                     g->end();
                 }
@@ -1296,6 +1354,11 @@ void fltk_show_context_menu(int x, int y, const char* json, int len) {
 
     Fl_Menu_Button* menu = new Fl_Menu_Button(x, y + MENUBAR_H, 1, 1);
     menu->type(Fl_Menu_Button::POPUP3);
+    /* Same era menu face as the menu bar (fltk_init): FLTK's popup
+       default read at stock size/colour beside it. */
+    menu->textfont(FL_HELVETICA);
+    menu->textsize(kEraTextSize);
+    menu->textcolor(FL_BLACK);
 
     int idx = 0;
     while (idx < len) {
@@ -1499,8 +1562,7 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
         in->tooltip(cap ? cap : "Text input");
     } else if (cls && strstr(cls, "ListBox")) {
         Fl_Hold_Browser* lb = new Fl_Hold_Browser(px, py, pw, ph);
-        lb->textfont(FL_HELVETICA);
-        lb->textsize(kEraTextSize);
+        era_browser(lb);
         /* The control's own text is its value in the sibling Edit branch;
            for a list it is unused, so name it from the caption the guest
            sent, with the generic fallback (WCAG 4.1.2). */
@@ -1738,7 +1800,7 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     fw->color(sys_face());
     add_host_accent(fw);
     g_font_choice = new Fl_Choice(50, 25, 250, 25);
-    era_text(g_font_choice);
+    era_choice(g_font_choice);
     g_font_choice->tooltip("Font");
     for (size_t i = 0; i < g_font_names->size(); i++) {
         g_font_choice->add((*g_font_names)[i].c_str());
@@ -1768,7 +1830,11 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     era_text(g_font_italic);
     g_font_italic->value(italic ? 1 : 0);
 
-    g_font_preview = new Fl_Box(FL_FRAME_BOX, 50, 100, 340, 90, "AaBbYyZz 0123456789");
+    /* Sunken white well like .fontdlg-preview (sys-window under a sunk
+       border), not the engraved frame FL_FRAME_BOX aliases. */
+    g_font_preview = new Fl_Box(FL_DOWN_BOX, 50, 100, 340, 90, "AaBbYyZz 0123456789");
+    g_font_preview->color(FL_WHITE);
+    g_font_preview->labelcolor(FL_BLACK);
     g_font_preview->align(FL_ALIGN_INSIDE | FL_ALIGN_CENTER);
 
     /* Inline size error slot, hidden until OK is pressed with a bad size:
@@ -1838,6 +1904,14 @@ void fltk_edit_show(int multiline) {
        FLTK's default 14 read larger beside it. A guest set_edit_font
        still overrides face and size where it arrives. */
     g_edit_input->textsize(13);
+    /* The well colours era_input spells, kept here because the mono
+       face/size above differ from era_input's Helvetica 11: sunk white,
+       black text/caret, navy ::selection selection. */
+    g_edit_input->box(FL_DOWN_BOX);
+    g_edit_input->color(FL_WHITE);
+    g_edit_input->textcolor(FL_BLACK);
+    g_edit_input->cursor_color(FL_BLACK);
+    g_edit_input->selection_color(sys_sel());
     /* Matches the web textarea's aria-label; without it the native editor
        is announced as a bare edit box (WCAG 4.1.2). */
     g_edit_input->tooltip("Text editor");
