@@ -239,6 +239,7 @@ minor.
 - `LoadLibrary` looks up a bare DLL name such as `MSDIS110.DLL` along the search path instead of only in the current directory.
 - An `-Dexternal-stubs` build no longer hangs at startup: a DLL that imports itself (the stub `kernel32.dll` imports `KERNEL32.dll`) sent import resolution into endless recursion.
 - `printf` and friends take a `*` width or precision from the argument list, `%.*s` cuts its string, and `%c` honours its width. A `*` was read as an unknown conversion, so the rest of the spec printed as text (`%-*s` printed `s`).
+- The raster app icons (`docs/icon.png`, `docs/icon.ico`, `docs/icon.icns`) are re-rendered from `docs/icon.svg`, so the packaged icon carries the same face, caption, and green-accent window as the favicon and logos instead of the old sky-blue/amber gradient mark; the FLTK host dialogs spell their era type size and bevel boxes through one helper instead of FLTK's stock 14px defaults.
 
 #### Added
 

@@ -9,6 +9,7 @@
 #include <FL/Fl_Double_Window.H>
 #include <FL/Fl_Box.H>
 #include <FL/Fl_Button.H>
+#include <FL/Fl_Input.H>
 #include <FL/Fl_Menu_Bar.H>
 #include <FL/Fl_RGB_Image.H>
 #include <FL/Fl_Pack.H>
@@ -41,6 +42,34 @@ static Fl_Color sys_face(void) { return fl_rgb_color(0xD4, 0xD0, 0xC8); }
 static Fl_Color sys_sel(void) { return fl_rgb_color(0x0A, 0x24, 0x6A); }
 static Fl_Color sys_shadow(void) { return fl_rgb_color(0x80, 0x80, 0x80); }
 static Fl_Color sys_error(void) { return fl_rgb_color(0x9E, 0x00, 0x00); }
+
+/* The era UI face (--font-ui's first cross-platform entry: MS Sans Serif /
+ * Tahoma on Windows, Helvetica/Arial elsewhere) at the era UI size (11px
+ * at 96 DPI, the same size the web theme and the message-box probe use).
+ * FLTK defaults every widget to its own Helvetica size 14, so host chrome
+ * spelled in that default read as stock FLTK next to the web twin's 11px
+ * Tahoma. Host-owned widgets only: guest controls keep the guest's font. */
+static const int kEraTextSize = 11;
+static void era_text(Fl_Widget* w) {
+    if (!w) return;
+    w->labelfont(FL_HELVETICA);
+    w->labelsize(kEraTextSize);
+}
+static void era_button(Fl_Widget* w) {
+    era_text(w);
+    w->box(FL_UP_BOX);
+    w->color(sys_face());
+    w->labelcolor(FL_BLACK);
+}
+static void era_input(Fl_Input* w) {
+    if (!w) return;
+    w->textfont(FL_HELVETICA);
+    w->textsize(kEraTextSize);
+    w->box(FL_DOWN_BOX);
+    w->color(FL_WHITE);
+    w->textcolor(FL_BLACK);
+    w->cursor_color(FL_BLACK);
+}
 
 /* 4px accent slab at the left edge of a host dialog, the FLTK twin of the
  * web host titlebar's inset slab (.win2k-titlebar.host). A flat Fl_Box is
@@ -211,7 +240,7 @@ void fltk_init(int w, int h, const char* title) {
     g_window->color(FL_BACKGROUND_COLOR);
 
     g_menubar = new Fl_Menu_Bar(0, 0, w, MENUBAR_H);
-    g_menubar->textsize(12);
+    era_text(g_menubar);
 
     g_canvas = new Fl_Box(0, MENUBAR_H, w, h);
     g_canvas->color(FL_BLACK);
@@ -620,6 +649,7 @@ static int host_message_box(const char* title, const char* text,
     int x = (W - total) / 2;
     for (int i = 0; i < n; i++) {
         Fl_Button* b = new Fl_Button(x, 12 + TEXT_H + 10, BTN_W, BTN_H, labels[i]);
+        era_button(b);
         b->callback(mb_answer, (void*)(long)i);
         if (!first) first = b;
         x += BTN_W + GAP;
@@ -1065,7 +1095,9 @@ void fltk_open_color_dialog(unsigned initial) {
     /* initial is 0x00RRGGBB */
     cc->rgb((initial >> 16) & 0xFF, (initial >> 8) & 0xFF, initial & 0xFF);
     Fl_Button* ok = new Fl_Button(150, 180, 70, 26, "OK");
+    era_button(ok);
     Fl_Button* cancel = new Fl_Button(230, 180, 70, 26, "Cancel");
+    era_button(cancel);
     ok->callback([](Fl_Widget* w, void* d) {
         Fl_Color_Chooser* ch = (Fl_Color_Chooser*)d;
         /* r()/g()/b() return 0..1 doubles; round back to 0..255 the same
@@ -1294,7 +1326,13 @@ public:
         if (dialog_handle_key(ev)) return 1;
         return Fl_Window::handle(ev);
     }
+
+    /* Out-of-line vtable anchor, as ZineWindow's: without a key function
+       the isolated check-cxx object build emits the vtable in every TU. */
+    ~ZineDialogWindow() override;
 };
+
+ZineDialogWindow::~ZineDialogWindow() = default;
 
 void fltk_show_dialog(const char* title, int cx, int cy) {
     g_dlg_caption_count = 0;
@@ -1576,6 +1614,7 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     fw->color(sys_face());
     add_host_accent(fw);
     g_font_choice = new Fl_Choice(50, 25, 250, 25);
+    era_text(g_font_choice);
     g_font_choice->tooltip("Font");
     for (size_t i = 0; i < g_font_names->size(); i++) {
         g_font_choice->add((*g_font_names)[i].c_str());
@@ -1589,6 +1628,7 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     g_font_choice->value(preselect);
 
     g_font_size = new Fl_Input(330, 25, 60, 25);
+    era_input(g_font_size);
     /* FLTK has no ATK name separate from label/tooltip: an unlabeled field
        is announced by its value alone. Name the size field the way the
        choice above is named, or a screen reader never says what it edits. */
@@ -1598,8 +1638,10 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     g_font_size->value(sizebuf);
 
     g_font_bold = new Fl_Check_Button(50, 65, 120, 25, "Bold");
+    era_text(g_font_bold);
     g_font_bold->value(bold ? 1 : 0);
     g_font_italic = new Fl_Check_Button(180, 65, 120, 25, "Italic");
+    era_text(g_font_italic);
     g_font_italic->value(italic ? 1 : 0);
 
     g_font_preview = new Fl_Box(FL_FRAME_BOX, 50, 100, 340, 90, "AaBbYyZz 0123456789");
@@ -1613,7 +1655,9 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     g_font_error->labelsize(11);
 
     Fl_Button* ok = new Fl_Button(240, 260, 70, 26, "OK");
+    era_button(ok);
     Fl_Button* cancel = new Fl_Button(320, 260, 70, 26, "Cancel");
+    era_button(cancel);
     ok->callback(font_ok_cb);
     cancel->callback(font_cancel_cb);
     g_font_choice->callback(font_change_cb);
@@ -1892,14 +1936,18 @@ void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_pa
     pw->color(sys_face());
     add_host_accent(pw);
     Fl_Box* range_label = new Fl_Box(FL_NO_BOX, 10, 12, 60, 25, "Pages:");
+    era_text(range_label);
     range_label->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_print_from = new Fl_Input(80, 12, 40, 25);
+    era_input(g_print_from);
     /* The neighboring Fl_Box labels are decoration, not associations: name
        each field so a screen reader says what it edits (WCAG 4.1.2). */
     g_print_from->tooltip("From page");
     g_print_to = new Fl_Input(140, 12, 40, 25);
+    era_input(g_print_to);
     g_print_to->tooltip("To page");
     Fl_Box* dash = new Fl_Box(FL_NO_BOX, 122, 12, 16, 25, "-");
+    era_text(dash);
     dash->align(FL_ALIGN_INSIDE | FL_ALIGN_CENTER);
     char buf[16];
     snprintf(buf, sizeof(buf), "%d", from_page);
@@ -1908,19 +1956,23 @@ void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_pa
     g_print_to->value(buf);
 
     Fl_Box* copies_label = new Fl_Box(FL_NO_BOX, 10, 50, 60, 25, "Copies:");
+    era_text(copies_label);
     copies_label->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_print_copies = new Fl_Input(80, 50, 40, 25);
+    era_input(g_print_copies);
     g_print_copies->tooltip("Copies");
     snprintf(buf, sizeof(buf), "%d", copies);
     g_print_copies->value(buf);
 
     g_print_error = new Fl_Box(FL_NO_BOX, 10, 82, 280, 16, "");
     g_print_error->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    g_print_error->labelcolor(fl_rgb_color(0x9E, 0x00, 0x00));
+    g_print_error->labelcolor(sys_error());
     g_print_error->labelsize(11);
 
     Fl_Button* ok = new Fl_Button(110, 122, 80, 26, "Print");
+    era_button(ok);
     Fl_Button* cancel = new Fl_Button(200, 122, 80, 26, "Cancel");
+    era_button(cancel);
     ok->callback(print_ok_cb);
     cancel->callback(print_cancel_cb);
 
@@ -2003,8 +2055,10 @@ void fltk_open_find_dialog(const char* find_text, const char* replace_text, int 
     add_host_accent(fw);
 
     Fl_Box* fl = new Fl_Box(FL_NO_BOX, 10, 14, 60, 25, "Find:");
+    era_text(fl);
     fl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_find_input = new Fl_Input(80, 14, 250, 25);
+    era_input(g_find_input);
     g_find_input->tooltip("Find what");
     g_find_input->value(find_text ? find_text : "");
     g_find_input->callback(find_input_changed_cb);
@@ -2012,14 +2066,16 @@ void fltk_open_find_dialog(const char* find_text, const char* replace_text, int 
        search says "Type text to find." here instead of doing nothing. */
     g_find_error = new Fl_Box(FL_NO_BOX, 80, 40, 250, 16, "");
     g_find_error->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    g_find_error->labelcolor(fl_rgb_color(0x9E, 0x00, 0x00));
+    g_find_error->labelcolor(sys_error());
     g_find_error->labelsize(11);
 
     int y = 58;
     if (is_replace) {
         Fl_Box* rl = new Fl_Box(FL_NO_BOX, 10, y, 60, 25, "Replace:");
+        era_text(rl);
         rl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
         g_repl_input = new Fl_Input(80, y, 250, 25);
+        era_input(g_repl_input);
         g_repl_input->tooltip("Replace with");
         g_repl_input->value(replace_text ? replace_text : "");
         y += 34;
@@ -2028,8 +2084,11 @@ void fltk_open_find_dialog(const char* find_text, const char* replace_text, int 
     }
 
     g_find_match = new Fl_Check_Button(80, y, 120, 22, "Match case");
+    era_text(g_find_match);
     g_find_down = new Fl_Round_Button(210, y, 60, 22, "Down");
+    era_text(g_find_down);
     g_find_up = new Fl_Round_Button(270, y, 60, 22, "Up");
+    era_text(g_find_up);
     g_find_down->value(1);
     g_find_down->type(FL_RADIO_BUTTON);
     g_find_up->type(FL_RADIO_BUTTON);
@@ -2037,16 +2096,22 @@ void fltk_open_find_dialog(const char* find_text, const char* replace_text, int 
     int by = H - 40;
     if (is_replace) {
         Fl_Button* rb = new Fl_Button(10, by, 90, 26, "Replace");
+        era_button(rb);
         Fl_Button* ra = new Fl_Button(105, by, 100, 26, "Replace All");
+        era_button(ra);
         Fl_Button* fn = new Fl_Button(210, by, 80, 26, "Find Next");
+        era_button(fn);
         Fl_Button* cl = new Fl_Button(295, by, 55, 26, "Close");
+        era_button(cl);
         rb->callback(find_replace_cb);
         ra->callback(find_replace_all_cb);
         fn->callback(find_next_cb);
         cl->callback(find_close_cb);
     } else {
         Fl_Button* fn = new Fl_Button(210, by, 80, 26, "Find Next");
+        era_button(fn);
         Fl_Button* cl = new Fl_Button(295, by, 55, 26, "Close");
+        era_button(cl);
         fn->callback(find_next_cb);
         cl->callback(find_close_cb);
     }
@@ -2105,24 +2170,33 @@ void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int p
     add_host_accent(pw);
 
     Fl_Box* mh = new Fl_Box(FL_NO_BOX, 10, 10, 300, 18, "Margins:");
+    era_text(mh);
     mh->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
 
     Fl_Box* ll = new Fl_Box(FL_NO_BOX, 10, 34, 60, 25, "Left:");
+    era_text(ll);
     ll->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_ps_left = new Fl_Input(78, 34, 60, 25);
+    era_input(g_ps_left);
     g_ps_left->tooltip("Left margin");
     Fl_Box* tl = new Fl_Box(FL_NO_BOX, 150, 34, 60, 25, "Top:");
+    era_text(tl);
     tl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_ps_top = new Fl_Input(218, 34, 60, 25);
+    era_input(g_ps_top);
     g_ps_top->tooltip("Top margin");
 
     Fl_Box* rl = new Fl_Box(FL_NO_BOX, 10, 66, 60, 25, "Right:");
+    era_text(rl);
     rl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_ps_right = new Fl_Input(78, 66, 60, 25);
+    era_input(g_ps_right);
     g_ps_right->tooltip("Right margin");
     Fl_Box* bl = new Fl_Box(FL_NO_BOX, 150, 66, 60, 25, "Bottom:");
+    era_text(bl);
     bl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
     g_ps_bottom = new Fl_Input(218, 66, 60, 25);
+    era_input(g_ps_bottom);
     g_ps_bottom->tooltip("Bottom margin");
 
     char buf[16];
@@ -2132,17 +2206,20 @@ void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int p
     snprintf(buf, sizeof(buf), "%d", bottom); g_ps_bottom->value(buf);
 
     g_ps_landscape = new Fl_Check_Button(10, 100, 120, 22, "Landscape");
+    era_text(g_ps_landscape);
     g_ps_landscape->value(orientation ? 1 : 0);
 
     /* Inline error slot, as the web page-setup twin: a bad margin names
        the field and the fix here instead of a silent refocus. */
     g_ps_error = new Fl_Box(FL_NO_BOX, 10, 128, 300, 16, "");
     g_ps_error->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    g_ps_error->labelcolor(fl_rgb_color(0x9E, 0x00, 0x00));
+    g_ps_error->labelcolor(sys_error());
     g_ps_error->labelsize(11);
 
     Fl_Button* ok = new Fl_Button(110, 183, 80, 26, "OK");
+    era_button(ok);
     Fl_Button* cancel = new Fl_Button(200, 183, 80, 26, "Cancel");
+    era_button(cancel);
     ok->callback(ps_ok_cb);
     cancel->callback(ps_cancel_cb);
 

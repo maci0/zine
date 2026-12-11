@@ -447,12 +447,23 @@ const full_mon_names = [_][]const u8{ "January", "February", "March", "April", "
 
 /// Week number (0..53) of the date: %U counts Sundays as week starts, %W
 /// Mondays. Days before the first such weekday of the year are week 0.
+/// `first` is the yday of that first Sunday/Monday (0 when Jan 1 is
+/// itself that weekday): (start - jan1_wday) mod 7 with start 0/1.
 fn weekNumber(tm: *const Tm, sunday_start: bool) i64 {
     const jan1_days = civil_time.daysFromCivil(@as(i64, tm.tm_year) + 1900, 1, 1);
     const jan1_wday: i64 = @mod(jan1_days + 4, 7); // 0 = Sunday
-    const first: i64 = if (sunday_start) @mod(jan1_wday, 7) else @mod(jan1_wday + 6, 7);
+    const start: i64 = if (sunday_start) 0 else 1;
+    const first: i64 = @mod(start - jan1_wday, 7);
     if (tm.tm_yday < first) return 0;
     return @divFloor(tm.tm_yday - first, 7) + 1;
+}
+
+/// Zero-pad targets below are formatted unsigned: Zig 0.17.1's padded
+/// decimal on a signed value emits a leading `+` instead of the pad
+/// (2 -> "+2", 29 -> "+29"), so every padded field casts through
+/// @mod/@max to u32 -- the same form ctime/asctime already use.
+fn pad2(v: i64) u32 {
+    return @intCast(@mod(v, 100));
 }
 
 fn appendStr(out: []u8, pos: *usize, s: []const u8) bool {
@@ -513,52 +524,52 @@ pub fn strftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) ca
             'B' => full_mon_names[mon],
             'c' => blk: {
                 const s = std.fmt.bufPrint(&num_buf, "{s} {s} {d: >2} {d:0>2}:{d:0>2}:{d:0>2} {d}", .{
-                    day_names[wday],     mon_names[mon],      tm.tm_mday, @mod(tm.tm_hour, 24),
-                    @mod(tm.tm_min, 60), @mod(tm.tm_sec, 60), year_full,
+                    day_names[wday],           mon_names[mon],            pad2(tm.tm_mday), pad2(@mod(tm.tm_hour, 24)),
+                    pad2(@mod(tm.tm_min, 60)), pad2(@mod(tm.tm_sec, 60)), year_full,
                 }) catch break :blk null;
                 break :blk s;
             },
             'C' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{@divTrunc(year_full, 100)}) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@divTrunc(year_full, 100))}) catch break :blk null;
                 break :blk s;
             },
             'd' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{tm.tm_mday}) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(tm.tm_mday)}) catch break :blk null;
                 break :blk s;
             },
             'e' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d: >2}", .{tm.tm_mday}) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d: >2}", .{pad2(tm.tm_mday)}) catch break :blk null;
                 break :blk s;
             },
             'H' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{@mod(tm.tm_hour, 24)}) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(tm.tm_hour, 24))}) catch break :blk null;
                 break :blk s;
             },
             'I' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{hour12}) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(hour12)}) catch break :blk null;
                 break :blk s;
             },
             'j' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>3}", .{tm.tm_yday + 1}) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>3}", .{@as(u32, @intCast(@max(tm.tm_yday + 1, 0)))}) catch break :blk null;
                 break :blk s;
             },
             'm' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{tm.tm_mon + 1}) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(tm.tm_mon + 1)}) catch break :blk null;
                 break :blk s;
             },
             'M' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{@mod(tm.tm_min, 60)}) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(tm.tm_min, 60))}) catch break :blk null;
                 break :blk s;
             },
             'n' => "\n",
             'p' => if (@mod(tm.tm_hour, 24) < 12) "AM" else "PM",
             'S' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{@mod(tm.tm_sec, 60)}) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(tm.tm_sec, 60))}) catch break :blk null;
                 break :blk s;
             },
             't' => "\t",
             'U' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{weekNumber(&tm, true)}) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(weekNumber(&tm, true))}) catch break :blk null;
                 break :blk s;
             },
             'w' => blk: {
@@ -566,19 +577,19 @@ pub fn strftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) ca
                 break :blk s;
             },
             'W' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{weekNumber(&tm, false)}) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(weekNumber(&tm, false))}) catch break :blk null;
                 break :blk s;
             },
             'x' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}/{d:0>2}/{d:0>2}", .{ tm.tm_mon + 1, tm.tm_mday, @mod(year_full, 100) }) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}/{d:0>2}/{d:0>2}", .{ pad2(tm.tm_mon + 1), pad2(tm.tm_mday), pad2(@mod(year_full, 100)) }) catch break :blk null;
                 break :blk s;
             },
             'X' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}:{d:0>2}:{d:0>2}", .{ hour12, @mod(tm.tm_min, 60), @mod(tm.tm_sec, 60) }) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}:{d:0>2}:{d:0>2}", .{ pad2(hour12), pad2(@mod(tm.tm_min, 60)), pad2(@mod(tm.tm_sec, 60)) }) catch break :blk null;
                 break :blk s;
             },
             'y' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{@mod(year_full, 100)}) catch break :blk null;
+                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(year_full, 100))}) catch break :blk null;
                 break :blk s;
             },
             'Y' => blk: {
@@ -644,7 +655,7 @@ pub fn strtime(buf_ptr: usize) callconv(.c) void {
     var tm: Tm = .{};
     fillTmSigned(&tm, @intCast(@divFloor(runtime.nanoTimestamp(), std.time.ns_per_s)));
     const out = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
-    const s = std.fmt.bufPrint(out[0..9], "{d:0>2}:{d:0>2}:{d:0>2}", .{ tm.tm_hour, tm.tm_min, tm.tm_sec }) catch return;
+    const s = std.fmt.bufPrint(out[0..9], "{d:0>2}:{d:0>2}:{d:0>2}", .{ pad2(tm.tm_hour), pad2(tm.tm_min), pad2(tm.tm_sec) }) catch return;
     _ = s;
     out[8] = 0;
 }
@@ -656,7 +667,7 @@ pub fn strdate(buf_ptr: usize) callconv(.c) void {
     var tm: Tm = .{};
     fillTmSigned(&tm, @intCast(@divFloor(runtime.nanoTimestamp(), std.time.ns_per_s)));
     const out = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
-    const s = std.fmt.bufPrint(out[0..9], "{d:0>2}/{d:0>2}/{d:0>2}", .{ tm.tm_mon + 1, tm.tm_mday, @mod(@as(i64, tm.tm_year) + 1900, 100) }) catch return;
+    const s = std.fmt.bufPrint(out[0..9], "{d:0>2}/{d:0>2}/{d:0>2}", .{ pad2(tm.tm_mon + 1), pad2(tm.tm_mday), pad2(@mod(@as(i64, tm.tm_year) + 1900, 100)) }) catch return;
     _ = s;
     out[8] = 0;
 }
@@ -953,12 +964,12 @@ test "strftime week numbers match GNU date on the UTC clock" {
     try testing.expectEqualStrings("09", strftimeOut("%W", &tm));
     var jan1: Tm = .{};
     fillTmSigned(&jan1, 1704067200); // Mon 2024-01-01
-    try testing.expectEqualStrings("01", strftimeOut("%U", &jan1));
+    try testing.expectEqualStrings("00", strftimeOut("%U", &jan1));
     try testing.expectEqualStrings("01", strftimeOut("%W", &jan1));
     var dec31: Tm = .{};
     fillTmSigned(&dec31, 1735603200); // Tue 2024-12-31
     try testing.expectEqualStrings("52", strftimeOut("%U", &dec31));
-    try testing.expectEqualStrings("52", strftimeOut("%W", &dec31));
+    try testing.expectEqualStrings("53", strftimeOut("%W", &dec31));
 }
 
 test "strftime rejects unknown specifiers and undersized buffers without a partial string" {
