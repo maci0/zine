@@ -452,6 +452,8 @@ const full_mon_names = [_][]const u8{ "January", "February", "March", "April", "
 fn weekNumber(tm: *const Tm, sunday_start: bool) i64 {
     const jan1_days = civil_time.daysFromCivil(@as(i64, tm.tm_year) + 1900, 1, 1);
     const jan1_wday: i64 = @mod(jan1_days + 4, 7); // 0 = Sunday
+    // Days from Jan 1 until the first week-start day (Sunday for %U,
+    // Monday for %W); earlier days are week 0. Matches GNU date.
     const start_wday: i64 = if (sunday_start) 0 else 1; // 0 = Sunday, 1 = Monday
     const first: i64 = @mod(start_wday - jan1_wday, 7); // yday of first start weekday
     if (tm.tm_yday < first) return 0;

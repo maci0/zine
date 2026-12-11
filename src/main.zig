@@ -119,11 +119,14 @@ pub fn main(init: std.process.Init) !void {
     };
     if (config.clock.start_ns) |start_ns| {
         runtime.installConfiguredClock(start_ns, config.clock.step_ns);
-        log.info("virtual clock: first read {d} ns, {d} ns per read", .{ start_ns, config.clock.step_ns });
+        // WARN, not INFO: the seed a replay restarts from must survive a
+        // quiet log level on the failing run's own stderr, or the operator
+        // has to guess it back from the environment that is already gone.
+        log.warn("virtual clock: first read {d} ns, {d} ns per read", .{ start_ns, config.clock.step_ns });
     }
     if (config.guest_seed) |seed| {
         runtime.installGuestSeed(seed);
-        log.info("guest seed: {d} (0x{x})", .{ seed, seed });
+        log.warn("guest seed: {d} (0x{x})", .{ seed, seed });
     }
     if (!config.web_server.isLoopback()) {
         log.warn("Web UI is bound to {s}, reachable from other hosts", .{config.web_server.host()});
@@ -258,7 +261,7 @@ pub fn main(init: std.process.Init) !void {
                 \\                      epoch; unset uses the host clock
                 \\  ZINE_CLOCK_STEP_NS  Guest clock advance per read, ns
                 \\                      (default: 1000000; needs ZINE_VIRTUAL_CLOCK_NS)
-                \\  ZINE_SEED             Seed every guest-visible random draw (UuidCreate) from one stream; unset keeps host secure randomness
+                \\  ZINE_SEED             Seed every guest-visible random draw (UuidCreate, CryptGenRandom, rand) from one stream; unset keeps host secure randomness
                 \\
                 \\Examples:
                 \\  zine myapp.exe
