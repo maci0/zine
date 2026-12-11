@@ -972,9 +972,28 @@ fn notifyListboxItems(st: *const ListBoxState) void {
 }
 
 /// LB_ADDSTRING/INSERTSTRING core: adds `text` at `idx` (-1 = append).
+/// Indexed inserts (LB_INSERTSTRING, CB_INSERTSTRING, LVM_INSERTITEMA,
+/// TCM_INSERTITEMA) are natural-key upserts: the index names the slot, so
+/// a guest retry or rerun of the same setup step at an existing index
+/// replaces that slot's text instead of shifting a second copy in — the
+/// same convergence LVM_INSERTCOLUMNA already had. Append forms
+/// (LB_ADDSTRING, CB_ADDSTRING, TVM/HDM_INSERTITEMA by handle) keep
+/// stacking: duplicates are legitimate there and index -1 has no slot
+/// to replace. An index at or past the end appends; replacement is
+/// limited to existing slots.
 fn listBoxAddString(st: *ListBoxState, idx: i32, text: []const u8) i32 {
+    // Append (idx < 0, or at/past the end) needs a free slot; replacing an
+    // existing slot does not, so check after resolving the index.
+    const insert_idx: usize = if (idx < 0 or @as(usize, @intCast(idx)) >= st.count) st.count else @intCast(idx);
+    if (insert_idx < st.count) {
+        // Existing slot named by the caller's index: overwrite in place,
+        // no shift, no new row — a retry lands on the same bytes.
+        const n = text_utils.copyCString(&st.items[insert_idx], text);
+        st.item_lens[insert_idx] = @intCast(n);
+        notifyListboxItems(st);
+        return @intCast(insert_idx);
+    }
     if (st.count >= MAX_LB_ITEMS) return -1;
-    const insert_idx: usize = if (idx < 0 or @as(usize, @intCast(idx)) > st.count) st.count else @intCast(idx);
     // Shift existing items right.
     var i: usize = st.count;
     while (i > insert_idx) : (i -= 1) {
@@ -2092,4 +2111,61 @@ test "LVM_INSERTCOLUMN at same index twice converges on one column" {
     var cols1: u16 = 0;
     for (st.col_counts) |c| cols1 += c;
     try testing.expectEqual(@as(u16, 2), cols1);
+}
+
+test "retry: TCM_INSERTITEM at same index twice keeps one tab" {
+    const hwnd: usize = 0x10002;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "SysTabControl32");
+    var tci: [32]u8 = @splat(0);
+    std.mem.writeInt(u32, tci[0..4], 0x0001, .little);
+    const name = "General\x00";
+    std.mem.writeInt(u32, tci[12..16], @intCast(@intFromPtr(name.ptr)), .little);
+    const lp = @as(isize, @bitCast(@intFromPtr(&tci)));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x1307, 0, lp));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x1307, 0, lp));
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1304, 0, 0));
+    const name2 = "Advanced\x00";
+    std.mem.writeInt(u32, tci[12..16], @intCast(@intFromPtr(name2.ptr)), .little);
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1307, 1, lp));
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x1304, 0, 0));
+    const name3 = "Prefs\x00";
+    std.mem.writeInt(u32, tci[12..16], @intCast(@intFromPtr(name3.ptr)), .little);
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1307, 1, lp));
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x1304, 0, 0));
+    const st = listBoxStateFind(hwnd).?;
+    try testing.expectEqualStrings("Prefs", st.items[1][0..st.item_lens[1]]);
+}
+
+test "retry: LVM_INSERTITEMA at same index twice keeps one row" {
+    const hwnd: usize = 0x10003;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "SysListView32");
+    var lvi: [32]u8 = @splat(0);
+    std.mem.writeInt(u32, lvi[0..4], 0x0001, .little);
+    const name = "one\x00";
+    std.mem.writeInt(u32, lvi[20..24], @intCast(@intFromPtr(name.ptr)), .little);
+    const lp = @as(isize, @bitCast(@intFromPtr(&lvi)));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x1007, 0, lp));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x1007, 0, lp));
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1004, 0, 0));
+    const name2 = "two\x00";
+    std.mem.writeInt(u32, lvi[20..24], @intCast(@intFromPtr(name2.ptr)), .little);
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1007, 1, lp));
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x1004, 0, 0));
+    const st = listBoxStateFind(hwnd).?;
+    try testing.expectEqualStrings("two", st.items[1][0..st.item_lens[1]]);
+}
+
+test "retry: LB_INSERTSTRING at same index twice keeps one row" {
+    const hwnd: usize = 0x10004;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "ListBox");
+    const lp = @as(isize, @bitCast(@intFromPtr("one".ptr)));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0181, 0, lp));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0181, 0, lp));
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x018B, 0, 0));
+    // Append still stacks legitimate duplicates.
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0180, 0, lp));
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x018B, 0, 0));
 }
