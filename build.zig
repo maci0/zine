@@ -1628,21 +1628,30 @@ pub fn build(b: *std.Build) void {
         // 0x70000000 image-base exes avoid; host_main installs no guest FS
         // (no setupFS), so stack canaries are safe here unlike the FLTK exe.
         // The cc link is the one shipped artifact Zig's linker does not
-        // produce, so it names reproducibility too: prefix-map keeps the
-        // checkout path the object still carries in shipped mode out of
-        // any path the linker records, -Wdate-time turns a __DATE__/__TIME__
-        // use into a warning instead of a stamp, and the content-hash
+        // produce, so it names reproducibility too, and the content-hash
         // build-id stays the default (it is a function of the bytes, so it
         // is deterministic; --build-id=none would only discard it).
-        const host_maps = if (optimize == .debug) &[_][]const u8{} else prefixMapFlags(b);
-        // prefixMapFlags swallows allocation failure (`catch {}` / `catch &.{}`),
-        // which would silently drop the prefix-maps from the shipped zine-host
-        // link; fail configure instead when every map was dropped, as the
-        // single-map version did with `@panic("out of memory")` on OOM.
-        if (optimize != .debug and host_maps.len == 0) @panic("out of memory");
-        host_link.addArgs(&.{ "-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2" });
-        host_link.addArgs(host_maps);
-        host_link.addArgs(&.{ "-Wdate-time", "-lwasmer", "-lc" });
+        //
+        // Compile-only flags at this link step are inert: clang warns
+        // 'argument unused during compilation' for -fstack-protector-strong,
+        // -D_FORTIFY_SOURCE=2, the prefix maps and -Wdate-time when the
+        // step only consumes a finished object (verified with the host
+        // clang) — no canary or fortified call is emitted and no path
+        // rewritten. The hardening that acts at generation time is
+        // therefore named on the Zig object above, where the code is
+        // actually produced: `stack_protector` arms Zig's canaries for
+        // every function (host_main installs no guest FS, unlike the
+        // FLTK exe), and the FORTIFY macro is declared for the module's
+        // C declarations. The prefix maps and -Wdate-time have no Zig
+        // equivalent for a pure-Zig object — the shipped object is
+        // stripped (see `strip` above), so no DWARF path survives into
+        // zine-host, and Zig has no `__DATE__`/`__TIME__` builtin to
+        // expand. The link keeps only what acts at link time: -pie,
+        // full RELRO/BIND_NOW, non-exec stack.
+        host_obj.root_module.stack_protector = true;
+        host_obj.root_module.addCMacro("_FORTIFY_SOURCE", "2");
+        host_link.addArgs(&.{ "-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack" });
+        host_link.addArgs(&.{ "-lwasmer", "-lc" });
         const install_host = b.addInstallFileWithDir(host_out, .{ .custom = "bin" }, "zine-host");
         install_host.step.dependOn(&host_link.step);
         b.getInstallStep().dependOn(&install_host.step);

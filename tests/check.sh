@@ -34,6 +34,8 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 export PYTHONHASHSEED=0
 export PYTHONDONTWRITEBYTECODE=1
 
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
 # The system `cc` link for zine-host and any other C/C++ TU the gate
 # compiles outside Zig's linker honour BUILD_PATH_PREFIX_MAP for debug and
 # macro paths; Zig itself ignores it for DWARF (see README Build), and the
@@ -41,9 +43,10 @@ export PYTHONDONTWRITEBYTECODE=1
 # owns. Exporting the checkout map here keeps a bare `cc` compile inside
 # the gate from embedding the checkout path just because the caller did
 # not set it. A caller-supplied value is kept, like SOURCE_DATE_EPOCH.
+# Stated after the `cd` above: invoked from a subdirectory, $PWD there
+# would map a directory that is not the checkout, and the bare `cc`
+# compiles this gate runs from the root would embed the real one.
 export BUILD_PATH_PREFIX_MAP="${BUILD_PATH_PREFIX_MAP:-$PWD=.}"
-
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Zig resolves packages and compiler-rt out of the global cache by default
 # (~/.cache/zig), so an ambient ZIG_GLOBAL_CACHE_DIR (or a poisoned global
@@ -1305,6 +1308,37 @@ hardening() {
             return 1
         fi
     done
+    # zine-host is the one shipped artifact Zig's linker does not produce
+    # (cc links it), so the native-exe checks above say nothing about it.
+    # It is built only when Wasmer is present; when the install produced
+    # it, check the hardening its cc link names (PIE, full RELRO, BIND_NOW,
+    # non-exec stack). The stack canaries Zig emits for the object come
+    # from the module flag, which no readelf header states, so they are
+    # not asserted here.
+    if [[ -f zig-out/bin/zine-host ]]; then
+        local host_headers host_type host_stack host_bind
+        host_headers=$(readelf -lW zig-out/bin/zine-host)
+        host_type=$(readelf -hW zig-out/bin/zine-host | awk '/^  Type:/ { print $2 }')
+        if [[ "$host_type" != "DYN" ]]; then
+            printf 'zig-out/bin/zine-host is not a PIE (ELF type %s), so ASLR does not apply\n' "$host_type" >&2
+            return 1
+        fi
+        if ! grep -q ' GNU_RELRO ' <<<"$host_headers"; then
+            printf 'zig-out/bin/zine-host has no GNU_RELRO segment\n' >&2
+            return 1
+        fi
+        host_stack=$(awk '$1 == "GNU_STACK" { print $7 }' <<<"$host_headers")
+        if [[ -z "$host_stack" || "$host_stack" == *E* ]]; then
+            printf 'zig-out/bin/zine-host has an executable or unstated stack (GNU_STACK %s)\n' "$host_stack" >&2
+            return 1
+        fi
+        host_bind=$(readelf -dW zig-out/bin/zine-host | grep -c 'BIND_NOW' || true)
+        if [[ "$host_bind" -eq 0 ]]; then
+            printf 'zig-out/bin/zine-host was linked without BIND_NOW (partial RELRO)\n' >&2
+            return 1
+        fi
+        printf 'hardening: zine-host (when built) is a PIE with full RELRO and a non-executable stack\n'
+    fi
     printf 'hardening: both native executables are static with a non-executable stack\n'
 }
 
