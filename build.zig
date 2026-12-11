@@ -1856,7 +1856,7 @@ pub fn build(b: *std.Build) void {
     // `zig build test` (src/fuzz/replay.zig), which is where leaks and
     // assertion failures become hard failures.
     // -----------------------------------------------------------------------
-    const fuzz_step = b.step("fuzz", "Fuzz the PE header, menu, dialog, and icon parsers, the string-table, resource, and export walks, the batch interpreter, the x86 decoder, the MSVCRT printf/scanf and wide-string formatters, the guest SYSTEMTIME date/time formatters, the WebSocket JSON dispatch, and the path translation and the reverse base-relocation walk");
+    const fuzz_step = b.step("fuzz", "Fuzz the PE header, menu, dialog, icon, and import-descriptor walks, the string-table, resource, and export walks, the batch interpreter, the x86 decoder and the x86-to-WASM JIT translator, the MSVCRT printf/scanf and wide-string formatters, the guest SYSTEMTIME date/time formatters, the WebSocket JSON dispatch, and the path translation and the reverse base-relocation walk");
     const fuzz_seconds = b.option(u32, "fuzz-seconds", "Seconds each fuzz target runs") orelse 10;
     // Debug keeps the safety checks (integer overflow, bounds) that a
     // Release fuzzer would drop, so it stays the default. An explicit

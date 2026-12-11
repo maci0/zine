@@ -547,7 +547,7 @@ pub fn resolveImports(env: *Environment, mod: *Module) !void {
                     }
                     const ord_str = std.mem.print(&ord_name_buf, "ordinal_{d}", .{ordinal}) catch "ordinal_?";
                     log.warn("Unresolved ordinal import {s} -> {d}", .{ dll_name, ordinal });
-                    x86_thunks.registerUnresolvedImport(@intCast(@intFromPtr(first_thunk)), dll_name, ord_str);
+                    x86_thunks.registerUnresolvedImport(@truncate(mod.image_base + iat_rva), dll_name, ord_str);
                 }
             } else {
                 // u64: AddressOfData is a guest u32, so the add wraps at
@@ -574,7 +574,7 @@ pub fn resolveImports(env: *Environment, mod: *Module) !void {
                         first_thunk.* = 0;
                     }
                     log.warn("Unresolved import {s} -> {s}", .{ dll_name, func_name });
-                    x86_thunks.registerUnresolvedImport(@intCast(@intFromPtr(first_thunk)), dll_name, func_name);
+                    x86_thunks.registerUnresolvedImport(@truncate(mod.image_base + iat_rva), dll_name, func_name);
                 }
             }
         }

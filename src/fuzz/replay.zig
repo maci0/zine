@@ -34,6 +34,8 @@ const demangle_fuzz = @import("demangle.zig");
 const web_path_fuzz = @import("web_path.zig");
 const registry_lookup_fuzz = @import("registry_lookup.zig");
 const ini_write_fuzz = @import("ini_write.zig");
+const jit_fuzz = @import("jit.zig");
+const imports_fuzz = @import("imports.zig");
 
 /// Mutations replayed per target in CI. Small enough to keep the unit-test
 /// gate fast, large enough to reach the truncation and boundary paths.
@@ -326,6 +328,14 @@ test "fuzz: ini_write seeds and mutations hold the write contract" {
 test "fuzz: registry_lookup seeds and mutations hold the lookup contract" {
     defer registry_lookup_fuzz.testCleanup();
     try replay(&registry_lookup_fuzz.seeds, registry_lookup_fuzz.harness);
+}
+
+test "fuzz: jit seeds and mutations hold the WASM contract" {
+    try replay(&jit_fuzz.seeds, jit_fuzz.harness);
+}
+
+test "fuzz: imports seeds and mutations hold the IAT contract" {
+    try replay(&imports_fuzz.seeds, imports_fuzz.harness);
 }
 
 test "registry_lookup: the real NT key hits in either case and overlong keys miss cleanly" {
