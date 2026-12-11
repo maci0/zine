@@ -174,6 +174,14 @@ pub const max_texture_edge: u32 = 2048;
 /// data_len on first Lock, so an unbounded Length is a host allocation
 /// sized by one guest argument, checked only when Lock happens.
 pub const max_buffer_bytes: u32 = 64 * 1024 * 1024;
+/// Cap on one texture surface. CreateTexture already refuses edges past
+/// max_texture_edge, but resource_LockRect derives data_len from
+/// surface_GetDesc for a surface copied from an arbitrary D3D8Resource
+/// (GetSurfaceLevel) and resourceData allocates that length lazily with
+/// the check absent. 2048x2048 32bpp is the largest surface the
+/// advertised caps can describe; the effective allocation bound in
+/// resourceData is the larger of this and max_buffer_bytes.
+pub const max_texture_bytes: u32 = 2048 * 2048 * 4;
 
 fn surfaceBufferBytes() usize {
     const w = renderer.frameWidth();
@@ -917,6 +925,10 @@ fn resource_GetSurfaceLevel(this: *D3D8Resource, Level: u32, ppSurfaceLevel: *?*
 fn resourceData(resource: *D3D8Resource) ?[*]u8 {
     if (resource.data == null) {
         if (resource.data_len == 0) return null;
+        // Vertex/index buffers were capped at creation; textures reach
+        // here via LockRect with a GetDesc-derived length. One bound at
+        // the allocation site covers both paths before any bytes move.
+        if (resource.data_len > max_buffer_bytes and resource.data_len > max_texture_bytes) return null;
         const memory = @import("shared.zig").raw_alloc(resource.data_len) orelse return null;
         resource.data = @ptrCast(memory);
     }
@@ -1350,4 +1362,12 @@ test "D3D8 surface buffer is sized to the clamped frame, not a fixed 2048 square
     renderer.setFrameWidth(0);
     renderer.setFrameHeight(0);
     try std.testing.expectEqual(renderer.framebuf_bytes, surfaceBufferBytes());
+}
+
+test "D3D8 resourceData refuses a surface length past both caps before allocating" {
+    var huge = D3D8Resource{ .lpVtbl = undefined, .data_len = @max(max_buffer_bytes, max_texture_bytes) + 1 };
+    try std.testing.expect(resourceData(&huge) == null);
+    try std.testing.expect(huge.data == null);
+    var zero = D3D8Resource{ .lpVtbl = undefined, .data_len = 0 };
+    try std.testing.expect(resourceData(&zero) == null);
 }

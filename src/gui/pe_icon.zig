@@ -8,6 +8,13 @@
 
 const std = @import("std");
 
+/// Byte budget for the re-encoded `.ICO` this extractor hands the web UI.
+/// It must match the loader icon cap (`loader/icon_parser.zig`
+/// `max_icon_bytes`): the same icon group served through the guest loader
+/// is refused past 64 KiB, so a desktop `.exe` must not re-encode a larger
+/// RT_ICON past that budget before any allocation for it.
+pub const max_desktop_icon_bytes: usize = 64 * 1024;
+
 /// Parse PE data in memory and extract the first icon group as a base64-encoded .ICO file.
 /// Returns null for any malformed or icon-less image; callers ignore null.
 pub fn extractIconBase64(allocator: std.mem.Allocator, data: []const u8) ?[]const u8 {
@@ -101,6 +108,11 @@ fn parseResourceDirForIcon(allocator: std.mem.Allocator, data: []const u8, rsrc_
     if (icon_dir_offset == 0) return null;
     const icon_data = getResourceDataById(data, icon_dir_offset, rsrc_offset, rsrc_rva, nId) orelse return null;
     _ = dwBytesInRes;
+
+    // Refuse before any re-encode allocation: a desktop `.exe` is outside
+    // the build, and its RT_ICON size is a file field. The re-encoded
+    // .ICO is 22 header bytes plus this payload, so charge both here.
+    if (@as(u64, icon_data.len) + 22 > max_desktop_icon_bytes) return null;
 
     var aw: std.Io.Writer.Allocating = .init(allocator);
     defer aw.deinit();
