@@ -328,7 +328,7 @@ fn processCommand(cmd: Command) void {
 fn processDialogJson(json: []const u8) void {
     // A record that does not parse is a producer/consumer mismatch, not a
     // guest choice: name the drop so it is distinguishable from the guest
-    // simply not having shown a dialog.
+    // not having shown a dialog.
     // Zeroed so an absent title still reaches the bridge as an empty C string.
     var title_buf: [256]u8 = @as([256]u8, @splat(0));
     var cx: i32 = 200;

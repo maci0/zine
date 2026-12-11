@@ -18,9 +18,7 @@ const x86_memory = @import("../x86/memory.zig");
 const w32cc = @import("../win32/calling_convention.zig");
 const platform = @import("../platform.zig");
 
-// -----------------------------------------------------------------------
 // Thunk code region for WASM
-// -----------------------------------------------------------------------
 
 var thunk_memory: ?*x86_memory.GuestMemory = null;
 var thunk_write_addr: u32 = 0;
@@ -111,9 +109,7 @@ pub fn copyModuleToGuest(mod: *Module) void {
     log.info("copyModuleToGuest: {s} at guest 0x{X}-0x{X} ({d} bytes), heap_cursor now 0x{X}", .{ mod.name, guest_va, guest_va + image_size, image_size, gmem.heap_cursor + gmem.base_addr });
 }
 
-// -----------------------------------------------------------------------
 // Reverse Relocation (WASM only)
-// -----------------------------------------------------------------------
 
 /// Apply reverse base relocations to a PE image buffer, skipping IAT slots.
 /// Used in WASM mode where the PE is copied into a combined buffer at a
@@ -214,9 +210,7 @@ pub fn applyReverseRelocations(
     }
 }
 
-// -----------------------------------------------------------------------
 // BSS Zero-Fill
-// -----------------------------------------------------------------------
 
 /// Zero-fill BSS regions in PE sections (VirtualSize > SizeOfRawData).
 pub fn zeroFillBss(buf: []u8, sections: anytype) void {
@@ -234,9 +228,7 @@ pub fn zeroFillBss(buf: []u8, sections: anytype) void {
     }
 }
 
-// -----------------------------------------------------------------------
 // .rsrc Write Protection
-// -----------------------------------------------------------------------
 
 /// Protect the .rsrc section from guest buffer overflows.
 /// Only .rsrc is protected — .rdata/.text must remain writable because
@@ -554,9 +546,7 @@ pub fn resolveImports(env: *Environment, mod: *Module) !void {
     }
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = @import("std").testing;
 

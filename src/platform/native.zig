@@ -15,18 +15,14 @@ const trace = @import("../trace.zig");
 const seh_state = @import("seh_state.zig");
 const compat_handoff = @import("compat_handoff.zig");
 
-// -------------------------------------------------------------------------
 // Architecture constants
-// -------------------------------------------------------------------------
 
 pub const is_wasm = false;
 pub const is_native = true;
 pub const is_x86 = builtin.target.cpu.arch == .x86;
 pub const is_x86_64 = builtin.target.cpu.arch == .x86_64;
 
-// -------------------------------------------------------------------------
 // Threading
-// -------------------------------------------------------------------------
 
 pub fn yield() void {
     // A host that refuses to yield is not an error the guest can act on.
@@ -51,9 +47,7 @@ pub fn sleep(ns: u64) void {
 
 pub const Mutex = runtime.Mutex;
 
-// -------------------------------------------------------------------------
 // FS segment swap for libc calls from stub contexts
-// -------------------------------------------------------------------------
 
 /// Host TLS base of the main thread, captured before setupFS switches FS to
 /// the guest TEB. libc (pthread_create, malloc, ...) reads per-thread state
@@ -123,9 +117,7 @@ pub fn readExceptionList() u32 {
     }
 }
 
-// -------------------------------------------------------------------------
 // Memory Mapping
-// -------------------------------------------------------------------------
 
 pub fn mmap(
     hint: ?*anyopaque,
@@ -183,9 +175,7 @@ pub fn munmap(slice: []align(4096) u8) void {
     std.posix.munmap(slice);
 }
 
-// -------------------------------------------------------------------------
 // Process
-// -------------------------------------------------------------------------
 
 /// See `platform.guest_process_id`. The host's real pid is deliberately not
 /// reported: it changes on every run, so a guest that writes it to output
@@ -220,9 +210,7 @@ pub fn timestamp() i64 {
     return readClock(.REALTIME).sec;
 }
 
-// -------------------------------------------------------------------------
 // Stack bounds (from /proc/self/maps)
-// -------------------------------------------------------------------------
 
 pub const StackBounds = struct {
     stack_base: u32,
@@ -442,9 +430,7 @@ test "findStackMapping returns null when no [stack] line exists" {
     try std.testing.expect(findStackMapping(&reader, 0x7fff8000, &buf) == null);
 }
 
-// -------------------------------------------------------------------------
 // FS Segment Setup (TEB)
-// -------------------------------------------------------------------------
 
 /// Configures the FS segment for the current thread.
 pub fn setupFS(teb_ptr: *anyopaque) !void {
@@ -556,9 +542,7 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
     }
 }
 
-// -------------------------------------------------------------------------
 // Memory Protection
-// -------------------------------------------------------------------------
 
 /// Changes the protection of a memory region.
 pub fn mprotect(addr: usize, len: usize, readable: bool, writable: bool, executable: bool) !void {
@@ -586,9 +570,7 @@ pub fn mprotectExec(addr: *anyopaque, len: usize) !void {
     }
 }
 
-// -------------------------------------------------------------------------
 // Pipe / Dup
-// -------------------------------------------------------------------------
 
 /// 32/64-bit lseek wrapper. Returns the new file position, or -1 on error.
 pub fn lseek(fd: i32, offset: i64, whence: u32) i64 {
@@ -657,9 +639,7 @@ pub fn dup(fd: std.posix.fd_t) !std.posix.fd_t {
     return @intCast(rc);
 }
 
-// -------------------------------------------------------------------------
 // Signal Handler Setup
-// -------------------------------------------------------------------------
 
 const signal_context = @import("signal_context.zig");
 
@@ -856,7 +836,7 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
     const zine_code_ref = @intFromPtr(&sigsegvHandler);
     const is_zine_code = (ip >= zine_code_ref -| (64 * 1024 * 1024)) and
         (ip < zine_code_ref + (64 * 1024 * 1024));
-    // Handle clearly invalid IPs (null pointer, corrupt addresses like 0xAAAAAAAA).
+    // Invalid IPs (null pointer, corrupt addresses like 0xAAAAAAAA).
     // Invalid IP (null, corrupt pointer, freed memory, etc.)
     // Try to recover by scanning the stack for a valid return address.
     // If recovery fails after a few tries, halt the thread.

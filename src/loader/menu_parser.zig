@@ -154,9 +154,7 @@ fn freeMenuItem(allocator: std.mem.Allocator, item: *MenuItem) void {
     }
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = std.testing;
 

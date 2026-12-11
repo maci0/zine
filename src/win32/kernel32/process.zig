@@ -2153,9 +2153,7 @@ pub fn stub_SuspendThread(hThread: usize) callconv(w32cc.WINAPI) u32 {
     return 0; // Previous suspend count = 0
 }
 
-// -------------------------------------------------------------------------
 // Module / atom / env-string
-// -------------------------------------------------------------------------
 
 /// Returns the path of the executable file of the current process.
 pub fn GetModuleFileNameA_Full(hModule: usize, lpFilename: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
@@ -2558,9 +2556,7 @@ test "SetEnvironmentVariableW shares the A store" {
     try std.testing.expect(getEnvValue("ZINE_W_SET_VAR") == null);
 }
 
-// -------------------------------------------------------------------------
 // Tests
-// -------------------------------------------------------------------------
 
 fn testDummyChild() if (platform.is_native) std.process.Child else void {
     if (comptime platform.is_native) {

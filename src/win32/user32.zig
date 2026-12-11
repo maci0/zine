@@ -1272,9 +1272,7 @@ fn callWndProcSafe_zig(wndproc: usize, hwnd: usize, msg: u32, wParam: usize, lPa
     return func(hwnd, msg, wParam, lParam);
 }
 
-// =============================================================================
 // Faithful implementations — Tier 3
-// =============================================================================
 
 /// Reused guest stack for the WASM WndProc runs in callWndProcSafe_zig. The
 /// runs are strictly sequential (a WndProc returns before the next message is
@@ -1430,9 +1428,7 @@ fn stub_EndDeferWindowPos(hWinPosInfo: usize) callconv(w32cc.WINAPI) i32 {
     return 1; // TRUE
 }
 
-// =============================================================================
 // Tests
-// =============================================================================
 
 test "calcFrameAdjustments returns correct bounds" {
     // 1. Thick frame + Caption

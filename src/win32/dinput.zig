@@ -217,9 +217,7 @@ fn getDeviceType(this: *IDirectInputDevice) DeviceType {
     return .unknown;
 }
 
-// ============================================================================
 // IDirectInput Implementation
-// ============================================================================
 
 fn dinput_QueryInterface(this: *anyopaque, riid: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
     _ = riid;
@@ -294,9 +292,7 @@ fn dinput_Initialize(_: *IDirectInput, _: usize, _: u32) callconv(w32cc.WINAPI) 
     return 0; // DI_OK
 }
 
-// ============================================================================
 // IDirectInputDevice Implementation
-// ============================================================================
 
 fn device_QueryInterface(this: *anyopaque, _: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
     ppvObj.* = this;
@@ -414,7 +410,7 @@ fn device_GetDeviceData(this: *IDirectInputDevice, cbObjectData: u32, rgdod: usi
     const peek = (dwFlags & 1) != 0; // DIGDD_PEEK = 1
 
     if (rgdod == 0) {
-        // Null buffer — just return count of available events
+        // Null buffer: return count of available events.
         const avail = buffer.count();
         pdwInOut.* = avail;
         if (!peek) buffer.flush();
@@ -538,9 +534,7 @@ fn device_GetImageInfo(_: *IDirectInputDevice, _: usize) callconv(w32cc.WINAPI) 
     return @bitCast(@as(u32, 0x80004001)); // E_NOTIMPL
 }
 
-// ============================================================================
 // VTable Initialization
-// ============================================================================
 
 /// IDirectInputDevice vtable instance.
 pub var device_vtbl: IDirectInputDeviceVtbl = undefined;

@@ -1014,9 +1014,7 @@ pub fn Polyline(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = @import("std").testing;
 

@@ -8,10 +8,8 @@ const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const w32cc = @import("calling_convention.zig");
 
-// ---------------------------------------------------------------------------
 // MRE functions (stdcall, used by CL.EXE)
 // All return 0 (FALSE) so CL falls back to full (non-incremental) compilation.
-// ---------------------------------------------------------------------------
 
 fn mre_stub_1(a: usize) callconv(w32cc.WINAPI) i32 {
     _ = a;
@@ -48,10 +46,8 @@ fn mre_release(a: usize) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("MSPDB60: MREDrvFRelease\n", .{});
 }
 
-// ---------------------------------------------------------------------------
 // PDB functions (cdecl, used by LINK.EXE)
 // OpenValidate3 returns 0 (failure) so LINK skips PDB operations.
-// ---------------------------------------------------------------------------
 
 fn pdb_open_validate3(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize) callconv(.c) i32 {
     _ = .{ a, b, c, d, e, f, g, h };
@@ -68,9 +64,7 @@ fn sig_for_pb_cb(pb: usize, cb: usize) callconv(.c) u32 {
     return 0;
 }
 
-// ---------------------------------------------------------------------------
 // Additional PDB/MRE functions (cdecl, used by C1.DLL)
-// ---------------------------------------------------------------------------
 
 fn pdb_open_ex(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize) callconv(.c) i32 {
     _ = .{ a, b, c, d, e, f, g };

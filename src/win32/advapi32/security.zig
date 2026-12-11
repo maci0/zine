@@ -133,9 +133,7 @@ pub fn FreeSid(sid: usize) callconv(w32cc.WINAPI) usize {
     return 0; // Returns NULL on success
 }
 
-// =============================================================================
 // Tests
-// =============================================================================
 
 test "EqualSid compares SIDs correctly" {
     var sid1 = [_]u8{ 1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0 }; // S-1-5-18 (LocalSystem)
@@ -224,9 +222,7 @@ test "FreeSid returns NULL" {
     try std.testing.expectEqual(@as(usize, 0), FreeSid(0x1234));
 }
 
-// -------------------------------------------------------------------------
 // Security / account lookup
-// -------------------------------------------------------------------------
 
 /// LookupAccountNameW — stub returns FALSE (not found).
 pub fn stub_LookupAccountNameW(lpSystemName: usize, lpAccountName: usize, Sid: usize, cbSid: usize, ReferencedDomainName: usize, cchReferencedDomainName: usize, peUse: usize) callconv(w32cc.WINAPI) i32 {

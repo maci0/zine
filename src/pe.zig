@@ -370,9 +370,7 @@ pub const IMAGE_RESOURCE_DIRECTORY_ENTRY = @import("pe_resources.zig").IMAGE_RES
 /// Re-exported from pe_resources.zig.
 pub const IMAGE_RESOURCE_DATA_ENTRY = @import("pe_resources.zig").IMAGE_RESOURCE_DATA_ENTRY;
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = @import("std").testing;
 

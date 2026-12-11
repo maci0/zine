@@ -227,7 +227,7 @@ pub fn p_argc() callconv(.c) usize {
 pub fn p_argv() callconv(.c) usize {
     const g = ensureGuestGlobals();
     if (g != 0) {
-        // Make sure guest args are built first
+        // Guest args must be built first.
         ensureGuestArgs();
         updateGuestGlobals();
         return g + g_argv;
@@ -1023,7 +1023,7 @@ pub fn putenv(envstring_ptr: usize) callconv(.c) i32 {
 pub fn p_pgmptr() callconv(.c) usize {
     const g = ensureGuestGlobals();
     if (g != 0) {
-        // Make sure argv[0] is available in guest memory for pgmptr
+        // argv[0] must be in guest memory for pgmptr.
         ensureGuestArgs();
         // pgmptr = argv[0]
         if (x86_memory.guest_memory) |gmem| {

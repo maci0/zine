@@ -641,7 +641,7 @@ pub fn hangulDecomp(cp: u21, out: *[3]u21) ?usize {
 /// zero for starters. Covers Combining Diacritical Marks (U+0300..U+036F),
 /// the block every decomposition above and ordinary Latin/Greek/Cyrillic
 /// NFD text uses; any other code point reports zero (starter), so a mark
-/// outside the block simply never reorders.
+/// outside the block never reorders.
 pub fn combiningClass(cp: u21) u8 {
     if (cp < 0x300 or cp > 0x36F) return 0;
     const idx: usize = @intCast(cp - 0x300);

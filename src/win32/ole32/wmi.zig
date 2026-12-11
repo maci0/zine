@@ -424,7 +424,7 @@ const CLSID_UnsecuredApartment = [16]u8{
 // vtable[3] = CreateObjectStub(pObject, ppStub)
 fn unsecuredCreateObjectStub(this: usize, pObject: usize, ppStub: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
-    // Just return the original object as the "stub" (no cross-apartment marshaling needed)
+    // Return the original object as the stub (no cross-apartment marshaling needed).
     if (ppStub != 0) @as(*usize, @ptrFromInt(ppStub)).* = pObject;
     if (trace.enable_tracing) trace.print("WMI: IUnsecuredApartment::CreateObjectStub\n", .{});
     return 0; // S_OK

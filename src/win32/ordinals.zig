@@ -8,9 +8,7 @@ fn ordStr(comptime n: u16) []const u8 {
     return "ordinal_" ++ std.fmt.comptimePrint("{d}", .{n});
 }
 
-// -----------------------------------------------------------------------
 /// WS2_32.dll — Winsock 2
-// -----------------------------------------------------------------------
 pub const WS2_32 = struct {
     pub const accept = ordStr(1);
     pub const bind = ordStr(2);
@@ -46,9 +44,7 @@ pub const WS2_32 = struct {
     pub const WSASocketW = ordStr(151);
 };
 
-// -----------------------------------------------------------------------
 /// WSOCK32.dll — Winsock 1.1 (same ordinals as WS2_32 for 1-23)
-// -----------------------------------------------------------------------
 pub const WSOCK32 = struct {
     pub const accept = ordStr(1);
     pub const bind = ordStr(2);
@@ -80,9 +76,7 @@ pub const WSOCK32 = struct {
     pub const WSACleanup = ordStr(116);
 };
 
-// -----------------------------------------------------------------------
 /// OLEAUT32.dll — OLE Automation
-// -----------------------------------------------------------------------
 pub const OLEAUT32 = struct {
     pub const SysAllocString = ordStr(2);
     pub const SysFreeString = ordStr(6);
@@ -98,9 +92,7 @@ pub const OLEAUT32 = struct {
     pub const SysStringByteLen = ordStr(150);
 };
 
-// -----------------------------------------------------------------------
 /// COMCTL32.dll — Common Controls
-// -----------------------------------------------------------------------
 pub const COMCTL32 = struct {
     pub const CreateStatusWindowA = ordStr(6);
     pub const CreateMappedBitmap = ordStr(8);
@@ -110,9 +102,7 @@ pub const COMCTL32 = struct {
     pub const InitCommonControls = ordStr(17);
 };
 
-// -----------------------------------------------------------------------
 /// SHELL32.dll
-// -----------------------------------------------------------------------
 pub const SHELL32 = struct {
     pub const RunFileDlg = ordStr(61);
     pub const SHFreeNameMappings = ordStr(100);
@@ -120,16 +110,12 @@ pub const SHELL32 = struct {
     pub const SHGetSpecialFolderPathA = ordStr(258);
 };
 
-// -----------------------------------------------------------------------
 /// DSOUND.dll
-// -----------------------------------------------------------------------
 pub const DSOUND = struct {
     pub const DirectSoundCreate = ordStr(1);
 };
 
-// -----------------------------------------------------------------------
 /// NDDEAPI.dll
-// -----------------------------------------------------------------------
 pub const NDDEAPI = struct {
     // W variants (Unicode); the A (ANSI) ordinals are not registered.
     pub const NDdeShareAddW = ordStr(500);

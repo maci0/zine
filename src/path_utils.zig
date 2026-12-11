@@ -319,9 +319,7 @@ pub fn hasDriveLetter(path: []const u8) bool {
     return path.len >= 2 and path[1] == ':' and std.ascii.isAlphabetic(path[0]);
 }
 
-// ============================================================================
 // Centralized Win32 → Host path resolution
-// ============================================================================
 //
 // Every stub that handles a Win32 file path should call `toHostPath()`.
 // It performs these steps in order:
@@ -556,9 +554,7 @@ pub fn toHostPath(win_path: []const u8, out: []u8) usize {
     return fb_len;
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = @import("std").testing;
 

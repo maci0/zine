@@ -61,9 +61,7 @@ const stubs_mpr = if (embed_stubs) @import("win32/mpr.zig") else void;
 const stubs_mspdb60 = if (embed_stubs) @import("win32/mspdb60.zig") else void;
 const stubs_rcdll = if (embed_stubs) @import("win32/rcdll.zig") else void;
 
-// -----------------------------------------------------------------------
 // DLL Stub Registration
-// -----------------------------------------------------------------------
 
 /// Register all Win32 DLL stubs with the given environment.
 /// In embedded mode (default): registers all stub functions directly.
@@ -142,9 +140,7 @@ pub fn registerAllStubs(environment: *Environment, not_implemented_addr: usize) 
 
 var dll_path_buf: [std.fs.max_path_bytes]u8 = undefined;
 
-// -----------------------------------------------------------------------
 // Target Load Failure Reporting
-// -----------------------------------------------------------------------
 
 /// Reports a target image that failed to load and exits with status 1: the
 /// invocation was well-formed, the file it names was not usable. A mistyped path or a
@@ -168,9 +164,7 @@ pub fn failTargetLoad(target: []const u8, err: anyerror) noreturn {
     clispec.failureExit();
 }
 
-// -----------------------------------------------------------------------
 // Search Path Setup
-// -----------------------------------------------------------------------
 
 /// Configure module search paths: the host CWD, the directory holding
 /// `target_exe`, and any extras the caller supplies.
@@ -309,9 +303,7 @@ pub fn freeHostPathDirs(allocator: std.mem.Allocator, dirs: *std.ArrayList([]con
     dirs.deinit(allocator);
 }
 
-// -----------------------------------------------------------------------
 // Import Resolution
-// -----------------------------------------------------------------------
 
 /// Iteratively resolve all PE imports until no new modules are loaded.
 /// Modules are visited in load order, so the sequence of loads a run performs
@@ -336,9 +328,7 @@ pub fn resolveAllImports(environment: *Environment, allocator: std.mem.Allocator
     }
 }
 
-// -----------------------------------------------------------------------
 // JIT / Interpreter Helpers
-// -----------------------------------------------------------------------
 
 /// Scan x86 code to find the end of a basic block (up to a terminating
 /// instruction like RET, JMP, HLT, or INT3).
@@ -414,9 +404,7 @@ pub fn runWithJit(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator) void {
     log.info("JIT: compiled {d} unique basic blocks", .{blocks_compiled});
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = std.testing;
 

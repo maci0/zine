@@ -130,7 +130,7 @@ pub fn LockResource(hResData: usize) callconv(w32cc.WINAPI) usize {
 }
 
 /// Decrements (decreases by one) the reference count of a loaded resource.
-/// In 32-bit Windows, this function is obsolete and simply returns TRUE.
+/// In 32-bit Windows, this function is obsolete and returns TRUE.
 /// Implementation status: Fully implemented
 pub fn FreeResource(hResData: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: FreeResource({x}) -> 1 (no-op)\n", .{hResData});

@@ -1112,9 +1112,7 @@ pub const JitCompiler = struct {
     }
 };
 
-// =======================================================================
 // Sub-translators (factored out to keep the main switch readable)
-// =======================================================================
 
 /// Shifts a flag local into place and ORs it into the EFLAGS value on the
 /// wasm stack. The caller must have pushed the EFLAGS base value first.
@@ -1177,7 +1175,7 @@ fn translateAlu(body: *Body, insn: *const decoder.Instruction) !void {
     // computed from the truncated result (e.g. `or al,al` sees only AL).
     try t.emitTruncateToSize(body, insn.op_size);
 
-    // CMP/TEST don't store — just update flags
+    // CMP/TEST do not store; update flags only.
     if (group == 7) {
         // CMP: result on stack, compute ZF/SF, don't store
         try t.emitUpdateZfSf(body, insn.op_size);
@@ -1798,9 +1796,7 @@ fn translateStringOp(body: *Body, insn: *const decoder.Instruction) !void {
     try body.appendOpcode(.end); // block
 }
 
-// =======================================================================
 // Tests
-// =======================================================================
 
 const testing = std.testing;
 

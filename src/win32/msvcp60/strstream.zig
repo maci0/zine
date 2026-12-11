@@ -326,9 +326,7 @@ fn resolveSetWidth() u32 {
     return @intCast(loader.allocThunkForExport(exp, "msvcp60.dll", setw_fn_name));
 }
 
-// ---------------------------------------------------------------------------
 // Tests
-// ---------------------------------------------------------------------------
 
 const testing = std.testing;
 

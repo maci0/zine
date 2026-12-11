@@ -2128,9 +2128,7 @@ pub fn WaitMessage() callconv(w32cc.WINAPI) i32 {
     return 1; // TRUE = success
 }
 
-// -------------------------------------------------------------------------
 // Message / hook
-// -------------------------------------------------------------------------
 
 pub fn GetMessageTime() callconv(w32cc.WINAPI) i32 {
     // Windows defines the message time as a GetTickCount-style value. It is
@@ -2194,9 +2192,7 @@ pub fn stub_UnhookWindowsHookEx(hhk: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
-// -------------------------------------------------------------------------
 // Tests
-// -------------------------------------------------------------------------
 
 const testing = std.testing;
 

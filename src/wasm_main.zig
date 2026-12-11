@@ -732,9 +732,7 @@ pub fn main(init: std.process.Init) !void {
     std.process.exit(@truncate(cpu.eax));
 }
 
-// ---------------------------------------------------------------------------
 // WASM in-process spawn handler
-// ---------------------------------------------------------------------------
 // Implements _spawnvp for WASM by loading and executing a child PE in the
 // same interpreter. Used by DUMPBIN/LIB/EDITBIN which are thin wrappers
 // that exec LINK.EXE.
@@ -1017,9 +1015,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     return exit_code;
 }
 
-// ---------------------------------------------------------------------------
 // JIT-integrated execution loop
-// ---------------------------------------------------------------------------
 
 const jit_compiler = @import("jit/compiler.zig");
 const jit_host_mod = @import("jit/host.zig");

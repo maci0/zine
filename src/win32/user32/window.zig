@@ -1558,9 +1558,7 @@ pub fn stub_DrawMenuBar(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
-// -------------------------------------------------------------------------
 // Window query / property / rect
-// -------------------------------------------------------------------------
 
 pub fn stub_SetActiveWindow(hWnd: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("USER32: SetActiveWindow(0x{X})\n", .{hWnd});
