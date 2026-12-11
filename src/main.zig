@@ -651,13 +651,16 @@ pub fn main(init: std.process.Init) !void {
     // Build PEB Environment block (Must be UTF-16 on NT). Operator ZINE_*
     // entries configure the emulator, not the guest, so they never enter
     // the block guest code reads through the PEB either.
+    // Host entries are UTF-8: the wide block sizes in UTF-16 code
+    // units, not bytes, or a non-ASCII value overflows/truncates and
+    // reads back as mojibake (U+00C3 U+00A9 for one accented letter).
     var env_total_chars: usize = 1; // Final null
     if (stubs_msvcrt.global_env_initialized) {
         var i: usize = 0;
         while (stubs_msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
             const span = trace.host_c_span(@intFromPtr(env_ptr));
             if (stubs_msvcrt.guestEnvEntryHidden(span)) continue;
-            env_total_chars += span.len + 1;
+            env_total_chars += text_utils.utf16Len(span) + 1;
         }
     }
     // Allocate wide env block.
@@ -681,10 +684,7 @@ pub fn main(init: std.process.Init) !void {
         while (stubs_msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
             const span = trace.host_c_span(@intFromPtr(env_ptr));
             if (stubs_msvcrt.guestEnvEntryHidden(span)) continue;
-            for (span) |c| {
-                env_block[env_pos] = c;
-                env_pos += 1;
-            }
+            env_pos += text_utils.utf8ToWide(span, env_block[env_pos..]);
             env_block[env_pos] = 0;
             env_pos += 1;
         }

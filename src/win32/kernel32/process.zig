@@ -1163,7 +1163,10 @@ pub fn CreateProcessA(
             const guestShadows = struct {
                 fn f(vars: []const msvcrt_mod.EnvVar, key: []const u8) bool {
                     for (vars) |v| {
-                        if (std.ascii.eqlIgnoreCase(v.key, key)) return true;
+                        // Fold like getEnvValue, or an accented guest
+                        // override fails to shadow the inherited entry
+                        // and the child gets the stale value too.
+                        if (text_utils.eqlIgnoreCaseName(v.key, key)) return true;
                     }
                     return false;
                 }
@@ -1371,11 +1374,18 @@ pub fn FreeEnvironmentStringsW(penv: usize) callconv(w32cc.WINAPI) i32 {
 pub fn GetEnvironmentStringsW() callconv(w32cc.WINAPI) ?*anyopaque {
     if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentStringsW()\n", .{});
     const msvcrt = @import("../msvcrt.zig");
+    // The inherited block is host UTF-8 (see getEnvValue), so its wide
+    // length is UTF-16 code units, not bytes: "CAF\u{00E9}=v" is 8 UTF-8
+    // bytes but 7 WCHARs. Counting/widening per byte handed the guest
+    // U+00C3 U+00A9 for "e-acute" and astral characters as broken halves.
     var total_chars: usize = 1; // Final null
     if (msvcrt.global_env_initialized) {
         var i: usize = 0;
         while (msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
-            total_chars += trace.host_c_span(@intFromPtr(env_ptr)).len + 1;
+            const span = trace.host_c_span(@intFromPtr(env_ptr));
+            // The size pass counts hidden ZINE_* entries the copy pass
+            // skips; the slack is harmless (the block is NUL-padded).
+            total_chars += text_utils.utf16Len(span) + 1;
         }
     }
 
@@ -1388,10 +1398,7 @@ pub fn GetEnvironmentStringsW() callconv(w32cc.WINAPI) ?*anyopaque {
             const span = trace.host_c_span(@intFromPtr(env_ptr));
             // Operator ZINE_* settings are not guest variables (see getEnvValue).
             if (std.ascii.startsWithIgnoreCase(span, "ZINE_")) continue;
-            for (span) |c| {
-                buf[pos] = c;
-                pos += 1;
-            }
+            pos += text_utils.utf8ToWide(span, buf[pos..total_chars]);
             buf[pos] = 0;
             pos += 1;
         }
@@ -3172,6 +3179,29 @@ test "GetEnvironmentVariableW widens CP1252 bytes, not C1 controls" {
     try std.testing.expectEqual(@intFromPtr(cached), @intFromPtr(shared.cachedEnv(&upper_name).?));
     shared.invalidateEnvCache(&upper_name);
     try std.testing.expect(shared.cachedEnv(&acc_name) == null);
+}
+
+test "GetEnvironmentStringsW widens host UTF-8, not bytes" {
+    const msvcrt = @import("../msvcrt.zig");
+    const saved_vars = msvcrt.msvcrt_env_vars;
+    const saved_envp = msvcrt.global_envp;
+    const saved_init = msvcrt.global_env_initialized;
+    msvcrt.msvcrt_env_vars = .empty;
+    // Host block is UTF-8: U+00E9 is C3 A9, U+1F600 is F0 9F 98 80.
+    const block = [_]?[*:0]const u8{ "CAF\u{00E9}=\u{1F600}", null };
+    msvcrt.global_envp = &block;
+    msvcrt.global_env_initialized = true;
+    defer {
+        msvcrt.msvcrt_env_vars = saved_vars;
+        msvcrt.global_envp = saved_envp;
+        msvcrt.global_env_initialized = saved_init;
+    }
+    const ptr = GetEnvironmentStringsW().?;
+    defer kernel32_mem.raw_free(ptr);
+    const buf = @as([*]u16, @ptrCast(@alignCast(ptr)));
+    // One unit per byte would give U+00C3 U+00A9 and four broken units
+    // for the astral character; UTF-8 widening gives the characters.
+    try std.testing.expectEqualSlices(u16, &.{ 'C', 'A', 'F', 0xE9, '=', 0xD83D, 0xDE00, 0, 0 }, buf[0..9]);
 }
 
 test "environment override table is bounded" {
