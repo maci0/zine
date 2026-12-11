@@ -907,15 +907,16 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
         // MOV r/m16, Sreg (8C)
         0x8C => {
             if (insn.has_modrm) {
-                const sreg_val: u32 = switch (@as(Segment, @fromBackingInt(@intCast(insn.modrm_reg)))) {
+                const sreg_val: ?u32 = switch (@as(Segment, @fromBackingInt(@intCast(insn.modrm_reg)))) {
                     .es => cpu.es,
                     .cs => cpu.cs,
                     .ss => cpu.ss,
                     .ds => cpu.ds,
                     .fs => cpu.fs,
                     .gs => cpu.gs,
+                    .invalid6, .invalid7 => null, // no segment register 6/7 exists
                 };
-                writeOperand(cpu, insn, 0, sreg_val);
+                if (sreg_val) |v| writeOperand(cpu, insn, 0, v);
             }
         },
 
@@ -942,6 +943,7 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
                     .ds => cpu.ds = val,
                     .fs => cpu.fs = val,
                     .gs => cpu.gs = val,
+                    .invalid6, .invalid7 => {}, // no segment register 6/7 exists
                 }
             }
         },
@@ -3175,5 +3177,68 @@ test "execute: 66-prefixed INC/XCHG/BSWAP/CMPXCHG narrow to 16 bits" {
         run(&cpu);
         // Match writes the source value; registers keep their upper halves.
         try testing.expectEqual(@as(u32, 0xAAAA1234), cpu.eax);
+    }
+}
+
+test "execute: MOV segment register transfers cover FS/GS and ignore invalid encodings" {
+    // 8C E8 = MOV AX, GS (ModRM reg=5); 8C E0 = MOV AX, FS (reg=4).
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..3], &[_]u8{ 0x8C, 0xE8, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.gs = 0xBEEF;
+        cpu.eax = 0xFFFF0000;
+        run(&cpu);
+        // Operand is 16-bit (decoder sets op_size=.word for 8C): AX gets
+        // GS, upper half of EAX preserved.
+        try testing.expectEqual(@as(u32, 0xFFFFBEEF), cpu.eax);
+    }
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..3], &[_]u8{ 0x8C, 0xE0, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.fs = 0xCAFE;
+        cpu.eax = 0xFFFF0000;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xFFFFCAFE), cpu.eax);
+    }
+    // 8C F0 = MOV AX, <reg=6> is an invalid segment encoding: no-op.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..3], &[_]u8{ 0x8C, 0xF0, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0x1234;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0x1234), cpu.eax);
+        try testing.expect(cpu.halted);
+    }
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..3], &[_]u8{ 0x8C, 0xF8, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0x1234;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0x1234), cpu.eax);
+        try testing.expect(cpu.halted);
+    }
+    // 8E E8 = MOV GS, AX (reg=5).
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..3], &[_]u8{ 0x8E, 0xE8, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0x0BAD;
+        run(&cpu);
+        try testing.expectEqual(@as(u16, 0x0BAD), cpu.gs);
+    }
+    // 8E F0 = MOV <reg=6>, AX is invalid: GS unchanged.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..3], &[_]u8{ 0x8E, 0xF0, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0x0BAD;
+        cpu.gs = 0x1111;
+        run(&cpu);
+        try testing.expectEqual(@as(u16, 0x1111), cpu.gs);
+        try testing.expect(cpu.halted);
     }
 }

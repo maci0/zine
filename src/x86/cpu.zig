@@ -239,7 +239,7 @@ pub const Cpu = struct {
         return switch (seg) {
             .fs => self.fs_base +% offset,
             .gs => self.gs_base +% offset,
-            else => offset, // flat model, base = 0
+            .es, .cs, .ss, .ds, .invalid6, .invalid7 => offset, // flat model, base = 0
         };
     }
 

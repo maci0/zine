@@ -24,6 +24,14 @@ pub const Segment = enum(u3) {
     ds = 3,
     fs = 4,
     gs = 5,
+    /// ModRM reg-field values 6 and 7 name no segment register on x86.
+    /// They are valid 3-bit field values a guest can encode, so the
+    /// type must name them: converting the raw field with
+    /// `@fromBackingInt` otherwise manufactures an invalid enumerant
+    /// (UB / safe-mode panic). Callers switch on this variant and
+    /// ignore the encoding, as real hardware #UDs/no-ops it.
+    invalid6 = 6,
+    invalid7 = 7,
 };
 
 /// Operand kind tag — eliminates tagged-union overhead.
