@@ -287,10 +287,14 @@ void fltk_set_framebuf(const unsigned char* rgba, int w, int h) {
     /* Reject unreasonable dimensions to prevent integer overflow in w*h*4 */
     if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return;
     size_t sz = (size_t)w * (size_t)h * 4;
-    /* Reallocate pixel buffer if size changed */
+    /* Reallocate pixel buffer if size changed. Keep old dims on failure:
+       recording the new size against a null buffer would skip the retry
+       and leave the canvas on a stale image. */
     if (w != g_img_w || h != g_img_h) {
+        unsigned char* buf = (unsigned char*)malloc(sz);
+        if (!buf) return;
         free(g_imgbuf);
-        g_imgbuf = (unsigned char*)malloc(sz);
+        g_imgbuf = buf;
         g_img_w = w;
         g_img_h = h;
     }
@@ -309,18 +313,28 @@ void fltk_set_framebuf(const unsigned char* rgba, int w, int h) {
         g_imgbuf[i + 3] = rgba[i + 3];
     }
 
-    /* Replace the image on the canvas. Detach the old image from the
-       canvas first, and delete the old image only after the new one
-       is installed: Fl_RGB_Image with alloc_array=0 non-owning
-       references g_imgbuf, which the size-change realloc above may
-       already have freed, and `delete g_image` while the canvas
-       still displays it left the widget holding a dangling image
-       until the next line ran. Install-before-delete keeps the
-       canvas's image valid at every step. */
-    Fl_RGB_Image* old_image = g_image;
-    g_image = new Fl_RGB_Image(g_imgbuf, w, h, 4);
+    /* Replace the image only when its size changes. Fl_RGB_Image wraps
+       g_imgbuf by reference (alloc_array==0), so at the same size the
+       swapped pixels above are already the image's array; deleting and
+       recreating it every frame only churned the object (and its cached
+       platform pixmap on draw). uncache() drops that cached pixmap so
+       the next draw re-reads g_imgbuf. Sample: FLTK Fl_Image leaves
+       cached drawing to uncache(), not to new content in array.
+       On a size change, install the new image on the canvas before
+       deleting the old one (deleted below, after redraw): the old
+       image references g_imgbuf, which the realloc above may have
+       freed, and deleting it while the canvas still displayed it
+       left the widget holding a dangling image. Install-before-delete
+       keeps the canvas's image valid at every step. */
+    Fl_RGB_Image* old_image = nullptr;
+    if (!g_image || w != g_image->w() || h != g_image->h()) {
+        old_image = g_image;
+        g_image = new Fl_RGB_Image(g_imgbuf, w, h, 4);
+        if (g_canvas) g_canvas->image(g_image);
+    } else {
+        g_image->uncache();
+    }
     if (g_canvas) {
-        g_canvas->image(g_image);
         g_canvas->redraw();
     }
     delete old_image;
