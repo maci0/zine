@@ -503,27 +503,50 @@ fn replaceAll(allocator: std.mem.Allocator, content: []const u8, needle: []const
 fn strippedAsset(allocator: std.mem.Allocator, path: []const u8, content: []const u8) ![]const u8 {
     if (std.mem.endsWith(u8, path, ".css")) return collapseLeadingWhitespace(allocator, try stripCssComments(allocator, content));
     if (std.mem.endsWith(u8, path, ".js")) return collapseLeadingWhitespace(allocator, try stripJsComments(allocator, content));
-    if (std.mem.endsWith(u8, path, ".html")) return stripHtmlComments(allocator, content);
+    if (std.mem.endsWith(u8, path, ".html")) return collapseLeadingWhitespace(allocator, try stripHtmlComments(allocator, content));
     return content;
 }
 
-/// Collapse each line's leading spaces to nothing. Runs only on the
-/// comment-stripped copy, whose strippers already copied every string,
-/// template and regex span verbatim but left the indentation they walked
-/// past: in the stripped bytes no line begins inside such a span (a span
-/// that does cannot occur: quoted strings end at their newline and the
-/// assets' template literals are single-line), so leading spaces are pure
-/// layout. Tabs are left alone: neither asset indents with them, and a tab
-/// at a line start in source is inside a literal the walker copied whole.
+/// Collapse each line's leading spaces to nothing, and drop lines that held
+/// only spaces (the blank lines the comment strippers leave where a comment
+/// stood). Runs only on the comment-stripped copy, whose strippers already
+/// copied every string, template and regex span verbatim but left the
+/// indentation they walked past: in the stripped bytes no line begins inside
+/// such a span (a span that does cannot occur: quoted strings end at their
+/// newline and the assets' template literals are single-line; the document
+/// has no `<pre>` or `<textarea>` content whose leading spaces render), so
+/// leading spaces are pure layout. A whitespace-only line's newline can go
+/// with it without joining two tokens: the previous line's own newline is
+/// kept, so at most one newline separates the neighbours, which is the
+/// ASI-safe count for the script, ample whitespace for the stylesheet, and
+/// a whitespace-collapsed text node for the document. Tabs at a line start
+/// are left alone: neither asset indents with them, and a tab at a line
+/// start in source is inside a literal the walker copied whole, so a line
+/// holding only tabs keeps its newline here too.
 fn collapseLeadingWhitespace(allocator: std.mem.Allocator, content: []const u8) ![]const u8 {
     var out = try std.Io.Writer.Allocating.initCapacity(allocator, content.len);
     defer out.deinit();
     var at_line_start = true;
+    var pending_newline = false;
     for (content) |c| {
         if (at_line_start and c == ' ') continue;
+        if (c == '\n') {
+            // Hold the first newline of a run until a non-space byte
+            // decides whether it separates two content lines; a run of
+            // newlines (with only spaces between them, already skipped
+            // above while `at_line_start` holds) collapses to that one.
+            if (!pending_newline) pending_newline = true;
+            at_line_start = true;
+            continue;
+        }
+        if (pending_newline) {
+            try out.writer.writeByte('\n');
+            pending_newline = false;
+        }
         try out.writer.writeByte(c);
-        at_line_start = c == '\n';
+        at_line_start = false;
     }
+    if (pending_newline) try out.writer.writeByte('\n');
     return try out.toOwnedSlice();
 }
 
