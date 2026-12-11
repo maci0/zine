@@ -116,6 +116,10 @@ fn fltkIncludeDir(b: *std.Build, layout: FltkLayout) std.Build.LazyPath {
 // -Werror would otherwise promote it before any source is read.
 const fltk_bridge_cxx_flags = [_][]const u8{
     "-std=c++11",
+    // _FORTIFY_SOURCE needs optimization to wrap the fortified libc calls
+    // (glibc disables it at -O0); level 2 is the widely deployed setting.
+    // A debug (-O0) compile simply compiles without the wrappers.
+    "-D_FORTIFY_SOURCE=2",
     "-fno-exceptions",
     "-Werror",
     "-Weverything",
@@ -1357,7 +1361,7 @@ pub fn build(b: *std.Build) void {
         var host_cwd_buf: [std.posix.PATH_MAX]u8 = undefined;
         const host_cwd_len = std.Io.Dir.cwd().realPathFile(b.graph.io, ".", &host_cwd_buf) catch 0;
         const host_cwd = if (host_cwd_len == 0) "." else host_cwd_buf[0..host_cwd_len];
-        host_link.addArgs(&.{ "-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-fstack-protector-strong", std.fmt.allocPrint(b.allocator, "-ffile-prefix-map={s}=.", .{host_cwd}) catch "-Wdate-time", "-Wdate-time", "-lwasmer", "-lc" });
+        host_link.addArgs(&.{ "-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2", std.fmt.allocPrint(b.allocator, "-ffile-prefix-map={s}=.", .{host_cwd}) catch "-Wdate-time", "-Wdate-time", "-lwasmer", "-lc" });
         const install_host = b.addInstallFileWithDir(host_out, .{ .custom = "bin" }, "zine-host");
         install_host.step.dependOn(&host_link.step);
         b.getInstallStep().dependOn(&install_host.step);

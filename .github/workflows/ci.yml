@@ -27,12 +27,18 @@ jobs:
     # epoch, not the runner clock. 0 is the reproducible-builds default.
     # PYTHONHASHSEED/PYTHONDONTWRITEBYTECODE pin Python's per-process hash
     # seed and .pyc mtime embedding the same way tests/check.sh does.
+    # ZIG_GLOBAL_CACHE_DIR/ZIG_LOCAL_CACHE_DIR/ZIG_LOCAL_PKG_DIR pin Zig's
+    # caches inside the checkout (the paths the cache step below saves) the
+    # same way tests/check.sh does, instead of the runner $HOME default.
     env:
       LC_ALL: C
       TZ: UTC
       SOURCE_DATE_EPOCH: '0'
       PYTHONHASHSEED: '0'
       PYTHONDONTWRITEBYTECODE: '1'
+      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache/global
+      ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache/local
+      ZIG_LOCAL_PKG_DIR: ${{ github.workspace }}/zig-pkg
     steps:
       # Pinned by commit SHA (third-party actions execute repo-owned code);
       # update the SHA deliberately when bumping the commented version.
