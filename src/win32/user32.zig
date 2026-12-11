@@ -420,7 +420,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "DialogBoxIndirectParamW", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "DrawAnimatedRects", stub_ret0_4);
     try environment.addBuiltinExportComptime(m, "GetMenuStringW", stub_ret0_5);
-    try environment.addBuiltinExportComptime(m, "InsertMenuW", menu.stub_InsertMenuA);
+    try environment.addBuiltinExportComptime(m, "InsertMenuW", menu.stub_InsertMenuW);
     try environment.addBuiltinExportComptime(m, "IsCharAlphaNumericA", stub_IsCharAlphaNumericA);
     try environment.addBuiltinExportComptime(m, "IsCharAlphaNumericW", stub_IsCharAlphaNumericW);
     try environment.addBuiltinExportComptime(m, "IsCharLowerA", stub_IsCharLowerA);

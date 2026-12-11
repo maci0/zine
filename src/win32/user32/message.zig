@@ -1080,11 +1080,12 @@ fn notifyListboxItems(st: *const ListBoxState) void {
 
 /// LB_ADDSTRING/INSERTSTRING core: adds `text` at `idx` (-1 = append).
 /// Indexed inserts (LB_INSERTSTRING, CB_INSERTSTRING, LVM_INSERTITEMA,
-/// TCM_INSERTITEMA) are natural-key upserts: the index names the slot, so
+/// TCM_INSERTITEMA, HDM_INSERTITEMA) are natural-key upserts: the index
+/// names the slot, so
 /// a guest retry or rerun of the same setup step at an existing index
 /// replaces that slot's text instead of shifting a second copy in — the
 /// same convergence LVM_INSERTCOLUMNA already had. Append forms
-/// (LB_ADDSTRING, CB_ADDSTRING, TVM/HDM_INSERTITEMA by handle) keep
+/// (LB_ADDSTRING, CB_ADDSTRING, TVM_INSERTITEMA by handle) keep
 /// stacking: duplicates are legitimate there and index -1 has no slot
 /// to replace. An index at or past the end appends; replacement is
 /// limited to existing slots.
@@ -1212,7 +1213,12 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
             const mask = std.mem.readInt(u32, item[0..4], .little);
             const psz = @as(*align(1) const u32, @ptrCast(item + 8)).*;
             const text = if ((mask & 0x2) != 0 and psz != 0) trace.c_span(psz) else "";
-            return @intCast(listBoxAddString(st, -1, text));
+            // wParam is the insertion index (a natural key like the other
+            // indexed inserts): a retry/rerun at an existing index replaces
+            // that column instead of stacking a duplicate, and returns that
+            // index. An index at/past the end appends, as before.
+            const hdr_idx: i32 = @bitCast(@as(u32, @truncate(wParam)));
+            return listBoxAddString(st, hdr_idx, text);
         },
         0x01A4 => { // TVM_INSERTITEMA: lParam = TVINSERTSTRUCT* (item.pszText at +24)
             if (lParam == 0) return 0;
@@ -2305,4 +2311,31 @@ test "retry: LB_INSERTSTRING at same index twice keeps one row" {
     // Append still stacks legitimate duplicates.
     try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0180, 0, lp));
     try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x018B, 0, 0));
+}
+
+test "retry: HDM_INSERTITEMA at same index twice keeps one column" {
+    const hwnd: usize = 0x10005;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "SysHeader32");
+    var hdi: [32]u8 = @splat(0);
+    std.mem.writeInt(u32, hdi[0..4], 0x0002, .little);
+    const name = "Name\x00";
+    std.mem.writeInt(u32, hdi[8..12], @intCast(@intFromPtr(name.ptr)), .little);
+    const lp = @as(isize, @bitCast(@intFromPtr(&hdi)));
+    // HDM_INSERTITEMA returns the new item's index; index 0 twice must not
+    // stack a second column.
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x1201, 0, lp));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x1201, 0, lp));
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1200, 0, 0));
+    // Index 1 appends; a retry of index 1 replaces that slot's text.
+    const name2 = "Value\x00";
+    std.mem.writeInt(u32, hdi[8..12], @intCast(@intFromPtr(name2.ptr)), .little);
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1201, 1, lp));
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x1200, 0, 0));
+    const name3 = "Size\x00";
+    std.mem.writeInt(u32, hdi[8..12], @intCast(@intFromPtr(name3.ptr)), .little);
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1201, 1, lp));
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x1200, 0, 0));
+    const st = listBoxStateFind(hwnd).?;
+    try testing.expectEqualStrings("Size", st.items[1][0..st.item_lens[1]]);
 }
