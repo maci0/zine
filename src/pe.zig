@@ -464,9 +464,13 @@ test "parse: accepts well-formed minimal PE" {
     try testing.expectEqual(@as(u32, 0x400000), parser.getNtHeaders().OptionalHeader.ImageBase);
     try testing.expectEqual(@as(u32, 0x1000), parser.getNtHeaders().OptionalHeader.AddressOfEntryPoint);
     try testing.expectEqual(@as(u16, 1), parser.getNtHeaders().FileHeader.NumberOfSections);
-    // The accessor returns the same array parse filled (untagged unions
-    // have no equality, so compare the backing pointers).
-    try testing.expectEqual(@intFromPtr(parser.sections.ptr), @intFromPtr(parser.getSectionHeaders().ptr));
+    // parse copies section headers into its own allocation, independent of
+    // the input buffer: mutating the source must not change the copy, and
+    // the copy must not alias the buffer. (There is no getSectionHeaders
+    // accessor; callers read .sections directly.)
+    @as(*align(1) IMAGE_SECTION_HEADER, @ptrCast(&buf[section_offset])).Misc.VirtualSize = 0x999;
+    try testing.expectEqual(@as(u32, 0x234), parser.sections[0].Misc.VirtualSize);
+    try testing.expect(@intFromPtr(parser.sections.ptr) != @intFromPtr(&buf[section_offset]));
 }
 
 test "parse: rejects e_lfanew values that wrap the NT-header end bound" {
