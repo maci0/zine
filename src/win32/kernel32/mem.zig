@@ -470,17 +470,22 @@ pub fn HeapFree(hHeap: ?*anyopaque, dwFlags: u32, lpMem: ?*anyopaque) callconv(w
     const addr = @intFromPtr(old);
     if (addr < 16) return 0;
     if (guest_memory()) |gmem| {
-        // WASM: block came from raw_alloc(total); the 16-byte win32 header
-        // overwrote raw_alloc's 8-byte size field, so compute the total
-        // from the payload size instead of via raw_free.
+        // WASM: win32HeapAlloc's guest branch layers a 16-byte header on
+        // raw_alloc(total), so the payload sits 24 bytes past the
+        // 16-aligned guestAlloc block (raw_alloc's 8-byte header, then
+        // this header, whose size field is at payload-16). Freeing must
+        // start at the block (payload-24) with the guestAlloc size
+        // (aligned + 16 win32 header + 16 raw_alloc reservation):
+        // guestFreeSized ignores non-16-aligned offsets, so freeing at
+        // payload-16 silently leaked every block on wasm32/wasm64.
         const header = @as(*const usize, @ptrCast(@alignCast(@as([*]const u8, @ptrFromInt(addr - 16)))));
         const actual = header.*;
         const aligned = (actual + 15) & ~@as(usize, 15);
         const base_ptr = @intFromPtr(gmem.base.ptr);
-        const block_host = addr - 16;
+        const block_host = addr - 24;
         if (block_host >= base_ptr and block_host < base_ptr + gmem.base.len) {
             const guest_va = gmem.base_addr +% @as(u32, @intCast(block_host - base_ptr));
-            const tot: usize = aligned + 16;
+            const tot: usize = aligned + 32;
             gmem.guestFreeSized(guest_va, @intCast(@min(tot, 0xFFFFFFFF)));
         }
         return 1;
@@ -704,4 +709,32 @@ test "HeapFree recycles the block for the next same-size HeapAlloc" {
     _ = HeapFree(null, 0, e);
     try testing.expectEqual(@as(i32, 1), HeapFree(null, 0, null));
     try testing.expectEqual(@as(i32, 0), HeapFree(null, 0, @ptrFromInt(8)));
+}
+
+test "HeapFree on guest memory returns the block to the guest heap" {
+    // Pin the wasm guest-heap layout: win32HeapAlloc layers its 16-byte
+    // header on raw_alloc, so the payload is 24 bytes past the
+    // 16-aligned guestAlloc block. HeapFree must free that block (not
+    // payload-16, which guestFreeSized rejects as misaligned) or every
+    // guest heap block leaks on wasm32/wasm64.
+    const testing = std.testing;
+    const backing = try std.testing.allocator.alloc(u8, 8192);
+    defer std.testing.allocator.free(backing);
+    const base_off = @intFromPtr(backing.ptr) & 4095;
+    const buf = backing[4096 -| base_off..][0..4096];
+    var gmem = x86_memory.GuestMemory{ .base = buf, .base_addr = 0x10000, .heap_start = 64, .heap_cursor = 64 };
+    const saved = x86_memory.guest_memory;
+    defer x86_memory.guest_memory = saved;
+    x86_memory.guest_memory = &gmem;
+
+    const a = HeapAlloc(null, 0, 24) orelse return error.OutOfMemory;
+    const block_off = @intFromPtr(a) - @intFromPtr(buf.ptr) - 24;
+    try testing.expectEqual(@as(usize, 64), block_off);
+    @memset(@as([*]u8, @ptrCast(a))[0..24], 0xAB);
+    try testing.expectEqual(@as(i32, 1), HeapFree(null, 0, a));
+    const cursor_after_free = gmem.heap_cursor;
+    const b = HeapAlloc(null, 0, 24) orelse return error.OutOfMemory;
+    try testing.expectEqual(@intFromPtr(a), @intFromPtr(b));
+    try testing.expectEqual(cursor_after_free, gmem.heap_cursor);
+    _ = HeapFree(null, 0, b);
 }
