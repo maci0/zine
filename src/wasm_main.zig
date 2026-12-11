@@ -396,7 +396,9 @@ pub fn main(init: std.process.Init) !void {
     // used to lay out overflowed into the image below for every PE that
     // reserved a normal 1MB, and the interpreter's bounds checks never saw it.
     const STACK_SIZE: u32 = pe.guestStackReserve(main_module.parser.getNtHeaders().OptionalHeader.SizeOfStackReserve);
-    const THUNK_RESERVE: u32 = 32 * 1024;
+    // Sized from the thunk table (one 6-byte slot per entry, page-rounded)
+    // so enlarging MAX_THUNKS cannot silently shrink the headroom to zero.
+    const THUNK_RESERVE: u32 = x86_thunks.THUNK_RESERVE_BYTES;
     // MSVC c1.dll's CHeap requests multi-MB arenas (its default limit is
     // ~50MB); a small guest heap made those VirtualAlloc calls fail and the
     // compiler reported C1076/C1063 "heap space exhausted". The WASM module
@@ -892,15 +894,24 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
         return -1;
     };
 
-    const child_image_size: u32 = @truncate(child_module.mapped_memory.len);
+    // Same u64-checked sizing as the main image (above): `@truncate` plus a
+    // u32 sum wraps for a multi-GB child SizeOfImage, the wrapped allocation
+    // then succeeds, and the layout arithmetic/hot-buffer memsets run at
+    // untruncated offsets past its end.
+    const child_mapped_len = child_module.mapped_memory.len;
     const CHILD_STACK: u32 = pe.guestStackReserve(child_module.parser.getNtHeaders().OptionalHeader.SizeOfStackReserve);
-    const CHILD_THUNK: u32 = 32 * 1024;
+    const CHILD_THUNK: u32 = x86_thunks.THUNK_RESERVE_BYTES;
     // LINK.EXE (spawned by CL.EXE) needs tens of MB for symbol tables and the
     // output image; a 16MB child heap produced LNK1102 "out of memory". 128MB
     // keeps the combined linear memory (main heap + child heap) within the
     // 2GB module max.
     const CHILD_HEAP: u32 = 128 * 1024 * 1024;
-    const child_combined_size = child_image_size + CHILD_STACK + CHILD_THUNK + CHILD_HEAP;
+    const child_combined_size: u64 = @as(u64, child_mapped_len) + CHILD_STACK + CHILD_THUNK + CHILD_HEAP;
+    if (child_mapped_len > std.math.maxInt(u32) or child_combined_size > std.math.maxInt(u32)) {
+        log.err("wasm: spawn handler: image of {d} bytes for '{s}' does not fit the 32-bit guest address space", .{ child_mapped_len, exe_path });
+        return -1;
+    }
+    const child_image_size: u32 = @intCast(child_mapped_len);
 
     const pe_preferred: u32 = child_module.parser.getNtHeaders().OptionalHeader.ImageBase;
     const has_relocs = child_module.parser.getNtHeaders().OptionalHeader.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC].Size > 0;
@@ -910,7 +921,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     // do this if the parent's combined_buf doesn't overlap. If both PEs have the
     // same preferred base, fall back to a separate buffer (child won't get correct
     // pointer dereferences in stubs, but at least won't crash the parent).
-    child_buf = child_alloc.alloc(u8, child_combined_size) catch |e| {
+    child_buf = child_alloc.alloc(u8, @intCast(child_combined_size)) catch |e| {
         log.err("wasm: spawn handler: allocating {d} bytes for '{s}' failed: {}", .{ child_combined_size, exe_path, e });
         return -1;
     };

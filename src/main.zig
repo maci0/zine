@@ -716,7 +716,10 @@ pub fn main(init: std.process.Init) !void {
             clispec.failureExit();
         };
         const base: u32 = @truncate(main_module.image_base);
-        const stack_size = 1 * 1024 * 1024;
+        // Honour the header like the WASM path (guestStackReserve, floored
+        // 64KB/capped 16MB): a fixed 1MB overflowed silently for any PE
+        // reserving more, exactly the bug the WASM layout already fixed.
+        const stack_size: usize = pe.guestStackReserve(main_module.parser.getNtHeaders().OptionalHeader.SizeOfStackReserve);
         const stack_mem = try platform.mmap(@ptrFromInt(0x05000000), stack_size, true, -1, 0, false, true);
 
         // Set proper TEB stack bounds for MSVC compiler pass stack checks

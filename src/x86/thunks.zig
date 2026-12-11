@@ -41,8 +41,23 @@ pub const ThunkEntry = struct {
     native_va_fixed: u8 = 0,
 };
 
+/// Bytes of guest code per thunk (`CD FE` + 4-byte ID, see `writeThunkCode`).
+/// The reserved thunk area must hold `MAX_THUNKS * THUNK_CODE_BYTES`;
+/// deriving it from the table size keeps the two from drifting apart (a
+/// larger table with a fixed reserve would write past the area into the
+/// guest heap). `0xCC` padding after the last slot is never executed.
+pub const THUNK_CODE_BYTES: u32 = 6;
+
 /// Maximum number of thunks. Canonical value lives in `runtime.zig`.
 pub const MAX_THUNKS = runtime.MAX_THUNKS;
+
+/// Guest bytes to reserve for thunk code: one slot per table entry,
+/// rounded up to a page so the area aligns like the stack below it.
+pub const THUNK_RESERVE_BYTES: u32 = blk: {
+    const need = MAX_THUNKS * THUNK_CODE_BYTES;
+    const page: u32 = 4096;
+    break :blk @divCeil(need, page) * page;
+};
 
 /// Global thunk table (populated during PE loading).
 var thunk_entries: [MAX_THUNKS]?ThunkEntry = @splat(null);
@@ -155,7 +170,7 @@ pub fn writeThunkCode(memory: *cpu_mod.GuestMemory, addr: u32, thunk_id: u32) u3
     memory.write8(addr, 0xCD);
     memory.write8(addr +% 1, 0xFE);
     memory.write32(addr +% 2, thunk_id);
-    return addr +% 6;
+    return addr +% THUNK_CODE_BYTES;
 }
 
 /// Dispatch a thunk call from the interpreter.
@@ -862,4 +877,20 @@ test "thunks: _initterm queue holds a full CRT init section" {
     }
 
     try testing.expectEqual(@as(usize, queued), pending_initterm_count);
+    // Capacity tests follow at end of file.
+}
+
+test "thunks: reserved guest area holds one code slot per table entry" {
+    try testing.expect(THUNK_RESERVE_BYTES >= MAX_THUNKS * THUNK_CODE_BYTES);
+    try testing.expectEqual(@as(u32, 0), THUNK_RESERVE_BYTES % 4096);
+}
+
+test "thunks: writeThunkCode advances by THUNK_CODE_BYTES and round-trips" {
+    var buf: [16]u8 = @splat(0xCC);
+    var mem = cpu_mod.GuestMemory{ .base = &buf, .base_addr = 0x1000 };
+    const next = writeThunkCode(&mem, 0x1000, 0x00AB_CDEF);
+    try testing.expectEqual(@as(u32, 0x1000 + THUNK_CODE_BYTES), next);
+    try testing.expectEqual(@as(u8, 0xCD), buf[0]);
+    try testing.expectEqual(@as(u8, 0xFE), buf[1]);
+    try testing.expectEqual(@as(u32, 0x00AB_CDEF), std.mem.readInt(u32, buf[2..6], .little));
 }

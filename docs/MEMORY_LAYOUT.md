@@ -30,7 +30,7 @@ The combined buffer is typically laid out as follows:
 
 ### 3. Thunks
 - **Location**: Follows the stack.
-- **Size**: 32 KB (`THUNK_RESERVE` in `wasm_main.zig`), pre-filled with `0xCC`.
+- **Size**: `THUNK_RESERVE_BYTES` in `src/x86/thunks.zig` (one 6-byte slot per `MAX_THUNKS` table entry, page-rounded; 24 KB at the current 4096-entry table), pre-filled with `0xCC`. `allocThunkCode` refuses to write past the area.
 - **Purpose**: Contains generated x86 code snippets (`CD FE`, `INT 0xFE`, followed by a 4-byte little-endian thunk ID) used to bridge guest x86 calls to host WASM functions (Win32 API stubs).
 
 ### 4. Heap

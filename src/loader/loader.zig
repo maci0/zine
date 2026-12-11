@@ -22,6 +22,10 @@ const platform = @import("../platform.zig");
 
 var thunk_memory: ?*x86_memory.GuestMemory = null;
 var thunk_write_addr: u32 = 0;
+/// Base of the current thunk code area. The area spans
+/// `x86_thunks.THUNK_RESERVE_BYTES` from here; `allocThunkCode` refuses
+/// to write past it. Saved/restored for the nested-spawn case below.
+var thunk_area_base: u32 = 0;
 
 /// Configures the guest memory region and base address for thunk allocation.
 /// This memory is used on WASM to store small code snippets that bridge
@@ -29,18 +33,20 @@ var thunk_write_addr: u32 = 0;
 pub fn setThunkMemory(mem: *x86_memory.GuestMemory, start_addr: u32) void {
     thunk_memory = mem;
     thunk_write_addr = start_addr;
+    thunk_area_base = start_addr;
 }
 
 /// Save and restore thunk state for nested PE execution (WASM spawn handler).
-pub const ThunkState = struct { mem: ?*x86_memory.GuestMemory, addr: u32 };
+pub const ThunkState = struct { mem: ?*x86_memory.GuestMemory, addr: u32, base: u32 };
 
 pub fn saveThunkState() ThunkState {
-    return .{ .mem = thunk_memory, .addr = thunk_write_addr };
+    return .{ .mem = thunk_memory, .addr = thunk_write_addr, .base = thunk_area_base };
 }
 
 pub fn restoreThunkState(state: ThunkState) void {
     thunk_memory = state.mem;
     thunk_write_addr = state.addr;
+    thunk_area_base = state.base;
 }
 
 /// Allocates and writes a thunk stub in guest memory at the current write address.
@@ -50,6 +56,18 @@ pub fn restoreThunkState(state: ThunkState) void {
 /// that the interpreter will trap on to call the host function.
 fn allocThunkCode(mem: *x86_memory.GuestMemory, thunk_id: u32) u32 {
     const addr = thunk_write_addr;
+    // The reserved thunk area holds exactly one slot per table entry
+    // (x86_thunks.THUNK_RESERVE_BYTES). Writing past it would overwrite
+    // the guest heap that follows; `registerThunk` fails only on the
+    // (MAX_THUNKS+1)th entry, after this write, so the bound belongs
+    // here: refuse to write outside the area and hand back a dead
+    // address the guest faults on, loudly, under trace.
+    const limit = @as(u64, addr) + x86_thunks.THUNK_CODE_BYTES;
+    const area_end = @as(u64, thunk_area_base) + x86_thunks.THUNK_RESERVE_BYTES;
+    if (limit > area_end) {
+        log.err("loader: thunk code area exhausted at 0x{X} (capacity {d} entries)", .{ addr, x86_thunks.MAX_THUNKS });
+        return 0;
+    }
     thunk_write_addr = x86_thunks.writeThunkCode(mem, addr, thunk_id);
     return addr;
 }
@@ -736,4 +754,37 @@ test "protectRsrc: a VirtualSize that wraps past 32 bits leaves no writable rang
     var sane_memory = x86_memory.GuestMemory{ .base = &[_]u8{}, .base_addr = 0x0040_0000 };
     protectRsrc(&[_]pe.IMAGE_SECTION_HEADER{sane}, &sane_memory, 0x0040_0000, 0x4000);
     try testing.expectEqual(@as(u8, 2), sane_memory.writable_section_count);
+    // (Further loader tests follow.)
+}
+
+test "allocThunkCode: refuses to write past the reserved thunk area" {
+    // One slot per table entry is reserved; a write past the area would
+    // land in the guest heap. Exhaust the area and the allocator must
+    // hand back the dead address 0 instead of writing there.
+    const area: u32 = x86_thunks.THUNK_RESERVE_BYTES;
+    var buf: [area + 64]u8 = @splat(0xCC);
+    var mem = x86_memory.GuestMemory{ .base = &buf, .base_addr = 0x1000 };
+    const saved = saveThunkState();
+    defer restoreThunkState(saved);
+    setThunkMemory(&mem, 0x1000);
+    const slots = area / x86_thunks.THUNK_CODE_BYTES;
+    for (0..slots) |i| {
+        const a = allocThunkCode(&mem, @intCast(i));
+        try testing.expectEqual(@as(u32, 0x1000) + @as(u32, @intCast(i)) * x86_thunks.THUNK_CODE_BYTES, a);
+    }
+    // Area exhausted: next write is refused (0), heap bytes stay 0xCC.
+    try testing.expectEqual(@as(u32, 0), allocThunkCode(&mem, 0));
+    try testing.expectEqual(@as(u8, 0xCC), buf[area]);
+}
+
+test "saveThunkState round-trips the thunk area base for nested spawns" {
+    var buf: [64]u8 = @splat(0);
+    var mem = x86_memory.GuestMemory{ .base = &buf, .base_addr = 0x1000 };
+    const outer = saveThunkState();
+    defer restoreThunkState(outer);
+    setThunkMemory(&mem, 0x1000);
+    const inner = saveThunkState();
+    restoreThunkState(inner);
+    try testing.expectEqual(@as(u32, 0x1000), thunk_area_base);
+    try testing.expectEqual(@as(u32, 0x1000), thunk_write_addr);
 }
