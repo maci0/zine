@@ -1666,7 +1666,7 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
                 if (saved_fs_base != 0) {
                     asm volatile ("syscall"
                         :
-                        : [num] "{rax}" (@as(usize, 158)), // __NR_arch_prctl
+                        : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.arch_prctl))), // __NR_arch_prctl
                           [arg1] "{rdi}" (@as(usize, 0x1002)), // ARCH_SET_FS
                           [arg2] "{rsi}" (saved_fs_base),
                         : .{ .rax = true, .rcx = true, .r11 = true, .memory = true });
@@ -1723,7 +1723,7 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
                 // ARCH_GET_FS writes through arg2; rax return (0 or -errno) unused.
                 _ = asm volatile ("syscall"
                     : [ret] "={rax}" (-> usize),
-                    : [num] "{rax}" (@as(usize, 158)), // __NR_arch_prctl
+                    : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.arch_prctl))), // __NR_arch_prctl
                       [arg1] "{rdi}" (@as(usize, 0x1003)), // ARCH_GET_FS
                       [arg2] "{rsi}" (@intFromPtr(&saved_fs_base)),
                     : .{ .rax = true, .rcx = true, .r11 = true, .memory = true });

@@ -189,7 +189,7 @@ pub fn exitProcess(code: u8) noreturn {
     if (comptime is_x86_64) {
         asm volatile ("syscall"
             :
-            : [num] "{rax}" (@as(usize, 231)), // __NR_exit_group
+            : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.exit_group))),
               [arg1] "{rdi}" (@as(usize, code)),
             : .{ .rcx = true, .r11 = true });
         unreachable;
@@ -440,7 +440,7 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
         // x86: use set_thread_area syscall via int $0x80
         // No Zig std equivalent — this is a Linux-specific syscall for
         // configuring x86 segment descriptors (needed for Win32 FS: TEB access).
-        const SYS_set_thread_area: usize = 243;
+        const SYS_set_thread_area: usize = @backingInt(std.os.linux.SYS.set_thread_area);
 
         var desc: [4]u32 = [_]u32{
             0xFFFFFFFF, // entry_number = -1
@@ -478,7 +478,7 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
         // AND set_thread_area for 32-bit compat mode FS access.
         // 32-bit compat mode (CS=0x23) uses GDT-based FS, not the MSR-based
         // FS base from arch_prctl. Both are needed.
-        const SYS_arch_prctl: usize = 158;
+        const SYS_arch_prctl: usize = @backingInt(std.os.linux.SYS.arch_prctl);
         const ARCH_SET_FS: usize = 0x1002;
         var rc: usize = undefined;
         asm volatile ("syscall"
@@ -496,7 +496,7 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
         // Also set up a LDT entry for FS so 32-bit compat mode code can use
         // fs: prefix (e.g. `mov eax, fs:[0]` for SEH chain).
         // set_thread_area is not available on x86_64, but modify_ldt is.
-        const SYS_modify_ldt: usize = 154;
+        const SYS_modify_ldt: usize = @backingInt(std.os.linux.SYS.modify_ldt);
         const teb_addr_32: u32 = @truncate(@intFromPtr(teb_ptr));
         const ldt_entry = extern struct {
             entry_number: u32,

@@ -185,7 +185,7 @@ fn mmTimerThread(ctx: MmTimerCtx) void {
                     var saved_fs: usize = 0;
                     asm volatile ("syscall"
                         :
-                        : [num] "{rax}" (@as(usize, 158)), // __NR_arch_prctl
+                        : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.arch_prctl))), // __NR_arch_prctl
                           [arg1] "{rdi}" (@as(usize, 0x1003)), // ARCH_GET_FS
                           [arg2] "{rsi}" (@intFromPtr(&saved_fs)),
                         : .{ .rax = true, .rcx = true, .r11 = true, .memory = true });
@@ -193,7 +193,7 @@ fn mmTimerThread(ctx: MmTimerCtx) void {
                     // Set TEB as FS base
                     asm volatile ("syscall"
                         :
-                        : [num] "{rax}" (@as(usize, 158)), // __NR_arch_prctl
+                        : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.arch_prctl))), // __NR_arch_prctl
                           [arg1] "{rdi}" (@as(usize, 0x1002)), // ARCH_SET_FS
                           [arg2] "{rsi}" (teb.teb_address),
                         : .{ .rax = true, .rcx = true, .r11 = true, .memory = true });
@@ -238,7 +238,7 @@ fn mmTimerThread(ctx: MmTimerCtx) void {
                     // Restore Zig's FS base
                     asm volatile ("syscall"
                         :
-                        : [num] "{rax}" (@as(usize, 158)), // __NR_arch_prctl
+                        : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.arch_prctl))), // __NR_arch_prctl
                           [arg1] "{rdi}" (@as(usize, 0x1002)), // ARCH_SET_FS
                           [arg2] "{rsi}" (saved_fs),
                         : .{ .rax = true, .rcx = true, .r11 = true, .memory = true });
