@@ -210,6 +210,12 @@ pub fn searchenv(filename_ptr: usize, varname_ptr: usize, result_ptr: usize) cal
     while (it.next()) |dir| {
         if (dir.len == 0) continue;
 
+        // dir and filename are both guest-controlled lengths, and full_path
+        // is a fixed stack buffer plus its NUL. A candidate that does not
+        // fit cannot name a reachable file here, so skip it (the next PATH
+        // entry may be short) rather than memcpy past the buffer.
+        if (dir.len + filename.len + 2 > 1024) continue;
+
         var full_path: [1024]u8 = undefined;
         var full_len: usize = 0;
         @memcpy(full_path[full_len .. full_len + dir.len], dir);
@@ -247,7 +253,10 @@ pub fn getcwd(buffer_ptr: usize, maxlen: i32) callconv(.c) ?*anyopaque {
     const path = cwd_buf[0..cwd_len];
 
     if (buffer_ptr != 0) {
-        if (path.len >= maxlen) return null;
+        // maxlen is a signed guest size; comparing usize against it directly
+        // relies on the mixed-sign peer-type resolution. Spell out the
+        // non-positive case and cast only once maxlen is known positive.
+        if (maxlen <= 0 or path.len >= @as(usize, @intCast(maxlen))) return null;
         const host_ptr = trace.addr(buffer_ptr);
         const buf = @as([*]u8, @ptrFromInt(host_ptr));
         @memcpy(buf[0..path.len], path);
@@ -296,6 +305,24 @@ pub fn tempnam(dir_ptr: usize, prefix_ptr: usize) callconv(.c) usize {
     return 0;
 }
 
+/// `tmpnam(buf)` takes a single argument, unlike the two-argument
+/// `_tempnam(dir, prefix)`: registering `tempnam` for `tmpnam` fed the
+/// second "prefix" parameter from whatever the caller left in the next
+/// stack slot. Delegate with the default prefix, then honour the buffer:
+/// copy into `buf` and return it, or return the generated name directly
+/// when `buf` is null.
+/// Implementation status: Partially implemented
+pub fn tmpnam(buf_ptr: usize) callconv(.c) usize {
+    const generated = tempnam(0, 0);
+    if (generated == 0 or buf_ptr == 0) return generated;
+    const name = std.mem.span(@as([*:0]const u8, @ptrFromInt(generated)));
+    const buf = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
+    @memcpy(buf[0..name.len], name);
+    buf[name.len] = 0;
+    std.heap.page_allocator.free(@as([*]u8, @ptrFromInt(generated))[0 .. name.len + 1]);
+    return buf_ptr;
+}
+
 /// Create `name` empty, failing when it already exists. Raw create on
 /// Linux: std.Io.Dir.createFile touches TLS (see _close).
 fn tryCreateExclusive(name_slice: []const u8) bool {
@@ -338,4 +365,17 @@ test "tempnam skips a name left by an earlier run" {
     got_nt[got.len] = 0;
     defer _ = std.os.linux.unlink(@ptrCast(&got_nt));
     std.heap.page_allocator.free(@as([*]u8, @ptrFromInt(got_ptr))[0 .. got.len + 1]);
+}
+
+test "tmpnam writes into the caller buffer and returns it" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    var buf: [64:0]u8 = @splat(0);
+    const got_ptr = tmpnam(@intFromPtr(&buf));
+    try std.testing.expectEqual(@intFromPtr(&buf), got_ptr);
+    const got = std.mem.span(@as([*:0]const u8, @ptrCast(&buf)));
+    try std.testing.expect(got.len > 0);
+    var got_nt: [64]u8 = undefined;
+    @memcpy(got_nt[0..got.len], got);
+    got_nt[got.len] = 0;
+    defer _ = std.os.linux.unlink(@ptrCast(&got_nt));
 }

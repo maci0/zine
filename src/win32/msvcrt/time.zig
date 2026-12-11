@@ -23,7 +23,6 @@ var localtime_result: Tm = .{};
 
 /// Broken-down conversion for a signed time_t. EpochSeconds takes an
 /// unsigned count, so split with floor division and feed the civil helpers:
-/// unsigned count, so split with floor division and feed the civil helpers:
 /// -1s is 1969-12-31 23:59:59, not the epoch. The instant is clamped to the
 /// years tm_year (i32) can hold so a wild 64-bit input cannot trap the casts.
 /// The bounds are the civil years 1900+minInt(i32)..1900+maxInt(i32), whose

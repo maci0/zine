@@ -36,16 +36,12 @@ pub fn rand() callconv(.c) i32 {
     // starting at the fixed LCG default. Without a seed the LCG runs as
     // before, so production behaviour is unchanged.
     const runtime = @import("../../runtime.zig");
-    if (runtime.seededMode()) {
-        var buf: [4]u8 = undefined;
-        const result = if (runtime.guestRandomBytes(&buf))
-            @as(i32, @intCast((std.mem.readInt(u32, &buf, .little) >> 16) & 0x7fff))
-        else
-            @as(i32, @intCast((nextRandSeed() >> 16) & 0x7fff));
-        if (trace.enable_tracing) trace.print("MSVCRT: rand() -> {d}\n", .{result});
-        return result;
-    }
-    const result = @as(i32, @intCast((nextRandSeed() >> 16) & 0x7fff));
+    var buf: [4]u8 = undefined;
+    const raw: u32 = if (runtime.seededMode() and runtime.guestRandomBytes(&buf))
+        std.mem.readInt(u32, &buf, .little)
+    else
+        nextRandSeed();
+    const result = @as(i32, @intCast((raw >> 16) & 0x7fff));
     if (trace.enable_tracing) trace.print("MSVCRT: rand() -> {d}\n", .{result});
     return result;
 }

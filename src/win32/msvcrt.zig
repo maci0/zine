@@ -377,7 +377,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptimeVA(m, "sprintf", fmt.sprintf, 2);
     try environment.addBuiltinExportComptimeVA(m, "swprintf", fmt.swprintf, 2);
     try environment.addBuiltinExportComptimeVA(m, "sscanf", fmt.sscanf, 2);
-    try environment.addBuiltinExportComptime(m, "_tempnam", path.tempnam);
     try environment.addBuiltinExportComptime(m, "tmpfile", misc.stub_ignore_ptr);
 
     // Char Types & Locale
@@ -448,7 +447,7 @@ pub fn register(environment: *env.Environment) !void {
     // Misc
     try environment.addBuiltinExportComptime(m, "qsort", misc.qsort);
     try environment.addBuiltinExportComptime(m, "bsearch", misc.bsearch);
-    try environment.addBuiltinExportComptime(m, "tmpnam", path.tempnam);
+    try environment.addBuiltinExportComptime(m, "tmpnam", path.tmpnam);
     try environment.addBuiltinExportComptime(m, "_tempnam", path.tempnam);
     try environment.addBuiltinExportComptime(m, "_mktemp", path.mktemp);
     try environment.addBuiltinExportComptime(m, "_splitpath", path.splitpath);

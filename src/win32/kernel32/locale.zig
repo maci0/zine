@@ -1257,38 +1257,32 @@ pub fn lstrcatW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) usize
     return lpString1;
 }
 
-/// Compares two Unicode character strings.
-/// Implementation status: Partially implemented
-pub fn lstrcmpW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) i32 {
+fn lstrcmpWImpl(lpString1: usize, lpString2: usize, case_insensitive: bool) i32 {
     if (lpString1 == 0 or lpString2 == 0) return 0;
     const s1 = @as([*]const u16, @ptrFromInt(trace.addr(lpString1)));
     const s2 = @as([*]const u16, @ptrFromInt(trace.addr(lpString2)));
     var i: usize = 0;
     while (s1[i] != 0 and s2[i] != 0) : (i += 1) {
-        if (s1[i] < s2[i]) return -1;
-        if (s1[i] > s2[i]) return 1;
-    }
-    if (s1[i] == 0 and s2[i] != 0) return -1;
-    if (s1[i] != 0 and s2[i] == 0) return 1;
-    return 0;
-}
-
-/// Compares two Unicode character strings. The comparison is not case-sensitive.
-/// Implementation status: Partially implemented
-pub fn lstrcmpiW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpString1 == 0 or lpString2 == 0) return 0;
-    const s1 = @as([*]const u16, @ptrFromInt(trace.addr(lpString1)));
-    const s2 = @as([*]const u16, @ptrFromInt(trace.addr(lpString2)));
-    var i: usize = 0;
-    while (s1[i] != 0 and s2[i] != 0) : (i += 1) {
-        const c1 = unicase.foldKey(s1[i]);
-        const c2 = unicase.foldKey(s2[i]);
+        const c1: u21 = if (case_insensitive) unicase.foldKey(s1[i]) else s1[i];
+        const c2: u21 = if (case_insensitive) unicase.foldKey(s2[i]) else s2[i];
         if (c1 < c2) return -1;
         if (c1 > c2) return 1;
     }
     if (s1[i] == 0 and s2[i] != 0) return -1;
     if (s1[i] != 0 and s2[i] == 0) return 1;
     return 0;
+}
+
+/// Compares two Unicode character strings.
+/// Implementation status: Partially implemented
+pub fn lstrcmpW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) i32 {
+    return lstrcmpWImpl(lpString1, lpString2, false);
+}
+
+/// Compares two Unicode character strings. The comparison is not case-sensitive.
+/// Implementation status: Partially implemented
+pub fn lstrcmpiW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) i32 {
+    return lstrcmpWImpl(lpString1, lpString2, true);
 }
 
 // -------------------------------------------------------------------------
