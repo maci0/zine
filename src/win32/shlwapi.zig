@@ -77,7 +77,7 @@ fn stub_identity(ptr: usize) callconv(.c) usize {
     return ptr;
 }
 
-const w32cc = @import("calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 
 /// Wide string length, or 0 for a null pointer.
 fn wcslen(ptr: usize) usize {

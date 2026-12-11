@@ -2,7 +2,7 @@ const std = @import("std");
 const trace = @import("../../trace.zig");
 const shared = @import("../shared.zig");
 const runtime = @import("../../runtime.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 
 /// Implementation status: Stub
 pub fn stub_CoInitialize(pvReserved: usize) callconv(w32cc.WINAPI) i32 {

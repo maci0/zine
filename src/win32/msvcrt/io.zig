@@ -521,7 +521,7 @@ pub fn fclose(f: ?*anyopaque) callconv(.c) i32 {
                     // the caller can retry instead of believing success.
                     const rc = std.os.linux.close(file.handle);
                     if (@as(isize, @bitCast(rc)) < 0) {
-                        @import("../msvcrt.zig").setErrno(5); // EIO
+                        @import("state.zig").setErrno(5); // EIO
                         return -1;
                     }
                 } else {

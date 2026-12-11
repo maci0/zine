@@ -1,7 +1,7 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
 const text_utils = @import("../../text_utils.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 
 /// Implementation status: Stub
 pub fn stub_ShellExecuteA(hwnd: usize, lpOperation: usize, lpFile: usize, lpParameters: usize, lpDirectory: usize, nShowCmd: i32) callconv(w32cc.WINAPI) usize {

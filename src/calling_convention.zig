@@ -1,4 +1,10 @@
 //! Win32 calling convention aliases.
+//!
+//! Lives at the tree root, not under `win32/`, because the loader
+//! (`loader/env.zig`) and the x86 thunk layer (`x86/thunks.zig`) import
+//! it too: root placement keeps lower layers from reaching into the
+//! Win32 stub tree for a dependency-free leaf. `win32_dll_api` re-exports
+//! it for the external-stub surface.
 
 // Calling convention alias for Win32 API stubs.
 //

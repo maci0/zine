@@ -1,7 +1,7 @@
 const std = @import("std");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 
 /// Retrieves the process affinity mask for the specified process and the system affinity mask for the system.
 /// Implementation status: Partially implemented (reports 1 CPU)

@@ -263,11 +263,11 @@ pub fn sehRecordVa() u32 {
     // Size from the canonical leaf layout in teb_layout.zig, not the
     // kernel32/error.zig aliases of it: that edge closed a cycle
     // (error -> except -> error) for two @sizeOf lookups.
-    return sehBuffer(@sizeOf(@import("../teb_layout.zig").EXCEPTION_RECORD), &seh_record_va);
+    return sehBuffer(@sizeOf(@import("../../teb_layout.zig").EXCEPTION_RECORD), &seh_record_va);
 }
 
 pub fn sehContextVa() u32 {
-    return sehBuffer(@sizeOf(@import("../teb_layout.zig").CONTEXT), &seh_context_va);
+    return sehBuffer(@sizeOf(@import("../../teb_layout.zig").CONTEXT), &seh_context_va);
 }
 
 /// The WASM SEH handoff (guest ESP/EBP stash and redirect) lives in
@@ -281,7 +281,7 @@ pub const wasm_seh_redirect = &@import("../../platform/seh_state.zig").wasm_seh_
 /// callback the x86 layer registered in the handoff leaf; importing
 /// `x86/execute.zig` here closed the execute <-> except cycle.
 fn call_seh_filter_wasm(filter_addr: usize, frame_ebp: usize) i32 {
-    const teb_mod = @import("../teb_layout.zig");
+    const teb_mod = @import("../../teb_layout.zig");
     const run_filter = @import("../../platform/interpreter_handoff.zig").run_guest_filter orelse return 1;
     var stack: [4096]u8 = undefined;
     const fs_base: u32 = if (teb_mod.teb_base_addr != 0) @intCast(teb_mod.teb_base_addr) else 0;

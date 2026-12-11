@@ -4,7 +4,12 @@
 //! purpose: the host platform layer (`src/platform/native.zig`) reads and
 //! writes them from the signal handler, so importing anything that reaches
 //! back into `src/platform.zig` would close an import cycle.
-//! Allocation and FS setup live in `teb.zig`.
+//! Allocation and FS setup live in `win32/teb.zig`.
+//!
+//! Lives at the tree root, not under `win32/`, because the platform
+//! signal handler and the x86 interpreter import it too: root placement
+//! keeps lower layers from reaching into the Win32 stub tree for a
+//! dependency-free leaf.
 
 const std = @import("std");
 

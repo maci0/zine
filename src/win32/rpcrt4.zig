@@ -7,7 +7,7 @@ const trace = @import("../trace.zig");
 const platform = @import("../platform.zig");
 const runtime = @import("../runtime.zig");
 const log = @import("../log.zig");
-const w32cc = @import("calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 
 /// RPC_S_UUID_LOCAL_ONLY: UuidCreate could not draw local entropy.
 const rpc_s_uuid_local_only: i32 = 1824;

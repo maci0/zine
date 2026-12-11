@@ -1,0 +1,646 @@
+//! USER32 shared types, window tables and message-queue state.
+//!
+//! Dependency-light on purpose: only `platform`/`runtime` mutexes, `ansi`,
+//! `text_utils`, `trace` and the `calling_convention` leaf, so
+//! `user32/*.zig` stubs can read the tables and call `callWndProcSafe`
+//! without importing the `user32.zig` facade — which imports them for
+//! registration. That edge is the same wrong-direction pattern
+//! `kernel32/state.zig`, `gdi32/state.zig` and `msvcrt/state.zig` were
+//! extracted to break. The facade re-exports every name here.
+
+const std = @import("std");
+const ansi = @import("../../ansi.zig");
+const platform_mod = @import("../../platform.zig");
+const runtime_mod = @import("../../runtime.zig");
+const text_utils = @import("../../text_utils.zig");
+const trace = @import("../../trace.zig");
+const w32cc = @import("../../calling_convention.zig");
+const native_arch = @import("builtin").target.cpu.arch;
+const x86_memory = @import("../../x86/memory.zig");
+
+const MAX_WINDOWS = 128;
+pub const RECT = extern struct {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+};
+
+pub const MSG = extern struct {
+    // 32-bit fields: the guest writes/reads this struct directly (Win32 MSG
+    // is 28 bytes). usize fields would make it 44 bytes on x86_64, corrupting
+    // the guest's stack and its direct msg.hwnd/msg.message reads.
+    hwnd: u32,
+    message: u32,
+    wParam: u32,
+    lParam: u32,
+    time: u32,
+    pt_x: i32,
+    pt_y: i32,
+};
+
+// --- Win2K/2000 System Metrics Constants ---
+
+pub const SM_CXBORDER: i32 = 1;
+pub const SM_CYBORDER: i32 = 1;
+pub const SM_CXFRAME: i32 = 4; // SM_CXSIZEFRAME
+pub const SM_CYFRAME: i32 = 4;
+pub const SM_CXDLGFRAME: i32 = 3; // SM_CXFIXEDFRAME
+pub const SM_CYDLGFRAME: i32 = 3;
+pub const SM_CYCAPTION: i32 = 19;
+pub const SM_CYMENU: i32 = 19;
+pub const SM_CXEDGE: i32 = 2;
+pub const SM_CYEDGE: i32 = 2;
+
+// --- Win32 Style Constants ---
+
+pub const WS_BORDER: u32 = 0x00800000;
+pub const WS_CAPTION: u32 = 0x00C00000; // WS_BORDER | WS_DLGFRAME
+pub const WS_DLGFRAME: u32 = 0x00400000;
+pub const WS_THICKFRAME: u32 = 0x00040000;
+pub const WS_VSCROLL: u32 = 0x00200000;
+pub const WS_HSCROLL: u32 = 0x00100000;
+pub const WS_EX_CLIENTEDGE: u32 = 0x00000200;
+pub const WS_EX_WINDOWEDGE: u32 = 0x00000100;
+pub const WS_EX_STATICEDGE: u32 = 0x00020000;
+
+// --- Shared Mutable State ---
+
+pub var global_wndproc: ?*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize = null;
+pub var global_hwnd: usize = 0;
+pub var main_form_created: bool = false;
+pub var needs_paint: bool = false;
+pub var wndclass_bg_brush: u32 = 0; // hbrBackground from RegisterClass
+pub var bg_needs_erase: bool = true; // Set true on first paint / InvalidateRect
+
+/// The window that currently has keyboard focus (SetFocus/GetFocus).
+/// Defaults to the main window; IsDialogMessage moves it between the
+/// dialog's child controls on Tab and activates buttons on Enter/Escape.
+pub var focused_hwnd: usize = 0;
+
+/// Cached title of the main window (set via CreateWindowEx / SetWindowText),
+/// so GetWindowText on the main window returns it.
+pub var main_window_title: [256]u8 = undefined;
+pub var main_window_title_len: usize = 0;
+
+/// Copies a UTF-8 host string into a guest buffer as CP1252 ANSI bytes, the
+/// form the `*A` getters return. Returns the byte count written, excluding
+/// the terminator.
+pub fn copyAnsiToGuest(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
+    if (lpString == 0 or nMaxCount <= 0) return 0;
+    var buf: [1024]u8 = undefined;
+    const converted = ansi.fromUtf8(text, &buf);
+    const dst: [*]u8 = @ptrFromInt(trace.addr(lpString));
+    const n = @min(converted.len, @as(usize, @intCast(nMaxCount)) - 1);
+    @memcpy(dst[0..n], converted[0..n]);
+    dst[n] = 0;
+    return @intCast(n);
+}
+
+/// Byte length a UTF-8 host string occupies once encoded as CP1252, the unit
+/// the `*A` length getters report.
+pub fn ansiLen(text: []const u8) i32 {
+    var buf: [1024]u8 = undefined;
+    return @intCast(ansi.fromUtf8(text, &buf).len);
+}
+
+/// Guards the window-info table, the per-hwnd text store, and the cached
+/// main-window title below: guest threads reach CreateWindowEx /
+/// SetWindowLong / SetWindowText concurrently, and the FLTK/web renderer
+/// callbacks walk the same tables. Each is check-then-insert on its count
+/// or a swap-remove a concurrent walk can tear (count published before the
+/// slot is written, or a middle entry overwritten by the last one), and
+/// `getHwndText` returned a slice into the table a concurrent swap-remove
+/// could free under the reader — same hazard `windowText` already works
+/// around for the edit control via `copyEditText`. A plain spinlock is
+/// enough: critical sections are short table scans/copies, never I/O or
+/// guest calls, and the callbacks that read these tables (button toggles,
+/// listbox clicks) must not be made to wait on a message-loop turn.
+pub var window_table_mutex: platform_mod.Mutex = .{};
+
+/// Store the main window title (copied into the fixed buffer, cut on a
+/// UTF-8 code point boundary so the stored text stays decodable).
+pub fn setMainWindowTitle(title: []const u8) void {
+    const n = text_utils.truncateUtf8(title, main_window_title.len - 1);
+    window_table_mutex.lock();
+    defer window_table_mutex.unlock();
+    @memcpy(main_window_title[0..n.len], n);
+    main_window_title[n.len] = 0;
+    main_window_title_len = n.len;
+}
+
+/// Length-guarded copy of the cached main-window title for callers that
+/// cannot hold `window_table_mutex` across their copy out. `null` when no
+/// title was ever set.
+pub fn copyMainWindowTitle(out: []u8) ?[]u8 {
+    window_table_mutex.lock();
+    defer window_table_mutex.unlock();
+    if (main_window_title_len == 0) return null;
+    const n = @min(main_window_title_len, out.len);
+    @memcpy(out[0..n], main_window_title[0..n]);
+    return out[0..n];
+}
+
+// Per-hwnd WndProc lookup table (for dialogs, subclassed windows, etc.)
+pub const WindowInfo = struct {
+    hwnd: usize = 0,
+    proc: usize = 0,
+    original_proc: u32 = 0, // First non-trampoline WndProc (class WndProc before MakeObjectInstance)
+    userdata: i32 = 0,
+    id: i32 = 0,
+    style: i32 = 0,
+    exstyle: i32 = 0,
+    parent: usize = 0,
+};
+pub var window_info_table: [MAX_WINDOWS]WindowInfo = @as([MAX_WINDOWS]WindowInfo, @splat(.{}));
+pub var window_info_count: usize = 0;
+/// Serializes `window_info_table`/`window_info_count` and the field writes
+/// through pointers returned by `getWindowInfo`/`findWindowInfo`: guest
+/// threads create/destroy windows while the web/FLTK thread reads them, and
+/// an unlocked check-then-insert lets two threads claim one slot or tear
+/// the count (see `window_info_mutex` below for the copy-out rule).
+pub var window_info_mutex: runtime_mod.Mutex = .{};
+
+/// Caller must hold `window_info_mutex`.
+pub fn findWindowInfoLocked(hwnd: usize) ?*WindowInfo {
+    for (window_info_table[0..window_info_count]) |*entry| {
+        if (entry.hwnd == hwnd) return entry;
+    }
+    return null;
+}
+
+/// `getWindowInfo` without the lock, for callers already holding
+/// `window_info_mutex`. Caller must hold it (a spinlock is not reentrant).
+pub fn getWindowInfoLocked(hwnd: usize) ?*WindowInfo {
+    if (findWindowInfoLocked(hwnd)) |entry| return entry;
+    if (window_info_count < MAX_WINDOWS) {
+        const entry = &window_info_table[window_info_count];
+        entry.* = .{ .hwnd = hwnd };
+        window_info_count += 1;
+        return entry;
+    }
+    return null;
+}
+
+pub fn getWindowInfo(hwnd: usize) ?*WindowInfo {
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    return getWindowInfoLocked(hwnd);
+}
+
+/// Value copy of a `WindowInfo` entry: the sanctioned way for a caller that
+/// cannot hold `window_info_mutex` across a guest call or other work to
+/// read an entry, since the entry pointer itself moves under swap-remove.
+/// The pointer form (`findWindowInfo`) stays for same-thread field updates
+/// inside a short section.
+pub fn snapshotWindowInfo(hwnd: usize) ?WindowInfo {
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    const entry = findWindowInfoLocked(hwnd) orelse return null;
+    return entry.*;
+}
+
+/// Value copies of every entry, in table order. The sanctioned walk for a
+/// caller sweeping the whole table: the caller copies under the lock, then
+/// acts on the copies after releasing it, so a guest callback during the
+/// sweep cannot deadlock on the non-reentrant spinlock or race a
+/// swap-remove.
+pub fn snapshotAllWindowInfo() struct { entries: [MAX_WINDOWS]WindowInfo, count: usize } {
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    const out: [MAX_WINDOWS]WindowInfo = window_info_table;
+    return .{ .entries = out, .count = window_info_count };
+}
+
+/// Lookup without allocating: a read-only probe must not consume one of the
+/// 128 slots for a window that may never be created, stored, or destroyed.
+/// Without this, probing dead hwnds (GetWindowLong on a destroyed handle,
+/// GetWndProc after DestroyWindow) pins entries forever — DestroyWindow's
+/// removeWindowInfo only runs for live destroys — until the table fills
+/// and every later CreateWindowEx child loses its info.
+/// Callers must copy the fields they need before releasing
+/// `window_info_mutex` (or use `snapshotWindowInfo`): holding the returned
+/// pointer across a guest call lets a concurrent `removeWindowInfo`
+/// swap-remove its slot out from under the reader.
+pub fn findWindowInfo(hwnd: usize) ?*WindowInfo {
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    return findWindowInfoLocked(hwnd);
+}
+
+/// Drops a destroyed window's entry so create/destroy cycles don't exhaust
+/// the 128-slot table (after which WndProc lookup silently fails).
+pub fn removeWindowInfo(hwnd: usize) void {
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    for (window_info_table[0..window_info_count], 0..) |*entry, i| {
+        if (entry.hwnd == hwnd) {
+            window_info_table[i] = window_info_table[window_info_count - 1];
+            window_info_table[window_info_count - 1] = .{};
+            window_info_count -= 1;
+            return;
+        }
+    }
+}
+
+pub fn setWndProc(hwnd: usize, proc_addr: usize) void {
+    if (proc_addr == 0) return;
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    if (getWindowInfoLocked(hwnd)) |info| {
+        info.proc = proc_addr;
+    }
+}
+
+pub fn getWndProc(hwnd: usize) ?usize {
+    if (snapshotWindowInfo(hwnd)) |info| {
+        if (info.proc != 0) return info.proc;
+    }
+    return null;
+}
+
+/// Sets one field of a window's info under the lock, allocating the entry
+/// when absent (the `getWindowInfo` contract). For the field-by-field
+/// writes CreateWindowEx / SetWindowLongA make right after allocating:
+/// the pointer that form returns can be moved by a concurrent
+/// swap-remove before the caller stores through it, so the store must
+/// re-resolve under the lock instead.
+pub fn updateWindowInfo(hwnd: usize, comptime field: std.meta.FieldEnum(WindowInfo), value: FieldType(field)) void {
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    const info = getWindowInfoLocked(hwnd) orelse return;
+    @field(info, @tagName(field)) = value;
+}
+
+fn FieldType(comptime field: std.meta.FieldEnum(WindowInfo)) type {
+    return @TypeOf(@field(@as(WindowInfo, undefined), @tagName(field)));
+}
+pub var edit_hwnd: usize = 0;
+pub var rich_edit_hwnd: usize = 0;
+/// Guest-side edit/RichEdit selection (EM_SETSEL/EM_GETSEL), kept in sync
+/// with the frontend via renderer.setEditSelection.
+pub var edit_sel_start: i32 = 0;
+pub var edit_sel_end: i32 = 0;
+
+// --- Per-hwnd control text store ---
+// SetWindowTextA/WM_SETTEXT on CreateWindowEx child controls (Button, Static,
+// …) write here; GetWindowTextA / WM_GETTEXT read it back, so apps can query
+// control text uniformly (control-ization of the window text APIs).
+pub const HwndText = struct { hwnd: usize, text: [512]u8, len: u16 };
+pub var hwnd_texts: [64]HwndText = undefined;
+pub var hwnd_text_count: usize = 0;
+
+/// Serializes the hwnd text store above: a writer partially overwriting a
+/// 512-byte entry while a reader slices it (or two writers inserting at
+/// `hwnd_text_count`) tears the entry or claims one slot twice.
+/// `getHwndText` copies out under this lock; no live slice escapes it.
+pub var hwnd_text_mutex: runtime_mod.Mutex = .{};
+
+pub fn setHwndText(hwnd: usize, text: []const u8) void {
+    if (hwnd == 0) return;
+    hwnd_text_mutex.lock();
+    defer hwnd_text_mutex.unlock();
+    for (hwnd_texts[0..hwnd_text_count]) |*e| {
+        if (e.hwnd == hwnd) {
+            const n = text_utils.truncateUtf8(text, e.text.len);
+            @memcpy(e.text[0..n.len], n);
+            e.len = @intCast(n.len);
+            return;
+        }
+    }
+    if (hwnd_text_count < hwnd_texts.len) {
+        const e = &hwnd_texts[hwnd_text_count];
+        e.hwnd = hwnd;
+        const n = text_utils.truncateUtf8(text, e.text.len);
+        @memcpy(e.text[0..n.len], n);
+        e.len = @intCast(n.len);
+        hwnd_text_count += 1;
+    }
+}
+
+/// Copies the entry out under `hwnd_text_mutex` into `buf` and returns the
+/// filled slice of `buf` (empty when the hwnd has no text). The live entry
+/// slice cannot escape its lock: a concurrent `setHwndText` overwrites it
+/// in place and `removeHwndText` swap-removes it, so a reader holding the
+/// slice past the lock would read torn bytes or bytes of another window.
+pub fn copyHwndText(hwnd: usize, buf: []u8) []const u8 {
+    hwnd_text_mutex.lock();
+    defer hwnd_text_mutex.unlock();
+    var i: usize = hwnd_text_count;
+    while (i > 0) {
+        i -= 1;
+        const e = &hwnd_texts[i];
+        if (e.hwnd == hwnd) {
+            const n = @min(@as(usize, e.len), buf.len);
+            @memcpy(buf[0..n], e.text[0..n]);
+            return buf[0..n];
+        }
+    }
+    return "";
+}
+
+pub fn getHwndText(hwnd: usize) []const u8 {
+    // Retained for single-threaded test callers that consume the result
+    // synchronously before any other thread can touch the store; production
+    // reads use `copyHwndText` so no live slice escapes the lock.
+    hwnd_text_mutex.lock();
+    defer hwnd_text_mutex.unlock();
+    var i: usize = hwnd_text_count;
+    while (i > 0) {
+        i -= 1;
+        const e = &hwnd_texts[i];
+        if (e.hwnd == hwnd) return e.text[0..e.len];
+    }
+    return "";
+}
+
+/// Drops a destroyed window's text entry so the 64-slot store doesn't fill
+/// with entries for windows that no longer exist.
+pub fn removeHwndText(hwnd: usize) void {
+    hwnd_text_mutex.lock();
+    defer hwnd_text_mutex.unlock();
+    for (hwnd_texts[0..hwnd_text_count], 0..) |*e, i| {
+        if (e.hwnd == hwnd) {
+            hwnd_texts[i] = hwnd_texts[hwnd_text_count - 1];
+            hwnd_texts[hwnd_text_count - 1] = .{ .hwnd = 0, .text = @as([512]u8, @splat(0)), .len = 0 };
+            hwnd_text_count -= 1;
+            return;
+        }
+    }
+}
+
+pub var window_style: u32 = 0;
+pub var window_exstyle: u32 = 0;
+pub var window_x: i32 = 0;
+pub var window_y: i32 = 0;
+pub var window_width: i32 = 0;
+pub var window_height: i32 = 0;
+pub var window_has_menu: bool = false;
+
+pub var current_client_width: i32 = 160;
+pub var current_client_height: i32 = 144;
+
+pub var has_activated: bool = false;
+
+pub var pending_command: ?u32 = null;
+pub var pending_command_mutex: platform_mod.Mutex = .{};
+
+pub var pending_messages: [32]MSG = undefined;
+pub var pending_messages_head: usize = 0;
+pub var pending_messages_tail: usize = 0;
+
+/// Enqueue one message on the pending-messages ring. Caller must hold
+/// `pending_command_mutex`. Returns false without touching the ring when
+/// it is full: `head + 1 == tail` would make full indistinguishable from
+/// empty, so one slot is always kept unused.
+pub fn enqueuePendingMessage(msg: MSG) bool {
+    const next_head = (pending_messages_head + 1) % pending_messages.len;
+    if (next_head == pending_messages_tail) return false;
+    pending_messages[pending_messages_head] = msg;
+    pending_messages_head = next_head;
+    return true;
+}
+
+// --- Shared Helpers ---
+
+pub fn calcFrameAdjustments(dwStyle: u32, bMenu: bool, dwExStyle: u32) struct { left: i32, top: i32, right: i32, bottom: i32 } {
+    var left: i32 = 0;
+    var top: i32 = 0;
+    var right: i32 = 0;
+    var bottom: i32 = 0;
+
+    if ((dwStyle & WS_THICKFRAME) != 0) {
+        left += SM_CXFRAME;
+        right += SM_CXFRAME;
+        top += SM_CYFRAME;
+        bottom += SM_CYFRAME;
+    } else if ((dwStyle & WS_DLGFRAME) != 0) {
+        left += SM_CXDLGFRAME;
+        right += SM_CXDLGFRAME;
+        top += SM_CYDLGFRAME;
+        bottom += SM_CYDLGFRAME;
+    } else if ((dwStyle & WS_BORDER) != 0) {
+        left += SM_CXBORDER;
+        right += SM_CXBORDER;
+        top += SM_CYBORDER;
+        bottom += SM_CYBORDER;
+    }
+
+    if ((dwStyle & WS_CAPTION) == WS_CAPTION) {
+        top += SM_CYCAPTION;
+    }
+
+    if (bMenu) {
+        top += SM_CYMENU;
+    }
+
+    if ((dwStyle & WS_VSCROLL) != 0) {
+        right += 17; // SM_CXVSCROLL
+    }
+    if ((dwStyle & WS_HSCROLL) != 0) {
+        bottom += 17; // SM_CYHSCROLL
+    }
+
+    if ((dwExStyle & WS_EX_CLIENTEDGE) != 0) {
+        left += SM_CXEDGE;
+        right += SM_CXEDGE;
+        top += SM_CYEDGE;
+        bottom += SM_CYEDGE;
+    }
+
+    if ((dwExStyle & WS_EX_WINDOWEDGE) != 0) {
+        left += SM_CXEDGE;
+        right += SM_CXEDGE;
+        top += SM_CYEDGE;
+        bottom += SM_CYEDGE;
+    }
+
+    if ((dwExStyle & WS_EX_STATICEDGE) != 0) {
+        left += SM_CXBORDER;
+        right += SM_CXBORDER;
+        top += SM_CYBORDER;
+        bottom += SM_CYBORDER;
+    }
+
+    return .{ .left = left, .top = top, .right = right, .bottom = bottom };
+}
+
+// --- Public API for web_ui ---
+
+/// The MSG.time stamp for a message entering the queue: a GetTickCount
+/// reading, on the same monotonic clock and with the same 32-bit wrap
+/// (GetMessageTime and GetTickCount read the same value), so a guest that
+/// computes an age as `GetTickCount() - msg.time` gets a duration and not an
+/// underflow. A zero here says "posted at boot": the age comes out as the
+/// whole session uptime, and a guest that times a loop with
+/// `msg.time - start` wraps the other way and gives up instantly.
+pub fn msgTime() u32 {
+    return @truncate(@as(u64, @bitCast(runtime_mod.monoMilliTimestamp())));
+}
+
+pub fn postCommand(id: u32) void {
+    pending_command_mutex.lock();
+    defer pending_command_mutex.unlock();
+    pending_command = id;
+}
+
+pub fn postGenericMessage(msg_id: u32, wParam: usize, lParam: isize) void {
+    pending_command_mutex.lock();
+    defer pending_command_mutex.unlock();
+
+    _ = enqueuePendingMessage(.{
+        .hwnd = @intCast(global_hwnd),
+        .message = msg_id,
+        .wParam = @intCast(wParam),
+        .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),
+        .time = msgTime(),
+        .pt_x = 0,
+        .pt_y = 0,
+    });
+}
+
+// --- Renderer Input Callbacks ---
+
+// --- SEH / WndProc Safe Call ---
+
+const SEH_Frame = extern struct {
+    next: *SEH_Frame,
+    handler: usize,
+    catch_eip: u32,
+    catch_esp: u32,
+    catch_ebp: u32,
+};
+
+export fn user32_seh_handler(record: *anyopaque, frame_ptr: *SEH_Frame, context: *@import("../../teb_layout.zig").CONTEXT, dispatch: usize) callconv(.c) u32 {
+    _ = record;
+    _ = dispatch;
+    if (trace.enable_tracing) trace.print("USER32: Swallowing exception in WindowProc, jumping to catch handler.\n", .{});
+    context.Eip = frame_ptr.catch_eip;
+    context.Esp = frame_ptr.catch_esp;
+    context.Ebp = frame_ptr.catch_ebp;
+    return 0; // ExceptionContinueExecution
+}
+
+comptime {
+    if (native_arch == .x86 and @import("builtin").target.os.tag != .windows) {
+        asm (
+            \\.global callWndProcSafe_extern
+            \\.type callWndProcSafe_extern, @function
+            \\callWndProcSafe_extern:
+            \\  pushl %ebp
+            \\  movl %esp, %ebp
+            \\
+            \\  // Build SEH frame on stack
+            \\  pushl %ebp       // frame.catch_ebp
+            \\  pushl %esp       // frame.catch_esp
+            \\  pushl $.L_catch  // frame.catch_eip
+            \\  pushl $user32_seh_handler // frame.handler
+            \\  movl %fs:0, %eax
+            \\  pushl %eax       // frame.next
+            \\
+            \\  // Install SEH
+            \\  movl %esp, %fs:0
+            \\
+            \\  // Call WndProc (stdcall)
+            \\  pushl 24(%ebp)
+            \\  pushl 20(%ebp)
+            \\  pushl 16(%ebp)
+            \\  pushl 12(%ebp)
+            \\  movl 8(%ebp), %eax
+            \\  call *%eax
+            \\
+            \\.L_cleanup:
+            \\  // Uninstall SEH — pop the saved next pointer into ECX so the
+            \\  // WndProc's return value in EAX is preserved.
+            \\  popl %ecx
+            \\  movl %ecx, %fs:0
+            \\  addl $16, %esp   // Pop rest of SEH frame
+            \\
+            \\  movl %ebp, %esp
+            \\  popl %ebp
+            \\  ret
+            \\
+            \\.L_catch:
+            \\  movl 28(%ebp), %edx
+            \\  movl $1, (%edx)
+            \\  xorl %eax, %eax
+            \\  subl $16, %esp
+            \\  jmp .L_cleanup
+        );
+    }
+}
+
+pub const callWndProcSafe = if (native_arch == .x86 and @import("builtin").target.os.tag != .windows) callWndProcSafe_extern else callWndProcSafe_zig;
+
+extern fn callWndProcSafe_extern(wndproc: usize, hwnd: usize, msg: u32, wParam: usize, lParam: isize, err_out: *u32) callconv(.c) isize;
+
+/// x86_64: the guest WndProc is 32-bit code running in compatibility mode
+/// (CS=0x23). It must be entered through the compat transition — a direct
+/// call from 64-bit mode executes 32-bit bytes as 64-bit code and faults.
+/// WASM: the guest WndProc is x86 code at a guest VA — a guest function
+/// pointer is not a valid WASM indirect-call index, so it must run on a
+/// nested interpreter CPU (mirrors callComparator's WASM path).
+fn callWndProcSafe_zig(wndproc: usize, hwnd: usize, msg: u32, wParam: usize, lParam: isize, err_out: *u32) callconv(.c) isize {
+    err_out.* = 0;
+    if (wndproc == 0) return 0;
+    if (native_arch == .x86_64) {
+        const compat = @import("../../x86/compat_thunks.zig");
+        const result = compat.callCompat32_4(
+            @truncate(wndproc),
+            @truncate(hwnd),
+            msg,
+            @truncate(wParam),
+            @truncate(@as(u64, @bitCast(lParam))),
+        );
+        return @as(isize, @bitCast(@as(u64, result)));
+    }
+    if (comptime @import("../../platform.zig").is_wasm) {
+        const x86_cpu = @import("../../x86/cpu.zig");
+        const x86_execute = @import("../../x86/execute.zig");
+        const teb_mod = @import("../../teb_layout.zig");
+        const stack_size: u32 = 64 * 1024;
+        var cpu = x86_cpu.Cpu{};
+        if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
+        if (teb_mod.teb_base_addr != 0) cpu.fs_base = @intCast(teb_mod.teb_base_addr);
+        // Allocate on the process-wide GuestMemory (not the CPU copy, whose
+        // heap cursor is stale) and reuse it: see wndproc_stack_va below.
+        const owner = @as(?*const anyopaque, @ptrCast(x86_memory.guest_memory));
+        if (wndproc_stack_owner != owner) {
+            wndproc_stack_va = if (x86_memory.guest_memory) |gm| gm.guestAlloc(stack_size) else 0;
+            wndproc_stack_owner = owner;
+        }
+        const stack_va = wndproc_stack_va;
+        if (stack_va == 0) return 0;
+        // HLT byte as the return address so the interpreter halts cleanly.
+        // It lives at the bottom of the reused stack region; the stack grows
+        // down from the top, so no call frame reaches it.
+        const halt_va = stack_va;
+        cpu.memory.write8(halt_va, 0xF4); // HLT
+        cpu.esp = stack_va + stack_size - 16;
+        // stdcall: args pushed right-to-left, then the (halting) return addr.
+        cpu.push32(@truncate(@as(u64, @bitCast(@as(i64, lParam)))));
+        cpu.push32(@truncate(wParam));
+        cpu.push32(msg);
+        cpu.push32(@truncate(hwnd));
+        cpu.push32(halt_va);
+        cpu.eip = @truncate(wndproc);
+        x86_execute.run(&cpu);
+        return @as(i32, @bitCast(cpu.eax));
+    }
+    const WndProc = *const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize;
+    const func = @as(WndProc, @ptrFromInt(wndproc));
+    return func(hwnd, msg, wParam, lParam);
+}
+
+// Faithful implementations — Tier 3
+
+/// Reused guest stack for the WASM WndProc runs in callWndProcSafe_zig. The
+/// runs are strictly sequential (a WndProc returns before the next message is
+/// dispatched), so one region serves every call. Allocating a fresh 64KB
+/// stack per message bumped the never-rewinding guest heap cursor on every
+/// dispatch - a GUI app posts hundreds of messages a second and exhausted
+/// the heap - and the per-call 1-byte halt allocation leaked the same way.
+/// Reuse bounds both to one allocation per guest-memory instance (mirrors
+/// callComparator).
+var wndproc_stack_va: u32 = 0;
+var wndproc_stack_owner: ?*const anyopaque = null;

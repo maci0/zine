@@ -10,7 +10,7 @@ const trace = @import("../../trace.zig");
 const renderer = @import("../../gui/renderer.zig");
 const kernel32 = @import("../kernel32.zig");
 const w32 = @import("../constants.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const display_surface = @import("../display_surface.zig");
 const rasterizer = @import("rasterizer.zig");
 const state = @import("state.zig");
@@ -563,7 +563,7 @@ fn d3d3_CreateDevice(this: *IDirect3D7, rclsid: usize, lpDDS: usize, lplpD3DDevi
     lplpD3DDevice.* = @ptrCast(&global_d3d3_device);
     // Signal that a paint is needed — so the next PeekMessageA returns WM_PAINT,
     // allowing the game's WndProc to initialize rendering now that the D3D device exists.
-    const user32 = @import("../user32.zig");
+    const user32 = @import("../user32/state.zig");
     user32.needs_paint = true;
     return w32.D3D_OK;
 }

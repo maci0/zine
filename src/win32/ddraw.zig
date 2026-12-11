@@ -11,7 +11,7 @@ const trace = @import("../trace.zig");
 const log = @import("../log.zig");
 const renderer = @import("../gui/renderer.zig");
 const w32 = @import("constants.zig");
-const w32cc = @import("calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 const d3d7 = @import("d3d7/d3d7.zig");
 const display_surface = @import("display_surface.zig");
 
@@ -550,7 +550,7 @@ fn ddraw_SetDisplayMode(this: *IDirectDraw, dwWidth: u32, dwHeight: u32, dwBPP: 
     // In fullscreen DDraw mode, the window client area equals the display mode.
     // This ensures GetClientRect returns correct dimensions if the game cached
     // them during WM_CREATE (before SetWindowPos expanded the window).
-    const user32 = @import("user32.zig");
+    const user32 = @import("user32/state.zig");
     user32.current_client_width = @intCast(dwWidth);
     user32.current_client_height = @intCast(dwHeight);
 

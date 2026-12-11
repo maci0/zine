@@ -1,6 +1,6 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const reg_config = @import("registry_config.zig");
 const runtime = @import("../../runtime.zig");
 const ansi = @import("../../ansi.zig");

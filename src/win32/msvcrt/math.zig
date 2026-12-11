@@ -1,6 +1,5 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
-const msvcrt = @import("../msvcrt.zig");
 const io = @import("io.zig");
 
 /// Implementation status: Partially implemented

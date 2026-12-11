@@ -3,7 +3,7 @@ const pe = @import("../../pe.zig");
 const pe_resources = @import("../../pe_resources.zig");
 const state = @import("../kernel32/state.zig");
 const renderer = @import("../../gui/renderer.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const std = @import("std");
 const w32 = @import("../constants.zig");
 

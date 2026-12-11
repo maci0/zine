@@ -15,7 +15,7 @@ const trace = @import("../trace.zig");
 const log = @import("../log.zig");
 const x86_thunks = @import("../x86/thunks.zig");
 const x86_memory = @import("../x86/memory.zig");
-const w32cc = @import("../win32/calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 const platform = @import("../platform.zig");
 
 // Thunk code region for WASM

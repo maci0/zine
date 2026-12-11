@@ -2,10 +2,10 @@ const std = @import("std");
 const trace = @import("../../trace.zig");
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
-const user32 = @import("../user32.zig");
+const user32 = @import("state.zig");
 const renderer = @import("../../gui/renderer.zig");
 const w32 = @import("../constants.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const runtime_mod = @import("../../runtime.zig");
 
 const DIALOG_HWND: usize = 0x00000456;

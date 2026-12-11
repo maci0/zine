@@ -12,7 +12,7 @@ const builtin = @import("builtin");
 const platform = @import("platform.zig");
 const pe = @import("pe.zig");
 const teb = @import("win32/teb.zig");
-const teb_layout = @import("win32/teb_layout.zig");
+const teb_layout = @import("./teb_layout.zig");
 const path_utils = @import("path_utils.zig");
 const text_utils = @import("text_utils.zig");
 const Module = @import("loader/module.zig").Module;
@@ -30,7 +30,7 @@ const version = @import("version.zig");
 const stub_common = @import("win32/shared.zig");
 
 const runner = @import("runner.zig");
-const stubs_msvcrt = @import("win32/msvcrt.zig");
+const stubs_msvcrt = @import("win32/msvcrt/state.zig");
 const state = @import("win32/kernel32/state.zig");
 const x86_decoder = @import("x86/decoder.zig");
 

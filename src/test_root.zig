@@ -9,7 +9,7 @@ comptime {
     _ = @import("win32/user32/message.zig");
     _ = @import("win32/user32/window.zig");
     _ = @import("win32/kernel32/mem.zig");
-    _ = @import("win32/calling_convention.zig");
+    _ = @import("./calling_convention.zig");
     _ = @import("win32/user32/format.zig");
     _ = @import("win32/user32/input.zig");
     _ = @import("x86/compat_abi.zig");
@@ -106,6 +106,7 @@ comptime {
     _ = @import("platform/native.zig");
     _ = @import("win32/gdi32/font5x7.zig");
     _ = @import("win32/msvcrt/process.zig");
+    _ = @import("win32/msvcrt/state.zig");
     _ = @import("win32/user32/class.zig");
     _ = @import("win32/user32/resource.zig");
     _ = @import("win32/winmm.zig");

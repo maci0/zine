@@ -7,7 +7,7 @@ const trace = @import("../trace.zig");
 const log = @import("../log.zig");
 const renderer = @import("../gui/renderer.zig");
 const w32 = @import("constants.zig");
-const w32cc = @import("calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 
 // --- COM VTables ---
 //

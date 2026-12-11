@@ -2,14 +2,14 @@ const std = @import("std");
 const trace = @import("../../trace.zig");
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
-const user32 = @import("../user32.zig");
+const user32 = @import("state.zig");
 const kernel32 = @import("../kernel32.zig");
 const state = @import("../kernel32/state.zig");
 const gdi32 = @import("../gdi32.zig");
 const renderer = @import("../../gui/renderer.zig");
 const runtime = @import("../../runtime.zig");
 const w32 = @import("../constants.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const kernel32_error = @import("../kernel32/error.zig");
 
 /// ERROR_CLASS_ALREADY_EXISTS

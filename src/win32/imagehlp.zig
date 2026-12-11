@@ -3,7 +3,7 @@
 const std = @import("std");
 const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
-const w32cc = @import("calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 
 /// Registers IMAGEHLP.dll functions with the environment.
 /// Implementation status: Partially implemented
@@ -27,7 +27,7 @@ fn stub_UnDecorateSymbolName(lpName_ptr: usize, lpOutput_ptr: usize, nSize: u32,
     if (name.len == 0) {
         // Fall back to the last argv entry (UNDNAME calls with lpName on the
         // stack, but some callers pass null and expect argv[argc-1]).
-        const msvcrt = @import("msvcrt.zig");
+        const msvcrt = @import("msvcrt/state.zig");
         if (msvcrt.global_argc > 1) {
             if (msvcrt.global_argv[@as(usize, @intCast(msvcrt.global_argc - 1))]) |last_arg| {
                 // global_argv entries are HOST pointers — read without translation.

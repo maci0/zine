@@ -1,7 +1,7 @@
 const trace = @import("../../trace.zig");
 
 const state = @import("state.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 
 /// Determines the location of a resource with the specified type and name in the specified module.
 /// Implementation status: Partially implemented (supports integer IDs)

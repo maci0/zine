@@ -6,7 +6,7 @@
 
 const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
-const w32cc = @import("calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 
 // MRE functions (stdcall, used by CL.EXE)
 // All return 0 (FALSE) so CL falls back to full (non-incremental) compilation.

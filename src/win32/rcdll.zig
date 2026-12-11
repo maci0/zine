@@ -9,7 +9,7 @@ const std = @import("std");
 const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const log = @import("../log.zig");
-const w32cc = @import("calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 
 // Preprocessor #define map (name -> numeric value) collected from the .rc.
 var define_names: [32][32]u8 = undefined;
