@@ -161,23 +161,29 @@ ROUNDS="${ZINE_BENCH_ROUNDS:-1}"
 # must not scroll past as a skipped mode or a table of zeros.
 positive_int() {
     local name=$1 value=$2
-    if [[ ! $value =~ ^[0-9]+$ ]] || ((value == 0)); then
+    # 10# forces decimal: bare $value in (( )) reads a leading zero as
+    # octal, so 08/019 died with an arithmetic error naming no variable
+    # and the un-normalised token reached the guest C parse as 08.
+    if [[ ! $value =~ ^[0-9]+$ ]] || ((10#$value == 0)); then
         echo "Error: $name must be a positive integer, got <$value>" >&2
         exit 1
     fi
+    # Normalise in the caller's variable (010 -> 10) so every later
+    # arithmetic use and the -DDURATION_MS= guest parse see decimal.
+    printf -v "$name" '%s' "$((10#$value))"
 }
 if [[ -n "${ZINE_VIRTUAL_CLOCK_NS:-}" || -n "${ZINE_CLOCK_STEP_NS:-}" ]]; then
     echo "Error: ZINE_VIRTUAL_CLOCK_NS/ZINE_CLOCK_STEP_NS are set; the guest clock would advance by a fixed step per read, so the rates would be per simulated millisecond, not per wall second. Unset them for a measured run." >&2
     exit 1
 fi
-positive_int ZINE_BENCH_MS "$DURATION_MS"
-positive_int ZINE_BENCH_BATCH "$BATCH"
-positive_int ZINE_BENCH_MS_SLOW "$DURATION_MS_SLOW"
-positive_int ZINE_BENCH_BATCH_SLOW "$BATCH_SLOW"
-positive_int ZINE_BENCH_TIMEOUT "$TIMEOUT"
-positive_int ZINE_BENCH_TIMEOUT_INTERP "$TIMEOUT_INTERP"
-positive_int ZINE_BENCH_TIMEOUT_WASM "$TIMEOUT_WASM"
-positive_int ZINE_BENCH_ROUNDS "$ROUNDS"
+positive_int DURATION_MS "$DURATION_MS"
+positive_int BATCH "$BATCH"
+positive_int DURATION_MS_SLOW "$DURATION_MS_SLOW"
+positive_int BATCH_SLOW "$BATCH_SLOW"
+positive_int TIMEOUT "$TIMEOUT"
+positive_int TIMEOUT_INTERP "$TIMEOUT_INTERP"
+positive_int TIMEOUT_WASM "$TIMEOUT_WASM"
+positive_int ROUNDS "$ROUNDS"
 
 RED='\033[0;31m'
 YELLOW='\033[1;33m'
@@ -216,11 +222,13 @@ AA_MEASURED=0
 
 inconclusive() { echo -e "${YELLOW}  INCONCLUSIVE: $1${NC}"; }
 
-# Fingerprint of the bytes about to run: size plus SHA-256 when python3
-# is at hand (the gate requires it; this manual script must not assume
-# it, so the fallback says so instead of printing a size as a hash).
-# A reader comparing two runs can only trust the numbers if this reads
-# the same on both sides; a rebuild between rounds changes it.
+# Fingerprint of the bytes about to run: size plus SHA-256. A reader
+# comparing two runs can only trust the numbers if this reads the
+# same on both sides; a rebuild between rounds changes it. Without
+# python3 there is no hash to compare, so the fingerprint says
+# NOHASH instead of printing a size shaped like a fingerprint: a
+# size-only line must never be read as proof the bytes matched.
+FINGERPRINT_HASHLESS=0
 fingerprint() {
     local path=$1 size hash=""
     size=$(wc -c < "$path" | tr -d ' ')
@@ -230,7 +238,8 @@ fingerprint() {
     if [ -n "$hash" ]; then
         echo "${hash}/size=${size}"
     else
-        echo "size=${size}"
+        FINGERPRINT_HASHLESS=1
+        echo "NOHASH/size=${size}"
     fi
 }
 
@@ -298,6 +307,25 @@ run_once() {
             return 1
             ;;
     esac
+    # A unit and tag with no number, or a zero rate, is not a result:
+    # the checks above read only the unit words, so "abc Kops/s" and
+    # "0 Kops/s" passed in order with the right tag and printed a
+    # success banner over samples that measured nothing (reproduced
+    # with slow tagged scripts: exit 0, A/A "agreeing" on no rates).
+    # Require a numeric rate on each tagged line of this run and
+    # every rate positive. Judge only this run's four lines (the
+    # tail the units check just pinned), not earlier modes' lines
+    # that a multi-round run left in the shared mode.log.
+    local tagged_lines last4 tagged_count bad_rates=0
+    tagged_lines=$({ grep -E '(Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" "$log" || true; })
+    last4=$(printf '%s\n' "$tagged_lines" | tail -n 4)
+    tagged_count=$(printf '%s\n' "$last4" | grep -cE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" || true)
+    printf '%s\n' "$last4" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) { if ($i + 0 <= 0) bad = 1; found = 1 } } END { exit (bad || !found) }' || bad_rates=1
+    if [[ "$tagged_count" != "4" ]] || ((bad_rates)); then
+        fail "$reason (tagged result lines do not carry four positive numeric rates; rates refused)"
+        FAILED_MODES=$((FAILED_MODES + 1))
+        return 1
+    fi
     if ((elapsed_ms + 250 < floor_ms)); then
         inconclusive "$reason (finished in ${elapsed_ms}ms wall; below the ${floor_ms}ms guest budget, rates refused; rerun on a quiet machine with the real clock)"
         INCONCLUSIVE_MODES=$((INCONCLUSIVE_MODES + 1))
@@ -334,7 +362,7 @@ run() {
             fps+=("$(basename "$b")=$(fingerprint "$b")")
         fi
     done
-    echo "  [run guest_ms=${guest_ms} limit=${limit}s rounds=${ROUNDS} ${fps[*]:-}] $reason: $*"
+    echo "  [run guest_ms=${guest_ms} limit=${limit}s rounds=${ROUNDS} ${fps[*]:-}${FINGERPRINT_HASHLESS:+ hashless(no python3): fingerprints decide nothing}] $reason: $*"
     local round log="$SCRATCH/mode.log"
     local -a rates1=() rates2=() rates3=() rates4=()
     for ((round = 1; round <= ROUNDS; round++)); do
@@ -345,7 +373,7 @@ run() {
         local num
         while IFS= read -r num; do
             vals+=("$num")
-        done < <(grep -oE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec)' "$log" | cut -d' ' -f1)
+        done < <(grep -oE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" "$log" | cut -d' ' -f1)
         if ((${#vals[@]} == 4)); then
             rates1+=("${vals[0]}")
             rates2+=("${vals[1]}")
@@ -369,7 +397,10 @@ run() {
                 if command -v python3 >/dev/null 2>&1; then
                     python3 -c "print(($a + $b) / 2)"
                 else
-                    printf '%s' "$a"
+                    # No python3: the lower middle value is not the
+                    # median of an even count. Print it flagged
+                    # INEXACT so it cannot be quoted as the median.
+                    printf '%s(inexact-no-python3)' "$a"
                 fi
             fi
         }
