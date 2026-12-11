@@ -180,8 +180,18 @@ comptime {
 /// Zig matches the filter against the qualified test name, which spells the
 /// source path with dots and without the extension: `x86.decoder` selects the
 /// tests in src/x86/decoder.zig, while `x86/decoder` and `log.zig` select
-/// nothing, silently. Each declaration is therefore matched against its
-/// declared name and against the dotted path ahead of it.
+/// nothing named, silently. Each declaration is therefore matched against its
+/// full qualified name (`<dotted path>.test.<name>`, or
+/// `<dotted path>.decltest.<decl>` for `test decl`), not against the raw line:
+/// a substring that occurs only before `test` in the line (`test` itself, or
+/// leading whitespace) must not count. Anonymous `test {` declarations get a
+/// synthetic name the compiler assigns (`<dotted path>.test_<n>`, in file
+/// order) and always run under any filter, so they count as matched for every
+/// filter, including one that names a different test or matches nothing:
+/// filtering never excludes them (verified against `zig test` on this pinned
+/// toolchain). They also mean a filter matching nothing still runs them, so
+/// this check cannot promise a filtered run executed zero tests, only that
+/// it selected at least one named test or an anonymous one.
 ///
 /// The scan covers every file in src/ rather than the ones src/test_root.zig
 /// reaches, which can only over-count: a filter that matches here matches a
@@ -190,25 +200,55 @@ comptime {
 /// file, reports the total as inconclusive (0) rather than failing, so a
 /// change to the declaration syntax cannot turn this into a gate failure and
 /// an unreadable file cannot read as "this filter matches nothing".
-/// Whether a trimmed line opens a test block: `test "name" {`, anonymous
-/// `test {`, or `test decl {`. A bare `test` prefix (an identifier starting
-/// with those letters) is not one.
-fn isTestDecl(rest: []const u8) bool {
-    if (!std.mem.startsWith(u8, rest, "test")) return false;
+/// What a trimmed line opens, when it opens a test block: `test "name" {`,
+/// anonymous `test {`, or `test decl {`. Null for anything else, including a
+/// bare `test` prefix (an identifier starting with those letters).
+const TestDeclKind = enum { named, anonymous, decl };
+
+fn testDeclKind(rest: []const u8) ?TestDeclKind {
+    if (!std.mem.startsWith(u8, rest, "test")) return null;
     const after = rest["test".len..];
-    if (after.len == 0) return false;
+    if (after.len == 0) return null;
     const c = after[0];
-    if (c == '{') return true;
-    if (c != ' ' and c != '\t') return false;
+    if (c == '{') return .anonymous;
+    if (c != ' ' and c != '\t') return null;
     const trimmed = std.mem.trimStart(u8, after, " \t");
-    if (trimmed.len == 0) return false;
-    if (trimmed[0] == '{') return true;
-    if (trimmed[0] == '"') return std.mem.indexOfScalar(u8, trimmed[1..], '"') != null;
-    if (!(std.ascii.isAlphabetic(trimmed[0]) or trimmed[0] == '_')) return false;
+    if (trimmed.len == 0) return null;
+    if (trimmed[0] == '{') return .anonymous;
+    if (trimmed[0] == '"') {
+        if (std.mem.indexOfScalar(u8, trimmed[1..], '"') == null) return null;
+        return .named;
+    }
+    if (!(std.ascii.isAlphabetic(trimmed[0]) or trimmed[0] == '_')) return null;
     var i: usize = 1;
     while (i < trimmed.len and (std.ascii.isAlphanumeric(trimmed[i]) or trimmed[i] == '_' or trimmed[i] == '.')) i += 1;
     const tail = std.mem.trimStart(u8, trimmed[i..], " \t");
-    return tail.len > 0 and tail[0] == '{';
+    if (tail.len == 0 or tail[0] != '{') return null;
+    return .decl;
+}
+
+/// The qualified name Zig hands the filter for one declaration, allocated
+/// from `gpa`: `<dotted>.test.<name>`, `<dotted>.decltest.<decl>`, or
+/// `<dotted>.test_<anon_index>` for an anonymous test. Null when the name
+/// cannot be read back (an unterminated string, which isTestDecl already
+/// rejects, or OOM); the caller then counts it as unmatched rather than
+/// guessing, except that anonymous tests match unconditionally anyway.
+fn qualifiedTestName(gpa: std.mem.Allocator, dotted: []const u8, kind: TestDeclKind, anon_index: usize, rest: []const u8) ?[]u8 {
+    switch (kind) {
+        .anonymous => return std.fmt.allocPrint(gpa, "{s}.test_{d}", .{ dotted, anon_index }) catch null,
+        .named => {
+            const after = std.mem.trimStart(u8, rest["test".len..], " \t");
+            const name = after[1..];
+            const close = std.mem.indexOfScalar(u8, name, '"') orelse return null;
+            return std.fmt.allocPrint(gpa, "{s}.test.{s}", .{ dotted, name[0..close] }) catch null;
+        },
+        .decl => {
+            const after = std.mem.trimStart(u8, rest["test".len..], " \t");
+            var i: usize = 0;
+            while (i < after.len and (std.ascii.isAlphanumeric(after[i]) or after[i] == '_' or after[i] == '.')) i += 1;
+            return std.fmt.allocPrint(gpa, "{s}.decltest.{s}", .{ dotted, after[0..i] }) catch null;
+        },
+    }
 }
 
 fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize, total: usize } {
@@ -251,15 +291,22 @@ fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize,
         }
 
         var lines = std.mem.splitScalar(u8, source, '\n');
+        var anon_index: usize = 0;
         while (lines.next()) |line| {
             const rest = std.mem.trimStart(u8, line, " \t");
-            if (!isTestDecl(rest)) continue;
+            const kind = testDeclKind(rest) orelse continue;
             total += 1;
-            if (std.mem.find(u8, rest, filter) != null or
-                std.mem.find(u8, dotted, filter) != null)
-            {
+            // Anonymous tests always run (see the note above), so they match
+            // every filter; assign their synthetic index in file order,
+            // which is the order the compiler numbers them.
+            if (kind == .anonymous) {
                 matched += 1;
+                anon_index += 1;
+                continue;
             }
+            const qualified = qualifiedTestName(gpa, dotted, kind, anon_index, rest) orelse continue;
+            defer gpa.free(qualified);
+            if (std.mem.find(u8, qualified, filter) != null) matched += 1;
         }
     }
     return .{ .matched = matched, .total = total };
@@ -1522,8 +1569,8 @@ pub fn build(b: *std.Build) void {
                 );
             } else {
                 std.debug.print(
-                    "error: -Dtest-filter={s} matches none of the {d} tests under src/\n" ++
-                        "a test name contains it as a substring; run without -Dtest-filter, or pass a shorter one\n",
+                    "error: -Dtest-filter={s} selects no named test among the {d} tests under src/ (anonymous `test {{}}` blocks always run and have no name to select)\n" ++
+                        "a qualified test name, e.g. `x86.decoder`, contains it as a substring; run without -Dtest-filter, or pass a shorter one\n",
                     .{ filter, scan.total },
                 );
                 std.process.exit(1);
