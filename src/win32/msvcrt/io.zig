@@ -369,8 +369,10 @@ pub fn stub_setmode(fd: i32, mode: i32) callconv(.c) i32 {
     return 0;
 }
 
-var global_filename_buf: [4096]u8 align(16) = undefined;
-var global_mode_buf: [32]u8 align(16) = undefined;
+// Stack buffers, not statics: two guest threads opening files at once
+// interleaved the memcpy into these shared statics, so fopen could open
+// a torn mix of both names/modes. Locals cost nothing here (the slices
+// are consumed before fopen returns).
 
 /// Opens a file with shared access.
 /// Implementation status: Partially implemented
@@ -388,14 +390,16 @@ pub fn fopen(filename_ptr: usize, mode_ptr: usize) callconv(.c) ?*anyopaque {
     const mode = trace.c_span(mode_ptr);
 
     const len = @min(filename.len, 4095);
-    const name_slice = global_filename_buf[0..len];
+    var name_buf: [4096]u8 = undefined;
+    const name_slice = name_buf[0..len];
     @memcpy(name_slice, filename[0..len]);
 
     // Convert backslashes to forward slashes for Linux
     std.mem.replaceScalar(u8, name_slice, '\\', '/');
 
     const mode_len = @min(mode.len, 31);
-    const mode_slice = global_mode_buf[0..mode_len];
+    var mode_buf: [32]u8 = undefined;
+    const mode_slice = mode_buf[0..mode_len];
     @memcpy(mode_slice, mode[0..mode_len]);
 
     trace.print("MSVCRT_IO: fopen {s} (mode: {s})\n", .{ name_slice, mode_slice });
@@ -517,7 +521,7 @@ pub fn fclose(f: ?*anyopaque) callconv(.c) i32 {
                     // the caller can retry instead of believing success.
                     const rc = std.os.linux.close(file.handle);
                     if (@as(isize, @bitCast(rc)) < 0) {
-                        @import("../msvcrt.zig").msvcrt_errno_val = 5; // EIO
+                        @import("../msvcrt.zig").setErrno(5); // EIO
                         return -1;
                     }
                 } else {

@@ -1690,6 +1690,7 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
         const handoff = @import("../../platform/interpreter_handoff.zig");
         if (handoff.release_tls_entry) |release_tls| release_tls();
         if (handoff.release_last_error) |release_err| release_err();
+        if (handoff.release_errno) |release_errno| release_errno();
         thread_info.setRunning(false);
     }
 

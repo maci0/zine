@@ -17,14 +17,14 @@ const ERRNO_EIO: i32 = 5;
 /// Implementation status: Fully implemented
 pub fn access(path_ptr: usize, mode: i32) callconv(.c) i32 {
     if (path_ptr == 0) {
-        @import("../msvcrt.zig").msvcrt_errno_val = 22; // EINVAL
+        @import("../msvcrt.zig").setErrno(22); // EINVAL
         return -1;
     }
     const path = trace.c_span(path_ptr);
     const host_io = @import("../host_io.zig");
     const result = host_io.access(path, mode);
     if (result != 0) {
-        @import("../msvcrt.zig").msvcrt_errno_val = if (host_io.stat(path) == null) 2 else 13; // ENOENT / EACCES
+        @import("../msvcrt.zig").setErrno(if (host_io.stat(path) == null) 2 else 13); // ENOENT / EACCES
     }
     if (trace.enable_tracing) trace.print("MSVCRT: _access('{s}', {d}) -> {d}\n", .{ path, mode, result });
     return result;
@@ -34,7 +34,7 @@ pub fn access(path_ptr: usize, mode: i32) callconv(.c) i32 {
 /// Implementation status: Partially implemented
 pub fn unlink(path_ptr: usize) callconv(.c) i32 {
     if (path_ptr == 0) {
-        @import("../msvcrt.zig").msvcrt_errno_val = 22; // EINVAL
+        @import("../msvcrt.zig").setErrno(22); // EINVAL
         return -1;
     }
     const path = trace.c_span(path_ptr);
@@ -45,7 +45,7 @@ pub fn unlink(path_ptr: usize) callconv(.c) i32 {
         // read/write do. posix_fs collapses the host errno, so ENOENT vs
         // EACCES cannot be distinguished past it without re-statting here.
         const host_io = @import("../host_io.zig");
-        @import("../msvcrt.zig").msvcrt_errno_val = if (host_io.stat(path) == null) 2 else ERRNO_EIO; // ENOENT / EIO
+        @import("../msvcrt.zig").setErrno(if (host_io.stat(path) == null) 2 else ERRNO_EIO); // ENOENT / EIO
     }
     if (trace.enable_tracing) trace.print("MSVCRT: _unlink('{s}') -> {d}\n", .{ path, result });
     return result;
@@ -55,7 +55,7 @@ pub fn unlink(path_ptr: usize) callconv(.c) i32 {
 /// Implementation status: Partially implemented
 pub fn rename(old_ptr: usize, new_ptr: usize) callconv(.c) i32 {
     if (old_ptr == 0 or new_ptr == 0) {
-        @import("../msvcrt.zig").msvcrt_errno_val = 22; // EINVAL
+        @import("../msvcrt.zig").setErrno(22); // EINVAL
         return -1;
     }
     const old_path = trace.c_span(old_ptr);
@@ -66,11 +66,11 @@ pub fn rename(old_ptr: usize, new_ptr: usize) callconv(.c) i32 {
         // source (ENOENT), or a host error (EIO); distinguish the first two
         // by re-statting so the guest's errno-based retry logic works.
         const host_io = @import("../host_io.zig");
-        @import("../msvcrt.zig").msvcrt_errno_val = blk: {
+        @import("../msvcrt.zig").setErrno(blk: {
             if (host_io.stat(new_path) != null) break :blk 17; // EEXIST
             if (host_io.stat(old_path) == null) break :blk 2; // ENOENT
             break :blk ERRNO_EIO;
-        };
+        });
     }
     if (trace.enable_tracing) trace.print("MSVCRT: rename('{s}' -> '{s}') -> {d}\n", .{ old_path, new_path, result });
     return result;
@@ -124,7 +124,7 @@ pub fn read(fd: i32, buffer: [*]u8, count: u32) callconv(.c) i32 {
     const read_bytes = @import("../host_io.zig").readFromFile(file, buf[0..count]) catch |err| {
         // -1 is the documented failure return beside errno; returning it with
         // errno untouched made a failed read look like a clean -1/EOF.
-        @import("../msvcrt.zig").msvcrt_errno_val = ERRNO_EIO;
+        @import("../msvcrt.zig").setErrno(ERRNO_EIO);
         if (trace.enable_tracing) trace.print("MSVCRT: _read(fd={d}, count={d}) failed: {t}\n", .{ fd, count, err });
         return -1;
     };
@@ -157,7 +157,7 @@ pub fn write(fd: i32, buffer_ptr: usize, count: u32) callconv(.c) i32 {
         // _write's contract is -1 plus errno; a trace-only note left the
         // guest with errno 0 beside the failure, indistinguishable from a
         // clean zero-byte write.
-        @import("../msvcrt.zig").msvcrt_errno_val = ERRNO_EIO;
+        @import("../msvcrt.zig").setErrno(ERRNO_EIO);
         if (trace.enable_tracing) trace.print("MSVCRT: _write(fd={d}, count={d}) failed: {t}\n", .{ fd, count, err });
         return -1;
     };
@@ -193,7 +193,7 @@ pub fn close(fd: i32) callconv(.c) i32 {
             // its state is unknown) and the guest must not reuse it blindly.
             const rc = std.os.linux.close(file.handle);
             if (@as(isize, @bitCast(rc)) < 0) {
-                @import("../msvcrt.zig").msvcrt_errno_val = ERRNO_EIO;
+                @import("../msvcrt.zig").setErrno(ERRNO_EIO);
                 if (trace.enable_tracing) trace.print("MSVCRT: _close(fd={d}) failed, errno {t}\n", .{ fd, std.os.linux.errno(rc) });
                 return -1;
             }
@@ -231,14 +231,14 @@ pub fn chsize(fd: i32, size: i32) callconv(.c) i32 {
         // Raw ftruncate: std.Io.File.setLength touches TLS (see _close).
         const rc = std.os.linux.ftruncate(file.handle, size);
         if (@as(isize, @bitCast(rc)) < 0) {
-            @import("../msvcrt.zig").msvcrt_errno_val = ERRNO_EIO;
+            @import("../msvcrt.zig").setErrno(ERRNO_EIO);
             if (trace.enable_tracing) trace.print("MSVCRT: _chsize(fd={d}, size={d}) failed, errno {t}\n", .{ fd, size, std.os.linux.errno(rc) });
             return -1;
         }
         return 0;
     }
     file.setLength(runtime.io(), @intCast(size)) catch |err| {
-        @import("../msvcrt.zig").msvcrt_errno_val = ERRNO_EIO;
+        @import("../msvcrt.zig").setErrno(ERRNO_EIO);
         if (trace.enable_tracing) trace.print("MSVCRT: _chsize(fd={d}, size={d}) failed: {t}\n", .{ fd, size, err });
         return -1;
     };

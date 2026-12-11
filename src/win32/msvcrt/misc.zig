@@ -291,11 +291,11 @@ pub fn errno() callconv(.c) *i32 {
         if (x86_memory.guest_memory) |gmem| {
             // Sync host errno into guest slot
             const off = g + process.g_errno - gmem.base_addr;
-            @as(*align(1) i32, @ptrCast(gmem.base[off..][0..4].ptr)).* = msvcrt.msvcrt_errno_val;
+            @as(*align(1) i32, @ptrCast(gmem.base[off..][0..4].ptr)).* = msvcrt.getErrno();
             return @ptrCast(@alignCast(gmem.base[off..][0..4].ptr));
         }
     }
-    return &msvcrt.msvcrt_errno_val;
+    return msvcrt.errnoSlot();
 }
 
 var setlocale_buf: [2]u8 = .{ 'C', 0 };

@@ -65,13 +65,14 @@ pub fn stub_ret_true_4(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WI
 
 /// Next available handle for Service Control Manager stubs.
 pub var next_sc_handle: usize = 0xFE100001;
+// Atomic RMW below: two guest threads opening services at once took the
+// same handle from the plain read-modify-write and aliased each other.
 
 /// Establishes a connection to the service control manager.
 pub fn OpenSCManagerA(lpMachineName: usize, lpDatabaseName: usize, dwDesiredAccess: u32) callconv(w32cc.WINAPI) usize {
     _ = .{ lpMachineName, lpDatabaseName, dwDesiredAccess };
     if (trace.enable_tracing) trace.print("ADVAPI32: OpenSCManagerA -> fake handle\n", .{});
-    next_sc_handle +%= 1;
-    return next_sc_handle - 1;
+    return @atomicRmw(usize, &next_sc_handle, .Add, 1, .monotonic);
 }
 
 /// Opens an existing service.
@@ -81,8 +82,7 @@ pub fn OpenServiceA(hSCManager: usize, lpServiceName: usize, dwDesiredAccess: u3
         const name = if (lpServiceName != 0) trace.c_span(lpServiceName) else "(null)";
         trace.print("ADVAPI32: OpenServiceA('{s}') -> fake handle\n", .{name});
     }
-    next_sc_handle +%= 1;
-    return next_sc_handle - 1;
+    return @atomicRmw(usize, &next_sc_handle, .Add, 1, .monotonic);
 }
 
 /// Creates a service object and adds it to the specified service control manager database.
@@ -92,8 +92,7 @@ pub fn CreateServiceA(hSCManager: usize, lpServiceName: usize, lpDisplayName: us
         const name = if (lpServiceName != 0) trace.c_span(lpServiceName) else "(null)";
         trace.print("ADVAPI32: CreateServiceA('{s}') -> fake handle\n", .{name});
     }
-    next_sc_handle +%= 1;
-    return next_sc_handle - 1;
+    return @atomicRmw(usize, &next_sc_handle, .Add, 1, .monotonic);
 }
 
 /// Starts a service.

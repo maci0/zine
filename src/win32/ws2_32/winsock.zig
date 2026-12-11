@@ -64,8 +64,17 @@ fn wsaFailSocket(code: i32) usize {
 }
 
 /// The errno of the syscall that just failed, captured by sys_ok before the
-/// Zig error discards it.
+/// Zig error discards it. Atomic: two guest threads failing syscalls at
+/// once overwrote one plain slot, so thread A's wsaFailFromHost reported
+/// thread B's errno (wrong WSA code) — see wsaFailFromHost.
 var last_host_errno: linux.E = .SUCCESS;
+
+fn storeLastHostErrno(e: linux.E) void {
+    @atomicStore(linux.E, &last_host_errno, e, .monotonic);
+}
+fn loadLastHostErrno() linux.E {
+    return @atomicLoad(linux.E, &last_host_errno, .monotonic);
+}
 
 /// Translates a host errno into the Winsock code a guest expects. Unmapped
 /// errnos report WSAEOPNOTSUPP rather than a misleading success, so an
@@ -102,12 +111,12 @@ fn wsaCodeFromErrno(errno: linux.E) i32 {
 
 /// Records the host errno of a failed syscall so wsaFailFromHost can name it.
 fn wsaFailFromHost() i32 {
-    return wsaFail(wsaCodeFromErrno(last_host_errno));
+    return wsaFail(wsaCodeFromErrno(loadLastHostErrno()));
 }
 
 /// Records the host errno of a failed syscall and returns INVALID_SOCKET.
 fn wsaFailSocketFromHost() usize {
-    setWsaError(wsaCodeFromErrno(last_host_errno));
+    setWsaError(wsaCodeFromErrno(loadLastHostErrno()));
     return INVALID_SOCKET;
 }
 
@@ -122,7 +131,7 @@ inline fn sys_ok(ret: usize) !usize {
         // Keep the errno: the Zig error alone loses the distinction between a
         // refused connection and a full socket table, which is exactly what
         // the guest reads through WSAGetLastError.
-        last_host_errno = linux.errno(ret);
+        storeLastHostErrno(linux.errno(ret));
         return error.SocketOpFailed;
     }
     return ret;
@@ -1170,7 +1179,7 @@ test "a failing socket call records a code WSAGetLastError reports" {
     // wsaCodeFromErrno(last_host_errno) instead would pass for any errno,
     // including a wrong mapping, because it recomputes the expected value
     // with the production code under test.
-    try testing.expectEqual(linux.E.BADF, last_host_errno);
+    try testing.expectEqual(linux.E.BADF, loadLastHostErrno());
     try testing.expectEqual(WSAEBADF, stub_WSAGetLastError());
 }
 
