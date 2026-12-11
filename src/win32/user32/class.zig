@@ -54,17 +54,36 @@ fn allocClassAtomEx(name: []const u8) u16 {
             if (text_utils.eqlIgnoreCaseName(entry.buf[0..entry.len], name)) return entry.atom;
         }
     }
-    const atom = next_class_atom_ex;
-    next_class_atom_ex +%= 1;
+    // Lowest free Ex-range atom (see window.zig allocClassAtom): a
+    // marching u16 counter wraps into a live atom after 0x3000 cycles.
+    var atom: ?u16 = null;
+    var cand: u32 = 0xD000;
+    while (cand <= 0xFFFF) : (cand += 1) {
+        const c: u16 = @intCast(cand);
+        var used = false;
+        for (registered_classes_ex[0..registered_class_count_ex]) |*entry| {
+            if (entry.atom == c) {
+                used = true;
+                break;
+            }
+        }
+        if (!used) {
+            atom = c;
+            break;
+        }
+    }
+    const got = atom orelse return 0;
+    next_class_atom_ex = got +% 1;
+    const atom_val = got;
     if (name.len > 0 and name.len <= 255 and registered_class_count_ex < MAX_REGISTERED_CLASSES_EX) {
         const entry = &registered_classes_ex[registered_class_count_ex];
         @memcpy(entry.buf[0..name.len], name);
         entry.len = name.len;
-        entry.atom = atom;
+        entry.atom = atom_val;
         registered_class_count_ex += 1;
     }
     _ = window;
-    return atom;
+    return atom_val;
 }
 
 fn classAlreadyExistsEx() u16 {
