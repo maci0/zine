@@ -269,13 +269,18 @@ instantiation; see `src/jit/host_wasm.zig`.
 
 ### Interpreter Performance
 
+Historical figures only — measured on an earlier tree, no hardware,
+guest budget, or rerun command recorded, and not reproducible from
+this repository. Do not quote them as current rates; rerun
+`tests/benchmark.sh` (modes 5-8) for present numbers.
+
 | Metric | Value |
 |--------|-------|
-| Sieve benchmark (WASM/wasmtime) | ~330 iter/s |
-| Sieve benchmark (WASM/wasmer) | ~425 iter/s |
-| Sieve benchmark (native interpret) | ~441 iter/s |
-| Sieve benchmark (native direct) | ~150K iter/s |
-| Estimated overhead | ~300-450x vs native |
+| Sieve benchmark (WASM/wasmtime) | ~330 iter/s (stale, see above) |
+| Sieve benchmark (WASM/wasmer) | ~425 iter/s (stale, see above) |
+| Sieve benchmark (native interpret) | ~441 iter/s (stale, see above) |
+| Sieve benchmark (native direct) | ~150K iter/s (stale, see above) |
+| Estimated overhead | ~300-450x vs native (stale, see above) |
 
 ---
 
