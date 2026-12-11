@@ -34,11 +34,17 @@ var z_buffer_w: u32 = 0;
 var z_buffer_h: u32 = 0;
 
 fn ensureZBuffer(w: u32, h: u32) void {
+    // A zero-size request (minimized / not yet sized) keeps the old pair:
+    // freeing to an empty buffer would make every depth test read "pass"
+    // against nothing and then index past a stale len on the next frame.
+    if (w == 0 or h == 0) return;
     if (z_buffer_w == w and z_buffer_h == h and z_buffer.len > 0) return;
     if (@import("../kernel32/state.zig").global_env) |genv| {
+        const need = @as(usize, w) * @as(usize, h);
+        const fresh = genv.allocator.alloc(f32, need) catch return; // keep old on failure
+        @memset(fresh, 1.0); // far plane
         if (z_buffer.len > 0) genv.allocator.free(z_buffer);
-        z_buffer = genv.allocator.alloc(f32, @as(usize, w) * @as(usize, h)) catch return;
-        @memset(z_buffer, 1.0); // far plane
+        z_buffer = fresh;
         z_buffer_w = w;
         z_buffer_h = h;
     }
@@ -48,6 +54,16 @@ pub fn clearZBuffer(depth: f32) void {
     if (z_buffer.len > 0) {
         @memset(z_buffer, depth);
     }
+}
+
+/// Allocate (or keep) the depth target for the current surface size and
+/// clear it, so a Clear that arrives before any draw is not lost: the old
+/// code cleared an empty buffer and ensureZBuffer then filled 1.0, so a
+/// guest clear to e.g. 0.5 was replaced by 1.0 and near geometry at the
+/// cleared depth was culled.
+pub fn ensureAndClearZBuffer(w: u32, h: u32, depth: f32) void {
+    ensureZBuffer(w, h);
+    clearZBuffer(depth);
 }
 
 // ===== Transform Pipeline =====
@@ -97,15 +113,28 @@ inline fn transformToScreen(pos: Vec4, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w:
     if (w == 0) return .{ .x = 0, .y = 0, .z = 0, .color = 0 };
     const inv_w = 1.0 / w;
 
-    // NDC: [-1,1] → viewport
+    // NDC: [-1,1] → viewport. One Y flip here (NDC y-up to framebuffer
+    // row-down) is the only mirroring in this pipeline, and rasterizeTriangle
+    // culls against this screen winding, so the two agree.
     const ndc_x = clip[0] * inv_w;
     const ndc_y = clip[1] * inv_w;
     const ndc_z = clip[2] * inv_w;
 
+    // A vertex behind the eye (w < 0) must never be drawn: dividing flips it
+    // to a plausible screen spot and it disappears only by luck of depth.
+    // Map it far off-screen so bbox clamping drops the triangle. A triangle
+    // straddling the near plane loses its behind-eye vertices too (no
+    // near-plane clip in this rasterizer); D3D7 guests that cross the near
+    // plane without clipping show a hole there instead of wrapped geometry.
+    const behind = w < 0 or !std.math.isFinite(clip[0]) or !std.math.isFinite(clip[1]) or !std.math.isFinite(clip[2]);
+    const sx = if (behind) -1.0e9 else vp_x + (1.0 + ndc_x) * 0.5 * vp_w;
+    const sy = if (behind) -1.0e9 else vp_y + (1.0 - ndc_y) * 0.5 * vp_h;
+    const sz = if (behind) 2.0 else (ndc_z + 1.0) * 0.5; // map to [0,1]
+
     return .{
-        .x = vp_x + (1.0 + ndc_x) * 0.5 * vp_w,
-        .y = vp_y + (1.0 - ndc_y) * 0.5 * vp_h, // Y is flipped
-        .z = (ndc_z + 1.0) * 0.5, // map to [0,1]
+        .x = sx,
+        .y = sy,
+        .z = sz,
         .color = 0,
     };
 }
@@ -138,8 +167,10 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
     const area = (v1.x - v0.x) * (v2.y - v0.y) - (v2.x - v0.x) * (v1.y - v0.y);
     if (area == 0) return; // degenerate
 
-    // Cull mode: D3DCULL_NONE=1, D3DCULL_CW=2, D3DCULL_CCW=3
-    const cull_mode = state.render_states[7]; // D3DRS_CULLMODE
+    // Cull mode: D3DRS_CULLMODE (22); D3DCULL_NONE=1, D3DCULL_CW=2,
+    // D3DCULL_CCW=3. Area here is the screen-space signed 2x area with y
+    // down (viewport below): area > 0 is clockwise on screen.
+    const cull_mode = state.render_states[22]; // D3DRS_CULLMODE
     if (cull_mode == 2 and area > 0) return; // cull CW winding
     if (cull_mode == 3 and area < 0) return; // cull CCW winding
 
@@ -174,10 +205,30 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
             // Interpolate depth
             const z = v0.z * (w1 * inv_area) + v1.z * (w2 * inv_area) + v2.z * (w0 * inv_area);
 
-            // Z-buffer test + pixel write
+            // Z-buffer test honoring D3DRS_ZFUNC (23), then pixel write.
+            // Default is D3DCMP_LESSEQUAL(4): equal-depth redraws (coplanar
+            // decals, second pass at same depth) must pass; the old strict
+            // `<` dropped them. D3DRS_ZENABLE(7)=0 disables the test and the
+            // write; D3DRS_ZWRITEENABLE(14)=0 tests without writing.
             const idx = @as(usize, @intCast(py)) * @as(usize, w) + @as(usize, @intCast(px));
-            if (idx < z_buffer.len and z < z_buffer[idx]) {
-                z_buffer[idx] = z;
+            const z_pass: bool = blk: {
+                if (idx >= z_buffer.len) break :blk false;
+                if (state.render_states[7] == 0) break :blk true; // ZENABLE off
+                const stored = z_buffer[idx];
+                break :blk switch (state.render_states[23]) { // ZFUNC
+                    1 => false, // NEVER
+                    2 => z < stored, // LESS
+                    3 => z == stored, // EQUAL
+                    4 => z <= stored, // LESSEQUAL (default)
+                    5 => z > stored, // GREATER
+                    6 => z != stored, // NOTEQUAL
+                    7 => z >= stored, // GREATEREQUAL
+                    8 => true, // ALWAYS
+                    else => z <= stored, // unknown: D3D default
+                };
+            };
+            if (idx < z_buffer.len and z_pass) {
+                if (state.render_states[7] != 0 and state.render_states[14] != 0) z_buffer[idx] = z;
                 const di = idx * 4;
                 if (di + 3 < buf.len) {
                     buf[di + 0] = r;
@@ -270,6 +321,19 @@ fn drawTriangles(comptime is_tl: bool, primType: usize, lpVertices: usize, count
     }
 }
 
+/// Guest viewport from D3DVIEWPORT2/D3DVIEWPORT, fed by SetViewport2 /
+/// SetViewport (see setViewportRect). Defaults to the full surface; a zero
+/// width/height (unset guest struct) falls back to the surface size so a
+/// stale zero never collapses the view.
+pub var guest_viewport: struct { x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0 } = .{};
+
+pub fn setViewportRect(x: u32, y: u32, w: u32, h: u32) void {
+    guest_viewport.x = @floatFromInt(x);
+    guest_viewport.y = @floatFromInt(y);
+    guest_viewport.w = @floatFromInt(w);
+    guest_viewport.h = @floatFromInt(h);
+}
+
 /// Shared setup for both DrawPrimitive and DrawIndexedPrimitive.
 fn setupDraw(vertexTypeOrFVF: usize, vw: u32, vh: u32) struct { is_tl: bool, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32, buf: []u8 } {
     const is_tl = (vertexTypeOrFVF == 3) or (vertexTypeOrFVF & 0x004) != 0;
@@ -278,13 +342,16 @@ fn setupDraw(vertexTypeOrFVF: usize, vw: u32, vh: u32) struct { is_tl: bool, wvp
         display_surface.buffer
     else
         renderer.global_framebuf;
+    // Use the guest viewport when set; TL (screen-space) vertices are
+    // already in pixels and must not be re-mapped by it.
+    const use_vp = !is_tl and guest_viewport.w > 0 and guest_viewport.h > 0;
     return .{
         .is_tl = is_tl,
         .wvp = wvp,
-        .vp_x = 0,
-        .vp_y = 0,
-        .vp_w = @floatFromInt(vw),
-        .vp_h = @floatFromInt(vh),
+        .vp_x = if (use_vp) guest_viewport.x else 0,
+        .vp_y = if (use_vp) guest_viewport.y else 0,
+        .vp_w = if (use_vp) guest_viewport.w else @floatFromInt(vw),
+        .vp_h = if (use_vp) guest_viewport.h else @floatFromInt(vh),
         .buf = buf,
     };
 }
@@ -474,4 +541,25 @@ test "transformVec4: every lane rejects pairwise reassociation and fused terms" 
         inline for (0..4) |i| try expectBitsEqual(want[i], got[i]);
         inline for (0..4) |i| try expectBitsEqual(@as(f32, 0), got[i]);
     }
+}
+
+test "rasterizeTriangle: CCW default culls CCW and equal depth passes" {
+    var pix: [8 * 8 * 4]u8 = @splat(0);
+    var zb: [8 * 8]f32 = @splat(1.0);
+    const old_z = z_buffer;
+    const old_rs = state.render_states;
+    defer {
+        z_buffer = old_z;
+        state.render_states = old_rs;
+    }
+    z_buffer = &zb;
+    rasterizeTriangle(.{ .x = 1, .y = 1, .z = 0.5, .color = 0x00FF0000 }, .{ .x = 1, .y = 6, .z = 0.5, .color = 0x00FF0000 }, .{ .x = 6, .y = 1, .z = 0.5, .color = 0x00FF0000 }, &pix, 8, 8);
+    try testing.expectEqual(@as(u8, 0), pix[(2 * 8 + 2) * 4 + 0]);
+    try testing.expectEqual(@as(u8, 0), pix[(2 * 8 + 2) * 4 + 1]);
+    rasterizeTriangle(.{ .x = 1, .y = 1, .z = 0.5, .color = 0x00FF0000 }, .{ .x = 6, .y = 1, .z = 0.5, .color = 0x00FF0000 }, .{ .x = 1, .y = 6, .z = 0.5, .color = 0x00FF0000 }, &pix, 8, 8);
+    try testing.expectEqual(@as(u8, 255), pix[(2 * 8 + 2) * 4 + 0]);
+    rasterizeTriangle(.{ .x = 1, .y = 1, .z = 0.5, .color = 0x0000FF00 }, .{ .x = 6, .y = 1, .z = 0.5, .color = 0x0000FF00 }, .{ .x = 1, .y = 6, .z = 0.5, .color = 0x0000FF00 }, &pix, 8, 8);
+    try testing.expectEqual(@as(u8, 255), pix[(2 * 8 + 2) * 4 + 1]);
+    const behind_sv = transformToScreen(.{ 0, 0, 0, -1.0 }, state.identity_4x4, 0, 0, 8, 8);
+    try testing.expect(behind_sv.x < -100);
 }

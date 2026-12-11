@@ -512,7 +512,18 @@ fn device_GetDisplayMode(this: *IDirect3DDevice8, pMode: usize) callconv(w32cc.W
 
 fn device_Reset(this: *IDirect3DDevice8, pPresentationParameters: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
-    _ = pPresentationParameters;
+    // Adopt the new back-buffer size (0 keeps the current surface) and
+    // refresh the framebuffer. Old code ignored the params entirely, so a
+    // resize via Reset left the guest rendering at the stale size.
+    if (pPresentationParameters != 0) {
+        const pp = @as(*const w32.D3DPRESENT_PARAMETERS, @ptrFromInt(pPresentationParameters)).*;
+        if (pp.BackBufferWidth != 0 and pp.BackBufferHeight != 0) {
+            renderer.setResolution(pp.BackBufferWidth, pp.BackBufferHeight);
+        }
+        // Device reset invalidates any cached picture: refill is done by
+        // setResolution above (btnface fill); surface_buffer is re-cleared
+        // by the guest's next Clear.
+    }
     return 0;
 }
 
@@ -525,11 +536,14 @@ fn device_Present(this: *IDirect3DDevice8, pSourceRect: usize, pDestRect: usize,
     // Present the frame
     const pixels = renderer.global_width * renderer.global_height;
     if (surface_buffer.len >= pixels * 4) {
+        // surface_buffer is already BGRA (device_Clear writes B,G,R,A), and
+        // global_framebuf is BGRA: copy verbatim, preserving alpha. The old
+        // swap forced A=255 and flipped R/B a second time.
         for (0..pixels) |i| {
-            renderer.global_framebuf[i * 4 + 0] = surface_buffer[i * 4 + 2]; // R
+            renderer.global_framebuf[i * 4 + 0] = surface_buffer[i * 4 + 0]; // B
             renderer.global_framebuf[i * 4 + 1] = surface_buffer[i * 4 + 1]; // G
-            renderer.global_framebuf[i * 4 + 2] = surface_buffer[i * 4 + 0]; // B
-            renderer.global_framebuf[i * 4 + 3] = 255;
+            renderer.global_framebuf[i * 4 + 2] = surface_buffer[i * 4 + 2]; // R
+            renderer.global_framebuf[i * 4 + 3] = surface_buffer[i * 4 + 3]; // A
         }
         renderer.pushFrame();
     }
@@ -569,9 +583,16 @@ fn device_Clear(this: *IDirect3DDevice8, Count: u32, pRects: usize, Flags: u32, 
     return 0;
 }
 
+/// Stored D3D8 viewport (see device_SetViewport). D3D8 draws are no-ops in
+/// this stub (no rasterizer), but GetViewport must round-trip what the guest
+/// set instead of always reporting the full surface.
+var d3d8_viewport: w32.D3DVIEWPORT8 = .{};
+
 fn device_SetViewport(this: *IDirect3DDevice8, pViewport: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
-    _ = pViewport;
+    if (pViewport != 0) {
+        d3d8_viewport = @as(*const w32.D3DVIEWPORT8, @ptrFromInt(pViewport)).*;
+    }
     return 0;
 }
 
@@ -579,20 +600,38 @@ fn device_GetViewport(this: *IDirect3DDevice8, pViewport: usize) callconv(w32cc.
     _ = this;
     if (pViewport != 0) {
         const vp = @as(*w32.D3DVIEWPORT8, @ptrFromInt(pViewport));
-        vp.X = 0;
-        vp.Y = 0;
-        vp.Width = renderer.global_width;
-        vp.Height = renderer.global_height;
-        vp.MinZ = 0.0;
-        vp.MaxZ = 1.0;
+        // Round-trip the guest viewport; before any SetViewport report the
+        // full surface (Width/Height 0 in the stored struct means unset).
+        if (d3d8_viewport.Width != 0 and d3d8_viewport.Height != 0) {
+            vp.* = d3d8_viewport;
+        } else {
+            vp.X = 0;
+            vp.Y = 0;
+            vp.Width = renderer.global_width;
+            vp.Height = renderer.global_height;
+            vp.MinZ = 0.0;
+            vp.MaxZ = 1.0;
+        }
     }
     return 0;
 }
 
+/// Stored D3D8 render states (sparse; 0 = D3D8 default for booleans).
+/// D3D8 draws are no-ops in this stub, but Set/Get must round-trip so guests
+/// that read back ALPHABLENDENABLE/ZENABLE etc. see what they set.
+var d3d8_render_states: [256]u32 = @splat(0);
+
 fn device_SetRenderState(this: *IDirect3DDevice8, State: u32, Value: u32) callconv(w32cc.WINAPI) i32 {
     _ = this;
-    _ = State;
-    _ = Value;
+    if (State < d3d8_render_states.len) d3d8_render_states[State] = Value;
+    return 0;
+}
+
+fn device_GetRenderState(this: *IDirect3DDevice8, State: u32, pValue: usize) callconv(w32cc.WINAPI) i32 {
+    _ = this;
+    if (pValue != 0) {
+        @as(*u32, @ptrFromInt(pValue)).* = if (State < d3d8_render_states.len) d3d8_render_states[State] else 0;
+    }
     return 0;
 }
 
@@ -961,7 +1000,7 @@ pub fn register(environment: *env.Environment) !void {
         .SetClipPlane = n3, // 48: this, Index, pPlane
         .GetClipPlane = n3, // 49: this, Index, pPlane
         .SetRenderState = device_SetRenderState,
-        .GetRenderState = n3, // 51: this, State, pValue
+        .GetRenderState = comPtr(device_GetRenderState, "IDirect3DDevice8::GetRenderState"), // 51: this, State, pValue
         .BeginStateBlock = n1, // 52: this
         .EndStateBlock = n2, // 53: this, pToken
         .ApplyStateBlock = n2, // 54: this, Token

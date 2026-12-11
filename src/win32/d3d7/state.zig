@@ -23,15 +23,19 @@ pub var transform_matrices: [max_transforms][16]f32 = @as([max_transforms][16]f3
 pub const max_render_states = 256;
 pub var render_states: [max_render_states]u32 = blk: {
     var rs = @as([max_render_states]u32, @splat(0));
-    rs[7] = 2; // D3DRS_CULLMODE = D3DCULL_CCW
+    rs[7] = 1; // D3DRS_ZENABLE = D3DZB_TRUE (depth test on)
     rs[14] = 1; // D3DRS_ZWRITEENABLE = TRUE
-    rs[19] = 1; // D3DRS_DITHERENABLE = TRUE
-    rs[24] = 1; // D3DRS_COLORVERTEX = TRUE
+    rs[19] = 2; // D3DRS_SRCBLEND = D3DBLEND_ONE
+    rs[20] = 1; // D3DRS_DESTBLEND = D3DBLEND_ZERO
+    rs[22] = 3; // D3DRS_CULLMODE = D3DCULL_CCW (D3D default)
+    // D3DRS_ALPHABLENDENABLE (27) left 0: the rasterizer has no alpha-blend
+    // path, so blending stays off until one exists (see rasterizer note).
+    rs[23] = 4; // D3DRS_ZFUNC = D3DCMP_LESSEQUAL (D3D default)
     rs[25] = 8; // D3DRS_ALPHAFUNC = D3DCMP_ALWAYS
-    rs[27] = 2; // D3DRS_SRCBLEND = D3DBLEND_ONE
-    rs[28] = 1; // D3DRS_DESTBLEND = D3DBLEND_ZERO
+    rs[26] = 1; // D3DRS_DITHERENABLE = TRUE
     rs[137] = 1; // D3DRS_LIGHTING = TRUE
-    rs[174] = 0x0F; // D3DRS_COLORWRITEENABLE = all channels
+    rs[141] = 1; // D3DRS_COLORVERTEX = TRUE
+    rs[171] = 0x0F; // D3DRS_COLORWRITEENABLE = all channels
     break :blk rs;
 };
 
@@ -235,4 +239,21 @@ test "mat4x4Multiply: every lane rejects pairwise reassociation and fused terms"
         for (got, want) |g, w| try expectBitsEqual(w, g);
         for (got) |g| try expectBitsEqual(@as(f32, 0), g);
     }
+}
+
+test "render_states defaults use D3DRENDERSTATETYPE indices" {
+    // ZENABLE=7, ZWRITEENABLE=14, SRCBLEND=19, DESTBLEND=20, CULLMODE=22,
+    // ZFUNC=23, ALPHAFUNC=25, DITHERENABLE=26, ALPHABLENDENABLE=27,
+    // LIGHTING=137, COLORVERTEX=141, COLORWRITEENABLE=171.
+    // Old table put CCW at 7 (ZENABLE slot) which the rasterizer read as cull,
+    // and DITHER/COLORVERTEX at the SRCBLEND slots.
+    try testing.expectEqual(@as(u32, 1), render_states[7]);
+    try testing.expectEqual(@as(u32, 3), render_states[22]);
+    try testing.expectEqual(@as(u32, 4), render_states[23]);
+    try testing.expectEqual(@as(u32, 2), render_states[19]);
+    try testing.expectEqual(@as(u32, 1), render_states[20]);
+    try testing.expectEqual(@as(u32, 0), render_states[27]);
+    try testing.expectEqual(@as(u32, 1), render_states[26]);
+    try testing.expectEqual(@as(u32, 1), render_states[141]);
+    try testing.expectEqual(@as(u32, 0x0F), render_states[171]);
 }

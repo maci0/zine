@@ -113,6 +113,15 @@ function queueFrame(bytes) {
     }
     if (bytes.length !== frameImage.data.length) return;
     frameImage.data.set(bytes);
+    // Host framebuffer is BGRA; ImageData is RGBA. Swap R/B in place on the
+    // copied bytes, so guest red draws red (matching the FLTK path swap).
+    // Swapping here, at copy time, keeps a second frame that replaces a
+    // queued one from being swapped twice back to BGRA.
+    for (let i = 0; i < frameImage.data.length; i += 4) {
+        const tmp = frameImage.data[i];
+        frameImage.data[i] = frameImage.data[i + 2];
+        frameImage.data[i + 2] = tmp;
+    }
     framePending = frameImage;
     if (framePaintQueued) return;
     framePaintQueued = true;

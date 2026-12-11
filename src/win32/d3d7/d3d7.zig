@@ -319,6 +319,14 @@ fn vp_SetViewport2(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
         const copy_len = @min(size, 44);
         @memcpy(viewport2_data[0..copy_len], src[0..copy_len]);
         viewport2_valid = true;
+        if (copy_len >= 20) {
+            rasterizer.setViewportRect(
+                @as(*const u32, @ptrFromInt(lpData + 4)).*,
+                @as(*const u32, @ptrFromInt(lpData + 8)).*,
+                @as(*const u32, @ptrFromInt(lpData + 12)).*,
+                @as(*const u32, @ptrFromInt(lpData + 16)).*,
+            );
+        }
         if (trace.enable_tracing) {
             // D3DVIEWPORT2 layout: dwSize(0), dwX(4), dwY(8), dwWidth(12), dwHeight(16)
             const w = @as(*const u32, @ptrFromInt(lpData + 12)).*;
@@ -362,6 +370,14 @@ fn vp_SetViewport(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
         const copy_len = @min(size, 44);
         @memcpy(viewport_data[0..copy_len], src[0..copy_len]);
         viewport_valid = true;
+        if (copy_len >= 20) {
+            rasterizer.setViewportRect(
+                @as(*const u32, @ptrFromInt(lpData + 4)).*,
+                @as(*const u32, @ptrFromInt(lpData + 8)).*,
+                @as(*const u32, @ptrFromInt(lpData + 12)).*,
+                @as(*const u32, @ptrFromInt(lpData + 16)).*,
+            );
+        }
         if (trace.enable_tracing) trace.print("D3D7: SetViewport\n", .{});
     }
     return w32.D3D_OK;
@@ -747,9 +763,10 @@ fn device7_Clear(this: *IDirect3DDevice7, dwCount: u32, lpRects: usize, dwFlags:
         }
     }
 
-    // Clear z-buffer
+    // Clear z-buffer (ensure first: a Clear before any draw must not be
+    // overwritten by ensureZBuffer's far-plane fill on the next draw)
     if (dwFlags & D3DCLEAR_ZBUFFER != 0) {
-        rasterizer.clearZBuffer(dvZ);
+        rasterizer.ensureAndClearZBuffer(renderer.global_width, renderer.global_height, dvZ);
     }
 
     return w32.D3D_OK;
