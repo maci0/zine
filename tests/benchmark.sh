@@ -305,13 +305,21 @@ run_once() {
         return 1
     fi
     local untagged units
-    untagged=$({ grep -E 'Kops/s|MB/s|KB/s|iterations/sec' "$log" | grep -vcF "$RANK" || true; })
+    # Rank must be the whole last token, not a substring: a bare
+    # `grep -F "$RANK"` also matches a foreign tag that merely has
+    # this run's rank as a prefix ("benchgate-extra" for rank
+    # "benchgate"), banking that binary's rates under this run's
+    # fingerprint with the A/A agreement line over them. The tag
+    # charset ([A-Za-z0-9_-]+, validated above) has no end anchor
+    # in a plain substring match, so require the token boundary:
+    # space before the rank, then end-of-line or whitespace.
+    untagged=$({ grep -E 'Kops/s|MB/s|KB/s|iterations/sec' "$log" | grep -vcE " ${RANK}([[:space:]]|$)" || true; })
     if [[ "$untagged" != "0" ]]; then
         fail "$reason ($untagged rate line(s) carry no <$RANK> tag; wrong or stale binary, rates refused)"
         FAILED_MODES=$((FAILED_MODES + 1))
         return 1
     fi
-    units=$({ grep -oE '(Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" "$log" | awk '{print $1}' | paste -sd, - || true; })
+    units=$({ grep -oE '(Kops/s|MB/s|KB/s|iterations/sec) '"$RANK"'([[:space:]]|$)' "$log" | awk '{print $1}' | paste -sd, - || true; })
     case "$units" in
         "Kops/s,MB/s,Kops/s,iterations/sec"|"Kops/s,KB/s,Kops/s,iterations/sec") ;;
         *)
@@ -353,9 +361,9 @@ run_once() {
     # same 999 as the rate. One anchored parse, shared by every
     # reader, is the only place a rate is read.
     local tagged_lines last4 tagged_count bad_rates=0
-    tagged_lines=$({ grep -E '(Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" "$log" || true; })
+    tagged_lines=$({ grep -E '(Kops/s|MB/s|KB/s|iterations/sec) '"$RANK"'([[:space:]]|$)' "$log" || true; })
     last4=$(printf '%s\n' "$tagged_lines" | tail -n 4)
-    tagged_count=$(printf '%s\n' "$last4" | grep -cE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" || true)
+    tagged_count=$(printf '%s\n' "$last4" | grep -cE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec) '"$RANK"'([[:space:]]|$)' || true)
     printf '%s\n' "$last4" | awk '{ if (NF < 2) bad = 1; else { u = NF - 1; if ($(u-1) !~ /^[0-9]+$/) bad = 1; else if ($(u-1) + 0 <= 0) bad = 1; for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/ && i != u-1) bad = 1; } } END { exit bad }' || bad_rates=1
     if [[ "$tagged_count" != "4" ]] || ((bad_rates)); then
         local rates
@@ -426,7 +434,7 @@ run() {
         local num
         while IFS= read -r num; do
             vals+=("$num")
-        done < <(grep -oE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" "$log" | awk '{print $1}')
+        done < <(grep -oE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec) '"$RANK"'([[:space:]]|$)' "$log" | awk '{print $1}')
         if ((${#vals[@]} == 4)); then
             rates1+=("${vals[0]}")
             rates2+=("${vals[1]}")
@@ -437,11 +445,18 @@ run() {
     done
     # Re-fingerprint around the rounds: the header line above names
     # the bytes before round 1, but nothing checked they were still
-    # the bytes at the last round (a supplied path rebuilt or
-    # replaced between rounds would pool two different binaries'
-    # rates into one median). A change makes the pooled median
-    # meaningless, so refuse it INCONCLUSIVE rather than print it.
-    if ((ROUNDS > 1)); then
+    # the bytes at the last round. With ROUNDS>1 a supplied path
+    # rebuilt or replaced between rounds would pool two different
+    # binaries' rates into one median; with ROUNDS=1 (the default,
+    # and the A/A path's `run` calls) a binary replaced during its
+    # single run would still print the header fingerprint of the
+    # bytes it started as over rates measured from other bytes --
+    # and the second A/A header then shows a third hash, so no line
+    # ever named the disagreement. A change makes the rates
+    # meaningless, so refuse INCONCLUSIVE rather than print them.
+    # The check costs one hash per binary and moves no budget,
+    # percentile or round count.
+    if [[ -n "${bins[*]:-}" ]]; then
         local fps_last=""
         for b in "${bins[@]}"; do
             if [[ -f $b ]]; then
@@ -450,7 +465,7 @@ run() {
             fi
         done
         if [[ "$fps_last" != "$fps_first" ]]; then
-            inconclusive "$reason (binaries changed between rounds: <$fps_first> -> <$fps_last>; pooled rates refused)"
+            inconclusive "$reason (binaries changed during the run: <$fps_first> -> <$fps_last>; rates refused)"
             INCONCLUSIVE_MODES=$((INCONCLUSIVE_MODES + 1))
             return 0
         fi
@@ -467,13 +482,23 @@ run() {
             else
                 a=$(printf '%s\n' "$sorted" | sed -n "${mid_idx}p")
                 b=$(printf '%s\n' "$sorted" | sed -n "$((mid_idx + 1))p")
-                if command -v python3 >/dev/null 2>&1; then
-                    python3 -c "print(($a + $b) / 2)"
+                # Exact median without python3: (a+b)/2 in shell
+                # arithmetic, printed as an integer when the sum
+                # is even and with ".5" when it is odd. The old
+                # no-python3 branch printed the lower middle
+                # value flagged INEXACT on the "[median of N
+                # rounds]" line, so a reader quoting that line
+                # quoted a value the code itself said was not the
+                # median -- and bare NOHASH machines are exactly
+                # the ones that reach it. Rates are integers
+                # (10# so a leading zero stays decimal); a+b
+                # overflows only past 9e18, far above any printed
+                # rate the guest's 32-bit/64-bit division emits.
+                local sum=$((10#$a + 10#$b))
+                if ((sum % 2 == 0)); then
+                    printf '%s' "$((sum / 2))"
                 else
-                    # No python3: the lower middle value is not the
-                    # median of an even count. Print it flagged
-                    # INEXACT so it cannot be quoted as the median.
-                    printf '%s(inexact-no-python3)' "$a"
+                    printf '%s.5' "$((sum / 2))"
                 fi
             fi
         }

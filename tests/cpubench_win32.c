@@ -247,15 +247,26 @@ void mainCRTStartup(void) {
        or a virtual/frozen guest clock): refuse by exiting non-zero
        with r printed per test missing, rather than dividing by a
        fallback budget and printing a rate for work that did not run.
-       Checked after every bench below, before its rate prints. */
+       Checked after every bench below, before its rate prints.
+       Per-second value is p = (r/e)*1000 + ((r%e)*1000)/e; the
+       Kops/s print divides p by 1000 -- the split above already
+       divided once, so the old ((r/e)*1000 + ...)/1000 truncated
+       twice: r/e floored to whole ops/ms before the *1000, then
+       the sum floored again, dropping up to 999 Kops/s beside the
+       true value (over 1% on the 100 ms interpreter PE). The
+       host bench divides the double directly and prints the
+       exact integer, so divide the true per-second count here:
+       p/1000 with the remainder split the same way (the final
+       /1000 of a value <= ~2e9 per second cannot overflow). */
     {
-        long e;
+        long e, p;
         print("1. Integer Arithmetic... ");
         r = bench_integer();
         if (bench_elapsed_ms <= 0) { print("REFUSED: non-positive elapsed ms (clock did not advance); no rate measured\n"); ExitProcess(1); }
         e = bench_elapsed_ms;
         { volatile long sink_read = bench_sink; (void)sink_read; }
-        print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) / 1000); print(" Kops/s "); print(BENCH_RANK); print("\n");
+        p = (r / e) * 1000L + ((r % e) * 1000L) / e;
+        print_num(p / 1000); print(" Kops/s "); print(BENCH_RANK); print("\n");
 
         print("2. Memory Bandwidth...   ");
         r = bench_memory();
@@ -269,7 +280,8 @@ void mainCRTStartup(void) {
         if (bench_elapsed_ms <= 0) { print("REFUSED: non-positive elapsed ms (clock did not advance); no rate measured\n"); ExitProcess(1); }
         e = bench_elapsed_ms;
         { volatile long sink_read = bench_sink; (void)sink_read; }
-        print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) / 1000); print(" Kops/s "); print(BENCH_RANK); print("\n");
+        p = (r / e) * 1000L + ((r % e) * 1000L) / e;
+        print_num(p / 1000); print(" Kops/s "); print(BENCH_RANK); print("\n");
 
         print("4. Sieve (primes)...     ");
         r = bench_sieve();

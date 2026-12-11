@@ -1351,7 +1351,7 @@ hardening() {
 # (each is its own slow door; the gate already builds zine elsewhere,
 # and modes 3-8 verdicts rest on the same run() this step exercises).
 #
-# Eight verdicts, each against a constructed wrong run:
+# Eleven verdicts, each against a constructed wrong run:
 #   1. unchanged host binary twice (A/A): accepted, and the A/A line
 #      says the pair agreed. Mode 2's 32-bit binary cannot build
 #      everywhere, so only mode 1 must appear; a missing 32-bit
@@ -1384,6 +1384,20 @@ hardening() {
 #   8. every mode skipped (no compiler, no zine, no guest PE):
 #      refused with exit 1 and no success banner, because a run that
 #      measured nothing must not read as a passed benchmark.
+#   9. a binary whose tag has this run's rank as a prefix
+#      ("benchgate-extra" for rank "benchgate"): refused, because
+#      the rank must be the whole token, not a substring -- a
+#      prefix match banked a foreign-tagged binary's rates under
+#      this run's fingerprint, A/A agreement included.
+#  10. a binary replaced during its own single run (ROUNDS=1, the
+#      default the A/A path uses): refused INCONCLUSIVE, because a
+#      re-fingerprint only after round 1 let the header name the
+#      bytes it started as over rates from other bytes, with the
+#      second A/A header showing a third hash and no line naming
+#      the disagreement.
+#  11. an even-round median with no python3 on PATH: the exact
+#      (a+b)/2, not the lower middle value flagged inexact on the
+#      "[median of N rounds]" line a reader quotes.
 # The scratch binaries are built here and handed to benchmark.sh by
 # path; benchmark.sh preserves supplied binaries, so the prebuilt
 # ranks are exactly what its run() judges.
@@ -1563,6 +1577,94 @@ check_bench() {
     elif ! grep -qF 'all 8 modes SKIPPED' "$scratch/allskip.log"; then
         printf 'check_bench: all-skipped run refused for an unnamed reason; log follows\n' >&2
         cat "$scratch/allskip.log" >&2
+        status=1
+    fi
+    # 9. A tag that merely starts with this run's rank
+    # ("benchgate-extra"): the rank is the whole token, so a
+    # prefix match must refuse it -- including banking no A/A
+    # agreement over its rates. Slow enough to clear the wall
+    # floor, so only the token-boundary check can refuse it.
+    printf '#!/bin/sh\nsleep 1\nprintf "1. Integer Arithmetic... 100 Kops/s benchgate-extra\\n2. Memory Bandwidth...   100 MB/s benchgate-extra\\n3. String Operations...  100 Kops/s benchgate-extra\\n4. Sieve (primes)...     100 iterations/sec benchgate-extra\\n"\n' > "$scratch/prefix64"
+    chmod +x "$scratch/prefix64"
+    printf 'check_bench: rank-prefix tag must be refused\n'
+    if env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/prefix64" \
+        ZINE_BENCH_LINUX32="$scratch/nope32" \
+        ZINE_BENCH_DIR="$scratch/prefix" bash tests/benchmark.sh >"$scratch/prefix.log" 2>&1; then
+        printf 'check_bench: rank-prefix run was accepted; log follows\n' >&2
+        cat "$scratch/prefix.log" >&2
+        status=1
+    elif grep -qF 'A/A: two identical runs agree' "$scratch/prefix.log"; then
+        printf 'check_bench: rank-prefix run still lines A/A agreement\n' >&2
+        status=1
+    elif ! grep -qF 'carry no <benchgate> tag' "$scratch/prefix.log"; then
+        printf 'check_bench: rank-prefix run refused for an unnamed reason; log follows\n' >&2
+        cat "$scratch/prefix.log" >&2
+        status=1
+    fi
+    # 10. A binary replaced by its own run (ROUNDS=1): the copy
+    # lands mid-run, so the header fingerprint names the mutator
+    # over rates the replacement would print. Only a
+    # re-fingerprint after the single round can refuse it, and the
+    # verdict is INCONCLUSIVE (the bytes, not the code, changed).
+    # The target is read through RANK_TARGET, passed in the
+    # environment rather than baked into the mutator text.
+    printf '#!/bin/sh\nsleep 1\nprintf "1. Integer Arithmetic... 100 Kops/s benchgate\\n2. Memory Bandwidth...   100 MB/s benchgate\\n3. String Operations...  100 Kops/s benchgate\\n4. Sieve (primes)...     100 iterations/sec benchgate\\n"\n' > "$scratch/mutate-target64"
+    chmod +x "$scratch/mutate-target64"
+    # shellcheck disable=SC2016  # $RANK_TARGET/$0 go into the mutator verbatim, expanded only when it runs
+    printf '#!/bin/sh\nsleep 1\ncp "$RANK_TARGET" "$0"\nprintf "1. Integer Arithmetic... 100 Kops/s benchgate\\n2. Memory Bandwidth...   100 MB/s benchgate\\n3. String Operations...  100 Kops/s benchgate\\n4. Sieve (primes)...     100 iterations/sec benchgate\\n"\n' > "$scratch/mutator64"
+    chmod +x "$scratch/mutator64"
+    cp "$scratch/mutator64" "$scratch/mutate-run64"
+    chmod +x "$scratch/mutate-run64"
+    printf 'check_bench: binary replaced mid-run must be inconclusive\n'
+    if env RANK_TARGET="$scratch/mutate-target64" ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/mutate-run64" \
+        ZINE_BENCH_LINUX32="$scratch/nope32" \
+        ZINE_BENCH_DIR="$scratch/mutate" bash tests/benchmark.sh >"$scratch/mutate.log" 2>&1; then
+        printf 'check_bench: mid-run-replaced run was accepted; log follows\n' >&2
+        cat "$scratch/mutate.log" >&2
+        status=1
+    elif grep -qF 'A/A: two identical runs agree' "$scratch/mutate.log"; then
+        printf 'check_bench: mid-run-replaced run still lines A/A agreement\n' >&2
+        status=1
+    elif ! grep -qF 'binaries changed during the run' "$scratch/mutate.log"; then
+        printf 'check_bench: mid-run-replaced run refused for an unnamed reason; log follows\n' >&2
+        cat "$scratch/mutate.log" >&2
+        status=1
+    fi
+    # 11. Even-round median with no python3: a PATH of symlinks to
+    # just the tools benchmark.sh runs (python3 omitted) over a
+    # two-round host run. The median line must carry the exact
+    # value with no inexact flag: the lower middle value is not
+    # the median, and a reader quoting that line quoted it as one.
+    mkdir -p "$scratch/nopy"
+    local nopy_tool
+    for nopy_tool in env bash sh date timeout grep awk sed sort head tail paste wc tr cut cat sleep dirname basename cp rm mkdir rmdir tee ls chmod; do
+        ln -sf "$(command -v "$nopy_tool")" "$scratch/nopy/$nopy_tool" 2>/dev/null || true
+    done
+    printf 'check_bench: python-less even median must be exact\n'
+    # Cases 1 and 6 already handed $scratch/host64 to benchmark.sh
+    # by path, and its cleanup unlinks supplied binaries too, so
+    # rebuild it here rather than reusing a deleted path.
+    if ! zig cc -O2 -std=c99 -static -DBENCH_RANK=\""benchgate\"" -o "$scratch/host64-nopy" tests/cpubench_int.c 2>/dev/null \
+        && ! cc -O2 -std=c99 -static -DBENCH_RANK=\""benchgate\"" -o "$scratch/host64-nopy" tests/cpubench_int.c 2>/dev/null; then
+        printf 'check_bench: no C compiler can rebuild the host benchmark for the python-less case\n' >&2
+        status=1
+    fi
+    if ! env -i PATH="$PWD/$scratch/nopy" HOME="$PWD" ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_ROUNDS=2 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$PWD/$scratch/host64-nopy" \
+        ZINE_BENCH_LINUX32="$PWD/$scratch/nope32" \
+        ZINE_BENCH_DIR="$PWD/$scratch/nopyrun" PATH="$PWD/$scratch/nopy" bash tests/benchmark.sh >"$scratch/nopy.log" 2>&1; then
+        printf 'check_bench: python-less rounds run was refused; log follows\n' >&2
+        cat "$scratch/nopy.log" >&2
+        status=1
+    elif grep -qF 'inexact-no-python3' "$scratch/nopy.log"; then
+        printf 'check_bench: python-less median still flagged inexact; log follows\n' >&2
+        cat "$scratch/nopy.log" >&2
+        status=1
+    elif ! grep -qE '\[median of 2 rounds\] int=[0-9]+(\.5)? mem=' "$scratch/nopy.log"; then
+        printf 'check_bench: python-less run printed no exact median; log follows\n' >&2
+        cat "$scratch/nopy.log" >&2
         status=1
     fi
     rm -rf "$scratch"
