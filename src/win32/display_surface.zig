@@ -66,16 +66,17 @@ pub fn unpack16Block(src: [*]const u8, dst: [*]u8, pixels: usize) void {
 }
 
 /// Bulk form of unpack32To32 over a contiguous run: one verbatim BGRA
-/// pass into `dst`. The per-pixel form is still used for scaled blits,
-/// where source order is not contiguous.
+/// copy into `dst`, then the alpha lane forced opaque in a strided
+/// pass. The copy is a single memcpy (autovectorized, no per-pixel
+/// branch or reload); the alpha pass touches one byte per pixel and
+/// only after the bulk copy, so it cannot slow the copy itself. The
+/// per-pixel form is still used for scaled blits, where source order
+/// is not contiguous.
 pub fn unpack32Block(src: [*]const u8, dst: [*]u8, pixels: usize) void {
-    var i: usize = 0;
-    while (i < pixels) : (i += 1) {
-        dst[i * 4 + 0] = src[i * 4 + 0]; // B
-        dst[i * 4 + 1] = src[i * 4 + 1]; // G
-        dst[i * 4 + 2] = src[i * 4 + 2]; // R
-        dst[i * 4 + 3] = 255; // A
-    }
+    const bytes = pixels * 4;
+    @memcpy(dst[0..bytes], src[0..bytes]);
+    var i: usize = 3;
+    while (i < bytes) : (i += 4) dst[i] = 255;
 }
 
 /// Convert the module-level `buffer` to BGRA in global_framebuf and push frame.

@@ -307,22 +307,28 @@ pub fn freeHostPathDirs(allocator: std.mem.Allocator, dirs: *std.ArrayList([]con
 /// Modules are visited in load order, so the sequence of loads a run performs
 /// is the one the guest's import tables ask for.
 pub fn resolveAllImports(environment: *Environment, allocator: std.mem.Allocator) !void {
+    // One snapshot copy for the whole walk: resolving a module appends to
+    // the registry load order, and this pending list must not change under
+    // the pass. Slicing by `resolved_count` instead of re-snapshotting
+    // (and re-resolving every module) per outer loop: each module's imports
+    // resolve exactly once, in load order, and a module loaded mid-pass is
+    // picked up by the next slice rather than re-walking its predecessors.
+    var pending: std.ArrayList(*Module) = .empty;
+    defer pending.deinit(allocator);
     var resolved_count: usize = 0;
     while (true) {
         const to_resolve = try environment.registry.modulesInLoadOrder(allocator);
         defer allocator.free(to_resolve);
         if (to_resolve.len == resolved_count) break;
-
-        // A copy: resolving a module's imports appends to the load order, and
-        // the slice must not change under this pass.
-        var pending: std.ArrayList(*Module) = .empty;
-        defer pending.deinit(allocator);
-        try pending.appendSlice(allocator, to_resolve);
-
-        for (pending.items) |mod| {
-            try loader.resolveImports(environment, mod);
+        if (resolved_count > 0) {
+            try pending.appendSlice(allocator, to_resolve[resolved_count..]);
+        } else {
+            try pending.appendSlice(allocator, to_resolve);
         }
-        resolved_count = pending.items.len;
+        while (resolved_count < pending.items.len) {
+            try loader.resolveImports(environment, pending.items[resolved_count]);
+            resolved_count += 1;
+        }
     }
 }
 
