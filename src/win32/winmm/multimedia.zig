@@ -3,6 +3,8 @@ const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const renderer = if (@import("builtin").target.os.tag != .windows) @import("../../gui/renderer.zig") else struct {
     pub fn setVolume(_: anytype) void {}
+    pub fn setAudioFormat(_: u32, _: u16, _: u16) void {}
+    pub fn pushAudio(_: []const u8) void {}
 };
 const dsound_stubs = @import("../dsound.zig");
 const platform = @import("../../platform.zig");
@@ -557,8 +559,21 @@ pub fn stub_waveOutGetNumDevs() callconv(w32cc.WINAPI) u32 {
 
 /// MMRESULT waveOutOpen(LPHWAVEOUT phwo, UINT uDeviceID, LPCWAVEFORMATEX pwfx, DWORD_PTR dwCallback, DWORD_PTR dwInstance, DWORD fdwOpen)
 /// Implementation status: Partially implemented
-pub fn waveOutOpen(phwo: usize, _: u32, _: usize, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) u32 {
+/// Format from the last waveOutOpen WAVEFORMATEX, pushed to the backend
+/// on the first waveOutWrite (mirrors dsound's format_sent).
+var waveout_format: struct { rate: u32 = 22050, channels: u16 = 1, bits: u16 = 16 } = .{};
+var waveout_format_sent: bool = false;
+
+pub fn waveOutOpen(phwo: usize, _: u32, pwfx: usize, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("WINMM: waveOutOpen\n", .{});
+    // WAVEFORMATEX: nChannels +2, nSamplesPerSec +4, wBitsPerSample +14.
+    if (pwfx != 0) {
+        const fx = @as([*]u8, @ptrFromInt(pwfx));
+        waveout_format.channels = @as(*align(1) u16, @ptrCast(fx + 2)).*;
+        waveout_format.rate = @as(*align(1) u32, @ptrCast(fx + 4)).*;
+        waveout_format.bits = @as(*align(1) u16, @ptrCast(fx + 14)).*;
+        waveout_format_sent = false;
+    }
     // Write a fake handle to *phwo
     if (phwo != 0) {
         @as(*align(1) u32, @ptrFromInt(phwo)).* = 0xBEEF0040;
@@ -580,8 +595,19 @@ pub fn stub_waveOutReset(_: u32) callconv(w32cc.WINAPI) u32 {
 /// MMRESULT waveOutWrite(HWAVEOUT hwo, LPWAVEHDR pwh, UINT cbwh)
 /// Implementation status: Partially implemented
 pub fn waveOutWrite(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
-    // Mark the buffer as done immediately (set WHDR_DONE flag = 0x1)
     if (pwh != 0) {
+        // WAVEHDR: lpData +0, dwBufferLength +4, dwFlags +16.
+        const lp_data = @as(*align(1) u32, @ptrFromInt(pwh)).*;
+        const buf_len = @as(*align(1) u32, @ptrFromInt(pwh + 4)).*;
+        if (!waveout_format_sent) {
+            waveout_format_sent = true;
+            renderer.setAudioFormat(waveout_format.rate, waveout_format.channels, waveout_format.bits);
+        }
+        if (lp_data != 0 and buf_len > 0) {
+            const data = @as([*]const u8, @ptrFromInt(trace.addr(lp_data)))[0..buf_len];
+            renderer.pushAudio(data);
+        }
+        // Mark the buffer as done immediately (set WHDR_DONE flag = 0x1)
         const flags_ptr = @as(*align(1) u32, @ptrFromInt(pwh + 16)); // dwFlags offset in WAVEHDR
         flags_ptr.* |= 0x1; // WHDR_DONE
     }

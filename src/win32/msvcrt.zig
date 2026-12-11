@@ -236,7 +236,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ftell", io.ftell);
     try environment.addBuiltinExportComptime(m, "fgetc", io.fgetc);
     try environment.addBuiltinExportComptime(m, "getc", io.fgetc);
-    try environment.addBuiltinExportComptime(m, "getchar", misc.stub_ignore_i32);
+    try environment.addBuiltinExportComptime(m, "getchar", io.getchar);
     try environment.addBuiltinExportComptime(m, "putchar", io.putchar);
     try environment.addBuiltinExportComptime(m, "fputc", io.fputc);
     try environment.addBuiltinExportComptime(m, "putc", io.fputc);

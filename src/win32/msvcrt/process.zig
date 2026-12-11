@@ -7,6 +7,7 @@ const msvcrt = @import("state.zig");
 const text_utils = @import("../../text_utils.zig");
 const builtin = @import("builtin");
 
+const ansi = @import("../../ansi.zig");
 const io = @import("io.zig");
 const platform = @import("../../platform.zig");
 
@@ -97,6 +98,21 @@ pub fn ensureGuestGlobals() u32 {
         gmem.write32(addr + g_pctype_ptr, addr + g_pctype_array + 2); // points to [1]
         gmem.write32(addr + g_mbctype_ptr, addr + g_mbctype_array + 1); // points to [1]
 
+        // _wcmdln: widened copy of _acmdln after the tzname copies, in the
+        // same tail area (offsets 857..2048). Skipped when it does not fit.
+        if (msvcrt.msvcrt_acmdln != 0) {
+            const narrow = std.mem.span(@as([*:0]const u8, @ptrFromInt(msvcrt.msvcrt_acmdln)));
+            const w_slot: u32 = tzname_slot + 16;
+            const w_need: u32 = @intCast((narrow.len + 1) * 2);
+            if (w_slot + w_need <= guest_globals_size) {
+                const wbase = addr - gmem.base_addr;
+                const wdst = @as([*]u16, @ptrCast(@alignCast(&gmem.base[wbase + w_slot])));
+                for (narrow, 0..) |b, i| wdst[i] = @intCast(ansi.byteToCodepoint(b));
+                wdst[narrow.len] = 0;
+                gmem.write32(addr + g_wcmdln, addr + w_slot);
+            }
+        }
+
         // arrays
         const pct = gmem.base[addr - gmem.base_addr + g_pctype_array .. addr - gmem.base_addr + g_pctype_array + 514];
         @memcpy(pct, std.mem.sliceAsBytes(&msvcrt.msvcrt_pctype));
@@ -166,7 +182,21 @@ pub fn ensureGuestGlobals() u32 {
         // pgmptr: pointer TO the string, stored as addr + pgmptr_off
         writeU32(ptr, g_pgmptr, if (pgmptr_off != 0) addr + pgmptr_off else 0);
         writeU32(ptr, g_acmdln, if (acmdln_off != 0) addr + acmdln_off else 0);
-        writeU32(ptr, g_wcmdln, 0); // wcmdln uninitialized strings not handled natively yet
+        // _wcmdln: widened copy of _acmdln, mirroring GetCommandLineW.
+        const wcmdln_off: u32 = blk: {
+            if (msvcrt.msvcrt_acmdln == 0) break :blk 0;
+            const s = @as([*:0]const u8, @ptrFromInt(msvcrt.msvcrt_acmdln));
+            const narrow = std.mem.span(s);
+            const dest = str_cursor;
+            const need = (narrow.len + 1) * 2;
+            if (dest + need > block_size) break :blk 0;
+            const wdst = @as([*]u16, @ptrCast(@alignCast(ptr + dest)));
+            for (narrow, 0..) |b, i| wdst[i] = @intCast(ansi.byteToCodepoint(b));
+            wdst[narrow.len] = 0;
+            str_cursor += @intCast(need);
+            break :blk dest;
+        };
+        writeU32(ptr, g_wcmdln, if (wcmdln_off != 0) addr + wcmdln_off else 0);
 
         writeU32(ptr, g_errno, 0);
         writeU32(ptr, g_doserrno, 0);

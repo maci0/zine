@@ -876,6 +876,12 @@ pub fn fgetc(f: ?*anyopaque) callconv(.c) i32 {
     return -1;
 }
 
+/// Gets a character from stdin.
+/// Implementation status: Partially implemented
+pub fn getchar() callconv(.c) i32 {
+    return fgetc(@ptrCast(&msvcrt_iob[0]));
+}
+
 /// Writes a character to a stream.
 /// Implementation status: Partially implemented
 pub fn fputc(c: i32, f: ?*anyopaque) callconv(.c) i32 {
