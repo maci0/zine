@@ -309,7 +309,11 @@ fn processCommand(cmd: Command) void {
             _ = text_utils.copyCString(&rbuf, fd.replace_text);
             c.fltk_open_find_dialog(&fbuf, &rbuf, if (fd.is_replace) 1 else 0);
         },
-        .open_page_setup_dialog => |ps| c.fltk_open_page_setup_dialog(ps.left, ps.top, ps.right, ps.bottom, ps.paper_w, ps.paper_h, ps.orientation),
+        .open_page_setup_dialog => |ps| {
+            var ubuf: [128]u8 = undefined;
+            _ = text_utils.copyCString(&ubuf, ps.units);
+            c.fltk_open_page_setup_dialog(ps.left, ps.top, ps.right, ps.bottom, ps.paper_w, ps.paper_h, ps.orientation, &ubuf);
+        },
         .edit_show => |es| c.fltk_edit_show(if (es.multiline) 1 else 0),
         .edit_resize => |er| c.fltk_edit_resize(er.x, er.y, er.w, er.h),
         .edit_set_text => |t| {

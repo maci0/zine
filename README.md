@@ -959,7 +959,14 @@ minor.
 - The web window's maximize button switches to a restore glyph and label once
   the window is maximized.
 - The web Start menu waits briefly for the desktop listing, then names an empty
-  Desktop the way the rest of the interface names it.
+  Desktop the way the rest of the interface names it; the note now also says
+  where programs come from (`drive_c/Desktop/` on the host, then reload), and a
+  host with no `drive_c/Desktop` at all now sends that empty listing instead of
+  sending nothing, so the menu no longer sits on "Please wait…" until reopened.
+- The native (FLTK) Page Setup dialog now names the margin unit the way the
+  web dialog already did ("Margins (0.001 in):"); the value was carried in the
+  guest's page-setup request all along but dropped at the FLTK boundary, so a
+  margin typed there was a guess at the guest's scale.
 - The x86 shift overflow flag is defined for a count of 1 (`shl`: the top bit of
   the result XOR CF, `shr`: the sign bit the shift moved out) and pinned to 0 for
   any other count, so a guest that branches on `OF` after a shift reads a

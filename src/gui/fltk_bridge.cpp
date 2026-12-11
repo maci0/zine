@@ -2410,7 +2410,7 @@ static void ps_cancel_cb(Fl_Widget* w, void*) {
     restore_dialog_focus();
 }
 
-void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int paper_w, int paper_h, int orientation) {
+void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int paper_w, int paper_h, int orientation, const char* units) {
     (void)paper_w; (void)paper_h;
     static Fl_Window* pw = nullptr;
     save_dialog_focus();
@@ -2421,7 +2421,15 @@ void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int p
     pw->color(sys_face());
     add_host_accent(pw);
 
-    Fl_Box* mh = new Fl_Box(FL_NO_BOX, 10, 10, 300, 18, "Margins:");
+    /* The web twin names the unit ("Margins (0.001 in):"); margins typed
+       without it are guesses at the guest's scale. */
+    char margin_title[64];
+    if (units && units[0]) {
+        snprintf(margin_title, sizeof(margin_title), "Margins (%s):", units);
+    } else {
+        snprintf(margin_title, sizeof(margin_title), "Margins:");
+    }
+    Fl_Box* mh = new Fl_Box(FL_NO_BOX, 10, 10, 300, 18, margin_title);
     era_text(mh);
     mh->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
 

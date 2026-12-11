@@ -79,7 +79,7 @@ void fltk_close_find_dialog(void);
 /* Page Setup dialog (PageSetupDlg) */
 typedef void (*fltk_pagesetup_cb)(int left, int top, int right, int bottom, int paper_w, int paper_h, int orientation, int cancelled);
 void fltk_set_pagesetup_callback(fltk_pagesetup_cb cb);
-void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int paper_w, int paper_h, int orientation);
+void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int paper_w, int paper_h, int orientation, const char* units);
 
 /* Edit / RichEdit control */
 typedef void (*fltk_edit_text_cb)(const char* text);

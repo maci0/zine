@@ -17,8 +17,16 @@ pub fn build(allocator: std.mem.Allocator) ![]const u8 {
     json.appendSlice(allocator, "{\"type\":\"desktop_icons\",\"items\":[") catch return error.OutOfMemory;
     errdefer json.deinit(allocator);
 
-    var dir = std.Io.Dir.cwd().openDir(runtime.io(), "drive_c/Desktop", .{ .iterate = true }) catch return error.DesktopMissing;
-    defer dir.close(runtime.io());
+    // A missing Desktop is an empty listing, not a failed one: the browser
+    // is told there is nothing to show, instead of waiting for a listing
+    // that never comes (its Start menu sat on "Please wait…" until reopened).
+    var dir_opt = std.Io.Dir.cwd().openDir(runtime.io(), "drive_c/Desktop", .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return err,
+    };
+    if (dir_opt) |*dir| {
+        defer dir.close(runtime.io());
+    }
 
     // readdir order is host filesystem order, not run order: buffering the
     // entries and sorting by name makes the listing replay byte-for-byte.
@@ -28,8 +36,8 @@ pub fn build(allocator: std.mem.Allocator) ![]const u8 {
         for (entries.items) |e| allocator.free(e.name);
         entries.deinit(allocator);
     }
-    var scan_it = dir.iterate();
-    while (scan_it.next(runtime.io()) catch |e| return e) |entry| {
+    var scan_it = if (dir_opt) |*dir| dir.iterate() else null;
+    while (if (scan_it) |*it| it.next(runtime.io()) catch |e| return e else null) |entry| {
         if (entry.name.len > 0 and entry.name[0] == '.') continue;
         try entries.append(allocator, .{
             .name = try allocator.dupe(u8, entry.name),
@@ -82,7 +90,29 @@ pub fn build(allocator: std.mem.Allocator) ![]const u8 {
 
     try json.appendSlice(allocator, "]}");
 
-    return json.items;
+    // Exact-fit: the caller frees the returned bytes with its own allocator.
+    return json.toOwnedSlice(allocator);
+}
+
+test "a missing Desktop directory still sends an empty listing" {
+    // The browser must be told there is nothing to list: sending nothing
+    // leaves the Start menu on its waiting text until it is reopened.
+    var probe = std.Io.Dir.cwd().openDir(runtime.io(), "drive_c/Desktop", .{ .iterate = true }) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return error.SkipZigTest,
+    };
+    if (probe) |*dir| {
+        dir.close(runtime.io());
+        // A checkout with a Desktop directory lists it like any other run;
+        // only the listing's shape is pinned here.
+        const listing = try build(std.testing.allocator);
+        defer std.testing.allocator.free(listing);
+        try std.testing.expect(std.mem.startsWith(u8, listing, "{\"type\":\"desktop_icons\",\"items\":["));
+        return;
+    }
+    const listing = try build(std.testing.allocator);
+    defer std.testing.allocator.free(listing);
+    try std.testing.expectEqualStrings("{\"type\":\"desktop_icons\",\"items\":[]}", listing);
 }
 
 /// Extract icon from a .exe file in drive_c/Desktop/ and return base64-encoded ICO data.
