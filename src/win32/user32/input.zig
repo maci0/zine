@@ -37,6 +37,9 @@ pub fn GetCursorPos(lpPoint: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
+/// Bitmap-array atomic like `next_dialog_hwnd` in dialog.zig: guest
+/// threads set/read capture while web/FLTK handlers read it; a plain
+/// usize RMW (read prev, store new) loses the previous value under race.
 var capture_hwnd: usize = 0;
 
 pub fn GetCapture() callconv(w32cc.WINAPI) usize {

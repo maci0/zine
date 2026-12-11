@@ -246,7 +246,8 @@ pub fn stub_SetClassLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w32
 /// GetClassNameA — returns the class name for a window handle.
 /// Implementation status: Partially implemented (recorded control class)
 pub fn GetClassNameA(hWnd: usize, lpClassName: usize, nMaxCount: i32) callconv(w32cc.WINAPI) i32 {
-    const name = @import("message.zig").getControlClass(hWnd) orelse "";
+    var cls_buf: [64]u8 = undefined;
+    const name = @import("message.zig").getControlClass(hWnd, &cls_buf) orelse "";
     if (trace.enable_tracing) trace.print("USER32: GetClassNameA -> {d}\n", .{name.len});
     if (lpClassName != 0 and nMaxCount > 0)
         return user32.copyAnsiToGuest(name, lpClassName, nMaxCount);
@@ -256,7 +257,8 @@ pub fn GetClassNameA(hWnd: usize, lpClassName: usize, nMaxCount: i32) callconv(w
 /// Wide twin of GetClassNameA. Implementation status: Partially implemented
 /// (recorded control class)
 pub fn GetClassNameW(hWnd: usize, lpString: usize, cchMax: i32) callconv(w32cc.WINAPI) i32 {
-    const name = @import("message.zig").getControlClass(hWnd) orelse "";
+    var cls_buf: [64]u8 = undefined;
+    const name = @import("message.zig").getControlClass(hWnd, &cls_buf) orelse "";
     if (lpString == 0 or cchMax <= 0) return @intCast(name.len);
     const dst: [*]u16 = @ptrFromInt(trace.addr(lpString));
     const pos = text_utils.utf8ToWide(name, dst[0 .. @as(usize, @intCast(cchMax)) - 1]);

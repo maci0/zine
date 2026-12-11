@@ -1030,16 +1030,18 @@ pub fn stub_FillRect(hDC: usize, lprc: usize, hbr: usize) callconv(w32cc.WINAPI)
     return 1;
 }
 
-var window_dc_registered: bool = false;
+/// Ensure the singleton window DC is registered. `registerDc` upserts
+/// by handle under `gdi_mutex`, so calling it on every GetDC/BeginPaint/
+/// GetWindowDC is idempotent and race-free; the prior `window_dc_registered`
+/// flag was an unsynchronized check-then-act on a plain bool that two
+/// guest threads could both pass (double register) or stale-read.
+fn ensureWindowDcRegistered() void {
+    _ = gdi32.registerDc(0xDC123);
+}
 
 pub fn stub_GetDC(hWnd: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("USER32: GetDC(hwnd={x})\n", .{hWnd});
-    // Ensure the window DC is registered in the GDI DC table so that
-    // SelectObject, SaveDC, and drawing functions can find its state.
-    if (!window_dc_registered) {
-        _ = gdi32.registerDc(0xDC123);
-        window_dc_registered = true;
-    }
+    ensureWindowDcRegistered();
     return 0xDC123;
 }
 
@@ -1055,10 +1057,7 @@ pub fn stub_BeginPaint(hWnd: usize, lpPaint: usize) callconv(w32cc.WINAPI) usize
     // Register the window DC so SelectObject/drawing functions can resolve
     // its selected pen/brush/font. GetDC does this; BeginPaint must too —
     // without it every drawing call silently fell back to default colors.
-    if (!window_dc_registered) {
-        _ = gdi32.registerDc(0xDC123);
-        window_dc_registered = true;
-    }
+    ensureWindowDcRegistered();
 
     // Fill the PAINTSTRUCT so Delphi knows the paint area
     if (lpPaint != 0) {
@@ -1546,10 +1545,7 @@ pub fn stub_GetWindowDC(hWnd: usize) callconv(w32cc.WINAPI) usize {
     // Same registration as GetDC: a DC handed out without a table entry
     // makes every later SelectObject/drawing call fall back to defaults.
     _ = hWnd;
-    if (!window_dc_registered) {
-        _ = gdi32.registerDc(0xDC123);
-        window_dc_registered = true;
-    }
+    ensureWindowDcRegistered();
     return 0xDC123; // same as GetDC
 }
 

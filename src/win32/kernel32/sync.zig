@@ -40,7 +40,12 @@ const MAX_CRITICAL_SECTIONS = 256;
 const CriticalSection = struct {
     mutex: runtime.Mutex = .{},
     owner: std.atomic.Value(std.Thread.Id) = std.atomic.Value(std.Thread.Id).init(0),
-    recursion: u32 = 0,
+    /// Atomic like `owner`: the recursive entry/leave paths read and bump
+    /// it without holding `mutex` (only non-owner entry takes it), so a
+    /// plain u32 here is a data race TSan-visible between Enter and Leave
+    /// on the same thread vs. a contender observing owner==0. Mirror of
+    /// `MutexData.recursion` in this file.
+    recursion: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     addr: usize = 0,
     /// Threads between lookup and finishing with the slot. `getOrCreateCS`
     /// returns the pointer and drops `cs_table_mutex`, so DeleteCriticalSection
@@ -105,13 +110,16 @@ pub fn EnterCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) voi
     defer releaseCS(cs);
     const tid = std.Thread.getCurrentId();
     if (cs.owner.load(.monotonic) == tid) {
-        // Recursive entry — same thread, just bump count
-        cs.recursion += 1;
+        // Recursive entry — same thread, just bump count. Only the owner
+        // touches this counter on this path, but Leave's release path
+        // stores 0 under no lock after the final decrement, so atomic
+        // ops keep the pair race-free.
+        _ = cs.recursion.fetchAdd(1, .acq_rel);
         return;
     }
     cs.mutex.lock();
     cs.owner.store(tid, .monotonic);
-    cs.recursion = 1;
+    cs.recursion.store(1, .release);
 }
 
 /// Implementation status: Partially implemented
@@ -119,12 +127,12 @@ pub fn LeaveCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) voi
     if (lpCriticalSection == 0) return;
     const cs = getOrCreateCS(lpCriticalSection) orelse return;
     defer releaseCS(cs);
-    if (cs.recursion > 1) {
-        cs.recursion -= 1;
+    if (cs.recursion.load(.acquire) > 1) {
+        _ = cs.recursion.fetchSub(1, .acq_rel);
         return;
     }
     cs.owner.store(0, .monotonic);
-    cs.recursion = 0;
+    cs.recursion.store(0, .release);
     cs.mutex.unlock();
 }
 
@@ -1297,7 +1305,7 @@ test "critical sections serialize recursive access during concurrent registratio
     try std.testing.expectEqual(@as(usize, 8000), ctx.count);
     const cs = getOrCreateCS(1).?;
     try std.testing.expectEqual(@as(std.Thread.Id, 0), cs.owner.load(.monotonic));
-    try std.testing.expectEqual(@as(u32, 0), cs.recursion);
+    try std.testing.expectEqual(@as(u32, 0), cs.recursion.load(.acquire));
     try std.testing.expect(cs.mutex.tryLock());
     cs.mutex.unlock();
     releaseCS(cs);
