@@ -285,13 +285,6 @@ pub fn getCtrlText(id: i32) []const u8 {
     return "";
 }
 
-/// Alias for `copyCtrlText` (byte-slice return) for callers that read past
-/// the call (the borrowed `getCtrlText` slice can be overwritten by a
-/// concurrent set). Zig has one slice type, so this delegates.
-pub fn copyCtrlTextOut(id: i32, out: []u8) []u8 {
-    return copyCtrlText(id, out);
-}
-
 pub fn SetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize) callconv(w32cc.WINAPI) i32 {
     _ = hDlg;
     var buf: [512]u8 = undefined;
