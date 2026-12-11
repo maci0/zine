@@ -26,6 +26,15 @@ fn nextRandSeed() u32 {
 /// Implementation status: Partially implemented
 pub fn srand(seed: u32) callconv(.c) void {
     @atomicStore(u32, &rand_seed, seed, .monotonic);
+    // Under ZINE_SEED, rand() draws from the one guest stream (see below),
+    // so the LCG store above would otherwise be dead: a guest that reseeds
+    // mid-run (the usual way to restart a sequence) would keep drawing the
+    // next stream values instead of restarting, and the same guest binary
+    // would replay differently here than on Windows. Reseed the guest
+    // stream to the argument instead, so srand stays a reset in both modes
+    // and every draw still comes from the one stream.
+    const runtime = @import("../../runtime.zig");
+    if (runtime.seededMode()) runtime.installGuestSeed(seed);
     if (trace.enable_tracing) trace.print("MSVCRT: srand({d})\n", .{seed});
 }
 
@@ -52,6 +61,26 @@ test "rand draws replay under a guest seed" {
     const saved_seed = rand_seed;
     defer @atomicStore(u32, &rand_seed, saved_seed, .monotonic);
     runtime.installGuestSeed(42);
+    const a = rand();
+    const b = rand();
+    runtime.installGuestSeed(42);
+    try std.testing.expectEqual(a, rand());
+    try std.testing.expectEqual(b, rand());
+}
+
+test "srand reseeds the guest stream under ZINE_SEED" {
+    const runtime = @import("../../runtime.zig");
+    defer runtime.clearGuestSeed();
+    const saved_seed = rand_seed;
+    defer @atomicStore(u32, &rand_seed, saved_seed, .monotonic);
+    // A mid-run srand(n) restarts the sequence: with the guest stream
+    // reseeded to n, the draws after it equal the draws from a stream
+    // installed at n directly. Without the reseed they would continue the
+    // previous stream, so a guest that reseeds would not replay.
+    runtime.installGuestSeed(999);
+    _ = rand();
+    _ = rand();
+    srand(42);
     const a = rand();
     const b = rand();
     runtime.installGuestSeed(42);
