@@ -467,7 +467,7 @@ test "parse: accepts well-formed minimal PE" {
     // parse copies section headers into its own allocation, independent of
     // the input buffer: mutating the source must not change the copy, and
     // the copy must not alias the buffer. (There is no getSectionHeaders
-    // accessor; callers read .sections directly.)
+    // accessor; parse fills `sections` itself and callers read it directly.)
     @as(*align(1) IMAGE_SECTION_HEADER, @ptrCast(&buf[section_offset])).Misc.VirtualSize = 0x999;
     try testing.expectEqual(@as(u32, 0x234), parser.sections[0].Misc.VirtualSize);
     try testing.expect(@intFromPtr(parser.sections.ptr) != @intFromPtr(&buf[section_offset]));

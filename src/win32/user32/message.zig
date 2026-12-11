@@ -131,35 +131,24 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     const input = @import("../user32/input.zig");
     // Must pair with input.safeMilliTs(): same (monotonic) clock on both
     // sides of the elapsed-time comparison, or a wall-clock step would make
-    // timers fire never or continuously.
+    // timers fire never or continuously. Claim under timers_mutex, the
+    // same lock the dispatcher thread claims with: one elapsed period is
+    // one WM_TIMER, whichever producer wins it (PM_NOREMOVE only peeks).
     const now = runtime.monoMilliTimestamp();
-    for (&input.timers) |*t| {
-        if (t.active) {
-            const elapsed = now - t.last_fire;
-            if (elapsed >= @as(i64, t.elapse_ms)) {
-                {
-                    const msg = lpMsg;
-                    msg.hwnd = @intCast(t.hwnd);
-                    msg.message = w32.WM_TIMER;
-                    msg.wParam = @intCast(t.id);
-                    msg.lParam = 0;
-                    msg.time = user32.msgTime();
-                    msg.pt_x = 0;
-                    msg.pt_y = 0;
-                }
-                if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
-                    // Advance by whole periods from the scheduled fire time,
-                    // as the timer thread does: assigning `now` permanently
-                    // shifts every later firing by the pump's delay, so a
-                    // guest that polls late (or a host hiccup) drifts the
-                    // schedule instead of recomputing per occurrence.
-                    const elapse: i64 = @intCast(t.elapse_ms);
-                    const periods: i64 = @divFloor(elapsed, elapse);
-                    t.last_fire += periods * elapse;
-                }
-                return 1;
-            }
-        }
+    const due = if ((wRemoveMsg & w32.PM_REMOVE) != 0)
+        input.claimDueTimer(now)
+    else
+        input.peekDueTimer(now);
+    if (due) |timer| {
+        const msg = lpMsg;
+        msg.hwnd = @intCast(timer.hwnd);
+        msg.message = w32.WM_TIMER;
+        msg.wParam = @intCast(timer.id);
+        msg.lParam = 0;
+        msg.time = user32.msgTime();
+        msg.pt_x = 0;
+        msg.pt_y = 0;
+        return 1;
     }
 
     // Multimedia timer callbacks fire directly from the timer thread
@@ -2605,4 +2594,103 @@ test "EM_GETTEXTEX never splits a UTF-8 sequence at the cb limit" {
     try testing.expectEqual(@as(isize, 3), rc);
     try testing.expectEqualSlices(u8, "caf", out[0..3]);
     try testing.expectEqual(@as(u8, 0), out[3]);
+}
+
+test "PeekMessageA and the timer thread claim one WM_TIMER occurrence once" {
+    // Idempotency of timer expiry: one elapsed period is one WM_TIMER.
+    // The dispatcher thread claims under timers_mutex; the pump must
+    // claim under the same lock, or both producers deliver the same
+    // occurrence. The thread below holds timers_mutex mid-claim (the
+    // state timerThread is in for its whole collect pass) while the
+    // pump peeks: a pump that ignores the lock delivers the occurrence
+    // the thread is claiming here; a correct pump waits, then sees the
+    // advanced last_fire and delivers nothing.
+    const input = @import("input.zig");
+    var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+
+    const saved_timers = input.timers;
+    defer input.timers = saved_timers;
+    const saved_command = user32.pending_command;
+    defer user32.pending_command = saved_command;
+    const saved_head = user32.pending_messages_head;
+    const saved_tail = user32.pending_messages_tail;
+    defer {
+        user32.pending_messages_head = saved_head;
+        user32.pending_messages_tail = saved_tail;
+    }
+    user32.pending_command = null;
+    user32.pending_messages_head = 0;
+    user32.pending_messages_tail = 0;
+    user32.setHasActivated(true);
+    user32.setNeedsPaint(false);
+
+    const now_ms = runtime.monoMilliTimestamp();
+    input.timers = @splat(.{ .hwnd = 0, .id = 0, .elapse_ms = 0, .callback = 0, .last_fire = 0, .active = false });
+    input.timers[0] = .{ .hwnd = 7, .id = 42, .elapse_ms = 10_000, .callback = 0, .last_fire = now_ms - 20_000, .active = true };
+
+    var msg: user32.MSG = std.mem.zeroes(user32.MSG);
+    // Drain the one-shot synthetic WM_ACTIVATEAPP PeekMessageA prepends.
+    _ = PeekMessageA(&msg, 0, 0, 0, w32.PM_REMOVE);
+
+    // Thread side, mid-claim: holds timers_mutex and has read the due
+    // timer but not yet advanced last_fire (timerThread's collect pass).
+    input.timers_mutex.lock();
+    const claimed_elapsed = runtime.monoMilliTimestamp() - input.timers[0].last_fire;
+    try testing.expect(claimed_elapsed >= 10_000);
+
+    // Pump side on a second thread: must not deliver the occurrence the
+    // claim above is about to take. Pre-fix it ignores timers_mutex,
+    // reads the same stale last_fire, and returns WM_TIMER here; the
+    // claim then advances and posts a second WM_TIMER for one period.
+    const PumpResult = struct { ret: i32 = -1, message: u32 = 0 };
+    const pump = struct {
+        fn run(result: *PumpResult) void {
+            var m: user32.MSG = std.mem.zeroes(user32.MSG);
+            result.ret = PeekMessageA(&m, 0, 0, 0, w32.PM_REMOVE);
+            result.message = m.message;
+        }
+    };
+    var pump_result: PumpResult = .{};
+    const pump_thread = try std.Thread.spawn(.{}, pump.run, .{&pump_result});
+    // Give the pump every chance to (incorrectly) deliver while the
+    // claim is in flight; a correct pump is blocked on timers_mutex.
+    // Real host sleep, bypassing the virtual clock (which would charge
+    // the duration and return instantly): the pump needs wall time to
+    // run while the claim is held.
+    if (comptime @import("builtin").target.os.tag == .linux) {
+        var req = std.os.linux.timespec{ .sec = 0, .nsec = 50 * std.time.ns_per_ms };
+        var rem: std.os.linux.timespec = undefined;
+        while (std.os.linux.nanosleep(&req, &rem) == @backingInt(std.os.linux.E.INTR)) {
+            if (rem.sec == 0 and rem.nsec == 0) break;
+            req = rem;
+        }
+    }
+    const delivered_during_claim = pump_result.ret;
+    // Finish the claim exactly as timerThread does.
+    {
+        const elapse: i64 = 10_000;
+        const periods: i64 = @divFloor(claimed_elapsed, elapse);
+        input.timers[0].last_fire += periods * elapse;
+    }
+    input.timers_mutex.unlock();
+    pump_thread.join();
+
+    // Exactly one delivery of this occurrence: the thread's post. The
+    // pump delivered nothing during the claim, and after it nothing is
+    // due at this frozen instant either.
+    try testing.expectEqual(@as(i32, -1), delivered_during_claim);
+    try testing.expectEqual(@as(i32, 0), pump_result.ret);
+    var again: user32.MSG = std.mem.zeroes(user32.MSG);
+    try testing.expectEqual(@as(i32, 0), PeekMessageA(&again, 0, 0, 0, w32.PM_REMOVE));
+
+    // A later period still fires exactly once, and a PM_NOREMOVE peek
+    // does not consume it: peek, then remove delivers once, then none.
+    try testing.expect(runtime.advanceVirtualClock(20_000 * std.time.ns_per_ms));
+    try testing.expectEqual(@as(i32, 1), PeekMessageA(&again, 0, 0, 0, 0)); // PM_NOREMOVE
+    try testing.expectEqual(w32.WM_TIMER, again.message);
+    try testing.expectEqual(@as(i32, 1), PeekMessageA(&again, 0, 0, 0, w32.PM_REMOVE));
+    try testing.expectEqual(w32.WM_TIMER, again.message);
+    try testing.expectEqual(@as(i32, 0), PeekMessageA(&again, 0, 0, 0, w32.PM_REMOVE));
 }
