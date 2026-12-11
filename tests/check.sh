@@ -1351,7 +1351,7 @@ hardening() {
 # (each is its own slow door; the gate already builds zine elsewhere,
 # and modes 3-8 verdicts rest on the same run() this step exercises).
 #
-# Six verdicts, each against a constructed wrong run:
+# Eight verdicts, each against a constructed wrong run:
 #   1. unchanged host binary twice (A/A): accepted, and the A/A line
 #      says the pair agreed. Mode 2's 32-bit binary cannot build
 #      everywhere, so only mode 1 must appear; a missing 32-bit
@@ -1376,6 +1376,14 @@ hardening() {
 #      so identical zero runs must not read as A/A agreement either.
 #   6. a leading-zero budget (08): normalised to decimal instead of
 #      dying as an octal arithmetic error before any mode runs.
+#   7. a forged line carrying a positive integer beside a negative
+#      printed rate ("999 -50 Kops/s"): refused, because the rate is
+#      the token immediately before the unit and exactly one integer
+#      token may appear on the line -- the any-integer-field scan
+#      read the 999 as the rate and printed A/A agreement over it.
+#   8. every mode skipped (no compiler, no zine, no guest PE):
+#      refused with exit 1 and no success banner, because a run that
+#      measured nothing must not read as a passed benchmark.
 # The scratch binaries are built here and handed to benchmark.sh by
 # path; benchmark.sh preserves supplied binaries, so the prebuilt
 # ranks are exactly what its run() judges.
@@ -1509,6 +1517,52 @@ check_bench() {
     elif grep -qF 'value too great for base' "$scratch/octal.log"; then
         printf 'check_bench: leading-zero budget died as octal; log follows\n' >&2
         cat "$scratch/octal.log" >&2
+        status=1
+    fi
+    # 7. Forged rates: a positive integer beside the printed negative
+    # rate, slow enough to clear the wall floor. Only the strict
+    # one-token-before-the-unit parse can refuse it, and it must do
+    # so by name with no success banner and no A/A agreement line:
+    # the any-field scan used to bank the 999 as the rate.
+    printf '#!/bin/sh\nsleep 1\nprintf "1. Integer Arithmetic... 999 -50 Kops/s benchgate\\n2. Memory Bandwidth...   999 -50 MB/s benchgate\\n3. String Operations...  999 -50 Kops/s benchgate\\n4. Sieve (primes)...     999 -50 iterations/sec benchgate\\n"\n' > "$scratch/forge64"
+    chmod +x "$scratch/forge64"
+    printf 'check_bench: forged positive integer beside a negative rate must be refused\n'
+    if env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/forge64" \
+        ZINE_BENCH_LINUX32="$scratch/nope32" \
+        ZINE_BENCH_DIR="$scratch/forge" bash tests/benchmark.sh >"$scratch/forge.log" 2>&1; then
+        printf 'check_bench: forged-rate run was accepted; log follows\n' >&2
+        cat "$scratch/forge.log" >&2
+        status=1
+    elif grep -qF 'Benchmark complete.' "$scratch/forge.log"; then
+        printf 'check_bench: forged-rate run refused but still printed a success banner\n' >&2
+        status=1
+    elif grep -qF 'A/A: two identical runs agree' "$scratch/forge.log"; then
+        printf 'check_bench: forged-rate run still lines A/A agreement\n' >&2
+        status=1
+    elif ! grep -qF 'four positive numeric rates' "$scratch/forge.log"; then
+        printf 'check_bench: forged-rate run refused for an unnamed reason; log follows\n' >&2
+        cat "$scratch/forge.log" >&2
+        status=1
+    fi
+    # 8. All eight modes skipped: supplied host paths that do not
+    # exist and no build, so modes 1-2 skip on the missing binaries
+    # and modes 3-8 on the skipped build. The run measured nothing,
+    # so it must refuse by name, exit 1, and print no success banner.
+    printf 'check_bench: all-modes-skipped run must be refused\n'
+    if env ZINE_BENCH_SKIP_BUILD=1 \
+        ZINE_BENCH_LINUX64="$scratch/nope64" \
+        ZINE_BENCH_LINUX32="$scratch/nope32" \
+        ZINE_BENCH_DIR="$scratch/allskip" bash tests/benchmark.sh >"$scratch/allskip.log" 2>&1; then
+        printf 'check_bench: all-skipped run was accepted; log follows\n' >&2
+        cat "$scratch/allskip.log" >&2
+        status=1
+    elif grep -qF 'Benchmark complete.' "$scratch/allskip.log"; then
+        printf 'check_bench: all-skipped run refused but still printed a success banner\n' >&2
+        status=1
+    elif ! grep -qF 'all 8 modes SKIPPED' "$scratch/allskip.log"; then
+        printf 'check_bench: all-skipped run refused for an unnamed reason; log follows\n' >&2
+        cat "$scratch/allskip.log" >&2
         status=1
     fi
     rm -rf "$scratch"
