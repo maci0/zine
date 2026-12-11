@@ -488,6 +488,11 @@ pub fn MapViewOfFileEx(hFileMappingObject: usize, dwDesiredAccess: u32, dwFileOf
                     const bytes_read = host_io.readPositional(map_file, slice, offset) catch |err| {
                         log.err("MapViewOfFileEx: read of {d} bytes at offset {d} (fd={d}) failed: {t}; refusing to map", .{ guest_size, offset, fd, err });
                         kernel32_error.SetLastError(ERROR_READ_FAULT);
+                        // Release the guest block taken above: a refused map
+                        // hands the guest no address to unmap later, so
+                        // keeping it would leak one guest-heap block per
+                        // failed map for the life of the process.
+                        gmem.guestFreeSized(va, guest_size);
                         return 0;
                     };
                     if (bytes_read < guest_size) @memset(slice[bytes_read..], 0);
@@ -508,7 +513,13 @@ pub fn MapViewOfFileEx(hFileMappingObject: usize, dwDesiredAccess: u32, dwFileOf
                         }
                     }
                     mapping_mutex.unlock();
-                    if (!registered) return 0;
+                    if (!registered) {
+                        // Same rule as the read-failure path above: no view
+                        // is handed out, so the guest block must go back to
+                        // the guest heap instead of leaking per failed map.
+                        gmem.guestFreeSized(va, guest_size);
+                        return 0;
+                    }
                     if (trace.enable_tracing) trace.print("KERNEL32: MapViewOfFileEx -> {x} (guest)\n", .{va});
                     return va;
                 }
@@ -613,6 +624,16 @@ pub fn UnmapViewOfFile(lpBaseAddress: usize) callconv(w32cc.WINAPI) i32 {
         const view_size = view.size;
         const file_offset = view.offset;
 
+        // A claimed guest view is released on every exit below, failures
+        // included: the slot is already cleared, so retrying the unmap
+        // cannot reach this block again. Deferring keeps the writeback's
+        // early returns from pinning one guest-heap block per failed unmap
+        // for the life of the process. The freed block is only reused
+        // after the writeback reads it, which the defer guarantees.
+        defer if (kernel32_mem.guest_memory()) |gmem| {
+            if (lpBaseAddress >= gmem.base_addr and view_size <= 0xFFFFFFFF)
+                gmem.guestFreeSized(@intCast(lpBaseAddress), @intCast(view_size));
+        };
         if (writable) {
             const gmem = kernel32_mem.guest_memory() orelse {
                 kernel32_error.SetLastError(ERROR_INVALID_ADDRESS);
@@ -2428,6 +2449,10 @@ test "guest view writeback failure reports the error and releases the view" {
     // again and a guest that hits a permanent flush failure cannot fill the
     // table and deny itself every later mapping.
     try std.testing.expect(std.mem.findScalar(usize, &view_addrs, address) == null);
+    // Its guest block went back to the guest heap too, even though the
+    // writeback failed: a guest mapping/unmapping a read-only file in a
+    // loop must not bump the guest cursor by the view size per cycle.
+    try std.testing.expectEqual(@as(u32, 16), memory.heap_free_lists[0]);
     const retry_address = MapViewOfFileEx(mapping, 2, 0, 0, 8, 0);
     try std.testing.expect(retry_address != 0);
     const vi = std.mem.findScalar(usize, &view_addrs, retry_address) orelse return error.TestUnexpectedResult;
