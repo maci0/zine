@@ -36,6 +36,8 @@ const registry_lookup_fuzz = @import("registry_lookup.zig");
 const ini_write_fuzz = @import("ini_write.zig");
 const jit_fuzz = @import("jit.zig");
 const imports_fuzz = @import("imports.zig");
+const codepage_fuzz = @import("codepage.zig");
+const jit_compile_fuzz = @import("jit_compile.zig");
 
 /// Mutations replayed per target in CI. Small enough to keep the unit-test
 /// gate fast, large enough to reach the truncation and boundary paths.
@@ -336,6 +338,55 @@ test "fuzz: jit seeds and mutations hold the WASM contract" {
 
 test "fuzz: imports seeds and mutations hold the IAT contract" {
     try replay(&imports_fuzz.seeds, imports_fuzz.harness);
+}
+
+test "fuzz: codepage seeds and mutations hold the conversion contract" {
+    try replay(&codepage_fuzz.seeds, codepage_fuzz.harness);
+}
+
+test "codepage: the seed text round-trips and the short buffer refuses" {
+    // Pin the seeds the mutations start from: CP1252 undefined bytes
+    // become '?', UTF-8 astral text counts two wide units, and a
+    // one-short buffer fails with 122 instead of truncating.
+    const locale = @import("../win32/kernel32/locale.zig");
+    const kernel32_error = @import("../win32/kernel32/error.zig");
+    const seed = codepage_fuzz.seeds[0];
+    const nul = std.mem.indexOfScalar(u8, seed, 0).?;
+    const mb = seed[0..nul];
+    var wide: [64]u16 = undefined;
+    const need = locale.MultiByteToWideChar(1252, 0, @intFromPtr(mb.ptr), @intCast(mb.len), 0, 0);
+    try testing.expectEqual(@as(i32, @intCast(mb.len)), need);
+    const n = locale.MultiByteToWideChar(1252, 0, @intFromPtr(mb.ptr), @intCast(mb.len), @intFromPtr(&wide), @intCast(wide.len));
+    try testing.expectEqual(need, n);
+    var back: [64]u8 = undefined;
+    const m = locale.WideCharToMultiByte(1252, 0, @intFromPtr(&wide), n, @intFromPtr(&back), @intCast(back.len), null, null);
+    // The undefined 0x81 byte has no CP1252 round trip: it comes back '?'.
+    try testing.expectEqual(@as(i32, @intCast(mb.len)), m);
+    try testing.expectEqual(@as(u8, '?'), back[6]);
+    kernel32_error.SetLastError(0);
+    try testing.expectEqual(@as(i32, 0), locale.MultiByteToWideChar(1252, 0, @intFromPtr(mb.ptr), @intCast(mb.len), @intFromPtr(&wide), @intCast(n - 1)));
+    try testing.expectEqual(@as(u32, 122), kernel32_error.GetLastError());
+}
+
+test "fuzz: jit_compile seeds and mutations hold the compile contract" {
+    try replay(&jit_compile_fuzz.seeds, jit_compile_fuzz.harness);
+}
+
+test "jit_compile: the seed block compiles and the scan stops at RET" {
+    // Pin the seed the mutations start from: the first seed scans to
+    // its RET inclusive and compiles to a module exporting "run".
+    const runner = @import("../runner.zig");
+    const jit_mod = @import("../jit/compiler.zig");
+    const alloc = testing.allocator;
+    const seed = jit_compile_fuzz.seeds[0];
+    try testing.expectEqual(seed.len, runner.scanBlock(seed));
+    var compiler = jit_mod.JitCompiler.init(alloc, 0);
+    defer compiler.deinit();
+    const wasm_bin = try compiler.compile(0x1000, seed);
+    defer alloc.free(wasm_bin);
+    try testing.expect(wasm_bin.len >= 8);
+    try testing.expectEqualSlices(u8, &.{ 0x00, 0x61, 0x73, 0x6D }, wasm_bin[0..4]);
+    try testing.expect(std.mem.find(u8, wasm_bin, "run") != null);
 }
 
 test "registry_lookup: the real NT key hits in either case and overlong keys miss cleanly" {

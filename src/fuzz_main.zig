@@ -12,7 +12,8 @@
 //! the MSVC name demangler,
 //! the static-asset path gate,
 //! the reverse base-relocation walk,
-//! the x86-to-WASM JIT translator, and the PE import-descriptor walk.
+//! the x86-to-WASM JIT translator, block compiler and block scan,
+//! the code-page conversion boundary, and the PE import-descriptor walk.
 //!
 //! Lives at the src/ root so the harness modules under fuzz/ can reach the
 //! parsers with relative imports, the same reason test_root.zig sits here.
@@ -28,7 +29,7 @@
 //!
 //! Targets run on a worker pool (one worker per online CPU, capped at the
 //! target count) because each target already gets its own full time window:
-//! serially, 27 targets at a 60-second budget hold the gate for 27
+//! serially, 29 targets at a 60-second budget hold the gate for 29
 //! minutes on one core while the rest of the machine idles. The `path`,
 //! `registry_lookup`, and `imports` targets are the exceptions. `path` pins and restores
 //! the process-wide virtual CWD in `path_utils` (and stages through a
@@ -76,6 +77,8 @@ const ini_write_fuzz = @import("fuzz/ini_write.zig");
 const registry_lookup_fuzz = @import("fuzz/registry_lookup.zig");
 const jit_fuzz = @import("fuzz/jit.zig");
 const imports_fuzz = @import("fuzz/imports.zig");
+const codepage_fuzz = @import("fuzz/codepage.zig");
+const jit_compile_fuzz = @import("fuzz/jit_compile.zig");
 
 /// Where failing inputs are written, relative to the working directory.
 const crash_dir = "zig-out/fuzz";
@@ -114,6 +117,8 @@ const targets = [_]Target{
     .{ .name = "registry_lookup", .seeds = &registry_lookup_fuzz.seeds, .run = registry_lookup_fuzz.harness },
     .{ .name = "jit", .seeds = &jit_fuzz.seeds, .run = jit_fuzz.harness },
     .{ .name = "imports", .seeds = &imports_fuzz.seeds, .run = imports_fuzz.harness },
+    .{ .name = "codepage", .seeds = &codepage_fuzz.seeds, .run = codepage_fuzz.harness },
+    .{ .name = "jit_compile", .seeds = &jit_compile_fuzz.seeds, .run = jit_compile_fuzz.harness },
 };
 
 pub fn main(init: std.process.Init) !void {
