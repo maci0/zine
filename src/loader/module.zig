@@ -427,6 +427,25 @@ pub const Module = struct {
         return .absent;
     }
 
+    /// Ordinal counterpart of `getExportOrForward`: slot `ordinal` of the
+    /// function table, where the ordinal is the PE ordinal (export
+    /// directory `Base` + table index), as `GetProcAddress` and PE import
+    /// thunks carry it. A slot holding 0 names no export.
+    pub fn getExportByOrdinalOrForward(self: *Module, ordinal: u32) union(enum) { addr: usize, forward: []const u8, absent: void } {
+        const export_dir = self.parser.getNtHeaders().OptionalHeader
+            .DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_EXPORT];
+        var forwarder: ?[]const u8 = null;
+        if (findExportRvaByOrdinalInImage(
+            self.mapped_memory,
+            export_dir.VirtualAddress,
+            export_dir.Size,
+            ordinal,
+            &forwarder,
+        )) |func_rva| return .{ .addr = self.image_base + func_rva };
+        if (forwarder) |fwd| return .{ .forward = fwd };
+        return .absent;
+    }
+
     /// RVA the resource directory lives at, or 0 when the image declares none.
     fn resourceDirRva(self: *Module) u32 {
         return self.parser.getNtHeaders().OptionalHeader
@@ -734,6 +753,33 @@ pub fn findExportInImage(image: []const u8, export_dir_rva: u32, export_dir_size
     return null;
 }
 
+/// Ordinal form of the named export walk: function-table slot for PE
+/// ordinal `ordinal` (Base + index). Same bounds, forwarder, and
+/// empty-slot rules as the named walk, so an ordinal-only export and a
+/// DLL.#n forwarder resolve the same way a named one does.
+pub fn findExportRvaByOrdinalInImage(image: []const u8, export_dir_rva: u32, export_dir_size: u32, ordinal: u32, forwarder_out: *?[]const u8) ?u32 {
+    if (export_dir_rva == 0) return null;
+    if (!inImage(image, export_dir_rva, @sizeOf(pe.IMAGE_EXPORT_DIRECTORY))) return null;
+    const dir_end = @as(u64, export_dir_rva) + export_dir_size;
+    if (dir_end > image.len) return null;
+    const export_dir = @as(*align(1) const pe.IMAGE_EXPORT_DIRECTORY, @ptrCast(&image[export_dir_rva]));
+    const funcs_rva = export_dir.AddressOfFunctions;
+    if (@as(u64, funcs_rva) + @as(u64, export_dir.NumberOfFunctions) * @sizeOf(u32) > image.len) return null;
+    const index: u64 = @as(u64, ordinal) -% export_dir.Base;
+    if (index >= export_dir.NumberOfFunctions) return null;
+    const funcs = @as([*]align(1) const u32, @ptrCast(&image[funcs_rva]));
+    const func_rva = funcs[@intCast(index)];
+    if (func_rva == 0) return null;
+    if (@as(u64, func_rva) >= export_dir_rva and @as(u64, func_rva) < dir_end) {
+        const forwarder = stringAtInImage(image, func_rva) orelse return null;
+        forwarder_out.* = forwarder;
+        log.warn("Forwarded export #{d} -> {s}", .{ ordinal, forwarder });
+        return null;
+    }
+    if (func_rva >= image.len) return null;
+    return func_rva;
+}
+
 // Tests
 
 const testing = @import("std").testing;
@@ -996,4 +1042,33 @@ test "getResourceByTypeName resolves a named type entry" {
     try testing.expectEqualStrings("ICONDATA", data);
     try testing.expectEqual(@as(?[]const u8, null), ti.mod.getResourceByTypeName(7, "OTHER"));
     try testing.expectEqual(@as(?[]const u8, null), ti.mod.getResourceByTypeName(8, "MYTYPE"));
+}
+
+test "findExportRvaByOrdinalInImage resolves Base-relative slots, holes, and forwarders" {
+    // Export dir at 0x100 (size 0x200 covers the forwarder string):
+    // Base=5, 4 functions: [code, hole(0), code, forwarder].
+    var image: [8192]u8 = @splat(0);
+    const dir_rva: u32 = 0x100;
+    const dir_size: u32 = 0x200;
+    const funcs_rva: u32 = 0x140;
+    const fwd_rva: u32 = 0x180;
+    std.mem.writeInt(u32, image[dir_rva + 0x10 ..][0..4], 5, .little); // Base
+    std.mem.writeInt(u32, image[dir_rva + 0x14 ..][0..4], 4, .little); // NumberOfFunctions
+    std.mem.writeInt(u32, image[dir_rva + 0x1C ..][0..4], funcs_rva, .little); // AddressOfFunctions
+    std.mem.writeInt(u32, image[funcs_rva..][0..4], 0x300, .little);
+    std.mem.writeInt(u32, image[funcs_rva + 4 ..][0..4], 0, .little); // hole
+    std.mem.writeInt(u32, image[funcs_rva + 8 ..][0..4], 0x310, .little);
+    std.mem.writeInt(u32, image[funcs_rva + 12 ..][0..4], fwd_rva, .little);
+    @memcpy(image[fwd_rva..][0..11], "OTHER.Func\x00");
+
+    var fwd: ?[]const u8 = null;
+    try testing.expectEqual(@as(?u32, 0x300), findExportRvaByOrdinalInImage(&image, dir_rva, dir_size, 5, &fwd));
+    try testing.expect(fwd == null);
+    try testing.expectEqual(@as(?u32, null), findExportRvaByOrdinalInImage(&image, dir_rva, dir_size, 6, &fwd)); // hole
+    try testing.expectEqual(@as(?u32, 0x310), findExportRvaByOrdinalInImage(&image, dir_rva, dir_size, 7, &fwd));
+    try testing.expectEqual(@as(?u32, null), findExportRvaByOrdinalInImage(&image, dir_rva, dir_size, 8, &fwd)); // forwarder
+    try testing.expectEqualStrings("OTHER.Func", fwd.?);
+    try testing.expectEqual(@as(?u32, null), findExportRvaByOrdinalInImage(&image, dir_rva, dir_size, 4, &fwd)); // below Base
+    try testing.expectEqual(@as(?u32, null), findExportRvaByOrdinalInImage(&image, dir_rva, dir_size, 9, &fwd)); // past end
+    try testing.expectEqual(@as(?u32, null), findExportRvaByOrdinalInImage(&image, dir_rva, dir_size, 0xFFFFFFFF, &fwd)); // wraps below Base
 }

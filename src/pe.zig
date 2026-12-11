@@ -508,6 +508,31 @@ pub fn guestStackReserve(reserve: u32) u32 {
     return @min(@max(reserve, minimum), maximum);
 }
 
+/// Guest heap bytes to reserve in the WASM combined buffer. Mirrors
+/// `guestStackReserve`: the header's `SizeOfHeapReserve` floored and capped,
+/// 0 (unfilled header) taking the floor. The floor is the 128 MiB the child
+/// spawn path already proved LINK.EXE needs (its default header asks for far
+/// less, so honouring the header alone at the floor would regress spawn);
+/// the cap is the 512 MiB the main path reserved unconditionally, kept as
+/// the ceiling paired with the 2 GiB WASM max so a forged reserve cannot
+/// crowd out the image. A PE asking for more than the cap still gets the
+/// cap: its header reserve is a hint the loader honours up to the address
+/// space, not a promise the combined buffer can always keep.
+pub fn guestHeapReserve(reserve: u32) u32 {
+    const minimum: u32 = 128 * 1024 * 1024;
+    const maximum: u32 = 512 * 1024 * 1024;
+    if (reserve == 0) return minimum;
+    return @min(@max(reserve, minimum), maximum);
+}
+
+test "guestHeapReserve honours the header between its floor and cap" {
+    // 0 and any small header take the proved floor, never below it.
+    try testing.expectEqual(@as(u32, 128 * 1024 * 1024), guestHeapReserve(0));
+    try testing.expectEqual(@as(u32, 128 * 1024 * 1024), guestHeapReserve(1024 * 1024));
+    try testing.expectEqual(@as(u32, 256 * 1024 * 1024), guestHeapReserve(256 * 1024 * 1024));
+    try testing.expectEqual(@as(u32, 512 * 1024 * 1024), guestHeapReserve(0xFFFFFFFF));
+}
+
 test "guestStackReserve honours the header between its floor and cap" {
     // 0 is an unfilled header, not a request for no stack.
     try testing.expectEqual(@as(u32, 64 * 1024), guestStackReserve(0));

@@ -79,7 +79,7 @@ The native entry point handles:
 
 **WASM** — [`src/wasm_main.zig`](../src/wasm_main.zig)
 
-The WASM entry point runs under a WASI runtime (e.g. wasmtime). It defaults to the software interpreter; `--jit` compiles blocks to WASM through the JIT host imports (`jit_compile`/`jit_call`), which only a host that provides them (such as zine-host) can execute. It allocates a combined memory buffer laid out as `[PE image] [stack (PE SizeOfStackReserve, 64KB-16MB)] [thunks (24 KB, THUNK_RESERVE_BYTES)] [heap (512 MB)]`, keeping thunks in a separate region beyond the PE's `SizeOfImage` so they don't overwrite import tables or data sections.
+The WASM entry point runs under a WASI runtime (e.g. wasmtime). It defaults to the software interpreter; `--jit` compiles blocks to WASM through the JIT host imports (`jit_compile`/`jit_call`), which only a host that provides them (such as zine-host) can execute. It allocates a combined memory buffer laid out as `[PE image] [stack (PE SizeOfStackReserve, 64KB-16MB)] [thunks (24 KB, THUNK_RESERVE_BYTES)] [heap (PE SizeOfHeapReserve, 128MB-512MB)]`, keeping thunks in a separate region beyond the PE's `SizeOfImage` so they don't overwrite import tables or data sections.
 
 ---
 
@@ -362,7 +362,7 @@ preferred_base
      ├──────────────────────┤
      │ Thunks (24 KB)       │ ← INT 0xFE stubs (CD FE + 4-byte ID), filled with 0xCC
      ├──────────────────────┤
-     │ Heap (512 MB)       │ ← Guest heap for VirtualAlloc, HeapAlloc, malloc, etc.
+     │ Heap (128-512 MB)   │ ← Guest heap for VirtualAlloc, HeapAlloc, malloc, etc.
      └──────────────────────┘
 ```
 

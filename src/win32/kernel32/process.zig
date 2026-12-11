@@ -407,7 +407,31 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
     }
 
     if (state.global_env) |genv| {
-        if (!is_ordinal) {
+        if (is_ordinal) {
+            // Ordinal lookup: builtins key exports by the same ordinal_N
+            // spelling import resolution uses; PE modules resolve through
+            // the registry ordinal walk (forwarder-aware).
+            const ord: u32 = @intCast(lpProcName_ptr);
+            var ord_buf: [32]u8 = undefined;
+            const ord_name = std.mem.print(&ord_buf, "ordinal_{d}", .{ord}) catch "ordinal_0";
+            if (lookupCachedProcAddress(hModule, ord_name)) |cached| return cached;
+            if (genv.builtins_by_handle.get(hModule)) |indexed| {
+                if (indexed.module.exports.get(ord_name)) |exp| {
+                    const loader_mod = @import("../../loader/loader.zig");
+                    const result = loader_mod.allocThunkForExport(exp, indexed.dll_name, ord_name);
+                    if (result != 0) cacheProcAddress(genv.allocator, hModule, ord_name, result);
+                    return result;
+                }
+            }
+            if (genv.registry.moduleForImageBase(hModule)) |mod| {
+                if (genv.registry.getExportByOrdinal(mod.name, ord)) |addr| {
+                    cacheProcAddress(genv.allocator, hModule, ord_name, addr);
+                    return addr;
+                }
+            }
+            return 0;
+        }
+        {
             const name = trace.c_span(lpProcName_ptr);
             if (lookupCachedProcAddress(hModule, name)) |cached| {
                 if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress('{s}') -> {x} (cached)\n", .{ name, cached });
@@ -438,22 +462,17 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
         const target_mod = genv.registry.moduleForImageBase(hModule);
 
         if (target_mod) |mod| {
-            if (is_ordinal) {
-                if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress(ordinal={d})\n", .{lpProcName_ptr});
-                return 0;
-            } else {
-                const name = trace.c_span(lpProcName_ptr);
-                if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress('{s}')\n", .{name});
-                // Follow a forwarded export to its target module: the
-                // registry walk is the one `resolveExport` shares.
-                if (genv.registry.getExport(mod.name, name)) |addr| {
-                    // Cache PE-module hits like builtin hits: the address is
-                    // stable for the module's lifetime, and an uncached
-                    // guest re-walks the export table on every call.
-                    cacheProcAddress(genv.allocator, hModule, name, addr);
-                    if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress -> {x}\n", .{addr});
-                    return addr;
-                }
+            const name = trace.c_span(lpProcName_ptr);
+            if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress('{s}')\n", .{name});
+            // Follow a forwarded export to its target module: the
+            // registry walk is the one `resolveExport` shares.
+            if (genv.registry.getExport(mod.name, name)) |addr| {
+                // Cache PE-module hits like builtin hits: the address is
+                // stable for the module's lifetime, and an uncached
+                // guest re-walks the export table on every call.
+                cacheProcAddress(genv.allocator, hModule, name, addr);
+                if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress -> {x}\n", .{addr});
+                return addr;
             }
         }
     }
