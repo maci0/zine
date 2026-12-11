@@ -48,6 +48,7 @@ comptime {
     // Core utility tests
     _ = @import("clispec.zig");
     _ = @import("config.zig");
+    _ = @import("trace.zig");
     _ = @import("runtime.zig");
     _ = @import("log.zig");
     _ = @import("path_utils.zig");
@@ -80,6 +81,7 @@ comptime {
     _ = @import("win32/msvcrt/string.zig");
     _ = @import("win32/msvcrt/misc.zig");
     _ = @import("win32/msvcrt/fmt.zig");
+    _ = @import("win32/msvcrt.zig");
     _ = @import("win32/msvcrt/time.zig");
     _ = @import("win32/msvcp60/strstream.zig");
     _ = @import("win32/ntdll/ntapi.zig");
