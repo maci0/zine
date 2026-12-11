@@ -384,9 +384,30 @@ test "parseStackMapping rejects [stack] appearing only in a pathname" {
 
 test "getStackBounds finds the host [stack] mapping" {
     var probe: u8 = 0;
-    const bounds = getStackBounds(@intFromPtr(&probe));
+    const probe_addr = @intFromPtr(&probe);
+    const bounds = getStackBounds(probe_addr);
+    // The fallback (frame-derived) result is also non-zero and ordered, so
+    // those two checks alone pass even when /proc parsing finds nothing.
+    // Pin what distinguishes the real mapping: stack_limit is the detected
+    // base minus the 8 MiB guest probe, and the probe address truncated to
+    // 32 bits lies inside [stack_limit, stack_base). On a host whose stack
+    // base fits the guest range this holds; a host with a >4 GiB frame
+    // address truncates, so only require the containment when it fits.
     try std.testing.expect(bounds.stack_base != 0);
     try std.testing.expect(bounds.stack_limit < bounds.stack_base);
+    try std.testing.expectEqual(@as(u32, @truncate(bounds.stack_base -% guest_stack_bytes)), bounds.stack_limit);
+    if (probe_addr <= std.math.maxInt(u32)) {
+        const probe32: u32 = @truncate(probe_addr);
+        try std.testing.expect(probe32 >= bounds.stack_limit);
+        try std.testing.expect(probe32 < bounds.stack_base);
+    }
+    // The frame-derived fallback must agree with the documented formula
+    // when findStackMapping finds nothing: feeding getStackBounds an
+    // address outside every mapping still returns the fallback, which is
+    // a deterministic function of the argument.
+    const fallback = getStackBounds(0x7fff8000);
+    try std.testing.expectEqual(@as(u32, @truncate((0x7fff8000 +% 0x100000) & 0xFFFFF000)), fallback.stack_base);
+    try std.testing.expectEqual(@as(u32, @truncate((0x7fff8000 -% 0x700000) & 0xFFFFF000)), fallback.stack_limit);
 }
 
 test "findStackMapping finds a [stack] line past the first chunk" {

@@ -1429,10 +1429,13 @@ test "lstrcmpiW folds case beyond ASCII" {
         try testing.expectEqual(@as(i32, 0), lstrcmpiW(@intFromPtr(&first_text), @intFromPtr(&second_text)));
     }
 
-    // Case folding must not make unrelated letters equal.
+    // Case folding must not make unrelated letters equal. Cyrillic small a
+    // (U+0430) folds to itself, above Latin 'a', so the order is +1 — pin
+    // the sign, not merely non-zero, or a reversed comparator passes.
     const cyrillic = [_:0]u16{0x0430};
     const latin = [_:0]u16{'a'};
-    try testing.expect(lstrcmpiW(@intFromPtr(&cyrillic), @intFromPtr(&latin)) != 0);
+    try testing.expectEqual(@as(i32, 1), lstrcmpiW(@intFromPtr(&cyrillic), @intFromPtr(&latin)));
+    try testing.expectEqual(@as(i32, -1), lstrcmpiW(@intFromPtr(&latin), @intFromPtr(&cyrillic)));
 }
 
 test "lstrcmpiA folds accented CP1252 bytes" {
@@ -1581,14 +1584,23 @@ test "CompareStringW folds I and dotless i together only in Turkish" {
 
     // Turkish treats I and dotless i as cases of one letter, so NORM_IGNORECASE
     // folds them together; the Unicode default mapping keeps them apart.
+    // Pin the direction, not merely "not equal": != 2 also holds for the
+    // reversed order, so a comparator that swapped its operands would
+    // pass. In the default mapping plain I folds to 'i' (0x69) while
+    // dotless i stays 0x131, so "IZIR" sorts before "IZ<dotless>R". In
+    // Turkish, plain I folds to dotless i (0x131) and dotted I (0x130)
+    // folds to 'i', so the dotted spelling sorts before the dotless one
+    // and plain I sorts after dotted I.
     try testing.expectEqual(@as(i32, 2), CompareStringW(LANG_TR, NORM_IGNORECASE, p, -1, l, -1));
-    try testing.expect(CompareStringW(default_lcid, NORM_IGNORECASE, p, -1, l, -1) != 2);
+    try testing.expectEqual(@as(i32, 1), CompareStringW(default_lcid, NORM_IGNORECASE, p, -1, l, -1));
+    try testing.expectEqual(@as(i32, 3), CompareStringW(default_lcid, NORM_IGNORECASE, l, -1, p, -1));
 
     // Turkish equally folds a dotted I onto a plain i, and still tells a
     // dotted I apart from a dotless one: they are different letters.
     try testing.expectEqual(@as(i32, 2), CompareStringW(LANG_TR, NORM_IGNORECASE, d, -1, lo, -1));
-    try testing.expect(CompareStringW(LANG_TR, NORM_IGNORECASE, d, -1, l, -1) != 2);
-    try testing.expect(CompareStringW(LANG_TR, NORM_IGNORECASE, p, -1, d, -1) != 2);
+    try testing.expectEqual(@as(i32, 1), CompareStringW(LANG_TR, NORM_IGNORECASE, d, -1, l, -1));
+    try testing.expectEqual(@as(i32, 3), CompareStringW(LANG_TR, NORM_IGNORECASE, p, -1, d, -1));
+    try testing.expectEqual(@as(i32, 2), CompareStringW(LANG_TR, NORM_IGNORECASE, lo, -1, d, -1));
 }
 
 test "CompareStringA compares the counted span, embedded NUL included" {
@@ -1598,7 +1610,10 @@ test "CompareStringA compares the counted span, embedded NUL included" {
     var c_str = [_:0]u8{ 'a', 0, 'c' };
     const bp = @intFromPtr(&b_str);
     const cp = @intFromPtr(&c_str);
-    try testing.expect(CompareStringA(default_lcid, 0, bp, 3, cp, 3) != 2);
+    // 'b' (0x62) < 'c' (0x63) at the third counted byte, so the order is 1,
+    // not merely "not equal" (which the reversed 3 would also satisfy).
+    try testing.expectEqual(@as(i32, 1), CompareStringA(default_lcid, 0, bp, 3, cp, 3));
+    try testing.expectEqual(@as(i32, 3), CompareStringA(default_lcid, 0, cp, 3, bp, 3));
     try testing.expectEqual(@as(i32, 2), CompareStringA(default_lcid, 0, bp, 3, bp, 3));
     // A counted prefix still compares as that prefix.
     try testing.expectEqual(@as(i32, 2), CompareStringA(default_lcid, 0, bp, 1, cp, 1));
@@ -1644,20 +1659,34 @@ test "GetLocaleInfoW returns the same locale data as GetLocaleInfoA" {
     var narrow: [64]u8 = undefined;
     var wide: [64]u16 = undefined;
 
-    inline for (.{ LCType_ILANGUAGE, LCType_SDECIMAL, LCType_IDEFAULTANSICODEPAGE }) |lc| {
-        const n = GetLocaleInfoA(0, lc, @intFromPtr(&narrow), @intCast(narrow.len));
-        try testing.expect(n > 0);
-        const w = GetLocaleInfoW(0, lc, @intFromPtr(&wide), @intCast(wide.len));
+    // Pin the count, not merely > 0: the Win32 contract includes the NUL,
+    // so "0409" reports 5 and "." reports 2. A regression that dropped the
+    // terminator (or counted it twice) kept n > 0 and n == w while handing
+    // the guest a wrong buffer size. The table at the end pins the strings.
+    const expected = [_]struct { lc: u32, text: []const u8 }{
+        .{ .lc = LCType_ILANGUAGE, .text = "0409" },
+        .{ .lc = LCType_SDECIMAL, .text = "." },
+        .{ .lc = LCType_IDEFAULTANSICODEPAGE, .text = "1252" },
+    };
+    inline for (expected) |case| {
+        const n = GetLocaleInfoA(0, case.lc, @intFromPtr(&narrow), @intCast(narrow.len));
+        try testing.expectEqual(@as(i32, @intCast(case.text.len + 1)), n);
+        const w = GetLocaleInfoW(0, case.lc, @intFromPtr(&wide), @intCast(wide.len));
         try testing.expectEqual(n, w);
         const narrow_text = std.mem.sliceTo(narrow[0..@intCast(n - 1)], 0);
         const wide_text = std.mem.sliceTo(wide[0..@intCast(w - 1)], 0);
+        try testing.expectEqualStrings(case.text, narrow_text);
+        try testing.expectEqual(case.text.len, wide_text.len);
         for (wide_text, narrow_text) |wc, nc| try testing.expectEqual(nc, @as(u16, wc));
+        try testing.expectEqual(@as(u8, 0), narrow[@intCast(n - 1)]);
+        try testing.expectEqual(@as(u16, 0), wide[@intCast(w - 1)]);
     }
 
     // A language identifier is not a code page number: the wide call used to
     // answer "1252" for every query.
     try testing.expectEqualStrings("0409", localeInfoValue(LCType_ILANGUAGE) orelse return error.TestUnexpectedResult);
     try testing.expectEqualStrings("1252", localeInfoValue(LCType_IDEFAULTANSICODEPAGE) orelse return error.TestUnexpectedResult);
+    try testing.expectEqualStrings(".", localeInfoValue(LCType_SDECIMAL) orelse return error.TestUnexpectedResult);
 }
 
 test "WideCharToMultiByte joins a surrogate pair into one default character" {

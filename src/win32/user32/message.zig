@@ -2282,20 +2282,24 @@ test "fresh DateTimePicker state shows today's date, not a fixed epoch" {
 }
 
 test "every dispatched MSG carries the tick count GetMessageTime reports" {
-    // A zero time field makes the guest's age arithmetic read as "posted at
-    // boot". The stamps come from one helper, so a message delivered now and
-    // GetMessageTime() now differ by a sampling gap, not by the whole uptime.
+    // Freeze the monotonic clock: the previous form sampled the host clock
+    // three times and allowed 1000ms of gap, which passes for a stamp off
+    // by up to a second and can flake under load. With a virtual clock the
+    // stamp and GetMessageTime are the same reading, exactly.
+    var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
     var msg: user32.MSG = std.mem.zeroes(user32.MSG);
     msg.hwnd = 1;
     msg.message = w32.WM_NULL;
     msg.time = user32.msgTime();
     const before = @as(u32, @bitCast(GetMessageTime()));
     try testing.expect(msg.time != 0);
-    // The host clock is monotonic, so a later reading is never behind the
-    // stamp, and both stay inside one 32-bit wrap window.
+    try testing.expectEqual(before, msg.time);
+    try testing.expect(runtime.advanceVirtualClock(7 * std.time.ns_per_ms));
     const after = @as(u32, @bitCast(GetMessageTime()));
-    try testing.expect(after - msg.time < 1000);
-    try testing.expect(after - before < 1000);
+    try testing.expectEqual(@as(u32, @truncate(before +% 7)), after);
+    try testing.expectEqual(@as(u32, @truncate(msg.time +% 7)), after);
 }
 
 test "PostMessageA and PostQuitMessage stamp the queued MSG, not just the helper" {
@@ -2303,6 +2307,11 @@ test "PostMessageA and PostQuitMessage stamp the queued MSG, not just the helper
     // GetMessageTime(), so it holds whatever msgTime returns. These two go
     // through the ring buffer, where a producer that left .time at its zero
     // default would pass that test and hand the guest a zero age.
+    // Frozen virtual clock so the stamp equals GetMessageTime exactly,
+    // not merely within a 1000ms sampling window.
+    var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
     const saved_head = user32.pending_messages_head;
     const saved_tail = user32.pending_messages_tail;
     defer {
@@ -2320,14 +2329,15 @@ test "PostMessageA and PostQuitMessage stamp the queued MSG, not just the helper
     try testing.expectEqual(@as(usize, 0x1234), @as(usize, posted.hwnd));
     try testing.expectEqual(@as(usize, 0xAAAA), @as(usize, posted.wParam));
     try testing.expect(posted.time != 0);
-    try testing.expect(@as(u32, @bitCast(GetMessageTime())) -% posted.time < 1000);
+    try testing.expectEqual(@as(u32, @bitCast(GetMessageTime())), posted.time);
 
     const quit_slot = user32.pending_messages_head;
     PostQuitMessage(3);
     const quit = user32.pending_messages[quit_slot];
     try testing.expectEqual(w32.WM_QUIT, quit.message);
     try testing.expect(quit.time != 0);
-    try testing.expect(@as(u32, @bitCast(GetMessageTime())) -% quit.time < 1000);
+    try testing.expectEqual(@as(u32, @bitCast(GetMessageTime())), quit.time);
+    try testing.expectEqual(posted.time, quit.time);
 }
 
 test "a stored date keeps the weekday its calendar gives, not the caller's" {

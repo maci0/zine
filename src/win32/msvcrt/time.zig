@@ -910,7 +910,20 @@ test "gmtime matches localtime fields and uses a separate buffer" {
     const l = localtime(&t);
     try testing.expectEqual(g.tm_year, l.tm_year);
     try testing.expectEqual(g.tm_mday, l.tm_mday);
+    // The two results live in separate static buffers: a guest holding a
+    // gmtime pointer across a localtime call must not see it clobbered.
+    // Pointer inequality alone is weak (two calls could return distinct
+    // scratch that still alias contents), so also pin that g still holds
+    // the UTC breakdown after localtime ran, field by field.
     try testing.expect(g != l);
+    try testing.expectEqual(@as(i32, 124), g.tm_year);
+    try testing.expectEqual(@as(i32, 29), g.tm_mday);
+    try testing.expectEqual(@as(i32, 23), g.tm_hour);
+    // And the reverse: a later gmtime must not clobber the localtime result.
+    const g2 = gmtime(&t);
+    try testing.expectEqual(@intFromPtr(g), @intFromPtr(g2));
+    try testing.expectEqual(@as(i32, 124), l.tm_year);
+    try testing.expectEqual(@as(i32, 29), l.tm_mday);
 }
 
 test "difftime is an absolute difference with no DST adjustment" {
