@@ -105,7 +105,8 @@
             block25();
             block26();
             block27();
-            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets';
+            block28();
+            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
         }
@@ -1069,6 +1070,74 @@
                     'Interactive targets must be at least 24px, got ' + r.width + 'x' + r.height + ' for "' + (el.textContent || el.getAttribute('aria-label')) + '"');
             }
             document.getElementById('controls-container').remove();
+        }
+
+        // Spinbutton range, menu checked rebuild, maximize state, font errors
+        function block28() {
+            // (a) A guest range update must reach the spinbutton's
+            // aria-valuemin/max, and the keys must clamp to it (4.1.2).
+            receive({type: 'show_controls', cx: 320, cy: 220, items: [
+                {id: 410, class: 'Static', x: 0, y: 0, cx: 80, cy: 14, style: 0, text: 'Count:'},
+                {id: 411, class: 'msctls_updown32', x: 84, y: 0, cx: 16, cy: 14, style: 0, text: ''}]});
+            receive({type: 'update_control_range', id: 411, min: 5, max: 9});
+            receive({type: 'update_control_value', id: 411, value: 9});
+            const spin = document.querySelector('#controls-container [role="spinbutton"]');
+            assert(spin.getAttribute('aria-valuemin') === '5' && spin.getAttribute('aria-valuemax') === '9',
+                'Update_control_range must set spinbutton valuemin/max, got "' + spin.getAttribute('aria-valuemin') + '"/"' + spin.getAttribute('aria-valuemax') + '"');
+            spin.focus();
+            spin.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true}));
+            assert(spin.getAttribute('aria-valuenow') === '9',
+                'Spinbutton must clamp ArrowUp at valuemax, got "' + spin.getAttribute('aria-valuenow') + '"');
+            spin.dispatchEvent(new KeyboardEvent('keydown', {key: 'End', bubbles: true}));
+            assert(spin.getAttribute('aria-valuenow') === '9',
+                'Spinbutton End must go to valuemax, got "' + spin.getAttribute('aria-valuenow') + '"');
+            spin.dispatchEvent(new KeyboardEvent('keydown', {key: 'Home', bubbles: true}));
+            assert(spin.getAttribute('aria-valuenow') === '5',
+                'Spinbutton Home must go to valuemin, got "' + spin.getAttribute('aria-valuenow') + '"');
+            document.getElementById('controls-container').remove();
+
+            // (c) The maximize caption button must expose pressed state
+            // alongside its label flip (4.1.2). The harness stub mirrors
+            // index.html by hand, so seed the same initial state here.
+            const maxBtn = document.getElementById('maximize-button');
+            maxBtn.setAttribute('aria-label', 'Maximize');
+            maxBtn.setAttribute('aria-expanded', 'false');
+            maxBtn.setAttribute('aria-pressed', 'false');
+            assert(document.getElementById('maximize-button').getAttribute('aria-pressed') === 'false',
+                'Maximize button must start aria-pressed=false');
+            maximizeWindow();
+            assert(document.getElementById('maximize-button').getAttribute('aria-pressed') === 'true' &&
+                    document.getElementById('maximize-button').getAttribute('aria-label') === 'Restore',
+                'Maximized button must be pressed with Restore label, got pressed="' + document.getElementById('maximize-button').getAttribute('aria-pressed') + '" label="' + document.getElementById('maximize-button').getAttribute('aria-label') + '"');
+            maximizeWindow();
+
+            // (d) Font listbox arrows must move aria-selected with the
+            // active descendant, not leave the old row announced (4.1.2).
+            receive({type: 'open_font_dialog', face: 'Arial', size: 12, bold: false, italic: false});
+            const fontList = document.querySelector('#dialog-content [aria-label="Font"]');
+            fontList.focus();
+            fontList.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+            const activeId = fontList.getAttribute('aria-activedescendant');
+            const activeRow = activeId ? document.getElementById(activeId) : null;
+            assert(activeRow && activeRow.getAttribute('aria-selected') === 'true' &&
+                    activeRow.textContent === 'Arial Black',
+                'ArrowDown must move aria-selected=true to the active row, got "' + (activeRow && activeRow.textContent) + '"/"' + (activeRow && activeRow.getAttribute('aria-selected')) + '"');
+            assert(document.getElementById('fontdlg-font-Arial').getAttribute('aria-selected') === 'false',
+                'Previous font row must lose aria-selected on arrow navigation');
+
+            // (e) Font style field: a bad name reverts with a named,
+            // announced error (3.3.1, 4.1.3) instead of silently snapping back.
+            const styleInput = document.getElementById('fontdlg-style-input');
+            const fontError = document.getElementById('font-error');
+            assert(styleInput.getAttribute('aria-describedby') === 'font-error',
+                'Style input must point at the font error region');
+            styleInput.value = 'Cosmic';
+            styleInput.dispatchEvent(new Event('change'));
+            assert(document.activeElement === styleInput &&
+                    fontError.style.display === 'block' && fontError.textContent.includes('Regular') &&
+                    styleInput.getAttribute('aria-invalid') === 'true',
+                'Bad style name must announce the restored style, got display="' + fontError.style.display + '" text="' + fontError.textContent + '" invalid="' + styleInput.getAttribute('aria-invalid') + '"');
+            closeDialog();
         }
     </script>
 </body>

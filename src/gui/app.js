@@ -691,8 +691,10 @@ function updateMaximizeButton() {
     }
     btn.setAttribute('aria-label', isMaximized ? 'Restore' : 'Maximize');
     // aria-expanded is what a screen reader offers for the state change;
-    // the label flip alone reads as two different buttons.
+    // the label flip alone reads as two different buttons. pressed is the
+    // same state said the toggle-button way; keep both in step.
     btn.setAttribute('aria-expanded', isMaximized ? 'true' : 'false');
+    btn.setAttribute('aria-pressed', isMaximized ? 'true' : 'false');
 }
 function maximizeWindow() {
     if (isMaximized) {
@@ -980,7 +982,16 @@ function makeListboxKey(listEl, onPick) {
         }
         const next = rows[at];
         listEl.setAttribute('aria-activedescendant', next.id);
-        rows.forEach(el => el.classList.toggle('selected', el === next));
+        // Selection must move with the active descendant: the file list
+        // keeps aria-selected on the neighbour row while painting the
+        // highlight on the new one, so a reader hears one row selected
+        // and the eye sees another (WCAG 4.1.2). Font lists pass every
+        // row through selectListItem on pick and stay in step.
+        rows.forEach(el => {
+            const on = el === next;
+            el.classList.toggle('selected', on);
+            if (el.hasAttribute('aria-selected')) el.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
         next.scrollIntoView({block: 'nearest'});
     };
 }
@@ -1391,10 +1402,15 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
                 e.key !== 'Home' && e.key !== 'End') return;
             e.preventDefault();
             e.stopPropagation();
+            // Bounds follow aria-valuemin/max: a guest range update rewrites
+            // them on this element, so the keys clamp where the reader says.
+            const lo = parseInt(spinEl.getAttribute('aria-valuemin'), 10) || 0;
+            const hiRaw = parseInt(spinEl.getAttribute('aria-valuemax'), 10);
+            const hi = isNaN(hiRaw) ? 100 : hiRaw;
             const step = e.key === 'PageUp' ? 10 : e.key === 'PageDown' ? -10 : 1;
-            if (e.key === 'Home') spinVal = 0;
-            else if (e.key === 'End') spinVal = 100;
-            else spinVal = Math.max(0, Math.min(100, spinVal + (e.key === 'ArrowDown' || e.key === 'PageDown' ? -step : step)));
+            if (e.key === 'Home') spinVal = lo;
+            else if (e.key === 'End') spinVal = hi;
+            else spinVal = Math.max(lo, Math.min(hi, spinVal + (e.key === 'ArrowDown' || e.key === 'PageDown' ? -step : step)));
             spinEl.textContent = String(spinVal);
             spinEl.setAttribute('aria-valuenow', String(spinVal));
             spinEl.setAttribute('aria-valuetext', String(spinVal));
@@ -1942,6 +1958,11 @@ function connect() {
                         }
                         const spinEl = el.querySelector('.win2k-updown-val');
                         if (spinEl) {
+                            // The guest range is the spinbutton's range too:
+                            // valuetext alone left the reader announcing a
+                            // 0..100 scale after SendMessage(UDM_SETRANGE).
+                            spinEl.setAttribute('aria-valuemin', String(st.min));
+                            spinEl.setAttribute('aria-valuemax', String(st.max));
                             spinEl.textContent = String(st.value);
                             spinEl.setAttribute('aria-valuenow', String(st.value));
                             spinEl.setAttribute('aria-valuetext', String(st.value));

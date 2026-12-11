@@ -367,17 +367,18 @@ function openFontDialog(msg) {
     }
     const fontErrorEl = div({class: 'dlg-error', id: 'font-error', role: 'alert', style: 'display:none;'}, '');
     const fontInput = input({type: 'text', class: 'win2k-edit', id: 'fontdlg-font-input', value: selFont, 'aria-describedby': 'font-error', 'aria-invalid': 'false', style: 'width:160px; min-height:24px;'});
-    const styleInput = input({type: 'text', class: 'win2k-edit', id: 'fontdlg-style-input', value: styles[getStyleIdx()], style: 'width:100px; min-height:24px;'});
+    const styleInput = input({type: 'text', class: 'win2k-edit', id: 'fontdlg-style-input', value: styles[getStyleIdx()], 'aria-describedby': 'font-error', 'aria-invalid': 'false', style: 'width:100px; min-height:24px;'});
     const sizeInput = input({type: 'text', class: 'win2k-edit', id: 'fontdlg-size-input', value: String(selSize), inputmode: 'numeric', 'aria-describedby': 'font-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
     function showFontError(text, el) {
         fontErrorEl.textContent = text;
         fontErrorEl.style.display = 'block';
-        [fontInput, sizeInput].forEach(x => x.setAttribute('aria-invalid', x === el ? 'true' : 'false'));
+        [fontInput, styleInput, sizeInput].forEach(x => x.setAttribute('aria-invalid', x === el ? 'true' : 'false'));
         el.focus();
     }
     function hideFontError() {
         fontErrorEl.style.display = 'none';
         fontInput.setAttribute('aria-invalid', 'false');
+        styleInput.setAttribute('aria-invalid', 'false');
         sizeInput.setAttribute('aria-invalid', 'false');
     }
     const previewEl = div({class: 'fontdlg-preview', style: 'min-height:60px;'}, 'AaBbYyZz');
@@ -488,15 +489,23 @@ function openFontDialog(msg) {
         updatePreview();
     });
     // The style box accepts the same four names the list offers;
-    // an unknown name reverts to the selection it came from.
+    // an unknown name reverts, and says so in the shared error
+    // region (WCAG 3.3.1, 4.1.3) instead of silently snapping back
+    // the way the font and size boxes used to.
     styleInput.addEventListener('change', () => {
         const i = styles.indexOf(styleInput.value.trim());
-        if (i < 0) { styleInput.value = styles[getStyleIdx()]; return; }
+        if (i < 0) {
+            styleInput.value = styles[getStyleIdx()];
+            showFontError('Choose a style: ' + styles.join(', ') + '. Restored ' + styles[getStyleIdx()] + '.', styleInput);
+            return;
+        }
+        hideFontError();
         selBold = (i === 2 || i === 3);
         selItalic = (i === 1 || i === 3);
         selectListItem(styleListEl, styles[i]);
         updatePreview();
     });
+    styleInput.addEventListener('input', hideFontError);
     function onOK() {
         // Re-read the typed boxes: Enter on OK does not fire
         // 'change' first, so the selection variables alone
@@ -515,10 +524,12 @@ function openFontDialog(msg) {
         selSize = n;
         hideFontError();
         const si = styles.indexOf(styleInput.value.trim());
-        if (si >= 0) {
-            selBold = (si === 2 || si === 3);
-            selItalic = (si === 1 || si === 3);
+        if (si < 0) {
+            showFontError('Choose a style: ' + styles.join(', ') + '.', styleInput);
+            return;
         }
+        selBold = (si === 2 || si === 3);
+        selItalic = (si === 1 || si === 3);
         if (!ws || ws.readyState !== WebSocket.OPEN) {
             reportDisconnected('The font was not chosen.');
             return;
