@@ -160,8 +160,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
 
     // Disable AV suppression once the message loop is idle (init complete)
     const k32_err = @import("../kernel32/error.zig");
-    if (k32_err.suppress_access_violations) {
-        k32_err.suppress_access_violations = false;
+    if (k32_err.clearAccessViolationSuppression()) {
         // Trigger a repaint now that initialization is complete
         user32.setNeedsPaint(true);
     }

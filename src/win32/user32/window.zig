@@ -372,7 +372,7 @@ fn createWindowExInternal(
             user32.setMainFormCreated(true);
             // Suppress access violations during Delphi form initialization.
             const k32_err = @import("../kernel32/error.zig");
-            k32_err.suppress_access_violations = true;
+            k32_err.suppressAccessViolations(true);
             // Show the main form on the web UI immediately
             if (user32.getCurrentClientWidth() > 0 and user32.getCurrentClientHeight() > 0) {
                 renderer.setResolution(
