@@ -178,3 +178,61 @@ test "mat4x4Multiply: reassociation-sensitive dot keeps scalar order" {
     const got = mat4x4Multiply(a, b);
     try expectBitsEqual(@as(f32, 1), got[0]);
 }
+
+test "mat4x4Multiply: every lane rejects pairwise reassociation and fused terms" {
+    // Deterministic discriminators in every output lane. The random test
+    // above catches a wholesale fault statistically, and the reassociation
+    // test pins lane (0,0) only; here every lane carries a pattern whose
+    // scalar result differs from a pairwise reduction and from a fused
+    // multiply-add at each term position, so a fault confined to one lane
+    // or one term fails here by construction, not by sampling luck.
+    // Pairwise: products 1e20, 1, -1e20, 1 give 1 scalar, 0 pairwise.
+    const pair_a: [16]f32 = .{
+        1e20, 1, 1e20, 1,
+        1e20, 1, 1e20, 1,
+        1e20, 1, 1e20, 1,
+        1e20, 1, 1e20, 1,
+    };
+    const pair_b: [16]f32 = .{
+        1,  1,  1,  1,
+        1,  1,  1,  1,
+        -1, -1, -1, -1,
+        1,  1,  1,  1,
+    };
+    // FMA at term k: p0 rounds the low bits of (1+2^-12)^2 away, so the
+    // unfused sum with -(1+2^-11) is exactly +0; fusing term k keeps the
+    // 2^-24 residue (0x3380_0000). One matrix per k = 1, 2, 3.
+    const e: f32 = 0x1p-12;
+    const op: f32 = 1 + e;
+    const neg: f32 = -(1 + 2 * e);
+    const fma_cases = [_]struct { a_row: [4]f32, b_col: [4]f32 }{
+        .{ .a_row = .{ neg, op, 0, 0 }, .b_col = .{ 1, op, 0, 0 } },
+        .{ .a_row = .{ neg, 0, op, 0 }, .b_col = .{ 1, 0, op, 0 } },
+        .{ .a_row = .{ 0, 0, neg, op }, .b_col = .{ 0, 0, 1, op } },
+    };
+
+    {
+        const got = mat4x4Multiply(pair_a, pair_b);
+        const want = mat4x4MultiplyScalar(pair_a, pair_b);
+        for (got, want) |g, w| try expectBitsEqual(w, g);
+        for (got) |g| try expectBitsEqual(@as(f32, 1), g);
+    }
+    for (fma_cases) |c| {
+        const a: [16]f32 = .{
+            c.a_row[0], c.a_row[1], c.a_row[2], c.a_row[3],
+            c.a_row[0], c.a_row[1], c.a_row[2], c.a_row[3],
+            c.a_row[0], c.a_row[1], c.a_row[2], c.a_row[3],
+            c.a_row[0], c.a_row[1], c.a_row[2], c.a_row[3],
+        };
+        const b: [16]f32 = .{
+            c.b_col[0], c.b_col[0], c.b_col[0], c.b_col[0],
+            c.b_col[1], c.b_col[1], c.b_col[1], c.b_col[1],
+            c.b_col[2], c.b_col[2], c.b_col[2], c.b_col[2],
+            c.b_col[3], c.b_col[3], c.b_col[3], c.b_col[3],
+        };
+        const got = mat4x4Multiply(a, b);
+        const want = mat4x4MultiplyScalar(a, b);
+        for (got, want) |g, w| try expectBitsEqual(w, g);
+        for (got) |g| try expectBitsEqual(@as(f32, 0), g);
+    }
+}

@@ -426,3 +426,52 @@ test "transformVec4: reassociation-sensitive dot keeps scalar order" {
     const got = transformVec4(m, .{ 1e20, 1, 1e20, 1 });
     try expectBitsEqual(@as(f32, 1), got[0]);
 }
+
+test "transformVec4: every lane rejects pairwise reassociation and fused terms" {
+    // Deterministic discriminators in every lane, mirroring
+    // mat4x4Multiply's: the random test catches a wholesale fault
+    // statistically and the reassociation test pins lane 0 only; here
+    // each column carries a pattern whose scalar result differs from a
+    // pairwise reduction and from a fused multiply-add at each term
+    // position. Lane c dot = sum_k v[k] * m[k*4 + c].
+    const e: f32 = 0x1p-12;
+    const op: f32 = 1 + e;
+    const neg: f32 = -(1 + 2 * e);
+
+    // Pairwise: m columns all [1, 1, -1, 1], v = [1e20, 1, 1e20, 1]:
+    // products 1e20, 1, -1e20, 1 give 1 scalar, 0 pairwise, in all lanes.
+    {
+        const m: [16]f32 = .{
+            1,  1,  1,  1,
+            1,  1,  1,  1,
+            -1, -1, -1, -1,
+            1,  1,  1,  1,
+        };
+        const v: [4]f32 = .{ 1e20, 1, 1e20, 1 };
+        const got = transformVec4(m, v);
+        const want = transformVec4Scalar(m, v);
+        inline for (0..4) |i| try expectBitsEqual(want[i], got[i]);
+        inline for (0..4) |i| try expectBitsEqual(@as(f32, 1), got[i]);
+    }
+
+    // FMA at term k: one (v, m-column) pair per k = 1, 2, 3, repeated in
+    // every column. Unfused sum is exactly +0; fusing term k leaves the
+    // 2^-24 residue (0x3380_0000).
+    const fma_cases = [_]struct { v: [4]f32, col: [4]f32 }{
+        .{ .v = .{ neg, op, 0, 0 }, .col = .{ 1, op, 0, 0 } },
+        .{ .v = .{ neg, 0, op, 0 }, .col = .{ 1, 0, op, 0 } },
+        .{ .v = .{ 0, 0, neg, op }, .col = .{ 0, 0, 1, op } },
+    };
+    for (fma_cases) |c| {
+        const m: [16]f32 = .{
+            c.col[0], c.col[0], c.col[0], c.col[0],
+            c.col[1], c.col[1], c.col[1], c.col[1],
+            c.col[2], c.col[2], c.col[2], c.col[2],
+            c.col[3], c.col[3], c.col[3], c.col[3],
+        };
+        const got = transformVec4(m, c.v);
+        const want = transformVec4Scalar(m, c.v);
+        inline for (0..4) |i| try expectBitsEqual(want[i], got[i]);
+        inline for (0..4) |i| try expectBitsEqual(@as(f32, 0), got[i]);
+    }
+}
