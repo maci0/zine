@@ -262,12 +262,19 @@ pub fn raw_alloc(size: usize) ?*anyopaque {
 /// before it starts, escaping the guest/host boundary. Case-insensitive,
 /// like every Windows env lookup, so a differently-cased spelling in either
 /// the host block or the guest override table is dropped too.
+///
+/// The filter is the `LD_`/`DYLD_` prefix, not a name list. An exact list
+/// silently misses the loader knobs it did not name — `LD_PROFILE` and
+/// `LD_USE_LD_SO` load a library, `LD_ORIGIN_PATH` feeds `$ORIGIN`
+/// expansion, `GCONV_PATH` (not an `LD_` name; `LD_DEBUG_OUTPUT` covers
+/// the write side) — and a future loader variable would inherit the wide
+/// grant until someone remembered to add it. The child is a fresh zine,
+/// so no `LD_`/`DYLD_` name is its guest's to set; the same reasoning
+/// already filters the child env by the `ZINE_` prefix.
 pub fn isHostLoaderVar(key: []const u8) bool {
-    const names = [_][]const u8{ "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG", "LD_DEBUG_OUTPUT", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH" };
-    for (names) |n| {
-        if (std.ascii.eqlIgnoreCase(key, n)) return true;
-    }
-    return false;
+    return std.ascii.startsWithIgnoreCase(key, "LD_") or
+        std.ascii.startsWithIgnoreCase(key, "DYLD_") or
+        std.ascii.eqlIgnoreCase(key, "GCONV_PATH");
 }
 
 test "isHostLoaderVar drops loader names case-insensitively" {
@@ -275,9 +282,17 @@ test "isHostLoaderVar drops loader names case-insensitively" {
     try std.testing.expect(isHostLoaderVar("ld_preload"));
     try std.testing.expect(isHostLoaderVar("DyLd_InSeRt_LiBrArIeS"));
     try std.testing.expect(isHostLoaderVar("LD_LIBRARY_PATH"));
-    try std.testing.expect(!isHostLoaderVar("LD_PRELOADX"));
+    // Unlisted loader knobs drop too: an exact-name list is how
+    // LD_PROFILE/LD_USE_LD_SO/DYLD_ROOT_PATH reach a child by default.
+    try std.testing.expect(isHostLoaderVar("LD_PROFILE"));
+    try std.testing.expect(isHostLoaderVar("LD_USE_LD_SO"));
+    try std.testing.expect(isHostLoaderVar("DYLD_ROOT_PATH"));
+    try std.testing.expect(isHostLoaderVar("DYLD_FALLBACK_FRAMEWORK_PATH"));
+    try std.testing.expect(isHostLoaderVar("GCONV_PATH"));
+    try std.testing.expect(!isHostLoaderVar("LD"));
     try std.testing.expect(!isHostLoaderVar("PATH"));
     try std.testing.expect(!isHostLoaderVar("ZINE_SEED"));
+    try std.testing.expect(!isHostLoaderVar("GCONV_PATHX"));
 }
 
 /// --- getenv result cache (shared by MSVCRT and KERNEL32) ---

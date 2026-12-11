@@ -1174,7 +1174,10 @@ pub fn CreateProcessA(
             var it = hm.iterator();
             while (it.next()) |entry| {
                 const key = entry.key_ptr.*;
-                if (std.mem.startsWith(u8, key, "ZINE_")) continue;
+                // Fold case like the guest-visible filter (getEnvValue):
+                // a differently-cased guest `ZINE_` name must not ride
+                // along to the child either.
+                if (std.ascii.startsWithIgnoreCase(key, "ZINE_")) continue;
                 if (shared_mod.isHostLoaderVar(key)) continue;
                 if (guestShadows(override_snapshot, key)) continue;
                 child_env.put(key, entry.value_ptr.*) catch |err| {
@@ -1184,7 +1187,7 @@ pub fn CreateProcessA(
             }
             for (override_snapshot) |v| {
                 if (v.deleted) continue;
-                if (std.mem.startsWith(u8, v.key, "ZINE_")) continue;
+                if (std.ascii.startsWithIgnoreCase(v.key, "ZINE_")) continue;
                 if (shared_mod.isHostLoaderVar(v.key)) continue;
                 child_env.put(v.key, v.val) catch |err| {
                     log.warn("CreateProcessA: dropping environment variable '{s}' for child: {}", .{ v.key, err });
