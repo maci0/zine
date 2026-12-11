@@ -1084,14 +1084,70 @@ static void restore_dialog_focus(void) {
     }
 }
 
+/* Host-dialog keys for the providers below (font/print/find/page-setup/
+   color): Enter runs the dialog's default button and Escape runs Cancel,
+   mirroring the web dialog's onkeydown trap and dismissDialog (WCAG
+   2.1.1). FLTK windows do neither on their own: Enter with no default
+   button, and the window close box, merely hide the window, so a keyboard
+   user in a native dialog could neither confirm from a text field nor
+   report a cancel -- the guest blocked in its modal read loop forever.
+   Enter in a multiline field still inserts the newline; Escape never
+   confirms a half-typed value. The guest dialog (ZineDialogWindow) runs
+   the same pair through its own handle(). */
+static Fl_Button* g_host_default = nullptr;
+static Fl_Button* g_host_cancel = nullptr;
+static int host_dialog_key(int ev) {
+    if (ev == FL_KEYDOWN && Fl::event_key() == FL_Enter) {
+        Fl_Input* in = Fl::focus() ? dynamic_cast<Fl_Input*>(Fl::focus()) : nullptr;
+        if (in && in->type() == FL_MULTILINE_INPUT) return 0;
+        if (g_host_default && g_host_default->visible() && g_host_default->active()) {
+            g_host_default->do_callback();
+            return 1;
+        }
+        return 0;
+    }
+    if (ev == FL_KEYDOWN && Fl::event_key() == FL_Escape) {
+        if (g_host_cancel && g_host_cancel->visible() && g_host_cancel->active()) {
+            g_host_cancel->do_callback();
+            return 1;
+        }
+        return 0;
+    }
+    return 0;
+}
+class ZineHostWindow : public Fl_Window {
+public:
+    ZineHostWindow(int w, int h, const char* t) : Fl_Window(w, h, t) {}
+    int handle(int ev) override;
+};
+// Key function out of line: emitting this vtable in every TU is the
+// -Wweak-vtables error the C++ gate rejects.
+int ZineHostWindow::handle(int ev) {
+    if (host_dialog_key(ev)) return 1;
+    /* FL_CLOSE is the window close box (and Alt+F4): route it to
+       Cancel so the guest hears the dismissal instead of a window
+       that hides itself while the guest stays blocked (WCAG 2.1.1). */
+    if (ev == FL_CLOSE && g_host_cancel &&
+        g_host_cancel->visible() && g_host_cancel->active()) {
+        g_host_cancel->do_callback();
+        return 1;
+    }
+    return Fl_Window::handle(ev);
+}
+
 void fltk_open_color_dialog(unsigned initial) {
     static Fl_Window* cw = nullptr;
     save_dialog_focus();
     if (cw) { delete cw; cw = nullptr; }
-    cw = new Fl_Window(320, 220, "Choose Color");
+    g_host_default = nullptr;
+    g_host_cancel = nullptr;
+    cw = new ZineHostWindow(320, 220, "Choose Color");
     cw->color(sys_face());
     add_host_accent(cw);
     Fl_Color_Chooser* cc = new Fl_Color_Chooser(10, 10, 300, 160);
+    /* FLTK exposes the tooltip as the AT name; an unnamed chooser is
+       announced bare, with no word for what it picks (WCAG 4.1.2). */
+    cc->tooltip("Color");
     /* initial is 0x00RRGGBB */
     cc->rgb((initial >> 16) & 0xFF, (initial >> 8) & 0xFF, initial & 0xFF);
     Fl_Button* ok = new Fl_Button(150, 180, 70, 26, "OK");
@@ -1112,12 +1168,21 @@ void fltk_open_color_dialog(unsigned initial) {
         restore_dialog_focus();
     }, cc);
     cancel->callback([](Fl_Widget* w, void*) {
+        if (g_event_cb) g_event_cb(FLTK_EVT_COLOR_SEL, -1, 0);
         w->window()->hide();
         restore_dialog_focus();
     });
+    /* Enter confirms, Escape/close-box cancel (host_dialog_key above),
+       as the web chooser's OK default and dismissDialog twin do. */
+    g_host_default = ok;
+    g_host_cancel = cancel;
     cw->end();
     cw->set_modal();
     cw->show();
+    /* A modal that never takes focus leaves a keyboard user tabbing
+       through the window behind it (WCAG 2.4.3); land on the chooser,
+       the web twin's first control. */
+    cc->take_focus();
     Fl::check();
 }
 
@@ -1322,15 +1387,25 @@ static int dialog_handle_key(int ev) {
 class ZineDialogWindow : public Fl_Window {
 public:
     ZineDialogWindow(int w, int h, const char* t) : Fl_Window(w, h, t) {}
-    int handle(int ev) override {
-        if (dialog_handle_key(ev)) return 1;
-        return Fl_Window::handle(ev);
-    }
+    int handle(int ev) override;
 
     /* Out-of-line vtable anchor, as ZineWindow's: without a key function
        the isolated check-cxx object build emits the vtable in every TU. */
     ~ZineDialogWindow() override;
 };
+// Key function out of line, as ZineHostWindow above (-Wweak-vtables).
+int ZineDialogWindow::handle(int ev) {
+    if (dialog_handle_key(ev)) return 1;
+    // The close box is a dismissal too: report IDCANCEL like Escape
+    // instead of letting FLTK hide the window while the guest stays
+    // blocked (WCAG 2.1.1). The guest answers by closing the dialog,
+    // which fltk_close_dialog deletes and refocuses.
+    if (ev == FL_CLOSE) {
+        if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, 2, 0);
+        return 1;
+    }
+    return Fl_Window::handle(ev);
+}
 
 ZineDialogWindow::~ZineDialogWindow() = default;
 
@@ -1610,7 +1685,9 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
         if (nm && nm[0]) g_font_names->push_back(nm);
     }
 
-    fw = new Fl_Window(430, 300, "Choose Font");
+    g_host_default = nullptr;
+    g_host_cancel = nullptr;
+    fw = new ZineHostWindow(430, 300, "Choose Font");
     fw->color(sys_face());
     add_host_accent(fw);
     g_font_choice = new Fl_Choice(50, 25, 250, 25);
@@ -1660,6 +1737,9 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     era_button(cancel);
     ok->callback(font_ok_cb);
     cancel->callback(font_cancel_cb);
+    // Enter/Escape/close-box answer OK/Cancel (host_dialog_key), as the web twin's default button and dismissDialog do.
+    g_host_default = ok;
+    g_host_cancel = cancel;
     g_font_choice->callback(font_change_cb);
     g_font_size->callback(font_change_cb);
     g_font_bold->callback(font_change_cb);
@@ -1932,7 +2012,9 @@ void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_pa
     if (to_page < from_page) to_page = from_page;
     if (to_page > max_page) to_page = max_page;
 
-    pw = new Fl_Window(300, 168, "Print");
+    g_host_default = nullptr;
+    g_host_cancel = nullptr;
+    pw = new ZineHostWindow(300, 168, "Print");
     pw->color(sys_face());
     add_host_accent(pw);
     Fl_Box* range_label = new Fl_Box(FL_NO_BOX, 10, 12, 60, 25, "Pages:");
@@ -1975,6 +2057,9 @@ void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_pa
     era_button(cancel);
     ok->callback(print_ok_cb);
     cancel->callback(print_cancel_cb);
+    // Enter/Escape/close-box answer Print/Cancel (host_dialog_key), as the web twin's default button and dismissDialog do.
+    g_host_default = ok;
+    g_host_cancel = cancel;
 
     pw->end();
     pw->set_modal();
@@ -2050,7 +2135,9 @@ void fltk_open_find_dialog(const char* find_text, const char* replace_text, int 
     Fl_Window* fw = nullptr;
     const int W = 360;
     const int H = is_replace ? 208 : 148;
-    fw = new Fl_Window(W, H, is_replace ? "Replace" : "Find");
+    g_host_default = nullptr;
+    g_host_cancel = nullptr;
+    fw = new ZineHostWindow(W, H, is_replace ? "Replace" : "Find");
     fw->color(sys_face());
     add_host_accent(fw);
 
@@ -2107,6 +2194,9 @@ void fltk_open_find_dialog(const char* find_text, const char* replace_text, int 
         ra->callback(find_replace_all_cb);
         fn->callback(find_next_cb);
         cl->callback(find_close_cb);
+        // Enter finds next; Escape/close-box close (host_dialog_key), as the web twin's default Find Next button and dismissDialog do. Close is the cancel slot: it reports "close" to the guest.
+        g_host_default = fn;
+        g_host_cancel = cl;
     } else {
         Fl_Button* fn = new Fl_Button(210, by, 80, 26, "Find Next");
         era_button(fn);
@@ -2114,6 +2204,8 @@ void fltk_open_find_dialog(const char* find_text, const char* replace_text, int 
         era_button(cl);
         fn->callback(find_next_cb);
         cl->callback(find_close_cb);
+        g_host_default = fn;
+        g_host_cancel = cl;
     }
 
     fw->end();
@@ -2165,7 +2257,9 @@ void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int p
     static Fl_Window* pw = nullptr;
     save_dialog_focus();
     if (pw) { delete pw; pw = nullptr; }
-    pw = new Fl_Window(320, 228, "Page Setup");
+    g_host_default = nullptr;
+    g_host_cancel = nullptr;
+    pw = new ZineHostWindow(320, 228, "Page Setup");
     pw->color(sys_face());
     add_host_accent(pw);
 
@@ -2222,6 +2316,9 @@ void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int p
     era_button(cancel);
     ok->callback(ps_ok_cb);
     cancel->callback(ps_cancel_cb);
+    // Enter/Escape/close-box answer OK/Cancel (host_dialog_key), as the web twin's default button and dismissDialog do.
+    g_host_default = ok;
+    g_host_cancel = cancel;
 
     pw->end();
     pw->set_modal();

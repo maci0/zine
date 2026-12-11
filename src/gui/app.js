@@ -1270,9 +1270,12 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     if (cls === 'Button') {
         const bsType = sty & 0xF;
         if (bsType === 7) {
-            // BS_GROUPBOX
+            // BS_GROUPBOX. The legend text is the group name, so strip the
+            // '&' accelerator marker the caption carries: a legend reading
+            // "&Options" names the group with a stray marker (WCAG 4.1.2).
             return fieldset({style: absPos + ' border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); margin:0; padding:4px;'},
-                legend({style: 'font-size:11px; padding:0 4px; color:var(--sys-text);', dir: 'auto'}, item.text)
+                legend({style: 'font-size:11px; padding:0 4px; color:var(--sys-text);', dir: 'auto'},
+                    (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&'))
             );
         }
         if (bsType === 2 || bsType === 3) {
@@ -1379,7 +1382,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     if (cls === 'msctls_updown32') {
         let spinVal = 0;
         const spinEl = span({class: 'win2k-updown-val', role: 'spinbutton', tabindex: '0',
-            'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0',
+            'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0', 'aria-valuetext': '0',
             'aria-label': siblingCaption(item, allItems) || 'Value', style: 'font-size:11px;'}, '0');
         spinEl.addEventListener('keydown', (e) => {
             spinVal = spinEl._spinValue ?? spinVal;

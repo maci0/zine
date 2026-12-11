@@ -3,6 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <title>File dialog regression tests</title>
+    <!-- The real stylesheet: block27 measures target sizes, which are CSS. -->
+    <link rel="stylesheet" href="../src/gui/win2k.css">
 </head>
 <body>
     <pre id="result">RUNNING</pre>
@@ -102,7 +104,8 @@
             block24();
             block25();
             block26();
-            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel and control-text routing';
+            block27();
+            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
         }
@@ -1033,6 +1036,38 @@
             onVolumeSliderChange('80');
             assert(slider.getAttribute('aria-valuetext') === '80%',
                 'The volume slider must speak its percent, got "' + slider.getAttribute('aria-valuetext') + '"');
+            document.getElementById('controls-container').remove();
+        }
+
+        // Canvas image role (WCAG 4.1.2), groupbox legend without the
+        // accelerator marker (same), spinbutton value text (same), and
+        // 24px minimum targets on every interactive control the harness
+        // can build together (WCAG 2.5.8).
+        function block27() {
+            const canvas = document.getElementById('screen');
+            assert(canvas.getAttribute('role') === 'img',
+                'The canvas must carry role img, got "' + canvas.getAttribute('role') + '"');
+            receive({type: 'show_controls', cx: 320, cy: 220, items: [
+                {id: 400, class: 'Static', x: 0, y: 0, cx: 80, cy: 14, style: 0, text: 'Opacity:'},
+                {id: 401, class: 'msctls_updown32', x: 84, y: 0, cx: 16, cy: 14, style: 0, text: ''},
+                {id: 402, class: 'Button', x: 0, y: 20, cx: 80, cy: 14, style: 7, text: '&Options'},
+                {id: 403, class: 'Button', x: 0, y: 40, cx: 80, cy: 14, style: 0, text: 'Apply'}]});
+            const fieldset = document.querySelector('#controls-container fieldset');
+            assert(fieldset && fieldset.querySelector('legend').textContent === 'Options',
+                'The groupbox legend must drop the accelerator marker, got "' + (fieldset && fieldset.querySelector('legend').textContent) + '"');
+            const spin = document.querySelector('#controls-container [role="spinbutton"]');
+            assert(spin && spin.getAttribute('aria-valuetext') === '0',
+                'The spinbutton must start with aria-valuetext, got "' + (spin && spin.getAttribute('aria-valuetext')) + '"');
+            spin.focus();
+            spin.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true}));
+            assert(spin.getAttribute('aria-valuenow') === '1' && spin.getAttribute('aria-valuetext') === '1',
+                'Arrow Up must move the spinbutton value and text, got now="' + spin.getAttribute('aria-valuenow') + '" text="' + spin.getAttribute('aria-valuetext') + '"');
+            const apply = document.querySelector('#controls-container button[data-id="403"]');
+            for (const el of [spin, apply]) {
+                const r = el.getBoundingClientRect();
+                assert(r.height >= 24 && r.width >= 24,
+                    'Interactive targets must be at least 24px, got ' + r.width + 'x' + r.height + ' for "' + (el.textContent || el.getAttribute('aria-label')) + '"');
+            }
             document.getElementById('controls-container').remove();
         }
     </script>
