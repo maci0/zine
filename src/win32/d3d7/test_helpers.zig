@@ -20,3 +20,9 @@ pub fn randomF32(rnd: std.Random) f32 {
         ((0x20 + rnd.uintLessThan(u32, 0xA0)) << 23) |
         rnd.uintLessThan(u32, 1 << 23));
 }
+
+/// Finite f32 from an exponent sub-band: tiny makes products underflow
+/// to subnormal/zero, huge makes them overflow, neither reached above.
+pub fn randomF32Band(rnd: std.Random, exp_base: u32, exp_span: u32) f32 {
+    return @bitCast((rnd.uintLessThan(u32, 2) << 31) | ((exp_base + rnd.uintLessThan(u32, exp_span)) << 23) | rnd.uintLessThan(u32, 1 << 23));
+}

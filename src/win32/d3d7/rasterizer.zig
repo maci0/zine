@@ -563,3 +563,24 @@ test "rasterizeTriangle: CCW default culls CCW and equal depth passes" {
     const behind_sv = transformToScreen(.{ 0, 0, 0, -1.0 }, state.identity_4x4, 0, 0, 8, 8);
     try testing.expect(behind_sv.x < -100);
 }
+test "transformVec4: bit-identical in tiny and huge exponent bands" {
+    // Same gap as mat4x4Multiply: mid-band draws never underflow or
+    // overflow a product. Pin every lane in both bands.
+    const Band = struct { base: u32, span: u32, seed: u64 };
+    for ([_]Band{
+        .{ .base = 20, .span = 40, .seed = 0x71B1 },
+        .{ .base = 180, .span = 70, .seed = 0x71B2 },
+    }) |band| {
+        var prng = std.Random.DefaultPrng.init(band.seed);
+        const rnd = prng.random();
+        for (0..2000) |_| {
+            var m: [16]f32 = undefined;
+            var v_arr: [4]f32 = undefined;
+            for (&m) |*x| x.* = test_helpers.randomF32Band(rnd, band.base, band.span);
+            for (&v_arr) |*x| x.* = test_helpers.randomF32Band(rnd, band.base, band.span);
+            const got = transformVec4(m, v_arr);
+            const want = transformVec4Scalar(m, v_arr);
+            inline for (0..4) |i| try expectBitsEqual(want[i], got[i]);
+        }
+    }
+}
