@@ -263,7 +263,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetWindowLongW", window.stub_GetWindowLongA);
     try environment.addBuiltinExportComptime(m, "SetWindowLongW", window.stub_SetWindowLongA);
     try environment.addBuiltinExportComptime(m, "SetWindowTextW", window.stub_SetWindowTextW);
-    try environment.addBuiltinExportComptime(m, "GetWindowTextW", window.stub_GetWindowTextA);
+    try environment.addBuiltinExportComptime(m, "GetWindowTextW", window.GetWindowTextW);
     try environment.addBuiltinExportComptime(m, "DialogBoxParamW", dialog.DialogBoxParamA);
     try environment.addBuiltinExportComptime(m, "CreateDialogParamW", dialog.CreateDialogParamA);
     try environment.addBuiltinExportComptime(m, "SetDlgItemTextW", dialog.SetDlgItemTextW);
@@ -318,9 +318,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetUserObjectInformationW", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "GrayStringW", stub_ret0_6);
     try environment.addBuiltinExportComptime(m, "TabbedTextOutW", stub_ret0_6);
-    try environment.addBuiltinExportComptime(m, "GetWindowTextLengthW", window.stub_GetWindowTextLengthA);
+    try environment.addBuiltinExportComptime(m, "GetWindowTextLengthW", window.GetWindowTextLengthW);
     try environment.addBuiltinExportComptime(m, "IsMenu", stub_ret0_1);
-    try environment.addBuiltinExportComptime(m, "GetClassNameW", stub_ret0_3);
+    try environment.addBuiltinExportComptime(m, "GetClassNameW", class.GetClassNameW);
 
     // --- Remaining USER32 stubs for 100% win2k coverage ---
     try environment.addBuiltinExportComptime(m, "CharToOemBuffA", stub_CharToOemBuffA);

@@ -244,14 +244,25 @@ pub fn stub_SetClassLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w32
 }
 
 /// GetClassNameA — returns the class name for a window handle.
-/// Implementation status: Stub (returns empty string)
+/// Implementation status: Partially implemented (recorded control class)
 pub fn GetClassNameA(hWnd: usize, lpClassName: usize, nMaxCount: i32) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    if (trace.enable_tracing) trace.print("USER32: GetClassNameA -> 0\n", .{});
-    if (lpClassName != 0 and nMaxCount > 0) {
-        @as(*u8, @ptrFromInt(trace.addr(lpClassName))).* = 0;
-    }
-    return 0;
+    const name = @import("message.zig").getControlClass(hWnd) orelse "";
+    if (trace.enable_tracing) trace.print("USER32: GetClassNameA -> {d}\n", .{name.len});
+    if (lpClassName != 0 and nMaxCount > 0)
+        return user32.copyAnsiToGuest(name, lpClassName, nMaxCount);
+    return @intCast(name.len);
+}
+
+/// Wide twin of GetClassNameA. Implementation status: Partially implemented
+/// (recorded control class)
+pub fn GetClassNameW(hWnd: usize, lpString: usize, cchMax: i32) callconv(w32cc.WINAPI) i32 {
+    const name = @import("message.zig").getControlClass(hWnd) orelse "";
+    if (lpString == 0 or cchMax <= 0) return @intCast(name.len);
+    const dst: [*]u16 = @ptrFromInt(trace.addr(lpString));
+    const pos = text_utils.utf8ToWide(name, dst[0 .. @as(usize, @intCast(cchMax)) - 1]);
+    dst[pos] = 0;
+    if (trace.enable_tracing) trace.print("USER32: GetClassNameW -> {d}\n", .{pos});
+    return @intCast(pos);
 }
 
 /// GetClassLongA — returns a value from the WNDCLASS structure.
@@ -295,6 +306,29 @@ pub fn GetClassInfoA(hInstance: usize, lpClassName: usize, lpWndClass: usize) ca
     }
 
     return if (is_string) 1 else 0;
+}
+
+test "GetClassNameA/W report the recorded control class" {
+    const message = @import("message.zig");
+    const hwnd: usize = 0x5A17;
+    defer message.releaseControlState(hwnd);
+    message.setControlClass(hwnd, "Button");
+
+    var buf: [32]u8 = @splat(0xFF);
+    const n = GetClassNameA(hwnd, @intFromPtr(&buf), @intCast(buf.len));
+    try std.testing.expectEqual(@as(i32, 6), n);
+    try std.testing.expectEqualStrings("Button", buf[0..@intCast(n)]);
+
+    var wide: [16]u16 = @splat(0xFFFF);
+    const wn = GetClassNameW(hwnd, @intFromPtr(&wide), @intCast(wide.len));
+    try std.testing.expectEqual(@as(i32, 6), wn);
+    try std.testing.expectEqual(@as(u16, 'B'), wide[0]);
+    try std.testing.expectEqual(@as(u16, 0), wide[6]);
+
+    // Unrecorded hwnd: empty name, NUL written, 0 returned.
+    var empty_buf: [8]u8 = @splat(0xFF);
+    try std.testing.expectEqual(@as(i32, 0), GetClassNameA(0x5A18, @intFromPtr(&empty_buf), @intCast(empty_buf.len)));
+    try std.testing.expectEqual(@as(u8, 0), empty_buf[0]);
 }
 
 test "a registered message name keeps one id across calls" {

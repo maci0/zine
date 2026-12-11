@@ -65,6 +65,24 @@ fn encodeUtf16(cp: u21, out: *[2]u16) usize {
     return 2;
 }
 
+/// Number of UTF-16 code units `utf8ToWide` produces for `utf8`, so the
+/// wide length getters report what the wide text getters will copy.
+pub fn utf16Len(utf8: []const u8) usize {
+    var scratch: [2]u16 = undefined;
+    var n: usize = 0;
+    const view = std.unicode.Utf8View.init(utf8) catch {
+        for (utf8) |b| {
+            n += encodeUtf16(if (b < 0x80) b else replacement, &scratch);
+        }
+        return n;
+    };
+    var it = view.iterator();
+    while (it.nextCodepoint()) |cp| {
+        n += encodeUtf16(cp, &scratch);
+    }
+    return n;
+}
+
 /// Convert UTF-8 to UTF-16 in `out`, stopping before a code unit that does
 /// not fit. Invalid UTF-8 decodes to U+FFFD one byte at a time, so a store
 /// that was corrupted upstream still yields displayable text. Returns the

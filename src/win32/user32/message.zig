@@ -780,6 +780,12 @@ fn copyControlClass(hwnd: usize, out: []u8) ?[]u8 {
     return null;
 }
 
+/// Recorded class name for `hwnd`, for peer modules (GetClassName) that
+/// must report the same class SendMessage dispatched on.
+pub fn getControlClass(hwnd: usize) ?[]const u8 {
+    return controlClassOf(hwnd);
+}
+
 // --- Button state (checkboxes / radio buttons) ---
 
 const ButtonState = struct { hwnd: usize, checked: u32, state: u32 };
@@ -937,6 +943,35 @@ pub fn toggleAutoButton(ctrl_id: u32) void {
         }
         return;
     }
+}
+
+/// Checked state of the button with control id `ctrl_id`, or null when no
+/// such button was created. Dialog half of BM_GETCHECK: CheckDlgButton
+/// writes here, IsDlgButtonChecked reads back, so the pair round-trips
+/// like the BM_SETCHECK/BM_GETCHECK message pair.
+pub fn getButtonCheckedById(ctrl_id: i32) ?u32 {
+    for (user32.window_info_table[0..user32.window_info_count]) |*entry| {
+        if (entry.id != ctrl_id) continue;
+        const bs = buttonStateOf(entry.hwnd) orelse return 0;
+        return bs.checked;
+    }
+    return null;
+}
+
+/// Set the checked state of the button with control id `ctrl_id` (BST
+/// values: 0 unchecked, 1 checked, 2 indeterminate). Returns false when
+/// no such button was created, so callers report failure, not success.
+pub fn setButtonCheckedById(ctrl_id: i32, checked: u32) bool {
+    for (user32.window_info_table[0..user32.window_info_count]) |*entry| {
+        if (entry.id != ctrl_id) continue;
+        const bs = buttonStateOf(entry.hwnd) orelse (buttonStateAlloc(entry.hwnd) orelse return false);
+        bs.checked = checked & 3;
+        bs.state = (bs.state & ~@as(u32, 3)) | (bs.checked & 3);
+        if (bs.checked != 0 and (@as(u32, @bitCast(entry.style)) & 0xF) == 9)
+            uncheckRadioGroup(entry.hwnd);
+        return true;
+    }
+    return false;
 }
 
 // ListBox state per hwnd (items + cursor) so LB_* messages round-trip.
