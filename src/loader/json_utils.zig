@@ -39,7 +39,7 @@ pub fn writeJsonString(w: *std.Io.Writer, text: []const u8) !void {
                 continue;
             };
             const valid = i + len <= text.len and
-                (std.unicode.Utf8View.init(text[i .. i + len]) catch null) != null;
+                (std.unicode.utf8Decode(text[i .. i + len]) catch null) != null;
             if (valid) {
                 try w.writeAll(text[i .. i + len]);
                 i += len;
