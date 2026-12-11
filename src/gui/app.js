@@ -412,8 +412,12 @@ function inertBackground(on) {
 
 // Fourth argument: id of the content element that states the dialog's
 // question, so the dialog announces it as its description (WCAG 4.1.2)
-// instead of making the reader hunt the body after the title.
+// instead of making the reader hunt the body after the title. When it
+// names a real description the box is an alertdialog: a message box is a
+// prompt the reader must hear before answering, which plain dialog does
+// not convey (WCAG 4.1.2).
 function showDialog(title, content, host = false, describedById = null) {
+    dialogOverlay.setAttribute('role', describedById ? 'alertdialog' : 'dialog');
     dialogReturnFocus = document.activeElement;
     inertBackground(true);
     const dialogContent = gid('dialog-content');

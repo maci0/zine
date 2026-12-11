@@ -1013,6 +1013,21 @@ static const float DLG_SCALE_Y = 1.875f;
 
 static Fl_Window* g_dialog = nullptr;
 
+/* Static captions placed in the open dialog, in dialog units, so a field
+ * can borrow the caption drawn beside it as its AT name (WCAG 4.1.2) —
+ * the FLTK twin of siblingCaption in app.js. Reset per dialog. */
+struct DlgCaption { int x, y; char label[512]; };
+static DlgCaption g_dlg_captions[64];
+static int g_dlg_caption_count = 0;
+static const char* dlg_caption_for(int x, int y) {
+    const DlgCaption* best = nullptr;
+    for (int i = 0; i < g_dlg_caption_count; i++) {
+        const DlgCaption* c = &g_dlg_captions[i];
+        if (c->x < x && abs(c->y - y) < 10 && (!best || c->x > best->x)) best = c;
+    }
+    return best ? best->label : nullptr;
+}
+
 static void dialog_button_cb(Fl_Widget* wgt, void* data) {
     long id = (long)data;
     if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, (int)id, 0);
@@ -1027,6 +1042,7 @@ static void dialog_button_cb(Fl_Widget* wgt, void* data) {
 }
 
 void fltk_show_dialog(const char* title, int cx, int cy) {
+    g_dlg_caption_count = 0;
     save_dialog_focus();
     if (g_dialog) { delete g_dialog; g_dialog = nullptr; }
     g_dialog = new Fl_Window((int)(cx * DLG_SCALE_X), (int)(cy * DLG_SCALE_Y), title);
@@ -1052,24 +1068,38 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
     } else if (cls && strstr(cls, "Edit")) {
         Fl_Input* in = new Fl_Input(px, py, pw, ph);
         if (label[0]) in->value(label);
-        /* FLTK exposes the tooltip as the widget's AT name; an unlabeled
-           field is announced as bare "edit" (WCAG 4.1.2), the same trap
-           the font/print fields already avoid. */
-        in->tooltip("Text input");
+        /* FLTK exposes the tooltip as the widget's AT name; name the field
+           from the Static caption beside it when the guest drew one, so a
+           screen reader says what the field edits instead of bare "edit"
+           (WCAG 4.1.2) — the font/print fields avoid the same trap. */
+        const char* cap = dlg_caption_for(x, y);
+        in->tooltip(cap ? cap : "Text input");
     } else if (cls && strstr(cls, "ComboBox")) {
         Fl_Input* in = new Fl_Input(px, py, pw, ph);
         if (label[0]) in->value(label);
-        in->tooltip("Text input");
+        const char* cap = dlg_caption_for(x, y);
+        in->tooltip(cap ? cap : "Text input");
     } else if (cls && strstr(cls, "ListBox")) {
         Fl_Hold_Browser* lb = new Fl_Hold_Browser(px, py, pw, ph);
         /* The control's own text is its value in the sibling Edit branch;
            for a list it is unused, so name it from the caption the guest
            sent, with the generic fallback (WCAG 4.1.2). */
-        lb->tooltip(label[0] ? label : "List");
+        const char* cap = dlg_caption_for(x, y);
+        lb->tooltip(cap ? cap : (label[0] ? label : "List"));
         lb->callback([](Fl_Widget* wgt, void* data) {
             if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, (int)(intptr_t)data, 0);
             (void)wgt;
         }, (void*)(intptr_t)id);
+    } else if (cls && strstr(cls, "Static")) {
+        if (label[0] && g_dlg_caption_count < 64) {
+            DlgCaption* c = &g_dlg_captions[g_dlg_caption_count++];
+            c->x = x; c->y = y;
+            strncpy(c->label, label, sizeof(c->label) - 1);
+            c->label[sizeof(c->label) - 1] = 0;
+        }
+        Fl_Box* bx = new Fl_Box(px, py, pw, ph, label[0] ? label : nullptr);
+        bx->box(FL_FLAT_BOX);
+        bx->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
     } else {
         Fl_Box* bx = new Fl_Box(px, py, pw, ph, label[0] ? label : nullptr);
         bx->box(FL_FLAT_BOX);
