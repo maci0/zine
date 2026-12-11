@@ -7,6 +7,8 @@ pub const S_OK: i32 = 0;
 
 /// DirectDraw: Operation successful.
 pub const DD_OK: i32 = 0;
+/// DirectDraw: invalid parameters.
+pub const DDERR_INVALIDPARAMS: i32 = @bitCast(@as(u32, 0x88760201));
 
 /// DDSURFACEDESC dwFlags: dwCaps field is valid.
 pub const DDSD_CAPS: u32 = 0x00000001;

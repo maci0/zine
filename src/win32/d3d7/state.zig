@@ -25,6 +25,7 @@ pub var render_states: [max_render_states]u32 = blk: {
     var rs = @as([max_render_states]u32, @splat(0));
     rs[7] = 1; // D3DRS_ZENABLE = D3DZB_TRUE (depth test on)
     rs[14] = 1; // D3DRS_ZWRITEENABLE = TRUE
+    rs[9] = 2; // D3DRS_SHADEMODE = D3DSHADE_GOURAUD
     rs[19] = 2; // D3DRS_SRCBLEND = D3DBLEND_ONE
     rs[20] = 1; // D3DRS_DESTBLEND = D3DBLEND_ZERO
     rs[22] = 3; // D3DRS_CULLMODE = D3DCULL_CCW (D3D default)

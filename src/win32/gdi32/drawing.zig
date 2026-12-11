@@ -8,6 +8,15 @@ const w32cc = @import("../../calling_convention.zig");
 /// GetPixel's "the pixel is not on the surface" sentinel.
 const CLR_INVALID: u32 = 0xFFFFFFFF;
 
+/// Bytes in one scan line of a DIB as stored: row padded to a 4-byte
+/// boundary (the Win32 DIB rule), i.e. state.dibRowStride. Blits must
+/// step by this stride, not width*bytes-per-pixel: a 24bpp row of
+/// width 3 is 12 bytes (9 used + 3 pad), and a packed read skews every
+/// row after the first (green/magenta fringing on 24bpp sprites).
+fn dibStride(dib: state.DibInfo) u64 {
+    return state.dibRowStride(dib.width, dib.bpp);
+}
+
 /// BS_NULL/BS_HOLLOW (=1): a brush that draws no fill. Style 5 is
 /// BS_HATCHED, which does fill, so it must never read as null.
 fn brushIsNull(style: i32) bool {
@@ -58,12 +67,12 @@ pub fn BitBlt(hdcDest: usize, x: i32, y: i32, cx: i32, cy: i32, hdcSrc: usize, x
     // and the row-span ceiling would divide by it.
     if (src.bpp < 8) return 1;
     const src_bpp: u32 = @as(u32, src.bpp) / 8;
-    const src_stride = @as(u64, src_w) * src_bpp;
+    const src_stride = dibStride(src);
     // The old per-pixel guards skipped pixels whose read crossed the declared
     // w*h*bpp source bound or dest_buf.len. Reads advance monotonically within
     // a row, so one span limit per row reproduces that truncation exactly.
     // u64 math: the product overflows u32 on 32-bit hosts.
-    const src_size: u64 = @as(u64, src_w) * src_h * src_bpp;
+    const src_size: u64 = src_stride * src_h;
     const dest_size: u64 = dest_buf.len;
     // A declared source larger than the address space cannot exist; bail
     // instead of wrapping offsets on 32-bit hosts.
@@ -211,8 +220,8 @@ pub fn StretchBlt(hdcDest: usize, xDest: i32, yDest: i32, wDest: i32, hDest: i32
     }
 
     // Per-row truncation mirroring the old per-pixel guards (monotonic reads).
-    const src_stride: u64 = @as(u64, src_w) * src_bpp;
-    const src_size: u64 = @as(u64, src_w) * src_h * src_bpp;
+    const src_stride: u64 = dibStride(src_dib);
+    const src_size: u64 = src_stride * src_h;
     const dest_size: u64 = dest_buf.len;
     if (src_size > std.math.maxInt(usize)) {
         if (dest_dib == null) renderer.markScreenDirty();
@@ -1675,7 +1684,7 @@ test "StretchBlt: stepping matches division form byte for byte on odd/clipped si
     };
     for (cases) |c| {
         const repr: u32 = if (c.bpp == 32) 4 else 3;
-        const src_len = @as(usize, c.sw) * c.sh * repr;
+        const src_len = ((@as(usize, c.sw) * @as(usize, c.bpp) + 31) / 32) * 4 * @as(usize, c.sh);
         var src: [4096]u8 = undefined;
         for (0..src_len) |i| src[i] = @truncate(i * 29 + 3);
         var dest: [4096]u8 = @splat(0xEE);
@@ -1701,7 +1710,8 @@ test "StretchBlt: stepping matches division form byte for byte on odd/clipped si
                 const sx = (dx * @as(usize, @intCast(c.ws))) / @as(usize, c.dw);
                 const sy = (dy * @as(usize, @intCast(c.hs))) / @as(usize, c.dh);
                 if (sx >= c.sw or sy >= c.sh) continue;
-                const si = (sy * @as(usize, c.sw) + sx) * repr;
+                const sstride: usize = if (c.bpp == 24) ((@as(usize, c.sw) * 24 + 31) / 32) * 4 else @as(usize, c.sw) * repr;
+                const si = sy * sstride + sx * repr;
                 const di = (@as(usize, @intCast(screen_y)) * c.dw + @as(usize, @intCast(screen_x))) * 4;
                 want[di + 0] = src[si + 0];
                 want[di + 1] = src[si + 1];
@@ -1712,4 +1722,46 @@ test "StretchBlt: stepping matches division form byte for byte on odd/clipped si
         const dest_len = @as(usize, c.dw) * c.dh * 4;
         try testing.expectEqualSlices(u8, want[0..dest_len], dest[0..dest_len]);
     }
+}
+
+test "BitBlt: 24bpp source rows are padded to four bytes" {
+    const saved_objects = state.gdi_objects;
+    const saved_object_count = state.gdi_object_count;
+    const saved_dcs = state.dc_entries;
+    const saved_dc_count = state.dc_count;
+    defer {
+        state.gdi_objects = saved_objects;
+        state.gdi_object_count = saved_object_count;
+        state.dc_entries = saved_dcs;
+        state.dc_count = saved_dc_count;
+    }
+    var srcbuf: [24]u8 = @splat(0xEE);
+    srcbuf[0] = 10;
+    srcbuf[1] = 20;
+    srcbuf[2] = 30;
+    srcbuf[3] = 40;
+    srcbuf[4] = 50;
+    srcbuf[5] = 60;
+    srcbuf[6] = 70;
+    srcbuf[7] = 80;
+    srcbuf[8] = 90;
+    srcbuf[12] = 15;
+    srcbuf[13] = 25;
+    srcbuf[14] = 35;
+    srcbuf[15] = 45;
+    srcbuf[16] = 55;
+    srcbuf[17] = 65;
+    srcbuf[18] = 75;
+    srcbuf[19] = 85;
+    srcbuf[20] = 95;
+    var dstbuf: [24]u8 = @splat(0);
+    _ = state.registerDib(0xBEEF2401, @intFromPtr(&srcbuf), 3, 2, 24, 24, false);
+    _ = state.registerDib(0xBEEF2402, @intFromPtr(&dstbuf), 3, 2, 32, 0, false);
+    try testing.expect(state.registerDc(0xCAFE2401));
+    state.bindDcBitmap(0xCAFE2401, 0xBEEF2401);
+    try testing.expect(state.registerDc(0xCAFE2402));
+    state.bindDcBitmap(0xCAFE2402, 0xBEEF2402);
+    try testing.expectEqual(@as(i32, 1), BitBlt(0xCAFE2402, 0, 0, 3, 2, 0xCAFE2401, 0, 0, 0x00CC0020));
+    try testing.expectEqualSlices(u8, &[_]u8{ 10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255 }, dstbuf[0..12]);
+    try testing.expectEqualSlices(u8, &[_]u8{ 15, 25, 35, 255, 45, 55, 65, 255, 75, 85, 95, 255 }, dstbuf[12..24]);
 }

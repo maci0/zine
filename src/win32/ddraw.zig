@@ -578,11 +578,12 @@ fn ddraw_SetDisplayMode(this: *IDirectDraw, dwWidth: u32, dwHeight: u32, dwBPP: 
     _ = dwRefreshRate;
     _ = dwFlags;
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::SetDisplayMode({d}x{d} @ {d}bpp)\n", .{ dwWidth, dwHeight, dwBPP });
-    // Clamp to the same 4096 edge CreateSurface refuses past: the mode is
-    // later multiplied into pixel counts and buffer checks, so an
-    // unclamped guest mode would size frame work from one argument.
-    display_surface.width = @min(dwWidth, 4096);
-    display_surface.height = @min(dwHeight, 4096);
+    // A zero or oversized mode has no surface the framebuffer can hold:
+    // keep the old mode and fail, instead of poisoning every later
+    // Present (zero-size) or surface allocation with a huge size.
+    if (dwWidth == 0 or dwHeight == 0 or dwWidth > 4096 or dwHeight > 4096) return w32.DDERR_INVALIDPARAMS;
+    display_surface.width = dwWidth;
+    display_surface.height = dwHeight;
     display_surface.bpp = dwBPP;
 
     // In fullscreen DDraw mode, the window client area equals the display mode.
@@ -1300,7 +1301,7 @@ fn stub_DirectDrawEnumerateExA(lpCallback: usize, lpContext: usize, dwFlags: u32
     return w32.DD_OK;
 }
 
-test "SetDisplayMode clamps an oversized guest mode to the surface edge cap" {
+test "SetDisplayMode rejects an oversized guest mode, keeping the old mode" {
     const saved_w = display_surface.width;
     const saved_h = display_surface.height;
     const saved_bpp = display_surface.bpp;
@@ -1309,9 +1310,10 @@ test "SetDisplayMode clamps an oversized guest mode to the surface edge cap" {
         display_surface.height = saved_h;
         display_surface.bpp = saved_bpp;
     }
-    try std.testing.expectEqual(@as(i32, w32.DD_OK), ddraw_SetDisplayMode(&global_ddraw, 65536, 65536, 32, 0, 0));
-    try std.testing.expectEqual(@as(u32, 4096), display_surface.width);
-    try std.testing.expectEqual(@as(u32, 4096), display_surface.height);
+    try std.testing.expectEqual(@as(i32, w32.DDERR_INVALIDPARAMS), ddraw_SetDisplayMode(&global_ddraw, 65536, 65536, 32, 0, 0));
+    try std.testing.expectEqual(saved_w, display_surface.width);
+    try std.testing.expectEqual(saved_h, display_surface.height);
+    try std.testing.expectEqual(saved_bpp, display_surface.bpp);
 }
 
 test "getOrAllocSurfaceBuffer: zero-size viewport allocates nothing" {
@@ -1446,4 +1448,26 @@ test "pushSurfaceFrameFrom scaled path: odd sizes, fewer rows than dst, noise-fi
             }
         }
     }
+}
+
+test "SetDisplayMode rejects zero and oversized modes, keeps the old mode" {
+    const ow = display_surface.width;
+    const oh = display_surface.height;
+    const ob = display_surface.bpp;
+    defer {
+        display_surface.width = ow;
+        display_surface.height = oh;
+        display_surface.bpp = ob;
+    }
+    display_surface.width = 640;
+    display_surface.height = 480;
+    display_surface.bpp = 32;
+    var dd: IDirectDraw = undefined;
+    try testing.expect(ddraw_SetDisplayMode(&dd, 0, 480, 32, 0, 0) != 0);
+    try testing.expectEqual(@as(u32, 640), display_surface.width);
+    try testing.expect(ddraw_SetDisplayMode(&dd, 640, 0, 32, 0, 0) != 0);
+    try testing.expect(ddraw_SetDisplayMode(&dd, 65535, 65535, 32, 0, 0) != 0);
+    try testing.expectEqual(@as(u32, 640), display_surface.width);
+    try testing.expectEqual(@as(i32, 0), ddraw_SetDisplayMode(&dd, 800, 600, 32, 0, 0));
+    try testing.expectEqual(@as(u32, 800), display_surface.width);
 }
