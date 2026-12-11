@@ -82,6 +82,20 @@ pub fn closeFile(file: std.Io.File) void {
     file.close(runtime.io());
 }
 
+/// Close whose failure the caller must see: a writer that already created
+/// or truncated its destination reports `false` here instead of success
+/// when the close drops buffered data (delayed writeback, NFS error).
+/// Linux releases the fd even on error, so the caller must not retry the
+/// close; reporting is the contract, mirroring CloseHandle/fclose.
+pub fn closeFileChecked(file: std.Io.File) bool {
+    if (comptime builtin.target.os.tag == .linux) {
+        const rc = std.os.linux.close(file.handle);
+        return @as(isize, @bitCast(rc)) >= 0;
+    }
+    file.close(runtime.io());
+    return true;
+}
+
 /// Guest-visible stat with simulated timestamps under a virtual clock.
 /// A replay installs `ZINE_VIRTUAL_CLOCK_NS` so GetTickCount reads a fixed
 /// cursor; if file stamps still came from the host, the same guest run

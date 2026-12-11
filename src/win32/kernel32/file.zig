@@ -2142,6 +2142,9 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
         // saw a copy that "failed" with GetLastError still holding whatever
         // the previous call set. Report the errno instead.
         if (src_fd < 0) return copyFailed(src_buf, dst_buf, "open", std.posix.errno(src_rc), null);
+        // Read-only source: a close failure loses no guest data, so it
+        // is intentionally ignored here (only the destination close is
+        // checked, below, where buffered copy data is at stake).
         defer _ = std.os.linux.close(@intCast(src_fd));
 
         var dst_nt: [1025]u8 = undefined;
@@ -2150,7 +2153,9 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
         const dst_rc = std.os.linux.open(@ptrCast(&dst_nt), .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o666);
         const dst_fd: isize = @bitCast(dst_rc);
         if (dst_fd < 0) return copyFailed(src_buf, dst_buf, "create", std.posix.errno(dst_rc), null);
-        defer _ = std.os.linux.close(@intCast(dst_fd));
+        // No deferred close: the loop error paths close explicitly before
+        // unlinking, and the success path below closes checked. A defer
+        // here would double-close the fd after those explicit closes.
 
         var buf: [4096]u8 = undefined;
         var offset: u64 = 0;
@@ -2186,6 +2191,13 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
             }
             offset += @intCast(n);
         }
+        // A failed close drops buffered destination data after a clean
+        // copy loop: delete the partial destination and fail instead of
+        // reporting success over a torn copy.
+        if (@as(isize, @bitCast(std.os.linux.close(@intCast(dst_fd)))) < 0) {
+            _ = std.os.linux.unlink(@ptrCast(&dst_nt));
+            return copyFailed(src_buf, dst_buf, "write", null, null);
+        }
         return 1;
     }
     const cwd = std.Io.Dir.cwd();
@@ -2200,7 +2212,6 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
         kernel32_error.SetLastError(ERROR_WRITE_FAULT);
         return 0;
     };
-    defer host_io.closeFile(dst_file);
 
     var buf: [4096]u8 = undefined;
     var offset: u64 = 0;
@@ -2217,6 +2228,12 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
             return copyFailed(src_buf, dst_buf, "write", null, err);
         };
         offset += n;
+    }
+    // Checked close, as on Linux above: a failed close drops buffered
+    // destination data, so delete the partial file and fail the copy.
+    if (!host_io.closeFileChecked(dst_file)) {
+        _ = host_io.deleteFilePosix(dst_buf);
+        return copyFailed(src_buf, dst_buf, "write", null, null);
     }
     return 1; // TRUE
 }

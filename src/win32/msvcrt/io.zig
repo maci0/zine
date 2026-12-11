@@ -600,14 +600,25 @@ pub fn setvbuf(stream: ?*anyopaque, buffer: ?*anyopaque, mode: i32, size: usize)
 }
 
 /// Closes all open streams (except the standard streams); returns the count.
+/// A failed close drops that stream's buffered data: the slot is still
+/// freed (the fd state is unknown after a failed close, so keeping it
+/// would invite a double-close of a recycled fd), but the failure is
+/// logged and the stream is not counted as closed, so the caller does
+/// not mistake a partial close-all for a clean one.
 pub fn _fcloseall() callconv(.c) i32 {
     var closed: i32 = 0;
+    var failed: i32 = 0;
     file_table_mutex.lock();
     defer file_table_mutex.unlock();
     for (0..max_files) |idx| {
         if (file_handles[idx]) |file| {
+            var close_failed = false;
             if (comptime @import("builtin").target.os.tag == .linux) {
-                _ = std.os.linux.close(file.handle);
+                const rc = std.os.linux.close(file.handle);
+                if (@as(isize, @bitCast(rc)) < 0) {
+                    close_failed = true;
+                    log.err("MSVCRT_IO: _fcloseall: closing fd {d} failed: {t}", .{ file.handle, std.os.linux.errno(rc) });
+                }
             } else {
                 file.close(runtime.io());
             }
@@ -615,9 +626,10 @@ pub fn _fcloseall() callconv(.c) i32 {
             stream_read_bufs[idx] = .{};
             recycleFileSlotPtr(file_ptrs[idx]);
             file_ptrs[idx] = 0;
-            closed += 1;
+            if (close_failed) failed += 1 else closed += 1;
         }
     }
+    if (failed > 0) log.err("MSVCRT_IO: _fcloseall: {d} stream(s) closed with errors, {d} closed cleanly", .{ failed, closed });
     return closed;
 }
 
