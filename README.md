@@ -57,6 +57,7 @@ minor.
 
 #### Fixed
 - WASM-spawned child PEs and the native interpreter now size their buffer and stack from the PE header with the same overflow-checked arithmetic as the main WASM image (a child spawned with a multi-GB `SizeOfImage` previously truncated and wrapped its combined-buffer size, and the native interpreter had a fixed 1 MB stack regardless of `SizeOfStackReserve`); the guest thunk code area is now derived from the thunk table size (`THUNK_RESERVE_BYTES`) and its allocator refuses to write past the reserved area into the guest heap.
+- ADVAPI32 `CryptAcquireContextA/W`/`CryptGenRandom` are now implemented (emulated CSP) drawing from the one seeded guest stream, so a guest nonce or IV drawn there replays byte-for-byte under `ZINE_SEED` instead of falling through to a success stub that left the buffer untouched; the replay seed banner (`guest seed:` / `virtual clock:`) now logs at WARN so it survives a quiet `ZINE_LOG_LEVEL` on the failing run's own output.
 - Multithreaded guests no longer corrupt shared stub state: MSVCRT errno is now per guest thread (one failure no longer overwrites another before it is read, matching kernel32 last-error), handle counters (service-manager, image-list, status-bar, deferred window-pos, D3D8 resource, find-dialog) advance atomically so two threads cannot be handed the same handle, SetCapture swaps the capture window atomically, fopen builds its name/mode on the stack instead of shared statics, and the MSVCRT static-buffer formatters (localtime/ctime/asctime/localtime64/_fullpath/_getcwd/clock) fill under a mutex so concurrent calls cannot interleave a torn date, time or path; Winsock captured host errno is atomic so a failing call reports its own WSA code. Documented static-buffer aliasing after return is unchanged, as in MSVCRT on Windows.
 - Log records now escape DEL, C1 controls (CSI included, raw or
   UTF-8-encoded), and Unicode bidi controls in guest-controlled text,
@@ -1258,7 +1259,7 @@ byte-for-byte reproducible only for a guest whose behavior does not depend on
 them.
 
 `ZINE_SEED` seeds the one stream behind guest-visible randomness
-(`UuidCreate`). With it set, successive draws are the replay of that seed's
+(`UuidCreate`, `CryptGenRandom`, `rand`). With it set, successive draws are the replay of that seed's
 stream; unset, draws keep the host's secure randomness. A malformed value
 exits with status 2 rather than falling back to a guessed stream. Together,
 `ZINE_VIRTUAL_CLOCK_NS` and `ZINE_SEED` are the single seed a replay is

@@ -100,4 +100,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(advapi32, "StartServiceA", services.StartServiceA);
     try environment.addBuiltinExportComptime(advapi32, "DeleteService", services.stub_ret_true_1);
     try environment.addBuiltinExportComptime(advapi32, "CreateServiceA", services.CreateServiceA);
+    try environment.addBuiltinExportComptime(advapi32, "CryptAcquireContextA", services.CryptAcquireContextA);
+    try environment.addBuiltinExportComptime(advapi32, "CryptAcquireContextW", services.CryptAcquireContextW);
+    try environment.addBuiltinExportComptime(advapi32, "CryptGenRandom", services.CryptGenRandom);
 }

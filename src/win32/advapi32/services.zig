@@ -1,5 +1,6 @@
 //! ADVAPI32 user management, service control, and generic stub helpers.
 
+const std = @import("std");
 const trace = @import("../../trace.zig");
 const w32cc = @import("../../calling_convention.zig");
 
@@ -43,7 +44,72 @@ pub fn GetUserNameW(lpBuffer: ?[*]u16, pcbBuffer: ?*u32) callconv(w32cc.WINAPI) 
     return 0;
 }
 
-// Generic stubs returning TRUE.
+/// Advances the fake CSP handle CryptAcquireContext hands out: each
+/// acquire gets a fresh handle value, so a guest holding two providers
+/// never aliases them. The value itself carries no entropy — the random
+/// bytes come from `runtime.guestRandomBytes`, the one guest stream.
+var next_crypt_handle: usize = 0xC4970001;
+
+/// Acquires a handle to a cryptographic service provider. The context is
+/// emulated: no real provider state exists, so acquisition always
+/// succeeds (unless the caller passes a null out-slot) and every later
+/// `CryptGenRandom` draws from the one guest stream
+/// (`runtime.guestRandomBytes`), seeded under `ZINE_SEED` and
+/// host-secure otherwise. Returning a handle on success matters for
+/// determinism: with no export registered, a guest calling
+/// CryptGenRandom fell through to the generic stub, which reported
+/// success without filling the buffer — the guest then used whatever
+/// bytes already sat in its buffer as "random", and no seed could
+/// replay that.
+/// Implementation status: Partially implemented (emulated CSP, no real provider state)
+pub fn CryptAcquireContextA(phProv: usize, pszContainer: usize, pszProvider: usize, dwProvType: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
+    _ = .{ pszContainer, pszProvider, dwProvType, dwFlags };
+    if (trace.enable_tracing) trace.print("ADVAPI32: CryptAcquireContextA\n", .{});
+    if (phProv == 0) {
+        @import("../kernel32/error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
+        return 0;
+    }
+    const out = @as(*usize, @ptrFromInt(trace.addr(phProv)));
+    out.* = @atomicRmw(usize, &next_crypt_handle, .Add, 1, .monotonic);
+    return 1;
+}
+
+/// Wide-char twin of `CryptAcquireContextA`: same emulated provider.
+/// Implementation status: Partially implemented (emulated CSP, no real provider state)
+pub fn CryptAcquireContextW(phProv: usize, pszContainer: usize, pszProvider: usize, dwProvType: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
+    return CryptAcquireContextA(phProv, pszContainer, pszProvider, dwProvType, dwFlags);
+}
+
+/// Fills a buffer with random bytes from the one guest stream
+/// (`runtime.guestRandomBytes`): seeded under `ZINE_SEED`, so the same
+/// guest replayed from the same seed draws identical bytes, and
+/// host-secure otherwise. A guest that only used `rand()`/`UuidCreate`
+/// replayed under `ZINE_SEED` while one drawing its nonce or IV here
+/// did not — the stream had no seam on this entry point. The provider
+/// handle is not validated: the emulated CSP holds no per-handle state,
+/// so any handle (including one from a failed acquire the guest
+/// ignored) draws from the same stream rather than failing. On host
+/// entropy failure the buffer is zeroed and FALSE returned, so no
+/// partly-filled buffer survives as plausible random bytes.
+/// Implementation status: Partially implemented (emulated CSP, no real provider state)
+pub fn CryptGenRandom(hProv: usize, dwLen: u32, pbBuffer: usize) callconv(w32cc.WINAPI) i32 {
+    _ = hProv;
+    if (trace.enable_tracing) trace.print("ADVAPI32: CryptGenRandom(len={d})\n", .{dwLen});
+    if (pbBuffer == 0 and dwLen != 0) {
+        @import("../kernel32/error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
+        return 0;
+    }
+    if (dwLen == 0) return 1;
+    const out = @as([*]u8, @ptrFromInt(trace.addr(pbBuffer)))[0..dwLen];
+    if (!runtime.guestRandomBytes(out)) {
+        @memset(out, 0);
+        @import("../kernel32/error.zig").SetLastError(31); // ERROR_GEN_FAILURE
+        return 0;
+    }
+    return 1;
+}
+
+// Generic stubs returning TRUE (see stub_ret_true_1 below).
 
 pub fn stub_ret_true_1(_: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
@@ -170,7 +236,6 @@ pub fn QueryServiceStatus(hService: usize, lpServiceStatus: usize) callconv(w32c
 // Tests
 
 test "stub_ret_true_2 always returns TRUE" {
-    const std = @import("std");
     try std.testing.expectEqual(@as(i32, 1), stub_ret_true_2(0x1234, 1));
     try std.testing.expectEqual(@as(i32, 1), stub_ret_true_2(0, 0));
     // The 1/3/4-arity siblings share the same registration surface: a
@@ -185,7 +250,6 @@ test "stub_ret_true_2 always returns TRUE" {
 }
 
 test "GetUserNameA writes the name and required size, and refuses a short buffer" {
-    const std = @import("std");
     var buf: [8]u8 = @splat(0xFF);
     var size: u32 = @intCast(buf.len);
     try std.testing.expectEqual(@as(i32, 1), GetUserNameA(&buf, &size));
@@ -206,7 +270,6 @@ test "GetUserNameA writes the name and required size, and refuses a short buffer
 }
 
 test "GetUserNameW writes wide units and required size, and refuses a short buffer" {
-    const std = @import("std");
     var buf: [8]u16 = @splat(0xFFFF);
     var size: u32 = @intCast(buf.len);
     try std.testing.expectEqual(@as(i32, 1), GetUserNameW(&buf, &size));
@@ -224,7 +287,6 @@ test "GetUserNameW writes wide units and required size, and refuses a short buff
 }
 
 test "SCM open/close cycle recycles its handle pool" {
-    const std = @import("std");
     const mgr = OpenSCManagerA(0, 0, 0);
     try std.testing.expect(mgr != 0);
     for (0..128) |_| {
@@ -233,4 +295,38 @@ test "SCM open/close cycle recycles its handle pool" {
         try std.testing.expectEqual(@as(i32, 1), CloseServiceHandle(svc));
     }
     try std.testing.expectEqual(@as(i32, 1), CloseServiceHandle(mgr));
+}
+
+test "CryptGenRandom draws from the seeded guest stream and replays byte-for-byte" {
+    const testing = std.testing;
+    const x86_memory = @import("../../x86/memory.zig");
+    const saved_gmem = x86_memory.guest_memory;
+    x86_memory.guest_memory = null;
+    defer {
+        x86_memory.guest_memory = saved_gmem;
+        runtime.clearGuestSeed();
+    }
+
+    var handle: usize = 0;
+    try testing.expectEqual(@as(i32, 1), CryptAcquireContextA(@intFromPtr(&handle), 0, 0, 1, 0xF0000000));
+    try testing.expect(handle != 0);
+
+    var first_buf: [16]u8 = @splat(0xAA);
+    var second_buf: [16]u8 = @splat(0xBB);
+    runtime.installGuestSeed(0xC0FFEE);
+    try testing.expectEqual(@as(i32, 1), CryptGenRandom(handle, 16, @intFromPtr(&first_buf)));
+    try testing.expectEqual(@as(i32, 1), CryptGenRandom(handle, 16, @intFromPtr(&second_buf)));
+    const first = first_buf;
+
+    var replay_buf: [16]u8 = @splat(0xCC);
+    runtime.installGuestSeed(0xC0FFEE);
+    try testing.expectEqual(@as(i32, 1), CryptGenRandom(handle, 16, @intFromPtr(&replay_buf)));
+    try testing.expectEqualSlices(u8, &first, &replay_buf);
+    try testing.expect(!std.mem.eql(u8, &first, &second_buf));
+
+    // Null acquire slot and null buffer with nonzero length fail; a
+    // zero-length draw succeeds without touching the buffer.
+    try testing.expectEqual(@as(i32, 0), CryptAcquireContextA(0, 0, 0, 1, 0));
+    try testing.expectEqual(@as(i32, 0), CryptGenRandom(handle, 16, 0));
+    try testing.expectEqual(@as(i32, 1), CryptGenRandom(handle, 0, 0));
 }
