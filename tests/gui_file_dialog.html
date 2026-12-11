@@ -100,7 +100,8 @@
             block23();
             block24();
             block25();
-            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation and offline cancel';
+            block26();
+            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel and control-text routing';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
         }
@@ -670,13 +671,13 @@
             const cv = document.getElementById('screen');
             const savedWs = ws;
             ws = {readyState: 3, OPEN: 1, send: () => { throw new Error('must not send while disconnected'); }};
-            lastDisconnectedNotice = 0;
+            lastDisconnectedNotice = -Infinity;
             status.textContent = '';
             cv.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, button: 0}));
             assert(status.textContent.includes('Not connected') && status.textContent.includes('click was not sent'),
                 'A disconnected canvas click must say so, got "' + status.textContent + '"');
             status.textContent = '';
-            lastDisconnectedNotice = 0;
+            lastDisconnectedNotice = -Infinity;
             cv.focus();
             cv.dispatchEvent(new KeyboardEvent('keydown', {key: 'a', code: 'KeyA', bubbles: true}));
             assert(status.textContent.includes('keystroke was not sent'),
@@ -734,13 +735,18 @@
                 'The progress bar must speak its percent, got ' + bar.getAttribute('aria-valuetext'));
             receive({type: 'set_listbox_items', id: 72, items: 'General\nAdvanced'});
             const panel = document.getElementById('tab-panel-72');
-            assert(panel && panel.getAttribute('aria-label') === 'General',
-                'The panel must open named for its first tab, got ' + (panel && panel.getAttribute('aria-label')));
+            const panelName = () => {
+                const by = panel && panel.getAttribute('aria-labelledby');
+                const tabEl = by ? document.getElementById(by) : null;
+                return panel.getAttribute('aria-label') || (tabEl ? tabEl.textContent.trim() : null);
+            };
+            assert(panel && panelName() === 'General',
+                'The panel must open named for its first tab, got ' + panelName());
             const secondTab = document.querySelectorAll('.win2k-tab')[1];
             assert(secondTab, 'The second tab must exist');
             secondTab.click();
-            assert(panel.getAttribute('aria-label') === 'Advanced',
-                'Picking a tab must re-name its panel, got ' + panel.getAttribute('aria-label'));
+            assert(panelName() === 'Advanced',
+                'Picking a tab must re-name its panel, got ' + panelName());
             document.getElementById('controls-container').remove();
         }
 
@@ -843,11 +849,12 @@
             document.getElementById('context-menu-overlay').remove();
 
             status.textContent = '';
-            lastDisconnectedNotice = 0;
+            lastDisconnectedNotice = -Infinity;
             onVolumeSliderChange('30');
             assert(status.textContent.includes('volume was not sent'),
                 'An offline volume change must name the drop, got "' + status.textContent + '"');
             ws = savedWs;
+            ws.readyState = 1;
 
             const savedCancel = dialogCancel;
             let cancelled = false;
@@ -860,6 +867,7 @@
                 'An offline dialog button must not close the dialog');
             assert(!cancelled, 'An offline dialog button must not cancel the dialog');
             ws = savedWs;
+            ws.readyState = 1;
             closeDialog(true);
             dialogCancel = savedCancel;
         }
@@ -971,6 +979,41 @@
             assert(sent.some(m => m.type === 'cancel_dialog'),
                 'After reconnect, Cancel must reach the guest');
             assert(overlay.style.display === 'none', 'After reconnect, Cancel must close');
+        }
+
+        // A text update must route by kind: a value control keeps its name
+        // and takes the value, a field takes the value, and an empty caption
+        // update never blanks a control's name (WCAG 4.1.2). The FLTK
+        // update_control_text twin routes the same way.
+        function block26() {
+            receive({type: 'show_controls', cx: 200, cy: 140, items: [
+                {id: 300, class: 'Static', x: 0, y: 0, cx: 70, cy: 14, style: 0, text: 'Progress:'},
+                {id: 301, class: 'msctls_progress32', x: 75, y: 0, cx: 100, cy: 14, style: 0, text: ''},
+                {id: 302, class: 'Edit', x: 0, y: 20, cx: 100, cy: 14, style: 0, text: 'hello'},
+                {id: 303, class: 'Button', x: 0, y: 40, cx: 80, cy: 14, style: 0, text: 'Apply'}]});
+            const bar = document.querySelector('[data-id="301"]');
+            assert(bar && bar.getAttribute('aria-label') === 'Progress:',
+                'The progress bar must be named from its caption, got ' + (bar && bar.getAttribute('aria-label')));
+            receive({type: 'update_control_text', id: 301, text: '40'});
+            assert(bar.getAttribute('aria-label') === 'Progress:',
+                'A value update must not rename the progress bar, got "' + bar.getAttribute('aria-label') + '"');
+            const field = document.querySelector('#controls-container input[data-id="302"]');
+            assert(field && field.value === 'hello', 'The edit field must start with its text');
+            receive({type: 'update_control_text', id: 302, text: 'world'});
+            assert(field.value === 'world', 'A field text update must move the value, got "' + field.value + '"');
+            const apply = document.querySelector('#controls-container button[data-id="303"]');
+            assert(apply && apply.textContent === 'Apply', 'The button must start captioned');
+            receive({type: 'update_control_text', id: 303, text: ''});
+            assert(apply.textContent === 'Apply',
+                'An empty caption update must keep the button name, got "' + apply.textContent + '"');
+            receive({type: 'update_control_text', id: 303, text: '&Rename'});
+            assert(apply.textContent === 'Rename',
+                'A caption update must reach the button, got "' + apply.textContent + '"');
+            const slider = document.getElementById('volume-slider');
+            onVolumeSliderChange('80');
+            assert(slider.getAttribute('aria-valuetext') === '80%',
+                'The volume slider must speak its percent, got "' + slider.getAttribute('aria-valuetext') + '"');
+            document.getElementById('controls-container').remove();
         }
     </script>
 </body>

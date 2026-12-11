@@ -1686,7 +1686,48 @@ function connect() {
                         const sbPane = el.querySelector('.win2k-statusbar-pane');
                         if (sbPane) {
                             setGuestText(sbPane, displayText);
-                        } else {
+                        } else if (el.matches('input, textarea, select')) {
+                            // A field's text is its value, not its name: an
+                            // Edit/DTP/combo update must move the value and
+                            // leave the sibling-caption name (WCAG 4.1.2)
+                            // alone, or the field renames itself to its
+                            // contents (the FLTK update_control_text twin
+                            // routes the same way).
+                            if (el.tagName === 'SELECT') { /* chosen entry: options carry it */ }
+                            else el.value = displayText;
+                        } else if (el.classList.contains('win2k-progress') ||
+                                   el.classList.contains('win2k-trackbar') ||
+                                   el.classList.contains('win2k-updown') ||
+                                   el.classList.contains('win2k-dtp') ||
+                                   el.getAttribute('role') === 'progressbar' ||
+                                   el.getAttribute('role') === 'spinbutton') {
+                            // Value control: the guest text is the current
+                            // value. Speak it as the value (spinbutton /
+                            // trackbar readout); never overwrite the
+                            // accessible name or wipe the fill/readout, or
+                            // the control renames itself to "40" (4.1.2).
+                            const spinEl = el.querySelector('.win2k-updown-val');
+                            if (spinEl && /^-?\d+$/.test(displayText.trim())) {
+                                spinEl.textContent = displayText.trim();
+                                spinEl.setAttribute('aria-valuenow', displayText.trim());
+                                spinEl.setAttribute('aria-valuetext', displayText.trim());
+                                spinEl._spinValue = parseInt(displayText, 10);
+                            }
+                            const rangeEl = el.querySelector('input[type=range]');
+                            if (rangeEl && /^-?\d+$/.test(displayText.trim())) {
+                                rangeEl.value = displayText.trim();
+                                rangeEl.setAttribute('aria-valuetext', displayText.trim());
+                                const valEl = el.querySelector('.win2k-trackbar-val');
+                                if (valEl) valEl.textContent = displayText.trim();
+                            }
+                            const dtpEl = el.querySelector('input[type=date]');
+                            if (dtpEl && /^\d{4}-\d{2}-\d{2}$/.test(displayText.trim())) dtpEl.value = displayText.trim();
+                        } else if (displayText) {
+                            // Caption controls (button/static/label): the
+                            // text is the visible caption. An empty update
+                            // keeps the caption: blanking textContent left
+                            // the control unnamed for AT (WCAG 4.1.2), the
+                            // same guard setGuestText applies to titles.
                             el.textContent = displayText;
                         }
                     }
