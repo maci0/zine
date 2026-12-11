@@ -108,4 +108,16 @@ comptime {
     _ = @import("win32/user32/class.zig");
     _ = @import("win32/user32/resource.zig");
     _ = @import("win32/winmm.zig");
+    // Test-bearing files reached only transitively, mostly through a
+    // conditional import (runner.zig's `if (embed_stubs) @import(...) else
+    // void`): check_tests counts a textual import as reach even when the
+    // branch taken at comptime never pulls the file into the test binary, so
+    // naming them here guarantees their tests actually run.
+    _ = @import("win32/dsound.zig");
+    _ = @import("win32/kernel32/path.zig");
+    _ = @import("win32/kernel32/profile.zig");
+    _ = @import("win32/msvcrt/mem.zig");
+    _ = @import("win32/user32/char.zig");
+    _ = @import("win32/user32/dialog.zig");
+    _ = @import("win32/user32/menu.zig");
 }

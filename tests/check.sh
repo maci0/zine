@@ -242,16 +242,28 @@ step_commands=(
 # second list to keep: a step added to step_names below reaches neither a pull
 # request nor a push to main until the workflow names it, and every other step
 # still passes, so the check silently stops existing. This compares the two
-# lists and fails on any step the workflow never invokes. AGENTS.md asks for a
-# new gate to land in both files; this is what makes that ask enforceable
-# rather than a rule a reviewer has to remember.
+# lists in both directions and fails on any step either side never invokes:
+# a workflow line naming a step the gate does not have would pass the
+# one-way check while running nothing locally, and a duplicated name in
+# step_names would make the gate's own count lie. AGENTS.md asks for a new
+# gate to land in both files; this is what makes that ask enforceable rather
+# than a rule a reviewer has to remember.
 check_ci() {
-    local workflow=.github/workflows/ci.yml name missing=()
+    local workflow=.github/workflows/ci.yml name missing=() seen_names=()
     if [[ ! -f "$workflow" ]]; then
         printf 'check_ci: %s is missing, so the gate cannot be matched against CI\n' "$workflow" >&2
         return 1
     fi
     for name in "${step_names[@]}"; do
+        local dup=0 other
+        for other in "${seen_names[@]:-}"; do
+            [[ -n "$other" && "$other" == "$name" ]] && dup=1
+        done
+        if ((dup)); then
+            printf 'check_ci: %s is named twice in step_names below, so the gate would run it twice and count it once\n' "$name" >&2
+            return 1
+        fi
+        seen_names+=("$name")
         # Anchored at the end of the line: a step named by prefix, or named in
         # a comment, does not run it.
         grep -qE "^ *run: bash tests/check\.sh $name\$" "$workflow" || missing+=("$name")
@@ -259,6 +271,26 @@ check_ci() {
     if ((${#missing[@]} > 0)); then
         printf 'check_ci: the gate runs these steps and CI never invokes them: %s\n' "${missing[*]}" >&2
         printf 'add one "run: bash tests/check.sh <step>" line per step to %s\n' "$workflow" >&2
+        return 1
+    fi
+    # The other direction: every step the workflow invokes must be a step
+    # the gate runs, or CI runs a name no local gate knows (check.sh would
+    # exit 2 there only if CI actually reached that line).
+    local ci_names=() extra=()
+    while IFS= read -r name; do
+        [[ -n "$name" ]] && ci_names+=("$name")
+    done < <(sed -n 's/^ *run: bash tests\/check\.sh \([A-Za-z0-9_-]*\)$/\1/p' "$workflow")
+    for name in "${ci_names[@]:-}"; do
+        [[ -n "$name" ]] || continue
+        local known=0
+        for other in "${step_names[@]}"; do
+            [[ "$other" == "$name" ]] && known=1
+        done
+        ((known)) || extra+=("$name")
+    done
+    if ((${#extra[@]} > 0)); then
+        printf 'check_ci: CI invokes these steps the gate does not run: %s\n' "${extra[*]}" >&2
+        printf 'add them to step_names/step_commands below, or remove the lines from %s\n' "$workflow" >&2
         return 1
     fi
     printf 'check_ci: CI invokes all %d gate steps\n' "${#step_names[@]}"
@@ -756,22 +788,37 @@ PYEOF
 # through another import, so a new test file nobody imports compiles clean and
 # runs nowhere: the suite stays green with its tests silently absent. This
 # walks the static @import graph from the test root and fails on every tracked
-# source holding a `test "` declaration that walk does not reach. The walk
-# follows every literal import textually, including conditional ones, so it
-# can only over-count reachability; a file it calls reached through a branch
-# the host build excludes is the remaining gap, closed by naming the file in
-# src/test_root.zig as AGENTS.md already asks.
+# source holding a test declaration that walk does not reach. Every spelling
+# counts — `test "name" {`, anonymous `test {`, and `test decl {` — or a file
+# using one of the others held tests this walk never looked for. An unreadable
+# file fails by name rather than counting as test-free. The walk follows every
+# literal import textually, including conditional ones (runner.zig's
+# `if (embed_stubs) @import(...) else void`), so it can over-count
+# reachability: a test-bearing file reached only transitively is named in the
+# output so it gets its own direct import in src/test_root.zig, which is what
+# guarantees the test binary pulls it in.
 check_tests() {
-    local root=src/test_root.zig decl='^[[:space:]]*test "'
+    local root=src/test_root.zig decl='^[[:space:]]*test([[:space:]]+("[^"]*"|[A-Za-z_][A-Za-z0-9_.]*))?[[:space:]]*\{'
     if [[ ! -f "$root" ]]; then
         printf 'check_tests: %s is missing, so no test collection can be checked\n' "$root" >&2
         return 1
     fi
     # BFS over literal relative imports, normalizing "." and ".." segments
     # textually: the paths are repo-relative and never symlinked here.
-    local -A seen=()
+    local -A seen=() direct=()
     local -a queue=("$root")
     seen["$root"]=1
+    # The root's own imports are the direct ones: a test-bearing file named
+    # there runs however the importing modules are refactored, while one
+    # reached only transitively depends on every edge of that chain.
+    while IFS= read -r imp; do
+        local dtarget="src/$imp"
+        while [[ "$dtarget" == *"/./"* ]]; do dtarget="${dtarget//\/.\//\/}"; done
+        while [[ "$dtarget" =~ ^(.*[^/])/\.\./(.*)$ ]]; do
+            dtarget="${BASH_REMATCH[1]%/*}/${BASH_REMATCH[2]}"
+        done
+        direct["$dtarget"]=1
+    done < <(grep -oE '@import\("[^"]+"\)' "$root" 2>/dev/null | sed 's/^@import("//; s/")$//' || true)
     local head=0 file dir imp target
     while ((head < ${#queue[@]})); do
         file="${queue[head]}"
@@ -794,12 +841,25 @@ check_tests() {
     done
     local status=0 total=0 orphans=0 src
     while IFS= read -r -d '' src; do
-        grep -qE "$decl" "$src" || continue
+        # grep exits 2 on an unreadable file, 1 on no match: only the first
+        # is a file this check could not read at all, and it must not pass
+        # as test-free.
+        local grep_status=0
+        grep -qE "$decl" "$src" 2>/dev/null || grep_status=$?
+        if ((grep_status == 2)); then
+            printf 'check_tests: %s cannot be read, so its tests were not checked\n' "$src" >&2
+            orphans=$((orphans + 1))
+            status=1
+            continue
+        fi
+        ((grep_status == 0)) || continue
         total=$((total + 1))
         if [[ -z "${seen[$src]:-}" ]]; then
             printf 'check_tests: %s declares tests no import from %s reaches\n' "$src" "$root" >&2
             orphans=$((orphans + 1))
             status=1
+        elif [[ -z "${direct[$src]:-}" ]]; then
+            printf 'check_tests: note: %s is reached only transitively; name it directly in %s so its tests cannot vanish with an import refactor\n' "$src" "$root"
         fi
     done < <(git ls-files -z 'src/')
     if ((total == 0)); then

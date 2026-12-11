@@ -147,8 +147,9 @@ comptime {
     }
 }
 
-/// Counts the `test "name"` declarations under src/ that a `-Dtest-filter`
-/// would select, and reports the total found. A filter that matches nothing is
+/// Counts the test declarations (`test "name" {`, anonymous `test {`, and
+/// `test decl {`) under src/ that a `-Dtest-filter` would select, and reports
+/// the total found. A filter that matches nothing is
 /// otherwise a green build that ran no tests, after a full compile: the build
 /// runner reports "run test success" with no test count, so only a
 /// contributor re-reading their own filter spelling catches it.
@@ -162,9 +163,31 @@ comptime {
 /// The scan covers every file in src/ rather than the ones src/test_root.zig
 /// reaches, which can only over-count: a filter that matches here matches a
 /// reachable test, so the check fires only when the compiler would have run
-/// nothing. A scan that finds no declarations at all reports the total as
-/// inconclusive rather than failing, so a change to the declaration syntax
-/// cannot turn this into a gate failure.
+/// nothing. A scan that finds no declarations at all, or hits an unreadable
+/// file, reports the total as inconclusive (0) rather than failing, so a
+/// change to the declaration syntax cannot turn this into a gate failure and
+/// an unreadable file cannot read as "this filter matches nothing".
+/// Whether a trimmed line opens a test block: `test "name" {`, anonymous
+/// `test {`, or `test decl {`. A bare `test` prefix (an identifier starting
+/// with those letters) is not one.
+fn isTestDecl(rest: []const u8) bool {
+    if (!std.mem.startsWith(u8, rest, "test")) return false;
+    const after = rest["test".len..];
+    if (after.len == 0) return false;
+    const c = after[0];
+    if (c == '{') return true;
+    if (c != ' ' and c != '\t') return false;
+    const trimmed = std.mem.trimStart(u8, after, " \t");
+    if (trimmed.len == 0) return false;
+    if (trimmed[0] == '{') return true;
+    if (trimmed[0] == '"') return std.mem.indexOfScalar(u8, trimmed[1..], '"') != null;
+    if (!(std.ascii.isAlphabetic(trimmed[0]) or trimmed[0] == '_')) return false;
+    var i: usize = 1;
+    while (i < trimmed.len and (std.ascii.isAlphanumeric(trimmed[i]) or trimmed[i] == '_' or trimmed[i] == '.')) i += 1;
+    const tail = std.mem.trimStart(u8, trimmed[i..], " \t");
+    return tail.len > 0 and tail[0] == '{';
+}
+
 fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize, total: usize } {
     const io = b.graph.io;
     const gpa = b.allocator;
@@ -188,8 +211,8 @@ fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize,
         if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".zig")) continue;
         b.dependOnFileContents(b.path(b.pathJoin(&.{ "src", entry.path })));
         const source = src.readFileAlloc(io, entry.path, gpa, .limited(4 << 20)) catch |err| {
-            std.debug.print("warning: -Dtest-filter={s} check skipped unreadable file {s}: {t}\n", .{ filter, entry.path, err });
-            continue;
+            std.debug.print("warning: -Dtest-filter={s} check inconclusive: unreadable file {s}: {t}\n", .{ filter, entry.path, err });
+            return .{ .matched = 0, .total = 0 };
         };
         defer gpa.free(source);
 
@@ -207,7 +230,7 @@ fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize,
         var lines = std.mem.splitScalar(u8, source, '\n');
         while (lines.next()) |line| {
             const rest = std.mem.trimStart(u8, line, " \t");
-            if (!std.mem.startsWith(u8, rest, "test \"")) continue;
+            if (!isTestDecl(rest)) continue;
             total += 1;
             if (std.mem.find(u8, rest, filter) != null or
                 std.mem.find(u8, dotted, filter) != null)
