@@ -2561,6 +2561,11 @@ function connect() {
                         navigator.clipboard.writeText(msg.text).catch(() => {
                             setStatus('The browser blocked clipboard access.', true);
                         });
+                    } else {
+                        // No Clipboard API (insecure origin, old browser):
+                        // the copy landed nowhere, so say so instead of
+                        // leaving the user to paste stale text.
+                        setStatus('This browser cannot receive clipboard text.', true);
                     }
                 } else if (msg.type === "set_edit_text") {
                     // Set textarea content from backend
@@ -2982,6 +2987,20 @@ canvas.addEventListener('touchmove', (e) => {
     if (ws && ws.readyState === WebSocket.OPEN && e.touches.length > 0) {
         const t = e.touches[0];
         queueMousemove(t.clientX, t.clientY, 0);
+    } else if (e.touches.length > 0) {
+        noteDisconnected('The touch was not sent.');
+    }
+    e.preventDefault();
+}, { passive: false });
+// An interrupted touch (OS gesture, incoming call, browser reclaiming the
+// touch) fires touchcancel instead of touchend: without a release here the
+// guest keeps its mouse button held down forever and the next taps drag.
+canvas.addEventListener('touchcancel', (e) => {
+    if (ws && ws.readyState === WebSocket.OPEN && e.changedTouches.length > 0) {
+        const c = getTouchCanvasCoords(e.changedTouches[0]);
+        ws.send(JSON.stringify({ type: 'mouseup', x: c.x, y: c.y, button: 0 }));
+    } else if (e.changedTouches.length > 0) {
+        noteDisconnected('The touch was not released.');
     }
     e.preventDefault();
 }, { passive: false });

@@ -11,6 +11,7 @@
 #include <FL/Fl_Button.H>
 #include <FL/Fl_Menu_Bar.H>
 #include <FL/Fl_RGB_Image.H>
+#include <FL/fl_draw.H>
 #include <FL/fl_ask.H>
 #include <cstring>
 #include <cstdlib>
@@ -502,7 +503,38 @@ static int host_message_box(const char* title, const char* text,
     const int BTN_W = 80;
     const int BTN_H = 26;
     const int GAP = 8;
-    const int TEXT_H = 96;
+    /* Size the text area to the wrapped message instead of a fixed 96px:
+       a long guest prompt (a full path, a multi-line error) past ~6 lines
+       was clipped with no scroll or expand, so the user had to answer a
+       question they could not finish reading. fl_height/fl_width need the
+       label font set first; cap the growth near the screen height. */
+    fl_font(FL_HELVETICA, 11);
+    int text_h = 96;
+    if (text && text[0]) {
+        int lines = 0;
+        const char* p = text;
+        while (*p) {
+            const char* nl = strchr(p, '\n');
+            int linelen = nl ? (int)(nl - p) : (int)strlen(p);
+            int w = 0;
+            lines += 1;
+            for (int i = 0; i < linelen; i++) {
+                if (p[i] == '\t') { w += 32; continue; }
+                char ch[2] = {p[i], '\0'};
+                w += (int)fl_width(ch);
+                if (w > W - 24) { lines += 1; w = (int)fl_width(ch); }
+            }
+            if (!nl) break;
+            p = nl + 1;
+        }
+        if (lines < 1) lines = 1;
+        int need = lines * 16 + 6;
+        int cap = Fl::h() > 200 ? Fl::h() - 160 : 480;
+        if (cap < 96) cap = 96;
+        if (need > cap) need = cap;
+        if (need > text_h) text_h = need;
+    }
+    const int TEXT_H = text_h;
     const int H = 12 + TEXT_H + 10 + BTN_H + 12;
     Fl_Window win(W, H, title ? title : "");
     win.color(sys_face());
@@ -1218,16 +1250,35 @@ static Fl_Input*        g_font_size   = nullptr;
 static Fl_Check_Button* g_font_bold   = nullptr;
 static Fl_Check_Button* g_font_italic = nullptr;
 static Fl_Box*          g_font_preview = nullptr;
+static Fl_Box*          g_font_error = nullptr;
 static std::vector<std::string>* g_font_names = nullptr;
+
+/* Whole-field size parse for the preview and OK: atoi turned "abc" into
+   size 10 and closed the dialog over it, so a typo silently chose a
+   different size than typed. Returns false on junk / out of range. */
+static bool parse_font_size(int* out) {
+    if (!g_font_size) { *out = 10; return true; }
+    const char* s = g_font_size->value() ? g_font_size->value() : "";
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s) return false;
+    char* end = nullptr;
+    long v = strtol(s, &end, 10);
+    if (end == s) return false;
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end != '\0' || v < 1 || v > 72) return false;
+    *out = (int)v;
+    return true;
+}
 
 static void update_font_preview() {
     if (!g_font_preview) return;
     int idx = g_font_choice ? g_font_choice->value() : 0;
     g_font_preview->labelfont((Fl_Font)(idx >= 0 ? idx : 0));
-    int sz = g_font_size ? atoi(g_font_size->value()) : 10;
-    if (sz < 1) sz = 10;
-    if (sz > 72) sz = 72;
-    g_font_preview->labelsize(sz);
+    int sz = 10;
+    if (parse_font_size(&sz)) {
+        g_font_preview->labelsize(sz);
+        if (g_font_error) g_font_error->label("");
+    }
     g_font_preview->redraw();
 }
 
@@ -1238,9 +1289,19 @@ static void font_change_cb(Fl_Widget*, void*) {
 static void font_ok_cb(Fl_Widget* w, void*) {
     int idx = g_font_choice ? g_font_choice->value() : -1;
     const char* nm = (idx >= 0 && g_font_names) ? (*g_font_names)[idx].c_str() : "MS Sans Serif";
-    int sz = g_font_size ? atoi(g_font_size->value()) : 10;
-    if (sz < 1) sz = 10;
-    if (sz > 72) sz = 72;
+    int sz = 10;
+    if (!parse_font_size(&sz)) {
+        /* Keep the dialog open and name the fix in place, as the web twin
+           does inline: closing over a silently-defaulted size told the
+           user a size they never chose. */
+        if (g_font_error) {
+            g_font_error->label("Enter a size from 1 to 72.");
+            g_font_error->redraw();
+        }
+        if (g_font_size) { g_font_size->take_focus(); g_font_size->position(0); }
+        return;
+    }
+    if (g_font_error) g_font_error->label("");
     if (g_font_cb) g_font_cb(nm, sz,
                              (g_font_bold && g_font_bold->value()) ? 1 : 0,
                              (g_font_italic && g_font_italic->value()) ? 1 : 0, 0);
@@ -1299,6 +1360,13 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
 
     g_font_preview = new Fl_Box(FL_FRAME_BOX, 50, 100, 340, 90, "AaBbYyZz 0123456789");
     g_font_preview->align(FL_ALIGN_INSIDE | FL_ALIGN_CENTER);
+
+    /* Inline size error slot, hidden until OK is pressed with a bad size:
+       the same named-fix-in-place pattern as the web font dialog. */
+    g_font_error = new Fl_Box(FL_NO_BOX, 50, 195, 340, 18, "");
+    g_font_error->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
+    g_font_error->labelcolor(fl_rgb_color(0x9E, 0x00, 0x00));
+    g_font_error->labelsize(11);
 
     Fl_Button* ok = new Fl_Button(240, 260, 70, 26, "OK");
     Fl_Button* cancel = new Fl_Button(320, 260, 70, 26, "Cancel");
