@@ -2917,13 +2917,18 @@ test "GetTempFileNameW widens the narrow temp name" {
     const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
     path_utils_test.setCurrentDirectory(dir_buf[0..dir_len]);
     temp_counter = 0;
-    var out_buf: [64]u16 = @splat(0);
+    var out_buf: [64]u16 = @splat(0xFFFF);
     const uniq = GetTempFileNameW(0, 0, 0, @intFromPtr(&out_buf));
-    try std.testing.expect(uniq != 0);
+    // Counter starts at 0 with no collision, so the first name is t_1.
+    // A widening that only checked a prefix and a nonzero return would
+    // pass with the wrong suffix, a missing NUL, or no file created.
+    try std.testing.expectEqual(@as(u32, 1), uniq);
     const got = std.mem.sliceTo(&out_buf, 0);
     var narrow_buf: [128]u8 = undefined;
     const narrow = text_utils.wideToUtf8(got, &narrow_buf);
-    try std.testing.expect(std.mem.startsWith(u8, narrow, ".\\t_"));
+    try std.testing.expectEqualStrings(".\\t_1.tmp", narrow);
+    try std.testing.expectEqual(@as(u16, 0), out_buf[got.len]);
+    _ = try tmp.dir.statFile(runtime.io(), "t_1.tmp", .{});
 }
 
 test "SearchPathW finds a file in lpPath and widens the result" {

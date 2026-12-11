@@ -667,7 +667,7 @@ pub fn main(init: std.process.Init) !void {
     // In interpreter mode, must be in low 32-bit memory since the PEB's
     // Environment field is a 32-bit pointer read by guest x86 code.
     const env_byte_size = env_total_chars * 2;
-    const env_block: [*]u16 = if (use_interpreter) blk: {
+    const env_block_ptr: [*]u16 = if (use_interpreter) blk: {
         const kernel32_mem = @import("win32/kernel32/mem.zig");
         const ptr = kernel32_mem.raw_alloc(env_byte_size) orelse {
             log.fatal("Failed to allocate environment block", .{});
@@ -678,6 +678,7 @@ pub fn main(init: std.process.Init) !void {
         const mem = try allocator.alloc(u16, env_total_chars);
         break :blk mem.ptr;
     };
+    const env_block = env_block_ptr[0..env_total_chars];
     var env_pos: usize = 0;
     if (stubs_msvcrt.global_env_initialized) {
         var i: usize = 0;
@@ -693,7 +694,7 @@ pub fn main(init: std.process.Init) !void {
 
     const peb = @as(*teb_layout.PEB, @ptrFromInt(thread_env.ProcessEnvironmentBlock));
     const params = @as(*teb_layout.RTL_USER_PROCESS_PARAMETERS, @ptrFromInt(peb.ProcessParameters));
-    params.Environment = @truncate(@intFromPtr(env_block));
+    params.Environment = @truncate(@intFromPtr(env_block.ptr));
 
     // Capture the host TLS base before FS is switched to the guest TEB, so
     // stubs that must call libc (e.g. pthread_create for the WM_TIMER thread)

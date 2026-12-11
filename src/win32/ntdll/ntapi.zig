@@ -191,7 +191,10 @@ pub fn RtlInitUnicodeString(dest: usize, source: usize) callconv(w32cc.WINAPI) v
     const byte_len = len * 2;
     us.Length = byte_len;
     us.MaximumLength = byte_len + 2;
-    us.Buffer = @intCast(source);
+    // Buffer is a 32-bit guest VA. A checked @intCast panics in safe builds
+    // when a 64-bit host address reaches this stub, aborting the guest;
+    // truncation matches the guest-visible field width.
+    us.Buffer = @truncate(source);
 }
 
 /// =============================================================================
@@ -446,14 +449,7 @@ fn usBuffer(buf: *const [8]u8) u32 {
     return @as(*align(1) const u32, @ptrCast(&buf[4])).*;
 }
 
-// RtlInitUnicodeString stores `source` into a 32-bit Buffer field, so a test
-// can only supply a source whose address fits 32 bits. A stack address on a
-// 64-bit host does not, and guest-low memory cannot be mapped from a test.
-const needs_32bit_address = @import("builtin").target.cpu.arch != .x86;
-
 test "RtlInitUnicodeString fills struct correctly" {
-    if (needs_32bit_address) return error.SkipZigTest;
-
     var wstr = [_]u16{ 'H', 'i', 0 };
     var buf: [8]u8 align(4) = undefined;
     @memset(&buf, 0xFF);
@@ -462,7 +458,8 @@ test "RtlInitUnicodeString fills struct correctly" {
 
     try std.testing.expectEqual(@as(u16, 4), usLength(&buf)); // 2 chars * 2 bytes
     try std.testing.expectEqual(@as(u16, 6), usMaxLength(&buf)); // length + null terminator
-    try std.testing.expectEqual(@as(u32, @intCast(@intFromPtr(&wstr))), usBuffer(&buf));
+    // Buffer holds the low 32 bits of the source guest VA.
+    try std.testing.expectEqual(@as(u32, @truncate(@intFromPtr(&wstr))), usBuffer(&buf));
 }
 
 test "RtlInitUnicodeString with null source" {

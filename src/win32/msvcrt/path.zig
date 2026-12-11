@@ -369,11 +369,17 @@ test "tempnam skips a name left by an earlier run" {
 
 test "tmpnam writes into the caller buffer and returns it" {
     if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const saved = tempnam_counter;
+    defer tempnam_counter = saved;
+    tempnam_counter = 0;
     var buf: [64:0]u8 = @splat(0);
     const got_ptr = tmpnam(@intFromPtr(&buf));
     try std.testing.expectEqual(@intFromPtr(&buf), got_ptr);
     const got = std.mem.span(@as([*:0]const u8, @ptrCast(&buf)));
-    try std.testing.expect(got.len > 0);
+    // Default prefix "tmp", first counter value 0, file created on disk.
+    // `len > 0` alone would pass with a garbage or wrong-prefix name.
+    try std.testing.expectEqualStrings("tmp_0.tmp", got);
+    try std.testing.expectEqual(@as(u8, 0), buf[got.len]);
     var got_nt: [64]u8 = undefined;
     @memcpy(got_nt[0..got.len], got);
     got_nt[got.len] = 0;

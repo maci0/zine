@@ -624,6 +624,10 @@ pub fn GlobalHandle(pMem: usize) callconv(w32cc.WINAPI) usize {
 
 test "heap and local reallocations preserve data and their allocation headers" {
     const testing = std.testing;
+    // This test drives last-error to a sentinel; restore it so a later test
+    // that reads last-error without setting it first is not order-coupled.
+    const saved_error = @import("error.zig").GetLastError();
+    defer @import("error.zig").SetLastError(saved_error);
     const old = HeapAlloc(null, 0, 4) orelse return error.OutOfMemory;
     @memcpy(@as([*]u8, @ptrCast(old))[0..4], "data");
     const grown = HeapReAlloc(null, 0x08, old, 32) orelse return error.OutOfMemory;
