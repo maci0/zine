@@ -35,16 +35,50 @@ window.__zineAppReady = true;
 // first load) before building, so no control paints unstyled. A sheet
 // that fails to load never blocks the guest: the wait resolves on error
 // too and the controls open with the base styles win2k.css still has.
+// Builds and their fills chain on one queue so they run in message
+// order: each step waits for the sheet and then for the build queued
+// before it. Without the chain a fill sent right behind its
+// show_controls (a listbox's items, a tab strip's labels) lands while
+// its control is still queued behind the sheet load and is dropped,
+// leaving an empty control a keyboard or screen-reader user can reach
+// but never operate (WCAG 2.1.1, 4.1.2). Later messages resolve from
+// the cached promise, so the queue is a settled thenable and adds no
+// delay once the sheet is in. The synchronous handlers on this queue
+// (fills, text/value updates) join it only while the sheet is still
+// loading; once it has landed they run inline as before, so a fill for
+// a control that was never built still drops in the same turn instead
+// of being parked behind a promise microtask.
 let controlsCssPromise = null;
+let controlsBuildQueue = null;
+let controlsCssReady = false;
+let controlsQueuePending = 0;
+function queueControlsBuild(build) {
+    // Steady state: the sheet is in and nothing is queued, so build in
+    // this turn as the pre-deferral receiver did. The pending count
+    // keeps a build that lands while an earlier queued build is still
+    // waiting its microtask behind that build instead of jumping it.
+    if (controlsCssReady && controlsQueuePending === 0) { build(); return Promise.resolve(); }
+    controlsQueuePending++;
+    const run = () => { controlsQueuePending--; build(); };
+    controlsBuildQueue = (controlsBuildQueue || ensureControlsCss()).then(run, run);
+    return controlsBuildQueue;
+}
+function queueControlsFill(fill) {
+    if (controlsCssReady && controlsQueuePending === 0) { fill(); return; }
+    controlsQueuePending++;
+    const run = () => { controlsQueuePending--; fill(); };
+    controlsBuildQueue = (controlsBuildQueue || ensureControlsCss()).then(run, run);
+}
 function ensureControlsCss() {
     if (controlsCssPromise) return controlsCssPromise;
     controlsCssPromise = new Promise((resolve) => {
+        const done = () => { controlsCssReady = true; resolve(); };
         const existing = document.getElementById('asset-controls-css');
         if (existing) {
-            if (existing.sheet) resolve();
+            if (existing.sheet) done();
             else {
-                existing.addEventListener('load', resolve, { once: true });
-                existing.addEventListener('error', resolve, { once: true });
+                existing.addEventListener('load', done, { once: true });
+                existing.addEventListener('error', done, { once: true });
             }
             return;
         }
@@ -52,8 +86,8 @@ function ensureControlsCss() {
         css.id = 'asset-controls-css';
         css.rel = 'stylesheet';
         css.href = '/controls.css';
-        css.addEventListener('load', resolve, { once: true });
-        css.addEventListener('error', resolve, { once: true });
+        css.addEventListener('load', done, { once: true });
+        css.addEventListener('error', done, { once: true });
         document.head.appendChild(css);
     });
     return controlsCssPromise;
@@ -1426,7 +1460,12 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
                 span({style:'overflow:hidden;text-overflow:ellipsis;', dir: 'auto'}, (item.text||'').replace(/&([^&])/g,'$1').replace(/&&/g,'&'))
             );
         }
-        return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => sendCommand(item.id)}, item.text);
+        // Plain pushbutton: strip the '&' accelerator marker like the
+        // checkbox/radio/groupbox captions above and the update path do.
+        // The button's text is its accessible name, so "&OK" was announced
+        // with a stray marker (WCAG 4.1.2); the visible caption drops it
+        // too, as Win32 draws the underlined letter without the '&'.
+        return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => sendCommand(item.id)}, (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&'));
     }
     // Static
     if (cls === 'Static') {
@@ -1441,7 +1480,11 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             return div({style: absPos + ' border-top:1px solid var(--sys-shadow); border-left:1px solid var(--sys-shadow); border-right:1px solid var(--sys-hilight); border-bottom:1px solid var(--sys-hilight);'});
         }
         const align = (ssType === 1) ? 'text-align:center;' : '';
-        return div({style: absPos + ` ${align} white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;`, dir: 'auto', "data-id": item.id}, item.text);
+        // Strip '&' like the update path and the FLTK twin: Win32 draws a
+        // static's marker as the underlined letter, never the '&', so the
+        // raw caption showed (and spoke, where a caption names a field)
+        // "&Name:" instead of "Name:" (WCAG 4.1.2).
+        return div({style: absPos + ` ${align} white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;`, dir: 'auto', "data-id": item.id}, (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&'));
     }
     // Edit
     if (cls === 'Edit') {
@@ -1598,7 +1641,8 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
                 sendCommand(item.id);
             }}, label);
         }
-        return div({style: absPos + ' white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;', dir: 'auto'}, item.text);
+        // Same strip as the classified Static above (WCAG 4.1.2).
+        return div({style: absPos + ' white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;', dir: 'auto'}, (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&'));
     }
     return div({style: absPos + ' border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);', "data-id": item.id});
 }
@@ -1877,8 +1921,9 @@ function connect() {
                 } else if (msg.type === "custom_dialog") {
                     // Wait for the guest-control sheet (first use only;
                     // later messages resolve from the cached promise) so
-                    // the controls never paint unstyled.
-                    ensureControlsCss().then(() => {
+                    // the controls never paint unstyled. Builds queue in
+                    // message order (see queueControlsBuild).
+                    queueControlsBuild(() => {
                         const scaleX = 1.75;
                         const scaleY = 1.875;
                         const dlgW = Math.round(msg.cx * scaleX);
@@ -1890,7 +1935,7 @@ function connect() {
                         setDialogWidth(dlgW + 14);
                     });
                 } else if (msg.type === "show_controls") {
-                    ensureControlsCss().then(() => {
+                    queueControlsBuild(() => {
                         const scaleX = 1.75;
                         const scaleY = 1.875;
                         const dlgW = Math.round(msg.cx * scaleX);
@@ -1913,7 +1958,7 @@ function connect() {
                         }
                     });
                 } else if (msg.type === "add_control") {
-                    ensureControlsCss().then(() => {
+                    queueControlsBuild(() => {
                         const ctrlContainer = getOrCreateControlsContainer();
                         // Replays stack a duplicate per id; drop the live one.
                         const prior = controlById(msg.id);
@@ -1926,6 +1971,7 @@ function connect() {
                         rememberControl(added);
                     });
                 } else if (msg.type === "update_control_text") {
+                  queueControlsFill(() => {
                     const el = controlById(msg.id);
                     if (el) {
                         // Strip Win32 '&' accelerator prefix for display
@@ -1979,9 +2025,11 @@ function connect() {
                             el.textContent = displayText;
                         }
                     }
+                  });
                 } else if (DIALOG_TYPES.has(msg.type)) {
                     queueDialogMessage(msg);
                 } else if (msg.type === "set_control_color") {
+                  queueControlsFill(() => {
                     // Background color from the parent's WM_CTLCOLOR handler.
                     const el = controlById(msg.id);
                     if (el) {
@@ -1989,7 +2037,9 @@ function connect() {
                         const r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
                         el.style.backgroundColor = 'rgb(' + r + ',' + g + ',' + b + ')';
                     }
+                  });
                 } else if (msg.type === "set_listbox_items") {
+                  queueControlsFill(() => {
                     // Fill a listbox control with items (newline-joined string).
                     const el = controlById(msg.id);
                     if (el && el.classList.contains('win2k-listbox')) {
@@ -2071,18 +2121,22 @@ function connect() {
                             if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'listbox_select', id: msg.id, index: parseInt(e.target.value, 10) || 0}));
                         };
                     }
+                  });
                 } else if (msg.type === "set_control_checked") {
+                  queueControlsFill(() => {
                     // Checkbox/radio checked state pushed from the backend.
                     const el = controlById(msg.id);
                     if (el && (el.type === 'checkbox' || el.type === 'radio')) {
                         el.checked = !!msg.checked;
                     }
+                  });
                 } else if (msg.type === "update_control_value" || msg.type === "update_control_range") {
                     // Progress-bar state: value (position) + range (min/max) per
                     // control id; fill width = (value - min) / (max - min).
                     const st = (controlRanges[msg.id] = controlRanges[msg.id] || {value: 0, min: 0, max: 100});
                     if (msg.type === "update_control_value") st.value = msg.value;
                     if (msg.type === "update_control_range") { st.min = msg.min; st.max = msg.max; }
+                    queueControlsFill(() => {
                     const el = controlById(msg.id);
                     if (el) {
                         const fill = el.querySelector('.win2k-progress-fill');
@@ -2121,6 +2175,7 @@ function connect() {
                             spinEl._spinValue = st.value;
                         }
                     }
+                    });
                 } else if (DIALOG_TYPES.has(msg.type)) {
                     queueDialogMessage(msg);
                 } else if (msg.type === "directory_listing") {
