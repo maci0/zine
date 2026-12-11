@@ -100,3 +100,19 @@ pub fn addr(guest_addr: usize) usize {
     }
     return guest_addr;
 }
+
+/// Store one guest pointer-sized value through a guest out-pointer slot:
+/// 4 bytes at the translated address, truncated. A Win32 guest slot is
+/// always 4 bytes, whatever the host word size: writing `usize` (8 bytes
+/// on x86_64/wasm64) zeroed or filled the neighbouring slot too, and
+/// writing at the raw guest VA missed the buffer entirely on WASM.
+pub fn writeGuestPtr(slot_guest_addr: usize, value: usize) void {
+    @as(*align(1) u32, @ptrFromInt(addr(slot_guest_addr))).* = @truncate(value);
+}
+
+test "writeGuestPtr stores 4 bytes and leaves the neighbouring slot" {
+    var pair: [2]u32 = .{ 0xDEADBEEF, 0x11223344 };
+    writeGuestPtr(@intFromPtr(&pair[0]), @as(usize, 0xDDCCBBAA) | (@as(usize, 0xEE) << 32));
+    try std.testing.expectEqual(@as(u32, 0xDDCCBBAA), pair[0]);
+    try std.testing.expectEqual(@as(u32, 0x11223344), pair[1]);
+}

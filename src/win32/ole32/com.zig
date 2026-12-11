@@ -50,7 +50,7 @@ pub fn stub_CoCreateInstance(rclsid: usize, pUnkOuter: usize, dwClsContext: u32,
         return 0; // S_OK
     }
 
-    if (ppv != 0) @as(*usize, @ptrFromInt(ppv)).* = 0;
+    if (ppv != 0) trace.writeGuestPtr(ppv, 0);
     if (trace.enable_tracing) {
         if (rclsid != 0) {
             const clsid = @as([*]const u8, @ptrFromInt(rclsid));

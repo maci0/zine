@@ -19,7 +19,7 @@ pub const CLSID_WbemLocator = [16]u8{
 
 fn comQueryInterface(this: usize, riid: usize, ppv: usize) callconv(w32cc.WINAPI) i32 {
     _ = riid;
-    if (ppv != 0) @as(*usize, @ptrFromInt(ppv)).* = this; // return self
+    if (ppv != 0) trace.writeGuestPtr(ppv, this); // return self
     return 0; // S_OK
 }
 fn comAddRef(_: usize) callconv(w32cc.WINAPI) u32 {
@@ -56,7 +56,7 @@ fn wbemLocatorConnectServer(
     if (trace.enable_tracing) trace.print("WMI: IWbemLocator::ConnectServer\n", .{});
     if (ppNamespace != 0) {
         initAll();
-        @as(*usize, @ptrFromInt(ppNamespace)).* = @intFromPtr(&wbem_services_obj);
+        trace.writeGuestPtr(ppNamespace, @intFromPtr(&wbem_services_obj));
     }
     return 0; // S_OK (WBEM_S_NO_ERROR)
 }
@@ -80,7 +80,7 @@ fn wbemServicesCreateInstanceEnum(
     if (ppEnum != 0) {
         initAll();
         enum_returned = false;
-        @as(*usize, @ptrFromInt(ppEnum)).* = @intFromPtr(&wbem_enum_obj);
+        trace.writeGuestPtr(ppEnum, @intFromPtr(&wbem_enum_obj));
     }
     return 0; // WBEM_S_NO_ERROR
 }
@@ -107,7 +107,7 @@ fn wbemServicesExecQuery(
     if (ppEnum != 0) {
         initAll();
         enum_returned = false; // reset enumerator
-        @as(*usize, @ptrFromInt(ppEnum)).* = @intFromPtr(&wbem_enum_obj);
+        trace.writeGuestPtr(ppEnum, @intFromPtr(&wbem_enum_obj));
     }
     return 0; // WBEM_S_NO_ERROR
 }
@@ -132,7 +132,7 @@ fn wbemEnumNext(
     if (!enum_returned and uCount >= 1 and apObjects != 0) {
         enum_returned = true;
         initAll();
-        @as(*usize, @ptrFromInt(apObjects)).* = @intFromPtr(&wbem_class_obj);
+        trace.writeGuestPtr(apObjects, @intFromPtr(&wbem_class_obj));
         if (puReturned != 0) @as(*u32, @ptrFromInt(puReturned)).* = 1;
         return 0; // WBEM_S_NO_ERROR
     }
@@ -425,7 +425,7 @@ const CLSID_UnsecuredApartment = [16]u8{
 fn unsecuredCreateObjectStub(this: usize, pObject: usize, ppStub: usize) callconv(w32cc.WINAPI) i32 {
     _ = this;
     // Return the original object as the stub (no cross-apartment marshaling needed).
-    if (ppStub != 0) @as(*usize, @ptrFromInt(ppStub)).* = pObject;
+    if (ppStub != 0) trace.writeGuestPtr(ppStub, pObject);
     if (trace.enable_tracing) trace.print("WMI: IUnsecuredApartment::CreateObjectStub\n", .{});
     return 0; // S_OK
 }
@@ -450,13 +450,13 @@ pub fn tryCreateWbemLocator(rclsid: usize, ppv: usize) bool {
     const clsid = @as(*const [16]u8, @ptrFromInt(rclsid));
     if (std.mem.eql(u8, clsid, &CLSID_WbemLocator)) {
         initAll();
-        if (ppv != 0) @as(*usize, @ptrFromInt(ppv)).* = @intFromPtr(&wbem_locator_obj);
+        if (ppv != 0) trace.writeGuestPtr(ppv, @intFromPtr(&wbem_locator_obj));
         if (trace.enable_tracing) trace.print("WMI: Created IWbemLocator\n", .{});
         return true;
     }
     if (std.mem.eql(u8, clsid, &CLSID_UnsecuredApartment)) {
         initAll();
-        if (ppv != 0) @as(*usize, @ptrFromInt(ppv)).* = @intFromPtr(&unsecured_obj);
+        if (ppv != 0) trace.writeGuestPtr(ppv, @intFromPtr(&unsecured_obj));
         if (trace.enable_tracing) trace.print("WMI: Created IUnsecuredApartment\n", .{});
         return true;
     }
@@ -464,7 +464,7 @@ pub fn tryCreateWbemLocator(rclsid: usize, ppv: usize) bool {
     if (std.mem.eql(u8, clsid, &CLSID_WbemContext1) or std.mem.eql(u8, clsid, &CLSID_WbemContext2)) {
         initAll();
         ensureDummyVtable();
-        if (ppv != 0) @as(*usize, @ptrFromInt(ppv)).* = @intFromPtr(&dummy_com_object);
+        if (ppv != 0) trace.writeGuestPtr(ppv, @intFromPtr(&dummy_com_object));
         if (trace.enable_tracing) trace.print("WMI: Created IWbemContext (dummy)\n", .{});
         return true;
     }
@@ -521,7 +521,7 @@ fn dummyComMethod3(this: usize, a: usize, b: usize, c: usize) callconv(w32cc.WIN
 }
 fn dummyQueryInterface(this: usize, riid: usize, ppv: usize) callconv(w32cc.WINAPI) i32 {
     _ = .{ this, riid };
-    if (ppv != 0) @as(*usize, @ptrFromInt(ppv)).* = @intFromPtr(&dummy_com_object);
+    if (ppv != 0) trace.writeGuestPtr(ppv, @intFromPtr(&dummy_com_object));
     return 0; // S_OK - return self for any interface query
 }
 fn dummyAddRef(this: usize) callconv(w32cc.WINAPI) u32 {
