@@ -2980,23 +2980,68 @@ test "TerminateProcess kills a child that ignores SIGTERM" {
     defer child_procs = saved_procs;
     child_procs = @as([max_child_procs]ChildProc, @splat(.{}));
 
+    // Handshake pipe: the child writes one byte once its SIGTERM handler
+    // is installed. A fixed sleep instead raced the child's startup — on a
+    // loaded host SIGTERM arrived before the handler existed, killed the
+    // child directly, and the SIGKILL escalation this test exists to cover
+    // never ran while the test still passed.
+    var pipe_fds: [2]i32 = undefined;
+    if (std.os.linux.pipe(&pipe_fds) != 0) return error.SkipZigTest;
+
     const fork_rc = std.os.linux.fork();
     const pid_signed: isize = @bitCast(fork_rc);
-    if (pid_signed < 0) return error.SkipZigTest;
+    if (pid_signed < 0) {
+        _ = std.os.linux.close(pipe_fds[0]);
+        _ = std.os.linux.close(pipe_fds[1]);
+        return error.SkipZigTest;
+    }
     if (pid_signed == 0) {
-        // Child: ignore SIGTERM, then sleep until killed. TerminateProcess
-        // must escalate to SIGKILL or its blocking wait never returns.
+        // Child: ignore SIGTERM, report ready, then sleep until killed.
+        // TerminateProcess must escalate to SIGKILL or its blocking wait
+        // never returns.
+        _ = std.os.linux.close(pipe_fds[0]);
+        // The handler records that SIGTERM arrived (and was caught):
+        // without this byte the parent cannot tell a child that ignored
+        // SIGTERM and forced the SIGKILL escalation from one that was
+        // simply killed by the first signal before its handler existed.
         const ign = struct {
-            fn handler(_: std.os.linux.SIG) callconv(.c) void {}
-        }.handler;
-        std.posix.sigaction(std.posix.SIG.TERM, &.{
-            .handler = .{ .handler = ign },
+            var term_fd: i32 = -1;
+            fn handler(_: std.os.linux.SIG) callconv(.c) void {
+                const seen = [_]u8{'t'};
+                _ = std.os.linux.write(term_fd, &seen, 1);
+            }
+        };
+        ign.term_fd = pipe_fds[1];
+        var act = std.posix.Sigaction{
+            .handler = .{ .handler = ign.handler },
             .mask = std.posix.sigemptyset(),
             .flags = std.posix.SA.RESTART,
-        }, null);
+        };
+        var old_act: std.posix.Sigaction = undefined;
+        const sa_rc = std.os.linux.sigaction(std.os.linux.SIG.TERM, &act, &old_act);
+        if (std.os.linux.errno(sa_rc) != .SUCCESS) {
+            const tag = [_]u8{'E'};
+            _ = std.os.linux.write(pipe_fds[1], &tag, 1);
+            std.os.linux.exit(98);
+        }
+        // The test runner thread may inherit SIGTERM blocked; a forked
+        // child that never unblocks it dies by SIGTERM with the handler
+        // installed yet never runs it, which made this test
+        // intermittently miss its own 't' byte.
+        var term_set = std.posix.sigemptyset();
+        std.posix.sigaddset(&term_set, std.posix.SIG.TERM);
+        std.posix.sigprocmask(std.posix.SIG.UNBLOCK, &term_set, null);
+        const ready = [_]u8{'r'};
+        if (std.os.linux.write(pipe_fds[1], &ready, 1) != 1) std.os.linux.exit(99);
+        // Write end stays open: the SIGTERM handler above writes its
+        // 't' byte through it for the parent's escalation check.
         while (true) platform.sleep(10 * std.time.ns_per_ms);
     }
     const pid: i32 = @intCast(pid_signed);
+    // Parent holds only the read end, so a child that dies before
+    // reporting ready shows up as EOF instead of a blocked read.
+    _ = std.os.linux.close(pipe_fds[1]);
+    defer _ = std.os.linux.close(pipe_fds[0]);
     defer {
         // Cleanup if the assertion failed before the kill landed.
         _ = std.os.linux.kill(pid, std.os.linux.SIG.KILL);
@@ -3017,8 +3062,11 @@ test "TerminateProcess kills a child that ignores SIGTERM" {
         .exit_code = std.atomic.Value(u32).init(child_still_running),
     };
 
-    // Give the child a moment to install its SIGTERM handler.
-    platform.sleep(50 * std.time.ns_per_ms);
+    // Block until the handler is in place; EOF/short read fails the test
+    // rather than letting TerminateProcess take the untested easy path.
+    var ready_buf: [1]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 1), std.posix.read(pipe_fds[0], &ready_buf) catch 0);
+    try std.testing.expectEqual(@as(u8, 'r'), ready_buf[0]);
     try std.testing.expectEqual(@as(i32, 1), stub_TerminateProcess(0xCA000002, 42));
     try std.testing.expectEqual(@as(?u32, 42), child_procs[0].exitCode());
 
@@ -3027,6 +3075,15 @@ test "TerminateProcess kills a child that ignores SIGTERM" {
     var wait_status: i32 = 0;
     const wrc = std.os.linux.waitpid(@intCast(pid), &wait_status, std.os.linux.W.NOHANG);
     try std.testing.expectEqual(std.os.linux.E.CHILD, std.os.linux.errno(wrc));
+
+    // SIGTERM reached the installed handler (its 't' byte) and the child
+    // still had to be SIGKILLed — a direct SIGTERM death writes nothing
+    // here, so this fails if the escalation path is deleted.
+    const nonblock = @as(u32, @bitCast(std.posix.O{ .NONBLOCK = true }));
+    _ = std.os.linux.fcntl(pipe_fds[0], std.os.linux.F.SETFL, nonblock);
+    var term_buf: [1]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 1), std.posix.read(pipe_fds[0], &term_buf) catch 0);
+    try std.testing.expectEqual(@as(u8, 't'), term_buf[0]);
 }
 
 test "reapAllChildrenOnExit kills and reaps still-running children" {

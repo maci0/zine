@@ -1412,18 +1412,22 @@ fn formatTime(st: *const w32.SYSTEMTIME, flags: u32, buf: []u8) []const u8 {
 }
 
 test "lstrcmpiW preserves non-ASCII UTF-16 code units" {
+    // Each pair also pins its exact sign: `!= 0` plus antisymmetry alone
+    // pass under a reversed comparator (or one returning a code-unit
+    // difference instead of -1/1), which would invert every guest
+    // ordering check on non-ASCII names.
     const pairs = .{
-        .{ [_:0]u16{0x0101}, [_:0]u16{0x0201} },
-        .{ [_:0]u16{0x0161}, [_:0]u16{'a'} },
-        .{ [_:0]u16{ 0xD83D, 0xDE00 }, [_:0]u16{ 0xD83D, 0xDF00 } },
+        .{ [_:0]u16{0x0101}, [_:0]u16{0x0201}, @as(i32, -1) },
+        .{ [_:0]u16{0x0161}, [_:0]u16{'a'}, @as(i32, 1) },
+        .{ [_:0]u16{ 0xD83D, 0xDE00 }, [_:0]u16{ 0xD83D, 0xDF00 }, @as(i32, -1) },
     };
     inline for (pairs) |pair| {
         var first_text = pair[0];
         var second_text = pair[1];
         const first = @intFromPtr(&first_text);
         const second = @intFromPtr(&second_text);
-        try testing.expect(lstrcmpiW(first, second) != 0);
-        try testing.expectEqual(-lstrcmpiW(first, second), lstrcmpiW(second, first));
+        try testing.expectEqual(pair[2], lstrcmpiW(first, second));
+        try testing.expectEqual(-pair[2], lstrcmpiW(second, first));
         try testing.expectEqual(@as(i32, 0), lstrcmpiW(first, first));
     }
 

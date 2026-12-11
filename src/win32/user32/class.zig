@@ -451,6 +451,15 @@ test "UnregisterClassA frees the slot so re-registering succeeds" {
 }
 
 test "RegisterClassExA duplicate registration fails and keeps the atom" {
+    // Save/restore the whole Ex table: resetting only the count orphaned
+    // entries other tests registered and leaked this test's behind, so
+    // pass/fail depended on which tests ran earlier in the process.
+    const saved_classes_ex = registered_classes_ex;
+    const saved_count_ex = registered_class_count_ex;
+    defer {
+        registered_classes_ex = saved_classes_ex;
+        registered_class_count_ex = saved_count_ex;
+    }
     registered_class_count_ex = 0;
     const saved_error = kernel32_error.GetLastError();
     defer kernel32_error.SetLastError(saved_error);
