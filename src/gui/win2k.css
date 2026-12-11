@@ -660,10 +660,13 @@ canvas {
    a frame around the bitmap rather than focus. Inset it instead. Show the
    ring on any focus, not only keyboard focus: focus arrives programmatically
    from menus and dialogs, which :focus-visible does not always match, and a
-   keyboard user would then see no landing at all (WCAG 2.4.7). */
+   keyboard user would then see no landing at all (WCAG 2.4.7). Two tones:
+   the ring sits on guest pixels, which can be the ring's own color, so a
+   single ink vanishes against half the frames (WCAG 1.4.11). */
 #screen:focus {
     outline: 1px dotted var(--sys-text);
     outline-offset: -3px;
+    box-shadow: inset 0 0 0 2px var(--sys-hilight);
 }
 
 .canvas-inset {
@@ -1829,6 +1832,8 @@ select.win2k-edit:disabled {
 
 .win2k-updown-val {
     min-width: 24px;
+    min-height: 24px;
+    flex: 1 1 auto;
     justify-content: center;
 }
 
@@ -2093,6 +2098,12 @@ select.win2k-edit:disabled {
         animation-duration: 0.01ms !important;
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+    /* A 0.01ms duration still runs one iteration of a blink; make the
+       end state instant instead (WCAG 2.3.3). */
+    *, *::before, *::after {
+        animation: none !important;
     }
 }
 
@@ -2142,6 +2153,10 @@ select.win2k-edit:disabled {
         color: HighlightText;
         forced-color-adjust: none;
     }
+
+    /* box-shadow is dropped in forced colors, so the canvas's second
+       tone needs a system-color ring to survive it (WCAG 1.4.11). */
+    #screen:focus { box-shadow: inset 0 0 0 2px Highlight; }
 
     .skip-link { background-color: Canvas; color: CanvasText; }
 

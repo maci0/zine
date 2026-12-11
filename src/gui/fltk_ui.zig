@@ -564,7 +564,15 @@ fn eventCallback(event_type: c_int, param1: c_int, param2: c_int) callconv(.c) v
             if (renderer.on_wheel_event) |cb| cb(param1, 0, 0);
         },
         c.FLTK_EVT_COLOR_SEL => {
-            if (renderer.on_color_selected) |cb| cb(@as(u32, @bitCast(param1)));
+            // -1 is Cancel (the web color_selected twin routes it to
+            // on_cancel_dialog): bitcasting it delivered white as a
+            // chosen color, so a dismissed chooser silently picked
+            // 0xFFFFFF. Key check, not a cast.
+            if (param1 < 0) {
+                if (renderer.on_cancel_dialog) |cb| cb();
+            } else if (renderer.on_color_selected) |cb| {
+                cb(@as(u32, @intCast(param1)));
+            }
         },
         c.FLTK_EVT_MENU_CMD => {
             if (context_menu_open.load(.acquire)) {
