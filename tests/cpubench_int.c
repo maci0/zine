@@ -27,7 +27,14 @@ static long bench_memory(void) {
     if (!buf) return 0;
     start_timer();
     while (elapsed_sec() < DURATION) { memset(buf,0xAA,1024*1024); memcpy(buf+512*1024,buf,512*1024); iters+=2; }
-    free(buf); return iters;
+    /* Result sink: buf was freed unread, so -O2 deleted the whole
+       memset/memcpy loop as dead stores and test 2 timed only clock().
+       Summing the final half keeps the writes live; buf[512K] was
+       copied from buf[0] after the last fill, so it is 0xAA unless
+       the final iteration stopped between fill and copy. */
+    { long sink = 0; int j;
+      for (j = 0; j < 512; j++) sink += (unsigned char)buf[512*1024 + j];
+      free(buf); return iters + (sink & 255); }
 }
 static long bench_string(void) {
     long iters = 0; char a[256], b[256];
