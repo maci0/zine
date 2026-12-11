@@ -157,6 +157,15 @@ canvas                      { cursor: none; }
      * own token instead of spending bare hex in the file. */
     --sys-cart-button:  #A00050;
 
+    /* The Start flag's four panes (start.svg and its inlined twin in
+     * index.html) are fills no other surface uses, so the set states its
+     * own tokens instead of spending bare hex in the file. One token
+     * each: the panes stay distinguishable in sequence. */
+    --zine-flag-red:    #F05128;
+    --zine-flag-green:  #80C030;
+    --zine-flag-blue:   #00A0E0;
+    --zine-flag-yellow: #FFC000;
+
     /* Menu and popup drop shadows, one token each: the same 2px/3px
      * offset in three rules pointed at one strength instead. */
     --sys-drop-shadow:  rgba(0,0,0,0.3);
@@ -188,7 +197,12 @@ canvas                      { cursor: none; }
      * the common dialog Places Bar.
      */
 
-    --sys-places-bar:    linear-gradient(to bottom, #39597F, #3A5F8A 30%, #39597F);
+    /* Places-bar blues, tints of the caption navy: the bar's own pair,
+       stated as tokens so the gradient stops can be retuned in one
+       place instead of drifting from the title-bar blues beside them. */
+    --sys-place-bar:      #39597F;
+    --sys-place-bar-hi:   #3A5F8A;
+    --sys-places-bar:     linear-gradient(to bottom, var(--sys-place-bar), var(--sys-place-bar-hi) 30%, var(--sys-place-bar));
     /* Places-bar item states, as tints of its white label and its black
        shadow: the same mixes the item rules below spelled as bare rgba(). */
     --sys-place-hover-border: rgba(255,255,255,0.4);
@@ -579,6 +593,10 @@ body {
     font-size: 11px;
     /* WCAG 2.5.8: was 20px. */
     min-height: 24px;
+    /* The era bevel model has no radius (see dialogs.css color-swatch
+       and the combo's squared arrow well): native text and date inputs
+       keep the browser's rounded corner unless squared here. */
+    border-radius: 0;
 }
 
 /* ===================================================================
@@ -697,6 +715,7 @@ canvas {
     font-family: var(--font-mono);
     font-size: 13px;
     border: none;
+    border-radius: 0;
     /* The caret is the focus cue inside the editor; the ring shows it when the
        window is not the thing under the pointer. */
     outline: none;
@@ -851,7 +870,17 @@ input[type="radio"]:focus-visible {
 
 .taskbar-start .win-flag {
     flex-shrink: 0;
+    /* The flag's four panes, tokenized in :root (--zine-flag-*) so the
+       inline twin's fills are named once instead of bare hex in markup.
+       The dk-shadow outline rides the same token as the bevels. */
+    background-color: var(--sys-face);
 }
+
+.win-flag-pane-red { fill: var(--zine-flag-red); }
+.win-flag-pane-green { fill: var(--zine-flag-green); }
+.win-flag-pane-blue { fill: var(--zine-flag-blue); }
+.win-flag-pane-yellow { fill: var(--zine-flag-yellow); }
+.win-flag-outline { stroke: var(--sys-dk-shadow); }
 
 /* Task window buttons */
 
@@ -1014,6 +1043,10 @@ button.taskbar-window-btn,
 /* Thumb (slider knob) — negative margin centers it on the narrow track */
 .volume-range::-webkit-slider-thumb {
     -webkit-appearance: none;
+    /* Square like the -moz thumb below: WebKit rounds this pseudo by
+       default, which read as a stock browser slider beside the era
+       track. */
+    border-radius: 0;
     width: 16px;
     height: 10px;
     margin-left: -6px;
@@ -1122,6 +1155,7 @@ button.taskbar-window-btn,
 ::-webkit-scrollbar-corner {
     background-color: var(--sys-face);
 }
+
 /* ===================================================================
  * Desktop Icon Grid
  * =================================================================== */
