@@ -1634,6 +1634,7 @@ void fltk_set_print_callback(fltk_print_cb cb) {
 static Fl_Input* g_print_from = nullptr;
 static Fl_Input* g_print_to = nullptr;
 static Fl_Input* g_print_copies = nullptr;
+static Fl_Box* g_print_error = nullptr;
 
 /* Parse a whole field, not atoi's leading digits: "abc" must not become
    page 1 and "2x" must not become page 2 with the dialog closing over it.
@@ -1659,12 +1660,18 @@ static bool refocus_bad_field(Fl_Input* in) {
     in->position(0);
     return false;
 }
+/* Inline-error helper: name the fix in place, matching the web print
+   dialog, instead of a bare refocus that reads as a dead Print button. */
+static void show_field_error(Fl_Box* err, const char* msg, Fl_Input* bad) {
+    if (err) { err->label(msg); err->redraw(); }
+    refocus_bad_field(bad);
+}
 static void print_ok_cb(Fl_Widget* w, void*) {
     int from, to, copies;
-    if (!parse_int_field(g_print_from, 1, 99999, &from)) { refocus_bad_field(g_print_from); return; }
-    if (!parse_int_field(g_print_to, 1, 99999, &to)) { refocus_bad_field(g_print_to); return; }
-    if (to < from) { refocus_bad_field(g_print_to); return; }
-    if (!parse_int_field(g_print_copies, 1, 999, &copies)) { refocus_bad_field(g_print_copies); return; }
+    if (!parse_int_field(g_print_from, 1, 99999, &from)) { show_field_error(g_print_error, "Enter a number for From.", g_print_from); return; }
+    if (!parse_int_field(g_print_to, 1, 99999, &to)) { show_field_error(g_print_error, "Enter a number for To.", g_print_to); return; }
+    if (to < from) { show_field_error(g_print_error, "The \"To\" page cannot be before the \"From\" page.", g_print_to); return; }
+    if (!parse_int_field(g_print_copies, 1, 999, &copies)) { show_field_error(g_print_error, "Enter a number for Copies.", g_print_copies); return; }
     if (g_print_cb) g_print_cb(from, to, copies, 0);
     if (w->window()) w->window()->hide();
     restore_dialog_focus();
@@ -1685,7 +1692,7 @@ void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_pa
     if (to_page < from_page) to_page = from_page;
     if (to_page > max_page) to_page = max_page;
 
-    pw = new Fl_Window(300, 150, "Print");
+    pw = new Fl_Window(300, 168, "Print");
     pw->color(sys_face());
     add_host_accent(pw);
     Fl_Box* range_label = new Fl_Box(FL_NO_BOX, 10, 12, 60, 25, "Pages:");
@@ -1711,8 +1718,13 @@ void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_pa
     snprintf(buf, sizeof(buf), "%d", copies);
     g_print_copies->value(buf);
 
-    Fl_Button* ok = new Fl_Button(110, 105, 80, 26, "Print");
-    Fl_Button* cancel = new Fl_Button(200, 105, 80, 26, "Cancel");
+    g_print_error = new Fl_Box(FL_NO_BOX, 10, 82, 280, 16, "");
+    g_print_error->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
+    g_print_error->labelcolor(fl_rgb_color(0x9E, 0x00, 0x00));
+    g_print_error->labelsize(11);
+
+    Fl_Button* ok = new Fl_Button(110, 122, 80, 26, "Print");
+    Fl_Button* cancel = new Fl_Button(200, 122, 80, 26, "Cancel");
     ok->callback(print_ok_cb);
     cancel->callback(print_cancel_cb);
 
@@ -1738,16 +1750,19 @@ static Fl_Input* g_repl_input = nullptr;
 static Fl_Check_Button* g_find_match = nullptr;
 static Fl_Round_Button* g_find_down = nullptr;
 static Fl_Round_Button* g_find_up = nullptr;
+static Fl_Box* g_find_error = nullptr;
 
 static void find_emit(const char* action) {
-    /* Empty search: keep the dialog open on the field instead of posting a
-       no-op the user cannot distinguish from a failed search (web twin
-       shows the same inline error in app.js). Close always passes. */
+    /* Empty search: keep the dialog open and name it inline, instead of
+       posting a no-op the user cannot distinguish from a failed search.
+       The bare refocus this replaced said nothing; the web twin already
+       shows "Type text to find." Close always passes. */
     const char* find_text_pre = g_find_input ? g_find_input->value() : "";
     if (strcmp(action, "close") != 0 && !(find_text_pre && find_text_pre[0])) {
-        if (g_find_input) { g_find_input->take_focus(); g_find_input->position(0); }
+        show_field_error(g_find_error, "Type text to find.", g_find_input);
         return;
     }
+    if (g_find_error) { g_find_error->label(""); g_find_error->redraw(); }
     if (g_find_cb) {
         const char* find_text = g_find_input ? g_find_input->value() : "";
         const char* repl_text = g_repl_input ? g_repl_input->value() : "";
@@ -1774,14 +1789,19 @@ void fltk_close_find_dialog(void) {
         g_find_match = nullptr;
         g_find_down = nullptr;
         g_find_up = nullptr;
+        g_find_error = nullptr;
     }
+}
+
+static void find_input_changed_cb(Fl_Widget*, void*) {
+    if (g_find_error) { g_find_error->label(""); g_find_error->redraw(); }
 }
 
 void fltk_open_find_dialog(const char* find_text, const char* replace_text, int is_replace) {
     if (g_find_window) { delete g_find_window; g_find_window = nullptr; }
     Fl_Window* fw = nullptr;
     const int W = 360;
-    const int H = is_replace ? 190 : 130;
+    const int H = is_replace ? 208 : 148;
     fw = new Fl_Window(W, H, is_replace ? "Replace" : "Find");
     fw->color(sys_face());
     add_host_accent(fw);
@@ -1791,8 +1811,15 @@ void fltk_open_find_dialog(const char* find_text, const char* replace_text, int 
     g_find_input = new Fl_Input(80, 14, 250, 25);
     g_find_input->tooltip("Find what");
     g_find_input->value(find_text ? find_text : "");
+    g_find_input->callback(find_input_changed_cb);
+    /* Inline error slot under the field, as the web find twin: an empty
+       search says "Type text to find." here instead of doing nothing. */
+    g_find_error = new Fl_Box(FL_NO_BOX, 80, 40, 250, 16, "");
+    g_find_error->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
+    g_find_error->labelcolor(fl_rgb_color(0x9E, 0x00, 0x00));
+    g_find_error->labelsize(11);
 
-    int y = 48;
+    int y = 58;
     if (is_replace) {
         Fl_Box* rl = new Fl_Box(FL_NO_BOX, 10, y, 60, 25, "Replace:");
         rl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
@@ -1849,13 +1876,14 @@ static Fl_Input* g_ps_top = nullptr;
 static Fl_Input* g_ps_right = nullptr;
 static Fl_Input* g_ps_bottom = nullptr;
 static Fl_Check_Button* g_ps_landscape = nullptr;
+static Fl_Box* g_ps_error = nullptr;
 
 static void ps_ok_cb(Fl_Widget* w, void*) {
     int left, top, right, bottom;
-    if (!parse_int_field(g_ps_left, 0, 999999, &left)) { refocus_bad_field(g_ps_left); return; }
-    if (!parse_int_field(g_ps_top, 0, 999999, &top)) { refocus_bad_field(g_ps_top); return; }
-    if (!parse_int_field(g_ps_right, 0, 999999, &right)) { refocus_bad_field(g_ps_right); return; }
-    if (!parse_int_field(g_ps_bottom, 0, 999999, &bottom)) { refocus_bad_field(g_ps_bottom); return; }
+    if (!parse_int_field(g_ps_left, 0, 999999, &left)) { show_field_error(g_ps_error, "Enter a number 0 or more for Left.", g_ps_left); return; }
+    if (!parse_int_field(g_ps_top, 0, 999999, &top)) { show_field_error(g_ps_error, "Enter a number 0 or more for Top.", g_ps_top); return; }
+    if (!parse_int_field(g_ps_right, 0, 999999, &right)) { show_field_error(g_ps_error, "Enter a number 0 or more for Right.", g_ps_right); return; }
+    if (!parse_int_field(g_ps_bottom, 0, 999999, &bottom)) { show_field_error(g_ps_error, "Enter a number 0 or more for Bottom.", g_ps_bottom); return; }
     if (g_pagesetup_cb) {
         g_pagesetup_cb(left, top, right, bottom,
                        8500, 11000,
@@ -1876,7 +1904,7 @@ void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int p
     static Fl_Window* pw = nullptr;
     save_dialog_focus();
     if (pw) { delete pw; pw = nullptr; }
-    pw = new Fl_Window(320, 210, "Page Setup");
+    pw = new Fl_Window(320, 228, "Page Setup");
     pw->color(sys_face());
     add_host_accent(pw);
 
@@ -1910,8 +1938,15 @@ void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int p
     g_ps_landscape = new Fl_Check_Button(10, 100, 120, 22, "Landscape");
     g_ps_landscape->value(orientation ? 1 : 0);
 
-    Fl_Button* ok = new Fl_Button(110, 165, 80, 26, "OK");
-    Fl_Button* cancel = new Fl_Button(200, 165, 80, 26, "Cancel");
+    /* Inline error slot, as the web page-setup twin: a bad margin names
+       the field and the fix here instead of a silent refocus. */
+    g_ps_error = new Fl_Box(FL_NO_BOX, 10, 128, 300, 16, "");
+    g_ps_error->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
+    g_ps_error->labelcolor(fl_rgb_color(0x9E, 0x00, 0x00));
+    g_ps_error->labelsize(11);
+
+    Fl_Button* ok = new Fl_Button(110, 183, 80, 26, "OK");
+    Fl_Button* cancel = new Fl_Button(200, 183, 80, 26, "Cancel");
     ok->callback(ps_ok_cb);
     cancel->callback(ps_cancel_cb);
 

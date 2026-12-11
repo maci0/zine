@@ -532,12 +532,17 @@ function hideDialog() {
     if (restore && document.body.contains(restore)) restore.focus();
 }
 function closeDialog(suppressBackend = false) {
-    hideDialog();
-    if (suppressBackend) return;
+    if (suppressBackend) { hideDialog(); return; }
     if (!ws || ws.readyState !== WebSocket.OPEN) {
+        // Keep the dialog up: hiding first made Cancel/Escape/X look like
+        // they answered while the guest stayed blocked, and the only way
+        // back was the silent server replay. Every sibling answer path
+        // (message box, color, find close, guest button) already stays
+        // put and says so; Cancel must match them.
         reportDisconnected('The dialog was not closed.');
         return;
     }
+    hideDialog();
     ws.send(JSON.stringify({ type: 'cancel_dialog' }));
 }
 // The Escape key and the titlebar close button dismiss the same dialog, so
@@ -2131,9 +2136,21 @@ function connect() {
                         if (selItalic) return 1;
                         return 0;
                     }
-                    const fontInput = input({type: 'text', class: 'win2k-edit', id: 'fontdlg-font-input', value: selFont, style: 'width:160px; min-height:24px;'});
+                    const fontErrorEl = div({class: 'dlg-error', id: 'font-error', role: 'alert', style: 'display:none;'}, '');
+                    const fontInput = input({type: 'text', class: 'win2k-edit', id: 'fontdlg-font-input', value: selFont, 'aria-describedby': 'font-error', 'aria-invalid': 'false', style: 'width:160px; min-height:24px;'});
                     const styleInput = input({type: 'text', class: 'win2k-edit', id: 'fontdlg-style-input', value: styles[getStyleIdx()], style: 'width:100px; min-height:24px;'});
-                    const sizeInput = input({type: 'text', class: 'win2k-edit', id: 'fontdlg-size-input', value: String(selSize), style: 'width:50px; min-height:24px;'});
+                    const sizeInput = input({type: 'text', class: 'win2k-edit', id: 'fontdlg-size-input', value: String(selSize), inputmode: 'numeric', 'aria-describedby': 'font-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
+                    function showFontError(text, el) {
+                        fontErrorEl.textContent = text;
+                        fontErrorEl.style.display = 'block';
+                        [fontInput, sizeInput].forEach(x => x.setAttribute('aria-invalid', x === el ? 'true' : 'false'));
+                        el.focus();
+                    }
+                    function hideFontError() {
+                        fontErrorEl.style.display = 'none';
+                        fontInput.setAttribute('aria-invalid', 'false');
+                        sizeInput.setAttribute('aria-invalid', 'false');
+                    }
                     const previewEl = div({class: 'fontdlg-preview', style: 'min-height:60px;'}, 'AaBbYyZz');
                     function updatePreview() {
                         previewEl.style.fontFamily = "'" + selFont + "', sans-serif";
@@ -2217,12 +2234,27 @@ function connect() {
                         }}, String(sz)));
                     });
                     sizeInput.addEventListener('change', () => {
-                        const v = parseInt(sizeInput.value);
-                        if (v > 0 && v < 1000) { selSize = v; selectListItem(sizeListEl, String(v)); updatePreview(); }
-                        else sizeInput.value = String(selSize);
+                        const raw = String(sizeInput.value).trim();
+                        const v = /^[+-]?\d+$/.test(raw) ? parseInt(raw, 10) : NaN;
+                        if (v >= 1 && v <= 72) {
+                            selSize = v; hideFontError();
+                            selectListItem(sizeListEl, String(v)); updatePreview();
+                        } else {
+                            // Name the fix instead of silently reverting:
+                            // the typed text looked accepted until it vanished.
+                            showFontError('Enter a size from 1 to 72.', sizeInput);
+                            sizeInput.value = String(selSize);
+                        }
                     });
+                    sizeInput.addEventListener('input', hideFontError);
                     fontInput.addEventListener('change', () => {
-                        selFont = fontInput.value;
+                        if (!fontInput.value.trim()) {
+                            fontInput.value = selFont;
+                            showFontError('Type a font name.', fontInput);
+                            return;
+                        }
+                        hideFontError();
+                        selFont = fontInput.value.trim();
                         selectListItem(fontListEl, selFont);
                         updatePreview();
                     });
@@ -2237,6 +2269,27 @@ function connect() {
                         updatePreview();
                     });
                     function onOK() {
+                        // Re-read the typed boxes: Enter on OK does not fire
+                        // 'change' first, so the selection variables alone
+                        // used to submit the previous font/size the user
+                        // believed they had replaced.
+                        const face = fontInput.value.trim();
+                        if (!face) { showFontError('Type a font name.', fontInput); return; }
+                        selFont = face;
+                        const rawSize = String(sizeInput.value).trim();
+                        const n = /^[+-]?\d+$/.test(rawSize) ? parseInt(rawSize, 10) : NaN;
+                        if (!(n >= 1 && n <= 72)) {
+                            sizeInput.value = String(selSize);
+                            showFontError('Enter a size from 1 to 72.', sizeInput);
+                            return;
+                        }
+                        selSize = n;
+                        hideFontError();
+                        const si = styles.indexOf(styleInput.value.trim());
+                        if (si >= 0) {
+                            selBold = (si === 2 || si === 3);
+                            selItalic = (si === 1 || si === 3);
+                        }
                         if (!ws || ws.readyState !== WebSocket.OPEN) {
                             reportDisconnected('The font was not chosen.');
                             return;
@@ -2254,6 +2307,7 @@ function connect() {
                                     label({for: 'fontdlg-style-input'}, 'Font st' + 'yle:'), styleInput, styleListEl),
                                 div({class: 'fontdlg-col'},
                                     label({for: 'fontdlg-size-input'}, 'Size:'), sizeInput, sizeListEl)),
+                            fontErrorEl,
                             div({style: 'display:flex; gap:8px; align-items:flex-start; margin-bottom:8px;'},
                                 fieldset({style: 'border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); margin:0; padding:4px 8px; flex:1;'},
                                     legend({style: 'font-size:11px; padding:0 4px;'}, 'Sample'),
@@ -2278,14 +2332,20 @@ function connect() {
                     const fromInput = input({type: 'text', class: 'win2k-edit', id: 'print-from-input', value: String(fromPage), inputmode: 'numeric', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
                     const toInput = input({type: 'text', class: 'win2k-edit', id: 'print-to-input', value: String(toPage), inputmode: 'numeric', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
                     const copiesInput = input({type: 'text', class: 'win2k-edit', id: 'print-copies-input', value: String(copies), inputmode: 'numeric', 'aria-describedby': 'print-range-error', 'aria-invalid': 'false', style: 'width:50px; min-height:24px;'});
-                    function clampInt(v, lo, hi) {
-                        const n = parseInt(v);
-                        if (isNaN(n)) return lo;
-                        return Math.max(lo, Math.min(n, hi));
-                    }
                     const rangeError = div({class: 'dlg-error', id: 'print-range-error', role: 'alert', style: 'display:none;'}, 'The "To" page cannot be before the "From" page.');
+                    // Whole-field parse: "2x" must not print from page 2 and
+                    // "07" must print from 7, not parse as something else.
+                    // The 'change' handlers below only preview; Print
+                    // re-reads every field, so typing without leaving the
+                    // field (Enter on the default button) cannot submit
+                    // stale numbers the user never saw validated.
+                    function parseWholeInt(raw) {
+                        const t = String(raw).trim();
+                        return /^[+-]?\d+$/.test(t) ? parseInt(t, 10) : NaN;
+                    }
                     function refreshRangeError() {
                         const bad = fromPage > toPage;
+                        rangeError.textContent = 'The "To" page cannot be before the "From" page.';
                         rangeError.style.display = bad ? 'block' : 'none';
                         fromInput.setAttribute('aria-invalid', bad ? 'true' : 'false');
                         toInput.setAttribute('aria-invalid', bad ? 'true' : 'false');
@@ -2293,8 +2353,8 @@ function connect() {
                         return bad;
                     }
                     function numField(el, label, fallback, lo, hi) {
-                        const raw = el.value.trim();
-                        if (raw === '' || isNaN(parseInt(raw))) {
+                        const n = parseWholeInt(el.value);
+                        if (isNaN(n)) {
                             rangeError.textContent = 'Enter a number for ' + label + '.';
                             rangeError.style.display = 'block';
                             el.setAttribute('aria-invalid', 'true');
@@ -2303,11 +2363,20 @@ function connect() {
                             return null;
                         }
                         el.setAttribute('aria-invalid', 'false');
-                        return clampInt(raw, lo, hi);
+                        return Math.max(lo, Math.min(n, hi));
                     }
                     fromInput.addEventListener('change', () => { const v = numField(fromInput, 'From', fromPage, minPage, maxPage); if (v !== null) { fromPage = v; fromInput.value = String(v); refreshRangeError(); } });
                     toInput.addEventListener('change', () => { const v = numField(toInput, 'To', toPage, minPage, maxPage); if (v !== null) { toPage = v; toInput.value = String(v); refreshRangeError(); } });
                     copiesInput.addEventListener('change', () => { const v = numField(copiesInput, 'Copies', copies, 1, 999); if (v !== null) { copies = v; copiesInput.value = String(v); refreshRangeError(); } });
+                    function readPrintFields() {
+                        const f = numField(fromInput, 'From', fromPage, minPage, maxPage);
+                        if (f !== null) { fromPage = f; fromInput.value = String(f); }
+                        const t = numField(toInput, 'To', toPage, minPage, maxPage);
+                        if (t !== null) { toPage = t; toInput.value = String(t); }
+                        const c = numField(copiesInput, 'Copies', copies, 1, 999);
+                        if (c !== null) { copies = c; copiesInput.value = String(c); }
+                        return f !== null && t !== null && c !== null && !refreshRangeError();
+                    }
                     showDialog('Print',
                         div({class: 'fontdlg-body'},
                             div({class: 'fontdlg-col-row', style: 'align-items:flex-end; gap:10px; padding:8px 0;'},
@@ -2317,7 +2386,7 @@ function connect() {
                             rangeError,
                             div({style: 'display:flex; justify-content:flex-end; gap:8px; margin-top:10px;'},
                                 button({class: 'win2k-button', style: 'min-width:73px;', 'data-dialog-default': '', onclick: () => {
-                                    if (refreshRangeError()) return;
+                                    if (!readPrintFields()) return;
                                     if (!ws || ws.readyState !== WebSocket.OPEN) {
                                         reportDisconnected('The print settings were not sent.');
                                         return;
@@ -2342,10 +2411,13 @@ function connect() {
                     // fields: a non-number or negative margin names the
                     // field and restores it, instead of silently snapping
                     // back to the old value with no cue which box was wrong.
+                    // Whole-field parse, re-run on OK just like Print: a
+                    // margin typed straight into OK (Enter) never saw the
+                    // 'change' preview and used to submit the stale value.
                     function marginField(el, label, fallback) {
-                        const raw = el.value.trim();
-                        const n = parseInt(raw);
-                        if (raw === '' || isNaN(n) || n < 0) {
+                        const raw = String(el.value).trim();
+                        const n = /^[+-]?\d+$/.test(raw) ? parseInt(raw, 10) : NaN;
+                        if (isNaN(n) || n < 0) {
                             marginError.textContent = 'Enter a number 0 or more for ' + label + '.';
                             marginError.style.display = 'block';
                             el.setAttribute('aria-invalid', 'true');
@@ -2356,6 +2428,22 @@ function connect() {
                         el.setAttribute('aria-invalid', 'false');
                         marginError.style.display = 'none';
                         return n;
+                    }
+                    function readMarginFields() {
+                        // Sequential, not an array literal: a valid field
+                        // after the bad one must not hide its error again.
+                        const l = marginField(leftEl, 'Left', left);
+                        if (l === null) return false;
+                        const t = marginField(topEl, 'Top', top);
+                        if (t === null) return false;
+                        const r = marginField(rightEl, 'Right', right);
+                        if (r === null) return false;
+                        const b = marginField(bottomEl, 'Bottom', bottom);
+                        if (b === null) return false;
+                        left = l; top = t; right = r; bottom = b;
+                        leftEl.value = String(left); topEl.value = String(top);
+                        rightEl.value = String(right); bottomEl.value = String(bottom);
+                        return true;
                     }
                     const leftEl = input({type: 'text', inputmode: 'numeric', class: 'win2k-edit', id: 'ps-left-input', value: String(left), 'aria-describedby': 'ps-margin-error', 'aria-invalid': 'false', style: 'width:70px; min-height:24px;'});
                     leftEl.addEventListener('change', () => { const v = marginField(leftEl, 'Left', left); if (v !== null) { left = v; leftEl.value = String(v); } });
@@ -2381,6 +2469,7 @@ function connect() {
                                 landscapeChk, label({for: 'ps-landscape'}, 'Landscape')),
                             div({style: 'display:flex; justify-content:flex-end; gap:8px;'},
                                 button({class: 'win2k-button', style: 'min-width:73px;', 'data-dialog-default': '', onclick: () => {
+                                    if (!readMarginFields()) return;
                                     if (!ws || ws.readyState !== WebSocket.OPEN) {
                                         reportDisconnected('The page setup was not sent.');
                                         return;
