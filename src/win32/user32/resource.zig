@@ -541,15 +541,15 @@ test "LoadBitmapA refuses an RT_BITMAP whose header claims past max_dib_bytes" {
     const Module = @import("../../loader/module.zig").Module;
     const testing = std.testing;
 
-    const saved_handle = kernel32.main_module_handle;
-    const saved_module = kernel32.main_module;
-    const saved_env = kernel32.global_env;
+    const saved_handle = state.main_module_handle;
+    const saved_module = state.main_module;
+    const saved_env = state.global_env;
     defer {
-        kernel32.main_module_handle = saved_handle;
-        kernel32.main_module = saved_module;
-        kernel32.global_env = saved_env;
+        state.main_module_handle = saved_handle;
+        state.main_module = saved_module;
+        state.global_env = saved_env;
     }
-    kernel32.global_env = null;
+    state.global_env = null;
 
     // Minimal image: NT headers point the resource dir at 0x100; the tree
     // resolves RT_BITMAP(2) id 1 to a 40-byte BITMAPINFOHEADER at 0x300
@@ -582,8 +582,8 @@ test "LoadBitmapA refuses an RT_BITMAP whose header claims past max_dib_bytes" {
     stand_in.parser.data = &image;
     stand_in.parser.nt_headers_offset = 64;
     stand_in.parser.sections = &.{};
-    kernel32.main_module = &stand_in;
-    kernel32.main_module_handle = 0x400000;
+    state.main_module = &stand_in;
+    state.main_module_handle = 0x400000;
 
     try testing.expectEqual(@as(usize, 0xB17B0001), LoadBitmapA(0, 1));
 }
@@ -593,24 +593,24 @@ test "LoadBitmapA loads a small valid RT_BITMAP and refuses a short one" {
     // loads as a registered DIB (not the dummy handle), and a resource
     // shorter than a BITMAPINFOHEADER refuses instead of reading past it.
     const Module = @import("../../loader/module.zig").Module;
-    const gdi32 = @import("../gdi32.zig");
+    const gdi32_state = @import("../gdi32/state.zig");
     const object = @import("../gdi32/object.zig");
     const testing = std.testing;
 
-    const saved_handle = kernel32.main_module_handle;
-    const saved_module = kernel32.main_module;
-    const saved_env = kernel32.global_env;
-    const saved_objects = gdi32.gdi_objects;
-    const saved_count = gdi32.gdi_object_count;
+    const saved_handle = state.main_module_handle;
+    const saved_module = state.main_module;
+    const saved_env = state.global_env;
+    const saved_objects = gdi32_state.gdi_objects;
+    const saved_count = gdi32_state.gdi_object_count;
     defer {
-        kernel32.main_module_handle = saved_handle;
-        kernel32.main_module = saved_module;
-        kernel32.global_env = saved_env;
-        gdi32.gdi_objects = saved_objects;
-        gdi32.gdi_object_count = saved_count;
+        state.main_module_handle = saved_handle;
+        state.main_module = saved_module;
+        state.global_env = saved_env;
+        gdi32_state.gdi_objects = saved_objects;
+        gdi32_state.gdi_object_count = saved_count;
     }
-    kernel32.global_env = null;
-    gdi32.gdi_object_count = 0;
+    state.global_env = null;
+    gdi32_state.gdi_object_count = 0;
 
     var image: [4096]u8 align(4096) = @splat(0);
     std.mem.writeInt(u32, image[60..][0..4], 64, .little);
@@ -641,16 +641,16 @@ test "LoadBitmapA loads a small valid RT_BITMAP and refuses a short one" {
     stand_in.parser.data = &image;
     stand_in.parser.nt_headers_offset = 64;
     stand_in.parser.sections = &.{};
-    kernel32.main_module = &stand_in;
-    kernel32.main_module_handle = 0x400000;
+    state.main_module = &stand_in;
+    state.main_module_handle = 0x400000;
 
     std.mem.writeInt(u32, image[0x204..][0..4], 48, .little);
     const h = LoadBitmapA(0, 1);
     try testing.expect(h != 0 and h != 0xB17B0001);
     _ = object.stub_DeleteObject(h);
 
-    const before = gdi32.gdi_object_count;
+    const before = gdi32_state.gdi_object_count;
     std.mem.writeInt(u32, image[0x204..][0..4], 4, .little);
     try testing.expectEqual(@as(usize, 0xB17B0001), LoadBitmapA(0, 1));
-    try testing.expectEqual(before, gdi32.gdi_object_count);
+    try testing.expectEqual(before, gdi32_state.gdi_object_count);
 }
