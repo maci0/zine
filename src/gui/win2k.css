@@ -219,7 +219,11 @@ body {
     font-size: 11px;
     margin: 0;
     overflow: hidden;
+    /* dvh tracks the visible viewport as mobile browser chrome shows and
+       hides; 100vh alone left the taskbar under the URL bar. The block
+       below re-declares it for engines with dvh support. */
     height: 100vh;
+    height: 100dvh;
     user-select: none;
 }
 
@@ -2020,6 +2024,7 @@ select.win2k-edit:disabled {
     #main-window {
         max-width: calc(100vw - 8px);
         max-height: calc(100vh - 38px);
+        max-height: calc(100dvh - 38px);
     }
 
     /* The 6px edge handles are mouse-sized; widen the hit area so a finger
@@ -2034,6 +2039,7 @@ select.win2k-edit:disabled {
         min-width: 0;
         max-width: calc(100vw - 16px);
         max-height: calc(100vh - 46px);
+        max-height: calc(100dvh - 46px);
     }
 
     .win2k-content {
