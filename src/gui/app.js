@@ -2540,7 +2540,11 @@ function connect() {
                     rightEl.addEventListener('change', () => { const v = marginField(rightEl, 'Right', right); if (v !== null) { right = v; rightEl.value = String(v); } });
                     const bottomEl = input({type: 'text', inputmode: 'numeric', class: 'win2k-edit', id: 'ps-bottom-input', value: String(bottom), 'aria-describedby': 'ps-margin-error', 'aria-invalid': 'false', style: 'width:70px; min-height:24px;'});
                     bottomEl.addEventListener('change', () => { const v = marginField(bottomEl, 'Bottom', bottom); if (v !== null) { bottom = v; bottomEl.value = String(v); } });
-                    const landscapeChk = input({type: 'checkbox', id: 'ps-landscape', style: 'margin-right:4px;',
+                    // Seeded from the dialog's own orientation, the way the
+                    // margin fields are: unchecked always opened portrait,
+                    // so a landscape setup reaching OK un-touched flipped
+                    // back to portrait with nothing on screen saying so.
+                    const landscapeChk = input({type: 'checkbox', id: 'ps-landscape', checked: orientation ? true : undefined, style: 'margin-right:4px;',
                         onchange: (e) => { orientation = e.target.checked ? 1 : 0; }});
                     showDialog('Page Setup',
                         div({class: 'fontdlg-body'},
@@ -2966,6 +2970,16 @@ function connect() {
                     desktop.parentNode.replaceChild(newDesktop, desktop);
                     desktopItems = msg.items || [];
                     desktopItemsLoaded = true;
+                    // A Start menu opened during the grace wait shows only
+                    // "Please wait" (or an empty listing read as final); the
+                    // programs arriving must replace it in place, or the
+                    // user is left with a dead menu and no next action but
+                    // closing and reopening Start.
+                    if (startMenu.style.display === 'block') {
+                        const hadFocus = startMenu.contains(document.activeElement);
+                        renderStartMenu();
+                        if (hadFocus) focusMenuItem(startMenu, 0);
+                    }
                     // The desktop shows the same small icons the file dialog and
                     // the Places bar use, so a folder looks like one folder.
                     const iconSrc = item => {
