@@ -205,6 +205,7 @@ step_names=(
     external-stubs
     reproducible
     check_tests
+    check_sbom
     test
     test-cli
     test-cli-x86_64
@@ -227,6 +228,7 @@ step_commands=(
     'zig build -Dexternal-stubs --summary all'
     'reproducible'
     'check_tests'
+    'check_sbom'
     'zig build test --summary all'
     'zig build test-cli --summary all'
     'zig build test-cli -Darch=x86_64 --summary all'
@@ -868,6 +870,196 @@ check_tests() {
     fi
     ((status == 0)) || return 1
     printf 'check_tests: all %d test-bearing source(s) are reached from %s\n' "$total" "$root"
+}
+
+# The shipped SBOM, validated as the inventory downstream scanners consume
+# it: build.zig re-checks the pins it transcribes at configure, but a
+# malformed document (invalid JSON, a dependency ref no component carries,
+# a licenseFile the install never ships, a component with no license) would
+# still install silently. This parses the generated document, resolves
+# every dependsOn ref, and cross-checks each pinned component against the
+# manifest it transcribes (build.zig.zon for zig-toml, tests/requirements.txt
+# for the Python pair, the vendored bytes for VanJS). When the host carries
+# the -Dhost/-Dfltk headers it also builds those inventories and requires
+# the system component to carry the exact version the header declares, the
+# same rule build.zig enforces at configure; a host without them skips only
+# that branch, never the default inventory.
+check_sbom() {
+    local status=0
+    zig build sbom --summary all || status=1
+    if ((status != 0)); then
+        printf 'check_sbom: zig build sbom failed, so the inventory was not checked\n' >&2
+        return 1
+    fi
+    local sbom=zig-out/share/zine/sbom/zine.cdx.json
+    if [[ ! -f "$sbom" ]]; then
+        printf 'check_sbom: %s was not written, so the inventory was not checked\n' "$sbom" >&2
+        return 1
+    fi
+    python3 - "$sbom" <<'PYEOF' || status=1
+import hashlib, json, re, sys
+
+sbom_path = sys.argv[1]
+doc = json.load(open(sbom_path))
+errors = []
+
+def fail(msg):
+    errors.append(msg)
+
+if doc.get("bomFormat") != "CycloneDX" or doc.get("specVersion") != "1.5":
+    fail("not a CycloneDX 1.5 document")
+
+components = doc.get("components", [])
+by_ref = {}
+for comp in components:
+    ref = comp.get("bom-ref")
+    if not ref:
+        fail("component %r has no bom-ref" % comp.get("name"))
+        continue
+    if ref in by_ref:
+        fail("duplicate bom-ref %s" % ref)
+    by_ref[ref] = comp
+    name = comp.get("name", "?")
+    if not comp.get("licenses"):
+        fail("component %s carries no license" % name)
+    for lic in comp.get("licenses", []):
+        lic_id = lic.get("license", {}).get("id", "")
+        if lic_id == "NOASSERTION":
+            fail("component %s license is NOASSERTION" % name)
+
+root_ref = doc.get("metadata", {}).get("component", {}).get("bom-ref")
+known = set(by_ref) | ({root_ref} if root_ref else set())
+for dep in doc.get("dependencies", []):
+    if dep.get("ref") not in known:
+        fail("dependency ref %r is not a component" % dep.get("ref"))
+    for target in dep.get("dependsOn", []):
+        if target not in known:
+            fail("dependsOn target %r (from %r) is not a component" % (target, dep.get("ref")))
+
+def component_named(name):
+    for comp in components:
+        if comp.get("name") == name:
+            return comp
+    return None
+
+zon = open("build.zig.zon").read()
+
+toml = component_named("zig-toml")
+if toml is None:
+    fail("zig-toml component missing")
+else:
+    props = {p.get("name"): p.get("value") for p in toml.get("properties", [])}
+    zig_hash = props.get("zine:zigContentHash", "")
+    if not zig_hash or zig_hash not in zon:
+        fail("zig-toml zigContentHash %r is not the build.zig.zon pin" % zig_hash)
+    m = re.search(r'sam701/zig-toml\.git#([0-9a-f]{40})', zon)
+    if not m or m.group(1) not in toml.get("bom-ref", ""):
+        fail("zig-toml bom-ref does not carry the build.zig.zon commit pin")
+    lic_file = props.get("zine:licenseFile", "")
+    if lic_file != "share/licenses/zine/zig-toml.LICENSE":
+        fail("zig-toml licenseFile is %r" % lic_file)
+
+van = component_named("vanjs")
+if van is None:
+    fail("vanjs component missing")
+else:
+    digest = hashlib.sha256(open("src/gui/van.min.js", "rb").read()).hexdigest()
+    hashes = [h.get("content") for h in van.get("hashes", [])]
+    if digest not in hashes:
+        fail("vanjs hashes do not carry the vendored bytes digest")
+    props = {p.get("name"): p.get("value") for p in van.get("properties", [])}
+    if props.get("zine:licenseFile") != "share/licenses/zine/van.LICENSE":
+        fail("vanjs licenseFile is %r" % props.get("zine:licenseFile"))
+
+requirements = open("tests/requirements.txt").read()
+for pkg in ("websocket-client", "PyYAML"):
+    comp = component_named(pkg)
+    if comp is None:
+        fail("%s component missing" % pkg)
+        continue
+    m = re.search(re.escape(pkg) + r"==([^ \\\n]+)", requirements)
+    if not m:
+        fail("tests/requirements.txt does not pin %s" % pkg)
+        continue
+    if comp.get("version") != m.group(1):
+        fail("%s SBOM version %r is not the requirements.txt pin %r" % (pkg, comp.get("version"), m.group(1)))
+    hashes = [h.get("content") for h in comp.get("hashes", [])]
+    if not hashes or any(h not in requirements for h in hashes):
+        fail("%s SBOM hashes are not the requirements.txt hashes" % pkg)
+    if comp.get("scope") != "excluded":
+        fail("%s scope is %r, expected excluded (test/gate only)" % (pkg, comp.get("scope")))
+
+import os
+installed = []
+if os.path.isdir("zig-out/share/licenses"):
+    for dirpath, _dirs, files in os.walk("zig-out/share/licenses"):
+        for f in files:
+            installed.append(os.path.relpath(os.path.join(dirpath, f), "zig-out"))
+if installed:
+    for comp in components:
+        for prop in comp.get("properties", []):
+            if prop.get("name") == "zine:licenseFile" and prop.get("value") not in installed:
+                fail("licenseFile %r for %s was not installed" % (prop.get("value"), comp.get("name")))
+
+if errors:
+    for e in errors:
+        print("check_sbom: %s" % e, file=sys.stderr)
+    sys.exit(1)
+print("check_sbom: %d components, pins and refs resolve" % len(components))
+PYEOF
+    if [[ -f /usr/include/wasmer.h ]]; then
+        zig build sbom -Dhost=true -p .scratch/sbom-host --summary all || status=1
+        local host_sbom=.scratch/sbom-host/share/zine/sbom/zine.cdx.json
+        python3 - "$host_sbom" <<'PYEOF' || status=1
+import json, re, sys
+doc = json.load(open(sys.argv[1]))
+header = open("/usr/include/wasmer.h").read()
+def define(name):
+    m = re.search(r"#define %s\s+([0-9]+)" % name, header)
+    return m.group(1) if m else None
+major, minor, patch = (define("WASMER_VERSION_" + part) for part in ("MAJOR", "MINOR", "PATCH"))
+expected = "%s.%s.%s" % (major, minor, patch) if None not in (major, minor, patch) else None
+comp = next((c for c in doc.get("components", []) if c.get("name") == "wasmer"), None)
+if comp is None:
+    print("check_sbom: -Dhost inventory has no wasmer component", file=sys.stderr); sys.exit(1)
+if expected is None:
+    print("check_sbom: wasmer.h declares no WASMER_VERSION triple", file=sys.stderr); sys.exit(1)
+if comp.get("version") != expected or "@" + expected not in comp.get("bom-ref", ""):
+    print("check_sbom: wasmer version %r is not the header triple %r" % (comp.get("version"), expected), file=sys.stderr); sys.exit(1)
+if not comp.get("licenses"):
+    print("check_sbom: wasmer component carries no license", file=sys.stderr); sys.exit(1)
+print("check_sbom: -Dhost wasmer entry names %s" % expected)
+PYEOF
+    fi
+    local fltk_header=""
+    if [[ -f /usr/include/fltk1.3/FL/Enumerations.H ]]; then
+        fltk_header=/usr/include/fltk1.3/FL/Enumerations.H
+    elif [[ -f /usr/include/FL/Enumerations.H ]]; then
+        fltk_header=/usr/include/FL/Enumerations.H
+    fi
+    if [[ -n "$fltk_header" ]]; then
+        zig build sbom -Darch=x86_64 -Dfltk=true -p .scratch/sbom-fltk --summary all || status=1
+        local fltk_sbom=.scratch/sbom-fltk/share/zine/sbom/zine.cdx.json
+        python3 - "$fltk_sbom" "$fltk_header" <<'PYEOF' || status=1
+import json, re, sys
+doc = json.load(open(sys.argv[1]))
+header = open(sys.argv[2]).read()
+def define(name):
+    m = re.search(r"#define %s\s+([0-9]+)" % name, header)
+    return m.group(1) if m else None
+major, minor, patch = (define("FL_" + part + "_VERSION") for part in ("MAJOR", "MINOR", "PATCH"))
+expected = "%s.%s.%s" % (major, minor, patch) if None not in (major, minor, patch) else None
+comp = next((c for c in doc.get("components", []) if c.get("name") == "fltk"), None)
+if comp is None:
+    print("check_sbom: -Dfltk inventory has no fltk component", file=sys.stderr); sys.exit(1)
+if expected is None:
+    print("check_sbom: FLTK header declares no version triple", file=sys.stderr); sys.exit(1)
+if comp.get("version") != expected or "@" + expected not in comp.get("bom-ref", ""):
+    print("check_sbom: fltk version %r is not the header triple %r" % (comp.get("version"), expected), file=sys.stderr); sys.exit(1)
+print("check_sbom: -Dfltk fltk entry names %s" % expected)
+PYEOF
+    fi
+    ((status == 0)) || return 1
 }
 
 # The link properties the shipped native executables are only able to carry,

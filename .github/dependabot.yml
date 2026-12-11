@@ -1,0 +1,25 @@
+# Dependency updates arrive as reviewable PRs, never as silent drift:
+# every pin in this repo is exact (commit SHAs for actions, sha256 hashes
+# for pip, a Zig content hash for zig-toml), so nothing updates itself.
+# Dependabot only proposes; merging still requires re-deriving the pip
+# hashes from PyPI (tests/requirements.txt) and re-checking the SBOM pins
+# (build.zig) for the bumped component.
+version: 2
+updates:
+  # CI actions are pinned by full commit SHA with the release tag as a
+  # trailing comment; Dependabot rewrites the SHA and keeps that comment
+  # current. setup-zig/setup-node/setup-python pin the toolchain versions
+  # the gate enforces exactly, still behind a merged PR.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+  # Test/gate Python deps, exact-pinned with sha256 hashes in
+  # tests/requirements.txt; a bump PR must carry new hashes, and the SBOM
+  # pins in build.zig (websocket-client, PyYAML) move with it.
+  - package-ecosystem: "pip"
+    directory: "/tests"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
