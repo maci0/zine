@@ -44,7 +44,7 @@ pub fn register(environment: *env.Environment) !void {
     // --- Additional SHELL32 stubs ---
     try environment.addBuiltinExportComptime(m, "SHAddToRecentDocs", kernel32.stub_args2);
     try environment.addBuiltinExportComptime(m, "SHBrowseForFolderW", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "SHCreateDirectoryExW", kernel32.stub_args3);
+    try environment.addBuiltinExportComptime(m, "SHCreateDirectoryExW", @import("kernel32/path.zig").SHCreateDirectoryExW);
     try environment.addBuiltinExportComptime(m, "ShellExecuteExW", kernel32.stub_args1);
     try environment.addBuiltinExportComptime(m, "SHGetDataFromIDListW", kernel32.stub_args5);
     try environment.addBuiltinExportComptime(m, "SHGetDesktopFolder", kernel32.stub_args1);

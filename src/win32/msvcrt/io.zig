@@ -413,16 +413,30 @@ pub fn fopen(filename_ptr: usize, mode_ptr: usize) callconv(.c) ?*anyopaque {
     var file: std.Io.File = undefined;
     var w_idx: ?usize = null;
     var a_idx: ?usize = null;
+    var x_idx: ?usize = null;
     var plus_mode = false;
     for (0..mode_slice.len) |i| {
         if (mode_slice[i] == 'w') w_idx = i;
         if (mode_slice[i] == 'a') a_idx = i;
+        if (mode_slice[i] == 'x') x_idx = i;
         if (mode_slice[i] == '+') plus_mode = true;
     }
 
     const host_io_mod = @import("../host_io.zig");
 
-    if (w_idx != null) {
+    if (x_idx != null) {
+        // "x" is C11 exclusive create: fail when the file exists instead of
+        // truncating it, so a rerun cannot destroy the first run's output.
+        // Combined "wx"/"xw"/"x+" spellings take the same exclusive path;
+        // access follows '+' (RDWR) vs plain (WRONLY-equivalent RDWR here,
+        // matching the "w" branch's flags).
+        const rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed)), posix_fs.O_CREAT | posix_fs.O_EXCL | posix_fs.O_RDWR, 0o666);
+        if (rc < 0) {
+            trace.print("MSVCRT_IO: fopen exclusive create failed\n", .{});
+            return null;
+        }
+        file = @import("../host_io.zig").fileFromFd(@intCast(rc));
+    } else if (w_idx != null) {
         const rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed)), posix_fs.O_CREAT | posix_fs.O_RDWR | posix_fs.O_TRUNC, 0o666);
         if (rc < 0) {
             trace.print("MSVCRT_IO: fopen createFile failed\n", .{});
@@ -1106,4 +1120,27 @@ test "fwrite rejects a wrapping size*count instead of writing the wrapped length
     // stream as clean).
     try std.testing.expectEqual(@as(i32, 1), feof(null));
     try std.testing.expectEqual(@as(i32, 1), ferror(null));
+}
+
+test "fopen x mode refuses a rerun and preserves the first file" {
+    var tmp_dir = std.testing.tmpDir(.{});
+    defer tmp_dir.cleanup();
+    const file_name = "only_once.txt";
+    try tmp_dir.dir.writeFile(runtime.io(), .{ .sub_path = file_name, .data = "first" });
+    var path_buf: [std.fs.max_path_bytes + std.fs.max_path_bytes]u8 = undefined;
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp_dir.dir.realPath(runtime.io(), &dir_buf);
+    const name_buf = try std.mem.printSentinel(&path_buf, "{s}/{s}", .{ dir_buf[0..dir_len], file_name }, 0);
+    var mode_buf: [4]u8 = undefined;
+    @memcpy(mode_buf[0..2], "x\x00");
+    try std.testing.expect(fopen(@intFromPtr(name_buf.ptr), @intFromPtr(&mode_buf)) == null);
+    const got = try tmp_dir.dir.readFileAlloc(runtime.io(), file_name, std.testing.allocator, .limited(1024));
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings("first", got);
+    // A missing name still creates exclusively.
+    const fresh_name = "fresh_once.txt";
+    var path2: [std.fs.max_path_bytes + std.fs.max_path_bytes]u8 = undefined;
+    const name2 = try std.mem.printSentinel(&path2, "{s}/{s}", .{ dir_buf[0..dir_len], fresh_name }, 0);
+    const f2 = fopen(@intFromPtr(name2.ptr), @intFromPtr(&mode_buf)) orelse return error.TestUnexpectedResult;
+    defer _ = fclose(f2);
 }

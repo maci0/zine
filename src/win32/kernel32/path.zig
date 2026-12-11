@@ -328,6 +328,71 @@ fn hostDirExists(path: []const u8) bool {
     return true;
 }
 
+/// SHCreateDirectoryExW equivalent: creates `pszPath` including any
+/// missing parents, anchored at `pszDirectory` when given (else the guest
+/// current directory). Unlike CreateDirectory, already-existing is success:
+/// the shell API is the idempotent mkdir -p installers rely on, so a
+/// rerun converges on the same directory instead of failing setup that
+/// cannot tell "created by my first attempt" from an error.
+pub fn SHCreateDirectoryExW(hwnd: usize, pszDirectory: usize, pszPath: usize) callconv(w32cc.WINAPI) i32 {
+    _ = hwnd;
+    if (pszPath == 0) {
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
+        return 0;
+    }
+    var narrow: [1024]u8 = undefined;
+    const converted = ansi.narrowWide(trace.c_span_w(pszPath), narrow[0..]);
+    if (converted.len >= 1024) return 0;
+    var full_buf: [1024]u8 = undefined;
+    var path_slice: []const u8 = converted;
+    if (pszDirectory != 0) {
+        const dir_converted = ansi.narrowWide(trace.c_span_w(pszDirectory), full_buf[0..]);
+        if (dir_converted.len >= 1024) return 0;
+        const sep: u8 = if (dir_converted.len > 0 and (dir_converted[dir_converted.len - 1] == '\\' or dir_converted[dir_converted.len - 1] == '/')) 0 else '\\';
+        if (dir_converted.len + @as(usize, @intFromBool(sep != 0)) + converted.len >= full_buf.len) return 0;
+        var pos = dir_converted.len;
+        if (sep != 0) {
+            full_buf[pos] = sep;
+            pos += 1;
+        }
+        @memcpy(full_buf[pos..][0..converted.len], converted);
+        path_slice = full_buf[0 .. pos + converted.len];
+    }
+    return createDirectoryPathIdempotent(path_slice);
+}
+
+fn createDirectoryPathIdempotent(path: []const u8) i32 {
+    var host_buf: [1024]u8 = undefined;
+    const len = path_utils.toHostPath(path, &host_buf);
+    if (len == 0) {
+        kernel32_error.SetLastError(3); // ERROR_PATH_NOT_FOUND
+        return 0;
+    }
+    const host_path = host_buf[0..len];
+    var ci_buf: [1024]u8 = undefined;
+    if (path_utils.tryCaseInsensitiveResolve(host_path, &ci_buf) != null) return 1;
+    var folded_buf: [1024]u8 = undefined;
+    @memcpy(folded_buf[0..len], host_path);
+    const folded_len = path_utils.foldFilenameInPlace(&folded_buf, len);
+    if (hostDirExists(host_path) or hostDirExists(folded_buf[0..folded_len])) return 1;
+    std.Io.Dir.cwd().createDirPath(runtime.io(), host_path) catch |err| {
+        // A concurrent/previous create landing between the checks above and
+        // mkdir is success, not failure: the directory is there.
+        var ci2: [1024]u8 = undefined;
+        if (path_utils.tryCaseInsensitiveResolve(host_path, &ci2) != null) return 1;
+        if (err == error.PathAlreadyExists and hostDirExists(host_path)) return 1;
+        log.err("SHCreateDirectoryExW('{s}'): host mkdir failed: {t}", .{ path, err });
+        kernel32_error.SetLastError(switch (err) {
+            error.PathAlreadyExists => 183,
+            error.FileNotFound, error.NotDir => 3,
+            error.AccessDenied => 5,
+            else => 5,
+        });
+        return 0;
+    };
+    return 1;
+}
+
 /// Deletes an existing empty directory. Returns TRUE on success.
 /// Implementation status: Fully implemented
 pub fn RemoveDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
@@ -511,4 +576,35 @@ test "GetCurrentDirectoryW and GetWindowsDirectoryA/W share the len+1 boundary" 
     try std.testing.expectEqual(@as(u32, 10), GetWindowsDirectoryW(@intFromPtr(&wwbuf), 11));
     try std.testing.expectEqual(@as(u32, 11), GetWindowsDirectoryW(@intFromPtr(&wwbuf), 10));
     try std.testing.expectEqualSlices(u16, &.{ 'C', ':', '\\', 'W', 'I', 'N', 'D', 'O', 'W', 'S', 0 }, wwbuf[0..11]);
+}
+
+test "SHCreateDirectoryExW creates parents and converges on rerun" {
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
+    const saved_error = kernel32_error.GetLastError();
+    const saved_dir = path_utils.current_directory;
+    const saved_len = path_utils.current_directory_len;
+    defer {
+        kernel32_error.SetLastError(saved_error);
+        path_utils.current_directory = saved_dir;
+        path_utils.current_directory_len = saved_len;
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
+    path_utils.setCurrentDirectory(dir_buf[0..dir_len]);
+    // Wide "Sub\Deep" via the W entry, anchored at the guest current dir.
+    const wide = [_]u16{ 'S', 'u', 'b', '\\', 'D', 'e', 'e', 'p', 0 };
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 1), SHCreateDirectoryExW(0, 0, @intFromPtr(&wide)));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "SEdeep", .{}));
+    var walked = try tmp.dir.openDir(runtime.io(), "Sub/Deep", .{});
+    walked.close(runtime.io());
+    // Rerun: same path, different case spelling — still success, no second dir.
+    const wide2 = [_]u16{ 's', 'u', 'b', '\\', 'd', 'E', 'E', 'p', 0 };
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 1), SHCreateDirectoryExW(0, 0, @intFromPtr(&wide2)));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "sub", .{}));
+    var walked2 = try tmp.dir.openDir(runtime.io(), "Sub", .{});
+    walked2.close(runtime.io());
 }
