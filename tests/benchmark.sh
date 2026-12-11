@@ -111,23 +111,46 @@ fail()   { echo -e "${RED}  FAILED: $1${NC}"; }
 # cannot have measured DURATION_MS of work in less time than the
 # budget, so its rates are not per-second. Both refusals name the
 # shortfall; the partial output stays in the log for the reader.
+#
+# run <limit> <reason> <guest-ms> <command...>: the third argument is the
+# guest budget the command's binary was built with, so the wall floor is
+# 4 tests x that budget instead of a fixed 1 s. $SECONDS ticks once a
+# second from an arbitrary phase, so a fixed <1 s test refused a legit
+# 0.45 s short-budget run (4 x 100 ms guest, 458 ms wall measured) half
+# the time. The floor is taken in milliseconds from date +%s%N, rounded
+# down to whole seconds of guest time (host modes run DURATION=3 s per
+# test, so 12000 ms; interpreter modes 4 x DURATION_MS_SLOW).
+#
+# A mode that was attempted and failed makes the script exit 1 at the
+# end: a FAILED line above a success banner is a verdict nobody reads,
+# and callers (a human comparing modes, a wrapper script) cannot tell
+# a refused run from an accepted one except by parsing the stream.
+# SKIPPED modes (missing tool or binary) do not fail the run.
+FAILED_MODES=0
 run() {
-    local limit=$1 reason=$2
-    shift 2
-    local log="$SCRATCH/mode.log" status=0 started=$SECONDS
+    local limit=$1 reason=$2 guest_ms=$3
+    shift 3
+    local log="$SCRATCH/mode.log" status=0 floor_ms=$((4 * guest_ms / 1000 * 1000))
+    local started_ns ended_ns elapsed_ms
+    started_ns=$(date +%s%N)
     timeout "$limit" "$@" 2>&1 | tee "$log" || status=$?
+    ended_ns=$(date +%s%N)
+    elapsed_ms=$(( (ended_ns - started_ns) / 1000000 ))
     if ((status != 0)); then
         fail "$reason (exit status $status)"
+        FAILED_MODES=1
         return 0
     fi
     local lines
     lines=$(grep -c 'Kops/s\|MB/s\|KB/s\|iterations/sec' "$log" || true)
     if ((lines < 4)); then
         fail "$reason (only $lines of 4 result lines; partial run refused)"
+        FAILED_MODES=1
         return 0
     fi
-    if ((SECONDS - started < 1)); then
-        fail "$reason (finished in <1s wall; below the guest budget, rates refused)"
+    if ((elapsed_ms < floor_ms)); then
+        fail "$reason (finished in ${elapsed_ms}ms wall; below the ${floor_ms}ms guest budget, rates refused)"
+        FAILED_MODES=1
         return 0
     fi
 }
@@ -155,9 +178,13 @@ if command -v zig &>/dev/null; then
     # loops from turning into CRT memcpy/memset calls the link cannot resolve.
     if [ -f "$BENCH_WIN_SRC" ]; then
         drop_stale "$BENCH_WIN32"; drop_stale "$BENCH_WIN32_SLOW"
+        # spec is <path>:<duration_ms>:<batch>. ${spec#*:} strips only the
+        # path, leaving "<duration>:<batch>" for DURATION_MS, so split the
+        # remainder: duration is before its colon, batch after its last one.
         for spec in "$BENCH_WIN32:$DURATION_MS:$BATCH" "$BENCH_WIN32_SLOW:$DURATION_MS_SLOW:$BATCH_SLOW"; do
+            rest="${spec#*:}"
             zig cc -target x86-windows-gnu -O2 -nostdlib -fno-builtin -lkernel32 \
-                -e mainCRTStartup "-DDURATION_MS=${spec#*:}" "-DBENCH_BATCH=${spec##*:}" \
+                -e mainCRTStartup "-DDURATION_MS=${rest%%:*}" "-DBENCH_BATCH=${rest##*:}" \
                 -o "${spec%%:*}" "$BENCH_WIN_SRC" || true
         done
     fi
@@ -196,7 +223,7 @@ echo "================================================================"
 # --- 1. Linux native 64-bit ---
 header "1. Linux Native (64-bit, -O2)"
 if [ -x "$BENCH_LINUX64" ]; then
-    run "$TIMEOUT" "host binary failed" "$BENCH_LINUX64"
+    run "$TIMEOUT" "host binary failed" $((DURATION_MS)) "$BENCH_LINUX64"
 else
     skip "could not compile 64-bit binary"
 fi
@@ -204,7 +231,7 @@ fi
 # --- 2. Linux native 32-bit ---
 header "2. Linux Native (32-bit, -O2)"
 if [ -x "$BENCH_LINUX32" ]; then
-    run "$TIMEOUT" "host binary failed" "$BENCH_LINUX32"
+    run "$TIMEOUT" "host binary failed" $((DURATION_MS)) "$BENCH_LINUX32"
 else
     skip "could not compile 32-bit binary"
 fi
@@ -212,7 +239,7 @@ fi
 # --- 3. Wine ---
 header "3. Wine (Win32 PE)"
 if command -v wine &>/dev/null && [ -f "$BENCH_WIN32" ]; then
-    run "$TIMEOUT" "wine failed" wine "$BENCH_WIN32"
+    run "$TIMEOUT" "wine failed" $((DURATION_MS)) wine "$BENCH_WIN32"
 else
     skip "wine not installed or Win32 binary missing"
 fi
@@ -220,7 +247,7 @@ fi
 # --- 4. Zine native ---
 header "4. Zine Native (Win32 PE on x86-linux)"
 if [ -x "$ZINE" ] && [ -f "$BENCH_WIN32" ]; then
-    run "$TIMEOUT" "zine failed" "$ZINE" "$BENCH_WIN32"
+    run "$TIMEOUT" "zine failed" $((DURATION_MS)) "$ZINE" "$BENCH_WIN32"
 else
     skip "zine or Win32 binary missing"
 fi
@@ -233,7 +260,7 @@ fi
 # this line never executed.
 header "5. Zine Interpreted (x86 software interpreter)"
 if [ -x "$ZINE" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
-    run "$TIMEOUT_INTERP" "zine --interpret failed" "$ZINE" --interpret "$BENCH_WIN32_SLOW"
+    run "$TIMEOUT_INTERP" "zine --interpret failed" $((DURATION_MS_SLOW)) "$ZINE" --interpret "$BENCH_WIN32_SLOW"
 else
     skip "zine or Win32 binary missing"
 fi
@@ -241,7 +268,7 @@ fi
 # --- 6. Zine WASM via wasmtime ---
 header "6. Zine WASM (wasmtime)"
 if command -v wasmtime &>/dev/null && [ -f "$ZINE_WASM" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
-    run "$TIMEOUT_WASM" "wasmtime failed" wasmtime --dir=. "$ZINE_WASM" -- "$BENCH_WIN32_SLOW"
+    run "$TIMEOUT_WASM" "wasmtime failed" $((DURATION_MS_SLOW)) wasmtime --dir=. "$ZINE_WASM" -- "$BENCH_WIN32_SLOW"
 else
     skip "wasmtime not installed or WASM binary missing"
 fi
@@ -250,7 +277,7 @@ fi
 header "7. Zine WASM (wasmer)"
 if command -v wasmer &>/dev/null && [ -f "$ZINE_WASM" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
     PROJECT_DIR="$(pwd)"
-    run "$TIMEOUT_WASM" "wasmer failed"         wasmer run --volume "$PROJECT_DIR:$PROJECT_DIR" --volume . \
+    run "$TIMEOUT_WASM" "wasmer failed" $((DURATION_MS_SLOW))         wasmer run --volume "$PROJECT_DIR:$PROJECT_DIR" --volume . \
         "$ZINE_WASM" -- "$PROJECT_DIR/$BENCH_WIN32_SLOW"
 else
     skip "wasmer not installed or WASM binary missing"
@@ -259,7 +286,7 @@ fi
 # --- 8. Zine WASM via zine-host (JIT enabled) ---
 header "8. Zine WASM + JIT (zine-host)"
 if [ -x "$ZINE_HOST" ] && [ -f "$ZINE_WASM" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
-    run "$TIMEOUT_WASM" "zine-host failed" \
+    run "$TIMEOUT_WASM" "zine-host failed" $((DURATION_MS_SLOW)) \
         "$ZINE_HOST" "$ZINE_WASM" -- --jit "$BENCH_WIN32_SLOW"
 else
     skip "zine-host or WASM binary missing (build with -Dhost)"
@@ -269,3 +296,7 @@ echo ""
 echo "================================================================"
 echo -e "${BOLD}Benchmark complete.${NC}"
 echo "================================================================"
+if ((FAILED_MODES != 0)); then
+    echo -e "${RED}At least one attempted mode FAILED above; its rates were refused.${NC}"
+    exit 1
+fi
