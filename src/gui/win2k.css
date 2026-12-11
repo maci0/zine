@@ -682,6 +682,10 @@ canvas {
     display: block;
     image-rendering: pixelated;
     background-color: var(--sys-text);
+    /* A touch drag is a guest mouse drag (touchmove forwards mousemove):
+       without this the browser claims the gesture as scrolling and the
+       drag dies after the first step, as on the titlebar above. */
+    touch-action: none;
 }
 
 /* The canvas is the one tab stop the guest needs; an outset ring reads as
@@ -1262,10 +1266,18 @@ button.taskbar-window-btn,
         max-width: calc(100vw - 16px);
         max-height: calc(100vh - 46px);
         max-height: calc(100dvh - 46px);
+        /* The dialog is a flex column; without this the clamped content
+           cannot shrink and tall dialogs overflow past their buttons. */
+        min-height: 0;
     }
 
     .win2k-content {
         overflow-y: auto;
+        /* A guest custom dialog wider than the phone (its controls are
+           absolutely positioned inside a guest-sized container, so they
+           cannot shrink) must not push its right edge off-screen
+           unreachable: scroll sideways inside the clamped dialog. */
+        overflow-x: auto;
         min-height: 0;
     }
 
