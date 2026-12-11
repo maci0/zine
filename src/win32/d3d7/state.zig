@@ -28,8 +28,8 @@ pub var render_states: [max_render_states]u32 = blk: {
     rs[19] = 2; // D3DRS_SRCBLEND = D3DBLEND_ONE
     rs[20] = 1; // D3DRS_DESTBLEND = D3DBLEND_ZERO
     rs[22] = 3; // D3DRS_CULLMODE = D3DCULL_CCW (D3D default)
-    // D3DRS_ALPHABLENDENABLE (27) left 0: the rasterizer has no alpha-blend
-    // path, so blending stays off until one exists (see rasterizer note).
+    // D3DRS_ALPHABLENDENABLE (27) left 0 (D3D default off): blending is
+    // guest opt-in via SetRenderState, honored in rasterizeTriangle.
     rs[23] = 4; // D3DRS_ZFUNC = D3DCMP_LESSEQUAL (D3D default)
     rs[25] = 8; // D3DRS_ALPHAFUNC = D3DCMP_ALWAYS
     rs[26] = 1; // D3DRS_DITHERENABLE = TRUE

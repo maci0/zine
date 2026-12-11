@@ -281,6 +281,15 @@ pub fn StretchBlt(hdcDest: usize, xDest: i32, yDest: i32, wDest: i32, hDest: i32
 /// destination buffer at position (dstX, dstY).
 /// Handles 4-bit, 8-bit, 24-bit and 32-bit sources, and bottom-up/top-down.
 pub fn blitDIBToBufferAt(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u32, dest_h: u32, dstX: i32, dstY: i32, srcX: i32, srcY: i32, blitW: u32, blitH: u32, cLines: ?u32, rop: u32) void {
+    blitDIBScaled(lpBits, lpbmi, dest_buf, dest_w, dest_h, dstX, dstY, srcX, srcY, blitW, blitH, cLines, rop, null);
+}
+
+/// Destination rectangle for StretchDIBits scaling: dest pixel dx in
+/// [0,dst_w) samples source floor(dx*src_w/dst_w) (likewise y), the same
+/// nearest-neighbour mapping StretchBlt uses. Null = 1:1 copy.
+pub const StretchRect = struct { w: u32, h: u32 };
+
+pub fn blitDIBScaled(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u32, dest_h: u32, dstX: i32, dstY: i32, srcX: i32, srcY: i32, blitW: u32, blitH: u32, cLines: ?u32, rop: u32, stretch: ?StretchRect) void {
     if (lpBits == 0 or lpbmi == 0) return;
 
     const hdr = @as(*const w32.BITMAPINFOHEADER, @ptrFromInt(lpbmi));
@@ -322,14 +331,46 @@ pub fn blitDIBToBufferAt(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u3
     }
 
     // Clip the blit rectangle to both surfaces up front so the inner loop
-    // runs without per-pixel bounds checks. Logical source column
-    // (srcX + d) maps to dest column (dstX + d). A destination rectangle that
-    // starts at or past the surface edge leaves hi below lo; clamping keeps the
-    // span empty instead of handing the conversions below a negative width.
-    const lo_dy: i64 = @max(0, @max(-@as(i64, srcY), -@as(i64, dstY)));
-    const hi_dy: i64 = @max(lo_dy, @min(@as(i64, blitH), @min(@as(i64, h) - srcY, @as(i64, dest_h) - dstY)));
-    const lo_dx: i64 = @max(0, @max(-@as(i64, srcX), -@as(i64, dstX)));
-    const hi_dx: i64 = @max(lo_dx, @min(@as(i64, blitW), @min(@as(i64, w) - srcX, @as(i64, dest_w) - dstX)));
+    // runs without per-pixel bounds checks. 1:1: logical source column
+    // (srcX + d) maps to dest column (dstX + d). Scaled (StretchDIBits):
+    // dest index d in [0,stretch) maps to source srcX + floor(d*blitW/
+    // stretch.w); the dest walk is clipped to the surface and the source
+    // index kept inside [srcX, srcX+blitW) intersect [0,w) by the clip
+    // bounds below. A destination rectangle that starts at or past the
+    // surface edge leaves hi below lo; clamping keeps the span empty
+    // instead of handing the conversions below a negative width.
+    const scaled = stretch != null and (stretch.?.w != blitW or stretch.?.h != blitH);
+    var lo_dy: i64 = undefined;
+    var hi_dy: i64 = undefined;
+    var lo_dx: i64 = undefined;
+    var hi_dx: i64 = undefined;
+    if (scaled) {
+        // Dest-index space: d maps to dest (dstX+d), source srcX+floor(d*blitW/stretch).
+        lo_dy = @max(0, -@as(i64, dstY));
+        hi_dy = @max(lo_dy, @min(@as(i64, stretch.?.h), @as(i64, dest_h) - dstY));
+        lo_dx = @max(0, -@as(i64, dstX));
+        hi_dx = @max(lo_dx, @min(@as(i64, stretch.?.w), @as(i64, dest_w) - dstX));
+        // Keep source indices in range: floor(d*blitW/stretch) < blitW-srcX
+        // for d < ceil((blitW-srcX)*stretch/blitW), and < w-srcX likewise.
+        // (srcX/srcY are >=0 for StretchDIBits callers; a negative src
+        // origin falls back to the 1:1 clip, which rejects it.)
+        if (srcX < 0 or srcY < 0) return;
+        {
+            const room_y: i64 = @min(@as(i64, blitH) - srcY, @as(i64, h) - srcY);
+            if (room_y <= 0) return;
+            const cap_y: i64 = @intCast((@as(u64, @intCast(room_y)) * stretch.?.h + blitH - 1) / blitH);
+            if (hi_dy > cap_y) hi_dy = cap_y;
+            const room_x: i64 = @min(@as(i64, blitW) - srcX, @as(i64, w) - srcX);
+            if (room_x <= 0) return;
+            const cap_x: i64 = @intCast((@as(u64, @intCast(room_x)) * stretch.?.w + blitW - 1) / blitW);
+            if (hi_dx > cap_x) hi_dx = cap_x;
+        }
+    } else {
+        lo_dy = @max(0, @max(-@as(i64, srcY), -@as(i64, dstY)));
+        hi_dy = @max(lo_dy, @min(@as(i64, blitH), @min(@as(i64, h) - srcY, @as(i64, dest_h) - dstY)));
+        lo_dx = @max(0, @max(-@as(i64, srcX), -@as(i64, dstX)));
+        hi_dx = @max(lo_dx, @min(@as(i64, blitW), @min(@as(i64, w) - srcX, @as(i64, dest_w) - dstX)));
+    }
     if (hi_dy <= lo_dy or hi_dx <= lo_dx) return;
 
     const op: enum { or_, and_, xor_, copy_ } = switch (rop) {
@@ -341,11 +382,20 @@ pub fn blitDIBToBufferAt(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u3
 
     var dy: i64 = lo_dy;
     while (dy < hi_dy) : (dy += 1) {
+        // Scaled rows step the source like StretchBlt (error accumulation
+        // == floor(dy*blitH/stretch.h)); 1:1 rows take srcY+dy directly.
+        const src_y_logical: u32 = if (scaled) blk: {
+            var err: u64 = 0;
+            var sy: u64 = 0;
+            var n: i64 = 0;
+            while (n < dy) : (n += 1) {
+                err += blitH;
+                while (err >= stretch.?.h) : (err -= stretch.?.h) sy += 1;
+            }
+            break :blk @intCast(@as(i64, srcY) + @as(i64, @intCast(sy)));
+        } else @intCast(srcY + dy);
         // True physical row in the DIB bits (handles bottom-up vs top-down)
-        const src_y_physical: u32 = if (bottom_up)
-            h - 1 - @as(u32, @intCast(srcY + dy))
-        else
-            @as(u32, @intCast(srcY + dy));
+        const src_y_physical: u32 = if (bottom_up) h - 1 - src_y_logical else src_y_logical;
 
         const src_row = src + @as(usize, src_y_physical) * actual_row_stride;
 
@@ -361,8 +411,34 @@ pub fn blitDIBToBufferAt(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u3
         const dst_row = dest_buf.ptr + dbase;
 
         const src_x0: u32 = @intCast(srcX + lo_dx);
+        // Scaled columns step per pixel (same recurrence as rows);
+        // 1:1 columns are src_x0+k directly. The clip above keeps the
+        // stepped index inside the source, so no per-pixel check.
+        var scaled_x: u64 = blk: {
+            var err: u64 = 0;
+            var sx: u64 = 0;
+            var n: i64 = 0;
+            while (n < lo_dx) : (n += 1) {
+                err += blitW;
+                while (err >= stretch.?.w) : (err -= stretch.?.w) sx += 1;
+            }
+            break :blk if (scaled) sx else 0;
+        };
+        var scaled_err: u64 = blk: {
+            var err: u64 = 0;
+            var n: i64 = 0;
+            while (n < lo_dx) : (n += 1) {
+                err += blitW;
+                while (err >= stretch.?.w) : (err -= stretch.?.w) {}
+            }
+            break :blk if (scaled) err else 0;
+        };
         for (0..row_span) |k| {
-            const src_x_logical: u32 = src_x0 + @as(u32, @intCast(k));
+            const src_x_logical: u32 = if (scaled) @intCast(@as(u64, @intCast(@as(u32, @intCast(srcX)))) + scaled_x) else src_x0 + @as(u32, @intCast(k));
+            if (scaled) {
+                scaled_err += blitW;
+                while (scaled_err >= stretch.?.w) : (scaled_err -= stretch.?.w) scaled_x += 1;
+            }
             const di = k * 4;
 
             var r: u8 = 0;
@@ -444,7 +520,13 @@ pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHei
     const dest_w = if (dest_dib) |dib| dib.width else renderer.frameWidth();
     const dest_h = if (dest_dib) |dib| dib.height else renderer.frameHeight();
 
-    blitDIBToBufferAt(lpBits, lpbmi, dest_buf, dest_w, dest_h, xDest, yDest, xSrc, ySrc, @intCast(SrcWidth), @intCast(SrcHeight), null, rop);
+    // StretchDIBits scales SrcWidth x SrcHeight into DestWidth x
+    // DestHeight (negative sizes flip; |size| is the extent). The old
+    // call passed the source size as the blit size and ignored the
+    // destination size, copying 1:1: a 2x upscale drew at native size.
+    const dw: u32 = @intCast(@abs(@as(i64, DestWidth)));
+    const dh: u32 = @intCast(@abs(@as(i64, DestHeight)));
+    blitDIBScaled(lpBits, lpbmi, dest_buf, dest_w, dest_h, xDest, yDest, xSrc, ySrc, @intCast(SrcWidth), @intCast(SrcHeight), null, rop, .{ .w = dw, .h = dh });
 
     if (dest_dib == null) {
         renderer.markScreenDirty();
@@ -1079,6 +1161,30 @@ fn makeDibHeader(w: i32, h: i32, bpp: u16) w32.BITMAPINFOHEADER {
     hdr.biHeight = h;
     hdr.biBitCount = bpp;
     return hdr;
+}
+
+test "blitDIBScaled: 2x upscale repeats source pixels, 1:1 unchanged" {
+    // 2x1 top-down 32bpp source scaled into a 4x2 dest rect:
+    // sx(dx)=floor(dx*2/4) -> 0,0,1,1; sy likewise (row 0 repeats).
+    var src_bytes: [2 * 4]u8 = .{ 10, 20, 30, 0xAA, 40, 50, 60, 0xAA };
+    const header = makeDibHeader(2, -1, 32);
+    var dest: [4 * 2 * 4]u8 = @splat(0);
+    blitDIBScaled(@intFromPtr(&src_bytes), @intFromPtr(&header), &dest, 4, 2, 0, 0, 0, 0, 2, 1, null, 0x00CC0020, .{ .w = 4, .h = 2 });
+    for (0..2) |y| {
+        for (0..4) |x| {
+            const di = (y * 4 + x) * 4;
+            // Dest byte order is the blit's long-standing r,g,b,255
+            // (see the 32bpp copy test above): src (10,20,30) -> (30,20,10).
+            const want: [4]u8 = if (x < 2) .{ 30, 20, 10, 255 } else .{ 60, 50, 40, 255 };
+            try testing.expectEqualSlices(u8, &want, dest[di..][0..4]);
+        }
+    }
+    // 1:1 rect (stretch == blit size) reproduces the unscaled copy.
+    @memset(&dest, 0);
+    blitDIBScaled(@intFromPtr(&src_bytes), @intFromPtr(&header), &dest, 4, 2, 0, 0, 0, 0, 2, 1, null, 0x00CC0020, .{ .w = 2, .h = 1 });
+    try testing.expectEqualSlices(u8, &[_]u8{ 30, 20, 10, 255 }, dest[0..4]);
+    try testing.expectEqualSlices(u8, &[_]u8{ 60, 50, 40, 255 }, dest[4..8]);
+    try testing.expectEqual(@as(u8, 0), dest[8]);
 }
 
 test "fillRect: fills clamped intersection with BGRA bytes" {

@@ -309,13 +309,21 @@ void fltk_set_framebuf(const unsigned char* rgba, int w, int h) {
         g_imgbuf[i + 3] = rgba[i + 3];
     }
 
-    /* Replace the image on the canvas */
-    delete g_image;
+    /* Replace the image on the canvas. Detach the old image from the
+       canvas first, and delete the old image only after the new one
+       is installed: Fl_RGB_Image with alloc_array=0 non-owning
+       references g_imgbuf, which the size-change realloc above may
+       already have freed, and `delete g_image` while the canvas
+       still displays it left the widget holding a dangling image
+       until the next line ran. Install-before-delete keeps the
+       canvas's image valid at every step. */
+    Fl_RGB_Image* old_image = g_image;
     g_image = new Fl_RGB_Image(g_imgbuf, w, h, 4);
     if (g_canvas) {
         g_canvas->image(g_image);
         g_canvas->redraw();
     }
+    delete old_image;
 }
 
 void fltk_redraw(void) {
