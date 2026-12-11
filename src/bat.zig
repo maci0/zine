@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime.zig");
+const log = @import("log.zig");
 const path_utils = @import("path_utils.zig");
 const text_utils = @import("text_utils.zig");
 
@@ -25,7 +26,7 @@ pub const BatEnv = struct {
         errdefer self.deinit();
         // Load initial env
         var it = runtime.environ().createMap(allocator) catch |e| {
-            std.debug.print("bat: failed to load environment: {}\n", .{e});
+            log.err("bat: failed to load environment: {}", .{e});
             return e;
         };
         defer it.deinit();

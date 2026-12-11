@@ -312,6 +312,39 @@ var emit_mutex: runtime.Mutex = .{};
 var log_buf: [16384]u8 = undefined;
 var clean_buf: [log_buf.len * 4]u8 = undefined;
 
+/// Records larger than `log_buf` are truncated, not kept whole: the marker
+/// says so in the record itself. A truncated guest string (a file name, a
+/// window title) otherwise reads as the value itself, and the next record
+/// starts mid-string with nothing to say the line was cut.
+const truncated_marker = "…[truncated]";
+
+/// Buffers for a truncated record: `clean_buf` plus the marker. Static
+/// (like `log_buf`/`clean_buf`) because `emit` inlines into every caller.
+var marked_buf: [log_buf.len * 4 + truncated_marker.len]u8 = undefined;
+
+/// The `[seconds.millis t<thread>] ` prefix every record carries. Factored
+/// out so the shape (elapsed time plus emitting thread) is pinned by a test
+/// instead of drifting between emit sites.
+pub fn formatPrefix(buf: []u8, elapsed_ms: u64, thread_id: anytype) []const u8 {
+    return std.mem.print(buf, "[{d:>7}.{d:0>3} t{x}] ", .{
+        elapsed_ms / 1000,
+        elapsed_ms % 1000,
+        thread_id,
+    }) catch "";
+}
+
+test "formatPrefix carries elapsed time and thread id" {
+    var buf: [48]u8 = undefined;
+    const prefix = formatPrefix(&buf, 1234, @as(usize, 0xabc));
+    try std.testing.expectEqualStrings("[      1.234 tabc] ", prefix);
+}
+
+test "formatPrefix zero" {
+    var buf: [48]u8 = undefined;
+    const prefix = formatPrefix(&buf, 0, @as(usize, 0));
+    try std.testing.expectEqualStrings("[      0.000 t0] ", prefix);
+}
+
 /// Formats and emits a log message at the specified level.
 pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
     // Level filtering: skip messages below min_level (lower enum value = higher severity)
@@ -328,18 +361,35 @@ pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
     defer emit_mutex.unlock();
 
     const elapsed_ms = getElapsedMs();
-    var ts_buf: [32]u8 = undefined;
-    const ts = std.mem.print(&ts_buf, "[{d:>7}.{d:0>3}] ", .{
-        elapsed_ms / 1000,
-        elapsed_ms % 1000,
-    }) catch "";
+    // The emitting thread rides in the prefix: a run has the main/guest
+    // thread, the web server and its per-client handler threads, and the
+    // FLTK thread, and without it their records interleave under one
+    // timestamp shape with no way to say which client or thread spoke.
+    // The id is stable per thread for the run, so an operator can follow
+    // one client's records by that id alone.
+    var ts_buf: [48]u8 = undefined;
+    const ts = formatPrefix(&ts_buf, elapsed_ms, std.Thread.getCurrentId());
 
-    const body = std.mem.print(&log_buf, fmt, args) catch {
-        std.debug.print("{s}{s}LOG BUFFER OVERFLOW\n", .{ ts, tag });
-        return;
+    // Format once. On overflow `std.mem.print` reports the error and the
+    // buffer holds a prefix of the record; keep that prefix and mark the
+    // cut below, instead of losing the record behind an overflow line
+    // that names neither the message nor the call that produced it.
+    var overflowed = false;
+    const body = blk: {
+        var w: std.Io.Writer = .fixed(&log_buf);
+        w.print(fmt, args) catch {
+            overflowed = true;
+            break :blk w.buffered();
+        };
+        break :blk w.buffered();
     };
 
-    const redacted = neutralizeControlChars(redactHome(body), &clean_buf);
+    const redacted0 = neutralizeControlChars(redactHome(@constCast(body)), &clean_buf);
+    const redacted = if (overflowed) blk: {
+        @memcpy(marked_buf[0..redacted0.len], redacted0);
+        @memcpy(marked_buf[redacted0.len..][0..truncated_marker.len], truncated_marker);
+        break :blk marked_buf[0 .. redacted0.len + truncated_marker.len];
+    } else redacted0;
     const needs_nl = redacted.len == 0 or redacted[redacted.len - 1] != '\n';
     if (builtin.target.os.tag == .linux) {
         // Direct write to fd 2 avoids the locked-stderr vtable in std.debug.print.

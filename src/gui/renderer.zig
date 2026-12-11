@@ -538,7 +538,10 @@ pub fn setTitle(title: []const u8) void {
             var escaped: [512]u8 = undefined;
             const esc_len = jsonEscape(title, &escaped);
             var buf: [1024]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_title\",\"title\":\"{s}\"}}", .{escaped[0..esc_len]}) catch return;
+            const json = std.mem.print(&buf, "{{\"type\":\"set_title\",\"title\":\"{s}\"}}", .{escaped[0..esc_len]}) catch {
+                log.warn("renderer: set_title record does not fit, title dropped (len={d})", .{esc_len});
+                return;
+            };
             cacheReplace(&last_title_json, json);
             web_ui.pushMessage(json);
         },
