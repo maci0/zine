@@ -1,41 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 112" width="340" height="112" role="img" aria-label="zine">
   <title>zine</title>
-  <g transform="translate(4 4) scale(0.40625)">
-  <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#16283e"/>
-      <stop offset="100%" stop-color="#0c1624"/>
-    </linearGradient>
-    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0.38"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="50%" cy="45%" r="48%">
-      <stop offset="0%" stop-color="#0ea5e9" stop-opacity="0.24"/>
-      <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#tile)"/>
-  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#glow)"/>
-  <rect x="15.5" y="15.5" width="225" height="225" rx="52.5" fill="none" stroke="url(#rim)" stroke-width="2.5"/>
-  <defs>
-    <linearGradient id="znBlue" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#0284c7"/>
-    </linearGradient>
-    <linearGradient id="znAmber" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#ffd56b"/>
-      <stop offset="100%" stop-color="#f59e0b"/>
-    </linearGradient>
-  </defs>
-  <!-- Classic 4-pane Win32 grid -->
-  <rect x="52" y="52" width="68" height="68" rx="12" fill="url(#znBlue)"/>
-  <rect x="136" y="52" width="68" height="68" rx="12" fill="#38bdf8" fill-opacity="0.32" stroke="#38bdf8" stroke-width="4"/>
-  <rect x="52" y="136" width="68" height="68" rx="12" fill="#38bdf8" fill-opacity="0.32" stroke="#38bdf8" stroke-width="4"/>
-  <rect x="136" y="136" width="68" height="68" rx="12" fill="url(#znBlue)"/>
-  <!-- Sharp Zig-inspired Z cutting across the 4 panes -->
-  <path d="M68 74 H186 L70 182 H188" fill="none" stroke="url(#znAmber)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
-
+  <!-- The favicon window (docs/icon.svg, src/gui/assets/favicon.svg) at
+       logo scale, in the sys tokens of win2k.css: face, hilight,
+       dk-shadow, caption navy #0A246A, and the green zine-accent bar.
+       The wordmark is the UI face (font-ui's first entries), bold,
+       untracked: the era has no tight-tracked SaaS headline. -->
+  <g transform="translate(8 8)" shape-rendering="crispEdges">
+    <rect width="96" height="96" fill="#D4D0C8" stroke="#404040" stroke-width="3"/>
+    <rect width="96" height="3" fill="#FFFFFF"/>
+    <rect width="3" height="96" fill="#FFFFFF"/>
+    <rect y="93" width="96" height="3" fill="#404040"/>
+    <rect x="93" width="3" height="96" fill="#404040"/>
+    <rect x="3" y="3" width="90" height="18" fill="#0A246A"/>
+    <rect x="3" y="3" width="90" height="3" fill="#2F5D8A"/>
+    <rect x="3" y="21" width="90" height="3" fill="#808080"/>
+    <rect x="9" y="30" width="54" height="9" fill="#8BAC0F"/>
+    <rect x="9" y="45" width="40" height="9" fill="#FFFFFF"/>
+    <rect x="9" y="45" width="40" height="3" fill="#808080"/>
+    <rect x="9" y="63" width="72" height="3" fill="#808080"/>
+    <rect x="9" y="69" width="36" height="3" fill="#808080"/>
   </g>
-  <text x="128" y="76" font-family="system-ui, -apple-system, 'Segoe UI', Inter, sans-serif" font-size="62" font-weight="750" letter-spacing="-1.5" fill="#f1f5f9">Zine</text>
+  <text x="120" y="74" font-family="'MS Sans Serif', 'Microsoft Sans Serif', Tahoma, sans-serif" font-size="58" font-weight="700" fill="#D4D0C8">Zine</text>
 </svg>
