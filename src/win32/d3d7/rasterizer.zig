@@ -656,6 +656,19 @@ test "transformDotSequential: bit-identical to scalar reference on random, edge 
         }
     }
     {
+        // Edge lanes the random/band draws never produce: signed zeros,
+        // infinities, NaN, a subnormal and a maximum. Mirrors the edge
+        // pin on dotSequential (state.zig), the shipped x86 lane this
+        // one mirrors: a special-value lane dropped or flushed by a
+        // future rewrite would pass the finite tests above.
+        const v: [4]f32 = .{ 0, -0.0, 1, -1 };
+        const c: [4]f32 = .{ std.math.inf(f32), -std.math.inf(f32), std.math.nan(f32), @bitCast(@as(u32, 1)) };
+        try expectBitsEqual(v[0] * c[0] + v[1] * c[1] + v[2] * c[2] + v[3] * c[3], transformDotSequential(v, c));
+        const vmax: [4]f32 = .{ std.math.floatMax(f32), -std.math.floatMax(f32), 1, -1 };
+        const wmax: [4]f32 = .{ 1, 1, std.math.inf(f32), -std.math.inf(f32) };
+        try expectBitsEqual(vmax[0] * wmax[0] + vmax[1] * wmax[1] + vmax[2] * wmax[2] + vmax[3] * wmax[3], transformDotSequential(vmax, wmax));
+    }
+    {
         const v: [4]f32 = .{ -0.0, -0.0, -0.0, -0.0 };
         const c: [4]f32 = .{ 1, 1, 1, 1 };
         try expectBitsEqual(v[0] * c[0] + v[1] * c[1] + v[2] * c[2] + v[3] * c[3], transformDotSequential(v, c));
