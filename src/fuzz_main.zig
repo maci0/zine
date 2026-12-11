@@ -27,7 +27,7 @@
 //!
 //! Targets run on a worker pool (one worker per online CPU, capped at the
 //! target count) because each target already gets its own full time window:
-//! serially, fifteen targets at a 60-second budget hold the gate for fifteen
+//! serially, 23 targets at a 60-second budget hold the gate for 23
 //! minutes on one core while the rest of the machine idles. The `path`
 //! target is the exception. Its harness pins and restores the process-wide
 //! virtual CWD in `path_utils` (and stages through a function-local static

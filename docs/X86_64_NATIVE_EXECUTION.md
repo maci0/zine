@@ -46,7 +46,7 @@ The native 64-bit Zine host stack is allocated by Linux in high memory (e.g., `0
 - **Missing**: Nothing. See "Bootstrapping & Mode Transition" below.
 
 ### 3. The 64 → 32 Context Switch Trampoline
-We cannot just `call` the entry point. We must use a far jump, far return (`lret`), or `iretq` to load the 32-bit `CS` register.
+A plain `call` to the entry point does not work. Use a far jump, far return (`lret`), or `iretq` to load the 32-bit `CS` register.
 - **Missing**: Nothing. `compat_thunks.enterCompatMode` builds this frame and executes `iretq`; the sequence below is the conceptual shape.
 
 ```asm
@@ -106,7 +106,7 @@ mechanism from the WASM/interpreter path. This avoids complex GDT manipulation a
 ### Checklist
 
 #### Sub-4GB Memory Management
-- [x] `platform.mmap` uses `MAP_32BIT` on x86_64 — every non-fixed guest mmap lands in the low 4GB (`src/platform/native.zig:142`; fixed mappings skip the flag)
+- [x] `platform.mmap` uses `MAP_32BIT` on x86_64 — every non-fixed guest mmap lands in the low 4GB (`src/platform/native.zig`, `flags.@"32BIT"` assignment; fixed mappings skip the flag)
 - [x] `teb.zig` allocates TEB via `platform.mmap` on x86_64 (ensures < 4GB)
 - [x] PEB/ProcessParameters allocated via `win32/shared.zig:raw_alloc` (uses platform.mmap)
 
@@ -148,15 +148,15 @@ The most significant hurdle is the difference between the **Windows x64 calling 
 ### 3. SEH Exception Handling (64-bit)
 On 32-bit Windows, SEH uses a dynamic linked list stored in `FS:0`. On 64-bit Windows, SEH is fundamentally different.
 - **Current State**: `sigsegvHandler` and exception dispatching in `teb.zig` rely entirely on the 32-bit `FS:0` linked list.
-- **Missing**: 64-bit Windows uses **table-based SEH**. The exceptions are resolved by looking up the faulting instruction pointer in the `IMAGE_DIRECTORY_ENTRY_EXCEPTION` table (`.pdata` section), looking at the unwind codes in `.rdata`. Zine must implement a full stack unwinder to parse these tables and invoke the appropriate handlers. We cannot just read `FS:0`.
+- **Missing**: 64-bit Windows uses **table-based SEH**. The exceptions are resolved by looking up the faulting instruction pointer in the `IMAGE_DIRECTORY_ENTRY_EXCEPTION` table (`.pdata` section), looking at the unwind codes in `.rdata`. A full stack unwinder must parse these tables and invoke the appropriate handlers. Reading `FS:0` alone does not work.
 
 ### 4. PEB and TEB Structures
 - **Current State**: `teb.zig` defines `TEB` and `PEB` as 32-bit structures with 32-bit pointers. They are accessed via the `FS` register.
-- **Missing**: We need 64-bit definitions for `TEB64` and `PEB64`. Additionally, on 64-bit Windows, the TEB is accessed via the **GS** segment register (`GS:0x30` for PEB), not `FS`. We must use `arch_prctl(ARCH_SET_GS)` on Linux to setup the base address.
+- **Missing**: 64-bit definitions for `TEB64` and `PEB64`. On 64-bit Windows, the TEB is accessed via the **GS** segment register (`GS:0x30` for PEB), not `FS`. Linux setup uses `arch_prctl(ARCH_SET_GS)` to set the base address.
 
 ### 5. Memory Allocation
 - **Current State**: Zine implicitly expects the entire memory space limits of 32-bit.
-- **Missing**: Ensure all pointers throughout Zine's loading layers seamlessly support 64-bit addresses, which should naturally follow from using standard Zig `usize` pointer types, but requires careful audits of anywhere hardcoded 32-bit assumptions were made. Lengthy 64-bit addresses now apply to stack limits, image bases, and allocations.
+- **Missing**: Ensure all pointers throughout Zine's loading layers support 64-bit addresses. Standard Zig `usize` pointer types handle this, but audit anywhere hardcoded 32-bit assumptions were made. Apply this to stack limits, image bases, and allocations.
 
 ## Implementation Plan & Checklist for 64-bit Applications
 

@@ -2221,7 +2221,7 @@ fn pushSurfaceFrameFrom(src: [*]u8, declared_w: u32, declared_h: u32, src_len: u
 
 The current CPU-side rendering path (`renderer.pushFrame()` → WebSocket → canvas)
 should be preserved as a fallback for environments where WebGPU is unavailable.
-This also serves as the default path during incremental development — each tier
+This is also the default path during incremental development: each tier
 can be brought up while the fallback handles everything else.
 
 **Runtime detection on the JS side:**

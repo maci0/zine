@@ -29,9 +29,9 @@ The stubs MUST be compilable as standalone Windows .dll files (drop-in replaceme
 - **No comptime `platform.is_wasm` guards** — the same code runs everywhere
 - **No `@import("../../loader/...")`** — stubs can't depend on the loader
 
-Parameters arrive as raw pointers. `@ptrFromInt(param)` just works. Return values are raw pointers. `malloc` returns a host pointer. The stubs are just regular C-callable functions.
+Parameters arrive as raw pointers. `@ptrFromInt(param)` works directly. Return values are raw pointers. `malloc` returns a host pointer. The stubs are regular C-callable functions.
 
-**This is the north star: if it wouldn't work as a real Windows DLL, the design is wrong.**
+**The test for this design: if it would not work as a real Windows DLL, the design is wrong.**
 
 ---
 
@@ -43,7 +43,7 @@ The loader supports (or will support) these execution contexts. Each has a diffe
 
 | Context | Host | PE | How stubs are called | Notes |
 |---------|------|-----|---------------------|-------|
-| **Native x86** | x86 Linux | 32-bit | Direct CPU call via IAT | PE mapped at preferred base. Everything just works. |
+| **Native x86** | x86 Linux | 32-bit | Direct CPU call via IAT | PE mapped at preferred base. Pointers work without translation. |
 | **Native x86_64 compat** | x86_64 Linux | 32-bit | 32->64 thunk (see X86_64_NATIVE_EXECUTION.md) | PE + stack + heap in low 4GB via `MAP_32BIT`. Stub receives zero-extended 32-bit ptrs. `@ptrFromInt(u32_param)` works. |
 | **Native x86_64** | x86_64 Linux | 64-bit | Direct CPU call (Win64 CC) | Full 64-bit address space. Stubs use `callconv(.Win64)`. |
 | **Interpret** | any x86/x64 | 32-bit | `dispatchNativeCall` | `native_linear=true` — guest memory is mmapped at guest VA. `@ptrFromInt(va)` works. |
@@ -210,9 +210,9 @@ pub fn splitpath(path_ptr: usize, drive: usize, dir: usize, fname: usize, ext: u
 ### After (works everywhere, including as a real Windows DLL):
 ```zig
 pub fn splitpath(path: [*:0]const u8, drive: ?[*]u8, dir: ?[*]u8, fname: ?[*]u8, ext: ?[*]u8) callconv(.c) void {
-    const s = std.mem.span(path);           // just works — pointer is already host-accessible
-    if (drive) |d| { @memcpy(d[0..n], s[0..n]); d[n] = 0; }  // just works
-    if (dir)   |d| { @memcpy(d[0..n], s[0..n]); d[n] = 0; }  // just works
+    const s = std.mem.span(path);           // pointer is already host-accessible
+    if (drive) |d| { @memcpy(d[0..n], s[0..n]); d[n] = 0; }
+    if (dir)   |d| { @memcpy(d[0..n], s[0..n]); d[n] = 0; }
     // No trace.addr(). No platform checks. No loader dependencies.
 }
 ```
@@ -393,7 +393,7 @@ When running a 32-bit PE on a 64-bit host:
 - Stubs are compiled as 64-bit code with 64-bit `usize`
 - The 32→64 thunk must zero-extend 32-bit guest pointers to 64-bit
 - Return values must be truncated back to 32-bit for `EAX`
-- This is structurally identical to WASM64 (32-bit guest, 64-bit host) but without address translation — just width extension
+- This is structurally identical to WASM64 (32-bit guest, 64-bit host) but without address translation: width extension only
 
 ### 6. WASM64 Guest VA Range
 

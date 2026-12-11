@@ -41,7 +41,7 @@ The core orchestrator that bridges the x86 decoder and the WASM emitter.
 ## Translation Concepts
 
 ### Register Management
-WebAssembly executes on a stack machine, but standard blocks and functions declare local variables that can be loaded to / popped from the stack. The JIT leverages these locals to store the x86 register state across an execution block.
+WebAssembly executes on a stack machine, but standard blocks and functions declare local variables that can be loaded to / popped from the stack. The JIT uses these locals to store the x86 register state across an execution block.
 
 | Local | Purpose |
 |-------|-------------|
@@ -65,7 +65,7 @@ WebAssembly executes on a stack machine, but standard blocks and functions decla
 
 ## Caching
 
-A crucial component of any dynamic recompiler is avoiding re-translating the same blocks of code.
+Avoiding re-translation of the same blocks of code is central to any dynamic recompiler.
 
 ### Interpreter Decode Cache (Implemented)
 The interpreter uses a 1024-entry hash-indexed **instruction decode cache** (`decode_cache.zig`) that maps guest EIP addresses to previously decoded `Instruction` structs. Each entry is validated by the EIP tag, the fetch length, and every fetched byte (up to `MAX_CODE_BYTES`, 16), which provides self-modifying code detection — if code is modified, the comparison fails on the next lookup, causing a cache miss and re-decode from the modified bytes.
