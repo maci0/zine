@@ -257,3 +257,26 @@ test "render_states defaults use D3DRENDERSTATETYPE indices" {
     try testing.expectEqual(@as(u32, 1), render_states[141]);
     try testing.expectEqual(@as(u32, 0x0F), render_states[171]);
 }
+test "mat4x4Multiply: bit-identical in tiny and huge exponent bands" {
+    // The mid-band draws above keep every product finite and normal, so
+    // underflow (products flushing to subnormal/zero) and overflow
+    // (products to infinity) never occur there. A fused multiply-add or
+    // a reassociated sum shows up first in these bands; pin every lane.
+    const Band = struct { base: u32, span: u32, seed: u64 };
+    for ([_]Band{
+        .{ .base = 20, .span = 40, .seed = 0x71A1 },
+        .{ .base = 180, .span = 70, .seed = 0x71A2 },
+    }) |band| {
+        var prng = std.Random.DefaultPrng.init(band.seed);
+        const rnd = prng.random();
+        for (0..2000) |_| {
+            var a: [16]f32 = undefined;
+            var b: [16]f32 = undefined;
+            for (&a) |*x| x.* = test_helpers.randomF32Band(rnd, band.base, band.span);
+            for (&b) |*x| x.* = test_helpers.randomF32Band(rnd, band.base, band.span);
+            const got = mat4x4Multiply(a, b);
+            const want = mat4x4MultiplyScalar(a, b);
+            for (got, want) |g, w| try expectBitsEqual(w, g);
+        }
+    }
+}

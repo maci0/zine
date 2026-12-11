@@ -40,6 +40,7 @@ const builtin = @import("builtin");
 const std = @import("std");
 const fuzz_options = @import("fuzz_options");
 const mutation = @import("fuzz/mutation.zig");
+const pool_mod = @import("fuzz/pool.zig");
 const seed_source = @import("fuzz/seed.zig");
 const bat_fuzz = @import("fuzz/bat.zig");
 const dialog_fuzz = @import("fuzz/dialog.zig");
@@ -158,7 +159,7 @@ pub fn main(init: std.process.Init) !void {
         .io = io,
         .seed = seed,
         .extra = extra.items,
-        .next = .init(0),
+        .next = pool_mod.ClaimCounter.init(),
         .budget_ns = @as(i128, fuzz_options.fuzz_seconds) * std.time.ns_per_s,
         .results = try gpa.alloc(TargetResult, pool.len),
     };
@@ -223,16 +224,17 @@ const TargetResult = struct {
 };
 
 /// State shared by the pool workers. `next` hands targets out one at a
-/// time, so a worker that finishes a fast target takes the next one
-/// instead of waiting behind the slowest; `results` is indexed parallel
-/// to `targets`, each slot owned by exactly one worker.
+/// time (see `fuzz/pool.zig`), so a worker that finishes a fast target
+/// takes the next one instead of waiting behind the slowest; `results`
+/// is indexed parallel to `targets`, each slot owned by exactly one
+/// worker.
 const Shared = struct {
     targets: []const Target,
     gpa: std.mem.Allocator,
     io: std.Io,
     seed: u64,
     extra: []const []const u8,
-    next: std.atomic.Value(usize),
+    next: pool_mod.ClaimCounter,
     budget_ns: i128,
     results: []TargetResult,
 };
@@ -254,9 +256,7 @@ fn runWorker(shared: *Shared, worker_index: usize) void {
     var arena_state = std.heap.ArenaAllocator.init(shared.gpa);
     defer arena_state.deinit();
     var buffer: [mutation.max_input_len]u8 = undefined;
-    while (true) {
-        const index = shared.next.fetchAdd(1, .monotonic);
-        if (index >= shared.targets.len) return;
+    while (shared.next.claim(shared.targets.len)) |index| {
         shared.results[index] = runTarget(shared, shared.targets[index], worker_index, &arena_state, &buffer) catch .{
             .executed = 0,
             .failures = 1,
