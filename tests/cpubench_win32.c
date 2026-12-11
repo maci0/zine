@@ -73,6 +73,13 @@ static long bench_elapsed_ms;
 #ifndef BENCH_BATCH
 #define BENCH_BATCH 10000
 #endif
+/* Rank tag printed on every result line; the runner refuses a run
+   whose lines do not carry the rank it built with, so a stale or
+   foreign PE cannot pass with four rate-shaped lines of its own.
+   Overridable with -DBENCH_RANK="..."; default matches the runner. */
+#ifndef BENCH_RANK
+#define BENCH_RANK "rank"
+#endif
 /* Rates are per guest second: ops * 1000 / elapsed_ms (the *1000
    forms in main). Never a rounded SECONDS divisor — at the 100 ms
    interpreter budget that divisor was 1 s, understating every
@@ -223,22 +230,22 @@ void mainCRTStartup(void) {
         print("1. Integer Arithmetic... ");
         r = bench_integer();
         e = bench_elapsed_ms > 0 ? bench_elapsed_ms : DURATION_MS;
-        print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) / 1000); print(" Kops/s\n");
+        print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) / 1000); print(" Kops/s "); print(BENCH_RANK); print("\n");
 
         print("2. Memory Bandwidth...   ");
         r = bench_memory();
         e = bench_elapsed_ms > 0 ? bench_elapsed_ms : DURATION_MS;
-        print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) * 96); print(" KB/s\n");
+        print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) * 96); print(" KB/s "); print(BENCH_RANK); print("\n");
 
         print("3. String Operations...  ");
         r = bench_string();
         e = bench_elapsed_ms > 0 ? bench_elapsed_ms : DURATION_MS;
-        print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) / 1000); print(" Kops/s\n");
+        print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) / 1000); print(" Kops/s "); print(BENCH_RANK); print("\n");
 
         print("4. Sieve (primes)...     ");
         r = bench_sieve();
         e = bench_elapsed_ms > 0 ? bench_elapsed_ms : DURATION_MS;
-        print_num((r / e) * 1000L + ((r % e) * 1000L) / e); print(" iterations/sec\n");
+        print_num((r / e) * 1000L + ((r % e) * 1000L) / e); print(" iterations/sec "); print(BENCH_RANK); print("\n");
     }
 
     print("\n=== Done ===\n");

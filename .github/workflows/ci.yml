@@ -369,6 +369,11 @@ jobs:
         run: bash tests/check.sh test-cli
       - name: CLI tests (x86_64)
         run: bash tests/check.sh test-cli-x86_64
+      # The benchmark harness proving its own verdicts (unchanged
+      # binary accepted A/A, foreign-rank and doubled-budget runs
+      # refused) at a short guest budget; no zine build runs here.
+      - name: Benchmark harness verdicts
+        run: bash tests/check.sh check_bench
       # Untrusted-input parsers: short budget locally, but they must fail the
       # build here when a mutation trips a safety check.
       - id: fuzz

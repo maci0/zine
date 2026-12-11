@@ -210,6 +210,10 @@ step_names=(
     test-shipped
     test-cli
     test-cli-x86_64
+    # The benchmark harness self-check: it runs no zine build, only the
+    # host bench pair at a short guest budget, and proves its own
+    # verdicts refuse the wrong binary and the doubled workload.
+    check_bench
     fuzz
 )
 step_commands=(
@@ -234,6 +238,7 @@ step_commands=(
     'zig build test-shipped --summary all'
     'zig build test-cli --summary all'
     'zig build test-cli -Darch=x86_64 --summary all'
+    'check_bench'
     # Short budget locally; the untrusted-input parsers otherwise never run
     # outside a hand-run `zig build fuzz`. CI raises it through
     # ZINE_FUZZ_SECONDS, which the function below reads, so the command stays
@@ -1220,6 +1225,105 @@ hardening() {
         fi
     done
     printf 'hardening: both native executables are static with a non-executable stack\n'
+}
+
+# The benchmark harness must prove its own verdicts before anyone
+# reads a rate from it: tests/benchmark.sh decides what a mode's
+# lines mean (rank tag, case order, wall floor, A/A spread), and a
+# harness that passes a stale binary or a doubled workload would
+# pass any regression dressed the same way. This step runs only the
+# host pair at a 200 ms guest budget: no zine build, no wasm, no wine
+# (each is its own slow door; the gate already builds zine elsewhere,
+# and modes 3-8 verdicts rest on the same run() this step exercises).
+#
+# Three verdicts, each against a constructed wrong run:
+#   1. unchanged host binary twice (A/A): accepted, and the A/A line
+#      says the pair agreed. Mode 2's 32-bit binary cannot build
+#      everywhere, so only mode 1 must appear; a missing 32-bit
+#      compiler SKIPs that mode inside benchmark.sh and is not a
+#      failure here.
+#   2. the same binary prebuilt with a different rank (a stale or
+#      foreign binary at a supplied path): refused — the script exits
+#      1 and prints no "Benchmark complete." success banner.
+#   3. a binary printing the right tagged lines instantly, far under
+#      the guest budget its rates claim (a doubled sample in the only
+#      form exact on any machine): refused as INCONCLUSIVE — exit 1
+#      and an INCONCLUSIVE line, no success banner.
+# The scratch binaries are built here and handed to benchmark.sh by
+# path; benchmark.sh preserves supplied binaries, so the prebuilt
+# ranks are exactly what its run() judges.
+check_bench() {
+    local scratch=".scratch/bench-check"
+    mkdir -p "$scratch"
+    local status=0
+    # The host binaries are built here, with known ranks, and handed
+    # to benchmark.sh by path (which preserves supplied binaries).
+    # This step needs a C compiler; the gate's preflight already
+    # requires zig and cc is zig cc's fallback inside benchmark.sh,
+    # so build with zig cc and fail by name if it cannot.
+    if ! zig cc -O2 -std=c99 -static -DBENCH_RANK=\""benchgate\"" -o "$scratch/host64" tests/cpubench_int.c 2>/dev/null; then
+        if ! cc -O2 -std=c99 -static -DBENCH_RANK=\""benchgate\"" -o "$scratch/host64" tests/cpubench_int.c 2>/dev/null; then
+            printf 'check_bench: no C compiler can build the host benchmark\n' >&2
+            return 1
+        fi
+    fi
+    if ! zig cc -O2 -std=c99 -static -DBENCH_RANK=\""stale-rank\"" -o "$scratch/stale64" tests/cpubench_int.c 2>/dev/null; then
+        if ! cc -O2 -std=c99 -static -DBENCH_RANK=\""stale-rank\"" -o "$scratch/stale64" tests/cpubench_int.c 2>/dev/null; then
+            printf 'check_bench: no C compiler can build the stale-rank benchmark\n' >&2
+            return 1
+        fi
+    fi
+    # 1. Unchanged binary, twice: accepted with the A/A pair.
+    printf 'check_bench: unchanged host binary twice (A/A)\n'
+    if ! env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/host64" \
+        ZINE_BENCH_DIR="$scratch/aa" bash tests/benchmark.sh >"$scratch/aa.log" 2>&1; then
+        printf 'check_bench: unchanged host run was refused; log follows\n' >&2
+        cat "$scratch/aa.log" >&2
+        status=1
+    elif ! grep -qF 'A/A: two identical runs agree' "$scratch/aa.log"; then
+        printf 'check_bench: unchanged host run accepted but lines its A/A agreement nowhere; log follows\n' >&2
+        cat "$scratch/aa.log" >&2
+        status=1
+    fi
+    # 2. Prebuilt with a foreign rank: refused, exit 1, no success banner.
+    printf 'check_bench: foreign-rank binary must be refused\n'
+    if env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/stale64" \
+        ZINE_BENCH_DIR="$scratch/stale" bash tests/benchmark.sh >"$scratch/stale.log" 2>&1; then
+        printf 'check_bench: foreign-rank run was accepted; log follows\n' >&2
+        cat "$scratch/stale.log" >&2
+        status=1
+    elif grep -qF 'Benchmark complete.' "$scratch/stale.log"; then
+        printf 'check_bench: foreign-rank run refused but still printed a success banner\n' >&2
+        status=1
+    elif ! grep -qF 'carry no <benchgate> tag' "$scratch/stale.log"; then
+        printf 'check_bench: foreign-rank run refused for an unnamed reason; log follows\n' >&2
+        cat "$scratch/stale.log" >&2
+        status=1
+    fi
+    # 3. A binary that prints the right tagged lines instantly, far
+    # under the guest budget it claims: INCONCLUSIVE (wall floor).
+    # The planted fault is a doubled sample in the only form exact
+    # on any machine: a run whose wall time cannot cover the budget
+    # its rates claim. A sleep-based plant would flake with the
+    # clock it tests.
+    printf '#!/bin/sh\nprintf "1. Integer Arithmetic... 100 Kops/s benchgate\\n2. Memory Bandwidth...   100 MB/s benchgate\\n3. String Operations...  100 Kops/s benchgate\\n4. Sieve (primes)...     100 iterations/sec benchgate\\n"\n' > "$scratch/fake64"
+    chmod +x "$scratch/fake64"
+    printf 'check_bench: instant tagged lines must be inconclusive\n'
+    if env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/fake64" \
+        ZINE_BENCH_DIR="$scratch/slow" bash tests/benchmark.sh >"$scratch/slow.log" 2>&1; then
+        printf 'check_bench: doubled-budget run was accepted; log follows\n' >&2
+        cat "$scratch/slow.log" >&2
+        status=1
+    elif ! grep -qF 'INCONCLUSIVE:' "$scratch/slow.log"; then
+        printf 'check_bench: doubled-budget run refused but not named INCONCLUSIVE; log follows\n' >&2
+        cat "$scratch/slow.log" >&2
+        status=1
+    fi
+    rm -rf "$scratch"
+    return "$status"
 }
 
 # The untrusted-input parsers. A function rather than a literal command, so
