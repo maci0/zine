@@ -52,6 +52,7 @@ promise between versions, so a breaking change takes the next minor.
 
 #### Fixed
 
+- Web message boxes now expose `role="alertdialog"` (other dialogs stay `dialog`), so a screen reader announces the prompt as an alert that needs an answer (WCAG 4.1.2); the FLTK twin's guest-dialog edit, combo and list fields now take their accessible name from the static caption drawn beside them instead of a generic "Text input"/"List", matching the web dialog controls.
 - The renderer backend now defaults to none instead of web: an entry point that never selects a backend (WASM, tests) no longer inherits a web server by default, the native entry point selects web explicitly for GUI-subsystem targets, and the startup line reports the selected backend by name (`fltk` no longer logs as `web`).
 - `ExpandEnvironmentStringsA` now expands `%NAME%` through the guest environment (unknown names stay literal, null source fails with `ERROR_INVALID_PARAMETER`) instead of copying the source verbatim, and its `W` twin plus `SetEnvironmentVariableW` are wired to the same store instead of returning 0; `GetComputerNameA`/`W` now report one shared name with the documented required-size contract instead of always failing.
 - The dialog resource parser no longer drops the first character of every string window-class name (e.g. `SysTabControl32` arrived as `ysTabControl32`): the already-read first code unit is handed to the string reader, as the title path already did.
