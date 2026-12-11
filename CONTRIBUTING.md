@@ -103,12 +103,12 @@ CI sets it to 60, which is why that step passes the budget as an environment
 variable rather than repeating the build command.
 
 The job takes its Zig version from `build.zig.zon` and restores `.zig-cache/`
-and `zig-pkg/` from a cache keyed on a digest of `build.zig`, `build.zig.zon`
-and `src/gui/web_asset_paths.zig`, which pins the toolchain and the dependency
-set. Both paths are content addressed, so a restored entry
+and `zig-pkg/` from a cache keyed on a digest of `build.zig`, `build.zig.zon`,
+`src/gui/web_asset_paths.zig` and `tests/requirements.txt` (plus the runner
+OS and image), which pins the toolchain and the dependency set. Both paths are content addressed, so a restored entry
 that no longer matches is recompiled rather than reused; a run that misses the
-cache pays the full build. A second cache, keyed on the package version
-rather than the toolchain, holds `.apt-debs/`: the exact `libfltk1.3-dev`
+cache pays the full build. A second cache, keyed on the pinned package
+version in the install step (`version=` line), holds `.apt-debs/`: the exact `libfltk1.3-dev`
 archive the job installed. The step names
 `libfltk1.3-dev_1.3.8-6.1build2_amd64.deb` (the version ubuntu-24.04 shipped)
 and reinstalls the saved archive on a hit, so a mirror outage or a later
