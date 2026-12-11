@@ -13,9 +13,10 @@
 //! `precompress` marks the assets worth a gzip variant. The document,
 //! stylesheet, scripts and favicon qualify: they are the bytes every visit
 //! transfers before it can paint or run, or that the browser requests by
-//! URL on every visit (raw favicon 961 B, gzip 457 B). The already
-//! compressed social card (`assets/og.png`) does not: gzipping a PNG buys
-//! nothing. The icons under `assets/` that paint draws
+//! URL on every visit (raw favicon 961 B, gzip 457 B, about half its
+//! source). The already-compressed social card (`assets/og.png`) does
+//! not: gzipping a PNG buys nothing, and its palette encoding is the size
+//! win. The icons under `assets/` that paint draws
 //! are not listed: each is a few hundred bytes and is inlined as a `data:`
 //! URI in the document or script that draws it, so a first paint needs no
 //! icon request and a later one needs none either. Inlining costs about
@@ -42,17 +43,20 @@ pub const Asset = struct {
 };
 
 pub const assets = [_]Asset{
-    // watchdog.js carries a gzip variant like the other scripts: it is
-    // preloaded at high priority and runs before van/app, so its identity
-    // bytes sat in the initial congestion window ahead of van (raw 1404 B,
-    // gzip 745 B; served stripped the same ratio, about 350 B saved per
-    // first visit). The variant costs nothing per request: it is
-    // precompressed at build time and served directly when negotiated.
+    // watchdog.js carries a gzip variant like the other scripts:
+    // precompressed at build time and served directly when negotiated, it
+    // costs a budget slot the total already absorbs. Served stripped it
+    // is ~0.5 KiB, and gzip saves about 200 bytes of it per first visit.
     .{ .path = "watchdog.js", .precompress = true, .digested_url = true },
     .{ .path = "app.js", .precompress = true, .digested_url = true },
     .{ .path = "win2k.css", .precompress = true, .digested_url = true },
     .{ .path = "van.min.js", .precompress = true, .digested_url = true },
+    // The SVG favicon gzip-saves about half its 961 bytes; crawlers sending
+    // Accept-Encoding: gzip get the variant, identity clients the source.
     .{ .path = "assets/favicon.svg", .precompress = true, .digested_url = true },
+    // og.png stays identity: it is already-compressed image data, and the
+    // negotiation keys the variant by content digest, so gzipping it here
+    // would double-compress. Its palette encoding is the size win.
     .{ .path = "assets/og.png", .precompress = false, .digested_url = true },
     .{ .path = "index.html", .precompress = true, .digested_url = false },
 };

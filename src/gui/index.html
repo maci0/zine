@@ -35,9 +35,14 @@
          anyway. -->
     <link rel="preload" as="script" href="/van.min.js" fetchpriority="high">
     <link rel="preload" as="script" href="/app.js" fetchpriority="low">
-    <!-- The watchdog is tiny and must run before van/app to report their
-         failure; preload it high like van. -->
-    <link rel="preload" as="script" href="/watchdog.js" fetchpriority="high">
+    <!-- The watchdog only reports a failed chunk: it runs and arms its
+         timer as soon as it arrives, and nothing first paint needs is in
+         it, so preload it low -- a high fetchpriority here (three scripts
+         ahead of the stylesheet in the first congestion window, the
+         stylesheet itself last) let it compete with the render-blocking
+         stylesheet for the bytes first paint waits on. Deferred scripts
+         still execute in document order, watchdog first. -->
+    <link rel="preload" as="script" href="/watchdog.js" fetchpriority="low">
 </head>
 <body>
     <a class="skip-link" href="#screen">Skip to application display</a>

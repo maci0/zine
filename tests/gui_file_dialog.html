@@ -462,7 +462,7 @@
             socket.onmessage({data: pixels(1)});
             socket.onmessage({data: pixels(2)});
             assert(queued.length === 1, 'Two frames must schedule one paint, got ' + queued.length);
-            assert(framePending && framePending[0] === 2, 'The paint must carry the newer frame');
+            assert(framePending && framePending.data[0] === 2, 'The paint must carry the newer frame');
             receive({type: 'set_resolution', width: currentRenderWidth + 1, height: currentRenderHeight});
             assert(framePending === null, 'A resolution change must drop the frame sized for the old one');
             queued[0]();

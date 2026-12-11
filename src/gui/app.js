@@ -102,8 +102,18 @@ let frameImage = null;
 let framePending = null;
 let framePaintQueued = false;
 function queueFrame(bytes) {
-    if (framePending) framePending.set(bytes);
-    else framePending = bytes.slice();
+    // Copy into the reusable ImageData, not a fresh slice: the old path
+    // copied every frame twice (socket buffer -> slice, slice -> ImageData)
+    // and allocated a full-resolution buffer per frame. Writing straight
+    // into frameImage.data is one copy, and the stale-frame check below
+    // still drops a frame queued for the old resolution (the ImageData is
+    // rebuilt on resolution change and its length no longer matches).
+    if (!frameImage || frameImage.width !== currentRenderWidth || frameImage.height !== currentRenderHeight) {
+        frameImage = new ImageData(currentRenderWidth, currentRenderHeight);
+    }
+    if (bytes.length !== frameImage.data.length) return;
+    frameImage.data.set(bytes);
+    framePending = frameImage;
     if (framePaintQueued) return;
     framePaintQueued = true;
     requestAnimationFrame(() => {
@@ -111,11 +121,7 @@ function queueFrame(bytes) {
         const pending = framePending;
         framePending = null;
         if (!pending || pending.length !== currentRenderWidth * currentRenderHeight * 4) return;
-        if (!frameImage || frameImage.width !== currentRenderWidth || frameImage.height !== currentRenderHeight) {
-            frameImage = new ImageData(currentRenderWidth, currentRenderHeight);
-        }
-        frameImage.data.set(pending);
-        ctx.putImageData(frameImage, 0, 0);
+        ctx.putImageData(pending, 0, 0);
     });
 }
 const appIconUrl = van.state("");

@@ -57,8 +57,10 @@ client was told never to revalidates. The document itself cannot carry a
 digest, because it is what names the others, so it answers
 `Cache-Control: private, no-cache`
 and is revalidated on every load, so an edited asset is picked up on the next
-one. A declared asset requested by its plain name (`/app.js`) is read from
-`src/gui/` on disk, under the same revalidating policy. Only the declared
+one. A declared asset requested by its plain name (`/app.js`) is served from
+the build, negotiating the same gzip variant, when the file under `src/gui/`
+on disk is byte-identical to the embedded copy; otherwise it is read from
+disk, under the same revalidating policy. Only the declared
 assets (`web_asset_paths.zig`, the same list the build embeds) are served
 that way: `src/gui/` also holds the server's own source, and an undeclared
 path is a 404 even when a file under that name exists on disk.
