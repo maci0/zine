@@ -712,7 +712,12 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
                 defer if (text.len > 0) runtime.gpa().free(text);
                 var cp_buf: [16384]u8 = undefined;
                 const ansi_text = ansi.fromUtf8(text, &cp_buf);
-                const n = @min(ansi_text.len, @as(usize, cb) - 1);
+                // The codepage field is not honored yet; this always hands
+                // back CP1252 bytes (one per code point), so a plain byte
+                // cut at cb-1 cannot split a character. The bound stays a
+                // character bound if a multibyte codepage is honored later.
+                const want: usize = @min(ansi_text.len, @as(usize, cb) - 1);
+                const n = text_utils.truncateUtf8(ansi_text, want).len;
                 const dst: [*]u8 = @ptrFromInt(trace.addr(wParam));
                 @memcpy(dst[0..n], ansi_text[0..n]);
                 dst[n] = 0;
@@ -1119,7 +1124,8 @@ pub fn copyListBoxSelectedText(hwnd: usize, buf: []u8) []const u8 {
     if (st.cursor < 0 or st.cursor >= @as(i32, @intCast(st.count))) return "";
     const idx: usize = @intCast(st.cursor);
     const item = st.items[idx][0..st.item_lens[idx]];
-    const n = @min(item.len, buf.len);
+    // The store holds UTF-8; a byte cut could split a sequence.
+    const n = text_utils.truncateUtf8(item, @min(item.len, buf.len)).len;
     @memcpy(buf[0..n], item[0..n]);
     return buf[0..n];
 }
@@ -2491,4 +2497,37 @@ test "retry: setControlClass for same hwnd twice keeps one entry" {
     releaseControlState(hwnd);
     // Destroy must leave no stacked duplicate to resurrect the entry.
     try testing.expect(copyControlClass(hwnd, &buf) == null);
+}
+
+test "EM_GETTEXTEX never splits a UTF-8 sequence at the cb limit" {
+    const renderer = @import("../../gui/renderer.zig");
+    const saved_text = renderer.edit_text_data;
+    const saved_cap = renderer.edit_text_data_cap;
+    const saved_edit = user32.edit_hwnd;
+    const saved_rich = user32.rich_edit_hwnd;
+    defer {
+        renderer.edit_text_mutex.lock();
+        defer renderer.edit_text_mutex.unlock();
+        renderer.edit_text_data = saved_text;
+        renderer.edit_text_data_cap = saved_cap;
+    }
+    defer user32.edit_hwnd = saved_edit;
+    defer user32.rich_edit_hwnd = saved_rich;
+    user32.edit_hwnd = 0xABCD;
+    user32.rich_edit_hwnd = 0;
+    runtime.init(std.Options.debug_io, testing.allocator, .empty);
+    // "caf\xC3\xA9" (cafe with e-acute): the ANSI form is "caf\xE9". A cb
+    // of 4 leaves room for 3 bytes plus the NUL, so the copy-out delivers
+    // exactly "caf" and the terminator, never a cut character.
+    const previous_allocator = renderer.swapAllocatorForTest(testing.allocator);
+    defer renderer.restoreAllocatorForTest(previous_allocator);
+    defer renderer.clearEditText(testing.allocator);
+    renderer.setEditTextFromSlice("caf\xC3\xA9");
+    var gt: [16]u8 = @splat(0xEE);
+    std.mem.writeInt(u32, gt[0..4], 4, .little);
+    var out: [8]u8 = @splat(0xEE);
+    const rc = SendMessageA(0xABCD, w32.WM_USER + 94, @intFromPtr(&out), @as(isize, @intCast(@intFromPtr(&gt))));
+    try testing.expectEqual(@as(isize, 3), rc);
+    try testing.expectEqualSlices(u8, "caf", out[0..3]);
+    try testing.expectEqual(@as(u8, 0), out[3]);
 }

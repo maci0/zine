@@ -684,7 +684,7 @@ pub fn main(init: std.process.Init) !void {
         while (stubs_msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
             const span = trace.host_c_span(@intFromPtr(env_ptr));
             if (stubs_msvcrt.guestEnvEntryHidden(span)) continue;
-            env_pos += text_utils.utf8ToWide(span, env_block[env_pos..]);
+            env_pos += text_utils.utf8ToWide(span, env_block[env_pos .. env_pos + text_utils.utf16Len(span)]);
             env_block[env_pos] = 0;
             env_pos += 1;
         }

@@ -1304,12 +1304,14 @@ fn lstrcmpWImpl(lpString1: usize, lpString2: usize, case_insensitive: bool) i32 
     if (lpString1 == 0 or lpString2 == 0) return 0;
     const s1 = @as([*]const u16, @ptrFromInt(trace.addr(lpString1)));
     const s2 = @as([*]const u16, @ptrFromInt(trace.addr(lpString2)));
+    // Case-insensitive wide comparison folds whole code points, so an
+    // astral capital (Deseret U+10400) meets its small (U+10428) instead
+    // of comparing surrogate halves one unit at a time.
+    if (case_insensitive) return text_utils.eqlWideIgnoreCase(s1[0..wlen(s1)], s2[0..wlen(s2)]);
     var i: usize = 0;
     while (s1[i] != 0 and s2[i] != 0) : (i += 1) {
-        const c1: u21 = if (case_insensitive) unicase.foldKey(s1[i]) else s1[i];
-        const c2: u21 = if (case_insensitive) unicase.foldKey(s2[i]) else s2[i];
-        if (c1 < c2) return -1;
-        if (c1 > c2) return 1;
+        if (s1[i] < s2[i]) return -1;
+        if (s1[i] > s2[i]) return 1;
     }
     if (s1[i] == 0 and s2[i] != 0) return -1;
     if (s1[i] != 0 and s2[i] == 0) return 1;
@@ -1735,4 +1737,12 @@ test "FormatMessageW widens FormatMessageA text" {
     const k = FormatMessageW(0, null, 2101, 0, &buf, 3, null);
     try testing.expectEqual(@as(u32, 2), k);
     try testing.expectEqualSlices(u16, &.{ 'i', 'n', 0 }, buf[0..3]);
+}
+
+test "lstrcmpiW folds astral letters as code points" {
+    // Deseret capital U+10400 vs small U+10428 share the high surrogate
+    // D801; folding unit by unit never sees the case pair.
+    const cap = [_:0]u16{ 0xD801, 0xDC00 };
+    const small = [_:0]u16{ 0xD801, 0xDC28 };
+    try testing.expectEqual(@as(i32, 0), lstrcmpiW(@intFromPtr(&cap), @intFromPtr(&small)));
 }

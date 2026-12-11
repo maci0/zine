@@ -535,12 +535,12 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptimeVA(m, "_snwprintf", fmt.snwprintf, 3);
     try environment.addBuiltinExportComptime(m, "_pclose", misc.stub_ignore_i32);
     try environment.addBuiltinExportComptime(m, "_popen", misc.stub_ignore_ptr);
-    try environment.addBuiltinExportComptime(m, "iswspace", string.iswctype);
-    try environment.addBuiltinExportComptime(m, "iswdigit", string.iswctype);
+    try environment.addBuiltinExportComptime(m, "iswspace", string.iswspace);
+    try environment.addBuiltinExportComptime(m, "iswdigit", string.iswdigitW);
     try environment.addBuiltinExportComptime(m, "wcsrchr", string.wcsrchr);
-    try environment.addBuiltinExportComptime(m, "iswalpha", string.iswctype);
+    try environment.addBuiltinExportComptime(m, "iswalpha", string.iswalpha);
     try environment.addBuiltinExportComptime(m, "wcstoul", string.wcstol);
-    try environment.addBuiltinExportComptime(m, "iswxdigit", string.iswctype);
+    try environment.addBuiltinExportComptime(m, "iswxdigit", string.iswxdigitW);
     try environment.addBuiltinExportComptime(m, "_pipe", misc.stub_ignore_i32);
     try environment.addBuiltinExportComptimeVA(m, "swscanf", fmt.swscanf, 2);
     try environment.addBuiltinExportComptime(m, "wcsstr", string.wcsstr);
