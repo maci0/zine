@@ -860,15 +860,20 @@ pub fn Ellipse(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callcon
     const row_lo: i64 = @max(-@as(i64, ry), @as(i64, -cy));
     const row_hi: i64 = @min(@as(i64, ry), @as(i64, fb.h) - 1 - cy);
 
+    // Hoisted verbatim: rx/ry are fixed for the whole ellipse, so their
+    // float conversions and ryf*ryf need not be rebuilt per row. Each
+    // ratio keeps its original operands, so the sqrt input is identical.
+    const ryf: f64 = @floatFromInt(ry);
+    const rxf: f64 = @floatFromInt(rx);
+    const ry_sq = ryf * ryf;
+
     // Fill using scanlines
     if (!brush_null) {
         var y_off = row_lo;
         while (y_off <= row_hi) : (y_off += 1) {
             // x^2/rx^2 + y^2/ry^2 = 1 → x = rx * sqrt(1 - y^2/ry^2)
             const yf: f64 = @floatFromInt(y_off);
-            const ryf: f64 = @floatFromInt(ry);
-            const rxf: f64 = @floatFromInt(rx);
-            const ratio = 1.0 - (yf * yf) / (ryf * ryf);
+            const ratio = 1.0 - (yf * yf) / ry_sq;
             if (ratio < 0) continue;
             const x_span: i32 = @intFromFloat(rxf * @sqrt(ratio));
             // The outline pass below draws cx ± x_span, so the fill covers
@@ -885,9 +890,7 @@ pub fn Ellipse(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callcon
     var y_off = row_lo;
     while (y_off <= row_hi) : (y_off += 1) {
         const yf: f64 = @floatFromInt(y_off);
-        const ryf: f64 = @floatFromInt(ry);
-        const rxf: f64 = @floatFromInt(rx);
-        const ratio = 1.0 - (yf * yf) / (ryf * ryf);
+        const ratio = 1.0 - (yf * yf) / ry_sq;
         if (ratio < 0) continue;
         const x_span: i32 = @intFromFloat(rxf * @sqrt(ratio));
         const yy: i32 = @intCast(@as(i64, cy) + y_off);

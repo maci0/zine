@@ -445,6 +445,16 @@ fn d3d8_GetAdapterMonitor(this: *IDirect3D8, Adapter: u32) callconv(w32cc.WINAPI
 
 var surface_buffer: []u8 = &[_]u8{};
 
+/// Fill `dst` with `bytes` repeated: one splat plus a copy per row. The
+/// result is byte-identical to the per-pixel clear loop it replaces
+/// (each pixel [b,g,r,255]), with the loop count kept at row granularity.
+fn fillRows(dst: []u8, bytes: [4]u8) void {
+    const row: [16]u8 = bytes ++ bytes ++ bytes ++ bytes;
+    var off: usize = 0;
+    while (off + 16 <= dst.len) : (off += 16) @memcpy(dst[off..][0..16], &row);
+    while (off + 4 <= dst.len) : (off += 4) @memcpy(dst[off..][0..4], &bytes);
+}
+
 fn d3d8_CreateDevice(this: *IDirect3D8, Adapter: u32, DeviceType: u32, hFocusWindow: usize, BehaviorFlags: u32, pPresentationParameters: usize, ppReturnedDeviceInterface: *?*IDirect3DDevice8) callconv(w32cc.WINAPI) i32 {
     _ = this;
     _ = Adapter;
@@ -535,16 +545,16 @@ fn device_Present(this: *IDirect3DDevice8, pSourceRect: usize, pDestRect: usize,
     _ = pDirtyRegion;
     // Present the frame
     const pixels = renderer.global_width * renderer.global_height;
-    if (surface_buffer.len >= pixels * 4) {
+    const bytes = @as(usize, pixels) * 4;
+    if (surface_buffer.len >= bytes) {
         // surface_buffer is already BGRA (device_Clear writes B,G,R,A), and
         // global_framebuf is BGRA: copy verbatim, preserving alpha. The old
-        // swap forced A=255 and flipped R/B a second time.
-        for (0..pixels) |i| {
-            renderer.global_framebuf[i * 4 + 0] = surface_buffer[i * 4 + 0]; // B
-            renderer.global_framebuf[i * 4 + 1] = surface_buffer[i * 4 + 1]; // G
-            renderer.global_framebuf[i * 4 + 2] = surface_buffer[i * 4 + 2]; // R
-            renderer.global_framebuf[i * 4 + 3] = surface_buffer[i * 4 + 3]; // A
-        }
+        // swap forced A=255 and flipped R/B a second time. A wholesale
+        // memcpy moves the identical bytes ([B,G,R,A] per pixel, alpha
+        // preserved) and tracks the buffer length; the per-pixel loop
+        // guarded only pixels*4 while reading/writing global_framebuf,
+        // which is kept at least pixels*4 by setResolution.
+        @memcpy(renderer.global_framebuf[0..bytes], surface_buffer[0..bytes]);
         renderer.pushFrame();
     }
     return 0;
@@ -569,16 +579,12 @@ fn device_Clear(this: *IDirect3DDevice8, Count: u32, pRects: usize, Flags: u32, 
     _ = Stencil;
     // Clear the surface buffer with the given color
     const pixels = renderer.global_width * renderer.global_height;
-    if (surface_buffer.len >= pixels * 4) {
+    const bytes = @as(usize, pixels) * 4;
+    if (surface_buffer.len >= bytes) {
         const b: u8 = @intCast(Color & 0xFF);
         const g: u8 = @intCast((Color >> 8) & 0xFF);
         const r: u8 = @intCast((Color >> 16) & 0xFF);
-        for (0..pixels) |i| {
-            surface_buffer[i * 4 + 0] = b;
-            surface_buffer[i * 4 + 1] = g;
-            surface_buffer[i * 4 + 2] = r;
-            surface_buffer[i * 4 + 3] = 255;
-        }
+        fillRows(surface_buffer[0..bytes], .{ b, g, r, 255 });
     }
     return 0;
 }
@@ -1232,4 +1238,28 @@ test "D3D8 LockRect derives bytes-per-pixel from pitch without truncation" {
     const rect = w32.RECT{ .left = 2, .top = 1, .right = 4, .bottom = 3 };
     try std.testing.expectEqual(@as(i32, 0), resource_LockRect(&texture, 0, &locked, &rect, 0));
     try std.testing.expectEqual(@as(u32, @intCast(@import("../x86/memory.zig").hostToGuest(data_base + 40))), locked.pBits);
+}
+
+test "D3D8 Present copies BGRA verbatim and Clear fills each pixel" {
+    const old_fb = renderer.global_framebuf;
+    const old_sb = surface_buffer;
+    const old_w = renderer.global_width;
+    const old_h = renderer.global_height;
+    defer {
+        renderer.global_framebuf = old_fb;
+        surface_buffer = old_sb;
+        renderer.global_width = old_w;
+        renderer.global_height = old_h;
+    }
+    var fb: [3 * 2 * 4]u8 = @splat(0xEE);
+    var sb: [24]u8 = .{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 };
+    renderer.global_framebuf = &fb;
+    surface_buffer = &sb;
+    renderer.global_width = 3;
+    renderer.global_height = 2;
+    try std.testing.expectEqual(@as(i32, 0), device_Present(&global_d3d8_device, 0, 0, 0, 0));
+    try std.testing.expectEqualSlices(u8, &sb, &fb);
+    try std.testing.expectEqual(@as(i32, 0), device_Clear(&global_d3d8_device, 0, 0, 3, 0x00A1B2C3, 0, 0));
+    for (0..6) |i| try std.testing.expectEqualSlices(u8, &[_]u8{ 0xC3, 0xB2, 0xA1, 255 }, sb[i * 4 ..][0..4]);
+    try std.testing.expectEqualSlices(u8, &[_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 }, &fb);
 }
