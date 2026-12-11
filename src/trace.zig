@@ -72,7 +72,9 @@ pub fn host_c_span(ptr: usize) []const u8 {
 pub fn c_span_w(ptr: usize) []const u16 {
     if (ptr < 0x10000) return &[_]u16{};
     const p = @as([*]const u16, @ptrFromInt(addr(ptr)));
-    const len = std.mem.findScalarPos(u16, p[0..65536], 0, 0) orelse 65536;
+    // 32768 wide units = 64 KiB, the same byte ceiling as c_span: the
+    // previous 65536-element slice named a 128 KiB window.
+    const len = std.mem.findScalarPos(u16, p[0..32768], 0, 0) orelse 32768;
     return p[0..len];
 }
 

@@ -23,6 +23,18 @@ fn foldKeyBufLen(name: []const u8) ?usize {
     return std.math.add(usize, scaled, 1) catch return null;
 }
 
+/// Folded key for `name` in the caller's scratch when it fits, else a heap
+/// buffer the caller frees. Import resolution folds a DLL name per import
+/// descriptor, so the common short name must not allocate for the scratch.
+fn foldKeyScratch(allocator: std.mem.Allocator, name: []const u8, stack_buf: []u8) (error{ NameTooLong, OutOfMemory })!struct { key: []const u8, heap: ?[]u8 } {
+    const need = foldKeyBufLen(name) orelse return error.NameTooLong;
+    if (need <= stack_buf.len) {
+        return .{ .key = text_utils.foldKeyUtf8(name, stack_buf[0..need]), .heap = null };
+    }
+    const heap = try allocator.alloc(u8, need);
+    return .{ .key = text_utils.foldKeyUtf8(name, heap), .heap = heap };
+}
+
 /// Check if a file exists by trying to open it. Works on WASI (unlike Dir.access).
 fn fileExists(path: []const u8) bool {
     if (comptime builtin.target.os.tag == .linux) {
@@ -298,16 +310,10 @@ pub const Registry = struct {
         // Stack scratch for ordinary names (DLL basenames, search names):
         // the heap form allocated `name.len*3+1` and freed per call, on a
         // path every LoadLibrary pays. Only an over-long name heap-allocs.
-        var stack_key_buf: [256]u8 = undefined;
-        var heap_key_buf: ?[]u8 = null;
-        defer if (heap_key_buf) |b| self.allocator.free(b);
-        const key_buf: []u8 = blk: {
-            const need = foldKeyBufLen(name) orelse return error.NameTooLong;
-            if (need <= stack_key_buf.len) break :blk stack_key_buf[0..need];
-            heap_key_buf = try self.allocator.alloc(u8, need);
-            break :blk heap_key_buf.?;
-        };
-        const key = text_utils.foldKeyUtf8(name, key_buf);
+        var key_stack: [256]u8 = undefined;
+        const folded = try foldKeyScratch(self.allocator, name, &key_stack);
+        defer if (folded.heap) |b| self.allocator.free(b);
+        const key = folded.key;
 
         {
             self.mutex.lock();
@@ -318,7 +324,10 @@ pub const Registry = struct {
         var file_path: ?[]const u8 = null;
 
         if (std.mem.findScalar(u8, name, '/') != null or std.mem.findScalar(u8, name, '\\') != null) {
-            const fixed_path = key_buf;
+            // The folded key's scratch doubles as the mutable path buffer:
+            // take the underlying storage, not the const folded key.
+            // `foldKeyScratch` succeeded above, so its size cannot be null.
+            const fixed_path: []u8 = if (folded.heap) |h| h else key_stack[0..foldKeyBufLen(name).?];
             @memcpy(fixed_path[0..name.len], name);
             std.mem.replaceScalar(u8, fixed_path[0..name.len], '\\', '/');
             const fixed_path_ref = fixed_path[0..name.len];
@@ -507,18 +516,13 @@ pub const Registry = struct {
             errdefer mod.deinit();
 
             // Same stack-first scratch as the lookup above: ordinary module
-            // names fold on the stack; the map `put` below copies the key,
-            // so the scratch never outlives the call.
-            var stack_mod_key_buf: [256]u8 = undefined;
-            var heap_mod_key_buf: ?[]u8 = null;
-            defer if (heap_mod_key_buf) |b| self.allocator.free(b);
-            const mod_key_buf: []u8 = blk: {
-                const need = foldKeyBufLen(mod.name) orelse return error.NameTooLong;
-                if (need <= stack_mod_key_buf.len) break :blk stack_mod_key_buf[0..need];
-                heap_mod_key_buf = try self.allocator.alloc(u8, need);
-                break :blk heap_mod_key_buf.?;
-            };
-            const mod_key = text_utils.foldKeyUtf8(mod.name, mod_key_buf);
+            // names fold on the stack, and the map `put` below reuses the
+            // heap fold when there is one, else copies the short key, so the
+            // scratch never outlives the call except as the stored key.
+            var mod_key_stack: [256]u8 = undefined;
+            const folded_mod = try foldKeyScratch(self.allocator, mod.name, &mod_key_stack);
+            errdefer if (folded_mod.heap) |b| self.allocator.free(b);
+            const mod_key = folded_mod.key;
 
             // A different file already owns this basename. Windows keeps one
             // module per name, so refusing keeps the guest from seeing two
@@ -537,12 +541,13 @@ pub const Registry = struct {
                     mod.deinit();
                     return existing;
                 }
-                // Key ownership transfers to the map; `modules.get` above
-                // borrowed the caller's scratch, stored keys must outlive it.
-                const owned_key = try self.allocator.dupe(u8, mod_key);
-                errdefer self.allocator.free(owned_key);
-                errdefer _ = self.modules.remove(owned_key);
+                // The map key must outlive the scratch: `modules.get` above
+                // borrowed the caller's folded key, so reuse the heap fold
+                // buffer when there is one, otherwise copy the short key.
+                const owned_key: []const u8 = if (folded_mod.heap) |b| b else try self.allocator.dupe(u8, mod_key);
+                errdefer if (folded_mod.heap == null) self.allocator.free(owned_key);
                 try self.modules.put(owned_key, mod);
+                errdefer _ = self.modules.remove(owned_key);
                 try self.load_order.append(self.allocator, mod);
                 return mod;
             }
@@ -565,10 +570,10 @@ pub const Registry = struct {
     fn cachedFileLocked(self: *Registry, path: []const u8) ?*Module {
         const base = std.fs.path.basename(path);
         if (base.len == 0) return null;
-        const key_buf = self.allocator.alloc(u8, foldKeyBufLen(base) orelse return null) catch return null;
-        defer self.allocator.free(key_buf);
-        const key = text_utils.foldKeyUtf8(base, key_buf);
-        const mod = self.modules.get(key) orelse return null;
+        var key_stack: [256]u8 = undefined;
+        const folded = foldKeyScratch(self.allocator, base, &key_stack) catch return null;
+        defer if (folded.heap) |b| self.allocator.free(b);
+        const mod = self.modules.get(folded.key) orelse return null;
         if (!sameFile(mod.path, path)) return null;
         return mod;
     }
@@ -593,6 +598,11 @@ pub const Registry = struct {
         }
         self.mutex.lock();
         defer self.mutex.unlock();
+        var key_stack: [256]u8 = undefined;
+        if (foldKeyScratch(self.allocator, basename, &key_stack)) |folded| {
+            defer if (folded.heap) |b| self.allocator.free(b);
+            if (self.modules.get(folded.key)) |m| return m;
+        } else |_| {}
         for (self.load_order.items) |m| {
             if (text_utils.eqlIgnoreCaseName(m.name, basename)) return m;
         }
