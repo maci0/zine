@@ -322,6 +322,12 @@ jobs:
       # its tests run nowhere while the suite stays green.
       - name: Every test file is collected
         run: bash tests/check.sh check_tests
+      # The shipped SBOM must parse, resolve and match its pins; build.zig
+      # re-checks the transcription at configure, this checks the document
+      # a scanner consumes (including the -Dfltk/-Dhost system entries when
+      # the headers are present).
+      - name: SBOM inventory is valid
+        run: bash tests/check.sh check_sbom
       - name: Unit tests
         run: bash tests/check.sh test
       - name: CLI tests (x86)

@@ -120,6 +120,7 @@ promise between versions, so a breaking change takes the next minor.
 
 #### Added
 
+- The `-Dhost` SBOM entry now names the Wasmer version its preflighted header declares (the `WASMER_VERSION_*` triple) with its MIT license instead of a versionless `NOASSERTION` component a scanner cannot CVE-match, and a header without the triple fails configure like the FLTK one; a new `check_sbom` gate step validates the shipped inventory itself (valid CycloneDX, refs resolving, no `NOASSERTION`, pins matching their manifests, system entries naming their header versions), and Dependabot (`.github/dependabot.yml`) watches the SHA-pinned actions and the hash-pinned pip manifest so updates arrive as reviewable PRs instead of silent staleness.
 - WASM guest threads now start on the stack their PE header reserves (`SizeOfStackReserve`, floored at 64KB and capped at 16MB) instead of a fixed 64KB that overflowed into the image below, and the TEB stack bounds on WASM name that stack so `_chkstk` fires at the real edge instead of never; DllMain calls on WASM reuse one guest stack allocation per guest memory instead of leaking the never-rewinding heap cursor on every `LoadLibrary`.
 - `ZINE_SEED` seeds guest-visible randomness (`UuidCreate`) from one stream, so a run replays byte-for-byte from its seed together with `ZINE_VIRTUAL_CLOCK_NS`; under a virtual clock file stamps and file indexes come from the simulated clock instead of the host's atime, ctime, and inode. Unset, draws keep host secure randomness and file metadata stays real. A spawned child emulator now inherits the seed and virtual clock, `CreateProcess` reports guest handle-derived ids instead of the host pid, `GetWindowThreadProcessId` reports the same guest ids, and operator `ZINE_*` settings are no longer readable as guest environment variables.
 
@@ -1040,7 +1041,7 @@ Wasmer; FLTK's exact linked version is read from its headers (below):
 | Component | When it is linked | Version recorded in-tree |
 |---|---|---|
 | FLTK 1.3 (+ the X11 libraries its bridge names), LGPL-2.0-or-later with a static-linking exception | `-Dfltk` | the exact version the found headers declare (`FL_MAJOR_VERSION`/`FL_MINOR_VERSION`/`FL_PATCH_VERSION`), read at configure; CI pins `1.3.8-6.1build2` |
-| Wasmer C API (`-lwasmer`, `/usr/include/wasmer.h`) plus a system `cc` | `-Dhost` | none; header presence is preflighted at configure |
+| Wasmer C API (`-lwasmer`, `/usr/include/wasmer.h`) plus a system `cc`, MIT | `-Dhost` | the exact version the preflighted header declares (`WASMER_VERSION_MAJOR`/`WASMER_VERSION_MINOR`/`WASMER_VERSION_PATCH`), read at configure; a header without the triple fails configure |
 
 `zig build sbom` writes a CycloneDX 1.5 inventory of the pinned components
 (plus zine itself) to `zig-out/share/zine/sbom/zine.cdx.json`, and every
@@ -1054,8 +1055,17 @@ as the `zine:zigContentHash` property: a multihash, not a SHA-256), and the
 so the list cannot describe a dependency the build no longer uses. It also
 hashes the vendored `van.min.js` and fails if the digest is not the one
 recorded in `build.zig`, so the copy that ships is the one that was reviewed.
+The gate's `check_sbom` step then validates the generated document itself
+(valid CycloneDX, every `dependsOn` ref resolving, no `NOASSERTION` license,
+each pin still matching the manifest it transcribes, and the `-Dfltk`/`-Dhost`
+system entries naming the exact header versions when those headers are
+present), so a malformed inventory cannot install silently either.
 Upgrading a component is a deliberate edit of its pin and of the inventory
-together. CI's third-party actions are pinned by commit SHA and the gate's
+together. Dependabot (`.github/dependabot.yml`) watches the SHA-pinned
+GitHub actions and the pip pins above and opens review PRs for them; an
+action bump changes only the pinned SHA, a pip bump still needs its hashes
+re-derived from PyPI before the PR is merged.
+CI's third-party actions are pinned by commit SHA and the gate's
 `node` and `python3` are version-checked exactly (the Zig pin above them),
 so a moving tag cannot change the toolchain under a commit either;
 `shellcheck` and `readelf` (binutils) are likewise pinned exactly, installed

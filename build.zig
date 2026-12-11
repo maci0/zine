@@ -57,13 +57,13 @@ fn fltkVersion(b: *std.Build, layout: FltkLayout) ?[]const u8 {
     var reader = file.reader(b.graph.io, &buf);
     const source = reader.interface.allocRemaining(b.allocator, .limited(64 << 10)) catch return null;
     defer b.allocator.free(source);
-    const major = fltkHeaderValue(source, "FL_MAJOR_VERSION") orelse return null;
-    const minor = fltkHeaderValue(source, "FL_MINOR_VERSION") orelse return null;
-    const patch = fltkHeaderValue(source, "FL_PATCH_VERSION") orelse return null;
+    const major = headerDefineValue(source, "FL_MAJOR_VERSION") orelse return null;
+    const minor = headerDefineValue(source, "FL_MINOR_VERSION") orelse return null;
+    const patch = headerDefineValue(source, "FL_PATCH_VERSION") orelse return null;
     return std.fmt.allocPrint(b.allocator, "{d}.{d}.{d}", .{ major, minor, patch }) catch null;
 }
 
-fn fltkHeaderValue(source: []const u8, name: []const u8) ?u32 {
+fn headerDefineValue(source: []const u8, name: []const u8) ?u32 {
     // Runtime concat: the macro names are call-site literals, but finding
     // one inside the header text is a runtime search, so build the needle
     // with the allocator-independent mem.print into a stack buffer.
@@ -76,6 +76,29 @@ fn fltkHeaderValue(source: []const u8, name: []const u8) ?u32 {
     while (end < rest.len and std.ascii.isDigit(rest[end])) : (end += 1) {}
     if (end == 0) return null;
     return std.fmt.parseInt(u32, rest[0..end], 10) catch null;
+}
+
+/// The exact Wasmer version the preflighted C-API header declares, as
+/// "major.minor.patch", or null when it carries no WASMER_VERSION triple.
+/// Upstream wasmer.h has carried WASMER_VERSION_MAJOR/MINOR/PATCH since the
+/// C API's first releases, and the SBOM names this exact version instead of
+/// a versionless component: a scanner cannot match a CVE against a component
+/// with no version, so a versionless -Dhost inventory silently opts out of
+/// vulnerability matching. The header is a configure dependency, so
+/// installing a different Wasmer invalidates a cached configuration the way
+/// fltkVersion's header does.
+fn wasmerVersion(b: *std.Build, header_path: []const u8) ?[]const u8 {
+    b.dependOnFileContents(b.graph.cwdRelativePath(header_path));
+    const file = std.Io.Dir.openFileAbsolute(b.graph.io, header_path, .{}) catch return null;
+    defer file.close(b.graph.io);
+    var buf: [4096]u8 = undefined;
+    var reader = file.reader(b.graph.io, &buf);
+    const source = reader.interface.allocRemaining(b.allocator, .limited(64 << 10)) catch return null;
+    defer b.allocator.free(source);
+    const major = headerDefineValue(source, "WASMER_VERSION_MAJOR") orelse return null;
+    const minor = headerDefineValue(source, "WASMER_VERSION_MINOR") orelse return null;
+    const patch = headerDefineValue(source, "WASMER_VERSION_PATCH") orelse return null;
+    return std.fmt.allocPrint(b.allocator, "{d}.{d}.{d}", .{ major, minor, patch }) catch null;
 }
 
 /// A directory holding only the layout's FL/. Putting /usr/include itself on
@@ -797,8 +820,12 @@ const sbom_pyyaml_sha256 = [_][]const u8{
 /// read at configure from the layout findFltk selected. The series the probe
 /// accepts is still 1.3, but the inventory names the library that linked:
 /// recording only the series would let a 1.3.8 host and a 1.3.9 host ship
-/// byte-identical SBOMs for different libraries. Wasmer has no version
-/// macro in the header this build preflights, so it stays unrecorded.
+/// byte-identical SBOMs for different libraries. Wasmer records the exact
+/// version its preflighted header declares (wasmerVersion, the
+/// WASMER_VERSION_MAJOR/MINOR/PATCH triple upstream wasmer.h carries) for
+/// the same reason; its license is MIT, the grant upstream's LICENSE file
+/// carries for the wasmer workspace, recorded here rather than guessed
+/// only because the header that ships with the library does not restate it.
 ///
 /// No timestamp and no serial number: the byte-identical rebuild gate compares
 /// two builds of one commit, and a generated identity would differ between
@@ -809,7 +836,7 @@ const sbom_pyyaml_sha256 = [_][]const u8{
 /// the one build.zig.zon asks for. tests/check.sh refuses to run the gate on
 /// any other version, so a rebuild only reproduces the artifact when the two
 /// agree, and the inventory is what tells a consumer whether it does.
-fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: bool, fltk_exact_version: ?[]const u8) void {
+fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: bool, fltk_exact_version: ?[]const u8, wasmer_exact_version: ?[]const u8) void {
     const zon = @embedFile("build.zig.zon");
     if (std.mem.find(u8, zon, sbom_toml_commit) == null) {
         std.log.err("build.zig.zon no longer pins zig-toml at {s}; update sbom_toml_commit and the SBOM in build.zig", .{sbom_toml_commit});
@@ -876,7 +903,12 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
     // Runtime purl: fltk_version comes from the host headers at configure,
     // so the ref (and every fragment naming it) is formatted, not concatted.
     const fltk_ref = std.fmt.allocPrint(b.allocator, "pkg:generic/fltk@{s}", .{fltk_version}) catch @panic("out of memory");
-    const wasmer_ref = "pkg:generic/wasmer";
+    // The caller fails configure when a linked Wasmer's version does not
+    // parse, so no shipped inventory reaches this fallback; it names no
+    // version only for a document that lists no Wasmer component at all.
+    const wasmer_version = wasmer_exact_version orelse "";
+    // Runtime purl for the same reason as fltk_ref above.
+    const wasmer_ref = std.fmt.allocPrint(b.allocator, "pkg:generic/wasmer@{s}", .{wasmer_version}) catch @panic("out of memory");
 
     // The system-library components and the dependency edges that name them:
     // assembled at runtime (not concatenated into the literal below) because
@@ -888,8 +920,8 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
     // static-linking exception (its own license text,
     // /usr/share/doc/libfltk1.3-dev/copyright on Debian), so the SPDX id
     // names the LGPL grant a scanner keys on and a LicenseRef carries the
-    // exception itself; Wasmer's license is not recorded in-tree, so it
-    // stays NOASSERTION rather than a guess.
+    // exception itself; Wasmer is MIT (upstream LICENSE), named so a
+    // scanner keys on the grant instead of skipping a NOASSERTION entry.
     // Runtime formatting throughout: fltk_ref and fltk_version are
     // configure-time values, so the component cannot be a comptime concat.
     const fltk_component = std.fmt.allocPrint(
@@ -911,27 +943,33 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
             "    }}{s}",
         .{ fltk_ref, fltk_version, fltk_ref, if (include_wasmer) ",\n" else "\n" },
     ) catch @panic("out of memory");
-    const wasmer_component =
-        "    {\n" ++
-        "      \"type\": \"library\",\n" ++
-        "      \"bom-ref\": \"" ++ wasmer_ref ++ "\",\n" ++
-        "      \"name\": \"wasmer\",\n" ++
-        "      \"purl\": \"" ++ wasmer_ref ++ "\",\n" ++
-        "      \"licenses\": [ { \"license\": { \"id\": \"NOASSERTION\" } } ],\n" ++
-        "      \"externalReferences\": [\n" ++
-        "        { \"type\": \"website\", \"url\": \"https://wasmer.io\" }\n" ++
-        "      ],\n" ++
-        "      \"properties\": [\n" ++
-        "        { \"name\": \"zine:consumer\", \"value\": \"src/host_main.zig (only under -Dhost)\" },\n" ++
-        "        { \"name\": \"zine:unpinnedSystemDependency\", \"value\": \"true\" }\n" ++
-        "      ]\n" ++
-        "    }\n";
+    const wasmer_component = std.fmt.allocPrint(
+        b.allocator,
+        "    {{\n" ++
+            "      \"type\": \"library\",\n" ++
+            "      \"bom-ref\": \"{s}\",\n" ++
+            "      \"name\": \"wasmer\",\n" ++
+            "      \"version\": \"{s}\",\n" ++
+            "      \"purl\": \"{s}\",\n" ++
+            "      \"licenses\": [ {{ \"license\": {{ \"id\": \"MIT\" }} }} ],\n" ++
+            "      \"externalReferences\": [\n" ++
+            "        {{ \"type\": \"website\", \"url\": \"https://wasmer.io\" }}\n" ++
+            "      ],\n" ++
+            "      \"properties\": [\n" ++
+            "        {{ \"name\": \"zine:consumer\", \"value\": \"src/host_main.zig (only under -Dhost)\" }},\n" ++
+            "        {{ \"name\": \"zine:unpinnedSystemDependency\", \"value\": \"true\" }}\n" ++
+            "      ]\n" ++
+            "    }}\n",
+        .{ wasmer_ref, wasmer_version, wasmer_ref },
+    ) catch @panic("out of memory");
     const zine_edge = blk: {
         const head = "    { \"ref\": \"" ++ zine_ref ++ "\", \"dependsOn\": [ \"" ++ toml_ref ++ "\", \"" ++ vanjs_ref ++ "\"";
+        const wasmer_edge = std.fmt.allocPrint(b.allocator, ", \"{s}\"", .{wasmer_ref}) catch @panic("out of memory");
+        const wasmer_tail: []const u8 = if (include_wasmer) wasmer_edge else "";
         if (include_fltk) {
-            break :blk std.fmt.allocPrint(b.allocator, "{s}, \"{s}\"{s} ] }},\n", .{ head, fltk_ref, if (include_wasmer) ", \"" ++ wasmer_ref ++ "\"" else "" }) catch @panic("out of memory");
+            break :blk std.fmt.allocPrint(b.allocator, "{s}, \"{s}\"{s} ] }},\n", .{ head, fltk_ref, wasmer_tail }) catch @panic("out of memory");
         }
-        break :blk std.fmt.allocPrint(b.allocator, "{s}{s} ] }},\n", .{ head, if (include_wasmer) ", \"" ++ wasmer_ref ++ "\"" else "" }) catch @panic("out of memory");
+        break :blk std.fmt.allocPrint(b.allocator, "{s}{s} ] }},\n", .{ head, wasmer_tail }) catch @panic("out of memory");
     };
 
     const document =
@@ -1055,9 +1093,12 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
         std.fmt.allocPrint(b.allocator, ",\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}", .{fltk_ref}) catch @panic("out of memory")
     else
         "";
+    const wasmer_dep = if (include_wasmer)
+        std.fmt.allocPrint(b.allocator, ",\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}", .{wasmer_ref}) catch @panic("out of memory")
+    else
+        "";
     const rest = std.fmt.allocPrint(b.allocator, "  ],\n  \"dependencies\": [\n{s}    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}{s}{s}\n  ]\n}}\n", .{
-        zine_edge,                                                                                     toml_ref, vanjs_ref, websocket_ref, pyyaml_ref, fltk_dep,
-        if (include_wasmer) ",\n    { \"ref\": \"" ++ wasmer_ref ++ "\", \"dependsOn\": [] }" else "",
+        zine_edge, toml_ref, vanjs_ref, websocket_ref, pyyaml_ref, fltk_dep, wasmer_dep,
     }) catch @panic("out of memory");
     const document_full = std.fmt.allocPrint(b.allocator, "{s}{s}{s}{s}", .{
         document,
@@ -1142,14 +1183,20 @@ pub fn build(b: *std.Build) void {
                 std.log.err("FLTK headers at {s} did not declare FL_MAJOR_VERSION/FL_MINOR_VERSION/FL_PATCH_VERSION; cannot record the linked version in the SBOM", .{fltk.?.include_dir});
                 @panic("FLTK version unreadable");
             }
+            const wasmer_header_path = b.pathJoin(&.{ usr_include, "wasmer.h" });
+            const wasmer_exact = if (build_host_early) wasmerVersion(b, wasmer_header_path) else null;
+            if (build_host_early and wasmer_exact == null) {
+                std.log.err("{s} did not declare WASMER_VERSION_MAJOR/WASMER_VERSION_MINOR/WASMER_VERSION_PATCH; cannot record the linked version in the SBOM", .{wasmer_header_path});
+                @panic("Wasmer version unreadable");
+            }
             if (use_fltk and fltk != null and build_host_early) {
-                addSbom(b, true, true, fltk_exact);
+                addSbom(b, true, true, fltk_exact, wasmer_exact);
             } else if (use_fltk and fltk != null) {
-                addSbom(b, true, false, fltk_exact);
+                addSbom(b, true, false, fltk_exact, null);
             } else if (build_host_early) {
-                addSbom(b, false, true, null);
+                addSbom(b, false, true, null, wasmer_exact);
             } else {
-                addSbom(b, false, false, null);
+                addSbom(b, false, false, null, null);
             }
         }
 
