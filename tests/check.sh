@@ -207,6 +207,7 @@ step_names=(
     check_tests
     check_sbom
     test
+    test-shipped
     test-cli
     test-cli-x86_64
     fuzz
@@ -230,6 +231,7 @@ step_commands=(
     'check_tests'
     'check_sbom'
     'zig build test --summary all'
+    'zig build test-shipped --summary all'
     'zig build test-cli --summary all'
     'zig build test-cli -Darch=x86_64 --summary all'
     # Short budget locally; the untrusted-input parsers otherwise never run

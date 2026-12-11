@@ -202,8 +202,12 @@ test "mat4x4Multiply: every lane rejects pairwise reassociation and fused terms"
         1,  1,  1,  1,
     };
     // FMA at term k: p0 rounds the low bits of (1+2^-12)^2 away, so the
-    // unfused sum with -(1+2^-11) is exactly +0; fusing term k keeps the
-    // 2^-24 residue (0x3380_0000). One matrix per k = 1, 2, 3.
+    // unfused sum with -(1+2^-11) is exactly +0 where products round to
+    // f32; fusing term k keeps the 2^-24 residue (0x3380_0000). On x86
+    // (pentium, x87) products stay unrounded in registers, so the
+    // unfused sum itself is 0x3380_0000 there and the absolute-zero
+    // assert below is skipped (got == want still pins the order). One
+    // matrix per k = 1, 2, 3.
     const e: f32 = 0x1p-12;
     const op: f32 = 1 + e;
     const neg: f32 = -(1 + 2 * e);
@@ -235,7 +239,9 @@ test "mat4x4Multiply: every lane rejects pairwise reassociation and fused terms"
         const got = mat4x4Multiply(a, b);
         const want = mat4x4MultiplyScalar(a, b);
         for (got, want) |g, w| try expectBitsEqual(w, g);
-        for (got) |g| try expectBitsEqual(@as(f32, 0), g);
+        if (comptime @import("builtin").target.cpu.arch != .x86) {
+            for (got) |g| try expectBitsEqual(@as(f32, 0), g);
+        }
     }
 }
 
@@ -332,6 +338,10 @@ test "dotSequential: bit-identical to scalar reference on random, edge and band 
         .{ .{ 0, 0, neg, op }, .{ 0, 0, 1, op } },
     }) |pair| {
         try expectBitsEqual(dotScalar(pair[0], pair[1]), dotSequential(pair[0], pair[1]));
-        try expectBitsEqual(@as(f32, 0), dotSequential(pair[0], pair[1]));
+        // Absolute +0 holds only where products round to f32; on x86
+        // the x87 register form keeps the 2^-24 residue (see above).
+        if (comptime @import("builtin").target.cpu.arch != .x86) {
+            try expectBitsEqual(@as(f32, 0), dotSequential(pair[0], pair[1]));
+        }
     }
 }
