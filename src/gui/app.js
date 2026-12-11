@@ -1113,6 +1113,26 @@ function moveMenuFocus(menu, delta) {
 // Arrow keys walk a menu, Enter and Space activate the row under focus, and
 // Left and Right move between the menus of the menu bar. A menu that only
 // opens on hover has no keyboard equivalent otherwise.
+// One row of a menu for ArrowUp/ArrowDown/Home/End, honouring the row
+// under focus, or null when no row can take focus. Direct rows only: a
+// submenu's rows belong to that submenu and are walked by its own handler.
+function menuKeyTarget(e, menu) {
+    const rows = menuRows(menu);
+    if (rows.length === 0) return null;
+    if (e.key === 'Home') return rows.find(r => r.getAttribute('aria-disabled') !== 'true') || rows[0];
+    if (e.key === 'End') {
+        const enabled = rows.filter(r => r.getAttribute('aria-disabled') !== 'true');
+        return enabled[enabled.length - 1] || rows[rows.length - 1];
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        const enabled = rows.filter(r => r.getAttribute('aria-disabled') !== 'true');
+        if (enabled.length === 0) return null;
+        const at = enabled.indexOf(document.activeElement);
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        return enabled[((at < 0 ? 0 : at) + delta + enabled.length) % enabled.length];
+    }
+    return null;
+}
 function onMenuKey(e) {
     const inBar = menuBar.contains(e.target);
     const inStart = startMenu.style.display === 'block' &&
@@ -1122,11 +1142,36 @@ function onMenuKey(e) {
     const inCtx = gid('taskbar-context-menu').style.display === 'block' && gid('taskbar-context-menu').contains(e.target);
     if (!inBar && !inStart && !inCtx) return;
     if (inCtx) {
-        if (e.key === 'ArrowDown') { e.preventDefault(); moveMenuFocus(gid('taskbar-context-menu'), 1); }
-        else if (e.key === 'ArrowUp') { e.preventDefault(); moveMenuFocus(gid('taskbar-context-menu'), -1); }
-        else if (e.key === 'Home') { e.preventDefault(); focusMenuItem(gid('taskbar-context-menu'), 0); }
-        else if (e.key === 'End') { e.preventDefault(); focusMenuItem(gid('taskbar-context-menu'), -1); }
-        else if ((e.key === 'Enter' || e.key === ' ') && gid('taskbar-context-menu').contains(e.target)) {
+        const ctx = gid('taskbar-context-menu');
+        // A nested guest submenu (a group header followed by its rows) is
+        // a flat list to the keyboard: arrows walk its rows in document
+        // order, and Enter on a header opens the group it names. Without
+        // this only a mouse could reach those commands (WCAG 2.1.1).
+        const header = e.target.closest ? e.target.closest('.popup-header') : null;
+        if (header && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            const next = header.nextElementSibling;
+            if (next) next.focus();
+            return;
+        }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+            // Walk every focusable row in document order (grouped rows
+            // included), not just the top-level ones.
+            const rows = [...ctx.querySelectorAll('[role^="menuitem"]')]
+                .filter(r => r.getAttribute('aria-disabled') !== 'true');
+            if (rows.length === 0) return;
+            e.preventDefault();
+            let next;
+            if (e.key === 'Home') next = rows[0];
+            else if (e.key === 'End') next = rows[rows.length - 1];
+            else {
+                const at = rows.indexOf(document.activeElement);
+                const delta = e.key === 'ArrowDown' ? 1 : -1;
+                next = rows[((at < 0 ? 0 : at) + delta + rows.length) % rows.length];
+            }
+            next.focus();
+        }
+        else if ((e.key === 'Enter' || e.key === ' ') && ctx.contains(e.target)) {
             e.preventDefault();
             e.target.click();
         }
@@ -1157,18 +1202,11 @@ function onMenuKey(e) {
         } else if (e.key !== 'ArrowDown') {
             top.click();
         }
-    } else if (e.key === 'ArrowDown' && open) {
-        e.preventDefault();
-        moveMenuFocus(popup, 1);
-    } else if (e.key === 'ArrowUp' && open) {
-        e.preventDefault();
-        moveMenuFocus(popup, -1);
-    } else if (e.key === 'Home' && open) {
-        e.preventDefault();
-        focusMenuItem(popup, 0);
-    } else if (e.key === 'End' && open) {
-        e.preventDefault();
-        focusMenuItem(popup, -1);
+    } else if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End')) {
+        // Hover can open a dropdown the pointer is inside; walk its rows
+        // even while the .open class (and aria-expanded) is not set.
+        const next = menuKeyTarget(e, popup);
+        if (next) { e.preventDefault(); next.focus(); }
     } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         e.preventDefault();
         if (tops.length === 0 || !top) return;
@@ -1203,6 +1241,20 @@ function renderMenu(menuData) {
                 menuItem.classList.toggle('open', !showing);
                 menuItem.setAttribute('aria-expanded', showing ? 'false' : 'true');
             }}, menuLabel(item.name), popup);
+            // Hover opens the dropdown for a mouse (CSS :hover) while
+            // aria-expanded stayed false: keep the state honest so a
+            // screen reader browsing the bar does not report a closed
+            // menu that is open on screen (WCAG 4.1.2).
+            menuItem.addEventListener('mouseenter', () => {
+                if (!menuItem.classList.contains('open')) {
+                    menuItem.setAttribute('aria-expanded', 'true');
+                }
+            });
+            menuItem.addEventListener('mouseleave', () => {
+                if (!menuItem.classList.contains('open')) {
+                    menuItem.setAttribute('aria-expanded', 'false');
+                }
+            });
         } else {
             menuItem = div({class: 'menu-item', role: 'menuitem', tabindex: '0', dir: 'auto', onclick: (e) => {
                 e.stopPropagation();
@@ -1221,7 +1273,7 @@ gid('taskbar-app-btn').addEventListener('contextmenu', (e) => {
     currentMenuData.forEach((topItem, idx) => {
         if (idx > 0) van.add(ctxMenu, div({class: 'popup-separator', role: 'separator'}));
         if (topItem.popup && topItem.popup.length > 0) {
-            van.add(ctxMenu, div({class: 'popup-header'}, menuLabel(topItem.name)));
+            van.add(ctxMenu, div({class: 'popup-header', tabindex: '0', role: 'menuitem', 'aria-haspopup': 'menu'}, menuLabel(topItem.name)));
             topItem.popup.forEach(sub => {
                 van.add(ctxMenu, PopupItem(sub, () => ctxMenu.style.display = 'none'));
             });

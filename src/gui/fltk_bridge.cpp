@@ -413,9 +413,17 @@ void fltk_set_menu_json(const char* json, int len) {
                 }
 
                 if (clean_label[0] == '-') {
-                    /* Separator */
-                    /* FLTK doesn't have a direct separator — we skip or could
-                       add a deactivated empty item. For now, skip. */
+                    /* Separator: a divider the sighted eye sees. FLTK
+                       renders it from FL_MENU_DIVIDER on the previous
+                       item (the same "|"/divider spelling the context
+                       menu in fltk_show_context_menu uses), instead of
+                       dropping the row and merging the groups it was
+                       meant to separate (WCAG 1.3.1). */
+                    if (path_depth > 0) {
+                        char sep_path[640] = {0};
+                        snprintf(sep_path, sizeof(sep_path), "%s|", path);
+                        g_menubar->add(sep_path, 0, nullptr, nullptr, FL_MENU_DIVIDER);
+                    }
                 } else if (has_children) {
                     /* This is a submenu parent — don't add as item,
                        children will use it as path prefix */
@@ -1424,7 +1432,12 @@ void fltk_show_context_menu(int x, int y, const char* json, int len) {
         if (sp && sp - json < len && sp < tpos) separator = true;
 
         if (separator) {
-            menu->add("|", 0, nullptr);
+            /* A divider the sighted eye sees and the ear skips: FLTK
+               names this entry "|" with FL_MENU_DIVIDER so it renders
+               as the hairline the web popup draws, and a screen reader
+               walks past it instead of reading a stray separator row
+               as a command it cannot choose (WCAG 4.1.2). */
+            menu->add("|", 0, nullptr, nullptr, FL_MENU_DIVIDER);
         } else {
             menu->add(text[0] ? text : "Item", 0,
                       [](Fl_Widget*, void* data) {

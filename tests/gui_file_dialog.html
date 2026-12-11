@@ -109,7 +109,8 @@
             block28();
             block29();
             block30();
-            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name';
+            block31();
+            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
         }
@@ -1260,6 +1261,60 @@
             const cv = document.getElementById('screen');
             assert((cv.getAttribute('aria-label') || '').includes('Notepad'),
                 'The canvas name must follow the guest title, got "' + cv.getAttribute('aria-label') + '"');
+        }
+
+        // block31: nested taskbar context-menu submenus stay keyboard-walkable,
+        // hover-opened dropdowns keep aria-expanded honest, and a disabled
+        // menu row cannot fire by pointer.
+        function block31() {
+            const menuBarEl = document.getElementById('menu-bar');
+            // A top-level popup so hover sync has a menu to name.
+            receive({type: 'menu', menu: [
+                {name: '&File', popup: [
+                    {name: '&Open', id: 7001, flags: 0},
+                    {name: '&Disabled', id: 7002, flags: 1},
+                ]},
+            ]});
+            const top = menuBarEl.querySelector('.menu-item');
+            assert(top && top.getAttribute('aria-haspopup') === 'menu',
+                'A popup menu must announce itself as a menu');
+            assert(top.getAttribute('aria-expanded') === 'false',
+                'A closed menu must start collapsed');
+            top.dispatchEvent(new MouseEvent('mouseenter', {bubbles: true}));
+            assert(top.getAttribute('aria-expanded') === 'true',
+                'Hover-opening the dropdown must set aria-expanded, got "' + top.getAttribute('aria-expanded') + '"');
+            top.dispatchEvent(new MouseEvent('mouseleave', {bubbles: true}));
+            assert(top.getAttribute('aria-expanded') === 'false',
+                'Hover-leaving the dropdown must clear aria-expanded');
+
+            // Disabled rows are announced disabled and stay inert to a click.
+            const disabled = [...menuBarEl.querySelectorAll('[role^="menuitem"]')]
+                .find(el => el.getAttribute('aria-disabled') === 'true');
+            assert(disabled, 'The disabled row must be announced');
+            sent.length = 0;
+            disabled.click();
+            assert(!sent.some(m => m.id === 7002),
+                'A disabled row must not fire on click, got ' + JSON.stringify(sent));
+
+            // Taskbar context menu: a submenu header is a focusable menuitem
+            // and arrows walk into and through its rows.
+            const btn = document.getElementById('taskbar-app-btn');
+            btn.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}));
+            const ctx = document.getElementById('taskbar-context-menu');
+            assert(ctx.style.display === 'block', 'The context menu must open');
+            const header = ctx.querySelector('.popup-header');
+            assert(header && header.getAttribute('role') === 'menuitem' && header.getAttribute('aria-haspopup') === 'menu',
+                'A nested submenu header must be a menu item with a popup');
+            header.focus();
+            const row = ctx.querySelector('[role^="menuitem"]:not(.popup-header)');
+            header.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+            assert(document.activeElement === row,
+                'Enter on a submenu header must move focus to its first row, got "' + (document.activeElement && document.activeElement.textContent) + '"');
+            row.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+            assert(document.activeElement && document.activeElement.getAttribute('role') &&
+                   document.activeElement.getAttribute('role').startsWith('menuitem'),
+                'ArrowDown inside a nested submenu must stay on a menu row');
+            ctx.style.display = 'none';
         }
     </script>
 </body>
