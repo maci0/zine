@@ -870,7 +870,6 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             pushFrame();
             replayCachedState(allocator);
 
-            // Read loop for incoming messages
             while (true) {
                 const msg = ws.readSmallMessage() catch |err| {
                     switch (err) {

@@ -2128,7 +2128,6 @@ pub fn stub_TerminateProcess(hProcess: usize, uExitCode: u32) callconv(w32cc.WIN
 pub fn GetExitCodeProcess(hProcess: usize, lpExitCode: usize) callconv(w32cc.WINAPI) i32 {
     if (lpExitCode == 0) return 1;
 
-    // Check if this is a tracked child process
     if (getChildProc(hProcess)) |cp| {
         if (cp.exitCode()) |code| {
             @as(*u32, @ptrFromInt(lpExitCode)).* = code;

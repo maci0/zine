@@ -940,6 +940,35 @@ test "tryCaseInsensitiveResolve matches on-disk filename casing" {
 /// bytes and a mangled name still has to resolve.
 const filenameEqlIgnoreCase = text_utils.eqlIgnoreCaseName;
 
+/// Scan open directory `fd` with raw getdents64, calling `matches(context, name)`
+/// per entry. std.Io.Dir iteration goes through Io.Threaded (TLS), which faults
+/// inside the compat-mode SIGSEGV dispatch handler (FS points at the guest TEB),
+/// so one-shot CI scans must not use it. A zero or overrunning reclen is malformed
+/// data: stop rather than spin or read past the bytes getdents64 returned.
+/// `matches` returns the filled slice on accept, null to keep scanning, or
+/// `error.Stop` to abort with null (e.g. a match that does not fit the buffer).
+pub fn scanDirFdCi(fd: i32, context: anytype, comptime matches: fn (@TypeOf(context), []const u8) error{Stop}!?[]const u8) ?[]const u8 {
+    const linux = std.os.linux;
+    var ent_buf: [4096]u8 align(8) = undefined;
+    while (true) {
+        const n_rc = linux.getdents64(@intCast(fd), &ent_buf, ent_buf.len);
+        const n: isize = @bitCast(n_rc);
+        if (n <= 0) break;
+        var pos: usize = 0;
+        const byte_count: usize = @intCast(n);
+        while (pos + @sizeOf(linux.dirent64) <= byte_count) {
+            const d = @as(*align(1) linux.dirent64, @ptrCast(ent_buf[pos..].ptr));
+            if (d.reclen == 0 or d.reclen < @offsetOf(linux.dirent64, "name") or pos + d.reclen > byte_count) break;
+            const rec_end = pos + d.reclen;
+            const name = std.mem.sliceTo(ent_buf[pos + @offsetOf(linux.dirent64, "name") .. rec_end], 0);
+            pos = rec_end;
+            const maybe = matches(context, name) catch return null;
+            if (maybe) |result| return result;
+        }
+    }
+    return null;
+}
+
 test "tryCaseInsensitiveResolve matches non-ASCII filename casing" {
     var tmp_dir = testing.tmpDir(.{});
     defer tmp_dir.cleanup();
@@ -1151,41 +1180,33 @@ fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8
 
     defer _ = linux.close(@intCast(fd));
 
-    var ent_buf: [4096]u8 align(8) = undefined;
-    while (true) {
-        const n_rc = linux.getdents64(@intCast(fd), &ent_buf, ent_buf.len);
-        const n: isize = @bitCast(n_rc);
-        if (n <= 0) break;
-        var pos: usize = 0;
-        const byte_count: usize = @intCast(n);
-        while (pos + @sizeOf(linux.dirent64) <= byte_count) {
-            const d = @as(*align(1) linux.dirent64, @ptrCast(ent_buf[pos..].ptr));
-            // A zero or overrunning reclen cannot advance the scan; the
-            // record is malformed, so stop rather than spin or read past n.
-            if (d.reclen == 0 or d.reclen < @offsetOf(linux.dirent64, "name") or pos + d.reclen > byte_count) break;
-            const rec_end = pos + d.reclen;
-            const name = std.mem.sliceTo(ent_buf[pos + @offsetOf(linux.dirent64, "name") .. rec_end], 0);
-            pos = rec_end;
-            if (filenameEqlIgnoreCase(name, filename)) {
-                // Copy straight into `buf`: the on-disk name keeps its own
-                // byte length (an NFD query and the NFC name on disk differ
-                // in length), and an intermediate fixed-size name buffer
-                // would overflow on a fold-equal name longer than it.
-                if (found_slash) {
-                    const total = dir_len + 1 + name.len;
-                    if (total > buf.len) return null;
-                    @memcpy(buf[0..dir_len], dir_buf[0..dir_len]);
-                    buf[dir_len] = '/';
-                    @memcpy(buf[dir_len + 1 .. total], name);
-                    return buf[0..total];
-                }
-                if (name.len > buf.len) return null;
-                @memcpy(buf[0..name.len], name);
-                return buf[0..name.len];
+    // Copy straight into `buf`: the on-disk name keeps its own byte length
+    // (an NFD query and the NFC name on disk differ in length), and an
+    // intermediate fixed-size name buffer would overflow on a fold-equal
+    // name longer than it.
+    const Matcher = struct {
+        found_slash: bool,
+        dir_len: usize,
+        dir_buf: []const u8,
+        filename: []const u8,
+        buf: []u8,
+        fn matches(self: @This(), name: []const u8) error{Stop}!?[]const u8 {
+            if (!filenameEqlIgnoreCase(name, self.filename)) return null;
+            if (self.found_slash) {
+                const total = self.dir_len + 1 + name.len;
+                if (total > self.buf.len) return error.Stop;
+                @memcpy(self.buf[0..self.dir_len], self.dir_buf[0..self.dir_len]);
+                self.buf[self.dir_len] = '/';
+                @memcpy(self.buf[self.dir_len + 1 .. total], name);
+                return self.buf[0..total];
             }
+            if (name.len > self.buf.len) return error.Stop;
+            @memcpy(self.buf[0..name.len], name);
+            return self.buf[0..name.len];
         }
-    }
-    return null;
+    };
+    const matcher = Matcher{ .found_slash = found_slash, .dir_len = dir_len, .dir_buf = dir_buf[0..dir_len], .filename = filename, .buf = buf };
+    return scanDirFdCi(@intCast(fd), matcher, Matcher.matches);
 }
 
 test "case-insensitive resolution includes parent directories" {
