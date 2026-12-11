@@ -90,7 +90,7 @@ locally and in CI when one file has a step the other does not.
 Each check is a named step, and `bash tests/check.sh <step> [step...]` runs
 just those, still in gate order: `check_ci`, `fmt`, `check_shell`, `check_c`, `check_cxx`,
 `check_web`, `check_scripts`, `build`, `build-x86_64`, `hardening`, `build-wasm32`, `build-wasm64`, `dll`,
-`external-stubs`, `reproducible`, `check_tests`, `test`, `test-cli`, `test-cli-x86_64`, `fuzz`.
+`external-stubs`, `reproducible`, `check_tests`, `check_sbom`, `test`, `test-cli`, `test-cli-x86_64`, `fuzz`.
 `bash tests/check.sh --list` prints the names, and
 `bash tests/check.sh test build` runs those two in gate
 order. Every CI step calls this script by name, so the commands and the
