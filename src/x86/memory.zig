@@ -14,10 +14,12 @@ const std = @import("std");
 /// can translate addresses without reaching up into the win32 layer.
 pub var guest_memory: ?*GuestMemory = null;
 
-/// Capacity of the PE section write-protection table. Two entries cover the
-/// only production shape (the `.rsrc` carve-out splits the image into
-/// before-rsrc and after-rsrc); the rest is headroom for tests.
-pub const MAX_WRITABLE_SECTIONS = 8;
+/// Capacity of the PE section write-protection table. A Win98-era PE has
+/// at most a handful of sections, so 96 covers every section a conforming
+/// linker emits (the COFF header allows 65,535, but bounding the table
+/// keeps GuestMemory a fixed-size value on the stack) with headroom;
+/// `addWritableSection` reports overflow instead of dropping a section.
+pub const MAX_WRITABLE_SECTIONS = 96;
 
 /// Translate a guest virtual address to a host pointer through the
 /// process-wide instance. Identity when no instance is registered or the
@@ -487,7 +489,7 @@ pub const GuestMemory = struct {
         const win_end = self.pe_image_end;
         if (addr >= win_end or addr + len <= win_start) return true;
         // Range intersects the image: require full coverage by writable
-        // sections. Greedy interval walk over at most 8 sections.
+        // sections. Greedy interval walk over at most MAX_WRITABLE_SECTIONS sections.
         var cur: u64 = if (addr < win_start) win_start else addr;
         const end: u64 = @min(@as(u64, addr) + len, win_end);
         var covered = true;

@@ -39,13 +39,20 @@ pub const Convention = enum {
 /// Dispatch reads this instead of re-deriving the split from DLL+name, so a
 /// registration-time decision (thiscall members, variadic formatters) cannot
 /// drift from what dispatch assumes.
-pub fn registeredConvention(recorded: ?Convention, dll: []const u8, name: []const u8, is_thiscall: bool) Convention {
+pub fn registeredConvention(recorded: ?Convention, dll: []const u8, name: []const u8) Convention {
     if (recorded) |conv| return conv;
     // Raw/data exports carry no recorded convention; name derivation is the
-    // only signal they have: thiscall when registered as one, otherwise
-    // cdecl or stdcall by DLL and name.
-    if (is_thiscall) return .thiscall;
+    // only signal they have.
     return if (isCdeclExport(dll, name)) .cdecl else .stdcall;
+}
+
+/// True when `exp` dispatches as a thiscall member. Typed registrations
+/// record `.thiscall` in `conv`; raw exports carry no recorded convention
+/// and are read from the decorated name, the same fallback
+/// `registeredConvention` applies.
+pub fn isThiscallExport(recorded: ?Convention, name: []const u8) bool {
+    if (recorded) |conv| return conv == .thiscall;
+    return isThiscallName(name);
 }
 
 /// Fully implemented: USER32's variadic formatters use cdecl like the CRT.
@@ -56,12 +63,20 @@ pub fn isCdeclExport(dll: []const u8, name: []const u8) bool {
 }
 
 test "a recorded convention wins over name derivation at dispatch" {
-    try std.testing.expectEqual(Convention.stdcall, registeredConvention(.stdcall, "USER32.dll", "wsprintfA", false));
-    try std.testing.expectEqual(Convention.cdecl, registeredConvention(.cdecl, "USER32.dll", "wsprintfA", false));
-    try std.testing.expectEqual(Convention.thiscall, registeredConvention(.thiscall, "MSVCP60.dll", "??0ostrstream@std@@QAE@PADHH@Z", true));
-    try std.testing.expectEqual(Convention.cdecl, registeredConvention(null, "MSVCRT.dll", "sprintf", false));
-    try std.testing.expectEqual(Convention.stdcall, registeredConvention(null, "KERNEL32.dll", "CreateFileA", false));
-    try std.testing.expectEqual(Convention.thiscall, registeredConvention(null, "MSVCP60.dll", "??0ostrstream@std@@QAE@PADHH@Z", true));
+    try std.testing.expectEqual(Convention.stdcall, registeredConvention(.stdcall, "USER32.dll", "wsprintfA"));
+    try std.testing.expectEqual(Convention.cdecl, registeredConvention(.cdecl, "USER32.dll", "wsprintfA"));
+    try std.testing.expectEqual(Convention.thiscall, registeredConvention(.thiscall, "MSVCP60.dll", "??0ostrstream@std@@QAE@PADHH@Z"));
+    try std.testing.expectEqual(Convention.cdecl, registeredConvention(null, "MSVCRT.dll", "sprintf"));
+    try std.testing.expectEqual(Convention.stdcall, registeredConvention(null, "KERNEL32.dll", "CreateFileA"));
+}
+
+test "thiscall reads from the recorded convention, else the decorated name" {
+    try std.testing.expect(isThiscallExport(.thiscall, "strlen"));
+    try std.testing.expect(!isThiscallExport(.stdcall, "??0ostrstream@std@@QAE@PADHH@Z"));
+    try std.testing.expect(!isThiscallExport(.cdecl, "??0ostrstream@std@@QAE@PADHH@Z"));
+    try std.testing.expect(isThiscallExport(null, "??0ostrstream@std@@QAE@PADHH@Z"));
+    try std.testing.expect(!isThiscallExport(null, "strlen"));
+    try std.testing.expect(!isThiscallExport(null, "?setw@std@@YA?AU?$_Smanip@H@1@H@Z"));
 }
 
 test "only USER32 variadic formatters use caller stack cleanup" {

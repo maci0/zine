@@ -39,12 +39,10 @@ pub const BuiltinExport = struct {
     /// stdcall / thiscall split is decided. Dispatch reads it from here
     /// instead of re-deriving it from DLL+name, so registration and dispatch
     /// cannot drift. Raw/data exports carry no typed signature; dispatch
-    /// falls back to naming for those.
+    /// falls back to naming for those. A C++ member (`.thiscall`) passes
+    /// `this` in ECX and the callee pops the stack arguments; the stub
+    /// takes `this` as its first parameter.
     conv: ?Convention = null,
-    /// A C++ member function: the guest passes `this` in ECX and the callee
-    /// pops the stack arguments. The stub takes `this` as its first parameter.
-    /// Kept in sync with `conv == .thiscall` at registration.
-    is_thiscall: bool = false,
     /// On native x86, the address the guest calls for a thiscall export: a
     /// shim that moves ECX onto the stack before jumping to `addr`. Zero
     /// elsewhere, where the dispatcher passes ECX itself.
@@ -286,7 +284,6 @@ pub const Environment = struct {
             .addr = addr,
             .param_bytes = @intCast(param_len * 4),
             .conv = conv,
-            .is_thiscall = conv == .thiscall,
             .thiscall_entry = if (conv == .thiscall and comptime platform.is_x86) thiscallShim(func) else 0,
         });
     }
@@ -486,7 +483,6 @@ pub const Environment = struct {
             .param_bytes = param_bytes,
             .thunk_handler = handler,
             .conv = conv,
-            .is_thiscall = conv == .thiscall,
             .thiscall_entry = if (conv == .thiscall and comptime platform.is_x86) thiscallShim(func) else 0,
         });
     }
