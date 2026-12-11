@@ -184,6 +184,10 @@ fn getOrAllocSurfaceBuffer(this_addr: usize) ?[*]u8 {
     if (sbuf_count >= MAX_SURFACE_BUFS) return null;
     const w = renderer.global_width;
     const h = renderer.global_height;
+    // Zero-size viewport (minimized / not yet sized): no target to
+    // allocate yet. Handing out a zero-length buffer would let a later
+    // Flip publish an empty frame and Blt copy nothing, silently.
+    if (w == 0 or h == 0) return null;
     const size = @as(usize, w) * @as(usize, h) * 4;
     if (@import("kernel32/state.zig").global_env) |genv| {
         const buf = genv.allocator.alloc(u8, size) catch return null;
@@ -923,10 +927,14 @@ fn surface_Flip(this: *IDirectDrawSurface, lpDDSurfaceTargetOverride: usize, dwF
     }
 
     if (src_buf == null) {
-        // Last resort: scan all allocated surface buffers for the first non-primary one
+        // Last resort: scan all allocated surface buffers for the first
+        // non-primary one. This can present an unrelated surface, so
+        // name it in the trace: a frame from the wrong surface must not
+        // pass silently as this surface's frame.
         for (0..sbuf_count) |i| {
             if (sbuf_keys[i] != @intFromPtr(&global_primary_surface)) {
                 src_buf = sbuf_ptrs[i];
+                if (trace.enable_tracing) trace.print("DDRAW: Flip fallback presents surface buffer 0x{x} (no backbuffer/override)\n", .{sbuf_keys[i]});
                 break;
             }
         }
@@ -1213,4 +1221,19 @@ fn stub_DirectDrawEnumerateExA(lpCallback: usize, lpContext: usize, dwFlags: u32
         _ = cb(0, @intFromPtr("Primary Display Driver\x00".ptr), @intFromPtr("display\x00".ptr), lpContext, 0);
     }
     return w32.DD_OK;
+}
+
+test "getOrAllocSurfaceBuffer: zero-size viewport allocates nothing" {
+    const saved_w = renderer.global_width;
+    const saved_h = renderer.global_height;
+    const saved_count = sbuf_count;
+    defer {
+        renderer.global_width = saved_w;
+        renderer.global_height = saved_h;
+        sbuf_count = saved_count;
+    }
+    renderer.global_width = 0;
+    renderer.global_height = 0;
+    try std.testing.expect(getOrAllocSurfaceBuffer(0xDEAD0001) == null);
+    try std.testing.expectEqual(saved_count, sbuf_count);
 }

@@ -1070,7 +1070,9 @@ pub fn init() void {
         .ValidateDevice = comPtr(tn2("ValidateDevice").*, "IDirect3DDevice3::ValidateDevice"), // 41
     };
 
-    // IDirect3DDevice7 vtable — 48 methods
+    // IDirect3DDevice7 vtable — 48 methods. SetViewport/GetViewport are
+    // wired to the same handlers as IDirect3DViewport3's: the viewport-set
+    // path must not depend on which interface the guest calls through.
     device7_vtbl = .{
         .QueryInterface = N3,
         .AddRef = N1,
@@ -1085,9 +1087,9 @@ pub fn init() void {
         .Clear = device7_Clear,
         .SetTransform = comPtr(impl_SetTransform, "IDirect3DDevice7::SetTransform"),
         .GetTransform = comPtr(impl_GetTransform, "IDirect3DDevice7::GetTransform"),
-        .SetViewport = N2,
+        .SetViewport = comPtr(vp_SetViewport2, "IDirect3DDevice7::SetViewport"),
         .MultiplyTransform = comPtr(impl_MultiplyTransform, "IDirect3DDevice7::MultiplyTransform"),
-        .GetViewport = N2,
+        .GetViewport = comPtr(vp_GetViewport2, "IDirect3DDevice7::GetViewport"),
         .SetMaterial = N2,
         .GetMaterial = N2,
         .SetLight = N3,

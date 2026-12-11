@@ -53,6 +53,18 @@ minor.
 ### Unreleased
 
 #### Fixed
+- The D3D7 software rasterizer now reads guest vertices at their real
+  layout sizes and writes colors in the framebuffer's BGRA order:
+  D3DLVERTEX records step 40 bytes with diffuse at +28 (was a fixed
+  32-byte stride reading diffuse at +16, i.e. the normal's z), which
+  garbled every vertex after the first and every untransformed
+  triangle's color; vertex colors wrote R to byte 0 instead of
+  byte 2, swapping red and blue on every drawn triangle. A Clear
+  depth outside [0,1] (including NaN) now clamps instead of
+  poisoning the depth buffer, IDirect3DDevice7 SetViewport/
+  GetViewport reach the rasterizer like the viewport interface's
+  did, and a surface requested at a zero-size viewport allocates
+  nothing instead of a zero-length buffer a Flip would publish.
 - The FLTK backend now applies the guest edit-control font (`set_edit_font`: face lookup via `Fl::set_fonts`, size, bold/italic bits) and status-bar panes (`set_statusbar_parts`/`set_statusbar_text`: pane boxes laid out like the web flex panes, container-label fallback with no panes) instead of discarding them as unimplemented no-ops; audio (`setVolume`/`setAudioFormat`/`pushAudio`) remains unimplemented, needing a library FLTK does not carry.
 - Copy, cross-device move, `WritePrivateProfileString`, and the resource compiler now report a failed destination close (and `_fcloseall` no longer counts failed streams as closed) instead of succeeding over buffered data the close dropped; a failed copy/move close deletes the partial destination and leaves the move source in place.
 - Failed guest writes no longer report clean streams: MSVCRT `printf`/`vprintf`/`vfprintf` log the lost byte count and set `errno` (EIO), `vfprintf` also sets the stream error indicator like `fwrite`, and `_access`/`_unlink`/`rename` set `errno` (ENOENT/EACCES/EEXIST/EINVAL as applicable) instead of returning -1 beside `errno` 0; `CreatePipe`, `GetProcAddress` (load-order allocation failure) and `FindFirstFileA` (null/oversized path, exhausted find handles) set the matching last error instead of leaving a stale code, `CopyFile` and the CRT move fallback log when the partial destination cannot be deleted after a failed copy, and silent allocation failures in `setEnvVar`, the web reconnect cache, and the FLTK font/find dialog copies now log the dropped variable, replay entry, or dialog pick by name.
