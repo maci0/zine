@@ -98,7 +98,9 @@
             block21();
             block22();
             block23();
-            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback';
+            block24();
+            block25();
+            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation and offline cancel';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
         }
@@ -882,6 +884,93 @@
                 changedTouches: [touch]}));
             assert(sent.some(m => m.type === 'mouseup'),
                 'touchcancel must release the guest mouse button, sent ' + JSON.stringify(sent));
+        }
+
+        // Submit must re-read the typed fields (Print, Page Setup, Font):
+        // typing straight into OK/Enter never fires 'change', so the old
+        // handlers sent the previous values. A bad typed value must be
+        // named in place and keep the dialog up; "2x" must not become 2.
+        function block24() {
+            sent.length = 0;
+            receive({type: 'show_print_dialog', from: 1, to: 1, copies: 1, min: 1, max: 9});
+            const fromIn = document.getElementById('print-from-input');
+            const printBtn = [...document.querySelectorAll('#dialog-content button')].find(b => b.textContent === 'Print');
+            const printErr = document.getElementById('print-range-error');
+            fromIn.value = '2x';
+            printBtn.click();
+            assert(sent.length === 0, 'Print must reject a non-numeric From typed straight into Print');
+            assert(printErr.style.display === 'block' && printErr.textContent.includes('From'),
+                'Print must name the bad From field, got "' + printErr.textContent + '"');
+            assert(document.getElementById('dialog-overlay').style.display === 'flex',
+                'Print must stay open on a bad field');
+            fromIn.value = '4';
+            document.getElementById('print-to-input').value = '7';
+            printBtn.click();
+            assert(sent.length === 1 && sent[0].type === 'print_chosen' && sent[0].from === 4 && sent[0].to === 7,
+                'Print must send values typed straight into Print, got ' + JSON.stringify(sent));
+            closeDialog(true);
+
+            sent.length = 0;
+            receive({type: 'show_page_setup_dialog', left: 100, top: 100, right: 100, bottom: 100});
+            const leftIn = document.getElementById('ps-left-input');
+            const okBtn = [...document.querySelectorAll('#dialog-content button')].find(b => b.textContent === 'OK');
+            leftIn.value = '250';
+            okBtn.click();
+            assert(sent.length === 1 && sent[0].type === 'page_setup_chosen' && sent[0].left === 250,
+                'Page Setup must send the margin typed straight into OK, got ' + JSON.stringify(sent));
+            closeDialog(true);
+
+            sent.length = 0;
+            receive({type: 'show_page_setup_dialog', left: 100, top: 100, right: 100, bottom: 100});
+            document.getElementById('ps-left-input').value = 'abc';
+            [...document.querySelectorAll('#dialog-content button')].find(b => b.textContent === 'OK').click();
+            const psErr = document.getElementById('ps-margin-error');
+            assert(sent.length === 0, 'Page Setup must reject a non-numeric margin typed into OK');
+            assert(psErr.style.display === 'block' && psErr.textContent.includes('Left'),
+                'Page Setup must name the bad Left margin, got "' + psErr.textContent + '"');
+            closeDialog(true);
+
+            sent.length = 0;
+            receive({type: 'open_font_dialog', face: 'Arial', size: 10});
+            const sizeIn = document.getElementById('fontdlg-size-input');
+            const fontErr = document.getElementById('font-error');
+            const fontOk = [...document.querySelectorAll('#dialog-content button')].find(b => b.textContent === 'OK');
+            sizeIn.value = 'abc';
+            fontOk.click();
+            assert(sent.length === 0, 'Font must reject a non-numeric size typed straight into OK');
+            assert(fontErr && fontErr.style.display === 'block' && fontErr.textContent.includes('1 to 72'),
+                'Font must name the size fix, got "' + (fontErr && fontErr.textContent) + '"');
+            sizeIn.value = '18';
+            fontOk.click();
+            assert(sent.length === 1 && sent[0].type === 'font_chosen' && sent[0].size === 18,
+                'Font must send the size typed straight into OK, got ' + JSON.stringify(sent));
+            closeDialog(true);
+        }
+
+        // An offline Cancel (and Escape/X, which dismiss the same way)
+        // must keep the modal dialog up and say so, like every sibling
+        // answer path: hiding first left a dead end whose only way back
+        // was the silent server replay. Reconnecting then answers normally.
+        function block25() {
+            const savedWs = ws;
+            const overlay = document.getElementById('dialog-overlay');
+            receive({type: 'message_box', title: 'Save?', text: 'Save changes?'});
+            ws.readyState = 3;
+            sent.length = 0;
+            closeDialog();
+            assert(overlay.style.display === 'flex',
+                'An offline Cancel must keep the dialog up');
+            assert(!sent.some(m => m.type === 'cancel_dialog'),
+                'An offline Cancel must not pretend to send');
+            const alertEl = overlay.querySelector('[data-host-alert]');
+            assert(alertEl && alertEl.style.display === 'block' && alertEl.textContent.includes('not closed'),
+                'An offline Cancel must say so in the dialog, got "' + (alertEl && alertEl.textContent) + '"');
+            ws = savedWs;
+            ws.readyState = 1;
+            closeDialog();
+            assert(sent.some(m => m.type === 'cancel_dialog'),
+                'After reconnect, Cancel must reach the guest');
+            assert(overlay.style.display === 'none', 'After reconnect, Cancel must close');
         }
     </script>
 </body>
