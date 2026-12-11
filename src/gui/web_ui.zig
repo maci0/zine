@@ -760,10 +760,15 @@ fn originAllowed(req: *const std.http.Server.Request) bool {
     return true;
 }
 
-/// True if the request's `Host` header, when present, names this server.
+/// True only if the request carries a `Host` header naming this server.
 /// A DNS-rebinding page reaches loopback under the attacker's name, so its
-/// `Host` is that name even though the peer is local; a missing header is
-/// allowed, matching the `Origin` rule above (HTTP/1.0 and test clients).
+/// `Host` is that name even though the peer is local. A missing header is
+/// refused: HTTP/1.1 requires `Host` on every request, and every real
+/// WebSocket client (browser, curl, websocat) sends one, so accepting its
+/// absence would let a header-stripping client sidestep the rebinding
+/// check entirely while adding no legitimate client. `Origin` keeps its
+/// absent-is-allowed rule above because non-browser clients legitimately
+/// omit it and browsers always send it on a handshake.
 fn hostAllowed(req: *const std.http.Server.Request) bool {
     var it = req.iterateHeaders();
     while (it.next()) |header| {
@@ -771,7 +776,7 @@ fn hostAllowed(req: *const std.http.Server.Request) bool {
             return config.web_server.hostAllowed(header.value);
         }
     }
-    return true;
+    return false;
 }
 
 fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
@@ -2878,6 +2883,29 @@ test "static asset revalidation accepts weak tags and the * matcher" {
         const req = try server.receiveHead();
         try std.testing.expectEqual(case.expect_304, staticContentNotModified(&req, "\"abcd\""));
     }
+}
+
+test "a WebSocket handshake without a Host header is refused" {
+    // HTTP/1.1 makes Host mandatory and every WebSocket client sends one;
+    // accepting its absence lets a header-stripping client sidestep the
+    // DNS-rebinding check. The configured bind is the loopback default
+    // unless an earlier test changed it, so pin the expectation to the
+    // server's own verdict for the present-header cases.
+    const present = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:1995\r\n\r\n";
+    var present_input = std.Io.Reader.fixed(present);
+    var present_output: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer present_output.deinit();
+    var present_server = std.http.Server.init(&present_input, &present_output.writer);
+    const present_req = try present_server.receiveHead();
+    try std.testing.expectEqual(config.web_server.hostAllowed("127.0.0.1:1995"), hostAllowed(&present_req));
+
+    const missing = "GET /ws HTTP/1.1\r\n\r\n";
+    var missing_input = std.Io.Reader.fixed(missing);
+    var missing_output: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer missing_output.deinit();
+    var missing_server = std.http.Server.init(&missing_input, &missing_output.writer);
+    const missing_req = try missing_server.receiveHead();
+    try std.testing.expect(!hostAllowed(&missing_req));
 }
 
 fn mapBrowserKey(key_str: []const u8) usize {

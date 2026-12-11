@@ -263,18 +263,59 @@ pub fn raw_alloc(size: usize) ?*anyopaque {
 /// like every Windows env lookup, so a differently-cased spelling in either
 /// the host block or the guest override table is dropped too.
 ///
-/// The filter is the `LD_`/`DYLD_` prefix, not a name list. An exact list
-/// silently misses the loader knobs it did not name — `LD_PROFILE` and
-/// `LD_USE_LD_SO` load a library, `LD_ORIGIN_PATH` feeds `$ORIGIN`
-/// expansion, `GCONV_PATH` (not an `LD_` name; `LD_DEBUG_OUTPUT` covers
-/// the write side) — and a future loader variable would inherit the wide
-/// grant until someone remembered to add it. The child is a fresh zine,
-/// so no `LD_`/`DYLD_` name is its guest's to set; the same reasoning
-/// already filters the child env by the `ZINE_` prefix.
+/// Loader control is not only the dynamic linker's own prefixes. A
+/// spawned child's C library and runtimes honour their own variables
+/// before `main`: glibc `GLIBC_TUNABLES` (e.g. `glibc.rtld.optional_static_tls`,
+/// `glibc.malloc.mxfast`) and `MALLOC_*`/`MALLOC_CHECK_` tune allocator
+/// and loader behaviour; `LOCPATH`/`LANGUAGE`/`NLSPATH` and the iconv
+/// `GCONV_PATH` (not an `LD_` name; `LD_DEBUG_OUTPUT` covers the write
+/// side) name files the C library loads; `LOCALDOMAIN`,
+/// `RESOLV_HOST_CONF`, and `HOSTALIASES` redirect name resolution to
+/// guest-chosen files; `OPENSSL_CONF`/`SSL_CERT_FILE`/`SSL_CERT_DIR`
+/// (and the generic `*_CONF`/`*_CERT_FILE` TLS knobs) point a TLS stack
+/// at guest files; and language runtimes load code from `PYTHON*`,
+/// `NODE_OPTIONS`/`NODE_PATH`, `PERL5*`/`PERL5OPT`, `RUBYLIB`/`RUBYOPT`,
+/// `JAVA_TOOL_OPTIONS`/`_JAVA_OPTIONS`/`JDK_JAVA_OPTIONS`, plus the
+/// `GIT_*` exec overrides (`GIT_EXEC_PATH`, `GIT_SSH`, `GIT_CONFIG`,
+/// `GIT_DIR`, …) a spawned git would obey. Every one of those is a
+/// pre-`main` code/file load in the child, so a guest `putenv` naming
+/// one must not ride along either — the child is a fresh zine, and no
+/// such name is its guest's to set; the same reasoning already filters
+/// the child env by the `ZINE_` prefix.
+///
+/// The filter is therefore prefix-first (`LD_`/`DYLD_`/`MALLOC_`/
+/// `GLIBC_`/`PYTHON`/`PERL5`/`RUBY`/`_JAVA`/`JDK_JAVA`/`GIT_`/`SSL_`/
+/// `OPENSSL_`), not a name list. An exact list silently misses the
+/// loader knobs it did not name — `LD_PROFILE` and `LD_USE_LD_SO` load
+/// a library, `LD_ORIGIN_PATH` feeds `$ORIGIN` expansion — and a future
+/// loader variable would inherit the wide grant until someone
+/// remembered to add it. Names with no prefix family (`GCONV_PATH`,
+/// `LOCPATH`, `NLSPATH`, `LANGUAGE`, `LOCALDOMAIN`, `RESOLV_HOST_CONF`,
+/// `HOSTALIASES`, `NODE_OPTIONS`, `NODE_PATH`, `JAVA_TOOL_OPTIONS`,
+/// `TMPDIR`) are listed exactly; `TMPDIR` is included because allocator
+/// and runtime temp-file creation honours it, letting a guest redirect
+/// a child's scratch files into a guest directory.
 pub fn isHostLoaderVar(key: []const u8) bool {
-    return std.ascii.startsWithIgnoreCase(key, "LD_") or
-        std.ascii.startsWithIgnoreCase(key, "DYLD_") or
-        std.ascii.eqlIgnoreCase(key, "GCONV_PATH");
+    const prefixes = [_][]const u8{
+        "LD_",         "DYLD_",    "MALLOC_", "GLIBC_",
+        "PYTHON",      "PERL5",    "PERL_",   "RUBY",
+        "_JAVA",       "JDK_JAVA", "GIT_",    "SSL_",
+        "OPENSSL_",    "CURL_",    "WGET_",   "RESOLV_",
+        "HOSTALIASES",
+    };
+    for (prefixes) |p| {
+        if (std.ascii.startsWithIgnoreCase(key, p)) return true;
+    }
+    const exact = [_][]const u8{
+        "GCONV_PATH",       "LOCPATH",     "NLSPATH",
+        "LANGUAGE",         "LOCALDOMAIN", "RESOLV_HOST_CONF",
+        "NODE_OPTIONS",     "NODE_PATH",   "JAVA_TOOL_OPTIONS",
+        "JDK_JAVA_OPTIONS", "TMPDIR",
+    };
+    for (exact) |name| {
+        if (std.ascii.eqlIgnoreCase(key, name)) return true;
+    }
+    return false;
 }
 
 test "isHostLoaderVar drops loader names case-insensitively" {
@@ -293,6 +334,40 @@ test "isHostLoaderVar drops loader names case-insensitively" {
     try std.testing.expect(!isHostLoaderVar("PATH"));
     try std.testing.expect(!isHostLoaderVar("ZINE_SEED"));
     try std.testing.expect(!isHostLoaderVar("GCONV_PATHX"));
+    // Non-LD_ loader/runtime knobs a spawned child obeys before main:
+    // glibc tunables, locale/iconv paths, resolver redirects, TLS config,
+    // and language-runtime code-load / exec-override variables.
+    try std.testing.expect(isHostLoaderVar("GLIBC_TUNABLES"));
+    try std.testing.expect(isHostLoaderVar("MALLOC_CHECK_"));
+    try std.testing.expect(isHostLoaderVar("malloc_arena_max"));
+    try std.testing.expect(isHostLoaderVar("LOCPATH"));
+    try std.testing.expect(isHostLoaderVar("LANGUAGE"));
+    try std.testing.expect(isHostLoaderVar("LOCALDOMAIN"));
+    try std.testing.expect(isHostLoaderVar("RESOLV_HOST_CONF"));
+    try std.testing.expect(isHostLoaderVar("HOSTALIASES"));
+    try std.testing.expect(isHostLoaderVar("OPENSSL_CONF"));
+    try std.testing.expect(isHostLoaderVar("SSL_CERT_FILE"));
+    try std.testing.expect(isHostLoaderVar("PYTHONPATH"));
+    try std.testing.expect(isHostLoaderVar("PYTHONSTARTUP"));
+    try std.testing.expect(isHostLoaderVar("NODE_OPTIONS"));
+    try std.testing.expect(isHostLoaderVar("NODE_PATH"));
+    try std.testing.expect(isHostLoaderVar("_JAVA_OPTIONS"));
+    try std.testing.expect(isHostLoaderVar("JAVA_TOOL_OPTIONS"));
+    try std.testing.expect(isHostLoaderVar("PERL5OPT"));
+    try std.testing.expect(isHostLoaderVar("RUBYLIB"));
+    try std.testing.expect(isHostLoaderVar("GIT_SSH_COMMAND"));
+    try std.testing.expect(isHostLoaderVar("GIT_CONFIG_GLOBAL"));
+    try std.testing.expect(isHostLoaderVar("TMPDIR"));
+    // Ordinary guest variables keep passing: names that merely resemble
+    // a family must not be dropped (prefix match folds case, but the
+    // family itself must be present).
+    try std.testing.expect(!isHostLoaderVar("TMP"));
+    try std.testing.expect(!isHostLoaderVar("TEMP"));
+    try std.testing.expect(!isHostLoaderVar("PERL"));
+    try std.testing.expect(!isHostLoaderVar("GIT"));
+    try std.testing.expect(!isHostLoaderVar("JAVA_HOME"));
+    try std.testing.expect(!isHostLoaderVar("SSL"));
+    try std.testing.expect(!isHostLoaderVar("MY_PYTHON_APP"));
 }
 
 /// --- getenv result cache (shared by MSVCRT and KERNEL32) ---
