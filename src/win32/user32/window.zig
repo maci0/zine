@@ -1303,12 +1303,14 @@ pub fn stub_GetIconInfo(hIcon: usize, piconinfo: usize) callconv(w32cc.WINAPI) i
 }
 
 pub fn stub_DestroyIcon(hIcon: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hIcon;
+    // Free the GDI slot LoadImageA/LoadIcon registered, if any: a guest
+    // load/destroy loop otherwise burned handle space forever.
+    _ = gdi32.state.unregisterObject(hIcon);
     return 1;
 }
 
 pub fn stub_DestroyCursor(hCursor: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hCursor;
+    _ = gdi32.state.unregisterObject(hCursor);
     return 1;
 }
 

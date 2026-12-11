@@ -134,6 +134,26 @@ test "DeleteObject removes entries so create/delete cycles stay bounded" {
     try std.testing.expectEqual(@as(usize, 0), state.gdi_object_count);
 }
 
+test "LoadImageA handles are registered so DeleteObject frees their slot" {
+    const saved_objects = state.gdi_objects;
+    const saved_count = state.gdi_object_count;
+    defer {
+        state.gdi_objects = saved_objects;
+        state.gdi_object_count = saved_count;
+    }
+    state.gdi_object_count = 0;
+    for (0..8) |_| {
+        const h = stub_LoadImageA(0, 0, 1, 0, 0, 0);
+        try std.testing.expect(h != 0);
+        try std.testing.expectEqual(@as(i32, 1), stub_DeleteObject(h));
+    }
+    try std.testing.expectEqual(@as(usize, 0), state.gdi_object_count);
+    for (0..state.gdi_objects.len) |i| {
+        _ = CreateSolidBrush(@intCast(i));
+    }
+    try std.testing.expectEqual(@as(usize, 0), stub_LoadImageA(0, 0, 1, 0, 0, 0));
+}
+
 test "GetObjectType reports the OBJ_ constant for each registered type" {
     const saved_objects = state.gdi_objects;
     const saved_count = state.gdi_object_count;
@@ -457,7 +477,24 @@ pub fn GetCurrentObject(hdc: usize, tp: u32) callconv(w32cc.WINAPI) usize {
 /// Implementation status: Stub
 pub fn stub_LoadImageA(_: usize, _: usize, tp: u32, _: i32, _: i32, _: u32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("GDI32: LoadImageA(type={d})\n", .{tp});
-    return state.nextHandle();
+    // Register the handle so DeleteObject/DestroyIcon can free it: handing
+    // out a bare counter value left every LoadImage* call permanently
+    // consuming handle space, and a create/delete loop in the guest
+    // exhausted the 512-entry table even though each delete freed nothing.
+    // IMAGE_ICON=1, IMAGE_CURSOR=2, IMAGE_BITMAP=0 (real LoadImage types);
+    // the tracked types have no draw path here, so register the closest
+    // GDI object kind (bitmap for all) purely as a lifecycle slot.
+    const handle = state.nextHandle();
+    if (!state.registerObject(.{ .handle = handle, .obj_type = .Bitmap, .data = .{ .bitmap = .{
+        .handle = handle,
+        .buffer = 0,
+        .width = 0,
+        .height = 0,
+        .bpp = 0,
+        .alloc_len = 0,
+        .owned = false,
+    } } })) return nullGdiObject("LoadImageA");
+    return handle;
 }
 
 /// Create a logical palette.

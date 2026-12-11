@@ -65,14 +65,45 @@ pub fn stub_ret_true_4(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WI
 
 /// Next available handle for Service Control Manager stubs.
 pub var next_sc_handle: usize = 0xFE100001;
-// Atomic RMW below: two guest threads opening services at once took the
-// same handle from the plain read-modify-write and aliased each other.
+// Live SCM/service handles are pooled (bounded): a bare counter plus a
+// no-op CloseServiceHandle meant an open/close loop burned handle space
+// forever. Close frees the slot; past the cap opens fail (0). The atomic
+// bump stays: two guest threads took the same handle from a plain
+// read-modify-write and aliased each other.
+const runtime = @import("../../runtime.zig");
+const kernel32_error = @import("../kernel32/error.zig");
+const MAX_SC_HANDLES = 64;
+var sc_handles: [MAX_SC_HANDLES]usize = @splat(0);
+var sc_handles_mutex: runtime.Mutex = .{};
+
+fn allocScHandle() usize {
+    sc_handles_mutex.lock();
+    defer sc_handles_mutex.unlock();
+    for (&sc_handles) |*entry| {
+        if (entry.* == 0) {
+            const h = @atomicRmw(usize, &next_sc_handle, .Add, 1, .monotonic);
+            entry.* = h;
+            return h;
+        }
+    }
+    kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+    return 0;
+}
+
+pub fn CloseServiceHandle(h: usize) callconv(w32cc.WINAPI) i32 {
+    sc_handles_mutex.lock();
+    defer sc_handles_mutex.unlock();
+    for (&sc_handles) |*entry| {
+        if (entry.* != 0 and entry.* == h) entry.* = 0;
+    }
+    return 1;
+}
 
 /// Establishes a connection to the service control manager.
 pub fn OpenSCManagerA(lpMachineName: usize, lpDatabaseName: usize, dwDesiredAccess: u32) callconv(w32cc.WINAPI) usize {
     _ = .{ lpMachineName, lpDatabaseName, dwDesiredAccess };
     if (trace.enable_tracing) trace.print("ADVAPI32: OpenSCManagerA -> fake handle\n", .{});
-    return @atomicRmw(usize, &next_sc_handle, .Add, 1, .monotonic);
+    return allocScHandle();
 }
 
 /// Opens an existing service.
@@ -82,7 +113,7 @@ pub fn OpenServiceA(hSCManager: usize, lpServiceName: usize, dwDesiredAccess: u3
         const name = if (lpServiceName != 0) trace.c_span(lpServiceName) else "(null)";
         trace.print("ADVAPI32: OpenServiceA('{s}') -> fake handle\n", .{name});
     }
-    return @atomicRmw(usize, &next_sc_handle, .Add, 1, .monotonic);
+    return allocScHandle();
 }
 
 /// Creates a service object and adds it to the specified service control manager database.
@@ -92,7 +123,7 @@ pub fn CreateServiceA(hSCManager: usize, lpServiceName: usize, lpDisplayName: us
         const name = if (lpServiceName != 0) trace.c_span(lpServiceName) else "(null)";
         trace.print("ADVAPI32: CreateServiceA('{s}') -> fake handle\n", .{name});
     }
-    return @atomicRmw(usize, &next_sc_handle, .Add, 1, .monotonic);
+    return allocScHandle();
 }
 
 /// Starts a service.
@@ -190,4 +221,16 @@ test "GetUserNameW writes wide units and required size, and refuses a short buff
     try std.testing.expectEqual(@as(i32, 0), GetUserNameW(&buf, null));
     try std.testing.expectEqual(@as(i32, 0), GetUserNameW(null, &size));
     try std.testing.expectEqual(@as(u32, 5), size);
+}
+
+test "SCM open/close cycle recycles its handle pool" {
+    const std = @import("std");
+    const mgr = OpenSCManagerA(0, 0, 0);
+    try std.testing.expect(mgr != 0);
+    for (0..128) |_| {
+        const svc = OpenServiceA(mgr, @intFromPtr("Svc\x00"), 0);
+        try std.testing.expect(svc != 0);
+        try std.testing.expectEqual(@as(i32, 1), CloseServiceHandle(svc));
+    }
+    try std.testing.expectEqual(@as(i32, 1), CloseServiceHandle(mgr));
 }

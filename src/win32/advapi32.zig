@@ -54,7 +54,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(advapi32, "EqualSid", security.EqualSid);
     try environment.addBuiltinExportComptime(advapi32, "OpenServiceA", services.OpenServiceA);
     try environment.addBuiltinExportComptime(advapi32, "OpenSCManagerA", services.OpenSCManagerA);
-    try environment.addBuiltinExportComptime(advapi32, "CloseServiceHandle", services.stub_ret_true_1);
+    try environment.addBuiltinExportComptime(advapi32, "CloseServiceHandle", services.CloseServiceHandle);
     try environment.addBuiltinExportComptime(advapi32, "GetAce", kernel32.stub_args3);
     try environment.addBuiltinExportComptime(advapi32, "InitializeSecurityDescriptor", services.stub_ret_true_2);
     try environment.addBuiltinExportComptime(advapi32, "GetLengthSid", security.GetLengthSid);
