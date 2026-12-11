@@ -7,6 +7,7 @@
 const std = @import("std");
 const env = @import("../loader/env.zig");
 const io = @import("msvcrt/io.zig");
+const log = @import("../log.zig");
 const trace = @import("../trace.zig");
 const text_utils = @import("../text_utils.zig");
 
@@ -129,7 +130,10 @@ pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
     if (value) |v| {
         for (msvcrt_env_vars.items) |*entry| {
             if (!text_utils.eqlIgnoreCaseName(entry.key, name)) continue;
-            const val_dupe = std.heap.page_allocator.dupe(u8, v) catch return false;
+            const val_dupe = std.heap.page_allocator.dupe(u8, v) catch |err| {
+                log.err("MSVCRT: setEnvVar('{s}') value copy failed, previous value kept: {t}", .{ name, err });
+                return false;
+            };
             if (entry.deleted) {
                 entry.deleted = false;
             } else {
@@ -138,9 +142,15 @@ pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
             entry.val = val_dupe;
             return true;
         }
-        const key_dupe = std.heap.page_allocator.dupe(u8, name) catch return false;
+        const key_dupe = std.heap.page_allocator.dupe(u8, name) catch |err| {
+            log.err("MSVCRT: setEnvVar('{s}') name copy failed, variable not set: {t}", .{ name, err });
+            return false;
+        };
         errdefer std.heap.page_allocator.free(key_dupe);
-        const val_dupe = std.heap.page_allocator.dupe(u8, v) catch return false;
+        const val_dupe = std.heap.page_allocator.dupe(u8, v) catch |err| {
+            log.err("MSVCRT: setEnvVar('{s}') value copy failed, variable not set: {t}", .{ name, err });
+            return false;
+        };
         errdefer std.heap.page_allocator.free(val_dupe);
         // A delete empties the entry it used, so the name no longer matches
         // it and this set would append a second one. Reclaim that entry
@@ -152,7 +162,8 @@ pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
         if (msvcrt_env_vars.items.len >= max_env_vars) return false;
         // The errdefers above never fire in this bool-returning fn, so a
         // failed append must free both dupes itself.
-        msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = val_dupe }) catch {
+        msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = val_dupe }) catch |err| {
+            log.err("MSVCRT: setEnvVar('{s}') append failed, variable not set: {t}", .{ name, err });
             std.heap.page_allocator.free(key_dupe);
             std.heap.page_allocator.free(val_dupe);
             return false;
@@ -173,14 +184,18 @@ pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
         // variable grows the override list by one entry per attempt.
         if (entry.deleted and text_utils.eqlIgnoreCaseName(entry.key, name)) return true;
     }
-    const key_dupe = std.heap.page_allocator.dupe(u8, name) catch return false;
+    const key_dupe = std.heap.page_allocator.dupe(u8, name) catch |err| {
+        log.err("MSVCRT: setEnvVar('{s}') delete-tombstone copy failed, delete not recorded: {t}", .{ name, err });
+        return false;
+    };
     errdefer std.heap.page_allocator.free(key_dupe);
     if (takeEnvTombstone(msvcrt_env_vars.items)) |slot| {
         slot.* = .{ .key = key_dupe, .val = "", .deleted = true };
         return true;
     }
     if (msvcrt_env_vars.items.len >= max_env_vars) return false;
-    msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = "", .deleted = true }) catch {
+    msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = "", .deleted = true }) catch |err| {
+        log.err("MSVCRT: setEnvVar('{s}') delete-tombstone append failed, delete not recorded: {t}", .{ name, err });
         std.heap.page_allocator.free(key_dupe);
         return false;
     };

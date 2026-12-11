@@ -523,7 +523,13 @@ fn printf_impl(fmt: [*:0]const u8, ap: usize) i32 {
     const len = x86_vsnprintf(&buf, 4096, fmt, ap);
     if (trace.enable_tracing) trace.print("MSVCRT: printf '{s}'\n", .{buf[0..len]});
     const out_file = @import("../host_io.zig").fileFromFd(1); // stdout
-    @import("../../win32/host_io.zig").writeAllToFile(out_file, buf[0..len]) catch return -1;
+    @import("../../win32/host_io.zig").writeAllToFile(out_file, buf[0..len]) catch |err| {
+        // -1 signals failure; log and set errno so the cause is not lost
+        // (puts/fputs do the same for their writes).
+        log.err("MSVCRT: printf write to stdout failed, {d} bytes lost: {t}", .{ len, err });
+        @import("../msvcrt.zig").msvcrt_errno_val = 5; // EIO
+        return -1;
+    };
     return @intCast(len);
 }
 
@@ -534,7 +540,11 @@ pub fn vprintf(fmt: [*:0]const u8, ap: [*]const u32) callconv(.c) i32 {
     const len = x86_vsnprintf(&buf, 4096, fmt, @intFromPtr(ap));
     if (trace.enable_tracing) trace.print("MSVCRT: vprintf '{s}'\n", .{buf[0..len]});
     const out_file = @import("../host_io.zig").fileFromFd(1);
-    @import("../../win32/host_io.zig").writeAllToFile(out_file, buf[0..len]) catch return -1;
+    @import("../../win32/host_io.zig").writeAllToFile(out_file, buf[0..len]) catch |err| {
+        log.err("MSVCRT: vprintf write to stdout failed, {d} bytes lost: {t}", .{ len, err });
+        @import("../msvcrt.zig").msvcrt_errno_val = 5; // EIO
+        return -1;
+    };
     return @intCast(len);
 }
 
@@ -555,7 +565,14 @@ pub fn vfprintf(stream: ?*anyopaque, fmt: [*:0]const u8, ap: [*]const u32) callc
         io.getFile(stream) orelse @import("../host_io.zig").fileFromFd(1)
     else
         @import("../host_io.zig").fileFromFd(1);
-    @import("../../win32/host_io.zig").writeAllToFile(out_file, buf[0..len]) catch return -1;
+    @import("../../win32/host_io.zig").writeAllToFile(out_file, buf[0..len]) catch |err| {
+        // Match fwrite: set the _IOERR indicator (and errno) so ferror()
+        // agrees with the -1 return instead of reporting a clean stream
+        // over lost output.
+        io.setStreamError(stream, "vfprintf", err);
+        @import("../msvcrt.zig").msvcrt_errno_val = 5; // EIO
+        return -1;
+    };
     return @intCast(len);
 }
 

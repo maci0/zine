@@ -367,7 +367,13 @@ pub const MAX_CACHED_CONTROL_UPDATES = 256;
 /// ownership of nothing.
 fn cacheControlUpdate(json: []const u8) void {
     if (!g_allocator_ready) return;
-    const owned = g_allocator.dupe(u8, json) catch return;
+    const owned = g_allocator.dupe(u8, json) catch |err| {
+        // The update still reached live clients; only the reconnect-replay
+        // copy is lost. Say so, or a reconnect desync looks like a UI bug
+        // with no host-side trace.
+        log.err("renderer: cacheControlUpdate copy failed ({d} bytes will not replay to reconnecting clients): {t}", .{ json.len, err });
+        return;
+    };
     cache_mutex.lock();
     defer cache_mutex.unlock();
     // A guest that re-issues the identical set (same control, same text or
@@ -393,7 +399,8 @@ fn cacheControlUpdate(json: []const u8) void {
         std.mem.copyForwards([]const u8, cached_control_text_updates.items[0..rest], cached_control_text_updates.items[drop..]);
         cached_control_text_updates.shrinkRetainingCapacity(rest);
     }
-    cached_control_text_updates.append(g_allocator, owned) catch {
+    cached_control_text_updates.append(g_allocator, owned) catch |err| {
+        log.err("renderer: cacheControlUpdate append failed ({d} bytes will not replay to reconnecting clients): {t}", .{ json.len, err });
         g_allocator.free(owned);
     };
 }
