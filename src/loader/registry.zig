@@ -246,6 +246,16 @@ pub const Registry = struct {
     load_order: std.ArrayList(*Module),
     /// List of directories to search for DLLs.
     search_paths: std.ArrayList([]const u8),
+    /// Serializes `modules`, `load_order`, and `search_paths`: guest threads
+    /// call `LoadLibrary` concurrently while other guest threads call
+    /// `GetModuleHandle`/`GetProcAddress`, and an unlocked map insert
+    /// racing a map read corrupts the hash table, while two racing loads of
+    /// one DLL map the image twice. The lock is never held across
+    /// `Module.load`, file search, or a module entry call: `loadModule`
+    /// re-checks under it before publishing, so a losing race frees its
+    /// duplicate mapping and returns the winner. Readers copy out (*Module
+    /// values, and a snapshot for `modulesInLoadOrder`) under it.
+    mutex: runtime.Mutex = .{},
 
     /// Initializes a new module registry.
     pub fn init(allocator: std.mem.Allocator) Registry {
@@ -259,6 +269,8 @@ pub const Registry = struct {
 
     /// Frees all loaded modules and search path strings.
     pub fn deinit(self: *Registry) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         var it = self.modules.iterator();
         while (it.next()) |entry| {
             entry.value_ptr.*.deinit();
@@ -275,6 +287,8 @@ pub const Registry = struct {
 
     /// Adds a directory to the search path list.
     pub fn addSearchPath(self: *Registry, path: []const u8) !void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         try self.search_paths.append(self.allocator, try self.allocator.dupe(u8, path));
     }
 
@@ -285,8 +299,10 @@ pub const Registry = struct {
         defer self.allocator.free(key_buf);
         const key = text_utils.foldKeyUtf8(name, key_buf);
 
-        if (self.modules.get(key)) |mod| {
-            return mod;
+        {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            if (self.modules.get(key)) |mod| return mod;
         }
 
         var file_path: ?[]const u8 = null;
@@ -329,6 +345,12 @@ pub const Registry = struct {
         }
 
         if (file_path == null) {
+            // Search under the lock: the walk reads every path string, and
+            // `addSearchPath` appending concurrently could reallocate the
+            // array mid-walk. `fileExists`/dir scans are the cost; search
+            // paths are normally fixed before guests run.
+            self.mutex.lock();
+            defer self.mutex.unlock();
             for (self.search_paths.items) |path| {
                 trace.print("Searching for {s} in {s}", .{ name, path });
                 // Check exact match first
@@ -465,43 +487,62 @@ pub const Registry = struct {
             // basename only narrows the search; the file itself must match, or
             // a same-named file from another directory would be served in
             // place of the one requested.
-            if (self.cachedFile(path)) |mod| return mod;
+            {
+                self.mutex.lock();
+                defer self.mutex.unlock();
+                if (self.cachedFileLocked(path)) |mod| return mod;
+            }
 
             const mod = try Module.load(self.allocator, path);
             errdefer mod.deinit();
 
             const mod_key_buf = try self.allocator.alloc(u8, foldKeyBufLen(mod.name) orelse return error.NameTooLong);
-            errdefer self.allocator.free(mod_key_buf);
             const mod_key = text_utils.foldKeyUtf8(mod.name, mod_key_buf);
 
             // A different file already owns this basename. Windows keeps one
             // module per name, so refusing keeps the guest from seeing two
             // images under one name; overwriting the entry would strand the
             // first mapping with nothing left to free it.
-            if (self.modules.get(mod_key)) |existing| {
-                if (!sameFile(existing.path, mod.path)) {
-                    log.err("Module {s} is already loaded from {s}, refusing {s}", .{ mod.name, existing.path, mod.path });
-                    return error.ModuleAlreadyLoaded;
+            {
+                self.mutex.lock();
+                defer self.mutex.unlock();
+                defer self.allocator.free(mod_key_buf);
+                if (self.modules.get(mod_key)) |existing| {
+                    if (!sameFile(existing.path, mod.path)) {
+                        log.err("Module {s} is already loaded from {s}, refusing {s}", .{ mod.name, existing.path, mod.path });
+                        // No explicit deinit: the `errdefer` above frees the
+                        // duplicate mapping as this error propagates.
+                        return error.ModuleAlreadyLoaded;
+                    }
+                    mod.deinit();
+                    return existing;
                 }
-                mod.deinit();
-                return existing;
+                // Key ownership transfers to the map; `modules.get` above
+                // borrowed the caller's scratch, stored keys must outlive it.
+                const owned_key = try self.allocator.dupe(u8, mod_key);
+                errdefer self.allocator.free(owned_key);
+                errdefer _ = self.modules.remove(owned_key);
+                try self.modules.put(owned_key, mod);
+                try self.load_order.append(self.allocator, mod);
+                return mod;
             }
-
-            try self.modules.put(mod_key, mod);
-            errdefer _ = self.modules.remove(mod_key);
-            try self.load_order.append(self.allocator, mod);
-
-            return mod;
         }
 
         return error.ModuleNotFound;
     }
 
-    /// Returns the already-loaded module mapped from the same file as `path`.
-    /// Used to avoid mapping one image twice when a later request names it by a
-    /// different spelling. A same-named file in another directory is a
-    /// different image and is not returned.
     fn cachedFile(self: *Registry, path: []const u8) ?*Module {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        return self.cachedFileLocked(path);
+    }
+
+    /// Returns the already-loaded module mapped from the same file as `path`
+    /// without the lock, for callers already holding `mutex` (a spinlock is
+    /// not reentrant). Used to avoid mapping one image twice when a later
+    /// request names it by a different spelling. A same-named file in another
+    /// directory is a different image and is not returned.
+    fn cachedFileLocked(self: *Registry, path: []const u8) ?*Module {
         const base = std.fs.path.basename(path);
         if (base.len == 0) return null;
         const key_buf = self.allocator.alloc(u8, foldKeyBufLen(base) orelse return null) catch return null;
@@ -515,19 +556,23 @@ pub const Registry = struct {
     /// Every loaded module, oldest first. The order a guest caused, so a walk
     /// over it resolves imports and picks between same-named modules the same
     /// way on every run.
-    pub fn modulesInLoadOrder(self: *const Registry) []const *Module {
-        return self.load_order.items;
+    pub fn modulesInLoadOrder(self: *Registry, allocator: std.mem.Allocator) ![]const *Module {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        return try allocator.dupe(*Module, self.load_order.items);
     }
 
     /// Looks a loaded module up by the name the guest passed, matching its
     /// basename case-insensitively. Two modules can share a basename (the
     /// registry keys by basename), so the first one loaded wins: the answer
     /// depends on the guest's own load sequence, not on map order.
-    pub fn findModuleByName(self: *const Registry, name: []const u8) ?*Module {
+    pub fn findModuleByName(self: *Registry, name: []const u8) ?*Module {
         var basename = name;
         for (name, 0..) |c, i| {
             if (c == '\\' or c == '/') basename = name[i + 1 ..];
         }
+        self.mutex.lock();
+        defer self.mutex.unlock();
         for (self.load_order.items) |m| {
             if (text_utils.eqlIgnoreCaseName(m.name, basename)) return m;
         }
@@ -537,7 +582,9 @@ pub const Registry = struct {
     /// Finds the loaded module whose mapping starts at `handle`, the guest
     /// HINSTANCE form. A handle that names no mapping is not readable: every
     /// offset inside such an image would be unchecked.
-    pub fn moduleForHandle(self: *const Registry, handle: usize) ?*Module {
+    pub fn moduleForHandle(self: *Registry, handle: usize) ?*Module {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         // The map values are the same set load_order holds, so either walk
         // answers identically; prefer load_order when it has been filled
         // (production loads append to both) and fall back to the map so a
@@ -579,7 +626,11 @@ pub const Registry = struct {
             };
             const key = text_utils.foldKeyUtf8(cur_dll, key_buf);
 
-            const mod = self.modules.get(key) orelse return null;
+            const mod = blk: {
+                self.mutex.lock();
+                defer self.mutex.unlock();
+                break :blk self.modules.get(key);
+            } orelse return null;
             const fwd = switch (mod.getExportOrForward(cur_func)) {
                 .addr => |addr| return addr,
                 .absent => return null,
@@ -624,7 +675,11 @@ test "registry: name lookup follows load order, not map order" {
         _ = reg.modules.fetchRemove("other.dll");
     }
 
-    try testing.expectEqualSlices(*Module, &.{ &first, &second }, reg.modulesInLoadOrder());
+    {
+        const ordered = try reg.modulesInLoadOrder(testing.allocator);
+        defer testing.allocator.free(ordered);
+        try testing.expectEqualSlices(*Module, &.{ &first, &second }, ordered);
+    }
     // Any spelling of the name, and any case, finds the same module.
     try testing.expect(reg.findModuleByName("GAME.DLL") == &first);
     try testing.expect(reg.findModuleByName("bin\\game.dll") == &first);

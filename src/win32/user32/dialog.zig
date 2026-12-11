@@ -6,6 +6,7 @@ const user32 = @import("../user32.zig");
 const renderer = @import("../../gui/renderer.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../calling_convention.zig");
+const runtime_mod = @import("../../runtime.zig");
 
 const DIALOG_HWND: usize = 0x00000456;
 
@@ -16,7 +17,7 @@ const DIALOG_HWND: usize = 0x00000456;
 pub var modal_dialog_active: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 var modal_dialog_result: std.atomic.Value(isize) = std.atomic.Value(isize).init(0);
 var modal_dialog_dismissed: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
-var modal_dlgproc: usize = 0;
+var modal_dlgproc: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
 
 pub fn MessageBoxA(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
@@ -60,7 +61,7 @@ pub fn DialogBoxParamA(hInstance: usize, lpTemplateName: usize, hWndParent: usiz
         modal_dialog_result.store(0, .release);
         modal_dialog_dismissed.store(false, .release);
         modal_dialog_active.store(true, .release);
-        modal_dlgproc = lpDialogFunc;
+        modal_dlgproc.store(lpDialogFunc, .release);
 
         // Install cancel_dialog handler for browser close button
         const prev_cancel = renderer.on_cancel_dialog;
@@ -81,7 +82,7 @@ pub fn DialogBoxParamA(hInstance: usize, lpTemplateName: usize, hWndParent: usiz
 
         const result = modal_dialog_result.load(.acquire);
         modal_dialog_active.store(false, .release);
-        modal_dlgproc = 0;
+        modal_dlgproc.store(0, .release);
 
         // Close the dialog on the frontend
         renderer.closeDialog();
@@ -164,7 +165,7 @@ fn modalMessageLoop(dlgproc: usize) void {
                     0x0D => blk: { // VK_RETURN
                         const def_btn = findDefaultButton(DIALOG_HWND);
                         if (def_btn != 0) {
-                            const id = if (user32.copyWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
+                            const id = if (user32.snapshotWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
                             sendDialogCommand(DIALOG_HWND, id);
                         }
                         break :blk true;
@@ -226,11 +227,12 @@ pub fn GetDlgItem(hDlg: usize, nIDDlgItem: i32) callconv(w32cc.WINAPI) usize {
 const CtrlText = struct { id: i32, text: [512]u8, len: u16 };
 var ctrl_texts: [64]CtrlText = undefined;
 var ctrl_text_count: usize = 0;
-/// Guards `ctrl_texts`: guest threads write via SetDlgItemText while
-/// another reads via GetWindowText/GetDlgItemText, and the insert arm
-/// published its count before writing the slot, so a concurrent reader
-/// could see a half-written entry. Held only across the scan/copy.
-var ctrl_text_mutex = @import("../../runtime.zig").Mutex{};
+/// Serializes the dialog control text store: guest threads write it via
+/// SetDlgItemText while the web/FLTK thread reads it back via
+/// GetWindowText/GetDlgItemText, and an unlocked insert/overwrite tears
+/// the 512-byte entry or publishes its count before writing the slot.
+/// Held only across the scan/copy; `copyCtrlText` copies out under it.
+var ctrl_text_mutex: runtime_mod.Mutex = .{};
 
 fn setCtrlText(id: i32, text: []const u8) void {
     ctrl_text_mutex.lock();
@@ -253,7 +255,27 @@ fn setCtrlText(id: i32, text: []const u8) void {
     }
 }
 
+/// Copies the entry out under `ctrl_text_mutex` into `buf`; no live slice
+/// escapes the lock (a concurrent `setCtrlText` overwrites in place).
+pub fn copyCtrlText(id: i32, buf: []u8) []const u8 {
+    ctrl_text_mutex.lock();
+    defer ctrl_text_mutex.unlock();
+    var i: usize = ctrl_text_count;
+    while (i > 0) {
+        i -= 1;
+        const e = &ctrl_texts[i];
+        if (e.id == id) {
+            const n = @min(@as(usize, e.len), buf.len);
+            @memcpy(buf[0..n], e.text[0..n]);
+            return buf[0..n];
+        }
+    }
+    return "";
+}
+
 pub fn getCtrlText(id: i32) []const u8 {
+    ctrl_text_mutex.lock();
+    defer ctrl_text_mutex.unlock();
     var i: usize = ctrl_text_count;
     while (i > 0) {
         i -= 1;
@@ -263,22 +285,11 @@ pub fn getCtrlText(id: i32) []const u8 {
     return "";
 }
 
-/// Copy-out form of `getCtrlText` for callers that read past the call
-/// (the borrowed slice can be overwritten by a concurrent set).
-pub fn copyCtrlText(id: i32, out: []u8) []u8 {
-    ctrl_text_mutex.lock();
-    defer ctrl_text_mutex.unlock();
-    var i: usize = ctrl_text_count;
-    while (i > 0) {
-        i -= 1;
-        const e = &ctrl_texts[i];
-        if (e.id == id) {
-            const n = @min(@as(usize, e.len), out.len);
-            @memcpy(out[0..n], e.text[0..n]);
-            return out[0..n];
-        }
-    }
-    return out[0..0];
+/// Alias for `copyCtrlText` (byte-slice return) for callers that read past
+/// the call (the borrowed `getCtrlText` slice can be overwritten by a
+/// concurrent set). Zig has one slice type, so this delegates.
+pub fn copyCtrlTextOut(id: i32, out: []u8) []u8 {
+    return copyCtrlText(id, out);
 }
 
 pub fn SetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize) callconv(w32cc.WINAPI) i32 {
@@ -526,7 +537,7 @@ pub fn MessageBoxW(hWnd: usize, lpText: usize, lpCaption: usize, uType: u32) cal
 /// the existing modal-command dispatch path. Falls back to the modal DlgProc
 /// (DialogBoxParamA doesn't register a per-hwnd WndProc).
 fn sendDialogCommand(hDlg: usize, ctrl_id: u32) void {
-    const proc_addr = user32.getWndProc(hDlg) orelse modal_dlgproc;
+    const proc_addr = user32.getWndProc(hDlg) orelse modal_dlgproc.load(.acquire);
     if (proc_addr == 0) return;
     var err_flag: u32 = 0;
     if (trace.enable_tracing) trace.print("USER32: IsDialogMessage -> WM_COMMAND({d}) to dialog {x}\n", .{ ctrl_id, hDlg });
@@ -547,8 +558,8 @@ const DLGKB_WM_SYSKEYDOWN: u32 = 0x0104;
 /// table. Returns the number found.
 fn dialogChildren(hDlg: usize, out_hwnds: []usize, out_styles: []u32) usize {
     var n: usize = 0;
-    var snapshot: [128]user32.WindowInfo = undefined;
-    for (user32.snapshotWindowInfos(&snapshot)) |*entry| {
+    const all_infos = user32.snapshotAllWindowInfo();
+    for (all_infos.entries[0..all_infos.count]) |*entry| {
         if (entry.parent != hDlg) continue;
         if (n < out_hwnds.len) {
             out_hwnds[n] = entry.hwnd;
@@ -635,7 +646,7 @@ pub fn IsDialogMessageA(hDlg: usize, lpMsg: usize) callconv(w32cc.WINAPI) i32 {
             DLGKB_VK_RETURN => {
                 const def_btn = findDefaultButton(hDlg);
                 if (def_btn != 0) {
-                    const id = if (user32.copyWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
+                    const id = if (user32.snapshotWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
                     sendDialogCommand(hDlg, id);
                 }
                 return 1;

@@ -27,16 +27,16 @@ pub fn EnumDisplaySettingsA(lpszDeviceName: usize, iModeNum: u32, lpDevMode: usi
     return 1; // TRUE = success
 }
 
-var cursor_count: i32 = 0;
+var cursor_count: std.atomic.Value(i32) = std.atomic.Value(i32).init(0);
 
 pub fn ShowCursor(bShow: i32) callconv(w32cc.WINAPI) i32 {
-    if (bShow != 0) {
-        cursor_count += 1;
-    } else {
-        cursor_count -= 1;
-    }
-    if (trace.enable_tracing) trace.print("USER32: ShowCursor({d}) -> {d}\n", .{ bShow, cursor_count });
-    return cursor_count;
+    // Atomic RMW: concurrent guest threads racing ShowCursor must not lose
+    // an increment (the classic counter race this atomic closes).
+    const delta: i32 = if (bShow != 0) 1 else -1;
+    _ = cursor_count.fetchAdd(delta, .acq_rel);
+    const cursor_count_now = cursor_count.load(.acquire);
+    if (trace.enable_tracing) trace.print("USER32: ShowCursor({d}) -> {d}\n", .{ bShow, cursor_count_now });
+    return cursor_count_now;
 }
 
 pub fn GetSysColor(nIndex: i32) callconv(w32cc.WINAPI) u32 {
