@@ -613,7 +613,9 @@ function maximizeWindow() {
         mainWindow.style.left = '0px';
         mainWindow.style.top = '0px';
         mainWindow.style.width = '100vw';
+        // dvh tracks mobile browser chrome; the vh fallback rides inside it.
         mainWindow.style.height = 'calc(100vh - 30px)';
+        mainWindow.style.height = 'calc(100dvh - 30px)';
         isMaximized = true;
         requestAnimationFrame(() => {
             // Already inside a frame: fit synchronously, then read it back.
@@ -672,6 +674,18 @@ function launchDesktopItem(name) {
     // this line. Showing "Starting…" first reads as a hang when it lands.
     setStatus('Opening ' + name + '…', false, 3000);
 }
+let lastLaunchAt = 0;
+let lastLaunchPath = '';
+// The click that selects and the dblclick that follows a double-click both
+// reach launchDesktopItem, so one activation must not send the launch twice.
+function launchDesktopItemOnce(name) {
+    const path = 'Desktop/' + name;
+    const now = Date.now();
+    if (path === lastLaunchPath && now - lastLaunchAt < 500) return;
+    lastLaunchAt = now;
+    lastLaunchPath = path;
+    launchDesktopItem(name);
+}
 function closeStartMenu() {
     const wasOpen = startMenu.style.display === 'block';
     startMenu.style.display = 'none';
@@ -695,7 +709,7 @@ function renderStartMenu() {
         programs.forEach(p => {
             van.add(startMenu, div({class: 'popup-item', role: 'menuitem', tabindex: '-1', dir: 'auto', onclick: () => {
                 closeStartMenu();
-                launchDesktopItem(p.name);
+                launchDesktopItemOnce(p.name);
             }}, p.name));
         });
     }
@@ -1908,7 +1922,11 @@ function connect() {
                         hideNameError();
                         markSelected(itemEls.get(f));
                     }
+                    let fileOpenSent = false;
                     function openSelectedFile() {
+                        // A double-click's second click and its dblclick both
+                        // land here; send the choice once, like a launch.
+                        if (fileOpenSent) return;
                         const f = filenameInput.value.trim();
                         // An empty name has nothing to open and nothing to
                         // explain itself, so say why instead of doing nothing.
@@ -1920,6 +1938,7 @@ function connect() {
                             showNameError('Not connected. The file was not opened.');
                             return;
                         }
+                        fileOpenSent = true;
                         ws.send(JSON.stringify({ type: 'open_file', filename: f, dir: currentPath }));
                         hideDialog();
                     }
@@ -2916,7 +2935,7 @@ function connect() {
                             e.stopPropagation();
                             closeStartMenu();
                             if (selectedIcon === iconEl) {
-                                launchDesktopItem(item.name);
+                                launchDesktopItemOnce(item.name);
                                 return;
                             }
                             if (selectedIcon) { selectedIcon.classList.remove('selected'); selectedIcon.setAttribute('aria-pressed', 'false'); }
@@ -2936,12 +2955,14 @@ function connect() {
                                 iconEl.click();
                                 return;
                             }
-                            launchDesktopItem(item.name);
+                            launchDesktopItemOnce(item.name);
                         });
                         iconEl.title = 'Double-click to open ' + item.name + ' (or click again once selected)';
-                        // Double-click to launch
+                        // A double-click already launched on its second
+                        // click; this covers a selected icon's second
+                        // double-click without sending the launch twice.
                         iconEl.addEventListener('dblclick', () => {
-                            launchDesktopItem(item.name);
+                            launchDesktopItemOnce(item.name);
                         });
                         newDesktop.appendChild(iconEl);
                     });
