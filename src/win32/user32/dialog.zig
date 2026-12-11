@@ -156,8 +156,8 @@ fn modalMessageLoop(dlgproc: usize) void {
                             break :blk2 (renderer.keyboard_state[0x10] & 0x80) != 0;
                         };
                         const shift = shift_val;
-                        const next = nextTabStop(DIALOG_HWND, user32.focused_hwnd, shift);
-                        if (next != user32.focused_hwnd) {
+                        const next = nextTabStop(DIALOG_HWND, user32.getFocusedHwnd(), shift);
+                        if (next != user32.getFocusedHwnd()) {
                             _ = @import("window.zig").stub_SetFocus(next);
                         }
                         break :blk true;
@@ -428,7 +428,7 @@ pub fn CreateDialogParamA(hInstance: usize, lpTemplateName: usize, hWndParent: u
 
     // Set as the global hwnd only for the first (main) dialog
     if (dialog_hwnd == DIALOG_HWND) {
-        user32.global_hwnd = DIALOG_HWND;
+        user32.setGlobalHwnd(DIALOG_HWND);
     }
 
     // Try to parse the dialog template and render controls in-place
@@ -468,7 +468,7 @@ pub fn CreateDialogParamA(hInstance: usize, lpTemplateName: usize, hWndParent: u
     {
         const first = nextTabStop(dialog_hwnd, 0, false);
         if (first != 0) {
-            user32.focused_hwnd = first;
+            user32.setFocusedHwnd(first);
             if (trace.enable_tracing) trace.print("USER32: CreateDialogParamA initial focus={x}\n", .{first});
         }
     }
@@ -617,8 +617,8 @@ pub fn IsDialogMessageA(hDlg: usize, lpMsg: usize) callconv(w32cc.WINAPI) i32 {
                     defer renderer.input_mutex.unlock();
                     break :blk (renderer.keyboard_state[0x10] & 0x80) != 0; // VK_SHIFT
                 };
-                const next = nextTabStop(hDlg, user32.focused_hwnd, shift);
-                if (next != user32.focused_hwnd) {
+                const next = nextTabStop(hDlg, user32.getFocusedHwnd(), shift);
+                if (next != user32.getFocusedHwnd()) {
                     _ = @import("window.zig").stub_SetFocus(next);
                 }
                 if (trace.enable_tracing) trace.print("USER32: IsDialogMessage Tab -> focus={x}\n", .{next});
@@ -644,7 +644,7 @@ pub fn IsDialogMessageA(hDlg: usize, lpMsg: usize) callconv(w32cc.WINAPI) i32 {
     // characters), let the message flow (return 0). Buttons and other
     // controls consume stray chars (real dialog manager behavior).
     if (message == 0x0102) { // WM_CHAR
-        if (user32.focused_hwnd == user32.edit_hwnd) return 0;
+        if (user32.getFocusedHwnd() == user32.getEditHwnd()) return 0;
         return 1;
     }
 
@@ -697,10 +697,10 @@ test "GetDlgItemInt reports an overflowing decimal as untranslated" {
 
 test "nextTabStop backward wraps from the first control to the last tab stop" {
     const saved_count = user32.window_info_count;
-    const saved_focused = user32.focused_hwnd;
+    const saved_focused = user32.getFocusedHwnd();
     defer {
         user32.window_info_count = saved_count;
-        user32.focused_hwnd = saved_focused;
+        user32.setFocusedHwnd(saved_focused);
     }
     const dlg: usize = 0xD1A60001;
     const style: i32 = @bitCast(@as(u32, DLGKB_WS_TABSTOP) | @as(u32, DLGKB_WS_VISIBLE));

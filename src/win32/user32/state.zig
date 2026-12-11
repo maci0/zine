@@ -66,17 +66,17 @@ pub const WS_EX_STATICEDGE: u32 = 0x00020000;
 
 // --- Shared Mutable State ---
 
-pub var global_wndproc: ?*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize = null;
-pub var global_hwnd: usize = 0;
-pub var main_form_created: bool = false;
-pub var needs_paint: bool = false;
-pub var wndclass_bg_brush: u32 = 0; // hbrBackground from RegisterClass
-pub var bg_needs_erase: bool = true; // Set true on first paint / InvalidateRect
+pub var global_wndproc: std.atomic.Value(?*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize) = std.atomic.Value(?*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize).init(null);
+pub var global_hwnd: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
+pub var main_form_created: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+pub var needs_paint: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+pub var wndclass_bg_brush: std.atomic.Value(u32) = std.atomic.Value(u32).init(0); // hbrBackground from RegisterClass
+pub var bg_needs_erase: std.atomic.Value(bool) = std.atomic.Value(bool).init(true); // Set true on first paint / InvalidateRect
 
 /// The window that currently has keyboard focus (SetFocus/GetFocus).
 /// Defaults to the main window; IsDialogMessage moves it between the
 /// dialog's child controls on Tab and activates buttons on Enter/Escape.
-pub var focused_hwnd: usize = 0;
+pub var focused_hwnd: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
 
 /// Cached title of the main window (set via CreateWindowEx / SetWindowText),
 /// so GetWindowText on the main window returns it.
@@ -275,12 +275,12 @@ pub fn updateWindowInfo(hwnd: usize, comptime field: std.meta.FieldEnum(WindowIn
 fn FieldType(comptime field: std.meta.FieldEnum(WindowInfo)) type {
     return @TypeOf(@field(@as(WindowInfo, undefined), @tagName(field)));
 }
-pub var edit_hwnd: usize = 0;
-pub var rich_edit_hwnd: usize = 0;
+pub var edit_hwnd: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
+pub var rich_edit_hwnd: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
 /// Guest-side edit/RichEdit selection (EM_SETSEL/EM_GETSEL), kept in sync
 /// with the frontend via renderer.setEditSelection.
-pub var edit_sel_start: i32 = 0;
-pub var edit_sel_end: i32 = 0;
+pub var edit_sel_start: std.atomic.Value(i32) = std.atomic.Value(i32).init(0);
+pub var edit_sel_end: std.atomic.Value(i32) = std.atomic.Value(i32).init(0);
 
 // --- Per-hwnd control text store ---
 // SetWindowTextA/WM_SETTEXT on CreateWindowEx child controls (Button, Static,
@@ -369,18 +369,159 @@ pub fn removeHwndText(hwnd: usize) void {
     }
 }
 
-pub var window_style: u32 = 0;
-pub var window_exstyle: u32 = 0;
-pub var window_x: i32 = 0;
-pub var window_y: i32 = 0;
-pub var window_width: i32 = 0;
-pub var window_height: i32 = 0;
-pub var window_has_menu: bool = false;
+// Main-window geometry/style/flags: written by CreateWindowEx/SetWindowPos
+// on any guest thread and read by paint/message code on others, so each
+// field is atomic (single-word). Compound read-modify-write sequences
+// (e.g. MoveWindow computing client size from style+menu) were already
+// not atomic across fields; this removes the torn/racing accesses.
+pub var window_style: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+pub var window_exstyle: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+pub var window_x: std.atomic.Value(i32) = std.atomic.Value(i32).init(0);
+pub var window_y: std.atomic.Value(i32) = std.atomic.Value(i32).init(0);
+pub var window_width: std.atomic.Value(i32) = std.atomic.Value(i32).init(0);
+pub var window_height: std.atomic.Value(i32) = std.atomic.Value(i32).init(0);
+pub var window_has_menu: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 
-pub var current_client_width: i32 = 160;
-pub var current_client_height: i32 = 144;
+pub var current_client_width: std.atomic.Value(i32) = std.atomic.Value(i32).init(160);
+pub var current_client_height: std.atomic.Value(i32) = std.atomic.Value(i32).init(144);
 
-pub var has_activated: bool = false;
+pub var has_activated: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+
+/// Atomic accessors for the main-window fields above. `user32.zig` re-exports
+/// them, so every module (window/message/menu/ddraw/d3d7) goes through here
+/// instead of touching the `std.atomic.Value` directly.
+/// Atomic accessors for the main-window identity fields. Written by
+/// CreateWindowEx/RegisterClass/SetFocus on one guest thread, read by
+/// message dispatch on others; each word is atomic. (`global_wndproc`
+/// is a pointer-width atomic; a concurrent RegisterClass replacing it
+/// mid-dispatch hands the caller the new proc, never a torn pointer.)
+pub fn getEditHwnd() usize {
+    return edit_hwnd.load(.acquire);
+}
+pub fn setEditHwnd(v: usize) void {
+    edit_hwnd.store(v, .release);
+}
+pub fn getRichEditHwnd() usize {
+    return rich_edit_hwnd.load(.acquire);
+}
+pub fn setRichEditHwnd(v: usize) void {
+    rich_edit_hwnd.store(v, .release);
+}
+pub fn getEditSelStart() i32 {
+    return edit_sel_start.load(.acquire);
+}
+pub fn setEditSelStart(v: i32) void {
+    edit_sel_start.store(v, .release);
+}
+pub fn getEditSelEnd() i32 {
+    return edit_sel_end.load(.acquire);
+}
+pub fn setEditSelEnd(v: i32) void {
+    edit_sel_end.store(v, .release);
+}
+pub fn getGlobalWndproc() ?*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize {
+    return global_wndproc.load(.acquire);
+}
+pub fn setGlobalWndproc(v: ?*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize) void {
+    global_wndproc.store(v, .release);
+}
+pub fn getGlobalHwnd() usize {
+    return global_hwnd.load(.acquire);
+}
+pub fn setGlobalHwnd(v: usize) void {
+    global_hwnd.store(v, .release);
+}
+pub fn getWndclassBgBrush() u32 {
+    return wndclass_bg_brush.load(.acquire);
+}
+pub fn setWndclassBgBrush(v: u32) void {
+    wndclass_bg_brush.store(v, .release);
+}
+pub fn getFocusedHwnd() usize {
+    return focused_hwnd.load(.acquire);
+}
+pub fn setFocusedHwnd(v: usize) void {
+    focused_hwnd.store(v, .release);
+}
+
+pub fn getMainFormCreated() bool {
+    return main_form_created.load(.acquire);
+}
+pub fn setMainFormCreated(v: bool) void {
+    main_form_created.store(v, .release);
+}
+pub fn getNeedsPaint() bool {
+    return needs_paint.load(.acquire);
+}
+pub fn setNeedsPaint(v: bool) void {
+    needs_paint.store(v, .release);
+}
+pub fn getBgNeedsErase() bool {
+    return bg_needs_erase.load(.acquire);
+}
+pub fn setBgNeedsErase(v: bool) void {
+    bg_needs_erase.store(v, .release);
+}
+pub fn getHasActivated() bool {
+    return has_activated.load(.acquire);
+}
+pub fn setHasActivated(v: bool) void {
+    has_activated.store(v, .release);
+}
+pub fn getWindowStyle() u32 {
+    return window_style.load(.acquire);
+}
+pub fn setWindowStyle(v: u32) void {
+    window_style.store(v, .release);
+}
+pub fn getWindowExStyle() u32 {
+    return window_exstyle.load(.acquire);
+}
+pub fn setWindowExStyle(v: u32) void {
+    window_exstyle.store(v, .release);
+}
+pub fn getWindowX() i32 {
+    return window_x.load(.acquire);
+}
+pub fn setWindowX(v: i32) void {
+    window_x.store(v, .release);
+}
+pub fn getWindowY() i32 {
+    return window_y.load(.acquire);
+}
+pub fn setWindowY(v: i32) void {
+    window_y.store(v, .release);
+}
+pub fn getWindowWidth() i32 {
+    return window_width.load(.acquire);
+}
+pub fn setWindowWidth(v: i32) void {
+    window_width.store(v, .release);
+}
+pub fn getWindowHeight() i32 {
+    return window_height.load(.acquire);
+}
+pub fn setWindowHeight(v: i32) void {
+    window_height.store(v, .release);
+}
+pub fn getWindowHasMenu() bool {
+    return window_has_menu.load(.acquire);
+}
+pub fn setWindowHasMenu(v: bool) void {
+    window_has_menu.store(v, .release);
+}
+pub fn getCurrentClientWidth() i32 {
+    return current_client_width.load(.acquire);
+}
+pub fn setCurrentClientWidth(v: i32) void {
+    current_client_width.store(v, .release);
+}
+pub fn getCurrentClientHeight() i32 {
+    return current_client_height.load(.acquire);
+}
+pub fn setCurrentClientHeight(v: i32) void {
+    current_client_height.store(v, .release);
+}
 
 pub var pending_command: ?u32 = null;
 pub var pending_command_mutex: platform_mod.Mutex = .{};
@@ -489,7 +630,7 @@ pub fn postGenericMessage(msg_id: u32, wParam: usize, lParam: isize) void {
     defer pending_command_mutex.unlock();
 
     _ = enqueuePendingMessage(.{
-        .hwnd = @intCast(global_hwnd),
+        .hwnd = @intCast(getGlobalHwnd()),
         .message = msg_id,
         .wParam = @intCast(wParam),
         .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),

@@ -132,11 +132,14 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
     // Use static buffers (which on x86_64 are in the .bss of the Zig binary,
     // potentially above 4GB) — so use the compat thunk pool for allocation.
     const RecCtx = struct {
-        var rec_buf: EXCEPTION_RECORD = std.mem.zeroes(EXCEPTION_RECORD);
-        var ctx_buf: CONTEXT = std.mem.zeroes(CONTEXT);
+        // threadlocal: two guest threads dispatching exceptions at once
+        // overwrote one shared record/context, so a handler saw (or
+        // resumed with) another thread's exception.
+        threadlocal var rec_buf: EXCEPTION_RECORD = std.mem.zeroes(EXCEPTION_RECORD);
+        threadlocal var ctx_buf: CONTEXT = std.mem.zeroes(CONTEXT);
         // Low-4GB copies (allocated via mmap)
-        var low_rec: ?*EXCEPTION_RECORD = null;
-        var low_ctx: ?*CONTEXT = null;
+        threadlocal var low_rec: ?*EXCEPTION_RECORD = null;
+        threadlocal var low_ctx: ?*CONTEXT = null;
 
         fn getLow() struct { rec: *EXCEPTION_RECORD, ctx: *CONTEXT } {
             if (comptime platform.is_x86_64) {

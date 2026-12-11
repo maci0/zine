@@ -251,16 +251,16 @@ pub fn RegisterClassA(wc_ptr: ?*const w32.WNDCLASSA) callconv(w32cc.WINAPI) u16 
             return classAlreadyExists();
         }
         if (wc.lpfnWndProc != 0) {
-            user32.global_wndproc = @as(*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize, @ptrFromInt(wc.lpfnWndProc));
+            user32.setGlobalWndproc(@as(*const fn (usize, u32, usize, isize) callconv(w32cc.WINAPI) isize, @ptrFromInt(wc.lpfnWndProc)));
         }
 
         // Store background brush for WM_ERASEBKGND
-        user32.wndclass_bg_brush = wc.hbrBackground;
+        user32.setWndclassBgBrush(wc.hbrBackground);
 
         const menu_name = if (wc.lpszMenuName != 0) trace.c_span(wc.lpszMenuName) else "(null)";
 
         if (wc.lpszMenuName != 0 and menu_name.len > 0) {
-            user32.window_has_menu = true;
+            user32.setWindowHasMenu(true);
         }
 
         if (trace.enable_tracing) trace.print("USER32: RegisterClassA(class='{s}', menu='{s}', hbrBg={x})\n", .{ if (class_name.len == 0) "(null)" else class_name, menu_name, wc.hbrBackground });
@@ -307,16 +307,16 @@ fn applyWindowSize(dwStyle: u32, dwExStyle: u32, nWidth: i32, nHeight: i32) void
     if (w == w32.CW_USEDEFAULT or w <= 0) w = 768; // ~75% of 1024
     if (h == w32.CW_USEDEFAULT or h <= 0) h = 554; // ~75% of 738
 
-    user32.window_width = w;
-    user32.window_height = h;
+    user32.setWindowWidth(w);
+    user32.setWindowHeight(h);
 
-    const adj = user32.calcFrameAdjustments(dwStyle, user32.window_has_menu, dwExStyle);
-    user32.current_client_width = w - adj.left - adj.right;
-    if (user32.current_client_width < 1) user32.current_client_width = 1;
-    user32.current_client_height = h - adj.top - adj.bottom;
-    if (user32.current_client_height < 1) user32.current_client_height = 1;
+    const adj = user32.calcFrameAdjustments(dwStyle, user32.getWindowHasMenu(), dwExStyle);
+    user32.setCurrentClientWidth(w - adj.left - adj.right);
+    if (user32.getCurrentClientWidth() < 1) user32.setCurrentClientWidth(1);
+    user32.setCurrentClientHeight(h - adj.top - adj.bottom);
+    if (user32.getCurrentClientHeight() < 1) user32.setCurrentClientHeight(1);
 
-    renderer.setResolution(@intCast(user32.current_client_width), @intCast(user32.current_client_height));
+    renderer.setResolution(@intCast(user32.getCurrentClientWidth()), @intCast(user32.getCurrentClientHeight()));
 }
 
 // Check if an ANSI class name matches a target (case-insensitive)
@@ -343,48 +343,48 @@ fn createWindowExInternal(
     is_rich_edit: bool,
 ) usize {
     if (!is_child) {
-        const is_first_or_main = (user32.global_hwnd == 0) or !user32.main_form_created;
+        const is_first_or_main = (user32.getGlobalHwnd() == 0) or !user32.getMainFormCreated();
 
         if (is_first_or_main) {
-            user32.window_style = dwStyle;
-            user32.window_exstyle = dwExStyle;
-            user32.window_x = x;
-            user32.window_y = y;
-            if (hMenu != 0) user32.window_has_menu = true;
+            user32.setWindowStyle(dwStyle);
+            user32.setWindowExStyle(dwExStyle);
+            user32.setWindowX(x);
+            user32.setWindowY(y);
+            if (hMenu != 0) user32.setWindowHasMenu(true);
             applyWindowSize(dwStyle, dwExStyle, nWidth, nHeight);
         }
 
-        if (trace.enable_tracing) trace.print("USER32: CreateWindowEx(style={x}, exstyle={x}, {d}x{d}, menu={x}) -> client {d}x{d}\n", .{ dwStyle, dwExStyle, nWidth, nHeight, hMenu, user32.current_client_width, user32.current_client_height });
+        if (trace.enable_tracing) trace.print("USER32: CreateWindowEx(style={x}, exstyle={x}, {d}x{d}, menu={x}) -> client {d}x{d}\n", .{ dwStyle, dwExStyle, nWidth, nHeight, hMenu, user32.getCurrentClientWidth(), user32.getCurrentClientHeight() });
 
         if (is_first_or_main) {
             if (window_name.len > 0) {
                 user32.setMainWindowTitle(window_name);
                 renderer.setTitle(window_name);
             }
-            if (user32.window_width > 0 and user32.window_height > 0) {
-                renderer.setWindowPos(user32.window_width, user32.window_height, user32.current_client_width, user32.current_client_height);
+            if (user32.getWindowWidth() > 0 and user32.getWindowHeight() > 0) {
+                renderer.setWindowPos(user32.getWindowWidth(), user32.getWindowHeight(), user32.getCurrentClientWidth(), user32.getCurrentClientHeight());
             }
             fillFramebufWhite();
         }
 
-        if (user32.global_hwnd == 0x00000123 and !user32.main_form_created) {
+        if (user32.getGlobalHwnd() == 0x00000123 and !user32.getMainFormCreated()) {
             // Second top-level window = main form
-            user32.main_form_created = true;
+            user32.setMainFormCreated(true);
             // Suppress access violations during Delphi form initialization.
             const k32_err = @import("../kernel32/error.zig");
             k32_err.suppress_access_violations = true;
             // Show the main form on the web UI immediately
-            if (user32.current_client_width > 0 and user32.current_client_height > 0) {
+            if (user32.getCurrentClientWidth() > 0 and user32.getCurrentClientHeight() > 0) {
                 renderer.setResolution(
-                    @intCast(user32.current_client_width),
-                    @intCast(user32.current_client_height),
+                    @intCast(user32.getCurrentClientWidth()),
+                    @intCast(user32.getCurrentClientHeight()),
                 );
             }
         }
-        user32.global_hwnd = 0x00000123;
+        user32.setGlobalHwnd(0x00000123);
 
         // Dispatch WM_NCCREATE (0x0081) and WM_CREATE (0x0001) to WndProc
-        if (user32.global_wndproc) |wndproc| {
+        if (user32.getGlobalWndproc()) |wndproc| {
             var cs: [12]u32 = std.mem.zeroes([12]u32);
             cs[1] = @truncate(state.main_module_handle); // hInstance
             cs[2] = @truncate(hMenu); // hMenu
@@ -397,9 +397,9 @@ fn createWindowExInternal(
             const lp: isize = @bitCast(@intFromPtr(&cs));
             const proc = @intFromPtr(wndproc);
             var err_flag: u32 = 0;
-            _ = user32.callWndProcSafe(proc, user32.global_hwnd, 0x0081, 0, lp, &err_flag); // WM_NCCREATE
+            _ = user32.callWndProcSafe(proc, user32.getGlobalHwnd(), 0x0081, 0, lp, &err_flag); // WM_NCCREATE
             if (err_flag == 0) {
-                const create_result = user32.callWndProcSafe(proc, user32.global_hwnd, 0x0001, 0, lp, &err_flag); // WM_CREATE
+                const create_result = user32.callWndProcSafe(proc, user32.getGlobalHwnd(), 0x0001, 0, lp, &err_flag); // WM_CREATE
                 if (err_flag == 0 and create_result == -1) {
                     if (trace.enable_tracing) trace.print("USER32: WM_CREATE returned -1, window creation failed\n", .{});
                     return 0; // CreateWindowEx returns NULL
@@ -409,17 +409,17 @@ fn createWindowExInternal(
 
         // For the main form, post WM_SIZE and WM_SHOWWINDOW so Delphi
         // lays out controls and triggers painting.
-        if (user32.main_form_created) {
+        if (user32.getMainFormCreated()) {
             const msg_mod = @import("message.zig");
-            const cw: u16 = @intCast(@as(u32, @bitCast(user32.current_client_width)) & 0xFFFF);
-            const ch: u16 = @intCast(@as(u32, @bitCast(user32.current_client_height)) & 0xFFFF);
+            const cw: u16 = @intCast(@as(u32, @bitCast(user32.getCurrentClientWidth())) & 0xFFFF);
+            const ch: u16 = @intCast(@as(u32, @bitCast(user32.getCurrentClientHeight())) & 0xFFFF);
             const size_lp: isize = @bitCast(@as(usize, cw) | (@as(usize, ch) << 16));
-            _ = msg_mod.PostMessageA(user32.global_hwnd, 0x0005, 0, size_lp); // WM_SIZE
-            _ = msg_mod.PostMessageA(user32.global_hwnd, 0x0018, 1, 0); // WM_SHOWWINDOW
-            user32.needs_paint = true;
+            _ = msg_mod.PostMessageA(user32.getGlobalHwnd(), 0x0005, 0, size_lp); // WM_SIZE
+            _ = msg_mod.PostMessageA(user32.getGlobalHwnd(), 0x0018, 1, 0); // WM_SHOWWINDOW
+            user32.setNeedsPaint(true);
         }
 
-        return user32.global_hwnd;
+        return user32.getGlobalHwnd();
     }
 
     // Child window
@@ -450,13 +450,13 @@ fn createWindowExInternal(
     if (is_edit) {
         // Multiline edit control → show native textarea in web UI
         const is_multiline = (dwStyle & w32.ES_MULTILINE) != 0;
-        user32.edit_hwnd = child_hwnd;
+        user32.setEditHwnd(child_hwnd);
         renderer.showEditControl(is_multiline);
     } else if (is_rich_edit) {
         // RichEdit 1.0/2.0 control — same text machinery as EDIT (it is a
         // superset of the edit control) plus the EM_* rich messages.
         const is_multiline = (dwStyle & w32.ES_MULTILINE) != 0;
-        user32.rich_edit_hwnd = child_hwnd;
+        user32.setRichEditHwnd(child_hwnd);
         renderer.showEditControl(is_multiline);
     } else if (class_name.len > 0 and class_name[0] != '?') {
         // Standard controls (BUTTON/STATIC) and common controls render as
@@ -585,7 +585,7 @@ fn fillFramebufWhite() void {
     const nbytes = @min(@as(u64, total_pixels) * 4, @as(u64, fb.len));
     if (nbytes > 0) @memset(fb[0..@intCast(nbytes)], 0xFF);
     // Ensure WM_ERASEBKGND fires on next BeginPaint to fill with correct color
-    user32.bg_needs_erase = true;
+    user32.setBgNeedsErase(true);
 }
 
 pub fn stub_SetWindowTextA(hWnd: usize, lpString: usize) callconv(w32cc.WINAPI) i32 {
@@ -594,14 +594,14 @@ pub fn stub_SetWindowTextA(hWnd: usize, lpString: usize) callconv(w32cc.WINAPI) 
         var buf: [1024]u8 = undefined;
         const title = ansi.toUtf8(trace.c_span(lpString), &buf);
         // EDIT/RichEdit control: WM_SETTEXT semantics — replace the text buffer.
-        if (hWnd == user32.edit_hwnd or hWnd == user32.rich_edit_hwnd) {
+        if (hWnd == user32.getEditHwnd() or hWnd == user32.getRichEditHwnd()) {
             renderer.setEditTextFromSlice(title);
             renderer.setEditText(title);
             return 1;
         }
         if (trace.enable_tracing) trace.print("USER32: SetWindowTextA('{s}')\n", .{title});
         // Cache the title so GetWindowText on the main window reads it back.
-        if (hWnd == user32.global_hwnd or hWnd == 0) {
+        if (hWnd == user32.getGlobalHwnd() or hWnd == 0) {
             user32.setMainWindowTitle(title);
             renderer.setTitle(title);
         } else {
@@ -628,18 +628,18 @@ pub fn stub_GetClientRect(hWnd: usize, lpRect: *user32.RECT) callconv(w32cc.WINA
     _ = hWnd;
     lpRect.left = 0;
     lpRect.top = 0;
-    lpRect.right = user32.current_client_width;
-    lpRect.bottom = user32.current_client_height;
-    if (trace.enable_tracing) trace.print("USER32: GetClientRect -> {d}x{d}\n", .{ user32.current_client_width, user32.current_client_height });
+    lpRect.right = user32.getCurrentClientWidth();
+    lpRect.bottom = user32.getCurrentClientHeight();
+    if (trace.enable_tracing) trace.print("USER32: GetClientRect -> {d}x{d}\n", .{ user32.getCurrentClientWidth(), user32.getCurrentClientHeight() });
     return 1;
 }
 
 pub fn stub_GetWindowRect(hWnd: usize, lpRect: *user32.RECT) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
-    lpRect.left = user32.window_x;
-    lpRect.top = user32.window_y;
-    lpRect.right = user32.window_x + user32.window_width;
-    lpRect.bottom = user32.window_y + user32.window_height;
+    lpRect.left = user32.getWindowX();
+    lpRect.top = user32.getWindowY();
+    lpRect.right = user32.getWindowX() + user32.getWindowWidth();
+    lpRect.bottom = user32.getWindowY() + user32.getWindowHeight();
     if (trace.enable_tracing) trace.print("USER32: GetWindowRect -> {d},{d},{d},{d}\n", .{ lpRect.left, lpRect.top, lpRect.right, lpRect.bottom });
     return 1;
 }
@@ -664,7 +664,7 @@ pub fn stub_DefWindowProcA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) 
 
         if (drawing.getFramebufferForDc(hdc)) |fb| {
             var color: u32 = 0x00C0C0C0; // Default: button face gray (COLOR_BTNFACE)
-            const hbr: u32 = user32.wndclass_bg_brush;
+            const hbr: u32 = user32.getWndclassBgBrush();
 
             if (hbr != 0 and hbr <= 21) {
                 // System color brush (COLOR_xxx + 1): hbr=N → index N-1.
@@ -702,13 +702,13 @@ pub fn stub_DefWindowProcA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) 
 }
 
 pub fn stub_GetWindowLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 {
-    const is_main = (hWnd == user32.global_hwnd) or (hWnd == 0);
+    const is_main = (hWnd == user32.getGlobalHwnd()) or (hWnd == 0);
     var result: i32 = 0;
 
     if (user32.snapshotWindowInfo(hWnd)) |info| {
         result = switch (nIndex) {
-            w32.GWL_STYLE => if (is_main) @bitCast(user32.window_style) else info.style,
-            w32.GWL_EXSTYLE => if (is_main) @bitCast(user32.window_exstyle) else info.exstyle,
+            w32.GWL_STYLE => if (is_main) @bitCast(user32.getWindowStyle()) else info.style,
+            w32.GWL_EXSTYLE => if (is_main) @bitCast(user32.getWindowExStyle()) else info.exstyle,
             w32.GWL_WNDPROC => @bitCast(@as(u32, @truncate(info.proc))),
             w32.GWL_USERDATA => info.userdata,
             w32.GWL_ID => info.id,
@@ -718,8 +718,8 @@ pub fn stub_GetWindowLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 
         };
     } else {
         result = switch (nIndex) {
-            w32.GWL_STYLE => if (is_main) @bitCast(user32.window_style) else 0,
-            w32.GWL_EXSTYLE => if (is_main) @bitCast(user32.window_exstyle) else 0,
+            w32.GWL_STYLE => if (is_main) @bitCast(user32.getWindowStyle()) else 0,
+            w32.GWL_EXSTYLE => if (is_main) @bitCast(user32.getWindowExStyle()) else 0,
             w32.GWL_HINSTANCE => @bitCast(@as(u32, @truncate(state.main_module_handle))),
             else => 0,
         };
@@ -727,7 +727,7 @@ pub fn stub_GetWindowLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 
 
     // Fallback for main window WndProc if not in info table
     if (nIndex == w32.GWL_WNDPROC and result == 0 and is_main) {
-        if (user32.global_wndproc) |wndproc| result = @bitCast(@as(u32, @truncate(@intFromPtr(wndproc))));
+        if (user32.getGlobalWndproc()) |wndproc| result = @bitCast(@as(u32, @truncate(@intFromPtr(wndproc))));
     }
 
     if (trace.enable_tracing) trace.print("USER32: GetWindowLongA(hwnd={x}, index={d}) -> {x}\n", .{ hWnd, nIndex, @as(u32, @bitCast(result)) });
@@ -736,7 +736,7 @@ pub fn stub_GetWindowLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 
 
 pub fn stub_SetWindowLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w32cc.WINAPI) i32 {
     const old = stub_GetWindowLongA(hWnd, nIndex);
-    const is_main = (hWnd == user32.global_hwnd) or (hWnd == 0);
+    const is_main = (hWnd == user32.getGlobalHwnd()) or (hWnd == 0);
     var return_value = old;
 
     // The entry is re-resolved under `window_info_mutex` for each store:
@@ -746,11 +746,11 @@ pub fn stub_SetWindowLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w3
     switch (nIndex) {
         w32.GWL_STYLE => {
             user32.updateWindowInfo(hWnd, .style, dwNewLong);
-            if (is_main) user32.window_style = @bitCast(dwNewLong);
+            if (is_main) user32.setWindowStyle(@bitCast(dwNewLong));
         },
         w32.GWL_EXSTYLE => {
             user32.updateWindowInfo(hWnd, .exstyle, dwNewLong);
-            if (is_main) user32.window_exstyle = @bitCast(dwNewLong);
+            if (is_main) user32.setWindowExStyle(@bitCast(dwNewLong));
         },
         w32.GWL_USERDATA => user32.updateWindowInfo(hWnd, .userdata, dwNewLong),
         w32.GWL_ID => user32.updateWindowInfo(hWnd, .id, dwNewLong),
@@ -774,7 +774,7 @@ pub fn stub_SetWindowLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w3
                         return_value = @bitCast(info.original_proc);
                     }
                     info.proc = new_proc;
-                    if (is_main) user32.global_wndproc = @ptrFromInt(new_proc);
+                    if (is_main) user32.setGlobalWndproc(@ptrFromInt(new_proc));
                 }
             }
         },
@@ -790,30 +790,30 @@ pub fn stub_SetWindowPos(hWnd: usize, hWndInsertAfter: usize, X: i32, Y: i32, cx
     if (trace.enable_tracing) trace.print("USER32: SetWindowPos(hwnd={x}, cx={d}, cy={d}, flags={x})\n", .{ hWnd, cx, cy, uFlags });
 
     // Only update global window dimensions for the main window, not child windows
-    const is_main_window = (hWnd == user32.global_hwnd) or (hWnd == 0);
+    const is_main_window = (hWnd == user32.getGlobalHwnd()) or (hWnd == 0);
 
     if (is_main_window and (uFlags & w32.SWP_NOSIZE) == 0 and cx > 0 and cy > 0) {
-        user32.window_width = cx;
-        user32.window_height = cy;
+        user32.setWindowWidth(cx);
+        user32.setWindowHeight(cy);
 
-        const adj = user32.calcFrameAdjustments(user32.window_style, user32.window_has_menu, user32.window_exstyle);
-        user32.current_client_width = cx - adj.left - adj.right;
-        if (user32.current_client_width < 1) user32.current_client_width = 1;
-        user32.current_client_height = cy - adj.top - adj.bottom;
-        if (user32.current_client_height < 1) user32.current_client_height = 1;
+        const adj = user32.calcFrameAdjustments(user32.getWindowStyle(), user32.getWindowHasMenu(), user32.getWindowExStyle());
+        user32.setCurrentClientWidth(cx - adj.left - adj.right);
+        if (user32.getCurrentClientWidth() < 1) user32.setCurrentClientWidth(1);
+        user32.setCurrentClientHeight(cy - adj.top - adj.bottom);
+        if (user32.getCurrentClientHeight() < 1) user32.setCurrentClientHeight(1);
 
-        if (trace.enable_tracing) trace.print("  -> client {d}x{d}\n", .{ user32.current_client_width, user32.current_client_height });
+        if (trace.enable_tracing) trace.print("  -> client {d}x{d}\n", .{ user32.getCurrentClientWidth(), user32.getCurrentClientHeight() });
 
-        renderer.setResolution(@intCast(user32.current_client_width), @intCast(user32.current_client_height));
-        renderer.setWindowPos(cx, cy, user32.current_client_width, user32.current_client_height);
+        renderer.setResolution(@intCast(user32.getCurrentClientWidth()), @intCast(user32.getCurrentClientHeight()));
+        renderer.setWindowPos(cx, cy, user32.getCurrentClientWidth(), user32.getCurrentClientHeight());
 
         // Post WM_SIZE so the app knows the client area changed
-        const cw: u32 = @intCast(@as(u16, @truncate(@as(u32, @bitCast(user32.current_client_width)))));
-        const ch: u32 = @intCast(@as(u16, @truncate(@as(u32, @bitCast(user32.current_client_height)))));
+        const cw: u32 = @intCast(@as(u16, @truncate(@as(u32, @bitCast(user32.getCurrentClientWidth())))));
+        const ch: u32 = @intCast(@as(u16, @truncate(@as(u32, @bitCast(user32.getCurrentClientHeight())))));
         user32.postGenericMessage(w32.WM_SIZE, w32.SIZE_RESTORED, @as(isize, @intCast((ch << 16) | cw)));
     } else if (!is_main_window) {
         // Child window — if it's the edit/rich-edit control, resize it in the renderer
-        if ((hWnd == user32.edit_hwnd or hWnd == user32.rich_edit_hwnd) and cx > 0 and cy > 0) {
+        if ((hWnd == user32.getEditHwnd() or hWnd == user32.getRichEditHwnd()) and cx > 0 and cy > 0) {
             if (trace.enable_tracing) trace.print("  -> edit control resize to {d}x{d} at ({d},{d})\n", .{ cx, cy, X, Y });
             renderer.resizeEditControl(X, Y, cx, cy);
         }
@@ -832,10 +832,10 @@ pub fn stub_ShowWindow(hWnd: usize, nCmdShow: i32) callconv(w32cc.WINAPI) i32 {
 
     // When showing (not hiding), trigger a paint cycle and dispatch
     // WM_SIZE + WM_SHOWWINDOW so Delphi lays out controls
-    if (nCmdShow != 0 and (hWnd == user32.global_hwnd or hWnd == 0)) {
-        user32.needs_paint = true;
+    if (nCmdShow != 0 and (hWnd == user32.getGlobalHwnd() or hWnd == 0)) {
+        user32.setNeedsPaint(true);
         // Dispatch WM_SHOWWINDOW(TRUE) to the WndProc
-        const wndproc_addr: usize = if (user32.getWndProc(hWnd)) |p| p else if (user32.global_wndproc) |p| @intFromPtr(p) else 0;
+        const wndproc_addr: usize = if (user32.getWndProc(hWnd)) |p| p else if (user32.getGlobalWndproc()) |p| @intFromPtr(p) else 0;
         if (wndproc_addr != 0) {
             var err: u32 = 0;
             _ = user32.callWndProcSafe(wndproc_addr, hWnd, 0x0018, 1, 0, &err); // WM_SHOWWINDOW
@@ -848,7 +848,7 @@ pub fn stub_ShowWindow(hWnd: usize, nCmdShow: i32) callconv(w32cc.WINAPI) i32 {
 pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: DestroyWindow(0x{X})\n", .{hWnd});
     // Send WM_DESTROY to WndProc so the app calls PostQuitMessage
-    if (user32.global_wndproc) |wndproc| {
+    if (user32.getGlobalWndproc()) |wndproc| {
         var err: u32 = 0;
         _ = user32.callWndProcSafe(@intFromPtr(wndproc), hWnd, w32.WM_DESTROY, 0, 0, &err);
     }
@@ -883,9 +883,9 @@ pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
         user32.removeHwndText(dead);
         @import("message.zig").releaseControlState(dead);
         @import("input.zig").killTimersForWindow(dead);
-        if (user32.focused_hwnd == dead) user32.focused_hwnd = 0;
-        if (user32.edit_hwnd == dead) user32.edit_hwnd = 0;
-        if (user32.rich_edit_hwnd == dead) user32.rich_edit_hwnd = 0;
+        if (user32.getFocusedHwnd() == dead) user32.setFocusedHwnd(0);
+        if (user32.getEditHwnd() == dead) user32.setEditHwnd(0);
+        if (user32.getRichEditHwnd() == dead) user32.setRichEditHwnd(0);
     }
     // Keyboard input is delivered to focused_hwnd. Leaving it pointing at a
     // window that no longer exists routes every later key to a dead hwnd
@@ -905,7 +905,7 @@ pub fn stub_IsWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 pub fn stub_GetForegroundWindow() callconv(w32cc.WINAPI) usize {
-    return user32.global_hwnd;
+    return user32.getGlobalHwnd();
 }
 
 pub fn stub_SetForegroundWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
@@ -914,7 +914,7 @@ pub fn stub_SetForegroundWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 pub fn stub_GetActiveWindow() callconv(w32cc.WINAPI) usize {
-    return user32.global_hwnd;
+    return user32.getGlobalHwnd();
 }
 
 pub fn stub_GetDesktopWindow() callconv(w32cc.WINAPI) usize {
@@ -922,15 +922,15 @@ pub fn stub_GetDesktopWindow() callconv(w32cc.WINAPI) usize {
 }
 
 pub fn stub_SetFocus(hWnd: usize) callconv(w32cc.WINAPI) usize {
-    const prev = user32.focused_hwnd;
-    user32.focused_hwnd = hWnd;
+    const prev = user32.getFocusedHwnd();
+    user32.setFocusedHwnd(hWnd);
     if (trace.enable_tracing) trace.print("USER32: SetFocus({x}) prev={x}\n", .{ hWnd, prev });
     return prev;
 }
 
 pub fn stub_GetFocus() callconv(w32cc.WINAPI) usize {
-    if (user32.focused_hwnd == 0) return user32.global_hwnd;
-    return user32.focused_hwnd;
+    if (user32.getFocusedHwnd() == 0) return user32.getGlobalHwnd();
+    return user32.getFocusedHwnd();
 }
 
 pub fn stub_IsIconic(hWnd: usize) callconv(w32cc.WINAPI) i32 {
@@ -943,12 +943,12 @@ pub fn stub_UpdateWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     // In real Windows, UpdateWindow always sends WM_PAINT if the window has an
     // invalid region. After CreateWindow, the entire client area is invalid.
     // Always dispatch WM_PAINT to the WndProc.
-    if (user32.global_wndproc) |wndproc| {
+    if (user32.getGlobalWndproc()) |wndproc| {
         if (trace.enable_tracing) trace.print("USER32: UpdateWindow -> dispatching WM_PAINT to WndProc\n", .{});
         var err: u32 = 0;
         _ = user32.callWndProcSafe(@intFromPtr(wndproc), hWnd, w32.WM_PAINT, 0, 0, &err);
     }
-    user32.needs_paint = false;
+    user32.setNeedsPaint(false);
     return 1;
 }
 
@@ -959,8 +959,8 @@ pub fn stub_RedrawWindow(hWnd: usize, lprcUpdate: usize, hrgnUpdate: usize, flag
     if (trace.enable_tracing) trace.print("USER32: RedrawWindow(flags={x})\n", .{flags});
     const RDW_INVALIDATE: u32 = 0x0001;
     const RDW_ERASE: u32 = 0x0004;
-    if ((flags & RDW_INVALIDATE) != 0) user32.needs_paint = true;
-    if ((flags & RDW_ERASE) != 0) user32.bg_needs_erase = true;
+    if ((flags & RDW_INVALIDATE) != 0) user32.setNeedsPaint(true);
+    if ((flags & RDW_ERASE) != 0) user32.setBgNeedsErase(true);
     return 1;
 }
 
@@ -968,7 +968,7 @@ pub fn stub_InvalidateRect(hWnd: usize, lpRect: usize, bErase: i32) callconv(w32
     _ = hWnd;
     _ = lpRect;
     _ = bErase;
-    user32.needs_paint = true;
+    user32.setNeedsPaint(true);
     return 1;
 }
 
@@ -977,9 +977,9 @@ pub fn stub_ClientToScreen(hWnd: usize, lpPoint: usize) callconv(w32cc.WINAPI) i
     if (lpPoint == 0) return 0;
     const pt = @as(*w32.POINT, @ptrFromInt(lpPoint));
     // Add frame offsets to convert from client to screen coordinates
-    const adj = user32.calcFrameAdjustments(user32.window_style, user32.window_has_menu, user32.window_exstyle);
-    pt.x += user32.window_x + adj.left;
-    pt.y += user32.window_y + adj.top;
+    const adj = user32.calcFrameAdjustments(user32.getWindowStyle(), user32.getWindowHasMenu(), user32.getWindowExStyle());
+    pt.x += user32.getWindowX() + adj.left;
+    pt.y += user32.getWindowY() + adj.top;
     return 1;
 }
 
@@ -988,9 +988,9 @@ pub fn stub_ScreenToClient(hWnd: usize, lpPoint: usize) callconv(w32cc.WINAPI) i
     if (lpPoint == 0) return 0;
     const pt = @as(*w32.POINT, @ptrFromInt(lpPoint));
     // Subtract frame offsets to convert from screen to client coordinates
-    const adj = user32.calcFrameAdjustments(user32.window_style, user32.window_has_menu, user32.window_exstyle);
-    pt.x -= user32.window_x + adj.left;
-    pt.y -= user32.window_y + adj.top;
+    const adj = user32.calcFrameAdjustments(user32.getWindowStyle(), user32.getWindowHasMenu(), user32.getWindowExStyle());
+    pt.x -= user32.getWindowX() + adj.left;
+    pt.y -= user32.getWindowY() + adj.top;
     return 1;
 }
 
@@ -1088,17 +1088,17 @@ pub fn stub_BeginPaint(hWnd: usize, lpPaint: usize) callconv(w32cc.WINAPI) usize
         // rcPaint = full client area
         @as(*i32, @ptrFromInt(lpPaint + 8)).* = 0; // left
         @as(*i32, @ptrFromInt(lpPaint + 12)).* = 0; // top
-        @as(*i32, @ptrFromInt(lpPaint + 16)).* = user32.current_client_width; // right
-        @as(*i32, @ptrFromInt(lpPaint + 20)).* = user32.current_client_height; // bottom
+        @as(*i32, @ptrFromInt(lpPaint + 16)).* = user32.getCurrentClientWidth(); // right
+        @as(*i32, @ptrFromInt(lpPaint + 20)).* = user32.getCurrentClientHeight(); // bottom
     }
 
-    if (trace.enable_tracing) trace.print("USER32: BeginPaint(hwnd={x}) -> dc={x}, rect=0,0,{d},{d}\n", .{ hWnd, hdc, user32.current_client_width, user32.current_client_height });
+    if (trace.enable_tracing) trace.print("USER32: BeginPaint(hwnd={x}) -> dc={x}, rect=0,0,{d},{d}\n", .{ hWnd, hdc, user32.getCurrentClientWidth(), user32.getCurrentClientHeight() });
 
     // Send WM_ERASEBKGND if background needs erasing
-    if (user32.bg_needs_erase) {
-        user32.bg_needs_erase = false;
+    if (user32.getBgNeedsErase()) {
+        user32.setBgNeedsErase(false);
 
-        const wndproc_addr: usize = if (user32.getWndProc(hWnd)) |p| p else if (user32.global_wndproc) |p| @intFromPtr(p) else 0;
+        const wndproc_addr: usize = if (user32.getWndProc(hWnd)) |p| p else if (user32.getGlobalWndproc()) |p| @intFromPtr(p) else 0;
 
         if (wndproc_addr != 0) {
             var err_flag: u32 = 0;
@@ -1533,8 +1533,8 @@ pub fn stub_SystemParametersInfoW(uiAction: u32, uiParam: u32, pvParam: ?*anyopa
         const rect = @as(*align(1) user32.RECT, @ptrCast(pvParam orelse return 0));
         rect.left = 0;
         rect.top = 0;
-        rect.right = @intCast(user32.current_client_width);
-        rect.bottom = @intCast(user32.current_client_height);
+        rect.right = @intCast(user32.getCurrentClientWidth());
+        rect.bottom = @intCast(user32.getCurrentClientHeight());
         return 1;
     }
     // SPI_GETNONCLIENTMETRICS
@@ -1601,7 +1601,7 @@ pub fn stub_FindWindowA(lpClassName: usize, lpWindowName: usize) callconv(w32cc.
 /// has none. GetWindowTextA and GetWindowTextLengthA both read it, so sizing a
 /// buffer with the length API and filling it with the text API cannot disagree.
 fn isEditHwnd(hWnd: usize) bool {
-    return hWnd == user32.edit_hwnd or hWnd == user32.rich_edit_hwnd;
+    return hWnd == user32.getEditHwnd() or hWnd == user32.getRichEditHwnd();
 }
 
 fn windowText(hWnd: usize, out: []u8) ?[]u8 {
@@ -1613,7 +1613,7 @@ fn windowText(hWnd: usize, out: []u8) ?[]u8 {
     // overwrite the title buffer (or a dialog/listbox read below can
     // swap-remove its slot) while the caller is still copying it to the
     // guest, so the borrowed-slice form is only safe inside the lock.
-    if (hWnd == user32.global_hwnd or hWnd == 0) {
+    if (hWnd == user32.getGlobalHwnd() or hWnd == 0) {
         return user32.copyMainWindowTitle(out) orelse null;
     }
     // Other controls (control-ization): dialog children, ListBox/ComboBox
@@ -1725,25 +1725,25 @@ test "window text: length and text APIs agree when there is no text" {
 }
 
 test "DestroyWindow drops focus held by the destroyed window" {
-    const saved_focus = user32.focused_hwnd;
-    const saved_edit = user32.edit_hwnd;
-    const saved_rich = user32.rich_edit_hwnd;
+    const saved_focus = user32.getFocusedHwnd();
+    const saved_edit = user32.getEditHwnd();
+    const saved_rich = user32.getRichEditHwnd();
     defer {
-        user32.focused_hwnd = saved_focus;
-        user32.edit_hwnd = saved_edit;
-        user32.rich_edit_hwnd = saved_rich;
+        user32.setFocusedHwnd(saved_focus);
+        user32.setEditHwnd(saved_edit);
+        user32.setRichEditHwnd(saved_rich);
     }
 
-    user32.focused_hwnd = 0xABCD;
-    user32.edit_hwnd = 0xABCD;
+    user32.setFocusedHwnd(0xABCD);
+    user32.setEditHwnd(0xABCD);
     try testing.expectEqual(@as(i32, 1), stub_DestroyWindow(0xABCD));
-    try testing.expectEqual(@as(usize, 0), user32.focused_hwnd);
-    try testing.expectEqual(@as(usize, 0), user32.edit_hwnd);
+    try testing.expectEqual(@as(usize, 0), user32.getFocusedHwnd());
+    try testing.expectEqual(@as(usize, 0), user32.getEditHwnd());
 
     // A window that does not hold focus leaves the current focus alone.
-    user32.focused_hwnd = 0x1111;
+    user32.setFocusedHwnd(0x1111);
     try testing.expectEqual(@as(i32, 1), stub_DestroyWindow(0x2222));
-    try testing.expectEqual(@as(usize, 0x1111), user32.focused_hwnd);
+    try testing.expectEqual(@as(usize, 0x1111), user32.getFocusedHwnd());
 }
 
 pub fn stub_IsZoomed(hWnd: usize) callconv(w32cc.WINAPI) i32 {
@@ -1840,8 +1840,8 @@ pub fn GetRemovePropA(hWnd: usize, lpString: usize) callconv(w32cc.WINAPI) usize
 
 /// Retrieves a handle to the window that contains the specified point.
 pub fn WindowFromPoint(x: i32, y: i32) callconv(w32cc.WINAPI) usize {
-    if (trace.enable_tracing) trace.print("USER32: WindowFromPoint({d}, {d}) -> 0x{X}\n", .{ x, y, user32.global_hwnd });
-    return user32.global_hwnd;
+    if (trace.enable_tracing) trace.print("USER32: WindowFromPoint({d}, {d}) -> 0x{X}\n", .{ x, y, user32.getGlobalHwnd() });
+    return user32.getGlobalHwnd();
 }
 
 /// Determines whether the specified window is a native Unicode window.
@@ -1864,13 +1864,13 @@ test "SystemParametersInfo accepts packed nonclient metrics without overwriting 
 test "RegisterClassA duplicate registration fails, first class intact" {
     const saved_error = kernel32_error.GetLastError();
     defer kernel32_error.SetLastError(saved_error);
-    const saved_proc = user32.global_wndproc;
+    const saved_proc = user32.getGlobalWndproc();
 
     const name = "IdemClass";
     var wc: w32.WNDCLASSA = .{ .lpszClassName = @as(u32, @truncate(@intFromPtr(name.ptr))), .lpfnWndProc = 0x1111 };
     const first = RegisterClassA(&wc);
     try std.testing.expect(first != 0);
-    const first_proc = user32.global_wndproc;
+    const first_proc = user32.getGlobalWndproc();
     try std.testing.expect(first_proc != saved_proc);
 
     wc.lpfnWndProc = 0x2222;
@@ -1878,8 +1878,8 @@ test "RegisterClassA duplicate registration fails, first class intact" {
     try std.testing.expectEqual(@as(u16, 0), RegisterClassA(&wc));
     try std.testing.expectEqual(@as(u32, ERROR_CLASS_ALREADY_EXISTS), kernel32_error.GetLastError());
     // The retry did not replace the first registration's window procedure.
-    try std.testing.expect(user32.global_wndproc == first_proc);
-    user32.global_wndproc = saved_proc;
+    try std.testing.expect(user32.getGlobalWndproc() == first_proc);
+    user32.setGlobalWndproc(saved_proc);
 }
 
 test "GetWindowTextW copies UTF-16 units and its length agrees" {

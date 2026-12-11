@@ -25,7 +25,7 @@ pub fn stub_DrawMenuBar(hWnd: usize) callconv(w32cc.WINAPI) i32 {
 pub fn SetMenu(hWnd: usize, hMenu: usize) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
     if (trace.enable_tracing) trace.print("USER32: SetMenu\n", .{});
-    if (hMenu != 0) user32.window_has_menu = true;
+    if (hMenu != 0) user32.setWindowHasMenu(true);
     return 1;
 }
 

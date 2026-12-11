@@ -82,6 +82,30 @@ fn clearPendingFilePathLocked() void {
     pending_file_path = null;
 }
 
+/// Locked snapshot of the font result: the post-poll read-back below ran
+/// unlocked while the host-thread callback (`handleFontChosen`) writes the
+/// same fields under `dlg_result_mutex` — a torn face-name/size pair was
+/// possible. Copy once under the lock, then write to the guest untouched.
+const FontResult = struct { face: [33]u8, len: usize, size: i32, bold: bool, italic: bool };
+fn takeFontResult() ?FontResult {
+    dlg_result_mutex.lock();
+    defer dlg_result_mutex.unlock();
+    if (!font_pending) return null;
+    return .{ .face = pending_font_face, .len = pending_font_len, .size = pending_font_size, .bold = pending_font_bold, .italic = pending_font_italic };
+}
+fn takePrintResult() ?struct { from: i32, to: i32, copies: i32 } {
+    dlg_result_mutex.lock();
+    defer dlg_result_mutex.unlock();
+    if (!print_pending) return null;
+    return .{ .from = pending_print_from, .to = pending_print_to, .copies = pending_print_copies };
+}
+fn takePageSetupResult() ?struct { left: i32, top: i32, right: i32, bottom: i32, paper_w: i32, paper_h: i32 } {
+    dlg_result_mutex.lock();
+    defer dlg_result_mutex.unlock();
+    if (!page_setup_pending) return null;
+    return .{ .left = pending_ps_left, .top = pending_ps_top, .right = pending_ps_right, .bottom = pending_ps_bottom, .paper_w = pending_ps_paper_w, .paper_h = pending_ps_paper_h };
+}
+
 fn takePendingFilePath() ?[]const u8 {
     dlg_result_mutex.lock();
     defer dlg_result_mutex.unlock();
@@ -470,7 +494,7 @@ fn commonChooseFont(lpcf_ptr: usize, wide: bool) i32 {
     renderer.on_cancel_dialog = prev_cancel_cb;
     renderer.closeDialog();
 
-    if (font_pending) {
+    if (takeFontResult()) |fr| {
         // Write the chosen font back into the caller's LOGFONT.
         if (lp_logfont != 0) {
             const lf = @as([*]u8, @ptrFromInt(trace.addr(lp_logfont)));
@@ -478,14 +502,14 @@ fn commonChooseFont(lpcf_ptr: usize, wide: bool) i32 {
             // the host dialog unclamped (the web client may send any
             // positive i32), and `pending * 96` in i32 wraps past ~22M pt.
             // Saturate to the i32 LOGFONT/CHOOSEFONT fields instead.
-            @as(*align(1) i32, @ptrCast(lf + 0)).* = fontSizeToLfHeight(pending_font_size); // lfHeight
+            @as(*align(1) i32, @ptrCast(lf + 0)).* = fontSizeToLfHeight(fr.size); // lfHeight
             @as(*align(1) i32, @ptrCast(lf + 4)).* = 0; // lfWidth
-            @as(*align(1) i32, @ptrCast(lf + 16)).* = if (pending_font_bold) 700 else 400; // lfWeight
-            @as(*align(1) u8, @ptrCast(lf + 20)).* = if (pending_font_italic) 1 else 0; // lfItalic
-            const flen = @min(pending_font_len, 31);
+            @as(*align(1) i32, @ptrCast(lf + 16)).* = if (fr.bold) 700 else 400; // lfWeight
+            @as(*align(1) u8, @ptrCast(lf + 20)).* = if (fr.italic) 1 else 0; // lfItalic
+            const flen = @min(fr.len, 31);
             if (wide) {
                 const wface: [*]u16 = @ptrCast(@alignCast(lf + 28));
-                for (0..flen) |i| wface[i] = pending_font_face[i];
+                for (0..flen) |i| wface[i] = fr.face[i];
                 var wi: usize = flen;
                 wface[wi] = 0;
                 wi += 1;
@@ -494,18 +518,18 @@ fn commonChooseFont(lpcf_ptr: usize, wide: bool) i32 {
                 while (wi < 32) : (wi += 1) wface[wi] = 0;
             } else {
                 const dst: [*]u8 = @ptrFromInt(trace.addr(lp_logfont) + 28);
-                for (0..flen) |i| dst[i] = pending_font_face[i];
+                for (0..flen) |i| dst[i] = fr.face[i];
                 dst[flen] = 0;
                 var zi: usize = flen + 1;
                 while (zi < 32) : (zi += 1) dst[zi] = 0;
             }
         }
-        @as(*align(1) i32, @ptrCast(cf + 16)).* = fontSizeToIpt(pending_font_size); // iPointSize
+        @as(*align(1) i32, @ptrCast(cf + 16)).* = fontSizeToIpt(fr.size); // iPointSize
         var nft: u16 = SCREEN_FONTTYPE;
-        if (pending_font_bold) nft |= BOLD_FONTTYPE;
-        if (pending_font_italic) nft |= ITALIC_FONTTYPE;
+        if (fr.bold) nft |= BOLD_FONTTYPE;
+        if (fr.italic) nft |= ITALIC_FONTTYPE;
         @as(*align(1) u16, @ptrCast(cf + 48)).* = nft; // nFontType
-        if (trace.enable_tracing) trace.print("COMDLG32: ChooseFont -> '{s}' {d}pt (ok)\n", .{ pending_font_face[0..pending_font_len], pending_font_size });
+        if (trace.enable_tracing) trace.print("COMDLG32: ChooseFont -> '{s}' {d}pt (ok)\n", .{ fr.face[0..fr.len], fr.size });
         return 1;
     }
     if (trace.enable_tracing) trace.print("COMDLG32: ChooseFont -> 0 (cancelled)\n", .{});
@@ -585,15 +609,15 @@ fn commonPrintDlg(lppd_ptr: usize) i32 {
     renderer.on_cancel_dialog = prev_cancel_cb;
     renderer.closeDialog();
 
-    if (print_pending) {
-        @as(*align(1) u16, @ptrCast(pd + 24)).* = @intCast(pending_print_from); // nFromPage
-        @as(*align(1) u16, @ptrCast(pd + 26)).* = @intCast(pending_print_to); // nToPage
-        @as(*align(1) u16, @ptrCast(pd + 32)).* = @intCast(pending_print_copies); // nCopies
+    if (takePrintResult()) |pr| {
+        @as(*align(1) u16, @ptrCast(pd + 24)).* = @intCast(pr.from); // nFromPage
+        @as(*align(1) u16, @ptrCast(pd + 26)).* = @intCast(pr.to); // nToPage
+        @as(*align(1) u16, @ptrCast(pd + 32)).* = @intCast(pr.copies); // nCopies
         if ((flags & PD_RETURNDC) != 0) {
             // Return a dummy printer DC (nonzero handle).
             @as(*align(1) u32, @ptrCast(pd + 16)).* = 1; // hDC
         }
-        if (trace.enable_tracing) trace.print("COMDLG32: PrintDlg -> pages={d}-{d} copies={d} (ok)\n", .{ pending_print_from, pending_print_to, pending_print_copies });
+        if (trace.enable_tracing) trace.print("COMDLG32: PrintDlg -> pages={d}-{d} copies={d} (ok)\n", .{ pr.from, pr.to, pr.copies });
         return 1;
     }
     if (trace.enable_tracing) trace.print("COMDLG32: PrintDlg -> 0 (cancelled)\n", .{});
@@ -895,15 +919,15 @@ fn commonPageSetupDlg(lppsd_ptr: usize) i32 {
     renderer.on_cancel_dialog = prev_cancel_cb;
     renderer.closeDialog();
 
-    if (page_setup_pending) {
-        @as(*align(1) i32, @ptrCast(psd + 44)).* = pending_ps_left;
-        @as(*align(1) i32, @ptrCast(psd + 48)).* = pending_ps_top;
-        @as(*align(1) i32, @ptrCast(psd + 52)).* = pending_ps_right;
-        @as(*align(1) i32, @ptrCast(psd + 56)).* = pending_ps_bottom;
-        @as(*align(1) i32, @ptrCast(psd + 20)).* = pending_ps_paper_w;
-        @as(*align(1) i32, @ptrCast(psd + 24)).* = pending_ps_paper_h;
+    if (takePageSetupResult()) |sr| {
+        @as(*align(1) i32, @ptrCast(psd + 44)).* = sr.left;
+        @as(*align(1) i32, @ptrCast(psd + 48)).* = sr.top;
+        @as(*align(1) i32, @ptrCast(psd + 52)).* = sr.right;
+        @as(*align(1) i32, @ptrCast(psd + 56)).* = sr.bottom;
+        @as(*align(1) i32, @ptrCast(psd + 20)).* = sr.paper_w;
+        @as(*align(1) i32, @ptrCast(psd + 24)).* = sr.paper_h;
         @as(*align(1) u32, @ptrCast(psd + 16)).* = flags | PSD_MARGINS;
-        if (trace.enable_tracing) trace.print("COMDLG32: PageSetupDlg -> margins={d},{d},{d},{d} (ok)\n", .{ pending_ps_left, pending_ps_top, pending_ps_right, pending_ps_bottom });
+        if (trace.enable_tracing) trace.print("COMDLG32: PageSetupDlg -> margins={d},{d},{d},{d} (ok)\n", .{ sr.left, sr.top, sr.right, sr.bottom });
         return 1;
     }
     if (trace.enable_tracing) trace.print("COMDLG32: PageSetupDlg -> 0 (cancelled)\n", .{});

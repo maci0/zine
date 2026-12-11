@@ -316,7 +316,7 @@ pub fn GetClassInfoA(hInstance: usize, lpClassName: usize, lpWndClass: usize) ca
         @memset(wc_ptr[0..40], 0);
 
         // Set lpfnWndProc at offset 8
-        const wndproc_val: usize = if (user32.global_wndproc) |proc| @intFromPtr(proc) else 0;
+        const wndproc_val: usize = if (user32.getGlobalWndproc()) |proc| @intFromPtr(proc) else 0;
         @as(*align(1) u32, @ptrFromInt(lpWndClass + 8)).* = @truncate(wndproc_val);
 
         // Set hInstance at offset 20

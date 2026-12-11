@@ -1234,7 +1234,7 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
 
     // Fill a static CONTEXT with the faulting register state
     const hw_ctx = &(struct {
-        var ctx: teb.CONTEXT = undefined;
+        threadlocal var ctx: teb.CONTEXT = undefined;
     }).ctx;
     @memset(std.mem.asBytes(hw_ctx), 0);
     hw_ctx.ContextFlags = 0x10007;
