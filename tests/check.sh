@@ -1236,7 +1236,7 @@ hardening() {
 # (each is its own slow door; the gate already builds zine elsewhere,
 # and modes 3-8 verdicts rest on the same run() this step exercises).
 #
-# Five verdicts, each against a constructed wrong run:
+# Six verdicts, each against a constructed wrong run:
 #   1. unchanged host binary twice (A/A): accepted, and the A/A line
 #      says the pair agreed. Mode 2's 32-bit binary cannot build
 #      everywhere, so only mode 1 must appear; a missing 32-bit
@@ -1254,10 +1254,13 @@ hardening() {
 #      be INCONCLUSIVE, not "agree within 2x". This is the verdict
 #      aa_within() exists for; case 1 alone cannot tell a working
 #      comparison from one that never compares.
-#   5. a binary printing zero rates that take the full wall budget:
-#      two identical zero runs must not read as A/A agreement -- a
-#      printed 0 is a run that did no counted work, not a stable
-#      measurement.
+#   5. slow binaries whose tagged lines carry no number, or a zero
+#      rate: refused by name (the unit words alone used to pass in
+#      order, and A/A "agreed" on zero extracted rates). A printed 0
+#      is a run that did no counted work, not a stable measurement,
+#      so identical zero runs must not read as A/A agreement either.
+#   6. a leading-zero budget (08): normalised to decimal instead of
+#      dying as an octal arithmetic error before any mode runs.
 # The scratch binaries are built here and handed to benchmark.sh by
 # path; benchmark.sh preserves supplied binaries, so the prebuilt
 # ranks are exactly what its run() judges.
@@ -1351,21 +1354,46 @@ check_bench() {
         cat "$scratch/spread.log" >&2
         status=1
     fi
-    # 5. Zero rates at full wall budget: identical zero runs are not
-    # agreement. Sleep clears the wall floor so only the zero check
-    # in aa_within() can refuse the pair.
-    printf '#!/bin/sh\nsleep 1\nprintf "1. Integer Arithmetic... 0 Kops/s benchgate\\n2. Memory Bandwidth...   0 MB/s benchgate\\n3. String Operations...  0 Kops/s benchgate\\n4. Sieve (primes)...     0 iterations/sec benchgate\\n"\n' > "$scratch/zero64"
-    chmod +x "$scratch/zero64"
-    printf 'check_bench: zero-rate A/A pair must be inconclusive\n'
-    if env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
-        ZINE_BENCH_LINUX64="$scratch/zero64" \
-        ZINE_BENCH_DIR="$scratch/zero" bash tests/benchmark.sh >"$scratch/zero.log" 2>&1; then
-        printf 'check_bench: zero-rate A/A pair was accepted; log follows\n' >&2
-        cat "$scratch/zero.log" >&2
+    # 5. Slow tagged lines with no numeric rate (abc...) or a zero
+    # rate: the unit words and tag are right and the wall floor is
+    # met (sleep 1 covers the 800ms budget), so only the numeric
+    # refusal can catch them. Both must exit 1, name the numeric
+    # refusal, and print no success banner.
+    for variant in nodigits zero; do
+        if [[ $variant == nodigits ]]; then
+            printf '#!/bin/sh\nsleep 1\nprintf "1. Integer Arithmetic... abc Kops/s benchgate\\n2. Memory Bandwidth...   xyz MB/s benchgate\\n3. String Operations...  def Kops/s benchgate\\n4. Sieve (primes)...     ghi iterations/sec benchgate\\n"\n' > "$scratch/bad64"
+        else
+            printf '#!/bin/sh\nsleep 1\nprintf "1. Integer Arithmetic... 0 Kops/s benchgate\\n2. Memory Bandwidth...   0 MB/s benchgate\\n3. String Operations...  0 Kops/s benchgate\\n4. Sieve (primes)...     0 iterations/sec benchgate\\n"\n' > "$scratch/bad64"
+        fi
+        chmod +x "$scratch/bad64"
+        printf 'check_bench: slow %s tagged lines must be refused\n' "$variant"
+        if env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
+            ZINE_BENCH_LINUX64="$scratch/bad64" \
+            ZINE_BENCH_DIR="$scratch/bad-$variant" bash tests/benchmark.sh >"$scratch/bad-$variant.log" 2>&1; then
+            printf 'check_bench: %s tagged run was accepted; log follows\n' "$variant" >&2
+            cat "$scratch/bad-$variant.log" >&2
+            status=1
+        elif grep -qF 'Benchmark complete.' "$scratch/bad-$variant.log"; then
+            printf 'check_bench: %s tagged run refused but still printed a success banner\n' "$variant" >&2
+            status=1
+        elif ! grep -qF 'four positive numeric rates' "$scratch/bad-$variant.log"; then
+            printf 'check_bench: %s tagged run refused for an unnamed reason; log follows\n' "$variant" >&2
+            cat "$scratch/bad-$variant.log" >&2
+            status=1
+        fi
+    done
+    # 6. Leading-zero budgets are decimal, not octal: 08 must not die
+    # in positive_int arithmetic or reach the guest C parse as 08.
+    printf 'check_bench: leading-zero budget must be normalised\n'
+    if ! env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_MS=08 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/host64" \
+        ZINE_BENCH_DIR="$scratch/octal" bash tests/benchmark.sh >"$scratch/octal.log" 2>&1; then
+        printf 'check_bench: leading-zero budget run was refused; log follows\n' >&2
+        cat "$scratch/octal.log" >&2
         status=1
-    elif ! grep -qF 'INCONCLUSIVE:' "$scratch/zero.log"; then
-        printf 'check_bench: zero-rate A/A pair refused but not named INCONCLUSIVE; log follows\n' >&2
-        cat "$scratch/zero.log" >&2
+    elif grep -qF 'value too great for base' "$scratch/octal.log"; then
+        printf 'check_bench: leading-zero budget died as octal; log follows\n' >&2
+        cat "$scratch/octal.log" >&2
         status=1
     fi
     rm -rf "$scratch"
