@@ -756,7 +756,7 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
         const src_len = getBufLenByPtr(src_buf);
         pushSurfaceFrameFrom(src_buf, src_dims.w, src_dims.h, src_len);
     } else {
-        // Blt between offscreen surfaces — just copy pixels, don't present
+        // Blt between offscreen surfaces: copy pixels, do not present.
         const src_buf = getOrAllocSurfaceBuffer(lpDDSrcSurface_raw) orelse return w32.DD_OK;
         const dst_buf = getOrAllocSurfaceBuffer(@intFromPtr(this)) orelse return w32.DD_OK;
         const src_surf: *IDirectDrawSurface = @ptrFromInt(lpDDSrcSurface_raw);

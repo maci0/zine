@@ -424,9 +424,7 @@ pub fn impl_DrawIndexedPrimitive(this: usize, primType: usize, vertexTypeOrFVF: 
     return 0;
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = std.testing;
 const test_helpers = @import("test_helpers.zig");

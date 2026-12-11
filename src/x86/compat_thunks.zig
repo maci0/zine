@@ -262,9 +262,7 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
     uctx.mcontext.gregs[REG.RIP] = @as(usize, ret_addr);
 }
 
-// -----------------------------------------------------------------------
 // callCompat32: call a 32-bit function from 64-bit mode and return
-// -----------------------------------------------------------------------
 
 /// Saved state for returning from compat mode calls. Supports nesting
 /// (e.g. DllMain -> _initterm -> callCompat32 for each init function).

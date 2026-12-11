@@ -256,9 +256,7 @@ pub fn RtlEqualSid(sid1: usize, sid2: usize) callconv(w32cc.WINAPI) i32 {
     return if (equal) 1 else 0;
 }
 
-// =============================================================================
 // x86 CRT intrinsics (_chkstk, _allmul, _alldiv)
-// =============================================================================
 
 pub const stub_chkstk = if (platform.is_x86)
     &chkstk_x86
@@ -432,9 +430,7 @@ pub fn memmove(dest_ptr: usize, src_ptr: usize, count: usize) callconv(w32cc.WIN
     return dest_ptr;
 }
 
-// =============================================================================
 // Tests
-// =============================================================================
 
 test "VerSetConditionMask builds correct mask" {
     const mask1 = VerSetConditionMask(0, 0, 0x01, 3);

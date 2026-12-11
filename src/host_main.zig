@@ -19,9 +19,7 @@ const runtime = @import("runtime.zig");
 const version = @import("version.zig");
 const c = @import("wasmer");
 
-// ---------------------------------------------------------------------------
 // JIT block cache
-// ---------------------------------------------------------------------------
 
 const MaxBlocks = 4096;
 var jit_modules: [MaxBlocks]?*c.wasm_module_t = @splat(null);
@@ -36,9 +34,7 @@ var shared_store: ?*c.wasm_store_t = null;
 // Keep the vec alive for the whole process and delete it at exit.
 var shared_exports: c.wasm_extern_vec_t = undefined;
 
-// ---------------------------------------------------------------------------
 // JIT host functions (called from WASM guest)
-// ---------------------------------------------------------------------------
 
 /// jit_compile(wasm_ptr: i32, wasm_len: i32) -> i32
 /// Reads WASM bytes from guest memory, compiles into a module, instantiates
@@ -161,9 +157,7 @@ fn jitResetBlocks(_: [*c]const c.wasm_val_vec_t, _: [*c]c.wasm_val_vec_t) callco
     return null;
 }
 
-// ---------------------------------------------------------------------------
 // Main
-// ---------------------------------------------------------------------------
 
 fn writeErr(msg: []const u8) void {
     std.debug.print("{s}", .{msg});

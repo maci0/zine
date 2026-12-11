@@ -242,9 +242,7 @@ pub fn reset() void {
     import_filter = @as([FILTER_WORDS]u64, @splat(0));
 }
 
-// -----------------------------------------------------------------------
 // Native thunk dispatch for WASM
-// -----------------------------------------------------------------------
 // On WASM, we can't jump to native function pointers from guest x86 code.
 // Instead, each import gets an INT 0xFE thunk in guest memory. When the
 // thunk fires, dispatchNativeThunk reads args from the guest stack and
@@ -369,9 +367,7 @@ fn dispatchNativeThunk(cpu: *Cpu) void {
     cpu.eip = ret_addr;
 }
 
-// -----------------------------------------------------------------------
 // Comptime native call dispatch — eliminates hand-written N-arg switches
-// -----------------------------------------------------------------------
 
 /// Call a cdecl function at `addr` with 16 u32 args (extras are harmless).
 /// On x86_64, args are zero-extended to usize so native stubs (which take
@@ -435,13 +431,11 @@ fn FnTypeForArity(comptime n: usize) type {
     return @Fn(&param_types, &param_attrs, ret_type, .{ .@"callconv" = cc });
 }
 
-// -----------------------------------------------------------------------
 // Native import registry — maps resolved native addresses to stdcall
 // parameter byte counts.  Used by execute.zig's dispatchNativeCall to
 // adjust guest ESP after calling native stubs.
 //
 // Sorted by addr on first lookup for O(log n) binary search.
-// -----------------------------------------------------------------------
 
 const MAX_IMPORTS = 2048;
 
@@ -594,9 +588,7 @@ pub fn getImportInfo(addr: u32) struct { conv: Convention, param_bytes: u32, cal
     return .{ .conv = .stdcall, .param_bytes = 0, .call_addr = addr };
 }
 
-// -----------------------------------------------------------------------
 // Unresolved Import Name Table
-// -----------------------------------------------------------------------
 // Maps IAT slot addresses to "DLL::FuncName" strings for diagnostics.
 // Populated by loader.zig when patching unresolved imports to not_implemented.
 // Sorted by iat_slot_addr on first lookup for O(log n) binary search.
@@ -720,9 +712,7 @@ pub fn not_implemented_stub() callconv(.c) void {
     std.process.exit(1);
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = std.testing;
 

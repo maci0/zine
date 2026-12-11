@@ -18,9 +18,7 @@ const log = @import("log.zig");
 /// after publication (release store / acquire load keeps it honest).
 pub var enabled: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 
-// -----------------------------------------------------------------------
 // Monotonic elapsed time
-// -----------------------------------------------------------------------
 
 var start_ns_plain: i128 = 0;
 
@@ -51,9 +49,7 @@ fn getElapsedMs() u64 {
     return @intCast(@as(u128, @intCast(delta)) / 1_000_000);
 }
 
-// -----------------------------------------------------------------------
 // 1. EIP Heat Map — 4KB page granularity over the 32-bit address space
-// -----------------------------------------------------------------------
 // Only the bottom 1 GB (pages 0 – 262143) is tracked to keep the array
 // size reasonable (~2 MB).  Guest code typically lives at 0x00400000+.
 const PAGE_SHIFT = 12; // 4 KB pages
@@ -82,9 +78,7 @@ pub inline fn tickEip(eip: u32) void {
     tickEipLocked(eip);
 }
 
-// -----------------------------------------------------------------------
 // 2. Opcode Frequency Table
-// -----------------------------------------------------------------------
 // Callers pass 1-byte opcodes (0x00-0xFF) and 0F-prefixed 2-byte opcodes
 // encoded as 0x0F00-0x0FFF. tickOpcode maps the second range onto table
 // slots 0x100-0x1FF, so only the first 512 entries can ever be non-zero;
@@ -128,9 +122,7 @@ pub inline fn tickInsn(eip: u32, opcode: u16) void {
     tickOpcodeLocked(opcode);
 }
 
-// -----------------------------------------------------------------------
 // 3. Stub / Thunk Call Counter
-// -----------------------------------------------------------------------
 // Sized from the thunk registry: registerThunkName() receives every ID
 // thunks.zig hands out, so both tables must cover the same range.
 const MAX_THUNKS = runtime.MAX_THUNKS;
@@ -161,9 +153,7 @@ pub fn registerThunkName(thunk_id: u32, name: []const u8) void {
     }
 }
 
-// -----------------------------------------------------------------------
 // Report
-// -----------------------------------------------------------------------
 
 const TOP_N = 20;
 
@@ -307,9 +297,7 @@ pub fn reset() void {
     start_ns_plain = 0;
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 test "profiler: tick and dump" {
     // Reset global state for a clean test — avoids contamination from

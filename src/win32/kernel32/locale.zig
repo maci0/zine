@@ -1328,9 +1328,7 @@ pub fn lstrcmpiW(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) i32 
     return lstrcmpWImpl(lpString1, lpString2, true);
 }
 
-// -------------------------------------------------------------------------
 // Tests
-// -------------------------------------------------------------------------
 
 const testing = std.testing;
 

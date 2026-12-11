@@ -226,9 +226,7 @@ const WinSockAddrIn = extern struct {
     sin_zero: [8]u8,
 };
 
-// ============================================================
 // Helpers: convert between native fd and guest SOCKET handle
-// ============================================================
 
 /// On native, SOCKET values are the raw posix fd cast to usize.
 inline fn socketToFd(s: usize) if (platform.is_native) PosixCompat.socket_t else void {
@@ -793,9 +791,7 @@ pub fn ntohs(netshort: u16) callconv(w32cc.WINAPI) u16 {
     return @byteSwap(netshort);
 }
 
-// ============================================================
 // Address conversion (manual parsing to avoid std.net on WASI)
-// ============================================================
 
 /// Parse a dotted-decimal IPv4 address string into 4 octets.
 /// Returns null if the string is not a valid IPv4 address.
@@ -876,9 +872,7 @@ pub fn inet_ntoa(in_addr: u32) callconv(w32cc.WINAPI) [*:0]const u8 {
     return @ptrCast(&inet_ntoa_buf);
 }
 
-// ============================================================
 // DNS / hostname resolution
-// ============================================================
 
 // Static hostent buffer for gethostbyname/gethostbyaddr.
 // Win32 hostent layout (32-bit pointers):
@@ -1039,9 +1033,7 @@ pub fn gethostname(name: usize, namelen: i32) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
-// ============================================================
 // Helpers
-// ============================================================
 
 /// Translate Win32 socket option names to Linux equivalents.
 /// Win32 SOL_SOCKET-level option values differ from Linux x86.
@@ -1063,9 +1055,7 @@ fn translateSockOpt(level: u32, optname: i32) u32 {
     return @bitCast(optname);
 }
 
-// -------------------------------------------------------------------------
 // Tests
-// -------------------------------------------------------------------------
 
 const testing = std.testing;
 

@@ -28,7 +28,6 @@ pub const OpSize = enum {
     word,
     dword,
 
-    /// Return the number of bits for this operand size.
     pub fn bits(self: OpSize) u6 {
         return switch (self) {
             .byte => 8,
@@ -37,7 +36,6 @@ pub const OpSize = enum {
         };
     }
 
-    /// Return a bitmask for this operand size.
     pub fn mask(self: OpSize) u32 {
         return switch (self) {
             .byte => 0xFF,
@@ -46,7 +44,6 @@ pub const OpSize = enum {
         };
     }
 
-    /// Return the sign bit for this operand size.
     pub fn signBit(self: OpSize) u32 {
         return switch (self) {
             .byte => 0x80,
@@ -71,7 +68,7 @@ pub const LazyFlags = struct {
     /// means "derive CF from op and the operands".
     cf_forced: ?bool = null,
 
-    // When op == .none, these hold the raw EFLAGS bits
+    // Holds the raw EFLAGS bits when op == .none.
     raw_flags: u32 = EFLAGS_DEFAULT, // IF set, reserved bit 1 set
 
     /// Direction Flag stored separately — DF is orthogonal to ALU flag
@@ -79,19 +76,16 @@ pub const LazyFlags = struct {
     /// avoids materializing all flags just to read DF in string operations.
     df: bool = false,
 
-    /// Return the Zero Flag (ZF).
     pub fn getZF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_ZF) != 0;
         return (self.result & self.size.mask()) == 0;
     }
 
-    /// Return the Sign Flag (SF).
     pub fn getSF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_SF) != 0;
         return (self.result & self.size.signBit()) != 0;
     }
 
-    /// Return the Carry Flag (CF).
     pub fn getCF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_CF) != 0;
         if (self.cf_forced) |cf| return cf;
@@ -124,7 +118,6 @@ pub const LazyFlags = struct {
         };
     }
 
-    /// Return the Overflow Flag (OF).
     pub fn getOF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_OF) != 0;
         const sb = self.size.signBit();
@@ -153,7 +146,7 @@ pub const LazyFlags = struct {
         };
     }
 
-    /// Return the Parity Flag (PF) — set if low byte of result has even number of set bits.
+    /// PF: set when the low byte of the result has an even number of set bits.
     pub fn getPF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_PF) != 0;
         const low_byte: u8 = @truncate(self.result);
@@ -164,7 +157,7 @@ pub const LazyFlags = struct {
         return self.df;
     }
 
-    /// Return the Auxiliary Carry Flag (AF) (BCD half-carry from bit 3 to bit 4).
+    /// AF: BCD half-carry from bit 3 to bit 4.
     pub fn getAF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_AF) != 0;
         return switch (self.op) {
@@ -175,8 +168,7 @@ pub const LazyFlags = struct {
         };
     }
 
-    /// Evaluate a condition code (used by Jcc, SETcc, CMOVcc).
-    /// `cc` is the low 4 bits of the opcode (0x0-0xF).
+    /// Evaluate a condition code (Jcc, SETcc, CMOVcc). `cc` is the low 4 bits of the opcode.
     pub fn evaluateCC(self: *const LazyFlags, cc: u4) bool {
         return switch (cc) {
             0x0 => self.getOF(), // O
@@ -198,7 +190,7 @@ pub const LazyFlags = struct {
         };
     }
 
-    /// Materialize full EFLAGS value (for PUSHFD, LAHF, etc.).
+    /// Full EFLAGS value (PUSHFD, LAHF).
     pub fn toEflags(self: *const LazyFlags) u32 {
         if (self.op == .none) {
             // DF is stored separately — merge it into the raw flags.
@@ -224,7 +216,7 @@ pub const LazyFlags = struct {
         return flags;
     }
 
-    /// Restore flags from a raw EFLAGS value (for POPFD, SAHF, etc.).
+    /// Restore flags from a raw EFLAGS value (POPFD, SAHF).
     pub fn fromEflags(self: *LazyFlags, eflags: u32) void {
         self.op = .none;
         self.raw_flags = eflags | FLAG_RESERVED; // Ensure reserved bit 1 is always set
@@ -267,7 +259,6 @@ pub const LazyFlags = struct {
         self.cf_forced = cf;
     }
 
-    /// Clear a single flag bit.
     pub inline fn clearFlag(self: *LazyFlags, comptime flag: u32) void {
         // DF is stored separately — avoid full materialization for CLD.
         if (comptime flag == FLAG_DF) {
@@ -279,7 +270,6 @@ pub const LazyFlags = struct {
         self.fromEflags(ef);
     }
 
-    /// Set a single flag bit.
     pub inline fn setFlag(self: *LazyFlags, comptime flag: u32) void {
         // DF is stored separately — avoid full materialization for STD.
         if (comptime flag == FLAG_DF) {
@@ -291,7 +281,6 @@ pub const LazyFlags = struct {
         self.fromEflags(ef);
     }
 
-    /// Toggle a single flag bit.
     pub inline fn toggleFlag(self: *LazyFlags, comptime flag: u32) void {
         // DF is stored separately — avoid full materialization.
         if (comptime flag == FLAG_DF) {
@@ -304,31 +293,21 @@ pub const LazyFlags = struct {
     }
 };
 
-/// Reserved bit 1 (always set in EFLAGS).
+/// Reserved bit 1, always set in EFLAGS.
 pub const FLAG_RESERVED: u32 = 1 << 1;
 /// Default EFLAGS value: reserved bit 1 + IF (interrupt enable).
 pub const EFLAGS_DEFAULT: u32 = FLAG_RESERVED | (1 << 9);
 
-/// Carry Flag (CF) bit position.
 pub const FLAG_CF: u32 = 1 << 0;
-/// Parity Flag (PF) bit position.
 pub const FLAG_PF: u32 = 1 << 2;
-/// Auxiliary Carry Flag (AF) bit position.
 pub const FLAG_AF: u32 = 1 << 4;
-/// Zero Flag (ZF) bit position.
 pub const FLAG_ZF: u32 = 1 << 6;
-/// Sign Flag (SF) bit position.
 pub const FLAG_SF: u32 = 1 << 7;
-/// Interrupt Enable Flag (IF) bit position.
 pub const FLAG_IF: u32 = 1 << 9;
-/// Direction Flag (DF) bit position.
 pub const FLAG_DF: u32 = 1 << 10;
-/// Overflow Flag (OF) bit position.
 pub const FLAG_OF: u32 = 1 << 11;
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = @import("std").testing;
 

@@ -259,9 +259,7 @@ pub const Cpu = struct {
     }
 };
 
-// -----------------------------------------------------------------------
 // Helpers for Zig integer casting (avoids @-litter in decoder/execute code)
-// -----------------------------------------------------------------------
 
 /// Sign-extend an 8-bit value to 32 bits.
 pub inline fn signExtend8to32(val: u8) u32 {
@@ -278,9 +276,7 @@ pub inline fn signExtend8to16(val: u8) u16 {
     return @bitCast(@as(i16, @as(i8, @bitCast(val))));
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = @import("std").testing;
 

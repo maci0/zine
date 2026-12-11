@@ -231,9 +231,7 @@ pub fn stub_GetQueueStatus(flags: u32) callconv(w32cc.WINAPI) u32 {
     return 0;
 }
 
-// -------------------------------------------------------------------------
 // Keyboard / cursor / input
-// -------------------------------------------------------------------------
 
 pub fn stub_MessageBeep(uType: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: MessageBeep(type=0x{X})\n", .{uType});

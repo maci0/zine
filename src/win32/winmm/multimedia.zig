@@ -416,7 +416,7 @@ fn mmTimerThread(ctx: MmTimerCtx) void {
                     );
                 }
             } else {
-                // Other architectures: just call without FS setup
+                // Other architectures: call without FS setup.
                 if (trace.enable_tracing) trace.print("WINMM: firing TimeProc callback 0x{x} (timer {d})\n", .{ round.callback, round.id });
                 const cb = @as(*const fn (u32, u32, usize, usize, usize) callconv(w32cc.WINAPI) void, @ptrFromInt(round.callback));
                 cb(round.id, 0, round.user_data, 0, 0);
@@ -502,7 +502,7 @@ pub fn timeSetEvent(uDelay: u32, _: u32, fptc: usize, dwUser: usize, fuEvent: u3
             return 0;
         };
     } else {
-        // On WASM, just mark as pending — we can't spawn threads
+        // On WASM, mark as pending: threads cannot spawn.
         mm_timers[idx].pending_fire = true;
     }
 

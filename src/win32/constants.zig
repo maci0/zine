@@ -27,9 +27,7 @@ pub const DDPF_RGB: u32 = 0x00000040;
 /// DDSCAPS dwCaps: Offscreen plain surface.
 pub const DDSCAPS_OFFSCREENPLAIN: u32 = 0x00000040;
 
-// ============================================================
 // DirectDraw Struct Definitions (32-bit layout)
-// ============================================================
 
 /// DDCOLORKEY — 8 bytes.
 pub const DDCOLORKEY = extern struct {
@@ -74,9 +72,7 @@ pub const DDSURFACEDESC = extern struct {
     ddsCaps: DDSCAPS = .{},
 };
 
-// ============================================================
 // DirectSound
-// ============================================================
 
 /// DSBUFFERDESC dwFlags: Buffer is the primary buffer.
 pub const DSBCAPS_PRIMARYBUFFER: u32 = 0x00000001;
@@ -96,9 +92,7 @@ pub const DSBVOLUME_MIN: i32 = -10000;
 /// IDirectSoundBuffer::SetVolume range maximum.
 pub const DSBVOLUME_MAX: i32 = 0;
 
-// ============================================================
 // DirectSound Struct Definitions (32-bit layout)
-// ============================================================
 
 /// WAVEFORMATEX — 18 bytes.
 pub const WAVEFORMATEX = extern struct {
@@ -120,9 +114,7 @@ pub const DSBUFFERDESC = extern struct {
     lpwfxFormat: u32 = 0, // 32-bit pointer in guest memory
 };
 
-// ============================================================
 // Direct3D 8
-// ============================================================
 
 /// Direct3D 8: Operation successful.
 pub const D3D_OK: i32 = 0;
@@ -137,9 +129,7 @@ pub const D3DFMT_X8R8G8B8: u32 = 22;
 /// D3DDEVTYPE: HAL device type.
 pub const D3DDEVTYPE_HAL: u32 = 1;
 
-// ============================================================
 // Direct3D 8 Struct Definitions (32-bit layout)
-// ============================================================
 
 /// D3DDISPLAYMODE — 16 bytes.
 pub const D3DDISPLAYMODE = extern struct {
@@ -182,9 +172,7 @@ pub const D3DLOCKED_RECT = extern struct {
     pBits: u32 = 0, // 32-bit pointer in guest memory
 };
 
-// ============================================================
 // Window Messages (WM_*)
-// ============================================================
 
 /// Window destroyed.
 pub const WM_DESTROY: u32 = 0x0002;
@@ -257,9 +245,7 @@ pub const WA_ACTIVE: usize = 1;
 /// Window restored.
 pub const SIZE_RESTORED: usize = 0;
 
-// ============================================================
 // Window Styles
-// ============================================================
 
 /// Child window.
 pub const WS_CHILD: u32 = 0x40000000;
@@ -272,9 +258,7 @@ pub const ES_MULTILINE: u32 = 0x0004;
 /// Use default window position.
 pub const CW_USEDEFAULT: i32 = @bitCast(@as(u32, 0x80000000));
 
-// ============================================================
 // GetWindowLong / SetWindowLong indices
-// ============================================================
 
 /// Offset to the window procedure.
 pub const GWL_WNDPROC: i32 = -4;
@@ -291,25 +275,19 @@ pub const GWL_STYLE: i32 = -16;
 /// Offset to the extended window style.
 pub const GWL_EXSTYLE: i32 = -20;
 
-// ============================================================
 // SetWindowPos flags
-// ============================================================
 
 /// Do not resize the window.
 pub const SWP_NOSIZE: u32 = 0x0001;
 
-// ============================================================
 // SystemParametersInfo actions
-// ============================================================
 
 /// Retrieve non-client metrics.
 pub const SPI_GETNONCLIENTMETRICS: u32 = 0x0029;
 /// Retrieve the work area of the primary monitor.
 pub const SPI_GETWORKAREA: u32 = 0x0030;
 
-// ============================================================
 // GDI Device Caps indices
-// ============================================================
 
 /// Device technology.
 pub const TECHNOLOGY: i32 = 2;
@@ -334,16 +312,12 @@ pub const DESKTOPVERTRES: i32 = 117;
 /// Horizontal resolution of the desktop.
 pub const DESKTOPHORZRES: i32 = 118;
 
-// ============================================================
 // Common Dialog flags (OPENFILENAME)
-// ============================================================
 
 /// Enable hook function.
 pub const OFN_ENABLEHOOK: u32 = 0x00000020;
 
-// ============================================================
 // User32 Struct Definitions (32-bit layout)
-// ============================================================
 
 /// WNDCLASSA — 40 bytes.
 pub const WNDCLASSA = extern struct {
@@ -396,9 +370,7 @@ pub const NONCLIENTMETRICSA = extern struct {
     lfMessageFont: LOGFONTA = .{},
 };
 
-// ============================================================
 // GDI32 Struct Definitions (32-bit layout)
-// ============================================================
 
 /// TEXTMETRICA — 56 bytes.
 pub const TEXTMETRICA = extern struct {
@@ -431,9 +403,7 @@ pub const SIZE = extern struct {
     cy: i32 = 0,
 };
 
-// ============================================================
 // Common Dialog Struct Definitions (32-bit layout)
-// ============================================================
 
 /// OPENFILENAMEA — 76 bytes (Win2K 32-bit).
 pub const OPENFILENAMEA = extern struct {
@@ -459,9 +429,7 @@ pub const OPENFILENAMEA = extern struct {
     lpTemplateName: u32 = 0,
 };
 
-// ============================================================
 // Additional Structs
-// ============================================================
 
 /// POINT — 8 bytes.
 pub const POINT = extern struct {
@@ -538,9 +506,7 @@ pub const WSADATA = extern struct {
     lpVendorInfo: u32 = 0, // 32-bit pointer
 };
 
-// ============================================================
 // Kernel32 Structs
-// ============================================================
 
 /// FILETIME — 8 bytes.
 pub const FILETIME = extern struct {
@@ -670,9 +636,7 @@ pub const DM_PELSHEIGHT: u32 = 0x00100000;
 /// DEVMODE field flag: dmDisplayFrequency is valid.
 pub const DM_DISPLAYFREQUENCY: u32 = 0x00400000;
 
-// ============================================================
 // GDI32 Structs
-// ============================================================
 
 /// BITMAPINFOHEADER — 40 bytes.
 pub const BITMAPINFOHEADER = extern struct {
@@ -689,9 +653,7 @@ pub const BITMAPINFOHEADER = extern struct {
     biClrImportant: u32 = 0,
 };
 
-// ============================================================
 // File I/O Constants
-// ============================================================
 
 /// Invalid handle value.
 pub const INVALID_HANDLE_VALUE: usize = 0xFFFFFFFF;
@@ -749,9 +711,7 @@ pub const WIN32_FIND_DATAA = extern struct {
     cAlternateFileName: [14]u8 = @as([14]u8, @splat(0)),
 };
 
-// ============================================================
 // NTDLL Structs
-// ============================================================
 
 /// SYSTEM_BASIC_INFORMATION — 44 bytes.
 pub const SYSTEM_BASIC_INFORMATION = extern struct {

@@ -990,9 +990,7 @@ pub fn stdio_common_vfscanf(_options: u64, _stream: usize, _fmt: usize, _locale:
     return 0;
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = std.testing;
 

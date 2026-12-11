@@ -2329,7 +2329,7 @@ pub fn stub_SetStdHandle(nStdHandle: u32, hHandle: usize) callconv(w32cc.WINAPI)
 /// Sets the number of handles that a process can use.
 /// Implementation status: Stub (returns requested number)
 pub fn SetHandleCount(uNumber: u32) callconv(w32cc.WINAPI) u32 {
-    // Legacy API — just return the requested number
+    // Legacy API: return the requested number.
     return uNumber;
 }
 
@@ -2386,9 +2386,7 @@ pub fn stub_OpenFile(lpFileName: usize, lpReOpenBuff: usize, uStyle: u32) callco
     return -1; // HFILE_ERROR
 }
 
-// -------------------------------------------------------------------------
 // Tests
-// -------------------------------------------------------------------------
 
 test "pipe and dup set close-on-exec so children do not inherit guest fds" {
     if (comptime !platform.is_native) return error.SkipZigTest;

@@ -778,9 +778,7 @@ pub fn moveFileWin32(old_win: []const u8, new_win: []const u8, replace: bool) Mo
     return .failed;
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = @import("std").testing;
 

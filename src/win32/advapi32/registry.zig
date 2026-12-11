@@ -184,9 +184,7 @@ pub fn RegOpenKeyExA(hKey: usize, lpSubKey: usize, ulOptions: u32, samDesired: u
     return 2; // ERROR_FILE_NOT_FOUND
 }
 
-// ---------------------------------------------------------------------------
 // Handle → key path mapping (for TOML config lookups)
-// ---------------------------------------------------------------------------
 
 const MAX_HANDLES = 256;
 const HandleEntry = struct { handle: u32 = 0, path: [512]u8 = undefined, len: u16 = 0 };

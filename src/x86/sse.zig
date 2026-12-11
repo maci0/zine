@@ -19,16 +19,12 @@ const Instruction = decoder.Instruction;
 const OpKind = decoder.OpKind;
 const Segment = cpu_mod.Segment;
 
-// -----------------------------------------------------------------------
 // Address computation (uses flat mem_* fields from Instruction)
-// -----------------------------------------------------------------------
 
 /// execute.zig dispatches here, so the address formula lives there and both
 /// modules resolve a memory operand the same way.
 
-// -----------------------------------------------------------------------
 // Source operand readers
-// -----------------------------------------------------------------------
 
 fn readXmm128(cpu: *const Cpu, insn: *const Instruction, op_idx: u1) u128 {
     const kind = if (op_idx == 0) insn.op0_kind else insn.op1_kind;
@@ -103,9 +99,7 @@ fn isMem(insn: *const Instruction, op_idx: u1) bool {
     return (if (op_idx == 0) insn.op0_kind else insn.op1_kind) == .mem;
 }
 
-// -----------------------------------------------------------------------
 // Prefix helpers
-// -----------------------------------------------------------------------
 
 const SsePrefix = enum { none, p66, pF3, pF2 };
 
@@ -116,9 +110,7 @@ fn getPrefix(insn: *const Instruction) SsePrefix {
     return .none;
 }
 
-// -----------------------------------------------------------------------
 // Float comparison helpers
-// -----------------------------------------------------------------------
 
 fn cmpFloat(comptime T: type, a: T, b: T, pred: u3) bool {
     return switch (pred) {
@@ -147,9 +139,7 @@ fn ucomiFlags(comptime T: type, a: T, b: T) u32 {
     return ef;
 }
 
-// -----------------------------------------------------------------------
 // Main dispatch
-// -----------------------------------------------------------------------
 
 pub fn execute(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
     _ = eip;
@@ -204,7 +194,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             } else if (pfx == .p66) { // MOVLPD xmm, m64
                 const lo = readXmm64(cpu, insn, 1);
                 cpu.xmm[dst] = (cpu.xmm[dst] & (@as(u128, 0xFFFFFFFFFFFFFFFF) << 64)) | lo;
-            } else { // MOVSLDUP/MOVDDUP — just move
+            } else { // MOVSLDUP/MOVDDUP: copy
                 cpu.xmm[dst] = readXmm128(cpu, insn, 1);
             }
         },
@@ -643,9 +633,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
     }
 }
 
-// -----------------------------------------------------------------------
 // Float helpers
-// -----------------------------------------------------------------------
 
 /// SSE float→i32 conversion with hardware semantics: convert per the given
 /// rounding mode (MXCSR RC bits 13-14, same encoding as x87); NaN and
@@ -869,9 +857,7 @@ fn execCmpFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
     }
 }
 
-// -----------------------------------------------------------------------
 // Bitwise 128-bit ops
-// -----------------------------------------------------------------------
 
 const BitwiseOp = enum { @"and", @"or", xor, andn };
 
@@ -899,9 +885,7 @@ fn execBitwise128(cpu: *Cpu, insn: *const Instruction, op: BitwiseOp) void {
     }
 }
 
-// -----------------------------------------------------------------------
 // Integer SIMD binary operations
-// -----------------------------------------------------------------------
 
 const IntOp = enum { add, sub, mullo, mulhi, mulhu, adds, subs, addus, subus, minu, maxu, mins, maxs, avg };
 
@@ -961,9 +945,7 @@ fn intBinOp(comptime total: comptime_int, comptime elem: comptime_int, a_bytes: 
     return result;
 }
 
-// -----------------------------------------------------------------------
 // Integer compare
-// -----------------------------------------------------------------------
 
 const CmpKind = enum { eq, gt };
 
@@ -997,9 +979,7 @@ fn intCmpOp(comptime total: comptime_int, comptime elem: comptime_int, a_bytes: 
     return result;
 }
 
-// -----------------------------------------------------------------------
 // Pack operations
-// -----------------------------------------------------------------------
 
 const PackWidth = enum { wb, dw };
 
@@ -1057,9 +1037,7 @@ fn execPackUS(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
     }
 }
 
-// -----------------------------------------------------------------------
 // Unpack/Interleave
-// -----------------------------------------------------------------------
 
 fn execPunpckl(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, comptime elem: comptime_int) void {
     const dst = getRegIdx(insn, 0);
@@ -1099,9 +1077,7 @@ fn interleave(comptime total: comptime_int, comptime elem: comptime_int, a: [tot
     return result;
 }
 
-// -----------------------------------------------------------------------
 // Shift operations
-// -----------------------------------------------------------------------
 
 const ShiftKind = enum { sll, srl, sra };
 
@@ -1166,9 +1142,7 @@ fn shiftImpl(comptime total: comptime_int, comptime elem: comptime_int, data: [t
     return result;
 }
 
-// -----------------------------------------------------------------------
 // Special integer ops
-// -----------------------------------------------------------------------
 
 fn execPmuludq(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
     const dst = getRegIdx(insn, 0);
@@ -1255,9 +1229,7 @@ fn execPsadbw(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
     }
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = std.testing;
 

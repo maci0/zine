@@ -966,9 +966,7 @@ pub fn fwprintf(f: ?*anyopaque, format_ptr: usize) callconv(.c) i32 {
     return -1;
 }
 
-// -------------------------------------------------------------------------
 // Tests
-// -------------------------------------------------------------------------
 
 test "fclose recycles FILE structs across fopen cycles" {
     const saved_handles = file_handles;

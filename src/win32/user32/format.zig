@@ -77,7 +77,7 @@ pub fn DrawTextA(hdc: usize, lpchText: usize, cchText: i32, lprc: usize, fmt: u3
 
     if (lprc != 0) {
         if (fmt & DT_CALCRECT != 0) {
-            // Just update the rect with computed dimensions
+            // Update the rect with computed dimensions.
             const bottom_ptr = @as(*i32, @ptrFromInt(lprc + 12));
             const top_val = @as(*const i32, @ptrFromInt(lprc + 4)).*;
             bottom_ptr.* = top_val + text_height;

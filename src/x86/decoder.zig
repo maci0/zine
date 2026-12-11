@@ -96,7 +96,6 @@ pub fn decode(bytes: []const u8) Instruction {
     var insn = Instruction{};
     var pos: usize = 0;
 
-    // --- Phase 1: Prefixes ---
     // A prefix that would push the instruction past `max_insn_len` is the
     // opcode instead: a guest can place an arbitrary run of 0x66 bytes in a
     // section, and consuming all of them overflows the `u8` length.
@@ -126,7 +125,6 @@ pub fn decode(bytes: []const u8) Instruction {
     // Effective operand size
     insn.op_size = if (insn.operand_size_override) .word else .dword;
 
-    // --- Phase 2: Opcode ---
     var opcode_byte = bytes[pos];
     pos += 1;
 
@@ -143,7 +141,6 @@ pub fn decode(bytes: []const u8) Instruction {
         insn.opcode = opcode_byte;
     }
 
-    // --- Phase 3: Decode based on opcode ---
     // Many opcodes require ModR/M; decode it when needed.
     switch (insn.opcode) {
         // NOP
@@ -1041,9 +1038,7 @@ pub fn decode(bytes: []const u8) Instruction {
     return insn;
 }
 
-// -----------------------------------------------------------------------
 // Internal helpers
-// -----------------------------------------------------------------------
 
 /// Direction for ModRM decoding: which operand is reg, which is r/m.
 const ModRMDir = enum {
@@ -1302,9 +1297,7 @@ fn readMoffs(bytes: []const u8, start_pos: usize, insn: *Instruction) usize {
     return pos;
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = @import("std").testing;
 

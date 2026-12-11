@@ -31,9 +31,7 @@ pub fn InterlockedDecrement(lpAddend: *i32) callconv(w32cc.WINAPI) i32 {
     return @atomicRmw(i32, lpAddend, .Sub, 1, .seq_cst) - 1;
 }
 
-// -----------------------------------------------------------------------
 // Critical Sections
-// -----------------------------------------------------------------------
 // Win32 CRITICAL_SECTIONs are RECURSIVE — the same thread can enter
 // multiple times without deadlocking. We track owner thread + recursion count.
 
@@ -151,9 +149,7 @@ pub fn DeleteCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) vo
     }
 }
 
-// -----------------------------------------------------------------------
 // Kernel Object Registry
-// -----------------------------------------------------------------------
 // Unified handle table for Events, Mutexes, and Semaphores.
 // WaitForSingleObject/WaitForMultipleObjects dispatch on object type.
 
@@ -398,9 +394,7 @@ fn openNamed(obj_type: KernelObjectType, name: []const u8) ?*KernelObject {
     return ko;
 }
 
-// -----------------------------------------------------------------------
 // Events
-// -----------------------------------------------------------------------
 
 /// CreateEventA: Creates or opens a named or unnamed event object.
 /// A second create of a live name opens the existing event: its manual-
@@ -478,9 +472,7 @@ pub fn OpenEventA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) call
     return 0; // Not found
 }
 
-// -----------------------------------------------------------------------
 // WaitForSingleObject / WaitForMultipleObjects
-// -----------------------------------------------------------------------
 
 /// WAIT_OBJECT_0 = 0, WAIT_TIMEOUT = 258
 /// Implementation status: Partially implemented
@@ -792,9 +784,7 @@ pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMi
     }
 }
 
-// -----------------------------------------------------------------------
 // Thread Local Storage
-// -----------------------------------------------------------------------
 // Per-thread TLS using thread ID as key
 
 var tls_mutex: runtime.Mutex = .{};
@@ -917,9 +907,7 @@ pub fn TlsFree(dwTlsIndex: u32) callconv(w32cc.WINAPI) i32 {
     return 1; // TRUE
 }
 
-// -----------------------------------------------------------------------
 // Mutexes
-// -----------------------------------------------------------------------
 
 /// CreateMutexA: Creates or opens a named or unnamed mutex object.
 /// A second create of a live name opens the existing mutex (including
@@ -981,9 +969,7 @@ pub fn ReleaseMutex(hMutex: usize) callconv(w32cc.WINAPI) i32 {
     return 1; // TRUE = success
 }
 
-// -----------------------------------------------------------------------
 // Semaphores
-// -----------------------------------------------------------------------
 
 /// CreateSemaphoreA: Creates or opens a named or unnamed semaphore object.
 /// A second create of a live name opens the existing semaphore: its count
@@ -1048,9 +1034,7 @@ pub fn ReleaseSemaphore(hSemaphore: usize, lReleaseCount: i32, lpPreviousCount: 
     return 1;
 }
 
-// -----------------------------------------------------------------------
 // DuplicateHandle
-// -----------------------------------------------------------------------
 
 var next_dup_handle: usize = 0xD0000001;
 
@@ -1092,9 +1076,7 @@ pub fn DuplicateHandle(
     return 1; // TRUE = success
 }
 
-// -----------------------------------------------------------------------
 // InterlockedCompareExchange / InterlockedExchange
-// -----------------------------------------------------------------------
 
 /// LONG InterlockedCompareExchange(LONG volatile *Destination, LONG Exchange, LONG Comperand)
 /// Implementation status: Partially implemented
@@ -1111,9 +1093,7 @@ pub fn InterlockedExchange(target: usize, value: i32) callconv(w32cc.WINAPI) i32
     return @atomicRmw(i32, ptr, .Xchg, value, .seq_cst);
 }
 
-// -----------------------------------------------------------------------
 // File Change Notifications (stub)
-// -----------------------------------------------------------------------
 
 var next_change_handle: usize = 0xCE000001;
 
@@ -1133,9 +1113,7 @@ pub fn stub_FindNextChangeNotification(hChangeHandle: usize) callconv(w32cc.WINA
     return 1; // TRUE
 }
 
-// -----------------------------------------------------------------------
 // SList (Interlocked Singly Linked Lists)
-// -----------------------------------------------------------------------
 
 /// Implementation status: Partially implemented
 pub fn InitializeSListHead(ListHead: usize) callconv(w32cc.WINAPI) void {
@@ -1156,9 +1134,7 @@ pub fn InterlockedFlushSList(ListHead: usize) callconv(w32cc.WINAPI) usize {
     return 0; // Empty list
 }
 
-// -----------------------------------------------------------------------
 // Extended Critical Sections
-// -----------------------------------------------------------------------
 
 /// Implementation status: Partially implemented
 pub fn InitializeCriticalSectionEx(lpCriticalSection: usize, dwSpinCount: u32, flags: u32) callconv(w32cc.WINAPI) i32 {
@@ -1174,9 +1150,7 @@ pub fn InitializeCriticalSectionAndSpinCount(lpCriticalSection: usize, dwSpinCou
     return 1; // TRUE = success
 }
 
-// -----------------------------------------------------------------------
 // Pointer Encoding (identity transform in emulation)
-// -----------------------------------------------------------------------
 
 /// Implementation status: Partially implemented
 pub fn EncodePointer(ptr: usize) callconv(w32cc.WINAPI) usize {
@@ -1188,9 +1162,7 @@ pub fn DecodePointer(ptr: usize) callconv(w32cc.WINAPI) usize {
     return ptr; // No decoding needed
 }
 
-// -----------------------------------------------------------------------
 // Fiber Local Storage (FLS)
-// -----------------------------------------------------------------------
 
 var fls_next: u32 = 0;
 const MAX_FLS_SLOTS = 128;
@@ -1207,7 +1179,7 @@ var fls_in_use: [MAX_FLS_SLOTS]bool = @as([MAX_FLS_SLOTS]bool, @splat(false));
 /// and their values alias.
 var fls_mutex: runtime.Mutex = .{};
 
-/// FLS is like TLS but per-fiber. We're single-fiber, so just use simple slots.
+/// FLS is like TLS but per-fiber; single-fiber here, so simple slots suffice.
 /// Implementation status: Partially implemented
 pub fn FlsAlloc(lpCallback: usize) callconv(w32cc.WINAPI) u32 {
     fls_mutex.lock();
@@ -1282,9 +1254,7 @@ test "FlsAlloc recycles slots freed by FlsFree across cycles" {
     }
 }
 
-// -------------------------------------------------------------------------
 // Tests
-// -------------------------------------------------------------------------
 
 test "critical sections serialize recursive access during concurrent registration" {
     const saved_sections = cs_table;

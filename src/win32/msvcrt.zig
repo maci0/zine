@@ -435,7 +435,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ispunct", string.ispunct);
     try environment.addBuiltinExportComptime(m, "isupper", string.isupper);
     try environment.addBuiltinExportComptime(m, "islower", string.islower);
-    try environment.addBuiltinExportComptime(m, "_open", file.sopen); // _open is basically _sopen with 0 shflags
+    try environment.addBuiltinExportComptime(m, "_open", file.sopen); // _open is _sopen with 0 shflags
     try environment.addBuiltinExportComptime(m, "tolower", string.tolower);
     try environment.addBuiltinExportComptime(m, "toupper", string.toupper);
     try environment.addBuiltinExportComptime(m, "iswctype", string.iswctype);
@@ -573,9 +573,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_beginthreadex", process.beginthreadex);
 }
 
-// =============================================================================
 // Faithful implementations — Tier 6: C++ Exception Handling
-// =============================================================================
 
 /// _onexit: register an exit handler. Returns the function pointer on success.
 fn onexit(func: usize) callconv(.c) usize {

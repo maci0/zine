@@ -3,9 +3,7 @@
 const trace = @import("../../trace.zig");
 const w32cc = @import("../calling_convention.zig");
 
-// -------------------------------------------------------------------------
 // User management
-// -------------------------------------------------------------------------
 
 /// Retrieves the name of the user associated with the current thread.
 /// Implementation status: Partially implemented (returns hardcoded "User")
@@ -63,9 +61,7 @@ pub fn stub_ret_true_4(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WI
     return 1;
 }
 
-// -------------------------------------------------------------------------
 // Service Control Manager
-// -------------------------------------------------------------------------
 
 /// Next available handle for Service Control Manager stubs.
 pub var next_sc_handle: usize = 0xFE100001;
@@ -141,9 +137,7 @@ pub fn QueryServiceStatus(hService: usize, lpServiceStatus: usize) callconv(w32c
     return 1; // TRUE
 }
 
-// =============================================================================
 // Tests
-// =============================================================================
 
 test "stub_ret_true_2 always returns TRUE" {
     const std = @import("std");

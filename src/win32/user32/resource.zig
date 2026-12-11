@@ -448,9 +448,7 @@ pub fn LoadBitmapW(hInstance: usize, lpBitmapName: usize) callconv(w32cc.WINAPI)
     return 0xB17B0001; // Dummy bitmap handle
 }
 
-// ---------------------------------------------------------------------------
 // Tests
-// ---------------------------------------------------------------------------
 
 test "a handle that names no mapping resolves to no image" {
     // A guest can pass any hInstance. Only a mapping the registry knows has a

@@ -698,7 +698,7 @@ pub fn findExportInImage(image: []const u8, export_dir_rva: u32, export_dir_size
     // search replaces the linear scan over up to thousands of exports:
     // import resolution resolves every import this way, so a miss cost
     // O(n) string compares each. A table the file left unsorted is
-    // malformed; the walk then simply finds nothing along that path.
+    // malformed; the walk finds nothing along that path.
     var lo: usize = 0;
     var hi: usize = export_dir.NumberOfNames;
     while (lo < hi) {
@@ -734,9 +734,7 @@ pub fn findExportInImage(image: []const u8, export_dir_rva: u32, export_dir_size
     return null;
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = @import("std").testing;
 

@@ -40,9 +40,7 @@ const OpSize = flags_mod.OpSize;
 const FlagOp = flags_mod.FlagOp;
 const Segment = cpu_mod.Segment;
 
-// -----------------------------------------------------------------------
 // Entry point
-// -----------------------------------------------------------------------
 
 /// Registers the interpreter-side handoff callbacks the Win32 stub layer
 /// reaches through `platform/interpreter_handoff.zig` instead of importing
@@ -142,8 +140,8 @@ pub fn step(cpu: *Cpu) void {
 
     executeInsn(cpu, &insn, eip);
 
-    // --- Branch fusion: fuse compare/test + conditional jump ---
-    // After executing an ALU/CMP/TEST instruction that sets flags, peek at
+    // Branch fusion: fuse compare/test + conditional jump. After an
+    // ALU/CMP/TEST instruction that sets flags, peek at
     // the next instruction. If it is a short Jcc (70-7F, 2 bytes) or a
     // near Jcc (0F 80-8F, 6 bytes), execute it inline to avoid a full
     // decode cycle. This is a software analogue of hardware macro-op fusion.
@@ -1548,7 +1546,7 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
         0x1E => cpu.push32(cpu.ds), // PUSH DS
         0x1F => cpu.ds = @truncate(cpu.pop32()), // POP DS
 
-        // --- BCD adjust (stub — just update flags minimally) ---
+        // BCD adjust (stub: update flags minimally).
         0x27, 0x2F, 0x37, 0x3F => {
             // DAA/DAS/AAA/AAS — rarely used, stub as no-op
             log.warn("x86: BCD adjust 0x{X:0>2} stubbed at 0x{X}", .{ insn.opcode, eip });
@@ -1578,7 +1576,7 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             cpu.eax = cpu.pop32();
         },
 
-        // BOUND (0x62) — just skip, no-op in user mode
+        // BOUND (0x62): no-op in user mode.
         0x62 => {},
 
         // INS/OUTS — I/O port opcodes, no-op in emulation
@@ -1690,7 +1688,7 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
                     5 => writeOperand(cpu, insn, 0, val | (@as(u32, 1) << bit)), // BTS
                     6 => writeOperand(cpu, insn, 0, val & ~(@as(u32, 1) << bit)), // BTR
                     7 => writeOperand(cpu, insn, 0, val ^ (@as(u32, 1) << bit)), // BTC
-                    else => {}, // BT (4) — just test, don't modify
+                    else => {}, // BT (4): test only, no writeback.
                 }
             }
         },
@@ -1879,9 +1877,7 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
     }
 }
 
-// -----------------------------------------------------------------------
 // Operand read/write helpers
-// -----------------------------------------------------------------------
 
 /// Write a full-register destination (the ModR/M `reg` field) at the
 /// instruction's destination width: a 66-prefixed form writes only the low
@@ -2020,9 +2016,7 @@ fn setMulOverflow(cpu: *Cpu, overflowed: bool) void {
     cpu.flags.fromEflags(ef);
 }
 
-// -----------------------------------------------------------------------
 // ALU execution
-// -----------------------------------------------------------------------
 
 /// Executes a generic ALU instruction (ADD, OR, ADC, SBB, AND, SUB, XOR, CMP).
 /// Updates flags based on the operation and operand size.
@@ -2588,9 +2582,7 @@ fn execStosElement(cpu: *Cpu, sz: u32) void {
     }
 }
 
-// -----------------------------------------------------------------------
 // Tests
-// -----------------------------------------------------------------------
 
 const testing = std.testing;
 const GuestMemory = cpu_mod.GuestMemory;
