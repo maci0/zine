@@ -361,12 +361,51 @@ pub fn initGuestIob(gmem: anytype, combined_buf: []u8, base_addr: u32, guest_va:
     msvcrt_iob[2]._bufsiz = 2;
 }
 
-/// Set file translation mode.
-/// Implementation status: Stub
-pub fn stub_setmode(fd: i32, mode: i32) callconv(.c) i32 {
+/// _setmode mode bits (MSVC <fcntl.h>): text, binary, and the
+/// no-translation and no-inherit modifiers _setmode accepts.
+const O_BINARY: i32 = 0x8000;
+const O_TEXT: i32 = 0x4000;
+const O_NOINHERIT: i32 = 0x0080;
+
+/// Per-fd translation mode selected by _setmode, keyed by fd (0..63
+/// covers the table fopen uses; fds past it read back as text, the CRT
+/// default). Set only on a successful _setmode: a failed call must not
+/// change what a later _setmode reports as the previous mode.
+var fd_translation_mode: [64]i32 = @as([64]i32, @splat(O_TEXT));
+
+/// Set file translation mode. Returns the previous mode, or -1 with
+/// errno EBADF/EINVAL on failure (MSDN contract).
+/// Implementation status: Partially implemented (mode recorded per fd;
+/// raw host reads/writes are not translated, so CRLF conversion stays
+/// the caller's responsibility on this layer)
+pub fn setmode(fd: i32, mode: i32) callconv(.c) i32 {
+    const state = @import("state.zig");
     if (trace.enable_tracing) trace.print("MSVCRT: _setmode(fd={d}, mode={x})\n", .{ fd, mode });
-    // Stub: always returns 0 (previous mode). Does not change translation mode.
-    return 0;
+    // A descriptor this process never opened has no mode to change:
+    // silently reporting success (previous mode 0) made the guest's
+    // mode check pass on a bad fd, and every later read assumed a
+    // translation that was never established.
+    const fd_valid = (fd >= 0 and fd < 3) or (fd >= 3 and fd < 3 + max_files and file_handles[@intCast(fd - 3)] != null);
+    if (!fd_valid) {
+        state.setErrno(9); // EBADF
+        return -1;
+    }
+    // Only the documented modes are accepted; both bits set is a
+    // contradiction, and any other value names no mode at all.
+    const is_text = (mode & O_TEXT) != 0;
+    const is_binary = (mode & O_BINARY) != 0;
+    if (is_text == is_binary) {
+        state.setErrno(22); // EINVAL
+        return -1;
+    }
+    if ((mode & ~(O_BINARY | O_TEXT | O_NOINHERIT)) != 0) {
+        state.setErrno(22); // EINVAL
+        return -1;
+    }
+    const slot: usize = if (fd >= 0 and fd < 64) @intCast(fd) else 63;
+    const prev = fd_translation_mode[slot];
+    fd_translation_mode[slot] = mode;
+    return prev;
 }
 
 // Stack buffers, not statics: two guest threads opening files at once
@@ -1143,4 +1182,27 @@ test "fopen x mode refuses a rerun and preserves the first file" {
     const name2 = try std.mem.printSentinel(&path2, "{s}/{s}", .{ dir_buf[0..dir_len], fresh_name }, 0);
     const f2 = fopen(@intFromPtr(name2.ptr), @intFromPtr(&mode_buf)) orelse return error.TestUnexpectedResult;
     defer _ = fclose(f2);
+}
+
+test "_setmode records the mode, returns the previous, and rejects bad input" {
+    const state = @import("state.zig");
+    // fd 1 (stdout) always exists; its default mode is text.
+    try std.testing.expectEqual(@as(i32, O_TEXT), setmode(1, O_BINARY));
+    try std.testing.expectEqual(@as(i32, O_BINARY), setmode(1, O_TEXT | O_NOINHERIT));
+    try std.testing.expectEqual(@as(i32, O_TEXT | O_NOINHERIT), setmode(1, O_TEXT));
+
+    // Bad fd: -1/EBADF, and the stored mode is unchanged.
+    try std.testing.expectEqual(@as(i32, -1), setmode(-1, O_BINARY));
+    try std.testing.expectEqual(@as(i32, 9), state.getErrno());
+    try std.testing.expectEqual(@as(i32, -1), setmode(9999, O_BINARY));
+    try std.testing.expectEqual(@as(i32, 9), state.getErrno());
+
+    // Both/neither mode bits, and unknown bits: -1/EINVAL, mode unchanged.
+    try std.testing.expectEqual(@as(i32, -1), setmode(1, O_TEXT | O_BINARY));
+    try std.testing.expectEqual(@as(i32, 22), state.getErrno());
+    try std.testing.expectEqual(@as(i32, -1), setmode(1, 0));
+    try std.testing.expectEqual(@as(i32, 22), state.getErrno());
+    try std.testing.expectEqual(@as(i32, -1), setmode(1, O_BINARY | 0x0001));
+    try std.testing.expectEqual(@as(i32, 22), state.getErrno());
+    try std.testing.expectEqual(@as(i32, O_TEXT), setmode(1, O_BINARY));
 }

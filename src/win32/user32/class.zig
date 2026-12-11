@@ -255,11 +255,71 @@ pub fn stub_UnregisterClassA(lpClassName: usize, hInstance: usize) callconv(w32c
     return 0;
 }
 
-pub fn stub_SetClassLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w32cc.WINAPI) u32 {
-    _ = hWnd;
-    _ = nIndex;
-    _ = dwNewLong;
-    return 0;
+/// GCL_HMENU (-8): offset of the menu handle in WNDCLASS.
+const GCL_HMENU: i32 = -8;
+/// GCL_HBRBACKGROUND (-10): offset of the background brush in WNDCLASS.
+const GCL_HBRBACKGROUND: i32 = -10;
+/// GCL_HICON (-14): offset of the icon handle in WNDCLASS.
+const GCL_HICON: i32 = -14;
+/// GCL_STYLE (-16): WNDCLASS style field.
+const GCL_STYLE: i32 = -16;
+/// GCL_WNDPROC (-24): offset of the window procedure in WNDCLASS.
+const GCL_WNDPROC: i32 = -24;
+/// GCL_CBCLSEXTRA (-20): offset of cbClsExtra in WNDCLASS.
+const GCL_CBCLSEXTRA: i32 = -20;
+/// GCL_CBWNDEXTRA (-18): offset of cbWndExtra in WNDCLASS.
+const GCL_CBWNDEXTRA: i32 = -18;
+/// GCL_HMODULE (-2): offset of the instance handle in WNDCLASS.
+const GCL_HMODULE: i32 = -2;
+
+/// Reads one class field already tracked host-side for GetClassLong:
+/// the registered WndProc (per-window proc, else the global class proc),
+/// the background brush, and the module handle. Returns null for
+/// indices this layer does not track, so the caller falls through to
+/// the per-window SetClassLong store instead of fabricating 0.
+fn trackedClassLong(hWnd: usize, nIndex: i32) ?u32 {
+    return switch (nIndex) {
+        GCL_WNDPROC => blk: {
+            if (user32.getWndProc(hWnd)) |p| break :blk @truncate(p);
+            if (user32.getGlobalWndproc()) |proc| break :blk @truncate(@intFromPtr(proc));
+            break :blk 0;
+        },
+        GCL_HBRBACKGROUND => user32.getWndclassBgBrush(),
+        GCL_HMODULE => @truncate(@import("../kernel32/state.zig").main_module_handle),
+        else => null,
+    };
+}
+
+/// SetClassLongA/W — stores a value in the window class structure and
+/// returns the previous value.
+/// Implementation status: Partially implemented (tracked fields + per-window store)
+pub fn SetClassLongA(hWnd: usize, nIndex: i32, dwNewLong: u32) callconv(w32cc.WINAPI) u32 {
+    // Previous value: a value stored by an earlier SetClassLong wins;
+    // otherwise the tracked registration field (WndProc/brush/module).
+    const stored_prev = user32.getClassLong(hWnd, nIndex);
+    const prev: u32 = stored_prev orelse trackedClassLong(hWnd, nIndex) orelse 0;
+    if (user32.setClassLong(hWnd, nIndex, dwNewLong) == null) {
+        // Unstorable index (outside [-32,32)): fail rather than drop.
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
+        if (trace.enable_tracing) trace.print("USER32: SetClassLongA(hwnd={x}, index={d}) -> 0 (invalid index)\n", .{ hWnd, nIndex });
+        return 0;
+    }
+    // Keep the tracked fields in sync so dispatch and paint see the new
+    // class values, not just GetClassLong round-trips.
+    switch (nIndex) {
+        GCL_WNDPROC => {
+            if (dwNewLong != 0) {
+                user32.setWndProc(hWnd, dwNewLong);
+                if (hWnd == user32.getGlobalHwnd() or hWnd == 0) {
+                    user32.setGlobalWndproc(@ptrFromInt(dwNewLong));
+                }
+            }
+        },
+        GCL_HBRBACKGROUND => user32.setWndclassBgBrush(dwNewLong),
+        else => {},
+    }
+    if (trace.enable_tracing) trace.print("USER32: SetClassLongA(hwnd={x}, index={d}, val={x}) -> old={x}\n", .{ hWnd, nIndex, dwNewLong, prev });
+    return prev;
 }
 
 /// GetClassNameA — returns the class name for a window handle.
@@ -286,13 +346,15 @@ pub fn GetClassNameW(hWnd: usize, lpString: usize, cchMax: i32) callconv(w32cc.W
     return @intCast(pos);
 }
 
-/// GetClassLongA — returns a value from the WNDCLASS structure.
-/// Implementation status: Stub (returns 0)
+/// GetClassLongA/W — returns a value from the WNDCLASS structure:
+/// a value stored by SetClassLong, else the tracked registration field
+/// (WndProc, background brush, module handle), else 0.
+/// Implementation status: Partially implemented
 pub fn GetClassLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) u32 {
-    _ = hWnd;
-    _ = nIndex;
-    if (trace.enable_tracing) trace.print("USER32: GetClassLongA -> 0\n", .{});
-    return 0;
+    const stored = user32.getClassLong(hWnd, nIndex);
+    const result: u32 = stored orelse trackedClassLong(hWnd, nIndex) orelse 0;
+    if (trace.enable_tracing) trace.print("USER32: GetClassLongA(hwnd={x}, index={d}) -> {x}\n", .{ hWnd, nIndex, result });
+    return result;
 }
 
 /// GetClassInfoA — retrieves information about a window class.
@@ -407,4 +469,53 @@ test "RegisterClassExA duplicate registration fails and keeps the atom" {
     wc.lpszClassName = @as(u32, @truncate(@intFromPtr("OtherExClass".ptr)));
     const other = RegisterClassExA(@intFromPtr(&wc));
     try std.testing.expect(other != 0 and other != first);
+}
+
+test "GetClassLong/SetClassLong round-trip and report the previous value" {
+    const saved_error = kernel32_error.GetLastError();
+    defer kernel32_error.SetLastError(saved_error);
+    const saved_proc = user32.getGlobalWndproc();
+    const saved_brush = user32.getWndclassBgBrush();
+    defer {
+        user32.setGlobalWndproc(saved_proc);
+        user32.setWndclassBgBrush(saved_brush);
+    }
+
+    const hwnd: usize = 0xC1A55;
+    defer user32.removeWindowInfo(hwnd);
+
+    // Untracked index with nothing stored reads 0 (no fabricated field).
+    try std.testing.expectEqual(@as(u32, 0), GetClassLongA(hwnd, GCL_HMENU));
+
+    // Store, then read back; the second store reports the first value.
+    try std.testing.expectEqual(@as(u32, 0), SetClassLongA(hwnd, GCL_HMENU, 0x1234));
+    try std.testing.expectEqual(@as(u32, 0x1234), GetClassLongA(hwnd, GCL_HMENU));
+    try std.testing.expectEqual(@as(u32, 0x1234), SetClassLongA(hwnd, GCL_HMENU, 0x5678));
+    try std.testing.expectEqual(@as(u32, 0x5678), GetClassLongA(hwnd, GCL_HMENU));
+
+    // Per-window: another hwnd does not see this window's store.
+    try std.testing.expectEqual(@as(u32, 0), GetClassLongA(hwnd + 1, GCL_HMENU));
+
+    // Style is a plain stored long (untracked at registration).
+    try std.testing.expectEqual(@as(u32, 0), SetClassLongA(hwnd, GCL_STYLE, 0x8000));
+    try std.testing.expectEqual(@as(u32, 0x8000), GetClassLongA(hwnd, GCL_STYLE));
+
+    // WndProc: previous value is the tracked class proc (0 here), and a
+    // later Get returns the stored proc, which dispatch also sees.
+    try std.testing.expectEqual(@as(u32, 0), SetClassLongA(hwnd, GCL_WNDPROC, 0xBEEF));
+    try std.testing.expectEqual(@as(u32, 0xBEEF), GetClassLongA(hwnd, GCL_WNDPROC));
+    try std.testing.expectEqual(@as(?usize, 0xBEEF), user32.getWndProc(hwnd));
+
+    // Background brush: tracked at registration, SetClassLong updates it.
+    user32.setWndclassBgBrush(0xAAAA);
+    try std.testing.expectEqual(@as(u32, 0xAAAA), GetClassLongA(hwnd + 2, GCL_HBRBACKGROUND));
+    try std.testing.expectEqual(@as(u32, 0xAAAA), SetClassLongA(hwnd, GCL_HBRBACKGROUND, 0xBBBB));
+    try std.testing.expectEqual(@as(u32, 0xBBBB), user32.getWndclassBgBrush());
+    try std.testing.expectEqual(@as(u32, 0xBBBB), GetClassLongA(hwnd, GCL_HBRBACKGROUND));
+
+    // Out-of-range index fails with ERROR_INVALID_PARAMETER, stores nothing.
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(u32, 0), SetClassLongA(hwnd, 999, 1));
+    try std.testing.expectEqual(@as(u32, 87), kernel32_error.GetLastError());
+    try std.testing.expectEqual(@as(u32, 0), GetClassLongA(hwnd, 999));
 }
