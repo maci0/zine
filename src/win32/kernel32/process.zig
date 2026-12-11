@@ -1147,13 +1147,40 @@ pub fn CreateProcessA(
         child_env.put("ZINE_LOG_LEVEL", @tagName(log.min_level)) catch |err| {
             log.warn("CreateProcessA: cannot set ZINE_LOG_LEVEL for child: {}", .{err});
         };
+        // The parent's remaining effective settings propagate the same way
+        // (see the MSVCRT spawner): live globals, never inherited strings a
+        // guest putenv could have forged. Without this the child traces
+        // nothing, binds a different web port, or (WASI) runs against a
+        // different guest root than the parent chose. Child-process env
+        // only; the guest-visible filter above still strips every ZINE_*.
+        const cfg = @import("../../config.zig");
+        const prof = @import("../../profiler.zig");
+        if (trace.enable_tracing) {
+            child_env.put("ZINE_TRACE", "") catch |err| log.warn("CreateProcessA: cannot set ZINE_TRACE for child: {}", .{err});
+        }
+        if (trace.enable_instructions) {
+            child_env.put("ZINE_TRACE_INSN", "") catch |err| log.warn("CreateProcessA: cannot set ZINE_TRACE_INSN for child: {}", .{err});
+        }
+        if (prof.enabled.load(.acquire)) {
+            child_env.put("ZINE_PROFILE", "") catch |err| log.warn("CreateProcessA: cannot set ZINE_PROFILE for child: {}", .{err});
+        }
+        if (cfg.guest.cwd()) |cwd| {
+            child_env.put("ZINE_CWD", cwd) catch |err| log.warn("CreateProcessA: cannot set ZINE_CWD for child: {}", .{err});
+        }
+        // Stack buffers live until the spawn below consumes child_env.
+        var port_buf: [32]u8 = undefined;
+        const web = cfg.web_server;
+        if (!std.mem.eql(u8, web.host(), cfg.default_host) or web.port != cfg.default_port) {
+            child_env.put("ZINE_WEB_HOST", web.host()) catch |err| log.warn("CreateProcessA: cannot set ZINE_WEB_HOST for child: {}", .{err});
+            if (std.fmt.bufPrint(&port_buf, "{d}", .{web.port})) |port_text| {
+                child_env.put("ZINE_WEB_PORT", port_text) catch |err| log.warn("CreateProcessA: cannot set ZINE_WEB_PORT for child: {}", .{err});
+            } else |err| {
+                log.warn("CreateProcessA: cannot format ZINE_WEB_PORT for child: {}", .{err});
+            }
+        }
         // Deterministic-run settings propagate to the child emulator:
         // without them the child replays host time/random while the parent
         // is seeded/virtual, so one seed cannot replay the whole run.
-        // These ride the child process env only; the guest-visible env
-        // filter above still strips every ZINE_* from what the guest reads.
-        const cfg = @import("../../config.zig");
-        // Stack buffers live until the spawn below consumes child_env.
         var seed_buf: [32]u8 = undefined;
         var clock_buf: [32]u8 = undefined;
         var step_buf: [32]u8 = undefined;
@@ -1182,7 +1209,7 @@ pub fn CreateProcessA(
                 log.warn("CreateProcessA: cannot format ZINE_CLOCK_STEP_NS for child: {}", .{err});
             }
         }
-        _ = .{ &seed_buf, &clock_buf, &step_buf };
+        _ = .{ &port_buf, &seed_buf, &clock_buf, &step_buf };
     }
     const child = std.process.spawn(rt_io, .{ .argv = argv_buf[0..argc], .environ_map = &child_env }) catch |err| {
         releaseChildSlot(reserved_slot);
