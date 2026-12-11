@@ -5,6 +5,20 @@
 
 #define DURATION 3
 
+/* Rank tag printed on every result line. The runner
+   (tests/benchmark.sh) refuses a run whose lines do not carry the
+   rank it built with, so a stale or foreign binary cannot pass with
+   four rate-shaped lines of its own. Overridable at build time with
+   -DBENCH_RANK="..."; the default matches the runner. */
+#ifndef BENCH_RANK
+#define BENCH_RANK "rank"
+#endif
+
+/* Guest budget in seconds. ZINE_BENCH_DURATION_MS (ms) in the
+   environment overrides it for smoke runs (the check_bench gate
+   step); unset or unparsable keeps DURATION. */
+static double bench_duration = DURATION;
+
 static clock_t bench_start;
 static void start_timer(void) { bench_start = clock(); }
 static double elapsed_sec(void) { return (double)(clock() - bench_start) / CLOCKS_PER_SEC; }
@@ -20,7 +34,7 @@ static double bench_elapsed;
 static long bench_integer(void) {
     long iters = 0; int a = 13, b = 7, c = 31, d = 0;
     start_timer();
-    while (elapsed_sec() < DURATION) {
+    while (elapsed_sec() < bench_duration) {
         int i; for (i = 0; i < 10000; i++) {
             d=a*b+c; a=d^b; b=(c+a)>>1; c=d-b+17;
             d=a*b+c; a=d^b; b=(c+a)>>1; c=d-b+17;
@@ -36,7 +50,7 @@ static long bench_memory(void) {
     long batch_sink = 0;
     if (!buf) return 0;
     start_timer();
-    while (elapsed_sec() < DURATION) {
+    while (elapsed_sec() < bench_duration) {
         memset(buf,0xAA,1024*1024); memcpy(buf+512*1024,buf,512*1024); iters+=2;
         /* Per-iteration sink into a masked accumulator: without an
            observable use the -O2 loop was deleted whole (buf freed
@@ -57,7 +71,7 @@ static long bench_string(void) {
     long batch_sink = 0;
     a[0] = 0; b[0] = 0;
     start_timer();
-    while (elapsed_sec() < DURATION) {
+    while (elapsed_sec() < bench_duration) {
         int i; for (i=0;i<10000;i++) {
             strcpy(a,"The quick brown fox jumps over the lazy dog 0123456789");
             strcat(a," ABCDEFGHIJKLMNOPQRSTUVWXYZ"); strcpy(b,a);
@@ -84,7 +98,7 @@ static long bench_string(void) {
 static long bench_sieve(void) {
     long iters = 0; char flags[8192];
     start_timer();
-    while (elapsed_sec() < DURATION) {
+    while (elapsed_sec() < bench_duration) {
         int i, k; memset(flags,1,sizeof(flags));
         for(i=2;i<8192;i++) if(flags[i]) for(k=i+i;k<8192;k+=i) flags[k]=0;
         iters++;
@@ -100,19 +114,21 @@ static long bench_sieve(void) {
 }
 int main(void) {
     long r;
+    { const char *e = getenv("ZINE_BENCH_DURATION_MS");
+      if (e && *e) { long ms = atol(e); if (ms > 0) bench_duration = (double)ms / 1000.0; } }
     printf("=== CPU Benchmark (Integer) ===\n");
-    printf("Running 4 tests, %d seconds each...\n\n", DURATION);
+    printf("Running 4 tests, %.3f seconds each...\n\n", bench_duration);
     printf("1. Integer Arithmetic... "); fflush(stdout);
-    r=bench_integer(); printf("%ld Kops/s\n", (long)((double)r/bench_elapsed/1000.0));
+    r=bench_integer(); printf("%ld Kops/s %s\n", (long)((double)r/bench_elapsed/1000.0), BENCH_RANK);
     printf("2. Memory Bandwidth...   "); fflush(stdout);
     /* Bytes written per iteration: 1 MiB memset + 512 KiB memcpy
        destination = 1.5 MiB. The MB/s label reads MiB-based rates;
        the factor is exact for bytes written (reads not counted). */
-    r=bench_memory(); printf("%.0f MB/s\n", (double)r*1.5/bench_elapsed);
+    r=bench_memory(); printf("%.0f MB/s %s\n", (double)r*1.5/bench_elapsed, BENCH_RANK);
     printf("3. String Operations...  "); fflush(stdout);
-    r=bench_string(); printf("%ld Kops/s\n", (long)((double)r/bench_elapsed/1000.0));
+    r=bench_string(); printf("%ld Kops/s %s\n", (long)((double)r/bench_elapsed/1000.0), BENCH_RANK);
     printf("4. Sieve (primes)...     "); fflush(stdout);
-    r=bench_sieve(); printf("%ld iterations/sec\n", (long)((double)r/bench_elapsed));
+    r=bench_sieve(); printf("%ld iterations/sec %s\n", (long)((double)r/bench_elapsed), BENCH_RANK);
     printf("\n=== Done ===\n");
     return 0;
 }

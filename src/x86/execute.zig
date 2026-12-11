@@ -1524,9 +1524,19 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
         0x69, 0x6B => {
             // Word forms multiply 16-bit signed operands; the immediate is
             // already sign-extended to 32 bits by the decoder for 6B.
-            const src: i32 = @bitCast(readOperand(cpu, insn, 1));
-            const imm: i32 = @bitCast(insn.imm);
-            const result: i64 = @as(i64, src & @as(i32, @intCast(insn.op_size.mask()))) * @as(i64, imm);
+            // Each operand is sign-extended from its own width first:
+            // ANDing a negative 32-bit source with the word mask keeps
+            // the sign bit set, which traps on the signed AND in debug
+            // builds (the 0F AF form above sign-extends per width).
+            const src_raw: i64 = if (insn.op_size == .word)
+                @as(i64, @as(i16, @bitCast(@as(u16, @truncate(readOperand(cpu, insn, 1))))))
+            else
+                @as(i64, @as(i32, @bitCast(readOperand(cpu, insn, 1))));
+            const imm: i64 = if (insn.op_size == .word)
+                @as(i64, @as(i16, @bitCast(@as(u16, @truncate(insn.imm)))))
+            else
+                @as(i64, @as(i32, @bitCast(insn.imm)));
+            const result: i64 = src_raw * imm;
             const r32: u32 = @truncate(@as(u64, @bitCast(result)));
             writeRegDest(cpu, insn, r32);
             if (insn.op_size == .word) {
@@ -3070,6 +3080,31 @@ test "execute: 66-prefixed MOVZX/MOVSX/CMOV/BSF narrow only the destination" {
         cpu.ecx = 0x11112222;
         run(&cpu);
         try testing.expectEqual(@as(u32, 0x000000F0), cpu.ecx);
+    }
+}
+
+test "execute: 66-prefixed IMUL reg, r/m, imm sign-extends per width" {
+    // 66 69 C1 02 00 = IMUL AX, CX, 2 on CX=0xFFFF (-1 as i16):
+    // result 0xFFFE in AX only; upper halves preserved. The signed
+    // AND this form used to do trapped in debug builds.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..6], &[_]u8{ 0x66, 0x69, 0xC1, 0x02, 0x00, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xDEAD1234;
+        cpu.ecx = 0xBEEFFFFF;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xDEADFFFE), cpu.eax);
+    }
+    // 69 C1 FF FF FF FF = IMUL EAX, ECX, -1 on ECX=2 -> EAX=0xFFFFFFFE.
+    {
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..7], &[_]u8{ 0x69, 0xC1, 0xFF, 0xFF, 0xFF, 0xFF, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xDEAD1234;
+        cpu.ecx = 2;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 0xFFFFFFFE), cpu.eax);
     }
 }
 
