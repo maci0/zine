@@ -747,3 +747,50 @@ test "clearZBuffer: non-finite and out-of-range depths clamp" {
     clearZBuffer(0.5);
     try testing.expectEqual(@as(f32, 0.5), zb[0]);
 }
+
+test "getWVPMatrix: composes world/view/projection in order, bit-identical to scalar chain" {
+    const saved = state.transform_matrices;
+    defer state.transform_matrices = saved;
+
+    const ScalarMul = struct {
+        fn mul(a: [16]f32, b: [16]f32) [16]f32 {
+            var r: [16]f32 = undefined;
+            for (0..4) |row| {
+                for (0..4) |col| {
+                    const p = [4]f32{ a[row * 4 + 0] * b[col], a[row * 4 + 1] * b[4 + col], a[row * 4 + 2] * b[8 + col], a[row * 4 + 3] * b[12 + col] };
+                    r[row * 4 + col] = p[0] + p[1] + p[2] + p[3];
+                }
+            }
+            return r;
+        }
+    };
+    const scalarMul = ScalarMul.mul;
+
+    var prng = std.Random.DefaultPrng.init(0x9A17);
+    const rnd = prng.random();
+    for (0..500) |_| {
+        var world: [16]f32 = undefined;
+        var view: [16]f32 = undefined;
+        var proj: [16]f32 = undefined;
+        for (&world) |*x| x.* = randomF32(rnd);
+        for (&view) |*x| x.* = randomF32(rnd);
+        for (&proj) |*x| x.* = randomF32(rnd);
+        state.transform_matrices[1] = world;
+        state.transform_matrices[2] = view;
+        state.transform_matrices[3] = proj;
+        const got = getWVPMatrix();
+        const want = scalarMul(scalarMul(world, view), proj);
+        for (got, want) |g, w| try expectBitsEqual(w, g);
+    }
+    // Edge: identity view/proj must return world bit-for-bit on finite lanes
+    // is NOT asserted (0*Inf lanes); use finite world instead.
+    {
+        const finite: [16]f32 = .{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+        state.transform_matrices[1] = finite;
+        state.transform_matrices[2] = state.identity_4x4;
+        state.transform_matrices[3] = state.identity_4x4;
+        const got = getWVPMatrix();
+        const want = scalarMul(scalarMul(finite, state.identity_4x4), state.identity_4x4);
+        for (got, want) |g, w| try expectBitsEqual(w, g);
+    }
+}
