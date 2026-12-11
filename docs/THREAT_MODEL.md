@@ -1,6 +1,6 @@
 # Threat model
 
-Last reviewed: 2026-12-11, against commit `df142ef` (HEAD). Owner and review cadence
+Last reviewed: 2026-12-11, against commit `da2bf57` (HEAD). Owner and review cadence
 are organizational and are not recorded here.
 
 This is the host process that loads and runs an untrusted 32-bit Windows PE.
@@ -20,7 +20,7 @@ service other than the optional web UI.
 | 5 | Shared host state is mutated from the guest and from web clients without a lock | the mapping, find-handle, wide-conversion, atom, class, menu, env, registry-value, INI-read, modal-dialog, module, window-info, hwnd-text, dialog-control-text, listbox/progress/up-down/dtp/tooltip/control-class tables and the cursor counter now lock, copy out, or atomically publish (`d5cc21c`, `9161cce`, `ff6c5af`, §5) | closed for the tables above; per-hwnd field writes after a slot claim remain per-call (a guest callback must never run under the spinlock) |
 | 6 | ~~A `304 Not Modified` asset response omits `Content-Security-Policy`~~ — closed in `8502553` | `respondNotModified` now repeats the policy (`src/gui/web_ui.zig:1798`); error responses also carry the full header set (`src/gui/web_ui.zig:443`, applied at `src/gui/web_ui.zig:459`) | fixed; retained as history |
 | 7 | ~~Guest dialog text parsed as HTML in web UI~~ — closed in `28052a8` | string dialog content becomes a text node, never `innerHTML` (`src/gui/app.js:572`); title also via `setGuestText` (`src/gui/app.js:563`, defined `src/gui/app.js:874`) | fixed; retained as history |
-| 8 | ~~`CreateProcessA` forwards host loader variables a guest `putenv` set~~ — closed in `6897ea1` | both spawners now drop host loader variables by prefix (`LD_`/`DYLD_`, plus `GCONV_PATH`) case-insensitively (`isHostLoaderVar`, `src/win32/shared.zig:274`, `6897ea1`; widened from a name list in `65bb29a`; kernel sites `src/win32/kernel32/process.zig:1200` and `src/win32/kernel32/process.zig:1210`, MSVCRT sites `src/win32/msvcrt/process.zig:796` and `src/win32/msvcrt/process.zig:810`, `8b31979` for the original MSVCRT half) | fixed; retained as history. Non-loader host variables still pass (§2). Inherited operator `ZINE_*` entries are also hidden from the guest enumeration blocks (PEB/`envp`, `cac0680`): `guestEnvEntryHidden` (`src/win32/msvcrt/state.zig:41`, re-export `src/win32/msvcrt.zig:24`) skips them unless the guest overrode the name, applied when the loader builds both copies (`src/main.zig:664`, `src/main.zig:689`); named reads already stripped them since `4017923` |
+| 8 | ~~`CreateProcessA` forwards host loader variables a guest `putenv` set~~ — closed in `6897ea1` | both spawners now drop host loader variables by prefix (`LD_`/`DYLD_`, plus `GCONV_PATH`) case-insensitively (`isHostLoaderVar`, `src/win32/shared.zig:274`, `6897ea1`; widened from a name list in `65bb29a`; kernel sites `src/win32/kernel32/process.zig:1230` and `src/win32/kernel32/process.zig:1240`, MSVCRT sites `src/win32/msvcrt/process.zig:796` and `src/win32/msvcrt/process.zig:810`, `8b31979` for the original MSVCRT half) | fixed; retained as history. Non-loader host variables still pass (§2). Inherited operator `ZINE_*` entries are also hidden from the guest enumeration blocks (PEB/`envp`, `cac0680`): `guestEnvEntryHidden` (`src/win32/msvcrt/state.zig:41`, re-export `src/win32/msvcrt.zig:24`) skips them unless the guest overrode the name, applied when the loader builds both copies (`src/main.zig:664`, `src/main.zig:689`); named reads already stripped them since `4017923` |
 | 9 | A guest can write a host INI through `WritePrivateProfileString*` | `writePrivateProfileValue` (`src/win32/kernel32/profile.zig:430`) writes the guest-named file as an idempotent upsert over the 16 KiB scratch buffer (`src/win32/kernel32/profile.zig:21`, `696cf91`; INI int prefix parse `parseIniInt` `src/win32/kernel32/profile.zig:175`, `8c5375b`; a file past the 16 KiB cap is now refused whole on rewrite instead of being truncated and losing its tail (`377ac60`, length check `src/win32/kernel32/profile.zig:460`); `O_TRUNC` rewrite open `src/win32/kernel32/profile.zig:479`) | by design, same trust as rank 1; no `Z:\` spelling needed |
 | 10 | ~~Web UI upgrade accepted a forged `Host` header~~ — closed in `65bb29a` | `hostAllowed` (`src/gui/web_ui.zig:767`) delegates to `src/config.zig:128` (`hostHeaderEql` `src/config.zig:143`): a present `Host` must match the bound host and port exactly (case-folded name, exact port digits) or, on a loopback bind, a loopback alias; a missing `Host` is accepted, matching the `Origin` rule for HTTP/1.0 and non-browser clients. Refusals log `host not allowed` (`src/gui/web_ui.zig:809`, `65bb29a`) | fixed for DNS-rebinding/`Host`-pinning pages; a direct non-browser client can still send the bound host as `Host` and no `Origin` — rank 2 stands |
 
@@ -102,12 +102,15 @@ Entry points that accept data from outside the process:
   `O_TRUNC` open (`src/win32/kernel32/profile.zig:460`,
   `src/win32/kernel32/profile.zig:479`), so the over-cap tail cannot
   be silently deleted by the upsert.
-- **Guest process and library loading.** `src/win32/kernel32/process.zig:161`
+- **Guest process and library loading.** `src/win32/kernel32/process.zig:180`
   loads a DLL from a guest path. `CreateProcessA`
-  (`src/win32/kernel32/process.zig:961`) spawns a child `zine`, capped at
-  16 live children (`src/win32/kernel32/process.zig:831`). MSVCRT
+  (`src/win32/kernel32/process.zig:1010`) spawns a child `zine`, capped at
+  16 live children (`src/win32/kernel32/process.zig:869`) and, on native
+  Linux, as its own process-group leader (`pgid = 0` at
+  `src/win32/kernel32/process.zig:1319`, `da2bf57`, §5). MSVCRT
   `spawnvp` (`src/win32/msvcrt/process.zig:548`) spawns through the
-  native exec path (`src/win32/msvcrt/process.zig:905`).
+  native exec path (`src/win32/msvcrt/process.zig:905`); its Linux path
+  `fork`/`execve`s without setting a new group (`da2bf57`, §5).
 - **Guest networking.** `src/win32/ws2_32/winsock.zig:311` exposes
   `socket`, `bind`, `listen`, `accept`, and `connect` as raw host syscalls;
   the syscall wrapper is `src/win32/ws2_32/winsock.zig:151` (sockets are
@@ -171,7 +174,18 @@ Inputs the code treats as trusted that arrive from outside:
   (`src/win32/kernel32/file.zig:1048`, `6897ea1`); `SearchPathW` narrows
   the wide inputs and runs the narrow search, widening the hit
   (`src/win32/kernel32/file.zig:1195`, registered at
-  `src/win32/kernel32.zig:398`).
+  `src/win32/kernel32.zig:398`). Wide named-object twins now narrow
+  instead of reading UTF-16 as CP1252: `RemoveDirectoryW`
+  (`src/win32/kernel32/path.zig:340`, registered `src/win32/kernel32.zig:408`,
+  `2757de0`), `CreateFileMappingW` (`src/win32/kernel32/file.zig:1957`,
+  registered `src/win32/kernel32.zig:93`) and `OpenFileMappingW`
+  (`src/win32/kernel32/file.zig:1944`, registered
+  `src/win32/kernel32.zig:484`, backed by `stub_OpenFileMappingA` at
+  `src/win32/kernel32/file.zig:1925`). Named kernel objects fold case/NFD
+  (`eqlIgnoreCaseName` `src/text_utils.zig:231` via `findByNameLocked`
+  `src/win32/kernel32/sync.zig:321`, `2757de0`); `truncateUtf8`
+  (`src/text_utils.zig:122`) now rejects overlong/surrogate heads by
+  re-validating each accepted prefix (§5).
 
 Surface added by build and deployment:
 
@@ -280,12 +294,12 @@ POSIX spelling still names host files.
 host syscall with the guest's arguments. No translation, no policy.
 
 **Guest to spawned child.** Both spawners filter `ZINE_*`.
-`CreateProcessA` (`src/win32/kernel32/process.zig:961`) copies the host
+`CreateProcessA` (`src/win32/kernel32/process.zig:1010`) copies the host
 environment minus `ZINE_*` and re-adds only the parent's effective
 settings from live globals (`ZINE_LOG_LEVEL` at
-`src/win32/kernel32/process.zig:1197`; tracing, profiling, `ZINE_CWD`,
-and a non-default web bind at `src/win32/kernel32/process.zig:1242`,
-`92a279c`; spawn at `src/win32/kernel32/process.zig:1283`). MSVCRT
+`src/win32/kernel32/process.zig:1246`; tracing, profiling, `ZINE_CWD`,
+and a non-default web bind at `src/win32/kernel32/process.zig:1249`,
+`92a279c`; spawn at `src/win32/kernel32/process.zig:1320`). MSVCRT
 `spawnvp` (`src/win32/msvcrt/process.zig:548`) drops `ZINE_*` the same way
 (`src/win32/msvcrt/process.zig:795`, `src/win32/msvcrt/process.zig:809`)
 and additionally drops host loader variables by prefix — every `LD_*` /
@@ -295,27 +309,27 @@ widened from a name list in `65bb29a`; sites at
 `src/win32/msvcrt/process.zig:796` and `src/win32/msvcrt/process.zig:810`).
 Since `6897ea1` `CreateProcessA` drops the same shared prefix filter
 case-insensitively at both its inherited loop and its guest-override loop
-(`src/win32/kernel32/process.zig:1200`,
-`src/win32/kernel32/process.zig:1210`), so a guest `putenv` of a
+(`src/win32/kernel32/process.zig:1230`,
+`src/win32/kernel32/process.zig:1240`), so a guest `putenv` of a
 loader variable no longer reaches a kernel-spawned child either
 (§4). The `ZINE_*` drop in both spawners folds case the same way
-(`src/win32/kernel32/process.zig:1209`, `src/win32/kernel32/process.zig:1210`;
+(`src/win32/kernel32/process.zig:1229`, `src/win32/kernel32/process.zig:1239`;
 `src/win32/msvcrt/process.zig:795`, `src/win32/msvcrt/process.zig:809`;
 `65bb29a`). A guest-set `ZINE_CWD` or `ZINE_TRACE` therefore
 cannot reconfigure the child emulator through either path; non-`ZINE_*`,
 non-loader host variables still pass through both. Both spawners then
 re-add the parent's deterministic-run settings to the child-process env
 only — `ZINE_SEED`, `ZINE_VIRTUAL_CLOCK_NS`, `ZINE_CLOCK_STEP_NS`
-(`src/win32/kernel32/process.zig:1242`, `src/win32/msvcrt/process.zig:848`,
+(`src/win32/kernel32/process.zig:1283`, `src/win32/msvcrt/process.zig:848`,
 `4017923`) — and since `92a279c` also re-adds the parent's effective
 diagnostics and bind from live globals, never guest-set strings:
 `ZINE_TRACE`/`ZINE_TRACE_INSN`/`ZINE_PROFILE` presence,
 `ZINE_CWD`, and `ZINE_WEB_HOST`/`ZINE_WEB_PORT` when non-default
-(`src/win32/kernel32/process.zig:1216`, `src/win32/msvcrt/process.zig:824`).
+(`src/win32/kernel32/process.zig:1249`, `src/win32/msvcrt/process.zig:824`).
 Guest-visible reads strip every inherited `ZINE_*`:
-`getEnvValue` (`src/win32/kernel32/process.zig:723`, strip at
-`src/win32/kernel32/process.zig:746`) and `GetEnvironmentStringsA`/`W`
-(`src/win32/kernel32/process.zig:1353`, `src/win32/kernel32/process.zig:1396`)
+`getEnvValue` (`src/win32/kernel32/process.zig:742`, strip at
+`src/win32/kernel32/process.zig:765`) and `GetEnvironmentStringsA`/`W`
+(`src/win32/kernel32/process.zig:1390`, `src/win32/kernel32/process.zig:1433`)
 skip them, folding case, and MSVCRT `getenv`
 (`src/win32/msvcrt/process.zig:935`, strip at
 `src/win32/msvcrt/process.zig:978`) does the same, so
@@ -340,6 +354,12 @@ so a `..\\..\\evil.exe` or absolute guest spelling anchors in
 Child argv is `[zine, \"--\", <path>]`
 (`src/win32/kernel32/process.zig:1061`, `src/win32/msvcrt/process.zig:631`),
 so a leading-dash guest name cannot be re-read as a `zine` flag.
+Since `da2bf57` the kernel spawner also starts the child as its own
+process-group leader (`pgid = 0`, `src/win32/kernel32/process.zig:1319`),
+so `signalChildGroup` (`src/win32/kernel32/process.zig:22`, group kill
+with single-pid fallback on `ESRCH`) can reap the child's helpers too
+at `TerminateProcess` and on guest exit (section 5). The MSVCRT Linux path
+still `fork`/`execve`s with no new group (section 1, section 6).
 
 **Build to runtime.** `addSbom` (`build.zig:925`) hashes the vendored
 `src/gui/van.min.js` and refuses to build on drift against
@@ -365,17 +385,17 @@ into the binary with their content hashes
 carry operator data across a boundary: the host environment, which both
 spawners forward minus `ZINE_*` (case-folded) and minus host loader
 variables (`LD_`/`DYLD_` prefix, `GCONV_PATH`) to the child process
-(inherited loops at `src/win32/kernel32/process.zig:1209`,
+(inherited loops at `src/win32/kernel32/process.zig:1229`,
 `src/win32/msvcrt/process.zig:795`; loader drops at
-`src/win32/kernel32/process.zig:1200`, `src/win32/kernel32/process.zig:1210`,
+`src/win32/kernel32/process.zig:1230`, `src/win32/kernel32/process.zig:1240`,
 `src/win32/msvcrt/process.zig:796`, `src/win32/msvcrt/process.zig:810`)
 and which guest-visible reads now filter outright — an inherited `ZINE_*`
 name returns null / is skipped (`getEnvValue`
-`src/win32/kernel32/process.zig:723`, strip
-`src/win32/kernel32/process.zig:746`;
-`GetEnvironmentStringsA`/`W` `src/win32/kernel32/process.zig:1353`,
-`src/win32/kernel32/process.zig:1396`, strip
-`src/win32/kernel32/process.zig:1372`; MSVCRT `getenv` strip
+`src/win32/kernel32/process.zig:742`, strip
+`src/win32/kernel32/process.zig:765`;
+`GetEnvironmentStringsA`/`W` `src/win32/kernel32/process.zig:1390`,
+`src/win32/kernel32/process.zig:1433`, strip
+`src/win32/kernel32/process.zig:1409`; MSVCRT `getenv` strip
 `src/win32/msvcrt/process.zig:978`, `4017923`), so
 `ZINE_SEED`/`ZINE_CWD` are not guest-readable; other non-`ZINE_*` host
 variables still reach the guest via the inherited block; both spawners
@@ -406,7 +426,7 @@ tenant boundary.
   accepts as the host user (`src/win32/ws2_32/winsock.zig:311`).
 - **The operator's environment.** A spawned child inherits the host
   environment minus `ZINE_*` (inherited loops at
-  `src/win32/kernel32/process.zig:1209`, `src/win32/msvcrt/process.zig:795`),
+  `src/win32/kernel32/process.zig:1229`, `src/win32/msvcrt/process.zig:795`),
   plus only the parent's effective `ZINE_LOG_LEVEL`, tracing/
   profiling presence, `ZINE_CWD`, non-default web bind, and
   `ZINE_SEED`/virtual-clock values (§2, `92a279c`). Guest-visible
@@ -421,7 +441,7 @@ tenant boundary.
   (`src/gui/web_ui.zig:508`); concurrent WebSocket clients are capped at
   8 (`src/gui/web_ui.zig:42`) and handler threads at 16
   (`src/gui/web_ui.zig:48`), and the guest can spawn 16 children
-  (`src/win32/kernel32/process.zig:831`). Guest threads are likewise
+  (`src/win32/kernel32/process.zig:869`). Guest threads are likewise
   capped at 32 (`src/win32/thread_limits.zig:14`, `68e2b57`). Exhausting these stalls the
   host process, not a quota bucket.
 - **The operator's clipboard and terminal.** `clipboard_sync` writes the
@@ -476,7 +496,7 @@ tenant boundary.
   copy so it no longer doubles a loaded PE's resident bytes for its
   lifetime (`src/loader/module.zig:360`, `2e2cf89`).
 - Elevation: a DLL the guest names is loaded and its entry point runs in
-  the host (`LoadLibraryA`, `src/win32/kernel32/process.zig:161`; `DllMain`
+  the host (`LoadLibraryA`, `src/win32/kernel32/process.zig:180`; `DllMain`
   dispatch inside it). A `Z:\...` DLL path
   reaches the host root through `toHostPath`, so the `drive_c/`
   anchoring does not cover it.
@@ -485,8 +505,8 @@ tenant boundary.
 
 - Tampering: `CreateProcessA` re-executes the emulator with a
   guest-chosen path and a guest-chosen argument tail
-  (`src/win32/kernel32/process.zig:961`). The `--` separator
-  (`src/win32/kernel32/process.zig:1061`) keeps the tail from being parsed
+  (`src/win32/kernel32/process.zig:1010`). The `--` separator
+  (`src/win32/kernel32/process.zig:1320`) keeps the tail from being parsed
   as host options; the path is translated, the arguments are forwarded.
   MSVCRT `spawnvp` resolves a bare command name against its sibling
   directory through `toHostPath` (`src/win32/msvcrt/process.zig:651`),
@@ -506,7 +526,7 @@ tenant boundary.
   globals — log level, tracing/profiling presence, `ZINE_CWD`, a
   non-default web bind (`92a279c`), plus deterministic-run settings
   (`ZINE_SEED`/virtual clock, child-process env only, `4017923`, §2)
-  (`src/win32/kernel32/process.zig:1197`,
+  (`src/win32/kernel32/process.zig:1246`,
   `src/win32/msvcrt/process.zig:788`). Inherited `ZINE_*` entries are also
   hidden from the guest enumeration blocks unless the guest overrode the
   name (`cac0680`, §2). Host *loader* variables, once the
@@ -517,8 +537,8 @@ tenant boundary.
   silently misses unlisted loader knobs such as `LD_PROFILE`):
   MSVCRT `spawnvp` sites at `src/win32/msvcrt/process.zig:796` and
   `src/win32/msvcrt/process.zig:810`, `CreateProcessA` sites at
-  `src/win32/kernel32/process.zig:1200` and
-  `src/win32/kernel32/process.zig:1210`, because a forwarded
+  `src/win32/kernel32/process.zig:1230` and
+  `src/win32/kernel32/process.zig:1240`, because a forwarded
   `LD_PRELOAD` would load a guest library into the fresh child's host
   process before it starts. Other non-`ZINE_*` host variables still
   pass through both spawners. The executable name itself is anchored
@@ -530,13 +550,20 @@ tenant boundary.
   host working directory; an absolute POSIX or `Z:` spelling still
   anchors at the host root (rank 1).
 - Denial of service: the child table is 16
-  (`src/win32/kernel32/process.zig:831`) and the argv array is 16
+  (`src/win32/kernel32/process.zig:869`) and the argv array is 16
   (`src/win32/kernel32/process.zig:1057`). Both fail closed once full.
   Closed/reaped slots recycle (`1827437`): `releaseChildSlot` frees a
   failed-spawn reservation and `reapExitedChildren` polls unwaited
-  children (`src/win32/kernel32/process.zig:904`,
-  `src/win32/kernel32/process.zig:924`), so a guest that closes handles
-  without waiting no longer pins entries to process exit. The guest
+  children (`src/win32/kernel32/process.zig:942`,
+  `src/win32/kernel32/process.zig:973`), so a guest that closes handles
+  without waiting no longer pins entries to process exit. Handle
+  wrap-aliasing is now bounded by construction (`da2bf57`): child,
+  thread, and kernel-object handles derive their low bits from the
+  claimed slot (`adoptReservedChild` `src/win32/kernel32/process.zig:948`,
+  `handleForSlot` `src/win32/kernel32/process.zig:1558` via
+  `claimThreadInfo` `src/win32/kernel32/process.zig:1587`,
+  `kernelHandleForSlot` `src/win32/kernel32/sync.zig:231`), so a
+  create/close loop cannot march a bare counter onto a live slot. The guest
   environment-override table is likewise bounded at 4096 names
   (`src/win32/msvcrt/state.zig:162`, `1827437`): past the cap new names are
   refused while updates/deletes of stored names still work, so cycling
@@ -544,8 +571,8 @@ tenant boundary.
   every linear-scan lookup without bound. On guest exit both exit paths
   now reap still-running children instead of orphaning them as host
   zombies (`74fda84`): `reapAllChildrenOnExit`
-  (`src/win32/kernel32/process.zig:88`, SIGTERM then SIGKILL, called from
-  `ExitProcess` at `src/win32/kernel32/process.zig:142` and MSVCRT
+  (`src/win32/kernel32/process.zig:107`, SIGTERM then SIGKILL, called from
+  `ExitProcess` at `src/win32/kernel32/process.zig:161` and MSVCRT
   `exit` at `src/win32/msvcrt/process.zig:443`); `posix_fs.open` marks
   non-Linux-raw fds close-on-exec (`markCloexec`,
   `src/win32/posix_fs.zig:37`, applied at `src/win32/posix_fs.zig:376`),
@@ -554,7 +581,7 @@ tenant boundary.
   documented side effect of the reap, not a silent leak.
   `CreateProcessA`/`GetWindowThreadProcessId`
   report guest handle-derived ids, not the host pid
-  (`src/win32/kernel32/process.zig:1300`, `src/win32/user32/window.zig:1783`,
+  (`src/win32/kernel32/process.zig:1341`, `src/win32/user32/window.zig:1803`,
   `4017923`) — information disclosure
   closed; the host pid still appears in host-side spawn logs (§8).
 
@@ -653,17 +680,17 @@ tenant boundary.
 | Startup validation | `src/config.zig:265` | a malformed host, port, clock, or guest cwd | anything after startup; shape only |
 | Unknown `ZINE_*` warning | `src/config.zig:329` | a misspelled knob passing silently | enforcement: the default stands and startup continues |
 | `Host` + `Origin` allowlists | `Host`: `src/gui/web_ui.zig:767`, `src/config.zig:128`, checked first at `src/gui/web_ui.zig:808` (`65bb29a`); `Origin`: `src/gui/web_ui.zig:753`, `src/config.zig:99`, at `src/gui/web_ui.zig:813`; non-loopback gate at `src/config.zig:106` | a DNS-rebinding page naming a foreign host, or a browser page on another origin, opening `/ws` | a client that sends neither header (accepted by both helpers); a non-browser client can send the bound `Host` and no `Origin`; static asset requests carry neither check (`src/gui/web_ui.zig:777`); on a non-loopback bind only the bound host's own origin passes (`src/config.zig:106`) |
-| Guest-visible `ZINE_*` + loader-prefix env strip (spawn side, case-folded) | `ZINE_*`: kernel `src/win32/kernel32/process.zig:1209`, `src/win32/kernel32/process.zig:1210`, MSVCRT `src/win32/msvcrt/process.zig:795`, `src/win32/msvcrt/process.zig:809`; loader prefix `LD_`/`DYLD_`+`GCONV_PATH` (`isHostLoaderVar`, `src/win32/shared.zig:274`, `65bb29a`) at kernel `src/win32/kernel32/process.zig:1200`, `src/win32/kernel32/process.zig:1210`, MSVCRT `src/win32/msvcrt/process.zig:796`, `src/win32/msvcrt/process.zig:810` | a differently-cased `zine_cwd=` / `ld_preload=` spelling configuring the child emulator or loading a guest library into the fresh child host process (`65bb29a`) | other non-`ZINE_*`, non-loader host variables; a future loader knob outside the `LD_`/`DYLD_` prefixes (only `GCONV_PATH` is named) |
+| Guest-visible `ZINE_*` + loader-prefix env strip (spawn side, case-folded) | `ZINE_*`: kernel `src/win32/kernel32/process.zig:1229`, `src/win32/kernel32/process.zig:1239`, MSVCRT `src/win32/msvcrt/process.zig:795`, `src/win32/msvcrt/process.zig:809`; loader prefix `LD_`/`DYLD_`+`GCONV_PATH` (`isHostLoaderVar`, `src/win32/shared.zig:274`, `65bb29a`) at kernel `src/win32/kernel32/process.zig:1230`, `src/win32/kernel32/process.zig:1240`, MSVCRT `src/win32/msvcrt/process.zig:796`, `src/win32/msvcrt/process.zig:810` | a differently-cased `zine_cwd=` / `ld_preload=` spelling configuring the child emulator or loading a guest library into the fresh child host process (`65bb29a`) | other non-`ZINE_*`, non-loader host variables; a future loader knob outside the `LD_`/`DYLD_` prefixes (only `GCONV_PATH` is named) |
 | `virtualPathToDriveC` | `src/gui/web_ui.zig:1155`, `src/gui/web_ui.zig:1188`, `src/gui/web_ui.zig:1197`, `src/path_utils.zig:364` | `open_file`, `browse_directory`, `launch` | every other message type; the static-file branch |
 | Declared-asset allowlist | `staticPathGate` (`src/gui/web_ui.zig:1622`), lookup `isDeclaredAsset` (`src/gui/web_ui.zig:1598`) | a request for a file under `src/gui/` that the build did not list (`src/gui/web_asset_paths.zig:38`); `..`/`%2e`/`%00` rejected first (`src/gui/web_ui.zig:1622`) | the disk path is still derived from the request and served by `respondAssetFromDisk` (`src/gui/web_ui.zig:1035`); safety is the lookup, not the prefix |
 | Content hashing of web assets | `respondStaticContent` (`src/gui/web_ui.zig:1742`, digest check `src/gui/web_ui.zig:1743`) (embedded lookup `embeddedByPath` `src/gui/web_ui.zig:1651`) | a stale or swapped embedded asset (digest mismatch is a 404) | assets served from disk in a dev tree via `respondAssetFromDisk` (`src/gui/web_ui.zig:1035`) |
 | Security response headers | `src/gui/web_ui.zig:443`, `src/gui/web_ui.zig:1798` | clickjacking, sniffing, and script injection on asset responses; error responses too (`src/gui/web_ui.zig:443`, applied at `src/gui/web_ui.zig:459`); `304` repeats the policy (`src/gui/web_ui.zig:1798`) | asset CSP still allows `'unsafe-inline'` for styles (`staticCsp`, `src/gui/web_ui.zig:1737`) |
 | `toHostPath` anchoring | `src/path_utils.zig:452`, `src/path_utils.zig:475`, `src/path_utils.zig:506` | `..` escaping `drive_c/` or `/` unresolved; absolute POSIX `.`/`..`/`//` smuggling (`5b9c395`) | `Z:` and absolute POSIX paths, which are anchored at the host root |
-| Child-process cap | `src/win32/kernel32/process.zig:831`, `src/win32/kernel32/process.zig:1057` (guest-thread cap 32 at `src/win32/thread_limits.zig:14`, `68e2b57`) | unbounded `CreateProcessA` | the 16 children that do run |
-| Spawn separator and env filter | `src/win32/kernel32/process.zig:1061`, `src/win32/msvcrt/process.zig:631`; env filter at `src/win32/kernel32/process.zig:1209`, `src/win32/msvcrt/process.zig:795`; guest-visible `ZINE_*` strip at `src/win32/kernel32/process.zig:746`, `src/win32/msvcrt/process.zig:978` (`4017923`); parent effective diagnostics/bind re-added from live globals (`92a279c`) at `src/win32/kernel32/process.zig:1216`, `src/win32/msvcrt/process.zig:824`; seed/clock re-added to child-process env only at `src/win32/kernel32/process.zig:1242`, `src/win32/msvcrt/process.zig:848`; shared loader-var drop (`isHostLoaderVar`, `src/win32/shared.zig:274`, `6897ea1`) at `src/win32/kernel32/process.zig:1200`, `src/win32/kernel32/process.zig:1210`, `src/win32/msvcrt/process.zig:796`, `src/win32/msvcrt/process.zig:810` (`8b31979` for the MSVCRT half) | guest argv parsed as host flags; guest-set `ZINE_*` configuring the child emulator (both spawners, since `8502553`; values re-added since `92a279c` come from live globals, never guest strings); operator `ZINE_*` readable as guest variables (`4017923`); inherited operator `ZINE_*` readable by guest enumeration of the PEB/`envp` blocks (`cac0680`, `src/win32/msvcrt/state.zig:41`, re-export `src/win32/msvcrt.zig:24`); host loader variables (`LD_PRELOAD` etc.) reaching a spawned child library-load on either path (`6897ea1`) | other non-`ZINE_*`, non-loader host environment still passes to the child and to guest reads |
+| Child-process cap | `src/win32/kernel32/process.zig:869`, `src/win32/kernel32/process.zig:1057` (guest-thread cap 32 at `src/win32/thread_limits.zig:14`, `68e2b57`) | unbounded `CreateProcessA` | the 16 children that do run |
+| Spawn separator and env filter | `src/win32/kernel32/process.zig:1320`, `src/win32/msvcrt/process.zig:631`; env filter at `src/win32/kernel32/process.zig:1229`, `src/win32/msvcrt/process.zig:795`; guest-visible `ZINE_*` strip at `src/win32/kernel32/process.zig:765`, `src/win32/msvcrt/process.zig:978` (`4017923`); parent effective diagnostics/bind re-added from live globals (`92a279c`) at `src/win32/kernel32/process.zig:1249`, `src/win32/msvcrt/process.zig:824`; seed/clock re-added to child-process env only at `src/win32/kernel32/process.zig:1283`, `src/win32/msvcrt/process.zig:848`; shared loader-var drop (`isHostLoaderVar`, `src/win32/shared.zig:274`, `6897ea1`) at `src/win32/kernel32/process.zig:1230`, `src/win32/kernel32/process.zig:1240`, `src/win32/msvcrt/process.zig:796`, `src/win32/msvcrt/process.zig:810` (`8b31979` for the MSVCRT half) | guest argv parsed as host flags; guest-set `ZINE_*` configuring the child emulator (both spawners, since `8502553`; values re-added since `92a279c` come from live globals, never guest strings); operator `ZINE_*` readable as guest variables (`4017923`); inherited operator `ZINE_*` readable by guest enumeration of the PEB/`envp` blocks (`cac0680`, `src/win32/msvcrt/state.zig:41`, re-export `src/win32/msvcrt.zig:24`); host loader variables (`LD_PRELOAD` etc.) reaching a spawned child library-load on either path (`6897ea1`) | other non-`ZINE_*`, non-loader host environment still passes to the child and to guest reads |
 | Guest env-override bound | `src/win32/msvcrt/state.zig:162` (`max_env_vars = 4096`, `1827437`) | unbounded growth / linear-scan slowdown from cycling distinct `putenv` names | updates/deletes still work past the cap by design; the 4096 stored names still cost a scan |
-| Child/thread slot recycling | `src/win32/kernel32/process.zig:923`, `src/win32/kernel32/process.zig:943`, `src/win32/kernel32/process.zig:1521` (`1827437`) | handle/thread slots pinned for process lifetime by close-without-wait guests; zombie accumulation | a still-running thread's slot is never recycled (`handle_closed` alone does not recycle, `src/win32/kernel32/process.zig:1531`) |
-| Child reap on guest exit + fd close-on-exec (`74fda84`) | `reapAllChildrenOnExit` (`src/win32/kernel32/process.zig:88`, called `src/win32/kernel32/process.zig:142`, `src/win32/msvcrt/process.zig:443`); `markCloexec` (`src/win32/posix_fs.zig:37`, applied `src/win32/posix_fs.zig:376`) | still-running spawned children orphaned as host zombies after guest exit; guest fds inherited across `execve` keeping files/ports alive past their owner | a deliberately still-running child is SIGTERMed (then SIGKILLed) at guest exit; non-Linux hosts rely on the raw-open `CLOEXEC` flags alone |
+| Child/thread slot recycling | `src/win32/kernel32/process.zig:942`, `src/win32/kernel32/process.zig:973`, `src/win32/kernel32/process.zig:1587` (`1827437`); slot-derived handles (`da2bf57`): `adoptReservedChild` (`src/win32/kernel32/process.zig:948`), `handleForSlot` (`src/win32/kernel32/process.zig:1558`), `kernelHandleForSlot` (`src/win32/kernel32/sync.zig:231`) | handle/thread slots pinned for process lifetime by close-without-wait guests; zombie accumulation; a marching counter wrapping onto a live slot's handle/id | a still-running thread's slot is never recycled (`handle_closed` alone does not recycle, `src/win32/kernel32/process.zig:1604`); `DuplicateHandle` fakes keep a wrapping counter by design (no slot to derive from) |
+| Child reap on guest exit + fd close-on-exec (`74fda84`, group kill `da2bf57`) | `reapAllChildrenOnExit` (`src/win32/kernel32/process.zig:107`, called `src/win32/kernel32/process.zig:161`, `src/win32/msvcrt/process.zig:443`); kernel-spawned children lead their own group (`pgid = 0` `src/win32/kernel32/process.zig:1319`) and `signalChildGroup` (`src/win32/kernel32/process.zig:22`) kills `-pid` with single-pid fallback, used at reap (`src/win32/kernel32/process.zig:116`) and `TerminateProcess` (`src/win32/kernel32/process.zig:2175`, `src/win32/kernel32/process.zig:2191`); `markCloexec` (`src/win32/posix_fs.zig:37`, applied `src/win32/posix_fs.zig:376`) | still-running spawned children (and, for kernel spawns, their helper grandchildren) orphaned as host zombies after guest exit; guest fds inherited across `execve` keeping files/ports alive past their owner | MSVCRT Linux spawns set no new group (`fork`/`execve` path), so only the leader is signalled there; a deliberately still-running child is SIGTERMed (then SIGKILLed) at guest exit; non-Linux hosts rely on the raw-open `CLOEXEC` flags alone |
 | WebSocket frame, client, and handler caps | `src/gui/web_ui.zig:508`, `src/gui/web_ui.zig:492`; client cap `src/gui/web_ui.zig:42` (enforced `src/gui/web_ui.zig:831`), handler cap `src/gui/web_ui.zig:48` (enforced `src/gui/web_ui.zig:321`) | an oversized `text_sync`; unbounded concurrent WebSocket clients and handler threads (thread/fd exhaustion, slow-loris) | message rate |
 | Edit-cache bound (`377ac60`) | `max_edit_text_len` (`src/gui/renderer.zig:198`), checked before allocation in `setEditTextFromSliceLocked` (`src/gui/renderer.zig:272`) and on append in `editInsertChar` (`src/gui/renderer.zig:312`) | a guest `WM_SETTEXT` or FLTK typing growing the shared edit buffer without bound (the web `text_sync` 64 KiB cap did not cover those paths) | text at the 64 KiB cap is still held and synced; other renderer buffers keep their own checks |
 | PE layout bounds | `src/loader/module.zig:235`, `src/loader/loader.zig:528` | header sizes and import names walking off the mapped image | the allocation and mapping themselves; no size quota below 4 GiB |
@@ -683,7 +710,9 @@ tenant boundary.
 | Wide-conversion mutex + copy-out | `src/win32/user32/window.zig:257`, `src/win32/user32/window.zig:271` | two guest threads overwriting each other's shared `wide_conv_buf` slice; `CreateWindowExW` class+title copies out (`src/win32/user32/window.zig:551`, `d5cc21c`) | single-slice callers that hold the result across a later conversion on the same thread; `ShellAboutW`'s two slices (`src/win32/shell32/shell.zig:206`) are consumed synchronously by one `showMessageBox` call, so no cross-call hold remains there |
 | Guest-thread tables extended (`9161cce`) | `global_atom_mutex` + atomic mint (`src/win32/kernel32/process.zig:2260`, atomic mint `src/win32/kernel32/process.zig:2255`), `env_vars_mutex` (`src/win32/msvcrt/state.zig:168`), `env_cache_mutex` (`src/win32/shared.zig:329`), `class_table_ex_mutex` (`src/win32/user32/class.zig:30`) + `reg_msg_mutex` (`src/win32/user32/class.zig:110`), `menu_mutex` (`src/win32/user32/menu.zig:11`), `class_table_mutex` (`src/win32/user32/window.zig:33`) | guest threads racing atom mint-and-insert, env append/read, class/menu registration, and registered-message numbering (`9161cce`) | — |
 | Module registry + window tables locked | `mutex` (`src/loader/registry.zig:270`): publish-only-under-lock with a re-check after `Module.load`, lock-free search under a snapshot, `modulesInLoadOrder` copies out; `window_info_mutex` + `snapshotWindowInfo`/`snapshotAllWindowInfo` (`src/win32/user32/state.zig:162`, re-export `src/win32/user32.zig:551`, snapshots `src/win32/user32/state.zig:196`, `src/win32/user32/state.zig:208`), `hwnd_text_mutex` + `copyHwndText`, `ctrl_text_mutex` + `copyCtrlText`, `listbox_mutex`/`progress_mutex`/`updown_mutex`/`dtp_mutex`/`tooltip_mutex`/`control_class_mutex` + copy-outs, `modal_dlgproc` atomic, `cursor_count` atomic RMW | concurrent `loadModule` corrupting the hash map or mapping one DLL twice; guest threads + web/FLTK thread tearing window-info/hwnd-text/control-class entries or double-claiming one slot | per-hwnd field writes after a slot claim (no guest callback under the spinlock, by design) |
-| Stub calling convention recorded at registration | `conv` field (`src/loader/env.zig:43`), `registeredConvention` (`src/calling_convention.zig:36`), dispatch reads it (`src/loader/loader.zig:300`) | registration and dispatch drifting on the cdecl/stdcall/thiscall split for a typed export (`ca00371`) | raw/data exports with no recorded convention still fall back to DLL+name derivation (`src/calling_convention.zig:40`) |
+| Stub calling convention recorded at registration | `conv` field (`src/loader/env.zig:45`), `registeredConvention` (`src/calling_convention.zig:42`), dispatch reads it (`src/loader/loader.zig:328`, `src/loader/loader.zig:423`); `isThiscallExport` (`src/calling_convention.zig:53`) reads the recorded `.thiscall` (name fallback only for raw exports) | registration and dispatch drifting on the cdecl/stdcall/thiscall split for a typed export (`ca00371`) | raw/data exports with no recorded convention still fall back to DLL+name derivation (`src/calling_convention.zig:44`) |
+| PE section write protection by characteristics (`28fc127`) | `protectImageSections` (`src/loader/loader.zig:264`, gate `Characteristics & SECTION_MEM_WRITE` at `src/loader/loader.zig:279`, `SECTION_MEM_WRITE` `src/pe.zig:90`); resource range always protected; table `addWritableSection` (`src/x86/memory.zig:444`), `pe_image_end` (`src/x86/memory.zig:67`), enforced `isWriteProtected` (`src/x86/memory.zig:453`) / `writeRangeAllowed` (`src/x86/memory.zig:478`); wired only in WASM (`src/wasm_main.zig:706`, child `src/wasm_main.zig:1030`) | a guest buffer overflow overwriting a non-writable image section (including `.rsrc` routinely marked writable) or a `.rsrc` section renamed to evade name-keyed protection; wrap-around `VirtualSize` leaving the image open (tests `src/loader/loader.zig:752`) | native `native_linear` path (`src/main.zig:737`, `src/x86/memory.zig:64`) never calls it and bypasses the check in `writeSlice`/`mutRange`, so native guests stay unprotected; no registered writable section leaves the WASM window unprotected by design (`src/loader/loader.zig:295` only sets `pe_image_end` when `registered > 0`) |
+| Named-object fold + wide-twin narrowing (`2757de0`) | `eqlIgnoreCaseName` (`src/text_utils.zig:231`) in `findByNameLocked` (`src/win32/kernel32/sync.zig:321`); `OpenFileMappingW`/`CreateFileMappingW` (`src/win32/kernel32/file.zig:1944`, `src/win32/kernel32/file.zig:1957`) narrowing to the CP1252 store; `RemoveDirectoryW` (`src/win32/kernel32/path.zig:340`); `truncateUtf8` overlong/surrogate re-validation (`src/text_utils.zig:122`) | byte-equality splitting one Windows object into two (NFC/NFD, case) so create/open miss each other; wide names read as narrow (first char + NUL) opening/removing the wrong object; overlong `C0 80` / surrogate `ED A0 80` heads surviving truncation as valid UTF-8 | folded identity is still a single host-wide namespace: any guest thread naming the folded twin reaches the same object (rank 1/5 trust) |
 | Representability clamps (`f639182`, `460122a`, `46fbaac`) | `GetLocalTime` clamp (`src/win32/kernel32/time.zig:95`), `FileTimeToSystemTime` reject (`src/win32/kernel32/time.zig:295`), virtual-clock install saturate (`src/runtime.zig:137`); MSVCRT `localtime64` clamp (`fillTmSigned`, `src/win32/msvcrt/time.zig:32`, `46fbaac`) | a far-future/pre-epoch guest clock trapping the u16 cast (debug) or wrapping the year (release); a wild 64-bit `localtime64` input trapping the `tm_year` cast | other guest-visible numeric conversions outside this set |
 | Modal-dialog atomics | `src/win32/user32/dialog.zig:16` | the web-UI cancel handler racing the guest dialog loop; result stored before the dismissed flag publishes it (`d5cc21c`); `modal_dlgproc` is now an atomic too | — |
 | Message-queue lock | `src/win32/user32/message.zig:2155`, `src/win32/user32/message.zig:2166` | `MsgWaitForMultipleObjects` tearing the head/tail comparison `PostMessage` writes under `pending_command_mutex` (`d5cc21c`) | — |
@@ -742,12 +771,12 @@ Each is what the code permits. None is demonstrated here.
   that sends no `Origin` is still accepted (`src/gui/web_ui.zig:753`).
 - **Inherit the operator's environment.** A guest calls either spawner
   and the child program receives the exported host environment minus
-  `ZINE_*`, other secrets included (`src/win32/kernel32/process.zig:1209`,
+  `ZINE_*`, other secrets included (`src/win32/kernel32/process.zig:1229`,
   `src/win32/msvcrt/process.zig:795`). The guest itself no longer reads
   inherited `ZINE_*` back (`4017923`, §2). Host loader variables a guest
   `putenv` set no longer ride along on either spawner (`6897ea1`,
   `isHostLoaderVar` `src/win32/shared.zig:274`; kernel sites
-  `src/win32/kernel32/process.zig:1200`, `src/win32/kernel32/process.zig:1210`,
+  `src/win32/kernel32/process.zig:1230`, `src/win32/kernel32/process.zig:1240`,
   MSVCRT sites
   `src/win32/msvcrt/process.zig:796`,
   `src/win32/msvcrt/process.zig:810`, §4); other secrets still pass.
@@ -771,13 +800,31 @@ Each is what the code permits. None is demonstrated here.
   child and exits without waiting used to orphan the child as a host
   zombie and leak its open fds into the child across `execve`. Since
   `74fda84` guest exit reaps still-running children
-  (`src/win32/kernel32/process.zig:88`) and guest opens are
+  (`src/win32/kernel32/process.zig:107`) and guest opens are
   close-on-exec (`src/win32/posix_fs.zig:37`); a child the guest meant
-  to outlive it is now SIGTERMed at exit instead.
+  to outlive it is now SIGTERMed at exit instead. Since `da2bf57` a
+  kernel-spawned child's helpers die with it (`pgid = 0` at
+  `src/win32/kernel32/process.zig:1319`, `signalChildGroup` at
+  `src/win32/kernel32/process.zig:22`); an MSVCRT-spawned child's
+  helpers are not in their own group and can still outlive the leader
+  (section 5, child-reap row).
+- **Overwrite image sections (WASM only, narrowed).** A guest buffer
+  overflow aimed at a non-writable section now lands nowhere on WASM:
+  `protectImageSections` (`src/loader/loader.zig:264`) keys on
+  `Characteristics` (`src/pe.zig:90`), always protects the resource
+  range, and `isWriteProtected` (`src/x86/memory.zig:453`) drops the
+  write (`28fc127`). The same overflow on native still writes: the
+  native guest sets `native_linear` (`src/main.zig:737`) and never
+  registers sections, so rename/location evasion is moot there.
+- **Alias a live handle by cycling create/close (closed).** A guest
+  looping `CreateProcess`/`CreateThread`/kernel-object creation used
+  to march a bare counter toward wrap-aliased handles/ids. Handles
+  now derive low bits from the claimed slot (`da2bf57`, section 5
+  slot-recycling row), so live handles stay distinct by construction.
 - **Spawn outside `drive_c/` by spelling (narrowed).** A guest
   `CreateProcessA`/`spawnvp` name with dotdot components or an absolute
   POSIX spelling now anchors through `toHostPath` (`cac0680`,
-  `src/win32/kernel32/process.zig:1030`, `src/win32/msvcrt/process.zig:651`);
+  `src/win32/kernel32/process.zig:1079`, `src/win32/msvcrt/process.zig:651`);
   only the rank-1 host-root spellings (`Z:`, absolute POSIX) still reach
   outside `drive_c/`.
 - **Plant a stub DLL.** An `-Dexternal-stubs` build loads whatever is in
@@ -794,8 +841,12 @@ Each is what the code permits. None is demonstrated here.
   that are real: path normalization is not a sandbox, and host-path
   access remains available through other mappings.
 - This file is the only threat model. Every `file:line` above was
-  re-derived against `df142ef` (HEAD; 18 commits past the `11526bc`
-  derivation, which itself stands at `3ae073f`). Since `11526bc`:
+  re-derived against `da2bf57` (HEAD; 4 commits past the `df142ef`
+  derivation, which itself stands at `3ae073f`). New since `df142ef`:
+  characteristics-keyed section write protection (WASM only, native
+  gap named in section 5) `28fc127`, WASM env-block sort `9c244e1`,
+  named-object fold + wide-twin narrowing `2757de0`, slot-derived
+  handles + child process-group kill `da2bf57`. Since `11526bc`:
   a `Host` gate before `Origin` on `/ws` (`65bb29a`, `src/gui/web_ui.zig:767`,
   `src/gui/web_ui.zig:808`, `src/config.zig:128`); loader vars drop by
   `LD_`/`DYLD_` prefix plus `GCONV_PATH`, not a name list (`65bb29a`,
@@ -948,7 +999,7 @@ Each is what the code permits. None is demonstrated here.
   whether both spawners still filter `ZINE_*` (child env and
   guest-visible reads) and whether both spawners still drop host
   loader variables from the shared prefix filter (`isHostLoaderVar`,
-  `src/win32/shared.zig:274`, `src/win32/kernel32/process.zig:1200`,
+  `src/win32/shared.zig:274`, `src/win32/kernel32/process.zig:1230`,
   `src/win32/msvcrt/process.zig:796`), whether
   `WritePrivateProfileString*` still writes through `host_io`
   (`writePrivateProfileValue` `src/win32/kernel32/profile.zig:430`,
@@ -957,9 +1008,15 @@ Each is what the code permits. None is demonstrated here.
   answers still refuse wrong-typed present fields (`src/gui/web_ui.zig:720`),
   whether the `-o` pre-scan still stops at the target positional
   (`src/clispec.zig:129`), whether per-hwnd field writes after a slot claim (the residual in
-  §5, module-registry row) remain unguarded by design, and whether stub dispatch
+  §5, module-registry row) remain unguarded by design, whether WASM
+  section write protection still keys on `Characteristics`
+  (`src/loader/loader.zig:264`) and whether the native `native_linear`
+  path still skips it (`src/main.zig:737`), whether kernel-spawned
+  children still lead their own group (`src/win32/kernel32/process.zig:1319`)
+  while MSVCRT Linux spawns do not, whether named-object lookup still
+  folds (`src/win32/kernel32/sync.zig:321`), and whether stub dispatch
   still reads the convention recorded at registration
-  (`src/loader/env.zig:43`, `src/calling_convention.zig:36`).
+  (`src/loader/env.zig:45`, `src/calling_convention.zig:42`).
 
 ## 8. Response readiness
 
@@ -982,7 +1039,7 @@ Note only. No infrastructure is proposed here.
   JSON message logs its
   client id and length (`src/gui/web_ui.zig:1121`). Guest exits log an
   outcome record at info without the trace gate (`cc8ccc4`,
-  `src/win32/kernel32/process.zig:130`,
+  `src/win32/kernel32/process.zig:149`,
   `src/win32/msvcrt/process.zig:446`). Since `1155adf`, frames the
   renderer drops for buffer size name the kind and byte counts at warn
   (`src/gui/renderer.zig:48`, `src/gui/renderer.zig:708`,
@@ -995,8 +1052,8 @@ Note only. No infrastructure is proposed here.
   connection count and duration; a WebSocket command has no
   per-command record except the dropped-frame warns above. A spawned
   child logs a pid and a handle and no path
-  (`src/win32/kernel32/process.zig:1304`); its argv is traced only
-  when `ZINE_TRACE` is on (`src/win32/kernel32/process.zig:1101`).
+  (`src/win32/kernel32/process.zig:1341`); its argv is traced only
+  when `ZINE_TRACE` is on (`src/win32/kernel32/process.zig:1082`).
 - Path from a reported vulnerability to a shipped fix: `SECURITY.md`
   now documents the reporting route and the supported version.
   `CONTRIBUTING.md` covers the release procedure. README "Security
