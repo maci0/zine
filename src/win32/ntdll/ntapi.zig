@@ -4,6 +4,7 @@ const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const platform = @import("../../platform.zig");
 const mem_alloc = @import("../kernel32/mem.zig");
+const runtime = @import("../../runtime.zig");
 const unicase = @import("../../unicase.zig");
 const text_utils = @import("../../text_utils.zig");
 
@@ -80,6 +81,14 @@ pub fn NtQuerySystemInformation(systemInformationClass: u32, systemInformation: 
         if (systemInformationLength >= 32) {
             const info = @as([*]u8, @ptrFromInt(systemInformation));
             @memset(info[0..32], 0);
+            // SYSTEMTIMEOFDAY_INFORMATION: BootTime (FILETIME), CurrentTime
+            // (FILETIME), TimeZoneBias, Unknown[3]. Populating CurrentTime
+            // from the guest clock keeps a guest reading the system time
+            // via NTDLL in agreement with GetSystemTime/nanoTimestamp; a
+            // zeroed struct silently reported 1601 in every mode.
+            const ticks: i128 = @divFloor(runtime.nanoTimestamp(), 100) + 11644473600 * 10_000_000;
+            const filetime: u64 = @intCast(@max(ticks, 0));
+            @as(*align(1) u64, @ptrCast(info + 8)).* = filetime;
             if (returnLength != 0) {
                 @as(*u32, @ptrFromInt(returnLength)).* = 32;
             }
@@ -509,4 +518,20 @@ test "RtlAllocateAndInitializeSid stores every subauthority, not only the first 
 
 test "NtClose returns STATUS_SUCCESS" {
     try std.testing.expectEqual(@as(u32, 0), stub_NtClose(0x1234));
+}
+
+test "NtQuerySystemInformation class 3 reports the guest clock" {
+    var clock = runtime.VirtualClock{ .now_ns = 1700000000000000000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+    var buf: [32]u8 = undefined;
+    @memset(&buf, 0xFF);
+    var ret: u32 = 0;
+    const rc = NtQuerySystemInformation(3, @intFromPtr(&buf), 32, @intFromPtr(&ret));
+    try std.testing.expectEqual(@as(u32, 0), rc);
+    try std.testing.expectEqual(@as(u32, 32), ret);
+    const current = std.mem.readInt(u64, buf[8..16], .little);
+    const want: u64 = @intCast(@divFloor(@as(i128, 1700000000000000000), 100) + 11644473600 * 10000000);
+    try std.testing.expectEqual(want, current);
+    try std.testing.expectEqual(@as(u64, 0), std.mem.readInt(u64, buf[0..8], .little));
 }
