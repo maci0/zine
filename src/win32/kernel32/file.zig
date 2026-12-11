@@ -1298,6 +1298,10 @@ const FindHandleState = struct {
 var find_handles: [MAX_FIND_HANDLES]FindHandleState = @as([MAX_FIND_HANDLES]FindHandleState, @splat(.{}));
 var find_handles_mutex: runtime.Mutex = .{};
 
+/// Claims a pool slot and returns it ready for the caller to fill.
+/// The claim (in_use=true) happens under `find_handles_mutex` in
+/// allocFindHandle; the caller then fills the slot without the lock, so a
+/// second FindFirstFile can never be handed the same slot mid-fill.
 fn allocFindHandle() ?usize {
     find_handles_mutex.lock();
     defer find_handles_mutex.unlock();
@@ -1311,8 +1315,11 @@ fn allocFindHandle() ?usize {
 }
 
 fn getFindHandle(handle: usize) ?*FindHandleState {
-    // Callers: FindNextFile* holds the pointer only while that thread owns
-    // the search; CloseHandle closes under the lock below.
+    // Borrowed pointer: valid only while the slot stays claimed by this
+    // caller. `in_use` is the claim bit — allocFindHandle sets it under
+    // find_handles_mutex, FindClose/closeFindHandle clear it the same way
+    // (detaching first), so a fill/close race on one slot resolves to
+    // exactly one owner.
     if (handle >= FIND_HANDLE_BASE and handle < FIND_HANDLE_BASE + MAX_FIND_HANDLES) {
         const idx = handle - FIND_HANDLE_BASE;
         if (find_handles[idx].in_use) return &find_handles[idx];
@@ -1830,9 +1837,22 @@ pub fn FindNextFileA(hFindFile: usize, lpFindFileData_ptr: *align(1) w32.WIN32_F
 /// Implementation status: Fully implemented
 pub fn FindClose(hFindFile: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: FindClose({x})\n", .{hFindFile});
-    if (getFindHandle(hFindFile)) |state| {
+    // Claim-then-close: detach the slot under the lock so a second closer
+    // (or FindNext) finds it free instead of closing the same fd twice —
+    // the second close would land on a recycled fd. The detached copy's
+    // fd closes after the claim, outside the lock.
+    var detached: ?FindHandleState = null;
+    {
+        find_handles_mutex.lock();
+        defer find_handles_mutex.unlock();
+        if (getFindHandle(hFindFile)) |slot| {
+            detached = slot.*;
+            slot.* = .{};
+        }
+    }
+    if (detached) |*state| {
         state.close();
-        return 1;
+        return 1; // TRUE
     }
     // A handle that names no search is an error, as it is for CloseHandle in
     // this file. Reporting TRUE hid a double close and a stale handle behind

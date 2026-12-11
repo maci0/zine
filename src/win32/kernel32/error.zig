@@ -41,13 +41,28 @@ fn readGuestU32(va: u32) u32 {
 /// Implementation status: Partially implemented
 /// When true, suppress ACCESS_VIOLATION exceptions during form initialization.
 /// This prevents Delphi's exception dialog loop from aborting CreateForm.
-pub var suppress_access_violations: bool = false;
+/// Atomic: written by the window-creating guest thread, cleared by the
+/// message pump, read by `RaiseException` on whichever guest thread faults.
+/// A plain bool races all three (lost clear leaves AVs suppressed forever).
+pub var suppress_access_violations: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+
+pub fn suppressAccessViolations(v: bool) void {
+    suppress_access_violations.store(v, .release);
+}
+
+/// Atomically clears the flag, returning its previous value: the pump's
+/// check-then-clear must be one step or two pumps clearing at once both
+/// fire the post-init repaint, and a set landing between check and clear
+/// is silently dropped.
+pub fn clearAccessViolationSuppression() bool {
+    return suppress_access_violations.swap(false, .acq_rel);
+}
 
 pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArguments: u32, lpArguments: usize) callconv(w32cc.WINAPI) void {
     // During Delphi form creation, suppress access violations caused by
     // uninitialized object pointers. This allows CreateForm to complete
     // and connect event handlers, enabling painting and file listing.
-    if (suppress_access_violations and dwExceptionCode == 0xC0000005) {
+    if (suppress_access_violations.load(.acquire) and dwExceptionCode == 0xC0000005) {
         if (trace.enable_tracing) trace.print("KERNEL32: RaiseException(AV) suppressed during form init\n", .{});
         return;
     }

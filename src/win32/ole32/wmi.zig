@@ -8,6 +8,7 @@ const std = @import("std");
 const trace = @import("../../trace.zig");
 const w32cc = @import("../../calling_convention.zig");
 const shared = @import("../shared.zig");
+const runtime = @import("../../runtime.zig");
 
 /// CLSID for WbemLocator: {4590F811-1D3A-11D0-891F-00AA004B2E24}
 pub const CLSID_WbemLocator = [16]u8{
@@ -79,7 +80,7 @@ fn wbemServicesCreateInstanceEnum(
     if (trace.enable_tracing) trace.print("WMI: IWbemServices::CreateInstanceEnum\n", .{});
     if (ppEnum != 0) {
         initAll();
-        enum_returned = false;
+        enum_returned.store(false, .release);
         trace.writeGuestPtr(ppEnum, @intFromPtr(&wbem_enum_obj));
     }
     return 0; // WBEM_S_NO_ERROR
@@ -106,7 +107,7 @@ fn wbemServicesExecQuery(
     }
     if (ppEnum != 0) {
         initAll();
-        enum_returned = false; // reset enumerator
+        enum_returned.store(false, .release); // reset enumerator
         trace.writeGuestPtr(ppEnum, @intFromPtr(&wbem_enum_obj));
     }
     return 0; // WBEM_S_NO_ERROR
@@ -118,7 +119,9 @@ var wbem_services_obj: [1]usize = undefined;
 // --- IEnumWbemClassObject ---
 // vtable[4] = Next
 
-var enum_returned: bool = false;
+/// Atomic: guest threads query/enumerate WMI concurrently; the plain bool
+/// raced the reset in ExecQuery against the check-and-set in Next.
+var enum_returned: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 
 fn wbemEnumNext(
     this: usize,
@@ -129,8 +132,8 @@ fn wbemEnumNext(
 ) callconv(w32cc.WINAPI) i32 {
     _ = .{ this, lTimeout };
     if (trace.enable_tracing) trace.print("WMI: IEnumWbemClassObject::Next(count={d})\n", .{uCount});
-    if (!enum_returned and uCount >= 1 and apObjects != 0) {
-        enum_returned = true;
+    if (!enum_returned.load(.acquire) and uCount >= 1 and apObjects != 0) {
+        enum_returned.store(true, .release);
         initAll();
         trace.writeGuestPtr(apObjects, @intFromPtr(&wbem_class_obj));
         if (puReturned != 0) @as(*u32, @ptrFromInt(puReturned)).* = 1;
@@ -356,8 +359,16 @@ var wbem_class_obj: [1]usize = undefined;
 // --- Initialization ---
 
 var wmi_initialized: bool = false;
+/// Guards `initAll`: two guest threads constructing a locator at once both
+/// passed the flag check and wrote the same vtables concurrently. The lock
+/// is taken only on the cold path — the flag read stays lock-free (plain
+/// load before the lock, re-checked under it).
+var wmi_init_mutex: runtime.Mutex = .{};
 
 fn initAll() void {
+    if (wmi_initialized) return;
+    wmi_init_mutex.lock();
+    defer wmi_init_mutex.unlock();
     if (wmi_initialized) return;
 
     // IWbemLocator
@@ -478,9 +489,13 @@ pub fn tryCreateWbemLocator(rclsid: usize, ppv: usize) bool {
 // interface so they can check the HRESULT instead of dereferencing NULL.
 var dummy_vtable: [64]usize = undefined;
 var dummy_vtable_initialized: bool = false;
+var dummy_init_mutex: runtime.Mutex = .{};
 var dummy_com_object: [1]usize = undefined;
 
 fn ensureDummyVtable() void {
+    if (dummy_vtable_initialized) return;
+    dummy_init_mutex.lock();
+    defer dummy_init_mutex.unlock();
     if (dummy_vtable_initialized) return;
     dummy_vtable[0] = @intFromPtr(&dummyQueryInterface);
     dummy_vtable[1] = @intFromPtr(&dummyAddRef);
