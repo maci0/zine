@@ -1830,8 +1830,8 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             // it via SEH). Dispatch the exception to SEH so the handler runs properly.
             const teb_mod = teb_layout;
             var seh_head: u32 = 0;
-            if (teb_mod.teb_base_addr != 0) {
-                seh_head = @as(*const u32, @ptrFromInt(teb_mod.teb_base_addr)).*;
+            if (teb_mod.tebBaseAddr() != 0) {
+                seh_head = @as(*const u32, @ptrFromInt(teb_mod.tebBaseAddr())).*;
             }
             if (seh_head != 0 and seh_head != 0xFFFFFFFF) {
                 log.info("x86: unimplemented opcode 0x{X:0>2} at 0x{X}, dispatching to SEH", .{ insn.opcode, eip });

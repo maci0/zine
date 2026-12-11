@@ -87,18 +87,20 @@ pub fn SelectObject(hdc: usize, h: usize) callconv(w32cc.WINAPI) usize {
 /// in any app that redraws through memory bitmaps.
 pub fn stub_DeleteObject(h: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: DeleteObject(0x{x})\n", .{h});
-    // Copy out the buffer info BEFORE unregistering: unregisterObject
-    // swap-removes entries, invalidating pointers into the table.
-    if (state.copyObject(h)) |obj| {
-        if (obj.obj_type == .Bitmap and obj.data.bitmap.owned) {
+    // Unregister first, free second: freeing while the entry still
+    // resolves lets a concurrent draw (BitBlt/TextOut on another guest
+    // thread) copy the DibInfo out and write into freed memory. Once
+    // unregistered, no new copy can obtain the buffer; a copy already
+    // taken still races, but the window shrinks to in-flight draws only.
+    // Stock objects may be "deleted" legally; GetStockObject re-registers
+    // them lazily on next use.
+    if (state.unregisterObjectCopy(h)) |obj| {
+        if (obj.obj_type == .Bitmap and obj.data.bitmap.owned and obj.data.bitmap.alloc_len > 0) {
             const dib = obj.data.bitmap;
             const buf: [*]u8 = @ptrFromInt(dib.buffer);
             std.heap.page_allocator.free(buf[0..dib.alloc_len]);
         }
     }
-    // Stock objects may be "deleted" legally; GetStockObject re-registers
-    // them lazily on next use.
-    _ = state.unregisterObject(h);
     return 1;
 }
 

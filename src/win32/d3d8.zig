@@ -168,7 +168,7 @@ var next_resource: usize = 0;
 fn allocResource() ?*D3D8Resource {
     const memory = @import("shared.zig").raw_alloc(@sizeOf(D3D8Resource)) orelse return null;
     const resource: *D3D8Resource = @ptrCast(@alignCast(memory));
-    resource.* = .{ .lpVtbl = &resource_vtbl, .width = renderer.global_width, .height = renderer.global_height };
+    resource.* = .{ .lpVtbl = &resource_vtbl, .width = renderer.frameWidth(), .height = renderer.frameHeight() };
     _ = @atomicRmw(usize, &next_resource, .Add, 1, .monotonic);
     return resource;
 }
@@ -512,8 +512,8 @@ fn device_GetDisplayMode(this: *IDirect3DDevice8, pMode: usize) callconv(w32cc.W
     _ = this;
     if (pMode != 0) {
         const mode = @as(*w32.D3DDISPLAYMODE, @ptrFromInt(pMode));
-        mode.Width = renderer.global_width;
-        mode.Height = renderer.global_height;
+        mode.Width = renderer.frameWidth();
+        mode.Height = renderer.frameHeight();
         mode.RefreshRate = 60;
         mode.Format = w32.D3DFMT_X8R8G8B8;
     }
@@ -544,7 +544,7 @@ fn device_Present(this: *IDirect3DDevice8, pSourceRect: usize, pDestRect: usize,
     _ = hDestWindowOverride;
     _ = pDirtyRegion;
     // Present the frame
-    const pixels = renderer.global_width * renderer.global_height;
+    const pixels = renderer.frameWidth() * renderer.frameHeight();
     const bytes = @as(usize, pixels) * 4;
     if (surface_buffer.len >= bytes) {
         // surface_buffer is already BGRA (device_Clear writes B,G,R,A), and
@@ -578,7 +578,7 @@ fn device_Clear(this: *IDirect3DDevice8, Count: u32, pRects: usize, Flags: u32, 
     _ = Z;
     _ = Stencil;
     // Clear the surface buffer with the given color
-    const pixels = renderer.global_width * renderer.global_height;
+    const pixels = renderer.frameWidth() * renderer.frameHeight();
     const bytes = @as(usize, pixels) * 4;
     if (surface_buffer.len >= bytes) {
         const b: u8 = @intCast(Color & 0xFF);
@@ -613,8 +613,8 @@ fn device_GetViewport(this: *IDirect3DDevice8, pViewport: usize) callconv(w32cc.
         } else {
             vp.X = 0;
             vp.Y = 0;
-            vp.Width = renderer.global_width;
-            vp.Height = renderer.global_height;
+            vp.Width = renderer.frameWidth();
+            vp.Height = renderer.frameHeight();
             vp.MinZ = 0.0;
             vp.MaxZ = 1.0;
         }
@@ -1243,20 +1243,20 @@ test "D3D8 LockRect derives bytes-per-pixel from pitch without truncation" {
 test "D3D8 Present copies BGRA verbatim and Clear fills each pixel" {
     const old_fb = renderer.global_framebuf;
     const old_sb = surface_buffer;
-    const old_w = renderer.global_width;
-    const old_h = renderer.global_height;
+    const old_w = renderer.frameWidth();
+    const old_h = renderer.frameHeight();
     defer {
         renderer.global_framebuf = old_fb;
         surface_buffer = old_sb;
-        renderer.global_width = old_w;
-        renderer.global_height = old_h;
+        renderer.setFrameWidth(old_w);
+        renderer.setFrameHeight(old_h);
     }
     var fb: [3 * 2 * 4]u8 = @splat(0xEE);
     var sb: [24]u8 = .{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 };
     renderer.global_framebuf = &fb;
     surface_buffer = &sb;
-    renderer.global_width = 3;
-    renderer.global_height = 2;
+    renderer.setFrameWidth(3);
+    renderer.setFrameHeight(2);
     try std.testing.expectEqual(@as(i32, 0), device_Present(&global_d3d8_device, 0, 0, 0, 0));
     try std.testing.expectEqualSlices(u8, &sb, &fb);
     try std.testing.expectEqual(@as(i32, 0), device_Clear(&global_d3d8_device, 0, 0, 3, 0x00A1B2C3, 0, 0));

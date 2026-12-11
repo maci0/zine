@@ -165,7 +165,7 @@ pub fn pushFrame() void {
     if (comptime !platform.is_native) return;
 
     const len: u64 = @min(
-        @as(u64, renderer.global_width) * @as(u64, renderer.global_height) * 4,
+        @as(u64, renderer.frameWidth()) * @as(u64, renderer.frameHeight()) * 4,
         renderer.global_framebuf.len,
     );
     const payload = renderer.global_framebuf[0..@intCast(len)];

@@ -746,8 +746,8 @@ fn device7_Clear(this: *IDirect3DDevice7, dwCount: u32, lpRects: usize, dwFlags:
 
     // Clear color buffer
     if (dwFlags & D3DCLEAR_TARGET != 0) {
-        const vw = renderer.global_width;
-        const vh = renderer.global_height;
+        const vw = renderer.frameWidth();
+        const vh = renderer.frameHeight();
         const pixels = vw * vh;
 
         if (display_surface.buffer.len >= pixels * 4) {
@@ -766,7 +766,7 @@ fn device7_Clear(this: *IDirect3DDevice7, dwCount: u32, lpRects: usize, dwFlags:
     // Clear z-buffer (ensure first: a Clear before any draw must not be
     // overwritten by ensureZBuffer's far-plane fill on the next draw)
     if (dwFlags & D3DCLEAR_ZBUFFER != 0) {
-        rasterizer.ensureAndClearZBuffer(renderer.global_width, renderer.global_height, dvZ);
+        rasterizer.ensureAndClearZBuffer(renderer.frameWidth(), renderer.frameHeight(), dvZ);
     }
 
     return w32.D3D_OK;

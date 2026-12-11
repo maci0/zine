@@ -283,8 +283,31 @@ pub const TEB = extern struct {
 
 /// Global TEB address — needed by timer threads that must set up FS base
 /// for calling game x86 callbacks.
-pub var teb_address: usize = 0;
+pub var teb_address: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
 /// On x86 (32-bit), the FS selector for the TEB GDT entry.
 /// Timer threads need this to set FS to the game's TEB before calling callbacks.
-pub var teb_fs_selector: u16 = 0;
-pub var teb_base_addr: usize = 0;
+pub var teb_fs_selector: std.atomic.Value(u16) = std.atomic.Value(u16).init(0);
+pub var teb_base_addr: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
+
+/// Snapshot readers: timer threads read these while the main thread
+/// may (re)publish them, so plain loads/stores race. Writers use the
+/// accessors below; the inline asm in the timer callback reads the
+/// snapshot once into a local.
+pub fn tebAddress() usize {
+    return teb_address.load(.acquire);
+}
+pub fn setTebAddress(v: usize) void {
+    teb_address.store(v, .release);
+}
+pub fn tebFsSelector() u16 {
+    return teb_fs_selector.load(.acquire);
+}
+pub fn setTebFsSelector(v: u16) void {
+    teb_fs_selector.store(v, .release);
+}
+pub fn tebBaseAddr() usize {
+    return teb_base_addr.load(.acquire);
+}
+pub fn setTebBaseAddr(v: usize) void {
+    teb_base_addr.store(v, .release);
+}

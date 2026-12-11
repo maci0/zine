@@ -201,7 +201,7 @@ pub fn main(init: std.process.Init) !void {
         if (!end_of_options and (std.mem.eql(u8, arg, "--quiet") or std.mem.eql(u8, arg, "-q"))) {
             // A flag wins over ZINE_LOG_LEVEL, so this overrides whatever the
             // environment selected at startup.
-            log.min_level = .warn;
+            log.setMinLevel(.warn);
             continue;
         }
         if (!end_of_options and std.mem.eql(u8, arg, "--fltk")) {
@@ -601,7 +601,7 @@ pub fn main(init: std.process.Init) !void {
         if (renderer.active_backend == .none) "off" else web_url,
         if (trace.enable_tracing and trace.enable_instructions) "all" else if (trace.enable_tracing) "api" else if (trace.enable_instructions) "insn" else "off",
         if (profiler.enabled.load(.acquire)) "on" else "off",
-        @tagName(log.min_level),
+        @tagName(log.getMinLevel()),
         config.guest.cwd() orelse ".",
     });
 
@@ -639,7 +639,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Initialize TEB/PEB
     const thread_env = try teb.initTEB();
-    teb_layout.teb_base_addr = @intFromPtr(thread_env);
+    teb_layout.setTebBaseAddr(@intFromPtr(thread_env));
 
     // On x86_64, set very wide stack bounds to cover all MAP_32BIT allocations.
     // Multiple stacks are used (callCompat32 shared stack, enterCompatMode guest
@@ -736,7 +736,7 @@ pub fn main(init: std.process.Init) !void {
         cpu.eip = @truncate(ep);
         cpu.esp = @intCast(@intFromPtr(stack_mem.ptr) + stack_size - 16);
         cpu.ebp = cpu.esp;
-        cpu.fs_base = @truncate(teb_layout.teb_base_addr);
+        cpu.fs_base = @truncate(teb_layout.tebBaseAddr());
 
         trace.print("Interpreter: EIP=0x{X} ESP=0x{X} fs_base=0x{X} (image base=0x{X}, stack base=0x{X})\n", .{ cpu.eip, cpu.esp, cpu.fs_base, base, @intFromPtr(stack_mem.ptr) });
 

@@ -83,8 +83,8 @@ pub fn unpack32Block(src: [*]const u8, dst: [*]u8, pixels: usize) void {
 /// paths unpack per pixel; there is no direct-copy fast path.
 /// Implementation status: Fully implemented
 pub fn pushFrame() void {
-    const vw = renderer.global_width;
-    const vh = renderer.global_height;
+    const vw = renderer.frameWidth();
+    const vh = renderer.frameHeight();
     const pixels = vw * vh;
     const src_bpp: u32 = if (bpp == 16) 2 else 4;
 

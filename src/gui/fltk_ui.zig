@@ -739,8 +739,8 @@ pub fn init(allocator: std.mem.Allocator) !void {
 /// Notifies the FLTK thread to redraw the framebuffer.
 pub fn pushFrame() void {
     enqueue(.{ .set_framebuf = .{
-        .w = renderer.global_width,
-        .h = renderer.global_height,
+        .w = renderer.frameWidth(),
+        .h = renderer.frameHeight(),
     } });
 }
 

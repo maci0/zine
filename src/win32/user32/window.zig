@@ -555,7 +555,7 @@ pub fn CreateWindowExW(
 
 fn fillFramebufWhite() void {
     const fb = renderer.global_framebuf;
-    const total_pixels = renderer.global_width * renderer.global_height;
+    const total_pixels = renderer.frameWidth() * renderer.frameHeight();
     // One memset over the visible bytes: every channel of a white pixel is
     // 0xFF, so the per-pixel loop (four strided stores per pixel, up to
     // 1M pixels) collapses to a single fill the compiler turns into wide
@@ -654,7 +654,7 @@ pub fn stub_DefWindowProcA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) 
                     else => 0x00C0C0C0,
                 };
             } else if (hbr != 0) {
-                if (gdi32.findObject(hbr)) |obj| {
+                if (gdi32.copyObject(hbr)) |obj| {
                     if (obj.obj_type == .Brush) color = obj.data.brush.color;
                 }
                 // If brush not found in registry, keep default gray
@@ -1018,7 +1018,7 @@ pub fn stub_FillRect(hDC: usize, lprc: usize, hbr: usize) callconv(w32cc.WINAPI)
                 20 => 0x00C0C0C0, // COLOR_INACTIVECAPTIONTEXT
                 else => 0x00FFFFFF, // COLOR_BTNHIGHLIGHT
             };
-        } else if (gdi32.findObject(hbr)) |obj| {
+        } else if (gdi32.copyObject(hbr)) |obj| {
             if (obj.obj_type == .Brush) color = obj.data.brush.color;
         }
 
@@ -1256,7 +1256,7 @@ pub fn stub_FrameRect(hDC: usize, lprc: usize, hbr: usize) callconv(w32cc.WINAPI
     if (hbr <= 30) {
         // System color brush (COLOR_xxx + 1)
         color = display.GetSysColor(@intCast(hbr -| 1));
-    } else if (gdi32.findObject(hbr)) |obj| {
+    } else if (gdi32.copyObject(hbr)) |obj| {
         if (obj.obj_type == .Brush) color = obj.data.brush.color;
     }
 

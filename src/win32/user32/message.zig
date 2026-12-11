@@ -1606,7 +1606,7 @@ pub fn applyCtlColor(control_hwnd: usize, class_name: []const u8) u32 {
         systemColor(brush_u - 1)
     else blk: {
         const gdi32 = @import("../gdi32.zig");
-        if (gdi32.findObject(@as(usize, brush_u))) |obj| {
+        if (gdi32.copyObject(@as(usize, brush_u))) |obj| {
             if (obj.obj_type == .Brush) break :blk obj.data.brush.color;
         }
         break :blk 0xFFFFFFFF;

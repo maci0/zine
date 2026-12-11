@@ -24,8 +24,8 @@ pub fn BitBlt(hdcDest: usize, x: i32, y: i32, cx: i32, cy: i32, hdcSrc: usize, x
     else
         renderer.global_framebuf;
 
-    const dest_w = if (dest_dib) |dib| dib.width else renderer.global_width;
-    const dest_h = if (dest_dib) |dib| dib.height else renderer.global_height;
+    const dest_w = if (dest_dib) |dib| dib.width else renderer.frameWidth();
+    const dest_h = if (dest_dib) |dib| dib.height else renderer.frameHeight();
 
     const src_ptr = @as([*]const u8, @ptrFromInt(src.buffer));
     const src_w = src.width;
@@ -162,8 +162,8 @@ pub fn StretchBlt(hdcDest: usize, xDest: i32, yDest: i32, wDest: i32, hDest: i32
         state.dibSurface(&dib)
     else
         renderer.global_framebuf;
-    const dest_w = if (dest_dib) |dib| dib.width else renderer.global_width;
-    const dest_h = if (dest_dib) |dib| dib.height else renderer.global_height;
+    const dest_w = if (dest_dib) |dib| dib.width else renderer.frameWidth();
+    const dest_h = if (dest_dib) |dib| dib.height else renderer.frameHeight();
 
     // Nearest-neighbor scaling. The source coordinate sx(dx) = xSrc +
     // dx*wSrc/wd is stepped incrementally (error accumulation) so the inner
@@ -435,8 +435,8 @@ pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHei
     else
         renderer.global_framebuf;
 
-    const dest_w = if (dest_dib) |dib| dib.width else renderer.global_width;
-    const dest_h = if (dest_dib) |dib| dib.height else renderer.global_height;
+    const dest_w = if (dest_dib) |dib| dib.width else renderer.frameWidth();
+    const dest_h = if (dest_dib) |dib| dib.height else renderer.frameHeight();
 
     blitDIBToBufferAt(lpBits, lpbmi, dest_buf, dest_w, dest_h, xDest, yDest, xSrc, ySrc, @intCast(SrcWidth), @intCast(SrcHeight), null, rop);
 
@@ -575,8 +575,8 @@ pub fn getFramebufferForDc(hdc: usize) ?FramebufferInfo {
     } else {
         return FramebufferInfo{
             .buf = renderer.global_framebuf,
-            .w = renderer.global_width,
-            .h = renderer.global_height,
+            .w = renderer.frameWidth(),
+            .h = renderer.frameHeight(),
             .is_screen = true,
         };
     }
@@ -766,8 +766,8 @@ pub fn SetDIBitsToDevice(hdc: usize, xDest: i32, yDest: i32, w: u32, h: u32, xSr
     else
         renderer.global_framebuf;
 
-    const dest_w = if (dest_dib) |dib| dib.width else renderer.global_width;
-    const dest_h = if (dest_dib) |dib| dib.height else renderer.global_height;
+    const dest_w = if (dest_dib) |dib| dib.width else renderer.frameWidth();
+    const dest_h = if (dest_dib) |dib| dib.height else renderer.frameHeight();
 
     blitDIBToBufferAt(lpvBits, lpbmi, dest_buf, dest_w, dest_h, xDest, yDest, xSrc, ySrc, w, h, cLines, 0x00CC0020); // SRCCOPY
 

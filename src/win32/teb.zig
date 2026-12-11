@@ -76,6 +76,6 @@ pub fn initTEB() !*TEB {
 
 /// Implementation status: Partially implemented
 pub fn setupFS(teb_ptr: *TEB) !void {
-    teb_layout.teb_address = @intFromPtr(teb_ptr);
+    teb_layout.setTebAddress(@intFromPtr(teb_ptr));
     try platform.setupFS(teb_ptr);
 }

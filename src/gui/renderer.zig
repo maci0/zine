@@ -62,12 +62,40 @@ pub const framebuf_bytes: usize = 1024 * 1024 * 4;
 
 /// Shared BGRA framebuffer surface.
 pub var global_framebuf: []u8 = &[_]u8{};
-/// Current width of the framebuffer in pixels.
-pub var global_width: u32 = 1;
-/// Current height of the framebuffer in pixels.
-pub var global_height: u32 = 1;
-/// Whether the resolution has been explicitly set by the guest.
-pub var resolution_set: bool = false; // True once setResolution is called with real dimensions
+/// Current width of the framebuffer in pixels. Atomic: the guest thread
+/// writes it in `setResolution` while backend threads (web broadcast,
+/// FLTK enqueue) and other guest threads read it concurrently; a plain
+/// pair of stores could be observed torn (new width, old height) and
+/// every consumer multiplies the pair to size a framebuffer access.
+pub var global_width: std.atomic.Value(u32) = std.atomic.Value(u32).init(1);
+/// Current height of the framebuffer in pixels. See `global_width`.
+pub var global_height: std.atomic.Value(u32) = std.atomic.Value(u32).init(1);
+/// Whether the resolution has been explicitly set by the guest. Atomic
+/// for the same reason: `pushFrame` polls it from the guest thread while
+/// `setResolution` (guest thread) and test swaps write it.
+pub var resolution_set: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+
+/// Width snapshot for concurrent readers. Callers that need a matched
+/// w/h pair should read both; the clamp in `setResolution` bounds any
+/// interleaving pair to the framebuffer capacity either way.
+pub fn frameWidth() u32 {
+    return global_width.load(.acquire);
+}
+pub fn frameHeight() u32 {
+    return global_height.load(.acquire);
+}
+pub fn setFrameWidth(w: u32) void {
+    global_width.store(w, .release);
+}
+pub fn setFrameHeight(h: u32) void {
+    global_height.store(h, .release);
+}
+pub fn resolutionIsSet() bool {
+    return resolution_set.load(.acquire);
+}
+pub fn setResolutionIsSet(v: bool) void {
+    resolution_set.store(v, .release);
+}
 
 // --- Input State (written by backend, read by stubs) ---
 
@@ -463,7 +491,7 @@ pub fn init(allocator: std.mem.Allocator) !void {
 /// Pushes the current framebuffer to the active backend for display.
 pub fn pushFrame() void {
     // Don't push frames before the app has set real window dimensions
-    if (!resolution_set) return;
+    if (!resolutionIsSet()) return;
 
     // Frame pacing measures a duration: use the monotonic clock so a
     // wall-clock step cannot produce a negative or huge frame delta.
@@ -524,9 +552,9 @@ pub fn setResolution(w_in: u32, h_in: u32) void {
     const clamped = clampResolution(w_in, h_in);
     const w = clamped.w;
     const h = clamped.h;
-    global_width = w;
-    global_height = h;
-    resolution_set = true;
+    setFrameWidth(w);
+    setFrameHeight(h);
+    setResolutionIsSet(true);
 
     // Re-initialize visible framebuffer area to gray (BGRA) when resolution
     // changes to prevent stale pixels from a previous stride causing stagger artifacts.
