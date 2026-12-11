@@ -363,6 +363,8 @@ jobs:
         run: bash tests/check.sh check_sbom
       - name: Unit tests
         run: bash tests/check.sh test
+      - name: Shipped-level lane exactness tests
+        run: bash tests/check.sh test-shipped
       - name: CLI tests (x86)
         run: bash tests/check.sh test-cli
       - name: CLI tests (x86_64)

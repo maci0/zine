@@ -1633,6 +1633,37 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&fmt_check.step);
     test_step.dependOn(&b.addRunArtifact(t).step);
 
+    // Shipped-level exactness: the host test binary above proves bit
+    // results only for the build machine's CPU. The D3D7 vector lanes
+    // ship at baseline x86_64 (SSE, no FMA), pentium x86 (scalar x87
+    // form) and wasm32; rebuild the same test root for the two native
+    // shipped levels in the shipped optimize mode and run only the
+    // lane/pool exactness filters there, so a level-specific
+    // reassociation or fusion fails the gate instead of a probe.
+    const shipped_test_step = b.step("test-shipped", "Run D3D7 lane and fuzz-pool exactness tests at shipped x86_64-baseline and pentium levels");
+    shipped_test_step.dependOn(&fmt_check.step);
+    for ([_]std.Target.Query{
+        .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu },
+        queryForArch(.x86),
+    }) |lvl_query| {
+        const lvl_target = b.resolveTargetQuery(lvl_query);
+        const lvl_toml = b.dependency("toml", .{ .target = lvl_target, .optimize = optimize });
+        const lvl_test = b.addTest(.{
+            .filters = &.{ "mat4x4Multiply", "transformVec4", "transformDotSequential", "dotSequential", "getWVPMatrix", "pool claim" },
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/test_root.zig"),
+                .target = lvl_target,
+                .optimize = optimize,
+                .imports = &.{
+                    .{ .name = "toml", .module = lvl_toml.module("toml") },
+                },
+            }),
+        });
+        lvl_test.root_module.addOptions("build_options", test_options);
+        lvl_test.root_module.addOptions("web_assets", web_assets);
+        shipped_test_step.dependOn(&b.addRunArtifact(lvl_test).step);
+    }
+
     // -----------------------------------------------------------------------
     // C++ check step: src/gui/fltk_bridge.cpp without the FLTK link
     // -----------------------------------------------------------------------
