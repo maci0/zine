@@ -394,10 +394,14 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
         // map scan: same first match, and load order is the registry's
         // canonical sequence for same-named modules.
         var target_mod: ?*env.Module = null;
-        for (genv.registry.modulesInLoadOrder()) |mod| {
-            if (mod.image_base == hModule) {
-                target_mod = mod;
-                break;
+        {
+            const ordered = genv.registry.modulesInLoadOrder(genv.allocator) catch return 0;
+            defer genv.allocator.free(ordered);
+            for (ordered) |mod| {
+                if (mod.image_base == hModule) {
+                    target_mod = mod;
+                    break;
+                }
             }
         }
 

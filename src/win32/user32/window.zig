@@ -411,11 +411,10 @@ fn createWindowExInternal(
     // window's proc/id/style into the new child (message dispatch would
     // route to a dead proc). One locked section: two guest threads
     // creating children at once must not each reset the other's fields.
-    user32.window_table_mutex.lock();
-    defer user32.window_table_mutex.unlock();
-    if (user32.getWindowInfoLockedForUpdate(child_hwnd)) |info| {
-        const keep_hwnd = info.hwnd;
-        info.* = .{ .hwnd = keep_hwnd };
+    user32.window_info_mutex.lock();
+    defer user32.window_info_mutex.unlock();
+    if (user32.getWindowInfoLocked(child_hwnd)) |info| {
+        info.* = .{ .hwnd = child_hwnd };
         info.style = @bitCast(dwStyle);
         info.exstyle = @bitCast(dwExStyle);
         info.parent = hWndParent;
@@ -685,7 +684,7 @@ pub fn stub_GetWindowLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 
     const is_main = (hWnd == user32.global_hwnd) or (hWnd == 0);
     var result: i32 = 0;
 
-    if (user32.copyWindowInfo(hWnd)) |info| {
+    if (user32.snapshotWindowInfo(hWnd)) |info| {
         result = switch (nIndex) {
             w32.GWL_STYLE => if (is_main) @bitCast(user32.window_style) else info.style,
             w32.GWL_EXSTYLE => if (is_main) @bitCast(user32.window_exstyle) else info.exstyle,
@@ -719,7 +718,7 @@ pub fn stub_SetWindowLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w3
     const is_main = (hWnd == user32.global_hwnd) or (hWnd == 0);
     var return_value = old;
 
-    // The entry is re-resolved under `window_table_mutex` for each store:
+    // The entry is re-resolved under `window_info_mutex` for each store:
     // a pointer taken here could be moved by a concurrent swap-remove
     // before the store lands. The WNDPROC arm additionally has to keep
     // `original_proc` consistent with `proc` in one critical section.
@@ -738,9 +737,9 @@ pub fn stub_SetWindowLongA(hWnd: usize, nIndex: i32, dwNewLong: i32) callconv(w3
             if (dwNewLong != 0) {
                 const old_u: u32 = @bitCast(old);
                 const new_proc = @as(usize, @bitCast(@as(isize, dwNewLong)));
-                user32.window_table_mutex.lock();
-                defer user32.window_table_mutex.unlock();
-                if (user32.getWindowInfoLockedForUpdate(hWnd)) |info| {
+                user32.window_info_mutex.lock();
+                defer user32.window_info_mutex.unlock();
+                if (user32.getWindowInfoLocked(hWnd)) |info| {
                     // Track the original (non-trampoline) WndProc for this window.
                     // Delphi's MakeObjectInstance creates x86 trampolines via VirtualAlloc
                     // (addresses >= 0x20000000). When SetWindowLong replaces one trampoline
@@ -841,11 +840,11 @@ pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     var doomed_count: usize = 0;
     doomed[doomed_count] = hWnd;
     doomed_count += 1;
+    const destroy_infos = user32.snapshotAllWindowInfo();
     var scan: usize = 0;
     while (scan < doomed_count) : (scan += 1) {
         const parent = doomed[scan];
-        var snapshot: [128]user32.WindowInfo = undefined;
-        for (user32.snapshotWindowInfos(&snapshot)) |*entry| {
+        for (destroy_infos.entries[0..destroy_infos.count]) |*entry| {
             if (entry.parent == parent and doomed_count < doomed.len) {
                 var seen = false;
                 for (doomed[0..doomed_count]) |d| if (d == entry.hwnd) {

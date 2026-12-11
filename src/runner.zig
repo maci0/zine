@@ -264,7 +264,8 @@ pub fn freeHostPathDirs(allocator: std.mem.Allocator, dirs: *std.ArrayList([]con
 pub fn resolveAllImports(environment: *Environment, allocator: std.mem.Allocator) !void {
     var resolved_count: usize = 0;
     while (true) {
-        const to_resolve = environment.registry.modulesInLoadOrder();
+        const to_resolve = try environment.registry.modulesInLoadOrder(allocator);
+        defer allocator.free(to_resolve);
         if (to_resolve.len == resolved_count) break;
 
         // A copy: resolving a module's imports appends to the load order, and

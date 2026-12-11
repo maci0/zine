@@ -639,19 +639,25 @@ pub const WindowInfo = struct {
 };
 pub var window_info_table: [MAX_WINDOWS]WindowInfo = @as([MAX_WINDOWS]WindowInfo, @splat(.{}));
 pub var window_info_count: usize = 0;
+/// Serializes `window_info_table`/`window_info_count` and the field writes
+/// through pointers returned by `getWindowInfo`/`findWindowInfo`: guest
+/// threads create/destroy windows while the web/FLTK thread reads them, and
+/// an unlocked check-then-insert lets two threads claim one slot or tear
+/// the count (see `window_info_mutex` below for the copy-out rule).
+pub var window_info_mutex: runtime_mod.Mutex = .{};
 
-pub fn getWindowInfo(hwnd: usize) ?*WindowInfo {
-    window_table_mutex.lock();
-    defer window_table_mutex.unlock();
-    return getWindowInfoLocked(hwnd);
-}
-
-/// `getWindowInfo` without the lock, for callers already holding
-/// `window_table_mutex` (a spinlock is not reentrant).
-fn getWindowInfoLocked(hwnd: usize) ?*WindowInfo {
+/// Caller must hold `window_info_mutex`.
+pub fn findWindowInfoLocked(hwnd: usize) ?*WindowInfo {
     for (window_info_table[0..window_info_count]) |*entry| {
         if (entry.hwnd == hwnd) return entry;
     }
+    return null;
+}
+
+/// `getWindowInfo` without the lock, for callers already holding
+/// `window_info_mutex`. Caller must hold it (a spinlock is not reentrant).
+pub fn getWindowInfoLocked(hwnd: usize) ?*WindowInfo {
+    if (findWindowInfoLocked(hwnd)) |entry| return entry;
     if (window_info_count < MAX_WINDOWS) {
         const entry = &window_info_table[window_info_count];
         entry.* = .{ .hwnd = hwnd };
@@ -661,27 +667,47 @@ fn getWindowInfoLocked(hwnd: usize) ?*WindowInfo {
     return null;
 }
 
-/// Value copy of a window's info, looked up under the lock. The pointer
-/// form (`findWindowInfo`) stays for same-thread field updates inside a
-/// short section; anything that must survive past the call — a WndProc
-/// dispatch target, a parent walked after a guest call, a scan result —
-/// takes this copy instead, since a concurrent swap-remove can move the
-/// slot (and a new window can reuse it) while the caller is suspended.
-pub fn copyWindowInfo(hwnd: usize) ?WindowInfo {
-    window_table_mutex.lock();
-    defer window_table_mutex.unlock();
-    for (window_info_table[0..window_info_count]) |*entry| {
-        if (entry.hwnd == hwnd) return entry.*;
-    }
-    return null;
+pub fn getWindowInfo(hwnd: usize) ?*WindowInfo {
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    return getWindowInfoLocked(hwnd);
 }
 
-/// Snapshot of every live window-info entry, copied under the lock for
-/// scans that cannot hold it across guest-code calls (paint dispatch,
+/// Value copy of a `WindowInfo` entry: the sanctioned way for a caller that
+/// cannot hold `window_info_mutex` across a guest call or other work to
+/// read an entry, since the entry pointer itself moves under swap-remove.
+/// The pointer form (`findWindowInfo`) stays for same-thread field updates
+/// inside a short section.
+pub fn snapshotWindowInfo(hwnd: usize) ?WindowInfo {
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    const entry = findWindowInfoLocked(hwnd) orelse return null;
+    return entry.*;
+}
+
+/// Alias for `snapshotWindowInfo`.
+pub fn copyWindowInfo(hwnd: usize) ?WindowInfo {
+    return snapshotWindowInfo(hwnd);
+}
+
+/// Value copies of every entry, in table order. The sanctioned walk for a
+/// caller sweeping the whole table: the caller copies under the lock, then
+/// acts on the copies after releasing it, so a guest callback during the
+/// sweep cannot deadlock on the non-reentrant spinlock or race a
+/// swap-remove.
+pub fn snapshotAllWindowInfo() struct { entries: [MAX_WINDOWS]WindowInfo, count: usize } {
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    const out: [MAX_WINDOWS]WindowInfo = window_info_table;
+    return .{ .entries = out, .count = window_info_count };
+}
+
+/// Snapshot of every live window-info entry into `out`, copied under the lock
+/// for scans that cannot hold it across guest-code calls (paint dispatch,
 /// descendant collection in DestroyWindow).
 pub fn snapshotWindowInfos(out: []WindowInfo) []WindowInfo {
-    window_table_mutex.lock();
-    defer window_table_mutex.unlock();
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
     const n = @min(window_info_count, out.len);
     @memcpy(out[0..n], window_info_table[0..n]);
     return out[0..n];
@@ -693,27 +719,21 @@ pub fn snapshotWindowInfos(out: []WindowInfo) []WindowInfo {
 /// GetWndProc after DestroyWindow) pins entries forever — DestroyWindow's
 /// removeWindowInfo only runs for live destroys — until the table fills
 /// and every later CreateWindowEx child loses its info.
+/// Callers must copy the fields they need before releasing
+/// `window_info_mutex` (or use `snapshotWindowInfo`): holding the returned
+/// pointer across a guest call lets a concurrent `removeWindowInfo`
+/// swap-remove its slot out from under the reader.
 pub fn findWindowInfo(hwnd: usize) ?*WindowInfo {
-    window_table_mutex.lock();
-    defer window_table_mutex.unlock();
-    for (window_info_table[0..window_info_count]) |*entry| {
-        if (entry.hwnd == hwnd) return entry;
-    }
-    return null;
-}
-
-fn findWindowInfoLocked(hwnd: usize) ?*WindowInfo {
-    for (window_info_table[0..window_info_count]) |*entry| {
-        if (entry.hwnd == hwnd) return entry;
-    }
-    return null;
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    return findWindowInfoLocked(hwnd);
 }
 
 /// Drops a destroyed window's entry so create/destroy cycles don't exhaust
 /// the 128-slot table (after which WndProc lookup silently fails).
 pub fn removeWindowInfo(hwnd: usize) void {
-    window_table_mutex.lock();
-    defer window_table_mutex.unlock();
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
     for (window_info_table[0..window_info_count], 0..) |*entry, i| {
         if (entry.hwnd == hwnd) {
             window_info_table[i] = window_info_table[window_info_count - 1];
@@ -726,13 +746,15 @@ pub fn removeWindowInfo(hwnd: usize) void {
 
 pub fn setWndProc(hwnd: usize, proc_addr: usize) void {
     if (proc_addr == 0) return;
-    if (getWindowInfo(hwnd)) |info| {
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    if (getWindowInfoLocked(hwnd)) |info| {
         info.proc = proc_addr;
     }
 }
 
 pub fn getWndProc(hwnd: usize) ?usize {
-    if (copyWindowInfo(hwnd)) |info| {
+    if (snapshotWindowInfo(hwnd)) |info| {
         if (info.proc != 0) return info.proc;
     }
     return null;
@@ -745,14 +767,14 @@ pub fn getWndProc(hwnd: usize) ?usize {
 /// swap-remove before the caller stores through it, so the store must
 /// re-resolve under the lock instead.
 pub fn updateWindowInfo(hwnd: usize, comptime field: std.meta.FieldEnum(WindowInfo), value: FieldType(field)) void {
-    window_table_mutex.lock();
-    defer window_table_mutex.unlock();
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
     const info = getWindowInfoLocked(hwnd) orelse return;
     @field(info, @tagName(field)) = value;
 }
 
 /// `getWindowInfoLocked` alias for callers updating several fields in one
-/// critical section they already hold `window_table_mutex` for. The
+/// critical section they already hold `window_info_mutex` for. The
 /// returned pointer is valid only while that lock is held.
 pub fn getWindowInfoLockedForUpdate(hwnd: usize) ?*WindowInfo {
     return getWindowInfoLocked(hwnd);
@@ -776,10 +798,16 @@ pub const HwndText = struct { hwnd: usize, text: [512]u8, len: u16 };
 pub var hwnd_texts: [64]HwndText = undefined;
 pub var hwnd_text_count: usize = 0;
 
+/// Serializes the hwnd text store above: a writer partially overwriting a
+/// 512-byte entry while a reader slices it (or two writers inserting at
+/// `hwnd_text_count`) tears the entry or claims one slot twice.
+/// `getHwndText` copies out under this lock; no live slice escapes it.
+pub var hwnd_text_mutex: runtime_mod.Mutex = .{};
+
 pub fn setHwndText(hwnd: usize, text: []const u8) void {
     if (hwnd == 0) return;
-    window_table_mutex.lock();
-    defer window_table_mutex.unlock();
+    hwnd_text_mutex.lock();
+    defer hwnd_text_mutex.unlock();
     for (hwnd_texts[0..hwnd_text_count]) |*e| {
         if (e.hwnd == hwnd) {
             const n = text_utils.truncateUtf8(text, e.text.len);
@@ -798,7 +826,33 @@ pub fn setHwndText(hwnd: usize, text: []const u8) void {
     }
 }
 
+/// Copies the entry out under `hwnd_text_mutex` into `buf` and returns the
+/// filled slice of `buf` (empty when the hwnd has no text). The live entry
+/// slice cannot escape its lock: a concurrent `setHwndText` overwrites it
+/// in place and `removeHwndText` swap-removes it, so a reader holding the
+/// slice past the lock would read torn bytes or bytes of another window.
+pub fn copyHwndText(hwnd: usize, buf: []u8) []const u8 {
+    hwnd_text_mutex.lock();
+    defer hwnd_text_mutex.unlock();
+    var i: usize = hwnd_text_count;
+    while (i > 0) {
+        i -= 1;
+        const e = &hwnd_texts[i];
+        if (e.hwnd == hwnd) {
+            const n = @min(@as(usize, e.len), buf.len);
+            @memcpy(buf[0..n], e.text[0..n]);
+            return buf[0..n];
+        }
+    }
+    return "";
+}
+
 pub fn getHwndText(hwnd: usize) []const u8 {
+    // Retained for single-threaded test callers that consume the result
+    // synchronously before any other thread can touch the store; production
+    // reads use `copyHwndText` so no live slice escapes the lock.
+    hwnd_text_mutex.lock();
+    defer hwnd_text_mutex.unlock();
     var i: usize = hwnd_text_count;
     while (i > 0) {
         i -= 1;
@@ -808,31 +862,17 @@ pub fn getHwndText(hwnd: usize) []const u8 {
     return "";
 }
 
-/// Copy of `getHwndText`'s result into `out`, taken under the lock. The
-/// pointer form borrows the table slot: a concurrent `removeHwndText`
-/// swap-remove overwrites it while the caller reads (the copy-out form
-/// `copyEditText` already exists for the edit buffer for this reason).
-pub fn copyHwndText(hwnd: usize, out: []u8) []u8 {
-    window_table_mutex.lock();
-    defer window_table_mutex.unlock();
-    var i: usize = hwnd_text_count;
-    while (i > 0) {
-        i -= 1;
-        const e = &hwnd_texts[i];
-        if (e.hwnd == hwnd) {
-            const n = @min(@as(usize, e.len), out.len);
-            @memcpy(out[0..n], e.text[0..n]);
-            return out[0..n];
-        }
-    }
-    return out[0..0];
+/// Alias for `copyHwndText` (byte-slice return) for callers that read past
+/// the lock. Zig has one slice type, so this delegates.
+pub fn copyHwndTextOut(hwnd: usize, out: []u8) []u8 {
+    return copyHwndText(hwnd, out);
 }
 
 /// Drops a destroyed window's text entry so the 64-slot store doesn't fill
 /// with entries for windows that no longer exist.
 pub fn removeHwndText(hwnd: usize) void {
-    window_table_mutex.lock();
-    defer window_table_mutex.unlock();
+    hwnd_text_mutex.lock();
+    defer hwnd_text_mutex.unlock();
     for (hwnd_texts[0..hwnd_text_count], 0..) |*e, i| {
         if (e.hwnd == hwnd) {
             hwnd_texts[i] = hwnd_texts[hwnd_text_count - 1];
@@ -1147,6 +1187,7 @@ export fn user32_seh_handler(record: *anyopaque, frame_ptr: *SEH_Frame, context:
 
 const native_arch = @import("builtin").target.cpu.arch;
 const platform_mod = @import("../platform.zig");
+const runtime_mod = @import("../runtime.zig");
 const w32cc = @import("calling_convention.zig");
 
 comptime {
