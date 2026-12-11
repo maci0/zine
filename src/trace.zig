@@ -16,6 +16,9 @@ const x86_memory = @import("x86/memory.zig");
 /// Enables globally visible trace messages.
 pub var enable_tracing: bool = false;
 /// Enables printing every x86 instruction as it is executed (very verbose).
+/// Instruction lines go through `print`, so this flag alone emits nothing:
+/// setting it without `enable_tracing` is a silent no-op. Entry points that
+/// honor `--trace-insn`/`ZINE_TRACE_INSN` set both flags together.
 pub var enable_instructions: bool = false;
 
 var trace_buf: [16384]u8 = undefined;
@@ -36,14 +39,25 @@ pub fn print(comptime fmt: []const u8, args: anytype) void {
     // this runs inside the compat-mode signal dispatch on the guest stack.
     trace_mutex.lock();
     defer trace_mutex.unlock();
-    const s = std.mem.print(&trace_buf, fmt, args) catch {
-        // Through log.emit, not std.debug.print bare: the overflow record
-        // joins the run's own log shape (timestamp + level) instead of
-        // landing as an unprefixed line no parser can attribute.
-        log.emit(.trace, "TRACE BUFFER TOO SMALL OR ERROR", .{});
-        return;
+    // A record that overflows the buffer keeps the prefix that fit and
+    // names the claimed length, instead of vanishing behind a bare
+    // "TOO SMALL" line that says neither what was lost nor how much:
+    // a guest string longer than the buffer is exactly the record an
+    // operator tracing a failing call needs.
+    var overflowed = false;
+    var w: std.Io.Writer = .fixed(&trace_buf);
+    w.print(fmt, args) catch {
+        overflowed = true;
     };
-    const trimmed = std.mem.trimEnd(u8, s, "\n");
+    const trimmed = std.mem.trimEnd(u8, w.buffered(), "\n");
+    if (overflowed) {
+        // `w.end` is the claimed length: the fixed writer counts every
+        // byte it was asked to write, beyond the buffer it holds.
+        log.emit(.trace, "{s} …[truncated: record is {d} bytes, buffer holds {d}]", .{
+            trimmed, w.end, trace_buf.len,
+        });
+        return;
+    }
     log.emit(.trace, "{s}", .{trimmed});
 }
 
