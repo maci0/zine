@@ -175,6 +175,24 @@ test "GetObjectType reports the OBJ_ constant for each registered type" {
     try std.testing.expectEqual(@as(u32, 0), GetObjectType(0xDEADBEEF));
 }
 
+test "GetStockObject maps each wingdi index to its documented type" {
+    // 10..14 and 16..17 are fonts; 15 (DEFAULT_PALETTE) is OBJ_PAL, not a
+    // font; 9 is unassigned and must fail rather than hand out a handle.
+    const saved_objects = state.gdi_objects;
+    const saved_count = state.gdi_object_count;
+    defer {
+        state.gdi_objects = saved_objects;
+        state.gdi_object_count = saved_count;
+    }
+    state.gdi_object_count = 0;
+    try std.testing.expectEqual(@as(u32, 2), GetObjectType(GetStockObject(5))); // NULL_BRUSH -> OBJ_BRUSH
+    try std.testing.expectEqual(@as(u32, 1), GetObjectType(GetStockObject(8))); // NULL_PEN -> OBJ_PEN
+    try std.testing.expectEqual(@as(u32, 6), GetObjectType(GetStockObject(10))); // OEM_FIXED_FONT -> OBJ_FONT
+    try std.testing.expectEqual(@as(u32, 5), GetObjectType(GetStockObject(15))); // DEFAULT_PALETTE -> OBJ_PAL
+    try std.testing.expectEqual(@as(u32, 6), GetObjectType(GetStockObject(17))); // DEFAULT_GUI_FONT -> OBJ_FONT
+    try std.testing.expectEqual(@as(usize, 0), GetStockObject(9));
+}
+
 test "DeleteObject frees owned DIB buffers but not caller-owned ones" {
     const saved_objects = state.gdi_objects;
     const saved_count = state.gdi_object_count;
