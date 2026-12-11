@@ -817,9 +817,7 @@ pub fn decode(bytes: []const u8) Instruction {
             pos = decodeModRM(bytes, pos, &insn, .reg_rm);
         },
 
-        // ============================================================
         // SSE / SSE2 / MMX opcodes
-        // ============================================================
 
         // --- SSE/SSE2 data movement (0F 10-17) --- ModR/M reg_rm
         0x0F10 => {

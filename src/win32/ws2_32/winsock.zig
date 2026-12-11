@@ -275,9 +275,7 @@ fn addressToSockaddr(addr: SockAddrInet, name: usize, addrlen: usize) void {
     }
 }
 
-/// ============================================================
 /// Winsock stub implementations (all pub, shared with wsock32)
-/// ============================================================
 /// Implementation status: Partially implemented
 pub fn WSAStartup(wVersionRequired: u16, lpWSAData: usize) callconv(w32cc.WINAPI) i32 {
     _ = wVersionRequired;
@@ -288,7 +286,7 @@ pub fn WSAStartup(wVersionRequired: u16, lpWSAData: usize) callconv(w32cc.WINAPI
         wsa.wVersion = 0x0202;
         wsa.wHighVersion = 0x0202;
     }
-    return 0; // Success
+    return 0;
 }
 
 /// Implementation status: Partially implemented
@@ -780,9 +778,7 @@ pub fn getsockname(s: usize, name: usize, namelen: usize) callconv(w32cc.WINAPI)
     return wsaFail(WSAENOTSOCK);
 }
 
-/// ============================================================
 /// Byte-order conversion (pure Zig, works everywhere)
-/// ============================================================
 /// Implementation status: Partially implemented
 pub fn htonl(hostlong: u32) callconv(w32cc.WINAPI) u32 {
     return @byteSwap(hostlong);

@@ -10,9 +10,6 @@ const text_utils = @import("../../text_utils.zig");
 /// NTDLL stub implementations — NT Native API and CRT intrinsics.
 /// Contains: NtQuerySystemInformation, RtlInitUnicodeString, SID functions,
 /// _chkstk/_allmul/_alldiv (x86 inline asm), string helpers, RtlUnwind.
-/// =============================================================================
-/// Simple stubs
-/// =============================================================================
 /// Implementation status: Stub
 pub fn stub_RtlFreeAnsiString(ansiString: usize) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("NTDLL: RtlFreeAnsiString({x})\n", .{ansiString});
@@ -21,7 +18,7 @@ pub fn stub_RtlFreeAnsiString(ansiString: usize) callconv(w32cc.WINAPI) void {
 /// Implementation status: Stub
 pub fn stub_RtlUnicodeStringToAnsiString(destinationString: usize, sourceString: usize, allocateDestinationString: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("NTDLL: RtlUnicodeStringToAnsiString({x}, {x}, {d})\n", .{ destinationString, sourceString, allocateDestinationString });
-    return 0; // STATUS_SUCCESS
+    return 0;
 }
 
 /// Implementation status: Stub
@@ -32,7 +29,7 @@ pub fn stub_RtlTimeToElapsedTimeFields(time: usize, timeFields: usize) callconv(
 /// Implementation status: Stub
 pub fn stub_NtClose(handle: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("NTDLL: NtClose({x})\n", .{handle});
-    return 0; // STATUS_SUCCESS
+    return 0;
 }
 
 /// Implementation status: Stub
@@ -50,8 +47,6 @@ pub fn stub_RtlUnwind(targetFrame: usize, targetIp: usize, exceptionRecord: usiz
     if (trace.enable_tracing) trace.print("NTDLL: RtlUnwind (no-op)\n", .{});
 }
 
-/// =============================================================================
-/// =============================================================================
 /// Implementation status: Partially implemented
 pub fn NtQuerySystemInformation(systemInformationClass: u32, systemInformation: usize, systemInformationLength: u32, returnLength: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("NTDLL: NtQuerySystemInformation(class={d}, info={x}, len={d}, ret_len={x})\n", .{ systemInformationClass, systemInformation, systemInformationLength, returnLength });
@@ -100,9 +95,7 @@ pub fn NtQuerySystemInformation(systemInformationClass: u32, systemInformation: 
             return 0;
         }
     } else if (systemInformationClass == 8) { // SystemProcessorPerformanceInformation
-        const entry_size: u32 = 48;
-        const num_cpus: u32 = 1;
-        const total = entry_size * num_cpus;
+        const total: u32 = 48;
         if (systemInformationLength >= total) {
             const info = @as([*]u8, @ptrFromInt(systemInformation));
             @memset(info[0..total], 0);
@@ -146,8 +139,6 @@ pub fn NtQuerySystemInformation(systemInformationClass: u32, systemInformation: 
     return 0xC0000002; // STATUS_NOT_IMPLEMENTED
 }
 
-/// =============================================================================
-/// =============================================================================
 /// Implementation status: Partially implemented
 pub fn VerSetConditionMask(mask_lo: u32, mask_hi: u32, typeMask: u32, condition: u8) callconv(w32cc.WINAPI) u64 {
     _ = mask_hi;
@@ -169,9 +160,7 @@ pub fn VerSetConditionMask(mask_lo: u32, mask_hi: u32, typeMask: u32, condition:
     return mask;
 }
 
-/// =============================================================================
 /// Unicode strings
-/// =============================================================================
 /// Implementation status: Partially implemented
 pub fn RtlInitUnicodeString(dest: usize, source: usize) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("NTDLL: RtlInitUnicodeString(dest={x}, source={x})\n", .{ dest, source });
@@ -197,9 +186,7 @@ pub fn RtlInitUnicodeString(dest: usize, source: usize) callconv(w32cc.WINAPI) v
     us.Buffer = @truncate(source);
 }
 
-/// =============================================================================
 /// SID functions
-/// =============================================================================
 /// Implementation status: Partially implemented
 pub fn RtlAllocateAndInitializeSid(
     identAuth: usize,
@@ -380,9 +367,7 @@ fn alldiv_generic() callconv(w32cc.WINAPI) usize {
     return 0;
 }
 
-/// =============================================================================
 /// String/memory helpers (exported from NTDLL)
-/// =============================================================================
 /// Implementation status: Partially implemented
 pub fn strrchr(str_ptr: usize, c: i32) callconv(w32cc.WINAPI) usize {
     if (str_ptr == 0) return 0;

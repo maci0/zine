@@ -1710,9 +1710,7 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             log.warn("x86: LSL/LAR stubbed at 0x{X}", .{eip});
         },
 
-        // ============================================================
         // SSE / SSE2 / MMX — dispatch to sse.zig
-        // ============================================================
         0x0F10,
         0x0F11,
         0x0F12,
