@@ -13,6 +13,25 @@ const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const ansi = @import("../../ansi.zig");
 
+/// Signal a tracked child and, when it leads its own process group
+/// (`CreateProcessA` spawns with `pgid = 0`), its whole group. Killing
+/// only the leader orphaned grandchildren (helpers the child itself
+/// spawned) past host exit. A group signal fails with ESRCH when the
+/// child never became a leader (spawn raced exec, or a test fork), so
+/// fall back to the single pid: the leader still dies either way.
+fn signalChildGroup(pid: i32, sig: std.os.linux.SIG) void {
+    if (pid <= 0) return;
+    if (comptime @import("builtin").target.os.tag == .linux) {
+        const rc = std.os.linux.kill(-pid, sig);
+        if (@as(isize, @bitCast(rc)) == 0) return;
+        if (std.os.linux.errno(rc) == .SRCH) {
+            _ = std.os.linux.kill(pid, sig);
+            return;
+        }
+    }
+    _ = std.os.linux.kill(pid, sig);
+}
+
 /// Detect if a Win32 path references a system directory.
 /// Matches patterns like C:\Windows\System32\*, C:\WINDOWS\system32\*
 /// (case-insensitive).
@@ -94,7 +113,7 @@ pub fn reapAllChildrenOnExit() void {
         if (cp.reserved or cp.handle == 0 or cp.exitCode() != null) continue;
         const child = &(cp.child orelse continue);
         const pid: i32 = child.id orelse continue;
-        _ = std.os.linux.kill(pid, std.os.linux.SIG.TERM);
+        signalChildGroup(pid, std.os.linux.SIG.TERM);
         var spins: usize = 0;
         while (spins < 100) : (spins += 1) {
             var wait_status: i32 = 0;
@@ -110,7 +129,7 @@ pub fn reapAllChildrenOnExit() void {
             runtime.pauseOrAdvance(1 * std.time.ns_per_ms);
         }
         if (child.id != null) {
-            _ = std.os.linux.kill(pid, std.os.linux.SIG.KILL);
+            signalChildGroup(pid, std.os.linux.SIG.KILL);
             _ = child.wait(runtime.io()) catch |err| {
                 log.err("ExitProcess: child {d} could not be reaped: {t}", .{ pid, err });
             };
@@ -927,7 +946,18 @@ pub fn releaseChildSlot(cp: *ChildProc) void {
 }
 
 fn adoptReservedChild(cp: *ChildProc, child: if (platform.is_native) std.process.Child else void) usize {
-    const h = @atomicRmw(usize, &next_process_handle, .Add, 1, .monotonic);
+    // Handle derives from the slot index, not a process-lifetime counter:
+    // a guest looping CreateProcess/CloseHandle would otherwise march
+    // `next_process_handle` toward a wrap that aliases a still-live slot,
+    // and its `& 0xFFFF` guest id already repeats every 64K spawns today.
+    // The slot bounds the handle by construction (16 values); the counter
+    // stays only as a tie-breaker so sequential spawns differ. Callers
+    // hold `child_procs_mutex` (allocChildProc/reserve+adopt), so no two
+    // live slots share an index.
+    const slot_index: usize = @intFromPtr(cp) - @intFromPtr(&child_procs[0]);
+    const idx: usize = slot_index / @sizeOf(ChildProc);
+    const seq = @atomicRmw(usize, &next_process_handle, .Add, 1, .monotonic);
+    const h = (seq & ~@as(usize, 0xFFFF)) | @as(usize, @intCast(idx + 1));
     cp.reserved = false;
     cp.handle_closed = false;
     cp.handle = h;
@@ -1280,7 +1310,14 @@ pub fn CreateProcessA(
         }
         _ = .{ &port_buf, &seed_buf, &clock_buf, &step_buf };
     }
-    const child = std.process.spawn(rt_io, .{ .argv = argv_buf[0..argc], .environ_map = &child_env }) catch |err| {
+    // `pgid = 0`: the child leads its own process group (setpgid(0, 0) in
+    // the fork child, before exec), so TerminateProcess/reapAllChildren-
+    // OnExit can kill(-pid) the whole tree instead of orphaning whatever
+    // helpers the child spawned. It fails only when the child already
+    // exec'd past setpgid, which cannot happen before the fork child
+    // runs it; on non-Linux/WASM the option is ignored by the backend.
+    const child_pgid: ?std.posix.pid_t = if (comptime platform.is_native and @import("builtin").target.os.tag == .linux) 0 else null;
+    const child = std.process.spawn(rt_io, .{ .argv = argv_buf[0..argc], .environ_map = &child_env, .pgid = child_pgid }) catch |err| {
         releaseChildSlot(reserved_slot);
         log.warn("CreateProcessA: spawn failed: {}", .{err});
         return 0; // FALSE
@@ -1518,17 +1555,23 @@ var thread_registry_mutex: if (platform.is_native) runtime.Mutex else struct {
 /// section. Claiming and publishing in separate steps let two guest threads
 /// calling CreateThread at once walk away with the same slot: both scan for
 /// `handle == 0` and both spawn a guest thread into it.
-fn claimThreadInfo(handle: usize) ?*ThreadInfo {
+fn handleForSlot(i: usize) usize {
+    // Slot-derived handle (`guestThreadId` reads the low 16 bits, so the
+    // index *is* the guest id): a process-lifetime counter marches to a
+    // 64K wrap that aliases a live thread's id, then to a full wrap that
+    // hands two live threads one handle. Bounded by registry size.
+    const seq = @atomicRmw(usize, &next_thread_handle, .Add, 1, .monotonic);
+    return (seq & ~@as(usize, 0xFFFF)) | @as(usize, @intCast(i + 1));
+}
+
+/// Explicit-handle claim for tests that must name the slot they claimed.
+/// Production derives the handle from the slot (claimThreadInfo).
+fn claimThreadInfoForTest(handle: usize) ?*ThreadInfo {
     thread_registry_mutex.lock();
     defer thread_registry_mutex.unlock();
     for (&thread_registry) |*ti| {
         if (ti.handle == 0) return claim(ti, handle);
     }
-    // Recycle a finished thread's slot so sequential CreateThread cycles
-    // don't exhaust the registry with exited entries. A closed handle joins
-    // this set only once the wrapper clears `running`: recycling a slot
-    // under a still-running wrapper would let two threads share one slot's
-    // state (and TEB block), so `handle_closed` alone never recycles.
     for (&thread_registry) |*ti| {
         if (!ti.isRunning()) {
             if (comptime platform.is_native) {
@@ -1536,6 +1579,29 @@ fn claimThreadInfo(handle: usize) ?*ThreadInfo {
                 ti.thread = null;
             }
             return claim(ti, handle);
+        }
+    }
+    return null;
+}
+
+fn claimThreadInfo() ?*ThreadInfo {
+    thread_registry_mutex.lock();
+    defer thread_registry_mutex.unlock();
+    for (&thread_registry, 0..) |*ti, i| {
+        if (ti.handle == 0) return claim(ti, handleForSlot(i));
+    }
+    // Recycle a finished thread's slot so sequential CreateThread cycles
+    // don't exhaust the registry with exited entries. A closed handle joins
+    // this set only once the wrapper clears `running`: recycling a slot
+    // under a still-running wrapper would let two threads share one slot's
+    // state (and TEB block), so `handle_closed` alone never recycles.
+    for (&thread_registry, 0..) |*ti, i| {
+        if (!ti.isRunning()) {
+            if (comptime platform.is_native) {
+                if (ti.thread) |t| t.detach();
+                ti.thread = null;
+            }
+            return claim(ti, handleForSlot(i));
         }
     }
     return null;
@@ -1824,14 +1890,14 @@ pub fn CreateThread(lpThreadAttributes: usize, dwStackSize: usize, lpStartAddres
     _ = dwCreationFlags;
     if (trace.enable_tracing) trace.print("KERNEL32: CreateThread(start={x}, param={x})\n", .{ lpStartAddress, lpParameter });
 
-    const handle = @atomicRmw(usize, &next_thread_handle, .Add, 1, .monotonic);
-
     // The slot is claimed and published under one lock, so a concurrent
-    // CreateThread cannot pick the same entry and spawn into it too.
-    const ti = claimThreadInfo(handle) orelse {
+    // CreateThread cannot pick the same entry and spawn into it too. The
+    // handle comes from the claimed slot (see claimThreadInfo).
+    const ti = claimThreadInfo() orelse {
         if (trace.enable_tracing) trace.print("KERNEL32: CreateThread failed — thread registry full\n", .{});
         return 0;
     };
+    const handle = ti.handle;
 
     if (lpThreadId != 0) {
         @as(*u32, @ptrFromInt(lpThreadId)).* = guestThreadId(handle);
@@ -2106,7 +2172,7 @@ pub fn stub_TerminateProcess(hProcess: usize, uExitCode: u32) callconv(w32cc.WIN
                         // thread forever, holding the slot and the process.
                         // Escalate to SIGKILL (uncatchable) on a short grace
                         // so TerminateProcess always reaps, as on Windows.
-                        _ = std.os.linux.kill(pid, std.os.linux.SIG.TERM);
+                        signalChildGroup(pid, std.os.linux.SIG.TERM);
                         var spins: usize = 0;
                         while (spins < 100) : (spins += 1) {
                             var wait_status: i32 = 0;
@@ -2122,7 +2188,7 @@ pub fn stub_TerminateProcess(hProcess: usize, uExitCode: u32) callconv(w32cc.WIN
                             runtime.pauseOrAdvance(1 * std.time.ns_per_ms);
                         }
                         if (child.id != null) {
-                            _ = std.os.linux.kill(pid, std.os.linux.SIG.KILL);
+                            signalChildGroup(pid, std.os.linux.SIG.KILL);
                             // The SIGKILL wait is the reap: a failure here
                             // leaves a zombie and the slot evictable beside a
                             // live process. Report it instead of recording a
@@ -2660,6 +2726,45 @@ test "GlobalAddAtom returns one atom per string" {
     try std.testing.expectEqual(@as(usize, 3), global_atom_count);
 }
 
+test "child handles derive from the slot, not a marching counter" {
+    const saved_procs = child_procs;
+    defer child_procs = saved_procs;
+    child_procs = @as([max_child_procs]ChildProc, @splat(.{}));
+    const saved_next = next_process_handle;
+    defer next_process_handle = saved_next;
+    next_process_handle = 0xCA000000;
+    const dummy = testDummyChild();
+    const h1 = allocChildProc(dummy) orelse return error.TestUnexpectedResult;
+    const h2 = allocChildProc(dummy) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(h1 != h2);
+    try std.testing.expect((h1 & 0xFFFF) != (h2 & 0xFFFF));
+    getChildProc(h1).?.setExitCode(0);
+    try std.testing.expect(closeChildProcHandle(h1));
+    const h3 = allocChildProc(dummy) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(h3 != h2);
+}
+
+test "thread handles derive from the slot, not a marching counter" {
+    const saved_registry = thread_registry;
+    defer thread_registry = saved_registry;
+    for (&thread_registry) |*ti| ti.* = .{};
+    const saved_next = next_thread_handle;
+    defer next_thread_handle = saved_next;
+    next_thread_handle = 0xA0010000;
+    const a = claimThreadInfo() orelse return error.TestUnexpectedResult;
+    const ah = a.handle;
+    const b = claimThreadInfo() orelse return error.TestUnexpectedResult;
+    const bh = b.handle;
+    try std.testing.expect(ah != bh);
+    try std.testing.expect((ah & 0xFFFF) != (bh & 0xFFFF));
+    try std.testing.expectEqual(@as(u32, @truncate(ah & 0xFFFF)), guestThreadId(ah));
+    releaseThreadInfo(a);
+    const c = claimThreadInfo() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(c.handle != bh);
+    releaseThreadInfo(b);
+    releaseThreadInfo(c);
+}
+
 test "child proc table recycles reaped slots" {
     const saved_procs = child_procs;
     defer child_procs = saved_procs;
@@ -2718,7 +2823,7 @@ test "guest process and thread ids do not depend on the host" {
     // A claimed slot reports the id CreateThread wrote through lpThreadId,
     // not the host thread id that happens to be running it.
     var owned_id: u32 = 0;
-    const ti = claimThreadInfo(0xA0010001).?;
+    const ti = claimThreadInfoForTest(0xA0010001).?;
     ti.setHostThreadId(std.Thread.getCurrentId());
     owned_id = GetCurrentThreadId();
     try std.testing.expectEqual(@as(u32, 0x0001), owned_id);
@@ -2740,7 +2845,7 @@ test "thread registry recycles finished slots" {
     // would also pass if claimThreadInfo handed back a stale slot without
     // stamping the new handle/running flag, leaving the guest thread
     // unreachable by handle and its slot immediately re-recyclable.
-    const claimed = claimThreadInfo(0xA0010100) orelse return error.TestUnexpectedResult;
+    const claimed = claimThreadInfoForTest(0xA0010100) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(usize, 0xA0010100), claimed.handle);
     try std.testing.expect(claimed.isRunning());
     try std.testing.expectEqual(@as(u32, 0), claimed.exitCode());
@@ -2760,7 +2865,7 @@ test "concurrent claims never hand the same slot to two threads" {
 
         fn run(ctx: *@This(), worker: usize) void {
             while (!ctx.start.load(.acquire)) std.atomic.spinLoopHint();
-            ctx.slots[worker] = claimThreadInfo(0xA0020000 + worker);
+            ctx.slots[worker] = claimThreadInfoForTest(0xA0020000 + worker);
         }
     };
     var ctx: Context = .{};
@@ -2932,10 +3037,10 @@ test "closeThreadHandle releases finished entries and closes running ones" {
     defer thread_registry = saved_registry;
     for (&thread_registry) |*ti| ti.* = .{};
 
-    const done = claimThreadInfo(0xA0010042) orelse return error.TestUnexpectedResult;
+    const done = claimThreadInfoForTest(0xA0010042) orelse return error.TestUnexpectedResult;
     done.setRunning(false);
 
-    const live = claimThreadInfo(0xA0010043) orelse return error.TestUnexpectedResult;
+    const live = claimThreadInfoForTest(0xA0010043) orelse return error.TestUnexpectedResult;
     live.thread = if (platform.is_native) null else {};
 
     try std.testing.expect(closeThreadHandle(0xA0010042));
@@ -2949,7 +3054,7 @@ test "closeThreadHandle releases finished entries and closes running ones" {
     try std.testing.expect(getThreadInfo(0xA0010043) == null);
     try std.testing.expect(live.handle_closed);
     live.setRunning(false);
-    try std.testing.expect(claimThreadInfo(0xA0010044) != null);
+    try std.testing.expect(claimThreadInfoForTest(0xA0010044) != null);
 }
 
 test "GetProcAddress returns a stable cached address per module+name" {
@@ -3053,7 +3158,7 @@ test "GetExitCodeThread reports running, finished, and invalid handles" {
     const saved_registry = thread_registry;
     defer thread_registry = saved_registry;
     for (&thread_registry) |*ti| ti.* = .{};
-    const ti = claimThreadInfo(0xA0010777) orelse return error.TestUnexpectedResult;
+    const ti = claimThreadInfoForTest(0xA0010777) orelse return error.TestUnexpectedResult;
     ti.setExitCode(42);
     var code: u32 = 0;
     try std.testing.expectEqual(@as(i32, 1), GetExitCodeThread(0xA0010777, @intFromPtr(&code)));

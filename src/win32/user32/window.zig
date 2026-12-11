@@ -59,16 +59,36 @@ fn allocClassAtom(name: []const u8) u16 {
     class_table_mutex.lock();
     defer class_table_mutex.unlock();
     if (findRegisteredClassLocked(name)) |atom| return atom;
-    const atom = next_class_atom;
-    next_class_atom +%= 1;
+    // Lowest free atom in the class range, not a marching counter: after
+    // 0x4000 Register/Unregister cycles the counter wrapped (next_class_atom
+    // is u16) and re-issued a live class's atom, so two different classes
+    // compared equal. Freed atoms (removeRegisteredClass) are reusable.
+    var atom: ?u16 = null;
+    var cand: u32 = 0xC000;
+    while (cand <= 0xFFFF) : (cand += 1) {
+        const c: u16 = @intCast(cand);
+        var used = false;
+        for (registered_classes[0..registered_class_count]) |*entry| {
+            if (entry.atom == c) {
+                used = true;
+                break;
+            }
+        }
+        if (!used) {
+            atom = c;
+            break;
+        }
+    }
+    const got = atom orelse return 0;
+    next_class_atom = got +% 1;
     if (name.len > 0 and name.len <= 255 and registered_class_count < MAX_REGISTERED_CLASSES) {
         const entry = &registered_classes[registered_class_count];
         @memcpy(entry.buf[0..name.len], name);
         entry.len = name.len;
-        entry.atom = atom;
+        entry.atom = got;
         registered_class_count += 1;
     }
-    return atom;
+    return got;
 }
 
 /// Swap-remove a registered class by name (UnregisterClassA). Without this

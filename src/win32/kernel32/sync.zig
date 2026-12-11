@@ -218,7 +218,20 @@ const KernelObject = struct {
 };
 
 var kernel_objects: [MAX_KERNEL_OBJECTS]KernelObject = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
+/// Sequence half of a slot-derived kernel handle. The low bits are the
+/// slot index (see kernelHandleForSlot); this counter only keeps
+/// successive occupants of one slot distinct, so CloseHandle on a stale
+/// value cannot alias the slot's next object after a full wrap.
 var next_kernel_handle: usize = 0xE0000001;
+
+/// Handle for slot `i`: high sequence bits from the counter, low bits the
+/// index. A bare counter handle wraps after 2^32 create/close cycles and
+/// then names whichever live slot holds the recycled value; the slot
+/// index keeps live handles distinct by construction.
+fn kernelHandleForSlot(i: usize) usize {
+    const seq = @atomicRmw(usize, &next_kernel_handle, .Add, 1, .monotonic);
+    return (seq & ~@as(usize, 0xFFFF)) | @as(usize, @intCast(i + 1));
+}
 
 /// Serializes every scan and mutation of `kernel_objects`. A guest thread
 /// creating events while another closes one would otherwise race the free-slot
@@ -229,13 +242,13 @@ var kernel_objects_mutex: runtime.Mutex = .{};
 fn allocKernelObject(obj_type: KernelObjectType) ?*KernelObject {
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
-    for (&kernel_objects) |*ko| {
+    for (&kernel_objects, 0..) |*ko, i| {
         // A closed slot (`handle == 0`) with users still pinned is not
         // free: resetting it would hand its storage to the new object
         // while the old waiter is still blocked on it.
         if (ko.handle == 0 and ko.users == 0) {
             ko.* = .{ .obj_type = obj_type };
-            ko.handle = @atomicRmw(usize, &next_kernel_handle, .Add, 1, .monotonic);
+            ko.handle = kernelHandleForSlot(i);
             ko.refs = 1;
             return ko;
         }
@@ -376,10 +389,10 @@ fn getOrCreateNamed(obj_type: KernelObjectType, name: []const u8, params: NamedI
         existing.refs += 1;
         return .{ .ko = existing, .created = false };
     }
-    for (&kernel_objects) |*ko| {
+    for (&kernel_objects, 0..) |*ko, i| {
         if (ko.handle == 0 and ko.users == 0) {
             ko.* = .{ .obj_type = obj_type };
-            ko.handle = @atomicRmw(usize, &next_kernel_handle, .Add, 1, .monotonic);
+            ko.handle = kernelHandleForSlot(i);
             ko.refs = 1;
             switch (obj_type) {
                 .event => copyName(&ko.event.name, &ko.event.name_len, name),
@@ -1043,7 +1056,11 @@ pub fn ReleaseSemaphore(hSemaphore: usize, lReleaseCount: i32, lpPreviousCount: 
 
 // DuplicateHandle
 
-var next_dup_handle: usize = 0xD0000001;
+/// Fake DuplicateHandle results name no host object, so they need no
+/// slot: a wrapping u32 counter is the bound (it cycles through the
+/// whole 0xD0000000 range before repeating, and a stale duplicate value
+/// matches nothing the emulator resolves by value).
+var next_dup_handle: u32 = 0xD0000001;
 
 /// Implementation status: Partially implemented
 pub fn DuplicateHandle(
@@ -1069,7 +1086,7 @@ pub fn DuplicateHandle(
             const src_fd = @as(i32, @bitCast(@as(u32, @truncate(hSourceHandle))));
             const new_fd = platform.dup(src_fd) catch {
                 // Fallback to fake handle
-                @as(*u32, @ptrFromInt(lpTargetHandle)).* = @truncate(@atomicRmw(usize, &next_dup_handle, .Add, 1, .monotonic));
+                @as(*u32, @ptrFromInt(lpTargetHandle)).* = @atomicRmw(u32, &next_dup_handle, .Add, 1, .wrapping);
                 return 1;
             };
             if (trace.enable_tracing) trace.print("KERNEL32: DuplicateHandle fd {d} -> {d}\n", .{ src_fd, new_fd });
@@ -1079,7 +1096,7 @@ pub fn DuplicateHandle(
     }
 
     // Synthetic handle: return a new fake one
-    @as(*u32, @ptrFromInt(lpTargetHandle)).* = @truncate(@atomicRmw(usize, &next_dup_handle, .Add, 1, .monotonic));
+    @as(*u32, @ptrFromInt(lpTargetHandle)).* = @atomicRmw(u32, &next_dup_handle, .Add, 1, .wrapping);
     return 1; // TRUE = success
 }
 
