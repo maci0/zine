@@ -97,7 +97,8 @@
             block20();
             block21();
             block22();
-            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention';
+            block23();
+            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
         }
@@ -859,6 +860,28 @@
             ws = savedWs;
             closeDialog(true);
             dialogCancel = savedCancel;
+        }
+
+        // A guest copy with no Clipboard API must say so (not paste stale
+        // text with no word), and an interrupted touch (touchcancel) must
+        // release the guest mouse button the way touchend does.
+        function block23() {
+            const status = document.getElementById('status');
+            const savedClipboard = navigator.clipboard;
+            Object.defineProperty(navigator, 'clipboard', {value: undefined, configurable: true});
+            status.textContent = '';
+            receive({type: 'set_clipboard', text: 'guest copy'});
+            assert(status.textContent.includes('cannot receive clipboard'),
+                'A copy with no Clipboard API must name the drop, got "' + status.textContent + '"');
+            Object.defineProperty(navigator, 'clipboard', {value: savedClipboard, configurable: true});
+
+            sent.length = 0;
+            const canvas = document.getElementById('screen');
+            const touch = new Touch({target: canvas, clientX: 10, clientY: 10, identifier: 1});
+            canvas.dispatchEvent(new TouchEvent('touchcancel', {bubbles: true, cancelable: true,
+                changedTouches: [touch]}));
+            assert(sent.some(m => m.type === 'mouseup'),
+                'touchcancel must release the guest mouse button, sent ' + JSON.stringify(sent));
         }
     </script>
 </body>
