@@ -147,10 +147,10 @@ pub fn MultiByteToWideChar(CodePage: u32, dwFlags: u32, lpMultiByteStr_ptr: usiz
 
 /// Maps a UTF-16 (wide character) string to a character string.
 /// Implementation status: Partially implemented. lpDefaultChar is ignored
-/// (unmappable code points always become ansi.default_char), the output is
-/// never NUL-terminated, and a buffer too small for the whole string is
-/// silently truncated and reported as a success, where Win32 sets
-/// ERROR_INSUFFICIENT_BUFFER.
+/// (unmappable code points always become ansi.default_char) and the output
+/// is never NUL-terminated. A buffer too small for the whole string fails
+/// with ERROR_INSUFFICIENT_BUFFER, as Win32 does, instead of reporting a
+/// truncated success the caller reads as the full string.
 pub fn WideCharToMultiByte(CodePage: u32, dwFlags: u32, lpWideCharStr_ptr: usize, cchWideChar: i32, lpMultiByteStr_ptr: usize, cbMultiByte: i32, lpDefaultChar: ?*const u8, lpUsedDefaultChar: ?*i32) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
     _ = lpDefaultChar;
@@ -180,6 +180,10 @@ pub fn WideCharToMultiByte(CodePage: u32, dwFlags: u32, lpWideCharStr_ptr: usize
         if (cbMultiByte == 0 or lpMultiByteStr_ptr == 0) return @intCast(required);
         if (lpMultiByteStr_ptr < 0x10000) return @intCast(required);
         const cap: usize = if (cbMultiByte < 0) 0 else @intCast(cbMultiByte);
+        if (cap < required) {
+            kernel32_error.SetLastError(122);
+            return 0;
+        }
         const mb_str = @as([*]u8, @ptrFromInt(trace.addr(lpMultiByteStr_ptr)));
         var pos: usize = 0;
         i = 0;
@@ -187,7 +191,6 @@ pub fn WideCharToMultiByte(CodePage: u32, dwFlags: u32, lpWideCharStr_ptr: usize
             const d = decodeWideAt(wc_str[0..len], i);
             var enc: [4]u8 = undefined;
             const enc_len = std.unicode.utf8Encode(d.cp, &enc) catch 3;
-            if (pos + enc_len > cap) break;
             @memcpy(mb_str[pos..][0..enc_len], enc[0..enc_len]);
             pos += enc_len;
             i = d.next;
@@ -195,12 +198,27 @@ pub fn WideCharToMultiByte(CodePage: u32, dwFlags: u32, lpWideCharStr_ptr: usize
         return @intCast(pos);
     }
 
-    if (cbMultiByte == 0 or lpMultiByteStr_ptr == 0) return @intCast(len);
-    if (lpMultiByteStr_ptr < 0x10000) return @intCast(len);
+    // CP1252: one byte per code point, so a surrogate pair is one byte
+    // (the default character), not one per code unit. The size query
+    // counts code points, and a short buffer fails rather than freeing
+    // the caller from noticing the string was cut.
+    var required: usize = 0;
+    {
+        var i: usize = 0;
+        while (i < len) {
+            required += 1;
+            i = decodeWideAt(wc_str[0..len], i).next;
+        }
+    }
+    if (cbMultiByte == 0 or lpMultiByteStr_ptr == 0) return @intCast(required);
+    if (lpMultiByteStr_ptr < 0x10000) return @intCast(required);
+    if (cbMultiByte < 0 or @as(usize, @intCast(cbMultiByte)) < required) {
+        kernel32_error.SetLastError(122);
+        return 0;
+    }
 
     const mb_str = @as([*]u8, @ptrFromInt(trace.addr(lpMultiByteStr_ptr)));
-    const limit = @min(len, @as(usize, @intCast(cbMultiByte)));
-    const result = ansi.wideToAnsiReport(wc_str[0..limit], mb_str[0..limit]);
+    const result = ansi.wideToAnsiReport(wc_str[0..len], mb_str[0..required]);
     if (lpUsedDefaultChar) |used| used.* = @intFromBool(result.used_default);
     return @intCast(result.bytes.len);
 }
@@ -1633,6 +1651,16 @@ test "WideCharToMultiByte joins a surrogate pair into one default character" {
     try testing.expectEqual(@as(i32, 4), m);
     try testing.expectEqualSlices(u8, &.{ 'c', 0xE9, 0x80, 0 }, plain_dst[0..4]);
     try testing.expectEqual(@as(i32, 0), used_default);
+
+    // The size query counts CP1252 bytes (one per code point), not
+    // UTF-16 code units, and a short buffer fails with 122 rather than
+    // truncating the conversion and reporting success.
+    const need_pair = WideCharToMultiByte(0, 0, @intFromPtr(&src), -1, 0, 0, null, null);
+    try testing.expectEqual(@as(i32, 4), need_pair);
+    var tiny: [2]u8 = undefined;
+    kernel32_error.SetLastError(0);
+    try testing.expectEqual(@as(i32, 0), WideCharToMultiByte(0, 0, @intFromPtr(&src), -1, @intFromPtr(&tiny), tiny.len, null, null));
+    try testing.expectEqual(@as(u32, 122), kernel32_error.GetLastError());
 }
 
 test "GetLocaleInfo rejects an unknown LCType on both widths" {
@@ -1669,10 +1697,14 @@ test "WideCharToMultiByte CP_UTF8 encodes without splitting sequences" {
     const n = WideCharToMultiByte(65001, 0, @intFromPtr(&src), -1, @intFromPtr(&dst), dst.len, null, &used);
     try testing.expectEqual(@as(i32, 10), n);
     try testing.expectEqualSlices(u8, &.{ 0xC3, 0xA9, 0xE4, 0xBD, 0xA0, 0xF0, 0x9F, 0x98, 0x80, 0 }, dst[0..10]);
+    // A buffer too small for the whole string fails with
+    // ERROR_INSUFFICIENT_BUFFER (122) instead of reporting a truncated
+    // success; the size-query result above is what sizes the retry.
     var small: [4]u8 = undefined;
+    kernel32_error.SetLastError(0);
     const m = WideCharToMultiByte(65001, 0, @intFromPtr(&src), -1, @intFromPtr(&small), small.len, null, null);
-    try testing.expectEqual(@as(i32, 2), m);
-    try testing.expectEqualSlices(u8, &.{ 0xC3, 0xA9 }, small[0..2]);
+    try testing.expectEqual(@as(i32, 0), m);
+    try testing.expectEqual(@as(u32, 122), kernel32_error.GetLastError());
     var lone = [_:0]u16{ 'a', 0xD800, 'b' };
     var dst2: [8]u8 = undefined;
     const k = WideCharToMultiByte(65001, 0, @intFromPtr(&lone), -1, @intFromPtr(&dst2), dst2.len, null, null);

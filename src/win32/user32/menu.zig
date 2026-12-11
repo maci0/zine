@@ -338,9 +338,18 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
 /// CR is dropped (resource text uses LF for line breaks); other control
 /// bytes take the \u00XX form so a raw byte cannot make the whole
 /// show_context_menu frame unparseable - same rule as loader/json_utils.zig.
+/// High bytes are validated as UTF-8 like gui/json_escape.zig: a valid
+/// sequence passes through whole, an invalid byte takes the \uFFFD escape,
+/// because the stored text can end mid-character (the fixed-size stores
+/// above cut on a code point boundary, but a CP1252-sourced byte that was
+/// never UTF-8 still lands here) and raw invalid bytes would make the
+/// whole frame unparseable.
 fn escapeMenuText(text: []const u8, out: []u8) usize {
     var n: usize = 0;
-    for (text) |c| {
+    var i: usize = 0;
+    while (i < text.len) {
+        const c = text[i];
+        i += 1;
         switch (c) {
             '"' => {
                 if (n + 2 <= out.len) {
@@ -384,9 +393,32 @@ fn escapeMenuText(text: []const u8, out: []u8) usize {
                 }
             },
             else => {
-                if (n < out.len) {
-                    out[n] = c;
-                    n += 1;
+                if (c < 0x80) {
+                    if (n < out.len) {
+                        out[n] = c;
+                        n += 1;
+                    }
+                } else {
+                    // One whole UTF-8 sequence, or \uFFFD for this byte.
+                    const seq_len = std.unicode.utf8ByteSequenceLength(c) catch 0;
+                    var width: usize = 1;
+                    var valid = false;
+                    if (seq_len > 1 and i - 1 + seq_len <= text.len) {
+                        if (std.unicode.utf8Decode(text[i - 1 .. i - 1 + seq_len])) |_| {
+                            valid = true;
+                            width = seq_len;
+                        } else |_| {}
+                    }
+                    if (valid) {
+                        if (n + width <= out.len) {
+                            @memcpy(out[n..][0..width], text[i - 1 .. i - 1 + width]);
+                            n += width;
+                        }
+                    } else if (n + 6 <= out.len) {
+                        @memcpy(out[n..][0..6], "\\uFFFD");
+                        n += 6;
+                    }
+                    i += width - 1;
                 }
             },
         }
@@ -750,6 +782,20 @@ test "escapeMenuText escapes control bytes so the context-menu frame stays valid
     var parsed = try std.json.parseFromSlice([]const u8, std.testing.allocator, wrapped, .{});
     defer parsed.deinit();
     try std.testing.expectEqualStrings("a\x01\x1b\tb\"c\\de", parsed.value);
+}
+
+test "escapeMenuText replaces invalid UTF-8 bytes instead of emitting them raw" {
+    // A lone 0xE9 (a CP1252 byte that never became UTF-8) and a truncated
+    // sequence at the end: raw, both would make the show_context_menu
+    // frame unparseable by the client. Valid text passes through whole.
+    var out: [64]u8 = undefined;
+    const n = escapeMenuText("caf\xe9 \u{00e9}\xc3", &out);
+    try std.testing.expectEqualStrings("caf\\uFFFD \u{00e9}\\uFFFD", out[0..n]);
+    const wrapped = try std.testing.allocator.print("\"{s}\"", .{out[0..n]});
+    defer std.testing.allocator.free(wrapped);
+    var parsed = try std.json.parseFromSlice([]const u8, std.testing.allocator, wrapped, .{});
+    defer parsed.deinit();
+    try std.testing.expectEqualStrings("caf\u{FFFD} \u{00E9}\u{FFFD}", parsed.value);
 }
 
 test "retry: AppendMenuA same id twice keeps one popup item" {
