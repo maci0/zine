@@ -814,11 +814,16 @@ fn stub_GetMonitorInfoW(hMonitor: usize, lpmi: usize) callconv(w32cc.WINAPI) i32
 
 // --- GetDialogBaseUnits ---
 // Returns MAKELONG(baseX, baseY) where baseX is average char width and
-// baseY is char height of the system font. Standard values: 8, 16
+// baseY is char height of the system font. A dialog unit is baseX/4 by
+// baseY/8 pixels, so these values define the guest-visible conversion:
+// (7, 15) makes MapDialogRect and the host renderers (gui/app.js and
+// gui/fltk_bridge.cpp DLG_SCALE, 1.75 x 1.875 exactly) agree. Reporting
+// (8, 16) made a guest that mapped its own dialog with the documented
+// formula place it 14% wide / 6% tall larger than the surface shown.
+pub const dialog_base_units_x: u32 = 7;
+pub const dialog_base_units_y: u32 = 15;
 fn stub_GetDialogBaseUnits() callconv(w32cc.WINAPI) u32 {
-    const baseX: u32 = 8;
-    const baseY: u32 = 16;
-    return baseX | (baseY << 16); // MAKELONG(8, 16)
+    return dialog_base_units_x | (dialog_base_units_y << 16); // MAKELONG(7, 15)
 }
 
 // --- CallWindowProcW ---
