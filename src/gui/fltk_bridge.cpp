@@ -34,11 +34,13 @@ static fltk_event_cb     g_event_cb = nullptr;
 
 /* Zine's own mark (--zine-accent in win2k.css, #8BAC0F in the icons): the
  * green bar worn by host chrome only. Era surfaces keep the sys tokens.
- * fl_rgb_color() is not a constant expression, so the palette is spelled
- * at each call site instead of as globals. */
+ * fl_rgb_color() is not a constant expression, so each token is spelled
+ * once here as a function instead of as globals. */
 static Fl_Color zine_accent(void) { return fl_rgb_color(0x8B, 0xAC, 0x0F); }
 static Fl_Color sys_face(void) { return fl_rgb_color(0xD4, 0xD0, 0xC8); }
 static Fl_Color sys_sel(void) { return fl_rgb_color(0x0A, 0x24, 0x6A); }
+static Fl_Color sys_shadow(void) { return fl_rgb_color(0x80, 0x80, 0x80); }
+static Fl_Color sys_error(void) { return fl_rgb_color(0x9E, 0x00, 0x00); }
 
 /* 4px accent slab at the left edge of a host dialog, the FLTK twin of the
  * web host titlebar's inset slab (.win2k-titlebar.host). A flat Fl_Box is
@@ -201,7 +203,7 @@ void fltk_init(int w, int h, const char* title) {
     Fl::set_color(FL_BACKGROUND2_COLOR, FL_WHITE);
     Fl::set_color(FL_FOREGROUND_COLOR, FL_BLACK);
     Fl::set_color(FL_SELECTION_COLOR, sys_sel());
-    Fl::set_color(FL_INACTIVE_COLOR, fl_rgb_color(0x80, 0x80, 0x80));
+    Fl::set_color(FL_INACTIVE_COLOR, sys_shadow());
 
     Fl::scheme("none");  /* classic look, closest to Win2K */
 
@@ -1440,7 +1442,7 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
        the same named-fix-in-place pattern as the web font dialog. */
     g_font_error = new Fl_Box(FL_NO_BOX, 50, 195, 340, 18, "");
     g_font_error->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    g_font_error->labelcolor(fl_rgb_color(0x9E, 0x00, 0x00));
+    g_font_error->labelcolor(sys_error());
     g_font_error->labelsize(11);
 
     Fl_Button* ok = new Fl_Button(240, 260, 70, 26, "OK");
