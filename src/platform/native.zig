@@ -659,8 +659,10 @@ const reg_di = if (native_arch == .x86) REG.EDI else @as(usize, REG.RDI);
 const reg_bp = if (native_arch == .x86) REG.EBP else @as(usize, REG.RBP);
 const reg_fl = if (native_arch == .x86) REG.EFL else @as(usize, REG.EFL);
 
-/// Central signal handler for memory faults (SIGSEGV/SIGBUS), illegal instructions (SIGILL),
+/// Central signal handler for memory faults (SIGSEGV), illegal instructions (SIGILL),
 /// and floating-point exceptions (SIGFPE) occurring during natively executed guest code.
+/// `installSegfaultHandler` registers this handler for those three signals only; SIGBUS
+/// is not installed.
 ///
 /// This function translates Linux signals into Windows `EXCEPTION_RECORD` structures,
 /// identifies whether the fault occurred in guest 32-bit code (CS=0x23) or host 64-bit code

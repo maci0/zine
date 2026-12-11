@@ -187,7 +187,7 @@ the run, so the child cannot corrupt the parent's state even when it fails.
 
 | Runtime | Version | Exit Codes | Filesystem | Status |
 |---------|---------|-----------|------------|--------|
-| **wasmtime** | 29+ | 0-125 only; ≥126 mapped to 1 | `--dir=/` preopens host FS | Primary test target |
+| **wasmtime** | 29+ | 0-125 only; ≥126 mapped to 1 | `--dir=. --dir=/` preopens (`.` first sets the WASI CWD; `/` grants absolute-path access) | Primary test target |
 | **wasmer** | 7+ | 0-255 faithfully | `--volume HOST:GUEST` mounts | Fully working |
 
 ### Exit Code Behavior

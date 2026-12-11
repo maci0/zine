@@ -1325,15 +1325,15 @@ bash tests/fixture_check.sh
 
 ### Fuzzing the PE parsers
 
-`zig build fuzz` mutates the seed corpora of its 21 targets (the menu, dialog,
+`zig build fuzz` mutates the seed corpora of its 23 targets (the menu, dialog,
 icon, and PE header parsers, the string-table, resource-directory, and
 export-directory walks, the batch script interpreter, the `.rc` resource
 compiler, the x86 instruction decoder, PE icon extraction, printf formatting
 including its wide variant, path handling, relocations, the WebSocket frame
-parser, text conversion, config origin, INI parsing, JSON escaping, and
-date/time formatting; the list is the `targets` array in
-`src/fuzz_main.zig`) and feeds every input to the parser under Zig's safety
-checks.
+parser, text conversion, config origin, INI parsing, JSON escaping, MSVC name
+demangling, the web UI static-asset path gate, and date/time formatting; the
+list is the `targets` array in `src/fuzz_main.zig`) and feeds every input to
+the parser under Zig's safety checks.
 A failing input is written to `zig-out/fuzz/<target>-<n>.bin`; minimize it, fix
 the cause, and add its bytes to the `seeds` array of that target's harness in
 `src/fuzz/`.
