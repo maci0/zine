@@ -193,6 +193,16 @@
                 'Start must list the launchable programs only, got ' + listed);
             receive({type: 'desktop_icons', items: []});
             assert(openStart() === 'No programs on the Desktop|Cancel', 'An empty Desktop must say so, got ' + openStart());
+            // A Start menu already open when the listing lands must gain the
+            // programs without the user closing and reopening it.
+            socket.onopen();
+            document.getElementById('start-button').click();
+            const waiting = [...document.querySelectorAll('#start-menu .popup-item')].map(el => el.textContent).join('|');
+            assert(waiting.includes('Please wait'), 'Start opened during the wait must say so, got ' + waiting);
+            receive({type: 'desktop_icons', items: [{name: 'Sol.exe', ext: 'exe'}]});
+            const arrived = [...document.querySelectorAll('#start-menu .popup-item')].map(el => el.textContent).join('|');
+            assert(arrived.includes('Sol.exe'), 'An open Start must list programs when the listing lands, got ' + arrived);
+            document.getElementById('start-button').click();
         }
 
         // An empty file name is reported instead of doing nothing, and typing
@@ -936,6 +946,15 @@
             assert(sent.length === 0, 'Page Setup must reject a non-numeric margin typed into OK');
             assert(psErr.style.display === 'block' && psErr.textContent.includes('Left'),
                 'Page Setup must name the bad Left margin, got "' + psErr.textContent + '"');
+            closeDialog(true);
+
+            sent.length = 0;
+            receive({type: 'show_page_setup_dialog', left: 100, top: 100, right: 100, bottom: 100, orientation: 1});
+            assert(document.getElementById('ps-landscape').checked === true,
+                'Page Setup must open checked for a landscape setup');
+            [...document.querySelectorAll('#dialog-content button')].find(b => b.textContent === 'OK').click();
+            assert(sent.length === 1 && sent[0].type === 'page_setup_chosen' && sent[0].orientation === 1,
+                'Page Setup must keep landscape untouched, got ' + JSON.stringify(sent));
             closeDialog(true);
 
             sent.length = 0;
