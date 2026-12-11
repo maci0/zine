@@ -26,9 +26,13 @@ var localtime_result: Tm = .{};
 /// unsigned count, so split with floor division and feed the civil helpers:
 /// -1s is 1969-12-31 23:59:59, not the epoch. The instant is clamped to the
 /// years tm_year (i32) can hold so a wild 64-bit input cannot trap the casts.
+/// The bounds are the civil years 1900+minInt(i32)..1900+maxInt(i32), whose
+/// (year - 1900) fits i32; the subtraction must widen before the cast, since
+/// 1900+maxInt(i32) itself does not fit i32 and trapped in Debug / wrapped
+/// in ReleaseFast for a clamped wild input (localtime64(i64max)).
 fn fillTmSigned(tm: *Tm, ts_in: i64) void {
-    const min_ts: i64 = civil_time.daysFromCivil(std.math.minInt(i32) + 1900, 1, 1) * 86400;
-    const max_ts: i64 = civil_time.daysFromCivil(std.math.maxInt(i32) + 1900, 12, 31) * 86400 + 86399;
+    const min_ts: i64 = civil_time.daysFromCivil(@as(i64, std.math.minInt(i32)) + 1900, 1, 1) * 86400;
+    const max_ts: i64 = civil_time.daysFromCivil(@as(i64, std.math.maxInt(i32)) + 1900, 12, 31) * 86400 + 86399;
     const ts = std.math.clamp(ts_in, min_ts, max_ts);
     const days = @divFloor(ts, 86400);
     const secs_into_day: u17 = @intCast(@mod(ts, 86400));
@@ -40,7 +44,7 @@ fn fillTmSigned(tm: *Tm, ts_in: i64) void {
         .tm_hour = @intCast(secs_into_day / 3600),
         .tm_mday = @intCast(cd.day),
         .tm_mon = @intCast(cd.month - 1),
-        .tm_year = @as(i32, @intCast(cd.year)) - 1900,
+        .tm_year = @intCast(cd.year - 1900),
         .tm_wday = @intCast(@mod(days + 4, 7)),
         .tm_yday = @intCast(days - jan1_days),
         .tm_isdst = 0,
@@ -89,7 +93,7 @@ pub fn ctime(time_in: ?*const i32) callconv(.c) [*]const u8 {
         @as(u32, @intCast(@max(tm.tm_hour, 0))),
         @as(u32, @intCast(@max(tm.tm_min, 0))),
         @as(u32, @intCast(@max(tm.tm_sec, 0))),
-        @as(i32, tm.tm_year + 1900),
+        @as(i64, tm.tm_year) + 1900,
     }) catch {
         @memcpy(ctime_buf[0..25], "Thu Jan 01 00:00:00 1970\n");
         ctime_buf[25] = 0;
@@ -375,6 +379,15 @@ test "asctime tolerates null and garbage fields" {
     // Out-of-range wday/mon fold into range rather than indexing out of bounds.
     const weird: Tm = .{ .tm_mday = 4, .tm_mon = 25, .tm_wday = -7 };
     try testing.expectEqualStrings("Sun Feb  4 00:00:00 1900\n", asctimeStr(&weird));
+
+    // tm_year at the i32 edges: `tm_year + 1900` in i32 overflowed (trap in
+    // Debug/ReleaseSafe, wrap in ReleaseFast); the widened i64 add prints
+    // the true civil year. ctime shares the expression but its 32-bit
+    // time_t input cannot reach these edges through fillTmSigned.
+    const edge_hi: Tm = .{ .tm_year = std.math.maxInt(i32), .tm_mday = 1, .tm_wday = 1 };
+    try testing.expect(std.mem.endsWith(u8, asctimeStr(&edge_hi), "2147485547\n"));
+    const edge_lo: Tm = .{ .tm_year = std.math.minInt(i32), .tm_mday = 1, .tm_wday = 1 };
+    try testing.expect(std.mem.endsWith(u8, asctimeStr(&edge_lo), "-2147481748\n"));
 }
 
 test "mktime interprets tm as UTC and normalizes month overflow" {
@@ -466,6 +479,28 @@ test "localtime64 converts timestamps the 32-bit time_t cannot hold" {
     try testing.expectEqual(@as(i32, 31), old_tm.tm_mday);
     try testing.expectEqual(@as(i32, 0), old_tm.tm_hour);
     try testing.expectEqual(@as(i32, 3), old_tm.tm_wday); // Wednesday
+}
+
+test "localtime64 clamps wild timestamps to the tm_year edges without trapping" {
+    // i64 extremes clamp to civil years 1900+maxInt/minInt(i32): tm_year
+    // must be exactly maxInt/minInt(i32). Casting the civil year itself to
+    // i32 trapped in Debug and wrapped in ReleaseFast.
+    const hi: i64 = std.math.maxInt(i64);
+    const hi_tm = tm64Of(&hi);
+    try testing.expectEqual(std.math.maxInt(i32), hi_tm.tm_year);
+    try testing.expectEqual(@as(i32, 11), hi_tm.tm_mon);
+    try testing.expectEqual(@as(i32, 31), hi_tm.tm_mday);
+    try testing.expectEqual(@as(i32, 23), hi_tm.tm_hour);
+    try testing.expectEqual(@as(i32, 59), hi_tm.tm_min);
+    try testing.expectEqual(@as(i32, 59), hi_tm.tm_sec);
+    try testing.expectEqual(@as(i32, 364), hi_tm.tm_yday); // 2147485547 is not a leap year
+
+    const lo: i64 = std.math.minInt(i64);
+    const lo_tm = tm64Of(&lo);
+    try testing.expectEqual(std.math.minInt(i32), lo_tm.tm_year);
+    try testing.expectEqual(@as(i32, 0), lo_tm.tm_mon);
+    try testing.expectEqual(@as(i32, 1), lo_tm.tm_mday);
+    try testing.expectEqual(@as(i32, 0), lo_tm.tm_yday);
 }
 
 test "localtime64 keeps tm_isdst at 0 on the UTC guest clock" {
