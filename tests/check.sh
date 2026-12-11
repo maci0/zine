@@ -617,9 +617,21 @@ PYEOF
     # them, so a malformed one ships a broken icon silently; ElementTree
     # parses well-formedness for the same stdlib reason YAML/JSON are
     # parsed here, and it does not resolve external entities. A missing
-    # asset directory fails rather than parsing an empty list.
+    # asset directory fails rather than parsing an empty list. The docs
+    # SVGs (README logos) get the same parse: they are XML too, and a
+    # malformed one breaks the front page. Tracked HTML gets a tag-balance
+    # parse (HTMLParser tolerates everything, so balance is the check that
+    # can fail: a stray or mismatched close, or a non-optional element
+    # left open at EOF) and the shipped stylesheet a brace-balance scan
+    # (strings and comments skipped, so a brace inside a data URI or a
+    # comment cannot mask a missing close): node --check covers the
+    # scripts inside the HTML, but nothing else reads the markup or the
+    # CSS, so a dropped close tag or brace ships a broken page silently.
+    # An empty file list for any of them fails rather than passing on
+    # nothing, the way the other file-list steps do.
     if ! python3 - <<'PYEOF'
 import glob, json, xml.etree.ElementTree, yaml
+from html.parser import HTMLParser
 
 class StrictLoader(yaml.SafeLoader):
     pass
@@ -653,15 +665,91 @@ json.load(open("src/gui/menu.json"), object_pairs_hook=_no_duplicates)
 svgs = sorted(glob.glob("src/gui/assets/*.svg"))
 if not svgs:
     raise ValueError("no GUI SVGs found under src/gui/assets, so nothing was checked")
-for svg in svgs:
+docs_svgs = sorted(glob.glob("docs/*.svg"))
+if not docs_svgs:
+    raise ValueError("no docs SVGs found under docs/, so nothing was checked")
+for svg in svgs + docs_svgs:
     xml.etree.ElementTree.parse(svg)
+
+_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+_OPTIONAL = {"p", "li", "dt", "dd", "tr", "td", "th", "thead", "tbody", "option", "optgroup", "caption", "colgroup"}
+
+class _Balance(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack = []
+        self.errors = []
+    def handle_starttag(self, tag, attrs):
+        if tag not in _VOID:
+            self.stack.append(tag)
+    def handle_startendtag(self, tag, attrs):
+        pass
+    def handle_endtag(self, tag):
+        if tag in _VOID:
+            return
+        while self.stack and self.stack[-1] in _OPTIONAL and self.stack[-1] != tag:
+            self.stack.pop()
+        if not self.stack:
+            self.errors.append("stray close for " + tag)
+        elif self.stack[-1] == tag:
+            self.stack.pop()
+        else:
+            self.errors.append("mismatched close for " + tag)
+
+htmls = sorted(glob.glob("src/**/*.html", recursive=True) + glob.glob("tests/*.html"))
+if not htmls:
+    raise ValueError("no tracked HTML found, so nothing was checked")
+for path in htmls:
+    _parser = _Balance()
+    _parser.feed(open(path).read())
+    _parser.close()
+    _unclosed = [t for t in _parser.stack if t not in _OPTIONAL]
+    if _parser.errors or _unclosed:
+        raise ValueError("%s: %s unclosed=%r" % (path, _parser.errors, _unclosed))
+
+css_files = sorted(glob.glob("src/**/*.css", recursive=True))
+if not css_files:
+    raise ValueError("no shipped stylesheet found under src/, so nothing was checked")
+for path in css_files:
+    _css = open(path).read()
+    _depth = 0
+    _state = None
+    _i = 0
+    while _i < len(_css):
+        _c = _css[_i]
+        if _state == "comment":
+            if _css[_i:_i + 2] == "*/":
+                _state = None
+                _i += 2
+                continue
+        elif _state in ("'", '"'):
+            if _c == chr(92):
+                _i += 2
+                continue
+            if _c == _state:
+                _state = None
+        elif _css[_i:_i + 2] == "/*":
+            _state = "comment"
+            _i += 2
+            continue
+        elif _c in ("'", '"'):
+            _state = _c
+        elif _c == "{":
+            _depth += 1
+        elif _c == "}":
+            _depth -= 1
+            if _depth < 0:
+                raise ValueError("%s: stray close brace" % path)
+        _i += 1
+    if _depth != 0 or _state is not None:
+        raise ValueError("%s: unbalanced braces or unterminated string/comment" % path)
 PYEOF
     then
-        printf 'check_scripts: the workflow or menu JSON failed to parse (duplicate keys included), or a GUI SVG is not well-formed XML\n' >&2
+        printf 'check_scripts: the workflow or menu JSON failed to parse (duplicate keys included), or a GUI/docs SVG, tracked HTML tag balance, or shipped stylesheet brace balance failed\n' >&2
         status=1
     fi
     ((status == 0)) || return 1
-    printf 'check_scripts: %d inline Python client(s) compile and the workflow, menu JSON and GUI SVGs parse\n' "$count"
+    printf 'check_scripts: %d inline Python client(s) compile and the workflow, menu JSON, GUI/docs SVGs, HTML tag balance and stylesheet braces parse\n' "$count"
 }
 
 # A test block only runs when src/test_root.zig reaches its file, directly or
