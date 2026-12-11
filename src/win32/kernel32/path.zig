@@ -423,9 +423,9 @@ test "Get/SetCurrentDirectoryA buffer boundary: exactly len+1 succeeds, len repo
     }
     path_utils.setCurrentDirectory("C:\\Work");
     var buf: [16]u8 = @splat(0xFF);
-    // "C:\Work" is 7 chars: a success return is the char count without the
-    // NUL, so len+1 (8) succeeds and returns 7; len (7) is the sizing
-    // failure and returns len+1 including the NUL.
+    // "C:\Work" is 7 chars: a success return is the char count excluding
+    // the NUL (7), so len+1 (8) succeeds; only the too-small sizing call
+    // (len, 7) returns len+1 (8), NUL included.
     try std.testing.expectEqual(@as(u32, 7), GetCurrentDirectoryA(8, @intFromPtr(&buf)));
     try std.testing.expectEqualStrings("C:\\Work", buf[0..7]);
     try std.testing.expectEqual(@as(u8, 0), buf[7]);
@@ -455,7 +455,8 @@ test "GetCurrentDirectoryW and GetWindowsDirectoryA/W share the len+1 boundary" 
     try std.testing.expectEqual(@as(u32, 8), GetCurrentDirectoryW(7, @intFromPtr(&wbuf)));
 
     var abuf: [16]u8 = @splat(0xFF);
-    // "C:\WINDOWS" is 10 chars: success returns 10, too-small returns 11.
+    // "C:\WINDOWS" is 10 chars: success returns 10 (NUL excluded), the
+    // sizing call returns 11 (NUL included).
     try std.testing.expectEqual(@as(u32, 10), GetWindowsDirectoryA(@intFromPtr(&abuf), 11));
     try std.testing.expectEqualStrings("C:\\WINDOWS", abuf[0..10]);
     try std.testing.expectEqual(@as(u8, 0), abuf[10]);

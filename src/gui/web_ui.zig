@@ -963,19 +963,27 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             };
 
             // A declared asset requested by its plain name is served from
-            // the build when the disk copy is byte-identical to it, so the
+            // the build when the disk copy is the unedited source, so the
             // plain URL negotiates the same precompressed variant the
             // digested URL does instead of transferring the source
-            // uncompressed (~100 KiB for app.js against ~24 KiB gzip). An
-            // edited file (or a missing one) falls through to the disk read
-            // below and revalidates on its own bytes, exactly as before.
+            // uncompressed (~100 KiB for app.js against ~24 KiB gzip).
+            // The embedded copy is comment-stripped, so byte equality
+            // with the source never holds for a stripped asset: the
+            // comparison is the source digest the build embeds beside
+            // each asset, hashed over the disk bytes. An edited file
+            // (or a missing one) falls through to the disk read below
+            // and revalidates on its own bytes, exactly as before.
             var served_embedded = false;
             if (embeddedByPath(asset_path)) |embedded| {
                 if (std.Io.Dir.cwd().readFileAlloc(runtime.io(), full_path, std.heap.page_allocator, .limited(max_static_file_size))) |disk_bytes| {
                     defer std.heap.page_allocator.free(disk_bytes);
-                    if (std.mem.eql(u8, disk_bytes, embedded)) {
-                        try respondStaticContent(&req, embedded, contentTypeForPath(asset_path) orelse "application/octet-stream");
-                        served_embedded = true;
+                    var disk_digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
+                    std.crypto.hash.sha2.Sha256.hash(disk_bytes, &disk_digest, .{});
+                    if (sourceDigestForPath(asset_path)) |source_digest| {
+                        if (std.mem.eql(u8, &disk_digest, &source_digest)) {
+                            try respondStaticContent(&req, embedded, contentTypeForPath(asset_path) orelse "application/octet-stream");
+                            served_embedded = true;
+                        }
                     }
                 } else |_| {}
             }
@@ -1626,6 +1634,23 @@ fn embeddedByPath(asset_path: []const u8) ?[]const u8 {
         if (std.mem.eql(u8, name, asset.path)) {
             if (std.mem.eql(u8, asset.path, "index.html")) return assets.index_html;
             return @field(assets, asset.path);
+        }
+    }
+    return null;
+}
+
+/// The digest of the on-disk source an asset was embedded from, keyed by
+/// plain path like `embeddedByPath`. The embedded bytes are the
+/// comment-stripped copy, so only this digest can tell the server that a
+/// disk file is the unedited source the embedded copy was stripped from.
+fn sourceDigestForPath(asset_path: []const u8) ?[std.crypto.hash.sha2.Sha256.digest_length]u8 {
+    const assets = @import("web_assets");
+    const list = @import("web_asset_paths.zig");
+    if (asset_path.len == 0 or asset_path[0] != '/') return null;
+    const name = asset_path[1..];
+    inline for (list.assets) |asset| {
+        if (std.mem.eql(u8, name, asset.path)) {
+            return @field(assets, asset.path ++ "_source_digest");
         }
     }
     return null;
@@ -2731,6 +2756,21 @@ test "the document and the script name the digested assets the build embedded" {
     try std.testing.expect(embeddedByPath("/web_ui.zig") == null);
     try std.testing.expect(embeddedByPath("app.js") == null);
     try std.testing.expect(embeddedByPath("") == null);
+    // The source digest is what lets the plain-name branch recognize an
+    // unedited disk file: the embedded copy is comment-stripped, so its
+    // bytes differ from the source for every stripped asset, and a byte
+    // comparison there would never serve the gzip variant by plain name.
+    inline for (list.assets) |asset| {
+        const plain = try std.testing.allocator.print("/{s}", .{asset.path});
+        defer std.testing.allocator.free(plain);
+        const source_digest = sourceDigestForPath(plain).?;
+        var disk_digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(@embedFile(asset.path), &disk_digest, .{});
+        try std.testing.expectEqual(disk_digest, source_digest);
+    }
+    try std.testing.expect(sourceDigestForPath("/web_ui.zig") == null);
+    try std.testing.expect(sourceDigestForPath("app.js") == null);
+    try std.testing.expect(sourceDigestForPath("") == null);
 }
 
 test "the disk branch serves the declared assets and nothing else" {

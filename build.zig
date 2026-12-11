@@ -550,7 +550,7 @@ fn replaceAll(allocator: std.mem.Allocator, content: []const u8, needle: []const
 fn strippedAsset(allocator: std.mem.Allocator, path: []const u8, content: []const u8) ![]const u8 {
     if (std.mem.endsWith(u8, path, ".css")) return collapseLeadingWhitespace(allocator, try stripCssComments(allocator, content));
     if (std.mem.endsWith(u8, path, ".js")) return collapseLeadingWhitespace(allocator, try stripJsComments(allocator, content));
-    if (std.mem.endsWith(u8, path, ".html")) return collapseLeadingWhitespace(allocator, try stripHtmlComments(allocator, content));
+    if (std.mem.endsWith(u8, path, ".html") or std.mem.endsWith(u8, path, ".svg")) return collapseLeadingWhitespace(allocator, try stripHtmlComments(allocator, content));
     return content;
 }
 
@@ -561,7 +561,8 @@ fn strippedAsset(allocator: std.mem.Allocator, path: []const u8, content: []cons
 /// indentation they walked past: in the stripped bytes no line begins inside
 /// such a span (a span that does cannot occur: quoted strings end at their
 /// newline and the assets' template literals are single-line; the document
-/// has no `<pre>` or `<textarea>` content whose leading spaces render), so
+/// has no `<pre>` or `<textarea>` content whose leading spaces render, and
+/// the SVG favicon has no `<text>`), so
 /// leading spaces are pure layout. A whitespace-only line's newline can go
 /// with it without joining two tokens: the previous line's own newline is
 /// kept, so at most one newline separates the neighbours, which is the
@@ -789,7 +790,15 @@ fn embeddedWebAssets(b: *std.Build) !*std.Build.Step.Options {
         // The embedded copy is what every visitor downloads, so it is the one
         // stripped of comments; the file on disk keeps them (see
         // `strippedAsset`). The digest below is over these served bytes.
-        var content: []const u8 = try strippedAsset(allocator, asset.path, @embedFile("src/gui/" ++ asset.path));
+        // The source digest is carried alongside so the server can tell an
+        // unedited disk copy from the stripped embedded one by hash alone:
+        // comparing bytes never matches once comments are stripped, which
+        // left the plain-name gzip fast path in `web_ui.zig` dead.
+        const source = @embedFile("src/gui/" ++ asset.path);
+        var source_digest: [32]u8 = undefined;
+        std.crypto.hash.sha2.Sha256.hash(source, &source_digest, .{});
+        options.addOption([32]u8, asset.path ++ "_source_digest", source_digest);
+        var content: []const u8 = try strippedAsset(allocator, asset.path, source);
         for (references.items) |reference| {
             content = try rewriteReference(allocator, content, reference);
         }
