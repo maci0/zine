@@ -6,7 +6,7 @@
 //! API or a resource parser hands it to an escaper.
 //!
 //! Three escapers claim the same contract and must not drift:
-//! `gui/json_escape.jsonEscape` (fixed buffer), `jsonEscapeAppend`
+//! `json_escape.jsonEscape` (src/json_escape.zig) (fixed buffer), `jsonEscapeAppend`
 //! (builder), and `loader/json_utils.writeJsonString` (resource parsers).
 //! Their documented differences are only the framing ones: CR dropped by
 //! the gui pair (CRLF -> LF), `writeJsonString` spells controls `< 0x20`
@@ -28,7 +28,7 @@
 //!   gui pair.
 
 const std = @import("std");
-const json_escape = @import("../gui/json_escape.zig");
+const json_escape = @import("../json_escape.zig");
 const json_utils = @import("../loader/json_utils.zig");
 
 pub const seeds = [_][]const u8{

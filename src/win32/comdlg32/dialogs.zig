@@ -21,6 +21,7 @@ const renderer = if (@import("builtin").target.os.tag != .windows) @import("../.
     pub var on_page_setup_chosen: ?*const fn (i32, i32, i32, i32, i32, i32, i32) void = null;
 };
 const kernel32 = @import("../kernel32.zig");
+const json_escape = @import("../../json_escape.zig");
 const runtime = @import("../../runtime.zig");
 
 /// Guards every dialog result variable below (pending_file_path,
@@ -657,22 +658,15 @@ fn parseFilterString(comptime C: type, filter_ptr: u32) ?[]const u8 {
     return parseFilterStringPtr(C, ptr);
 }
 
-/// One filter byte escaped for JSON. A raw control byte (LF, CR, ESC, ...)
-/// is invalid JSON and would corrupt the whole frame broadcast to every
-/// client, so it takes the \u00XX form like loader/json_utils.zig.
-fn appendFilterEscaped(result: *std.ArrayList(u8), alloc: std.mem.Allocator, c: u8) error{OutOfMemory}!void {
-    if (c == '"') {
-        try result.appendSlice(alloc, "\\\"");
-    } else if (c == '\\') {
-        try result.appendSlice(alloc, "\\\\");
-    } else if (c < 0x20) {
-        const hex = "0123456789abcdef";
-        try result.appendSlice(alloc, "\\u00");
-        try result.append(alloc, hex[c >> 4]);
-        try result.append(alloc, hex[c & 0xf]);
-    } else {
-        try result.append(alloc, c);
-    }
+/// JSON-escapes a filter description. A raw control byte is invalid
+/// JSON and would corrupt the frame broadcast to every client, so
+/// escaping is delegated to the shared builder escaper in
+/// json_escape.zig instead of a per-byte copy that can drift.
+/// Input is already ASCII-folded by filterChar, so UTF-8 validation
+/// is a no-op and the CR drop only removes a CR byte a filter
+/// description should never carry as content.
+fn appendFilterEscaped(result: *std.ArrayList(u8), alloc: std.mem.Allocator, desc: []const u8) error{OutOfMemory}!void {
+    return json_escape.jsonEscapeAppend(alloc, result, desc);
 }
 
 fn parseFilterStringPtr(comptime C: type, ptr: [*]const C) ?[]const u8 {
@@ -704,9 +698,9 @@ fn parseFilterStringPtr(comptime C: type, ptr: [*]const C) ?[]const u8 {
         // JSON-escape the description. A failed append used to leave the
         // description half-written and still hand the dialog a filter list
         // that parsed as valid JSON, so a name the guest set disappeared.
-        for (desc) |wc| {
-            appendFilterEscaped(&result, alloc, filterChar(C, wc)) catch return null;
-        }
+        var folded: [4096]u8 = undefined;
+        for (desc, 0..) |wc, i| folded[i] = filterChar(C, wc);
+        appendFilterEscaped(&result, alloc, folded[0..desc.len]) catch return null;
         result.appendSlice(alloc, "\"") catch return null;
     }
 
@@ -955,7 +949,9 @@ test "parseFilterString escapes control bytes so the frame stays valid JSON" {
     @memcpy(buf[0..raw.len], raw);
     const json = parseFilterStringPtr(u8, &buf).?;
     defer std.heap.page_allocator.free(json);
-    try std.testing.expectEqualStrings("[\"Bad\\u0001\\u000a\\u001b\\\"desc\\\\name\"]", json);
+    // LF now takes the shared escaper's short \n form (was \u000a); decoded
+    // value below is unchanged.
+    try std.testing.expectEqualStrings("[\"Bad\\u0001\\n\\u001b\\\"desc\\\\name\"]", json);
     const parsed = try std.json.parseFromSlice([]const []const u8, std.testing.allocator, json, .{});
     defer parsed.deinit();
     try std.testing.expectEqualStrings("Bad\x01\n\x1b\"desc\\name", parsed.value[0]);
