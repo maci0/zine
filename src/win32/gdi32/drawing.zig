@@ -322,6 +322,13 @@ pub fn blitDIBToBufferAt(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u3
     const hi_dx: i64 = @max(lo_dx, @min(@as(i64, blitW), @min(@as(i64, w) - srcX, @as(i64, dest_w) - dstX)));
     if (hi_dy <= lo_dy or hi_dx <= lo_dx) return;
 
+    const op: enum { or_, and_, xor_, copy_ } = switch (rop) {
+        0x00EE0086 => .or_,
+        0x008800C6 => .and_,
+        0x00660046 => .xor_,
+        else => .copy_,
+    };
+
     var dy: i64 = lo_dy;
     while (dy < hi_dy) : (dy += 1) {
         // True physical row in the DIB bits (handles bottom-up vs top-down)
@@ -343,8 +350,9 @@ pub fn blitDIBToBufferAt(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u3
         }
         const dst_row = dest_buf.ptr + dbase;
 
+        const src_x0: u32 = @intCast(srcX + lo_dx);
         for (0..row_span) |k| {
-            const src_x_logical: i32 = @intCast(srcX + lo_dx + @as(i64, @intCast(k)));
+            const src_x_logical: u32 = src_x0 + @as(u32, @intCast(k));
             const di = k * 4;
 
             var r: u8 = 0;
@@ -354,29 +362,28 @@ pub fn blitDIBToBufferAt(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u3
             switch (bi_bitcount) {
                 4 => {
                     // 4bpp: each byte has 2 pixels, high nibble = left
-                    const byte_idx = @as(u32, @intCast(src_x_logical)) / 2;
-                    const byte_val = src_row[byte_idx];
-                    const color_idx: u8 = if (@rem(src_x_logical, 2) == 0) (byte_val >> 4) else (byte_val & 0x0F);
+                    const byte_val = src_row[src_x_logical / 2];
+                    const color_idx: u8 = if (src_x_logical % 2 == 0) (byte_val >> 4) else (byte_val & 0x0F);
                     const pe = color_idx * 4; // palette entry (B, G, R, reserved)
                     b = palette_ptr[pe + 0];
                     g = palette_ptr[pe + 1];
                     r = palette_ptr[pe + 2];
                 },
                 8 => {
-                    const color_idx = src_row[@intCast(src_x_logical)];
+                    const color_idx = src_row[src_x_logical];
                     const pe = @as(u32, color_idx) * 4;
                     b = palette_ptr[pe + 0];
                     g = palette_ptr[pe + 1];
                     r = palette_ptr[pe + 2];
                 },
                 24 => {
-                    const si = @as(u32, @intCast(src_x_logical)) * 3;
+                    const si = src_x_logical * 3;
                     b = src_row[si + 0];
                     g = src_row[si + 1];
                     r = src_row[si + 2];
                 },
                 32 => {
-                    const si = @as(u32, @intCast(src_x_logical)) * 4;
+                    const si = src_x_logical * 4;
                     b = src_row[si + 0];
                     g = src_row[si + 1];
                     r = src_row[si + 2];
@@ -384,26 +391,26 @@ pub fn blitDIBToBufferAt(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u3
                 else => {},
             }
 
-            switch (rop) {
-                0x00EE0086 => { // SRCPAINT (OR)
+            switch (op) {
+                .or_ => {
                     dst_row[di + 0] |= r;
                     dst_row[di + 1] |= g;
                     dst_row[di + 2] |= b;
                     dst_row[di + 3] = 255;
                 },
-                0x008800C6 => { // SRCAND (AND)
+                .and_ => {
                     dst_row[di + 0] &= r;
                     dst_row[di + 1] &= g;
                     dst_row[di + 2] &= b;
                     dst_row[di + 3] = 255;
                 },
-                0x00660046 => { // SRCINVERT (XOR)
+                .xor_ => {
                     dst_row[di + 0] ^= r;
                     dst_row[di + 1] ^= g;
                     dst_row[di + 2] ^= b;
                     dst_row[di + 3] = 255;
                 },
-                else => { // SRCCOPY
+                .copy_ => {
                     dst_row[di + 0] = r;
                     dst_row[di + 1] = g;
                     dst_row[di + 2] = b;
@@ -867,33 +874,28 @@ pub fn Ellipse(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callcon
     const rxf: f64 = @floatFromInt(rx);
     const ry_sq = ryf * ryf;
 
-    // Fill using scanlines
-    if (!brush_null) {
-        var y_off = row_lo;
-        while (y_off <= row_hi) : (y_off += 1) {
-            // x^2/rx^2 + y^2/ry^2 = 1 → x = rx * sqrt(1 - y^2/ry^2)
-            const yf: f64 = @floatFromInt(y_off);
-            const ratio = 1.0 - (yf * yf) / ry_sq;
-            if (ratio < 0) continue;
-            const x_span: i32 = @intFromFloat(rxf * @sqrt(ratio));
-            // The outline pass below draws cx ± x_span, so the fill covers
-            // both boundary pixels too; without the +1 the centre row stopped
-            // one column short of the drawn outline.
-            // cx ± x_span stays inside [left, right], but twice the span can
-            // exceed i32 for a full-width rectangle.
-            const span: i32 = @intCast(@min(@as(i64, x_span) * 2 + 1, std.math.maxInt(i32)));
-            fb.fillRect(cx - x_span, @intCast(@as(i64, cy) + y_off), span, 1, brush_color);
-        }
-    }
-
-    // Draw outline using midpoint algorithm (simplified: draw 4 border pixels per step)
+    // One scanline walk serves both passes: each row's x_span is computed
+    // once (sqrt and float conversion) instead of twice. The fill must land
+    // before that row's outline pixels, exactly as the two-pass form did
+    // (fill for every row, then outline for every row), because the outline
+    // overwrites the fill at cx ± x_span. Rows are independent, so drawing
+    // a row's fill immediately before its own outline is byte-identical.
     var y_off = row_lo;
     while (y_off <= row_hi) : (y_off += 1) {
+        // x^2/rx^2 + y^2/ry^2 = 1 → x = rx * sqrt(1 - y^2/ry^2)
         const yf: f64 = @floatFromInt(y_off);
         const ratio = 1.0 - (yf * yf) / ry_sq;
         if (ratio < 0) continue;
         const x_span: i32 = @intFromFloat(rxf * @sqrt(ratio));
         const yy: i32 = @intCast(@as(i64, cy) + y_off);
+        if (!brush_null) {
+            // The fill covers both boundary pixels too; without the +1 the
+            // centre row stopped one column short of the drawn outline.
+            // cx ± x_span stays inside [left, right], but twice the span can
+            // exceed i32 for a full-width rectangle.
+            const span: i32 = @intCast(@min(@as(i64, x_span) * 2 + 1, std.math.maxInt(i32)));
+            fb.fillRect(cx - x_span, yy, span, 1, brush_color);
+        }
         fb.setPixel(cx + x_span, yy, pen_color);
         fb.setPixel(cx - x_span, yy, pen_color);
     }
@@ -1316,4 +1318,33 @@ test "Polygon fill: spans past x=10000 do not inherit the old sentinel edge" {
     try testing.expectEqual(@as(u32, 0xFFFFFFFF), px[W + 15500]);
     try testing.expectEqual(@as(u32, 0xFF000000), px[15000]);
     try testing.expectEqual(@as(u32, 0xFF000000), px[16001]);
+}
+
+test "Ellipse: brushed filled ellipse keeps white fill, black outline at boundary" {
+    const saved_objects = state.gdi_objects;
+    const saved_object_count = state.gdi_object_count;
+    const saved_dcs = state.dc_entries;
+    const saved_dc_count = state.dc_count;
+    defer {
+        state.gdi_objects = saved_objects;
+        state.gdi_object_count = saved_object_count;
+        state.dc_entries = saved_dcs;
+        state.dc_count = saved_dc_count;
+    }
+    const W = 16;
+    const H = 16;
+    var px: [W * H]u32 = @splat(0);
+    _ = state.registerDib(0xBEEF0020, @intFromPtr(&px), W, H, 32, 0, false);
+    try testing.expect(state.registerDc(0xCAFE0020));
+    state.bindDcBitmap(0xCAFE0020, 0xBEEF0020);
+    // Default DC: white brush, black pen. Centre must be white fill; the
+    // mid-height boundary pixels must be black pen (outline drawn after
+    // fill for that row, as in the two-pass form).
+    const rc = Ellipse(0xCAFE0020, 1, 2, 15, 14);
+    try testing.expectEqual(@as(i32, 1), rc);
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), px[8 * W + 8]);
+    try testing.expectEqual(@as(u32, 0xFF000000), px[8 * W + 1]);
+    try testing.expectEqual(@as(u32, 0xFF000000), px[8 * W + 15]);
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), px[8 * W + 14]);
+    try testing.expectEqual(@as(u32, 0), px[0]);
 }
