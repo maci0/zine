@@ -3,6 +3,7 @@ const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
+const nfd = @import("../../nfd.zig");
 const user32 = @import("state.zig");
 const w32 = @import("../constants.zig");
 const civil_time = @import("../civil_time.zig");
@@ -1231,6 +1232,29 @@ fn notifyListboxItems(st: *const ListBoxState) void {
 /// stacking: duplicates are legitimate there and index -1 has no slot
 /// to replace. An index at or past the end appends; replacement is
 /// limited to existing slots.
+/// Whether `item` starts with `prefix` the way LB_FINDSTRING /
+/// LB_SELECTSTRING search: case-insensitively, on the folded code-point
+/// stream, so a prefix typed with a precomposed letter finds the item
+/// stored decomposed (and the reverse), and "CAF" finds "cafe...". Both
+/// sides are host UTF-8 (items were decoded from the guest ANSI/Wide
+/// string on insert; the prefix came from the guest ANSI string too, the
+/// same form listBoxAddString stores). The byte-wise startsWith this
+/// replaces was case-sensitive and spelling-sensitive, so it missed both
+/// cases a guest typing-ahead relies on. ASCII falls back to the byte
+/// compare inside eqlIgnoreCase, so the fast path is unchanged.
+fn listBoxStartsWith(item: []const u8, prefix: []const u8) bool {
+    if (prefix.len == 0) return true;
+    if (item.len < prefix.len and text_utils.isPureAscii(item) and text_utils.isPureAscii(prefix)) return false;
+    var i = nfd.FoldedIter{ .text = item };
+    var j = nfd.FoldedIter{ .text = prefix };
+    while (true) {
+        const want = j.next(text_utils.foldCodepoint) orelse return !j.invalid;
+        if (i.invalid) return false;
+        const got = i.next(text_utils.foldCodepoint) orelse return false;
+        if (got != want) return false;
+    }
+}
+
 fn listBoxAddString(st: *ListBoxState, idx: i32, text: []const u8) i32 {
     // Append (idx < 0, or at/past the end) needs a free slot; replacing an
     // existing slot does not, so check after resolving the index.
@@ -1476,7 +1500,7 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
             const prefix = trace.c_span(@as(usize, @bitCast(lParam)));
             var start: usize = if (wParam == 0xFFFFFFFF) 0 else @intCast(wParam);
             while (start < st.count) : (start += 1) {
-                if (std.mem.startsWith(u8, st.items[start][0..st.item_lens[start]], prefix)) {
+                if (listBoxStartsWith(st.items[start][0..st.item_lens[start]], prefix)) {
                     st.cursor = @intCast(start);
                     return @intCast(start);
                 }
@@ -1487,7 +1511,7 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
             const prefix = trace.c_span(@as(usize, @bitCast(lParam)));
             var start: usize = if (wParam == 0xFFFFFFFF) 0 else @intCast(wParam);
             while (start < st.count) : (start += 1) {
-                if (std.mem.startsWith(u8, st.items[start][0..st.item_lens[start]], prefix)) {
+                if (listBoxStartsWith(st.items[start][0..st.item_lens[start]], prefix)) {
                     return @intCast(start);
                 }
             }
@@ -2502,6 +2526,36 @@ test "retry: LB_INSERTSTRING at same index twice keeps one row" {
     // Append still stacks legitimate duplicates.
     try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0180, 0, lp));
     try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x018B, 0, 0));
+}
+
+test "LB_FINDSTRING and LB_SELECTSTRING match case- and form-insensitively" {
+    // The search is documented case-insensitive; the byte-wise startsWith
+    // it replaced missed every case difference and every NFC/NFD spelling
+    // difference, so typing-ahead found nothing when the prefix case or
+    // composition differed from the stored item.
+    const hwnd: usize = 0x10006;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "ListBox");
+    const nfd_item = "cafe\u{0301}.txt\x00";
+    const lp_item = @as(isize, @bitCast(@intFromPtr(nfd_item.ptr)));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0180, 0, lp_item));
+    const other = "other\x00";
+    const lp_other = @as(isize, @bitCast(@intFromPtr(other.ptr)));
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0180, 0, lp_other));
+    const third = "third\x00";
+    const lp_third = @as(isize, @bitCast(@intFromPtr(third.ptr)));
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x0180, 0, lp_third));
+    // Uppercase precomposed prefix finds the lowercase decomposed item.
+    const upper_nfc = "CAF\u{00C9}\x00";
+    const lp_upper = @as(isize, @bitCast(@intFromPtr(upper_nfc.ptr)));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x018F, 0xFFFFFFFF, lp_upper));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x018C, 0xFFFFFFFF, lp_upper));
+    // A prefix that is not a prefix still misses (LB returns LB_ERR = -1-ish
+    // count-1 here, never the found index).
+    const miss = "caf\u{00E9}z\x00";
+    const lp_miss = @as(isize, @bitCast(@intFromPtr(miss.ptr)));
+    const found = SendMessageA(hwnd, 0x018F, 0xFFFFFFFF, lp_miss);
+    try testing.expectEqual(@as(isize, 2), found);
 }
 
 test "retry: HDM_INSERTITEMA at same index twice keeps one column" {

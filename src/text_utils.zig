@@ -215,7 +215,7 @@ pub fn eqlIgnoreCase(a: []const u8, b: []const u8) bool {
     return nfd.eqlFolded(a, b, foldCodepoint) orelse false;
 }
 
-fn isPureAscii(s: []const u8) bool {
+pub fn isPureAscii(s: []const u8) bool {
     // 8 bytes at a time: a plain byte loop is what SWAR/vectorised
     // `std.ascii.eqlIgnoreCase` then rescans, so the ASCII check must
     // not itself cost a scalar pass per byte on the table-scan paths
@@ -749,6 +749,18 @@ test "eqlIgnoreCase folds astral letters without merging distinct ones" {
     try testing.expect(eqlIgnoreCase("\u{10400}.dll", "\u{10428}.dll"));
     try testing.expect(!eqlIgnoreCase("\u{10400}.dll", "\u{10401}.dll"));
     try testing.expect(!eqlIgnoreCase("\u{10400}.dll", "\u{10429}.dll"));
+}
+
+test "eqlIgnoreCase meets Greek Extended and singleton spellings" {
+    // U+1F04 (alpha with psili and oxia) against its decomposed spelling,
+    // in both cases; the Ohm sign is canonically Omega and the Kelvin sign
+    // is canonically K, so each meets the letter it decomposes to.
+    try testing.expect(eqlIgnoreCase("\u{1F04}.txt", "\u{03B1}\u{0313}\u{0301}.txt"));
+    try testing.expect(eqlIgnoreCase("\u{1F08}.txt", "\u{03B1}\u{0313}.txt"));
+    try testing.expect(eqlIgnoreCase("\u{2126}.txt", "\u{03C9}.txt"));
+    try testing.expect(eqlIgnoreCase("\u{212A}.txt", "k.txt"));
+    // A different Greek Extended letter still differs.
+    try testing.expect(!eqlIgnoreCase("\u{1F04}.txt", "\u{1F02}.txt"));
 }
 
 test "eqlIgnoreCase meets NFC and NFD spellings of one name" {
