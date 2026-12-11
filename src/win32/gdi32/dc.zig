@@ -277,23 +277,19 @@ pub fn CreateDCA(lpszDriver: usize, lpszDevice: usize, lpszOutput: usize, lpInit
 
 /// Retrieves the color that most closely matches the specified color.
 /// Implementation status: Stub
-pub fn stub_GetNearestColor(hdc: usize, color: u32) callconv(w32cc.WINAPI) u32 {
-    _ = hdc;
+pub fn stub_GetNearestColor(_: usize, color: u32) callconv(w32cc.WINAPI) u32 {
     return color;
 }
 
 /// Updates the colors in the client area of the specified DC.
 /// Implementation status: Stub
-pub fn stub_UpdateColors(hdc: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hdc;
+pub fn stub_UpdateColors(_: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
 /// Retrieves the number of characters in a string that will fit within a specified space.
 /// Implementation status: Partially implemented (derives from selected font)
-pub fn GetTextExtentExPointA(hdc: usize, lpszString: usize, cchString: i32, nMaxExtent: i32, lpnFit: usize, lpnDx: usize, lpSize: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpszString;
-    _ = nMaxExtent;
+pub fn GetTextExtentExPointA(hdc: usize, _: usize, cchString: i32, _: i32, lpnFit: usize, lpnDx: usize, lpSize: usize) callconv(w32cc.WINAPI) i32 {
     const fd = getSelectedFont(hdc);
     const aw = fd.aveCharWidth();
     if (lpnFit != 0) @as(*i32, @ptrFromInt(lpnFit)).* = cchString;
@@ -314,23 +310,13 @@ pub fn GetTextExtentExPointA(hdc: usize, lpszString: usize, cchString: i32, nMax
 
 /// Retrieves character placement information (Unicode).
 /// Implementation status: Stub
-pub fn stub_GetCharacterPlacementW(hdc: usize, lpString: usize, nCount: i32, nMexExtent: i32, lpResults: usize, dwFlags: u32, extra: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hdc;
-    _ = lpString;
-    _ = nCount;
-    _ = nMexExtent;
-    _ = lpResults;
-    _ = dwFlags;
-    _ = extra;
+pub fn stub_GetCharacterPlacementW(_: usize, _: usize, _: i32, _: i32, _: usize, _: u32, _: usize) callconv(w32cc.WINAPI) u32 {
     return 0;
 }
 
 /// Translates charset information.
 /// Implementation status: Stub
-pub fn stub_TranslateCharsetInfo(lpSrc: usize, lpCs: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = lpSrc;
-    _ = lpCs;
-    _ = dwFlags;
+pub fn stub_TranslateCharsetInfo(_: usize, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 

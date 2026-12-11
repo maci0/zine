@@ -24,44 +24,32 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ImmGetDefaultIMEWnd", kernel32.stub_args1);
 }
 
-fn stub_ImmGetContext(hWnd: usize) callconv(w32cc.WINAPI) usize {
-    _ = hWnd;
+pub fn stub_ImmGetContext(_: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("IMM32: ImmGetContext\n", .{});
     return 0;
 }
 
-fn stub_ImmReleaseContext(hWnd: usize, hIMC: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    _ = hIMC;
+fn stub_ImmReleaseContext(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("IMM32: ImmReleaseContext\n", .{});
     return 1;
 }
 
-fn stub_ImmGetCompositionStringW(hIMC: usize, dwIndex: u32, lpBuf: usize, dwBufLen: u32) callconv(w32cc.WINAPI) i32 {
-    _ = hIMC;
-    _ = dwIndex;
-    _ = lpBuf;
-    _ = dwBufLen;
+fn stub_ImmGetCompositionStringW(_: usize, _: u32, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("IMM32: ImmGetCompositionStringW\n", .{});
     return 0;
 }
 
-fn stub_ImmSetCompositionWindow(hIMC: usize, lpCompForm: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hIMC;
-    _ = lpCompForm;
+fn stub_ImmSetCompositionWindow(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("IMM32: ImmSetCompositionWindow\n", .{});
     return 0;
 }
 
-fn stub_ImmSetCompositionFontA(hIMC: usize, lplf: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hIMC;
-    _ = lplf;
+fn stub_ImmSetCompositionFontA(_: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("IMM32: ImmSetCompositionFontA\n", .{});
     return 0;
 }
 
-fn stub_ImmGetVirtualKey(hWnd: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hWnd;
+fn stub_ImmGetVirtualKey(_: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("IMM32: ImmGetVirtualKey\n", .{});
     return 0;
 }

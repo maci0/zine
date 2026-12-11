@@ -526,10 +526,9 @@ fn handlePrintChosen(from_page: i32, to_page: i32, copies: i32) void {
 ///   +0 lStructSize, +4 hwndOwner, +8 hDevMode, +12 hDevNames, +16 hDC,
 ///   +20 Flags, +24 nFromPage (u16), +26 nToPage, +28 nMinPage, +30 nMaxPage,
 ///   +32 nCopies, +36 hInstance, +40 lCustData, +44 lpfnPrintHook, ...
-/// `wide` selects PRINTDLGW (same numeric layout; the template-name string
-/// pointers differ but we never read them).
-fn commonPrintDlg(lppd_ptr: usize, wide: bool) i32 {
-    _ = wide;
+/// The A and W forms share one numeric layout; the template-name string
+/// pointers differ but are never read.
+fn commonPrintDlg(lppd_ptr: usize) i32 {
     if (lppd_ptr == 0) return 0;
     const pd = @as([*]u8, @ptrFromInt(trace.addr(lppd_ptr)));
     const flags = @as(*align(1) const u32, @ptrCast(pd + 20)).*;
@@ -586,13 +585,13 @@ fn commonPrintDlg(lppd_ptr: usize, wide: bool) i32 {
 /// Displays a Print dialog box or a Print Setup dialog box (ANSI).
 /// Implementation status: Host print dialog (FLTK / web).
 pub fn PrintDlgA(lppd: usize) callconv(w32cc.WINAPI) i32 {
-    return commonPrintDlg(lppd, false);
+    return commonPrintDlg(lppd);
 }
 
 /// Displays a Print dialog box or a Print Setup dialog box (Unicode).
 /// Implementation status: Host print dialog (FLTK / web).
 pub fn PrintDlgW(lppd: usize) callconv(w32cc.WINAPI) i32 {
-    return commonPrintDlg(lppd, true);
+    return commonPrintDlg(lppd);
 }
 
 /// Parse a Win32 lpstrFilter (double-null-terminated pairs: "desc\0pattern\0...\0\0")
@@ -795,8 +794,7 @@ pub fn stub_ret0_0() callconv(w32cc.WINAPI) u32 {
 }
 /// Stub function returning 0 with one argument.
 /// Implementation status: Stub
-pub fn stub_ret0_1(a: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
+pub fn stub_ret0_1(_: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
 
@@ -833,8 +831,7 @@ fn handlePageSetupChosen(left: i32, top: i32, right: i32, bottom: i32, paper_w: 
 }
 
 /// Shared PageSetupDlg core.
-fn commonPageSetupDlg(lppsd_ptr: usize, wide: bool) i32 {
-    _ = wide;
+fn commonPageSetupDlg(lppsd_ptr: usize) i32 {
     if (lppsd_ptr == 0) return 0;
     const psd = @as([*]u8, @ptrFromInt(trace.addr(lppsd_ptr)));
     const flags = @as(*align(1) const u32, @ptrCast(psd + 16)).*;
@@ -895,20 +892,17 @@ fn commonPageSetupDlg(lppsd_ptr: usize, wide: bool) i32 {
 /// Creates a Page Setup dialog box (ANSI).
 /// Implementation status: Host page-setup dialog (FLTK / web).
 pub fn PageSetupDlgA(lppsd: usize) callconv(w32cc.WINAPI) i32 {
-    return commonPageSetupDlg(lppsd, false);
+    return commonPageSetupDlg(lppsd);
 }
 
 /// Creates a Page Setup dialog box (Unicode).
 /// Implementation status: Host page-setup dialog (FLTK / web).
 pub fn PageSetupDlgW(lppsd: usize) callconv(w32cc.WINAPI) i32 {
-    return commonPageSetupDlg(lppsd, true);
+    return commonPageSetupDlg(lppsd);
 }
 /// Stub function returning 0 with three arguments.
 /// Implementation status: Stub
-pub fn stub_ret0_3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) i32 {
-    _ = a;
-    _ = b;
-    _ = c;
+pub fn stub_ret0_3(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 

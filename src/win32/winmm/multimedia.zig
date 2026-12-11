@@ -25,8 +25,7 @@ pub fn timeGetTime() callconv(w32cc.WINAPI) u32 {
 }
 
 /// Implementation status: Partially implemented
-pub fn waveOutSetVolume(hwo: u32, dwVolume: u32) callconv(w32cc.WINAPI) u32 {
-    _ = hwo;
+pub fn waveOutSetVolume(_: u32, dwVolume: u32) callconv(w32cc.WINAPI) u32 {
     waveout_volume = dwVolume;
 
     // Average left and right channels, convert 0-0xFFFF to 0.0-1.0
@@ -49,8 +48,7 @@ pub fn waveOutSetVolume(hwo: u32, dwVolume: u32) callconv(w32cc.WINAPI) u32 {
 }
 
 /// Implementation status: Partially implemented
-pub fn waveOutGetVolume(hwo: u32, pdwVolume: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hwo;
+pub fn waveOutGetVolume(_: u32, pdwVolume: usize) callconv(w32cc.WINAPI) u32 {
     if (pdwVolume != 0) {
         @as(*align(1) u32, @ptrFromInt(pdwVolume)).* = waveout_volume;
     }
@@ -59,18 +57,14 @@ pub fn waveOutGetVolume(hwo: u32, pdwVolume: usize) callconv(w32cc.WINAPI) u32 {
 }
 
 /// Implementation status: No-op fallback
-pub fn stub_PlaySoundA(pszSound: usize, hmod: usize, fdwSound: u32) callconv(w32cc.WINAPI) i32 {
-    _ = pszSound;
-    _ = hmod;
-    _ = fdwSound;
+pub fn stub_PlaySoundA(_: usize, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("WINMM: PlaySoundA\n", .{});
     return 1;
 }
 
 /// --- Timer functions for Europa 1400 ---
 /// Implementation status: Stub
-pub fn stub_timeGetDevCaps(ptc: usize, cbtc: u32) callconv(w32cc.WINAPI) u32 {
-    _ = cbtc;
+pub fn stub_timeGetDevCaps(ptc: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (ptc != 0) {
         const tc = @as(*w32.TIMECAPS, @ptrFromInt(ptc));
         tc.wPeriodMin = 1; // 1ms
@@ -80,14 +74,12 @@ pub fn stub_timeGetDevCaps(ptc: usize, cbtc: u32) callconv(w32cc.WINAPI) u32 {
 }
 
 /// Implementation status: Stub
-pub fn stub_timeBeginPeriod(uPeriod: u32) callconv(w32cc.WINAPI) u32 {
-    _ = uPeriod;
+pub fn stub_timeBeginPeriod(_: u32) callconv(w32cc.WINAPI) u32 {
     return 0; // TIMERR_NOERROR
 }
 
 /// Implementation status: Stub
-pub fn stub_timeEndPeriod(uPeriod: u32) callconv(w32cc.WINAPI) u32 {
-    _ = uPeriod;
+pub fn stub_timeEndPeriod(_: u32) callconv(w32cc.WINAPI) u32 {
     return 0; // TIMERR_NOERROR
 }
 
@@ -457,8 +449,7 @@ fn mmTimerThread(ctx: MmTimerCtx) void {
 }
 
 /// Implementation status: Partially implemented
-pub fn timeSetEvent(uDelay: u32, uResolution: u32, fptc: usize, dwUser: usize, fuEvent: u32) callconv(w32cc.WINAPI) u32 {
-    _ = uResolution;
+pub fn timeSetEvent(uDelay: u32, _: u32, fptc: usize, dwUser: usize, fuEvent: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("WINMM: timeSetEvent(delay={d}, callback=0x{x}, flags=0x{x})\n", .{ uDelay, fptc, fuEvent });
 
     const TIME_PERIODIC = 1;
@@ -546,12 +537,7 @@ pub fn stub_waveOutGetNumDevs() callconv(w32cc.WINAPI) u32 {
 
 /// MMRESULT waveOutOpen(LPHWAVEOUT phwo, UINT uDeviceID, LPCWAVEFORMATEX pwfx, DWORD_PTR dwCallback, DWORD_PTR dwInstance, DWORD fdwOpen)
 /// Implementation status: Partially implemented
-pub fn waveOutOpen(phwo: usize, uDeviceID: u32, pwfx: usize, dwCallback: usize, dwInstance: usize, fdwOpen: u32) callconv(w32cc.WINAPI) u32 {
-    _ = uDeviceID;
-    _ = pwfx;
-    _ = dwCallback;
-    _ = dwInstance;
-    _ = fdwOpen;
+pub fn waveOutOpen(phwo: usize, _: u32, _: usize, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("WINMM: waveOutOpen\n", .{});
     // Write a fake handle to *phwo
     if (phwo != 0) {
@@ -561,23 +547,19 @@ pub fn waveOutOpen(phwo: usize, uDeviceID: u32, pwfx: usize, dwCallback: usize, 
 }
 
 /// Implementation status: Stub
-pub fn stub_waveOutClose_(hwo: u32) callconv(w32cc.WINAPI) u32 {
-    _ = hwo;
+pub fn stub_waveOutClose_(_: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("WINMM: waveOutClose\n", .{});
     return 0; // MMSYSERR_NOERROR
 }
 
 /// Implementation status: Stub
-pub fn stub_waveOutReset(hwo: u32) callconv(w32cc.WINAPI) u32 {
-    _ = hwo;
+pub fn stub_waveOutReset(_: u32) callconv(w32cc.WINAPI) u32 {
     return 0;
 }
 
 /// MMRESULT waveOutWrite(HWAVEOUT hwo, LPWAVEHDR pwh, UINT cbwh)
 /// Implementation status: Partially implemented
-pub fn waveOutWrite(hwo: u32, pwh: usize, cbwh: u32) callconv(w32cc.WINAPI) u32 {
-    _ = hwo;
-    _ = cbwh;
+pub fn waveOutWrite(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     // Mark the buffer as done immediately (set WHDR_DONE flag = 0x1)
     if (pwh != 0) {
         const flags_ptr = @as(*align(1) u32, @ptrFromInt(pwh + 16)); // dwFlags offset in WAVEHDR
@@ -588,9 +570,7 @@ pub fn waveOutWrite(hwo: u32, pwh: usize, cbwh: u32) callconv(w32cc.WINAPI) u32 
 
 /// MMRESULT waveOutPrepareHeader(HWAVEOUT hwo, LPWAVEHDR pwh, UINT cbwh)
 /// Implementation status: Partially implemented
-pub fn waveOutPrepareHeader(hwo: u32, pwh: usize, cbwh: u32) callconv(w32cc.WINAPI) u32 {
-    _ = hwo;
-    _ = cbwh;
+pub fn waveOutPrepareHeader(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     // Set WHDR_PREPARED flag
     if (pwh != 0) {
         const flags_ptr = @as(*align(1) u32, @ptrFromInt(pwh + 16));
@@ -600,9 +580,7 @@ pub fn waveOutPrepareHeader(hwo: u32, pwh: usize, cbwh: u32) callconv(w32cc.WINA
 }
 
 /// Implementation status: Stub
-pub fn stub_waveOutUnprepareHeader(hwo: u32, pwh: usize, cbwh: u32) callconv(w32cc.WINAPI) u32 {
-    _ = hwo;
-    _ = cbwh;
+pub fn stub_waveOutUnprepareHeader(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (pwh != 0) {
         const flags_ptr = @as(*align(1) u32, @ptrFromInt(pwh + 16));
         flags_ptr.* &= ~@as(u32, 0x2); // Clear WHDR_PREPARED
@@ -612,8 +590,7 @@ pub fn stub_waveOutUnprepareHeader(hwo: u32, pwh: usize, cbwh: u32) callconv(w32
 
 /// MMRESULT waveOutGetDevCapsA(UINT uDeviceID, LPWAVEOUTCAPS pwoc, UINT cbwoc)
 /// Implementation status: Partially implemented
-pub fn waveOutGetDevCapsA(uDeviceID: u32, pwoc: usize, cbwoc: u32) callconv(w32cc.WINAPI) u32 {
-    _ = uDeviceID;
+pub fn waveOutGetDevCapsA(_: u32, pwoc: usize, cbwoc: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("WINMM: waveOutGetDevCapsA\n", .{});
     if (pwoc != 0 and cbwoc >= 52) {
         // Fill WAVEOUTCAPS struct
@@ -635,8 +612,7 @@ pub fn waveOutGetDevCapsA(uDeviceID: u32, pwoc: usize, cbwoc: u32) callconv(w32c
 }
 
 /// Implementation status: Stub
-pub fn stub_waveOutGetID(hwo: u32, puDeviceID: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hwo;
+pub fn stub_waveOutGetID(_: u32, puDeviceID: usize) callconv(w32cc.WINAPI) u32 {
     if (puDeviceID != 0) {
         @as(*align(1) u32, @ptrFromInt(puDeviceID)).* = 0; // Device ID 0
     }
@@ -645,11 +621,7 @@ pub fn stub_waveOutGetID(hwo: u32, puDeviceID: usize) callconv(w32cc.WINAPI) u32
 
 /// MMRESULT midiOutOpen(LPHMIDIOUT phmo, UINT uDeviceID, DWORD_PTR dwCallback, DWORD_PTR dwInstance, DWORD fdwOpen)
 /// Implementation status: Partially implemented
-pub fn midiOutOpen(phmo: usize, uDeviceID: u32, dwCallback: usize, dwInstance: usize, fdwOpen: u32) callconv(w32cc.WINAPI) u32 {
-    _ = uDeviceID;
-    _ = dwCallback;
-    _ = dwInstance;
-    _ = fdwOpen;
+pub fn midiOutOpen(phmo: usize, _: u32, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (phmo != 0) {
         @as(*align(1) u32, @ptrFromInt(phmo)).* = 0xBEEF0050;
     }
