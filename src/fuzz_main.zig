@@ -11,7 +11,8 @@
 //! the JSON string escapers,
 //! the MSVC name demangler,
 //! the static-asset path gate,
-//! and the reverse base-relocation walk.
+//! the reverse base-relocation walk,
+//! the x86-to-WASM JIT translator, and the PE import-descriptor walk.
 //!
 //! Lives at the src/ root so the harness modules under fuzz/ can reach the
 //! parsers with relative imports, the same reason test_root.zig sits here.
@@ -27,13 +28,15 @@
 //!
 //! Targets run on a worker pool (one worker per online CPU, capped at the
 //! target count) because each target already gets its own full time window:
-//! serially, 25 targets at a 60-second budget hold the gate for 25
-//! minutes on one core while the rest of the machine idles. The `path` and
-//! `registry_lookup` targets are the exceptions. `path` pins and restores
+//! serially, 27 targets at a 60-second budget hold the gate for 27
+//! minutes on one core while the rest of the machine idles. The `path`,
+//! `registry_lookup`, and `imports` targets are the exceptions. `path` pins and restores
 //! the process-wide virtual CWD in `path_utils` (and stages through a
 //! function-local static buffer); `registry_lookup` initializes the
 //! process-wide embedded registry config singleton, whose `init` is not
-//! thread-safe. Running either beside another target would let the global
+//! thread-safe; `imports` registers into the process-global thunk and
+//! native-import tables in `x86/thunks.zig` with no lock (a full table
+//! aborts the process). Running any of them beside another target would let the global
 //! state leak into a neighbour's run. Each runs alone on the main thread
 //! after the pool drains, for the same window, so no target's verdict
 //! depends on a neighbour's global state. Every other target gets only
@@ -71,6 +74,8 @@ const demangle_fuzz = @import("fuzz/demangle.zig");
 const web_path_fuzz = @import("fuzz/web_path.zig");
 const ini_write_fuzz = @import("fuzz/ini_write.zig");
 const registry_lookup_fuzz = @import("fuzz/registry_lookup.zig");
+const jit_fuzz = @import("fuzz/jit.zig");
+const imports_fuzz = @import("fuzz/imports.zig");
 
 /// Where failing inputs are written, relative to the working directory.
 const crash_dir = "zig-out/fuzz";
@@ -107,6 +112,8 @@ const targets = [_]Target{
     .{ .name = "web_path", .seeds = &web_path_fuzz.seeds, .run = web_path_fuzz.harness },
     .{ .name = "ini_write", .seeds = &ini_write_fuzz.seeds, .run = ini_write_fuzz.harness },
     .{ .name = "registry_lookup", .seeds = &registry_lookup_fuzz.seeds, .run = registry_lookup_fuzz.harness },
+    .{ .name = "jit", .seeds = &jit_fuzz.seeds, .run = jit_fuzz.harness },
+    .{ .name = "imports", .seeds = &imports_fuzz.seeds, .run = imports_fuzz.harness },
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -145,7 +152,7 @@ pub fn main(init: std.process.Init) !void {
     // harness that touches process-wide state must be named serial to run.
     const serial = struct {
         fn isSerial(name: []const u8) bool {
-            return std.mem.eql(u8, name, "path") or std.mem.eql(u8, name, "registry_lookup");
+            return std.mem.eql(u8, name, "path") or std.mem.eql(u8, name, "registry_lookup") or std.mem.eql(u8, name, "imports");
         }
     };
     var pool_targets: [targets.len]Target = undefined;
