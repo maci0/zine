@@ -54,6 +54,37 @@ pub fn toUtf8(ansi: []const u8, out: []u8) []const u8 {
     return out[0..n];
 }
 
+/// The number of CP1252 bytes `fromUtf8` would write for `utf8` given room:
+/// one byte per code point, with each invalid byte and each truncated tail
+/// counting one default_char, exactly as `fromUtf8` emits them. Length
+/// getters answer with this count directly instead of converting into a
+/// fixed buffer, which capped the reported length at the buffer size and
+/// left a guest that sized its buffer from the answer unable to read the
+/// tail of a long string.
+pub fn fromUtf8Len(utf8: []const u8) usize {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < utf8.len) {
+        const seq_len = std.unicode.utf8ByteSequenceLength(utf8[i]) catch {
+            n += 1;
+            i += 1;
+            continue;
+        };
+        if (i + seq_len > utf8.len) {
+            n += 1;
+            break;
+        }
+        if (std.unicode.utf8Decode(utf8[i .. i + seq_len])) |_| {
+            n += 1;
+            i += seq_len;
+        } else |_| {
+            n += 1;
+            i += 1;
+        }
+    }
+    return n;
+}
+
 /// Encode a UTF-8 string into `out` as CP1252, substituting default_char for
 /// code points the code page cannot represent. A multi-byte character that
 /// does not fit in the remaining room ends the output rather than being
@@ -233,6 +264,25 @@ test "wideToAnsi stops when out is full" {
     var out: [2]u8 = undefined;
     const text = [_:0]u16{ 'a', 'b', 'c' };
     try std.testing.expectEqualStrings("ab", wideToAnsi(&text, &out));
+}
+
+test "fromUtf8Len counts one byte per code point past any fixed buffer" {
+    // A length getter that converted into a 1024-byte scratch buffer capped
+    // its answer there: a 2000-character title reported 1024, and the guest
+    // buffer sized from that answer never received the tail. The count must
+    // agree with fromUtf8 on every shape, long ones included.
+    const cases = [_][]const u8{ "", "abc", "caf\u{00E9}", "a\xC3(b", "ab\xC3", "\u{4F60}\u{597D}", "\xFF\xFE" };
+    for (cases) |c| {
+        var big: [4096]u8 = undefined;
+        try std.testing.expectEqual(fromUtf8(c, &big).len, fromUtf8Len(c));
+    }
+    var long_buf: [2000]u8 = undefined;
+    @memset(&long_buf, 'a');
+    try std.testing.expectEqual(@as(usize, 2000), fromUtf8Len(&long_buf));
+    // 1100 three-byte CJK code points: one CP1252 byte each.
+    var cjk: [3300]u8 = undefined;
+    for (0..1100) |k| @memcpy(cjk[k * 3 .. k * 3 + 3], "\u{4E2D}");
+    try std.testing.expectEqual(@as(usize, 1100), fromUtf8Len(&cjk));
 }
 
 test "wideToAnsiReport reports the default character only when one was used" {

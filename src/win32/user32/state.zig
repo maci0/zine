@@ -88,20 +88,56 @@ pub var main_window_title_len: usize = 0;
 /// the terminator.
 pub fn copyAnsiToGuest(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
     if (lpString == 0 or nMaxCount <= 0) return 0;
-    var buf: [1024]u8 = undefined;
-    const converted = ansi.fromUtf8(text, &buf);
     const dst: [*]u8 = @ptrFromInt(trace.addr(lpString));
-    const n = @min(converted.len, @as(usize, @intCast(nMaxCount)) - 1);
-    @memcpy(dst[0..n], converted[0..n]);
-    dst[n] = 0;
-    return @intCast(n);
+    const room = @as(usize, @intCast(nMaxCount)) - 1;
+    // Convert straight into the guest buffer in bounded chunks: converting
+    // into a fixed scratch buffer first capped every copy at the scratch
+    // size, so a guest with a larger buffer silently lost the tail of a
+    // long string (and disagreed with the length getter when that was
+    // fixed). Each chunk is one whole converted piece, so the copy stops
+    // exactly at `room` and never splits a character's single CP1252 byte
+    // (every code point is one byte here, so chunk edges are safe).
+    var written: usize = 0;
+    var rest = text;
+    while (rest.len > 0 and written < room) {
+        var chunk: [256]u8 = undefined;
+        const piece = ansi.fromUtf8(rest, &chunk);
+        if (piece.len == 0) break;
+        const n = @min(piece.len, room - written);
+        @memcpy(dst[written..][0..n], piece[0..n]);
+        written += n;
+        // Advance past the code points `piece` holds: fromUtf8 emits one
+        // byte per code point (invalid bytes and a truncated tail one
+        // each), so recounting the consumed prefix of `rest` by the same
+        // walk lands on a code point boundary.
+        var consumed: usize = 0;
+        var count: usize = 0;
+        while (count < n and consumed < rest.len) {
+            const seq_len = std.unicode.utf8ByteSequenceLength(rest[consumed]) catch 1;
+            if (seq_len <= 1 or consumed + seq_len > rest.len) {
+                consumed += 1;
+            } else if (std.unicode.utf8Decode(rest[consumed .. consumed + seq_len])) |_| {
+                consumed += seq_len;
+            } else |_| {
+                consumed += 1;
+            }
+            count += 1;
+        }
+        if (consumed == 0) break;
+        rest = rest[consumed..];
+    }
+    dst[written] = 0;
+    return @intCast(written);
 }
 
 /// Byte length a UTF-8 host string occupies once encoded as CP1252, the unit
 /// the `*A` length getters report.
 pub fn ansiLen(text: []const u8) i32 {
-    var buf: [1024]u8 = undefined;
-    return @intCast(ansi.fromUtf8(text, &buf).len);
+    // Counted, not converted into a fixed buffer: conversion capped the
+    // answer at the buffer size, so a long title reported a shorter length
+    // than its copy wrote, and a guest sizing its buffer from the length
+    // getter truncated the string it then read back.
+    return @intCast(ansi.fromUtf8Len(text));
 }
 
 /// Guards the window-info table, the per-hwnd text store, and the cached
