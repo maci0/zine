@@ -432,27 +432,10 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
             }
         }
 
-        // One walk over load order (the guest's own sequence) instead of a
-        // map scan: same first match, and load order is the registry's
-        // canonical sequence for same-named modules.
-        var target_mod: ?*env.Module = null;
-        {
-            const ordered = genv.registry.modulesInLoadOrder(genv.allocator) catch |err| {
-                // An allocation failure here is not "procedure not found":
-                // report it so GetLastError does not misdirect the guest
-                // into a missing-export path over an out-of-memory fault.
-                log.err("KERNEL32: GetProcAddress load-order walk failed: {t}", .{err});
-                @import("error.zig").SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
-                return 0;
-            };
-            defer genv.allocator.free(ordered);
-            for (ordered) |mod| {
-                if (mod.image_base == hModule) {
-                    target_mod = mod;
-                    break;
-                }
-            }
-        }
+        // Load-order walk under the registry lock: `moduleForImageBase`
+        // finds the same first match the snapshot walk did, without a heap
+        // copy of every module pointer per `GetProcAddress` call.
+        const target_mod = genv.registry.moduleForImageBase(hModule);
 
         if (target_mod) |mod| {
             if (is_ordinal) {
