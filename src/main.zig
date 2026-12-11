@@ -417,10 +417,24 @@ pub fn main(init: std.process.Init) !void {
             // `;:` shreds every drive letter (`C:\x` searched as `C` and
             // `\x`), so split through the shared splitter and translate
             // each entry to a host path like every other guest path.
+            // BAT PATH is guest-controlled file content, so also run each
+            // translated entry through `toHostPath`: its `drive_c/`
+            // anchoring normalizes `.`/`..` inside the drive instead of
+            // searching host directories verbatim for a DLL to load. An
+            // entry `toHostPath` cannot fit is kept as translated, as in
+            // `getHostPathDirs`.
             var bat_dirs = try runner.getWin32PathDirs(allocator, bat_path);
             defer runner.freeHostPathDirs(allocator, &bat_dirs);
             try extra_paths.ensureUnusedCapacity(allocator, bat_dirs.items.len);
-            for (bat_dirs.items) |d| extra_paths.appendAssumeCapacity(try allocator.dupe(u8, d));
+            for (bat_dirs.items) |d| {
+                var host_buf: [1024]u8 = undefined;
+                const host_len = path_utils.toHostPath(d, &host_buf);
+                if (host_len > 0) {
+                    extra_paths.appendAssumeCapacity(try allocator.dupe(u8, host_buf[0..host_len]));
+                } else {
+                    extra_paths.appendAssumeCapacity(try allocator.dupe(u8, d));
+                }
+            }
         }
     } else {
         var host_dirs = try runner.getHostPathDirs(allocator);
@@ -634,12 +648,15 @@ pub fn main(init: std.process.Init) !void {
         thread_env.NtTib.StackLimit = 0x00100000; // 1MB above null page
     }
 
-    // Build PEB Environment block (Must be UTF-16 on NT)
+    // Build PEB Environment block (Must be UTF-16 on NT). Operator ZINE_*
+    // entries configure the emulator, not the guest, so they never enter
+    // the block guest code reads through the PEB either.
     var env_total_chars: usize = 1; // Final null
     if (stubs_msvcrt.global_env_initialized) {
         var i: usize = 0;
         while (stubs_msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
             const span = trace.host_c_span(@intFromPtr(env_ptr));
+            if (stubs_msvcrt.guestEnvEntryHidden(span)) continue;
             env_total_chars += span.len + 1;
         }
     }
@@ -663,6 +680,7 @@ pub fn main(init: std.process.Init) !void {
         var i: usize = 0;
         while (stubs_msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
             const span = trace.host_c_span(@intFromPtr(env_ptr));
+            if (stubs_msvcrt.guestEnvEntryHidden(span)) continue;
             for (span) |c| {
                 env_block[env_pos] = c;
                 env_pos += 1;

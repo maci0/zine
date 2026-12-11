@@ -362,7 +362,10 @@ pub fn ensureGuestArgs() void {
     }
     _ = putPtr(block, &gpos, 0);
 
-    // 3) Copy envp strings and build envp array
+    // 3) Copy envp strings and build envp array. Operator ZINE_* entries
+    // configure the emulator, not the guest: getenv already refuses the
+    // inherited copy, so the block the guest actually enumerates (and the
+    // CRT hands to main) must skip them too.
     var envp_str_addrs: [MAX_GUEST_ENVP]u32 = undefined;
     var envp_str_count: usize = 0;
     {
@@ -370,6 +373,7 @@ pub fn ensureGuestArgs() void {
         while (msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
             if (envp_str_count >= MAX_GUEST_ENVP) break;
             const src = std.mem.span(env_ptr);
+            if (msvcrt.guestEnvEntryHidden(src)) continue;
             if (putStr(block, &gpos, src, base_addr)) |addr| {
                 envp_str_addrs[envp_str_count] = addr;
                 envp_str_count += 1;
@@ -651,21 +655,21 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         }
     }
 
-    // Let standard PATH resolution handle it if it wasn't a relative sibling
+    // Let standard PATH resolution handle it if it wasn't a relative sibling.
+    // The fallback still translates through toHostPath: handing the child a
+    // lightly-stripped guest path would let `..\\..\\evil.exe` or an
+    // absolute host path resolve against the host working directory instead
+    // of anchoring in drive_c/ like every other loader path. A bare name is
+    // searched by the child under the virtual CWD, matching spawnvp's PATH
+    // step without exposing host directories.
     if (!resolved) {
-        // Sanitize Windows paths for the host OS: strip drive letter (C:) and convert backslashes
-        var clean_cmd = alloc.dupe(u8, cmdname) catch return -1;
-        std.mem.replaceScalar(u8, clean_cmd, '\\', '/');
-        // Strip Windows drive prefix (e.g. "C:/./path" -> "./path")
-        if (clean_cmd.len >= 2 and clean_cmd[1] == ':' and std.ascii.isAlphabetic(clean_cmd[0])) {
-            clean_cmd = clean_cmd[2..];
-            // If path is now "/./..." strip the leading "/" to make it relative
-            if (clean_cmd.len >= 2 and clean_cmd[0] == '/' and clean_cmd[1] == '.') {
-                clean_cmd = clean_cmd[1..];
-            }
-        }
-        if (trace.enable_tracing) trace.print("spawnvp resolved: {s}\n", .{clean_cmd});
-        args.append(alloc, clean_cmd) catch return -1;
+        const path_utils = @import("../../path_utils.zig");
+        var host_buf: [1024]u8 = undefined;
+        const host_len = path_utils.toHostPath(cmdname, &host_buf);
+        if (host_len == 0) return -1;
+        const hosted = alloc.dupe(u8, host_buf[0..host_len]) catch return -1;
+        if (trace.enable_tracing) trace.print("spawnvp resolved: {s}\n", .{hosted});
+        args.append(alloc, hosted) catch return -1;
     }
 
     if (argv_ptr != 0) {

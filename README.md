@@ -559,6 +559,18 @@ minor.
 
 #### Security fixes
 
+- Inherited operator `ZINE_*` variables no longer reach the guest verbatim:
+  the PEB environment block and the guest `envp` block built for
+  `__getmainargs` now skip them (case-insensitively), matching the existing
+  `getenv` refusal, so a guest enumerating its environment cannot read the
+  operator's emulator settings (including `ZINE_WEB_HOST`/`ZINE_WEB_PORT`
+  overrides) that only the host process should see. A guest-set `ZINE_*`
+  override remains the guest's own variable. MSVCRT `spawnvp`'s fallback
+  resolution and a batch file's `PATH` entries now go through the same
+  drive-anchored `toHostPath` translation as every other loader path, so a
+  guest `..\..\evil.exe` or a batch `PATH` entry cannot make the host
+  search or load a DLL/EXE from a host directory verbatim.
+
 - Guest-controlled lengths and counts stay inside the buffers they name.
   `FormatMessageA` with `FORMAT_MESSAGE_ALLOCATE_BUFFER` allocates the length of
   the message it is formatting instead of a fixed 256 bytes, so a long source

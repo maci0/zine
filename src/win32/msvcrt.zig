@@ -21,6 +21,32 @@ pub var global_envp: [*]const ?[*:0]const u8 = undefined;
 /// Whether the guest environment has been fully initialized.
 pub var global_env_initialized: bool = false;
 
+/// True for an inherited `KEY=value` entry the guest must never receive
+/// verbatim. Name matching is case-insensitive like every Windows env
+/// lookup, so a host `zine_trace=` is stripped too. Only the inherited
+/// block is filtered: a guest-set ZINE_* override is the guest's own
+/// variable and stays visible (see `getenv`).
+pub fn isOperatorEnvEntry(entry: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(entry, "ZINE_");
+}
+
+/// True when the guest enumeration blocks (PEB, guest envp) must skip an
+/// inherited entry: its name is an operator ZINE_* name AND the guest has
+/// not overridden it. A guest-set ZINE_* value is the guest's own variable
+/// and stays visible, matching `getenv`.
+pub fn guestEnvEntryHidden(entry: []const u8) bool {
+    if (!isOperatorEnvEntry(entry)) return false;
+    const eq = std.mem.indexOfScalar(u8, entry, '=') orelse return true;
+    const name = entry[0..eq];
+    env_vars_mutex.lock();
+    defer env_vars_mutex.unlock();
+    for (msvcrt_env_vars.items) |e| {
+        if (e.deleted) continue;
+        if (text_utils.eqlIgnoreCaseName(e.key, name)) return false;
+    }
+    return true;
+}
+
 /// MSVCRT _fmode (file translation mode) global.
 pub var msvcrt_fmode: u32 = 0;
 /// MSVCRT _commode (commit mode) global.
@@ -562,4 +588,12 @@ fn CxxThrowException(pExceptionObject: usize, pThrowInfo: usize) callconv(.c) vo
 fn terminate() callconv(.c) void {
     if (trace.enable_tracing) trace.print("MSVCRT: terminate() — aborting\n", .{});
     process.exit(3);
+}
+
+test "operator env entry filter is case-insensitive on the ZINE_ prefix" {
+    try std.testing.expect(isOperatorEnvEntry("ZINE_TRACE=1"));
+    try std.testing.expect(isOperatorEnvEntry("zine_web_host=127.0.0.1"));
+    try std.testing.expect(!isOperatorEnvEntry("ZINE=1"));
+    try std.testing.expect(!isOperatorEnvEntry("PATH=/usr/bin"));
+    try std.testing.expect(!isOperatorEnvEntry(""));
 }
