@@ -99,7 +99,8 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
                 // Dispatch WM_PAINT to child windows (they inherit the class WndProc)
                 if (user32.global_wndproc) |wndproc| {
                     const proc = @intFromPtr(wndproc);
-                    for (user32.window_info_table[0..user32.window_info_count]) |*info| {
+                    var snapshot: [128]user32.WindowInfo = undefined;
+                    for (user32.snapshotWindowInfos(&snapshot)) |*info| {
                         if (info.hwnd != 0 and info.hwnd != user32.global_hwnd) {
                             // Use per-window WndProc if set, else class WndProc
                             const wp = if (info.proc != 0) info.proc else proc;
@@ -275,9 +276,10 @@ pub fn DispatchMessageA(lpMsg: *user32.MSG) callconv(w32cc.WINAPI) isize {
             const hwnd = @as(usize, msg.hwnd);
             const vk = msg.wParam & 0xFF;
             if ((vk == 0x20 or vk == 0x0D) and hwnd != user32.edit_hwnd) {
-                if (controlClassOf(hwnd)) |cls| {
+                var cls_buf: [max_control_class_len]u8 = undefined;
+                if (copyControlClass(hwnd, &cls_buf)) |cls| {
                     if (std.ascii.eqlIgnoreCase(cls, "Button")) {
-                        if (user32.findWindowInfo(hwnd)) |info| {
+                        if (user32.copyWindowInfo(hwnd)) |info| {
                             const parent = info.parent;
                             const ctrl_id: u32 = @intCast(info.id);
                             const parent_proc = user32.getWndProc(parent) orelse
@@ -437,7 +439,8 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
     // read-back (dialog children, ListBox/ComboBox selection, per-hwnd text).
     if (Msg == 0x000D and lParam != 0 and wParam > 0) {
         if (hWnd != user32.edit_hwnd and hWnd != user32.rich_edit_hwnd) {
-            const text = getControlText(hWnd);
+            var text_buf: [512]u8 = undefined;
+            const text = getControlText(hWnd, &text_buf);
             if (text.len > 0) {
                 return user32.copyAnsiToGuest(text, @as(usize, @bitCast(lParam)), @intCast(wParam));
             }
@@ -453,7 +456,8 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
     }
 
     // BUTTON class: checkbox/radio state (BM_*) and simulated clicks.
-    if (controlClassOf(hWnd)) |cls| {
+    var btn_cls_buf: [max_control_class_len]u8 = undefined;
+    if (copyControlClass(hWnd, &btn_cls_buf)) |cls| {
         if (std.ascii.eqlIgnoreCase(cls, "Button")) {
             const bs = buttonStateOf(hWnd) orelse (buttonStateAlloc(hWnd) orelse return 0);
             switch (Msg) {
@@ -715,6 +719,19 @@ fn editSetSel(start: i32, end: i32) void {
 // SB_* (status bar) and PBM_* (progress bar) share the same WM_USER message
 // numbers, so dispatch must know the control's class. Recorded at creation
 // time by CreateWindowExA / CreateStatusWindowA.
+/// Guards every per-hwnd control-state table in this module (control
+/// classes, button/listbox/progress/up-down/dtp/tooltip states): guest
+/// threads allocate entries via SendMessage dispatch while the
+/// FLTK/web renderer callbacks (button toggles, listbox clicks) read the
+/// same tables, and `releaseControlState` swap-removes from all of them.
+/// Each allocator is check-then-insert on its count (`count += 1` before
+/// the slot is written), so two concurrent allocations claim one slot and
+/// one control's state overwrites the other's. The lock is taken inside
+/// each allocator/find/release, never across a guest call or renderer
+/// notification, so no new lock order is created against
+/// `window_table_mutex` or `pending_command_mutex`.
+var control_state_mutex: runtime.Mutex = .{};
+
 /// Length of a recorded control class name, terminator included.
 const control_class_name_max: usize = 32;
 const ControlClass = struct { hwnd: usize, class: [control_class_name_max]u8, len: u8 };
@@ -724,13 +741,16 @@ var control_classes: [64]ControlClass = undefined;
 var control_class_count: usize = 0;
 
 pub fn setControlClass(hwnd: usize, class: []const u8) void {
-    if (hwnd == 0 or control_class_count >= control_classes.len) return;
+    if (hwnd == 0) return;
     // A name that does not fit is dropped, not cut: a cut name is a different
     // name, and dispatch would then answer for whichever control shares the
     // truncated prefix.
     if (class.len + 1 > max_control_class_len) return;
     var entry = ControlClass{ .hwnd = hwnd, .class = undefined, .len = 0 };
     entry.len = @intCast(text_utils.copyCString(&entry.class, class));
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    if (control_class_count >= control_classes.len) return;
     control_classes[control_class_count] = entry;
     control_class_count += 1;
 }
@@ -745,19 +765,41 @@ fn controlClassOf(hwnd: usize) ?[]const u8 {
     return null;
 }
 
+/// Copy-out form of `controlClassOf`: the borrowed slice points into the
+/// table a concurrent `releaseControlState` swap-remove overwrites, so
+/// callers that compare past a guest call (or a renderer callback on
+/// another thread) take this instead.
+fn copyControlClass(hwnd: usize, out: []u8) ?[]u8 {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    if (controlClassOf(hwnd)) |cls| {
+        const n = @min(cls.len, out.len);
+        @memcpy(out[0..n], cls[0..n]);
+        return out[0..n];
+    }
+    return null;
+}
+
 // --- Button state (checkboxes / radio buttons) ---
 
 const ButtonState = struct { hwnd: usize, checked: u32, state: u32 };
 var button_states: [64]ButtonState = @as([64]ButtonState, @splat(.{ .hwnd = 0, .checked = 0, .state = 0 }));
 
-fn buttonStateOf(hwnd: usize) ?*ButtonState {
+fn buttonStateOfLocked(hwnd: usize) ?*ButtonState {
     for (&button_states) |*bs| {
         if (bs.hwnd == hwnd) return bs;
     }
     return null;
 }
 
-fn buttonStateAlloc(hwnd: usize) ?*ButtonState {
+fn buttonStateOf(hwnd: usize) ?*ButtonState {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    return buttonStateOfLocked(hwnd);
+}
+
+fn buttonStateAllocLocked(hwnd: usize) ?*ButtonState {
+    if (buttonStateOfLocked(hwnd)) |bs| return bs;
     for (&button_states) |*bs| {
         if (bs.hwnd == 0) {
             bs.hwnd = hwnd;
@@ -769,9 +811,15 @@ fn buttonStateAlloc(hwnd: usize) ?*ButtonState {
     return null;
 }
 
+fn buttonStateAlloc(hwnd: usize) ?*ButtonState {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    return buttonStateAllocLocked(hwnd);
+}
+
 /// Control id of a child window (window_info.id, stored at creation).
 fn controlIdOf(hwnd: usize) i32 {
-    if (user32.findWindowInfo(hwnd)) |info| return info.id;
+    if (user32.copyWindowInfo(hwnd)) |info| return info.id;
     return @intCast(hwnd);
 }
 
@@ -779,7 +827,7 @@ fn controlIdOf(hwnd: usize) i32 {
 /// (9) becomes checked (radios can't be un-checked by clicking). Returns true
 /// if the state changed.
 fn applyAutoButtonClick(bs: *ButtonState, hwnd: usize) bool {
-    const bs_type = if (user32.findWindowInfo(hwnd)) |info|
+    const bs_type = if (user32.copyWindowInfo(hwnd)) |info|
         @as(u32, @bitCast(info.style)) & 0xF
     else
         0;
@@ -802,7 +850,7 @@ const DLG_WS_GROUP: u32 = 0x00020000;
 /// `hwnd` itself). The group spans the parent's children from just after the
 /// previous WS_GROUP control to just before the next one.
 fn uncheckRadioGroup(hwnd: usize) void {
-    const info = user32.findWindowInfo(hwnd) orelse return;
+    const info = user32.copyWindowInfo(hwnd) orelse return;
     const parent = info.parent;
 
     // Collect sibling auto-radio hwnds + their styles in creation order.
@@ -810,7 +858,8 @@ fn uncheckRadioGroup(hwnd: usize) void {
     var styles: [64]u32 = undefined;
     var n: usize = 0;
     var self_idx: ?usize = null;
-    for (user32.window_info_table[0..user32.window_info_count]) |*entry| {
+    var snapshot: [128]user32.WindowInfo = undefined;
+    for (user32.snapshotWindowInfos(&snapshot)) |*entry| {
         if (entry.parent != parent) continue;
         const st: u32 = @bitCast(entry.style);
         if ((st & 0xF) != 9) continue; // not an auto radio
@@ -861,7 +910,7 @@ fn uncheckRadioGroup(hwnd: usize) void {
 /// Sends WM_COMMAND(BN_CLICKED) to a button's parent (per-hwnd WndProc, else
 /// the global WndProc) — used by BM_CLICK and the renderer click path.
 fn notifyButtonParent(hwnd: usize, ctrl_id: i32) void {
-    const parent = if (user32.findWindowInfo(hwnd)) |info| info.parent else 0;
+    const parent = if (user32.copyWindowInfo(hwnd)) |info| info.parent else 0;
     const parent_proc = user32.getWndProc(parent) orelse
         (if (user32.global_wndproc) |p| @intFromPtr(p) else 0);
     if (parent_proc != 0) {
@@ -874,10 +923,12 @@ fn notifyButtonParent(hwnd: usize, ctrl_id: i32) void {
 /// id and notify the renderer. Called from the renderer click path before the
 /// WM_COMMAND is delivered, so the app sees the updated BM_GETCHECK state.
 pub fn toggleAutoButton(ctrl_id: u32) void {
-    for (user32.window_info_table[0..user32.window_info_count]) |*entry| {
+    var snapshot: [128]user32.WindowInfo = undefined;
+    for (user32.snapshotWindowInfos(&snapshot)) |*entry| {
         if (entry.id != @as(i32, @intCast(ctrl_id))) continue;
         const hwnd = entry.hwnd;
-        const cls = controlClassOf(hwnd) orelse continue;
+        var cls_buf: [max_control_class_len]u8 = undefined;
+        const cls = copyControlClass(hwnd, &cls_buf) orelse continue;
         if (!std.ascii.eqlIgnoreCase(cls, "Button")) continue;
         const bs = buttonStateOf(hwnd) orelse (buttonStateAlloc(hwnd) orelse return);
         if (applyAutoButtonClick(bs, hwnd)) {
@@ -907,23 +958,35 @@ var listbox_state_count: usize = 0;
 /// Null when the table is full: a listbox with no entry has no items and no
 /// cursor. Handing back another listbox's entry would report its items as this
 /// one's.
-fn listBoxStateOf(hwnd: usize) ?*ListBoxState {
+fn listBoxStateOfLocked(hwnd: usize) ?*ListBoxState {
     for (listbox_states[0..listbox_state_count]) |*st| {
         if (st.hwnd == hwnd) return st;
     }
     if (listbox_state_count >= listbox_states.len) return null;
     const st = &listbox_states[listbox_state_count];
-    listbox_state_count += 1;
     st.* = .{ .hwnd = hwnd, .used = true };
+    listbox_state_count += 1;
     return st;
 }
 
+fn listBoxStateOf(hwnd: usize) ?*ListBoxState {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    return listBoxStateOfLocked(hwnd);
+}
+
 /// Find an existing listbox state without allocating (for read-only queries).
-fn listBoxStateFind(hwnd: usize) ?*ListBoxState {
+fn listBoxStateFindLocked(hwnd: usize) ?*ListBoxState {
     for (listbox_states[0..listbox_state_count]) |*st| {
         if (st.hwnd == hwnd) return st;
     }
     return null;
+}
+
+fn listBoxStateFind(hwnd: usize) ?*ListBoxState {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    return listBoxStateFindLocked(hwnd);
 }
 
 /// Text of the currently selected ListBox/ComboBox item, if any.
@@ -936,21 +999,30 @@ pub fn listBoxSelectedText(hwnd: usize) []const u8 {
 
 /// Uniform control text lookup for GetWindowTextA / WM_GETTEXT: dialog child
 /// texts (by control id), ListBox/ComboBox selection text, and per-hwnd texts
-/// set via SetWindowTextA / CreateWindowEx.
-pub fn getControlText(hWnd: usize) []const u8 {
+/// set via SetWindowTextA / CreateWindowEx. The per-hwnd arm copies out
+/// under `window_table_mutex` (a concurrent swap-remove would free the
+/// borrowed slot); the dialog and listbox arms still borrow their own
+/// tables' storage, sized to `out` when the caller supplies one.
+pub fn getControlText(hWnd: usize, out: []u8) []u8 {
     const DIALOG_HWND: usize = 0x00000456;
     const dialog_base = DIALOG_HWND << 8;
     if (hWnd >= dialog_base and hWnd < dialog_base + 0x10000) {
         const ctrl_id: i32 = @intCast(hWnd ^ dialog_base);
         const dialog = @import("dialog.zig");
-        return dialog.getCtrlText(ctrl_id);
+        return dialog.copyCtrlText(ctrl_id, out);
     }
-    if (controlClassOf(hWnd)) |cls| {
-        if (std.ascii.eqlIgnoreCase(cls, "ListBox") or std.ascii.eqlIgnoreCase(cls, "ComboBox")) {
-            return listBoxSelectedText(hWnd);
+    {
+        var cls_buf: [max_control_class_len]u8 = undefined;
+        if (copyControlClass(hWnd, &cls_buf)) |cls| {
+            if (std.ascii.eqlIgnoreCase(cls, "ListBox") or std.ascii.eqlIgnoreCase(cls, "ComboBox")) {
+                const text = listBoxSelectedText(hWnd);
+                const n = @min(text.len, out.len);
+                @memcpy(out[0..n], text[0..n]);
+                return out[0..n];
+            }
         }
     }
-    return user32.getHwndText(hWnd);
+    return user32.copyHwndText(hWnd, out);
 }
 
 /// Push the current items of a listbox to the renderer (web/FLTK display).
@@ -1009,7 +1081,8 @@ fn listBoxAddString(st: *ListBoxState, idx: i32, text: []const u8) i32 {
 
 /// Handle ListBox (LB_*) messages. Returns null if the message isn't LB_*.
 fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize {
-    const class = controlClassOf(hWnd) orelse return null;
+    var class_buf: [max_control_class_len]u8 = undefined;
+    const class = copyControlClass(hWnd, &class_buf) orelse return null;
     const is_lb = std.ascii.eqlIgnoreCase(class, "ListBox");
     const is_cb = std.ascii.eqlIgnoreCase(class, "ComboBox");
     const is_tab = std.ascii.eqlIgnoreCase(class, "SysTabControl32");
@@ -1277,7 +1350,7 @@ fn systemColor(index: usize) u32 {
 /// pushes it to the renderer so the web/FLTK widget uses the background.
 /// Returns the color, or 0xFFFFFFFF if the parent returned 0 (default).
 pub fn applyCtlColor(control_hwnd: usize, class_name: []const u8) u32 {
-    const parent = if (user32.findWindowInfo(control_hwnd)) |info| info.parent else 0;
+    const parent = if (user32.copyWindowInfo(control_hwnd)) |info| info.parent else 0;
     const parent_proc = user32.getWndProc(parent) orelse
         (if (user32.global_wndproc) |p| @intFromPtr(p) else 0);
     if (parent_proc == 0) return 0xFFFFFFFF;
@@ -1323,9 +1396,11 @@ pub fn applyCtlColor(control_hwnd: usize, class_name: []const u8) u32 {
 
 /// Set the listbox cursor for a control id (used by the web/FLTK click path).
 pub fn setListboxCursor(ctrl_id: u32, index: i32) void {
-    for (user32.window_info_table[0..user32.window_info_count]) |*entry| {
+    var snapshot: [128]user32.WindowInfo = undefined;
+    for (user32.snapshotWindowInfos(&snapshot)) |*entry| {
         if (entry.id != @as(i32, @intCast(ctrl_id))) continue;
-        const class = controlClassOf(entry.hwnd) orelse continue;
+        var cls_buf: [max_control_class_len]u8 = undefined;
+        const class = copyControlClass(entry.hwnd, &cls_buf) orelse continue;
         if (!std.ascii.eqlIgnoreCase(class, "ListBox")) continue;
         const st = listBoxStateOf(entry.hwnd) orelse return;
         if (index >= 0 and @as(usize, @intCast(index)) < st.count) {
@@ -1343,13 +1418,19 @@ var progress_state_count: usize = 0;
 /// 33rd progress bar and the first one the same record: a range set on one
 /// would move the other's fill.
 fn progressStateOf(hwnd: usize) ?*ProgressState {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    return progressStateOfLocked(hwnd);
+}
+
+fn progressStateOfLocked(hwnd: usize) ?*ProgressState {
     for (progress_states[0..progress_state_count]) |*st| {
         if (st.hwnd == hwnd) return st;
     }
     if (progress_state_count >= progress_states.len) return null;
     const st = &progress_states[progress_state_count];
-    progress_state_count += 1;
     st.* = .{ .hwnd = hwnd, .min = 0, .max = 100, .pos = 0 };
+    progress_state_count += 1;
     return st;
 }
 
@@ -1358,7 +1439,8 @@ fn progressStateOf(hwnd: usize) ?*ProgressState {
 pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) isize {
     const renderer = @import("../../gui/renderer.zig");
 
-    const class = controlClassOf(hWnd);
+    var class_buf: [max_control_class_len]u8 = undefined;
+    const class = copyControlClass(hWnd, &class_buf);
     if (class != null and std.ascii.eqlIgnoreCase(class.?, "msctls_statusbar32")) {
         // Status bar: SB_* (WM_USER+0..15). Text updates are forwarded to the
         // renderer so the web/FLTK status bar actually shows the new string.
@@ -1659,6 +1741,12 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
 /// tables are append-only, so an app that creates controls in a loop
 /// (listbox, progress bar, up-down, date-time picker) exhausts them.
 pub fn releaseControlState(hwnd: usize) void {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    releaseControlStateLocked(hwnd);
+}
+
+fn releaseControlStateLocked(hwnd: usize) void {
     {
         var i: usize = 0;
         while (i < control_class_count) : (i += 1) {
@@ -1740,13 +1828,19 @@ fn l32val(v: isize) i32 {
 /// Null once every slot is taken, for the same reason as progressStateOf:
 /// the 33rd up-down or trackbar must not share the first one's position.
 fn upDownStateOf(hwnd: usize) ?*UpDownState {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    return upDownStateOfLocked(hwnd);
+}
+
+fn upDownStateOfLocked(hwnd: usize) ?*UpDownState {
     for (updown_states[0..updown_state_count]) |*st| {
         if (st.hwnd == hwnd) return st;
     }
     if (updown_state_count >= updown_states.len) return null;
     const st = &updown_states[updown_state_count];
-    updown_state_count += 1;
     st.* = .{ .hwnd = hwnd, .pos = 0, .min = 0, .max = 100 };
+    updown_state_count += 1;
     return st;
 }
 
@@ -1794,6 +1888,12 @@ fn dtpSetSystemTime(st: *DtpState, src: []const u8) bool {
 /// Null once every slot is taken. Reusing slot 0 would show one control's
 /// date in another.
 fn dtpStateOf(hwnd: usize) ?*DtpState {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    return dtpStateOfLocked(hwnd);
+}
+
+fn dtpStateOfLocked(hwnd: usize) ?*DtpState {
     for (0..dtp_state_count) |i| {
         if (dtp_hwnds[i] == hwnd) return &dtp_states[i];
     }
@@ -1827,6 +1927,8 @@ var tooltip_states: [16]TooltipState = undefined;
 var tooltip_state_count: usize = 0;
 
 fn setTooltipText(hwnd: usize, text: []const u8) void {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
     for (tooltip_states[0..tooltip_state_count]) |*e| {
         if (e.hwnd == hwnd) {
             e.len = @intCast(text_utils.copyCString(&e.text, text));
@@ -1835,9 +1937,9 @@ fn setTooltipText(hwnd: usize, text: []const u8) void {
     }
     if (tooltip_state_count < tooltip_states.len) {
         const e = &tooltip_states[tooltip_state_count];
-        tooltip_state_count += 1;
         e.hwnd = hwnd;
         e.len = @intCast(text_utils.copyCString(&e.text, text));
+        tooltip_state_count += 1;
     }
 }
 

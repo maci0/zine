@@ -164,7 +164,7 @@ fn modalMessageLoop(dlgproc: usize) void {
                     0x0D => blk: { // VK_RETURN
                         const def_btn = findDefaultButton(DIALOG_HWND);
                         if (def_btn != 0) {
-                            const id = if (user32.findWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
+                            const id = if (user32.copyWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
                             sendDialogCommand(DIALOG_HWND, id);
                         }
                         break :blk true;
@@ -226,8 +226,15 @@ pub fn GetDlgItem(hDlg: usize, nIDDlgItem: i32) callconv(w32cc.WINAPI) usize {
 const CtrlText = struct { id: i32, text: [512]u8, len: u16 };
 var ctrl_texts: [64]CtrlText = undefined;
 var ctrl_text_count: usize = 0;
+/// Guards `ctrl_texts`: guest threads write via SetDlgItemText while
+/// another reads via GetWindowText/GetDlgItemText, and the insert arm
+/// published its count before writing the slot, so a concurrent reader
+/// could see a half-written entry. Held only across the scan/copy.
+var ctrl_text_mutex = @import("../../runtime.zig").Mutex{};
 
 fn setCtrlText(id: i32, text: []const u8) void {
+    ctrl_text_mutex.lock();
+    defer ctrl_text_mutex.unlock();
     for (ctrl_texts[0..ctrl_text_count]) |*e| {
         if (e.id == id) {
             const n = text_utils.truncateUtf8(text, e.text.len);
@@ -238,11 +245,11 @@ fn setCtrlText(id: i32, text: []const u8) void {
     }
     if (ctrl_text_count < ctrl_texts.len) {
         const e = &ctrl_texts[ctrl_text_count];
-        ctrl_text_count += 1;
         e.id = id;
         const n = text_utils.truncateUtf8(text, e.text.len);
         @memcpy(e.text[0..n.len], n);
         e.len = @intCast(n.len);
+        ctrl_text_count += 1;
     }
 }
 
@@ -254,6 +261,24 @@ pub fn getCtrlText(id: i32) []const u8 {
         if (e.id == id) return e.text[0..e.len];
     }
     return "";
+}
+
+/// Copy-out form of `getCtrlText` for callers that read past the call
+/// (the borrowed slice can be overwritten by a concurrent set).
+pub fn copyCtrlText(id: i32, out: []u8) []u8 {
+    ctrl_text_mutex.lock();
+    defer ctrl_text_mutex.unlock();
+    var i: usize = ctrl_text_count;
+    while (i > 0) {
+        i -= 1;
+        const e = &ctrl_texts[i];
+        if (e.id == id) {
+            const n = @min(@as(usize, e.len), out.len);
+            @memcpy(out[0..n], e.text[0..n]);
+            return out[0..n];
+        }
+    }
+    return out[0..0];
 }
 
 pub fn SetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize) callconv(w32cc.WINAPI) i32 {
@@ -285,7 +310,8 @@ pub fn GetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize, cchMax: i3
     _ = hDlg;
     // The store holds UTF-8 (either the CP1252 text SetDlgItemTextA decoded, or
     // the UTF-16 of SetDlgItemTextW); the caller asked for ANSI bytes.
-    const text = getCtrlText(nIDDlgItem);
+    var text_buf: [512]u8 = undefined;
+    const text = copyCtrlText(nIDDlgItem, &text_buf);
     var buf: [512]u8 = undefined;
     const converted = ansi.fromUtf8(text, &buf);
     if (lpString != 0 and cchMax > 0) {
@@ -300,7 +326,8 @@ pub fn GetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize, cchMax: i3
 
 pub fn GetDlgItemTextW(hDlg: usize, nIDDlgItem: i32, lpString: usize, cchMax: i32) callconv(w32cc.WINAPI) i32 {
     _ = hDlg;
-    const text = getCtrlText(nIDDlgItem);
+    var text_buf: [512]u8 = undefined;
+    const text = copyCtrlText(nIDDlgItem, &text_buf);
     if (lpString != 0 and cchMax > 0) {
         const dst: [*]u16 = @ptrFromInt(trace.addr(lpString));
         // One code unit is reserved for the terminator.
@@ -345,7 +372,8 @@ pub fn stub_IsDlgButtonChecked(hDlg: usize, nIDButton: i32) callconv(w32cc.WINAP
 
 pub fn GetDlgItemInt(hDlg: usize, nIDDlgItem: i32, lpTranslated: usize, bSigned: i32) callconv(w32cc.WINAPI) u32 {
     _ = hDlg;
-    const text = getCtrlText(nIDDlgItem);
+    var text_buf: [512]u8 = undefined;
+    const text = copyCtrlText(nIDDlgItem, &text_buf);
     var i: usize = 0;
     while (i < text.len and (text[i] == ' ' or text[i] == '\t')) i += 1;
     var neg = false;
@@ -508,7 +536,8 @@ const DLGKB_WM_SYSKEYDOWN: u32 = 0x0104;
 /// table. Returns the number found.
 fn dialogChildren(hDlg: usize, out_hwnds: []usize, out_styles: []u32) usize {
     var n: usize = 0;
-    for (user32.window_info_table[0..user32.window_info_count]) |*entry| {
+    var snapshot: [128]user32.WindowInfo = undefined;
+    for (user32.snapshotWindowInfos(&snapshot)) |*entry| {
         if (entry.parent != hDlg) continue;
         if (n < out_hwnds.len) {
             out_hwnds[n] = entry.hwnd;
@@ -595,7 +624,7 @@ pub fn IsDialogMessageA(hDlg: usize, lpMsg: usize) callconv(w32cc.WINAPI) i32 {
             DLGKB_VK_RETURN => {
                 const def_btn = findDefaultButton(hDlg);
                 if (def_btn != 0) {
-                    const id = if (user32.findWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
+                    const id = if (user32.copyWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
                     sendDialogCommand(hDlg, id);
                 }
                 return 1;
