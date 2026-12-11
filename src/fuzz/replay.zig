@@ -30,6 +30,8 @@ const text_conv_fuzz = @import("text_conv.zig");
 const config_origin_fuzz = @import("config_origin.zig");
 const ini_fuzz = @import("ini.zig");
 const json_escape_fuzz = @import("json_escape.zig");
+const demangle_fuzz = @import("demangle.zig");
+const web_path_fuzz = @import("web_path.zig");
 
 /// Mutations replayed per target in CI. Small enough to keep the unit-test
 /// gate fast, large enough to reach the truncation and boundary paths.
@@ -278,6 +280,32 @@ test "json_escape: the injection seed escapes shut" {
     try std.testing.expectEqual(@as(u8, '\\'), buf[2]);
     try std.testing.expectEqual(@as(u8, '"'), buf[3]);
     try std.testing.expectEqual(@as(usize, 23), n);
+}
+
+test "fuzz: demangle seeds and mutations hold the composition contract" {
+    try replay(&demangle_fuzz.seeds, demangle_fuzz.harness);
+}
+
+test "demangle: the well-formed seed composes its signature" {
+    var scratch: [1024]u8 = @splat(0xEE);
+    const imagehlp = @import("../win32/imagehlp.zig");
+    const out = imagehlp.demangleMsNameForFuzz(demangle_fuzz.seeds[0], &scratch);
+    try testing.expectEqualStrings("unsigned short __cdecl foo(int, int)", out);
+    try testing.expectEqual(@as(u8, 0xEE), scratch[out.len]);
+}
+
+test "fuzz: web_path seeds and mutations hold the gate contract" {
+    try replay(&web_path_fuzz.seeds, web_path_fuzz.harness);
+}
+
+test "web_path: declared names pass and traversal shapes refuse" {
+    const web_ui = @import("../gui/web_ui.zig");
+    try testing.expect(web_ui.staticPathGateForFuzz("/app.js") == .allowed);
+    try testing.expect(web_ui.staticPathGateForFuzz("/") == .allowed);
+    try testing.expect(web_ui.staticPathGateForFuzz("/../web_ui.zig") == .refused);
+    try testing.expect(web_ui.staticPathGateForFuzz("/%2e%2e/web_ui.zig") == .refused);
+    try testing.expect(web_ui.staticPathGateForFuzz("/nope.css") == .undeclared);
+    try testing.expect(web_ui.urlDigestForFuzz("/app.js") == null);
 }
 
 test "fuzz: wide_printf seeds and mutations hold the wrapper contract" {

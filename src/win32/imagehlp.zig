@@ -12,6 +12,10 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(imagehlp, "UnDecorateSymbolName", stub_UnDecorateSymbolName);
 }
 
+/// Fuzz entry point: the demangler over caller-supplied scratch, so the
+/// harness can sentinel-check the buffer past the written prefix.
+pub const demangleMsNameForFuzz = demangleMsName;
+
 fn stub_UnDecorateSymbolName(lpName_ptr: usize, lpOutput_ptr: usize, nSize: u32, Flags: u32) callconv(w32cc.WINAPI) u32 {
     _ = Flags;
     if (lpOutput_ptr == 0 or nSize == 0) return 0;
@@ -124,10 +128,13 @@ fn demangleMsName(name: []const u8, out: *[1024]u8) []const u8 {
         any_param = true;
     }
 
-    // Compose: "<ret> <cc> <leaf>(<params>)"
+    // Compose: "<ret> <cc> <leaf>(<params>)". The guard must reserve the
+    // rendered parameter list too: reserving only `cc` + `leaf` + framing
+    // let a long leaf plus a long parameter list write past `out`.
     var wp: usize = 0;
     if (!appendMsType(ret_code, out, &wp)) return name;
-    if (wp + cc.len + leaf.len + 4 >= out.len) return name;
+    const params_len: usize = if (any_param) pp else "void".len;
+    if (wp + 1 + cc.len + 1 + leaf.len + 1 + params_len + 1 >= out.len) return name;
     out[wp] = ' ';
     wp += 1;
     @memcpy(out[wp..][0..cc.len], cc);

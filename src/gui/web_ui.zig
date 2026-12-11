@@ -933,35 +933,23 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 continue;
             }
 
-            // Security: reject path traversal sequences, encoded variants, and null bytes.
-            // Check for ".." (literal), "%2e" / "%2E" (percent-encoded dot), and null bytes.
-            if (std.mem.find(u8, asset_path, "..") != null or
-                std.mem.find(u8, asset_path, "%2e") != null or
-                std.mem.find(u8, asset_path, "%2E") != null or
-                std.mem.find(u8, asset_path, "%00") != null or
-                std.mem.findScalar(u8, asset_path, 0) != null)
-            {
-                log.warn("WebUI: client {d}: static request refused, path escapes asset root: {s}", .{ client_id, asset_path });
-                try respondStatus(&req, .forbidden, "Forbidden", null);
-                return stream.close(runtime.io());
-            }
-
-            // Only allow paths starting with / and containing only safe characters
-            if (asset_path.len == 0 or asset_path[0] != '/') {
-                log.warn("WebUI: client {d}: static request refused, path does not start with '/': {s}", .{ client_id, asset_path });
-                try respondStatus(&req, .forbidden, "Forbidden", null);
-                return stream.close(runtime.io());
-            }
-
-            // Rejecting ".." only keeps the request inside `src/gui/`, which
-            // also holds the server's own source, the FLTK bridge, and the
-            // asset manifest. Serve the declared assets and nothing else, so
-            // the path is a lookup in that list rather than a read of
-            // whatever the directory happens to hold.
-            if (!isDeclaredAsset(asset_path)) {
-                log.warn("WebUI: client {d}: static request refused, asset not declared: {s}", .{ client_id, asset_path });
-                try respondStatus(&req, .not_found, "Not found", null);
-                return stream.close(runtime.io());
+            // The traversal/encoding refusal and the declared-asset lookup
+            // are one gate (`staticPathGate`): rejecting ".." only keeps the
+            // request inside `src/gui/`, which also holds the server's own
+            // source, so the path is a lookup in the declared list rather
+            // than a read of whatever the directory happens to hold.
+            switch (staticPathGate(asset_path)) {
+                .refused => {
+                    log.warn("WebUI: client {d}: static request refused, path escapes asset root: {s}", .{ client_id, asset_path });
+                    try respondStatus(&req, .forbidden, "Forbidden", null);
+                    return stream.close(runtime.io());
+                },
+                .undeclared => {
+                    log.warn("WebUI: client {d}: static request refused, asset not declared: {s}", .{ client_id, asset_path });
+                    try respondStatus(&req, .not_found, "Not found", null);
+                    return stream.close(runtime.io());
+                },
+                .allowed => {},
             }
 
             const full_path = std.mem.print(&file_path_buf, "src/gui{s}", .{asset_path}) catch {
@@ -1585,6 +1573,45 @@ fn isDeclaredAsset(asset_path: []const u8) bool {
     }
     return false;
 }
+
+/// Verdict of the static-path gate on one request target (query already
+/// split off by the caller): allowed names a declared asset the disk
+/// branch may serve; refused carries a traversal, encoded-dot, encoded-
+/// NUL or raw-NUL shape; undeclared is anything else.
+pub const StaticPathGate = union(enum) {
+    allowed: []const u8,
+    refused: void,
+    undeclared: void,
+};
+
+/// The static-path gate behind the disk branch: reject traversal
+/// sequences, encoded variants and null bytes, then require a leading
+/// `/` and a declared asset name. A digested URL resolves earlier in
+/// the handler and never reaches this gate.
+fn staticPathGate(req_path: []const u8) StaticPathGate {
+    var asset_path = req_path;
+    if (std.mem.eql(u8, asset_path, "/")) asset_path = "/index.html";
+    if (std.mem.find(u8, asset_path, "..") != null or
+        std.mem.find(u8, asset_path, "%2e") != null or
+        std.mem.find(u8, asset_path, "%2E") != null or
+        std.mem.find(u8, asset_path, "%00") != null or
+        std.mem.findScalar(u8, asset_path, 0) != null)
+    {
+        return .refused;
+    }
+    if (asset_path.len == 0 or asset_path[0] != '/') return .refused;
+    if (!isDeclaredAsset(asset_path)) return .undeclared;
+    return .{ .allowed = asset_path };
+}
+
+/// Fuzz entry point: the static-path gate over raw request-target bytes.
+pub const staticPathGateForFuzz = staticPathGate;
+
+/// Fuzz entry point: the declared-asset lookup the gate ends with.
+pub const isDeclaredAssetForFuzz = isDeclaredAsset;
+
+/// Fuzz entry point: the digested-URL parse the handler tries first.
+pub const urlDigestForFuzz = urlDigest;
 
 /// The embedded content of the declared asset named by its plain path
 /// ("/app.js"), or null when no embedded asset carries that name. The
