@@ -70,6 +70,12 @@ pub const TimerEntry = struct {
 };
 
 pub var timers: [16]TimerEntry = @as([16]TimerEntry, @splat(.{ .hwnd = 0, .id = 0, .elapse_ms = 0, .callback = 0, .last_fire = 0, .active = false }));
+/// Count of `active` slots, maintained under `timers_mutex` by every writer
+/// of `timers`. PeekMessage polls peek/claim on every empty poll; with no
+/// timer armed the count lets both return without taking the lock or
+/// scanning the table. A stale zero here would silence WM_TIMER entirely,
+/// so writers that replace the whole table must restore it too (tests do).
+pub var active_timer_count: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
 pub var timers_mutex: runtime.Mutex = .{};
 /// `ensureTimerThread` is a lazy thread spawn. Only the guest thread calls
 /// SetTimer today, but the flag gates a one-shot `std.Thread.spawn`, so a
@@ -133,6 +139,7 @@ fn advanceDue(t: *TimerEntry, now: i64) bool {
 /// Claims under timers_mutex exactly like the dispatcher thread, so a peek
 /// never reports an occurrence another producer is concurrently claiming.
 pub fn peekDueTimer(now: i64) ?DueTimer {
+    if (active_timer_count.load(.monotonic) == 0) return null;
     timers_mutex.lock();
     defer timers_mutex.unlock();
     for (&timers) |*t| {
@@ -149,6 +156,7 @@ pub fn peekDueTimer(now: i64) ?DueTimer {
 /// cannot be delivered by both (each used to read last_fire unlocked /
 /// advance independently and post a second WM_TIMER for one period).
 pub fn claimDueTimer(now: i64) ?DueTimer {
+    if (active_timer_count.load(.monotonic) == 0) return null;
     timers_mutex.lock();
     defer timers_mutex.unlock();
     for (&timers) |*t| {
@@ -231,6 +239,7 @@ fn armTimer(hWnd: usize, nIDEvent: usize, uElapse: u32) usize {
         }
         return 0;
     };
+    if (!timers[s].active) _ = active_timer_count.fetchAdd(1, .monotonic);
     timers[s] = .{
         .hwnd = hWnd,
         .id = nIDEvent,
@@ -248,6 +257,7 @@ pub fn KillTimer(hWnd: usize, uIDEvent: usize) callconv(w32cc.WINAPI) i32 {
     for (&timers) |*t| {
         if (t.active and t.id == uIDEvent and t.hwnd == hWnd) {
             t.active = false;
+            _ = active_timer_count.fetchSub(1, .monotonic);
             timers_mutex.unlock();
             return 1;
         }
@@ -263,7 +273,10 @@ pub fn killTimersForWindow(hWnd: usize) void {
     timers_mutex.lock();
     defer timers_mutex.unlock();
     for (&timers) |*t| {
-        if (t.active and t.hwnd == hWnd) t.active = false;
+        if (t.active and t.hwnd == hWnd) {
+            t.active = false;
+            _ = active_timer_count.fetchSub(1, .monotonic);
+        }
     }
 }
 
@@ -332,10 +345,12 @@ const testing = std.testing;
 test "SetTimer reports failure once every slot is taken" {
     timers_mutex.lock();
     const saved = timers;
+    const saved_count = active_timer_count.load(.monotonic);
     timers_mutex.unlock();
     defer {
         timers_mutex.lock();
         timers = saved;
+        active_timer_count.store(saved_count, .monotonic);
         timers_mutex.unlock();
     }
 
@@ -352,10 +367,12 @@ test "SetTimer reports failure once every slot is taken" {
 test "killTimersForWindow frees only that window's slots" {
     timers_mutex.lock();
     const saved = timers;
+    const saved_count = active_timer_count.load(.monotonic);
     timers_mutex.unlock();
     defer {
         timers_mutex.lock();
         timers = saved;
+        active_timer_count.store(saved_count, .monotonic);
         timers_mutex.unlock();
     }
     _ = armTimer(0xCAFE, 7, 50);
@@ -406,4 +423,26 @@ test "GetKeyboardLayoutList reports one layout and respects the output capacity"
     try testing.expectEqual(@as(u32, 0x04090409), layouts[0]);
     try testing.expectEqual(@as(u32, 0xdeadbeef), layouts[1]);
     try testing.expectEqual(@as(i32, 0), GetKeyboardLayoutList(-1, &layouts));
+}
+
+test "peek/claimDueTimer skip the table when no timer is armed" {
+    timers_mutex.lock();
+    const saved = timers;
+    const saved_count = active_timer_count.load(.monotonic);
+    timers = @splat(.{ .hwnd = 0, .id = 0, .elapse_ms = 0, .callback = 0, .last_fire = 0, .active = false });
+    active_timer_count.store(0, .monotonic);
+    timers_mutex.unlock();
+    defer {
+        timers_mutex.lock();
+        timers = saved;
+        active_timer_count.store(saved_count, .monotonic);
+        timers_mutex.unlock();
+    }
+    try testing.expect(peekDueTimer(std.math.maxInt(i64)) == null);
+    try testing.expect(claimDueTimer(std.math.maxInt(i64)) == null);
+    _ = armTimer(0xBEEF, 9, 10);
+    try testing.expectEqual(@as(u32, 1), active_timer_count.load(.monotonic));
+    try testing.expect(peekDueTimer(runtime.monoMilliTimestamp() + 10_000) != null);
+    try testing.expectEqual(@as(i32, 1), KillTimer(0xBEEF, 9));
+    try testing.expectEqual(@as(u32, 0), active_timer_count.load(.monotonic));
 }
