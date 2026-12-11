@@ -554,20 +554,10 @@ fn jsonInt(object: std.json.ObjectMap, key: []const u8) ?i64 {
     return value.integer;
 }
 
-fn jsonIntOr(object: std.json.ObjectMap, key: []const u8, default: i32) i32 {
-    return std.math.cast(i32, jsonInt(object, key) orelse return default) orelse default;
-}
-
 fn jsonStr(object: std.json.ObjectMap, key: []const u8) ?[]const u8 {
     const value = object.get(key) orelse return null;
     if (value != .string) return null;
     return value.string;
-}
-
-fn jsonBool(object: std.json.ObjectMap, key: []const u8, default: bool) bool {
-    const value = object.get(key) orelse return default;
-    if (value != .bool) return default;
-    return value.bool;
 }
 
 /// The context menu item a client selected, or null when `id` is missing, is
@@ -2471,12 +2461,10 @@ test "message fields are read by JSON type, missing and wrong-typed alike" {
     try std.testing.expectEqualStrings("Arial", jsonStr(object, "face").?);
     try std.testing.expect(jsonStr(object, "id") == null);
     try std.testing.expect(jsonStr(object, "absent") == null);
-    try std.testing.expect(jsonBool(object, "bold", false));
-    try std.testing.expect(!jsonBool(object, "loud", false));
-    try std.testing.expect(jsonBool(object, "absent", true));
-    try std.testing.expectEqual(@as(i32, 1), jsonIntOr(object, "absent", 1));
-    try std.testing.expectEqual(@as(i32, 0), jsonIntOr(object, "size", 0));
-    try std.testing.expectEqual(@as(i32, 7), jsonIntOr(object, "id", 0));
+    // Optional fields with defaults are read by optionalI32/optionalBool,
+    // which default only when absent and refuse a present wrong-typed or
+    // out-of-range value; a lenient default-on-wrong-type helper would
+    // answer with a number the client never chose (see parsePrintRequest).
 }
 
 test "static asset responses carry an etag and 304 on a matching If-None-Match" {
