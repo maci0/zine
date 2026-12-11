@@ -1,7 +1,7 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
 const renderer = @import("../../gui/renderer.zig");
-const gdi32 = @import("../gdi32.zig");
+const state = @import("state.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../calling_convention.zig");
 
@@ -14,13 +14,13 @@ const CLR_INVALID: u32 = 0xFFFFFFFF;
 pub fn BitBlt(hdcDest: usize, x: i32, y: i32, cx: i32, cy: i32, hdcSrc: usize, x1: i32, y1: i32, rop: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: BitBlt({d}x{d} @ {d},{d} -> {d},{d} srcDC={x} dstDC={x} rop={x})\n", .{ cx, cy, x1, y1, x, y, hdcSrc, hdcDest, rop });
 
-    const src_dib = gdi32.getDcDibCopy(hdcSrc);
+    const src_dib = state.getDcDibCopy(hdcSrc);
     if (src_dib == null) return 1;
     const src = src_dib.?;
 
-    const dest_dib = gdi32.getDcDibCopy(hdcDest);
+    const dest_dib = state.getDcDibCopy(hdcDest);
     const dest_buf = if (dest_dib) |dib|
-        gdi32.dibSurface(&dib)
+        state.dibSurface(&dib)
     else
         renderer.global_framebuf;
 
@@ -151,15 +151,15 @@ pub fn StretchBlt(hdcDest: usize, xDest: i32, yDest: i32, wDest: i32, hDest: i32
     if (trace.enable_tracing) trace.print("GDI32: StretchBlt({d}x{d} -> {d}x{d})\n", .{ wSrc, hSrc, wDest, hDest });
     if (wSrc <= 0 or hSrc <= 0 or wDest <= 0 or hDest <= 0) return 1;
 
-    const src_dib = gdi32.getDcDibCopy(hdcSrc) orelse return 1;
+    const src_dib = state.getDcDibCopy(hdcSrc) orelse return 1;
     const src_ptr = @as([*]const u8, @ptrFromInt(src_dib.buffer));
     const src_w = src_dib.width;
     const src_h = src_dib.height;
     const src_bpp: u32 = @as(u32, src_dib.bpp) / 8;
 
-    const dest_dib = gdi32.getDcDibCopy(hdcDest);
+    const dest_dib = state.getDcDibCopy(hdcDest);
     const dest_buf = if (dest_dib) |dib|
-        gdi32.dibSurface(&dib)
+        state.dibSurface(&dib)
     else
         renderer.global_framebuf;
     const dest_w = if (dest_dib) |dib| dib.width else renderer.global_width;
@@ -298,7 +298,7 @@ pub fn blitDIBToBufferAt(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u3
     // stride is computed in u64: a wrapped stride would point the row walk at
     // unrelated memory instead of the caller's bits.
     const actual_stride_wide: u64 = switch (bi_bitcount) {
-        4, 8, 24, 32 => gdi32.dibRowStride(w, bi_bitcount),
+        4, 8, 24, 32 => state.dibRowStride(w, bi_bitcount),
         else => {
             if (trace.enable_tracing) trace.print("GDI32: blitDIB unsupported bpp={d}\n", .{bi_bitcount});
             return;
@@ -418,9 +418,9 @@ pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHei
     _ = iUsage;
     if (trace.enable_tracing) trace.print("GDI32: StretchDIBits({d}x{d} -> {d}x{d})\n", .{ SrcWidth, SrcHeight, DestWidth, DestHeight });
 
-    const dest_dib = gdi32.getDcDibCopy(hdc);
+    const dest_dib = state.getDcDibCopy(hdc);
     const dest_buf = if (dest_dib) |dib|
-        gdi32.dibSurface(&dib)
+        state.dibSurface(&dib)
     else
         renderer.global_framebuf;
 
@@ -523,9 +523,9 @@ pub const FramebufferInfo = struct {
 };
 
 pub fn getFramebufferForDc(hdc: usize) ?FramebufferInfo {
-    if (gdi32.getDcDibCopy(hdc)) |dib| {
+    if (state.getDcDibCopy(hdc)) |dib| {
         return FramebufferInfo{
-            .buf = gdi32.dibSurface(&dib),
+            .buf = state.dibSurface(&dib),
             .w = dib.width,
             .h = dib.height,
             .is_screen = false,
@@ -544,7 +544,7 @@ pub fn TextOutA(hdc: usize, x: i32, y: i32, lpString: usize, c: i32) callconv(w3
     if (lpString == 0 or c <= 0) return 1;
     if (getFramebufferForDc(hdc)) |fb| {
         const font = @import("font5x7.zig");
-        const dc_entry = gdi32.copyDc(hdc);
+        const dc_entry = state.copyDc(hdc);
         const bg_color = if (dc_entry) |dc| dc.bk_color else 0x00FFFFFF;
         const fg_color = if (dc_entry) |dc| dc.text_color else 0x00000000;
         const bk_mode = if (dc_entry) |dc| dc.bk_mode else 2;
@@ -621,8 +621,8 @@ var current_pos_y: i32 = 0;
 
 pub fn MoveToEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.WINAPI) i32 {
     _ = hdc;
-    gdi32.gdi_mutex.lock();
-    defer gdi32.gdi_mutex.unlock();
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
     if (lppt != 0) {
         const pt = @as(*w32.POINT, @ptrFromInt(lppt));
         pt.x = current_pos_x;
@@ -636,24 +636,24 @@ pub fn MoveToEx(hdc: usize, x: i32, y: i32, lppt: usize) callconv(w32cc.WINAPI) 
 pub fn LineTo(hdc: usize, x: i32, y: i32) callconv(w32cc.WINAPI) i32 {
     if (getFramebufferForDc(hdc)) |fb| {
         var pen_color: u32 = 0; // Black
-        if (gdi32.copyDc(hdc)) |dc| {
-            if (gdi32.copyObject(dc.pen)) |obj| {
+        if (state.copyDc(hdc)) |dc| {
+            if (state.copyObject(dc.pen)) |obj| {
                 if (obj.obj_type == .Pen) pen_color = obj.data.pen.color;
             }
         }
-        gdi32.gdi_mutex.lock();
+        state.gdi_mutex.lock();
         const from_x = current_pos_x;
         const from_y = current_pos_y;
         current_pos_x = x;
         current_pos_y = y;
-        gdi32.gdi_mutex.unlock();
+        state.gdi_mutex.unlock();
         fb.drawLine(from_x, from_y, x, y, pen_color);
         if (fb.is_screen) renderer.markScreenDirty();
     } else {
-        gdi32.gdi_mutex.lock();
+        state.gdi_mutex.lock();
         current_pos_x = x;
         current_pos_y = y;
-        gdi32.gdi_mutex.unlock();
+        state.gdi_mutex.unlock();
     }
     return 1;
 }
@@ -665,14 +665,14 @@ pub fn Rectangle(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callc
         var brush_color: u32 = 0x00FFFFFF; // White
         var brush_style: i32 = 0; // Solid
 
-        if (gdi32.copyDc(hdc)) |dc| {
-            if (gdi32.copyObject(dc.pen)) |obj| {
+        if (state.copyDc(hdc)) |dc| {
+            if (state.copyObject(dc.pen)) |obj| {
                 if (obj.obj_type == .Pen) {
                     pen_color = obj.data.pen.color;
                     pen_style = obj.data.pen.style;
                 }
             }
-            if (gdi32.copyObject(dc.brush)) |obj| {
+            if (state.copyObject(dc.brush)) |obj| {
                 if (obj.obj_type == .Brush) {
                     brush_color = obj.data.brush.color;
                     brush_style = obj.data.brush.style;
@@ -709,9 +709,9 @@ pub fn SetDIBitsToDevice(hdc: usize, xDest: i32, yDest: i32, w: u32, h: u32, xSr
     const hdr = @as(*const w32.BITMAPINFOHEADER, @ptrFromInt(lpbmi));
     if (trace.enable_tracing) trace.print("GDI32: SetDIBitsToDevice(dst={d},{d} slice={d}x{d} @ {d},{d} start={d} lines={d} bits={x} biW={d} biH={d})\n", .{ xDest, yDest, w, h, xSrc, ySrc, StartScan, cLines, lpvBits, hdr.biWidth, hdr.biHeight });
 
-    const dest_dib = gdi32.getDcDibCopy(hdc);
+    const dest_dib = state.getDcDibCopy(hdc);
     const dest_buf = if (dest_dib) |dib|
-        gdi32.dibSurface(&dib)
+        state.dibSurface(&dib)
     else
         renderer.global_framebuf;
 
@@ -757,8 +757,8 @@ pub fn PatBlt(hdc: usize, x: i32, y: i32, w: i32, h: i32, rop: u32) callconv(w32
             color = 0x00FFFFFF; // White
         } else {
             // PATCOPY (0x00F00021) or default: use the DC's selected brush color
-            if (gdi32.copyDc(hdc)) |dc| {
-                if (gdi32.copyObject(dc.brush)) |obj| {
+            if (state.copyDc(hdc)) |dc| {
+                if (state.copyObject(dc.brush)) |obj| {
                     if (obj.obj_type == .Brush) color = obj.data.brush.color;
                 }
             }
@@ -778,7 +778,7 @@ pub fn ExtTextOutA(hdc: usize, x: i32, y: i32, options: u32, lprect: usize, lpSt
     if (options & 0x0002 != 0 and lprect != 0) {
         // Fill opaque background rectangle
         if (getFramebufferForDc(hdc)) |fb| {
-            const bg_color = if (gdi32.copyDc(hdc)) |dc_e| dc_e.bk_color else 0x00FFFFFF;
+            const bg_color = if (state.copyDc(hdc)) |dc_e| dc_e.bk_color else 0x00FFFFFF;
             const left = @as(*const i32, @ptrFromInt(lprect)).*;
             const top = @as(*const i32, @ptrFromInt(lprect + 4)).*;
             const right = @as(*const i32, @ptrFromInt(lprect + 8)).*;
@@ -830,14 +830,14 @@ pub fn Ellipse(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callcon
     var brush_null = false;
     var pen_color: u32 = 0x00000000;
 
-    if (gdi32.copyDc(hdc)) |dc| {
-        if (gdi32.copyObject(dc.brush)) |obj| {
+    if (state.copyDc(hdc)) |dc| {
+        if (state.copyObject(dc.brush)) |obj| {
             if (obj.obj_type == .Brush) {
                 brush_color = obj.data.brush.color;
                 if (obj.data.brush.style == 1 or obj.data.brush.style == 5) brush_null = true;
             }
         }
-        if (gdi32.copyObject(dc.pen)) |obj| {
+        if (state.copyObject(dc.pen)) |obj| {
             if (obj.obj_type == .Pen) pen_color = obj.data.pen.color;
         }
     }
@@ -914,11 +914,11 @@ pub fn Polygon(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
     var brush_color: u32 = 0x00FFFFFF;
     var brush_null = false;
 
-    if (gdi32.copyDc(hdc)) |dc| {
-        if (gdi32.copyObject(dc.pen)) |obj| {
+    if (state.copyDc(hdc)) |dc| {
+        if (state.copyObject(dc.pen)) |obj| {
             if (obj.obj_type == .Pen) pen_color = obj.data.pen.color;
         }
-        if (gdi32.copyObject(dc.brush)) |obj| {
+        if (state.copyObject(dc.brush)) |obj| {
             if (obj.obj_type == .Brush) {
                 brush_color = obj.data.brush.color;
                 if (obj.data.brush.style == 1 or obj.data.brush.style == 5) brush_null = true;
@@ -995,8 +995,8 @@ pub fn Polyline(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
     const fb = getFramebufferForDc(hdc) orelse return 1;
 
     var pen_color: u32 = 0x00000000;
-    if (gdi32.copyDc(hdc)) |dc| {
-        if (gdi32.copyObject(dc.pen)) |obj| {
+    if (state.copyDc(hdc)) |dc| {
+        if (state.copyObject(dc.pen)) |obj| {
             if (obj.obj_type == .Pen) pen_color = obj.data.pen.color;
         }
     }
@@ -1167,19 +1167,18 @@ test "blitDIBToBufferAt: SRCPAINT ORs into destination" {
 }
 
 test "StretchBlt: 2x upscale maps source by floor(dx*wSrc/wd)" {
-    const gdi = @import("../gdi32.zig");
 
     // Snapshot and restore the shared object/DC tables so this test cannot
     // leak registrations into other tests.
-    const saved_objects = gdi.gdi_objects;
-    const saved_object_count = gdi.gdi_object_count;
-    const saved_dcs = gdi.dc_entries;
-    const saved_dc_count = gdi.dc_count;
+    const saved_objects = state.gdi_objects;
+    const saved_object_count = state.gdi_object_count;
+    const saved_dcs = state.dc_entries;
+    const saved_dc_count = state.dc_count;
     defer {
-        gdi.gdi_objects = saved_objects;
-        gdi.gdi_object_count = saved_object_count;
-        gdi.dc_entries = saved_dcs;
-        gdi.dc_count = saved_dc_count;
+        state.gdi_objects = saved_objects;
+        state.gdi_object_count = saved_object_count;
+        state.dc_entries = saved_dcs;
+        state.dc_count = saved_dc_count;
     }
 
     // 2x1 source scaled to 4x2: sx(dx) = xSrc + floor(dx*2/4) -> 0,0,1,1.
@@ -1187,12 +1186,12 @@ test "StretchBlt: 2x upscale maps source by floor(dx*wSrc/wd)" {
     var dest_px = @as([(4 * 2)]u32, @splat(0));
 
     // Caller-owned stack buffers: owned=false so DeleteObject never frees them.
-    _ = gdi.registerDib(0xBEEF0001, @intFromPtr(&src_px), 2, 1, 32, 0, false);
-    _ = gdi.registerDib(0xBEEF0002, @intFromPtr(&dest_px), 4, 2, 32, 0, false);
-    try testing.expect(gdi.registerDc(0xCAFE0001));
-    gdi.bindDcBitmap(0xCAFE0001, 0xBEEF0001);
-    try testing.expect(gdi.registerDc(0xCAFE0002));
-    gdi.bindDcBitmap(0xCAFE0002, 0xBEEF0002);
+    _ = state.registerDib(0xBEEF0001, @intFromPtr(&src_px), 2, 1, 32, 0, false);
+    _ = state.registerDib(0xBEEF0002, @intFromPtr(&dest_px), 4, 2, 32, 0, false);
+    try testing.expect(state.registerDc(0xCAFE0001));
+    state.bindDcBitmap(0xCAFE0001, 0xBEEF0001);
+    try testing.expect(state.registerDc(0xCAFE0002));
+    state.bindDcBitmap(0xCAFE0002, 0xBEEF0002);
 
     const rc = StretchBlt(0xCAFE0002, 0, 0, 4, 2, 0xCAFE0001, 0, 0, 2, 1);
     try testing.expectEqual(@as(i32, 1), rc);
@@ -1207,28 +1206,27 @@ test "StretchBlt: 2x upscale maps source by floor(dx*wSrc/wd)" {
 test "StretchBlt: negative source origin is a no-op" {
     // The old per-pixel code would have panicked casting a negative xSrc to
     // u32; the incremental version must skip drawing instead.
-    const gdi = @import("../gdi32.zig");
 
-    const saved_objects = gdi.gdi_objects;
-    const saved_object_count = gdi.gdi_object_count;
-    const saved_dcs = gdi.dc_entries;
-    const saved_dc_count = gdi.dc_count;
+    const saved_objects = state.gdi_objects;
+    const saved_object_count = state.gdi_object_count;
+    const saved_dcs = state.dc_entries;
+    const saved_dc_count = state.dc_count;
     defer {
-        gdi.gdi_objects = saved_objects;
-        gdi.gdi_object_count = saved_object_count;
-        gdi.dc_entries = saved_dcs;
-        gdi.dc_count = saved_dc_count;
+        state.gdi_objects = saved_objects;
+        state.gdi_object_count = saved_object_count;
+        state.dc_entries = saved_dcs;
+        state.dc_count = saved_dc_count;
     }
 
     var src_px = [_]u32{0xFF111111};
     var dest_px = @as([(2 * 2)]u32, @splat(0));
 
-    _ = gdi.registerDib(0xBEEF0003, @intFromPtr(&src_px), 1, 1, 32, 0, false);
-    _ = gdi.registerDib(0xBEEF0004, @intFromPtr(&dest_px), 2, 2, 32, 0, false);
-    try testing.expect(gdi.registerDc(0xCAFE0003));
-    gdi.bindDcBitmap(0xCAFE0003, 0xBEEF0003);
-    try testing.expect(gdi.registerDc(0xCAFE0004));
-    gdi.bindDcBitmap(0xCAFE0004, 0xBEEF0004);
+    _ = state.registerDib(0xBEEF0003, @intFromPtr(&src_px), 1, 1, 32, 0, false);
+    _ = state.registerDib(0xBEEF0004, @intFromPtr(&dest_px), 2, 2, 32, 0, false);
+    try testing.expect(state.registerDc(0xCAFE0003));
+    state.bindDcBitmap(0xCAFE0003, 0xBEEF0003);
+    try testing.expect(state.registerDc(0xCAFE0004));
+    state.bindDcBitmap(0xCAFE0004, 0xBEEF0004);
 
     const rc = StretchBlt(0xCAFE0004, 0, 0, 2, 2, 0xCAFE0003, -4, -4, 1, 1);
     try testing.expectEqual(@as(i32, 1), rc);
@@ -1236,21 +1234,20 @@ test "StretchBlt: negative source origin is a no-op" {
 }
 
 test "Ellipse: a full-range guest rectangle returns instead of overflowing the scan counter" {
-    const gdi = @import("../gdi32.zig");
-    const saved_objects = gdi.gdi_objects;
-    const saved_object_count = gdi.gdi_object_count;
-    const saved_dcs = gdi.dc_entries;
-    const saved_dc_count = gdi.dc_count;
+    const saved_objects = state.gdi_objects;
+    const saved_object_count = state.gdi_object_count;
+    const saved_dcs = state.dc_entries;
+    const saved_dc_count = state.dc_count;
     defer {
-        gdi.gdi_objects = saved_objects;
-        gdi.gdi_object_count = saved_object_count;
-        gdi.dc_entries = saved_dcs;
-        gdi.dc_count = saved_dc_count;
+        state.gdi_objects = saved_objects;
+        state.gdi_object_count = saved_object_count;
+        state.dc_entries = saved_dcs;
+        state.dc_count = saved_dc_count;
     }
     var px = [_]u32{0xFF000000};
-    _ = gdi.registerDib(0xBEEF0010, @intFromPtr(&px), 1, 1, 32, 0, false);
-    try testing.expect(gdi.registerDc(0xCAFE0010));
-    gdi.bindDcBitmap(0xCAFE0010, 0xBEEF0010);
+    _ = state.registerDib(0xBEEF0010, @intFromPtr(&px), 1, 1, 32, 0, false);
+    try testing.expect(state.registerDc(0xCAFE0010));
+    state.bindDcBitmap(0xCAFE0010, 0xBEEF0010);
     // ry is INT32_MAX here; the old i32 counter trapped on y_off += 1.
     const rc = Ellipse(0xCAFE0010, std.math.minInt(i32), std.math.minInt(i32), std.math.maxInt(i32), std.math.maxInt(i32));
     try testing.expectEqual(@as(i32, 1), rc);
@@ -1259,21 +1256,20 @@ test "Ellipse: a full-range guest rectangle returns instead of overflowing the s
 }
 
 test "Polygon: a full-range guest polygon returns instead of overflowing the scan counter" {
-    const gdi = @import("../gdi32.zig");
-    const saved_objects = gdi.gdi_objects;
-    const saved_object_count = gdi.gdi_object_count;
-    const saved_dcs = gdi.dc_entries;
-    const saved_dc_count = gdi.dc_count;
+    const saved_objects = state.gdi_objects;
+    const saved_object_count = state.gdi_object_count;
+    const saved_dcs = state.dc_entries;
+    const saved_dc_count = state.dc_count;
     defer {
-        gdi.gdi_objects = saved_objects;
-        gdi.gdi_object_count = saved_object_count;
-        gdi.dc_entries = saved_dcs;
-        gdi.dc_count = saved_dc_count;
+        state.gdi_objects = saved_objects;
+        state.gdi_object_count = saved_object_count;
+        state.dc_entries = saved_dcs;
+        state.dc_count = saved_dc_count;
     }
     var px = [_]u32{0xFF000000};
-    _ = gdi.registerDib(0xBEEF0011, @intFromPtr(&px), 1, 1, 32, 0, false);
-    try testing.expect(gdi.registerDc(0xCAFE0011));
-    gdi.bindDcBitmap(0xCAFE0011, 0xBEEF0011);
+    _ = state.registerDib(0xBEEF0011, @intFromPtr(&px), 1, 1, 32, 0, false);
+    try testing.expect(state.registerDc(0xCAFE0011));
+    state.bindDcBitmap(0xCAFE0011, 0xBEEF0011);
     const pts = [_]w32.POINT{
         .{ .x = 0, .y = std.math.minInt(i32) },
         .{ .x = 0, .y = std.math.maxInt(i32) },
@@ -1284,16 +1280,15 @@ test "Polygon: a full-range guest polygon returns instead of overflowing the sca
 }
 
 test "Polygon fill: spans past x=10000 do not inherit the old sentinel edge" {
-    const gdi = @import("../gdi32.zig");
-    const saved_objects = gdi.gdi_objects;
-    const saved_object_count = gdi.gdi_object_count;
-    const saved_dcs = gdi.dc_entries;
-    const saved_dc_count = gdi.dc_count;
+    const saved_objects = state.gdi_objects;
+    const saved_object_count = state.gdi_object_count;
+    const saved_dcs = state.dc_entries;
+    const saved_dc_count = state.dc_count;
     defer {
-        gdi.gdi_objects = saved_objects;
-        gdi.gdi_object_count = saved_object_count;
-        gdi.dc_entries = saved_dcs;
-        gdi.dc_count = saved_dc_count;
+        state.gdi_objects = saved_objects;
+        state.gdi_object_count = saved_object_count;
+        state.dc_entries = saved_dcs;
+        state.dc_count = saved_dc_count;
     }
     const W = 20002;
     const H = 3;
@@ -1303,9 +1298,9 @@ test "Polygon fill: spans past x=10000 do not inherit the old sentinel edge" {
     const px = try std.testing.allocator.alloc(u32, W * H);
     defer std.testing.allocator.free(px);
     @memset(px, 0xFF000000);
-    _ = gdi.registerDib(0xBEEF0012, @intFromPtr(px.ptr), W, H, 32, 0, false);
-    try testing.expect(gdi.registerDc(0xCAFE0012));
-    gdi.bindDcBitmap(0xCAFE0012, 0xBEEF0012);
+    _ = state.registerDib(0xBEEF0012, @intFromPtr(px.ptr), W, H, 32, 0, false);
+    try testing.expect(state.registerDc(0xCAFE0012));
+    state.bindDcBitmap(0xCAFE0012, 0xBEEF0012);
     const pts = [_]w32.POINT{
         .{ .x = 15000, .y = 0 },
         .{ .x = 16000, .y = 0 },

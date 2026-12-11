@@ -1,11 +1,11 @@
-/// Win32 ↔ POSIX path translation utilities.
-///
-/// Drive mapping:
-///   C:\  →  drive_c/     (virtual Windows drive)
-///   Z:\  →  /            (full host filesystem, Wine-style)
-///
-/// When an exe is launched from `drive_c/`, its module paths use `C:\`.
-/// Otherwise, absolute POSIX paths map through `Z:\`.
+//! Win32 to POSIX path translation utilities.
+//!
+//! Drive mapping:
+//!   C:\  →  drive_c/     (virtual Windows drive)
+//!   Z:\  →  /            (full host filesystem, Wine-style)
+//!
+//! When an exe is launched from `drive_c/`, its module paths use `C:\`.
+//! Otherwise, absolute POSIX paths map through `Z:\`.
 const std = @import("std");
 const runtime = @import("runtime.zig");
 const log = @import("log.zig");

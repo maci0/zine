@@ -4,7 +4,7 @@ const runtime = @import("../../runtime.zig");
 const env = @import("../../loader/env.zig");
 const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
-const kernel32 = @import("../kernel32.zig");
+const state = @import("state.zig");
 const loader = @import("../../loader/loader.zig");
 const kernel32_mem = @import("mem.zig");
 const platform = @import("../../platform.zig");
@@ -122,7 +122,7 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
 
     if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA('{s}')\n", .{name});
 
-    if (kernel32.global_env) |genv| {
+    if (state.global_env) |genv| {
         // Convert Win32 path (e.g. C:\Desktop\Guild\MP3DEC.ASI) to POSIX.
         // toHostPath anchors ".." inside drive_c/ so LoadLibrary cannot point
         // the PE loader at arbitrary host files outside the virtual drive.
@@ -364,7 +364,7 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
         is_ordinal = true;
     }
 
-    if (kernel32.global_env) |genv| {
+    if (state.global_env) |genv| {
         if (!is_ordinal) {
             const name = trace.c_span(lpProcName_ptr);
             if (lookupCachedProcAddress(hModule, name)) |cached| {
@@ -445,13 +445,13 @@ pub fn GetModuleHandleA(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA esp={x}\n", .{frame_addr});
 
     if (lpModuleName_ptr == 0) {
-        return kernel32.main_module_handle;
+        return state.main_module_handle;
     }
     const name = trace.c_span(lpModuleName_ptr);
 
     if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA('{s}')\n", .{name});
 
-    if (kernel32.global_env) |genv| {
+    if (state.global_env) |genv| {
         // Basename form, for the built-in modules the guest may also name by
         // path.
         var basename = name;
@@ -493,7 +493,7 @@ pub fn GetModuleHandleA(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
 /// Implementation status: Partially implemented
 pub fn GetModuleHandleW(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
     if (lpModuleName_ptr == 0) {
-        return kernel32.main_module_handle;
+        return state.main_module_handle;
     }
     // Convert wide string to narrow, then delegate to the A version
     var narrow_buf: [256]u8 = undefined;
@@ -773,7 +773,7 @@ pub fn GetEnvironmentVariableW(lpName: usize, lpBuffer: usize, nSize: u32) callc
 pub fn GetModuleFileNameA(hModule: usize, lpFilename: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
     _ = hModule;
     if (lpFilename != 0 and nSize > 0) {
-        if (kernel32.global_env) |genv| {
+        if (state.global_env) |genv| {
             _ = genv;
             const msvcrt = @import("../msvcrt.zig");
             if (msvcrt.global_argc > 0 and msvcrt.global_argv[0] != null) {
@@ -1957,7 +1957,7 @@ pub fn GetModuleHandleExW(dwFlags: u32, lpModuleName: usize, phModule: usize) ca
 
     if (lpModuleName == 0) {
         // NULL module name = main exe
-        handle = kernel32.main_module_handle;
+        handle = state.main_module_handle;
     } else {
         // Convert wide to narrow and use existing GetModuleHandleA
         var narrow_buf: [1024]u8 = undefined;
@@ -2095,7 +2095,7 @@ pub fn GetModuleFileNameA_Full(hModule: usize, lpFilename: usize, nSize: u32) ca
     const buf = @as([*]u8, @ptrFromInt(lpFilename));
 
     // For the main module (hModule == 0 or matches main_module_handle), return real exe path
-    if (hModule == 0 or hModule == kernel32.main_module_handle) {
+    if (hModule == 0 or hModule == state.main_module_handle) {
         const result = GetModuleFileNameA(hModule, lpFilename, nSize);
         if (result > 0) return result;
 
@@ -2112,7 +2112,7 @@ pub fn GetModuleFileNameA_Full(hModule: usize, lpFilename: usize, nSize: u32) ca
     }
 
     // Fallback: try to find module name from registry
-    if (kernel32.moduleForInstance(hModule)) |m| {
+    if (state.moduleForInstance(hModule)) |m| {
         const dir = runtime.main_exe_dir[0..runtime.main_exe_dir_len];
         const mname = m.name;
         const total = dir.len + mname.len;
@@ -2820,8 +2820,8 @@ test "closeThreadHandle releases finished entries and closes running ones" {
 }
 
 test "GetProcAddress returns a stable cached address per module+name" {
-    const saved_env = kernel32.global_env;
-    defer kernel32.global_env = saved_env;
+    const saved_env = state.global_env;
+    defer state.global_env = saved_env;
 
     const alloc = std.heap.page_allocator;
     var environment = env.Environment.init(alloc);
@@ -2831,7 +2831,7 @@ test "GetProcAddress returns a stable cached address per module+name" {
         environment.deinit();
     }
     try environment.addBuiltinExport("TESTDLL.dll", "FakeApi", 0x00F00D00);
-    kernel32.global_env = &environment;
+    state.global_env = &environment;
 
     const hmod = environment.getBuiltinHandle("TESTDLL.dll") orelse return error.TestUnexpectedResult;
     const name_z: [*:0]const u8 = "FakeApi";
@@ -2851,8 +2851,8 @@ test "GetProcAddress returns a stable cached address per module+name" {
 }
 
 test "resetProcCache drops entries so no address outlives its guest memory" {
-    const saved_env = kernel32.global_env;
-    defer kernel32.global_env = saved_env;
+    const saved_env = state.global_env;
+    defer state.global_env = saved_env;
 
     const alloc = std.heap.page_allocator;
     var environment = env.Environment.init(alloc);
@@ -2861,7 +2861,7 @@ test "resetProcCache drops entries so no address outlives its guest memory" {
         environment.deinit();
     }
     try environment.addBuiltinExport("TESTDLL.dll", "FakeApi", 0x00F00D00);
-    kernel32.global_env = &environment;
+    state.global_env = &environment;
 
     const hmod = environment.getBuiltinHandle("TESTDLL.dll") orelse return error.TestUnexpectedResult;
     const name_z: [*:0]const u8 = "FakeApi";

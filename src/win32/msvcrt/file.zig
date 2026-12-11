@@ -29,7 +29,7 @@ pub fn access(path_ptr: usize, mode: i32) callconv(.c) i32 {
 pub fn unlink(path_ptr: usize) callconv(.c) i32 {
     if (path_ptr == 0) return -1;
     const path = trace.c_span(path_ptr);
-    const result = @import("posix_fs.zig").unlink(path);
+    const result = @import("../posix_fs.zig").unlink(path);
     if (trace.enable_tracing) trace.print("MSVCRT: _unlink('{s}') -> {d}\n", .{ path, result });
     return result;
 }
@@ -40,7 +40,7 @@ pub fn rename(old_ptr: usize, new_ptr: usize) callconv(.c) i32 {
     if (old_ptr == 0 or new_ptr == 0) return -1;
     const old_path = trace.c_span(old_ptr);
     const new_path = trace.c_span(new_ptr);
-    const result = @import("posix_fs.zig").renameWin32(old_path, new_path);
+    const result = @import("../posix_fs.zig").renameWin32(old_path, new_path);
     if (trace.enable_tracing) trace.print("MSVCRT: rename('{s}' -> '{s}') -> {d}\n", .{ old_path, new_path, result });
     return result;
 }
@@ -219,7 +219,7 @@ pub fn chsize(fd: i32, size: i32) callconv(.c) i32 {
 pub fn filelength(fd: i32) callconv(.c) i32 {
     const file = @import("../host_io.zig").fileFromFd(fd);
     if (comptime @import("builtin").target.os.tag == .linux) {
-        const posix_fs = @import("posix_fs.zig");
+        const posix_fs = @import("../posix_fs.zig");
         const st = posix_fs.fstatFdLinux(file.handle) orelse return -1;
         if (trace.enable_tracing) trace.print("MSVCRT: _filelength(fd={d}) -> {d}\n", .{ fd, st.size });
         return @intCast(st.size);
@@ -262,7 +262,7 @@ pub fn fstat(fd: i32, stat_out: [*]u8) callconv(.c) i32 {
     {
         const file = @import("../host_io.zig").fileFromFd(fd);
         const st = if (comptime @import("builtin").target.os.tag == .linux)
-            @import("posix_fs.zig").fstatFdLinux(file.handle)
+            @import("../posix_fs.zig").fstatFdLinux(file.handle)
         else
             file.stat(runtime.io()) catch null;
         if (st) |st_| {

@@ -20,7 +20,7 @@ const pe_resources = @import("pe_resources.zig");
 const Environment = @import("loader/env.zig").Environment;
 const loader = @import("loader/loader.zig");
 const stubs_msvcrt = @import("win32/msvcrt.zig");
-const stubs_kernel32 = @import("win32/kernel32.zig");
+const state = @import("win32/kernel32/state.zig");
 const BatEnv = @import("bat.zig").BatEnv;
 const renderer = @import("gui/renderer.zig");
 const platform = @import("platform.zig");
@@ -438,8 +438,8 @@ pub fn main(init: std.process.Init) !void {
     };
     // Per-application registry overrides (app:<MODULE>: sections).
     @import("win32/advapi32/registry.zig").setAppModule(exe_name);
-    stubs_kernel32.main_module_handle = @intFromPtr(main_module.mapped_memory.ptr);
-    stubs_kernel32.main_module = main_module;
+    state.main_module_handle = @intFromPtr(main_module.mapped_memory.ptr);
+    state.main_module = main_module;
 
     // Set app code bounds from the PE's .text section for SIGSEGV recovery
     {

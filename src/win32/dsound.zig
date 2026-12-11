@@ -229,7 +229,7 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
             buf.size = buf_size;
 
             // Allocate audio data
-            if (@import("kernel32.zig").global_env) |genv| {
+            if (@import("kernel32/state.zig").global_env) |genv| {
                 const data = genv.allocator.alloc(u8, buf_size) catch {
                     // The slot goes back to the pool: leaving it marked
                     // allocated, and advancing the high-water mark on a fresh
@@ -566,7 +566,7 @@ fn dsbuffer_GetVolume(this: usize, plVolume: usize) callconv(w32cc.WINAPI) i32 {
 fn dsbuffer_Release(this: *anyopaque) callconv(w32cc.WINAPI) u32 {
     const buf = findBuffer(@intFromPtr(this)) orelse return 0;
     if (buf.has_data) {
-        if (@import("kernel32.zig").global_env) |genv| {
+        if (@import("kernel32/state.zig").global_env) |genv| {
             genv.allocator.free(buf.data[0..buf.size]);
         }
         buf.has_data = false;

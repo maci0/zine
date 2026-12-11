@@ -319,9 +319,9 @@ pub fn setw(result: u32, n: i32) callconv(.c) u32 {
 }
 
 fn resolveSetWidth() u32 {
-    const kernel32 = @import("../kernel32.zig");
+    const state = @import("../kernel32/state.zig");
     const loader = @import("../../loader/loader.zig");
-    const genv = kernel32.global_env orelse return 0;
+    const genv = state.global_env orelse return 0;
     const exp = genv.resolveExport("msvcp60.dll", setw_fn_name) orelse return 0;
     return @intCast(loader.allocThunkForExport(exp, "msvcp60.dll", setw_fn_name));
 }

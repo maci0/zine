@@ -1,5 +1,6 @@
 const trace = @import("../../trace.zig");
-const kernel32 = @import("../kernel32.zig");
+
+const state = @import("state.zig");
 const w32cc = @import("../calling_convention.zig");
 
 /// Determines the location of a resource with the specified type and name in the specified module.
@@ -24,8 +25,8 @@ pub fn FindResourceW(hModule: usize, lpName: usize, lpType: usize) callconv(w32c
 
 fn findResourceImpl(hModule: usize, lpName: usize, lpType: usize) usize {
     // Find the module to get its resource data
-    const mod_handle = if (hModule == 0) kernel32.main_module_handle else hModule;
-    if (kernel32.moduleForInstance(mod_handle)) |m| {
+    const mod_handle = if (hModule == 0) state.main_module_handle else hModule;
+    if (state.moduleForInstance(mod_handle)) |m| {
         // lpType is an integer ID, an ANSI string, or (from FindResourceW) a
         // wide string. A string type resolves through the named-entry walk;
         // `getResourceByName` takes ASCII/lowercase bytes, so a wide type is
@@ -91,8 +92,8 @@ pub fn stub_SizeofResource(hModule: usize, hResInfo: usize) callconv(w32cc.WINAP
     // The module comes from the caller's handle (0 = main module, as
     // FindResource treats it) via the same resolver, instead of scanning
     // every loaded module for the main image on each call.
-    const mod_handle = if (hModule == 0) kernel32.main_module_handle else hModule;
-    if (kernel32.moduleForInstance(mod_handle)) |m| {
+    const mod_handle = if (hModule == 0) state.main_module_handle else hModule;
+    if (state.moduleForInstance(mod_handle)) |m| {
         const base = @intFromPtr(m.mapped_memory.ptr);
         if (hResInfo >= base and hResInfo < base + m.mapped_memory.len) {
             const offset = hResInfo - base;

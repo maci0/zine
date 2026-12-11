@@ -37,7 +37,7 @@ pub fn DialogBoxParamA(hInstance: usize, lpTemplateName: usize, hWndParent: usiz
     if (trace.enable_tracing) trace.print("USER32: DialogBoxParamA(template={x}, dlgproc={x})\n", .{ lpTemplateName, lpDialogFunc });
 
     var hInst = hInstance;
-    if (hInst == 0) hInst = @import("../kernel32.zig").main_module_handle;
+    if (hInst == 0) hInst = @import("../kernel32/state.zig").main_module_handle;
 
     const mod = @import("../kernel32.zig").moduleForInstance(hInst);
 
@@ -451,7 +451,7 @@ pub fn CreateDialogParamA(hInstance: usize, lpTemplateName: usize, hWndParent: u
     // Try to parse the dialog template and render controls in-place
     if (lpTemplateName < 0x10000) {
         var hInst = hInstance;
-        if (hInst == 0) hInst = @import("../kernel32.zig").main_module_handle;
+        if (hInst == 0) hInst = @import("../kernel32/state.zig").main_module_handle;
 
         if (trace.enable_tracing) trace.print("  dialog: hInst={x}, looking for module...\n", .{hInst});
 

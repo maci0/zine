@@ -1,3 +1,12 @@
+//! API-call tracing (`trace.print`) and guest-memory peek helpers.
+//!
+//! `print` is the hot path every Win32 stub traces through: it formats into
+//! a shared static buffer under a mutex (never stack, never TLS — it runs
+//! inside the compat-mode SIGSEGV dispatch on the guest stack) and emits at
+//! log.trace level. `c_span`/`addr` translate guest addresses for display
+//! only; stubs doing real work use the typed host-pointer path in
+//! `loader/env.zig`, not this module.
+
 const std = @import("std");
 const builtin = @import("builtin");
 const log = @import("log.zig");

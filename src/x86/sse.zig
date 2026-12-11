@@ -13,7 +13,6 @@ const decoder = @import("decoder.zig");
 const flags_mod = @import("flags.zig");
 const fpu = @import("fpu.zig");
 const log = @import("../log.zig");
-const execute_mod = @import("execute.zig");
 
 const Cpu = cpu_mod.Cpu;
 const Instruction = decoder.Instruction;
@@ -26,7 +25,6 @@ const Segment = cpu_mod.Segment;
 
 /// execute.zig dispatches here, so the address formula lives there and both
 /// modules resolve a memory operand the same way.
-const computeAddr = execute_mod.computeEffectiveAddress;
 
 // -----------------------------------------------------------------------
 // Source operand readers
@@ -37,7 +35,7 @@ fn readXmm128(cpu: *const Cpu, insn: *const Instruction, op_idx: u1) u128 {
     const reg = if (op_idx == 0) insn.op0_reg else insn.op1_reg;
     return switch (kind) {
         .reg => cpu.xmm[reg],
-        .mem => cpu.memory.read128(computeAddr(cpu, insn)),
+        .mem => cpu.memory.read128(cpu.effectiveAddress(insn)),
         .none, .imm, .rel => 0,
     };
 }
@@ -47,7 +45,7 @@ fn readXmm64(cpu: *const Cpu, insn: *const Instruction, op_idx: u1) u64 {
     const reg = if (op_idx == 0) insn.op0_reg else insn.op1_reg;
     return switch (kind) {
         .reg => @truncate(cpu.xmm[reg]),
-        .mem => cpu.memory.read64(computeAddr(cpu, insn)),
+        .mem => cpu.memory.read64(cpu.effectiveAddress(insn)),
         .none, .imm, .rel => 0,
     };
 }
@@ -57,7 +55,7 @@ fn readXmm32(cpu: *const Cpu, insn: *const Instruction, op_idx: u1) u32 {
     const reg = if (op_idx == 0) insn.op0_reg else insn.op1_reg;
     return switch (kind) {
         .reg => @truncate(cpu.xmm[reg]),
-        .mem => cpu.memory.read32(computeAddr(cpu, insn)),
+        .mem => cpu.memory.read32(cpu.effectiveAddress(insn)),
         .none, .imm, .rel => 0,
     };
 }
@@ -67,7 +65,7 @@ fn writeXmm128(cpu: *Cpu, insn: *const Instruction, op_idx: u1, val: u128) void 
     const reg = if (op_idx == 0) insn.op0_reg else insn.op1_reg;
     switch (kind) {
         .reg => cpu.xmm[reg] = val,
-        .mem => cpu.memory.write128(computeAddr(cpu, insn), val),
+        .mem => cpu.memory.write128(cpu.effectiveAddress(insn), val),
         .none, .imm, .rel => {},
     }
 }
@@ -77,7 +75,7 @@ fn writeXmm64(cpu: *Cpu, insn: *const Instruction, op_idx: u1, val: u64) void {
     const reg = if (op_idx == 0) insn.op0_reg else insn.op1_reg;
     switch (kind) {
         .reg => cpu.xmm[reg] = val,
-        .mem => cpu.memory.write64(computeAddr(cpu, insn), val),
+        .mem => cpu.memory.write64(cpu.effectiveAddress(insn), val),
         .none, .imm, .rel => {},
     }
 }
@@ -87,7 +85,7 @@ fn writeXmm32(cpu: *Cpu, insn: *const Instruction, op_idx: u1, val: u32) void {
     const reg = if (op_idx == 0) insn.op0_reg else insn.op1_reg;
     switch (kind) {
         .reg => cpu.xmm[reg] = (cpu.xmm[reg] & ~@as(u128, 0xFFFFFFFF)) | val,
-        .mem => cpu.memory.write32(computeAddr(cpu, insn), val),
+        .mem => cpu.memory.write32(cpu.effectiveAddress(insn), val),
         .none, .imm, .rel => {},
     }
 }
@@ -98,7 +96,7 @@ fn getRegIdx(insn: *const Instruction, op_idx: u1) u3 {
 
 fn getMemAddr(cpu: *const Cpu, insn: *const Instruction, op_idx: u1) u32 {
     const kind = if (op_idx == 0) insn.op0_kind else insn.op1_kind;
-    return if (kind == .mem) computeAddr(cpu, insn) else 0;
+    return if (kind == .mem) cpu.effectiveAddress(insn) else 0;
 }
 
 fn isMem(insn: *const Instruction, op_idx: u1) bool {

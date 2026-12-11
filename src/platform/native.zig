@@ -13,7 +13,7 @@ const log = @import("../log.zig");
 const teb = @import("../win32/teb_layout.zig");
 const trace = @import("../trace.zig");
 const seh_state = @import("seh_state.zig");
-const compat_thunks = @import("../x86/compat_thunks.zig");
+const compat_handoff = @import("compat_handoff.zig");
 
 // -------------------------------------------------------------------------
 // Architecture constants
@@ -700,7 +700,7 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
         // INT 0xFE thunk detection or CPUID trap — works in both compat and 64-bit mode
         if (sig == std.posix.SIG.SEGV and ip != 0) {
             // Only read instruction bytes if IP is in a mapped code range
-            const in_pool = if (compat_thunks.getPoolRange()) |r|
+            const in_pool = if (compat_handoff.pool_range) |r|
                 (ip >= r[0] and ip < r[1])
             else
                 false;
@@ -708,7 +708,8 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
                 const code = @as([*]const u8, @ptrFromInt(ip));
                 if (code[0] == 0xCD and code[1] == 0xFE) {
                     const thunk_id = @as(*align(1) const u32, @ptrCast(code + 2)).*;
-                    compat_thunks.dispatchFromSignal(uctx, thunk_id);
+                    if (compat_handoff.dispatch_from_signal) |dispatch|
+                        dispatch(uctx, thunk_id);
                     return;
                 } else if (code[0] == 0x0F and code[1] == 0xA2) {
                     if (trace.enable_tracing) trace.print("CPUID TRAPPED!\n", .{});

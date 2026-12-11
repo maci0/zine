@@ -15,22 +15,11 @@ const std = @import("std");
 const env = @import("../loader/env.zig");
 const module = @import("../loader/module.zig");
 
-pub var global_env: ?*env.Environment = null;
-pub var main_module_handle: usize = 0;
-/// The module `main_module_handle` names. On WASM that handle is the guest
-/// ImageBase rather than the host mapping, so the registry cannot find it.
-pub var main_module: ?*module.Module = null;
-
-/// Resolves a guest HINSTANCE/HMODULE to the module mapped there. A null
-/// handle names nothing: callers that allow it to mean the running
-/// executable substitute `main_module_handle` first.
-pub fn moduleForInstance(handle: usize) ?*module.Module {
-    if (handle != 0 and handle == main_module_handle) {
-        if (main_module) |m| return m;
-    }
-    const genv = global_env orelse return null;
-    return genv.registry.moduleForHandle(handle);
-}
+/// Process-global state lives in kernel32/state.zig so submodules read it
+/// without importing this facade (which imports them). Re-exported here
+/// for the entry points and other DLLs that already name it through us.
+pub const state = @import("kernel32/state.zig");
+pub const moduleForInstance = state.moduleForInstance;
 
 const kernel32_file = @import("kernel32/file.zig");
 const kernel32_mem = @import("kernel32/mem.zig");
@@ -57,7 +46,7 @@ fn createThreadForCrt(stack_size: usize, start_address: usize, parameter: usize,
 /// Registers KERNEL32.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    global_env = environment;
+    state.global_env = environment;
     const m = "KERNEL32.dll";
 
     // --- File I/O (file.zig) ---

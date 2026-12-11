@@ -35,7 +35,7 @@ var z_buffer_h: u32 = 0;
 
 fn ensureZBuffer(w: u32, h: u32) void {
     if (z_buffer_w == w and z_buffer_h == h and z_buffer.len > 0) return;
-    if (@import("../kernel32.zig").global_env) |genv| {
+    if (@import("../kernel32/state.zig").global_env) |genv| {
         if (z_buffer.len > 0) genv.allocator.free(z_buffer);
         z_buffer = genv.allocator.alloc(f32, @as(usize, w) * @as(usize, h)) catch return;
         @memset(z_buffer, 1.0); // far plane

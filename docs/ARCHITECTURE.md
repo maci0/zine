@@ -469,6 +469,7 @@ zine/
 │   │   ├── signal_context.zig # Host REG indices and glibc-compatible ucontext_t types
 │   │   ├── seh_state.zig    # SEH handoff leaf shared by signal handler, interpreter, stubs
 │   │   ├── interpreter_handoff.zig # Interpreter<->stub handoff leaf (special-stub addrs, filter runner, thread releases)
+│   │   ├── compat_handoff.zig # Compat-pool range + signal dispatcher handoff leaf (signal handler never imports x86/compat_thunks)
 │   │   └── wasm.zig         # WASM-specific implementation
 │   ├── x86/
 │   │   ├── cpu.zig          # CPU state struct
@@ -507,8 +508,9 @@ zine/
 │   │   ├── calling_convention.zig # WINAPI calling convention abstraction
 │   │   ├── civil_time.zig    # Gregorian/UTC calendar arithmetic
 │   │   ├── host_io.zig      # I/O abstraction layer (native/WASM)
+│   │   ├── posix_fs.zig     # POSIX fs primitives + Win32 path translation (shared by kernel32/msvcrt/rcdll via host_io)
 │   │   ├── ordinals.zig     # Ordinal-to-name mapping
-│   │   ├── kernel32.zig, kernel32/   # Process, memory, file I/O, sync, time
+│   │   ├── kernel32.zig, kernel32/   # Process, memory, file I/O, sync, time (+ state.zig globals leaf)
 │   │   ├── msvcrt.zig, msvcrt/       # C runtime (io, math, mem, string, process)
 │   │   ├── user32.zig, user32/       # Window mgmt, messaging, dialogs, input
 │   │   ├── gdi32.zig, gdi32/         # Graphics Device Interface (dc, object, drawing)

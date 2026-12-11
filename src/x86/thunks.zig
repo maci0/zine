@@ -76,6 +76,54 @@ pub fn queueInittermCallback(addr: u32) void {
 }
 
 /// Look up a thunk entry by ID (used by compat_thunks signal dispatcher).
+/// Build an x86 trampoline in guest memory to execute pending _initterm callbacks.
+/// Lives here, beside the callback queue it consumes, so thunks need not
+/// import execute.zig (which imports thunks) to run the queue.
+/// Each callback is a CALL rel32 to a guest function address, followed by a final RET.
+/// The current EIP (CRT return address) is pushed onto the guest stack so the
+/// trampoline's RET returns control to the CRT startup code.
+pub fn buildInittermTrampoline(cpu: *Cpu) void {
+    const count = pending_initterm_count;
+    if (count == 0) return;
+
+    // Find a location in guest memory for the trampoline.
+    // Use guestAlloc from the heap to get guest-addressable memory.
+    const trampoline_size: u32 = @intCast(count * 5 + 1);
+    const trampoline_va = cpu.memory.guestAlloc(trampoline_size);
+    if (trampoline_va == 0) return;
+
+    // Write the trampoline x86 code
+    var offset: u32 = 0;
+    for (0..count) |i| {
+        const func_va = pending_initterm_callbacks[i];
+        // CALL rel32 (E8 xx xx xx xx)
+        // rel32 = target - (trampoline_va + offset + 5)
+        const call_end: u32 = trampoline_va + offset + 5;
+        const rel32: i32 = @as(i32, @bitCast(func_va)) -% @as(i32, @bitCast(call_end));
+        cpu.memory.write8(trampoline_va + offset, 0xE8);
+        cpu.memory.write32(trampoline_va + offset + 1, @bitCast(rel32));
+        offset += 5;
+
+        if (trace.enable_tracing) {
+            trace.print("_initterm trampoline: CALL {x} (rel32={x}) at {x}\n", .{ func_va, @as(u32, @bitCast(rel32)), trampoline_va + offset - 5 });
+        }
+    }
+    // Final RET (C3)
+    cpu.memory.write8(trampoline_va + offset, 0xC3);
+
+    // Clear pending callbacks
+    pending_initterm_count = 0;
+
+    // Push the current return address (where CRT code resumes)
+    // and redirect EIP to the trampoline
+    cpu.push32(cpu.eip);
+    cpu.eip = trampoline_va;
+
+    if (trace.enable_tracing) {
+        trace.print("_initterm trampoline: {d} funcs at {x}, return to {x}\n", .{ count, trampoline_va, cpu.memory.read32(cpu.esp) });
+    }
+}
+
 pub fn getEntry(id: u32) ?*const ThunkEntry {
     if (id >= MAX_THUNKS) return null;
     return if (thunk_entries[id]) |*entry| entry else null;
@@ -166,7 +214,7 @@ pub fn dispatch(cpu: *Cpu) void {
         // to the guest CRT startup code.
         if (comptime !@import("../platform.zig").is_native) {
             if (pending_initterm_count > 0) {
-                @import("execute.zig").buildInittermTrampoline(cpu);
+                buildInittermTrampoline(cpu);
             }
         }
     } else {
