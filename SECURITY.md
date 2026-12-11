@@ -3,8 +3,8 @@
 ## Supported versions
 
 Only the latest release receives security fixes. The current release is
-0.12.0 (`build.zig.zon`, `src/version.zig:3`). There is no documented
-support-window or security-backport policy (`README.md:41`): a fix lands on
+0.12.0 (`build.zig.zon`, `src/version.zig:6`). There is no documented
+support-window or security-backport policy (`README.md:42`): a fix lands on
 the current development version and, when needed, is accompanied by a new
 release — older releases are not patched.
 
@@ -40,5 +40,5 @@ at 8 (`src/gui/web_ui.zig:42`) and handler threads at 16
 (`src/config.zig:19`). Do not expose it to a network you do not trust.
 
 Records of past fixes live under "Security fixes" and "Security fixes and
-migration" in `README.md` (`README.md:545`, `README.md:919`). The threat model in
+migration" in `README.md` (`README.md:559`, `README.md:933`). The threat model in
 `docs/THREAT_MODEL.md` carries the file references for every boundary above.
