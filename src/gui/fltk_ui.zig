@@ -69,6 +69,9 @@ const Command = union(enum) {
     edit_insert_char: u8,
     edit_undo,
     edit_scroll_caret,
+    edit_set_font: struct { face: []const u8, size: i32, bold: bool, italic: bool },
+    statusbar_set_parts: usize,
+    statusbar_set_text: struct { part: usize, text: []const u8 },
 };
 
 const QUEUE_SIZE = 256;
@@ -114,6 +117,8 @@ fn freeCommandPayload(cmd: *const Command) void {
         },
         .open_page_setup_dialog => |ps| g_allocator.free(ps.units),
         .show_context_menu => |cm| g_allocator.free(cm.json),
+        .edit_set_font => |ef| g_allocator.free(ef.face),
+        .statusbar_set_text => |st| g_allocator.free(st.text),
         else => {},
     }
 }
@@ -321,6 +326,17 @@ fn processCommand(cmd: Command) void {
         .edit_insert_char => |ch| c.fltk_edit_insert_char(ch),
         .edit_undo => c.fltk_edit_undo(),
         .edit_scroll_caret => c.fltk_edit_scroll_caret(),
+        .edit_set_font => |ef| {
+            var buf: [256]u8 = undefined;
+            _ = text_utils.copyCString(&buf, ef.face);
+            c.fltk_edit_set_font(&buf, ef.size, if (ef.bold) 1 else 0, if (ef.italic) 1 else 0);
+        },
+        .statusbar_set_parts => |count| c.fltk_statusbar_set_parts(@intCast(count)),
+        .statusbar_set_text => |st| {
+            var buf: [512]u8 = undefined;
+            _ = text_utils.copyCString(&buf, st.text);
+            c.fltk_statusbar_set_text(@intCast(st.part), &buf);
+        },
     }
 }
 
@@ -787,8 +803,12 @@ pub fn resizeEditControl(x: i32, y: i32, w: i32, h: i32) void {
     if (build_options.use_fltk) enqueue(.{ .edit_resize = .{ .x = x, .y = y, .w = w, .h = h } });
 }
 
-/// Unimplemented in the FLTK backend.
-pub fn setEditFont(_: usize, _: []const u8, _: i32, _: bool, _: bool) void {}
+/// Sets the font for the native edit control.
+pub fn setEditFont(_: usize, face: []const u8, pt_size: i32, bold: bool, italic: bool) void {
+    if (!build_options.use_fltk) return;
+    const owned = g_allocator.dupe(u8, face) catch return;
+    enqueue(.{ .edit_set_font = .{ .face = owned, .size = pt_size, .bold = bold, .italic = italic } });
+}
 
 /// Sets the text selection in the native edit control.
 pub fn setEditSelection(start: i32, end: i32) void {
@@ -830,11 +850,17 @@ fn editTextCallback(text: [*c]const u8) callconv(.c) void {
 
 // --- Status Bar ---
 
-/// Unimplemented in the FLTK backend.
-pub fn setStatusBarParts(_: usize) void {}
+/// Sets the number of parts in the status bar.
+pub fn setStatusBarParts(count: usize) void {
+    if (build_options.use_fltk) enqueue(.{ .statusbar_set_parts = count });
+}
 
-/// Unimplemented in the FLTK backend.
-pub fn setStatusBarText(_: usize, _: []const u8) void {}
+/// Sets the text for a specific part of the status bar.
+pub fn setStatusBarText(part: usize, text: []const u8) void {
+    if (!build_options.use_fltk) return;
+    const owned = g_allocator.dupe(u8, text) catch return;
+    enqueue(.{ .statusbar_set_text = .{ .part = part, .text = owned } });
+}
 
 // --- Clipboard ---
 
