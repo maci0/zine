@@ -51,7 +51,7 @@ pub const BuiltinExport = struct {
     thiscall_entry: usize = 0,
 };
 
-pub const Convention = @import("../win32/calling_convention.zig").Convention;
+pub const Convention = @import("../calling_convention.zig").Convention;
 
 /// A native x86 entry point for a thiscall stub declared as stdcall with
 /// `this` first: inserts ECX below the return address, so the stub's stdcall
@@ -262,7 +262,7 @@ pub const Environment = struct {
             const conv: Convention = comptime if (std.ascii.eqlIgnoreCase(dll, "MSVCRT.dll") or std.ascii.startsWithIgnoreCase(dll, "MSVCP")) .cdecl else .stdcall;
             return self.addBuiltinExportComptimeCC(dll, name, func, conv);
         }
-        const conv: Convention = if (@import("../win32/calling_convention.zig").isCdeclExport(dll, name)) .cdecl else .stdcall;
+        const conv: Convention = if (@import("../calling_convention.zig").isCdeclExport(dll, name)) .cdecl else .stdcall;
         return self.addBuiltinExportComptimeCCRuntime(dll, name, func, conv);
     }
 
@@ -293,7 +293,7 @@ pub const Environment = struct {
 
     /// Register a typed Zig function as a built-in export with explicit calling convention.
     pub fn addBuiltinExportComptimeCC(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, comptime conv: Convention) !void {
-        if (conv == .thiscall) std.debug.assert(@import("../win32/calling_convention.zig").isThiscallName(name));
+        if (conv == .thiscall) std.debug.assert(@import("../calling_convention.zig").isThiscallName(name));
         const info = @typeInfo(@TypeOf(func));
         comptime var param_len: usize = 0;
         comptime var is_bare_fn = false;

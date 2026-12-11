@@ -3,7 +3,7 @@ const x86_memory = @import("../../x86/memory.zig");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
-const msvcrt = @import("../msvcrt.zig");
+const msvcrt = @import("state.zig");
 const text_utils = @import("../../text_utils.zig");
 const builtin = @import("builtin");
 

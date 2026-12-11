@@ -3,7 +3,7 @@ const std = @import("std");
 const env = @import("../loader/env.zig");
 const runtime = @import("../runtime.zig");
 const trace = @import("../trace.zig");
-const w32cc = @import("calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 
 // --- DirectInput GUID constants (Data1 field) ---
 const GUID_SysMouse: u32 = 0x6F1D2B60;

@@ -4,7 +4,7 @@ const std = @import("std");
 const x86_memory = @import("../../x86/memory.zig");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
-const msvcrt = @import("../msvcrt.zig");
+const msvcrt = @import("state.zig");
 const civil_time = @import("../civil_time.zig");
 
 /// struct tm for localtime

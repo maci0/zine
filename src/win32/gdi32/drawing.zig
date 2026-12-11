@@ -3,7 +3,7 @@ const trace = @import("../../trace.zig");
 const renderer = @import("../../gui/renderer.zig");
 const state = @import("state.zig");
 const w32 = @import("../constants.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 
 /// GetPixel's "the pixel is not on the surface" sentinel.
 const CLR_INVALID: u32 = 0xFFFFFFFF;

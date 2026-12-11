@@ -12,7 +12,7 @@ const trace = @import("../trace.zig");
 /// These are variadic no-op stubs that accept N arguments and return 0.
 /// Used as placeholders in DLL export tables when a function hasn't been
 /// implemented yet but needs a valid entry point.
-const w32cc = @import("calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 const x86_memory = @import("../x86/memory.zig");
 const text_utils = @import("../text_utils.zig");
 

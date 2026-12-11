@@ -5,7 +5,7 @@
 //! redirects to the registered `RaiseException` address, so it must not
 //! import the Win32 stub layer in `win32/kernel32/error.zig`, which in turn
 //! imports `platform.zig`. This module is the one-way leaf both sides share,
-//! the same role `win32/teb_layout.zig` plays for the TEB globals.
+//! the same role `teb_layout.zig` plays for the TEB globals.
 
 /// Address of KERNEL32 `RaiseException`, registered at startup by the stub
 /// layer (`win32/kernel32.zig`). 0 until registered; the signal handler
@@ -25,7 +25,7 @@ pub var handler_faulted: bool = false;
 pub var signal_context: ?*@import("signal_context.zig").ucontext_t = null;
 
 /// Saved CONTEXT from signal handler for hardware exceptions (SIGILL/SIGSEGV).
-pub var saved_hw_context: ?*@import("../win32/teb_layout.zig").CONTEXT = null;
+pub var saved_hw_context: ?*@import("../teb_layout.zig").CONTEXT = null;
 
 /// On WASM, the interpreter stashes the guest ESP/EBP here right before each
 /// native import call, so RaiseException can run SEH handlers on the app's

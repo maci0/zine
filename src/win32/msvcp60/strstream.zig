@@ -18,7 +18,7 @@ const std = @import("std");
 const trace = @import("../../trace.zig");
 const platform = @import("../../platform.zig");
 const x86_memory = @import("../../x86/memory.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 
 // ios_base / basic_ios<char>, offsets from the basic_ios subobject.
 const ios_state = 0x04;

@@ -1,11 +1,11 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
 const w32 = @import("../constants.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const window = @import("window.zig");
 const kernel32_error = @import("../kernel32/error.zig");
 const text_utils = @import("../../text_utils.zig");
-const user32 = @import("../user32.zig");
+const user32 = @import("state.zig");
 
 /// ERROR_CLASS_ALREADY_EXISTS: a repeat registration of a live class name.
 const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;

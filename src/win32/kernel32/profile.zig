@@ -2,7 +2,7 @@ const std = @import("std");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const text_utils = @import("../../text_utils.zig");
 
 /// Serializes the shared INI read buffer below: guest threads calling

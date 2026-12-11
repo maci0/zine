@@ -7,7 +7,7 @@
 
 const std = @import("std");
 const platform = @import("../platform.zig");
-const teb_layout = @import("teb_layout.zig");
+const teb_layout = @import("../teb_layout.zig");
 
 const TEB = teb_layout.TEB;
 const PEB = teb_layout.PEB;

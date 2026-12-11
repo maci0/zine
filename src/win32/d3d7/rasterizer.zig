@@ -11,7 +11,7 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
 const renderer = @import("../../gui/renderer.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const display_surface = @import("../display_surface.zig");
 
 // ===== Types =====

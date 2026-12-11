@@ -5,7 +5,7 @@ const renderer = @import("../gui/renderer.zig");
 const kernel32 = @import("kernel32.zig");
 const state = @import("kernel32/state.zig");
 const w32 = @import("constants.zig");
-const w32cc = @import("calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 
 // --- IDirect3D8 COM Interface ---
 

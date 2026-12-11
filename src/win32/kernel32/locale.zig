@@ -227,7 +227,7 @@ const ansi = @import("../../ansi.zig");
 const kernel32_error = @import("error.zig");
 
 const kernel32_mem = @import("mem.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 
 /// Formats a message string.
 /// Implementation status: Partially implemented

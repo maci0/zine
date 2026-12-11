@@ -100,7 +100,7 @@ pub fn register(environment: *env.Environment) !void {
 var npos_value: u32 = 0xFFFFFFFF;
 var nullstr: u8 = 0;
 
-const w32cc = @import("calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 
 // thiscall no-op: ignored this pointer, returns void
 fn stub_noop_thiscall() callconv(w32cc.WINAPI) void {}

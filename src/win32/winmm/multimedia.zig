@@ -7,7 +7,7 @@ const renderer = if (@import("builtin").target.os.tag != .windows) @import("../.
 const dsound_stubs = @import("../dsound.zig");
 const platform = @import("../../platform.zig");
 const w32 = @import("../constants.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 
 /// waveOut volume: low word = left (0-0xFFFF), high word = right (0-0xFFFF).
 /// Owned here rather than in the winmm.zig registration barrel so the volume
@@ -160,7 +160,7 @@ const MmTimerCtx = struct { idx: usize, generation: u32 };
 
 fn mmTimerThread(ctx: MmTimerCtx) void {
     const idx = ctx.idx;
-    const teb = @import("../teb_layout.zig");
+    const teb = @import("../../teb_layout.zig");
     const builtin = @import("builtin");
 
     while (true) {

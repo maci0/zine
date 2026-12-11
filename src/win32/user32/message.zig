@@ -3,10 +3,10 @@ const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
-const user32 = @import("../user32.zig");
+const user32 = @import("state.zig");
 const w32 = @import("../constants.zig");
 const civil_time = @import("../civil_time.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const kernel32_time = @import("../kernel32/time.zig");
 
 pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilterMax: u32, wRemoveMsg: u32) callconv(w32cc.WINAPI) i32 {

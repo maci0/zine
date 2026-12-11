@@ -13,7 +13,7 @@ const profiler = @import("../profiler.zig");
 const log = @import("../log.zig");
 const trace = @import("../trace.zig");
 const runtime = @import("../runtime.zig");
-const Convention = @import("../win32/calling_convention.zig").Convention;
+const Convention = @import("../calling_convention.zig").Convention;
 const Cpu = cpu_mod.Cpu;
 
 /// A registered thunk entry.
@@ -421,7 +421,7 @@ fn FnTypeForArity(comptime n: usize) type {
     const is_64 = comptime @import("../platform.zig").is_x86_64;
     const param_type = if (is_64) usize else u32;
     const ret_type = if (is_64) usize else u32;
-    const cc = @import("../win32/calling_convention.zig").WINAPI;
+    const cc = @import("../calling_convention.zig").WINAPI;
     comptime var param_types: [n]type = undefined;
     comptime var param_attrs: [n]std.lang.Type.Fn.ParamAttributes = undefined;
     inline for (0..n) |i| {
@@ -496,7 +496,7 @@ pub fn comPtr(comptime func: anytype, comptime name: []const u8) u32 {
 /// Register a resolved import address with its stdcall parameter byte count.
 /// Called from loader.zig during import resolution.
 pub fn registerNativeImport(addr: usize, dll_name: []const u8, func_name: []const u8, param_bytes: u32) void {
-    const is_cdecl = @import("../win32/calling_convention.zig").isCdeclExport(dll_name, func_name);
+    const is_cdecl = @import("../calling_convention.zig").isCdeclExport(dll_name, func_name);
 
     // Check for @N suffix (decorated stdcall names)
     var resolved_bytes = param_bytes;
@@ -786,7 +786,7 @@ test "thunks: _ftol returns EDX:EAX and preserves the caller stack" {
     }
 }
 
-fn testThiscall(this: u32, a: u32, b: u32) callconv(@import("../win32/calling_convention.zig").WINAPI) u32 {
+fn testThiscall(this: u32, a: u32, b: u32) callconv(@import("../calling_convention.zig").WINAPI) u32 {
     return this * 100 + a * 10 + b;
 }
 

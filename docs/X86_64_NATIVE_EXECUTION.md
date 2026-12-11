@@ -143,7 +143,7 @@ If we want to extend Zine to execute 64-bit Windows applications natively on a 6
 The most significant hurdle is the difference between the **Windows x64 calling convention** and the **System V AMD64 ABI** (used by Linux and Zig natively).
 - **Windows x64**: Arguments in `RCX`, `RDX`, `R8`, `R9`. Float arguments in `XMM0-XMM3`. Caller-allocated 32-byte shadow space on the stack. Registers `RBX`, `RBP`, `RDI`, `RSI`, `R12-R15` are non-volatile (callee-saved).
 - **System V**: Arguments in `RDI`, `RSI`, `RDX`, `RCX`, `R8`, `R9`. No default shadow space. Registers `RBX`, `RBP`, `R12-R15` are non-volatile.
-- **Missing**: Zine's stubs already declare `callconv(w32cc.WINAPI)`, which `src/win32/calling_convention.zig` maps to `.winapi` (= Win64) on x86_64, so the convention itself is handled. What remains is auditing `loader/env.zig`'s function-pointer typedefs and every stub for hardcoded 32-bit types, and ensuring Zig allocates the 32-byte shadow space when a Win64 stub calls back into native code (callbacks in the GUI and event loops).
+- **Missing**: Zine's stubs already declare `callconv(w32cc.WINAPI)`, which `src/calling_convention.zig` maps to `.winapi` (= Win64) on x86_64, so the convention itself is handled. What remains is auditing `loader/env.zig`'s function-pointer typedefs and every stub for hardcoded 32-bit types, and ensuring Zig allocates the 32-byte shadow space when a Win64 stub calls back into native code (callbacks in the GUI and event loops).
 
 ### 3. SEH Exception Handling (64-bit)
 On 32-bit Windows, SEH uses a dynamic linked list stored in `FS:0`. On 64-bit Windows, SEH is fundamentally different.
@@ -167,7 +167,7 @@ On 32-bit Windows, SEH uses a dynamic linked list stored in `FS:0`. On 64-bit Wi
 - [ ] Ensure image loading correctly applies 64-bit base relocations if the preferred base is unavailable.
 
 ### Phase 2: Calling Convention & API Stubs
-- [x] `src/win32/calling_convention.zig` already defines `WINAPI` as `.winapi`, which is Win64 on x86_64.
+- [x] `src/calling_convention.zig` already defines `WINAPI` as `.winapi`, which is Win64 on x86_64.
 - [ ] Audit `loader/env.zig` to ensure function pointers for unresolved stubs match the `.Win64` calling convention.
 - [ ] Review all 36 Win32 stub modules (the DLL source list in `build.zig`) to ensure no hardcoded 32-bit types are used where pointers or handle-sized integers should scale to 64-bit.
 - [ ] Ensure Zig correctly allocates 32-byte shadow space when Zine's `.Win64` functions call back into native Windows code (e.g., callbacks in GUI/Event loops).

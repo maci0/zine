@@ -19,7 +19,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SetupDiGetDeviceInterfaceDetailA", kernel32.stub_args6);
 }
 
-const w32cc = @import("calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 fn stubInvalidHandle4(a: usize, b: usize, c: usize, d: usize) callconv(w32cc.WINAPI) usize {
     _ = .{ a, b, c, d };
     return 0xFFFFFFFF; // INVALID_HANDLE_VALUE

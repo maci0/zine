@@ -10,7 +10,7 @@ const kernel32_mem = @import("mem.zig");
 const platform = @import("../../platform.zig");
 const text_utils = @import("../../text_utils.zig");
 const w32 = @import("../constants.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const ansi = @import("../../ansi.zig");
 
 /// Detect if a Win32 path references a system directory.
@@ -36,8 +36,8 @@ fn isSystemDirPath(path: []const u8) bool {
 }
 
 const EXCEPTION_POINTERS = extern struct {
-    ExceptionRecord: *const @import("../teb_layout.zig").EXCEPTION_RECORD,
-    ContextRecord: *const @import("../teb_layout.zig").CONTEXT,
+    ExceptionRecord: *const @import("../../teb_layout.zig").EXCEPTION_RECORD,
+    ContextRecord: *const @import("../../teb_layout.zig").CONTEXT,
 };
 
 /// Reused guest stack for the WASM DllMain runs below, one allocation per
@@ -589,7 +589,7 @@ fn ensureCommandLineA() usize {
         const host_ptr = @as([*]u8, @ptrFromInt(cmdline_host_addr));
         var buf: []u8 = host_ptr[0..4096];
 
-        const msvcrt = @import("../msvcrt.zig");
+        const msvcrt = @import("../msvcrt/state.zig");
         var pos: usize = 0;
         if (msvcrt.global_argc > 0) {
             // Use the actual argv[0] (already has Win32-style path from posixToWin32).
@@ -682,7 +682,7 @@ pub fn SetEnvironmentVariableA(lpName: usize, lpValue: usize) callconv(w32cc.WIN
     // The name may be cached from the inherited block; drop that copy before
     // the override below replaces it.
     @import("../shared.zig").invalidateEnvCache(name);
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     // Win32 contract: lpValue == NULL deletes the variable.
     if (lpValue != 0) {
         const value = trace.c_span(lpValue);
@@ -702,7 +702,7 @@ const EnvLookup = struct { value: []const u8, owned: bool };
 /// lock. A tombstone means the guest deleted the name: it must not fall
 /// through to the inherited value. Null when absent (or allocation fails).
 fn getEnvValue(name: []const u8) ?EnvLookup {
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     // First check overridden vars under the lock and dupe the value out: a
     // concurrent putenv frees the old value in place, so the live slice
     // cannot escape the lock.
@@ -807,7 +807,7 @@ pub fn GetModuleFileNameA(hModule: usize, lpFilename: usize, nSize: u32) callcon
     if (lpFilename != 0 and nSize > 0) {
         if (state.global_env) |genv| {
             _ = genv;
-            const msvcrt = @import("../msvcrt.zig");
+            const msvcrt = @import("../msvcrt/state.zig");
             if (msvcrt.global_argc > 0 and msvcrt.global_argv[0] != null) {
                 const exe_path = std.mem.span(msvcrt.global_argv[0].?);
                 const host_buf_addr = trace.addr(lpFilename);
@@ -1139,7 +1139,7 @@ pub fn CreateProcessA(
             // or deleted must not re-resolve to its inherited value in the
             // child, and a guest override is what the loader filter must
             // judge. Snapshot under the lock; copies outlive the lock.
-            const msvcrt_mod = @import("../msvcrt.zig");
+            const msvcrt_mod = @import("../msvcrt/state.zig");
             const override_snapshot: []msvcrt_mod.EnvVar = blk: {
                 msvcrt_mod.env_vars_mutex.lock();
                 defer msvcrt_mod.env_vars_mutex.unlock();
@@ -1333,7 +1333,7 @@ pub fn CreateProcessW(
 /// Implementation status: Partially implemented
 pub fn GetEnvironmentStringsA() callconv(w32cc.WINAPI) ?*anyopaque {
     if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentStringsA()\n", .{});
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     var total_len: usize = 1; // Final null
     if (msvcrt.global_env_initialized) {
         var i: usize = 0;
@@ -1376,7 +1376,7 @@ pub fn FreeEnvironmentStringsW(penv: usize) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Partially implemented
 pub fn GetEnvironmentStringsW() callconv(w32cc.WINAPI) ?*anyopaque {
     if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentStringsW()\n", .{});
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     // The inherited block is host UTF-8 (see getEnvValue), so its wide
     // length is UTF-16 code units, not bytes: "CAF\u{00E9}=v" is 8 UTF-8
     // bytes but 7 WCHARs. Counting/widening per byte handed the guest
@@ -1647,7 +1647,7 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
     // Copy the main thread's TEB as a template. The allocation belongs to the
     // registry slot (thread_info.teb_mem) and is reused across CreateThread
     // cycles on that slot, so repeated thread create/exit stays bounded.
-    const teb_mod = @import("../teb_layout.zig");
+    const teb_mod = @import("../../teb_layout.zig");
     const teb_setup = @import("../teb.zig");
     const builtin_mod = @import("builtin");
 
@@ -1873,7 +1873,7 @@ pub fn GetModuleFileNameW(hModule: usize, lpFilename: usize, nSize: u32) callcon
     if (trace.enable_tracing) trace.print("KERNEL32: GetModuleFileNameW\n", .{});
     if (lpFilename == 0 or nSize == 0) return 0;
 
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     if (msvcrt.global_argc > 0 and msvcrt.global_argv[0] != null) {
         // global_argv[0] is the host UTF-8 path (see GetModuleFileNameA).
         // Convert UTF-8 -> UTF-16 code points, never one unit per byte, or
@@ -2479,7 +2479,7 @@ test "GetComputerNameA/W report the same name and size contract" {
 }
 
 test "ExpandEnvironmentStringsA expands guest vars and keeps unknowns literal" {
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -2513,7 +2513,7 @@ test "ExpandEnvironmentStringsA expands guest vars and keeps unknowns literal" {
 }
 
 test "ExpandEnvironmentStringsW widens the A expansion" {
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -2542,7 +2542,7 @@ test "ExpandEnvironmentStringsW widens the A expansion" {
 }
 
 test "SetEnvironmentVariableW shares the A store" {
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -2994,7 +2994,7 @@ test "resetProcCache drops entries so no address outlives its guest memory" {
 }
 
 test "SetEnvironmentVariableA NULL value deletes and shadows inherited vars" {
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -3049,7 +3049,7 @@ test "GetExitCodeThread reports running, finished, and invalid handles" {
 }
 
 test "deleting an absent environment variable twice keeps one tombstone" {
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -3086,7 +3086,7 @@ test "deleting an absent environment variable twice keeps one tombstone" {
 }
 
 test "cycling an environment variable reuses its slot" {
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -3125,7 +3125,7 @@ test "cycling an environment variable reuses its slot" {
 
 test "operator ZINE_ settings are not guest environment variables" {
     // Inherited host block carries ZINE_SEED; the guest must not read it.
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     msvcrt.msvcrt_env_vars = .empty;
@@ -3146,7 +3146,7 @@ test "operator ZINE_ settings are not guest environment variables" {
 }
 
 test "GetEnvironmentVariableW widens CP1252 bytes, not C1 controls" {
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -3191,7 +3191,7 @@ test "GetEnvironmentVariableW widens CP1252 bytes, not C1 controls" {
 }
 
 test "GetEnvironmentStringsW widens host UTF-8, not bytes" {
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     const saved_init = msvcrt.global_env_initialized;
@@ -3214,7 +3214,7 @@ test "GetEnvironmentStringsW widens host UTF-8, not bytes" {
 }
 
 test "environment override table is bounded" {
-    const msvcrt = @import("../msvcrt.zig");
+    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     var empty_envp: [1]?[*:0]const u8 = .{null};
     const saved_envp = msvcrt.global_envp;

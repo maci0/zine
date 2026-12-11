@@ -6,15 +6,15 @@ const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
 const platform = @import("../../platform.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 /// SEH handoff state shared with the signal handler. Lives in the platform
 /// layer (`platform/seh_state.zig`) so `platform/native.zig` never imports
 /// this stub module.
 const seh_state = @import("../../platform/seh_state.zig");
-const teb_layout = @import("../teb_layout.zig");
+const teb_layout = @import("../../teb_layout.zig");
 
 /// Guest exception record / CPU context handed to SEH handlers. Aliases of
-/// the canonical layouts in `win32/teb_layout.zig` (the same types the PEB/
+/// the canonical layouts in `teb_layout.zig` (the same types the PEB/
 /// TEB definitions and `seh_state.saved_hw_context` use), so a handler,
 /// the signal-handler stash, and this walk all share one definition instead
 /// of drifting copies with identical field order.
@@ -118,7 +118,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
     // pointer dereference) but readExceptionList uses the FS segment register.
     // If the result is 0 or 0xFFFFFFFF (empty), try reading directly from TEB.
     if (exception_list == 0 or exception_list == 0xFFFFFFFF) {
-        const teb_mod = @import("../teb_layout.zig");
+        const teb_mod = @import("../../teb_layout.zig");
         if (teb_mod.teb_base_addr != 0) {
             const teb_val = readGuestU32(@intCast(teb_mod.teb_base_addr));
             if (teb_val != 0 and teb_val != 0xFFFFFFFF) {
@@ -203,7 +203,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
             const disp = if (comptime platform.is_x86_64) blk: {
                 // On x86_64, SEH handlers are 32-bit PE code — call via compat mode
                 const compat_thunks = @import("../../x86/compat_thunks.zig");
-                const teb = @import("../teb_layout.zig");
+                const teb = @import("../../teb_layout.zig");
                 const teb_ptr = @as(*teb.TEB, @ptrFromInt(teb.teb_base_addr));
                 const old_limit = teb_ptr.NtTib.StackLimit;
                 const old_base = teb_ptr.NtTib.StackBase;
@@ -229,7 +229,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
                 // disposition for the walk. rec/ctx must live in guest memory so
                 // the interpreted handler can read them.
                 const except_mod = @import("../msvcrt/except.zig");
-                const teb_mod = @import("../teb_layout.zig");
+                const teb_mod = @import("../../teb_layout.zig");
                 // Reused buffers: a fresh pair per handler walk bumped the
                 // never-rewinding guest heap cursor on every exception, so an
                 // app raising exceptions in a loop exhausted it. Sequential
@@ -350,7 +350,7 @@ pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, retur
     // Walk the SEH chain and call handlers with EXCEPTION_UNWIND (0x2)
     var exception_list: u32 = platform.readExceptionList();
     if (exception_list == 0 or exception_list == 0xFFFFFFFF) {
-        const teb_mod = @import("../teb_layout.zig");
+        const teb_mod = @import("../../teb_layout.zig");
         if (teb_mod.teb_base_addr != 0) {
             const teb_val = @as(*const u32, @ptrFromInt(teb_mod.teb_base_addr)).*;
             if (teb_val != 0 and teb_val != 0xFFFFFFFF) {
@@ -366,7 +366,7 @@ pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, retur
     // already inside a handler call from RaiseException — calling handlers
     // re-entrantly corrupts the stack. The MSVC C++ exception handler
     // (__CxxFrameHandler) that called us will handle the control transfer.
-    const teb_mod = @import("../teb_layout.zig");
+    const teb_mod = @import("../../teb_layout.zig");
     var current_node = exception_list;
     while (current_node != 0 and current_node != 0xFFFFFFFF) {
         if (targetFrame != 0 and current_node == targetFrame) break;

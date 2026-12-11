@@ -1,6 +1,6 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
-const msvcrt = @import("../msvcrt.zig");
+const msvcrt = @import("state.zig");
 const io = @import("io.zig");
 const unicase = @import("../../unicase.zig");
 const text_utils = @import("../../text_utils.zig");

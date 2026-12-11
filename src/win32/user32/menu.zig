@@ -3,8 +3,8 @@ const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
-const user32 = @import("../user32.zig");
-const w32cc = @import("../calling_convention.zig");
+const user32 = @import("state.zig");
+const w32cc = @import("../../calling_convention.zig");
 /// Guards the popup-menu table, item-state table, and handle counter in
 /// this module: guest threads may call menu APIs concurrently, and each is
 /// check-then-insert on its count or a read-modify-write counter.

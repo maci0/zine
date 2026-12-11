@@ -31,7 +31,7 @@ const log = @import("../log.zig");
 const profiler = @import("../profiler.zig");
 const x86_memory = @import("memory.zig");
 const handoff = @import("../platform/interpreter_handoff.zig");
-const teb_layout = @import("../win32/teb_layout.zig");
+const teb_layout = @import("../teb_layout.zig");
 
 const Cpu = cpu_mod.Cpu;
 const Instruction = decoder.Instruction;

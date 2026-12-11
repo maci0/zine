@@ -6,7 +6,7 @@
 
 const std = @import("std");
 const trace = @import("../../trace.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const shared = @import("../shared.zig");
 
 /// CLSID for WbemLocator: {4590F811-1D3A-11D0-891F-00AA004B2E24}

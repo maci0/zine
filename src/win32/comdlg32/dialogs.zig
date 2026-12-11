@@ -1,7 +1,7 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
 const w32 = @import("../constants.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const renderer = if (@import("builtin").target.os.tag != .windows) @import("../../gui/renderer.zig") else struct {
     pub fn openFileDialog(_: anytype, _: bool) void {}
     pub fn openColorDialog(_: anytype) void {}

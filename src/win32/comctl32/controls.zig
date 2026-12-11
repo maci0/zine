@@ -1,6 +1,6 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const runtime = @import("../../runtime.zig");
 const kernel32_error = @import("../kernel32/error.zig");
 

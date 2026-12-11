@@ -103,7 +103,7 @@ The loader subsystem consists of eight modules: four core modules, `json_utils.z
 |--------|---------------|
 | [module.zig](../src/loader/module.zig) | Loads a PE file from disk, maps it into memory via `platform.mmap`, copies section data, and applies base relocations if the image was loaded at a non-preferred address. |
 | [registry.zig](../src/loader/registry.zig) | Maintains a name → `Module*` mapping and search path list. Handles DLL (Dynamic Link Library) search order. `modulesInLoadOrder` and `findModuleByName` read the insertion-ordered list rather than the map, so import resolution and a name two modules share resolve the same way on every run. |
-| [env.zig](../src/loader/env.zig) | The `Environment` struct ties together the module registry and built-in stub exports. Provides `resolveExport()` which first checks built-in stubs (our verified implementations), then falls back to PE DLLs loaded from disk. Also contains `addBuiltinExportComptime()`, which registers a comptime thunk handler as a builtin export and fixes the calling convention at registration via `isCdeclExport` in [`src/win32/calling_convention.zig`](../src/win32/calling_convention.zig): MSVCRT/MSVCP modules and USER32 `wsprintfA`/`wsprintfW` are cdecl, everything else is stdcall unless registered thiscall. |
+| [env.zig](../src/loader/env.zig) | The `Environment` struct ties together the module registry and built-in stub exports. Provides `resolveExport()` which first checks built-in stubs (our verified implementations), then falls back to PE DLLs loaded from disk. Also contains `addBuiltinExportComptime()`, which registers a comptime thunk handler as a builtin export and fixes the calling convention at registration via `isCdeclExport` in [`src/calling_convention.zig`](../src/calling_convention.zig): MSVCRT/MSVCP modules and USER32 `wsprintfA`/`wsprintfW` are cdecl, everything else is stdcall unless registered thiscall. |
 | [loader.zig](../src/loader/loader.zig) | Walks the PE import directory, resolves each function by name or ordinal, and patches the IAT (Import Address Table). On native targets, writes host function addresses directly. On WASM, allocates `INT 0xFE` thunk stubs in guest memory. The `DllMain` (`DLL_PROCESS_ATTACH`) call for a loaded PE DLL belongs to KERNEL32's `LoadLibraryA` path ([kernel32/process.zig](../src/win32/kernel32/process.zig)), not here. |
 | [json_utils.zig](../src/loader/json_utils.zig) | Shared JSON reader for the resource parsers (dialog, icon, menu). |
 | [dialog_parser.zig](../src/loader/dialog_parser.zig), [icon_parser.zig](../src/loader/icon_parser.zig), [menu_parser.zig](../src/loader/menu_parser.zig) | Parsers for PE dialog, icon, and menu resources. |
@@ -183,7 +183,7 @@ Zine implements 37 DLL stub modules that provide Win32 API compatibility: 36 reg
 
 #### Calling Convention
 
-[`src/win32/calling_convention.zig`](../src/win32/calling_convention.zig) defines `WINAPI` as `.winapi` on x86/x86_64 (stdcall on 32-bit, Win64 on 64-bit) or `.c` on all other targets (WASM, ARM, etc.), abstracting the stdcall (callee pops arguments) vs. cdecl (caller pops arguments) calling convention difference across platforms.
+[`src/calling_convention.zig`](../src/calling_convention.zig) defines `WINAPI` as `.winapi` on x86/x86_64 (stdcall on 32-bit, Win64 on 64-bit) or `.c` on all other targets (WASM, ARM, etc.), abstracting the stdcall (callee pops arguments) vs. cdecl (caller pops arguments) calling convention difference across platforms.
 
 The same file names the three guest conventions a built-in import can have (`Convention`: `cdecl`, `stdcall`, `thiscall`). A `thiscall` export is registered with `addBuiltinExportComptimeCC(..., .thiscall)` and takes `this` as its first parameter; its decorated name must say `__thiscall` (`isThiscallName`). Every dispatcher hands the guest's `ECX` to it as that parameter and pops the stack arguments only: native x86 through a naked shim in `env.zig`, the other modes through `thunks.callStub`.
 
@@ -191,7 +191,7 @@ The same file names the three guest conventions a built-in import can have (`Con
 
 ### 6. TEB (Thread Environment Block) / PEB (Process Environment Block) and the FS Segment Register
 
-[`src/win32/teb_layout.zig`](../src/win32/teb_layout.zig) holds the structure layouts (`TEB`, `PEB`, `NT_TIB`, `CONTEXT`, `EXCEPTION_RECORD`, ...) and the host-visible TEB globals (`teb_address`, `teb_fs_selector`, `teb_base_addr`). It imports nothing but `std`, because the host signal handler in `src/platform/native.zig` reads and writes those globals: a layout module that reached back into `src/platform.zig` would close an import cycle. [`src/win32/teb.zig`](../src/win32/teb.zig) owns the allocation and FS-segment setup that do need the platform layer.
+[`src/teb_layout.zig`](../src/teb_layout.zig) holds the structure layouts (`TEB`, `PEB`, `NT_TIB`, `CONTEXT`, `EXCEPTION_RECORD`, ...) and the host-visible TEB globals (`teb_address`, `teb_fs_selector`, `teb_base_addr`). It imports nothing but `std`, because the host signal handler in `src/platform/native.zig` reads and writes those globals: a layout module that reached back into `src/platform.zig` would close an import cycle. [`src/win32/teb.zig`](../src/win32/teb.zig) owns the allocation and FS-segment setup that do need the platform layer.
 
 #### What is the FS segment register?
 
@@ -464,6 +464,8 @@ zine/
 │   ├── runtime.zig          # Process-global Io/allocator/env + exe dir
 │   ├── profiler.zig         # Profiling (EIP heat map, opcodes, stubs)
 │   ├── version.zig          # Single source of truth for version string
+│   ├── teb_layout.zig       # Dependency-free TEB/PEB/TIB layouts and TEB globals
+│   ├── calling_convention.zig # WINAPI alias + recorded-convention derivation (loader/x86/win32 leaf)
 │   ├── platform/
 │   │   ├── native.zig       # Linux-specific implementation
 │   │   ├── signal_context.zig # Host REG indices and glibc-compatible ucontext_t types
@@ -502,10 +504,8 @@ zine/
 │   ├── win32/               # Win32 API stub implementations (37 DLLs)
 │   │   ├── shared.zig       # Shared utilities, allocators, generic N-arg stubs
 │   │   ├── teb.zig          # TEB/PEB allocation and FS segment setup
-│   │   ├── teb_layout.zig   # Dependency-free TEB/PEB/TIB layouts and TEB globals
 │   │   ├── thread_limits.zig # MAX_GUEST_THREADS leaf sizing TLS/last-error tables + thread registry
 │   │   ├── constants.zig    # Shared Win32 constant definitions
-│   │   ├── calling_convention.zig # WINAPI calling convention abstraction
 │   │   ├── civil_time.zig    # Gregorian/UTC calendar arithmetic
 │   │   ├── host_io.zig      # I/O abstraction layer (native/WASM)
 │   │   ├── posix_fs.zig     # POSIX fs primitives + Win32 path translation (shared by kernel32/msvcrt/rcdll via host_io)

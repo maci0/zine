@@ -4,7 +4,7 @@ const trace = @import("../../trace.zig");
 const builtin = @import("builtin");
 const kernel32_mem = @import("mem.zig");
 const w32 = @import("../constants.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 const platform = @import("../../platform.zig");
 const host_io = @import("../host_io.zig");
 const ansi = @import("../../ansi.zig");
@@ -1138,7 +1138,7 @@ pub fn SearchPathA(lpPath_ptr: usize, lpFileName_ptr: usize, lpExtension_ptr: us
     }
 
     if (found == null) {
-        const msvcrt = @import("../msvcrt.zig");
+        const msvcrt = @import("../msvcrt/state.zig");
         var env_i: usize = 0;
         while (msvcrt.global_envp[env_i]) |e_ptr| : (env_i += 1) {
             const e_str = trace.host_c_span(@intFromPtr(e_ptr));

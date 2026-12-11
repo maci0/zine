@@ -8,7 +8,7 @@ const text_utils = @import("../../text_utils.zig");
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 const log = @import("../../log.zig");
 const w32 = @import("../constants.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 
 /// NULL for an object creation that found the table full, with the API named
 /// and the limit reported: a handle that no lookup resolves is worse for the

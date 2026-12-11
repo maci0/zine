@@ -2,7 +2,7 @@
 
 const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
-const w32cc = @import("calling_convention.zig");
+const w32cc = @import("../calling_convention.zig");
 const kernel32 = @import("kernel32.zig");
 
 /// Registers WINSPOOL.dll functions with the environment.

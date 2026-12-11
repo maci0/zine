@@ -1,7 +1,7 @@
 //! ADVAPI32 user management, service control, and generic stub helpers.
 
 const trace = @import("../../trace.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 
 // User management
 

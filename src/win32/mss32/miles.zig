@@ -1,5 +1,5 @@
 const trace = @import("../../trace.zig");
-const w32cc = @import("../calling_convention.zig");
+const w32cc = @import("../../calling_convention.zig");
 
 /// Implementation status: No-op fallback
 pub fn stub_startup() callconv(w32cc.WINAPI) i32 {
