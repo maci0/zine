@@ -118,6 +118,12 @@ fn freeCommandPayload(cmd: *const Command) void {
     }
 }
 
+/// Drops at the full command queue, counted so the warn below can stay
+/// rare: under load the guest issues commands faster than the FLTK thread
+/// drains them, and one record per drop would flood the log with the very
+/// overload it reports. The payload is still freed on every drop.
+var queue_drop_count: usize = 0;
+
 fn enqueue(cmd: Command) void {
     queue_mutex.lock();
     defer queue_mutex.unlock();
@@ -126,6 +132,10 @@ fn enqueue(cmd: Command) void {
     if (next == cmd_read.load(.acquire)) {
         // Queue full — drop command (and its payload, or it would leak).
         freeCommandPayload(&cmd);
+        queue_drop_count +%= 1;
+        if (queue_drop_count == 1 or queue_drop_count % 1024 == 0) {
+            log.warn("fltk: command queue full, command dropped (total drops={d})", .{queue_drop_count});
+        }
         return;
     }
     cmd_queue[w] = cmd;
@@ -316,6 +326,9 @@ fn processCommand(cmd: Command) void {
 
 /// Parse a custom_dialog JSON and build the FLTK modal dialog.
 fn processDialogJson(json: []const u8) void {
+    // A record that does not parse is a producer/consumer mismatch, not a
+    // guest choice: name the drop so it is distinguishable from the guest
+    // simply not having shown a dialog.
     // Zeroed so an absent title still reaches the bridge as an empty C string.
     var title_buf: [256]u8 = @as([256]u8, @splat(0));
     var cx: i32 = 200;
@@ -323,7 +336,10 @@ fn processDialogJson(json: []const u8) void {
     var items: [64]struct { id: i32, x: i32, y: i32, cx: i32, cy: i32, class: [32]u8, text: [256]u8 } = undefined;
     var item_count: usize = 0;
 
-    const parsed = std.json.parseFromSlice(std.json.Value, g_allocator, json, .{}) catch return;
+    const parsed = std.json.parseFromSlice(std.json.Value, g_allocator, json, .{}) catch |e| {
+        log.warn("fltk: custom_dialog record dropped, parse failed: {} (len={d})", .{ e, json.len });
+        return;
+    };
     defer parsed.deinit();
     const root = parsed.value;
     if (root != .object) return;
@@ -389,7 +405,10 @@ fn processDialogJson(json: []const u8) void {
 
 /// Parse a show_controls JSON and place the controls into the main window.
 fn processControlsJson(json: []const u8) void {
-    const parsed = std.json.parseFromSlice(std.json.Value, g_allocator, json, .{}) catch return;
+    const parsed = std.json.parseFromSlice(std.json.Value, g_allocator, json, .{}) catch |e| {
+        log.warn("fltk: show_controls record dropped, parse failed: {} (len={d})", .{ e, json.len });
+        return;
+    };
     defer parsed.deinit();
     const root = parsed.value;
     if (root != .object) return;
@@ -445,17 +464,29 @@ fn processControlsJson(json: []const u8) void {
 
 /// Parse a set_icon JSON {"type":"set_icon","base64":"..."} and apply it.
 fn processIconJson(json: []const u8) void {
-    const parsed = std.json.parseFromSlice(std.json.Value, g_allocator, json, .{}) catch return;
+    const parsed = std.json.parseFromSlice(std.json.Value, g_allocator, json, .{}) catch |e| {
+        log.warn("fltk: set_icon record dropped, parse failed: {} (len={d})", .{ e, json.len });
+        return;
+    };
     defer parsed.deinit();
     const root = parsed.value;
     if (root != .object) return;
     const b64 = root.object.get("base64") orelse return;
     if (b64 != .string) return;
 
-    const dec_len = std.base64.standard.Decoder.calcSizeForSlice(b64.string) catch return;
-    if (dec_len > 64 * 1024) return;
+    const dec_len = std.base64.standard.Decoder.calcSizeForSlice(b64.string) catch |e| {
+        log.warn("fltk: set_icon record dropped, base64 sizing failed: {} (len={d})", .{ e, b64.string.len });
+        return;
+    };
+    if (dec_len > 64 * 1024) {
+        log.warn("fltk: set_icon record dropped, decoded size {d} exceeds the 64 KiB icon limit", .{dec_len});
+        return;
+    }
     var dec_buf: [64 * 1024]u8 = undefined;
-    std.base64.standard.Decoder.decode(dec_buf[0..dec_len], b64.string) catch return;
+    std.base64.standard.Decoder.decode(dec_buf[0..dec_len], b64.string) catch |e| {
+        log.warn("fltk: set_icon record dropped, base64 decode failed: {} (len={d})", .{ e, b64.string.len });
+        return;
+    };
     c.fltk_set_icon(&dec_buf, @intCast(dec_len));
 }
 
@@ -677,7 +708,10 @@ pub fn pushFrame() void {
 /// Sets the window title.
 pub fn setTitle(title: []const u8) void {
     // We need to copy the title since the caller's buffer may be reused
-    const owned = g_allocator.dupe(u8, title) catch return;
+    const owned = g_allocator.dupe(u8, title) catch |e| {
+        log.err("fltk: setTitle copy failed: {}", .{e});
+        return;
+    };
     enqueue(.{ .set_title = owned });
 }
 
@@ -695,7 +729,10 @@ pub fn setResolution(w: u32, h: u32) void {
 
 /// Updates the window icon from a base64-encoded string.
 pub fn setIcon(json: []const u8) void {
-    const owned = g_allocator.dupe(u8, json) catch return;
+    const owned = g_allocator.dupe(u8, json) catch |e| {
+        log.err("fltk: setIcon copy failed: {}", .{e});
+        return;
+    };
     enqueue(.{ .set_icon = owned });
 }
 
@@ -703,7 +740,10 @@ pub fn setIcon(json: []const u8) void {
 
 /// Configures the window menu using a JSON definition.
 pub fn setMenu(json: []const u8) void {
-    const owned = g_allocator.dupe(u8, json) catch return;
+    const owned = g_allocator.dupe(u8, json) catch |e| {
+        log.err("fltk: setMenu copy failed: {}", .{e});
+        return;
+    };
     enqueue(.{ .set_menu = owned });
 }
 
@@ -786,7 +826,10 @@ pub fn setStatusBarText(_: usize, _: []const u8) void {}
 
 /// Copies text to the system clipboard.
 pub fn setClipboard(text: []const u8) void {
-    const owned = g_allocator.dupe(u8, text) catch return;
+    const owned = g_allocator.dupe(u8, text) catch |e| {
+        log.err("fltk: setClipboard copy failed: {}", .{e});
+        return;
+    };
     enqueue(.{ .set_clipboard = owned });
 }
 
@@ -806,7 +849,10 @@ pub fn showContextMenu(x: i32, y: i32, items_json: []const u8) void {
 
 /// Displays a standard message box.
 pub fn showMessageBox(title: []const u8, text: []const u8) void {
-    const owned_title = g_allocator.dupe(u8, title) catch return;
+    const owned_title = g_allocator.dupe(u8, title) catch |e| {
+        log.err("fltk: showMessageBox title copy failed: {}", .{e});
+        return;
+    };
     const owned_text = g_allocator.dupe(u8, text) catch {
         g_allocator.free(owned_title);
         return;
@@ -834,13 +880,19 @@ pub fn showMessageBoxTyped(title: []const u8, text: []const u8, u_type: u32) i32
 
 /// Shows a modal dialog with the given JSON definition.
 pub fn showDialog(json: []const u8) void {
-    const owned = g_allocator.dupe(u8, json) catch return;
+    const owned = g_allocator.dupe(u8, json) catch |e| {
+        log.err("fltk: showDialog copy failed: {}", .{e});
+        return;
+    };
     enqueue(.{ .show_dialog = owned });
 }
 
 /// Displays a collection of controls in the main window.
 pub fn showControls(json: []const u8) void {
-    const owned = g_allocator.dupe(u8, json) catch return;
+    const owned = g_allocator.dupe(u8, json) catch |e| {
+        log.err("fltk: showControls copy failed: {}", .{e});
+        return;
+    };
     enqueue(.{ .show_controls = owned });
 }
 

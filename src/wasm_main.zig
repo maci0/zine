@@ -872,10 +872,19 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
 
     // Load the child PE
     // Register all stub DLLs (same as main)
-    runner.registerAllStubs(&child_env, @intFromPtr(&not_implemented)) catch return -1;
-    var child_host_dirs = runner.getHostPathDirs(child_alloc) catch return -1;
+    runner.registerAllStubs(&child_env, @intFromPtr(&not_implemented)) catch |e| {
+        log.err("wasm: spawn handler: registering stub DLLs for '{s}' failed: {}", .{ exe_path, e });
+        return -1;
+    };
+    var child_host_dirs = runner.getHostPathDirs(child_alloc) catch |e| {
+        log.err("wasm: spawn handler: host path dirs for '{s}' failed: {}", .{ exe_path, e });
+        return -1;
+    };
     defer runner.freeHostPathDirs(child_alloc, &child_host_dirs);
-    runner.setupSearchPaths(&child_env, child_alloc, exe_path, child_host_dirs.items) catch return -1;
+    runner.setupSearchPaths(&child_env, child_alloc, exe_path, child_host_dirs.items) catch |e| {
+        log.err("wasm: spawn handler: search paths for '{s}' failed: {}", .{ exe_path, e });
+        return -1;
+    };
 
     const exe_name = std.fs.path.basename(exe_path);
     const child_module = child_env.registry.loadModule(exe_name) catch |err| {
@@ -901,7 +910,10 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     // do this if the parent's combined_buf doesn't overlap. If both PEs have the
     // same preferred base, fall back to a separate buffer (child won't get correct
     // pointer dereferences in stubs, but at least won't crash the parent).
-    child_buf = child_alloc.alloc(u8, child_combined_size) catch return -1;
+    child_buf = child_alloc.alloc(u8, child_combined_size) catch |e| {
+        log.err("wasm: spawn handler: allocating {d} bytes for '{s}' failed: {}", .{ child_combined_size, exe_path, e });
+        return -1;
+    };
     const child_mem = child_buf.?;
     // For relocatable PEs, use buffer host address as base.
     // For fixed-base PEs, use preferred ImageBase (interpreter translates correctly,
@@ -923,9 +935,15 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
 
     child_guest_mem.heap_start = child_image_size + CHILD_STACK + CHILD_THUNK;
     child_guest_mem.heap_cursor = child_guest_mem.heap_start;
-    child_env.relocateDataExports(&child_guest_mem, child_mem, child_preferred) catch return -1;
+    child_env.relocateDataExports(&child_guest_mem, child_mem, child_preferred) catch |e| {
+        log.err("wasm: spawn handler: relocating data exports for '{s}' failed: {}", .{ exe_path, e });
+        return -1;
+    };
 
-    runner.resolveAllImports(&child_env, child_alloc) catch return -1;
+    runner.resolveAllImports(&child_env, child_alloc) catch |e| {
+        log.err("wasm: spawn handler: resolving imports for '{s}' failed: {}", .{ exe_path, e });
+        return -1;
+    };
 
     @memcpy(child_mem[0..child_image_size], child_module.mapped_memory[0..child_image_size]);
 
@@ -946,7 +964,10 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
             return -1;
         };
     }
-    child_argv_ptrs.append(std.heap.page_allocator, null) catch return -1;
+    child_argv_ptrs.append(std.heap.page_allocator, null) catch |e| {
+        log.err("wasm: spawn handler: recording argv terminator for '{s}' failed: {}", .{ exe_path, e });
+        return -1;
+    };
 
     stubs_msvcrt.global_argc = @intCast(arg_strings.items.len);
     stubs_msvcrt.global_argv = child_argv_ptrs.items.ptr;

@@ -4,6 +4,7 @@ const std = @import("std");
 const x86_memory = @import("../../x86/memory.zig");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
+const log = @import("../../log.zig");
 const platform = @import("../../platform.zig");
 const w32cc = @import("../calling_convention.zig");
 /// SEH handoff state shared with the signal handler. Lives in the platform
@@ -332,7 +333,11 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
         return;
     }
 
-    // Use direct fd write to avoid TLS-dependent code (FS = TEB on x86_64)
+    // Name the terminating exception at the fatal level (with its code) so
+    // it groups with the other fatal records instead of standing alone as
+    // an unlevelled stderr line; the direct write stays because TLS is
+    // unusable here (FS = TEB on x86_64).
+    log.fatal("Unhandled guest exception 0x{X}, terminating", .{dwExceptionCode});
     std.debug.print("Unhandled exception, terminating.\n", .{});
     platform.exitProcess(1);
 }
