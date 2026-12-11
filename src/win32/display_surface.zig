@@ -117,3 +117,48 @@ test "unpack32To32: BGRA source copied to BGRA framebuf, alpha preserved" {
     unpack32To32(&src, 0, 0);
     try @import("std").testing.expectEqual([4]u8{ 10, 20, 30, 255 }, fb);
 }
+
+test "unpack16Block/unpack32Block: byte-identical to per-pixel forms" {
+    // Bulk loops (pushFrame/pushSurfaceFrameFrom) must reproduce per-pixel
+    // unpackers (scaled blits) byte for byte. Dest pre-filled: unwritten
+    // bytes show. Per-pixel tests pin only pure channels / one pixel.
+    const saved = renderer.global_framebuf;
+    defer renderer.global_framebuf = saved;
+    var fb16: [4 * 64]u8 = @splat(0xA5);
+    renderer.global_framebuf = &fb16;
+    var src16: [2 * 64]u8 = undefined;
+    for (0..64) |i| {
+        const v: u16 = @truncate(@as(u32, 0xF800) + @as(u32, @intCast(i)) * 0x0410);
+        std.mem.writeInt(u16, src16[i * 2 ..][0..2], v, .little);
+    }
+    unpack16Block(&src16, &fb16, 64);
+    var want16: [4 * 64]u8 = @splat(0xA5);
+    renderer.global_framebuf = &want16;
+    for (0..64) |i| unpack16To32(&src16, i, i);
+    try std.testing.expectEqualSlices(u8, &want16, &fb16);
+
+    var ramp: [4096 * 2]u8 = undefined;
+    for (0..4096) |i| {
+        const v: u16 = @intCast(i * 16);
+        std.mem.writeInt(u16, ramp[i * 2 ..][0..2], v, .little);
+    }
+    var fb16b: [4096 * 4]u8 = @splat(0x5A);
+    unpack16Block(&ramp, &fb16b, 4096);
+    for (0..4096) |i| {
+        const v: u16 = @intCast(i * 16);
+        const r5: u32 = v >> 11;
+        const g6: u32 = (v >> 5) & 0x3F;
+        const b5: u32 = v & 0x1F;
+        const want = [4]u8{ @truncate((b5 << 3) | (b5 >> 2)), @truncate((g6 << 2) | (g6 >> 4)), @truncate((r5 << 3) | (r5 >> 2)), 255 };
+        try std.testing.expectEqualSlices(u8, &want, fb16b[i * 4 ..][0..4]);
+    }
+
+    var src32: [64 * 4]u8 = undefined;
+    for (0..src32.len) |i| src32[i] = @truncate(i * 37 + 11);
+    var fb32: [4 * 64]u8 = @splat(0xA5);
+    unpack32Block(&src32, &fb32, 64);
+    var want32: [4 * 64]u8 = @splat(0xA5);
+    renderer.global_framebuf = &want32;
+    for (0..64) |i| unpack32To32(&src32, i, i);
+    try std.testing.expectEqualSlices(u8, &want32, &fb32);
+}

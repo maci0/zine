@@ -1317,3 +1317,64 @@ test "pushSurfaceFrameFrom scaled path matches division form byte for byte" {
         }
     }
 }
+
+test "pushSurfaceFrameFrom scaled path: odd sizes, fewer rows than dst, noise-filled dst" {
+    // The byte-for-byte test above uses 5 sizes; this extends to odd/prime
+    // ratios both directions and dest sizes the old cases omit, with dst
+    // pre-filled so an unstepped row/column shows. Reference = division form.
+    const saved_fb = renderer.global_framebuf;
+    const saved_w = renderer.global_width;
+    const saved_h = renderer.global_height;
+    const saved_set = renderer.resolution_set;
+    const saved_bpp = display_surface.bpp;
+    defer {
+        renderer.global_framebuf = saved_fb;
+        renderer.global_width = saved_w;
+        renderer.global_height = saved_h;
+        renderer.resolution_set = saved_set;
+        display_surface.bpp = saved_bpp;
+    }
+    renderer.resolution_set = false;
+    const cases = [_]struct { vw: u32, vh: u32, w: u32, h: u32 }{
+        .{ .vw = 2, .vh = 2, .w = 7, .h = 5 },
+        .{ .vw = 9, .vh = 7, .w = 2, .h = 3 },
+        .{ .vw = 11, .vh = 4, .w = 11, .h = 4 },
+        .{ .vw = 13, .vh = 11, .w = 1, .h = 1 },
+        .{ .vw = 3, .vh = 17, .w = 17, .h = 3 },
+        .{ .vw = 5, .vh = 1, .w = 3, .h = 9 },
+        .{ .vw = 1, .vh = 5, .w = 9, .h = 3 },
+    };
+    for (cases) |c| {
+        for ([_]u32{ 16, 32 }) |mode_bpp| {
+            display_surface.bpp = mode_bpp;
+            const bpp_bytes: usize = if (mode_bpp == 16) 2 else 4;
+            const src_len = @as(usize, c.w) * c.h * bpp_bytes;
+            var src: [2048]u8 = undefined;
+            for (0..src_len) |i| src[i] = @truncate(i * 53 + 7);
+            var fb: [2048]u8 = @splat(0xEE);
+            renderer.global_framebuf = fb[0 .. @as(usize, c.vw) * c.vh * 4];
+            renderer.global_width = c.vw;
+            renderer.global_height = c.vh;
+            pushSurfaceFrameFrom(src[0..].ptr, c.w, c.h, src_len);
+            for (0..@as(usize, c.vh)) |dy| {
+                for (0..@as(usize, c.vw)) |dx| {
+                    const sx = (dx * @as(usize, c.w)) / @as(usize, c.vw);
+                    const sy = (dy * @as(usize, c.h)) / @as(usize, c.vh);
+                    const si = sy * @as(usize, c.w) + sx;
+                    const di = dy * @as(usize, c.vw) + dx;
+                    var want: [4]u8 = undefined;
+                    if (mode_bpp == 16) {
+                        const rgb565 = std.mem.readInt(u16, src[si * 2 ..][0..2], .little);
+                        const r5: u32 = rgb565 >> 11;
+                        const g6: u32 = (rgb565 >> 5) & 0x3F;
+                        const b5: u32 = rgb565 & 0x1F;
+                        want = .{ @truncate((b5 << 3) | (b5 >> 2)), @truncate((g6 << 2) | (g6 >> 4)), @truncate((r5 << 3) | (r5 >> 2)), 255 };
+                    } else {
+                        want = .{ src[si * 4 + 0], src[si * 4 + 1], src[si * 4 + 2], 255 };
+                    }
+                    try testing.expectEqualSlices(u8, &want, fb[di * 4 ..][0..4]);
+                }
+            }
+        }
+    }
+}
