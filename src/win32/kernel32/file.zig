@@ -1918,14 +1918,52 @@ pub fn MapViewOfFile(hFileMappingObject: usize, dwDesiredAccess: u32, dwFileOffs
     return MapViewOfFileEx(hFileMappingObject, dwDesiredAccess, dwFileOffsetHigh, dwFileOffsetLow, dwNumberOfBytesToMap, 0);
 }
 
-/// Opens a named file mapping object.
-/// Implementation status: Stub
+/// Opens a named file mapping object. The name folds through the same
+/// case/NFD-insensitive comparison the create path stores under, so a
+/// mapping created as "Local\CAFÉ" opens as "local\cafe\u{0301}".
+/// Implementation status: Partially implemented
 pub fn stub_OpenFileMappingA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
     _ = dwDesiredAccess;
     _ = bInheritHandle;
-    _ = lpName;
-    if (trace.enable_tracing) trace.print("KERNEL32: OpenFileMappingA -> 0 (fail)\n", .{});
+    if (lpName == 0) return 0;
+    const name = trace.c_span(lpName);
+    if (name.len == 0) return 0;
+    if (findMappingByName(name)) |existing| {
+        mapping_mutex.lock();
+        defer mapping_mutex.unlock();
+        mapping_refs[existing & 0xFFFF] += 1;
+        return existing;
+    }
+    kernel32_error.SetLastError(ERROR_FILE_NOT_FOUND);
+    if (trace.enable_tracing) trace.print("KERNEL32: OpenFileMappingA('{s}') -> not found\n", .{name});
     return 0;
+}
+
+/// Wide twin of `stub_OpenFileMappingA`: narrows the UTF-16 name first,
+/// so a wide open matches the narrow create's stored CP1252 bytes.
+pub fn OpenFileMappingW(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
+    if (lpName == 0) return 0;
+    var narrow_buf: [512]u8 = undefined;
+    const name = ansi.narrowWide(trace.c_span_w(lpName), &narrow_buf);
+    if (name.len >= 511) return 0;
+    var buf: [512]u8 = @splat(0);
+    @memcpy(buf[0..name.len], name);
+    return stub_OpenFileMappingA(dwDesiredAccess, bInheritHandle, @intFromPtr(&buf));
+}
+
+/// Wide twin of `CreateFileMappingA`: narrows the UTF-16 name first, so
+/// a wide create finds the narrow create's stored name (and vice versa)
+/// instead of reading wide bytes as CP1252 (first char + NUL).
+pub fn CreateFileMappingW(hFile: usize, lpFileMappingAttributes: usize, flProtect: u32, dwMaximumSizeHigh: u32, dwMaximumSizeLow: u32, lpName_ptr: usize) callconv(w32cc.WINAPI) usize {
+    if (lpName_ptr == 0) {
+        return CreateFileMappingA(hFile, lpFileMappingAttributes, flProtect, dwMaximumSizeHigh, dwMaximumSizeLow, 0);
+    }
+    var narrow_buf: [512]u8 = undefined;
+    const name = ansi.narrowWide(trace.c_span_w(lpName_ptr), &narrow_buf);
+    if (name.len >= 511) return 0;
+    var buf: [512]u8 = @splat(0);
+    @memcpy(buf[0..name.len], name);
+    return CreateFileMappingA(hFile, lpFileMappingAttributes, flProtect, dwMaximumSizeHigh, dwMaximumSizeLow, @intFromPtr(&buf));
 }
 
 /// Retrieves file system attributes for a specified file or directory (wide-string version).
@@ -3185,6 +3223,37 @@ test "named CreateFileMapping repeat opens the same mapping" {
     try std.testing.expect(findMappingByName(name) != null);
     try std.testing.expectEqual(@as(i32, 1), CloseHandle(first));
     try std.testing.expect(findMappingByName(name) == null);
+}
+
+test "wide file-mapping names resolve through the narrow store" {
+    const saved_fds = mapping_fds;
+    const saved_refs = mapping_refs;
+    const saved_lens = mapping_name_lens;
+    defer {
+        mapping_fds = saved_fds;
+        mapping_refs = saved_refs;
+        mapping_name_lens = saved_lens;
+    }
+    mapping_fds = @as([MAX_MAPPINGS]i32, @splat(-1));
+    mapping_refs = @splat(0);
+    mapping_name_lens = @splat(0);
+
+    // Narrow create, wide open: the W name narrows to the stored CP1252
+    // bytes instead of reading wide units as narrow (first char + NUL).
+    const narrow_name = "WideMapTest";
+    const created = CreateFileMappingA(0xFFFFFFFF, 0, 0, 0, 0, @intFromPtr(narrow_name.ptr));
+    try std.testing.expect(created != 0);
+
+    const wide_name = [_:0]u16{ 'w', 'i', 'd', 'e', 'm', 'a', 'p', 't', 'e', 's', 't' };
+    const opened = OpenFileMappingW(0, 0, @intFromPtr(&wide_name));
+    try std.testing.expectEqual(created, opened);
+    _ = stub_OpenFileMappingA(0, 0, @intFromPtr(narrow_name.ptr));
+
+    // Wide create of a fresh name is then findable by its narrow spelling.
+    const wide_fresh = [_:0]u16{ 'F', 'r', 'e', 's', 'h', 'M', 'a', 'p' };
+    const fresh = CreateFileMappingW(0xFFFFFFFF, 0, 0, 0, 0, @intFromPtr(&wide_fresh));
+    try std.testing.expect(fresh != 0);
+    try std.testing.expect(findMappingByName("freshmap") != null);
 }
 
 test "CreateFileMapping fails when extending the backing file fails" {

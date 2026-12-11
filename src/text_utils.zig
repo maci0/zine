@@ -125,12 +125,16 @@ pub fn truncateUtf8(text: []const u8, max: usize) []const u8 {
     while (end > 0 and (text[end] & 0xC0) == 0x80) end -= 1;
     if (std.unicode.Utf8View.init(text[0..end]) catch null == null) {
         // Invalid bytes inside the prefix: keep only the valid head.
+        // `utf8Decode` alone accepts overlong forms (C0 80) and UTF-16
+        // surrogate halves (ED A0 80), so re-validate each accepted
+        // prefix with `Utf8View.init`, which rejects both.
         var valid_end: usize = 0;
         var i: usize = 0;
         while (i < end) {
             const seq_len = std.unicode.utf8ByteSequenceLength(text[i]) catch break;
             if (i + seq_len > end) break;
             _ = std.unicode.utf8Decode(text[i .. i + seq_len]) catch break;
+            _ = std.unicode.Utf8View.init(text[0 .. i + seq_len]) catch break;
             i += seq_len;
             valid_end = i;
         }
@@ -686,6 +690,14 @@ test "truncateUtf8 keeps invalid input valid" {
     try testing.expectEqualStrings("", truncateUtf8("\xC3(zz", 2));
     try testing.expectEqualStrings("ab", truncateUtf8("ab\xC3(zz", 4));
     try testing.expectEqual(@as(usize, 0), truncateUtf8("\xFFa", 1).len);
+}
+
+test "truncateUtf8 rejects overlong and surrogate sequences in the head" {
+    // utf8Decode accepts C0 80 (overlong NUL) and ED A0 80 (surrogate
+    // U+D800); the valid head must stop before either.
+    try testing.expectEqualStrings("ab", truncateUtf8("ab\xC0\x80cd", 4));
+    try testing.expectEqualStrings("ab", truncateUtf8("ab\xED\xA0\x80cd", 5));
+    try testing.expectEqualStrings("", truncateUtf8("\xC0\x80ab", 2));
 }
 
 test "prevGraphemeStart removes one cluster on backspace" {

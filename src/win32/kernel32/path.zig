@@ -333,6 +333,20 @@ pub fn RemoveDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
+/// Wide twin of `RemoveDirectoryA`: narrows the UTF-16 path first, like
+/// `CreateDirectoryW`. Registering the A form read wide bytes as narrow,
+/// so "C:\d" arrived as "C" and the call failed (or removed the wrong
+/// directory) for every non-trivial wide path.
+pub fn RemoveDirectoryW(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
+    if (lpPathName == 0) return 0;
+    var narrow: [1024]u8 = undefined;
+    const converted = ansi.narrowWide(trace.c_span_w(lpPathName), &narrow);
+    if (converted.len >= 1024) return 0;
+    var buf: [1024]u8 = @splat(0);
+    @memcpy(buf[0..converted.len], converted);
+    return RemoveDirectoryA(@intFromPtr(&buf));
+}
+
 fn deleteDirHost(host_path: []const u8) bool {
     if (comptime @import("builtin").target.os.tag == .linux) {
         var nt: [std.posix.PATH_MAX]u8 = undefined;
