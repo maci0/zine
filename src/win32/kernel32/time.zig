@@ -436,28 +436,51 @@ test "GetLocalTime floor-splits a pre-epoch millisecond clock" {
 }
 
 test "QueryPerformanceCounter never steps backwards" {
+    // Frozen virtual clock: QPC counts nanoseconds (frequency is 1e9), so
+    // the reading is exactly now_ns. A second read at the same instant
+    // must not move; a charged advance moves it by exactly that duration.
+    // The host-clock form could only assert >=, which a wall-clock or
+    // coarse-tick regression also satisfies.
+    var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
     var first: u64 = 0;
     var second: u64 = 0;
     try testing.expectEqual(@as(i32, 1), QueryPerformanceCounter(@intFromPtr(&first)));
     try testing.expectEqual(@as(i32, 1), QueryPerformanceCounter(@intFromPtr(&second)));
-    try testing.expect(second >= first);
+    try testing.expectEqual(@as(u64, 1_700_000_000_000_000_000), first);
+    try testing.expectEqual(first, second);
+    try testing.expect(runtime.advanceVirtualClock(3 * std.time.ns_per_ms));
+    var third: u64 = 0;
+    try testing.expectEqual(@as(i32, 1), QueryPerformanceCounter(@intFromPtr(&third)));
+    try testing.expectEqual(first + 3 * std.time.ns_per_ms, third);
 }
 
 test "GetTickCount never steps backwards" {
+    // Pin a virtual clock and advance it explicitly: the previous form
+    // busy-spun on the host clock hoping time passed between reads, so on
+    // a fast or loaded host it either asserted nothing (delta 0) or
+    // flaked on scheduling. Here every step is a charged advance, so the
+    // monotonicity is checked against known increments.
+    var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
     const first = GetTickCount();
     const second = GetTickCount();
-    // A short busy wait moves the monotonic clock, so a wall-clock-backed
-    // implementation that stepped back across an NTP adjustment would be
-    // caught only if time actually passed between the reads. The delta
-    // itself is not asserted (scheduler-dependent); only that it is not
-    // negative, read unsigned via the 64-bit form sharing the clock.
-    var spin: u64 = 0;
-    while (spin < 1_000_000) : (spin += 1) {}
+    try testing.expectEqual(first, second); // frozen: no step, no move
+    try testing.expect(runtime.advanceVirtualClock(16 * std.time.ns_per_ms));
     const third64 = GetTickCount64();
     const third = GetTickCount();
-    try testing.expect(second >= first);
-    try testing.expect(third64 >= second);
     try testing.expectEqual(@as(u32, @truncate(third64)), third);
+    // first is the low 32 bits of the 1.7e15 ms reading; the 64-bit form
+    // after a 16ms advance is first64 + 16, related to first modulo 2^32.
+    const first64 = GetTickCount64() - 16;
+    try testing.expectEqual(@as(u32, @truncate(first64)), first);
+    try testing.expectEqual(first64 + 16, third64);
+    // A large advance past the 32-bit wrap still agrees modulo 2^32.
+    try testing.expect(runtime.advanceVirtualClock(50 * 24 * 3600 * std.time.ns_per_s));
+    try testing.expectEqual(@as(u32, @truncate(GetTickCount64())), GetTickCount());
+    try testing.expect(GetTickCount64() > third64);
 }
 
 test "QueryPerformanceCounter is consistent with its frequency" {
@@ -637,10 +660,25 @@ test "Unix nanoseconds convert to FILETIME ticks, including a pre-epoch clock" {
 }
 
 test "GetTickCount64 agrees with GetTickCount modulo 2^32" {
+    // Pin the monotonic source with a virtual clock: GetTickCount is the
+    // low 32 bits of the same reading GetTickCount64 returns, so under a
+    // frozen clock the two must be exactly related. The host-clock form
+    // sampled twice and only checked >=, which passes even if the two
+    // functions read unrelated clocks that happen to increase together.
+    var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
     const wide = GetTickCount64();
     const narrow = GetTickCount();
     try testing.expectEqual(@as(u32, @truncate(wide)), narrow);
-    try testing.expect(GetTickCount64() >= wide);
+    // Frozen clock: a second 64-bit read is identical, not merely larger.
+    try testing.expectEqual(wide, GetTickCount64());
+    try testing.expectEqual(narrow, GetTickCount());
+    // Advancing the virtual clock moves both by the same 1ms-stepped amount:
+    // mono reads step by step_ns (0 here), but advance charges the wait.
+    try testing.expect(runtime.advanceVirtualClock(1500 * std.time.ns_per_ms));
+    try testing.expectEqual(wide + 1500, GetTickCount64());
+    try testing.expectEqual(@as(u32, @truncate(wide + 1500)), GetTickCount());
 }
 
 test "DOS date/time round trip, odd-second truncation and range" {
@@ -681,26 +719,33 @@ test "DOS date/time round trip, odd-second truncation and range" {
 }
 
 test "GetLocalTime and GetSystemTime agree (UTC guest clock policy)" {
+    // Pin a fixed virtual clock (step 0) so both calls sample the same
+    // instant: the previous form sampled the host clock twice and allowed
+    // 2s of skew, which passes for any small offset bug (e.g. a 1-second
+    // zone shift) and still flakes across a boundary under load. With a
+    // frozen clock the agreement is exact and deterministic.
+    var clock = runtime.VirtualClock{ .now_ns = 1_709_164_800_250_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+
     var local: w32.SYSTEMTIME = .{};
     var system: w32.SYSTEMTIME = .{};
     GetLocalTime(@intFromPtr(&local));
     GetSystemTime(@intFromPtr(&system));
-    // The two calls sample the clock separately, so comparing broken-down
-    // fields directly flakes when a sample straddles an hour/year boundary.
-    // Convert both to FILETIME and require agreement within 2s instead:
-    // real skew here would be whole time-zone offsets (>= 30 minutes).
-    const local_ft = fileTimeOf(local);
-    const system_ft = fileTimeOf(system);
-    const as_u64 = struct {
-        fn f(ft: w32.FILETIME) u64 {
-            return @as(u64, ft.dwHighDateTime) << 32 | ft.dwLowDateTime;
-        }
-    }.f;
-    const lu = as_u64(local_ft);
-    const su = as_u64(system_ft);
-    const diff = if (lu > su) lu - su else su - lu;
-    try testing.expect(diff <= 2 * 10_000_000);
-    try testing.expect(local.wMilliseconds < 1000);
+    // 2024-02-29 00:00:00.250 UTC. Both must equal it field by field: a
+    // zone offset on either path moves hour/day and fails here, where the
+    // 2s window let it through.
+    for ([_]w32.SYSTEMTIME{ local, system }) |st| {
+        try testing.expectEqual(@as(u16, 2024), st.wYear);
+        try testing.expectEqual(@as(u16, 2), st.wMonth);
+        try testing.expectEqual(@as(u16, 29), st.wDay);
+        try testing.expectEqual(@as(u16, 0), st.wHour);
+        try testing.expectEqual(@as(u16, 0), st.wMinute);
+        try testing.expectEqual(@as(u16, 0), st.wSecond);
+        try testing.expectEqual(@as(u16, 250), st.wMilliseconds);
+        try testing.expectEqual(@as(u16, 4), st.wDayOfWeek); // Thursday
+    }
+    try testing.expectEqualDeep(local, system);
 }
 
 test "GetLocalTime clamps a far-future virtual clock into SYSTEMTIME range" {

@@ -311,8 +311,12 @@ test "FontData tmHeight and aveCharWidth survive an extreme lfHeight" {
     // negate, and 46x a large height overflows the average-width product.
     // Both clamp to a height the metrics can be derived from, never trap.
     const min_font: FontData = .{ .height = std.math.minInt(i32) };
-    try std.testing.expect(min_font.tmHeight() > 0);
-    try std.testing.expectEqual(@divTrunc(min_font.tmHeight() * 46, 100), min_font.aveCharWidth());
+    // Pin the clamp itself: tmHeight clamps to 0x0100_0000, not merely
+    // "positive" — a clamp at any other bound (or none, wrapping negative)
+    // keeps > 0 for some values while breaking every text metric derived
+    // from it. aveCharWidth is then 0x0100_0000 * 46 / 100 = 7717519.
+    try std.testing.expectEqual(@as(i32, 0x0100_0000), min_font.tmHeight());
+    try std.testing.expectEqual(@as(i32, 7717519), min_font.aveCharWidth());
 
     const huge_font: FontData = .{ .height = std.math.maxInt(i32) };
     try std.testing.expectEqual(huge_font.tmHeight(), min_font.tmHeight());

@@ -435,8 +435,108 @@ test "parse: accepts well-formed minimal PE" {
     nt.OptionalHeader.Magic = 0x10b;
     nt.FileHeader.NumberOfSections = 1;
     nt.FileHeader.SizeOfOptionalHeader = @sizeOf(IMAGE_OPTIONAL_HEADER32);
+    nt.OptionalHeader.ImageBase = 0x400000;
+    nt.OptionalHeader.AddressOfEntryPoint = 0x1000;
+
+    // The sole section header sits right after the NT headers; fill its
+    // identifying fields so the assertions below prove parse copied that
+    // header, not merely that it allocated a 1-element array.
+    const section_offset = 64 + @sizeOf(IMAGE_NT_HEADERS32);
+    const section: *align(1) IMAGE_SECTION_HEADER = @ptrCast(&buf[section_offset]);
+    section.Name = [_]u8{ '.', 't', 'e', 'x', 't', 0, 0, 0 };
+    section.Misc.VirtualSize = 0x234;
+    section.VirtualAddress = 0x1000;
+    section.SizeOfRawData = 0x200;
+    section.PointerToRawData = 0x400;
+    section.Characteristics = IMAGE_SCN_CNT_CODE;
 
     var parser = try PEParser.parse(testing.allocator, &buf);
+    defer parser.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), parser.sections.len);
+    try testing.expectEqual(@as(usize, 64), parser.nt_headers_offset);
+    try testing.expectEqualSlices(u8, &.{ '.', 't', 'e', 'x', 't', 0, 0, 0 }, &parser.sections[0].Name);
+    try testing.expectEqual(@as(u32, 0x234), parser.sections[0].Misc.VirtualSize);
+    try testing.expectEqual(@as(u32, 0x1000), parser.sections[0].VirtualAddress);
+    try testing.expectEqual(@as(u32, 0x200), parser.sections[0].SizeOfRawData);
+    try testing.expectEqual(@as(u32, 0x400), parser.sections[0].PointerToRawData);
+    try testing.expectEqual(@as(u32, IMAGE_SCN_CNT_CODE), parser.sections[0].Characteristics);
+    // getNtHeaders must resolve to the header parse actually validated.
+    try testing.expectEqual(@as(u32, 0x400000), parser.getNtHeaders().OptionalHeader.ImageBase);
+    try testing.expectEqual(@as(u32, 0x1000), parser.getNtHeaders().OptionalHeader.AddressOfEntryPoint);
+    try testing.expectEqual(@as(u16, 1), parser.getNtHeaders().FileHeader.NumberOfSections);
+    // The accessor returns the same array parse filled (untagged unions
+    // have no equality, so compare the backing pointers).
+    try testing.expectEqual(@intFromPtr(parser.sections.ptr), @intFromPtr(parser.getSectionHeaders().ptr));
+}
+
+test "parse: rejects e_lfanew values that wrap the NT-header end bound" {
+    // e_lfanew near u32 max: computing e_lfanew + size in u32 wraps to a
+    // small offset that would pass the bound, then cast the header from an
+    // arbitrary (here: wrapped) offset. The usize bound must reject every
+    // near-max value against a small buffer, before either signature read.
+    for ([_]u32{ 0xFFFFFFFF, 0xFFFFFFF0, 0xFFFFF000, 0xFFFFFF00 }) |lfanew| {
+        var buf: [64]u8 align(8) = undefined;
+        @memset(&buf, 0);
+        const dos: *IMAGE_DOS_HEADER = @ptrCast(@alignCast(&buf));
+        dos.e_magic = IMAGE_DOS_SIGNATURE;
+        dos.e_lfanew = lfanew;
+        try testing.expectError(error.BufferTooSmall, PEParser.parse(testing.allocator, &buf));
+    }
+}
+
+test "parse: rejects a section count whose header table overflows the buffer" {
+    // NumberOfSections is a raw u16: 65535 claims a table far past the
+    // buffer. Parse must reject on the bound, before allocating for it.
+    var buf: [512]u8 align(8) = undefined;
+    @memset(&buf, 0);
+    const dos: *IMAGE_DOS_HEADER = @ptrCast(@alignCast(&buf));
+    dos.e_magic = IMAGE_DOS_SIGNATURE;
+    dos.e_lfanew = 64;
+    const nt: *IMAGE_NT_HEADERS32 = @ptrCast(@alignCast(buf[64..].ptr));
+    nt.Signature = IMAGE_NT_SIGNATURE;
+    nt.FileHeader.Machine = 0x14c;
+    nt.OptionalHeader.Magic = 0x10b;
+    nt.FileHeader.NumberOfSections = 65535;
+    nt.FileHeader.SizeOfOptionalHeader = @sizeOf(IMAGE_OPTIONAL_HEADER32);
+    try testing.expectError(error.BufferTooSmall, PEParser.parse(testing.allocator, &buf));
+}
+
+test "parse: rejects data one byte short of the NT headers and of the section table" {
+    // Boundary: exactly enough bytes succeeds (above); one short fails.
+    // NT-header boundary.
+    var buf: [64 + @sizeOf(IMAGE_NT_HEADERS32) - 1]u8 align(8) = undefined;
+    @memset(&buf, 0);
+    const dos1: *IMAGE_DOS_HEADER = @ptrCast(@alignCast(&buf));
+    dos1.e_magic = IMAGE_DOS_SIGNATURE;
+    dos1.e_lfanew = 64;
+    try testing.expectError(error.BufferTooSmall, PEParser.parse(testing.allocator, &buf));
+
+    // Section-table boundary: headers fit, the one claimed section does not.
+    var buf2: [64 + @sizeOf(IMAGE_NT_HEADERS32) + @sizeOf(IMAGE_SECTION_HEADER) - 1]u8 align(8) = undefined;
+    @memset(&buf2, 0);
+    const dos2: *IMAGE_DOS_HEADER = @ptrCast(@alignCast(&buf2));
+    dos2.e_magic = IMAGE_DOS_SIGNATURE;
+    dos2.e_lfanew = 64;
+    const nt2: *IMAGE_NT_HEADERS32 = @ptrCast(@alignCast(buf2[64..].ptr));
+    nt2.Signature = IMAGE_NT_SIGNATURE;
+    nt2.FileHeader.Machine = 0x14c;
+    nt2.OptionalHeader.Magic = 0x10b;
+    nt2.FileHeader.NumberOfSections = 1;
+    nt2.FileHeader.SizeOfOptionalHeader = @sizeOf(IMAGE_OPTIONAL_HEADER32);
+    try testing.expectError(error.BufferTooSmall, PEParser.parse(testing.allocator, &buf2));
+    // One more byte (a complete section header) is accepted.
+    var buf3: [64 + @sizeOf(IMAGE_NT_HEADERS32) + @sizeOf(IMAGE_SECTION_HEADER)]u8 align(8) = undefined;
+    @memset(&buf3, 0);
+    const dos3: *IMAGE_DOS_HEADER = @ptrCast(@alignCast(&buf3));
+    dos3.e_magic = IMAGE_DOS_SIGNATURE;
+    dos3.e_lfanew = 64;
+    const nt3: *IMAGE_NT_HEADERS32 = @ptrCast(@alignCast(buf3[64..].ptr));
+    nt3.Signature = IMAGE_NT_SIGNATURE;
+    nt3.FileHeader.Machine = 0x14c;
+    nt3.OptionalHeader.Magic = 0x10b;
+    nt3.FileHeader.NumberOfSections = 1;
+    nt3.FileHeader.SizeOfOptionalHeader = @sizeOf(IMAGE_OPTIONAL_HEADER32);
+    var parser = try PEParser.parse(testing.allocator, &buf3);
     defer parser.deinit(testing.allocator);
     try testing.expectEqual(@as(usize, 1), parser.sections.len);
 }

@@ -1052,7 +1052,11 @@ test "fgetc/fgets read-ahead stays coherent with fread, ftell and fseek" {
     try std.testing.expectEqual(@as(i32, 'b'), fgetc(f));
     try std.testing.expectEqual(@as(i32, 0), fseek(f, 0, 2));
     try std.testing.expectEqual(@as(i32, -1), fgetc(f));
-    try std.testing.expect(feof(f) != 0);
+    // feof/ferror return exactly 1 when set (see their @intFromBool), not
+    // merely "non-zero": a regression returning e.g. the raw flag bits
+    // (0x20 for EOF) still satisfies != 0 yet breaks the guest's == checks.
+    try std.testing.expectEqual(@as(i32, 1), feof(f));
+    try std.testing.expectEqual(@as(i32, 0), ferror(f));
 }
 
 test "fwrite rejects a wrapping size*count instead of writing the wrapped length" {
@@ -1089,5 +1093,11 @@ test "fwrite rejects a wrapping size*count instead of writing the wrapped length
     // Only overflows where usize is 32-bit (the guest target); on a 64-bit
     // host the product fits and the 256MB cap rejects it the same way.
     try std.testing.expectEqual(@as(usize, 0), fwrite(&data, 0x10000, 0x10000, f));
-    try std.testing.expect(ferror(f) != 0);
+    try std.testing.expectEqual(@as(i32, 1), ferror(f));
+    try std.testing.expectEqual(@as(i32, 0), feof(f));
+    // Null-stream guards return the error value, not the flag: pin them so
+    // feof(null)/ferror(null) cannot drift to 0 (a guest would read a bad
+    // stream as clean).
+    try std.testing.expectEqual(@as(i32, 1), feof(null));
+    try std.testing.expectEqual(@as(i32, 1), ferror(null));
 }
