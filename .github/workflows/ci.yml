@@ -162,14 +162,19 @@ jobs:
           path: .apt-debs
           key: apt-debs-${{ runner.os }}-libfltk1.3-dev_${{ steps.apt-debs-version.outputs.fltk }}-shellcheck_${{ steps.apt-debs-version.outputs.shellcheck }}-binutils_${{ steps.apt-debs-version.outputs.binutils }}
       # Same reporting as the build cache: a miss here is the install
-      # steps' apt downloads, and the log should say which happened.
+      # steps' apt downloads, and the log should say which happened. The
+      # outcome also lands in the step summary, so a run page shows a
+      # never-hitting apt cache (restore/upload cost every run) without
+      # scrolling the early log.
       - name: Report apt-debs cache outcome
         run: |
           set -euo pipefail
           if [[ "${{ steps.apt-debs-cache.outputs.cache-hit }}" == "true" ]]; then
             echo "apt-debs cache: exact hit; the pinned .debs are reused"
+            echo "apt-debs cache: exact hit" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "apt-debs cache: miss; the install steps below download the pinned .debs"
+            echo "apt-debs cache: miss; the install steps below download the pinned .debs" >> "$GITHUB_STEP_SUMMARY"
           fi
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:

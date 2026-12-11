@@ -1061,13 +1061,18 @@ if os.path.isdir("zig-out/share/licenses"):
     for dirpath, _dirs, files in os.walk("zig-out/share/licenses"):
         for f in files:
             installed.append(os.path.relpath(os.path.join(dirpath, f), "zig-out"))
+# No license files installed is a failure, not a skipped branch: build.zig
+# installs zig-toml.LICENSE and van.LICENSE (and the own LICENSE) on every
+# target, so an empty directory means the install step did not ship what the
+# inventory claims. Passing here would let a broken install ref read as a
+# full SBOM pass. Fail by name, like the missing-document case above.
 if installed:
     for comp in components:
         for prop in comp.get("properties", []):
             if prop.get("name") == "zine:licenseFile" and prop.get("value") not in installed:
                 fail("licenseFile %r for %s was not installed" % (prop.get("value"), comp.get("name")))
 else:
-    print("check_sbom: no license files under zig-out/share/licenses, so licenseFile installs were not checked")
+    fail("no license files under zig-out/share/licenses, so licenseFile installs were not checked")
 
 if errors:
     for e in errors:
@@ -1099,7 +1104,13 @@ if not comp.get("licenses"):
 print("check_sbom: -Dhost wasmer entry names %s" % expected)
 PYEOF
     else
+        # Not a silent pass: name the skipped branch in the durable step
+        # summary as well as the log, so a run page shows the -Dhost entry
+        # was never checked instead of reading the step as a full pass.
         printf 'check_sbom: skipped: /usr/include/wasmer.h not present, so the -Dhost wasmer entry was not checked\n'
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            printf 'check_sbom: skipped: /usr/include/wasmer.h not present, so the -Dhost wasmer entry was not checked\n' >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+        fi
     fi
     local fltk_header=""
     if [[ -f /usr/include/fltk1.3/FL/Enumerations.H ]]; then
@@ -1130,6 +1141,9 @@ print("check_sbom: -Dfltk fltk entry names %s" % expected)
 PYEOF
     else
         printf 'check_sbom: skipped: no FLTK Enumerations.H under /usr/include, so the -Dfltk entry was not checked\n'
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            printf 'check_sbom: skipped: no FLTK Enumerations.H under /usr/include, so the -Dfltk entry was not checked\n' >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+        fi
     fi
     ((status == 0)) || return 1
 }
@@ -1300,7 +1314,19 @@ reproducible() {
     # build.zig embeds tests/requirements.txt to check the SBOM pins, so the
     # copied tree needs it or the second build fails before comparing bytes.
     mkdir -p "$scratch/tree/tests" && cp -a tests/requirements.txt "$scratch/tree/tests/" || status=1
-    if [[ -d zig-pkg ]]; then cp -a zig-pkg "$scratch/tree/" || status=1; fi
+    # Unreadable/missing key input means no reuse, said out loud: without
+    # zig-pkg the copied tree fetches the pinned TOML over the network, so
+    # name that fetch (and its time) instead of silently changing the second
+    # build's inputs. The comparison still runs; the log now shows why the
+    # second build was cold in a second way too.
+    if [[ -d zig-pkg ]]; then
+        cp -a zig-pkg "$scratch/tree/" || status=1
+    else
+        printf 'reproducible: zig-pkg not present, so the second build fetches the pinned zig-toml dependency over the network\n' >&2
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            printf 'reproducible: zig-pkg not present, so the second build fetches the pinned zig-toml dependency over the network\n' >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+        fi
+    fi
     # C.UTF-8 and C differ in collation and character classification, and the
     # POSIX TZ form is honoured without a tzdata entry, so neither depends on
     # what the host installed. The subshell keeps the variation off the first
