@@ -57,6 +57,7 @@ minor.
 
 #### Fixed
 - The CPU benchmark's A/A noise floor now actually compares (`tests/benchmark.sh`): `aa_within()` concatenated both runs' rates into one awk stream, where the `NR == FNR` first-file idiom kept every record in the first-file branch, so identical runs and runs spread 1000x both read back as "agree within 2x" and a `0` rate (a run that did no counted work) compared as agreement too; the comparison now runs per rate with a zero rate refused as inconclusive, and the `check_bench` gate step proves all three verdicts (agreeing pair accepted, 1000x-spread pair inconclusive, zero-rate pair inconclusive). Both guest benches (`tests/cpubench_int.c`, `tests/cpubench_win32.c`) also no longer fold their dead-code sink into the counted ops: the sink adds up to 255 phantom ops, invisible at native speed but over 10% of the 100 ms interpreter PE's sieve count, so its printed iterations/sec now counts real iterations only.
+- Shipped (non-debug) C++ bridge and `zine-host` compiles now map checkout and toolchain paths out of the bytes they emit (`-ffile-prefix-map`/`-fdebug-prefix-map`/`-fmacro-prefix-map` for both the physical checkout and a symlinked `$PWD` spelling, plus the toolchain lib dir), and the bridge names `-Wdate-time` explicitly so a `__DATE__`/`__TIME__` use fails in the shipped build and the warning-free check alike; the gate preflight now also names `dpkg-query` as a required tool instead of silently taking the version fallback when it is missing.
 - WASM-spawned child PEs and the native interpreter now size their buffer and stack from the PE header with the same overflow-checked arithmetic as the main WASM image (a child spawned with a multi-GB `SizeOfImage` previously truncated and wrapped its combined-buffer size, and the native interpreter had a fixed 1 MB stack regardless of `SizeOfStackReserve`); the guest thunk code area is now derived from the thunk table size (`THUNK_RESERVE_BYTES`) and its allocator refuses to write past the reserved area into the guest heap.
 - ADVAPI32 `CryptAcquireContextA/W`/`CryptGenRandom` are now implemented (emulated CSP) drawing from the one seeded guest stream, so a guest nonce or IV drawn there replays byte-for-byte under `ZINE_SEED` instead of falling through to a success stub that left the buffer untouched; the replay seed banner (`guest seed:` / `virtual clock:`) now logs at WARN so it survives a quiet `ZINE_LOG_LEVEL` on the failing run's own output.
 - The web UI's guest spinbuttons, font lists, and caption button now expose the state they paint: a guest range update moves the spinbutton's `aria-valuemin`/`max` and its keys clamp there (was a fixed 0/100), arrow keys in the file and font listboxes move `aria-selected` with the active descendant (was the old row announced selected), the maximize/restore caption button carries `aria-pressed` and `aria-expanded` beside its label flip, and an unknown font style name announces the restored style in the shared error region instead of silently snapping back (WCAG 4.1.2, 3.3.1, 4.1.3).
@@ -1074,7 +1075,12 @@ default; add `-Doptimize=debug` for a debugging loop. Every build except
 directory and the toolchain's lib path, so the same source would produce a
 different binary on every machine, so `-Doptimize=debug` artifacts are not
 byte-identical across checkouts (Zig 0.17.1 ignores
-`BUILD_PATH_PREFIX_MAP` for DWARF, verified on a cold build). The remaining
+`BUILD_PATH_PREFIX_MAP` for DWARF, verified on a cold build; the build script
+names its own `-ffile-prefix-map`/`-fdebug-prefix-map`/`-fmacro-prefix-map`
+arguments for the C++ bridge and the `zine-host` link instead, mapping both
+the physical checkout and a symlinked `$PWD` spelling plus the toolchain
+lib dir — in shipped modes the bridge's shipped object carries no checkout
+or toolchain path, verified by inspecting its sections). The remaining
 output is path-independent: the `reproducible` gate step builds both native
 executables twice from copies of the tree at different paths, under a
 different locale, timezone and `SOURCE_DATE_EPOCH`, and requires the

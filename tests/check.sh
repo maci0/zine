@@ -34,6 +34,15 @@ export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
 export PYTHONHASHSEED=0
 export PYTHONDONTWRITEBYTECODE=1
 
+# The system `cc` link for zine-host and any other C/C++ TU the gate
+# compiles outside Zig's linker honour BUILD_PATH_PREFIX_MAP for debug and
+# macro paths; Zig itself ignores it for DWARF (see README Build), and the
+# build script names its own -ffile-prefix-map arguments for the units it
+# owns. Exporting the checkout map here keeps a bare `cc` compile inside
+# the gate from embedding the checkout path just because the caller did
+# not set it. A caller-supplied value is kept, like SOURCE_DATE_EPOCH.
+export BUILD_PATH_PREFIX_MAP="${BUILD_PATH_PREFIX_MAP:-$PWD=.}"
+
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Zig resolves packages and compiler-rt out of the global cache by default
@@ -49,7 +58,7 @@ export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$PWD/.zig-cache/global}"
 export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-$PWD/.zig-cache/local}"
 export ZIG_LOCAL_PKG_DIR="${ZIG_LOCAL_PKG_DIR:-$PWD/zig-pkg}";
 
-required=(zig shellcheck node python3 git cmp diff grep sed awk readelf mktemp find sort cp basename timeout head)
+required=(zig shellcheck node python3 git cmp diff grep sed awk readelf mktemp find sort cp basename timeout head dpkg-query)
 missing=()
 for cmd in "${required[@]}"; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
@@ -136,8 +145,11 @@ fi
 # package patch revision is what apt installs). The one declaration is the
 # `version=` line of the pinned install in .github/workflows/ci.yml, read
 # out of it here, so a bump cannot leave the gate checking another version
-# than CI installs. A host without dpkg, or without the packages,
-# reports none and fails here by name rather than as a step traceback.
+# than CI installs. `dpkg-query` is a required tool above, so its absence
+# fails preflight by name; the fallback below still covers a dpkg-query
+# that answers nothing for these packages, and a host whose dpkg database
+# is absent. A host without either reports none and fails here by name
+# rather than as a step traceback.
 pinned_shellcheck=$(sed -n 's/^ *shellcheck_version=\([0-9][^ ]*\).*/\1/p' .github/workflows/ci.yml | head -n 1)
 pinned_binutils=$(sed -n 's/^ *binutils_version=\([0-9][^ ]*\).*/\1/p' .github/workflows/ci.yml | head -n 1)
 if [[ -z "$pinned_shellcheck" || -z "$pinned_binutils" ]]; then
