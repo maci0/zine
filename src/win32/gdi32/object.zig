@@ -289,7 +289,7 @@ pub fn CreateDIBSection(_: usize, pbmi: usize, _: u32, ppvBits: usize, _: usize,
         const total: u128 = @as(u128, row_stride) * height;
         if (total > state.max_dib_bytes) {
             if (trace.enable_tracing) trace.print("GDI32: CreateDIBSection too large ({d} bytes)\n", .{total});
-            @as(*usize, @ptrFromInt(ppvBits)).* = 0;
+            trace.writeGuestPtr(ppvBits, 0);
             return 0; // GDI_ERROR
         }
         h = @intCast(height);
@@ -304,16 +304,16 @@ pub fn CreateDIBSection(_: usize, pbmi: usize, _: u32, ppvBits: usize, _: usize,
     if (ppvBits != 0) {
         // Allocate the pixel buffer the app will render into
         const buf = std.heap.page_allocator.alloc(u8, buf_size) catch {
-            @as(*usize, @ptrFromInt(ppvBits)).* = 0;
+            trace.writeGuestPtr(ppvBits, 0);
             return 0; // GDI_ERROR
         };
         @memset(buf, 0);
-        @as(*usize, @ptrFromInt(ppvBits)).* = @intFromPtr(buf.ptr);
+        trace.writeGuestPtr(ppvBits, @intFromPtr(buf.ptr));
         // Register so BitBlt can find the pixel data via DC → bitmap lookup.
         // A full table must not strand the allocation: report failure and free.
         if (!state.registerDib(handle, @intFromPtr(buf.ptr), w, h, bitcount, buf_size, true)) {
             std.heap.page_allocator.free(buf);
-            @as(*usize, @ptrFromInt(ppvBits)).* = 0;
+            trace.writeGuestPtr(ppvBits, 0);
             return 0;
         }
     }

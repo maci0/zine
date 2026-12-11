@@ -219,10 +219,13 @@ pub fn FormatMessageA(dwFlags: u32, lpSource: ?*anyopaque, dwMessageId: u32, dwL
     if (trace.enable_tracing) {
         trace.print("KERNEL32: FormatMessageA(id={d}, flags={x})\n", .{ dwMessageId, dwFlags });
         if (Arguments != null) {
-            const args = @as([*]usize, @ptrCast(@alignCast(Arguments.?)));
+            // Guest varargs are DWORD_PTR-sized for a 32-bit guest: 4-byte
+            // slots whatever the host word size. Reading them as `usize`
+            // on a 64-bit host walked off-stride from the second argument.
+            const args = @as([*]align(1) const u32, @ptrCast(Arguments.?));
             const arg1 = args[0];
             if (arg1 != 0 and arg1 > 0x10000) {
-                const wc_str = trace.c_span(@intFromPtr(@as([*:0]const u16, @ptrFromInt(arg1))));
+                const wc_str = trace.c_span(arg1);
                 var buf: [1024]u8 = undefined;
                 const copy_len = @min(wc_str.len, 1023);
                 for (wc_str[0..copy_len], 0..) |c, i| {

@@ -112,8 +112,8 @@ pub fn GetLengthSid(s: [*]const u8) callconv(w32cc.WINAPI) u32 {
 pub fn GetSecurityDescriptorOwner(pSD: usize, pOwner: usize, lpbOwnerDefaulted: usize) callconv(w32cc.WINAPI) i32 {
     _ = pSD;
     // Set owner to NULL (no owner set)
-    if (pOwner != 0) @as(*usize, @ptrFromInt(pOwner)).* = 0;
-    if (lpbOwnerDefaulted != 0) @as(*i32, @ptrFromInt(lpbOwnerDefaulted)).* = 0;
+    if (pOwner != 0) trace.writeGuestPtr(pOwner, 0);
+    if (lpbOwnerDefaulted != 0) trace.writeGuestPtr(lpbOwnerDefaulted, 0);
     if (trace.enable_tracing) trace.print("ADVAPI32: GetSecurityDescriptorOwner -> TRUE (no owner)\n", .{});
     return 1; // TRUE
 }
@@ -213,7 +213,7 @@ pub fn stub_AllocateAndInitializeSid(
         @as(*align(1) u32, @ptrCast(sid_storage[off..].ptr)).* = subs[i];
     }
     if (pSid != 0) {
-        @as(*usize, @ptrFromInt(pSid)).* = @intFromPtr(&sid_storage);
+        trace.writeGuestPtr(pSid, @intFromPtr(&sid_storage));
     }
     return 1; // TRUE
 }
