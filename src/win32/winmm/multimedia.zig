@@ -173,7 +173,21 @@ fn mmTimerThread(ctx: MmTimerCtx) void {
         // fixes the number of callbacks a replay produces.
         const first = mmTimerSnapshot(idx, ctx.generation);
         if (!first.active or !first.generation_matches) break;
-        @import("../../runtime.zig").pauseOrAdvance(first.delay_ns);
+        // Sleep in chunks, re-checking the slot between them: a killed or
+        // reissued timer's thread must exit promptly instead of pinning its
+        // stack for the full delay (one stack per arm/kill cycle at the
+        // guest's arming rate). Total virtual-clock charge is unchanged, so
+        // replay counts stay fixed.
+        var remaining_ns = first.delay_ns;
+        while (remaining_ns > 0) {
+            const chunk_ns = @min(remaining_ns, 10 * std.time.ns_per_ms);
+            @import("../../runtime.zig").pauseOrAdvance(chunk_ns);
+            remaining_ns -= chunk_ns;
+            if (remaining_ns > 0) {
+                const mid = mmTimerSnapshot(idx, ctx.generation);
+                if (!mid.active or !mid.generation_matches) break;
+            }
+        }
 
         // Re-read after the sleep: the timer may have been killed, or the slot
         // reissued to a new timer, while this thread waited.
