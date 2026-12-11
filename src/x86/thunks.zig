@@ -340,7 +340,7 @@ fn dispatchNativeThunk(cpu: *Cpu) void {
     // as "fatal error C1076/C1063: compiler heap exhausted".
     if (std.mem.eql(u8, entry.name, "_ftol")) {
         const fval = cpu.fpu.pop();
-        const ival = @import("fpu.zig").safeFloatToInt(i64, fval);
+        const ival = @import("fpu.zig").ftolFromControlWord(cpu.fpu.control_word, fval);
         const uval = @as(u64, @bitCast(ival));
         cpu.eax = @truncate(uval);
         cpu.edx = @truncate(uval >> 32);
@@ -773,9 +773,13 @@ test "thunks: _ftol returns EDX:EAX and preserves the caller stack" {
     reset();
     defer reset();
     const id = registerNativeThunk("_ftol", @intFromPtr(&testHandler), 0, .cdecl);
+    // control_word 0x0B7F below is RC=up (0b10): positive fractions round
+    // away from zero, negatives toward +inf. 4294967297.75 -> ...298 and
+    // -1.75 -> -1; truncating either loses the RC the guest selected.
     const cases = [_]struct { value: f64, expected: i64 }{
-        .{ .value = 4294967297.75, .expected = 4294967297 },
+        .{ .value = 4294967297.75, .expected = 4294967298 },
         .{ .value = -1.75, .expected = -1 },
+        .{ .value = 3.5, .expected = 4 },
         .{ .value = std.math.nan(f64), .expected = std.math.minInt(i64) },
         .{ .value = 9223372036854775808.0, .expected = std.math.minInt(i64) },
     };

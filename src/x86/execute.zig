@@ -365,7 +365,7 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     // via the handoff leaf, as with _EH_prolog above.
     if (handoff.ftol_addr != 0 and target_addr == handoff.ftol_addr) {
         const fval = cpu.fpu.pop();
-        const ival = fpu.safeFloatToInt(i64, fval);
+        const ival = fpu.ftolFromControlWord(cpu.fpu.control_word, fval);
         const uval = @as(u64, @bitCast(ival));
         cpu.eax = @truncate(uval);
         cpu.edx = @truncate(uval >> 32);
