@@ -106,6 +106,7 @@ comptime {
     // otherwise the suite passes with those tests silently gone (the
     // AGENTS.md rule for files with test blocks).
     _ = @import("gui/renderer.zig");
+    _ = @import("gui/desktop_icons.zig");
     _ = @import("jit/translate.zig");
     _ = @import("platform/native.zig");
     _ = @import("win32/gdi32/font5x7.zig");

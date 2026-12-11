@@ -871,8 +871,12 @@ function renderStartMenu() {
     if (listingPending) {
         van.add(startMenu, div({class: 'popup-item disabled', role: 'menuitem', 'aria-disabled': 'true'}, 'Please wait…'));
     } else if (programs.length === 0) {
-        van.add(startMenu, div({class: 'popup-item disabled', role: 'menuitem', 'aria-disabled': 'true'},
-            'No programs on the Desktop'));
+        // Name the next step, not only the empty state: the listing is the
+        // host's drive_c/Desktop, so the fix happens there, then a reload
+        // re-reads it. The wrap keeps the note inside a phone-width menu.
+        van.add(startMenu, div({class: 'popup-item disabled', role: 'menuitem', 'aria-disabled': 'true',
+            style: 'white-space:normal; max-width:230px;'},
+            'No programs on the Desktop. Add .exe, .com, .bat or .cmd files to drive_c/Desktop/ on the host, then reload.'));
     } else {
         programs.forEach(p => {
             van.add(startMenu, div({class: 'popup-item', role: 'menuitem', tabindex: '-1', dir: 'auto', onclick: () => {

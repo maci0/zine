@@ -200,7 +200,8 @@
             assert(listed.includes('Sol.exe') && !listed.includes('notes.txt'),
                 'Start must list the launchable programs only, got ' + listed);
             receive({type: 'desktop_icons', items: []});
-            assert(openStart() === 'No programs on the Desktop|Cancel', 'An empty Desktop must say so, got ' + openStart());
+            assert(openStart().startsWith('No programs on the Desktop.') && openStart().endsWith('|Cancel'),
+                'An empty Desktop must say so and name the next step, got ' + openStart());
             // A Start menu already open when the listing lands must gain the
             // programs without the user closing and reopening it.
             socket.onopen();
