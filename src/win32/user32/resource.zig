@@ -356,17 +356,42 @@ fn loadBitmapFromPE(hInst: usize, lpBitmapName: usize) usize {
         if (lpBitmapName <= 0xFFFF) {
             // RT_BITMAP is 2
             if (m.getResource(2, @as(u32, @intCast(lpBitmapName)))) |bmp_data| {
+                // The header is PE-file data and bmp_data may be shorter
+                // than a BITMAPINFOHEADER; refuse before reading it, and
+                // before sizing an allocation from its dimensions.
+                if (bmp_data.len < @sizeOf(w32.BITMAPINFOHEADER)) return 0;
                 const hdr = @as(*const w32.BITMAPINFOHEADER, @ptrCast(@alignCast(bmp_data.ptr)));
-                const w: u32 = @intCast(if (hdr.biWidth < 0) -hdr.biWidth else hdr.biWidth);
-                const h: u32 = @intCast(if (hdr.biHeight < 0) -hdr.biHeight else hdr.biHeight);
+                // i64 abs: -INT32_MIN has no i32 counterpart.
+                const w64: u64 = @intCast(@abs(@as(i64, hdr.biWidth)));
+                const h64: u64 = @intCast(@abs(@as(i64, hdr.biHeight)));
                 const bitcount = hdr.biBitCount;
 
-                const bytes = w * h * 4;
+                // u64 product checked against the same cap the GDI bitmap
+                // constructors enforce, before allocating: in u32,
+                // 32768*32768*4 overflowed (panic in debug, a wrapped
+                // 0-byte buffer blitted at full width in release).
+                const gdi32_pre = @import("../gdi32.zig");
+                const total: u64 = w64 * h64 * 4;
+                if (total > gdi32_pre.max_dib_bytes) {
+                    if (trace.enable_tracing) trace.print("USER32: LoadBitmap refused {d}x{d} ({d} bytes, past max_dib_bytes)\n", .{ w64, h64, total });
+                    return 0;
+                }
+                const w: u32 = @intCast(w64);
+                const h: u32 = @intCast(h64);
+                const bytes: usize = @intCast(total);
                 const buf = std.heap.page_allocator.alloc(u8, bytes) catch return 0;
                 @memset(buf, 0);
 
                 const palette_num_colors: u32 = if (hdr.biClrUsed > 0) hdr.biClrUsed else if (bitcount <= 8) @as(u32, 1) << @as(u5, @intCast(bitcount)) else 0;
-                const bits_offset = hdr.biSize + palette_num_colors * 4;
+                // biSize and the palette count are PE-supplied: the pixel
+                // array must start inside the resource bytes, or a forged
+                // header points the blit's source past the mapping.
+                const bits_offset64: u64 = @as(u64, hdr.biSize) + @as(u64, palette_num_colors) * 4;
+                if (bits_offset64 > bmp_data.len) {
+                    std.heap.page_allocator.free(buf);
+                    return 0;
+                }
+                const bits_offset: usize = @intCast(bits_offset64);
                 const lpvBits = @intFromPtr(bmp_data.ptr) + bits_offset;
                 const lpbmi = @intFromPtr(bmp_data.ptr);
 
@@ -501,4 +526,127 @@ test "the main module's handle resolves even when it is not the host mapping" {
 
     try testing.expectEqual(@as([*]const u8, &image), imageForHandle(0x400000).?.ptr);
     try testing.expect(imageForHandle(0x400001) == null);
+}
+
+test "LoadBitmapA refuses an RT_BITMAP whose header claims past max_dib_bytes" {
+    // The RT_BITMAP header is PE-file data: biWidth/biHeight are not bounded
+    // by the resource size. Sizing the pixel allocation from them unchecked
+    // (in u32, where 32768*32768*4 wraps to 0) handed blitDIBToBufferAt a
+    // 32768-wide destination over a 0-byte buffer. The GDI siblings check
+    // max_dib_bytes in u64 before allocating; LoadBitmap must refuse alike.
+    const Module = @import("../../loader/module.zig").Module;
+    const testing = std.testing;
+
+    const saved_handle = kernel32.main_module_handle;
+    const saved_module = kernel32.main_module;
+    const saved_env = kernel32.global_env;
+    defer {
+        kernel32.main_module_handle = saved_handle;
+        kernel32.main_module = saved_module;
+        kernel32.global_env = saved_env;
+    }
+    kernel32.global_env = null;
+
+    // Minimal image: NT headers point the resource dir at 0x100; the tree
+    // resolves RT_BITMAP(2) id 1 to a 40-byte BITMAPINFOHEADER at 0x300
+    // claiming 32768x32768 32bpp (4 GiB at 4 bytes/pixel, past the cap).
+    var image: [4096]u8 align(4096) = @splat(0);
+    std.mem.writeInt(u32, image[60..][0..4], 64, .little);
+    std.mem.writeInt(u32, image[64..][0..4], pe.IMAGE_NT_SIGNATURE, .little);
+    std.mem.writeInt(u16, image[68..][0..2], 0x14c, .little);
+    const opt_off: usize = 64 + 4 + 20;
+    std.mem.writeInt(u32, image[opt_off + 96 + 2 * 8 ..][0..4], 0x100, .little);
+    std.mem.writeInt(u16, image[0x100 + 14 ..][0..2], 1, .little);
+    std.mem.writeInt(u32, image[0x100 + 16 ..][0..4], 2, .little);
+    std.mem.writeInt(u32, image[0x100 + 20 ..][0..4], 0x80000080, .little);
+    std.mem.writeInt(u16, image[0x180 + 14 ..][0..2], 1, .little);
+    std.mem.writeInt(u32, image[0x180 + 16 ..][0..4], 1, .little);
+    std.mem.writeInt(u32, image[0x180 + 20 ..][0..4], 0x800000C0, .little);
+    std.mem.writeInt(u16, image[0x1C0 + 14 ..][0..2], 1, .little);
+    std.mem.writeInt(u32, image[0x1C0 + 16 ..][0..4], 0x409, .little);
+    std.mem.writeInt(u32, image[0x1C0 + 20 ..][0..4], 0x100, .little);
+    std.mem.writeInt(u32, image[0x200..][0..4], 0x300, .little);
+    std.mem.writeInt(u32, image[0x204..][0..4], 40, .little);
+    std.mem.writeInt(u32, image[0x300..][0..4], 40, .little);
+    std.mem.writeInt(u32, image[0x304..][0..4], 32768, .little);
+    std.mem.writeInt(u32, image[0x308..][0..4], 32768, .little);
+    std.mem.writeInt(u16, image[0x30C..][0..2], 1, .little);
+    std.mem.writeInt(u16, image[0x30E..][0..2], 32, .little);
+
+    var stand_in: Module = undefined;
+    stand_in.mapped_memory = &image;
+    stand_in.parser.data = &image;
+    stand_in.parser.nt_headers_offset = 64;
+    stand_in.parser.sections = &.{};
+    kernel32.main_module = &stand_in;
+    kernel32.main_module_handle = 0x400000;
+
+    try testing.expectEqual(@as(usize, 0xB17B0001), LoadBitmapA(0, 1));
+}
+
+test "LoadBitmapA loads a small valid RT_BITMAP and refuses a short one" {
+    // Pin the happy path beside the oversized refusal: a 2x1 32bpp bitmap
+    // loads as a registered DIB (not the dummy handle), and a resource
+    // shorter than a BITMAPINFOHEADER refuses instead of reading past it.
+    const Module = @import("../../loader/module.zig").Module;
+    const gdi32 = @import("../gdi32.zig");
+    const object = @import("../gdi32/object.zig");
+    const testing = std.testing;
+
+    const saved_handle = kernel32.main_module_handle;
+    const saved_module = kernel32.main_module;
+    const saved_env = kernel32.global_env;
+    const saved_objects = gdi32.gdi_objects;
+    const saved_count = gdi32.gdi_object_count;
+    defer {
+        kernel32.main_module_handle = saved_handle;
+        kernel32.main_module = saved_module;
+        kernel32.global_env = saved_env;
+        gdi32.gdi_objects = saved_objects;
+        gdi32.gdi_object_count = saved_count;
+    }
+    kernel32.global_env = null;
+    gdi32.gdi_object_count = 0;
+
+    var image: [4096]u8 align(4096) = @splat(0);
+    std.mem.writeInt(u32, image[60..][0..4], 64, .little);
+    std.mem.writeInt(u32, image[64..][0..4], pe.IMAGE_NT_SIGNATURE, .little);
+    std.mem.writeInt(u16, image[68..][0..2], 0x14c, .little);
+    const opt_off: usize = 64 + 4 + 20;
+    std.mem.writeInt(u32, image[opt_off + 96 + 2 * 8 ..][0..4], 0x100, .little);
+    std.mem.writeInt(u16, image[0x100 + 14 ..][0..2], 1, .little);
+    std.mem.writeInt(u32, image[0x100 + 16 ..][0..4], 2, .little);
+    std.mem.writeInt(u32, image[0x100 + 20 ..][0..4], 0x80000080, .little);
+    std.mem.writeInt(u16, image[0x180 + 14 ..][0..2], 1, .little);
+    std.mem.writeInt(u32, image[0x180 + 16 ..][0..4], 1, .little);
+    std.mem.writeInt(u32, image[0x180 + 20 ..][0..4], 0x800000C0, .little);
+    std.mem.writeInt(u16, image[0x1C0 + 14 ..][0..2], 1, .little);
+    std.mem.writeInt(u32, image[0x1C0 + 16 ..][0..4], 0x409, .little);
+    std.mem.writeInt(u32, image[0x1C0 + 20 ..][0..4], 0x100, .little);
+    std.mem.writeInt(u32, image[0x200..][0..4], 0x300, .little);
+    std.mem.writeInt(u32, image[0x300..][0..4], 40, .little);
+    std.mem.writeInt(u32, image[0x304..][0..4], 2, .little);
+    std.mem.writeInt(u32, image[0x308..][0..4], 1, .little);
+    std.mem.writeInt(u16, image[0x30C..][0..2], 1, .little);
+    std.mem.writeInt(u16, image[0x30E..][0..2], 32, .little);
+    const px = [_]u8{ 1, 2, 3, 255, 4, 5, 6, 255 };
+    @memcpy(image[0x300 + 40 ..][0..8], &px);
+
+    var stand_in: Module = undefined;
+    stand_in.mapped_memory = &image;
+    stand_in.parser.data = &image;
+    stand_in.parser.nt_headers_offset = 64;
+    stand_in.parser.sections = &.{};
+    kernel32.main_module = &stand_in;
+    kernel32.main_module_handle = 0x400000;
+
+    std.mem.writeInt(u32, image[0x204..][0..4], 48, .little);
+    const h = LoadBitmapA(0, 1);
+    try testing.expect(h != 0 and h != 0xB17B0001);
+    _ = object.stub_DeleteObject(h);
+
+    const before = gdi32.gdi_object_count;
+    std.mem.writeInt(u32, image[0x204..][0..4], 4, .little);
+    try testing.expectEqual(@as(usize, 0xB17B0001), LoadBitmapA(0, 1));
+    try testing.expectEqual(before, gdi32.gdi_object_count);
 }
