@@ -1,4 +1,9 @@
-# Zine
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+    <img src="docs/logo-light.svg" alt="Zine" width="300">
+  </picture>
+</h1>
 
 A Win32 PE interpreter that runs 32-bit Windows executables on Linux and in the browser. Software x86 CPU, PE loader, Win32 API compatibility layer, and GUI backends (native FLTK, and a web UI served by the
 native process). Targets Win98/Win2K era applications and games.
