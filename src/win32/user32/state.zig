@@ -151,6 +151,13 @@ pub const WindowInfo = struct {
     style: i32 = 0,
     exstyle: i32 = 0,
     parent: usize = 0,
+    // Per-window class-long storage for GetClassLong/SetClassLong:
+    // the values SetClassLong stored for this hwnd, keyed below by the
+    // GCL_ index. A fixed slot array (not a map) keeps lookups lock-only
+    // and bounded; an index outside [-32, 32) is not storable and
+    // SetClassLong reports failure for it instead of silently dropping.
+    class_longs: [64]u32 = @splat(0),
+    class_longs_set: [64]bool = @splat(false),
 };
 pub var window_info_table: [MAX_WINDOWS]WindowInfo = @as([MAX_WINDOWS]WindowInfo, @splat(.{}));
 pub var window_info_count: usize = 0;
@@ -431,6 +438,37 @@ pub fn getGlobalHwnd() usize {
 pub fn setGlobalHwnd(v: usize) void {
     global_hwnd.store(v, .release);
 }
+/// Class-long helpers for GetClassLong/SetClassLong (class.zig).
+/// Index mapping: GCL_* offsets are negative; slot = index + 32, so the
+/// storable range is [-32, 32). Returns null outside that range.
+pub fn classLongSlot(nIndex: i32) ?usize {
+    if (nIndex < -32 or nIndex >= 32) return null;
+    return @intCast(nIndex + 32);
+}
+
+pub fn getClassLong(hwnd: usize, nIndex: i32) ?u32 {
+    const slot = classLongSlot(nIndex) orelse return null;
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    const info = findWindowInfoLocked(hwnd) orelse return null;
+    if (!info.class_longs_set[slot]) return null;
+    return info.class_longs[slot];
+}
+
+/// Stores `value` for (hwnd, nIndex) and returns the previous value
+/// (0 when none was stored). Allocates the window-info entry when the
+/// hwnd has none yet, matching updateWindowInfo's contract.
+pub fn setClassLong(hwnd: usize, nIndex: i32, value: u32) ?u32 {
+    const slot = classLongSlot(nIndex) orelse return null;
+    window_info_mutex.lock();
+    defer window_info_mutex.unlock();
+    const info = getWindowInfoLocked(hwnd) orelse return null;
+    const prev: u32 = if (info.class_longs_set[slot]) info.class_longs[slot] else 0;
+    info.class_longs[slot] = value;
+    info.class_longs_set[slot] = true;
+    return prev;
+}
+
 pub fn getWndclassBgBrush() u32 {
     return wndclass_bg_brush.load(.acquire);
 }

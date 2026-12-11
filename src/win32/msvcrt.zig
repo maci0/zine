@@ -225,7 +225,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "remove", file.unlink);
     try environment.addBuiltinExportComptime(m, "rename", file.rename);
     try environment.addBuiltinExportComptime(m, "_searchenv", path.searchenv);
-    try environment.addBuiltinExportComptime(m, "_setmode", io.stub_setmode);
+    try environment.addBuiltinExportComptime(m, "_setmode", io.setmode);
 
     // Stdio forward to io.zig
     try environment.addBuiltinExportComptime(m, "fopen", io.fopen);
@@ -372,9 +372,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "__unDName", misc.stub_ignore_ptr);
     try environment.addBuiltinExportComptime(m, "_atoldbl", misc.stub_ignore_i32);
     try environment.addBuiltinExportComptime(m, "_adj_fdiv_r", misc.stub_ignore_i32);
-    try environment.addBuiltinExportComptime(m, "_findfirst", file.stub_findfirst);
-    try environment.addBuiltinExportComptime(m, "_findnext", file.stub_findnext);
-    try environment.addBuiltinExportComptime(m, "_findclose", misc.stub_ignore_i32);
+    try environment.addBuiltinExportComptime(m, "_findfirst", file.findfirst);
+    try environment.addBuiltinExportComptime(m, "_findnext", file.findnext);
+    try environment.addBuiltinExportComptime(m, "_findclose", file.findclose);
     try environment.addBuiltinExportComptime(m, "__p___wargv", misc.stub_ignore_ptr);
     try environment.addBuiltinExportComptime(m, "__p__wpgmptr", misc.stub_ignore_ptr);
 

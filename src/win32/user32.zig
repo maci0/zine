@@ -170,7 +170,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SetKeyboardState", input.SetKeyboardState);
     try environment.addBuiltinExportComptime(m, "ToAsciiEx", input.stub_ToAsciiEx);
     try environment.addBuiltinExportComptime(m, "FlashWindow", display.stub_FlashWindow);
-    try environment.addBuiltinExportComptime(m, "SetClassLongA", class.stub_SetClassLongA);
+    try environment.addBuiltinExportComptime(m, "SetClassLongA", class.SetClassLongA);
     try environment.addBuiltinExportComptime(m, "GetClassNameA", class.GetClassNameA);
     try environment.addBuiltinExportComptime(m, "GetClassLongA", class.GetClassLongA);
     try environment.addBuiltinExportComptime(m, "GetUserObjectSecurity", stub_ret0_5);
@@ -368,7 +368,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "OpenInputDesktop", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "WindowFromPoint", window.WindowFromPoint);
     try environment.addBuiltinExportComptime(m, "GetCaretPos", stub_ret0_1);
-    try environment.addBuiltinExportComptime(m, "SetClassLongW", class.stub_SetClassLongA);
+    try environment.addBuiltinExportComptime(m, "SetClassLongW", class.SetClassLongA);
     try environment.addBuiltinExportComptime(m, "EnableScrollBar", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "wvsprintfW", format.wvsprintfW);
     try environment.addBuiltinExportComptime(m, "RegisterDeviceNotificationW", stub_ret0_3);
@@ -387,7 +387,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetGuiResources", stub_ret0_2);
     try environment.addBuiltinExportComptime(m, "SetMenuDefaultItem", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "EnumWindowStationsW", stub_ret0_2);
-    try environment.addBuiltinExportComptime(m, "GetClassLongW", stub_ret0_2);
+    try environment.addBuiltinExportComptime(m, "GetClassLongW", class.GetClassLongA);
     try environment.addBuiltinExportComptime(m, "IsHungAppWindow", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "EnumDesktopsW", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "CloseWindowStation", stub_ret0_1);

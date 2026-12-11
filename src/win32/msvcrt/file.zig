@@ -328,21 +328,95 @@ pub fn fstat(fd: i32, stat_out: [*]u8) callconv(.c) i32 {
     return -1;
 }
 
+/// Win32 `WIN32_FIND_DATAA` (320 bytes) translated into the MSVCRT
+/// `_finddata_t` the guest reads: unsigned attributes, three `__time64_t`
+/// stamps (seconds since the Unix epoch), 64-bit size, name.
+const CRT_FIND_DATA = extern struct {
+    attrib: u32 = 0,
+    time_create: i64 = 0,
+    time_access: i64 = 0,
+    time_write: i64 = 0,
+    size: u64 = 0,
+    name: [260]u8 = @as([260]u8, @splat(0)),
+};
+
+fn fileTimeToUnixSeconds(ft: @import("../constants.zig").FILETIME) i64 {
+    const ticks: u64 = (@as(u64, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+    const epoch_diff: u64 = 11644473600; // seconds between 1601 and 1970
+    if (ticks < epoch_diff * 10_000_000) return 0;
+    return @intCast((ticks - epoch_diff * 10_000_000) / 10_000_000);
+}
+
+fn stampCrtFindData(out: *align(1) CRT_FIND_DATA, fd: *align(1) @import("../constants.zig").WIN32_FIND_DATAA) void {
+    out.* = .{};
+    out.attrib = fd.dwFileAttributes;
+    out.time_create = fileTimeToUnixSeconds(fd.ftCreationTime);
+    out.time_access = fileTimeToUnixSeconds(fd.ftLastAccessTime);
+    out.time_write = fileTimeToUnixSeconds(fd.ftLastWriteTime);
+    out.size = (@as(u64, fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+    @memcpy(&out.name, &fd.cFileName);
+}
+
 /// Finds the first instance of a filename that matches the file specified in the argument.
-/// Implementation status: Stub
-pub fn stub_findfirst(path_ptr: usize, find_data: usize) callconv(.c) isize {
-    _ = path_ptr;
-    _ = find_data;
-    if (trace.enable_tracing) trace.print("MSVCRT: _findfirst returning -1\n", .{});
-    return -1;
+/// Implementation status: Partially implemented (delegates to FindFirstFileA)
+pub fn findfirst(path_ptr: usize, find_data_ptr: usize) callconv(.c) isize {
+    const state = @import("state.zig");
+    if (path_ptr == 0 or find_data_ptr == 0) {
+        state.setErrno(22); // EINVAL
+        return -1;
+    }
+    const pattern = trace.c_span(path_ptr);
+    if (pattern.len == 0) {
+        state.setErrno(22); // EINVAL
+        return -1;
+    }
+    const kernel32_file = @import("../kernel32/file.zig");
+    const w32 = @import("../constants.zig");
+    var fd: w32.WIN32_FIND_DATAA = .{};
+    const handle = kernel32_file.FindFirstFileA(path_ptr, &fd);
+    if (handle == w32.INVALID_HANDLE_VALUE) {
+        // Invalid parameter (bad pattern) vs no match: errno ENOENT covers
+        // the missing-file case guests branch on; a null pattern was
+        // already handled above.
+        state.setErrno(2); // ENOENT
+        if (trace.enable_tracing) trace.print("MSVCRT: _findfirst('{s}') -> -1 (ENOENT)\n", .{pattern});
+        return -1;
+    }
+    stampCrtFindData(@as(*align(1) CRT_FIND_DATA, @ptrFromInt(trace.addr(find_data_ptr))), &fd);
+    if (trace.enable_tracing) trace.print("MSVCRT: _findfirst('{s}') -> handle {d}\n", .{ pattern, handle });
+    return @intCast(handle);
 }
 
 /// Finds the next name, if any, that matches the argument specified in a previous call to _findfirst.
-/// Implementation status: Stub
-pub fn stub_findnext(handle: isize, find_data: usize) callconv(.c) i32 {
-    _ = handle;
-    _ = find_data;
-    return -1;
+/// Implementation status: Partially implemented (delegates to FindNextFileA)
+pub fn findnext(handle: isize, find_data_ptr: usize) callconv(.c) i32 {
+    const state = @import("state.zig");
+    if (handle < 0 or find_data_ptr == 0) {
+        state.setErrno(22); // EINVAL
+        return -1;
+    }
+    const kernel32_file = @import("../kernel32/file.zig");
+    const w32 = @import("../constants.zig");
+    var fd: w32.WIN32_FIND_DATAA = .{};
+    if (kernel32_file.FindNextFileA(@intCast(handle), &fd) == 0) {
+        state.setErrno(2); // ENOENT: search exhausted (MSVCRT sets ENOENT)
+        if (trace.enable_tracing) trace.print("MSVCRT: _findnext(handle={d}) -> -1 (exhausted)\n", .{handle});
+        return -1;
+    }
+    stampCrtFindData(@as(*align(1) CRT_FIND_DATA, @ptrFromInt(trace.addr(find_data_ptr))), &fd);
+    return 0;
+}
+
+/// Releases a `_findfirst` search handle (`_findclose`).
+/// Implementation status: Partially implemented (delegates to FindClose)
+pub fn findclose(handle: isize) callconv(.c) i32 {
+    if (handle < 0) return -1;
+    const kernel32_file = @import("../kernel32/file.zig");
+    if (kernel32_file.FindClose(@intCast(handle)) == 0) {
+        @import("state.zig").setErrno(9); // EBADF
+        return -1;
+    }
+    return 0;
 }
 
 /// Retrieves the operating-system file handle that is associated with the specified file descriptor.
@@ -405,6 +479,7 @@ test "_sopen _O_CREAT|_O_EXCL refuses a rerun and preserves the first file" {
         path_utils.current_directory = saved_dir;
         path_utils.current_directory_len = saved_len;
     }
+
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -423,4 +498,59 @@ test "_sopen _O_CREAT|_O_EXCL refuses a rerun and preserves the first file" {
     const got = try tmp.dir.readFileAlloc(runtime.io(), "guard.bin", std.testing.allocator, .limited(1024));
     defer std.testing.allocator.free(got);
     try std.testing.expectEqualStrings("first", got);
+}
+
+test "_findfirst enumerates matches in sorted order and _findclose releases" {
+    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    const path_utils = @import("../../path_utils.zig");
+    const saved_dir = path_utils.current_directory;
+    const saved_len = path_utils.current_directory_len;
+    defer {
+        path_utils.current_directory = saved_dir;
+        path_utils.current_directory_len = saved_len;
+    }
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
+    path_utils.setCurrentDirectory(dir_buf[0..dir_len]);
+
+    const ext = "." ++ "dat";
+    for ([_][]const u8{ "zeta", "alpha", "mu" }) |stem| {
+        var name_buf: [64]u8 = undefined;
+        const nm = std.fmt.bufPrint(&name_buf, "{s}{s}", .{ stem, ext }) catch unreachable;
+        try tmp.dir.writeFile(runtime.io(), .{ .sub_path = nm, .data = "xyz" });
+    }
+
+    var out: CRT_FIND_DATA = undefined;
+    const out_ptr = @intFromPtr(&out);
+    var pat_buf: [16]u8 = undefined;
+    pat_buf[0] = '*';
+    @memcpy(pat_buf[1..5], ext);
+    pat_buf[5] = 0;
+
+    const handle = findfirst(@intFromPtr(&pat_buf), out_ptr);
+    try std.testing.expect(handle >= 0);
+    defer _ = findclose(handle);
+    try std.testing.expectEqualStrings("alpha" ++ ext, std.mem.sliceTo(&out.name, 0));
+    try std.testing.expectEqual(@as(u64, 3), out.size);
+    try std.testing.expect(out.time_write > 0);
+
+    try std.testing.expectEqual(@as(i32, 0), findnext(handle, out_ptr));
+    try std.testing.expectEqualStrings("mu" ++ ext, std.mem.sliceTo(&out.name, 0));
+    try std.testing.expectEqual(@as(i32, 0), findnext(handle, out_ptr));
+    try std.testing.expectEqualStrings("zeta" ++ ext, std.mem.sliceTo(&out.name, 0));
+    try std.testing.expectEqual(@as(i32, -1), findnext(handle, out_ptr));
+    try std.testing.expectEqual(@as(i32, 2), @import("state.zig").getErrno());
+
+    var none_buf: [16]u8 = undefined;
+    none_buf[0] = '*';
+    @memcpy(none_buf[1..6], ".nope");
+    none_buf[6] = 0;
+    const none_handle = findfirst(@intFromPtr(&none_buf), out_ptr);
+    try std.testing.expectEqual(@as(isize, -1), none_handle);
+    try std.testing.expectEqual(@as(i32, 2), @import("state.zig").getErrno());
+
+    try std.testing.expectEqual(@as(i32, 0), findclose(handle));
 }
