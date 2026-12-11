@@ -737,8 +737,14 @@ fn applyBinOp(comptime T: type, a: T, b: T, op: BinOp) T {
         .sub => a - b,
         .mul => a * b,
         .div => a / b,
-        .min => @min(a, b),
-        .max => @max(a, b),
+        // MINPS/MAXPS (and PD twins) return the SECOND operand when either
+        // is NaN or they compare equal: MIN is `(a < b) ? a : b`, MAX is
+        // `(a > b) ? a : b`. Either form yields b whenever the comparison
+        // is false, which covers NaN in either slot and the equal case,
+        // so a NaN source propagates instead of being silently dropped.
+        // Zig's @min/@max return the non-NaN operand either way.
+        .min => if (a < b) a else b,
+        .max => if (a > b) a else b,
     };
 }
 
@@ -1252,6 +1258,29 @@ test "applyBinOp: division by zero follows IEEE, not zero" {
     try testing.expectEqual(-std.math.inf(f64), applyBinOp(f64, -5.0, 0.0, .div));
     try testing.expectEqual(@as(f32, 2.5), applyBinOp(f32, 5.0, 2.0, .div));
     try testing.expect(std.math.isNan(applyBinOp(f32, 0.0, 0.0, .div)));
+}
+
+test "applyBinOp: MIN/MAX return the second operand on NaN, like hardware" {
+    const nan32 = std.math.nan(f32);
+    const nan64 = std.math.nan(f64);
+    // MINPS/MAXPS: a NaN in either operand yields the second operand, so a
+    // NaN source lane propagates and a NaN destination lane is replaced by
+    // the source. Zig @min/@max returned the finite operand in both slots,
+    // silently erasing NaN -- a guest branching on NaN took the wrong path.
+    try testing.expect(std.math.isNan(applyBinOp(f32, 1.0, nan32, .min)));
+    try testing.expectEqual(@as(f32, 1.0), applyBinOp(f32, nan32, 1.0, .min));
+    try testing.expect(std.math.isNan(applyBinOp(f32, 1.0, nan32, .max)));
+    try testing.expectEqual(@as(f32, 1.0), applyBinOp(f32, nan32, 1.0, .max));
+    try testing.expect(std.math.isNan(applyBinOp(f64, 1.0, nan64, .min)));
+    try testing.expectEqual(@as(f64, 1.0), applyBinOp(f64, nan64, 1.0, .max));
+    try testing.expectEqual(@as(f32, 1.0), applyBinOp(f32, 2.0, 1.0, .min));
+    try testing.expectEqual(@as(f32, 1.0), applyBinOp(f32, 1.0, 2.0, .min));
+    try testing.expectEqual(@as(f32, 2.0), applyBinOp(f32, 1.0, 2.0, .max));
+    try testing.expectEqual(@as(f32, 2.0), applyBinOp(f32, 2.0, 1.0, .max));
+    const neg_zero: f32 = -@as(f32, 0.0);
+    try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(applyBinOp(f32, neg_zero, 0.0, .min))));
+    try testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(applyBinOp(f32, 0.0, neg_zero, .min))));
+    try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(applyBinOp(f32, neg_zero, 0.0, .max))));
 }
 
 test "execUnaryFloat: reciprocal of zero is IEEE infinity, not zero" {

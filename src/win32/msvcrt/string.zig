@@ -905,10 +905,12 @@ pub fn iscntrl(c: i32) callconv(.c) i32 {
     return 0;
 }
 
-pub fn atof(str: [*:0]const u8) callconv(.c) f64 {
-    const s = std.mem.span(str);
-    var i: usize = 0;
-    while (i < s.len and std.ascii.isWhitespace(s[i])) i += 1;
+/// Longest valid C floating-point prefix of `s` starting at `start`
+/// (leading whitespace already skipped), and its value; null when no
+/// conversion is possible. Shared by atof and sscanf's %f/%e/%g, which
+/// must agree on what "3.5abc", "1e" and "0x" mean.
+pub fn scanFloatPrefix(s: []const u8, start: usize) ?struct { end: usize, value: f64 } {
+    const i = start;
     // C's strtod consumes the longest valid numeric prefix: "3.5abc" is 3.5,
     // "  -2.5xyz" is -2.5, and "1e" is 1.0 (the dangling exponent is not part
     // of the number). Feeding the whole string to parseFloat rejected all
@@ -924,7 +926,8 @@ pub fn atof(str: [*:0]const u8) callconv(.c) f64 {
     if (std.ascii.eqlIgnoreCase(rest, "inf") or std.ascii.eqlIgnoreCase(rest, "infinity") or
         std.ascii.eqlIgnoreCase(rest, "nan"))
     {
-        return std.fmt.parseFloat(f64, s[i..]) catch 0.0;
+        const v = std.fmt.parseFloat(f64, s[i..]) catch return null;
+        return .{ .end = s.len, .value = v };
     }
     var end = j;
     var seen_digit = false;
@@ -943,7 +946,12 @@ pub fn atof(str: [*:0]const u8) callconv(.c) f64 {
                 hex_digit = true;
             }
         }
-        if (!hex_digit) return if (j > i) @as(f64, 0.0) else 0.0;
+        if (!hex_digit) {
+            // Bare "0x" converts the leading 0 only, so the 'x' stays.
+            const zero_end = j + 1;
+            const v = std.fmt.parseFloat(f64, s[i..zero_end]) catch return null;
+            return .{ .end = zero_end, .value = v };
+        }
         end = k;
         if (end < s.len and (s[end] == 'p' or s[end] == 'P')) {
             var m = end + 1;
@@ -952,14 +960,15 @@ pub fn atof(str: [*:0]const u8) callconv(.c) f64 {
             while (m < s.len and std.ascii.isDigit(s[m])) : (m += 1) exp_digit = true;
             if (exp_digit) end = m;
         }
-        if (std.fmt.parseFloat(f64, s[i..end])) |v| return v else |_| return 0.0;
+        const v = std.fmt.parseFloat(f64, s[i..end]) catch return null;
+        return .{ .end = end, .value = v };
     }
     while (end < s.len and std.ascii.isDigit(s[end])) : (end += 1) seen_digit = true;
     if (end < s.len and s[end] == '.') {
         end += 1;
         while (end < s.len and std.ascii.isDigit(s[end])) : (end += 1) seen_digit = true;
     }
-    if (!seen_digit) return 0.0;
+    if (!seen_digit) return null;
     if (end < s.len and (s[end] == 'e' or s[end] == 'E')) {
         var m = end + 1;
         if (m < s.len and (s[m] == '+' or s[m] == '-')) m += 1;
@@ -967,7 +976,16 @@ pub fn atof(str: [*:0]const u8) callconv(.c) f64 {
         while (m < s.len and std.ascii.isDigit(s[m])) : (m += 1) exp_digit = true;
         if (exp_digit) end = m;
     }
-    return std.fmt.parseFloat(f64, s[i..end]) catch 0.0;
+    const v = std.fmt.parseFloat(f64, s[i..end]) catch return null;
+    return .{ .end = end, .value = v };
+}
+
+pub fn atof(str: [*:0]const u8) callconv(.c) f64 {
+    const s = std.mem.span(str);
+    var i: usize = 0;
+    while (i < s.len and std.ascii.isWhitespace(s[i])) i += 1;
+    if (scanFloatPrefix(s, i)) |scanned| return scanned.value;
+    return 0.0;
 }
 
 /// _strlwr. Folds CP1252 bytes through the same mapping tolower applies, so

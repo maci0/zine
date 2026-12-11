@@ -87,6 +87,71 @@ pub fn safeFloatToInt(comptime T: type, val: f64) T {
     return @intFromFloat(t);
 }
 
+/// Decode an x87 80-bit extended-precision value (64-bit mantissa with
+/// explicit integer bit, u16 sign+exponent biased by 16383) to the f64
+/// the stack holds. FLD m80 of 1.0L (mantissa 0x8000...0, exponent field
+/// 0x3FFF) read as an f64 bit pattern gave -0.0 before this. Scaling by
+/// powers of two is exact, and scalbn saturates to Inf/0 for exponents
+/// beyond the f64 range exactly as the nearest f64 result requires.
+pub fn decodeExtended(lo: u32, hi: u32, se: u16) f64 {
+    const mant: u64 = (@as(u64, hi) << 32) | lo;
+    if (mant == 0) return if ((se & 0x8000) != 0) -@as(f64, 0.0) else 0.0;
+    const exp_field: i32 = se & 0x7FFF;
+    if (exp_field == 0x7FFF) {
+        if ((mant & 0x7FFF_FFFF_FFFF_FFFF) != 0) return std.math.nan(f64);
+        return if ((se & 0x8000) != 0) -std.math.inf(f64) else std.math.inf(f64);
+    }
+    // mant / 2^63 in [1, 2) for normals, built from exact chunks so no
+    // rounding is lost beyond the final f64 conversion.
+    var result: f64 = @as(f64, @floatFromInt(mant >> 32)) * 0x1p-31 + @as(f64, @floatFromInt(mant & 0xFFFF_FFFF)) * 0x1p-63;
+    result = std.math.scalbn(result, exp_field - 16383);
+    return if ((se & 0x8000) != 0) -result else result;
+}
+
+/// Encode an f64 stack value as 80-bit extended precision (explicit
+/// integer bit, exponent biased by 16383). FSTP m80 wrote the raw f64
+/// bits plus a zero exponent field, turning 1.0 into +0.0L on read-back.
+pub fn encodeExtended(val: f64, lo_out: *u32, hi_out: *u32, se_out: *u16) void {
+    if (std.math.isNan(val)) {
+        lo_out.* = 0;
+        hi_out.* = 0xC000_0000;
+        se_out.* = 0x7FFF;
+        return;
+    }
+    if (std.math.isInf(val)) {
+        lo_out.* = 0;
+        hi_out.* = 0x8000_0000;
+        se_out.* = if (val < 0) 0xFFFF else 0x7FFF;
+        return;
+    }
+    if (val == 0) {
+        lo_out.* = 0;
+        hi_out.* = 0;
+        se_out.* = if (std.math.signbit(val)) 0x8000 else 0;
+        return;
+    }
+    const bits: u64 = @bitCast(@abs(val));
+    const exp_field: i32 = @intCast((bits >> 52) & 0x7FF);
+    const frac: u64 = bits & ((@as(u64, 1) << 52) - 1);
+    var mant: u64 = undefined;
+    var exp: i32 = undefined;
+    if (exp_field == 0) {
+        // Invariant: value == (mant / 2^63) * 2^exp. Subnormal f64 is
+        // frac * 2^-1074, so exp starts at -1011; each left shift of mant
+        // costs one exponent step to keep the invariant (exact).
+        mant = frac;
+        exp = -1011;
+        while ((mant & (@as(u64, 1) << 63)) == 0) : (mant <<= 1) exp -= 1;
+    } else {
+        mant = (frac | (@as(u64, 1) << 52)) << 11;
+        exp = exp_field - 1023;
+    }
+    lo_out.* = @truncate(mant);
+    hi_out.* = @truncate(mant >> 32);
+    const biased: u16 = @intCast(exp + 16383);
+    se_out.* = if (std.math.signbit(val)) biased | 0x8000 else biased;
+}
+
 fn roundHalfEven(x: f64) f64 {
     const t = @trunc(x);
     const diff = x - t;
@@ -121,6 +186,36 @@ test "fpu: float-to-int truncates and returns integer indefinite" {
     try testing.expectEqual(@as(i16, 32767), safeFloatToInt(i16, 32767.9));
     try testing.expectEqual(@as(i32, 2147483647), safeFloatToInt(i32, 2147483647.9));
     try testing.expectEqual(@as(i64, 9223372036854774784), safeFloatToInt(i64, 9223372036854774784.0));
+}
+
+test "fpu: 80-bit extended decode/encode round-trips real values" {
+    try testing.expectEqual(@as(f64, 1.0), decodeExtended(0, 0x8000_0000, 0x3FFF));
+    try testing.expectEqual(@as(f64, -2.0), decodeExtended(0, 0x8000_0000, 0xC000));
+    try testing.expectEqual(@as(f64, 0.5), decodeExtended(0, 0x8000_0000, 0x3FFE));
+    try testing.expectApproxEqAbs(@as(f64, 3.141592653589793), decodeExtended(0x2168C000, 0xC90F_DAA2, 0x4000), 1e-15);
+    try testing.expectEqual(@as(f64, 0.0), decodeExtended(0, 0, 0));
+    const neg_zero = decodeExtended(0, 0, 0x8000);
+    try testing.expectEqual(@as(u64, 0x8000_0000_0000_0000), @as(u64, @bitCast(neg_zero)));
+    try testing.expectEqual(std.math.inf(f64), decodeExtended(0, 0x8000_0000, 0x7FFF));
+    try testing.expect(std.math.isNan(decodeExtended(0, 0xC000_0000, 0x7FFF)));
+    try testing.expectEqual(std.math.inf(f64), decodeExtended(0, 0x8000_0000, 0x7FFE));
+    try testing.expectEqual(@as(f64, 0.0), decodeExtended(0, 0x8000_0000, 0));
+    var lo: u32 = undefined;
+    var hi: u32 = undefined;
+    var se: u16 = undefined;
+    encodeExtended(1.0, &lo, &hi, &se);
+    try testing.expectEqual(@as(u32, 0), lo);
+    try testing.expectEqual(@as(u32, 0x8000_0000), hi);
+    try testing.expectEqual(@as(u16, 0x3FFF), se);
+    const samples = [_]f64{ 0.0, -0.0, 1.0, -1.0, 0.5, -2.5, 3.141592653589793, 1e300, 1e-300, 5e-324, 1.7976931348623157e308 };
+    for (samples) |x| {
+        encodeExtended(x, &lo, &hi, &se);
+        try testing.expectEqual(@as(u64, @bitCast(x)), @as(u64, @bitCast(decodeExtended(lo, hi, se))));
+    }
+    encodeExtended(std.math.inf(f64), &lo, &hi, &se);
+    try testing.expect(std.math.isPositiveInf(decodeExtended(lo, hi, se)));
+    encodeExtended(std.math.nan(f64), &lo, &hi, &se);
+    try testing.expect(std.math.isNan(decodeExtended(lo, hi, se)));
 }
 
 test "fpu: init resets state" {
