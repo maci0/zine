@@ -515,13 +515,25 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
 /// renderer's shared edit buffer, synced to the frontend textarea.
 fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
     const renderer = @import("../../gui/renderer.zig");
-    const text_len: i32 = @intCast(renderer.editTextLen());
+    // EM_* selection/length indexes are in code points (the CP1252 byte
+    // count of a guest string, and the code-point count of the UTF-8 edit
+    // buffer, agree one-to-one); byte offsets are used only inside the
+    // buffer itself. See text_utils.byteOffsetOfCodepoint.
+    const text_len: i32 = blk: {
+        const owned = renderer.copyEditText(runtime.gpa());
+        defer if (owned.len > 0) runtime.gpa().free(owned);
+        break :blk @intCast(text_utils.utf8CodepointCount(owned));
+    };
     const WM_USER: u32 = 0x0400;
 
     switch (Msg) {
         0x0102 => { // WM_CHAR: insert character at the caret
             renderer.editInsertChar(ansi.byteToCodepoint(@intCast(wParam & 0xFF)));
-            const new_len: i32 = @intCast(renderer.editTextLen());
+            const new_len: i32 = blk: {
+                const owned = renderer.copyEditText(runtime.gpa());
+                defer if (owned.len > 0) runtime.gpa().free(owned);
+                break :blk @intCast(text_utils.utf8CodepointCount(owned));
+            };
             user32.edit_sel_start = new_len;
             user32.edit_sel_end = new_len;
             return 1;
@@ -558,24 +570,30 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             editSetSel(editClampSel(@as(i32, @bitCast(@as(u32, @intCast(wParam)))), text_len), editClampSel(@as(i32, @bitCast(@as(u32, @intCast(lParam)))), text_len));
             return 1;
         },
-        0x00C2 => { // EM_REPLACESEL: replace [sel_start, sel_end) with lParam string
-            const str = if (lParam != 0) trace.c_span(@as(usize, @bitCast(lParam))) else "";
-            const s = @max(user32.edit_sel_start, 0);
-            const e = @min(@max(user32.edit_sel_end, s), text_len);
+        0x00C2 => { // EM_REPLACESEL: replace [sel_start, sel_end) (code points) with lParam string
+            // The guest string is CP1252; the edit buffer is UTF-8, so the
+            // replacement is converted (WM_SETTEXT does the same), and the
+            // selection indexes are code points converted to byte offsets
+            // here, never sliced as bytes.
+            var conv_buf: [16384]u8 = undefined;
+            const raw_str = if (lParam != 0) trace.c_span(@as(usize, @bitCast(lParam))) else "";
+            const str = ansi.toUtf8(raw_str, &conv_buf);
+            const s_cp = @max(user32.edit_sel_start, 0);
+            const e_cp = @min(@max(user32.edit_sel_end, s_cp), text_len);
             const text = renderer.copyEditText(runtime.gpa());
             defer if (text.len > 0) runtime.gpa().free(text);
+            const head_len = text_utils.byteOffsetOfCodepoint(text, @intCast(s_cp));
+            const tail_start = text_utils.byteOffsetOfCodepoint(text, @intCast(e_cp));
             var buf: [16384]u8 = undefined;
-            const head_len = @min(@as(usize, @intCast(s)), text.len);
-            const tail_len = if (e <= @as(i32, @intCast(text.len))) text.len - @as(usize, @intCast(e)) else 0;
-            const total = head_len + str.len + tail_len;
+            const total = head_len + str.len + (text.len - tail_start);
             if (total < buf.len) {
                 @memcpy(buf[0..head_len], text[0..head_len]);
                 @memcpy(buf[head_len .. head_len + str.len], str);
-                @memcpy(buf[head_len + str.len .. total], text[text.len - tail_len ..]);
+                @memcpy(buf[head_len + str.len .. total], text[tail_start..]);
                 renderer.setEditTextFromSlice(buf[0..total]);
             }
             renderer.replaceEditSelection(str);
-            const new_sel: i32 = @intCast(s + @as(i32, @intCast(str.len)));
+            const new_sel: i32 = @intCast(s_cp + @as(i32, @intCast(text_utils.utf8CodepointCount(str))));
             user32.edit_sel_start = new_sel;
             user32.edit_sel_end = new_sel;
             return 1;
@@ -590,7 +608,9 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             if (e > s) {
                 const text = renderer.copyEditText(runtime.gpa());
                 defer if (text.len > 0) runtime.gpa().free(text);
-                renderer.setClipboard(text[@intCast(s)..@intCast(e)]);
+                const bs = text_utils.byteOffsetOfCodepoint(text, @intCast(s));
+                const be = text_utils.byteOffsetOfCodepoint(text, @intCast(e));
+                renderer.setClipboard(text[bs..be]);
             }
             return 1;
         },
@@ -639,10 +659,18 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
                 const text = renderer.copyEditText(runtime.gpa());
                 defer if (text.len > 0) runtime.gpa().free(text);
                 const dst: [*]u8 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
-                const n = @min(@as(usize, @intCast(e - s)), text.len - @as(usize, @intCast(s)));
-                @memcpy(dst[0..n], text[@intCast(s)..][0..n]);
-                dst[n] = 0;
-                return @intCast(n);
+                const bs = text_utils.byteOffsetOfCodepoint(text, @intCast(s));
+                const sel = text[bs..text_utils.byteOffsetOfCodepoint(text, @intCast(e))];
+                // The guest buffer holds CP1252 (one byte per code point);
+                // unmappable code points take '?' in ansi.fromUtf8, as in
+                // copyAnsiToGuest, so the byte count equals the code-point
+                // count EM_GETSELTEXT reports.
+                var cp_buf: [16384]u8 = undefined;
+                const ansi_sel = ansi.fromUtf8(sel, &cp_buf);
+                const cn = ansi_sel.len;
+                @memcpy(dst[0..cn], ansi_sel);
+                dst[cn] = 0;
+                return @intCast(cn);
             }
             return 0;
         },
@@ -660,8 +688,12 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
                     const text = renderer.copyEditText(runtime.gpa());
                     defer if (text.len > 0) runtime.gpa().free(text);
                     const dst: [*]u8 = @ptrFromInt(trace.addr(dst_ptr));
-                    const n = @min(@as(usize, @intCast(e - s)), text.len - @as(usize, @intCast(s)));
-                    @memcpy(dst[0..n], text[@intCast(s)..][0..n]);
+                    const bs = text_utils.byteOffsetOfCodepoint(text, @intCast(s));
+                    const range = text[bs..text_utils.byteOffsetOfCodepoint(text, @intCast(e))];
+                    var cp_buf: [16384]u8 = undefined;
+                    const ansi_range = ansi.fromUtf8(range, &cp_buf);
+                    const n = ansi_range.len;
+                    @memcpy(dst[0..n], ansi_range);
                     dst[n] = 0;
                     return @intCast(n);
                 }
@@ -678,9 +710,11 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
                 if (cb == 0) return 0;
                 const text = renderer.copyEditText(runtime.gpa());
                 defer if (text.len > 0) runtime.gpa().free(text);
-                const n = @min(text.len, @as(usize, cb) - 1);
+                var cp_buf: [16384]u8 = undefined;
+                const ansi_text = ansi.fromUtf8(text, &cp_buf);
+                const n = @min(ansi_text.len, @as(usize, cb) - 1);
                 const dst: [*]u8 = @ptrFromInt(trace.addr(wParam));
-                @memcpy(dst[0..n], text[0..n]);
+                @memcpy(dst[0..n], ansi_text[0..n]);
                 dst[n] = 0;
                 return @intCast(n);
             }
@@ -693,9 +727,21 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             if (lParam != 0) {
                 const gl: [*]const u8 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
                 const flags = @as(*align(1) const u32, @ptrCast(gl + 0)).*;
-                if ((flags & 0x18) != 0) return @intCast(renderer.editTextLen());
+                // GTL_NUMCHARS (8) counts code points; GTL_NUMBYTES (16)
+                // counts bytes. "cafe" with an accented e is 4 chars and
+                // 5 bytes in UTF-8.
+                if ((flags & 8) != 0) {
+                    const text = renderer.copyEditText(runtime.gpa());
+                    defer if (text.len > 0) runtime.gpa().free(text);
+                    return @intCast(text_utils.utf8CodepointCount(text));
+                }
+                if ((flags & 16) != 0) return @intCast(renderer.editTextLen());
             }
-            return @intCast(renderer.editTextLen() + 1);
+            {
+                const text = renderer.copyEditText(runtime.gpa());
+                defer if (text.len > 0) runtime.gpa().free(text);
+                return @intCast(text_utils.utf8CodepointCount(text) + 1);
+            }
         },
         else => return null,
     }
@@ -712,7 +758,9 @@ fn editSetSel(start: i32, end: i32) void {
     const renderer = @import("../../gui/renderer.zig");
     user32.edit_sel_start = start;
     user32.edit_sel_end = end;
-    renderer.setEditSelection(start, end);
+    const text = renderer.copyEditText(runtime.gpa());
+    defer if (text.len > 0) runtime.gpa().free(text);
+    renderer.setEditSelectionUtf16(start, end, text);
 }
 
 // --- Common control class registry (hwnd -> class) ---

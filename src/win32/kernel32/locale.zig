@@ -1273,7 +1273,14 @@ pub fn lstrcpynW(lpString1: usize, lpString2: usize, iMaxLength: i32) callconv(w
     const src = @as([*]const u16, @ptrFromInt(trace.addr(lpString2)));
     const max: usize = @intCast(iMaxLength);
     const src_len = wlen(src);
-    const copy_len = @min(src_len, max - 1);
+    var copy_len = @min(src_len, max - 1);
+    // Never split a surrogate pair: a cut between a high half at
+    // copy_len-1 and its low half would hand the guest an unpaired
+    // surrogate. Drop the high half so the result stays decodable.
+    if (copy_len > 0 and copy_len < src_len) {
+        const last = src[copy_len - 1];
+        if (last >= 0xD800 and last < 0xDC00) copy_len -= 1;
+    }
     for (0..copy_len) |i| dst[i] = src[i];
     dst[copy_len] = 0;
     return lpString1;
@@ -1395,6 +1402,19 @@ test "GetDateFormatA derives the weekday from the date, not the caller field" {
     // A wrong weekday is corrected the same way (2024-02-29 was Thursday).
     const wrong: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDayOfWeek = 1, .wDay = 29 };
     try testing.expectEqualStrings("Thursday, February 29, 2024", formatDate(&wrong, 0x2, &buf));
+}
+
+test "lstrcpynW never splits a surrogate pair" {
+    // "a" + U+1F600 (high D83D, low DE00) + "b": a 2-unit budget would copy
+    // "a" + the high half alone, leaving an unpaired surrogate.
+    const src = [_:0]u16{ 'a', 0xD83D, 0xDE00, 'b', 0 };
+    var dst: [8]u16 = @splat(0xFFFF);
+    _ = lstrcpynW(@intFromPtr(&dst), @intFromPtr(&src), 3);
+    try testing.expectEqualSlices(u16, &[_]u16{ 'a', 0 }, dst[0..2]);
+    // A budget that holds both halves copies the pair whole.
+    var dst2: [8]u16 = @splat(0xFFFF);
+    _ = lstrcpynW(@intFromPtr(&dst2), @intFromPtr(&src), 4);
+    try testing.expectEqualSlices(u16, &[_]u16{ 'a', 0xD83D, 0xDE00, 0 }, dst2[0..4]);
 }
 
 test "GetDateFormatA honors the caller's SYSTEMTIME" {

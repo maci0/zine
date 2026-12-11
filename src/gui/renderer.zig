@@ -638,7 +638,10 @@ pub fn setEditFont(hwnd: usize, face: []const u8, pt_size: i32, bold: bool, ital
 
 // --- Edit Control Operations (EM_* message support) ---
 
-/// Sets the text selection in the native edit control.
+/// Sets the text selection in the native edit control. `start`/`end` are
+/// byte offsets into the UTF-8 edit buffer (the unit the guest EM_* handler
+/// and the FLTK backend use); translations at the unicode boundary happen
+/// before this call (renderer.setEditSelectionUtf16).
 pub fn setEditSelection(start: i32, end: i32) void {
     switch (active_backend) {
         .web_ui => {
@@ -651,6 +654,36 @@ pub fn setEditSelection(start: i32, end: i32) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setEditSelection(start, end),
+        .none => {},
+    }
+}
+
+/// Sets the edit selection from a guest EM_* code-point range. The browser
+/// textarea counts UTF-16 units, whose count differs from both bytes and
+/// code points for astral characters, so convert at this boundary: guest
+/// (code points) -> byte offsets for the FLTK backend, -> UTF-16 units for
+/// the web backend. `end_cp < 0` means end of text.
+pub fn setEditSelectionUtf16(start_cp: i32, end_cp: i32, text: []const u8) void {
+    const total_cp: i32 = @intCast(text_utils.codepointIndexOfByte(text, text.len));
+    const clamp = struct {
+        fn f(pos: i32, total: i32) i32 {
+            if (pos < 0) return total;
+            return @min(pos, total);
+        }
+    }.f;
+    const s_cp = clamp(start_cp, total_cp);
+    const e_cp = clamp(end_cp, total_cp);
+    switch (active_backend) {
+        .web_ui => {
+            const s16: i32 = @intCast(text_utils.utf16Len(text[0..text_utils.byteOffsetOfCodepoint(text, @intCast(s_cp))]));
+            const e16: i32 = @intCast(text_utils.utf16Len(text[0..text_utils.byteOffsetOfCodepoint(text, @intCast(e_cp))]));
+            setEditSelection(s16, e16);
+        },
+        .fltk => {
+            const s_b: i32 = @intCast(text_utils.byteOffsetOfCodepoint(text, @intCast(s_cp)));
+            const e_b: i32 = @intCast(text_utils.byteOffsetOfCodepoint(text, @intCast(e_cp)));
+            setEditSelection(s_b, e_b);
+        },
         .none => {},
     }
 }

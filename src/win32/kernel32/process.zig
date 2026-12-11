@@ -1839,15 +1839,25 @@ pub fn GetModuleFileNameW(hModule: usize, lpFilename: usize, nSize: u32) callcon
 
     const msvcrt = @import("../msvcrt.zig");
     if (msvcrt.global_argc > 0 and msvcrt.global_argv[0] != null) {
-        const exe_path = trace.c_span(@intFromPtr(msvcrt.global_argv[0].?));
-        const wbuf = @as([*]u16, @ptrFromInt(lpFilename));
-        const copy_len = @min(exe_path.len, nSize - 1);
-        for (0..copy_len) |i| {
-            const c = exe_path[i];
-            wbuf[i] = if (c == '/') '\\' else c;
-        }
-        wbuf[copy_len] = 0;
-        return @intCast(copy_len);
+        // global_argv[0] is the host UTF-8 path (see GetModuleFileNameA).
+        // Convert UTF-8 -> UTF-16 code points, never one unit per byte, or
+        // a non-ASCII byte (0xC3 0xA9 for \u{00E9}) reaches the guest as two
+        // characters and the copied count claims nSize units were written.
+        const exe_path = trace.host_c_span(@intFromPtr(msvcrt.global_argv[0].?));
+        // Replace '/' with '\\' in a scratch copy on code-point boundaries:
+        // '/' is ASCII, so a byte-wise replace over valid UTF-8 is safe.
+        var scratch: [1024]u8 = undefined;
+        const path = blk: {
+            const n = @min(exe_path.len, scratch.len);
+            @memcpy(scratch[0..n], exe_path[0..n]);
+            std.mem.replaceScalar(u8, scratch[0..n], '/', '\\');
+            break :blk scratch[0..n];
+        };
+        const wbuf = @as([*]u16, @ptrFromInt(trace.addr(lpFilename)));
+        const cap: usize = @as(usize, nSize) - 1;
+        const n = text_utils.utf8ToWide(path, wbuf[0..cap]);
+        wbuf[n] = 0;
+        return @intCast(n);
     }
     return 0;
 }

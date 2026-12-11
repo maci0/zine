@@ -139,6 +139,45 @@ pub fn truncateUtf8(text: []const u8, max: usize) []const u8 {
     return text[0..end];
 }
 
+/// Number of UTF-8 code points in `text`. Invalid UTF-8 counts one per
+/// byte, matching the one-byte-at-a-time U+FFFD policy of `utf8ToWide`.
+pub fn utf8CodepointCount(text: []const u8) usize {
+    var view = std.unicode.Utf8View.init(text) catch return text.len;
+    var it = view.iterator();
+    var n: usize = 0;
+    while (it.nextCodepoint() != null) n += 1;
+    return n;
+}
+
+/// Byte offset in `text` of the `cp_index`-th code point (clamped to the
+/// text length). Units: `cp_index` is a code-point index, return is bytes.
+pub fn byteOffsetOfCodepoint(text: []const u8, cp_index: usize) usize {
+    var view = std.unicode.Utf8View.init(text) catch return @min(cp_index, text.len);
+    var it = view.iterator();
+    var n: usize = 0;
+    while (n < cp_index) : (n += 1) {
+        if (it.nextCodepoint() == null) return text.len;
+    }
+    return it.i;
+}
+
+/// Code-point index of byte offset `byte_off` in `text`, rounding a
+/// mid-sequence offset down to the start of its code point. Units: input
+/// bytes, output code points.
+pub fn codepointIndexOfByte(text: []const u8, byte_off: usize) usize {
+    var view = std.unicode.Utf8View.init(text) catch return @min(byte_off, text.len);
+    var it = view.iterator();
+    var n: usize = 0;
+    while (it.i < byte_off) {
+        if (it.nextCodepoint() == null) break;
+        // A mid-sequence offset belongs to the code point it falls in,
+        // whose index is the count completed before it.
+        if (it.i > byte_off) break;
+        n += 1;
+    }
+    return n;
+}
+
 /// Copy `src` into `dst` as a NUL-terminated string, cutting on a UTF-8 code
 /// point boundary so the C side never sees half a character. `dst` must be
 /// non-empty: one byte is always reserved for the terminator. Returns the
@@ -531,6 +570,23 @@ test "truncateUtf8 never splits a code point" {
     try testing.expectEqualStrings("ab\u{00e9}", truncateUtf8(s, 5));
     try testing.expectEqualStrings("ab\u{00e9}", truncateUtf8(s, 6));
     try testing.expectEqualStrings(s, truncateUtf8(s, 100));
+}
+
+test "byteOffsetOfCodepoint and codepointIndexOfByte round trip non-ASCII" {
+    // "a" + \u{00E9} (2 bytes, 1 code point) + U+1F600 (4 bytes, 1 code
+    // point) + "b": code-point indexes differ from both byte offsets and
+    // UTF-16 unit indexes, which is exactly the EM_* boundary confusion.
+    const text = "a\u{00e9}\u{1f600}b";
+    try testing.expectEqual(@as(usize, 4), utf8CodepointCount(text));
+    try testing.expectEqual(@as(usize, 0), byteOffsetOfCodepoint(text, 0));
+    try testing.expectEqual(@as(usize, 1), byteOffsetOfCodepoint(text, 1));
+    try testing.expectEqual(@as(usize, 3), byteOffsetOfCodepoint(text, 2));
+    try testing.expectEqual(@as(usize, 7), byteOffsetOfCodepoint(text, 3));
+    try testing.expectEqual(@as(usize, 8), byteOffsetOfCodepoint(text, 99));
+    try testing.expectEqual(@as(usize, 2), codepointIndexOfByte(text, 3));
+    // A mid-sequence byte offset rounds down to its code point start.
+    try testing.expectEqual(@as(usize, 2), codepointIndexOfByte(text, 5));
+    try testing.expectEqual(@as(usize, 4), codepointIndexOfByte(text, 8));
 }
 
 test "copyCString terminates without splitting a character" {
