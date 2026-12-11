@@ -237,7 +237,12 @@ inconclusive() { echo -e "${YELLOW}  INCONCLUSIVE: $1${NC}"; }
 # python3 there is no hash to compare, so the fingerprint says
 # NOHASH instead of printing a size shaped like a fingerprint: a
 # size-only line must never be read as proof the bytes matched.
-FINGERPRINT_HASHLESS=0
+# Callers must read the NOHASH verdict off the printed prefix, not
+# a same-shell flag: every call site captures the output with
+# $(...), and a flag set inside that subshell dies with it -- the
+# run header then silently omitted the "fingerprints decide
+# nothing" warning while every line still read NOHASH. The
+# fingerprint itself carries the verdict in its NOHASH/ prefix.
 fingerprint() {
     local path=$1 size hash=""
     size=$(wc -c < "$path" | tr -d ' ')
@@ -247,7 +252,6 @@ fingerprint() {
     if [ -n "$hash" ]; then
         echo "${hash}/size=${size}"
     else
-        FINGERPRINT_HASHLESS=1
         echo "NOHASH/size=${size}"
     fi
 }
@@ -336,11 +340,23 @@ run_once() {
     # and refuses as INCONCLUSIVE. Judge only this run's four lines
     # (the tail the units check just pinned), not earlier modes'
     # lines that a multi-round run left in the shared mode.log.
+    #
+    # The rate is the token immediately before the unit on each
+    # line, exactly one token: collect the four values with the
+    # anchored extraction below and refuse unless each line
+    # carries precisely one. The awk scan this replaced accepted
+    # ANY integer field on the line as a positive rate, so a forged
+    # "1. Integer... 999 -50 Kops/s <rank>" line passed on the 999
+    # (the "-50" that is the printed rate, negative and refused by
+    # the guest itself, was ignored), and the unanchored
+    # extract_rates grep in the A/A and rounds paths read that
+    # same 999 as the rate. One anchored parse, shared by every
+    # reader, is the only place a rate is read.
     local tagged_lines last4 tagged_count bad_rates=0
     tagged_lines=$({ grep -E '(Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" "$log" || true; })
     last4=$(printf '%s\n' "$tagged_lines" | tail -n 4)
     tagged_count=$(printf '%s\n' "$last4" | grep -cE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" || true)
-    printf '%s\n' "$last4" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) { if ($i + 0 <= 0) bad = 1; found = 1 } } END { exit (bad || !found) }' || bad_rates=1
+    printf '%s\n' "$last4" | awk '{ if (NF < 2) bad = 1; else { u = NF - 1; if ($(u-1) !~ /^[0-9]+$/) bad = 1; else if ($(u-1) + 0 <= 0) bad = 1; for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/ && i != u-1) bad = 1; } } END { exit bad }' || bad_rates=1
     if [[ "$tagged_count" != "4" ]] || ((bad_rates)); then
         local rates
         rates=$({ grep -oE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec)' "$log" | cut -d' ' -f1 || true; })
@@ -383,14 +399,23 @@ run() {
     done
     shift # the --
     local fps=()
-    local b
+    local b fp_hashless=0
     for b in "${bins[@]}"; do
         if [[ -f $b ]]; then
             fps+=("$(basename "$b")=$(fingerprint "$b")")
+            # $(...) ran fingerprint() in a subshell, so a flag it
+            # set there never reaches this shell; read the verdict
+            # off the printed NOHASH/ prefix instead -- it is always
+            # set by fingerprint() itself, in every call shape.
+            [[ ${fps[-1]} == *"=NOHASH/"* ]] && fp_hashless=1
         fi
     done
     local fps_first="${fps[*]:-}"
-    echo "  [run guest_ms=${guest_ms} limit=${limit}s rounds=${ROUNDS} ${fps_first}${FINGERPRINT_HASHLESS:+ hashless(no python3): fingerprints decide nothing}] $reason: $*"
+    local hashless_note=""
+    if ((fp_hashless)); then
+        hashless_note=" hashless(no python3): fingerprints decide nothing"
+    fi
+    echo "  [run guest_ms=${guest_ms} limit=${limit}s rounds=${ROUNDS} ${fps_first}${hashless_note}] $reason: $*"
     local round log="$SCRATCH/mode.log"
     local -a rates1=() rates2=() rates3=() rates4=()
     for ((round = 1; round <= ROUNDS; round++)); do
@@ -401,7 +426,7 @@ run() {
         local num
         while IFS= read -r num; do
             vals+=("$num")
-        done < <(grep -oE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" "$log" | cut -d' ' -f1)
+        done < <(grep -oE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" "$log" | awk '{print $1}')
         if ((${#vals[@]} == 4)); then
             rates1+=("${vals[0]}")
             rates2+=("${vals[1]}")
@@ -458,9 +483,14 @@ run() {
 }
 
 # extract_rates <log> — the rate numbers of a log, in case order, one
-# per line. Only called on logs run() already accepted.
+# per line: the single integer token immediately before the unit,
+# anchored at the unit, so a forged line carrying a second integer
+# ("999 -50" beside the unit) cannot smuggle a positive rate past
+# the reader while the printed rate is negative. Only called on
+# logs run_once() already accepted, whose four lines each carry
+# exactly one such token.
 extract_rates() {
-    grep -oE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec)' "$1" | awk '{print $1}' || true
+    grep -E '(Kops/s|MB/s|KB/s|iterations/sec)' "$1" | awk '{ u=NF-1; if (u>=1) print $(u-1) }' || true
 }
 
 # aa_within <logA> <logB> — two identical runs agree within 2x on
@@ -742,6 +772,16 @@ if ((AA_MEASURED == 0)); then
     echo "Set ZINE_BENCH_DURATION_MS (ms) for short A/A-checked host runs (the check_bench gate step does this)."
 fi
 if ((FAILED_MODES > 0 || INCONCLUSIVE_MODES > 0)); then
+    echo "================================================================"
+    exit 1
+fi
+if ((SKIPPED_MODES == 8)); then
+    # A run where every mode skipped (no compiler, no zine, no guest
+    # PE) measured nothing at all, and printing the success banner
+    # over it let a caller read "no numbers" as "benchmark passed".
+    # Partial skips stay a note (a headless CI box legitimately has
+    # no wine/wasmer); zero modes run is a refusal, exit 1.
+    echo -e "${RED}${BOLD}Benchmark refused: all 8 modes SKIPPED, no rates measured.${NC}"
     echo "================================================================"
     exit 1
 fi
