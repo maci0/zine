@@ -60,7 +60,10 @@ function setStatus(text, isError, autoHideMs) {
 // rewrite the status line per event.
 let lastDisconnectedNotice = 0;
 function noteDisconnected(action) {
-    const now = Date.now();
+    // Elapsed-time throttle: performance.now() is monotonic, so a wall-clock
+    // step (NTP, manual change, DST handled by the OS) cannot make the
+    // interval negative (notice suppressed forever) or huge (suppression lapses).
+    const now = performance.now();
     if (now - lastDisconnectedNotice < 2000) return;
     lastDisconnectedNotice = now;
     reportDisconnected(action);
@@ -680,7 +683,8 @@ let lastLaunchPath = '';
 // reach launchDesktopItem, so one activation must not send the launch twice.
 function launchDesktopItemOnce(name) {
     const path = 'Desktop/' + name;
-    const now = Date.now();
+    // Double-click debounce is an elapsed interval: monotonic clock, not wall.
+    const now = performance.now();
     if (path === lastLaunchPath && now - lastLaunchAt < 500) return;
     lastLaunchAt = now;
     lastLaunchPath = path;
@@ -698,7 +702,7 @@ function renderStartMenu() {
     const programs = desktopItems.filter(item =>
         !item.is_dir && LAUNCHABLE_EXTENSIONS.includes((item.ext || '').toLowerCase()));
     const listingPending = !desktopItemsLoaded &&
-        Date.now() - desktopItemsWaitStart < DESKTOP_LISTING_GRACE_MS;
+        performance.now() - desktopItemsWaitStart < DESKTOP_LISTING_GRACE_MS;
     van.add(startMenu, div({class: 'popup-header', role: 'presentation'}, 'Programs'));
     if (listingPending) {
         van.add(startMenu, div({class: 'popup-item disabled', role: 'menuitem', 'aria-disabled': 'true'}, 'Please wait…'));
@@ -1439,7 +1443,7 @@ function connect() {
         currentMenuData = null;
         desktopItems = [];
         desktopItemsLoaded = false;
-        desktopItemsWaitStart = Date.now();
+        desktopItemsWaitStart = performance.now();
         dialogOverlay.style.display = 'none';
         // Reset window title. The taskbar button names the running window,
         // so it falls back to the same word instead of sitting blank until
