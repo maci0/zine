@@ -32,6 +32,8 @@ const ini_fuzz = @import("ini.zig");
 const json_escape_fuzz = @import("json_escape.zig");
 const demangle_fuzz = @import("demangle.zig");
 const web_path_fuzz = @import("web_path.zig");
+const registry_lookup_fuzz = @import("registry_lookup.zig");
+const ini_write_fuzz = @import("ini_write.zig");
 
 /// Mutations replayed per target in CI. Small enough to keep the unit-test
 /// gate fast, large enough to reach the truncation and boundary paths.
@@ -296,6 +298,38 @@ test "demangle: the well-formed seed composes its signature" {
 
 test "fuzz: web_path seeds and mutations hold the gate contract" {
     try replay(&web_path_fuzz.seeds, web_path_fuzz.harness);
+}
+
+test "fuzz: ini_write seeds and mutations hold the write contract" {
+    try replay(&ini_write_fuzz.seeds, ini_write_fuzz.harness);
+}
+
+test "fuzz: registry_lookup seeds and mutations hold the lookup contract" {
+    defer registry_lookup_fuzz.testCleanup();
+    try replay(&registry_lookup_fuzz.seeds, registry_lookup_fuzz.harness);
+}
+
+test "registry_lookup: the real NT key hits in either case and overlong keys miss cleanly" {
+    // The mutations only reach a hit if the seeds do, so pin the
+    // lookups the corpus is built around, then the boundary the
+    // fixed folded buffers guard: a key past the folded capacity
+    // must miss, never trap or truncate onto a real key.
+    const registry_config = @import("../win32/advapi32/registry_config.zig");
+    const alloc = std.testing.allocator;
+    registry_config.init(alloc);
+    defer registry_config.deinit(alloc);
+    try testing.expect(registry_config.lookup("HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion", "ProductName") != null);
+    try testing.expect(registry_config.lookup("hklm\\software\\microsoft\\windows nt\\currentversion", "productname") != null);
+    const overlong = try alloc.alloc(u8, 2000);
+    defer alloc.free(overlong);
+    @memset(overlong, 'A');
+    try testing.expectEqual(@as(?registry_config.RegValue, null), registry_config.lookup(overlong, "ProductName"));
+    try testing.expect(!registry_config.keyExists(overlong));
+    const short_overlong = try alloc.alloc(u8, 1100);
+    defer alloc.free(short_overlong);
+    @memset(short_overlong, 'A');
+    try testing.expectEqual(@as(?registry_config.RegValue, null), registry_config.lookup(short_overlong, "x"));
+    try testing.expect(!registry_config.keyExists(short_overlong));
 }
 
 test "web_path: declared names pass and traversal shapes refuse" {

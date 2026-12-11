@@ -1713,12 +1713,19 @@ pub fn build(b: *std.Build) void {
     // -Doptimize=/--release= selects that mode instead, so a timed fuzz
     // run never silently measures debug bytes.
     const fuzz_optimize = optimize_opt orelse release_opt orelse .debug;
+    const toml_fuzz_dep = b.dependency("toml", .{
+        .target = b.graph.host,
+        .optimize = fuzz_optimize,
+    });
     const fuzz_exe = b.addExecutable(.{
         .name = "zine-fuzz",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/fuzz_main.zig"),
             .target = b.graph.host,
             .optimize = fuzz_optimize,
+            .imports = &.{
+                .{ .name = "toml", .module = toml_fuzz_dep.module("toml") },
+            },
         }),
     });
     const fuzz_build_options = b.addOptions();
