@@ -1151,6 +1151,75 @@ pub fn SearchPathA(lpPath_ptr: usize, lpFileName_ptr: usize, lpExtension_ptr: us
     return 0;
 }
 
+/// Wide form of SearchPathA: narrow the wide inputs, run the narrow
+/// search, and widen the found path into the wide buffer.
+/// Implementation status: Partially implemented
+pub fn SearchPathW(lpPath_ptr: usize, lpFileName_ptr: usize, lpExtension_ptr: usize, nBufferLength: u32, lpBuffer_ptr: ?[*]u16, lpFilePart_ptr: usize) callconv(w32cc.WINAPI) u32 {
+    if (lpFileName_ptr == 0) return 0;
+    var path_buf: [1024]u8 = undefined;
+    var file_buf: [1024]u8 = undefined;
+    var ext_buf: [1024]u8 = undefined;
+    var out_buf: [1024]u8 = undefined;
+    const path_n = if (lpPath_ptr != 0) ansi.narrowWide(trace.c_span_w(lpPath_ptr), &path_buf) else "";
+    const file_n = ansi.narrowWide(trace.c_span_w(lpFileName_ptr), &file_buf);
+    const ext_n: []const u8 = if (lpExtension_ptr != 0) ansi.narrowWide(trace.c_span_w(lpExtension_ptr), &ext_buf) else "";
+    _ = path_n;
+    _ = file_n;
+    _ = ext_n;
+    out_buf = @splat(0);
+    const found_len = SearchPathA(
+        if (lpPath_ptr != 0) @intFromPtr(path_buf[0..].ptr) else 0,
+        @intFromPtr(file_buf[0..].ptr),
+        if (lpExtension_ptr != 0) @intFromPtr(ext_buf[0..].ptr) else 0,
+        @intCast(out_buf.len),
+        @ptrCast(&out_buf),
+        0,
+    );
+    if (found_len == 0) return 0;
+    if (found_len >= out_buf.len) return found_len + 1;
+    const found = std.mem.sliceTo(&out_buf, 0);
+    const wide_len = text_utils.utf16Len(found);
+    if (lpBuffer_ptr == null or nBufferLength <= wide_len) return @intCast(wide_len + 1);
+    const out_w = lpBuffer_ptr.?;
+    const cap: usize = @intCast(nBufferLength);
+    const n = text_utils.utf8ToWide(found, out_w[0..@min(cap - 1, wide_len + 1)]);
+    out_w[n] = 0;
+    if (lpFilePart_ptr != 0) {
+        var last_sep: usize = 0;
+        for (0..n) |i| {
+            if (out_w[i] == '\\' or out_w[i] == '/') last_sep = i + 1;
+        }
+        @as(*u32, @ptrFromInt(trace.addr(lpFilePart_ptr))).* = @truncate(@intFromPtr(out_w) + last_sep * 2);
+    }
+    return @intCast(n);
+}
+
+/// Wide form of GetTempFileNameA: reuse the narrow creator, then widen the
+/// resulting name into the wide buffer.
+/// Implementation status: Partially implemented
+pub fn GetTempFileNameW(lpPathName: usize, lpPrefixString: usize, uUnique: u32, lpTempFileName: usize) callconv(w32cc.WINAPI) u32 {
+    if (lpTempFileName == 0) return 0;
+    var path_buf: [256]u8 = undefined;
+    var prefix_buf: [256]u8 = undefined;
+    var narrow_out: [512]u8 = undefined;
+    const path_n: []const u8 = if (lpPathName != 0) ansi.narrowWide(trace.c_span_w(lpPathName), &path_buf) else "";
+    const prefix_n: []const u8 = if (lpPrefixString != 0) ansi.narrowWide(trace.c_span_w(lpPrefixString), &prefix_buf) else "";
+    if (path_n.len < path_buf.len) path_buf[path_n.len] = 0;
+    if (prefix_n.len < prefix_buf.len) prefix_buf[prefix_n.len] = 0;
+    const rc = GetTempFileNameA(
+        if (lpPathName != 0) @intFromPtr(path_buf[0..].ptr) else 0,
+        if (lpPrefixString != 0) @intFromPtr(prefix_buf[0..].ptr) else 0,
+        uUnique,
+        @intFromPtr(narrow_out[0..].ptr),
+    );
+    if (rc == 0) return 0;
+    const name = std.mem.sliceTo(&narrow_out, 0);
+    const out_w = @as([*]u16, @ptrFromInt(trace.addr(lpTempFileName)));
+    const n = text_utils.utf8ToWide(name, out_w[0..512]);
+    out_w[n] = 0;
+    return rc;
+}
+
 // Pool of find handles for concurrent FindFirstFileA/FindNextFileA
 const MAX_FIND_HANDLES = 16;
 const MAX_FIND_ENTRIES = 512;
@@ -2831,6 +2900,68 @@ test "GetTempFileName with uUnique=0 never reissues a name that already exists" 
     var kept: [4]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 4), try host_io.readPositional(kept_file, &kept, 0));
     try std.testing.expectEqualStrings("keep", &kept);
+}
+
+test "GetTempFileNameW widens the narrow temp name" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const path_utils_test = @import("../../path_utils.zig");
+    const saved_dir = path_utils_test.current_directory;
+    const saved_len = path_utils_test.current_directory_len;
+    const saved_counter = temp_counter;
+    defer {
+        path_utils_test.current_directory = saved_dir;
+        path_utils_test.current_directory_len = saved_len;
+        temp_counter = saved_counter;
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
+    path_utils_test.setCurrentDirectory(dir_buf[0..dir_len]);
+    temp_counter = 0;
+    var out_buf: [64]u16 = @splat(0);
+    const uniq = GetTempFileNameW(0, 0, 0, @intFromPtr(&out_buf));
+    try std.testing.expect(uniq != 0);
+    const got = std.mem.sliceTo(&out_buf, 0);
+    var narrow_buf: [128]u8 = undefined;
+    const narrow = text_utils.wideToUtf8(got, &narrow_buf);
+    try std.testing.expect(std.mem.startsWith(u8, narrow, ".\\t_"));
+}
+
+test "SearchPathW finds a file in lpPath and widens the result" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const path_utils_test = @import("../../path_utils.zig");
+    const saved_dir = path_utils_test.current_directory;
+    const saved_len = path_utils_test.current_directory_len;
+    defer {
+        path_utils_test.current_directory = saved_dir;
+        path_utils_test.current_directory_len = saved_len;
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
+    path_utils_test.setCurrentDirectory(dir_buf[0..dir_len]);
+    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "needle.txt", .data = "x" });
+    var path_w: [256]u16 = @splat(0);
+    const dir_written = text_utils.utf8ToWide(dir_buf[0..dir_len], &path_w);
+    path_w[dir_written] = 0;
+    var file_w: [32]u16 = @splat(0);
+    const file_written = text_utils.utf8ToWide("needle.txt", &file_w);
+    file_w[file_written] = 0;
+    var out_buf: [512]u16 = @splat(0);
+    const found = SearchPathW(@intFromPtr(&path_w), @intFromPtr(&file_w), 0, @intCast(out_buf.len), @ptrCast(&out_buf), 0);
+    try std.testing.expect(found != 0);
+    const got = out_buf[0..found];
+    var narrow_buf: [1024]u8 = undefined;
+    const narrow = text_utils.wideToUtf8(got, &narrow_buf);
+    try std.testing.expect(std.mem.endsWith(u8, narrow, "needle.txt"));
+    const sized = SearchPathW(@intFromPtr(&path_w), @intFromPtr(&file_w), 0, 0, null, 0);
+    try std.testing.expectEqual(found + 1, sized);
+    var missing_w: [32]u16 = @splat(0);
+    const missing_written = text_utils.utf8ToWide("nope-missing.txt", &missing_w);
+    missing_w[missing_written] = 0;
+    try std.testing.expectEqual(@as(u32, 0), SearchPathW(@intFromPtr(&path_w), @intFromPtr(&missing_w), 0, 0, null, 0));
 }
 
 test "CloseHandle releases a mapping slot and rejects one that was never allocated" {

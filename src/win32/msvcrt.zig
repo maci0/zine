@@ -17,8 +17,11 @@ const text_utils = @import("../text_utils.zig");
 pub var global_argc: i32 = 0;
 /// Argument vector for the guest process (argv).
 pub var global_argv: [*]?[*:0]u8 = undefined;
-/// Environment variables for the guest process (envp).
-pub var global_envp: [*]const ?[*:0]const u8 = undefined;
+/// Environment variables for the guest process (envp). A one-entry null
+/// table until the loader publishes the real environment, so early
+/// readers see an empty environment instead of dereferencing undefined.
+pub var global_envp: [*]const ?[*:0]const u8 = &empty_envp;
+var empty_envp: [1]?[*:0]const u8 = .{null};
 /// Whether the guest environment has been fully initialized.
 pub var global_env_initialized: bool = false;
 

@@ -277,6 +277,42 @@ pub fn FormatMessageA(dwFlags: u32, lpSource: ?*anyopaque, dwMessageId: u32, dwL
     return 0;
 }
 
+/// Wide form of FormatMessageA: same flags and message selection, with the
+/// ANSI text widened to UTF-16. FROM_STRING reads a wide source string.
+/// Implementation status: Partially implemented
+pub fn FormatMessageW(dwFlags: u32, lpSource: ?*anyopaque, dwMessageId: u32, _: u32, lpBuffer: [*]u16, nSize: u32, _: ?*anyopaque) callconv(w32cc.WINAPI) u32 {
+    const FORMAT_MESSAGE_ALLOCATE_BUFFER = 0x0100;
+    const FORMAT_MESSAGE_FROM_STRING = 0x0400;
+    var narrow_buf: [4096]u8 = undefined;
+    var msg: []const u8 = "Error message not available.\n";
+    if ((dwFlags & FORMAT_MESSAGE_FROM_STRING) != 0 and lpSource != null) {
+        const wide = trace.c_span_w(@intFromPtr(lpSource.?));
+        msg = ansi.narrowWide(wide, &narrow_buf);
+    } else if (dwMessageId == 2101) {
+        msg = "invalid directive in preprocessed RC file\n";
+    }
+    const wide_len = text_utils.utf16Len(msg);
+    if ((dwFlags & FORMAT_MESSAGE_ALLOCATE_BUFFER) != 0) {
+        const ptr = kernel32_mem.raw_alloc((wide_len + 1) * 2) orelse return 0;
+        const out_w = @as([*]u16, @ptrCast(@alignCast(ptr)));
+        const n = text_utils.utf8ToWide(msg, out_w[0 .. wide_len + 1]);
+        out_w[n] = 0;
+        const shared = @import("../shared.zig");
+        const out_ptr = @as(*?[*]u16, @ptrCast(@alignCast(lpBuffer)));
+        out_ptr.* = @ptrFromInt(shared.hostToGuest(@intFromPtr(ptr)));
+        return @intCast(n);
+    }
+    if (nSize == 0) return 0;
+    const capacity: usize = @intCast(nSize);
+    const copy_units = @min(wide_len, capacity - 1);
+    var tmp: [4096]u16 = undefined;
+    const avail = @min(tmp.len, wide_len + 1);
+    const n = text_utils.utf8ToWide(msg, tmp[0..avail]);
+    @memcpy(lpBuffer[0..@min(copy_units, n)], tmp[0..@min(copy_units, n)]);
+    lpBuffer[@min(copy_units, n)] = 0;
+    return @intCast(@min(copy_units, n));
+}
+
 // --- String type/comparison functions ---
 
 /// Upper case characters
@@ -1662,4 +1698,23 @@ test "GetDateFormatW and GetTimeFormatW widen the narrow formatters" {
     @memset(&wbuf, 0xCDCD);
     try testing.expectEqual(@as(i32, 0), stub_GetDateFormatW(0, 0, @intFromPtr(&st), 0, @intFromPtr(&wbuf), "2/29/2024".len));
     for (wbuf) |unit| try testing.expectEqual(@as(u16, 0xCDCD), unit);
+}
+
+test "FormatMessageW widens FormatMessageA text" {
+    var buf: [64]u16 = undefined;
+    const n = FormatMessageW(0, null, 2101, 0, &buf, @intCast(buf.len), null);
+    try testing.expectEqual(@as(u32, "invalid directive in preprocessed RC file\n".len), n);
+    try testing.expectEqualStrings("invalid directive in preprocessed RC file\n", blk: {
+        var narrow: [128]u8 = undefined;
+        break :blk text_utils.wideToUtf8(buf[0..n], &narrow);
+    });
+    // FROM_STRING reads a wide source.
+    const src_w: [6]u16 = .{ 'h', 'e', 'l', 'l', 'o', 0 };
+    const m = FormatMessageW(0x0400, @ptrCast(@constCast(&src_w)), 0, 0, &buf, @intCast(buf.len), null);
+    try testing.expectEqual(@as(u32, 5), m);
+    try testing.expectEqualSlices(u16, &.{ 'h', 'e', 'l', 'l', 'o', 0 }, buf[0..6]);
+    // Truncation: a 3-unit buffer gets 2 chars plus NUL.
+    const k = FormatMessageW(0, null, 2101, 0, &buf, 3, null);
+    try testing.expectEqual(@as(u32, 2), k);
+    try testing.expectEqualSlices(u16, &.{ 'i', 'n', 0 }, buf[0..3]);
 }

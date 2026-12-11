@@ -2096,6 +2096,22 @@ pub fn GetExitCodeProcess(hProcess: usize, lpExitCode: usize) callconv(w32cc.WIN
     return 1; // TRUE
 }
 
+/// Retrieves the termination status of the specified thread.
+/// Implementation status: Partially implemented
+pub fn GetExitCodeThread(hThread: usize, lpExitCode: usize) callconv(w32cc.WINAPI) i32 {
+    if (lpExitCode == 0) {
+        @import("error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
+        return 0;
+    }
+    if (getThreadInfo(hThread)) |ti| {
+        const code: u32 = if (ti.isRunning()) 259 else ti.exitCode(); // STILL_ACTIVE
+        @as(*u32, @ptrFromInt(trace.addr(lpExitCode))).* = code;
+        return 1;
+    }
+    @import("error.zig").SetLastError(6); // ERROR_INVALID_HANDLE
+    return 0;
+}
+
 /// Implementation status: Stub
 pub fn stub_SuspendThread(hThread: usize) callconv(w32cc.WINAPI) u32 {
     _ = hThread;
@@ -2932,6 +2948,23 @@ test "SetEnvironmentVariableA NULL value deletes and shadows inherited vars" {
     // Delete via lpValue == NULL (Win32 contract).
     try std.testing.expectEqual(@as(i32, 1), SetEnvironmentVariableA(@intFromPtr(&name_buf), 0));
     try std.testing.expect(getEnvValue("PATH") == null);
+}
+
+test "GetExitCodeThread reports running, finished, and invalid handles" {
+    const saved_registry = thread_registry;
+    defer thread_registry = saved_registry;
+    for (&thread_registry) |*ti| ti.* = .{};
+    const ti = claimThreadInfo(0xA0010777) orelse return error.TestUnexpectedResult;
+    ti.setExitCode(42);
+    var code: u32 = 0;
+    try std.testing.expectEqual(@as(i32, 1), GetExitCodeThread(0xA0010777, @intFromPtr(&code)));
+    try std.testing.expectEqual(@as(u32, 259), code);
+    ti.setRunning(false);
+    code = 0;
+    try std.testing.expectEqual(@as(i32, 1), GetExitCodeThread(0xA0010777, @intFromPtr(&code)));
+    try std.testing.expectEqual(@as(u32, 42), code);
+    try std.testing.expectEqual(@as(i32, 0), GetExitCodeThread(0xDEADBEEF, @intFromPtr(&code)));
+    try std.testing.expectEqual(@as(i32, 0), GetExitCodeThread(0xA0010777, 0));
 }
 
 test "deleting an absent environment variable twice keeps one tombstone" {
