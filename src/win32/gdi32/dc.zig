@@ -206,12 +206,14 @@ pub fn GetTextMetricsA(hdc: usize, lptm: usize) callconv(w32cc.WINAPI) i32 {
         const tm = @as(*w32.TEXTMETRICA, @ptrFromInt(lptm));
         tm.* = .{}; // zero all fields
         tm.tmHeight = h;
-        tm.tmAscent = @divTrunc(h * 85, 100); // ~85% ascent
+        // i64: a guest width can make `aw` exceed the tmHeight range, so
+        // `h * 85` and `aw * 2` in i32 overflow for the largest heights.
+        tm.tmAscent = @intCast(@divTrunc(@as(i64, h) * 85, 100)); // ~85% ascent
         tm.tmDescent = h - tm.tmAscent;
         tm.tmInternalLeading = @max(@divTrunc(h, 6), 1);
         tm.tmExternalLeading = 0;
         tm.tmAveCharWidth = aw;
-        tm.tmMaxCharWidth = aw * 2;
+        tm.tmMaxCharWidth = @intCast(std.math.clamp(@as(i64, aw) * 2, std.math.minInt(i32), std.math.maxInt(i32)));
     }
     return 1;
 }
@@ -229,7 +231,7 @@ pub fn GetTextExtentPoint32A(hdc: usize, lpString: usize, c: i32, lpSize: usize)
     if (lpSize != 0) {
         const fd = getSelectedFont(hdc);
         const size = @as(*w32.SIZE, @ptrFromInt(lpSize));
-        size.cx = fd.aveCharWidth() * @as(i32, if (c > 0) c else 0);
+        size.cx = fd.advanceWidth(c);
         size.cy = fd.tmHeight();
     }
     return 1;
@@ -292,18 +294,19 @@ pub fn stub_UpdateColors(_: usize) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Partially implemented (derives from selected font)
 pub fn GetTextExtentExPointA(hdc: usize, _: usize, cchString: i32, _: i32, lpnFit: usize, lpnDx: usize, lpSize: usize) callconv(w32cc.WINAPI) i32 {
     const fd = getSelectedFont(hdc);
-    const aw = fd.aveCharWidth();
     if (lpnFit != 0) @as(*i32, @ptrFromInt(lpnFit)).* = cchString;
     if (lpSize != 0) {
         const size = @as(*w32.SIZE, @ptrFromInt(lpSize));
-        size.cx = @as(i32, cchString) * aw;
+        // Negative count is a guest error Windows reports as an empty
+        // extent; advanceWidth clamps it to 0 and saturates huge products.
+        size.cx = fd.advanceWidth(cchString);
         size.cy = fd.tmHeight();
     }
     if (lpnDx != 0) {
         const dx = @as([*]i32, @ptrFromInt(lpnDx));
         const count: usize = @intCast(@max(cchString, 0));
         for (0..@min(count, 1024)) |i| {
-            dx[i] = @intCast(@as(i32, @intCast(i + 1)) * aw);
+            dx[i] = fd.advanceWidth(@intCast(i + 1));
         }
     }
     return 1;

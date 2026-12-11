@@ -519,9 +519,12 @@ fn timevalToPollMs(tv_sec: i32, tv_usec: i32) ?i32 {
 /// INFINITE, which has no finite duration to sleep.
 fn timevalToNs(tv_sec: i32, tv_usec: i32) u64 {
     if (tv_sec < 0 or tv_usec < 0) return 0;
-    const total_us: i64 = @as(i64, tv_sec) * std.time.us_per_s + tv_usec;
+    // i128: tv_sec * 1e6 fits i64 (max ~2.1e15 us), but a tv_sec near
+    // INT32_MAX plus a large tv_usec must not wrap negative in i64 before
+    // the cap below can see it.
+    const total_us: i128 = @as(i128, tv_sec) * std.time.us_per_s + tv_usec;
     if (total_us <= 0) return 0;
-    const capped: i64 = @min(total_us, @divFloor(std.math.maxInt(u64), std.time.ns_per_us));
+    const capped: i128 = @min(total_us, @divFloor(std.math.maxInt(u64), std.time.ns_per_us));
     return @as(u64, @intCast(capped)) * std.time.ns_per_us;
 }
 
