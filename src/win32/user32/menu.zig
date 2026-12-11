@@ -75,6 +75,20 @@ fn findPopupMenu(hMenu: usize) ?*PopupMenu {
     return findPopupMenuLocked(hMenu);
 }
 
+/// Value copy of a popup menu (sanctioned copy-out, cf.
+/// snapshotWindowInfo / copyControlClass). `findPopupMenu`'s pointer
+/// escapes its lock: TrackPopupMenu built 4 KiB of JSON from it unlocked
+/// while a concurrent DestroyMenu swap-removed/reused the slot.
+fn snapshotPopupMenu(hMenu: usize) ?PopupMenu {
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    const pm = findPopupMenuLocked(hMenu) orelse return null;
+    var out: PopupMenu = undefined;
+    @memcpy(@as([*]u8, @ptrCast(&out))[0..@sizeOf(PopupMenu)], @as([*]const u8, @ptrCast(pm))[0..@sizeOf(PopupMenu)]);
+    _ = &out;
+    return out;
+}
+
 /// Null when the table holds its 16 menus already. Handing back the last one
 /// instead would alias a new menu onto an unrelated one, and every item the
 /// guest appended to it would appear in the other menu. Caller holds
@@ -218,7 +232,8 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
     const platform = @import("../../platform.zig");
     if (!platform.is_native or renderer.active_backend == .none) return 0; // no UI to show — don't block
 
-    const pm = findPopupMenu(hMenu) orelse return 0;
+    var pm_copy = snapshotPopupMenu(hMenu) orelse return 0;
+    const pm = &pm_copy;
 
     // Items JSON for the frontend: [{"id":N,"text":"...","separator":..,"disabled":..,"checked":..}]
     var items_buf: [4096]u8 = undefined;

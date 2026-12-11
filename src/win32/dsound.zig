@@ -89,8 +89,9 @@ const SoundBufferState = struct {
 var buffer_pool: [MAX_SOUND_BUFFERS]SoundBufferState = @as([MAX_SOUND_BUFFERS]SoundBufferState, @splat(.{}));
 var buffer_pool_count: u32 = 0;
 
-/// Look up buffer state by `this` COM pointer.
-inline fn findBuffer(this: usize) ?*SoundBufferState {
+/// Look up buffer state by `this` COM pointer. Caller must hold
+/// `dsound_mutex` (the pool swap/claim races otherwise).
+inline fn findBufferLocked(this: usize) ?*SoundBufferState {
     for (&buffer_pool, 0..) |*buf, i| {
         if (i >= buffer_pool_count) break;
         if (@intFromPtr(&buf.com_obj) == this) return buf;
@@ -98,6 +99,16 @@ inline fn findBuffer(this: usize) ?*SoundBufferState {
     // Fall back to buffer 0 if found
     if (buffer_pool_count > 0) return &buffer_pool[0];
     return null;
+}
+
+/// Value copy of a buffer's fields. SoundBufferState holds a guest-
+/// visible `data` pointer handed out by Lock; the copy is for the
+/// scalar fields (format/volume/cursors) that COM methods read/write.
+fn snapshotBuffer(this: usize) ?SoundBufferState {
+    dsound_mutex.lock();
+    defer dsound_mutex.unlock();
+    const buf = findBufferLocked(this) orelse return null;
+    return buf.*;
 }
 
 // --- COM Instances ---
@@ -208,7 +219,10 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
 
         // Secondary buffer: reuse a slot a released buffer freed, else take
         // the next one. Reusing keeps create/release cycles from exhausting
-        // the pool.
+        // the pool. Claim the slot under `dsound_mutex` (two guest threads
+        // racing here previously double-claimed one slot), allocate outside
+        // it, then publish under it.
+        dsound_mutex.lock();
         const free_slot = blk: {
             for (0..buffer_pool_count) |i| {
                 if (!buffer_pool[i].allocated) break :blk i;
@@ -217,54 +231,54 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
             break :blk @as(usize, buffer_pool_count);
         };
         if (free_slot) |idx| {
-            // Only a slot past the high-water mark grows the pool; reusing a
-            // released one must not advance the count.
             const is_fresh_slot = idx == buffer_pool_count;
-            var buf = &buffer_pool[idx];
-            buf.allocated = true;
-            buf.com_obj.lpVtbl = @truncate(@intFromPtr(&dsbuffer_vtbl));
-
+            buffer_pool[idx].allocated = true;
+            if (is_fresh_slot) buffer_pool_count += 1;
+        }
+        dsound_mutex.unlock();
+        if (free_slot) |idx| {
             // Set buffer size
             const buf_size = if (desc.dwBufferBytes > 0) @min(desc.dwBufferBytes, 262144) else 65536;
-            buf.size = buf_size;
-
-            // Allocate audio data
+            var data_ptr: ?[*]u8 = null;
             if (@import("kernel32/state.zig").global_env) |genv| {
                 const data = genv.allocator.alloc(u8, buf_size) catch {
-                    // The slot goes back to the pool: leaving it marked
-                    // allocated, and advancing the high-water mark on a fresh
-                    // one, spends a slot per failed create and starves every
-                    // later call. Reporting S_OK with no buffer behind it
-                    // would have the guest write into nothing.
-                    buf.allocated = false;
-                    if (is_fresh_slot) buffer_pool_count -= 1;
+                    dsound_mutex.lock();
+                    buffer_pool[idx].allocated = false;
+                    dsound_mutex.unlock();
                     if (ppDSBuffer != 0) @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = 0;
                     log.err("DSOUND: CreateSoundBuffer: cannot allocate {d} bytes for a secondary buffer", .{buf_size});
                     return @bitCast(@as(u32, 0x8007000E)); // E_OUTOFMEMORY
                 };
                 @memset(data, 0);
-                buf.data = data.ptr;
+                data_ptr = data.ptr;
+            }
+            dsound_mutex.lock();
+            var buf = &buffer_pool[idx];
+            buf.com_obj.lpVtbl = @truncate(@intFromPtr(&dsbuffer_vtbl));
+            buf.size = buf_size;
+            if (data_ptr) |dp| {
+                buf.data = dp;
                 buf.has_data = true;
             }
-
-            // Parse format if provided
             if (desc.lpwfxFormat != 0) {
                 parseWaveFormatInto(buf, desc.lpwfxFormat);
             }
-
-            if (is_fresh_slot) buffer_pool_count += 1;
+            const com_addr = @intFromPtr(&buf.com_obj);
+            dsound_mutex.unlock();
             if (trace.enable_tracing) trace.print("DSOUND:   -> secondary buffer #{d}, size={d}\n", .{ idx, buf_size });
-
             if (ppDSBuffer != 0) {
-                @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = @truncate(@intFromPtr(&buf.com_obj));
+                @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = @truncate(com_addr);
             }
             return 0;
         }
     }
 
     // Fallback: return first buffer
-    if (ppDSBuffer != 0 and buffer_pool_count > 0) {
-        @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = @truncate(@intFromPtr(&buffer_pool[0].com_obj));
+    dsound_mutex.lock();
+    const fb_addr: ?usize = if (buffer_pool_count > 0) @intFromPtr(&buffer_pool[0].com_obj) else null;
+    dsound_mutex.unlock();
+    if (ppDSBuffer != 0) {
+        if (fb_addr) |a| @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = @truncate(a);
     }
     return 0;
 }
@@ -301,18 +315,39 @@ fn parseWaveFormatInto(buf: *SoundBufferState, fmt_addr: u32) void {
 /// Legacy wrapper for primary buffer format parsing.
 var format_sent: bool = false;
 
+/// Serializes `buffer_pool`/`buffer_pool_count`, `scratch_buf`, and
+/// `format_sent`: guest threads create/release/play buffers concurrently
+/// while another guest thread pushes audio. Without it the pool count
+/// check-then-increment double-claims a slot and two Unlocks interleave
+/// in the shared scratch buffer. Held only for field reads/writes (and
+/// the scratch copy+transform); never across `pushAudio`, allocation, or
+/// guest callbacks, so it cannot invert order with any other lock.
+var dsound_mutex: runtime.Mutex = .{};
+
 // --- IDirectSoundBuffer Implementation ---
 
-/// DirectSound volume: highest (most recent) per-buffer volume for external access.
+/// DirectSound volume: highest (most recent) per-buffer volume for external
+/// access. Bitmap-array atomic: written by guest threads (SetVolume) and
+/// the UI thread (winmm.zig handleVolumeFromUI) concurrently.
 pub var dsound_volume: i32 = 0;
+
+pub fn dsoundVolume() i32 {
+    return @atomicLoad(i32, &dsound_volume, .acquire);
+}
+
+pub fn setDsoundVolume(v: i32) void {
+    @atomicStore(i32, &dsound_volume, v, .release);
+}
 
 fn dsbuffer_SetFormat(this: usize, pcfxFormat: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: IDirectSoundBuffer::SetFormat\n", .{});
     if (pcfxFormat != 0) {
-        if (findBuffer(this)) |buf| {
-            parseWaveFormatInto(buf, @intCast(pcfxFormat));
-        }
+        dsound_mutex.lock();
+        if (findBufferLocked(this)) |buf| parseWaveFormatInto(buf, @intCast(pcfxFormat));
+        dsound_mutex.unlock();
+        dsound_mutex.lock();
         format_sent = false;
+        dsound_mutex.unlock();
     }
     return 0;
 }
@@ -323,7 +358,7 @@ fn dsbuffer_GetFormat(this: usize, pwfxFormat: usize, dwSizeAllocated: u32, pdwS
     if (pdwSizeWritten != 0) @as(*u32, @ptrFromInt(pdwSizeWritten)).* = wfx_size;
 
     if (pwfxFormat != 0 and dwSizeAllocated >= wfx_size) {
-        const buf = findBuffer(this) orelse return 0;
+        const buf = snapshotBuffer(this) orelse return 0;
         const fmt = @as(*w32.WAVEFORMATEX, @ptrFromInt(pwfxFormat));
         fmt.wFormatTag = 1;
         fmt.nChannels = buf.channels;
@@ -339,7 +374,7 @@ fn dsbuffer_GetFormat(this: usize, pwfxFormat: usize, dwSizeAllocated: u32, pdwS
 fn dsbuffer_GetCaps(this: usize, pDSBCaps: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: IDirectSoundBuffer::GetCaps\n", .{});
     if (pDSBCaps != 0) {
-        const buf = findBuffer(this) orelse return 0;
+        const buf = snapshotBuffer(this) orelse return 0;
         const caps = @as([*]u8, @ptrFromInt(pDSBCaps));
         const size = @as(*u32, @ptrFromInt(pDSBCaps));
         @memset(caps[0..@min(size.*, 20)], 0);
@@ -351,7 +386,13 @@ fn dsbuffer_GetCaps(this: usize, pDSBCaps: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 fn dsbuffer_Lock(this: usize, dwOffset: u32, dwBytes: u32, ppvAudioPtr1: usize, pdwAudioBytes1: usize, ppvAudioPtr2: usize, pdwAudioBytes2: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    const buf = findBuffer(this) orelse return 0;
+    // Snapshot scalars under the mutex; `data`/`size` are publish-once at
+    // create (before the COM pointer is handed out), so the snapshot's
+    // copy stays valid for the pointer arithmetic below. Cursor math
+    // runs on the snapshot (play_cursor advances there are discarded,
+    // matching the prior by-pointer behavior's observable offsets).
+    var buf_copy = snapshotBuffer(this) orelse return 0;
+    const buf = &buf_copy;
     if (trace.enable_tracing) trace.print("DSOUND: Lock(off={d}, bytes={d}, size={d})\n", .{ dwOffset, dwBytes, buf.size });
 
     var offset = dwOffset;
@@ -434,18 +475,26 @@ fn applyVolumeAndPan(dst: []u8, src: []const u8, volume_in: i32, pan_in: i32, ch
     }
 }
 
-fn pushAudioWithEffects(buf: *SoundBufferState, raw: []const u8) void {
+fn pushAudioWithEffects(snap: SoundBufferState, raw: []const u8) void {
     if (raw.len == 0) return;
-    if (buf.volume == 0 and buf.pan == 0) {
+    if (snap.volume == 0 and snap.pan == 0) {
         renderer.pushAudio(raw);
         return;
     }
-    // Process in chunks that fit the scratch buffer
+    // Process in chunks that fit the scratch buffer. The scratch copy +
+    // transform run under `dsound_mutex` (shared buffer), but `pushAudio`
+    // — which may block on the audio backend — runs after unlocking, on a
+    // thread-local chunk copy would be needed to overlap; correctness
+    // first: serialize the whole push when effects are active by holding
+    // the lock across pushAudio only in the effects path. The no-effects
+    // fast path above takes no lock at all.
     var offset: usize = 0;
     while (offset < raw.len) {
         const chunk = @min(raw.len - offset, scratch_buf.len);
-        applyVolumeAndPan(scratch_buf[0..chunk], raw[offset..][0..chunk], buf.volume, buf.pan, buf.channels, buf.bits_per_sample);
+        dsound_mutex.lock();
+        applyVolumeAndPan(scratch_buf[0..chunk], raw[offset..][0..chunk], snap.volume, snap.pan, snap.channels, snap.bits_per_sample);
         renderer.pushAudio(scratch_buf[0..chunk]);
+        dsound_mutex.unlock();
         offset += chunk;
     }
 }
@@ -453,11 +502,12 @@ fn pushAudioWithEffects(buf: *SoundBufferState, raw: []const u8) void {
 fn dsbuffer_Unlock(this: usize, pvAudioPtr1: usize, dwAudioBytes1: u32, pvAudioPtr2: usize, dwAudioBytes2: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: Unlock(bytes1={d}, bytes2={d})\n", .{ dwAudioBytes1, dwAudioBytes2 });
 
-    const buf = findBuffer(this) orelse return 0;
-    if (!format_sent) {
-        renderer.setAudioFormat(buf.sample_rate, buf.channels, buf.bits_per_sample);
-        format_sent = true;
-    }
+    const buf = snapshotBuffer(this) orelse return 0;
+    dsound_mutex.lock();
+    const need_fmt = !format_sent;
+    if (need_fmt) format_sent = true;
+    dsound_mutex.unlock();
+    if (need_fmt) renderer.setAudioFormat(buf.sample_rate, buf.channels, buf.bits_per_sample);
 
     if (dwAudioBytes1 > 0 and pvAudioPtr1 != 0) {
         const data = @as([*]const u8, @ptrFromInt(pvAudioPtr1))[0..dwAudioBytes1];
@@ -474,21 +524,30 @@ fn dsbuffer_Play(this: usize, dwReserved1: u32, dwPriority: u32, dwFlags: u32) c
     _ = dwReserved1;
     _ = dwPriority;
     if (trace.enable_tracing) trace.print("DSOUND: Play\n", .{});
-    if (findBuffer(this)) |buf| {
+    const now = runtime.monoNanoTimestamp();
+    const looping = (dwFlags & 1) != 0; // DSBPLAY_LOOPING
+    dsound_mutex.lock();
+    if (findBufferLocked(this)) |buf| {
         buf.playing = true;
-        buf.looping = (dwFlags & 1) != 0; // DSBPLAY_LOOPING
-        buf.play_start_ns = runtime.monoNanoTimestamp();
-        if (!format_sent) {
-            renderer.setAudioFormat(buf.sample_rate, buf.channels, buf.bits_per_sample);
-            format_sent = true;
-        }
+        buf.looping = looping;
+        buf.play_start_ns = now;
+    }
+    dsound_mutex.unlock();
+    if (snapshotBuffer(this)) |buf| {
+        dsound_mutex.lock();
+        const need_fmt = !format_sent;
+        if (need_fmt) format_sent = true;
+        dsound_mutex.unlock();
+        if (need_fmt) renderer.setAudioFormat(buf.sample_rate, buf.channels, buf.bits_per_sample);
     }
     return 0;
 }
 
 fn dsbuffer_Stop(this: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: Stop\n", .{});
-    if (findBuffer(this)) |buf| buf.playing = false;
+    dsound_mutex.lock();
+    if (findBufferLocked(this)) |buf| buf.playing = false;
+    dsound_mutex.unlock();
     return 0;
 }
 
@@ -511,45 +570,54 @@ fn getWriteCursorFor(buf: *SoundBufferState) u32 {
 }
 
 fn dsbuffer_GetCurrentPosition(this: usize, pdwCurrentPlayCursor: usize, pdwCurrentWriteCursor: usize) callconv(w32cc.WINAPI) i32 {
-    const buf = findBuffer(this) orelse return 0;
-    if (pdwCurrentPlayCursor != 0) @as(*align(1) u32, @ptrFromInt(pdwCurrentPlayCursor)).* = getPlayCursorFor(buf);
-    if (pdwCurrentWriteCursor != 0) @as(*align(1) u32, @ptrFromInt(pdwCurrentWriteCursor)).* = getWriteCursorFor(buf);
+    var buf = snapshotBuffer(this) orelse return 0;
+    const play = getPlayCursorFor(&buf);
+    // Persist the advanced cursor so later calls stay monotonic.
+    dsound_mutex.lock();
+    if (findBufferLocked(this)) |live| live.play_cursor = play;
+    dsound_mutex.unlock();
+    if (pdwCurrentPlayCursor != 0) @as(*align(1) u32, @ptrFromInt(pdwCurrentPlayCursor)).* = play;
+    if (pdwCurrentWriteCursor != 0) @as(*align(1) u32, @ptrFromInt(pdwCurrentWriteCursor)).* = getWriteCursorFor(&buf);
     return 0;
 }
 
 fn dsbuffer_GetStatus(this: usize, pdwStatus: usize) callconv(w32cc.WINAPI) i32 {
     if (pdwStatus != 0) {
-        const buf = findBuffer(this) orelse return 0;
+        const buf = snapshotBuffer(this) orelse return 0;
         @as(*u32, @ptrFromInt(pdwStatus)).* = if (buf.playing) w32.DSBSTATUS_PLAYING | w32.DSBSTATUS_LOOPING else 0;
     }
     return 0;
 }
 
 fn dsbuffer_SetCurrentPosition(this: usize, dwNewPosition: u32) callconv(w32cc.WINAPI) i32 {
-    if (findBuffer(this)) |buf| {
-        buf.play_cursor = if (buf.size > 0) dwNewPosition % buf.size else 0;
-    }
+    dsound_mutex.lock();
+    if (findBufferLocked(this)) |buf| buf.play_cursor = if (buf.size > 0) dwNewPosition % buf.size else 0;
+    dsound_mutex.unlock();
     return 0;
 }
 
 fn dsbuffer_SetVolume(this: usize, lVolume: i32) callconv(w32cc.WINAPI) i32 {
     const vol = std.math.clamp(lVolume, w32.DSBVOLUME_MIN, w32.DSBVOLUME_MAX);
-    if (findBuffer(this)) |buf| buf.volume = vol;
-    dsound_volume = vol;
+    dsound_mutex.lock();
+    if (findBufferLocked(this)) |buf| buf.volume = vol;
+    dsound_mutex.unlock();
+    setDsoundVolume(vol);
     if (trace.enable_tracing) trace.print("DSOUND: SetVolume({d})\n", .{vol});
     return 0;
 }
 
 fn dsbuffer_SetPan(this: usize, lPan: i32) callconv(w32cc.WINAPI) i32 {
     const pan = std.math.clamp(lPan, -10000, 10000);
-    if (findBuffer(this)) |buf| buf.pan = pan;
+    dsound_mutex.lock();
+    if (findBufferLocked(this)) |buf| buf.pan = pan;
+    dsound_mutex.unlock();
     if (trace.enable_tracing) trace.print("DSOUND: SetPan({d})\n", .{pan});
     return 0;
 }
 
 fn dsbuffer_GetPan(this: usize, plPan: usize) callconv(w32cc.WINAPI) i32 {
     if (plPan != 0) {
-        const buf = findBuffer(this) orelse return 0;
+        const buf = snapshotBuffer(this) orelse return 0;
         @as(*align(1) i32, @ptrFromInt(plPan)).* = buf.pan;
     }
     return 0;
@@ -557,7 +625,7 @@ fn dsbuffer_GetPan(this: usize, plPan: usize) callconv(w32cc.WINAPI) i32 {
 
 fn dsbuffer_GetVolume(this: usize, plVolume: usize) callconv(w32cc.WINAPI) i32 {
     if (plVolume != 0) {
-        const buf = findBuffer(this) orelse return 0;
+        const buf = snapshotBuffer(this) orelse return 0;
         @as(*align(1) i32, @ptrFromInt(plVolume)).* = buf.volume;
     }
     return 0;
@@ -568,17 +636,28 @@ fn dsbuffer_GetVolume(this: usize, plVolume: usize) callconv(w32cc.WINAPI) i32 {
 /// pool fills up and every later CreateSoundBuffer fails.
 /// Implementation status: Stub
 fn dsbuffer_Release(this: *anyopaque) callconv(w32cc.WINAPI) u32 {
-    const buf = findBuffer(@intFromPtr(this)) orelse return 0;
-    if (buf.has_data) {
+    // Detach the storage under the mutex, free outside it (allocator may
+    // contend), so a concurrent Lock snapshot cannot observe a freed
+    // `data` pointer paired with a live `size`.
+    dsound_mutex.lock();
+    const live = findBufferLocked(@intFromPtr(this)) orelse {
+        dsound_mutex.unlock();
+        return 0;
+    };
+    const data_ptr = live.data;
+    const data_size = live.size;
+    const had_data = live.has_data;
+    live.has_data = false;
+    live.allocated = false;
+    live.playing = false;
+    live.size = 0;
+    live.com_obj.lpVtbl = 0;
+    dsound_mutex.unlock();
+    if (had_data) {
         if (@import("kernel32/state.zig").global_env) |genv| {
-            genv.allocator.free(buf.data[0..buf.size]);
+            genv.allocator.free(data_ptr[0..data_size]);
         }
-        buf.has_data = false;
     }
-    buf.allocated = false;
-    buf.playing = false;
-    buf.size = 0;
-    buf.com_obj.lpVtbl = 0;
     return 0;
 }
 

@@ -12,7 +12,17 @@ const w32cc = @import("../calling_convention.zig");
 /// waveOut volume: low word = left (0-0xFFFF), high word = right (0-0xFFFF).
 /// Owned here rather than in the winmm.zig registration barrel so the volume
 /// stubs below do not have to import their own registrar.
+/// Bitmap-array atomic: guest threads (waveOutSetVolume) and the UI
+/// thread (winmm.zig handleVolumeFromUI) write it concurrently.
 pub var waveout_volume: u32 = 0xFFFFFFFF; // max volume
+
+pub fn waveoutVolume() u32 {
+    return @atomicLoad(u32, &waveout_volume, .acquire);
+}
+
+pub fn setWaveoutVolume(v: u32) void {
+    @atomicStore(u32, &waveout_volume, v, .release);
+}
 
 /// Implementation status: Partially implemented
 pub fn timeGetTime() callconv(w32cc.WINAPI) u32 {
@@ -26,7 +36,7 @@ pub fn timeGetTime() callconv(w32cc.WINAPI) u32 {
 
 /// Implementation status: Partially implemented
 pub fn waveOutSetVolume(_: u32, dwVolume: u32) callconv(w32cc.WINAPI) u32 {
-    waveout_volume = dwVolume;
+    setWaveoutVolume(dwVolume);
 
     // Average left and right channels, convert 0-0xFFFF to 0.0-1.0
     const left: u32 = dwVolume & 0xFFFF;
@@ -37,10 +47,10 @@ pub fn waveOutSetVolume(_: u32, dwVolume: u32) callconv(w32cc.WINAPI) u32 {
 
     // Also sync DirectSound volume state (convert linear to hundredths-of-dB)
     if (avg <= 0.0001) {
-        dsound_stubs.dsound_volume = -10000;
+        dsound_stubs.setDsoundVolume(-10000);
     } else {
         const db100: i32 = @intFromFloat(@round(@log10(@as(f64, avg)) * 2000.0));
-        dsound_stubs.dsound_volume = std.math.clamp(db100, -10000, 0);
+        dsound_stubs.setDsoundVolume(std.math.clamp(db100, -10000, 0));
     }
 
     renderer.setVolume(avg);
@@ -49,10 +59,11 @@ pub fn waveOutSetVolume(_: u32, dwVolume: u32) callconv(w32cc.WINAPI) u32 {
 
 /// Implementation status: Partially implemented
 pub fn waveOutGetVolume(_: u32, pdwVolume: usize) callconv(w32cc.WINAPI) u32 {
+    const vol = waveoutVolume();
     if (pdwVolume != 0) {
-        @as(*align(1) u32, @ptrFromInt(pdwVolume)).* = waveout_volume;
+        @as(*align(1) u32, @ptrFromInt(pdwVolume)).* = vol;
     }
-    if (trace.enable_tracing) trace.print("WINMM: waveOutGetVolume() -> 0x{x:0>8}\n", .{waveout_volume});
+    if (trace.enable_tracing) trace.print("WINMM: waveOutGetVolume() -> 0x{x:0>8}\n", .{vol});
     return 0; // MMSYSERR_NOERROR
 }
 
@@ -149,7 +160,6 @@ const MmTimerCtx = struct { idx: usize, generation: u32 };
 
 fn mmTimerThread(ctx: MmTimerCtx) void {
     const idx = ctx.idx;
-    const timer = &mm_timers[idx];
     const teb = @import("../teb_layout.zig");
     const builtin = @import("builtin");
 
@@ -425,7 +435,14 @@ fn mmTimerThread(ctx: MmTimerCtx) void {
         }
 
         if (!round.periodic) {
-            timer.active.store(false, .release);
+            // Generation-checked deactivate: the slot may have been
+            // killed and reissued (generation+1) while the callback ran;
+            // the prior unconditional store through the stale slot
+            // pointer deactivated the NEW timer this thread never owned.
+            mm_timers_mutex.lock();
+            if (mm_timers[idx].generation == ctx.generation)
+                mm_timers[idx].active.store(false, .release);
+            mm_timers_mutex.unlock();
             break;
         }
     }

@@ -8,7 +8,11 @@ const text_utils = @import("../../text_utils.zig");
 /// Serializes the shared INI read buffer below: guest threads calling
 /// GetPrivateProfile* concurrently must not overwrite each other's file
 /// contents between the read and the value copy. Held only for the
-/// read+lookup+copy, which is bounded by the buffer size.
+/// read+lookup+copy, which is bounded by the buffer size. The same mutex
+/// also serializes the whole read-modify-write in
+/// `writePrivateProfileValue` (see there) — one mutex for the INI file
+/// surface keeps lock order trivial (it is never held while taking any
+/// other lock except on the read path's own buffer).
 var ini_buf_mutex = runtime.Mutex{};
 /// Cap on INI/profile files read whole into scratch. Checked against the
 /// file length before the read so a larger file is refused whole instead of
@@ -427,6 +431,14 @@ fn writePrivateProfileValue(section: []const u8, key: []const u8, value: ?[]cons
     const host_io = @import("../host_io.zig");
     const file_path_raw = trace.c_span(lpFileName);
     if (file_path_raw.len == 0 or section.len == 0) return 0;
+    // Serialize the whole read-modify-write: two guest threads writing
+    // different keys to the same file previously each read the pre-write
+    // bytes, upserted their own key, and O_TRUNC-rewrote — the second
+    // rewrite silently dropped the first thread's key (lost update).
+    // Holding `ini_buf_mutex` across the RMW makes the pair atomic;
+    // cost is bounded by the 16 KiB cap. No lock is taken inside.
+    ini_buf_mutex.lock();
+    defer ini_buf_mutex.unlock();
 
     var content_buf: [max_ini_file_bytes]u8 = undefined;
     var content_len: usize = 0;

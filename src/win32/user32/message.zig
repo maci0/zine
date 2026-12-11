@@ -463,20 +463,40 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
             switch (Msg) {
                 0x00F0 => return @intCast(bs.checked), // BM_GETCHECK
                 0x00F1 => { // BM_SETCHECK
-                    bs.checked = if (wParam != 0) 1 else 0;
-                    bs.state = (bs.state & ~@as(u32, 3)) | (bs.checked & 3);
+                    const want: u32 = if (wParam != 0) 1 else 0;
+                    control_state_mutex.lock();
+                    for (&button_states) |*live| {
+                        if (live.hwnd != hWnd) continue;
+                        live.checked = want;
+                        live.state = (live.state & ~@as(u32, 3)) | (live.checked & 3);
+                        break;
+                    }
+                    control_state_mutex.unlock();
                     const id = controlIdOf(hWnd);
-                    renderer.updateControlChecked(id, bs.checked != 0);
+                    renderer.updateControlChecked(id, want != 0);
                     return 1;
                 },
                 0x00F2 => return @intCast(bs.state), // BM_GETSTATE
                 0x00F3 => { // BM_SETSTATE (BST_PUSHED = 4)
-                    bs.state = (bs.state & ~@as(u32, 4)) | (if (wParam != 0) @as(u32, 4) else 0);
+                    control_state_mutex.lock();
+                    for (&button_states) |*live| {
+                        if (live.hwnd != hWnd) continue;
+                        live.state = (live.state & ~@as(u32, 4)) | (if (wParam != 0) @as(u32, 4) else 0);
+                        break;
+                    }
+                    control_state_mutex.unlock();
                     return 1;
                 },
                 0x00F5 => { // BM_CLICK: toggle auto checkboxes/radios, notify parent
-                    if (applyAutoButtonClick(bs, hWnd)) {
-                        renderer.updateControlChecked(controlIdOf(hWnd), bs.checked != 0);
+                    const after = applyAutoButtonClickLocked(hWnd);
+                    const bs_type = if (user32.snapshotWindowInfo(hWnd)) |info|
+                        @as(u32, @bitCast(info.style)) & 0xF
+                    else
+                        0;
+                    if (after) |a| {
+                        if (bs_type == 9) uncheckRadioGroup(hWnd);
+                        if (bs_type == 3 or bs_type == 9)
+                            renderer.updateControlChecked(controlIdOf(hWnd), a.checked != 0);
                     }
                     notifyButtonParent(hWnd, controlIdOf(hWnd));
                     return 1;
@@ -856,47 +876,78 @@ fn controlClassOf(hwnd: usize) ?[]const u8 {
     return null;
 }
 
-/// Recorded class name for `hwnd`, for peer modules (GetClassName) that
-/// must report the same class SendMessage dispatched on.
-pub fn getControlClass(hwnd: usize) ?[]const u8 {
-    return controlClassOf(hwnd);
+/// Recorded class name for `hwnd`, copied into `buf`, for peer modules
+/// (GetClassName) that must report the same class SendMessage dispatched
+/// on. The prior form returned a slice into `control_classes` after
+/// dropping `control_class_mutex`: a concurrent destroy swap-removes the
+/// entry, so the slice could alias another control's class. Copy-out is
+/// the sanctioned pattern here (see `copyControlClass`).
+pub fn getControlClass(hwnd: usize, buf: []u8) ?[]const u8 {
+    return copyControlClass(hwnd, buf);
 }
 
 // --- Button state (checkboxes / radio buttons) ---
 
+/// Value copy of a button entry. The pointer form escapes
+/// `control_state_mutex` (callers mutated `checked`/`state` unlocked
+/// while a concurrent `releaseControlState` zeroed the slot), so every
+/// access now goes through locked helpers that copy out / write back
+/// under the mutex, mirroring `snapshotWindowInfo`'s copy-out rule.
 const ButtonState = struct { hwnd: usize, checked: u32, state: u32 };
 var button_states: [64]ButtonState = @as([64]ButtonState, @splat(.{ .hwnd = 0, .checked = 0, .state = 0 }));
 
-fn buttonStateOfLocked(hwnd: usize) ?*ButtonState {
+fn buttonStateOfLocked(hwnd: usize) ?ButtonState {
     for (&button_states) |*bs| {
-        if (bs.hwnd == hwnd) return bs;
+        if (bs.hwnd == hwnd) return bs.*;
     }
     return null;
 }
 
-fn buttonStateOf(hwnd: usize) ?*ButtonState {
+fn buttonStateOf(hwnd: usize) ?ButtonState {
     control_state_mutex.lock();
     defer control_state_mutex.unlock();
     return buttonStateOfLocked(hwnd);
 }
 
-fn buttonStateAllocLocked(hwnd: usize) ?*ButtonState {
+/// Allocating lookup returning a value copy. Caller must still write back
+/// via `mutateButtonState` (or a locked setter) rather than mutating a copy.
+fn buttonStateAllocLocked(hwnd: usize) ?ButtonState {
     if (buttonStateOfLocked(hwnd)) |bs| return bs;
     for (&button_states) |*bs| {
         if (bs.hwnd == 0) {
             bs.hwnd = hwnd;
             bs.checked = 0;
             bs.state = 0;
-            return bs;
+            return bs.*;
         }
     }
     return null;
 }
 
-fn buttonStateAlloc(hwnd: usize) ?*ButtonState {
+fn buttonStateAlloc(hwnd: usize) ?ButtonState {
     control_state_mutex.lock();
     defer control_state_mutex.unlock();
     return buttonStateAllocLocked(hwnd);
+}
+
+/// Locked read-modify-write on one button entry. `f` runs under
+/// `control_state_mutex` and must not block, call out to guest code, or
+/// take another table lock that could invert order with
+/// `releaseControlState` (which takes control_state -> per-table locks).
+/// Returns the post-write copy, or null when the slot freed concurrently
+/// or the table is full (alloc=false).
+fn mutateButtonState(hwnd: usize, alloc: bool, comptime f: anytype) ?ButtonState {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    const bs = (if (alloc) buttonStateAllocLocked(hwnd) else buttonStateOfLocked(hwnd)) orelse return null;
+    _ = bs;
+    // Re-find the live slot: alloc may have just claimed it.
+    for (&button_states) |*live| {
+        if (live.hwnd != hwnd) continue;
+        f(live);
+        return live.*;
+    }
+    return null;
 }
 
 /// Control id of a child window (window_info.id, stored at creation).
@@ -905,25 +956,35 @@ fn controlIdOf(hwnd: usize) i32 {
     return @intCast(hwnd);
 }
 
-/// Apply an auto-button click: BS_AUTOCHECKBOX (3) toggles, BS_AUTORADIOBUTTON
-/// (9) becomes checked (radios can't be un-checked by clicking). Returns true
-/// if the state changed.
-fn applyAutoButtonClick(bs: *ButtonState, hwnd: usize) bool {
+/// Locked auto-button click: toggle/set under `control_state_mutex`, then
+/// (for radios) sweep the group after releasing it — `uncheckRadioGroup`
+/// takes window_info + control_state locks and notifies the renderer, so
+/// it must never run under the button lock. Returns post-click copy.
+fn applyAutoButtonClickLocked(hwnd: usize) ?ButtonState {
     const bs_type = if (user32.snapshotWindowInfo(hwnd)) |info|
         @as(u32, @bitCast(info.style)) & 0xF
     else
         0;
-    if (bs_type != 3 and bs_type != 9) return false;
+    if (bs_type != 3 and bs_type != 9) return buttonStateAlloc(hwnd);
+    // Inline RMW here so the radio sweep can run after unlock without
+    // holding control_state_mutex across it.
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    const cur = buttonStateAllocLocked(hwnd) orelse return null;
+    var next = cur;
     if (bs_type == 3) {
-        bs.checked ^= 1;
+        next.checked ^= 1;
     } else {
-        bs.checked = 1;
-        // BS_AUTORADIOBUTTON: uncheck the other radios in the same group
-        // (same parent, bounded by WS_GROUP controls), like real Win32.
-        uncheckRadioGroup(hwnd);
+        next.checked = 1;
     }
-    bs.state = (bs.state & ~@as(u32, 3)) | (bs.checked & 3);
-    return true;
+    next.state = (next.state & ~@as(u32, 3)) | (next.checked & 3);
+    for (&button_states) |*live| {
+        if (live.hwnd == hwnd) {
+            live.* = next;
+            break;
+        }
+    }
+    return next;
 }
 
 const DLG_WS_GROUP: u32 = 0x00020000;
@@ -980,12 +1041,19 @@ fn uncheckRadioGroup(hwnd: usize) void {
     const renderer = @import("../../gui/renderer.zig");
     for (start..end + 1) |idx| {
         if (idx == self_i) continue;
-        const rb = buttonStateOf(radios[idx]) orelse (buttonStateAlloc(radios[idx]) orelse continue);
-        if (rb.checked != 0) {
-            rb.checked = 0;
-            rb.state = (rb.state & ~@as(u32, 3));
-            renderer.updateControlChecked(controlIdOf(radios[idx]), false);
-        }
+        // Locked RMW per sibling (value copy in/out): allocating here
+        // preserves the prior alloc-on-demand behavior, and the renderer
+        // notify runs after the lock drops.
+        const after = mutateButtonState(radios[idx], true, struct {
+            fn f(bs: *ButtonState) void {
+                if (bs.checked != 0) {
+                    bs.checked = 0;
+                    bs.state = (bs.state & ~@as(u32, 3));
+                }
+            }
+        }.f) orelse continue;
+        _ = after;
+        renderer.updateControlChecked(controlIdOf(radios[idx]), false);
     }
 }
 
@@ -1012,11 +1080,16 @@ pub fn toggleAutoButton(ctrl_id: u32) void {
         var cls_buf: [max_control_class_len]u8 = undefined;
         const cls = copyControlClass(hwnd, &cls_buf) orelse continue;
         if (!std.ascii.eqlIgnoreCase(cls, "Button")) continue;
-        const bs = buttonStateOf(hwnd) orelse (buttonStateAlloc(hwnd) orelse return);
-        if (applyAutoButtonClick(bs, hwnd)) {
-            const renderer = @import("../../gui/renderer.zig");
-            renderer.updateControlChecked(@intCast(ctrl_id), bs.checked != 0);
-        }
+        const before = buttonStateOf(hwnd) orelse (buttonStateAlloc(hwnd) orelse return);
+        _ = before;
+        const bs = applyAutoButtonClickLocked(hwnd) orelse return;
+        const bs_type = if (user32.snapshotWindowInfo(hwnd)) |info|
+            @as(u32, @bitCast(info.style)) & 0xF
+        else
+            0;
+        if (bs_type == 9) uncheckRadioGroup(hwnd);
+        const renderer = @import("../../gui/renderer.zig");
+        renderer.updateControlChecked(@intCast(ctrl_id), bs.checked != 0);
         return;
     }
 }
@@ -1026,7 +1099,8 @@ pub fn toggleAutoButton(ctrl_id: u32) void {
 /// writes here, IsDlgButtonChecked reads back, so the pair round-trips
 /// like the BM_SETCHECK/BM_GETCHECK message pair.
 pub fn getButtonCheckedById(ctrl_id: i32) ?u32 {
-    for (user32.window_info_table[0..user32.window_info_count]) |*entry| {
+    const all = user32.snapshotAllWindowInfo();
+    for (all.entries[0..all.count]) |*entry| {
         if (entry.id != ctrl_id) continue;
         const bs = buttonStateOf(entry.hwnd) orelse return 0;
         return bs.checked;
@@ -1038,13 +1112,26 @@ pub fn getButtonCheckedById(ctrl_id: i32) ?u32 {
 /// values: 0 unchecked, 1 checked, 2 indeterminate). Returns false when
 /// no such button was created, so callers report failure, not success.
 pub fn setButtonCheckedById(ctrl_id: i32, checked: u32) bool {
-    for (user32.window_info_table[0..user32.window_info_count]) |*entry| {
+    const all = user32.snapshotAllWindowInfo();
+    for (all.entries[0..all.count]) |*entry| {
         if (entry.id != ctrl_id) continue;
-        const bs = buttonStateOf(entry.hwnd) orelse (buttonStateAlloc(entry.hwnd) orelse return false);
-        bs.checked = checked & 3;
-        bs.state = (bs.state & ~@as(u32, 3)) | (bs.checked & 3);
-        if (bs.checked != 0 and (@as(u32, @bitCast(entry.style)) & 0xF) == 9)
-            uncheckRadioGroup(entry.hwnd);
+        const hwnd = entry.hwnd;
+        const style = @as(u32, @bitCast(entry.style)) & 0xF;
+        const want = checked & 3;
+        control_state_mutex.lock();
+        const cur = buttonStateAllocLocked(hwnd);
+        if (cur == null) {
+            control_state_mutex.unlock();
+            return false;
+        }
+        for (&button_states) |*live| {
+            if (live.hwnd != hwnd) continue;
+            live.checked = want;
+            live.state = (live.state & ~@as(u32, 3)) | (live.checked & 3);
+            break;
+        }
+        control_state_mutex.unlock();
+        if (want != 0 and style == 9) uncheckRadioGroup(hwnd);
         return true;
     }
     return false;
