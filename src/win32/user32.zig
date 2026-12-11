@@ -1,5 +1,4 @@
 const std = @import("std");
-const x86_memory = @import("../x86/memory.zig");
 const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const ansi = @import("../ansi.zig");
