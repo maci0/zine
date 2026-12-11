@@ -586,8 +586,13 @@ fn fontCallback(face: [*c]const u8, size: c_int, bold: c_int, italic: c_int, can
     if (renderer.on_font_chosen) |cb| {
         // Copy immediately — the comdlg stub stores the face in its own buffer.
         // The callback copies synchronously, so release the dupe here or
-        // every ChooseFont leaks it for the life of the process.
-        const owned = g_allocator.dupe(u8, face_slice) catch return;
+        // every ChooseFont leaks it for the life of the process. A failed
+        // dupe drops the chosen font on the floor (the dialog already
+        // closed OK), so report it instead of silently discarding the pick.
+        const owned = g_allocator.dupe(u8, face_slice) catch |err| {
+            log.err("FLTK: fontCallback dupe of '{s}' failed, chosen font dropped: {t}", .{ face_slice, err });
+            return;
+        };
         defer g_allocator.free(owned);
         cb(owned, size, bold != 0, italic != 0);
     }
@@ -608,11 +613,20 @@ fn findCallback(action: [*c]const u8, find_text: [*c]const u8, replace_text: [*c
         const a = std.mem.span(@as([*:0]const u8, @ptrCast(action)));
         const f = std.mem.span(@as([*:0]const u8, @ptrCast(find_text)));
         const r = std.mem.span(@as([*:0]const u8, @ptrCast(replace_text)));
-        const owned_a = g_allocator.dupe(u8, a) catch return;
+        const owned_a = g_allocator.dupe(u8, a) catch |err| {
+            log.err("FLTK: findCallback dupe of action text failed, find/replace action dropped: {t}", .{err});
+            return;
+        };
         defer g_allocator.free(owned_a);
-        const owned_f = g_allocator.dupe(u8, f) catch return;
+        const owned_f = g_allocator.dupe(u8, f) catch |err| {
+            log.err("FLTK: findCallback dupe of find text failed, find/replace action dropped: {t}", .{err});
+            return;
+        };
         defer g_allocator.free(owned_f);
-        const owned_r = g_allocator.dupe(u8, r) catch return;
+        const owned_r = g_allocator.dupe(u8, r) catch |err| {
+            log.err("FLTK: findCallback dupe of replace text failed, find/replace action dropped: {t}", .{err});
+            return;
+        };
         defer g_allocator.free(owned_r);
         // Callbacks copy synchronously (findWriteBackAndNotify), so the
         // defers above release every dupe; owned_f/owned_r also release

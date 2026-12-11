@@ -18,7 +18,7 @@ const FLAG_IOEOF: i32 = 0x0010;
 const FLAG_IOERR: i32 = 0x0020;
 
 /// Sets an error indicator on a guest FILE and reports the failure to the log.
-fn setStreamError(f: ?*anyopaque, comptime op: []const u8, err: anyerror) void {
+pub fn setStreamError(f: ?*anyopaque, comptime op: []const u8, err: anyerror) void {
     if (f) |ptr| {
         const ms_file = @as(*MSVCRT_FILE, @ptrCast(@alignCast(ptr)));
         ms_file._flag |= FLAG_IOERR;

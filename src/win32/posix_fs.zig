@@ -518,15 +518,19 @@ fn copyDeleteMove(old_p: []const u8, new_p: []const u8, replace: bool) bool {
     var buf: [8192]u8 = undefined;
     var off: u64 = 0;
     while (true) {
-        const n = src.readPositionalAll(runtime.io(), &buf, off) catch {
+        const n = src.readPositionalAll(runtime.io(), &buf, off) catch |err| {
             dst.close(runtime.io());
-            _ = fsDelete(new_p);
+            if (!fsDelete(new_p)) {
+                log.err("copyDeleteMove '{s}' -> '{s}': partial destination left behind after read failure ({d} bytes had been copied): {t}", .{ old_p, new_p, off, err });
+            }
             return false;
         };
         if (n == 0) break;
-        dst.writePositionalAll(runtime.io(), buf[0..n], off) catch {
+        dst.writePositionalAll(runtime.io(), buf[0..n], off) catch |err| {
             dst.close(runtime.io());
-            _ = fsDelete(new_p);
+            if (!fsDelete(new_p)) {
+                log.err("copyDeleteMove '{s}' -> '{s}': partial destination left behind after write failure ({d} bytes had been copied): {t}", .{ old_p, new_p, off, err });
+            }
             return false;
         };
         off += n;

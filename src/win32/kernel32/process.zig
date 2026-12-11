@@ -395,7 +395,14 @@ pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINA
         // canonical sequence for same-named modules.
         var target_mod: ?*env.Module = null;
         {
-            const ordered = genv.registry.modulesInLoadOrder(genv.allocator) catch return 0;
+            const ordered = genv.registry.modulesInLoadOrder(genv.allocator) catch |err| {
+                // An allocation failure here is not "procedure not found":
+                // report it so GetLastError does not misdirect the guest
+                // into a missing-export path over an out-of-memory fault.
+                log.err("KERNEL32: GetProcAddress load-order walk failed: {t}", .{err});
+                @import("error.zig").SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+                return 0;
+            };
             defer genv.allocator.free(ordered);
             for (ordered) |mod| {
                 if (mod.image_base == hModule) {
@@ -1912,14 +1919,25 @@ pub fn CreatePipe(hReadPipe: usize, hWritePipe: usize, lpPipeAttributes: usize, 
     _ = nSize;
     if (trace.enable_tracing) trace.print("KERNEL32: CreatePipe()\n", .{});
 
-    if (hReadPipe == 0 or hWritePipe == 0) return 0;
-
-    if (comptime !platform.is_native) {
-        // WASM: can't create pipes
+    if (hReadPipe == 0 or hWritePipe == 0) {
+        @import("error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
         return 0;
     }
 
-    const fds = platform.pipe() catch return 0;
+    if (comptime !platform.is_native) {
+        // WASM: can't create pipes
+        @import("error.zig").SetLastError(50); // ERROR_NOT_SUPPORTED
+        return 0;
+    }
+
+    const fds = platform.pipe() catch |err| {
+        // A failed pipe() must not leave stale last-error behind: the guest
+        // reads GetLastError after FALSE, and a recycled code misdirects
+        // its recovery (e.g. retrying a parameter error that is really EMFILE).
+        log.err("KERNEL32: CreatePipe pipe() failed: {t}", .{err});
+        @import("error.zig").SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+        return 0;
+    };
     @as(*u32, @ptrFromInt(hReadPipe)).* = @bitCast(fds[0]);
     @as(*u32, @ptrFromInt(hWritePipe)).* = @bitCast(fds[1]);
     if (trace.enable_tracing) trace.print("KERNEL32: CreatePipe -> read={d}, write={d}\n", .{ fds[0], fds[1] });

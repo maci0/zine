@@ -16,31 +16,62 @@ const ERRNO_EIO: i32 = 5;
 /// Determines if a file has the specified access permissions.
 /// Implementation status: Fully implemented
 pub fn access(path_ptr: usize, mode: i32) callconv(.c) i32 {
-    if (path_ptr == 0) return -1;
+    if (path_ptr == 0) {
+        @import("../msvcrt.zig").msvcrt_errno_val = 22; // EINVAL
+        return -1;
+    }
     const path = trace.c_span(path_ptr);
     const host_io = @import("../host_io.zig");
     const result = host_io.access(path, mode);
+    if (result != 0) {
+        @import("../msvcrt.zig").msvcrt_errno_val = if (host_io.stat(path) == null) 2 else 13; // ENOENT / EACCES
+    }
     if (trace.enable_tracing) trace.print("MSVCRT: _access('{s}', {d}) -> {d}\n", .{ path, mode, result });
     return result;
 }
 
 /// Deletes a file (`_unlink` and `remove`). Returns 0 on success, -1 on failure.
-/// Implementation status: Partially implemented (errno is not set)
+/// Implementation status: Partially implemented
 pub fn unlink(path_ptr: usize) callconv(.c) i32 {
-    if (path_ptr == 0) return -1;
+    if (path_ptr == 0) {
+        @import("../msvcrt.zig").msvcrt_errno_val = 22; // EINVAL
+        return -1;
+    }
     const path = trace.c_span(path_ptr);
     const result = @import("../posix_fs.zig").unlink(path);
+    if (result != 0) {
+        // -1 beside errno 0 read as success-adjacent to the guest; name the
+        // common cause (missing file) and fall back to EIO otherwise, as
+        // read/write do. posix_fs collapses the host errno, so ENOENT vs
+        // EACCES cannot be distinguished past it without re-statting here.
+        const host_io = @import("../host_io.zig");
+        @import("../msvcrt.zig").msvcrt_errno_val = if (host_io.stat(path) == null) 2 else ERRNO_EIO; // ENOENT / EIO
+    }
     if (trace.enable_tracing) trace.print("MSVCRT: _unlink('{s}') -> {d}\n", .{ path, result });
     return result;
 }
 
 /// Renames or moves a file. Returns 0 on success, -1 on failure.
-/// Implementation status: Partially implemented (errno is not set)
+/// Implementation status: Partially implemented
 pub fn rename(old_ptr: usize, new_ptr: usize) callconv(.c) i32 {
-    if (old_ptr == 0 or new_ptr == 0) return -1;
+    if (old_ptr == 0 or new_ptr == 0) {
+        @import("../msvcrt.zig").msvcrt_errno_val = 22; // EINVAL
+        return -1;
+    }
     const old_path = trace.c_span(old_ptr);
     const new_path = trace.c_span(new_ptr);
     const result = @import("../posix_fs.zig").renameWin32(old_path, new_path);
+    if (result != 0) {
+        // renameWin32 fails for an existing destination (EEXIST), a missing
+        // source (ENOENT), or a host error (EIO); distinguish the first two
+        // by re-statting so the guest's errno-based retry logic works.
+        const host_io = @import("../host_io.zig");
+        @import("../msvcrt.zig").msvcrt_errno_val = blk: {
+            if (host_io.stat(new_path) != null) break :blk 17; // EEXIST
+            if (host_io.stat(old_path) == null) break :blk 2; // ENOENT
+            break :blk ERRNO_EIO;
+        };
+    }
     if (trace.enable_tracing) trace.print("MSVCRT: rename('{s}' -> '{s}') -> {d}\n", .{ old_path, new_path, result });
     return result;
 }

@@ -1527,7 +1527,10 @@ fn statFindEntry(dir_fd: i32, name: []const u8) ?std.Io.File.Stat {
 /// Searches a directory for a file or subdirectory with a name that matches a specific name.
 /// Implementation status: Partially implemented
 pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.WIN32_FIND_DATAA) callconv(w32cc.WINAPI) usize {
-    if (lpFileName_ptr == 0) return w32.INVALID_HANDLE_VALUE;
+    if (lpFileName_ptr == 0) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return w32.INVALID_HANDLE_VALUE;
+    }
 
     const filename = trace.c_span(lpFileName_ptr);
     if (trace.enable_tracing) trace.print("KERNEL32: FindFirstFileA('{s}')\n", .{filename});
@@ -1537,7 +1540,10 @@ pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.W
     const path_utils = @import("../../path_utils.zig");
     var fixed_buf: [1024]u8 = undefined;
     const len = path_utils.toHostPath(filename, &fixed_buf);
-    if (len == 0) return w32.INVALID_HANDLE_VALUE;
+    if (len == 0) {
+        kernel32_error.SetLastError(ERROR_PATH_NOT_FOUND);
+        return w32.INVALID_HANDLE_VALUE;
+    }
     const fixed_slice = fixed_buf[0..len];
 
     // Split into directory and file pattern at last slash
@@ -1566,6 +1572,7 @@ pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.W
         // Allocate a find handle from the pool
         const handle = allocFindHandle() orelse {
             if (trace.enable_tracing) trace.print("  -> FindFirstFileA: no free find handles\n", .{});
+            kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
             return w32.INVALID_HANDLE_VALUE;
         };
         const state = getFindHandle(handle).?;
@@ -2030,7 +2037,8 @@ pub fn stub_SetFileTime(hFile: usize, lpCreationTime: usize, lpLastAccessTime: u
     file.setTimestamps(runtime.io(), .{
         .access_timestamp = .{ .new = .{ .nanoseconds = @intCast(atime_ns) } },
         .modify_timestamp = .{ .new = .{ .nanoseconds = @intCast(mtime_ns) } },
-    }) catch {
+    }) catch |err| {
+        log.err("KERNEL32: SetFileTime(handle={x}) setTimestamps failed, timestamps unchanged: {t}", .{ hFile, err });
         kernel32_error.SetLastError(ERROR_ACCESS_DENIED);
         return 0;
     };
@@ -2218,13 +2226,17 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
     while (true) {
         const n = host_io.readPositional(src_file, &buf, offset) catch |err| {
             host_io.closeFile(dst_file);
-            _ = host_io.deleteFilePosix(dst_buf);
+            if (!host_io.deleteFilePosix(dst_buf)) {
+                log.err("CopyFile '{s}' -> '{s}': partial destination left behind after read failure", .{ src_buf, dst_buf });
+            }
             return copyFailed(src_buf, dst_buf, "read", null, err);
         };
         if (n == 0) break;
         host_io.writePositional(dst_file, buf[0..n], offset) catch |err| {
             host_io.closeFile(dst_file);
-            _ = host_io.deleteFilePosix(dst_buf);
+            if (!host_io.deleteFilePosix(dst_buf)) {
+                log.err("CopyFile '{s}' -> '{s}': partial destination left behind after write failure ({d} bytes had been copied)", .{ src_buf, dst_buf, offset });
+            }
             return copyFailed(src_buf, dst_buf, "write", null, err);
         };
         offset += n;
