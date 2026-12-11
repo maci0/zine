@@ -486,9 +486,17 @@ check_c() {
     # C translation unit under the same flag set; a warning there then
     # blocks here instead of surfaceing only in a -Dfltk build. The staged
     # TU is regenerated each run under .scratch/ and needs no tracked file.
+    # A missing header is a failure by name, not a skipped branch: the
+    # file is tracked and build.zig names it as the translate-c root, so
+    # its absence breaks the C face whatever this step says. Testing for
+    # it and compiling only when present let a deleted header pass this
+    # step on the remaining sources alone.
     if [[ -f src/gui/fltk_bridge.h ]]; then
         printf '#include "fltk_bridge.h"\n' >"$objdir/fltk_bridge_hdr.c"
         zig cc -c -o "$objdir/fltk_bridge_hdr.o" "${flags[@]}" -Isrc/gui "$objdir/fltk_bridge_hdr.c" || status=1
+    else
+        printf 'check_c: src/gui/fltk_bridge.h is missing, so its C face was not checked\n' >&2
+        status=1
     fi
     return "$status"
 }
@@ -635,9 +643,14 @@ check_scripts() {
     # version than CI installs. An unparseable pin or a version mismatch
     # fails here with the install command, not as a traceback below.
     local pinned_pyyaml have_pyyaml
-    pinned_pyyaml=$(sed -n 's/^PyYAML==\([^ \\]*\).*/\1/p' tests/requirements.txt | head -n 1)
-    if [[ -z "$pinned_pyyaml" ]]; then
-        printf 'check_scripts: cannot read the pinned PyYAML version from tests/requirements.txt\n' >&2
+    # Exactly one pin line, read the way the shellcheck/binutils pins in
+    # preflight are: head -n 1 silently took the first of two, so a
+    # duplicated or edited second pin line never fired and the installed
+    # version could differ from what a later line declares. A second
+    # match is a named failure, as in preflight.
+    pinned_pyyaml=$(sed -n 's/^PyYAML==\([^ \\]*\).*/\1/p' tests/requirements.txt)
+    if [[ -z "$pinned_pyyaml" || $(printf '%s\n' "$pinned_pyyaml" | grep -c .) -ne 1 ]]; then
+        printf 'check_scripts: expected exactly one pinned PyYAML version line in tests/requirements.txt, found: %s\n' "${pinned_pyyaml:-none}" >&2
         return 1
     fi
     have_pyyaml=$(python3 -c 'import yaml; print(yaml.__version__)' 2>/dev/null || true)
@@ -937,27 +950,57 @@ check_tests() {
     # The root's own imports are the direct ones: a test-bearing file named
     # there runs however the importing modules are refactored, while one
     # reached only transitively depends on every edge of that chain.
-    while IFS= read -r imp; do
-        local dtarget="src/$imp"
-        while [[ "$dtarget" == *"/./"* ]]; do dtarget="${dtarget//\/.\//\/}"; done
-        while [[ "$dtarget" =~ ^(.*[^/])/\.\./(.*)$ ]]; do
-            dtarget="${BASH_REMATCH[1]%/*}/${BASH_REMATCH[2]}"
+    # Collapse "." and ".." segments of a repo-relative import path:
+    # a ".." pops the last kept segment (a leading ".." that would leave
+    # the tree is kept); "." and empty segments drop. The old regex loop
+    # removed only the "/../" text and relied on a `%/*` strip for the
+    # segment before it, right for one ".." but wrong for two: its
+    # greedy first group swallows the earlier "..", so "a/b/../../c"
+    # became "a/b/c" and files reached only through a double-".."
+    # import were queued under names that do not exist and never walked.
+    normalize_path() {
+        local seg last
+        local -a parts=() out=()
+        local IFS='/'
+        read -ra parts <<<"$1"
+        for seg in "${parts[@]}"; do
+            [[ -z "$seg" || "$seg" == "." ]] && continue
+            if [[ "$seg" == ".." ]]; then
+                if ((${#out[@]} > 0)) && [[ "${out[-1]}" != ".." ]]; then
+                    last=$((${#out[@]} - 1))
+                    unset "out[$last]"
+                else
+                    out+=("..")
+                fi
+            else
+                out+=("$seg")
+            fi
         done
+        printf '%s' "${out[*]}"
+    }
+    while IFS= read -r imp; do
+        local dtarget
+        dtarget=$(normalize_path "src/$imp")
         direct["$dtarget"]=1
     done < <(grep -oE '@import\("[^"]+"\)' "$root" 2>/dev/null | sed 's/^@import("//; s/")$//' || true)
-    local head=0 file dir imp target
+    local head=0 file dir imp target walk_status=0
     while ((head < ${#queue[@]})); do
         file="${queue[head]}"
         head=$((head + 1))
+        # A queued file the walk cannot read would otherwise end its
+        # branch silently: grep's failure is swallowed below and every
+        # test-bearing file only it imports reads as unreached (or, when
+        # it carries no tests itself, the loss never surfaces at all).
+        # Fail by name here so an unreadable or vanished import target
+        # is never a silent shrink of the reached set.
+        if [[ ! -f "$file" ]]; then
+            printf 'check_tests: %s is imported but missing or unreadable, so tests only it imports were not checked\n' "$file" >&2
+            walk_status=1
+            continue
+        fi
         dir=$(dirname "$file")
         while IFS= read -r imp; do
-            target="$dir/$imp"
-            # Collapse /./ and a/<seg>/../ repeatedly until stable. A leading
-            # ../ stays (the path would leave src/, which no import here does).
-            while [[ "$target" == *"/./"* ]]; do target="${target//\/.\//\/}"; done
-            while [[ "$target" =~ ^(.*[^/])/\.\./(.*)$ ]]; do
-                target="${BASH_REMATCH[1]%/*}/${BASH_REMATCH[2]}"
-            done
+            target=$(normalize_path "$dir/$imp")
             [[ "$target" == *".zig" ]] || continue
             if [[ -z "${seen[$target]:-}" ]]; then
                 seen["$target"]=1
@@ -965,7 +1008,7 @@ check_tests() {
             fi
         done < <(grep -oE '@import\("[^"]+"\)' "$file" 2>/dev/null | sed 's/^@import("//; s/")$//' || true)
     done
-    local status=0 total=0 orphans=0 src
+    local status=$walk_status total=0 orphans=0 src
     while IFS= read -r -d '' src; do
         # grep exits 2 on an unreadable file, 1 on no match: only the first
         # is a file this check could not read at all, and it must not pass
