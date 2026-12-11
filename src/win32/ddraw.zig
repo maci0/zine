@@ -810,26 +810,48 @@ fn pushSurfaceFrameFrom(src: [*]u8, declared_w: u32, declared_h: u32, src_len: u
             display_surface.unpack32Block(src, renderer.global_framebuf.ptr, pixels);
         }
     } else {
-        // Scaled path: nearest-neighbor resampling from source to viewport
-        if (display_surface.bpp == 16) {
-            for (0..@as(usize, vh)) |dy| {
-                const sy = (dy * @as(usize, h)) / @as(usize, vh);
-                for (0..@as(usize, vw)) |dx| {
-                    const sx = (dx * @as(usize, w)) / @as(usize, vw);
-                    const si = sy * @as(usize, w) + sx;
-                    const di = dy * @as(usize, vw) + dx;
+        // Scaled path: nearest-neighbor resampling from source to viewport.
+        // sx(dx) = dx*w/vw (likewise sy) is stepped incrementally so the
+        // per-pixel path needs no division (as in StretchBlt); the stepping
+        // reproduces floor(dx*w/vw) exactly: err < vw after each subtract
+        // run, so repeated subtracts restore it before the next add, and
+        // at dx=0 sx=0.
+        // The 32bpp form writes through to the framebuffer directly instead
+        // of going through the per-pixel helper, which re-reads the global
+        // framebuffer slice header per pixel.
+        const vw_z: usize = vw;
+        const vh_z: usize = vh;
+        const w_z: usize = w;
+        const h_z: usize = h;
+        const dst = renderer.global_framebuf.ptr;
+        var err_y: usize = 0;
+        var sy: usize = 0;
+        for (0..vh_z) |dy| {
+            const src_row = sy * w_z;
+            const dst_row = dy * vw_z;
+            var err_x: usize = 0;
+            var sx: usize = 0;
+            for (0..vw_z) |dx| {
+                const si = src_row + sx;
+                const di = dst_row + dx;
+                if (bpp == 2) {
                     display_surface.unpack16To32(src, si, di);
+                } else {
+                    dst[di * 4 + 0] = src[si * 4 + 0];
+                    dst[di * 4 + 1] = src[si * 4 + 1];
+                    dst[di * 4 + 2] = src[si * 4 + 2];
+                    dst[di * 4 + 3] = 255;
+                }
+                err_x += w_z;
+                while (err_x >= vw_z) {
+                    err_x -= vw_z;
+                    sx += 1;
                 }
             }
-        } else {
-            for (0..@as(usize, vh)) |dy| {
-                const sy = (dy * @as(usize, h)) / @as(usize, vh);
-                for (0..@as(usize, vw)) |dx| {
-                    const sx = (dx * @as(usize, w)) / @as(usize, vw);
-                    const si = sy * @as(usize, w) + sx;
-                    const di = dy * @as(usize, vw) + dx;
-                    display_surface.unpack32To32(src, si, di);
-                }
+            err_y += h_z;
+            while (err_y >= vh_z) {
+                err_y -= vh_z;
+                sy += 1;
             }
         }
     }
@@ -1236,4 +1258,62 @@ test "getOrAllocSurfaceBuffer: zero-size viewport allocates nothing" {
     renderer.global_height = 0;
     try std.testing.expect(getOrAllocSurfaceBuffer(0xDEAD0001) == null);
     try std.testing.expectEqual(saved_count, sbuf_count);
+}
+
+const testing = std.testing;
+
+test "pushSurfaceFrameFrom scaled path matches division form byte for byte" {
+    const saved_fb = renderer.global_framebuf;
+    const saved_w = renderer.global_width;
+    const saved_h = renderer.global_height;
+    const saved_set = renderer.resolution_set;
+    const saved_bpp = display_surface.bpp;
+    defer {
+        renderer.global_framebuf = saved_fb;
+        renderer.global_width = saved_w;
+        renderer.global_height = saved_h;
+        renderer.resolution_set = saved_set;
+        display_surface.bpp = saved_bpp;
+    }
+    const cases = [_]struct { vw: u32, vh: u32, w: u32, h: u32 }{
+        .{ .vw = 1, .vh = 1, .w = 1, .h = 1 },
+        .{ .vw = 4, .vh = 2, .w = 2, .h = 1 },
+        .{ .vw = 2, .vh = 3, .w = 5, .h = 2 },
+        .{ .vw = 7, .vh = 5, .w = 3, .h = 4 },
+        .{ .vw = 3, .vh = 3, .w = 3, .h = 3 },
+    };
+    renderer.resolution_set = false;
+    for (cases) |c| {
+        for ([_]u32{ 16, 32 }) |mode_bpp| {
+            display_surface.bpp = mode_bpp;
+            const bytes_per_px: usize = if (mode_bpp == 16) 2 else 4;
+            const src_len = @as(usize, c.w) * c.h * bytes_per_px;
+            var src: [1024]u8 = undefined;
+            for (0..src_len) |i| src[i] = @truncate(i * 37 + 11);
+            var fb: [1024]u8 = @splat(0xEE);
+            renderer.global_framebuf = fb[0 .. @as(usize, c.vw) * c.vh * 4];
+            renderer.global_width = c.vw;
+            renderer.global_height = c.vh;
+            pushSurfaceFrameFrom(src[0..].ptr, c.w, c.h, src_len);
+            for (0..@as(usize, c.vh)) |dy| {
+                for (0..@as(usize, c.vw)) |dx| {
+                    const sx = (dx * @as(usize, c.w)) / @as(usize, c.vw);
+                    const sy = (dy * @as(usize, c.h)) / @as(usize, c.vh);
+                    const si = sy * @as(usize, c.w) + sx;
+                    const di = dy * @as(usize, c.vw) + dx;
+                    var want: [4]u8 = undefined;
+                    if (mode_bpp == 16) {
+                        const rgb565 = std.mem.readInt(u16, src[si * 2 ..][0..2], .little);
+                        const r5: u32 = rgb565 >> 11;
+                        const g6: u32 = (rgb565 >> 5) & 0x3F;
+                        const b5: u32 = rgb565 & 0x1F;
+                        want = .{ @truncate((b5 << 3) | (b5 >> 2)), @truncate((g6 << 2) | (g6 >> 4)), @truncate((r5 << 3) | (r5 >> 2)), 255 };
+                    } else {
+                        want = .{ src[si * 4 + 0], src[si * 4 + 1], src[si * 4 + 2], 255 };
+                    }
+                    try testing.expectEqualSlices(u8, &want, fb[di * 4 ..][0..4]);
+                }
+            }
+        }
+    }
 }
