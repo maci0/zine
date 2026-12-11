@@ -20,16 +20,23 @@ pub var bpp: u32 = 32;
 
 pub inline fn unpack16To32(src: [*]const u8, si: usize, di: usize) void {
     const rgb565 = std.mem.readInt(u16, src[si * 2 ..][0..2], .little);
-    renderer.global_framebuf[di * 4 + 0] = @truncate((rgb565 >> 11) << 3);
-    renderer.global_framebuf[di * 4 + 1] = @truncate(((rgb565 >> 5) & 0x3F) << 2);
-    renderer.global_framebuf[di * 4 + 2] = @truncate((rgb565 & 0x1F) << 3);
+    // global_framebuf is BGRA: byte0=B(5), byte2=R(5). Expand 5/6-bit
+    // channels by bit replication (v<<3 | v>>2) so max maps to 255.
+    const r5: u32 = rgb565 >> 11;
+    const g6: u32 = (rgb565 >> 5) & 0x3F;
+    const b5: u32 = rgb565 & 0x1F;
+    renderer.global_framebuf[di * 4 + 0] = @truncate((b5 << 3) | (b5 >> 2));
+    renderer.global_framebuf[di * 4 + 1] = @truncate((g6 << 2) | (g6 >> 4));
+    renderer.global_framebuf[di * 4 + 2] = @truncate((r5 << 3) | (r5 >> 2));
     renderer.global_framebuf[di * 4 + 3] = 255;
 }
 
 pub inline fn unpack32To32(src: [*]const u8, si: usize, di: usize) void {
-    renderer.global_framebuf[di * 4 + 0] = src[si * 4 + 2]; // R <- B
+    // Source and global_framebuf are both BGRA: copy verbatim. Alpha is
+    // forced opaque, as this path has no guest alpha to preserve.
+    renderer.global_framebuf[di * 4 + 0] = src[si * 4 + 0]; // B
     renderer.global_framebuf[di * 4 + 1] = src[si * 4 + 1]; // G
-    renderer.global_framebuf[di * 4 + 2] = src[si * 4 + 0]; // B <- R
+    renderer.global_framebuf[di * 4 + 2] = src[si * 4 + 2]; // R
     renderer.global_framebuf[di * 4 + 3] = 255; // A
 }
 
@@ -40,22 +47,27 @@ pub fn unpack16Block(src: [*]const u8, dst: [*]u8, pixels: usize) void {
     var i: usize = 0;
     while (i < pixels) : (i += 1) {
         const rgb565 = std.mem.readInt(u16, src[i * 2 ..][0..2], .little);
-        dst[i * 4 + 0] = @truncate((rgb565 >> 11) << 3);
-        dst[i * 4 + 1] = @truncate(((rgb565 >> 5) & 0x3F) << 2);
-        dst[i * 4 + 2] = @truncate((rgb565 & 0x1F) << 3);
+        // Same expansion as unpack16To32: dst is BGRA, channels replicated
+        // to full scale (see there).
+        const r5: u32 = rgb565 >> 11;
+        const g6: u32 = (rgb565 >> 5) & 0x3F;
+        const b5: u32 = rgb565 & 0x1F;
+        dst[i * 4 + 0] = @truncate((b5 << 3) | (b5 >> 2));
+        dst[i * 4 + 1] = @truncate((g6 << 2) | (g6 >> 4));
+        dst[i * 4 + 2] = @truncate((r5 << 3) | (r5 >> 2));
         dst[i * 4 + 3] = 255;
     }
 }
 
-/// Bulk form of unpack32To32 over a contiguous run: swap R/B per pixel
-/// in one pass. The per-pixel form is still used for scaled blits, where
-/// source order is not contiguous.
+/// Bulk form of unpack32To32 over a contiguous run: one verbatim BGRA
+/// pass into `dst`. The per-pixel form is still used for scaled blits,
+/// where source order is not contiguous.
 pub fn unpack32Block(src: [*]const u8, dst: [*]u8, pixels: usize) void {
     var i: usize = 0;
     while (i < pixels) : (i += 1) {
-        dst[i * 4 + 0] = src[i * 4 + 2]; // R <- B
+        dst[i * 4 + 0] = src[i * 4 + 0]; // B
         dst[i * 4 + 1] = src[i * 4 + 1]; // G
-        dst[i * 4 + 2] = src[i * 4 + 0]; // B <- R
+        dst[i * 4 + 2] = src[i * 4 + 2]; // R
         dst[i * 4 + 3] = 255; // A
     }
 }
@@ -78,4 +90,30 @@ pub fn pushFrame() void {
         unpack32Block(buffer.ptr, renderer.global_framebuf.ptr, pixels);
     }
     renderer.pushFrame();
+}
+
+test "unpack16To32: pure channels land in BGRA slots at full scale" {
+    const saved = renderer.global_framebuf;
+    defer renderer.global_framebuf = saved;
+    var fb: [4]u8 = @splat(0);
+    renderer.global_framebuf = &fb;
+    var src_red = [_]u8{ 0x00, 0xF8 };
+    unpack16To32(&src_red, 0, 0);
+    try @import("std").testing.expectEqual([4]u8{ 0, 0, 255, 255 }, fb);
+    var src_green = [_]u8{ 0xE0, 0x07 };
+    unpack16To32(&src_green, 0, 0);
+    try @import("std").testing.expectEqual([4]u8{ 0, 255, 0, 255 }, fb);
+    var src_blue = [_]u8{ 0x1F, 0x00 };
+    unpack16To32(&src_blue, 0, 0);
+    try @import("std").testing.expectEqual([4]u8{ 255, 0, 0, 255 }, fb);
+}
+
+test "unpack32To32: BGRA source copied to BGRA framebuf, alpha preserved" {
+    const saved = renderer.global_framebuf;
+    defer renderer.global_framebuf = saved;
+    var fb: [4]u8 = @splat(0);
+    renderer.global_framebuf = &fb;
+    var src = [_]u8{ 10, 20, 30, 40 }; // B,G,R,A
+    unpack32To32(&src, 0, 0);
+    try @import("std").testing.expectEqual([4]u8{ 10, 20, 30, 255 }, fb);
 }

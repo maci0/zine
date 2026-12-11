@@ -249,10 +249,18 @@ void fltk_set_framebuf(const unsigned char* rgba, int w, int h) {
     }
     if (!g_imgbuf) return;
 
-    /* Copy raw pixel data — the source is BGRA but FLTK Fl_RGB_Image
-       with depth=4 interprets it as RGBA, so red and blue appear swapped.
-       This is acceptable for the current debug/preview use case. */
-    memcpy(g_imgbuf, rgba, sz);
+    /* global_framebuf is BGRA (B,G,R,A); Fl_RGB_Image(depth=4) reads RGBA.
+       Swap R and B per pixel so the native window shows the same colors as
+       the web Canvas2D path (which swaps at blit time in app.js queueFrame). */
+    for (size_t i = 0; i < sz; i += 4) {
+        unsigned char b = rgba[i + 0];
+        unsigned char g = rgba[i + 1];
+        unsigned char r = rgba[i + 2];
+        g_imgbuf[i + 0] = r;
+        g_imgbuf[i + 1] = g;
+        g_imgbuf[i + 2] = b;
+        g_imgbuf[i + 3] = rgba[i + 3];
+    }
 
     /* Replace the image on the canvas */
     delete g_image;
