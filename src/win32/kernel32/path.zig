@@ -454,6 +454,7 @@ test "GetCurrentDirectoryW and GetWindowsDirectoryA/W share the len+1 boundary" 
     try std.testing.expectEqualSlices(u16, &.{ 'C', ':', '\\', 'W', 'o', 'r', 'k', 0 }, wbuf[0..8]);
     try std.testing.expectEqual(@as(u32, 8), GetCurrentDirectoryW(7, @intFromPtr(&wbuf)));
 
+    // "C:\WINDOWS" is 10 chars: success returns 10, sizing returns 11.
     var abuf: [16]u8 = @splat(0xFF);
     // "C:\WINDOWS" is 10 chars: success returns 10 (NUL excluded), the
     // sizing call returns 11 (NUL included).

@@ -98,39 +98,51 @@ header() { echo -e "\n${BOLD}${CYAN}=== $1 ===${NC}"; }
 skip()   { echo -e "${YELLOW}  SKIPPED: $1${NC}"; }
 fail()   { echo -e "${RED}  FAILED: $1${NC}"; }
 
-# run <timeout> <reason> <command...> — the body of a mode. Output is streamed
-# and kept, and a non-zero exit reports the status and the reason instead of
-# hiding both behind a "crashed or timed out" line: a mode that ends with no
-# numbers has to be able to say what stopped it.
+# Modes that were attempted but produced no usable numbers. A run the
+# script itself refuses (partial output, wall time under the guest
+# budget) or that exits non-zero is a failure of that mode, and the
+# script's exit status must say so: printing FAILED and still exiting 0
+# lets a caller (or a reader skimming the tail) take a refused run for
+# a completed benchmark. SKIPPED modes (tool or binary absent before
+# the run starts) do not count: the mode never ran.
+FAILED_MODES=0
+
+# run <limit> <reason> <guest_ms> <command...> — the body of a mode.
+# Output is streamed and kept, and a non-zero exit reports the status
+# and the reason instead of hiding both behind a "crashed or timed
+# out" line: a mode that ends with no numbers has to be able to say
+# what stopped it.
 #
 # A zero exit is not a verdict either: a guest killed by SIGKILL (OOM,
 # timeout's TERM at the limit raced with exit 0) or exiting 0 after
 # test 1 leaves numbers that look complete. Refuse any run with fewer
 # result lines than cases (4 tests print one rate line each), and any
 # run whose wall time is below the guest budget it ran — that guest
-# cannot have measured DURATION_MS of work in less time than the
+# cannot have measured that budget of work in less time than the
 # budget, so its rates are not per-second. Both refusals name the
 # shortfall; the partial output stays in the log for the reader.
 #
-# run <limit> <reason> <guest-ms> <command...>: the third argument is the
-# guest budget the command's binary was built with, so the wall floor is
-# 4 tests x that budget instead of a fixed 1 s. $SECONDS ticks once a
-# second from an arbitrary phase, so a fixed <1 s test refused a legit
-# 0.45 s short-budget run (4 x 100 ms guest, 458 ms wall measured) half
-# the time. The floor is taken in milliseconds from date +%s%N, rounded
-# down to whole seconds of guest time (host modes run DURATION=3 s per
-# test, so 12000 ms; interpreter modes 4 x DURATION_MS_SLOW).
+# The third argument is the guest budget the command's binary was
+# built with, so the wall floor is 4 tests x that budget instead of a
+# fixed 1 s. $SECONDS ticks once a second from an arbitrary phase, so
+# a fixed <1 s test refused a legit 0.45 s short-budget run (4 x
+# 100 ms guest, 458 ms wall measured) half the time. The floor is
+# taken in milliseconds from date +%s%N (host modes run DURATION=3 s
+# per test, so 12000 ms; interpreter modes 4 x DURATION_MS_SLOW),
+# with 250 ms slack for clock resolution: a 100 ms guest returning
+# in 0.4 s under the native interpreter is legitimate, while one
+# returning well under 4 x budget cannot have run four budgets.
 #
 # A mode that was attempted and failed makes the script exit 1 at the
-# end: a FAILED line above a success banner is a verdict nobody reads,
-# and callers (a human comparing modes, a wrapper script) cannot tell
-# a refused run from an accepted one except by parsing the stream.
-# SKIPPED modes (missing tool or binary) do not fail the run.
-FAILED_MODES=0
+# end: a FAILED line above a success banner is a verdict nobody
+# reads, and callers (a human comparing modes, a wrapper script)
+# cannot tell a refused run from an accepted one except by parsing
+# the stream. SKIPPED modes (missing tool or binary) do not fail
+# the run. Each failed mode counts: the report names how many.
 run() {
     local limit=$1 reason=$2 guest_ms=$3
     shift 3
-    local log="$SCRATCH/mode.log" status=0 floor_ms=$((4 * guest_ms / 1000 * 1000))
+    local log="$SCRATCH/mode.log" status=0 floor_ms=$((4 * guest_ms))
     local started_ns ended_ns elapsed_ms
     started_ns=$(date +%s%N)
     timeout "$limit" "$@" 2>&1 | tee "$log" || status=$?
@@ -138,19 +150,19 @@ run() {
     elapsed_ms=$(( (ended_ns - started_ns) / 1000000 ))
     if ((status != 0)); then
         fail "$reason (exit status $status)"
-        FAILED_MODES=1
+        FAILED_MODES=$((FAILED_MODES + 1))
         return 0
     fi
     local lines
     lines=$(grep -c 'Kops/s\|MB/s\|KB/s\|iterations/sec' "$log" || true)
     if ((lines < 4)); then
         fail "$reason (only $lines of 4 result lines; partial run refused)"
-        FAILED_MODES=1
+        FAILED_MODES=$((FAILED_MODES + 1))
         return 0
     fi
-    if ((elapsed_ms < floor_ms)); then
+    if ((elapsed_ms + 250 < floor_ms)); then
         fail "$reason (finished in ${elapsed_ms}ms wall; below the ${floor_ms}ms guest budget, rates refused)"
-        FAILED_MODES=1
+        FAILED_MODES=$((FAILED_MODES + 1))
         return 0
     fi
 }
@@ -180,7 +192,10 @@ if command -v zig &>/dev/null; then
         drop_stale "$BENCH_WIN32"; drop_stale "$BENCH_WIN32_SLOW"
         # spec is <path>:<duration_ms>:<batch>. ${spec#*:} strips only the
         # path, leaving "<duration>:<batch>" for DURATION_MS, so split the
-        # remainder: duration is before its colon, batch after its last one.
+        # remainder: duration is before its colon, batch after its last
+        # one. (Passing the remainder whole as DURATION_MS made the guest
+        # source fail to parse, so neither PE was built and every Win32
+        # mode reported SKIPPED.)
         for spec in "$BENCH_WIN32:$DURATION_MS:$BATCH" "$BENCH_WIN32_SLOW:$DURATION_MS_SLOW:$BATCH_SLOW"; do
             rest="${spec#*:}"
             zig cc -target x86-windows-gnu -O2 -nostdlib -fno-builtin -lkernel32 \
@@ -294,6 +309,11 @@ fi
 
 echo ""
 echo "================================================================"
+if ((FAILED_MODES > 0)); then
+    echo -e "${RED}${BOLD}Benchmark complete with ${FAILED_MODES} failed/refused mode(s).${NC}"
+    echo "================================================================"
+    exit 1
+fi
 echo -e "${BOLD}Benchmark complete.${NC}"
 echo "================================================================"
 if ((FAILED_MODES != 0)); then
