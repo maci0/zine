@@ -38,13 +38,14 @@ close-on-exec (`src/win32/posix_fs.zig:37`); operator `ZINE_*`
 environment entries are hidden from the guest's environment blocks
 (`src/win32/msvcrt.zig:41`).
 
-The optional native web UI is unauthenticated. Its `Origin` check
-(`src/gui/web_ui.zig:753`) rejects browser pages from other origins; a client
-that sends no `Origin` is accepted. Concurrent WebSocket clients are capped
-at 8 (`src/gui/web_ui.zig:42`) and handler threads at 16
-(`src/gui/web_ui.zig:48`). The default bind is loopback
+The optional native web UI is unauthenticated. Its `Host` check
+(`src/gui/web_ui.zig:767`, `src/config.zig:128`) and `Origin` check
+(`src/gui/web_ui.zig:753`) reject browser pages naming another host or
+origin; a client that sends neither header is accepted. Concurrent
+WebSocket clients are capped at 8 (`src/gui/web_ui.zig:42`) and handler
+threads at 16 (`src/gui/web_ui.zig:48`). The default bind is loopback
 (`src/config.zig:19`). Do not expose it to a network you do not trust.
 
 Records of past fixes live under "Security fixes" and "Security fixes and
-migration" in `README.md` (`README.md:594`, `README.md:980`). The threat model in
+migration" in `README.md` (`README.md:612`, `README.md:998`). The threat model in
 `docs/THREAT_MODEL.md` carries the file references for every boundary above.
