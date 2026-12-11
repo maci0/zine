@@ -184,7 +184,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GenerateConsoleCtrlEvent", stub_args2);
     try environment.addBuiltinExportComptime(m, "FindFirstFileW", kernel32_file.FindFirstFileW);
     try environment.addBuiltinExportComptime(m, "FindNextFileW", kernel32_file.FindNextFileW);
-    try environment.addBuiltinExportComptime(m, "GetExitCodeThread", stub_args2); // same shape as GetExitCodeProcess, returns 0
+    try environment.addBuiltinExportComptime(m, "GetExitCodeThread", kernel32_process.GetExitCodeThread);
     try environment.addBuiltinExportComptime(m, "SetThreadAffinityMask", stub_args2); // returns previous mask (0 is ok)
     try environment.addBuiltinExportComptime(m, "SignalObjectAndWait", stub_args4); // returns WAIT_OBJECT_0 (0)
 
@@ -276,7 +276,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "lstrcmpW", kernel32_locale.lstrcmpW);
     try environment.addBuiltinExportComptime(m, "lstrcmpiW", kernel32_locale.lstrcmpiW);
     try environment.addBuiltinExportComptime(m, "lstrlenW", kernel32_locale.lstrlenW);
-    try environment.addBuiltinExportComptime(m, "FormatMessageW", stub_args7);
+    try environment.addBuiltinExportComptime(m, "FormatMessageW", kernel32_locale.FormatMessageW);
     try environment.addBuiltinExportComptime(m, "FoldStringW", stub_args5);
     try environment.addBuiltinExportComptime(m, "GetDateFormatW", kernel32_locale.stub_GetDateFormatW);
     try environment.addBuiltinExportComptime(m, "GetTimeFormatW", kernel32_locale.stub_GetTimeFormatW);
@@ -389,7 +389,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetBinaryTypeW", stub_args2);
     try environment.addBuiltinExportComptime(m, "MoveFileExW", kernel32_file.MoveFileExW);
     try environment.addBuiltinExportComptime(m, "MoveFileExA", kernel32_file.MoveFileExA);
-    try environment.addBuiltinExportComptime(m, "SearchPathW", stub_args6);
+    try environment.addBuiltinExportComptime(m, "SearchPathW", kernel32_file.SearchPathW);
     try environment.addBuiltinExportComptime(m, "GetVolumeInformationW", stub_args8);
     try environment.addBuiltinExportComptime(m, "GetConsoleTitleW", stub_args2);
     try environment.addBuiltinExportComptime(m, "GetDriveTypeW", kernel32_path.stub_GetDriveTypeW);
@@ -408,7 +408,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "MoveFileW", kernel32_file.MoveFileW);
     try environment.addBuiltinExportComptime(m, "GetDiskFreeSpaceExW", stub_args4);
     try environment.addBuiltinExportComptime(m, "GetTempPathW", kernel32_file.GetTempPathW);
-    try environment.addBuiltinExportComptime(m, "GetTempFileNameW", stub_args4);
+    try environment.addBuiltinExportComptime(m, "GetTempFileNameW", kernel32_file.GetTempFileNameW);
     try environment.addBuiltinExportComptime(m, "CreateMutexW", kernel32_sync.CreateMutexA);
     try environment.addBuiltinExportComptime(m, "OpenMutexW", kernel32_sync.OpenMutexA);
     try environment.addBuiltinExportComptime(m, "SetProcessShutdownParameters", kernel32_console.stub_ret_true_2);
