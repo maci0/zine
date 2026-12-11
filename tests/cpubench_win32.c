@@ -16,7 +16,7 @@ typedef void* HANDLE;
 __declspec(dllimport) HANDLE __stdcall GetStdHandle(DWORD nStdHandle);
 __declspec(dllimport) BOOL __stdcall WriteFile(HANDLE hFile, const void* lpBuffer, DWORD nNumberOfBytesToWrite, DWORD* lpNumberOfBytesWritten, void* lpOverlapped);
 __declspec(dllimport) void __stdcall ExitProcess(DWORD uExitCode);
-__declspec(dllimport) void __stdcall GetSystemTime(void* lpSystemTime);
+__declspec(dllimport) unsigned long long __stdcall GetTickCount64(void);
 
 static HANDLE hStdout;
 
@@ -38,13 +38,16 @@ static void print_num(long n) {
     print(&buf[i]);
 }
 
-/* Simple millisecond timer using GetSystemTime */
-typedef struct { short y,m,dow,d,h,min,s,ms; } SYSTIME;
-
+/* Monotonic ms timer: GetTickCount64, never GetSystemTime.
+   GetSystemTime steps with NTP/manual changes, so elapsed time can
+   go backwards or jump past the budget; GetTickCount64 is monotonic
+   (zine: runtime.monoMilliTimestamp; Windows: uptime ms) and returns
+   ms directly, so no 64-bit division is needed — ___divdi3 has no
+   definition under -nostdlib and the link would fail. 32-bit rates
+   below divide `r` (up to ~2e9 for integer at native speed) by
+   SECONDS (1, 3, ...); that division is 32-bit and links. */
 static long get_ms(void) {
-    SYSTIME st;
-    GetSystemTime(&st);
-    return (long)st.h * 3600000L + (long)st.min * 60000L + (long)st.s * 1000L + (long)st.ms;
+    return (long)GetTickCount64();
 }
 
 /* How long each test runs, in guest milliseconds. The runner overrides it
@@ -62,7 +65,10 @@ static long get_ms(void) {
 #ifndef BENCH_BATCH
 #define BENCH_BATCH 10000
 #endif
-#define SECONDS ((DURATION_MS + 999) / 1000)
+/* Rates are per guest second: divide by the actual duration in ms
+   (x1000 below via the *1000 forms in main), never by a rounded-up
+   SECONDS — at the 100 ms interpreter budget that divisor was 1 s,
+   understating every slow-mode rate 10x against the 3000 ms modes. */
 
 static long bench_sieve(void) {
     long iters = 0;
@@ -80,7 +86,7 @@ static long bench_sieve(void) {
 
 static long bench_integer(void) {
     long iters = 0;
-    int a = 13, b = 7, c = 31, d;
+    int a = 13, b = 7, c = 31, d = 0;
     long start = get_ms();
     while (get_ms() - start < DURATION_MS) {
         int i;
@@ -90,7 +96,12 @@ static long bench_integer(void) {
         }
         iters += 2 * BENCH_BATCH;
     }
-    return iters;
+    /* Result sink: without an observable use the -O2 compiler proves
+       a..d dead and deletes the whole batch (add $0x4e20, no imul
+       in the loop), so test 1 timed only the clock read. Folding the
+       final state into the return keeps every iteration live; the
+       cost is one add per timed run, outside the loops. */
+    return iters + ((a ^ b ^ c ^ d) & 255);
 }
 
 static long bench_string(void) {
@@ -117,7 +128,16 @@ static long bench_string(void) {
         }
         iters += 4 * BENCH_BATCH;
     }
-    return iters;
+    /* Result sink, same reason as bench_integer: the strcpy/strcat
+       writes to stack a[]/b[] were dead at -O2 and deleted. Sum the
+       final buffers so each batch's writes stay observable. */
+    {
+        int j;
+        long sink = 0;
+        for (j = 0; a[j]; j++) sink += a[j];
+        for (j = 0; b[j]; j++) sink += b[j];
+        return iters + sink;
+    }
 }
 
 static long bench_memory(void) {
@@ -141,24 +161,36 @@ void mainCRTStartup(void) {
     hStdout = GetStdHandle(STD_OUTPUT_HANDLE);
 
     print("=== CPU Benchmark ===\n");
-    print_num(SECONDS);
+    print_num(DURATION_MS / 1000);
+    print(".");
+    print_num((DURATION_MS % 1000) / 100);
+    print_num((DURATION_MS % 100) / 10);
+    print_num(DURATION_MS % 10);
     print(" second(s) per test, 4 tests\n\n");
 
+    /* Per-second rates from the actual ms budget: ops*1000/DURATION_MS.
+       Integer/string count 2/4 ops per inner iteration (see the
+       benches); memory moves 64 KiB per iteration (64 KiB fill +
+       32 KiB copy = 96 KiB in the host build's units was 1.5 MiB;
+       here print KB/s = iters*96 KiB = iters*98304 B ~ iters*96 KB,
+       kept as iters*64*3/2 to stay in 32-bit: iters*192/2 = iters*96). */
+    /* per_sec without overflow: r*1000 wraps 32-bit long at native
+       rates, so split r into quotient/remainder over DURATION_MS. */
     print("1. Integer Arithmetic... ");
     r = bench_integer();
-    print_num(r / SECONDS / 1000); print(" Kops/s\n");
+    print_num(((r / DURATION_MS) * 1000L + ((r % DURATION_MS) * 1000L) / DURATION_MS) / 1000); print(" Kops/s\n");
 
     print("2. Memory Bandwidth...   ");
     r = bench_memory();
-    print_num(r * 64 / SECONDS); print(" KB/s\n");
+    print_num(((r / DURATION_MS) * 1000L + ((r % DURATION_MS) * 1000L) / DURATION_MS) * 96); print(" KB/s\n");
 
     print("3. String Operations...  ");
     r = bench_string();
-    print_num(r / SECONDS / 1000); print(" Kops/s\n");
+    print_num(((r / DURATION_MS) * 1000L + ((r % DURATION_MS) * 1000L) / DURATION_MS) / 1000); print(" Kops/s\n");
 
     print("4. Sieve (primes)...     ");
     r = bench_sieve();
-    print_num(r / SECONDS); print(" iterations/sec\n");
+    print_num((r / DURATION_MS) * 1000L + ((r % DURATION_MS) * 1000L) / DURATION_MS); print(" iterations/sec\n");
 
     print("\n=== Done ===\n");
     ExitProcess(0);

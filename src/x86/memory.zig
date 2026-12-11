@@ -81,10 +81,12 @@ pub const GuestMemory = struct {
     /// is the ceiling.
     ///
     /// Multiple classes replace the single exact-size scan, which walked
-    /// the whole free list on every miss: with 64 size classes the churn
-    /// bench measured 512k alloc+free in 73 ms before this change, and
-    /// guests cycling near-equal block sizes (Delphi FastMM, CRT
-    /// realloc loops) pay the full-list walk per allocation. Classes are
+    /// the whole free list on every miss, and guests cycling near-equal
+    /// block sizes (Delphi FastMM, CRT realloc loops) pay the full-list
+    /// walk per allocation. (An earlier draft of this comment cited a
+    /// "73 ms" churn-bench figure; no such bench exists in the tree or
+    /// its history, so the number was removed rather than kept as a
+    /// measurement no reader can rerun.) Classes are
     /// powers of two from 16 B to 64 KiB (indices 0..12), plus one
     /// overflow list (index 13) for larger blocks (which keeps the old
     /// exact-size scan, only over overflow blocks). A block is only

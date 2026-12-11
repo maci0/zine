@@ -102,13 +102,33 @@ fail()   { echo -e "${RED}  FAILED: $1${NC}"; }
 # and kept, and a non-zero exit reports the status and the reason instead of
 # hiding both behind a "crashed or timed out" line: a mode that ends with no
 # numbers has to be able to say what stopped it.
+#
+# A zero exit is not a verdict either: a guest killed by SIGKILL (OOM,
+# timeout's TERM at the limit raced with exit 0) or exiting 0 after
+# test 1 leaves numbers that look complete. Refuse any run with fewer
+# result lines than cases (4 tests print one rate line each), and any
+# run whose wall time is below the guest budget it ran — that guest
+# cannot have measured DURATION_MS of work in less time than the
+# budget, so its rates are not per-second. Both refusals name the
+# shortfall; the partial output stays in the log for the reader.
 run() {
     local limit=$1 reason=$2
     shift 2
-    local log="$SCRATCH/mode.log" status=0
+    local log="$SCRATCH/mode.log" status=0 started=$SECONDS
     timeout "$limit" "$@" 2>&1 | tee "$log" || status=$?
     if ((status != 0)); then
         fail "$reason (exit status $status)"
+        return 0
+    fi
+    local lines
+    lines=$(grep -c 'Kops/s\|MB/s\|KB/s\|iterations/sec' "$log" || true)
+    if ((lines < 4)); then
+        fail "$reason (only $lines of 4 result lines; partial run refused)"
+        return 0
+    fi
+    if ((SECONDS - started < 1)); then
+        fail "$reason (finished in <1s wall; below the guest budget, rates refused)"
+        return 0
     fi
 }
 
@@ -206,9 +226,14 @@ else
 fi
 
 # --- 5. Zine interpreted ---
+# The header above the script promises the interpreters run the
+# short-budget PE (100 ms / batch 200); modes 6-8 do. This mode ran
+# the 3000 ms / batch 10000 PE, so it timed out at 180 s with no
+# numbers and the comment's "finishes in 0.4 s" described a binary
+# this line never executed.
 header "5. Zine Interpreted (x86 software interpreter)"
-if [ -x "$ZINE" ] && [ -f "$BENCH_WIN32" ]; then
-    run "$TIMEOUT_INTERP" "zine --interpret failed" "$ZINE" --interpret "$BENCH_WIN32"
+if [ -x "$ZINE" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
+    run "$TIMEOUT_INTERP" "zine --interpret failed" "$ZINE" --interpret "$BENCH_WIN32_SLOW"
 else
     skip "zine or Win32 binary missing"
 fi
