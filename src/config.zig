@@ -123,8 +123,9 @@ pub const WebServer = struct {
     /// under refuses that shape before the `Origin` check is consulted. A
     /// header without a port names the scheme default, which never equals
     /// the configured port, so it is refused as well. Case folds, as DNS
-    /// names do. The caller treats a missing header as allowed, like
-    /// `Origin`: HTTP/1.0 and non-browser test clients send none.
+    /// names do. The caller refuses a missing header outright (see
+    /// `hostAllowed` in `web_ui.zig`): HTTP/1.1 makes it mandatory and
+    /// every WebSocket client sends one.
     pub fn hostAllowed(self: *const WebServer, host_header: []const u8) bool {
         var host_buf: [max_url_len]u8 = undefined;
         const url_host = self.urlHost(&host_buf);
