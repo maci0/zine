@@ -51,6 +51,7 @@ promise between versions, so a breaking change takes the next minor.
 ### Unreleased
 
 #### Fixed
+- `_utime`/`_futime` with a null times pointer now stamp the file with the current guest time in nanoseconds instead of epoch seconds read as nanoseconds (a 2024 clock stamped 1970-01-01), `GetDateFormatW`/`GetTimeFormatW` format dates and times (wide guests previously got a blank result from generic stubs), and `SetLocalTime`/`SetSystemTime` validate the wall fields (leap days, month and day ranges) with `ERROR_INVALID_PARAMETER` on bad input instead of unconditionally failing.
 
 - Log records now carry the emitting thread in the prefix (`[0.000 tf8fe]`), so interleaved records from the guest, web-handler and FLTK threads can be attributed and followed per thread; an over-long record is truncated with a `…[truncated]` marker instead of being lost behind a buffer-overflow line, and several silent drops now name themselves: full FLTK command queue, unparseable FLTK dialog/control/icon records, failed FLTK string copies, an over-long window title, unhandled guest exceptions (now fatal-level with the exception code), batch-environment load failure, and failed WASM child spawn setup steps.
 - The `check_scripts` gate step now also parses the docs SVGs, checks tracked HTML for tag balance, and scans the shipped stylesheet for brace balance, so a malformed logo, a dropped close tag, or an unclosed CSS block fails the gate instead of shipping a broken page.

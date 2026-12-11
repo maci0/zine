@@ -289,8 +289,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "lstrlenW", kernel32_locale.lstrlenW);
     try environment.addBuiltinExportComptime(m, "FormatMessageW", stub_args7);
     try environment.addBuiltinExportComptime(m, "FoldStringW", stub_args5);
-    try environment.addBuiltinExportComptime(m, "GetDateFormatW", stub_args6);
-    try environment.addBuiltinExportComptime(m, "GetTimeFormatW", stub_args6);
+    try environment.addBuiltinExportComptime(m, "GetDateFormatW", kernel32_locale.stub_GetDateFormatW);
+    try environment.addBuiltinExportComptime(m, "GetTimeFormatW", kernel32_locale.stub_GetTimeFormatW);
 
     // --- Misc (error, process, sysinfo, console, path) ---
     // Registered for the native signal handler, which redirects hardware
@@ -393,7 +393,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "FillConsoleOutputCharacterW", stub_args5);
     try environment.addBuiltinExportComptime(m, "SetConsoleCursorPosition", stub_args2);
     try environment.addBuiltinExportComptime(m, "ReadConsoleW", kernel32_console.ReadConsoleW);
-    try environment.addBuiltinExportComptime(m, "SetLocalTime", stub_args1);
+    try environment.addBuiltinExportComptime(m, "SetLocalTime", kernel32_time.SetLocalTime);
+    try environment.addBuiltinExportComptime(m, "SetSystemTime", kernel32_time.SetSystemTime);
     try environment.addBuiltinExportComptime(m, "SetConsoleMode", kernel32_console.stub_ret_true_2);
     try environment.addBuiltinExportComptime(m, "GetVDMCurrentDirectories", stub_args2);
     try environment.addBuiltinExportComptime(m, "GetBinaryTypeW", stub_args2);

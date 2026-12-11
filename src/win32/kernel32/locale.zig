@@ -990,6 +990,18 @@ fn dayOfWeekIndex(st: *const w32.SYSTEMTIME) usize {
     return @intCast(@mod(@as(i64, st.wDayOfWeek), 7));
 }
 
+/// Wide counterpart of `writeFormattedOut`, for GetDateFormatW /
+/// GetTimeFormatW. The formatted text is ASCII by construction (fixed en-US
+/// names and digits), so each byte widens to one UTF-16 unit.
+fn writeFormattedWide(out_ptr: usize, cch: i32, formatted: []const u8) i32 {
+    if (cch == 0) return @intCast(formatted.len + 1);
+    if (out_ptr == 0 or cch <= 0 or @as(usize, @intCast(cch)) <= formatted.len) return 0;
+    const buf = @as([*]u16, @ptrFromInt(trace.addr(out_ptr)));
+    for (formatted, 0..) |ch, i| buf[i] = ch;
+    buf[formatted.len] = 0;
+    return @intCast(formatted.len + 1);
+}
+
 /// Copy `formatted` into the guest NUL-terminated output buffer with Win32
 /// buffer semantics: cch==0 queries the size, a too-small buffer fails with 0,
 /// success returns chars written including the NUL.
@@ -1068,6 +1080,27 @@ pub fn stub_GetTimeFormatA(Locale: u32, dwFlags: u32, lpTime: usize, lpFormat: u
         }) catch return 0;
     }
     return writeFormattedOut(lpTimeStr, cchTime, formatted);
+}
+
+/// Wide GetDateFormat. Shares the narrow formatter: the text is ASCII, so
+/// the result is widened unit by unit with the same buffer semantics.
+/// Implementation status: Partially implemented
+pub fn stub_GetDateFormatW(Locale: u32, dwFlags: u32, lpDate: usize, lpFormat: usize, lpDateStr: usize, cchDate: i32) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: GetDateFormatW(flags={x})\n", .{dwFlags});
+    var buf: [64]u8 = undefined;
+    const n = stub_GetDateFormatA(Locale, dwFlags, lpDate, lpFormat, @intFromPtr(&buf), @intCast(buf.len));
+    if (n <= 0) return 0;
+    return writeFormattedWide(lpDateStr, cchDate, buf[0..@as(usize, @intCast(n - 1))]);
+}
+
+/// Wide GetTimeFormat. Shares the narrow formatter (ASCII output widened).
+/// Implementation status: Partially implemented
+pub fn stub_GetTimeFormatW(Locale: u32, dwFlags: u32, lpTime: usize, lpFormat: usize, lpTimeStr: usize, cchTime: i32) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: GetTimeFormatW(flags={x})\n", .{dwFlags});
+    var buf: [64]u8 = undefined;
+    const n = stub_GetTimeFormatA(Locale, dwFlags, lpTime, lpFormat, @intFromPtr(&buf), @intCast(buf.len));
+    if (n <= 0) return 0;
+    return writeFormattedWide(lpTimeStr, cchTime, buf[0..@as(usize, @intCast(n - 1))]);
 }
 
 fn hour12(wHour: u16) u16 {
@@ -1611,4 +1644,28 @@ test "GetStringType CT_CTYPE2 and CT_CTYPE3 classify from the CT_CTYPE1 tables" 
     try testing.expect((getCharType3(0xFF66) & C3_HALFWIDTHKATAKANA) != 0);
     try testing.expect((getCharType3(0xFF21) & C3_FULLWIDTH) != 0);
     try testing.expectEqual(@as(u32, C1_UPPER | C1_XDIGIT | C1_ALPHA | C1_DEFINED), getCharType3('A'));
+}
+
+test "GetDateFormatW and GetTimeFormatW widen the narrow formatters" {
+    // Unicode (wide) Delphi/VCL guests format dates through the W APIs;
+    // they were generic zero-return stubs, so a leap-day date showed blank.
+    const st: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDayOfWeek = 4, .wDay = 29, .wHour = 13, .wMinute = 5, .wSecond = 9 };
+
+    var wbuf: [64]u16 = undefined;
+    // Size query: cch == 0 reports wide units including the NUL.
+    try testing.expectEqual(@as(i32, "2/29/2024".len + 1), stub_GetDateFormatW(0, 0, @intFromPtr(&st), 0, 0, 0));
+    try testing.expectEqual(@as(i32, "1:05:09 PM".len + 1), stub_GetTimeFormatW(0, 0, @intFromPtr(&st), 0, 0, 0));
+
+    const n = stub_GetDateFormatW(0, 0x2, @intFromPtr(&st), 0, @intFromPtr(&wbuf), @intCast(wbuf.len));
+    try testing.expectEqual(@as(i32, "Thursday, February 29, 2024".len + 1), n);
+    try testing.expectEqualSlices(u16, &.{ 'T', 'h', 'u', 'r', 's', 'd', 'a', 'y', ',', ' ', 'F', 'e', 'b', 'r', 'u', 'a', 'r', 'y', ' ', '2', '9', ',', ' ', '2', '0', '2', '4', 0 }, wbuf[0..@intCast(n)]);
+
+    const m = stub_GetTimeFormatW(0, 0, @intFromPtr(&st), 0, @intFromPtr(&wbuf), @intCast(wbuf.len));
+    try testing.expectEqual(@as(i32, "1:05:09 PM".len + 1), m);
+    try testing.expectEqualSlices(u16, &.{ '1', ':', '0', '5', ':', '0', '9', ' ', 'P', 'M', 0 }, wbuf[0..@intCast(m)]);
+
+    // A too-small wide buffer fails without touching the output.
+    @memset(&wbuf, 0xCDCD);
+    try testing.expectEqual(@as(i32, 0), stub_GetDateFormatW(0, 0, @intFromPtr(&st), 0, @intFromPtr(&wbuf), "2/29/2024".len));
+    for (wbuf) |unit| try testing.expectEqual(@as(u16, 0xCDCD), unit);
 }
