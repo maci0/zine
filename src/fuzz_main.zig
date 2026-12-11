@@ -9,6 +9,8 @@
 //! the operator config and Origin allowlist,
 //! the INI profile parser,
 //! the JSON string escapers,
+//! the MSVC name demangler,
+//! the static-asset path gate,
 //! and the reverse base-relocation walk.
 //!
 //! Lives at the src/ root so the harness modules under fuzz/ can reach the
@@ -63,6 +65,8 @@ const text_conv_fuzz = @import("fuzz/text_conv.zig");
 const config_origin_fuzz = @import("fuzz/config_origin.zig");
 const ini_fuzz = @import("fuzz/ini.zig");
 const json_escape_fuzz = @import("fuzz/json_escape.zig");
+const demangle_fuzz = @import("fuzz/demangle.zig");
+const web_path_fuzz = @import("fuzz/web_path.zig");
 
 /// Where failing inputs are written, relative to the working directory.
 const crash_dir = "zig-out/fuzz";
@@ -95,6 +99,8 @@ const targets = [_]Target{
     .{ .name = "json_escape", .seeds = &json_escape_fuzz.seeds, .run = json_escape_fuzz.harness },
     .{ .name = "wide_printf", .seeds = &wide_printf_fuzz.seeds, .run = wide_printf_fuzz.harness },
     .{ .name = "datetime", .seeds = &datetime_fuzz.seeds, .run = datetime_fuzz.harness },
+    .{ .name = "demangle", .seeds = &demangle_fuzz.seeds, .run = demangle_fuzz.harness },
+    .{ .name = "web_path", .seeds = &web_path_fuzz.seeds, .run = web_path_fuzz.harness },
 };
 
 pub fn main(init: std.process.Init) !void {
