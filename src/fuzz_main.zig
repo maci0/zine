@@ -27,16 +27,18 @@
 //!
 //! Targets run on a worker pool (one worker per online CPU, capped at the
 //! target count) because each target already gets its own full time window:
-//! serially, 23 targets at a 60-second budget hold the gate for 23
-//! minutes on one core while the rest of the machine idles. The `path`
-//! target is the exception. Its harness pins and restores the process-wide
-//! virtual CWD in `path_utils` (and stages through a function-local static
-//! buffer), so running it beside any other target would let the pin leak
-//! into a neighbour's translation. It runs alone on the main thread after
-//! the pool drains, for the same window, so no target's verdict depends on
-//! a neighbour's global state. Every other target gets only its own arena,
-//! input buffer and PRNG stream per worker, so parallelism changes how
-//! many inputs fit in a window, never which contract is judged.
+//! serially, 25 targets at a 60-second budget hold the gate for 25
+//! minutes on one core while the rest of the machine idles. The `path` and
+//! `registry_lookup` targets are the exceptions. `path` pins and restores
+//! the process-wide virtual CWD in `path_utils` (and stages through a
+//! function-local static buffer); `registry_lookup` initializes the
+//! process-wide embedded registry config singleton, whose `init` is not
+//! thread-safe. Running either beside another target would let the global
+//! state leak into a neighbour's run. Each runs alone on the main thread
+//! after the pool drains, for the same window, so no target's verdict
+//! depends on a neighbour's global state. Every other target gets only
+//! its own arena, input buffer and PRNG stream per worker, so parallelism
+//! changes how many inputs fit in a window, never which contract is judged.
 
 const builtin = @import("builtin");
 const std = @import("std");
@@ -67,6 +69,8 @@ const ini_fuzz = @import("fuzz/ini.zig");
 const json_escape_fuzz = @import("fuzz/json_escape.zig");
 const demangle_fuzz = @import("fuzz/demangle.zig");
 const web_path_fuzz = @import("fuzz/web_path.zig");
+const ini_write_fuzz = @import("fuzz/ini_write.zig");
+const registry_lookup_fuzz = @import("fuzz/registry_lookup.zig");
 
 /// Where failing inputs are written, relative to the working directory.
 const crash_dir = "zig-out/fuzz";
@@ -101,6 +105,8 @@ const targets = [_]Target{
     .{ .name = "datetime", .seeds = &datetime_fuzz.seeds, .run = datetime_fuzz.harness },
     .{ .name = "demangle", .seeds = &demangle_fuzz.seeds, .run = demangle_fuzz.harness },
     .{ .name = "web_path", .seeds = &web_path_fuzz.seeds, .run = web_path_fuzz.harness },
+    .{ .name = "ini_write", .seeds = &ini_write_fuzz.seeds, .run = ini_write_fuzz.harness },
+    .{ .name = "registry_lookup", .seeds = &registry_lookup_fuzz.seeds, .run = registry_lookup_fuzz.harness },
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -139,15 +145,17 @@ pub fn main(init: std.process.Init) !void {
     // harness that touches process-wide state must be named serial to run.
     const serial = struct {
         fn isSerial(name: []const u8) bool {
-            return std.mem.eql(u8, name, "path");
+            return std.mem.eql(u8, name, "path") or std.mem.eql(u8, name, "registry_lookup");
         }
     };
     var pool_targets: [targets.len]Target = undefined;
     var pool_count: usize = 0;
-    var serial_target: ?Target = null;
+    var serial_targets: [targets.len]Target = undefined;
+    var serial_count: usize = 0;
     for (targets) |target| {
         if (serial.isSerial(target.name)) {
-            serial_target = target;
+            serial_targets[serial_count] = target;
+            serial_count += 1;
         } else {
             pool_targets[pool_count] = target;
             pool_count += 1;
@@ -197,7 +205,7 @@ pub fn main(init: std.process.Init) !void {
         if (result.executed == 0) total_failures += 1;
     }
 
-    if (serial_target) |target| {
+    for (serial_targets[0..serial_count]) |target| {
         // One arena reset per input bounds memory without freeing on the error
         // paths; leak detection belongs to the replay tests, which use
         // std.testing.allocator.

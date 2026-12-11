@@ -259,11 +259,20 @@ pub fn lookup(key_path: []const u8, value_name: []const u8) ?RegValue {
     const config = global_config orelse return null;
 
     var buf: [3072]u8 = undefined;
-    if (key_path.len + 1 + value_name.len > buf.len) return null;
+    // The slices below are sized `len*3+3` for the folded form, so the
+    // guard must bound the folded size, not the raw total: a guest key
+    // of 1024..3071 bytes passed the raw guard and trapped on the
+    // slice in safe builds (see fuzz/registry_lookup.zig). Folded
+    // forms that don't fit miss cleanly, never truncate.
+    if (key_path.len > (buf.len -| 3) / 3) return null;
+    if (value_name.len > (buf.len -| 3) / 3) return null;
+    const key_fold_cap = key_path.len * 3 + 3;
+    const val_fold_cap = value_name.len * 3 + 3;
+    if (key_fold_cap + 1 + val_fold_cap > buf.len) return null;
 
-    const upper_key = upperIdentity(buf[0 .. key_path.len * 3 + 3], key_path);
+    const upper_key = upperIdentity(buf[0..key_fold_cap], key_path);
     buf[upper_key.len] = 0;
-    const upper_val = upperIdentity(buf[upper_key.len + 1 ..][0 .. value_name.len * 3 + 3], value_name);
+    const upper_val = upperIdentity(buf[upper_key.len + 1 ..][0..val_fold_cap], value_name);
     const total = upper_key.len + 1 + upper_val.len;
 
     // Per-app override first.
@@ -285,7 +294,8 @@ pub fn lookup(key_path: []const u8, value_name: []const u8) ?RegValue {
 pub fn keyExists(key_path: []const u8) bool {
     const config = global_config orelse return false;
     var buf: [1536]u8 = undefined;
-    if (key_path.len > buf.len) return false;
+    // Same folded-size guard as `lookup`: the slice needs `len*3+3`.
+    if (key_path.len > (buf.len -| 3) / 3) return false;
     const folded = upperIdentity(buf[0 .. key_path.len * 3 + 3], key_path);
     return config.keys.contains(folded);
 }
