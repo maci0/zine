@@ -173,7 +173,7 @@ fn fltkIncludeDir(b: *std.Build, layout: FltkLayout) std.Build.LazyPath {
 // design (see the `strip` notes on the native exes).
 const fltk_bridge_cxx_flags = [_][]const u8{
     "-std=c++11",
-    "-Wdate-time",
+    // -Wdate-time below names the reproducibility guard; it appears once.
     // _FORTIFY_SOURCE needs optimization to wrap the fortified libc calls
     // (glibc disables it at -O0); level 2 is the widely deployed setting.
     // A debug (-O0) compile simply compiles without the wrappers.

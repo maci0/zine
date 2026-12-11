@@ -498,6 +498,8 @@ check_c() {
         printf 'check_c: src/gui/fltk_bridge.h is missing, so its C face was not checked\n' >&2
         status=1
     fi
+    printf '#include "fltk_bridge.h"\n' >"$objdir/fltk_bridge_hdr.c"
+    zig cc -c -o "$objdir/fltk_bridge_hdr.o" "${flags[@]}" -Isrc/gui "$objdir/fltk_bridge_hdr.c" || status=1
     return "$status"
 }
 
