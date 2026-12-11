@@ -603,8 +603,14 @@ function showPrintDialog(msg) {
     }
     function numField(el, label, fallback, lo, hi) {
         const n = parseWholeInt(el.value);
-        if (isNaN(n)) {
-            rangeError.textContent = 'Enter a number for ' + label + '.';
+        // Out of range names the range and restores the last good value,
+        // as the FLTK print twin's parse_int_field does, instead of
+        // silently clamping: typing 0 or 500 for a 1..100 page range
+        // used to print a different range than the screen showed.
+        if (isNaN(n) || n < lo || n > hi) {
+            rangeError.textContent = isNaN(n)
+                ? 'Enter a number for ' + label + '.'
+                : 'Enter a number from ' + lo + ' to ' + hi + ' for ' + label + '.';
             rangeError.style.display = 'block';
             el.setAttribute('aria-invalid', 'true');
             el.value = String(fallback);
@@ -612,7 +618,7 @@ function showPrintDialog(msg) {
             return null;
         }
         el.setAttribute('aria-invalid', 'false');
-        return Math.max(lo, Math.min(n, hi));
+        return n;
     }
     fromInput.addEventListener('change', () => { const v = numField(fromInput, 'From', fromPage, minPage, maxPage); if (v !== null) { fromPage = v; fromInput.value = String(v); refreshRangeError(); } });
     toInput.addEventListener('change', () => { const v = numField(toInput, 'To', toPage, minPage, maxPage); if (v !== null) { toPage = v; toInput.value = String(v); refreshRangeError(); } });
@@ -744,9 +750,12 @@ function openFindDialog(msg) {
     let searchDown = true;
     // min-height matches every other host dialog field: the
     // 20px default sat under the 24px target floor (WCAG 2.5.8).
-    const findInput = input({type: 'text', value: findText, style: 'width:100%; min-height:24px;', id: 'find-input',
+    // win2k-edit like every sibling host-dialog field (file, font, print,
+    // page setup): without it these two kept the browser's rounded,
+    // unpainted well beside era bevelled buttons and labels.
+    const findInput = input({type: 'text', class: 'win2k-edit', value: findText, style: 'width:100%; min-height:24px;', id: 'find-input',
         oninput: (e) => { findText = e.target.value; }});
-    const replaceInput = input({type: 'text', value: replaceText, style: 'width:100%; min-height:24px;', id: 'replace-input',
+    const replaceInput = input({type: 'text', class: 'win2k-edit', value: replaceText, style: 'width:100%; min-height:24px;', id: 'replace-input',
         oninput: (e) => { replaceText = e.target.value; }});
     const matchCaseCheck = input({type: 'checkbox', id: 'find-match-case',
         onchange: (e) => { matchCase = e.target.checked; }});
