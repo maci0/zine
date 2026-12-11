@@ -30,7 +30,7 @@ graph TD
         SH["shell32 (about dialog)"]
     end
 
-    R["renderer.zig<br/>Backend dispatch<br/>(62 pub fns, 15 input callbacks)"]
+    R["renderer.zig<br/>Backend dispatch<br/>(63 pub fns, 15 input callbacks)"]
 
     WEB["web_ui.zig<br/>WebSocket server → browser"]
     FLTK_UI["fltk_ui.zig<br/>Thread-safe cmd queue → FLTK"]
@@ -79,7 +79,7 @@ Rationale: System FLTK 1.3 shared libs are present (CI pins 1.3.8; the exact ver
 
 | File | Purpose |
 |---|---|
-| [`fltk_bridge.h`](../src/gui/fltk_bridge.h) | C header — 58 `fltk_*` declarations, 11 `FL_` event type constants |
+| [`fltk_bridge.h`](../src/gui/fltk_bridge.h) | C header — 61 `fltk_*` declarations, 14 `FLTK_EVT_` event type constants |
 | [`fltk_bridge.cpp`](../src/gui/fltk_bridge.cpp) | C++ implementation: `ZineWindow` subclass, `Fl_RGB_Image` framebuffer, JSON menu parser, Win2K colors, keyboard→VK mapping |
 | [`fltk_ui.zig`](../src/gui/fltk_ui.zig) | Zig backend: conditional `@cImport`, thread-safe command queue, event callback dispatch |
 

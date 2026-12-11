@@ -168,7 +168,7 @@ On WASM and x86_64, Win32 API calls can't be dispatched by jumping to native fun
 
 [`src/win32/`](../src/win32/)
 
-Zine implements 37 DLL stub modules that provide Win32 API compatibility: 36 registered on every target, plus `mspdb60` (WASM only), for 37 in total (`mpr` has no standalone DLL under `src/dll/`, so `-Dexternal-stubs` builds do not produce an `mpr.dll`). `rcdll` is registered on every target because the real RCDLL.DLL fails to compile DIALOG templates on native. Each registered module exports a `register()` function that adds its exports to the `Environment`. The two entries the table below lists that are not registered modules of their own are `display_surface.zig` (state shared by `ddraw` and `d3d7`) and `d3d7/d3d7.zig`, whose `registerVtables` is called by `ddraw.zig`. Unresolved functions fall back to `not_implemented`, which prints a diagnostic and exits.
+Zine implements 37 DLL stub modules that provide Win32 API compatibility: 36 registered on every target, plus `mspdb60` (WASM only), for 37 in total (`mpr` has no standalone DLL under `src/dll/`, so `-Dexternal-stubs` builds do not produce an `mpr.dll`). `rcdll` is registered on every target because the real RCDLL.DLL fails to compile DIALOG templates on native. Each registered module exports a `register()` function that adds its exports to the `Environment`. The two entries the table below lists that are not registered modules of their own are `display_surface.zig` (state shared by `ddraw` and `d3d7`) and `d3d7/d3d7.zig`, whose `registerVtables` is called by `ddraw.zig`. Unresolved functions fall back to `not_implemented`, which prints a diagnostic and terminates the process (native: `std.process.exit(1)`; WASM: trap).
 
 | Category | Stubs |
 |----------|-------|
@@ -556,8 +556,8 @@ zine/
 │   │   ├── van.min.js       # Vendored JS runtime, SHA-256 pinned in build.zig
 │   │   ├── van.LICENSE      # VanJS license, shipped alongside the vendored copy
 │   │   └── assets/          # SVGs used by the frontend
-│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers (21 targets in src/fuzz_main.zig)
-│   │   ├── pe.zig, resource.zig, export.zig, menu.zig, dialog.zig, icon.zig, loadstring.zig, bat.zig, rc.zig, decode.zig, pe_icon.zig, printf_fmt.zig, wide_printf.zig, path.zig, reloc.zig, web_ws.zig, text_conv.zig, config_origin.zig, ini.zig, json_escape.zig, datetime.zig
+│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers (23 targets in src/fuzz_main.zig)
+│   │   ├── pe.zig, resource.zig, export.zig, menu.zig, dialog.zig, icon.zig, loadstring.zig, bat.zig, rc.zig, decode.zig, pe_icon.zig, printf_fmt.zig, wide_printf.zig, path.zig, reloc.zig, web_ws.zig, text_conv.zig, config_origin.zig, ini.zig, json_escape.zig, datetime.zig, demangle.zig, web_path.zig
 │   │   └── mutation.zig, replay.zig, seed.zig
 │   └── dll/                 # Standalone DLL build sources (zig build -Ddll=all)
 │       ├── msvcrt_dll.zig, kernel32_dll.zig, user32_dll.zig, ...
