@@ -245,9 +245,13 @@ pub fn StretchBlt(hdcDest: usize, xDest: i32, yDest: i32, wDest: i32, hDest: i32
             err_x += step_x;
             while (err_x >= wd) : (err_x -= wd) sx += 1;
         }
+        // Row base bound once: the old form recomputed sy*src_stride and
+        // sx*src_bpp (two multiplies) for every pixel of every row. Same
+        // integers, same order of operations, so si is identical.
+        const sy_base: u64 = sy * src_stride;
         var k: usize = 0;
         while (k < row_span) : (k += 1) {
-            const si: usize = @intCast(sy * src_stride + sx * src_bpp);
+            const si: usize = @intCast(sy_base + sx * src_bpp);
             if (risky_row and si + 2 >= src_size) break;
             const di = k * 4;
             dst_row[di + 0] = src_ptr[si + 0];
@@ -458,10 +462,41 @@ pub const FramebufferInfo = struct {
         // framebuffer's R slot (buf+2), B (high byte) into buf+0. The previous
         // code wrote R into the B slot, so every non-gray color rendered
         // red<->blue swapped on screen.
-        self.buf[di + 0] = @as(u8, @intCast((color >> 16) & 0xFF)); // B
-        self.buf[di + 1] = @as(u8, @intCast((color >> 8) & 0xFF)); // G
-        self.buf[di + 2] = @as(u8, @intCast(color & 0xFF)); // R
+        const b: u8 = @intCast((color >> 16) & 0xFF);
+        const g: u8 = @intCast((color >> 8) & 0xFF);
+        const r: u8 = @intCast(color & 0xFF);
+        self.buf[di + 0] = b; // B
+        self.buf[di + 1] = g; // G
+        self.buf[di + 2] = r; // R
         self.buf[di + 3] = 255;
+    }
+
+    /// Write one horizontal run `[x0, x1)` on row `y` with no per-pixel
+    /// bounds checks: the single clip here is exactly `setPixel`'s test
+    /// applied to the whole span (x0/x1 clamped to [0, w), row rejected when
+    /// y is outside [0, h) or the buffer is empty), so every byte lands
+    /// where the per-pixel `setPixel` calls would put it, and nowhere else.
+    /// `TextOutA`'s glyph rows are runs of one color, so this replaces a
+    /// per-pixel bounds test and index multiply with one clip per row.
+    pub fn fillSpan(self: *const FramebufferInfo, x0_in: i32, x1_in: i32, y: i32, color: u32) void {
+        if (self.buf.len == 0) return; // headless (.none backend): no framebuffer
+        if (y < 0 or y >= @as(i32, @intCast(self.h))) return;
+        const x0: u64 = @intCast(@max(0, x0_in));
+        const x1_i64: i64 = @max(@as(i64, @intCast(x0)), @as(i64, x1_in));
+        const x1: u64 = @min(@as(u64, self.w), @as(u64, @intCast(x1_i64)));
+        if (x1 <= x0) return;
+        const b: u8 = @intCast((color >> 16) & 0xFF);
+        const g: u8 = @intCast((color >> 8) & 0xFF);
+        const r: u8 = @intCast(color & 0xFF);
+        const row = self.buf.ptr + @as(usize, @intCast(@as(u64, @intCast(y)) * self.w + x0)) * 4;
+        var k: usize = 0;
+        const n: usize = @intCast(x1 - x0);
+        while (k < n) : (k += 1) {
+            row[k * 4 + 0] = b;
+            row[k * 4 + 1] = g;
+            row[k * 4 + 2] = r;
+            row[k * 4 + 3] = 255;
+        }
     }
 
     pub fn getPixel(self: *const FramebufferInfo, x: i32, y: i32) u32 {
@@ -566,7 +601,11 @@ pub fn TextOutA(hdc: usize, x: i32, y: i32, lpString: usize, c: i32) callconv(w3
             fb.fillRect(x, y, width, font.glyph_height, bg_color);
         }
 
-        // Render each glyph with the 5x7 bitmap font.
+        // Render each glyph with the 5x7 bitmap font. Each row of a glyph
+        // is a 5-bit mask: consecutive set bits form one run written with a
+        // single clipped span fill (same pixels, same order as the
+        // per-pixel setPixel walk), so TextOutA pays one bounds test per
+        // run instead of one per pixel.
         var gx: i32 = x;
         for (0..count) |i| {
             const ch = src[i];
@@ -576,10 +615,15 @@ pub fn TextOutA(hdc: usize, x: i32, y: i32, lpString: usize, c: i32) callconv(w3
             while (row < font.glyph_height) : (row += 1) {
                 const bits = rows[@intCast(row)];
                 var col: i32 = 0;
-                while (col < 5) : (col += 1) {
-                    if ((bits >> @intCast(col)) & 1 != 0) {
-                        fb.setPixel(gx + col, y + row, fg_color);
+                while (col < 5) {
+                    if ((bits >> @intCast(col)) & 1 == 0) {
+                        col += 1;
+                        continue;
                     }
+                    var run_end: i32 = col + 1;
+                    while (run_end < 5 and (bits >> @intCast(run_end)) & 1 != 0) run_end += 1;
+                    fb.fillSpan(gx + col, gx + run_end, y + row, fg_color);
+                    col = run_end;
                 }
             }
             gx += font.glyph_width;
@@ -961,16 +1005,21 @@ pub fn Polygon(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
                 const j = (i + 1) % count;
                 const y0 = pts[i].y;
                 const y1 = pts[j].y;
-                if ((y0 <= scan_y and y1 > scan_y) or (y1 <= scan_y and y0 > scan_y)) {
-                    crossings += 1;
-                    const x0 = pts[i].x;
-                    const x1 = pts[j].x;
-                    // i64: (scan_y - y0) * (x1 - x0) overflows i32 on a tall
-                    // edge spanning a wide x range.
-                    const ix: i32 = @intCast(x0 + @divTrunc((@as(i64, scan_y) - y0) * (@as(i64, x1) - x0), @as(i64, y1) - y0));
-                    min_x = if (min_x) |m| @min(m, ix) else ix;
-                    max_x = if (max_x) |m| @max(m, ix) else ix;
-                }
+                // Cheap integer y-range test first (the divisor is non-zero
+                // exactly when this passes), so the i64 multiply/divide below
+                // runs only for edges the scanline actually crosses. The test
+                // itself is verbatim: same operands, same result.
+                const lo_y = @min(y0, y1);
+                const hi_y = @max(y0, y1);
+                if (scan_y < lo_y or scan_y >= hi_y) continue;
+                crossings += 1;
+                const x0 = pts[i].x;
+                const x1 = pts[j].x;
+                // i64: (scan_y - y0) * (x1 - x0) overflows i32 on a tall
+                // edge spanning a wide x range.
+                const ix: i32 = @intCast(x0 + @divTrunc((@as(i64, scan_y) - y0) * (@as(i64, x1) - x0), @as(i64, y1) - y0));
+                min_x = if (min_x) |m| @min(m, ix) else ix;
+                max_x = if (max_x) |m| @max(m, ix) else ix;
             }
             if (crossings >= 2) {
                 if (min_x) |lo| {
@@ -1054,6 +1103,30 @@ test "fillRect: fills clamped intersection with BGRA bytes" {
     // Rect entirely outside the buffer is a no-op
     fb.fillRect(100, 100, 10, 10, 0x00FFFFFF);
     try testing.expectEqual(@as(u8, 0), buf[4 * 24]);
+}
+
+test "fillSpan: byte-identical to per-pixel setPixel on clipped spans" {
+    // TextOutA's glyph rows go through fillSpan; pin it against the
+    // setPixel walk it replaces on spans clipped at every edge.
+    var got: [8 * 4 * 4]u8 = @splat(0);
+    var want: [8 * 4 * 4]u8 = @splat(0);
+    const fb_got = FramebufferInfo{ .buf = &got, .w = 8, .h = 4, .is_screen = false };
+    const fb_want = FramebufferInfo{ .buf = &want, .w = 8, .h = 4, .is_screen = false };
+    const spans = [_]struct { x0: i32, x1: i32, y: i32 }{
+        .{ .x0 = 2, .x1 = 5, .y = 1 }, // interior run
+        .{ .x0 = -3, .x1 = 2, .y = 0 }, // clipped left
+        .{ .x0 = 6, .x1 = 99, .y = 3 }, // clipped right
+        .{ .x0 = 0, .x1 = 8, .y = -1 }, // row above
+        .{ .x0 = 0, .x1 = 8, .y = 4 }, // row below
+        .{ .x0 = 5, .x1 = 5, .y = 2 }, // empty
+        .{ .x0 = 7, .x1 = 3, .y = 2 }, // inverted
+    };
+    for (spans) |s| {
+        fb_got.fillSpan(s.x0, s.x1, s.y, 0x00102030);
+        var x: i32 = s.x0;
+        while (x < s.x1) : (x += 1) fb_want.setPixel(x, s.y, 0x00102030);
+    }
+    try testing.expectEqualSlices(u8, &want, &got);
 }
 
 test "blitDIBToBufferAt: destination entirely off the surface is a no-op" {
@@ -1167,6 +1240,58 @@ test "blitDIBToBufferAt: SRCPAINT ORs into destination" {
     try testing.expectEqual(@as(u8, 0x30), dest[1]);
     try testing.expectEqual(@as(u8, 0x50), dest[2]);
     try testing.expectEqual(@as(u8, 0xFF), dest[3]); // alpha forced opaque
+}
+
+test "BitBlt: 32bpp SRCCOPY and SRCINVERT reproduce the per-pixel raster ops" {
+    // Pins BitBlt's 32bpp SRCCOPY word-copy fast path and the SRCINVERT /
+    // SRCPAINT byte ops. Dest pre-filled so unwritten bytes show.
+    const saved_objects = state.gdi_objects;
+    const saved_object_count = state.gdi_object_count;
+    const saved_dcs = state.dc_entries;
+    const saved_dc_count = state.dc_count;
+    defer {
+        state.gdi_objects = saved_objects;
+        state.gdi_object_count = saved_object_count;
+        state.dc_entries = saved_dcs;
+        state.dc_count = saved_dc_count;
+    }
+    var src_bytes: [6 * 4]u8 = undefined;
+    for (0..6) |i| {
+        src_bytes[i * 4 + 0] = @intCast(i * 17 + 3); // B
+        src_bytes[i * 4 + 1] = @intCast(i * 29 + 5); // G
+        src_bytes[i * 4 + 2] = @intCast(i * 41 + 7); // R
+        src_bytes[i * 4 + 3] = 0xAA; // A (copy path keeps it; others force 255)
+    }
+    const src_px = @as([6]u32, @bitCast(src_bytes));
+    var dest_bytes: [6 * 4]u8 = @splat(0x7F);
+    _ = state.registerDib(0xBEEF0030, @intFromPtr(&src_bytes), 3, 2, 32, 0, false);
+    _ = state.registerDib(0xBEEF0031, @intFromPtr(&dest_bytes), 3, 2, 32, 0, false);
+    try testing.expect(state.registerDc(0xCAFE0030));
+    state.bindDcBitmap(0xCAFE0030, 0xBEEF0030);
+    try testing.expect(state.registerDc(0xCAFE0031));
+    state.bindDcBitmap(0xCAFE0031, 0xBEEF0031);
+
+    // SRCCOPY: verbatim word copy (alpha included, existing fast-path behavior).
+    try testing.expectEqual(@as(i32, 1), BitBlt(0xCAFE0031, 0, 0, 3, 2, 0xCAFE0030, 0, 0, 0x00CC0020));
+    for (0..6) |i| try testing.expectEqual(src_px[i], std.mem.readInt(u32, dest_bytes[i * 4 ..][0..4], .little));
+
+    // SRCINVERT: per-channel ^=, alpha forced 255.
+    @memset(&dest_bytes, 0x7F);
+    try testing.expectEqual(@as(i32, 1), BitBlt(0xCAFE0031, 0, 0, 3, 2, 0xCAFE0030, 0, 0, 0x00660046));
+    for (0..6) |i| {
+        const s = src_px[i];
+        const want: u32 = 0xFF000000 | ((0x7F7F7F ^ s) & 0x00FFFFFF);
+        try testing.expectEqual(want, std.mem.readInt(u32, dest_bytes[i * 4 ..][0..4], .little));
+    }
+
+    // SRCPAINT: per-channel |=, alpha forced 255.
+    @memset(&dest_bytes, 0x7F);
+    try testing.expectEqual(@as(i32, 1), BitBlt(0xCAFE0031, 0, 0, 3, 2, 0xCAFE0030, 0, 0, 0x00EE0086));
+    for (0..6) |i| {
+        const s = src_px[i];
+        const want: u32 = 0xFF000000 | ((0x7F7F7F | s) & 0x00FFFFFF);
+        try testing.expectEqual(want, std.mem.readInt(u32, dest_bytes[i * 4 ..][0..4], .little));
+    }
 }
 
 test "StretchBlt: 2x upscale maps source by floor(dx*wSrc/wd)" {

@@ -827,6 +827,9 @@ fn pushSurfaceFrameFrom(src: [*]u8, declared_w: u32, declared_h: u32, src_len: u
         var err_y: usize = 0;
         var sy: usize = 0;
         for (0..vh_z) |dy| {
+            // Row bases bound once per row: the old per-pixel form
+            // recomputed sy*w and dy*vw (and called unpack16To32, which
+            // re-read the framebuffer slice header) for every pixel.
             const src_row = sy * w_z;
             const dst_row = dy * vw_z;
             var err_x: usize = 0;
@@ -835,7 +838,11 @@ fn pushSurfaceFrameFrom(src: [*]u8, declared_w: u32, declared_h: u32, src_len: u
                 const si = src_row + sx;
                 const di = dst_row + dx;
                 if (bpp == 2) {
-                    display_surface.unpack16To32(src, si, di);
+                    const px = display_surface.unpack16Pixel(std.mem.readInt(u16, src[si * 2 ..][0..2], .little));
+                    dst[di * 4 + 0] = @truncate(px);
+                    dst[di * 4 + 1] = @truncate(px >> 8);
+                    dst[di * 4 + 2] = @truncate(px >> 16);
+                    dst[di * 4 + 3] = 255;
                 } else {
                     dst[di * 4 + 0] = src[si * 4 + 0];
                     dst[di * 4 + 1] = src[si * 4 + 1];

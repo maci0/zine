@@ -363,15 +363,27 @@ fn drawTriangles(comptime is_tl: bool, primType: usize, lpVertices: usize, count
             }
         },
         D3DPT_TRIANGLESTRIP => {
-            var i: usize = 0;
-            while (i + 2 < count) : (i += 1) {
-                const sv0 = parseVertex(lpVertices, stride, getIdx(i, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                const sv1 = parseVertex(lpVertices, stride, getIdx(i + 1, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                const sv2 = parseVertex(lpVertices, stride, getIdx(i + 2, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                if (i % 2 == 0)
-                    rasterizeTriangle(sv0, sv1, sv2, buf, vw, vh)
-                else
-                    rasterizeTriangle(sv0, sv2, sv1, buf, vw, vh);
+            // Each interior vertex belongs to two consecutive triangles.
+            // The old form parsed all three vertices per triangle, so
+            // every interior vertex was transformed twice. Carry the
+            // previous triangle's last two vertices forward: vertex i+1
+            // becomes the next triangle's sv0 and i+2 its sv1 (in strip
+            // order, before the even/odd winding swap below). Parsing is
+            // a pure read of guest memory, so reusing the parsed value is
+            // byte-identical to re-parsing the same record.
+            if (count >= 3) {
+                var prev0 = parseVertex(lpVertices, stride, getIdx(0, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
+                var prev1 = parseVertex(lpVertices, stride, getIdx(1, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
+                var i: usize = 0;
+                while (i + 2 < count) : (i += 1) {
+                    const sv2 = parseVertex(lpVertices, stride, getIdx(i + 2, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
+                    if (i % 2 == 0)
+                        rasterizeTriangle(prev0, prev1, sv2, buf, vw, vh)
+                    else
+                        rasterizeTriangle(prev0, sv2, prev1, buf, vw, vh);
+                    prev0 = prev1;
+                    prev1 = sv2;
+                }
             }
         },
         D3DPT_TRIANGLEFAN => {

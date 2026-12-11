@@ -18,16 +18,25 @@ pub var height: u32 = 480;
 /// Current display mode bits per pixel.
 pub var bpp: u32 = 32;
 
-pub inline fn unpack16To32(src: [*]const u8, si: usize, di: usize) void {
-    const rgb565 = std.mem.readInt(u16, src[si * 2 ..][0..2], .little);
+/// One RGB565 pixel expanded to its BGRA word (little-endian B,G,R,A).
+/// `unpack16To32` and `unpack16Block` share this so both forms expand a
+/// pixel with the identical shifts, keeping their bytes equal by
+/// construction.
+pub inline fn unpack16Pixel(rgb565: u16) u32 {
     // global_framebuf is BGRA: byte0=B(5), byte2=R(5). Expand 5/6-bit
     // channels by bit replication (v<<3 | v>>2) so max maps to 255.
     const r5: u32 = rgb565 >> 11;
     const g6: u32 = (rgb565 >> 5) & 0x3F;
     const b5: u32 = rgb565 & 0x1F;
-    renderer.global_framebuf[di * 4 + 0] = @truncate((b5 << 3) | (b5 >> 2));
-    renderer.global_framebuf[di * 4 + 1] = @truncate((g6 << 2) | (g6 >> 4));
-    renderer.global_framebuf[di * 4 + 2] = @truncate((r5 << 3) | (r5 >> 2));
+    return ((b5 << 3) | (b5 >> 2)) | (((g6 << 2) | (g6 >> 4)) << 8) | (((r5 << 3) | (r5 >> 2)) << 16) | 0xFF000000;
+}
+
+pub inline fn unpack16To32(src: [*]const u8, si: usize, di: usize) void {
+    const rgb565 = std.mem.readInt(u16, src[si * 2 ..][0..2], .little);
+    const px = unpack16Pixel(rgb565);
+    renderer.global_framebuf[di * 4 + 0] = @truncate(px);
+    renderer.global_framebuf[di * 4 + 1] = @truncate(px >> 8);
+    renderer.global_framebuf[di * 4 + 2] = @truncate(px >> 16);
     renderer.global_framebuf[di * 4 + 3] = 255;
 }
 
@@ -47,14 +56,11 @@ pub fn unpack16Block(src: [*]const u8, dst: [*]u8, pixels: usize) void {
     var i: usize = 0;
     while (i < pixels) : (i += 1) {
         const rgb565 = std.mem.readInt(u16, src[i * 2 ..][0..2], .little);
-        // Same expansion as unpack16To32: dst is BGRA, channels replicated
-        // to full scale (see there).
-        const r5: u32 = rgb565 >> 11;
-        const g6: u32 = (rgb565 >> 5) & 0x3F;
-        const b5: u32 = rgb565 & 0x1F;
-        dst[i * 4 + 0] = @truncate((b5 << 3) | (b5 >> 2));
-        dst[i * 4 + 1] = @truncate((g6 << 2) | (g6 >> 4));
-        dst[i * 4 + 2] = @truncate((r5 << 3) | (r5 >> 2));
+        // Same expansion as unpack16To32 (see unpack16Pixel).
+        const px = unpack16Pixel(rgb565);
+        dst[i * 4 + 0] = @truncate(px);
+        dst[i * 4 + 1] = @truncate(px >> 8);
+        dst[i * 4 + 2] = @truncate(px >> 16);
         dst[i * 4 + 3] = 255;
     }
 }

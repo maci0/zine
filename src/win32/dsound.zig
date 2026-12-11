@@ -428,49 +428,73 @@ fn dsbuffer_Lock(this: usize, dwOffset: u32, dwBytes: u32, ppvAudioPtr1: usize, 
 /// Scratch buffer for applying volume/pan without modifying the original buffer data.
 var scratch_buf: [65536]u8 align(2) = undefined;
 
+/// Linear volume/pan gains for one buffer, clamped once from the guest
+/// hundredths-of-dB state. `applyVolumeAndPan` used to rebuild these with
+/// `pow` on every call; `pushAudioWithEffects` calls it once per 64 KiB
+/// chunk of one unlock, so the gains are now computed once and passed in.
+/// Each gain keeps its original expression verbatim (same operands, same
+/// float-cast order), so every scaled sample is bit-identical.
+const volumePanGains = struct {
+    vol_linear: f32,
+    left_mul: f32,
+    right_mul: f32,
+
+    fn fromState(volume_in: i32, pan_in: i32) volumePanGains {
+        // Clamp at the use site as well as in SetVolume/SetPan: state
+        // written through any other path must not turn 10^(vol/2000) into
+        // amplification (vol=+10000 would multiply samples by 100000 and
+        // square-wave them).
+        const volume = std.math.clamp(volume_in, w32.DSBVOLUME_MIN, w32.DSBVOLUME_MAX);
+        const pan = std.math.clamp(pan_in, -10000, 10000);
+        if (volume == 0 and pan == 0) return .{ .vol_linear = 1.0, .left_mul = 1.0, .right_mul = 1.0 };
+
+        // Convert volume from hundredths of dB to linear: 10^(vol/2000)
+        const vol_f: f64 = @floatFromInt(volume);
+        const v: f32 = @floatCast(std.math.pow(f64, 10.0, vol_f / 2000.0));
+
+        // Convert pan to L/R multipliers
+        var left_mul: f32 = v;
+        var right_mul: f32 = v;
+        if (pan < 0) {
+            const pan_f: f64 = @floatFromInt(pan);
+            right_mul *= @floatCast(std.math.pow(f64, 10.0, pan_f / 2000.0));
+        } else if (pan > 0) {
+            const pan_f: f64 = @floatFromInt(-pan);
+            left_mul *= @floatCast(std.math.pow(f64, 10.0, pan_f / 2000.0));
+        }
+        return .{ .vol_linear = v, .left_mul = left_mul, .right_mul = right_mul };
+    }
+};
+
 /// Apply per-buffer volume and pan to 16-bit PCM data into a scratch buffer.
 /// Volume: hundredths of dB (-10000..0), Pan: hundredths of dB (-10000..10000)
 fn applyVolumeAndPan(dst: []u8, src: []const u8, volume_in: i32, pan_in: i32, channels: u16, bits: u16) void {
     @memcpy(dst[0..src.len], src);
-    // Clamp at the use site as well as in SetVolume/SetPan: state written
-    // through any other path must not turn 10^(vol/2000) into amplification
-    // (vol=+10000 would multiply samples by 100000 and square-wave them).
-    const volume = std.math.clamp(volume_in, w32.DSBVOLUME_MIN, w32.DSBVOLUME_MAX);
-    const pan = std.math.clamp(pan_in, -10000, 10000);
-    if (volume == 0 and pan == 0) return; // No attenuation needed
+    const gains = volumePanGains.fromState(volume_in, pan_in);
+    applyVolumePanGains(dst[0..src.len], gains, channels, bits);
+}
 
-    // Convert volume from hundredths of dB to linear: 10^(vol/2000)
-    const vol_f: f64 = @floatFromInt(volume);
-    const vol_linear: f32 = @floatCast(std.math.pow(f64, 10.0, vol_f / 2000.0));
-
-    // Convert pan to L/R multipliers
-    var left_mul: f32 = vol_linear;
-    var right_mul: f32 = vol_linear;
-    if (pan < 0) {
-        const pan_f: f64 = @floatFromInt(pan);
-        right_mul *= @floatCast(std.math.pow(f64, 10.0, pan_f / 2000.0));
-    } else if (pan > 0) {
-        const pan_f: f64 = @floatFromInt(-pan);
-        left_mul *= @floatCast(std.math.pow(f64, 10.0, pan_f / 2000.0));
-    }
-
+/// `applyVolumeAndPan` with precomputed gains: the per-sample loop over
+/// already-copied `dst`. Callers processing several chunks of one buffer
+/// pass gains computed once so the `pow` cost is paid once per unlock.
+fn applyVolumePanGains(dst: []u8, gains: volumePanGains, channels: u16, bits: u16) void {
     // Round to nearest before the truncating cast: sample 3 at half gain
     // is 1.5 and must become 2 (not 1), and -3 must become -2 (not -1);
     // bare truncation drops every fractional sample toward zero, audibly
     // biasing quiet passages down by up to a full LSB.
     if (bits == 16 and channels == 2) {
-        const aligned: []align(2) u8 = @alignCast(dst[0..src.len]);
+        const aligned: []align(2) u8 = @alignCast(dst);
         const samples = std.mem.bytesAsSlice(i16, aligned);
         var i: usize = 0;
         while (i + 1 < samples.len) : (i += 2) {
-            samples[i] = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(samples[i])) * left_mul), -32768.0, 32767.0));
-            samples[i + 1] = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(samples[i + 1])) * right_mul), -32768.0, 32767.0));
+            samples[i] = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(samples[i])) * gains.left_mul), -32768.0, 32767.0));
+            samples[i + 1] = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(samples[i + 1])) * gains.right_mul), -32768.0, 32767.0));
         }
     } else if (bits == 16 and channels == 1) {
-        const aligned: []align(2) u8 = @alignCast(dst[0..src.len]);
+        const aligned: []align(2) u8 = @alignCast(dst);
         const samples = std.mem.bytesAsSlice(i16, aligned);
         for (samples) |*s| {
-            s.* = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(s.*)) * vol_linear), -32768.0, 32767.0));
+            s.* = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(s.*)) * gains.vol_linear), -32768.0, 32767.0));
         }
     }
 }
@@ -481,18 +505,24 @@ fn pushAudioWithEffects(snap: SoundBufferState, raw: []const u8) void {
         renderer.pushAudio(raw);
         return;
     }
-    // Process in chunks that fit the scratch buffer. The scratch copy +
-    // transform run under `dsound_mutex` (shared buffer), but `pushAudio`
-    // — which may block on the audio backend — runs after unlocking, on a
-    // thread-local chunk copy would be needed to overlap; correctness
-    // first: serialize the whole push when effects are active by holding
-    // the lock across pushAudio only in the effects path. The no-effects
-    // fast path above takes no lock at all.
+    // Gains are fixed for this buffer during one unlock: compute them once
+    // instead of one `pow` per 64 KiB chunk. Volume/pan cannot change
+    // mid-unlock on this thread (SetVolume/SetPan are guest calls that
+    // cannot interleave a single Unlock), so every chunk sees the gains
+    // the old per-chunk computation produced, bit for bit.
+    const gains = volumePanGains.fromState(snap.volume, snap.pan);
+    // Process in chunks that fit the scratch buffer. The shared
+    // `scratch_buf` copy + transform + `pushAudio` run under
+    // `dsound_mutex`; holding the lock across pushAudio (only in the
+    // effects path) serializes the whole push. Overlapping would need a
+    // thread-local chunk copy. The no-effects fast path above takes no
+    // lock at all.
     var offset: usize = 0;
     while (offset < raw.len) {
         const chunk = @min(raw.len - offset, scratch_buf.len);
         dsound_mutex.lock();
-        applyVolumeAndPan(scratch_buf[0..chunk], raw[offset..][0..chunk], snap.volume, snap.pan, snap.channels, snap.bits_per_sample);
+        @memcpy(scratch_buf[0..chunk], raw[offset..][0..chunk]);
+        applyVolumePanGains(scratch_buf[0..chunk], gains, snap.channels, snap.bits_per_sample);
         renderer.pushAudio(scratch_buf[0..chunk]);
         dsound_mutex.unlock();
         offset += chunk;
