@@ -131,4 +131,5 @@ comptime {
     // keeps its two tests if that importer is ever refactored.
     _ = @import("win32/display_surface.zig");
     _ = @import("win32/ddraw.zig");
+    _ = @import("win32/d3d7/d3d7.zig");
 }
