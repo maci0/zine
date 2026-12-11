@@ -51,17 +51,32 @@ const runtime = @import("../runtime.zig");
 
 const heap_chunk_size: usize = 16 * 1024 * 1024; // 16 MB per chunk
 const heap_free_cap: usize = 4096;
+/// Per-class free stacks: classes 0..11 pop/push in O(1) at their own
+/// cursor; class 12 (overflow) holds exact-size entries scanned linearly.
 var heap_free_ptrs: [heap_free_cap]?[*]u8 = @as([heap_free_cap]?[*]u8, @splat(null));
 var heap_free_sizes: [heap_free_cap]usize = @as([heap_free_cap]usize, @splat(0));
-var heap_free_count: usize = 0;
+/// Stack cursors for classes 0..11, and the overflow scan bound for
+/// class 12 (`heap_free_overflow_count` pop/pushes there).
+var heap_free_class_counts: [12]usize = @splat(0);
+var heap_free_overflow_count: usize = 0;
 var heap_free_pos: usize = 0;
+/// Overflow entries start here; classes 0..11 occupy `cap/13` slots each
+/// (315 * 13 = 4095, one spare) so the per-class bound is structural:
+/// a push to a full class evicts its own oldest slot, never another
+/// class's. Overflow gets the same share.
+const heap_free_per_class: usize = heap_free_cap / 13;
+fn heapFreeClassBase(cls: usize) usize {
+    return cls * heap_free_per_class;
+}
 
 /// Size classes over the pooled blocks above: class `c < 12` covers
 /// `(8 << c, 8 << (c+1)]` bytes (class 12 is overflow, exact-size
 /// only). Blocks are pooled at their *class* size — freed blocks round
-/// up, allocations round up, and the bump carve is the class size — so
-/// a lookup never scans past its own class: the old exact-size scan
-/// walked all 4096 slots on every miss (Delphi FastMM churn). Indexing
+/// up, allocations round up, and the bump carve is the class size.
+/// One stack per class (`heap_free_stacks`), so a lookup pops its own
+/// class in O(1): the flat table it replaced scanned all 4096 slots on
+/// every alloc, hit or miss (Delphi FastMM churn). The overflow class
+/// keeps an exact-size scan, but only over its own entries. Indexing
 /// is by `total >> 3` class bits of the 8-byte-aligned size; see
 /// `heapFreeClass`.
 const heap_free_class_count: usize = 13;
@@ -150,16 +165,29 @@ fn heapAlloc(size: usize) ?[*]u8 {
     const aligned = (size + 7) & ~@as(usize, 7); // 8-byte align
     const cls = heapFreeClass(aligned);
     const want = if (cls < heap_free_class_count - 1) heapClassSize(cls) else aligned;
-    var i: usize = 0;
-    while (i < heap_free_count) : (i += 1) {
-        if (heap_free_sizes[i] == want) {
-            const p = heap_free_ptrs[i].?;
-            const last = heap_free_count - 1;
-            heap_free_ptrs[i] = heap_free_ptrs[last];
-            heap_free_sizes[i] = heap_free_sizes[last];
-            heap_free_count -= 1;
+    if (cls < heap_free_class_count - 1) {
+        const base = heapFreeClassBase(cls);
+        if (heap_free_class_counts[cls] > 0) {
+            heap_free_class_counts[cls] -= 1;
+            const idx = base + heap_free_class_counts[cls];
+            const p = heap_free_ptrs[idx].?;
+            heap_free_ptrs[idx] = null;
             @memset(p[0..want], 0);
             return p;
+        }
+    } else {
+        const base = heapFreeClassBase(heap_free_class_count - 1);
+        var i: usize = 0;
+        while (i < heap_free_overflow_count) : (i += 1) {
+            if (heap_free_sizes[base + i] == want) {
+                const p = heap_free_ptrs[base + i].?;
+                const last = heap_free_overflow_count - 1;
+                heap_free_ptrs[base + i] = heap_free_ptrs[base + last];
+                heap_free_sizes[base + i] = heap_free_sizes[base + last];
+                heap_free_overflow_count -= 1;
+                @memset(p[0..want], 0);
+                return p;
+            }
         }
     }
     if (heap_base == null or heap_pos + want > heap_cap) {
@@ -175,22 +203,40 @@ fn heapAlloc(size: usize) ?[*]u8 {
     return ptr;
 }
 
-fn heapFreeToList(base: [*]u8, size: usize) void {
+fn heapFreeToList(base_ptr: [*]u8, size: usize) void {
     const aligned = (size + 7) & ~@as(usize, 7);
     if (aligned == 0) return;
     const cls = heapFreeClass(aligned);
     const stored = if (cls < heap_free_class_count - 1) heapClassSize(cls) else aligned;
     heap_mutex.lock();
     defer heap_mutex.unlock();
-    if (heap_free_count < heap_free_cap) {
-        heap_free_ptrs[heap_free_count] = base;
-        heap_free_sizes[heap_free_count] = stored;
-        heap_free_count += 1;
+    const cls_base = heapFreeClassBase(cls);
+    if (cls < heap_free_class_count - 1) {
+        if (heap_free_class_counts[cls] < heap_free_per_class) {
+            const idx = cls_base + heap_free_class_counts[cls];
+            heap_free_ptrs[idx] = base_ptr;
+            heap_free_sizes[idx] = stored;
+            heap_free_class_counts[cls] += 1;
+        } else {
+            // Class full: evict its oldest slot (ring), losing only that
+            // block's reuse claim, never another class's entries.
+            const evict = cls_base + (heap_free_pos % heap_free_per_class);
+            heap_free_ptrs[evict] = base_ptr;
+            heap_free_sizes[evict] = stored;
+            heap_free_pos += 1;
+        }
     } else {
-        const evict = heap_free_pos % heap_free_cap;
-        heap_free_ptrs[evict] = base;
-        heap_free_sizes[evict] = stored;
-        heap_free_pos += 1;
+        if (heap_free_overflow_count < heap_free_per_class) {
+            const idx = cls_base + heap_free_overflow_count;
+            heap_free_ptrs[idx] = base_ptr;
+            heap_free_sizes[idx] = stored;
+            heap_free_overflow_count += 1;
+        } else {
+            const evict = cls_base + (heap_free_pos % heap_free_per_class);
+            heap_free_ptrs[evict] = base_ptr;
+            heap_free_sizes[evict] = stored;
+            heap_free_pos += 1;
+        }
     }
 }
 
@@ -700,10 +746,18 @@ pub fn stub_args(comptime argc: usize) StubType(argc) {
     };
 }
 
+/// Total pooled blocks across every class stack (test snapshot only;
+/// production paths pop/push per class in O(1) and never scan this).
+fn heapFreeTotal() usize {
+    var total: usize = heap_free_overflow_count;
+    for (heap_free_class_counts) |n| total += n;
+    return total;
+}
+
 test "raw_realloc frees the old block for reuse" {
     if (x86_memory.guest_memory != null) return error.SkipZigTest;
     heap_mutex.lock();
-    const before = heap_free_count;
+    const before = heapFreeTotal();
     heap_mutex.unlock();
 
     const a = raw_alloc(24) orelse return error.OutOfMemory;
@@ -717,7 +771,7 @@ test "raw_realloc frees the old block for reuse" {
     try std.testing.expectEqual(@as(u8, 0xAB), b_ptr[0]);
 
     heap_mutex.lock();
-    const after = heap_free_count;
+    const after = heapFreeTotal();
     heap_mutex.unlock();
     try std.testing.expect(after > before);
 

@@ -297,24 +297,34 @@ var win32_heap_cap: usize = 0;
 /// mapping too, so two threads cannot pick the same hint range.
 var win32_heap_mutex: runtime.Mutex = .{};
 
-/// Freed win32-heap blocks by exact total size (header+payload), capped
-/// so the free list itself stays bounded. HeapFree was a no-op, so a
-/// guest cycling HeapAlloc/HeapFree (Delphi FastMM does this constantly)
-/// advanced the bump cursor forever. Ring eviction when full: evicted
+/// Freed win32-heap blocks (header+payload), capped so the free lists
+/// stay bounded. HeapFree was a no-op, so a guest cycling
+/// HeapAlloc/HeapFree (Delphi FastMM does this constantly) advanced the
+/// bump cursor forever. Ring eviction when a class fills: evicted
 /// blocks stay mapped in their chunk, only their reuse claim is lost.
 const win32_free_cap: usize = 4096;
+/// Per-class free stacks: classes 0..11 pop/push in O(1) at their own
+/// cursor; class 12 (overflow) holds exact-size entries scanned linearly.
 var win32_free_ptrs: [win32_free_cap]?[*]u8 = @as([win32_free_cap]?[*]u8, @splat(null));
 var win32_free_totals: [win32_free_cap]usize = @as([win32_free_cap]usize, @splat(0));
-var win32_free_count: usize = 0;
+var win32_free_class_counts: [12]usize = @splat(0);
+var win32_free_overflow_count: usize = 0;
 var win32_free_pos: usize = 0;
+/// Overflow entries start here; classes 0..11 occupy `cap/13` slots each
+/// (315 * 13 = 4095, one spare) so the per-class bound is structural.
+const win32_free_per_class: usize = win32_free_cap / 13;
+fn win32FreeClassBase(cls: usize) usize {
+    return cls * win32_free_per_class;
+}
 
 /// Size classes over the pooled blocks above (same scheme as the guest
 /// heap in `shared.zig`): class `c < 12` covers `(16 << c, 16 << (c+1)]`
 /// total bytes (header included); class 12 is exact-size overflow.
-/// Blocks are pooled and carved at their class size, so a lookup never
-/// scans past its own class -- the old exact-size scan walked all 4096
-/// slots on every miss. `total` here is already 16-byte aligned plus
-/// the 16-byte header, so the smallest class (16 B) still covers it.
+/// Blocks are pooled and carved at their class size, and one stack per
+/// class means a lookup pops its own class in O(1) -- the flat table it
+/// replaced scanned all 4096 slots on every alloc, hit or miss.
+/// `total` here is already 16-byte aligned plus the 16-byte header, so
+/// the smallest class (16 B) still covers it.
 const win32_free_class_count: usize = 13;
 
 inline fn win32FreeClass(total: usize) usize {
@@ -333,15 +343,31 @@ fn win32FreeToList(base: [*]u8, total: usize) void {
     const stored = if (cls < win32_free_class_count - 1) win32ClassSize(cls) else total;
     win32_heap_mutex.lock();
     defer win32_heap_mutex.unlock();
-    if (win32_free_count < win32_free_cap) {
-        win32_free_ptrs[win32_free_count] = base;
-        win32_free_totals[win32_free_count] = stored;
-        win32_free_count += 1;
+    const cls_base = win32FreeClassBase(cls);
+    if (cls < win32_free_class_count - 1) {
+        if (win32_free_class_counts[cls] < win32_free_per_class) {
+            const idx = cls_base + win32_free_class_counts[cls];
+            win32_free_ptrs[idx] = base;
+            win32_free_totals[idx] = stored;
+            win32_free_class_counts[cls] += 1;
+        } else {
+            const evict = cls_base + (win32_free_pos % win32_free_per_class);
+            win32_free_ptrs[evict] = base;
+            win32_free_totals[evict] = stored;
+            win32_free_pos += 1;
+        }
     } else {
-        const evict = win32_free_pos % win32_free_cap;
-        win32_free_ptrs[evict] = base;
-        win32_free_totals[evict] = stored;
-        win32_free_pos += 1;
+        if (win32_free_overflow_count < win32_free_per_class) {
+            const idx = cls_base + win32_free_overflow_count;
+            win32_free_ptrs[idx] = base;
+            win32_free_totals[idx] = stored;
+            win32_free_overflow_count += 1;
+        } else {
+            const evict = cls_base + (win32_free_pos % win32_free_per_class);
+            win32_free_ptrs[evict] = base;
+            win32_free_totals[evict] = stored;
+            win32_free_pos += 1;
+        }
     }
 }
 
@@ -365,18 +391,33 @@ fn win32HeapAlloc(size: usize, zero: bool) ?*anyopaque {
     const want = if (cls < win32_free_class_count - 1) win32ClassSize(cls) else total;
     win32_heap_mutex.lock();
     defer win32_heap_mutex.unlock();
-    var fi: usize = 0;
-    while (fi < win32_free_count) : (fi += 1) {
-        if (win32_free_totals[fi] == want) {
-            const p = win32_free_ptrs[fi].?;
-            const last = win32_free_count - 1;
-            win32_free_ptrs[fi] = win32_free_ptrs[last];
-            win32_free_totals[fi] = win32_free_totals[last];
-            win32_free_count -= 1;
+    if (cls < win32_free_class_count - 1) {
+        const cls_base = win32FreeClassBase(cls);
+        if (win32_free_class_counts[cls] > 0) {
+            win32_free_class_counts[cls] -= 1;
+            const idx = cls_base + win32_free_class_counts[cls];
+            const p = win32_free_ptrs[idx].?;
+            win32_free_ptrs[idx] = null;
             @memset(p[0..want], 0);
             const header = @as(*usize, @ptrCast(@alignCast(p)));
             header.* = actual;
             return @ptrCast(p + 16);
+        }
+    } else {
+        const cls_base = win32FreeClassBase(win32_free_class_count - 1);
+        var fi: usize = 0;
+        while (fi < win32_free_overflow_count) : (fi += 1) {
+            if (win32_free_totals[cls_base + fi] == want) {
+                const p = win32_free_ptrs[cls_base + fi].?;
+                const last = win32_free_overflow_count - 1;
+                win32_free_ptrs[cls_base + fi] = win32_free_ptrs[cls_base + last];
+                win32_free_totals[cls_base + fi] = win32_free_totals[cls_base + last];
+                win32_free_overflow_count -= 1;
+                @memset(p[0..want], 0);
+                const header = @as(*usize, @ptrCast(@alignCast(p)));
+                header.* = actual;
+                return @ptrCast(p + 16);
+            }
         }
     }
     if (win32_heap_base == null or win32_heap_pos + want > win32_heap_cap) {

@@ -53,6 +53,7 @@ minor.
 ### Unreleased
 
 #### Performance
+- Native guest heaps (`raw_alloc`/`HeapAlloc`) now pop and push their per-size-class free stacks in O(1) instead of scanning the pooled table on every allocation, `GetProcAddress`'s result cache is hash-keyed instead of a linear scan to its cap, startup import resolution walks each loaded module once instead of re-resolving its predecessors per load, and the 32bpp framebuffer present is one bulk copy plus a strided alpha pass instead of a per-pixel loop.
 - The web UI's common-dialog builders (file, font, print, page setup, find, color) now load as a separate digested script on first use instead of with the shell script, so a first visit transfers about 7.5 KiB less gzip before the UI is interactive (shell app.js now 18855 bytes gzip; the 7564-byte dialog chunk transfers only on first dialog use); the dialog chunk is gzip-precompressed, content-digested and cached immutable like the other scripts, and a message arriving while it loads is queued and shown when it lands, with a failed load reported in the status line instead of a missing dialog.
 - 64/128-bit guest accesses (`read64`/`write64`/`read128`/`write128`, the SSE load/store path) now pay one translate, one bounds check and one native load instead of decomposing into per-dword accesses (four translates and four protection scans per 128-bit access), and a range straddling the buffer end or a protected section is refused whole instead of reading or storing a torn half.
 

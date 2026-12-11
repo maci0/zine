@@ -350,55 +350,73 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
 /// Win32 returns a stable pointer for a given (module, name) pair; without
 /// this cache every lookup allocates a fresh thunk (WASM/x86_64 pool) or
 /// import-registry entry, so an app querying the same export repeatedly
-/// exhausts those fixed-size tables.
-const ProcCacheEntry = struct { hmodule: usize, name: []u8, addr: usize };
-var proc_cache: std.ArrayList(ProcCacheEntry) = .empty;
+/// exhausts those fixed-size tables. Hash-keyed by (handle, name): guests
+/// probe dozens of names per DLL, and the linear list this replaced walked
+/// up to the full cap on every call.
+const ProcCacheKey = struct {
+    hmodule: usize,
+    name: []const u8,
+
+    pub fn hash(self: ProcCacheKey) u64 {
+        var h = std.hash.Wyhash.hash(0, std.mem.asBytes(&self.hmodule));
+        h = std.hash.Wyhash.hash(h, self.name);
+        return h;
+    }
+    pub fn eql(self: ProcCacheKey, other: ProcCacheKey) bool {
+        return self.hmodule == other.hmodule and std.mem.eql(u8, self.name, other.name);
+    }
+};
+const ProcCacheValue = struct { name: []u8, addr: usize };
+var proc_cache: std.HashMapUnmanaged(ProcCacheKey, ProcCacheValue, ProcCacheKeyContext, 80) = .empty;
+const ProcCacheKeyContext = struct {
+    pub fn hash(self: @This(), key: ProcCacheKey) u64 {
+        _ = self;
+        return key.hash();
+    }
+    pub fn eql(self: @This(), a: ProcCacheKey, b: ProcCacheKey) bool {
+        _ = self;
+        return a.eql(b);
+    }
+};
 /// Allocator the cached name copies came from, captured on the first insert.
 var proc_cache_allocator: ?std.mem.Allocator = null;
-/// Guest threads call `GetProcAddress` concurrently. The lookup iterates
-/// `proc_cache.items` by pointer while an insert may realloc the array and
-/// free the old buffer, and two inserts racing in `ensureTotalCapacity`
-/// corrupt it, so every access is serialized here.
+/// Guest threads call `GetProcAddress` concurrently; map growth reallocates
+/// the table under readers and two inserts racing corrupt it, so every
+/// access is serialized here.
 var proc_cache_mutex: runtime.Mutex = .{};
 
 fn lookupCachedProcAddress(hModule: usize, name: []const u8) ?usize {
     proc_cache_mutex.lock();
     defer proc_cache_mutex.unlock();
-    for (proc_cache.items) |*entry| {
-        if (entry.hmodule == hModule and std.mem.eql(u8, entry.name, name)) return entry.addr;
-    }
-    return null;
+    const entry = proc_cache.get(.{ .hmodule = hModule, .name = name }) orelse return null;
+    return entry.addr;
 }
 
 /// Cap on distinct (module, name) entries. A guest probing many names
 /// (including misses that get cached by callers) must not grow this
-/// process-lifetime list without bound; evict oldest quarter like the
-/// renderer replay cache.
+/// process-lifetime map without bound; eviction clears the whole map
+/// (thunk addresses stay valid, the next lookup simply re-resolves).
 const max_proc_cache_entries = 4096;
 
 fn cacheProcAddress(alloc: std.mem.Allocator, hModule: usize, name: []const u8, addr: usize) void {
-    const owned = alloc.dupe(u8, name) catch return;
     proc_cache_mutex.lock();
     defer proc_cache_mutex.unlock();
     proc_cache_allocator = alloc;
+    const key: ProcCacheKey = .{ .hmodule = hModule, .name = name };
     // Two guest threads can both miss the lookup and both allocate a thunk
     // for one (module, name); the second insert must not append a duplicate
     // that shadows the first and burns a thunk-pool slot per retry. The
     // first entry wins so every caller of one name gets one address.
-    for (proc_cache.items) |entry| {
-        if (entry.hmodule == hModule and std.mem.eql(u8, entry.name, name)) {
-            alloc.free(owned);
-            return;
-        }
-    }
-    if (proc_cache.items.len >= max_proc_cache_entries) {
-        const drop = max_proc_cache_entries / 4;
-        for (proc_cache.items[0..drop]) |old| alloc.free(old.name);
-        const rest = proc_cache.items.len - drop;
-        std.mem.copyForwards(ProcCacheEntry, proc_cache.items[0..rest], proc_cache.items[drop..]);
-        proc_cache.shrinkRetainingCapacity(rest);
-    }
-    proc_cache.append(alloc, .{ .hmodule = hModule, .name = owned, .addr = addr }) catch alloc.free(owned);
+    if (proc_cache.contains(key)) return;
+    if (proc_cache.count() >= max_proc_cache_entries) resetProcCacheLocked(alloc);
+    const owned = alloc.dupe(u8, name) catch return;
+    proc_cache.put(alloc, .{ .hmodule = hModule, .name = owned }, .{ .name = owned, .addr = addr }) catch alloc.free(owned);
+}
+
+fn resetProcCacheLocked(alloc: std.mem.Allocator) void {
+    var it = proc_cache.valueIterator();
+    while (it.next()) |v| alloc.free(v.name);
+    proc_cache.clearRetainingCapacity();
 }
 
 /// Drop every cached (module, name) → address entry.
@@ -410,10 +428,7 @@ fn cacheProcAddress(alloc: std.mem.Allocator, hModule: usize, name: []const u8, 
 pub fn resetProcCache() void {
     proc_cache_mutex.lock();
     defer proc_cache_mutex.unlock();
-    if (proc_cache_allocator) |alloc| {
-        for (proc_cache.items) |*entry| alloc.free(entry.name);
-    }
-    proc_cache.clearRetainingCapacity();
+    if (proc_cache_allocator) |alloc| resetProcCacheLocked(alloc);
 }
 
 /// Retrieves the address of an exported function or variable from the specified DLL.
@@ -2695,7 +2710,8 @@ test "caching one proc address twice keeps one entry" {
     proc_cache = .empty;
     proc_cache_allocator = null;
     defer {
-        for (proc_cache.items) |entry| std.heap.page_allocator.free(entry.name);
+        var it = proc_cache.valueIterator();
+        while (it.next()) |entry| std.heap.page_allocator.free(entry.name);
         proc_cache.deinit(std.heap.page_allocator);
         proc_cache = saved_cache;
         proc_cache_allocator = saved_alloc;
@@ -2705,12 +2721,12 @@ test "caching one proc address twice keeps one entry" {
     // here: the second insert must not append a duplicate entry.
     cacheProcAddress(std.heap.page_allocator, 0x1000, "Func", 0xAAAA);
     cacheProcAddress(std.heap.page_allocator, 0x1000, "Func", 0xBBBB);
-    try std.testing.expectEqual(@as(usize, 1), proc_cache.items.len);
+    try std.testing.expectEqual(@as(usize, 1), proc_cache.count());
     try std.testing.expectEqual(@as(usize, 0xAAAA), lookupCachedProcAddress(0x1000, "Func").?);
     // A different name or module is a distinct entry.
     cacheProcAddress(std.heap.page_allocator, 0x1000, "Other", 0xCCCC);
     cacheProcAddress(std.heap.page_allocator, 0x2000, "Func", 0xDDDD);
-    try std.testing.expectEqual(@as(usize, 3), proc_cache.items.len);
+    try std.testing.expectEqual(@as(usize, 3), proc_cache.count());
 }
 
 test "GlobalAddAtom returns one atom per string" {
