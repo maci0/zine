@@ -1,3 +1,7 @@
+# Every tracked script is clean at style severity (verified over the
+# tracked scripts when added), so style findings block like the rest
+# instead of scrolling past. The gate also passes --severity=style.
+severity=style
 enable=add-default-case
 enable=avoid-negated-conditions
 enable=avoid-nullary-conditions
