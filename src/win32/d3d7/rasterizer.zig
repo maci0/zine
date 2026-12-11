@@ -443,8 +443,8 @@ pub fn impl_DrawPrimitive(this: usize, primType: usize, vertexTypeOrFVF: usize, 
     if (lpVertices == 0 or dwVertexCount < 3) return 0;
     if (trace.enable_tracing) trace.print("D3D7: DrawPrimitive(type={d}, vtxType={d}, count={d})\n", .{ primType, vertexTypeOrFVF, dwVertexCount });
 
-    const vw = renderer.global_width;
-    const vh = renderer.global_height;
+    const vw = renderer.frameWidth();
+    const vh = renderer.frameHeight();
     if (vw == 0 or vh == 0) return 0;
     ensureZBuffer(vw, vh);
 
@@ -465,8 +465,8 @@ pub fn impl_DrawIndexedPrimitive(this: usize, primType: usize, vertexTypeOrFVF: 
     if (lpVertices == 0 or lpIndices == 0 or dwIndexCount < 3) return 0;
     if (trace.enable_tracing) trace.print("D3D7: DrawIndexedPrimitive(type={d}, count={d})\n", .{ primType, dwIndexCount });
 
-    const vw = renderer.global_width;
-    const vh = renderer.global_height;
+    const vw = renderer.frameWidth();
+    const vh = renderer.frameHeight();
     if (vw == 0 or vh == 0) return 0;
     ensureZBuffer(vw, vh);
 

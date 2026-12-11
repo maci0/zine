@@ -1194,7 +1194,7 @@ pub fn CreateProcessA(
                 };
             }
         }
-        child_env.put("ZINE_LOG_LEVEL", @tagName(log.min_level)) catch |err| {
+        child_env.put("ZINE_LOG_LEVEL", @tagName(log.getMinLevel())) catch |err| {
             log.warn("CreateProcessA: cannot set ZINE_LOG_LEVEL for child: {}", .{err});
         };
         // The parent's remaining effective settings propagate the same way
@@ -1697,14 +1697,14 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
         thread_info.setRunning(false);
     }
 
-    if (teb_mod.teb_base_addr != 0) {
+    if (teb_mod.tebBaseAddr() != 0) {
         const teb_size = @sizeOf(teb_mod.TEB);
         const thread_teb_mem = blk: {
             if (thread_info.teb_mem) |m| break :blk m;
             const m = std.heap.page_allocator.alloc(u8, teb_size) catch |err| {
                 log.err("CreateThread: TEB allocation failed ({d} bytes): {}, sharing main TEB", .{ teb_size, err });
                 // Fallback: share main thread's TEB
-                teb_setup.setupFS(@ptrFromInt(teb_mod.teb_base_addr)) catch |fs_err| {
+                teb_setup.setupFS(@ptrFromInt(teb_mod.tebBaseAddr())) catch |fs_err| {
                     log.err("CreateThread: setupFS(main TEB) failed: {}", .{fs_err});
                 };
                 if (start_address != 0) {
@@ -1735,7 +1735,7 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
         }
 
         // Copy main thread's TEB
-        const main_teb = @as([*]const u8, @ptrFromInt(teb_mod.teb_base_addr));
+        const main_teb = @as([*]const u8, @ptrFromInt(teb_mod.tebBaseAddr()));
         @memcpy(thread_teb_mem[0..teb_size], main_teb[0..teb_size]);
         // Initialize per-thread fields
         const thread_teb = @as(*teb_mod.TEB, @ptrCast(@alignCast(thread_teb_mem.ptr)));
@@ -1780,8 +1780,8 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
         cpu.push32(@intCast(parameter));
         cpu.push32(0); // Return to address 0 causes halt
 
-        if (teb_mod.teb_base_addr != 0) {
-            cpu.fs_base = @intCast(teb_mod.teb_base_addr);
+        if (teb_mod.tebBaseAddr() != 0) {
+            cpu.fs_base = @intCast(teb_mod.tebBaseAddr());
         }
 
         x86_execute.run(&cpu);

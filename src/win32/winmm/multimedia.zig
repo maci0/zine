@@ -116,7 +116,6 @@ pub const MmTimer = struct {
     /// against the generation it was spawned with and exits, so the stale
     /// thread never fires the new timer's callback.
     generation: u32 = 0,
-    pending_fire: bool align(4) = false,
     thread: if (platform.is_native) ?std.Thread else void = if (platform.is_native) null else {},
 };
 
@@ -184,7 +183,7 @@ fn mmTimerThread(ctx: MmTimerCtx) void {
             // The game's timer callback accesses TEB via fs: segment,
             // so we must set FS to point to the TEB before calling it.
             if (comptime builtin.target.cpu.arch == .x86_64) {
-                if (teb.teb_address != 0) {
+                if (teb.tebAddress() != 0) {
                     // Save Zig's FS base
                     var saved_fs: usize = 0;
                     asm volatile ("syscall"
@@ -199,7 +198,7 @@ fn mmTimerThread(ctx: MmTimerCtx) void {
                         :
                         : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.arch_prctl))), // __NR_arch_prctl
                           [arg1] "{rdi}" (@as(usize, 0x1002)), // ARCH_SET_FS
-                          [arg2] "{rsi}" (teb.teb_address),
+                          [arg2] "{rsi}" (teb.tebAddress()),
                         : .{ .rax = true, .rcx = true, .r11 = true, .memory = true });
 
                     // Call the game's timer callback
@@ -249,7 +248,7 @@ fn mmTimerThread(ctx: MmTimerCtx) void {
                 }
             } else if (comptime builtin.target.cpu.arch == .x86) {
                 // x86 (32-bit): Save/restore FS selector for game's TEB
-                if (teb.teb_fs_selector != 0) {
+                if (teb.tebFsSelector() != 0) {
                     // Save current Zig FS selector
                     var saved_fs: u16 = undefined;
                     asm volatile ("mov %%fs, %[out]"
@@ -259,7 +258,7 @@ fn mmTimerThread(ctx: MmTimerCtx) void {
                     // Set FS to TEB selector
                     asm volatile ("mov %[sel], %%fs"
                         :
-                        : [sel] "r" (teb.teb_fs_selector),
+                        : [sel] "r" (teb.tebFsSelector()),
                     );
 
                     if (trace.enable_tracing) {
@@ -522,10 +521,9 @@ pub fn timeSetEvent(uDelay: u32, _: u32, fptc: usize, dwUser: usize, fuEvent: u3
             mm_timers[idx].active.store(false, .release);
             return 0;
         };
-    } else {
-        // On WASM, mark as pending: threads cannot spawn.
-        mm_timers[idx].pending_fire = true;
     }
+    // On WASM there is no thread to spawn, so the timer never fires; the
+    // slot stays active until killed, matching timeKillEvent's scan.
 
     return id;
 }

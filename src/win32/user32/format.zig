@@ -53,9 +53,9 @@ pub fn DrawTextA(hdc: usize, lpchText: usize, cchText: i32, lprc: usize, fmt: u3
     // Get font metrics for height calculation
     var fh: i32 = 13;
     var aw: i32 = 6;
-    if (gdi32.getDc(hdc)) |dc_entry| {
+    if (gdi32.copyDc(hdc)) |dc_entry| {
         if (dc_entry.font != 0) {
-            if (gdi32.findObject(dc_entry.font)) |obj| {
+            if (gdi32.copyObject(dc_entry.font)) |obj| {
                 if (obj.obj_type == .Font) {
                     fh = obj.data.font.tmHeight();
                     aw = obj.data.font.aveCharWidth();

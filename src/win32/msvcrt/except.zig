@@ -284,7 +284,7 @@ fn call_seh_filter_wasm(filter_addr: usize, frame_ebp: usize) i32 {
     const teb_mod = @import("../../teb_layout.zig");
     const run_filter = @import("../../platform/interpreter_handoff.zig").run_guest_filter orelse return 1;
     var stack: [4096]u8 = undefined;
-    const fs_base: u32 = if (teb_mod.teb_base_addr != 0) @intCast(teb_mod.teb_base_addr) else 0;
+    const fs_base: u32 = if (teb_mod.tebBaseAddr() != 0) @intCast(teb_mod.tebBaseAddr()) else 0;
     return run_filter(@intCast(filter_addr), @intCast(frame_ebp), fs_base, &stack);
 }
 

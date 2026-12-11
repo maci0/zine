@@ -119,8 +119,8 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
     // If the result is 0 or 0xFFFFFFFF (empty), try reading directly from TEB.
     if (exception_list == 0 or exception_list == 0xFFFFFFFF) {
         const teb_mod = @import("../../teb_layout.zig");
-        if (teb_mod.teb_base_addr != 0) {
-            const teb_val = readGuestU32(@intCast(teb_mod.teb_base_addr));
+        if (teb_mod.tebBaseAddr() != 0) {
+            const teb_val = readGuestU32(@intCast(teb_mod.tebBaseAddr()));
             if (teb_val != 0 and teb_val != 0xFFFFFFFF) {
                 exception_list = teb_val;
             }
@@ -204,7 +204,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
                 // On x86_64, SEH handlers are 32-bit PE code — call via compat mode
                 const compat_thunks = @import("../../x86/compat_thunks.zig");
                 const teb = @import("../../teb_layout.zig");
-                const teb_ptr = @as(*teb.TEB, @ptrFromInt(teb.teb_base_addr));
+                const teb_ptr = @as(*teb.TEB, @ptrFromInt(teb.tebBaseAddr()));
                 const old_limit = teb_ptr.NtTib.StackLimit;
                 const old_base = teb_ptr.NtTib.StackBase;
                 teb_ptr.NtTib.StackBase = 0xFFFFFFFF;
@@ -251,7 +251,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
                 const x86_execute = @import("../../x86/execute.zig");
                 var cpu = x86_cpu.Cpu{};
                 if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
-                if (teb_mod.teb_base_addr != 0) cpu.fs_base = @intCast(teb_mod.teb_base_addr);
+                if (teb_mod.tebBaseAddr() != 0) cpu.fs_base = @intCast(teb_mod.tebBaseAddr());
                 cpu.esp = seh_state.seh_current_guest_esp;
                 cpu.ebp = seh_state.seh_current_guest_ebp;
                 // cdecl: push args right-to-left, then a halt return address.
@@ -351,8 +351,8 @@ pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, retur
     var exception_list: u32 = platform.readExceptionList();
     if (exception_list == 0 or exception_list == 0xFFFFFFFF) {
         const teb_mod = @import("../../teb_layout.zig");
-        if (teb_mod.teb_base_addr != 0) {
-            const teb_val = @as(*const u32, @ptrFromInt(teb_mod.teb_base_addr)).*;
+        if (teb_mod.tebBaseAddr() != 0) {
+            const teb_val = @as(*const u32, @ptrFromInt(teb_mod.tebBaseAddr())).*;
             if (teb_val != 0 and teb_val != 0xFFFFFFFF) {
                 exception_list = teb_val;
             }
@@ -375,8 +375,8 @@ pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, retur
         current_node = next;
     }
     // Update FS:[0] / TEB to point to the target frame (or the frame we stopped at)
-    if (teb_mod.teb_base_addr != 0) {
-        @as(*u32, @ptrFromInt(teb_mod.teb_base_addr)).* = current_node;
+    if (teb_mod.tebBaseAddr() != 0) {
+        @as(*u32, @ptrFromInt(teb_mod.tebBaseAddr())).* = current_node;
     }
     if (trace.enable_tracing) trace.print("  RtlUnwind: chain head now {x}\n", .{current_node});
 

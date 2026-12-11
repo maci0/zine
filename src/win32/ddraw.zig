@@ -171,7 +171,7 @@ fn getSurfaceDims(surf: *IDirectDrawSurface) struct { w: u32, h: u32 } {
             return .{ .w = surface_widths[i], .h = surface_heights[i] };
         }
     }
-    return .{ .w = renderer.global_width, .h = renderer.global_height };
+    return .{ .w = renderer.frameWidth(), .h = renderer.frameHeight() };
 }
 
 /// Get or allocate a per-surface buffer keyed by `this` pointer address.
@@ -182,8 +182,8 @@ fn getOrAllocSurfaceBuffer(this_addr: usize) ?[*]u8 {
     }
     // Allocate new buffer
     if (sbuf_count >= MAX_SURFACE_BUFS) return null;
-    const w = renderer.global_width;
-    const h = renderer.global_height;
+    const w = renderer.frameWidth();
+    const h = renderer.frameHeight();
     // Zero-size viewport (minimized / not yet sized): no target to
     // allocate yet. Handing out a zero-length buffer would let a later
     // Flip publish an empty frame and Blt copy nothing, silently.
@@ -715,8 +715,8 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
             const fill_color = @as(*align(1) u32, @ptrFromInt(lpDDBltFx + 76)).*;
             if (trace.enable_tracing) trace.print("DDRAW: Blt color fill = 0x{x:0>8}\n", .{fill_color});
             const buf = getOrAllocSurfaceBuffer(@intFromPtr(this)) orelse return w32.DD_OK;
-            const w = renderer.global_width;
-            const h = renderer.global_height;
+            const w = renderer.frameWidth();
+            const h = renderer.frameHeight();
             const pixels = @as(usize, w) * @as(usize, h);
             if (pixels == 0) return w32.DD_OK;
             if (display_surface.bpp == 16) {
@@ -784,8 +784,8 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
 /// Push frame from a specific source buffer (used for Blt to primary).
 /// Supports nearest-neighbor scaling when source dims differ from viewport.
 fn pushSurfaceFrameFrom(src: [*]u8, declared_w: u32, declared_h: u32, src_len: usize) void {
-    const vw = renderer.global_width;
-    const vh = renderer.global_height;
+    const vw = renderer.frameWidth();
+    const vh = renderer.frameHeight();
 
     if (renderer.global_framebuf.len < vw * vh * 4) return;
     if (declared_w == 0 or declared_h == 0) return;
@@ -970,7 +970,7 @@ fn surface_Flip(this: *IDirectDrawSurface, lpDDSurfaceTargetOverride: usize, dwF
     }
 
     if (src_buf) |buf| {
-        pushSurfaceFrameFrom(buf, renderer.global_width, renderer.global_height, getBufLenByPtr(buf));
+        pushSurfaceFrameFrom(buf, renderer.frameWidth(), renderer.frameHeight(), getBufLenByPtr(buf));
     } else {
         display_surface.pushFrame();
     }
@@ -1253,16 +1253,16 @@ fn stub_DirectDrawEnumerateExA(lpCallback: usize, lpContext: usize, dwFlags: u32
 }
 
 test "getOrAllocSurfaceBuffer: zero-size viewport allocates nothing" {
-    const saved_w = renderer.global_width;
-    const saved_h = renderer.global_height;
+    const saved_w = renderer.frameWidth();
+    const saved_h = renderer.frameHeight();
     const saved_count = sbuf_count;
     defer {
-        renderer.global_width = saved_w;
-        renderer.global_height = saved_h;
+        renderer.setFrameWidth(saved_w);
+        renderer.setFrameHeight(saved_h);
         sbuf_count = saved_count;
     }
-    renderer.global_width = 0;
-    renderer.global_height = 0;
+    renderer.setFrameWidth(0);
+    renderer.setFrameHeight(0);
     try std.testing.expect(getOrAllocSurfaceBuffer(0xDEAD0001) == null);
     try std.testing.expectEqual(saved_count, sbuf_count);
 }
@@ -1271,15 +1271,15 @@ const testing = std.testing;
 
 test "pushSurfaceFrameFrom scaled path matches division form byte for byte" {
     const saved_fb = renderer.global_framebuf;
-    const saved_w = renderer.global_width;
-    const saved_h = renderer.global_height;
-    const saved_set = renderer.resolution_set;
+    const saved_w = renderer.frameWidth();
+    const saved_h = renderer.frameHeight();
+    const saved_set = renderer.resolutionIsSet();
     const saved_bpp = display_surface.bpp;
     defer {
         renderer.global_framebuf = saved_fb;
-        renderer.global_width = saved_w;
-        renderer.global_height = saved_h;
-        renderer.resolution_set = saved_set;
+        renderer.setFrameWidth(saved_w);
+        renderer.setFrameHeight(saved_h);
+        renderer.setResolutionIsSet(saved_set);
         display_surface.bpp = saved_bpp;
     }
     const cases = [_]struct { vw: u32, vh: u32, w: u32, h: u32 }{
@@ -1289,7 +1289,7 @@ test "pushSurfaceFrameFrom scaled path matches division form byte for byte" {
         .{ .vw = 7, .vh = 5, .w = 3, .h = 4 },
         .{ .vw = 3, .vh = 3, .w = 3, .h = 3 },
     };
-    renderer.resolution_set = false;
+    renderer.setResolutionIsSet(false);
     for (cases) |c| {
         for ([_]u32{ 16, 32 }) |mode_bpp| {
             display_surface.bpp = mode_bpp;
@@ -1299,8 +1299,8 @@ test "pushSurfaceFrameFrom scaled path matches division form byte for byte" {
             for (0..src_len) |i| src[i] = @truncate(i * 37 + 11);
             var fb: [1024]u8 = @splat(0xEE);
             renderer.global_framebuf = fb[0 .. @as(usize, c.vw) * c.vh * 4];
-            renderer.global_width = c.vw;
-            renderer.global_height = c.vh;
+            renderer.setFrameWidth(c.vw);
+            renderer.setFrameHeight(c.vh);
             pushSurfaceFrameFrom(src[0..].ptr, c.w, c.h, src_len);
             for (0..@as(usize, c.vh)) |dy| {
                 for (0..@as(usize, c.vw)) |dx| {
@@ -1330,18 +1330,18 @@ test "pushSurfaceFrameFrom scaled path: odd sizes, fewer rows than dst, noise-fi
     // ratios both directions and dest sizes the old cases omit, with dst
     // pre-filled so an unstepped row/column shows. Reference = division form.
     const saved_fb = renderer.global_framebuf;
-    const saved_w = renderer.global_width;
-    const saved_h = renderer.global_height;
-    const saved_set = renderer.resolution_set;
+    const saved_w = renderer.frameWidth();
+    const saved_h = renderer.frameHeight();
+    const saved_set = renderer.resolutionIsSet();
     const saved_bpp = display_surface.bpp;
     defer {
         renderer.global_framebuf = saved_fb;
-        renderer.global_width = saved_w;
-        renderer.global_height = saved_h;
-        renderer.resolution_set = saved_set;
+        renderer.setFrameWidth(saved_w);
+        renderer.setFrameHeight(saved_h);
+        renderer.setResolutionIsSet(saved_set);
         display_surface.bpp = saved_bpp;
     }
-    renderer.resolution_set = false;
+    renderer.setResolutionIsSet(false);
     const cases = [_]struct { vw: u32, vh: u32, w: u32, h: u32 }{
         .{ .vw = 2, .vh = 2, .w = 7, .h = 5 },
         .{ .vw = 9, .vh = 7, .w = 2, .h = 3 },
@@ -1360,8 +1360,8 @@ test "pushSurfaceFrameFrom scaled path: odd sizes, fewer rows than dst, noise-fi
             for (0..src_len) |i| src[i] = @truncate(i * 53 + 7);
             var fb: [2048]u8 = @splat(0xEE);
             renderer.global_framebuf = fb[0 .. @as(usize, c.vw) * c.vh * 4];
-            renderer.global_width = c.vw;
-            renderer.global_height = c.vh;
+            renderer.setFrameWidth(c.vw);
+            renderer.setFrameHeight(c.vh);
             pushSurfaceFrameFrom(src[0..].ptr, c.w, c.h, src_len);
             for (0..@as(usize, c.vh)) |dy| {
                 for (0..@as(usize, c.vw)) |dx| {

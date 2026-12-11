@@ -167,7 +167,7 @@ pub fn main(init: std.process.Init) !void {
         if (!end_of_options and (std.mem.eql(u8, arg, "--quiet") or std.mem.eql(u8, arg, "-q"))) {
             // A flag wins over ZINE_LOG_LEVEL, so this overrides whatever the
             // environment selected at startup.
-            log.min_level = .warn;
+            log.setMinLevel(.warn);
             continue;
         }
         if (!end_of_options and (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h"))) {
@@ -329,7 +329,7 @@ pub fn main(init: std.process.Init) !void {
         @tagName(builtin.mode),
         if (trace.enable_tracing and trace.enable_instructions) "all" else if (trace.enable_tracing) "api" else if (trace.enable_instructions) "insn" else "off",
         if (profiler.enabled.load(.acquire)) "on" else "off",
-        @tagName(log.min_level),
+        @tagName(log.getMinLevel()),
         config.guest.cwd() orelse ".",
     });
 
@@ -706,7 +706,7 @@ pub fn main(init: std.process.Init) !void {
     cpu.fs_base = @truncate(@intFromPtr(thread_env));
     // Record the TEB base so host stubs (e.g. RaiseException's SEH walk) can
     // read the guest's FS:[0] exception chain via guest memory.
-    teb_layout.teb_base_addr = @intFromPtr(thread_env);
+    teb_layout.setTebBaseAddr(@intFromPtr(thread_env));
 
     log.info("wasm: starting x86 interpreter at EIP=0x{X}, ESP=0x{X}, FS_BASE=0x{X}", .{
         cpu.eip,
@@ -1004,7 +1004,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     child_cpu.ebp = child_cpu.esp;
 
     // Reuse parent's TEB
-    child_cpu.fs_base = @truncate(teb_layout.teb_base_addr);
+    child_cpu.fs_base = @truncate(teb_layout.tebBaseAddr());
 
     x86_memory.guest_memory = &child_cpu.memory;
 

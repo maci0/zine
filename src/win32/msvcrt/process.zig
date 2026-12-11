@@ -821,7 +821,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     // re-validates at startup; trace/profile ride as presence-only, the
     // form main already accepts (`ZINE_TRACE=` enables). Child process
     // env only; the guest-visible filters above still strip ZINE_*.
-    new_env_map.put("ZINE_LOG_LEVEL", @tagName(log.min_level)) catch return -1;
+    new_env_map.put("ZINE_LOG_LEVEL", @tagName(log.getMinLevel())) catch return -1;
     {
         const cfg = @import("../../config.zig");
         const prof = @import("../../profiler.zig");

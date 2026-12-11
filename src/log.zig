@@ -101,7 +101,17 @@ pub const Level = enum(u3) {
 /// the suite emitted around 1400 lines of expected output that buried the one
 /// real failure among them. Nothing under test reads the default, and
 /// ZINE_LOG_LEVEL raises it like any other build.
-pub var min_level: Level = defaultLevel();
+pub var min_level: std.atomic.Value(u8) = std.atomic.Value(u8).init(@backingInt(defaultLevel()));
+
+/// Snapshot of the active minimum level. Atomic: `emit` reads it on every
+/// guest/backend thread while startup and tests write it; a plain enum
+/// load/store races and can observe a torn (invalid) enumerant.
+pub fn getMinLevel() Level {
+    return @fromBackingInt(@intCast(min_level.load(.acquire)));
+}
+pub fn setMinLevel(level: Level) void {
+    min_level.store(@backingInt(level), .release);
+}
 
 /// The level an unset ZINE_LOG_LEVEL leaves in place. A test binary starts
 /// quiet; everything else shows everything.
@@ -402,7 +412,7 @@ test "formatPrefix zero" {
 /// Formats and emits a log message at the specified level.
 pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
     // Level filtering: skip messages below min_level (lower enum value = higher severity)
-    if (@backingInt(level) > @backingInt(min_level)) return;
+    if (@backingInt(level) > @backingInt(getMinLevel())) return;
 
     const prefix = levelPrefix(level);
     const tag = if (getUseColor()) prefix.color else prefix.plain;
@@ -491,24 +501,24 @@ pub fn levelErrorMessage() []const u8 {
 pub fn initFromEnv(env: *const std.process.Environ.Map) error{InvalidLogLevel}!void {
     initHomeRedaction(env);
     const val = env.get("ZINE_LOG_LEVEL") orelse {
-        min_level = defaultLevel();
+        setMinLevel(defaultLevel());
         return;
     };
-    min_level = if (std.mem.eql(u8, val, "error"))
+    setMinLevel(if (std.mem.eql(u8, val, "error"))
         .err
     else
-        std.meta.stringToEnum(Level, val) orelse return error.InvalidLogLevel;
+        std.meta.stringToEnum(Level, val) orelse return error.InvalidLogLevel);
 }
 
 test "log level environment validates values before changing the active level" {
-    const saved_level = min_level;
-    defer min_level = saved_level;
+    const saved_level = getMinLevel();
+    defer setMinLevel(saved_level);
     var env = std.process.Environ.Map.init(std.testing.allocator);
     defer env.deinit();
 
-    min_level = .fatal;
+    setMinLevel(.fatal);
     try initFromEnv(&env);
-    try std.testing.expectEqual(defaultLevel(), min_level);
+    try std.testing.expectEqual(defaultLevel(), getMinLevel());
 
     const cases = .{
         .{ "fatal", Level.fatal },
@@ -521,23 +531,23 @@ test "log level environment validates values before changing the active level" {
     inline for (cases) |case| {
         try env.put("ZINE_LOG_LEVEL", case[0]);
         try initFromEnv(&env);
-        try std.testing.expectEqual(case[1], min_level);
+        try std.testing.expectEqual(case[1], getMinLevel());
     }
 
-    min_level = .warn;
+    setMinLevel(.warn);
     for ([_][]const u8{ "", "debug", "INFO", " warn", "trace ", "0" }) |val| {
         try env.put("ZINE_LOG_LEVEL", val);
         try std.testing.expectError(error.InvalidLogLevel, initFromEnv(&env));
-        try std.testing.expectEqual(Level.warn, min_level);
+        try std.testing.expectEqual(Level.warn, getMinLevel());
     }
 }
 
 test "diagnostics redact the host home path in both path forms" {
-    const saved_level = min_level;
+    const saved_level = getMinLevel();
     const saved_forms = home_forms;
     const saved_lens = home_forms_len;
     defer {
-        min_level = saved_level;
+        setMinLevel(saved_level);
         home_forms = saved_forms;
         home_forms_len = saved_lens;
     }
@@ -594,10 +604,10 @@ test "control characters from guest text cannot drive the terminal" {
 }
 
 test "home redaction stays off without a usable HOME" {
-    const saved_level = min_level;
+    const saved_level = getMinLevel();
     const saved_lens = home_forms_len;
     defer {
-        min_level = saved_level;
+        setMinLevel(saved_level);
         home_forms_len = saved_lens;
     }
 

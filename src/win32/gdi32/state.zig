@@ -208,24 +208,32 @@ pub fn findObject(handle: usize) ?*const GdiObject {
 /// Removes an object from the table (DeleteObject). Swap-remove keeps the
 /// array compact so create/delete cycles don't exhaust the 512 slots.
 pub fn unregisterObject(handle: usize) bool {
+    _ = unregisterObjectCopy(handle);
+    return true;
+}
+
+/// Removes `handle` and copies its entry out under the same lock, so the
+/// caller can free an owned buffer after the entry stops resolving (see
+/// `stub_DeleteObject`): no window where a freed buffer still resolves.
+pub fn unregisterObjectCopy(handle: usize) ?GdiObject {
     gdi_mutex.lock();
     defer gdi_mutex.unlock();
     for (gdi_objects[0..gdi_object_count], 0..) |*obj, i| {
         if (obj.handle == handle) {
+            const removed = obj.*;
             gdi_objects[i] = gdi_objects[gdi_object_count - 1];
             gdi_objects[gdi_object_count - 1] = .{ .handle = 0, .obj_type = .Bitmap, .data = .{ .none = {} } };
             gdi_object_count -= 1;
-            return true;
+            return removed;
         }
     }
-    return false;
+    return null;
 }
 
 /// Registers a bitmap in the object table. `owned` marks pixel buffers that
 /// DeleteObject must free (see DibInfo.owned). Returns false when the table
 /// is full so callers can release their buffer instead of leaking it.
 pub fn registerDib(handle: usize, buffer: usize, width: u32, height: u32, bpp: u16, alloc_len: usize, owned: bool) bool {
-    if (gdi_object_count >= gdi_objects.len) return false;
     return registerObject(.{
         .handle = handle,
         .obj_type = .Bitmap,

@@ -159,7 +159,7 @@ fn callComparator(compare_ptr: usize, a: usize, b: usize) i32 {
     if (comparator_stack_va == 0) return 0;
     var cpu = x86_cpu.Cpu{};
     if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
-    if (teb_mod.teb_base_addr != 0) cpu.fs_base = @intCast(teb_mod.teb_base_addr);
+    if (teb_mod.tebBaseAddr() != 0) cpu.fs_base = @intCast(teb_mod.tebBaseAddr());
     // The halt byte lives at the bottom of the reused stack region (see
     // wndproc_stack_va): a per-call guestAlloc(1) bumped the never-rewinding
     // heap cursor every comparison, so qsort/bsearch alone exhausted it.

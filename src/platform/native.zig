@@ -470,7 +470,7 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
         );
 
         // Save selector globally for timer threads that need to set FS for game callbacks
-        teb.teb_fs_selector = selector;
+        teb.setTebFsSelector(selector);
 
         log.info("FS segment initialized with selector 0x{X}, TEB at 0x{X}", .{ selector, @intFromPtr(teb_ptr) });
     } else if (arch == .x86_64) {
@@ -532,7 +532,7 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
                 :
                 : [sel] "r" (selector),
             );
-            teb.teb_fs_selector = selector;
+            teb.setTebFsSelector(selector);
             log.info("FS LDT entry set for compat mode: selector=0x{X}, TEB at 0x{X}", .{ selector, teb_addr_32 });
         }
 
@@ -742,8 +742,8 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
     // EIP/registers appropriately. Only skip directly if no SEH handler exists.
     if (sig == std.posix.SIG.ILL) {
         var has_seh = false;
-        if (teb.teb_base_addr != 0) {
-            const seh_head = @as(*const u32, @ptrFromInt(teb.teb_base_addr)).*;
+        if (teb.tebBaseAddr() != 0) {
+            const seh_head = @as(*const u32, @ptrFromInt(teb.tebBaseAddr())).*;
             if (seh_head != 0 and seh_head != 0xFFFFFFFF) has_seh = true;
         }
         if (!has_seh) {

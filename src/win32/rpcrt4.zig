@@ -150,9 +150,9 @@ test "UuidCreate: seeded draws replay byte-for-byte and successive GUIDs differ"
 
     // A null buffer is a caller error, not a successful no-op GUID.
     {
-        const saved_level = log.min_level;
-        defer log.min_level = saved_level;
-        log.min_level = .fatal;
+        const saved_level = log.getMinLevel();
+        defer log.setMinLevel(saved_level);
+        log.setMinLevel(.fatal);
         try testing.expectEqual(rpc_s_uuid_local_only, stub_UuidCreate(0));
     }
 }
