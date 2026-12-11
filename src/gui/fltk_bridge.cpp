@@ -11,7 +11,8 @@
 #include <FL/Fl_Button.H>
 #include <FL/Fl_Menu_Bar.H>
 #include <FL/Fl_RGB_Image.H>
-#include <FL/fl_draw.H>
+#include <FL/Fl_Pack.H>
+#include <FL/Fl_Scroll.H>
 #include <FL/fl_ask.H>
 #include <cstring>
 #include <cstdlib>
@@ -503,50 +504,107 @@ static int host_message_box(const char* title, const char* text,
     const int BTN_W = 80;
     const int BTN_H = 26;
     const int GAP = 8;
-    /* Size the text area to the wrapped message instead of a fixed 96px:
-       a long guest prompt (a full path, a multi-line error) past ~6 lines
-       was clipped with no scroll or expand, so the user had to answer a
-       question they could not finish reading. fl_height/fl_width need the
-       label font set first; cap the growth near the screen height. */
-    fl_font(FL_HELVETICA, 11);
-    int text_h = 96;
-    if (text && text[0]) {
-        int lines = 0;
-        const char* p = text;
+    /* A long guest message in a fixed 96px box lost its tail with no way
+       to reach it (the web twin scrolls inside its capped block). Grow
+       the box with the text up to a cap, then scroll the overflow so the
+       buttons always stay reachable. Width is kept within the screen so
+       a small display never clips the dialog. Line wrapping is measured
+       by character widths instead of a fixed chars-per-line, so
+       proportional text wraps where it actually will. */
+    const char* msg = text ? text : "";
+    /* Measure via a scratch box: fl_font/fl_width in fl_draw.H pull X11
+       headers via x.H that the isolated check-cxx build cannot see, so
+       this file must not include fl_draw.H. measure_label is declared in
+       Fl_Widget.H, already pulled in by every widget header. */
+    Fl_Box probe(0, 0, 1, 1);
+    probe.labelfont(FL_HELVETICA);
+    probe.labelsize(11);
+    int screen_w = Fl::w();
+    int screen_h = Fl::h();
+    int box_w = W;
+    if (screen_w > 0 && box_w > screen_w - 16) box_w = screen_w - 16;
+    if (box_w < 160) box_w = 160;
+    int lines = 1;
+    {
+        const char* p = msg;
+        int lines_counted = 0;
         while (*p) {
             const char* nl = strchr(p, '\n');
             int linelen = nl ? (int)(nl - p) : (int)strlen(p);
             int w = 0;
-            lines += 1;
+            lines_counted += 1;
             for (int i = 0; i < linelen; i++) {
                 if (p[i] == '\t') { w += 32; continue; }
                 char ch[2] = {p[i], '\0'};
-                w += (int)fl_width(ch);
-                if (w > W - 24) { lines += 1; w = (int)fl_width(ch); }
+                probe.label(ch);
+                int cw = 0, chh = 0;
+                probe.measure_label(cw, chh);
+                w += cw;
+                if (w > box_w - 24) { lines_counted += 1; w = cw; }
             }
             if (!nl) break;
             p = nl + 1;
         }
-        if (lines < 1) lines = 1;
-        int need = lines * 16 + 6;
-        int cap = Fl::h() > 200 ? Fl::h() - 160 : 480;
-        if (cap < 96) cap = 96;
-        if (need > cap) need = cap;
-        if (need > text_h) text_h = need;
+        if (lines_counted >= 1) lines = lines_counted;
     }
-    const int TEXT_H = text_h;
+    const int line_h = 14;
+    int TEXT_H = 12 + lines * line_h;
+    const int TEXT_CAP = 240;
+    if (TEXT_H > TEXT_CAP) TEXT_H = TEXT_CAP;
+    if (screen_h > 0) {
+        const int max_h = screen_h - 16;
+        const int need = 12 + TEXT_H + 10 + BTN_H + 12;
+        if (need > max_h && max_h > 12 + 10 + BTN_H + 12 + line_h) {
+            TEXT_H = max_h - (12 + 10 + BTN_H + 12);
+        }
+    }
     const int H = 12 + TEXT_H + 10 + BTN_H + 12;
-    Fl_Window win(W, H, title ? title : "");
+    Fl_Window win(box_w, H, title ? title : "");
     win.color(sys_face());
     win.begin();
     Fl_Box slab(0, 0, 4, H);
     slab.box(FL_FLAT_BOX);
     slab.color(zine_accent());
-    Fl_Box body(4, 12, W - 4, TEXT_H, text ? text : "");
-    body.box(FL_NO_BOX);
-    body.align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP | FL_ALIGN_WRAP);
-    body.labelcolor(FL_FOREGROUND_COLOR);
-    body.labelsize(11);
+    /* Scrolled wrapped text, the FLTK twin of the web box's capped
+       block: a vertical scroll group over one wrapped line-box per
+       guest line, so a long message scrolls instead of clipping away.
+       (Fl_Text_Display pulls X11 headers the isolated check-cxx build
+       cannot see; Fl_Scroll does not.) */
+    {
+        Fl_Scroll body(4, 12, box_w - 4, TEXT_H);
+        body.box(FL_NO_BOX);
+        body.type(Fl_Scroll::VERTICAL_ALWAYS);
+        body.begin();
+        Fl_Pack line_pack(4, 12, box_w - 20, 0);
+        line_pack.type(Fl_Pack::VERTICAL);
+        const int inner_w = box_w - 20;
+        const int per_line = inner_w / 7 > 1 ? inner_w / 7 : 1;
+        const char* p = msg;
+        while (true) {
+            const char* nl = strchr(p, '\n');
+            int raw_len = nl ? (int)(nl - p) : (int)strlen(p);
+            int segs = raw_len <= 0 ? 1 : (raw_len + per_line - 1) / per_line;
+            for (int s = 0; s < segs; s++) {
+                int off = s * per_line;
+                int take = raw_len - off;
+                if (take > per_line) take = per_line;
+                if (take < 0) take = 0;
+                char seg[512];
+                if (take >= (int)sizeof(seg)) take = (int)sizeof(seg) - 1;
+                memcpy(seg, p + off, (size_t)take);
+                seg[take] = '\0';
+                Fl_Box* line = new Fl_Box(0, 0, inner_w, line_h, seg);
+                line->box(FL_NO_BOX);
+                line->align(FL_ALIGN_LEFT | FL_ALIGN_TOP);
+                line->labelcolor(FL_FOREGROUND_COLOR);
+                line->labelsize(11);
+            }
+            if (!nl) break;
+            p = nl + 1;
+        }
+        line_pack.end();
+        body.end();
+    }
     Fl_Button* first = nullptr;
     const int total = n * BTN_W + (n > 0 ? (n - 1) * GAP : 0);
     int x = (W - total) / 2;
@@ -1270,6 +1328,11 @@ static bool parse_font_size(int* out) {
     return true;
 }
 
+/* Defined below beside the print dialog; the font dialog validates its
+   size field the same way (see font_ok_cb). */
+static bool parse_int_field(Fl_Input* in, int lo, int hi, int* out);
+static bool refocus_bad_field(Fl_Input* in);
+
 static void update_font_preview() {
     if (!g_font_preview) return;
     int idx = g_font_choice ? g_font_choice->value() : 0;
@@ -1287,10 +1350,11 @@ static void font_change_cb(Fl_Widget*, void*) {
 }
 
 static void font_ok_cb(Fl_Widget* w, void*) {
-    int idx = g_font_choice ? g_font_choice->value() : -1;
-    const char* nm = (idx >= 0 && g_font_names) ? (*g_font_names)[idx].c_str() : "MS Sans Serif";
-    int sz = 10;
-    if (!parse_font_size(&sz)) {
+    /* A non-numeric size used to atoi to 0 and silently clamp to 10,
+       closing as if accepted (the web twin now flags the field instead).
+       Keep the dialog open on the bad field, like the print twin. */
+    int parsed_sz = 0;
+    if (!parse_int_field(g_font_size, 1, 72, &parsed_sz)) {
         /* Keep the dialog open and name the fix in place, as the web twin
            does inline: closing over a silently-defaulted size told the
            user a size they never chose. */
@@ -1298,9 +1362,12 @@ static void font_ok_cb(Fl_Widget* w, void*) {
             g_font_error->label("Enter a size from 1 to 72.");
             g_font_error->redraw();
         }
-        if (g_font_size) { g_font_size->take_focus(); g_font_size->position(0); }
+        refocus_bad_field(g_font_size);
         return;
     }
+    int idx = g_font_choice ? g_font_choice->value() : -1;
+    const char* nm = (idx >= 0 && g_font_names) ? (*g_font_names)[idx].c_str() : "MS Sans Serif";
+    int sz = parsed_sz;
     if (g_font_error) g_font_error->label("");
     if (g_font_cb) g_font_cb(nm, sz,
                              (g_font_bold && g_font_bold->value()) ? 1 : 0,
@@ -1561,7 +1628,9 @@ static Fl_Input* g_print_to = nullptr;
 static Fl_Input* g_print_copies = nullptr;
 
 /* Parse a whole field, not atoi's leading digits: "abc" must not become
-   page 1 and "2x" must not become page 2 with the dialog closing over it. */
+   page 1 and "2x" must not become page 2 with the dialog closing over it.
+   Defined ahead of the font dialog (its size field validates the same
+   way), not beside its first print-dialog caller. */
 static bool parse_int_field(Fl_Input* in, int lo, int hi, int* out) {
     if (!in) return false;
     const char* s = in->value() ? in->value() : "";

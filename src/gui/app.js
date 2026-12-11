@@ -617,6 +617,10 @@ function closeWindow() {
         return;
     }
     ws.send(JSON.stringify({ type: 'close' }));
+    // The guest may ignore WM_CLOSE (or be busy answering it), so silence
+    // after the click read as a dead button. Say what was asked for, on
+    // the same bounded timer as a launch, so doing nothing still ends.
+    setStatus('Closing program…', false, 3000);
 }
 gid('taskbar-app-btn').addEventListener('click', () => {
     const appBtn = gid('taskbar-app-btn');
@@ -1533,7 +1537,11 @@ function connect() {
                         });
                     }
                 } else if (msg.type === "message_box") {
-                    const textEl = div({id: 'message-box-text', style: 'padding:8px 12px; margin:0 0 12px 0;', dir: 'auto'});
+                    // A long guest message used to grow the dialog past the
+                    // viewport, buttons included and unreachable. Cap the
+                    // text block and scroll inside it instead; the buttons
+                    // stay put.
+                    const textEl = div({id: 'message-box-text', style: 'padding:8px 12px; margin:0 0 12px 0; max-height:min(50vh, 320px); overflow-y:auto; overflow-wrap:anywhere; white-space:pre-wrap;', dir: 'auto'});
                     // Safely render message text: escape HTML entities, then
                     // convert newlines to <br> elements to preserve formatting.
                     const rawText = msg.text || '';
@@ -2601,6 +2609,23 @@ function connect() {
                     menuDiv.style.left = msg.x + 'px';
                     menuDiv.style.top = msg.y + 'px';
                     menuDiv.style.zIndex = '10000';
+                    // A right-click near the right or bottom edge put the
+                    // menu mostly off-screen with its items unreachable;
+                    // clamp it back inside the viewport. The overlay is
+                    // appended below and this div measured after attachment,
+                    // there.
+                    menuDiv._clampToViewport = () => {
+                        const pad = 4;
+                        const r = menuDiv.getBoundingClientRect();
+                        const maxLeft = Math.max(pad, window.innerWidth - r.width - pad);
+                        const maxTop = Math.max(pad, window.innerHeight - r.height - pad);
+                        const left = Math.min(Math.max(msg.x, pad), maxLeft);
+                        const top = Math.min(Math.max(msg.y, pad), maxTop);
+                        if (left !== msg.x || top !== msg.y) {
+                            menuDiv.style.left = left + 'px';
+                            menuDiv.style.top = top + 'px';
+                        }
+                    };
                     const items = msg.items || [];
                     const ctxItems = [];
                     items.forEach(item => {
@@ -2639,6 +2664,7 @@ function connect() {
                     });
                     ctxOverlay.innerHTML = '';
                     ctxOverlay.appendChild(menuDiv);
+                    if (menuDiv._clampToViewport) menuDiv._clampToViewport();
                     ctxOverlay.addEventListener('click', (e) => {
                         if (e.target === ctxOverlay) {
                             if (!ws || ws.readyState !== WebSocket.OPEN) {

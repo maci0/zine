@@ -705,6 +705,12 @@ canvas {
     position: absolute;
     top: 4px;
     right: 8px;
+    /* A one-line notice unbounded its width, so a long error ran off the
+       left edge (or under the window) and its end went unread. Wrap
+       inside the small-viewport reserve instead of truncating. */
+    max-width: min(560px, calc(100vw - 16px));
+    white-space: normal;
+    overflow-wrap: anywhere;
     background-color: var(--sys-info);
     color: var(--sys-info-text);
     border: 1px solid var(--sys-frame);
