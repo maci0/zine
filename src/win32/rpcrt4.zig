@@ -97,7 +97,22 @@ fn stub_RpcStringFreeA(string_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("RPCRT4: RpcStringFreeA({x})\n", .{string_ptr});
     if (string_ptr != 0) {
         // string_ptr is a guest VA pointing to the caller's RPC_CSTR slot.
-        @as(*u32, @ptrFromInt(trace.addr(string_ptr))).* = 0;
+        const slot = @as(*u32, @ptrFromInt(trace.addr(string_ptr)));
+        const str_va = slot.*;
+        slot.* = 0;
+        // UuidToStringA handed the guest a heap string it owns until this
+        // call (see stub_UuidToStringA): release it, exactly sized like
+        // the allocation, or a guest converting UUIDs in a loop grows the
+        // guest heap by 37 bytes (WASM) or leaks one raw block (native)
+        // per conversion. A guest caller's double free would corrupt the
+        // guest free list, which C makes UB anyway.
+        if (str_va != 0) {
+            if (x86_memory.guest_memory) |gmem| {
+                gmem.guestFreeSized(str_va, 37);
+            } else {
+                @import("shared.zig").raw_free(@ptrFromInt(trace.addr(str_va)));
+            }
+        }
     }
     return 0; // RPC_S_OK
 }
