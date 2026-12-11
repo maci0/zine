@@ -63,7 +63,7 @@ fn thiscallShim(comptime func: anytype) usize {
                 \\pop %%eax
                 \\push %%ecx
                 \\push %%eax
-                \\jmp %[target:P]
+                \\jmp *%[target:P]
                 :
                 : [target] "X" (&func),
             );
