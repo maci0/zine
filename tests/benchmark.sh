@@ -109,6 +109,8 @@ case "$HOST_MS" in
     *)
         ;;
 esac
+# 10# keeps a leading-zero budget ("0300") out of the octal trap in
+# arithmetic expansion, which would read it as 192 (or error on 08/09).
 HOST_MS=$((10#$HOST_MS))
 
 ZINE="./zig-out/bin/zine.x86"
@@ -312,18 +314,36 @@ run_once() {
     # "0 Kops/s" passed in order with the right tag and printed a
     # success banner over samples that measured nothing (reproduced
     # with slow tagged scripts: exit 0, A/A "agreeing" on no rates).
-    # Require a numeric rate on each tagged line of this run and
-    # every rate positive. Judge only this run's four lines (the
-    # tail the units check just pinned), not earlier modes' lines
-    # that a multi-round run left in the shared mode.log.
+    # A zero rate is no measurement either: the guest divides its op
+    # count by the elapsed budget, so a printed 0 means the batch
+    # that should have filled the budget ran no work (or the count
+    # overflowed it). Untagged/duplicate lines refuse as FAILED
+    # above, but a well-formed all-zero run used to sail through
+    # run() -- and, on the default single-sample host path, through
+    # the whole script with a success banner -- because aa_within()
+    # could only refuse the zero check when an A/A pair ran. The
+    # zero match is textual ('0+'), so a legit leading zero
+    # ("0123") is not it. Require a numeric rate on each tagged
+    # line of this run; a non-numeric line is malformed and refuses
+    # as FAILED, a zero rate says nothing about the code under test
+    # and refuses as INCONCLUSIVE. Judge only this run's four lines
+    # (the tail the units check just pinned), not earlier modes'
+    # lines that a multi-round run left in the shared mode.log.
     local tagged_lines last4 tagged_count bad_rates=0
     tagged_lines=$({ grep -E '(Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" "$log" || true; })
     last4=$(printf '%s\n' "$tagged_lines" | tail -n 4)
     tagged_count=$(printf '%s\n' "$last4" | grep -cE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec) '"$RANK" || true)
     printf '%s\n' "$last4" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) { if ($i + 0 <= 0) bad = 1; found = 1 } } END { exit (bad || !found) }' || bad_rates=1
     if [[ "$tagged_count" != "4" ]] || ((bad_rates)); then
-        fail "$reason (tagged result lines do not carry four positive numeric rates; rates refused)"
-        FAILED_MODES=$((FAILED_MODES + 1))
+        local rates
+        rates=$({ grep -oE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec)' "$log" | cut -d' ' -f1 || true; })
+        if printf '%s\n' "$rates" | grep -qxE '0+'; then
+            inconclusive "$reason (a rate printed 0: the batch that should have filled the budget ran no counted work, rates refused; tagged result lines do not carry four positive numeric rates)"
+            INCONCLUSIVE_MODES=$((INCONCLUSIVE_MODES + 1))
+        else
+            fail "$reason (tagged result lines do not carry four positive numeric rates; rates refused)"
+            FAILED_MODES=$((FAILED_MODES + 1))
+        fi
         return 1
     fi
     if ((elapsed_ms + 250 < floor_ms)); then
@@ -362,7 +382,8 @@ run() {
             fps+=("$(basename "$b")=$(fingerprint "$b")")
         fi
     done
-    echo "  [run guest_ms=${guest_ms} limit=${limit}s rounds=${ROUNDS} ${fps[*]:-}${FINGERPRINT_HASHLESS:+ hashless(no python3): fingerprints decide nothing}] $reason: $*"
+    local fps_first="${fps[*]:-}"
+    echo "  [run guest_ms=${guest_ms} limit=${limit}s rounds=${ROUNDS} ${fps_first}${FINGERPRINT_HASHLESS:+ hashless(no python3): fingerprints decide nothing}] $reason: $*"
     local round log="$SCRATCH/mode.log"
     local -a rates1=() rates2=() rates3=() rates4=()
     for ((round = 1; round <= ROUNDS; round++)); do
@@ -382,6 +403,26 @@ run() {
         fi
         echo "  [round $round/$ROUNDS done]"
     done
+    # Re-fingerprint around the rounds: the header line above names
+    # the bytes before round 1, but nothing checked they were still
+    # the bytes at the last round (a supplied path rebuilt or
+    # replaced between rounds would pool two different binaries'
+    # rates into one median). A change makes the pooled median
+    # meaningless, so refuse it INCONCLUSIVE rather than print it.
+    if ((ROUNDS > 1)); then
+        local fps_last=""
+        for b in "${bins[@]}"; do
+            if [[ -f $b ]]; then
+                [[ -n $fps_last ]] && fps_last+=" "
+                fps_last+="$(basename "$b")=$(fingerprint "$b")"
+            fi
+        done
+        if [[ "$fps_last" != "$fps_first" ]]; then
+            inconclusive "$reason (binaries changed between rounds: <$fps_first> -> <$fps_last>; pooled rates refused)"
+            INCONCLUSIVE_MODES=$((INCONCLUSIVE_MODES + 1))
+            return 0
+        fi
+    fi
     if ((ROUNDS > 1 && ${#rates1[@]} == ROUNDS)); then
         median_line() {
             local -a v=("$@")
@@ -439,7 +480,11 @@ aa_within() {
     local i
     for i in 0 1 2 3; do
         # Integer form of 0.5 <= rb/ra <= 2.0, no float needed.
-        if (( ra[i] <= 0 || rb[i] <= 0 || rb[i] * 2 < ra[i] || ra[i] * 2 < rb[i] )); then
+        # 10# on every operand: a printed rate with a leading zero
+        # ("08") is octal in arithmetic -- it errors (and, in a
+        # command segment under set -e, exits the script) or reads
+        # as a smaller number, so neither side may compare raw.
+        if (( 10#${ra[i]} <= 0 || 10#${rb[i]} <= 0 || 10#${rb[i]} * 2 < 10#${ra[i]} || 10#${ra[i]} * 2 < 10#${rb[i]} )); then
             return 1
         fi
     done
