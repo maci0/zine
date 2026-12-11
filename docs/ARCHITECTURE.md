@@ -71,7 +71,7 @@ The native entry point handles:
   - `--` — end of zine options (allows target names starting with `-`)
   - Environment variables: `ZINE_LOG_LEVEL` (log level), `ZINE_TRACE` (API tracing), `ZINE_TRACE_INSN` (instruction tracing), `ZINE_PROFILE` (profiling), `ZINE_WEB_HOST` / `ZINE_WEB_PORT` (web UI bind address), `ZINE_VIRTUAL_CLOCK_NS` / `ZINE_CLOCK_STEP_NS` (virtual guest clock), `ZINE_CWD` (WASI guest working directory), `ZINE_SEED` (guest-visible randomness seed), `NO_COLOR` (diagnostic colors)
 - `.bat`/`.cmd` file preprocessing via `bat.zig`
-- SIGSEGV/SIGFPE (segmentation fault / floating-point exception) signal handler for SEH (Structured Exception Handling) dispatch and AppCompat (Application Compatibility) shims
+- SIGSEGV/SIGFPE/SIGILL (segmentation fault / floating-point exception / illegal instruction) signal handler for SEH (Structured Exception Handling) dispatch and AppCompat (Application Compatibility) shims
 - Environment setup (combining BAT-defined PATH, argv, envp)
 - Module loading and import resolution
 - GUI subsystem detection (checking PE subsystem field for `IMAGE_SUBSYSTEM_WINDOWS_GUI`)
@@ -131,7 +131,7 @@ flowchart TD
 
 [`src/x86/`](../src/x86/)
 
-The software interpreter is used on WASM (always) and optionally on native (`--interpret`).
+The software interpreter is the WASM default (with `--jit` through a supporting JIT host, compiled blocks execute instead) and is used on native with `--interpret`.
 
 | Module | Responsibility |
 |--------|---------------|
@@ -168,7 +168,7 @@ On WASM and x86_64, Win32 API calls can't be dispatched by jumping to native fun
 
 [`src/win32/`](../src/win32/)
 
-Zine implements 37 DLL stub modules that provide Win32 API compatibility: 36 registered on every target, plus `mspdb60` (WASM only), for 37 in total (`mpr` has no standalone DLL under `src/dll/`, so `-Dexternal-stubs` builds do not produce an `mpr.dll`). `rcdll` is registered on every target because the real RCDLL.DLL fails to compile DIALOG templates on native. Each registered module exports a `register()` function that adds its exports to the `Environment`. The two entries the table below lists that are not registered modules of their own are `display_surface.zig` (state shared by `ddraw` and `d3d7`) and `d3d7/d3d7.zig`, whose `registerVtables` is called by `ddraw.zig`. Unresolved functions fall back to `not_implemented`, which prints a diagnostic and terminates the process (native: `std.process.exit(1)`; WASM: trap).
+Zine implements 37 embedded stub modules that provide Win32 API compatibility: 36 registered on every target, plus `mspdb60` (WASM only), for 37 in total. Of these, 36 have a standalone DLL source under `src/dll/` (`mpr` has none, so `-Dexternal-stubs` builds do not produce an `mpr.dll`; the standalone set includes `mspdb60`). `rcdll` is registered on every target because the real RCDLL.DLL fails to compile DIALOG templates on native. Each registered module exports a `register()` function that adds its exports to the `Environment`. The two entries the table below lists that are not registered modules of their own are `display_surface.zig` (state shared by `ddraw` and `d3d7`) and `d3d7/d3d7.zig`, whose `registerVtables` is called by `ddraw.zig`. Unresolved functions fall back to `not_implemented`, which prints a diagnostic and terminates the process (native: `std.process.exit(1)`; WASM: trap).
 
 | Category | Stubs |
 |----------|-------|
@@ -214,7 +214,7 @@ Win32 code — including MSVC (Microsoft Visual C++) compiled programs and syste
 
 #### TEB/PEB Initialization
 
-Zine allocates a page-aligned TEB struct, populates the critical fields, and creates a PEB with `RTL_USER_PROCESS_PARAMETERS` (command line, environment block in UTF-16, current directory). `StackBase`/`StackLimit` name the guest stack each mode runs on: a 1 MB interpreter stack at `0x05000000` (or the 16 MB compat guest stack), and on x86_64 a wide span (`0x7FFF0000` down to `0x00100000`) covering every low-4GB mapping, because several host stacks serve the guest and the CRT compares against `StackLimit`. Non-zero bounds matter because MSVC compilers (e.g. `cl.exe` / `c1.dll`) verify the span to detect stack overflow and abort with error C1063 when it is zero. `initTEB` itself seeds the fields from the host stack bounds returned by `platform.getStackBounds`; the mode setup in `main.zig` then overwrites them as above.
+Zine allocates a page-aligned TEB struct, populates the critical fields, and creates a PEB with `RTL_USER_PROCESS_PARAMETERS` (command line, environment block in UTF-16, current directory). `StackBase`/`StackLimit` name the guest stack each mode runs on: a PE-header-sized interpreter stack at `0x05000000` (`SizeOfStackReserve` clamped to 64 KB–16 MB by `pe.guestStackReserve`; the x86_64 compat guest stack is a fixed 16 MB at the same address), and on x86_64 a wide span (`0x7FFF0000` down to `0x00100000`) covering every low-4GB mapping, because several host stacks serve the guest and the CRT compares against `StackLimit`. Non-zero bounds matter because MSVC compilers (e.g. `cl.exe` / `c1.dll`) verify the span to detect stack overflow and abort with error C1063 when it is zero. `initTEB` itself seeds the fields from the host stack bounds returned by `platform.getStackBounds`; the mode setup in `main.zig` then overwrites them as above.
 
 #### Configuring FS on Each Platform
 
@@ -386,7 +386,7 @@ sequenceDiagram
 
     CLI->>Main: Parse arguments
     Main->>Env: Environment.init()
-    Main->>Stubs: Register 36 DLL stub modules (37 on WASM, 0 with -Dexternal-stubs)
+    Main->>Stubs: Register 36 embedded stub modules (37 on WASM, 0 with -Dexternal-stubs)
     Main->>Reg: Add search paths (cwd, exe dir)
     Main->>Reg: loadModule(target.exe)
     Reg->>Mod: Module.load() — parse PE, mmap, relocate
@@ -502,7 +502,7 @@ zine/
 │   │   ├── host.zig         # JIT-host interface and CPU state transfer
 │   │   ├── host_wasm.zig    # WASM-side JIT host imports
 │   │   └── wasm.zig         # WASM constants and opcodes
-│   ├── win32/               # Win32 API stub implementations (37 DLLs)
+│   ├── win32/               # Win32 API stub implementations (37 embedded modules, 36 standalone DLLs)
 │   │   ├── shared.zig       # Shared utilities, allocators, generic N-arg stubs
 │   │   ├── teb.zig          # TEB/PEB allocation and FS segment setup
 │   │   ├── thread_limits.zig # MAX_GUEST_THREADS leaf sizing TLS/last-error tables + thread registry
@@ -556,9 +556,9 @@ zine/
 │   │   ├── van.min.js       # Vendored JS runtime, SHA-256 pinned in build.zig
 │   │   ├── van.LICENSE      # VanJS license, shipped alongside the vendored copy
 │   │   └── assets/          # SVGs used by the frontend
-│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers (23 targets in src/fuzz_main.zig)
-│   │   ├── pe.zig, resource.zig, export.zig, menu.zig, dialog.zig, icon.zig, loadstring.zig, bat.zig, rc.zig, decode.zig, pe_icon.zig, printf_fmt.zig, wide_printf.zig, path.zig, reloc.zig, web_ws.zig, text_conv.zig, config_origin.zig, ini.zig, json_escape.zig, datetime.zig, demangle.zig, web_path.zig
-│   │   └── mutation.zig, replay.zig, seed.zig
+│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers (25 targets in src/fuzz_main.zig)
+│   │   ├── pe.zig, resource.zig, export.zig, menu.zig, dialog.zig, icon.zig, loadstring.zig, bat.zig, rc.zig, decode.zig, pe_icon.zig, printf_fmt.zig, wide_printf.zig, path.zig, reloc.zig, web_ws.zig, text_conv.zig, config_origin.zig, ini.zig, json_escape.zig, datetime.zig, demangle.zig, web_path.zig, ini_write.zig, registry_lookup.zig
+│   │   └── mutation.zig, replay.zig, seed.zig, pool.zig
 │   └── dll/                 # Standalone DLL build sources (zig build -Ddll=all)
 │       ├── msvcrt_dll.zig, kernel32_dll.zig, user32_dll.zig, ...
 │       └── dll_common.zig   # Shared DLL build utilities

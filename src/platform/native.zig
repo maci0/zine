@@ -1290,7 +1290,7 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
     return;
 }
 
-/// Install the SIGSEGV/SIGFPE handler.
+/// Install the SIGSEGV/SIGFPE/SIGILL handler.
 pub fn installSegfaultHandler() void {
     // SA_NODEFER allows the signal to be delivered while its handler is running.
     // This is required for x86_64 compat mode: callCompat32 enters compat mode

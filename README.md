@@ -26,7 +26,7 @@ Windows, BSD, or Alpine/musl-native claim, so do not rely on it there.
   and date live in `docs/STATUS.md` as a dated baseline, not a current run
 - x86 interpreter with SSE/SSE2, x87 FPU, SEH, TLS
 - PE loader with import resolution, relocations, resource parsing (dialogs, menus, icons, string tables)
-- 37 Win32 DLL stub modules: kernel32, user32, gdi32, advapi32, shell32, ws2_32, comctl32, ole32, msvcrt, and more
+- 37 embedded Win32 stub modules (36 on native, plus `mspdb60` on WASM; 36 also build as standalone DLLs, all but `mpr`): kernel32, user32, gdi32, advapi32, shell32, ws2_32, comctl32, ole32, msvcrt, and more
 - x86-to-WASM JIT compiler (basic block level, interleaves with interpreter)
 - Web GUI with Win2K-style desktop, or native FLTK window
 - Virtual filesystem rooted at `drive_c/` (guest `Z:\` and absolute POSIX paths still reach the host filesystem; see `docs/THREAT_MODEL.md`)
@@ -58,6 +58,7 @@ minor.
 - 64/128-bit guest accesses (`read64`/`write64`/`read128`/`write128`, the SSE load/store path) now pay one translate, one bounds check and one native load instead of decomposing into per-dword accesses (four translates and four protection scans per 128-bit access), and a range straddling the buffer end or a protected section is refused whole instead of reading or storing a torn half.
 
 #### Fixed
+- Documentation counts and stack/signal descriptions now match the tree: the embedded stub total is 37 (36 on native, plus `mspdb60` on WASM) with 36 standalone DLL sources (all but `mpr`), the fuzz suite lists its 25 targets including INI writing and registry lookup, the interpreter stack is PE-header-sized (64 KB–16 MB) rather than a fixed 1 MB, and the native signal handler covers SIGSEGV, SIGFPE, and SIGILL.
 - KERNEL32 `WritePrivateProfileSectionA/W` now write the section instead of returning failure from a no-op stub: each `key=value` pair upserts by (section, key) under the profile lock and the file rewrites at most once only when its bytes change, so a guest retrying a setup/config write after an ambiguous failure converges on the same INI bytes instead of never landing (or, in a naive append, stacking duplicate lines); a null buffer deletes the section and re-deleting is a no-op. The single-key writer now holds the same lock across its whole read-modify-write, so two guest threads writing different keys to one file no longer lose one update to a stale-view rewrite.
 - The CPU benchmark no longer accepts rates that measured no work, and two of its printed rates now count the work they claim (`tests/benchmark.sh`, `tests/cpubench_int.c`, `tests/cpubench_win32.c`): a run printing `0` on any rate was refused only when an A/A pair happened to run, so the default single-sample host path printed a success banner over four zeros — any zero rate is now refused in `run_once()` as inconclusive. The host memory test counted two ops per iteration while its `MB/s` formula already charged both the fill and the copy, doubling its printed bandwidth, and the Win32 string test counted four ops per iteration for three string operations (its `strcmp` has no counterpart in the PE), overstating host-vs-guest string rates by a third; a failed host allocation likewise divided by the previous test's elapsed instead of refusing. Leading-zero budgets and rates (`08`) are read decimal rather than tripping the octal rule, and binaries are re-fingerprinted after the rounds so a path replaced mid-run cannot pool two binaries' rates into one median.
 - The FLTK wells that still read as stock FLTK now wear the same sunken white ground and navy selection as the web theme's controls: guest lists, trees, combos and spinners, the font dialog's face list and sunken preview well (was an engraved frame), the color chooser's ground, the native editor's well, the menu bar and context menus at the era 11px menu face, tab strips and panels on the face grey, and the trackbar's sunk track. The chooser's private mode list keeps the global palette; check and radio glyphs keep FLTK's own boxes, as before.
@@ -1352,13 +1353,13 @@ bash tests/fixture_check.sh
 
 ### Fuzzing the PE parsers
 
-`zig build fuzz` mutates the seed corpora of its 23 targets (the menu, dialog,
+`zig build fuzz` mutates the seed corpora of its 25 targets (the menu, dialog,
 icon, and PE header parsers, the string-table, resource-directory, and
 export-directory walks, the batch script interpreter, the `.rc` resource
 compiler, the x86 instruction decoder, PE icon extraction, printf formatting
 including its wide variant, path handling, relocations, the WebSocket frame
 parser, text conversion, config origin, INI parsing, JSON escaping, MSVC name
-demangling, the web UI static-asset path gate, and date/time formatting; the
+demangling, the web UI static-asset path gate, date/time formatting, INI writing, and registry lookup; the
 list is the `targets` array in `src/fuzz_main.zig`) and feeds every input to
 the parser under Zig's safety checks.
 A failing input is written to `zig-out/fuzz/<target>-<n>.bin`; minimize it, fix
@@ -1461,7 +1462,7 @@ to list build steps and options.
 src/
   x86/         x86 interpreter (decoder, executor, FPU, SSE, thunks)
   loader/      PE loader, import resolution, resource parsers
-  win32/       Win32 API stubs (37 DLL modules)
+  win32/       Win32 API stubs (37 embedded modules; 36 standalone DLLs)
   jit/         x86-to-WASM basic block JIT compiler
   gui/         Web UI (HTTP server + JS frontend) and FLTK native backend
   platform/    Linux/WASM platform abstraction
