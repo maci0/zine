@@ -2259,26 +2259,35 @@ pub fn stub_UnhookWindowsHookEx(hhk: usize) callconv(w32cc.WINAPI) i32 {
 const testing = std.testing;
 
 test "fresh DateTimePicker state shows today's date, not a fixed epoch" {
-    var now: w32.SYSTEMTIME = .{};
-    kernel32_time.GetLocalTime(@intFromPtr(&now));
+    // Freeze the guest clock at a known instant (2024-02-29 12:34:56.789 UTC,
+    // a Thursday) instead of sampling the host clock: the old form allowed
+    // only year equality against a separately sampled reading, so any
+    // month/day/hour copied from the wrong field still passed, and the test
+    // could flake if the host rolled over midnight between the two reads.
+    var clock = runtime.VirtualClock{ .now_ns = 1_709_210_096_789_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+    defer releaseControlState(0xd001);
+    defer releaseControlState(0xd002);
 
     const first = dtpStateOf(0xd001).?;
-    // Seeded from the live UTC guest clock rather than hardcoded 2000-01-01.
-    // A year may roll over between sampling and seeding.
-    try testing.expect(first.year == now.wYear or first.year == now.wYear + 1);
-    try testing.expect(first.month >= 1 and first.month <= 12);
-    try testing.expect(first.day >= 1 and first.day <= 31);
-    try testing.expect(first.milliseconds < 1000);
+    try testing.expectEqual(@as(u16, 2024), first.year);
+    try testing.expectEqual(@as(u16, 2), first.month);
+    try testing.expectEqual(@as(u16, 29), first.day);
+    try testing.expectEqual(@as(u16, 4), first.day_of_week); // Thursday
+    try testing.expectEqual(@as(u16, 12), first.hour);
+    try testing.expectEqual(@as(u16, 34), first.minute);
+    try testing.expectEqual(@as(u16, 56), first.second);
+    try testing.expectEqual(@as(u16, 789), first.milliseconds);
 
     // The same hwnd maps back to the same state slot.
     const again = dtpStateOf(0xd001).?;
-    try testing.expectEqual(first.year, again.year);
+    try testing.expectEqual(@intFromPtr(first), @intFromPtr(again));
 
     // A different hwnd gets its own state.
     const other = dtpStateOf(0xd002).?;
     try testing.expect(other != first);
-    releaseControlState(0xd001);
-    releaseControlState(0xd002);
+    try testing.expectEqual(@as(u16, 2024), other.year);
 }
 
 test "every dispatched MSG carries the tick count GetMessageTime reports" {

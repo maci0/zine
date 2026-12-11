@@ -1471,15 +1471,24 @@ test "WaitForSingleObject times out on unsignaled event" {
     defer kernel_objects = saved_objects;
     kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
 
+    // Freeze the guest monotonic clock (step 0): each 1ms poll charges
+    // exactly 1ms, so a 40ms wait times out after exactly 40 polls and the
+    // virtual reading has moved by exactly 40ms — no host-clock sampling,
+    // no wall-clock window that a broken deadline also satisfies.
+    var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+
     // Auto-reset event created nonsignaled: a finite wait must return
     // WAIT_TIMEOUT instead of blocking forever.
     const h = CreateEventA(0, 0, 0, 0);
     try std.testing.expect(h != 0);
     const started = runtime.monoMilliTimestamp();
     try std.testing.expectEqual(@as(u32, 258), WaitForSingleObject(h, 40));
-    const elapsed = runtime.monoMilliTimestamp() - started;
-    try std.testing.expect(elapsed >= 30); // honored at least roughly
-    try std.testing.expect(elapsed < 5000); // and did not hang
+    try std.testing.expectEqual(@as(i64, 40), runtime.monoMilliTimestamp() - started);
+    // A zero timeout polls once and charges nothing.
+    try std.testing.expectEqual(@as(u32, 258), WaitForSingleObject(h, 0));
+    try std.testing.expectEqual(@as(i64, 40), runtime.monoMilliTimestamp() - started);
 }
 
 test "event signaled during timed wait returns WAIT_OBJECT_0" {
@@ -1504,15 +1513,38 @@ test "semaphore timed wait returns WAIT_TIMEOUT when empty" {
     defer kernel_objects = saved_objects;
     kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
 
+    // Frozen virtual clock (see the event timeout test): a 30ms wait on an
+    // empty semaphore charges exactly 30ms of virtual time, and a zero
+    // poll charges nothing. The old form asserted only the return code,
+    // so a wait that returned instantly without honoring its timeout —
+    // or one that polled the host clock — passed.
+    var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+
     const ko = allocKernelObject(.semaphore) orelse return error.NoSlots;
     ko.semaphore.max_count = 4;
+    const started = runtime.monoMilliTimestamp();
     try std.testing.expectEqual(@as(u32, 258), WaitForSingleObject(ko.handle, 30));
+    try std.testing.expectEqual(@as(i64, 30), runtime.monoMilliTimestamp() - started);
+    try std.testing.expectEqual(@as(i32, 0), ko.semaphore.count);
+    try std.testing.expectEqual(@as(u32, 258), WaitForSingleObject(ko.handle, 0));
+    try std.testing.expectEqual(@as(i64, 30), runtime.monoMilliTimestamp() - started);
 }
 
 test "WaitForSingleObject times out on a mutex held by another thread" {
     const saved_objects = kernel_objects;
     defer kernel_objects = saved_objects;
     kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
+
+    // Frozen virtual clock, as in the event timeout test: the contended
+    // path polls in 1ms charges against a monotonic deadline, so a 40ms
+    // wait moves the virtual reading by exactly 40ms. The old host-clock
+    // window (>=30, <5000) also passed a wait that returned after 31ms
+    // of a 40ms timeout or spun the full 40ms on the host then gave up.
+    var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
 
     const ko = allocKernelObject(.mutex) orelse return error.NoSlots;
     // Held without recording an owner, so the waiter takes the contended path
@@ -1522,14 +1554,11 @@ test "WaitForSingleObject times out on a mutex held by another thread" {
 
     const started = runtime.monoMilliTimestamp();
     try std.testing.expectEqual(@as(u32, 258), WaitForSingleObject(ko.handle, 40));
-    const elapsed = runtime.monoMilliTimestamp() - started;
-    try std.testing.expect(elapsed >= 30); // honored at least roughly
-    try std.testing.expect(elapsed < 5000); // and returned instead of hanging
+    try std.testing.expectEqual(@as(i64, 40), runtime.monoMilliTimestamp() - started);
 
-    // A zero timeout polls once and must not sleep.
-    const poll_started = runtime.monoMilliTimestamp();
+    // A zero timeout polls once and charges nothing.
     try std.testing.expectEqual(@as(u32, 258), WaitForSingleObject(ko.handle, 0));
-    try std.testing.expect(runtime.monoMilliTimestamp() - poll_started < 1000);
+    try std.testing.expectEqual(@as(i64, 40), runtime.monoMilliTimestamp() - started);
 }
 
 test "WaitForMultipleObjects times out on unsignaled objects" {
@@ -1537,16 +1566,74 @@ test "WaitForMultipleObjects times out on unsignaled objects" {
     defer kernel_objects = saved_objects;
     kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
 
+    // Frozen virtual clock: every poll charges exactly 1ms, so each timed
+    // wait below moves the virtual reading by exactly its timeout and the
+    // zero poll moves nothing.
+    var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+
     const h = CreateEventA(0, 0, 0, 0);
     try std.testing.expect(h != 0);
     var handles = [_]u32{@intCast(h)};
     const started = runtime.monoMilliTimestamp();
     try std.testing.expectEqual(@as(u32, 258), WaitForMultipleObjects(1, @intFromPtr(&handles), 0, 40));
-    const elapsed = runtime.monoMilliTimestamp() - started;
-    try std.testing.expect(elapsed >= 30);
-    try std.testing.expect(elapsed < 5000);
+    try std.testing.expectEqual(@as(i64, 40), runtime.monoMilliTimestamp() - started);
     try std.testing.expectEqual(@as(u32, 258), WaitForMultipleObjects(1, @intFromPtr(&handles), 1, 30));
+    try std.testing.expectEqual(@as(i64, 70), runtime.monoMilliTimestamp() - started);
     try std.testing.expectEqual(@as(u32, 258), WaitForMultipleObjects(1, @intFromPtr(&handles), 0, 0));
+    try std.testing.expectEqual(@as(i64, 70), runtime.monoMilliTimestamp() - started);
+}
+
+test "WaitForMultipleObjects reports the signaled index and wait-all acquires" {
+    const saved_objects = kernel_objects;
+    defer kernel_objects = saved_objects;
+    kernel_objects = @as([MAX_KERNEL_OBJECTS]KernelObject, @splat(.{}));
+
+    // Frozen clock so no wait can charge host (or virtual) time wondering
+    // whether it would ever finish: every call below resolves on the first
+    // poll or is a zero poll.
+    var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+
+    // h0 unsignaled, h1 signaled (manual-reset so it stays signaled),
+    // h2 unsignaled. WAIT_ANY must return WAIT_OBJECT_0 + 1 exactly — a
+    // loop returning the first handle, or 0 unconditionally, passes every
+    // timeout-only test above.
+    const h0 = CreateEventA(0, 1, 0, 0);
+    const h1 = CreateEventA(0, 1, 0, 0);
+    const h2 = CreateEventA(0, 1, 0, 0);
+    try std.testing.expect(h0 != 0 and h1 != 0 and h2 != 0);
+    try std.testing.expectEqual(@as(i32, 1), SetEvent(h1));
+    var handles = [_]u32{ @intCast(h0), @intCast(h1), @intCast(h2) };
+    try std.testing.expectEqual(@as(u32, 1), WaitForMultipleObjects(3, @intFromPtr(&handles), 0, 0));
+    // Manual-reset stays signaled across waits; a reversed order puts it at 1.
+    var reversed = [_]u32{ @intCast(h2), @intCast(h1), @intCast(h0) };
+    try std.testing.expectEqual(@as(u32, 1), WaitForMultipleObjects(3, @intFromPtr(&reversed), 0, 0));
+    try std.testing.expectEqual(@as(i64, 1_700_000_000_000), runtime.monoMilliTimestamp());
+
+    // WAIT_ALL with only h1 signaled times out (zero poll) and acquires
+    // nothing: h1 is still signaled afterwards.
+    try std.testing.expectEqual(@as(u32, 258), WaitForMultipleObjects(3, @intFromPtr(&handles), 1, 0));
+    try std.testing.expectEqual(@as(u32, 1), WaitForMultipleObjects(3, @intFromPtr(&handles), 0, 0));
+
+    // WAIT_ALL once all signaled returns WAIT_OBJECT_0 and acquires each
+    // auto-reset event (clearing its signal). Auto-reset: manual=0,
+    // initial=0 (third arg is bInitialState, not manual-reset).
+    const a0 = CreateEventA(0, 0, 0, 0);
+    const a1 = CreateEventA(0, 0, 0, 0);
+    try std.testing.expect(a0 != 0 and a1 != 0);
+    var autos = [_]u32{ @intCast(a0), @intCast(a1) };
+    try std.testing.expectEqual(@as(u32, 258), WaitForMultipleObjects(2, @intFromPtr(&autos), 1, 0));
+    try std.testing.expectEqual(@as(i32, 1), SetEvent(a0));
+    try std.testing.expectEqual(@as(i32, 1), SetEvent(a1));
+    try std.testing.expectEqual(@as(u32, 0), WaitForMultipleObjects(2, @intFromPtr(&autos), 1, 0));
+    // Acquired: both auto-reset events are cleared now.
+    try std.testing.expectEqual(@as(u32, 258), WaitForMultipleObjects(2, @intFromPtr(&autos), 0, 0));
+    for ([_]usize{ a0, a1 }) |ah| {
+        try std.testing.expectEqual(@as(u32, 258), WaitForSingleObject(ah, 0));
+    }
 }
 
 test "invalid sync handles fail instead of reporting success" {
