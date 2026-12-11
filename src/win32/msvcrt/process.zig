@@ -873,7 +873,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         // Deterministic-run settings propagate like the log level: without
         // them the child emulator replays host time/random while the parent
         // is seeded/virtual, so one seed cannot replay the whole run.
-        if (cfg.guest_seed) |seed| {
+        if (runtime.nextChildGuestSeed()) |seed| {
             const text = alloc.print("{d}", .{seed}) catch return -1;
             new_env_map.put("ZINE_SEED", text) catch return -1;
         }

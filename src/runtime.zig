@@ -241,6 +241,21 @@ pub fn seededMode() bool {
     return seeded_rng != null;
 }
 
+/// Seed for a child emulator process spawned under a seeded run, or null
+/// when the run is unseeded. Each spawn advances the parent stream by one
+/// draw, so the nth child seeds deterministically from the parent seed yet
+/// no two siblings share it — handing every child the parent seed verbatim
+/// made siblings replay identical UUIDs/nonces, correlating values that
+/// must be distinct.
+pub fn nextChildGuestSeed() ?u64 {
+    guest_rng_mutex.lock();
+    defer guest_rng_mutex.unlock();
+    const prng = &(seeded_rng orelse return null);
+    var buf: [8]u8 = undefined;
+    prng.random().bytes(&buf);
+    return std.mem.readInt(u64, &buf, .little);
+}
+
 /// Fills `buf` from the seeded stream when one is installed, else from the
 /// host's secure randomness. The seeded branch is confined to runs that
 /// asked for a seed; production draws stay cryptographically secure.
@@ -551,4 +566,17 @@ test "host clock: milli and nano readings share one source" {
     const g0 = monoNanoTimestamp();
     const g1 = monoNanoTimestamp();
     try testing.expect(g1 >= g0);
+}
+
+test "guest seed: child seeds derive from the stream and differ per spawn" {
+    defer clearGuestSeed();
+    installGuestSeed(42);
+    const first = nextChildGuestSeed() orelse return error.TestUnexpectedResult;
+    const second = nextChildGuestSeed() orelse return error.TestUnexpectedResult;
+    try std.testing.expect(first != second);
+    installGuestSeed(42);
+    try std.testing.expectEqual(first, nextChildGuestSeed().?);
+    try std.testing.expectEqual(second, nextChildGuestSeed().?);
+    clearGuestSeed();
+    try std.testing.expectEqual(@as(?u64, null), nextChildGuestSeed());
 }

@@ -1313,7 +1313,7 @@ pub fn CreateProcessA(
         var seed_buf: [32]u8 = undefined;
         var clock_buf: [32]u8 = undefined;
         var step_buf: [32]u8 = undefined;
-        if (cfg.guest_seed) |seed| {
+        if (runtime.nextChildGuestSeed()) |seed| {
             if (std.fmt.bufPrint(&seed_buf, "{d}", .{seed})) |text| {
                 child_env.put("ZINE_SEED", text) catch |err| {
                     log.warn("CreateProcessA: cannot set ZINE_SEED for child: {}", .{err});
