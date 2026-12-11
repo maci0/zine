@@ -6,6 +6,10 @@
     <!-- The real stylesheet: block27 measures target sizes, which are CSS. -->
     <link rel="stylesheet" href="../src/gui/win2k.css">
     <link rel="stylesheet" href="../src/gui/dialogs.css">
+    <!-- Preloaded so app.js finds the sheet applied and builds guest
+         controls synchronously; the production page loads it on first
+         use and builds queue behind that load instead (app.js). -->
+    <link id="asset-controls-css" rel="stylesheet" href="../src/gui/controls.css">
 </head>
 <body>
     <pre id="result">RUNNING</pre>
@@ -56,6 +60,20 @@
         function receive(message) {
             socket.onmessage({data: JSON.stringify(message)});
         }
+        // Guest-control builds defer to the controls.css load queue
+        // (app.js queueControlsBuild): a show_controls/custom_dialog and
+        // the fills behind it build in message order once the sheet
+        // lands, so a block must let that queue drain before reading the
+        // control back. Awaiting the queue (or the sheet promise when no
+        // build has queued yet) settles every queued build and fill.
+        async function settleControls() {
+            if (typeof queueControlsBuild !== 'undefined') {
+                await queueControlsBuild(() => {});
+            } else if (typeof ensureControlsCss !== 'undefined') {
+                await ensureControlsCss();
+            }
+        }
+        (async () => {
         try {
             for (const mode of ['open', 'save']) {
                 sent.length = 0;
@@ -90,30 +108,44 @@
             block9();
             block10();
             block11();
+            await settleControls();
             block12();
+            await settleControls();
             block13();
+            await settleControls();
             block14();
+            await settleControls();
             block15();
+            await settleControls();
             block16();
+            await settleControls();
             block17();
+            await settleControls();
             block18();
             block19();
+            await settleControls();
             block20();
             block21();
+            await settleControls();
             block22();
             block23();
             block24();
             block25();
             block26();
+            await settleControls();
             block27();
             block28();
             block29();
             block30();
             block31();
-            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert';
+            await settleControls();
+            block32();
+            await settleControls();
+            document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
         }
+        })();
 
         // "Files of type" narrows the listing and the list says so when it is empty
         function block2() {
@@ -1315,6 +1347,41 @@
                    document.activeElement.getAttribute('role').startsWith('menuitem'),
                 'ArrowDown inside a nested submenu must stay on a menu row');
             ctx.style.display = 'none';
+        }
+
+        // block32: A plain pushbutton and a static caption drop the '&' accelerator
+        // marker on first render, as the update path already did: the
+        // button text is its accessible name, so "&OK" spoke a stray
+        // marker (WCAG 4.1.2), and a static showed "&Name:" on screen.
+        // A fill queued behind a deferred build must also land: the tab
+        // strip above covers set_listbox_items, this covers the text and
+        // value updates riding the same queue.
+        function block32() {
+            receive({type: 'custom_dialog', title: 'Acc', cx: 200, cy: 80, items: [
+                {id: 501, class: 'Button', style: 0, x: 4, y: 4, cx: 80, cy: 24, text: '&OK'},
+                {id: 502, class: 'Static', x: 4, y: 36, cx: 80, cy: 16, style: 0, text: '&Name:'},
+                {id: 503, class: 'Button', style: 0, x: 92, y: 4, cx: 80, cy: 24, text: 'Fish && Chips'}]});
+            const ok = document.querySelector('#dialog-overlay button[data-id="501"]');
+            assert(ok && ok.textContent === 'OK',
+                'A plain pushbutton must drop its accelerator marker, got "' + (ok && ok.textContent) + '"');
+            const st = document.querySelector('#dialog-overlay [data-id="502"]');
+            assert(st && st.textContent === 'Name:',
+                'A static caption must drop its accelerator marker, got "' + (st && st.textContent) + '"');
+            const fish = document.querySelector('#dialog-overlay button[data-id="503"]');
+            assert(fish && fish.textContent === 'Fish & Chips',
+                'An escaped "&&" must stay a literal ampersand, got "' + (fish && fish.textContent) + '"');
+            hideDialog();
+            receive({type: 'show_controls', cx: 200, cy: 80, items: [
+                {id: 510, class: 'SysTabControl32', x: 0, y: 0, cx: 140, cy: 60, style: 0, text: ''},
+                {id: 511, class: 'msctls_updown32', x: 0, y: 64, cx: 100, cy: 24, style: 0, text: ''}]});
+            receive({type: 'set_listbox_items', id: 510, items: 'One\nTwo'});
+            assert(document.querySelectorAll('#controls-container [data-id="510"] .win2k-tab').length === 2,
+                'A tab fill behind the deferred build must land');
+            receive({type: 'update_control_value', id: 511, value: 7});
+            const spin = document.querySelector('#controls-container [role="spinbutton"]');
+            assert(spin && spin.getAttribute('aria-valuenow') === '7',
+                'A value update behind the deferred build must land, got "' + (spin && spin.getAttribute('aria-valuenow')) + '"');
+            document.getElementById('controls-container').remove();
         }
     </script>
 </body>
