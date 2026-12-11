@@ -653,6 +653,17 @@ pub fn main(init: std.process.Init) !void {
                 }
             }
         }
+        // Sort like the native startup block (src/main.zig): env_map
+        // iteration is hash order, so without this the guest-visible
+        // environment block order depends on the host hash seed and a
+        // seeded/virtual-clock replay cannot reproduce it byte-for-byte.
+        std.mem.sort(?[*:0]u8, env_list.items, {}, struct {
+            fn lessThan(_: void, lhs: ?[*:0]u8, rhs: ?[*:0]u8) bool {
+                const l = std.mem.span(lhs.?);
+                const r = std.mem.span(rhs.?);
+                return std.ascii.orderIgnoreCase(l, r) == .lt;
+            }
+        }.lessThan);
         try env_list.append(allocator, null);
         stubs_msvcrt.global_envp = env_list.items.ptr;
         stubs_msvcrt.global_env_initialized = true;

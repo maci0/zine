@@ -601,7 +601,8 @@ fn callWndProcSafe_zig(wndproc: usize, hwnd: usize, msg: u32, wParam: usize, lPa
         const stack_size: u32 = 64 * 1024;
         var cpu = x86_cpu.Cpu{};
         if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
-        if (teb_mod.teb_base_addr != 0) cpu.fs_base = @intCast(teb_mod.teb_base_addr);
+        const teb_base = teb_mod.tebBaseAddr();
+        if (teb_base != 0) cpu.fs_base = @intCast(teb_base);
         // Allocate on the process-wide GuestMemory (not the CPU copy, whose
         // heap cursor is stale) and reuse it: see wndproc_stack_va below.
         const owner = @as(?*const anyopaque, @ptrCast(x86_memory.guest_memory));
