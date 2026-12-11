@@ -60,7 +60,11 @@ pub fn init() !void {
 }
 
 fn exitHandler(cpu: *@import("cpu.zig").Cpu) void {
-    _ = cpu;
+    // Outcome record, as in ExitProcess: the compat entry point returned
+    // to this stub, so name the ending at info instead of leaving a
+    // trace-only (or, on the signal path below, a null-address) record.
+    log.info("guest exited: entry point returned (EAX={d})", .{cpu.eax});
+    @import("../profiler.zig").dump();
     std.process.exit(0);
 }
 
@@ -159,6 +163,18 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
     guest_esp += 4; // pop return address
 
     const target_addr = entry.native_addr;
+
+    if (thunk_id == exit_thunk_id) {
+        // The guest entry point returned to the exit stub (see
+        // makeExitStub): this thunk has no native address, so it is
+        // serviced here instead of through entry.handler — the handler
+        // only runs on the interpreter path. EAX is the guest's return
+        // value, the outcome record ExitProcess logs for its path.
+        const eax: u32 = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RAX])));
+        log.info("guest exited: entry point returned (EAX={d})", .{eax});
+        @import("../profiler.zig").dump();
+        std.process.exit(0);
+    }
 
     if (target_addr == 0) {
         log.warn("compat_thunks: null native address for thunk {d} ({s})", .{ thunk_id, entry.name });
