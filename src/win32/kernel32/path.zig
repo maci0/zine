@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const kernel32_error = @import("error.zig");
 const log = @import("../../log.zig");
 const ansi = @import("../../ansi.zig");
+const text_utils = @import("../../text_utils.zig");
 
 // The guest's virtual current directory is canonically stored in
 // path_utils so path translation and these stubs share one source of truth.
@@ -49,16 +50,20 @@ pub fn GetCurrentDirectoryW(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.
     }
     var snapshot: [1024]u8 = undefined;
     const len = path_utils.copyCurrentDirectory(&snapshot);
-    if (lpBuffer != 0 and nBufferLength > len) {
+    // The store is UTF-8 (SetCurrentDirectoryA converts CP1252 in, the W
+    // twin converts CP1252 out), so the wide form needs a real UTF-8 ->
+    // UTF-16 conversion: one unit per byte splits every non-ASCII
+    // character, and the byte length is not the WCHAR count for the
+    // sizing call.
+    const need = text_utils.utf16Len(snapshot[0..len]);
+    if (lpBuffer != 0 and nBufferLength > need) {
         const host_buf = trace.addr(lpBuffer);
         const buf = @as([*]u16, @ptrFromInt(host_buf));
-        for (0..len) |i| {
-            buf[i] = snapshot[i];
-        }
-        buf[len] = 0;
-        return @intCast(len);
+        const n = text_utils.utf8ToWide(snapshot[0..len], buf[0 .. @as(usize, nBufferLength) - 1]);
+        buf[n] = 0;
+        return @intCast(n);
     }
-    return @intCast(len + 1);
+    return @intCast(need + 1);
 }
 
 /// Changes the current directory for the current process.
@@ -171,7 +176,6 @@ pub fn GetFullPathNameW(lpFileName: usize, nBufferLength: u32, lpBuffer: usize, 
     // Resolving here too keeps a program that calls both from seeing a relative
     // path from one and an absolute path from the other.
     const host_io = @import("../host_io.zig");
-    const text_utils = @import("../../text_utils.zig");
     var narrow: [1024]u8 = undefined;
     const n_name = text_utils.wideToUtf8(src[0..len], &narrow);
     var scratch: [1024]u8 = undefined;

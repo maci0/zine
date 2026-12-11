@@ -6,6 +6,7 @@ const w32 = @import("../constants.zig");
 const w32cc = @import("../calling_convention.zig");
 const kernel32_error = @import("../kernel32/error.zig");
 const log = @import("../../log.zig");
+const ansi = @import("../../ansi.zig");
 
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 
@@ -435,9 +436,11 @@ pub fn GetTextFaceW(hdc: usize, c: i32, lpName: usize) callconv(w32cc.WINAPI) i3
     const fd = getSelectedFont(hdc);
     const face = if (fd.face_len > 0) fd.face_name[0..fd.face_len] else "MS Sans Serif";
     if (lpName != 0 and c > 0) {
-        const buf = @as([*]u16, @ptrFromInt(lpName));
+        const buf = @as([*]u16, @ptrFromInt(trace.addr(lpName)));
         const copy_len = @min(face.len, @as(usize, @intCast(c)) -| 1);
-        for (0..copy_len) |i| buf[i] = face[i];
+        // face is CP1252 guest bytes: widen through the code page, not
+        // byte identity, or 0x80 reaches a wide caller as U+0080.
+        for (0..copy_len) |i| buf[i] = @intCast(ansi.byteToCodepoint(face[i]));
         buf[copy_len] = 0;
         return @intCast(copy_len);
     }
