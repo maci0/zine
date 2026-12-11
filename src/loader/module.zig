@@ -210,6 +210,14 @@ pub const Module = struct {
         errdefer parser.deinit(allocator);
         const opt_header = &parser.getNtHeaders().OptionalHeader;
 
+        // A zero SizeOfImage reaches mmap/alignment rounding as an empty
+        // range and panics the host instead of reporting a bad PE. Refuse
+        // it here, where every other layout refusal lives.
+        if (opt_header.SizeOfImage == 0) {
+            log.err("Module.load: '{s}': SizeOfImage is zero", .{std.fs.path.basename(path)});
+            return error.InvalidPELayout;
+        }
+
         const platform = @import("../platform.zig");
         // Map the PE image into executable memory via platform abstraction
         const ptr_hint: ?[*]align(4096) u8 = @ptrFromInt(opt_header.ImageBase);
@@ -1099,6 +1107,33 @@ test "load refuses a file past the loader byte cap before allocating it" {
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const plen = try tmp.dir.realPath(runtime.io(), &path_buf);
     @memcpy(path_buf[plen..][0..9], "/huge.exe");
+    const full = path_buf[0 .. plen + 9];
+    try std.testing.expectError(error.InvalidPELayout, Module.load(std.testing.allocator, full));
+}
+
+test "load refuses a zero SizeOfImage instead of panicking in mmap sizing" {
+    if (comptime !@import("../platform.zig").is_native) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [1024]u8 align(8) = @splat(0);
+    const Dh = pe.IMAGE_DOS_HEADER;
+    const Nt = pe.IMAGE_NT_HEADERS32;
+    const dos = @as(*Dh, @ptrCast(@alignCast(&buf)));
+    dos.e_magic = pe.IMAGE_DOS_SIGNATURE;
+    dos.e_lfanew = 64;
+    const nt = @as(*Nt, @ptrCast(@alignCast(buf[64..].ptr)));
+    nt.Signature = pe.IMAGE_NT_SIGNATURE;
+    nt.FileHeader.Machine = 0x14c;
+    nt.FileHeader.NumberOfSections = 1;
+    nt.FileHeader.SizeOfOptionalHeader = @sizeOf(pe.IMAGE_OPTIONAL_HEADER32);
+    nt.OptionalHeader.Magic = 0x10b;
+    nt.OptionalHeader.ImageBase = 0x10000000;
+    nt.OptionalHeader.SizeOfImage = 0;
+    nt.OptionalHeader.SizeOfHeaders = 512;
+    try tmp.dir.writeFile(runtime.io(), .{ .sub_path = "zero.dll", .data = &buf });
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const plen = try tmp.dir.realPath(runtime.io(), &path_buf);
+    @memcpy(path_buf[plen..][0..9], "/zero.dll");
     const full = path_buf[0 .. plen + 9];
     try std.testing.expectError(error.InvalidPELayout, Module.load(std.testing.allocator, full));
 }
