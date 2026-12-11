@@ -1,6 +1,7 @@
 const std = @import("std");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
+const log = @import("../../log.zig");
 
 /// MSVCRT path utilities: _splitpath, _makepath, _fullpath,
 /// _searchenv, _getcwd, _tempnam, _mktemp.
@@ -365,13 +366,22 @@ fn tryCreateExclusive(name_slice: []const u8) bool {
 fn deleteTempFile(name_slice: []const u8) void {
     if (comptime @import("builtin").target.os.tag == .linux) {
         var nt_buf: [512]u8 = undefined;
-        if (name_slice.len >= nt_buf.len) return;
+        if (name_slice.len >= nt_buf.len) {
+            log.warn("tempnam cleanup: '{s}' too long to unlink ({d} bytes), file left in place", .{ name_slice, name_slice.len });
+            return;
+        }
         @memcpy(nt_buf[0..name_slice.len], name_slice);
         nt_buf[name_slice.len] = 0;
-        _ = std.os.linux.unlink(@ptrCast(&nt_buf));
+        const rc = std.os.linux.unlink(@ptrCast(&nt_buf));
+        if (@as(isize, @bitCast(rc)) < 0) {
+            const errno = std.os.linux.errno(rc);
+            if (errno != .NOENT) log.warn("tempnam cleanup: unlink '{s}' failed: {t}", .{ name_slice, errno });
+        }
         return;
     }
-    std.Io.Dir.cwd().deleteFile(runtime.io(), name_slice) catch {};
+    std.Io.Dir.cwd().deleteFile(runtime.io(), name_slice) catch |err| {
+        if (err != error.FileNotFound) log.warn("tempnam cleanup: deleteFile '{s}' failed: {t}", .{ name_slice, err });
+    };
 }
 
 test "tempnam skips a name left by an earlier run" {
