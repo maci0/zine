@@ -30,11 +30,14 @@ guest runs with the host user's privileges: it can read and write the host
 filesystem (`Z:\` and absolute POSIX paths are anchored at the host root,
 `src/path_utils.zig:475`, `src/path_utils.zig:506`), open real network
 sockets (`src/win32/ws2_32/winsock.zig:311`), and spawn child processes
-(`src/win32/kernel32/process.zig:1030`). That is by design and is not a
+(`src/win32/kernel32/process.zig:1010`). That is by design and is not a
 sandbox — see `docs/THREAT_MODEL.md`. Spawned children do not outlive a
 guest exit: still-running children are reaped on exit
-(`src/win32/kernel32/process.zig:88`) and guest file descriptors are
-close-on-exec (`src/win32/posix_fs.zig:37`); operator `ZINE_*`
+(`src/win32/kernel32/process.zig:107`) and guest file descriptors are
+close-on-exec (`src/win32/posix_fs.zig:37`); kernel-spawned children
+lead their own process group so their helpers are reaped with them
+(`src/win32/kernel32/process.zig:1319`, `src/win32/kernel32/process.zig:22`),
+while MSVCRT-spawned helpers are not group-killed; operator `ZINE_*`
 environment entries are hidden from the guest's environment blocks
 (`src/win32/msvcrt/state.zig:41`). Host loader variables (`LD_*`,
 `DYLD_*`, `GCONV_PATH`) set via guest `putenv` are dropped before a
