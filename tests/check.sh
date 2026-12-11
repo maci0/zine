@@ -1190,14 +1190,31 @@ compare_installs() {
 # .scratch/ directory and removed on the way out, so the step writes inside the
 # project and not into whatever TMPDIR happens to be (on many hosts that is a
 # tmpfs, and two full install trees plus a cold cache do not belong in RAM).
+#
+# Removal happens on return, not only at script exit: an EXIT trap set here
+# would otherwise keep both install trees and the cold cache on disk for
+# every later gate step (and a restored EXIT trap would also survive a
+# failed step's `exit 1` only by accident of process exit). A single-quoted
+# trap body reading the global at trap time also removed whatever path a
+# reused variable later named; clearing the trap and removing the local
+# path explicitly keeps cleanup scoped to this step. The main loop's
+# INT/TERM trap still exits the process mid-step, and an EXIT trap armed
+# only for that path removes the scratch on the way out.
+reproducible_cleanup() {
+    trap - EXIT
+    if [[ -n "${reproducible_scratch:-}" && -d "$reproducible_scratch" ]]; then
+        rm -rf "$reproducible_scratch"
+    fi
+    reproducible_scratch=''
+}
 reproducible() {
     local scratch a b status=0
     mkdir -p .scratch
     # Absolute: the copy below builds from inside the copied tree, and a
     # relative prefix would name a directory that does not exist there.
     scratch="$PWD/$(mktemp -d .scratch/reproducible.XXXXXX)"
-    # shellcheck disable=SC2064  # expand $scratch now, not at trap time
-    trap "rm -rf '$scratch'" EXIT
+    reproducible_scratch="$scratch"
+    trap reproducible_cleanup EXIT
     a="$scratch/out-a"
     b="$scratch/out-b"
     zig build -p "$a" --summary all || status=1
@@ -1209,8 +1226,12 @@ reproducible() {
     # -a keeps the copy's timestamps, and only src/ plus the two build files
     # reach the compiler; the rest of the checkout is not an input. zig-pkg
     # comes along when it exists so the copied tree resolves the pinned TOML
-    # dependency from disk rather than over the network.
-    cp -a src build.zig build.zig.zon "$scratch/tree/" || status=1
+    # dependency from disk rather than over the network. LICENSE comes
+    # along too: build.zig installs it (share/licenses/zine/LICENSE) on
+    # every target, so a tree without it fails the second build before
+    # any comparison, as it did when the install was added without
+    # updating this copy list.
+    cp -a src build.zig build.zig.zon LICENSE "$scratch/tree/" || status=1
     # build.zig embeds tests/requirements.txt to check the SBOM pins, so the
     # copied tree needs it or the second build fails before comparing bytes.
     mkdir -p "$scratch/tree/tests" && cp -a tests/requirements.txt "$scratch/tree/tests/" || status=1
@@ -1230,6 +1251,7 @@ reproducible() {
     (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 zig build -Ddll=all -p "$b-dll" --summary all) || status=1
     if ((status != 0)); then
         printf 'reproducible: a build failed, so there is nothing to compare (see above)\n' >&2
+        reproducible_cleanup
         return 1
     fi
     # Every target is compared even when the first one fails: a report of what
@@ -1240,6 +1262,7 @@ reproducible() {
     compare_installs "$a-wasm32" "$b-wasm32" "$scratch" wasm32 || status=1
     compare_installs "$a-wasm64" "$b-wasm64" "$scratch" wasm64 || status=1
     compare_installs "$a-dll" "$b-dll" "$scratch" dll || status=1
+    reproducible_cleanup
     return "$status"
 }
 
