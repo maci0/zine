@@ -168,6 +168,14 @@ const fltk_bridge_cxx_flags = [_][]const u8{
     // (glibc disables it at -O0); level 2 is the widely deployed setting.
     // A debug (-O0) compile simply compiles without the wrappers.
     "-D_FORTIFY_SOURCE=2",
+    // Reproducibility: -Wdate-time turns any __DATE__/__TIME__ expansion in
+    // the bridge into a warning (fatal under -Werror) instead of a wall-clock
+    // stamp in the shipped FLTK executable. -ffile-prefix-map cannot name the
+    // checkout here (this list is comptime and shared with check-cxx), so the
+    // reproducible gate's stripped shipped artifacts remain the guard for
+    // path leakage from this TU; do not add a per-build map without removing
+    // the shared-list design.
+    "-Wdate-time",
     "-fno-exceptions",
     "-Werror",
     "-Weverything",
@@ -1545,7 +1553,11 @@ pub fn build(b: *std.Build) void {
         var host_cwd_buf: [std.posix.PATH_MAX]u8 = undefined;
         const host_cwd_len = std.Io.Dir.cwd().realPathFile(b.graph.io, ".", &host_cwd_buf) catch 0;
         const host_cwd = if (host_cwd_len == 0) "." else host_cwd_buf[0..host_cwd_len];
-        host_link.addArgs(&.{ "-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2", std.fmt.allocPrint(b.allocator, "-ffile-prefix-map={s}=.", .{host_cwd}) catch "-Wdate-time", "-Wdate-time", "-lwasmer", "-lc" });
+        // OOM here must fail configure, not silently drop the prefix-map (the
+        // old `catch "-Wdate-time"` fallback shipped the checkout path in the
+        // shipped artifact exactly when the build was already degraded).
+        const host_prefix_map = std.fmt.allocPrint(b.allocator, "-ffile-prefix-map={s}=.", .{host_cwd}) catch @panic("out of memory");
+        host_link.addArgs(&.{ "-pie", "-Wl,-z,relro,-z,now", "-Wl,-z,noexecstack", "-fstack-protector-strong", "-D_FORTIFY_SOURCE=2", host_prefix_map, "-Wdate-time", "-lwasmer", "-lc" });
         const install_host = b.addInstallFileWithDir(host_out, .{ .custom = "bin" }, "zine-host");
         install_host.step.dependOn(&host_link.step);
         b.getInstallStep().dependOn(&install_host.step);

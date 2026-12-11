@@ -1435,7 +1435,14 @@ compare_installs() {
 # The second build is cold: the copy carries only what reaches the compiler, so
 # it has no .zig-cache of its own and recompiles from scratch. That is the point,
 # not the cost. A warm cache would prove only that Zig's cache is stable, not
-# that the artifacts are. The source copy is made under the gitignored
+# that the artifacts are. The copy having no cache directory of its own is not
+# enough: the gate header above pins ZIG_LOCAL_CACHE_DIR to an absolute path in
+# the main checkout, so a plain `zig build` inside the copied tree still hits
+# the first build's entries and reports `cached` in milliseconds (verified:
+# the copy build took 0.3 s and compared a file against itself). Each
+# second-build subshell therefore repoints both caches and the package dir at
+# the copy's own scratch subtree, which starts empty and recompiles. The
+# source copy is made under the gitignored
 # .scratch/ directory and removed on the way out, so the step writes inside the
 # project and not into whatever TMPDIR happens to be (on many hosts that is a
 # tmpfs, and two full install trees plus a cold cache do not belong in RAM).
@@ -1505,11 +1512,15 @@ reproducible() {
     # at coarse timestamp granularity, so a stamp truncated to days would
     # agree unless the epoch itself moves. Zig derives PE timestamps from
     # content; moving the epoch proves no producer reads it into the bytes.
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 zig build -p "$b" --summary all) || status=1
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 zig build -Darch=x86_64 -p "$b-64" --summary all) || status=1
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 zig build -Darch=wasm32 -p "$b-wasm32" --summary all) || status=1
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 zig build -Darch=wasm64 -p "$b-wasm64" --summary all) || status=1
-    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 zig build -Ddll=all -p "$b-dll" --summary all) || status=1
+    # Cold caches: see the note above. ZIG_LOCAL_PKG_DIR points at the copy's
+    # own zig-pkg (already copied above when present) so the second build
+    # resolves the pinned TOML from the copy, never the network and never the
+    # main checkout's package dir.
+    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 ZIG_LOCAL_CACHE_DIR="$scratch/tree/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$scratch/tree/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$scratch/tree/zig-pkg" zig build -p "$b" --summary all) || status=1
+    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 ZIG_LOCAL_CACHE_DIR="$scratch/tree/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$scratch/tree/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$scratch/tree/zig-pkg" zig build -Darch=x86_64 -p "$b-64" --summary all) || status=1
+    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 ZIG_LOCAL_CACHE_DIR="$scratch/tree/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$scratch/tree/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$scratch/tree/zig-pkg" zig build -Darch=wasm32 -p "$b-wasm32" --summary all) || status=1
+    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 ZIG_LOCAL_CACHE_DIR="$scratch/tree/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$scratch/tree/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$scratch/tree/zig-pkg" zig build -Darch=wasm64 -p "$b-wasm64" --summary all) || status=1
+    (cd "$scratch/tree" && LC_ALL=C.UTF-8 TZ=JST-9 SOURCE_DATE_EPOCH=1700000000 ZIG_LOCAL_CACHE_DIR="$scratch/tree/.zig-cache/local" ZIG_GLOBAL_CACHE_DIR="$scratch/tree/.zig-cache/global" ZIG_LOCAL_PKG_DIR="$scratch/tree/zig-pkg" zig build -Ddll=all -p "$b-dll" --summary all) || status=1
     if ((status != 0)); then
         printf 'reproducible: a build failed, so there is nothing to compare (see above)\n' >&2
         reproducible_cleanup
