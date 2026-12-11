@@ -237,13 +237,36 @@ pub fn isPureAscii(s: []const u8) bool {
 /// a name that is not valid UTF-8 still matches the same bytes in another
 /// case. A case that matters only above ASCII ("CAFÉ.TXT" against
 /// "café.txt") resolves through the first branch.
+/// One-pass ASCII-fold comparison: `true`/`false` when every byte pair up
+/// to the deciding difference is ASCII (ASCII bytes decompose to
+/// themselves and fold to lowercase, so a differing ASCII pair settles the
+/// folded comparison too), `null` when a non-ASCII byte appears first and
+/// the full folded path must decide. Lengths differing with no deciding
+/// pair also yields `null`: the longer side's tail may carry a combining
+/// mark the folded path would absorb.
+fn eqlAsciiFold(a: []const u8, b: []const u8) ?bool {
+    if (a.len != b.len) {
+        // A deciding pair can still settle it before any non-ASCII byte.
+        const n = @min(a.len, b.len);
+        for (a[0..n], b[0..n]) |ca, cb| {
+            if (ca >= 0x80 or cb >= 0x80) return null;
+            if (std.ascii.toLower(ca) != std.ascii.toLower(cb)) return false;
+        }
+        return null;
+    }
+    for (a, b) |ca, cb| {
+        if (ca >= 0x80 or cb >= 0x80) return null;
+        if (std.ascii.toLower(ca) != std.ascii.toLower(cb)) return false;
+    }
+    return true;
+}
+
 pub fn eqlIgnoreCaseName(a: []const u8, b: []const u8) bool {
     // Pure ASCII on both sides is the overwhelming case (env names, class
-    // names, module names): fold bytewise in this one scan. Routing it
-    // through eqlIgnoreCase rescanned both strings to prove ASCII, then
-    // std.ascii.eqlIgnoreCase scanned them again — two passes per compare
-    // on paths that compare against every entry in a table.
-    if (isPureAscii(a) and isPureAscii(b)) return std.ascii.eqlIgnoreCase(a, b);
+    // names, module names): one pass both proves ASCII and compares,
+    // exiting at the first differing pair instead of pre-scanning both
+    // strings (isPureAscii x2) and then rescanning to fold.
+    if (eqlAsciiFold(a, b)) |eq| return eq;
     if (eqlIgnoreCase(a, b)) return true;
     // Invalid UTF-8 reaches here as CP1252 bytes (registry value names,
     // module names): fold each byte through the ANSI code page so
@@ -805,4 +828,15 @@ test "eqlIgnoreCase folds final sigma and sharp s capitals" {
     try testing.expect(eqlIgnoreCase("\u{03A3}.txt", "\u{03C3}.txt"));
     try testing.expect(eqlIgnoreCase("\u{1E9E}.txt", "\u{00DF}.txt"));
     try testing.expect(eqlIgnoreCase("\u{212A}.txt", "k.txt"));
+}
+
+test "eqlAsciiFold settles ASCII pairs and defers non-ASCII" {
+    try testing.expectEqual(@as(?bool, true), eqlAsciiFold("Kernel32.DLL", "kernel32.dll"));
+    try testing.expectEqual(@as(?bool, false), eqlAsciiFold("Kernel32.DLL", "user32.dll"));
+    try testing.expectEqual(@as(?bool, false), eqlAsciiFold("abcX", "abd"));
+    try testing.expectEqual(@as(?bool, null), eqlAsciiFold("readme.txt", "readme.tx"));
+    try testing.expectEqual(@as(?bool, null), eqlAsciiFold("abcX", "abc"));
+    try testing.expectEqual(@as(?bool, null), eqlAsciiFold("cafe", "cafe\u{0301}"));
+    try testing.expectEqual(@as(?bool, null), eqlAsciiFold("caf\xC3\xA9", "caf\xC3\xA9"));
+    try testing.expectEqual(@as(?bool, true), eqlAsciiFold("", ""));
 }

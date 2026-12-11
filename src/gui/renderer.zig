@@ -180,6 +180,12 @@ pub fn markScreenDirty() void {
 
 /// Flushes the framebuffer to the backend if it has been marked as dirty.
 pub fn flushScreenIfDirty() void {
+    // Load first: this runs on every empty PeekMessage poll, and an atomic
+    // swap takes the cache line exclusive even when nothing is dirty. The
+    // swap still arbitrates when the load saw dirty set: exactly one caller
+    // takes the transition to false and pushes, and a mark landing after a
+    // false load stays set for the next flush.
+    if (!screen_dirty.load(.acquire)) return;
     if (screen_dirty.swap(false, .acq_rel)) {
         pushFrame();
     }

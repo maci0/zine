@@ -2664,7 +2664,11 @@ test "PeekMessageA and the timer thread claim one WM_TIMER occurrence once" {
     defer runtime.useHostClock();
 
     const saved_timers = input.timers;
-    defer input.timers = saved_timers;
+    const saved_timer_count = input.active_timer_count.load(.monotonic);
+    defer {
+        input.timers = saved_timers;
+        input.active_timer_count.store(saved_timer_count, .monotonic);
+    }
     const saved_command = user32.pending_command;
     defer user32.pending_command = saved_command;
     const saved_head = user32.pending_messages_head;
@@ -2682,6 +2686,7 @@ test "PeekMessageA and the timer thread claim one WM_TIMER occurrence once" {
     const now_ms = runtime.monoMilliTimestamp();
     input.timers = @splat(.{ .hwnd = 0, .id = 0, .elapse_ms = 0, .callback = 0, .last_fire = 0, .active = false });
     input.timers[0] = .{ .hwnd = 7, .id = 42, .elapse_ms = 10_000, .callback = 0, .last_fire = now_ms - 20_000, .active = true };
+    input.active_timer_count.store(1, .monotonic);
 
     var msg: user32.MSG = std.mem.zeroes(user32.MSG);
     // Drain the one-shot synthetic WM_ACTIVATEAPP PeekMessageA prepends.
