@@ -104,7 +104,34 @@ pub const FontData = struct {
         const h: i64 = self.tmHeight();
         return @intCast(@max(@divTrunc(h * 46, 100), 1));
     }
+
+    /// Total advance width for `count` characters at this font's average
+    /// width, saturated to i32 range. The count is guest-controlled (string
+    /// length or `cchString`), and the i32 product traps in safe builds (or
+    /// wraps negative in ReleaseFast) once it passes INT32_MAX: a 6px-wide
+    /// font over 400M characters, or any width over INT32_MAX characters.
+    /// Saturating keeps the value a guest can reason about (a huge width,
+    /// never a negative extent for a positive count).
+    pub fn advanceWidth(self: FontData, count: i64) i32 {
+        const n: i64 = @max(count, 0);
+        const total: i64 = @as(i64, self.aveCharWidth()) * n;
+        return @intCast(std.math.clamp(total, std.math.minInt(i32), std.math.maxInt(i32)));
+    }
 };
+
+test "FontData advanceWidth saturates instead of overflowing i32" {
+    const testing = std.testing;
+    const font: FontData = .{ .height = 13 }; // aveCharWidth 5
+    try testing.expectEqual(@as(i32, 0), font.advanceWidth(0));
+    try testing.expectEqual(@as(i32, 0), font.advanceWidth(-3));
+    try testing.expectEqual(@as(i32, 15), font.advanceWidth(3));
+    // 5 * INT32_MAX overflows i32: saturate at INT32_MAX, never wrap/trap.
+    try testing.expectEqual(std.math.maxInt(i32), font.advanceWidth(std.math.maxInt(i32)));
+    // An explicit guest width is used verbatim, still saturating.
+    const wide: FontData = .{ .width = std.math.maxInt(i32) };
+    try testing.expectEqual(std.math.maxInt(i32), wide.advanceWidth(2));
+    try testing.expectEqual(std.math.maxInt(i32), wide.advanceWidth(1));
+}
 
 /// A generic GDI object container.
 pub const GdiObject = struct {
