@@ -92,6 +92,15 @@ void fltk_edit_replace_sel(const char* text);
 void fltk_edit_insert_char(unsigned ch);
 void fltk_edit_undo(void);
 void fltk_edit_scroll_caret(void);
+/* Apply a guest font to the edit control: face name ("" = keep current
+ * family), point size (<=0 = keep), bold/italic flags. Mirrors the web
+ * set_edit_font handler: monospace fallback is the default courier. */
+void fltk_edit_set_font(const char* face, int size, int bold, int italic);
+
+/* Status bar panes: count <=0 clears panes; text sets one pane (part 0
+ * when no panes). Mirrors the web set_statusbar_parts/text handlers. */
+void fltk_statusbar_set_parts(int count);
+void fltk_statusbar_set_text(int part, const char* text);
 
 /* Threading */
 void fltk_awake(void);      /* wake FLTK main thread from worker */

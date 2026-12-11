@@ -878,6 +878,83 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
     wid->show();
 }
 
+/* Status-bar panes live beside the msctls_statusbar32 Fl_Box created in
+ * fltk_add_control: the container spans the window width, panes are
+ * children laid out left-to-right with equal width except the last pane,
+ * which takes the remainder — the web handler's flex layout (app.js
+ * set_statusbar_parts: every pane but the last is flex:none). Text on a
+ * pane is its label; with no panes, part 0 writes the container label,
+ * the web fallback. */
+static Fl_Widget* find_statusbar_container(void) {
+    for (int i = 0; i < g_ctrl_count; i++) {
+        Fl_Widget* w = g_ctrls[i].widget;
+        if (w) {
+            Fl_Box* box = dynamic_cast<Fl_Box*>(w);
+            if (box && w->x() == 0 && w->h() == 20) return w;
+        }
+    }
+    return nullptr;
+}
+
+static Fl_Box** g_sb_panes = nullptr;
+static int g_sb_pane_count = 0;
+static int g_sb_pane_cap = 0;
+
+static void sb_layout_panes(Fl_Widget* container) {
+    if (!container || g_sb_pane_count <= 0) return;
+    int total = container->w();
+    int each = total / g_sb_pane_count;
+    int x = container->x();
+    for (int i = 0; i < g_sb_pane_count; i++) {
+        int pw = (i == g_sb_pane_count - 1) ? (total - each * (g_sb_pane_count - 1)) : each;
+        if (pw < 0) pw = 0;
+        Fl_Box* pane = g_sb_panes[i];
+        if (pane) pane->resize(x, container->y(), pw, container->h());
+        x += pw;
+    }
+}
+
+void fltk_statusbar_set_parts(int count) {
+    Fl_Widget* container = find_statusbar_container();
+    if (!container) return;
+    for (int i = 0; i < g_sb_pane_count; i++) {
+        if (g_sb_panes[i]) delete g_sb_panes[i];
+    }
+    g_sb_pane_count = 0;
+    container->copy_label(nullptr);
+    if (count <= 0) { container->redraw(); return; }
+    if (count > g_sb_pane_cap) {
+        Fl_Box** grown = (Fl_Box**)realloc(g_sb_panes, (size_t)count * sizeof(Fl_Box*));
+        if (!grown) return;
+        g_sb_panes = grown;
+        g_sb_pane_cap = count;
+    }
+    Fl_Window* win = container->window();
+    for (int i = 0; i < count; i++) {
+        Fl_Box* pane = new Fl_Box(0, container->y(), 0, container->h(), "");
+        pane->box(FL_FLAT_BOX);
+        pane->color(container->color());
+        pane->labelcolor(container->labelcolor());
+        pane->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
+        if (win) { win->begin(); win->end(); }
+        pane->show();
+        g_sb_panes[i] = pane;
+        g_sb_pane_count += 1;
+    }
+    sb_layout_panes(container);
+    container->redraw();
+}
+
+void fltk_statusbar_set_text(int part, const char* text) {
+    const char* t = text ? text : "";
+    if (g_sb_pane_count > 0 && part >= 0 && part < g_sb_pane_count) {
+        if (g_sb_panes[part]) g_sb_panes[part]->copy_label(t);
+        return;
+    }
+    Fl_Widget* container = find_statusbar_container();
+    if (container) container->copy_label(t);
+}
+
 void fltk_update_control_text(int id, const char* text) {
     Fl_Widget* w = find_ctrl(id);
     if (!w) return;
@@ -1623,6 +1700,33 @@ void fltk_edit_undo(void) {
 
 void fltk_edit_scroll_caret(void) {
     if (g_edit_input) g_edit_input->position(g_edit_input->position());
+}
+
+/* Guest font for the edit control (web set_edit_font twin). Face lookup
+ * scans Fl::set_fonts() like the font dialog (fltk_open_font_dialog);
+ * an unknown face keeps the current family, matching the web handler's
+ * monospace fallback rather than silently switching to a default. Bold
+ * and italic ride FL_BOLD/FL_ITALIC bits on the family base index, the
+ * same offsets the preview dialog spells as FL_HELVETICA_BOLD etc. */
+void fltk_edit_set_font(const char* face, int size, int bold, int italic) {
+    if (!g_edit_input) return;
+    Fl_Font font = g_edit_input->textfont();
+    int base = (int)font & ~3;
+    if (face && face[0]) {
+        int nfonts = Fl::set_fonts();
+        int found = -1;
+        for (int i = 0; i < nfonts; i++) {
+            const char* nm = Fl::get_font_name((Fl_Font)i);
+            if (nm && strcmp(nm, face) == 0) { found = i; break; }
+        }
+        if (found >= 0) base = found & ~3;
+    }
+    int idx = base;
+    if (bold) idx |= 1;
+    if (italic) idx |= 2;
+    g_edit_input->textfont((Fl_Font)idx);
+    if (size > 0) g_edit_input->textsize(size);
+    g_edit_input->redraw();
 }
 
 /* ─────────────────────────────── print dialog */
