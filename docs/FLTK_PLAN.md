@@ -55,7 +55,7 @@ graph TD
 - **`renderer.zig`** owns all shared state: framebuffer, keyboard state, edit text buffer, clipboard, cached JSON for reconnection, and input callback function pointers.
 - **`web_ui.zig`** serializes everything to JSON and pushes over WebSocket.
 - **`fltk_ui.zig`** uses a thread-safe command queue to forward calls to the FLTK event loop thread.
-- **`fltk_bridge.cpp`** is a C++ bridge (1846 lines) providing C-callable wrappers around FLTK 1.3 widgets.
+- **`fltk_bridge.cpp`** is a C++ bridge (2328 lines) providing C-callable wrappers around FLTK 1.3 widgets.
 - **Backend switching** is a `switch (active_backend)` in every output function (`.web_ui`, `.fltk`, `.none`).
 - **Input callbacks** (`on_command`, `on_resize`, `on_key_event`, `on_close`, etc.) are set by Win32 stubs at init time. Backends call these when user input arrives.
 
@@ -73,13 +73,13 @@ graph TD
 
 **Decision: Hand-rolled C++ bridge** instead of zfltk.
 
-Rationale: System FLTK 1.3 shared libs are present (CI pins 1.3.8; the exact version found is read from the headers at configure), but zfltk requires cfltk (targeting FLTK 1.4) built via CMake. A C++ bridge (`fltk_bridge.cpp`, 1846 lines) compiled directly by Zig's build system is simpler and avoids the cfltk dependency chain.
+Rationale: System FLTK 1.3 shared libs are present (CI pins 1.3.8; the exact version found is read from the headers at configure), but zfltk requires cfltk (targeting FLTK 1.4) built via CMake. A C++ bridge (`fltk_bridge.cpp`, 2328 lines) compiled directly by Zig's build system is simpler and avoids the cfltk dependency chain.
 
 #### Files
 
 | File | Purpose |
 |---|---|
-| [`fltk_bridge.h`](../src/gui/fltk_bridge.h) | C header — 61 `fltk_*` declarations, 14 `FLTK_EVT_` event type constants |
+| [`fltk_bridge.h`](../src/gui/fltk_bridge.h) | C header — 54 `fltk_*` function declarations, 13 `FLTK_EVT_` event type constants |
 | [`fltk_bridge.cpp`](../src/gui/fltk_bridge.cpp) | C++ implementation: `ZineWindow` subclass, `Fl_RGB_Image` framebuffer, JSON menu parser, Win2K colors, keyboard→VK mapping |
 | [`fltk_ui.zig`](../src/gui/fltk_ui.zig) | Zig backend: conditional `@cImport`, thread-safe command queue, event callback dispatch |
 
@@ -106,8 +106,8 @@ The `-Dfltk=true` option:
 zig-out/bin/zine.x86_64 --fltk path/to/gui_app.exe
 ```
 
-`--fltk` must precede the target (option handling stops at the target);
-there is no `-i` flag.
+`--fltk` must precede the target (option handling stops at the target).
+`-i` / `--interpret` selects the software interpreter (see `src/main.zig`).
 
 ### Phase 3: Win32 → FLTK Widget Mapping — PARTIALLY COMPLETE
 
@@ -226,4 +226,4 @@ Uses `Fl::scheme("none")` for the classic look closest to Win2K.
 Two pre-existing x86_64 build issues were fixed:
 
 1. **`msvcrt/math.zig:stub_ftol_x64`** — Invalid `fistpll` asm on x86_64. Replaced with plain Zig stub.
-2. **`msvcrt/misc.zig` + `io.zig`** — `VaListX86_64` is a struct (not a pointer), so `@intFromPtr(ap)` failed. Added `va_list_to_usize()` helper.
+2. **`msvcrt/fmt.zig`** — `VaListX86_64` is a struct (not a pointer), so `@intFromPtr(ap)` failed. Added `va_list_to_usize()` helper in `fmt.zig` (used from `io.zig` and `fmt.zig`).
