@@ -121,4 +121,7 @@ comptime {
     _ = @import("win32/user32/char.zig");
     _ = @import("win32/user32/dialog.zig");
     _ = @import("win32/user32/menu.zig");
+    // Reached transitively through win32/d3d7/rasterizer.zig; naming it here
+    // keeps its two tests if that importer is ever refactored.
+    _ = @import("win32/display_surface.zig");
 }
