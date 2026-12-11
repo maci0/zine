@@ -10,7 +10,7 @@ reference client is `src/gui/app.js`.
 | Request | Response |
 | --- | --- |
 | `GET /` or `GET /index.html` | The UI shell |
-| `GET /<asset>` | A declared asset (see below) read from `src/gui/`, or 404 for a path that is undeclared, missing, or names a directory |
+| `GET /<asset>` | A declared asset (see below) read from `src/gui/`, or 404 for a path that is undeclared, missing, or names a directory; 413 for a declared on-disk asset over 10 MiB (`max_static_file_size` in `web_ui.zig`), and 500 when the asset path overflows the 256-byte request buffer or the file cannot be allocated, opened, or read |
 | `GET /ws` with `Upgrade: websocket` | 101, then the WebSocket protocol below |
 | `GET /ws` without an upgrade header | 400 |
 | `GET /ws` when 8 WebSocket clients are already connected | 503 |
@@ -31,6 +31,10 @@ address. A client that sends no `Origin` (curl, the test scripts) is allowed.
 Every non-file response uses the same body: a plain-text reason with
 `Content-Type: text/plain; charset=utf-8`. There is no JSON error envelope on
 the HTTP side; the JSON envelope below belongs to the WebSocket side only.
+The error responses that end the connection instead of answering it (an
+on-disk asset that is missing, not a regular file, over the size cap, or
+unreadable, and an unembedded digested asset) close the socket after the
+body is sent, so a keep-alive client must reconnect for the next request.
 
 ### Static asset responses
 
@@ -133,7 +137,9 @@ and `sizeType` on `resize`, as it already did `button` on
 `mousedown`/`mouseup`, `copies` on `print_chosen`, the style flags on
 `font_chosen`, and the optional fields on `page_setup_chosen`. The connection
 stays open either way. One exception: a frame larger
-than the 66560-byte frame limit is answered with the same envelope and then
+than the 66560-byte frame limit (`max_ws_message_len` in `web_ui.zig`,
+the 65536-byte `max_sync_text_len` payload plus a 1024-byte JSON envelope)
+is answered with the same envelope and then
 ends the connection, because its bytes were never read and the stream cannot
 be resynchronized behind it.
 
@@ -171,9 +177,12 @@ come back like anyone else's.
 
 `open_file`, `launch`, and `browse_directory` all resolve inside the virtual
 `drive_c/`. A path that is absolute, drive-qualified, carries a backslash or a
-NUL, or names more than 128 components is refused outright: `open_file` and
-`launch` answer `{"type":"error"}`, and `browse_directory` reports an empty
-listing, because `renderer.listDirectory` resolves the path the same way.
+NUL, names a `.`/`..` component, or names more components than the resolver's
+stack capacity holds is refused outright: `open_file` and `launch` answer
+`{"type":"error"}`, and `browse_directory` answers with a `directory_listing`
+message whose `folders`/`files` lists are empty, because
+`renderer.listDirectory` (`buildDirectoryListing`) resolves the path the
+same way and yields an empty listing for anything the resolver refuses.
 
 A `launch` reaches `renderer.on_file_uploaded`, which only the guest's open
 common file dialog installs. A launch with no such handler answers

@@ -13,7 +13,7 @@
 
 The Win32 PE loader runs PE executables across five execution contexts: **native x86**, **interpret**, **WASM**, **JIT**, and **real Windows DLL** (where our stubs compile into actual .dll files that Windows loads natively). Each context has a different relationship between the x86 guest code's address space and the host's.
 
-Currently, DLL stub functions contain ad-hoc workarounds (`trace.addr()`, `trace.c_span()`, `shared.guest_memory` checks, comptime platform guards). This leads to ~90 known bugs, inconsistent behavior across modes, and makes adding new stubs error-prone.
+Currently, DLL stub functions contain ad-hoc workarounds (`trace.addr()`, `trace.c_span()`, `shared.guest_memory` checks, comptime platform guards). This leads to known bugs, inconsistent behavior across modes, and makes adding new stubs error-prone. (This design document predates the current stub set; the bug count and line references below are historical unless a status line says otherwise.)
 
 This document proposes a principled architecture where **DLL stub functions are plain functions with no loader dependencies** — they work identically whether called from the interpreter, a WASM thunk, or a real Windows process.
 
@@ -468,15 +468,15 @@ as separate APIs (`FindFirstFileA`/`FindNextFileA` keep their own handle pool in
 
 Goal: Stubs use `[*]u8`, `*T`, `?[*:0]const u8` instead of `usize`. The comptime thunk handler auto-translates pointer types. All `trace.addr()` calls removed from stubs.
 
-Status: NOT fully done. 185 lines containing `trace.addr(` remain across
-`src/win32/` (concentrated in `kernel32/locale.zig`, `user32/message.zig`,
+Status: NOT fully done. `trace.addr(` lines remain across `src/win32/`
+(concentrated in `kernel32/locale.zig`, `user32/message.zig`,
 `advapi32/registry.zig`, `kernel32/path.zig`, `comdlg32/dialogs.zig`, and
 `user32/char.zig`). The other sites in the tree are loader or entry-point
-code: 3 lines in `src/wasm_main.zig` and 1 in `src/loader/env.zig` (plus
-comment mentions), for 189 `trace.addr(` lines across `src/` including
-comment mentions in `shared.zig` and `env.zig`.
-Verify current counts with: `rg -c "trace\.addr\(" src/win32` (this counts
-lines, so it also counts the one mention in a `shared.zig` doc comment).
+code (`src/wasm_main.zig`, `src/loader/env.zig`) plus comment mentions in
+`shared.zig` and `env.zig`. Verify current counts with:
+`rg -c "trace\.addr\(" src/win32` (this counts lines, so it also counts
+comment mentions). The per-file counts in Sub-phase 2d below were taken
+2026-09-27 and drift as stubs migrate.
 
 Current thunk behavior in [`src/loader/env.zig`](../src/loader/env.zig):
 - `addBuiltinExportComptime` translates typed pointer parameters on WASM,
@@ -525,7 +525,7 @@ an exception to the target design.
 - [ ] Run test suite after each file. Fix any regressions immediately.
 
 **Sub-phase 2c: Convert KERNEL32 stubs**
-- [ ] `kernel32/file.zig`: `CreateFileA`, `GetFileSize`, `SetFilePointer`, `MapViewOfFileEx`, `GetDiskFreeSpaceA` (`ReadFile` and `WriteFile` are done)
+- [ ] `kernel32/file.zig`: `CreateFileA`, `GetFileSize`, `SetFilePointer`, `MapViewOfFileEx`, `GetDiskFreeSpaceA` (`ReadFile` and `WriteFile` are done; `trace.addr(` sites in this file: 9)
 - [ ] `kernel32/process.zig`: `LoadLibraryA`, `GetProcAddress`, `GetModuleHandleA`, `GetModuleFileNameA`, `GetEnvironmentVariableA`, `CreateProcessA` (`GetStartupInfoA` is done)
 - [ ] `kernel32/mem.zig`: `VirtualAlloc` (`HeapAlloc` and `LocalAlloc` are done)
 - [x] `kernel32/console.zig`: `GetConsoleScreenBufferInfo`, `ReadConsoleW`, `WriteConsoleA`
@@ -536,9 +536,9 @@ an exception to the target design.
 **Sub-phase 2d: Convert remaining DLL stubs** [PARTIAL — several groups still contain `trace.addr()`]
 - [ ] `advapi32/registry.zig` (19 sites remain); `advapi32/security.zig`, `advapi32/services.zig` clean
 - [ ] `user32/message.zig` (27 sites), `user32/char.zig` (11), `user32/dialog.zig` (4), `user32.zig` (3), `user32/class.zig` (3) remain; `user32/window.zig`, `user32/resource.zig` clean
-- [ ] `kernel32/locale.zig` (38 sites), `kernel32/path.zig` (12), `kernel32/mem.zig` (8), `kernel32/file.zig` (8), `kernel32/process.zig` (5) remain
+- [ ] `kernel32/locale.zig` (38 sites), `kernel32/path.zig` (12), `kernel32/mem.zig` (8), `kernel32/file.zig` (9), `kernel32/process.zig` (9) remain
 - [ ] `gdi32/drawing.zig` (2 sites remain); `gdi32/object.zig` clean
-- [ ] `rpcrt4.zig` (4 sites), `ole32/com.zig` (2 sites), `comdlg32/dialogs.zig` (11 sites), `msvcp60/strstream.zig` (1 site) remain; `shell32.zig` clean
+- [ ] `rpcrt4.zig` (5 sites), `ole32/com.zig` (4 sites), `comdlg32/dialogs.zig` (11 sites), `msvcp60/strstream.zig` (1 site) remain; `shell32.zig` clean
 - [ ] `msvcrt/path.zig` (3), `msvcrt/io.zig` (4), `msvcrt/process.zig` (3), `msvcrt/except.zig` (3), `msvcrt/time.zig` (3), `msvcrt/string.zig` (2), `msvcrt/misc.zig` (2), `msvcrt/fmt.zig` (2), `msvcrt/file.zig` (2) remain
 - [ ] `rcdll.zig` (1 site), `imagehlp.zig` (1 site) remain
 - [ ] Register the remaining raw exports through the comptime thunk handler. `msvcrt.zig` (`_EH_prolog`, `_setjmp3`, `longjmp`, `_ftol`) and `ntdll.zig` (`_chkstk`, `_allmul`, `_alldiv`) still go through `addBuiltinExport`, which sets `param_bytes = 0` and no `thunk_handler`. `msvcp60.zig` (two data symbols) and the `TESTDLL.dll` fake handle use the same raw path by design: a data symbol has no parameters to translate, and `TESTDLL.dll` is a fixed value, not a callable.

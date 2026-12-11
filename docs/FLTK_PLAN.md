@@ -30,7 +30,7 @@ graph TD
         SH["shell32 (about dialog)"]
     end
 
-    R["renderer.zig<br/>Backend dispatch<br/>(~50 output fns, ~15 input callbacks)"]
+    R["renderer.zig<br/>Backend dispatch<br/>(62 pub fns, 15 input callbacks)"]
 
     WEB["web_ui.zig<br/>WebSocket server → browser"]
     FLTK_UI["fltk_ui.zig<br/>Thread-safe cmd queue → FLTK"]
@@ -55,7 +55,7 @@ graph TD
 - **`renderer.zig`** owns all shared state: framebuffer, keyboard state, edit text buffer, clipboard, cached JSON for reconnection, and input callback function pointers.
 - **`web_ui.zig`** serializes everything to JSON and pushes over WebSocket.
 - **`fltk_ui.zig`** uses a thread-safe command queue to forward calls to the FLTK event loop thread.
-- **`fltk_bridge.cpp`** is a C++ bridge (~1400 lines) providing C-callable wrappers around FLTK 1.3 widgets.
+- **`fltk_bridge.cpp`** is a C++ bridge (1846 lines) providing C-callable wrappers around FLTK 1.3 widgets.
 - **Backend switching** is a `switch (active_backend)` in every output function (`.web_ui`, `.fltk`, `.none`).
 - **Input callbacks** (`on_command`, `on_resize`, `on_key_event`, `on_close`, etc.) are set by Win32 stubs at init time. Backends call these when user input arrives.
 
@@ -73,13 +73,13 @@ graph TD
 
 **Decision: Hand-rolled C++ bridge** instead of zfltk.
 
-Rationale: System has FLTK 1.3.11 shared libs, but zfltk requires cfltk (targeting FLTK 1.4) built via CMake. A C++ bridge (`fltk_bridge.cpp`, ~1400 lines) compiled directly by Zig's build system is simpler and avoids the cfltk dependency chain.
+Rationale: System FLTK 1.3 shared libs are present (CI pins 1.3.8; the exact version found is read from the headers at configure), but zfltk requires cfltk (targeting FLTK 1.4) built via CMake. A C++ bridge (`fltk_bridge.cpp`, 1846 lines) compiled directly by Zig's build system is simpler and avoids the cfltk dependency chain.
 
 #### Files
 
 | File | Purpose |
 |---|---|
-| [`fltk_bridge.h`](../src/gui/fltk_bridge.h) | C header — 49 bridge functions, 13 event type constants |
+| [`fltk_bridge.h`](../src/gui/fltk_bridge.h) | C header — 58 `fltk_*` declarations, 11 `FL_` event type constants |
 | [`fltk_bridge.cpp`](../src/gui/fltk_bridge.cpp) | C++ implementation: `ZineWindow` subclass, `Fl_RGB_Image` framebuffer, JSON menu parser, Win2K colors, keyboard→VK mapping |
 | [`fltk_ui.zig`](../src/gui/fltk_ui.zig) | Zig backend: conditional `@cImport`, thread-safe command queue, event callback dispatch |
 
@@ -103,8 +103,11 @@ The `-Dfltk=true` option:
 #### CLI flag (`main.zig`)
 
 ```bash
-zig-out/bin/zine.x86_64 --fltk -i path/to/gui_app.exe
+zig-out/bin/zine.x86_64 --fltk path/to/gui_app.exe
 ```
+
+`--fltk` must precede the target (option handling stops at the target);
+there is no `-i` flag.
 
 ### Phase 3: Win32 → FLTK Widget Mapping — PARTIALLY COMPLETE
 
@@ -112,7 +115,7 @@ zig-out/bin/zine.x86_64 --fltk -i path/to/gui_app.exe
 
 | Renderer function | FLTK bridge call |
 |---|---|
-| `init()` | `fltk_init()` — creates `Fl_Double_Window`, `Fl_Menu_Bar`, `Fl_Box` canvas, spawns event loop thread |
+| `init()` | `fltk_init()` — creates `Fl_Double_Window`, `Fl_Menu_Bar`, `Fl_Box` canvas; the Zig side then spawns the FLTK event thread |
 | `setTitle(title)` | `fltk_set_title()` → `Fl_Window::copy_label()` |
 | `setWindowPos(cx,cy,cW,cH)` | `fltk_resize_window()` → `Fl_Window::resize()` |
 | `setResolution(w,h)` | `fltk_resize_window()` |
@@ -121,10 +124,10 @@ zig-out/bin/zine.x86_64 --fltk -i path/to/gui_app.exe
 | `enableMenuItem(id, en)` | `fltk_enable_menu_item()` → `Fl_Menu_Bar::mode()` |
 | `checkMenuItem(id, ck)` | `fltk_check_menu_item()` → `FL_MENU_TOGGLE`/`FL_MENU_VALUE` |
 | `showMessageBox(title, text)` | `fltk_alert()` → `fl_message_title()` + `fl_alert()` |
-| Keyboard events | `ZineWindow::handle()` maps FLTK key codes → Win32 VK codes |
-| Close event | `ZineWindow::handle(FL_CLOSE)` → `renderer.on_close()` |
-| Resize event | `ZineWindow::resize()` → `renderer.on_resize()` |
-| Menu clicks | `menu_cb()` → `renderer.on_command(id)` |
+| Keyboard events | `ZineWindow::handle()` maps FLTK key codes → Win32 VK codes, reports them through the `fltk_event_callback` → `renderer.on_key_event`, and updates the keyboard state table under `input_mutex` |
+| Close event | `ZineWindow::handle(FL_CLOSE)` → event callback → `renderer.on_close()` |
+| Resize event | `ZineWindow::resize()` → event callback → `renderer.on_resize()` |
+| Menu clicks | `menu_cb()` → event callback → `renderer.on_command(id)` |
 
 #### Bridge Coverage
 
@@ -156,9 +159,15 @@ See Phase 2 above — integrated into `build.zig`.
 **Threading model:**
 
 ```
-Worker thread:  x86 execution calls renderer functions
+Main thread:    fltk_init() + fltk_show_window() while host TLS is still
+                  valid (renderer.init runs before setupFS), then spawns
+                  the FLTK thread and waits on init_ready
+
+Guest thread:   x86 execution calls renderer functions
                   → fltk_ui enqueues Command into ring buffer
-                  → calls fltk_awake() to wake FLTK thread
+                  → no Fl::awake(): host TLS is corrupted in this context
+                    (FS = guest TEB), so the 1 ms Fl::check() poll picks
+                    commands up anyway
 
 FLTK thread:    spawned in init(), runs Fl::check() + drainQueue() loop
                   → applies widget mutations from queue
@@ -188,7 +197,7 @@ that `win2k.css` replicates. The bridge sets Win2K system colors at init:
 | `--sys-window` (`FL_BACKGROUND2_COLOR`) | `#FFFFFF` | ✅ Set |
 | `--sys-text` (`FL_FOREGROUND_COLOR`) | `#000000` | ✅ Set |
 | `--sys-sel` (`FL_SELECTION_COLOR`) | `#0A246A` | ✅ Set |
-| `--sys-gray-text` (`FL_INACTIVE_COLOR`) | `#808080` | ✅ Set |
+| `--sys-shadow` (`FL_INACTIVE_COLOR`) | `#808080` | ✅ Set (the CSS `--sys-gray-text` is `#595959`; the bridge's `0x80` gray matches `--sys-shadow`, not the disabled-text token) |
 
 Uses `Fl::scheme("none")` for the classic look closest to Win2K.
 

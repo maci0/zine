@@ -29,7 +29,7 @@ Factored-out primitives used by the compiler for instruction translation:
 - **`emitLoadOperand` / `emitStoreOperand`**: Handles register, memory (with proper 8/16/32-bit load/store sizing), immediate, and relative operands. Uses the `OpKind` enum and `op0_reg`/`op1_reg` fields from the compact Instruction format.
 - **`emitConditionCode`**: Emits Wasm code to evaluate any of the 16 x86 condition codes (JO/JNO/JB/JNB/JZ/JNZ/JBE/JA/JS/JNS/JP/JNP/JL/JGE/JLE/JG).
 - **`emitUpdateZfSf` / `emitClearCfOf`**: Flag computation helpers.
-- **`emitPush32` / `emitPop32`**: ESP manipulation + memory store/load for stack operations.
+- **`emitPush32` / `emitPop32` / `emitPush16` / `emitPop16`**: ESP manipulation + memory store/load for stack operations (the 16-bit pair adjusts ESP by 2).
 
 ### 4. JIT Compiler (`compiler.zig`)
 The core orchestrator that bridges the x86 decoder and the WASM emitter.
@@ -92,9 +92,9 @@ Planned design (only the fine-grained parts remain unimplemented; the byte-valid
 3. **Cache Eviction:** If a guest `MOV` or `STOSD` instruction attempts to write to a Translated page, the MMU intercepts the trap. The JIT looks up which cached WebAssembly blocks overlap with the modified bytes, invalidates those specific function references from the cache map, and allows the write to proceed.
 4. **Re-Translation:** The next time `EIP` lands on the modified block, it will fall back to the interpreter or trigger a fresh JIT compilation of the mutated code.
 
-## Optimizations
+## Optimizations (planned, none implemented)
 
-While the initial goal is 1:1 behavioral translation, several optimizations exist to bridge the performance gap:
+While the initial goal is 1:1 behavioral translation, the following optimizations would bridge the performance gap. None of them exists in the compiler today:
 - **Flag Elision:** x86 ALU operations aggressively update the status flags (Carry, Zero, Sign, Overflow). However, most CPU flags are completely ignored by the subsequent instructions. A basic dead-store elimination pass can avoid emitting WASM bytecode that computes flags if the next instruction overwrites them or never checks them.
 - **Constant Folding & Propagation:** If the JIT observes `MOV EAX, 1` followed immediately by `ADD EAX, 2`, the translation can statically evaluate this and emit `MOV EAX, 3`.
 - **Register Allocation Smoothing:** By looking ahead, sequences of operations pushing to memory and popping back to registers can be kept purely in WebAssembly locals until an absolute memory synchronization point is required.

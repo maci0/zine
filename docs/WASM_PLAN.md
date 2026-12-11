@@ -68,7 +68,7 @@ DUMPBIN-exports.
 ┌─────────────────────────────────────────────────────┐
 │  WASI Runtime (wasmtime / wasmer)                   │
 │  ┌───────────────────────────────────────────────┐  │
-│  │  zine.wasm (Zig → wasm32-wasi)                │  │
+│  │  zine.wasm32.wasm (Zig → wasm32-wasi)                │  │
 │  │  ┌─────────────────────────────────────────┐  │  │
 │  │  │  PE Loader (module.zig, loader.zig)     │  │  │
 │  │  │  - Parse PE headers                     │  │  │
@@ -141,7 +141,7 @@ See [JIT usage](JIT.md#usage) for compile-only mode and the
 │  └──────────────┬────────────────────────────────┘  │
 │                 │ WASM imports/exports               │
 │  ┌──────────────▼────────────────────────────────┐  │
-│  │  zine.wasm (same binary as CLI)               │  │
+│  │  zine.wasm32.wasm (same binary as CLI)               │  │
 │  │  - PE Loader + x86 Interpreter + JIT          │  │
 │  │  - Win32 API Stubs                            │  │
 │  └───────────────────────────────────────────────┘  │
@@ -176,6 +176,10 @@ On WASM, `_spawnvp` loads the child PE in-process:
 
 This enables DUMPBIN /EXPORTS to work on WASM (spawns LINK.EXE → runs
 the `/dump /exports` command → produces output → returns exit code).
+
+The child runs with the parent's environment, but the parent CPU, guest
+memory, thunks, argv, command line, and cwd are saved and restored around
+the run, so the child cannot corrupt the parent's state even when it fails.
 
 ---
 
@@ -231,7 +235,7 @@ zig build -Dhost
 | `zig build` | `zig-out/bin/zine.x86` | Native x86 Linux binary |
 | `zig build -Darch=wasm32` | `zig-out/bin/zine.wasm32.wasm` | WASI binary, works with wasmtime/wasmer |
 | `zig build -Darch=wasm32 -Djit_host=true` | `zig-out/bin/zine.wasm32.wasm` | WASI + JIT host extern imports (same path — rebuild before switching suites) |
-| `zig build -Dhost=true` | `zig-out/bin/zine-host` | Native wasmer wrapper (WASI + JIT imports) |
+| `zig build -Dhost` | `zig-out/bin/zine-host` | Native wasmer wrapper (WASI + JIT imports) |
 | `zig build test` | — | Unit tests (host architecture) |
 
 The `--jit` runtime flag works with the standard WASM build (compile-only mode).
@@ -252,7 +256,7 @@ instantiation; see `src/jit/host_wasm.zig`.
 | **Child PE argv** | DUMPBIN/LIB/EDITBIN spawn LINK.EXE via `_spawnvp`; child needs argv | ✅ Fixed — in-process child execution passes argv; suite green on wasmtime |
 | **Partial x87 FPU** | FNINIT/FNSTCW/FLDCW + many ops decoded but not all executed | Blocks float-heavy apps |
 | **Partial SSE** | Basic SSE support in `sse.zig` | Sufficient for MSVC6 targets |
-| **64 KB stack** | Deeply recursive programs may overflow | Increase `STACK_SIZE` |
+| **Header-sized stack** | Deeply recursive programs may overflow a small `SizeOfStackReserve` | The stack is `pe.guestStackReserve` on the PE header (floored at 64 KB, capped at 16 MB); raise the header value, not a constant |
 
 (Block caching is implemented — see `decode_cache.zig` and the status table above.)
 
