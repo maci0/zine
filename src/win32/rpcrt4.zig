@@ -98,19 +98,27 @@ fn stub_RpcStringFreeA(string_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (string_ptr != 0) {
         // string_ptr is a guest VA pointing to the caller's RPC_CSTR slot.
         const slot = @as(*u32, @ptrFromInt(trace.addr(string_ptr)));
-        const str_va = slot.*;
+        const str = slot.*;
         slot.* = 0;
-        // UuidToStringA handed the guest a heap string it owns until this
-        // call (see stub_UuidToStringA): release it, exactly sized like
-        // the allocation, or a guest converting UUIDs in a loop grows the
-        // guest heap by 37 bytes (WASM) or leaks one raw block (native)
-        // per conversion. A guest caller's double free would corrupt the
-        // guest free list, which C makes UB anyway.
-        if (str_va != 0) {
+        if (str != 0) {
+            // UuidToStringA allocated this block (guest heap on WASM,
+            // raw_alloc on native); returning it to its free list is
+            // what stops a UuidToStringA/RpcStringFreeA loop leaking
+            // 37 bytes per call. guestFreeSized/raw_free ignore alien
+            // pointers, so a guest-owned string stays untouched.
+            // A guest caller's double free would corrupt the guest
+            // free list, which C makes UB anyway.
             if (x86_memory.guest_memory) |gmem| {
-                gmem.guestFreeSized(str_va, 37);
+                if (platform.is_native) {
+                    // Native WASM-mode test host: the pointer may be a
+                    // raw_alloc block translated by the caller; raw_free
+                    // handles both guest and native blocks.
+                    @import("shared.zig").raw_free(@ptrFromInt(trace.addr(@as(usize, str))));
+                } else {
+                    gmem.guestFreeSized(str, 37);
+                }
             } else {
-                @import("shared.zig").raw_free(@ptrFromInt(trace.addr(str_va)));
+                @import("shared.zig").raw_free(@ptrFromInt(trace.addr(@as(usize, str))));
             }
         }
     }
