@@ -603,6 +603,12 @@ minor.
 - A DirectSound format with a zero `nBlockAlign` or `nAvgBytesPerSec` now gets
   the values the sample rate and bit depth imply, so the play cursor advances
   instead of freezing for the life of the buffer.
+- The DirectSound play cursor now banks its position (sub-byte remainder
+  included) on Play/Stop/poll instead of recomputing from the original start
+  and wrapping modulo the buffer size: a non-looping buffer stops at the end
+  instead of wrapping to 0 and reporting still-playing, Stop/Play resumes
+  instead of restarting, and a slow rate polled faster than one byte per poll
+  accumulates instead of flooring to a frozen cursor.
 - A UTF-16 string in a dialog resource keeps the character that follows an
   unpaired high surrogate, which was consumed and dropped.
 - `printf` `%e`, `%E`, `%g`, and `%G` print the exponent form C specifies

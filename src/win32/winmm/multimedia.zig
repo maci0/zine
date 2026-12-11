@@ -38,10 +38,14 @@ pub fn timeGetTime() callconv(w32cc.WINAPI) u32 {
 pub fn waveOutSetVolume(_: u32, dwVolume: u32) callconv(w32cc.WINAPI) u32 {
     setWaveoutVolume(dwVolume);
 
-    // Average left and right channels, convert 0-0xFFFF to 0.0-1.0
+    // Average left and right channels, convert 0-0xFFFF to 0.0-1.0.
+    // Sum in u32 (max 131070, no wrap) and average in f64: (0x8000+0)/2 in
+    // f32 was exact, but the division by 131070 in f32 rounds half-LSB
+    // channel pairs (e.g. 0x0001_8000) down a step; f64 keeps the mean exact
+    // to well under one 16-bit LSB before the dB/trace conversions.
     const left: u32 = dwVolume & 0xFFFF;
     const right: u32 = (dwVolume >> 16) & 0xFFFF;
-    const avg: f32 = @as(f32, @floatFromInt(left + right)) / (2.0 * 65535.0);
+    const avg: f32 = @floatCast((@as(f64, @floatFromInt(left)) + @as(f64, @floatFromInt(right))) / (2.0 * 65535.0));
 
     if (trace.enable_tracing) trace.print("WINMM: waveOutSetVolume(0x{x:0>8}) -> linear={d:.3}\n", .{ dwVolume, avg });
 
@@ -728,4 +732,19 @@ test "timeSetEvent slot reuse detaches the previous timer thread" {
         try std.testing.expect(published);
         try std.testing.expectEqual(@as(u32, 0), timeKillEvent(id));
     }
+}
+
+test "waveOutSetVolume averages channels without an f32 half-LSB loss" {
+    const testing = std.testing;
+    // Left half-scale, right silent: mean is exactly 0.25 of full scale
+    // (32768/65535/2). The mono UI percent must round to 25, and the
+    // DirectSound hundredths-of-dB must match 10^(db/2000) ~= mean.
+    _ = waveOutSetVolume(0, 0x0000_8000);
+    try testing.expectEqual(@as(i32, -1204), dsound_stubs.dsoundVolume());
+    _ = waveOutSetVolume(0, 0x0001_8000);
+    try testing.expectEqual(@as(i32, -1204), dsound_stubs.dsoundVolume());
+    _ = waveOutSetVolume(0, 0xFFFF_FFFF);
+    try testing.expectEqual(@as(i32, 0), dsound_stubs.dsoundVolume());
+    _ = waveOutSetVolume(0, 0);
+    try testing.expectEqual(@as(i32, -10000), dsound_stubs.dsoundVolume());
 }

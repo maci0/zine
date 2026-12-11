@@ -76,7 +76,13 @@ const SoundBufferState = struct {
     pan: i32 = 0, // -10000 (left) to 10000 (right)
     playing: bool = false,
     looping: bool = false,
+    // Playback anchor: monoNanoTimestamp() reading when `play_cursor` was
+    // last banked, plus the sub-byte remainder of the most recent advance
+    // (elapsed_ns * bytes_per_sec mod 1e9). Keeping the remainder is what
+    // stops a sub-byte-per-poll rate (80 B/s polled every 1 ms is 0.08 B per
+    // poll) from always flooring to a frozen cursor.
     play_start_ns: i128 = 0,
+    play_remainder: u64 = 0,
     play_cursor: u32 = 0,
     sample_rate: u32 = 44100,
     channels: u16 = 2,
@@ -388,9 +394,7 @@ fn dsbuffer_GetCaps(this: usize, pDSBCaps: usize) callconv(w32cc.WINAPI) i32 {
 fn dsbuffer_Lock(this: usize, dwOffset: u32, dwBytes: u32, ppvAudioPtr1: usize, pdwAudioBytes1: usize, ppvAudioPtr2: usize, pdwAudioBytes2: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     // Snapshot scalars under the mutex; `data`/`size` are publish-once at
     // create (before the COM pointer is handed out), so the snapshot's
-    // copy stays valid for the pointer arithmetic below. Cursor math
-    // runs on the snapshot (play_cursor advances there are discarded,
-    // matching the prior by-pointer behavior's observable offsets).
+    // copy stays valid for the pointer arithmetic below.
     var buf_copy = snapshotBuffer(this) orelse return 0;
     const buf = &buf_copy;
     if (trace.enable_tracing) trace.print("DSOUND: Lock(off={d}, bytes={d}, size={d})\n", .{ dwOffset, dwBytes, buf.size });
@@ -399,7 +403,21 @@ fn dsbuffer_Lock(this: usize, dwOffset: u32, dwBytes: u32, ppvAudioPtr1: usize, 
     var bytes = dwBytes;
     if (buf.size == 0) return 0;
 
-    if (dwFlags & w32.DSBLOCK_FROMWRITECURSOR != 0) offset = getWriteCursorFor(buf);
+    if (dwFlags & w32.DSBLOCK_FROMWRITECURSOR != 0) {
+        // Advance the live buffer (not this snapshot) so the write cursor
+        // is current and the advance is banked, then mirror the result
+        // into the snapshot the pointer math below reads.
+        dsound_mutex.lock();
+        if (findBufferLocked(this)) |live| {
+            const play = advancePlayCursor(live, runtime.monoNanoTimestamp());
+            offset = writeCursorForPlay(play, live);
+            buf_copy.play_cursor = live.play_cursor;
+            buf_copy.playing = live.playing;
+        } else {
+            offset = writeCursorForPlay(buf.play_cursor, buf);
+        }
+        dsound_mutex.unlock();
+    }
     if (dwFlags & w32.DSBLOCK_ENTIREBUFFER != 0) {
         offset = 0;
         bytes = buf.size;
@@ -554,13 +572,23 @@ fn dsbuffer_Play(this: usize, dwReserved1: u32, dwPriority: u32, dwFlags: u32) c
     _ = dwReserved1;
     _ = dwPriority;
     if (trace.enable_tracing) trace.print("DSOUND: Play\n", .{});
-    const now = runtime.monoNanoTimestamp();
     const looping = (dwFlags & 1) != 0; // DSBPLAY_LOOPING
     dsound_mutex.lock();
     if (findBufferLocked(this)) |buf| {
+        // Replay from the start only when the buffer is not already playing
+        // and is parked at (or past) the end: a Play on a playing buffer or
+        // a resume after Stop continues from the current position, as
+        // DirectSound does. Banking first also keeps the fractional
+        // remainder Stop left behind.
+        if (buf.playing) {
+            _ = advancePlayCursor(buf, runtime.monoNanoTimestamp());
+        } else if (buf.size > 0 and buf.play_cursor >= buf.size) {
+            buf.play_cursor = 0;
+            buf.play_remainder = 0;
+        }
         buf.playing = true;
         buf.looping = looping;
-        buf.play_start_ns = now;
+        buf.play_start_ns = runtime.monoNanoTimestamp();
     }
     dsound_mutex.unlock();
     if (snapshotBuffer(this)) |buf| {
@@ -576,52 +604,104 @@ fn dsbuffer_Play(this: usize, dwReserved1: u32, dwPriority: u32, dwFlags: u32) c
 fn dsbuffer_Stop(this: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: Stop\n", .{});
     dsound_mutex.lock();
-    if (findBufferLocked(this)) |buf| buf.playing = false;
+    if (findBufferLocked(this)) |buf| {
+        // Bank the position so a later Play resumes where playback stopped
+        // instead of restarting from the position at the last poll, and so
+        // a non-looping buffer that ran out stays stopped at the end.
+        _ = advancePlayCursor(buf, runtime.monoNanoTimestamp());
+        buf.playing = false;
+    }
     dsound_mutex.unlock();
     return 0;
 }
 
-fn getPlayCursorFor(buf: *SoundBufferState) u32 {
+/// Advance `buf`'s banked cursor to `now`, returning the new cursor.
+/// Caller holds `dsound_mutex`. The sub-byte remainder of
+/// elapsed*rate is kept in `play_remainder` and re-anchored in
+/// `play_start_ns`, so repeated polls accumulate fractions instead of
+/// discarding them. A looping buffer wraps modulo `size`; a non-looping
+/// buffer clamps at the end (cursor == size) and stops, where the old
+/// unconditional % size wrapped it to 0 and reported it still playing —
+/// a guest polling GetCurrentPosition to detect the end of a one-shot
+/// sound waited forever.
+fn advancePlayCursor(buf: *SoundBufferState, now: i128) u32 {
     if (!buf.playing or buf.bytes_per_sec == 0 or buf.size == 0) return buf.play_cursor;
-    // Elapsed playback time on the monotonic clock; pairs with play_start_ns.
-    const now: i128 = runtime.monoNanoTimestamp();
+    if (buf.play_cursor >= buf.size and !buf.looping) {
+        buf.playing = false;
+        return buf.play_cursor;
+    }
     const elapsed = now - buf.play_start_ns;
     if (elapsed <= 0) return buf.play_cursor;
-    const elapsed_u: u128 = @intCast(elapsed);
-    const bytes: u128 = (elapsed_u * buf.bytes_per_sec) / 1_000_000_000;
-    buf.play_cursor = @intCast(bytes % buf.size);
+    const total_ns_bytes: u128 = @as(u128, @intCast(elapsed)) * buf.bytes_per_sec + buf.play_remainder;
+    const bytes: u128 = total_ns_bytes / std.time.ns_per_s;
+    buf.play_cursor = @intCast(@as(u128, buf.play_cursor) + bytes);
+    buf.play_remainder = @intCast(total_ns_bytes % std.time.ns_per_s);
+    buf.play_start_ns = now;
+    if (buf.looping) {
+        buf.play_cursor %= buf.size;
+    } else if (buf.play_cursor >= buf.size) {
+        buf.play_cursor = buf.size;
+        buf.playing = false;
+    }
     return buf.play_cursor;
 }
 
-fn getWriteCursorFor(buf: *SoundBufferState) u32 {
-    const play = getPlayCursorFor(buf);
+fn writeCursorForPlay(play: u32, buf: *const SoundBufferState) u32 {
     const lead = @as(u32, buf.block_align) * 256;
-    return if (buf.size > 0) (play + lead) % buf.size else 0;
+    // A non-looping buffer parked at the end has no past-the-end write
+    // cursor inside the buffer; report the last byte.
+    if (buf.size == 0) return 0;
+    if (!buf.looping and play >= buf.size) return buf.size - 1;
+    return (play + lead) % buf.size;
 }
 
 fn dsbuffer_GetCurrentPosition(this: usize, pdwCurrentPlayCursor: usize, pdwCurrentWriteCursor: usize) callconv(w32cc.WINAPI) i32 {
-    var buf = snapshotBuffer(this) orelse return 0;
-    const play = getPlayCursorFor(&buf);
-    // Persist the advanced cursor so later calls stay monotonic.
+    // One lock, one advance: advancing a snapshot and persisting only its
+    // cursor (the old form) re-anchored nothing, so the next poll recomputed
+    // the same elapsed from the original start and dropped every fraction.
     dsound_mutex.lock();
-    if (findBufferLocked(this)) |live| live.play_cursor = play;
+    const live = findBufferLocked(this) orelse {
+        dsound_mutex.unlock();
+        return 0;
+    };
+    const play = advancePlayCursor(live, runtime.monoNanoTimestamp());
+    const write = writeCursorForPlay(play, live);
     dsound_mutex.unlock();
     if (pdwCurrentPlayCursor != 0) @as(*align(1) u32, @ptrFromInt(pdwCurrentPlayCursor)).* = play;
-    if (pdwCurrentWriteCursor != 0) @as(*align(1) u32, @ptrFromInt(pdwCurrentWriteCursor)).* = getWriteCursorFor(&buf);
+    if (pdwCurrentWriteCursor != 0) @as(*align(1) u32, @ptrFromInt(pdwCurrentWriteCursor)).* = write;
     return 0;
 }
 
 fn dsbuffer_GetStatus(this: usize, pdwStatus: usize) callconv(w32cc.WINAPI) i32 {
     if (pdwStatus != 0) {
-        const buf = snapshotBuffer(this) orelse return 0;
-        @as(*u32, @ptrFromInt(pdwStatus)).* = if (buf.playing) w32.DSBSTATUS_PLAYING | w32.DSBSTATUS_LOOPING else 0;
+        dsound_mutex.lock();
+        const live = findBufferLocked(this) orelse {
+            dsound_mutex.unlock();
+            return 0;
+        };
+        // Bank first: a non-looping buffer whose time ran out reads stopped
+        // (and without the LOOPING bit it never carried), not playing.
+        _ = advancePlayCursor(live, runtime.monoNanoTimestamp());
+        const status: u32 = blk: {
+            if (!live.playing) break :blk 0;
+            break :blk w32.DSBSTATUS_PLAYING | (if (live.looping) @as(u32, w32.DSBSTATUS_LOOPING) else 0);
+        };
+        dsound_mutex.unlock();
+        @as(*align(1) u32, @ptrFromInt(pdwStatus)).* = status;
     }
     return 0;
 }
 
 fn dsbuffer_SetCurrentPosition(this: usize, dwNewPosition: u32) callconv(w32cc.WINAPI) i32 {
     dsound_mutex.lock();
-    if (findBufferLocked(this)) |buf| buf.play_cursor = if (buf.size > 0) dwNewPosition % buf.size else 0;
+    if (findBufferLocked(this)) |buf| {
+        buf.play_cursor = if (buf.size > 0) dwNewPosition % buf.size else 0;
+        // Re-anchor: a stale start from the old position would jump the
+        // cursor by the elapsed time since the previous Play on the next
+        // poll; the fraction belongs to the old position too.
+        buf.play_remainder = 0;
+        buf.play_start_ns = runtime.monoNanoTimestamp();
+    }
     dsound_mutex.unlock();
     return 0;
 }
@@ -795,4 +875,30 @@ test "applyVolumeAndPan rounds scaled samples instead of truncating toward zero"
     const samples2: []align(2) i16 = std.mem.bytesAsSlice(i16, @as([*]align(2) u8, @ptrCast(&dst2[0]))[0..dst2.len]);
     try testing.expectEqual(@as(i16, 2), samples2[0]);
     try testing.expectEqual(@as(i16, -2), samples2[1]);
+}
+
+test "play cursor: non-looping stops at the end, looping wraps, fractions accumulate" {
+    const testing = std.testing;
+    const base: i128 = 1_000_000_000;
+    // One-shot 1000-byte buffer at 1000 B/s: 1.5 s in, the old `% size`
+    // reported cursor 500 and still playing; the end must read 1000/stopped.
+    var one_shot = SoundBufferState{ .playing = true, .play_start_ns = base, .size = 1000, .bytes_per_sec = 1000 };
+    try testing.expectEqual(@as(u32, 1000), advancePlayCursor(&one_shot, base + 1_500_000_000));
+    try testing.expectEqual(@as(u32, 1000), one_shot.play_cursor);
+    try testing.expect(!one_shot.playing);
+    // Same instant looping wraps to 500 and keeps playing.
+    var looping_buf = SoundBufferState{ .playing = true, .looping = true, .play_start_ns = base, .size = 1000, .bytes_per_sec = 1000 };
+    try testing.expectEqual(@as(u32, 500), advancePlayCursor(&looping_buf, base + 1_500_000_000));
+    try testing.expect(looping_buf.playing);
+    // Sub-byte rate: 80 B/s polled every 1 ms is 0.08 B/poll. Banking the
+    // remainder makes 13 polls of 1 ms land the exact byte (1.04 B), where
+    // discarding the fraction each poll froze the cursor at 0 forever.
+    var slow = SoundBufferState{ .playing = true, .looping = true, .play_start_ns = base, .size = 1 << 20, .bytes_per_sec = 80 };
+    var now = base;
+    for (0..13) |_| {
+        now += std.time.ns_per_ms;
+        _ = advancePlayCursor(&slow, now);
+    }
+    try testing.expectEqual(@as(u32, 1), slow.play_cursor);
+    try testing.expect(slow.play_remainder > 0);
 }
