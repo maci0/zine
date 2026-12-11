@@ -946,9 +946,12 @@ fn embeddedWebAssets(b: *std.Build) !*std.Build.Step.Options {
         }
 
         // The document is served under its own name: its URL cannot carry a
-        // digest, because it is what names the assets that can.
+        // digest, because it is what names the assets that can. The option
+        // name swaps '.' for '_' ("index_html") because Zig option fields
+        // are identifiers; the plain `asset.path` option above already
+        // carries the same bytes under "index.html".
         if (std.mem.eql(u8, asset.path, "index.html")) {
-            options.addOption([]const u8, web_asset_list.document_option, content);
+            options.addOption([]const u8, "index_html", content);
         }
     }
     return options;

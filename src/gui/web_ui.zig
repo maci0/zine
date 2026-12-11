@@ -7,6 +7,7 @@ const runtime = @import("../runtime.zig");
 const platform = @import("../platform.zig");
 const path_utils = @import("../path_utils.zig");
 const renderer = @import("renderer.zig");
+const json_escape = @import("../json_escape.zig");
 const log = @import("../log.zig");
 const builtin = @import("builtin");
 
@@ -380,7 +381,7 @@ const max_error_message_len = 256;
 /// null when `buf` cannot hold the escaped form.
 fn errorFrame(msg: []const u8, buf: []u8) ?[]const u8 {
     var escaped: [max_error_message_len]u8 = undefined;
-    const esc_len = renderer.jsonEscape(msg, &escaped);
+    const esc_len = json_escape.jsonEscape(msg, &escaped);
     return std.mem.print(buf, "{{\"type\":\"error\",\"message\":\"{s}\"}}", .{escaped[0..esc_len]}) catch null;
 }
 

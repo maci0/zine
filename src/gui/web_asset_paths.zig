@@ -82,8 +82,3 @@ pub const assets = [_]Asset{
     .{ .path = "assets/og.png", .precompress = false, .digested_url = true },
     .{ .path = "index.html", .precompress = true, .digested_url = false },
 };
-
-/// The document the server serves: the build's, with every digested asset it
-/// names rewritten to its content-addressed URL. It has no digested URL of its
-/// own, so it is served under this name rather than under `path`.
-pub const document_option = "index_html";
