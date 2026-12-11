@@ -609,7 +609,7 @@ pub fn DeviceIoControl(hDevice: usize, dwIoControlCode: u32, lpInBuffer: usize, 
         if (lpOutBuffer != 0 and nOutBufferSize > 0) {
             @memset(@as([*]u8, @ptrFromInt(lpOutBuffer))[0..nOutBufferSize], 0);
         }
-        return 1; // TRUE = success
+        return 1;
     }
 
     // Generic stub: return FALSE
@@ -755,7 +755,7 @@ pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
     } else {
         host_io.closeFile(file);
     }
-    return 1; // TRUE
+    return 1;
 }
 
 /// Moves the file pointer of the specified file.
@@ -804,7 +804,7 @@ pub fn ReadFile(hFile: usize, lpBuffer: [*]u8, nNumberOfBytesToRead: u32, lpNumb
     if (lpNumberOfBytesRead) |p| p.* = @intCast(bytes_read);
 
     if (trace.enable_tracing) trace.print("KERNEL32: ReadFile -> {d}\n", .{bytes_read});
-    return 1; // TRUE
+    return 1;
 }
 
 /// Retrieves a handle for the specified standard device (standard input, standard output, or standard error).
@@ -942,21 +942,21 @@ fn moveResult(outcome: @import("../posix_fs.zig").MoveOutcome) i32 {
     };
 }
 
+/// Narrow both wide paths, then move via the shared A path.
+fn moveFileWide(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize, replace: bool) i32 {
+    var old_buf: [1024]u8 = undefined;
+    const old_name = ansi.narrowWide(trace.c_span_w(lpExistingFileName_ptr), &old_buf);
+    var new_buf: [1024]u8 = undefined;
+    const new_name = ansi.narrowWide(trace.c_span_w(lpNewFileName_ptr), &new_buf);
+    const posix_fs = @import("../posix_fs.zig");
+    return moveResult(posix_fs.moveFileWin32(old_name, new_name, replace));
+}
+
 /// Wide-char variant of MoveFileA (narrowed per the codebase W->A convention).
 pub fn MoveFileW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (lpExistingFileName_ptr == 0 or lpNewFileName_ptr == 0) return 0;
-    const wstr = trace.c_span_w(lpExistingFileName_ptr);
-    var old_buf: [1024]u8 = undefined;
-    const old_name = ansi.narrowWide(wstr, &old_buf);
-
-    const wstr_new = trace.c_span_w(lpNewFileName_ptr);
-    var new_buf: [1024]u8 = undefined;
-    const new_name = ansi.narrowWide(wstr_new, &new_buf);
-
-    if (trace.enable_tracing) trace.print("KERNEL32: MoveFileW(len={d} -> len={d})\n", .{ old_name.len, new_name.len });
-
-    const posix_fs = @import("../posix_fs.zig");
-    return moveResult(posix_fs.moveFileWin32(old_name, new_name, false));
+    if (trace.enable_tracing) trace.print("KERNEL32: MoveFileW\n", .{});
+    return moveFileWide(lpExistingFileName_ptr, lpNewFileName_ptr, false);
 }
 
 /// MoveFileExA/W: like MoveFile, but MOVEFILE_REPLACE_EXISTING (0x1) opts in
@@ -975,18 +975,8 @@ pub fn MoveFileExA(lpExistingFileName: usize, lpNewFileName: usize, dwFlags: u32
 
 pub fn MoveFileExW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     if (lpExistingFileName_ptr == 0 or lpNewFileName_ptr == 0) return 0;
-    const wstr = trace.c_span_w(lpExistingFileName_ptr);
-    var old_buf: [1024]u8 = undefined;
-    const old_name = ansi.narrowWide(wstr, &old_buf);
-
-    const wstr_new = trace.c_span_w(lpNewFileName_ptr);
-    var new_buf: [1024]u8 = undefined;
-    const new_name = ansi.narrowWide(wstr_new, &new_buf);
-
-    if (trace.enable_tracing) trace.print("KERNEL32: MoveFileExW(len={d} -> len={d}, flags={x})\n", .{ old_name.len, new_name.len, dwFlags });
-
-    const posix_fs = @import("../posix_fs.zig");
-    return moveResult(posix_fs.moveFileWin32(old_name, new_name, (dwFlags & MOVEFILE_REPLACE_EXISTING) != 0));
+    if (trace.enable_tracing) trace.print("KERNEL32: MoveFileExW(flags={x})\n", .{dwFlags});
+    return moveFileWide(lpExistingFileName_ptr, lpNewFileName_ptr, (dwFlags & MOVEFILE_REPLACE_EXISTING) != 0);
 }
 
 /// Deletes an existing file.
@@ -1018,7 +1008,7 @@ fn deleteFileWin32(name: []const u8) i32 {
         const folded_len = path_utils.foldFilenameInPlace(&fixed_path, len);
         if (!host_io.deleteFilePosix(fixed_path[0..folded_len])) return 0;
     }
-    return 1; // TRUE
+    return 1;
 }
 
 /// Sets the physical file size for the specified file to the current position of the file pointer.
@@ -1040,7 +1030,7 @@ pub fn SetEndOfFile(hFile: usize) callconv(w32cc.WINAPI) i32 {
         kernel32_error.SetLastError(ERROR_WRITE_FAULT);
         return 0;
     };
-    return 1; // TRUE
+    return 1;
 }
 
 /// Searches for a specified file in a specified path.
@@ -1842,7 +1832,7 @@ pub fn FindClose(hFindFile: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: FindClose({x})\n", .{hFindFile});
     if (getFindHandle(hFindFile)) |state| {
         state.close();
-        return 1; // TRUE
+        return 1;
     }
     // A handle that names no search is an error, as it is for CloseHandle in
     // this file. Reporting TRUE hid a double close and a stale handle behind
@@ -1996,7 +1986,7 @@ pub fn GetDiskFreeSpaceA(
     if (lpBytesPerSector != 0) @as(*u32, @ptrFromInt(trace.addr(lpBytesPerSector))).* = 512;
     if (lpNumberOfFreeClusters != 0) @as(*u32, @ptrFromInt(trace.addr(lpNumberOfFreeClusters))).* = 1024 * 1024;
     if (lpTotalNumberOfClusters != 0) @as(*u32, @ptrFromInt(trace.addr(lpTotalNumberOfClusters))).* = 2 * 1024 * 1024;
-    return 1; // TRUE = success
+    return 1;
 }
 
 /// Retrieves the size of the specified file.
@@ -2010,7 +2000,7 @@ pub fn GetFileSizeEx(hFile: usize, lpFileSize: usize) callconv(w32cc.WINAPI) i32
     if (host_io.statFile(file)) |stat_result| {
         // LARGE_INTEGER: 64-bit signed int
         @as(*i64, @ptrFromInt(trace.addr(lpFileSize))).* = @intCast(stat_result.size);
-        return 1; // TRUE
+        return 1;
     }
     return 0; // FALSE
 }
@@ -2032,7 +2022,7 @@ pub fn SetFilePointerEx(hFile: usize, liDistanceToMove_lo: u32, liDistanceToMove
     if (lpNewFilePointer != 0) {
         @as(*i64, @ptrFromInt(lpNewFilePointer)).* = seek_res;
     }
-    return 1; // TRUE
+    return 1;
 }
 
 /// Searches a directory for a file or subdirectory with a name that matches a specific name and additional attributes (wide-string version).
@@ -2061,7 +2051,7 @@ pub fn stub_SetFileAttributesA(lpFileName_ptr: usize, dwFileAttributes: u32) cal
             trace.print("KERNEL32: SetFileAttributesA('{s}', {x})\n", .{ trace.c_span(lpFileName_ptr), dwFileAttributes });
         }
     }
-    return 1; // TRUE = success (no-op)
+    return 1;
 }
 
 /// Flushes the buffers of a specified file and causes all buffered data to be written to a file.
@@ -2099,7 +2089,7 @@ pub fn FlushFileBuffers(hFile: usize) callconv(w32cc.WINAPI) i32 {
             };
         }
     }
-    return 1; // TRUE
+    return 1;
 }
 
 /// Retrieves the date and time that a file was created, last accessed, and last modified.
@@ -2135,7 +2125,7 @@ pub fn GetFileTime(hFile: usize, lpCreationTime: usize, lpLastAccessTime: usize,
         const ft = @as(*w32.FILETIME, @ptrFromInt(lpLastWriteTime));
         ft.* = if (st) |s| fileTimeFromNs(s.mtime.nanoseconds) else now_ft;
     }
-    return 1; // TRUE
+    return 1;
 }
 
 /// Convert a guest FILETIME instant to host Unix nanoseconds. Inverse of
@@ -2391,14 +2381,14 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
         _ = host_io.deleteFilePosix(dst_buf);
         return copyFailed(src_buf, dst_buf, "write", null, null);
     }
-    return 1; // TRUE
+    return 1;
 }
 
 /// Sets the handle for the specified standard device.
 /// Implementation status: Stub
 pub fn stub_SetStdHandle(nStdHandle: u32, hHandle: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: SetStdHandle({d}, {x})\n", .{ nStdHandle, hHandle });
-    return 1; // TRUE
+    return 1;
 }
 
 /// Sets the number of handles that a process can use.

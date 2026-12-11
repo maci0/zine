@@ -146,9 +146,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
     const pfx = getPrefix(insn);
 
     switch (insn.opcode) {
-        // =============================================================
         // Data Movement (0F 10-17, 28-2F)
-        // =============================================================
 
         0x0F10 => switch (pfx) { // MOVUPS/MOVUPD/MOVSS/MOVSD
             .none, .p66 => { // MOVUPS / MOVUPD
@@ -349,9 +347,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             cpu.flags.fromEflags(ef);
         },
 
-        // =============================================================
         // Arithmetic & Logic (0F 50-5F)
-        // =============================================================
 
         0x0F50 => { // MOVMSKPS/MOVMSKPD
             const dst = getRegIdx(insn, 0);
@@ -383,9 +379,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
         0x0F5E => execBinFloat(cpu, insn, pfx, .div),
         0x0F5F => execBinFloat(cpu, insn, pfx, .max),
 
-        // =============================================================
         // Integer SIMD (0F 60-6F, 70-7F, D0-FF)
-        // =============================================================
 
         0x0F60 => execPunpckl(cpu, insn, pfx, 1), // PUNPCKLBW
         0x0F61 => execPunpckl(cpu, insn, pfx, 2), // PUNPCKLWD
