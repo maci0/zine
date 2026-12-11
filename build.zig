@@ -24,18 +24,43 @@ const fltk_missing_message = "FLTK 1.3 headers not found under " ++ usr_include 
     "Install the system FLTK 1.3 packages: libfltk1.3-dev libx11-dev libxext-dev libxft-dev " ++
     "libfontconfig1-dev libxinerama-dev libxcursor-dev libxrender-dev libxfixes-dev";
 
-/// The first layout whose FL/Fl.H exists. /usr/include, which holds both
-/// candidates, is a configure dependency, so installing the headers
+/// The first layout whose FL/Fl.H exists AND whose Enumerations.H declares
+/// the 1.3 series (FL_MAJOR_VERSION 1 / FL_MINOR_VERSION 3). /usr/include, which
+/// holds both candidates, is a configure dependency, so installing the headers
 /// invalidates a cached configuration that found none. A missing directory
-/// cannot be one: the configure phase fails on it.
+/// cannot be one: the configure phase fails on it. Without the series check a
+/// host carrying only FLTK 1.4 in /usr/include links 1.4 while the missing
+/// message, the -Dfltk SBOM fallback and every doc claim 1.3.
 fn findFltk(b: *std.Build) ?FltkLayout {
     b.dependOnDirectoryMetadata(b.graph.cwdRelativePath(usr_include));
     for (fltk_layouts) |layout| {
         const header = b.pathJoin(&.{ layout.include_dir, "FL", "Fl.H" });
         std.Io.Dir.accessAbsolute(b.graph.io, header, .{}) catch continue;
+        if (!isFltk13(b, layout)) continue;
         return layout;
     }
     return null;
+}
+
+/// Whether the layout's Enumerations.H declares the 1.3 series. A layout
+/// whose version does not parse counts as not-1.3: fltkVersion below then
+/// stays the sole reporter for the selected layout, and findFltk's caller
+/// fails configure on the missing-headers message instead of linking a
+/// library no version check ever saw.
+fn isFltk13(b: *std.Build, layout: FltkLayout) bool {
+    const header_path = b.pathJoin(&.{ layout.include_dir, "FL", "Enumerations.H" });
+    b.dependOnFileContents(b.graph.cwdRelativePath(header_path));
+    const file = std.Io.Dir.openFileAbsolute(b.graph.io, header_path, .{}) catch return false;
+    defer file.close(b.graph.io);
+    var buf: [4096]u8 = undefined;
+    var reader = file.reader(b.graph.io, &buf);
+    const source = reader.interface.allocRemaining(b.allocator, .limited(64 << 10)) catch return false;
+    defer b.allocator.free(source);
+    const major = headerDefineValue(source, "FL_MAJOR_VERSION") orelse return false;
+    const minor = headerDefineValue(source, "FL_MINOR_VERSION") orelse return false;
+    const patch = headerDefineValue(source, "FL_PATCH_VERSION") orelse return false;
+    _ = patch;
+    return major == 1 and minor == 3;
 }
 
 /// The exact FLTK version the found headers declare, as "major.minor.patch",
