@@ -136,7 +136,15 @@ jobs:
       # (or `version=`) line, the one place it is written, so the key
       # cannot keep naming the old .deb after a bump. Each read requires
       # exactly one matching line: a second matching line anywhere in
-      # this file would otherwise be taken as the pinned version.
+      # this file would otherwise be taken as the pinned version. The
+      # SHA-512 pins decide the cache contents too (a corrected hash for
+      # the same version must miss, or the cached archive under the old
+      # hash is restored and re-verified against the new one every run
+      # and never re-saved), so they are folded into the key from the
+      # `sha512=`/`shellcheck_sha512=` lines the install steps verify
+      # against, read the same exactly-one-match way. The binutils hashes
+      # ride in one printf line, so they are folded in over the whole
+      # install block instead: any edit there changes the key.
       - id: apt-debs-version
         shell: bash
         run: |
@@ -155,12 +163,32 @@ jobs:
             echo "fltk=$(read_one version 'libfltk1.3-dev')"
             echo "shellcheck=$(read_one shellcheck_version shellcheck)"
             echo "binutils=$(read_one binutils_version binutils)"
+            echo "fltk_sha512=$(read_one sha512 'libfltk1.3-dev archive')"
+            echo "shellcheck_sha512=$(read_one shellcheck_sha512 shellcheck)"
           } >> "$GITHUB_OUTPUT"
+          # The full key, assembled here once so the guard step below
+          # compares against the key the cache step actually uses.
+          # shellcheck disable=SC2016  # the $ in the sed range below is literal text in the workflow line being matched, not an expansion here
+          binutils_block=$(sed -n '/^ *shellcheck_version=/,/^ *sudo apt-get install -y --no-install-recommends ".apt-debs\/\$shellcheck_deb"/p' .github/workflows/ci.yml | sha256sum | awk '{print $1}')
+          echo "key=apt-debs-${RUNNER_OS}-libfltk1.3-dev_$(read_one version 'libfltk1.3-dev')-$(read_one sha512 'libfltk1.3-dev archive')-shellcheck_$(read_one shellcheck_version shellcheck)-$(read_one shellcheck_sha512 shellcheck)-binutils_$(read_one binutils_version binutils)-$binutils_block" >> "$GITHUB_OUTPUT"
       - id: apt-debs-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .apt-debs
-          key: apt-debs-${{ runner.os }}-libfltk1.3-dev_${{ steps.apt-debs-version.outputs.fltk }}-shellcheck_${{ steps.apt-debs-version.outputs.shellcheck }}-binutils_${{ steps.apt-debs-version.outputs.binutils }}
+          key: apt-debs-${{ runner.os }}-libfltk1.3-dev_${{ steps.apt-debs-version.outputs.fltk }}-${{ steps.apt-debs-version.outputs.fltk_sha512 }}-shellcheck_${{ steps.apt-debs-version.outputs.shellcheck }}-${{ steps.apt-debs-version.outputs.shellcheck_sha512 }}-binutils_${{ steps.apt-debs-version.outputs.binutils }}-${{ steps.apt-debs-version.outputs.binutils_block }}
+      # Fail fast when a hash-only bump leaves the new key with an older
+      # prefix entry: actions/cache cannot overwrite an existing key, so
+      # an exact miss here would download the pinned .debs, fail to save
+      # them, and report a miss on every run from then on. An exact hit
+      # or a true first miss both pass; a prefix restore under a key no
+      # run can save is the stuck state, named here instead of looking
+      # like an ordinary cache miss forever.
+      - name: Apt-debs cache can be saved
+        if: steps.apt-debs-cache.outputs.cache-hit != 'true' && steps.apt-debs-cache.outputs.cache-matched-key != '' && steps.apt-debs-cache.outputs.cache-matched-key != steps.apt-debs-version.outputs.key
+        run: |
+          set -euo pipefail
+          echo "apt-debs cache: restored '${{ steps.apt-debs-cache.outputs.cache-matched-key }}' under a new key, but actions/cache cannot save the new key over it; every run from here re-downloads the pinned .debs. Bump a pinned version (not only its SHA-512) or delete the stale cache entry." >&2
+          exit 1
       # Same reporting as the build cache: a miss here is the install
       # steps' apt downloads, and the log should say which happened. The
       # outcome also lands in the step summary, so a run page shows a

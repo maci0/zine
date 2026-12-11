@@ -150,32 +150,44 @@ fi
 # that answers nothing for these packages, and a host whose dpkg database
 # is absent. A host without either reports none and fails here by name
 # rather than as a step traceback.
-pinned_shellcheck=$(sed -n 's/^ *shellcheck_version=\([0-9][^ ]*\).*/\1/p' .github/workflows/ci.yml | head -n 1)
-pinned_binutils=$(sed -n 's/^ *binutils_version=\([0-9][^ ]*\).*/\1/p' .github/workflows/ci.yml | head -n 1)
-if [[ -z "$pinned_shellcheck" || -z "$pinned_binutils" ]]; then
-    printf 'cannot read the pinned shellcheck/binutils versions from .github/workflows/ci.yml\n' >&2
+pinned_shellcheck=$(sed -n 's/^ *shellcheck_version=\([0-9][^ ]*\).*/\1/p' .github/workflows/ci.yml)
+pinned_binutils=$(sed -n 's/^ *binutils_version=\([0-9][^ ]*\).*/\1/p' .github/workflows/ci.yml)
+# Both reads must yield exactly one line: a second matching line would
+# otherwise be taken silently (head) or compared as one multi-line value
+# and refused under a wrong-version message instead of naming the
+# duplicate pin line CI's own cache-key read already refuses on.
+if [[ -z "$pinned_shellcheck" || $(printf '%s\n' "$pinned_shellcheck" | grep -c .) -ne 1 ]]; then
+    printf 'expected exactly one pinned shellcheck_version= line in .github/workflows/ci.yml, found: %s\n' "${pinned_shellcheck:-none}" >&2
+    exit 1
+fi
+if [[ -z "$pinned_binutils" || $(printf '%s\n' "$pinned_binutils" | grep -c .) -ne 1 ]]; then
+    printf 'expected exactly one pinned binutils_version= line in .github/workflows/ci.yml, found: %s\n' "${pinned_binutils:-none}" >&2
     exit 1
 fi
 have_shellcheck=""
 have_binutils=""
+# `dpkg-query` is a required tool above, so it is present here; what varies
+# is whether it answers for these packages. Fall back to each tool's own
+# version line only when dpkg-query answers nothing for that package (a
+# host with no dpkg database, or a tool installed outside dpkg): an empty
+# answer is not a version mismatch, and the Debian branch below would
+# otherwise refuse a correct upstream install with "none". A non-empty
+# answer that differs from the pin is still a hard refusal.
 if command -v dpkg-query >/dev/null 2>&1; then
     have_shellcheck=$(dpkg-query -W -f='${Version}' shellcheck 2>/dev/null || true)
     have_binutils=$(dpkg-query -W -f='${Version}' binutils 2>/dev/null || true)
+fi
+if [[ -n "$have_shellcheck" ]]; then
     if [[ "$have_shellcheck" != "$pinned_shellcheck" ]]; then
-        printf 'shellcheck %s is installed, this project checks scripts with exactly %s (see .github/workflows/ci.yml)\n' "${have_shellcheck:-none}" "$pinned_shellcheck" >&2
+        printf 'shellcheck %s is installed, this project checks scripts with exactly %s (see .github/workflows/ci.yml)\n' "$have_shellcheck" "$pinned_shellcheck" >&2
         printf 'install it with: sudo apt-get install -y shellcheck=%s\n' "$pinned_shellcheck" >&2
         exit 1
     fi
-    if [[ "$have_binutils" != "$pinned_binutils" ]]; then
-        printf 'binutils (readelf) %s is installed, this project checks executables with exactly %s (see .github/workflows/ci.yml)\n' "${have_binutils:-none}" "$pinned_binutils" >&2
-        printf 'install it with: sudo apt-get install -y binutils=%s\n' "$pinned_binutils" >&2
-        exit 1
-    fi
 else
-    # Non-Debian hosts (Arch, Fedora, Alpine, ...): no dpkg to ask, so fall
-    # back to the tools' own version lines. Strip the Debian patch revision
-    # (0.9.0-1 -> 0.9.0, 2.42-4ubuntu2.10 -> 2.42) before comparing, since
-    # only the upstream release is observable without dpkg.
+    # No dpkg answer (non-Debian hosts: Arch, Fedora, Alpine, ...): fall
+    # back to the tool's own version line. Strip the Debian patch revision
+    # (0.9.0-1 -> 0.9.0) before comparing, since only the upstream release
+    # is observable without dpkg.
     tool_shellcheck=$(shellcheck --version 2>/dev/null | sed -n 's/^version: //p' | head -n 1)
     pinned_shellcheck_upstream=${pinned_shellcheck%%-*}
     if [[ "$tool_shellcheck" != "$pinned_shellcheck_upstream" ]]; then
@@ -183,6 +195,18 @@ else
         printf 'install shellcheck %s from https://github.com/koalaman/shellcheck/releases\n' "$pinned_shellcheck_upstream" >&2
         exit 1
     fi
+fi
+if [[ -n "$have_binutils" ]]; then
+    if [[ "$have_binutils" != "$pinned_binutils" ]]; then
+        printf 'binutils (readelf) %s is installed, this project checks executables with exactly %s (see .github/workflows/ci.yml)\n' "$have_binutils" "$pinned_binutils" >&2
+        printf 'install it with: sudo apt-get install -y binutils=%s\n' "$pinned_binutils" >&2
+        exit 1
+    fi
+else
+    # No dpkg answer (non-Debian hosts: Arch, Fedora, Alpine, ...): fall
+    # back to the tool's own version line. Strip the Debian patch revision
+    # (2.42-4ubuntu2.10 -> 2.42) before comparing, since only the upstream
+    # release is observable without dpkg.
     tool_binutils=$(readelf --version 2>/dev/null | sed -n 's/.*(\(GNU Binutils.*\)) \([0-9][0-9.]*\).*/\2/p' | head -n 1)
     pinned_binutils_upstream=${pinned_binutils%%-*}
     if [[ "$tool_binutils" != "$pinned_binutils_upstream" ]]; then
