@@ -70,7 +70,7 @@ pub const TimerEntry = struct {
 };
 
 pub var timers: [16]TimerEntry = @as([16]TimerEntry, @splat(.{ .hwnd = 0, .id = 0, .elapse_ms = 0, .callback = 0, .last_fire = 0, .active = false }));
-var timers_mutex: runtime.Mutex = .{};
+pub var timers_mutex: runtime.Mutex = .{};
 /// `ensureTimerThread` is a lazy thread spawn. Only the guest thread calls
 /// SetTimer today, but the flag gates a one-shot `std.Thread.spawn`, so a
 /// second caller would spawn a duplicate dispatcher and both would post
@@ -110,6 +110,53 @@ fn ensureTimerThread() void {
     thread.detach();
 }
 
+/// One claimed (or peeked) timer expiry: the identity a WM_TIMER carries.
+pub const DueTimer = struct { hwnd: usize, id: usize };
+
+/// Advance `t` past every whole period elapsed by `now`; true when due.
+/// Caller holds timers_mutex. Advance by whole periods from the scheduled
+/// fire time, not to `now`: a dispatcher delayed by host load (or a virtual
+/// clock step) would otherwise permanently shift every later firing by the
+/// delay -- repeating fixed 10ms-from-now blocks drift the schedule instead
+/// of recomputing per occurrence.
+fn advanceDue(t: *TimerEntry, now: i64) bool {
+    if (!t.active) return false;
+    const elapse: i64 = @intCast(t.elapse_ms);
+    const elapsed = now - t.last_fire;
+    if (elapsed < elapse) return false;
+    const periods: i64 = @divFloor(elapsed, elapse);
+    t.last_fire += periods * elapse;
+    return true;
+}
+
+/// First timer due at `now`, without claiming it (PeekMessageA PM_NOREMOVE).
+/// Claims under timers_mutex exactly like the dispatcher thread, so a peek
+/// never reports an occurrence another producer is concurrently claiming.
+pub fn peekDueTimer(now: i64) ?DueTimer {
+    timers_mutex.lock();
+    defer timers_mutex.unlock();
+    for (&timers) |*t| {
+        if (!t.active) continue;
+        const elapsed = now - t.last_fire;
+        if (elapsed >= @as(i64, t.elapse_ms)) return .{ .hwnd = t.hwnd, .id = t.id };
+    }
+    return null;
+}
+
+/// Claim the first timer due at `now`: advance it past the elapsed periods
+/// and return its identity. One occurrence, one claim -- the dispatcher
+/// thread and the message pump share this lock, so the same elapsed period
+/// cannot be delivered by both (each used to read last_fire unlocked /
+/// advance independently and post a second WM_TIMER for one period).
+pub fn claimDueTimer(now: i64) ?DueTimer {
+    timers_mutex.lock();
+    defer timers_mutex.unlock();
+    for (&timers) |*t| {
+        if (advanceDue(t, now)) return .{ .hwnd = t.hwnd, .id = t.id };
+    }
+    return null;
+}
+
 fn timerThread() void {
     while (true) {
         const now = safeMilliTs();
@@ -122,17 +169,7 @@ fn timerThread() void {
         var due_count: usize = 0;
         timers_mutex.lock();
         for (&timers) |*t| {
-            if (!t.active) continue;
-            const elapse: i64 = @intCast(t.elapse_ms);
-            const elapsed = now - t.last_fire;
-            if (elapsed >= elapse) {
-                // Advance by whole periods from the scheduled fire time, not
-                // to `now`: a dispatcher delayed by host load (or a virtual
-                // clock step) would otherwise permanently shift every later
-                // firing by the delay -- repeating fixed 10ms-from-now blocks
-                // drift the schedule instead of recomputing per occurrence.
-                const periods: i64 = @divFloor(elapsed, elapse);
-                t.last_fire += periods * elapse;
+            if (advanceDue(t, now)) {
                 due_hwnd[due_count] = t.hwnd;
                 due_id[due_count] = t.id;
                 due_count += 1;
