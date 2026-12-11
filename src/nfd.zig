@@ -842,13 +842,24 @@ pub const FoldedIter = struct {
             return cp;
         }
         if (self.byte_pos >= self.text.len) return null;
-        var view = std.unicode.Utf8View.init(self.text[self.byte_pos..]) catch {
+        // Decode only the sequence at byte_pos. Validating the whole
+        // suffix per code point (Utf8View.init) made folding O(n^2);
+        // utf8Decode rejects overlong forms and surrogates, matching
+        // Utf8View on one sequence.
+        const tail = self.text[self.byte_pos..];
+        const seq_len = std.unicode.utf8ByteSequenceLength(tail[0]) catch {
             self.invalid = true;
             return null;
         };
-        var it = view.iterator();
-        const cp = it.nextCodepoint() orelse return null;
-        self.byte_pos += std.unicode.utf8CodepointSequenceLength(cp) catch 1;
+        if (seq_len > tail.len) {
+            self.invalid = true;
+            return null;
+        }
+        const cp = std.unicode.utf8Decode(tail[0..seq_len]) catch {
+            self.invalid = true;
+            return null;
+        };
+        self.byte_pos += seq_len;
         return cp;
     }
 

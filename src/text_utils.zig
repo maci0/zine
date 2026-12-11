@@ -125,16 +125,16 @@ pub fn truncateUtf8(text: []const u8, max: usize) []const u8 {
     while (end > 0 and (text[end] & 0xC0) == 0x80) end -= 1;
     if (std.unicode.Utf8View.init(text[0..end]) catch null == null) {
         // Invalid bytes inside the prefix: keep only the valid head.
-        // `utf8Decode` alone accepts overlong forms (C0 80) and UTF-16
-        // surrogate halves (ED A0 80), so re-validate each accepted
-        // prefix with `Utf8View.init`, which rejects both.
+        // One walk: `utf8Decode` rejects overlong forms, surrogate
+        // halves and out-of-range code points per sequence, so the
+        // valid head is the prefix before the first bad sequence —
+        // no per-sequence re-validation of the whole prefix (O(n^2)).
         var valid_end: usize = 0;
         var i: usize = 0;
         while (i < end) {
             const seq_len = std.unicode.utf8ByteSequenceLength(text[i]) catch break;
             if (i + seq_len > end) break;
             _ = std.unicode.utf8Decode(text[i .. i + seq_len]) catch break;
-            _ = std.unicode.Utf8View.init(text[0 .. i + seq_len]) catch break;
             i += seq_len;
             valid_end = i;
         }
@@ -216,8 +216,17 @@ pub fn eqlIgnoreCase(a: []const u8, b: []const u8) bool {
 }
 
 fn isPureAscii(s: []const u8) bool {
-    for (s) |c| {
-        if (c >= 0x80) return false;
+    // 8 bytes at a time: a plain byte loop is what SWAR/vectorised
+    // `std.ascii.eqlIgnoreCase` then rescans, so the ASCII check must
+    // not itself cost a scalar pass per byte on the table-scan paths
+    // (env vars, window classes) that call these compares per entry.
+    var i: usize = 0;
+    while (i + 8 <= s.len) : (i += 8) {
+        const chunk = std.mem.readInt(u64, s[i..][0..8], .little);
+        if (chunk & 0x8080_8080_8080_8080 != 0) return false;
+    }
+    while (i < s.len) : (i += 1) {
+        if (s[i] >= 0x80) return false;
     }
     return true;
 }
