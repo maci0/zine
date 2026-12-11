@@ -996,7 +996,8 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
         "      \"bom-ref\": \"" ++ zine_ref ++ "\",\n" ++
         "      \"name\": \"zine\",\n" ++
         "      \"version\": \"" ++ package_version ++ "\",\n" ++
-        "      \"purl\": \"" ++ zine_ref ++ "\"\n" ++
+        "      \"purl\": \"" ++ zine_ref ++ "\",\n" ++
+        "      \"licenses\": [ { \"license\": { \"id\": \"MIT\" } } ]\n" ++
         "    }\n" ++
         "  },\n" ++
         "  \"components\": [\n" ++
@@ -1179,6 +1180,8 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         });
         if (a == archs_to_build[0]) {
+            const own_license = b.addInstallFileWithDir(b.path("LICENSE"), .prefix, "share/licenses/zine/LICENSE");
+            b.getInstallStep().dependOn(&own_license.step);
             const toml_license = b.addInstallFileWithDir(toml_dep.path("LICENSE"), .prefix, "share/licenses/zine/zig-toml.LICENSE");
             b.getInstallStep().dependOn(&toml_license.step);
             // VanJS is vendored into the binary (van.min.js); shipping the full

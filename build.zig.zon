@@ -43,6 +43,7 @@
     .paths = .{
         "build.zig",
         "build.zig.zon",
+        "LICENSE",
         "src",
         // build.zig @embedFile()s this to re-check the SBOM websocket-client
         // pin; without it a package build (zig fetch / consumer dep) fails
