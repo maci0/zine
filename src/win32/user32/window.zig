@@ -4,6 +4,7 @@ const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const user32 = @import("../user32.zig");
 const kernel32 = @import("../kernel32.zig");
+const state = @import("../kernel32/state.zig");
 const gdi32 = @import("../gdi32.zig");
 const renderer = @import("../../gui/renderer.zig");
 const runtime = @import("../../runtime.zig");
@@ -365,7 +366,7 @@ fn createWindowExInternal(
         // Dispatch WM_NCCREATE (0x0081) and WM_CREATE (0x0001) to WndProc
         if (user32.global_wndproc) |wndproc| {
             var cs: [12]u32 = std.mem.zeroes([12]u32);
-            cs[1] = @truncate(kernel32.main_module_handle); // hInstance
+            cs[1] = @truncate(state.main_module_handle); // hInstance
             cs[2] = @truncate(hMenu); // hMenu
             cs[4] = @bitCast(nHeight); // cy
             cs[5] = @bitCast(nWidth); // cx
@@ -691,7 +692,7 @@ pub fn stub_GetWindowLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 
             w32.GWL_WNDPROC => @bitCast(@as(u32, @truncate(info.proc))),
             w32.GWL_USERDATA => info.userdata,
             w32.GWL_ID => info.id,
-            w32.GWL_HINSTANCE => @bitCast(@as(u32, @truncate(kernel32.main_module_handle))),
+            w32.GWL_HINSTANCE => @bitCast(@as(u32, @truncate(state.main_module_handle))),
             -8 => @bitCast(@as(u32, @truncate(info.parent))), // GWL_HWNDPARENT
             else => 0,
         };
@@ -699,7 +700,7 @@ pub fn stub_GetWindowLongA(hWnd: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 
         result = switch (nIndex) {
             w32.GWL_STYLE => if (is_main) @bitCast(user32.window_style) else 0,
             w32.GWL_EXSTYLE => if (is_main) @bitCast(user32.window_exstyle) else 0,
-            w32.GWL_HINSTANCE => @bitCast(@as(u32, @truncate(kernel32.main_module_handle))),
+            w32.GWL_HINSTANCE => @bitCast(@as(u32, @truncate(state.main_module_handle))),
             else => 0,
         };
     }

@@ -404,7 +404,7 @@ pub fn fopen(filename_ptr: usize, mode_ptr: usize) callconv(.c) ?*anyopaque {
     const name_len = @min(name_slice.len, 1023);
     @memcpy(fixed[0..name_len], name_slice[0..name_len]);
     fixed[name_len] = 0;
-    const posix_fs = @import("posix_fs.zig");
+    const posix_fs = @import("../posix_fs.zig");
 
     var file: std.Io.File = undefined;
     var w_idx: ?usize = null;

@@ -2,6 +2,7 @@ const trace = @import("../../trace.zig");
 const pe = @import("../../pe.zig");
 const pe_resources = @import("../../pe_resources.zig");
 const kernel32 = @import("../kernel32.zig");
+const state = @import("../kernel32/state.zig");
 const renderer = @import("../../gui/renderer.zig");
 const w32cc = @import("../calling_convention.zig");
 const std = @import("std");
@@ -10,10 +11,10 @@ const w32 = @import("../constants.zig");
 pub fn LoadIconA(hInstance: usize, lpIconName: usize) callconv(w32cc.WINAPI) usize {
     var hInst = hInstance;
     if (hInst == 0) {
-        hInst = kernel32.main_module_handle;
+        hInst = state.main_module_handle;
     }
 
-    const mod = kernel32.moduleForInstance(hInst);
+    const mod = state.moduleForInstance(hInst);
 
     if (mod) |m| {
         if (lpIconName <= 0xFFFF) {
@@ -240,7 +241,7 @@ pub fn loadStringFromImageW(image: []const u8, uID: u32, out_buf: [*]u16, max_le
 /// nothing inside it can be read within bounds.
 fn imageForHandle(handle: usize) ?[]const u8 {
     if (handle == 0) return null;
-    const mod = kernel32.moduleForInstance(handle) orelse return null;
+    const mod = state.moduleForInstance(handle) orelse return null;
     return mod.mapped_memory;
 }
 
@@ -251,7 +252,7 @@ pub fn LoadStringA(hInstance: usize, uID: u32, lpBuffer: [*]u8, nBufferMax: i32)
     if (nBufferMax > 0) {
         const max_len = @as(usize, @intCast(nBufferMax));
 
-        const hInst = if (hInstance != 0) hInstance else kernel32.main_module_handle;
+        const hInst = if (hInstance != 0) hInstance else state.main_module_handle;
 
         if (imageForHandle(hInst)) |image| {
             const len = loadStringFromImage(image, uID, lpBuffer, max_len);
@@ -276,7 +277,7 @@ pub fn LoadStringW(hInstance: usize, uID: u32, lpBuffer_ptr: usize, nBufferMax: 
         const lpBuffer = @as([*]u16, @ptrFromInt(lpBuffer_ptr));
         const max_len = @as(usize, @intCast(nBufferMax));
 
-        const hInst = if (hInstance != 0) hInstance else kernel32.main_module_handle;
+        const hInst = if (hInstance != 0) hInstance else state.main_module_handle;
 
         if (imageForHandle(hInst)) |image| {
             const len = loadStringFromImageW(image, uID, lpBuffer, max_len);
@@ -351,7 +352,7 @@ pub fn stub_LoadMenuA(hInstance: usize, lpMenuName: usize) callconv(w32cc.WINAPI
 }
 
 fn loadBitmapFromPE(hInst: usize, lpBitmapName: usize) usize {
-    const mod = kernel32.moduleForInstance(hInst);
+    const mod = state.moduleForInstance(hInst);
     if (mod) |m| {
         if (lpBitmapName <= 0xFFFF) {
             // RT_BITMAP is 2
@@ -423,7 +424,7 @@ pub fn LoadBitmapA(hInstance: usize, lpBitmapName: usize) callconv(w32cc.WINAPI)
         }
     }
     var hInst = hInstance;
-    if (hInst == 0) hInst = kernel32.main_module_handle;
+    if (hInst == 0) hInst = state.main_module_handle;
     const bmp = loadBitmapFromPE(hInst, lpBitmapName);
     if (bmp != 0) return bmp;
     return 0xB17B0001; // Dummy bitmap handle
@@ -439,7 +440,7 @@ pub fn LoadBitmapW(hInstance: usize, lpBitmapName: usize) callconv(w32cc.WINAPI)
         }
     }
     var hInst = hInstance;
-    if (hInst == 0) hInst = kernel32.main_module_handle;
+    if (hInst == 0) hInst = state.main_module_handle;
     const bmp = loadBitmapFromPE(hInst, lpBitmapName);
     if (bmp != 0) return bmp;
     return 0xB17B0001; // Dummy bitmap handle
@@ -458,11 +459,11 @@ test "a handle that names no mapping resolves to no image" {
     const Module = @import("../../loader/module.zig").Module;
     const testing = std.testing;
 
-    const saved_env = kernel32.global_env;
-    const saved_main = kernel32.main_module_handle;
+    const saved_env = state.global_env;
+    const saved_main = state.main_module_handle;
     defer {
-        kernel32.global_env = saved_env;
-        kernel32.main_module_handle = saved_main;
+        state.global_env = saved_env;
+        state.main_module_handle = saved_main;
     }
 
     var environment = env_mod.Environment.init(testing.allocator);
@@ -479,8 +480,8 @@ test "a handle that names no mapping resolves to no image" {
     stand_in.path = "bin/game.dll";
     stand_in.mapped_memory = image;
     try environment.registry.modules.put("game.dll", &stand_in);
-    kernel32.global_env = &environment;
-    kernel32.main_module_handle = 0;
+    state.global_env = &environment;
+    state.main_module_handle = 0;
 
     const base = @intFromPtr(image.ptr);
     try testing.expectEqual(@as(usize, image.len), imageForHandle(base).?.len);
@@ -511,18 +512,18 @@ test "the main module's handle resolves even when it is not the host mapping" {
     const Module = @import("../../loader/module.zig").Module;
     const testing = std.testing;
 
-    const saved_handle = kernel32.main_module_handle;
-    const saved_module = kernel32.main_module;
+    const saved_handle = state.main_module_handle;
+    const saved_module = state.main_module;
     defer {
-        kernel32.main_module_handle = saved_handle;
-        kernel32.main_module = saved_module;
+        state.main_module_handle = saved_handle;
+        state.main_module = saved_module;
     }
 
     var image: [4096]u8 align(4096) = @splat(0);
     var stand_in: Module = undefined;
     stand_in.mapped_memory = &image;
-    kernel32.main_module = &stand_in;
-    kernel32.main_module_handle = 0x400000;
+    state.main_module = &stand_in;
+    state.main_module_handle = 0x400000;
 
     try testing.expectEqual(@as([*]const u8, &image), imageForHandle(0x400000).?.ptr);
     try testing.expect(imageForHandle(0x400001) == null);

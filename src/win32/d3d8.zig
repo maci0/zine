@@ -3,6 +3,7 @@ const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const renderer = @import("../gui/renderer.zig");
 const kernel32 = @import("kernel32.zig");
+const state = @import("kernel32/state.zig");
 const w32 = @import("constants.zig");
 const w32cc = @import("calling_convention.zig");
 
@@ -463,7 +464,7 @@ fn d3d8_CreateDevice(this: *IDirect3D8, Adapter: u32, DeviceType: u32, hFocusWin
 
     // Allocate surface buffer
     if (surface_buffer.len == 0) {
-        if (kernel32.global_env) |genv| {
+        if (state.global_env) |genv| {
             surface_buffer = genv.allocator.alloc(u8, 2048 * 2048 * 4) catch return @as(i32, @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY));
         }
     }

@@ -19,6 +19,7 @@ const platform = @import("../platform.zig");
 const fpu_mod = @import("fpu.zig");
 const thunks = @import("thunks.zig");
 const log = @import("../log.zig");
+const compat_handoff = @import("../platform/compat_handoff.zig");
 const trace = @import("../trace.zig");
 
 const POOL_SIZE = 256 * 1024; // 256KB
@@ -45,6 +46,10 @@ pub fn init() !void {
     pool_base = mem.ptr;
     pool_base_addr = @intCast(@intFromPtr(mem.ptr));
     pool_cursor = 0;
+    // Publish for the signal handler through the leaf, so
+    // platform/native.zig never imports this module (cycle).
+    compat_handoff.pool_range = getPoolRange();
+    compat_handoff.dispatch_from_signal = &dispatchFromSignal;
 
     // Register the exit thunk
     exit_thunk_id = thunks.registerThunk(.{

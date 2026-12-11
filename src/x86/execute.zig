@@ -8,7 +8,7 @@
 //! - **Branch fusion**: Short Jcc (0x70–0x7F) and near Jcc (0F 80–8F)
 //!   instructions are executed inline after the preceding instruction,
 //!   saving a full step() cycle for the common CMP/TEST + Jcc pattern.
-//! - **Inline hot paths**: readOperand, writeOperand, computeEffectiveAddress
+//! - **Inline hot paths**: readOperand, writeOperand, Cpu.effectiveAddress
 //!   and all register/memory accessors are marked inline.
 //!
 //! Execution flows through:
@@ -434,54 +434,8 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     // If so, build an x86 trampoline in guest memory to execute them.
     if (comptime !@import("../platform.zig").is_native) {
         if (thunks.pending_initterm_count > 0) {
-            buildInittermTrampoline(cpu);
+            thunks.buildInittermTrampoline(cpu);
         }
-    }
-}
-
-/// Build an x86 trampoline in guest memory to execute pending _initterm callbacks.
-/// Each callback is a CALL rel32 to a guest function address, followed by a final RET.
-/// The current EIP (CRT return address) is pushed onto the guest stack so the
-/// trampoline's RET returns control to the CRT startup code.
-pub fn buildInittermTrampoline(cpu: *Cpu) void {
-    const count = thunks.pending_initterm_count;
-    if (count == 0) return;
-
-    // Find a location in guest memory for the trampoline.
-    // Use guestAlloc from the heap to get guest-addressable memory.
-    const trampoline_size: u32 = @intCast(count * 5 + 1);
-    const trampoline_va = cpu.memory.guestAlloc(trampoline_size);
-    if (trampoline_va == 0) return;
-
-    // Write the trampoline x86 code
-    var offset: u32 = 0;
-    for (0..count) |i| {
-        const func_va = thunks.pending_initterm_callbacks[i];
-        // CALL rel32 (E8 xx xx xx xx)
-        // rel32 = target - (trampoline_va + offset + 5)
-        const call_end: u32 = trampoline_va + offset + 5;
-        const rel32: i32 = @as(i32, @bitCast(func_va)) -% @as(i32, @bitCast(call_end));
-        cpu.memory.write8(trampoline_va + offset, 0xE8);
-        cpu.memory.write32(trampoline_va + offset + 1, @bitCast(rel32));
-        offset += 5;
-
-        if (trace.enable_tracing) {
-            trace.print("_initterm trampoline: CALL {x} (rel32={x}) at {x}\n", .{ func_va, @as(u32, @bitCast(rel32)), trampoline_va + offset - 5 });
-        }
-    }
-    // Final RET (C3)
-    cpu.memory.write8(trampoline_va + offset, 0xC3);
-
-    // Clear pending callbacks
-    thunks.pending_initterm_count = 0;
-
-    // Push the current return address (where CRT code resumes)
-    // and redirect EIP to the trampoline
-    cpu.push32(cpu.eip);
-    cpu.eip = trampoline_va;
-
-    if (trace.enable_tracing) {
-        trace.print("_initterm trampoline: {d} funcs at {x}, return to {x}\n", .{ count, trampoline_va, cpu.memory.read32(cpu.esp) });
     }
 }
 
@@ -492,7 +446,7 @@ pub fn buildInittermTrampoline(cpu: *Cpu) void {
 fn executeFpu(cpu: anytype, insn: anytype) void {
     if (!insn.has_modrm) return;
     const reg: u8 = insn.modrm_reg;
-    const mem_addr: ?u32 = if (insn.op0_kind == .mem) computeEffectiveAddress(cpu, insn) else null;
+    const mem_addr: ?u32 = if (insn.op0_kind == .mem) cpu.effectiveAddress(insn) else null;
     const is_mem = (insn.op0_kind == .mem);
 
     switch (insn.opcode) {
@@ -970,7 +924,7 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
         // LEA reg, [mem]
         0x8D => {
             if (insn.op1_kind == .mem) {
-                const addr = computeEffectiveAddress(cpu, insn);
+                const addr = cpu.effectiveAddress(insn);
                 if (insn.op_size == .word) {
                     cpu.setReg16(insn.modrm_reg, @truncate(addr));
                 } else {
@@ -1451,7 +1405,7 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
         0x0FA3, 0x0FAB, 0x0FB3, 0x0FBB => {
             if (insn.op0_kind == .mem) {
                 // If base is memory and index is a register, indexing spans arbitrary bytes!
-                const orig_addr = computeEffectiveAddress(cpu, insn);
+                const orig_addr = cpu.effectiveAddress(insn);
                 const bit_index_raw = readOperand(cpu, insn, 1);
                 // Index is a signed offset for memory bit ops
                 const bit_index: i32 = if (insn.op_size == .word)
@@ -1957,7 +1911,7 @@ fn readOperandSized(cpu: *Cpu, insn: *const Instruction, idx: u1, size: OpSize) 
         else
             cpu.getReg(@fromBackingInt(@intCast(reg))),
         .mem => blk: {
-            const addr = computeEffectiveAddress(cpu, insn);
+            const addr = cpu.effectiveAddress(insn);
             break :blk switch (size) {
                 .byte => @as(u32, cpu.memory.read8(addr)),
                 .word => @as(u32, cpu.memory.read16(addr)),
@@ -1980,7 +1934,7 @@ inline fn readOperand(cpu: *Cpu, insn: *const Instruction, idx: u1) u32 {
         else
             cpu.getReg(@fromBackingInt(@intCast(reg))),
         .mem => blk: {
-            const addr = computeEffectiveAddress(cpu, insn);
+            const addr = cpu.effectiveAddress(insn);
             break :blk switch (insn.op_size) {
                 .byte => @as(u32, cpu.memory.read8(addr)),
                 .word => @as(u32, cpu.memory.read16(addr)),
@@ -2005,7 +1959,7 @@ inline fn writeOperand(cpu: *Cpu, insn: *const Instruction, idx: u1, val: u32) v
             }
         },
         .mem => {
-            const addr = computeEffectiveAddress(cpu, insn);
+            const addr = cpu.effectiveAddress(insn);
             switch (insn.op_size) {
                 .byte => cpu.memory.write8(addr, @truncate(val)),
                 .word => cpu.memory.write16(addr, @truncate(val)),
@@ -2022,7 +1976,7 @@ inline fn writeOperand8(cpu: *Cpu, insn: *const Instruction, idx: u1, val: u8) v
     switch (kind) {
         .reg => cpu.setReg8(reg, val),
         .mem => {
-            const addr = computeEffectiveAddress(cpu, insn);
+            const addr = cpu.effectiveAddress(insn);
             cpu.memory.write8(addr, val);
         },
         else => {},
@@ -2041,7 +1995,7 @@ inline fn writeOperandSized(cpu: *Cpu, insn: *const Instruction, idx: u1, val: u
             }
         },
         .mem => {
-            const addr = computeEffectiveAddress(cpu, insn);
+            const addr = cpu.effectiveAddress(insn);
             switch (size) {
                 .byte => cpu.memory.write8(addr, @truncate(val)),
                 .word => cpu.memory.write16(addr, @truncate(val)),
@@ -2054,7 +2008,7 @@ inline fn writeOperandSized(cpu: *Cpu, insn: *const Instruction, idx: u1, val: u
 
 inline fn readMemAddr(cpu: *const Cpu, insn: *const Instruction, idx: u1) u32 {
     const kind = if (idx == 0) insn.op0_kind else insn.op1_kind;
-    return if (kind == .mem) computeEffectiveAddress(cpu, insn) else 0;
+    return if (kind == .mem) cpu.effectiveAddress(insn) else 0;
 }
 
 /// MUL and IMUL report overflow the same way: CF and OF both take the
@@ -2064,17 +2018,6 @@ fn setMulOverflow(cpu: *Cpu, overflowed: bool) void {
     var ef = cpu.flags.toEflags();
     if (overflowed) ef |= mask else ef &= ~mask;
     cpu.flags.fromEflags(ef);
-}
-
-pub inline fn computeEffectiveAddress(cpu: *const Cpu, insn: *const Instruction) u32 {
-    var addr: u32 = 0;
-    if (insn.mem_base != 0xF) addr +%= cpu.getReg(@fromBackingInt(@intCast(@as(u3, @truncate(insn.mem_base)))));
-    if (insn.mem_index != 0xF) {
-        const idx_val = cpu.getReg(@fromBackingInt(@intCast(@as(u3, @truncate(insn.mem_index)))));
-        addr +%= idx_val << insn.mem_scale;
-    }
-    addr +%= @bitCast(insn.mem_disp);
-    return cpu.resolveSegmentAddress(insn.mem_seg, addr);
 }
 
 // -----------------------------------------------------------------------

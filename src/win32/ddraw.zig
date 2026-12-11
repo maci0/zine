@@ -185,7 +185,7 @@ fn getOrAllocSurfaceBuffer(this_addr: usize) ?[*]u8 {
     const w = renderer.global_width;
     const h = renderer.global_height;
     const size = @as(usize, w) * @as(usize, h) * 4;
-    if (@import("kernel32.zig").global_env) |genv| {
+    if (@import("kernel32/state.zig").global_env) |genv| {
         const buf = genv.allocator.alloc(u8, size) catch return null;
         @memset(buf, 0);
         sbuf_keys[sbuf_count] = this_addr;
@@ -315,7 +315,7 @@ fn releaseSurfaceBuffer(this_addr: usize) ?usize {
     for (0..sbuf_count) |i| {
         if (sbuf_keys[i] != this_addr) continue;
         const size = sbuf_sizes[i];
-        if (@import("kernel32.zig").global_env) |genv| {
+        if (@import("kernel32/state.zig").global_env) |genv| {
             if (sbuf_ptrs[i]) |p| genv.allocator.free(p[0..size]);
         }
         sbuf_count -= 1;
@@ -448,7 +448,7 @@ fn ddraw_CreateSurface(this: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface
 
     // Ensure shared surface buffer exists (fallback for shared operations)
     if (display_surface.buffer.len == 0) {
-        if (@import("kernel32.zig").global_env) |genv| {
+        if (@import("kernel32/state.zig").global_env) |genv| {
             display_surface.buffer = genv.allocator.alloc(u8, 2048 * 2048 * 4) catch {
                 log.err("ddraw: failed to allocate 16MB surface buffer", .{});
                 return @bitCast(@as(u32, 0x8007000E)); // E_OUTOFMEMORY

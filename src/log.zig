@@ -1,23 +1,23 @@
-/// Structured diagnostic logging with colored level prefixes and timestamps.
-///
-/// Provides five log levels — fatal, err, warn, info, trace — each
-/// emitting a colored `[FATAL]`, `[ERROR]`, `[WARN]`, `[INFO]`, `[TRACE]`
-/// prefix to stderr.  Colors are auto-detected via TTY check and disabled
-/// on WASM or when stderr is piped to a file.
-///
-/// Features:
-///   - Timestamps: each line is prefixed with elapsed time since startup
-///   - Level filtering: only messages at or above `min_level` are emitted
-///   - Thread-safe: per-call stack buffer avoids global state races
-///
-/// Usage:
-///   const log = @import("log.zig");
-///   log.info("Loaded {s} at 0x{X}", .{ name, addr });
-///   log.err("Failed to open '{s}': {}", .{ path, err });
-///
-/// The `trace` level is emitted through `src/trace.zig` (`trace.print`),
-/// which owns the `--trace` / `--trace-api` gating flag and calls back into
-/// `log.emit` at this level.
+//! Structured diagnostic logging with colored level prefixes and timestamps.
+//!
+//! Provides five log levels — fatal, err, warn, info, trace — each
+//! emitting a colored `[FATAL]`, `[ERROR]`, `[WARN]`, `[INFO]`, `[TRACE]`
+//! prefix to stderr.  Colors are auto-detected via TTY check and disabled
+//! on WASM or when stderr is piped to a file.
+//!
+//! Features:
+//!   - Timestamps: each line is prefixed with elapsed time since startup
+//!   - Level filtering: only messages at or above `min_level` are emitted
+//!   - Thread-safe: per-call stack buffer avoids global state races
+//!
+//! Usage:
+//!   const log = @import("log.zig");
+//!   log.info("Loaded {s} at 0x{X}", .{ name, addr });
+//!   log.err("Failed to open '{s}': {}", .{ path, err });
+//!
+//! The `trace` level is emitted through `src/trace.zig` (`trace.print`),
+//! which owns the `--trace` / `--trace-api` gating flag and calls back into
+//! `log.emit` at this level.
 const std = @import("std");
 const nfd = @import("nfd.zig");
 const builtin = @import("builtin");

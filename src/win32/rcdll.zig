@@ -216,7 +216,7 @@ fn compileResources(arg_list: []const []const u8) i32 {
     // host_io wraps raw POSIX syscalls on Linux (std.Io's TLS machinery is
     // unsafe inside the native64 compat dispatch context) and WASI on wasm.
     const hio = @import("host_io.zig");
-    const pfs = @import("msvcrt/posix_fs.zig");
+    const pfs = @import("posix_fs.zig");
     var rc_path_ntz: [1025]u8 = undefined;
     const rc_path_len = @min(rc_host_path.len, 1024);
     @memcpy(rc_path_ntz[0..rc_path_len], rc_host_path[0..rc_path_len]);
@@ -264,7 +264,7 @@ fn compileRcText(rc_text: []const u8, output: ?[]const u8) i32 {
     var res_host_buf: [1024]u8 = undefined;
     const res_host_len = path_utils.toHostPath(output.?, &res_host_buf);
     if (res_host_len == 0) return 1;
-    const posix_fs = @import("msvcrt/posix_fs.zig");
+    const posix_fs = @import("posix_fs.zig");
     const out_fd = posix_fs.open(@as([*:0]const u8, @ptrCast(&res_host_buf)), 64 | 2 | 512, 0o666); // O_CREAT|O_RDWR|O_TRUNC
     if (out_fd < 0) {
         if (trace.enable_tracing) trace.print("RCDLL: cannot create '{s}'\n", .{res_host_buf[0..res_host_len]});

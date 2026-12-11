@@ -227,7 +227,7 @@ pub fn searchenv(filename_ptr: usize, varname_ptr: usize, result_ptr: usize) cal
         // the guest-facing access() stub (which c_spans/translates its arg)
         // would re-translate it into garbage. Call the POSIX-level access
         // directly: it takes a host path and does its own toHostPath.
-        const posix_fs = @import("posix_fs.zig");
+        const posix_fs = @import("../posix_fs.zig");
         if (posix_fs.access(@as([*:0]const u8, @ptrCast(&full_path)), 0) == 0) {
             @memcpy(result_buf[0..full_len], full_path[0..full_len]);
             result_buf[full_len] = 0;

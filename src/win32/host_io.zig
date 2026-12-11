@@ -15,7 +15,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const path_utils = @import("../path_utils.zig");
-const posix_fs = @import("msvcrt/posix_fs.zig");
+const posix_fs = @import("posix_fs.zig");
 
 // Re-export POSIX flag constants so stubs don't need to import posix_fs
 pub const O_RDONLY = posix_fs.O_RDONLY;

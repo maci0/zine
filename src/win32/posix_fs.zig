@@ -3,11 +3,15 @@
 //! This module provides a minimal POSIX-like filesystem layer that performs
 //! Win32-to-POSIX path translation and handles case-insensitive file access
 //! on platforms that don't support it natively (like Linux).
+//!
+//! Lives beside `host_io.zig`, not under `msvcrt/`: kernel32, rcdll and
+//! host_io all reach it, so housing it in one DLL's stub directory made
+//! every other consumer import across another stub's internals.
 
 const std = @import("std");
-const log = @import("../../log.zig");
-const runtime = @import("../../runtime.zig");
-const path_utils = @import("../../path_utils.zig");
+const log = @import("../log.zig");
+const runtime = @import("../runtime.zig");
+const path_utils = @import("../path_utils.zig");
 const builtin = @import("builtin");
 
 /// Read-only access.
@@ -170,7 +174,7 @@ fn fsStat(path: []const u8) ?std.Io.File.Stat {
 }
 
 fn fsAccess(path: []const u8) bool {
-    const trace = @import("../../trace.zig");
+    const trace = @import("../trace.zig");
     if (trace.enable_tracing) trace.print("POSIX_FS ACCESS: '{s}'\n", .{path});
     if (comptime builtin.target.os.tag == .linux) return fsAccessLinux(path);
     if (std.fs.path.isAbsolute(path)) {
@@ -320,7 +324,7 @@ pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
     const host_len = path_utils.toHostPath(span, &host_buf);
     if (host_len == 0) return -1;
 
-    const trace = @import("../../trace.zig");
+    const trace = @import("../trace.zig");
     if (trace.enable_tracing) trace.print("POSIX_FS OPEN: {s} (flags {d})\n", .{ host_buf[0..host_len], flags });
 
     const is_write = (flags & O_WRONLY) != 0 or (flags & O_RDWR) != 0;
@@ -357,7 +361,7 @@ pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
                     .truncate = is_trunc,
                     .exclusive = (flags & O_EXCL) != 0,
                 })) |f| {
-                    if (is_append) _ = @import("../../platform.zig").lseek(f.handle, 0, 2);
+                    if (is_append) _ = @import("../platform.zig").lseek(f.handle, 0, 2);
                     return @intCast(f.handle);
                 } else |_| {}
             } else {
@@ -384,7 +388,7 @@ pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
                                 return -1;
                             };
                         }
-                        if (@import("../../platform.zig").lseek(f.handle, 0, 0) < 0) {
+                        if (@import("../platform.zig").lseek(f.handle, 0, 0) < 0) {
                             log.err("_open('{s}'): rewind after O_TRUNC failed", .{p});
                             if (comptime builtin.target.os.tag == .linux) {
                                 _ = std.os.linux.close(f.handle);
@@ -394,7 +398,7 @@ pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
                             return -1;
                         }
                     }
-                    if (is_append) _ = @import("../../platform.zig").lseek(f.handle, 0, 2);
+                    if (is_append) _ = @import("../platform.zig").lseek(f.handle, 0, 2);
                     return @intCast(f.handle);
                 } else |_| {}
             }

@@ -69,7 +69,7 @@ Entry points that accept data from outside the process:
   `text_sync` (`src/gui/web_ui.zig:1306`), and `clipboard_sync`
   (`src/gui/web_ui.zig:1317`), among others.
 - **Guest filesystem calls.** `src/win32/host_io.zig:30` and
-  `src/win32/msvcrt/posix_fs.zig:316` turn a guest path into a host
+  `src/win32/posix_fs.zig:316` turn a guest path into a host
   `open`. `GetPrivateProfileString*` reads an INI the guest names
   through `host_io.open` (`src/win32/kernel32/profile.zig:83`,
   `src/win32/kernel32/profile.zig:92`), capped at the 16 KiB scratch

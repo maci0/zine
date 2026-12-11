@@ -1,0 +1,409 @@
+//! GDI object and device-context tables shared by the GDI32 submodules.
+//!
+//! Holds the types, tables, mutex and handle allocation that
+//! `gdi32/object.zig`, `gdi32/dc.zig` and `gdi32/drawing.zig` all reach.
+//! It lives here, not in the `gdi32.zig` facade, so those submodules need
+//! not import the facade that registers them — that edge closed a cycle
+//! (`gdi32 -> gdi32/dc -> gdi32`). The facade re-exports every name.
+
+const std = @import("std");
+const runtime = @import("../../runtime.zig");
+
+/// Shared handle counter for GDI objects. Atomic: two guest threads
+/// creating objects at once read-modify-wrote it and got the same handle.
+var next_gdi_handle: std.atomic.Value(u32) = std.atomic.Value(u32).init(0xA0000001);
+
+/// Allocates a new unique GDI handle.
+pub fn nextHandle() usize {
+    return next_gdi_handle.fetchAdd(1, .monotonic);
+}
+
+/// Tracks pixel buffers returned by CreateDIBSection so that BitBlt can
+/// look up the source bitmap's pixel data.
+pub const DibInfo = struct {
+    /// GDI bitmap handle.
+    handle: usize,
+    /// ppvBits pointer (pixel data) in host memory.
+    buffer: usize,
+    /// Width of the bitmap in pixels.
+    width: u32,
+    /// Height of the bitmap in pixels.
+    height: u32,
+    /// Bits per pixel (e.g., 24, 32).
+    bpp: u16,
+    /// Exact length of the allocation at `buffer`. Only meaningful together
+    /// with `owned`; needed to free the right span.
+    alloc_len: usize = 0,
+    /// True when zine allocated the pixel buffer (CreateCompatibleBitmap /
+    /// CreateDIBSection) and DeleteObject must release it. Registrations of
+    /// caller-owned buffers (tests, stack scratch) leave this false.
+    owned: bool = false,
+};
+
+/// Type identifiers for GDI objects.
+pub const ObjectType = enum {
+    Bitmap,
+    Brush,
+    Pen,
+    Font,
+    Palette,
+    Region,
+};
+
+/// Data for solid or styled brushes.
+pub const BrushData = struct {
+    /// RGB color value.
+    color: u32,
+    /// Brush style (0 = solid).
+    style: i32,
+};
+
+/// Data for solid or styled pens.
+pub const PenData = struct {
+    /// RGB color value.
+    color: u32,
+    /// Width of the pen in pixels.
+    width: i32,
+    /// Pen style (e.g., solid, dashed).
+    style: i32,
+};
+
+/// Data for logical fonts (from LOGFONT / CreateFont parameters).
+pub const FontData = struct {
+    /// Font height in logical units (negative = character height, positive = cell height).
+    height: i32 = 13,
+    /// Average character width (0 = system default derived from height).
+    width: i32 = 0,
+    /// Font weight (400 = FW_NORMAL, 700 = FW_BOLD).
+    weight: i32 = 400,
+    /// Character set (0 = ANSI_CHARSET).
+    charset: u32 = 0,
+    /// Italic flag.
+    italic: bool = false,
+    /// Face name (up to 31 chars + null).
+    face_name: [32]u8 = @as([32]u8, @splat(0)),
+    face_len: u8 = 0,
+
+    /// Derive tmHeight from the font height parameter.
+    /// Win32 convention: negative = character height, positive = cell height.
+    pub fn tmHeight(self: FontData) i32 {
+        // i64: lfHeight is a guest i32, and negating INT32_MIN has no i32
+        // counterpart. The result feeds the height * 46 product in
+        // aveCharWidth, so it is clamped to a range that keeps that in range
+        // too rather than wrapping.
+        const raw: i64 = if (self.height < 0) -@as(i64, self.height) else if (self.height > 0) self.height else 13;
+        const h = @min(@max(raw, 1), 0x0100_0000);
+        return @intCast(h);
+    }
+
+    /// Derive average character width proportional to height.
+    /// MS Sans Serif at 13px height has aveCharWidth=6, roughly height * 0.46.
+    pub fn aveCharWidth(self: FontData) i32 {
+        if (self.width > 0) return self.width;
+        // i64: tmHeight reaches 0x0100_0000, and 46x that overflows i32.
+        const h: i64 = self.tmHeight();
+        return @intCast(@max(@divTrunc(h * 46, 100), 1));
+    }
+};
+
+/// A generic GDI object container.
+pub const GdiObject = struct {
+    /// Unique handle.
+    handle: usize,
+    /// Type of the object.
+    obj_type: ObjectType,
+    /// Object-specific data.
+    data: union {
+        bitmap: DibInfo,
+        brush: BrushData,
+        pen: PenData,
+        font: FontData,
+        none: void,
+    },
+};
+
+pub var gdi_objects: [512]GdiObject = @as([512]GdiObject, @splat(.{ .handle = 0, .obj_type = .Bitmap, .data = .{ .none = {} } }));
+pub var gdi_object_count: usize = 0;
+
+/// Guards `gdi_objects`/`gdi_object_count` and the DC table below. Two guest
+/// threads creating/deleting objects concurrently both claimed the same
+/// slot (lost objects, duplicated handles); swap-remove racing a register
+/// could also drop the last entry twice. Sections are table scans only —
+/// no guest calls, no allocation frees inside.
+pub var gdi_mutex: runtime.Mutex = .{};
+
+/// Adds an object to the table. False when all 512 slots are live: the caller
+/// must report the failure to the guest rather than hand out a handle no
+/// lookup can resolve, which would leave FindObject and SelectObject disagreeing
+/// about an object the guest was told exists.
+/// The stock GDI object `fnObject` names (WHITE_BRUSH..DEFAULT_GUI_FONT),
+/// or null for an unknown kind. Pure data: `object.GetStockObject`
+/// registers it lazily and `registerDc` seeds a fresh DC's defaults from
+/// it, so neither direction needs the other module.
+pub fn stockObject(fnObject: i32, handle: usize) ?GdiObject {
+    return switch (fnObject) {
+        0 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x00FFFFFF, .style = 0 } } },
+        1 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x00C0C0C0, .style = 0 } } },
+        2 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x00808080, .style = 0 } } },
+        3 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x00404040, .style = 0 } } },
+        4 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x00000000, .style = 0 } } },
+        5 => .{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0, .style = 1 } } },
+        6 => .{ .handle = handle, .obj_type = .Pen, .data = .{ .pen = .{ .color = 0x00FFFFFF, .width = 1, .style = 0 } } },
+        7 => .{ .handle = handle, .obj_type = .Pen, .data = .{ .pen = .{ .color = 0x00000000, .width = 1, .style = 0 } } },
+        8 => .{ .handle = handle, .obj_type = .Pen, .data = .{ .pen = .{ .color = 0, .width = 0, .style = 5 } } },
+        10...17 => .{ .handle = handle, .obj_type = .Font, .data = .{ .font = FontData{} } },
+        else => null,
+    };
+}
+
+pub fn registerObject(obj: GdiObject) bool {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    if (gdi_object_count < gdi_objects.len) {
+        gdi_objects[gdi_object_count] = obj;
+        gdi_object_count += 1;
+        return true;
+    }
+    return false;
+}
+
+/// Copies the object for `handle` out under the lock. Callers must not hold
+/// a pointer into the table: swap-remove moves entries, so a borrowed
+/// pointer can name a different object after a concurrent unregister.
+pub fn copyObject(handle: usize) ?GdiObject {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    for (gdi_objects[0..gdi_object_count]) |*obj| {
+        if (obj.handle == handle) return obj.*;
+    }
+    return null;
+}
+
+pub fn findObject(handle: usize) ?*const GdiObject {
+    // Borrowed pointer into the table; safe only because old callers read
+    // it immediately on the guest thread. Prefer copyObject/findDibCopy.
+    for (gdi_objects[0..gdi_object_count]) |*obj| {
+        if (obj.handle == handle) return obj;
+    }
+    return null;
+}
+
+/// Removes an object from the table (DeleteObject). Swap-remove keeps the
+/// array compact so create/delete cycles don't exhaust the 512 slots.
+pub fn unregisterObject(handle: usize) bool {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    for (gdi_objects[0..gdi_object_count], 0..) |*obj, i| {
+        if (obj.handle == handle) {
+            gdi_objects[i] = gdi_objects[gdi_object_count - 1];
+            gdi_objects[gdi_object_count - 1] = .{ .handle = 0, .obj_type = .Bitmap, .data = .{ .none = {} } };
+            gdi_object_count -= 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Registers a bitmap in the object table. `owned` marks pixel buffers that
+/// DeleteObject must free (see DibInfo.owned). Returns false when the table
+/// is full so callers can release their buffer instead of leaking it.
+pub fn registerDib(handle: usize, buffer: usize, width: u32, height: u32, bpp: u16, alloc_len: usize, owned: bool) bool {
+    if (gdi_object_count >= gdi_objects.len) return false;
+    return registerObject(.{
+        .handle = handle,
+        .obj_type = .Bitmap,
+        .data = .{ .bitmap = .{
+            .handle = handle,
+            .buffer = buffer,
+            .width = width,
+            .height = height,
+            .bpp = bpp,
+            .alloc_len = alloc_len,
+            .owned = owned,
+        } },
+    });
+}
+
+/// Largest pixel buffer GDI allocates for a bitmap, in bytes. Win32 documents
+/// no cap, but the request must fit the size arithmetic below, and a guest
+/// asking for more than this has no allocation that could be served anyway.
+pub const max_dib_bytes: u64 = 256 * 1024 * 1024;
+
+/// Bytes in one scan line of a DIB, padded up to a 4-byte boundary:
+/// `(((width * bit_count) + 31) / 32) * 4`. Dividing the bit count by 8 first
+/// drops the remainder, so a 1bpp or 4bpp row came out as 0 bytes and
+/// CreateDIBSection handed the guest an empty buffer. A bit count of 0 is the
+/// 32bpp default the callers already assumed.
+pub fn dibRowStride(width: u32, bit_count: u16) u64 {
+    const bits: u64 = if (bit_count == 0) @as(u64, width) * 32 else @as(u64, width) * bit_count;
+    return ((bits + 31) / 32) * 4;
+}
+
+/// Pixel slice for a registered DIB.
+///
+/// The length comes from the recorded allocation, not from
+/// `width * height * 4`: CreateDIBSection honours the guest's `biBitCount`,
+/// so a 1/2/4-bpp DIB is allocated with fewer than 4 bytes per pixel and
+/// slicing it at 4 would hand callers a span past the allocation. An
+/// `alloc_len` of 0 means the registration is untracked (caller-owned
+/// scratch, as tests use), and only then does the nominal size stand.
+pub fn dibSurface(dib: *const DibInfo) []u8 {
+    return @as([*]u8, @ptrFromInt(dib.buffer))[0..dibPixelLen(dib)];
+}
+
+/// Copies the DibInfo for `handle` out under the lock (see copyObject).
+pub fn findDibCopy(handle: usize) ?DibInfo {
+    const obj = copyObject(handle) orelse return null;
+    if (obj.obj_type != .Bitmap) return null;
+    return obj.data.bitmap;
+}
+
+/// Bytes a blit may touch in this DIB's pixel buffer. A registered bitmap
+/// allocated by zine carries its exact length, and a DIB narrower than 32 bits
+/// per pixel stores fewer bytes than `width * height * 4` claims, so the
+/// allocation is the bound. A caller-registered buffer (no recorded length) is
+/// a 32bpp scratch of the declared size.
+pub fn dibPixelLen(dib: *const DibInfo) usize {
+    // u128 for the product: guest dimensions close to u32 max would wrap u64.
+    const declared: u128 = @as(u128, dib.width) * dib.height * 4;
+    const ceiling: u128 = std.math.maxInt(usize);
+    const by_allocation: u128 = if (dib.alloc_len == 0) declared else @min(declared, @as(u128, dib.alloc_len));
+    return @intCast(@min(by_allocation, ceiling));
+}
+
+/// Tracks active GDI Device Contexts (DCs).
+pub const DeviceContext = struct {
+    /// Unique DC handle.
+    handle: usize,
+    /// Selected bitmap handle.
+    bitmap: usize,
+    /// Selected brush handle.
+    brush: usize,
+    /// Selected pen handle.
+    pen: usize,
+    /// Selected font handle.
+    font: usize,
+    /// Background mode (1 = TRANSPARENT, 2 = OPAQUE).
+    bk_mode: i32,
+    /// Background color (RGB).
+    bk_color: u32,
+    /// Text color (RGB).
+    text_color: u32,
+    /// Raster operation mode (R2_COPYPEN = 13 default).
+    rop2: i32,
+    /// Bitmap stretching mode (BLACKONWHITE = 1 default).
+    stretch_mode: i32,
+    /// Text alignment flags (TA_LEFT | TA_TOP = 0 default).
+    text_align: u32,
+    /// Mapping mode (MM_TEXT = 1 default).
+    map_mode: i32,
+};
+
+/// A DC slot that belongs to no handle: handle 0 with the Win32 defaults for
+/// every selection and mode. Registering a DC overwrites this, and freeing one
+/// puts it back.
+pub const empty_dc: DeviceContext = .{
+    .handle = 0,
+    .bitmap = 0,
+    .brush = 0,
+    .pen = 0,
+    .font = 0,
+    .bk_mode = 2,
+    .bk_color = 0x00FFFFFF,
+    .text_color = 0x00000000,
+    .rop2 = 13,
+    .stretch_mode = 1,
+    .text_align = 0,
+    .map_mode = 1,
+};
+
+/// Global table of active Device Contexts.
+pub var dc_entries: [128]DeviceContext = @as([128]DeviceContext, @splat(empty_dc));
+/// Current number of registered DCs.
+pub var dc_count: usize = 0;
+
+/// Retrieves a pointer to the DeviceContext for the given handle.
+/// Borrowed: swap-remove moves entries, so prefer copyDc for reads that
+/// must survive a concurrent unregisterDc.
+pub fn getDc(handle: usize) ?*DeviceContext {
+    for (dc_entries[0..dc_count]) |*dc_entry| {
+        if (dc_entry.handle == handle) return dc_entry;
+    }
+    return null;
+}
+
+/// Copies the DeviceContext for `handle` out under `gdi_mutex`.
+pub fn copyDc(handle: usize) ?DeviceContext {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    for (dc_entries[0..dc_count]) |*dc_entry| {
+        if (dc_entry.handle == handle) return dc_entry.*;
+    }
+    return null;
+}
+
+/// Removes a DC from the table (DeleteDC). Returns true when found.
+pub fn unregisterDc(handle: usize) bool {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    for (dc_entries[0..dc_count], 0..) |*dc_entry, i| {
+        if (dc_entry.handle == handle) {
+            dc_entries[i] = dc_entries[dc_count - 1];
+            dc_entries[dc_count - 1] = empty_dc;
+            dc_count -= 1;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Registers a new DeviceContext handle in the global table. False when all
+/// 128 slots are live: the caller must return NULL rather than a handle that
+/// names no entry, or SelectObject and TextOut would silently do nothing while
+/// reporting success.
+pub fn registerDc(handle: usize) bool {
+    // A new DC starts with the BLACK_PEN and WHITE_BRUSH selected (like
+    // real Windows). These stock handles must be registered objects so
+    // SelectObject can restore them: with 0 here, `SelectObject(dc, old)`
+    // with old==0 silently no-oped and the DC kept leaking the previously
+    // selected object (e.g. a blue pen across paint calls). Resolved before
+    // the lock: GetStockObject takes gdi_mutex via registerObject, and the
+    // runtime mutex is not reentrant.
+    const stock_black_pen = stockObject(7, 0x0B0B0007).?.handle; // BLACK_PEN
+    const stock_white_brush = stockObject(0, 0x0B0B0000).?.handle; // WHITE_BRUSH
+    const stock_gui_font = stockObject(17, 0x0B0B0011).?.handle; // DEFAULT_GUI_FONT
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    if (dc_count >= dc_entries.len) return false;
+    dc_entries[dc_count] = .{
+        .handle = handle,
+        .bitmap = 0,
+        .brush = stock_white_brush,
+        .pen = stock_black_pen,
+        .font = stock_gui_font,
+        .bk_mode = 2,
+        .bk_color = 0x00FFFFFF,
+        .text_color = 0x00000000,
+        .rop2 = 13,
+        .stretch_mode = 1,
+        .text_align = 0,
+        .map_mode = 1,
+    };
+    dc_count += 1;
+    return true;
+}
+
+/// Binds a bitmap to a device context.
+pub fn bindDcBitmap(dc_handle: usize, bmp_handle: usize) void {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    if (getDc(dc_handle)) |dc_entry| {
+        dc_entry.bitmap = bmp_handle;
+    }
+}
+
+/// Copies the DIB info selected into a DC out under the lock.
+pub fn getDcDibCopy(dc_handle: usize) ?DibInfo {
+    const entry = copyDc(dc_handle) orelse return null;
+    return findDibCopy(entry.bitmap);
+}

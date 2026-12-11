@@ -64,7 +64,7 @@ pub fn GetFileAttributesA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) u32 {
     const host_len = path_utils.toHostPath(filename, &host_buf);
     if (host_len == 0) return w32.INVALID_FILE_ATTRIBUTES;
 
-    const posix_fs = @import("../msvcrt/posix_fs.zig");
+    const posix_fs = @import("../posix_fs.zig");
     // fsStat is now private, use stat which handles everything
     if (posix_fs.stat(@as([*:0]const u8, @ptrCast(@constCast(filename.ptr))))) |stat_buf| {
         if (stat_buf.kind == .directory) return w32.FILE_ATTRIBUTE_DIRECTORY;
@@ -193,7 +193,7 @@ pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32
     }
 
     // 1=CREATE_NEW, 2=CREATE_ALWAYS, 3=OPEN_EXISTING, 4=OPEN_ALWAYS, 5=TRUNCATE_EXISTING
-    const posix_fs = @import("../msvcrt/posix_fs.zig");
+    const posix_fs = @import("../posix_fs.zig");
     const O_CREAT = posix_fs.O_CREAT;
     const O_RDWR = posix_fs.O_RDWR;
     const O_TRUNC = posix_fs.O_TRUNC;
@@ -859,7 +859,7 @@ pub fn GetTempFileNameA(lpPathName: usize, lpPrefixString: usize, uUnique: u32, 
         // uUnique == 0: Win32 creates the file. Probe with O_EXCL so a name
         // left by an earlier run (temp_counter resets every process) is
         // skipped instead of handed to a second writer that truncates it.
-        const posix_fs = @import("../msvcrt/posix_fs.zig");
+        const posix_fs = @import("../posix_fs.zig");
         var last_uniq: u32 = 0;
         var attempts: usize = 0;
         while (attempts < 10000) : (attempts += 1) {
@@ -888,12 +888,12 @@ pub fn MoveFileA(lpExistingFileName: usize, lpNewFileName: usize) callconv(w32cc
     const new_name = trace.c_span(lpNewFileName);
     if (trace.enable_tracing) trace.print("KERNEL32: MoveFileA('{s}' -> '{s}')\n", .{ old_name, new_name });
 
-    const posix_fs = @import("../msvcrt/posix_fs.zig");
+    const posix_fs = @import("../posix_fs.zig");
     return moveResult(posix_fs.moveFileWin32(old_name, new_name, false));
 }
 
 /// Map a `moveFileWin32` outcome onto the Win32 return and last error.
-fn moveResult(outcome: @import("../msvcrt/posix_fs.zig").MoveOutcome) i32 {
+fn moveResult(outcome: @import("../posix_fs.zig").MoveOutcome) i32 {
     return switch (outcome) {
         .ok => 1,
         .exists => blk: {
@@ -917,7 +917,7 @@ pub fn MoveFileW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize) callco
 
     if (trace.enable_tracing) trace.print("KERNEL32: MoveFileW(len={d} -> len={d})\n", .{ old_name.len, new_name.len });
 
-    const posix_fs = @import("../msvcrt/posix_fs.zig");
+    const posix_fs = @import("../posix_fs.zig");
     return moveResult(posix_fs.moveFileWin32(old_name, new_name, false));
 }
 
@@ -931,7 +931,7 @@ pub fn MoveFileExA(lpExistingFileName: usize, lpNewFileName: usize, dwFlags: u32
     const new_name = trace.c_span(lpNewFileName);
     if (trace.enable_tracing) trace.print("KERNEL32: MoveFileExA('{s}' -> '{s}', flags={x})\n", .{ old_name, new_name, dwFlags });
 
-    const posix_fs = @import("../msvcrt/posix_fs.zig");
+    const posix_fs = @import("../posix_fs.zig");
     return moveResult(posix_fs.moveFileWin32(old_name, new_name, (dwFlags & MOVEFILE_REPLACE_EXISTING) != 0));
 }
 
@@ -947,7 +947,7 @@ pub fn MoveFileExW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize, dwFl
 
     if (trace.enable_tracing) trace.print("KERNEL32: MoveFileExW(len={d} -> len={d}, flags={x})\n", .{ old_name.len, new_name.len, dwFlags });
 
-    const posix_fs = @import("../msvcrt/posix_fs.zig");
+    const posix_fs = @import("../posix_fs.zig");
     return moveResult(posix_fs.moveFileWin32(old_name, new_name, (dwFlags & MOVEFILE_REPLACE_EXISTING) != 0));
 }
 
@@ -1016,7 +1016,7 @@ pub fn SearchPathA(lpPath_ptr: usize, lpFileName_ptr: usize, lpExtension_ptr: us
     if (trace.enable_tracing) trace.print("KERNEL32: SearchPathA(lpPath='{s}', '{s}')\n", .{ lp_path, filename });
 
     const path_utils = @import("../../path_utils.zig");
-    const posix_fs = @import("../msvcrt/posix_fs.zig");
+    const posix_fs = @import("../posix_fs.zig");
 
     // Probe through toHostPath, the one translation every other file stub
     // uses: a guest name is anchored in drive_c/ (or at the host root for
@@ -1652,7 +1652,7 @@ pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.W
     }
 
     // No wildcard — literal file lookup
-    const posix_fs = @import("../msvcrt/posix_fs.zig");
+    const posix_fs = @import("../posix_fs.zig");
     if (posix_fs.stat(@as([*:0]const u8, @ptrCast(&fixed_buf)))) |raw_st| {
         const st = host_io.guestStat(raw_st);
         const find_data = lpFindFileData_ptr;

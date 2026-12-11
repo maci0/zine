@@ -1,7 +1,7 @@
 //! GDI Device Context (DC) management.
 const std = @import("std");
 const trace = @import("../../trace.zig");
-const gdi32 = @import("../gdi32.zig");
+const state = @import("state.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../calling_convention.zig");
 const kernel32_error = @import("../kernel32/error.zig");
@@ -34,9 +34,9 @@ pub fn GetDeviceCaps(hdc: usize, nIndex: i32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Fully implemented (registers a new DC in the global GDI object table)
 pub fn CreateCompatibleDC(hdc: usize) callconv(w32cc.WINAPI) usize {
     _ = hdc;
-    const handle = gdi32.nextHandle();
-    if (!gdi32.registerDc(handle)) {
-        log.err("GDI32: CreateCompatibleDC: cannot create the DC, the {d}-entry DC table is full", .{gdi32.dc_entries.len});
+    const handle = state.nextHandle();
+    if (!state.registerDc(handle)) {
+        log.err("GDI32: CreateCompatibleDC: cannot create the DC, the {d}-entry DC table is full", .{state.dc_entries.len});
         kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return 0;
     }
@@ -47,13 +47,13 @@ pub fn CreateCompatibleDC(hdc: usize) callconv(w32cc.WINAPI) usize {
 /// Deletes the specified device context (DC).
 /// Implementation status: Fully implemented (removes the DC from the global table)
 pub fn stub_DeleteDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
-    _ = gdi32.unregisterDc(hdc);
+    _ = state.unregisterDc(hdc);
     return 1;
 }
 
 // --- SaveDC / RestoreDC ---
 // Simple DC save stack (max 32 saved states per DC)
-var saved_dc_stack: [32]gdi32.DeviceContext = undefined;
+var saved_dc_stack: [32]state.DeviceContext = undefined;
 var saved_dc_count: usize = 0;
 
 /// Saves the current state of the specified device context (DC) by copying
@@ -63,9 +63,9 @@ pub fn SaveDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
     // Save stack is process-global (not per-DC); gdi_mutex serializes
     // concurrent SaveDC/RestoreDC from guest threads. getDc (unlocked
     // find) is safe here because the lock is already held.
-    gdi32.gdi_mutex.lock();
-    defer gdi32.gdi_mutex.unlock();
-    if (gdi32.getDc(hdc)) |entry| {
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    if (state.getDc(hdc)) |entry| {
         if (saved_dc_count < saved_dc_stack.len) {
             saved_dc_stack[saved_dc_count] = entry.*;
             saved_dc_count += 1;
@@ -78,9 +78,9 @@ pub fn SaveDC(hdc: usize) callconv(w32cc.WINAPI) i32 {
 /// Restores a device context (DC) to the specified state.
 /// Implementation status: Partially implemented (restores attributes from the global save stack)
 pub fn RestoreDC(hdc: usize, nSavedDC: i32) callconv(w32cc.WINAPI) i32 {
-    gdi32.gdi_mutex.lock();
-    defer gdi32.gdi_mutex.unlock();
-    if (gdi32.getDc(hdc)) |entry| {
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    if (state.getDc(hdc)) |entry| {
         if (nSavedDC == -1 and saved_dc_count > 0) {
             // Restore most recently saved
             saved_dc_count -= 1;
@@ -100,9 +100,9 @@ pub fn RestoreDC(hdc: usize, nSavedDC: i32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Fully implemented (updates the DC's bk_mode attribute)
 pub fn SetBkMode(hdc: usize, mode: i32) callconv(w32cc.WINAPI) i32 {
     var old_mode: i32 = 1; // OPAQUE previous
-    gdi32.gdi_mutex.lock();
-    defer gdi32.gdi_mutex.unlock();
-    if (gdi32.getDc(hdc)) |dc_entry| {
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    if (state.getDc(hdc)) |dc_entry| {
         old_mode = dc_entry.bk_mode;
         dc_entry.bk_mode = mode;
     }
@@ -113,9 +113,9 @@ pub fn SetBkMode(hdc: usize, mode: i32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Fully implemented
 pub fn SetBkColor(hdc: usize, crColor: u32) callconv(w32cc.WINAPI) u32 {
     var old_color: u32 = 0x00FFFFFF;
-    gdi32.gdi_mutex.lock();
-    defer gdi32.gdi_mutex.unlock();
-    if (gdi32.getDc(hdc)) |dc_entry| {
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    if (state.getDc(hdc)) |dc_entry| {
         old_color = dc_entry.bk_color;
         dc_entry.bk_color = crColor;
     }
@@ -126,9 +126,9 @@ pub fn SetBkColor(hdc: usize, crColor: u32) callconv(w32cc.WINAPI) u32 {
 /// Implementation status: Fully implemented
 pub fn SetTextColor(hdc: usize, crColor: u32) callconv(w32cc.WINAPI) u32 {
     var old_color: u32 = 0;
-    gdi32.gdi_mutex.lock();
-    defer gdi32.gdi_mutex.unlock();
-    if (gdi32.getDc(hdc)) |dc_entry| {
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    if (state.getDc(hdc)) |dc_entry| {
         old_color = dc_entry.text_color;
         dc_entry.text_color = crColor;
     }
@@ -138,7 +138,7 @@ pub fn SetTextColor(hdc: usize, crColor: u32) callconv(w32cc.WINAPI) u32 {
 /// Retrieves the text color of the specified device context.
 /// Implementation status: Fully implemented
 pub fn GetTextColor(hdc: usize) callconv(w32cc.WINAPI) u32 {
-    if (gdi32.copyDc(hdc)) |dc_entry| {
+    if (state.copyDc(hdc)) |dc_entry| {
         return dc_entry.text_color;
     }
     return 0; // Black
@@ -148,9 +148,9 @@ pub fn GetTextColor(hdc: usize) callconv(w32cc.WINAPI) u32 {
 /// Implementation status: Fully implemented
 pub fn SetStretchBltMode(hdc: usize, mode: i32) callconv(w32cc.WINAPI) i32 {
     var old_mode: i32 = 1; // BLACKONWHITE
-    gdi32.gdi_mutex.lock();
-    defer gdi32.gdi_mutex.unlock();
-    if (gdi32.getDc(hdc)) |dc| {
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    if (state.getDc(hdc)) |dc| {
         old_mode = dc.stretch_mode;
         dc.stretch_mode = mode;
     }
@@ -161,9 +161,9 @@ pub fn SetStretchBltMode(hdc: usize, mode: i32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Fully implemented
 pub fn SetMapMode(hdc: usize, iMode: i32) callconv(w32cc.WINAPI) i32 {
     var old_mode: i32 = 1; // MM_TEXT
-    gdi32.gdi_mutex.lock();
-    defer gdi32.gdi_mutex.unlock();
-    if (gdi32.getDc(hdc)) |dc| {
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    if (state.getDc(hdc)) |dc| {
         old_mode = dc.map_mode;
         dc.map_mode = iMode;
     }
@@ -174,9 +174,9 @@ pub fn SetMapMode(hdc: usize, iMode: i32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Fully implemented
 pub fn SetROP2(hdc: usize, rop2: i32) callconv(w32cc.WINAPI) i32 {
     var old_rop: i32 = 13; // R2_COPYPEN
-    gdi32.gdi_mutex.lock();
-    defer gdi32.gdi_mutex.unlock();
-    if (gdi32.getDc(hdc)) |dc| {
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    if (state.getDc(hdc)) |dc| {
         old_rop = dc.rop2;
         dc.rop2 = rop2;
     }
@@ -184,15 +184,15 @@ pub fn SetROP2(hdc: usize, rop2: i32) callconv(w32cc.WINAPI) i32 {
 }
 
 /// Font selected into the DC, defaulting to zeros (13px derived height) when none is.
-fn getSelectedFont(hdc: usize) gdi32.FontData {
-    if (gdi32.copyDc(hdc)) |dc_entry| {
+fn getSelectedFont(hdc: usize) state.FontData {
+    if (state.copyDc(hdc)) |dc_entry| {
         if (dc_entry.font != 0) {
-            if (gdi32.copyObject(dc_entry.font)) |obj| {
+            if (state.copyObject(dc_entry.font)) |obj| {
                 if (obj.obj_type == .Font) return obj.data.font;
             }
         }
     }
-    return gdi32.FontData{};
+    return state.FontData{};
 }
 
 /// Retrieves the metrics for the currently selected font.
@@ -244,9 +244,9 @@ pub fn GetTextExtentPoint32W(hdc: usize, lpString: usize, c: i32, lpSize: usize)
 /// Implementation status: Fully implemented
 pub fn SetTextAlign(hdc: usize, fMode: u32) callconv(w32cc.WINAPI) u32 {
     var old_align: u32 = 0;
-    gdi32.gdi_mutex.lock();
-    defer gdi32.gdi_mutex.unlock();
-    if (gdi32.getDc(hdc)) |dc| {
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    if (state.getDc(hdc)) |dc| {
         old_align = dc.text_align;
         dc.text_align = fMode;
     }
@@ -254,7 +254,7 @@ pub fn SetTextAlign(hdc: usize, fMode: u32) callconv(w32cc.WINAPI) u32 {
 }
 
 pub fn GetTextAlign(hdc: usize) callconv(w32cc.WINAPI) u32 {
-    if (gdi32.copyDc(hdc)) |dc| return dc.text_align;
+    if (state.copyDc(hdc)) |dc| return dc.text_align;
     return 0;
 }
 
@@ -266,9 +266,9 @@ pub fn CreateDCA(lpszDriver: usize, lpszDevice: usize, lpszOutput: usize, lpInit
     _ = lpszOutput;
     _ = lpInitData;
     if (trace.enable_tracing) trace.print("GDI32: CreateDCA\n", .{});
-    const handle = gdi32.nextHandle();
-    if (!gdi32.registerDc(handle)) {
-        log.err("GDI32: CreateDCA: cannot create the DC, the {d}-entry DC table is full", .{gdi32.dc_entries.len});
+    const handle = state.nextHandle();
+    if (!state.registerDc(handle)) {
+        log.err("GDI32: CreateDCA: cannot create the DC, the {d}-entry DC table is full", .{state.dc_entries.len});
         kernel32_error.SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return 0;
     }
@@ -374,7 +374,7 @@ pub fn stub_RectVisible(hdc: usize, lprc: usize) callconv(w32cc.WINAPI) i32 {
 /// Retrieves the background mix mode of the specified DC.
 /// Implementation status: Fully implemented
 pub fn GetBkMode(hdc: usize) callconv(w32cc.WINAPI) i32 {
-    if (gdi32.copyDc(hdc)) |dc_entry| {
+    if (state.copyDc(hdc)) |dc_entry| {
         return dc_entry.bk_mode;
     }
     return 2; // OPAQUE
@@ -383,7 +383,7 @@ pub fn GetBkMode(hdc: usize) callconv(w32cc.WINAPI) i32 {
 /// Retrieves the background color of the specified DC.
 /// Implementation status: Fully implemented
 pub fn GetBkColor(hdc: usize) callconv(w32cc.WINAPI) u32 {
-    if (gdi32.copyDc(hdc)) |dc_entry| {
+    if (state.copyDc(hdc)) |dc_entry| {
         return dc_entry.bk_color;
     }
     return 0x00FFFFFF; // RGB(255, 255, 255) = white
@@ -445,27 +445,27 @@ pub fn GetTextFaceW(hdc: usize, c: i32, lpName: usize) callconv(w32cc.WINAPI) i3
 }
 
 test "DeleteDC removes DC entries so create/delete cycles stay bounded" {
-    const saved_dcs = gdi32.dc_entries;
-    const saved_count = gdi32.dc_count;
+    const saved_dcs = state.dc_entries;
+    const saved_count = state.dc_count;
     defer {
-        gdi32.dc_entries = saved_dcs;
-        gdi32.dc_count = saved_count;
+        state.dc_entries = saved_dcs;
+        state.dc_count = saved_count;
     }
 
-    gdi32.dc_entries = @as([gdi32.dc_entries.len]gdi32.DeviceContext, @splat(gdi32.empty_dc));
-    gdi32.dc_count = 0;
+    state.dc_entries = @as([state.dc_entries.len]state.DeviceContext, @splat(state.empty_dc));
+    state.dc_count = 0;
 
     var first_hdc: usize = 0;
-    for (0..gdi32.dc_entries.len) |i| {
+    for (0..state.dc_entries.len) |i| {
         _ = CreateCompatibleDC(0);
-        if (i == 0) first_hdc = gdi32.dc_entries[0].handle;
+        if (i == 0) first_hdc = state.dc_entries[0].handle;
     }
-    try std.testing.expectEqual(gdi32.dc_entries.len, gdi32.dc_count);
+    try std.testing.expectEqual(state.dc_entries.len, state.dc_count);
 
     // Delete the DCs; each delete must free a slot.
-    while (gdi32.dc_count > 0) {
-        const h = gdi32.dc_entries[0].handle;
+    while (state.dc_count > 0) {
+        const h = state.dc_entries[0].handle;
         _ = stub_DeleteDC(h);
     }
-    try std.testing.expectEqual(@as(usize, 0), gdi32.dc_count);
+    try std.testing.expectEqual(@as(usize, 0), state.dc_count);
 }

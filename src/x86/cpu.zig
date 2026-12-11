@@ -242,6 +242,21 @@ pub const Cpu = struct {
             else => offset, // flat model, base = 0
         };
     }
+
+    /// Effective address for a decoded memory operand: base + index*scale
+    /// + displacement, segment-resolved. Lives on Cpu (not in execute.zig)
+    /// so sse.zig and execute.zig share it without sse importing the
+    /// dispatcher that imports it.
+    pub inline fn effectiveAddress(self: *const Cpu, insn: *const @import("decoder.zig").Instruction) u32 {
+        var addr: u32 = 0;
+        if (insn.mem_base != 0xF) addr +%= self.getReg(@fromBackingInt(@intCast(@as(u3, @truncate(insn.mem_base)))));
+        if (insn.mem_index != 0xF) {
+            const idx_val = self.getReg(@fromBackingInt(@intCast(@as(u3, @truncate(insn.mem_index)))));
+            addr +%= idx_val << insn.mem_scale;
+        }
+        addr +%= @bitCast(insn.mem_disp);
+        return self.resolveSegmentAddress(insn.mem_seg, addr);
+    }
 };
 
 // -----------------------------------------------------------------------

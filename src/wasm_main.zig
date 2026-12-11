@@ -31,7 +31,7 @@ const stub_common = @import("win32/shared.zig");
 
 const runner = @import("runner.zig");
 const stubs_msvcrt = @import("win32/msvcrt.zig");
-const stubs_kernel32 = @import("win32/kernel32.zig");
+const state = @import("win32/kernel32/state.zig");
 const x86_decoder = @import("x86/decoder.zig");
 
 // Re-export platform to ensure WASM imports are declared
@@ -349,8 +349,8 @@ pub fn main(init: std.process.Init) !void {
     @import("win32/advapi32/registry.zig").setAppModule(exe_name);
     // On WASM, the module handle must be the GUEST base VA (not a host pointer)
     // so the x86 interpreter's address translation works correctly.
-    stubs_kernel32.main_module_handle = main_module.parser.getNtHeaders().OptionalHeader.ImageBase;
-    stubs_kernel32.main_module = main_module;
+    state.main_module_handle = main_module.parser.getNtHeaders().OptionalHeader.ImageBase;
+    state.main_module = main_module;
 
     // WASI builds have no browser/FLTK backend — GUI apps (WinMain / windows
     // subsystem) run headless like native `--no-gui`. The renderer stays
