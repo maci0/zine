@@ -104,6 +104,9 @@ let frameImage = null;
 // out of it and one already waiting is overwritten in place.
 let framePending = null;
 let framePaintQueued = false;
+// Host byte order, probed once: the word-wise BGRA->RGBA swap below
+// reads byte 0 as the low lane, which holds only on little-endian.
+const littleEndian = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
 function queueFrame(bytes) {
     // Copy into the reusable ImageData, not a fresh slice: the old path
     // copied every frame twice (socket buffer -> slice, slice -> ImageData)
@@ -116,15 +119,6 @@ function queueFrame(bytes) {
     }
     if (bytes.length !== frameImage.data.length) return;
     frameImage.data.set(bytes);
-    // Host framebuffer is BGRA; ImageData is RGBA. Swap R/B in place on the
-    // copied bytes, so guest red draws red (matching the FLTK path swap).
-    // Swapping here, at copy time, keeps a second frame that replaces a
-    // queued one from being swapped twice back to BGRA.
-    for (let i = 0; i < frameImage.data.length; i += 4) {
-        const tmp = frameImage.data[i];
-        frameImage.data[i] = frameImage.data[i + 2];
-        frameImage.data[i + 2] = tmp;
-    }
     framePending = frameImage;
     if (framePaintQueued) return;
     framePaintQueued = true;
@@ -133,6 +127,35 @@ function queueFrame(bytes) {
         const pending = framePending;
         framePending = null;
         if (!pending || pending.length !== currentRenderWidth * currentRenderHeight * 4) return;
+        // Host framebuffer is BGRA; ImageData is RGBA. Swap R/B in place
+        // on the one frame being painted, so guest red draws red
+        // (matching the FLTK path swap). A frame that replaces a queued
+        // one before the paint never pays the swap: the host pushes per
+        // emulated frame, faster than the display, so swapping at copy
+        // time in onmessage burned a full-resolution pass on frames
+        // nobody saw and blocked input handling behind it. Word-wise
+        // on little-endian hosts (every supported browser target:
+        // x86/x86_64/arm64/wasm are LE) -- one 32-bit load/store per
+        // pixel, alpha preserved -- with the byte loop as the
+        // big-endian fallback, where the word lanes run the other way.
+        // Safe to redo in place because the next frame overwrites every
+        // pixel via data.set above before it is swapped: a second swap
+        // of the same bytes would restore BGRA, but no path paints a
+        // frame twice without a fresh copy in between.
+        if (littleEndian) {
+            const words = new Uint32Array(pending.data.buffer, pending.data.byteOffset, pending.data.length >> 2);
+            for (let i = 0; i < words.length; i++) {
+                const v = words[i];
+                words[i] = ((v >> 16) & 0xff) | ((v & 0xff) << 16) | (v & 0xff00ff00);
+            }
+        } else {
+            const data = pending.data;
+            for (let i = 0; i < data.length; i += 4) {
+                const tmp = data[i];
+                data[i] = data[i + 2];
+                data[i + 2] = tmp;
+            }
+        }
         ctx.putImageData(pending, 0, 0);
     });
 }

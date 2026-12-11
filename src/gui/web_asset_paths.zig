@@ -13,8 +13,8 @@
 //! `precompress` marks the assets worth a gzip variant. The document,
 //! stylesheet, scripts and favicon qualify: they are the bytes every visit
 //! transfers before it can paint or run, or that the browser requests by
-//! URL on every visit (raw favicon 961 B, gzip 457 B, about half its
-//! source). The already-compressed social card (`assets/og.png`) does
+//! URL on every visit (raw favicon 961 B, source gzip 457 B, embedded
+//! stripped ~270 B gzip). The already-compressed social card (`assets/og.png`) does
 //! not: gzipping a PNG buys nothing, and its palette encoding is the size
 //! win. The icons under `assets/` that paint draws
 //! are not listed: each is a few hundred bytes and is inlined as a `data:`
@@ -53,6 +53,8 @@ pub const assets = [_]Asset{
     .{ .path = "van.min.js", .precompress = true, .digested_url = true },
     // The SVG favicon gzip-saves about half its 961 bytes; crawlers sending
     // Accept-Encoding: gzip get the variant, identity clients the source.
+    // Its XML comment is stripped at embed time like the document's
+    // (961 B -> 457 B gzip source, ~270 B gzip stripped).
     .{ .path = "assets/favicon.svg", .precompress = true, .digested_url = true },
     // og.png stays identity: it is already-compressed image data, and the
     // negotiation keys the variant by content digest, so gzipping it here
