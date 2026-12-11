@@ -39,6 +39,11 @@ pub const unregisterDc = state.unregisterDc;
 pub const registerDc = state.registerDc;
 pub const bindDcBitmap = state.bindDcBitmap;
 pub const getDcDibCopy = state.getDcDibCopy;
+pub const gdi_objects = &state.gdi_objects;
+pub const gdi_object_count = &state.gdi_object_count;
+pub const gdi_mutex = &state.gdi_mutex;
+pub const dc_entries = &state.dc_entries;
+pub const dc_count = &state.dc_count;
 
 /// Registers GDI32.dll built-in exports in the environment.
 /// Implementation status: Partially implemented
@@ -340,4 +345,37 @@ test "dibRowStride keeps the fractional byte of a sub-byte DIB" {
     try std.testing.expectEqual(@as(u64, 128), dibRowStride(32, 32));
     // A bit count of 0 is the 32bpp default the callers assumed.
     try std.testing.expectEqual(dibRowStride(32, 32), dibRowStride(32, 0));
+}
+
+test "retry: registerObject/registerDc for same handle twice keep one entry" {
+    const testing = std.testing;
+    const handle: usize = 0xA0D1;
+    try testing.expect(registerObject(.{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x11, .style = 0 } } }));
+    try testing.expect(registerObject(.{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0x22, .style = 0 } } }));
+    var matches: usize = 0;
+    {
+        gdi_mutex.lock();
+        defer gdi_mutex.unlock();
+        for (gdi_objects[0..gdi_object_count.*]) |e| {
+            if (e.handle == handle) matches += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), matches);
+    try testing.expectEqual(@as(u32, 0x22), copyObject(handle).?.data.brush.color);
+    try testing.expect(unregisterObject(handle));
+    try testing.expect(copyObject(handle) == null);
+
+    const dc_handle: usize = 0xA0D2;
+    defer _ = unregisterDc(dc_handle);
+    try testing.expect(registerDc(dc_handle));
+    try testing.expect(registerDc(dc_handle));
+    matches = 0;
+    {
+        gdi_mutex.lock();
+        defer gdi_mutex.unlock();
+        for (dc_entries[0..dc_count.*]) |e| {
+            if (e.handle == dc_handle) matches += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), matches);
 }
