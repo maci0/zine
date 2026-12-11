@@ -391,7 +391,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "iswdigit", string.iswdigitW);
     try environment.addBuiltinExportComptime(m, "wcsrchr", string.wcsrchr);
     try environment.addBuiltinExportComptime(m, "iswalpha", string.iswalpha);
-    try environment.addBuiltinExportComptime(m, "wcstoul", string.wcstol);
+    try environment.addBuiltinExportComptime(m, "wcstoul", string.wcstoul);
     try environment.addBuiltinExportComptime(m, "iswxdigit", string.iswxdigitW);
     try environment.addBuiltinExportComptime(m, "_pipe", misc.stub_ignore_i32);
     try environment.addBuiltinExportComptimeVA(m, "swscanf", fmt.swscanf, 2);

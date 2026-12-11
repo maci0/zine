@@ -51,6 +51,7 @@ comptime {
     @export(&string.wcsdup, .{ .name = "_wcsdup" });
     @export(&string.wtoi, .{ .name = "_wtoi" });
     @export(&string.wcstol, .{ .name = "wcstol" });
+    @export(&string.wcstoul, .{ .name = "wcstoul" });
 
     // Character classification
     @export(&string.isalnum, .{ .name = "isalnum" });

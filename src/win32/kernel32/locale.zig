@@ -1084,7 +1084,8 @@ pub fn stub_GetDateFormatA(Locale: u32, dwFlags: u32, lpDate: usize, lpFormat: u
     // DATE_LONGDATE 0x2, DATE_YEARMONTH 0x8; anything else is the default
     // short date (DATE_SHORTDATE).
     const formatted = if (dwFlags & 0x2 != 0) blk: {
-        break :blk std.mem.print(&buf, "{s}, {s} {d}, {d:0>4}", .{
+        // LOCALE_SLONGDATE is "dddd, MMMM dd, yyyy": the day is zero-padded.
+        break :blk std.mem.print(&buf, "{s}, {s} {d:0>2}, {d:0>4}", .{
             full_day_names[dayOfWeekIndex(&st)],
             full_month_names[monthIndex(&st)],
             st.wDay,
@@ -1468,9 +1469,9 @@ test "GetDateFormatA buffer semantics follow Win32" {
     // wMonth 25 is 24 months past January 1970-style, i.e. month index 0,
     // and wDayOfWeek 0 is Sunday.
     const weird: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 25, .wDay = 1 };
-    try testing.expectEqualStrings("Sunday, January 1, 2024", formatDate(&weird, 0x2, &buf));
+    try testing.expectEqualStrings("Sunday, January 01, 2024", formatDate(&weird, 0x2, &buf));
     try testing.expectEqual(
-        @as(i32, "Sunday, January 1, 2024".len + 1),
+        @as(i32, "Sunday, January 01, 2024".len + 1),
         stub_GetDateFormatA(0, 0x2, @intFromPtr(&weird), 0, 0, 0),
     );
 }
