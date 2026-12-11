@@ -927,6 +927,26 @@ pub fn sscanf_impl(input: [*:0]const u8, fmt_str: [*:0]const u8, ap: usize) i32 
                     }
                     match_count += 1;
                 }
+            } else if (specifier == 'f' or specifier == 'e' or specifier == 'g' or specifier == 'a' or specifier == 'E' or specifier == 'G' or specifier == 'A') {
+                // %f/%e/%g (and hex %a) share strtod's longest-prefix scan.
+                // Default target is float (4 bytes); 'l' widens to double.
+                // Overflow yields +/-HUGE_VAL (Inf here) per C, which
+                // parseFloat already produces for "1e9999".
+                const scanned = @import("string.zig").scanFloatPrefix(buf, buf_idx) orelse break;
+                if (out_addr != 0) {
+                    const out: [*]u8 = @ptrFromInt(out_addr);
+                    // 'l' was consumed above without touching `size` (for
+                    // integers l means 32-bit long), but for %f it widens
+                    // the target to double; so does an explicit 64-bit
+                    // modifier. Plain %f stores a float.
+                    if (size >= 8 or rest[0] == 'l') {
+                        std.mem.writeInt(u64, out[0..8], @bitCast(scanned.value), .little);
+                    } else {
+                        std.mem.writeInt(u32, out[0..4], @bitCast(@as(f32, @floatCast(scanned.value))), .little);
+                    }
+                    match_count += 1;
+                }
+                buf_idx = scanned.end;
             } else if (specifier == 's') {
                 if (out_addr != 0) {
                     var out_ptr = @as([*]u8, @ptrFromInt(out_addr));
@@ -1198,6 +1218,36 @@ test "sscanf integer conversions honour length modifiers and %i base prefixes" {
     try testing.expectEqual(@as(u64, 0xff), std.mem.readInt(u64, page[8..16], .little));
     try testing.expectEqual(@as(u32, 0o755), word(page, 16));
     try testing.expectEqual(@as(u32, 4000000000), word(page, 20));
+}
+
+test "sscanf float conversions honour %f/%lf and strtod prefix rules" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const page = try platform.mmap(null, 4096, false, -1, 0, false, false);
+    defer platform.munmap(page);
+    const base: u32 = @intCast(@intFromPtr(page.ptr));
+    // %f stores a float, %lf a double, %e/%g share the same scan; a
+    // dangling exponent ("1e") converts 1 leaving 'e' unread, and an
+    // overflowing exponent yields HUGE_VAL rather than failing.
+    @memset(page, 0xEE);
+    var fargs = [_]u32{ base, base + 8, base + 16 };
+    try testing.expectEqual(@as(i32, 3), sscanf_impl("3.5 -2.5e2 1.25", "%f %lf %g", @intFromPtr(&fargs)));
+    try testing.expectEqual(@as(f32, 3.5), @as(f32, @bitCast(std.mem.readInt(u32, page[0..4], .little))));
+    try testing.expectEqual(@as(f64, -250.0), @as(f64, @bitCast(std.mem.readInt(u64, page[8..16], .little))));
+    try testing.expectEqual(@as(f32, 1.25), @as(f32, @bitCast(std.mem.readInt(u32, page[16..20], .little))));
+    @memset(page, 0xEE);
+    var eargs = [_]u32{base};
+    try testing.expectEqual(@as(i32, 1), sscanf_impl("1e", "%lf", @intFromPtr(&eargs)));
+    try testing.expectEqual(@as(f64, 1.0), @as(f64, @bitCast(std.mem.readInt(u64, page[0..8], .little))));
+    @memset(page, 0xEE);
+    try testing.expectEqual(@as(i32, 1), sscanf_impl("1e9999", "%lf", @intFromPtr(&eargs)));
+    try testing.expect(std.math.isPositiveInf(@as(f64, @bitCast(std.mem.readInt(u64, page[0..8], .little)))));
+    @memset(page, 0xEE);
+    try testing.expectEqual(@as(i32, 0), sscanf_impl("abc", "%lf", @intFromPtr(&eargs)));
+    try testing.expectEqual(@as(u8, 0xEE), page[0]);
+    // Hex float via %a.
+    @memset(page, 0xEE);
+    try testing.expectEqual(@as(i32, 1), sscanf_impl("0x1.8p1", "%lf", @intFromPtr(&eargs)));
+    try testing.expectEqual(@as(f64, 3.0), @as(f64, @bitCast(std.mem.readInt(u64, page[0..8], .little))));
 }
 
 test "vsnprintf float conversions round the exact binary value, ties to even" {

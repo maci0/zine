@@ -548,16 +548,20 @@ fn executeFpu(cpu: anytype, insn: anytype) void {
                             cpu.memory.write32(addr, @bitCast(fistToInt(i32, cpu.fpu.control_word, cpu.fpu.st(0))));
                             _ = cpu.fpu.pop();
                         }, // FISTP
-                        5 => { // FLD m80 (approx as f64)
+                        5 => { // FLD m80 (80-bit extended -> f64 stack)
                             const lo = cpu.memory.read32(addr);
                             const hi = cpu.memory.read32(addr +% 4);
-                            cpu.fpu.push(@bitCast(@as(u64, hi) << 32 | lo));
+                            const se = cpu.memory.read16(addr +% 8);
+                            cpu.fpu.push(fpu.decodeExtended(lo, hi, se));
                         },
                         7 => { // FSTP m80
-                            const bits: u64 = @bitCast(cpu.fpu.st(0));
-                            cpu.memory.write32(addr, @truncate(bits));
-                            cpu.memory.write32(addr +% 4, @truncate(bits >> 32));
-                            cpu.memory.write16(addr +% 8, 0);
+                            var lo: u32 = undefined;
+                            var hi: u32 = undefined;
+                            var se: u16 = undefined;
+                            fpu.encodeExtended(cpu.fpu.st(0), &lo, &hi, &se);
+                            cpu.memory.write32(addr, lo);
+                            cpu.memory.write32(addr +% 4, hi);
+                            cpu.memory.write16(addr +% 8, se);
                             _ = cpu.fpu.pop();
                         },
                         else => {},
