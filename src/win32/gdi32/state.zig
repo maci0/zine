@@ -159,6 +159,18 @@ pub fn stockObject(fnObject: i32, handle: usize) ?GdiObject {
 pub fn registerObject(obj: GdiObject) bool {
     gdi_mutex.lock();
     defer gdi_mutex.unlock();
+    // Upsert by handle: re-registering the same handle (stock-object
+    // setup re-run, retry after a partial create) must converge on one
+    // entry, not stack duplicates that shadow each other in lookups and
+    // survive a single unregister.
+    if (obj.handle != 0) {
+        for (gdi_objects[0..gdi_object_count]) |*e| {
+            if (e.handle == obj.handle) {
+                e.* = obj;
+                return true;
+            }
+        }
+    }
     if (gdi_object_count < gdi_objects.len) {
         gdi_objects[gdi_object_count] = obj;
         gdi_object_count += 1;
@@ -374,6 +386,12 @@ pub fn registerDc(handle: usize) bool {
     const stock_gui_font = stockObject(17, 0x0B0B0011).?.handle; // DEFAULT_GUI_FONT
     gdi_mutex.lock();
     defer gdi_mutex.unlock();
+    // Upsert by handle: registering the same DC twice (retry/replay of
+    // GetDC) must not stack a second entry that shadows the first and
+    // survives one unregisterDc.
+    for (dc_entries[0..dc_count]) |*e| {
+        if (e.handle == handle) return true;
+    }
     if (dc_count >= dc_entries.len) return false;
     dc_entries[dc_count] = .{
         .handle = handle,

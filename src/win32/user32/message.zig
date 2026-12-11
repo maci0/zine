@@ -758,6 +758,16 @@ pub fn setControlClass(hwnd: usize, class: []const u8) void {
     defer control_state_mutex.unlock();
     control_class_mutex.lock();
     defer control_class_mutex.unlock();
+    // Upsert in place: recording the same hwnd twice (window creation
+    // re-run, or class refresh) must converge on one entry, not stack
+    // duplicates that exhaust the 64 slots and resurrect after destroy
+    // (release removes only the first match).
+    for (control_classes[0..control_class_count]) |*e| {
+        if (e.hwnd == hwnd) {
+            e.* = entry;
+            return;
+        }
+    }
     if (control_class_count >= control_classes.len) return;
     control_classes[control_class_count] = entry;
     control_class_count += 1;
@@ -2430,4 +2440,35 @@ test "retry: HDM_INSERTITEMA at same index twice keeps one column" {
     try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x1200, 0, 0));
     const st = listBoxStateFind(hwnd).?;
     try testing.expectEqualStrings("Size", st.items[1][0..st.item_lens[1]]);
+}
+
+test "retry: setControlClass for same hwnd twice keeps one entry" {
+    const hwnd: usize = 0xD0D1;
+    setControlClass(hwnd, "Button");
+    setControlClass(hwnd, "Button");
+    var matches: usize = 0;
+    {
+        control_class_mutex.lock();
+        defer control_class_mutex.unlock();
+        for (control_classes[0..control_class_count]) |e| {
+            if (e.hwnd == hwnd) matches += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), matches);
+    // Refreshing with a new class replaces in place, still one entry.
+    setControlClass(hwnd, "Static");
+    matches = 0;
+    {
+        control_class_mutex.lock();
+        defer control_class_mutex.unlock();
+        for (control_classes[0..control_class_count]) |e| {
+            if (e.hwnd == hwnd) matches += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 1), matches);
+    var buf: [32]u8 = undefined;
+    try testing.expectEqualStrings("Static", copyControlClass(hwnd, &buf).?);
+    releaseControlState(hwnd);
+    // Destroy must leave no stacked duplicate to resurrect the entry.
+    try testing.expect(copyControlClass(hwnd, &buf) == null);
 }
