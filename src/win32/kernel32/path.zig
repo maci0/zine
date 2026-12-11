@@ -38,6 +38,9 @@ pub fn GetCurrentDirectoryA(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.
         buf[len] = 0;
         return @intCast(len);
     }
+    // Small-buffer sizing call: Win32 returns len+1 (NUL included) and
+    // writes nothing when nBufferLength <= len; the > above means exactly
+    // len+1 succeeds.
     return @intCast(len + 1);
 }
 
@@ -69,7 +72,10 @@ pub fn GetCurrentDirectoryW(nBufferLength: u32, lpBuffer: usize) callconv(w32cc.
 /// Changes the current directory for the current process.
 /// Implementation status: Partially implemented
 pub fn SetCurrentDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpPathName == 0) return 0;
+    if (lpPathName == 0) {
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
+        return 0;
+    }
     const path = trace.c_span(lpPathName);
     if (trace.enable_tracing) trace.print("KERNEL32: SetCurrentDirectoryA('{s}')\n", .{path});
 
@@ -81,7 +87,10 @@ pub fn SetCurrentDirectoryA(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
 /// Changes the current directory for the current process (Unicode version).
 /// Implementation status: Partially implemented (handles basic path conversion)
 pub fn SetCurrentDirectoryW(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpPathName == 0) return 0;
+    if (lpPathName == 0) {
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
+        return 0;
+    }
     // lpPathName is a guest VA (usize param, not auto-translated).
     const wstr = @as([*]const u16, @ptrFromInt(trace.addr(lpPathName)));
     // Convert wide to the CP1252 store the A form and setCurrentDirectory
@@ -401,4 +410,54 @@ test "CreateDirectoryA fails on rerun and on a case variant, without creating pa
     // Missing parent: fails rather than creating the parent implicitly.
     try std.testing.expectEqual(@as(i32, 0), CreateDirectoryA(@intFromPtr("nope\\child"), 0));
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "nope", .{}));
+}
+
+test "Get/SetCurrentDirectoryA buffer boundary: exactly len+1 succeeds, len reports size" {
+    const saved_error = kernel32_error.GetLastError();
+    const saved_dir = path_utils.current_directory;
+    const saved_len = path_utils.current_directory_len;
+    defer {
+        kernel32_error.SetLastError(saved_error);
+        path_utils.current_directory = saved_dir;
+        path_utils.current_directory_len = saved_len;
+    }
+    path_utils.setCurrentDirectory("C:\\Work");
+    var buf: [16]u8 = @splat(0xFF);
+    try std.testing.expectEqual(@as(u32, 8), GetCurrentDirectoryA(8, @intFromPtr(&buf)));
+    try std.testing.expectEqualStrings("C:\\Work", buf[0..7]);
+    try std.testing.expectEqual(@as(u8, 0), buf[7]);
+    var short: [7]u8 = @splat(0xFF);
+    try std.testing.expectEqual(@as(u32, 8), GetCurrentDirectoryA(7, @intFromPtr(&short)));
+    try std.testing.expectEqualSlices(u8, &.{ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, &short);
+    try std.testing.expectEqual(@as(u32, 8), GetCurrentDirectoryA(0, 0));
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), SetCurrentDirectoryA(0));
+    try std.testing.expectEqual(@as(u32, 87), kernel32_error.GetLastError());
+    kernel32_error.SetLastError(0);
+    try std.testing.expectEqual(@as(i32, 0), SetCurrentDirectoryW(0));
+    try std.testing.expectEqual(@as(u32, 87), kernel32_error.GetLastError());
+}
+
+test "GetCurrentDirectoryW and GetWindowsDirectoryA/W share the len+1 boundary" {
+    const saved_dir = path_utils.current_directory;
+    const saved_len = path_utils.current_directory_len;
+    defer {
+        path_utils.current_directory = saved_dir;
+        path_utils.current_directory_len = saved_len;
+    }
+    path_utils.setCurrentDirectory("C:\\Work");
+    var wbuf: [16]u16 = @splat(0xFFFF);
+    try std.testing.expectEqual(@as(u32, 7), GetCurrentDirectoryW(8, @intFromPtr(&wbuf)));
+    try std.testing.expectEqualSlices(u16, &.{ 'C', ':', '\\', 'W', 'o', 'r', 'k', 0 }, wbuf[0..8]);
+    try std.testing.expectEqual(@as(u32, 8), GetCurrentDirectoryW(7, @intFromPtr(&wbuf)));
+
+    var abuf: [16]u8 = @splat(0xFF);
+    try std.testing.expectEqual(@as(u32, 11), GetWindowsDirectoryA(@intFromPtr(&abuf), 12));
+    try std.testing.expectEqualStrings("C:\\WINDOWS", abuf[0..11]);
+    try std.testing.expectEqual(@as(u32, 12), GetWindowsDirectoryA(@intFromPtr(&abuf), 11));
+    try std.testing.expectEqual(@as(u32, 12), GetWindowsDirectoryA(0, 0));
+
+    var wwbuf: [16]u16 = @splat(0xFFFF);
+    try std.testing.expectEqual(@as(u32, 11), GetWindowsDirectoryW(@intFromPtr(&wwbuf), 12));
+    try std.testing.expectEqual(@as(u32, 12), GetWindowsDirectoryW(@intFromPtr(&wwbuf), 11));
 }

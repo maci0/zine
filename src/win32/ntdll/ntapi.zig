@@ -209,16 +209,12 @@ pub fn RtlAllocateAndInitializeSid(
     sa5: u32,
     sa6: u32,
     sa7: u32,
-) callconv(w32cc.WINAPI) u32 {
-    _ = sa4;
-    _ = sa5;
-    _ = sa6;
-    _ = sa7;
+) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("NTDLL: RtlAllocateAndInitializeSid(count={d})\n", .{subAuthCount});
 
     const count = @min(subAuthCount, 8);
     const sid_size: usize = 8 + @as(usize, count) * 4;
-    const sid_ptr = mem_alloc.raw_alloc(sid_size) orelse return 0xC0000017;
+    const sid_ptr = mem_alloc.raw_alloc(sid_size) orelse return 0;
 
     const sid = @as([*]u8, @ptrCast(sid_ptr));
     sid[0] = 1; // Revision
@@ -232,12 +228,10 @@ pub fn RtlAllocateAndInitializeSid(
     }
 
     const sub_auths = @as([*]align(1) u32, @ptrCast(@alignCast(sid + 8)));
-    if (count > 0) sub_auths[0] = sa0;
-    if (count > 1) sub_auths[1] = sa1;
-    if (count > 2) sub_auths[2] = sa2;
-    if (count > 3) sub_auths[3] = sa3;
+    const subs = [_]u32{ sa0, sa1, sa2, sa3, sa4, sa5, sa6, sa7 };
+    for (subs[0..count], 0..) |v, i| sub_auths[i] = v;
 
-    return 0; // STATUS_SUCCESS
+    return @intFromPtr(sid_ptr);
 }
 
 /// Implementation status: Partially implemented
@@ -502,6 +496,33 @@ test "RtlEqualSid compares correctly" {
 
     sid2[8] = 19;
     try std.testing.expectEqual(@as(i32, 0), RtlEqualSid(@intFromPtr(&sid1), @intFromPtr(&sid2)));
+}
+
+test "RtlAllocateAndInitializeSid stores every subauthority, not only the first four" {
+    // Regression: count=8 with sa4..sa7 set used to leave words 4..7 zero
+    // (and return STATUS_SUCCESS=0 instead of the SID pointer), so a guest
+    // comparing the SID against a domain SID saw S-1-5-...-0-0-0-0.
+    const auth = [_]u8{ 0, 0, 0, 0, 0, 5 };
+    const sid_addr = RtlAllocateAndInitializeSid(@intFromPtr(&auth), 8, 21, 1001, 7, 8, 9, 10, 11, 12);
+    try std.testing.expect(sid_addr != 0);
+    const sid = @as([*]const u8, @ptrFromInt(sid_addr));
+    try std.testing.expectEqual(@as(u8, 1), sid[0]);
+    try std.testing.expectEqual(@as(u8, 8), sid[1]);
+    try std.testing.expectEqualSlices(u8, &auth, sid[2..8]);
+    const subs_src = @as([*]align(1) const u32, @ptrCast(sid + 8));
+    const want_subs = [_]u32{ 21, 1001, 7, 8, 9, 10, 11, 12 };
+    for (want_subs, 0..) |w, i| try std.testing.expectEqual(w, subs_src[i]);
+    // Truncation and null-authority boundaries: a count above 8 clamps,
+    // and a null authority zeroes bytes 2..8 rather than reading address 0.
+    const clamped = RtlAllocateAndInitializeSid(0, 255, 1, 2, 3, 4, 5, 6, 7, 8);
+    try std.testing.expect(clamped != 0);
+    const csid = @as([*]const u8, @ptrFromInt(clamped));
+    try std.testing.expectEqual(@as(u8, 8), csid[1]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 0, 0 }, csid[2..8]);
+
+    const empty = RtlAllocateAndInitializeSid(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    try std.testing.expect(empty != 0);
+    try std.testing.expectEqual(@as(u8, 0), @as([*]const u8, @ptrFromInt(empty))[1]);
 }
 
 test "NtClose returns STATUS_SUCCESS" {

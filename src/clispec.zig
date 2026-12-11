@@ -205,3 +205,36 @@ test "schema selection keeps an exact command name" {
     try std.testing.expect(!selected("runx", "run"));
     try std.testing.expect(selected("schema", "schema"));
 }
+
+test "render rejects an unknown command path instead of emitting an empty document" {
+    // prepare() maps UnknownPath to a usage exit; a render that emitted
+    // `"commands":[]` would exit 0 with a useless document, so the error
+    // is the contract, not just the filter.
+    try std.testing.expectError(error.UnknownPath, render(std.testing.allocator, "bogus"));
+    try std.testing.expectError(error.UnknownPath, render(std.testing.allocator, "sche"));
+}
+
+test "render emits schema-filtered commands and the shared envelope" {
+    const alloc = std.testing.allocator;
+    const only_schema = try render(alloc, "schema");
+    defer alloc.free(only_schema);
+    var parsed = try std.json.parseFromSlice(std.json.Value, alloc, only_schema, .{});
+    defer parsed.deinit();
+    const root = parsed.value.object;
+    try std.testing.expectEqualStrings("0.3", root.get("clispec").?.string);
+    try std.testing.expectEqualStrings("zine", root.get("name").?.string);
+    const commands = root.get("commands").?.array;
+    try std.testing.expectEqual(@as(usize, 1), commands.items.len);
+    try std.testing.expectEqualStrings("schema", commands.items[0].object.get("name").?.string);
+    try std.testing.expectEqualStrings("read_only", commands.items[0].object.get("effects").?.string);
+    const errors = root.get("errors").?.array;
+    try std.testing.expectEqual(@as(usize, 2), errors.items.len);
+    try std.testing.expectEqualStrings("usage", errors.items[0].object.get("kind").?.string);
+    try std.testing.expectEqualStrings("failure", errors.items[1].object.get("kind").?.string);
+
+    const all = try render(alloc, "");
+    defer alloc.free(all);
+    var parsed_all = try std.json.parseFromSlice(std.json.Value, alloc, all, .{});
+    defer parsed_all.deinit();
+    try std.testing.expectEqual(@as(usize, 3), parsed_all.value.object.get("commands").?.array.items.len);
+}
