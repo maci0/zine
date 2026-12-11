@@ -480,6 +480,21 @@ function queueDialogMessage(msg) {
     }
     if (dialogChunkState === 'loading') return;
     dialogChunkState = 'loading';
+    // The dialog stylesheet travels with the chunk: its rules used to
+    // ride the render-blocking stylesheet every visitor downloads, but
+    // nothing on the first paint opens a common dialog. Append it first
+    // and let the script load in parallel; the queued message replays
+    // only once the script has executed, and this stylesheet has had
+    // the rest of that round trip to land, so the first dialog paints
+    // styled. A stylesheet failure never blocks the builders: they
+    // still open, and a retry reloads nothing (the link stays put).
+    if (!document.getElementById('asset-dialogs-css')) {
+        const css = document.createElement('link');
+        css.id = 'asset-dialogs-css';
+        css.rel = 'stylesheet';
+        css.href = '/dialogs.css';
+        document.head.appendChild(css);
+    }
     const load = (src, isFallback) => {
         const el = document.createElement('script');
         el.id = 'asset-dialogs';
