@@ -200,6 +200,42 @@ pub fn CompareFileTime(lpft1: usize, lpft2: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
+/// Set the local wall time. Zine presents the guest a UTC clock
+/// (GetLocalTime == GetSystemTime, bias 0), so a local wall time and a
+/// system time name the same instant here: there is no zone conversion to
+/// apply, exactly like FileTimeToLocalFileTime's identity. The host clock
+/// cannot be set from the guest, so a valid wall time reports success
+/// without changing the clock the guest subsequently reads (a documented
+/// divergence from Windows, where SetLocalTime shifts the system clock);
+/// an invalid wall time fails with ERROR_INVALID_PARAMETER like
+/// SystemTimeToFileTime. Validation reuses SystemTimeToFileTime against a
+/// scratch FILETIME so the leap-day and 1601..30827 bounds cannot drift
+/// between the two entry points.
+/// Implementation status: Partially implemented
+pub fn SetLocalTime(lpSystemTime: usize) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: SetLocalTime({x})\n", .{lpSystemTime});
+    if (lpSystemTime == 0) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    var scratch: w32.FILETIME = .{};
+    return SystemTimeToFileTime(lpSystemTime, @intFromPtr(&scratch));
+}
+
+/// Set the system (UTC) clock. Same policy as SetLocalTime on this UTC
+/// guest clock: valid fields succeed without moving the host clock,
+/// invalid fields fail with ERROR_INVALID_PARAMETER.
+/// Implementation status: Partially implemented
+pub fn SetSystemTime(lpSystemTime: usize) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: SetSystemTime({x})\n", .{lpSystemTime});
+    if (lpSystemTime == 0) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    var scratch: w32.FILETIME = .{};
+    return SystemTimeToFileTime(lpSystemTime, @intFromPtr(&scratch));
+}
+
 /// Implementation status: Partially implemented
 pub fn GetSystemTime(lpSystemTime: usize) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("KERNEL32: GetSystemTime({x})\n", .{lpSystemTime});
@@ -643,4 +679,29 @@ test "GetLocalTime clamps a far-future virtual clock into SYSTEMTIME range" {
     try testing.expectEqual(@as(u16, 12), st.wMonth);
     try testing.expectEqual(@as(u16, 31), st.wDay);
     try testing.expectEqual(@as(u16, 999), st.wMilliseconds);
+}
+
+test "SetLocalTime and SetSystemTime validate like SystemTimeToFileTime" {
+    // Valid wall times succeed (host clock intentionally unmoved on the
+    // UTC guest clock); invalid ones fail with ERROR_INVALID_PARAMETER.
+    // Feb 29 on a non-leap year and month 13 are the calendar failures a
+    // guest scheduling at a wall-clock time runs into first.
+    var saved_error: u32 = 0;
+    defer kernel32_error.SetLastError(saved_error);
+    saved_error = kernel32_error.GetLastError();
+
+    const leap: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDay = 29, .wHour = 12 };
+    try testing.expectEqual(@as(i32, 1), SetLocalTime(@intFromPtr(&leap)));
+    try testing.expectEqual(@as(i32, 1), SetSystemTime(@intFromPtr(&leap)));
+
+    const not_leap: w32.SYSTEMTIME = .{ .wYear = 2023, .wMonth = 2, .wDay = 29 };
+    try testing.expectEqual(@as(i32, 0), SetLocalTime(@intFromPtr(&not_leap)));
+    try testing.expectEqual(@as(u32, ERROR_INVALID_PARAMETER), kernel32_error.GetLastError());
+
+    const bad_month: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 13, .wDay = 1 };
+    try testing.expectEqual(@as(i32, 0), SetSystemTime(@intFromPtr(&bad_month)));
+    try testing.expectEqual(@as(u32, ERROR_INVALID_PARAMETER), kernel32_error.GetLastError());
+
+    try testing.expectEqual(@as(i32, 0), SetLocalTime(0));
+    try testing.expectEqual(@as(u32, ERROR_INVALID_PARAMETER), kernel32_error.GetLastError());
 }

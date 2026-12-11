@@ -134,9 +134,11 @@ fn applyUtime(file: std.Io.File, times_ptr: usize) i32 {
     // from the guest utimbuf. Previously this returned success without
     // touching the file, so a guest that stamped a file to a DST-era
     // instant and read it back saw the wall-clock now instead.
-    // Floor: the "now" stamp must name the same instant time() returns,
-    // including a pre-epoch clock's -1s rather than a truncated 0.
-    var atime_ns: i64 = @intCast(@divFloor(runtime.nanoTimestamp(), std.time.ns_per_s));
+    // The "now" stamp is the raw wall nanosecond reading (`time()` floors
+    // that to whole seconds for its own return). It was stored after a
+    // seconds conversion, so `_utime`/`_futime` with null times stamped
+    // 2024 as 1.7e9 ns = 1970 instead of 1.7e18 ns.
+    var atime_ns: i64 = @intCast(runtime.nanoTimestamp());
     var mtime_ns: i64 = atime_ns;
     if (times_ptr >= 0x10000) {
         const tb: *align(1) const Utimbuf = @ptrFromInt(trace.addr(times_ptr));
@@ -478,4 +480,33 @@ test "localtime inverts mktime on the UTC guest clock" {
     try testing.expectEqual(@as(i32, 1), tm.tm_mon); // February
     try testing.expectEqual(@as(i32, 29), tm.tm_mday);
     try testing.expect(mktime(tm) == t);
+}
+
+test "_futime with null times stamps nanoseconds, not epoch seconds" {
+    // Regression: the null-times branch divided the wall reading to
+    // seconds and stored that as nanoseconds, so a 2024 clock stamped
+    // 1.7e9 ns (1970-01-01T00:28:34Z). Pin a virtual clock at the leap-day
+    // instant with a sub-second tail so seconds-vs-nanoseconds cannot hide.
+    const stamp_ns: i128 = 1_709_164_800_123_456_789;
+    var vclock = runtime.VirtualClock{ .now_ns = stamp_ns, .step_ns = 0 };
+    runtime.installVirtualClock(&vclock);
+    defer runtime.useHostClock();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(runtime.io(), "utime.bin", .{});
+    defer @import("../host_io.zig").closeFile(file);
+    const fd: i32 = @intCast(file.handle);
+
+    try testing.expectEqual(@as(i32, 0), stub_futime(fd, 0));
+    const st = try file.stat(runtime.io());
+    try testing.expectEqual(stamp_ns, st.mtime.nanoseconds);
+    try testing.expectEqual(stamp_ns, st.atime.?.nanoseconds);
+
+    // Explicit times still land as guest time_t seconds.
+    const tb: Utimbuf = .{ .actime = 100, .modtime = 200 };
+    try testing.expectEqual(@as(i32, 0), stub_futime(fd, @intFromPtr(&tb)));
+    const st2 = try file.stat(runtime.io());
+    try testing.expectEqual(@as(i128, 100 * std.time.ns_per_s), st2.atime.?.nanoseconds);
+    try testing.expectEqual(@as(i128, 200 * std.time.ns_per_s), st2.mtime.nanoseconds);
 }
