@@ -634,14 +634,22 @@ fn advancePlayCursor(buf: *SoundBufferState, now: i128) u32 {
     if (elapsed <= 0) return buf.play_cursor;
     const total_ns_bytes: u128 = @as(u128, @intCast(elapsed)) * buf.bytes_per_sec + buf.play_remainder;
     const bytes: u128 = total_ns_bytes / std.time.ns_per_s;
-    buf.play_cursor = @intCast(@as(u128, buf.play_cursor) + bytes);
     buf.play_remainder = @intCast(total_ns_bytes % std.time.ns_per_s);
     buf.play_start_ns = now;
+    // Reduce in u128 before narrowing: a long poll gap (guest asleep or
+    // stalled for hours at 176400 B/s, ~37 min at 192 kHz 5.1-channel) makes
+    // `bytes` exceed u32, and `@intCast(cursor + bytes)` trapped in safe
+    // builds (wrapped in ReleaseFast) before the modulo below could run.
+    // Only the position inside the buffer is observable, so a looping
+    // buffer reduces modulo `size` and a one-shot saturates at `size`.
+    const advanced: u128 = @as(u128, buf.play_cursor) + bytes;
     if (buf.looping) {
-        buf.play_cursor %= buf.size;
-    } else if (buf.play_cursor >= buf.size) {
+        buf.play_cursor = @intCast(advanced % buf.size);
+    } else if (advanced >= buf.size) {
         buf.play_cursor = buf.size;
         buf.playing = false;
+    } else {
+        buf.play_cursor = @intCast(advanced);
     }
     return buf.play_cursor;
 }
@@ -901,4 +909,20 @@ test "play cursor: non-looping stops at the end, looping wraps, fractions accumu
     }
     try testing.expectEqual(@as(u32, 1), slow.play_cursor);
     try testing.expect(slow.play_remainder > 0);
+}
+
+test "play cursor: a poll gap past u32 bytes wraps looping and stops one-shot" {
+    const testing = std.testing;
+    const base: i128 = 1_000_000_000;
+    // 30_000 s at 176400 B/s is 5_292_000_000 bytes, past u32 max. Narrowing
+    // cursor+bytes before the modulo trapped (safe) / wrapped
+    // (ReleaseFast); looping must reduce modulo size ((900 +
+    // 5292000000) % 1000 = 900) and one-shot must saturate at size.
+    const gap: i128 = 30_000 * std.time.ns_per_s;
+    var looping_buf = SoundBufferState{ .playing = true, .looping = true, .play_start_ns = base, .size = 1000, .bytes_per_sec = 176400, .play_cursor = 900 };
+    try testing.expectEqual(@as(u32, 900), advancePlayCursor(&looping_buf, base + gap));
+    try testing.expect(looping_buf.playing);
+    var one_shot = SoundBufferState{ .playing = true, .play_start_ns = base, .size = 1000, .bytes_per_sec = 176400, .play_cursor = 900 };
+    try testing.expectEqual(@as(u32, 1000), advancePlayCursor(&one_shot, base + gap));
+    try testing.expect(!one_shot.playing);
 }
