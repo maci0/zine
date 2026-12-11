@@ -76,7 +76,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig tests/requirements.txt | sha256sum | awk '{print $1}')
+          if command -v sha256sum >/dev/null 2>&1; then
+            digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig tests/requirements.txt | sha256sum | awk '{print $1}')
+          else
+            digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig tests/requirements.txt | shasum -a 256 | awk '{print $1}')
+          fi
           echo "key=zig-${RUNNER_OS}-${ImageOS:-unknown}-$digest" >> "$GITHUB_OUTPUT"
       - id: zig-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

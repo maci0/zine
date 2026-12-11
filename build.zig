@@ -288,6 +288,11 @@ fn queryForArch(arch: std.Target.Cpu.Arch) std.Target.Query {
             break :blk std.Target.Query{
                 .cpu_arch = .x86,
                 .os_tag = .linux,
+                // glibc, matching the x86_64 query below: Zig's default
+                // musl ABI gives a dynamic binary needing
+                // /lib/ld-linux.so.2's musl twin, absent on glibc hosts.
+                // The static link still serves musl hosts.
+                .abi = .gnu,
                 .cpu_model = .{ .explicit = &std.Target.x86.cpu.pentium },
                 .cpu_features_sub = disabled_features,
             };
@@ -373,13 +378,15 @@ fn addNativeExe(
         if (layout.lib_dir) |dir| exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
         exe.root_module.addLibraryPath(b.graph.cwdRelativePath("/usr" ++ std.fs.path.sep_str ++ "lib"));
         // Debian/Ubuntu multiarch: system libs live in /usr/lib/<triplet>,
-        // not /usr/lib. Only the x86_64 FLTK target exists (see the -Dfltk
-        // gate in build()), so its triplet is the one probed here; add it
-        // only when present so Arch's /usr/lib layout gains no bogus path.
-        const multiarch_lib = "/usr" ++ std.fs.path.sep_str ++ "lib" ++ std.fs.path.sep_str ++ "x86_64-linux-gnu";
-        if (std.Io.Dir.accessAbsolute(b.graph.io, multiarch_lib, .{})) |_| {
-            exe.root_module.addLibraryPath(b.graph.cwdRelativePath(multiarch_lib));
-        } else |_| {}
+        // not /usr/lib. Probe each triplet the FLTK target could need
+        // (x86_64 for the 64-bit bridge, i386 for the 32-bit exe) and add
+        // only those present, so Arch's /usr/lib layout gains no bogus path.
+        inline for ([_][]const u8{ "x86_64-linux-gnu", "i386-linux-gnu" }) |triplet| {
+            const multiarch_lib = "/usr" ++ std.fs.path.sep_str ++ "lib" ++ std.fs.path.sep_str ++ triplet;
+            if (std.Io.Dir.accessAbsolute(b.graph.io, multiarch_lib, .{})) |_| {
+                exe.root_module.addLibraryPath(b.graph.cwdRelativePath(multiarch_lib));
+            } else |_| {}
+        }
         exe.root_module.linkSystemLibrary("fltk", .{});
         exe.root_module.linkSystemLibrary("fltk_images", .{});
         exe.root_module.linkSystemLibrary("X11", .{});
