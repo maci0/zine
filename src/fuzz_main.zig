@@ -174,8 +174,8 @@ pub fn main(init: std.process.Init) !void {
 
     var threads: [targets.len]std.Thread = undefined;
     var spawned: usize = 0;
-    for (0..worker_count) |worker| {
-        threads[spawned] = std.Thread.spawn(.{}, runWorker, .{ &shared, worker }) catch break;
+    for (0..worker_count) |_| {
+        threads[spawned] = std.Thread.spawn(.{}, runWorker, .{&shared}) catch break;
         spawned += 1;
     }
     if (spawned == 0) {
@@ -183,7 +183,7 @@ pub fn main(init: std.process.Init) !void {
         // instead of reporting a step that fuzzed nothing. Spawned
         // workers drain the shared counter to the end, so a partial
         // spawn still covers every target.
-        runWorker(&shared, 0);
+        runWorker(&shared);
     } else {
         for (threads[0..spawned]) |thread| thread.join();
     }
@@ -245,11 +245,11 @@ const Shared = struct {
     results: []TargetResult,
 };
 
-/// Mix a worker index into the shared seed, so workers mutate different
-/// streams instead of replaying the same one. Worker 0 stays on the
-/// serial stream (`xor 0`); its targets still get a full window.
-fn expandingSeed(worker_index: u64) u64 {
-    return worker_index *% 0x9e37_79b9_7f4a_7c15;
+/// Mix an index into the shared seed, so targets mutate different streams
+/// instead of replaying the same one. Index 0 stays on the serial stream
+/// (`xor 0`); its target still gets a full window.
+fn expandingSeed(index: u64) u64 {
+    return index *% 0x9e37_79b9_7f4a_7c15;
 }
 
 /// Run targets until none remain. Each worker owns its arena and input
@@ -258,12 +258,12 @@ fn expandingSeed(worker_index: u64) u64 {
 /// result (executed 0, failures 1) and the worker moves on: a thread
 /// cannot return an error to main, and silently dropping the target
 /// would pass it.
-fn runWorker(shared: *Shared, worker_index: usize) void {
+fn runWorker(shared: *Shared) void {
     var arena_state = std.heap.ArenaAllocator.init(shared.gpa);
     defer arena_state.deinit();
     var buffer: [mutation.max_input_len]u8 = undefined;
     while (shared.next.claim(shared.targets.len)) |index| {
-        shared.results[index] = runTarget(shared, shared.targets[index], worker_index, &arena_state, &buffer) catch .{
+        shared.results[index] = runTarget(shared, shared.targets[index], index, &arena_state, &buffer) catch .{
             .executed = 0,
             .failures = 1,
             .oom = true,
@@ -275,7 +275,7 @@ fn runWorker(shared: *Shared, worker_index: usize) void {
 /// arena and buffer. The window is per target, not per run: a target
 /// picked up late still gets its whole budget, so parallelism never
 /// trades coverage on one parser for inputs on another.
-fn runTarget(shared: *Shared, target: Target, worker_index: usize, arena_state: *std.heap.ArenaAllocator, buffer: *[mutation.max_input_len]u8) !TargetResult {
+fn runTarget(shared: *Shared, target: Target, target_index: usize, arena_state: *std.heap.ArenaAllocator, buffer: *[mutation.max_input_len]u8) !TargetResult {
     const io = shared.io;
     // Each target gets its own window so the first one cannot use up the
     // whole budget. Duration budget on the monotonic clock: a wall-clock
@@ -286,7 +286,15 @@ fn runTarget(shared: *Shared, target: Target, worker_index: usize, arena_state: 
     for (target.seeds, 0..) |case_bytes, i| cases[i] = case_bytes;
     for (shared.extra, 0..) |item, i| cases[target.seeds.len + i] = item;
 
-    var prng = std.Random.DefaultPrng.init(shared.seed ^ expandingSeed(@intCast(worker_index)));
+    // The stream is derived from the target index, not the worker: the
+    // claim counter hands targets to whichever worker frees first, so a
+    // per-worker seed made a target's mutation stream depend on host
+    // scheduling, and the seed printed on failure could not name the
+    // stream that produced the crashing input. Target index is fixed by
+    // the targets table, so this seed replays the same stream on any
+    // worker count.
+    const stream_seed = shared.seed ^ expandingSeed(@intCast(target_index));
+    var prng = std.Random.DefaultPrng.init(stream_seed);
     const rand = prng.random();
 
     var executed: u64 = 0;
@@ -295,14 +303,14 @@ fn runTarget(shared: *Shared, target: Target, worker_index: usize, arena_state: 
         for (cases) |case| {
             const input = mutation.loadSeed(buffer, case);
             _ = arena_state.reset(.retain_capacity);
-            report_one(target, input, executed, shared.seed, &failures, io, arena_state.allocator());
+            report_one(target, input, executed, stream_seed, &failures, io, arena_state.allocator());
             executed += 1;
         }
         for (cases) |case_bytes_mut| {
             const input = mutation.loadSeed(buffer, case_bytes_mut);
             const len = mutation.apply(rand, input);
             _ = arena_state.reset(.retain_capacity);
-            report_one(target, input[0..len], executed, shared.seed, &failures, io, arena_state.allocator());
+            report_one(target, input[0..len], executed, stream_seed, &failures, io, arena_state.allocator());
             executed += 1;
         }
     }
