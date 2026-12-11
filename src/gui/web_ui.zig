@@ -974,6 +974,25 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 return stream.close(runtime.io());
             };
 
+            // A declared asset requested by its plain name is served from
+            // the build when the disk copy is byte-identical to it, so the
+            // plain URL negotiates the same precompressed variant the
+            // digested URL does instead of transferring the source
+            // uncompressed (~100 KiB for app.js against ~24 KiB gzip). An
+            // edited file (or a missing one) falls through to the disk read
+            // below and revalidates on its own bytes, exactly as before.
+            var served_embedded = false;
+            if (embeddedByPath(asset_path)) |embedded| {
+                if (std.Io.Dir.cwd().readFileAlloc(runtime.io(), full_path, std.heap.page_allocator, .limited(max_static_file_size))) |disk_bytes| {
+                    defer std.heap.page_allocator.free(disk_bytes);
+                    if (std.mem.eql(u8, disk_bytes, embedded)) {
+                        try respondStaticContent(&req, embedded, contentTypeForPath(asset_path) orelse "application/octet-stream");
+                        served_embedded = true;
+                    }
+                } else |_| {}
+            }
+            if (served_embedded) continue;
+
             if (try respondAssetFromDisk(&req, asset_path, full_path, client_id) == .close_connection) {
                 return stream.close(runtime.io());
             }
@@ -1565,6 +1584,24 @@ fn isDeclaredAsset(asset_path: []const u8) bool {
         if (std.mem.eql(u8, name, asset.path)) return true;
     }
     return false;
+}
+
+/// The embedded content of the declared asset named by its plain path
+/// ("/app.js"), or null when no embedded asset carries that name. The
+/// document and favicon are already served this way by name; this is the
+/// same lookup keyed by path for the plain-name branch in the handler.
+fn embeddedByPath(asset_path: []const u8) ?[]const u8 {
+    const assets = @import("web_assets");
+    const list = @import("web_asset_paths.zig");
+    if (asset_path.len == 0 or asset_path[0] != '/') return null;
+    const name = asset_path[1..];
+    inline for (list.assets) |asset| {
+        if (std.mem.eql(u8, name, asset.path)) {
+            if (std.mem.eql(u8, asset.path, "index.html")) return assets.index_html;
+            return @field(assets, asset.path);
+        }
+    }
+    return null;
 }
 
 /// The content of the embedded asset `digest` names, or null when no embedded
@@ -2385,9 +2422,9 @@ const budget_document: usize = 3 * 1024;
 const budget_stylesheet: usize = 8 * 1024;
 const budget_script: usize = 26 * 1024;
 const budget_van: usize = 2 * 1024;
-/// watchdog.js transferred as its precompressed variant like the other
-/// scripts (comments stripped at embed time); the limit leaves headroom
-/// over its measured size like the others.
+/// watchdog.js precompressed like the other scripts (comments stripped at
+/// embed time); the limit leaves headroom over its measured gzip size like
+/// the others.
 const budget_watchdog: usize = 1 * 1024;
 /// Ceiling on what a first visit transfers before the UI is interactive, the
 /// sum of the per-asset limits' measured sizes.
@@ -2653,6 +2690,17 @@ test "the document and the script name the digested assets the build embedded" {
     try std.testing.expect(urlDigest("app.js") == null);
     try std.testing.expect(urlDigest("/start-0123456789abcdef.svg") == null);
     try std.testing.expect(urlDigest("/app-0000.js") == null);
+    // The plain-name lookup the handler uses to serve a declared asset from
+    // the build (negotiating its gzip variant) when disk matches it.
+    inline for (list.assets) |asset| {
+        const plain = try std.testing.allocator.print("/{s}", .{asset.path});
+        defer std.testing.allocator.free(plain);
+        const expected = if (std.mem.eql(u8, asset.path, "index.html")) assets.index_html else @field(assets, asset.path);
+        try std.testing.expectEqualStrings(expected, embeddedByPath(plain).?);
+    }
+    try std.testing.expect(embeddedByPath("/web_ui.zig") == null);
+    try std.testing.expect(embeddedByPath("app.js") == null);
+    try std.testing.expect(embeddedByPath("") == null);
 }
 
 test "the disk branch serves the declared assets and nothing else" {
