@@ -413,19 +413,23 @@ fn applyVolumeAndPan(dst: []u8, src: []const u8, volume_in: i32, pan_in: i32, ch
         left_mul *= @floatCast(std.math.pow(f64, 10.0, pan_f / 2000.0));
     }
 
+    // Round to nearest before the truncating cast: sample 3 at half gain
+    // is 1.5 and must become 2 (not 1), and -3 must become -2 (not -1);
+    // bare truncation drops every fractional sample toward zero, audibly
+    // biasing quiet passages down by up to a full LSB.
     if (bits == 16 and channels == 2) {
         const aligned: []align(2) u8 = @alignCast(dst[0..src.len]);
         const samples = std.mem.bytesAsSlice(i16, aligned);
         var i: usize = 0;
         while (i + 1 < samples.len) : (i += 2) {
-            samples[i] = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(samples[i])) * left_mul, -32768.0, 32767.0));
-            samples[i + 1] = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(samples[i + 1])) * right_mul, -32768.0, 32767.0));
+            samples[i] = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(samples[i])) * left_mul), -32768.0, 32767.0));
+            samples[i + 1] = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(samples[i + 1])) * right_mul), -32768.0, 32767.0));
         }
     } else if (bits == 16 and channels == 1) {
         const aligned: []align(2) u8 = @alignCast(dst[0..src.len]);
         const samples = std.mem.bytesAsSlice(i16, aligned);
         for (samples) |*s| {
-            s.* = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(s.*)) * vol_linear, -32768.0, 32767.0));
+            s.* = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(s.*)) * vol_linear), -32768.0, 32767.0));
         }
     }
 }
@@ -667,4 +671,19 @@ test "applyVolumeAndPan: out-of-range volume never amplifies" {
     // -20000 clamps to -10000 (0.00001 gain): 10000 * 1e-5 truncates to 0.
     applyVolumeAndPan(&dst, &src, -20000, 0, 1, 16);
     try testing.expectEqual(@as(i16, 0), samples[0]);
+}
+
+test "applyVolumeAndPan rounds scaled samples instead of truncating toward zero" {
+    const testing = std.testing;
+    var dst: [4]u8 align(2) = undefined;
+    const src = [_]u8{ 3, 0, 0xFD, 0xFF };
+    applyVolumeAndPan(&dst, &src, -602, 0, 1, 16);
+    const samples: []align(2) i16 = std.mem.bytesAsSlice(i16, @as([*]align(2) u8, @ptrCast(&dst[0]))[0..dst.len]);
+    try testing.expectEqual(@as(i16, 2), samples[0]);
+    try testing.expectEqual(@as(i16, -2), samples[1]);
+    var dst2: [4]u8 align(2) = undefined;
+    applyVolumeAndPan(&dst2, &src, -602, 0, 2, 16);
+    const samples2: []align(2) i16 = std.mem.bytesAsSlice(i16, @as([*]align(2) u8, @ptrCast(&dst2[0]))[0..dst2.len]);
+    try testing.expectEqual(@as(i16, 2), samples2[0]);
+    try testing.expectEqual(@as(i16, -2), samples2[1]);
 }

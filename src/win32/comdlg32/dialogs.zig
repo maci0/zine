@@ -385,6 +385,20 @@ pub fn chooseFontPointSize(ipt_size: i32, lf_height: i32) i32 {
     return @intCast(std.math.clamp(@divTrunc(px * 72, 96), 1, std.math.maxInt(i32)));
 }
 
+/// Write-back conversions for a chosen point size, saturating to i32.
+/// The host dialog hands back any positive i32 point size (the web client
+/// is not bounded to the dialog's 72pt display clamp), so size*96 and
+/// size*10 in i32 would wrap or trap for size past about 22M / 214M.
+pub fn fontSizeToLfHeight(size_pt: i32) i32 {
+    const px: i64 = std.math.clamp(-@divTrunc(@as(i64, size_pt) * 96, 72), std.math.minInt(i32), std.math.maxInt(i32));
+    return @intCast(px);
+}
+
+pub fn fontSizeToIpt(size_pt: i32) i32 {
+    const ipt: i64 = std.math.clamp(@as(i64, size_pt) * 10, std.math.minInt(i32), std.math.maxInt(i32));
+    return @intCast(ipt);
+}
+
 /// `wide` selects UTF-16LE face names (LOGFONTW / CHOOSEFONTW); the numeric
 /// fields are layout-identical.
 fn commonChooseFont(lpcf_ptr: usize, wide: bool) i32 {
@@ -460,7 +474,11 @@ fn commonChooseFont(lpcf_ptr: usize, wide: bool) i32 {
         // Write the chosen font back into the caller's LOGFONT.
         if (lp_logfont != 0) {
             const lf = @as([*]u8, @ptrFromInt(trace.addr(lp_logfont)));
-            @as(*align(1) i32, @ptrCast(lf + 0)).* = -@divTrunc(pending_font_size * 96, 72); // lfHeight
+            // i64 like chooseFontPointSize: pending size reaches here from
+            // the host dialog unclamped (the web client may send any
+            // positive i32), and `pending * 96` in i32 wraps past ~22M pt.
+            // Saturate to the i32 LOGFONT/CHOOSEFONT fields instead.
+            @as(*align(1) i32, @ptrCast(lf + 0)).* = fontSizeToLfHeight(pending_font_size); // lfHeight
             @as(*align(1) i32, @ptrCast(lf + 4)).* = 0; // lfWidth
             @as(*align(1) i32, @ptrCast(lf + 16)).* = if (pending_font_bold) 700 else 400; // lfWeight
             @as(*align(1) u8, @ptrCast(lf + 20)).* = if (pending_font_italic) 1 else 0; // lfItalic
@@ -482,7 +500,7 @@ fn commonChooseFont(lpcf_ptr: usize, wide: bool) i32 {
                 while (zi < 32) : (zi += 1) dst[zi] = 0;
             }
         }
-        @as(*align(1) i32, @ptrCast(cf + 16)).* = pending_font_size * 10; // iPointSize
+        @as(*align(1) i32, @ptrCast(cf + 16)).* = fontSizeToIpt(pending_font_size); // iPointSize
         var nft: u16 = SCREEN_FONTTYPE;
         if (pending_font_bold) nft |= BOLD_FONTTYPE;
         if (pending_font_italic) nft |= ITALIC_FONTTYPE;
@@ -918,4 +936,13 @@ test "chooseFontPointSize converts a huge lfHeight without wrapping" {
     try std.testing.expectEqual(@as(i32, 1610612736), chooseFontPointSize(0, std.math.minInt(i32)));
     // A zero lfHeight with no iPointSize is the 1pt floor.
     try std.testing.expectEqual(@as(i32, 1), chooseFontPointSize(0, 0));
+}
+
+test "font write-back saturates instead of wrapping a huge chosen size" {
+    try std.testing.expectEqual(@as(i32, -40000000), fontSizeToLfHeight(30000000));
+    try std.testing.expectEqual(@as(i32, 300000000), fontSizeToIpt(30000000));
+    try std.testing.expectEqual(@as(i32, std.math.minInt(i32)), fontSizeToLfHeight(std.math.maxInt(i32)));
+    try std.testing.expectEqual(@as(i32, std.math.maxInt(i32)), fontSizeToIpt(std.math.maxInt(i32)));
+    try std.testing.expectEqual(@as(i32, -16), fontSizeToLfHeight(12));
+    try std.testing.expectEqual(@as(i32, 120), fontSizeToIpt(12));
 }
