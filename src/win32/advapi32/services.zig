@@ -143,4 +143,52 @@ test "stub_ret_true_2 always returns TRUE" {
     const std = @import("std");
     try std.testing.expectEqual(@as(i32, 1), stub_ret_true_2(0x1234, 1));
     try std.testing.expectEqual(@as(i32, 1), stub_ret_true_2(0, 0));
+    // The 1/3/4-arity siblings share the same registration surface: a
+    // copy-paste slip returning 0 in one of them would only surface as a
+    // guest seeing FALSE from an unrelated API.
+    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_1(0x1234));
+    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_1(0));
+    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_3(0x1234, 1, 2));
+    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_3(0, 0, 0));
+    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_4(0x1234, 1, 2, 3));
+    try std.testing.expectEqual(@as(i32, 1), stub_ret_true_4(0, 0, 0, 0));
+}
+
+test "GetUserNameA writes the name and required size, and refuses a short buffer" {
+    const std = @import("std");
+    var buf: [8]u8 = @splat(0xFF);
+    var size: u32 = @intCast(buf.len);
+    try std.testing.expectEqual(@as(i32, 1), GetUserNameA(&buf, &size));
+    try std.testing.expectEqualStrings("User", buf[0..4]);
+    try std.testing.expectEqual(@as(u8, 0), buf[4]);
+    try std.testing.expectEqual(@as(u32, 5), size);
+
+    // One byte short (and a null size pointer) must fail with the required
+    // size reported, not truncate into a lying success.
+    var short: [4]u8 = @splat(0xFF);
+    var short_size: u32 = @intCast(short.len);
+    try std.testing.expectEqual(@as(i32, 0), GetUserNameA(&short, &short_size));
+    try std.testing.expectEqual(@as(u32, 5), short_size);
+    try std.testing.expectEqualSlices(u8, &.{ 0xFF, 0xFF, 0xFF, 0xFF }, &short);
+    try std.testing.expectEqual(@as(i32, 0), GetUserNameA(&buf, null));
+    try std.testing.expectEqual(@as(i32, 0), GetUserNameA(null, &size));
+    try std.testing.expectEqual(@as(u32, 5), size);
+}
+
+test "GetUserNameW writes wide units and required size, and refuses a short buffer" {
+    const std = @import("std");
+    var buf: [8]u16 = @splat(0xFFFF);
+    var size: u32 = @intCast(buf.len);
+    try std.testing.expectEqual(@as(i32, 1), GetUserNameW(&buf, &size));
+    try std.testing.expectEqualSlices(u16, &.{ 'U', 's', 'e', 'r', 0 }, buf[0..5]);
+    try std.testing.expectEqual(@as(u32, 5), size);
+
+    var short: [4]u16 = @splat(0xFFFF);
+    var short_size: u32 = @intCast(short.len);
+    try std.testing.expectEqual(@as(i32, 0), GetUserNameW(&short, &short_size));
+    try std.testing.expectEqual(@as(u32, 5), short_size);
+    try std.testing.expectEqualSlices(u16, &.{ 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF }, &short);
+    try std.testing.expectEqual(@as(i32, 0), GetUserNameW(&buf, null));
+    try std.testing.expectEqual(@as(i32, 0), GetUserNameW(null, &size));
+    try std.testing.expectEqual(@as(u32, 5), size);
 }
