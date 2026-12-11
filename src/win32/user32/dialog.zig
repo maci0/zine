@@ -265,7 +265,9 @@ pub fn copyCtrlText(id: i32, buf: []u8) []const u8 {
         i -= 1;
         const e = &ctrl_texts[i];
         if (e.id == id) {
-            const n = @min(@as(usize, e.len), buf.len);
+            // The store holds UTF-8; a byte cut could split a sequence and
+            // hand the half-character to the ANSI/Wide conversions below.
+            const n = text_utils.truncateUtf8(e.text[0..e.len], @min(@as(usize, e.len), buf.len)).len;
             @memcpy(buf[0..n], e.text[0..n]);
             return buf[0..n];
         }
@@ -750,4 +752,20 @@ test "CheckDlgButton and IsDlgButtonChecked round-trip through button state" {
     try std.testing.expectEqual(@as(i32, 1), stub_CheckRadioButton(dlg, 9201, 9202, 9202));
     try std.testing.expectEqual(@as(u32, 0), stub_IsDlgButtonChecked(dlg, 9201));
     try std.testing.expectEqual(@as(u32, 1), stub_IsDlgButtonChecked(dlg, 9202));
+}
+
+test "copyCtrlText never splits a UTF-8 sequence" {
+    const testing = std.testing;
+    // "caf\xC3\xA9" (cafe with e-acute): a 4-byte copy-out must not
+    // deliver the lone lead byte 0xC3 to the ANSI/Wide conversions.
+    defer {
+        ctrl_text_mutex.lock();
+        defer ctrl_text_mutex.unlock();
+        for (ctrl_texts[0..ctrl_text_count]) |*e| {
+            if (e.id == 9203) e.len = 0;
+        }
+    }
+    setCtrlText(9203, "caf\xC3\xA9");
+    var small: [4]u8 = undefined;
+    try testing.expectEqualStrings("caf", copyCtrlText(9203, &small));
 }

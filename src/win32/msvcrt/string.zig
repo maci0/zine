@@ -697,28 +697,102 @@ pub fn isctype(c: i32, mask: i32) callconv(.c) i32 {
 
 /// Implementation status: Partially implemented
 pub fn tolower(c: i32) callconv(.c) i32 {
-    const v = c & 0xFFFF;
-    if (v <= 255) return unicase.toLowerAnsiByte(@intCast(v));
-    return v;
+    // Pass the argument through unchanged past 255; masking to 16 bits
+    // would fold U+14141 'A' as if it were the byte+1 letter.
+    if (c < -1 or c > 255) return c;
+    if (c < 0) return c;
+    return unicase.toLowerAnsiByte(@intCast(c));
 }
 
 /// Implementation status: Partially implemented
 pub fn toupper(c: i32) callconv(.c) i32 {
-    const v = c & 0xFFFF;
-    if (v <= 255) return unicase.toUpperAnsiByte(@intCast(v));
-    return v;
+    if (c < -1 or c > 255) return c;
+    if (c < 0) return c;
+    return unicase.toUpperAnsiByte(@intCast(c));
+}
+
+/// Wide (`wint_t`) classification mask for one code unit, the MSVCRT
+/// `_wctype` bits. Units at or below 255 read the narrow table (byte
+/// values are code points there); above it, unicase answers, mirroring
+/// `GetStringTypeW` in kernel32.
+fn widePctype(wc: u16) u16 {
+    if (wc <= 255) return msvcrt.msvcrt_pctype[@as(usize, wc) + 1];
+    var m: u16 = 0;
+    if (wc >= 0xD800 and wc < 0xE000) return 0;
+    if (unicase.isUpper(wc)) m |= 0x0001; // _UPPER
+    if (unicase.isLower(wc)) m |= 0x0002; // _LOWER
+    if (isWideDigitBlock(wc)) m |= 0x0004; // _DIGIT
+    if (isWideSpaceUnit(wc)) m |= 0x0008; // _SPACE
+    if (unicase.isAlphabetic(wc)) m |= 0x0100; // _ALPHA
+    if (isWideDigitBlock(wc) or (wc >= 'A' and wc <= 'F') or (wc >= 'a' and wc <= 'f')) m |= 0x0080; // _XDIGIT
+    if ((wc >= '0' and wc <= '9') or isWideDigitBlock(wc)) m |= 0x0004;
+    if (isWidePunct(wc)) m |= 0x0010; // _PUNCT
+    if (wc < 0x20 or wc == 0x7F or (wc >= 0x80 and wc < 0xA0)) m |= 0x0020; // _CONTROL
+    if (wc == ' ' or wc == 0x09 or wc == 0x00A0) m |= 0x0040; // _BLANK
+    return m;
+}
+
+fn isWideDigitBlock(wc: u16) bool {
+    return switch (wc) {
+        '0'...'9', 0x0660...0x0669, 0x06F0...0x06F9, 0x0966...0x096F, 0xFF10...0xFF19 => true,
+        else => false,
+    };
+}
+
+fn isWideSpaceUnit(wc: u16) bool {
+    return switch (wc) {
+        0x0009...0x000D, 0x0020, 0x00A0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000 => true,
+        else => false,
+    };
+}
+
+fn isWidePunct(wc: u16) bool {
+    return ((wc >= 0x21 and wc <= 0x2F) or (wc >= 0x3A and wc <= 0x40) or
+        (wc >= 0x5B and wc <= 0x60) or (wc >= 0x7B and wc <= 0x7E) or
+        (wc >= 0x2000 and wc <= 0x206F and !isWideSpaceUnit(wc)) or
+        (wc >= 0x3001 and wc <= 0x303F) or (wc >= 0xFF01 and wc <= 0xFF0F) or
+        (wc >= 0xFF1A and wc <= 0xFF20) or (wc >= 0xFF3B and wc <= 0xFF40) or
+        (wc >= 0xFF5B and wc <= 0xFF65));
 }
 
 /// Implementation status: Partially implemented
 pub fn iswctype(c: i32, desc: i32) callconv(.c) i32 {
-    if (c >= -1 and c <= 255) {
-        const index = @as(usize, @intCast(c + 1));
-        const res = if ((msvcrt.msvcrt_pctype[index] & @as(u16, @intCast(desc & 0xFFFF))) != 0) @as(i32, 1) else @as(i32, 0);
-        if (trace.enable_tracing) trace.print("MSVCRT: iswctype({d}, {x}) -> {d}\n", .{ c, desc, res });
-        return res;
+    const mask: u16 = @intCast(desc & 0xFFFF);
+    var res: i32 = 0;
+    if (c == -1) {
+        res = if ((msvcrt.msvcrt_pctype[0] & mask) != 0) 1 else 0;
+    } else if (c >= 0 and c <= 0xFFFF) {
+        res = if ((widePctype(@intCast(c)) & mask) != 0) 1 else 0;
     }
-    if (trace.enable_tracing) trace.print("MSVCRT: iswctype({d}, {x}) -> 0 (out of bounds)\n", .{ c, desc });
-    return 0;
+    if (trace.enable_tracing) trace.print("MSVCRT: iswctype({d}, {x}) -> {d}\n", .{ c, desc, res });
+    return res;
+}
+
+/// `iswalpha`/`iswspace`/`iswdigit`/`iswxdigit` take no mask argument; the
+/// generic stub registered for them here tests the one property named.
+fn iswClass(c: i32, mask: u16) i32 {
+    if (c < 0 or c > 0xFFFF) return 0;
+    return if ((widePctype(@intCast(c)) & mask) != 0) 1 else 0;
+}
+
+/// Implementation status: Partially implemented
+pub fn iswalpha(c: i32) callconv(.c) i32 {
+    return iswClass(c, 0x0100); // _ALPHA
+}
+
+/// Implementation status: Partially implemented
+pub fn iswspace(c: i32) callconv(.c) i32 {
+    return iswClass(c, 0x0008); // _SPACE
+}
+
+/// Implementation status: Partially implemented
+pub fn iswdigitW(c: i32) callconv(.c) i32 {
+    return iswClass(c, 0x0004); // _DIGIT
+}
+
+/// Implementation status: Partially implemented
+pub fn iswxdigitW(c: i32) callconv(.c) i32 {
+    return iswClass(c, 0x0080); // _XDIGIT
 }
 
 /// Implementation status: Partially implemented
@@ -1534,4 +1608,25 @@ test "strtok splits on delimiters and continues from saved state" {
     var buf3: [4]u8 = .{ 'a', 'b', 0, 0 };
     try std.testing.expect(strtok(@ptrCast(&buf3), null) == null);
     try std.testing.expect(strtok(null, null) == null);
+}
+
+test "wide classification reads past 255 and narrow mappers pass through" {
+    const testing = std.testing;
+    init_pctype();
+    // Cyrillic small letter zhe (U+0436) and em space (U+2003) are past the
+    // narrow table; the one-argument isw* stubs must still classify them.
+    try testing.expect(iswalpha(0x0436) != 0);
+    try testing.expect(iswalpha(0x0416) != 0);
+    try testing.expect(iswspace(0x2003) != 0);
+    try testing.expect(iswspace(0x3000) != 0);
+    try testing.expect(iswdigitW(0x0660) != 0); // Arabic-Indic zero
+    try testing.expect(iswxdigitW('F') != 0);
+    try testing.expectEqual(@as(i32, 0), iswalpha(0x20AC)); // euro sign: symbol
+    try testing.expectEqual(@as(i32, 0), iswctype(0x0436, 0x0001)); // not _UPPER
+    try testing.expect(iswctype(0x0436, 0x0100) != 0); // _ALPHA
+    // A narrow mapper must not mask its argument to 16 bits: tolower of
+    // U+14141 (low byte 'A') is itself, not 'a'.
+    try testing.expectEqual(@as(i32, 0x14141), tolower(0x14141));
+    try testing.expectEqual(@as(i32, 0x14161), toupper(0x14161));
+    try testing.expectEqual(@as(i32, 'a'), tolower('A'));
 }
