@@ -525,6 +525,11 @@ pub fn strftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) ca
             'A' => full_day_names[wday],
             'b', 'h' => mon_names[mon],
             'B' => full_mon_names[mon],
+            // Zero/space pads here take unsigned values: `{d:0>2}` on a
+            // signed value prints a leading '+' instead of a zero pad
+            // (std.fmt reserves the pad slot for the sign). Wild guest tm
+            // fields fold to 0 via @max, matching ctime/asctime below;
+            // @mod results are already non-negative and cast directly.
             'c' => blk: {
                 const s = std.fmt.bufPrint(&num_buf, "{s} {s} {d: >2} {d:0>2}:{d:0>2}:{d:0>2} {d}", .{
                     day_names[wday],           mon_names[mon],            pad2(tm.tm_mday), pad2(@mod(tm.tm_hour, 24)),
