@@ -989,7 +989,11 @@ pub fn gethostbyname(name: usize) callconv(w32cc.WINAPI) usize {
     // this stays native-only; failure returns null like the dotted-IP miss.
     if (comptime platform.is_native) {
         const io = @import("../../runtime.zig").io();
-        const host_name = std.Io.net.HostName.init(name_str) catch return 0;
+        const host_name = std.Io.net.HostName.init(name_str) catch |err| {
+            @import("../../log.zig").err("WS2_32: gethostbyname('{s}'): invalid host name: {t}", .{ name_str, err });
+            setWsaError(11001); // WSANO_DATA
+            return 0;
+        };
         var lookup_buffer: [32]std.Io.net.HostName.LookupResult = undefined;
         var lookup_queue: std.Io.Queue(std.Io.net.HostName.LookupResult) = .init(&lookup_buffer);
         var lookup_future = io.async(std.Io.net.HostName.lookup, .{ host_name, io, &lookup_queue, .{
@@ -1011,9 +1015,17 @@ pub fn gethostbyname(name: usize) callconv(w32cc.WINAPI) usize {
                 .canonical_name => continue,
             }
         } else |err| switch (err) {
-            error.Canceled => return 0,
+            error.Canceled => {
+                setWsaError(11001); // WSANO_DATA
+                return 0;
+            },
             error.Closed => {
-                lookup_future.await(io) catch return 0;
+                lookup_future.await(io) catch |await_err| {
+                    @import("../../log.zig").err("WS2_32: gethostbyname('{s}'): DNS lookup failed: {t}", .{ name_str, await_err });
+                    setWsaError(11001); // WSANO_DATA
+                    return 0;
+                };
+                setWsaError(11001); // WSANO_DATA
                 return 0;
             },
         }

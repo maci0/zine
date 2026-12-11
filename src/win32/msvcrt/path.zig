@@ -306,7 +306,13 @@ pub fn tempnam(dir_ptr: usize, prefix_ptr: usize) callconv(.c) usize {
         const name = std.mem.print(&name_buf, "{s}_{d}.tmp\x00", .{ prefix, count }) catch "zine_tmp.tmp\x00";
         const name_slice = name[0 .. name.len - 1];
         if (tryCreateExclusive(name_slice)) {
-            const alloc_ptr = std.heap.page_allocator.alloc(u8, name.len) catch return 0;
+            const alloc_ptr = std.heap.page_allocator.alloc(u8, name.len) catch {
+                // The reserved file must not outlive a failed _tempnam:
+                // unlink (best-effort) so the name does not leak as an
+                // empty file the caller never learned about.
+                _ = deleteTempFile(name_slice);
+                return 0;
+            };
             @memcpy(alloc_ptr[0..name.len], name[0..name.len]);
             if (trace.enable_tracing) trace.print("MSVCRT: _tempnam -> '{s}'\n", .{name_slice});
             return @intFromPtr(alloc_ptr.ptr);
@@ -352,6 +358,20 @@ fn tryCreateExclusive(name_slice: []const u8) bool {
     const file = std.Io.Dir.cwd().createFile(runtime.io(), name_slice, .{ .read = false, .truncate = false, .exclusive = true }) catch return false;
     file.close(runtime.io());
     return true;
+}
+
+/// Best-effort unlink of a reserved temp file (see `tempnam`): the caller
+/// never received the name, so leaving it strands an empty file in the cwd.
+fn deleteTempFile(name_slice: []const u8) void {
+    if (comptime @import("builtin").target.os.tag == .linux) {
+        var nt_buf: [512]u8 = undefined;
+        if (name_slice.len >= nt_buf.len) return;
+        @memcpy(nt_buf[0..name_slice.len], name_slice);
+        nt_buf[name_slice.len] = 0;
+        _ = std.os.linux.unlink(@ptrCast(&nt_buf));
+        return;
+    }
+    std.Io.Dir.cwd().deleteFile(runtime.io(), name_slice) catch {};
 }
 
 test "tempnam skips a name left by an earlier run" {
