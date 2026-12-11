@@ -4,6 +4,7 @@ const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
 const msvcrt = @import("../msvcrt.zig");
+const text_utils = @import("../../text_utils.zig");
 const builtin = @import("builtin");
 
 const io = @import("io.zig");
@@ -767,7 +768,10 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
     const overrideShadows = struct {
         fn f(vars: []const msvcrt.EnvVar, key: []const u8) bool {
             for (vars) |v| {
-                if (std.ascii.eqlIgnoreCase(v.key, key)) return true;
+                // Fold like the env lookup itself, or an accented
+                // override fails to shadow its inherited twin and the
+                // child sees both, first-match stale.
+                if (text_utils.eqlIgnoreCaseName(v.key, key)) return true;
             }
             return false;
         }
@@ -941,7 +945,10 @@ pub fn getenv(name_ptr: usize) callconv(.c) ?*anyopaque {
     {
         msvcrt.env_vars_mutex.lock();
         for (msvcrt.msvcrt_env_vars.items) |v| {
-            if (!std.ascii.eqlIgnoreCase(v.key, name)) continue;
+            // CP1252-fold, not ASCII-only: a guest-set accented name
+            // ("CAF\xE9") must answer for its other-case spelling,
+            // matching kernel32 getEnvValue on the same store.
+            if (!text_utils.eqlIgnoreCaseName(v.key, name)) continue;
             if (v.deleted) {
                 deleted_shadow = true;
             } else {
@@ -968,12 +975,17 @@ pub fn getenv(name_ptr: usize) callconv(.c) ?*anyopaque {
         var i: usize = 0;
         while (msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
             const env_str = trace.c_span(@intFromPtr(env_ptr));
-            if (std.ascii.startsWithIgnoreCase(env_str, name) and env_str.len > name.len and env_str[name.len] == '=') {
-                const val = env_str[name.len + 1 ..];
+            // Split at '=' and fold-compare the name, as getEnvValue
+            // does: the host block is UTF-8 and the guest name CP1252,
+            // so a byte-prefix test misses an accented name entirely
+            // and could match a longer name sharing the prefix bytes.
+            const eq = std.mem.indexOfScalar(u8, env_str, '=') orelse continue;
+            if (text_utils.eqlIgnoreCaseName(env_str[0..eq], name)) {
+                const val = env_str[eq + 1 ..];
                 if (trace.enable_tracing) trace.print("MSVCRT: getenv '{s}' -> '{s}' (inherited)\n", .{ name, log.redactEnvValue(name, val) });
                 // The inherited block is process-lifetime, so the name slice
                 // inside it is a stable cache key.
-                return @ptrCast(cacheEnv(env_str[0..name.len], val));
+                return @ptrCast(cacheEnv(env_str[0..eq], val));
             }
         }
     }
