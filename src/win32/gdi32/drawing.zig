@@ -433,76 +433,146 @@ pub fn blitDIBScaled(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u32, d
             }
             break :blk if (scaled) err else 0;
         };
-        for (0..row_span) |k| {
-            const src_x_logical: u32 = if (scaled) @intCast(@as(u64, @intCast(@as(u32, @intCast(srcX)))) + scaled_x) else src_x0 + @as(u32, @intCast(k));
-            if (scaled) {
-                scaled_err += blitW;
-                while (scaled_err >= stretch.?.w) : (scaled_err -= stretch.?.w) scaled_x += 1;
-            }
-            const di = k * 4;
-
-            var r: u8 = 0;
-            var g: u8 = 0;
-            var b: u8 = 0;
-
-            switch (bi_bitcount) {
-                4 => {
-                    // 4bpp: each byte has 2 pixels, high nibble = left
-                    const byte_val = src_row[src_x_logical / 2];
-                    const color_idx: u8 = if (src_x_logical % 2 == 0) (byte_val >> 4) else (byte_val & 0x0F);
-                    const pe = color_idx * 4; // palette entry (B, G, R, reserved)
-                    b = palette_ptr[pe + 0];
-                    g = palette_ptr[pe + 1];
-                    r = palette_ptr[pe + 2];
-                },
-                8 => {
-                    const color_idx = src_row[src_x_logical];
-                    const pe = @as(u32, color_idx) * 4;
-                    b = palette_ptr[pe + 0];
-                    g = palette_ptr[pe + 1];
-                    r = palette_ptr[pe + 2];
-                },
-                24 => {
+        // Dispatch once per blit row, not per pixel: frame-constant switches
+        // hoisted out of the pixel loop. Each branch's body is verbatim the
+        // old per-pixel switch arms, so row_span-clamped output is identical.
+        // Scaled stepping above is folded into each branch below.
+        switch (bi_bitcount) {
+            24 => {
+                for (0..row_span) |k| {
+                    const src_x_logical: u32 = if (scaled) @intCast(@as(u64, @intCast(@as(u32, @intCast(srcX)))) + scaled_x) else src_x0 + @as(u32, @intCast(k));
+                    if (scaled) {
+                        scaled_err += blitW;
+                        while (scaled_err >= stretch.?.w) : (scaled_err -= stretch.?.w) scaled_x += 1;
+                    }
+                    const di = k * 4;
                     const si = src_x_logical * 3;
-                    b = src_row[si + 0];
-                    g = src_row[si + 1];
-                    r = src_row[si + 2];
-                },
-                32 => {
+                    const b = src_row[si + 0];
+                    const g = src_row[si + 1];
+                    const r = src_row[si + 2];
+                    switch (op) {
+                        .or_ => {
+                            dst_row[di + 0] |= r;
+                            dst_row[di + 1] |= g;
+                            dst_row[di + 2] |= b;
+                            dst_row[di + 3] = 255;
+                        },
+                        .and_ => {
+                            dst_row[di + 0] &= r;
+                            dst_row[di + 1] &= g;
+                            dst_row[di + 2] &= b;
+                            dst_row[di + 3] = 255;
+                        },
+                        .xor_ => {
+                            dst_row[di + 0] ^= r;
+                            dst_row[di + 1] ^= g;
+                            dst_row[di + 2] ^= b;
+                            dst_row[di + 3] = 255;
+                        },
+                        .copy_ => {
+                            dst_row[di + 0] = r;
+                            dst_row[di + 1] = g;
+                            dst_row[di + 2] = b;
+                            dst_row[di + 3] = 255;
+                        },
+                    }
+                }
+            },
+            32 => {
+                for (0..row_span) |k| {
+                    const src_x_logical: u32 = if (scaled) @intCast(@as(u64, @intCast(@as(u32, @intCast(srcX)))) + scaled_x) else src_x0 + @as(u32, @intCast(k));
+                    if (scaled) {
+                        scaled_err += blitW;
+                        while (scaled_err >= stretch.?.w) : (scaled_err -= stretch.?.w) scaled_x += 1;
+                    }
+                    const di = k * 4;
                     const si = src_x_logical * 4;
-                    b = src_row[si + 0];
-                    g = src_row[si + 1];
-                    r = src_row[si + 2];
-                },
-                else => {},
-            }
-
-            switch (op) {
-                .or_ => {
-                    dst_row[di + 0] |= r;
-                    dst_row[di + 1] |= g;
-                    dst_row[di + 2] |= b;
-                    dst_row[di + 3] = 255;
-                },
-                .and_ => {
-                    dst_row[di + 0] &= r;
-                    dst_row[di + 1] &= g;
-                    dst_row[di + 2] &= b;
-                    dst_row[di + 3] = 255;
-                },
-                .xor_ => {
-                    dst_row[di + 0] ^= r;
-                    dst_row[di + 1] ^= g;
-                    dst_row[di + 2] ^= b;
-                    dst_row[di + 3] = 255;
-                },
-                .copy_ => {
-                    dst_row[di + 0] = r;
-                    dst_row[di + 1] = g;
-                    dst_row[di + 2] = b;
-                    dst_row[di + 3] = 255;
-                },
-            }
+                    const b = src_row[si + 0];
+                    const g = src_row[si + 1];
+                    const r = src_row[si + 2];
+                    switch (op) {
+                        .or_ => {
+                            dst_row[di + 0] |= r;
+                            dst_row[di + 1] |= g;
+                            dst_row[di + 2] |= b;
+                            dst_row[di + 3] = 255;
+                        },
+                        .and_ => {
+                            dst_row[di + 0] &= r;
+                            dst_row[di + 1] &= g;
+                            dst_row[di + 2] &= b;
+                            dst_row[di + 3] = 255;
+                        },
+                        .xor_ => {
+                            dst_row[di + 0] ^= r;
+                            dst_row[di + 1] ^= g;
+                            dst_row[di + 2] ^= b;
+                            dst_row[di + 3] = 255;
+                        },
+                        .copy_ => {
+                            dst_row[di + 0] = r;
+                            dst_row[di + 1] = g;
+                            dst_row[di + 2] = b;
+                            dst_row[di + 3] = 255;
+                        },
+                    }
+                }
+            },
+            4, 8 => {
+                for (0..row_span) |k| {
+                    const src_x_logical: u32 = if (scaled) @intCast(@as(u64, @intCast(@as(u32, @intCast(srcX)))) + scaled_x) else src_x0 + @as(u32, @intCast(k));
+                    if (scaled) {
+                        scaled_err += blitW;
+                        while (scaled_err >= stretch.?.w) : (scaled_err -= stretch.?.w) scaled_x += 1;
+                    }
+                    const di = k * 4;
+                    var r: u8 = 0;
+                    var g: u8 = 0;
+                    var b: u8 = 0;
+                    if (bi_bitcount == 4) {
+                        // 4bpp: each byte has 2 pixels, high nibble = left
+                        const byte_val = src_row[src_x_logical / 2];
+                        const color_idx: u8 = if (src_x_logical % 2 == 0) (byte_val >> 4) else (byte_val & 0x0F);
+                        const pe = color_idx * 4; // palette entry (B, G, R, reserved)
+                        b = palette_ptr[pe + 0];
+                        g = palette_ptr[pe + 1];
+                        r = palette_ptr[pe + 2];
+                    } else {
+                        const color_idx = src_row[src_x_logical];
+                        const pe = @as(u32, color_idx) * 4;
+                        b = palette_ptr[pe + 0];
+                        g = palette_ptr[pe + 1];
+                        r = palette_ptr[pe + 2];
+                    }
+                    switch (op) {
+                        .or_ => {
+                            dst_row[di + 0] |= r;
+                            dst_row[di + 1] |= g;
+                            dst_row[di + 2] |= b;
+                            dst_row[di + 3] = 255;
+                        },
+                        .and_ => {
+                            dst_row[di + 0] &= r;
+                            dst_row[di + 1] &= g;
+                            dst_row[di + 2] &= b;
+                            dst_row[di + 3] = 255;
+                        },
+                        .xor_ => {
+                            dst_row[di + 0] ^= r;
+                            dst_row[di + 1] ^= g;
+                            dst_row[di + 2] ^= b;
+                            dst_row[di + 3] = 255;
+                        },
+                        .copy_ => {
+                            dst_row[di + 0] = r;
+                            dst_row[di + 1] = g;
+                            dst_row[di + 2] = b;
+                            dst_row[di + 3] = 255;
+                        },
+                    }
+                }
+            },
+            else => {},
         }
     }
 }
@@ -577,14 +647,11 @@ pub const FramebufferInfo = struct {
         const g: u8 = @intCast((color >> 8) & 0xFF);
         const r: u8 = @intCast(color & 0xFF);
         const row = self.buf.ptr + @as(usize, @intCast(@as(u64, @intCast(y)) * self.w + x0)) * 4;
-        var k: usize = 0;
         const n: usize = @intCast(x1 - x0);
-        while (k < n) : (k += 1) {
-            row[k * 4 + 0] = b;
-            row[k * 4 + 1] = g;
-            row[k * 4 + 2] = r;
-            row[k * 4 + 3] = 255;
-        }
+        // One BGRA word per pixel: same bytes as the old byte fill.
+        const px: u32 = @as(u32, b) | (@as(u32, g) << 8) | (@as(u32, r) << 16) | 0xFF000000;
+        const words: []align(1) u32 = @ptrCast(row[0 .. n * 4]);
+        @memset(words, px);
     }
 
     pub fn getPixel(self: *const FramebufferInfo, x: i32, y: i32) u32 {
