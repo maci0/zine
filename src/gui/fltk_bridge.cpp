@@ -48,10 +48,12 @@ static Fl_Color sys_error(void) { return fl_rgb_color(0x9E, 0x00, 0x00); }
  * at 96 DPI, the same size the web theme and the message-box probe use).
  * FLTK defaults every widget to its own Helvetica size 14, so host chrome
  * spelled in that default read as stock FLTK next to the web twin's 11px
- * Tahoma. Host-owned widgets only: guest controls keep the guest's font. */
+ * Tahoma. Guest controls take the same default: the web twin inherits
+ * --font-ui 11px on every guest control until set_edit_font overrides an
+ * edit control's face/size, so a guest font applies only where the guest
+ * sent one (fltk_edit_set_font), never as the creation default. */
 static const int kEraTextSize = 11;
 static void era_text(Fl_Widget* w) {
-    if (!w) return;
     w->labelfont(FL_HELVETICA);
     w->labelsize(kEraTextSize);
 }
@@ -803,6 +805,14 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         } else {
             b = new Fl_Button(x, cy, w, h, label[0] ? label : nullptr);
         }
+        era_text(b);
+        /* Raised face like .win2k-button; check/radio keep FLTK's own
+           glyph boxes but take the era label face above. */
+        if (!(bs_type == 2 || bs_type == 3 || bs_type == 4 || bs_type == 9)) {
+            b->box(FL_UP_BOX);
+            b->color(sys_face());
+            b->labelcolor(FL_BLACK);
+        }
         b->callback([](Fl_Widget* wgt, void*) {
             if (g_event_cb) {
                 /* Find the control id from the widget */
@@ -816,12 +826,15 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         wid = b;
     } else if (cls && strstr(cls, "SysTabControl32")) {
         Fl_Tabs* tabs = new Fl_Tabs(x, cy, w, h);
+        era_text(tabs);
         /* FLTK exposes the tooltip as the AT name; a tab strip without one
            is announced as bare "tabs" (WCAG 4.1.2). */
         tabs->tooltip(label[0] ? label : "Tabs");
         wid = tabs;
     } else if (cls && strstr(cls, "SysListView32")) {
         Fl_Hold_Browser* lb = new Fl_Hold_Browser(x, cy, w, h);
+        lb->textfont(FL_HELVETICA);
+        lb->textsize(kEraTextSize);
         lb->tooltip(label[0] ? label : "List");
         /* Keyboard selection must reach the guest, or arrowing through
            the list changes the highlight in silence (WCAG 2.1.1). */
@@ -831,6 +844,8 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         wid = lb;
     } else if (cls && strstr(cls, "SysTreeView32")) {
         Fl_Hold_Browser* tb = new Fl_Hold_Browser(x, cy, w, h);
+        tb->textfont(FL_HELVETICA);
+        tb->textsize(kEraTextSize);
         tb->tooltip(label[0] ? label : "Tree");
         tb->callback([](Fl_Widget* wgt, void*) {
             if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
@@ -838,6 +853,9 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         wid = tb;
     } else if (cls && strstr(cls, "ComboBox")) {
         Fl_Choice* c = new Fl_Choice(x, cy, w, h, label[0] ? label : nullptr);
+        era_text(c);
+        c->textfont(FL_HELVETICA);
+        c->textsize(kEraTextSize);
         c->callback([](Fl_Widget* wgt, void*) {
             if (g_event_cb) {
                 int cid = 0;
@@ -850,6 +868,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         wid = c;
     } else if (cls && strstr(cls, "msctls_progress32")) {
         Fl_Progress* p = new Fl_Progress(x, cy, w, h);
+        era_text(p);
         p->minimum(0);
         p->maximum(100);
         p->value(0);
@@ -866,6 +885,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
     } else if (cls && strstr(cls, "msctls_statusbar32")) {
         /* Status bar: sunken box pinned to the bottom of the client area */
         Fl_Box* sb = new Fl_Box(0, 0, 0, 0);
+        era_text(sb);
         sb->box(FL_DOWN_BOX);
         sb->color(FL_BACKGROUND_COLOR);
         sb->labelcolor(FL_FOREGROUND_COLOR);
@@ -874,6 +894,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         wid = sb;
     } else if (cls && strstr(cls, "msctls_trackbar32")) {
         Fl_Slider* sl = new Fl_Slider(x, cy, w, h, nullptr);
+        era_text(sl);
         sl->type(FL_HORIZONTAL);
         sl->minimum(0);
         sl->maximum(100);
@@ -891,7 +912,8 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         sp->minimum(0);
         sp->maximum(100);
         sp->value(0);
-        sp->textsize(11);
+        sp->textfont(FL_HELVETICA);
+        sp->textsize(kEraTextSize);
         sp->tooltip(label[0] ? label : "Value");
         sp->callback([](Fl_Widget* wgt, void*) {
             if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
@@ -902,6 +924,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
            of "2000-01-01" announced the value as the field's name (WCAG
            4.1.2). Name it "Date", like the web pick's fallback. */
         Fl_Box* dt = new Fl_Box(x, cy, w, h, label[0] ? label : "2000-01-01");
+        era_text(dt);
         dt->box(FL_DOWN_BOX);
         dt->color(FL_WHITE);
         dt->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_CLIP);
@@ -909,6 +932,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         wid = dt;
     } else {
         Fl_Box* bx = new Fl_Box(x, cy, w, h, label[0] ? label : nullptr);
+        era_text(bx);
         bx->box(FL_FLAT_BOX);
         bx->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
         wid = bx;
@@ -977,6 +1001,7 @@ void fltk_statusbar_set_parts(int count) {
     Fl_Window* win = container->window();
     for (int i = 0; i < count; i++) {
         Fl_Box* pane = new Fl_Box(0, container->y(), 0, container->h(), "");
+        era_text(pane);
         pane->box(FL_FLAT_BOX);
         pane->color(container->color());
         pane->labelcolor(container->labelcolor());
@@ -1433,6 +1458,12 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
 
     if (cls && strstr(cls, "Button")) {
         Fl_Button* b = new Fl_Button(px, py, pw, ph, label[0] ? label : nullptr);
+        era_text(b);
+        /* Raised face like .win2k-button, as era_button spells for host
+           pushbuttons; the guest dialog twin wore stock FLTK grey. */
+        b->box(FL_UP_BOX);
+        b->color(sys_face());
+        b->labelcolor(FL_BLACK);
         b->callback(dialog_button_cb, (void*)(intptr_t)id);
         /* BS_DEFPUSHBUTTON (style & 0xF == 1): the Enter key runs it and
            initial focus lands on it, as the web dialog does (WCAG 2.1.1,
@@ -1442,6 +1473,7 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
         }
     } else if (cls && strstr(cls, "Edit")) {
         Fl_Input* in = new Fl_Input(px, py, pw, ph);
+        era_input(in);
         if (label[0]) in->value(label);
         /* FLTK exposes the tooltip as the widget's AT name; name the field
            from the Static caption beside it when the guest drew one, so a
@@ -1451,11 +1483,14 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
         in->tooltip(cap ? cap : "Text input");
     } else if (cls && strstr(cls, "ComboBox")) {
         Fl_Input* in = new Fl_Input(px, py, pw, ph);
+        era_input(in);
         if (label[0]) in->value(label);
         const char* cap = dlg_caption_for(x, y);
         in->tooltip(cap ? cap : "Text input");
     } else if (cls && strstr(cls, "ListBox")) {
         Fl_Hold_Browser* lb = new Fl_Hold_Browser(px, py, pw, ph);
+        lb->textfont(FL_HELVETICA);
+        lb->textsize(kEraTextSize);
         /* The control's own text is its value in the sibling Edit branch;
            for a list it is unused, so name it from the caption the guest
            sent, with the generic fallback (WCAG 4.1.2). */
@@ -1473,10 +1508,12 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
             c->label[sizeof(c->label) - 1] = 0;
         }
         Fl_Box* bx = new Fl_Box(px, py, pw, ph, label[0] ? label : nullptr);
+        era_text(bx);
         bx->box(FL_FLAT_BOX);
         bx->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
     } else {
         Fl_Box* bx = new Fl_Box(px, py, pw, ph, label[0] ? label : nullptr);
+        era_text(bx);
         bx->box(FL_FLAT_BOX);
         bx->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
     }
@@ -1787,6 +1824,10 @@ void fltk_edit_show(int multiline) {
         g_edit_input = new Fl_Input(10, 10, 100, 25);
     }
     g_edit_input->textfont(FL_COURIER);
+    /* The web #edit-control default is --font-mono at 13px (win2k.css);
+       FLTK's default 14 read larger beside it. A guest set_edit_font
+       still overrides face and size where it arrives. */
+    g_edit_input->textsize(13);
     /* Matches the web textarea's aria-label; without it the native editor
        is announced as a bare edit box (WCAG 4.1.2). */
     g_edit_input->tooltip("Text editor");
