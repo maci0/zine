@@ -295,8 +295,18 @@ pub const Registry = struct {
     /// Loads a PE module by name (or path), searching through registered search paths.
     /// Returns the loaded Module or an error if not found.
     pub fn loadModule(self: *Registry, name: []const u8) !*Module {
-        const key_buf = try self.allocator.alloc(u8, foldKeyBufLen(name) orelse return error.NameTooLong);
-        defer self.allocator.free(key_buf);
+        // Stack scratch for ordinary names (DLL basenames, search names):
+        // the heap form allocated `name.len*3+1` and freed per call, on a
+        // path every LoadLibrary pays. Only an over-long name heap-allocs.
+        var stack_key_buf: [256]u8 = undefined;
+        var heap_key_buf: ?[]u8 = null;
+        defer if (heap_key_buf) |b| self.allocator.free(b);
+        const key_buf: []u8 = blk: {
+            const need = foldKeyBufLen(name) orelse return error.NameTooLong;
+            if (need <= stack_key_buf.len) break :blk stack_key_buf[0..need];
+            heap_key_buf = try self.allocator.alloc(u8, need);
+            break :blk heap_key_buf.?;
+        };
         const key = text_utils.foldKeyUtf8(name, key_buf);
 
         {
@@ -308,16 +318,16 @@ pub const Registry = struct {
         var file_path: ?[]const u8 = null;
 
         if (std.mem.findScalar(u8, name, '/') != null or std.mem.findScalar(u8, name, '\\') != null) {
-            const fixed_path = try self.allocator.alloc(u8, foldKeyBufLen(name) orelse return error.NameTooLong);
-            defer self.allocator.free(fixed_path);
-            @memcpy(fixed_path, name);
-            std.mem.replaceScalar(u8, fixed_path, '\\', '/');
+            const fixed_path = key_buf;
+            @memcpy(fixed_path[0..name.len], name);
+            std.mem.replaceScalar(u8, fixed_path[0..name.len], '\\', '/');
+            const fixed_path_ref = fixed_path[0..name.len];
 
-            if (fileExists(fixed_path)) {
-                file_path = try self.allocator.dupe(u8, fixed_path);
+            if (fileExists(fixed_path_ref)) {
+                file_path = try self.allocator.dupe(u8, fixed_path_ref);
             } else {
-                if (std.fs.path.dirname(fixed_path)) |dir| {
-                    const base = std.fs.path.basename(fixed_path);
+                if (std.fs.path.dirname(fixed_path_ref)) |dir| {
+                    const base = std.fs.path.basename(fixed_path_ref);
                     if (comptime builtin.target.os.tag == .linux) {
                         var ci_buf: [std.fs.max_path_bytes]u8 = undefined;
                         if (findDirEntryCiLinux(dir, base, &ci_buf)) |ci_path| {
@@ -496,7 +506,18 @@ pub const Registry = struct {
             const mod = try Module.load(self.allocator, path);
             errdefer mod.deinit();
 
-            const mod_key_buf = try self.allocator.alloc(u8, foldKeyBufLen(mod.name) orelse return error.NameTooLong);
+            // Same stack-first scratch as the lookup above: ordinary module
+            // names fold on the stack; the map `put` below copies the key,
+            // so the scratch never outlives the call.
+            var stack_mod_key_buf: [256]u8 = undefined;
+            var heap_mod_key_buf: ?[]u8 = null;
+            defer if (heap_mod_key_buf) |b| self.allocator.free(b);
+            const mod_key_buf: []u8 = blk: {
+                const need = foldKeyBufLen(mod.name) orelse return error.NameTooLong;
+                if (need <= stack_mod_key_buf.len) break :blk stack_mod_key_buf[0..need];
+                heap_mod_key_buf = try self.allocator.alloc(u8, need);
+                break :blk heap_mod_key_buf.?;
+            };
             const mod_key = text_utils.foldKeyUtf8(mod.name, mod_key_buf);
 
             // A different file already owns this basename. Windows keeps one
@@ -506,7 +527,6 @@ pub const Registry = struct {
             {
                 self.mutex.lock();
                 defer self.mutex.unlock();
-                defer self.allocator.free(mod_key_buf);
                 if (self.modules.get(mod_key)) |existing| {
                     if (!sameFile(existing.path, mod.path)) {
                         log.err("Module {s} is already loaded from {s}, refusing {s}", .{ mod.name, existing.path, mod.path });

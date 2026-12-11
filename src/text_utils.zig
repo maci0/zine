@@ -186,10 +186,12 @@ fn isPureAscii(s: []const u8) bool {
 /// case. A case that matters only above ASCII ("CAFÉ.TXT" against
 /// "café.txt") resolves through the first branch.
 pub fn eqlIgnoreCaseName(a: []const u8, b: []const u8) bool {
-    // Pure ASCII on both sides is already decided by eqlIgnoreCase's fast
-    // path; asking again here would rescan both strings. One side
-    // non-ASCII (the CP1252-fallback case) keeps the ASCII retry.
-    if (isPureAscii(a) and isPureAscii(b)) return eqlIgnoreCase(a, b);
+    // Pure ASCII on both sides is the overwhelming case (env names, class
+    // names, module names): fold bytewise in this one scan. Routing it
+    // through eqlIgnoreCase rescanned both strings to prove ASCII, then
+    // std.ascii.eqlIgnoreCase scanned them again — two passes per compare
+    // on paths that compare against every entry in a table.
+    if (isPureAscii(a) and isPureAscii(b)) return std.ascii.eqlIgnoreCase(a, b);
     if (eqlIgnoreCase(a, b)) return true;
     // Invalid UTF-8 reaches here as CP1252 bytes (registry value names,
     // module names): fold each byte through the ANSI code page so
