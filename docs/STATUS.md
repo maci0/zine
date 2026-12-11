@@ -29,7 +29,7 @@ zig build -Darch=x86        # native 32-bit interpreter, web backend → zine.x8
 zig build -Darch=x86_64 -Dfltk   # native 64-bit compat + FLTK backend → zine.x86_64
 zig build -Darch=wasm32     # WASM build → zine.wasm32.wasm (no JIT imports; used by wasmtime/wasmer suites)
 zig build -Darch=wasm32 -Djit_host=true   # WASM build with JIT host imports → zine.wasm32.wasm (for zine-host --jit)
-zig build -Dhost=true       # zine-host: native wasmer wrapper (WASI + JIT imports)
+zig build -Dhost      # zine-host: native wasmer wrapper (WASI + JIT imports)
 ```
 
 ⚠ The two wasm32 builds write the same `zig-out/bin/zine.wasm32.wasm` — rebuild
@@ -51,8 +51,12 @@ through a host runtime instead of the interpreter:
   target that differs from `eip + insn_len` is a block entry.
 - State transfers through `JitCpuState` in WASM linear memory (GPRs, EIP,
   EFLAGS, FS base, mem_base).
-- Verified: `sehtest` (SEH caught inside JIT'd code), `sehnest` (nested SEH),
-  `regapp` (registry read) all green with `--jit`.
+- Verified in the 2026-08-08 slice: `sehtest` (SEH caught inside JIT'd code),
+  `sehnest` (nested SEH), `regapp` (registry read) all green with `--jit`.
+  The `--jit` mode of `tests/test_msvc_cli.sh` runs the native interpreter
+  path with JIT validation only (it does not execute compiled blocks; see
+  AGENTS.md), so the executed-block results came from the zine-host path
+  above, not from that flag.
 - Hot-block detection: per-block execution counters, live-logged at 10/100/
   1000/… milestones and summarized at run end (when the app returns normally).
 
@@ -102,7 +106,11 @@ each Win32 message/control op is implemented once and rendered by both.
 - **File dialogs** — GetOpenFileNameA and GetSaveFileNameA (web file upload via
   WS / FLTK native `Fl_Native_File_Chooser`), populating OPENFILENAMEA fields.
 - **Keyboard** — TranslateMessage → WM_CHAR (US layout, Shift handled),
-  GetKeyboardState/GetKeyState from renderer state.
+  GetKeyboardState/GetKeyState from renderer state. `GetAsyncKeyState` is
+  registered to the same `GetKeyState` handler, so it reports current key
+  state without the low-bit "pressed since last call" semantics Win32
+  specifies; `PeekMessageA` is a one-shot synthetic sequence (activate,
+  then commands, then paint), not a queued message pump.
 - **Mouse** — clicks, moves, capture, and `WM_MOUSEWHEEL`.
 - **Timers** — SetTimer/KillTimer with a background WM_TIMER dispatcher thread
   on native; WASI has no threads, so expiry is checked inline by the message
@@ -235,8 +243,10 @@ whole CLI suite (158/0), including LINK.EXE (ReadSymbolTable) and LIB.EXE
   `zig build -Ddll=all`; the 37th embedded module, `mpr`, has no external DLL
   entry point in `build.zig`).
 - **x86 core** — interpreter with decode cache, SSE/SSE2, x87 FPU, JIT
-  x86→WASM compiler with end-to-end host execution (see the JIT section
-  above).
+  x86→WASM compiler with end-to-end host execution via `zine-host` /
+  `-Djit_host=true` (see the JIT section above; native `--jit` validates
+  compilation while the interpreter executes, it does not run the compiled
+  blocks).
 
 ## Known remaining / deferred
 
@@ -244,9 +254,10 @@ These are the open items; see [`TODO.md`](TODO.md) for the prioritized list.
 
 - **WASM JIT coverage** — the JIT executes straight-line blocks end-to-end
   (sehtest SEH, sehnest nested SEH, regapp registry all green under
-  `zine-host --jit`), but blocks with instructions the translator doesn't yet
-  handle fall back to the interpreter. Expanding instruction coverage and
-  hot-block pre-warming are the main remaining JIT slices.
+  `zine-host --jit` in the 2026-08-08 slice; not re-measured since), but
+  blocks with instructions the translator doesn't yet handle fall back to
+  the interpreter. Expanding instruction coverage and hot-block pre-warming
+  are the main remaining JIT slices.
 - **WASI timer delivery** — there is no dispatcher thread on WASI (the runtime
   is single-threaded), so a timer fires when the guest pumps messages. WASM
   builds run GUI apps headless (renderer backend `.none`), so WM_TIMER delivery

@@ -1,6 +1,6 @@
 # DirectX COM Vtable Reference (from Wine headers)
 
-Status: reference for the `src/win32/ddraw.zig` and `src/win32/d3d7/` vtable layouts; slot counts are checked against those files on 2026-09-27.
+Status: reference for the `src/win32/ddraw.zig` and `src/win32/d3d7/` vtable layouts; slot counts are checked against those files on 2026-09-27. The code also carries tables this document does not list: `IDirect3DDevice7Vtbl` (48 slots), `IDirect3DMaterial3Vtbl`, `IDirect3DLightVtbl`, and `IDirect3DTexture2Vtbl` in `src/win32/d3d7/d3d7.zig`, and the `IDirect3D7` combined layout (`IDirect3D7Vtbl`, 8 slots) that supersedes the `IDirect3D3` table below for version 7 objects.
 
 ## IDirectDraw7
 

@@ -20,7 +20,7 @@ The combined buffer is typically laid out as follows:
 
 ### 1. PE Image
 - **Location**: Starts at the preferred `ImageBase` of the main executable.
-- **Size**: Determined by the `SizeOfImage` field in the PE header.
+- **Size**: `mapped_len` (`main_module.mapped_memory.len` in `wasm_main.zig`), the host-side mapped length of the loaded image, not the raw `SizeOfImage` header field — sections are laid out at their RVAs with page alignment, so the two differ for images with alignment gaps. A `mapped_len` above the 32-bit address-space limit fails the load.
 - **Purpose**: Contains the loaded sections of the main PE executable (.text, .data, .rsrc, etc.).
 
 ### 2. Stack

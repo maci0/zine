@@ -1,12 +1,12 @@
 # Executing Windows Applications Natively from a 64-bit Zine Process
 
 > **Status: Part 1 (32-bit PEs on x86_64) is implemented and green** via
-> signal-based `INT 0xFE` dispatch, checked 2026-09-27. See "Implementation
-> Status" below and [`STATUS.md`](STATUS.md) (`--native64` suite 158/0). The
-> earlier sections
-> describe the original problem analysis and are kept for reference; items they
-> call "Missing" are done unless the checklist says otherwise. Part 2 (64-bit
-> PEs) remains unimplemented.
+> signal-based `INT 0xFE` dispatch, checked 2026-09-27 (the 158/0
+> `--native64` count is the dated 2026-08-08 baseline in
+> [`STATUS.md`](STATUS.md), not a run from that date). The earlier sections
+> describe the original problem analysis and are kept for reference; items
+> they call "Missing" are done unless the checklist says otherwise. Part 2
+> (64-bit PEs) remains unimplemented.
 
 Zine is currently designed to run 32-bit Windows executables. When Zine is compiled as a 64-bit application (`x86_64`), running PE files presents two distinct challenges depending on the target PE architecture:
 1. Running a **32-bit** Windows executable natively.
@@ -42,7 +42,7 @@ All allocations for the guest (the PE image, its heap, its stack) *must* reside 
 
 ### 2. A 32-bit Compatible Stack
 The native 64-bit Zine host stack is allocated by Linux in high memory (e.g., `0x7FFFFFF...`). A 32-bit program's `ESP` cannot point there.
-- **Current State**: `main.zig` maps a 16MB guest stack with `MAP_FIXED` at `0x05000000` and pushes an exit stub as the return address before entering 32-bit mode.
+- **Current State**: `main.zig` maps a 16MB guest stack with `MAP_FIXED` (which lowers to `MAP_FIXED_NOREPLACE` in `platform/native.zig`, with a non-fixed fallback that keeps `MAP_32BIT`) at `0x05000000` and pushes an exit stub as the return address before entering 32-bit mode.
 - **Missing**: Nothing. See "Bootstrapping & Mode Transition" below.
 
 ### 3. The 64 → 32 Context Switch Trampoline
@@ -137,7 +137,7 @@ If we want to extend Zine to execute 64-bit Windows applications natively on a 6
 
 ### 1. 64-bit PE Parsing and Definition
 - **Current State**: Zine's `pe.zig` only defines `IMAGE_NT_HEADERS32` and 32-bit specific structures.
-- **Missing**: We need to implement `IMAGE_NT_HEADERS64` and support for the `PE32+` format (Magic = `0x020B`). The structures for `IMAGE_OPTIONAL_HEADER64` have slightly different field layouts, particularly with 64-bit pointers (e.g., `ImageBase` is `u64`).
+- **Missing**: We need to implement `IMAGE_NT_HEADERS64` and support for the `PE32+` format (Magic = `0x20B`). The structures for `IMAGE_OPTIONAL_HEADER64` have slightly different field layouts, particularly with 64-bit pointers (e.g., `ImageBase` is `u64`).
 
 ### 2. Calling Convention Mismatches
 The most significant hurdle is the difference between the **Windows x64 calling convention** and the **System V AMD64 ABI** (used by Linux and Zig natively).

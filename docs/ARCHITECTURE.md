@@ -39,7 +39,7 @@ The build system (`build.zig`) supports four target architectures:
 
 | Target | Architecture | Description |
 |--------|-------------|-------------|
-| **x86** (default) | `i386-linux` | Native 32-bit execution. Sets image base to `0x70000000` so the low address space (`0x00400000+`) is free for guest PEs — the same approach Wine uses. Disables SSE/AVX (Streaming SIMD Extensions / Advanced Vector Extensions) to match legacy MSVC6 (Microsoft Visual C++ 6.0) expectations. |
+| **x86** (default) | `i386-linux` | Native 32-bit execution. Sets image base to `0x70000000` so the low address space (`0x00400000+`) is free for guest PEs — the same approach Wine uses. Disables SSE/SSE2/AVX/AVX2 (Streaming SIMD Extensions / Advanced Vector Extensions) so the host stack keeps the legacy 4-byte alignment guests expect; do not enable SIMD as a host optimization on this target. |
 | **x86_64** | `x86_64-linux` | Native 64-bit host running 32-bit PEs in CPU compatibility mode (CS=0x23). API calls use `INT 0xFE` → SIGSEGV signal dispatch to call 64-bit Zig stubs. All guest memory is in the low 4GB via `MAP_32BIT`. |
 | **wasm32** | `wasm32-wasi` | WASM (WebAssembly) output, running under a WASI (WebAssembly System Interface) runtime. All x86 code is run through the software interpreter. Initial memory is 256 MB, max 2 GB. |
 | **wasm64** | `wasm64-wasi` | Experimental 64-bit WASM output of the same WASI entry point (`wasm_main.zig`). Same interpreter path as wasm32; not covered by the test suites. |
@@ -103,7 +103,7 @@ The loader subsystem consists of eight modules: four core modules, `json_utils.z
 |--------|---------------|
 | [module.zig](../src/loader/module.zig) | Loads a PE file from disk, maps it into memory via `platform.mmap`, copies section data, and applies base relocations if the image was loaded at a non-preferred address. |
 | [registry.zig](../src/loader/registry.zig) | Maintains a name → `Module*` mapping and search path list. Handles DLL (Dynamic Link Library) search order. `modulesInLoadOrder` and `findModuleByName` read the insertion-ordered list rather than the map, so import resolution and a name two modules share resolve the same way on every run. |
-| [env.zig](../src/loader/env.zig) | The `Environment` struct ties together the module registry and built-in stub exports. Provides `resolveExport()` which first checks built-in stubs (our verified implementations), then falls back to PE DLLs loaded from disk. Also contains `addBuiltinExportComptime()`, which registers a comptime thunk handler as a builtin export and picks the cdecl calling convention for the `MSVCRT.dll` and `MSVCP*` modules (USER32 `wsprintfA`/`wsprintfW` take the variadic path instead). |
+| [env.zig](../src/loader/env.zig) | The `Environment` struct ties together the module registry and built-in stub exports. Provides `resolveExport()` which first checks built-in stubs (our verified implementations), then falls back to PE DLLs loaded from disk. Also contains `addBuiltinExportComptime()`, which registers a comptime thunk handler as a builtin export and fixes the calling convention at registration via `isCdeclExport` in [`src/win32/calling_convention.zig`](../src/win32/calling_convention.zig): MSVCRT/MSVCP modules and USER32 `wsprintfA`/`wsprintfW` are cdecl, everything else is stdcall unless registered thiscall. |
 | [loader.zig](../src/loader/loader.zig) | Walks the PE import directory, resolves each function by name or ordinal, and patches the IAT (Import Address Table). On native targets, writes host function addresses directly. On WASM, allocates `INT 0xFE` thunk stubs in guest memory. The `DllMain` (`DLL_PROCESS_ATTACH`) call for a loaded PE DLL belongs to KERNEL32's `LoadLibraryA` path ([kernel32/process.zig](../src/win32/kernel32/process.zig)), not here. |
 | [json_utils.zig](../src/loader/json_utils.zig) | Shared JSON reader for the resource parsers (dialog, icon, menu). |
 | [dialog_parser.zig](../src/loader/dialog_parser.zig), [icon_parser.zig](../src/loader/icon_parser.zig), [menu_parser.zig](../src/loader/menu_parser.zig) | Parsers for PE dialog, icon, and menu resources. |
@@ -214,7 +214,7 @@ Win32 code — including MSVC (Microsoft Visual C++) compiled programs and syste
 
 #### TEB/PEB Initialization
 
-Zine allocates a page-aligned TEB struct, populates the critical fields, and creates a PEB with `RTL_USER_PROCESS_PARAMETERS` (command line, environment block in UTF-16, current directory). The `StackBase` and `StackLimit` are read from the host process's actual stack bounds, which is critical because MSVC compilers (e.g. `cl.exe` / `c1.dll`) check these fields to detect stack overflow and will abort with error C1063 if they are zero.
+Zine allocates a page-aligned TEB struct, populates the critical fields, and creates a PEB with `RTL_USER_PROCESS_PARAMETERS` (command line, environment block in UTF-16, current directory). `StackBase`/`StackLimit` name the guest stack each mode runs on: a 1 MB interpreter stack at `0x05000000` (or the 16 MB compat guest stack), and on x86_64 a wide span (`0x7FFF0000` down to `0x00100000`) covering every low-4GB mapping, because several host stacks serve the guest and the CRT compares against `StackLimit`. Non-zero bounds matter because MSVC compilers (e.g. `cl.exe` / `c1.dll`) verify the span to detect stack overflow and abort with error C1063 when it is zero. `initTEB` itself seeds the fields from the host stack bounds returned by `platform.getStackBounds`; the mode setup in `main.zig` then overwrites them as above.
 
 #### Configuring FS on Each Platform
 
@@ -241,13 +241,13 @@ A comptime-selected backend that abstracts OS-specific functionality:
 | `readExceptionList` | Reads `FS:0` (SEH chain head) on x86 | Returns `0xFFFFFFFF` |
 | `guest_process_id` | Fixed `guest_process_id` (4) | Same fixed `guest_process_id` |
 | `getStackBounds` | Reads the `/proc/self/maps` `[stack]` mapping containing `frame_addr` (frame-derived fallback if `/proc` is absent) | Returns zeros (not available on WASM) |
-| `installSegfaultHandler` | `sigaction(SIGSEGV, SIGFPE, SIGILL)` | No-op |
+| `installSegfaultHandler` | `sigaction(SIGSEGV, SIGFPE, SIGILL)` (`SIGBUS` is not installed; the handler comment in `native.zig` names it, the registration does not) | No-op |
 | `mapNullPage` | `mmap` at address 0 | No-op |
 | `raiseStackLimit` | Raises `RLIMIT_STACK` to its hard limit | No-op |
 | `exitProcess` | `std.process.exit` | `std.process.exit` |
 | `timestamp` | `clock_gettime(CLOCK_REALTIME)` (epoch seconds) | Returns 0 |
 | `mprotect`/`mprotectExec` | Linux `mprotect` | No-op |
-| `pipe`/`dup` | Linux `pipe2`/`dup` | Returns error |
+| `pipe`/`dup` | `pipe2(CLOEXEC)` on Linux, plain `pipe()` elsewhere (`dup` is close-on-exec on Linux) | `error.SystemResources` |
 
 ---
 
@@ -556,8 +556,8 @@ zine/
 │   │   ├── van.min.js       # Vendored JS runtime, SHA-256 pinned in build.zig
 │   │   ├── van.LICENSE      # VanJS license, shipped alongside the vendored copy
 │   │   └── assets/          # SVGs used by the frontend
-│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers (19 targets in src/fuzz_main.zig)
-│   │   ├── pe.zig, resource.zig, export.zig, menu.zig, dialog.zig, icon.zig, loadstring.zig, bat.zig, rc.zig, decode.zig, pe_icon.zig, printf_fmt.zig, path.zig, reloc.zig, web_ws.zig, text_conv.zig, config_origin.zig, ini.zig, json_escape.zig
+│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers (21 targets in src/fuzz_main.zig)
+│   │   ├── pe.zig, resource.zig, export.zig, menu.zig, dialog.zig, icon.zig, loadstring.zig, bat.zig, rc.zig, decode.zig, pe_icon.zig, printf_fmt.zig, wide_printf.zig, path.zig, reloc.zig, web_ws.zig, text_conv.zig, config_origin.zig, ini.zig, json_escape.zig, datetime.zig
 │   │   └── mutation.zig, replay.zig, seed.zig
 │   └── dll/                 # Standalone DLL build sources (zig build -Ddll=all)
 │       ├── msvcrt_dll.zig, kernel32_dll.zig, user32_dll.zig, ...

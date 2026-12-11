@@ -35,18 +35,20 @@ Windows, BSD, or Alpine/musl-native claim, so do not rely on it there.
 
 The `v1` tag (2026-03-22) names the **Win32 Compatibility Milestone**, not
 SemVer 1.0.0. Package version **0.2.0** is the first SemVer release after that
-milestone. `v1` stays a historical name; do not treat it as 1.0.0. No `v0.2.0`
-tag exists in this repository, so identify 0.2.0 by the version in the notes
-below (the current package version is in `build.zig.zon`). There is no
+milestone. `v1` stays a historical name; do not treat it as 1.0.0. Neither
+`v0.2.0` nor `v0.8.0` was tagged (check with `git tag -l`), so identify a
+version without a tag by its changelog heading below and its release commit;
+the current package version is in `build.zig.zon`. There is no
 documented deprecation, support-window, or security-backport policy. Pin a
 commit when reproducing a build.
 
 Changes after the latest release are listed under **Unreleased** below. The
 package version, `--version`, and `build.zig.zon` stay at the last released
-number until a release moves all three together, and a release is finished
-with a `v<version>` tag on that commit, so every later release has one. A
-released version is never edited retroactively. `0.x` has no compatibility
-promise between versions, so a breaking change takes the next minor.
+number until a release moves all three together; a release is then finished
+with a `v<version>` tag on that commit, except where the tag was missed as
+above. A released version is never edited retroactively. `0.x` has no
+compatibility promise between versions, so a breaking change takes the next
+minor.
 
 ### Unreleased
 
@@ -1249,13 +1251,14 @@ bash tests/fixture_check.sh
 
 ### Fuzzing the PE parsers
 
-`zig build fuzz` mutates the seed corpora of its 19 targets (the menu, dialog,
+`zig build fuzz` mutates the seed corpora of its 21 targets (the menu, dialog,
 icon, and PE header parsers, the string-table, resource-directory, and
 export-directory walks, the batch script interpreter, the `.rc` resource
-compiler, the x86 instruction decoder, PE icon extraction, printf formatting,
-path handling, relocations, the WebSocket frame parser, text conversion,
-config origin, INI parsing, and JSON escaping; the list is the `targets` array
-in `src/fuzz_main.zig`) and feeds every input to the parser under Zig's safety
+compiler, the x86 instruction decoder, PE icon extraction, printf formatting
+including its wide variant, path handling, relocations, the WebSocket frame
+parser, text conversion, config origin, INI parsing, JSON escaping, and
+date/time formatting; the list is the `targets` array in
+`src/fuzz_main.zig`) and feeds every input to the parser under Zig's safety
 checks.
 A failing input is written to `zig-out/fuzz/<target>-<n>.bin`; minimize it, fix
 the cause, and add its bytes to the `seeds` array of that target's harness in
