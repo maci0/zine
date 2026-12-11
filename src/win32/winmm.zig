@@ -104,8 +104,12 @@ fn sanitiseLinear(linear: f32) f32 {
 
 fn handleVolumeFromUI(linear_in: f32) void {
     const linear = sanitiseLinear(linear_in);
-    // UI slider changed — sync waveOut and DirectSound volume state
-    const vol16: u32 = @intFromFloat(linear * 65535.0);
+    // UI slider changed — sync waveOut and DirectSound volume state.
+    // Round to nearest: `@intFromFloat` truncates, so a 50% slider reported
+    // 0x7FFF (32767) where half of full scale is 0x8000 (32768), and 99%
+    // reported 64879 rather than 64880. The web UI's own percent conversion
+    // in `renderer.setVolume` already rounds for the same reason.
+    const vol16: u32 = @intFromFloat(@round(@as(f64, linear) * 65535.0));
     stubs.waveout_volume = vol16 | (vol16 << 16);
 
     if (linear <= 0.0001) {
@@ -131,4 +135,14 @@ test "volume: non-finite linear gain is silence, not full volume" {
     handleVolumeFromUI(1.0);
     try testing.expectEqual(@as(u32, 0xFFFF_FFFF), stubs.waveout_volume);
     try testing.expectEqual(@as(i32, 0), dsound_stubs.dsound_volume);
+}
+
+test "volume: waveOut level rounds to nearest instead of truncating" {
+    const testing = std.testing;
+    handleVolumeFromUI(0.5);
+    try testing.expectEqual(@as(u32, 0x8000_8000), stubs.waveout_volume);
+    handleVolumeFromUI(0.99);
+    try testing.expectEqual(@as(u32, 64880), stubs.waveout_volume & 0xFFFF);
+    handleVolumeFromUI(0.0);
+    try testing.expectEqual(@as(u32, 0), stubs.waveout_volume);
 }

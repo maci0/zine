@@ -355,8 +355,28 @@ pub fn mbtowc(pwc: ?[*]u16, s: ?[*]const u8, n: usize) callconv(.c) i32 {
 
 /// --- Simple stubs ---
 /// Implementation status: Partially implemented
+/// `abs(INT_MIN)` has no representable result: MSVC returns `INT_MIN`
+/// (wrapping negation). The plain `-n` form traps in safe builds and wraps
+/// only in ReleaseFast, so make the wrap explicit and mode-independent:
+/// negate in the unsigned domain and bit-cast back.
 pub fn abs(n: i32) callconv(.c) i32 {
-    return if (n < 0) -n else n;
+    if (n >= 0) return n;
+    return @bitCast(0 -% @as(u32, @bitCast(n)));
+}
+
+/// `labs` mirrors `abs` at `long` width. MSVCRT `long` is 32-bit, so the
+/// host signature is i32 and the thunk layer maps the guest stack slot;
+/// an i64 host return would leave the high register holding the widened
+/// value a 32-bit caller never reads. `labs(INT32_MIN)` wraps to
+/// `INT32_MIN`, exactly as `abs` does.
+pub fn labs(n: i32) callconv(.c) i32 {
+    return abs(n);
+}
+
+/// `llabs` mirrors `abs` at `long long` width (i64).
+pub fn llabs(n: i64) callconv(.c) i64 {
+    if (n >= 0) return n;
+    return @bitCast(0 -% @as(u64, @bitCast(n)));
 }
 
 /// Implementation status: Stub
@@ -367,6 +387,23 @@ pub fn stub_noop1(_: usize) callconv(.c) void {}
 pub fn stub_noop3(_: usize, _: usize, _: usize) callconv(.c) void {}
 
 const testing = std.testing;
+
+test "abs and friends wrap at INT_MIN instead of trapping" {
+    // Concrete bad input: abs(-2147483648). The exact result does not fit
+    // i32; MSVC wraps the negation and returns INT_MIN. A plain `-n`
+    // panics in safe builds ("integer overflow") and only wraps by
+    // accident in ReleaseFast, so the guest's result depended on how the
+    // host was built.
+    try testing.expectEqual(@as(i32, std.math.minInt(i32)), abs(std.math.minInt(i32)));
+    try testing.expectEqual(@as(i32, std.math.minInt(i32)), labs(std.math.minInt(i32)));
+    try testing.expectEqual(@as(i64, std.math.minInt(i64)), llabs(std.math.minInt(i64)));
+    try testing.expectEqual(@as(i32, 5), abs(-5));
+    try testing.expectEqual(@as(i32, 5), abs(5));
+    try testing.expectEqual(@as(i32, 0), abs(0));
+    try testing.expectEqual(@as(i32, std.math.maxInt(i32)), abs(-std.math.maxInt(i32)));
+    try testing.expectEqual(@as(i64, 5), llabs(5));
+    try testing.expectEqual(@as(i64, 5), llabs(-5));
+}
 
 test "qsort sorts elements through the comparator" {
     // Comparator over 4-byte ints in a guest-shaped buffer: another test

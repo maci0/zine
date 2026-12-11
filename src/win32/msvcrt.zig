@@ -513,6 +513,8 @@ pub fn register(environment: *env.Environment) !void {
 
     // --- Additional MSVCRT stubs ---
     try environment.addBuiltinExportComptime(m, "abs", misc.abs);
+    try environment.addBuiltinExportComptime(m, "labs", misc.labs);
+    try environment.addBuiltinExportComptime(m, "llabs", misc.llabs);
     try environment.addBuiltinExportComptime(m, "clock", time_mod.clock);
     try environment.addBuiltinExportComptime(m, "_lock", misc.stub_noop1);
     try environment.addBuiltinExportComptime(m, "_unlock", misc.stub_noop1);
