@@ -27,6 +27,37 @@ const {div, span, button, input, select, option, label, fieldset, legend,
 // attached and `van` is live; a missing watchdog.js (the test harness
 // loads van/app directly) leaves the flag unset, harmlessly.
 window.__zineAppReady = true;
+// Guest-control stylesheet, loaded on first use like dialogs.css: its
+// selectors style controls the guest creates after connecting, so the
+// render-blocking sheet no longer carries them to every visitor. The
+// first custom_dialog / show_controls / add_control message appends it
+// and waits for it (load event, or an already-applied sheet after the
+// first load) before building, so no control paints unstyled. A sheet
+// that fails to load never blocks the guest: the wait resolves on error
+// too and the controls open with the base styles win2k.css still has.
+let controlsCssPromise = null;
+function ensureControlsCss() {
+    if (controlsCssPromise) return controlsCssPromise;
+    controlsCssPromise = new Promise((resolve) => {
+        const existing = document.getElementById('asset-controls-css');
+        if (existing) {
+            if (existing.sheet) resolve();
+            else {
+                existing.addEventListener('load', resolve, { once: true });
+                existing.addEventListener('error', resolve, { once: true });
+            }
+            return;
+        }
+        const css = document.createElement('link');
+        css.id = 'asset-controls-css';
+        css.rel = 'stylesheet';
+        css.href = '/controls.css';
+        css.addEventListener('load', resolve, { once: true });
+        css.addEventListener('error', resolve, { once: true });
+        document.head.appendChild(css);
+    });
+    return controlsCssPromise;
+}
 const canvas = gid('screen');
 const ctx = canvas.getContext('2d');
 // The canvas is the guest display, announced as an image. Its label
@@ -1788,47 +1819,56 @@ function connect() {
                     const defBtn = dialogOverlay.querySelector('[data-dialog-default]');
                     if (defBtn) defBtn.focus();
                 } else if (msg.type === "custom_dialog") {
-                    const scaleX = 1.75;
-                    const scaleY = 1.875;
-                    const dlgW = Math.round(msg.cx * scaleX);
-                    const dlgH = Math.round(msg.cy * scaleY);
-                    const container = div({style: `position:relative; width:${dlgW}px; height:${dlgH}px; background-color:var(--sys-face);`},
-                        ...(msg.items || []).map(item => DialogControl(item, scaleX, scaleY, msg.items))
-                    );
-                    showDialog(msg.title, container);
-                    setDialogWidth(dlgW + 14);
-                } else if (msg.type === "show_controls") {
-                    const scaleX = 1.75;
-                    const scaleY = 1.875;
-                    const dlgW = Math.round(msg.cx * scaleX);
-                    const dlgH = Math.round(msg.cy * scaleY);
-                    const ctrlContainer = getOrCreateControlsContainer();
-                    ctrlContainer.style.width = dlgW + 'px';
-                    ctrlContainer.style.height = dlgH + 'px';
-                    ctrlContainer.innerHTML = '';
-                    (msg.items || []).forEach(item => {
-                        van.add(ctrlContainer, DialogControl(item, scaleX, scaleY, msg.items));
+                    // Wait for the guest-control sheet (first use only;
+                    // later messages resolve from the cached promise) so
+                    // the controls never paint unstyled.
+                    ensureControlsCss().then(() => {
+                        const scaleX = 1.75;
+                        const scaleY = 1.875;
+                        const dlgW = Math.round(msg.cx * scaleX);
+                        const dlgH = Math.round(msg.cy * scaleY);
+                        const container = div({style: `position:relative; width:${dlgW}px; height:${dlgH}px; background-color:var(--sys-face);`},
+                            ...(msg.items || []).map(item => DialogControl(item, scaleX, scaleY, msg.items))
+                        );
+                        showDialog(msg.title, container);
+                        setDialogWidth(dlgW + 14);
                     });
-                    indexControls(ctrlContainer);
-                    const inset = canvas.parentElement;
-                    inset.style.width = dlgW + 'px';
-                    inset.style.height = dlgH + 'px';
-                    if (msg.title && msg.title.length > 0) {
-                        document.title = msg.title;
-                        setGuestText(gid('window-title'), msg.title);
-                        setGuestText(gid('taskbar-title'), msg.title);
-                    }
+                } else if (msg.type === "show_controls") {
+                    ensureControlsCss().then(() => {
+                        const scaleX = 1.75;
+                        const scaleY = 1.875;
+                        const dlgW = Math.round(msg.cx * scaleX);
+                        const dlgH = Math.round(msg.cy * scaleY);
+                        const ctrlContainer = getOrCreateControlsContainer();
+                        ctrlContainer.style.width = dlgW + 'px';
+                        ctrlContainer.style.height = dlgH + 'px';
+                        ctrlContainer.innerHTML = '';
+                        (msg.items || []).forEach(item => {
+                            van.add(ctrlContainer, DialogControl(item, scaleX, scaleY, msg.items));
+                        });
+                        indexControls(ctrlContainer);
+                        const inset = canvas.parentElement;
+                        inset.style.width = dlgW + 'px';
+                        inset.style.height = dlgH + 'px';
+                        if (msg.title && msg.title.length > 0) {
+                            document.title = msg.title;
+                            setGuestText(gid('window-title'), msg.title);
+                            setGuestText(gid('taskbar-title'), msg.title);
+                        }
+                    });
                 } else if (msg.type === "add_control") {
-                    const ctrlContainer = getOrCreateControlsContainer();
-                    // Replays stack a duplicate per id; drop the live one.
-                    const prior = controlById(msg.id);
-                    if (prior) prior.remove();
-                    const added = DialogControl({
-                        id: msg.id, x: msg.x, y: msg.y, cx: msg.cx, cy: msg.cy,
-                        style: msg.style, class: msg.class, text: msg.text || ''
-                    }, 1, 1);
-                    van.add(ctrlContainer, added);
-                    rememberControl(added);
+                    ensureControlsCss().then(() => {
+                        const ctrlContainer = getOrCreateControlsContainer();
+                        // Replays stack a duplicate per id; drop the live one.
+                        const prior = controlById(msg.id);
+                        if (prior) prior.remove();
+                        const added = DialogControl({
+                            id: msg.id, x: msg.x, y: msg.y, cx: msg.cx, cy: msg.cy,
+                            style: msg.style, class: msg.class, text: msg.text || ''
+                        }, 1, 1);
+                        van.add(ctrlContainer, added);
+                        rememberControl(added);
+                    });
                 } else if (msg.type === "update_control_text") {
                     const el = controlById(msg.id);
                     if (el) {

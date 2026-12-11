@@ -1,0 +1,494 @@
+/* Guest-control stylesheet: the Form Controls through ListBox sections
+ * that used to ride the render-blocking win2k.css. Nothing on the first
+ * paint (shell window, taskbar, desktop) uses these selectors; they
+ * style controls the guest creates after connecting, so app.js appends
+ * this sheet on the first custom_dialog / show_controls / add_control
+ * message and waits for it before building them. The base
+ * .win2k-button / .win2k-edit rules stay in win2k.css: message boxes
+ * and common dialogs use them without ever creating a guest control.
+ */
+
+/* ===================================================================
+ * Form Controls (Checkbox, Radio, Select, File)
+ * =================================================================== */
+
+input[type="checkbox"],
+input[type="radio"] {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 13px;
+    height: 13px;
+    margin: 0 4px 0 0;
+    background-color: var(--sys-window);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow), inset -1px -1px 0 var(--sys-light);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    vertical-align: middle;
+    /* WCAG 2.5.8: the visible box stays 13px like the era control, the
+       hit area grows to 24x24 the way the titlebar buttons do. Without
+       it a motor-impaired user must hit a 13px box to toggle (2.5.8). */
+    position: relative;
+    flex: none;
+}
+
+input[type="checkbox"]::before,
+input[type="radio"]::before {
+    content: '';
+    position: absolute;
+    top: -6px;
+    left: -6px;
+    right: -6px;
+    bottom: -6px;
+}
+
+input[type="radio"] {
+    border-radius: 50%;
+}
+
+/* The tick/dot lives on ::after so ::before stays the hit area above in
+   both states; reusing it for the mark would shrink the target back to
+   13px the moment the box is checked. */
+input[type="checkbox"]:checked::after,
+input[type="radio"]:checked::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+}
+
+input[type="checkbox"]:checked::after {
+    width: 7px;
+    height: 7px;
+    background-image: url('data:image/svg+xml;utf8,<svg width="7" height="7" viewBox="0 0 7 7" xmlns="http://www.w3.org/2000/svg"><path d="M2 3 L3 4 L6 1 L7 2 L3 6 L1 4 Z" fill="black"/></svg>');
+    background-position: center;
+    background-repeat: no-repeat;
+}
+
+input[type="radio"]:checked::after {
+    width: 5px;
+    height: 5px;
+    background-color: var(--sys-text);
+    border-radius: 50%;
+}
+
+/* Guest combo boxes reuse the select face; without it the native arrow
+   sat at the 20px classic height and the control fell under the 24px
+   target floor the file dialog selector already meets. */
+select.win2k-combo {
+    min-height: 24px;
+    font-family: inherit;
+    font-size: 11px;
+    background-color: var(--sys-window);
+    color: var(--sys-text);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
+}
+
+input[type="date"].win2k-edit:focus-visible,
+select.win2k-combo:focus-visible {
+    outline: 1px dotted var(--sys-text);
+    outline-offset: -2px;
+}
+
+select.win2k-edit {
+    -webkit-appearance: none;
+    appearance: none;
+    padding-right: 18px;
+    background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="16" height="16" fill="%23D4D0C8"/><rect x="0" y="0" width="15" height="15" fill="none" stroke="%23FFFFFF" stroke-width="1"/><rect x="0" y="0" width="16" height="16" fill="none" stroke="%23404040" stroke-width="1"/><path d="M4 6 L12 6 L8 11 Z" fill="black"/></svg>');
+    background-position: right 1px center;
+    background-repeat: no-repeat;
+}
+
+input[type="file"]::file-selector-button {
+    background-color: var(--sys-face);
+    border: 1px solid;
+    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
+    box-shadow: inset -1px -1px var(--sys-shadow), inset 1px 1px var(--sys-light);
+    padding: 2px 6px;
+    font-family: inherit;
+    font-size: 11px;
+    color: var(--sys-text);
+    margin-right: 6px;
+}
+
+input[type="file"]::file-selector-button:active {
+    border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
+    box-shadow: inset 1px 1px var(--sys-shadow);
+    padding: 3px 5px 1px 7px;
+}
+
+
+/* ===================================================================
+ * Taskbar Context Menu  (right-click on taskbar app button)
+ * =================================================================== */
+
+.taskbar-context-menu {
+    display: none;
+    position: fixed;
+    background-color: var(--sys-menu);
+    border: 1px solid var(--sys-frame);
+    box-shadow: inset 1px 1px 0 var(--sys-hilight),
+                inset -1px -1px 0 var(--sys-shadow),
+                2px 2px 3px var(--sys-drop-shadow);
+    min-width: 160px;
+    z-index: 7000;
+    padding: 2px 0;
+}
+
+.taskbar-context-menu .popup-item {
+    padding: 2px 20px;
+    color: var(--sys-menu-text);
+    white-space: nowrap;
+}
+
+.taskbar-context-menu .popup-item:hover {
+    background-color: var(--sys-sel);
+    color: var(--sys-sel-text);
+}
+
+.taskbar-context-menu .popup-separator {
+    height: 0;
+    border-top: 1px solid var(--sys-shadow);
+    border-bottom: 1px solid var(--sys-hilight);
+    margin: 3px 2px;
+}
+
+.taskbar-context-menu .popup-header {
+    padding: 2px 8px;
+    color: var(--sys-gray-text);
+    font-size: 10px;
+    font-weight: bold;
+}
+
+/* Start menu drops above the taskbar's left edge. It is host chrome
+   opening from the Start button that wears the mark, so it carries
+   the same 4px slab as the button and the status line; the taskbar
+   window's own context menu (guest chrome) has none. */
+#start-menu {
+    left: 3px;
+    bottom: 32px;
+    min-width: 180px;
+    border-left: 4px solid var(--zine-accent);
+}
+
+/* ===================================================================
+ * Disabled States
+ * =================================================================== */
+
+:disabled,
+.win2k-button:disabled,
+.win2k-edit:disabled {
+    color: var(--sys-gray-text);
+    text-shadow: 1px 1px 0 var(--sys-hilight);
+}
+
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled,
+select.win2k-edit:disabled {
+    background-color: var(--sys-face);
+}
+
+/* ===================================================================
+ * Default Button (focused/default push button has extra black outline)
+ * =================================================================== */
+
+.win2k-button.default {
+    outline: 1px solid var(--sys-frame);
+    outline-offset: -1px;
+}
+
+/* ===================================================================
+ * Tab Control  (SysTabControl32)
+ *
+ * Tab strip height ~22px, raised 3D outer border on content pane.
+ * =================================================================== */
+
+.win2k-tab-control {
+    background-color: var(--sys-face);
+    border: 1px solid;
+    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
+    box-shadow: inset -1px -1px var(--sys-shadow), inset 1px 1px var(--sys-light);
+    /* WCAG 2.5.8: the strip must hold a 24px tab. */
+    padding-top: 24px;
+    position: relative;
+}
+
+.tab-header-row {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    min-height: 24px;
+    display: flex;
+    padding-left: 2px;
+}
+
+.win2k-tab {
+    padding: 2px 8px;
+    margin-bottom: -1px;
+    border: 1px solid;
+    border-bottom: none;
+    border-color: var(--sys-hilight) var(--sys-dk-shadow) transparent var(--sys-hilight);
+    background-color: var(--sys-face);
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    /* WCAG 2.5.8: inactive tabs were 20px tall. */
+    min-height: 24px;
+}
+
+.win2k-tab.active {
+    min-height: 24px;
+    padding-bottom: 4px;
+    margin-top: -2px;
+    border-color: var(--sys-hilight) var(--sys-dk-shadow) transparent var(--sys-hilight);
+    background-color: var(--sys-face);
+    z-index: 1;
+}
+
+.tab-content {
+    width: 100%;
+    height: calc(100% - 24px);
+    overflow: hidden;
+}
+
+/* ===================================================================
+ * ListView  (SysListView32)
+ * =================================================================== */
+
+.win2k-listview {
+    background-color: var(--sys-window);
+    color: var(--sys-window-text);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
+    overflow: auto;
+    font-size: 11px;
+}
+
+/* Report rows, filled in from a set_listbox_items message. Same metrics as
+   the icon items above, so a list keeps one row rhythm in both fill paths. */
+.win2k-listview-row,
+.win2k-treeview-row {
+    padding: 1px 4px;
+    font-size: 11px;
+    cursor: default;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.win2k-listview-row:hover,
+.win2k-treeview-row:hover,
+.win2k-listview-row.selected,
+.win2k-treeview-row.selected {
+    background-color: var(--sys-sel);
+    color: var(--sys-sel-text);
+}
+
+/* ===================================================================
+ * TreeView  (SysTreeView32)
+ * =================================================================== */
+
+.win2k-treeview {
+    background-color: var(--sys-window);
+    color: var(--sys-window-text);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
+    overflow: auto;
+    font-size: 11px;
+    padding: 2px;
+}
+
+/* ===================================================================
+ * Header Control  (SysHeader32)
+ * =================================================================== */
+
+.win2k-header {
+    display: flex;
+    background-color: var(--sys-face);
+    border-bottom: 1px solid var(--sys-shadow);
+    font-size: 11px;
+    min-height: 18px;
+}
+
+.win2k-header-item {
+    padding: 2px 6px;
+    border-right: 1px solid var(--sys-shadow);
+    border-bottom: none;
+    background-color: var(--sys-face);
+    border-top: 1px solid var(--sys-hilight);
+    box-shadow: inset 0 1px 0 var(--sys-light);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.win2k-header-item:last-child {
+    border-right: none;
+    flex: 1;
+}
+
+.win2k-header-item:active {
+    border-color: var(--sys-dk-shadow);
+    box-shadow: inset 1px 1px 0 var(--sys-shadow);
+    padding: 3px 5px 1px 7px;
+}
+
+/* ===================================================================
+ * Status Bar  (msctls_statusbar32)
+ * =================================================================== */
+
+.win2k-statusbar {
+    background-color: var(--sys-face);
+    border-top: 1px solid var(--sys-shadow);
+    font-size: 11px;
+    display: flex;
+    align-items: center;
+    padding: 0 4px;
+    height: 20px;
+    min-height: 20px;
+    position: relative;
+}
+
+.win2k-statusbar-pane {
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    padding: 0 4px;
+    height: 16px;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.win2k-statusbar-grip {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 16px;
+    height: 16px;
+    background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><line x1="12" y1="16" x2="16" y2="12" stroke="%23808080" stroke-width="1"/><line x1="13" y1="16" x2="16" y2="13" stroke="%23FFFFFF" stroke-width="1"/><line x1="8" y1="16" x2="16" y2="8" stroke="%23808080" stroke-width="1"/><line x1="9" y1="16" x2="16" y2="9" stroke="%23FFFFFF" stroke-width="1"/><line x1="4" y1="16" x2="16" y2="4" stroke="%23808080" stroke-width="1"/><line x1="5" y1="16" x2="16" y2="5" stroke="%23FFFFFF" stroke-width="1"/></svg>');
+    cursor: se-resize;
+}
+
+/* ===================================================================
+ * Progress Bar  (msctls_progress32)
+ *
+ * Sunken 2px border, blocks fill left-to-right.
+ * =================================================================== */
+
+.win2k-progress {
+    background-color: var(--sys-window);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px var(--sys-dk-shadow);
+    height: 16px;
+    overflow: hidden;
+}
+
+.win2k-progress-fill {
+    height: 100%;
+    width: 0%;
+    background-color: var(--sys-title);
+}
+
+/* ===================================================================
+ * Up-Down / Spin Button  (msctls_updown32)
+ *
+ * Two stacked 3D arrow buttons, typically 15px wide.
+ * =================================================================== */
+
+.win2k-updown {
+    display: flex;
+    flex-direction: column;
+    /* Was 15px (the classic buddy width): under the WCAG 2.5.8 24px
+       minimum for the spinbutton value inside it. */
+    width: 24px;
+    min-width: 24px;
+}
+
+
+/* ===================================================================
+ * Trackbar / Slider  (msctls_trackbar32)
+ * =================================================================== */
+
+.win2k-trackbar {
+    position: relative;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    padding: 0 6px;
+}
+
+/* Guest trackbar: volume slider's track/thumb, so it reads as the era
+   control, not the browser's rounded stock one. */
+.win2k-trackbar input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+    margin: 0;
+    min-height: 24px;
+}
+
+.win2k-trackbar input[type="range"]::-webkit-slider-runnable-track,
+.win2k-trackbar input[type="range"]::-moz-range-track {
+    height: 4px;
+    background-color: var(--sys-face);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow);
+}
+
+.win2k-trackbar input[type="range"]::-webkit-slider-thumb,
+.win2k-trackbar input[type="range"]::-moz-range-thumb {
+    width: 11px;
+    height: 21px;
+    background-color: var(--sys-face);
+    border: 1px solid;
+    border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
+    box-shadow: inset -1px -1px 0 var(--sys-shadow), inset 1px 1px 0 var(--sys-light);
+}
+
+.win2k-trackbar input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    margin-top: -10px;
+}
+
+/* ===================================================================
+ * ListBox  (standalone, distinct from win2k-edit)
+ * =================================================================== */
+
+.win2k-listbox {
+    background-color: var(--sys-window);
+    color: var(--sys-window-text);
+    border: 1px solid;
+    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
+    box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
+    overflow-y: auto;
+    font-size: 11px;
+    padding: 0;
+}
+
+.win2k-listbox-item {
+    padding: 1px 4px;
+    white-space: nowrap;
+}
+
+.win2k-listbox-item:hover {
+    background-color: var(--sys-sel);
+    color: var(--sys-sel-text);
+}
+
+.win2k-listbox-item.selected {
+    background-color: var(--sys-sel);
+    color: var(--sys-sel-text);
+}
+

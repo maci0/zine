@@ -61,6 +61,13 @@ pub const assets = [_]Asset{
     // styled from an immutable cache entry, later opens fetch nothing.
     // Listed before app.js for the same rewrite reason as dialogs.js.
     .{ .path = "dialogs.css", .precompress = true, .digested_url = true },
+    // controls.css is the guest-control rules win2k.css used to carry
+    // render-blocking. Nothing on the first paint uses them; app.js
+    // appends the sheet on the first custom_dialog / show_controls /
+    // add_control message and waits for it before building the controls.
+    // Precompressed and digested like dialogs.css. Listed before app.js
+    // for the same rewrite reason.
+    .{ .path = "controls.css", .precompress = true, .digested_url = true },
     .{ .path = "app.js", .precompress = true, .digested_url = true },
     .{ .path = "win2k.css", .precompress = true, .digested_url = true },
     .{ .path = "van.min.js", .precompress = true, .digested_url = true },

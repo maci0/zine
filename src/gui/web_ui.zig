@@ -2571,21 +2571,26 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 /// is the five assets above; dialogs.js is not among them. The dialog
 /// rules then split the same way: win2k.css falls by their ~1.2 KiB gzip
 /// and dialogs.css carries its own ceiling beside dialogs.js, still out
-/// of the interactive total.
+/// of the interactive total. The guest-control rules split the same way
+/// again: win2k.css falls by their ~1.0 KiB gzip (measured 5445 bytes
+/// against 6492 before the split, node zlib level 9 on the embedded
+/// bytes) and controls.css carries its own ceiling beside them, still
+/// out of the interactive total.
 const budget_document: usize = 3 * 1024;
-const budget_stylesheet: usize = 8 * 1024;
+const budget_stylesheet: usize = 7 * 1024;
 const budget_script: usize = 20 * 1024;
 const budget_dialogs: usize = 9 * 1024;
 const budget_dialogs_css: usize = 2 * 1024;
+const budget_controls_css: usize = 2 * 1024;
 const budget_van: usize = 2 * 1024;
 /// watchdog.js precompressed like the other scripts (comments stripped at
 /// embed time); the limit leaves headroom over its measured gzip size like
 /// the others.
 const budget_watchdog: usize = 1 * 1024;
 /// Ceiling on what a first visit transfers before the UI is interactive:
-/// document, stylesheet, app.js, van and watchdog. dialogs.js and
-/// dialogs.css transfer only when the guest first opens a common dialog,
-/// so they are ceilinged separately and not counted here.
+/// document, stylesheet, app.js, van and watchdog. dialogs.js,
+/// dialogs.css and controls.css transfer only on first dialog or guest
+/// control use, so they are ceilinged separately and not counted here.
 const budget_total: usize = 32 * 1024;
 
 test "static assets negotiate gzip without changing decoded content" {
@@ -2596,6 +2601,7 @@ test "static assets negotiate gzip without changing decoded content" {
         .{ @field(built, "app.js"), "application/javascript" },
         .{ @field(built, "dialogs.js"), "application/javascript" },
         .{ @field(built, "dialogs.css"), "text/css" },
+        .{ @field(built, "controls.css"), "text/css" },
         .{ @field(built, "win2k.css"), "text/css" },
         .{ built.index_html, "text/html" },
         .{ @field(built, "van.min.js"), "application/javascript" },
@@ -2663,6 +2669,9 @@ test "precompressed assets stay inside their transfer budget" {
         // it carries its own ceiling and stays out of the total below.
         .{ .name = "dialogs.js", .bytes = assets.@"dialogs.js_gzip", .limit = budget_dialogs, .deferred = true },
         .{ .name = "dialogs.css", .bytes = assets.@"dialogs.css_gzip", .limit = budget_dialogs_css, .deferred = true },
+        // controls.css loads on the first guest control, not before
+        // interactive, so it carries its own ceiling outside the total.
+        .{ .name = "controls.css", .bytes = assets.@"controls.css_gzip", .limit = budget_controls_css, .deferred = true },
         .{ .name = "van.min.js", .bytes = assets.@"van.min.js_gzip", .limit = budget_van, .deferred = false },
         // watchdog.js transferred as gzip like the other scripts; it still
         // counts toward the total every first visit transfers before the
@@ -2697,6 +2706,27 @@ test "the document does not preload the deferred dialog stylesheet" {
     const url = try std.testing.allocator.print("/dialogs-{s}.css", .{std.fmt.bytesToHex(digest, .lower)});
     defer std.testing.allocator.free(url);
     try std.testing.expect(std.mem.find(u8, doc, url) == null);
+}
+
+// Same contract for the guest-control stylesheet: win2k.css is
+// render-blocking, so controls.css must not be preloaded or linked from
+// the document either; app.js appends it on the first guest control.
+// And the deferred sheet must actually carry the guest-control rules
+// (a marker rule from the block that moved) while the critical sheet
+// no longer does, so the split cannot silently invert.
+test "the document does not preload the deferred controls stylesheet" {
+    const assets = @import("web_assets");
+    const doc = assets.index_html;
+    try std.testing.expect(std.mem.find(u8, doc, "controls.css") == null);
+    const digest = @field(assets, "controls.css_digest");
+    const url = try std.testing.allocator.print("/controls-{s}.css", .{std.fmt.bytesToHex(digest, .lower)});
+    defer std.testing.allocator.free(url);
+    try std.testing.expect(std.mem.find(u8, doc, url) == null);
+    try std.testing.expect(std.mem.find(u8, @field(assets, "controls.css"), ".win2k-listbox-item.selected") != null);
+    // The marker's layout rule (sunken box) must not ride the critical
+    // sheet; its forced-colors counterpart there is inert until a guest
+    // control exists, by when controls.css has loaded.
+    try std.testing.expect(std.mem.find(u8, @field(assets, "win2k.css"), ".win2k-listbox{") == null);
 }
 
 test "static asset encoding negotiation preserves identity and edited files" {
