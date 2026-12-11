@@ -1406,8 +1406,7 @@ var defer_wp_counter: usize = 0xDEFE0001;
 
 fn stub_BeginDeferWindowPos(nNumWindows: i32) callconv(w32cc.WINAPI) usize {
     _ = nNumWindows;
-    const handle = defer_wp_counter;
-    defer_wp_counter +%= 1;
+    const handle = @atomicRmw(usize, &defer_wp_counter, .Add, 1, .monotonic);
     if (trace.enable_tracing) trace.print("USER32: BeginDeferWindowPos -> 0x{x}\n", .{handle});
     return handle;
 }

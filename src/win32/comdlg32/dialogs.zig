@@ -781,16 +781,30 @@ fn commonFindText(lpfr_ptr: usize, is_replace: bool) usize {
 
     find_pfr = lpfr_ptr;
     find_owner = owner;
-    if (find_msg == 0) {
+    if (@atomicLoad(u32, &find_msg, .monotonic) == 0) {
         const class = @import("../user32/class.zig");
-        find_msg = class.RegisterWindowMessageA(@intFromPtr("commdlg_FindReplace"));
+        const id = class.RegisterWindowMessageA(@intFromPtr("commdlg_FindReplace"));
+        // Same name maps to same id under reg_msg_mutex, so a racing
+        // store writes the identical value; store only if still unset.
+        _ = @cmpxchgStrong(u32, &find_msg, 0, id, .monotonic, .monotonic);
     }
-    find_hwnd += 1;
-    if (find_hwnd == 0) find_hwnd = 1;
+    // Atomic: two guest threads opening find dialogs at once took the
+    // same hwnd from the plain read-modify-write.
+    var hwnd = @atomicRmw(usize, &find_hwnd, .Add, 1, .monotonic);
+    if (hwnd == 0) {
+        // First call wraps 0 -> skip it (0 is not a valid hwnd), CAS so a
+        // racing second call that also reads 0 does not double-skip.
+        if (@cmpxchgStrong(usize, &find_hwnd, 0, 1, .monotonic, .monotonic) == null) {
+            hwnd = 1;
+        } else {
+            hwnd = @atomicLoad(usize, &find_hwnd, .monotonic);
+        }
+        if (hwnd == 0) hwnd = @atomicRmw(usize, &find_hwnd, .Add, 1, .monotonic);
+    }
     renderer.on_find_action = &findWriteBackAndNotify;
     renderer.openFindDialog(find_buf[0..find_len], repl_buf[0..repl_len], is_replace);
-    if (trace.enable_tracing) trace.print("COMDLG32: {s} -> hwnd={x} owner={x}\n", .{ if (is_replace) "ReplaceTextA" else "FindTextA", find_hwnd, owner });
-    return find_hwnd;
+    if (trace.enable_tracing) trace.print("COMDLG32: {s} -> hwnd={x} owner={x}\n", .{ if (is_replace) "ReplaceTextA" else "FindTextA", hwnd, owner });
+    return hwnd;
 }
 
 /// Creates a modeless Find dialog (FindTextA).

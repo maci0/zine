@@ -152,11 +152,19 @@ pub fn makepath(out: [*]u8, drv: ?[*:0]const u8, dir: ?[*:0]const u8, fname: ?[*
 /// repeated calls cost a fixed footprint instead of a fresh block per call
 /// on the free-less guest heap. Same bound as the inet_ntoa/asctime statics.
 var fullpath_buf: ?[*]u8 = null;
+/// Guards the lazy allocs and fills of fullpath_buf/getcwd_buf: two guest
+/// threads racing the first calls both allocated (one block leaked on the
+/// free-less guest heap, the smaller winning call could then overflow the
+/// winner's block), and interleaved fills handed each caller a torn path.
+/// Caller reads after unlock keep the C static-buffer aliasing contract.
+var path_static_mutex: runtime.Mutex = .{};
 var fullpath_buf_len: usize = 0;
 var getcwd_buf: ?[*]u8 = null;
 
 /// Implementation status: Partially implemented
 pub fn fullpath(abs_buf: usize, rel: usize, max: usize) callconv(.c) usize {
+    path_static_mutex.lock();
+    defer path_static_mutex.unlock();
     if (rel == 0) return 0;
     const s = trace.c_span(rel);
     var dp = abs_buf;
@@ -246,6 +254,8 @@ pub fn searchenv(filename_ptr: usize, varname_ptr: usize, result_ptr: usize) cal
 
 /// Implementation status: Partially implemented
 pub fn getcwd(buffer_ptr: usize, maxlen: i32) callconv(.c) ?*anyopaque {
+    path_static_mutex.lock();
+    defer path_static_mutex.unlock();
     const host_io = @import("../host_io.zig");
     var cwd_buf: [1024]u8 = undefined;
     const cwd_len = host_io.getCwd(&cwd_buf); // raw syscall on Linux (TLS-safe)

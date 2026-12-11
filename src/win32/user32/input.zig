@@ -40,17 +40,17 @@ pub fn GetCursorPos(lpPoint: usize) callconv(w32cc.WINAPI) i32 {
 var capture_hwnd: usize = 0;
 
 pub fn GetCapture() callconv(w32cc.WINAPI) usize {
-    return capture_hwnd;
+    return @atomicLoad(usize, &capture_hwnd, .monotonic);
 }
 
 pub fn SetCapture(hWnd: usize) callconv(w32cc.WINAPI) usize {
-    const prev = capture_hwnd;
-    capture_hwnd = hWnd;
-    return prev;
+    // xchg: prev-read and store must be one op or two racing SetCapture
+    // calls return the same previous hwnd and lose a capture change.
+    return @atomicRmw(usize, &capture_hwnd, .Xchg, hWnd, .monotonic);
 }
 
 pub fn ReleaseCapture() callconv(w32cc.WINAPI) i32 {
-    capture_hwnd = 0;
+    @atomicStore(usize, &capture_hwnd, 0, .monotonic);
     return 1;
 }
 

@@ -26,8 +26,7 @@ pub fn ImageList_Create(cx: i32, cy: i32, flags: u32, cInitial: i32, cGrow: i32)
     _ = flags;
     _ = cInitial;
     _ = cGrow;
-    const h = next_imagelist_handle;
-    next_imagelist_handle +%= 1;
+    const h = @atomicRmw(usize, &next_imagelist_handle, .Add, 1, .monotonic);
     if (trace.enable_tracing) trace.print("COMCTL32: ImageList_Create -> 0x{x}\n", .{h});
     return h;
 }
@@ -117,8 +116,7 @@ var next_comctl_hwnd: usize = 0x00002000;
 pub fn CreateStatusWindowA(style: u32, lpszText: usize, hwndParent: usize, wID: u32) callconv(w32cc.WINAPI) usize {
     _ = hwndParent;
     _ = wID;
-    const hwnd = next_comctl_hwnd;
-    next_comctl_hwnd += 1;
+    const hwnd = @atomicRmw(usize, &next_comctl_hwnd, .Add, 1, .monotonic);
     if (trace.enable_tracing) trace.print("COMCTL32: CreateStatusWindowA -> {x}\n", .{hwnd});
 
     // Send status bar text to renderer

@@ -59,8 +59,64 @@ pub var msvcrt_commode: u16 = 0;
 pub var msvcrt_pgmptr: ?*anyopaque = null;
 /// MSVCRT _adjust_fdiv (Pentium FDIV bug workaround) global.
 pub var msvcrt_adjust_fdiv: i32 = 0;
-/// MSVCRT _errno global.
+/// MSVCRT _errno global. Per guest thread, like kernel32 last-error
+/// (error.zig): errno is defined per-thread in MSVCRT, so one process-wide
+/// slot let thread A's failure overwrite thread B's before B read it via
+/// errno()/_doserrno — silently wrong error propagation under load.
+/// `msvcrt_errno_val` stays as the overflow slot (writes from threads past
+/// the table drop there, never into another thread's slot); all host-side
+/// access goes through getErrno/setErrno/errnoSlot below the mutex — the
+/// mutex only guards slot assignment, values are plain i32 per slot.
 pub var msvcrt_errno_val: i32 = 0;
+const MAX_ERRNO_THREADS = @import("thread_limits.zig").MAX_GUEST_THREADS + 1;
+var errno_mutex = @import("../runtime.zig").Mutex{};
+const ErrnoEntry = struct { thread_id: u64, value: i32 };
+var errno_threads: [MAX_ERRNO_THREADS]ErrnoEntry = @splat(.{ .thread_id = 0, .value = 0 });
+
+fn errnoSlotLocked() *i32 {
+    const tid = std.Thread.getCurrentId();
+    for (&errno_threads) |*e| {
+        if (e.thread_id == tid) return &e.value;
+    }
+    for (&errno_threads) |*e| {
+        if (e.thread_id == 0) {
+            e.thread_id = tid;
+            return &e.value;
+        }
+    }
+    return &msvcrt_errno_val;
+}
+
+/// Caller must hold errno_mutex OR be the slot's owning thread afterwards;
+/// slot assignment needs the lock, plain value access by the owner does not.
+pub fn errnoSlot() *i32 {
+    errno_mutex.lock();
+    defer errno_mutex.unlock();
+    return errnoSlotLocked();
+}
+pub fn getErrno() i32 {
+    errno_mutex.lock();
+    defer errno_mutex.unlock();
+    return errnoSlotLocked().*;
+}
+pub fn setErrno(v: i32) void {
+    errno_mutex.lock();
+    defer errno_mutex.unlock();
+    errnoSlotLocked().* = v;
+}
+/// Clears the calling thread's entry so a recycled host thread id starts
+/// at zero. Called from the guest thread exit path (process.zig).
+pub fn releaseErrnoForCurrentThread() void {
+    const tid = std.Thread.getCurrentId();
+    errno_mutex.lock();
+    defer errno_mutex.unlock();
+    for (&errno_threads) |*e| {
+        if (e.thread_id == tid) {
+            e.* = .{ .thread_id = 0, .value = 0 };
+            return;
+        }
+    }
+}
 /// MSVCRT __mb_cur_max (max bytes in multi-byte character) global.
 pub var msvcrt_mb_cur_max: i32 = 1;
 

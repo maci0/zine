@@ -169,7 +169,7 @@ fn allocResource() ?*D3D8Resource {
     const memory = @import("shared.zig").raw_alloc(@sizeOf(D3D8Resource)) orelse return null;
     const resource: *D3D8Resource = @ptrCast(@alignCast(memory));
     resource.* = .{ .lpVtbl = &resource_vtbl, .width = renderer.global_width, .height = renderer.global_height };
-    next_resource += 1;
+    _ = @atomicRmw(usize, &next_resource, .Add, 1, .monotonic);
     return resource;
 }
 
@@ -756,14 +756,14 @@ fn device_CreateVertexShader(this: *IDirect3DDevice8, pDeclaration: usize, pFunc
     _ = pDeclaration;
     _ = pFunction;
     _ = Usage;
-    pHandle.* = 0xBEEF0100 +% @as(u32, @truncate(next_resource));
+    pHandle.* = 0xBEEF0100 +% @as(u32, @truncate(@atomicLoad(usize, &next_resource, .monotonic)));
     return 0;
 }
 
 fn device_CreatePixelShader(this: *IDirect3DDevice8, pFunction: usize, pHandle: *u32) callconv(w32cc.WINAPI) i32 {
     _ = this;
     _ = pFunction;
-    pHandle.* = 0xBEEF0200 +% @as(u32, @truncate(next_resource));
+    pHandle.* = 0xBEEF0200 +% @as(u32, @truncate(@atomicLoad(usize, &next_resource, .monotonic)));
     return 0;
 }
 

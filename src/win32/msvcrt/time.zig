@@ -21,6 +21,14 @@ const Tm = extern struct {
 };
 var localtime_result: Tm = .{};
 
+/// Guards the documented static-buffer results below (localtime/ctime/
+/// asctime/localtime64) and their guest-buf lazy allocs: two guest threads
+/// formatting at once interleaved the fills, so a caller read a torn
+/// date/time mix of both. The guest still reads the returned static buffer
+/// after unlock — that aliasing is the C contract (same as MSVCRT on
+/// Windows) — but the fill itself is now atomic w.r.t. other fills.
+var time_static_mutex: runtime.Mutex = .{};
+
 /// Broken-down conversion for a signed time_t. EpochSeconds takes an
 /// unsigned count, so split with floor division and feed the civil helpers:
 /// -1s is 1969-12-31 23:59:59, not the epoch. The instant is clamped to the
@@ -66,6 +74,8 @@ pub fn time(time_out: ?*i32) callconv(.c) i32 {
 
 /// Convert time_t to struct tm as local time.
 pub fn localtime(time_in: *const i32) callconv(.c) *Tm {
+    time_static_mutex.lock();
+    defer time_static_mutex.unlock();
     // Signed broken-down conversion: -1 is 1969-12-31 23:59:59, the same
     // instant mktime of that tm returns, so the pair round-trips pre-epoch.
     fillTmSigned(&localtime_result, time_in.*);
@@ -105,6 +115,8 @@ const mon_names = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul"
 /// Convert time_t to a string. Returns a static buffer: "Day Mon DD HH:MM:SS YYYY\n\0"
 /// Implementation status: Partially implemented
 pub fn ctime(time_in: ?*const i32) callconv(.c) [*]const u8 {
+    time_static_mutex.lock();
+    defer time_static_mutex.unlock();
     var tm: Tm = .{};
     if (time_in) |p| {
         fillTmSigned(&tm, p.*);
@@ -247,12 +259,16 @@ pub fn mktime64(tm: *Tm) callconv(.c) i64 {
 }
 
 var clock_start: ?i64 = null;
+// Guarded by time_static_mutex: two threads racing the first clock() took
+// different starts from the check-then-set otherwise.
 
 /// Get elapsed processor time.
 /// Implementation status: Partially implemented
 pub fn clock() callconv(.c) i32 {
     // CLOCKS_PER_SEC is 1000 on MSVC. Measures elapsed time, so it must use
     // the monotonic clock: a wall-clock step would corrupt the delta.
+    time_static_mutex.lock();
+    defer time_static_mutex.unlock();
     const now = runtime.monoMilliTimestamp();
     if (clock_start == null) clock_start = now;
     const elapsed = now - clock_start.?;
@@ -273,6 +289,8 @@ var asctime_guest_buf: ?[*]u8 = null;
 /// field values are folded into range instead of indexing out of bounds.
 /// Implementation status: Partially implemented
 pub fn asctime(tm_ptr: usize) callconv(.c) [*]const u8 {
+    time_static_mutex.lock();
+    defer time_static_mutex.unlock();
     var tm: Tm = .{ .tm_mday = 1, .tm_year = 70, .tm_wday = 4 }; // Unix epoch
     if (tm_ptr >= 0x10000) {
         const src: *align(1) const Tm = @ptrFromInt(trace.addr(tm_ptr));
@@ -335,6 +353,8 @@ var tm64_guest_buf: ?*[64]u8 = null;
 /// the struct sees zeroes rather than unrelated memory.
 /// Implementation status: Partially implemented
 pub fn localtime64(t: usize) callconv(.c) *[64]u8 {
+    time_static_mutex.lock();
+    defer time_static_mutex.unlock();
     // A null time pointer yields the epoch, matching the 32-bit localtime.
     // The 64-bit time_t keeps dates past the 2038 32-bit limit and before
     // 1970, so the value is read as i64 and broken down signed.
