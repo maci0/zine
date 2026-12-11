@@ -67,8 +67,7 @@ pub fn GetFileAttributesA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) u32 {
     const posix_fs = @import("../posix_fs.zig");
     // fsStat is now private, use stat which handles everything
     if (posix_fs.stat(@as([*:0]const u8, @ptrCast(@constCast(filename.ptr))))) |stat_buf| {
-        if (stat_buf.kind == .directory) return w32.FILE_ATTRIBUTE_DIRECTORY;
-        return w32.FILE_ATTRIBUTE_NORMAL;
+        return fileAttributesForKind(stat_buf.kind);
     }
 
     return w32.INVALID_FILE_ATTRIBUTES;
@@ -106,6 +105,29 @@ pub fn GetFileType(hFile: usize) callconv(w32cc.WINAPI) u32 {
     return w32.FILE_TYPE_DISK;
 }
 
+/// File attributes for one host entry, in the Win32 model: a directory
+/// is DIRECTORY (and not NORMAL), a symlink is REPARSE_POINT, anything
+/// else regular is NORMAL. Callers pass the kind as reported by the host
+/// stat they already made: stat follows links, so a sym_link kind only
+/// reaches here when the host stat did not follow (statx with
+/// SYMLINK_NOFOLLOW, or a dirent type) — the mapping is then exact for
+/// the kind it is given, and a followed link reports its target's kind,
+/// which is what Win32 does for a handle opened through the link.
+pub fn fileAttributesForKind(kind: std.Io.File.Kind) u32 {
+    return switch (kind) {
+        .directory => w32.FILE_ATTRIBUTE_DIRECTORY,
+        .sym_link => w32.FILE_ATTRIBUTE_REPARSE_POINT,
+        else => w32.FILE_ATTRIBUTE_NORMAL,
+    };
+}
+
+test "fileAttributesForKind maps directory, symlink and regular kinds" {
+    try std.testing.expectEqual(@as(u32, 0x10), fileAttributesForKind(.directory)); // DIRECTORY
+    try std.testing.expectEqual(@as(u32, 0x400), fileAttributesForKind(.sym_link)); // REPARSE_POINT
+    try std.testing.expectEqual(@as(u32, 0x80), fileAttributesForKind(.file)); // NORMAL
+    try std.testing.expectEqual(@as(u32, 0x80), fileAttributesForKind(.unknown));
+}
+
 /// Unix nanoseconds to FILETIME ticks, clamped to the representable span
 /// (1601-01-01 through the last valid FILETIME). Shared by every stub that
 /// surfaces a host file stamp so an out-of-range stamp saturates instead of
@@ -141,7 +163,7 @@ pub fn GetFileInformationByHandle(hFile: usize, file_info: *w32.BY_HANDLE_FILE_I
         const file = host_io.fileFromFd(fd);
         if (host_io.statFile(file)) |stat| {
             file_info.* = .{};
-            file_info.dwFileAttributes = w32.FILE_ATTRIBUTE_NORMAL;
+            file_info.dwFileAttributes = fileAttributesForKind(stat.kind);
             file_info.nFileSizeHigh = @intCast(stat.size >> 32);
             file_info.nFileSizeLow = @intCast(stat.size & 0xFFFFFFFF);
             file_info.nNumberOfLinks = 1;
@@ -796,8 +818,24 @@ pub fn GetStdHandle(nStdHandle: u32) callconv(w32cc.WINAPI) usize {
         STD_INPUT_HANDLE => 0,
         STD_OUTPUT_HANDLE => 1,
         STD_ERROR_HANDLE => 2,
-        else => 0,
+        else => blk: {
+            // An unknown selector has no device; aliasing it to stdin (0)
+            // would let the guest read/write a stream it never asked for.
+            // Windows returns INVALID_HANDLE_VALUE with
+            // ERROR_INVALID_PARAMETER.
+            kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+            break :blk w32.INVALID_HANDLE_VALUE;
+        },
     };
+}
+
+test "GetStdHandle maps the three standard selectors and rejects others" {
+    try std.testing.expectEqual(@as(usize, 0), GetStdHandle(@bitCast(@as(i32, -10))));
+    try std.testing.expectEqual(@as(usize, 1), GetStdHandle(@bitCast(@as(i32, -11))));
+    try std.testing.expectEqual(@as(usize, 2), GetStdHandle(@bitCast(@as(i32, -12))));
+    try std.testing.expectEqual(w32.INVALID_HANDLE_VALUE, GetStdHandle(0));
+    try std.testing.expectEqual(@as(u32, ERROR_INVALID_PARAMETER), kernel32_error.GetLastError());
+    try std.testing.expectEqual(w32.INVALID_HANDLE_VALUE, GetStdHandle(999));
 }
 
 /// Retrieves the path of the directory designated for temporary files.
@@ -1734,7 +1772,7 @@ pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.W
         const find_data = lpFindFileData_ptr;
         find_data.* = .{};
 
-        find_data.dwFileAttributes = if (st.kind == .directory) w32.FILE_ATTRIBUTE_DIRECTORY else w32.FILE_ATTRIBUTE_NORMAL;
+        find_data.dwFileAttributes = fileAttributesForKind(st.kind);
         find_data.nFileSizeLow = @intCast(st.size & 0xFFFFFFFF);
         find_data.nFileSizeHigh = @intCast(st.size >> 32);
         stampFindData(find_data, st);
