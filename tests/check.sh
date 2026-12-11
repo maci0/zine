@@ -883,7 +883,8 @@ check_tests() {
 # the -Dhost/-Dfltk headers it also builds those inventories and requires
 # the system component to carry the exact version the header declares, the
 # same rule build.zig enforces at configure; a host without them skips only
-# that branch, never the default inventory.
+# that branch, never the default inventory. Each skipped branch says so by
+# name below, so a host missing both headers cannot read as a full pass.
 check_sbom() {
     local status=0
     zig build sbom --summary all || status=1
@@ -1000,6 +1001,8 @@ if installed:
         for prop in comp.get("properties", []):
             if prop.get("name") == "zine:licenseFile" and prop.get("value") not in installed:
                 fail("licenseFile %r for %s was not installed" % (prop.get("value"), comp.get("name")))
+else:
+    print("check_sbom: no license files under zig-out/share/licenses, so licenseFile installs were not checked")
 
 if errors:
     for e in errors:
@@ -1030,6 +1033,8 @@ if not comp.get("licenses"):
     print("check_sbom: wasmer component carries no license", file=sys.stderr); sys.exit(1)
 print("check_sbom: -Dhost wasmer entry names %s" % expected)
 PYEOF
+    else
+        printf 'check_sbom: skipped: /usr/include/wasmer.h not present, so the -Dhost wasmer entry was not checked\n'
     fi
     local fltk_header=""
     if [[ -f /usr/include/fltk1.3/FL/Enumerations.H ]]; then
@@ -1058,6 +1063,8 @@ if comp.get("version") != expected or "@" + expected not in comp.get("bom-ref", 
     print("check_sbom: fltk version %r is not the header triple %r" % (comp.get("version"), expected), file=sys.stderr); sys.exit(1)
 print("check_sbom: -Dfltk fltk entry names %s" % expected)
 PYEOF
+    else
+        printf 'check_sbom: skipped: no FLTK Enumerations.H under /usr/include, so the -Dfltk entry was not checked\n'
     fi
     ((status == 0)) || return 1
 }
