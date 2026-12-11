@@ -278,3 +278,60 @@ test "mat4x4Multiply: bit-identical in tiny and huge exponent bands" {
         }
     }
 }
+test "dotSequential: bit-identical to scalar reference on random, edge and band inputs (expanded)" {
+    // dotSequential is the shipped x86/pentium dot: mat4x4Multiply
+    // there calls it directly, so its bit-exactness on that target is
+    // this function's, not @reduce's. The host test binary never takes
+    // the x86 branch, so on host builds dotSequential was reachable by
+    // no test at all. Pin it against the same sequential scalar
+    // reference the vector form is pinned against.
+    var prng = std.Random.DefaultPrng.init(0xD07);
+    const rnd = prng.random();
+    for (0..2000) |_| {
+        var a: [4]f32 = undefined;
+        var b: [4]f32 = undefined;
+        for (&a) |*x| x.* = randomF32(rnd);
+        for (&b) |*x| x.* = randomF32(rnd);
+        try expectBitsEqual(dotScalar(a, b), dotSequential(a, b));
+    }
+    const Band = struct { base: u32, span: u32, seed: u64 };
+    for ([_]Band{
+        .{ .base = 20, .span = 40, .seed = 0xD071 },
+        .{ .base = 180, .span = 70, .seed = 0xD072 },
+    }) |band| {
+        var band_prng = std.Random.DefaultPrng.init(band.seed);
+        const band_rnd = band_prng.random();
+        for (0..2000) |_| {
+            var a: [4]f32 = undefined;
+            var b: [4]f32 = undefined;
+            for (&a) |*x| x.* = test_helpers.randomF32Band(band_rnd, band.base, band.span);
+            for (&b) |*x| x.* = test_helpers.randomF32Band(band_rnd, band.base, band.span);
+            try expectBitsEqual(dotScalar(a, b), dotSequential(a, b));
+        }
+    }
+    const edge_a: [4]f32 = .{ 0, -0.0, 1, -1 };
+    const edge_b: [4]f32 = .{ std.math.inf(f32), -std.math.inf(f32), std.math.nan(f32), @bitCast(@as(u32, 1)) };
+    try expectBitsEqual(dotScalar(edge_a, edge_b), dotSequential(edge_a, edge_b));
+    {
+        const a: [4]f32 = .{ -0.0, -0.0, -0.0, -0.0 };
+        const b: [4]f32 = .{ 1, 1, 1, 1 };
+        try expectBitsEqual(dotScalar(a, b), dotSequential(a, b));
+        try testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(dotSequential(a, b))));
+    }
+    {
+        const a: [4]f32 = .{ 1e20, 1, 1e20, 1 };
+        const b: [4]f32 = .{ 1, 1, -1, 1 };
+        try expectBitsEqual(@as(f32, 1), dotSequential(a, b));
+    }
+    const e: f32 = 0x1p-12;
+    const op: f32 = 1 + e;
+    const neg: f32 = -(1 + 2 * e);
+    for ([_][2][4]f32{
+        .{ .{ neg, op, 0, 0 }, .{ 1, op, 0, 0 } },
+        .{ .{ neg, 0, op, 0 }, .{ 1, 0, op, 0 } },
+        .{ .{ 0, 0, neg, op }, .{ 0, 0, 1, op } },
+    }) |pair| {
+        try expectBitsEqual(dotScalar(pair[0], pair[1]), dotSequential(pair[0], pair[1]));
+        try expectBitsEqual(@as(f32, 0), dotSequential(pair[0], pair[1]));
+    }
+}
