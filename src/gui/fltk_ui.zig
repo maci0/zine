@@ -349,7 +349,7 @@ fn processDialogJson(json: []const u8) void {
     var title_buf: [256]u8 = @as([256]u8, @splat(0));
     var cx: i32 = 200;
     var cy: i32 = 120;
-    var items: [64]struct { id: i32, x: i32, y: i32, cx: i32, cy: i32, class: [32]u8, text: [256]u8 } = undefined;
+    var items: [64]struct { id: i32, x: i32, y: i32, cx: i32, cy: i32, style: u32, class: [32]u8, text: [256]u8 } = undefined;
     var item_count: usize = 0;
 
     const parsed = std.json.parseFromSlice(std.json.Value, g_allocator, json, .{}) catch |e| {
@@ -377,7 +377,7 @@ fn processDialogJson(json: []const u8) void {
             for (arr.array.items) |it| {
                 if (item_count >= items.len or it != .object) continue;
                 const itm = &items[item_count];
-                itm.* = .{ .id = 0, .x = 0, .y = 0, .cx = 10, .cy = 10, .class = undefined, .text = undefined };
+                itm.* = .{ .id = 0, .x = 0, .y = 0, .cx = 10, .cy = 10, .style = 0, .class = undefined, .text = undefined };
                 if (it.object.get("id")) |v| {
                     if (v == .integer) itm.id = @intCast(v.integer);
                 }
@@ -389,6 +389,9 @@ fn processDialogJson(json: []const u8) void {
                 }
                 if (it.object.get("cx")) |v| {
                     if (v == .integer) itm.cx = @intCast(v.integer);
+                }
+                if (it.object.get("style")) |v| {
+                    if (v == .integer and v.integer >= 0) itm.style = @intCast(v.integer);
                 }
                 if (it.object.get("cy")) |v| {
                     if (v == .integer) itm.cy = @intCast(v.integer);
@@ -414,7 +417,7 @@ fn processDialogJson(json: []const u8) void {
         var text_buf: [512]u8 = undefined;
         _ = text_utils.copyCString(&cls_buf, std.mem.span(@as([*:0]const u8, @ptrCast(&itm.class))));
         _ = text_utils.copyCString(&text_buf, std.mem.span(@as([*:0]const u8, @ptrCast(&itm.text))));
-        c.fltk_add_dialog_item(&cls_buf, itm.id, itm.x, itm.y, itm.cx, itm.cy, &text_buf);
+        c.fltk_add_dialog_item(&cls_buf, itm.id, itm.x, itm.y, itm.cx, itm.cy, &text_buf, itm.style);
     }
     c.fltk_finish_dialog();
 }

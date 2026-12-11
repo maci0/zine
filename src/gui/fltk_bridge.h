@@ -33,7 +33,7 @@ int fltk_message_box(const char* title, const char* text, const char* b0, const 
 /* Modal dialog: create window, add items, then finish+show */
 void fltk_show_dialog(const char* title, int cx, int cy);
 void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
-                          const char* text);
+                          const char* text, unsigned style);
 void fltk_finish_dialog(void);
 void fltk_close_dialog(void);
 

@@ -693,10 +693,13 @@ void fltk_set_event_callback(fltk_event_cb cb) {
 #include <FL/Fl_PNG_Image.H>
 #include <cstdint>
 
-/* Control registry: Win32 control id -> FLTK widget */
+/* Control registry: Win32 control id -> FLTK widget. The class is kept so
+   a text update routes by kind: a value control's text is its value, not
+   its name (WCAG 4.1.2) — see fltk_update_control_text. */
 struct CtrlEntry {
     int id;
     Fl_Widget* widget;
+    char cls[40];
 };
 static CtrlEntry g_ctrls[128];
 static int g_ctrl_count = 0;
@@ -708,10 +711,22 @@ static Fl_Widget* find_ctrl(int id) {
     return nullptr;
 }
 
-static void register_ctrl(int id, Fl_Widget* w) {
+static CtrlEntry* find_ctrl_entry(int id) {
+    for (int i = 0; i < g_ctrl_count; i++) {
+        if (g_ctrls[i].id == id) return &g_ctrls[i];
+    }
+    return nullptr;
+}
+
+static void register_ctrl(int id, Fl_Widget* w, const char* cls = nullptr) {
     if (g_ctrl_count < 128) {
         g_ctrls[g_ctrl_count].id = id;
         g_ctrls[g_ctrl_count].widget = w;
+        g_ctrls[g_ctrl_count].cls[0] = 0;
+        if (cls) {
+            strncpy(g_ctrls[g_ctrl_count].cls, cls, sizeof(g_ctrls[g_ctrl_count].cls) - 1);
+            g_ctrls[g_ctrl_count].cls[sizeof(g_ctrls[g_ctrl_count].cls) - 1] = 0;
+        }
         g_ctrl_count++;
     }
 }
@@ -869,7 +884,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         wid = bx;
     }
 
-    register_ctrl(id, wid);
+    register_ctrl(id, wid, cls);
 
     /* Status bar: pin to the bottom on window resize */
     if (cls && strstr(cls, "msctls_statusbar32")) {
@@ -956,11 +971,41 @@ void fltk_statusbar_set_text(int part, const char* text) {
 }
 
 void fltk_update_control_text(int id, const char* text) {
-    Fl_Widget* w = find_ctrl(id);
-    if (!w) return;
+    CtrlEntry* e = find_ctrl_entry(id);
+    if (!e || !e->widget) return;
+    Fl_Widget* w = e->widget;
     char label[512];
     strip_accel(label, text ? text : "", sizeof(label));
-    w->copy_label(label[0] ? label : nullptr);
+    /* Route by kind, as the web path does (app.js update_control_text):
+       for a value control the guest text is its current value, not its
+       name, so it must never overwrite the tooltip name a screen reader
+       speaks (WCAG 4.1.2) — a progress/slider/spinner/date update here
+       used to rename the control to "40" or "2000-01-01". The FLTK types
+       are the check; the class only breaks the Fl_Box tie between the
+       status bar (label is the message) and the date pick (label is the
+       value). */
+    if (dynamic_cast<Fl_Progress*>(w) || dynamic_cast<Fl_Slider*>(w) ||
+        dynamic_cast<Fl_Spinner*>(w) || dynamic_cast<Fl_Hold_Browser*>(w) ||
+        dynamic_cast<Fl_Tabs*>(w)) {
+        if (label[0]) w->tooltip(label);
+        return;
+    }
+    if (Fl_Input* in = dynamic_cast<Fl_Input*>(w)) {
+        in->value(label);
+        return;
+    }
+    if (e->cls[0] && strstr(e->cls, "SysDateTimePick32")) return;
+    if (Fl_Choice* ch = dynamic_cast<Fl_Choice*>(w)) {
+        /* A combo's text is the chosen entry: keep the name it was
+           created with and show the entry as text, not as the name. */
+        ch->copy_label(ch->label() ? ch->label() : label);
+        return;
+    }
+    /* Button/Static/status bar: the text is the visible caption. An empty
+       update keeps the caption the guest drew at creation: copy_label(null)
+       blanked the button, and a button with no name is invisible to AT
+       (WCAG 4.1.2). The web path's setGuestText keeps it the same way. */
+    if (label[0]) w->copy_label(label);
 }
 
 void fltk_update_control_value(int id, int value) {
@@ -1218,16 +1263,50 @@ static void dialog_button_cb(Fl_Widget* wgt, void* data) {
     (void)wgt;
 }
 
+/* Guest-dialog keys the web dialog already answers (app.js onkeydown +
+   dismissDialog): Enter runs the BS_DEFPUSHBUTTON, Escape reports
+   IDCANCEL (2). Without them a keyboard user in this dialog can neither
+   confirm from a text field nor dismiss: the close box only hides the
+   window, so the guest waits forever (WCAG 2.1.1). Enter in a multiline
+   field still inserts the newline; Esc only reports, never hides. */
+static Fl_Button* g_dialog_default = nullptr;
+static int dialog_handle_key(int ev) {
+    if (ev == FL_KEYDOWN && Fl::event_key() == FL_Enter) {
+        Fl_Input* in = Fl::focus() ? dynamic_cast<Fl_Input*>(Fl::focus()) : nullptr;
+        if (in && in->type() == FL_MULTILINE_INPUT) return 0;
+        if (g_dialog_default && g_dialog_default->visible() && g_dialog_default->active()) {
+            g_dialog_default->do_callback();
+            return 1;
+        }
+        return 0;
+    }
+    if (ev == FL_KEYDOWN && Fl::event_key() == FL_Escape) {
+        if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, 2, 0);
+        return 1;
+    }
+    return 0;
+}
+
+class ZineDialogWindow : public Fl_Window {
+public:
+    ZineDialogWindow(int w, int h, const char* t) : Fl_Window(w, h, t) {}
+    int handle(int ev) override {
+        if (dialog_handle_key(ev)) return 1;
+        return Fl_Window::handle(ev);
+    }
+};
+
 void fltk_show_dialog(const char* title, int cx, int cy) {
     g_dlg_caption_count = 0;
     save_dialog_focus();
     if (g_dialog) { delete g_dialog; g_dialog = nullptr; }
-    g_dialog = new Fl_Window((int)(cx * DLG_SCALE_X), (int)(cy * DLG_SCALE_Y), title);
+    g_dialog_default = nullptr;
+    g_dialog = new ZineDialogWindow((int)(cx * DLG_SCALE_X), (int)(cy * DLG_SCALE_Y), title);
     g_dialog->begin();
 }
 
 void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
-                          const char* text) {
+                          const char* text, unsigned style) {
     if (!g_dialog) return;
     int px = (int)(x * DLG_SCALE_X);
     int py = (int)(y * DLG_SCALE_Y);
@@ -1242,6 +1321,12 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
     if (cls && strstr(cls, "Button")) {
         Fl_Button* b = new Fl_Button(px, py, pw, ph, label[0] ? label : nullptr);
         b->callback(dialog_button_cb, (void*)(intptr_t)id);
+        /* BS_DEFPUSHBUTTON (style & 0xF == 1): the Enter key runs it and
+           initial focus lands on it, as the web dialog does (WCAG 2.1.1,
+           2.4.3). First default wins; the guest marks one. */
+        if ((style & 0xF) == 1 && !g_dialog_default) {
+            g_dialog_default = b;
+        }
     } else if (cls && strstr(cls, "Edit")) {
         Fl_Input* in = new Fl_Input(px, py, pw, ph);
         if (label[0]) in->value(label);
@@ -1292,7 +1377,12 @@ void fltk_finish_dialog(void) {
     g_dialog->redraw();
     /* A modal dialog that never takes focus leaves a keyboard user
        outside it: Tab starts from the main window behind it (WCAG 2.4.3).
-       Land on the first focusable child, as the web dialog does. */
+       Land on the default button when the guest marked one, else the
+       first focusable child, as the web dialog does. */
+    if (g_dialog_default && g_dialog_default->visible() && g_dialog_default->active()) {
+        g_dialog_default->take_focus();
+        return;
+    }
     for (int i = 0; i < g_dialog->children(); i++) {
         Fl_Widget* child = g_dialog->child(i);
         if (child && child->visible() && child->active()) {
