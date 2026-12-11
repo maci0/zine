@@ -423,7 +423,10 @@ test "Get/SetCurrentDirectoryA buffer boundary: exactly len+1 succeeds, len repo
     }
     path_utils.setCurrentDirectory("C:\\Work");
     var buf: [16]u8 = @splat(0xFF);
-    try std.testing.expectEqual(@as(u32, 8), GetCurrentDirectoryA(8, @intFromPtr(&buf)));
+    // "C:\Work" is 7 chars: a success return is the char count without the
+    // NUL, so len+1 (8) succeeds and returns 7; len (7) is the sizing
+    // failure and returns len+1 including the NUL.
+    try std.testing.expectEqual(@as(u32, 7), GetCurrentDirectoryA(8, @intFromPtr(&buf)));
     try std.testing.expectEqualStrings("C:\\Work", buf[0..7]);
     try std.testing.expectEqual(@as(u8, 0), buf[7]);
     var short: [7]u8 = @splat(0xFF);
@@ -452,12 +455,15 @@ test "GetCurrentDirectoryW and GetWindowsDirectoryA/W share the len+1 boundary" 
     try std.testing.expectEqual(@as(u32, 8), GetCurrentDirectoryW(7, @intFromPtr(&wbuf)));
 
     var abuf: [16]u8 = @splat(0xFF);
-    try std.testing.expectEqual(@as(u32, 11), GetWindowsDirectoryA(@intFromPtr(&abuf), 12));
-    try std.testing.expectEqualStrings("C:\\WINDOWS", abuf[0..11]);
-    try std.testing.expectEqual(@as(u32, 12), GetWindowsDirectoryA(@intFromPtr(&abuf), 11));
-    try std.testing.expectEqual(@as(u32, 12), GetWindowsDirectoryA(0, 0));
+    // "C:\WINDOWS" is 10 chars: success returns 10, too-small returns 11.
+    try std.testing.expectEqual(@as(u32, 10), GetWindowsDirectoryA(@intFromPtr(&abuf), 11));
+    try std.testing.expectEqualStrings("C:\\WINDOWS", abuf[0..10]);
+    try std.testing.expectEqual(@as(u8, 0), abuf[10]);
+    try std.testing.expectEqual(@as(u32, 11), GetWindowsDirectoryA(@intFromPtr(&abuf), 10));
+    try std.testing.expectEqual(@as(u32, 11), GetWindowsDirectoryA(0, 0));
 
     var wwbuf: [16]u16 = @splat(0xFFFF);
-    try std.testing.expectEqual(@as(u32, 11), GetWindowsDirectoryW(@intFromPtr(&wwbuf), 12));
-    try std.testing.expectEqual(@as(u32, 12), GetWindowsDirectoryW(@intFromPtr(&wwbuf), 11));
+    try std.testing.expectEqual(@as(u32, 10), GetWindowsDirectoryW(@intFromPtr(&wwbuf), 11));
+    try std.testing.expectEqual(@as(u32, 11), GetWindowsDirectoryW(@intFromPtr(&wwbuf), 10));
+    try std.testing.expectEqualSlices(u16, &.{ 'C', ':', '\\', 'W', 'I', 'N', 'D', 'O', 'W', 'S', 0 }, wwbuf[0..11]);
 }

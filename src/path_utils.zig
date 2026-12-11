@@ -1219,7 +1219,14 @@ test "foldFilenameInPlace folds the final component per code point" {
 }
 
 test "setCurrentDirectory truncates on a code point boundary" {
-    defer setCurrentDirectory("C:\\");
+    // Restore the caller's directory, not a hardcoded one: an earlier test
+    // may have left a tmpdir cwd that a later test resolves against.
+    const saved_dir = current_directory;
+    const saved_len = current_directory_len;
+    defer {
+        current_directory = saved_dir;
+        current_directory_len = saved_len;
+    }
     // Fill the store so the cut lands inside a two-byte character: the
     // stored prefix must stay valid UTF-8 and end before that character.
     var long: [current_directory.len + 8]u8 = undefined;
@@ -1252,8 +1259,13 @@ test "tryCaseInsensitiveResolve matches NFD query to NFC filename" {
 }
 
 test "toHostPath: deeper than the component stack is refused, not truncated" {
+    const saved_dir = current_directory;
+    const saved_len = current_directory_len;
+    defer {
+        current_directory = saved_dir;
+        current_directory_len = saved_len;
+    }
     setCurrentDirectory("C:\\game");
-    defer setCurrentDirectory("C:\\");
     var buf: [4096]u8 = undefined;
     var deep: [512]u8 = undefined;
     var pos: usize = 0;
