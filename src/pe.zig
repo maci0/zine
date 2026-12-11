@@ -86,6 +86,12 @@ pub const IMAGE_FILE_HEADER = extern struct {
     Characteristics: u16,
 };
 
+/// Section characteristic: the section is writable (`IMAGE_SCN_MEM_WRITE`).
+pub const SECTION_MEM_WRITE: u32 = 0x8000_0000;
+
+/// Index of the resource directory (`IMAGE_DIRECTORY_ENTRY_RESOURCE`).
+pub const DIRECTORY_ENTRY_RESOURCE = 2;
+
 /// Entry in the Data Directory.
 pub const IMAGE_DATA_DIRECTORY = extern struct {
     /// The relative virtual address of the table.

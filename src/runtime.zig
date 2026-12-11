@@ -21,12 +21,27 @@ var environ_instance: std.process.Environ = .empty;
 pub const MAX_THUNKS = 4096;
 
 /// Directory of the main executable as a Win32 path (backslash-separated),
-/// terminated with a trailing `\`. Set at startup, before guest code runs;
-/// `main_exe_dir_len` is 0 until then. Lives here rather than in the
+/// terminated with a trailing `\`. Set at startup, before guest code runs.
+/// The slice is the value: its length is the stored extent, so the buffer
+/// and a separate length cannot drift apart. Lives here rather than in the
 /// kernel32 stub facade so low-level bridges (`win32/host_io.zig`) can read
 /// it without importing API stub modules.
-pub var main_exe_dir: [512]u8 = undefined;
-pub var main_exe_dir_len: usize = 0;
+pub var main_exe_dir: []u8 = &.{};
+
+var main_exe_dir_buf: [512]u8 = undefined;
+
+/// Capacity of the main-exe directory buffer, for callers that bound a
+/// copy into it by the room left for the trailing backslash.
+pub const main_exe_dir_capacity: usize = main_exe_dir_buf.len;
+
+/// Publishes `bytes` as the main-executable directory. The copy is what
+/// `main_exe_dir` holds, so a caller sees the new directory, not a
+/// stale length over old bytes.
+pub fn setMainExeDir(bytes: []const u8) void {
+    const n = @min(bytes.len, main_exe_dir_buf.len);
+    @memcpy(main_exe_dir_buf[0..n], bytes[0..n]);
+    main_exe_dir = main_exe_dir_buf[0..n];
+}
 
 /// Bounds of the main PE's executable code (.text section).
 /// Set during PE loading so the SIGSEGV handler can distinguish

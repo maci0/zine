@@ -382,8 +382,7 @@ pub fn main(init: std.process.Init) !void {
             win_dir[wlen] = '\\';
             wlen += 1;
         }
-        @memcpy(runtime.main_exe_dir[0..wlen], win_dir[0..wlen]);
-        runtime.main_exe_dir_len = wlen;
+        runtime.setMainExeDir(win_dir[0..wlen]);
     }
 
     log.info("wasm: loaded PE '{s}' at 0x{X} (size={d})", .{
@@ -691,7 +690,10 @@ pub fn main(init: std.process.Init) !void {
     };
     cpu.eip = preferred_base +% ep_rva;
 
-    loader.protectRsrc(main_module.parser.sections, &cpu.memory, preferred_base, image_size);
+    {
+        const res_dir = main_module.parser.getNtHeaders().OptionalHeader.DataDirectory[pe.DIRECTORY_ENTRY_RESOURCE];
+        loader.protectImageSections(main_module.parser.sections, res_dir.VirtualAddress, res_dir.Size, &cpu.memory, preferred_base, image_size);
+    }
 
     // Wire up guest heap for all stubs (VirtualAlloc, HeapAlloc, malloc, etc.)
     // (stub_common was already imported above for the pre-resolveAllImports setup)
@@ -785,8 +787,8 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     if (exe_path.len > 0 and std.mem.findScalar(u8, exe_path, '/') == null and
         std.mem.findScalar(u8, exe_path, '\\') == null)
     {
-        if (runtime.main_exe_dir_len > 0) {
-            const dir = runtime.main_exe_dir[0..runtime.main_exe_dir_len];
+        if (runtime.main_exe_dir.len > 0) {
+            const dir = runtime.main_exe_dir;
             const dir_posix_len = path_utils.win32ToPosix(dir, &resolved_buf) catch 0;
             if (dir_posix_len > 0) {
                 // The name is guest-supplied and reaches here unbounded when
@@ -1012,7 +1014,10 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
 
     x86_memory.guest_memory = &child_cpu.memory;
 
-    loader.protectRsrc(child_module.parser.sections, &child_cpu.memory, child_preferred, child_image_size);
+    {
+        const res_dir = child_module.parser.getNtHeaders().OptionalHeader.DataDirectory[pe.DIRECTORY_ENTRY_RESOURCE];
+        loader.protectImageSections(child_module.parser.sections, res_dir.VirtualAddress, res_dir.Size, &child_cpu.memory, child_preferred, child_image_size);
+    }
 
     log.info("wasm: child PE '{s}' at EIP=0x{X}, ESP=0x{X}", .{ exe_name, child_cpu.eip, child_cpu.esp });
 

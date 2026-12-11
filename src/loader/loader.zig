@@ -246,40 +246,58 @@ pub fn zeroFillBss(buf: []u8, sections: anytype) void {
     }
 }
 
-// .rsrc Write Protection
+// PE Section Write Protection
 
-/// Protect the .rsrc section from guest buffer overflows.
-/// Only .rsrc is protected — .rdata/.text must remain writable because
-/// some CRT startup code writes to IAT slots and other "read-only" areas.
-pub fn protectRsrc(
+/// Protect every section the PE header marks non-writable from guest
+/// buffer overflows, registering each writable section as a carve-out.
+///
+/// The space is derived from header facts, not from a section name: a
+/// section is protected when `IMAGE_SCN_MEM_WRITE` is clear in its
+/// `Characteristics`, and the resource directory range (DataDirectory[2])
+/// is protected even though `.rsrc` sections are routinely marked
+/// writable. Writable sections other than the resource range stay
+/// writable, so CRT startup IAT writes keep working. Sections that lie
+/// outside the image or wrap past its end contribute no range rather
+/// than a reversed one; when no section range at all registers, the
+/// image window stays unprotected (`pe_image_end` keeps its zero
+/// sentinel and every write is allowed, the pre-protection baseline).
+pub fn protectImageSections(
     sections: anytype,
+    resource_rva: u32,
+    resource_size: u32,
     memory: *x86_memory.GuestMemory,
     preferred_base: u32,
     image_size: u32,
 ) void {
+    const image_end: u64 = @as(u64, preferred_base) + image_size;
+    const resource_start: u64 = @as(u64, preferred_base) + resource_rva;
+    const resource_end: u64 = resource_start + resource_size;
+    const resource_in_image = resource_size != 0 and resource_start >= preferred_base and resource_start <= image_end and resource_end <= image_end;
+
+    var registered: usize = 0;
     for (sections) |sec| {
-        if (std.mem.startsWith(u8, &sec.Name, ".rsrc")) {
-            // u64 arithmetic throughout: a .rsrc section whose VirtualAddress
-            // or VirtualSize is large enough to wrap makes the end of the
-            // section fall below its start, and the ranges built from it then
-            // leave the rest of the image writable.
-            const image_end: u64 = @as(u64, preferred_base) + image_size;
-            const rsrc_start: u64 = @as(u64, preferred_base) + sec.VirtualAddress;
-            const rsrc_end: u64 = rsrc_start + sec.Misc.VirtualSize;
-            if (rsrc_start > image_end or rsrc_end > image_end) return;
-            memory.pe_image_end = @intCast(image_end);
-            if (rsrc_start > preferred_base)
-                protectFatal(memory.addWritableSection(preferred_base, @intCast(rsrc_start)));
-            if (rsrc_end < image_end)
-                protectFatal(memory.addWritableSection(@intCast(rsrc_end), @intCast(image_end)));
-            break;
+        if ((sec.Characteristics & pe.SECTION_MEM_WRITE) == 0) continue;
+        // u64 arithmetic throughout: a section whose VirtualAddress or
+        // VirtualSize is large enough to wrap makes the end fall below
+        // its start, and the ranges built from it then leave the rest of
+        // the image writable.
+        const start: u64 = @as(u64, preferred_base) + sec.VirtualAddress;
+        const end: u64 = start + sec.Misc.VirtualSize;
+        if (start < preferred_base or start > image_end or end > image_end or end <= start) continue;
+        if (resource_in_image and start < resource_end and resource_start < end) continue;
+        if (!memory.addWritableSection(@intCast(start), @intCast(end))) {
+            protectFatal(false);
+            continue;
         }
+        registered += 1;
     }
+    if (registered == 0) return;
+    memory.pe_image_end = @intCast(image_end);
 }
 
 /// Dropping a writable section leaves the guest's writes to it silently
-/// discarded, which reads as an unrelated misbehaviour much later. Two
-/// sections always fit, so running out means the table is undersized.
+/// discarded, which reads as an unrelated misbehaviour much later, so
+/// running out is fatal rather than a dropped registration.
 fn protectFatal(ok: bool) void {
     if (!ok) log.fatal("PE write-protection table overflow ({d} entries)", .{x86_memory.MAX_WRITABLE_SECTIONS});
 }
@@ -288,7 +306,7 @@ fn protectFatal(ok: bool) void {
 /// address the guest calls: the ECX shim for a native x86 thiscall export,
 /// otherwise the stub itself.
 fn registerNativeEntry(exp: BuiltinExport, dll_name: []const u8, func_name: []const u8) usize {
-    if (exp.is_thiscall) {
+    if (w32cc.isThiscallExport(exp.conv, func_name)) {
         const entry = if (exp.thiscall_entry != 0) exp.thiscall_entry else exp.addr;
         x86_thunks.registerThiscallImport(entry, exp.addr, exp.param_bytes);
         return entry;
@@ -307,7 +325,7 @@ pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: 
         if (comptime platform.is_x86_64) {
             // On x86_64 compat mode, allocate an INT 0xFE stub in the low 4GB pool
             const compat_thunks = @import("../x86/compat_thunks.zig");
-            const conv = w32cc.registeredConvention(exp.conv, dll_name, func_name, exp.is_thiscall);
+            const conv = w32cc.registeredConvention(exp.conv, dll_name, func_name);
             const thunk_id = x86_thunks.registerNativeThunkVA(func_name, exp.addr, exp.param_bytes, conv, exp.va_fixed);
             if (compat_thunks.allocThunk(thunk_id)) |addr32| {
                 return @as(usize, addr32);
@@ -326,7 +344,7 @@ pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: 
             return allocThunkCode(mem, thunk_id);
         }
     } else {
-        const thunk_id = x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, w32cc.registeredConvention(exp.conv, dll_name, func_name, exp.is_thiscall));
+        const thunk_id = x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, w32cc.registeredConvention(exp.conv, dll_name, func_name));
         if (thunk_memory) |mem| {
             return allocThunkCode(mem, thunk_id);
         }
@@ -370,7 +388,7 @@ fn patchImport(
                     .handler = handler,
                 })
             else
-                x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, w32cc.registeredConvention(exp.conv, dll_name, func_name, exp.is_thiscall));
+                x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, w32cc.registeredConvention(exp.conv, dll_name, func_name));
             if (thunk_memory) |mem| {
                 const guest_addr = allocThunkCode(mem, thunk_id);
                 first_thunk.* = guest_addr;
@@ -402,7 +420,7 @@ fn patchImport(
             }
         } else if (exp.is_native) {
             // Function export: register as a native thunk for signal dispatch.
-            const conv = w32cc.registeredConvention(exp.conv, dll_name, func_name, exp.is_thiscall);
+            const conv = w32cc.registeredConvention(exp.conv, dll_name, func_name);
             const thunk_id = x86_thunks.registerNativeThunkVA(func_name, exp.addr, exp.param_bytes, conv, exp.va_fixed);
             if (compat_thunks.allocThunk(thunk_id)) |addr32| {
                 first_thunk.* = addr32;
@@ -731,30 +749,39 @@ fn writePatch(buf: []u8, comptime patch_rva: usize) void {
     std.mem.writeInt(u32, buf[patch_rva..][0..4], 0x0000_0001, .little);
 }
 
-test "protectRsrc: a VirtualSize that wraps past 32 bits leaves no writable range" {
-    var nt = comptime makeNtHeaders();
-    _ = &nt;
-
-    // A .rsrc section whose start + VirtualSize leaves the 32-bit guest
-    // address space. The ranges must not be built from the wrapped end, which
+test "protectImageSections: a VirtualSize that wraps past 32 bits leaves no writable range" {
+    // A writable section whose start + VirtualSize leaves the 32-bit guest
+    // address space. The range must not be built from the wrapped end, which
     // would leave the whole image outside the write-protected window.
     var section = std.mem.zeroes(pe.IMAGE_SECTION_HEADER);
-    section.Name = ".rsrc\x00\x00\x00".*;
+    section.Characteristics = pe.SECTION_MEM_WRITE;
     section.Misc.VirtualSize = 0xFFFF_F000;
     section.VirtualAddress = 0x1000;
     var memory = x86_memory.GuestMemory{ .base = &[_]u8{}, .base_addr = 0x0040_0000 };
-    protectRsrc(&[_]pe.IMAGE_SECTION_HEADER{section}, &memory, 0x0040_0000, 0x1000);
+    protectImageSections(&[_]pe.IMAGE_SECTION_HEADER{section}, 0, 0, &memory, 0x0040_0000, 0x1000);
     try testing.expectEqual(@as(u8, 0), memory.writable_section_count);
+    try testing.expectEqual(@as(u32, 0), memory.pe_image_end);
 
-    // The ordinary shape still installs both carve-outs.
+    // A non-writable section registers no carve-out, so the image window
+    // stays unprotected: pe_image_end keeps its zero sentinel.
+    var ro = std.mem.zeroes(pe.IMAGE_SECTION_HEADER);
+    ro.Misc.VirtualSize = 0x200;
+    ro.VirtualAddress = 0x1000;
+    var ro_memory = x86_memory.GuestMemory{ .base = &[_]u8{}, .base_addr = 0x0040_0000 };
+    protectImageSections(&[_]pe.IMAGE_SECTION_HEADER{ro}, 0, 0, &ro_memory, 0x0040_0000, 0x4000);
+    try testing.expectEqual(@as(u8, 0), ro_memory.writable_section_count);
+    try testing.expectEqual(@as(u32, 0), ro_memory.pe_image_end);
+
+    // The ordinary shape: one writable data section beside the resource
+    // range registers exactly that section, and the window is set.
     var sane = std.mem.zeroes(pe.IMAGE_SECTION_HEADER);
-    sane.Name = ".rsrc\x00\x00\x00".*;
+    sane.Characteristics = pe.SECTION_MEM_WRITE;
     sane.Misc.VirtualSize = 0x200;
     sane.VirtualAddress = 0x1000;
     var sane_memory = x86_memory.GuestMemory{ .base = &[_]u8{}, .base_addr = 0x0040_0000 };
-    protectRsrc(&[_]pe.IMAGE_SECTION_HEADER{sane}, &sane_memory, 0x0040_0000, 0x4000);
-    try testing.expectEqual(@as(u8, 2), sane_memory.writable_section_count);
-    // (Further loader tests follow.)
+    protectImageSections(&[_]pe.IMAGE_SECTION_HEADER{sane}, 0, 0, &sane_memory, 0x0040_0000, 0x4000);
+    try testing.expectEqual(@as(u8, 1), sane_memory.writable_section_count);
+    try testing.expectEqual(@as(u32, 0x0040_4000), sane_memory.pe_image_end);
 }
 
 test "allocThunkCode: refuses to write past the reserved thunk area" {

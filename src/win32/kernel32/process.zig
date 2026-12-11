@@ -2196,7 +2196,7 @@ pub fn GetModuleFileNameA_Full(hModule: usize, lpFilename: usize, nSize: u32) ca
         if (result > 0) return result;
 
         // Fallback to exe dir + generic name
-        const dir = runtime.main_exe_dir[0..runtime.main_exe_dir_len];
+        const dir = runtime.main_exe_dir;
         const exe_name = "program.exe";
         const total = dir.len + exe_name.len;
         if (total < nSize) {
@@ -2209,7 +2209,7 @@ pub fn GetModuleFileNameA_Full(hModule: usize, lpFilename: usize, nSize: u32) ca
 
     // Fallback: try to find module name from registry
     if (state.moduleForInstance(hModule)) |m| {
-        const dir = runtime.main_exe_dir[0..runtime.main_exe_dir_len];
+        const dir = runtime.main_exe_dir;
         const mname = m.name;
         const total = dir.len + mname.len;
         if (total < nSize) {
@@ -2221,8 +2221,8 @@ pub fn GetModuleFileNameA_Full(hModule: usize, lpFilename: usize, nSize: u32) ca
     }
 
     // Last resort fallback: use main_exe_dir if available
-    if (runtime.main_exe_dir_len > 0) {
-        const dir = runtime.main_exe_dir[0..runtime.main_exe_dir_len];
+    if (runtime.main_exe_dir.len > 0) {
+        const dir = runtime.main_exe_dir;
         const exe_name = "program.exe";
         const total = dir.len + exe_name.len;
         if (total < nSize) {
