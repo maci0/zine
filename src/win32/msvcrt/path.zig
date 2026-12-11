@@ -11,7 +11,13 @@ const log = @import("../../log.zig");
 /// the count of trailing 'X's sets the width, so `XXXXXX` yields six
 /// base-36 digits. Windows reserves six digits on `_mktemp` templates
 /// regardless of the run length, so a shorter run narrows the name space.
-/// Implementation status: Partially implemented (counter-based, not checking file existence)
+/// The filled name is reserved with exclusive-create (like `tempnam`):
+/// the counter resets every process, so a rerun must skip a name an
+/// earlier run left on disk instead of handing it back for the guest to
+/// open and truncate. The reserved empty file is left for the guest to
+/// open, matching `_tempnam`'s reservation.
+/// Implementation status: Partially implemented (counter-based; the probe
+/// reserves the name, a guest that never creates it leaves an empty file)
 var mktemp_counter: u32 = 0;
 pub fn mktemp(template: ?*anyopaque) callconv(.c) ?*anyopaque {
     if (template) |t| {
@@ -32,17 +38,32 @@ pub fn mktemp(template: ?*anyopaque) callconv(.c) ?*anyopaque {
         const x_count = len - x_start;
 
         if (x_count > 0) {
-            // Generate unique suffix from counter
-            const count = @atomicRmw(u32, &mktemp_counter, .Add, 1, .monotonic);
-            const chars = "0123456789abcdefghijklmnopqrstuvwxyz";
-            var val = count;
-            var i: usize = 0;
-            while (i < x_count) : (i += 1) {
-                // Fill from right to left
-                const pos = len - 1 - i;
-                slice[pos] = chars[val % chars.len];
-                val /= @intCast(chars.len);
+            // Also replace backslashes with forward slashes for posix
+            // file operations, before probing so the reserved name is
+            // the name the guest receives.
+            for (0..len) |i| {
+                if (slice[i] == '\\') slice[i] = '/';
             }
+            const chars = "0123456789abcdefghijklmnopqrstuvwxyz";
+            // Probe each candidate with exclusive-create; on collision
+            // advance the counter and refill. Bounded like tempnam so
+            // a saturated short-X namespace fails instead of spinning.
+            var attempts: usize = 0;
+            while (attempts < 10000) : (attempts += 1) {
+                const count = @atomicRmw(u32, &mktemp_counter, .Add, 1, .monotonic);
+                var val = count;
+                var i: usize = 0;
+                while (i < x_count) : (i += 1) {
+                    const pos = len - 1 - i;
+                    slice[pos] = chars[val % chars.len];
+                    val /= @intCast(chars.len);
+                }
+                if (tryCreateExclusive(slice[0..len])) break;
+            } else {
+                return null;
+            }
+            if (trace.enable_tracing) trace.print("MSVCRT: _mktemp -> '{s}'\n", .{slice[0..len]});
+            return t;
         }
 
         // Also replace backslashes with forward slashes for posix file operations
@@ -405,6 +426,40 @@ test "tempnam skips a name left by an earlier run" {
     got_nt[got.len] = 0;
     defer _ = std.os.linux.unlink(@ptrCast(&got_nt));
     std.heap.page_allocator.free(@as([*]u8, @ptrFromInt(got_ptr))[0 .. got.len + 1]);
+}
+
+test "_mktemp skips a name left by an earlier run" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const saved = mktemp_counter;
+    defer mktemp_counter = saved;
+
+    // The probe reserves in the process cwd (like tempnam), so the
+    // colliding file goes there and is removed on exit. A first run
+    // created and kept it; the counter resets every process, so a
+    // rerun's _mktemp must not hand the same name back for the guest
+    // to truncate. Template trailing X-run is the _mktemp form.
+    const collide = "mkprobe00\x00";
+    const cfd = std.os.linux.open(@ptrCast(collide.ptr), .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o666);
+    try std.testing.expect(@as(isize, @bitCast(cfd)) >= 0);
+    _ = std.os.linux.close(@as(std.os.linux.fd_t, @intCast(@as(isize, @bitCast(cfd)))));
+    defer _ = std.os.linux.unlink(@ptrCast(collide.ptr));
+
+    mktemp_counter = 0;
+    var tmpl: [10:0]u8 = @splat(0);
+    @memcpy(tmpl[0..7], "mkprobe");
+    @memcpy(tmpl[7..9], "XX");
+    const got_ptr = mktemp(&tmpl);
+    try std.testing.expect(got_ptr != null);
+    const got = std.mem.span(@as([*:0]const u8, @ptrCast(got_ptr.?)));
+    try std.testing.expect(!std.mem.eql(u8, got, "mkprobe00"));
+    try std.testing.expectEqualStrings("mkprobe01", got);
+    var got_nt: [64]u8 = undefined;
+    @memcpy(got_nt[0..got.len], got);
+    got_nt[got.len] = 0;
+    defer _ = std.os.linux.unlink(@ptrCast(&got_nt));
+    // The earlier run's file still exists empty (the probe reserved a
+    // fresh name instead of unlinking or truncating the collide file).
+    try std.testing.expect(@import("../host_io.zig").stat("mkprobe00") != null);
 }
 
 test "tmpnam writes into the caller buffer and returns it" {
