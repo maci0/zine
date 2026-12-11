@@ -297,7 +297,6 @@ function openFileDialog(msg) {
     function makePlace(title, iconSrc, targetPath) {
         const el = button({type: 'button',
             class: 'comdlg-place-item', title: title, dir: 'auto',
-            'aria-pressed': 'false',
             onclick: () => { if (currentPath !== targetPath) navigateTo(targetPath); }
         }, img({src: iconSrc, alt: '', width: 24, height: 24}), span(title));
         placeItems.push({el: el, path: targetPath});
@@ -307,7 +306,11 @@ function openFileDialog(msg) {
         placeItems.forEach(p => {
             const here = currentPath === p.path;
             p.el.classList.toggle('active', here);
-            p.el.setAttribute('aria-pressed', here ? 'true' : 'false');
+            // aria-current, not aria-pressed: a place is a navigation
+            // target, and pressed belongs to a toggle the same control
+            // turns on and off (WCAG 4.1.2).
+            if (here) p.el.setAttribute('aria-current', 'true');
+            else p.el.removeAttribute('aria-current');
         });
     }
     showDialog(dlgTitle,

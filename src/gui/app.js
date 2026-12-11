@@ -29,6 +29,22 @@ const {div, span, button, input, select, option, label, fieldset, legend,
 window.__zineAppReady = true;
 const canvas = gid('screen');
 const ctx = canvas.getContext('2d');
+// The canvas is the guest display, announced as an image. Its label
+// names the guest size when one is known, and a resolution change is
+// written to a polite live region beside it: a silent swap leaves a
+// screen-reader user with no signal that the display changed (WCAG 4.1.3).
+let canvasAnnouncedEl = null;
+function announceCanvasSize(width, height) {
+    canvas.setAttribute('aria-label', `Application display, ${width} by ${height}`);
+    if (!canvasAnnouncedEl) {
+        canvasAnnouncedEl = document.createElement('span');
+        canvasAnnouncedEl.dataset.canvasAnnounced = '';
+        canvasAnnouncedEl.setAttribute('role', 'status');
+        canvasAnnouncedEl.style.cssText = 'position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;';
+        if (canvas.parentElement) canvas.parentElement.appendChild(canvasAnnouncedEl);
+    }
+    canvasAnnouncedEl.textContent = `Display size ${width} by ${height}.`;
+}
 const statusEl = gid('status');
 const menuBar = gid('menu-bar');
 const dialogOverlay = gid('dialog-overlay');
@@ -1640,6 +1656,7 @@ function connect() {
                     // notice does.
                     setStatus(msg.message, true);
                 } else if (msg.type === "set_resolution") {
+                    const sizeChanged = msg.width !== currentRenderWidth || msg.height !== currentRenderHeight;
                     currentRenderWidth = msg.width;
                     currentRenderHeight = msg.height;
                     // The queued frame belongs to the old resolution.
@@ -1647,6 +1664,7 @@ function connect() {
                     frameImage = null;
                     canvas.width = currentRenderWidth;
                     canvas.height = currentRenderHeight;
+                    if (sizeChanged) announceCanvasSize(msg.width, msg.height);
                     // Fit the new resolution into the window that is open
                     // instead of pinning the guest's pixel size on it: a
                     // 1024-wide guest on a phone viewport would push the
@@ -2419,7 +2437,7 @@ function isUiInputTarget(t) {
     return t instanceof Element && !t.matches('#screen') &&
         !t.closest('.win2k-updown, .win2k-tab-control') &&
         (t.matches('input, textarea, select, [contenteditable="true"]') ||
-         t.closest('#dialog-overlay, #menu-bar, #start-menu, #taskbar-context-menu, #taskbar, #desktop-area, #context-menu-overlay') ||
+         t.closest('#dialog-overlay, #menu-bar, #start-menu, #taskbar-context-menu, #taskbar, #desktop-area, #context-menu-overlay, #controls-container') ||
          t.matches('[role="menuitem"], [role="menuitemcheckbox"], [role="listbox"], [role="tree"], [role="tab"], [role="option"], [role="treeitem"], .win2k-desktop-icon, .win2k-titlebar-btn, button'));
 }
 window.addEventListener('keydown', (e) => {

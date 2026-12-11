@@ -146,8 +146,11 @@ canvas                      { cursor: none; }
                                      face, so the message is not color alone. */
 
     /* Zine's own mark (the green bar in favicon/exe/gb.svg), worn only
-     * by host chrome; guest surfaces keep the era tokens above. */
-    --zine-accent:      #8BAC0F;
+     * by host chrome; guest surfaces keep the era tokens above. The
+     * brand green (#8BAC0F) is 1.7:1 on the face, so the slab tokens
+     * below darken it to clear 3:1 for a graphical cue (WCAG 1.4.11);
+     * the brand value itself stays in the icons. */
+    --zine-accent:      #446104;
 
     /* The Game Boy cartridge buttons in gb.svg (and its inlined twin in
      * app.js) are magenta no other surface uses, so the pair states its
@@ -335,6 +338,13 @@ body {
 }
 
 .win2k-titlebar-btn:focus-visible {
+    outline: 2px dotted var(--sys-text);
+    outline-offset: -3px;
+}
+
+/* Programmatic focus (dialog landings, Esc returns) does not always
+   match :focus-visible; the ring must still show (WCAG 2.4.7). */
+.win2k-titlebar-btn:focus {
     outline: 2px dotted var(--sys-text);
     outline-offset: -3px;
 }
@@ -1753,6 +1763,13 @@ select.win2k-edit:disabled {
     border-color: var(--sys-dk-shadow);
     background-color: var(--sys-place-active-bg);
     box-shadow: inset 1px 1px 0 var(--sys-place-active-shadow);
+}
+
+/* The current place must not read by tint alone (WCAG 1.4.1): a bold
+   label plus a full-strength edge survives where the 15% tint does not. */
+.comdlg-place-item.active span {
+    font-weight: bold;
+    text-decoration: underline;
 }
 
 .comdlg-place-item svg {
