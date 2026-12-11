@@ -24,6 +24,26 @@ const ScreenVertex = struct {
     color: u32, // ARGB packed color
 };
 
+/// Guest vertex layouts the rasterizer reads (D3D7 fixed-function).
+/// D3DLVERTEX (untransformed): x,y,z (0..12), normal (12..24),
+/// specular (24..28), diffuse (28..32), tu,tv (32..40) — 40 bytes.
+/// D3DTLVERTEX (pre-transformed): x,y,z,rhw (0..16), color (16..20),
+/// specular (20..24), tu,tv (24..32) — 32 bytes.
+/// The diffuse/color offset differs between the two, so the stride must
+/// come from the vertex type, not a single constant: the old fixed 32
+/// read every vertex after the first out of the wrong record.
+const vertex_stride_l = 40;
+const vertex_stride_tl = 32;
+const diffuse_offset_l = 28;
+const color_offset_tl = 16;
+
+comptime {
+    // Pin the layout sizes/offsets above against the specification so a
+    // future edit cannot silently reintroduce a mismatched stride.
+    std.debug.assert(vertex_stride_l == 40 and vertex_stride_tl == 32);
+    std.debug.assert(diffuse_offset_l == 28 and color_offset_tl == 16);
+}
+
 /// 4-component vector for homogeneous coordinates.
 const Vec4 = @Vector(4, f32);
 
@@ -52,7 +72,11 @@ fn ensureZBuffer(w: u32, h: u32) void {
 
 pub fn clearZBuffer(depth: f32) void {
     if (z_buffer.len > 0) {
-        @memset(z_buffer, depth);
+        // dvZ comes from the guest / Clear call. A non-finite clear value
+        // would poison every stored depth (all compares false: blank
+        // frame). Clamp to the documented [0,1] range; non-finite -> far.
+        const clamped: f32 = if (!std.math.isFinite(depth)) 1.0 else @min(@max(depth, 0.0), 1.0);
+        @memset(z_buffer, clamped);
     }
 }
 
@@ -177,7 +201,11 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
     const inv_area = 1.0 / area;
     const positive_area = area > 0;
 
-    // Use first vertex color for flat shading
+    // Use first vertex color for flat shading. The framebuffer is BGRA
+    // (byte0=B, byte2=R — see display_surface.unpack16To32 and the
+    // presenters, which swap R/B once for their RGBA targets), so red
+    // must land in byte2: writing r to byte0 swapped every drawn
+    // triangle's red and blue channels.
     const color = v0.color;
     const r: u8 = @intCast((color >> 16) & 0xFF);
     const g: u8 = @intCast((color >> 8) & 0xFF);
@@ -254,9 +282,9 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
                 if (z_enabled and z_write) z_buffer[idx] = z;
                 const di = idx * 4;
                 if (di + 3 < buf.len) {
-                    buf[di + 0] = r;
+                    buf[di + 0] = b;
                     buf[di + 1] = g;
-                    buf[di + 2] = b;
+                    buf[di + 2] = r;
                     buf[di + 3] = 255;
                 }
             }
@@ -280,15 +308,18 @@ inline fn parseVertex(ptr: usize, stride: usize, idx: usize, wvp: [16]f32, vp_x:
     const z = @as(*const f32, @ptrFromInt(base + 8)).*;
 
     if (is_tl) {
-        // Pre-transformed: x,y are screen coords, z is depth, rhw at +12
-        const color = @as(*const u32, @ptrFromInt(base + 16)).*;
+        // Pre-transformed: x,y are screen coords, z is depth, rhw at +12;
+        // diffuse color at +16 (D3DTLVERTEX layout).
+        const color = @as(*const u32, @ptrFromInt(base + color_offset_tl)).*;
         return .{ .x = x, .y = y, .z = z, .color = color };
     } else {
         // Transform through WVP
         var sv = transformToScreen(.{ x, y, z, 1.0 }, wvp, vp_x, vp_y, vp_w, vp_h);
-        // Read diffuse color at offset 16 (D3DLVERTEX layout)
-        if (stride >= 32) {
-            sv.color = @as(*const u32, @ptrFromInt(base + 16)).*;
+        // Read diffuse color at the D3DLVERTEX offset (after the normal
+        // and specular fields). The old offset 16 read the normal's z
+        // component as the color.
+        if (stride >= diffuse_offset_l + 4) {
+            sv.color = @as(*const u32, @ptrFromInt(base + diffuse_offset_l)).*;
         } else {
             sv.color = 0xFFFFFFFF;
         }
@@ -300,7 +331,10 @@ inline fn parseVertex(ptr: usize, stride: usize, idx: usize, wvp: [16]f32, vp_x:
 
 /// Generic draw loop, monomorphised on `comptime is_tl` to avoid per-vertex branch.
 fn drawTriangles(comptime is_tl: bool, primType: usize, lpVertices: usize, count: usize, indices_opt: ?[*]const u16, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32, buf: []u8, vw: u32, vh: u32) void {
-    const stride: usize = 32;
+    // Stride from the vertex layout: D3DLVERTEX is 40 bytes, D3DTLVERTEX
+    // is 32. One fixed stride read every vertex after the first from the
+    // wrong record (garbage positions and colors).
+    const stride: usize = if (is_tl) vertex_stride_tl else vertex_stride_l;
 
     // Helper to fetch vertex index
     const getIdx = struct {
@@ -578,7 +612,9 @@ test "rasterizeTriangle: CCW default culls CCW and equal depth passes" {
     try testing.expectEqual(@as(u8, 0), pix[(2 * 8 + 2) * 4 + 0]);
     try testing.expectEqual(@as(u8, 0), pix[(2 * 8 + 2) * 4 + 1]);
     rasterizeTriangle(.{ .x = 1, .y = 1, .z = 0.5, .color = 0x00FF0000 }, .{ .x = 6, .y = 1, .z = 0.5, .color = 0x00FF0000 }, .{ .x = 1, .y = 6, .z = 0.5, .color = 0x00FF0000 }, &pix, 8, 8);
-    try testing.expectEqual(@as(u8, 255), pix[(2 * 8 + 2) * 4 + 0]);
+    // Framebuffer is BGRA: pure red lands in byte2, byte0 stays 0.
+    try testing.expectEqual(@as(u8, 255), pix[(2 * 8 + 2) * 4 + 2]);
+    try testing.expectEqual(@as(u8, 0), pix[(2 * 8 + 2) * 4 + 0]);
     rasterizeTriangle(.{ .x = 1, .y = 1, .z = 0.5, .color = 0x0000FF00 }, .{ .x = 6, .y = 1, .z = 0.5, .color = 0x0000FF00 }, .{ .x = 1, .y = 6, .z = 0.5, .color = 0x0000FF00 }, &pix, 8, 8);
     try testing.expectEqual(@as(u8, 255), pix[(2 * 8 + 2) * 4 + 1]);
     const behind_sv = transformToScreen(.{ 0, 0, 0, -1.0 }, state.identity_4x4, 0, 0, 8, 8);
@@ -604,4 +640,110 @@ test "transformVec4: bit-identical in tiny and huge exponent bands" {
             inline for (0..4) |i| try expectBitsEqual(want[i], got[i]);
         }
     }
+}
+
+test "rasterizeTriangle: vertex color lands in BGRA slots" {
+    var pix: [8 * 8 * 4]u8 = @splat(0);
+    var zb: [8 * 8]f32 = @splat(1.0);
+    const old_z = z_buffer;
+    const old_rs = state.render_states;
+    defer {
+        z_buffer = old_z;
+        state.render_states = old_rs;
+    }
+    z_buffer = &zb;
+    state.render_states[22] = 1;
+    rasterizeTriangle(.{ .x = 1, .y = 1, .z = 0.5, .color = 0x80112233 }, .{ .x = 6, .y = 1, .z = 0.5, .color = 0x80112233 }, .{ .x = 1, .y = 6, .z = 0.5, .color = 0x80112233 }, &pix, 8, 8);
+    const di = (2 * 8 + 2) * 4;
+    try testing.expectEqual([4]u8{ 0x33, 0x22, 0x11, 255 }, pix[di..][0..4].*);
+}
+
+test "parseVertex: D3DLVERTEX stride steps whole records" {
+    var verts: [3 * 40]u8 = @splat(0);
+    const putF = struct {
+        fn f(buf: []u8, off: usize, v: f32) void {
+            std.mem.writeInt(u32, buf[off..][0..4], @bitCast(v), .little);
+        }
+        fn u(buf: []u8, off: usize, v: u32) void {
+            std.mem.writeInt(u32, buf[off..][0..4], v, .little);
+        }
+    };
+    putF.f(&verts, 8, 1.0);
+    putF.u(&verts, 16, 0xAAAAAAA0);
+    putF.u(&verts, 28, 0xFFFF0000);
+    putF.f(&verts, 40 + 0, 10.0);
+    putF.f(&verts, 40 + 4, 20.0);
+    putF.f(&verts, 40 + 8, 30.0);
+    putF.u(&verts, 40 + 28, 0xFF00FF00);
+    putF.f(&verts, 80 + 0, -1.0);
+    putF.f(&verts, 80 + 4, -2.0);
+    putF.f(&verts, 80 + 8, -3.0);
+    putF.u(&verts, 80 + 28, 0xFF0000FF);
+    const base = @intFromPtr(&verts[0]);
+    const id = state.identity_4x4;
+    const s0 = parseVertex(base, 40, 0, id, 0, 0, 8, 8, false);
+    const s1 = parseVertex(base, 40, 1, id, 0, 0, 100, 100, false);
+    const s2 = parseVertex(base, 40, 2, id, 0, 0, 100, 100, false);
+    try testing.expectEqual(@as(u32, 0xFFFF0000), s0.color);
+    try testing.expectEqual(@as(u32, 0xFF00FF00), s1.color);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), s2.color);
+    try testing.expectEqual(@as(f32, 550.0), s1.x);
+    try testing.expectEqual(@as(f32, -950.0), s1.y);
+    try testing.expectEqual(@as(f32, 0.0), s2.x);
+    try testing.expectEqual(@as(f32, 150.0), s2.y);
+}
+
+test "parseVertex: D3DTLVERTEX stride and color at +16" {
+    var verts: [2 * 32]u8 = @splat(0);
+    const putF = struct {
+        fn f(buf: []u8, off: usize, v: f32) void {
+            std.mem.writeInt(u32, buf[off..][0..4], @bitCast(v), .little);
+        }
+        fn u(buf: []u8, off: usize, v: u32) void {
+            std.mem.writeInt(u32, buf[off..][0..4], v, .little);
+        }
+    };
+    putF.f(&verts, 0, 1.0);
+    putF.f(&verts, 4, 2.0);
+    putF.f(&verts, 8, 0.25);
+    putF.u(&verts, 16, 0xFF112233);
+    putF.f(&verts, 32 + 0, 5.0);
+    putF.f(&verts, 32 + 4, 6.0);
+    putF.f(&verts, 32 + 8, 0.75);
+    putF.u(&verts, 32 + 16, 0xFF445566);
+    const base = @intFromPtr(&verts[0]);
+    const id = state.identity_4x4;
+    const t0 = parseVertex(base, 32, 0, id, 0, 0, 100, 100, true);
+    const t1 = parseVertex(base, 32, 1, id, 0, 0, 100, 100, true);
+    try testing.expectEqual(@as(f32, 1.0), t0.x);
+    try testing.expectEqual(@as(u32, 0xFF112233), t0.color);
+    try testing.expectEqual(@as(f32, 5.0), t1.x);
+    try testing.expectEqual(@as(f32, 6.0), t1.y);
+    try testing.expectEqual(@as(f32, 0.75), t1.z);
+    try testing.expectEqual(@as(u32, 0xFF445566), t1.color);
+}
+
+test "clearZBuffer: non-finite and out-of-range depths clamp" {
+    var zb: [4]f32 = @splat(0.25);
+    const old_z = z_buffer;
+    const old_w = z_buffer_w;
+    const old_h = z_buffer_h;
+    defer {
+        z_buffer = old_z;
+        z_buffer_w = old_w;
+        z_buffer_h = old_h;
+    }
+    z_buffer = &zb;
+    z_buffer_w = 2;
+    z_buffer_h = 2;
+    clearZBuffer(std.math.nan(f32));
+    try testing.expectEqual(@as(f32, 1.0), zb[0]);
+    clearZBuffer(std.math.inf(f32));
+    try testing.expectEqual(@as(f32, 1.0), zb[0]);
+    clearZBuffer(2.5);
+    try testing.expectEqual(@as(f32, 1.0), zb[0]);
+    clearZBuffer(-0.5);
+    try testing.expectEqual(@as(f32, 0.0), zb[0]);
+    clearZBuffer(0.5);
+    try testing.expectEqual(@as(f32, 0.5), zb[0]);
 }
