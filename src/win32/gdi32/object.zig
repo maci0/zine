@@ -227,8 +227,7 @@ pub fn CreateFontIndirectA(lplf: ?*align(1) const w32.LOGFONTA) callconv(w32cc.W
 
 /// Create a bitmap compatible with the device that is associated with the specified DC.
 /// Implementation status: Partially implemented
-pub fn CreateCompatibleBitmap(hdc: usize, cx: i32, cy: i32) callconv(w32cc.WINAPI) usize {
-    _ = hdc;
+pub fn CreateCompatibleBitmap(_: usize, cx: i32, cy: i32) callconv(w32cc.WINAPI) usize {
     const w: u32 = if (cx > 0) @intCast(cx) else 1;
     const h: u32 = if (cy > 0) @intCast(cy) else 1;
     if (trace.enable_tracing) trace.print("GDI32: CreateCompatibleBitmap({d}x{d})\n", .{ w, h });
@@ -256,8 +255,7 @@ pub fn CreateCompatibleBitmap(hdc: usize, cx: i32, cy: i32) callconv(w32cc.WINAP
 
 /// Create a bitmap with the specified width, height, and color format.
 /// Implementation status: Partially implemented
-pub fn stub_CreateBitmap(nWidth: i32, nHeight: i32, nPlanes: u32, nBitCount: u32, lpBits: usize) callconv(w32cc.WINAPI) usize {
-    _ = nPlanes;
+pub fn stub_CreateBitmap(nWidth: i32, nHeight: i32, _: u32, nBitCount: u32, lpBits: usize) callconv(w32cc.WINAPI) usize {
     const w: u32 = if (nWidth > 0) @intCast(nWidth) else 1;
     const h: u32 = if (nHeight > 0) @intCast(nHeight) else 1;
     const bpp: u16 = @truncate(if (nBitCount == 0) @as(u32, 32) else nBitCount);
@@ -281,11 +279,7 @@ pub fn stub_CreateBitmap(nWidth: i32, nHeight: i32, nPlanes: u32, nBitCount: u32
 
 /// Create a DIB that applications can write to directly.
 /// Implementation status: Partially implemented
-pub fn CreateDIBSection(hdc: usize, pbmi: usize, usage: u32, ppvBits: usize, hSection: usize, offset: u32) callconv(w32cc.WINAPI) usize {
-    _ = hdc;
-    _ = usage;
-    _ = hSection;
-    _ = offset;
+pub fn CreateDIBSection(_: usize, pbmi: usize, _: u32, ppvBits: usize, _: usize, _: u32) callconv(w32cc.WINAPI) usize {
 
     // Parse BITMAPINFOHEADER to determine buffer size
     var w: u32 = 256;
@@ -473,20 +467,14 @@ pub fn GetCurrentObject(hdc: usize, tp: u32) callconv(w32cc.WINAPI) usize {
 
 /// Load an icon, cursor, animated cursor, or bitmap.
 /// Implementation status: Stub
-pub fn stub_LoadImageA(hInst: usize, name: usize, tp: u32, cx: i32, cy: i32, fuLoad: u32) callconv(w32cc.WINAPI) usize {
-    _ = hInst;
-    _ = name;
-    _ = cx;
-    _ = cy;
-    _ = fuLoad;
+pub fn stub_LoadImageA(_: usize, _: usize, tp: u32, _: i32, _: i32, _: u32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("GDI32: LoadImageA(type={d})\n", .{tp});
     return gdi32.nextHandle();
 }
 
 /// Create a logical palette.
 /// Implementation status: Partially implemented
-pub fn stub_CreatePalette(lplgpl: usize) callconv(w32cc.WINAPI) usize {
-    _ = lplgpl;
+pub fn stub_CreatePalette(_: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("GDI32: CreatePalette\n", .{});
     const handle = gdi32.nextHandle();
     if (!gdi32.registerObject(.{ .handle = handle, .obj_type = .Palette, .data = .{ .none = {} } })) return nullGdiObject("CreatePalette");
@@ -495,28 +483,21 @@ pub fn stub_CreatePalette(lplgpl: usize) callconv(w32cc.WINAPI) usize {
 
 /// Select the specified logical palette into the specified device context.
 /// Implementation status: Stub
-pub fn stub_SelectPalette(hdc: usize, hPal: usize, bForceBackground: i32) callconv(w32cc.WINAPI) usize {
-    _ = hdc;
-    _ = bForceBackground;
+pub fn stub_SelectPalette(_: usize, hPal: usize, _: i32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("GDI32: SelectPalette\n", .{});
     return hPal;
 }
 
 /// Map palette entries from the current logical palette to the system palette.
 /// Implementation status: Stub
-pub fn stub_RealizePalette(hdc: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hdc;
+pub fn stub_RealizePalette(_: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("GDI32: RealizePalette\n", .{});
     return 0;
 }
 
 /// Create a rectangular region.
 /// Implementation status: Partially implemented
-pub fn stub_CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) callconv(w32cc.WINAPI) usize {
-    _ = x1;
-    _ = y1;
-    _ = x2;
-    _ = y2;
+pub fn stub_CreateRectRgn(_: i32, _: i32, _: i32, _: i32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("GDI32: CreateRectRgn\n", .{});
     const handle = gdi32.nextHandle();
     if (!gdi32.registerObject(.{ .handle = handle, .obj_type = .Region, .data = .{ .none = {} } })) return nullGdiObject("CreateRectRgn");
@@ -562,15 +543,7 @@ pub fn CreatePenIndirect(lplgpn: usize) callconv(w32cc.WINAPI) usize {
 
 /// Create a logical font with the specified characteristics.
 /// Implementation status: Partially implemented (stores height, weight, face for metrics)
-pub fn CreateFontA(nHeight: i32, nWidth: i32, nEscapement: i32, nOrientation: i32, fnWeight: i32, fdwItalic: u32, fdwUnderline: u32, fdwStrikeOut: u32, fdwCharSet: u32, fdwOutputPrecision: u32, fdwClipPrecision: u32, fdwQuality: u32, fdwPitchAndFamily: u32, lpszFace: usize) callconv(w32cc.WINAPI) usize {
-    _ = nEscapement;
-    _ = nOrientation;
-    _ = fdwUnderline;
-    _ = fdwStrikeOut;
-    _ = fdwOutputPrecision;
-    _ = fdwClipPrecision;
-    _ = fdwQuality;
-    _ = fdwPitchAndFamily;
+pub fn CreateFontA(nHeight: i32, nWidth: i32, _: i32, _: i32, fnWeight: i32, fdwItalic: u32, _: u32, _: u32, fdwCharSet: u32, _: u32, _: u32, _: u32, _: u32, lpszFace: usize) callconv(w32cc.WINAPI) usize {
     var fd = gdi32.FontData{};
     fd.height = nHeight;
     fd.width = nWidth;
@@ -592,25 +565,19 @@ pub fn CreateFontA(nHeight: i32, nWidth: i32, nEscapement: i32, nOrientation: i3
 
 /// Set RGB (red, green, blue) color values and flags in a range of entries in a logical palette.
 /// Implementation status: Stub
-pub fn stub_SetPaletteEntries(hpal: usize, iStart: u32, cEntries: u32, pPalEntries: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hpal;
-    _ = iStart;
-    _ = pPalEntries;
-    _ = cEntries;
+pub fn stub_SetPaletteEntries(_: usize, _: u32, _: u32, _: usize) callconv(w32cc.WINAPI) u32 {
     return 0;
 }
 
 /// Reset the origin of the specified brush or reset the specified palette.
 /// Implementation status: Stub
-pub fn stub_UnrealizeObject(h: usize) callconv(w32cc.WINAPI) i32 {
-    _ = h;
+pub fn stub_UnrealizeObject(_: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
 /// Create a halftone palette for the specified device context.
 /// Implementation status: Partially implemented
-pub fn CreateHalftonePalette(hdc: usize) callconv(w32cc.WINAPI) usize {
-    _ = hdc;
+pub fn CreateHalftonePalette(_: usize) callconv(w32cc.WINAPI) usize {
     const handle = gdi32.nextHandle();
     if (!gdi32.registerObject(.{ .handle = handle, .obj_type = .Palette, .data = .{ .none = {} } })) return nullGdiObject("CreateHalftonePalette");
     if (trace.enable_tracing) trace.print("GDI32: CreateHalftonePalette -> 0x{x}\n", .{handle});
@@ -619,8 +586,7 @@ pub fn CreateHalftonePalette(hdc: usize) callconv(w32cc.WINAPI) usize {
 
 /// Create a logical brush with the specified bitmap pattern.
 /// Implementation status: Partially implemented
-pub fn CreatePatternBrush(hBitmap: usize) callconv(w32cc.WINAPI) usize {
-    _ = hBitmap;
+pub fn CreatePatternBrush(_: usize) callconv(w32cc.WINAPI) usize {
     const handle = gdi32.nextHandle();
     // style 3 = pattern
     if (!gdi32.registerObject(.{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0, .style = 3 } } })) return nullGdiObject("CreatePatternBrush");
@@ -630,11 +596,7 @@ pub fn CreatePatternBrush(hBitmap: usize) callconv(w32cc.WINAPI) usize {
 
 /// EnumFontsA — enumerates the fonts available on a specified device.
 /// Returns 1 (success, no fonts enumerated) without invoking the callback.
-pub fn EnumFontsA(hdc: usize, lpLogfont: usize, lpProc: usize, lParam: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hdc;
-    _ = lpLogfont;
-    _ = lpProc;
-    _ = lParam;
+pub fn EnumFontsA(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: EnumFontsA -> 1 (no fonts enumerated)\n", .{});
     return 1;
 }

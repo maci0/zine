@@ -21,37 +21,20 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetPrinterDriverW", stub_ret0_6);
 }
 
-fn stub_ret0_1(a: usize) callconv(w32cc.WINAPI) i32 {
-    _ = a;
+fn stub_ret0_1(_: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
-fn stub_ret0_3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) i32 {
-    _ = a;
-    _ = b;
-    _ = c;
+fn stub_ret0_3(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
-fn stub_ret0_6(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) callconv(w32cc.WINAPI) i32 {
-    _ = a;
-    _ = b;
-    _ = c;
-    _ = d;
-    _ = e;
-    _ = f;
+fn stub_ret0_6(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
-fn stub_WritePrinter(hPrinter: usize, pBuf: usize, cbBuf: u32, pcWritten: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hPrinter;
-    _ = pBuf;
+fn stub_WritePrinter(_: usize, _: usize, cbBuf: u32, pcWritten: usize) callconv(w32cc.WINAPI) i32 {
     if (pcWritten != 0) @as(*u32, @ptrFromInt(pcWritten)).* = cbBuf;
     return 1;
 }
-fn stub_EnumPrintersA(Flags: u32, Name: usize, Level: u32, pPrinterEnum: usize, cbBuf: u32, pcbNeeded: usize, pcReturned: usize) callconv(w32cc.WINAPI) i32 {
-    _ = Flags;
-    _ = Name;
-    _ = Level;
-    _ = pPrinterEnum;
-    _ = cbBuf;
+fn stub_EnumPrintersA(_: u32, _: usize, _: u32, _: usize, _: u32, pcbNeeded: usize, pcReturned: usize) callconv(w32cc.WINAPI) i32 {
     if (pcbNeeded != 0) @as(*u32, @ptrFromInt(pcbNeeded)).* = 0;
     if (pcReturned != 0) @as(*u32, @ptrFromInt(pcReturned)).* = 0;
     return 1; // success with 0 printers

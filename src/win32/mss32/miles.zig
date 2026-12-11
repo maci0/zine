@@ -20,31 +20,23 @@ pub fn stub_get_timer_highest_delay() callconv(w32cc.WINAPI) u32 {
 }
 
 /// Implementation status: Partially implemented
-pub fn waveOutOpen(driver: usize, frequency: u32, bits: u32, channels: u32) callconv(w32cc.WINAPI) usize {
-    _ = driver;
-    _ = frequency;
-    _ = bits;
-    _ = channels;
+pub fn waveOutOpen(_: usize, _: u32, _: u32, _: u32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("MSS32: AIL_waveOutOpen\n", .{});
     return 0xBEEF0030; // Fake digital driver handle
 }
 
 /// Implementation status: Stub
-pub fn stub_allocate_sample(driver: usize) callconv(w32cc.WINAPI) usize {
-    _ = driver;
+pub fn stub_allocate_sample(_: usize) callconv(w32cc.WINAPI) usize {
     return 0xBEEF0031; // Fake sample handle
 }
 
 /// Implementation status: No-op fallback
-pub fn stub_sample_status(sample: usize) callconv(w32cc.WINAPI) u32 {
-    _ = sample;
+pub fn stub_sample_status(_: usize) callconv(w32cc.WINAPI) u32 {
     return 2; // SMP_DONE / SMP_STOPPED
 }
 
 /// Implementation status: Stub
-pub fn stub_open_stream(driver: usize, filename: usize, mem_size: u32) callconv(w32cc.WINAPI) usize {
-    _ = driver;
-    _ = mem_size;
+pub fn stub_open_stream(_: usize, filename: usize, _: u32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing and filename != 0) {
         const name = trace.c_span(filename);
         trace.print("MSS32: AIL_open_stream('{s}')\n", .{name});

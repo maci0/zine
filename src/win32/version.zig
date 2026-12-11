@@ -17,8 +17,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "VerQueryValueW", stub_VerQueryValueW);
 }
 
-fn stub_GetFileVersionInfoSizeA(lptstrFilename: usize, lpdwHandle: usize) callconv(w32cc.WINAPI) u32 {
-    _ = lptstrFilename;
+fn stub_GetFileVersionInfoSizeA(_: usize, lpdwHandle: usize) callconv(w32cc.WINAPI) u32 {
     if (lpdwHandle != 0) {
         @as(*u32, @ptrFromInt(lpdwHandle)).* = 0;
     }
@@ -26,19 +25,12 @@ fn stub_GetFileVersionInfoSizeA(lptstrFilename: usize, lpdwHandle: usize) callco
     return 0;
 }
 
-fn stub_GetFileVersionInfoA(lptstrFilename: usize, dwHandle: u32, dwLen: u32, lpData: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lptstrFilename;
-    _ = dwHandle;
-    _ = dwLen;
-    _ = lpData;
+fn stub_GetFileVersionInfoA(_: usize, _: u32, _: u32, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("VERSION: GetFileVersionInfoA -> 0\n", .{});
     return 0;
 }
 
-fn stub_VerQueryValueA(pBlock: usize, lpSubBlock: usize, lplpBuffer: usize, puLen: usize) callconv(w32cc.WINAPI) i32 {
-    _ = pBlock;
-    _ = lpSubBlock;
-    _ = lplpBuffer;
+fn stub_VerQueryValueA(_: usize, _: usize, _: usize, puLen: usize) callconv(w32cc.WINAPI) i32 {
     if (puLen != 0) {
         @as(*u32, @ptrFromInt(puLen)).* = 0;
     }
@@ -46,8 +38,7 @@ fn stub_VerQueryValueA(pBlock: usize, lpSubBlock: usize, lplpBuffer: usize, puLe
     return 0;
 }
 
-fn stub_GetFileVersionInfoSizeW(lptstrFilename: usize, lpdwHandle: usize) callconv(w32cc.WINAPI) u32 {
-    _ = lptstrFilename;
+fn stub_GetFileVersionInfoSizeW(_: usize, lpdwHandle: usize) callconv(w32cc.WINAPI) u32 {
     if (lpdwHandle != 0) {
         @as(*u32, @ptrFromInt(lpdwHandle)).* = 0;
     }
@@ -55,19 +46,12 @@ fn stub_GetFileVersionInfoSizeW(lptstrFilename: usize, lpdwHandle: usize) callco
     return 0;
 }
 
-fn stub_GetFileVersionInfoW(lptstrFilename: usize, dwHandle: u32, dwLen: u32, lpData: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lptstrFilename;
-    _ = dwHandle;
-    _ = dwLen;
-    _ = lpData;
+fn stub_GetFileVersionInfoW(_: usize, _: u32, _: u32, _: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("VERSION: GetFileVersionInfoW -> 0\n", .{});
     return 0;
 }
 
-fn stub_VerQueryValueW(pBlock: usize, lpSubBlock: usize, lplpBuffer: usize, puLen: usize) callconv(w32cc.WINAPI) i32 {
-    _ = pBlock;
-    _ = lpSubBlock;
-    _ = lplpBuffer;
+fn stub_VerQueryValueW(_: usize, _: usize, _: usize, puLen: usize) callconv(w32cc.WINAPI) i32 {
     if (puLen != 0) {
         @as(*u32, @ptrFromInt(puLen)).* = 0;
     }
