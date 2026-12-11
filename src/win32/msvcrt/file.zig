@@ -92,11 +92,17 @@ pub fn sopen(path_ptr: usize, oflag: i32, shflag: i32, pmode: i32) callconv(.c) 
     const o_rdwr = 0x0002;
     const o_append = 0x0008;
     const o_creat = 0x0100;
+    const o_excl = 0x0400;
     const o_trunc = 0x0200;
 
     const host_io = @import("../host_io.zig");
     var flags: u32 = 0;
     if ((oflag & o_creat) != 0) flags |= host_io.O_CREAT;
+    // _O_EXCL with _O_CREAT is the guest's create-only-if-absent guard: a
+    // rerun (retry after an ambiguous failure, replayed setup step) must
+    // fail EEXIST instead of reopening and truncating the first run's file.
+    // Dropping it made the guard a silent truncating reopen.
+    if ((oflag & o_creat) != 0 and (oflag & o_excl) != 0) flags |= host_io.O_EXCL;
     if ((oflag & o_rdwr) != 0) {
         flags |= host_io.O_RDWR;
     } else if ((oflag & o_wronly) != 0) {
@@ -107,6 +113,14 @@ pub fn sopen(path_ptr: usize, oflag: i32, shflag: i32, pmode: i32) callconv(.c) 
 
     const rc = host_io.open(path, flags, 0o666);
     if (rc < 0) {
+        // Exclusive-create refusal is EEXIST (17) so the guest's retry logic
+        // can tell "already created" from a generic open failure; other
+        // failures keep the -1 return beside a set errno, never a bare -1.
+        if ((flags & host_io.O_EXCL) != 0 and host_io.stat(path) != null) {
+            @import("state.zig").setErrno(17); // EEXIST
+        } else {
+            @import("state.zig").setErrno(2); // ENOENT: missing file/dir is the common _open failure
+        }
         if (trace.enable_tracing) trace.print("  -> failed\n", .{});
         return -1;
     }
@@ -380,4 +394,33 @@ test "_unlink deletes the file and rename moves it" {
     try std.testing.expectEqual(@as(i32, 0), unlink(@intFromPtr(".\\000000sy")));
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(runtime.io(), "000000sy", .{}));
     try std.testing.expectEqual(@as(i32, -1), unlink(@intFromPtr(".\\000000sy")));
+}
+
+test "_sopen _O_CREAT|_O_EXCL refuses a rerun and preserves the first file" {
+    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    const path_utils = @import("../../path_utils.zig");
+    const saved_dir = path_utils.current_directory;
+    const saved_len = path_utils.current_directory_len;
+    defer {
+        path_utils.current_directory = saved_dir;
+        path_utils.current_directory_len = saved_len;
+    }
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(runtime.io(), &dir_buf);
+    path_utils.setCurrentDirectory(dir_buf[0..dir_len]);
+    const guard = ".\\guard.bin";
+    const first = sopen(@intFromPtr(guard), 0x0001 | 0x0100 | 0x0400 | 0x0200, 0, 0);
+    try std.testing.expect(first >= 0);
+    try std.testing.expectEqual(@as(i32, 5), write(first, @intFromPtr("first"), 5));
+    try std.testing.expectEqual(@as(i32, 0), close(first));
+    const saved_errno = @import("state.zig").getErrno();
+    defer @import("state.zig").setErrno(saved_errno);
+    @import("state.zig").setErrno(0);
+    try std.testing.expectEqual(@as(i32, -1), sopen(@intFromPtr(guard), 0x0001 | 0x0100 | 0x0400 | 0x0200, 0, 0));
+    try std.testing.expectEqual(@as(i32, 17), @import("state.zig").getErrno());
+    const got = try tmp.dir.readFileAlloc(runtime.io(), "guard.bin", std.testing.allocator, .limited(1024));
+    defer std.testing.allocator.free(got);
+    try std.testing.expectEqualStrings("first", got);
 }
