@@ -58,6 +58,19 @@ static long get_ms(void) {
    overshoot batch's work to time it did not take. */
 static long bench_elapsed_ms;
 
+/* Observable sink for the timed loops' results. It must keep every
+   batch live at -O2 without being counted as work done: it used to
+   be folded into the returned op count masked to 255, inflating
+   the printed rate by up to 255 phantom ops on runs where the
+   count is small -- the 100 ms interpreter PE's sieve completes
+   only ~40 iterations there, and printed ~400 iterations/sec for
+   ~34 real ones (the 6 surviving-flag phantom is on top of the
+   per-batch sink's masked residue in the other tests). A volatile
+   file-scope accumulator is an observable use the compiler cannot
+   delete or fold, and it stays out of `iters`, so each rate is
+   exactly ops/elapsed. main reads it once per test. */
+static volatile long bench_sink;
+
 /* How long each test runs, in guest milliseconds. The runner overrides it
    (-DDURATION_MS=) for the modes whose interpreter makes 3 seconds of guest
    time cost minutes of wall time; the rates printed below are per second
@@ -99,14 +112,16 @@ static long bench_sieve(void) {
         iters++;
     }
     bench_elapsed_ms = get_ms() - start;
-    /* Result sink: the final sieve state is otherwise unread, so the
-       last batch is dead and an optimizing compiler may drop more.
-       Count the surviving flags once, outside the loops. */
+    /* Result sink (see bench_sink): the final sieve state is
+       otherwise unread, so the last batch is dead and an optimizing
+       compiler may drop more. Count the surviving flags once,
+       outside the loops. */
     {
         int i;
         long sink = 0;
         for (i = 0; i < 8192; i++) sink += flags[i];
-        return iters + (sink & 255);
+        bench_sink = sink;
+        return iters;
     }
 }
 
@@ -123,12 +138,12 @@ static long bench_integer(void) {
         iters += 2 * BENCH_BATCH;
     }
     bench_elapsed_ms = get_ms() - start;
-    /* Result sink: without an observable use the -O2 compiler proves
-       a..d dead and deletes the whole batch (add $0x4e20, no imul
-       in the loop), so test 1 timed only the clock read. Folding the
-       final state into the return keeps every iteration live; the
-       cost is one add per timed run, outside the loops. */
-    return iters + ((a ^ b ^ c ^ d) & 255);
+    /* Result sink (see bench_sink): without an observable use the
+       -O2 compiler proves a..d dead and deletes the whole batch
+       (add $0x4e20, no imul in the loop), so test 1 timed only the
+       clock read. The volatile store keeps every iteration live. */
+    bench_sink = (long)(a ^ b ^ c ^ d);
+    return iters;
 }
 
 static long bench_string(void) {
@@ -169,7 +184,8 @@ static long bench_string(void) {
         long sink = batch_sink;
         for (j = 0; a[j]; j++) sink += a[j];
         for (j = 0; b[j]; j++) sink += b[j];
-        return iters + (sink & 255);
+        bench_sink = sink;
+        return iters;
     }
 }
 
@@ -196,7 +212,8 @@ static long bench_memory(void) {
         int i;
         long sink = batch_sink;
         for (i = 0; i < 65536; i += 64) sink += (unsigned char)buf[i];
-        return iters + (sink & 255);
+        bench_sink = sink;
+        return iters;
     }
 }
 
@@ -235,24 +252,28 @@ void mainCRTStartup(void) {
         r = bench_integer();
         if (bench_elapsed_ms <= 0) { print("REFUSED: non-positive elapsed ms (clock did not advance); no rate measured\n"); ExitProcess(1); }
         e = bench_elapsed_ms;
+        { volatile long sink_read = bench_sink; (void)sink_read; }
         print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) / 1000); print(" Kops/s "); print(BENCH_RANK); print("\n");
 
         print("2. Memory Bandwidth...   ");
         r = bench_memory();
         if (bench_elapsed_ms <= 0) { print("REFUSED: non-positive elapsed ms (clock did not advance); no rate measured\n"); ExitProcess(1); }
         e = bench_elapsed_ms;
+        { volatile long sink_read = bench_sink; (void)sink_read; }
         print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) * 96); print(" KB/s "); print(BENCH_RANK); print("\n");
 
         print("3. String Operations...  ");
         r = bench_string();
         if (bench_elapsed_ms <= 0) { print("REFUSED: non-positive elapsed ms (clock did not advance); no rate measured\n"); ExitProcess(1); }
         e = bench_elapsed_ms;
+        { volatile long sink_read = bench_sink; (void)sink_read; }
         print_num(((r / e) * 1000L + ((r % e) * 1000L) / e) / 1000); print(" Kops/s "); print(BENCH_RANK); print("\n");
 
         print("4. Sieve (primes)...     ");
         r = bench_sieve();
         if (bench_elapsed_ms <= 0) { print("REFUSED: non-positive elapsed ms (clock did not advance); no rate measured\n"); ExitProcess(1); }
         e = bench_elapsed_ms;
+        { volatile long sink_read = bench_sink; (void)sink_read; }
         print_num((r / e) * 1000L + ((r % e) * 1000L) / e); print(" iterations/sec "); print(BENCH_RANK); print("\n");
     }
 
