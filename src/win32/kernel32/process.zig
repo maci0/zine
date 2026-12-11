@@ -74,8 +74,49 @@ pub fn UnhandledExceptionFilter(ExceptionInfo: usize) callconv(w32cc.WINAPI) u32
 
     // Give WebSocket time to flush
     runtime.pauseOrAdvance(100 * std.time.ns_per_ms);
+    reapAllChildrenOnExit();
     platform.exitProcess(1);
     return 1; // EXCEPTION_EXECUTE_HANDLER (though we never reach here)
+}
+
+/// Reaps every still-running tracked child on host exit.
+/// `ExitProcess` used `_exit`/`exit_group` at once here: tracked children
+/// were orphaned (reparented, still running) and unreaped grandchildren
+/// outlived the owner. Terminate each live child (SIGTERM, short grace,
+/// SIGKILL escalate like `stub_TerminateProcess`) and reap it before exit.
+/// No-op on non-native/WASM-nested runs, where the host owns the children.
+pub fn reapAllChildrenOnExit() void {
+    if (comptime !platform.is_native) return;
+    if (comptime @import("builtin").target.os.tag != .linux) return;
+    child_procs_mutex.lock();
+    defer child_procs_mutex.unlock();
+    for (&child_procs) |*cp| {
+        if (cp.reserved or cp.handle == 0 or cp.exitCode() != null) continue;
+        const child = &(cp.child orelse continue);
+        const pid: i32 = child.id orelse continue;
+        _ = std.os.linux.kill(pid, std.os.linux.SIG.TERM);
+        var spins: usize = 0;
+        while (spins < 100) : (spins += 1) {
+            var wait_status: i32 = 0;
+            const wrc = std.os.linux.waitpid(pid, &wait_status, std.os.linux.W.NOHANG);
+            if (std.os.linux.errno(wrc) == .SUCCESS and wrc != 0) {
+                child.id = null;
+                break;
+            }
+            if (std.os.linux.errno(wrc) == .CHILD) {
+                child.id = null;
+                break;
+            }
+            runtime.pauseOrAdvance(1 * std.time.ns_per_ms);
+        }
+        if (child.id != null) {
+            _ = std.os.linux.kill(pid, std.os.linux.SIG.KILL);
+            _ = child.wait(runtime.io()) catch |err| {
+                log.err("ExitProcess: child {d} could not be reaped: {t}", .{ pid, err });
+            };
+            child.id = null;
+        }
+    }
 }
 
 /// Ends the calling process and all its threads.
@@ -98,6 +139,7 @@ pub fn ExitProcess(exitCode: u32) callconv(w32cc.WINAPI) void {
         }
         return;
     }
+    reapAllChildrenOnExit();
     platform.exitProcess(@intCast(exitCode & 0xFF));
 }
 
@@ -2832,6 +2874,45 @@ test "TerminateProcess kills a child that ignores SIGTERM" {
 
     // The child must be gone (reaped), not merely signalled: waitpid from
     // here fails with ECHILD because TerminateProcess already collected it.
+    var wait_status: i32 = 0;
+    const wrc = std.os.linux.waitpid(@intCast(pid), &wait_status, std.os.linux.W.NOHANG);
+    try std.testing.expectEqual(std.os.linux.E.CHILD, std.os.linux.errno(wrc));
+}
+
+test "reapAllChildrenOnExit kills and reaps still-running children" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+
+    const saved_procs = child_procs;
+    defer child_procs = saved_procs;
+    child_procs = @as([max_child_procs]ChildProc, @splat(.{}));
+
+    const fork_rc = std.os.linux.fork();
+    const pid_signed: isize = @bitCast(fork_rc);
+    if (pid_signed < 0) return error.SkipZigTest;
+    if (pid_signed == 0) {
+        while (true) platform.sleep(10 * std.time.ns_per_ms);
+    }
+    const pid: i32 = @intCast(pid_signed);
+    defer {
+        _ = std.os.linux.kill(pid, std.os.linux.SIG.KILL);
+        var st: i32 = 0;
+        _ = std.os.linux.waitpid(@intCast(pid), &st, 0);
+    }
+    child_procs[0] = .{
+        .handle = 0xCA000003,
+        .child = .{
+            .id = pid,
+            .thread_handle = {},
+            .stdin = null,
+            .stdout = null,
+            .stderr = null,
+            .request_resource_usage_statistics = false,
+        },
+        .exit_code = std.atomic.Value(u32).init(child_still_running),
+    };
+    reapAllChildrenOnExit();
+    try std.testing.expect(child_procs[0].child.?.id == null);
     var wait_status: i32 = 0;
     const wrc = std.os.linux.waitpid(@intCast(pid), &wait_status, std.os.linux.W.NOHANG);
     try std.testing.expectEqual(std.os.linux.E.CHILD, std.os.linux.errno(wrc));

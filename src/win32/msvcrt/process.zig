@@ -455,6 +455,7 @@ pub fn exit(status: i32) callconv(.c) void {
         }
         return;
     }
+    @import("../kernel32/process.zig").reapAllChildrenOnExit();
     platform.exitProcess(@intCast(@as(u32, @bitCast(status)) & 0xFF));
 }
 
@@ -881,14 +882,27 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
             _ = std.os.linux.exit(127);
         }
         var wait_status: i32 = 0;
-        _ = std.os.linux.waitpid(@intCast(pid), &wait_status, 0);
+        // Retry on EINTR: an interrupted wait dropped here abandons the
+        // child unreaped (zombie) while reporting failure to the guest.
+        while (true) {
+            const wrc = std.os.linux.waitpid(@intCast(pid), &wait_status, 0);
+            if (std.os.linux.errno(wrc) == .INTR) continue;
+            if (@as(isize, @bitCast(wrc)) < 0) return -1;
+            break;
+        }
         const status: u32 = @bitCast(wait_status);
         if (std.posix.W.IFEXITED(status)) return std.posix.W.EXITSTATUS(status);
         return -1;
     }
 
     var child = std.process.spawn(rt_io, .{ .argv = args.items, .environ_map = &new_env_map }) catch return -1;
-    const term = child.wait(rt_io) catch return -1;
+    const term = child.wait(rt_io) catch {
+        // A failed wait must not abandon a live child: kill it, then reap
+        // best-effort so no zombie outlives this call.
+        child.kill(rt_io);
+        _ = child.wait(rt_io) catch {};
+        return -1;
+    };
     switch (term) {
         .exited => |code| return @intCast(code),
         else => return -1,
