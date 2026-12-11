@@ -35,7 +35,7 @@ The combined buffer is typically laid out as follows:
 
 ### 4. Heap
 - **Location**: Follows the thunks.
-- **Size**: 512 MB (`HEAP_RESERVE` in `wasm_main.zig`; raised from an earlier 32 MB because MSVC `c1.dll` requests ~50 MB+ compiler arenas). An in-process child PE spawned by `_spawnvp` gets its own buffer laid out the same way, with a 128 MB heap and the same header-sized stack (`CHILD_HEAP`, `CHILD_STACK`, `CHILD_THUNK`).
+- **Size**: the PE header's `SizeOfHeapReserve` (`pe.guestHeapReserve` in `src/pe.zig`: floored at 128 MB, capped at 512 MB, 0 falls back to the floor). The floor is the size the child spawn path proved LINK.EXE needs; the cap is the size the main path once reserved unconditionally (raised from an earlier 32 MB because MSVC `c1.dll` requests ~50 MB+ compiler arenas), kept as the ceiling against a forged reserve. An in-process child PE spawned by `_spawnvp` gets its own buffer laid out the same way (`CHILD_HEAP`, `CHILD_STACK`, `CHILD_THUNK`).
 - **Purpose**: The guest heap, used by `HeapAlloc`, `malloc`, and other guest memory allocation functions.
 
 ## Address Translation

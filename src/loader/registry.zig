@@ -686,14 +686,73 @@ pub const Registry = struct {
             const target_dll = fwd[0..dot];
             const target_func = fwd[dot + 1 ..];
             if (target_func.len == 0) return null;
-            // Ordinal forwarders ("DLL.#123") name a function-table slot the
-            // named walk cannot reach; leave them unresolved.
-            if (target_func[0] == '#') return null;
+            if (target_func[0] == '#') {
+                // Ordinal forwarder ("DLL.#123"): resolve by ordinal in the
+                // next hop instead of treating "#123" as a name.
+                const ord: u32 = std.fmt.parseInt(u32, target_func[1..], 10) catch return null;
+                return self.getExportByOrdinal(target_dll, ord);
+            }
             cur_dll = target_dll;
             cur_func = target_func;
             // The forwarder string points into `mod`'s image, which outlives
             // this call; the next iteration refolds its DLL half before any
             // free could matter.
+        }
+        return null;
+    }
+
+    /// Ordinal form of `getExport`: resolves PE ordinal `ordinal` in the
+    /// named module, then follows forwarder chains (named or ordinal)
+    /// exactly as the named walk does.
+    pub fn getExportByOrdinal(self: *Registry, dll_name: []const u8, ordinal: u32) ?usize {
+        var stack_key_buf: [256]u8 = undefined;
+        var cur_dll = dll_name;
+        var cur_ordinal: ?u32 = ordinal;
+        var cur_func: ?[]const u8 = null;
+        var hops: usize = 0;
+        while (hops < 16) : (hops += 1) {
+            var heap_key_buf: ?[]u8 = null;
+            defer if (heap_key_buf) |b| self.allocator.free(b);
+            const key_buf: []u8 = blk: {
+                if (foldKeyBufLen(cur_dll)) |need| {
+                    if (need <= stack_key_buf.len) break :blk stack_key_buf[0..need];
+                    heap_key_buf = self.allocator.alloc(u8, need) catch return null;
+                    break :blk heap_key_buf.?;
+                }
+                return null;
+            };
+            const key = text_utils.foldKeyUtf8(cur_dll, key_buf);
+            const mod = blk: {
+                self.mutex.lock();
+                defer self.mutex.unlock();
+                break :blk self.modules.get(key);
+            } orelse return null;
+            const fwd = blk: {
+                if (cur_ordinal) |ord| {
+                    switch (mod.getExportByOrdinalOrForward(ord)) {
+                        .addr => |addr| return addr,
+                        .absent => return null,
+                        .forward => |f| break :blk f,
+                    }
+                }
+                switch (mod.getExportOrForward(cur_func.?)) {
+                    .addr => |addr| return addr,
+                    .absent => return null,
+                    .forward => |f| break :blk f,
+                }
+            };
+            const dot = std.mem.indexOfScalar(u8, fwd, '.') orelse return null;
+            const target_dll = fwd[0..dot];
+            const target = fwd[dot + 1 ..];
+            if (target.len == 0) return null;
+            cur_dll = target_dll;
+            if (target[0] == '#') {
+                cur_ordinal = std.fmt.parseInt(u32, target[1..], 10) catch return null;
+                cur_func = null;
+            } else {
+                cur_ordinal = null;
+                cur_func = target;
+            }
         }
         return null;
     }

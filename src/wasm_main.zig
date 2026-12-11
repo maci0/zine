@@ -401,11 +401,12 @@ pub fn main(init: std.process.Init) !void {
     // Sized from the thunk table (one 6-byte slot per entry, page-rounded)
     // so enlarging MAX_THUNKS cannot silently shrink the headroom to zero.
     const THUNK_RESERVE: u32 = x86_thunks.THUNK_RESERVE_BYTES;
-    // MSVC c1.dll's CHeap requests multi-MB arenas (its default limit is
-    // ~50MB); a small guest heap made those VirtualAlloc calls fail and the
-    // compiler reported C1076/C1063 "heap space exhausted". The WASM module
-    // allows up to 2GB, so reserve plenty of room for the compiler heap.
-    const HEAP_RESERVE: u32 = 512 * 1024 * 1024; // 512 MB guest heap
+    // Heap reserve from the PE header (floored at the proved 128 MiB,
+    // capped at the old unconditional 512 MiB): MSVC c1.dll's CHeap
+    // requests multi-MB arenas (~50MB default), so a header-only size
+    // below the floor would regress; a forged 4 GiB reserve must not
+    // crowd the image out of the 2 GiB WASM max. See `guestHeapReserve`.
+    const HEAP_RESERVE: u32 = pe.guestHeapReserve(main_module.parser.getNtHeaders().OptionalHeader.SizeOfHeapReserve);
     // SizeOfImage is a field of the guest's header, and an anonymous mapping
     // of a multi-gigabyte SizeOfImage succeeds, so the image really can be
     // this large. The sum is therefore computed in u64 and checked: in u32 it
@@ -904,10 +905,11 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     const CHILD_STACK: u32 = pe.guestStackReserve(child_module.parser.getNtHeaders().OptionalHeader.SizeOfStackReserve);
     const CHILD_THUNK: u32 = x86_thunks.THUNK_RESERVE_BYTES;
     // LINK.EXE (spawned by CL.EXE) needs tens of MB for symbol tables and the
-    // output image; a 16MB child heap produced LNK1102 "out of memory". 128MB
-    // keeps the combined linear memory (main heap + child heap) within the
-    // 2GB module max.
-    const CHILD_HEAP: u32 = 128 * 1024 * 1024;
+    // output image; a 16MB child heap produced LNK1102 "out of memory". The
+    // header-derived reserve floors at that proved 128 MiB, so a LINK.EXE
+    // header asking for less keeps it, and the cap keeps main+child within
+    // the 2GB module max. See `guestHeapReserve`.
+    const CHILD_HEAP: u32 = pe.guestHeapReserve(child_module.parser.getNtHeaders().OptionalHeader.SizeOfHeapReserve);
     const child_combined_size: u64 = @as(u64, child_mapped_len) + CHILD_STACK + CHILD_THUNK + CHILD_HEAP;
     if (child_mapped_len > std.math.maxInt(u32) or child_combined_size > std.math.maxInt(u32)) {
         log.err("wasm: spawn handler: image of {d} bytes for '{s}' does not fit the 32-bit guest address space", .{ child_mapped_len, exe_path });
