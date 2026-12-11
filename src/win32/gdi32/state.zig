@@ -152,6 +152,21 @@ pub const GdiObject = struct {
 pub var gdi_objects: [512]GdiObject = @as([512]GdiObject, @splat(.{ .handle = 0, .obj_type = .Bitmap, .data = .{ .none = {} } }));
 pub var gdi_object_count: usize = 0;
 
+/// Aggregate cap on owned DIB pixel bytes across the whole table. The
+/// per-bitmap `max_dib_bytes` bounds one allocation; without this sum a
+/// guest creating 512 max-size bitmaps (the table size) reserves up to
+/// 128 GiB of host memory, each allocation individually "in bounds".
+/// Charged in registerDib, released in unregisterObjectCopy.
+pub const max_total_dib_bytes: u64 = 256 * 1024 * 1024;
+var owned_dib_bytes: u64 = 0;
+
+/// Owned pixel bytes currently charged against `max_total_dib_bytes`.
+pub fn totalOwnedDibBytes() u64 {
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    return owned_dib_bytes;
+}
+
 /// Guards `gdi_objects`/`gdi_object_count` and the DC table below. Two guest
 /// threads creating/deleting objects concurrently both claimed the same
 /// slot (lost objects, duplicated handles); swap-remove racing a register
@@ -248,6 +263,9 @@ pub fn unregisterObjectCopy(handle: usize) ?GdiObject {
     for (gdi_objects[0..gdi_object_count], 0..) |*obj, i| {
         if (obj.handle == handle) {
             const removed = obj.*;
+            if (removed.obj_type == .Bitmap and removed.data.bitmap.owned) {
+                owned_dib_bytes -= @min(@as(u64, @intCast(removed.data.bitmap.alloc_len)), owned_dib_bytes);
+            }
             gdi_objects[i] = gdi_objects[gdi_object_count - 1];
             gdi_objects[gdi_object_count - 1] = .{ .handle = 0, .obj_type = .Bitmap, .data = .{ .none = {} } };
             gdi_object_count -= 1;
@@ -261,6 +279,39 @@ pub fn unregisterObjectCopy(handle: usize) ?GdiObject {
 /// DeleteObject must free (see DibInfo.owned). Returns false when the table
 /// is full so callers can release their buffer instead of leaking it.
 pub fn registerDib(handle: usize, buffer: usize, width: u32, height: u32, bpp: u16, alloc_len: usize, owned: bool) bool {
+    // Charge owned bytes against the aggregate cap before publishing the
+    // entry: callers allocate first and free on a false return, so
+    // refusing here releases nothing extra. An upsert of an existing
+    // handle releases its old charge first (same handle, new buffer).
+    if (owned) {
+        gdi_mutex.lock();
+        defer gdi_mutex.unlock();
+        var existing: u64 = 0;
+        if (handle != 0) {
+            for (gdi_objects[0..gdi_object_count]) |*e| {
+                if (e.handle == handle and e.obj_type == .Bitmap and e.data.bitmap.owned) {
+                    existing = @intCast(e.data.bitmap.alloc_len);
+                }
+            }
+        }
+        const next = owned_dib_bytes - @min(existing, owned_dib_bytes) + @as(u64, @intCast(alloc_len));
+        if (next > max_total_dib_bytes) return false;
+        if (!registerObjectLocked(.{
+            .handle = handle,
+            .obj_type = .Bitmap,
+            .data = .{ .bitmap = .{
+                .handle = handle,
+                .buffer = buffer,
+                .width = width,
+                .height = height,
+                .bpp = bpp,
+                .alloc_len = alloc_len,
+                .owned = owned,
+            } },
+        })) return false;
+        owned_dib_bytes = next;
+        return true;
+    }
     return registerObject(.{
         .handle = handle,
         .obj_type = .Bitmap,
@@ -274,6 +325,23 @@ pub fn registerDib(handle: usize, buffer: usize, width: u32, height: u32, bpp: u
             .owned = owned,
         } },
     });
+}
+
+fn registerObjectLocked(obj: GdiObject) bool {
+    if (obj.handle != 0) {
+        for (gdi_objects[0..gdi_object_count]) |*e| {
+            if (e.handle == obj.handle) {
+                e.* = obj;
+                return true;
+            }
+        }
+    }
+    if (gdi_object_count < gdi_objects.len) {
+        gdi_objects[gdi_object_count] = obj;
+        gdi_object_count += 1;
+        return true;
+    }
+    return false;
 }
 
 /// Largest pixel buffer GDI allocates for a bitmap, in bytes. Win32 documents
@@ -464,4 +532,35 @@ pub fn bindDcBitmap(dc_handle: usize, bmp_handle: usize) void {
 pub fn getDcDibCopy(dc_handle: usize) ?DibInfo {
     const entry = copyDc(dc_handle) orelse return null;
     return findDibCopy(entry.bitmap);
+}
+
+test "owned DIB bytes are charged against the aggregate cap and released on unregister" {
+    const saved_objects = gdi_objects;
+    const saved_count = gdi_object_count;
+    const saved_bytes = owned_dib_bytes;
+    defer {
+        gdi_objects = saved_objects;
+        gdi_object_count = saved_count;
+        owned_dib_bytes = saved_bytes;
+    }
+    gdi_object_count = 0;
+    owned_dib_bytes = 0;
+    var px: [16]u8 = @splat(1);
+    const h1 = nextHandle();
+    try std.testing.expect(registerDib(h1, @intFromPtr(&px), 2, 2, 32, 16, true));
+    try std.testing.expectEqual(@as(u64, 16), totalOwnedDibBytes());
+    // A second max-size registration would pass the per-bitmap cap but
+    // must fail the aggregate one before publishing an entry.
+    const h2 = nextHandle();
+    try std.testing.expect(!registerDib(h2, @intFromPtr(&px), 8192, 8192, 32, @intCast(max_total_dib_bytes), true));
+    try std.testing.expectEqual(@as(u64, 16), totalOwnedDibBytes());
+    try std.testing.expect(findObject(h2) == null);
+    // Caller-owned scratch charges nothing, even at a huge nominal size.
+    const h3 = nextHandle();
+    _ = registerDib(h3, @intFromPtr(&px), 8192, 8192, 32, 0, false);
+    try std.testing.expectEqual(@as(u64, 16), totalOwnedDibBytes());
+    _ = unregisterObjectCopy(h1);
+    try std.testing.expectEqual(@as(u64, 0), totalOwnedDibBytes());
+    _ = unregisterObjectCopy(h3);
+    try std.testing.expectEqual(@as(u64, 0), totalOwnedDibBytes());
 }

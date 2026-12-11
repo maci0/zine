@@ -22,6 +22,7 @@ pub const O_RDONLY = posix_fs.O_RDONLY;
 pub const O_WRONLY = posix_fs.O_WRONLY;
 pub const O_RDWR = posix_fs.O_RDWR;
 pub const O_CREAT = posix_fs.O_CREAT;
+pub const O_EXCL = posix_fs.O_EXCL;
 pub const O_TRUNC = posix_fs.O_TRUNC;
 pub const O_APPEND = posix_fs.O_APPEND;
 
@@ -238,7 +239,7 @@ pub fn deleteFile(win32_path: []const u8) bool {
     const len = path_utils.toHostPath(win32_path, &host_buf);
     if (len == 0) return false;
     if (comptime builtin.target.os.tag == .linux) {
-        const rc = std.os.linux.unlink(host_buf[0..len]);
+        const rc = std.os.linux.unlink(@as([*:0]const u8, @ptrCast(&host_buf)));
         return @as(isize, @bitCast(rc)) == 0;
     }
     std.Io.Dir.cwd().deleteFile(runtime.io(), host_buf[0..len]) catch return false;

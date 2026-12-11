@@ -39,6 +39,15 @@ fn fileLengthLinux(file: std.Io.File) !u64 {
 const RESOURCE_DATA_IS_DIRECTORY: u32 = 0x80000000;
 const RESOURCE_OFFSET_MASK: u32 = 0x7FFFFFFF;
 
+/// Loader constant capping one PE file read whole into memory before
+/// parsing. The read is the first allocation load makes, sized by the
+/// file (user/outside-the-build input), so the bound is checked against
+/// this constant before alloc — not just against the 32-bit guest
+/// address-space limit, which would still allow a multi-gigabyte read
+/// staging bytes no valid PE image of this emulator maps. 512 MiB is far
+/// above any Win9x-era executable; larger images are refused whole.
+pub const max_pe_file_bytes: u64 = 512 * 1024 * 1024;
+
 /// True if `[off, off+size)` lies entirely within the mapped image. Every
 /// pointer formed from PE-supplied resource-directory offsets must pass this
 /// first: malformed PEs can otherwise form out-of-bounds references into
@@ -160,8 +169,8 @@ pub const Module = struct {
         // multi-gigabyte file from becoming a multi-gigabyte read on a host
         // that could size it, and keeps `@intCast` from trapping on one that
         // cannot widen it.
-        if (file_size > std.math.maxInt(u32)) {
-            log.err("Module.load: '{s}': file size {d} exceeds the 32-bit guest address space", .{ path, file_size });
+        if (file_size > @min(@as(u64, std.math.maxInt(u32)), max_pe_file_bytes)) {
+            log.err("Module.load: '{s}': file size {d} exceeds the {d}-byte loader cap (32-bit guest address space)", .{ path, file_size, max_pe_file_bytes });
             return error.InvalidPELayout;
         }
         const file_data = try allocator.alloc(u8, @intCast(file_size));
@@ -1071,4 +1080,25 @@ test "findExportRvaByOrdinalInImage resolves Base-relative slots, holes, and for
     try testing.expectEqual(@as(?u32, null), findExportRvaByOrdinalInImage(&image, dir_rva, dir_size, 4, &fwd)); // below Base
     try testing.expectEqual(@as(?u32, null), findExportRvaByOrdinalInImage(&image, dir_rva, dir_size, 9, &fwd)); // past end
     try testing.expectEqual(@as(?u32, null), findExportRvaByOrdinalInImage(&image, dir_rva, dir_size, 0xFFFFFFFF, &fwd)); // wraps below Base
+}
+
+test "load refuses a file past the loader byte cap before allocating it" {
+    if (comptime !@import("../platform.zig").is_native) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // Sparse file one byte past the cap: rejected on the length check,
+    // before the staging allocation the cap exists to bound.
+    const f = try tmp.dir.createFile(runtime.io(), "huge.exe", .{ .truncate = true });
+    defer f.close(runtime.io());
+    if (comptime builtin.target.os.tag == .linux) {
+        const rc = std.os.linux.ftruncate(f.handle, @intCast(max_pe_file_bytes + 1));
+        if (@as(isize, @bitCast(rc)) < 0) return error.SkipZigTest;
+    } else {
+        try f.setLength(runtime.io(), max_pe_file_bytes + 1);
+    }
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const plen = try tmp.dir.realPath(runtime.io(), &path_buf);
+    @memcpy(path_buf[plen..][0..9], "/huge.exe");
+    const full = path_buf[0 .. plen + 9];
+    try std.testing.expectError(error.InvalidPELayout, Module.load(std.testing.allocator, full));
 }

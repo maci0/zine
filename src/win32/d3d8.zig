@@ -165,6 +165,24 @@ var texture_vtbl: [64]usize = undefined;
 var surface_vtbl: [64]usize = undefined;
 var next_resource: usize = 0;
 
+/// Max texture edge, matching the MaxTextureWidth/Height fillD3D8Caps
+/// advertises: a CreateTexture past it can never be served by the
+/// caps-honouring guest, and its LockRect would allocate guest-sized
+/// storage lazily. Refuse at creation instead.
+pub const max_texture_edge: u32 = 2048;
+/// Cap on one vertex/index buffer: resourceData allocates the full
+/// data_len on first Lock, so an unbounded Length is a host allocation
+/// sized by one guest argument, checked only when Lock happens.
+pub const max_buffer_bytes: u32 = 64 * 1024 * 1024;
+
+fn surfaceBufferBytes() usize {
+    const w = renderer.frameWidth();
+    const h = renderer.frameHeight();
+    if (w == 0 or h == 0) return renderer.framebuf_bytes;
+    const area = @as(u64, w) * h * 4;
+    return @intCast(@min(area, @as(u64, renderer.framebuf_bytes)));
+}
+
 fn allocResource() ?*D3D8Resource {
     const memory = @import("shared.zig").raw_alloc(@sizeOf(D3D8Resource)) orelse return null;
     const resource: *D3D8Resource = @ptrCast(@alignCast(memory));
@@ -409,8 +427,8 @@ fn fillD3D8Caps(pCaps: usize) void {
     @as(*align(1) u32, @ptrFromInt(pCaps + 64)).* = 0x07030700; // TextureFilterCaps
     @as(*align(1) u32, @ptrFromInt(pCaps + 76)).* = 0x3F; // TextureAddressCaps
     @as(*align(1) u32, @ptrFromInt(pCaps + 84)).* = 0x1F; // LineCaps
-    @as(*align(1) u32, @ptrFromInt(pCaps + 88)).* = 2048; // MaxTextureWidth
-    @as(*align(1) u32, @ptrFromInt(pCaps + 92)).* = 2048; // MaxTextureHeight
+    @as(*align(1) u32, @ptrFromInt(pCaps + 88)).* = max_texture_edge; // MaxTextureWidth
+    @as(*align(1) u32, @ptrFromInt(pCaps + 92)).* = max_texture_edge; // MaxTextureHeight
     @as(*align(1) u32, @ptrFromInt(pCaps + 96)).* = 256; // MaxVolumeExtent
     @as(*align(1) u32, @ptrFromInt(pCaps + 100)).* = 8192; // MaxTextureRepeat
     @as(*align(1) u32, @ptrFromInt(pCaps + 104)).* = 2048; // MaxTextureAspectRatio
@@ -472,10 +490,13 @@ fn d3d8_CreateDevice(this: *IDirect3D8, Adapter: u32, DeviceType: u32, hFocusWin
         }
     }
 
-    // Allocate surface buffer
+    // Allocate surface buffer sized to the (clamped) frame, not a fixed
+    // 2048x2048 staging copy: Present/Clear copy only frameWidth()*
+    // frameHeight()*4 and bail when it does not fit, and the framebuffer
+    // itself is renderer.framebuf_bytes (1024x1024).
     if (surface_buffer.len == 0) {
         if (state.global_env) |genv| {
-            surface_buffer = genv.allocator.alloc(u8, 2048 * 2048 * 4) catch return @as(i32, @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY));
+            surface_buffer = genv.allocator.alloc(u8, surfaceBufferBytes()) catch return @as(i32, @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY));
         }
     }
 
@@ -649,10 +670,18 @@ fn device_GetDirect3D(this: *IDirect3DDevice8, ppD3D8: *?*IDirect3D8) callconv(w
     return 0;
 }
 
+fn validTextureSize(Width: u32, Height: u32) bool {
+    return Width != 0 and Height != 0 and Width <= max_texture_edge and Height <= max_texture_edge;
+}
+
 fn device_CreateTexture(this: *IDirect3DDevice8, Width: u32, Height: u32, Levels: u32, Usage: u32, Format: u32, Pool: u32, ppTexture: *?*D3D8Resource) callconv(w32cc.WINAPI) i32 {
     _ = this;
     _ = Levels;
     if (trace.enable_tracing) trace.print("D3D8: CreateTexture({d}x{d}, format={d})\n", .{ Width, Height, Format });
+    if (!validTextureSize(Width, Height)) {
+        ppTexture.* = null;
+        return @bitCast(w32.D3DERR_INVALIDCALL);
+    }
     ppTexture.* = allocResource() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
     const texture = ppTexture.*.?;
     texture.lpVtbl = &texture_vtbl;
@@ -670,6 +699,10 @@ fn device_CreateVertexBuffer(this: *IDirect3DDevice8, Length: u32, Usage: u32, F
     _ = FVF;
     _ = Pool;
     if (trace.enable_tracing) trace.print("D3D8: CreateVertexBuffer(len={d})\n", .{Length});
+    if (Length == 0 or Length > max_buffer_bytes) {
+        ppVB.* = null;
+        return @bitCast(w32.D3DERR_INVALIDCALL);
+    }
     ppVB.* = allocResource() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
     ppVB.*.?.data_len = Length;
     return 0;
@@ -681,6 +714,10 @@ fn device_CreateIndexBuffer(this: *IDirect3DDevice8, Length: u32, Usage: u32, Fo
     _ = Format;
     _ = Pool;
     if (trace.enable_tracing) trace.print("D3D8: CreateIndexBuffer(len={d})\n", .{Length});
+    if (Length == 0 or Length > max_buffer_bytes) {
+        ppIB.* = null;
+        return @bitCast(w32.D3DERR_INVALIDCALL);
+    }
     ppIB.* = allocResource() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
     ppIB.*.?.data_len = Length;
     return 0;
@@ -691,6 +728,10 @@ fn device_CreateRenderTarget(this: *IDirect3DDevice8, Width: u32, Height: u32, F
     _ = MultiSample;
     _ = Lockable;
     if (trace.enable_tracing) trace.print("D3D8: CreateRenderTarget({d}x{d})\n", .{ Width, Height });
+    if (!validTextureSize(Width, Height)) {
+        ppSurface.* = null;
+        return @bitCast(w32.D3DERR_INVALIDCALL);
+    }
     ppSurface.* = allocSurface() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
     ppSurface.*.?.width = Width;
     ppSurface.*.?.height = Height;
@@ -704,6 +745,10 @@ fn device_CreateDepthStencilSurface(this: *IDirect3DDevice8, Width: u32, Height:
     _ = this;
     _ = MultiSample;
     if (trace.enable_tracing) trace.print("D3D8: CreateDepthStencilSurface({d}x{d})\n", .{ Width, Height });
+    if (!validTextureSize(Width, Height)) {
+        ppSurface.* = null;
+        return @bitCast(w32.D3DERR_INVALIDCALL);
+    }
     ppSurface.* = allocSurface() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
     ppSurface.*.?.width = Width;
     ppSurface.*.?.height = Height;
@@ -715,6 +760,10 @@ fn device_CreateDepthStencilSurface(this: *IDirect3DDevice8, Width: u32, Height:
 
 fn device_CreateImageSurface(this: *IDirect3DDevice8, Width: u32, Height: u32, Format: u32, ppSurface: *?*D3D8Resource) callconv(w32cc.WINAPI) i32 {
     _ = this;
+    if (!validTextureSize(Width, Height)) {
+        ppSurface.* = null;
+        return @bitCast(w32.D3DERR_INVALIDCALL);
+    }
     ppSurface.* = allocSurface() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
     ppSurface.*.?.width = Width;
     ppSurface.*.?.height = Height;
@@ -1153,7 +1202,7 @@ test "D3D8 adapter identifier writes stay within the SDK structure" {
 
 test "an unsupported D3D8 surface container query clears its output and fails" {
     var resource = D3D8Resource{ .lpVtbl = undefined };
-    var output: ?*anyopaque = @ptrFromInt(0x1234);
+    var output: ?*anyopaque = @ptrFromInt(0x1000);
     try std.testing.expectEqual(@as(i32, @bitCast(@as(u32, 0x80004002))), surface_GetContainer(&resource, null, &output));
     try std.testing.expect(output == null);
 }
@@ -1262,4 +1311,43 @@ test "D3D8 Present copies BGRA verbatim and Clear fills each pixel" {
     try std.testing.expectEqual(@as(i32, 0), device_Clear(&global_d3d8_device, 0, 0, 3, 0x00A1B2C3, 0, 0));
     for (0..6) |i| try std.testing.expectEqualSlices(u8, &[_]u8{ 0xC3, 0xB2, 0xA1, 255 }, sb[i * 4 ..][0..4]);
     try std.testing.expectEqualSlices(u8, &[_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24 }, &fb);
+}
+
+test "D3D8 creation refuses sizes past the advertised caps before allocating" {
+    try std.testing.expect(validTextureSize(1, 1));
+    try std.testing.expect(validTextureSize(max_texture_edge, max_texture_edge));
+    try std.testing.expect(!validTextureSize(0, 8));
+    try std.testing.expect(!validTextureSize(max_texture_edge + 1, 8));
+    try std.testing.expect(!validTextureSize(8, std.math.maxInt(u32)));
+
+    var tex: ?*D3D8Resource = @ptrFromInt(0x1000);
+    try std.testing.expect(device_CreateTexture(&global_d3d8_device, 4096, 4096, 1, 0, 21, 0, &tex) < 0);
+    try std.testing.expect(tex == null);
+    var vb: ?*D3D8Resource = @ptrFromInt(0x1000);
+    try std.testing.expect(device_CreateVertexBuffer(&global_d3d8_device, max_buffer_bytes + 1, 0, 0, 0, &vb) < 0);
+    try std.testing.expect(vb == null);
+    var ib: ?*D3D8Resource = @ptrFromInt(0x1000);
+    try std.testing.expect(device_CreateIndexBuffer(&global_d3d8_device, 0, 0, 0, 0, &ib) < 0);
+    try std.testing.expect(ib == null);
+    var rt: ?*D3D8Resource = @ptrFromInt(0x1000);
+    try std.testing.expect(device_CreateRenderTarget(&global_d3d8_device, 0, 8, 21, 0, 0, &rt) < 0);
+    try std.testing.expect(rt == null);
+}
+
+test "D3D8 surface buffer is sized to the clamped frame, not a fixed 2048 square" {
+    const old_w = renderer.frameWidth();
+    const old_h = renderer.frameHeight();
+    defer {
+        renderer.setFrameWidth(old_w);
+        renderer.setFrameHeight(old_h);
+    }
+    renderer.setFrameWidth(640);
+    renderer.setFrameHeight(480);
+    try std.testing.expectEqual(@as(usize, 640 * 480 * 4), surfaceBufferBytes());
+    renderer.setFrameWidth(4096);
+    renderer.setFrameHeight(4096);
+    try std.testing.expectEqual(renderer.framebuf_bytes, surfaceBufferBytes());
+    renderer.setFrameWidth(0);
+    renderer.setFrameHeight(0);
+    try std.testing.expectEqual(renderer.framebuf_bytes, surfaceBufferBytes());
 }
