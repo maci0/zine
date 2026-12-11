@@ -15,7 +15,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ChooseColorA", stubs.ChooseColorA);
     try environment.addBuiltinExportComptime(m, "ChooseFontA", stubs.ChooseFontA);
     try environment.addBuiltinExportComptime(m, "PrintDlgA", stubs.PrintDlgA);
-    try environment.addBuiltinExportComptime(m, "CommDlgExtendedError", stubs.stub_ret0_0);
+    try environment.addBuiltinExportComptime(m, "CommDlgExtendedError", kernel32.stub_args0);
     try environment.addBuiltinExportComptime(m, "PageSetupDlgA", stubs.PageSetupDlgA);
     try environment.addBuiltinExportComptime(m, "FindTextA", stubs.FindTextA);
     try environment.addBuiltinExportComptime(m, "ReplaceTextA", stubs.ReplaceTextA);
@@ -25,6 +25,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ChooseColorW", stubs.ChooseColorA);
     try environment.addBuiltinExportComptime(m, "ChooseFontW", stubs.ChooseFontW);
     try environment.addBuiltinExportComptime(m, "PageSetupDlgW", stubs.PageSetupDlgW);
-    try environment.addBuiltinExportComptime(m, "FindTextW", stubs.stub_ret0_1);
-    try environment.addBuiltinExportComptime(m, "ReplaceTextW", stubs.stub_ret0_1);
+    try environment.addBuiltinExportComptime(m, "FindTextW", kernel32.stub_args1);
+    try environment.addBuiltinExportComptime(m, "ReplaceTextW", kernel32.stub_args1);
 }

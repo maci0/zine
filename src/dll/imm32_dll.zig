@@ -1,6 +1,7 @@
 //! IMM32.dll export definitions
 
 const w32cc = @import("win32").calling_convention;
+const stub_args = @import("win32").shared.stub_args;
 
 comptime {
     _ = @import("dll_common.zig");
@@ -11,9 +12,9 @@ comptime {
     @export(&stub_ImmSetCompositionWindow, .{ .name = "ImmSetCompositionWindow" });
     @export(&stub_ImmSetCompositionFontA, .{ .name = "ImmSetCompositionFontA" });
     @export(&stub_ImmGetVirtualKey, .{ .name = "ImmGetVirtualKey" });
-    @export(&stub_ret0_2, .{ .name = "ImmGetCompositionWindow" });
-    @export(&stub_ret0_2, .{ .name = "ImmAssociateContext" });
-    @export(&stub_ret0_3, .{ .name = "ImmNotifyIME" });
+    @export(stub_args(2), .{ .name = "ImmGetCompositionWindow" });
+    @export(stub_args(2), .{ .name = "ImmAssociateContext" });
+    @export(stub_args(3), .{ .name = "ImmNotifyIME" });
 }
 
 fn stub_ImmGetContext(hWnd: usize) callconv(w32cc.WINAPI) usize {
@@ -38,13 +39,5 @@ fn stub_ImmSetCompositionFontA(hIMC: usize, lplf: usize) callconv(w32cc.WINAPI) 
 }
 fn stub_ImmGetVirtualKey(hWnd: usize) callconv(w32cc.WINAPI) u32 {
     _ = hWnd;
-    return 0;
-}
-fn stub_ret0_2(a: usize, b: usize) callconv(w32cc.WINAPI) usize {
-    _ = .{ a, b };
-    return 0;
-}
-fn stub_ret0_3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) usize {
-    _ = .{ a, b, c };
     return 0;
 }

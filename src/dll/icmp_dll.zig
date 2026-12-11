@@ -1,23 +1,11 @@
 //! ICMP.dll export definitions
 
-const w32cc = @import("win32").calling_convention;
+const stub_args = @import("win32").shared.stub_args;
 
 comptime {
     _ = @import("dll_common.zig");
 
-    @export(&stub0, .{ .name = "IcmpCreateFile" });
-    @export(&stub1, .{ .name = "IcmpCloseHandle" });
-    @export(&stub8, .{ .name = "IcmpSendEcho2" });
-}
-
-fn stub0() callconv(w32cc.WINAPI) usize {
-    return 0;
-}
-fn stub1(a: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    return 0;
-}
-fn stub8(a: usize, b: usize, c: usize, d: usize, e: usize, f: usize, g: usize, h: usize) callconv(w32cc.WINAPI) usize {
-    _ = .{ a, b, c, d, e, f, g, h };
-    return 0;
+    @export(stub_args(0), .{ .name = "IcmpCreateFile" });
+    @export(stub_args(1), .{ .name = "IcmpCloseHandle" });
+    @export(stub_args(8), .{ .name = "IcmpSendEcho2" });
 }

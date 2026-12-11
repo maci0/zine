@@ -1,20 +1,11 @@
 //! MAG_HOOK.dll export definitions
 
-const w32cc = @import("win32").calling_convention;
+const stub_args = @import("win32").shared.stub_args;
 
 comptime {
     _ = @import("dll_common.zig");
 
-    @export(&stub1, .{ .name = "_InstallEventHook@4" });
-    @export(&stub2, .{ .name = "_FakeCursorMove@8" });
-    @export(&stub2, .{ .name = "_SetZoomRect@8" });
-}
-
-fn stub1(a: usize) callconv(w32cc.WINAPI) usize {
-    _ = a;
-    return 0;
-}
-fn stub2(a: usize, b: usize) callconv(w32cc.WINAPI) usize {
-    _ = .{ a, b };
-    return 0;
+    @export(stub_args(1), .{ .name = "_InstallEventHook@4" });
+    @export(stub_args(2), .{ .name = "_FakeCursorMove@8" });
+    @export(stub_args(2), .{ .name = "_SetZoomRect@8" });
 }

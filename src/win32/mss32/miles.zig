@@ -54,7 +54,3 @@ pub fn stub_noop2(_: usize, _: usize) callconv(w32cc.WINAPI) void {}
 pub fn stub_noop3(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) void {}
 /// Implementation status: Stub
 pub fn stub_noop5(_: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) void {}
-/// Implementation status: Stub
-pub fn stub_ret0_1(_: usize) callconv(w32cc.WINAPI) u32 {
-    return 0;
-}

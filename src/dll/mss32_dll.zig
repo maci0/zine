@@ -1,6 +1,7 @@
 //! MSS32.dll (Miles Sound System) export definitions
 
 const miles = @import("win32").mss32.miles;
+const stub_args = @import("win32").shared.stub_args;
 
 comptime {
     _ = @import("dll_common.zig");
@@ -22,19 +23,19 @@ comptime {
     @export(&miles.stub_noop1, .{ .name = "_AIL_resume_sample@4" });
     @export(&miles.stub_noop1, .{ .name = "_AIL_close_stream@4" });
     @export(&miles.stub_noop1, .{ .name = "_AIL_start_stream@4" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_sample_playback_rate@4" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_sample_volume@4" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_sample_pan@4" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_sample_loop_count@4" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_active_sample_count@4" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_sample_position@4" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_stream_status@4" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_stream_playback_rate@4" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_stream_volume@4" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_stream_pan@4" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_stream_loop_count@4" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_digital_handle_release@4" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_digital_handle_reacquire@4" });
+    @export(stub_args(1), .{ .name = "_AIL_sample_playback_rate@4" });
+    @export(stub_args(1), .{ .name = "_AIL_sample_volume@4" });
+    @export(stub_args(1), .{ .name = "_AIL_sample_pan@4" });
+    @export(stub_args(1), .{ .name = "_AIL_sample_loop_count@4" });
+    @export(stub_args(1), .{ .name = "_AIL_active_sample_count@4" });
+    @export(stub_args(1), .{ .name = "_AIL_sample_position@4" });
+    @export(stub_args(1), .{ .name = "_AIL_stream_status@4" });
+    @export(stub_args(1), .{ .name = "_AIL_stream_playback_rate@4" });
+    @export(stub_args(1), .{ .name = "_AIL_stream_volume@4" });
+    @export(stub_args(1), .{ .name = "_AIL_stream_pan@4" });
+    @export(stub_args(1), .{ .name = "_AIL_stream_loop_count@4" });
+    @export(stub_args(1), .{ .name = "_AIL_digital_handle_release@4" });
+    @export(stub_args(1), .{ .name = "_AIL_digital_handle_reacquire@4" });
     @export(&miles.stub_noop2, .{ .name = "_AIL_set_sample_playback_rate@8" });
     @export(&miles.stub_noop2, .{ .name = "_AIL_set_sample_volume@8" });
     @export(&miles.stub_noop2, .{ .name = "_AIL_set_sample_pan@8" });
@@ -50,7 +51,7 @@ comptime {
     @export(&miles.stub_noop2, .{ .name = "_AIL_set_sample_ms_position@8" });
     @export(&miles.stub_noop2, .{ .name = "_AIL_pause_stream@8" });
     @export(&miles.stub_noop2, .{ .name = "_AIL_register_stream_callback@8" });
-    @export(&miles.stub_ret0_1, .{ .name = "_AIL_get_preference@4" });
+    @export(stub_args(1), .{ .name = "_AIL_get_preference@4" });
     @export(&miles.stub_noop3, .{ .name = "_AIL_sample_ms_position@12" });
     @export(&miles.stub_noop3, .{ .name = "_AIL_stream_ms_position@12" });
     @export(&miles.stub_noop3, .{ .name = "_AIL_set_sample_type@12" });

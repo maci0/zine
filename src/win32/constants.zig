@@ -78,9 +78,6 @@ pub const DDSURFACEDESC = extern struct {
 // DirectSound
 // ============================================================
 
-/// DirectSound: Operation successful.
-pub const DS_OK: i32 = 0;
-
 /// DSBUFFERDESC dwFlags: Buffer is the primary buffer.
 pub const DSBCAPS_PRIMARYBUFFER: u32 = 0x00000001;
 
