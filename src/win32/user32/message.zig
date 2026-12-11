@@ -19,10 +19,10 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
         user32.pending_command_mutex.lock();
         defer user32.pending_command_mutex.unlock();
 
-        if (!user32.has_activated) {
+        if (!user32.getHasActivated()) {
             {
                 const msg = lpMsg;
-                msg.hwnd = @intCast(user32.global_hwnd);
+                msg.hwnd = @intCast(user32.getGlobalHwnd());
                 msg.message = w32.WM_ACTIVATE;
                 msg.wParam = w32.WA_ACTIVE;
                 msg.lParam = 0;
@@ -33,7 +33,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
 
             if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
                 if (trace.enable_tracing) trace.print("USER32: PeekMessageA -> Returning WM_ACTIVATE\n", .{});
-                user32.has_activated = true;
+                user32.setHasActivated(true);
             }
             return 1;
         }
@@ -46,7 +46,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
         if (!AA.sent) {
             {
                 const msg = lpMsg;
-                msg.hwnd = @intCast(user32.global_hwnd);
+                msg.hwnd = @intCast(user32.getGlobalHwnd());
                 msg.message = w32.WM_ACTIVATEAPP;
                 msg.wParam = 1; // TRUE = app is being activated
                 msg.lParam = 0;
@@ -64,7 +64,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
         if (user32.pending_command) |cmd_id| {
             {
                 const msg = lpMsg;
-                msg.hwnd = @intCast(user32.global_hwnd);
+                msg.hwnd = @intCast(user32.getGlobalHwnd());
                 msg.message = w32.WM_COMMAND;
                 msg.wParam = cmd_id;
                 msg.lParam = 0;
@@ -91,17 +91,17 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
             return 1;
         }
 
-        if (user32.needs_paint) {
+        if (user32.getNeedsPaint()) {
             if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
                 if (trace.enable_tracing) trace.print("USER32: PeekMessageA -> Dispatching WM_PAINT to all windows\n", .{});
-                user32.needs_paint = false;
+                user32.setNeedsPaint(false);
 
                 // Dispatch WM_PAINT to child windows (they inherit the class WndProc)
-                if (user32.global_wndproc) |wndproc| {
+                if (user32.getGlobalWndproc()) |wndproc| {
                     const proc = @intFromPtr(wndproc);
                     const paint_infos = user32.snapshotAllWindowInfo();
                     for (paint_infos.entries[0..paint_infos.count]) |*info| {
-                        if (info.hwnd != 0 and info.hwnd != user32.global_hwnd) {
+                        if (info.hwnd != 0 and info.hwnd != user32.getGlobalHwnd()) {
                             // Use per-window WndProc if set, else class WndProc
                             const wp = if (info.proc != 0) info.proc else proc;
                             if (trace.enable_tracing) trace.print("USER32: WM_PAINT dispatch child hwnd={x} proc={x}\n", .{ info.hwnd, wp });
@@ -115,7 +115,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
             // Return WM_PAINT for the main form
             {
                 const msg = lpMsg;
-                msg.hwnd = @intCast(user32.global_hwnd);
+                msg.hwnd = @intCast(user32.getGlobalHwnd());
                 msg.message = w32.WM_PAINT;
                 msg.wParam = 0;
                 msg.lParam = 0;
@@ -174,7 +174,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     if (k32_err.suppress_access_violations) {
         k32_err.suppress_access_violations = false;
         // Trigger a repaint now that initialization is complete
-        user32.needs_paint = true;
+        user32.setNeedsPaint(true);
     }
 
     return 0; // No messages
@@ -251,19 +251,19 @@ fn charFromVk(vk: u8) ?usize {
 pub fn DispatchMessageA(lpMsg: *user32.MSG) callconv(w32cc.WINAPI) isize {
     {
         const msg = lpMsg;
-        if (trace.enable_tracing) trace.print("USER32: DispatchMessageA(hwnd={x} Msg={x}, wParam={x}) edit_hwnd={x}\n", .{ msg.hwnd, msg.message, msg.wParam, user32.edit_hwnd });
+        if (trace.enable_tracing) trace.print("USER32: DispatchMessageA(hwnd={x} Msg={x}, wParam={x}) edit_hwnd={x}\n", .{ msg.hwnd, msg.message, msg.wParam, user32.getEditHwnd() });
 
         // Delphi CM_ACTIVATE (0xB000): skip if the main form doesn't exist yet.
         // Dispatching CM_ACTIVATE before Application.CreateForm completes
         // causes a nil reference crash in the WndProc that prevents form creation.
-        if (msg.message == 0xB000 and !user32.main_form_created) {
+        if (msg.message == 0xB000 and !user32.getMainFormCreated()) {
             return 0;
         }
 
         // EDIT/RichEdit class: WM_CHAR posted directly to the control hwnd
         // (e.g. PostMessageA(edit, WM_CHAR, ...)). Handled before any
         // WndProc dispatch, mirroring the real edit class wndproc.
-        if ((@as(usize, msg.hwnd) == user32.edit_hwnd or @as(usize, msg.hwnd) == user32.rich_edit_hwnd) and msg.message == 0x0102) {
+        if ((@as(usize, msg.hwnd) == user32.getEditHwnd() or @as(usize, msg.hwnd) == user32.getRichEditHwnd()) and msg.message == 0x0102) {
             const renderer = @import("../../gui/renderer.zig");
             renderer.editInsertChar(ansi.byteToCodepoint(@intCast(msg.wParam & 0xFF)));
             return 1;
@@ -275,7 +275,7 @@ pub fn DispatchMessageA(lpMsg: *user32.MSG) callconv(w32cc.WINAPI) isize {
         if (msg.message == 0x0100 or msg.message == 0x0104) { // WM_KEYDOWN / WM_SYSKEYDOWN
             const hwnd = @as(usize, msg.hwnd);
             const vk = msg.wParam & 0xFF;
-            if ((vk == 0x20 or vk == 0x0D) and hwnd != user32.edit_hwnd) {
+            if ((vk == 0x20 or vk == 0x0D) and hwnd != user32.getEditHwnd()) {
                 var cls_buf: [max_control_class_len]u8 = undefined;
                 if (copyControlClass(hwnd, &cls_buf)) |cls| {
                     if (std.ascii.eqlIgnoreCase(cls, "Button")) {
@@ -283,7 +283,7 @@ pub fn DispatchMessageA(lpMsg: *user32.MSG) callconv(w32cc.WINAPI) isize {
                             const parent = info.parent;
                             const ctrl_id: u32 = @intCast(info.id);
                             const parent_proc = user32.getWndProc(parent) orelse
-                                (if (user32.global_wndproc) |p| @intFromPtr(p) else 0);
+                                (if (user32.getGlobalWndproc()) |p| @intFromPtr(p) else 0);
                             if (trace.enable_tracing) trace.print("USER32: Button hwnd={x} activated via key {x} -> WM_COMMAND({d}) to parent {x}\n", .{ hwnd, vk, ctrl_id, parent });
                             if (parent_proc != 0) {
                                 var err_flag: u32 = 0;
@@ -299,7 +299,7 @@ pub fn DispatchMessageA(lpMsg: *user32.MSG) callconv(w32cc.WINAPI) isize {
         // Look up per-hwnd WndProc first (for dialogs), then fall back to global
         const wndproc_addr: usize = if (user32.getWndProc(msg.hwnd)) |proc_addr|
             proc_addr
-        else if (user32.global_wndproc) |proc|
+        else if (user32.getGlobalWndproc()) |proc|
             @intFromPtr(proc)
         else
             0;
@@ -349,7 +349,7 @@ pub fn GetMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilt
             waited_ns = 0;
             {
                 const msg = lpMsg;
-                msg.hwnd = @intCast(user32.global_hwnd);
+                msg.hwnd = @intCast(user32.getGlobalHwnd());
                 msg.message = w32.WM_PAINT;
                 msg.wParam = 0;
                 msg.lParam = 0;
@@ -375,7 +375,7 @@ pub fn PostMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
     user32.pending_command_mutex.lock();
     defer user32.pending_command_mutex.unlock();
     _ = user32.enqueuePendingMessage(.{
-        .hwnd = @intCast(if (hWnd == 0) user32.global_hwnd else hWnd),
+        .hwnd = @intCast(if (hWnd == 0) user32.getGlobalHwnd() else hWnd),
         .message = Msg,
         .wParam = @intCast(wParam),
         .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),
@@ -392,7 +392,7 @@ pub fn PostQuitMessage(nExitCode: i32) callconv(w32cc.WINAPI) void {
     user32.pending_command_mutex.lock();
     defer user32.pending_command_mutex.unlock();
     _ = user32.enqueuePendingMessage(.{
-        .hwnd = @intCast(user32.global_hwnd),
+        .hwnd = @intCast(user32.getGlobalHwnd()),
         .message = w32.WM_QUIT,
         .wParam = @intCast(@as(u32, @bitCast(nExitCode))),
         .lParam = 0,
@@ -410,7 +410,7 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
     // WM_SETTEXT = 0x000C — update the text of a control
     if (Msg == 0x000C and lParam != 0) {
         // EDIT/RichEdit controls take the text into their buffer.
-        if (hWnd == user32.edit_hwnd or hWnd == user32.rich_edit_hwnd) {
+        if (hWnd == user32.getEditHwnd() or hWnd == user32.getRichEditHwnd()) {
             if (handleEditMsg(Msg, wParam, lParam)) |r| return r;
         }
         // WM_SETTEXT hands over CP1252 ANSI bytes; the stores and the renderer
@@ -424,7 +424,7 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
         if (hWnd >= dialog_base and hWnd < dialog_base + 0x10000) {
             const ctrl_id: i32 = @intCast(hWnd ^ dialog_base);
             renderer.updateControlText(ctrl_id, text);
-        } else if (hWnd == user32.global_hwnd or hWnd == DIALOG_HWND) {
+        } else if (hWnd == user32.getGlobalHwnd() or hWnd == DIALOG_HWND) {
             // Main window title update
             renderer.setTitle(text);
         } else {
@@ -438,7 +438,7 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
     // WM_GETTEXT = 0x000D for non-edit controls: uniform control text
     // read-back (dialog children, ListBox/ComboBox selection, per-hwnd text).
     if (Msg == 0x000D and lParam != 0 and wParam > 0) {
-        if (hWnd != user32.edit_hwnd and hWnd != user32.rich_edit_hwnd) {
+        if (hWnd != user32.getEditHwnd() and hWnd != user32.getRichEditHwnd()) {
             var text_buf: [512]u8 = undefined;
             const text = getControlTextInto(hWnd, &text_buf);
             if (text.len > 0) {
@@ -451,7 +451,7 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
     // EDIT / RichEdit control class behavior (built-in, like the real edit
     // wndproc). RichEdit is an EDIT superset — same text machinery, plus the
     // RichEdit 2.0 EM_* messages (WM_USER + n, per the MSVC6 richedit.h).
-    if (hWnd == user32.edit_hwnd or hWnd == user32.rich_edit_hwnd) {
+    if (hWnd == user32.getEditHwnd() or hWnd == user32.getRichEditHwnd()) {
         if (handleEditMsg(Msg, wParam, lParam)) |r| return r;
     }
 
@@ -513,8 +513,8 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
     }
 
     // Fall back to global WndProc only for the main window / dialog hwnd
-    if (hWnd == user32.global_hwnd or hWnd == 0) {
-        if (user32.global_wndproc) |wndproc| {
+    if (hWnd == user32.getGlobalHwnd() or hWnd == 0) {
+        if (user32.getGlobalWndproc()) |wndproc| {
             var err_flag: u32 = 0;
             return user32.callWndProcSafe(@intFromPtr(wndproc), hWnd, Msg, wParam, lParam, &err_flag);
         }
@@ -554,8 +554,8 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
                 defer if (owned.len > 0) runtime.gpa().free(owned);
                 break :blk @intCast(text_utils.utf8CodepointCount(owned));
             };
-            user32.edit_sel_start = new_len;
-            user32.edit_sel_end = new_len;
+            user32.setEditSelStart(new_len);
+            user32.setEditSelEnd(new_len);
             return 1;
         },
         0x000C => { // WM_SETTEXT
@@ -578,11 +578,11 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
         0x00B0 => { // EM_GETSEL: write (start, end) — wParam=start*, lParam=end*
             if (wParam != 0) {
                 @as(*align(1) u32, @ptrFromInt(trace.addr(wParam))).* =
-                    @bitCast(@as(u32, @intCast(user32.edit_sel_start)));
+                    @bitCast(@as(u32, @intCast(user32.getEditSelStart())));
             }
             if (lParam != 0) {
                 @as(*align(1) u32, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))))).* =
-                    @bitCast(@as(u32, @intCast(user32.edit_sel_end)));
+                    @bitCast(@as(u32, @intCast(user32.getEditSelEnd())));
             }
             return 0;
         },
@@ -598,8 +598,8 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             var conv_buf: [16384]u8 = undefined;
             const raw_str = if (lParam != 0) trace.c_span(@as(usize, @bitCast(lParam))) else "";
             const str = ansi.toUtf8(raw_str, &conv_buf);
-            const s_cp = @max(user32.edit_sel_start, 0);
-            const e_cp = @min(@max(user32.edit_sel_end, s_cp), text_len);
+            const s_cp = @max(user32.getEditSelStart(), 0);
+            const e_cp = @min(@max(user32.getEditSelEnd(), s_cp), text_len);
             const text = renderer.copyEditText(runtime.gpa());
             defer if (text.len > 0) runtime.gpa().free(text);
             const head_len = text_utils.byteOffsetOfCodepoint(text, @intCast(s_cp));
@@ -614,8 +614,8 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             }
             renderer.replaceEditSelection(str);
             const new_sel: i32 = @intCast(s_cp + @as(i32, @intCast(text_utils.utf8CodepointCount(str))));
-            user32.edit_sel_start = new_sel;
-            user32.edit_sel_end = new_sel;
+            user32.setEditSelStart(new_sel);
+            user32.setEditSelEnd(new_sel);
             return 1;
         },
         0x00C5 => return 1, // EM_LIMITTEXT: accepted (limit not enforced)
@@ -623,8 +623,8 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
         0x00CF => return 1, // EM_SETREADONLY: accepted
         0x00D5 => return 0x7FFFFFFE, // EM_GETLIMITTEXT
         0x0301 => { // WM_COPY: selection → clipboard (CF_TEXT)
-            const s = @max(user32.edit_sel_start, 0);
-            const e = @min(@max(user32.edit_sel_end, s), text_len);
+            const s = @max(user32.getEditSelStart(), 0);
+            const e = @min(@max(user32.getEditSelEnd(), s), text_len);
             if (e > s) {
                 const text = renderer.copyEditText(runtime.gpa());
                 defer if (text.len > 0) runtime.gpa().free(text);
@@ -637,8 +637,8 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
         WM_USER + 52 => { // EM_EXGETSEL: lParam = CHARRANGE* {cpMin, cpMax}
             if (lParam != 0) {
                 const cr: [*]u8 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
-                @as(*align(1) i32, @ptrCast(cr + 0)).* = user32.edit_sel_start;
-                @as(*align(1) i32, @ptrCast(cr + 4)).* = user32.edit_sel_end;
+                @as(*align(1) i32, @ptrCast(cr + 0)).* = user32.getEditSelStart();
+                @as(*align(1) i32, @ptrCast(cr + 4)).* = user32.getEditSelEnd();
             }
             return 0;
         },
@@ -673,8 +673,8 @@ fn handleEditMsg(Msg: u32, wParam: usize, lParam: isize) ?isize {
             return 1;
         },
         WM_USER + 62 => { // EM_GETSELTEXT: copy selected text to lParam
-            const s = @max(user32.edit_sel_start, 0);
-            const e = @min(@max(user32.edit_sel_end, s), text_len);
+            const s = @max(user32.getEditSelStart(), 0);
+            const e = @min(@max(user32.getEditSelEnd(), s), text_len);
             if (lParam != 0 and e > s) {
                 const text = renderer.copyEditText(runtime.gpa());
                 defer if (text.len > 0) runtime.gpa().free(text);
@@ -781,8 +781,8 @@ fn editClampSel(pos: i32, text_len: i32) i32 {
 /// Apply a guest-side selection change: update state + sync to the frontend.
 fn editSetSel(start: i32, end: i32) void {
     const renderer = @import("../../gui/renderer.zig");
-    user32.edit_sel_start = start;
-    user32.edit_sel_end = end;
+    user32.setEditSelStart(start);
+    user32.setEditSelEnd(end);
     const text = renderer.copyEditText(runtime.gpa());
     defer if (text.len > 0) runtime.gpa().free(text);
     renderer.setEditSelectionUtf16(start, end, text);
@@ -1040,7 +1040,7 @@ fn uncheckRadioGroup(hwnd: usize) void {
 fn notifyButtonParent(hwnd: usize, ctrl_id: i32) void {
     const parent = if (user32.snapshotWindowInfo(hwnd)) |info| info.parent else 0;
     const parent_proc = user32.getWndProc(parent) orelse
-        (if (user32.global_wndproc) |p| @intFromPtr(p) else 0);
+        (if (user32.getGlobalWndproc()) |p| @intFromPtr(p) else 0);
     if (parent_proc != 0) {
         var err_flag: u32 = 0;
         _ = user32.callWndProcSafe(parent_proc, parent, w32.WM_COMMAND, @as(usize, @intCast(ctrl_id)), @as(isize, @bitCast(hwnd)), &err_flag);
@@ -1547,7 +1547,7 @@ fn systemColor(index: usize) u32 {
 pub fn applyCtlColor(control_hwnd: usize, class_name: []const u8) u32 {
     const parent = if (user32.snapshotWindowInfo(control_hwnd)) |info| info.parent else 0;
     const parent_proc = user32.getWndProc(parent) orelse
-        (if (user32.global_wndproc) |p| @intFromPtr(p) else 0);
+        (if (user32.getGlobalWndproc()) |p| @intFromPtr(p) else 0);
     if (parent_proc == 0) return 0xFFFFFFFF;
 
     // Pick the WM_CTLCOLOR* message for this class.
@@ -2400,18 +2400,18 @@ test "EM_GETTEXTEX with cb 0 copies nothing" {
     const renderer = @import("../../gui/renderer.zig");
     const saved_text = renderer.edit_text_data;
     const saved_cap = renderer.edit_text_data_cap;
-    const saved_edit = user32.edit_hwnd;
-    const saved_rich = user32.rich_edit_hwnd;
+    const saved_edit = user32.getEditHwnd();
+    const saved_rich = user32.getRichEditHwnd();
     defer {
         renderer.edit_text_mutex.lock();
         defer renderer.edit_text_mutex.unlock();
         renderer.edit_text_data = saved_text;
         renderer.edit_text_data_cap = saved_cap;
     }
-    defer user32.edit_hwnd = saved_edit;
-    defer user32.rich_edit_hwnd = saved_rich;
-    user32.edit_hwnd = 0xABCD;
-    user32.rich_edit_hwnd = 0;
+    defer user32.setEditHwnd(saved_edit);
+    defer user32.setRichEditHwnd(saved_rich);
+    user32.setEditHwnd(0xABCD);
+    user32.setRichEditHwnd(0);
     // copyEditText on the cb>0 path reads runtime.gpa(); init it if the
     // test runner has not (cb=0 returns before touching it).
     runtime.init(std.Options.debug_io, testing.allocator, .empty);
@@ -2569,18 +2569,18 @@ test "EM_GETTEXTEX never splits a UTF-8 sequence at the cb limit" {
     const renderer = @import("../../gui/renderer.zig");
     const saved_text = renderer.edit_text_data;
     const saved_cap = renderer.edit_text_data_cap;
-    const saved_edit = user32.edit_hwnd;
-    const saved_rich = user32.rich_edit_hwnd;
+    const saved_edit = user32.getEditHwnd();
+    const saved_rich = user32.getRichEditHwnd();
     defer {
         renderer.edit_text_mutex.lock();
         defer renderer.edit_text_mutex.unlock();
         renderer.edit_text_data = saved_text;
         renderer.edit_text_data_cap = saved_cap;
     }
-    defer user32.edit_hwnd = saved_edit;
-    defer user32.rich_edit_hwnd = saved_rich;
-    user32.edit_hwnd = 0xABCD;
-    user32.rich_edit_hwnd = 0;
+    defer user32.setEditHwnd(saved_edit);
+    defer user32.setRichEditHwnd(saved_rich);
+    user32.setEditHwnd(0xABCD);
+    user32.setRichEditHwnd(0);
     runtime.init(std.Options.debug_io, testing.allocator, .empty);
     // "caf\xC3\xA9" (cafe with e-acute): the ANSI form is "caf\xE9". A cb
     // of 4 leaves room for 3 bytes plus the NUL, so the copy-out delivers

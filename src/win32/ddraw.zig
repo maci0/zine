@@ -14,6 +14,7 @@ const w32 = @import("constants.zig");
 const w32cc = @import("../calling_convention.zig");
 const d3d7 = @import("d3d7/d3d7.zig");
 const display_surface = @import("display_surface.zig");
+const runtime = @import("../runtime.zig");
 
 // --- COM VTables ---
 
@@ -151,6 +152,14 @@ var surface_heights: [MAX_SURFACES]u32 = @as([MAX_SURFACES]u32, @splat(0));
 
 var surface_count: u32 = 0;
 
+/// Guards the surface pool, the per-surface buffer map and the backbuffer
+/// pointer below. Guest threads create/flip/release surfaces concurrently;
+/// unsynchronized, two `CreateSurface` calls claim one pool slot and two
+/// `getOrAllocSurfaceBuffer` calls allocate two buffers for one surface
+/// (one leaked, both handed out). Sections are table scans/copies only;
+/// Blt/Flip pixel copies run outside it on the returned buffer pointer.
+var ddraw_mutex: runtime.Mutex = .{};
+
 // Per-surface buffer map: keyed by `this` pointer address.
 // Works with dxwrapper (different `this` pointers) and native surfaces alike.
 const MAX_SURFACE_BUFS = 64;
@@ -166,6 +175,8 @@ var backbuffer_h: u32 = 0;
 
 /// Look up the dimensions for a given surface pointer.
 fn getSurfaceDims(surf: *IDirectDrawSurface) struct { w: u32, h: u32 } {
+    ddraw_mutex.lock();
+    defer ddraw_mutex.unlock();
     for (0..surface_count) |i| {
         if (&surface_pool[i] == surf) {
             return .{ .w = surface_widths[i], .h = surface_heights[i] };
@@ -175,7 +186,15 @@ fn getSurfaceDims(surf: *IDirectDrawSurface) struct { w: u32, h: u32 } {
 }
 
 /// Get or allocate a per-surface buffer keyed by `this` pointer address.
+/// Lookup, alloc and insert are one critical section: split, two threads
+/// for the same surface both miss, both alloc, and the second insert
+/// overwrites the first's entry — leaking one buffer and handing the two
+/// callers different storage for one surface. The alloc/memset run under
+/// the lock (a one-off surface-sized memset, not per-frame work); Blt
+/// copies outside it.
 fn getOrAllocSurfaceBuffer(this_addr: usize) ?[*]u8 {
+    ddraw_mutex.lock();
+    defer ddraw_mutex.unlock();
     // Look up existing entry
     for (0..sbuf_count) |i| {
         if (sbuf_keys[i] == this_addr) return sbuf_ptrs[i];
@@ -206,6 +225,8 @@ fn getOrAllocSurfaceBuffer(this_addr: usize) ?[*]u8 {
 /// The declared surface dimensions do not bound it: a surface can be created
 /// larger than the viewport, while every buffer is viewport-sized.
 fn getSurfaceBufSize(this_addr: usize) usize {
+    ddraw_mutex.lock();
+    defer ddraw_mutex.unlock();
     for (0..sbuf_count) |i| {
         if (sbuf_keys[i] == this_addr) return sbuf_sizes[i];
     }
@@ -216,6 +237,8 @@ fn getSurfaceBufSize(this_addr: usize) usize {
 /// hold the buffer rather than the surface it belongs to. A pointer that is
 /// not one of ours is the display surface's own buffer.
 fn getBufLenByPtr(buf: [*]u8) usize {
+    ddraw_mutex.lock();
+    defer ddraw_mutex.unlock();
     for (0..sbuf_count) |i| {
         if (sbuf_ptrs[i] != null and @intFromPtr(sbuf_ptrs[i].?) == @intFromPtr(buf)) return sbuf_sizes[i];
     }
@@ -316,6 +339,8 @@ fn ddraw_QueryInterface(this: *anyopaque, riid: usize, ppvObj: *?*anyopaque) cal
 /// Release a surface's pixel buffer, if it owns one.
 /// Returns the buffer size in bytes, or null when this address owns none.
 fn releaseSurfaceBuffer(this_addr: usize) ?usize {
+    ddraw_mutex.lock();
+    defer ddraw_mutex.unlock();
     for (0..sbuf_count) |i| {
         if (sbuf_keys[i] != this_addr) continue;
         const size = sbuf_sizes[i];
@@ -482,7 +507,11 @@ fn ddraw_CreateSurface(this: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface
     if (h > 4096) h = 0;
 
     if (w > 0 and h > 0) {
-        // Offscreen surface with explicit dimensions
+        // Offscreen surface with explicit dimensions. Claim, publish and
+        // backbuffer-track under one lock: two threads creating surfaces
+        // at once must not claim the same pool slot.
+        ddraw_mutex.lock();
+        defer ddraw_mutex.unlock();
         if (surface_count < MAX_SURFACES) {
             const idx = surface_count;
             surface_pool[idx].lpVtbl = &surface_vtbl;
@@ -511,6 +540,8 @@ fn ddraw_CreateSurface(this: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface
             renderer.setResolution(display_surface.width, display_surface.height);
 
             // Create an implicit backbuffer in the pool
+            ddraw_mutex.lock();
+            defer ddraw_mutex.unlock();
             if (surface_count < MAX_SURFACES) {
                 const idx = surface_count;
                 surface_pool[idx].lpVtbl = &surface_vtbl;
@@ -551,10 +582,12 @@ fn ddraw_SetDisplayMode(this: *IDirectDraw, dwWidth: u32, dwHeight: u32, dwBPP: 
     // This ensures GetClientRect returns correct dimensions if the game cached
     // them during WM_CREATE (before SetWindowPos expanded the window).
     const user32 = @import("user32/state.zig");
-    user32.current_client_width = @intCast(dwWidth);
-    user32.current_client_height = @intCast(dwHeight);
+    user32.setCurrentClientWidth(@intCast(dwWidth));
+    user32.setCurrentClientHeight(@intCast(dwHeight));
 
     // Reset surface pool — app will create new surfaces
+    ddraw_mutex.lock();
+    defer ddraw_mutex.unlock();
     surface_count = 0;
     backbuffer_surface = null;
     backbuffer_w = 0;
@@ -932,10 +965,13 @@ fn surface_Unlock(this: *IDirectDrawSurface, lpRect: usize) callconv(w32cc.WINAP
 /// Implementation status: Partially implemented (presents the backbuffer to the renderer)
 fn surface_Flip(this: *IDirectDrawSurface, lpDDSurfaceTargetOverride: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
+    ddraw_mutex.lock();
+    const bb_addr: usize = if (backbuffer_surface) |bb| @intFromPtr(bb) else 0;
+    ddraw_mutex.unlock();
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::Flip (this=0x{x} override=0x{x} bb=0x{x})\n", .{
         @intFromPtr(this),
         lpDDSurfaceTargetOverride,
-        if (backbuffer_surface) |bb| @intFromPtr(bb) else @as(usize, 0),
+        bb_addr,
     });
 
     // In fullscreen mode, Flip presents the backbuffer.
@@ -949,8 +985,11 @@ fn surface_Flip(this: *IDirectDrawSurface, lpDDSurfaceTargetOverride: usize, dwF
 
     if (src_buf == null) {
         // Try the backbuffer surface's pool address
-        if (backbuffer_surface) |bb| {
-            src_buf = getOrAllocSurfaceBuffer(@intFromPtr(bb));
+        ddraw_mutex.lock();
+        const bb = backbuffer_surface;
+        ddraw_mutex.unlock();
+        if (bb) |b| {
+            src_buf = getOrAllocSurfaceBuffer(@intFromPtr(b));
         }
     }
 
@@ -959,6 +998,8 @@ fn surface_Flip(this: *IDirectDrawSurface, lpDDSurfaceTargetOverride: usize, dwF
         // non-primary one. This can present an unrelated surface, so
         // name it in the trace: a frame from the wrong surface must not
         // pass silently as this surface's frame.
+        ddraw_mutex.lock();
+        defer ddraw_mutex.unlock();
         for (0..sbuf_count) |i| {
             if (sbuf_keys[i] != @intFromPtr(&global_primary_surface)) {
                 src_buf = sbuf_ptrs[i];
@@ -982,6 +1023,8 @@ fn surface_GetAttachedSurface(this: *IDirectDrawSurface, lpDDSCaps: usize, lplpD
     _ = this;
     _ = lpDDSCaps;
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::GetAttachedSurface\n", .{});
+    ddraw_mutex.lock();
+    defer ddraw_mutex.unlock();
     if (backbuffer_surface) |bb| {
         lplpDDAttachedSurface.* = bb;
     } else {

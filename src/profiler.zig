@@ -37,6 +37,17 @@ pub fn start() void {
     start_ns_plain = runtime.hostMonoNanoTimestamp();
 }
 
+/// `getElapsedMs` for a caller already holding `counters_mutex` (dump).
+fn getElapsedMsLocked() u64 {
+    if (comptime builtin.target.cpu.arch.isWasm()) return 0;
+    const s = start_ns_plain;
+    if (s == 0) return 0;
+    const now = runtime.hostMonoNanoTimestamp();
+    const delta = now - s;
+    if (delta < 0) return 0;
+    return @intCast(@as(u128, @intCast(delta)) / 1_000_000);
+}
+
 fn getElapsedMs() u64 {
     if (comptime builtin.target.cpu.arch.isWasm()) return 0;
     counters_mutex.lock();
@@ -171,7 +182,16 @@ pub fn dump() void {
     // for a report on the way out, and the guest thread races them.
     if (enabled.swap(false, .acq_rel)) return;
 
-    const elapsed_ms = getElapsedMs();
+    // Counters are incremented by every guest thread executing with the
+    // profiler on (`recordEip`/opcode/thunk paths take `counters_mutex`
+    // only on some backends). Snapshot under the lock so the report never
+    // reads a half-incremented u64 or a torn top-N table mid-update. The
+    // dump itself runs once at exit, so holding the lock for the sort is
+    // acceptable; `reset()` already takes both locks in this order
+    // (counters -> thunk_names), and dump follows the same order below.
+    counters_mutex.lock();
+    defer counters_mutex.unlock();
+    const elapsed_ms = getElapsedMsLocked();
     const elapsed_s = elapsed_ms / 1000;
     const elapsed_frac = elapsed_ms % 1000;
     const total = total_insns_plain;

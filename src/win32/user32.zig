@@ -531,13 +531,20 @@ pub const WS_HSCROLL = state.WS_HSCROLL;
 pub const WS_EX_CLIENTEDGE = state.WS_EX_CLIENTEDGE;
 pub const WS_EX_WINDOWEDGE = state.WS_EX_WINDOWEDGE;
 pub const WS_EX_STATICEDGE = state.WS_EX_STATICEDGE;
-pub const global_wndproc = &state.global_wndproc;
-pub const global_hwnd = &state.global_hwnd;
-pub const main_form_created = &state.main_form_created;
-pub const needs_paint = &state.needs_paint;
-pub const wndclass_bg_brush = &state.wndclass_bg_brush;
-pub const bg_needs_erase = &state.bg_needs_erase;
-pub const focused_hwnd = &state.focused_hwnd;
+pub const getGlobalWndproc = state.getGlobalWndproc;
+pub const setGlobalWndproc = state.setGlobalWndproc;
+pub const getGlobalHwnd = state.getGlobalHwnd;
+pub const setGlobalHwnd = state.setGlobalHwnd;
+pub const getMainFormCreated = state.getMainFormCreated;
+pub const setMainFormCreated = state.setMainFormCreated;
+pub const getNeedsPaint = state.getNeedsPaint;
+pub const setNeedsPaint = state.setNeedsPaint;
+pub const getWndclassBgBrush = state.getWndclassBgBrush;
+pub const setWndclassBgBrush = state.setWndclassBgBrush;
+pub const getBgNeedsErase = state.getBgNeedsErase;
+pub const setBgNeedsErase = state.setBgNeedsErase;
+pub const getFocusedHwnd = state.getFocusedHwnd;
+pub const setFocusedHwnd = state.setFocusedHwnd;
 pub const main_window_title = &state.main_window_title;
 pub const main_window_title_len = &state.main_window_title_len;
 pub const copyAnsiToGuest = state.copyAnsiToGuest;
@@ -559,10 +566,14 @@ pub const removeWindowInfo = state.removeWindowInfo;
 pub const setWndProc = state.setWndProc;
 pub const getWndProc = state.getWndProc;
 pub const updateWindowInfo = state.updateWindowInfo;
-pub const edit_hwnd = &state.edit_hwnd;
-pub const rich_edit_hwnd = &state.rich_edit_hwnd;
-pub const edit_sel_start = &state.edit_sel_start;
-pub const edit_sel_end = &state.edit_sel_end;
+pub const getEditHwnd = state.getEditHwnd;
+pub const setEditHwnd = state.setEditHwnd;
+pub const getRichEditHwnd = state.getRichEditHwnd;
+pub const setRichEditHwnd = state.setRichEditHwnd;
+pub const getEditSelStart = state.getEditSelStart;
+pub const setEditSelStart = state.setEditSelStart;
+pub const getEditSelEnd = state.getEditSelEnd;
+pub const setEditSelEnd = state.setEditSelEnd;
 pub const HwndText = state.HwndText;
 pub const hwnd_texts = &state.hwnd_texts;
 pub const hwnd_text_count = &state.hwnd_text_count;
@@ -571,16 +582,26 @@ pub const setHwndText = state.setHwndText;
 pub const copyHwndText = state.copyHwndText;
 pub const getHwndText = state.getHwndText;
 pub const removeHwndText = state.removeHwndText;
-pub const window_style = &state.window_style;
-pub const window_exstyle = &state.window_exstyle;
-pub const window_x = &state.window_x;
-pub const window_y = &state.window_y;
-pub const window_width = &state.window_width;
-pub const window_height = &state.window_height;
-pub const window_has_menu = &state.window_has_menu;
-pub const current_client_width = &state.current_client_width;
-pub const current_client_height = &state.current_client_height;
-pub const has_activated = &state.has_activated;
+pub const getWindowStyle = state.getWindowStyle;
+pub const setWindowStyle = state.setWindowStyle;
+pub const getWindowExStyle = state.getWindowExStyle;
+pub const setWindowExStyle = state.setWindowExStyle;
+pub const getWindowX = state.getWindowX;
+pub const setWindowX = state.setWindowX;
+pub const getWindowY = state.getWindowY;
+pub const setWindowY = state.setWindowY;
+pub const getWindowWidth = state.getWindowWidth;
+pub const setWindowWidth = state.setWindowWidth;
+pub const getWindowHeight = state.getWindowHeight;
+pub const setWindowHeight = state.setWindowHeight;
+pub const getWindowHasMenu = state.getWindowHasMenu;
+pub const setWindowHasMenu = state.setWindowHasMenu;
+pub const getCurrentClientWidth = state.getCurrentClientWidth;
+pub const setCurrentClientWidth = state.setCurrentClientWidth;
+pub const getCurrentClientHeight = state.getCurrentClientHeight;
+pub const setCurrentClientHeight = state.setCurrentClientHeight;
+pub const getHasActivated = state.getHasActivated;
+pub const setHasActivated = state.setHasActivated;
 pub const pending_command = &state.pending_command;
 pub const pending_command_mutex = &state.pending_command_mutex;
 pub const pending_messages = &state.pending_messages;
@@ -615,11 +636,11 @@ fn handleClose() void {
 fn handleExternalResize(clientW: i32, clientH: i32, sizeType: usize) void {
     if (clientW <= 0 or clientH <= 0) return;
 
-    const adj = calcFrameAdjustments(state.window_style, state.window_has_menu, state.window_exstyle);
-    state.current_client_width = clientW;
-    state.current_client_height = clientH;
-    state.window_width = clientW + adj.left + adj.right;
-    state.window_height = clientH + adj.top + adj.bottom;
+    const adj = calcFrameAdjustments(state.getWindowStyle(), state.getWindowHasMenu(), state.getWindowExStyle());
+    state.setCurrentClientWidth(clientW);
+    state.setCurrentClientHeight(clientH);
+    state.setWindowWidth(clientW + adj.left + adj.right);
+    state.setWindowHeight(clientH + adj.top + adj.bottom);
 
     const w: u32 = @intCast(@as(u16, @truncate(@as(u32, @bitCast(clientW)))));
     const h: u32 = @intCast(@as(u16, @truncate(@as(u32, @bitCast(clientH)))));
@@ -662,10 +683,11 @@ fn handleKeyEvent(vk_code: usize, is_down: bool) void {
     // Real Win32 routes keyboard messages to the FOCUSED window. If a child
     // control has focus (SetFocus / IsDialogMessage Tab), deliver there so
     // WM_KEYDOWN → TranslateMessage → WM_CHAR reaches the edit control etc.
-    const target_hwnd = if (state.focused_hwnd != 0 and state.focused_hwnd != state.global_hwnd)
-        state.focused_hwnd
+    const focused = state.getFocusedHwnd();
+    const target_hwnd = if (focused != 0 and focused != state.getGlobalHwnd())
+        focused
     else
-        state.global_hwnd;
+        state.getGlobalHwnd();
     const msg_mod = @import("user32/message.zig");
     msg_mod.postMessageTo(target_hwnd, msg_id, vk_code, @as(isize, @intCast(@as(i32, @bitCast(lp)))));
 }

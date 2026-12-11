@@ -564,7 +564,7 @@ fn d3d3_CreateDevice(this: *IDirect3D7, rclsid: usize, lpDDS: usize, lplpD3DDevi
     // Signal that a paint is needed — so the next PeekMessageA returns WM_PAINT,
     // allowing the game's WndProc to initialize rendering now that the D3D device exists.
     const user32 = @import("../user32/state.zig");
-    user32.needs_paint = true;
+    user32.setNeedsPaint(true);
     return w32.D3D_OK;
 }
 
