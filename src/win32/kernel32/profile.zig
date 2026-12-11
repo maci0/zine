@@ -308,6 +308,37 @@ pub fn GetPrivateProfileSectionA(lpAppName: usize, lpReturnedString: usize, nSiz
     return @intCast(used - 1);
 }
 
+/// Rewrites `content` with the whole `[section]` (header and its key
+/// lines) removed, in memory. The WritePrivateProfileString null-key
+/// deletion: same case-insensitive first-match section scan as
+/// `lookupIniValue`, dropping lines from the section header up to (not
+/// including) the next section header. Absent section is a no-op.
+/// Returns bytes used or null when `out_buf` cannot hold the result.
+pub fn deleteIniSection(content_in: []const u8, section_name: []const u8, out_buf: []u8) ?usize {
+    const content = stripUtf8Bom(content_in);
+    var in_section = false;
+    var w: usize = 0;
+    var pos: usize = 0;
+    while (pos < content.len) {
+        const line_end = std.mem.indexOfScalar(u8, content[pos..], '\n') orelse content.len - pos;
+        const nl_end = pos + line_end + @as(usize, if (pos + line_end < content.len) 1 else 0);
+        const raw = content[pos..nl_end];
+        var line = std.mem.trimEnd(u8, raw, "\r\n");
+        line = std.mem.trimStart(u8, line, " \t");
+        if (line.len > 0 and line[0] == '[') {
+            in_section = false;
+            if (std.mem.findScalar(u8, line, ']')) |end| {
+                in_section = text_utils.eqlIgnoreCaseName(line[1..end], section_name);
+            }
+        }
+        if (!in_section) {
+            w = writeIniSlice(raw, out_buf, w) orelse return null;
+        }
+        pos = nl_end;
+    }
+    return w;
+}
+
 /// Rewrites `content` with `key=value` stored under `[section]`, in memory.
 /// Naturally idempotent: (section, key) is the natural key, so a second
 /// call with the same value rewrites the one existing line in place and
@@ -503,7 +534,7 @@ fn rewriteIniFileLocked(label: []const u8, file_path_raw: []const u8, bytes: []c
 /// (1) or 0 with last error set. Re-running the same write converges on
 /// the same bytes (`upsertIniValue`), and a write that finds the value
 /// already stored leaves the file untouched.
-fn writePrivateProfileValue(section: []const u8, key: []const u8, value: ?[]const u8, lpFileName: usize) i32 {
+fn writePrivateProfileValue(section: []const u8, key: ?[]const u8, value: ?[]const u8, lpFileName: usize) i32 {
     const file_path_raw = trace.c_span(lpFileName);
     if (file_path_raw.len == 0 or section.len == 0) return 0;
     // Serialize the whole read-modify-write: two guest threads writing
@@ -523,7 +554,10 @@ fn writePrivateProfileValue(section: []const u8, key: []const u8, value: ?[]cons
     const bom_len = content.len - stripUtf8Bom(content).len;
 
     var out_buf: [max_ini_file_bytes]u8 = undefined;
-    const body_len = upsertIniValue(content, section, key, value, out_buf[bom_len..]) orelse return 0;
+    const body_len = blk: {
+        if (key) |k| break :blk upsertIniValue(content, section, k, value, out_buf[bom_len..]) orelse return 0;
+        break :blk deleteIniSection(content, section, out_buf[bom_len..]) orelse return 0;
+    };
     const out_len = bom_len + body_len;
     if (bom_len > 0) @memcpy(out_buf[0..bom_len], content[0..bom_len]);
     if (read.exists and out_len == read.len and std.mem.eql(u8, out_buf[0..out_len], content)) {
@@ -533,15 +567,15 @@ fn writePrivateProfileValue(section: []const u8, key: []const u8, value: ?[]cons
 }
 
 /// Copies a string into the specified section of an initialization file.
-/// Implementation status: Partially implemented (upsert over the host file; a null key deletes the section's keys, still unsupported)
+/// Implementation status: Partially implemented (upsert over the host file; a null key deletes the whole section)
 pub fn stub_WritePrivateProfileStringA(lpAppName: usize, lpKeyName: usize, lpString: usize, lpFileName: usize) callconv(w32cc.WINAPI) i32 {
     if (lpAppName == 0 or lpFileName == 0) return 0;
     const section = trace.c_span(lpAppName);
     const value: ?[]const u8 = if (lpString == 0) null else trace.c_span(lpString);
-    if (lpKeyName == 0) return 0; // Section-wide delete: not supported.
-    const key = trace.c_span(lpKeyName);
+    // Null key deletes the whole section (Win32); lpString is ignored then.
+    const key: ?[]const u8 = if (lpKeyName == 0) null else trace.c_span(lpKeyName);
     const rc = writePrivateProfileValue(section, key, value, lpFileName);
-    if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileStringA('{s}', '{s}', file='{s}') -> {d}\n", .{ section, key, trace.c_span(lpFileName), rc });
+    if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileStringA('{s}', '{s}', file='{s}') -> {d}\n", .{ section, key orelse "<section>", trace.c_span(lpFileName), rc });
     return rc;
 }
 
@@ -554,12 +588,11 @@ pub fn stub_WritePrivateProfileStringW(lpAppName: usize, lpKeyName: usize, lpStr
     var str_buf: [1024]u8 = undefined;
     var fname_buf: [512]u8 = undefined;
     const section = wideToNarrow(lpAppName, &sec_buf);
-    if (lpKeyName == 0) return 0;
-    const key = wideToNarrow(lpKeyName, &key_buf);
+    const key: ?[]const u8 = if (lpKeyName == 0) null else wideToNarrow(lpKeyName, &key_buf);
     const value: ?[]const u8 = if (lpString == 0) null else wideToNarrow(lpString, &str_buf);
     _ = wideToNarrow(lpFileName, &fname_buf);
     const rc = writePrivateProfileValue(section, key, value, @intFromPtr(&fname_buf));
-    if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileStringW('{s}', '{s}') -> {d}\n", .{ section, key, rc });
+    if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileStringW('{s}', '{s}') -> {d}\n", .{ section, key orelse "<section>", rc });
     return rc;
 }
 
@@ -651,42 +684,6 @@ fn writePrivateProfileSection(section: []const u8, section_data: ?[]const u8, lp
         return 1; // Already stored: a retry changes nothing, file included.
     }
     return if (rewriteIniFileLocked("WritePrivateProfileSection", file_path_raw, cur_buf[0..cur_len])) @as(i32, 1) else 0;
-}
-
-/// Deletes the `[section]` header and its key lines from `content`,
-/// keeping every other byte (comments inside the section go with it,
-/// as Win32 section deletion drops the section whole). A repeat delete
-/// finds no header and returns the bytes unchanged.
-fn deleteIniSection(content_in: []const u8, section_name: []const u8, out_buf: []u8) ?usize {
-    const content = stripUtf8Bom(content_in);
-    var w: usize = 0;
-    var in_section = false;
-    var pos: usize = 0;
-    while (pos < content.len) {
-        const line_end = std.mem.indexOfScalar(u8, content[pos..], '\n') orelse content.len - pos;
-        const nl_end = pos + line_end + @as(usize, if (pos + line_end < content.len) 1 else 0);
-        const raw = content[pos..nl_end];
-        var line = std.mem.trimEnd(u8, raw, "\r\n");
-        line = std.mem.trimStart(u8, line, " \t");
-        if (line.len > 0 and line[0] == '[') {
-            if (std.mem.findScalar(u8, line, ']')) |end| {
-                const sec = line[1..end];
-                const matches = text_utils.eqlIgnoreCaseName(sec, section_name);
-                in_section = matches;
-                if (matches) {
-                    pos = nl_end;
-                    continue;
-                }
-            } else {
-                in_section = false;
-            }
-        }
-        if (!in_section) {
-            w = writeIniSlice(raw, out_buf, w) orelse return null;
-        }
-        pos = nl_end;
-    }
-    return w;
 }
 
 /// Ensures a `[section]` header exists in `content`, appending it at EOF
