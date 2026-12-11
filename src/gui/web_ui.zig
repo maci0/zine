@@ -2417,7 +2417,10 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 /// 24 KiB, the stylesheet's 7 KiB and the van's 1 KiB are the measured
 /// sizes after it (the document is unchanged at about 2.3 KiB), and the
 /// limits below keep the same roughly-a-KiB headroom over them. Measured
-/// total transfer before interactive is about 35 KiB.
+/// total transfer before interactive is about 35 KiB. A later pass also
+/// drops the whitespace-only lines the strippers leave where a comment
+/// stood and collapses the document's indentation the same way (about
+/// 0.5 KiB gzip across the five); the limits keep their headroom.
 const budget_document: usize = 3 * 1024;
 const budget_stylesheet: usize = 8 * 1024;
 const budget_script: usize = 26 * 1024;
