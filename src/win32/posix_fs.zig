@@ -29,6 +29,17 @@ pub const O_APPEND: u32 = 0x400;
 /// Fail the open when O_CREAT names a file that already exists.
 pub const O_EXCL: u32 = 0x80;
 
+/// Marks a just-opened fd close-on-exec where the open path did not set it
+/// (non-Linux `std.Io` opens). Without it a guest fd is inherited across
+/// `CreateProcess`/`_spawnvp` execve and keeps its file/port alive long
+/// past its owner. Linux raw opens already pass CLOEXEC; setting it again
+/// is idempotent. Best-effort: only Linux exposes the flag here.
+fn markCloexec(fd: std.posix.fd_t) void {
+    if (comptime builtin.target.os.tag == .linux) {
+        _ = std.os.linux.fcntl(fd, std.os.linux.F.SETFD, 1);
+    }
+}
+
 fn fileFromFd(fd: std.posix.fd_t) std.Io.File {
     return std.Io.File{ .handle = fd, .flags = .{ .nonblocking = false } };
 }
@@ -362,6 +373,7 @@ pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
                     .exclusive = (flags & O_EXCL) != 0,
                 })) |f| {
                     if (is_append) _ = @import("../platform.zig").lseek(f.handle, 0, 2);
+                    markCloexec(f.handle);
                     return @intCast(f.handle);
                 } else |_| {}
             } else {
@@ -399,11 +411,13 @@ pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
                         }
                     }
                     if (is_append) _ = @import("../platform.zig").lseek(f.handle, 0, 2);
+                    markCloexec(f.handle);
                     return @intCast(f.handle);
                 } else |_| {}
             }
         } else {
             if (fsOpenFile(p, .{ .mode = .read_only })) |f| {
+                markCloexec(f.handle);
                 return @intCast(f.handle);
             } else |_| {}
         }
@@ -514,12 +528,18 @@ fn copyDeleteMove(old_p: []const u8, new_p: []const u8, replace: bool) bool {
     const src = fsOpenFile(old_p, .{ .mode = .read_only }) catch return false;
     defer src.close(runtime.io());
     const dst = fsCreateFile(new_p, .{ .read = false, .truncate = replace, .exclusive = !replace }) catch return false;
+    // Closed exactly once: error paths close before deleting the partial
+    // destination, so the flag stops the defer from double-closing a
+    // recycled descriptor.
+    var dst_closed = false;
+    defer if (!dst_closed) dst.close(runtime.io());
 
     var buf: [8192]u8 = undefined;
     var off: u64 = 0;
     while (true) {
         const n = src.readPositionalAll(runtime.io(), &buf, off) catch |err| {
             dst.close(runtime.io());
+            dst_closed = true;
             if (!fsDelete(new_p)) {
                 log.err("copyDeleteMove '{s}' -> '{s}': partial destination left behind after read failure ({d} bytes had been copied): {t}", .{ old_p, new_p, off, err });
             }
@@ -528,6 +548,7 @@ fn copyDeleteMove(old_p: []const u8, new_p: []const u8, replace: bool) bool {
         if (n == 0) break;
         dst.writePositionalAll(runtime.io(), buf[0..n], off) catch |err| {
             dst.close(runtime.io());
+            dst_closed = true;
             if (!fsDelete(new_p)) {
                 log.err("copyDeleteMove '{s}' -> '{s}': partial destination left behind after write failure ({d} bytes had been copied): {t}", .{ old_p, new_p, off, err });
             }
@@ -541,10 +562,12 @@ fn copyDeleteMove(old_p: []const u8, new_p: []const u8, replace: bool) bool {
     dst.sync(runtime.io()) catch |err| {
         log.err("copyDeleteMove: syncing copied '{s}' from '{s}' failed: {t}", .{ new_p, old_p, err });
         dst.close(runtime.io());
+        dst_closed = true;
         _ = fsDelete(new_p);
         return false;
     };
     dst.close(runtime.io());
+    dst_closed = true;
     if (!fsDelete(old_p)) {
         log.err("copyDeleteMove: copied '{s}' to '{s}' but could not delete the source", .{ old_p, new_p });
         return false;
