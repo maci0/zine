@@ -578,16 +578,19 @@ fn ddraw_SetDisplayMode(this: *IDirectDraw, dwWidth: u32, dwHeight: u32, dwBPP: 
     _ = dwRefreshRate;
     _ = dwFlags;
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::SetDisplayMode({d}x{d} @ {d}bpp)\n", .{ dwWidth, dwHeight, dwBPP });
-    display_surface.width = dwWidth;
-    display_surface.height = dwHeight;
+    // Clamp to the same 4096 edge CreateSurface refuses past: the mode is
+    // later multiplied into pixel counts and buffer checks, so an
+    // unclamped guest mode would size frame work from one argument.
+    display_surface.width = @min(dwWidth, 4096);
+    display_surface.height = @min(dwHeight, 4096);
     display_surface.bpp = dwBPP;
 
     // In fullscreen DDraw mode, the window client area equals the display mode.
     // This ensures GetClientRect returns correct dimensions if the game cached
     // them during WM_CREATE (before SetWindowPos expanded the window).
     const user32 = @import("user32/state.zig");
-    user32.setCurrentClientWidth(@intCast(dwWidth));
-    user32.setCurrentClientHeight(@intCast(dwHeight));
+    user32.setCurrentClientWidth(@intCast(display_surface.width));
+    user32.setCurrentClientHeight(@intCast(display_surface.height));
 
     // Reset surface pool — app will create new surfaces
     ddraw_mutex.lock();
@@ -1295,6 +1298,20 @@ fn stub_DirectDrawEnumerateExA(lpCallback: usize, lpContext: usize, dwFlags: u32
         _ = cb(0, @intFromPtr("Primary Display Driver\x00".ptr), @intFromPtr("display\x00".ptr), lpContext, 0);
     }
     return w32.DD_OK;
+}
+
+test "SetDisplayMode clamps an oversized guest mode to the surface edge cap" {
+    const saved_w = display_surface.width;
+    const saved_h = display_surface.height;
+    const saved_bpp = display_surface.bpp;
+    defer {
+        display_surface.width = saved_w;
+        display_surface.height = saved_h;
+        display_surface.bpp = saved_bpp;
+    }
+    try std.testing.expectEqual(@as(i32, w32.DD_OK), ddraw_SetDisplayMode(&global_ddraw, 65536, 65536, 32, 0, 0));
+    try std.testing.expectEqual(@as(u32, 4096), display_surface.width);
+    try std.testing.expectEqual(@as(u32, 4096), display_surface.height);
 }
 
 test "getOrAllocSurfaceBuffer: zero-size viewport allocates nothing" {
