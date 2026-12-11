@@ -349,25 +349,37 @@ pub fn stub_SendDlgItemMessageA(hDlg: usize, nIDDlgItem: i32, Msg: u32, wParam: 
     return 0;
 }
 
+/// Check or uncheck a dialog button (BST_CHECKED = 1, BST_UNCHECKED = 0,
+/// BST_INDETERMINATE = 2, as CheckDlgButton's uCheck). Returns nonzero on
+/// success; real Win32 returns 0 only when the control does not exist.
 pub fn stub_CheckDlgButton(hDlg: usize, nIDButton: i32, uCheck: u32) callconv(w32cc.WINAPI) i32 {
     _ = hDlg;
-    _ = nIDButton;
-    _ = uCheck;
+    if (trace.enable_tracing) trace.print("USER32: CheckDlgButton(id={d}, check={d})\n", .{ nIDButton, uCheck });
+    if (!@import("message.zig").setButtonCheckedById(nIDButton, uCheck)) return 0;
+    renderer.updateControlChecked(nIDButton, uCheck != 0);
     return 1;
 }
 
 pub fn stub_CheckRadioButton(hDlg: usize, nIDFirstButton: i32, nIDLastButton: i32, nIDCheckButton: i32) callconv(w32cc.WINAPI) i32 {
     _ = hDlg;
-    _ = nIDFirstButton;
-    _ = nIDLastButton;
-    _ = nIDCheckButton;
-    return 1;
+    if (trace.enable_tracing) trace.print("USER32: CheckRadioButton(first={d}, last={d}, check={d})\n", .{ nIDFirstButton, nIDLastButton, nIDCheckButton });
+    var any = false;
+    var id = nIDFirstButton;
+    while (id <= nIDLastButton) : (id += 1) {
+        const is_check = id == nIDCheckButton;
+        if (@import("message.zig").setButtonCheckedById(id, if (is_check) 1 else 0)) {
+            any = true;
+            renderer.updateControlChecked(id, is_check);
+        }
+    }
+    return if (any) 1 else 0;
 }
 
+/// BST_CHECKED (1) / BST_UNCHECKED (0) / BST_INDETERMINATE (2) for a dialog
+/// button; 0 when the control does not exist.
 pub fn stub_IsDlgButtonChecked(hDlg: usize, nIDButton: i32) callconv(w32cc.WINAPI) u32 {
     _ = hDlg;
-    _ = nIDButton;
-    return 0;
+    return @import("message.zig").getButtonCheckedById(nIDButton) orelse 0;
 }
 
 pub fn GetDlgItemInt(hDlg: usize, nIDDlgItem: i32, lpTranslated: usize, bSigned: i32) callconv(w32cc.WINAPI) u32 {
@@ -439,10 +451,9 @@ pub fn CreateDialogParamA(hInstance: usize, lpTemplateName: usize, hWndParent: u
             const dialog_parser = @import("../../loader/dialog_parser.zig");
             if (dialog_parser.parseDialogResource(m.allocator, m, @as(u32, @intCast(lpTemplateName))) catch null) |json_str| {
                 if (trace.enable_tracing) trace.print("  dialog: parsed {d} bytes JSON\n", .{json_str.len});
-                // Only send show_controls for the main dialog; child dialogs are ignored for now
-                if (dialog_hwnd == DIALOG_HWND) {
-                    renderer.showControls(json_str);
-                }
+                // Every dialog renders its controls; a second dialog's
+                // controls replace the cache like the main dialog's do.
+                renderer.showControls(json_str);
                 m.allocator.free(json_str);
             } else {
                 if (trace.enable_tracing) trace.print("  dialog: parseDialogResource returned null\n", .{});
@@ -712,4 +723,29 @@ test "nextTabStop backward wraps from the first control to the last tab stop" {
     try std.testing.expectEqual(@as(usize, 0xA003), nextTabStop(dlg, 0xA001, true));
     try std.testing.expectEqual(@as(usize, 0xA003), nextTabStop(dlg, 0, true));
     try std.testing.expectEqual(@as(usize, 0xA002), nextTabStop(dlg, 0xA001, false));
+}
+
+test "CheckDlgButton and IsDlgButtonChecked round-trip through button state" {
+    const message = @import("message.zig");
+    const dlg: usize = 0xD1A60002;
+    const saved_count = user32.window_info_count;
+    defer {
+        user32.window_info_count = saved_count;
+        message.releaseControlState(0xB001);
+        message.releaseControlState(0xB002);
+    }
+    user32.window_info_count = saved_count + 2;
+    user32.window_info_table[saved_count] = .{ .hwnd = 0xB001, .id = 9201, .style = @bitCast(@as(u32, 3)), .parent = dlg };
+    user32.window_info_table[saved_count + 1] = .{ .hwnd = 0xB002, .id = 9202, .style = @bitCast(@as(u32, 9)), .parent = dlg };
+
+    try std.testing.expectEqual(@as(u32, 0), stub_IsDlgButtonChecked(dlg, 9201));
+    try std.testing.expectEqual(@as(i32, 1), stub_CheckDlgButton(dlg, 9201, 1));
+    try std.testing.expectEqual(@as(u32, 1), stub_IsDlgButtonChecked(dlg, 9201));
+    try std.testing.expectEqual(@as(i32, 1), stub_CheckDlgButton(dlg, 9201, 0));
+    try std.testing.expectEqual(@as(u32, 0), stub_IsDlgButtonChecked(dlg, 9201));
+    try std.testing.expectEqual(@as(i32, 0), stub_CheckDlgButton(dlg, 9299, 1));
+    try std.testing.expectEqual(@as(u32, 0), stub_IsDlgButtonChecked(dlg, 9299));
+    try std.testing.expectEqual(@as(i32, 1), stub_CheckRadioButton(dlg, 9201, 9202, 9202));
+    try std.testing.expectEqual(@as(u32, 0), stub_IsDlgButtonChecked(dlg, 9201));
+    try std.testing.expectEqual(@as(u32, 1), stub_IsDlgButtonChecked(dlg, 9202));
 }

@@ -1640,6 +1640,52 @@ pub fn stub_GetWindowTextLengthA(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     return user32.ansiLen(text);
 }
 
+/// Wide twin of GetWindowTextA. Copies UTF-16 code units (the form
+/// GetWindowTextW's buffer holds) where the A twin copies CP1252 bytes
+/// via copyAnsiToGuest; the text source is the same windowText().
+/// Implementation status: Partially implemented (windowText source)
+pub fn GetWindowTextW(hWnd: usize, lpString: usize, nMaxCount: i32) callconv(w32cc.WINAPI) i32 {
+    if (isEditHwnd(hWnd)) {
+        const text = renderer.copyEditText(runtime.gpa());
+        defer if (text.len > 0) runtime.gpa().free(text);
+        if (text.len == 0) {
+            if (lpString != 0 and nMaxCount > 0) @as([*]u16, @ptrFromInt(trace.addr(lpString)))[0] = 0;
+            return 0;
+        }
+        if (lpString == 0 or nMaxCount <= 0) return @intCast(text_utils.utf16Len(text));
+        const dst: [*]u16 = @ptrFromInt(trace.addr(lpString));
+        const pos = text_utils.utf8ToWide(text, dst[0 .. @as(usize, @intCast(nMaxCount)) - 1]);
+        dst[pos] = 0;
+        return @intCast(pos);
+    }
+    var text_buf: [512]u8 = undefined;
+    const text = windowText(hWnd, &text_buf) orelse {
+        if (lpString != 0 and nMaxCount > 0) {
+            @as([*]u16, @ptrFromInt(trace.addr(lpString)))[0] = 0;
+        }
+        return 0;
+    };
+    if (lpString == 0 or nMaxCount <= 0) return @intCast(text_utils.utf16Len(text));
+    const dst: [*]u16 = @ptrFromInt(trace.addr(lpString));
+    const pos = text_utils.utf8ToWide(text, dst[0 .. @as(usize, @intCast(nMaxCount)) - 1]);
+    dst[pos] = 0;
+    return @intCast(pos);
+}
+
+/// Wide twin of GetWindowTextLengthA: UTF-16 code units, not CP1252 bytes,
+/// so ANSI length and wide length agree per-variant like the text APIs do.
+/// Implementation status: Partially implemented (windowText source)
+pub fn GetWindowTextLengthW(hWnd: usize) callconv(w32cc.WINAPI) i32 {
+    if (isEditHwnd(hWnd)) {
+        const text = renderer.copyEditText(runtime.gpa());
+        defer if (text.len > 0) runtime.gpa().free(text);
+        return @intCast(text_utils.utf16Len(text));
+    }
+    var text_buf: [512]u8 = undefined;
+    const text = windowText(hWnd, &text_buf) orelse return 0;
+    return @intCast(text_utils.utf16Len(text));
+}
+
 const testing = std.testing;
 
 test "window text: length and text APIs agree for a control with text" {
@@ -1818,4 +1864,24 @@ test "RegisterClassA duplicate registration fails, first class intact" {
     // The retry did not replace the first registration's window procedure.
     try std.testing.expect(user32.global_wndproc == first_proc);
     user32.global_wndproc = saved_proc;
+}
+
+test "GetWindowTextW copies UTF-16 units and its length agrees" {
+    const hWnd: usize = 0x779A;
+    user32.setHwndText(hWnd, "Hello");
+    defer user32.removeHwndText(hWnd);
+
+    var buf: [16]u16 = @splat(0xFFFF);
+    const copied = GetWindowTextW(hWnd, @intFromPtr(&buf), @intCast(buf.len));
+    try testing.expectEqual(@as(i32, 5), copied);
+    try testing.expectEqual(@as(u16, 'H'), buf[0]);
+    try testing.expectEqual(@as(u16, 0), buf[5]);
+    try testing.expectEqual(@as(i32, 5), GetWindowTextLengthW(hWnd));
+    try testing.expectEqual(@as(i32, copied), GetWindowTextLengthW(hWnd));
+
+    // No text: empty string, zero length, NUL written.
+    var empty_buf: [4]u16 = @splat(0xFFFF);
+    try testing.expectEqual(@as(i32, 0), GetWindowTextW(0x779B, @intFromPtr(&empty_buf), @intCast(empty_buf.len)));
+    try testing.expectEqual(@as(u16, 0), empty_buf[0]);
+    try testing.expectEqual(@as(i32, 0), GetWindowTextLengthW(0x779B));
 }
