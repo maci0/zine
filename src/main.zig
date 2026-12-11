@@ -413,16 +413,14 @@ pub fn main(init: std.process.Init) !void {
         if (bat_path_opt == null) bat_path_opt = be.env.get("Path");
         if (bat_path_opt) |bat_path| {
             trace.print("ZINE BAT PATH: {s}\n", .{bat_path});
-            var it = std.mem.tokenizeAny(u8, bat_path, ";:");
-            while (it.next()) |p| {
-                var clean_p = p;
-                if (clean_p.len >= 2 and clean_p[0] == '"' and clean_p[clean_p.len - 1] == '"') {
-                    clean_p = clean_p[1 .. clean_p.len - 1];
-                }
-                const unix_p = try allocator.dupe(u8, clean_p);
-                std.mem.replaceScalar(u8, unix_p, '\\', '/');
-                try extra_paths.append(allocator, unix_p);
-            }
+            // A guest PATH is `;`-separated Win32 paths: tokenizing on
+            // `;:` shreds every drive letter (`C:\x` searched as `C` and
+            // `\x`), so split through the shared splitter and translate
+            // each entry to a host path like every other guest path.
+            var bat_dirs = try runner.getWin32PathDirs(allocator, bat_path);
+            defer runner.freeHostPathDirs(allocator, &bat_dirs);
+            try extra_paths.ensureUnusedCapacity(allocator, bat_dirs.items.len);
+            for (bat_dirs.items) |d| extra_paths.appendAssumeCapacity(try allocator.dupe(u8, d));
         }
     } else {
         var host_dirs = try runner.getHostPathDirs(allocator);

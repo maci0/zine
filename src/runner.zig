@@ -5,6 +5,7 @@
 //! import resolution, and JIT.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const runtime = @import("runtime.zig");
 const loader = @import("loader/loader.zig");
 const x86_cpu = @import("x86/cpu.zig");
@@ -193,6 +194,54 @@ pub fn setupSearchPaths(
     }
 }
 
+/// Split a PATH value into entries. `;` always separates. `:` separates,
+/// except as a drive-letter colon when `drive_aware` (a Win32 guest PATH):
+/// `<letter>:` at the entry start with `\`, `/`, `;`, or end of value next
+/// belongs to its entry (`C:\...`, `C:/...`, bare `C:`). The two shapes
+/// need different rules: a POSIX host entry may be one relative character
+/// (`a:b` is two dirs), while a Win32 entry's drive colon must never split
+/// (`C:\x;D:\y` is two dirs, not four). Empty entries are skipped, matching
+/// `tokenize` on both hosts.
+pub fn splitPathValue(value: []const u8, drive_aware: bool) PathEntryIterator {
+    return .{ .value = value, .drive_aware = drive_aware };
+}
+
+pub const PathEntryIterator = struct {
+    value: []const u8,
+    drive_aware: bool,
+    pos: usize = 0,
+
+    pub fn next(self: *PathEntryIterator) ?[]const u8 {
+        while (self.pos < self.value.len) {
+            const start = self.pos;
+            // A quoted entry (`"C:\..."`) starts at the quote; its drive
+            // colon sits one further in. `unquotePathEntry` strips the
+            // quotes after the split.
+            const drive_at = start + @as(usize, if (self.value[start] == '"') 1 else 0);
+            var i = start;
+            while (i < self.value.len) : (i += 1) {
+                const c = self.value[i];
+                if (c == ';') break;
+                if (c == ':') {
+                    const drive_colon = self.drive_aware and i == drive_at + 1 and std.ascii.isAlphabetic(self.value[drive_at]) and
+                        (i + 1 == self.value.len or self.value[i + 1] == '\\' or self.value[i + 1] == '/' or self.value[i + 1] == ';' or self.value[i + 1] == '"');
+                    if (!drive_colon) break;
+                }
+            }
+            // Consume the delimiter (if any) so an empty entry advances.
+            self.pos = if (i < self.value.len) i + 1 else i;
+            if (i > start) return self.value[start..i];
+        }
+        return null;
+    }
+};
+
+/// Strip the quotes a PATH entry may carry (`"C:\Program Files"`).
+fn unquotePathEntry(p: []const u8) []const u8 {
+    if (p.len >= 2 and p[0] == '"' and p[p.len - 1] == '"') return p[1 .. p.len - 1];
+    return p;
+}
+
 /// Build a list of search paths from the host PATH environment variable.
 pub fn getHostPathDirs(allocator: std.mem.Allocator) !std.ArrayList([]const u8) {
     const path_utils = @import("path_utils.zig");
@@ -206,44 +255,50 @@ pub fn getHostPathDirs(allocator: std.mem.Allocator) !std.ArrayList([]const u8) 
         return dirs;
     };
     defer allocator.free(host_path);
-    var i: usize = 0;
-    var start: usize = 0;
-    while (i <= host_path.len) {
-        const is_end = (i == host_path.len);
-        var is_delim = false;
-        if (!is_end) {
-            const c = host_path[i];
-            if (c == ';') {
-                is_delim = true;
-            } else if (c == ':') {
-                // Check if it's a drive letter like C:
-                if (i > 0 and i == start + 1 and std.ascii.isAlphabetic(host_path[i - 1])) {
-                    is_delim = false;
-                } else {
-                    is_delim = true;
-                }
-            }
+    // The host PATH is POSIX-shaped on every claimed host (Linux, WASI):
+    // `:` separates and each entry is a host path, so a single-letter
+    // relative dir (`a:b`) is two entries. The old drive-letter guess
+    // merged those into one bogus dir; Win32-shaped values arrive via
+    // `getWin32PathDirs`, whose `;` splitting is unaffected.
+    const drive_aware = comptime builtin.target.os.tag == .windows;
+    var it = splitPathValue(host_path, drive_aware);
+    while (it.next()) |raw| {
+        const p = unquotePathEntry(raw);
+        var posix_buf: [1024]u8 = undefined;
+        if (path_utils.win32ToPosix(p, &posix_buf)) |posix_len| {
+            if (posix_len > 0) try dirs.append(allocator, try allocator.dupe(u8, posix_buf[0..posix_len]));
+        } else |err| {
+            // An untranslatable entry (over-long or empty) must not
+            // silently vanish from the search path: the module miss
+            // it causes would blame a missing file.
+            log.warn("PATH entry '{s}' cannot be translated ({t}); searching it as written", .{ p, err });
+            try dirs.append(allocator, try allocator.dupe(u8, p));
         }
-        if (is_delim or is_end) {
-            if (i > start) {
-                var p = host_path[start..i];
-                if (p.len >= 2 and p[0] == '"' and p[p.len - 1] == '"') {
-                    p = p[1 .. p.len - 1];
-                }
-                var posix_buf: [1024]u8 = undefined;
-                if (path_utils.win32ToPosix(p, &posix_buf)) |posix_len| {
-                    try dirs.append(allocator, try allocator.dupe(u8, posix_buf[0..posix_len]));
-                } else |err| {
-                    // An untranslatable entry (over-long or empty) must not
-                    // silently vanish from the search path: the module miss
-                    // it causes would blame a missing file.
-                    log.warn("PATH entry '{s}' cannot be translated ({t}); searching it as written", .{ p, err });
-                    try dirs.append(allocator, try allocator.dupe(u8, p));
-                }
-            }
-            start = i + 1;
+    }
+    return dirs;
+}
+
+/// Build host-path search dirs from a Win32 guest PATH (a batch file's
+/// PATH): entries are `;`-separated, drive-letter colons belong to their
+/// entry, and each entry is translated to a host path. An untranslatable
+/// entry is kept as written (and logged) rather than dropped, as in
+/// `getHostPathDirs`.
+pub fn getWin32PathDirs(allocator: std.mem.Allocator, win_path: []const u8) !std.ArrayList([]const u8) {
+    const path_utils = @import("path_utils.zig");
+    var dirs: std.ArrayList([]const u8) = .empty;
+    var it = splitPathValue(win_path, true);
+    while (it.next()) |raw| {
+        const p = unquotePathEntry(raw);
+        var posix_buf: [1024]u8 = undefined;
+        if (path_utils.win32ToPosix(p, &posix_buf)) |posix_len| {
+            const translated = posix_buf[0..posix_len];
+            // win32ToPosix maps a bare drive (`C:`) to the drive root; a
+            // relative entry stays relative. Keep the translated form.
+            try dirs.append(allocator, try allocator.dupe(u8, translated));
+        } else |err| {
+            log.warn("PATH entry '{s}' cannot be translated ({t}); searching it as written", .{ p, err });
+            try dirs.append(allocator, try allocator.dupe(u8, p));
         }
-        i += 1;
     }
     return dirs;
 }
@@ -390,4 +445,114 @@ test "scanBlock: non-terminator opcodes do not end the block" {
     try testing.expectEqual(@as(usize, 6), scanBlock(&.{ 0xB8, 0xC3, 0x00, 0x00, 0x00, 0xC3 }));
     // JMP rel8 ends after its operand byte; bytes past it are excluded.
     try testing.expectEqual(@as(usize, 2), scanBlock(&.{ 0xEB, 0x05, 0x90 }));
+}
+
+fn expectPathEntries(got: [][]const u8, want: []const []const u8) !void {
+    try testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| try testing.expectEqualStrings(w, g);
+}
+
+fn collectPathEntries(allocator: std.mem.Allocator, value: []const u8, drive_aware: bool) ![][]const u8 {
+    var entries: std.ArrayList([]const u8) = .empty;
+    errdefer {
+        for (entries.items) |e| allocator.free(e);
+        entries.deinit(allocator);
+    }
+    var it = splitPathValue(value, drive_aware);
+    while (it.next()) |entry| try entries.append(allocator, try allocator.dupe(u8, entry));
+    return entries.toOwnedSlice(allocator);
+}
+
+fn freePathEntries(allocator: std.mem.Allocator, entries: [][]const u8) void {
+    for (entries) |e| allocator.free(e);
+    allocator.free(entries);
+}
+
+test "splitPathValue: POSIX PATH splits on every colon, incl. one-char dirs" {
+    // The old drive-letter guess merged `a:b` into one bogus entry.
+    const ab = try collectPathEntries(testing.allocator, "a:b", false);
+    defer freePathEntries(testing.allocator, ab);
+    try expectPathEntries(ab, &.{ "a", "b" });
+    {
+        const got = try collectPathEntries(testing.allocator, "/usr/bin:/bin", false);
+        defer freePathEntries(testing.allocator, got);
+        try expectPathEntries(got, &.{ "/usr/bin", "/bin" });
+    }
+    {
+        const got = try collectPathEntries(testing.allocator, "/usr/bin:rel", false);
+        defer freePathEntries(testing.allocator, got);
+        try expectPathEntries(got, &.{ "/usr/bin", "rel" });
+    }
+}
+
+test "splitPathValue: Win32 PATH keeps drive colons, splits on ; and bare :" {
+    {
+        const got = try collectPathEntries(testing.allocator, "C:\\x", true);
+        defer freePathEntries(testing.allocator, got);
+        try expectPathEntries(got, &.{"C:\\x"});
+    }
+    {
+        const got = try collectPathEntries(testing.allocator, "C:\\x;D:\\y", true);
+        defer freePathEntries(testing.allocator, got);
+        try expectPathEntries(got, &.{ "C:\\x", "D:\\y" });
+    }
+    {
+        const got = try collectPathEntries(testing.allocator, "C:/x;D:/y", true);
+        defer freePathEntries(testing.allocator, got);
+        try expectPathEntries(got, &.{ "C:/x", "D:/y" });
+    }
+    // A bare drive entry (`C:` last, or before `;`) keeps its colon.
+    {
+        const got = try collectPathEntries(testing.allocator, "C:", true);
+        defer freePathEntries(testing.allocator, got);
+        try expectPathEntries(got, &.{"C:"});
+    }
+    {
+        const got = try collectPathEntries(testing.allocator, "C:;D:\\y", true);
+        defer freePathEntries(testing.allocator, got);
+        try expectPathEntries(got, &.{ "C:", "D:\\y" });
+    }
+    // A colon not after a single drive letter still separates.
+    {
+        const got = try collectPathEntries(testing.allocator, "/usr/bin:/bin", true);
+        defer freePathEntries(testing.allocator, got);
+        try expectPathEntries(got, &.{ "/usr/bin", "/bin" });
+    }
+    {
+        const got = try collectPathEntries(testing.allocator, "ab:cd", true);
+        defer freePathEntries(testing.allocator, got);
+        try expectPathEntries(got, &.{ "ab", "cd" });
+    }
+}
+
+test "splitPathValue: empty entries are skipped" {
+    {
+        const got = try collectPathEntries(testing.allocator, "a;;b", true);
+        defer freePathEntries(testing.allocator, got);
+        try expectPathEntries(got, &.{ "a", "b" });
+    }
+    {
+        const got = try collectPathEntries(testing.allocator, ";a;", true);
+        defer freePathEntries(testing.allocator, got);
+        try expectPathEntries(got, &.{"a"});
+    }
+    {
+        const got = try collectPathEntries(testing.allocator, "", true);
+        defer freePathEntries(testing.allocator, got);
+        try expectPathEntries(got, &.{});
+    }
+    {
+        const got = try collectPathEntries(testing.allocator, "::", false);
+        defer freePathEntries(testing.allocator, got);
+        try expectPathEntries(got, &.{});
+    }
+}
+
+test "getWin32PathDirs: guest PATH entries translate to host paths" {
+    var dirs = try getWin32PathDirs(testing.allocator, "C:\\tools;D:\\games");
+    defer freeHostPathDirs(testing.allocator, &dirs);
+    try expectPathEntries(dirs.items, &.{ "drive_c/tools", "drive_c/games" });
+    var quoted = try getWin32PathDirs(testing.allocator, "\"C:\\Program Files\\app\";C:\\x");
+    defer freeHostPathDirs(testing.allocator, &quoted);
+    try expectPathEntries(quoted.items, &.{ "drive_c/Program Files/app", "drive_c/x" });
 }
