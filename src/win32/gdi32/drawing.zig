@@ -8,6 +8,12 @@ const w32cc = @import("../../calling_convention.zig");
 /// GetPixel's "the pixel is not on the surface" sentinel.
 const CLR_INVALID: u32 = 0xFFFFFFFF;
 
+/// BS_NULL/BS_HOLLOW (=1): a brush that draws no fill. Style 5 is
+/// BS_HATCHED, which does fill, so it must never read as null.
+fn brushIsNull(style: i32) bool {
+    return style == 1;
+}
+
 /// Performs a bit-block transfer of the color data corresponding to a rectangle of pixels
 /// from the specified source device context into a destination device context.
 /// Implementation status: Partially implemented (supports basic raster operations: SRCCOPY, SRCPAINT, SRCAND, SRCINVERT)
@@ -734,12 +740,9 @@ pub fn Rectangle(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callc
         const w = if (right > left) right - left else 0;
         const h = if (bottom > top) bottom - top else 0;
 
-        // Fill rect (if brush not NULL (5))
-        if (brush_style != 5) { // Assuming 5 is NULL/HOLLOW_BRUSH or 1 (some systems use 1)
-            // Need to correctly map NULL_BRUSH. I registered it with style=1 earlier.
-            if (brush_style != 1) {
-                fb.fillRect(left + 1, top + 1, w - 2, h - 2, brush_color);
-            }
+        // BS_NULL/BS_HOLLOW (style 1) draws no fill; BS_HATCHED (5) does.
+        if (!brushIsNull(brush_style)) {
+            fb.fillRect(left + 1, top + 1, w - 2, h - 2, brush_color);
         }
 
         // Draw Outline (if pen not NULL)
@@ -885,7 +888,7 @@ pub fn Ellipse(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callcon
         if (state.copyObject(dc.brush)) |obj| {
             if (obj.obj_type == .Brush) {
                 brush_color = obj.data.brush.color;
-                if (obj.data.brush.style == 1 or obj.data.brush.style == 5) brush_null = true;
+                if (brushIsNull(obj.data.brush.style)) brush_null = true;
             }
         }
         if (state.copyObject(dc.pen)) |obj| {
@@ -970,7 +973,7 @@ pub fn Polygon(hdc: usize, apt: usize, cpt: i32) callconv(w32cc.WINAPI) i32 {
         if (state.copyObject(dc.brush)) |obj| {
             if (obj.obj_type == .Brush) {
                 brush_color = obj.data.brush.color;
-                if (obj.data.brush.style == 1 or obj.data.brush.style == 5) brush_null = true;
+                if (brushIsNull(obj.data.brush.style)) brush_null = true;
             }
         }
     }
