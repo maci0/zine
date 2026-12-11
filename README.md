@@ -184,6 +184,7 @@ minor.
 
 #### Added
 
+- The `reproducible` gate step now copies `LICENSE` into its second-build tree (the install step ships it, so the copy build failed before comparing bytes), and the shipped-mode compile break in `src/main.zig` (a `[*]u16` where `utf8ToWide` takes a slice) is fixed, so the two-build comparison runs again; the Build section now states that `-Doptimize=debug` artifacts keep absolute checkout paths in DWARF by design and only shipped (stripped) modes are byte-identical across checkouts.
 - The `-Dhost` SBOM entry now names the Wasmer version its preflighted header declares (the `WASMER_VERSION_*` triple) with its MIT license instead of a versionless `NOASSERTION` component a scanner cannot CVE-match, and a header without the triple fails configure like the FLTK one; a new `check_sbom` gate step validates the shipped inventory itself (valid CycloneDX, refs resolving, no `NOASSERTION`, pins matching their manifests, system entries naming their header versions), and Dependabot (`.github/dependabot.yml`) watches the SHA-pinned actions and the hash-pinned pip manifest so updates arrive as reviewable PRs instead of silent staleness.
 - WASM guest threads now start on the stack their PE header reserves (`SizeOfStackReserve`, floored at 64KB and capped at 16MB) instead of a fixed 64KB that overflowed into the image below, and the TEB stack bounds on WASM name that stack so `_chkstk` fires at the real edge instead of never; DllMain calls on WASM reuse one guest stack allocation per guest memory instead of leaking the never-rewinding heap cursor on every `LoadLibrary`.
 - `ZINE_SEED` seeds guest-visible randomness (`UuidCreate`) from one stream, so a run replays byte-for-byte from its seed together with `ZINE_VIRTUAL_CLOCK_NS`; under a virtual clock file stamps and file indexes come from the simulated clock instead of the host's atime, ctime, and inode. Unset, draws keep host secure randomness and file metadata stays real. A spawned child emulator now inherits the seed and virtual clock, `CreateProcess` reports guest handle-derived ids instead of the host pid, `GetWindowThreadProcessId` reports the same guest ids, and operator `ZINE_*` settings are no longer readable as guest environment variables.
@@ -1057,10 +1058,14 @@ exact version. Builds are safe by
 default; add `-Doptimize=debug` for a debugging loop. Every build except
 `-Doptimize=debug` strips debug info: unstripped DWARF records the checkout
 directory and the toolchain's lib path, so the same source would produce a
-different binary on every machine. The remaining output is path-independent:
-the `reproducible` gate step builds both native executables twice from copies
-of the tree at different paths and requires the installed files to match byte
-for byte.
+different binary on every machine, so `-Doptimize=debug` artifacts are not
+byte-identical across checkouts (Zig 0.17.1 ignores
+`BUILD_PATH_PREFIX_MAP` for DWARF, verified on a cold build). The remaining
+output is path-independent: the `reproducible` gate step builds both native
+executables twice from copies of the tree at different paths, under a
+different locale, timezone and `SOURCE_DATE_EPOCH`, and requires the
+installed files to match byte for byte. Only shipped (stripped) modes carry
+that guarantee.
 
 ```sh
 # Default 32-bit x86 interpreter
@@ -1368,8 +1373,10 @@ Besides Zig 0.17.1, the CI checks require Bash, Git, ShellCheck, `node` (for
 `check_web`), the exact `python3` in `.python-version` (for `check_scripts`),
 `sed`, `awk`, `cmp`, `readelf`, `grep`, `diff`, and GNU coreutils
 (including `timeout`, `find` and `sort`). Zig fetches the pinned TOML
-dependency on the first build; no
-Windows fixtures or WASM runtime are needed for these checks. One system
+dependency on the first build; no Windows fixtures are needed for these
+checks, and no WASM runtime is needed either (`test-cli` covers only the
+native targets in the gate; the wasm32 CLI suite needs an unpinned
+`wasmtime` on `PATH`, outside the gate). One system
 package is: the `check_cxx` step compiles `src/gui/fltk_bridge.cpp`, so the
 FLTK 1.3 development headers have to be installed (`libfltk1.3-dev` on
 Debian/Ubuntu). The headers alone are enough, because that step links nothing
