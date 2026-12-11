@@ -235,6 +235,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SystemTimeToFileTime", kernel32_time.SystemTimeToFileTime);
     try environment.addBuiltinExportComptime(m, "FileTimeToSystemTime", kernel32_time.FileTimeToSystemTime);
     try environment.addBuiltinExportComptime(m, "FileTimeToLocalFileTime", kernel32_time.FileTimeToLocalFileTime);
+    try environment.addBuiltinExportComptime(m, "LocalFileTimeToFileTime", kernel32_time.LocalFileTimeToFileTime);
+    try environment.addBuiltinExportComptime(m, "SystemTimeToTzSpecificLocalTime", kernel32_time.SystemTimeToTzSpecificLocalTime);
+    try environment.addBuiltinExportComptime(m, "TzSpecificLocalTimeToSystemTime", kernel32_time.TzSpecificLocalTimeToSystemTime);
     try environment.addBuiltinExportComptime(m, "GetVersion", kernel32_time.GetVersion);
     try environment.addBuiltinExportComptime(m, "GetVersionExA", kernel32_time.GetVersionExA);
 

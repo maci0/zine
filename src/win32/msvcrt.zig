@@ -336,6 +336,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "asctime", time_mod.asctime);
     try environment.addBuiltinExportComptime(m, "_time64", time_mod.time64);
     try environment.addBuiltinExportComptime(m, "_localtime64", time_mod.localtime64);
+    try environment.addBuiltinExportComptime(m, "_gmtime64", time_mod.gmtime64);
+    try environment.addBuiltinExportComptime(m, "_mktime64", time_mod.mktime64);
+    try environment.addBuiltinExportComptime(m, "_ftime64", time_mod.ftime64);
     try environment.addBuiltinExportComptime(m, "pow", math.pow);
     try environment.addBuiltinExportComptime(m, "_strerror", misc.stub_ignore_ptr);
 
@@ -505,6 +508,12 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_ftime", time_mod.ftime);
     try environment.addBuiltinExportComptime(m, "time", time_mod.time);
     try environment.addBuiltinExportComptime(m, "localtime", time_mod.localtime);
+    try environment.addBuiltinExportComptime(m, "gmtime", time_mod.gmtime);
+    try environment.addBuiltinExportComptime(m, "difftime", time_mod.difftime);
+    try environment.addBuiltinExportComptime(m, "_difftime64", time_mod.difftime64);
+    try environment.addBuiltinExportComptime(m, "strftime", time_mod.strftime);
+    try environment.addBuiltinExportComptime(m, "_strtime", time_mod.strtime);
+    try environment.addBuiltinExportComptime(m, "_strdate", time_mod.strdate);
     try environment.addBuiltinExportComptime(m, "_tzset", time_mod.tzset);
     try environment.addBuiltinExportComptime(m, "ctime", time_mod.ctime);
     try environment.addBuiltinExportComptime(m, "rand", misc.rand);
@@ -566,7 +575,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_amsg_exit", misc.stub_noop1);
     try environment.addBuiltinExportComptime(m, "_swab", misc.stub_noop3);
     try environment.addBuiltinExportComptime(m, "mktime", time_mod.mktime);
-    try environment.addBuiltinExportComptime(m, "wcsftime", misc.stub_ignore_i32);
+    try environment.addBuiltinExportComptime(m, "wcsftime", time_mod.wcsftime);
 
     // 7-Zip imports
     try environment.addBuiltinExportComptime(m, "_fileno", file.fileno);

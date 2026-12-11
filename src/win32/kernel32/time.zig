@@ -383,6 +383,43 @@ pub fn LocalFileTimeToFileTime(lpLocalFileTime: usize, lpFileTime: usize) callco
     return FileTimeToLocalFileTime(lpLocalFileTime, lpFileTime);
 }
 
+/// SYSTEMTIME (UTC) -> SYSTEMTIME in the named time zone
+/// (SystemTimeToTzSpecificLocalTime). The named-zone argument is ignored:
+/// this guest has no zone database and its clock is UTC with zero bias (see
+/// GetLocalTime), so the named zone is the UTC zone and the conversion is
+/// the identity. That is the documented policy of the unnamed pair above,
+/// stated for the named form so a guest converting through it gets the same
+/// instant back instead of a generic stub zero. The output is untouched on
+/// failure, like FileTimeToSystemTime.
+/// Implementation status: Partially implemented
+pub fn SystemTimeToTzSpecificLocalTime(lpTimeZone: usize, lpUniversalTime: usize, lpLocalTime: usize) callconv(w32cc.WINAPI) i32 {
+    _ = lpTimeZone;
+    if (lpUniversalTime == 0 or lpLocalTime == 0) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    var scratch: w32.FILETIME = .{};
+    if (SystemTimeToFileTime(lpUniversalTime, @intFromPtr(&scratch)) == 0) return 0;
+    return FileTimeToSystemTime(@intFromPtr(&scratch), lpLocalTime);
+}
+
+/// SYSTEMTIME in the named time zone -> UTC SYSTEMTIME
+/// (TzSpecificLocalTimeToSystemTime). Inverse of
+/// SystemTimeToTzSpecificLocalTime; on this UTC guest clock both are the
+/// identity through FILETIME, which also validates the calendar fields
+/// (Feb 29 on a non-leap year fails) instead of copying garbage through.
+/// Implementation status: Partially implemented
+pub fn TzSpecificLocalTimeToSystemTime(lpTimeZone: usize, lpLocalTime: usize, lpUniversalTime: usize) callconv(w32cc.WINAPI) i32 {
+    _ = lpTimeZone;
+    if (lpLocalTime == 0 or lpUniversalTime == 0) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    var scratch: w32.FILETIME = .{};
+    if (SystemTimeToFileTime(lpLocalTime, @intFromPtr(&scratch)) == 0) return 0;
+    return FileTimeToSystemTime(@intFromPtr(&scratch), lpUniversalTime);
+}
+
 const testing = std.testing;
 
 test "GetLocalTime floor-splits a pre-epoch millisecond clock" {
@@ -704,4 +741,27 @@ test "SetLocalTime and SetSystemTime validate like SystemTimeToFileTime" {
 
     try testing.expectEqual(@as(i32, 0), SetLocalTime(0));
     try testing.expectEqual(@as(u32, ERROR_INVALID_PARAMETER), kernel32_error.GetLastError());
+}
+
+test "named-zone conversions are the UTC identity and validate the calendar" {
+    // 2024-02-29 (leap day) 12:00 UTC round-trips through the named-zone
+    // pair unchanged; the zone argument names UTC on this guest clock.
+    var input: w32.SYSTEMTIME = .{ .wYear = 2024, .wMonth = 2, .wDay = 29, .wDayOfWeek = 4, .wHour = 12, .wMinute = 30, .wSecond = 15, .wMilliseconds = 250 };
+    var local: w32.SYSTEMTIME = .{};
+    var back: w32.SYSTEMTIME = .{};
+    try testing.expectEqual(@as(i32, 1), SystemTimeToTzSpecificLocalTime(0, @intFromPtr(&input), @intFromPtr(&local)));
+    try testing.expectEqual(input.wYear, local.wYear);
+    try testing.expectEqual(input.wDay, local.wDay);
+    try testing.expectEqual(input.wHour, local.wHour);
+    try testing.expectEqual(@as(i32, 1), TzSpecificLocalTimeToSystemTime(0, @intFromPtr(&local), @intFromPtr(&back)));
+    try testing.expectEqual(back.wYear, input.wYear);
+    try testing.expectEqual(back.wDay, input.wDay);
+    try testing.expectEqual(back.wMilliseconds, input.wMilliseconds);
+    // Feb 29 on a non-leap year fails in both directions, output untouched.
+    var bad: w32.SYSTEMTIME = .{ .wYear = 2023, .wMonth = 2, .wDay = 29, .wDayOfWeek = 0, .wHour = 0, .wMinute = 0, .wSecond = 0, .wMilliseconds = 0 };
+    local.wYear = 1999;
+    try testing.expectEqual(@as(i32, 0), SystemTimeToTzSpecificLocalTime(0, @intFromPtr(&bad), @intFromPtr(&local)));
+    try testing.expectEqual(@as(u16, 1999), local.wYear);
+    try testing.expectEqual(@as(i32, 0), SystemTimeToTzSpecificLocalTime(0, 0, @intFromPtr(&local)));
+    try testing.expectEqual(@as(i32, 0), TzSpecificLocalTimeToSystemTime(0, @intFromPtr(&bad), 0));
 }
