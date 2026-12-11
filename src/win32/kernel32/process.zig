@@ -2286,8 +2286,11 @@ fn expandEnvironmentInto(alloc: std.mem.Allocator, src: []const u8, out: *std.Ar
     var i: usize = 0;
     while (i < src.len) {
         if (src[i] != '%') {
-            out.append(alloc, src[i]) catch return false;
-            i += 1;
+            // Copy the whole literal run in one append: expanding a path
+            // with several %VARS% used to grow the buffer a byte at a time.
+            const next = std.mem.indexOfScalarPos(u8, src, i, '%') orelse src.len;
+            out.appendSlice(alloc, src[i..next]) catch return false;
+            i = next;
             continue;
         }
         const end = std.mem.indexOfScalarPos(u8, src, i + 1, '%') orelse {

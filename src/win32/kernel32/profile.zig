@@ -5,11 +5,14 @@ const log = @import("../../log.zig");
 const w32cc = @import("../calling_convention.zig");
 const text_utils = @import("../../text_utils.zig");
 
-// --- INI file support ---
-
-// Shared scratch buffer for INI contents. It must outlive readIniValue
-// because the returned value slice points into it.
+/// Serializes the shared INI read buffer below: guest threads calling
+/// GetPrivateProfile* concurrently must not overwrite each other's file
+/// contents between the read and the value copy. Held only for the
+/// read+lookup+copy, which is bounded by the buffer size.
+var ini_buf_mutex = runtime.Mutex{};
 var ini_content_buf: [16384]u8 = undefined;
+
+// --- INI file support ---
 
 /// Strip a leading UTF-8 BOM. Editors save INI files with one; without
 /// stripping, the first line starts with 0xEF, never `[`, so the first
@@ -90,12 +93,21 @@ pub fn lookupIniSection(content_in: []const u8, section_name: []const u8, out: [
     return out_pos + 1;
 }
 
-fn readIniValue(lpFileName: usize, lpAppName: usize, lpKeyName: usize) ?[]const u8 {
+/// Reads the INI file, looks up section/key, and copies the value into
+/// `out` (truncated to `out.len`). Returns the copied prefix of `out`, or
+/// null when the key is absent. The value is copied out before returning
+/// because two guest threads reading profiles concurrently must not share
+/// the file buffer: the previous shared static let one thread's read
+/// overwrite the slice another thread was still copying from.
+fn readIniValueInto(lpFileName: usize, lpAppName: usize, lpKeyName: usize, out: []u8) ?[]const u8 {
     if (lpFileName == 0 or lpAppName == 0 or lpKeyName == 0) return null;
 
     const file_path_raw = trace.c_span(lpFileName);
     const section_name = trace.c_span(lpAppName);
     const key_name = trace.c_span(lpKeyName);
+
+    ini_buf_mutex.lock();
+    defer ini_buf_mutex.unlock();
 
     // Use host_io for path conversion + case-insensitive resolution
     const host_io = @import("../host_io.zig");
@@ -112,7 +124,10 @@ fn readIniValue(lpFileName: usize, lpAppName: usize, lpKeyName: usize) ?[]const 
         return null;
     };
     const content = ini_content_buf[0..bytes_read];
-    return lookupIniValue(content, section_name, key_name);
+    const value = lookupIniValue(content, section_name, key_name) orelse return null;
+    const n = @min(value.len, out.len);
+    @memcpy(out[0..n], value[0..n]);
+    return out[0..n];
 }
 
 /// Retrieves a string from the specified section in an initialization file.
@@ -127,12 +142,10 @@ pub fn GetPrivateProfileStringA(lpAppName: usize, lpKeyName: usize, lpDefault: u
     if (lpReturnedString == 0 or nSize == 0) return 0;
     const buf = @as([*]u8, @ptrFromInt(lpReturnedString));
 
-    if (readIniValue(lpFileName, lpAppName, lpKeyName)) |value| {
-        const copy_len = @min(value.len, @as(usize, nSize) - 1);
-        @memcpy(buf[0..copy_len], value[0..copy_len]);
-        buf[copy_len] = 0;
-        if (trace.enable_tracing) trace.print("  -> {d} bytes\n", .{copy_len});
-        return @intCast(copy_len);
+    if (readIniValueInto(lpFileName, lpAppName, lpKeyName, buf[0 .. @as(usize, nSize) - 1])) |value| {
+        buf[value.len] = 0;
+        if (trace.enable_tracing) trace.print("  -> {d} bytes\n", .{value.len});
+        return @intCast(value.len);
     }
 
     if (lpDefault != 0) {
@@ -200,7 +213,8 @@ pub fn GetPrivateProfileIntA(lpAppName: usize, lpKeyName: usize, nDefault: i32, 
         const key = if (lpKeyName != 0) trace.c_span(lpKeyName) else "(null)";
         trace.print("KERNEL32: GetPrivateProfileIntA('{s}', '{s}', default={d})\n", .{ app, key, nDefault });
     }
-    if (readIniValue(lpFileName, lpAppName, lpKeyName)) |value| {
+    var value_buf: [2048]u8 = undefined;
+    if (readIniValueInto(lpFileName, lpAppName, lpKeyName, &value_buf)) |value| {
         const result = parseIniInt(value, nDefault);
         if (trace.enable_tracing) trace.print("  -> {d}\n", .{result});
         return @bitCast(result);
@@ -224,7 +238,8 @@ pub fn GetPrivateProfileIntW(lpAppName: usize, lpKeyName: usize, nDefault: i32, 
         const key = if (lpKeyName != 0) key_buf[0 .. std.mem.indexOfScalar(u8, &key_buf, 0) orelse key_buf.len] else "(null)";
         trace.print("KERNEL32: GetPrivateProfileIntW('{s}', '{s}', default={d})\n", .{ app, key, nDefault });
     }
-    if (readIniValue(@intFromPtr(&fname_buf), @intFromPtr(&app_buf), @intFromPtr(&key_buf))) |value| {
+    var value_buf: [2048]u8 = undefined;
+    if (readIniValueInto(@intFromPtr(&fname_buf), @intFromPtr(&app_buf), @intFromPtr(&key_buf), &value_buf)) |value| {
         const result = parseIniInt(value, nDefault);
         if (trace.enable_tracing) trace.print("  -> {d}\n", .{result});
         return @bitCast(result);
