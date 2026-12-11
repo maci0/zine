@@ -779,9 +779,6 @@ fn clearRects(dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32
     if (vw == 0 or vh == 0) return;
     const D3DCLEAR_TARGET: u32 = 0x1;
     const D3DCLEAR_ZBUFFER: u32 = 0x2;
-    const b: u8 = @intCast(dwColor & 0xFF);
-    const g: u8 = @intCast((dwColor >> 8) & 0xFF);
-    const r: u8 = @intCast((dwColor >> 16) & 0xFF);
     const has_color = dwFlags & D3DCLEAR_TARGET != 0;
     const has_z = dwFlags & D3DCLEAR_ZBUFFER != 0;
     if (!has_color and !has_z) return;
@@ -808,17 +805,16 @@ fn clearRects(dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32
         const cy1: i64 = @min(y1, @as(i64, vh));
         if (cx1 <= cx0 or cy1 <= cy0) continue;
         if (has_color and display_surface.buffer.len >= @as(usize, vw) * @as(usize, vh) * 4) {
+            // One BGRA word per pixel (ARGB dwColor -> B,G,R,255) over the
+            // clipped row span: same bytes as the old per-byte fill, one
+            // store per pixel.
+            const px: u32 = (dwColor & 0xFF) | (((dwColor >> 8) & 0xFF) << 8) | (((dwColor >> 16) & 0xFF) << 16) | 0xFF000000;
             var y: i64 = cy0;
             while (y < cy1) : (y += 1) {
-                const row = (@as(usize, @intCast(y)) * @as(usize, vw));
-                var x: i64 = cx0;
-                while (x < cx1) : (x += 1) {
-                    const di = (row + @as(usize, @intCast(x))) * 4;
-                    display_surface.buffer[di + 0] = b;
-                    display_surface.buffer[di + 1] = g;
-                    display_surface.buffer[di + 2] = r;
-                    display_surface.buffer[di + 3] = 255;
-                }
+                const row_start = (@as(usize, @intCast(y)) * @as(usize, vw) + @as(usize, @intCast(cx0))) * 4;
+                const row_end = (@as(usize, @intCast(y)) * @as(usize, vw) + @as(usize, @intCast(cx1))) * 4;
+                const words: []align(1) u32 = @ptrCast(display_surface.buffer[row_start..row_end]);
+                @memset(words, px);
             }
         }
         if (has_z and rect_count > 0) {
@@ -1280,4 +1276,22 @@ pub fn registerVtables(environment: anytype) void {
     environment.addBuiltinVtableComptime(IDirect3DMaterial3Vtbl, &material3_vtbl);
     environment.addBuiltinVtableComptime(IDirect3DLightVtbl, &light_vtbl);
     environment.addBuiltinVtableComptime(IDirect3DTexture2Vtbl, &texture2_vtbl);
+}
+
+test "device7_Clear: target clear fills BGRA bytes and forces alpha" {
+    const saved_buf = display_surface.buffer;
+    const saved_w = renderer.global_width.load(.acquire);
+    const saved_h = renderer.global_height.load(.acquire);
+    defer display_surface.buffer = saved_buf;
+    defer renderer.setFrameWidth(saved_w);
+    defer renderer.setFrameHeight(saved_h);
+    var buf: [2 * 2 * 4]u8 align(4) = @splat(0xA5);
+    display_surface.buffer = &buf;
+    renderer.setFrameWidth(2);
+    renderer.setFrameHeight(2);
+    try std.testing.expectEqual(w32.D3D_OK, device7_Clear(undefined, 0, 0, 0x1, 0x00112233, 1.0, 0));
+    try std.testing.expectEqualSlices(u8, &[16]u8{ 0x33, 0x22, 0x11, 0xFF, 0x33, 0x22, 0x11, 0xFF, 0x33, 0x22, 0x11, 0xFF, 0x33, 0x22, 0x11, 0xFF }, &buf);
+    @memset(&buf, 0xA5);
+    try std.testing.expectEqual(w32.D3D_OK, device7_Clear(undefined, 0, 0, 0x2, 0x00112233, 1.0, 0));
+    for (buf) |v| try std.testing.expectEqual(@as(u8, 0xA5), v);
 }
