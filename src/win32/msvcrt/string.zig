@@ -699,33 +699,33 @@ pub fn isctype(c: i32, mask: i32) callconv(.c) i32 {
 pub fn tolower(c: i32) callconv(.c) i32 {
     // Pass the argument through unchanged past 255; masking to 16 bits
     // would fold U+14141 'A' as if it were the byte+1 letter.
-    if (c < -1 or c > 255) return c;
-    if (c < 0) return c;
+    if (c < 0 or c > 255) return c;
     return unicase.toLowerAnsiByte(@intCast(c));
 }
 
 /// Implementation status: Partially implemented
 pub fn toupper(c: i32) callconv(.c) i32 {
-    if (c < -1 or c > 255) return c;
-    if (c < 0) return c;
+    if (c < 0 or c > 255) return c;
     return unicase.toUpperAnsiByte(@intCast(c));
 }
 
 /// Wide (`wint_t`) classification mask for one code unit, the MSVCRT
 /// `_wctype` bits. Units at or below 255 read the narrow table (byte
 /// values are code points there); above it, unicase answers, mirroring
-/// `GetStringTypeW` in kernel32.
+/// `GetStringTypeW` in kernel32. The digit/space/punct sets mirror
+/// kernel32/locale.zig (`isDecimalDigit`/`isUnicodeSpace`/`getCharTypeW`)
+/// so MSVCRT and KERNEL32 cannot disagree on the same code point.
 fn widePctype(wc: u16) u16 {
     if (wc <= 255) return msvcrt.msvcrt_pctype[@as(usize, wc) + 1];
     var m: u16 = 0;
     if (wc >= 0xD800 and wc < 0xE000) return 0;
     if (unicase.isUpper(wc)) m |= 0x0001; // _UPPER
     if (unicase.isLower(wc)) m |= 0x0002; // _LOWER
-    if (isWideDigitBlock(wc)) m |= 0x0004; // _DIGIT
+    const is_digit = isWideDigitBlock(wc);
+    if (is_digit) m |= 0x0004; // _DIGIT
     if (isWideSpaceUnit(wc)) m |= 0x0008; // _SPACE
     if (unicase.isAlphabetic(wc)) m |= 0x0100; // _ALPHA
-    if (isWideDigitBlock(wc) or (wc >= 'A' and wc <= 'F') or (wc >= 'a' and wc <= 'f')) m |= 0x0080; // _XDIGIT
-    if ((wc >= '0' and wc <= '9') or isWideDigitBlock(wc)) m |= 0x0004;
+    if (is_digit or (wc >= 'A' and wc <= 'F') or (wc >= 'a' and wc <= 'f')) m |= 0x0080; // _XDIGIT
     if (isWidePunct(wc)) m |= 0x0010; // _PUNCT
     if (wc < 0x20 or wc == 0x7F or (wc >= 0x80 and wc < 0xA0)) m |= 0x0020; // _CONTROL
     if (wc == ' ' or wc == 0x09 or wc == 0x00A0) m |= 0x0040; // _BLANK
@@ -734,7 +734,7 @@ fn widePctype(wc: u16) u16 {
 
 fn isWideDigitBlock(wc: u16) bool {
     return switch (wc) {
-        '0'...'9', 0x0660...0x0669, 0x06F0...0x06F9, 0x0966...0x096F, 0xFF10...0xFF19 => true,
+        '0'...'9', 0x0660...0x0669, 0x06F0...0x06F9, 0x07C0...0x07C9, 0x0966...0x096F, 0x09E6...0x09EF, 0x0A66...0x0A6F, 0x0AE6...0x0AEF, 0x0B66...0x0B6F, 0x0BE6...0x0BEF, 0x0C66...0x0C6F, 0x0CE6...0x0CEF, 0x0D66...0x0D6F, 0x0E50...0x0E59, 0x0ED0...0x0ED9, 0x0F20...0x0F29, 0x1040...0x1049, 0x1090...0x1099, 0x17E0...0x17E9, 0x1810...0x1819, 0x1946...0x194F, 0x19D0...0x19D9, 0x1A80...0x1A89, 0x1A90...0x1A99, 0x1B50...0x1B59, 0x1BB0...0x1BB9, 0x1C40...0x1C49, 0x1C50...0x1C59, 0xA620...0xA629, 0xA8D0...0xA8D9, 0xA900...0xA909, 0xA9D0...0xA9D9, 0xA9F0...0xA9F9, 0xAA50...0xAA59, 0xABF0...0xABF9, 0xFF10...0xFF19 => true,
         else => false,
     };
 }
@@ -799,25 +799,31 @@ pub fn iswxdigitW(c: i32) callconv(.c) i32 {
 pub fn towupper(c: i32) callconv(.c) i32 {
     // The input is a whole code point (the guest passes wchar values);
     // astral capitals map through the code point helper, BMP through
-    // unicase. A lone surrogate half is returned unchanged.
-    if (c < 0) return c;
-    const cp: u21 = @intCast(@as(u32, @bitCast(c)) & 0xFFFFF);
-    if (cp >= 0xD800 and cp < 0xE000 or cp > 0x10FFFF) return c;
+    // unicase. A lone surrogate half is returned unchanged. The full
+    // i32 is taken as the code point: masking to 20 bits would fold
+    // U+11041 ('A' at 0x10000 above) as U+1041 or U+41041 as U+1041's
+    // partner, and a value whose low 20 bits lie in range but whose
+    // high bits set it past U+10FFFF must pass through, not wrap.
+    if (c < 0 or c > 0x10FFFF) return c;
+    const cp: u21 = @intCast(c);
+    if (cp >= 0xD800 and cp < 0xE000) return c;
     return @intCast(text_utils.upperCodepoint(cp));
 }
 
 /// Implementation status: Partially implemented
 pub fn towlower(c: i32) callconv(.c) i32 {
-    if (c < 0) return c;
-    const cp: u21 = @intCast(@as(u32, @bitCast(c)) & 0xFFFFF);
-    if (cp >= 0xD800 and cp < 0xE000 or cp > 0x10FFFF) return c;
+    if (c < 0 or c > 0x10FFFF) return c;
+    const cp: u21 = @intCast(c);
+    if (cp >= 0xD800 and cp < 0xE000) return c;
     return @intCast(text_utils.lowerCodepoint(cp));
 }
 
 /// Implementation status: Partially implemented
 pub fn ismbcspace(c: i32) callconv(.c) i32 {
-    const v = c & 0xFFFF;
-    return if (v == ' ' or v == '\t' or v == '\n' or v == '\r' or v == 0x0B or v == 0x0C) 1 else 0;
+    // Member of the MBCS family: the argument is one byte (the narrow
+    // table is 0..255 plus EOF). Masking to 16 bits would alias, e.g.,
+    // U+120 (' ', 0x120) or U+10020 onto the space answer.
+    return if (c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0B or c == 0x0C) 1 else 0;
 }
 
 /// Implementation status: Partially implemented
@@ -1516,7 +1522,13 @@ test "classification rejects codes outside the 0..255 table and EOF" {
         try std.testing.expectEqual(@as(i32, 0), f(0x10000));
     }
     try std.testing.expectEqual(@as(i32, 0), isctype(256, 0xFFFF));
-    try std.testing.expectEqual(@as(i32, 0), iswctype(256, 0xFFFF));
+    // The wide tables are 0..0xFFFF code units: U+0100 is past the narrow
+    // table but a valid wide unit, so a mask matching nothing in it (a
+    // symbol carries no bits) is the out-of-range wide check; a code
+    // point past one unit and EOF both classify as nothing.
+    try std.testing.expectEqual(@as(i32, 0), iswctype(0x20AC, 0xFFFF)); // euro sign: no bits
+    try std.testing.expectEqual(@as(i32, 0), iswctype(0x10000, 0xFFFF));
+    try std.testing.expectEqual(@as(i32, 0), iswctype(-2, 0xFFFF));
 }
 
 test "isctype and iswctype consult the mask the caller passes" {
@@ -1564,7 +1576,7 @@ test "wcstol and wtoi do not alias non-ASCII units through their low byte" {
 
 test "ismbcspace accepts only the six whitespace code points" {
     inline for (.{ ' ', '\t', '\n', '\r', 0x0B, 0x0C }) |c| try std.testing.expectEqual(@as(i32, 1), ismbcspace(c));
-    inline for (.{ 'a', '0', 0x00, 0x0D + 1, 0x20 + 1 }) |c| try std.testing.expectEqual(@as(i32, 0), ismbcspace(c));
+    inline for (.{ 'a', '0', 0x00, 0x0D + 1, 0x20 + 1, -1, 256, 0x120, 0x10020 }) |c| try std.testing.expectEqual(@as(i32, 0), ismbcspace(c));
 }
 
 test "mbsinc, mbccpy, mbclen, and mbsdec step one byte at a time" {
@@ -1620,6 +1632,10 @@ test "wide classification reads past 255 and narrow mappers pass through" {
     try testing.expect(iswspace(0x2003) != 0);
     try testing.expect(iswspace(0x3000) != 0);
     try testing.expect(iswdigitW(0x0660) != 0); // Arabic-Indic zero
+    // Digit blocks KERNEL32's GetStringTypeW reports must match here:
+    // Bengali (U+09E6) and Thai (U+0E50) zeros were the drift.
+    try testing.expect(iswdigitW(0x09E6) != 0);
+    try testing.expect(iswdigitW(0x0E50) != 0);
     try testing.expect(iswxdigitW('F') != 0);
     try testing.expectEqual(@as(i32, 0), iswalpha(0x20AC)); // euro sign: symbol
     try testing.expectEqual(@as(i32, 0), iswctype(0x0436, 0x0001)); // not _UPPER
@@ -1629,4 +1645,13 @@ test "wide classification reads past 255 and narrow mappers pass through" {
     try testing.expectEqual(@as(i32, 0x14141), tolower(0x14141));
     try testing.expectEqual(@as(i32, 0x14161), toupper(0x14161));
     try testing.expectEqual(@as(i32, 'a'), tolower('A'));
+    // Wide mappers take the whole code point: masking to 20 bits folded
+    // U+11041 (Deseret capital above its capitals' offset) onto
+    // U+1041 and U+41041 onto U+1041's block; past U+10FFFF passes
+    // through unchanged instead of wrapping into range.
+    try testing.expectEqual(@as(i32, 0x11041), towupper(0x11041));
+    try testing.expectEqual(@as(i32, 0x11041), towlower(0x11041));
+    try testing.expectEqual(@as(i32, 0x41041), towupper(0x41041));
+    try testing.expectEqual(@as(i32, 0x10428), towlower(0x10400));
+    try testing.expectEqual(@as(i32, 0x10400), towupper(0x10428));
 }
