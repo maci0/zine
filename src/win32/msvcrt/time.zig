@@ -588,6 +588,19 @@ pub fn strftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) ca
                 const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(tm.tm_sec, 60))}) catch break :blk null;
                 break :blk s;
             },
+            // Seconds since the Unix epoch (UTC guest clock): recompute the
+            // instant from the broken-down fields so %s round-trips with
+            // mktime instead of failing the whole format. The fields are
+            // folded as mktime folds them (@mod/@divFloor), so an
+            // out-of-range tm still yields its normalized instant.
+            's' => blk: {
+                const y: i64 = @as(i64, tm.tm_year) + 1900 + @divFloor(tm.tm_mon, 12);
+                const mo: i64 = @mod(tm.tm_mon, 12) + 1;
+                const days = civil_time.daysFromCivil(y, mo, tm.tm_mday);
+                const secs = days * 86400 + @as(i64, tm.tm_hour) * 3600 + @as(i64, tm.tm_min) * 60 + @as(i64, tm.tm_sec);
+                const s = std.fmt.bufPrint(&num_buf, "{d}", .{secs}) catch break :blk null;
+                break :blk s;
+            },
             't' => "\t",
             'U' => blk: {
                 const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(weekNumber(&tm, true))}) catch break :blk null;
@@ -1040,6 +1053,16 @@ test "strftime rejects unknown specifiers and undersized buffers without a parti
     try testing.expectEqual(@as(usize, 0), strftime(@intFromPtr(&buf), 4, @intFromPtr(&fmt_ok), @intFromPtr(&tm)));
     try testing.expectEqual(@as(u8, 'x'), buf[0]);
     try testing.expectEqual(@as(usize, 0), strftime(0, buf.len, @intFromPtr(&fmt_ok), @intFromPtr(&tm)));
+}
+
+test "strftime %s is seconds since the epoch and round-trips mktime" {
+    var tm: Tm = .{};
+    fillTmSigned(&tm, 1709247909);
+    try testing.expectEqualStrings("1709247909", strftimeOut("%s", &tm));
+    try testing.expectEqual(@as(i32, 1709247909), mktime(&tm));
+    var neg: Tm = .{};
+    fillTmSigned(&neg, -1);
+    try testing.expectEqualStrings("-1", strftimeOut("%s", &neg));
 }
 
 test "wcsftime widens the narrow expansion to UTF-16" {
