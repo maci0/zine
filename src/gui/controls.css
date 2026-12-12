@@ -79,6 +79,8 @@ input[type="radio"]:checked::after {
    sat at the 20px classic height and the control fell under the 24px
    target floor the file dialog selector already meets. */
 select.win2k-combo {
+    -webkit-appearance: none;
+    appearance: none;
     min-height: 24px;
     font-family: inherit;
     font-size: 11px;
@@ -87,6 +89,14 @@ select.win2k-combo {
     border: 1px solid;
     border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
     box-shadow: inset 1px 1px var(--sys-dk-shadow), inset -1px -1px var(--sys-light);
+    /* Room for the era arrow well below, and a square corner: without
+       appearance:none the well cannot paint and the native arrow plus
+       the browser's rounded corner stay (see select.win2k-edit). */
+    padding-right: 18px;
+    border-radius: 0;
+    background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="16" height="16" fill="%23D4D0C8"/><rect x="0" y="0" width="15" height="15" fill="none" stroke="%23FFFFFF" stroke-width="1"/><rect x="0" y="0" width="16" height="16" fill="none" stroke="%23404040" stroke-width="1"/><path d="M4 6 L12 6 L8 11 Z" fill="black"/></svg>');
+    background-position: right 1px center;
+    background-repeat: no-repeat;
 }
 
 input[type="date"].win2k-edit:focus-visible,
@@ -105,6 +115,9 @@ select.win2k-edit {
 }
 
 input[type="file"]::file-selector-button {
+    /* Square like the -moz thumb and the volume slider's WebKit thumb:
+       the stock selector button rounds its corner. */
+    border-radius: 0;
     background-color: var(--sys-face);
     border: 1px solid;
     border-color: var(--sys-hilight) var(--sys-dk-shadow) var(--sys-dk-shadow) var(--sys-hilight);
@@ -448,6 +461,10 @@ select.win2k-edit:disabled {
 
 .win2k-trackbar input[type="range"]::-webkit-slider-thumb,
 .win2k-trackbar input[type="range"]::-moz-range-thumb {
+    /* Square like the volume slider's thumbs: WebKit rounds this
+       pseudo by default, which read as a stock browser slider beside
+       the era track. */
+    border-radius: 0;
     width: 11px;
     height: 21px;
     background-color: var(--sys-face);

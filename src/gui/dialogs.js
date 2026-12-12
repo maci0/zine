@@ -228,7 +228,7 @@ function openFileDialog(msg) {
         itemEls.clear();
         selectedItemEl = null;
         if (listingPending) {
-            van.add(fileListEl, div({class: 'comdlg-empty'}, 'Please wait…'));
+            van.add(fileListEl, div({class: 'comdlg-empty'}, 'Reading this folder…'));
             return;
         }
         const files = listFiles.filter(filterMatches);

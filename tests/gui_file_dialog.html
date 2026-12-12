@@ -228,7 +228,7 @@
                 return [...document.querySelectorAll('#start-menu .popup-item')].map(el => el.textContent).join('|');
             };
             socket.onopen();
-            assert(openStart().includes('Please wait'), 'Start must wait for the listing, got ' + openStart());
+            assert(openStart().includes('Reading the Desktop'), 'Start must wait for the listing, got ' + openStart());
             receive({type: 'desktop_icons', items: [{name: 'Sol.exe', ext: 'exe'}, {name: 'notes.txt', ext: 'txt'}]});
             const listed = openStart();
             assert(listed.includes('Sol.exe') && !listed.includes('notes.txt'),
@@ -241,7 +241,7 @@
             socket.onopen();
             document.getElementById('start-button').click();
             const waiting = [...document.querySelectorAll('#start-menu .popup-item')].map(el => el.textContent).join('|');
-            assert(waiting.includes('Please wait'), 'Start opened during the wait must say so, got ' + waiting);
+            assert(waiting.includes('Reading the Desktop'), 'Start opened during the wait must say so, got ' + waiting);
             receive({type: 'desktop_icons', items: [{name: 'Sol.exe', ext: 'exe'}]});
             const arrived = [...document.querySelectorAll('#start-menu .popup-item')].map(el => el.textContent).join('|');
             assert(arrived.includes('Sol.exe'), 'An open Start must list programs when the listing lands, got ' + arrived);
@@ -293,7 +293,7 @@
             assert(sent.length === 1 && sent[0].type === 'browse_directory', 'Double click must browse');
             assert(document.querySelectorAll('#dialog-content .file-item').length === 0,
                 'The listing of the folder just left must not stay on screen');
-            assert(document.querySelector('#dialog-content .comdlg-empty').textContent === 'Please wait…',
+            assert(document.querySelector('#dialog-content .comdlg-empty').textContent === 'Reading this folder…',
                 'A browse in progress must say so');
             receive({type: 'directory_listing', path: 'Desktop/Documents', folders: [], files: ['note.txt']});
             assert(document.querySelectorAll('#dialog-content .file-item').length === 1,
