@@ -596,7 +596,9 @@ pub fn main(init: std.process.Init) !void {
     log.info("zine {s} | exe={s} | mode={s} | optimize={s} | gui={s} | web={s} | trace={s} | profile={s} | log={s} | cwd={s}", .{
         version.string,
         exe_name,
-        if (use_jit) "jit" else if (use_interpreter) "interpret" else if (platform.is_x86_64) "compat64" else "native",
+        // Native --jit only validates compilation (runWithJit steps the
+        // interpreter); name it so, or a timing reads as JIT execution.
+        if (use_jit) "jit-validate" else if (use_interpreter) "interpret" else if (platform.is_x86_64) "compat64" else "native",
         @tagName(builtin.mode),
         @tagName(renderer.active_backend),
         if (renderer.active_backend == .none) "off" else web_url,

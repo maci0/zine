@@ -268,7 +268,13 @@ skip_test() {
 if [ "${SKIP_BUILD:-}" != "1" ]; then
     if $IS_WASM; then
         echo "Building zine for wasm32..."
-        (cd "$ROOT" && zig build -Darch=wasm32) || { echo "FATAL: zig build -Darch=wasm32 failed"; exit 1; }
+        if [ "$WASM_RUNTIME" = "zine-host" ]; then
+            # zine-host supplies jit_compile/jit_call; without -Djit_host
+            # --jit only compiles blocks for validation (see build.zig).
+            (cd "$ROOT" && zig build -Darch=wasm32 -Djit_host=true) || { echo "FATAL: zig build -Darch=wasm32 -Djit_host=true failed"; exit 1; }
+        else
+            (cd "$ROOT" && zig build -Darch=wasm32) || { echo "FATAL: zig build -Darch=wasm32 failed"; exit 1; }
+        fi
     elif $IS_EXTERNAL; then
         echo "Building DLLs + zine with external stubs..."
         EXTERNAL_ARCH=x86
@@ -444,6 +450,19 @@ check_startup "UNDNAME.EXE"  "$COMMON_TOOLS/UNDNAME.EXE" 1  "UNDNAME|undname"
 check_startup "BIND.EXE"     "$COMMON_TOOLS/BIND.EXE"  99   ""
 check_startup "MAKEHM.EXE"   "$COMMON_TOOLS/MAKEHM.EXE" 1   ""
 check_startup "UUIDGEN.EXE"  "$COMMON_TOOLS/UUIDGEN.EXE" 0  ""
+
+# --profile must print its report on exit; a guard that discarded it left
+# the run silent with no error.
+if [ -f "$COMMON_TOOLS/UUIDGEN.EXE" ]; then
+    rc=$(run out.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" --profile "$COMMON_TOOLS/UUIDGEN.EXE")
+    if [ "$rc" = "0" ] && grep -q 'profiler: === Profiling Report' out.txt; then
+        pass "--profile report" "(exit $rc)"
+    else
+        fail "--profile report" "exit $rc, report missing"
+    fi
+else
+    skip_test "--profile report" "(UUIDGEN.EXE not found)"
+fi
 fi  # end startup
 
 ########################################
