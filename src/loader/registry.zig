@@ -142,6 +142,15 @@ fn nameMatchesModuleCi(name: []const u8, base: []const u8) bool {
     // not bytes: an NFD base is longer in bytes than its NFC twin, so
     // slicing the entry at base.len would cut mid-name. Both keys fold
     // once, before the suffix loop, instead of once per suffix.
+    // A name whose fold outgrows the scratch buffers compares by the
+    // streaming fold instead: comparing truncated keys aliased two long
+    // names sharing a 768-byte folded prefix onto one module.
+    if (name.len > 255 or base.len > 255) {
+        if (!text_utils.eqlIgnoreCaseName(name, base)) {
+            if (!nameMatchesModuleExact(name, base, ".exe")) return nameMatchesModuleExact(name, base, ".dll");
+        }
+        return true;
+    }
     var name_key_buf: [768]u8 = undefined;
     var base_key_buf: [768]u8 = undefined;
     const name_key = text_utils.foldKeyUtf8(name, &name_key_buf);
@@ -153,6 +162,16 @@ fn nameMatchesModuleCi(name: []const u8, base: []const u8) bool {
         if (text_utils.eqlIgnoreCaseName(rest, sfx)) return true;
     }
     return false;
+}
+
+/// `name` equals `base`+`suffix` under the folded compare, for names too
+/// long for the scratch fold keys above. The suffix is ASCII, so the
+/// split is at the byte offset `name.len - suffix.len` and the folded
+/// compare decides both halves.
+fn nameMatchesModuleExact(name: []const u8, base: []const u8, suffix: []const u8) bool {
+    if (name.len != base.len + suffix.len) return false;
+    if (!text_utils.eqlIgnoreCaseName(name[0..base.len], base)) return false;
+    return text_utils.eqlIgnoreCaseName(name[base.len..], suffix);
 }
 
 /// Raw getdents64 scan of `dir_path` for an entry matching `base` via
@@ -867,6 +886,23 @@ test "registry: module search matches a non-ASCII name in any case" {
     try testing.expect(!nameMatchesModuleCi("café.txt", "café"));
     try testing.expect(nameEqualsCi("Café.Dll", "café.dll"));
     try testing.expect(!nameEqualsCi("cafe.dll", "café.dll"));
+}
+
+test "registry: long module names do not alias on a truncated fold" {
+    // Two 800-byte names share a 768-byte folded prefix and differ only
+    // in the suffix position: comparing truncated keys matched them.
+    // The long path folds by streaming compare and keeps them distinct,
+    // while a true long match in another case still resolves.
+    var base_buf: [800]u8 = undefined;
+    @memset(&base_buf, 'a');
+    var name_dll: [804]u8 = undefined;
+    @memcpy(name_dll[0..800], &base_buf);
+    @memcpy(name_dll[800..804], ".dll");
+    var other_buf: [800]u8 = undefined;
+    @memcpy(&other_buf, &base_buf);
+    other_buf[799] = 'b';
+    try testing.expect(nameMatchesModuleCi(&name_dll, &base_buf));
+    try testing.expect(!nameMatchesModuleCi(&name_dll, &other_buf));
 }
 
 test "registry: path equality folds non-ASCII case and separators" {

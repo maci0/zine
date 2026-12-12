@@ -1580,6 +1580,26 @@ fn prepWildcard(pattern: []const u8, ext_key_buf: []u8) WildcardMatch {
 fn matchWildcard(name: []const u8, wildcard: WildcardMatch) bool {
     if (wildcard.kind == .all) return true;
     if (wildcard.kind == .extension) {
+        // A name longer than the fold scratch would compare by a
+        // truncated key: its tail (where the extension lives) is cut
+        // off, so every long name ends with the same prefix and the
+        // suffix test misfires. Long names compare the folded suffix
+        // directly: the extension key is already folded, and the name
+        // tail of the same folded length is folded by streaming
+        // compare. A name component is at most 255 bytes on a real
+        // filesystem, so this is the defensive path, not the hot one.
+        if (name.len > 255) {
+            if (name.len < 2) return false;
+            const tail = name[name.len - @min(name.len, wildcard.ext_key.len * 3 + 16) ..];
+            // Fold the tail alone: the extension begins after a '.',
+            // an ASCII starter no combining mark crosses, so folding
+            // the tail cannot split a decomposed accent at the seam
+            // unless the tail cut lands mid-character, which the
+            // folded compare then rejects as invalid UTF-8.
+            var tail_key_buf: [768]u8 = undefined;
+            const tail_key = text_utils.foldKeyUtf8(tail, &tail_key_buf);
+            return std.mem.endsWith(u8, tail_key, wildcard.ext_key);
+        }
         var name_key_buf: [768]u8 = undefined;
         const name_key = text_utils.foldKeyUtf8(name, &name_key_buf);
         return std.mem.endsWith(u8, name_key, wildcard.ext_key);
@@ -3155,6 +3175,18 @@ test "lessFindKey folds once and keeps the raw-byte tiebreak" {
     const k_a = findKeyFor(std.mem.sliceTo(&a_entry.name, 0));
     try std.testing.expect(lessFindKey(a_entry, k_a, bad, k_bad));
     try std.testing.expect(!lessFindKey(bad, k_bad, a_entry, k_a));
+}
+
+test "matchWildcard extension does not alias long names on a truncated fold" {
+    var long_buf: [304]u8 = undefined;
+    @memset(long_buf[0..300], 'a');
+    @memcpy(long_buf[300..304], ".dll");
+    var ext_buf: [768]u8 = undefined;
+    const txt = prepWildcard("*.txt", &ext_buf);
+    try std.testing.expect(!matchWildcard(long_buf[0..304], txt));
+    const dll = prepWildcard("*.dll", &ext_buf);
+    try std.testing.expect(matchWildcard(long_buf[0..304], dll));
+    try std.testing.expect(matchWildcard("CAF\u{00C9}.DLL", dll));
 }
 
 test "FindFirstFile enumerates matching names in sorted order twice" {
