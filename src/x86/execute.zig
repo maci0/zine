@@ -287,7 +287,11 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     // Check if this is a call to the not_implemented stub — decode the guest's
     // CALL instruction to identify which unresolved API is being called.
     // Must happen before the call because not_implemented exits the process.
-    if (ret_addr >= 6) {
+    // Every unresolved IAT slot holds that one stub address, so the scan
+    // runs only for it: gating on the single compare keeps the two
+    // readSlice calls and the E8/FF25 thunk chase off every resolved call,
+    // which is the per-API-call hot path in --interpret mode.
+    if (thunks.isNotImplementedCall(target_addr) and ret_addr >= 6) {
         var iat_slot: ?u32 = null;
 
         // Pattern 1: CALL dword ptr [IAT_slot] → FF 15 [addr32]
