@@ -64,10 +64,7 @@ function queueControlsBuild(build) {
     return controlsBuildQueue;
 }
 function queueControlsFill(fill) {
-    if (controlsCssReady && controlsQueuePending === 0) { fill(); return; }
-    controlsQueuePending++;
-    const run = () => { controlsQueuePending--; fill(); };
-    controlsBuildQueue = (controlsBuildQueue || ensureControlsCss()).then(run, run);
+    queueControlsBuild(fill);
 }
 function ensureControlsCss() {
     if (controlsCssPromise) return controlsCssPromise;
@@ -259,8 +256,9 @@ function queueFrame(bytes) {
 }
 const appIconUrl = van.state("");
 // Stock icons, named once: the file dialog and desktop draw the same folder and file.
-const fileIconSrc = "data:image/svg+xml;utf8,<svg viewBox='0 0 16 16' width='16' height='16' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges'>  <path d='M4 1h5l3 3v11H4z' fill='%23FFFFFF' stroke='%23404040' stroke-width='1' stroke-linejoin='miter'/> <path d='M9 1v3h3z' fill='%23D4D0C8' stroke='%23404040' stroke-width='1' stroke-linejoin='miter'/> <path d='M6 7h4M6 9h4M6 11h3' stroke='%23404040' stroke-width='1'/> <path d='M6 12h4v1H6z' fill='%23808080'/></svg>";
-const folderIconSrc = "data:image/svg+xml;utf8,<svg viewBox='0 0 16 16' width='16' height='16' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges'>  <path d='M1 2h5l2 2h7v9H1z' fill='%23D4D0C8' stroke='%23404040' stroke-width='1' stroke-linejoin='miter'/> <path d='M1 5h14v1H1z' fill='%23FFFFFF'/> <path d='M2 6h12v6H2z' fill='%23FFFFFF' stroke='%23808080' stroke-width='1'/> <path d='M2 6h12v1H2z' fill='%23D4D0C8'/> <path d='M1 12h14v1H1z' fill='%23808080'/></svg>";
+const SVG_PRE = 'data:image/svg+xml;utf8,';
+const fileIconSrc = SVG_PRE + "<svg viewBox='0 0 16 16' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges' stroke-width='1'>  <path d='M4 1h5l3 3v11H4z' fill='white' stroke='%23404040'/> <path d='M9 1v3h3z' fill='%23D4D0C8' stroke='%23404040'/> <path d='M6 7h4M6 9h4M6 11h3' stroke='%23404040'/> <path d='M6 12h4v1H6z' fill='gray'/></svg>";
+const folderIconSrc = SVG_PRE + "<svg viewBox='0 0 16 16' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges' stroke-width='1'>  <path d='M1 2h5l2 2h7v9H1z' fill='%23D4D0C8' stroke='%23404040'/> <path d='M1 5h14v1H1z' fill='white'/> <path d='M2 6h12v6H2z' fill='white' stroke='gray'/> <path d='M2 6h12v1H2z' fill='%23D4D0C8'/> <path d='M1 12h14v1H1z' fill='gray'/></svg>";
 const hasEditControl = van.state(false);
 // Progress-bar state per control id: {value, min, max} -> fill width.
 const controlRanges = {};
@@ -972,6 +970,11 @@ function setGuestText(el, text) {
     el.textContent = text.normalize('NFC');
     el.setAttribute('dir', 'auto');
 }
+/** Guest arc accelerator marker: "&File" paints as "File" here, while the
+ * start menu keeps the underline via menuLabel above. */
+function stripAccel(s) {
+    return (s || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&');
+}
 /** The caption of the Static that sits immediately left of a control, which is
  * the only name a guest dialog gives an edit box or a combo box. */
 function siblingCaption(item, allItems) {
@@ -1451,7 +1454,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             // "&Options" names the group with a stray marker (WCAG 4.1.2).
             return fieldset({style: absPos + ' border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); margin:0; padding:4px;'},
                 legend({style: 'font-size:11px; padding:0 4px; color:var(--sys-text);', dir: 'auto'},
-                    (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&'))
+                    stripAccel(item.text))
             );
         }
         if (bsType === 2 || bsType === 3) {
@@ -1459,7 +1462,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             // carries the 2.5.8 floor the 13px box alone falls short of.
             return label({style: absPos + ' display:flex; align-items:center; gap:4px; font-size:11px; overflow:hidden; white-space:nowrap; min-height:24px;'},
                 input({type:'checkbox', class:'win2k-check', "data-id": item.id, style:'width:13px;height:13px;margin:0;flex:none;', onclick: (e) => { e.stopPropagation(); sendCommand(item.id); }}),
-                span({style:'overflow:hidden;text-overflow:ellipsis;', dir: 'auto'}, (item.text||'').replace(/&([^&])/g,'$1').replace(/&&/g,'&'))
+                span({style:'overflow:hidden;text-overflow:ellipsis;', dir: 'auto'}, stripAccel(item.text))
             );
         }
         if (bsType === 4 || bsType === 9) {
@@ -1470,7 +1473,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             // clear another.
             return label({style: absPos + ' display:flex; align-items:center; gap:4px; font-size:11px; overflow:hidden; white-space:nowrap; min-height:24px;'},
                 input({type:'radio', class:'win2k-check', "data-id": item.id, name: radioGroupName(item, allItems), style:'width:13px;height:13px;margin:0;flex:none;', onclick: (e) => { e.stopPropagation(); sendCommand(item.id); }}),
-                span({style:'overflow:hidden;text-overflow:ellipsis;', dir: 'auto'}, (item.text||'').replace(/&([^&])/g,'$1').replace(/&&/g,'&'))
+                span({style:'overflow:hidden;text-overflow:ellipsis;', dir: 'auto'}, stripAccel(item.text))
             );
         }
         // Plain pushbutton: strip the '&' accelerator marker like the
@@ -1478,7 +1481,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         // The button's text is its accessible name, so "&OK" was announced
         // with a stray marker (WCAG 4.1.2); the visible caption drops it
         // too, as Win32 draws the underlined letter without the '&'.
-        return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => sendCommand(item.id)}, (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&'));
+        return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => sendCommand(item.id)}, stripAccel(item.text));
     }
     // Static
     if (cls === 'Static') {
@@ -1497,7 +1500,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         // static's marker as the underlined letter, never the '&', so the
         // raw caption showed (and spoke, where a caption names a field)
         // "&Name:" instead of "Name:" (WCAG 4.1.2).
-        return div({style: absPos + ` ${align} white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;`, dir: 'auto', "data-id": item.id}, (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&'));
+        return div({style: absPos + ` ${align} white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;`, dir: 'auto', "data-id": item.id}, stripAccel(item.text));
     }
     // Edit
     if (cls === 'Edit') {
@@ -1542,7 +1545,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     }
     // msctls_statusbar32
     if (cls === 'msctls_statusbar32') {
-        const sbText = (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&');
+        const sbText = stripAccel(item.text);
         // role="status": pane text is how the guest reports progress and
         // readiness, and a live status region is the one place a reader
         // announces it without the user hunting for the bar.
@@ -1644,7 +1647,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         // left every localized dialog without clickable buttons.
         const isButton = cls === 'Button' || (cls === '' || cls === 'Unknown') && item.id !== 0;
         if (isButton) {
-            const label = (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&');
+            const label = stripAccel(item.text);
             return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => {
                 if (!ws || ws.readyState !== WebSocket.OPEN) {
                     reportDisconnected('The command was not sent.');
@@ -1655,7 +1658,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             }}, label);
         }
         // Same strip as the classified Static above (WCAG 4.1.2).
-        return div({style: absPos + ' white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;', dir: 'auto'}, (item.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&'));
+        return div({style: absPos + ' white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;', dir: 'auto'}, stripAccel(item.text));
     }
     return div({style: absPos + ' border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);', "data-id": item.id});
 }
@@ -1691,23 +1694,22 @@ function applyVolume() {
     if (slider) slider.setAttribute('aria-valuetext', audioMuted.val ? 'Muted' : Math.round(audioVolume.val * 100) + '%');
     updateVolumeIcon();
 }
-function onVolumeSliderChange(val) {
-    audioVolume.val = parseInt(val) / 100.0;
-    applyVolume();
+function sendVolume(percent) {
     if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'set_volume', volume: parseInt(val) }));
+        ws.send(JSON.stringify({ type: 'set_volume', volume: percent }));
     } else {
         noteDisconnected('The volume was not sent.');
     }
 }
+function onVolumeSliderChange(val) {
+    audioVolume.val = parseInt(val) / 100.0;
+    applyVolume();
+    sendVolume(parseInt(val));
+}
 function onMuteToggle(checked) {
     audioMuted.val = checked;
     applyVolume();
-    if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'set_volume', volume: checked ? 0 : Math.round(audioVolume.val * 100) }));
-    } else {
-        noteDisconnected('The volume was not sent.');
-    }
+    sendVolume(checked ? 0 : Math.round(audioVolume.val * 100));
 }
 // Record the controls a container holds, dropping the ones it replaced. A
 // dialog and the in-window controls can both be on screen, so only this
@@ -1988,7 +1990,7 @@ function connect() {
                     const el = controlById(msg.id);
                     if (el) {
                         // Strip Win32 '&' accelerator prefix for display
-                        const displayText = (msg.text || '').replace(/&([^&])/g, '$1').replace(/&&/g, '&');
+                        const displayText = stripAccel(msg.text);
                         // Status bar: text goes into its pane, not the container.
                         const sbPane = el.querySelector('.win2k-statusbar-pane');
                         if (sbPane) {
@@ -2543,9 +2545,9 @@ function connect() {
                         if (item.icon) return 'data:image/x-icon;base64,' + item.icon;
                         if (item.is_dir) return folderIconSrc;
                         const ext = (item.ext || '').toLowerCase();
-                        if (ext === 'exe') return "data:image/svg+xml;utf8,<svg viewBox='0 0 32 32' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges'>  <rect x='4' y='2' width='24' height='28' fill='%23D4D0C8' stroke='%23404040' stroke-width='1'/> <path d='M5 3h22v1H5z' fill='%23FFFFFF'/> <rect x='6' y='5' width='20' height='10' fill='%230A246A'/> <path d='M6 5h20v1H6z' fill='%232F5D8A'/> <rect x='8' y='8' width='5' height='2' fill='%238BAC0F'/> <rect x='15' y='8' width='8' height='2' fill='%23FFFFFF'/> <rect x='8' y='17' width='16' height='1' fill='%23808080'/> <rect x='8' y='20' width='16' height='2' fill='%23D4D0C8'/> <rect x='8' y='20' width='16' height='1' fill='%23808080'/> <rect x='8' y='25' width='10' height='2' fill='%23D4D0C8'/> <rect x='8' y='25' width='10' height='1' fill='%23808080'/></svg>";
+                        if (ext === 'exe') return SVG_PRE + "<svg viewBox='0 0 32 32' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges' stroke-width='1'>  <rect x='4' y='2' width='24' height='28' fill='%23D4D0C8' stroke='%23404040'/> <path d='M5 3h22v1H5z' fill='white'/> <rect x='6' y='5' width='20' height='10' fill='%230A246A'/> <path d='M6 5h20v1H6z' fill='%232F5D8A'/> <rect x='8' y='8' width='5' height='2' fill='%238BAC0F'/> <rect x='15' y='8' width='8' height='2' fill='white'/> <rect x='8' y='17' width='16' height='1' fill='gray'/> <rect x='8' y='20' width='16' height='2' fill='%23D4D0C8'/> <rect x='8' y='20' width='16' height='1' fill='gray'/> <rect x='8' y='25' width='10' height='2' fill='%23D4D0C8'/> <rect x='8' y='25' width='10' height='1' fill='gray'/></svg>";
                         // exe/gb twins of assets/exe.svg and assets/gb.svg: colors are the sys tokens plus --zine-accent and --sys-cart-button (win2k.css), spelled as hex because a data URI cannot read a CSS variable.
-                        if (ext === 'gb' || ext === 'gbc' || ext === 'mgb') return "data:image/svg+xml;utf8,<svg viewBox='0 0 32 32' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges'>  <rect x='6' y='1' width='20' height='30' fill='%23808080' stroke='%23404040' stroke-width='1'/> <path d='M7 2h18v1H7z' fill='%23D4D0C8'/> <rect x='9' y='4' width='14' height='12' fill='%238BAC0F' stroke='%23404040' stroke-width='1'/> <rect x='9' y='17' width='5' height='4' fill='%23404040'/> <rect x='11' y='19' width='1' height='9' fill='%23404040'/> <rect x='9' y='27' width='5' height='1' fill='%23404040'/> <circle cx='21' cy='21' r='3' fill='%23A00050'/> <circle cx='17' cy='25' r='2' fill='%23A00050'/></svg>";
+                        if (ext === 'gb' || ext === 'gbc' || ext === 'mgb') return SVG_PRE + "<svg viewBox='0 0 32 32' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges' stroke-width='1'>  <rect x='6' y='1' width='20' height='30' fill='gray' stroke='%23404040'/> <path d='M7 2h18v1H7z' fill='%23D4D0C8'/> <rect x='9' y='4' width='14' height='12' fill='%238BAC0F' stroke='%23404040'/> <rect x='9' y='17' width='5' height='4' fill='%23404040'/> <rect x='11' y='19' width='1' height='9' fill='%23404040'/> <rect x='9' y='27' width='5' height='1' fill='%23404040'/> <circle cx='21' cy='21' r='3' fill='%23A00050'/> <circle cx='17' cy='25' r='2' fill='%23A00050'/></svg>";
                         return fileIconSrc;
                     };
                     let selectedIcon = null;
