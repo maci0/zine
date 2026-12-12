@@ -331,7 +331,9 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
     var ai: usize = 0;
     var oi: usize = 0;
     var ii: usize = 0;
-    while (format[ii] != 0 and oi < max - 1) : (ii += 1) {
+    // Output bound first: testing the format byte first reads past a
+    // format string that ends exactly at the output cap.
+    while (oi < max - 1 and format[ii] != 0) : (ii += 1) {
         if (format[ii] == '%') {
             ii += 1;
             if (format[ii] == 0) break;
