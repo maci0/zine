@@ -99,8 +99,21 @@ const ctx = canvas.getContext('2d');
 // written to a polite live region beside it: a silent swap leaves a
 // screen-reader user with no signal that the display changed (WCAG 4.1.3).
 let canvasAnnouncedEl = null;
+// The guest title and the display size both live in the canvas label, so
+// neither setter may drop the other's half: set_title used to erase the
+// size and a resize used to erase the title, leaving the reader with one
+// fact or the other depending on which arrived last (WCAG 4.1.2).
+let canvasGuestTitle = '';
+let canvasGuestSize = '';
+function updateCanvasLabel() {
+    const parts = ['Application display'];
+    if (canvasGuestTitle) parts.push(canvasGuestTitle);
+    if (canvasGuestSize) parts.push(canvasGuestSize);
+    canvas.setAttribute('aria-label', parts.join(', '));
+}
 function announceCanvasSize(width, height) {
-    canvas.setAttribute('aria-label', `Application display, ${width} by ${height}`);
+    canvasGuestSize = `${width} by ${height}`;
+    updateCanvasLabel();
     if (!canvasAnnouncedEl) {
         canvasAnnouncedEl = document.createElement('span');
         canvasAnnouncedEl.dataset.canvasAnnounced = '';
@@ -2439,8 +2452,10 @@ function connect() {
                     setGuestText(gid('taskbar-title'), msg.title);
                     // The canvas is where keyboard and screen-reader focus
                     // lands (WCAG 4.1.2): its static name never said which
-                    // guest window it holds, so the title joins the name.
-                    if (msg.title) canvas.setAttribute('aria-label', 'Zine guest application screen: ' + msg.title);
+                    // guest window it holds, so the title joins the name --
+                    // through updateCanvasLabel, which keeps the size half
+                    // a resize already announced instead of replacing it.
+                    if (msg.title) { canvasGuestTitle = msg.title; updateCanvasLabel(); }
                 } else if (msg.type === "set_window_pos") {
                     const clientWidth = msg.clientW || Math.max(1, msg.cx - 8);
                     const clientHeight = msg.clientH || Math.max(1, msg.cy - 46);
@@ -2541,7 +2556,13 @@ function connect() {
                         iconEl.tabIndex = 0;
                         iconEl.setAttribute('role', 'button');
                         iconEl.setAttribute('aria-label', item.name);
-                        iconEl.setAttribute('aria-pressed', 'false');
+                        // Selection is not a toggle press: the first click
+                        // selects and the second launches, so aria-pressed
+                        // (which promises the next press turns it off)
+                        // misnamed the two-step. aria-selected is the
+                        // state a reader is offered for a chosen icon
+                        // (WCAG 4.1.2).
+                        iconEl.setAttribute('aria-selected', 'false');
                         const imgContainer = document.createElement('div');
                         const img = document.createElement('img');
                         img.src = iconSrc(item);
@@ -2562,9 +2583,9 @@ function connect() {
                                 launchDesktopItemOnce(item.name);
                                 return;
                             }
-                            if (selectedIcon) { selectedIcon.classList.remove('selected'); selectedIcon.setAttribute('aria-pressed', 'false'); }
+                            if (selectedIcon) { selectedIcon.classList.remove('selected'); selectedIcon.setAttribute('aria-selected', 'false'); }
                             iconEl.classList.add('selected');
-                            iconEl.setAttribute('aria-pressed', 'true');
+                            iconEl.setAttribute('aria-selected', 'true');
                             selectedIcon = iconEl;
                         });
                         // Enter launches; Space selects first, then launches
@@ -2592,7 +2613,7 @@ function connect() {
                     });
                     // Click empty area to deselect
                     newDesktop.addEventListener('click', () => {
-                        if (selectedIcon) { selectedIcon.classList.remove('selected'); selectedIcon.setAttribute('aria-pressed', 'false'); selectedIcon = null; }
+                        if (selectedIcon) { selectedIcon.classList.remove('selected'); selectedIcon.setAttribute('aria-selected', 'false'); selectedIcon = null; }
                     });
                 }
             } catch (e) {
