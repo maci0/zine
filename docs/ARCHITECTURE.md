@@ -295,7 +295,7 @@ The GUI subsystem presents Win32 GUI applications in a web browser (web backend)
 - **Input**: Browser keyboard/mouse events are sent back as JSON and dispatched to Win32 stub callbacks.
 - **Audio**: Audio samples are pushed as binary WebSocket messages with an `AUD` prefix. The browser plays them via the Web Audio API.
 - **Reconnection**: The renderer caches the latest state (resolution, menu, title, dialogs, controls) and replays it to newly connected clients.
-- **Static assets**: The build embeds the web UI's HTML, CSS, and JavaScript, precompressing the four text assets as gzip and naming each asset by the digest of its content (`/win2k-<digest>.css`). The icons are inlined as `data:` URIs in the document and script that draw them, so they cost no request. The document and the script are rewritten to those names, so their digests cover the names they carry. A digested URL resolves only inside the build that produced it, answers `Cache-Control: public, max-age=31536000, immutable`, and is a 404 when the name names different bytes. HTTP responses negotiate gzip using `Accept-Encoding`, carry representation-specific ETags and `Vary: Accept-Encoding`, and require revalidation of the document, which is the one URL that names the others. `src/gui/web_asset_paths.zig` is the single list of what is embedded and precompressed. The HTTP routes, status codes, and JSON message types are specified in [`WEB_UI_PROTOCOL.md`](WEB_UI_PROTOCOL.md).
+- **Static assets**: The build embeds the web UI's HTML, CSS, and JavaScript, precompressing eight text assets as gzip (the document's scripts and stylesheets plus the favicon; `og.png` stays identity) and naming each asset by the digest of its content (`/win2k-<digest>.css`). The icons are inlined as `data:` URIs in the document and script that draw them, so they cost no request. The document and the script are rewritten to those names, so their digests cover the names they carry. A digested URL resolves only inside the build that produced it, answers `Cache-Control: public, max-age=31536000, immutable`, and is a 404 when the name names different bytes. HTTP responses negotiate gzip using `Accept-Encoding`, carry representation-specific ETags and `Vary: Accept-Encoding`, and require revalidation of the document, which is the one URL that names the others. `src/gui/web_asset_paths.zig` is the single list of what is embedded and precompressed. The HTTP routes, status codes, and JSON message types are specified in [`WEB_UI_PROTOCOL.md`](WEB_UI_PROTOCOL.md).
 
 ---
 
@@ -556,8 +556,8 @@ zine/
 │   │   ├── van.min.js       # Vendored JS runtime, SHA-256 pinned in build.zig
 │   │   ├── van.LICENSE      # VanJS license, shipped alongside the vendored copy
 │   │   └── assets/          # SVGs used by the frontend
-│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers (25 targets in src/fuzz_main.zig)
-│   │   ├── pe.zig, resource.zig, export.zig, menu.zig, dialog.zig, icon.zig, loadstring.zig, bat.zig, rc.zig, decode.zig, pe_icon.zig, printf_fmt.zig, wide_printf.zig, path.zig, reloc.zig, web_ws.zig, text_conv.zig, config_origin.zig, ini.zig, json_escape.zig, datetime.zig, demangle.zig, web_path.zig, ini_write.zig, registry_lookup.zig
+│   ├── fuzz/                 # Fuzz harnesses for untrusted-input parsers (29 targets in src/fuzz_main.zig)
+│   │   ├── pe.zig, resource.zig, export.zig, imports.zig, menu.zig, dialog.zig, icon.zig, loadstring.zig, bat.zig, rc.zig, decode.zig, jit.zig, jit_compile.zig, pe_icon.zig, printf_fmt.zig, wide_printf.zig, path.zig, reloc.zig, web_ws.zig, text_conv.zig, codepage.zig, config_origin.zig, ini.zig, json_escape.zig, datetime.zig, demangle.zig, web_path.zig, ini_write.zig, registry_lookup.zig
 │   │   └── mutation.zig, replay.zig, seed.zig, pool.zig
 │   └── dll/                 # Standalone DLL build sources (zig build -Ddll=all)
 │       ├── msvcrt_dll.zig, kernel32_dll.zig, user32_dll.zig, ...

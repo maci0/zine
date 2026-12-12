@@ -82,15 +82,16 @@ shellcheck over every tracked script, a warning-free
 FLTK bridge, a parse of every tracked JavaScript file and every inline script in tracked HTML, a warning-free compile of the inline Python websocket clients and a parse of the workflow YAML, menu JSON and GUI SVGs, all four architecture
 builds, the linked-artifact hardening check,
 the external-stub DLL and
-`-Dexternal-stubs` builds, the byte-identical rebuild, the unit tests, both
-native `test-cli` runs, and the fuzz budget. If you add a check,
+`-Dexternal-stubs` builds, the byte-identical rebuild, the test-bearing-file
+and SBOM checks, the unit tests and the shipped-optimization test run, both
+native `test-cli` runs, the benchmark self-check, and the fuzz budget. If you add a check,
 add it in both places or local runs stop predicting CI; `check_ci` fails
 locally and in CI when one file has a step the other does not.
 
 Each check is a named step, and `bash tests/check.sh <step> [step...]` runs
-just those, still in gate order: `check_ci`, `fmt`, `check_shell`, `check_c`, `check_cxx`,
+only those, still in gate order: `check_ci`, `fmt`, `check_shell`, `check_c`, `check_cxx`,
 `check_web`, `check_scripts`, `build`, `build-x86_64`, `hardening`, `build-wasm32`, `build-wasm64`, `dll`,
-`external-stubs`, `reproducible`, `check_tests`, `check_sbom`, `test`, `test-cli`, `test-cli-x86_64`, `fuzz`.
+`external-stubs`, `reproducible`, `check_tests`, `check_sbom`, `test`, `test-shipped`, `test-cli`, `test-cli-x86_64`, `check_bench`, `fuzz`.
 `bash tests/check.sh --list` prints the names, and
 `bash tests/check.sh test build` runs those two in gate
 order. Every CI step calls this script by name, so the commands and the

@@ -68,7 +68,7 @@ minor.
 - The native (FLTK) window no longer forwards keystrokes aimed at a focused guest control to the guest: Tab and the arrows on a spinbutton, listbox, button or the menu bar now move focus and operate the control, as the web UI's host-chrome guard already did, instead of vanishing into the window with focus trapped there (WCAG 2.1.1, 2.4.3); the web canvas label also keeps both its halves (guest title and display size) whichever setter ran last, desktop icons speak their selection as `aria-selected` instead of a toggle press the two-step click never undoes, and the FLTK canvas name follows the guest title (WCAG 4.1.2).
 - The web UI's remaining browser-default corners are squared into the era bevel model and its last bare-hex paints are tokenized: native text/date inputs, the editor well, both selects, and the WebKit slider thumbs (volume and guest trackbar) now declare `border-radius: 0` like the color swatch and combo well already did, instead of keeping the browser's rounded corner and knob; the common-dialog Places Bar gradient stops and the Start flag's four panes (inline in the taskbar, mirrored in `start.svg`) now read named tokens (`--sys-place-bar*`, `--zine-flag-*`) beside the caption and dk-shadow tokens they sat next to as literals. No colour or geometry changes.
 - Web guest controls sent right behind the deferred `controls.css` build (`show_controls`/`custom_dialog`) no longer drop their fills: listbox and tab items, control text/color/checked updates and progress/slider/spinbutton values now queue behind the build in message order (with a synchronous fast path once the sheet is in), so a tab strip or list no longer opens empty and unusable by keyboard or screen reader (WCAG 2.1.1, 4.1.2); a plain pushbutton and static captions also drop the Win32 `&` accelerator marker on first render like the update path already did, instead of speaking and showing a stray marker.
-- Documentation counts and stack/signal descriptions now match the tree: the embedded stub total is 37 (36 on native, plus `mspdb60` on WASM) with 36 standalone DLL sources (all but `mpr`), the fuzz suite lists its 25 targets including INI writing and registry lookup, the interpreter stack is PE-header-sized (64 KB–16 MB) rather than a fixed 1 MB, and the native signal handler covers SIGSEGV, SIGFPE, and SIGILL.
+- Documentation counts and stack/signal descriptions now match the tree: the embedded stub total is 37 (36 on native, plus `mspdb60` on WASM) with 36 standalone DLL sources (all but `mpr`), the fuzz suite lists its 29 targets including INI writing and registry lookup, the interpreter stack is PE-header-sized (64 KB–16 MB) rather than a fixed 1 MB, and the native signal handler covers SIGSEGV, SIGFPE, and SIGILL.
 - SSE `MINPS`/`MAXPS` (and PD twins) now return the second operand when either lane is NaN, as hardware does, instead of erasing the NaN via Zig's `@min`/`@max`; x87 `FLD`/`FSTP` m80 now decode/encode real 80-bit extended precision (explicit integer bit, biased exponent) instead of reinterpreting the bytes as f64, so `1.0L` no longer reads back as `-0.0`; MSVCRT `sscanf` now implements `%f`/`%e`/`%g`/`%a` (float and, with `l`, double targets) sharing `atof`'s longest-prefix scan, instead of reporting the conversion unhandled and returning no match.
 - MSVCRT `_open`/`_sopen` and `fopen` now honor their exclusive-create guards (`_O_EXCL`, mode `x`) instead of dropping them: a retry or replayed setup step that already created its file fails with `EEXIST`/null and leaves the first file's bytes intact instead of truncating and reopening them, and a failed `_open` now reports `EEXIST`/`ENOENT` instead of `-1` beside `errno` 0. `SHCreateDirectoryExW` is implemented as the idempotent mkdir-with-parents the shell API promises (already-existing, in any case spelling, is success) instead of a generic stub returning failure, so installer-style setup converges on rerun. MSVCRT `_mktemp` now reserves its filled name with exclusive create like `tempnam`: its counter resets every process, so a rerun previously handed back a name an earlier run left on disk for the guest to open and truncate; it now advances to a free name instead.
 - The gate's static-analysis config no longer claims checks that never ran: `.shellcheckrc` enabled `avoid-negated-conditions`, which the pinned shellcheck 0.9.0 does not contain (`shellcheck --list-optional` lists only nine optional checks), so it was silently ignored like the four phantom enables already removed there; it is dropped and named with them. The FLTK bridge flags also carried `-Wdate-time` twice and now carry it once at its named reproducibility guard. `check_c` likewise no longer skips `src/gui/fltk_bridge.h` silently when it is missing: it fails by name, the way its empty-list cases already did, instead of passing while the header's C face went unanalyzed.
@@ -1380,13 +1380,13 @@ bash tests/fixture_check.sh
 
 ### Fuzzing the PE parsers
 
-`zig build fuzz` mutates the seed corpora of its 25 targets (the menu, dialog,
-icon, and PE header parsers, the string-table, resource-directory, and
-export-directory walks, the batch script interpreter, the `.rc` resource
-compiler, the x86 instruction decoder, PE icon extraction, printf formatting
+`zig build fuzz` mutates the seed corpora of its 29 targets (the menu, dialog,
+icon, and PE header parsers, the string-table, resource-directory,
+export-directory, and import-descriptor walks, the batch script interpreter, the `.rc` resource
+compiler, the x86 instruction decoder and JIT translator, PE icon extraction, printf formatting
 including its wide variant, path handling, relocations, the WebSocket frame
-parser, text conversion, config origin, INI parsing, JSON escaping, MSVC name
-demangling, the web UI static-asset path gate, date/time formatting, INI writing, and registry lookup; the
+parser, text conversion including code-page conversion, config origin, INI parsing, JSON escaping, MSVC name
+demangling, the web UI static-asset path gate, date/time formatting, INI writing, registry lookup, and the JIT block compiler; the
 list is the `targets` array in `src/fuzz_main.zig`) and feeds every input to
 the parser under Zig's safety checks.
 A failing input is written to `zig-out/fuzz/<target>-<n>.bin`; minimize it, fix
@@ -1497,6 +1497,6 @@ src/
   wasm_main.zig  WASM entry point
 ```
 
-~91K lines of Zig under `src/` (including fuzz harnesses).
+~108K lines of Zig under `src/` (including fuzz harnesses).
 
 See [`docs/`](docs/README.md) for the documentation index: memory layout, JIT strategy, native execution, and Win32 API coverage. `docs/THREAT_MODEL.md` records the attack surface, trust boundaries, and known gaps. The web UI's HTTP routes and WebSocket message types are specified in [`docs/WEB_UI_PROTOCOL.md`](docs/WEB_UI_PROTOCOL.md).
