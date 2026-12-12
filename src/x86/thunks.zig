@@ -593,6 +593,14 @@ pub fn isNativeImport(addr: u32) bool {
     return findImport(@as(usize, addr)) != null;
 }
 
+/// The one address whose call means "unresolved import": every unresolved
+/// IAT slot is patched to `not_implemented_stub`, so native-call dispatch
+/// can gate its call-site scan on a single compare instead of decoding the
+/// guest's CALL for every API call.
+pub fn isNotImplementedCall(addr: u32) bool {
+    return @as(usize, addr) == @intFromPtr(&not_implemented_stub);
+}
+
 /// Combined lookup in a single binary search, for dispatchNativeCall. An
 /// unregistered address reads as a stdcall stub with no parameters, called
 /// where the guest called.

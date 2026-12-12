@@ -152,6 +152,77 @@ pub const GdiObject = struct {
 pub var gdi_objects: [512]GdiObject = @as([512]GdiObject, @splat(.{ .handle = 0, .obj_type = .Bitmap, .data = .{ .none = {} } }));
 pub var gdi_object_count: usize = 0;
 
+/// Handle -> gdi_objects slot index, so the per-draw lookups below are one
+/// probe instead of a scan of up to 512 entries under gdi_mutex. Kept in
+/// step with the table by every mutator (register/unregister/upsert), the
+/// same places that move entries with swap-remove. Tests restore
+/// gdi_objects/gdi_object_count wholesale without snapshotting this index,
+/// so lookups VERIFY the slot's handle before trusting it and fall back to
+/// the scan on any mismatch: a stale index costs time, not correctness.
+const GDI_INDEX_SLOTS: usize = 1024;
+var gdi_index: [GDI_INDEX_SLOTS]?u16 = @splat(null);
+
+inline fn gdiIndexSlot(handle: usize) usize {
+    // Multiplicative hash: sequential handles (nextHandle) spread across
+    // slots instead of clustering at the low end.
+    return @as(usize, @truncate(handle *% 0x9E3779B97F4A7C15)) & (GDI_INDEX_SLOTS - 1);
+}
+
+/// Slot of `handle` in gdi_objects, or null. Caller holds gdi_mutex.
+fn findObjectSlotLocked(handle: usize) ?usize {
+    if (handle != 0) {
+        var probe: usize = gdiIndexSlot(handle);
+        var steps: usize = 0;
+        while (steps < GDI_INDEX_SLOTS) : (steps += 1) {
+            const slot = gdi_index[probe] orelse break;
+            const idx: usize = slot;
+            if (idx < gdi_object_count and gdi_objects[idx].handle == handle) return idx;
+            // Stale/displaced entry: keep probing. A swap-remove that a
+            // wholesale table restore skipped can only make this slower.
+            probe = (probe + 1) & (GDI_INDEX_SLOTS - 1);
+        }
+    }
+    for (gdi_objects[0..gdi_object_count], 0..) |*obj, i| {
+        if (obj.handle == handle) return i;
+    }
+    return null;
+}
+
+/// Publish `handle -> idx` in the index. Caller holds gdi_mutex.
+fn indexObjectLocked(handle: usize, idx: usize) void {
+    if (handle == 0 or idx > std.math.maxInt(u16)) return;
+    var probe: usize = gdiIndexSlot(handle);
+    var steps: usize = 0;
+    while (steps < GDI_INDEX_SLOTS) : (steps += 1) {
+        const cur = gdi_index[probe];
+        if (cur == null or cur.? == @as(u16, @intCast(idx))) {
+            gdi_index[probe] = @intCast(idx);
+            return;
+        }
+        // Occupied by another handle's entry: linear-probe onward. The
+        // table holds at most 512 entries in 1024 slots, so a free slot
+        // on the chain exists absent stale pileup, which the verified
+        // fallback in findObjectSlotLocked already tolerates.
+        if (cur.? < gdi_object_count and gdi_objects[cur.?].handle == handle) {
+            gdi_index[probe] = @intCast(idx);
+            return;
+        }
+        probe = (probe + 1) & (GDI_INDEX_SLOTS - 1);
+    }
+}
+
+/// Drop every index slot on `handle`'s probe chain naming `idx` (its
+/// entry moved or was removed). Caller holds gdi_mutex.
+fn unindexObjectLocked(handle: usize, idx: usize) void {
+    var probe: usize = gdiIndexSlot(handle);
+    var steps: usize = 0;
+    while (steps < GDI_INDEX_SLOTS) : (steps += 1) {
+        const cur = gdi_index[probe] orelse return;
+        if (cur == @as(u16, @intCast(idx))) gdi_index[probe] = null;
+        probe = (probe + 1) & (GDI_INDEX_SLOTS - 1);
+    }
+}
+
 /// Aggregate cap on owned DIB pixel bytes across the whole table. The
 /// per-bitmap `max_dib_bytes` bounds one allocation; without this sum a
 /// guest creating 512 max-size bitmaps (the table size) reserves up to
@@ -211,15 +282,19 @@ pub fn registerObject(obj: GdiObject) bool {
     // entry, not stack duplicates that shadow each other in lookups and
     // survive a single unregister.
     if (obj.handle != 0) {
-        for (gdi_objects[0..gdi_object_count]) |*e| {
-            if (e.handle == obj.handle) {
-                e.* = obj;
-                return true;
-            }
+        if (findObjectSlotLocked(obj.handle)) |idx| {
+            gdi_objects[idx] = obj;
+            return true;
         }
     }
+    return registerObjectAppendLocked(obj);
+}
+
+/// Append `obj` at the tail. Caller holds gdi_mutex.
+fn registerObjectAppendLocked(obj: GdiObject) bool {
     if (gdi_object_count < gdi_objects.len) {
         gdi_objects[gdi_object_count] = obj;
+        indexObjectLocked(obj.handle, gdi_object_count);
         gdi_object_count += 1;
         return true;
     }
@@ -232,10 +307,8 @@ pub fn registerObject(obj: GdiObject) bool {
 pub fn copyObject(handle: usize) ?GdiObject {
     gdi_mutex.lock();
     defer gdi_mutex.unlock();
-    for (gdi_objects[0..gdi_object_count]) |*obj| {
-        if (obj.handle == handle) return obj.*;
-    }
-    return null;
+    const idx = findObjectSlotLocked(handle) orelse return null;
+    return gdi_objects[idx];
 }
 
 pub fn findObject(handle: usize) ?*const GdiObject {
@@ -260,19 +333,23 @@ pub fn unregisterObject(handle: usize) bool {
 pub fn unregisterObjectCopy(handle: usize) ?GdiObject {
     gdi_mutex.lock();
     defer gdi_mutex.unlock();
-    for (gdi_objects[0..gdi_object_count], 0..) |*obj, i| {
-        if (obj.handle == handle) {
-            const removed = obj.*;
-            if (removed.obj_type == .Bitmap and removed.data.bitmap.owned) {
-                owned_dib_bytes -= @min(@as(u64, @intCast(removed.data.bitmap.alloc_len)), owned_dib_bytes);
-            }
-            gdi_objects[i] = gdi_objects[gdi_object_count - 1];
-            gdi_objects[gdi_object_count - 1] = .{ .handle = 0, .obj_type = .Bitmap, .data = .{ .none = {} } };
-            gdi_object_count -= 1;
-            return removed;
-        }
+    const i = findObjectSlotLocked(handle) orelse return null;
+    const removed = gdi_objects[i];
+    if (removed.obj_type == .Bitmap and removed.data.bitmap.owned) {
+        owned_dib_bytes -= @min(@as(u64, @intCast(removed.data.bitmap.alloc_len)), owned_dib_bytes);
     }
-    return null;
+    const last = gdi_object_count - 1;
+    const moved_handle = gdi_objects[last].handle;
+    unindexObjectLocked(handle, i);
+    if (last != i) {
+        gdi_objects[i] = gdi_objects[last];
+        // The tail entry moved into slot i: its index entry must follow.
+        unindexObjectLocked(moved_handle, last);
+        indexObjectLocked(moved_handle, i);
+    }
+    gdi_objects[last] = .{ .handle = 0, .obj_type = .Bitmap, .data = .{ .none = {} } };
+    gdi_object_count = last;
+    return removed;
 }
 
 /// Registers a bitmap in the object table. `owned` marks pixel buffers that
@@ -288,9 +365,10 @@ pub fn registerDib(handle: usize, buffer: usize, width: u32, height: u32, bpp: u
         defer gdi_mutex.unlock();
         var existing: u64 = 0;
         if (handle != 0) {
-            for (gdi_objects[0..gdi_object_count]) |*e| {
-                if (e.handle == handle and e.obj_type == .Bitmap and e.data.bitmap.owned) {
-                    existing = @intCast(e.data.bitmap.alloc_len);
+            if (findObjectSlotLocked(handle)) |idx| {
+                const entry = &gdi_objects[idx];
+                if (entry.obj_type == .Bitmap and entry.data.bitmap.owned) {
+                    existing = @intCast(entry.data.bitmap.alloc_len);
                 }
             }
         }
@@ -329,19 +407,12 @@ pub fn registerDib(handle: usize, buffer: usize, width: u32, height: u32, bpp: u
 
 fn registerObjectLocked(obj: GdiObject) bool {
     if (obj.handle != 0) {
-        for (gdi_objects[0..gdi_object_count]) |*e| {
-            if (e.handle == obj.handle) {
-                e.* = obj;
-                return true;
-            }
+        if (findObjectSlotLocked(obj.handle)) |idx| {
+            gdi_objects[idx] = obj;
+            return true;
         }
     }
-    if (gdi_object_count < gdi_objects.len) {
-        gdi_objects[gdi_object_count] = obj;
-        gdi_object_count += 1;
-        return true;
-    }
-    return false;
+    return registerObjectAppendLocked(obj);
 }
 
 /// Largest pixel buffer GDI allocates for a bitmap, in bytes. Win32 documents
@@ -442,6 +513,62 @@ pub var dc_entries: [128]DeviceContext = @as([128]DeviceContext, @splat(empty_dc
 /// Current number of registered DCs.
 pub var dc_count: usize = 0;
 
+/// Handle -> dc_entries slot index, same verified-probe contract as
+/// gdi_index above: every DC lookup on a draw probed this table under
+/// gdi_mutex, now in one probe. Mutators keep it in step across
+/// swap-remove; a slot whose handle disagrees falls back to the scan.
+const DC_INDEX_SLOTS: usize = 256;
+var dc_index: [DC_INDEX_SLOTS]?u16 = @splat(null);
+
+inline fn dcIndexSlot(handle: usize) usize {
+    return @as(usize, @truncate(handle *% 0x9E3779B97F4A7C15)) & (DC_INDEX_SLOTS - 1);
+}
+
+fn findDcSlotLocked(handle: usize) ?usize {
+    if (handle != 0) {
+        var probe: usize = dcIndexSlot(handle);
+        var steps: usize = 0;
+        while (steps < DC_INDEX_SLOTS) : (steps += 1) {
+            const slot = dc_index[probe] orelse break;
+            const idx: usize = slot;
+            if (idx < dc_count and dc_entries[idx].handle == handle) return idx;
+            probe = (probe + 1) & (DC_INDEX_SLOTS - 1);
+        }
+    }
+    for (dc_entries[0..dc_count], 0..) |*dc_entry, i| {
+        if (dc_entry.handle == handle) return i;
+    }
+    return null;
+}
+
+fn indexDcLocked(handle: usize, idx: usize) void {
+    if (handle == 0 or idx > std.math.maxInt(u16)) return;
+    var probe: usize = dcIndexSlot(handle);
+    var steps: usize = 0;
+    while (steps < DC_INDEX_SLOTS) : (steps += 1) {
+        const cur = dc_index[probe];
+        if (cur == null or cur.? == @as(u16, @intCast(idx))) {
+            dc_index[probe] = @intCast(idx);
+            return;
+        }
+        if (cur.? < dc_count and dc_entries[cur.?].handle == handle) {
+            dc_index[probe] = @intCast(idx);
+            return;
+        }
+        probe = (probe + 1) & (DC_INDEX_SLOTS - 1);
+    }
+}
+
+fn unindexDcLocked(handle: usize, idx: usize) void {
+    var probe: usize = dcIndexSlot(handle);
+    var steps: usize = 0;
+    while (steps < DC_INDEX_SLOTS) : (steps += 1) {
+        const cur = dc_index[probe] orelse return;
+        if (cur == @as(u16, @intCast(idx))) dc_index[probe] = null;
+        probe = (probe + 1) & (DC_INDEX_SLOTS - 1);
+    }
+}
+
 /// Retrieves a pointer to the DeviceContext for the given handle.
 /// Borrowed: swap-remove moves entries, so prefer copyDc for reads that
 /// must survive a concurrent unregisterDc.
@@ -456,25 +583,26 @@ pub fn getDc(handle: usize) ?*DeviceContext {
 pub fn copyDc(handle: usize) ?DeviceContext {
     gdi_mutex.lock();
     defer gdi_mutex.unlock();
-    for (dc_entries[0..dc_count]) |*dc_entry| {
-        if (dc_entry.handle == handle) return dc_entry.*;
-    }
-    return null;
+    const idx = findDcSlotLocked(handle) orelse return null;
+    return dc_entries[idx];
 }
 
 /// Removes a DC from the table (DeleteDC). Returns true when found.
 pub fn unregisterDc(handle: usize) bool {
     gdi_mutex.lock();
     defer gdi_mutex.unlock();
-    for (dc_entries[0..dc_count], 0..) |*dc_entry, i| {
-        if (dc_entry.handle == handle) {
-            dc_entries[i] = dc_entries[dc_count - 1];
-            dc_entries[dc_count - 1] = empty_dc;
-            dc_count -= 1;
-            return true;
-        }
+    const i = findDcSlotLocked(handle) orelse return false;
+    const last = dc_count - 1;
+    const moved_handle = dc_entries[last].handle;
+    unindexDcLocked(handle, i);
+    if (last != i) {
+        dc_entries[i] = dc_entries[last];
+        unindexDcLocked(moved_handle, last);
+        indexDcLocked(moved_handle, i);
     }
-    return false;
+    dc_entries[last] = empty_dc;
+    dc_count = last;
+    return true;
 }
 
 /// Registers a new DeviceContext handle in the global table. False when all
@@ -497,9 +625,7 @@ pub fn registerDc(handle: usize) bool {
     // Upsert by handle: registering the same DC twice (retry/replay of
     // GetDC) must not stack a second entry that shadows the first and
     // survives one unregisterDc.
-    for (dc_entries[0..dc_count]) |*e| {
-        if (e.handle == handle) return true;
-    }
+    if (findDcSlotLocked(handle) != null) return true;
     if (dc_count >= dc_entries.len) return false;
     dc_entries[dc_count] = .{
         .handle = handle,
@@ -515,6 +641,7 @@ pub fn registerDc(handle: usize) bool {
         .text_align = 0,
         .map_mode = 1,
     };
+    indexDcLocked(handle, dc_count);
     dc_count += 1;
     return true;
 }
