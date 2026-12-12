@@ -404,10 +404,6 @@ jobs:
         run: bash tests/check.sh external-stubs
       - name: Byte-identical rebuild
         run: bash tests/check.sh reproducible
-      # Every test-bearing source must be reached from src/test_root.zig, or
-      # its tests run nowhere while the suite stays green.
-      - name: Every test file is collected
-        run: bash tests/check.sh check_tests
       # The shipped SBOM must parse, resolve and match its pins; build.zig
       # re-checks the transcription at configure, this checks the document
       # a scanner consumes (including the -Dfltk/-Dhost system entries when
@@ -416,6 +412,11 @@ jobs:
         run: bash tests/check.sh check_sbom
       - name: Unit tests
         run: bash tests/check.sh test
+      # Every test-bearing source must be reached from src/test_root.zig, or
+      # its tests run nowhere while the suite stays green. After the unit
+      # tests so the collection proof reads the binary they just built.
+      - name: Every test file is collected
+        run: bash tests/check.sh check_tests
       - name: Shipped-level lane exactness tests
         run: bash tests/check.sh test-shipped
       - name: CLI tests (x86)
