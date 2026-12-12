@@ -1408,8 +1408,14 @@ void fltk_set_control_checked(int id, int checked) {
 void fltk_update_control_range(int id, int min, int max) {
     Fl_Progress* p = dynamic_cast<Fl_Progress*>(find_ctrl(id));
     if (p) {
-        p->minimum((double)min);
-        p->maximum((double)max);
+        /* A guest PBM_SETRANGE with max <= min has no span to fill; handing
+           FLTK an inverted/degenerate range makes its draw divide by the
+           (non-positive) span. Collapse to the empty interval at min, the
+           same value the web backend reports for a degenerate range. */
+        const double lo = (double)min;
+        const double hi = (max > min) ? (double)max : lo;
+        p->minimum(lo);
+        p->maximum(hi);
     }
 }
 

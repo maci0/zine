@@ -150,7 +150,9 @@ pub fn GetSystemTimeAdjustment(lpTimeAdjustment: usize, lpTimeIncrement: usize, 
 pub fn GetTickCount() callconv(w32cc.WINAPI) u32 {
     // Guests compute elapsed durations from tick deltas; a wall-clock step
     // would make those negative or huge. Monotonic keeps deltas sane.
-    return @intCast(runtime.monoMilliTimestamp() & 0xFFFFFFFF);
+    // Saturate like GetTickCount64: masking a negative virtual-clock reading
+    // would report ~2^32 ms instead of the clamped zero tick.
+    return @intCast(@max(runtime.monoMilliTimestamp(), 0) & 0xFFFFFFFF);
 }
 
 /// 64-bit tick count. The 32-bit GetTickCount wraps every 49.7 days, so a
@@ -159,7 +161,10 @@ pub fn GetTickCount() callconv(w32cc.WINAPI) u32 {
 /// 2^32.
 /// Implementation status: Partially implemented
 pub fn GetTickCount64() callconv(w32cc.WINAPI) u64 {
-    return @bitCast(runtime.monoMilliTimestamp());
+    // A virtual clock seeded before the epoch (negative ms) would bit-cast
+    // to a tick count near 2^64, breaking every elapsed delta against
+    // GetTickCount's low word. Saturate at 0 like the FILETIME conversion.
+    return @intCast(@max(runtime.monoMilliTimestamp(), 0));
 }
 
 /// Implementation status: Partially implemented
@@ -679,6 +684,18 @@ test "GetTickCount64 agrees with GetTickCount modulo 2^32" {
     try testing.expect(runtime.advanceVirtualClock(1500 * std.time.ns_per_ms));
     try testing.expectEqual(wide + 1500, GetTickCount64());
     try testing.expectEqual(@as(u32, @truncate(wide + 1500)), GetTickCount());
+}
+
+test "GetTickCount64 saturates a pre-epoch virtual clock at zero" {
+    // now_ns = -1.5 s: monoMilliTimestamp is -1500. Bit-casting that to u64
+    // gave a tick near 2^64 while GetTickCount (correctly masked) read a
+    // large low word, so wide - narrow deltas were garbage. Both now read
+    // the saturated zero.
+    var clock = runtime.VirtualClock{ .now_ns = -1_500_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+    try testing.expectEqual(@as(u64, 0), GetTickCount64());
+    try testing.expectEqual(@as(u32, @truncate(GetTickCount64())), GetTickCount());
 }
 
 test "DOS date/time round trip, odd-second truncation and range" {

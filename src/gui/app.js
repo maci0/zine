@@ -1037,9 +1037,12 @@ function onListKey(e) {
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
         e.preventDefault();
         const down = e.key === 'ArrowDown' || e.key === 'ArrowRight';
-        // APG tabs wrap; listboxes clamp at the ends.
+        // APG tabs wrap; listboxes clamp at the ends. JS % keeps the sign of
+        // the dividend, so a negative index (no focus yet) with ArrowUp
+        // wrapped to rows[1] instead of the last row; normalize first.
+        const tabIndex = at < 0 ? (down ? 0 : rows.length - 1) : (((at + (down ? 1 : -1)) % rows.length) + rows.length) % rows.length;
         const next = list.getAttribute('role') === 'tablist'
-            ? rows[(at + (down ? 1 : -1) + rows.length) % rows.length]
+            ? rows[tabIndex]
             : (at < 0 ? rows[0] : rows[Math.max(0, Math.min(rows.length - 1, at + (down ? 1 : -1)))]);
         if (list.getAttribute('role') === 'tablist') next.click();
         else next.focus();
@@ -2156,15 +2159,26 @@ function connect() {
                     if (el) {
                         const fill = el.querySelector('.win2k-progress-fill');
                         if (fill) {
-                            const span = (st.max - st.min) > 0 ? (st.max - st.min) : 1;
-                            const pct = Math.max(0, Math.min(100, (st.value - st.min) * 100 / span));
+                            // Degenerate (max <= min) guest range: span is 0 or
+                            // negative, so forming pct from a fallback span made
+                            // inverted ranges claim a fill and degenerate ones
+                            // claim 100% for any value past min. Report the
+                            // empty end instead: valuenow clamps into the
+                            // (possibly degenerate) interval and pct is 0.
+                            const degenerate = !(st.max > st.min);
+                            const span = degenerate ? 1 : (st.max - st.min);
+                            const pct = degenerate ? 0 : Math.max(0, Math.min(100, (st.value - st.min) * 100 / span));
                             fill.style.width = pct + '%';
                             el.setAttribute('aria-valuemin', String(st.min));
                             el.setAttribute('aria-valuemax', String(st.max));
                             // aria-valuenow is in the control's own units
                             // (min..max), not percent: value 50 of a 0..200
                             // range is 25% filled but valuenow must be 50.
-                            const clampedValue = Math.max(st.min, Math.min(st.max, st.value));
+                            // Clamp via the ordered interval so max < min still
+                            // lands on a named endpoint, not past both.
+                            const clampedValue = degenerate
+                                ? st.min
+                                : Math.max(st.min, Math.min(st.max, st.value));
                             el.setAttribute('aria-valuenow', String(clampedValue));
                             // valuenow is in guest units; a reader speaks the
                             // percent, which is the number that means something.
