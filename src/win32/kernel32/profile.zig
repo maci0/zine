@@ -308,6 +308,75 @@ pub fn GetPrivateProfileSectionA(lpAppName: usize, lpReturnedString: usize, nSiz
     return @intCast(used - 1);
 }
 
+/// Wide twin of `GetPrivateProfileSectionA`: the section and file names
+/// narrow first, then the ANSI double-NUL section copy is widened into
+/// the caller's wide buffer entry by entry — the same decode
+/// `GetPrivateProfileStringW` applies to a single value, so a non-ASCII
+/// key widens by code point, not by byte. `nSize` counts wide units here
+/// and in the return value, as Win32 documents for the W form.
+pub fn GetPrivateProfileSectionW(lpAppName: usize, lpReturnedString: usize, nSize: u32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
+    if (lpReturnedString == 0 or nSize < 2) return 0;
+    const out = @as([*]u16, @ptrFromInt(lpReturnedString));
+    out[0] = 0;
+    out[1] = 0; // Double-null terminator for an empty result
+
+    if (lpAppName == 0 or lpFileName == 0) return 0;
+
+    var app_buf: [256]u8 = undefined;
+    var fname_buf: [1024]u8 = undefined;
+    const section_name = wideToNarrow(lpAppName, &app_buf);
+    const fname_narrow = wideToNarrow(lpFileName, &fname_buf);
+
+    if (trace.enable_tracing) trace.print("KERNEL32: GetPrivateProfileSectionW('{s}', size={d})\n", .{ section_name, nSize });
+
+    // Read the INI file and stage the narrow section here, exactly as
+    // `GetPrivateProfileSectionA` does, but over the narrowed slices:
+    // re-entering the ANSI entry point with stack pointers would run its
+    // `c_span` guest-pointer guard over host addresses. The loop below
+    // then enforces the caller's wide room entry by entry.
+    const host_io = @import("../host_io.zig");
+    const fd = host_io.open(fname_narrow, 0, 0);
+    if (fd < 0) return 0;
+    const file = host_io.fileFromFd(@intCast(fd));
+    defer file.close(runtime.io());
+    var content_buf: [max_ini_file_bytes]u8 = undefined;
+    const bytes_read = file.readPositionalAll(runtime.io(), &content_buf, 0) catch |err| {
+        log.err("GetPrivateProfileSectionW: reading failed, the section is reported as empty: {t}", .{err});
+        return 0;
+    };
+    const content = content_buf[0..bytes_read];
+    var narrow_buf: [4096]u8 = undefined;
+    const used = lookupIniSection(content, section_name, &narrow_buf) orelse return 0;
+    const n = used - 1; // ANSI return excludes the final NUL (see the A form)
+    if (n == 0) return 0;
+
+    // The ANSI return excludes the final NUL but includes each entry's
+    // terminator, so entries are narrow_buf[0..n] split on NUL and closed
+    // by the empty string at n. Each entry widens into a scratch first:
+    // `lookupIniSection` ends the walk at the first line that does not
+    // fit (reserving the closing double NUL), and the same drop, not a
+    // truncated entry, is the wide answer for a short buffer.
+    var wide_scratch: [4096]u16 = undefined;
+    var written: usize = 0;
+    var pos: usize = 0;
+    const total = @as(usize, n);
+    while (pos < total) {
+        const end = std.mem.indexOfScalar(u8, narrow_buf[pos..total], 0) orelse total - pos;
+        const entry = narrow_buf[pos .. pos + end];
+        pos += end + 1;
+        if (entry.len == 0) break; // closing empty string
+        const len = narrowToWide(entry, &wide_scratch);
+        const room = @as(usize, nSize) - written;
+        if (len + 2 > room) break; // no room for entry, its NUL, and the closing NUL
+        @memcpy(out[written..][0..len], wide_scratch[0..len]);
+        written += len;
+        out[written] = 0;
+        written += 1;
+    }
+    out[written] = 0;
+    return @intCast(written);
+}
+
 /// Rewrites `content` with the whole `[section]` (header and its key
 /// lines) removed, in memory. The WritePrivateProfileString null-key
 /// deletion: same case-insensitive first-match section scan as
@@ -987,4 +1056,46 @@ pub fn stub_GetProfileStringA(lpAppName: usize, lpKeyName: usize, lpDefault: usi
     }
     buf[0] = 0;
     return 0;
+}
+
+test "GetPrivateProfileSectionW returns the wide twin of the ANSI section" {
+    const path_utils = @import("../../path_utils.zig");
+    var saved_dir: [1024]u8 = undefined;
+    @memcpy(saved_dir[0..path_utils.current_directory_len], path_utils.current_directory[0..path_utils.current_directory_len]);
+    const saved_len = path_utils.current_directory_len;
+    defer {
+        @memcpy(path_utils.current_directory[0..saved_len], saved_dir[0..saved_len]);
+        path_utils.current_directory_len = saved_len;
+    }
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const io = runtime.io();
+    try tmp.dir.writeFile(io, .{ .sub_path = "zine.ini", .data = "[Setup]\nName=hello\nCount=3\n[Other]\nx=y\n" });
+    var dir_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const dir_len = try tmp.dir.realPath(io, &dir_buf);
+    path_utils.setCurrentDirectory(dir_buf[0..dir_len]);
+
+    var path_buf: [std.Io.Dir.max_path_bytes + 16]u8 = undefined;
+    const fname = try std.mem.printSentinel(&path_buf, "{s}/zine.ini", .{dir_buf[0..dir_len]}, 0);
+    var fname_w: [std.Io.Dir.max_path_bytes]u16 = undefined;
+    for (fname, 0..) |b, idx| fname_w[idx] = b;
+    fname_w[fname.len] = 0;
+    const section_w = [_]u16{ 'S', 'e', 't', 'u', 'p', 0 };
+    var out_buf: [64]u16 = undefined;
+    const got = GetPrivateProfileSectionW(@intFromPtr(&section_w), @intFromPtr(&out_buf), out_buf.len, @intFromPtr(&fname_w));
+    try std.testing.expectEqual(@as(u32, 19), got);
+    try std.testing.expectEqualSlices(u16, &[_]u16{ 'N', 'a', 'm', 'e', '=', 'h', 'e', 'l', 'l', 'o', 0, 'C', 'o', 'u', 'n', 't', '=', '3', 0, 0 }, out_buf[0..20]);
+
+    var short_buf: [13]u16 = undefined;
+    const short_got = GetPrivateProfileSectionW(@intFromPtr(&section_w), @intFromPtr(&short_buf), short_buf.len, @intFromPtr(&fname_w));
+    try std.testing.expectEqual(@as(u32, 11), short_got);
+    try std.testing.expectEqualSlices(u16, &[_]u16{ 'N', 'a', 'm', 'e', '=', 'h', 'e', 'l', 'l', 'o', 0, 0 }, short_buf[0..12]);
+
+    const missing_w = [_]u16{ 'N', 'o', 'p', 'e', 0 };
+    var empty_buf: [8]u16 = undefined;
+    const empty_got = GetPrivateProfileSectionW(@intFromPtr(&missing_w), @intFromPtr(&empty_buf), empty_buf.len, @intFromPtr(&fname_w));
+    try std.testing.expectEqual(@as(u32, 0), empty_got);
+    try std.testing.expectEqual(@as(u16, 0), empty_buf[0]);
+    try std.testing.expectEqual(@as(u16, 0), empty_buf[1]);
 }
