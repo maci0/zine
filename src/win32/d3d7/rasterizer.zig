@@ -703,7 +703,9 @@ test "transformVec4: bit-identical to scalar reference on random and edge inputs
 test "transformVec4: all-negative-zero products keep scalar sign" {
     // Lane 0 products are all -0 ((-0)*1), so the sequential sum is -0;
     // a +0-seeded reduction would give +0. Lane 1 products are all +0
-    // ((-0)*(-1)). Bits distinguish the two zeros.
+    // ((-0)*(-1)). Bits distinguish the two zeros. Pin every lane
+    // (each output lane is a separate @reduce): rotate the all-(-0)
+    // column through all four lanes.
     const m: [16]f32 = .{
         1, -1, 1, 0,
         1, -1, 1, 0,
@@ -716,6 +718,17 @@ test "transformVec4: all-negative-zero products keep scalar sign" {
     inline for (0..4) |i| try expectBitsEqual(want[i], got[i]);
     try testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(got[0])));
     try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(got[1])));
+    inline for (0..4) |lane| {
+        var m_lane: [16]f32 = @splat(1);
+        m_lane[lane] = 1;
+        m_lane[4 + lane] = 1;
+        m_lane[8 + lane] = 1;
+        m_lane[12 + lane] = 1;
+        const got_lane = transformVec4(m_lane, v);
+        const want_lane = transformVec4Scalar(m_lane, v);
+        inline for (0..4) |i| try expectBitsEqual(want_lane[i], got_lane[i]);
+        try testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(got_lane[lane])));
+    }
 }
 
 test "transformVec4: reassociation-sensitive dot keeps scalar order" {
