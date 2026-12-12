@@ -987,10 +987,10 @@ const sbom_vanjs_sha256 = "8070c4c7934b98ce80bd7aa604d98877cef2236c695a1e3203b5c
 // constants behind fails the build instead of shipping a stale record. The
 // license is PyPI's declared value for this release (Apache-2.0); it is a
 // transcription of the published metadata, not a guess.
-const sbom_websocket_version = "1.9.0";
+const sbom_websocket_version = "1.9.2";
 const sbom_websocket_sha256 = [_][]const u8{
-    "af248a825037ef591efbf6ed20cc5faa03d3b47b9e5a2230a529eeee1c1fc3ef",
-    "9e813624b6eb619999a97dc7958469217c3176312b3a16a4bd1bc7e08a46ec98",
+    "0fcb57545848be86992e128218fd96dd87a6769ffdb1a968dff79632b85604d0",
+    "e1a673830a9c7bfa47b1cd3d5e4178f4c9651d80a4eab02c9c23a1c3ec6250ce",
 };
 
 // Gate-only Python dependency (tests/requirements.txt, used by check_scripts
@@ -999,10 +999,10 @@ const sbom_websocket_sha256 = [_][]const u8{
 // transcribed from that manifest (sdist and cp312 manylinux x86_64 wheel)
 // and re-checked on every configure. The license is PyPI's declared value
 // for this release (MIT).
-const sbom_pyyaml_version = "6.0.1";
+const sbom_pyyaml_version = "6.0.4";
 const sbom_pyyaml_sha256 = [_][]const u8{
-    "bfdf460b1736c775f2ba9f6a92bca30bc2095067b8a9d77876d1fad6cc3b4a43",
-    "6c22bec3fbe2524cde73d7ada88f6566758a8f7227bfbf93a408a9d86bcc12a0",
+    "e24bf71af8a432d7808fabff134d38dfe16d3cbb41f2873bb4b1e42422de0a1a",
+    "93bfb2459195406a518e2f487a9bbf01df240175f31e06f5a252ac6734c7bbf0",
 };
 
 /// CycloneDX 1.5 inventory of the third-party components behind a shipped

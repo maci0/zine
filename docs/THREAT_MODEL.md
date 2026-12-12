@@ -469,7 +469,7 @@ FLTK whose headers declare no parseable version now fails configure
 instead of entering the SBOM as the bare `1.3` series
 (`build.zig:1390`), and a linked Wasmer whose header declares no
 `WASMER_VERSION_*` triple fails configure the same way
-(`build.zig:1396`, parser `build.zig:115`, `e6cc0d5`). The gate's PyYAML is pinned at 6.0.1 with both
+(`build.zig:1396`, parser `build.zig:115`, `e6cc0d5`). The gate's PyYAML is pinned at 6.0.4 with both
 wheel hashes re-checked against `tests/requirements.txt` at configure
 time (`build.zig:1002`, `6869bdc`). The vendored VanJS SBOM entry is a
 `generic` purl, not `npm`, because the repackaged bytes match no
