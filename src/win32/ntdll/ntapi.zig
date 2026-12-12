@@ -22,9 +22,147 @@ pub fn stub_RtlUnicodeStringToAnsiString(destinationString: usize, sourceString:
     return 0;
 }
 
-/// Implementation status: Stub
+/// TIME_FIELDS (ntddk.h): a broken-down interval. `RtlTimeToElapsedTimeFields`
+/// and `RtlElapsedTimeToTimeFields` convert a LARGE_INTEGER duration in
+/// 100 ns units to/from this shape. The day unit is a fixed 24 h here: an
+/// elapsed interval is an absolute duration, not a calendar span, so no
+/// DST transition can add or drop an hour (unlike a wall-clock date pair,
+/// where a spring-forward day holds 23 h). Milliseconds is the sub-second
+/// remainder, so a 1.5 s interval reads Seconds=1, Milliseconds=500.
+const TimeFields = extern struct {
+    Year: i16,
+    Month: i16,
+    Day: i16,
+    Hour: i16,
+    Minute: i16,
+    Second: i16,
+    Milliseconds: i16,
+    Weekday: i16,
+};
+
+fn readLargeInteger(ptr: usize) i64 {
+    const lo = @as(*align(1) const u32, @ptrFromInt(trace.addr(ptr))).*;
+    const hi = @as(*align(1) const u32, @ptrFromInt(trace.addr(ptr + 4))).*;
+    const bits: u64 = (@as(u64, hi) << 32) | lo;
+    return @bitCast(bits);
+}
+
+fn writeLargeInteger(ptr: usize, value: i64) void {
+    const bits: u64 = @bitCast(value);
+    @as(*align(1) u32, @ptrFromInt(trace.addr(ptr))).* = @intCast(bits & 0xFFFFFFFF);
+    @as(*align(1) u32, @ptrFromInt(trace.addr(ptr + 4))).* = @intCast(bits >> 32);
+}
+
+/// Splits an elapsed LARGE_INTEGER (100 ns units) into TIME_FIELDS
+/// (Days/Hours/Minutes/Seconds/Milliseconds). Negative intervals keep
+/// their sign on every field, matching Windows; the sub-second remainder
+/// is truncated toward zero so Milliseconds stays in [0, 999] in magnitude.
+/// Days saturates at the i16 range rather than wrapping (a >90-year
+/// interval cannot be named, and wrapping would read as a short interval).
+/// Implementation status: Fully implemented
 pub fn stub_RtlTimeToElapsedTimeFields(time: usize, timeFields: usize) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("NTDLL: RtlTimeToElapsedTimeFields({x}, {x})\n", .{ time, timeFields });
+    if (time == 0 or timeFields == 0) return;
+    const ticks: i64 = readLargeInteger(time);
+    const neg = ticks < 0;
+    const mag: u64 = if (neg) @intCast(-@as(i128, ticks)) else @as(u64, @intCast(ticks));
+    const ticks_per_second: u64 = 10_000_000;
+    const total_secs = mag / ticks_per_second;
+    const days_u = total_secs / 86_400;
+    const secs_of_day = total_secs % 86_400;
+    const days: i64 = @min(@as(i64, @intCast(@min(days_u, @as(u64, @intCast(@as(u64, @intCast(std.math.maxInt(i16)))))))), std.math.maxInt(i16));
+    const out = @as(*align(1) TimeFields, @ptrFromInt(trace.addr(timeFields)));
+    const sgn: i64 = if (neg) -1 else 1;
+    out.* = .{
+        .Year = 0,
+        .Month = 0,
+        .Day = @intCast(@as(i64, sgn) * days),
+        .Hour = @intCast(sgn * @as(i64, @intCast(secs_of_day / 3600))),
+        .Minute = @intCast(sgn * @as(i64, @intCast((secs_of_day / 60) % 60))),
+        .Second = @intCast(sgn * @as(i64, @intCast(secs_of_day % 60))),
+        .Milliseconds = @intCast(sgn * @as(i64, @intCast((mag % ticks_per_second) / 10_000))),
+        .Weekday = 0,
+    };
+}
+
+/// Inverse of RtlTimeToElapsedTimeFields: assembles a LARGE_INTEGER
+/// duration (100 ns units) from TIME_FIELDS. Year/Month/Weekday are
+/// ignored (an elapsed interval has no calendar anchor); the sign follows
+/// Day, with the smaller fields taken at the same sign so a mixed-sign
+/// struct still sums to the signed total Windows computes. The total
+/// saturates at the i64 extremes instead of wrapping.
+/// Implementation status: Fully implemented
+pub fn stub_RtlElapsedTimeToTimeFields(timeFields: usize, time: usize) callconv(w32cc.WINAPI) void {
+    if (trace.enable_tracing) trace.print("NTDLL: RtlElapsedTimeToTimeFields({x}, {x})\n", .{ timeFields, time });
+    if (timeFields == 0 or time == 0) return;
+    const f = @as(*align(1) const TimeFields, @ptrFromInt(trace.addr(timeFields))).*;
+    const total_secs: i128 = @as(i128, f.Day) * 86_400 + @as(i128, f.Hour) * 3600 + @as(i128, f.Minute) * 60 + @as(i128, f.Second);
+    var ticks: i128 = total_secs * 10_000_000 + @as(i128, f.Milliseconds) * 10_000;
+    ticks = std.math.clamp(ticks, std.math.minInt(i64), std.math.maxInt(i64));
+    writeLargeInteger(time, @intCast(ticks));
+}
+
+const testing = std.testing;
+
+test "RtlTimeToElapsedTimeFields splits a duration on absolute time" {
+    // 1 day + 1 h + 1 min + 1 s + 500 ms in 100 ns ticks.
+    const ticks: i64 = @intCast((86_400 + 3600 + 60 + 1) * 10_000_000 + 500 * 10_000);
+    var in: [2]u32 = undefined;
+    const bits: u64 = @bitCast(ticks);
+    in[0] = @intCast(bits & 0xFFFFFFFF);
+    in[1] = @intCast(bits >> 32);
+    var out: TimeFields = undefined;
+    stub_RtlTimeToElapsedTimeFields(@intFromPtr(&in), @intFromPtr(&out));
+    try testing.expectEqual(@as(i16, 1), out.Day);
+    try testing.expectEqual(@as(i16, 1), out.Hour);
+    try testing.expectEqual(@as(i16, 1), out.Minute);
+    try testing.expectEqual(@as(i16, 1), out.Second);
+    try testing.expectEqual(@as(i16, 500), out.Milliseconds);
+    // A full 24 h reads as one day, never 24 hours: the elapsed pair must
+    // not drift across a DST transition the way wall-clock date math does.
+    const day_ticks: i64 = 86_400 * 10_000_000;
+    var din: [2]u32 = undefined;
+    const dbits: u64 = @bitCast(day_ticks);
+    din[0] = @intCast(dbits & 0xFFFFFFFF);
+    din[1] = @intCast(dbits >> 32);
+    var dout: TimeFields = undefined;
+    stub_RtlTimeToElapsedTimeFields(@intFromPtr(&din), @intFromPtr(&dout));
+    try testing.expectEqual(@as(i16, 1), dout.Day);
+    try testing.expectEqual(@as(i16, 0), dout.Hour);
+    // Negative intervals keep their sign on every field.
+    const neg: i64 = -3_600 * 10_000_000;
+    var nin: [2]u32 = undefined;
+    const nbits: u64 = @bitCast(neg);
+    nin[0] = @intCast(nbits & 0xFFFFFFFF);
+    nin[1] = @intCast(nbits >> 32);
+    var nout: TimeFields = undefined;
+    stub_RtlTimeToElapsedTimeFields(@intFromPtr(&nin), @intFromPtr(&nout));
+    try testing.expectEqual(@as(i16, 0), nout.Day);
+    try testing.expectEqual(@as(i16, -1), nout.Hour);
+    // Null pointers are a no-op (output untouched), never a crash.
+    var guard: TimeFields = .{ .Year = 7, .Month = 8, .Day = 9, .Hour = 10, .Minute = 11, .Second = 12, .Milliseconds = 13, .Weekday = 14 };
+    stub_RtlTimeToElapsedTimeFields(0, @intFromPtr(&guard));
+    try testing.expectEqual(@as(i16, 9), guard.Day);
+}
+
+test "RtlElapsedTimeToTimeFields round-trips RtlTimeToElapsedTimeFields" {
+    const fields: TimeFields = .{ .Year = 0, .Month = 0, .Day = 2, .Hour = 3, .Minute = 4, .Second = 5, .Milliseconds = 6, .Weekday = 0 };
+    var ticks_lo: u32 = 0;
+    var ticks_hi: u32 = 0;
+    var storage: [2]u32 = .{ 0, 0 };
+    stub_RtlElapsedTimeToTimeFields(@intFromPtr(&fields), @intFromPtr(&storage));
+    ticks_lo = storage[0];
+    ticks_hi = storage[1];
+    const expected: i128 = (@as(i128, 2) * 86_400 + 3 * 3600 + 4 * 60 + 5) * 10_000_000 + 6 * 10_000;
+    const got: i128 = (@as(i128, ticks_hi) << 32) | ticks_lo;
+    try testing.expectEqual(expected, got);
+    var back: TimeFields = undefined;
+    stub_RtlTimeToElapsedTimeFields(@intFromPtr(&storage), @intFromPtr(&back));
+    try testing.expectEqual(@as(i16, 2), back.Day);
+    try testing.expectEqual(@as(i16, 3), back.Hour);
+    try testing.expectEqual(@as(i16, 4), back.Minute);
+    try testing.expectEqual(@as(i16, 5), back.Second);
+    try testing.expectEqual(@as(i16, 6), back.Milliseconds);
 }
 
 /// Implementation status: Stub

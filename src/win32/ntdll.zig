@@ -15,6 +15,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "RtlUnicodeStringToAnsiString", stubs.stub_RtlUnicodeStringToAnsiString);
     try environment.addBuiltinExportComptime(m, "NtQuerySystemInformation", stubs.NtQuerySystemInformation);
     try environment.addBuiltinExportComptime(m, "RtlTimeToElapsedTimeFields", stubs.stub_RtlTimeToElapsedTimeFields);
+    try environment.addBuiltinExportComptime(m, "RtlElapsedTimeToTimeFields", stubs.stub_RtlElapsedTimeToTimeFields);
 
     // Version/SID functions
     try environment.addBuiltinExportComptime(m, "VerSetConditionMask", stubs.VerSetConditionMask);

@@ -8,6 +8,7 @@ comptime {
     @export(&nt.stub_RtlFreeAnsiString, .{ .name = "RtlFreeAnsiString" });
     @export(&nt.stub_RtlUnicodeStringToAnsiString, .{ .name = "RtlUnicodeStringToAnsiString" });
     @export(&nt.stub_RtlTimeToElapsedTimeFields, .{ .name = "RtlTimeToElapsedTimeFields" });
+    @export(&nt.stub_RtlElapsedTimeToTimeFields, .{ .name = "RtlElapsedTimeToTimeFields" });
     @export(&nt.stub_NtClose, .{ .name = "NtClose" });
     @export(&nt.stub_RtlFreeSid, .{ .name = "RtlFreeSid" });
     @export(&nt.stub_RtlUnwind, .{ .name = "RtlUnwind" });
