@@ -1270,6 +1270,19 @@ fn listBoxStartsWith(item: []const u8, prefix: []const u8) bool {
     }
 }
 
+/// Store a guest ANSI item as UTF-8 (the store's encoding, like every
+/// other control-text path here): CP1252 bytes widened through
+/// `ansi.toUtf8`, then the UTF-8-boundary copy into the slot. Storing the
+/// raw CP1252 bytes instead left a single-byte é (0xE9) as invalid UTF-8
+/// in the store: the renderer/JSON layer saw mojibake, and `LB_GETTEXT`
+/// handed the lone byte back where the guest expected its own 0xE9 only
+/// by accident of the same wrong encoding on both sides.
+fn listBoxStoreItem(st: *ListBoxState, idx: usize, ansi_text: []const u8) void {
+    var utf8_buf: [MAX_LB_ITEM_LEN * 2]u8 = undefined;
+    const utf8 = ansi.toUtf8(ansi_text, &utf8_buf);
+    st.item_lens[idx] = @intCast(text_utils.copyCString(&st.items[idx], utf8));
+}
+
 fn listBoxAddString(st: *ListBoxState, idx: i32, text: []const u8) i32 {
     // Append (idx < 0, or at/past the end) needs a free slot; replacing an
     // existing slot does not, so check after resolving the index.
@@ -1277,8 +1290,7 @@ fn listBoxAddString(st: *ListBoxState, idx: i32, text: []const u8) i32 {
     if (insert_idx < st.count) {
         // Existing slot named by the caller's index: overwrite in place,
         // no shift, no new row — a retry lands on the same bytes.
-        const n = text_utils.copyCString(&st.items[insert_idx], text);
-        st.item_lens[insert_idx] = @intCast(n);
+        listBoxStoreItem(st, insert_idx, text);
         notifyListboxItems(st);
         return @intCast(insert_idx);
     }
@@ -1289,8 +1301,7 @@ fn listBoxAddString(st: *ListBoxState, idx: i32, text: []const u8) i32 {
         st.items[i] = st.items[i - 1];
         st.item_lens[i] = st.item_lens[i - 1];
     }
-    const n = text_utils.copyCString(&st.items[insert_idx], text);
-    st.item_lens[insert_idx] = @intCast(n);
+    listBoxStoreItem(st, insert_idx, text);
     st.count += 1;
     notifyListboxItems(st);
     return @intCast(insert_idx);
@@ -1438,8 +1449,7 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
             const item = @as([*]const u8, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)))));
             const psz = std.mem.readInt(u32, item[20..24], .little);
             if (psz != 0) {
-                const text = trace.c_span(psz);
-                st.item_lens[idx] = @intCast(text_utils.copyCString(&st.items[idx], text));
+                listBoxStoreItem(st, idx, trace.c_span(psz));
                 notifyListboxItems(st);
             }
             return 1;
@@ -1497,10 +1507,15 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
                 dst_addr = @as(usize, psz);
             }
             if (idx >= st.count or lParam == 0) return @intCast(st.count -| 1);
-            const dst: [*]u8 = @ptrFromInt(trace.addr(dst_addr));
-            const n = st.item_lens[idx];
-            @memcpy(dst[0..n], st.items[idx][0..n]);
-            dst[n] = 0;
+            // The store is UTF-8; this A-API reply is CP1252 bytes, whose
+            // length (one byte per code point) differs from the stored
+            // byte length for every non-ASCII item. Copying the stored
+            // bytes raw wrote UTF-8 into a buffer the guest sized for
+            // CP1252 (LB_GETTEXTLEN) and read as ANSI: "café" came back
+            // as a mojibake 5-byte string. Convert at this boundary,
+            // like copyAnsiToGuest does for WM_GETTEXT.
+            const item = st.items[idx][0..st.item_lens[idx]];
+            const n = user32.copyAnsiToGuest(item, dst_addr, @intCast(MAX_LB_ITEM_LEN * 4));
             // TCM_GETITEM / LVM_GETITEMTEXT return 1 on success (LB_GETTEXT
             // returns the length).
             return if (is_tab or is_lv or is_tv or is_hdr) @as(isize, 1) else @as(isize, n);
@@ -1508,11 +1523,18 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
         0x018A => { // LB_GETTEXTLEN
             const idx: usize = @intCast(wParam);
             if (idx >= st.count) return @intCast(st.count -| 1);
-            return st.item_lens[idx];
+            // CP1252 byte count, the unit LB_GETTEXT copies and the unit
+            // a guest sizes its buffer by: stored UTF-8 length overcounts
+            // every accented letter (é is 2 UTF-8 bytes, 1 CP1252 byte).
+            return user32.ansiLen(st.items[idx][0..st.item_lens[idx]]);
         },
         0x018B => return @intCast(st.count), // LB_GETCOUNT
         0x018C => { // LB_SELECTSTRING: find item starting with lParam, select it
-            const prefix = trace.c_span(@as(usize, @bitCast(lParam)));
+            // The prefix crosses the same ANSI boundary as the stored
+            // items: CP1252 guest bytes widened to UTF-8 before the
+            // folded compare, so an accented prefix meets its item.
+            var prefix_buf: [128]u8 = undefined;
+            const prefix = ansi.toUtf8(trace.c_span(@as(usize, @bitCast(lParam))), &prefix_buf);
             var start: usize = if (wParam == 0xFFFFFFFF) 0 else @intCast(wParam);
             while (start < st.count) : (start += 1) {
                 if (listBoxStartsWith(st.items[start][0..st.item_lens[start]], prefix)) {
@@ -1523,7 +1545,8 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) ?isize 
             return st.count -| 1;
         },
         0x018F => { // LB_FINDSTRING: like SELECTSTRING but no selection
-            const prefix = trace.c_span(@as(usize, @bitCast(lParam)));
+            var prefix_buf: [128]u8 = undefined;
+            const prefix = ansi.toUtf8(trace.c_span(@as(usize, @bitCast(lParam))), &prefix_buf);
             var start: usize = if (wParam == 0xFFFFFFFF) 0 else @intCast(wParam);
             while (start < st.count) : (start += 1) {
                 if (listBoxStartsWith(st.items[start][0..st.item_lens[start]], prefix)) {
@@ -2547,12 +2570,15 @@ test "LB_FINDSTRING and LB_SELECTSTRING match case- and form-insensitively" {
     // The search is documented case-insensitive; the byte-wise startsWith
     // it replaced missed every case difference and every NFC/NFD spelling
     // difference, so typing-ahead found nothing when the prefix case or
-    // composition differed from the stored item.
+    // composition differed from the stored item. Items and prefixes are
+    // guest CP1252 bytes ("CAF\xC9" = CAFÉ.TXT in ANSI, one byte for É),
+    // the encoding LB_ADDSTRING/LB_FINDSTRING actually carry: widening
+    // them at the boundary makes the accented prefix find its item.
     const hwnd: usize = 0x10006;
     defer releaseControlState(hwnd);
     setControlClass(hwnd, "ListBox");
-    const nfd_item = "cafe\u{0301}.txt\x00";
-    const lp_item = @as(isize, @bitCast(@intFromPtr(nfd_item.ptr)));
+    const item = "caf\xE9.txt\x00";
+    const lp_item = @as(isize, @bitCast(@intFromPtr(item.ptr)));
     try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0180, 0, lp_item));
     const other = "other\x00";
     const lp_other = @as(isize, @bitCast(@intFromPtr(other.ptr)));
@@ -2560,14 +2586,25 @@ test "LB_FINDSTRING and LB_SELECTSTRING match case- and form-insensitively" {
     const third = "third\x00";
     const lp_third = @as(isize, @bitCast(@intFromPtr(third.ptr)));
     try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x0180, 0, lp_third));
-    // Uppercase precomposed prefix finds the lowercase decomposed item.
-    const upper_nfc = "CAF\u{00C9}\x00";
+    // The store holds UTF-8: the one-byte ANSI é is now two bytes there.
+    const st = listBoxStateFind(hwnd).?;
+    try testing.expectEqualStrings("caf\u{00E9}.txt", st.items[0][0..st.item_lens[0]]);
+    // Uppercase precomposed prefix finds the lowercase item.
+    const upper_nfc = "CAF\xC9\x00";
     const lp_upper = @as(isize, @bitCast(@intFromPtr(upper_nfc.ptr)));
     try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x018F, 0xFFFFFFFF, lp_upper));
     try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x018C, 0xFFFFFFFF, lp_upper));
+    // LB_GETTEXTLEN counts CP1252 bytes ("caf\xE9.txt" = 8), the unit
+    // LB_GETTEXT copies back, not the stored UTF-8 length (9).
+    try testing.expectEqual(@as(isize, 8), SendMessageA(hwnd, 0x018A, 0, 0));
+    var out_buf: [32]u8 = @splat(0xFF);
+    const n = SendMessageA(hwnd, 0x0189, 0, @as(isize, @bitCast(@intFromPtr(&out_buf))));
+    try testing.expectEqual(@as(isize, 8), n);
+    try testing.expectEqualStrings("caf\xE9.txt", out_buf[0..8]);
+    try testing.expectEqual(@as(u8, 0), out_buf[8]);
     // A prefix that is not a prefix still misses (LB returns LB_ERR = -1-ish
     // count-1 here, never the found index).
-    const miss = "caf\u{00E9}z\x00";
+    const miss = "caf\xE9z\x00";
     const lp_miss = @as(isize, @bitCast(@intFromPtr(miss.ptr)));
     const found = SendMessageA(hwnd, 0x018F, 0xFFFFFFFF, lp_miss);
     try testing.expectEqual(@as(isize, 2), found);

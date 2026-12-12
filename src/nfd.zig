@@ -874,12 +874,103 @@ pub fn hangulDecomp(cp: u21, out: *[3]u21) ?usize {
 /// Canonical combining class of a code point: nonzero for combining marks,
 /// zero for starters. Covers Combining Diacritical Marks (U+0300..U+036F),
 /// the block every decomposition above and ordinary Latin/Greek/Cyrillic
-/// NFD text uses; any other code point reports zero (starter), so a mark
-/// outside the block never reorders.
+/// NFD text uses, plus the combining blocks other scripts' NFD text uses
+/// (Hebrew points, Arabic vowel marks, Indic nukta/virama, Thai/Lao tone
+/// and vowel marks, Combining Diacritical Marks Extended/Supplement,
+/// Combining Diagraphs): reporting those as starters made a canonically
+/// reordered pair ("a"+U+0301+U+0652 vs "a"+U+0652+U+0301) compare unequal.
+/// Marks outside the listed ranges still report zero, so a mark in an
+/// unlisted block never reorders against a listed one of a different
+/// class either; extending the ranges is the upgrade path.
 pub fn combiningClass(cp: u21) u8 {
-    if (cp < 0x300 or cp > 0x36F) return 0;
-    const idx: usize = @intCast(cp - 0x300);
-    return ccc_block[idx];
+    if (cp >= 0x300 and cp <= 0x36F) {
+        const idx: usize = @intCast(cp - 0x300);
+        return ccc_block[idx];
+    }
+    return combiningClassExtra(cp);
+}
+
+fn combiningClassExtra(cp: u21) u8 {
+    return switch (cp) {
+        // Hebrew accents and points: points U+05B0..U+05BD carry classes
+        // 10..22 in order (U+05B9/U+05BA share 19); accents are 220/230
+        // with U+059A/U+05AD at 222 and U+05AE at 228.
+        0x0591, 0x0596, 0x059B => 220,
+        0x059A, 0x05AD => 222,
+        0x05AE => 228,
+        0x0592...0x0595, 0x0597...0x0599, 0x059C...0x05A1, 0x05A8...0x05A9, 0x05AB...0x05AC, 0x05AF, 0x05C4 => 230,
+        0x05A2...0x05A7, 0x05AA, 0x05C5 => 220,
+        0x05B0 => 10,
+        0x05B1 => 11,
+        0x05B2 => 12,
+        0x05B3 => 13,
+        0x05B4 => 14,
+        0x05B5 => 15,
+        0x05B6 => 16,
+        0x05B7 => 17,
+        0x05B8 => 18,
+        0x05B9, 0x05BA => 19,
+        0x05BB => 20,
+        0x05BC => 21,
+        0x05BD => 22,
+        0x05BF => 23,
+        0x05C1 => 24,
+        0x05C2 => 25,
+        0x05C7 => 18,
+        // Arabic vowel marks U+064B..U+0652 carry classes 27..34; the
+        // superscript alef is 35. Remaining Arabic marks are 220/230.
+        0x064B => 27,
+        0x064C => 28,
+        0x064D => 29,
+        0x064E => 30,
+        0x064F => 31,
+        0x0650 => 32,
+        0x0651 => 33,
+        0x0652 => 34,
+        0x0670 => 35,
+        0x0610...0x0617, 0x0653...0x0654, 0x0657...0x065B, 0x065D...0x065E => 230,
+        0x0655...0x0656, 0x065C, 0x065F, 0x06E3, 0x06EA, 0x06ED => 220,
+        0x06D6...0x06DC, 0x06DF...0x06E2, 0x06E4, 0x06E7...0x06E8, 0x06EB...0x06EC => 230,
+        // Syriac supralinear marks are class 230 (U+0711 sits below, at 36).
+        0x0711 => 36,
+        0x0730, 0x0732...0x0733, 0x0735...0x0736, 0x073A, 0x073D, 0x073F...0x0741, 0x0743, 0x0745, 0x0747, 0x0749...0x074A => 230,
+        0x0731, 0x0734, 0x0737...0x0739, 0x073B...0x073C, 0x073E, 0x0742, 0x0744, 0x0746, 0x0748 => 220,
+        // Thaana and NKo vowel marks are class 230, signed x2 below at 220.
+        0x07EB...0x07F1, 0x07F3 => 230,
+        0x07F2 => 220,
+        // Indic nukta (class 7) and virama (class 9) across the scripts
+        // that share the pattern; U+0D3C is a virama, not a nukta.
+        0x093C, 0x09BC, 0x0A3C, 0x0ABC, 0x0B3C, 0x0C3C, 0x1B34 => 7,
+        0x094D, 0x09CD, 0x0A4D, 0x0ACD, 0x0BCD, 0x0C4D, 0x0D4D, 0x0DCA, 0x0D3C, 0x1039 => 9,
+        0x0951, 0x0953...0x0954 => 230,
+        0x0952 => 220,
+        // Thai/Lao below marks and tone marks carry their own classes;
+        // above marks in those scripts are class 0 starters by design.
+        0x0E38...0x0E39 => 103,
+        0x0E3A => 9,
+        0x0E48...0x0E4B => 107,
+        0x0EB8...0x0EB9 => 118,
+        0x0EC8 => 122,
+        // Combining Diacritical Marks Extended and Supplement.
+        0x1AB0...0x1AB4, 0x1ABB...0x1ABC => 230,
+        0x1AB5...0x1ABA, 0x1ABD => 220,
+        0x1DC0...0x1DC1, 0x1DC3...0x1DC9, 0x1DCB...0x1DCC, 0x1DD1...0x1DF5, 0x1DFB, 0x1DFE => 230,
+        0x1DC2, 0x1DCA, 0x1DCF, 0x1DF9, 0x1DFD, 0x1DFF => 220,
+        0x1DCD => 234,
+        0x1DCE => 214,
+        0x1DD0 => 202,
+        0x1DF6 => 232,
+        0x1DF7...0x1DF8 => 228,
+        0x1DFA => 218,
+        0x1DFC => 233,
+        // Combining Diagraphs and the enclosing/half marks.
+        0x20D0...0x20D1, 0x20D4...0x20D7, 0x20DB...0x20DC, 0x20E1, 0x20E7, 0x20E9, 0x20F0 => 230,
+        0x20D2...0x20D3, 0x20D8...0x20DA, 0x20E5...0x20E6, 0x20EA...0x20EB => 1,
+        0x20E8, 0x20EC...0x20EF => 220,
+        0xFE20...0xFE26, 0xFE2E...0xFE2F => 230,
+        0xFE27...0xFE2D => 220,
+        else => 0,
+    };
 }
 
 const ccc_block = blk: {
@@ -1234,9 +1325,19 @@ test "decomposition covers Greek Extended and the Ohm/Kelvin singletons" {
     try testing.expect(eqlFolded("\u{212A}", "K", foldIdentity).?);
 }
 
-test "combiningClass knows the diacritical block" {
+test "combiningClass knows the diacritical block and foreign marks" {
     try testing.expectEqual(@as(u8, 0), combiningClass('a'));
     try testing.expectEqual(@as(u8, 230), combiningClass(0x0301));
     try testing.expectEqual(@as(u8, 220), combiningClass(0x0323));
     try testing.expectEqual(@as(u8, 0), combiningClass(0x4F60));
+    // Arabic sukun (34), Hebrew sheva (10), Bengali virama (9) and nukta
+    // (7), Thai tone mark (107): all real classes, none zero.
+    try testing.expectEqual(@as(u8, 34), combiningClass(0x0652));
+    try testing.expectEqual(@as(u8, 10), combiningClass(0x05B0));
+    try testing.expectEqual(@as(u8, 9), combiningClass(0x09CD));
+    try testing.expectEqual(@as(u8, 7), combiningClass(0x093C));
+    try testing.expectEqual(@as(u8, 107), combiningClass(0x0E48));
+    // Canonical reorder across blocks: both spellings are one NFD stream.
+    try testing.expect(eqlFolded("a\u{0301}\u{0652}", "a\u{0652}\u{0301}", foldIdentity).?);
+    try testing.expect(eqlFolded("a\u{0301}\u{09CD}", "a\u{09CD}\u{0301}", foldIdentity).?);
 }
