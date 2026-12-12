@@ -551,12 +551,19 @@ pub fn MapViewOfFileEx(hFileMappingObject: usize, dwDesiredAccess: u32, dwFileOf
                 var memory: []align(4096) u8 = undefined;
                 if (lpBaseAddress != 0) {
                     memory = platform.mmap(@ptrFromInt(lpBaseAddress), map_size, false, fd, offset, is_write, true) catch |err| {
+                        // The guest gets NULL, so it needs a usable last
+                        // error beside the failure, not whatever the
+                        // previous call left behind.
+                        kernel32_error.SetLastError(ERROR_WRITE_FAULT);
+                        log.err("MapViewOfFileEx: fixed mmap of {d} bytes at 0x{X} (fd={d}, offset={d}) failed: {t}", .{ map_size, lpBaseAddress, fd, offset, err });
                         if (trace.enable_tracing) trace.print("KERNEL32: MapViewOfFileEx FIXED mmap failed: {}\n", .{err});
                         return 0;
                     };
                 } else {
                     const hint = kernel32_mem.get_aligned_hint(@intCast(map_size));
                     memory = platform.mmap(@ptrFromInt(hint), map_size, false, fd, offset, is_write, false) catch |err| {
+                        kernel32_error.SetLastError(ERROR_WRITE_FAULT);
+                        log.err("MapViewOfFileEx: mmap of {d} bytes at hint 0x{X} (fd={d}, offset={d}) failed: {t}", .{ map_size, hint, fd, offset, err });
                         if (trace.enable_tracing) trace.print("KERNEL32: MapViewOfFileEx HINT mmap failed: {}\n", .{err});
                         return 0;
                     };
@@ -1422,7 +1429,16 @@ fn collectFindEntries(state: *FindHandleState) void {
                 if (state.raw_done) break;
                 const n_rc = linux.getdents64(state.raw_dir_fd, &state.raw_buf, state.raw_buf.len);
                 const n: isize = @bitCast(n_rc);
-                if (n <= 0) {
+                if (n < 0) {
+                    // An interrupted or failed getdents is not EOF: treating
+                    // it as such hands the guest a truncated listing as if
+                    // it were complete. Retry EINTR; name any other failure.
+                    if (linux.errno(n_rc) == .INTR) continue;
+                    log.warn("FindFirstFile '{s}' in '{s}': directory scan failed: {t}; the listing is truncated", .{ pattern, state.dir_path[0..state.dir_path_len], linux.errno(n_rc) });
+                    state.raw_done = true;
+                    break;
+                }
+                if (n == 0) {
                     state.raw_done = true;
                     break;
                 }
