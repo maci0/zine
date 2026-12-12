@@ -756,6 +756,30 @@ fn heapFreeTotal() usize {
 
 test "raw_realloc frees the old block for reuse" {
     if (x86_memory.guest_memory != null) return error.SkipZigTest;
+    // Start from empty free lists: blocks pooled by earlier tests would let
+    // the 64-byte realloc pop a recycled block (net count unchanged) or fill
+    // the 32-byte class so the free evicts instead of pushing.
+    heap_mutex.lock();
+    const saved_ptrs = heap_free_ptrs;
+    const saved_sizes = heap_free_sizes;
+    const saved_counts = heap_free_class_counts;
+    const saved_overflow = heap_free_overflow_count;
+    const saved_pos = heap_free_pos;
+    heap_free_ptrs = @splat(null);
+    heap_free_sizes = @splat(0);
+    heap_free_class_counts = @splat(0);
+    heap_free_overflow_count = 0;
+    heap_mutex.unlock();
+    defer {
+        heap_mutex.lock();
+        heap_free_ptrs = saved_ptrs;
+        heap_free_sizes = saved_sizes;
+        heap_free_class_counts = saved_counts;
+        heap_free_overflow_count = saved_overflow;
+        heap_free_pos = saved_pos;
+        heap_mutex.unlock();
+    }
+
     heap_mutex.lock();
     const before = heapFreeTotal();
     heap_mutex.unlock();
