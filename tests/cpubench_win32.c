@@ -103,6 +103,7 @@ static volatile long bench_sink;
 static long bench_sieve(void) {
     long iters = 0;
     static char flags[8192];
+    long batch_sink = 0;
     long start = get_ms();
     while (get_ms() - start < DURATION_MS) {
         int i, k;
@@ -110,15 +111,19 @@ static long bench_sieve(void) {
         for (i = 2; i < 8192; i++)
             if (flags[i]) for (k = i+i; k < 8192; k += i) flags[k] = 0;
         iters++;
+        /* Per-iteration sink, same reason as bench_memory: the
+           post-loop sum observes only the last iteration, so -O2
+           could collapse all but the last identical sieve run.
+           One byte per iteration keeps every run live without
+           inflating the count. */
+        batch_sink = (batch_sink + (unsigned char)flags[8191] + (unsigned char)flags[4096]) & 255;
     }
     bench_elapsed_ms = get_ms() - start;
-    /* Result sink (see bench_sink): the final sieve state is
-       otherwise unread, so the last batch is dead and an optimizing
-       compiler may drop more. Count the surviving flags once,
-       outside the loops. */
+    /* Result sink (see bench_sink): count the final sieve state
+       once, outside the loops. */
     {
         int i;
-        long sink = 0;
+        long sink = batch_sink;
         for (i = 0; i < 8192; i++) sink += flags[i];
         bench_sink = sink;
         return iters;

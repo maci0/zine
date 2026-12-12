@@ -67,7 +67,14 @@ KEEP="${ZINE_BENCH_KEEP:-}"
 # Clean up temp files on exit
 cleanup() {
     if [ -n "$KEEP" ]; then return; fi
-    rm -f "$BENCH_LINUX64" "$BENCH_LINUX32" "$BENCH_WIN32" "$BENCH_WIN32_SLOW" "$ZINE_WASM_PLAIN" "$ZINE_WASM_JIT" "$SCRATCH"/*.pdb "$SCRATCH"/mode.log "$SCRATCH"/aa-first.log
+    # ${...:-} on the wasm paths: cleanup is trapped from the top of
+    # the script, but ZINE_WASM_PLAIN/JIT are only assigned after
+    # the budget validation below. A refusal there (exit 2 for a
+    # bad ZINE_BENCH_DURATION_MS) ran this trap under set -u, died
+    # on the unbound variable, and replaced the intended exit 2
+    # with 1 -- the refusal still fired, but every such early exit
+    # reported through the wrong status.
+    rm -f "$BENCH_LINUX64" "$BENCH_LINUX32" "$BENCH_WIN32" "$BENCH_WIN32_SLOW" "${ZINE_WASM_PLAIN:-}" "${ZINE_WASM_JIT:-}" "$SCRATCH"/*.pdb "$SCRATCH"/mode.log "$SCRATCH"/aa-first.log
     rmdir "$SCRATCH" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -102,7 +109,7 @@ esac
 # carry no rank and refuse itself.
 HOST_MS="${ZINE_BENCH_DURATION_MS:-3000}"
 case "$HOST_MS" in
-    ""|*[!0-9]*|0)
+    ""|*[!0-9]*)
         echo "Error: ZINE_BENCH_DURATION_MS must be a positive integer (ms), got <$HOST_MS>" >&2
         exit 2
         ;;
@@ -111,7 +118,15 @@ case "$HOST_MS" in
 esac
 # 10# keeps a leading-zero budget ("0300") out of the octal trap in
 # arithmetic expansion, which would read it as 192 (or error on 08/09).
+# A value of zero must refuse by name, not slip the pattern above:
+# "00" is not the literal 0, so it normalised to a 0 ms budget whose
+# host loops exit at once and whose wall floor is 0 ms (4 x 0), and
+# the run printed rates for work that never ran.
 HOST_MS=$((10#$HOST_MS))
+if ((HOST_MS == 0)); then
+    echo "Error: ZINE_BENCH_DURATION_MS must be a positive integer (ms), got <${ZINE_BENCH_DURATION_MS:-0}>" >&2
+    exit 2
+fi
 
 ZINE="./zig-out/bin/zine.x86"
 ZINE_WASM="./zig-out/bin/zine.wasm32.wasm"
@@ -407,7 +422,7 @@ run() {
     done
     shift # the --
     local fps=()
-    local b fp_hashless=0
+    local b fp_hashless=0 fp_missing=0
     for b in "${bins[@]}"; do
         if [[ -f $b ]]; then
             fps+=("$(basename "$b")=$(fingerprint "$b")")
@@ -416,6 +431,14 @@ run() {
             # off the printed NOHASH/ prefix instead -- it is always
             # set by fingerprint() itself, in every call shape.
             [[ ${fps[-1]} == *"=NOHASH/"* ]] && fp_hashless=1
+        else
+            # A named binary absent at fingerprint time: record it,
+            # not omit it. Omitting it made the first and last
+            # fingerprints both empty for a path deleted before the
+            # rounds, so neither the per-round check below nor the
+            # cross-run A/A comparison saw a change at all.
+            fps+=("$(basename "$b")=MISSING")
+            fp_missing=1
         fi
     done
     local fps_first="${fps[*]:-}"
@@ -423,7 +446,17 @@ run() {
     if ((fp_hashless)); then
         hashless_note=" hashless(no python3): fingerprints decide nothing"
     fi
-    echo "  [run guest_ms=${guest_ms} limit=${limit}s rounds=${ROUNDS} ${fps_first}${hashless_note}] $reason: $*"
+    # A MISSING entry in the fingerprint line: a named binary was
+    # absent before round 1, so the rates this run goes on to print
+    # came from a path whose bytes the header could not name. The
+    # mode still ran (the command may recreate it), and the
+    # after-rounds re-fingerprint refuses if the bytes changed; the
+    # note here keeps the header from reading MISSING as omission.
+    local missing_note=""
+    if ((fp_missing)); then
+        missing_note=" missing-binary(no file at header time)"
+    fi
+    echo "  [run guest_ms=${guest_ms} limit=${limit}s rounds=${ROUNDS} ${fps_first}${hashless_note}${missing_note}] $reason: $*"
     local round log="$SCRATCH/mode.log"
     local -a rates1=() rates2=() rates3=() rates4=()
     for ((round = 1; round <= ROUNDS; round++)); do
@@ -440,35 +473,59 @@ run() {
             rates2+=("${vals[1]}")
             rates3+=("${vals[2]}")
             rates4+=("${vals[3]}")
+        else
+            # run_once() accepted exactly four tagged result lines,
+            # so the anchored extraction over the shared mode.log
+            # must find exactly four rates. Anything else means the
+            # log held other modes' lines interleaved with this
+            # round's (the file is rewritten per round, but a seam
+            # here would pool another binary's rates into this
+            # mode's median while printing a success line). Refuse
+            # the pooled figure by name instead of silently
+            # dropping the round: the median line below is guarded
+            # on a full count, but the success banner was not.
+            fail "$reason (round $round extracted ${#vals[@]} rates, not the 4 run_once() accepted; pooled rates refused)"
+            FAILED_MODES=$((FAILED_MODES + 1))
+            return 0
         fi
         echo "  [round $round/$ROUNDS done]"
     done
-    # Re-fingerprint around the rounds: the header line above names
-    # the bytes before round 1, but nothing checked they were still
-    # the bytes at the last round. With ROUNDS>1 a supplied path
-    # rebuilt or replaced between rounds would pool two different
-    # binaries' rates into one median; with ROUNDS=1 (the default,
-    # and the A/A path's `run` calls) a binary replaced during its
-    # single run would still print the header fingerprint of the
-    # bytes it started as over rates measured from other bytes --
-    # and the second A/A header then shows a third hash, so no line
-    # ever named the disagreement. A change makes the rates
-    # meaningless, so refuse INCONCLUSIVE rather than print them.
-    # The check costs one hash per binary and moves no budget,
-    # percentile or round count.
-    if [[ -n "${bins[*]:-}" ]]; then
-        local fps_last=""
-        for b in "${bins[@]}"; do
-            if [[ -f $b ]]; then
-                [[ -n $fps_last ]] && fps_last+=" "
-                fps_last+="$(basename "$b")=$(fingerprint "$b")"
-            fi
-        done
-        if [[ "$fps_last" != "$fps_first" ]]; then
-            inconclusive "$reason (binaries changed during the run: <$fps_first> -> <$fps_last>; rates refused)"
-            INCONCLUSIVE_MODES=$((INCONCLUSIVE_MODES + 1))
-            return 0
+    # Re-fingerprint around the rounds, for every ROUNDS value: the
+    # header line above names the bytes before round 1, but nothing
+    # checked they were still the bytes at the last round. With
+    # ROUNDS>1 a supplied path rebuilt or replaced between rounds
+    # would pool two different binaries' rates into one median; with
+    # ROUNDS=1 (the default, and the A/A path's `run` calls) a binary
+    # replaced during its single run would still print the header
+    # fingerprint of the bytes it started as over rates measured
+    # from other bytes -- and the second A/A header then shows a
+    # third hash, so no line ever named the disagreement. This check
+    # used to run only when ROUNDS > 1, so the default single-sample
+    # path printed its header fingerprint, ran, and never checked:
+    # a binary that replaced itself on its first A/A invocation
+    # changed bytes between the two runs whose rates run_aa()
+    # compared as "identical", and the log printed agreement over
+    # one fingerprint per run and a success exit. A change makes
+    # even one sample's rates ambiguous about which bytes produced
+    # them, so refuse INCONCLUSIVE rather than print them. The check
+    # costs one hash per binary and moves no budget, percentile or
+    # round count. A binary missing at re-fingerprint time records
+    # MISSING, as the header did, so a disappearance is a change,
+    # not an omission.
+    local fps_last=""
+    for b in "${bins[@]}"; do
+        if [[ -f $b ]]; then
+            [[ -n $fps_last ]] && fps_last+=" "
+            fps_last+="$(basename "$b")=$(fingerprint "$b")"
+        else
+            [[ -n $fps_last ]] && fps_last+=" "
+            fps_last+="$(basename "$b")=MISSING"
         fi
+    done
+    if [[ "$fps_last" != "$fps_first" ]]; then
+        inconclusive "$reason (binaries changed during the run / changed between rounds: <$fps_first> -> <$fps_last>; rates refused)"
+        INCONCLUSIVE_MODES=$((INCONCLUSIVE_MODES + 1))
+        return 0
     fi
     if ((ROUNDS > 1 && ${#rates1[@]} == ROUNDS)); then
         median_line() {
@@ -564,6 +621,30 @@ run_aa() {
     local limit=$1 reason=$2 guest_ms=$3
     shift 3
     local failed0=$FAILED_MODES inconclusive0=$INCONCLUSIVE_MODES
+    # Fingerprint the named binaries before the first run. run()
+    # re-checks each run against its own header fingerprint, but an
+    # A/A pair is two run() calls: without a cross-pair check, a
+    # binary replaced between the calls (or self-replaced on exit,
+    # after run() already re-fingerprinted) still reads as two
+    # "identical" runs whose rates agree -- the comparison's premise
+    # is one build on both sides. The bins are the leading args
+    # before the "--" separator run() consumes.
+    local -a aa_bins=()
+    local aa_arg
+    for aa_arg in "$@"; do
+        [[ $aa_arg == "--" ]] && break
+        aa_bins+=("$aa_arg")
+    done
+    local aa_fps_first="" aa_b
+    for aa_b in "${aa_bins[@]}"; do
+        if [[ -f $aa_b ]]; then
+            [[ -n $aa_fps_first ]] && aa_fps_first+=" "
+            aa_fps_first+="$(basename "$aa_b")=$(fingerprint "$aa_b")"
+        else
+            [[ -n $aa_fps_first ]] && aa_fps_first+=" "
+            aa_fps_first+="$(basename "$aa_b")=MISSING"
+        fi
+    done
     run "$limit" "$reason" "$guest_ms" "$@"
     if ((FAILED_MODES > failed0 || INCONCLUSIVE_MODES > inconclusive0)); then
         return 0
@@ -574,6 +655,21 @@ run_aa() {
         return 0
     fi
     AA_MEASURED=1
+    local aa_fps_last=""
+    for aa_b in "${aa_bins[@]}"; do
+        if [[ -f $aa_b ]]; then
+            [[ -n $aa_fps_last ]] && aa_fps_last+=" "
+            aa_fps_last+="$(basename "$aa_b")=$(fingerprint "$aa_b")"
+        else
+            [[ -n $aa_fps_last ]] && aa_fps_last+=" "
+            aa_fps_last+="$(basename "$aa_b")=MISSING"
+        fi
+    done
+    if [[ "$aa_fps_last" != "$aa_fps_first" ]]; then
+        inconclusive "$reason (binaries changed between A/A runs: <$aa_fps_first> -> <$aa_fps_last>; rates refused as inconclusive)"
+        INCONCLUSIVE_MODES=$((INCONCLUSIVE_MODES + 1))
+        return 0
+    fi
     if aa_within "$SCRATCH/aa-first.log" "$SCRATCH/mode.log"; then
         printf '  A/A: two identical runs agree within 2x on every rate\n'
     else
