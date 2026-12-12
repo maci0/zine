@@ -922,7 +922,9 @@ pub fn showContextMenu(x: i32, y: i32, items_json: []const u8) void {
 
 /// Win32 MessageBox button layouts (low nibble of uType): (id, label) pairs
 /// in display order. Unknown types fall back to OK so the user always has a
-/// way out. Ids are the Win32 constants (IDOK=1, IDCANCEL=2, ...).
+/// way out. Ids are the Win32 constants (IDOK=1, IDCANCEL=2, IDTRYAGAIN=10,
+/// IDCONTINUE=11). Layout 6 is MB_CANCELTRYCONTINUE; layouts 7+ are not
+/// defined by Win32 and take the OK fallback.
 pub const MessageBoxButton = struct { id: i32, label: []const u8 };
 pub fn messageBoxButtons(u_type: u32) []const MessageBoxButton {
     return switch (u_type & 0xF) {
@@ -931,14 +933,22 @@ pub fn messageBoxButtons(u_type: u32) []const MessageBoxButton {
         3 => &.{ .{ .id = 6, .label = "Yes" }, .{ .id = 7, .label = "No" }, .{ .id = 2, .label = "Cancel" } },
         4 => &.{ .{ .id = 6, .label = "Yes" }, .{ .id = 7, .label = "No" } },
         5 => &.{ .{ .id = 4, .label = "Retry" }, .{ .id = 2, .label = "Cancel" } },
+        6 => &.{ .{ .id = 2, .label = "Cancel" }, .{ .id = 10, .label = "Try Again" }, .{ .id = 11, .label = "Continue" } },
         else => &.{.{ .id = 1, .label = "OK" }},
     };
 }
 
-/// Default button: first, or second with MB_DEFBUTTON2 (0x100) in `u_type`.
+/// Default button: first by default, second with MB_DEFBUTTON2 (0x100),
+/// third with MB_DEFBUTTON3 (0x200) in `u_type`. A layout with fewer
+/// buttons than the selector names falls back to the first.
 pub fn messageBoxDefault(u_type: u32) i32 {
     const buttons = messageBoxButtons(u_type);
-    return buttons[if ((u_type & 0xF00) == 0x100 and buttons.len > 1) 1 else 0].id;
+    const idx: usize = switch (u_type & 0xF00) {
+        0x100 => 1,
+        0x200 => 2,
+        else => 0,
+    };
+    return buttons[if (idx < buttons.len) idx else 0].id;
 }
 
 /// Escape / titlebar-X answer: Cancel when offered, else the default.
@@ -1766,6 +1776,21 @@ test "messageBoxButtons maps uType to the buttons and ids the guest asked for" {
     try std.testing.expectEqual(@as(i32, 6), messageBoxDefault(4));
     try std.testing.expectEqual(@as(i32, 2), messageBoxCancelId(1));
     try std.testing.expectEqual(@as(i32, 6), messageBoxCancelId(4));
+    // MB_CANCELTRYCONTINUE (6): Cancel/Try Again/Continue = IDCANCEL/
+    // IDTRYAGAIN/IDCONTINUE, and Escape/X must answer IDCANCEL, not fall
+    // through to the default (which the old OK-only fallback returned).
+    try std.testing.expectEqual(@as(usize, 3), messageBoxButtons(6).len);
+    try std.testing.expectEqual(@as(i32, 2), messageBoxButtons(6)[0].id);
+    try std.testing.expectEqual(@as(i32, 10), messageBoxButtons(6)[1].id);
+    try std.testing.expectEqual(@as(i32, 11), messageBoxButtons(6)[2].id);
+    try std.testing.expectEqualStrings("Try Again", messageBoxButtons(6)[1].label);
+    try std.testing.expectEqual(@as(i32, 2), messageBoxDefault(6));
+    try std.testing.expectEqual(@as(i32, 2), messageBoxCancelId(6));
+    // MB_DEFBUTTON3 selects the third button where one exists; a layout
+    // with fewer buttons falls back to the first rather than indexing out.
+    try std.testing.expectEqual(@as(i32, 5), messageBoxDefault(2 | 0x200));
+    try std.testing.expectEqual(@as(i32, 11), messageBoxDefault(6 | 0x200));
+    try std.testing.expectEqual(@as(i32, 6), messageBoxDefault(4 | 0x200));
 }
 
 test "edit cache refuses text past max_edit_text_len before allocating" {
