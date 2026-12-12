@@ -20,7 +20,7 @@ pub fn build(allocator: std.mem.Allocator) ![]const u8 {
 
     // A missing Desktop is an empty listing, not a failed one: the browser
     // is told there is nothing to show, instead of waiting for a listing
-    // that never comes (its Start menu sat on "Please wait…" until reopened).
+    // that never comes (its Start menu sat on "Reading the Desktop…" until reopened).
     var dir_opt = std.Io.Dir.cwd().openDir(runtime.io(), "drive_c/Desktop", .{ .iterate = true }) catch |err| switch (err) {
         error.FileNotFound => null,
         else => return err,

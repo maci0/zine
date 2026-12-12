@@ -914,7 +914,7 @@ function renderStartMenu() {
         performance.now() - desktopItemsWaitStart < DESKTOP_LISTING_GRACE_MS;
     van.add(startMenu, div({class: 'popup-header', role: 'presentation'}, 'Programs'));
     if (listingPending) {
-        van.add(startMenu, div({class: 'popup-item disabled', role: 'menuitem', 'aria-disabled': 'true'}, 'Please wait…'));
+        van.add(startMenu, div({class: 'popup-item disabled', role: 'menuitem', 'aria-disabled': 'true'}, 'Reading the Desktop…'));
     } else if (programs.length === 0) {
         // Name the next step, not only the empty state: the listing is the
         // host's drive_c/Desktop, so the fix happens there, then a reload
@@ -2545,7 +2545,7 @@ function connect() {
                     desktopItems = msg.items || [];
                     desktopItemsLoaded = true;
                     // A Start menu opened during the grace wait shows only
-                    // "Please wait" (or an empty listing read as final); the
+                    // "Reading the Desktop…" (or an empty listing read as final); the
                     // programs arriving must replace it in place, or the
                     // user is left with a dead menu and no next action but
                     // closing and reopening Start.
