@@ -33,6 +33,13 @@ static int               g_img_h   = 0;
 
 static fltk_event_cb     g_event_cb = nullptr;
 
+/* Guest-control registry (filled by register_ctrl far below): the
+   window's key guard reads it, so the storage stays declared here
+   and the entry type rides with its owner. */
+struct CtrlEntry { int id; Fl_Widget* widget; char cls[64]; };
+static CtrlEntry g_ctrls[128];
+static int g_ctrl_count = 0;
+
 /* Zine's own mark (--zine-accent in win2k.css, #8BAC0F in the icons): the
  * green bar worn by host chrome only. Era surfaces keep the sys tokens.
  * The bridge darkens the brand green to #446104, the same value as
@@ -147,11 +154,37 @@ public:
     int handle(int event) override {
         switch (event) {
             case FL_KEYBOARD: {
+                /* A keystroke aimed at a host control belongs to that
+                   control, not the guest -- the web twin's
+                   isUiInputTarget guard: forwarding Tab or the arrows
+                   from a focused spinbutton/listbox/button to the guest
+                   leaves focus trapped there (WCAG 2.1.1, 2.4.3). The
+                   canvas (g_canvas, untake_focus-able) and the window
+                   itself still forward. Registered guest controls
+                   (g_ctrls, filled by register_ctrl below this class)
+                   and the menu bar are host chrome; everything else
+                   (canvas focus, no focus) keeps the guest path. */
+                if (Fl_Widget* f = Fl::focus()) {
+                    if (f == g_menubar || (g_menubar && f->parent() == (Fl_Group*)g_menubar))
+                        return Fl_Double_Window::handle(event);
+                    for (int i = 0; i < g_ctrl_count; i++) {
+                        if (g_ctrls[i].widget == f || (f->parent() && g_ctrls[i].widget == f->parent()))
+                            return Fl_Double_Window::handle(event);
+                    }
+                }
                 int vk = fltk_key_to_vk(Fl::event_key());
                 if (vk && g_event_cb) g_event_cb(FLTK_EVT_KEY_DOWN, vk, 0);
                 return 1;
             }
             case FL_KEYUP: {
+                if (Fl_Widget* f = Fl::focus()) {
+                    if (f == g_menubar || (g_menubar && f->parent() == (Fl_Group*)g_menubar))
+                        return Fl_Double_Window::handle(event);
+                    for (int i = 0; i < g_ctrl_count; i++) {
+                        if (g_ctrls[i].widget == f || (f->parent() && g_ctrls[i].widget == f->parent()))
+                            return Fl_Double_Window::handle(event);
+                    }
+                }
                 int vk = fltk_key_to_vk(Fl::event_key());
                 if (vk && g_event_cb) g_event_cb(FLTK_EVT_KEY_UP, vk, 0);
                 return 1;
@@ -277,6 +310,15 @@ void fltk_run_check(void) {
 
 void fltk_set_title(const char* title) {
     if (g_window) g_window->copy_label(title);
+    /* FLTK exposes the tooltip as the canvas AT name: a static
+       "Application display" never said which guest window it holds
+       (WCAG 4.1.2), the web twin's set_title canvas name. An empty
+       title keeps the creation name instead of blanking it. */
+    if (g_canvas && title && title[0]) {
+        char tip[576];
+        snprintf(tip, sizeof(tip), "Zine guest application screen: %s", title);
+        g_canvas->tooltip(tip);
+    }
 }
 
 void fltk_resize_window(int x, int y, int w, int h) {
@@ -798,16 +840,11 @@ static void era_choice(Fl_Choice* w) {
     w->down_box(FL_DOWN_BOX);
 }
 
-/* Control registry: Win32 control id -> FLTK widget. The class is kept so
-   a text update routes by kind: a value control's text is its value, not
-   its name (WCAG 4.1.2) — see fltk_update_control_text. */
-struct CtrlEntry {
-    int id;
-    Fl_Widget* widget;
-    char cls[40];
-};
-static CtrlEntry g_ctrls[128];
-static int g_ctrl_count = 0;
+/* Control registry: Win32 control id -> FLTK widget (storage declared
+   with the globals above, where the window key guard reads it). The
+   class is kept so a text update routes by kind: a value control's
+   text is its value, not its name (WCAG 4.1.2) -- see
+   fltk_update_control_text. */
 
 static Fl_Widget* find_ctrl(int id) {
     for (int i = 0; i < g_ctrl_count; i++) {
