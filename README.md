@@ -52,6 +52,8 @@ minor.
 
 ### Unreleased
 
+### 0.13.0 (2026-12-12)
+
 #### Security fixes
 
 - A PE with `SizeOfImage` zero now fails loading with `InvalidPELayout`
