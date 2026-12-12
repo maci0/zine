@@ -434,7 +434,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "FindNextChangeNotification", kernel32_sync.stub_FindNextChangeNotification);
     try environment.addBuiltinExportComptime(m, "FindCloseChangeNotification", stub_args1);
     try environment.addBuiltinExportComptime(m, "GetLongPathNameW", kernel32_path.GetLongPathNameW);
-    try environment.addBuiltinExportComptime(m, "GetPrivateProfileSectionW", stub_args4);
+    try environment.addBuiltinExportComptime(m, "GetPrivateProfileSectionW", kernel32_profile.GetPrivateProfileSectionW);
     try environment.addBuiltinExportComptime(m, "WritePrivateProfileSectionW", kernel32_profile.stub_WritePrivateProfileSectionW);
 
     // --- hgb.exe KERNEL32 stubs ---
