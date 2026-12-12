@@ -186,9 +186,6 @@ fn insertPopupItem(hMenu: usize, position: u32, by_position: bool, id: i32, text
 
 pub fn stub_AppendMenuA(hMenu: usize, uFlags: u32, uIDNewItem: usize, lpNewItem: usize) callconv(w32cc.WINAPI) i32 {
     const MF_SEPARATOR: u32 = 0x0800;
-    const MF_CHECKED: u32 = 0x0008;
-    const MF_GRAYED: u32 = 0x0001;
-    const MF_DISABLED: u32 = 0x0002;
     if (trace.enable_tracing) trace.print("USER32: AppendMenuA(menu={X}, id={d}, flags={x})\n", .{ hMenu, uIDNewItem, uFlags });
     if ((uFlags & MF_SEPARATOR) != 0) {
         if (!addPopupItem(hMenu, -1, "", uFlags)) return 0;
@@ -197,19 +194,13 @@ pub fn stub_AppendMenuA(hMenu: usize, uFlags: u32, uIDNewItem: usize, lpNewItem:
         if (!addPopupItem(hMenu, @intCast(uIDNewItem & 0xFFFF), ansi.toUtf8(trace.c_span(lpNewItem), &text_buf), uFlags)) return 0;
         // Mirror CHECKED/GRAYED/DISABLED into the item-state table so
         // GetMenuState reports them (like real Win32 menu construction).
-        const key = menuItemKey(hMenu, @as(u32, @intCast(uIDNewItem & 0xFFFF)));
-        if (findOrAllocMenuSlot(key)) |slot| {
-            slot.flags = (slot.flags & ~(MF_CHECKED | MF_GRAYED | MF_DISABLED)) | (uFlags & (MF_CHECKED | MF_GRAYED | MF_DISABLED));
-        }
+        mirrorMenuSlotFlags(menuItemKey(hMenu, @as(u32, @intCast(uIDNewItem & 0xFFFF))), uFlags);
     }
     return 1;
 }
 
 pub fn AppendMenuW(hMenu: usize, uFlags: u32, uIDNewItem: usize, lpNewItem: usize) callconv(w32cc.WINAPI) i32 {
     const MF_SEPARATOR: u32 = 0x0800;
-    const MF_CHECKED: u32 = 0x0008;
-    const MF_GRAYED: u32 = 0x0001;
-    const MF_DISABLED: u32 = 0x0002;
     if ((uFlags & MF_SEPARATOR) != 0) {
         if (!addPopupItem(hMenu, -1, "", uFlags)) return 0;
     } else if (lpNewItem != 0) {
@@ -217,10 +208,7 @@ pub fn AppendMenuW(hMenu: usize, uFlags: u32, uIDNewItem: usize, lpNewItem: usiz
         var buf: [256]u8 = undefined;
         const name = text_utils.wideToUtf8(w, &buf);
         if (!addPopupItem(hMenu, @intCast(uIDNewItem & 0xFFFF), name, uFlags)) return 0;
-        const key = menuItemKey(hMenu, @as(u32, @intCast(uIDNewItem & 0xFFFF)));
-        if (findOrAllocMenuSlot(key)) |slot| {
-            slot.flags = (slot.flags & ~(MF_CHECKED | MF_GRAYED | MF_DISABLED)) | (uFlags & (MF_CHECKED | MF_GRAYED | MF_DISABLED));
-        }
+        mirrorMenuSlotFlags(menuItemKey(hMenu, @as(u32, @intCast(uIDNewItem & 0xFFFF))), uFlags);
     }
     return 1;
 }
@@ -368,10 +356,17 @@ fn findOrAllocMenuSlotLocked(key: MenuItemKey) ?*MenuItemState {
     return null;
 }
 
-fn findOrAllocMenuSlot(key: MenuItemKey) ?*MenuItemState {
+/// Replaces the CHECKED/GRAYED/DISABLED bits of `key`'s slot with those in
+/// `flags`, find-and-write in one critical section. Returning the slot for
+/// the caller to write after the lock drops let a DeleteMenu free the slot
+/// and a realloc for another item claim it in between, landing this item's
+/// flags on the wrong menu item.
+fn mirrorMenuSlotFlags(key: MenuItemKey, flags: u32) void {
+    const mask: u32 = 0x0008 | 0x0001 | 0x0002; // MF_CHECKED | MF_GRAYED | MF_DISABLED
     menu_mutex.lock();
     defer menu_mutex.unlock();
-    return findOrAllocMenuSlotLocked(key);
+    const slot = findOrAllocMenuSlotLocked(key) orelse return;
+    slot.flags = (slot.flags & ~mask) | (flags & mask);
 }
 
 pub fn CheckMenuItem(hMenu: usize, uIDCheckItem: u32, uCheck: u32) callconv(w32cc.WINAPI) u32 {
@@ -396,10 +391,10 @@ var next_menu_handle: usize = 0x00001000;
 /// CreateMenu handed out a bare counter and DestroyMenu only released
 /// tracking: a create/destroy loop burned handle space forever (and the
 /// counter eventually wrapped into dummy ranges). Pool it like the
-/// 16-entry tracking table already is. Caller need not hold menu_mutex.
-fn allocMenuHandle() usize {
-    menu_mutex.lock();
-    defer menu_mutex.unlock();
+/// 16-entry tracking table already is. Caller holds menu_mutex; null when
+/// the table is full, so the full-check and the append stay one section.
+fn allocMenuHandleLocked() ?usize {
+    if (live_menu_handle_count >= MAX_LIVE_MENUS) return null;
     // Reuse the lowest handle not currently live/tracked.
     var candidate: usize = 0x1000;
     while (candidate < next_menu_handle) : (candidate += 1) {
@@ -435,20 +430,16 @@ fn releaseMenuHandleLocked(handle: usize) void {
 
 pub fn CreateMenu() callconv(w32cc.WINAPI) usize {
     menu_mutex.lock();
-    const full = live_menu_handle_count >= MAX_LIVE_MENUS;
-    menu_mutex.unlock();
-    if (full) return 0;
-    const handle = allocMenuHandle();
+    defer menu_mutex.unlock();
+    const handle = allocMenuHandleLocked() orelse return 0;
     if (trace.enable_tracing) trace.print("USER32: CreateMenu() -> 0x{X}\n", .{handle});
     return handle;
 }
 
 pub fn CreatePopupMenu() callconv(w32cc.WINAPI) usize {
     menu_mutex.lock();
-    const full = live_menu_handle_count >= MAX_LIVE_MENUS;
-    menu_mutex.unlock();
-    if (full) return 0;
-    const handle = allocMenuHandle();
+    defer menu_mutex.unlock();
+    const handle = allocMenuHandleLocked() orelse return 0;
     if (trace.enable_tracing) trace.print("USER32: CreatePopupMenu() -> 0x{X}\n", .{handle});
     return handle;
 }
@@ -482,9 +473,6 @@ pub fn stub_InsertMenuW(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: u
 fn insertMenuCommon(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: usize, lpNewItem: usize, wide: bool) i32 {
     const MF_SEPARATOR: u32 = 0x0800;
     const MF_BYPOSITION: u32 = 0x0400;
-    const MF_CHECKED: u32 = 0x0008;
-    const MF_GRAYED: u32 = 0x0001;
-    const MF_DISABLED: u32 = 0x0002;
     const MF_STRING: u32 = 0x0000;
     if (trace.enable_tracing) trace.print("USER32: InsertMenu{s} (menu={X}, pos={d}, id={d}, flags={x})\n", .{ if (wide) "W" else "A", hMenu, uPosition, uIDNewItem, uFlags });
     if ((uFlags & MF_SEPARATOR) != 0) {
@@ -511,10 +499,7 @@ fn insertMenuCommon(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: usize
     const id: i32 = @intCast(uIDNewItem & 0xFFFF);
     const by_position = (uFlags & MF_BYPOSITION) != 0 or uPosition != uIDNewItem;
     if (!insertPopupItem(hMenu, uPosition, by_position, id, text, uFlags)) return 0;
-    const key = menuItemKey(hMenu, @as(u32, @intCast(uIDNewItem & 0xFFFF)));
-    if (findOrAllocMenuSlot(key)) |slot| {
-        slot.flags = (slot.flags & ~(MF_CHECKED | MF_GRAYED | MF_DISABLED)) | (uFlags & (MF_CHECKED | MF_GRAYED | MF_DISABLED));
-    }
+    mirrorMenuSlotFlags(menuItemKey(hMenu, @as(u32, @intCast(uIDNewItem & 0xFFFF))), uFlags);
     return 1;
 }
 
@@ -553,10 +538,7 @@ pub fn stub_InsertMenuItemA(hMenu: usize, item: u32, fByPosition: i32, lpmi: usi
     }
     if (!insertPopupItem(hMenu, item, fByPosition != 0, id, text, flags)) return 0;
     if (id >= 0) {
-        const key = menuItemKey(hMenu, @as(u32, @intCast(w_id & 0xFFFF)));
-        if (findOrAllocMenuSlot(key)) |slot| {
-            slot.flags = (slot.flags & ~(MF_CHECKED | MF_GRAYED | MF_DISABLED)) | (flags & (MF_CHECKED | MF_GRAYED | MF_DISABLED));
-        }
+        mirrorMenuSlotFlags(menuItemKey(hMenu, @as(u32, @intCast(w_id & 0xFFFF))), flags);
     }
     return 1;
 }
@@ -802,4 +784,151 @@ test "CreateMenu/DestroyMenu cycle recycles handle values" {
     try std.testing.expect(a != 0 and b != 0 and a != b);
     _ = stub_DestroyMenu(a);
     _ = stub_DestroyMenu(b);
+}
+
+test "concurrent CreateMenu at a near-full table hands out only the free slots" {
+    // Prefill the live-handle table, free four slots, then race sixteen
+    // creators at it: exactly the four freed slots may succeed each round.
+    // The full-check and the append used to be separate lock acquisitions,
+    // so every racer passed the check and appended past the array end
+    // (bounds panic in debug, silent corruption of adjacent globals in
+    // release), and handed out more handles than the table has slots for.
+    var prefill: [MAX_LIVE_MENUS]usize = @splat(0);
+    var prefill_count: usize = 0;
+    while (true) {
+        const h = CreateMenu();
+        if (h == 0) break;
+        prefill[prefill_count] = h;
+        prefill_count += 1;
+    }
+    try std.testing.expect(prefill_count >= 4);
+    const kept_count = prefill_count - 4;
+
+    const Ctx = struct {
+        start: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+        handles: [16]usize = @splat(0),
+        fn run(ctx: *@This(), worker: usize) void {
+            while (!ctx.start.load(.acquire)) std.atomic.spinLoopHint();
+            ctx.handles[worker] = CreateMenu();
+        }
+    };
+
+    const rounds = 65;
+    var round: usize = 0;
+    while (round < rounds) : (round += 1) {
+        for (prefill[kept_count..prefill_count]) |h| _ = stub_DestroyMenu(h);
+        var ctx: Ctx = .{};
+        var threads: [16]std.Thread = undefined;
+        for (&threads, 0..) |*t, i| t.* = try std.Thread.spawn(.{}, Ctx.run, .{ &ctx, i });
+        ctx.start.store(true, .release);
+        for (threads) |t| t.join();
+
+        var successes: usize = 0;
+        for (ctx.handles, 0..) |h, i| {
+            if (h == 0) continue;
+            successes += 1;
+            for (ctx.handles[0..i]) |other| try std.testing.expect(other != h);
+            for (prefill[0..kept_count]) |live| try std.testing.expect(live != h);
+            _ = stub_DestroyMenu(h);
+        }
+        try std.testing.expectEqual(@as(usize, 4), successes);
+    }
+    for (prefill[0..kept_count]) |h| _ = stub_DestroyMenu(h);
+}
+
+test "concurrent menu flag mirror never writes a freed-then-reused state slot" {
+    // AppendMenuA mirrors MF_CHECKED|MF_GRAYED|MF_DISABLED into the item
+    // state table through a slot pointer the allocator hands out under
+    // menu_mutex. Writing it after the lock drops lets a DeleteMenu free
+    // the slot and a realloc for another item claim it in between, so the
+    // mirror lands on the wrong item: item B below (only ever appended
+    // with flags 0) must never read back MF_CHECKED, which only item A's
+    // appends carry.
+    const menu_a: usize = 0x7A20;
+    const menu_b: usize = 0x7A21;
+    const id_a: u32 = 950;
+    const id_b: u32 = 951;
+    defer releasePopupMenu(menu_a);
+    defer releasePopupMenu(menu_b);
+    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(menu_a, 0x0008, id_a, @intFromPtr("A\x00".ptr)));
+    try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(menu_b, 0, id_b, @intFromPtr("B\x00".ptr)));
+
+    const Ctx = struct {
+        fn appendA() void {
+            var i: usize = 0;
+            while (i < 20000) : (i += 1) {
+                _ = stub_AppendMenuA(0x7A20, 0x0008, 950, @intFromPtr("A\x00".ptr));
+            }
+        }
+        fn churnB() void {
+            var i: usize = 0;
+            while (i < 20000) : (i += 1) {
+                _ = stub_DeleteMenu(0x7A21, 951, 0);
+                _ = stub_AppendMenuA(0x7A21, 0, 951, @intFromPtr("B\x00".ptr));
+            }
+        }
+        fn churnADelete() void {
+            var i: usize = 0;
+            while (i < 20000) : (i += 1) {
+                _ = stub_DeleteMenu(0x7A20, 950, 0);
+                _ = stub_AppendMenuA(0x7A20, 0, 950, @intFromPtr("A\x00".ptr));
+            }
+        }
+    };
+    const ta = try std.Thread.spawn(.{}, Ctx.appendA, .{});
+    const tb = try std.Thread.spawn(.{}, Ctx.churnB, .{});
+    const tc = try std.Thread.spawn(.{}, Ctx.churnADelete, .{});
+    ta.join();
+    tb.join();
+    tc.join();
+
+    try std.testing.expectEqual(@as(u32, 0), GetMenuState(menu_b, id_b, 0) & 0x0008);
+}
+
+test "concurrent menu flag updates stay within serializable outcomes" {
+    const hMenu: usize = 0x7A19;
+    const item_id: u32 = 940;
+    defer releasePopupMenu(hMenu);
+    const rounds: u32 = 4096;
+    const Ctx = struct {
+        hMenu: usize,
+        item_id: u32,
+        phase: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+        done: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+        fn awaitRound(self: *@This(), round: u32) void {
+            while (self.phase.load(.acquire) != round) std.atomic.spinLoopHint();
+        }
+        fn appendGrayed(self: *@This()) void {
+            var round: u32 = 0;
+            while (round < rounds) : (round += 1) {
+                self.awaitRound(round + 1);
+                _ = stub_AppendMenuA(self.hMenu, 0x0001, self.item_id, @intFromPtr("Item\x00".ptr));
+                _ = self.done.fetchAdd(1, .acq_rel);
+            }
+        }
+        fn checkItem(self: *@This()) void {
+            var round: u32 = 0;
+            while (round < rounds) : (round += 1) {
+                self.awaitRound(round + 1);
+                _ = CheckMenuItem(self.hMenu, self.item_id, 0x0008);
+                _ = self.done.fetchAdd(1, .acq_rel);
+            }
+        }
+    };
+    var ctx = Ctx{ .hMenu = hMenu, .item_id = item_id };
+    const ta = try std.Thread.spawn(.{}, Ctx.appendGrayed, .{&ctx});
+    const tb = try std.Thread.spawn(.{}, Ctx.checkItem, .{&ctx});
+    var round: u32 = 0;
+    while (round < rounds) : (round += 1) {
+        menu_mutex.lock();
+        const slot = findOrAllocMenuSlotLocked(menuItemKey(hMenu, item_id)).?;
+        slot.flags = 0;
+        menu_mutex.unlock();
+        ctx.phase.store(round + 1, .release);
+        while (ctx.done.load(.acquire) < 2 * (round + 1)) std.atomic.spinLoopHint();
+        const flags = GetMenuState(hMenu, item_id, 0);
+        try std.testing.expect(flags == 0x0001 or flags == 0x0009);
+    }
+    ta.join();
+    tb.join();
 }
