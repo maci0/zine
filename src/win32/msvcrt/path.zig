@@ -378,7 +378,15 @@ fn tryCreateExclusive(name_slice: []const u8) bool {
         }
         return false;
     }
-    const file = std.Io.Dir.cwd().createFile(runtime.io(), name_slice, .{ .read = false, .truncate = false, .exclusive = true }) catch return false;
+    const file = std.Io.Dir.cwd().createFile(runtime.io(), name_slice, .{ .read = false, .truncate = false, .exclusive = true }) catch |err| {
+        // Only an already-existing name is an expected retry signal; any
+        // other failure (permission, disk full) must be visible, or tempnam
+        // burns its bounded retries on a full disk in silence.
+        if (err != error.PathAlreadyExists) {
+            log.warn("tempnam: reserving '{s}' failed: {t}", .{ name_slice, err });
+        }
+        return false;
+    };
     file.close(runtime.io());
     return true;
 }

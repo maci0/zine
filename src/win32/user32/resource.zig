@@ -6,6 +6,7 @@ const renderer = @import("../../gui/renderer.zig");
 const w32cc = @import("../../calling_convention.zig");
 const std = @import("std");
 const w32 = @import("../constants.zig");
+const log = @import("../../log.zig");
 
 pub fn LoadIconA(hInstance: usize, lpIconName: usize) callconv(w32cc.WINAPI) usize {
     var hInst = hInstance;
@@ -19,7 +20,10 @@ pub fn LoadIconA(hInstance: usize, lpIconName: usize) callconv(w32cc.WINAPI) usi
         if (lpIconName <= 0xFFFF) {
             if (trace.enable_tracing) trace.print("USER32: LoadIconA(ID={d})\n", .{lpIconName});
             const icon_parser = @import("../../loader/icon_parser.zig");
-            if (icon_parser.parseIconResource(m.allocator, m, @as(u32, @intCast(lpIconName))) catch null) |json_str| {
+            if (icon_parser.parseIconResource(m.allocator, m, @as(u32, @intCast(lpIconName))) catch |err| blk: {
+                log.warn("LoadIconA: parsing icon resource {d} failed: {t} (no icon shown)", .{ lpIconName, err });
+                break :blk null;
+            }) |json_str| {
                 renderer.setIcon(json_str);
             }
         } else {

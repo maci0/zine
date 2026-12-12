@@ -768,7 +768,16 @@ fn getEnvValue(name: []const u8) ?EnvLookup {
         for (msvcrt.msvcrt_env_vars.items) |v| {
             if (!text_utils.eqlIgnoreCaseName(v.key, name)) continue;
             if (v.deleted) break :blk .tombstone;
-            break :blk .{ .value = std.heap.page_allocator.dupe(u8, v.val) catch break :blk .none };
+            // dupe failed: report null (unset) instead of falling through
+            // to the host block, which would hand back the stale host
+            // value for a guest-overridden name. Name the failure so an
+            // operator can tell OOM from genuinely unset.
+            if (std.heap.page_allocator.dupe(u8, v.val)) |vd| {
+                break :blk .{ .value = vd };
+            } else |dupe_err| {
+                log.warn("getEnvValue: copying guest override '{s}' failed: {t} (treated as unset)", .{ name, dupe_err });
+                break :blk .tombstone;
+            }
         }
         break :blk .none;
     };
@@ -1224,7 +1233,13 @@ pub fn CreateProcessA(
             const override_snapshot: []msvcrt_mod.EnvVar = blk: {
                 msvcrt_mod.env_vars_mutex.lock();
                 defer msvcrt_mod.env_vars_mutex.unlock();
-                const snap = std.heap.page_allocator.dupe(msvcrt_mod.EnvVar, msvcrt_mod.msvcrt_env_vars.items) catch break :blk &[_]msvcrt_mod.EnvVar{};
+                const snap = std.heap.page_allocator.dupe(msvcrt_mod.EnvVar, msvcrt_mod.msvcrt_env_vars.items) catch |snap_err| {
+                    // Empty snapshot: every guest override is invisible to
+                    // the child build below (host values leak through,
+                    // deletes resurrect). Name it; the child still starts.
+                    log.warn("CreateProcessA: snapshotting guest env overrides failed: {t} (child built from host env only)", .{snap_err});
+                    break :blk &[_]msvcrt_mod.EnvVar{};
+                };
                 for (snap) |*v| {
                     // A failed dupe keeps the table slice, which the table
                     // still owns: blank it so the deferred free below does
