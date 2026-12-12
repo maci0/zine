@@ -95,9 +95,13 @@ function openFileDialog(msg) {
         'aria-label': 'Up One Level', onclick: () => navigateUp()}, img({src: "data:image/svg+xml;utf8,<svg viewBox='0 0 16 16' width='16' height='16' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges'>  <path d='M8 1L2 8h4v7h4V8h4z' fill='%23FFFFFF' stroke='%23404040' stroke-width='1' stroke-linejoin='miter'/> <path d='M8 4L5 8h2v5h2V8h2z' fill='%23D4D0C8'/></svg>", alt: '', width: 16, height: 16}));
 
     function updateLookIn() {
-        // Show just the last folder name, like Windows does
+        // Show just the last folder name, like Windows does; the full
+        // path goes on the tooltip, since two folders with one name
+        // (Desktop/sub and Documents/sub) are otherwise told apart only
+        // by leaving and returning.
         const parts = currentPath.split('/');
         lookInLabel.textContent = parts[parts.length - 1] || currentPath;
+        lookInLabel.title = currentPath;
     }
     function updateToolbarState() {
         const canBack = pathHistory.length > 0;

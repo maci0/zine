@@ -1767,12 +1767,13 @@ function connect() {
         desktopItemsLoaded = false;
         desktopItemsWaitStart = performance.now();
         dialogOverlay.style.display = 'none';
-        // Reset window title. The taskbar button names the running window,
-        // so it falls back to the same word instead of sitting blank until
-        // the guest's first title arrives.
+        // Reset window title. Both the title bar and the taskbar button
+        // fall back to the same word instead of sitting blank until the
+        // guest's first title arrives, the way the FLTK window keeps its
+        // "Zine" label until set_title replaces it.
         document.title = 'Zine';
         const titleEl = gid('window-title');
-        if (titleEl) titleEl.textContent = '';
+        if (titleEl) titleEl.textContent = 'Zine';
         const taskbarTitleEl = gid('taskbar-title');
         if (taskbarTitleEl) taskbarTitleEl.textContent = 'Zine';
         // Reset edit control
@@ -2565,6 +2566,16 @@ function connect() {
                         return fileIconSrc;
                     };
                     let selectedIcon = null;
+                    if ((msg.items || []).length === 0) {
+                        // An empty Desktop is a dead end with no next action
+                        // unless the user thinks to open Start: say where
+                        // programs come from here too, in the same words the
+                        // Start menu uses when it has none to list.
+                        const hintEl = document.createElement('div');
+                        hintEl.className = 'desktop-empty-hint';
+                        hintEl.textContent = 'No programs on the Desktop. Add .exe, .com, .bat or .cmd files to drive_c/Desktop/ on the host, then reload.';
+                        newDesktop.appendChild(hintEl);
+                    }
                     (msg.items || []).forEach(item => {
                         const iconEl = document.createElement('div');
                         iconEl.className = 'win2k-desktop-icon';
