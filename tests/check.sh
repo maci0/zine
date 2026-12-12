@@ -1398,6 +1398,20 @@ hardening() {
 #  11. an even-round median with no python3 on PATH: the exact
 #      (a+b)/2, not the lower middle value flagged inexact on the
 #      "[median of N rounds]" line a reader quotes.
+#  12. a binary that replaces itself with different bytes (equal
+#      printed rates) on its first A/A invocation: refused as
+#      INCONCLUSIVE, because the two "identical" runs executed
+#      different builds. run() used to re-fingerprint only under
+#      ROUNDS>1, so this default single-sample path printed A/A
+#      agreement over two different fingerprints and exited 0.
+#  13. a leading-zero all-zero budget (00): refused by name before
+#      any mode runs. "00" slipped the literal-0 pattern, normalised
+#      to a 0 ms budget, and printed rates for work that never ran.
+#  14. pooled rounds whose per-round extraction does not find the
+#      four rates run_once() accepted: refused by name. The median
+#      line was already guarded on a full count, but the round was
+#      dropped silently and the run still printed its success
+#      banner over fewer samples than ROUNDS claimed.
 # The scratch binaries are built here and handed to benchmark.sh by
 # path; benchmark.sh preserves supplied binaries, so the prebuilt
 # ranks are exactly what its run() judges.
@@ -1665,6 +1679,86 @@ check_bench() {
     elif ! grep -qE '\[median of 2 rounds\] int=[0-9]+(\.5)? mem=' "$scratch/nopy.log"; then
         printf 'check_bench: python-less run printed no exact median; log follows\n' >&2
         cat "$scratch/nopy.log" >&2
+        status=1
+    fi
+    # 12. A binary that swaps its own bytes on the first A/A run but
+    # prints identical rates: the pair is not identical runs of one
+    # build, so the agreement line must not print. The replacement
+    # carries the same rates but different bytes (an extra comment
+    # line), which is exactly the change a fingerprint exists to
+    # catch and rates cannot. The fake copies the replacement onto
+    # $0 (its own path as invoked); the replacement does not swap
+    # further, so only the cross-run fingerprint comparison (or
+    # run()'s after-rounds re-fingerprint) can refuse it. The
+    # counter file lives in the scratch dir like case 4's.
+    printf '#!/bin/sh\nsleep 1\nprintf "1. Integer Arithmetic... 100 Kops/s benchgate\\n2. Memory Bandwidth...   100 MB/s benchgate\\n3. String Operations...  100 Kops/s benchgate\\n4. Sieve (primes)...     100 iterations/sec benchgate\\n"\n' > "$scratch/swap64-v2"
+    chmod +x "$scratch/swap64-v2"
+    # shellcheck disable=SC2016  # $0 expands only when the fake binary runs
+    printf '#!/bin/sh\nc="%s/swap-count"\nn=0\n[ -f "$c" ] && n=$(cat "$c")\nn=$((n + 1))\necho "$n" > "$c"\nsleep 1\nif [ "$n" = "1" ]; then cp "%s/swap64-v2" "$0"; chmod +x "$0"; fi\nprintf "1. Integer Arithmetic... 100 Kops/s benchgate\\n2. Memory Bandwidth...   100 MB/s benchgate\\n3. String Operations...  100 Kops/s benchgate\\n4. Sieve (primes)...     100 iterations/sec benchgate\\n"\n' "$scratch" "$scratch" > "$scratch/swap64"
+    chmod +x "$scratch/swap64"
+    printf 'check_bench: self-swapping binary must be inconclusive\n'
+    if env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/swap64" \
+        ZINE_BENCH_LINUX32="$scratch/nope32" \
+        ZINE_BENCH_DIR="$scratch/swap" bash tests/benchmark.sh >"$scratch/swap.log" 2>&1; then
+        printf 'check_bench: self-swapping run was accepted; log follows\n' >&2
+        cat "$scratch/swap.log" >&2
+        status=1
+    elif grep -qF 'A/A: two identical runs agree' "$scratch/swap.log"; then
+        printf 'check_bench: self-swapping run still lines A/A agreement over two builds\n' >&2
+        cat "$scratch/swap.log" >&2
+        status=1
+    elif ! grep -qF 'changed between' "$scratch/swap.log"; then
+        printf 'check_bench: self-swapping run refused for an unnamed reason; log follows\n' >&2
+        cat "$scratch/swap.log" >&2
+        status=1
+    fi
+    # 13. ZINE_BENCH_DURATION_MS=00: an all-zero leading-zero budget.
+    # The literal-0 pattern missed "00", it normalised to 0 ms, and
+    # the host loops ran no work against a 0 ms wall floor. Refuse
+    # by name before any mode runs: exit 2, the variable named, no
+    # success banner.
+    printf 'check_bench: all-zero leading-zero budget must be refused\n'
+    if env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=00 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/host64" \
+        ZINE_BENCH_DIR="$scratch/zero00" bash tests/benchmark.sh >"$scratch/zero00.log" 2>&1; then
+        printf 'check_bench: 00-budget run was accepted; log follows\n' >&2
+        cat "$scratch/zero00.log" >&2
+        status=1
+    elif grep -qF 'Benchmark complete.' "$scratch/zero00.log"; then
+        printf 'check_bench: 00-budget run refused but still printed a success banner\n' >&2
+        status=1
+    elif ! grep -qF 'ZINE_BENCH_DURATION_MS must be a positive integer' "$scratch/zero00.log"; then
+        printf 'check_bench: 00-budget run refused for an unnamed reason; log follows\n' >&2
+        cat "$scratch/zero00.log" >&2
+        status=1
+    fi
+    # 14. ROUNDS=2 over a binary whose second invocation prints an
+    # extra tagged rate line: run_once() refuses that round (five
+    # tagged lines are not the four cases), so the mode fails and
+    # no median pools the surviving round as if it were the claimed
+    # two. The extra line is a fifth case-named line, which the
+    # units-in-order check catches; without the refusal the run
+    # would bank round 1's rates and print a median line over one
+    # sample labelled as two rounds. slow enough (sleep 1) to clear
+    # the wall floor so only the line-count refusal can fire.
+    # shellcheck disable=SC2016  # $c/$n text goes into the fake binary verbatim, expanded only when it runs
+    printf '#!/bin/sh\nc="%s/extra-count"\nn=0\n[ -f "$c" ] && n=$(cat "$c")\nn=$((n + 1))\necho "$n" > "$c"\nsleep 1\nprintf "1. Integer Arithmetic... 100 Kops/s benchgate\\n2. Memory Bandwidth...   100 MB/s benchgate\\n3. String Operations...  100 Kops/s benchgate\\n4. Sieve (primes)...     100 iterations/sec benchgate\\n"\nif [ "$n" = "2" ]; then printf "5. Bonus...              100 Kops/s benchgate\\n"; fi\n' "$scratch" > "$scratch/extra64"
+    chmod +x "$scratch/extra64"
+    printf 'check_bench: rounds with an extra tagged line must be refused\n'
+    if env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_ROUNDS=2 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/extra64" \
+        ZINE_BENCH_LINUX32="$scratch/nope32" \
+        ZINE_BENCH_DIR="$scratch/extra" bash tests/benchmark.sh >"$scratch/extra.log" 2>&1; then
+        printf 'check_bench: extra-line rounds run was accepted; log follows\n' >&2
+        cat "$scratch/extra.log" >&2
+        status=1
+    elif grep -qF '[median of' "$scratch/extra.log"; then
+        printf 'check_bench: extra-line rounds run still printed a pooled median\n' >&2
+        cat "$scratch/extra.log" >&2
+        status=1
+    elif grep -qF 'Benchmark complete.' "$scratch/extra.log"; then
+        printf 'check_bench: extra-line rounds run refused but still printed a success banner\n' >&2
         status=1
     fi
     rm -rf "$scratch"

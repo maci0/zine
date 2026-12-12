@@ -121,18 +121,25 @@ static long bench_string(void) {
 }
 static long bench_sieve(void) {
     long iters = 0; char flags[8192];
+    long batch_sink = 0;
     start_timer();
     while (elapsed_sec() < bench_duration) {
         int i, k; memset(flags,1,sizeof(flags));
         for(i=2;i<8192;i++) if(flags[i]) for(k=i+i;k<8192;k+=i) flags[k]=0;
         iters++;
+        /* Per-iteration sink: the post-loop sum alone observes only
+           the last iteration, so a compiler that proves every
+           iteration rewrites identical flags could collapse all
+           but the last (the memory/string tests fold per batch
+           for the same reason). One byte per iteration keeps
+           every iteration live without inflating the count. */
+        batch_sink = (batch_sink + (unsigned char)flags[8191] + (unsigned char)flags[4096]) & 255;
     }
     bench_elapsed = elapsed_sec();
-    /* Result sink (see bench_sink): the final sieve state was
-       unread, so the last iteration was dead. Count surviving
-       flags once, outside the timed loop. */
+    /* Result sink (see bench_sink): count the final sieve state
+       once, outside the timed loop. */
     {
-        int i; long sink = 0;
+        int i; long sink = batch_sink;
         for (i = 0; i < 8192; i++) sink += flags[i];
         bench_sink = sink;
         return iters;
