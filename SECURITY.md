@@ -49,8 +49,8 @@ truncating the live file (`rewriteIniFileLocked`,
 `src/win32/kernel32/profile.zig:495`).
 
 The optional native web UI is unauthenticated. Its `Host` check
-(`src/gui/web_ui.zig:790`, predicate `src/config.zig:129`) runs before
-its `Origin` check (`src/gui/web_ui.zig:771`, predicate
+(`src/gui/web_ui.zig:791`, predicate `src/config.zig:129`) runs before
+its `Origin` check (`src/gui/web_ui.zig:772`, predicate
 `src/config.zig:99`) and rejects browser pages naming another host or
 from another origin, including forged `Host` headers; a request with no
 `Host` header is refused, while a request with no `Origin` is accepted,
@@ -63,5 +63,5 @@ are capped at 8 (`src/gui/web_ui.zig:42`) and handler threads at 16
 (`src/config.zig:19`). Do not expose it to a network you do not trust.
 
 Records of past fixes live under "Security fixes" and "Security fixes and
-migration" in `README.md` (`README.md:639`, `README.md:1025`). The threat model in
+migration" in `README.md` (`README.md:653`, `README.md:1046`). The threat model in
 `docs/THREAT_MODEL.md` carries the file references for every boundary above.
