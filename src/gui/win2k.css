@@ -971,7 +971,10 @@ button.taskbar-window-btn,
     align-items: center;
     position: absolute;
     bottom: 28px;
-    right: -20px;
+    /* Align to the tray's right edge: the old -20px offset pushed the
+       popup past the viewport edge on narrow screens, clipping the
+       slider the user opened it for. */
+    right: 0;
     width: 68px;
     background-color: var(--sys-face);
     border: 1px solid;
@@ -1233,6 +1236,21 @@ button.taskbar-window-btn,
 .win2k-desktop-icon:focus-visible .win2k-desktop-icon-label {
     outline: 1px dotted var(--sys-sel-text);
     outline-offset: 1px;
+}
+
+/* Empty-Desktop guidance sits over the desktop grid (whose cells are
+   icon-sized) instead of taking one, and passes clicks through to the
+   deselect handler on the desktop itself. */
+.desktop-empty-hint {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    max-width: min(340px, calc(100vw - 24px));
+    color: var(--sys-hilight);
+    text-shadow: 1px 1px 0 var(--sys-dk-shadow);
+    font-size: 11px;
+    line-height: 1.5;
+    pointer-events: none;
 }
 
 /* ===================================================================
