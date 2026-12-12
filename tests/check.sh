@@ -243,9 +243,11 @@ step_names=(
     # that switch and compiles src/dll/ through a different path.
     external-stubs
     reproducible
-    check_tests
     check_sbom
     test
+    # After test: check_tests proves collection against the test
+    # binary the test step just built (see its stale-binary note).
+    check_tests
     test-shipped
     test-cli
     test-cli-x86_64
@@ -271,9 +273,9 @@ step_commands=(
     'zig build -Ddll=all --summary all'
     'zig build -Dexternal-stubs --summary all'
     'reproducible'
-    'check_tests'
     'check_sbom'
     'zig build test --summary all'
+    'check_tests'
     'zig build test-shipped --summary all'
     'zig build test-cli --summary all'
     'zig build test-cli -Darch=x86_64 --summary all'
@@ -372,6 +374,29 @@ check_shell() {
     # gate strict even where an ambient rc (or `--norc` in a wrapper) would
     # otherwise drop style findings to warnings nobody reads.
     shellcheck -x --severity=style "${scripts[@]}" || status=1
+    # Mode guard: a command that times, benchmarks or profiles must name
+    # the optimized mode, or a figure taken in safe/debug stands beside
+    # the shipped one as a faster wrong answer. Lines using the
+    # benchmark/profile vocabulary are required to carry
+    # -Doptimize=fast (the mode tests/benchmark.sh selects for every
+    # timed build); the gate's own debug/safe builds never use that
+    # vocabulary, so no allowlist is needed today. A build line that
+    # merely mentions the word in a comment or echo is not a timing
+    # command, so only lines invoking `zig build` are checked.
+    local timing_line
+    for script in "${scripts[@]}"; do
+        # tests/check.sh holds the pattern text itself; its own lines
+        # name the mode they require rather than taking a timing, so
+        # the guard lines are excluded by their check_shell prefix.
+        while IFS= read -r timing_line; do
+            case "$timing_line" in
+                *"check_shell: %s times/profiles"*) continue ;;
+                *) ;;
+            esac
+            printf 'check_shell: %s times/profiles without the optimized mode: %s\n' "$script" "$timing_line" >&2
+            status=1
+        done < <(grep -E 'zig build' "$script" 2>/dev/null | grep -Ei 'benchmark|profile|timing' | grep -v -- '-Doptimize=' || true)
+    done
     # Blocks land under the gitignored .scratch/ and are removed on return,
     # so the check leaves nothing in the work tree.
     local workflow=.github/workflows/ci.yml objdir=".scratch/workflow-shell"
@@ -1096,6 +1121,82 @@ check_tests() {
     if ((total == 0)); then
         printf 'check_tests: no tracked source declares a test, so nothing was checked\n' >&2
         return 1
+    fi
+    # Collection proof beyond file reach: the walk above proves every
+    # test-bearing file is imported, not that the compiler collected
+    # its tests (a comptime-false conditional import reaches textually
+    # and collects nothing). Zig 0.17's test runner has no --list (it
+    # panics on unknown args), so the collected set is read from the
+    # newest cached test binary this tree's `zig build test` produced:
+    # every collected test's qualified name is baked into rodata.
+    # No binary yet (this step runs alone on a clean tree) is not a
+    # failure here -- the test step that precedes it in the full gate
+    # leaves the binary this reads.
+    # A stale binary (older than a tracked source) proves nothing
+    # about today's declarations, so it is skipped with a note rather
+    # than failing on names added since it was built.
+    # A current binary that lacks a declared name is a failure: the
+    # name is absent from the collected set even though its file is
+    # reached.
+    local test_bin="" candidate cache_root
+    for cache_root in "${ZIG_LOCAL_CACHE_DIR:-}" "${ZIG_GLOBAL_CACHE_DIR:-}" "$PWD/.zig-cache"; do
+        [[ -n "$cache_root" ]] || continue
+        for candidate in "$cache_root"/o/*/test; do
+            [[ -f "$candidate" && -x "$candidate" ]] || continue
+            if [[ -z "$test_bin" || "$candidate" -nt "$test_bin" ]]; then
+                test_bin="$candidate"
+            fi
+        done
+    done
+    local stale_src=""
+    if [[ -n "$test_bin" ]]; then
+        while IFS= read -r -d '' tsrc; do
+            if [[ "$tsrc" -nt "$test_bin" ]]; then
+                stale_src="$tsrc"
+                break
+            fi
+        done < <(git ls-files -z 'src/')
+        if [[ -n "$stale_src" ]]; then
+            printf 'check_tests: collected-test binary %s predates %s, so collection proof skipped (run the test step to refresh it)\n' "$test_bin" "$stale_src"
+            test_bin=""
+        fi
+    fi
+    if [[ -n "$test_bin" ]]; then
+        local declared_file=".scratch/check-tests-declared"
+        mkdir -p .scratch
+        rm -f "$declared_file"
+        local tsrc tname absent=0
+        while IFS= read -r -d '' tsrc; do
+            # Named tests only: anonymous and decl-style tests have no
+            # stable name string to look up (the compiler numbers them).
+            while IFS= read -r tname; do
+                [[ -n "$tname" ]] || continue
+                printf '%s\n' "$tname" >>"$declared_file"
+            done < <(grep -oE '^[[:space:]]*test[[:space:]]+"[^"]+"' "$tsrc" 2>/dev/null | sed 's/^[[:space:]]*test[[:space:]]*"//; s/"$//' || true)
+        done < <(git ls-files -z 'src/')
+        if [[ -f "$declared_file" ]]; then
+            local declared_count
+            declared_count=$(wc -l <"$declared_file" | tr -d ' ')
+            if ((declared_count == 0)); then
+                printf 'check_tests: no named test declarations found, so collection cannot be checked\n' >&2
+                status=1
+            else
+                local collected_file=".scratch/check-tests-collected"
+                strings "$test_bin" >"$collected_file" 2>/dev/null || true
+                while IFS= read -r tname; do
+                    if ! grep -qF -- "$tname" "$collected_file"; then
+                        printf 'check_tests: test %s is declared but absent from collected test binary %s\n' "$tname" "$test_bin" >&2
+                        absent=$((absent + 1))
+                        status=1
+                    fi
+                done <"$declared_file"
+                if ((absent > 0)); then
+                    printf 'check_tests: %d declared test(s) absent from %s\n' "$absent" "$test_bin" >&2
+                fi
+                rm -f "$collected_file"
+            fi
+        fi
+        rm -f "$declared_file"
     fi
     ((status == 0)) || return 1
     printf 'check_tests: all %d test-bearing source(s) are reached from %s\n' "$total" "$root"

@@ -13,7 +13,8 @@
 #
 # Environment:
 #   ZINE_BENCH_DIR       scratch directory for the built binaries
-#                        (default .scratch/benchmark)
+#                        (default .scratch/benchmark; timed zine builds
+#                        install into <dir>/prefix, never zig-out/bin)
 #   ZINE_BENCH_WIN32     path of the Win32 PE built from tests/cpubench_win32.c
 #   ZINE_BENCH_WIN32_SLOW  path of the short-budget PE the interpreters run
 #   ZINE_BENCH_MS        guest ms per test for the near-native modes
@@ -57,7 +58,12 @@ BENCH_WIN_SRC="tests/cpubench_win32.c"
 # in a shared system temp directory. The three paths are environment
 # overridable for a run that wants to keep the binaries for a profiler.
 SCRATCH="${ZINE_BENCH_DIR:-.scratch/benchmark}"
-mkdir -p "$SCRATCH"
+# Timed builds install into this private prefix, never the shipped
+# zig-out/bin: an optimized benchmark build must not overwrite the safe
+# binaries people and scripts launch, then leave them mislabelled.
+BENCH_PREFIX="$SCRATCH/prefix"
+BENCH_OPTIMIZE=fast
+mkdir -p "$SCRATCH" "$BENCH_PREFIX"
 BENCH_WIN32="${ZINE_BENCH_WIN32:-$SCRATCH/cpubench.exe}"
 BENCH_WIN32_SLOW="${ZINE_BENCH_WIN32_SLOW:-$SCRATCH/cpubench_slow.exe}"
 BENCH_LINUX64="${ZINE_BENCH_LINUX64:-$SCRATCH/cpubench_linux64}"
@@ -140,9 +146,9 @@ if ((HOST_MS == 0)); then
     exit 2
 fi
 
-ZINE="./zig-out/bin/zine.x86"
-ZINE_WASM="./zig-out/bin/zine.wasm32.wasm"
-ZINE_HOST="./zig-out/bin/zine-host"
+ZINE="$BENCH_PREFIX/bin/zine.x86"
+ZINE_WASM="$BENCH_PREFIX/bin/zine.wasm32.wasm"
+ZINE_HOST="$BENCH_PREFIX/bin/zine-host"
 # Mode 8 executes JIT blocks, which needs a wasm build linked with the
 # jit host imports (-Djit_host=true); the plain build only validates
 # compilation while the interpreter executes (see AGENTS.md). Both
@@ -766,13 +772,20 @@ fi
 # verdicts: the installed zine is left untouched and unmeasured, and
 # every mode below that needs it SKIPs as missing rather than
 # measuring stale bytes under a fast label).
+if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && ! command -v zig &>/dev/null; then
+    # No zig means no timed zine build, so modes 4-8 would measure
+    # whatever stale bytes a previous build left in the prefix. Refuse
+    # the run instead of printing figures beside a mode they are not.
+    echo "Error: zig is required to build the timed zine binaries (or set ZINE_BENCH_SKIP_BUILD=1 for host-only smoke runs)" >&2
+    exit 2
+fi
 if command -v zig &>/dev/null && [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ]; then
-    echo "Building zine (fast)..."
+    echo "Building zine ($BENCH_OPTIMIZE)..."
     # No fallback to a default build: a benchmark labeled fast that
     # silently measured safe or debug numbers a different binary from
     # the one the report names, so a failed build ends the run instead.
     drop_stale "$ZINE"
-    zig build -Doptimize=fast --summary all
+    zig build --prefix "$BENCH_PREFIX" -Doptimize="$BENCH_OPTIMIZE" --summary all
     # The remaining three modes are optional. Each is removed first, so a build
     # that fails reports SKIPPED below rather than running whatever bytes an
     # earlier run left behind.
@@ -786,14 +799,14 @@ if command -v zig &>/dev/null && [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ]; then
     drop_stale "$ZINE_WASM"
     drop_stale "$ZINE_WASM_PLAIN"
     drop_stale "$ZINE_WASM_JIT"
-    zig build -Darch=wasm32 -Doptimize=fast --summary all || true
+    zig build --prefix "$BENCH_PREFIX" -Darch=wasm32 -Doptimize="$BENCH_OPTIMIZE" --summary all || true
     if [ -f "$ZINE_WASM" ]; then cp "$ZINE_WASM" "$ZINE_WASM_PLAIN"; fi
     echo "Building zine.wasm jit_host (fast, for mode 8)..."
-    zig build -Darch=wasm32 -Djit_host=true -Doptimize=fast --summary all || true
+    zig build --prefix "$BENCH_PREFIX" -Darch=wasm32 -Djit_host=true -Doptimize="$BENCH_OPTIMIZE" --summary all || true
     if [ -f "$ZINE_WASM" ]; then cp "$ZINE_WASM" "$ZINE_WASM_JIT"; fi
     echo "Building zine-host..."
     drop_stale "$ZINE_HOST"
-    zig build -Dhost -Doptimize=fast --summary all || true
+    zig build --prefix "$BENCH_PREFIX" -Dhost -Doptimize="$BENCH_OPTIMIZE" --summary all || true
 fi
 
 echo -e "Done.\n"
@@ -801,7 +814,7 @@ echo "================================================================"
 echo "  4 tests per mode. Guest budget: ${DURATION_MS} ms for the modes that"
 echo "  run the PE near natively, ${DURATION_MS_SLOW} ms for the software"
 echo "  interpreters, ${HOST_MS} ms for the host modes. Every rate"
-echo "  printed below is per second."
+echo "  printed below is per second. zine optimize=$BENCH_OPTIMIZE (host binaries -O2, prefix: $BENCH_PREFIX)"
 echo "================================================================"
 
 # --- 1. Linux native 64-bit ---
@@ -892,7 +905,7 @@ if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && [ -x "$ZINE_HOST" ] && [ -f "$BENCH_WI
         echo "Building zine.wasm with JIT host execution (-Djit_host=true)..."
         drop_stale "$ZINE_WASM"
         drop_stale "$ZINE_WASM_JIT"
-        if zig build -Darch=wasm32 -Djit_host=true -Doptimize=fast --summary all; then
+        if zig build --prefix "$BENCH_PREFIX" -Darch=wasm32 -Djit_host=true -Doptimize="$BENCH_OPTIMIZE" --summary all; then
             if [ -f "$ZINE_WASM" ]; then cp "$ZINE_WASM" "$ZINE_WASM_JIT"; fi
             run "$TIMEOUT_WASM" "zine-host failed" $((DURATION_MS_SLOW)) \
                 "$ZINE_HOST" "$ZINE_WASM_JIT" "$BENCH_WIN32_SLOW" -- "$ZINE_HOST" "$ZINE_WASM_JIT" -- --jit "$BENCH_WIN32_SLOW"
