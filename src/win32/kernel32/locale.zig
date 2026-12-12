@@ -1269,8 +1269,9 @@ pub fn lstrcatA(lpString1: usize, lpString2: usize) callconv(w32cc.WINAPI) usize
     if (lpString2 == 0) return lpString1;
     const dst = @as([*]u8, @ptrFromInt(trace.addr(lpString1)));
     const src = trace.c_span(lpString2);
-    var len: usize = 0;
-    while (dst[len] != 0) : (len += 1) {}
+    // Bounded like c_span (64 KiB window) instead of scanning the
+    // destination to its terminator without a cap.
+    const len = std.mem.findScalarPos(u8, dst[0..65536], 0, 0) orelse 65536;
     @memcpy(dst[len .. len + src.len], src);
     dst[len + src.len] = 0;
     return lpString1;
@@ -1303,9 +1304,10 @@ pub fn GetUserDefaultLangID() callconv(w32cc.WINAPI) u16 {
 // --- Wide string (W) lstr* functions ---
 
 fn wlen(ptr: [*]const u16) usize {
-    var i: usize = 0;
-    while (ptr[i] != 0) : (i += 1) {}
-    return i;
+    // Bounded like trace.c_span_w (32768 units = 64 KiB): the ANSI twins
+    // go through c_span's 64 KiB window, so an unterminated wide buffer
+    // scans only that window here too instead of to an unmapped page.
+    return std.mem.findScalarPos(u16, ptr[0..32768], 0, 0) orelse 32768;
 }
 
 /// Returns the length of the specified Unicode string.
@@ -1374,14 +1376,17 @@ fn lstrcmpWImpl(lpString1: usize, lpString2: usize, case_insensitive: bool) i32 
     // Case-insensitive wide comparison folds whole code points, so an
     // astral capital (Deseret U+10400) meets its small (U+10428) instead
     // of comparing surrogate halves one unit at a time.
-    if (case_insensitive) return text_utils.eqlWideIgnoreCase(s1[0..wlen(s1)], s2[0..wlen(s2)]);
+    const len1 = wlen(s1);
+    const len2 = wlen(s2);
+    if (case_insensitive) return text_utils.eqlWideIgnoreCase(s1[0..len1], s2[0..len2]);
+    const len = @min(len1, len2);
     var i: usize = 0;
-    while (s1[i] != 0 and s2[i] != 0) : (i += 1) {
+    while (i < len) : (i += 1) {
         if (s1[i] < s2[i]) return -1;
         if (s1[i] > s2[i]) return 1;
     }
-    if (s1[i] == 0 and s2[i] != 0) return -1;
-    if (s1[i] != 0 and s2[i] == 0) return 1;
+    if (len1 < len2) return -1;
+    if (len1 > len2) return 1;
     return 0;
 }
 

@@ -322,7 +322,9 @@ pub fn RtlInitUnicodeString(dest: usize, source: usize) callconv(w32cc.WINAPI) v
 
     const wstr = @as([*]const u16, @ptrFromInt(source));
     var len: u16 = 0;
-    while (wstr[len] != 0 and len < 32767) : (len += 1) {}
+    // Bound first: `wstr[len] != 0 and len < 32767` reads element 32767
+    // before testing the bound, one past the scanned window.
+    while (len < 32767 and wstr[len] != 0) : (len += 1) {}
 
     const byte_len = len * 2;
     us.Length = byte_len;

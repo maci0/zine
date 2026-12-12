@@ -176,9 +176,10 @@ pub fn GetFullPathNameW(lpFileName: usize, nBufferLength: u32, lpBuffer: usize, 
     if (lpFileName == 0) return 0;
     const src = @as([*]const u16, @ptrFromInt(trace.addr(lpFileName)));
     var len: usize = 0;
-    while (src[len] != 0) : (len += 1) {
-        if (len >= 1024) break;
-    }
+    // Bound in the condition, first: the in-body break tested len only
+    // after src[len] was already read, so an unterminated buffer read
+    // past the cap (to an unmapped page) before the break could fire.
+    while (len < 1024 and src[len] != 0) : (len += 1) {}
     if (trace.enable_tracing) trace.print("KERNEL32: GetFullPathNameW(len={d})\n", .{len});
 
     // The A twin resolves a relative name against the current directory.

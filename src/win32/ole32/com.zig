@@ -200,10 +200,12 @@ pub fn SysStringByteLen(bstr: usize) callconv(w32cc.WINAPI) u32 {
 /// Implementation status: Partially implemented
 pub fn SysAllocString(strIn: usize) callconv(w32cc.WINAPI) usize {
     if (strIn == 0) return 0;
-    // Count wide chars until null terminator
-    var len: u32 = 0;
-    const src = @as([*]const u16, @ptrFromInt(strIn));
-    while (src[len] != 0) : (len += 1) {}
+    // Count wide chars to the terminator, bounded like trace.c_span_w
+    // (32768 units = 64 KiB): an unterminated guest buffer must not scan
+    // to an unmapped page. SysAllocStringLen re-translates via trace.addr,
+    // so only the count is computed here.
+    const src = @as([*]const u16, @ptrFromInt(trace.addr(strIn)));
+    const len: u32 = @intCast(std.mem.findScalarPos(u16, src[0..32768], 0, 0) orelse 32768);
     return SysAllocStringLen(strIn, len);
 }
 

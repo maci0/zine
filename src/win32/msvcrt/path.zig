@@ -25,7 +25,8 @@ pub fn mktemp(template: ?*anyopaque) callconv(.c) ?*anyopaque {
 
         // Find length and convert tmp\ prefix to tmp_ for posix compatibility
         var len: usize = 0;
-        while (slice[len] != 0 and len < 4096) : (len += 1) {}
+        // Bound first, else element 4096 is read before the cap test.
+        while (len < 4096 and slice[len] != 0) : (len += 1) {}
 
         // Convert backslash-based tmp path prefix to underscore for POSIX
         if (len >= 4 and slice[0] == 't' and slice[1] == 'm' and slice[2] == 'p' and slice[3] == '\\') {
