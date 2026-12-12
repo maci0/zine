@@ -1518,7 +1518,7 @@ hardening() {
 # (each is its own slow door; the gate already builds zine elsewhere,
 # and modes 3-8 verdicts rest on the same run() this step exercises).
 #
-# Twelve verdicts, each against a constructed wrong run:
+# Sixteen verdicts, each against a constructed wrong run:
 #   1. unchanged host binary twice (A/A): accepted, and the A/A line
 #      says the pair agreed. Mode 2's 32-bit binary cannot build
 #      everywhere, so only mode 1 must appear; a missing 32-bit
@@ -1959,6 +1959,30 @@ check_bench() {
         cat "$scratch/zerohost.log" >&2
         status=1
     fi
+    # 16. An inherited tracing/profiling variable (ZINE_TRACE here,
+    # set to empty -- config.zig treats presence, even empty, as on):
+    # refused before any mode runs, by name, with no success banner.
+    # Such variables reach every guest mode (a spawned child inherits
+    # them), so guest rates measured with instrumentation inside the
+    # timed loops while host modes ran untraced -- and the run still
+    # printed "Benchmark complete." The fake runs no zine build, so
+    # only the pre-build refusal can catch it.
+    printf 'check_bench: inherited ZINE_TRACE must be refused\n'
+    if env ZINE_TRACE= ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=200 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/zerohost64" \
+        ZINE_BENCH_LINUX32="$scratch/nope32" \
+        ZINE_BENCH_DIR="$scratch/trace" bash tests/benchmark.sh >"$scratch/trace.log" 2>&1; then
+        printf 'check_bench: traced run was accepted; log follows\n' >&2
+        cat "$scratch/trace.log" >&2
+        status=1
+    elif grep -qF 'Benchmark complete.' "$scratch/trace.log"; then
+        printf 'check_bench: traced run refused but still printed a success banner\n' >&2
+        status=1
+    elif ! grep -qF 'ZINE_TRACE is set' "$scratch/trace.log"; then
+        printf 'check_bench: traced run refused for an unnamed reason; log follows\n' >&2
+        cat "$scratch/trace.log" >&2
+        status=1
+    fi
     rm -rf "$scratch"
     return "$status"
 }
@@ -1973,10 +1997,18 @@ check_bench() {
 # variable at fault, and a zero would run no inputs and report success.
 fuzz() {
     local seconds="${ZINE_FUZZ_SECONDS:-10}"
-    if [[ ! "$seconds" =~ ^[0-9]+$ ]] || ((seconds == 0)); then
+    # 10# forces decimal, as benchmark.sh positive_int() does: a bare
+    # $seconds in (( )) reads a leading zero as octal, so "08" died
+    # with an unnamed arithmetic error and "010" read as 8 -- and the
+    # raw token then reached -Dfuzz-seconds= verbatim, so the run the
+    # gate budgeted as one number executed another (or none).
+    # Normalise before the zero check (so "00" refuses too) and pass
+    # only the normalised value to zig.
+    if [[ ! "$seconds" =~ ^[0-9]+$ ]] || ((10#$seconds == 0)); then
         printf 'ZINE_FUZZ_SECONDS must be a positive integer, got <%s>\n' "$seconds" >&2
         return 1
     fi
+    seconds=$((10#$seconds))
     zig build fuzz -Dfuzz-seconds="$seconds" --summary all
 }
 
