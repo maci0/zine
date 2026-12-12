@@ -1757,19 +1757,30 @@ pub fn build(b: *std.Build) void {
     // need a custom runtime (see the `test-cli` note in README), so
     // Node's WASI preview1 cannot instantiate its test binary.
     const shipped_test_step = b.step("test-shipped", "Run D3D7 lane and fuzz-pool exactness tests at shipped x86_64-baseline, pentium, and wasm32 levels");
+    // The lane/pool exactness these filters pin holds only in the shipped
+    // mode: run in debug the pentium leg's scalar form fuses/reassociates
+    // differently and the filters fail for a mode nobody ships, so an
+    // ambient -Doptimize= (or --release=) must not silently re-target this
+    // step. Pin it to the shipped mode unless the caller asked for one
+    // explicitly; override with -Dshipped-optimize=<mode>.
+    const shipped_optimize = b.option(
+        std.lang.Optimize,
+        "shipped-optimize",
+        "Optimize mode for test-shipped (default: safe, the shipped mode)",
+    ) orelse .safe;
     shipped_test_step.dependOn(&fmt_check.step);
     for ([_]std.Target.Query{
         .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu },
         queryForArch(.x86),
     }) |lvl_query| {
         const lvl_target = b.resolveTargetQuery(lvl_query);
-        const lvl_toml = b.dependency("toml", .{ .target = lvl_target, .optimize = optimize });
+        const lvl_toml = b.dependency("toml", .{ .target = lvl_target, .optimize = shipped_optimize });
         const lvl_test = b.addTest(.{
             .filters = &.{ "mat4x4Multiply", "transformVec4", "transformDotSequential", "dotSequential", "getWVPMatrix", "pool claim" },
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/test_root.zig"),
                 .target = lvl_target,
-                .optimize = optimize,
+                .optimize = shipped_optimize,
                 .imports = &.{
                     .{ .name = "toml", .module = lvl_toml.module("toml") },
                 },
@@ -1786,13 +1797,13 @@ pub fn build(b: *std.Build) void {
         // cannot spawn and the every-job-once claim is already pinned by
         // the two native levels above.
         const wasm_target = b.resolveTargetQuery(queryForArch(.wasm32));
-        const wasm_toml = b.dependency("toml", .{ .target = wasm_target, .optimize = optimize });
+        const wasm_toml = b.dependency("toml", .{ .target = wasm_target, .optimize = shipped_optimize });
         const wasm_test = b.addTest(.{
             .filters = &.{ "mat4x4Multiply", "transformVec4", "transformDotSequential", "dotSequential", "getWVPMatrix" },
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/test_root.zig"),
                 .target = wasm_target,
-                .optimize = optimize,
+                .optimize = shipped_optimize,
                 .single_threaded = true,
                 .imports = &.{
                     .{ .name = "toml", .module = wasm_toml.module("toml") },
