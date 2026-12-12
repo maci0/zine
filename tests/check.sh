@@ -208,7 +208,7 @@ if [[ -n "$have_binutils" ]]; then
 else
     # No dpkg answer (non-Debian hosts: Arch, Fedora, Alpine, ...): fall
     # back to the tool's own version line. Strip the Debian patch revision
-    # (2.42-4ubuntu2.10 -> 2.42) before comparing, since only the upstream
+    # (2.42-4ubuntu2.11 -> 2.42) before comparing, since only the upstream
     # release is observable without dpkg.
     tool_binutils=$(readelf --version 2>/dev/null | sed -n 's/.*(\(GNU Binutils.*\)) \([0-9][0-9.]*\).*/\2/p' | head -n 1)
     pinned_binutils_upstream=${pinned_binutils%%-*}
