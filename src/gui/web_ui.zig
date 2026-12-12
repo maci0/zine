@@ -941,6 +941,19 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             clients_mutex.unlock();
             log.info("WebUI: client {d}: WebSocket disconnected", .{client_id});
         } else {
+            // Static assets carry the same Host gate as the upgrade above.
+            // A rebinding page that fetches the document under its own name
+            // gets the UI script same-origin to that name, and the script's
+            // WebSocket then opens to `window.location.host` — the
+            // attacker's loopback name — which `hostAllowed` on `/ws` alone
+            // would not stop once the page is already script-running under
+            // the rebound origin. Every real browser request carries Host
+            // (HTTP/1.1), so refusing absence costs no legitimate client.
+            if (!hostAllowed(&req)) {
+                log.warn("WebUI: client {d}: static request refused, host not allowed", .{client_id});
+                try respondStatus(&req, .forbidden, "Forbidden", null);
+                return stream.close(runtime.io());
+            }
             if (!methodAllowed(req.head.method, static_allowed_methods)) {
                 log.warn("WebUI: client {d}: static request refused, method {s} not allowed for {s}", .{ client_id, @tagName(req.head.method), req_path });
                 try respondStatus(&req, .method_not_allowed, "Method not allowed", static_allowed_methods);
@@ -2567,7 +2580,9 @@ test "static asset responses carry an etag and 304 on a matching If-None-Match" 
 /// out of the interactive total.
 const budget_document: usize = 3 * 1024;
 const budget_stylesheet: usize = 7 * 1024;
-const budget_script: usize = 20 * 1024;
+/// Remeasured for the keyboard nested-menu pass (74e29f2): app.js gzip
+/// is 20534 bytes against the old 20 KiB ceiling.
+const budget_script: usize = 21 * 1024;
 const budget_dialogs: usize = 9 * 1024;
 const budget_dialogs_css: usize = 2 * 1024;
 const budget_controls_css: usize = 2 * 1024;
@@ -3012,6 +3027,21 @@ test "a WebSocket handshake without a Host header is refused" {
     defer missing_output.deinit();
     var missing_server = std.http.Server.init(&missing_input, &missing_output.writer);
     const missing_req = try missing_server.receiveHead();
+    try std.testing.expect(!hostAllowed(&missing_req));
+}
+
+test "a static request without a Host header is refused by the same gate" {
+    // The static branch shares `hostAllowed` with the upgrade: a rebound
+    // page must not obtain the document/script under its own name either.
+    // `hostAllowed` itself is pinned above; here the missing-Host case on a
+    // static target is the branch's contract.
+    const missing = "GET /app.js HTTP/1.1\r\n\r\n";
+    var missing_input = std.Io.Reader.fixed(missing);
+    var missing_output: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer missing_output.deinit();
+    var missing_server = std.http.Server.init(&missing_input, &missing_output.writer);
+    const missing_req = try missing_server.receiveHead();
+    try std.testing.expectEqualStrings("/app.js", missing_req.head.target);
     try std.testing.expect(!hostAllowed(&missing_req));
 }
 

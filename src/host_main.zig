@@ -17,6 +17,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const runtime = @import("runtime.zig");
 const version = @import("version.zig");
+const log = @import("log.zig");
 const c = @import("wasmer");
 
 // JIT block cache
@@ -160,7 +161,11 @@ fn jitResetBlocks(_: [*c]const c.wasm_val_vec_t, _: [*c]c.wasm_val_vec_t) callco
 // Main
 
 fn writeErr(msg: []const u8) void {
-    std.debug.print("{s}", .{msg});
+    // Every caller passes either host-generated text or a slice of the
+    // operator's argv/env/wasm diagnostics. Route through the sanitizer so
+    // escape bytes in a path, env entry, or wasmer message cannot drive
+    // the terminal; host-generated text has no controls to escape.
+    log.printSanitized("{s}", .{msg});
 }
 
 fn printWasmerError() void {
@@ -232,9 +237,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         if (wasm_path == null and !past_separator and arg.len > 1 and arg[0] == '-') {
-            var err_buf: [512]u8 = undefined;
-            const msg = std.mem.print(&err_buf, "Error: unknown option '{s}'.\nTry 'zine-host --help' for more information.\n", .{arg}) catch "Error: unknown option.\n";
-            std.debug.print("{s}", .{msg});
+            log.printSanitized("Error: unknown option '{s}'.\nTry 'zine-host --help' for more information.\n", .{arg});
             std.process.exit(2);
         }
         if (wasm_path == null) {

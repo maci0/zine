@@ -248,9 +248,7 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         if (!end_of_options and target_exe_opt == null and arg.len > 1 and arg[0] == '-') {
-            var err_buf: [512]u8 = undefined;
-            const msg = std.mem.print(&err_buf, "Error: unknown option '{s}'.\nTry 'zine --help' for more information.\n", .{arg}) catch "Error: unknown option.\n";
-            std.debug.print("{s}", .{msg});
+            log.printSanitized("Error: unknown option '{s}'.\nTry 'zine --help' for more information.\n", .{arg});
             std.process.exit(2);
         }
 

@@ -386,6 +386,55 @@ const truncated_marker = "…[truncated]";
 /// (like `log_buf`/`clean_buf`) because `emit` inlines into every caller.
 var marked_buf: [log_buf.len * 4 + truncated_marker.len]u8 = undefined;
 
+/// Stack buffer for `printSanitized` format output before neutralization.
+/// Sized like `log_buf`: the sanitized paths interpolate one argv/target
+/// string, never a record.
+var sanitized_scratch: [16384]u8 = undefined;
+
+/// Formats `fmt`/`args`, neutralizes control bytes (including interior
+/// newlines, which would forge a second line), redacts the home path, and
+/// writes the result to stderr verbatim. For terminal-facing error paths
+/// (`failTargetLoad`, unknown-option errors) that interpolate an untrusted
+/// string — argv, a target path — where `emit`'s level/prefix shape does
+/// not fit but the same neutralization must hold: `std.debug.print` alone
+/// lets that string drive the terminal (OSC 52/0/2, CSI) or forge a
+/// following record. Output longer than the scratch buffer is truncated
+/// with the same marker `emit` uses, never spilled raw.
+pub fn printSanitized(comptime fmt: []const u8, args: anytype) void {
+    emit_mutex.lock();
+    defer emit_mutex.unlock();
+
+    var overflowed = false;
+    const body = blk: {
+        var w: std.Io.Writer = .fixed(&sanitized_scratch);
+        w.print(fmt, args) catch {
+            overflowed = true;
+            break :blk w.buffered();
+        };
+        break :blk w.buffered();
+    };
+
+    const redacted = neutralizeControlChars(redactHome(@constCast(body)), &clean_buf);
+    if (!overflowed) {
+        std.debug.print("{s}", .{redacted});
+        return;
+    }
+    @memcpy(marked_buf[0..redacted.len], redacted);
+    @memcpy(marked_buf[redacted.len..][0..truncated_marker.len], truncated_marker);
+    std.debug.print("{s}", .{marked_buf[0 .. redacted.len + truncated_marker.len]});
+}
+
+test "printSanitized neutralization primitives escape controls and interior newlines" {
+    var buf: [128]u8 = undefined;
+    const src = "x\x1b]52;c;e\x07\n";
+    @memcpy(buf[0..src.len], src);
+    const clean = neutralizeControlChars(buf[0..src.len], &clean_buf);
+    try std.testing.expect(std.mem.indexOfScalar(u8, clean, 0x1b) == null);
+    try std.testing.expect(std.mem.indexOfScalar(u8, clean, '\n') == null);
+    try std.testing.expect(std.mem.indexOf(u8, clean, "\\x1b") != null);
+    try std.testing.expect(std.mem.indexOf(u8, clean, "\\x0a") != null);
+}
+
 /// The `[seconds.millis t<thread>] ` prefix every record carries. Factored
 /// out so the shape (elapsed time plus emitting thread) is pinned by a test
 /// instead of drifting between emit sites.
