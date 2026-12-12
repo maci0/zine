@@ -1,8 +1,7 @@
 //! Shared PE loading and execution pipeline.
 //!
-//! Contains the common logic used by both native (main.zig) and WASM
-//! (wasm_main.zig) entry points: DLL stub registration, search path setup,
-//! import resolution, and JIT.
+//! Used by both native (main.zig) and WASM (wasm_main.zig) entry points:
+//! DLL stub registration, search path setup, import resolution, and JIT.
 
 const std = @import("std");
 const builtin = @import("builtin");

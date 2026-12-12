@@ -48,8 +48,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(advapi32, "OpenThreadToken", security.stub_OpenThreadToken);
     try environment.addBuiltinExportComptime(advapi32, "RegQueryValueW", registry.stub_RegQueryValueW);
 
-    // --- Remaining ADVAPI32 stubs for 100% win2k coverage ---
-    // Faithful implementations
     try environment.addBuiltinExportComptime(advapi32, "QueryServiceStatus", services.QueryServiceStatus);
     try environment.addBuiltinExportComptime(advapi32, "EqualSid", security.EqualSid);
     try environment.addBuiltinExportComptime(advapi32, "OpenServiceA", services.OpenServiceA);
@@ -72,7 +70,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(advapi32, "LookupAccountSidW", kernel32.stub_args7);
     try environment.addBuiltinExportComptime(advapi32, "FreeSid", security.FreeSid);
 
-    // --- Additional ADVAPI32 stubs ---
     try environment.addBuiltinExportComptime(advapi32, "GetUserNameW", services.GetUserNameW);
     try environment.addBuiltinExportComptime(advapi32, "LookupAccountNameW", security.stub_LookupAccountNameW);
     try environment.addBuiltinExportComptime(advapi32, "LookupAccountSidA", security.stub_LookupAccountSidA);

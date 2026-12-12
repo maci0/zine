@@ -172,7 +172,6 @@ pub const IMAGE_NT_HEADERS32 = extern struct {
     Signature: u32,
     /// COFF File Header.
     FileHeader: IMAGE_FILE_HEADER,
-    /// Optional Header.
     OptionalHeader: IMAGE_OPTIONAL_HEADER32,
 };
 

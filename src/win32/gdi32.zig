@@ -204,7 +204,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetCurrentPositionEx", dc.GetCurrentPositionEx);
     try environment.addBuiltinExportComptime(m, "EnumFontsA", object.EnumFontsA);
 
-    // --- Additional GDI stubs ---
     try environment.addBuiltinExportComptime(m, "StartDocA", stub.stub_args(2));
     try environment.addBuiltinExportComptime(m, "SelectClipRgn", stub.stub_args(2));
     try environment.addBuiltinExportComptime(m, "PtInRegion", stub.stub_args(3));

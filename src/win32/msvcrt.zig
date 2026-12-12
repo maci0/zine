@@ -378,7 +378,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "__p___wargv", misc.stub_ignore_ptr);
     try environment.addBuiltinExportComptime(m, "__p__wpgmptr", misc.stub_ignore_ptr);
 
-    // --- Remaining MSVCRT stubs for 100% win2k coverage ---
     try environment.addBuiltinExportComptime(m, "??1type_info@@UAE@XZ", misc.stub_ignore_i32);
     try environment.addBuiltinExportComptime(m, "_CxxThrowException", CxxThrowException);
     try environment.addBuiltinExportComptime(m, "?terminate@@YAXXZ", terminate);
@@ -406,7 +405,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "wcstod", misc.stub_ignore_i32);
     try environment.addBuiltinExportComptime(m, "wcscoll", string.wcscmp);
 
-    // --- Additional MSVCRT stubs ---
     try environment.addBuiltinExportComptime(m, "abs", misc.abs);
     try environment.addBuiltinExportComptime(m, "labs", misc.labs);
     try environment.addBuiltinExportComptime(m, "llabs", misc.llabs);

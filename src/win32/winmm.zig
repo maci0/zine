@@ -20,7 +20,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "timeSetEvent", stubs.timeSetEvent);
     try environment.addBuiltinExportComptime(m, "timeKillEvent", stubs.timeKillEvent);
 
-    // --- Remaining WINMM stubs for 100% win2k coverage ---
     const kernel32 = @import("kernel32.zig");
     try environment.addBuiltinExportComptime(m, "PlaySoundW", stubs.stub_PlaySoundA);
     try environment.addBuiltinExportComptime(m, "auxGetDevCapsW", kernel32.stub_args3);

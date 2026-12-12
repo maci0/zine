@@ -1,9 +1,8 @@
 //! x86 to WebAssembly JIT compiler.
 //!
 //! This module provides the `JitCompiler` struct, which translates x86 machine
-//! code basic blocks into standalone WebAssembly modules. It leverages
-//! `emitter.zig` for WASM generation and `translate.zig` for x86 instruction
-//! mapping.
+//! code basic blocks into standalone WebAssembly modules, via
+//! `emitter.zig` (WASM generation) and `translate.zig` (instruction mapping).
 
 const std = @import("std");
 const wasm = @import("wasm.zig");

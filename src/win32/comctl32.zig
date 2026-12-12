@@ -30,7 +30,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreateStatusWindowA", stubs.CreateStatusWindowA);
     try environment.addBuiltinExportComptime(m, "CreateStatusWindowW", stubs.CreateStatusWindowA);
 
-    // --- Remaining COMCTL32 stubs for 100% win2k coverage ---
     const kernel32 = @import("kernel32.zig");
     try environment.addBuiltinExportComptime(m, ord.CreateStatusWindowA, stubs.CreateStatusWindowA);
     try environment.addBuiltinExportComptime(m, "CreateToolbarEx", kernel32.stub_args10);
@@ -38,7 +37,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ImageList_SetIconSize", kernel32.stub_args3);
     try environment.addBuiltinExportComptime(m, "ImageList_Remove", kernel32.stub_args2);
 
-    // --- Additional COMCTL32 stubs ---
     try environment.addBuiltinExportComptime(m, ord.CreateMappedBitmap, kernel32.stub_args4);
     try environment.addBuiltinExportComptime(m, "ImageList_AddMasked", kernel32.stub_args3);
 
@@ -52,7 +50,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ImageList_EndDrag", kernel32.stub_args0);
     try environment.addBuiltinExportComptime(m, "ImageList_BeginDrag", kernel32.stub_args4);
 
-    // --- Additional ImageList stubs ---
     try environment.addBuiltinExportComptime(m, "ImageList_GetImageInfo", kernel32.stub_args3);
     try environment.addBuiltinExportComptime(m, "ImageList_GetIconSize", stubs.ImageList_GetIconSize);
     try environment.addBuiltinExportComptime(m, "ImageList_GetIcon", kernel32.stub_args3);

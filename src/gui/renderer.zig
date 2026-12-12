@@ -1,8 +1,7 @@
 //! Unified GUI rendering and input abstraction layer.
 //!
-//! This module provides a common interface for different rendering backends
-//! (Web UI via WebSocket or native FLTK) and manages the shared framebuffer,
-//! input state, and UI component synchronization.
+//! Backends: Web UI via WebSocket or native FLTK. Manages the shared
+//! framebuffer, input state, and UI component synchronization.
 
 const std = @import("std");
 const runtime = @import("../runtime.zig");
@@ -116,13 +115,13 @@ pub var last_mouse_x: i32 = 0;
 /// Last recorded Y coordinate of the mouse.
 pub var last_mouse_y: i32 = 0;
 /// State of mouse buttons (0=left, 1=right, 2=middle, 3=x1).
-pub var mouse_buttons: [4]u8 = @as([4]u8, @splat(0)); // 0=left, 1=right, 2=middle, 3=x1
+pub var mouse_buttons: [4]u8 = @as([4]u8, @splat(0));
 /// Accumulated mouse X delta (for DirectInput).
-pub var mouse_dx: i32 = 0; // Accumulated X delta for DirectInput
+pub var mouse_dx: i32 = 0;
 /// Accumulated mouse Y delta (for DirectInput).
-pub var mouse_dy: i32 = 0; // Accumulated Y delta for DirectInput
+pub var mouse_dy: i32 = 0;
 /// Accumulated mouse Z (wheel) delta (for DirectInput).
-pub var mouse_dz: i32 = 0; // Accumulated Z (wheel) delta for DirectInput
+pub var mouse_dz: i32 = 0;
 
 // --- Cached state for reconnecting clients (web_ui internal) ---
 

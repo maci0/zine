@@ -20,7 +20,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "Shell_NotifyIconA", stubs.stub_Shell_NotifyIconA);
     try environment.addBuiltinExportComptime(m, "ShellAboutW", stubs.ShellAboutW);
 
-    // --- Remaining SHELL32 stubs for 100% win2k coverage ---
     const kernel32 = @import("kernel32.zig");
     try environment.addBuiltinExportComptime(m, "SHAppBarMessage", kernel32.stub_args2);
     try environment.addBuiltinExportComptime(m, ord.SHGetSpecialFolderPathA, kernel32.stub_args2);
@@ -41,7 +40,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "FindExecutableA", kernel32.stub_args3);
     try environment.addBuiltinExportComptime(m, "FindExecutableW", kernel32.stub_args3);
 
-    // --- Additional SHELL32 stubs ---
     try environment.addBuiltinExportComptime(m, "SHAddToRecentDocs", kernel32.stub_args2);
     try environment.addBuiltinExportComptime(m, "SHBrowseForFolderW", kernel32.stub_args1);
     try environment.addBuiltinExportComptime(m, "SHCreateDirectoryExW", @import("kernel32/path.zig").SHCreateDirectoryExW);

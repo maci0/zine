@@ -324,7 +324,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "IsMenu", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "GetClassNameW", class.GetClassNameW);
 
-    // --- Remaining USER32 stubs for 100% win2k coverage ---
     try environment.addBuiltinExportComptime(m, "CharToOemBuffA", stub_CharToOemBuffA);
     try environment.addBuiltinExportComptime(m, "CallWindowProcW", stub_CallWindowProcW);
     try environment.addBuiltinExportComptime(m, "GetMonitorInfoW", stub_GetMonitorInfoW);
@@ -450,7 +449,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "EnumThreadWindows", stub_ret0_3);
     try environment.addBuiltinExportComptime(m, "CreateIcon", stub_ret0_7);
 
-    // --- Additional USER32 stubs ---
     try environment.addBuiltinExportComptime(m, "wvsprintfA", format.wvsprintfA);
     try environment.addBuiltinExportComptime(m, "mouse_event", stub_ret0_5);
     try environment.addBuiltinExportComptime(m, "keybd_event", stub_ret0_4);

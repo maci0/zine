@@ -16,7 +16,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ImmSetCompositionFontA", stub_ImmSetCompositionFontA);
     try environment.addBuiltinExportComptime(m, "ImmGetVirtualKey", stub_ImmGetVirtualKey);
 
-    // --- Remaining IMM32 stubs for 100% win2k coverage ---
     const kernel32 = @import("kernel32.zig");
     try environment.addBuiltinExportComptime(m, "ImmNotifyIME", kernel32.stub_args4);
     try environment.addBuiltinExportComptime(m, "ImmGetCompositionWindow", kernel32.stub_args2);
