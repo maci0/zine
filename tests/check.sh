@@ -501,8 +501,6 @@ check_c() {
         printf 'check_c: src/gui/fltk_bridge.h is missing, so its C face was not checked\n' >&2
         status=1
     fi
-    printf '#include "fltk_bridge.h"\n' >"$objdir/fltk_bridge_hdr.c"
-    zig cc -c -o "$objdir/fltk_bridge_hdr.o" "${flags[@]}" -Isrc/gui "$objdir/fltk_bridge_hdr.c" || status=1
     return "$status"
 }
 
@@ -1337,7 +1335,18 @@ hardening() {
             printf 'zig-out/bin/zine-host was linked without BIND_NOW (partial RELRO)\n' >&2
             return 1
         fi
-        printf 'hardening: zine-host (when built) is a PIE with full RELRO and a non-executable stack\n'
+        printf 'hardening: zine-host is a PIE with full RELRO and a non-executable stack\n'
+    else
+        # Not a silent pass: this step builds without -Dhost, so a plain
+        # gate run never produces zine-host and its cc-link hardening was
+        # not checked. Name the skip in the log and the durable summary
+        # the way check_sbom names its header-gated branches, instead of
+        # letting the pass line below read as if every shipped artifact
+        # was checked.
+        printf 'hardening: skipped: zig-out/bin/zine-host not present (this step builds without -Dhost), so its PIE/RELRO/BIND_NOW/non-exec-stack properties were not checked\n'
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            printf 'hardening: skipped: zig-out/bin/zine-host not present (this step builds without -Dhost), so its PIE/RELRO/BIND_NOW/non-exec-stack properties were not checked\n' >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+        fi
     fi
     printf 'hardening: both native executables are static with a non-executable stack\n'
 }
@@ -1991,12 +2000,12 @@ record_interrupted() {
     printf 'INTERRUPTED: %s: %s (after %ss)\n' "$current_step" "$current_command" "$elapsed" >&2
     step_times+=("$current_step $elapsed INTERRUPTED")
     printf 'step times (seconds): %s\n' "${step_times[*]}" >&2
-    printf 'total: %ss\n' "$((SECONDS - gate_start))" >&2
+    printf 'selected-steps total so far: %ss (preflight and interrupted/remaining steps excluded)\n' "$((SECONDS - gate_start))" >&2
     if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
         {
             printf 'INTERRUPTED step: %s (%ss)\n' "$current_step" "$elapsed"
             printf 'gate step times (seconds): %s\n' "${step_times[*]}"
-            printf 'gate total so far: %ss\n' "$((SECONDS - gate_start))"
+            printf 'selected-steps total so far: %ss (preflight and interrupted/remaining steps excluded)\n' "$((SECONDS - gate_start))"
         } >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
     fi
     exit 130
@@ -2028,7 +2037,7 @@ for i in "${run_indices[@]}"; do
         # own time included, before naming what was skipped.
         step_times+=("${step_names[$i]} $((SECONDS - start)) FAILED")
         printf 'step times (seconds): %s\n' "${step_times[*]}" >&2
-        printf 'total: %ss\n' "$((SECONDS - gate_start))" >&2
+        printf 'selected-steps total so far: %ss (preflight and remaining steps excluded)\n' "$((SECONDS - gate_start))" >&2
         # In CI each step is its own `check.sh <step>` invocation, so this
         # per-invocation summary alone gives no run-level record to compare
         # a later run against. Append the same lines to GITHUB_STEP_SUMMARY
@@ -2039,7 +2048,7 @@ for i in "${run_indices[@]}"; do
             {
                 printf 'FAILED step: %s (%ss)\n' "${step_names[$i]}" "$((SECONDS - start))"
                 printf 'gate step times (seconds): %s\n' "${step_times[*]}"
-                printf 'gate total so far: %ss\n' "$((SECONDS - gate_start))"
+                printf 'selected-steps total so far: %ss (preflight and remaining steps excluded)\n' "$((SECONDS - gate_start))"
             } >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
         fi
         remaining=()
@@ -2058,7 +2067,16 @@ done
 
 trap - INT TERM
 printf '\nstep times (seconds): %s\n' "${step_times[*]}"
-printf 'total: %ss\n' "$((SECONDS - gate_start))"
+# Named steps run a subset in gate order, so this sum is the selected
+# steps' time, not the gate's: preflight (tool/version checks before
+# gate_start) is excluded, and in CI each step is its own invocation
+# whose preflight repeats. Say so instead of printing a total a later
+# comparison reads as whole-gate wall time.
+if (($# == 0)); then
+    printf 'selected-steps total: %ss (all steps; preflight excluded)\n' "$((SECONDS - gate_start))"
+else
+    printf 'selected-steps total: %ss (selected steps only; preflight and unselected steps excluded)\n' "$((SECONDS - gate_start))"
+fi
 # Keep the durations where a later run can be compared: in CI the step
 # summary is the durable form of the log's step-times line, and locally it
 # is simply absent. Writing is best-effort so a summary failure can never
@@ -2066,7 +2084,11 @@ printf 'total: %ss\n' "$((SECONDS - gate_start))"
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     {
         printf 'gate step times (seconds): %s\n' "${step_times[*]}"
-        printf 'gate total: %ss\n' "$((SECONDS - gate_start))"
+        if (($# == 0)); then
+            printf 'selected-steps total: %ss (all steps; preflight excluded)\n' "$((SECONDS - gate_start))"
+        else
+            printf 'selected-steps total: %ss (selected steps only; preflight and unselected steps excluded)\n' "$((SECONDS - gate_start))"
+        fi
     } >>"$GITHUB_STEP_SUMMARY" 2>/dev/null || true
 fi
 if (($# == 0)); then

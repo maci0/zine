@@ -83,14 +83,33 @@ jobs:
       # another's checkout and let Zig's content hash reuse them there.
       # tests/requirements.txt is embedded by build.zig (the SBOM re-checks
       # its pins on every configure), so it decides what the cache holds too.
+      # The embedded web assets are read by build.zig at configure (the
+      # asset list names them), so their bytes decide what the cache holds
+      # too: an edit to one without the list changing must also miss this
+      # key, or the restored entry is reused for bytes it was not built
+      # from. Their paths come from the list itself, so a renamed or added
+      # asset moves the key with it instead of needing a second edit here.
       - id: cache-key
         shell: bash
         run: |
           set -euo pipefail
+          # The paths the asset list names, in list order: an asset the
+          # list names but the tree lacks fails this step by name
+          # (cat below reports it) instead of hashing a shorter list
+          # under a key that still claims a full restore.
+          asset_paths=$(sed -n 's/.*\.path = "\([^"]*\)".*/\1/p' src/gui/web_asset_paths.zig)
+          if [[ -z "$asset_paths" ]]; then
+            echo "cannot read any asset path from src/gui/web_asset_paths.zig" >&2
+            exit 1
+          fi
+          asset_files=()
+          while IFS= read -r asset; do
+            asset_files+=("src/gui/$asset")
+          done <<< "$asset_paths"
           if command -v sha256sum >/dev/null 2>&1; then
-            digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig tests/requirements.txt | sha256sum | awk '{print $1}')
+            digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig tests/requirements.txt "${asset_files[@]}" | sha256sum | awk '{print $1}')
           else
-            digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig tests/requirements.txt | shasum -a 256 | awk '{print $1}')
+            digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig tests/requirements.txt "${asset_files[@]}" | shasum -a 256 | awk '{print $1}')
           fi
           echo "key=zig-${RUNNER_OS}-${ImageOS:-unknown}-$digest" >> "$GITHUB_OUTPUT"
       - id: zig-cache
