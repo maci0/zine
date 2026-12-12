@@ -293,7 +293,10 @@ pub fn wideToUtf8Copy(ptr: usize, buf: []u8) []const u8 {
     wide_conv_mutex.lock();
     defer wide_conv_mutex.unlock();
     const converted = text_utils.wideToUtf8(trace.c_span_w(ptr), &wide_conv_buf);
-    const n = @min(converted.len, buf.len);
+    // Cut on a code point boundary, as wideToUtf8's own buffer does: a
+    // byte cut left half an emoji (or half an accented letter) in the
+    // caller's class/title buffer.
+    const n = text_utils.truncateUtf8(converted, buf.len).len;
     @memcpy(buf[0..n], converted[0..n]);
     return buf[0..n];
 }
@@ -1900,4 +1903,13 @@ test "GetWindowTextW copies UTF-16 units and its length agrees" {
     try testing.expectEqual(@as(i32, 0), GetWindowTextW(0x779B, @intFromPtr(&empty_buf), @intCast(empty_buf.len)));
     try testing.expectEqual(@as(u16, 0), empty_buf[0]);
     try testing.expectEqual(@as(i32, 0), GetWindowTextLengthW(0x779B));
+}
+
+test "wideToUtf8Copy cuts on a code point boundary" {
+    // "ab" + U+1F600 (F0 9F 98 80) + "cd" as UTF-16; a 4-byte buffer
+    // byte-cut would keep half the emoji (F0 9F).
+    var src = [_:0]u16{ 'a', 'b', 0xD83D, 0xDE00, 'c', 'd' };
+    var buf: [4]u8 = @splat(0xFF);
+    const got = wideToUtf8Copy(@intFromPtr(&src), &buf);
+    try testing.expectEqualStrings("ab", got);
 }

@@ -877,7 +877,10 @@ pub fn GetModuleFileNameA(hModule: usize, lpFilename: usize, nSize: u32) callcon
                 const exe_path = std.mem.span(msvcrt.global_argv[0].?);
                 const host_buf_addr = trace.addr(lpFilename);
                 const buf = @as([*]u8, @ptrFromInt(host_buf_addr));
-                const copy_len = @min(exe_path.len, nSize - 1);
+                // exe_path is host UTF-8: cut on a code point boundary, or
+                // nSize-1 landing inside a multi-byte sequence (caf\xC3\xA9
+                // at nSize=8) hands the guest a lone lead byte.
+                const copy_len = text_utils.truncateUtf8(exe_path, @as(usize, nSize) - 1).len;
                 const buf_slice = buf[0..copy_len];
                 @memcpy(buf_slice, exe_path[0..copy_len]);
                 buf[copy_len] = 0;
@@ -2128,7 +2131,9 @@ pub fn GetModuleFileNameW(hModule: usize, lpFilename: usize, nSize: u32) callcon
         // '/' is ASCII, so a byte-wise replace over valid UTF-8 is safe.
         var scratch: [1024]u8 = undefined;
         const path = blk: {
-            const n = @min(exe_path.len, scratch.len);
+            // Cut on a code point boundary: a split tail would convert to
+            // U+FFFD pairs in utf8ToWide instead of ending the path cleanly.
+            const n = text_utils.truncateUtf8(exe_path, scratch.len).len;
             @memcpy(scratch[0..n], exe_path[0..n]);
             std.mem.replaceScalar(u8, scratch[0..n], '/', '\\');
             break :blk scratch[0..n];
@@ -3566,6 +3571,36 @@ test "GetEnvironmentStringsW widens host UTF-8, not bytes" {
     // One unit per byte would give U+00C3 U+00A9 and four broken units
     // for the astral character; UTF-8 widening gives the characters.
     try std.testing.expectEqualSlices(u16, &.{ 'C', 'A', 'F', 0xE9, '=', 0xD83D, 0xDE00, 0, 0 }, buf[0..9]);
+}
+
+test "GetModuleFileNameA/W cut a UTF-8 host path on a code point boundary" {
+    const msvcrt = @import("../msvcrt/state.zig");
+    const saved_argc = msvcrt.global_argc;
+    const saved_argv = msvcrt.global_argv;
+    const saved_env = state.global_env;
+    defer {
+        msvcrt.global_argc = saved_argc;
+        msvcrt.global_argv = saved_argv;
+        state.global_env = saved_env;
+    }
+    // Host UTF-8 path: e-acute is C3 A9 at bytes 6..8. A buffer of 8
+    // (nSize 8, room 7) byte-cut would hand the guest the lone lead byte
+    // C3; the boundary cut ends after "caf".
+    var argv: [1]?[*:0]u8 = .{@constCast("C:\\caf\u{00E9}.exe")};
+    msvcrt.global_argv = &argv;
+    msvcrt.global_argc = 1;
+    var environment = env.Environment.init(std.heap.page_allocator);
+    defer environment.deinit();
+    state.global_env = &environment;
+
+    var buf: [16]u8 = @splat(0xFF);
+    try std.testing.expectEqual(@as(u32, 6), GetModuleFileNameA(0, @intFromPtr(&buf), 8));
+    try std.testing.expectEqualStrings("C:\\caf", buf[0..6]);
+    try std.testing.expectEqual(@as(u8, 0), buf[6]);
+
+    var wbuf: [16]u16 = @splat(0xFFFF);
+    try std.testing.expectEqual(@as(u32, 7), GetModuleFileNameW(0, @intFromPtr(&wbuf), 8));
+    try std.testing.expectEqualSlices(u16, &.{ 'C', ':', '\\', 'c', 'a', 'f', 0xE9, 0 }, wbuf[0..8]);
 }
 
 test "environment override table is bounded" {

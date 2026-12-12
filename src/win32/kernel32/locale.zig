@@ -660,6 +660,10 @@ pub fn LCMapStringW(Locale: u32, dwMapFlags: u32, lpSrcStr: usize, cchSrc: i32, 
             i += 2;
             continue;
         }
+        // A high surrogate at the copy boundary has its low half past
+        // cchDest (or past a counted source): emitting it alone hands the
+        // guest an unpaired surrogate, so stop before it, as lstrcpynW does.
+        if (ch >= 0xD800 and ch < 0xDC00 and i + 1 >= copy_len) break;
         if ((dwMapFlags & LCMAP_UPPERCASE) != 0) {
             dst[written] = unicase.toUpperForLocale(ch, Locale);
         } else if ((dwMapFlags & LCMAP_LOWERCASE) != 0) {
@@ -870,17 +874,50 @@ pub fn LCMapStringEx(lpLocaleName: usize, dwMapFlags: u32, lpSrcStr: usize, cchS
     const src = @as([*]const u16, @ptrFromInt(trace.addr(lpSrcStr)));
     const dst = @as([*]u16, @ptrFromInt(trace.addr(lpDestStr)));
     const copy_len = @min(counted.src_len, @as(usize, @intCast(cchDest)));
-    for (0..copy_len) |i| {
+    // Map whole code points, as LCMapStringW does: a per-unit loop left
+    // astral letters unfolded (upper(D801) is not a letter) and emitted a
+    // lone high surrogate when cchDest cut a pair in half. Astral letters
+    // have no Turkish case partner, so the locale fold below stays BMP-only.
+    var written: usize = 0;
+    var i: usize = 0;
+    while (i < copy_len) {
         const ch = src[i];
-        if ((dwMapFlags & LCMAP_UPPERCASE) != 0) {
-            dst[i] = unicase.toUpperForLocale(ch, lcid);
-        } else if ((dwMapFlags & LCMAP_LOWERCASE) != 0) {
-            dst[i] = unicase.toLowerForLocale(ch, lcid);
-        } else {
-            dst[i] = ch;
+        if (ch >= 0xD800 and ch < 0xDC00 and i + 1 < copy_len and src[i + 1] >= 0xDC00 and src[i + 1] < 0xE000) {
+            if (written + 2 > copy_len) break;
+            const cp: u21 = 0x10000 + ((@as(u21, ch) - 0xD800) << 10) + (@as(u21, src[i + 1]) - 0xDC00);
+            var mapped = cp;
+            if ((dwMapFlags & LCMAP_UPPERCASE) != 0) {
+                mapped = text_utils.upperCodepoint(cp);
+            } else if ((dwMapFlags & LCMAP_LOWERCASE) != 0) {
+                mapped = text_utils.lowerCodepoint(cp);
+            }
+            if (mapped >= 0x10000) {
+                const v = mapped - 0x10000;
+                dst[written] = @intCast(0xD800 + (v >> 10));
+                dst[written + 1] = @intCast(0xDC00 + (v & 0x3FF));
+                written += 2;
+            } else {
+                dst[written] = @intCast(mapped);
+                written += 1;
+            }
+            i += 2;
+            continue;
         }
+        // A high surrogate at the copy boundary has its low half past
+        // cchDest (or past a counted source): emitting it alone hands the
+        // guest an unpaired surrogate, so stop before it, as lstrcpynW does.
+        if (ch >= 0xD800 and ch < 0xDC00 and i + 1 >= copy_len) break;
+        if ((dwMapFlags & LCMAP_UPPERCASE) != 0) {
+            dst[written] = unicase.toUpperForLocale(ch, lcid);
+        } else if ((dwMapFlags & LCMAP_LOWERCASE) != 0) {
+            dst[written] = unicase.toLowerForLocale(ch, lcid);
+        } else {
+            dst[written] = ch;
+        }
+        written += 1;
+        i += 1;
     }
-    return @intCast(counted.report(copy_len));
+    return @intCast(counted.report(written));
 }
 
 /// The emulated en-US locale string for `LCType`, or null when the code is
@@ -1573,6 +1610,27 @@ test "LCMapStringEx maps case and reports Win32 lengths" {
     // A counted source reports the terminator, a NUL-terminated one does not.
     try testing.expectEqual(@as(i32, 6), LCMapStringEx(0, 0, src_va, 6, 0, 0, 0, 0, 0));
     try testing.expectEqual(@as(i32, 5), LCMapStringEx(0, 0, src_va, -1, 0, 0, 0, 0, 0));
+}
+
+test "LCMapStringEx and LCMapStringW fold astral letters as code points" {
+    // Deseret capital U+10400 (D801 DC00) lowers to U+10428 (D801 DC28);
+    // a per-unit loop left it unfolded. A destination of one unit must
+    // not receive the lone high half either.
+    var src = [_:0]u16{ 0xD801, 0xDC00, 'a' };
+    const src_va = @intFromPtr(&src);
+    var dst: [8]u16 = @splat(0xFFFF);
+
+    try testing.expectEqual(@as(i32, 3), LCMapStringEx(0, LCMAP_LOWERCASE, src_va, -1, @intFromPtr(&dst), dst.len, 0, 0, 0));
+    try testing.expectEqualSlices(u16, &.{ 0xD801, 0xDC28, 'a', 0 }, dst[0..4]);
+
+    try testing.expectEqual(@as(i32, 3), LCMapStringW(default_lcid, LCMAP_LOWERCASE, src_va, -1, @intFromPtr(&dst), dst.len));
+    try testing.expectEqualSlices(u16, &.{ 0xD801, 0xDC28, 'a', 0 }, dst[0..4]);
+
+    var one: [1]u16 = .{0xFFFF};
+    try testing.expectEqual(@as(i32, 0), LCMapStringEx(0, LCMAP_LOWERCASE, src_va, -1, @intFromPtr(&one), 1, 0, 0, 0));
+    try testing.expectEqual(@as(u16, 0xFFFF), one[0]);
+    try testing.expectEqual(@as(i32, 0), LCMapStringW(default_lcid, LCMAP_LOWERCASE, src_va, -1, @intFromPtr(&one), 1));
+    try testing.expectEqual(@as(u16, 0xFFFF), one[0]);
 }
 
 const LANG_TR: u32 = 0x041F;
