@@ -15,7 +15,13 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     _ = wMsgFilterMin;
     _ = wMsgFilterMax;
 
-    // Scope the mutex to just the message queue checks
+    // Scope the mutex to just the message queue checks. The WM_PAINT branch
+    // below collects its dispatch targets under the lock and runs them after
+    // releasing it (see paint_infos): a child WndProc runs guest code that
+    // may PostMessage/PeekMessage, and the spinlock is not reentrant, so
+    // dispatching under it self-deadlocked the pumping thread.
+    var paint_infos: ?@TypeOf(user32.snapshotAllWindowInfo()) = null;
+    var paint_proc: usize = 0;
     {
         user32.pending_command_mutex.lock();
         defer user32.pending_command_mutex.unlock();
@@ -97,20 +103,13 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
                 if (trace.enable_tracing) trace.print("USER32: PeekMessageA -> Dispatching WM_PAINT to all windows\n", .{});
                 user32.setNeedsPaint(false);
 
-                // Dispatch WM_PAINT to child windows (they inherit the class WndProc)
+                // Collect the child-paint targets now, dispatch after the
+                // lock drops below: callWndProcSafe runs guest code whose
+                // PostMessage/PeekMessage would re-take this non-reentrant
+                // spinlock and spin forever on the same thread.
                 if (user32.getGlobalWndproc()) |wndproc| {
-                    const proc = @intFromPtr(wndproc);
-                    const paint_infos = user32.snapshotAllWindowInfo();
-                    for (paint_infos.entries[0..paint_infos.count]) |*info| {
-                        if (info.hwnd != 0 and info.hwnd != user32.getGlobalHwnd()) {
-                            // Use per-window WndProc if set, else class WndProc
-                            const wp = if (info.proc != 0) info.proc else proc;
-                            if (trace.enable_tracing) trace.print("USER32: WM_PAINT dispatch child hwnd={x} proc={x}\n", .{ info.hwnd, wp });
-                            var err: u32 = 0;
-                            _ = user32.callWndProcSafe(wp, info.hwnd, w32.WM_PAINT, 0, 0, &err);
-                            if (trace.enable_tracing and err != 0) trace.print("USER32: WM_PAINT dispatch child hwnd={x} FAILED (err={d})\n", .{ info.hwnd, err });
-                        }
-                    }
+                    paint_infos = user32.snapshotAllWindowInfo();
+                    paint_proc = @intFromPtr(wndproc);
                 }
             }
             // Return WM_PAINT for the main form
@@ -127,6 +126,22 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
             return 1;
         }
     } // mutex released here
+
+    // Dispatch the collected child WM_PAINTs with no message-queue lock held,
+    // so a WndProc that posts or peeks re-enters freely (mirrors the modal
+    // dialog loop in dialog.zig, which dispatches outside the lock).
+    if (paint_infos) |*targets| {
+        for (targets.entries[0..targets.count]) |*info| {
+            if (info.hwnd != 0 and info.hwnd != user32.getGlobalHwnd()) {
+                // Use per-window WndProc if set, else class WndProc
+                const wp = if (info.proc != 0) info.proc else paint_proc;
+                if (trace.enable_tracing) trace.print("USER32: WM_PAINT dispatch child hwnd={x} proc={x}\n", .{ info.hwnd, wp });
+                var err: u32 = 0;
+                _ = user32.callWndProcSafe(wp, info.hwnd, w32.WM_PAINT, 0, 0, &err);
+                if (trace.enable_tracing and err != 0) trace.print("USER32: WM_PAINT dispatch child hwnd={x} FAILED (err={d})\n", .{ info.hwnd, err });
+            }
+        }
+    }
 
     // Check for expired SetTimer-based timers — WM_TIMER has lowest priority (after WM_PAINT)
     const input = @import("../user32/input.zig");

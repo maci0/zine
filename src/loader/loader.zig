@@ -462,12 +462,14 @@ fn patchImport(
 /// thunk addresses (on WASM). Imports that resolve to nothing are registered
 /// for diagnostics rather than aborting the load.
 pub fn resolveImports(env: *Environment, mod: *Module) !void {
-    if (mod.imports_resolved) return;
-    // Set before walking the table so a module importing itself (Zig's
-    // kernel32.dll imports KERNEL32.dll) or an import cycle returns here
-    // instead of recursing without end.
-    mod.imports_resolved = true;
-    errdefer mod.imports_resolved = false;
+    if (mod.imports_resolved.load(.acquire)) return;
+    // Claim atomically before walking the table: a module importing itself
+    // (Zig's kernel32.dll imports KERNEL32.dll) or an import cycle returns
+    // here instead of recursing without end, and two guest threads racing
+    // LoadLibrary for one DLL cannot both walk the table — the loser sees
+    // the claim and returns, treating resolution as in-progress/done.
+    if (mod.imports_resolved.cmpxchgStrong(false, true, .acq_rel, .acquire) != null) return;
+    errdefer mod.imports_resolved.store(false, .release);
 
     const opt_header = &mod.parser.getNtHeaders().OptionalHeader;
     const import_dir_entry = opt_header.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_IMPORT];
@@ -495,7 +497,7 @@ pub fn resolveImports(env: *Environment, mod: *Module) !void {
         if (env.registry.loadModule(dll_name)) |loaded_mod| {
             log.info("Loaded dependency: {s}", .{loaded_mod.name});
 
-            if (!loaded_mod.imports_resolved) {
+            if (!loaded_mod.imports_resolved.load(.acquire)) {
                 resolveImports(env, loaded_mod) catch |resolve_err| {
                     log.warn("loader: failed to resolve imports for {s}: {} — its exports will be stubs", .{ dll_name, resolve_err });
                 };
