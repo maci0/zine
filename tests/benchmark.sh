@@ -43,6 +43,14 @@
 # The script refuses such a run before building anything. A per-user
 # config or seed file reaches the guest the same way, so unset the
 # variables rather than labelling their output a measurement.
+# ZINE_TRACE / ZINE_TRACE_INSN / ZINE_PROFILE are refused the same way:
+# set, they reach every guest mode (and a spawned child inherits them),
+# so the guest tests run with API/instruction tracing or profiling
+# instrumentation inside the timed loops -- a different, perturbed
+# workload than the untraced builds the rates claim, and unlike the
+# host modes, which never read them. Presence is enough (config.zig
+# treats any value, including empty, as on), so an exported-but-empty
+# variable refuses too, as the virtual-clock pair does.
 #
 # Every mode the run cannot build is reported SKIPPED, and the numbers printed
 # are the ones the binaries this run produced.
@@ -220,6 +228,12 @@ if [[ -n "${ZINE_VIRTUAL_CLOCK_NS:-}" || -n "${ZINE_CLOCK_STEP_NS:-}" ]]; then
     echo "Error: ZINE_VIRTUAL_CLOCK_NS/ZINE_CLOCK_STEP_NS are set; the guest clock would advance by a fixed step per read, so the rates would be per simulated millisecond, not per wall second. Unset them for a measured run." >&2
     exit 1
 fi
+for bench_trace_var in ZINE_TRACE ZINE_TRACE_INSN ZINE_PROFILE; do
+    if [[ -n "${!bench_trace_var+x}" ]]; then
+        echo "Error: $bench_trace_var is set; it turns on tracing/profiling inside every guest mode's timed loops, so the guest rates would measure an instrumented workload the host modes never run. Unset it for a measured run." >&2
+        exit 1
+    fi
+done
 positive_int DURATION_MS "$DURATION_MS"
 positive_int BATCH "$BATCH"
 positive_int DURATION_MS_SLOW "$DURATION_MS_SLOW"
