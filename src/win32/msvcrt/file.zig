@@ -12,6 +12,28 @@ const FILE = io.MSVCRT_FILE;
 /// raw-syscall layer collapsed to a generic error. EIO is the honest value:
 /// the operation did not land, and the guest must not read errno 0 beside -1.
 const ERRNO_EIO: i32 = 5;
+/// EOVERFLOW: a 64-bit file offset/size that the 32-bit CRT return type
+/// (`long`) cannot name. The wrappers below report -1 here instead of a
+/// truncating `@intCast` (panic in safe builds, wrap to a negative or
+/// small-positive value in ReleaseFast on a >2GiB file).
+const ERRNO_EOVERFLOW: i32 = 75;
+
+/// Narrow a host 64-bit offset/size to the CRT's signed 32-bit return,
+/// failing with -1/EOVERFLOW past INT32_MAX instead of truncating. Takes
+/// i128 so a u64 size past i64 range coerces cleanly instead of trapping
+/// in an intermediate cast.
+fn i32FromI64(v: i128) ?i32 {
+    if (v < std.math.minInt(i32) or v > std.math.maxInt(i32)) return null;
+    return @intCast(v);
+}
+
+/// Low 32 bits of a host size for the 32-bit `struct stat` size field
+/// (offset 20). MSVC's 32-bit stat stores `long` there, so bytes past
+/// 4GiB are unrepresentable; wrap explicitly the way the native struct
+/// does (the old `@intCast` trapped in safe builds past 4GiB).
+fn statSize32(size: u64) u32 {
+    return @truncate(size);
+}
 
 /// Determines if a file has the specified access permissions.
 /// Implementation status: Fully implemented
@@ -234,12 +256,22 @@ pub fn tell(fd: i32) callconv(.c) i32 {
     const file = @import("../host_io.zig").fileFromFd(fd);
     const pos = @import("../../platform.zig").lseek(file.handle, 0, 1);
     if (pos < 0) return -1;
-    return @intCast(pos);
+    return i32FromI64(pos) orelse blk: {
+        @import("state.zig").setErrno(ERRNO_EOVERFLOW);
+        break :blk -1;
+    };
 }
 
 /// Changes the size of a file.
 /// Implementation status: Fully implemented
 pub fn chsize(fd: i32, size: i32) callconv(.c) i32 {
+    // A negative length is unrepresentable: reject it before either
+    // backend sees it (the non-Linux `@intCast(size)` to u64 trapped in
+    // safe builds / wrapped huge in ReleaseFast).
+    if (size < 0) {
+        @import("state.zig").setErrno(22); // EINVAL
+        return -1;
+    }
     const file = @import("../host_io.zig").fileFromFd(fd);
     if (comptime @import("builtin").target.os.tag == .linux) {
         // Raw ftruncate: std.Io.File.setLength touches TLS (see _close).
@@ -267,11 +299,17 @@ pub fn filelength(fd: i32) callconv(.c) i32 {
         const posix_fs = @import("../posix_fs.zig");
         const st = posix_fs.fstatFdLinux(file.handle) orelse return -1;
         if (trace.enable_tracing) trace.print("MSVCRT: _filelength(fd={d}) -> {d}\n", .{ fd, st.size });
-        return @intCast(st.size);
+        return i32FromI64(@intCast(st.size)) orelse blk: {
+            @import("state.zig").setErrno(ERRNO_EOVERFLOW);
+            break :blk -1;
+        };
     }
     if (file.length(runtime.io())) |pos| {
         if (trace.enable_tracing) trace.print("MSVCRT: _filelength(fd={d}) -> {d}\n", .{ fd, pos });
-        return @intCast(pos);
+        return i32FromI64(@intCast(pos)) orelse blk: {
+            @import("state.zig").setErrno(ERRNO_EOVERFLOW);
+            break :blk -1;
+        };
     } else |_| {
         if (trace.enable_tracing) trace.print("MSVCRT: _filelength(fd={d}) -> failed\n", .{fd});
         return -1;
@@ -289,7 +327,7 @@ pub fn stat(path_str: [*:0]const u8, stat_out: [*]u8) callconv(.c) i32 {
         @memset(out_buf[0..36], 0);
         out_buf[4] = 0x00;
         out_buf[5] = if (stat_buf.kind == .directory) 0x40 else 0x80; // _S_IFDIR or _S_IFREG
-        const size = @as(u32, @intCast(stat_buf.size));
+        const size = statSize32(stat_buf.size);
         out_buf[20] = @intCast(size & 0xFF);
         out_buf[21] = @intCast((size >> 8) & 0xFF);
         out_buf[22] = @intCast((size >> 16) & 0xFF);
@@ -315,7 +353,7 @@ pub fn fstat(fd: i32, stat_out: [*]u8) callconv(.c) i32 {
             @memset(stat_buf[0..36], 0);
             stat_buf[4] = 0x00;
             stat_buf[5] = 0x80; // _S_IFREG
-            const size = @as(u32, @intCast(st_.size));
+            const size = statSize32(st_.size);
             stat_buf[20] = @intCast(size & 0xFF);
             stat_buf[21] = @intCast((size >> 8) & 0xFF);
             stat_buf[22] = @intCast((size >> 16) & 0xFF);
@@ -503,6 +541,21 @@ test "_sopen _O_CREAT|_O_EXCL refuses a rerun and preserves the first file" {
     const got = try tmp.dir.readFileAlloc(runtime.io(), "guard.bin", std.testing.allocator, .limited(1024));
     defer std.testing.allocator.free(got);
     try std.testing.expectEqualStrings("first", got);
+}
+
+test "32-bit file offsets fail past INT32_MAX instead of truncating" {
+    const testing = std.testing;
+    // A >2GiB file/offset: the old `@intCast(pos)` trapped in safe builds
+    // and wrapped negative in ReleaseFast; the helper must refuse it.
+    try testing.expectEqual(@as(?i32, std.math.maxInt(i32)), i32FromI64(std.math.maxInt(i32)));
+    try testing.expectEqual(@as(?i32, null), i32FromI64(@as(i64, std.math.maxInt(i32)) + 1));
+    try testing.expectEqual(@as(?i32, null), i32FromI64(std.math.maxInt(i64)));
+    try testing.expectEqual(@as(?i32, null), i32FromI64(std.math.maxInt(u64)));
+    try testing.expectEqual(@as(?i32, 0), i32FromI64(0));
+    // 32-bit stat size wraps explicitly (native struct behaviour), never traps.
+    try testing.expectEqual(@as(u32, 0xFFFF_FFFF), statSize32(0xFFFF_FFFF));
+    try testing.expectEqual(@as(u32, 0), statSize32(0x1_0000_0000));
+    try testing.expectEqual(@as(u32, 1), statSize32(0x1_0000_0001));
 }
 
 test "fileTimeToUnixSeconds keeps pre-1970 stamps negative, not epoch" {
