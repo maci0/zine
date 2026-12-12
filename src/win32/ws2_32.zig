@@ -70,7 +70,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "gethostbyaddr", stubs.gethostbyaddr);
     try environment.addBuiltinExportComptime(m, "gethostname", stubs.gethostname);
 
-    // --- Remaining WS2_32 stubs for 100% win2k coverage ---
     const kernel32 = @import("kernel32.zig");
     try environment.addBuiltinExportComptime(m, "WSARecv", kernel32.stub_args7);
     try environment.addBuiltinExportComptime(m, "WSASend", kernel32.stub_args7);

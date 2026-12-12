@@ -667,7 +667,6 @@ pub fn main(init: std.process.Init) !void {
         stubs_msvcrt.global_env_initialized = true;
     }
 
-    // --- Initialize TEB/PEB ---
     const thread_env = try teb.initTEB();
 
     // On WASM, setupFS is a no-op (interpreter uses cpu.fs_base directly)
@@ -681,7 +680,6 @@ pub fn main(init: std.process.Init) !void {
     thread_env.NtTib.StackBase = thunk_base_addr;
     thread_env.NtTib.StackLimit = preferred_base +% image_size;
 
-    // --- Set up CPU and run interpreter ---
     const ep_rva: u32 = main_module.parser.getNtHeaders().OptionalHeader.AddressOfEntryPoint;
     if (ep_rva == 0) {
         log.fatal("No entry point found in '{s}'.", .{exe_name});

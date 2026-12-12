@@ -17,7 +17,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CoTaskMemFree", stubs.stub_CoTaskMemFree);
     try environment.addBuiltinExportComptime(m, "DoDragDrop", stubs.stub_DoDragDrop);
 
-    // --- Remaining OLE32 stubs for 100% win2k coverage ---
     const kernel32 = @import("kernel32.zig");
     try environment.addBuiltinExportComptime(m, "StringFromCLSID", kernel32.stub_args2);
     try environment.addBuiltinExportComptime(m, "WriteFmtUserTypeStg", kernel32.stub_args3);
@@ -36,7 +35,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CoInitializeSecurity", kernel32.stub_args9);
     try environment.addBuiltinExportComptime(m, "CoSetProxyBlanket", kernel32.stub_args8);
 
-    // --- Additional OLE32 stubs ---
     try environment.addBuiltinExportComptime(m, "CreateStreamOnHGlobal", kernel32.stub_args3);
     try environment.addBuiltinExportComptime(m, "CreateItemMoniker", kernel32.stub_args3);
     try environment.addBuiltinExportComptime(m, "StgCreateDocfile", kernel32.stub_args4);

@@ -163,7 +163,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ConnectNamedPipe", stub_args2); // stub — returns 0
     try environment.addBuiltinExportComptime(m, "WinExec", stub_args2); // stub — returns 0 (ERROR_NOT_ENOUGH_MEMORY)
 
-    // --- Additional Win32 stubs ---
     try environment.addBuiltinExportComptime(m, "WriteProcessMemory", stub_args5);
     try environment.addBuiltinExportComptime(m, "WritePrivateProfileSectionA", kernel32_profile.stub_WritePrivateProfileSectionA);
     try environment.addBuiltinExportComptime(m, "WaitForMultipleObjectsEx", stub_args5);
@@ -380,7 +379,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetFullPathNameW", kernel32_path.GetFullPathNameW);
     try environment.addBuiltinExportComptime(m, "GetSystemDirectoryW", kernel32_file.GetSystemDirectoryW);
 
-    // --- Remaining KERNEL32 stubs for 100% win2k coverage ---
     try environment.addBuiltinExportComptime(m, "GlobalCompact", stub_args1);
     try environment.addBuiltinExportComptime(m, "FlushConsoleInputBuffer", kernel32_console.stub_ret_true_1);
     try environment.addBuiltinExportComptime(m, "FillConsoleOutputCharacterW", stub_args5);
