@@ -25,9 +25,7 @@ pub fn build(allocator: std.mem.Allocator) ![]const u8 {
         error.FileNotFound => null,
         else => return err,
     };
-    if (dir_opt) |*dir| {
-        defer dir.close(runtime.io());
-    }
+    defer if (dir_opt) |*dir| dir.close(runtime.io());
 
     // readdir order is host filesystem order, not run order: buffering the
     // entries and sorting by name makes the listing replay byte-for-byte.
