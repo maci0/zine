@@ -248,7 +248,13 @@ pub var edit_text_mutex: runtime.Mutex = .{};
 pub fn copyEditText(allocator: std.mem.Allocator) []const u8 {
     edit_text_mutex.lock();
     defer edit_text_mutex.unlock();
-    return allocator.dupe(u8, edit_text_data) catch &[_]u8{};
+    return allocator.dupe(u8, edit_text_data) catch |err| {
+        // Empty is the guest-visible result of GetWindowText on an
+        // allocation failure; without this the empty read looks like an
+        // EDIT control that holds no text at all.
+        log.err("renderer: copyEditText could not copy {d} bytes of edit text: {t}; reporting empty text", .{ edit_text_data.len, err });
+        return &[_]u8{};
+    };
 }
 
 /// Returns the length of the current edit text data. Takes
@@ -311,7 +317,10 @@ fn setEditTextFromSliceLocked(text: []const u8) void {
     if (needed > edit_text_data_cap) {
         // Grow buffer
         const new_cap = @max(needed, edit_text_data_cap * 2);
-        const new_buf = g_allocator.alloc(u8, new_cap) catch return;
+        const new_buf = g_allocator.alloc(u8, new_cap) catch |err| {
+            log.err("renderer: setEditText could not grow the edit buffer to {d} bytes: {t}; update dropped", .{ new_cap, err });
+            return;
+        };
         if (edit_text_data_cap > 0) g_allocator.free(edit_text_data.ptr[0..edit_text_data_cap]);
         edit_text_data.ptr = new_buf.ptr;
         edit_text_data_cap = new_cap;
@@ -338,7 +347,10 @@ pub fn editInsertChar(cp: u21) void {
             const end = text_utils.prevGraphemeStart(edit_text_data, edit_text_data.len);
             edit_text_data.len = end;
             edit_text_data.ptr[end] = 0;
-            break :blk g_allocator.dupe(u8, edit_text_data[0..end]) catch null;
+            break :blk g_allocator.dupe(u8, edit_text_data[0..end]) catch |err| {
+                log.err("renderer: edit backspace snapshot could not be copied: {t}; frontend not synced", .{err});
+                break :blk null;
+            };
         }
         if (cp < 0x20 and cp != '\t') break :blk null; // other control chars are ignored
         const n = std.unicode.utf8CodepointSequenceLength(cp) catch break :blk null;
@@ -347,7 +359,10 @@ pub fn editInsertChar(cp: u21) void {
         const needed = old_len + n + 1; // +1 null terminator
         if (needed > edit_text_data_cap) {
             const new_cap = @max(needed, edit_text_data_cap * 2);
-            const new_buf = g_allocator.alloc(u8, new_cap) catch break :blk null;
+            const new_buf = g_allocator.alloc(u8, new_cap) catch |err| {
+                log.err("renderer: editInsertChar could not grow the edit buffer to {d} bytes: {t}; character dropped", .{ new_cap, err });
+                break :blk null;
+            };
             if (edit_text_data_cap > 0) {
                 // Preserve existing content across the realloc.
                 @memcpy(new_buf[0..old_len], edit_text_data.ptr[0..old_len]);
@@ -356,10 +371,16 @@ pub fn editInsertChar(cp: u21) void {
             edit_text_data.ptr = new_buf.ptr;
             edit_text_data_cap = new_cap;
         }
-        _ = std.unicode.utf8Encode(cp, edit_text_data.ptr[old_len .. old_len + n]) catch break :blk null;
+        _ = std.unicode.utf8Encode(cp, edit_text_data.ptr[old_len .. old_len + n]) catch |err| {
+            log.err("renderer: editInsertChar could not encode U+{X}: {t}; character dropped", .{ cp, err });
+            break :blk null;
+        };
         edit_text_data.ptr[old_len + n] = 0;
         edit_text_data.len = old_len + n;
-        break :blk g_allocator.dupe(u8, edit_text_data) catch null;
+        break :blk g_allocator.dupe(u8, edit_text_data) catch |err| {
+            log.err("renderer: editInsertChar snapshot could not be copied: {t}; frontend not synced", .{err});
+            break :blk null;
+        };
     };
     const text = snapshot orelse return;
     defer g_allocator.free(text);
@@ -384,7 +405,13 @@ pub var cache_mutex: runtime.Mutex = .{};
 /// Replaces a cached JSON string under `cache_mutex`, freeing the old value.
 /// Takes ownership of nothing; duplicates `json` first so callers keep theirs.
 fn cacheReplace(field: *?[]const u8, json: []const u8) void {
-    const owned = g_allocator.dupe(u8, json) catch return;
+    const owned = g_allocator.dupe(u8, json) catch |err| {
+        // The live frame still went out; only the reconnect-replay copy is
+        // lost. Name it, as cacheControlUpdate does, so a desynced client
+        // is not mistaken for a guest UI bug.
+        log.err("renderer: cached frame copy failed ({d} bytes will not replay to reconnecting clients): {t}", .{ json.len, err });
+        return;
+    };
     cache_mutex.lock();
     defer cache_mutex.unlock();
     if (field.*) |old| g_allocator.free(old);
