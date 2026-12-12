@@ -1014,9 +1014,19 @@ pub fn strupr(str: ?[*:0]u8) callconv(.c) ?[*:0]u8 {
 }
 
 var strtok_state: ?[*:0]u8 = null;
+/// Guards strtok_state: two threads tokenizing at once read/write the
+/// single global cursor unsynchronized, so one thread's continuation
+/// resumed inside the other's buffer. Real MSVCRT keeps one global too
+/// (ANSI strtok is not thread-safe by contract; _strtok_s is the safe
+/// variant), but the cursor access itself must be atomic — the lock
+/// makes each call's read-modify-write indivisible. Leaf lock, held
+/// only across the cursor update, never across trace or guest calls.
+var strtok_mutex: @import("../../runtime.zig").Mutex = .{};
 
 /// _strtok
 pub fn strtok(str: ?[*:0]u8, delim: ?[*:0]const u8) callconv(.c) ?[*:0]u8 {
+    strtok_mutex.lock();
+    defer strtok_mutex.unlock();
     const s_ptr = str orelse strtok_state orelse return null;
     const d_ptr = delim orelse return null;
     if (trace.enable_tracing) trace.print("MSVCRT: _strtok('{s}', '{s}')\n", .{ std.mem.span(s_ptr), std.mem.span(d_ptr) });
