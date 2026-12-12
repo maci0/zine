@@ -799,7 +799,7 @@ PYEOF
     # An empty file list for any of them fails rather than passing on
     # nothing, the way the other file-list steps do.
     if ! python3 - <<'PYEOF'
-import glob, json, tomllib, xml.etree.ElementTree, yaml
+import glob, json, re, tomllib, xml.etree.ElementTree, yaml
 from html.parser import HTMLParser
 
 class StrictLoader(yaml.SafeLoader):
@@ -914,6 +914,63 @@ for path in css_files:
         _i += 1
     if _depth != 0 or _state is not None:
         raise ValueError("%s: unbalanced braces or unterminated string/comment" % path)
+
+# Cache wiring: every ${{ steps.<id>.outputs.<name> }} the workflow reads
+# must be written by that step's run block, and every ${{ env.<name> }} it
+# reads must be defined in a workflow/job/step env: block. A typoed output
+# or an undefined env name expands empty in the runner, so a cache key or
+# restore prefix built from it silently never matches: the zig restore
+# prefix was built from an env name no env: block defines while the key
+# itself carried the runner shell var of the same spelling. A step whose
+# `if:` compares cache-matched-key against its cache step is likewise
+# dead unless that cache step sets restore-keys: without them the matched
+# key is only ever the exact key or empty, so the comparison can never
+# fire. Both are properties of the parsed workflow, checked here rather
+# than by grepping spellings that comments also contain.
+def _walk(node):
+    if isinstance(node, dict):
+        for _v in node.values():
+            yield from _walk(_v)
+    elif isinstance(node, list):
+        for _v in node:
+            yield from _walk(_v)
+    elif isinstance(node, str):
+        yield node
+
+_workflow = yaml.load(open(".github/workflows/ci.yml"), Loader=StrictLoader)
+_env_defined = set()
+_env_defined.update((_workflow.get("env") or {}).keys())
+_outputs_written = {}
+_steps_by_id = {}
+for _job in (_workflow.get("jobs") or {}).values():
+    _env_defined.update((_job.get("env") or {}).keys())
+    for _step in (_job.get("steps") or []):
+        _env_defined.update((_step.get("env") or {}).keys())
+        if _step.get("id"):
+            _steps_by_id[_step["id"]] = _step
+            _written = set()
+            for _m in re.finditer(r'["\']([A-Za-z_][A-Za-z0-9_-]*)=', _step.get("run", "")):
+                _written.add(_m.group(1))
+            # Action-provided outputs of a uses: step (cache-hit,
+            # cache-matched-key) are written by the action, not a run block.
+            if str(_step.get("uses", "")).startswith("actions/cache@"):
+                _written.update(("cache-hit", "cache-matched-key", "cache-primary-key"))
+            _outputs_written[_step["id"]] = _written
+for _text in _walk(_workflow):
+    for _m in re.finditer(r"\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)\s*\}\}", _text):
+        if _m.group(2) not in _outputs_written.get(_m.group(1), set()):
+            raise ValueError("workflow reads steps.%s.outputs.%s but that step never writes it" % (_m.group(1), _m.group(2)))
+    for _m in re.finditer(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", _text):
+        if _m.group(1) not in _env_defined:
+            raise ValueError("workflow reads env.%s but no env: block defines it, so it expands empty" % _m.group(1))
+for _job in (_workflow.get("jobs") or {}).values():
+    for _step in (_job.get("steps") or []):
+        _cond = _step.get("if", "")
+        if isinstance(_cond, str) and "cache-matched-key" in _cond:
+            for _m in re.finditer(r"steps\.([A-Za-z0-9_-]+)\.outputs\.cache-matched-key", _cond):
+                _cache_step = _steps_by_id.get(_m.group(1), {})
+                if "restore-keys" not in (_cache_step.get("with") or {}):
+                    raise ValueError("step %s compares cache-matched-key of %s, which sets no restore-keys, so the comparison can never fire" % (_step.get("name"), _m.group(1)))
 PYEOF
     then
         printf 'check_scripts: the workflow, dependabot config, menu JSON or registry TOML failed to parse (duplicate keys included), or a GUI/docs SVG, tracked HTML tag balance, or shipped stylesheet brace balance failed\n' >&2
