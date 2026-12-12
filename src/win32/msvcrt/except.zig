@@ -178,7 +178,7 @@ pub fn except_handler3(
                 if (comptime platform.is_wasm) {
                     // Redirect the suspended interpreter to the __except block.
                     // RaiseException stops its walk when the redirect is set.
-                    wasm_seh_redirect.* = .{
+                    @import("../../platform/seh_state.zig").wasm_seh_redirect = .{
                         .eip = @intCast(handler_func_addr),
                         .esp = @intCast(frame_ebp),
                         .ebp = @intCast(frame_ebp),
@@ -269,12 +269,6 @@ pub fn sehRecordVa() u32 {
 pub fn sehContextVa() u32 {
     return sehBuffer(@sizeOf(@import("../../teb_layout.zig").CONTEXT), &seh_context_va);
 }
-
-/// The WASM SEH handoff (guest ESP/EBP stash and redirect) lives in
-/// `platform/seh_state.zig`, the leaf both the signal handler and the
-/// interpreter dispatchers share. Re-exported here for this module's own
-/// `_except_handler3` redirect write.
-pub const wasm_seh_redirect = &@import("../../platform/seh_state.zig").wasm_seh_redirect;
 
 /// On WASM, SEH filter functions are x86 code at guest VAs — run them via the
 /// interpreter (mirrors callComparator's WASM path). The runner is the
