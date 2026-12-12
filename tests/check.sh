@@ -1169,10 +1169,12 @@ check_tests() {
         while IFS= read -r -d '' tsrc; do
             # Named tests only: anonymous and decl-style tests have no
             # stable name string to look up (the compiler numbers them).
+            # The binary holds the decoded name: a Zig `\\` in the source is
+            # one backslash there, so decode it before the lookup.
             while IFS= read -r tname; do
                 [[ -n "$tname" ]] || continue
                 printf '%s\n' "$tname" >>"$declared_file"
-            done < <(grep -oE '^[[:space:]]*test[[:space:]]+"[^"]+"' "$tsrc" 2>/dev/null | sed 's/^[[:space:]]*test[[:space:]]*"//; s/"$//' || true)
+            done < <(grep -oE '^[[:space:]]*test[[:space:]]+"[^"]+"' "$tsrc" 2>/dev/null | sed 's/^[[:space:]]*test[[:space:]]*"//; s/"$//; s/\\\\/\\/g' || true)
         done < <(git ls-files -z 'src/')
         if [[ -f "$declared_file" ]]; then
             local declared_count
@@ -1182,7 +1184,9 @@ check_tests() {
                 status=1
             else
                 local collected_file=".scratch/check-tests-collected"
-                strings "$test_bin" >"$collected_file" 2>/dev/null || true
+                # -e S keeps UTF-8 bytes; plain strings splits a name at the first
+                # non-ASCII byte (a `→` in a test name read as absent).
+                strings -e S "$test_bin" >"$collected_file" 2>/dev/null || true
                 while IFS= read -r tname; do
                     if ! grep -qF -- "$tname" "$collected_file"; then
                         printf 'check_tests: test %s is declared but absent from collected test binary %s\n' "$tname" "$test_bin" >&2
