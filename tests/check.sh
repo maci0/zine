@@ -1035,7 +1035,7 @@ check_tests() {
             orphans=$((orphans + 1))
             status=1
         fi
-    done < <(git ls-files -z 'src/')
+    done < <({ git ls-files -z 'src/'; git ls-files -z --others --exclude-standard 'src/'; } | sort -zu)
     if ((total == 0)); then
         printf 'check_tests: no tracked source declares a test, so nothing was checked\n' >&2
         return 1
