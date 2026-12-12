@@ -179,8 +179,10 @@ const TOP_N = 20;
 pub fn dump() void {
     if (!enabled.load(.acquire)) return;
     // One-shot: ExitProcess, MSVCRT exit and the host run paths can all ask
-    // for a report on the way out, and the guest thread races them.
-    if (enabled.swap(false, .acq_rel)) return;
+    // for a report on the way out, and the guest thread races them. Only the
+    // caller whose swap finds enabled still set proceeds; a racing second
+    // caller swaps in false over false and returns here.
+    if (!enabled.swap(false, .acq_rel)) return;
 
     // Counters are incremented by every guest thread executing with the
     // profiler on (`recordEip`/opcode/thunk paths take `counters_mutex`
@@ -203,6 +205,12 @@ pub fn dump() void {
         elapsed_frac,
         if (elapsed_ms > 0) total / elapsed_ms else total,
     });
+    // A debug-build profile measures the debug bytes, not the shipped
+    // binary; the mode in the header is only visible to a reader who
+    // already knows to look. Warn in the report itself.
+    if (builtin.mode == .debug) {
+        log.warn("profiler: this profile was taken in a debug build (optimize=debug); rebuild with -Doptimize=safe or fast before quoting these rates", .{});
+    }
 
     // — Hot pages —
     log.info("profiler: --- Top {d} Hot Pages (4KB) ---", .{TOP_N});
@@ -356,6 +364,23 @@ test "profiler: tick and dump" {
     tickThunk(0);
     tickThunk(0);
     try std.testing.expectEqual(@as(u64, 3), thunk_counts_plain[0]);
+}
+
+test "profiler: dump is one-shot and consumes enabled" {
+    // The first dump clears enabled and a second is a no-op. Whether the
+    // report prints is checked through the CLI in tests/test_msvc_cli.sh.
+    reset();
+    enabled.store(true, .release);
+    defer {
+        enabled.store(false, .release);
+        reset();
+    }
+    start();
+    tickEip(0x00401000);
+    dump();
+    try std.testing.expect(!enabled.load(.acquire));
+    dump(); // second call: no-op, must not re-enable or crash
+    try std.testing.expect(!enabled.load(.acquire));
 }
 
 test "profiler: disabled does not tick" {
