@@ -236,7 +236,7 @@ jobs:
       # is pinned in .nvmrc like zig's is in build.zig.zon. setup-node reads
       # that file, and tests/check.sh refuses any other installed version.
       # Pinned by commit SHA like the other actions; bump deliberately.
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       # Python runs the check_scripts gate step locally and in CI, so its
