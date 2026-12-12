@@ -1,3 +1,6 @@
+/* _POSIX_C_SOURCE before the includes: the timed loops below use
+   clock_gettime(CLOCK_MONOTONIC), which a strict -std=c99 hides. */
+#define _POSIX_C_SOURCE 199309L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,9 +28,22 @@
    step); unset or unparsable keeps DURATION. */
 static double bench_duration = DURATION;
 
-static clock_t bench_start;
-static void start_timer(void) { bench_start = clock(); }
-static double elapsed_sec(void) { return (double)(clock() - bench_start) / CLOCKS_PER_SEC; }
+/* Monotonic wall clock, not clock(): the Win32 guest times with
+   GetTickCount64 (wall ms), so the host side of a cross-mode rate
+   comparison must time the same unit. clock() is CPU time: under
+   load it advances slower than wall time, the host loop runs past
+   its budget in wall seconds it never charges, and its printed
+   rate reads high against every guest mode timed by the wall.
+   clock_gettime(CLOCK_MONOTONIC) is the host twin of
+   GetTickCount64 and pauses neither for preemption nor sleeps. */
+static struct timespec bench_start;
+static void start_timer(void) { clock_gettime(CLOCK_MONOTONIC, &bench_start); }
+static double elapsed_sec(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (double)(now.tv_sec - bench_start.tv_sec)
+         + (double)(now.tv_nsec - bench_start.tv_nsec) / 1000000000.0;
+}
 
 /* Measured elapsed seconds of the last timed loop. Rates divide by
    this, not by DURATION: a loop that checks the clock once per batch
