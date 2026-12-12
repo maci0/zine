@@ -90,6 +90,8 @@ var gmtime_result: Tm = .{};
 /// from clobbering each other when a guest holds both structs.
 /// Implementation status: Partially implemented
 pub fn gmtime(time_in: *const i32) callconv(.c) *Tm {
+    time_static_mutex.lock();
+    defer time_static_mutex.unlock();
     fillTmSigned(&gmtime_result, time_in.*);
     return &gmtime_result;
 }
@@ -396,6 +398,8 @@ var gmtime64_buf: [64]u8 = @as([64]u8, @splat(0));
 /// the fields match _localtime64 for the same instant.
 /// Implementation status: Partially implemented
 pub fn gmtime64(t: usize) callconv(.c) *[64]u8 {
+    time_static_mutex.lock();
+    defer time_static_mutex.unlock();
     var ts: i64 = 0;
     if (t != 0) {
         const src: *align(1) const i64 = @ptrFromInt(trace.addr(t));

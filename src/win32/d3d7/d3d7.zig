@@ -262,6 +262,11 @@ var texture2_vtbl: IDirect3DTexture2Vtbl = undefined;
 
 // ===== Instances =====
 
+/// Guards texture_pool_count + slot claim in allocTexture: racing
+/// QueryInterface calls read the same count and handed out the same
+/// slot. Leaf lock, held only across the count bump, never a guest call.
+var texture_pool_mutex: @import("../../runtime.zig").Mutex = .{};
+
 pub var global_d3d7: IDirect3D7 = undefined;
 pub var global_d3d3: IDirect3D7 = undefined; // IDirect3D3-compatible vtable, same struct type
 var global_d3d7_device: IDirect3DDevice7 = undefined;
@@ -280,6 +285,8 @@ var light_vtbl: IDirect3DLightVtbl = undefined;
 
 /// Allocate a texture object from the pool for QueryInterface.
 pub fn allocTexture() *IDirect3DTexture2 {
+    texture_pool_mutex.lock();
+    defer texture_pool_mutex.unlock();
     if (texture_pool_count < MAX_TEXTURES) {
         const idx = texture_pool_count;
         texture_pool[idx].lpVtbl = &texture2_vtbl;

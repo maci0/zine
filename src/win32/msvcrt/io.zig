@@ -55,21 +55,30 @@ pub var msvcrt_iob: [3]MSVCRT_FILE = [_]MSVCRT_FILE{
 /// On WASM, _iob is allocated in guest memory at this virtual address.
 pub var iob_guest_addr: usize = 0;
 
+/// Guards lazy publication of `iob_guest_addr` (and `pioinfo_guest_addr`):
+/// two threads racing first use both alloc'd a copy at different address,
+/// guest observed torn _iob pointers. Lock order: this lock held only
+/// while doing raw_alloc + copy; never held together with
+/// `file_table_mutex` (get_iob_guest_addr callers never hold it, and the
+/// lazy getters acquire it standalone).
+var iob_init_mutex: runtime.Mutex = .{};
+
 pub fn get_iob_guest_addr() usize {
+    if (@atomicLoad(usize, &iob_guest_addr, .acquire) != 0) return iob_guest_addr;
+    iob_init_mutex.lock();
+    defer iob_init_mutex.unlock();
     if (iob_guest_addr == 0) {
         if (comptime platform_mod.is_native) {
             const shared = @import("../shared.zig");
             if (shared.raw_alloc(@sizeOf([3]MSVCRT_FILE))) |addr_ptr| {
-                const addr = @intFromPtr(addr_ptr);
-                iob_guest_addr = addr;
-                // copy static contents
                 const ptr = @as(*[3]MSVCRT_FILE, @ptrCast(@alignCast(addr_ptr)));
                 ptr.* = msvcrt_iob;
+                @atomicStore(usize, &iob_guest_addr, @intFromPtr(addr_ptr), .release);
             }
         } else if (comptime platform_mod.is_x86_64) {
             const compat = @import("../../x86/compat_thunks.zig");
             if (compat.allocData(@ptrCast(&msvcrt_iob), @sizeOf([3]MSVCRT_FILE))) |addr32| {
-                iob_guest_addr = addr32;
+                @atomicStore(usize, &iob_guest_addr, addr32, .release);
             }
         }
     }
@@ -114,15 +123,14 @@ pub var pioinfo: [64]usize = @as([64]usize, @splat(0));
 pub var pioinfo_guest_addr: usize = 0;
 
 pub fn get_pioinfo_guest_addr() usize {
+    if (@atomicLoad(usize, &pioinfo_guest_addr, .acquire) != 0) return pioinfo_guest_addr;
+    iob_init_mutex.lock();
+    defer iob_init_mutex.unlock();
     if (pioinfo_guest_addr == 0) {
         if (comptime platform_mod.is_native) {
             const shared = @import("../shared.zig");
             if (shared.raw_alloc(@sizeOf([64]usize))) |addr_ptr| {
-                const addr = @intFromPtr(addr_ptr);
-                pioinfo_guest_addr = addr;
-                // setup table0
                 if (pioinfo[0] == 0) initPioinfo();
-                // Map table0 to guest memory too!
                 if (shared.raw_alloc(@sizeOf(@TypeOf(ioinfo_table0)))) |table0_ptr| {
                     const table0_addr = @intFromPtr(table0_ptr);
                     const t0_ptr = @as(*@TypeOf(ioinfo_table0), @ptrCast(@alignCast(table0_ptr)));
@@ -132,6 +140,7 @@ pub fn get_pioinfo_guest_addr() usize {
                     ptr.* = @as([64]usize, @splat(0));
                     ptr[0] = table0_addr;
                 }
+                @atomicStore(usize, &pioinfo_guest_addr, @intFromPtr(addr_ptr), .release);
             }
         }
     }
@@ -373,6 +382,12 @@ const O_NOINHERIT: i32 = 0x0080;
 /// change what a later _setmode reports as the previous mode.
 var fd_translation_mode: [64]i32 = @as([64]i32, @splat(O_TEXT));
 
+/// Guards the check-and-set in _setmode: two threads setting the same fd
+/// both read the same previous mode, corrupting saved-mode logic. Leaf
+/// lock: wraps only the fd-validity read and table RMW, never a syscall,
+/// never held while taking file_table_mutex (fopen takes only the latter).
+var fd_mode_mutex: runtime.Mutex = .{};
+
 /// Set file translation mode. Returns the previous mode, or -1 with
 /// errno EBADF/EINVAL on failure (MSDN contract).
 /// Implementation status: Partially implemented (mode recorded per fd;
@@ -403,6 +418,8 @@ pub fn setmode(fd: i32, mode: i32) callconv(.c) i32 {
         return -1;
     }
     const slot: usize = if (fd >= 0 and fd < 64) @intCast(fd) else 63;
+    fd_mode_mutex.lock();
+    defer fd_mode_mutex.unlock();
     const prev = fd_translation_mode[slot];
     fd_translation_mode[slot] = mode;
     return prev;

@@ -164,8 +164,9 @@ var gdi_index: [GDI_INDEX_SLOTS]?u16 = @splat(null);
 
 inline fn gdiIndexSlot(handle: usize) usize {
     // Multiplicative hash: sequential handles (nextHandle) spread across
-    // slots instead of clustering at the low end.
-    return @as(usize, @truncate(handle *% 0x9E3779B97F4A7C15)) & (GDI_INDEX_SLOTS - 1);
+    // slots instead of clustering at the low end. The 64-bit constant
+    // needs a u64 multiply so 32-bit targets truncate explicitly.
+    return @as(usize, @truncate(@as(u64, @truncate(handle)) *% 0x9E3779B97F4A7C15)) & (GDI_INDEX_SLOTS - 1);
 }
 
 /// Slot of `handle` in gdi_objects, or null. Caller holds gdi_mutex.
@@ -521,7 +522,7 @@ const DC_INDEX_SLOTS: usize = 256;
 var dc_index: [DC_INDEX_SLOTS]?u16 = @splat(null);
 
 inline fn dcIndexSlot(handle: usize) usize {
-    return @as(usize, @truncate(handle *% 0x9E3779B97F4A7C15)) & (DC_INDEX_SLOTS - 1);
+    return @as(usize, @truncate(@as(u64, @truncate(handle)) *% 0x9E3779B97F4A7C15)) & (DC_INDEX_SLOTS - 1);
 }
 
 fn findDcSlotLocked(handle: usize) ?usize {
