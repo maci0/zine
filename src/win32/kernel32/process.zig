@@ -910,6 +910,17 @@ pub const ChildProc = struct {
     /// exit the slot must become claimable instead of staying pinned to a
     /// handle nobody can close again. Only touched under `child_procs_mutex`.
     handle_closed: bool = false,
+    /// In-flight users: `getChildProc` pins the slot, and the caller must
+    /// `releaseChildProc` when done. `reserveChildSlot` skips pinned slots
+    /// and `closeChildProcHandle` only marks a pinned slot closed, so a
+    /// waiter blocked in `waitpid` on this slot is never operating on storage
+    /// a new spawn has already recycled. Plain `u32` under
+    /// `child_procs_mutex`: inc/dec/reset all happen there.
+    users: u32 = 0,
+    /// Handed to the one thread performing the blocking `child.wait`, so
+    /// concurrent waiters cannot both reap the same pid. Only touched
+    /// under `child_procs_mutex`.
+    take_claimed: bool = false,
     child: if (platform.is_native) ?std.process.Child else ?void = null,
     /// Written by whoever reaps the child (the WaitForSingleObject stub or
     /// `reapExitedChildren`, on whichever guest thread got there first) and
@@ -944,7 +955,7 @@ fn allocChildProc(child: if (platform.is_native) std.process.Child else void) ?u
 /// `releaseChildSlot` on a failed spawn) before unlocking.
 fn reserveChildSlot() ?*ChildProc {
     for (&child_procs) |*cp| {
-        if (cp.handle == 0 and !cp.reserved) {
+        if (cp.handle == 0 and !cp.reserved and cp.users == 0) {
             cp.reserved = true;
             return cp;
         }
@@ -956,7 +967,7 @@ fn reserveChildSlot() ?*ChildProc {
     // dropped there): evicting it while it is still running would lose the
     // pid and orphan the zombie, so `handle_closed` alone never evicts.
     for (&child_procs) |*cp| {
-        if (!cp.reserved and cp.exitCode() != null) {
+        if (!cp.reserved and cp.users == 0 and cp.exitCode() != null) {
             cp.reserved = true;
             return cp;
         }
@@ -1020,6 +1031,11 @@ pub fn reapExitedChildren() void {
     }
 }
 
+/// Look up a child process by handle and pin its slot against reuse.
+/// Every caller must pair a non-null result with `releaseChildProc` once it
+/// stops touching the slot: the returned pointer stays valid until then
+/// even if a concurrent thread closes the handle, because reuse waits for
+/// the last pin to drop.
 /// Implementation status: Partially implemented
 pub fn getChildProc(handle: usize) ?*ChildProc {
     child_procs_mutex.lock();
@@ -1027,9 +1043,66 @@ pub fn getChildProc(handle: usize) ?*ChildProc {
     for (&child_procs) |*cp| {
         // A closed handle names no process to a later caller, even though
         // the slot is kept briefly so its child can still be reaped.
-        if (cp.handle == handle and !cp.handle_closed) return cp;
+        if (cp.handle == handle and !cp.handle_closed) {
+            cp.users += 1;
+            return cp;
+        }
     }
     return null;
+}
+
+/// Drops one pin taken by `getChildProc`. When the last user of a closed,
+/// already-exited slot drops, the slot is reset and reusable; a live slot
+/// keeps its handle for the next lookup.
+pub fn releaseChildProc(cp: *ChildProc) void {
+    child_procs_mutex.lock();
+    defer child_procs_mutex.unlock();
+    cp.users -= 1;
+    if (cp.users == 0 and cp.handle_closed and cp.exitCode() != null) cp.* = .{};
+}
+
+/// Hands the slot's `Child` to the caller for the blocking reap, marking
+/// the slot claimed so no second waiter reaps the same pid. The caller
+/// owns the returned copy and must `releaseChild` when done — on failure
+/// put it back with `restoreChild`; on success the exit code is recorded
+/// and the slot's own copy is cleared on release. Null when another thread
+/// already claimed the reap or the slot holds no child.
+pub fn takeChildForWait(cp: *ChildProc) ?std.process.Child {
+    if (comptime !platform.is_native) return null;
+    child_procs_mutex.lock();
+    defer child_procs_mutex.unlock();
+    if (cp.take_claimed) return null;
+    const child = cp.child orelse return null;
+    cp.take_claimed = true;
+    return child;
+}
+
+/// Returns a claimed `Child` whose reap failed, so a later waiter can retry
+/// instead of the pid being lost. Runs on the slot the claim came from.
+pub fn restoreChild(cp: *ChildProc, child: std.process.Child) void {
+    if (comptime !platform.is_native) return;
+    child_procs_mutex.lock();
+    defer child_procs_mutex.unlock();
+    cp.child = child;
+    cp.take_claimed = false;
+}
+
+/// Ends a claim from `takeChildForWait` after a successful reap: clears the
+/// slot's copy and the claim, and records the exit code when the slot still
+/// names this child. The pin guarantees the slot was not reused while
+/// claimed, so the recorded pid is the one just reaped.
+pub fn releaseChild(cp: *ChildProc, pid: ?i32, code: u32) void {
+    if (comptime !platform.is_native) return;
+    child_procs_mutex.lock();
+    defer child_procs_mutex.unlock();
+    cp.take_claimed = false;
+    if (cp.child) |cur| {
+        if (cur.id != null and pid != null and cur.id.? == pid.?) {
+            cp.child = null;
+            cp.setExitCode(code);
+            if (cp.handle_closed) cp.handle = 0;
+        }
+    }
 }
 
 /// Creates a new process and its primary thread.
@@ -1563,6 +1636,13 @@ const ThreadInfo = struct {
     /// threadWrapper still writes `running`/exit state into it — so only
     /// the handle is released here. Only touched under `thread_registry_mutex`.
     handle_closed: bool = false,
+    /// In-flight users: `getThreadInfo` pins the slot, and the caller must
+    /// `releaseThreadInfoRef` when done. `claimThreadInfo` recycles only
+    /// unpinned finished slots and `closeThreadHandle` only marks a pinned
+    /// slot closed, so a waiter polling `running` or joining `thread` on
+    /// this slot is never racing a fresh claim stamped over the same
+    /// storage. Plain `u32` under `thread_registry_mutex`.
+    users: u32 = 0,
     thread: if (platform.is_native) ?std.Thread else void = if (platform.is_native) null else {},
     /// Cleared by the guest thread as it finishes and read by whichever other
     /// thread calls WaitForSingleObject on this handle, so it is atomic.
@@ -1623,10 +1703,10 @@ fn claimThreadInfoForTest(handle: usize) ?*ThreadInfo {
     thread_registry_mutex.lock();
     defer thread_registry_mutex.unlock();
     for (&thread_registry) |*ti| {
-        if (ti.handle == 0) return claim(ti, handle);
+        if (ti.handle == 0 and ti.users == 0) return claim(ti, handle);
     }
     for (&thread_registry) |*ti| {
-        if (!ti.isRunning()) {
+        if (!ti.isRunning() and ti.users == 0) {
             if (comptime platform.is_native) {
                 if (ti.thread) |t| t.detach();
                 ti.thread = null;
@@ -1649,7 +1729,7 @@ fn claimThreadInfo() ?*ThreadInfo {
     // under a still-running wrapper would let two threads share one slot's
     // state (and TEB block), so `handle_closed` alone never recycles.
     for (&thread_registry, 0..) |*ti, i| {
-        if (!ti.isRunning()) {
+        if (!ti.isRunning() and ti.users == 0) {
             if (comptime platform.is_native) {
                 if (ti.thread) |t| t.detach();
                 ti.thread = null;
@@ -1670,7 +1750,9 @@ fn claim(ti: *ThreadInfo, handle: usize) *ThreadInfo {
 }
 
 /// Releases a claimed slot back to the pool. Runs under
-/// `thread_registry_mutex`.
+/// `thread_registry_mutex`. Callers that did not claim the slot must use
+/// `releaseThreadInfoRef` instead: this reset is only safe when no pinned
+/// user still holds the slot.
 fn releaseThreadInfo(ti: *ThreadInfo) void {
     ti.handle = 0;
     ti.handle_closed = false;
@@ -1724,6 +1806,13 @@ pub fn closeThreadHandle(handle: usize) bool {
                     ti.handle_closed = true;
                     return true;
                 }
+                if (ti.users > 0) {
+                    // A waiter still holds this slot (polling `running` or
+                    // about to join): mark closed and let
+                    // `releaseThreadInfoRef` reset it on the last drop.
+                    ti.handle_closed = true;
+                    return true;
+                }
             }
             releaseThreadInfo(ti);
             return true;
@@ -1752,7 +1841,11 @@ pub fn closeChildProcHandle(handle: usize) bool {
     return false;
 }
 
-/// Look up a ThreadInfo entry by its Win32 handle.
+/// Look up a ThreadInfo entry by its Win32 handle and pin its slot against
+/// reuse. Every caller must pair a non-null result with
+/// `releaseThreadInfoRef` once it stops touching the slot: the returned
+/// pointer stays valid until then even if a concurrent thread closes the
+/// handle, because recycling waits for the last pin to drop.
 /// Used by WaitForSingleObject in sync.zig.
 pub fn getThreadInfo(handle: usize) ?*ThreadInfo {
     thread_registry_mutex.lock();
@@ -1760,9 +1853,22 @@ pub fn getThreadInfo(handle: usize) ?*ThreadInfo {
     for (&thread_registry) |*ti| {
         // A closed handle names no thread to a later caller, even though
         // the slot is kept until the wrapper finishes.
-        if (ti.handle == handle and !ti.handle_closed) return ti;
+        if (ti.handle == handle and !ti.handle_closed) {
+            ti.users += 1;
+            return ti;
+        }
     }
     return null;
+}
+
+/// Drops one pin taken by `getThreadInfo`. When the last user of a closed,
+/// finished slot drops, the slot is reset and reusable; a still-running or
+/// still-open slot keeps its state for the next lookup.
+pub fn releaseThreadInfoRef(ti: *ThreadInfo) void {
+    thread_registry_mutex.lock();
+    defer thread_registry_mutex.unlock();
+    ti.users -= 1;
+    if (ti.users == 0 and ti.handle_closed and !ti.isRunning()) releaseThreadInfo(ti);
 }
 
 const ThreadWrapperCtx = struct {
@@ -2217,6 +2323,7 @@ pub fn stub_TerminateProcess(hProcess: usize, uExitCode: u32) callconv(w32cc.WIN
     // accumulating live processes until the table filled.
     if (comptime platform.is_native) {
         if (getChildProc(hProcess)) |cp| {
+            defer releaseChildProc(cp);
             if (cp.exitCode() == null) {
                 if (cp.child) |*child| {
                     if (child.id) |pid| {
@@ -2267,6 +2374,7 @@ pub fn GetExitCodeProcess(hProcess: usize, lpExitCode: usize) callconv(w32cc.WIN
     if (lpExitCode == 0) return 1;
 
     if (getChildProc(hProcess)) |cp| {
+        defer releaseChildProc(cp);
         if (cp.exitCode()) |code| {
             @as(*u32, @ptrFromInt(lpExitCode)).* = code;
         } else {
@@ -2287,6 +2395,7 @@ pub fn GetExitCodeThread(hThread: usize, lpExitCode: usize) callconv(w32cc.WINAP
         return 0;
     }
     if (getThreadInfo(hThread)) |ti| {
+        defer releaseThreadInfoRef(ti);
         const code: u32 = if (ti.isRunning()) 259 else ti.exitCode(); // STILL_ACTIVE
         @as(*u32, @ptrFromInt(trace.addr(lpExitCode))).* = code;
         return 1;
@@ -2792,7 +2901,11 @@ test "child handles derive from the slot, not a marching counter" {
     const h2 = allocChildProc(dummy) orelse return error.TestUnexpectedResult;
     try std.testing.expect(h1 != h2);
     try std.testing.expect((h1 & 0xFFFF) != (h2 & 0xFFFF));
-    getChildProc(h1).?.setExitCode(0);
+    {
+        const cp = getChildProc(h1).?;
+        defer releaseChildProc(cp);
+        cp.setExitCode(0);
+    }
     try std.testing.expect(closeChildProcHandle(h1));
     const h3 = allocChildProc(dummy) orelse return error.TestUnexpectedResult;
     try std.testing.expect(h3 != h2);
@@ -2834,7 +2947,11 @@ test "child proc table recycles reaped slots" {
     try std.testing.expect(allocChildProc(dummy) == null);
 
     // Once the first child is reaped, its slot is evictable.
-    getChildProc(first_handle).?.setExitCode(0);
+    {
+        const cp = getChildProc(first_handle).?;
+        defer releaseChildProc(cp);
+        cp.setExitCode(0);
+    }
     try std.testing.expect(allocChildProc(dummy) != null);
 }
 
@@ -2846,7 +2963,11 @@ test "closeChildProcHandle releases live handles and frees reaped slots" {
     const dummy = testDummyChild();
     const h_live = allocChildProc(dummy) orelse return error.TestUnexpectedResult;
     const h_done = allocChildProc(dummy) orelse return error.TestUnexpectedResult;
-    getChildProc(h_done).?.setExitCode(7);
+    {
+        const cp = getChildProc(h_done).?;
+        defer releaseChildProc(cp);
+        cp.setExitCode(7);
+    }
 
     try std.testing.expect(closeChildProcHandle(h_done));
     try std.testing.expect(getChildProc(h_done) == null);

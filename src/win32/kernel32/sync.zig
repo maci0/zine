@@ -506,8 +506,9 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
 
     const process = @import("process.zig");
     if (process.getChildProc(hHandle)) |cp| {
+        defer process.releaseChildProc(cp);
         if (comptime platform.is_native) {
-            if (cp.child) |*child| {
+            if (cp.child) |_| {
                 if (cp.exitCode() == null) {
                     // Poll with the caller's timeout instead of blocking
                     // forever in child.wait: a guest polling a long-lived
@@ -529,16 +530,24 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
                         }
                     }
                     if (cp.exitCode() == null) {
-                        const result = child.wait(runtime.io()) catch |err| {
+                        // Another waiter may already hold the blocking reap;
+                        // polling above already returned WAIT_TIMEOUT for a
+                        // finite wait, so a lost claim here means the holder
+                        // is finishing — report the timeout rather than reap
+                        // the same pid twice.
+                        const claimed = process.takeChildForWait(cp) orelse return 258;
+                        var owned = claimed;
+                        const result = owned.wait(runtime.io()) catch |err| {
                             // Pretending the child exited cleanly (code 1,
                             // WAIT_OBJECT_0) hides a wait failure: the child
                             // may still be running unreaped. Report the
                             // failure and leave the exit code unset.
+                            process.restoreChild(cp, owned);
                             log.err("WaitForSingleObject(child): reaping child failed: {t}", .{err});
                             @import("error.zig").SetLastError(6); // ERROR_INVALID_HANDLE
                             return 0xFFFFFFFF; // WAIT_FAILED
                         };
-                        cp.setExitCode(switch (result) {
+                        process.releaseChild(cp, owned.id, switch (result) {
                             .exited => |code| @as(u32, code),
                             else => 1,
                         });
@@ -550,6 +559,7 @@ pub fn WaitForSingleObject(hHandle: usize, dwMilliseconds: u32) callconv(w32cc.W
     }
 
     if (process.getThreadInfo(hHandle)) |ti| {
+        defer process.releaseThreadInfoRef(ti);
         if (comptime platform.is_native) {
             // Poll until the deadline instead of joining unconditionally:
             // WaitForSingleObject(thread, 0) must report WAIT_TIMEOUT for a
@@ -682,6 +692,7 @@ fn tryAcquire(handle: usize) bool {
     // Thread handle?
     const process = @import("process.zig");
     if (process.getThreadInfo(handle)) |ti| {
+        defer process.releaseThreadInfoRef(ti);
         return !ti.isRunning(); // Signaled when thread has finished
     }
     // Kernel object?
@@ -725,7 +736,10 @@ fn tryAcquire(handle: usize) bool {
 /// Check if a sync object is signaled without acquiring it.
 fn isSignaled(handle: usize) bool {
     const process = @import("process.zig");
-    if (process.getThreadInfo(handle)) |ti| return !ti.isRunning();
+    if (process.getThreadInfo(handle)) |ti| {
+        defer process.releaseThreadInfoRef(ti);
+        return !ti.isRunning();
+    }
     const ko = getKernelObject(handle) orelse return false;
     defer releaseKernelObject(ko);
     // Each flag is written under its own object lock by the setter, so the
@@ -757,7 +771,10 @@ fn isSignaled(handle: usize) bool {
 /// semaphore units / mutex ownership other waiters were entitled to.
 fn undoAcquire(handle: usize) void {
     const process = @import("process.zig");
-    if (process.getThreadInfo(handle)) |_| return;
+    if (process.getThreadInfo(handle)) |ti| {
+        process.releaseThreadInfoRef(ti);
+        return;
+    }
     const ko = getKernelObject(handle) orelse return;
     defer releaseKernelObject(ko);
     switch (ko.obj_type) {
