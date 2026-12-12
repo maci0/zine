@@ -854,6 +854,10 @@ pub fn ftell(f: ?*anyopaque) callconv(.c) i32 {
             }
         }
         trace.print("MSVCRT_IO: ftell -> {d}\n", .{logical});
+        // 32-bit ftell: past INT32_MAX the position is unrepresentable,
+        // so fail (-1) instead of trapping/wrapping a >2GiB stream offset
+        // into a small or negative value the guest would seek by.
+        if (logical > std.math.maxInt(i32)) return -1;
         return @intCast(logical);
     }
     trace.print("MSVCRT_IO: ftell -> failed\n", .{});
