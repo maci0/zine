@@ -3,7 +3,7 @@
 ## Supported versions
 
 Only the latest release receives security fixes. The current release is
-0.12.0 (`build.zig.zon`, `src/version.zig:6`). There is no documented
+0.13.0 (`build.zig.zon`, `src/version.zig:6`). There is no documented
 support-window or security-backport policy (`README.md:42`): a fix lands on
 the current development version and, when needed, is accompanied by a new
 release — older releases are not patched.
