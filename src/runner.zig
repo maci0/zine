@@ -150,12 +150,15 @@ var dll_path_buf: [std.fs.max_path_bytes]u8 = undefined;
 /// an out-of-memory mapping is distinguishable from a malformed PE without
 /// reading the source.
 pub fn failTargetLoad(target: []const u8, err: anyerror) noreturn {
+    // `target` is operator/argv text: a script wrapper or a pasted path can
+    // carry escape bytes that must not reach the terminal raw (see
+    // `log.printSanitized`). The error name is host-generated, kept verbatim.
     switch (err) {
-        error.ModuleNotFound => std.debug.print(
+        error.ModuleNotFound => log.printSanitized(
             "Error: cannot find '{s}'.\nPass a path to the executable, or add its directory to PATH.\n",
             .{target},
         ),
-        else => std.debug.print(
+        else => log.printSanitized(
             "Error: cannot load '{s}' as a Win32 PE executable: {s}\n" ++
                 "Pass an uncompressed 32-bit Windows .exe or .dll; the file may be truncated or a different format.\n",
             .{ target, @errorName(err) },

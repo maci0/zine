@@ -305,9 +305,8 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         if (!end_of_options and target_exe_opt == null and arg.len > 1 and arg[0] == '-') {
-            var err_buf: [512]u8 = undefined;
-            const msg = std.mem.print(&err_buf, "Error: unknown option '{s}'.\nTry 'zine --help' for more information.\n", .{arg}) catch "Error: unknown option.\n";
-            std.debug.print("{s}", .{msg});
+            // `arg` is argv text; sanitize before it reaches the terminal.
+            log.printSanitized("Error: unknown option '{s}'.\nTry 'zine --help' for more information.\n", .{arg});
             clispec.usageExit();
         }
 
@@ -389,7 +388,7 @@ pub fn main(init: std.process.Init) !void {
             }
             final_envp = try bat_env.buildEnvp();
         } else {
-            std.debug.print("Error: '{s}' defines no command to run.\n", .{target_exe});
+            log.printSanitized("Error: '{s}' defines no command to run.\n", .{target_exe});
             clispec.failureExit();
         }
     }
