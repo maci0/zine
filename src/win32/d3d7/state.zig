@@ -151,7 +151,11 @@ test "mat4x4Multiply: all-negative-zero products keep scalar sign" {
     // Every product in a lane is -0: (-0)*1 = -0, and (-0)+(-0) = -0, so
     // the sequential sum is -0. A reduction that seeds +0 and adds (or a
     // pairwise form) can flip it to +0. The edge matrix above has no such
-    // lane, so pin it directly; bits distinguish +0 from -0.
+    // lane, so pin it directly; bits distinguish +0 from -0. Repeat the
+    // row pattern in every output row (and its transpose over columns,
+    // with the -0 row of `a` becoming a -0 column of `b`): a +0-seeded
+    // reduction in one row/column slot flips only that slot, so pinning
+    // lanes (0,0)/(0,1) alone would miss it.
     const a: [16]f32 = .{
         -0.0, -0.0, -0.0, -0.0,
         0,    0,    0,    0,
@@ -170,6 +174,38 @@ test "mat4x4Multiply: all-negative-zero products keep scalar sign" {
     // Lane (0,0): all products -0 -> -0. Lane (0,1): all products +0 -> +0.
     try testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(got[0])));
     try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(got[1])));
+    // Every row: an all-(-0) `a` row against all-1 `b` columns gives -0
+    // in all four lanes of that row (only row 0 above pins this).
+    {
+        var a_repeated: [16]f32 = undefined;
+        @memcpy(a_repeated[0..4], &a[0..4].*);
+        @memcpy(a_repeated[4..8], &a[0..4].*);
+        @memcpy(a_repeated[8..12], &a[0..4].*);
+        @memcpy(a_repeated[12..16], &a[0..4].*);
+        const ones: [16]f32 = @splat(1);
+        const got_repeated = mat4x4Multiply(a_repeated, ones);
+        const want_repeated = mat4x4MultiplyScalar(a_repeated, ones);
+        for (got_repeated, want_repeated) |g, w| try expectBitsEqual(w, g);
+        for (got_repeated) |g| try testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(g)));
+    }
+    // Every column: an all-(-0) `b` column (others all 1) against an
+    // all-1 `a` gives -0 in that lane of every row.
+    {
+        const ones: [16]f32 = @splat(1);
+        inline for (0..4) |col| {
+            var b_col: [16]f32 = @splat(1);
+            b_col[col] = -0.0;
+            b_col[4 + col] = -0.0;
+            b_col[8 + col] = -0.0;
+            b_col[12 + col] = -0.0;
+            const got_col = mat4x4Multiply(ones, b_col);
+            const want_col = mat4x4MultiplyScalar(ones, b_col);
+            for (got_col, want_col) |g, w| try expectBitsEqual(w, g);
+            for (0..4) |row| {
+                try testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(got_col[row * 4 + col])));
+            }
+        }
+    }
 }
 
 test "mat4x4Multiply: reassociation-sensitive dot keeps scalar order" {

@@ -1752,7 +1752,10 @@ pub fn build(b: *std.Build) void {
     // under Node's WASI (a gate preflight tool) through
     // tests/wasm_test_runner.mjs, so no wasmtime is required; the Zig
     // test runner executes natively where the target allows it and as a
-    // WASI command where it does not.
+    // WASI command where it does not. wasm64 ships the same @Vector
+    // form but is deliberately not a leg here: its 64-bit WASI imports
+    // need a custom runtime (see the `test-cli` note in README), so
+    // Node's WASI preview1 cannot instantiate its test binary.
     const shipped_test_step = b.step("test-shipped", "Run D3D7 lane and fuzz-pool exactness tests at shipped x86_64-baseline, pentium, and wasm32 levels");
     shipped_test_step.dependOn(&fmt_check.step);
     for ([_]std.Target.Query{
