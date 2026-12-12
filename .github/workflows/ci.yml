@@ -111,7 +111,14 @@ jobs:
           else
             digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig tests/requirements.txt "${asset_files[@]}" | shasum -a 256 | awk '{print $1}')
           fi
-          echo "key=zig-${RUNNER_OS}-${ImageOS:-unknown}-$digest" >> "$GITHUB_OUTPUT"
+          image_os=${ImageOS:-unknown}
+          echo "image-os=$image_os" >> "$GITHUB_OUTPUT"
+          echo "key=zig-${RUNNER_OS}-$image_os-$digest" >> "$GITHUB_OUTPUT"
+      # restore-keys reads the image from the cache-key step's output, the
+      # same shell-read value the key itself carries. The expression
+      # context for workflow/job/step env: blocks never defines ImageOS,
+      # so a restore prefix built from it expands empty and can never
+      # prefix-match a key built from the runner's $ImageOS shell var.
       - id: zig-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -120,7 +127,7 @@ jobs:
             zig-pkg
           key: ${{ steps.cache-key.outputs.key }}
           restore-keys: |
-            zig-${{ runner.os }}-${{ env.ImageOS }}-
+            zig-${{ runner.os }}-${{ steps.cache-key.outputs.image-os }}-
             zig-${{ runner.os }}-
       # Say which cache outcome happened, in the log and in the step summary:
       # exact hit, prefix restore, or miss decide whether the builds below
@@ -185,40 +192,39 @@ jobs:
             echo "fltk_sha512=$(read_one sha512 'libfltk1.3-dev archive')"
             echo "shellcheck_sha512=$(read_one shellcheck_sha512 shellcheck)"
           } >> "$GITHUB_OUTPUT"
-          # The full key, assembled here once so the guard step below
-          # compares against the key the cache step actually uses.
           # shellcheck disable=SC2016  # the $ in the sed range below is literal text in the workflow line being matched, not an expansion here
           binutils_block=$(sed -n '/^ *shellcheck_version=/,/^ *sudo apt-get install -y --no-install-recommends ".apt-debs\/\$shellcheck_deb"/p' .github/workflows/ci.yml | sha256sum | awk '{print $1}')
-          echo "key=apt-debs-${RUNNER_OS}-libfltk1.3-dev_$(read_one version 'libfltk1.3-dev')-$(read_one sha512 'libfltk1.3-dev archive')-shellcheck_$(read_one shellcheck_version shellcheck)-$(read_one shellcheck_sha512 shellcheck)-binutils_$(read_one binutils_version binutils)-$binutils_block" >> "$GITHUB_OUTPUT"
+          echo "binutils_block=$binutils_block" >> "$GITHUB_OUTPUT"
+      # restore-keys prefix below: a hash-only bump (same versions, corrected
+      # SHA-512) misses the exact key but prefix-restores the previous set,
+      # so unchanged .debs are reused. Prefix restore is safe here: every
+      # install step below skips only a version-named file already present
+      # and sha512sum -c - verifies each archive before install, so a stale
+      # or foreign .deb fails loudly instead of changing the tools. The
+      # new exact key then saves normally on an exact miss (actions/cache
+      # reserves the new key; a prefix entry under another key does not
+      # block it), which is the same pattern the zig cache above relies on.
       - id: apt-debs-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .apt-debs
           key: apt-debs-${{ runner.os }}-libfltk1.3-dev_${{ steps.apt-debs-version.outputs.fltk }}-${{ steps.apt-debs-version.outputs.fltk_sha512 }}-shellcheck_${{ steps.apt-debs-version.outputs.shellcheck }}-${{ steps.apt-debs-version.outputs.shellcheck_sha512 }}-binutils_${{ steps.apt-debs-version.outputs.binutils }}-${{ steps.apt-debs-version.outputs.binutils_block }}
-      # Fail fast when a hash-only bump leaves the new key with an older
-      # prefix entry: actions/cache cannot overwrite an existing key, so
-      # an exact miss here would download the pinned .debs, fail to save
-      # them, and report a miss on every run from then on. An exact hit
-      # or a true first miss both pass; a prefix restore under a key no
-      # run can save is the stuck state, named here instead of looking
-      # like an ordinary cache miss forever.
-      - name: Apt-debs cache can be saved
-        if: steps.apt-debs-cache.outputs.cache-hit != 'true' && steps.apt-debs-cache.outputs.cache-matched-key != '' && steps.apt-debs-cache.outputs.cache-matched-key != steps.apt-debs-version.outputs.key
-        run: |
-          set -euo pipefail
-          echo "apt-debs cache: restored '${{ steps.apt-debs-cache.outputs.cache-matched-key }}' under a new key, but actions/cache cannot save the new key over it; every run from here re-downloads the pinned .debs. Bump a pinned version (not only its SHA-512) or delete the stale cache entry." >&2
-          exit 1
-      # Same reporting as the build cache: a miss here is the install
-      # steps' apt downloads, and the log should say which happened. The
-      # outcome also lands in the step summary, so a run page shows a
-      # never-hitting apt cache (restore/upload cost every run) without
-      # scrolling the early log.
+          restore-keys: |
+            apt-debs-${{ runner.os }}-
+      # Same reporting as the build cache: exact hit, prefix restore, or a
+      # miss here is the install steps' apt downloads, and the log should
+      # say which happened. The outcome also lands in the step summary, so
+      # a run page shows a never-hitting apt cache (restore/upload cost
+      # every run) without scrolling the early log.
       - name: Report apt-debs cache outcome
         run: |
           set -euo pipefail
           if [[ "${{ steps.apt-debs-cache.outputs.cache-hit }}" == "true" ]]; then
             echo "apt-debs cache: exact hit; the pinned .debs are reused"
             echo "apt-debs cache: exact hit" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ -n "${{ steps.apt-debs-cache.outputs.cache-matched-key }}" ]]; then
+            echo "apt-debs cache: prefix restore of '${{ steps.apt-debs-cache.outputs.cache-matched-key }}'; missing .debs download below and are verified by SHA-512 before install"
+            echo "apt-debs cache: prefix restore of \`${{ steps.apt-debs-cache.outputs.cache-matched-key }}\`" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "apt-debs cache: miss; the install steps below download the pinned .debs"
             echo "apt-debs cache: miss; the install steps below download the pinned .debs" >> "$GITHUB_STEP_SUMMARY"
