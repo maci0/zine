@@ -120,7 +120,7 @@ jobs:
       # so a restore prefix built from it expands empty and can never
       # prefix-match a key built from the runner's $ImageOS shell var.
       - id: zig-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .zig-cache
@@ -205,7 +205,7 @@ jobs:
       # reserves the new key; a prefix entry under another key does not
       # block it), which is the same pattern the zig cache above relies on.
       - id: apt-debs-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .apt-debs
           key: apt-debs-${{ runner.os }}-libfltk1.3-dev_${{ steps.apt-debs-version.outputs.fltk }}-${{ steps.apt-debs-version.outputs.fltk_sha512 }}-shellcheck_${{ steps.apt-debs-version.outputs.shellcheck }}-${{ steps.apt-debs-version.outputs.shellcheck_sha512 }}-binutils_${{ steps.apt-debs-version.outputs.binutils }}-${{ steps.apt-debs-version.outputs.binutils_block }}
