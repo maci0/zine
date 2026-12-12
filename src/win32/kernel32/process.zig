@@ -217,7 +217,7 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
         }
 
         if (genv.registry.loadModule(load_name)) |mod| {
-            if (!mod.imports_resolved) {
+            if (!mod.imports_resolved.load(.acquire)) {
                 loader.resolveImports(genv, mod) catch |err| {
                     if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA failed to resolve imports: {}\n", .{err});
                     return 0;
@@ -228,8 +228,10 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
                 loader.copyModuleToGuest(mod);
             }
 
-            if (!mod.attached) {
-                mod.attached = true;
+            // Claim the attach atomically: two guest threads loading one DLL
+            // concurrently both passed the old check-then-set and ran
+            // DllMain(PROCESS_ATTACH) twice on the same module state.
+            if (mod.attached.cmpxchgStrong(false, true, .acq_rel, .acquire) == null) {
                 const opt_header = &mod.parser.getNtHeaders().OptionalHeader;
                 if (opt_header.AddressOfEntryPoint != 0) {
                     if (comptime !platform.is_wasm) {

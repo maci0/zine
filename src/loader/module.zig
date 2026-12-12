@@ -143,10 +143,15 @@ pub const Module = struct {
     entry_point: ?usize,
     /// The PE parser instance for this module.
     parser: pe.PEParser,
-    /// Whether this module's imports have been resolved.
-    imports_resolved: bool = false,
-    /// Whether this module is attached to the environment.
-    attached: bool = false,
+    /// Whether this module's imports have been resolved. Atomic: two guest
+    /// threads racing LoadLibrary for one DLL both reach the check, and a
+    /// plain bool let both resolve (double IAT walk) while a third read a
+    /// torn claim. Claimed with cmpxchg in `resolveImports`.
+    imports_resolved: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+    /// Whether this module is attached to the environment. Atomic for the
+    /// same reason: the check-then-set in LoadLibraryA let two racing
+    /// threads both observe false and both run DllMain(PROCESS_ATTACH).
+    attached: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     /// Loads a PE module from the specified path and prepares it for execution.
     pub fn load(allocator: std.mem.Allocator, path: []const u8) !*Module {

@@ -747,6 +747,43 @@ fn isSignaled(handle: usize) bool {
     };
 }
 
+/// Undo one successful `tryAcquire` from a failed WAIT_ALL pass: give the
+/// taken unit back (semaphore count, mutex recursion/ownership, auto-reset
+/// event signal) so the caller can retry the whole set. Manual-reset events
+/// and thread handles consumed nothing, so they need no undo. Without the
+/// rollback a WAIT_ALL that acquired half its set and then failed the rest
+/// kept that half — violating Win32's all-or-nothing wait and stealing
+/// semaphore units / mutex ownership other waiters were entitled to.
+fn undoAcquire(handle: usize) void {
+    const process = @import("process.zig");
+    if (process.getThreadInfo(handle)) |_| return;
+    const ko = getKernelObject(handle) orelse return;
+    defer releaseKernelObject(ko);
+    switch (ko.obj_type) {
+        .event => {
+            if (ko.event.manual_reset) return;
+            ko.event.mutex.lock();
+            defer ko.event.mutex.unlock();
+            ko.event.signaled = true;
+        },
+        .mutex => {
+            if (ko.mutex_obj.recursion.load(.acquire) > 1) {
+                _ = ko.mutex_obj.recursion.fetchSub(1, .acq_rel);
+                return;
+            }
+            ko.mutex_obj.owner.store(0, .release);
+            ko.mutex_obj.recursion.store(0, .release);
+            ko.mutex_obj.inner.unlock();
+        },
+        .semaphore => {
+            ko.semaphore.mutex.lock();
+            defer ko.semaphore.mutex.unlock();
+            ko.semaphore.count += 1;
+            ko.semaphore.cond.signal();
+        },
+    }
+}
+
 /// WaitForMultipleObjects: Waits until one or all of the specified objects are signaled.
 /// Implementation status: Partially implemented
 pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMilliseconds: u32) callconv(w32cc.WINAPI) u32 {
@@ -783,20 +820,26 @@ pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMi
             runtime.pauseOrAdvance(wait_poll_ns); // 1ms between polls
         }
     } else {
-        // Wait for ALL
+        // Wait for ALL: acquire-or-rollback. Checking isSignaled for every
+        // handle and then acquiring each one opened a window where a
+        // competitor took an object between check and acquire, and the
+        // unconditional acquire loop either returned success without
+        // holding every object or left a partial acquisition behind.
+        // Acquiring in order and undoing the prefix on failure keeps the
+        // wait all-or-nothing; each retry re-checks from scratch.
         while (true) {
-            var all_signaled = true;
+            var acquired: usize = 0;
+            var failed = false;
             for (0..count) |i| {
-                if (!isSignaled(handles[i])) {
-                    all_signaled = false;
+                if (tryAcquire(handles[i])) {
+                    acquired += 1;
+                } else {
+                    failed = true;
                     break;
                 }
             }
-            if (all_signaled) {
-                // Acquire all
-                for (0..count) |i| _ = tryAcquire(handles[i]);
-                return 0; // WAIT_OBJECT_0
-            }
+            if (!failed) return 0; // WAIT_OBJECT_0 — every object acquired
+            for (0..acquired) |i| undoAcquire(handles[i]);
             if (dwMilliseconds == 0 and dwMilliseconds != 0xFFFFFFFF) return 258;
             if (runtime.monoMilliTimestamp() >= deadline_ms) return 258;
             runtime.pauseOrAdvance(wait_poll_ns);

@@ -383,15 +383,20 @@ pub fn stub_waveOutGetNumDevs() callconv(w32cc.WINAPI) u32 {
 /// MMRESULT waveOutOpen(LPHWAVEOUT phwo, UINT uDeviceID, LPCWAVEFORMATEX pwfx, DWORD_PTR dwCallback, DWORD_PTR dwInstance, DWORD fdwOpen)
 /// Implementation status: Partially implemented
 /// Format from the last waveOutOpen WAVEFORMATEX, pushed to the backend
-/// on the first waveOutWrite (mirrors dsound's format_sent).
+/// on the first waveOutWrite (mirrors dsound's format_sent). Guarded by
+/// `waveout_format_mutex`: two guest threads opening/writing concurrently
+/// otherwise torn the rate/channels/bits triple (and double-sent) mid-push.
 var waveout_format: struct { rate: u32 = 22050, channels: u16 = 1, bits: u16 = 16 } = .{};
 var waveout_format_sent: bool = false;
+var waveout_format_mutex: runtime.Mutex = .{};
 
 pub fn waveOutOpen(phwo: usize, _: u32, pwfx: usize, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("WINMM: waveOutOpen\n", .{});
     // WAVEFORMATEX: nChannels +2, nSamplesPerSec +4, wBitsPerSample +14.
     if (pwfx != 0) {
         const fx = @as([*]u8, @ptrFromInt(pwfx));
+        waveout_format_mutex.lock();
+        defer waveout_format_mutex.unlock();
         waveout_format.channels = @as(*align(1) u16, @ptrCast(fx + 2)).*;
         waveout_format.rate = @as(*align(1) u32, @ptrCast(fx + 4)).*;
         waveout_format.bits = @as(*align(1) u16, @ptrCast(fx + 14)).*;
@@ -422,9 +427,13 @@ pub fn waveOutWrite(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
         // WAVEHDR: lpData +0, dwBufferLength +4, dwFlags +16.
         const lp_data = @as(*align(1) u32, @ptrFromInt(pwh)).*;
         const buf_len = @as(*align(1) u32, @ptrFromInt(pwh + 4)).*;
-        if (!waveout_format_sent) {
-            waveout_format_sent = true;
-            renderer.setAudioFormat(waveout_format.rate, waveout_format.channels, waveout_format.bits);
+        {
+            waveout_format_mutex.lock();
+            defer waveout_format_mutex.unlock();
+            if (!waveout_format_sent) {
+                waveout_format_sent = true;
+                renderer.setAudioFormat(waveout_format.rate, waveout_format.channels, waveout_format.bits);
+            }
         }
         if (lp_data != 0 and buf_len > 0) {
             const data = @as([*]const u8, @ptrFromInt(trace.addr(lp_data)))[0..buf_len];
