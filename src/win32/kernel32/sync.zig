@@ -14,6 +14,7 @@ const text_utils = @import("../../text_utils.zig");
 const ERROR_ALREADY_EXISTS: u32 = 183;
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_INVALID_HANDLE: u32 = 6;
+const ERROR_INVALID_PARAMETER: u32 = 87;
 
 /// Gap between polls of an object that may be signaled by another thread.
 /// Charged to the virtual clock when one is installed, so a simulated run
@@ -940,7 +941,10 @@ pub fn TlsAlloc() callconv(w32cc.WINAPI) u32 {
 pub fn TlsGetValue(dwTlsIndex: u32) callconv(w32cc.WINAPI) usize {
     tls_mutex.lock();
     defer tls_mutex.unlock();
-    if (dwTlsIndex >= MAX_TLS_SLOTS) return 0;
+    if (dwTlsIndex >= MAX_TLS_SLOTS) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
     const entry = getOrCreateTlsEntry();
     return entry.slots[dwTlsIndex];
 }
@@ -949,8 +953,20 @@ pub fn TlsGetValue(dwTlsIndex: u32) callconv(w32cc.WINAPI) usize {
 pub fn TlsSetValue(dwTlsIndex: u32, lpTlsValue: usize) callconv(w32cc.WINAPI) i32 {
     tls_mutex.lock();
     defer tls_mutex.unlock();
-    if (dwTlsIndex >= MAX_TLS_SLOTS) return 0;
+    // A bad index and an index with no entry both fail, and say so: returning
+    // TRUE for a write that never landed made a guest's own bookkeeping
+    // look written when the next read handed back zero. The overflow entry
+    // is the shared dummy getOrCreateTlsEntry returns when the thread table
+    // is full, so success there would only alias every unregistered thread.
+    if (dwTlsIndex >= MAX_TLS_SLOTS) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
     const entry = getOrCreateTlsEntry();
+    if (entry == &tls_overflow_entry) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
     entry.slots[dwTlsIndex] = lpTlsValue;
     return 1;
 }
@@ -1272,17 +1288,27 @@ pub fn FlsAlloc(lpCallback: usize) callconv(w32cc.WINAPI) u32 {
 
 /// Implementation status: Partially implemented
 pub fn FlsGetValue(dwFlsIndex: u32) callconv(w32cc.WINAPI) usize {
-    if (dwFlsIndex >= MAX_FLS_SLOTS) return 0;
+    // Lock before the bounds read-out below costs a SetLastError: the value
+    // read races a concurrent FlsSetValue/FlsFree on another thread without
+    // it, and SetLastError itself takes last_error_mutex, so taking
+    // fls_mutex first also keeps the lock order one-way.
     fls_mutex.lock();
     defer fls_mutex.unlock();
+    if (dwFlsIndex >= MAX_FLS_SLOTS) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
     return fls_values[dwFlsIndex];
 }
 
 /// Implementation status: Partially implemented
 pub fn FlsSetValue(dwFlsIndex: u32, lpFlsData: usize) callconv(w32cc.WINAPI) i32 {
-    if (dwFlsIndex >= MAX_FLS_SLOTS) return 0;
     fls_mutex.lock();
     defer fls_mutex.unlock();
+    if (dwFlsIndex >= MAX_FLS_SLOTS) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
     fls_values[dwFlsIndex] = lpFlsData;
     return 1; // TRUE
 }
@@ -1781,4 +1807,18 @@ test "named kernel objects match case-insensitively across NFC and NFD" {
     const opened = OpenMutexA(0, 0, @intFromPtr(twin_buf[0..].ptr));
     try std.testing.expectEqual(created, opened);
     if (opened == created) _ = closeKernelObject(opened);
+}
+
+test "TlsSetValue fails loudly on a bad index and on a full thread table" {
+    const saved_threads = tls_threads;
+    const saved_overflow = tls_overflow_entry;
+    defer {
+        tls_threads = saved_threads;
+        tls_overflow_entry = saved_overflow;
+    }
+    try std.testing.expectEqual(@as(i32, 0), TlsSetValue(MAX_TLS_SLOTS, 1));
+    const tid = std.Thread.getCurrentId();
+    for (&tls_threads) |*entry| entry.thread_id = tid +% 1;
+    try std.testing.expectEqual(@as(i32, 0), TlsSetValue(0, 0xBEEF));
+    try std.testing.expectEqual(@as(usize, 0), tls_overflow_entry.slots[0]);
 }
