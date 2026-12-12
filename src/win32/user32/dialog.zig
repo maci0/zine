@@ -7,6 +7,7 @@ const renderer = @import("../../gui/renderer.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const runtime_mod = @import("../../runtime.zig");
+const log = @import("../../log.zig");
 
 const DIALOG_HWND: usize = 0x00000456;
 
@@ -46,7 +47,10 @@ pub fn DialogBoxParamA(hInstance: usize, lpTemplateName: usize, hWndParent: usiz
 
         if (mod) |m| {
             const dialog_parser = @import("../../loader/dialog_parser.zig");
-            if (dialog_parser.parseDialogResource(m.allocator, m, @as(u32, @intCast(lpTemplateName))) catch null) |json_str| {
+            if (dialog_parser.parseDialogResource(m.allocator, m, @as(u32, @intCast(lpTemplateName))) catch |err| blk: {
+                log.warn("DialogBoxParamA: parsing dialog resource {d} failed: {t} (showing stub message)", .{ lpTemplateName, err });
+                break :blk null;
+            }) |json_str| {
                 renderer.showDialog(json_str);
                 m.allocator.free(json_str);
                 pushed = true;
@@ -443,7 +447,10 @@ pub fn CreateDialogParamA(hInstance: usize, lpTemplateName: usize, hWndParent: u
         if (mod) |m| {
             if (trace.enable_tracing) trace.print("  dialog: found module, parsing resource {d}...\n", .{@as(u32, @intCast(lpTemplateName))});
             const dialog_parser = @import("../../loader/dialog_parser.zig");
-            if (dialog_parser.parseDialogResource(m.allocator, m, @as(u32, @intCast(lpTemplateName))) catch null) |json_str| {
+            if (dialog_parser.parseDialogResource(m.allocator, m, @as(u32, @intCast(lpTemplateName))) catch |err| blk: {
+                log.warn("CreateDialogParamA: parsing dialog resource {d} failed: {t} (no controls shown)", .{ lpTemplateName, err });
+                break :blk null;
+            }) |json_str| {
                 if (trace.enable_tracing) trace.print("  dialog: parsed {d} bytes JSON\n", .{json_str.len});
                 // Every dialog renders its controls; a second dialog's
                 // controls replace the cache like the main dialog's do.

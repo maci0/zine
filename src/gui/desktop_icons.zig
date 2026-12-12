@@ -9,6 +9,7 @@ const std = @import("std");
 const runtime = @import("../runtime.zig");
 const json_escape = @import("../json_escape.zig");
 const pe_icon = @import("pe_icon.zig");
+const log = @import("../log.zig");
 
 /// Builds the `desktop_icons` message for the current Desktop directory.
 /// The caller owns the returned bytes and frees them with `allocator`.
@@ -130,7 +131,14 @@ fn extractExeIconBase64(allocator: std.mem.Allocator, filename: []const u8) ?[]c
 
     const file_data = allocator.alloc(u8, @intCast(file_size)) catch return null;
     defer allocator.free(file_data);
-    const bytes_read = file.readPositionalAll(runtime.io(), file_data, 0) catch return null;
+    const bytes_read = file.readPositionalAll(runtime.io(), file_data, 0) catch |err| {
+        log.warn("desktop_icons: reading '{s}' for its icon failed: {t} (no icon shown)", .{ filename, err });
+        return null;
+    };
+    if (bytes_read < file_data.len) {
+        log.warn("desktop_icons: short read of '{s}' for its icon: {d} of {d} bytes (no icon shown)", .{ filename, bytes_read, file_data.len });
+        return null;
+    }
     if (bytes_read < 64) return null;
 
     // Parse PE to find icon resources
