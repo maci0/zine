@@ -1360,7 +1360,7 @@ hardening() {
 # (each is its own slow door; the gate already builds zine elsewhere,
 # and modes 3-8 verdicts rest on the same run() this step exercises).
 #
-# Eleven verdicts, each against a constructed wrong run:
+# Twelve verdicts, each against a constructed wrong run:
 #   1. unchanged host binary twice (A/A): accepted, and the A/A line
 #      says the pair agreed. Mode 2's 32-bit binary cannot build
 #      everywhere, so only mode 1 must appear; a missing 32-bit
@@ -1421,6 +1421,11 @@ hardening() {
 #      line was already guarded on a full count, but the round was
 #      dropped silently and the run still printed its success
 #      banner over fewer samples than ROUNDS claimed.
+#  15. an all-zero host budget ("000"): refused by name, because
+#      the dedicated case pattern matched only the single token
+#      "0" -- "000" normalised to a zero wall floor over zero
+#      guest work, and the A/A pair agreed on rates for a run
+#      that measured nothing.
 # The scratch binaries are built here and handed to benchmark.sh by
 # path; benchmark.sh preserves supplied binaries, so the prebuilt
 # ranks are exactly what its run() judges.
@@ -1768,6 +1773,32 @@ check_bench() {
         status=1
     elif grep -qF 'Benchmark complete.' "$scratch/extra.log"; then
         printf 'check_bench: extra-line rounds run refused but still printed a success banner\n' >&2
+        status=1
+    fi
+    # 15. All-zero host budget ("000"): the case pattern that used
+    # to guard ZINE_BENCH_DURATION_MS matched only the single
+    # token "0", so "000" normalised to a zero wall floor over
+    # zero guest work and the A/A pair agreed over rates measured
+    # from nothing -- exit 0 and a success banner. The fake
+    # binary is slow enough to clear any nonzero floor, so only
+    # the budget refusal itself can catch it, and it must name
+    # the variable with no success banner.
+    printf '#!/bin/sh\nsleep 1\nprintf "1. Integer Arithmetic... 100 Kops/s benchgate\\n2. Memory Bandwidth...   100 MB/s benchgate\\n3. String Operations...  100 Kops/s benchgate\\n4. Sieve (primes)...     100 iterations/sec benchgate\\n"\n' > "$scratch/zerohost64"
+    chmod +x "$scratch/zerohost64"
+    printf 'check_bench: all-zero host budget must be refused\n'
+    if env ZINE_BENCH_SKIP_BUILD=1 ZINE_BENCH_DURATION_MS=000 ZINE_BENCH_RANK=benchgate \
+        ZINE_BENCH_LINUX64="$scratch/zerohost64" \
+        ZINE_BENCH_LINUX32="$scratch/nope32" \
+        ZINE_BENCH_DIR="$scratch/zerohost" bash tests/benchmark.sh >"$scratch/zerohost.log" 2>&1; then
+        printf 'check_bench: all-zero host budget was accepted; log follows\n' >&2
+        cat "$scratch/zerohost.log" >&2
+        status=1
+    elif grep -qF 'Benchmark complete.' "$scratch/zerohost.log"; then
+        printf 'check_bench: all-zero host budget refused but still printed a success banner\n' >&2
+        status=1
+    elif ! grep -qF 'ZINE_BENCH_DURATION_MS must be a positive integer' "$scratch/zerohost.log"; then
+        printf 'check_bench: all-zero host budget refused for an unnamed reason; log follows\n' >&2
+        cat "$scratch/zerohost.log" >&2
         status=1
     fi
     rm -rf "$scratch"

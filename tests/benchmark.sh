@@ -106,7 +106,11 @@ esac
 # Host-mode guest budget in ms. The host binary runs DURATION=3 s
 # unless ZINE_BENCH_DURATION_MS overrides it at run time (smoke
 # runs); a supplied host binary must honour the same override or
-# carry no rank and refuse itself.
+# carry no rank and refuse itself. Validated here, with the other
+# knobs' positive_int() below (which normalises via 10#): this case
+# pattern alone let "000"/"00" through as a zero budget -- the
+# wall floor became 0 ms, the host binary ran zero work per test,
+# and the A/A pair agreed on rates for work that never ran.
 HOST_MS="${ZINE_BENCH_DURATION_MS:-3000}"
 case "$HOST_MS" in
     ""|*[!0-9]*)
@@ -116,6 +120,14 @@ case "$HOST_MS" in
     *)
         ;;
 esac
+# Cap the digits too (as positive_int() below does for the
+# other knobs): an over-long token overflows shell
+# arithmetic and could normalise into a small positive
+# budget while the guest parse of the raw token differed.
+if (( ${#HOST_MS} > 9 )); then
+    echo "Error: ZINE_BENCH_DURATION_MS must be a positive integer of at most 9 digits (ms), got <$HOST_MS>" >&2
+    exit 2
+fi
 # 10# keeps a leading-zero budget ("0300") out of the octal trap in
 # arithmetic expansion, which would read it as 192 (or error on 08/09).
 # A value of zero must refuse by name, not slip the pattern above:
@@ -187,6 +199,15 @@ positive_int() {
     fi
     # Normalise in the caller's variable (010 -> 10) so every later
     # arithmetic use and the -DDURATION_MS= guest parse see decimal.
+    # Cap the digits too: an over-long token overflows shell
+    # arithmetic (99999999999999999999 reads back as a small or
+    # negative number), so a huge budget could normalise into a
+    # small positive one and pass while the guest C parse of the
+    # un-normalised token did something else entirely.
+    if [[ ! $value =~ ^[0-9]{1,9}$ ]]; then
+        echo "Error: $name must be a positive integer of at most 9 digits, got <$value>" >&2
+        exit 1
+    fi
     printf -v "$name" '%s' "$((10#$value))"
 }
 if [[ -n "${ZINE_VIRTUAL_CLOCK_NS:-}" || -n "${ZINE_CLOCK_STEP_NS:-}" ]]; then
@@ -201,6 +222,7 @@ positive_int TIMEOUT "$TIMEOUT"
 positive_int TIMEOUT_INTERP "$TIMEOUT_INTERP"
 positive_int TIMEOUT_WASM "$TIMEOUT_WASM"
 positive_int ROUNDS "$ROUNDS"
+positive_int HOST_MS "$HOST_MS"
 
 RED='\033[0;31m'
 YELLOW='\033[1;33m'
@@ -809,7 +831,12 @@ fi
 # --- 3. Wine ---
 header "3. Wine (Win32 PE)"
 if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && command -v wine &>/dev/null && [ -f "$BENCH_WIN32" ]; then
-    run "$TIMEOUT" "wine failed" $((DURATION_MS)) "$BENCH_WIN32" -- wine "$BENCH_WIN32"
+    # The runner is part of the workload: fingerprint it beside the
+    # PE, or a wine upgrade between sessions reads as a zine change
+    # in a guest-vs-wine comparison. fingerprint() on a path works
+    # for an ELF or script alike; a bare name resolves via PATH.
+    WINE_BIN="$(command -v wine)"
+    run "$TIMEOUT" "wine failed" $((DURATION_MS)) "$BENCH_WIN32" "$WINE_BIN" -- wine "$BENCH_WIN32"
 else
     skip "wine not installed or Win32 binary missing"
 fi
@@ -838,7 +865,8 @@ fi
 # --- 6. Zine WASM via wasmtime ---
 header "6. Zine WASM (wasmtime)"
 if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && command -v wasmtime &>/dev/null && [ -f "$ZINE_WASM_PLAIN" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
-    run "$TIMEOUT_WASM" "wasmtime failed" $((DURATION_MS_SLOW)) "$ZINE_WASM_PLAIN" "$BENCH_WIN32_SLOW" -- wasmtime --dir=. "$ZINE_WASM_PLAIN" -- "$BENCH_WIN32_SLOW"
+    WASMTIME_BIN="$(command -v wasmtime)"
+    run "$TIMEOUT_WASM" "wasmtime failed" $((DURATION_MS_SLOW)) "$ZINE_WASM_PLAIN" "$BENCH_WIN32_SLOW" "$WASMTIME_BIN" -- wasmtime --dir=. "$ZINE_WASM_PLAIN" -- "$BENCH_WIN32_SLOW"
 else
     skip "wasmtime not installed or WASM binary missing"
 fi
@@ -847,7 +875,8 @@ fi
 header "7. Zine WASM (wasmer)"
 if [ -z "${ZINE_BENCH_SKIP_BUILD:-}" ] && command -v wasmer &>/dev/null && [ -f "$ZINE_WASM_PLAIN" ] && [ -f "$BENCH_WIN32_SLOW" ]; then
     PROJECT_DIR="$(pwd)"
-    run "$TIMEOUT_WASM" "wasmer failed" $((DURATION_MS_SLOW)) "$ZINE_WASM_PLAIN" "$BENCH_WIN32_SLOW" -- wasmer run --volume "$PROJECT_DIR:$PROJECT_DIR" --volume . \
+    WASMER_BIN="$(command -v wasmer)"
+    run "$TIMEOUT_WASM" "wasmer failed" $((DURATION_MS_SLOW)) "$ZINE_WASM_PLAIN" "$BENCH_WIN32_SLOW" "$WASMER_BIN" -- wasmer run --volume "$PROJECT_DIR:$PROJECT_DIR" --volume . \
         "$ZINE_WASM_PLAIN" -- "$PROJECT_DIR/$BENCH_WIN32_SLOW"
 else
     skip "wasmer not installed or WASM binary missing"
@@ -892,6 +921,10 @@ if ((AA_MEASURED == 0)); then
     echo "Note: host modes ran once; no A/A noise floor was measured."
     echo "Set ZINE_BENCH_DURATION_MS (ms) for short A/A-checked host runs (the check_bench gate step does this)."
 fi
+# Logged at every round count, not only ROUNDS=1: with ROUNDS>1 the
+# guest modes repeat back to back in fixed order too, so the same
+# "no interleaving" caveat applies to their medians.
+echo "Note: modes run in fixed order, never interleaved; a cross-mode gap inside one session may be drift, not code. Set ZINE_BENCH_ROUNDS>=2 before quoting one."
 if ((FAILED_MODES > 0 || INCONCLUSIVE_MODES > 0)); then
     echo "================================================================"
     exit 1
