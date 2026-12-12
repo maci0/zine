@@ -158,6 +158,11 @@ const D3D8Resource = extern struct {
     parent: ?*D3D8Resource = null,
     data: ?[*]u8 = null,
     data_len: usize = 0,
+    /// Pool bookkeeping, not part of the COM layout the guest sees past
+    /// `lpVtbl`: a slot is live while `in_use` holds, and `Release`
+    /// returns the slot (and its lazy `data` block) instead of leaking
+    /// one `raw_alloc` per Create* call for the life of the process.
+    in_use: bool = false,
 };
 
 var resource_vtbl: [64]usize = undefined;
@@ -191,12 +196,46 @@ fn surfaceBufferBytes() usize {
     return @intCast(@min(area, @as(u64, renderer.framebuf_bytes)));
 }
 
+/// Cap on live D3D8 resources (textures, surfaces, vertex/index
+/// buffers). Every Create* previously `raw_alloc`'d a fresh struct whose
+/// Release was a generic noop returning 0, so a guest streaming
+/// textures per frame grew the host heap without bound until OOM. The
+/// cap mirrors the DDraw surface pool (256); past it, creation fails
+/// with OUTOFVIDEOMEMORY like a real driver at capacity.
+pub const max_resources = 256;
+var resource_pool: [max_resources]D3D8Resource = @as([max_resources]D3D8Resource, @splat(.{ .lpVtbl = &resource_vtbl }));
+var resource_pool_mutex: @import("../runtime.zig").Mutex = .{};
+
 fn allocResource() ?*D3D8Resource {
-    const memory = @import("shared.zig").raw_alloc(@sizeOf(D3D8Resource)) orelse return null;
-    const resource: *D3D8Resource = @ptrCast(@alignCast(memory));
-    resource.* = .{ .lpVtbl = &resource_vtbl, .width = renderer.frameWidth(), .height = renderer.frameHeight() };
-    _ = @atomicRmw(usize, &next_resource, .Add, 1, .monotonic);
-    return resource;
+    resource_pool_mutex.lock();
+    defer resource_pool_mutex.unlock();
+    for (&resource_pool) |*slot| {
+        if (slot.in_use) continue;
+        slot.* = .{ .lpVtbl = &resource_vtbl, .width = renderer.frameWidth(), .height = renderer.frameHeight(), .in_use = true };
+        _ = @atomicRmw(usize, &next_resource, .Add, 1, .monotonic);
+        return slot;
+    }
+    return null;
+}
+
+/// Return one resource's slot (and its lazy pixel/vertex data) to the
+/// pool. A pointer that is not a pool slot — a stack `D3D8Resource` in a
+/// test, a double Release, an already-returned slot — is ignored, so a
+/// guest over-releasing cannot free a neighbour's live resource twice.
+/// `parent` surfaces (GetSurfaceLevel copies) return their own slot
+/// only; the parent keeps its own data block.
+fn freeResource(resource: *D3D8Resource) void {
+    resource_pool_mutex.lock();
+    defer resource_pool_mutex.unlock();
+    const base = @intFromPtr(&resource_pool[0]);
+    const addr = @intFromPtr(resource);
+    if (addr < base or addr >= base + @sizeOf(@TypeOf(resource_pool))) return;
+    if ((addr - base) % @sizeOf(D3D8Resource) != 0) return;
+    if (!resource.in_use) return;
+    if (resource.data) |data| {
+        @import("shared.zig").raw_free(@ptrCast(data));
+    }
+    resource.* = .{ .lpVtbl = &resource_vtbl };
 }
 
 fn allocSurface() ?*D3D8Resource {
@@ -709,7 +748,10 @@ fn device_CreateTexture(this: *IDirect3DDevice8, Width: u32, Height: u32, Levels
         ppTexture.* = null;
         return @bitCast(w32.D3DERR_INVALIDCALL);
     }
-    ppTexture.* = allocResource() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    ppTexture.* = allocResource() orelse {
+        ppTexture.* = null;
+        return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    };
     const texture = ppTexture.*.?;
     texture.lpVtbl = &texture_vtbl;
     texture.width = Width;
@@ -730,7 +772,10 @@ fn device_CreateVertexBuffer(this: *IDirect3DDevice8, Length: u32, Usage: u32, F
         ppVB.* = null;
         return @bitCast(w32.D3DERR_INVALIDCALL);
     }
-    ppVB.* = allocResource() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    ppVB.* = allocResource() orelse {
+        ppVB.* = null;
+        return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    };
     ppVB.*.?.data_len = Length;
     return 0;
 }
@@ -745,7 +790,10 @@ fn device_CreateIndexBuffer(this: *IDirect3DDevice8, Length: u32, Usage: u32, Fo
         ppIB.* = null;
         return @bitCast(w32.D3DERR_INVALIDCALL);
     }
-    ppIB.* = allocResource() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    ppIB.* = allocResource() orelse {
+        ppIB.* = null;
+        return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    };
     ppIB.*.?.data_len = Length;
     return 0;
 }
@@ -759,7 +807,10 @@ fn device_CreateRenderTarget(this: *IDirect3DDevice8, Width: u32, Height: u32, F
         ppSurface.* = null;
         return @bitCast(w32.D3DERR_INVALIDCALL);
     }
-    ppSurface.* = allocSurface() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    ppSurface.* = allocSurface() orelse {
+        ppSurface.* = null;
+        return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    };
     ppSurface.*.?.width = Width;
     ppSurface.*.?.height = Height;
     ppSurface.*.?.format = Format;
@@ -776,7 +827,10 @@ fn device_CreateDepthStencilSurface(this: *IDirect3DDevice8, Width: u32, Height:
         ppSurface.* = null;
         return @bitCast(w32.D3DERR_INVALIDCALL);
     }
-    ppSurface.* = allocSurface() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    ppSurface.* = allocSurface() orelse {
+        ppSurface.* = null;
+        return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    };
     ppSurface.*.?.width = Width;
     ppSurface.*.?.height = Height;
     ppSurface.*.?.format = Format;
@@ -791,7 +845,10 @@ fn device_CreateImageSurface(this: *IDirect3DDevice8, Width: u32, Height: u32, F
         ppSurface.* = null;
         return @bitCast(w32.D3DERR_INVALIDCALL);
     }
-    ppSurface.* = allocSurface() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    ppSurface.* = allocSurface() orelse {
+        ppSurface.* = null;
+        return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    };
     ppSurface.*.?.width = Width;
     ppSurface.*.?.height = Height;
     ppSurface.*.?.format = Format;
@@ -804,7 +861,10 @@ fn device_GetBackBuffer(this: *IDirect3DDevice8, BackBuffer: u32, Type: u32, ppB
     _ = this;
     _ = BackBuffer;
     _ = Type;
-    ppBackBuffer.* = allocSurface() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    ppBackBuffer.* = allocSurface() orelse {
+        ppBackBuffer.* = null;
+        return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    };
     return 0;
 }
 
@@ -817,13 +877,19 @@ fn device_SetRenderTarget(this: *IDirect3DDevice8, pRenderTarget: usize, pNewZSt
 
 fn device_GetRenderTarget(this: *IDirect3DDevice8, ppRenderTarget: *?*D3D8Resource) callconv(w32cc.WINAPI) i32 {
     _ = this;
-    ppRenderTarget.* = allocSurface() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    ppRenderTarget.* = allocSurface() orelse {
+        ppRenderTarget.* = null;
+        return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    };
     return 0;
 }
 
 fn device_GetDepthStencilSurface(this: *IDirect3DDevice8, ppZStencilSurface: *?*D3D8Resource) callconv(w32cc.WINAPI) i32 {
     _ = this;
-    ppZStencilSurface.* = allocSurface() orelse return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    ppZStencilSurface.* = allocSurface() orelse {
+        ppZStencilSurface.* = null;
+        return @bitCast(w32.D3DERR_OUTOFVIDEOMEMORY);
+    };
     return 0;
 }
 
@@ -845,6 +911,18 @@ fn device_CreatePixelShader(this: *IDirect3DDevice8, pFunction: usize, pHandle: 
 
 // Typed no-ops for unimplemented device methods (stdcall must pop correct arg count)
 fn noop1(_: usize) callconv(w32cc.WINAPI) usize {
+    return 0;
+}
+/// AddRef for pooled resources: single-owner for the guest's purposes,
+/// so it reports 1 without counting — Release is what returns the slot.
+fn resource_AddRef(_: *D3D8Resource) callconv(w32cc.WINAPI) u32 {
+    return 1;
+}
+/// Release for pooled resources: frees the lazy data block and returns
+/// the slot for reuse, so create/release cycles stop growing the host
+/// heap. Returns 0 (no references left), as a real COM object would.
+fn resource_Release(this: *D3D8Resource) callconv(w32cc.WINAPI) u32 {
+    freeResource(this);
     return 0;
 }
 fn noop2(_: usize, _: usize) callconv(w32cc.WINAPI) usize {
@@ -937,6 +1015,11 @@ fn resource_GetSurfaceLevel(this: *D3D8Resource, Level: u32, ppSurfaceLevel: *?*
     surface.* = this.*;
     surface.lpVtbl = &surface_vtbl;
     surface.parent = this;
+    // The copy shares the parent's lazy data pointer, but the parent
+    // owns that block: nulling it here keeps the child's Release from
+    // freeing storage the parent still locks through, and LockRect
+    // resolves `parent orelse this` and allocates on the owner anyway.
+    surface.data = null;
     ppSurfaceLevel.* = surface;
     return w32.D3D_OK;
 }
@@ -1142,8 +1225,8 @@ pub fn register(environment: *env.Environment) !void {
         entry.* = comPtr(noop3, "D3D8Resource::noop3");
     }
     resource_vtbl[0] = n3; // QueryInterface
-    resource_vtbl[1] = n1; // AddRef
-    resource_vtbl[2] = n1; // Release
+    resource_vtbl[1] = comPtr(resource_AddRef, "D3D8Resource::AddRef"); // AddRef
+    resource_vtbl[2] = comPtr(resource_Release, "D3D8Resource::Release"); // Release
     // IDirect3DResource8 methods (3-10) — set correct arg-count noops
     resource_vtbl[3] = comPtr(resource_GetDevice, "IDirect3DResource8::GetDevice");
     resource_vtbl[4] = n5; // SetPrivateData(this, refguid, pData, SizeOfData, Flags)
@@ -1248,9 +1331,11 @@ test "D3D8 resources return a device instead of succeeding with an unset output"
 
 test "D3D8 resource identities are not recycled while the guest still holds them" {
     const first = allocResource() orelse return error.OutOfMemory;
+    defer freeResource(first);
     first.lpVtbl = &texture_vtbl;
     for (0..64) |_| {
         const next = allocSurface() orelse return error.OutOfMemory;
+        defer freeResource(next);
         try std.testing.expect(next != first);
     }
     try std.testing.expect(first.lpVtbl == &texture_vtbl);
@@ -1260,6 +1345,7 @@ test "D3D8 surface levels retain texture metadata and parent identity" {
     var texture = D3D8Resource{ .lpVtbl = &texture_vtbl, .width = 64, .height = 16, .format = 21, .pool = 1 };
     var surface: ?*D3D8Resource = null;
     try std.testing.expectEqual(@as(i32, 0), resource_GetSurfaceLevel(&texture, 0, &surface));
+    defer freeResource(surface.?);
     var desc: [8]u32 = undefined;
     try std.testing.expectEqual(@as(i32, 0), surface_GetDesc(surface.?, &desc));
     try std.testing.expectEqualSlices(u32, &.{ 21, 1, 0, 1, 4096, 0, 64, 16 }, &desc);
@@ -1293,6 +1379,7 @@ test "D3D8 surface locks share texture storage without overwriting buffers" {
     var texture = D3D8Resource{ .lpVtbl = &texture_vtbl, .width = 8, .height = 4, .format = 21 };
     var surface: ?*D3D8Resource = null;
     try std.testing.expectEqual(@as(i32, 0), resource_GetSurfaceLevel(&texture, 0, &surface));
+    defer freeResource(surface.?);
     var locked: w32.D3DLOCKED_RECT = undefined;
     try std.testing.expectEqual(@as(i32, 0), resource_LockRect(&texture, 0, &locked, null, 0));
     try std.testing.expectEqual(@as(u32, 32), locked.Pitch);
@@ -1389,6 +1476,40 @@ test "D3D8 resourceData refuses a surface length past both caps before allocatin
     try std.testing.expect(huge.data == null);
     var zero = D3D8Resource{ .lpVtbl = undefined, .data_len = 0 };
     try std.testing.expect(resourceData(&zero) == null);
+}
+
+test "D3D8 resource pool bounds live resources and Release recycles the slot" {
+    var held: [max_resources]*D3D8Resource = undefined;
+    for (&held) |*slot| {
+        slot.* = allocResource() orelse return error.OutOfMemory;
+    }
+    defer for (held) |slot| freeResource(slot);
+    try std.testing.expect(allocResource() == null);
+    var overflow: ?*D3D8Resource = @ptrFromInt(0x1000);
+    try std.testing.expect(device_CreateTexture(&global_d3d8_device, 8, 8, 1, 0, 21, 0, &overflow) < 0);
+    try std.testing.expect(overflow == null);
+    freeResource(held[0]);
+    try std.testing.expectEqual(@as(u32, 0), resource_Release(held[0]));
+    const reused = allocResource() orelse return error.OutOfMemory;
+    defer freeResource(reused);
+    try std.testing.expectEqual(reused, held[0]);
+    try std.testing.expectEqual(@as(usize, 0), reused.data_len);
+    try std.testing.expect(reused.data == null);
+}
+
+test "D3D8 Release frees the lazy data block and keeps double-release safe" {
+    const resource = allocResource() orelse return error.OutOfMemory;
+    defer freeResource(resource);
+    resource.data_len = 64;
+    _ = resourceData(resource) orelse return error.OutOfMemory;
+    try std.testing.expect(resource.data != null);
+    try std.testing.expectEqual(@as(u32, 0), resource_Release(resource));
+    try std.testing.expect(!resource.in_use);
+    try std.testing.expect(resource.data == null);
+    try std.testing.expectEqual(@as(u32, 0), resource_Release(resource));
+    const again = allocResource() orelse return error.OutOfMemory;
+    defer freeResource(again);
+    try std.testing.expectEqual(again, resource);
 }
 
 test "D3D8 Present and Clear fail instead of silently skipping after a grow" {
