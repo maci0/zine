@@ -1176,7 +1176,7 @@ can be:
 | `zig-toml` (the only Zig package dependency, MIT) | commit `4a13e49`, package `0.3.0` | `build.zig.zon` names a commit-pinned `git+https` URL with a Zig content hash; its license ships as `share/licenses/zine/zig-toml.LICENSE` |
 | VanJS (MIT), embedded in the web UI | repackaged, no upstream release named; SHA-256 pinned | vendored at `src/gui/van.min.js`, shipped as `share/licenses/zine/van.LICENSE` |
 | `websocket-client` (Apache-2.0), MSVC integration tests only | `1.9.2` | `tests/requirements.txt`, exact pin with two sha256 hashes |
-| `PyYAML` (MIT), gate `check_scripts` only | `6.0.4` | `tests/requirements.txt`, exact pin with sdist and cp312-wheel sha256 hashes; installed with `--require-hashes` in CI and version-checked by the gate |
+| `PyYAML` (MIT), gate `check_scripts` only | `6.0.5` | `tests/requirements.txt`, exact pin with sdist and cp312-wheel sha256 hashes; installed with `--require-hashes` in CI and version-checked by the gate |
 
 Two optional builds link system libraries that arrive from the host package
 manager instead of a manifest, so no patch version is pinned in-tree for
