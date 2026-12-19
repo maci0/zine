@@ -999,10 +999,10 @@ const sbom_websocket_sha256 = [_][]const u8{
 // transcribed from that manifest (sdist and cp312 manylinux x86_64 wheel)
 // and re-checked on every configure. The license is PyPI's declared value
 // for this release (MIT).
-const sbom_pyyaml_version = "6.0.4";
+const sbom_pyyaml_version = "6.0.5";
 const sbom_pyyaml_sha256 = [_][]const u8{
-    "e24bf71af8a432d7808fabff134d38dfe16d3cbb41f2873bb4b1e42422de0a1a",
-    "93bfb2459195406a518e2f487a9bbf01df240175f31e06f5a252ac6734c7bbf0",
+    "0a4ff1cc504d5eb9d6b29df2b701379809d9a98a6d30c09a0ae135feb9b3b5f4",
+    "16aa9de7f6e3f71936a4bd131b00fe968a35c5964ae7a2af6395c69686860426",
 };
 
 /// CycloneDX 1.5 inventory of the third-party components behind a shipped
