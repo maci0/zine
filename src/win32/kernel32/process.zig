@@ -1612,7 +1612,7 @@ fn guestThreadId(handle: usize) u32 {
 /// Thread id of the calling thread, from the registry slot it runs in.
 fn currentGuestThreadId() u32 {
     if (comptime platform.is_native) {
-        const host_id = std.Thread.getCurrentId();
+        const host_id = runtime.currentThreadId();
         // `handle` is plain storage that CreateThread and CloseHandle write
         // under this lock, so the scan has to take it too.
         thread_registry_mutex.lock();
@@ -1888,7 +1888,7 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
     // Publish this host thread's id before any guest code runs, so an
     // ExitThread from the guest lands on this slot and not on another
     // running thread's.
-    thread_info.setHostThreadId(std.Thread.getCurrentId());
+    thread_info.setHostThreadId(runtime.currentThreadId());
 
     // Allocate a per-thread TEB so each thread has its own SEH chain and TLS.
     // Copy the main thread's TEB as a template. The allocation belongs to the
@@ -2098,7 +2098,7 @@ pub fn ExitThread(dwExitCode: u32) callconv(w32cc.WINAPI) void {
     // thread id, not on "some running thread", is what keeps one guest thread
     // from overwriting another's exit code.
     if (comptime platform.is_native) {
-        const tid = std.Thread.getCurrentId();
+        const tid = runtime.currentThreadId();
         // Same reason as currentGuestThreadId: the scan reads `handle`, which
         // CreateThread and CloseHandle mutate under the registry lock.
         thread_registry_mutex.lock();

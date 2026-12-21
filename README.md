@@ -73,6 +73,19 @@ minor.
 - GitHub Releases now include static Linux builds for x86 and x86_64 with
   SHA-256 checksums. Both builds are also available for v0.13.0.
 
+#### Fixed
+
+- `GetProcAddress` could panic while MSVC 6 `CL.EXE` started a compile.
+  Built-in DLL handles now keep pointing to the same export tables as more
+  DLLs are registered.
+- MSVCRT now aligns the wide command line on x86_64 and WASM. On x86_64,
+  logging and Win32 stubs also read the Linux thread ID without accessing
+  host thread-local storage while FS points to the guest thread.
+- MSVCRT `_atoldbl` now writes the 10-byte floating-point value that MSVC 6
+  expects. This fixes spurious C2177 errors on literals such as `1.0e30f`.
+- MSVC 6 `LINK.EXE` can now copy overlapping strings with `strncpy` without
+  triggering a host panic during a compile-and-link run.
+
 ### 0.13.0 (2026-12-12)
 
 #### Security fixes

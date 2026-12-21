@@ -370,7 +370,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_futime", time_mod.stub_futime);
     try environment.addBuiltinExportComptime(m, "_osver", misc.stub_ignore_ptr);
     try environment.addBuiltinExportComptime(m, "__unDName", misc.stub_ignore_ptr);
-    try environment.addBuiltinExportComptime(m, "_atoldbl", misc.stub_ignore_i32);
+    try environment.addBuiltinExportComptime(m, "_atoldbl", string.atoldbl);
     try environment.addBuiltinExportComptime(m, "_adj_fdiv_r", misc.stub_ignore_i32);
     try environment.addBuiltinExportComptime(m, "_findfirst", file.findfirst);
     try environment.addBuiltinExportComptime(m, "_findnext", file.findnext);

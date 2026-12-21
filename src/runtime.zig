@@ -7,6 +7,15 @@
 
 const std = @import("std");
 
+/// Compat-mode stubs and signal handlers run with FS pointing at the guest
+/// TEB. Zig's cached Linux thread ID reads host TLS through FS on x86_64.
+pub fn currentThreadId() std.Thread.Id {
+    const target = @import("builtin").target;
+    if (comptime target.os.tag == .linux and target.cpu.arch == .x86_64)
+        return @intCast(std.os.linux.gettid());
+    return std.Thread.getCurrentId();
+}
+
 // Default to the debug Io so hot callers (log/trace/stubs) skip a null-check.
 // `init` overwrites these at startup before guest code runs.
 var io_instance: std.Io = std.Options.debug_io;

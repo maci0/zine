@@ -74,7 +74,7 @@ const ErrnoEntry = struct { thread_id: u64, value: i32 };
 var errno_threads: [MAX_ERRNO_THREADS]ErrnoEntry = @splat(.{ .thread_id = 0, .value = 0 });
 
 fn errnoSlotLocked() *i32 {
-    const tid = std.Thread.getCurrentId();
+    const tid = runtime.currentThreadId();
     for (&errno_threads) |*e| {
         if (e.thread_id == tid) return &e.value;
     }
@@ -107,7 +107,7 @@ pub fn setErrno(v: i32) void {
 /// Clears the calling thread's entry so a recycled host thread id starts
 /// at zero. Called from the guest thread exit path (process.zig).
 pub fn releaseErrnoForCurrentThread() void {
-    const tid = std.Thread.getCurrentId();
+    const tid = runtime.currentThreadId();
     errno_mutex.lock();
     defer errno_mutex.unlock();
     for (&errno_threads) |*e| {

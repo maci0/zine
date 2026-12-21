@@ -109,7 +109,7 @@ pub fn EnterCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) voi
     if (lpCriticalSection == 0) return;
     const cs = getOrCreateCS(lpCriticalSection) orelse return;
     defer releaseCS(cs);
-    const tid = std.Thread.getCurrentId();
+    const tid = runtime.currentThreadId();
     if (cs.owner.load(.monotonic) == tid) {
         // Recursive entry — same thread, just bump count. Only the owner
         // touches this counter on this path, but Leave's release path
@@ -369,7 +369,7 @@ const NamedInit = struct {
             .mutex => {
                 if (self.mutex_initial_owner) {
                     ko.mutex_obj.inner.lock();
-                    ko.mutex_obj.owner.store(std.Thread.getCurrentId(), .release);
+                    ko.mutex_obj.owner.store(runtime.currentThreadId(), .release);
                     ko.mutex_obj.recursion.store(1, .release);
                 }
             },
@@ -635,7 +635,7 @@ fn waitOnKernelObject(ko: *KernelObject, dwMilliseconds: u32) u32 {
             return 0; // WAIT_OBJECT_0
         },
         .mutex => {
-            const tid = std.Thread.getCurrentId();
+            const tid = runtime.currentThreadId();
             if (ko.mutex_obj.owner.load(.acquire) == tid) {
                 _ = ko.mutex_obj.recursion.fetchAdd(1, .acq_rel);
                 return 0; // WAIT_OBJECT_0
@@ -709,7 +709,7 @@ fn tryAcquire(handle: usize) bool {
             return false;
         },
         .mutex => {
-            const tid = std.Thread.getCurrentId();
+            const tid = runtime.currentThreadId();
             if (ko.mutex_obj.owner.load(.acquire) == tid) {
                 _ = ko.mutex_obj.recursion.fetchAdd(1, .acq_rel);
                 return true;
@@ -752,7 +752,7 @@ fn isSignaled(handle: usize) bool {
         },
         .mutex => blk: {
             const owner = ko.mutex_obj.owner.load(.acquire);
-            break :blk owner == 0 or owner == std.Thread.getCurrentId();
+            break :blk owner == 0 or owner == runtime.currentThreadId();
         },
         .semaphore => blk: {
             ko.semaphore.mutex.lock();
@@ -906,7 +906,7 @@ var tls_overflow_entry: TlsThreadEntry = .{
 };
 
 fn getOrCreateTlsEntry() *TlsThreadEntry {
-    const tid = std.Thread.getCurrentId();
+    const tid = runtime.currentThreadId();
     // Find existing entry for this thread
     for (&tls_threads) |*entry| {
         if (entry.thread_id == tid) return entry;
@@ -927,7 +927,7 @@ fn getOrCreateTlsEntry() *TlsThreadEntry {
 /// thread ids are reused once a thread exits, and the entries are keyed by
 /// exactly that id.
 pub fn releaseTlsEntryForCurrentThread() void {
-    const tid = std.Thread.getCurrentId();
+    const tid = runtime.currentThreadId();
     tls_mutex.lock();
     defer tls_mutex.unlock();
     for (&tls_threads) |*entry| {
@@ -1025,7 +1025,7 @@ pub fn CreateMutexA(lpMutexAttributes: usize, bInitialOwner: i32, lpName: usize)
     const ko = allocKernelObject(.mutex) orelse return 0;
     if (bInitialOwner != 0) {
         ko.mutex_obj.inner.lock();
-        ko.mutex_obj.owner.store(std.Thread.getCurrentId(), .release);
+        ko.mutex_obj.owner.store(runtime.currentThreadId(), .release);
         ko.mutex_obj.recursion.store(1, .release);
     }
     return ko.handle;

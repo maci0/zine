@@ -934,7 +934,7 @@ pub fn sscanf_impl(input: [*:0]const u8, fmt_str: [*:0]const u8, ap: usize) i32 
                 // Default target is float (4 bytes); 'l' widens to double.
                 // Overflow yields +/-HUGE_VAL (Inf here) per C, which
                 // parseFloat already produces for "1e9999".
-                const scanned = @import("string.zig").scanFloatPrefix(buf, buf_idx) orelse break;
+                const scanned = @import("string.zig").scanFloatPrefix(f64, buf, buf_idx) orelse break;
                 if (out_addr != 0) {
                     const out: [*]u8 = @ptrFromInt(out_addr);
                     // 'l' was consumed above without touching `size` (for

@@ -453,7 +453,7 @@ var last_error_threads: [MAX_LAST_ERROR_THREADS]LastErrorEntry = @splat(.{ .thre
 var last_error_overflow: u32 = 0;
 
 fn lastErrorSlot() *u32 {
-    const tid = std.Thread.getCurrentId();
+    const tid = runtime.currentThreadId();
     for (&last_error_threads) |*e| {
         if (e.thread_id == tid) return &e.value;
     }
@@ -474,7 +474,7 @@ pub var last_error: u32 = 0;
 /// at zero instead of inheriting a dead thread's error (same hazard the TLS
 /// release in sync.zig guards). Called from the guest thread exit path.
 pub fn releaseLastErrorForCurrentThread() void {
-    const tid = std.Thread.getCurrentId();
+    const tid = runtime.currentThreadId();
     last_error_mutex.lock();
     defer last_error_mutex.unlock();
     for (&last_error_threads) |*e| {

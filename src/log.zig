@@ -481,7 +481,7 @@ pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
     // The id is stable per thread for the run, so an operator can follow
     // one client's records by that id alone.
     var ts_buf: [48]u8 = undefined;
-    const ts = formatPrefix(&ts_buf, elapsed_ms, std.Thread.getCurrentId());
+    const ts = formatPrefix(&ts_buf, elapsed_ms, runtime.currentThreadId());
 
     // Format once. On overflow `std.mem.print` reports the error and the
     // buffer holds a prefix of the record; keep that prefix and mark the

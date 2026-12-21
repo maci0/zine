@@ -32,8 +32,11 @@ pub fn strcpy(dest: [*]u8, src: [*:0]const u8) callconv(.c) [*]u8 {
 /// Implementation status: Partially implemented
 pub fn strncpy(dest: [*]u8, src: [*:0]const u8, count: usize) callconv(.c) [*]u8 {
     if (count == 0) return dest;
-    const src_len = @min(spanLen(std.mem.span(src)), count);
-    @memcpy(dest[0..src_len], src[0..src_len]);
+    // VC6 LINK.EXE copies within a single buffer. Scan only up to count
+    // and finish the move before padding can overwrite the source.
+    var src_len: usize = 0;
+    while (src_len < count and src[src_len] != 0) src_len += 1;
+    @memmove(dest[0..src_len], src[0..src_len]);
     if (src_len < count) @memset(dest[src_len..count], 0);
     return dest;
 }
@@ -907,9 +910,9 @@ pub fn iscntrl(c: i32) callconv(.c) i32 {
 
 /// Longest valid C floating-point prefix of `s` starting at `start`
 /// (leading whitespace already skipped), and its value; null when no
-/// conversion is possible. Shared by atof and sscanf's %f/%e/%g, which
+/// conversion is possible. Shared by _atoldbl, atof and sscanf's %f/%e/%g, which
 /// must agree on what "3.5abc", "1e" and "0x" mean.
-pub fn scanFloatPrefix(s: []const u8, start: usize) ?struct { end: usize, value: f64 } {
+pub fn scanFloatPrefix(comptime T: type, s: []const u8, start: usize) ?struct { end: usize, value: T } {
     const i = start;
     // C's strtod consumes the longest valid numeric prefix: "3.5abc" is 3.5,
     // "  -2.5xyz" is -2.5, and "1e" is 1.0 (the dangling exponent is not part
@@ -926,7 +929,7 @@ pub fn scanFloatPrefix(s: []const u8, start: usize) ?struct { end: usize, value:
     if (std.ascii.eqlIgnoreCase(rest, "inf") or std.ascii.eqlIgnoreCase(rest, "infinity") or
         std.ascii.eqlIgnoreCase(rest, "nan"))
     {
-        const v = std.fmt.parseFloat(f64, s[i..]) catch return null;
+        const v = std.fmt.parseFloat(T, s[i..]) catch return null;
         return .{ .end = s.len, .value = v };
     }
     var end = j;
@@ -949,7 +952,7 @@ pub fn scanFloatPrefix(s: []const u8, start: usize) ?struct { end: usize, value:
         if (!hex_digit) {
             // Bare "0x" converts the leading 0 only, so the 'x' stays.
             const zero_end = j + 1;
-            const v = std.fmt.parseFloat(f64, s[i..zero_end]) catch return null;
+            const v = std.fmt.parseFloat(T, s[i..zero_end]) catch return null;
             return .{ .end = zero_end, .value = v };
         }
         end = k;
@@ -960,7 +963,7 @@ pub fn scanFloatPrefix(s: []const u8, start: usize) ?struct { end: usize, value:
             while (m < s.len and std.ascii.isDigit(s[m])) : (m += 1) exp_digit = true;
             if (exp_digit) end = m;
         }
-        const v = std.fmt.parseFloat(f64, s[i..end]) catch return null;
+        const v = std.fmt.parseFloat(T, s[i..end]) catch return null;
         return .{ .end = end, .value = v };
     }
     while (end < s.len and std.ascii.isDigit(s[end])) : (end += 1) seen_digit = true;
@@ -976,7 +979,7 @@ pub fn scanFloatPrefix(s: []const u8, start: usize) ?struct { end: usize, value:
         while (m < s.len and std.ascii.isDigit(s[m])) : (m += 1) exp_digit = true;
         if (exp_digit) end = m;
     }
-    const v = std.fmt.parseFloat(f64, s[i..end]) catch return null;
+    const v = std.fmt.parseFloat(T, s[i..end]) catch return null;
     return .{ .end = end, .value = v };
 }
 
@@ -984,8 +987,43 @@ pub fn atof(str: [*:0]const u8) callconv(.c) f64 {
     const s = std.mem.span(str);
     var i: usize = 0;
     while (i < s.len and std.ascii.isWhitespace(s[i])) i += 1;
-    if (scanFloatPrefix(s, i)) |scanned| return scanned.value;
+    if (scanFloatPrefix(f64, s, i)) |scanned| return scanned.value;
     return 0.0;
+}
+
+/// Partially implemented. VC6 _LDOUBLE is a packed 10-byte x87 number.
+/// CL reads the significand and exponent directly when checking literals.
+pub fn atoldbl(out: *[10]u8, str: [*:0]const u8) callconv(.c) i32 {
+    const s = std.mem.trimStart(u8, std.mem.span(str), std.ascii.whitespace[0..]);
+    const parsed = scanFloatPrefix(f80, s, 0) orelse {
+        out.* = @splat(0);
+        return 0;
+    };
+    const bits: u80 = @bitCast(parsed.value);
+    std.mem.writeInt(u80, out, bits, .little);
+    if (std.math.isInf(parsed.value)) return 3; // _OVERFLOW
+    if (bits & 0x7fff_0000_0000_0000_0000 == 0) {
+        // Distinguish a nonzero significand rounded to zero from e.g. 0e-99.
+        const token = s[0..parsed.end];
+        const hex = std.ascii.startsWithIgnoreCase(std.mem.trimStart(u8, token, "+-"), "0x");
+        for (token) |c| {
+            if (c == 'p' or c == 'P' or (!hex and (c == 'e' or c == 'E'))) break;
+            if (c != '0' and std.ascii.isHex(c)) return 4; // _UNDERFLOW
+        }
+    }
+    return 0;
+}
+
+test "_atoldbl writes the packed x87 literal and reports range errors" {
+    var out: [10]u8 = undefined;
+    try std.testing.expectEqual(0, atoldbl(&out, " -1.0e30f"));
+    try std.testing.expectEqual(@as(u80, @bitCast(@as(f80, -1e30))), std.mem.readInt(u80, &out, .little));
+    try std.testing.expectEqual(0, atoldbl(&out, "9007199254740993"));
+    try std.testing.expectEqual(@as(u80, 0x4034_8000_0000_0000_0400), std.mem.readInt(u80, &out, .little));
+    try std.testing.expectEqual(3, atoldbl(&out, "1e5000"));
+    try std.testing.expectEqual(4, atoldbl(&out, "1e-5000"));
+    try std.testing.expectEqual(0, atoldbl(&out, "0e-5000"));
+    try std.testing.expectEqual(0, std.mem.readInt(u80, &out, .little));
 }
 
 /// _strlwr. Folds CP1252 bytes through the same mapping tolower applies, so
@@ -1073,6 +1111,12 @@ test "strcpy and strcat keep the terminator and the return value" {
 
     try std.testing.expectEqual(dest, strcat(dest, " world"));
     try std.testing.expectEqualStrings("hello world", std.mem.span(@as([*:0]u8, @ptrCast(&buf))));
+}
+
+test "strncpy accepts the overlapping buffers used by VC6 LINK" {
+    var buf = "xxabc\x00xx".*;
+    _ = strncpy(&buf, @ptrCast(buf[2..].ptr), 6);
+    try std.testing.expectEqualSlices(u8, "abc\x00\x00\x00xx", &buf);
 }
 
 test "strncpy pads with NUL and truncates without one" {

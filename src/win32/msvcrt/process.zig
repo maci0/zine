@@ -45,6 +45,19 @@ pub const g_mbctype_array: u32 = 600; // 257 bytes
 
 pub var guest_globals_addr: u32 = 0; // guest virtual address of globals block
 
+/// The preceding byte strings may end at an odd offset. Align the guest
+/// wchar_t array before checking that the string and terminator fit.
+fn copyWideCommandLine(block: []u8, cursor: u32, cmdline: usize) u32 {
+    if (cmdline == 0) return 0;
+    const dest = std.mem.alignForward(u32, cursor, @alignOf(u16));
+    const narrow = std.mem.span(@as([*:0]const u8, @ptrFromInt(cmdline)));
+    if (dest > block.len or narrow.len >= (block.len - dest) / @sizeOf(u16)) return 0;
+    const wide: [*]align(1) u16 = @ptrCast(block[dest..].ptr);
+    for (narrow, 0..) |b, i| wide[i] = @intCast(ansi.byteToCodepoint(b));
+    wide[narrow.len] = 0;
+    return dest;
+}
+
 pub fn ensureGuestGlobals() u32 {
     if (guest_globals_addr != 0) return guest_globals_addr;
     if (x86_memory.guest_memory) |gmem| {
@@ -100,18 +113,9 @@ pub fn ensureGuestGlobals() u32 {
 
         // _wcmdln: widened copy of _acmdln after the tzname copies, in the
         // same tail area (offsets 857..2048). Skipped when it does not fit.
-        if (msvcrt.msvcrt_acmdln != 0) {
-            const narrow = std.mem.span(@as([*:0]const u8, @ptrFromInt(msvcrt.msvcrt_acmdln)));
-            const w_slot: u32 = tzname_slot + 16;
-            const w_need: u32 = @intCast((narrow.len + 1) * 2);
-            if (w_slot + w_need <= guest_globals_size) {
-                const wbase = addr - gmem.base_addr;
-                const wdst = @as([*]u16, @ptrCast(@alignCast(&gmem.base[wbase + w_slot])));
-                for (narrow, 0..) |b, i| wdst[i] = @intCast(ansi.byteToCodepoint(b));
-                wdst[narrow.len] = 0;
-                gmem.write32(addr + g_wcmdln, addr + w_slot);
-            }
-        }
+        const block = gmem.base[addr - gmem.base_addr ..][0..guest_globals_size];
+        const w_slot = copyWideCommandLine(block, tzname_slot + 16, msvcrt.msvcrt_acmdln);
+        gmem.write32(addr + g_wcmdln, if (w_slot != 0) addr + w_slot else 0);
 
         // arrays
         const pct = gmem.base[addr - gmem.base_addr + g_pctype_array .. addr - gmem.base_addr + g_pctype_array + 514];
@@ -137,7 +141,7 @@ pub fn ensureGuestGlobals() u32 {
         // Helper to copy a NUL-terminated string into the low-4GB block
         const copyStr = struct {
             fn f(base: [*]u8, cursor: *u32, src: usize, limit: u32) u32 {
-                if (src == 0) return 0;
+                if (src == 0 or cursor.* >= limit) return 0;
                 const s = @as([*]const u8, @ptrFromInt(src));
                 var len: u32 = 0;
                 while (len < limit - cursor.* - 1 and s[len] != 0) : (len += 1) {}
@@ -183,19 +187,7 @@ pub fn ensureGuestGlobals() u32 {
         writeU32(ptr, g_pgmptr, if (pgmptr_off != 0) addr + pgmptr_off else 0);
         writeU32(ptr, g_acmdln, if (acmdln_off != 0) addr + acmdln_off else 0);
         // _wcmdln: widened copy of _acmdln, mirroring GetCommandLineW.
-        const wcmdln_off: u32 = blk: {
-            if (msvcrt.msvcrt_acmdln == 0) break :blk 0;
-            const s = @as([*:0]const u8, @ptrFromInt(msvcrt.msvcrt_acmdln));
-            const narrow = std.mem.span(s);
-            const dest = str_cursor;
-            const need = (narrow.len + 1) * 2;
-            if (dest + need > block_size) break :blk 0;
-            const wdst = @as([*]u16, @ptrCast(@alignCast(ptr + dest)));
-            for (narrow, 0..) |b, i| wdst[i] = @intCast(ansi.byteToCodepoint(b));
-            wdst[narrow.len] = 0;
-            str_cursor += @intCast(need);
-            break :blk dest;
-        };
+        const wcmdln_off = copyWideCommandLine(mem, str_cursor, msvcrt.msvcrt_acmdln);
         writeU32(ptr, g_wcmdln, if (wcmdln_off != 0) addr + wcmdln_off else 0);
 
         writeU32(ptr, g_errno, 0);
@@ -1268,6 +1260,15 @@ pub fn abort() callconv(.c) void {
 pub fn stub_crt_atexit(func: usize) callconv(.c) i32 {
     _ = func;
     return 0; // success
+}
+
+test "wide command line accounts for alignment padding and the terminator" {
+    var block: [8]u8 = @splat(0xaa);
+    const cmdline = @intFromPtr("A\x80");
+    try std.testing.expectEqual(0, copyWideCommandLine(block[0..7], 1, cmdline));
+    try std.testing.expectEqual(2, copyWideCommandLine(&block, 1, cmdline));
+    try std.testing.expectEqualSlices(u8, &.{ 0xaa, 0xaa, 'A', 0, 0xac, 0x20, 0, 0 }, &block);
+    try std.testing.expectEqual(2, copyWideCommandLine(&block, 2, cmdline));
 }
 
 test "putenv empty value deletes; getenv sees deletion" {

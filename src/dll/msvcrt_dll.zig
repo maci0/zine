@@ -29,6 +29,7 @@ comptime {
     @export(&string.mbsicmp, .{ .name = "_mbsicmp" });
     @export(&string.itoa, .{ .name = "_itoa" });
     @export(&string.atof, .{ .name = "atof" });
+    @export(&string.atoldbl, .{ .name = "_atoldbl" });
     @export(&string.strtoul, .{ .name = "strtoul" });
     @export(&string.strtol, .{ .name = "strtol" });
     @export(&string.atoi, .{ .name = "atoi" });

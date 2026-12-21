@@ -79,6 +79,15 @@ pub const BuiltinModule = struct {
     handle_is_mapped: bool,
     /// Mapping from function name to export metadata.
     exports: std.StringHashMap(BuiltinExport),
+
+    fn deinit(self: *BuiltinModule, allocator: std.mem.Allocator) void {
+        self.exports.deinit();
+        if (self.handle_is_mapped) {
+            platform.munmap(self.header);
+        } else {
+            allocator.free(self.header);
+        }
+    }
 };
 
 /// A builtin module reached by guest handle: the module plus the
@@ -91,8 +100,9 @@ pub const Environment = struct {
     allocator: std.mem.Allocator,
     /// The module registry for loading PEs from disk.
     registry: Registry,
-    /// Mapping from DLL name to built-in/stubbed module metadata.
-    builtins: std.StringHashMap(BuiltinModule),
+    /// Owns the modules. Their addresses must survive rehashing because
+    /// builtins_by_handle borrows each pointer during registration.
+    builtins: std.StringHashMap(*BuiltinModule),
     /// The same modules keyed by guest handle, so `GetProcAddress` resolves
     /// its module in O(1) instead of scanning every builtin per call.
     /// `dll_name` borrows the `builtins` map key (freed with it in deinit).
@@ -103,7 +113,7 @@ pub const Environment = struct {
         return .{
             .allocator = allocator,
             .registry = Registry.init(allocator),
-            .builtins = std.StringHashMap(BuiltinModule).init(allocator),
+            .builtins = std.StringHashMap(*BuiltinModule).init(allocator),
             .builtins_by_handle = std.AutoHashMap(usize, BuiltinByHandle).init(allocator),
         };
     }
@@ -112,13 +122,9 @@ pub const Environment = struct {
     pub fn deinit(self: *Environment) void {
         var it = self.builtins.iterator();
         while (it.next()) |entry| {
-            var val = entry.value_ptr.*;
-            val.exports.deinit();
-            if (val.handle_is_mapped) {
-                platform.munmap(val.header);
-            } else {
-                self.allocator.free(val.header);
-            }
+            const module = entry.value_ptr.*;
+            module.deinit(self.allocator);
+            self.allocator.destroy(module);
             self.allocator.free(entry.key_ptr.*);
         }
         self.builtins.deinit();
@@ -133,10 +139,12 @@ pub const Environment = struct {
         defer self.allocator.free(lower_dll);
         _ = std.ascii.lowerString(lower_dll, dll);
 
-        if (self.builtins.getPtr(lower_dll)) |existing| {
+        if (self.builtins.get(lower_dll)) |existing| {
             return existing;
         }
 
+        const created = try self.allocator.create(BuiltinModule);
+        errdefer self.allocator.destroy(created);
         // Allocate a page for the fake PE header.
         // On x86_64, this must be in low 4GB because guest code receives
         // the address as a module handle (HMODULE) in 32-bit registers.
@@ -154,18 +162,18 @@ pub const Environment = struct {
         const pe_sig = @as(*align(1) u32, @ptrCast(&header[0x40]));
         pe_sig.* = 0x00004550;
 
-        const new_builtin = BuiltinModule{
+        created.* = .{
             .handle = @intFromPtr(header.ptr),
             .header = header,
             .handle_is_mapped = comptime platform.is_x86_64,
             .exports = std.StringHashMap(BuiltinExport).init(self.allocator),
         };
+        errdefer created.deinit(self.allocator);
         const stored_name = try self.allocator.dupe(u8, lower_dll);
         errdefer self.allocator.free(stored_name);
-        try self.builtins.put(stored_name, new_builtin);
-        const created = self.builtins.getPtr(stored_name).?;
+        try self.builtins.put(stored_name, created);
         errdefer _ = self.builtins.remove(stored_name);
-        try self.builtins_by_handle.put(new_builtin.handle, .{ .module = created, .dll_name = stored_name });
+        try self.builtins_by_handle.put(created.handle, .{ .module = created, .dll_name = stored_name });
         return created;
     }
 
@@ -206,7 +214,7 @@ pub const Environment = struct {
 
         var mod_it = self.builtins.iterator();
         while (mod_it.next()) |mod_entry| {
-            var exp_it = mod_entry.value_ptr.exports.iterator();
+            var exp_it = mod_entry.value_ptr.*.exports.iterator();
             while (exp_it.next()) |exp_entry| {
                 const exp = exp_entry.value_ptr;
                 if (!exp.is_data or exp.data_size == 0) continue;
@@ -750,7 +758,7 @@ pub const Environment = struct {
             _ = std.ascii.lowerString(lower, dll_name);
             search = lower;
         }
-        const builtin = self.builtins.getPtr(search) orelse return;
+        const builtin = self.builtins.get(search) orelse return;
         const n = builtin.exports.count();
         if (n == 0) return;
 
@@ -932,6 +940,22 @@ pub const Environment = struct {
 };
 
 const testing = std.testing;
+
+test "builtin handles keep the live export table across name map growth" {
+    var env = Environment.init(testing.allocator);
+    defer env.deinit();
+
+    try env.addBuiltinExport("KERNEL32.dll", "First", 0x1234);
+    const handle = env.getBuiltinHandle("kernel32.dll").?;
+    try env.builtins.ensureTotalCapacity(env.builtins.capacity() + 1);
+    try env.addBuiltinExport("kernel32.dll", "ordinal_7", 0x5678);
+
+    const indexed = env.builtins_by_handle.get(handle).?;
+    try testing.expectEqualStrings("kernel32.dll", indexed.dll_name);
+    try testing.expect(indexed.module == try env.getOrCreateModule(indexed.dll_name));
+    try testing.expectEqual(0x1234, indexed.module.exports.get("First").?.addr);
+    try testing.expectEqual(0x5678, indexed.module.exports.get("ordinal_7").?.addr);
+}
 
 /// Guest memory stand-in: hands out 16-byte-aligned addresses from a fixed
 /// base, so a test reads the address each export was given.
