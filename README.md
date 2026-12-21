@@ -68,6 +68,12 @@ minor.
 
 ### Unreleased
 
+#### Performance
+
+- Linux DLL lookup skips a repeated directory scan when the case-insensitive
+  fallback finds the original path. The improvement reduces startup I/O and
+  CPU work. See the [loader startup measurements](docs/performance/loader-startup.md).
+
 #### Added
 
 - GitHub Releases now include static Linux builds for x86 and x86_64 with

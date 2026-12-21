@@ -415,6 +415,9 @@ pub const Registry = struct {
                         const base = std.fs.path.basename(path);
                         var parent_buf: [std.fs.max_path_bytes]u8 = undefined;
                         if (findDirEntryCiLinux(parent, base, &parent_buf)) |real_dir| {
+                            // A parent match can name the directory we just
+                            // scanned. Retry only for a different spelling.
+                            if (std.mem.eql(u8, path, real_dir)) continue;
                             if (findModuleEntryCiLinux(real_dir, name, &scan_buf)) |found| {
                                 file_path = try self.allocator.dupe(u8, found);
                                 break;
