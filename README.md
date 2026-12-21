@@ -16,6 +16,22 @@ which needs IA32 emulation enabled on the host) and WASI runtimes
 `mmap`/`MAP_32BIT`, `arch_prctl`, `/proc/self/maps`); there is no macOS,
 Windows, BSD, or Alpine/musl-native claim, so do not rely on it there.
 
+## Linux downloads
+
+Get a statically linked build from [GitHub Releases](https://github.com/maci0/zine/releases/latest).
+Choose `linux-x86_64-static` for 64-bit Linux or `linux-x86-static` for the
+32-bit host build. Both run 32-bit Windows programs and include the web UI
+and embedded Win32 stubs. The optional FLTK backend requires a source build.
+
+Download the archive and `SHA256SUMS` into the same directory. For example,
+to verify and run the 64-bit build of 0.13.0 on Linux, use
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS &&
+  tar -xzf zine-0.13.0-linux-x86_64-static.tar.gz &&
+  ./zine-0.13.0-linux-x86_64-static/bin/zine --version
+```
+
 ## What works
 
 - MSVC 6.0 toolchain: CL.EXE, LINK.EXE, RC.EXE, and NMAKE.EXE run to completion, and the
@@ -51,6 +67,11 @@ compatibility promise between versions, so a breaking change takes the next
 minor.
 
 ### Unreleased
+
+#### Added
+
+- GitHub Releases now include static Linux builds for x86 and x86_64 with
+  SHA-256 checksums. Both builds are also available for v0.13.0.
 
 ### 0.13.0 (2026-12-12)
 

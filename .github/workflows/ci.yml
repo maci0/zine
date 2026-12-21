@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -393,6 +395,30 @@ jobs:
       # native targets first so the step stands alone.
       - name: Hardening of the linked executables
         run: bash tests/check.sh hardening
+      # Capture the checked binaries here. The external-stubs build below
+      # replaces zine.x86 in the same install directory.
+      - name: Package static Linux binaries
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^ *\.version = "\(.*\)",*$/\1/p' build.zig.zon)
+          if [[ -z "$version" || ( -n "${RELEASE_TAG:-}" && "$RELEASE_TAG" != "v$version" ) ]]; then
+            echo "Expected release tag v$version, got ${RELEASE_TAG:-none}" >&2
+            exit 1
+          fi
+          cd zig-out
+          mkdir packages
+          for arch in x86 x86_64; do
+            name="zine-$version-linux-$arch-static"
+            tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+              --transform="s|^bin/zine[.]$arch$|bin/zine|;s|^|$name/|" \
+              -czf "packages/$name.tar.gz" "bin/zine.$arch" share/licenses/zine share/zine/sbom/zine.cdx.json
+            tar -xOzf "packages/$name.tar.gz" "$name/bin/zine" | cmp - "bin/zine.$arch"
+          done
+          cd packages
+          sha256sum ./*.tar.gz > SHA256SUMS
       - name: Build wasm32
         run: bash tests/check.sh build-wasm32
       - name: Build wasm64
@@ -453,3 +479,32 @@ jobs:
           # means the crashing inputs were not preserved for reproduction.
           if-no-files-found: warn
           retention-days: 7
+      - name: Upload static Linux packages
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-static
+          path: zig-out/packages/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'release'
+    needs: static-analysis
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-static
+      - name: Attach static Linux packages to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          gh release upload "${RELEASE_TAG:?}" ./*.tar.gz SHA256SUMS

@@ -171,6 +171,13 @@ half-applied bump cannot ship. The tag is what makes the notes immutable: past
 that point the heading is read-only history, and a mistake is corrected by a
 later release, not by editing the old one.
 
+Publish a GitHub Release for that tag to trigger CI. The workflow checks the
+tag against the package version and packages both static Linux executables
+after the hardening check. Once the full gate passes, the publish job attaches
+the two archives and `SHA256SUMS` to the release. Each archive contains
+`bin/zine`, the licenses and the CycloneDX SBOM. Confirm all three assets
+are present with `gh release view v<version>`.
+
 Until then, user-facing changes accumulate under the README's `### Unreleased`
 heading, grouped by impact: breaking changes with the migration step first,
 then security fixes, added, and fixed, in that order, with a single heading per
