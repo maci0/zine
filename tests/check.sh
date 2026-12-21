@@ -38,7 +38,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # The system `cc` link for zine-host and any other C/C++ TU the gate
 # compiles outside Zig's linker honour BUILD_PATH_PREFIX_MAP for debug and
-# macro paths; Zig itself ignores it for DWARF (see README Build), and the
+# macro paths; Zig itself ignores it for DWARF (see docs/USER_GUIDE.md, Build), and the
 # build script names its own -ffile-prefix-map arguments for the units it
 # owns. Exporting the checkout map here keeps a bare `cc` compile inside
 # the gate from embedding the checkout path just because the caller did

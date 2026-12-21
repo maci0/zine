@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The suites CI cannot run: they need the proprietary MSVC 6.0 fixtures under
-# tools/MSVC600 (see README.md, Testing). Runs the MSVC integration suite in
+# tools/MSVC600 (see docs/USER_GUIDE.md, Testing). Runs the MSVC integration suite in
 # the native, native64 and interpreter modes, then the FLTK smoke test on a
 # private Xvfb display. Stops at the first failing suite.
 #
@@ -12,7 +12,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 if [[ ! -d tools/MSVC600 ]]; then
     printf 'fixture_check: MSVC 6.0 fixtures missing at tools/MSVC600\n' >&2
-    printf 'see README.md (Testing) for the directories to place there\n' >&2
+    printf 'see docs/USER_GUIDE.md (Testing) for the directories to place there\n' >&2
     exit 1
 fi
 command -v Xvfb >/dev/null 2>&1 || {

@@ -20,7 +20,7 @@ MSVC_ROOT="$ROOT/tools/MSVC600"
 # build error.
 if [ ! -d "$MSVC_ROOT" ]; then
     echo "FATAL: MSVC 6.0 fixtures missing at $MSVC_ROOT" >&2
-    echo "see README.md (Testing) for the directories to place there" >&2
+    echo "see docs/USER_GUIDE.md (Testing) for the directories to place there" >&2
     exit 1
 fi
 MSVC_ROOT="$(cd "$MSVC_ROOT" && pwd)"

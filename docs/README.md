@@ -2,6 +2,8 @@
 
 | Document | What it covers |
 |---|---|
+| [USER_GUIDE.md](USER_GUIDE.md) | Build requirements, runtime diagnostics, and testing |
+| [CHANGELOG.md](../CHANGELOG.md) | Release history and upgrade guidance |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Subsystem layout, execution contexts, build options, directory tree |
 | [STATUS.md](STATUS.md) | Current implementation state and dated suite results |
 | [TODO.md](TODO.md) | Open work, prioritized |

@@ -185,10 +185,10 @@ esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MSVC_ROOT="$ROOT/tools/MSVC600"
 # The fixtures are proprietary and not in a clone, so fail here with the path
-# README.md's Testing section names rather than inside the first test.
+# the user guide's Testing section names rather than inside the first test.
 if [ ! -d "$MSVC_ROOT" ]; then
     echo "FATAL: MSVC 6.0 fixtures missing at $MSVC_ROOT" >&2
-    echo "see README.md (Testing) for the directories to place there" >&2
+    echo "see docs/USER_GUIDE.md (Testing) for the directories to place there" >&2
     exit 1
 fi
 VC_BIN="$MSVC_ROOT/VC98/Bin"
