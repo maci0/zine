@@ -288,6 +288,12 @@ pub fn eqlIgnoreCaseName(a: []const u8, b: []const u8) bool {
 /// destination stops on a code point boundary. A name that is not valid
 /// UTF-8 folds its ASCII bytes instead, matching the comparison fallback.
 pub fn foldKeyUtf8(name: []const u8, out: []u8) []const u8 {
+    // ASCII has no decompositions or combining marks. Its Unicode fold
+    // is the ASCII lowercase mapping, including when the output truncates.
+    if (isPureAscii(name)) {
+        const n = @min(name.len, out.len);
+        return std.ascii.lowerString(out[0..n], name[0..n]);
+    }
     const view = std.unicode.Utf8View.init(name) catch {
         // CP1252 fallback, matching eqlIgnoreCaseName: fold accented
         // bytes (0xC9 -> 0xE9), not only ASCII, or a key and a comparison
@@ -308,6 +314,18 @@ pub fn foldKeyUtf8(name: []const u8, out: []u8) []const u8 {
         n += std.unicode.utf8Encode(folded, out[n..]) catch continue;
     }
     return out[0..n];
+}
+
+test "ASCII fold key agrees with Unicode folding and respects output length" {
+    var ascii: [128]u8 = undefined;
+    for (&ascii, 0..) |*byte, i| byte.* = @intCast(i);
+    var expected: [ascii.len]u8 = undefined;
+    var iter = nfd.FoldedIter{ .text = &ascii };
+    for (&expected) |*byte| byte.* = @intCast(iter.next(foldCodepoint).?);
+    try std.testing.expectEqual(@as(?u21, null), iter.next(foldCodepoint));
+    var out: [ascii.len]u8 = undefined;
+    try std.testing.expectEqualSlices(u8, &expected, foldKeyUtf8(&ascii, &out));
+    try std.testing.expectEqualSlices(u8, expected[0..70], foldKeyUtf8(&ascii, out[0..70]));
 }
 
 /// Fold one code point for case-insensitive comparison: the BMP folds

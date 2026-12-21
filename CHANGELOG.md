@@ -21,6 +21,11 @@ minor.
 
 #### Performance
 
+- ASCII filenames now use the same lowercase keys without Unicode
+  normalization work. This speeds up Linux DLL searches and other
+  case-insensitive name lookups. See the
+  [filename folding measurements](docs/performance/ascii-folding.md).
+
 - Linux DLL lookup skips a repeated directory scan when the case-insensitive
   fallback finds the original path. The improvement reduces startup I/O and
   CPU work. See the [loader startup measurements](docs/performance/loader-startup.md).
@@ -553,7 +558,7 @@ minor.
   is otherwise ignored. A misspelled knob is the one misconfiguration a run
   cannot detect on its own: the value is never read, so the default holds and
   nothing else misbehaves. The valid names are the table under
-  [Runtime diagnostics](#runtime-diagnostics).
+  [Runtime diagnostics](docs/USER_GUIDE.md#runtime-diagnostics).
 - A non-loopback `ZINE_WEB_HOST` exposes the emulator screen and accepts
   synthetic input from the network. It logs a warning and restricts accepted
   WebSocket origins to that address, so a browser reaching the UI through
