@@ -4,7 +4,6 @@
 //! The TOML file is embedded at compile time via @embedFile.
 
 const std = @import("std");
-const toml = @import("toml");
 const log = @import("../../log.zig");
 const runtime = @import("../../runtime.zig");
 const text_utils = @import("../../text_utils.zig");
@@ -109,6 +108,7 @@ const RegConfig = struct {
 
 var global_config: ?RegConfig = null;
 var config_allocator: ?std.mem.Allocator = null;
+var config_loader: ?*const fn (std.mem.Allocator) void = null;
 var config_loaded: bool = false;
 var config_mutex: runtime.Mutex = .{};
 
@@ -138,12 +138,15 @@ pub fn setAppModule(module_basename: []const u8) void {
 /// Register the allocator used to lazily parse the embedded TOML config on
 /// the first registry query (`lookup`/`keyExists`). Programs that never query
 /// the registry pay zero TOML parse time and zero heap allocations at startup.
-/// Subsequent calls are no-ops.
+/// Wiring `parseEmbeddedTomlLocked` through `config_loader` keeps the `toml`
+/// module unreferenced in standalone DLL builds (`-Ddll=all`) that never call
+/// `init`. Subsequent calls are no-ops.
 pub fn init(allocator: std.mem.Allocator) void {
     config_mutex.lock();
     defer config_mutex.unlock();
     if (config_allocator != null or global_config != null) return;
     config_allocator = allocator;
+    config_loader = parseEmbeddedTomlLocked;
 }
 
 fn ensureLoaded() ?*const RegConfig {
@@ -154,7 +157,8 @@ fn ensureLoaded() ?*const RegConfig {
     defer config_mutex.unlock();
     if (global_config) |*cfg| return cfg;
     const allocator = config_allocator orelse return null;
-    parseEmbeddedTomlLocked(allocator);
+    const loader = config_loader orelse return null;
+    loader(allocator);
     @atomicStore(bool, &config_loaded, true, .release);
     return if (global_config) |*cfg| cfg else null;
 }
@@ -163,6 +167,7 @@ fn ensureLoaded() ?*const RegConfig {
 /// dropping entries would leave guest lookups reporting "not found" for a
 /// host fault, and the file is embedded so the fault is never a guest input.
 fn parseEmbeddedTomlLocked(allocator: std.mem.Allocator) void {
+    const toml = @import("toml");
     var config = RegConfig{
         .entries = std.StringHashMap(RegValue).init(allocator),
         .keys = std.StringHashMap(void).init(allocator),
@@ -269,6 +274,7 @@ pub fn deinit(allocator: std.mem.Allocator) void {
     defer config_mutex.unlock();
     @atomicStore(bool, &config_loaded, false, .release);
     config_allocator = null;
+    config_loader = null;
     var config = global_config orelse return;
 
     freeEntries(allocator, &config.entries);
