@@ -16,8 +16,17 @@ compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
 
+### 0.17.0 (2026-12-22)
+
 #### Added
 
+- Four-wave performance optimization campaign across the x86 interpreter,
+  startup/RSS footprint (-97.8% native RSS, -80.5% wasm32 RSS), GDI/D3D7/display
+  rendering, Unicode/text helpers, batch environment expansion (`O(N^2)` to
+  `O(N)`), streaming PE dialog/menu/icon parsers, JIT compiler buffers, and
+  Win32 filesystem/registry/resource paths, with Bun TypeScript benchmark
+  harnesses, offline interactive charts, flamegraphs, and campaign report
+  (`docs/performance/campaign-report.md`).
 - Native FLTK GUI backend (`-Dfltk`) now targets FLTK 1.4 (1.4.5, dropping
   FLTK 1.3) and supports 32-bit Linux (`-Darch=x86`) and macOS (`aarch64` and
   `x86_64`, running the Cocoa event loop on the main thread and the guest
