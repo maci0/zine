@@ -61,7 +61,7 @@ export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$PWD/.zig-cache/global}"
 export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-$PWD/.zig-cache/local}"
 export ZIG_LOCAL_PKG_DIR="${ZIG_LOCAL_PKG_DIR:-$PWD/zig-pkg}";
 
-required=(zig shellcheck node uv uvx python3 git cmp diff grep sed awk readelf mktemp find sort cp basename timeout head dpkg-query)
+required=(zig shellcheck bun uv uvx python3 git cmp diff grep sed awk readelf mktemp find sort cp basename timeout head dpkg-query)
 missing=()
 for cmd in "${required[@]}"; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
@@ -99,22 +99,20 @@ if [[ "$have_zig" != "$minimum_zig" ]]; then
     exit 1
 fi
 
-# node only parses the web UI scripts, which is a syntax check a newer node
-# can pass on constructs an older browser rejects (and vice versa), so the
-# gate pins the exact version CI installs rather than whatever the host has.
-# .nvmrc is the one declaration; CI reads it with setup-node and checks the
-# installed version against it, so a bump cannot leave the two on different
-# releases. JSON syntax itself is stable, so an exact pin here is about
-# comparability of the gate, not about byte-identical artifacts.
-pinned_node=$(cat .nvmrc)
-if [[ -z "$pinned_node" ]]; then
-    printf 'cannot read the pinned node version from .nvmrc\n' >&2
+# bun parses the web UI scripts with its built-in Transpiler and runs the
+# wasm32 WASI test binary, so the gate pins the exact version CI installs
+# rather than whatever the host has. .bun-version is the one declaration;
+# CI reads it with setup-bun and checks the installed version against it,
+# so a bump cannot leave the two on different releases.
+pinned_bun=$(cat .bun-version)
+if [[ -z "$pinned_bun" ]]; then
+    printf 'cannot read the pinned bun version from .bun-version\n' >&2
     exit 1
 fi
-have_node=$(node --version)
-if [[ "$have_node" != "v$pinned_node" ]]; then
-    printf 'node %s is installed, this project checks web scripts with exactly %s (see .nvmrc)\n' "$have_node" "$pinned_node" >&2
-    printf 'install it from https://nodejs.org/download/\n' >&2
+have_bun=$(bun --version)
+if [[ "$have_bun" != "$pinned_bun" ]]; then
+    printf 'bun %s is installed, this project checks web scripts with exactly %s (see .bun-version)\n' "$have_bun" "$pinned_bun" >&2
+    printf 'install it from https://bun.sh/\n' >&2
     exit 1
 fi
 
@@ -122,10 +120,10 @@ fi
 # so the gate pins the exact interpreter CI installs rather than whatever
 # the host has: a newer interpreter can accept syntax the pinned one
 # rejects (and vice versa), and py_compile diagnostics follow its version.
-# .python-version is the one declaration, like .nvmrc for node; CI reads it
+# .python-version is the one declaration, like .bun-version for bun; CI reads it
 # with uv and this check refuses any other installed
 # version, so a bump cannot leave the two on different releases. Unlike the
-# Zig and Node pins this is about comparability of the gate, not about
+# Zig and Bun pins this is about comparability of the gate, not about
 # byte-identical shipped artifacts: python never compiles one.
 pinned_python=$(cat .python-version)
 if [[ -z "$pinned_python" ]]; then
@@ -548,11 +546,12 @@ check_cxx() {
 # and served to a browser, so a syntax error in either ships and surfaces
 # only as a page that does not run.
 # Nothing else in the gate reads it: the Zig build only carries the bytes, and
-# the CLI suites drive the emulator, not the Web UI. `node --check` parses the
-# file and stops, so a construct a browser would accept is not the gate's
-# business. node is the version .nvmrc pins, installed by CI's setup-node
-# step, and the vendored VanJS bundle is checked with the rest: it is a local
-# repackaging, not an upstream artifact, and a browser parses it the same way.
+# the CLI suites drive the emulator, not the Web UI. Bun's built-in Transpiler
+# parses each file and stops, so a construct a browser would accept is not the
+# gate's business. bun is the version .bun-version pins, installed by CI's
+# setup-bun step, and the vendored VanJS bundle is checked with the rest: it is
+# a local repackaging, not an upstream artifact, and a browser parses it the
+# same way.
 # Inline <script> blocks in tracked HTML are scripts too and *.js never
 # sees them: tests/gui_file_dialog.html carries its harness inline, so a
 # syntax error there passed this step and surfaced only when someone opened
@@ -570,7 +569,7 @@ check_web() {
     local script status=0 count=0
     while IFS= read -r script; do
         count=$((count + 1))
-        node --check "$script" || status=1
+        bun -e 'new Bun.Transpiler({ loader: "js" }).transformSync(await Bun.file(Bun.argv[1]).text());' "$script" || status=1
     done < <(git ls-files '*.js')
     if ((count == 0)); then
         printf 'check_web: no tracked scripts found, so nothing was checked\n' >&2
@@ -623,7 +622,7 @@ PYEOF
     for inline in "$objdir"/*.js; do
         [[ -f "$inline" ]] || continue
         inline_count=$((inline_count + 1))
-        node --check "$inline" || status=1
+        bun -e 'new Bun.Transpiler({ loader: "js" }).transformSync(await Bun.file(Bun.argv[1]).text());' "$inline" || status=1
     done
     rm -f "$objdir"/*.js
     rmdir "$objdir" 2>/dev/null || true
@@ -670,7 +669,7 @@ check_scripts() {
         printf 'check_scripts: PyYAML is not importable by python3 %s, so the workflow cannot be parsed; install it from tests/requirements.txt (uv pip sync --require-hashes tests/requirements.txt)\n' "$have_python" >&2
         return 1
     fi
-    # tests/requirements.txt is the one declaration, like .nvmrc and
+    # tests/requirements.txt is the one declaration, like .bun-version and
     # build.zig.zon for the interpreters: the pin is read out of it, not
     # restated here, so a bump cannot leave the gate checking another
     # version than CI installs. An unparseable pin or a version mismatch
@@ -823,7 +822,7 @@ PYEOF
     # can fail: a stray or mismatched close, or a non-optional element
     # left open at EOF) and the shipped stylesheet a brace-balance scan
     # (strings and comments skipped, so a brace inside a data URI or a
-    # comment cannot mask a missing close): node --check covers the
+    # comment cannot mask a missing close): Bun.Transpiler covers the
     # scripts inside the HTML, but nothing else reads the markup or the
     # CSS, so a dropped close tag or brace ships a broken page silently.
     # An empty file list for any of them fails rather than passing on

@@ -24,8 +24,8 @@ uvx --from ty==1.3.0 ty check --python .venv/bin/python tests/performance
 
 Keep the environment active when running the gate or the optional MSVC suite.
 The gate checks tracked Python files with ty and compiles the inline Python
-snippets with the pinned interpreter. The `check_web` step parses the tracked JavaScript with
-`node --check`, so the gate also needs the Node.js version `.nvmrc` pins
+snippets with the pinned interpreter. The `check_web` step parses the tracked JavaScript with Bun's built-in
+`Bun.Transpiler`, so the gate also needs the Bun version `.bun-version` pins
 (exactly, like Zig) on the path. The gate
 enumerates sources with `git ls-files`, so it needs a real work tree; a source archive has none and the
 tracked-file steps stop there. Everything below runs from the repository root.

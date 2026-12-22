@@ -1,18 +1,17 @@
-// Run a wasm32-wasi `zig test` binary under Node's WASI preview1.
+// Run a wasm32-wasi `zig test` binary under Bun's built-in WASI preview1.
 // The shipped-level D3D7 lane exactness tests run the same wasm32 module
-// on Node's required WASI runtime without requiring wasmtime. The runner
-// propagates the test exit status. Failure or a missing verdict fails the step.
+// on Bun's WASI runtime without requiring wasmtime. The runner propagates
+// the test exit status. Failure or a missing verdict fails the step.
 import { WASI } from "node:wasi";
-import fs from "node:fs";
 
-const wasm_path = process.argv[2];
+const wasm_path = Bun.argv[2];
 if (!wasm_path) {
-  console.error("wasm_test_runner: usage: node tests/wasm_test_runner.mjs <test.wasm>");
+  console.error("wasm_test_runner: usage: bun tests/wasm_test_runner.mjs <test.wasm>");
   process.exit(2);
 }
 
 const wasi = new WASI({ version: "preview1", args: [wasm_path], env: {} });
-const bytes = fs.readFileSync(wasm_path);
+const bytes = await Bun.file(wasm_path).bytes();
 let instance;
 try {
   const { instance: inst } = await WebAssembly.instantiate(bytes, {

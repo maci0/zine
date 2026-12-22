@@ -24,7 +24,7 @@ jobs:
     # runner image), not a dated pin: a moving image changes the compiler,
     # libc and linker under the build, so two runs of one commit days
     # apart are not strictly comparable. The gate pins every tool version
-    # that decides a verdict (zig/node/python/shellcheck/binutils/FLTK
+    # that decides a verdict (zig/bun/python/shellcheck/binutils/FLTK
     # headers, see tests/check.sh), which is what makes runs comparable;
     # pinning a dated ubuntu-24.04-<date> image instead would break the
     # job outright when GitHub retires that image. ubuntu-24.04 is also
@@ -234,13 +234,14 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ steps.zig-version.outputs.version }}
-      # Node runs the check_web gate step locally and in CI, so its version
-      # is pinned in .nvmrc like zig's is in build.zig.zon. setup-node reads
-      # that file, and tests/check.sh refuses any other installed version.
-      # Pinned by commit SHA like the other actions; bump deliberately.
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      # Bun runs the check_web gate step and WASM test runner locally and in
+      # CI, so its version is pinned in .bun-version like zig's is in
+      # build.zig.zon. setup-bun reads that file, and tests/check.sh refuses
+      # any other installed version. Pinned by commit SHA like the other
+      # actions; bump deliberately.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version-file: .nvmrc
+          bun-version-file: .bun-version
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.13.17'
@@ -304,8 +305,8 @@ jobs:
             1e1d3f16553bf9eb1aa84975ae24e86b7092a05a01d6050ee8ad41cf74b14af6778c03afcf3d0e68b053690182b012766edc1e7801af8256ef253228df15aa13 ".apt-debs/libbinutils_${binutils_version}_amd64.deb" | sha512sum -c -
           sudo apt-get install -y --no-install-recommends "./.apt-debs/$shellcheck_deb" "./.apt-debs/binutils_${binutils_version}_amd64.deb" "./.apt-debs/binutils-x86-64-linux-gnu_${binutils_version}_amd64.deb" "./.apt-debs/libbinutils_${binutils_version}_amd64.deb"
       # No separate version check here: tests/check.sh compares the installed
-      # `zig version` against build.zig.zon, the installed node against
-      # .nvmrc and the installed python3 against .python-version, and
+      # `zig version` against build.zig.zon, the installed bun against
+      # .bun-version and the installed python3 against .python-version, and
       # reports a mismatch before it runs anything, and every step below
       # goes through it.
       #
@@ -361,7 +362,7 @@ jobs:
       - name: C++ sources compile warning-free
         run: bash tests/check.sh check_cxx
       # src/gui/app.js is embedded into the wasm artifact and served to a
-      # browser. The pinned node parses it; without this step a syntax error
+      # browser. The pinned bun parses it; without this step a syntax error
       # reaches a shipped artifact and only a browser finds it.
       - name: Web UI scripts parse
         run: bash tests/check.sh check_web

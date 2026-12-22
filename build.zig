@@ -1839,7 +1839,7 @@ pub fn build(b: *std.Build) void {
         });
         wasm_test.root_module.addOptions("build_options", test_options);
         wasm_test.root_module.addOptions("web_assets", web_assets);
-        const wasm_run = b.addSystemCommand(&.{"node"});
+        const wasm_run = b.addSystemCommand(&.{"bun"});
         wasm_run.addFileArg(b.path("tests/wasm_test_runner.mjs"));
         wasm_run.addArtifactArg(wasm_test);
         shipped_test_step.dependOn(&wasm_run.step);
