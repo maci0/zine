@@ -29,6 +29,9 @@ compatibility promise, so breaking changes take the next minor version.
 
 #### Fixed
 
+- Fixed `USER32` `postMessageTo` and `TranslateMessage` (`src/win32/user32/message.zig`)
+  to bit-preserve signed `lParam` values (such as `WM_KEYUP` with transition bit
+  31 set) instead of panicking on `@intCast` to `u32`/`isize`.
 - Translated guest `lpBits` and `lpbmi` pointers in `GDI32` `SetDIBitsToDevice`
   and `StretchDIBits` (`src/win32/gdi32/drawing.zig`) using typed host pointers
   so GDI bitmap blits work under `GuestMemory` on WASM and macOS.

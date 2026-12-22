@@ -197,7 +197,7 @@ pub fn postMessageTo(hwnd: usize, msg_id: u32, wParam: usize, lParam: isize) voi
         .hwnd = @intCast(hwnd),
         .message = msg_id,
         .wParam = @intCast(wParam),
-        .lParam = @intCast(lParam),
+        .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),
         .time = user32.msgTime(),
         .pt_x = 0,
         .pt_y = 0,
@@ -211,7 +211,7 @@ pub fn TranslateMessage(lpMsg: ?*user32.MSG) callconv(w32cc.WINAPI) i32 {
     if (msg.message == w32.WM_KEYDOWN or msg.message == w32.WM_SYSKEYDOWN) {
         if (charFromVk(@intCast(msg.wParam & 0xFF))) |ch| {
             const char_msg = if (msg.message == w32.WM_SYSKEYDOWN) w32.WM_SYSCHAR else w32.WM_CHAR;
-            postMessageTo(@as(usize, msg.hwnd), char_msg, ch, @as(isize, @intCast(msg.lParam)));
+            postMessageTo(@as(usize, msg.hwnd), char_msg, ch, @as(isize, @intCast(@as(i32, @bitCast(msg.lParam)))));
             return 1;
         }
     }
@@ -2812,4 +2812,34 @@ test "PeekMessageA and the timer thread claim one WM_TIMER occurrence once" {
     try testing.expectEqual(@as(i32, 1), PeekMessageA(&again, 0, 0, 0, w32.PM_REMOVE));
     try testing.expectEqual(w32.WM_TIMER, again.message);
     try testing.expectEqual(@as(i32, 0), PeekMessageA(&again, 0, 0, 0, w32.PM_REMOVE));
+}
+
+test "postMessageTo preserves bit-31 lParam from WM_KEYUP without overflow" {
+    user32.pending_command_mutex.lock();
+    const saved_head = user32.pending_messages_head;
+    const saved_tail = user32.pending_messages_tail;
+    user32.pending_messages_head = 0;
+    user32.pending_messages_tail = 0;
+    user32.pending_command_mutex.unlock();
+    defer {
+        user32.pending_command_mutex.lock();
+        user32.pending_messages_head = saved_head;
+        user32.pending_messages_tail = saved_tail;
+        user32.pending_command_mutex.unlock();
+    }
+
+    const keyup_lp: u32 = 1 << 31;
+    postMessageTo(0x1234, w32.WM_KEYUP, 0x41, @as(isize, @intCast(@as(i32, @bitCast(keyup_lp)))));
+
+    user32.pending_command_mutex.lock();
+    const tail = user32.pending_messages_tail;
+    const head = user32.pending_messages_head;
+    const got = user32.pending_messages[tail];
+    user32.pending_command_mutex.unlock();
+
+    try testing.expect(head != tail);
+    try testing.expectEqual(@as(u32, 0x1234), got.hwnd);
+    try testing.expectEqual(w32.WM_KEYUP, got.message);
+    try testing.expectEqual(@as(u32, 0x41), got.wParam);
+    try testing.expectEqual(keyup_lp, got.lParam);
 }
