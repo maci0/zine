@@ -16,6 +16,19 @@ compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
 
+### 0.15.0 (2026-12-22)
+
+#### Added
+
+- Native macOS (`aarch64` and `x86_64`) host support via `src/platform/macos.zig`
+  and the `GuestMemory` x86 software interpreter (`runner.GuestImage`), with
+  standalone `libSystem`-only macOS release packages in GitHub Actions.
+- Win32 DLL API coverage index in `docs/API_COVERAGE.md` and per-DLL function
+  tables under `docs/dlls/` covering all 37 embedded DLL modules.
+- Switched JS/TS tooling (`check_web` syntax checking and WASM WASI test runner)
+  from Node.js to Bun 1.5.x (`Bun.Transpiler` and built-in `node:wasi`, pinned
+  in `.bun-version`).
+
 ### 0.14.0 (2026-12-22)
 
 #### Performance
@@ -28,10 +41,6 @@ compatibility promise, so breaking changes take the next minor version.
 
 #### Added
 
-- Native macOS (`aarch64` and `x86_64`) host support via `src/platform/macos.zig`
-  and the `GuestMemory` x86 software interpreter (`runner.GuestImage`), with
-  standalone `libSystem`-only macOS release packages in GitHub Actions and
-  Win32 DLL API coverage documented in `docs/API_COVERAGE.md`.
 - GitHub Releases include static Linux x86 and x86_64 builds with SHA-256
   checksums, including for v0.13.0.
 
