@@ -26,6 +26,20 @@ if [[ "${1:-}" == wasmtime ]] && ! command -v wasmtime >/dev/null 2>&1; then
     printf 'wasmtime is not on PATH; install it to run the wasm32 CLI suite\n' >&2
     exit 1
 fi
+# macOS runners do not ship GNU timeout in PATH; fall back to gtimeout or perl
+# alarm so the CLI suite runs identically on Linux and macOS.
+if ! command -v timeout >/dev/null 2>&1; then
+    if command -v gtimeout >/dev/null 2>&1; then
+        timeout() { gtimeout "$@"; }
+    else
+        timeout() {
+            local secs=$1
+            shift
+            perl -e 'alarm shift; exec @ARGV or die $!' "$secs" "$@"
+        }
+    fi
+fi
+
 # Under the gitignored .scratch/ rather than TMPDIR, which on many hosts is a
 # tmpfs: a suite that writes its captures to RAM adds to the memory the
 # emulator under test is short of. The root comes from the script's own
