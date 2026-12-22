@@ -81,7 +81,8 @@ fn runGuestFilter(filter_addr: u32, frame_ebp: u32, fs_base: u32, stack: []u8) i
 /// pass their own cache; `run` owns one for the whole dispatch.
 pub fn run(cpu: *Cpu) void {
     ensureHandoffRegistered();
-    var cache: DecodeCache = .{};
+    var cache: DecodeCache = undefined;
+    cache.reset();
     while (!cpu.halted) {
         step(cpu, &cache);
     }
@@ -95,9 +96,13 @@ pub fn step(cpu: *Cpu, cache: *DecodeCache) void {
     // Must check BEFORE readSlice because on x86-linux, native stubs
     // share the 32-bit address space and readSlice would succeed,
     // causing the interpreter to execute host machine code as guest instructions.
-    if (thunks.isNativeImport(eip)) {
-        dispatchNativeCall(cpu);
-        return;
+    // On `uses_guest_memory` targets (WASM and macOS), all imports go through
+    // INT 0xFE thunks and host pointers never live in the guest EIP space.
+    if (comptime !@import("../platform.zig").uses_guest_memory) {
+        if (thunks.isNativeImport(eip)) {
+            dispatchNativeCall(cpu);
+            return;
+        }
     }
 
     // On native x86 (32-bit): if EIP is in a loaded DLL (not the main exe,
@@ -120,13 +125,15 @@ pub fn step(cpu: *Cpu, cache: *DecodeCache) void {
         cpu.halted = true;
         return;
     };
+    const code16: *const [16]u8 = @ptrCast(code.ptr);
 
-    const insn = cache.lookup(eip, code) orelse blk: {
-        const decoded = decoder.decode(code);
-        if (decoded.length > 0) {
-            cache.store(eip, code, decoded);
+    var decoded_buf: Instruction = undefined;
+    const insn: *const Instruction = cache.lookupInsn(eip, code16) orelse blk: {
+        decoded_buf = decoder.decode(code);
+        if (decoded_buf.length > 0) {
+            break :blk cache.storeInsn(eip, code16, decoded_buf);
         }
-        break :blk decoded;
+        break :blk &decoded_buf;
     };
 
     if (insn.length == 0) {
@@ -137,7 +144,8 @@ pub fn step(cpu: *Cpu, cache: *DecodeCache) void {
 
     // Advance EIP past the instruction before execution —
     // branch instructions will override this.
-    cpu.eip = eip +% insn.length;
+    const fallthrough_eip = eip +% insn.length;
+    cpu.eip = fallthrough_eip;
 
     if (trace.enable_instructions) {
         trace.print("x86: [EIP={X:0>8}] opcode={X:0>2} len={d} EAX={X}\n", .{ eip, insn.opcode, insn.length, cpu.eax });
@@ -145,51 +153,51 @@ pub fn step(cpu: *Cpu, cache: *DecodeCache) void {
 
     profiler.tickInsn(eip, insn.opcode);
 
-    executeInsn(cpu, &insn, eip);
+    executeInsn(cpu, insn, eip);
 
-    // Branch fusion: fuse compare/test + conditional jump. After an
-    // ALU/CMP/TEST instruction that sets flags, peek at
-    // the next instruction. If it is a short Jcc (70-7F, 2 bytes) or a
-    // near Jcc (0F 80-8F, 6 bytes), execute it inline to avoid a full
-    // decode cycle. This is a software analogue of hardware macro-op fusion.
-    const next_eip = cpu.eip;
-    if (cpu.memory.readSlice(next_eip, 2)) |peek| {
-        const next_byte = peek[0];
-        // Short Jcc fusion (70-7F): 1-byte opcode + 1-byte rel8
-        if (next_byte >= 0x70 and next_byte <= 0x7F) {
-            const cc: u4 = @truncate(next_byte);
-            cpu.eip = next_eip +% 2;
-            const rel8: i32 = @as(i32, @as(i8, @bitCast(peek[1])));
+    // Branch fusion: fuse fallthrough instruction + conditional jump.
+    // Skip when halted or when the instruction branched away from fallthrough_eip.
+    // Reuse the live 16-byte fetch window when it already covers the Jcc bytes
+    // instead of paying another readSlice translation on every step.
+    if (!cpu.halted and cpu.eip == fallthrough_eip) {
+        const next_eip = fallthrough_eip;
+        const len: usize = insn.length;
+        const peek: ?[]const u8 = if (len + 2 <= 16) code[len..] else cpu.memory.readSlice(next_eip, 2);
+        if (peek) |p| {
+            const next_byte = p[0];
+            // Short Jcc fusion (70-7F): 1-byte opcode + 1-byte rel8
+            if (next_byte >= 0x70 and next_byte <= 0x7F) {
+                const cc: u4 = @truncate(next_byte);
+                cpu.eip = next_eip +% 2;
+                const rel8: i32 = @as(i32, @as(i8, @bitCast(p[1])));
 
-            if (trace.enable_instructions) {
-                trace.print("x86: [EIP={X:0>8}] fused short Jcc {X:0>2}\n", .{ next_eip, next_byte });
+                if (trace.enable_instructions) {
+                    trace.print("x86: [EIP={X:0>8}] fused short Jcc {X:0>2}\n", .{ next_eip, next_byte });
+                }
+                profiler.tickInsn(next_eip, @as(u16, next_byte));
+
+                if (cpu.flags.evaluateCC(cc)) {
+                    cpu.eip = cpu.eip +% @as(u32, @bitCast(rel8));
+                }
             }
-            profiler.tickInsn(next_eip, @as(u16, next_byte));
+            // Near Jcc fusion (0F 80-8F): 2-byte opcode + 4-byte rel32
+            else if (next_byte == 0x0F) {
+                const next2 = p[1];
+                if (next2 >= 0x80 and next2 <= 0x8F) {
+                    const rel_bytes: ?[]const u8 = if (p.len >= 6) p[2..6] else cpu.memory.readSlice(next_eip +% 2, 4);
+                    if (rel_bytes) |rb| {
+                        const cc: u4 = @truncate(next2);
+                        cpu.eip = next_eip +% 6;
+                        const rel32 = std.mem.readInt(u32, rb[0..4], .little);
 
-            if (cpu.flags.evaluateCC(cc)) {
-                cpu.eip = cpu.eip +% @as(u32, @bitCast(rel8));
-            }
-        }
-        // Near Jcc fusion (0F 80-8F): 2-byte opcode + 4-byte rel32
-        else if (next_byte == 0x0F) {
-            const next2 = peek[1];
-            if (next2 >= 0x80 and next2 <= 0x8F) {
-                if (cpu.memory.readSlice(next_eip + 2, 4)) |rel_bytes| {
-                    const cc: u4 = @truncate(next2);
-                    cpu.eip = next_eip +% 6;
-                    const b0: u32 = rel_bytes[0];
-                    const b1: u32 = rel_bytes[1];
-                    const b2: u32 = rel_bytes[2];
-                    const b3: u32 = rel_bytes[3];
-                    const rel32: u32 = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+                        if (trace.enable_instructions) {
+                            trace.print("x86: [EIP={X:0>8}] fused near Jcc 0F {X:0>2}\n", .{ next_eip, next2 });
+                        }
+                        profiler.tickInsn(next_eip, 0x0F00 | @as(u16, next2));
 
-                    if (trace.enable_instructions) {
-                        trace.print("x86: [EIP={X:0>8}] fused near Jcc 0F {X:0>2}\n", .{ next_eip, next2 });
-                    }
-                    profiler.tickInsn(next_eip, 0x0F00 | @as(u16, next2));
-
-                    if (cpu.flags.evaluateCC(cc)) {
-                        cpu.eip = cpu.eip +% rel32;
+                        if (cpu.flags.evaluateCC(cc)) {
+                            cpu.eip = cpu.eip +% rel32;
+                        }
                     }
                 }
             }
@@ -767,6 +775,7 @@ inline fn applyRel(cpu: *Cpu, insn: *const Instruction) void {
 
 /// Dispatch and execute a single decoded instruction.
 fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
+    @setEvalBranchQuota(10_000);
     switch (insn.opcode) {
         // NOP
         0x90 => {},
@@ -1087,6 +1096,31 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             const os: OpSize = stringOpSize(sz);
             const df = cpu.flags.getDF();
             if (insn.rep or insn.repne) {
+                // Bulk path for forward REPZ CMPSB using SIMD-accelerated indexOfDiff.
+                if (sz == 1 and !df and insn.rep and !insn.repne and cpu.ecx > 0 and
+                    cpu.memory.readRangeInBounds(cpu.esi, cpu.ecx) and
+                    cpu.memory.readRangeInBounds(cpu.edi, cpu.ecx))
+                {
+                    const n: usize = cpu.ecx;
+                    const a_slice = cpu.memory.range(cpu.esi, n);
+                    const b_slice = cpu.memory.range(cpu.edi, n);
+                    if (std.mem.findDiff(u8, a_slice, b_slice)) |pos| {
+                        const a: u32 = a_slice[pos];
+                        const b: u32 = b_slice[pos];
+                        const step_cnt: u32 = @intCast(pos + 1);
+                        cpu.esi +%= step_cnt;
+                        cpu.edi +%= step_cnt;
+                        cpu.ecx -= step_cnt;
+                        cpu.flags.update(.sub, .byte, a -% b, a, b);
+                    } else {
+                        const last: u32 = a_slice[n - 1];
+                        cpu.esi +%= cpu.ecx;
+                        cpu.edi +%= cpu.ecx;
+                        cpu.ecx = 0;
+                        cpu.flags.update(.sub, .byte, 0, last, last);
+                    }
+                    return;
+                }
                 // REPZ CMPS: loop while ECX > 0 AND ZF=1 (bytes equal)
                 // REPNZ CMPS: loop while ECX > 0 AND ZF=0 (bytes not equal)
                 const stop_on_zf = insn.repne; // REPNZ stops when ZF=1
@@ -1124,6 +1158,26 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
             const os: OpSize = stringOpSize(sz);
             const df = cpu.flags.getDF();
             if (insn.rep or insn.repne) {
+                // Bulk path for forward REPNZ SCASB (strlen/memchr) via SIMD indexOfScalar.
+                if (sz == 1 and !df and insn.repne and cpu.ecx > 0 and
+                    cpu.memory.readRangeInBounds(cpu.edi, cpu.ecx))
+                {
+                    const al = cpu.getReg8(0);
+                    const n: usize = cpu.ecx;
+                    const slice = cpu.memory.range(cpu.edi, n);
+                    if (std.mem.findScalar(u8, slice, al)) |pos| {
+                        const step_cnt: u32 = @intCast(pos + 1);
+                        cpu.edi +%= step_cnt;
+                        cpu.ecx -= step_cnt;
+                        cpu.flags.update(.sub, .byte, 0, al, al);
+                    } else {
+                        const last: u32 = slice[n - 1];
+                        cpu.edi +%= cpu.ecx;
+                        cpu.ecx = 0;
+                        cpu.flags.update(.sub, .byte, @as(u32, al) -% last, al, last);
+                    }
+                    return;
+                }
                 // REPNZ SCAS: scan until AL/EAX matches [EDI] or ECX=0
                 // REPZ SCAS: scan until AL/EAX differs from [EDI] or ECX=0
                 const stop_on_zf = insn.repne; // REPNZ stops when ZF=1
@@ -1840,65 +1894,73 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
         => @import("sse.zig").execute(cpu, insn, eip),
 
         else => {
-            // Check if guest has an SEH handler — if so, this is likely a deliberate
-            // CPU feature probe (e.g., cpuidsdk uses 0F 3F to trigger #UD and catch
-            // it via SEH). Dispatch the exception to SEH so the handler runs properly.
-            const teb_mod = teb_layout;
-            var seh_head: u32 = 0;
-            if (teb_mod.tebBaseAddr() != 0) {
-                seh_head = @as(*const u32, @ptrFromInt(teb_mod.tebBaseAddr())).*;
-            }
-            if (seh_head != 0 and seh_head != 0xFFFFFFFF) {
-                log.info("x86: unimplemented opcode 0x{X:0>2} at 0x{X}, dispatching to SEH", .{ insn.opcode, eip });
-                // Build EXCEPTION_RECORD and CONTEXT from interpreter CPU state
-                var record = std.mem.zeroes(teb_mod.EXCEPTION_RECORD);
-                record.ExceptionCode = 0xC000001D; // EXCEPTION_ILLEGAL_INSTRUCTION
-                record.ExceptionAddress = eip;
-                var context = std.mem.zeroes(teb_mod.CONTEXT);
-                context.ContextFlags = 0x10007; // CONTEXT_FULL
-                context.Eax = cpu.eax;
-                context.Ecx = cpu.ecx;
-                context.Edx = cpu.edx;
-                context.Ebx = cpu.ebx;
-                context.Esi = cpu.esi;
-                context.Edi = cpu.edi;
-                context.Ebp = cpu.ebp;
-                context.Esp = cpu.esp;
-                context.Eip = eip; // faulting instruction address
-                // Walk SEH chain — on x86-linux, handler code is native x86
-                var node = seh_head;
-                while (node != 0 and node != 0xFFFFFFFF) {
-                    const handler_addr = @as(*const u32, @ptrFromInt(@as(usize, node) + 4)).*;
-                    if (handler_addr != 0) {
-                        const HandlerFn = *const fn (*teb_mod.EXCEPTION_RECORD, u32, *teb_mod.CONTEXT, u32) callconv(.c) u32;
-                        const handler_fn = @as(HandlerFn, @ptrFromInt(@as(usize, handler_addr)));
-                        const disp = handler_fn(&record, node, &context, 0);
-                        if (disp == 0) { // ExceptionContinueExecution
-                            cpu.eax = context.Eax;
-                            cpu.ecx = context.Ecx;
-                            cpu.edx = context.Edx;
-                            cpu.ebx = context.Ebx;
-                            cpu.esi = context.Esi;
-                            cpu.edi = context.Edi;
-                            cpu.ebp = context.Ebp;
-                            cpu.esp = context.Esp;
-                            cpu.eip = context.Eip;
-                            if (trace.enable_tracing) {
-                                trace.print("x86: SEH handler ContinueExecution, EIP=0x{X}\n", .{cpu.eip});
-                            }
-                            return;
-                        }
-                    }
-                    node = @as(*const u32, @ptrFromInt(@as(usize, node))).*;
-                }
-                // No handler handled it
-                log.err("x86: unimplemented opcode 0x{X:0>2} at 0x{X}, SEH chain exhausted", .{ insn.opcode, eip });
-                cpu.halted = true;
-            } else {
-                log.err("x86: unimplemented opcode 0x{X:0>2} at 0x{X} (byte: 0x{X:0>2})", .{ insn.opcode, eip, if (insn.length > 0) cpu.memory.read8(eip) else 0 });
-                cpu.halted = true;
-            }
+            @branchHint(.cold);
+            handleUnimplementedOpcode(cpu, insn, eip);
         },
+    }
+}
+
+/// Cold path for unimplemented opcodes: factored out of `executeInsn` so the
+/// 796-byte SEH `EXCEPTION_RECORD` + `CONTEXT` stack locals do not bloat the
+/// interpreter hot frame on every instruction.
+noinline fn handleUnimplementedOpcode(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
+    // Check if guest has an SEH handler — if so, this is likely a deliberate
+    // CPU feature probe (e.g., cpuidsdk uses 0F 3F to trigger #UD and catch
+    // it via SEH). Dispatch the exception to SEH so the handler runs properly.
+    const teb_mod = teb_layout;
+    var seh_head: u32 = 0;
+    if (teb_mod.tebBaseAddr() != 0) {
+        seh_head = @as(*const u32, @ptrFromInt(teb_mod.tebBaseAddr())).*;
+    }
+    if (seh_head != 0 and seh_head != 0xFFFFFFFF) {
+        log.info("x86: unimplemented opcode 0x{X:0>2} at 0x{X}, dispatching to SEH", .{ insn.opcode, eip });
+        // Build EXCEPTION_RECORD and CONTEXT from interpreter CPU state
+        var record = std.mem.zeroes(teb_mod.EXCEPTION_RECORD);
+        record.ExceptionCode = 0xC000001D; // EXCEPTION_ILLEGAL_INSTRUCTION
+        record.ExceptionAddress = eip;
+        var context = std.mem.zeroes(teb_mod.CONTEXT);
+        context.ContextFlags = 0x10007; // CONTEXT_FULL
+        context.Eax = cpu.eax;
+        context.Ecx = cpu.ecx;
+        context.Edx = cpu.edx;
+        context.Ebx = cpu.ebx;
+        context.Esi = cpu.esi;
+        context.Edi = cpu.edi;
+        context.Ebp = cpu.ebp;
+        context.Esp = cpu.esp;
+        context.Eip = eip; // faulting instruction address
+        // Walk SEH chain — on x86-linux, handler code is native x86
+        var node = seh_head;
+        while (node != 0 and node != 0xFFFFFFFF) {
+            const handler_addr = @as(*const u32, @ptrFromInt(@as(usize, node) + 4)).*;
+            if (handler_addr != 0) {
+                const HandlerFn = *const fn (*teb_mod.EXCEPTION_RECORD, u32, *teb_mod.CONTEXT, u32) callconv(.c) u32;
+                const handler_fn = @as(HandlerFn, @ptrFromInt(@as(usize, handler_addr)));
+                const disp = handler_fn(&record, node, &context, 0);
+                if (disp == 0) { // ExceptionContinueExecution
+                    cpu.eax = context.Eax;
+                    cpu.ecx = context.Ecx;
+                    cpu.edx = context.Edx;
+                    cpu.ebx = context.Ebx;
+                    cpu.esi = context.Esi;
+                    cpu.edi = context.Edi;
+                    cpu.ebp = context.Ebp;
+                    cpu.esp = context.Esp;
+                    cpu.eip = context.Eip;
+                    if (trace.enable_tracing) {
+                        trace.print("x86: SEH handler ContinueExecution, EIP=0x{X}\n", .{cpu.eip});
+                    }
+                    return;
+                }
+            }
+            node = @as(*const u32, @ptrFromInt(@as(usize, node))).*;
+        }
+        // No handler handled it
+        log.err("x86: unimplemented opcode 0x{X:0>2} at 0x{X}, SEH chain exhausted", .{ insn.opcode, eip });
+        cpu.halted = true;
+    } else {
+        log.err("x86: unimplemented opcode 0x{X:0>2} at 0x{X} (byte: 0x{X:0>2})", .{ insn.opcode, eip, if (insn.length > 0) cpu.memory.read8(eip) else 0 });
+        cpu.halted = true;
     }
 }
 
@@ -2052,40 +2114,55 @@ fn execAlu(cpu: *Cpu, insn: *const Instruction) void {
     const group: u3 = @truncate(insn.opcode >> 3);
     const a = readOperand(cpu, insn, 0);
     const b = readOperand(cpu, insn, 1);
-    const cf: u32 = if (cpu.flags.getCF()) 1 else 0;
 
     const result: u32 = switch (group) {
-        0 => a +% b, // ADD
-        1 => a | b, // OR
-        2 => a +% b +% cf, // ADC
-        3 => a -% b -% cf, // SBB
-        4 => a & b, // AND
-        5 => a -% b, // SUB
-        6 => a ^ b, // XOR
-        7 => a -% b, // CMP (same as SUB but don't store)
+        0 => blk: {
+            const r = a +% b;
+            cpu.flags.update(.add, insn.op_size, r, a, b);
+            break :blk r;
+        },
+        1 => blk: {
+            const r = a | b;
+            cpu.flags.update(.logic, insn.op_size, r, a, b);
+            break :blk r;
+        },
+        2 => blk: {
+            const cf: u32 = @intFromBool(cpu.flags.getCF());
+            const r = a +% b +% cf;
+            cpu.flags.updateCarry(.adc, insn.op_size, r, a, b, cf);
+            break :blk r;
+        },
+        3 => blk: {
+            const cf: u32 = @intFromBool(cpu.flags.getCF());
+            const r = a -% b -% cf;
+            cpu.flags.updateCarry(.sbb, insn.op_size, r, a, b, cf);
+            break :blk r;
+        },
+        4 => blk: {
+            const r = a & b;
+            cpu.flags.update(.logic, insn.op_size, r, a, b);
+            break :blk r;
+        },
+        5 => blk: {
+            const r = a -% b;
+            cpu.flags.update(.sub, insn.op_size, r, a, b);
+            break :blk r;
+        },
+        6 => blk: {
+            const r = a ^ b;
+            cpu.flags.update(.logic, insn.op_size, r, a, b);
+            break :blk r;
+        },
+        7 => {
+            cpu.flags.update(.sub, insn.op_size, a -% b, a, b);
+            return;
+        },
     };
 
-    if (group == 2) {
-        cpu.flags.updateCarry(.adc, insn.op_size, result, a, b, cf);
-    } else if (group == 3) {
-        cpu.flags.updateCarry(.sbb, insn.op_size, result, a, b, cf);
+    if (insn.op_size == .byte) {
+        writeOperand8(cpu, insn, 0, @truncate(result));
     } else {
-        const flag_op: FlagOp = switch (group) {
-            0 => .add,
-            1, 4, 6 => .logic,
-            5, 7 => .sub,
-            else => unreachable,
-        };
-        cpu.flags.update(flag_op, insn.op_size, result, a, b);
-    }
-
-    // Don't store result for CMP (group 7)
-    if (group != 7) {
-        if (insn.op_size == .byte) {
-            writeOperand8(cpu, insn, 0, @truncate(result));
-        } else {
-            writeOperand(cpu, insn, 0, result);
-        }
+        writeOperand(cpu, insn, 0, result);
     }
 }
 
@@ -2095,39 +2172,55 @@ fn execGroup1(cpu: *Cpu, insn: *const Instruction) void {
     const sub_op = insn.modrm_reg;
     const val = readOperand(cpu, insn, 0);
     const imm = insn.imm;
-    const cf: u32 = if (cpu.flags.getCF()) 1 else 0;
 
     const result: u32 = switch (sub_op) {
-        0 => val +% imm, // ADD
-        1 => val | imm, // OR
-        2 => val +% imm +% cf, // ADC
-        3 => val -% imm -% cf, // SBB
-        4 => val & imm, // AND
-        5 => val -% imm, // SUB
-        6 => val ^ imm, // XOR
-        7 => val -% imm, // CMP
+        0 => blk: {
+            const r = val +% imm;
+            cpu.flags.update(.add, insn.op_size, r, val, imm);
+            break :blk r;
+        },
+        1 => blk: {
+            const r = val | imm;
+            cpu.flags.update(.logic, insn.op_size, r, val, imm);
+            break :blk r;
+        },
+        2 => blk: {
+            const cf: u32 = @intFromBool(cpu.flags.getCF());
+            const r = val +% imm +% cf;
+            cpu.flags.updateCarry(.adc, insn.op_size, r, val, imm, cf);
+            break :blk r;
+        },
+        3 => blk: {
+            const cf: u32 = @intFromBool(cpu.flags.getCF());
+            const r = val -% imm -% cf;
+            cpu.flags.updateCarry(.sbb, insn.op_size, r, val, imm, cf);
+            break :blk r;
+        },
+        4 => blk: {
+            const r = val & imm;
+            cpu.flags.update(.logic, insn.op_size, r, val, imm);
+            break :blk r;
+        },
+        5 => blk: {
+            const r = val -% imm;
+            cpu.flags.update(.sub, insn.op_size, r, val, imm);
+            break :blk r;
+        },
+        6 => blk: {
+            const r = val ^ imm;
+            cpu.flags.update(.logic, insn.op_size, r, val, imm);
+            break :blk r;
+        },
+        7 => {
+            cpu.flags.update(.sub, insn.op_size, val -% imm, val, imm);
+            return;
+        },
     };
 
-    if (sub_op == 2) {
-        cpu.flags.updateCarry(.adc, insn.op_size, result, val, imm, cf);
-    } else if (sub_op == 3) {
-        cpu.flags.updateCarry(.sbb, insn.op_size, result, val, imm, cf);
+    if (insn.op_size == .byte) {
+        writeOperand8(cpu, insn, 0, @truncate(result));
     } else {
-        const flag_op: FlagOp = switch (sub_op) {
-            0 => .add,
-            1, 4, 6 => .logic,
-            5, 7 => .sub,
-            else => unreachable,
-        };
-        cpu.flags.update(flag_op, insn.op_size, result, val, imm);
-    }
-
-    if (sub_op != 7) { // Don't store for CMP
-        if (insn.op_size == .byte) {
-            writeOperand8(cpu, insn, 0, @truncate(result));
-        } else {
-            writeOperand(cpu, insn, 0, result);
-        }
+        writeOperand(cpu, insn, 0, result);
     }
 }
 
@@ -2460,8 +2553,10 @@ fn execMovs(cpu: *Cpu, insn: *const Instruction, sz: u32) void {
     const df = cpu.flags.getDF();
     if (insn.rep) {
         // Bulk path for the common forward case: one copy replaces ECX
-        // checked elements. The ascending byte loop keeps the
-        // forward-overlap replication REP MOVS has; @memmove would not.
+        // checked elements. Disjoint ranges use @memcpy and backward-shift
+        // overlaps (edi <= esi) use @memmove; only true forward overlaps
+        // (esi < edi < esi + total) need the ascending byte loop to preserve
+        // REP MOVS prefix-replication semantics.
         if (!df) {
             const total: u64 = @as(u64, cpu.ecx) * sz;
             if (cpu.memory.readRangeInBounds(cpu.esi, total) and
@@ -2469,7 +2564,15 @@ fn execMovs(cpu: *Cpu, insn: *const Instruction, sz: u32) void {
             {
                 const dst = cpu.memory.mutRange(cpu.edi, @intCast(total));
                 const src = cpu.memory.range(cpu.esi, @intCast(total));
-                for (dst, src) |*d, s| d.* = s;
+                const esi64: u64 = cpu.esi;
+                const edi64: u64 = cpu.edi;
+                if (edi64 + total <= esi64 or edi64 >= esi64 + total) {
+                    @memcpy(dst, src);
+                } else if (edi64 <= esi64) {
+                    @memmove(dst, src);
+                } else {
+                    for (dst, src) |*d, s| d.* = s;
+                }
                 cpu.esi +%= @as(u32, @truncate(total));
                 cpu.edi +%= @as(u32, @truncate(total));
                 cpu.ecx = 0;
@@ -2575,13 +2678,34 @@ fn execStosd(cpu: *Cpu, insn: *const Instruction) void {
             const total: u64 = @as(u64, cpu.ecx) * sz;
             if (total > 0 and cpu.memory.writeRangeAllowed(cpu.edi, total)) {
                 const buf = cpu.memory.mutRange(cpu.edi, @intCast(total));
-                std.mem.writeInt(u32, buf[0..4], cpu.eax, .little);
-                // Double the known prefix; copy it forward for the remainder.
-                var off: usize = 4;
-                while (off < buf.len) {
-                    const chunk = @min(off, buf.len - off);
-                    @memcpy(buf[off..][0..chunk], buf[0..chunk]);
-                    off += chunk;
+                if (sz == 2) {
+                    const ax = cpu.getReg16(0);
+                    const lo: u8 = @truncate(ax);
+                    const hi: u8 = @truncate(ax >> 8);
+                    if (lo == hi) {
+                        @memset(buf, lo);
+                    } else {
+                        std.mem.writeInt(u16, buf[0..2], ax, .little);
+                        var off: usize = 2;
+                        while (off < buf.len) {
+                            const chunk = @min(off, buf.len - off);
+                            @memcpy(buf[off..][0..chunk], buf[0..chunk]);
+                            off += chunk;
+                        }
+                    }
+                } else {
+                    const b0: u8 = @truncate(cpu.eax);
+                    if (cpu.eax == @as(u32, b0) * 0x01010101) {
+                        @memset(buf, b0);
+                    } else {
+                        std.mem.writeInt(u32, buf[0..4], cpu.eax, .little);
+                        var off: usize = 4;
+                        while (off < buf.len) {
+                            const chunk = @min(off, buf.len - off);
+                            @memcpy(buf[off..][0..chunk], buf[0..chunk]);
+                            off += chunk;
+                        }
+                    }
                 }
                 cpu.edi +%= @as(u32, @truncate(total));
                 cpu.ecx = 0;
@@ -3259,5 +3383,78 @@ test "execute: MOV segment register transfers cover FS/GS and ignore invalid enc
         run(&cpu);
         try testing.expectEqual(@as(u16, 0x1111), cpu.gs);
         try testing.expect(cpu.halted);
+    }
+}
+
+test "execute: REP STOSW handles ECX=1 and repeated AX without out-of-bounds" {
+    // 66 F3 AB = REP STOSW; F4 = HLT
+    var mem: [64]u8 = @splat(0xAA);
+    @memcpy(mem[0..4], &[_]u8{ 0x66, 0xF3, 0xAB, 0xF4 });
+    var cpu = makeCpu(&mem);
+    cpu.eax = 0xDEADBEEF;
+    cpu.edi = 16;
+    cpu.ecx = 1;
+    run(&cpu);
+    try testing.expectEqual(@as(u32, 0), cpu.ecx);
+    try testing.expectEqual(@as(u32, 18), cpu.edi);
+    try testing.expectEqual(@as(u8, 0xEF), mem[16]);
+    try testing.expectEqual(@as(u8, 0xBE), mem[17]);
+    try testing.expectEqual(@as(u8, 0xAA), mem[18]);
+
+    // Multi-word non-uniform fill: writes repeated AX (not EAX).
+    cpu = makeCpu(&mem);
+    cpu.eax = 0x11223344;
+    cpu.edi = 20;
+    cpu.ecx = 3;
+    run(&cpu);
+    try testing.expectEqualSlices(u8, &[_]u8{ 0x44, 0x33, 0x44, 0x33, 0x44, 0x33 }, mem[20..26]);
+    try testing.expectEqual(@as(u8, 0xAA), mem[26]);
+}
+
+test "execute: REPNZ SCASB and REPZ CMPSB bulk paths match exact flags and pointers" {
+    // F2 AE = REPNZ SCASB; F4 = HLT
+    {
+        var mem: [64]u8 = @splat(0);
+        @memcpy(mem[0..3], &[_]u8{ 0xF2, 0xAE, 0xF4 });
+        @memcpy(mem[16..22], "hello\x00");
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0;
+        cpu.edi = 16;
+        cpu.ecx = 32;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 22), cpu.edi);
+        try testing.expectEqual(@as(u32, 26), cpu.ecx);
+        try testing.expect(cpu.flags.getZF());
+    }
+    // Not found case: scans all ECX bytes, clears ZF, sets flags from last byte.
+    {
+        var mem: [64]u8 = @splat(0);
+        @memcpy(mem[0..3], &[_]u8{ 0xF2, 0xAE, 0xF4 });
+        @memcpy(mem[16..20], "abcd");
+        var cpu = makeCpu(&mem);
+        cpu.eax = 'z';
+        cpu.edi = 16;
+        cpu.ecx = 4;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 20), cpu.edi);
+        try testing.expectEqual(@as(u32, 0), cpu.ecx);
+        try testing.expect(!cpu.flags.getZF());
+    }
+    // F3 A6 = REPZ CMPSB; F4 = HLT (mismatch at index 3)
+    {
+        var mem: [64]u8 = @splat(0);
+        @memcpy(mem[0..3], &[_]u8{ 0xF3, 0xA6, 0xF4 });
+        @memcpy(mem[16..22], "abcXef");
+        @memcpy(mem[32..38], "abcYef");
+        var cpu = makeCpu(&mem);
+        cpu.esi = 16;
+        cpu.edi = 32;
+        cpu.ecx = 6;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, 20), cpu.esi);
+        try testing.expectEqual(@as(u32, 36), cpu.edi);
+        try testing.expectEqual(@as(u32, 2), cpu.ecx);
+        try testing.expect(!cpu.flags.getZF());
+        try testing.expect(cpu.flags.getCF()); // 'X' < 'Y'
     }
 }

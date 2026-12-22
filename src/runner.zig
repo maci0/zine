@@ -487,7 +487,8 @@ pub fn runWithJit(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator) void {
 
     var blocks_compiled: u32 = 0;
     var expected_next_eip: u32 = 0;
-    var decode_cache = x86_execute.DecodeCache{};
+    var decode_cache: x86_execute.DecodeCache = undefined;
+    decode_cache.reset();
 
     while (!cpu.halted) {
         const eip = cpu.eip;

@@ -681,7 +681,7 @@ pub const Environment = struct {
     /// a COM method is called natively.
     pub fn addBuiltinVtableComptime(self: *Environment, comptime VTableType: type, vtable: *const VTableType) void {
         _ = self;
-        if (comptime platform.is_native) {
+        if (comptime !platform.uses_guest_memory) {
             const info = @typeInfo(VTableType);
             if (info != .@"struct") @compileError("VTableType must be a struct");
 

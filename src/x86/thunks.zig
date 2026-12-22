@@ -253,6 +253,8 @@ pub fn reset() void {
     thunk_entries = @splat(null);
     thunk_count = 0;
     import_count = 0;
+    import_min_addr = std.math.maxInt(usize);
+    import_max_addr = 0;
     imports_sorted = false;
     import_filter = @as([FILTER_WORDS]u64, @splat(0));
 }
@@ -467,6 +469,8 @@ const ImportEntry = struct {
 
 var import_registry: [MAX_IMPORTS]ImportEntry = undefined;
 var import_count: u32 = 0;
+var import_min_addr: usize = std.math.maxInt(usize);
+var import_max_addr: usize = 0;
 var imports_sorted: bool = false;
 
 /// One bit per registered import address, set when the address is registered
@@ -496,7 +500,7 @@ inline fn filterSlot(addr: usize) FilterSlot {
 pub fn comPtr(comptime func: anytype, comptime name: []const u8) u32 {
     const full_addr: usize = @intFromPtr(&func);
     const addr: u32 = @truncate(full_addr);
-    if (comptime @import("../platform.zig").is_native) {
+    if (comptime !@import("../platform.zig").uses_guest_memory) {
         const param_count: u32 = comptime blk: {
             const info = @typeInfo(@TypeOf(func));
             break :blk if (info == .@"fn") @intCast(info.@"fn".param_types.len) else 4;
@@ -539,11 +543,12 @@ pub fn registerThiscallImport(entry_addr: usize, call_addr: usize, param_bytes: 
 
 fn addImport(entry: ImportEntry) void {
     const addr = entry.addr;
-    // Dedupe: repeated registrations of the same address (e.g. every
-    // GetProcAddress for one builtin export) would otherwise burn registry
-    // slots with identical entries.
-    for (import_registry[0..import_count]) |*existing| {
-        if (existing.addr == addr) return;
+    const slot = filterSlot(addr);
+    // Dedupe: skip the O(n) scan whenever the filter bit is clear (guaranteed absent).
+    if (import_filter[slot.word] & slot.bit != 0) {
+        for (import_registry[0..import_count]) |*existing| {
+            if (existing.addr == addr) return;
+        }
     }
 
     if (import_count >= MAX_IMPORTS) {
@@ -556,8 +561,10 @@ fn addImport(entry: ImportEntry) void {
 
     import_registry[import_count] = entry;
     import_count += 1;
+    if (addr < import_min_addr) import_min_addr = addr;
+    if (addr > import_max_addr) import_max_addr = addr;
     imports_sorted = false; // invalidate sort
-    import_filter[filterSlot(addr).word] |= filterSlot(addr).bit;
+    import_filter[slot.word] |= slot.bit;
 }
 
 /// Sort the import registry by addr for binary search, if not already sorted.
@@ -574,10 +581,15 @@ fn ensureImportsSorted() void {
 
 /// Binary search for an import entry by address.
 fn findImport(addr: usize) ?*const ImportEntry {
+    if (import_count == 0 or addr < import_min_addr or addr > import_max_addr) return null;
     // A clear filter bit means no registered address hashes there, so the
     // search below cannot match and is skipped.
     const slot = filterSlot(addr);
     if (import_filter[slot.word] & slot.bit == 0) return null;
+    return findImportSlow(addr);
+}
+
+noinline fn findImportSlow(addr: usize) ?*const ImportEntry {
     ensureImportsSorted();
     const slice = import_registry[0..import_count];
     const idx = std.sort.binarySearch(ImportEntry, slice, addr, struct {
@@ -589,8 +601,13 @@ fn findImport(addr: usize) ?*const ImportEntry {
 }
 
 /// Returns true if the address corresponds to a registered native import.
-pub fn isNativeImport(addr: u32) bool {
-    return findImport(@as(usize, addr)) != null;
+pub inline fn isNativeImport(addr: u32) bool {
+    if (import_count == 0) return false;
+    const a: usize = addr;
+    if (a < import_min_addr or a > import_max_addr) return false;
+    const slot = filterSlot(a);
+    if (import_filter[slot.word] & slot.bit == 0) return false;
+    return findImportSlow(a) != null;
 }
 
 /// The one address whose call means "unresolved import": every unresolved

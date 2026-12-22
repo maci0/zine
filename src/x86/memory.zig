@@ -7,6 +7,12 @@
 
 const builtin = @import("builtin");
 const std = @import("std");
+const platform = @import("../platform.zig");
+
+/// On WASM and macOS (`uses_guest_memory`), production code never sets
+/// `native_linear = true`; comptime-gating it compiles out the branch on every
+/// guest read/write while keeping unit tests on all hosts enabled.
+const can_use_native_linear = !platform.uses_guest_memory or builtin.is_test;
 
 /// Process-wide guest memory instance. Set at startup by wasm_main; null on
 /// native builds (guest addresses are then host addresses). Lives here with
@@ -230,9 +236,11 @@ pub const GuestMemory = struct {
 
     /// Reads an 8-bit value from guest memory at `addr`.
     pub inline fn read8(self: *const GuestMemory, addr: u32) u8 {
-        if (self.native_linear) {
-            if (addr < 4096) return 0;
-            return @as(*const u8, @ptrFromInt(addr)).*;
+        if (comptime can_use_native_linear) {
+            if (self.native_linear) {
+                if (addr < 4096) return 0;
+                return @as(*const u8, @ptrFromInt(addr)).*;
+            }
         }
         const a = self.translate(addr) orelse return 0;
         if (a >= self.base.len) return 0;
@@ -246,15 +254,17 @@ pub const GuestMemory = struct {
 
     /// Reads a 16-bit little-endian value from guest memory at `addr`.
     pub inline fn read16(self: *const GuestMemory, addr: u32) u16 {
-        if (self.native_linear) {
-            if (addr < 4096) return 0;
-            // A native load is only the guest value on a little-endian
-            // host; elsewhere assemble it from bytes like the buffered path.
-            if (comptime host_is_little) {
-                return @as(*align(1) const u16, @ptrFromInt(addr)).*;
+        if (comptime can_use_native_linear) {
+            if (self.native_linear) {
+                if (addr < 4096) return 0;
+                // A native load is only the guest value on a little-endian
+                // host; elsewhere assemble it from bytes like the buffered path.
+                if (comptime host_is_little) {
+                    return @as(*align(1) const u16, @ptrFromInt(addr)).*;
+                }
+                return @as(*const u8, @ptrFromInt(addr)).* |
+                    (@as(u16, @as(*const u8, @ptrFromInt(addr +% 1)).*) << 8);
             }
-            return @as(*const u8, @ptrFromInt(addr)).* |
-                (@as(u16, @as(*const u8, @ptrFromInt(addr +% 1)).*) << 8);
         }
         const a = self.translate(addr) orelse return 0;
         if (self.base.len < 2 or a > self.base.len - 2) return 0;
@@ -266,16 +276,18 @@ pub const GuestMemory = struct {
 
     /// Reads a 32-bit little-endian value from guest memory at `addr`.
     pub inline fn read32(self: *const GuestMemory, addr: u32) u32 {
-        if (self.native_linear) {
-            if (addr < 4096) return 0;
-            if (comptime host_is_little) {
-                return @as(*align(1) const u32, @ptrFromInt(addr)).*;
+        if (comptime can_use_native_linear) {
+            if (self.native_linear) {
+                if (addr < 4096) return 0;
+                if (comptime host_is_little) {
+                    return @as(*align(1) const u32, @ptrFromInt(addr)).*;
+                }
+                const bytes = @as([*]const u8, @ptrFromInt(addr));
+                return @as(u32, bytes[0]) |
+                    (@as(u32, bytes[1]) << 8) |
+                    (@as(u32, bytes[2]) << 16) |
+                    (@as(u32, bytes[3]) << 24);
             }
-            const bytes = @as([*]const u8, @ptrFromInt(addr));
-            return @as(u32, bytes[0]) |
-                (@as(u32, bytes[1]) << 8) |
-                (@as(u32, bytes[2]) << 16) |
-                (@as(u32, bytes[3]) << 24);
         }
         const a = self.translate(addr) orelse return 0;
         if (self.base.len < 4 or a > self.base.len - 4) return 0;
@@ -292,9 +304,11 @@ pub const GuestMemory = struct {
 
     /// Writes an 8-bit value to guest memory at `addr`.
     pub inline fn write8(self: *GuestMemory, addr: u32, val: u8) void {
-        if (self.native_linear) {
-            if (addr >= 4096) @as(*u8, @ptrFromInt(addr)).* = val;
-            return;
+        if (comptime can_use_native_linear) {
+            if (self.native_linear) {
+                if (addr >= 4096) @as(*u8, @ptrFromInt(addr)).* = val;
+                return;
+            }
         }
         if (self.isWriteProtected(addr)) return;
         const a = self.translate(addr) orelse return;
@@ -304,17 +318,19 @@ pub const GuestMemory = struct {
 
     /// Writes a 16-bit little-endian value to guest memory at `addr`.
     pub inline fn write16(self: *GuestMemory, addr: u32, val: u16) void {
-        if (self.native_linear) {
-            if (addr >= 4096) {
-                if (comptime host_is_little) {
-                    @as(*align(1) u16, @ptrFromInt(addr)).* = val;
-                } else {
-                    const bytes = @as([*]u8, @ptrFromInt(addr));
-                    bytes[0] = @truncate(val);
-                    bytes[1] = @truncate(val >> 8);
+        if (comptime can_use_native_linear) {
+            if (self.native_linear) {
+                if (addr >= 4096) {
+                    if (comptime host_is_little) {
+                        @as(*align(1) u16, @ptrFromInt(addr)).* = val;
+                    } else {
+                        const bytes = @as([*]u8, @ptrFromInt(addr));
+                        bytes[0] = @truncate(val);
+                        bytes[1] = @truncate(val >> 8);
+                    }
                 }
+                return;
             }
-            return;
         }
         if (self.isWriteProtected(addr)) return;
         const a = self.translate(addr) orelse return;
@@ -329,19 +345,21 @@ pub const GuestMemory = struct {
 
     /// Writes a 32-bit little-endian value to guest memory at `addr`.
     pub inline fn write32(self: *GuestMemory, addr: u32, val: u32) void {
-        if (self.native_linear) {
-            if (addr >= 4096) {
-                if (comptime host_is_little) {
-                    @as(*align(1) u32, @ptrFromInt(addr)).* = val;
-                } else {
-                    const bytes = @as([*]u8, @ptrFromInt(addr));
-                    bytes[0] = @truncate(val);
-                    bytes[1] = @truncate(val >> 8);
-                    bytes[2] = @truncate(val >> 16);
-                    bytes[3] = @truncate(val >> 24);
+        if (comptime can_use_native_linear) {
+            if (self.native_linear) {
+                if (addr >= 4096) {
+                    if (comptime host_is_little) {
+                        @as(*align(1) u32, @ptrFromInt(addr)).* = val;
+                    } else {
+                        const bytes = @as([*]u8, @ptrFromInt(addr));
+                        bytes[0] = @truncate(val);
+                        bytes[1] = @truncate(val >> 8);
+                        bytes[2] = @truncate(val >> 16);
+                        bytes[3] = @truncate(val >> 24);
+                    }
                 }
+                return;
             }
-            return;
         }
         if (self.isWriteProtected(addr)) return;
         const a = self.translate(addr) orelse return;
@@ -491,10 +509,14 @@ pub const GuestMemory = struct {
     /// is in bounds, so a caller that indexes `len` bytes can never read past
     /// the returned slice. A short read would be silently mistaken for guest
     /// data. Use readRangeInBounds for the cheaper predicate.
-    pub fn readSlice(self: *const GuestMemory, addr: u32, len: u32) ?[]const u8 {
-        if (self.native_linear) return @as([*]const u8, @ptrFromInt(addr))[0..len];
-        if (!self.readRangeInBounds(addr, len)) return null;
-        const a = self.translate(addr) orelse return null;
+    pub inline fn readSlice(self: *const GuestMemory, addr: u32, len: u32) ?[]const u8 {
+        if (comptime can_use_native_linear) {
+            if (self.native_linear) return @as([*]const u8, @ptrFromInt(addr))[0..len];
+        }
+        if (addr < self.base_addr) return null;
+        if (@as(u64, addr) + len > 0x100000000) return null;
+        const a: usize = addr - self.base_addr;
+        if (a > self.base.len or len > self.base.len - a) return null;
         return self.base[a..][0..len];
     }
 

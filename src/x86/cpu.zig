@@ -231,7 +231,7 @@ pub const Cpu = struct {
     // --- Segment address resolution ---
 
     /// Resolves a segment-relative offset to a flat 32-bit virtual address.
-    pub fn resolveSegmentAddress(self: *const Cpu, seg: Segment, offset: u32) u32 {
+    pub inline fn resolveSegmentAddress(self: *const Cpu, seg: Segment, offset: u32) u32 {
         return switch (seg) {
             .fs => self.fs_base +% offset,
             .gs => self.gs_base +% offset,

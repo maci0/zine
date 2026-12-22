@@ -1275,12 +1275,14 @@ pub fn register(environment: *env.Environment) !void {
     // For resource_vtbl which is an array of usize pointers, we manually register them
     // assuming safe defaults. If the guest calls them natively, dispatchNativeCall
     // will jump to them. These are mostly noops.
-    for (&resource_vtbl) |*func_ptr| {
-        if (func_ptr.* != 0) {
-            const thunks = @import("../x86/thunks.zig");
-            // Since we don't know param_len exactly for the array at comptime, we default to 12 bytes
-            // which handles noop3 safely.
-            thunks.registerNativeImport(@intCast(func_ptr.*), "COM", "D3D8ResourceMethod", 12);
+    if (comptime !@import("../platform.zig").uses_guest_memory) {
+        for (&resource_vtbl) |*func_ptr| {
+            if (func_ptr.* != 0) {
+                const thunks = @import("../x86/thunks.zig");
+                // Since we don't know param_len exactly for the array at comptime, we default to 12 bytes
+                // which handles noop3 safely.
+                thunks.registerNativeImport(@intCast(func_ptr.*), "COM", "D3D8ResourceMethod", 12);
+            }
         }
     }
 

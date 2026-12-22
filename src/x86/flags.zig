@@ -28,7 +28,7 @@ pub const OpSize = enum {
     word,
     dword,
 
-    pub fn bits(self: OpSize) u6 {
+    pub inline fn bits(self: OpSize) u6 {
         return switch (self) {
             .byte => 8,
             .word => 16,
@@ -36,7 +36,7 @@ pub const OpSize = enum {
         };
     }
 
-    pub fn mask(self: OpSize) u32 {
+    pub inline fn mask(self: OpSize) u32 {
         return switch (self) {
             .byte => 0xFF,
             .word => 0xFFFF,
@@ -44,7 +44,7 @@ pub const OpSize = enum {
         };
     }
 
-    pub fn signBit(self: OpSize) u32 {
+    pub inline fn signBit(self: OpSize) u32 {
         return switch (self) {
             .byte => 0x80,
             .word => 0x8000,
@@ -76,12 +76,12 @@ pub const LazyFlags = struct {
     /// avoids materializing all flags just to read DF in string operations.
     df: bool = false,
 
-    pub fn getZF(self: *const LazyFlags) bool {
+    pub inline fn getZF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_ZF) != 0;
         return (self.result & self.size.mask()) == 0;
     }
 
-    pub fn getSF(self: *const LazyFlags) bool {
+    pub inline fn getSF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_SF) != 0;
         return (self.result & self.size.signBit()) != 0;
     }
@@ -91,8 +91,8 @@ pub const LazyFlags = struct {
         if (self.cf_forced) |cf| return cf;
         const m = self.size.mask();
         return switch (self.op) {
-            .add => (@as(u64, self.operand1 & m) + @as(u64, self.operand2 & m)) > m,
-            .sub => (@as(u64, self.operand1 & m)) < (@as(u64, self.operand2 & m)),
+            .add => (self.result & m) < (self.operand1 & m),
+            .sub => (self.operand1 & m) < (self.operand2 & m),
             .adc => (@as(u64, self.operand1 & m) + @as(u64, self.operand2 & m) + self.carry_in) > m,
             .sbb => (@as(u64, self.operand1 & m)) < (@as(u64, self.operand2 & m) + self.carry_in),
             .neg => (self.result & m) != 0,
@@ -101,14 +101,14 @@ pub const LazyFlags = struct {
                 // operand repeats the shift that many times, so the bit that
                 // leaves last comes from the count taken modulo the width.
                 const width = self.size.bits();
-                const shift: u6 = @as(u6, @truncate(self.operand2)) % width;
+                const shift: u6 = @as(u6, @truncate(self.operand2)) & (width - 1);
                 if (shift == 0) break :blk false;
                 const bit_pos: u5 = @truncate(width - shift);
                 break :blk ((self.operand1 >> bit_pos) & 1) != 0;
             },
             .shr, .sar => blk: {
                 const width = self.size.bits();
-                const shift: u6 = @as(u6, @truncate(self.operand2)) % width;
+                const shift: u6 = @as(u6, @truncate(self.operand2)) & (width - 1);
                 if (shift == 0) break :blk false;
                 break :blk ((self.operand1 >> @as(u5, @truncate(shift - 1))) & 1) != 0;
             },
@@ -227,7 +227,7 @@ pub const LazyFlags = struct {
     /// `.none` means "flags were set explicitly" (see `fromEflags`), and
     /// storing it here would make the next flag read fall through to the
     /// `unreachable` arms in `getCF`/`getOF`/`getAF`.
-    pub fn update(self: *LazyFlags, op: FlagOp, size: OpSize, result: u32, op1: u32, op2: u32) void {
+    pub inline fn update(self: *LazyFlags, op: FlagOp, size: OpSize, result: u32, op1: u32, op2: u32) void {
         std.debug.assert(op != .none);
         self.op = op;
         self.size = size;
@@ -240,7 +240,7 @@ pub const LazyFlags = struct {
 
     /// Set flags after an ALU operation with carry/borrow input. `op` must
     /// name an operation (see `update`).
-    pub fn updateCarry(self: *LazyFlags, op: FlagOp, size: OpSize, result: u32, op1: u32, op2: u32, carry_in: u32) void {
+    pub inline fn updateCarry(self: *LazyFlags, op: FlagOp, size: OpSize, result: u32, op1: u32, op2: u32, carry_in: u32) void {
         std.debug.assert(op != .none);
         self.op = op;
         self.size = size;

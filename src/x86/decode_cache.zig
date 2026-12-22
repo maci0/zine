@@ -8,9 +8,12 @@
 //! length, so guest code writes and changed fetch bounds cannot reuse a
 //! stale decode.
 
+const builtin = @import("builtin");
 const decoder = @import("decoder.zig");
 const std = @import("std");
 const Instruction = decoder.Instruction;
+
+const host_is_little = builtin.target.cpu.arch.endian() == .little;
 
 const CACHE_SIZE = 1024;
 const MAX_CODE_BYTES = 16;
@@ -52,18 +55,75 @@ pub const DecodeCache = struct {
     /// Store a decoded instruction in the cache.
     pub inline fn store(self: *DecodeCache, eip: u32, code: []const u8, insn: Instruction) void {
         const idx = index(eip);
-        self.entries[idx] = .{};
-        if (code.len == 0 or code.len > MAX_CODE_BYTES or insn.length == 0) return;
         const entry = &self.entries[idx];
+        if (code.len == 0 or code.len > MAX_CODE_BYTES or insn.length == 0) {
+            entry.code_len = 0;
+            return;
+        }
         entry.eip = eip;
         entry.code_len = @intCast(code.len);
         @memcpy(entry.code[0..code.len], code);
         entry.insn = insn;
     }
 
+    /// Fast hot-path lookup for full 16-byte instruction fetches in `execute.step`.
+    /// Validates only the stored instruction bytes (`entry.code_len`, typically 1..6 B)
+    /// via unaligned little-endian u64 word compare instead of a 16-byte `mem.eqlBytes`
+    /// call, and returns a pointer to avoid copying the 28-byte Instruction.
+    pub inline fn lookupInsn(self: *const DecodeCache, eip: u32, code: *const [MAX_CODE_BYTES]u8) ?*const Instruction {
+        const entry = &self.entries[index(eip)];
+        const len = entry.code_len;
+        if (len != 0 and entry.eip == eip) {
+            if (comptime host_is_little) {
+                const a0 = @as(*align(1) const u64, @ptrCast(&entry.code)).*;
+                const b0 = @as(*align(1) const u64, @ptrCast(code)).*;
+                if (len <= 8) {
+                    const shift: u6 = @intCast((8 - len) * 8);
+                    if (((a0 ^ b0) << shift) == 0) return &entry.insn;
+                } else {
+                    const a1 = @as(*align(1) const u64, @ptrCast(entry.code[8..16])).*;
+                    const b1 = @as(*align(1) const u64, @ptrCast(code[8..16])).*;
+                    const shift: u6 = @intCast((16 - len) * 8);
+                    if (a0 == b0 and ((a1 ^ b1) << shift) == 0) return &entry.insn;
+                }
+            } else {
+                if (std.mem.eql(u8, entry.code[0..len], code[0..len])) return &entry.insn;
+            }
+        }
+        return null;
+    }
+
+    /// Fast hot-path store paired with `lookupInsn` for full 16-byte fetches.
+    /// Stores `insn.length` bytes (or all 16 bytes for rare >=12-byte decodes
+    /// that could approach the fetch boundary) and returns a pointer to the slot.
+    pub inline fn storeInsn(self: *DecodeCache, eip: u32, code: *const [MAX_CODE_BYTES]u8, insn: Instruction) *const Instruction {
+        const entry = &self.entries[index(eip)];
+        const validate_len: u8 = if (insn.length >= 12) MAX_CODE_BYTES else insn.length;
+        entry.eip = eip;
+        entry.code_len = validate_len;
+        if (comptime host_is_little) {
+            @as(*align(1) u64, @ptrCast(&entry.code)).* = @as(*align(1) const u64, @ptrCast(code)).*;
+            if (validate_len > 8) {
+                @as(*align(1) u64, @ptrCast(entry.code[8..16])).* = @as(*align(1) const u64, @ptrCast(code[8..16])).*;
+            }
+        } else {
+            @memcpy(entry.code[0..validate_len], code[0..validate_len]);
+        }
+        entry.insn = insn;
+        return &entry.insn;
+    }
+
+    /// Initialize or clear all cache entries by resetting `code_len = 0` and
+    /// diagnostic counters without copying 52 KiB of default Instruction templates.
+    pub fn reset(self: *DecodeCache) void {
+        for (&self.entries) |*entry| entry.code_len = 0;
+        self.hits = 0;
+        self.misses = 0;
+    }
+
     /// Invalidate the entire cache (e.g. after detecting self-modifying code).
     pub fn invalidate(self: *DecodeCache) void {
-        self.entries = @as([CACHE_SIZE]CacheEntry, @splat(.{}));
+        for (&self.entries) |*entry| entry.code_len = 0;
     }
 
     /// Invalidate a single entry by EIP.

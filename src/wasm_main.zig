@@ -1077,7 +1077,8 @@ fn flushJitCache() callconv(.c) void {
 /// Runs the guest to completion without the JIT. Used when the block cache
 /// cannot be allocated.
 fn runInterpretedOnly(cpu: *x86_cpu.Cpu) void {
-    var cache = x86_execute.DecodeCache{};
+    var cache: x86_execute.DecodeCache = undefined;
+    cache.reset();
     while (!cpu.halted) x86_execute.step(cpu, &cache);
 }
 
@@ -1125,7 +1126,8 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
 
     var blocks_compiled: u32 = 0;
     var blocks_executed: u32 = 0;
-    var decode_cache = x86_execute.DecodeCache{};
+    var decode_cache: x86_execute.DecodeCache = undefined;
+    decode_cache.reset();
     // Linear continuation: the EIP the interpreter would land on after a
     // straight-line instruction (start + length). A branch/call/ret changes
     // EIP to something else, marking that target as a basic-block entry.
