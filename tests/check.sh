@@ -1127,46 +1127,17 @@ check_tests() {
         printf 'check_tests: no tracked source declares a test, so nothing was checked\n' >&2
         return 1
     fi
-    # Collection proof beyond file reach: the walk above proves every
-    # test-bearing file is imported, not that the compiler collected
-    # its tests (a comptime-false conditional import reaches textually
-    # and collects nothing). Zig 0.17's test runner has no --list (it
-    # panics on unknown args), so the collected set is read from the
-    # newest cached test binary this tree's `zig build test` produced:
-    # every collected test's qualified name is baked into rodata.
-    # No binary yet (this step runs alone on a clean tree) is not a
-    # failure here -- the test step that precedes it in the full gate
-    # leaves the binary this reads.
-    # A stale binary (older than a tracked source) proves nothing
-    # about today's declarations, so it is skipped with a note rather
-    # than failing on names added since it was built.
-    # A current binary that lacks a declared name is a failure: the
-    # name is absent from the collected set even though its file is
-    # reached.
-    local test_bin="" candidate cache_root
-    for cache_root in "${ZIG_LOCAL_CACHE_DIR:-}" "${ZIG_GLOBAL_CACHE_DIR:-}" "$PWD/.zig-cache"; do
-        [[ -n "$cache_root" ]] || continue
-        for candidate in "$cache_root"/o/*/test; do
-            [[ -f "$candidate" && -x "$candidate" ]] || continue
-            if [[ -z "$test_bin" || "$candidate" -nt "$test_bin" ]]; then
-                test_bin="$candidate"
-            fi
-        done
-    done
-    local stale_src=""
-    if [[ -n "$test_bin" ]]; then
-        while IFS= read -r -d '' tsrc; do
-            if [[ "$tsrc" -nt "$test_bin" ]]; then
-                stale_src="$tsrc"
-                break
-            fi
-        done < <(git ls-files -z 'src/')
-        if [[ -n "$stale_src" ]]; then
-            printf 'check_tests: collected-test binary %s predates %s, so collection proof skipped (run the test step to refresh it)\n' "$test_bin" "$stale_src"
-            test_bin=""
-        fi
+    # Use the binary selected by this build. Cache timestamps also include
+    # filtered tests and can be newer than the cached full suite.
+    local test_bin="$PWD/.scratch/check-tests-bin/test"
+    if ! zig build test-binary --prefix "${test_bin%/*}" --summary all; then
+        return 1
     fi
-    if [[ -n "$test_bin" ]]; then
+    if [[ ! -x "$test_bin" ]]; then
+        printf 'check_tests: missing test binary %s\n' "$test_bin" >&2
+        return 1
+    fi
+    {
         local declared_file=".scratch/check-tests-declared"
         mkdir -p .scratch
         rm -f "$declared_file"
@@ -1191,7 +1162,7 @@ check_tests() {
                 local collected_file=".scratch/check-tests-collected"
                 # -e S keeps UTF-8 bytes; plain strings splits a name at the first
                 # non-ASCII byte (a `→` in a test name read as absent).
-                strings -e S "$test_bin" >"$collected_file" 2>/dev/null || true
+                strings -e S "$test_bin" >"$collected_file" || return 1
                 while IFS= read -r tname; do
                     if ! grep -qF -- "$tname" "$collected_file"; then
                         printf 'check_tests: test %s is declared but absent from collected test binary %s\n' "$tname" "$test_bin" >&2
@@ -1206,7 +1177,7 @@ check_tests() {
             fi
         fi
         rm -f "$declared_file"
-    fi
+    }
     ((status == 0)) || return 1
     printf 'check_tests: all %d test-bearing source(s) are reached from %s\n' "$total" "$root"
 }

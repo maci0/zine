@@ -1741,6 +1741,9 @@ pub fn build(b: *std.Build) void {
     t.root_module.addOptions("web_assets", web_assets);
     test_step.dependOn(&fmt_check.step);
     test_step.dependOn(&b.addRunArtifact(t).step);
+    const test_binary_step = b.step("test-binary", "Install the unit test binary for collection checks");
+    test_binary_step.dependOn(&fmt_check.step);
+    test_binary_step.dependOn(&b.addInstallFileWithDir(t.getEmittedBin(), .prefix, "test").step);
 
     // Shipped-level exactness: the host test binary above proves bit
     // results only for the build machine's CPU. The D3D7 vector lanes
