@@ -16,6 +16,8 @@ compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
 
+### 0.14.0 (2026-12-22)
+
 #### Performance
 
 - ASCII filenames keep the same lowercase keys without Unicode normalization, speeding Linux DLL searches
