@@ -1,28 +1,52 @@
-# Zine documentation
+# Zine Documentation
+
+> **Interactive Explorer:** Browse all 37 Win32 DLLs, 2,002 exported symbols, architecture diagrams, and platform parity at [maci0.github.io/zine](https://maci0.github.io/zine/) (source: [`docs/index.html`](index.html)).
+
+## Getting Started
 
 | Document | What it covers |
 |---|---|
-| [USER_GUIDE.md](USER_GUIDE.md) | Build requirements, runtime diagnostics, and testing |
-| [CHANGELOG.md](../CHANGELOG.md) | Release history and upgrade guidance |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Subsystem layout, abstraction layers (SVG diagrams), execution contexts, build options |
-| [API_COVERAGE.md](API_COVERAGE.md) | Win32 DLL export summary, platform parity, and links to per-DLL function docs under `docs/dlls/` |
-| [tests/README.md](../tests/README.md) | Test suites, CI gate, benchmarks, and fixtures under `tests/` |
-| [STATUS.md](STATUS.md) | Current implementation state and dated suite results |
-| [TODO.md](TODO.md) | Open work, prioritized |
-| [CLI_STATUS.md](CLI_STATUS.md) | Per-binary MSVC CLI toolchain tracker |
-| [cross-boundary-data-design.md](cross-boundary-data-design.md) | Guest/host pointer and data marshalling design, in progress |
-| [JIT.md](JIT.md) | JIT compiler architecture and roadmap |
-| [WASM_PLAN.md](WASM_PLAN.md) | WASM port plan and in-process child PE execution |
-| [MEMORY_LAYOUT.md](MEMORY_LAYOUT.md) | Guest address space layout and region sizes |
-| [X86_64_NATIVE_EXECUTION.md](X86_64_NATIVE_EXECUTION.md) | 32-bit guests on x86_64 hosts via compat mode |
-| [FLTK_PLAN.md](FLTK_PLAN.md) | FLTK native GUI backend |
-| [WEB_UI_PROTOCOL.md](WEB_UI_PROTOCOL.md) | Web UI HTTP routes and WebSocket message types |
-| [WEBGPU_TRANSLATION.md](WEBGPU_TRANSLATION.md) | DirectDraw/D3D to WebGPU translation guide (proposal) |
-| [DX_VTABLES.md](DX_VTABLES.md) | DirectX COM vtable layouts |
-| [THREAT_MODEL.md](THREAT_MODEL.md) | Attack surface, trust boundaries, risks |
-| [phase0-audit-results.md](phase0-audit-results.md) | Historical phase 0 codebase audit (dated, not current) |
-| [zig-0.17-migration.md](zig-0.17-migration.md) | Zig 0.17.0/0.17.1 migration audit and verification results (dated) |
+| [USER_GUIDE.md](USER_GUIDE.md) | Build options, runtime diagnostics, virtual clock, seeding, and testing |
+| [CONTRIBUTING.md](../CONTRIBUTING.md) | Local dev setup, gate checks, commit rules, and release process |
+| [tests/README.md](../tests/README.md) | Unit tests, CLI suite, CI gate, benchmarks, and fixtures |
+| [CHANGELOG.md](../CHANGELOG.md) | Release history and upgrade notes |
 
-The dated statuses and checkboxes in `FLTK_PLAN.md`, `WASM_PLAN.md`,
-`cross-boundary-data-design.md`, and `JIT.md` mix shipped and planned work.
-[`STATUS.md`](STATUS.md) is the canonical implementation record.
+## Architecture & API Coverage
+
+| Document | What it covers |
+|---|---|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Subsystems, comptime platform abstraction, SVG diagrams, execution modes |
+| [API_COVERAGE.md](API_COVERAGE.md) | Per-DLL Win32 export summary, platform parity, and links to all 37 `docs/dlls/` tables |
+| [MEMORY_LAYOUT.md](MEMORY_LAYOUT.md) | Combined-buffer `GuestMemory` layout for WASI and macOS |
+| [STATUS.md](STATUS.md) | Canonical implementation state and dated integration suite baseline |
+| [TODO.md](TODO.md) | Prioritized open work |
+
+## Subsystems & Internals
+
+| Document | What it covers |
+|---|---|
+| [X86_64_NATIVE_EXECUTION.md](X86_64_NATIVE_EXECUTION.md) | 32-bit guests on Linux x86_64 via compat mode (`CS=0x23`) |
+| [WASM_PLAN.md](WASM_PLAN.md) | WASM port design and in-process child PE execution |
+| [JIT.md](JIT.md) | x86-to-WASM basic-block JIT architecture and roadmap |
+| [cross-boundary-data-design.md](cross-boundary-data-design.md) | Guest/host pointer and data marshalling design |
+| [DX_VTABLES.md](DX_VTABLES.md) | DirectX COM vtable layouts (`ddraw`, `d3d7`, `d3d8`, `dinput`, `dsound`) |
+| [FLTK_PLAN.md](FLTK_PLAN.md) | Native FLTK 1.3 GUI backend (Linux x86_64) |
+| [WEB_UI_PROTOCOL.md](WEB_UI_PROTOCOL.md) | Web UI HTTP routes and WebSocket message schema |
+| [WEBGPU_TRANSLATION.md](WEBGPU_TRANSLATION.md) | DirectDraw/D3D to WebGPU translation proposal |
+| [CLI_STATUS.md](CLI_STATUS.md) | Per-binary MSVC 6.0 CLI toolchain tracker |
+
+## Performance & Security
+
+| Document | What it covers |
+|---|---|
+| [THREAT_MODEL.md](THREAT_MODEL.md) | Attack surface, trust boundaries, web UI security, and mitigations |
+| [SECURITY.md](../SECURITY.md) | Supported version and vulnerability reporting |
+| [performance/ascii-folding.md](performance/ascii-folding.md) | ASCII filename folding benchmarks |
+| [performance/loader-startup.md](performance/loader-startup.md) | DLL directory scan startup benchmarks |
+
+## Historical Records
+
+| Document | What it covers |
+|---|---|
+| [phase0-audit-results.md](phase0-audit-results.md) | Dated phase 0 codebase audit (not current) |
+| [zig-0.17-migration.md](zig-0.17-migration.md) | Dated Zig 0.17.0/0.17.1 migration audit |

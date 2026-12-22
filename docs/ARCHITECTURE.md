@@ -127,20 +127,20 @@ The software interpreter is the WASM default (with `--jit` through a supporting 
 | [compat_thunks.zig](../src/x86/compat_thunks.zig) | x86_64 compatibility mode thunk pool. Allocates `INT 0xFE` stubs in a 256KB executable pool in the low 4GB (`MAP_32BIT`). When the SIGSEGV handler detects `CD FE`, `dispatchFromSignal()` reads 32-bit args from the guest stack, calls 64-bit Zig stubs, and writes results back via ucontext. Also provides `enterCompatMode()` which uses `iretq` to switch CS to 0x23 and start the PE. |
 | [compat_abi.zig](../src/x86/compat_abi.zig) | Native adapters for pointer slots in the guest's fixed 32-bit ABI on 64-bit hosts: pointer outputs are staged in host-sized slots, then copied back as exactly four bytes so adjacent guest memory is never overwritten. |
 
-#### Thunk Mechanism (WASM & x86_64 Compat Mode)
+#### Thunk Mechanism (WASM, macOS & x86_64 Compat Mode)
 
-On WASM and x86_64, Win32 API calls can't be dispatched by jumping to native function pointers directly. Instead, both use the same `INT 0xFE + thunk_id` mechanism:
+On WASM, macOS, and x86_64, Win32 API calls can't be dispatched by jumping to native function pointers directly. Instead, all three use the same `INT 0xFE + thunk_id` mechanism:
 
 1. During import resolution, each stub gets a thunk slot written into guest memory: `CD FE` (`INT 0xFE`, a software interrupt) followed by a 4-byte thunk ID.
 2. The PE's IAT is patched to point to this thunk code.
 3. When the guest x86 code executes `CALL [IAT_entry]`, it jumps to the thunk.
-4. **WASM**: The interpreter's `INT 0xFE` handler reads the thunk ID and dispatches to the registered Zig function.
-   **x86_64**: `INT 0xFE` in 32-bit compat mode (CS=0x23) triggers SIGSEGV. The signal handler detects `CD FE` at the faulting IP, reads the thunk ID, and calls `compat_thunks.dispatchFromSignal()` which marshals 32-bit args from the guest stack (via RSP in ucontext), calls the 64-bit Zig stub, writes the return value to RAX, adjusts RSP for stdcall, and sets RIP to the return address.
-5. The handler reads arguments from the guest stack, calls the stub function, writes the return value to EAX (the accumulator register, used for return values), and adjusts ESP (the stack pointer register) for stdcall cleanup.
+4. **WASM & macOS (`platform.uses_guest_memory`)**: The interpreter's `INT 0xFE` handler reads the thunk ID and dispatches to the registered Zig function.
+   **x86_64 Linux**: `INT 0xFE` in 32-bit compat mode (CS=0x23) triggers SIGSEGV. The signal handler detects `CD FE` at the faulting IP, reads the thunk ID, and calls `compat_thunks.dispatchFromSignal()` which marshals 32-bit args from the guest stack (via RSP in ucontext), calls the 64-bit Zig stub, writes the return value to RAX, adjusts RSP for stdcall, and sets RIP to the return address.
+5. The handler reads arguments from the guest stack, calls the stub function, writes the return value to EAX, and adjusts ESP for stdcall cleanup.
 
-> **Note (WASM):** Thunks are allocated in a dedicated region *beyond* the PE image and stack in WASM's combined buffer; the region sizes are in [`MEMORY_LAYOUT.md`](MEMORY_LAYOUT.md). An earlier design placed thunks inside `SizeOfImage`, which overwrote the IAT and data sections with `0xCC` (INT3), causing crashes.
+> **Note (WASM & macOS):** Thunks live in a dedicated 24 KB region *beyond* the PE image and stack in the `GuestMemory` combined buffer (see [`MEMORY_LAYOUT.md`](MEMORY_LAYOUT.md) and [`memory-and-thunk-dispatch.svg`](diagrams/memory-and-thunk-dispatch.svg)).
 
-> **Note (x86_64):** Thunks are allocated in a 256KB executable pool mapped with `MAP_32BIT` to ensure addresses fit in 32-bit IAT slots. Each API call costs one kernel signal entry/exit (~2-5µs), acceptable for I/O-bound CLI tools like MSVC.
+> **Note (x86_64 Linux):** Thunks live in a 256 KB executable pool mapped with `MAP_32BIT` so addresses fit in 32-bit IAT slots (~2-5µs per call).
 
 ---
 
@@ -202,7 +202,7 @@ Zine allocates a page-aligned TEB struct, populates the critical fields, and cre
 |----------|-----------|---------|
 | **Native x86 (32-bit)** | `set_thread_area` syscall | Allocates a GDT (Global Descriptor Table) entry via syscall 243 (`__NR_set_thread_area`), sets its base address to the TEB, and loads the resulting selector into the FS register. |
 | **Native x86_64 (64-bit)** | `arch_prctl(ARCH_SET_FS, ...)` and `modify_ldt` | On 64-bit Linux, `arch_prctl` with `ARCH_SET_FS` (0x1002) sets the FS base directly. Since 32-bit code running under a 64-bit kernel still uses FS for TEB access, this configures the base address the CPU uses when resolving FS-relative addresses. `setupFS` also writes a GDT-style entry for FS through the `modify_ldt` syscall (154) and loads selector `0x07`, so a guest that re-reads the FS selector sees a real descriptor. |
-| **WASM (interpreter)** | `cpu.fs_base` field | No hardware segment support exists. The interpreter's `resolveSegmentAddress(.fs, offset)` adds `cpu.fs_base + offset` to compute the effective address. The FS base is set to the TEB pointer during CPU initialization. |
+| **WASM & macOS (interpreter)** | `cpu.fs_base` field | No hardware segment register is configured. The interpreter's `resolveSegmentAddress(.fs, offset)` adds `cpu.fs_base + offset` to compute the effective address. The FS base is set to the TEB guest address during CPU initialization. |
 
 ---
 
@@ -228,8 +228,7 @@ A comptime-selected backend (`src/platform.zig`) that abstracts OS-specific func
 | `lseek` | `linux.lseek` / `llseek` | `std.c.lseek` | WASI `fd_seek` |
 | `exitProcess` | `exit_group` / `std.process.exit` | `std.process.exit` | `std.process.exit` |
 | `timestamp` | `clock_gettime(CLOCK_REALTIME)` | `std.c.clock_gettime(.REALTIME)` | Returns `0` |
-| `mprotect`/`mprotectExec` | Linux `mprotect` | No-op |
-| `pipe`/`dup` | `pipe2(CLOEXEC)` on Linux, plain `pipe()` elsewhere (`dup` is close-on-exec on Linux) | `error.SystemResources` |
+| `mprotect`/`mprotectExec` | Linux `mprotect` | `std.c.mprotect` (RW; no-op for exec under W^X) | No-op |
 
 ---
 
@@ -402,23 +401,25 @@ Tested modules (see `src/test_root.zig` for the authoritative list): `x86/{compa
 
 ```
 zine/
-├── build.zig               # Build configuration (x86, x86_64, wasm32, wasm64)
+├── build.zig               # Build configuration (x86, x86_64, aarch64, wasm32, wasm64)
 ├── build.zig.zon            # Zig package manifest
-├── docs/                    # Documentation
-│   ├── ARCHITECTURE.md      # This file
+├── docs/                    # Documentation & interactive GitHub Pages site
+│   ├── index.html           # Interactive Win2K-themed API Coverage Explorer (docs/site/)
+│   ├── API_COVERAGE.md      # Win32 DLL export summary (per-DLL tables in docs/dlls/)
+│   ├── ARCHITECTURE.md      # This file (SVG diagrams in docs/diagrams/)
 │   ├── README.md            # Index of the docs directory
+│   ├── USER_GUIDE.md        # Build options, diagnostics, virtual clock, fuzzing
 │   ├── CLI_STATUS.md        # CLI functionality status
 │   ├── cross-boundary-data-design.md # Cross-boundary data handling architecture
 │   ├── DX_VTABLES.md        # DirectX COM vtable layouts
 │   ├── FLTK_PLAN.md         # FLTK native GUI plan
 │   ├── JIT.md               # JIT compiler architecture
-│   ├── MEMORY_LAYOUT.md     # Memory layout details
-│   ├── phase0-audit-results.md # Phase 0 codebase audit findings
+│   ├── MEMORY_LAYOUT.md     # Combined-buffer GuestMemory layout (WASI & macOS)
 │   ├── STATUS.md            # Current implementation & verification status
 │   ├── THREAT_MODEL.md      # Attack surface, trust boundaries, risks
 │   ├── TODO.md              # Remaining work / task tracking
 │   ├── WASM_PLAN.md         # WASM porting plan
-│   ├── WEBGPU_TRANSLATION.md # DirectDraw/D3D → WebGPU translation guide
+│   ├── WEBGPU_TRANSLATION.md # DirectDraw/D3D -> WebGPU translation guide
 │   ├── WEB_UI_PROTOCOL.md   # Web UI HTTP routes and WebSocket messages
 │   └── X86_64_NATIVE_EXECUTION.md # x86_64 native execution notes
 ├── drive_c/                 # Virtual C: drive for guest apps (local, gitignored)
@@ -451,11 +452,12 @@ zine/
 │   ├── calling_convention.zig # WINAPI alias + recorded-convention derivation (loader/x86/win32 leaf)
 │   ├── platform/
 │   │   ├── native.zig       # Linux-specific implementation
+│   │   ├── macos.zig        # macOS (aarch64/x86_64) implementation
+│   │   ├── wasm.zig         # WASM/WASI implementation
 │   │   ├── signal_context.zig # Host REG indices and glibc-compatible ucontext_t types
 │   │   ├── seh_state.zig    # SEH handoff leaf shared by signal handler, interpreter, stubs
 │   │   ├── interpreter_handoff.zig # Interpreter<->stub handoff leaf (special-stub addrs, filter runner, thread releases)
-│   │   ├── compat_handoff.zig # Compat-pool range + signal dispatcher handoff leaf (signal handler never imports x86/compat_thunks)
-│   │   └── wasm.zig         # WASM-specific implementation
+│   │   └── compat_handoff.zig # Compat-pool range + signal dispatcher handoff leaf (signal handler never imports x86/compat_thunks)
 │   ├── x86/
 │   │   ├── cpu.zig          # CPU state struct
 │   │   ├── compat_abi.zig   # 32-bit pointer-slot adapters for 64-bit hosts
@@ -554,58 +556,14 @@ zine/
 
 | Term | Meaning |
 |------|---------|
-| **API** | Application Programming Interface — a set of functions exposed by a library or OS for programs to use |
-| **AppCompat** | Application Compatibility — shims that work around bugs in legacy programs |
-| **AVX** | Advanced Vector Extensions — x86 SIMD instruction set (256-bit) |
-| **BSS** | Block Started by Symbol — uninitialized data section in a PE/ELF binary |
-| **cdecl** | C Declaration — calling convention where the *caller* cleans up the stack |
-| **CLI** | Command Line Interface |
-| **COFF** | Common Object File Format — the object file format underlying PE |
-| **CRT** | C Runtime — the standard C library (e.g. `msvcrt.dll` on Windows) |
-| **CSS** | Cascading Style Sheets — web styling language |
-| **D3D8** | Direct3D 8 — Microsoft's 3D graphics API (DirectX 8 era) |
-| **DLL** | Dynamic Link Library — a shared library on Windows (`.dll` file) |
-| **EAX/ECX/EDX/EBX** | 32-bit x86 general-purpose registers (Extended Accumulator, Counter, Data, Base) |
-| **EFLAGS** | Extended Flags — the x86 CPU status flags register (carry, zero, sign, overflow, etc.) |
-| **EIP** | Extended Instruction Pointer — holds the address of the next instruction to execute |
-| **ESP/EBP** | Extended Stack Pointer / Extended Base Pointer — stack management registers |
-| **ESI/EDI** | Extended Source Index / Extended Destination Index — general registers often used for string/memory operations |
-| **FPS** | Frames Per Second |
-| **FPU** | Floating Point Unit — the x87 math coprocessor for floating-point arithmetic |
-| **FS** | One of six x86 segment registers; Windows uses it to point to the TEB for per-thread data |
-| **GDT** | Global Descriptor Table — x86 hardware table used by `set_thread_area` on 32-bit Linux to define segment descriptors |
-| **GDI** | Graphics Device Interface — Windows 2D drawing API (`gdi32.dll`) |
-| **GPR** | General Purpose Register — the eight main x86 registers (EAX through EDI) |
-| **GUI** | Graphical User Interface |
-| **HTTP** | Hypertext Transfer Protocol — the web protocol used to serve the Zine frontend |
-| **IAT** | Import Address Table — the PE table of function pointers patched by the loader at startup |
-| **INT** | Software Interrupt — an x86 instruction that triggers a handler (e.g. `INT 0xFE` for thunk dispatch) |
-| **JSON** | JavaScript Object Notation — lightweight data format used for WebSocket messages |
-| **LDT** | Local Descriptor Table — x86 per-process table of custom segment descriptors. Zine writes one FS entry on native x86_64 through `modify_ldt`; see GDT |
-| **ModR/M** | Mod-Register/Memory byte — encodes addressing mode, register, and memory operand in x86 instructions |
-| **MSVC** | Microsoft Visual C++ — the Windows C/C++ compiler toolchain |
-| **MZ** | Mark Dziewulski — the DOS executable signature (`0x5A4D`, the letters "MZ") at the start of every PE file |
-| **OLE** | Object Linking and Embedding — Windows COM-based framework (`ole32.dll`) |
-| **PE** | Portable Executable — the Windows executable format (`.exe`, `.dll`) |
-| **PEB** | Process Environment Block — per-process Windows structure with heap, image base, and parameters |
-| **BGRA** | Blue, Green, Red, Alpha — pixel format for the framebuffer (4 bytes per pixel) |
-| **RPC** | Remote Procedure Call — inter-process communication mechanism (`rpcrt4.dll`) |
-| **RVA** | Relative Virtual Address — an offset from the PE image base, used throughout PE headers |
-| **SEH** | Structured Exception Handling — Windows mechanism for try/catch at the OS level |
-| **SIB** | Scale-Index-Base — an extra byte in x86 instruction encoding for complex memory addressing |
-| **SIGFPE** | Signal: Floating-Point Exception — Unix signal for arithmetic errors (divide by zero) |
-| **SIGSEGV** | Signal: Segmentation Violation — Unix signal for invalid memory access |
-| **SIMD** | Single Instruction, Multiple Data — parallel data processing (SSE, AVX) |
-| **SSE** | Streaming SIMD Extensions — x86 SIMD instruction set (128-bit) |
-| **stdcall** | Standard Call — calling convention where the *callee* cleans up the stack (used by Win32 APIs) |
-| **TEB** | Thread Environment Block — per-thread Windows structure accessed via `FS:` segment |
-| **TIB** | Thread Information Block (NT_TIB) — the first structure within the TEB, containing SEH chain and stack info |
-| **WASI** | WebAssembly System Interface — a standard API for WebAssembly programs to access OS services |
-| **WASM** | WebAssembly — portable binary format for running code in browsers and standalone runtimes |
-| **WebSocket** | Full-duplex communication protocol over HTTP, used for real-time frame and event transport |
-| **Win32** | The 32-bit Windows API — the set of OS functions that Windows programs call |
-| **x86** | Intel's 32-bit instruction set architecture (also called IA-32) |
-| **x87** | The legacy floating-point coprocessor instruction set (ST(0)–ST(7) register stack) |
+| **cdecl / stdcall / thiscall** | x86 calling conventions: caller cleans stack (`cdecl`), callee cleans stack (`stdcall`, Win32 default), or `this` passed in `ECX` (`thiscall`, MSVC C++ members). |
+| **FS / TEB / PEB / TIB** | `FS:` segment points to the Thread Environment Block (`TEB`), starting with `NT_TIB` (SEH chain, stack bounds) and linking the Process Environment Block (`PEB`). |
+| **GDT / LDT** | x86 hardware descriptor tables; Linux x86 sets `FS` via `set_thread_area` (GDT) and Linux x86_64 sets `FS` via `arch_prctl` + `modify_ldt` (LDT). |
+| **IAT** | Import Address Table inside a PE image, patched by the loader to point to Win32 stubs or `INT 0xFE` thunk slots. |
+| **ModR/M / SIB** | x86 instruction encoding bytes specifying register/memory operands and scaled-index-base addressing. |
+| **PE / COFF / RVA** | Windows Portable Executable format built on COFF; RVAs are offsets relative to `ImageBase`. |
+| **SEH** | Structured Exception Handling; per-thread handler chain rooted at `FS:[0]`. |
+| **WASI** | WebAssembly System Interface used by `wasm32` and `wasm64` builds. |
 
 ---
 

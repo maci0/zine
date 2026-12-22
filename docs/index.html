@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zine — Win32 API Coverage &amp; Architecture Explorer</title>
+  <meta name="description" content="Interactive Windows 2000-themed Win32 DLL API coverage, function implementation status, architecture diagrams, and platform parity explorer for Zine.">
+  <link rel="stylesheet" href="site/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+
+  <div class="win2k-window" role="application" aria-label="Zine Win32 API Coverage Explorer">
+    <header class="win2k-titlebar">
+      <div class="titlebar-left">
+        <span class="titlebar-icon" aria-hidden="true"></span>
+        <span class="titlebar-text">Zine — Win32 API Coverage &amp; Architecture Explorer (<span id="version-badge">v0.16.0</span>)</span>
+      </div>
+      <div class="titlebar-buttons">
+        <a class="win2k-cap-btn" href="https://github.com/maci0/zine/releases" target="_blank" rel="noopener noreferrer" title="GitHub Releases" aria-label="GitHub Releases">?</a>
+        <a class="win2k-cap-btn" href="https://github.com/maci0/zine" target="_blank" rel="noopener noreferrer" title="Open repository on GitHub" aria-label="Open repository on GitHub">&#8599;</a>
+      </div>
+    </header>
+
+    <div class="win2k-menubar" role="navigation" aria-label="Quick links">
+      <a class="menu-item" href="#overview"><u>D</u>LLs</a>
+      <a class="menu-item" href="#functions"><u>F</u>unctions</a>
+      <a class="menu-item" href="#demo"><u>W</u>ASM Demo</a>
+      <a class="menu-item" href="#architecture"><u>A</u>rchitecture</a>
+      <a class="menu-item" href="#platforms"><u>P</u>latforms</a>
+      <a class="menu-item" href="https://github.com/maci0/zine/blob/main/docs/API_COVERAGE.md" target="_blank" rel="noopener noreferrer"><u>M</u>arkdown</a>
+      <a class="menu-item" href="https://github.com/maci0/zine" target="_blank" rel="noopener noreferrer"><u>G</u>itHub</a>
+    </div>
+
+    <div class="win2k-toolbar" role="search">
+      <label class="toolbar-label" for="global-search">Address / Search:</label>
+      <div class="search-wrap">
+        <input id="global-search" class="win2k-input" type="search" placeholder="Search 2,002 Win32 APIs or 37 DLLs (press / to focus)..." autocomplete="off" spellcheck="false">
+      </div>
+      <button id="clear-search" class="win2k-btn" type="button">Clear</button>
+    </div>
+
+    <nav class="win2k-tabs" aria-label="Primary sections" role="tablist">
+      <button class="win2k-tab" role="tab" type="button" data-view="overview" aria-selected="true">DLL Coverage</button>
+      <button class="win2k-tab" role="tab" type="button" data-view="functions" aria-selected="false">All Functions</button>
+      <button class="win2k-tab" role="tab" type="button" data-view="demo" aria-selected="false">Live WASM Demo</button>
+      <button class="win2k-tab" role="tab" type="button" data-view="architecture" aria-selected="false">Architecture</button>
+      <button class="win2k-tab" role="tab" type="button" data-view="platforms" aria-selected="false">Platform Parity</button>
+    </nav>
+
+    <main id="main-content" class="win2k-tab-page">
+      <section id="view-overview" class="view" aria-label="DLL Coverage Overview">
+        <div class="section-intro">
+          <h1>Win32 DLL API Coverage</h1>
+          <p class="subtitle">Every embedded Win32 stub module, exported symbol, calling convention, and implementation status measured directly from <code>src/win32/</code>.</p>
+        </div>
+
+        <fieldset class="win2k-groupbox">
+          <legend>Summary</legend>
+          <div class="kpi-grid" id="kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Embedded DLLs</span>
+              <strong class="kpi-value" id="kpi-dlls">37</strong>
+              <span class="kpi-sub">36 native + mspdb60 on WASM</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Exported Symbols</span>
+              <strong class="kpi-value" id="kpi-exports">2,002</strong>
+              <span class="kpi-sub">Across all modules</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Implemented (Full + Partial)</span>
+              <strong class="kpi-value kpi-good" id="kpi-impl">1,244</strong>
+              <span class="kpi-sub" id="kpi-impl-pct">62.1% of exports</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Stub / No-op &amp; Data</span>
+              <strong class="kpi-value" id="kpi-stubs">758</strong>
+              <span class="kpi-sub" id="kpi-standalone">36 standalone DLL builds</span>
+            </div>
+          </div>
+
+          <div class="legend-bar" aria-label="Status legend">
+            <span class="legend-item"><span class="swatch swatch-full"></span>Fully implemented</span>
+            <span class="legend-item"><span class="swatch swatch-partial"></span>Partially implemented</span>
+            <span class="legend-item"><span class="swatch swatch-stub"></span>Stub / No-op</span>
+            <span class="legend-item"><span class="swatch swatch-data"></span>Data export</span>
+          </div>
+        </fieldset>
+
+        <div class="controls-row">
+          <div class="pill-group" id="category-filters" role="group" aria-label="Filter by category"></div>
+          <div class="sort-wrap">
+            <label for="dll-sort">Sort:</label>
+            <select id="dll-sort" class="win2k-select">
+              <option value="exports-desc">Most exports</option>
+              <option value="impl-desc">Highest implemented %</option>
+              <option value="name-asc">Name (A-Z)</option>
+              <option value="full-desc">Most fully implemented</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="win2k-listview">
+          <table class="data-table" id="dll-table">
+            <thead>
+              <tr>
+                <th scope="col">DLL</th>
+                <th scope="col">Category</th>
+                <th scope="col" class="num">Exports</th>
+                <th scope="col">Coverage</th>
+                <th scope="col" class="num">Full</th>
+                <th scope="col" class="num">Partial</th>
+                <th scope="col" class="num">Stub</th>
+                <th scope="col">Standalone</th>
+                <th scope="col">Notes</th>
+              </tr>
+            </thead>
+            <tbody id="dll-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="view-detail" class="view hidden" aria-label="DLL Function Detail">
+        <div class="detail-nav">
+          <button id="back-to-overview" class="win2k-btn" type="button">&larr; Back to All DLLs</button>
+          <div class="detail-links" id="detail-links"></div>
+        </div>
+
+        <fieldset class="win2k-groupbox">
+          <legend id="detail-title">kernel32.dll</legend>
+          <p class="subtitle" id="detail-notes"></p>
+          <div class="detail-meta" id="detail-meta"></div>
+          <div class="detail-bar-wrap" id="detail-bar-wrap"></div>
+        </fieldset>
+
+        <div id="detail-com-callout" class="win2k-callout hidden">
+          Most functionality for this DLL is exposed through COM vtables rather than flat DLL exports. See <a href="https://github.com/maci0/zine/blob/main/docs/DX_VTABLES.md" target="_blank" rel="noopener noreferrer">DX_VTABLES.md</a>.
+        </div>
+
+        <div class="controls-row">
+          <div class="filter-inputs">
+            <label class="sr-only" for="detail-search">Filter functions in this DLL</label>
+            <input id="detail-search" class="win2k-input" type="search" placeholder="Filter functions in this DLL..." autocomplete="off" spellcheck="false">
+            <label class="sr-only" for="detail-status">Filter by status</label>
+            <select id="detail-status" class="win2k-select">
+              <option value="all">All statuses</option>
+              <option value="Fully implemented">Fully implemented</option>
+              <option value="Partially implemented">Partially implemented</option>
+              <option value="Stub">Stub</option>
+              <option value="No-op fallback">No-op fallback</option>
+              <option value="Data export">Data export</option>
+            </select>
+            <label class="sr-only" for="detail-kind">Filter by calling convention</label>
+            <select id="detail-kind" class="win2k-select">
+              <option value="all">All kinds</option>
+              <option value="stdcall">stdcall</option>
+              <option value="cdecl">cdecl</option>
+              <option value="thiscall">thiscall</option>
+              <option value="variadic (cdecl)">variadic (cdecl)</option>
+              <option value="data">data</option>
+            </select>
+          </div>
+          <span class="result-count" id="detail-count"></span>
+        </div>
+
+        <div class="win2k-listview">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Export</th>
+                <th scope="col">Kind</th>
+                <th scope="col">Status</th>
+                <th scope="col">Source Implementation</th>
+              </tr>
+            </thead>
+            <tbody id="detail-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="view-functions" class="view hidden" aria-label="Global Win32 Function Search">
+        <div class="section-intro">
+          <h1>All Win32 Exports</h1>
+          <p class="subtitle">Search across every exported symbol in all 37 embedded DLLs by name, DLL, calling convention, or implementation status.</p>
+        </div>
+
+        <div class="controls-row">
+          <div class="filter-inputs">
+            <label class="sr-only" for="fn-search">Search all functions</label>
+            <input id="fn-search" class="win2k-input" type="search" placeholder="Filter by function or DLL name (e.g. CreateFile, wsprintf, RegOpen)..." autocomplete="off" spellcheck="false">
+            <label class="sr-only" for="fn-status">Status</label>
+            <select id="fn-status" class="win2k-select">
+              <option value="all">All statuses</option>
+              <option value="Fully implemented">Fully implemented</option>
+              <option value="Partially implemented">Partially implemented</option>
+              <option value="Stub">Stub</option>
+              <option value="No-op fallback">No-op fallback</option>
+              <option value="Data export">Data export</option>
+            </select>
+            <label class="sr-only" for="fn-kind">Kind</label>
+            <select id="fn-kind" class="win2k-select">
+              <option value="all">All kinds</option>
+              <option value="stdcall">stdcall</option>
+              <option value="cdecl">cdecl</option>
+              <option value="thiscall">thiscall</option>
+              <option value="variadic (cdecl)">variadic (cdecl)</option>
+              <option value="data">data</option>
+            </select>
+          </div>
+          <span class="result-count" id="fn-count"></span>
+        </div>
+
+        <div class="win2k-listview">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">DLL</th>
+                <th scope="col">Export</th>
+                <th scope="col">Kind</th>
+                <th scope="col">Status</th>
+                <th scope="col">Source Implementation</th>
+              </tr>
+            </thead>
+            <tbody id="fn-tbody"></tbody>
+          </table>
+        </div>
+        <div class="pagination-row" id="fn-pagination"></div>
+      </section>
+
+      <section id="view-demo" class="view hidden" aria-label="Live Browser WASM Sandbox">
+        <div class="section-intro">
+          <h1>Live Browser WASM Sandbox</h1>
+          <p class="subtitle">Run real 32-bit x86 Windows PE executables directly in your browser inside <code>zine.wasm32.wasm</code> using a client-side WASI preview1 worker.</p>
+        </div>
+
+        <div class="win2k-callout">
+          <strong>About GUI apps &amp; ROMs (e.g. <code>smygb.exe</code> + Game Boy ROMs):</strong> Third-party binaries and commercial/promotional ROMs are not redistributed in this repository. You can drop your own <code>.exe</code> and <code>.gb</code>/<code>.gbc</code> files locally below (they never leave your browser). Note that <code>zine.wasm32.wasm</code> currently runs in WASI headless CLI mode (stdout/stderr, virtual <code>drive_c/</code>, and Win32 API tracing work live here); interactive browser canvas/audio/input bridging for GUI apps like <code>smygb.exe</code> is tracked in <a href="https://github.com/maci0/zine/blob/main/docs/WASM_PLAN.md" target="_blank" rel="noopener noreferrer">WASM_PLAN.md</a>, while native Linux and macOS builds run GUI apps interactively today via the Win2K Web UI.
+        </div>
+
+        <fieldset class="win2k-groupbox">
+          <legend>Quick Presets</legend>
+          <div class="demo-actions">
+            <button id="demo-run-pe" class="win2k-btn" type="button">Run Built-in Win32 PE (demo.exe)</button>
+            <button id="demo-run-version" class="win2k-btn" type="button">Run zine --version</button>
+            <button id="demo-run-help" class="win2k-btn" type="button">Run zine --help</button>
+            <button id="demo-stop" class="win2k-btn" type="button" disabled>Stop Worker</button>
+            <label class="demo-check">
+              <input id="demo-trace" type="checkbox">
+              <span>Enable <code>ZINE_TRACE=1</code> (Win32 API calls)</span>
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset class="win2k-groupbox">
+          <legend>Bring Your Own Win32 PE &amp; Files (Virtual C:\)</legend>
+          <div class="demo-upload-row">
+            <label class="win2k-btn" for="demo-file-input">Add .exe / .dll / .gb / .gbc files...</label>
+            <input id="demo-file-input" class="sr-only" type="file" multiple>
+            <div class="demo-args-wrap">
+              <label for="demo-args">Arguments:</label>
+              <input id="demo-args" class="win2k-input" type="text" placeholder="Optional guest args (e.g. C:\game.gbc)" autocomplete="off" spellcheck="false">
+            </div>
+            <button id="demo-run-custom" class="win2k-btn" type="button" disabled>Run Selected .exe</button>
+            <button id="demo-clear-files" class="win2k-btn" type="button">Clear VFS</button>
+          </div>
+          <div id="demo-file-list" class="demo-file-list">No custom files loaded in virtual <code>/drive_c/</code>.</div>
+        </fieldset>
+
+        <fieldset class="win2k-groupbox">
+          <legend>Command Prompt — zine.wasm32.wasm</legend>
+          <pre id="demo-console" class="win2k-console" aria-live="polite">C:\&gt; Click "Run Built-in Win32 PE (demo.exe)" to execute a 32-bit Windows binary in WebAssembly.
+</pre>
+        </fieldset>
+      </section>
+
+      <section id="view-architecture" class="view hidden" aria-label="Architecture Diagrams">
+        <div class="section-intro">
+          <h1>Architecture &amp; Abstraction Layers</h1>
+          <p class="subtitle">Comptime-selected platform backends, layered execution pipeline, and <code>GuestMemory</code> / <code>INT 0xFE</code> thunk dispatch across Linux, macOS, and WASI.</p>
+        </div>
+
+        <div class="diagram-grid">
+          <fieldset class="win2k-groupbox">
+            <legend>Layered Architecture &amp; Comptime Platform Abstraction</legend>
+            <div class="diagram-head">
+              <p>CLI, Runner, PE Loader, Execution Backends, Win32 Stubs, GUI/Web UI, and <code>src/platform/</code>.</p>
+              <a class="win2k-btn" href="diagrams/architecture-layers.svg" target="_blank" rel="noopener noreferrer">Open Full SVG</a>
+            </div>
+            <div class="win2k-sunken diagram-frame">
+              <img src="diagrams/architecture-layers.svg" alt="Zine layered architecture and comptime platform abstraction diagram" loading="lazy">
+            </div>
+          </fieldset>
+
+          <fieldset class="win2k-groupbox">
+            <legend>Memory Layout &amp; INT 0xFE Thunk Dispatch</legend>
+            <div class="diagram-head">
+              <p>Combined 32-bit <code>GuestMemory</code> buffer (WASI &amp; macOS), Linux <code>MAP_32BIT</code> compat64, and native x86 dispatch.</p>
+              <a class="win2k-btn" href="diagrams/memory-and-thunk-dispatch.svg" target="_blank" rel="noopener noreferrer">Open Full SVG</a>
+            </div>
+            <div class="win2k-sunken diagram-frame">
+              <img src="diagrams/memory-and-thunk-dispatch.svg" alt="Zine memory layout and INT 0xFE thunk dispatch diagram" loading="lazy">
+            </div>
+          </fieldset>
+        </div>
+
+        <fieldset class="win2k-groupbox">
+          <legend>Reference Documents</legend>
+          <div class="doc-links-grid">
+            <a class="doc-link-card" href="https://github.com/maci0/zine/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">
+              <strong>ARCHITECTURE.md</strong>
+              <span>Subsystems, calling conventions, TEB/PEB, and directory structure</span>
+            </a>
+            <a class="doc-link-card" href="https://github.com/maci0/zine/blob/main/docs/MEMORY_LAYOUT.md" target="_blank" rel="noopener noreferrer">
+              <strong>MEMORY_LAYOUT.md</strong>
+              <span>Combined-buffer GuestMemory regions and 32-bit address translation</span>
+            </a>
+            <a class="doc-link-card" href="https://github.com/maci0/zine/blob/main/docs/USER_GUIDE.md" target="_blank" rel="noopener noreferrer">
+              <strong>USER_GUIDE.md</strong>
+              <span>Build options, runtime diagnostics, virtual clock, seeding, and fuzzing</span>
+            </a>
+            <a class="doc-link-card" href="https://github.com/maci0/zine/blob/main/docs/THREAT_MODEL.md" target="_blank" rel="noopener noreferrer">
+              <strong>THREAT_MODEL.md</strong>
+              <span>Attack surface, trust boundaries, web UI security, and mitigations</span>
+            </a>
+          </div>
+        </fieldset>
+      </section>
+
+      <section id="view-platforms" class="view hidden" aria-label="Platform Parity">
+        <div class="section-intro">
+          <h1>Platform Parity</h1>
+          <p class="subtitle">Supported host targets, execution engines, comptime backend selection, and standalone release binaries.</p>
+        </div>
+
+        <div class="win2k-listview">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Capability</th>
+                <th scope="col">Linux x86</th>
+                <th scope="col">Linux x86_64</th>
+                <th scope="col">macOS aarch64 / x86_64</th>
+                <th scope="col">WASI wasm32 / wasm64</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Platform backend</strong></td>
+                <td><code>src/platform/native.zig</code></td>
+                <td><code>src/platform/native.zig</code></td>
+                <td><code>src/platform/macos.zig</code></td>
+                <td><code>src/platform/wasm.zig</code></td>
+              </tr>
+              <tr>
+                <td><strong>Guest execution</strong></td>
+                <td>Direct native (or <code>--interpret</code>)</td>
+                <td>Compat64 <code>CS=0x23</code> (or <code>--interpret</code>)</td>
+                <td>Software interpreter (<code>GuestMemory</code>)</td>
+                <td>Software interpreter (<code>GuestMemory</code>)</td>
+              </tr>
+              <tr>
+                <td><strong>Address space</strong></td>
+                <td>Direct 32-bit (exe base <code>0x70000000</code>)</td>
+                <td>Low 4 GB via <code>MAP_32BIT</code></td>
+                <td>32-bit virtual buffer in 16 KB <code>mmap</code></td>
+                <td>32-bit virtual buffer in WASI linear memory</td>
+              </tr>
+              <tr>
+                <td><strong>Embedded Win32 stubs</strong></td>
+                <td>36 modules</td>
+                <td>36 modules</td>
+                <td>36 modules</td>
+                <td>37 modules (includes <code>mspdb60</code>)</td>
+              </tr>
+              <tr>
+                <td><strong>Web UI (HTTP + WS)</strong></td>
+                <td>Yes</td>
+                <td>Yes</td>
+                <td>Yes</td>
+                <td>No (host browser provides UI)</td>
+              </tr>
+              <tr>
+                <td><strong>Native FLTK 1.3 GUI</strong></td>
+                <td>No</td>
+                <td>Optional (<code>-Dfltk</code>)</td>
+                <td>No</td>
+                <td>No</td>
+              </tr>
+              <tr>
+                <td><strong>POSIX threads / pipe / dup</strong></td>
+                <td>Yes</td>
+                <td>Yes</td>
+                <td>Yes</td>
+                <td>No (single-threaded)</td>
+              </tr>
+              <tr>
+                <td><strong>Host sockets (<code>ws2_32</code>)</strong></td>
+                <td>Yes</td>
+                <td>Yes</td>
+                <td>Stubbed</td>
+                <td>Stubbed</td>
+              </tr>
+              <tr>
+                <td><strong>GitHub Release archive</strong></td>
+                <td><code>linux-x86-static.tar.gz</code></td>
+                <td><code>linux-x86_64-static.tar.gz</code></td>
+                <td><code>macos-{aarch64,x86_64}-static.tar.gz</code> (<code>libSystem</code> only)</td>
+                <td>Source build (<code>-Darch=wasm32</code>)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer class="win2k-statusbar">
+      <div class="status-pane status-pane-grow" id="status-message">Ready</div>
+      <div class="status-pane" id="status-totals">37 DLLs / 2,002 Exports</div>
+      <div class="status-pane">
+        <a href="https://github.com/maci0/zine/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
+      </div>
+      <div class="win2k-statusbar-grip" aria-hidden="true"></div>
+    </footer>
+  </div>
+
+  <script src="site/app.js" defer></script>
+</body>
+</html>

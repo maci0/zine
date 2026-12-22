@@ -5,6 +5,8 @@
   </picture>
 </h1>
 
+**[Interactive Win32 API Explorer](https://maci0.github.io/zine/)** · **[Architecture](docs/ARCHITECTURE.md)** · **[API Coverage](docs/API_COVERAGE.md)** · **[User Guide](docs/USER_GUIDE.md)** · **[Releases](https://github.com/maci0/zine/releases/latest)**
+
 Zine runs Win98/Win2K-era 32-bit Windows apps and games on Linux, macOS, and in
 the browser without Windows or Wine. It includes a software x86 CPU, PE loader,
 Win32 stubs, native FLTK (Linux), and a web UI served by the native process.

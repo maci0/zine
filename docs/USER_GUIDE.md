@@ -226,10 +226,11 @@ native binary too, and only the WASI build reads the accepted one.
 
 | Flag | Purpose |
 |---|---|
-| `-Darch=x86\|x86_64\|wasm32\|wasm64` | Target architecture (default: x86) |
-| `-Dall` | Build all four architectures |
+| `-Darch=x86\|x86_64\|aarch64\|wasm32\|wasm64` | Target architecture (default: `x86` on Linux, host arch on macOS) |
+| `-Dos=macos` | Override target OS to macOS (e.g. `-Darch=x86_64 -Dos=macos`) |
+| `-Dall` | Build all Linux and WASI architectures |
 | `-Doptimize=debug\|safe\|fast\|small` | Optimization mode (default: safe) |
-| `-Dfltk` | Enable native FLTK GUI backend (x86_64 only) |
+| `-Dfltk` | Enable native FLTK GUI backend (Linux x86_64 only) |
 | `-Djit_host` | Enable JIT host imports for WASM builds |
 | `-Dexternal-stubs` | Load Win32 stubs from DLLs instead of embedding |
 | `-Ddll=<name>\|all` | Build Windows DLL stubs as shared libraries |

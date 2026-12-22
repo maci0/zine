@@ -1,0 +1,523 @@
+/*
+ * Self-contained WASI preview1 runner for zine.wasm32.wasm in a Web Worker.
+ * Implements the 32 wasi_snapshot_preview1 imports used by Zine with an
+ * in-memory virtual filesystem and live stdout/stderr streaming.
+ */
+
+const ERRNO_SUCCESS = 0;
+const ERRNO_BADF = 8;
+const ERRNO_EXIST = 20;
+const ERRNO_INVAL = 28;
+const ERRNO_ISDIR = 31;
+const ERRNO_NOENT = 44;
+const ERRNO_NOSYS = 52;
+const ERRNO_NOTDIR = 54;
+const ERRNO_NOTEMPTY = 55;
+
+const FILETYPE_CHARACTER_DEVICE = 2;
+const FILETYPE_DIRECTORY = 3;
+const FILETYPE_REGULAR_FILE = 4;
+
+const OFLAG_CREAT = 1;
+const OFLAG_DIRECTORY = 2;
+const OFLAG_EXCL = 4;
+const OFLAG_TRUNC = 8;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: false });
+
+class ProcExit extends Error {
+  constructor(code) {
+    super("proc_exit(" + code + ")");
+    this.code = code;
+  }
+}
+
+function normPath(base, rel) {
+  const raw = rel.startsWith("/") ? rel : (base === "/" ? "/" + rel : base + "/" + rel);
+  const parts = [];
+  for (const p of raw.split("/")) {
+    if (!p || p === ".") continue;
+    if (p === "..") {
+      parts.pop();
+    } else {
+      parts.push(p);
+    }
+  }
+  return "/" + parts.join("/");
+}
+
+function createVfs(initialFiles) {
+  const files = new Map();
+  const dirs = new Set(["/", "/drive_c"]);
+
+  function ensureParentDirs(path) {
+    const parts = path.split("/").filter(Boolean);
+    let cur = "";
+    for (let i = 0; i < parts.length - 1; i++) {
+      cur += "/" + parts[i];
+      dirs.add(cur);
+    }
+  }
+
+  for (const [rawPath, bytes] of Object.entries(initialFiles || {})) {
+    const p = normPath("/", rawPath);
+    ensureParentDirs(p);
+    files.set(p, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  }
+
+  return { files, dirs, ensureParentDirs };
+}
+
+function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput) {
+  const vfs = createVfs(initialFiles);
+  let memory = null;
+  let view = null;
+  let u8 = null;
+
+  function refreshMem() {
+    if (!u8 || u8.buffer !== memory.buffer) {
+      u8 = new Uint8Array(memory.buffer);
+      view = new DataView(memory.buffer);
+    }
+  }
+
+  const fds = new Map();
+  fds.set(0, { type: "stdin", offset: 0 });
+  fds.set(1, { type: "stdout", offset: 0 });
+  fds.set(2, { type: "stderr", offset: 0 });
+  fds.set(3, { type: "preopen", path: "/" });
+  let nextFd = 4;
+
+  const argBytes = args.map((s) => encoder.encode(s + "\0"));
+  const envEntries = Object.entries(envMap || {}).map(([k, v]) => encoder.encode(k + "=" + v + "\0"));
+
+  function writeFilestat(ptr, isDir, size) {
+    refreshMem();
+    view.setBigUint64(ptr, 1n, true);
+    view.setBigUint64(ptr + 8, 1n, true);
+    view.setUint8(ptr + 16, isDir ? FILETYPE_DIRECTORY : FILETYPE_REGULAR_FILE);
+    view.setBigUint64(ptr + 24, 1n, true);
+    view.setBigUint64(ptr + 32, BigInt(size), true);
+    const now = BigInt(Date.now()) * 1000000n;
+    view.setBigUint64(ptr + 40, now, true);
+    view.setBigUint64(ptr + 48, now, true);
+    view.setBigUint64(ptr + 56, now, true);
+  }
+
+  function readStr(ptr, len) {
+    refreshMem();
+    return decoder.decode(u8.subarray(ptr, ptr + len));
+  }
+
+  const wasi = {
+    args_sizes_get(argcPtr, argvBufSizePtr) {
+      refreshMem();
+      const total = argBytes.reduce((a, b) => a + b.length, 0);
+      view.setUint32(argcPtr, argBytes.length, true);
+      view.setUint32(argvBufSizePtr, total, true);
+      return ERRNO_SUCCESS;
+    },
+    args_get(argvPtr, argvBufPtr) {
+      refreshMem();
+      let bufOff = argvBufPtr;
+      for (let i = 0; i < argBytes.length; i++) {
+        view.setUint32(argvPtr + i * 4, bufOff, true);
+        u8.set(argBytes[i], bufOff);
+        bufOff += argBytes[i].length;
+      }
+      return ERRNO_SUCCESS;
+    },
+    environ_sizes_get(countPtr, bufSizePtr) {
+      refreshMem();
+      const total = envEntries.reduce((a, b) => a + b.length, 0);
+      view.setUint32(countPtr, envEntries.length, true);
+      view.setUint32(bufSizePtr, total, true);
+      return ERRNO_SUCCESS;
+    },
+    environ_get(envPtr, envBufPtr) {
+      refreshMem();
+      let bufOff = envBufPtr;
+      for (let i = 0; i < envEntries.length; i++) {
+        view.setUint32(envPtr + i * 4, bufOff, true);
+        u8.set(envEntries[i], bufOff);
+        bufOff += envEntries[i].length;
+      }
+      return ERRNO_SUCCESS;
+    },
+    clock_res_get(_id, resPtr) {
+      refreshMem();
+      view.setBigUint64(resPtr, 1000000n, true);
+      return ERRNO_SUCCESS;
+    },
+    clock_time_get(id, _precision, timePtr) {
+      refreshMem();
+      const ns = id === 1 ? BigInt(Math.floor(performance.now() * 1e6)) : BigInt(Date.now()) * 1000000n;
+      view.setBigUint64(timePtr, ns, true);
+      return ERRNO_SUCCESS;
+    },
+    random_get(bufPtr, bufLen) {
+      refreshMem();
+      const slice = u8.subarray(bufPtr, bufPtr + bufLen);
+      for (let off = 0; off < slice.length; off += 65536) {
+        crypto.getRandomValues(slice.subarray(off, Math.min(off + 65536, slice.length)));
+      }
+      return ERRNO_SUCCESS;
+    },
+    poll_oneoff(_inPtr, _outPtr, _nsub, neventsPtr) {
+      refreshMem();
+      view.setUint32(neventsPtr, 0, true);
+      return ERRNO_SUCCESS;
+    },
+    proc_exit(code) {
+      throw new ProcExit(code >>> 0);
+    },
+    fd_prestat_get(fd, bufPtr) {
+      const entry = fds.get(fd);
+      if (!entry || entry.type !== "preopen") return ERRNO_BADF;
+      refreshMem();
+      view.setUint8(bufPtr, 0);
+      view.setUint32(bufPtr + 4, encoder.encode(entry.path).length, true);
+      return ERRNO_SUCCESS;
+    },
+    fd_prestat_dir_name(fd, pathPtr, pathLen) {
+      const entry = fds.get(fd);
+      if (!entry || entry.type !== "preopen") return ERRNO_BADF;
+      refreshMem();
+      const bytes = encoder.encode(entry.path);
+      u8.set(bytes.subarray(0, pathLen), pathPtr);
+      return ERRNO_SUCCESS;
+    },
+    fd_fdstat_get(fd, statPtr) {
+      const entry = fds.get(fd);
+      if (!entry) return ERRNO_BADF;
+      refreshMem();
+      let ft = FILETYPE_REGULAR_FILE;
+      if (entry.type === "stdin" || entry.type === "stdout" || entry.type === "stderr") ft = FILETYPE_CHARACTER_DEVICE;
+      if (entry.type === "preopen" || entry.type === "dir") ft = FILETYPE_DIRECTORY;
+      view.setUint8(statPtr, ft);
+      view.setUint16(statPtr + 2, 0, true);
+      view.setBigUint64(statPtr + 8, 0xffffffffffffffffn, true);
+      view.setBigUint64(statPtr + 16, 0xffffffffffffffffn, true);
+      return ERRNO_SUCCESS;
+    },
+    fd_close(fd) {
+      if (!fds.has(fd)) return ERRNO_BADF;
+      if (fd > 3) fds.delete(fd);
+      return ERRNO_SUCCESS;
+    },
+    fd_sync(_fd) {
+      return ERRNO_SUCCESS;
+    },
+    fd_filestat_set_times(_fd, _atim, _mtim, _fstFlags) {
+      return ERRNO_SUCCESS;
+    },
+    fd_filestat_set_size(fd, size) {
+      const entry = fds.get(fd);
+      if (!entry || entry.type !== "file") return ERRNO_BADF;
+      const cur = vfs.files.get(entry.path) || new Uint8Array(0);
+      const next = new Uint8Array(Number(size));
+      next.set(cur.subarray(0, Math.min(cur.length, next.length)));
+      vfs.files.set(entry.path, next);
+      return ERRNO_SUCCESS;
+    },
+    fd_filestat_get(fd, bufPtr) {
+      const entry = fds.get(fd);
+      if (!entry) return ERRNO_BADF;
+      if (entry.type === "preopen" || entry.type === "dir") {
+        writeFilestat(bufPtr, true, 0);
+        return ERRNO_SUCCESS;
+      }
+      if (entry.type === "file") {
+        const data = vfs.files.get(entry.path) || new Uint8Array(0);
+        writeFilestat(bufPtr, false, data.length);
+        return ERRNO_SUCCESS;
+      }
+      writeFilestat(bufPtr, false, 0);
+      return ERRNO_SUCCESS;
+    },
+    fd_seek(fd, offsetBig, whence, newOffPtr) {
+      const entry = fds.get(fd);
+      if (!entry || entry.type !== "file") return ERRNO_BADF;
+      const data = vfs.files.get(entry.path) || new Uint8Array(0);
+      const off = Number(offsetBig);
+      let next = entry.offset;
+      if (whence === 0) next = off;
+      else if (whence === 1) next = entry.offset + off;
+      else if (whence === 2) next = data.length + off;
+      else return ERRNO_INVAL;
+      if (next < 0) return ERRNO_INVAL;
+      entry.offset = next;
+      refreshMem();
+      view.setBigUint64(newOffPtr, BigInt(next), true);
+      return ERRNO_SUCCESS;
+    },
+    fd_read(fd, iovsPtr, iovsLen, nreadPtr) {
+      const entry = fds.get(fd);
+      if (!entry) return ERRNO_BADF;
+      refreshMem();
+      if (entry.type !== "file") {
+        view.setUint32(nreadPtr, 0, true);
+        return ERRNO_SUCCESS;
+      }
+      const data = vfs.files.get(entry.path) || new Uint8Array(0);
+      let total = 0;
+      for (let i = 0; i < iovsLen; i++) {
+        const ptr = view.getUint32(iovsPtr + i * 8, true);
+        const len = view.getUint32(iovsPtr + i * 8 + 4, true);
+        const avail = Math.max(0, data.length - entry.offset);
+        const take = Math.min(len, avail);
+        if (take > 0) {
+          u8.set(data.subarray(entry.offset, entry.offset + take), ptr);
+          entry.offset += take;
+          total += take;
+        }
+      }
+      view.setUint32(nreadPtr, total, true);
+      return ERRNO_SUCCESS;
+    },
+    fd_pread(fd, iovsPtr, iovsLen, offsetBig, nreadPtr) {
+      const entry = fds.get(fd);
+      if (!entry || entry.type !== "file") return ERRNO_BADF;
+      refreshMem();
+      const data = vfs.files.get(entry.path) || new Uint8Array(0);
+      let pos = Number(offsetBig);
+      let total = 0;
+      for (let i = 0; i < iovsLen; i++) {
+        const ptr = view.getUint32(iovsPtr + i * 8, true);
+        const len = view.getUint32(iovsPtr + i * 8 + 4, true);
+        const avail = Math.max(0, data.length - pos);
+        const take = Math.min(len, avail);
+        if (take > 0) {
+          u8.set(data.subarray(pos, pos + take), ptr);
+          pos += take;
+          total += take;
+        }
+      }
+      view.setUint32(nreadPtr, total, true);
+      return ERRNO_SUCCESS;
+    },
+    fd_write(fd, iovsPtr, iovsLen, nwrittenPtr) {
+      const entry = fds.get(fd);
+      if (!entry) return ERRNO_BADF;
+      refreshMem();
+      let total = 0;
+      const chunks = [];
+      for (let i = 0; i < iovsLen; i++) {
+        const ptr = view.getUint32(iovsPtr + i * 8, true);
+        const len = view.getUint32(iovsPtr + i * 8 + 4, true);
+        if (len > 0) {
+          chunks.push(u8.slice(ptr, ptr + len));
+          total += len;
+        }
+      }
+      const merged = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) {
+        merged.set(c, off);
+        off += c.length;
+      }
+      if (entry.type === "stdout" || entry.type === "stderr") {
+        if (total > 0 && onOutput) {
+          onOutput(entry.type, decoder.decode(merged));
+        }
+      } else if (entry.type === "file") {
+        const prev = vfs.files.get(entry.path) || new Uint8Array(0);
+        const endPos = entry.offset + total;
+        const next = new Uint8Array(Math.max(prev.length, endPos));
+        next.set(prev);
+        next.set(merged, entry.offset);
+        vfs.files.set(entry.path, next);
+        entry.offset = endPos;
+      }
+      view.setUint32(nwrittenPtr, total, true);
+      return ERRNO_SUCCESS;
+    },
+    fd_pwrite(fd, iovsPtr, iovsLen, offsetBig, nwrittenPtr) {
+      const entry = fds.get(fd);
+      if (!entry || entry.type !== "file") return ERRNO_BADF;
+      const saved = entry.offset;
+      entry.offset = Number(offsetBig);
+      const rc = wasi.fd_write(fd, iovsPtr, iovsLen, nwrittenPtr);
+      entry.offset = saved;
+      return rc;
+    },
+    fd_readdir(fd, bufPtr, bufLen, cookieBig, bufUsedPtr) {
+      const entry = fds.get(fd);
+      if (!entry || (entry.type !== "dir" && entry.type !== "preopen")) return ERRNO_BADF;
+      const prefix = entry.path === "/" ? "/" : entry.path + "/";
+      const children = new Map();
+      for (const d of vfs.dirs) {
+        if (d === entry.path || !d.startsWith(prefix)) continue;
+        const rest = d.slice(prefix.length);
+        if (!rest.includes("/")) children.set(rest, FILETYPE_DIRECTORY);
+      }
+      for (const f of vfs.files.keys()) {
+        if (!f.startsWith(prefix)) continue;
+        const rest = f.slice(prefix.length);
+        if (!rest.includes("/")) children.set(rest, FILETYPE_REGULAR_FILE);
+      }
+      const list = Array.from(children.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+      refreshMem();
+      let used = 0;
+      let idx = Number(cookieBig);
+      while (idx < list.length) {
+        const [name, ft] = list[idx];
+        const nb = encoder.encode(name);
+        const recSize = 24 + nb.length;
+        if (used + recSize > bufLen) {
+          used = bufLen;
+          break;
+        }
+        view.setBigUint64(bufPtr + used, BigInt(idx + 1), true);
+        view.setBigUint64(bufPtr + used + 8, BigInt(idx + 1), true);
+        view.setUint32(bufPtr + used + 16, nb.length, true);
+        view.setUint8(bufPtr + used + 20, ft);
+        u8.set(nb, bufPtr + used + 24);
+        used += recSize;
+        idx++;
+      }
+      view.setUint32(bufUsedPtr, used, true);
+      return ERRNO_SUCCESS;
+    },
+    path_open(dirFd, _dirFlags, pathPtr, pathLen, oflags, _rightsBase, _rightsInh, _fdFlags, openedFdPtr) {
+      const base = fds.get(dirFd);
+      if (!base || (base.type !== "preopen" && base.type !== "dir")) return ERRNO_BADF;
+      const rel = readStr(pathPtr, pathLen);
+      const full = normPath(base.path, rel);
+      const isDir = vfs.dirs.has(full);
+      const existsFile = vfs.files.has(full);
+
+      if ((oflags & OFLAG_DIRECTORY) !== 0) {
+        if (!isDir) return existsFile ? ERRNO_NOTDIR : ERRNO_NOENT;
+        const newFd = nextFd++;
+        fds.set(newFd, { type: "dir", path: full });
+        refreshMem();
+        view.setUint32(openedFdPtr, newFd, true);
+        return ERRNO_SUCCESS;
+      }
+      if (isDir) {
+        const newFd = nextFd++;
+        fds.set(newFd, { type: "dir", path: full });
+        refreshMem();
+        view.setUint32(openedFdPtr, newFd, true);
+        return ERRNO_SUCCESS;
+      }
+      if (!existsFile) {
+        if ((oflags & OFLAG_CREAT) === 0) return ERRNO_NOENT;
+        vfs.ensureParentDirs(full);
+        vfs.files.set(full, new Uint8Array(0));
+      } else if ((oflags & OFLAG_EXCL) !== 0 && (oflags & OFLAG_CREAT) !== 0) {
+        return ERRNO_EXIST;
+      } else if ((oflags & OFLAG_TRUNC) !== 0) {
+        vfs.files.set(full, new Uint8Array(0));
+      }
+      const newFd = nextFd++;
+      fds.set(newFd, { type: "file", path: full, offset: 0 });
+      refreshMem();
+      view.setUint32(openedFdPtr, newFd, true);
+      return ERRNO_SUCCESS;
+    },
+    path_filestat_get(dirFd, _flags, pathPtr, pathLen, bufPtr) {
+      const base = fds.get(dirFd);
+      if (!base) return ERRNO_BADF;
+      const full = normPath(base.path, readStr(pathPtr, pathLen));
+      if (vfs.dirs.has(full)) {
+        writeFilestat(bufPtr, true, 0);
+        return ERRNO_SUCCESS;
+      }
+      if (vfs.files.has(full)) {
+        writeFilestat(bufPtr, false, vfs.files.get(full).length);
+        return ERRNO_SUCCESS;
+      }
+      return ERRNO_NOENT;
+    },
+    path_create_directory(dirFd, pathPtr, pathLen) {
+      const base = fds.get(dirFd);
+      if (!base) return ERRNO_BADF;
+      const full = normPath(base.path, readStr(pathPtr, pathLen));
+      if (vfs.dirs.has(full) || vfs.files.has(full)) return ERRNO_EXIST;
+      vfs.ensureParentDirs(full);
+      vfs.dirs.add(full);
+      return ERRNO_SUCCESS;
+    },
+    path_unlink_file(dirFd, pathPtr, pathLen) {
+      const base = fds.get(dirFd);
+      if (!base) return ERRNO_BADF;
+      const full = normPath(base.path, readStr(pathPtr, pathLen));
+      if (vfs.dirs.has(full)) return ERRNO_ISDIR;
+      if (!vfs.files.delete(full)) return ERRNO_NOENT;
+      return ERRNO_SUCCESS;
+    },
+    path_remove_directory(dirFd, pathPtr, pathLen) {
+      const base = fds.get(dirFd);
+      if (!base) return ERRNO_BADF;
+      const full = normPath(base.path, readStr(pathPtr, pathLen));
+      if (!vfs.dirs.has(full)) return ERRNO_NOENT;
+      const prefix = full + "/";
+      for (const f of vfs.files.keys()) {
+        if (f.startsWith(prefix)) return ERRNO_NOTEMPTY;
+      }
+      vfs.dirs.delete(full);
+      return ERRNO_SUCCESS;
+    },
+    path_rename(oldFd, oldPtr, oldLen, newFd, newPtr, newLen) {
+      const oldBase = fds.get(oldFd);
+      const newBase = fds.get(newFd);
+      if (!oldBase || !newBase) return ERRNO_BADF;
+      const src = normPath(oldBase.path, readStr(oldPtr, oldLen));
+      const dst = normPath(newBase.path, readStr(newPtr, newLen));
+      if (!vfs.files.has(src)) return ERRNO_NOENT;
+      vfs.ensureParentDirs(dst);
+      vfs.files.set(dst, vfs.files.get(src));
+      vfs.files.delete(src);
+      return ERRNO_SUCCESS;
+    },
+    path_link() { return ERRNO_NOSYS; },
+    path_symlink() { return ERRNO_NOSYS; },
+    path_readlink() { return ERRNO_NOSYS; },
+  };
+
+  const mod = new WebAssembly.Module(wasmBytes);
+  const inst = new WebAssembly.Instance(mod, { wasi_snapshot_preview1: wasi });
+  memory = inst.exports.memory;
+  refreshMem();
+
+  let exitCode = 0;
+  try {
+    inst.exports._start();
+  } catch (err) {
+    if (err instanceof ProcExit) {
+      exitCode = err.code;
+    } else {
+      throw err;
+    }
+  }
+  return exitCode;
+}
+
+if (typeof self !== "undefined" && typeof self.postMessage === "function") {
+  self.onmessage = async (ev) => {
+    const { wasmBytes, args, env, files } = ev.data;
+    const t0 = performance.now();
+    try {
+      const exitCode = runZineWasi(wasmBytes, args, env, files, (stream, text) => {
+        self.postMessage({ type: "output", stream, text });
+      });
+      self.postMessage({
+        type: "done",
+        exitCode,
+        elapsedMs: Math.round(performance.now() - t0),
+      });
+    } catch (err) {
+      self.postMessage({
+        type: "error",
+        message: err && err.message ? err.message : String(err),
+      });
+    }
+  };
+}
+
+if (typeof globalThis !== "undefined") {
+  globalThis.__runZineWasi = runZineWasi;
+}

@@ -950,8 +950,8 @@ Each is what the code permits. None is demonstrated here.
 
 ## 7. Document quality
 
-- `SECURITY.md` now exists at the repository root: it names the supported
-  version (the latest release, 0.12.0), notes that no support-window or
+- `SECURITY.md` at the repository root names the currently supported release
+  version, notes that no support-window or
   backport policy is documented (`README.md:42`), and gives the private
   reporting route. There is no dedicated security contact address in the
   repository, and none is invented here. README "Security fixes and

@@ -1,5 +1,7 @@
 # Win32 DLL API Coverage
 
+> **Interactive Explorer:** Search, filter, and inspect all 37 DLLs and 2,002 exported Win32 symbols in the Windows 2000-themed web explorer at [maci0.github.io/zine](https://maci0.github.io/zine/) ([`docs/index.html`](index.html)).
+
 This document indexes the 37 embedded Win32 stub modules under `src/win32/` and their standalone x86-windows DLL counterparts under `src/dll/`. Each DLL row links to its per-DLL reference under `docs/dlls/`, listing every exported function and its implementation status.
 
 Counts below are measured directly from `addBuiltinExport*` / `addBuiltinDataExport` registrations and function implementations in `src/win32/`. Note that:
