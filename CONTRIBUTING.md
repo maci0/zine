@@ -172,12 +172,14 @@ half-applied bump cannot ship. The tag is what makes the notes immutable: past
 that point the heading is read-only history, and a mistake is corrected by a
 later release, not by editing the old one.
 
-Publish a GitHub Release for that tag to trigger CI. The workflow checks the
-tag against the package version and packages both static Linux executables
-after the hardening check. Once the full gate passes, the publish job attaches
-the two archives and `SHA256SUMS` to the release. Each archive contains
-`bin/zine`, the licenses and the CycloneDX SBOM. Confirm all three assets
-are present with `gh release view v<version>`.
+Push a `v<version>` tag or publish a GitHub Release for that tag to trigger CI.
+The workflow checks the tag against the package version, packages both static
+Linux executables (`x86`, `x86_64`) after the hardening check, and packages
+both standalone macOS executables (`aarch64`, `x86_64`, verified to link only
+`/usr/lib/libSystem.B.dylib`). Once both jobs pass, the publish job attaches
+all four archives and merged `SHA256SUMS` to the release. Each archive contains
+`bin/zine`, the licenses, and the CycloneDX SBOM. Confirm all five assets are
+present with `gh release view v<version>`.
 
 Until then, user-facing changes accumulate under the changelog's `### Unreleased`
 heading, grouped by impact: breaking changes with the migration step first,

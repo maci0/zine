@@ -2,6 +2,7 @@
 
 Implementation and verification status for Zine's x86 CPU, PE loader, Win32
 compatibility, and FLTK/web GUIs. See [ARCHITECTURE.md](ARCHITECTURE.md),
+[API_COVERAGE.md](API_COVERAGE.md) for per-DLL coverage,
 [TODO.md](TODO.md) for remaining work, and [CLI_STATUS.md](CLI_STATUS.md) for MSVC.
 
 *Last verified: 2026-08-08 (native 158/0, native64 158/0, wasmtime 128/0, FLTK smoke 20/0)*
@@ -25,6 +26,8 @@ Builds (Zig 0.17.1 — do **not** pass `--` between `zig build` and `-D` flags):
 ```
 zig build -Darch=x86        # native 32-bit interpreter, web backend → zine.x86
 zig build -Darch=x86_64 -Dfltk   # native 64-bit compat + FLTK backend → zine.x86_64
+zig build -Darch=aarch64    # macOS Apple Silicon (GuestMemory interpreter) → zine.aarch64
+zig build -Darch=x86_64 -Dos=macos # macOS Intel (GuestMemory interpreter) → zine.x86_64-macos
 zig build -Darch=wasm32     # WASM build → zine.wasm32.wasm (no JIT imports; used by wasmtime/wasmer suites)
 zig build -Darch=wasm32 -Djit_host=true   # WASM build with JIT host imports → zine.wasm32.wasm (for zine-host --jit)
 zig build -Dhost      # zine-host: native wasmer wrapper (WASI + JIT imports)

@@ -1,13 +1,16 @@
-# Zine Memory Layout (WASM)
+# Zine Memory Layout (GuestMemory: WASI and macOS)
 
-> **Current.** This is the canonical WASM combined-buffer layout. Region
-> sizes were checked against `src/wasm_main.zig` on 2026-09-27. Other
-> documents link here for those details.
+> **Current.** This is the canonical combined-buffer layout for hosts where
+> `platform.uses_guest_memory` is true (`wasm32`/`wasm64` WASI via
+> `src/wasm_main.zig` and `aarch64`/`x86_64` macOS via `runner.GuestImage` in
+> `src/runner.zig`). See [memory-and-thunk-dispatch.svg](diagrams/memory-and-thunk-dispatch.svg).
 
 ## Overview
 
-A single buffer in WebAssembly linear memory represents all or much of the
-guest's 32-bit address space. `GuestMemory` translates guest addresses within it.
+A single host-allocated buffer represents the guest's 32-bit address space.
+`GuestMemory` translates 32-bit guest virtual addresses within it so the x86
+software interpreter works identically on WASI linear memory and 64-bit macOS
+(where `__PAGEZERO` reserves the low 4 GB).
 
 ## Memory Regions
 
@@ -44,4 +47,4 @@ The `GuestMemory` structure uses a `base` pointer (to the host buffer) and a `ba
 - `Host Address = Buffer Base + (Guest Virtual Address - base_addr)`
 - `Guest Virtual Address = base_addr + (Host Address - Buffer Base)`
 
-This allows the x86 interpreter to dereference 32-bit pointers by translating them to indices within the WASM linear memory buffer.
+This allows the x86 interpreter to dereference 32-bit pointers by translating them to offsets within the host buffer (WASI linear memory or macOS 16 KB-aligned `mmap` allocation).

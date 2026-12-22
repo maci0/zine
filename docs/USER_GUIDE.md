@@ -104,7 +104,7 @@ GitHub actions and the pip pins above and opens review PRs for them; an
 action bump changes only the pinned SHA, a pip bump still needs its hashes
 re-derived from PyPI before the PR is merged.
 CI's third-party actions are pinned by commit SHA and the gate's
-`node` and `python3` are version-checked exactly (the Zig pin above them),
+`bun` and `python3` are version-checked exactly (the Zig pin above them),
 so a moving tag cannot change the toolchain under a commit either;
 `shellcheck` and `readelf` (binutils) are likewise pinned exactly, installed
 in CI from SHA-512-verified `.deb` archives and version-checked by the gate
@@ -324,8 +324,8 @@ checking log-level validation.
 ### Before opening a pull request
 
 Run from the repository root on x86_64 Linux with 32-bit executable support.
-Besides Zig 0.17.1, the CI checks require Bash, Git, ShellCheck, `node` (for
-`check_web`), the exact `python3` in `.python-version` (for `check_scripts`),
+Besides Zig 0.17.1, the CI checks require Bash, Git, ShellCheck, `bun` (for
+`check_web` and the wasm32 WASI test runner, pinned in `.bun-version`), the exact `python3` in `.python-version` (for `check_scripts`),
 `sed`, `awk`, `cmp`, `readelf`, `grep`, `diff`, and GNU coreutils
 (including `timeout`, `find` and `sort`). Zig fetches the pinned TOML
 dependency on the first build; no Windows fixtures are needed for these
