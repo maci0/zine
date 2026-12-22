@@ -1239,13 +1239,24 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
         const start_eip = cpu.eip;
         var insn_len: u8 = 1;
         if (cpu.memory.readSlice(start_eip, 16)) |code| {
-            if (decode_cache.lookup(start_eip, code)) |insn| {
+            if (code.len == 16) {
+                const code_ptr: *const [16]u8 = code[0..16];
+                if (decode_cache.lookupInsn(start_eip, code_ptr)) |insn| {
+                    insn_len = insn.length;
+                } else {
+                    const decoded = x86_decoder.decode(code);
+                    if (decoded.length > 0) {
+                        insn_len = decoded.length;
+                        _ = decode_cache.storeInsn(start_eip, code_ptr, decoded);
+                    }
+                }
+            } else if (decode_cache.lookup(start_eip, code)) |insn| {
                 insn_len = insn.length;
             } else {
                 const decoded = x86_decoder.decode(code);
                 if (decoded.length > 0) {
                     insn_len = decoded.length;
-                    decode_cache.insert(start_eip, code, decoded);
+                    decode_cache.store(start_eip, code, decoded);
                 }
             }
         }
