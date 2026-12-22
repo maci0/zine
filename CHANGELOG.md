@@ -16,6 +16,19 @@ compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
 
+### 0.17.1 (2026-12-22)
+
+#### Fixed
+
+- Deferred `@import("toml")` in `src/win32/advapi32/registry_config.zig` behind
+  an `init()`-registered loader callback so standalone external-stub DLL builds
+  (`zig build -Ddll=all`) compile without a `toml` module dependency.
+- Removed the stale `tests/requirements.txt` copy from the `reproducible` gate
+  step in `tests/check.sh`.
+- Kept the cached POSIX CWD in `src/path_utils.zig` coherent with direct writes
+  to `current_directory` and `current_directory_len`, fixing `_mktemp` relative
+  path resolution after direct CWD resets.
+
 ### 0.17.0 (2026-12-22)
 
 #### Added
