@@ -60,6 +60,7 @@ comptime {
     _ = @import("pe.zig");
     _ = @import("runner.zig");
     _ = @import("gui/web_ui.zig");
+    _ = @import("gui/browser_ui.zig");
 
     // Core + Win32 stub tests
     _ = @import("ansi.zig");

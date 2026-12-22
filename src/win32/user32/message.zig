@@ -15,6 +15,11 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     _ = wMsgFilterMin;
     _ = wMsgFilterMax;
 
+    {
+        const rend_poll = @import("../../gui/renderer.zig");
+        rend_poll.pollHostEvents();
+    }
+
     // Scope the mutex to just the message queue checks. The WM_PAINT branch
     // below collects its dispatch targets under the lock and runs them after
     // releasing it (see paint_infos): a child WndProc runs guest code that

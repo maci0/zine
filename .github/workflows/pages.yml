@@ -38,16 +38,44 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ steps.zig-version.outputs.version }}
-      - name: Build zine.wasm32.wasm and browser Win32 PE demo
+      - name: Build zine.wasm32.wasm, Win32 demos, and pinned open-source GB ROMs
         run: |
           set -euo pipefail
-          zig build -Darch=wasm32 -Doptimize=safe
-          mkdir -p _site
+          zig build -Darch=wasm32 -Dbrowser_ui=true -Doptimize=safe
+          mkdir -p _site _gb_build
           cp -r docs/. _site/
           cp zig-out/bin/zine.wasm32.wasm _site/site/zine.wasm32.wasm
+
+          # Console Win32 PE demo (MIT, in-repo)
           zig cc -target x86-windows-gnu -Os -fno-builtin -nostdlib -lkernel32 \
             -Wl,--subsystem,console -Wl,--entry,mainCRTStartup \
             docs/site/demo.c -o _site/site/demo.exe
+
+          # Peanut-GB (MIT, deltabeard/Peanut-GB pinned commit + SHA-256)
+          curl -fsSL \
+            "https://raw.githubusercontent.com/deltabeard/Peanut-GB/d0bcca771c83a2638c93a9ae61f3d51f226dc905/peanut_gb.h" \
+            -o _gb_build/peanut_gb.h
+          echo "cf7777068492474d084f7dca0b00724d4dcdeab7f9a6c91a5d3a82e60d1cf728  _gb_build/peanut_gb.h" | sha256sum -c -
+
+          zig cc -target x86-windows-gnu -O2 -fno-builtin -DZINE_BUILD_PEANUT_GB \
+            -I_gb_build -c docs/site/gbemu.c -o _gb_build/gbemu.obj
+          zig cc -target x86-windows-gnu -nostdlib _gb_build/gbemu.obj \
+            -lgdi32 -luser32 -lkernel32 \
+            -Wl,--subsystem,windows -Wl,--entry,WinMainCRTStartup \
+            -o _site/site/gbemu.exe
+
+          # Open-source Game Boy ROMs (pinned commit + SHA-256):
+          # - 2048.gb (Zlib License, Sanqui/2048-gb)
+          # - tobu.gb (MIT License, Tangram Games / SimonLarsen/tobutobugirl)
+          curl -fsSL \
+            "https://raw.githubusercontent.com/gbdev/database/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/2048gb/2048.gb" \
+            -o _site/site/2048.gb
+          echo "3ea2376b15b34bd26b10e6b31d2753bf8b086098dbdb5ee84d9c0f03d66d3d7f  _site/site/2048.gb" | sha256sum -c -
+
+          curl -fsSL \
+            "https://raw.githubusercontent.com/gbdev/database/d345ef2a03a97ede6977c7130e7055e065afa87d/entries/tobutobugirl/tobu.gb" \
+            -o _site/site/tobu.gb
+          echo "5d3871cae77db2287807e8914fd21f76203e73aa3fec20955489d45cb4571d8f  _site/site/tobu.gb" | sha256sum -c -
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

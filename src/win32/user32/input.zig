@@ -4,6 +4,7 @@ const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 
 pub fn GetKeyboardState(lpKeyState: usize) callconv(w32cc.WINAPI) i32 {
+    renderer.pollHostEvents();
     if (lpKeyState != 0) {
         renderer.input_mutex.lock();
         @memcpy(@as([*]u8, @ptrFromInt(lpKeyState))[0..256], &renderer.keyboard_state);
@@ -13,6 +14,7 @@ pub fn GetKeyboardState(lpKeyState: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 pub fn GetKeyState(nVirtKey: i32) callconv(w32cc.WINAPI) i16 {
+    renderer.pollHostEvents();
     const vk: u8 = @intCast(@as(u32, @bitCast(nVirtKey)) & 0xFF);
     renderer.input_mutex.lock();
     const state = renderer.keyboard_state[vk];

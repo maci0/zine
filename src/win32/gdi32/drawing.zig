@@ -586,9 +586,11 @@ pub fn blitDIBScaled(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u32, d
     }
 }
 
-pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHeight: i32, xSrc: i32, ySrc: i32, SrcWidth: i32, SrcHeight: i32, lpBits: usize, lpbmi: usize, iUsage: u32, rop: u32) callconv(w32cc.WINAPI) i32 {
+pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHeight: i32, xSrc: i32, ySrc: i32, SrcWidth: i32, SrcHeight: i32, lpBits: ?*const anyopaque, lpbmi: ?*const anyopaque, iUsage: u32, rop: u32) callconv(w32cc.WINAPI) i32 {
     _ = iUsage;
     if (trace.enable_tracing) trace.print("GDI32: StretchDIBits({d}x{d} -> {d}x{d})\n", .{ SrcWidth, SrcHeight, DestWidth, DestHeight });
+    const bits_ptr = lpBits orelse return 0;
+    const bmi_ptr = lpbmi orelse return 0;
 
     const dest_dib = state.getDcDibCopy(hdc);
     const dest_buf = if (dest_dib) |dib|
@@ -605,7 +607,7 @@ pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHei
     // destination size, copying 1:1: a 2x upscale drew at native size.
     const dw: u32 = @intCast(@abs(@as(i64, DestWidth)));
     const dh: u32 = @intCast(@abs(@as(i64, DestHeight)));
-    blitDIBScaled(lpBits, lpbmi, dest_buf, dest_w, dest_h, xDest, yDest, xSrc, ySrc, @intCast(SrcWidth), @intCast(SrcHeight), null, rop, .{ .w = dw, .h = dh });
+    blitDIBScaled(@intFromPtr(bits_ptr), @intFromPtr(bmi_ptr), dest_buf, dest_w, dest_h, xDest, yDest, xSrc, ySrc, @intCast(SrcWidth), @intCast(SrcHeight), null, rop, .{ .w = dw, .h = dh });
 
     if (dest_dib == null) {
         renderer.markScreenDirty();
@@ -916,10 +918,12 @@ pub fn Rectangle(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callc
     return 1;
 }
 
-pub fn SetDIBitsToDevice(hdc: usize, xDest: i32, yDest: i32, w: u32, h: u32, xSrc: i32, ySrc: i32, StartScan: u32, cLines: u32, lpvBits: usize, lpbmi: usize, ColorUse: u32) callconv(w32cc.WINAPI) i32 {
+pub fn SetDIBitsToDevice(hdc: usize, xDest: i32, yDest: i32, w: u32, h: u32, xSrc: i32, ySrc: i32, StartScan: u32, cLines: u32, lpvBits: ?*const anyopaque, lpbmi: ?*const anyopaque, ColorUse: u32) callconv(w32cc.WINAPI) i32 {
     _ = ColorUse;
-    const hdr = @as(*const w32.BITMAPINFOHEADER, @ptrFromInt(lpbmi));
-    if (trace.enable_tracing) trace.print("GDI32: SetDIBitsToDevice(dst={d},{d} slice={d}x{d} @ {d},{d} start={d} lines={d} bits={x} biW={d} biH={d})\n", .{ xDest, yDest, w, h, xSrc, ySrc, StartScan, cLines, lpvBits, hdr.biWidth, hdr.biHeight });
+    const bits_ptr = lpvBits orelse return 0;
+    const bmi_ptr = lpbmi orelse return 0;
+    const hdr = @as(*const w32.BITMAPINFOHEADER, @ptrCast(@alignCast(bmi_ptr)));
+    if (trace.enable_tracing) trace.print("GDI32: SetDIBitsToDevice(dst={d},{d} slice={d}x{d} @ {d},{d} start={d} lines={d} bits={x} biW={d} biH={d})\n", .{ xDest, yDest, w, h, xSrc, ySrc, StartScan, cLines, @intFromPtr(bits_ptr), hdr.biWidth, hdr.biHeight });
 
     const dest_dib = state.getDcDibCopy(hdc);
     const dest_buf = if (dest_dib) |dib|
@@ -930,7 +934,7 @@ pub fn SetDIBitsToDevice(hdc: usize, xDest: i32, yDest: i32, w: u32, h: u32, xSr
     const dest_w = if (dest_dib) |dib| dib.width else renderer.frameWidth();
     const dest_h = if (dest_dib) |dib| dib.height else renderer.frameHeight();
 
-    blitDIBToBufferAt(lpvBits, lpbmi, dest_buf, dest_w, dest_h, xDest, yDest, xSrc, ySrc, w, h, cLines, 0x00CC0020); // SRCCOPY
+    blitDIBToBufferAt(@intFromPtr(bits_ptr), @intFromPtr(bmi_ptr), dest_buf, dest_w, dest_h, xDest, yDest, xSrc, ySrc, w, h, cLines, 0x00CC0020); // SRCCOPY
 
     if (dest_dib == null) {
         renderer.markScreenDirty();

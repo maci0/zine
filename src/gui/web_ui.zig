@@ -68,6 +68,7 @@ fn nextClientId() u32 {
 
 /// Initializes the Web UI backend.
 pub fn init() !void {
+    if (comptime !platform.is_native) return;
     // Use page allocator for internal web UI data to avoid alignment issues
     // with the game's custom HeapAlloc-based allocator
     g_allocator = std.heap.page_allocator;

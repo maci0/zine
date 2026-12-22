@@ -1,7 +1,8 @@
 /*
- * Self-contained WASI preview1 runner for zine.wasm32.wasm in a Web Worker.
- * Implements the 32 wasi_snapshot_preview1 imports used by Zine with an
- * in-memory virtual filesystem and live stdout/stderr streaming.
+ * Self-contained WASI preview1 + zine_ui browser bridge runner for
+ * zine.wasm32.wasm in a Web Worker.
+ * Implements the 32 wasi_snapshot_preview1 imports and the 7 optional
+ * zine_ui imports (framebuffer, window title, audio PCM, input ring, sleep).
  */
 
 const ERRNO_SUCCESS = 0;
@@ -22,6 +23,16 @@ const OFLAG_CREAT = 1;
 const OFLAG_DIRECTORY = 2;
 const OFLAG_EXCL = 4;
 const OFLAG_TRUNC = 8;
+
+const SAB_WRITE_HEAD = 0;
+const SAB_READ_HEAD = 1;
+const SAB_SLEEP_LOCK = 2;
+const SAB_STOP_FLAG = 3;
+const SAB_RING_BASE = 4;
+const SAB_RING_MASK = 127; // 128 slots x 4 i32s
+
+const EVENT_NONE = 0;
+const EVENT_CLOSE = 3;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: false });
@@ -69,11 +80,13 @@ function createVfs(initialFiles) {
   return { files, dirs, ensureParentDirs };
 }
 
-function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput) {
+function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallbacks, inputSab) {
   const vfs = createVfs(initialFiles);
   let memory = null;
   let view = null;
   let u8 = null;
+  const sab = inputSab ? new Int32Array(inputSab) : null;
+  let lastFramePost = 0;
 
   function refreshMem() {
     if (!u8 || u8.buffer !== memory.buffer) {
@@ -478,8 +491,93 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput) {
     path_readlink() { return ERRNO_NOSYS; },
   };
 
+  const zineUi = {
+    zine_ui_set_resolution(w, h) {
+      if (uiCallbacks && uiCallbacks.onResolution) {
+        uiCallbacks.onResolution(w >>> 0, h >>> 0);
+      }
+    },
+    zine_ui_present_frame(ptr, w, h) {
+      const width = w >>> 0;
+      const height = h >>> 0;
+      if (!width || !height || !uiCallbacks || !uiCallbacks.onFrame) return;
+      const now = performance.now();
+      if (now - lastFramePost < 14) return;
+      lastFramePost = now;
+
+      refreshMem();
+      const total = width * height * 4;
+      const rgba = new Uint8ClampedArray(total);
+      rgba.set(u8.subarray(ptr >>> 0, (ptr >>> 0) + total));
+      uiCallbacks.onFrame(width, height, rgba);
+    },
+    zine_ui_set_title(ptr, len) {
+      if (!uiCallbacks || !uiCallbacks.onTitle) return;
+      uiCallbacks.onTitle(readStr(ptr >>> 0, len >>> 0));
+    },
+    zine_ui_set_audio_format(rate, channels, bits) {
+      if (uiCallbacks && uiCallbacks.onAudioFormat) {
+        uiCallbacks.onAudioFormat(rate >>> 0, channels >>> 0, bits >>> 0);
+      }
+    },
+    zine_ui_push_audio(ptr, len) {
+      if (!uiCallbacks || !uiCallbacks.onAudio || len === 0) return;
+      refreshMem();
+      const copy = u8.slice(ptr >>> 0, (ptr >>> 0) + (len >>> 0));
+      uiCallbacks.onAudio(copy);
+    },
+    zine_ui_poll_event(outPtr) {
+      if (sab) {
+        if (Atomics.load(sab, SAB_STOP_FLAG) !== 0) {
+          Atomics.store(sab, SAB_STOP_FLAG, 0);
+          return EVENT_CLOSE;
+        }
+        const r = Atomics.load(sab, SAB_READ_HEAD);
+        const w = Atomics.load(sab, SAB_WRITE_HEAD);
+        if (r === w) return EVENT_NONE;
+        const slot = SAB_RING_BASE + (r & SAB_RING_MASK) * 4;
+        const kind = sab[slot];
+        const a = sab[slot + 1];
+        const b = sab[slot + 2];
+        const c = sab[slot + 3];
+        Atomics.store(sab, SAB_READ_HEAD, r + 1);
+        refreshMem();
+        const p = outPtr >>> 0;
+        view.setInt32(p, a, true);
+        view.setInt32(p + 4, b, true);
+        view.setInt32(p + 8, c, true);
+        view.setInt32(p + 12, 0, true);
+        return kind >>> 0;
+      }
+      if (uiCallbacks && uiCallbacks.onPollEvent) {
+        const ev = uiCallbacks.onPollEvent();
+        if (ev) {
+          refreshMem();
+          const p = outPtr >>> 0;
+          view.setInt32(p, ev[1] || 0, true);
+          view.setInt32(p + 4, ev[2] || 0, true);
+          view.setInt32(p + 8, ev[3] || 0, true);
+          view.setInt32(p + 12, 0, true);
+          return (ev[0] || 0) >>> 0;
+        }
+      }
+      return EVENT_NONE;
+    },
+    zine_ui_sleep_ms(ms) {
+      const dur = Math.min(Math.max(ms >>> 0, 1), 1000);
+      if (sab) {
+        Atomics.wait(sab, SAB_SLEEP_LOCK, 0, dur);
+      } else if (uiCallbacks && uiCallbacks.onSleep) {
+        uiCallbacks.onSleep(dur);
+      }
+    },
+  };
+
   const mod = new WebAssembly.Module(wasmBytes);
-  const inst = new WebAssembly.Instance(mod, { wasi_snapshot_preview1: wasi });
+  const inst = new WebAssembly.Instance(mod, {
+    wasi_snapshot_preview1: wasi,
+    zine_ui: zineUi,
+  });
   memory = inst.exports.memory;
   refreshMem();
 
@@ -498,12 +596,37 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput) {
 
 if (typeof self !== "undefined" && typeof self.postMessage === "function") {
   self.onmessage = async (ev) => {
-    const { wasmBytes, args, env, files } = ev.data;
+    const { wasmBytes, args, env, files, inputSab } = ev.data;
     const t0 = performance.now();
     try {
-      const exitCode = runZineWasi(wasmBytes, args, env, files, (stream, text) => {
-        self.postMessage({ type: "output", stream, text });
-      });
+      const uiCallbacks = {
+        onResolution(w, h) {
+          self.postMessage({ type: "resolution", w, h });
+        },
+        onFrame(w, h, rgba) {
+          self.postMessage({ type: "frame", w, h, buffer: rgba.buffer }, [rgba.buffer]);
+        },
+        onTitle(title) {
+          self.postMessage({ type: "title", title });
+        },
+        onAudioFormat(rate, channels, bits) {
+          self.postMessage({ type: "audioFormat", rate, channels, bits });
+        },
+        onAudio(bytes) {
+          self.postMessage({ type: "audio", buffer: bytes.buffer }, [bytes.buffer]);
+        },
+      };
+      const exitCode = runZineWasi(
+        wasmBytes,
+        args,
+        env,
+        files,
+        (stream, text) => {
+          self.postMessage({ type: "output", stream, text });
+        },
+        uiCallbacks,
+        inputSab || null
+      );
       self.postMessage({
         type: "done",
         exitCode,

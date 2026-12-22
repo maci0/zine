@@ -484,6 +484,12 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    const browser_ui = @import("gui/browser_ui.zig");
+    if (comptime browser_ui.enabled) {
+        renderer.active_backend = .browser_wasm;
+        try renderer.init(allocator);
+    }
+
     // Set guest_memory BEFORE resolveAllImports so copyModuleToGuest
     // (which copies PE DLL dependencies into the interpreter's address space)
     // can allocate from the guest heap.

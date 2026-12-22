@@ -16,6 +16,23 @@ compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
 
+#### Added
+
+- Opt-in `-Dbrowser_ui=true` WASM build flag (`src/gui/browser_ui.zig`) adding
+  seven `zine_ui` host imports for browser `<canvas>` framebuffer presentation,
+  window titles, PCM audio streaming, keyboard/mouse input polling, and
+  `Atomics.wait` sleep while leaving plain WASI builds unchanged.
+- Interactive Win2K browser WASM sandbox on the GitHub Pages site (`docs/`)
+  with a live Win32 GDI Peanut-GB emulator (`docs/site/gbemu.c`), open-source
+  Game Boy presets (`2048.gb` and `tobu.gb`), on-screen controls, and local
+  virtual `C:\` file loading.
+
+#### Fixed
+
+- Translated guest `lpBits` and `lpbmi` pointers in `GDI32` `SetDIBitsToDevice`
+  and `StretchDIBits` (`src/win32/gdi32/drawing.zig`) using typed host pointers
+  so GDI bitmap blits work under `GuestMemory` on WASM and macOS.
+
 ### 0.16.0 (2026-12-22)
 
 #### Fixed

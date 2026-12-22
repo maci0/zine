@@ -790,6 +790,164 @@ h1 {
   color: #7CE87C;
 }
 
+/* Win2K Guest Display & Gamepad Controls */
+.demo-split {
+  display: grid;
+  grid-template-columns: minmax(320px, auto) minmax(300px, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.demo-side-col {
+  min-width: 0;
+}
+
+.guest-win2k-frame {
+  background: var(--sys-face);
+  border-top: 1px solid var(--sys-light);
+  border-left: 1px solid var(--sys-light);
+  border-right: 1px solid var(--sys-dk-shadow);
+  border-bottom: 1px solid var(--sys-dk-shadow);
+  box-shadow:
+    inset 1px 1px 0 var(--sys-hilight),
+    inset -1px -1px 0 var(--sys-shadow);
+  padding: 3px;
+}
+
+.guest-titlebar {
+  background: linear-gradient(90deg, var(--sys-title) 0%, var(--sys-title-grad) 100%);
+  color: var(--sys-title-text);
+  padding: 3px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.guest-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.guest-stats {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.guest-canvas-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 4px;
+}
+
+.guest-scale-group {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.demo-scale-btn {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+.guest-canvas-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #101814;
+  padding: 6px;
+  overflow: auto;
+}
+
+#demo-canvas {
+  display: block;
+  width: 480px;
+  height: 432px;
+  max-width: 100%;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  background: #081820;
+  outline: none;
+}
+
+#demo-canvas:focus {
+  box-shadow: 0 0 0 2px var(--sys-title);
+}
+
+.gamepad-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 6px 4px;
+}
+
+.gamepad-dpad {
+  display: grid;
+  grid-template-columns: repeat(3, 30px);
+  grid-template-rows: repeat(3, 28px);
+  gap: 2px;
+}
+
+.pad-spacer {
+  display: block;
+}
+
+.pad-center {
+  background: #C4C0B8;
+  border: 1px solid var(--sys-shadow);
+}
+
+.pad-btn {
+  padding: 2px 4px;
+  min-width: 28px;
+  min-height: 26px;
+  font-size: 11px;
+  font-weight: 700;
+  user-select: none;
+  touch-action: none;
+}
+
+.gamepad-mid {
+  display: flex;
+  gap: 6px;
+}
+
+.pad-wide {
+  padding: 3px 10px;
+}
+
+.gamepad-ab {
+  display: flex;
+  gap: 8px;
+}
+
+.pad-round {
+  min-width: 38px;
+  min-height: 36px;
+  font-size: 12px;
+}
+
+.gamepad-hint {
+  margin: 4px 6px 4px;
+  font-size: 11px;
+  color: var(--sys-gray-text);
+}
+
+@media (max-width: 960px) {
+  .demo-split {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Classic Win2K Status Bar */
 .win2k-statusbar {
   display: flex;

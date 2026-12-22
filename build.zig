@@ -590,6 +590,7 @@ fn addNativeExe(
 
     const options = b.addOptions();
     options.addOption(bool, "use_fltk", fltk != null);
+    options.addOption(bool, "enable_browser_ui", false);
     options.addOption(bool, "embed_stubs", embed_stubs);
     exe.root_module.addOptions("build_options", options);
     exe.root_module.addOptions("web_assets", web_assets);
@@ -605,6 +606,7 @@ fn addWasmExe(
     toml_mod: *std.Build.Module,
     embed_stubs: bool,
     enable_jit_host: bool,
+    enable_browser_ui: bool,
 ) *std.Build.Step.Compile {
     const wasm_lib = b.addExecutable(.{
         .name = nameForArch(arch, target.result.os.tag),
@@ -629,6 +631,7 @@ fn addWasmExe(
     const wasm_options = b.addOptions();
     wasm_options.addOption(bool, "use_fltk", false);
     wasm_options.addOption(bool, "enable_jit_host", enable_jit_host);
+    wasm_options.addOption(bool, "enable_browser_ui", enable_browser_ui);
     wasm_options.addOption(bool, "embed_stubs", embed_stubs);
     wasm_lib.root_module.addOptions("build_options", wasm_options);
 
@@ -1350,6 +1353,7 @@ pub fn build(b: *std.Build) void {
     const build_host_early = b.option(bool, "host", "Build zine-host (wasmer wrapper with JIT support; needs /usr/include/wasmer.h, -lwasmer, and cc on PATH)") orelse false;
     const embed_stubs = !(b.option(bool, "external-stubs", "Load Win32 stubs from external DLLs instead of embedding them") orelse false);
     const enable_jit_host = b.option(bool, "jit_host", "Enable JIT host imports (requires zine-host or browser)") orelse false;
+    const enable_browser_ui = b.option(bool, "browser_ui", "Enable browser WASM canvas/input/audio host imports (wasm32/wasm64)") orelse false;
 
     // safe by default: the artifacts `zig build` installs are the ones
     // users run, and Zig's default (debug) leaves them unoptimized and large.
@@ -1434,9 +1438,9 @@ pub fn build(b: *std.Build) void {
         }
 
         if (a == .wasm32 or a == .wasm64) {
-            const wasm_lib = addWasmExe(b, a, target, optimize, toml_dep.module("toml"), embed_stubs, enable_jit_host);
+            const wasm_lib = addWasmExe(b, a, target, optimize, toml_dep.module("toml"), embed_stubs, enable_jit_host, enable_browser_ui);
             b.installArtifact(wasm_lib);
-            if (a == .wasm32 and !enable_jit_host) {
+            if (a == .wasm32 and !enable_jit_host and !enable_browser_ui) {
                 const cli_test = b.addSystemCommand(&.{"bash"});
                 cli_test.addFileArg(b.path("tests/test_cli.sh"));
                 cli_test.addArgs(&.{ "zine " ++ package_version, "wasmtime", "run" });
@@ -1511,6 +1515,7 @@ pub fn build(b: *std.Build) void {
         });
         const win32_build_options = b.addOptions();
         win32_build_options.addOption(bool, "use_fltk", false);
+        win32_build_options.addOption(bool, "enable_browser_ui", false);
         win32_mod.addOptions("build_options", win32_build_options);
 
         const dll_names = [_]struct { name: []const u8, src: []const u8 }{
@@ -1588,6 +1593,7 @@ pub fn build(b: *std.Build) void {
 
                 const dll_options = b.addOptions();
                 dll_options.addOption(bool, "use_fltk", false);
+                dll_options.addOption(bool, "enable_browser_ui", false);
                 dll.root_module.addOptions("build_options", dll_options);
                 dll.root_module.strip = optimize != .debug;
 
@@ -1759,6 +1765,7 @@ pub fn build(b: *std.Build) void {
     // defaults matching a plain embedded-stubs native build.
     const test_options = b.addOptions();
     test_options.addOption(bool, "use_fltk", false);
+    test_options.addOption(bool, "enable_browser_ui", false);
     test_options.addOption(bool, "embed_stubs", true);
     test_options.addOption(bool, "enable_jit_host", false);
     t.root_module.addOptions("build_options", test_options);

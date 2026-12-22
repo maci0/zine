@@ -22,8 +22,10 @@ pub fn yield() void {
 }
 
 pub fn sleep(ns: u64) void {
-    _ = ns;
-    // No-op on WASM
+    const browser_ui = @import("../gui/browser_ui.zig");
+    if (comptime !browser_ui.enabled) return;
+    const ms: u64 = @max(1, ns / std.time.ns_per_ms);
+    browser_ui.sleepMs(@intCast(@min(ms, 1000)));
 }
 
 pub const Mutex = struct {

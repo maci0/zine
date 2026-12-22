@@ -231,47 +231,97 @@
       <section id="view-demo" class="view hidden" aria-label="Live Browser WASM Sandbox">
         <div class="section-intro">
           <h1>Live Browser WASM Sandbox</h1>
-          <p class="subtitle">Run real 32-bit x86 Windows PE executables directly in your browser inside <code>zine.wasm32.wasm</code> using a client-side WASI preview1 worker.</p>
+          <p class="subtitle">Run real 32-bit x86 Windows PE GUI and console executables inside <code>zine.wasm32.wasm</code> (<code>-Dbrowser_ui=true</code>) in a client-side Web Worker.</p>
         </div>
 
         <div class="win2k-callout">
-          <strong>About GUI apps &amp; ROMs (e.g. <code>smygb.exe</code> + Game Boy ROMs):</strong> Third-party binaries and commercial/promotional ROMs are not redistributed in this repository. You can drop your own <code>.exe</code> and <code>.gb</code>/<code>.gbc</code> files locally below (they never leave your browser). Note that <code>zine.wasm32.wasm</code> currently runs in WASI headless CLI mode (stdout/stderr, virtual <code>drive_c/</code>, and Win32 API tracing work live here); interactive browser canvas/audio/input bridging for GUI apps like <code>smygb.exe</code> is tracked in <a href="https://github.com/maci0/zine/blob/main/docs/WASM_PLAN.md" target="_blank" rel="noopener noreferrer">WASM_PLAN.md</a>, while native Linux and macOS builds run GUI apps interactively today via the Win2K Web UI.
+          <strong>Interactive Win32 GUI in WebAssembly:</strong> The Game Boy presets run a real 25 KB 32-bit Windows PE binary (<code>gbemu.exe</code>, built from MIT-licensed <a href="https://github.com/deltabeard/Peanut-GB" target="_blank" rel="noopener noreferrer">Peanut-GB</a> + Win32 GDI) executing open-source DMG ROMs (<a href="https://github.com/Sanqui/2048-gb" target="_blank" rel="noopener noreferrer">2048</a> / Zlib and <a href="https://github.com/SimonLarsen/tobutobugirl" target="_blank" rel="noopener noreferrer">Tobu Tobu Girl</a> / MIT) through Zine&apos;s x86 interpreter and Win32 stubs. You can also drop your own local <code>.exe</code>, <code>.dll</code>, or <code>.gb</code> files into the virtual <code>C:\</code> below (nothing is uploaded).
         </div>
 
         <fieldset class="win2k-groupbox">
-          <legend>Quick Presets</legend>
+          <legend>Launch Presets</legend>
           <div class="demo-actions">
-            <button id="demo-run-pe" class="win2k-btn" type="button">Run Built-in Win32 PE (demo.exe)</button>
-            <button id="demo-run-version" class="win2k-btn" type="button">Run zine --version</button>
-            <button id="demo-run-help" class="win2k-btn" type="button">Run zine --help</button>
-            <button id="demo-stop" class="win2k-btn" type="button" disabled>Stop Worker</button>
+            <button id="demo-run-2048" class="win2k-btn" type="button">Play 2048 (Game Boy / Zlib)</button>
+            <button id="demo-run-tobu" class="win2k-btn" type="button">Play Tobu Tobu Girl (Game Boy / MIT)</button>
+            <button id="demo-run-pe" class="win2k-btn" type="button">Run Console PE (demo.exe)</button>
+            <button id="demo-run-version" class="win2k-btn" type="button">zine --version</button>
+            <button id="demo-stop" class="win2k-btn" type="button" disabled>Stop</button>
             <label class="demo-check">
               <input id="demo-trace" type="checkbox">
-              <span>Enable <code>ZINE_TRACE=1</code> (Win32 API calls)</span>
+              <span><code>ZINE_TRACE=1</code></span>
             </label>
           </div>
         </fieldset>
 
-        <fieldset class="win2k-groupbox">
-          <legend>Bring Your Own Win32 PE &amp; Files (Virtual C:\)</legend>
-          <div class="demo-upload-row">
-            <label class="win2k-btn" for="demo-file-input">Add .exe / .dll / .gb / .gbc files...</label>
-            <input id="demo-file-input" class="sr-only" type="file" multiple>
-            <div class="demo-args-wrap">
-              <label for="demo-args">Arguments:</label>
-              <input id="demo-args" class="win2k-input" type="text" placeholder="Optional guest args (e.g. C:\game.gbc)" autocomplete="off" spellcheck="false">
+        <div class="demo-split">
+          <fieldset class="win2k-groupbox demo-display-box">
+            <legend>Win32 Guest Display</legend>
+            <div class="guest-win2k-frame">
+              <div class="guest-titlebar">
+                <span id="demo-win-title" class="guest-title-text">No Win32 window active</span>
+                <span id="demo-win-stats" class="guest-stats">160x144</span>
+              </div>
+              <div class="guest-canvas-toolbar">
+                <div class="guest-scale-group" role="group" aria-label="Display scale">
+                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="2">2x</button>
+                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="3" aria-pressed="true">3x</button>
+                  <button type="button" class="win2k-btn demo-scale-btn" data-scale="4">4x</button>
+                </div>
+                <span id="demo-input-badge" class="meta-chip">Checking input...</span>
+                <button id="demo-enable-input" class="win2k-btn hidden" type="button">Reload for Keyboard</button>
+              </div>
+              <div class="guest-canvas-wrap win2k-sunken">
+                <canvas id="demo-canvas" width="160" height="144" tabindex="0" aria-label="Win32 guest framebuffer display"></canvas>
+              </div>
+              <div class="gamepad-strip" aria-label="On-screen Game Boy controls">
+                <div class="gamepad-dpad">
+                  <span class="pad-spacer"></span>
+                  <button type="button" class="win2k-btn pad-btn" data-vk="38" aria-label="Up">&#9650;</button>
+                  <span class="pad-spacer"></span>
+                  <button type="button" class="win2k-btn pad-btn" data-vk="37" aria-label="Left">&#9664;</button>
+                  <span class="pad-center"></span>
+                  <button type="button" class="win2k-btn pad-btn" data-vk="39" aria-label="Right">&#9654;</button>
+                  <span class="pad-spacer"></span>
+                  <button type="button" class="win2k-btn pad-btn" data-vk="40" aria-label="Down">&#9660;</button>
+                  <span class="pad-spacer"></span>
+                </div>
+                <div class="gamepad-mid">
+                  <button type="button" class="win2k-btn pad-btn pad-wide" data-vk="16">Select</button>
+                  <button type="button" class="win2k-btn pad-btn pad-wide" data-vk="13">Start</button>
+                </div>
+                <div class="gamepad-ab">
+                  <button type="button" class="win2k-btn pad-btn pad-round" data-vk="88">B</button>
+                  <button type="button" class="win2k-btn pad-btn pad-round" data-vk="90">A</button>
+                </div>
+              </div>
+              <p class="gamepad-hint">Click the display or use the pad. Keys: <code>Arrows</code> / <code>WASD</code> = D-Pad, <code>Z</code> / <code>Space</code> = A, <code>X</code> = B, <code>Enter</code> = Start, <code>Shift</code> = Select, <code>Esc</code> = Quit.</p>
             </div>
-            <button id="demo-run-custom" class="win2k-btn" type="button" disabled>Run Selected .exe</button>
-            <button id="demo-clear-files" class="win2k-btn" type="button">Clear VFS</button>
-          </div>
-          <div id="demo-file-list" class="demo-file-list">No custom files loaded in virtual <code>/drive_c/</code>.</div>
-        </fieldset>
+          </fieldset>
 
-        <fieldset class="win2k-groupbox">
-          <legend>Command Prompt — zine.wasm32.wasm</legend>
-          <pre id="demo-console" class="win2k-console" aria-live="polite">C:\&gt; Click "Run Built-in Win32 PE (demo.exe)" to execute a 32-bit Windows binary in WebAssembly.
+          <div class="demo-side-col">
+            <fieldset class="win2k-groupbox">
+              <legend>Bring Your Own Win32 PE &amp; ROMs (Virtual C:\)</legend>
+              <div class="demo-upload-row">
+                <label class="win2k-btn" for="demo-file-input">Add .exe / .dll / .gb files...</label>
+                <input id="demo-file-input" class="sr-only" type="file" multiple>
+                <div class="demo-args-wrap">
+                  <label for="demo-args">Args:</label>
+                  <input id="demo-args" class="win2k-input" type="text" placeholder="Optional args (e.g. C:\myrom.gb)" autocomplete="off" spellcheck="false">
+                </div>
+                <button id="demo-run-custom" class="win2k-btn" type="button" disabled>Run .exe</button>
+                <button id="demo-run-custom-rom" class="win2k-btn" type="button" disabled>Run .gb in Peanut-GB</button>
+                <button id="demo-clear-files" class="win2k-btn" type="button">Clear VFS</button>
+              </div>
+              <div id="demo-file-list" class="demo-file-list">No custom files loaded in virtual <code>/drive_c/</code>.</div>
+            </fieldset>
+
+            <fieldset class="win2k-groupbox">
+              <legend>Command Prompt — zine.wasm32.wasm</legend>
+              <pre id="demo-console" class="win2k-console" aria-live="polite">C:\&gt; Click "Play 2048" or "Play Tobu Tobu Girl" to run a 32-bit Win32 Game Boy emulator inside WebAssembly.
 </pre>
-        </fieldset>
+            </fieldset>
+          </div>
+        </div>
       </section>
 
       <section id="view-architecture" class="view hidden" aria-label="Architecture Diagrams">

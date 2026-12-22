@@ -9,9 +9,33 @@
   let fnPage = 1;
   let cachedWasmBytes = null;
   let cachedDemoExe = null;
+  let cachedGbEmuExe = null;
+  const cachedRoms = new Map();
   let activeWorker = null;
+  let activeInputSab = null;
+  let activeInputView = null;
+  let displayScale = 3;
+  let guestWidth = 160;
+  let guestHeight = 144;
+  let fpsCount = 0;
+  let fpsStamp = 0;
+  let lastFps = 0;
+  let audioCtx = null;
+  let audioRate = 44100;
+  let audioChannels = 2;
+  let audioBits = 16;
+  let audioNextTime = 0;
   const userVfsFiles = new Map();
   let selectedCustomExe = null;
+  let selectedCustomRom = null;
+
+  const SAB_WRITE_HEAD = 0;
+  const SAB_READ_HEAD = 1;
+  const SAB_STOP_FLAG = 3;
+  const SAB_RING_BASE = 4;
+  const SAB_RING_MASK = 127;
+  const EVENT_KEY = 1;
+  const EVENT_MOUSE = 2;
 
   const $ = (id) => document.getElementById(id);
 
@@ -522,11 +546,133 @@
     el.scrollTop = el.scrollHeight;
   }
 
+  function updateInputBadge() {
+    const badge = $("demo-input-badge");
+    const reloadBtn = $("demo-enable-input");
+    if (!badge || !reloadBtn) return;
+    if (typeof SharedArrayBuffer !== "undefined" && window.crossOriginIsolated) {
+      badge.textContent = "Input Ready (SAB)";
+      reloadBtn.classList.add("hidden");
+    } else {
+      badge.textContent = "Display Only (No SAB)";
+      reloadBtn.classList.remove("hidden");
+    }
+  }
+
+  async function initCrossOriginIsolation() {
+    updateInputBadge();
+    if (window.crossOriginIsolated) return;
+    if (!("serviceWorker" in navigator)) return;
+    try {
+      const reg = await navigator.serviceWorker.register("./coi-sw.js");
+      const tryReloadOnce = () => {
+        if (window.crossOriginIsolated) return;
+        if (sessionStorage.getItem("zine_coi_reloaded") === "1") return;
+        sessionStorage.setItem("zine_coi_reloaded", "1");
+        window.location.reload();
+      };
+      if (reg.active && !navigator.serviceWorker.controller) {
+        tryReloadOnce();
+      }
+      reg.addEventListener("updatefound", () => {
+        const sw = reg.installing;
+        if (!sw) return;
+        sw.addEventListener("statechange", () => {
+          if (sw.state === "activated") {
+            tryReloadOnce();
+          }
+        });
+      });
+    } catch (_err) {
+      // Service workers are unavailable on file:// or restricted contexts; display still works.
+    }
+  }
+
+  function pushInputEvent(kind, a, b, c) {
+    if (!activeInputView) return;
+    const w = Atomics.load(activeInputView, SAB_WRITE_HEAD);
+    const r = Atomics.load(activeInputView, SAB_READ_HEAD);
+    if (w - r >= 120) return;
+    const slot = SAB_RING_BASE + (w & SAB_RING_MASK) * 4;
+    activeInputView[slot] = kind;
+    activeInputView[slot + 1] = a;
+    activeInputView[slot + 2] = b;
+    activeInputView[slot + 3] = c;
+    Atomics.store(activeInputView, SAB_WRITE_HEAD, w + 1);
+  }
+
+  function applyCanvasScale() {
+    const canvas = $("demo-canvas");
+    if (!canvas) return;
+    const targetW = Math.min(guestWidth * displayScale, 768);
+    const ratio = guestHeight / (guestWidth || 1);
+    canvas.style.width = targetW + "px";
+    canvas.style.height = Math.round(targetW * ratio) + "px";
+  }
+
+  function updateGuestStats() {
+    const el = $("demo-win-stats");
+    if (!el) return;
+    el.textContent = guestWidth + "x" + guestHeight + (lastFps > 0 ? " | " + lastFps + " FPS" : "");
+  }
+
+  function ensureAudioContext() {
+    if (!audioCtx && typeof AudioContext !== "undefined") {
+      audioCtx = new AudioContext();
+      audioNextTime = audioCtx.currentTime;
+    }
+    if (audioCtx && audioCtx.state === "suspended") {
+      audioCtx.resume().catch(() => {});
+    }
+  }
+
+  function playPcmChunk(arrayBuffer) {
+    if (!audioCtx || audioCtx.state !== "running") return;
+    const ch = Math.max(1, Math.min(audioChannels, 2));
+    const bps = audioBits === 8 ? 1 : 2;
+    const bytes = new Uint8Array(arrayBuffer);
+    const frames = Math.floor(bytes.length / (ch * bps));
+    if (frames <= 0) return;
+
+    const buf = audioCtx.createBuffer(ch, frames, audioRate || 44100);
+    if (bps === 2) {
+      const i16 = new Int16Array(arrayBuffer, 0, frames * ch);
+      for (let c = 0; c < ch; c++) {
+        const out = buf.getChannelData(c);
+        for (let i = 0; i < frames; i++) {
+          out[i] = i16[i * ch + c] / 32768;
+        }
+      }
+    } else {
+      for (let c = 0; c < ch; c++) {
+        const out = buf.getChannelData(c);
+        for (let i = 0; i < frames; i++) {
+          out[i] = (bytes[i * ch + c] - 128) / 128;
+        }
+      }
+    }
+
+    const src = audioCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(audioCtx.destination);
+    const now = audioCtx.currentTime;
+    if (audioNextTime < now) audioNextTime = now + 0.02;
+    src.start(audioNextTime);
+    audioNextTime += buf.duration;
+  }
+
   function stopDemoWorker() {
     if (activeWorker) {
+      if (activeInputView) {
+        Atomics.store(activeInputView, SAB_STOP_FLAG, 1);
+      }
       activeWorker.terminate();
       activeWorker = null;
+      activeInputSab = null;
+      activeInputView = null;
       $("demo-stop").disabled = true;
+      lastFps = 0;
+      updateGuestStats();
       appendConsole("\n[Worker terminated by user]\n", "console-err");
       setStatus("WASM worker stopped");
     }
@@ -541,7 +687,7 @@
       throw new Error(
         "site/zine.wasm32.wasm not found (HTTP " +
           resp.status +
-          "). It is built automatically during GitHub Pages deployment, or copy zig-out/bin/zine.wasm32.wasm to docs/site/."
+          "). Built automatically by GitHub Pages, or build locally with: zig build -Darch=wasm32 -Dbrowser_ui=true -Doptimize=safe"
       );
     }
     cachedWasmBytes = new Uint8Array(await resp.arrayBuffer());
@@ -549,18 +695,24 @@
     return cachedWasmBytes;
   }
 
-  async function ensureDemoExe() {
-    if (cachedDemoExe) return cachedDemoExe;
-    const resp = await fetch("site/demo.exe");
+  async function ensureSiteAsset(path, cacheTarget) {
+    if (cacheTarget === "demo" && cachedDemoExe) return cachedDemoExe;
+    if (cacheTarget === "gbemu" && cachedGbEmuExe) return cachedGbEmuExe;
+    if (cachedRoms.has(path)) return cachedRoms.get(path);
+    const resp = await fetch(path);
     if (!resp.ok) {
-      throw new Error("site/demo.exe not found (HTTP " + resp.status + "). Built automatically by GitHub Pages workflow.");
+      throw new Error(path + " not found (HTTP " + resp.status + "). Built automatically by GitHub Pages workflow.");
     }
-    cachedDemoExe = new Uint8Array(await resp.arrayBuffer());
-    return cachedDemoExe;
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    if (cacheTarget === "demo") cachedDemoExe = bytes;
+    else if (cacheTarget === "gbemu") cachedGbEmuExe = bytes;
+    else cachedRoms.set(path, bytes);
+    return bytes;
   }
 
-  async function runWasmCommand(args, vfsFiles) {
+  async function runWasmCommand(args, vfsFiles, focusCanvas) {
     stopDemoWorker();
+    ensureAudioContext();
     const cons = $("demo-console");
     cons.textContent = "";
     appendConsole("C:\\> " + args.join(" ") + "\n", "console-meta");
@@ -575,21 +727,81 @@
       activeWorker = worker;
       $("demo-stop").disabled = false;
 
+      activeInputSab = null;
+      activeInputView = null;
+      if (typeof SharedArrayBuffer !== "undefined" && window.crossOriginIsolated) {
+        activeInputSab = new SharedArrayBuffer(4096);
+        activeInputView = new Int32Array(activeInputSab);
+      }
+
+      const canvas = $("demo-canvas");
+      const ctx = canvas ? canvas.getContext("2d") : null;
+      fpsCount = 0;
+      fpsStamp = performance.now();
+      lastFps = 0;
+      updateGuestStats();
+
       worker.onmessage = (ev) => {
         const msg = ev.data;
         if (msg.type === "output") {
           appendConsole(msg.text, msg.stream === "stderr" ? "console-err" : null);
+        } else if (msg.type === "resolution") {
+          guestWidth = msg.w || 160;
+          guestHeight = msg.h || 144;
+          if (canvas) {
+            canvas.width = guestWidth;
+            canvas.height = guestHeight;
+            applyCanvasScale();
+          }
+          updateGuestStats();
+        } else if (msg.type === "title") {
+          const titleEl = $("demo-win-title");
+          if (titleEl) titleEl.textContent = msg.title || "Win32 Guest";
+        } else if (msg.type === "frame") {
+          if (ctx && canvas) {
+            if (canvas.width !== msg.w || canvas.height !== msg.h) {
+              guestWidth = msg.w;
+              guestHeight = msg.h;
+              canvas.width = msg.w;
+              canvas.height = msg.h;
+              applyCanvasScale();
+            }
+            const imgData = new ImageData(new Uint8ClampedArray(msg.buffer), msg.w, msg.h);
+            ctx.putImageData(imgData, 0, 0);
+          }
+          fpsCount++;
+          const now = performance.now();
+          if (now - fpsStamp >= 1000) {
+            lastFps = Math.round((fpsCount * 1000) / (now - fpsStamp));
+            fpsCount = 0;
+            fpsStamp = now;
+            updateGuestStats();
+          }
+        } else if (msg.type === "audioFormat") {
+          audioRate = msg.rate || 44100;
+          audioChannels = msg.channels || 2;
+          audioBits = msg.bits || 16;
+        } else if (msg.type === "audio") {
+          playPcmChunk(msg.buffer);
         } else if (msg.type === "done") {
           appendConsole("\n[Process exited with status " + msg.exitCode + " in " + msg.elapsedMs + " ms]\n", "console-meta");
           setStatus("WASM run finished (exit " + msg.exitCode + ", " + msg.elapsedMs + " ms)");
           worker.terminate();
-          if (activeWorker === worker) activeWorker = null;
+          if (activeWorker === worker) {
+            activeWorker = null;
+            activeInputSab = null;
+            activeInputView = null;
+          }
           $("demo-stop").disabled = true;
         } else if (msg.type === "error") {
           appendConsole("\n[WASM runtime error: " + msg.message + "]\n", "console-err");
           setStatus("WASM error: " + msg.message);
           worker.terminate();
-          if (activeWorker === worker) activeWorker = null;
+          if (activeWorker === worker) {
+            activeWorker = null;
+            activeInputSab = null;
+            activeInputView = null;
+          }
           $("demo-stop").disabled = true;
         }
       };
@@ -598,15 +810,43 @@
         appendConsole("\n[Worker error: " + ev.message + "]\n", "console-err");
         setStatus("Worker error");
         worker.terminate();
-        if (activeWorker === worker) activeWorker = null;
+        if (activeWorker === worker) {
+          activeWorker = null;
+          activeInputSab = null;
+          activeInputView = null;
+        }
         $("demo-stop").disabled = true;
       };
 
-      worker.postMessage({ wasmBytes, args, env, files: vfsFiles });
+      worker.postMessage({ wasmBytes, args, env, files: vfsFiles, inputSab: activeInputSab });
+      if (focusCanvas && canvas) {
+        canvas.focus();
+      }
     } catch (err) {
       appendConsole("[Error] " + (err && err.message ? err.message : String(err)) + "\n", "console-err");
       setStatus("Demo error");
     }
+  }
+
+  function mapKeyToVk(ev) {
+    const code = ev.code || "";
+    if (code === "ArrowLeft") return 0x25;
+    if (code === "ArrowUp") return 0x26;
+    if (code === "ArrowRight") return 0x27;
+    if (code === "ArrowDown") return 0x28;
+    if (code === "Enter" || code === "NumpadEnter") return 0x0D;
+    if (code === "ShiftLeft" || code === "ShiftRight") return 0x10;
+    if (code === "Space") return 0x20;
+    if (code === "Backspace") return 0x08;
+    if (code === "Tab") return 0x09;
+    if (code === "Escape") return 0x1B;
+    if (code.startsWith("Key") && code.length === 4) {
+      return code.charCodeAt(3);
+    }
+    if (code.startsWith("Digit") && code.length === 6) {
+      return code.charCodeAt(5);
+    }
+    return ev.keyCode || 0;
   }
 
   function renderUserFileList() {
@@ -614,21 +854,55 @@
     if (userVfsFiles.size === 0) {
       el.textContent = "No custom files loaded in virtual /drive_c/.";
       $("demo-run-custom").disabled = true;
+      $("demo-run-custom-rom").disabled = true;
       return;
     }
     const names = Array.from(userVfsFiles.keys()).sort();
-    el.textContent =
-      "Loaded in virtual /drive_c/: " +
-      names.join(", ") +
-      (selectedCustomExe ? "  |  Target .exe: " + selectedCustomExe : "  |  (add a .exe file to run)");
+    const parts = ["Loaded in virtual /drive_c/: " + names.join(", ")];
+    if (selectedCustomExe) parts.push("Target .exe: " + selectedCustomExe);
+    if (selectedCustomRom) parts.push("Target .gb: " + selectedCustomRom);
+    el.textContent = parts.join("  |  ");
     $("demo-run-custom").disabled = !selectedCustomExe;
+    $("demo-run-custom-rom").disabled = !selectedCustomRom;
+  }
+
+  async function launchBuiltinRom(romUrl, vfsRomName, label) {
+    try {
+      const [emuBytes, romBytes] = await Promise.all([
+        ensureSiteAsset("site/gbemu.exe", "gbemu"),
+        ensureSiteAsset(romUrl, null),
+      ]);
+      const titleEl = $("demo-win-title");
+      if (titleEl) titleEl.textContent = "Starting " + label + "...";
+      await runWasmCommand(
+        ["zine", "/drive_c/gbemu.exe", "C:\\" + vfsRomName],
+        {
+          "/drive_c/gbemu.exe": emuBytes,
+          ["/drive_c/" + vfsRomName]: romBytes,
+        },
+        true
+      );
+    } catch (err) {
+      $("demo-console").textContent = "";
+      appendConsole("[Error] " + err.message + "\n", "console-err");
+    }
   }
 
   function bindDemoControls() {
+    initCrossOriginIsolation();
+
+    $("demo-run-2048").addEventListener("click", () => {
+      launchBuiltinRom("site/2048.gb", "2048.gb", "2048 (Game Boy)");
+    });
+
+    $("demo-run-tobu").addEventListener("click", () => {
+      launchBuiltinRom("site/tobu.gb", "tobu.gb", "Tobu Tobu Girl (Game Boy)");
+    });
+
     $("demo-run-pe").addEventListener("click", async () => {
       try {
-        const exeBytes = await ensureDemoExe();
-        await runWasmCommand(["zine", "/drive_c/demo.exe"], { "/drive_c/demo.exe": exeBytes });
+        const exeBytes = await ensureSiteAsset("site/demo.exe", "demo");
+        await runWasmCommand(["zine", "/drive_c/demo.exe"], { "/drive_c/demo.exe": exeBytes }, false);
       } catch (err) {
         $("demo-console").textContent = "";
         appendConsole("[Error] " + err.message + "\n", "console-err");
@@ -636,14 +910,87 @@
     });
 
     $("demo-run-version").addEventListener("click", () => {
-      runWasmCommand(["zine", "--version"], {});
-    });
-
-    $("demo-run-help").addEventListener("click", () => {
-      runWasmCommand(["zine", "--help"], {});
+      runWasmCommand(["zine", "--version"], {}, false);
     });
 
     $("demo-stop").addEventListener("click", stopDemoWorker);
+
+    $("demo-enable-input").addEventListener("click", () => {
+      sessionStorage.removeItem("zine_coi_reloaded");
+      window.location.reload();
+    });
+
+    document.querySelectorAll(".demo-scale-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        displayScale = Number(btn.dataset.scale) || 3;
+        document.querySelectorAll(".demo-scale-btn").forEach((b) => {
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+        });
+        applyCanvasScale();
+      });
+    });
+
+    const canvas = $("demo-canvas");
+    if (canvas) {
+      const handleKey = (isDown) => (ev) => {
+        if (!activeWorker) return;
+        const activeTag = document.activeElement ? document.activeElement.tagName : "";
+        if (activeTag === "INPUT" || activeTag === "SELECT" || activeTag === "TEXTAREA") return;
+        if ($("view-demo").classList.contains("hidden")) return;
+        const vk = mapKeyToVk(ev);
+        if (!vk) return;
+        if ([0x25, 0x26, 0x27, 0x28, 0x20, 0x09].includes(vk)) {
+          ev.preventDefault();
+        }
+        pushInputEvent(EVENT_KEY, vk, isDown ? 1 : 0, 0);
+      };
+      window.addEventListener("keydown", handleKey(true));
+      window.addEventListener("keyup", handleKey(false));
+
+      const mapMouse = (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        const x = Math.max(0, Math.min(guestWidth - 1, Math.floor(((ev.clientX - rect.left) / (rect.width || 1)) * guestWidth)));
+        const y = Math.max(0, Math.min(guestHeight - 1, Math.floor(((ev.clientY - rect.top) / (rect.height || 1)) * guestHeight)));
+        return [x, y];
+      };
+      canvas.addEventListener("mousemove", (ev) => {
+        if (!activeWorker) return;
+        const [x, y] = mapMouse(ev);
+        pushInputEvent(EVENT_MOUSE, 0x0200, x, y);
+      });
+      canvas.addEventListener("mousedown", (ev) => {
+        canvas.focus();
+        if (!activeWorker) return;
+        const [x, y] = mapMouse(ev);
+        const msg = ev.button === 2 ? 0x0204 : 0x0201;
+        pushInputEvent(EVENT_MOUSE, msg, x, y);
+      });
+      canvas.addEventListener("mouseup", (ev) => {
+        if (!activeWorker) return;
+        const [x, y] = mapMouse(ev);
+        const msg = ev.button === 2 ? 0x0205 : 0x0202;
+        pushInputEvent(EVENT_MOUSE, msg, x, y);
+      });
+      canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
+    }
+
+    document.querySelectorAll(".pad-btn").forEach((btn) => {
+      const vk = Number(btn.dataset.vk) || 0;
+      const press = (ev) => {
+        ev.preventDefault();
+        btn.setAttribute("aria-pressed", "true");
+        pushInputEvent(EVENT_KEY, vk, 1, 0);
+      };
+      const release = (ev) => {
+        ev.preventDefault();
+        btn.setAttribute("aria-pressed", "false");
+        pushInputEvent(EVENT_KEY, vk, 0, 0);
+      };
+      btn.addEventListener("pointerdown", press);
+      btn.addEventListener("pointerup", release);
+      btn.addEventListener("pointerleave", release);
+      btn.addEventListener("pointercancel", release);
+    });
 
     $("demo-file-input").addEventListener("change", async (ev) => {
       const files = Array.from(ev.target.files || []);
@@ -651,8 +998,11 @@
         const buf = new Uint8Array(await f.arrayBuffer());
         const vpath = "/drive_c/" + f.name;
         userVfsFiles.set(vpath, buf);
-        if (f.name.toLowerCase().endsWith(".exe")) {
+        const lower = f.name.toLowerCase();
+        if (lower.endsWith(".exe")) {
           selectedCustomExe = vpath;
+        } else if (lower.endsWith(".gb") || lower.endsWith(".gbc")) {
+          selectedCustomRom = vpath;
         }
       }
       ev.target.value = "";
@@ -662,6 +1012,7 @@
     $("demo-clear-files").addEventListener("click", () => {
       userVfsFiles.clear();
       selectedCustomExe = null;
+      selectedCustomRom = null;
       renderUserFileList();
     });
 
@@ -673,7 +1024,23 @@
       for (const [k, v] of userVfsFiles.entries()) {
         filesObj[k] = v;
       }
-      runWasmCommand(["zine", selectedCustomExe, ...extra], filesObj);
+      runWasmCommand(["zine", selectedCustomExe, ...extra], filesObj, true);
+    });
+
+    $("demo-run-custom-rom").addEventListener("click", async () => {
+      if (!selectedCustomRom) return;
+      try {
+        const emuBytes = await ensureSiteAsset("site/gbemu.exe", "gbemu");
+        const romName = selectedCustomRom.replace(/^\/drive_c\//, "");
+        const filesObj = { "/drive_c/gbemu.exe": emuBytes };
+        for (const [k, v] of userVfsFiles.entries()) {
+          filesObj[k] = v;
+        }
+        await runWasmCommand(["zine", "/drive_c/gbemu.exe", "C:\\" + romName], filesObj, true);
+      } catch (err) {
+        $("demo-console").textContent = "";
+        appendConsole("[Error] " + err.message + "\n", "console-err");
+      }
     });
   }
 

@@ -8,6 +8,7 @@ const runtime = @import("../runtime.zig");
 const path_utils = @import("../path_utils.zig");
 const web_ui = @import("web_ui.zig");
 const fltk_ui = @import("fltk_ui.zig");
+const browser_ui = @import("browser_ui.zig");
 const desktop_icons = @import("desktop_icons.zig");
 const json_escape_mod = @import("../json_escape.zig");
 const log = @import("../log.zig");
@@ -19,6 +20,8 @@ pub const Backend = enum {
     web_ui,
     /// Native UI using the Fast Light Tool Kit (FLTK).
     fltk,
+    /// Browser WASM UI via `zine_ui` host imports (`-Dbrowser_ui=true`).
+    browser_wasm,
     /// No GUI backend (headless mode).
     none,
 };
@@ -174,6 +177,14 @@ pub var screen_dirty: std.atomic.Value(bool) = std.atomic.Value(bool).init(false
 /// Marks the screen as dirty, indicating a frame update is needed.
 pub fn markScreenDirty() void {
     screen_dirty.store(true, .release);
+}
+
+/// Polls pending host input events (keyboard/mouse/close) when running under
+/// the browser WASM backend. No-op on threaded native backends and headless mode.
+pub fn pollHostEvents() void {
+    if (active_backend == .browser_wasm) {
+        browser_ui.pollEvents();
+    }
 }
 
 /// Flushes the framebuffer to the backend if it has been marked as dirty.
@@ -511,6 +522,7 @@ pub fn init(allocator: std.mem.Allocator) !void {
     switch (active_backend) {
         .web_ui => try web_ui.init(),
         .fltk => try fltk_ui.init(allocator),
+        .browser_wasm => browser_ui.init(),
         .none => {},
     }
     // Send desktop icons to the web UI
@@ -540,6 +552,7 @@ pub fn pushFrame() void {
     switch (active_backend) {
         .web_ui => web_ui.pushFrame(),
         .fltk => fltk_ui.pushFrame(),
+        .browser_wasm => browser_ui.pushFrame(),
         .none => {},
     }
 }
@@ -602,6 +615,7 @@ pub fn setResolution(w_in: u32, h_in: u32) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setResolution(w, h),
+        .browser_wasm => browser_ui.setResolution(w, h),
         .none => {},
     }
 }
@@ -623,6 +637,7 @@ pub fn setTitle(title: []const u8) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setTitle(title),
+        .browser_wasm => browser_ui.setTitle(title),
         .none => {},
     }
 }
@@ -637,7 +652,7 @@ pub fn setWindowPos(cx: i32, cy: i32, clientW: i32, clientH: i32) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setWindowPos(cx, cy, clientW, clientH),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -650,7 +665,7 @@ pub fn showEditControl(multiline: bool) void {
             web_ui.pushMessage(msg);
         },
         .fltk => fltk_ui.showEditControl(multiline),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -663,7 +678,7 @@ pub fn resizeEditControl(x: i32, y: i32, width: i32, height: i32) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.resizeEditControl(x, y, width, height),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -673,7 +688,7 @@ pub fn setIcon(json: []const u8) void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage(json),
         .fltk => fltk_ui.setIcon(json),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -683,7 +698,7 @@ pub fn setMenu(json: []const u8) void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage(json),
         .fltk => fltk_ui.setMenu(json),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -702,7 +717,7 @@ pub fn setEditFont(hwnd: usize, face: []const u8, pt_size: i32, bold: bool, ital
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setEditFont(hwnd, face, pt_size, bold, italic),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -724,7 +739,7 @@ pub fn setEditSelection(start: i32, end: i32) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setEditSelection(start, end),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -754,7 +769,7 @@ pub fn setEditSelectionUtf16(start_cp: i32, end_cp: i32, text: []const u8) void 
             const e_b: i32 = @intCast(text_utils.byteOffsetOfCodepoint(text, @intCast(e_cp)));
             setEditSelection(s_b, e_b);
         },
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -779,7 +794,7 @@ pub fn replaceEditSelection(text: []const u8) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.replaceEditSelection(text),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -788,7 +803,7 @@ pub fn editUndo() void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage("{\"type\":\"edit_undo\"}"),
         .fltk => fltk_ui.editUndo(),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -797,7 +812,7 @@ pub fn editScrollCaret() void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage("{\"type\":\"edit_scrollcaret\"}"),
         .fltk => fltk_ui.editScrollCaret(),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -810,7 +825,7 @@ pub fn enableMenuItem(id: u32, enabled: bool) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.enableMenuItem(id, enabled),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -823,7 +838,7 @@ pub fn checkMenuItem(id: u32, checked: bool) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.checkMenuItem(id, checked),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -838,7 +853,7 @@ pub fn setStatusBarParts(count: usize) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setStatusBarParts(count),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -853,7 +868,7 @@ pub fn setStatusBarText(part: usize, text: []const u8) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setStatusBarText(part, text),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -874,7 +889,7 @@ pub fn setClipboard(text: []const u8) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setClipboard(text),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -897,7 +912,7 @@ pub fn setEditText(text: []const u8) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setEditText(text),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -912,7 +927,7 @@ pub fn showContextMenu(x: i32, y: i32, items_json: []const u8) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.showContextMenu(x, y, items_json),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -977,7 +992,7 @@ pub fn showMessageBox(title: []const u8, text: []const u8) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.showMessageBox(title, text),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -987,7 +1002,7 @@ pub fn showDialog(json: []const u8) void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage(json),
         .fltk => fltk_ui.showDialog(json),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -999,7 +1014,7 @@ pub fn showDialog(json: []const u8) void {
 /// Fully implemented for the web backend; FLTK via `fl_choice`.
 pub fn showMessageBoxTyped(title: []const u8, text: []const u8, u_type: u32) i32 {
     switch (active_backend) {
-        .none => return messageBoxDefault(u_type),
+        .none, .browser_wasm => return messageBoxDefault(u_type),
         .fltk => return fltk_ui.showMessageBoxTyped(title, text, u_type),
         .web_ui => {
             var escaped_buf: [4096]u8 = undefined;
@@ -1056,7 +1071,7 @@ pub fn showControls(json: []const u8) void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage(buf.items),
         .fltk => fltk_ui.showControls(buf.items),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1080,7 +1095,7 @@ pub fn addControl(class: []const u8, hwnd_id: usize, x: i32, y: i32, w: i32, h: 
             cacheControlUpdate(json);
         },
         .fltk => fltk_ui.addControl(class, hwnd_id, x, y, w, h, style, text),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1097,7 +1112,7 @@ pub fn updateControlText(nIDDlgItem: i32, text: []const u8) void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage(json),
         .fltk => fltk_ui.updateControlText(nIDDlgItem, text),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1114,7 +1129,7 @@ pub fn updateControlColor(nIDDlgItem: i32, color: u32) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setControlColor(nIDDlgItem, color),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1129,7 +1144,7 @@ pub fn openColorDialog(initial: u32) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.openColorDialog(initial),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1144,7 +1159,7 @@ pub fn closeColorDialog() void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage("{\"type\":\"close_dialog\"}"),
         .fltk => fltk_ui.closeDialog(),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1166,7 +1181,7 @@ pub fn setControlItems(nIDDlgItem: i32, items: []const u8) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setListboxItems(nIDDlgItem, items),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1178,7 +1193,7 @@ pub fn updateControlChecked(nIDDlgItem: i32, checked: bool) void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage(json),
         .fltk => fltk_ui.updateControlChecked(nIDDlgItem, checked),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1190,7 +1205,7 @@ pub fn updateControlValue(nIDDlgItem: i32, value: i32) void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage(json),
         .fltk => fltk_ui.updateControlValue(nIDDlgItem, value),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1203,7 +1218,7 @@ pub fn updateControlRange(nIDDlgItem: i32, min: i32, max: i32) void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage(json),
         .fltk => fltk_ui.updateControlRange(nIDDlgItem, min, max),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1224,7 +1239,7 @@ pub fn openFileDialog(filters: ?[]const u8, is_save: bool) void {
             web_ui.pushMessage(files_json.items);
         },
         .fltk => fltk_ui.openFileDialog(filters, is_save),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1245,7 +1260,7 @@ pub fn listDirectory(path: []const u8) void {
             web_ui.pushMessage(json.items);
         },
         .fltk => {},
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1394,7 +1409,7 @@ pub fn openFontDialog(face_name: []const u8, point_size: i32, bold: bool, italic
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.openFontDialog(face_name, point_size, bold, italic),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1412,7 +1427,7 @@ pub fn openPrintDialog(from_page: i32, to_page: i32, min_page: i32, max_page: i3
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.openPrintDialog(from_page, to_page, min_page, max_page, copies),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1434,7 +1449,7 @@ pub fn openFindDialog(find_text: []const u8, replace_text: []const u8, is_replac
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.openFindDialog(find_text, replace_text, is_replace),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1456,7 +1471,7 @@ pub fn openPageSetupDialog(left: i32, top: i32, right: i32, bottom: i32, paper_w
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.openPageSetupDialog(left, top, right, bottom, paper_w, paper_h, orientation, units_label),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1468,7 +1483,7 @@ pub fn closeFindDialog() void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage("{\"type\":\"close_find_dialog\"}"),
         .fltk => fltk_ui.closeFindDialog(),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1483,7 +1498,7 @@ pub fn closeDialog() void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage("{\"type\":\"close_dialog\"}"),
         .fltk => fltk_ui.closeDialog(),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1515,7 +1530,7 @@ pub fn setVolume(linear: f32) void {
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setVolume(clamped),
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
@@ -1529,6 +1544,7 @@ pub fn setAudioFormat(sample_rate: u32, channels: u16, bits_per_sample: u16) voi
             web_ui.pushMessage(json);
         },
         .fltk => fltk_ui.setAudioFormat(sample_rate, channels, bits_per_sample),
+        .browser_wasm => browser_ui.setAudioFormat(sample_rate, channels, bits_per_sample),
         .none => {},
     }
 }
@@ -1538,6 +1554,7 @@ pub fn pushAudio(data: []const u8) void {
     switch (active_backend) {
         .web_ui => web_ui.pushAudio(data),
         .fltk => fltk_ui.pushAudio(data),
+        .browser_wasm => browser_ui.pushAudio(data),
         .none => {},
     }
 }
@@ -1549,7 +1566,7 @@ pub fn pushMessage(json: []const u8) void {
     switch (active_backend) {
         .web_ui => web_ui.pushMessage(json),
         .fltk => {}, // FLTK uses typed dispatch, not JSON messages
-        .none => {},
+        .none, .browser_wasm => {},
     }
 }
 
