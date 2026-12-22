@@ -1172,6 +1172,7 @@ test "initIp4 stores the address in network byte order on any host" {
 }
 
 test "a failing socket call records a code WSAGetLastError reports" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
     const saved = getWsaError();
     defer setWsaError(saved);
 

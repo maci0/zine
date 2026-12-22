@@ -1273,6 +1273,7 @@ test "itoa formats any radix in 2..36 and rejects the rest" {
 }
 
 test "strtoul honours the radix, sign, and 0x prefix" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const check = struct {
         fn parse(text: [*:0]const u8, radix: i32) !struct { val: u32, end: u32 } {
             var end: u32 = 0xDEAD_BEEF;
@@ -1302,6 +1303,7 @@ test "strtoul honours the radix, sign, and 0x prefix" {
 }
 
 test "strtoul infers the radix from the prefix when radix is 0" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const check = struct {
         fn parse(text: [*:0]const u8) !struct { val: u32, end: u32 } {
             var end: u32 = 0xDEAD_BEEF;
@@ -1336,6 +1338,7 @@ test "strtoul infers the radix from the prefix when radix is 0" {
 }
 
 test "strtoul reports an unparsable string by leaving end at the start" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     var end: u32 = 0xDEAD_BEEF;
     const text = "  nope";
     try std.testing.expectEqual(@as(u32, 0), strtoul(@intFromPtr(text), @intFromPtr(&end), 10));
@@ -1356,6 +1359,7 @@ test "strtol and atoi share strtoul's parsing with a signed result" {
 }
 
 test "strtoul saturates a long digit run and rejects a bad radix" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     var end: u32 = 0xDEAD_BEEF;
     // Ten digits of 9 overflows u32; the result pins at ULONG_MAX and every
     // digit is still consumed.

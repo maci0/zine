@@ -146,7 +146,7 @@ pub fn main(init: std.process.Init) !void {
     var target_exe_opt: ?[]const u8 = null;
     var argv0_opt: ?[]const u8 = null;
     var app_args: std.ArrayList(?[*:0]u8) = .empty;
-    var use_interpreter = false;
+    var use_interpreter = platform.uses_guest_memory;
     var use_jit = false;
     var no_gui = false;
 
@@ -224,10 +224,10 @@ pub fn main(init: std.process.Init) !void {
             runtime.writeCliOut(
                 \\Usage: zine [options] [--] <target.exe> [args...]
                 \\
-                \\Run a Win32 PE executable on Linux.
+                \\Run a Win32 PE executable on Linux or macOS.
                 \\
                 \\Options:
-                \\  -i, --interpret     Use x86 software interpreter instead of native execution
+                \\  -i, --interpret     Use x86 software interpreter (default on macOS)
                 \\      --jit           Use JIT compiler (x86-to-WASM translation)
                 \\      --argv0 <name>  Override argv[0] passed to the target; also
                 \\                      accepted as --argv0=<name>
@@ -262,7 +262,11 @@ pub fn main(init: std.process.Init) !void {
                 \\                      epoch; unset uses the host clock
                 \\  ZINE_CLOCK_STEP_NS  Guest clock advance per read, ns
                 \\                      (default: 1000000; needs ZINE_VIRTUAL_CLOCK_NS)
-                \\  ZINE_SEED             Seed every guest-visible random draw (UuidCreate, CryptGenRandom, rand) from one stream; unset keeps host secure randomness
+                \\  ZINE_SEED           Seed every guest-visible random draw (UuidCreate,
+                \\                      CryptGenRandom, rand) from one stream; unset
+                \\                      keeps host secure randomness
+                \\  NO_COLOR            Disable ANSI colors in stderr diagnostics
+                \\                      (see https://no-color.org)
                 \\
                 \\Examples:
                 \\  zine myapp.exe
@@ -546,7 +550,16 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
+    const guest_image = if (comptime platform.uses_guest_memory)
+        try runner.GuestImage.prepare(allocator, main_module, &environment)
+    else
+        .{};
+
     try runner.resolveAllImports(&environment, allocator);
+
+    if (comptime platform.uses_guest_memory) {
+        guest_image.finalizeImage(main_module);
+    }
 
     try app_args.append(allocator, null);
 
@@ -697,9 +710,9 @@ pub fn main(init: std.process.Init) !void {
     }
     env_block[env_pos] = 0;
 
-    const peb = @as(*teb_layout.PEB, @ptrFromInt(thread_env.ProcessEnvironmentBlock));
-    const params = @as(*teb_layout.RTL_USER_PROCESS_PARAMETERS, @ptrFromInt(peb.ProcessParameters));
-    params.Environment = @truncate(@intFromPtr(env_block.ptr));
+    const peb = @as(*teb_layout.PEB, @ptrFromInt(x86_memory.guestToHost(thread_env.ProcessEnvironmentBlock)));
+    const params = @as(*teb_layout.RTL_USER_PROCESS_PARAMETERS, @ptrFromInt(x86_memory.guestToHost(peb.ProcessParameters)));
+    params.Environment = @truncate(x86_memory.hostToGuest(@intFromPtr(env_block.ptr)));
 
     // Capture the host TLS base before FS is switched to the guest TEB, so
     // stubs that must call libc (e.g. pthread_create for the WM_TIMER thread)
@@ -714,6 +727,23 @@ pub fn main(init: std.process.Init) !void {
         // x86 software interpreter path — jump straight to the entry point.
         // The PE entry point calls CRT init and DllMain itself, so we skip
         // the native DllMain dispatch and CRT env logging.
+        if (comptime platform.uses_guest_memory) {
+            var cpu = guest_image.initCpu(main_module, thread_env);
+            x86_memory.guest_memory = &cpu.memory;
+
+            trace.print("Interpreter (guest memory): EIP=0x{X} ESP=0x{X} fs_base=0x{X} (image base=0x{X})\n", .{ cpu.eip, cpu.esp, cpu.fs_base, guest_image.preferred_base });
+
+            if (use_jit) {
+                log.warn("JIT on guest-memory host: blocks will be compiled to WASM for validation but NOT executed", .{});
+                runner.runWithJit(&cpu, allocator);
+            } else {
+                x86_execute.run(&cpu);
+            }
+            profiler.dump();
+            trace.print("*** Interpreter halted, EAX=0x{X} ***\n", .{cpu.eax});
+            std.process.exit(@truncate(cpu.eax));
+        }
+
         const ep = main_module.entry_point orelse {
             log.fatal("No entry point found in '{s}'.", .{exe_name});
             clispec.failureExit();
@@ -798,13 +828,15 @@ pub fn main(init: std.process.Init) !void {
             stack[3] = msvcrt_proc.guest_envp_addr;
             trace.print("compat: entering _InvokeCompilerPass at 0x{X} ESP=0x{X}\n", .{ invoke_addr, guest_esp_top });
             compat_thunks.enterCompatMode(@truncate(invoke_addr), guest_esp_top);
-        } else {
+        } else if (comptime platform.is_x86) {
             const invoke = @as(*const fn (i32, [*]?[*:0]u8, [*]?[*:0]u8) callconv(.winapi) i32, @ptrFromInt(invoke_addr));
             const rc = invoke(stubs_msvcrt.global_argc, stubs_msvcrt.global_argv, @as([*]?[*:0]u8, @ptrCast(@constCast(stubs_msvcrt.global_envp))));
             // Outcome record, as in ExitProcess.
             log.info("guest exited: compiler pass returned ({d})", .{rc});
             profiler.dump();
             std.process.exit(@intCast(rc & 0xFF));
+        } else {
+            unreachable;
         }
     } else if (main_module.entry_point) |ep| {
         if (comptime platform.is_x86_64) {

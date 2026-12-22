@@ -1210,6 +1210,7 @@ fn resolveCaseInsensitiveComponentLinux(path: []const u8, buf: []u8) ?[]const u8
 }
 
 test "case-insensitive resolution includes parent directories" {
+    if (comptime @import("platform.zig").case_insensitive_fs) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const io = runtime.io();

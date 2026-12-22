@@ -1865,6 +1865,7 @@ test "SystemParametersInfo accepts packed nonclient metrics without overwriting 
 }
 
 test "RegisterClassA duplicate registration fails, first class intact" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const saved_error = kernel32_error.GetLastError();
     defer kernel32_error.SetLastError(saved_error);
     const saved_proc = user32.getGlobalWndproc();

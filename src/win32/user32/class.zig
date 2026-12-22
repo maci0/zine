@@ -438,6 +438,7 @@ test "menu item state is keyed by menu and id together" {
 }
 
 test "UnregisterClassA frees the slot so re-registering succeeds" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const saved_error = kernel32_error.GetLastError();
     defer kernel32_error.SetLastError(saved_error);
     var wc: w32.WNDCLASSEXA = .{ .lpszClassName = @as(u32, @truncate(@intFromPtr("CycleExClass".ptr))) };
@@ -451,6 +452,7 @@ test "UnregisterClassA frees the slot so re-registering succeeds" {
 }
 
 test "RegisterClassExA duplicate registration fails and keeps the atom" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     // Save/restore the whole Ex table: resetting only the count orphaned
     // entries other tests registered and leaked this test's behind, so
     // pass/fail depended on which tests ran earlier in the process.

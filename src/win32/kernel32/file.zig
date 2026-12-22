@@ -2117,33 +2117,16 @@ pub fn FlushFileBuffers(hFile: usize) callconv(w32cc.WINAPI) i32 {
     // Actually flush the fd if possible (not available on WASM/WASI)
     if (comptime platform.is_native) {
         const fd = handleToFd(hFile);
-        const file = host_io.fileFromFd(fd);
-        if (comptime builtin.target.os.tag == .linux) {
-            while (true) {
-                const err = std.os.linux.errno(std.os.linux.fsync(file.handle));
-                switch (err) {
-                    .SUCCESS => break,
-                    .INTR => continue,
-                    else => {
-                        kernel32_error.SetLastError(switch (err) {
-                            .BADF => ERROR_INVALID_HANDLE,
-                            .INVAL => ERROR_INVALID_PARAMETER,
-                            .NOSPC, .DQUOT => ERROR_DISK_FULL,
-                            else => ERROR_WRITE_FAULT,
-                        });
-                        trace.print("KERNEL32: FlushFileBuffers({d}) failed: {t}\n", .{ fd, err });
-                        return 0;
-                    },
-                }
-            }
-        } else {
-            file.sync(runtime.io()) catch |err| {
-                log.err("FlushFileBuffers({d}) failed: {t}", .{ fd, err });
-                kernel32_error.SetLastError(ERROR_WRITE_FAULT);
-                trace.print("KERNEL32: FlushFileBuffers({d}) failed: {t}\n", .{ fd, err });
-                return 0;
-            };
-        }
+        platform.fsync(fd) catch |err| {
+            kernel32_error.SetLastError(switch (err) {
+                error.BadFile => ERROR_INVALID_HANDLE,
+                error.InvalidArg => ERROR_INVALID_PARAMETER,
+                error.DiskFull => ERROR_DISK_FULL,
+                error.IoError => ERROR_WRITE_FAULT,
+            });
+            trace.print("KERNEL32: FlushFileBuffers({d}) failed: {t}\n", .{ fd, err });
+            return 0;
+        };
     }
     return 1;
 }
@@ -2822,6 +2805,7 @@ test "MoveFile onto an existing destination fails and only MOVEFILE_REPLACE_EXIS
 }
 
 test "CopyFile onto itself and onto a case variant fails without truncating" {
+    if (comptime platform.case_insensitive_fs) return error.SkipZigTest;
     if (comptime !platform.is_native) return error.SkipZigTest;
     const path_utils_test = @import("../../path_utils.zig");
     const saved_error = kernel32_error.GetLastError();

@@ -363,6 +363,7 @@ const Fixture = struct {
 };
 
 test "ostrstream: layout matches what MSVC 6 code inlines" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     if (comptime !platform.is_native) return error.SkipZigTest;
     const f = try Fixture.init();
     defer f.deinit();
@@ -376,6 +377,7 @@ test "ostrstream: layout matches what MSVC 6 code inlines" {
 }
 
 test "ostrstream: strings, characters and integers honor width, fill and base" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     if (comptime !platform.is_native) return error.SkipZigTest;
     const f = try Fixture.init();
     defer f.deinit();
@@ -403,6 +405,7 @@ test "ostrstream: strings, characters and integers honor width, fill and base" {
 }
 
 test "ostrstream: a short in hex prints its unsigned bits, uppercase with showbase" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     if (comptime !platform.is_native) return error.SkipZigTest;
     const f = try Fixture.init();
     defer f.deinit();
@@ -415,6 +418,7 @@ test "ostrstream: a short in hex prints its unsigned bits, uppercase with showba
 }
 
 test "ostrstream: a full fixed buffer sets badbit and stops writing" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     if (comptime !platform.is_native) return error.SkipZigTest;
     const f = try Fixture.init();
     defer f.deinit();
@@ -427,6 +431,7 @@ test "ostrstream: a full fixed buffer sets badbit and stops writing" {
 }
 
 test "ostrstream: setw returns the manipulator by hidden pointer" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     if (comptime !platform.is_native) return error.SkipZigTest;
     const f = try Fixture.init();
     defer f.deinit();

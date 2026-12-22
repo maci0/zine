@@ -260,7 +260,7 @@ pub const Environment = struct {
         // name is comptime-known at every WASM registration site except
         // printed ordinal names (MFC42, native-only dummy, stdcall), where
         // the runtime branch below is taken on native builds.
-        if (comptime platform.is_wasm) {
+        if (comptime platform.uses_guest_memory) {
             // `dll` is comptime; of `isCdeclExport`'s tests only the USER32
             // name test needs `name`. USER32 variadics register via VA, so
             // on WASM the generic path is cdecl iff the DLL is CRT.
@@ -275,7 +275,7 @@ pub const Environment = struct {
     /// ordinal names). No WASM handler is generated, so the convention need
     /// not be comptime-known; dispatch reads the recorded value.
     fn addBuiltinExportComptimeCCRuntime(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, conv: Convention) !void {
-        comptime std.debug.assert(!platform.is_wasm);
+        comptime std.debug.assert(!platform.uses_guest_memory);
         const info = @typeInfo(@TypeOf(func));
         comptime var param_len: usize = 0;
         if (info == .pointer and @typeInfo(info.pointer.child) == .@"fn") {
@@ -319,7 +319,7 @@ pub const Environment = struct {
         // guest stack and calls the function with the exact correct signature.
         // On native, the thunk_handler is null (dispatchNativeCall handles it).
         // Variadic functions can't have ArgsTuple created, so skip thunk generation for them.
-        const handler: ?*const fn (*Cpu) void = if (comptime platform.is_wasm and !is_variadic)
+        const handler: ?*const fn (*Cpu) void = if (comptime platform.uses_guest_memory and !is_variadic)
             &(struct {
                 // Convert any return value to u32 for EAX.
                 // For pointer return types on WASM, reverse-translate
@@ -392,8 +392,8 @@ pub const Environment = struct {
                     // On WASM, guest virtual addresses must be translated
                     // to host addresses using the GuestMemory mapping.
                     const plat = @import("../platform.zig");
-                    if (comptime plat.is_native) {
-                        return val; // On native, guest = host addresses
+                    if (comptime !plat.uses_guest_memory) {
+                        return val; // On direct native, guest = host addresses
                     }
                     const offset = val -% cpu.memory.base_addr;
                     if (offset >= cpu.memory.base.len) {
@@ -526,7 +526,7 @@ pub const Environment = struct {
 
         // On WASM, the stub must have fixed_params + 1 params (last is va_list).
         // On native, the stub is variadic with @cVaStart — different param count.
-        if (comptime platform.is_wasm and stub_param_len != fixed_params + 1) {
+        if (comptime platform.uses_guest_memory and stub_param_len != fixed_params + 1) {
             @compileError("Variadic stub must have exactly fixed_params + 1 parameters (last is va_list)");
         }
 
@@ -534,7 +534,7 @@ pub const Environment = struct {
         // parameter as a guest address, so a usize count or handle is silently
         // rewritten when it happens to land in the guest VA window. Pointers
         // must be declared as pointers, and integers as a sized int type.
-        if (comptime !platform.is_native) {
+        if (comptime platform.uses_guest_memory) {
             const fn_type = if (is_bare_fn) @TypeOf(func) else @typeInfo(@TypeOf(func)).pointer.child;
             const fn_info = @typeInfo(fn_type).@"fn";
             inline for (0..fixed_params) |i| {
@@ -549,7 +549,7 @@ pub const Environment = struct {
         // On WASM, generate a variadic thunk handler that reads fixed params
         // from the guest stack and passes a translated va_list as the last arg.
         // On native, thunk_handler is null — the stubs use @cVaStart directly.
-        const handler: ?*const fn (*Cpu) void = if (comptime platform.is_wasm)
+        const handler: ?*const fn (*Cpu) void = if (comptime platform.uses_guest_memory)
             &(struct {
                 fn toU32(val: anytype) u32 {
                     const T = @TypeOf(val);
@@ -577,7 +577,7 @@ pub const Environment = struct {
                 fn translateGuestAddr(val: u32, cpu: *Cpu) usize {
                     if (val == 0) return 0;
                     const plat = @import("../platform.zig");
-                    if (comptime plat.is_native) return val;
+                    if (comptime !plat.uses_guest_memory) return val;
                     const offset = val -% cpu.memory.base_addr;
                     if (offset >= cpu.memory.base.len) return val;
                     return @intFromPtr(cpu.memory.base.ptr) + offset;
@@ -597,7 +597,7 @@ pub const Environment = struct {
                             // On WASM, usize parameters are often guest pointers
                             // (Win32 stubs use usize for pointer args). Translate
                             // values that fall within the guest VA range.
-                            if (T == usize and comptime !platform.is_native) {
+                            if (T == usize and comptime platform.uses_guest_memory) {
                                 break :blk translateGuestAddr(val, cpu);
                             }
                             if (int_info.signedness == .signed) {
@@ -751,6 +751,7 @@ pub const Environment = struct {
     /// Fails when the header page cannot be made executable: the thunks
     /// would fault on first use, so the caller must see the failure.
     pub fn finalizeExports(self: *Environment, dll_name: []const u8) !void {
+        if (comptime platform.uses_guest_memory) return;
         var lower_buf: [256]u8 = undefined;
         var search: []const u8 = dll_name;
         if (dll_name.len <= lower_buf.len) {

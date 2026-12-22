@@ -847,6 +847,7 @@ test "thunks: duplicate native import registration keeps first entry" {
 }
 
 test "thunks: import address filter never hides a registered address" {
+    if (comptime !@import("../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     reset();
     defer reset();
     // Addresses chosen to differ only in the bits the filter hashes, plus one

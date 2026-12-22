@@ -1376,6 +1376,7 @@ test "D3D8 buffer locks preserve independent storage and offsets" {
 }
 
 test "D3D8 surface locks share texture storage without overwriting buffers" {
+    if (comptime !@import("../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     var texture = D3D8Resource{ .lpVtbl = &texture_vtbl, .width = 8, .height = 4, .format = 21 };
     var surface: ?*D3D8Resource = null;
     try std.testing.expectEqual(@as(i32, 0), resource_GetSurfaceLevel(&texture, 0, &surface));
@@ -1395,6 +1396,7 @@ test "D3D8 surface locks share texture storage without overwriting buffers" {
 }
 
 test "D3D8 LockRect derives bytes-per-pixel from pitch without truncation" {
+    if (comptime !@import("../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     // 8x4 A8R8G8B8: pitch 32, width 8, so bpp is exactly 4 and a rect at
     // (2,1) lands at 1*32 + 2*4 = 40. A pitch/width truncation to 0 would
     // drop the x term and hand back offset 32.

@@ -305,6 +305,120 @@ pub fn freeHostPathDirs(allocator: std.mem.Allocator, dirs: *std.ArrayList([]con
     dirs.deinit(allocator);
 }
 
+/// Combined guest address-space layout for targets whose host pointers cannot
+/// be handed directly to 32-bit x86 guest code (WASM and macOS). Owns the
+/// `[PE image | stack | thunks | heap]` buffer, data-export relocation, and
+/// reverse-relocation after import resolution.
+pub const GuestImage = struct {
+    pub const THUNK_RESERVE_BYTES: u32 = 24 * 1024;
+
+    combined_buf: []u8,
+    preferred_base: u32,
+    image_size: u32,
+    stack_size: u32,
+    thunk_base_addr: u32,
+    gmem: *@import("x86/memory.zig").GuestMemory,
+
+    pub fn prepare(
+        allocator: std.mem.Allocator,
+        main_module: *Module,
+        environment: *Environment,
+    ) !GuestImage {
+        const pe_mod = @import("pe.zig");
+        const x86_memory = @import("x86/memory.zig");
+        const msvcrt_state = @import("win32/msvcrt/state.zig");
+        const io_mod = @import("win32/msvcrt/io.zig");
+
+        const nt = main_module.parser.getNtHeaders();
+        const preferred_base: u32 = nt.OptionalHeader.ImageBase;
+        const image_size: u32 = nt.OptionalHeader.SizeOfImage;
+        const stack_size: u32 = @intCast(pe_mod.guestStackReserve(nt.OptionalHeader.SizeOfStackReserve));
+        const heap_size: u32 = @intCast(pe_mod.guestHeapReserve(nt.OptionalHeader.SizeOfHeapReserve));
+        const total_size: usize = @as(usize, image_size) + stack_size + THUNK_RESERVE_BYTES + heap_size;
+
+        const combined_buf = try std.heap.page_allocator.alloc(u8, total_size);
+        @memset(combined_buf, 0);
+
+        const thunk_base_addr: u32 = preferred_base +% image_size +% stack_size;
+        const gmem = try allocator.create(x86_memory.GuestMemory);
+        gmem.* = .{
+            .base = combined_buf,
+            .base_addr = preferred_base,
+            .heap_start = image_size + stack_size + THUNK_RESERVE_BYTES,
+            .heap_cursor = image_size + stack_size + THUNK_RESERVE_BYTES,
+        };
+        loader.setThunkMemory(gmem, thunk_base_addr);
+
+        try environment.relocateDataExports(gmem, combined_buf, preferred_base);
+        if (environment.resolveExport("MSVCRT.dll", "_iob")) |iob_exp| {
+            io_mod.initGuestIob(gmem, combined_buf, preferred_base, @intCast(iob_exp.addr));
+        }
+        if (environment.resolveExport("MSVCRT.dll", "__pioinfo")) |pioinfo_exp| {
+            if (environment.resolveExport("MSVCRT.dll", "_nhandle")) |_| {
+                const ioinfo_size: u32 = @intCast(io_mod.ioinfo_table0.len);
+                const ioinfo_guest_va = gmem.guestAlloc(ioinfo_size);
+                if (ioinfo_guest_va != 0) {
+                    const ioinfo_offset = ioinfo_guest_va - preferred_base;
+                    @memcpy(combined_buf[ioinfo_offset..][0..ioinfo_size], &io_mod.ioinfo_table0);
+                    const pioinfo_offset = @as(u32, @intCast(pioinfo_exp.addr)) - preferred_base;
+                    const pioinfo_ptr = @as(*align(1) u32, @ptrCast(combined_buf[pioinfo_offset..].ptr));
+                    pioinfo_ptr.* = ioinfo_guest_va;
+                    io_mod.pioinfo[0] = ioinfo_guest_va;
+                }
+            }
+        }
+        if (environment.resolveExport("MSVCRT.dll", "_acmdln")) |acmdln_exp| {
+            msvcrt_state.msvcrt_acmdln_guest = acmdln_exp.addr;
+        }
+        x86_memory.guest_memory = gmem;
+
+        return .{
+            .combined_buf = combined_buf,
+            .preferred_base = preferred_base,
+            .image_size = image_size,
+            .stack_size = stack_size,
+            .thunk_base_addr = thunk_base_addr,
+            .gmem = gmem,
+        };
+    }
+
+    pub fn finalizeImage(self: *const GuestImage, main_module: *Module) void {
+        @memcpy(self.combined_buf[0..self.image_size], main_module.mapped_memory[0..self.image_size]);
+        loader.applyReverseRelocations(
+            self.combined_buf,
+            &main_module.parser,
+            self.image_size,
+            @truncate(main_module.image_base),
+            self.preferred_base,
+        );
+    }
+
+    pub fn initCpu(
+        self: *const GuestImage,
+        main_module: *Module,
+        thread_env: *@import("teb_layout.zig").TEB,
+    ) x86_cpu.Cpu {
+        const pe_mod = @import("pe.zig");
+        const x86_memory = @import("x86/memory.zig");
+        const nt = main_module.parser.getNtHeaders();
+        const ep_rva = nt.OptionalHeader.AddressOfEntryPoint;
+
+        thread_env.NtTib.StackBase = self.thunk_base_addr;
+        thread_env.NtTib.StackLimit = self.preferred_base +% self.image_size;
+
+        var cpu = x86_cpu.Cpu{};
+        cpu.memory = self.gmem.*;
+        cpu.eip = self.preferred_base +% ep_rva;
+        cpu.esp = self.thunk_base_addr -% 16;
+        cpu.ebp = cpu.esp;
+        cpu.fs_base = @truncate(x86_memory.hostToGuest(@intFromPtr(thread_env)));
+
+        const res_dir = nt.OptionalHeader.DataDirectory[pe_mod.DIRECTORY_ENTRY_RESOURCE];
+        loader.protectImageSections(main_module.parser.sections, res_dir.VirtualAddress, res_dir.Size, &cpu.memory, self.preferred_base, self.image_size);
+        return cpu;
+    }
+};
+
 /// Iteratively resolve all PE imports until no new modules are loaded.
 /// Modules are visited in load order, so the sequence of loads a run performs
 /// is the one the guest's import tables ask for.

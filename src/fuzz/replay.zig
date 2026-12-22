@@ -178,6 +178,7 @@ test "pe_icon: the seed image extracts its icon and the wrapped ones reject" {
 }
 
 test "fuzz: printf_fmt seeds and mutations hold the formatter contract" {
+    if (comptime !@import("../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     try replay(&printf_fmt_fuzz.seeds, printf_fmt_fuzz.harness);
 }
 
@@ -423,6 +424,7 @@ test "web_path: declared names pass and traversal shapes refuse" {
 }
 
 test "fuzz: wide_printf seeds and mutations hold the wrapper contract" {
+    if (comptime !@import("../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     try replay(&wide_printf_fuzz.seeds, wide_printf_fuzz.harness);
 }
 

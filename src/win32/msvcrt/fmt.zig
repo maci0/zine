@@ -508,7 +508,7 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
 // On x86_64 compat mode, use the WASM-style stub (positional fmt + ap args)
 // because the compat thunk dispatcher passes the va_list as a positional arg,
 // not through the C variadic mechanism.
-pub const printf = if (platform.is_wasm or platform.is_x86_64) stub_printf_wasm else stub_printf_native;
+pub const printf = if (!platform.is_x86) stub_printf_wasm else stub_printf_native;
 
 fn stub_printf_wasm(fmt: [*:0]const u8, ap: usize) callconv(.c) i32 {
     return printf_impl(fmt, ap);
@@ -595,7 +595,7 @@ pub fn vsnprintf(out: [*]u8, max: usize, fmt: [*:0]const u8, ap: [*]const u32) c
 
 /// Writes formatted data to a string.
 /// Implementation status: Fully implemented
-pub const snprintf = if (platform.is_wasm or platform.is_x86_64) stub_snprintf_wasm else stub_snprintf_native;
+pub const snprintf = if (!platform.is_x86) stub_snprintf_wasm else stub_snprintf_native;
 
 // `max` is a count, not an address: the variadic registration path translates
 // every usize fixed parameter, so it has to be typed u32 to survive intact.
@@ -624,7 +624,7 @@ fn snprintf_impl(out: [*]u8, max: usize, fmt: [*:0]const u8, ap: usize) i32 {
 
 /// Writes formatted data to a wide-character string.
 /// Implementation status: Partially implemented
-pub const swprintf = if (platform.is_wasm or platform.is_x86_64) stub_swprintf_wasm else stub_swprintf_native;
+pub const swprintf = if (!platform.is_x86) stub_swprintf_wasm else stub_swprintf_native;
 
 /// `_vsnwprintf`: the counted wide form. The guest buffer holds `u16`
 /// characters, so the narrow `_vsnprintf` result cannot be written into it.
@@ -648,7 +648,7 @@ pub fn vsnwprintf(out: [*]u16, max: usize, fmt: [*:0]const u16, ap: [*]const u32
 }
 
 /// `_snwprintf`: the counted wide form taking a variadic argument list.
-pub const snwprintf = if (platform.is_wasm or platform.is_x86_64) stub_snwprintf_wasm else stub_snwprintf_native;
+pub const snwprintf = if (!platform.is_x86) stub_snwprintf_wasm else stub_snwprintf_native;
 
 fn stub_snwprintf_wasm(out: [*]u16, max: u32, fmt: [*:0]const u16, ap: usize) callconv(.c) i32 {
     return vsnwprintf(out, @as(usize, max), fmt, @ptrFromInt(ap));
@@ -690,7 +690,7 @@ pub fn swprintf_impl(out: [*]u16, fmt_w: [*]const u16, ap: usize) i32 {
 
 /// Writes formatted data to a string.
 /// Implementation status: Fully implemented
-pub const sprintf = if (platform.is_wasm or platform.is_x86_64) stub_sprintf_wasm else stub_sprintf_native;
+pub const sprintf = if (!platform.is_x86) stub_sprintf_wasm else stub_sprintf_native;
 
 fn stub_sprintf_wasm(out: [*]u8, fmt: [*:0]const u8, ap: usize) callconv(.c) i32 {
     return sprintf_impl(out, fmt, ap);
@@ -759,7 +759,7 @@ pub fn fputs(str: [*:0]const u8, file_ptr: ?*anyopaque) callconv(.c) i32 {
 
 /// Reads formatted data from a string.
 /// Implementation status: Partially implemented
-pub const sscanf = if (platform.is_wasm or platform.is_x86_64) stub_sscanf_wasm else stub_sscanf_native;
+pub const sscanf = if (!platform.is_x86) stub_sscanf_wasm else stub_sscanf_native;
 
 fn stub_sscanf_wasm(input: [*:0]const u8, fmt: [*:0]const u8, ap: usize) callconv(.c) i32 {
     return sscanf_impl(input, fmt, ap);
@@ -778,7 +778,7 @@ fn stub_sscanf_native(buf_ptr: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
 /// only speaks narrow characters. The va_list is shared with the narrow form,
 /// so `%s` and `%c` still write narrow bytes into what the guest sized as
 /// `wchar_t` buffers; the guest must not read those back as wide strings.
-pub const swscanf = if (platform.is_wasm or platform.is_x86_64) stub_swscanf_wasm else stub_swscanf_native;
+pub const swscanf = if (!platform.is_x86) stub_swscanf_wasm else stub_swscanf_native;
 
 fn stub_swscanf_wasm(input: [*:0]const u16, fmt: [*:0]const u16, ap: usize) callconv(.c) i32 {
     return swscanf_impl(input, fmt, ap);
@@ -1136,6 +1136,7 @@ test "vsnprintf honours flags, signs, and the exponent conversions" {
 }
 
 test "vsnprintf takes * width and precision from the arguments" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     var buf: [64]u8 = undefined;
     // A guest string lives below 4 GiB, so the argument slot can hold it.
     const page = try platform.mmap(null, 4096, false, -1, 0, false, false);
@@ -1176,6 +1177,7 @@ test "narrowWide truncates and always terminates" {
 }
 
 test "sscanf integer conversions honour length modifiers and %i base prefixes" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     if (comptime !platform.is_native) return error.SkipZigTest;
     // Output pointers travel as 32-bit guest addresses, so they must lie
     // below 4 GiB on an x86_64 test host.
@@ -1223,6 +1225,7 @@ test "sscanf integer conversions honour length modifiers and %i base prefixes" {
 }
 
 test "sscanf float conversions honour %f/%lf and strtod prefix rules" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     if (comptime !platform.is_native) return error.SkipZigTest;
     const page = try platform.mmap(null, 4096, false, -1, 0, false, false);
     defer platform.munmap(page);

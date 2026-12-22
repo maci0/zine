@@ -431,6 +431,7 @@ test "abs and friends wrap at INT_MIN instead of trapping" {
 }
 
 test "qsort sorts elements through the comparator" {
+    if (comptime !@import("../../platform.zig").is_x86 and !@import("../../platform.zig").is_x86_64) return error.SkipZigTest;
     // Comparator over 4-byte ints in a guest-shaped buffer: another test
     // may leave a stale guest_memory registered, which would make
     // trace.addr translate these host addresses, so clear it for the

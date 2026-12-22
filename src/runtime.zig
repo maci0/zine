@@ -215,6 +215,17 @@ pub fn pauseOrAdvance(ns: u64) void {
             if (rem.sec == 0 and rem.nsec == 0) break;
             req = rem;
         }
+    } else if (comptime @import("builtin").target.os.tag == .macos) {
+        var req = std.c.timespec{
+            .sec = @intCast(ns / std.time.ns_per_s),
+            .nsec = @intCast(ns % std.time.ns_per_s),
+        };
+        var rem: std.c.timespec = undefined;
+        while (std.c.nanosleep(&req, &rem) != 0) {
+            if (std.posix.errno(-1) != .INTR) break;
+            if (rem.sec == 0 and rem.nsec == 0) break;
+            req = rem;
+        }
     }
 }
 

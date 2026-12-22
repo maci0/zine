@@ -80,7 +80,7 @@ fn render(alloc: std.mem.Allocator, filter: []const u8) ![]u8 {
     errdefer list.deinit(alloc);
     try list.appendSlice(alloc, "{\"clispec\":\"0.3\",\"name\":\"zine\",\"version\":\"");
     try list.appendSlice(alloc, version.string);
-    try list.appendSlice(alloc, "\",\"description\":\"Run a Win32 PE executable on Linux.\",\"output\":{\"tty\":\"text\",\"piped\":\"text\"},\"global_args\":[{\"name\":\"--output\",\"short\":\"-o\",\"type\":\"string\",\"required\":false,\"description\":\"Before the target. auto stays text when piped. Guest stdout is unchanged.\",\"default\":\"auto\",\"enum\":[\"auto\",\"text\",\"json\"]}],\"commands\":[");
+    try list.appendSlice(alloc, "\",\"description\":\"Run a Win32 PE executable on Linux or macOS.\",\"output\":{\"tty\":\"text\",\"piped\":\"text\"},\"global_args\":[{\"name\":\"--output\",\"short\":\"-o\",\"type\":\"string\",\"required\":false,\"description\":\"Before the target. auto stays text when piped. Guest stdout is unchanged.\",\"default\":\"auto\",\"enum\":[\"auto\",\"text\",\"json\"]}],\"commands\":[");
     var count: usize = 0;
     for (cmds) |cmd| {
         if (!selected(cmd.name, filter)) continue;

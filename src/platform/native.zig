@@ -611,6 +611,7 @@ pub fn lseek(fd: i32, offset: i64, whence: u32) i64 {
 }
 
 test "lseek normalizes native errors and preserves file positions" {
+    if (comptime builtin.target.os.tag != .linux) return error.SkipZigTest;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     const file = try tmp.dir.createFile(runtime.io(), "seek.bin", .{});
@@ -658,6 +659,39 @@ pub fn dup(fd: std.posix.fd_t) !std.posix.fd_t {
     const signed: isize = @bitCast(rc);
     if (signed < 0) return error.DupFailed;
     return @intCast(rc);
+}
+
+const FileId = @import("../platform.zig").FileId;
+const FsyncError = @import("../platform.zig").FsyncError;
+
+/// Device and inode of `path` via raw statx (avoids std.Io TLS, which faults
+/// inside the compat-mode SIGSEGV dispatch handler).
+pub fn fileId(path: []const u8) ?FileId {
+    if (comptime builtin.target.os.tag != .linux) return null;
+    var buf: [std.posix.PATH_MAX]u8 = undefined;
+    if (path.len >= buf.len) return null;
+    @memcpy(buf[0..path.len], path);
+    buf[path.len] = 0;
+    const statx_mask: std.os.linux.STATX = .{ .TYPE = true, .INO = true };
+    var st: std.os.linux.Statx = undefined;
+    const rc = std.os.linux.statx(std.os.linux.AT.FDCWD, @ptrCast(&buf), std.os.linux.AT.SYMLINK_NOFOLLOW, statx_mask, &st);
+    if (@as(isize, @bitCast(rc)) < 0 or !st.mask.INO) return null;
+    return .{ .dev_major = st.dev_major, .dev_minor = st.dev_minor, .ino = st.ino };
+}
+
+pub fn fsync(fd: i32) FsyncError!void {
+    if (comptime builtin.target.os.tag != .linux) return;
+    while (true) {
+        const err = std.os.linux.errno(std.os.linux.fsync(fd));
+        switch (err) {
+            .SUCCESS => return,
+            .INTR => continue,
+            .BADF => return error.BadFile,
+            .INVAL => return error.InvalidArg,
+            .NOSPC, .DQUOT => return error.DiskFull,
+            else => return error.IoError,
+        }
+    }
 }
 
 // Signal Handler Setup

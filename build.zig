@@ -32,6 +32,7 @@ const fltk_missing_message = "FLTK 1.3 headers not found under " ++ usr_include 
 /// host carrying only FLTK 1.4 in /usr/include links 1.4 while the missing
 /// message, the -Dfltk SBOM fallback and every doc claim 1.3.
 fn findFltk(b: *std.Build) ?FltkLayout {
+    std.Io.Dir.accessAbsolute(b.graph.io, usr_include, .{}) catch return null;
     b.dependOnDirectoryMetadata(b.graph.cwdRelativePath(usr_include));
     for (fltk_layouts) |layout| {
         const header = b.pathJoin(&.{ layout.include_dir, "FL", "Fl.H" });
@@ -358,12 +359,17 @@ fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize,
 /// The x86_64 target the FLTK bridge compiles for: the system FLTK libraries
 /// require the host glibc symbol version.
 fn fltkQuery(b: *std.Build) std.Target.Query {
-    var query = queryForArch(.x86_64);
+    var query = queryForArch(.x86_64, null);
     query.glibc_version = b.graph.host.result.os.versionRange().gnuLibCVersion();
     return query;
 }
 
-fn queryForArch(arch: std.Target.Cpu.Arch) std.Target.Query {
+fn queryForArch(arch: std.Target.Cpu.Arch, os_override: ?std.Target.Os.Tag) std.Target.Query {
+    if (os_override) |os_tag| {
+        if (os_tag == .macos and (arch == .aarch64 or arch == .x86_64)) {
+            return .{ .cpu_arch = arch, .os_tag = .macos };
+        }
+    }
     return switch (arch) {
         .x86 => blk: {
             // Disable SIMD to match legacy 32-bit x86 target and avoid stack alignment
@@ -403,16 +409,22 @@ fn queryForArch(arch: std.Target.Cpu.Arch) std.Target.Query {
             .cpu_arch = .wasm64,
             .os_tag = .wasi,
         },
-        else => @panic("Unsupported architecture. Use x86, x86_64, wasm32, or wasm64."),
+        .aarch64 => .{
+            .cpu_arch = .aarch64,
+            .os_tag = .macos,
+        },
+        else => @panic("Unsupported architecture. Use x86, x86_64, aarch64, wasm32, or wasm64."),
     };
 }
 
-fn nameForArch(arch: std.Target.Cpu.Arch) []const u8 {
+fn nameForArch(arch: std.Target.Cpu.Arch, os_tag: std.Target.Os.Tag) []const u8 {
+    if (os_tag == .macos and arch == .x86_64) return "zine.x86_64-macos";
     return switch (arch) {
         .x86 => "zine.x86",
         .x86_64 => "zine.x86_64",
         .wasm32 => "zine.wasm32",
         .wasm64 => "zine.wasm64",
+        .aarch64 => "zine.aarch64",
         else => "zine",
     };
 }
@@ -492,7 +504,7 @@ fn addNativeExe(
     web_assets: *std.Build.Step.Options,
 ) *std.Build.Step.Compile {
     const exe = b.addExecutable(.{
-        .name = nameForArch(arch),
+        .name = nameForArch(arch, target.result.os.tag),
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,
@@ -513,7 +525,13 @@ fn addNativeExe(
     // space (0x00400000+) is free for guest Win32 PEs.
     // On x86: 0x70000000 (same approach Wine uses)
     // On x86_64: 0x70000000 (same as x86, within the low 4GB for MAP_32BIT compat)
-    exe.image_base = 0x70000000;
+    // On macOS: Mach-O reserves the low 4GB (__PAGEZERO) and runs the guest
+    // through the software interpreter, so no custom image_base is set.
+    if (target.result.os.tag == .linux) {
+        exe.image_base = 0x70000000;
+    } else if (target.result.os.tag == .macos) {
+        exe.root_module.link_libc = true;
+    }
 
     // FLTK native GUI backend (optional). Originally x86-only because the
     // bridge targets the 32-bit build, but the x86_64 compat build links the
@@ -589,7 +607,7 @@ fn addWasmExe(
     enable_jit_host: bool,
 ) *std.Build.Step.Compile {
     const wasm_lib = b.addExecutable(.{
-        .name = nameForArch(arch),
+        .name = nameForArch(arch, target.result.os.tag),
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/wasm_main.zig"),
             .target = target,
@@ -1324,7 +1342,8 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
 
 pub fn build(b: *std.Build) void {
     const web_assets = embeddedWebAssets(b) catch @panic("failed to embed Web UI assets");
-    const arch = b.option(std.Target.Cpu.Arch, "arch", "Target architecture (x86, x86_64, wasm32, or wasm64)");
+    const arch = b.option(std.Target.Cpu.Arch, "arch", "Target architecture (x86, x86_64, aarch64, wasm32, or wasm64)");
+    const os_override = b.option(std.Target.Os.Tag, "os", "Override target OS (e.g. macos with -Darch=x86_64)");
     const build_all = b.option(bool, "all", "Build all targets (x86 + x86_64 + wasm32 + wasm64)") orelse false;
 
     const use_fltk = b.option(bool, "fltk", "Enable FLTK native GUI backend (requires -Darch=x86_64)") orelse false;
@@ -1350,12 +1369,13 @@ pub fn build(b: *std.Build) void {
     const optimize = optimize_opt orelse release_opt orelse .safe;
     const cli_test_step = b.step("test-cli", "Check native and wasm32 CLI output (wasm32 requires wasmtime)");
 
+    const default_arch: std.Target.Cpu.Arch = if (b.graph.host.result.os.tag == .macos) b.graph.host.result.cpu.arch else .x86;
     const archs_to_build: []const std.Target.Cpu.Arch = if (build_all)
         &.{ .x86, .x86_64, .wasm32, .wasm64 }
     else if (arch) |a|
         @as([]const std.Target.Cpu.Arch, &.{a})
     else
-        &.{.x86}; // default
+        &.{default_arch};
 
     const fltk = findFltk(b);
     if (use_fltk) {
@@ -1372,7 +1392,11 @@ pub fn build(b: *std.Build) void {
     }
 
     for (archs_to_build) |a| {
-        const target = b.resolveTargetQuery(if (use_fltk and a == .x86_64) fltkQuery(b) else queryForArch(a));
+        const is_macos_host_default = (arch == null and !build_all and b.graph.host.result.os.tag == .macos);
+        const target = if (is_macos_host_default)
+            b.graph.host
+        else
+            b.resolveTargetQuery(if (use_fltk and a == .x86_64) fltkQuery(b) else queryForArch(a, os_override));
 
         const toml_dep = b.dependency("toml", .{
             .target = target,
@@ -1451,11 +1475,11 @@ pub fn build(b: *std.Build) void {
             // way. The run artifact is separate from the installed exe
             // only when its mode differs, so the common explicit-mode and
             // plain-install paths share one compile.
-            if (a == .x86 and !build_all) {
+            if (a == default_arch and !build_all) {
                 const run_step = b.step("run", "Run the app (without installing; defaults to -Doptimize=debug)");
                 const run_optimize = optimize_opt orelse release_opt orelse std.lang.Optimize.debug;
                 const run_exe = if (run_optimize == optimize) exe else blk: {
-                    const run_target = b.resolveTargetQuery(queryForArch(a));
+                    const run_target = if (is_macos_host_default) b.graph.host else b.resolveTargetQuery(queryForArch(a, os_override));
                     const run_toml = b.dependency("toml", .{ .target = run_target, .optimize = run_optimize });
                     break :blk addNativeExe(b, a, run_target, run_optimize, run_toml.module("toml"), null, embed_stubs, web_assets);
                 };
@@ -1771,7 +1795,7 @@ pub fn build(b: *std.Build) void {
     shipped_test_step.dependOn(&fmt_check.step);
     for ([_]std.Target.Query{
         .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu },
-        queryForArch(.x86),
+        queryForArch(.x86, null),
     }) |lvl_query| {
         const lvl_target = b.resolveTargetQuery(lvl_query);
         const lvl_toml = b.dependency("toml", .{ .target = lvl_target, .optimize = shipped_optimize });
@@ -1796,7 +1820,7 @@ pub fn build(b: *std.Build) void {
         // native-only: wasm32 here is single-threaded, so its threads
         // cannot spawn and the every-job-once claim is already pinned by
         // the two native levels above.
-        const wasm_target = b.resolveTargetQuery(queryForArch(.wasm32));
+        const wasm_target = b.resolveTargetQuery(queryForArch(.wasm32, null));
         const wasm_toml = b.dependency("toml", .{ .target = wasm_target, .optimize = shipped_optimize });
         const wasm_test = b.addTest(.{
             .filters = &.{ "mat4x4Multiply", "transformVec4", "transformDotSequential", "dotSequential", "getWVPMatrix" },

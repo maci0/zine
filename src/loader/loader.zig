@@ -319,7 +319,7 @@ fn registerNativeEntry(exp: BuiltinExport, dll_name: []const u8, func_name: []co
 /// GetProcAddress).  Returns the guest VA of the thunk, or 0 on failure.
 /// On native targets this is a no-op and returns the host address unchanged.
 pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: []const u8) usize {
-    if (comptime !platform.is_wasm) {
+    if (comptime !platform.uses_guest_memory) {
         // Native: register for dispatch and return host addr directly
         const entry = registerNativeEntry(exp, dll_name, func_name);
         if (comptime platform.is_x86_64) {
@@ -368,7 +368,7 @@ fn patchImport(
     dll_name: []const u8,
     func_name: []const u8,
 ) void {
-    if (comptime platform.is_wasm) {
+    if (comptime platform.uses_guest_memory) {
         if (exp.is_data) {
             // Data export (e.g., _iob, _adjust_fdiv) —
             // write the data address directly to the IAT. Do NOT create
@@ -505,7 +505,7 @@ pub fn resolveImports(env: *Environment, mod: *Module) !void {
 
             // On WASM, copy DLL into GuestMemory AFTER its imports are resolved.
             // This way the guest copy has the final IAT values (thunk addresses).
-            if (comptime platform.is_wasm) {
+            if (comptime platform.uses_guest_memory) {
                 copyModuleToGuest(loaded_mod);
             }
         } else |err| {

@@ -478,9 +478,92 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  macos:
+    runs-on: macos-15
+    env:
+      LC_ALL: C
+      TZ: UTC
+      SOURCE_DATE_EPOCH: '0'
+      ZIG_GLOBAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache/global
+      ZIG_LOCAL_CACHE_DIR: ${{ github.workspace }}/.zig-cache/local
+      ZIG_LOCAL_PKG_DIR: ${{ github.workspace }}/zig-pkg
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: zig-version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^ *\.minimum_zig_version = "\(.*\)",*$/\1/p' build.zig.zon)
+          if [[ -z "$version" ]]; then
+            echo "cannot read .minimum_zig_version from build.zig.zon" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ steps.zig-version.outputs.version }}
+      - name: Build macOS aarch64
+        run: zig build -Darch=aarch64 --summary all
+      - name: Build macOS x86_64
+        run: zig build -Darch=x86_64 -Dos=macos --summary all
+      - name: Verify standalone macOS binaries (libSystem only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for bin in zig-out/bin/zine.aarch64 zig-out/bin/zine.x86_64-macos; do
+            deps=$(otool -L "$bin" | tail -n +2 | awk '{print $1}')
+            if [[ "$deps" != "/usr/lib/libSystem.B.dylib" ]]; then
+              echo "Unexpected dynamic library dependency in $bin:" >&2
+              otool -L "$bin" >&2
+              exit 1
+            fi
+          done
+      - name: Unit tests (macOS aarch64)
+        run: zig build test --summary all
+      - name: CLI tests (macOS aarch64)
+        run: zig build test-cli --summary all
+      - name: Package standalone macOS binaries
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^ *\.version = "\(.*\)",*$/\1/p' build.zig.zon)
+          if [[ -z "$version" || ( -n "${RELEASE_TAG:-}" && "$RELEASE_TAG" != "v$version" ) ]]; then
+            echo "Expected release tag v$version, got ${RELEASE_TAG:-none}" >&2
+            exit 1
+          fi
+          mkdir -p zig-out/packages-macos
+          for entry in "aarch64:zine.aarch64" "x86_64:zine.x86_64-macos"; do
+            arch=${entry%%:*}
+            bin=${entry#*:}
+            name="zine-$version-macos-$arch-static"
+            stage=$(mktemp -d)
+            mkdir -p "$stage/$name/bin" "$stage/$name/share/licenses" "$stage/$name/share/zine/sbom"
+            cp "zig-out/bin/$bin" "$stage/$name/bin/zine"
+            cp -R zig-out/share/licenses/zine "$stage/$name/share/licenses/zine"
+            cp zig-out/share/zine/sbom/zine.cdx.json "$stage/$name/share/zine/sbom/zine.cdx.json"
+            tar -C "$stage" -czf "zig-out/packages-macos/$name.tar.gz" "$name"
+            tar -xOzf "zig-out/packages-macos/$name.tar.gz" "$name/bin/zine" | cmp - "zig-out/bin/$bin"
+            rm -rf "$stage"
+          done
+          cd zig-out/packages-macos
+          shasum -a 256 ./*.tar.gz > SHA256SUMS.macos
+      - name: Upload standalone macOS packages
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-static
+          path: zig-out/packages-macos/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
   publish:
     if: github.event_name == 'release'
-    needs: static-analysis
+    needs: [static-analysis, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -488,12 +571,18 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-static
-      - name: Attach static Linux packages to the release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-static
+      - name: Attach static Linux and macOS packages to the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
+          cat SHA256SUMS SHA256SUMS.macos > SHA256SUMS.all
+          mv SHA256SUMS.all SHA256SUMS
+          rm -f SHA256SUMS.macos
           sha256sum -c SHA256SUMS
           gh release upload "${RELEASE_TAG:?}" ./*.tar.gz SHA256SUMS

@@ -26,6 +26,10 @@ compatibility promise, so breaking changes take the next minor version.
 
 #### Added
 
+- Native macOS (`aarch64` and `x86_64`) host support via `src/platform/macos.zig`
+  and the `GuestMemory` x86 software interpreter (`runner.GuestImage`), with
+  standalone `libSystem`-only macOS release packages in GitHub Actions and
+  Win32 DLL API coverage documented in `docs/API_COVERAGE.md`.
 - GitHub Releases include static Linux x86 and x86_64 builds with SHA-256
   checksums, including for v0.13.0.
 

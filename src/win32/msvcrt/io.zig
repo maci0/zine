@@ -992,7 +992,7 @@ const fmt_mod = @import("fmt.zig");
 
 /// Prints formatted data to a stream.
 /// Implementation status: Partially implemented
-pub const fprintf = if (platform_mod.is_wasm or platform_mod.is_x86_64) stub_fprintf_wasm else stub_fprintf_native;
+pub const fprintf = if (!platform_mod.is_x86) stub_fprintf_wasm else stub_fprintf_native;
 
 // `format` is typed so the variadic registration path translates it. The
 // blanket usize translation of that path would also catch a usize format

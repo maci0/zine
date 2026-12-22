@@ -733,6 +733,7 @@ test "retry: InsertMenuA by position and by command keeps one item" {
 }
 
 test "retry: InsertMenuItemA by position twice keeps one item" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     defer releasePopupMenu(0x7773);
     var mii: [48]u8 = @splat(0);
     // cbSize, fMask=STATE|ID|STRING, fType=0, wID, fState, dwTypeData at +32.

@@ -77,39 +77,13 @@ fn fileExists(path: []const u8) bool {
     return true;
 }
 
-/// Device and inode of a file, the identity a mapped image is reused by.
-const FileId = struct {
-    dev_major: u32,
-    dev_minor: u32,
-    ino: u64,
-};
-
-/// statx mask for the fields fileIdLinux reads.
-const statx_mask: std.os.linux.STATX = .{ .TYPE = true, .INO = true };
-
-/// Device and inode of `path`, or null when the host cannot report it.
-/// std.Io is avoided for the same reason fileExists avoids it: the TLS it
-/// touches faults in the compat-mode SIGSEGV dispatch handler.
-fn fileIdLinux(path: []const u8) ?FileId {
-    var buf: [std.posix.PATH_MAX]u8 = undefined;
-    if (path.len >= buf.len) return null;
-    @memcpy(buf[0..path.len], path);
-    buf[path.len] = 0;
-    var st: std.os.linux.Statx = undefined;
-    const rc = std.os.linux.statx(std.os.linux.AT.FDCWD, @ptrCast(&buf), std.os.linux.AT.SYMLINK_NOFOLLOW, statx_mask, &st);
-    if (@as(isize, @bitCast(rc)) < 0 or !st.mask.INO) return null;
-    return .{ .dev_major = st.dev_major, .dev_minor = st.dev_minor, .ino = st.ino };
-}
-
 /// Whether `a` and `b` name the same file. Guest paths reach the registry in
 /// several spellings of one file (`\` for `/`, a relative or absolute root, a
-/// different case), so on Linux the comparison is by device and inode; hosts
-/// that cannot report those fall back to the normalized path text.
+/// different case), so when the host platform can report device and inode we
+/// compare those; otherwise we fall back to normalized path text.
 fn sameFile(a: []const u8, b: []const u8) bool {
-    if (comptime builtin.target.os.tag == .linux) {
-        if (fileIdLinux(a)) |ida| {
-            if (fileIdLinux(b)) |idb| return std.meta.eql(ida, idb);
-        }
+    if (@import("../platform.zig").fileId(a)) |ida| {
+        if (@import("../platform.zig").fileId(b)) |idb| return std.meta.eql(ida, idb);
     }
     return pathsEqualCi(a, b);
 }
@@ -931,9 +905,9 @@ test "registry: sameFile separates two real files sharing a basename" {
 
     // The inode path must be the one under test; a null id means the test
     // would pass on the fallback alone.
-    if (comptime builtin.target.os.tag == .linux) {
-        const ida = fileIdLinux(a) orelse return error.TestUnexpectedResult;
-        const idb = fileIdLinux(b) orelse return error.TestUnexpectedResult;
+    if (comptime @import("../platform.zig").is_native and builtin.target.os.tag != .windows) {
+        const ida = @import("../platform.zig").fileId(a) orelse return error.TestUnexpectedResult;
+        const idb = @import("../platform.zig").fileId(b) orelse return error.TestUnexpectedResult;
         try testing.expect(ida.ino != idb.ino);
     }
 

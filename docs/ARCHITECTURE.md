@@ -1,48 +1,26 @@
 # Zine Architecture
 
 Zine is a Zig emulator for 32-bit Windows Portable Executable (PE) files.
-It runs natively on x86/x86_64 Linux and in browsers via WebAssembly, resolves
-imports through built-in Win32 API stubs, and renders GUIs over WebSocket.
+It runs natively on Linux (x86/x86_64), macOS (aarch64/x86_64), and in browsers
+via WebAssembly, resolves imports through built-in Win32 API stubs, and renders
+GUIs over WebSocket (or optional FLTK 1.3 on Linux x86_64).
 
 ## High-Level Overview
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                       CLI / Entry                           │
-│         main.zig (native) │ wasm_main.zig (WASM/WebAssembly)│
-└──────────────┬──────────────────┴───────────┬───────────────┘
-               │                              │
-       ┌───────▼───────────────┐      ┌───────▼───────┐
-       │    Native Path        │      │   WASM Path   │
-       │                       │      │ x86 Software  │
-       │ Default: Direct x86   │      │ Interpreter   │
-       │ execution (mmap+jump) │      │ (always)      │
-       │                       │      │               │
-       │ --interpret: x86      │      │               │
-       │ Software Interpreter  │      │               │
-       └───────┬───────────────┘      └───────┬───────┘
-               │                              │
-       ┌───────▼──────────────────────────────▼───────┐
-       │              Shared Core                      │
-       │  ┌─────────┐  ┌──────────┐  ┌─────────────┐ │
-       │  │PE Parser │  │  Loader  │  │ Win32 Stubs │ │
-       │  │ pe.zig   │  │loader/*  │  │  win32/*    │ │
-       │  └─────────┘  └──────────┘  └─────────────┘ │
-       │  ┌─────────┐  ┌──────────┐  ┌─────────────┐ │
-       │  │  TEB/PEB │  │ Platform │  │ GUI/Renderer│ │
-       │  │win32/teb │  │platform/*│  │   gui/*     │ │
-       │  └─────────┘  └──────────┘  └─────────────┘ │
-       └──────────────────────────────────────────────┘
-```
+![Zine Architecture — Abstraction Layers](diagrams/architecture-layers.svg)
+
+![Guest Address Space and Win32 Thunk Dispatch](diagrams/memory-and-thunk-dispatch.svg)
 
 ## Build Targets
 
-The build system (`build.zig`) supports four target architectures:
+The build system (`build.zig`) supports six target combinations:
 
 | Target | Architecture | Description |
 |--------|-------------|-------------|
-| **x86** (default) | `i386-linux` | Native 32-bit execution. Sets image base to `0x70000000` so the low address space (`0x00400000+`) is free for guest PEs — the same approach Wine uses. Disables SSE/SSE2/AVX/AVX2 (Streaming SIMD Extensions / Advanced Vector Extensions) so the host stack keeps the legacy 4-byte alignment guests expect; do not enable SIMD as a host optimization on this target. |
+| **x86** (Linux default) | `i386-linux` | Native 32-bit execution. Sets image base to `0x70000000` so the low address space (`0x00400000+`) is free for guest PEs — the same approach Wine uses. Disables SSE/SSE2/AVX/AVX2 so the host stack keeps the legacy 4-byte alignment guests expect; do not enable SIMD as a host optimization on this target. |
 | **x86_64** | `x86_64-linux` | Native 64-bit host running 32-bit PEs in CPU compatibility mode (CS=0x23). API calls use `INT 0xFE` → SIGSEGV signal dispatch to call 64-bit Zig stubs. All guest memory is in the low 4GB via `MAP_32BIT`. |
+| **aarch64** (Apple Silicon default) | `aarch64-macos` | Native macOS ARM64 executable (`zine.aarch64`, links `/usr/lib/libSystem.B.dylib` only). Runs 32-bit PEs through the software x86 interpreter with `GuestMemory` translation (`runner.GuestImage`) and `INT 0xFE` comptime thunks; 16 KB host page alignment and W^X-safe RW mappings (`src/platform/macos.zig`). |
+| **x86_64-macos** (`-Darch=x86_64 -Dos=macos`) | `x86_64-macos` | Native macOS Intel executable (`zine.x86_64-macos`, links `/usr/lib/libSystem.B.dylib` only). Uses the same `GuestMemory` interpreter path as `aarch64-macos`. |
 | **wasm32** | `wasm32-wasi` | WASM (WebAssembly) output, running under a WASI (WebAssembly System Interface) runtime. All x86 code is run through the software interpreter. Initial memory is 256 MB, max 2 GB. |
 | **wasm64** | `wasm64-wasi` | Experimental 64-bit WASM output of the same WASI entry point (`wasm_main.zig`). Same interpreter path as wasm32; not covered by the test suites. |
 
@@ -232,22 +210,24 @@ Zine allocates a page-aligned TEB struct, populates the critical fields, and cre
 
 [`src/platform.zig`](../src/platform.zig) · [`src/platform/`](../src/platform/)
 
-A comptime-selected backend that abstracts OS-specific functionality:
+A comptime-selected backend (`src/platform.zig`) that abstracts OS-specific functionality and exposes comptime capability flags (`is_native`, `is_wasm`, `is_macos`, `is_x86`, `is_x86_64`, `wide_host`, `uses_guest_memory`, `host_pointers_fit_u32`, `case_insensitive_fs`):
 
-| API | Native (`native.zig`) | WASM (`wasm.zig`) |
-|-----|----------------------|-------------------|
-| `mmap`/`munmap` | Linux `mmap`/`munmap` syscalls | Zig allocator (page-aligned) |
-| `setupFS` | `arch_prctl(ARCH_SET_FS)` or `set_thread_area` | No-op (interpreter uses `cpu.fs_base`) |
-| `spawnThread` | `std.Thread.spawn` (detached fire-and-forget) | Always returns `false` (single-threaded) |
-| `yield`/`sleep`/`Mutex` | `std.Thread` primitives | No-ops / no-op mutex |
-| `readExceptionList` | Reads `FS:0` (SEH chain head) on x86 | Returns `0xFFFFFFFF` |
-| `guest_process_id` | Fixed `guest_process_id` (4) | Same fixed `guest_process_id` |
-| `getStackBounds` | Reads the `/proc/self/maps` `[stack]` mapping containing `frame_addr` (frame-derived fallback if `/proc` is absent) | Returns zeros (not available on WASM) |
-| `installSegfaultHandler` | `sigaction(SIGSEGV, SIGFPE, SIGILL)` (`SIGBUS` is not installed; the handler comment in `native.zig` names it, the registration does not) | No-op |
-| `mapNullPage` | `mmap` at address 0 | No-op |
-| `raiseStackLimit` | Raises `RLIMIT_STACK` to its hard limit | No-op |
-| `exitProcess` | `std.process.exit` | `std.process.exit` |
-| `timestamp` | `clock_gettime(CLOCK_REALTIME)` (epoch seconds) | Returns 0 |
+| API | Linux (`native.zig`) | macOS (`macos.zig`) | WASM (`wasm.zig`) |
+|-----|----------------------|---------------------|-------------------|
+| `mmap`/`munmap` | Linux `mmap`/`munmap` syscalls (`MAP_32BIT` on x64) | Darwin `mmap`/`munmap` (16 KB aligned, W^X-safe RW) | Zig allocator (page-aligned) |
+| `fileId` | `statx` device + inode | `fstatat` device + inode | Returns `null` (path fallback) |
+| `fsync` | Raw `linux.fsync` | `std.c.fsync` | No-op |
+| `setupFS` | `arch_prctl(ARCH_SET_FS)` or `set_thread_area` | No-op (interpreter uses `cpu.fs_base`) | No-op (interpreter uses `cpu.fs_base`) |
+| `spawnThread` | `std.Thread.spawn` (detached) | `std.Thread.spawn` (detached) | Always returns `false` |
+| `yield`/`sleep`/`Mutex` | `std.Thread` + `linux.nanosleep` | `std.Thread` + `std.c.nanosleep` | No-ops / no-op mutex |
+| `readExceptionList` | Reads `FS:0` on x86 | Returns `0xFFFFFFFF` | Returns `0xFFFFFFFF` |
+| `guest_process_id` | Fixed `4` | Fixed `4` | Fixed `4` |
+| `getStackBounds` | `/proc/self/maps` `[stack]` | Returns zeros (guest stack in `GuestMemory`) | Returns zeros |
+| `installSegfaultHandler` | `sigaction(SIGSEGV, SIGFPE, SIGILL)` | No-op | No-op |
+| `pipe`/`dup` | `pipe2(CLOEXEC)` / `fcntl(DUPFD_CLOEXEC)` | `std.c.pipe` + `FD_CLOEXEC` / `DUPFD_CLOEXEC` | Returns `error.SystemResources` |
+| `lseek` | `linux.lseek` / `llseek` | `std.c.lseek` | WASI `fd_seek` |
+| `exitProcess` | `exit_group` / `std.process.exit` | `std.process.exit` | `std.process.exit` |
+| `timestamp` | `clock_gettime(CLOCK_REALTIME)` | `std.c.clock_gettime(.REALTIME)` | Returns `0` |
 | `mprotect`/`mprotectExec` | Linux `mprotect` | No-op |
 | `pipe`/`dup` | `pipe2(CLOEXEC)` on Linux, plain `pipe()` elsewhere (`dup` is close-on-exec on Linux) | `error.SystemResources` |
 

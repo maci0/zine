@@ -161,3 +161,15 @@ pub fn lseek(fd: i32, offset: i64, whence: u32) i64 {
     if (rc != .SUCCESS) return -1;
     return @intCast(new_offset);
 }
+
+const FileId = @import("../platform.zig").FileId;
+const FsyncError = @import("../platform.zig").FsyncError;
+
+pub fn fileId(path: []const u8) ?FileId {
+    _ = path;
+    return null;
+}
+
+pub fn fsync(fd: i32) FsyncError!void {
+    _ = fd;
+}

@@ -67,6 +67,16 @@ pub fn readFromFile(file: std.Io.File, buf: []u8) error{ReadFailed}!usize {
             return rc;
         }
     }
+    if (comptime builtin.target.os.tag == .macos) {
+        while (true) {
+            const rc = std.c.read(file.handle, buf.ptr, buf.len);
+            if (rc < 0) {
+                if (std.posix.errno(-1) == .INTR) continue;
+                return error.ReadFailed;
+            }
+            return @intCast(rc);
+        }
+    }
     // Sequential read at the CURRENT file position. readPositionalAll(..., 0)
     // reads offset 0 on every call, so repeated fread/fgetc calls would keep
     // returning the same leading bytes (breaking P2's intermediate-file parse

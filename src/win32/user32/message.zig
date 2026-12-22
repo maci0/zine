@@ -2489,6 +2489,7 @@ test "EM_GETTEXTEX with cb 0 copies nothing" {
 }
 
 test "LVM_INSERTCOLUMN at same index twice converges on one column" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const hwnd: usize = 0x10001;
     defer releaseControlState(hwnd);
     setControlClass(hwnd, "SysListView32");
@@ -2510,6 +2511,7 @@ test "LVM_INSERTCOLUMN at same index twice converges on one column" {
 }
 
 test "retry: TCM_INSERTITEM at same index twice keeps one tab" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const hwnd: usize = 0x10002;
     defer releaseControlState(hwnd);
     setControlClass(hwnd, "SysTabControl32");
@@ -2534,6 +2536,7 @@ test "retry: TCM_INSERTITEM at same index twice keeps one tab" {
 }
 
 test "retry: LVM_INSERTITEMA at same index twice keeps one row" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const hwnd: usize = 0x10003;
     defer releaseControlState(hwnd);
     setControlClass(hwnd, "SysListView32");
@@ -2611,6 +2614,7 @@ test "LB_FINDSTRING and LB_SELECTSTRING match case- and form-insensitively" {
 }
 
 test "retry: HDM_INSERTITEMA at same index twice keeps one column" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
     const hwnd: usize = 0x10005;
     defer releaseControlState(hwnd);
     setControlClass(hwnd, "SysHeader32");

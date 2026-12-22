@@ -5,30 +5,40 @@
   </picture>
 </h1>
 
-Zine runs Win98/Win2K-era 32-bit Windows apps and games on Linux and in the
-browser without Windows or Wine. It includes a software x86 CPU, PE loader,
-Win32 stubs, native FLTK, and a web UI served by the native process.
+Zine runs Win98/Win2K-era 32-bit Windows apps and games on Linux, macOS, and in
+the browser without Windows or Wine. It includes a software x86 CPU, PE loader,
+Win32 stubs, native FLTK (Linux), and a web UI served by the native process.
 
-Supported hosts are x86/x86_64 Linux and wasm32/wasm64 WASI. The 32-bit x86
-build needs host IA32 emulation. The native backend uses Linux
-`mmap`/`MAP_32BIT`, `arch_prctl`, and `/proc/self/maps`
-(`src/platform/native.zig`). macOS, Windows, BSD, and Alpine/musl-native
-support are outside the project’s claims.
+Supported hosts are x86/x86_64 Linux, aarch64/x86_64 macOS, and wasm32/wasm64
+WASI. Linux x86 runs guests directly (requiring host IA32 emulation); Linux
+x86_64 uses 32-bit compatibility mode (`CS=0x23` + `MAP_32BIT`); macOS and WASI
+run guests through the software x86 interpreter with `GuestMemory` address
+translation (`src/platform/macos.zig`, `src/platform/wasm.zig`). Windows, BSD,
+and Alpine/musl-native hosts are outside the project’s claims.
 
-## Linux downloads
+## Downloads
 
-Get a statically linked build from [GitHub Releases](https://github.com/maci0/zine/releases/latest).
-Choose `linux-x86_64-static` for 64-bit Linux or `linux-x86-static` for the
-32-bit host build. Both run 32-bit Windows programs and include the web UI
-and embedded Win32 stubs. The optional FLTK backend requires a source build.
+Get standalone builds from [GitHub Releases](https://github.com/maci0/zine/releases/latest):
+
+- **Linux (static):** `linux-x86_64-static` (64-bit) or `linux-x86-static` (32-bit)
+- **macOS (standalone, links `/usr/lib/libSystem.B.dylib` only):** `macos-aarch64-static` (Apple Silicon) or `macos-x86_64-static` (Intel)
+
+All archives run 32-bit Windows programs and include the web UI and embedded
+Win32 stubs. The optional FLTK backend (Linux x86_64) requires a source build.
 
 Download the archive and `SHA256SUMS` into the same directory. For example,
-to verify and run the 64-bit build of 0.13.0 on Linux, use
+to verify and run the 64-bit Linux or Apple Silicon macOS build of 0.13.0:
 
 ```sh
+# Linux (x86_64)
 sha256sum --check --ignore-missing SHA256SUMS &&
   tar -xzf zine-0.13.0-linux-x86_64-static.tar.gz &&
   ./zine-0.13.0-linux-x86_64-static/bin/zine --version
+
+# macOS (Apple Silicon)
+shasum -a 256 --check --ignore-missing SHA256SUMS &&
+  tar -xzf zine-0.13.0-macos-aarch64-static.tar.gz &&
+  ./zine-0.13.0-macos-aarch64-static/bin/zine --version
 ```
 
 ## What works
@@ -65,9 +75,11 @@ For runtime options and diagnostics, see the [user guide](docs/USER_GUIDE.md#run
 Install the exact version of Zig named in [build.zig.zon](build.zig.zon), then run
 
 ```sh
-zig build
-zig build -Darch=x86_64
-zig build -Darch=wasm32
+zig build                           # host default (x86 on Linux, host arch on macOS)
+zig build -Darch=x86_64             # Linux x86_64
+zig build -Darch=aarch64            # macOS Apple Silicon (aarch64-macos)
+zig build -Darch=x86_64 -Dos=macos  # macOS Intel (x86_64-macos)
+zig build -Darch=wasm32             # WASI wasm32
 ```
 
 See [build requirements and options](docs/USER_GUIDE.md#build) for FLTK, Wasmer, and other targets.
@@ -84,6 +96,7 @@ See the [changelog](CHANGELOG.md) for release notes and upgrade guidance.
 ## Architecture
 
 - [Documentation index](docs/README.md)
+- [Win32 DLL API coverage](docs/API_COVERAGE.md)
 - [Implementation status](docs/STATUS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Threat model](docs/THREAT_MODEL.md)

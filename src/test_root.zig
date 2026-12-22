@@ -109,6 +109,7 @@ comptime {
     _ = @import("gui/desktop_icons.zig");
     _ = @import("jit/translate.zig");
     _ = @import("platform/native.zig");
+    _ = @import("platform/macos.zig");
     _ = @import("win32/gdi32/font5x7.zig");
     _ = @import("win32/msvcrt/process.zig");
     _ = @import("win32/msvcrt/state.zig");

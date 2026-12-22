@@ -18,16 +18,45 @@ const native_supported = (builtin.target.os.tag == .linux and
 
 const backend = blk: {
     if (builtin.target.cpu.arch.isWasm()) break :blk @import("platform/wasm.zig");
+    if (builtin.target.os.tag == .macos) break :blk @import("platform/macos.zig");
     if (!native_supported) {
-        @compileError("unsupported target for zine platform backend: " ++ @tagName(builtin.target.cpu.arch) ++ "-" ++ @tagName(builtin.target.os.tag) ++ "; supported hosts are x86/x86_64 Linux, WASI (wasm32/wasm64), and x86-windows (stub DLLs only)");
+        @compileError("unsupported target for zine platform backend: " ++ @tagName(builtin.target.cpu.arch) ++ "-" ++ @tagName(builtin.target.os.tag) ++ "; supported hosts are x86/x86_64 Linux, macOS, WASI (wasm32/wasm64), and x86-windows (stub DLLs only)");
     }
     break :blk @import("platform/native.zig");
 };
 
 pub const is_wasm = backend.is_wasm;
 pub const is_native = backend.is_native;
+pub const is_macos = builtin.target.os.tag == .macos;
 pub const is_x86 = backend.is_x86;
 pub const is_x86_64 = backend.is_x86_64;
+
+/// True when the target runs all guest x86 code through the software
+/// interpreter with a translated GuestMemory buffer (WASM and macOS).
+pub const uses_guest_memory = is_wasm or is_macos;
+
+/// True when host pointers fit in 32 bits (32-bit hosts and Linux x86_64 via
+/// MAP_32BIT). False on 64-bit guest-memory hosts (macOS, wasm64) where host
+/// addresses exceed 4 GB and guest pointers must go through GuestMemory.
+pub const host_pointers_fit_u32 = !uses_guest_memory or !wide_host;
+
+/// True when the host filesystem is case-insensitive by default (macOS APFS).
+pub const case_insensitive_fs = is_macos;
+
+/// Device and inode identity of a host file, used to detect aliases of the
+/// same mapped image regardless of path spelling.
+pub const FileId = struct {
+    dev_major: u32,
+    dev_minor: u32,
+    ino: u64,
+};
+
+pub const FsyncError = error{
+    BadFile,
+    InvalidArg,
+    DiskFull,
+    IoError,
+};
 
 /// True when the host pointer is wider than the guest's fixed 32-bit address
 /// space: x86_64 and wasm64. Guest pointers read out of guest memory (an argv
@@ -75,3 +104,5 @@ pub const raiseStackLimit = backend.raiseStackLimit;
 
 pub const pipe = backend.pipe;
 pub const dup = backend.dup;
+pub const fileId = backend.fileId;
+pub const fsync = backend.fsync;
