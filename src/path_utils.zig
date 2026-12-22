@@ -24,10 +24,14 @@ pub var current_directory: [1024]u8 = undefined;
 /// Length in bytes of the valid prefix of `current_directory` (0 = unset).
 pub var current_directory_len: usize = 0;
 
-/// Cached POSIX form of `current_directory` (without trailing slash) so
-/// `toHostPath` does not re-run `win32ToPosix` on every relative path lookup.
+/// Cached POSIX form of `current_directory` (without trailing slash) along
+/// with the Win32 snapshot it was derived from, so `toHostPath` does not
+/// re-run `win32ToPosix` on every relative path lookup and stays coherent when
+/// a caller mutates `current_directory` / `current_directory_len` directly.
 var current_directory_posix: [1024]u8 = undefined;
 var current_directory_posix_len: usize = 0;
+var current_directory_posix_src: [1024]u8 = undefined;
+var current_directory_posix_src_len: usize = 0;
 
 /// Guards the two fields above. Any guest thread can call SetCurrentDirectory
 /// or open a relative path, and `toHostPath` reads the buffer across a
@@ -54,19 +58,29 @@ pub fn setCurrentDirectory(path: []const u8) void {
     current_directory_len = copy_len;
     @memcpy(current_directory_posix[0..posix_len], posix_tmp[0..posix_len]);
     current_directory_posix_len = posix_len;
+    @memcpy(current_directory_posix_src[0..copy_len], path[0..copy_len]);
+    current_directory_posix_src_len = copy_len;
 }
 
 fn copyCurrentDirectoryPosix(out: *[1024]u8) usize {
     current_directory_mutex.lock();
     defer current_directory_mutex.unlock();
-    if (current_directory_posix_len > 0) {
+    if (current_directory_len == 0) return 0;
+    const cur = current_directory[0..current_directory_len];
+    if (current_directory_posix_src_len == cur.len and
+        std.mem.eql(u8, current_directory_posix_src[0..current_directory_posix_src_len], cur))
+    {
         @memcpy(out[0..current_directory_posix_len], current_directory_posix[0..current_directory_posix_len]);
         return current_directory_posix_len;
     }
-    if (current_directory_len == 0) return 0;
-    // Fallback if a test mutated `current_directory` / `current_directory_len` directly.
-    var len = win32ToPosix(current_directory[0..current_directory_len], out) catch return 0;
+    // Recompute and refresh cache if a caller mutated `current_directory` /
+    // `current_directory_len` directly (e.g. startup init or test restore).
+    var len = win32ToPosix(cur, out) catch return 0;
     while (len > 0 and out[len - 1] == '/') len -= 1;
+    @memcpy(current_directory_posix[0..len], out[0..len]);
+    current_directory_posix_len = len;
+    @memcpy(current_directory_posix_src[0..cur.len], cur);
+    current_directory_posix_src_len = cur.len;
     return len;
 }
 
@@ -1380,4 +1394,31 @@ test "toHostPath: deeper than the component stack is refused, not truncated" {
     pos += tail.len;
     const len = toHostPath(deep[0..pos], &buf);
     try std.testing.expectEqual(@as(usize, 0), len);
+}
+
+test "toHostPath: cached POSIX cwd stays coherent with direct current_directory mutations" {
+    const saved_dir = current_directory;
+    const saved_len = current_directory_len;
+    defer {
+        current_directory = saved_dir;
+        current_directory_len = saved_len;
+    }
+    var buf: [1024]u8 = undefined;
+
+    setCurrentDirectory("C:\\game");
+    const n1 = toHostPath("foo.txt", &buf);
+    try testing.expectEqualStrings("drive_c/game/foo.txt", buf[0..n1]);
+
+    // Clearing current_directory_len directly must not serve stale cached cwd.
+    current_directory_len = 0;
+    const n2 = toHostPath("foo.txt", &buf);
+    try testing.expectEqualStrings("foo.txt", buf[0..n2]);
+
+    // Mutating current_directory directly must refresh the cached POSIX path.
+    const other = "C:\\other";
+    @memcpy(current_directory[0..other.len], other);
+    current_directory[other.len] = 0;
+    current_directory_len = other.len;
+    const n3 = toHostPath("foo.txt", &buf);
+    try testing.expectEqualStrings("drive_c/other/foo.txt", buf[0..n3]);
 }
