@@ -1492,9 +1492,6 @@ reproducible() {
     # any comparison, as it did when the install was added without
     # updating this copy list.
     cp -a src build.zig build.zig.zon LICENSE "$scratch/tree/" || status=1
-    # build.zig embeds tests/requirements.txt to check the SBOM pins, so the
-    # copied tree needs it or the second build fails before comparing bytes.
-    mkdir -p "$scratch/tree/tests" && cp -a tests/requirements.txt "$scratch/tree/tests/" || status=1
     # Unreadable/missing key input means no reuse, said out loud: without
     # zig-pkg the copied tree fetches the pinned TOML over the network, so
     # name that fetch (and its time) instead of silently changing the second
