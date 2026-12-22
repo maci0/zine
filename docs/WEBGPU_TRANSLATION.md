@@ -7,11 +7,10 @@
 > in [`ARCHITECTURE.md`](ARCHITECTURE.md) §GUI/Renderer. The tiers below are a
 > forward-looking design, not shipped behavior.
 
-This document describes how Zine's rendering stubs can be reimplemented on top of
-WebGPU when running in the browser via the WASM target. The stub modules that
-exist today are `ddraw`, `d3d7`, `d3d8`, and `gdi32`; the tiers for `d3d9`,
-`d3d10`, `d3d10_1`, `d3d11`, `d3d12`, and `vulkan-1` need those stub modules
-written first, and their checklists say so.
+The proposal targets browser-hosted WASM and covers existing `ddraw`, `d3d7`,
+`d3d8`, and `gdi32` stubs. The `d3d9`, `d3d10`, `d3d10_1`, `d3d11`,
+`d3d12`, and `vulkan-1` tiers first require their stub modules, as their
+checklists record.
 
 The Direct3D versions covered span a wide range of Windows gaming eras:
 

@@ -509,7 +509,7 @@ fn addNativeExe(
     // checkout directory and per host. Debug builds keep them.
     exe.root_module.strip = optimize != .debug;
 
-    // Move the host binary to a high address so that the low address
+    // Move the host binary to a high address so the low address
     // space (0x00400000+) is free for guest Win32 PEs.
     // On x86: 0x70000000 (same approach Wine uses)
     // On x86_64: 0x70000000 (same as x86, within the low 4GB for MAP_32BIT compat)

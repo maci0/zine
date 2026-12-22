@@ -310,7 +310,7 @@ pub fn callStub(addr: usize, conv: Convention, param_bytes: u32, stack: [16]u32,
 /// Generic handler for native thunks on WASM.
 /// Called when INT 0xFE fires for a thunk registered via registerNativeThunk.
 fn dispatchNativeThunk(cpu: *Cpu) void {
-    // The thunk_id was already consumed by dispatch(). We need to find
+    // The thunk_id was already consumed by dispatch(). Find
     // which thunk we are — read it back from the code stream.
     // dispatch() advanced EIP past the 4-byte thunk_id, so it's at EIP-4.
     const thunk_id = cpu.memory.read32(cpu.eip -% 4);

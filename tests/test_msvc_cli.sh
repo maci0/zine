@@ -218,12 +218,12 @@ if [ "$NEEDS_WEBSOCKET" = "true" ]; then
     if ! command -v python3 >/dev/null 2>&1; then
         echo "FATAL: python3 not found in PATH (required by the WebSocket tests)" >&2
         echo "install websocket-client from tests/requirements.txt:" >&2
-        echo "  python3 -m pip install --require-hashes -r tests/requirements.txt" >&2
+        echo "  uv pip sync --require-hashes tests/requirements.txt" >&2
         exit 1
     fi
     if ! python3 -c 'import websocket' >/dev/null 2>&1; then
         echo "FATAL: python3 websocket-client not installed (required by the WebSocket tests)" >&2
-        echo "install it with: python3 -m pip install --require-hashes -r tests/requirements.txt" >&2
+        echo "install it with: uv pip sync --require-hashes tests/requirements.txt" >&2
         exit 1
     fi
     # The version is pinned exactly in tests/requirements.txt like PyYAML
@@ -240,7 +240,7 @@ if [ "$NEEDS_WEBSOCKET" = "true" ]; then
     fi
     if [[ "$have_websocket" != "$pinned_websocket" ]]; then
         echo "FATAL: websocket-client $have_websocket is installed, tests/requirements.txt pins exactly $pinned_websocket" >&2
-        echo "install it with: python3 -m pip install --require-hashes -r tests/requirements.txt" >&2
+        echo "install it with: uv pip sync --require-hashes tests/requirements.txt" >&2
         exit 1
     fi
 fi

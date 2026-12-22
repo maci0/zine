@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The suites CI cannot run: they need the proprietary MSVC 6.0 fixtures under
-# tools/MSVC600 (see docs/USER_GUIDE.md, Testing). Runs the MSVC integration suite in
-# the native, native64 and interpreter modes, then the FLTK smoke test on a
-# private Xvfb display. Stops at the first failing suite.
+# CI lacks the proprietary MSVC 6.0 fixtures in tools/MSVC600
+# (docs/USER_GUIDE.md, Testing). Run MSVC integration in native, native64,
+# and interpreter modes, then FLTK smoke tests on private Xvfb. Stop at
+# the first failing suite.
 #
 # Usage:
 #   bash tests/fixture_check.sh

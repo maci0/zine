@@ -195,7 +195,7 @@ let currentRenderHeight = 1;
 let frameImage = null;
 // The host pushes a frame per emulated frame, faster than the display paints,
 // so only the newest is blitted, once per animation frame. The view aliases
-// the socket buffer, which the next message reuses, so that frame is copied
+// the socket buffer, which the next message reuses, so the frame is copied
 // out of it and one already waiting is overwritten in place.
 let framePending = null;
 let framePaintQueued = false;

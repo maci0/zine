@@ -4,8 +4,8 @@ Status: reference for the `src/win32/ddraw.zig` and `src/win32/d3d7/` vtable lay
 
 ## IDirectDraw7
 
-`src/win32/ddraw.zig` declares one struct, `IDirectDrawVtbl`, that carries both the
-`IDirectDraw` and `IDirectDraw7` layouts (30 entries).
+`src/win32/ddraw.zig` shares the 30-entry `IDirectDrawVtbl` between
+`IDirectDraw` and `IDirectDraw7`.
 
 | Slot | Offset | Method |
 |------|--------|--------|

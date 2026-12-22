@@ -1,52 +1,45 @@
 # Releases and upgrades
 
-The `v1` tag (2026-03-22) names the **Win32 Compatibility Milestone**, not
-SemVer 1.0.0. Package version **0.2.0** is the first SemVer release after that
-milestone. `v1` stays a historical name; do not treat it as 1.0.0. Neither
-`v0.2.0` nor `v0.8.0` was tagged (check with `git tag -l`), so identify a
-version without a tag by its changelog heading below and its release commit;
-the current package version is in `build.zig.zon`. There is no
-documented deprecation, support-window, or security-backport policy. Pin a
-commit when reproducing a build.
+The historical `v1` tag (2026-03-22) marks the **Win32 Compatibility
+Milestone**. SemVer releases began at **0.2.0** after that milestone. Treat
+`v1` only as the milestone. `v0.2.0` and `v0.8.0` have no tags (verify with
+`git tag -l`). Identify untagged releases by their headings and commits.
+`build.zig.zon` records the current package version. Pin a commit to reproduce
+a build. The project documents no deprecation, support-window, or
+security-backport policy.
 
-Changes after the latest release are listed under **Unreleased** below. The
-package version, `--version`, and `build.zig.zon` stay at the last released
-number until a release moves all three together; a release is then finished
-with a `v<version>` tag on that commit, except where the tag was missed as
-above. A released version is never edited retroactively. `0.x` has no
-compatibility promise between versions, so a breaking change takes the next
-minor.
+Changes accumulate under **Unreleased**. The package version, `--version`,
+and `build.zig.zon` stay at the latest released number until all three advance
+together. Tag the release commit `v<version>` (see historical omissions above).
+Never edit a released version retroactively. `0.x` versions carry no
+compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
 
 #### Performance
 
-- ASCII filenames now use the same lowercase keys without Unicode
-  normalization work. This speeds up Linux DLL searches and other
-  case-insensitive name lookups. See the
-  [filename folding measurements](docs/performance/ascii-folding.md).
-
-- Linux DLL lookup skips a repeated directory scan when the case-insensitive
-  fallback finds the original path. The improvement reduces startup I/O and
-  CPU work. See the [loader startup measurements](docs/performance/loader-startup.md).
+- ASCII filenames keep the same lowercase keys without Unicode normalization, speeding Linux DLL searches
+  and other case-insensitive lookups. [Measurements](docs/performance/ascii-folding.md)
+- Linux DLL searches skip a second scan when case-insensitive fallback finds
+  the original directory, reducing startup I/O and CPU work.
+  [Measurements](docs/performance/loader-startup.md)
 
 #### Added
 
-- GitHub Releases now include static Linux builds for x86 and x86_64 with
-  SHA-256 checksums. Both builds are also available for v0.13.0.
+- GitHub Releases include static Linux x86 and x86_64 builds with SHA-256
+  checksums, including for v0.13.0.
 
 #### Fixed
 
-- `GetProcAddress` could panic while MSVC 6 `CL.EXE` started a compile.
-  Built-in DLL handles now keep pointing to the same export tables as more
-  DLLs are registered.
-- MSVCRT now aligns the wide command line on x86_64 and WASM. On x86_64,
-  logging and Win32 stubs also read the Linux thread ID without accessing
-  host thread-local storage while FS points to the guest thread.
-- MSVCRT `_atoldbl` now writes the 10-byte floating-point value that MSVC 6
-  expects. This fixes spurious C2177 errors on literals such as `1.0e30f`.
-- MSVC 6 `LINK.EXE` can now copy overlapping strings with `strncpy` without
-  triggering a host panic during a compile-and-link run.
+- Built-in DLL handles retain stable export tables as DLLs register, fixing a
+  `GetProcAddress` panic at MSVC 6 `CL.EXE` compile startup.
+- MSVCRT aligns the wide command line on x86_64 and WASM. On x86_64, logging
+  and Win32 stubs read the Linux thread ID without accessing host TLS while
+  FS points to the guest thread.
+- MSVCRT `_atoldbl` writes the 10-byte float MSVC 6 expects, fixing spurious
+  C2177 errors on literals such as `1.0e30f`.
+- MSVC 6 `LINK.EXE` can use `strncpy` on overlapping strings without a host
+  panic during compile and link.
 
 ### 0.13.0 (2026-12-12)
 

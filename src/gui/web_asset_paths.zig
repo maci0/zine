@@ -1,35 +1,23 @@
-//! The web UI assets the build embeds, and what the server does with each.
+//! Shared manifest for build-time asset digests and compression and server
+//! routing. Every embedded or document-referenced asset has a route.
 //!
-//! One list, read by the build (which digests and compresses the bytes) and by
-//! the server (which routes a digested URL back to them), so an asset cannot
-//! be embedded without being served, or named by the document without a route
-//! to it.
+//! List dependencies first: the build rewrites references using earlier
+//! assets' digests. The document comes last because it references the script.
 //!
-//! The order is the order the bytes are produced in, and it is a dependency
-//! order: the script and the document name the assets above them by digest, so
-//! each asset's bytes are rewritten with the digests of the ones already
-//! listed. The document is last because it names the script.
+//! `precompress` enables gzip for the document, styles, scripts, and favicon,
+//! which every visit transfers before paint or script execution or fetches by
+//! URL. Favicon sizes are 961 B raw, 457 B gzip from source, and ~270 B gzip
+//! embedded after stripping. The already-compressed `assets/og.png` relies
+//! on palette encoding for savings.
 //!
-//! `precompress` marks the assets worth a gzip variant. The document,
-//! stylesheet, scripts and favicon qualify: they are the bytes every visit
-//! transfers before it can paint or run, or that the browser requests by
-//! URL on every visit (raw favicon 961 B, source gzip 457 B, embedded
-//! stripped ~270 B gzip). The already-compressed social card (`assets/og.png`) does
-//! not: gzipping a PNG buys nothing, and its palette encoding is the size
-//! win. The icons under `assets/` that paint draws
-//! are not listed: each is a few hundred bytes and is inlined as a `data:`
-//! URI in the document or script that draws it, so a first paint needs no
-//! icon request and a later one needs none either. Inlining costs about
-//! 2.5 KiB more compressed on the critical path and removes a request per
-//! icon. The favicon is the exception: the browser fetches it by URL and
-//! link-preview crawlers need a fetchable image, so it is listed here and
-//! served from the build like the document it names, under a digested URL
-//! the document carries, so a repeat visit never revalidates a byte that
-//! cannot change under that name. The plain `/assets/favicon.svg` name
-//! keeps working for crawlers that do not read the document, revalidating
-//! as before. The social card (`assets/og.png`, 1200x630) rides the same
-//! digested route: the document names it in `og:image`, and crawlers that
-//! resolve it get the card at preview size instead of the 16px favicon.
+//! Paint icons are a few hundred bytes each and inline as `data:` URIs in
+//! the document or script. This adds ~2.5 KiB compressed on the critical
+//! path and removes one request per icon on both first and later paints.
+//! The URL-fetched favicon is listed and served under its document-supplied
+//! digest, so repeat visits skip revalidation. Crawlers that skip the
+//! document can still fetch `/assets/favicon.svg` with revalidation.
+//! The 1200x630 social card uses the same digested route via `og:image`,
+//! giving link-preview crawlers the full card instead of the 16px favicon.
 
 pub const Asset = struct {
     /// Path under `src/gui`, and the name the build's options module carries

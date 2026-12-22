@@ -23,9 +23,8 @@ pub const Backend = enum {
     none,
 };
 
-/// The currently active rendering backend. No backend until an entry point
-/// selects one: entry points that never call `init` (WASM, tests) must not
-/// inherit a web server by default.
+/// Active backend, defaulting to none until an entry point selects one.
+/// Entry points that skip `init` (WASM, tests) must not inherit a web server.
 pub var active_backend: Backend = .none;
 
 /// Escapes a string for safe embedding in a JSON string value.
@@ -129,7 +128,7 @@ pub var mouse_dz: i32 = 0;
 pub var dynamic_menu_json: ?[]const u8 = null;
 /// Cached JSON representation of the current icon.
 pub var icon_json: ?[]const u8 = null;
-/// Cached JSON representation of the currently active dialog.
+/// Cached JSON representation of the active dialog.
 pub var active_dialog: ?[]const u8 = null;
 /// Cached modeless find dialog, replayed like a modal one so a reconnecting
 /// client gets its find window back. Kept apart from active_dialog: closing
@@ -1473,7 +1472,7 @@ pub fn closeFindDialog() void {
     }
 }
 
-/// Closes the currently active dialog.
+/// Closes the active dialog.
 pub fn closeDialog() void {
     // Drop the cached dialog under the lock, then send outside it.
     // cache_mutex guards the cached_*_json fields and is a plain spinlock;

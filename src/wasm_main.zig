@@ -458,7 +458,7 @@ pub fn main(init: std.process.Init) !void {
         if (environment.resolveExport("MSVCRT.dll", "__pioinfo")) |pioinfo_exp| {
             if (environment.resolveExport("MSVCRT.dll", "_nhandle")) |_| {
                 // ioinfo_table0 was also relocated as part of __pioinfo data.
-                // We need to allocate ioinfo_table0 separately in guest memory
+                // Allocate ioinfo_table0 separately in guest memory
                 // and patch __pioinfo[0] to point to it.
                 const ioinfo_size: u32 = @intCast(io_mod.ioinfo_table0.len);
                 const ioinfo_guest_va = thunk_guest_mem.guestAlloc(ioinfo_size);
@@ -484,7 +484,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    // Set guest_memory BEFORE resolveAllImports so that copyModuleToGuest
+    // Set guest_memory BEFORE resolveAllImports so copyModuleToGuest
     // (which copies PE DLL dependencies into the interpreter's address space)
     // can allocate from the guest heap.
     x86_memory.guest_memory = &thunk_guest_mem;

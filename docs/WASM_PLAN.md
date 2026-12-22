@@ -12,9 +12,9 @@ Run unmodified 32-bit Windows PE executables entirely in the browser by combinin
 - An x86 software interpreter compiled to WASM via Zig's wasm32-wasi target
 - An x86-to-WASM JIT compiler for hot code paths
 
-This approach outperforms v86, qemu-wasm, and Boxedwine for our use case because
-we skip both hardware emulation and kernel emulation — we stub at the Win32 API
-level, which is what CheerpX does with Linux syscalls but one layer higher.
+For this use case, Win32 API stubs skip hardware and kernel emulation,
+outperforming v86, qemu-wasm, and Boxedwine. CheerpX applies the same approach
+one layer lower at Linux syscalls.
 
 ---
 

@@ -8,9 +8,8 @@
 
 ## Goal
 
-Create a native GUI alternative to the WebSocket-based web UI by:
-1. Abstracting `renderer.zig` into a proper backend interface
-2. Building an FLTK backend that maps all Win32 GUI elements into native FLTK widgets
+Provide a native alternative to the WebSocket UI. Use `renderer.zig` as
+the backend interface and map all Win32 GUI elements to native FLTK widgets.
 
 This gives Zine a **zero-dependency native GUI** — no browser needed, lower latency, and direct framebuffer blitting via FLTK's `Fl_Image`.
 

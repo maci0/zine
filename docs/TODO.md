@@ -1,7 +1,6 @@
 # Zine — TODO / Remaining Work
 
-Open items, prioritized. Current state and what is already implemented:
-see [`STATUS.md`](STATUS.md).
+Open items in priority order. See [`STATUS.md`](STATUS.md) for implementation status.
 
 Verified baseline (2026-08-08): native **158/0**, native64 **158/0**,
 wasmtime **128/0**, FLTK smoke **20/0** — all suites green. Not re-measured

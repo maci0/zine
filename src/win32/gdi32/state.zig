@@ -18,7 +18,7 @@ pub fn nextHandle() usize {
     return next_gdi_handle.fetchAdd(1, .monotonic);
 }
 
-/// Tracks pixel buffers returned by CreateDIBSection so that BitBlt can
+/// Tracks pixel buffers returned by CreateDIBSection so BitBlt can
 /// look up the source bitmap's pixel data.
 pub const DibInfo = struct {
     /// GDI bitmap handle.

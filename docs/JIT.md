@@ -2,13 +2,13 @@
 
 Status: partially implemented design and roadmap. Execution, block-cache, and local-layout status checked 2026-09-27; unchecked items remain planned.
 
-Zine includes an experimental Just-In-Time (JIT) compiler designed to translate 32-bit x86 instructions into WebAssembly (WASM) bytecode at runtime.
-
-The JIT compiler lives in `src/jit` and shares the interpreter's x86 decoder (`src/x86/decoder.zig`) rather than decoding a second time. It does not change the main interpreter loop.
+The experimental JIT translates 32-bit x86 instructions into WebAssembly at
+runtime. `src/jit` reuses the interpreter decoder (`src/x86/decoder.zig`) and
+leaves the main interpreter loop unchanged.
 
 ## Architecture and Components
 
-The JIT pipeline consists of five main components:
+The pipeline has five components.
 
 ### 1. WebAssembly Definitions (`wasm.zig`)
 Contains constants and enums defining the binary structure of WASM.

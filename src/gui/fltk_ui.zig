@@ -751,7 +751,7 @@ pub fn pushFrame() void {
 
 /// Sets the window title.
 pub fn setTitle(title: []const u8) void {
-    // We need to copy the title since the caller's buffer may be reused
+    // Copy the title since the caller's buffer may be reused
     const owned = g_allocator.dupe(u8, title) catch |e| {
         log.err("fltk: setTitle copy failed: {}", .{e});
         return;
@@ -1043,7 +1043,7 @@ pub fn openPageSetupDialog(left: i32, top: i32, right: i32, bottom: i32, paper_w
     enqueue(.{ .open_page_setup_dialog = .{ .left = left, .top = top, .right = right, .bottom = bottom, .paper_w = paper_w, .paper_h = paper_h, .orientation = orientation, .units = owned_units } });
 }
 
-/// Closes the currently active modal dialog.
+/// Closes the active modal dialog.
 pub fn closeDialog() void {
     enqueue(.close_dialog);
 }

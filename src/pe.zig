@@ -124,7 +124,7 @@ pub const IMAGE_OPTIONAL_HEADER32 = extern struct {
     ImageBase: u32,
     /// The alignment (in bytes) of sections when they are loaded into memory.
     SectionAlignment: u32,
-    /// The alignment factor (in bytes) that is used to align the raw data of sections in the image file.
+    /// Byte alignment of raw section data in the image file.
     FileAlignment: u32,
     /// The major version number of the required operating system.
     MajorOperatingSystemVersion: u16,

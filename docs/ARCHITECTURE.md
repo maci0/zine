@@ -1,6 +1,8 @@
 # Zine Architecture
 
-Zine is a Win32 PE (Portable Executable) emulator written in Zig that runs 32-bit Windows executables on Linux, both natively (x86/x86_64) and in the browser via WebAssembly. It loads PE files, resolves imports against a library of built-in Win32 API (Application Programming Interface) stubs, and renders GUI (Graphical User Interface) applications through a WebSocket-based frontend.
+Zine is a Zig emulator for 32-bit Windows Portable Executable (PE) files.
+It runs natively on x86/x86_64 Linux and in browsers via WebAssembly, resolves
+imports through built-in Win32 API stubs, and renders GUIs over WebSocket.
 
 ## High-Level Overview
 

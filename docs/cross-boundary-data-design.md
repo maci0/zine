@@ -11,7 +11,7 @@
 
 ## Problem Statement
 
-The Win32 PE loader runs PE executables across five execution contexts: **native x86**, **interpret**, **WASM**, **JIT**, and **real Windows DLL** (where our stubs compile into actual .dll files that Windows loads natively). Each context has a different relationship between the x86 guest code's address space and the host's.
+Guest-to-host address-space relationships differ across five contexts: **native x86**, **interpret**, **WASM**, **JIT**, and **real Windows DLL**, where Windows loads the compiled stub DLLs directly.
 
 Currently, DLL stub functions contain ad-hoc workarounds (`trace.addr()`, `trace.c_span()`, `shared.guest_memory` checks, comptime platform guards). This leads to known bugs, inconsistent behavior across modes, and makes adding new stubs error-prone. (This design document predates the current stub set; the bug count and line references below are historical unless a status line says otherwise.)
 

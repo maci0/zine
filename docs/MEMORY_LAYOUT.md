@@ -1,14 +1,13 @@
 # Zine Memory Layout (WASM)
 
-> **Status: current.** The region sizes below were checked against the constants
-> in `src/wasm_main.zig` on 2026-09-27. This file is the canonical description of
-> the WASM combined buffer; other documents link here rather than restating it.
-
-This document describes how guest x86 memory is laid out within the WebAssembly linear memory when running in WASM mode.
+> **Current.** This is the canonical WASM combined-buffer layout. Region
+> sizes were checked against `src/wasm_main.zig` on 2026-09-27. Other
+> documents link here for those details.
 
 ## Overview
 
-In WASM mode, Zine allocates a single large buffer (combined buffer) to represent the entire 32-bit address space (or a significant portion of it) that the x86 guest expects. This buffer is then mapped into a `GuestMemory` structure which handles address translation.
+A single buffer in WebAssembly linear memory represents all or much of the
+guest's 32-bit address space. `GuestMemory` translates guest addresses within it.
 
 ## Memory Regions
 

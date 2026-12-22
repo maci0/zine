@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # tests/fltk_smoke.sh — FLTK backend verification under Xvfb.
 #
-# Compiles and runs the self-exiting GUI apps from test_msvc_cli.sh under the
-# x86_64 FLTK build (zine.x86_64 --fltk), checking each app's -check/-done
-# output. The WS-driven apps (CC/CF/PD/FT/PS) are excluded: their host
-# dialogs are modal and can't be driven by the WebSocket client.
+# Compile and run the self-exiting GUI apps from test_msvc_cli.sh with
+# zine.x86_64 --fltk. Check -check/-done output. Skip WS-driven apps
+# (CC/CF/PD/FT/PS) because the WebSocket client cannot drive modal host dialogs.
 #
 # Usage:
 #   ./fltk_smoke.sh            # build + run all apps under DISPLAY=:1

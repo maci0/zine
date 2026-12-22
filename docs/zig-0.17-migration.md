@@ -1,6 +1,6 @@
 # Zig 0.17 migration audit
 
-Reviewed the [complete official Zig 0.17 release notes](https://ziglang.org/download/0.17.0/release-notes.html), including language, standard library, build/package management, compiler/linker, and toolchain sections. This port originally targeted exactly 0.17.0, then moved to 0.17.1 (see the 0.17.1 section below; `.minimum_zig_version` in `build.zig.zon` is 0.17.1); it preserves the guest's 32-bit ABI and the existing native image base and x86 CPU feature exclusions.
+The audit covers the [official Zig 0.17 release notes](https://ziglang.org/download/0.17.0/release-notes.html) in full, including language, standard library, build/package management, compiler/linker, and toolchain changes. The port first pinned 0.17.0, then 0.17.1 (see the 0.17.1 section and `.minimum_zig_version` in `build.zig.zon`). It preserves the guest's 32-bit ABI, native image base, and x86 CPU feature exclusions.
 
 | Release-note area | Repository impact and migration |
 | --- | --- |

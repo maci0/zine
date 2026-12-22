@@ -110,3 +110,6 @@ cli-review.md
 code-review.md
 doc-review.md
 docs/doc-review-report.md
+
+# Local Python environment
+.venv/

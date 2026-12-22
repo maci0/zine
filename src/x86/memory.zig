@@ -102,11 +102,9 @@ pub const GuestMemory = struct {
     /// only grows.
     heap_free_lists: [14]u32 = @splat(0),
 
-    /// Translate a virtual address to a buffer index, or null when the
-    /// address is below the mapping. The subtraction must not wrap: a PE
-    /// whose ImageBase sits near the top of the 32-bit space would otherwise
-    /// alias low guest addresses (every null-pointer dereference) onto the
-    /// front of the image.
+    /// Translate a virtual address to a buffer index. Return null below the
+    /// mapping to prevent subtraction wrap from aliasing low addresses,
+    /// including null dereferences, onto an image with a high ImageBase.
     inline fn translate(self: *const GuestMemory, addr: u32) ?usize {
         if (addr < self.base_addr) return null;
         return addr - self.base_addr;

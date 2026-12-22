@@ -69,7 +69,7 @@ fn findResourceImpl(hModule: usize, lpName: usize, lpType: usize) usize {
     return 0;
 }
 
-/// Retrieves a handle that can be used to obtain a pointer to the first byte of the specified resource in memory.
+/// Returns a handle for obtaining a pointer to the specified resource's first byte in memory.
 /// Implementation status: Partially implemented (returns the resource info handle directly)
 pub fn LoadResource(hModule: usize, hResInfo: usize) callconv(w32cc.WINAPI) usize {
     _ = hModule;

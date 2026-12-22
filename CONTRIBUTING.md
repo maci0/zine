@@ -2,27 +2,29 @@
 
 ## Setup
 
-Zig 0.17.1 and a POSIX shell environment. The pinned toolchain lives in
-`build.zig.zon` (`.minimum_zig_version`); `tests/check.sh` compares it against
-the installed `zig version` for equality and tells you what to install when
-they differ, because a patch release is free to change codegen and the shipped
-artifacts are the ones the pinned compiler produces. Bumping that field is
-what moves the project to a newer Zig.
-Zig fetches the one TOML dependency on the first build, so that first build
-needs network access and later ones do not.
+Use Zig 0.17.1 and a POSIX shell. `tests/check.sh` requires `zig version` to match
+`.minimum_zig_version` in `build.zig.zon` exactly and reports the required
+version on mismatch. Bump that pin to upgrade: patch releases can change shipped codegen.
+Only the first build needs network access to fetch the TOML dependency.
 
-No services and no Windows fixtures are needed for the unit suite or the
-pre-pull-request gate, but the gate does need one system package: the FLTK 1.3
-development headers, `libfltk1.3-dev` on Debian/Ubuntu, because its `check_cxx`
-step compiles `src/gui/fltk_bridge.cpp`. The headers are enough: that step
-links nothing, so no FLTK library and no X11 runtime is needed, and the FLTK
-GUI build itself is still optional. The gate names the package and stops if the
-headers are absent. The `check_scripts` step likewise needs the pinned
-PyYAML from `tests/requirements.txt` importable by the pinned Python —
-install both test dependencies once with
-`python3 -m pip install --require-hashes -r tests/requirements.txt`, so the
-sha256 pins in that manifest are enforced as CI enforces them — and the gate refuses any
-other PyYAML version by name. The `check_web` step parses the tracked JavaScript with
+Unit tests and the gate need no services or Windows fixtures. Install FLTK
+1.3 headers (`libfltk1.3-dev` on Debian/Ubuntu) for `check_cxx`, which compiles
+`src/gui/fltk_bridge.cpp` without linking. The gate stops if headers are
+absent. FLTK libraries and X11 are unnecessary for that check, and the FLTK
+GUI build is optional. Set up pinned Python and the hash-verified
+`tests/requirements.txt` dependencies with uv. `check_scripts` refuses any
+other PyYAML version.
+
+```sh
+uv venv --python "$(cat .python-version)" .venv
+. .venv/bin/activate
+uv pip sync --require-hashes tests/requirements.txt
+uvx --from ty==1.3.0 ty check --python .venv/bin/python tests/performance
+```
+
+Keep the environment active when running the gate or the optional MSVC suite.
+The gate checks tracked Python files with ty and compiles the inline Python
+snippets with the pinned interpreter. The `check_web` step parses the tracked JavaScript with
 `node --check`, so the gate also needs the Node.js version `.nvmrc` pins
 (exactly, like Zig) on the path. The gate
 enumerates sources with `git ls-files`, so it needs a real work tree; a source archive has none and the
@@ -74,19 +76,19 @@ compile or overwrite the shipped-mode binary scripts launch; pass
 `-Doptimize=` to run the shipped-mode bytes. The startup line prints
 the mode either way.
 
-`tests/check.sh` is the single pre-pull-request gate. It runs the same checks,
-in the same order, as the `static-analysis` job in `.github/workflows/ci.yml`:
-the `check_ci` match between the two step lists, `zig fmt --check`,
-shellcheck over every tracked script, a warning-free
-`zig cc` compile of every tracked C source, a warning-free compile of the C++
-FLTK bridge, a parse of every tracked JavaScript file and every inline script in tracked HTML, a warning-free compile of the inline Python websocket clients and a parse of the workflow YAML, menu JSON and GUI SVGs, all four architecture
-builds, the linked-artifact hardening check,
-the external-stub DLL and
-`-Dexternal-stubs` builds, the byte-identical rebuild, the test-bearing-file
-and SBOM checks, the unit tests and the shipped-optimization test run, both
-native `test-cli` runs, the benchmark self-check, and the fuzz budget. If you add a check,
-add it in both places or local runs stop predicting CI; `check_ci` fails
-locally and in CI when one file has a step the other does not.
+Run `tests/check.sh` before opening a pull request. It matches the order of
+the `static-analysis` job in `.github/workflows/ci.yml`. Add every new check
+to both files. `check_ci` rejects mismatches locally and in CI.
+
+The gate runs `zig fmt --check` and ShellCheck on every tracked script and
+compiles every tracked C source with `zig cc` and the FLTK C++ bridge without
+warnings. It parses all tracked JavaScript and inline HTML scripts, checks
+tracked Python with ty, compiles inline Python WebSocket clients without
+warnings, and parses workflow YAML, menu JSON, and GUI SVGs. It also checks
+all four target builds, linked-artifact hardening, external-stub DLLs and the
+`-Dexternal-stubs` build, byte-identical rebuilds, test-file discovery, SBOMs,
+unit and shipped-mode tests, both native `test-cli` runs, benchmark
+self-checks, and fuzzing.
 
 Each check is a named step, and `bash tests/check.sh <step> [step...]` runs
 only those, still in gate order: `check_ci`, `fmt`, `check_shell`, `check_c`, `check_cxx`,

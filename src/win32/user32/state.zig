@@ -73,7 +73,7 @@ pub var needs_paint: std.atomic.Value(bool) = std.atomic.Value(bool).init(false)
 pub var wndclass_bg_brush: std.atomic.Value(u32) = std.atomic.Value(u32).init(0); // hbrBackground from RegisterClass
 pub var bg_needs_erase: std.atomic.Value(bool) = std.atomic.Value(bool).init(true); // Set true on first paint / InvalidateRect
 
-/// The window that currently has keyboard focus (SetFocus/GetFocus).
+/// The window with keyboard focus (SetFocus/GetFocus).
 /// Defaults to the main window; IsDialogMessage moves it between the
 /// dialog's child controls on Tab and activates buttons on Enter/Escape.
 pub var focused_hwnd: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);

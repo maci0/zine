@@ -11,7 +11,7 @@ const wasm = @import("wasm.zig");
 pub const Buffer = struct {
     /// The allocator used for the buffer's backing storage.
     allocator: std.mem.Allocator,
-    /// The raw bytes currently in the buffer.
+    /// The raw bytes in the buffer.
     bytes: std.ArrayList(u8),
 
     /// Initializes a new, empty Buffer.
@@ -121,7 +121,7 @@ pub const WasmModule = struct {
     }
 
     /// Finalizes the module and returns the complete WASM binary.
-    /// The caller is responsible for freeing the returned slice.
+    /// The caller frees the returned slice.
     pub fn finish(self: *WasmModule) ![]u8 {
         var out = Buffer.init(self.allocator);
         errdefer out.deinit();

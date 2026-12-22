@@ -1,11 +1,8 @@
 /* Minimal CPU benchmark — uses only KERNEL32.dll (no CRT) */
 /* Compiled with: zig cc -target x86-windows-gnu -O2 -nostdlib -fno-builtin -lkernel32 */
-/* -fno-builtin keeps the hand-written strcpy/strcat/fill loops below as loops:
-   without it the compiler rewrites them into calls to the CRT's memcpy and
-   memset, which -nostdlib has no definition for. The two large arrays are
-   static for the same reason: a local this size is allocated through
-   __alloca, which only the CRT provides. Both measure memory the same way a
-   local would, so the numbers are unaffected. */
+/* -fno-builtin keeps strcpy/strcat/fill loops from becoming CRT memcpy
+   or memset calls unavailable under -nostdlib. The two large arrays are
+   static to avoid CRT __alloca. They measure memory like local arrays. */
 
 typedef unsigned long DWORD;
 typedef int BOOL;

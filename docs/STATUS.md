@@ -1,10 +1,8 @@
 # Zine — Implementation Status
 
-Current implementation + verification status for the Zine Win32 PE interpreter
-(x86 software CPU + PE loader + Win32 API compatibility layer, native FLTK and
-web-based GUI backends). Companion docs: [`ARCHITECTURE.md`](ARCHITECTURE.md),
-[`TODO.md`](TODO.md) (remaining work), and [`CLI_STATUS.md`](CLI_STATUS.md)
-(MSVC CLI toolchain).
+Implementation and verification status for Zine's x86 CPU, PE loader, Win32
+compatibility, and FLTK/web GUIs. See [ARCHITECTURE.md](ARCHITECTURE.md),
+[TODO.md](TODO.md) for remaining work, and [CLI_STATUS.md](CLI_STATUS.md) for MSVC.
 
 *Last verified: 2026-08-08 (native 158/0, native64 158/0, wasmtime 128/0, FLTK smoke 20/0)*
 

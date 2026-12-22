@@ -8,7 +8,7 @@ version: 2
 updates:
   # CI actions are pinned by full commit SHA with the release tag as a
   # trailing comment; Dependabot rewrites the SHA and keeps that comment
-  # current. setup-zig/setup-node/setup-python pin the toolchain versions
+  # current. setup-zig, setup-node and setup-uv pin the toolchain versions
   # the gate enforces exactly, still behind a merged PR.
   - package-ecosystem: "github-actions"
     directory: "/"

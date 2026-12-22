@@ -1,11 +1,12 @@
 # CLI Binaries Execution Status
 
-Status: progress tracker, not a specification. Each status is a per-binary observation from
-`tests/test_msvc_cli.sh` runs; the binary list lives outside this repository.
+This progress tracker records observations only. Per-binary results come from
+`tests/test_msvc_cli.sh` in Zine's minimal environment. The binary list is
+external. See [STATUS.md](STATUS.md) for suite counts.
 
-This document tracks our progress attempting to run the MSVC CLI utilities listed in `tests/test_msvc_cli.sh` via the `zine` minimal environment. Suite-level pass/fail counts live in [`STATUS.md`](STATUS.md).
-
-*Note: The loader now natively parses and executes `.bat` and `.cmd` wrappers (such as `VCVARS32.BAT`), correctly populating the internal DOS environment map (e.g. `INCLUDE`, `LIB`, `PATH`) and appending each `PATH` element to the module search list, which resolves module names by scanning those paths in order across UNIX filesystems.*
+The loader runs `.bat` and `.cmd` wrappers such as `VCVARS32.BAT` natively,
+sets the internal DOS environment (including `INCLUDE`, `LIB`, and `PATH`),
+and appends each `PATH` entry to the ordered module search on UNIX filesystems.
 
 | Binary Name | Status | Known Blockers / Missing APIs |
 | :--- | :--- | :--- |

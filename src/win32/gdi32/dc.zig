@@ -196,7 +196,7 @@ fn getSelectedFont(hdc: usize) state.FontData {
     return state.FontData{};
 }
 
-/// Retrieves the metrics for the currently selected font.
+/// Retrieves the metrics for the selected font.
 /// Implementation status: Partially implemented (derives metrics from stored font height)
 pub fn GetTextMetricsA(hdc: usize, lptm: usize) callconv(w32cc.WINAPI) i32 {
     if (lptm != 0) {
@@ -218,7 +218,7 @@ pub fn GetTextMetricsA(hdc: usize, lptm: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
-/// Retrieves the metrics for the currently selected font (Unicode).
+/// Retrieves the metrics for the selected font (Unicode).
 /// Implementation status: Partially implemented (alias to ANSI)
 pub fn GetTextMetricsW(hdc: usize, lptm: usize) callconv(w32cc.WINAPI) i32 {
     return GetTextMetricsA(hdc, lptm);

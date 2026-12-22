@@ -1,8 +1,6 @@
 /*
- * fltk_bridge.cpp — Minimal C-callable bridge to FLTK 1.3 for Zine
- *
- * This provides the subset of FLTK functionality needed by fltk_ui.zig:
- * window management, framebuffer blitting, menu bar, dialogs, and threading.
+ * C-callable FLTK 1.3 bridge for fltk_ui.zig. Covers windows, framebuffer
+ * blits, the menu bar, dialogs, and threading.
  */
 
 #include <FL/Fl.H>

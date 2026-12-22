@@ -1,9 +1,8 @@
 # Web UI HTTP and WebSocket protocol
 
-The native build serves the browser UI from `http://127.0.0.1:1995`. Two
-surfaces live there: a read-only static file server and one WebSocket endpoint
-carrying the emulator's live state. The handler is `src/gui/web_ui.zig`; the
-reference client is `src/gui/app.js`.
+The native build serves the browser UI at `http://127.0.0.1:1995` through a
+read-only static file server and one live-state WebSocket endpoint.
+`src/gui/web_ui.zig` handles both. `src/gui/app.js` is the reference client.
 
 ## HTTP
 

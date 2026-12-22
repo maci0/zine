@@ -1,5 +1,5 @@
-/* _POSIX_C_SOURCE before the includes: the timed loops below use
-   clock_gettime(CLOCK_MONOTONIC), which a strict -std=c99 hides. */
+/* Define _POSIX_C_SOURCE before includes to expose
+   clock_gettime(CLOCK_MONOTONIC) for timed loops under strict -std=c99. */
 #define _POSIX_C_SOURCE 199309L
 #include <stdio.h>
 #include <stdlib.h>

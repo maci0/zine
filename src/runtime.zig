@@ -1,9 +1,8 @@
 //! Process-global Io + allocator handles.
 //!
-//! Win32 stubs are invoked via x86 cdecl/stdcall from guest code, so they
-//! cannot accept an `io` parameter. Signal handlers, thunks, and log
-//! functions also run outside any threaded chain. This module holds the
-//! singletons set up at startup.
+//! Startup sets these singletons for guest x86 cdecl/stdcall stubs, which
+//! cannot accept an `io` parameter, and for signal handlers, thunks, and
+//! logging outside an Io call chain.
 
 const std = @import("std");
 

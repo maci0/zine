@@ -361,7 +361,7 @@ pub fn initGuestIob(gmem: anytype, combined_buf: []u8, base_addr: u32, guest_va:
         stderr_iob._flag = 0x0006; // _IOWRT | _IONBF
     }
 
-    // Also update the host msvcrt_iob so that __p__iob() returns correct flags.
+    // Also update the host msvcrt_iob so __p__iob() returns correct flags.
     // On WASM the CRT may access _iob via either the data export (guest copy)
     // or via __p__iob() (host copy) — both must agree.
     msvcrt_iob[1]._flag = 0x0082; // _IOWRT | _IORW

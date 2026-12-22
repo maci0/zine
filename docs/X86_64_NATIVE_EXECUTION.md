@@ -8,7 +8,7 @@
 > they call "Missing" are done unless the checklist says otherwise. Part 2
 > (64-bit PEs) remains unimplemented.
 
-Zine is currently designed to run 32-bit Windows executables. When Zine is compiled as a 64-bit application (`x86_64`), running PE files presents two distinct challenges depending on the target PE architecture:
+Zine targets 32-bit Windows executables. Its `x86_64` build has two native PE execution cases:
 1. Running a **32-bit** Windows executable natively.
 2. Running a **64-bit** Windows executable natively.
 
@@ -16,7 +16,7 @@ This document outlines the architecture, requirements, and missing pieces needed
 
 ## Part 1: Executing 32-bit x86 Applications on x86_64 Zine
 
-Currently, compiling `zine` for the `x86_64` target and attempting to directly execute a 32-bit PE natively will result in a crash. Wait, why? Because a 64-bit process runs in "Long Mode" (64-bit submode), where the CPU fetches and decodes instructions under 64-bit rules. Meanwhile, the loaded PE contains 32-bit machine code.
+Direct execution of 32-bit PE code in the 64-bit submode of Long Mode crashes because the CPU fetches and decodes it under 64-bit rules.
 
 ### The Problem: CS segment and Mode Switch
 An x86_64 CPU is perfectly capable of executing 32-bit x86 instructions natively via its **Compatibility Mode**.
@@ -36,7 +36,7 @@ Zine's Win32 API stub (see "Implementation Status" below).
 ## What is Missing in the Zine Codebase?
 
 ### 1. 32-bit Addressable Memory (`mmap`)
-All allocations for the guest (the PE image, its heap, its stack) *must* reside in the lower 4GB of the address space so that 32-bit pointers can reference them.
+All allocations for the guest (the PE image, its heap, its stack) *must* reside in the lower 4GB of the address space so 32-bit pointers can reference them.
 - **Current State**: `mmap` uses `MAP_FIXED_NOREPLACE`, which attempts to map the PE at its preferred address (e.g., `0x00400000`), which often succeeds. It also sets `MAP_32BIT` on x86_64 Linux for every non-fixed allocation, so anonymous guest maps land in the low 4GB; fixed-address mappings skip the flag because the address is already known.
 - **Missing**: Nothing for the low-4GB requirement itself. The remaining work is auditing call sites that still assume 32-bit host pointers.
 

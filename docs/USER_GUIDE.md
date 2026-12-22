@@ -2,25 +2,22 @@
 
 ## Build
 
-Requires [Zig 0.17.1](https://ziglang.org/download/); the gate requires that
-exact version. Builds are safe by
-default; add `-Doptimize=debug` for a debugging loop. Every build except
-`-Doptimize=debug` strips debug info: unstripped DWARF records the checkout
-directory and the toolchain's lib path, so the same source would produce a
-different binary on every machine, so `-Doptimize=debug` artifacts are not
-byte-identical across checkouts (Zig 0.17.1 ignores
-`BUILD_PATH_PREFIX_MAP` for DWARF, verified on a cold build; the build script
-names its own `-ffile-prefix-map`/`-fdebug-prefix-map`/`-fmacro-prefix-map`
-arguments for the C++ bridge instead, mapping both the physical checkout
-and a symlinked `$PWD` spelling plus the toolchain lib dir — in shipped
-modes the bridge's shipped object carries no checkout or toolchain path,
-verified by inspecting its sections, and `zine-host`'s shipped object is
-stripped like every other artifact). The remaining
-output is path-independent: the `reproducible` gate step builds both native
-executables twice from copies of the tree at different paths, under a
-different locale, timezone and `SOURCE_DATE_EPOCH`, and requires the
-installed files to match byte for byte. Only shipped (stripped) modes carry
-that guarantee.
+Use exactly [Zig 0.17.1](https://ziglang.org/download/), as the gate enforces.
+Builds default to safe. Use `-Doptimize=debug` for debugging.
+
+All non-debug builds strip debug info. Debug DWARF records absolute checkout
+and toolchain library paths, so debug builds differ across checkouts. A cold
+build verified that Zig 0.17.1 ignores `BUILD_PATH_PREFIX_MAP` for DWARF.
+The build maps the physical checkout, symlinked `$PWD`, and toolchain library
+directory for the C++ bridge with `-ffile-prefix-map`, `-fdebug-prefix-map`,
+and `-fmacro-prefix-map`. Section inspection confirmed the shipped bridge
+object contains neither checkout nor toolchain paths. Shipped `zine-host`
+objects are also stripped.
+
+The `reproducible` gate builds both native executables from two copies at
+different paths, varying locale, timezone, and `SOURCE_DATE_EPOCH`. It
+requires byte-identical installed files. Only shipped, stripped modes carry
+this guarantee.
 
 ```sh
 # Default 32-bit x86 interpreter
@@ -123,10 +120,9 @@ cp app.exe drive_c/myapp/
 
 ## Runtime diagnostics
 
-Native and WASI executables configure diagnostics through environment variables;
-no rebuild is needed. Log level, tracing, and profiling are read at startup;
-color detection is cached on the first diagnostic. Pass WASI variables through
-the runtime's environment options, for example
+Set native and WASI diagnostics through environment variables without rebuilding.
+Startup reads log level, tracing, and profiling. The first diagnostic caches
+color detection. Pass WASI variables through the runtime's environment options, for example
 `wasmtime run --env ZINE_LOG_LEVEL=warn zig-out/bin/zine.wasm32.wasm --version`.
 
 | Variable | Values and default |
@@ -243,7 +239,7 @@ an existing MSVC 6.0 installation at `tools/MSVC600/`, including `VC98/Bin`,
 included in a clone. The script builds the selected interpreter automatically;
 WASM execution also requires the selected runtime on `PATH`. WebSocket tests
 require Python 3 and the dependencies in `tests/requirements.txt`, installed
-with `python3 -m pip install --require-hashes -r tests/requirements.txt` so the
+with `uv pip sync --require-hashes tests/requirements.txt` so the
 sha256 pins in that file are actually enforced (the same command CI runs).
 
 ```sh

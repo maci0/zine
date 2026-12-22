@@ -21,7 +21,6 @@
 | [phase0-audit-results.md](phase0-audit-results.md) | Historical phase 0 codebase audit (dated, not current) |
 | [zig-0.17-migration.md](zig-0.17-migration.md) | Zig 0.17.0/0.17.1 migration audit and verification results (dated) |
 
-Plan documents (`FLTK_PLAN.md`, `WASM_PLAN.md`, `cross-boundary-data-design.md`,
-`JIT.md`) mix shipped work with remaining work. Read their status lines and
-checkboxes as of the date each carries, not as current state; [`STATUS.md`](STATUS.md)
-is the canonical record of what is implemented.
+The dated statuses and checkboxes in `FLTK_PLAN.md`, `WASM_PLAN.md`,
+`cross-boundary-data-design.md`, and `JIT.md` mix shipped and planned work.
+[`STATUS.md`](STATUS.md) is the canonical implementation record.

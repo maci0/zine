@@ -241,30 +241,19 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-      # Python runs the check_scripts gate step locally and in CI, so its
-      # version is pinned in .python-version like zig's is in build.zig.zon
-      # and node's is in .nvmrc. setup-python reads that file, and
-      # tests/check.sh refuses any other installed version. Pinned by
-      # commit SHA like the other actions; bump deliberately.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version-file: .python-version
-      # The pinned test-only Python dependencies (websocket-client for the
-      # MSVC suite, PyYAML for check_scripts): one hashed manifest, so the
-      # interpreter's packages are now recorded like zig/node/python are.
-      # PyYAML parses this workflow in the check_scripts gate step, so it
-      # is installed from that same manifest rather than taken from the
-      # runner image's ambient copy: an unpinned parser can accept or
-      # reject this file differently on the next image. --require-hashes
-      # makes pip refuse any archive whose digest is not in the manifest.
-      # Bounded like the apt fetch below: an unbounded pip install can hang
-      # until the job timeout with no step-attributable failure, and the
-      # retry keeps a transient mirror error from failing the whole gate.
-      - name: Install pinned Python test dependencies
+          version: '0.13.17'
+      - name: Set up pinned Python and test dependencies
         shell: bash
+        env:
+          UV_HTTP_TIMEOUT: '30'
+          UV_HTTP_RETRIES: '2'
         run: |
           set -euo pipefail
-          python3 -m pip install --require-hashes --timeout 30 --retries 2 -r tests/requirements.txt
+          uv venv --python "$(cat .python-version)" .venv
+          uv pip sync --python .venv/bin/python --require-hashes tests/requirements.txt
+          printf '%s\n' "$PWD/.venv/bin" >> "$GITHUB_PATH"
       # shellcheck (check_shell) and readelf/binutils (hardening) are pinned
       # the same way, from their .deb archives with SHA-512 verified against
       # the noble indexes, instead of the runner image's ambient copies: a

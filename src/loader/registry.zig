@@ -260,10 +260,8 @@ pub const Registry = struct {
     allocator: std.mem.Allocator,
     /// Mapping from lowercase DLL name to loaded Module instance.
     modules: std.StringHashMap(*Module),
-    /// The same modules in the order they were loaded. Anything that walks
-    /// every module (import resolution, or a name that two modules share)
-    /// reads this instead of the map, whose iteration order follows the hash
-    /// of the keys and so is not the order the guest caused.
+    /// Modules in guest load order for ordered walks, including import
+    /// resolution and shared-name lookup. Hash-map order follows key hashes.
     load_order: std.ArrayList(*Module),
     /// List of directories to search for DLLs.
     search_paths: std.ArrayList([]const u8),

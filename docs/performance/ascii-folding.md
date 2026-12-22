@@ -1,6 +1,6 @@
 # ASCII filename folding
 
-`foldKeyUtf8` now uses ASCII lowercase directly for ASCII input. It retains the existing Unicode normalization and CP1252 handling for other inputs. The regression test compares all 128 ASCII values against the Unicode folding iterator and checks truncation. A generated PE also loaded its DLL when the PATH directory used different casing.
+`foldKeyUtf8` lowercases ASCII directly and retains Unicode normalization and CP1252 handling for other input. The regression test checks all 128 ASCII values against the Unicode iterator and tests truncation. A generated PE loaded its DLL through a differently cased PATH directory.
 
 The comparison uses the original baseline `049c046`, the accepted duplicate-scan change `3dbc4a2`, and the ASCII folding candidate. All are static safe-mode x86 builds with Zig 0.17.1 on the same Ryzen 9 9950X and Linux 7.3.10 host as the [previous cycle](loader-startup.md). Hyperfine 2.0.0 ran each build through warm filesystem caches with the host PATH.
 
@@ -16,8 +16,8 @@ The [PATH sweep](ascii-folding/startup.json) and [SVG chart](ascii-folding/start
 The [directory contents sweep](ascii-folding/directory-files.json) and [SVG chart](ascii-folding/directory-files.svg) keep one directory on PATH and vary the number of ASCII filenames it contains. With 1,000 filenames, median startup fell from 3.48 to 2.89 ms (17.0%). Both sweeps include startup and process launch. Add `--directory-files` to the measurement command to reproduce the contents sweep.
 
 ```sh
-python3 tests/performance/loader-startup.py measure /path/to/accepted/zine.x86 /path/to/ascii/zine.x86 .scratch/ascii-fold
-python3 tests/performance/loader-startup.py plot docs/performance/ascii-folding/startup.json
+uv run --no-project tests/performance/loader-startup.py measure /path/to/accepted/zine.x86 /path/to/ascii/zine.x86 .scratch/ascii-fold
+uv run --no-project tests/performance/loader-startup.py plot docs/performance/ascii-folding/startup.json
 ```
 
 For the MSVC workload, run each binary with `--quiet --no-gui -- /path/to/CL.EXE /nologo /c /O2 t.c` against `int f(int x) { return x*3; }`. Compare the resulting object code with `objcopy -O binary -j .text` and `cmp`.

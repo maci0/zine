@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Every ZINE_* setting is startup configuration, so an inherited one would
-# decide what these runs see: a log level from the developer's shell fills
-# stderr, and a rejected ZINE_CWD fails --version. A run starts from an
-# environment the operator configured on purpose, and the cases below set
-# the variable they are about.
+# Clear inherited ZINE_* startup settings. A shell log level can pollute
+# stderr, and a rejected ZINE_CWD can fail --version. Each case sets the
+# variable it exercises.
 while read -r name; do
     unset "$name"
 done < <(compgen -A variable | command grep '^ZINE_')

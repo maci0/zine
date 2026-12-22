@@ -1,6 +1,6 @@
 # Linux DLL search
 
-The Linux loader skips a second module scan when its case-insensitive parent lookup returns the exact directory it already scanned. It still attempts the fallback when the spelling differs. A startup trace for a synthetic PE importing only `ExitProcess` recorded 308 → 218 `getdents64` calls.
+The Linux loader rescans only when case-insensitive parent lookup returns a differently spelled directory. Startup tracing of a synthetic PE importing only `ExitProcess` recorded 308 → 218 `getdents64` calls.
 
 Baseline commit `049c04634c9300d185ad1c7bc61ffb8d86f4aeee`. The candidate changes the fallback in `src/loader/registry.zig`. Both measurements use static x86 Linux builds in safe mode with Zig 0.17.1 on a Ryzen 9 9950X, Linux 7.3.10-1-cachyos. Hyperfine 2.0.0 ran the native guests in separate processes with warm filesystem caches under the host PATH. Timings include process startup. The MSVC workload used the local VC98 compiler and compiled `int f(int a){ return a*3; }` with `/nologo /c /O2`. The benchmark compared the generated `.text` sections byte for byte.
 
@@ -20,13 +20,13 @@ The read-only audit also identified native import deduplication, interpreter dec
 To generate the sweep and chart from two existing x86 binaries, run from the repository root with Python 3 and MinGW i686 GCC on PATH.
 
 ```sh
-python3 tests/performance/loader-startup.py measure /path/to/baseline/zine.x86 /path/to/candidate/zine.x86 .scratch/loader-startup
+uv run --no-project tests/performance/loader-startup.py measure /path/to/baseline/zine.x86 /path/to/candidate/zine.x86 .scratch/loader-startup
 ```
 
 To regenerate the SVG from the saved samples without running the benchmark, use
 
 ```sh
-python3 tests/performance/loader-startup.py plot docs/performance/startup.json
+uv run --no-project tests/performance/loader-startup.py plot docs/performance/startup.json
 ```
 
 All 23 steps of `bash tests/check.sh` passed using Ubuntu's `dash` as `/bin/sh` in the isolated gate environment. The candidate also passed a generated PE smoke test that loaded a DLL through a differently cased directory name. Wasmtime 51.0.2 ran the single-import fixture with the wasm32 build. The timed comparisons above cover native x86. The gate compiled the other supported targets and ran both native CLI suites.

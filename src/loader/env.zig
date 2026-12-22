@@ -200,7 +200,7 @@ pub const Environment = struct {
     };
 
     /// Relocate all data exports into guest memory. Call this on WASM before
-    /// import resolution so that IAT entries point to guest-addressable data.
+    /// import resolution so IAT entries point to guest-addressable data.
     /// Finds is_data exports in every builtin module, allocates guest memory,
     /// copies the host data, and updates the export address.
     ///

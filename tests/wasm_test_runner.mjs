@@ -1,9 +1,7 @@
 // Run a wasm32-wasi `zig test` binary under Node's WASI preview1.
-// The shipped-level step runs the D3D7 lane exactness tests compiled for
-// wasm32 there: no wasmtime on the gate host is required, because Node is
-// a gate preflight tool and its WASI runtime executes the same module a
-// wasmtime host would. The test binary's exit status is propagated: a
-// failing test, or a runner that never printed a verdict, fails the step.
+// The shipped-level D3D7 lane exactness tests run the same wasm32 module
+// on Node's required WASI runtime without requiring wasmtime. The runner
+// propagates the test exit status. Failure or a missing verdict fails the step.
 import { WASI } from "node:wasi";
 import fs from "node:fs";
 

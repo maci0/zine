@@ -3,11 +3,10 @@
 Last reviewed: 2026-12-11, against commit `29490c3` (HEAD). Owner and review cadence
 are organizational and are not recorded here.
 
-This is the host process that loads and runs an untrusted 32-bit Windows PE.
-The guest is the attacker. Anyone who can reach the native web UI, and anyone
-who can influence the host process's environment or the files the guest reads,
-is also one. There is no account system, no tenant boundary, and no network
-service other than the optional web UI.
+The host process loads and runs untrusted 32-bit Windows PEs. Treat the guest,
+anyone who can reach the native web UI, and anyone who can influence the host
+environment or guest input files as attackers. Zine has no accounts or tenant
+boundary. The optional web UI is its only network service.
 
 ## Risk-ranked summary
 
@@ -296,9 +295,9 @@ Surface added by build and deployment:
   only `-pie`, full RELRO/BIND_NOW, and non-exec stack at
   `build.zig:1653`), so a build host path is not disclosed in the artifact.
 - The gate's Python toolchain. `tests/check.sh:130` pins `python3` exactly
-  in `.python-version` and refuses any other interpreter (CI installs it
-  with `actions/setup-python` pinned by commit SHA,
-  `.github/workflows/ci.yml:159`); `PYTHONHASHSEED=0` and
+  in `.python-version` and refuses any other interpreter. CI provisions
+  the environment with `uv venv` using the commit-pinned
+  `astral-sh/setup-uv` action. `PYTHONHASHSEED=0` and
   `PYTHONDONTWRITEBYTECODE=1` are pinned in the gate (`tests/check.sh:34`)
   and CI (`.github/workflows/ci.yml:34`). PyYAML, which parses the
   workflow, is pinned in `tests/requirements.txt` with sha256 hashes
@@ -311,9 +310,8 @@ Surface added by build and deployment:
   `.deb` archives (`.github/workflows/ci.yml:250`, `8192d37`) and
   `tests/check.sh:156` refuses any other installed package version, read
   from the install step's `version=` lines; `libfltk1.3-dev` joins them
-  the same way (`.github/workflows/ci.yml:219`, `8192d37`). CI's pip
-  install is bounded (`--timeout 30 --retries 2`,
-  `.github/workflows/ci.yml:177`, `a5d2d2a`), and since `4f59934` the
+  the same way (`.github/workflows/ci.yml:219`, `8192d37`). CI bounds uv requests with
+  `UV_HTTP_TIMEOUT=30` and `UV_HTTP_RETRIES=2`. Since `4f59934` the
   `shellcheck`/`binutils` `.deb` downloads carry the same 30-second
   timeout and two retries (`.github/workflows/ci.yml:260`,
   `.github/workflows/ci.yml:266`); the gate's required-tool list now

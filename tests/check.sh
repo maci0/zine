@@ -61,7 +61,7 @@ export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$PWD/.zig-cache/global}"
 export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-$PWD/.zig-cache/local}"
 export ZIG_LOCAL_PKG_DIR="${ZIG_LOCAL_PKG_DIR:-$PWD/zig-pkg}";
 
-required=(zig shellcheck node python3 git cmp diff grep sed awk readelf mktemp find sort cp basename timeout head dpkg-query)
+required=(zig shellcheck node uv uvx python3 git cmp diff grep sed awk readelf mktemp find sort cp basename timeout head dpkg-query)
 missing=()
 for cmd in "${required[@]}"; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
@@ -123,7 +123,7 @@ fi
 # the host has: a newer interpreter can accept syntax the pinned one
 # rejects (and vice versa), and py_compile diagnostics follow its version.
 # .python-version is the one declaration, like .nvmrc for node; CI reads it
-# with actions/setup-python and this check refuses any other installed
+# with uv and this check refuses any other installed
 # version, so a bump cannot leave the two on different releases. Unlike the
 # Zig and Node pins this is about comparability of the gate, not about
 # byte-identical shipped artifacts: python never compiles one.
@@ -443,7 +443,7 @@ check_shell() {
         # A variable (not a literal word) also keeps a constant comparison
         # from tripping SC2050 on the checked copy.
         # shellcheck disable=SC2016  # the ${...:-} text goes into the checked file verbatim, not expanded here
-        printf '#!/usr/bin/env bash\nset -euo pipefail\ngithub_expr=${github_expr:-}\nGITHUB_OUTPUT=${GITHUB_OUTPUT:-}\nGITHUB_STEP_SUMMARY=${GITHUB_STEP_SUMMARY:-}\nRUNNER_OS=${RUNNER_OS:-}\n' | cat - "$block" | sed 's/\${{[^}]*}}/${github_expr}/g' >"$block.checked"
+        printf '#!/usr/bin/env bash\nset -euo pipefail\ngithub_expr=${github_expr:-}\nGITHUB_OUTPUT=${GITHUB_OUTPUT:-}\nGITHUB_PATH=${GITHUB_PATH:-}\nGITHUB_STEP_SUMMARY=${GITHUB_STEP_SUMMARY:-}\nRUNNER_OS=${RUNNER_OS:-}\n' | cat - "$block" | sed 's/\${{[^}]*}}/${github_expr}/g' >"$block.checked"
         shellcheck -x --severity=style "$block.checked" || status=1
         rm -f "$block.checked"
     done
@@ -661,8 +661,13 @@ PYEOF
 # empty list, the way the other file-list steps do.
 check_scripts() {
     local status=0 count=0
+    local -a python_files=()
+    mapfile -d '' -t python_files < <(git ls-files -z '*.py')
+    if (( ${#python_files[@]} )); then
+        uvx --from ty==1.3.0 ty check --python "$(command -v python3)" "${python_files[@]}" || status=1
+    fi
     if ! python3 -c 'import yaml' >/dev/null 2>&1; then
-        printf 'check_scripts: PyYAML is not importable by python3 %s, so the workflow cannot be parsed; install it from tests/requirements.txt (python3 -m pip install --require-hashes -r tests/requirements.txt)\n' "$have_python" >&2
+        printf 'check_scripts: PyYAML is not importable by python3 %s, so the workflow cannot be parsed; install it from tests/requirements.txt (uv pip sync --require-hashes tests/requirements.txt)\n' "$have_python" >&2
         return 1
     fi
     # tests/requirements.txt is the one declaration, like .nvmrc and
@@ -684,7 +689,7 @@ check_scripts() {
     have_pyyaml=$(python3 -c 'import yaml; print(yaml.__version__)' 2>/dev/null || true)
     if [[ "$have_pyyaml" != "$pinned_pyyaml" ]]; then
         printf 'check_scripts: PyYAML %s is available to python3 %s, this gate checks the workflow with exactly %s (see tests/requirements.txt)\n' "${have_pyyaml:-none}" "$have_python" "$pinned_pyyaml" >&2
-        printf 'install it with: python3 -m pip install --require-hashes -r tests/requirements.txt\n' >&2
+        printf 'install it with: uv pip sync --require-hashes tests/requirements.txt\n' >&2
         return 1
     fi
     mkdir -p .scratch/check-scripts

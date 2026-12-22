@@ -483,7 +483,7 @@ pub fn GetObjectType(h: usize) callconv(w32cc.WINAPI) u32 {
     };
 }
 
-/// Retrieve a handle to an object of the specified type that is currently selected into the specified DC.
+/// Returns the handle of the specified object type selected into the DC.
 /// Implementation status: Partially implemented
 pub fn GetCurrentObject(hdc: usize, tp: u32) callconv(w32cc.WINAPI) usize {
     if (state.copyDc(hdc)) |entry| {

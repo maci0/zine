@@ -5,16 +5,15 @@
   </picture>
 </h1>
 
-A Win32 PE interpreter that runs 32-bit Windows executables on Linux and in the browser. Software x86 CPU, PE loader, Win32 API compatibility layer, and GUI backends (native FLTK, and a web UI served by the
-native process). Targets Win98/Win2K era applications and games.
+Zine runs Win98/Win2K-era 32-bit Windows apps and games on Linux and in the
+browser without Windows or Wine. It includes a software x86 CPU, PE loader,
+Win32 stubs, native FLTK, and a web UI served by the native process.
 
-No Windows installation, no Wine.
-
-Supported hosts are x86/x86_64 Linux (native, incl. the 32-bit x86 target,
-which needs IA32 emulation enabled on the host) and WASI runtimes
-(wasm32/wasm64). The native backend is Linux-only code (`src/platform/native.zig`:
-`mmap`/`MAP_32BIT`, `arch_prctl`, `/proc/self/maps`); there is no macOS,
-Windows, BSD, or Alpine/musl-native claim, so do not rely on it there.
+Supported hosts are x86/x86_64 Linux and wasm32/wasm64 WASI. The 32-bit x86
+build needs host IA32 emulation. The native backend uses Linux
+`mmap`/`MAP_32BIT`, `arch_prctl`, and `/proc/self/maps`
+(`src/platform/native.zig`). macOS, Windows, BSD, and Alpine/musl-native
+support are outside the project’s claims.
 
 ## Linux downloads
 
