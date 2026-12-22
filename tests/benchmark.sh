@@ -425,7 +425,7 @@ run_once() {
     if [[ "$tagged_count" != "4" ]] || ((bad_rates)); then
         local rates
         rates=$({ grep -oE '[0-9]+ (Kops/s|MB/s|KB/s|iterations/sec)' "$log" | cut -d' ' -f1 || true; })
-        if printf '%s\n' "$rates" | grep -qxE '0+'; then
+        if grep -qxE '0+' <<< "$rates"; then
             inconclusive "$reason (a rate printed 0: the batch that should have filled the budget ran no counted work, rates refused; tagged result lines do not carry four positive numeric rates)"
             INCONCLUSIVE_MODES=$((INCONCLUSIVE_MODES + 1))
         else

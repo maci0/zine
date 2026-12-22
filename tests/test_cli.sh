@@ -33,7 +33,7 @@ fi
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 mkdir -p "$root/.scratch"
 workdir=$(mktemp -d "$root/.scratch/test-cli.XXXXXX")
-trap 'rm -rf "$workdir"' EXIT
+trap 'rm -rf "$workdir"; rmdir "$root/.scratch" 2>/dev/null || true' EXIT
 
 for flag in --version -v --help -h; do
     status=0
@@ -91,12 +91,18 @@ if [[ "$expected_version" == zine\ * ]]; then
     # rejected value sends the operator there for the accepted values. A
     # setting the build does not read is left out: listing it would promise a
     # knob the run ignores.
-    for name in ZINE_LOG_LEVEL ZINE_TRACE ZINE_TRACE_INSN ZINE_PROFILE ZINE_CWD ZINE_VIRTUAL_CLOCK_NS ZINE_CLOCK_STEP_NS; do
+    for name in ZINE_LOG_LEVEL ZINE_TRACE ZINE_TRACE_INSN ZINE_PROFILE ZINE_CWD ZINE_VIRTUAL_CLOCK_NS ZINE_CLOCK_STEP_NS ZINE_SEED NO_COLOR; do
         if ! grep --quiet -- "$name" "$workdir/stdout"; then
             printf '%s --help must document %s\n' "$expected_version" "$name" >&2
             exit 1
         fi
     done
+    # clig.dev: NO_COLOR=1 must not emit ANSI escape sequences on stdout or stderr.
+    NO_COLOR=1 timeout 60 "$@" --help >"$workdir/nocolor-out" 2>"$workdir/nocolor-err"
+    if grep -q $'\033\[' "$workdir/nocolor-out" "$workdir/nocolor-err"; then
+        printf '%s emitted ANSI escape codes with NO_COLOR=1\n' "$expected_version" >&2
+        exit 1
+    fi
     if grep --quiet -- 'ZINE_WEB_' "$workdir/stdout"; then
         if [[ "$1" == wasmtime ]]; then
             printf '%s --help must not list a web setting: this build has no web server\n' "$expected_version" >&2
