@@ -2,53 +2,60 @@ const std = @import("std");
 const builtin = @import("builtin");
 const package_version = @import("build.zig.zon").version;
 
-/// Where a system FLTK 1.3 keeps its headers and libraries.
+/// Where a system FLTK 1.4 installation keeps its headers and libraries.
 const FltkLayout = struct {
     include_dir: []const u8,
     /// null: the libraries are on the default linker search path.
     lib_dir: ?[]const u8,
 };
 
-/// Probed in order. Arch installs the 1.3 series beside 1.4 under fltk1.3/;
-/// Debian and Ubuntu (libfltk1.3-dev) put FL/ straight into /usr/include.
-/// Built from the host separator so the strings stay valid paths if the
-/// build host ever stops being POSIX (the paths are host paths, probed
-/// with accessAbsolute; "/" on POSIX only, by accident of Unix).
+/// Probed in order for FLTK 1.4.
+/// On macOS: Homebrew Apple Silicon (/opt/homebrew), Homebrew Intel (/usr/local),
+/// and MacPorts (/opt/local).
+/// On Linux: /usr/local (source-built 1.4) and /usr/include (distro FLTK 1.4).
 const usr_include = "/usr" ++ std.fs.path.sep_str ++ "include";
-const fltk_layouts = [_]FltkLayout{
-    .{ .include_dir = usr_include ++ std.fs.path.sep_str ++ "fltk1.3", .lib_dir = "/usr" ++ std.fs.path.sep_str ++ "lib" ++ std.fs.path.sep_str ++ "fltk1.3" },
+const fltk_layouts_macos = [_]FltkLayout{
+    .{ .include_dir = "/opt/homebrew/opt/fltk/include", .lib_dir = "/opt/homebrew/opt/fltk/lib" },
+    .{ .include_dir = "/usr/local/opt/fltk/include", .lib_dir = "/usr/local/opt/fltk/lib" },
+    .{ .include_dir = "/opt/homebrew/include", .lib_dir = "/opt/homebrew/lib" },
+    .{ .include_dir = "/usr/local/include", .lib_dir = "/usr/local/lib" },
+    .{ .include_dir = "/opt/local/include", .lib_dir = "/opt/local/lib" },
+};
+const fltk_layouts_linux = [_]FltkLayout{
+    .{ .include_dir = "/usr/local/include", .lib_dir = "/usr/local/lib" },
     .{ .include_dir = usr_include, .lib_dir = null },
 };
+const fltk_layouts = if (builtin.os.tag == .macos) fltk_layouts_macos else fltk_layouts_linux;
 
-const fltk_missing_message = "FLTK 1.3 headers not found under " ++ usr_include ++ std.fs.path.sep_str ++ "fltk1.3" ++ std.fs.path.sep_str ++ "FL or " ++ usr_include ++ std.fs.path.sep_str ++ "FL. " ++
-    "Install the system FLTK 1.3 packages: libfltk1.3-dev libx11-dev libxext-dev libxft-dev " ++
-    "libfontconfig1-dev libxinerama-dev libxcursor-dev libxrender-dev libxfixes-dev";
+const fltk_missing_message = if (builtin.os.tag == .macos)
+    "FLTK 1.4 headers not found under Homebrew (/opt/homebrew, /usr/local) or MacPorts (/opt/local). " ++
+        "Install FLTK 1.4 with: brew install fltk"
+else
+    "FLTK 1.4 headers not found under /usr/local/include/FL or " ++ usr_include ++ std.fs.path.sep_str ++ "FL. " ++
+        "Install FLTK 1.4 development packages (e.g. libfltk1.4-dev or build FLTK 1.4.5 from source into /usr/local) " ++
+        "along with X11 dev packages (libx11-dev libxext-dev libxft-dev libfontconfig1-dev " ++
+        "libxinerama-dev libxcursor-dev libxrender-dev libxfixes-dev; for -Darch=x86 add :i386 or lib32 equivalents)";
 
 /// The first layout whose FL/Fl.H exists AND whose Enumerations.H declares
-/// the 1.3 series (FL_MAJOR_VERSION 1 / FL_MINOR_VERSION 3). /usr/include, which
-/// holds both candidates, is a configure dependency, so installing the headers
-/// invalidates a cached configuration that found none. A missing directory
-/// cannot be one: the configure phase fails on it. Without the series check a
-/// host carrying only FLTK 1.4 in /usr/include links 1.4 while the missing
-/// message, the -Dfltk SBOM fallback and every doc claim 1.3.
+/// FLTK 1.4 (FL_MAJOR_VERSION 1, FL_MINOR_VERSION 4). Existing candidate
+/// include directories are registered as configure dependencies so installing
+/// the headers invalidates a cached configuration that found none.
 fn findFltk(b: *std.Build) ?FltkLayout {
-    std.Io.Dir.accessAbsolute(b.graph.io, usr_include, .{}) catch return null;
-    b.dependOnDirectoryMetadata(b.graph.cwdRelativePath(usr_include));
     for (fltk_layouts) |layout| {
+        std.Io.Dir.accessAbsolute(b.graph.io, layout.include_dir, .{}) catch continue;
+        b.dependOnDirectoryMetadata(b.graph.cwdRelativePath(layout.include_dir));
         const header = b.pathJoin(&.{ layout.include_dir, "FL", "Fl.H" });
         std.Io.Dir.accessAbsolute(b.graph.io, header, .{}) catch continue;
-        if (!isFltk13(b, layout)) continue;
+        if (!isFltk14(b, layout)) continue;
         return layout;
     }
     return null;
 }
 
-/// Whether the layout's Enumerations.H declares the 1.3 series. A layout
-/// whose version does not parse counts as not-1.3: fltkVersion below then
-/// stays the sole reporter for the selected layout, and findFltk's caller
-/// fails configure on the missing-headers message instead of linking a
-/// library no version check ever saw.
-fn isFltk13(b: *std.Build, layout: FltkLayout) bool {
+/// Whether the layout's Enumerations.H declares the FLTK 1.4 series. A layout
+/// whose version does not parse counts as unsupported so fltkVersion stays
+/// the sole reporter for the selected layout.
+fn isFltk14(b: *std.Build, layout: FltkLayout) bool {
     const header_path = b.pathJoin(&.{ layout.include_dir, "FL", "Enumerations.H" });
     b.dependOnFileContents(b.graph.cwdRelativePath(header_path));
     const file = std.Io.Dir.openFileAbsolute(b.graph.io, header_path, .{}) catch return false;
@@ -61,7 +68,7 @@ fn isFltk13(b: *std.Build, layout: FltkLayout) bool {
     const minor = headerDefineValue(source, "FL_MINOR_VERSION") orelse return false;
     const patch = headerDefineValue(source, "FL_PATCH_VERSION") orelse return false;
     _ = patch;
-    return major == 1 and minor == 3;
+    return major == 1 and minor == 4;
 }
 
 /// The exact FLTK version the found headers declare, as "major.minor.patch",
@@ -356,11 +363,13 @@ fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize,
     return .{ .matched = matched, .total = total };
 }
 
-/// The x86_64 target the FLTK bridge compiles for: the system FLTK libraries
-/// require the host glibc symbol version.
-fn fltkQuery(b: *std.Build) std.Target.Query {
-    var query = queryForArch(.x86_64, null);
-    query.glibc_version = b.graph.host.result.os.versionRange().gnuLibCVersion();
+/// Target query for FLTK builds: on Linux hosts targeting Linux, pin the
+/// glibc version to the host so the system FLTK shared libraries link cleanly.
+fn fltkQuery(b: *std.Build, arch: std.Target.Cpu.Arch, os_override: ?std.Target.Os.Tag) std.Target.Query {
+    var query = queryForArch(arch, os_override);
+    if (query.os_tag == .linux and b.graph.host.result.os.tag == .linux) {
+        query.glibc_version = b.graph.host.result.os.versionRange().gnuLibCVersion();
+    }
     return query;
 }
 
@@ -533,10 +542,7 @@ fn addNativeExe(
         exe.root_module.link_libc = true;
     }
 
-    // FLTK native GUI backend (optional). Originally x86-only because the
-    // bridge targets the 32-bit build, but the x86_64 compat build links the
-    // same C++ bridge against the system FLTK libs fine — and on 64-bit-only
-    // hosts (no i386 FLTK packages) that is the only way to get the FLTK UI.
+    // FLTK native GUI backend (optional, supported on Linux x86/x86_64 and macOS).
     if (fltk) |layout| {
         // shortcut: use the supported translation step; switch to the translate-c package before Zig 0.18.
         const bridge = b.addTranslateC(.{ .root_source_file = b.path("src/gui/fltk_bridge.h"), .target = target, .optimize = optimize });
@@ -557,35 +563,54 @@ fn addNativeExe(
         });
         exe.root_module.addIncludePath(b.path("src/gui"));
         exe.root_module.addSystemIncludePath(fltkIncludeDir(b, layout));
-        if (layout.lib_dir) |dir| exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
-        exe.root_module.addLibraryPath(b.graph.cwdRelativePath("/usr" ++ std.fs.path.sep_str ++ "lib"));
-        // Debian/Ubuntu multiarch: system libs live in /usr/lib/<triplet>,
-        // not /usr/lib. Probe each triplet the FLTK target could need
-        // (x86_64 for the 64-bit bridge, i386 for the 32-bit exe) and add
-        // only those present, so Arch's /usr/lib layout gains no bogus path.
-        inline for ([_][]const u8{ "x86_64-linux-gnu", "i386-linux-gnu" }) |triplet| {
-            const multiarch_lib = "/usr" ++ std.fs.path.sep_str ++ "lib" ++ std.fs.path.sep_str ++ triplet;
-            if (std.Io.Dir.accessAbsolute(b.graph.io, multiarch_lib, .{})) |_| {
-                exe.root_module.addLibraryPath(b.graph.cwdRelativePath(multiarch_lib));
-            } else |_| {}
-        }
         exe.root_module.linkSystemLibrary("fltk", .{});
         exe.root_module.linkSystemLibrary("fltk_images", .{});
-        exe.root_module.linkSystemLibrary("X11", .{});
-        exe.root_module.linkSystemLibrary("Xext", .{});
-        exe.root_module.linkSystemLibrary("Xft", .{});
-        exe.root_module.linkSystemLibrary("fontconfig", .{});
-        exe.root_module.linkSystemLibrary("Xinerama", .{});
-        exe.root_module.linkSystemLibrary("Xcursor", .{});
-        exe.root_module.linkSystemLibrary("Xrender", .{});
-        exe.root_module.linkSystemLibrary("Xfixes", .{});
-        exe.root_module.linkSystemLibrary("pthread", .{});
         exe.root_module.link_libc = true;
         exe.root_module.link_libcpp = true;
-        // Linking libc turns on stack canaries, read from fs:0x28. Host code
-        // runs with FS on the guest TEB after setupFS, so every canary check
-        // spanning the switch fails. The static build has none either.
-        exe.root_module.stack_protector = false;
+
+        if (target.result.os.tag == .macos) {
+            if (layout.lib_dir) |dir| exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
+            exe.root_module.linkFramework("Cocoa", .{});
+        } else {
+            if (arch == .x86) {
+                // 32-bit Linux FLTK library paths: Arch uses /usr/lib32,
+                // Debian/Ubuntu multiarch uses /usr/lib/i386-linux-gnu, and
+                // 32-bit hosts use /usr/lib.
+                if (layout.lib_dir) |dir| {
+                    if (std.mem.eql(u8, dir, "/usr/local/lib")) {
+                        if (std.Io.Dir.accessAbsolute(b.graph.io, "/usr/local/lib32", .{})) |_| {
+                            exe.root_module.addLibraryPath(b.graph.cwdRelativePath("/usr/local/lib32"));
+                        } else |_| {}
+                    }
+                    exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
+                }
+                inline for ([_][]const u8{ "/usr/lib/i386-linux-gnu", "/usr/lib32", "/usr/lib" }) |dir| {
+                    if (std.Io.Dir.accessAbsolute(b.graph.io, dir, .{})) |_| {
+                        exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
+                    } else |_| {}
+                }
+            } else {
+                if (layout.lib_dir) |dir| exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
+                inline for ([_][]const u8{ "/usr/lib/x86_64-linux-gnu", "/usr/lib" }) |dir| {
+                    if (std.Io.Dir.accessAbsolute(b.graph.io, dir, .{})) |_| {
+                        exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
+                    } else |_| {}
+                }
+            }
+            exe.root_module.linkSystemLibrary("X11", .{});
+            exe.root_module.linkSystemLibrary("Xext", .{});
+            exe.root_module.linkSystemLibrary("Xft", .{});
+            exe.root_module.linkSystemLibrary("fontconfig", .{});
+            exe.root_module.linkSystemLibrary("Xinerama", .{});
+            exe.root_module.linkSystemLibrary("Xcursor", .{});
+            exe.root_module.linkSystemLibrary("Xrender", .{});
+            exe.root_module.linkSystemLibrary("Xfixes", .{});
+            exe.root_module.linkSystemLibrary("pthread", .{});
+            // Linking libc turns on stack canaries, read from fs:0x28. Host code
+            // runs with FS on the guest TEB after setupFS, so every canary check
+            // spanning the switch fails. The static build has none either.
+            exe.root_module.stack_protector = false;
+        }
     }
 
     const options = b.addOptions();
@@ -998,61 +1023,25 @@ const sbom_toml_hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc"
 // nothing checks. Pinning the digest restores that: the vendored file's own
 // header points here, the build refuses to configure on a mismatch, and the
 // inventory carries the same value so a consumer can verify the shipped copy.
-const sbom_vanjs_sha256 = "8070c4c7934b98ce80bd7aa604d98877cef2236c695a1e3203b5c180479ac82b";
-
-// Test-only Python dependency (tests/requirements.txt, used by the inline
-// clients in tests/test_msvc_cli.sh). Its exact pin and the two SHA-256 values
-// below are transcribed from that manifest and re-checked against it on every
-// configure, the same way the zig-toml pin above is re-checked against
-// build.zig.zon: a bump in the manifest that leaves the inventory and these
-// constants behind fails the build instead of shipping a stale record. The
-// license is PyPI's declared value for this release (Apache-2.0); it is a
-// transcription of the published metadata, not a guess.
-const sbom_websocket_version = "1.9.2";
-const sbom_websocket_sha256 = [_][]const u8{
-    "0fcb57545848be86992e128218fd96dd87a6769ffdb1a968dff79632b85604d0",
-    "e1a673830a9c7bfa47b1cd3d5e4178f4c9651d80a4eab02c9c23a1c3ec6250ce",
-};
-
-// Gate-only Python dependency (tests/requirements.txt, used by check_scripts
-// in tests/check.sh to parse .github/workflows/ci.yml). Same discipline as
-// the websocket-client pin above: exact version and both file hashes are
-// transcribed from that manifest (sdist and cp312 manylinux x86_64 wheel)
-// and re-checked on every configure. The license is PyPI's declared value
-// for this release (MIT).
-const sbom_pyyaml_version = "6.0.5";
-const sbom_pyyaml_sha256 = [_][]const u8{
-    "0a4ff1cc504d5eb9d6b29df2b701379809d9a98a6d30c09a0ae135feb9b3b5f4",
-    "16aa9de7f6e3f71936a4bd131b00fe968a35c5964ae7a2af6395c69686860426",
-};
+const sbom_vanjs_sha256 = "8136cb3c24633cbbb26b0dc7154a739d532ef9a0c4f8dd32bb4df752f99ae4c5";
 
 /// CycloneDX 1.5 inventory of the third-party components behind a shipped
 /// artifact. Downstream consumers and vulnerability scanners cannot recover
 /// this by reading the manifests, so it is generated and installed next to the
 /// binaries; `zig build sbom` writes it alone.
 ///
-/// websocket-client and PyYAML are listed with scope "excluded":
-/// tests/requirements.txt pins them with hashes, but nothing links either
-/// into a shipped artifact.
-///
-/// The system libraries linked only under -Dfltk (FLTK 1.3 and the X11 stack
-/// its bridge names) and under -Dhost (libwasmer) are undeclared system
-/// dependencies: no version is pinned in-tree, they arrive from the host
-/// package manager, and the FLTK binary is not covered by the
-/// byte-identical-rebuild gate. They appear in the inventory only when the
-/// build that produced this document actually links them, so a default
-/// install never claims a component it does not contain — and a -Dfltk
-/// install names the LGPL-licensed library a consumer would otherwise miss.
-/// FLTK records the exact version its own headers declare (fltkVersion),
-/// read at configure from the layout findFltk selected. The series the probe
-/// accepts is still 1.3, but the inventory names the library that linked:
-/// recording only the series would let a 1.3.8 host and a 1.3.9 host ship
-/// byte-identical SBOMs for different libraries. Wasmer records the exact
-/// version its preflighted header declares (wasmerVersion, the
-/// WASMER_VERSION_MAJOR/MINOR/PATCH triple upstream wasmer.h carries) for
-/// the same reason; its license is MIT, the grant upstream's LICENSE file
-/// carries for the wasmer workspace, recorded here rather than guessed
-/// only because the header that ships with the library does not restate it.
+/// The system libraries linked only under -Dfltk (FLTK 1.4 and X11/Cocoa)
+/// and under -Dhost (libwasmer) are undeclared system dependencies: no version
+/// is pinned in-tree, they arrive from the host package manager, and the FLTK
+/// binary is not covered by the byte-identical-rebuild gate. They appear in
+/// the inventory only when the build that produced this document actually
+/// links them, so a default install never claims a component it does not
+/// contain — and a -Dfltk install names the LGPL-licensed library a consumer
+/// would otherwise miss. FLTK records the exact version its own headers
+/// declare (fltkVersion), read at configure from the layout findFltk selected.
+/// Wasmer records the exact version its preflighted header declares
+/// (wasmerVersion, the WASMER_VERSION_MAJOR/MINOR/PATCH triple upstream
+/// wasmer.h carries) for the same reason; its license is MIT.
 ///
 /// No timestamp and no serial number: the byte-identical rebuild gate compares
 /// two builds of one commit, and a generated identity would differ between
@@ -1089,44 +1078,16 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
         @panic("vendored VanJS digest is stale");
     }
 
-    // websocket-client is test-only, but its record is kept honest the same
-    // way: the exact pin and both hashes must still be the ones
-    // tests/requirements.txt carries, or the inventory would describe a
-    // release the manifest no longer installs.
-    const requirements = @embedFile("tests/requirements.txt");
-    if (std.mem.find(u8, requirements, "websocket-client==" ++ sbom_websocket_version) == null) {
-        std.log.err("tests/requirements.txt no longer pins websocket-client at {s}; update sbom_websocket_version and the SBOM in build.zig", .{sbom_websocket_version});
-        @panic("SBOM dependency pin is stale");
-    }
-    for (sbom_websocket_sha256) |digest| {
-        if (std.mem.find(u8, requirements, digest) == null) {
-            std.log.err("tests/requirements.txt no longer pins sha256 {s} for websocket-client; update sbom_websocket_sha256 and the SBOM in build.zig", .{digest});
-            @panic("SBOM dependency pin is stale");
-        }
-    }
-    if (std.mem.find(u8, requirements, "PyYAML==" ++ sbom_pyyaml_version) == null) {
-        std.log.err("tests/requirements.txt no longer pins PyYAML at {s}; update sbom_pyyaml_version and the SBOM in build.zig", .{sbom_pyyaml_version});
-        @panic("SBOM dependency pin is stale");
-    }
-    for (sbom_pyyaml_sha256) |digest| {
-        if (std.mem.find(u8, requirements, digest) == null) {
-            std.log.err("tests/requirements.txt no longer pins sha256 {s} for PyYAML; update sbom_pyyaml_sha256 and the SBOM in build.zig", .{digest});
-            @panic("SBOM dependency pin is stale");
-        }
-    }
-
     const zine_ref = "pkg:generic/zine@" ++ package_version;
     const toml_ref = "pkg:github/sam701/zig-toml@" ++ sbom_toml_commit;
     // generic, not npm: the vendored bytes are a local repackaging that
     // matches no published artifact (see sbom_vanjs_sha256), so an npm purl
     // would name a package the inventory cannot verify against.
     const vanjs_ref = "pkg:generic/vanjs";
-    const websocket_ref = "pkg:pypi/websocket-client@" ++ sbom_websocket_version;
-    const pyyaml_ref = "pkg:pypi/PyYAML@" ++ sbom_pyyaml_version;
     // The caller fails configure when a linked FLTK's version does not
     // parse, so no shipped inventory reaches this fallback; it names the
     // series only for a document that lists no FLTK component at all.
-    const fltk_version = fltk_exact_version orelse "1.3";
+    const fltk_version = fltk_exact_version orelse "1.4";
     // Runtime purl: fltk_version comes from the host headers at configure,
     // so the ref (and every fragment naming it) is formatted, not concatted.
     const fltk_ref = std.fmt.allocPrint(b.allocator, "pkg:generic/fltk@{s}", .{fltk_version}) catch @panic("out of memory");
@@ -1262,55 +1223,6 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
         "        { \"name\": \"zine:vendored\", \"value\": \"src/gui/van.min.js\" },\n" ++
         "        { \"name\": \"zine:licenseFile\", \"value\": \"share/licenses/zine/van.LICENSE\" }\n" ++
         "      ]\n" ++
-        "    },\n" ++
-        // Test-only. The version and the two sha256 values are the ones
-        // tests/requirements.txt pins; addSbom re-checks them against that
-        // manifest above, so this transcription cannot drift from it. The
-        // license is the release's declared PyPI license.
-        "    {\n" ++
-        "      \"type\": \"library\",\n" ++
-        "      \"scope\": \"excluded\",\n" ++
-        "      \"bom-ref\": \"" ++ websocket_ref ++ "\",\n" ++
-        "      \"name\": \"websocket-client\",\n" ++
-        "      \"version\": \"" ++ sbom_websocket_version ++ "\",\n" ++
-        "      \"purl\": \"" ++ websocket_ref ++ "\",\n" ++
-        "      \"licenses\": [ { \"license\": { \"id\": \"Apache-2.0\" } } ],\n" ++
-        "      \"hashes\": [\n" ++
-        "        { \"alg\": \"SHA-256\", \"content\": \"" ++ sbom_websocket_sha256[0] ++ "\" },\n" ++
-        "        { \"alg\": \"SHA-256\", \"content\": \"" ++ sbom_websocket_sha256[1] ++ "\" }\n" ++
-        "      ],\n" ++
-        "      \"externalReferences\": [\n" ++
-        "        { \"type\": \"distribution\", \"url\": \"https://pypi.org/project/websocket-client/" ++ sbom_websocket_version ++ "/\" }\n" ++
-        "      ],\n" ++
-        "      \"properties\": [\n" ++
-        "        { \"name\": \"zine:consumer\", \"value\": \"tests/test_msvc_cli.sh\" },\n" ++
-        "        { \"name\": \"zine:manifest\", \"value\": \"tests/requirements.txt\" }\n" ++
-        "      ]\n" ++
-        "    },\n" ++
-        // Gate-only, like the websocket-client record above. The version
-        // and the two sha256 values are the sdist and cp312 manylinux
-        // x86_64 wheel hashes tests/requirements.txt pins; addSbom
-        // re-checks them against that manifest above. The license is the
-        // release's declared PyPI license.
-        "    {\n" ++
-        "      \"type\": \"library\",\n" ++
-        "      \"scope\": \"excluded\",\n" ++
-        "      \"bom-ref\": \"" ++ pyyaml_ref ++ "\",\n" ++
-        "      \"name\": \"PyYAML\",\n" ++
-        "      \"version\": \"" ++ sbom_pyyaml_version ++ "\",\n" ++
-        "      \"purl\": \"" ++ pyyaml_ref ++ "\",\n" ++
-        "      \"licenses\": [ { \"license\": { \"id\": \"MIT\" } } ],\n" ++
-        "      \"hashes\": [\n" ++
-        "        { \"alg\": \"SHA-256\", \"content\": \"" ++ sbom_pyyaml_sha256[0] ++ "\" },\n" ++
-        "        { \"alg\": \"SHA-256\", \"content\": \"" ++ sbom_pyyaml_sha256[1] ++ "\" }\n" ++
-        "      ],\n" ++
-        "      \"externalReferences\": [\n" ++
-        "        { \"type\": \"distribution\", \"url\": \"https://pypi.org/project/PyYAML/" ++ sbom_pyyaml_version ++ "/\" }\n" ++
-        "      ],\n" ++
-        "      \"properties\": [\n" ++
-        "        { \"name\": \"zine:consumer\", \"value\": \"tests/check.sh (check_scripts)\" },\n" ++
-        "        { \"name\": \"zine:manifest\", \"value\": \"tests/requirements.txt\" }\n" ++
-        "      ]\n" ++
         "    }" ++ (if (include_fltk or include_wasmer) ",\n" else "\n");
     // System libraries, present only in a build that links them; see
     // fltk_component / wasmer_component above for how each block reads.
@@ -1325,8 +1237,8 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
         std.fmt.allocPrint(b.allocator, ",\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}", .{wasmer_ref}) catch @panic("out of memory")
     else
         "";
-    const rest = std.fmt.allocPrint(b.allocator, "  ],\n  \"dependencies\": [\n{s}    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}{s}{s}\n  ]\n}}\n", .{
-        zine_edge, toml_ref, vanjs_ref, websocket_ref, pyyaml_ref, fltk_dep, wasmer_dep,
+    const rest = std.fmt.allocPrint(b.allocator, "  ],\n  \"dependencies\": [\n{s}    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}{s}{s}\n  ]\n}}\n", .{
+        zine_edge, toml_ref, vanjs_ref, fltk_dep, wasmer_dep,
     }) catch @panic("out of memory");
     const document_full = std.fmt.allocPrint(b.allocator, "{s}{s}{s}{s}", .{
         document,
@@ -1349,7 +1261,7 @@ pub fn build(b: *std.Build) void {
     const os_override = b.option(std.Target.Os.Tag, "os", "Override target OS (e.g. macos with -Darch=x86_64)");
     const build_all = b.option(bool, "all", "Build all targets (x86 + x86_64 + wasm32 + wasm64)") orelse false;
 
-    const use_fltk = b.option(bool, "fltk", "Enable FLTK native GUI backend (requires -Darch=x86_64)") orelse false;
+    const use_fltk = b.option(bool, "fltk", "Enable FLTK native GUI backend (Linux x86/x86_64 and macOS)") orelse false;
     const build_host_early = b.option(bool, "host", "Build zine-host (wasmer wrapper with JIT support; needs /usr/include/wasmer.h, -lwasmer, and cc on PATH)") orelse false;
     const embed_stubs = !(b.option(bool, "external-stubs", "Load Win32 stubs from external DLLs instead of embedding them") orelse false);
     const enable_jit_host = b.option(bool, "jit_host", "Enable JIT host imports (requires zine-host or browser)") orelse false;
@@ -1383,8 +1295,8 @@ pub fn build(b: *std.Build) void {
 
     const fltk = findFltk(b);
     if (use_fltk) {
-        if (arch) |a| if (a != .x86_64) {
-            std.log.err("-Dfltk needs -Darch=x86_64: the bridge links the 64-bit system FLTK libraries, got -Darch={s}", .{@tagName(a)});
+        if (arch) |a| if (a == .wasm32 or a == .wasm64) {
+            std.log.err("-Dfltk is only supported on native targets (x86, x86_64, aarch64), got -Darch={s}", .{@tagName(a)});
             @panic("unsupported -Dfltk target");
         };
         // Name the missing packages instead of failing later with a C
@@ -1397,10 +1309,11 @@ pub fn build(b: *std.Build) void {
 
     for (archs_to_build) |a| {
         const is_macos_host_default = (arch == null and !build_all and b.graph.host.result.os.tag == .macos);
+        const is_native_target = (a != .wasm32 and a != .wasm64);
         const target = if (is_macos_host_default)
             b.graph.host
         else
-            b.resolveTargetQuery(if (use_fltk and a == .x86_64) fltkQuery(b) else queryForArch(a, os_override));
+            b.resolveTargetQuery(if (use_fltk and is_native_target) fltkQuery(b, a, os_override) else queryForArch(a, os_override));
 
         const toml_dep = b.dependency("toml", .{
             .target = target,
@@ -1455,9 +1368,7 @@ pub fn build(b: *std.Build) void {
                 cli_test_step.dependOn(&cli_test.step);
             }
         } else {
-            // FLTK is only built for x86_64; -Dall also builds x86, which has no
-            // FLTK bridge.
-            const exe = addNativeExe(b, a, target, optimize, toml_dep.module("toml"), if (use_fltk and a == .x86_64) fltk else null, embed_stubs, web_assets);
+            const exe = addNativeExe(b, a, target, optimize, toml_dep.module("toml"), if (use_fltk) fltk else null, embed_stubs, web_assets);
             b.installArtifact(exe);
             const cli_test = b.addSystemCommand(&.{"bash"});
             cli_test.addFileArg(b.path("tests/test_cli.sh"));
@@ -1465,7 +1376,7 @@ pub fn build(b: *std.Build) void {
             cli_test.addArtifactArg2(exe, .{});
             cli_test_step.dependOn(&cli_test.step);
 
-            // Only add run step for the default (x86) target. It runs the
+            // Only add run step for the default target. It runs the
             // compile artifact directly and does not depend on the install
             // step: `zig build run -Doptimize=debug` must not overwrite the
             // shipped-mode binary in zig-out/bin/ that scripts launch.
@@ -1483,9 +1394,9 @@ pub fn build(b: *std.Build) void {
                 const run_step = b.step("run", "Run the app (without installing; defaults to -Doptimize=debug)");
                 const run_optimize = optimize_opt orelse release_opt orelse std.lang.Optimize.debug;
                 const run_exe = if (run_optimize == optimize) exe else blk: {
-                    const run_target = if (is_macos_host_default) b.graph.host else b.resolveTargetQuery(queryForArch(a, os_override));
+                    const run_target = if (is_macos_host_default) b.graph.host else b.resolveTargetQuery(if (use_fltk) fltkQuery(b, a, os_override) else queryForArch(a, os_override));
                     const run_toml = b.dependency("toml", .{ .target = run_target, .optimize = run_optimize });
-                    break :blk addNativeExe(b, a, run_target, run_optimize, run_toml.module("toml"), null, embed_stubs, web_assets);
+                    break :blk addNativeExe(b, a, run_target, run_optimize, run_toml.module("toml"), if (use_fltk) fltk else null, embed_stubs, web_assets);
                 };
                 const run_cmd = b.addRunArtifact(run_exe);
                 run_step.dependOn(&run_cmd.step);
@@ -1865,10 +1776,14 @@ pub fn build(b: *std.Build) void {
     const check_cxx_step = b.step("check-cxx", "Compile src/gui/fltk_bridge.cpp warning-free");
     check_cxx_step.dependOn(&fmt_check.step);
     if (fltk) |layout| {
+        const cxx_target = if (b.graph.host.result.os.tag == .macos)
+            b.graph.host
+        else
+            b.resolveTargetQuery(fltkQuery(b, .x86_64, null));
         const cxx_check = b.addObject(.{
             .name = "fltk_bridge_check",
             .root_module = b.createModule(.{
-                .target = b.resolveTargetQuery(fltkQuery(b)),
+                .target = cxx_target,
                 .optimize = optimize,
             }),
         });

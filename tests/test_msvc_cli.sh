@@ -33,8 +33,7 @@
 #   that the 32-bit interpreter can't handle).
 #
 # Key constraints:
-# - Requires python3 with websocket-client (see tests/requirements.txt) for
-#   the WebSocket test helpers (ws_*.py)
+# - Requires bun (see .bun-version) for the WebSocket test helper (tests/scripts/ws_dialog.ts)
 # - CL.EXE treats paths starting with / as options, so use relative paths
 # - NMAKE can't shell out (no cmd.exe), so skip shell-dependent tests
 # - All paths passed to Win32 tools should use backslashes or relative form
@@ -198,10 +197,10 @@ COMMON_BIN="$MSVC_ROOT/Common/MSDev98/Bin"
 COMMON_TOOLS="$MSVC_ROOT/Common/Tools"
 
 # The WebSocket dialog sections (CC, CF, PD, FT, PS) drive the web picker
-# with inline python3 helpers (ws_*.py). Without websocket-client they fail
-# minutes in, after the build and the GUI sections, with a traceback in a
-# capture file: name the missing dependency here, before any of that runs.
-# A filtered run that selects none of those sections needs no python.
+# with the Bun TypeScript helper (tests/scripts/ws_dialog.ts). Without bun they fail
+# minutes in, after the build and the GUI sections: name the missing
+# dependency here, before any of that runs.
+# A filtered run that selects none of those sections needs no bun.
 NEEDS_WEBSOCKET=false
 for section in "CC|choosecolor|colordlg" "CF|font|choosefont" "PD|printdlg|print" \
     "FT|findtext|find" "PS|pagesetup|pagesetupdlg"; do
@@ -215,32 +214,8 @@ for section in "CC|choosecolor|colordlg" "CF|font|choosefont" "PD|printdlg|print
     fi
 done
 if [ "$NEEDS_WEBSOCKET" = "true" ]; then
-    if ! command -v python3 >/dev/null 2>&1; then
-        echo "FATAL: python3 not found in PATH (required by the WebSocket tests)" >&2
-        echo "install websocket-client from tests/requirements.txt:" >&2
-        echo "  uv pip sync --require-hashes tests/requirements.txt" >&2
-        exit 1
-    fi
-    if ! python3 -c 'import websocket' >/dev/null 2>&1; then
-        echo "FATAL: python3 websocket-client not installed (required by the WebSocket tests)" >&2
-        echo "install it with: uv pip sync --require-hashes tests/requirements.txt" >&2
-        exit 1
-    fi
-    # The version is pinned exactly in tests/requirements.txt like PyYAML
-    # is in check_scripts: an ambient other version can change the inline
-    # clients' behaviour after minutes of build and GUI sections, so refuse
-    # it here by name instead. websocket.__version__ is the installed pin.
-    pinned_websocket=$(sed -n 's/^websocket-client==\([^ \\]*\).*/\1/p' "$ROOT/tests/requirements.txt")
-    have_websocket=$(python3 -c 'import websocket; print(websocket.__version__)' 2>/dev/null || true)
-    # Exactly one pin line: head -n 1 silently took the first of two, so
-    # a duplicated second pin never fired (same fix as check_scripts).
-    if [[ -z "$pinned_websocket" || $(printf '%s\n' "$pinned_websocket" | grep -c .) -ne 1 ]]; then
-        echo "FATAL: expected exactly one pinned websocket-client version line in tests/requirements.txt, found: ${pinned_websocket:-none}" >&2
-        exit 1
-    fi
-    if [[ "$have_websocket" != "$pinned_websocket" ]]; then
-        echo "FATAL: websocket-client $have_websocket is installed, tests/requirements.txt pins exactly $pinned_websocket" >&2
-        echo "install it with: uv pip sync --require-hashes tests/requirements.txt" >&2
+    if ! command -v bun >/dev/null 2>&1; then
+        echo "FATAL: bun not found in PATH (required by the WebSocket tests)" >&2
         exit 1
     fi
 fi
@@ -3264,32 +3239,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
 }
 CC_EOF
 
-cat > ws_cc.py <<'WSCC_EOF'
-import json, sys, time
-import websocket
-ws = websocket.create_connection("ws://127.0.0.1:1995/ws", timeout=15)
-sent = False
-deadline = time.time() + 12
-try:
-    while time.time() < deadline:
-        try:
-            opcode, data = ws.recv_data(control_frame=False)
-        except Exception:
-            break
-        if isinstance(data, bytes) and data[:4] == b"AUD\x00":
-            data = data[4:]
-        try:
-            obj = json.loads(data)
-        except Exception:
-            continue
-        if obj.get("type") == "show_color_dialog" and not sent:
-            ws.send(json.dumps({"type": "color_selected", "color": 0x00FF0000}))
-            sent = True
-            break
-finally:
-    ws.close()
-WSCC_EOF
-
 rc=$(run cc_cl.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/CL.EXE" /nologo /c /I"$VC_INCLUDE" /Focc_gui.obj cc_gui.c)
 if [ "$rc" = "0" ] && [ -f cc_gui.obj ]; then
     pass "CC: CL /c cc_gui.c" ""
@@ -3311,7 +3260,9 @@ if [ -f cc_gui.exe ]; then
         timeout 30 "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./cc_gui.exe > cc_out.txt 2>&1 &
         CC_APP_PID=$!
         sleep 4
-        timeout 20 python3 ws_cc.py >> cc_out.txt 2>&1
+        timeout 20 bun "$ROOT/tests/scripts/ws_dialog.ts" \
+            --expect show_color_dialog \
+            --reply '{"type":"color_selected","color":16711680}' >> cc_out.txt 2>&1
         wait "$CC_APP_PID"
         if grep -q "cc-check: ok" cc_out.txt 2>/dev/null; then
             pass "CC: run cc_gui.exe" "(ChooseColor round-trip via web client)"
@@ -3394,33 +3345,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
 }
 CF_EOF
 
-cat > ws_cf.py <<'WSCF_EOF'
-import json, time
-import websocket
-ws = websocket.create_connection("ws://127.0.0.1:1995/ws", timeout=15)
-sent = False
-deadline = time.time() + 12
-try:
-    while time.time() < deadline:
-        try:
-            opcode, data = ws.recv_data(control_frame=False)
-        except Exception:
-            break
-        if isinstance(data, bytes) and data[:4] == b"AUD\x00":
-            data = data[4:]
-        try:
-            obj = json.loads(data)
-        except Exception:
-            continue
-        if obj.get("type") == "open_font_dialog" and not sent:
-            ws.send(json.dumps({"type": "font_chosen", "face": "Courier New",
-                                "size": 14, "bold": True, "italic": True}))
-            sent = True
-            break
-finally:
-    ws.close()
-WSCF_EOF
-
 rc=$(run cf_cl.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/CL.EXE" /nologo /c /I"$VC_INCLUDE" /Focf_gui.obj cf_gui.c)
 if [ "$rc" = "0" ] && [ -f cf_gui.obj ]; then
     pass "CF: CL /c cf_gui.c" ""
@@ -3442,7 +3366,9 @@ if [ -f cf_gui.exe ]; then
         timeout 30 "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./cf_gui.exe > cf_out.txt 2>&1 &
         CF_APP_PID=$!
         sleep 4
-        timeout 20 python3 ws_cf.py >> cf_out.txt 2>&1
+        timeout 20 bun "$ROOT/tests/scripts/ws_dialog.ts" \
+            --expect open_font_dialog \
+            --reply '{"type":"font_chosen","face":"Courier New","size":14,"bold":true,"italic":true}' >> cf_out.txt 2>&1
         wait "$CF_APP_PID"
         if grep -q "cf-check: ok" cf_out.txt 2>/dev/null; then
             pass "CF: run cf_gui.exe" "(ChooseFont round-trip via web client)"
@@ -3773,32 +3699,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
 }
 PD_EOF
 
-cat > ws_pd.py <<'WSPD_EOF'
-import json, time
-import websocket
-ws = websocket.create_connection("ws://127.0.0.1:1995/ws", timeout=15)
-sent = False
-deadline = time.time() + 12
-try:
-    while time.time() < deadline:
-        try:
-            opcode, data = ws.recv_data(control_frame=False)
-        except Exception:
-            break
-        if isinstance(data, bytes) and data[:4] == b"AUD\x00":
-            data = data[4:]
-        try:
-            obj = json.loads(data)
-        except Exception:
-            continue
-        if obj.get("type") == "show_print_dialog" and not sent:
-            ws.send(json.dumps({"type": "print_chosen", "from": 1, "to": 3, "copies": 2}))
-            sent = True
-            break
-finally:
-    ws.close()
-WSPD_EOF
-
 rc=$(run pd_cl.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/CL.EXE" /nologo /c /I"$VC_INCLUDE" /Fopd_gui.obj pd_gui.c)
 if [ "$rc" = "0" ] && [ -f pd_gui.obj ]; then
     pass "PD: CL /c pd_gui.c" ""
@@ -3820,7 +3720,9 @@ if [ -f pd_gui.exe ]; then
         timeout 30 "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./pd_gui.exe > pd_out.txt 2>&1 &
         PD_APP_PID=$!
         sleep 4
-        timeout 20 python3 ws_pd.py >> pd_out.txt 2>&1
+        timeout 20 bun "$ROOT/tests/scripts/ws_dialog.ts" \
+            --expect show_print_dialog \
+            --reply '{"type":"print_chosen","from":1,"to":3,"copies":2}' >> pd_out.txt 2>&1
         wait "$PD_APP_PID"
         if grep -q "pd-check: ok" pd_out.txt 2>/dev/null; then
             pass "PD: run pd_gui.exe" "(PrintDlg round-trip via web client)"
@@ -3917,34 +3819,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
 }
 FT_EOF
 
-cat > ws_ft.py <<'WSFT_EOF'
-import json, time
-import websocket
-ws = websocket.create_connection("ws://127.0.0.1:1995/ws", timeout=15)
-sent = False
-deadline = time.time() + 12
-try:
-    while time.time() < deadline:
-        try:
-            opcode, data = ws.recv_data(control_frame=False)
-        except Exception:
-            break
-        if isinstance(data, bytes) and data[:4] == b"AUD\x00":
-            data = data[4:]
-        try:
-            obj = json.loads(data)
-        except Exception:
-            continue
-        if obj.get("type") == "open_find_dialog" and not sent:
-            ws.send(json.dumps({"type": "find_action", "action": "find_next",
-                                "findText": "needle", "replaceText": "",
-                                "matchCase": False, "searchDown": True}))
-            sent = True
-            break
-finally:
-    ws.close()
-WSFT_EOF
-
 rc=$(run ft_cl.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/CL.EXE" /nologo /c /I"$VC_INCLUDE" /Foft_gui.obj ft_gui.c)
 if [ "$rc" = "0" ] && [ -f ft_gui.obj ]; then
     pass "FT: CL /c ft_gui.c" ""
@@ -3966,7 +3840,9 @@ if [ -f ft_gui.exe ]; then
         timeout 30 "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./ft_gui.exe > ft_out.txt 2>&1 &
         FT_APP_PID=$!
         sleep 4
-        timeout 20 python3 ws_ft.py >> ft_out.txt 2>&1
+        timeout 20 bun "$ROOT/tests/scripts/ws_dialog.ts" \
+            --expect open_find_dialog \
+            --reply '{"type":"find_action","action":"find_next","findText":"needle","replaceText":"","matchCase":false,"searchDown":true}' >> ft_out.txt 2>&1
         wait "$FT_APP_PID"
         if grep -q "ft-check: ok" ft_out.txt 2>/dev/null; then
             pass "FT: run ft_gui.exe" "(FindText FINDMSG round-trip via web client)"
@@ -4057,34 +3933,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmd, int show) {
 }
 PS_EOF
 
-cat > ws_ps.py <<'WSPS_EOF'
-import json, time
-import websocket
-ws = websocket.create_connection("ws://127.0.0.1:1995/ws", timeout=15)
-sent = False
-deadline = time.time() + 12
-try:
-    while time.time() < deadline:
-        try:
-            opcode, data = ws.recv_data(control_frame=False)
-        except Exception:
-            break
-        if isinstance(data, bytes) and data[:4] == b"AUD\x00":
-            data = data[4:]
-        try:
-            obj = json.loads(data)
-        except Exception:
-            continue
-        if obj.get("type") == "show_page_setup_dialog" and not sent:
-            ws.send(json.dumps({"type": "page_setup_chosen",
-                                "left": 2000, "top": 1500, "right": 1000, "bottom": 500,
-                                "paperW": 8500, "paperH": 11000, "orientation": 0}))
-            sent = True
-            break
-finally:
-    ws.close()
-WSPS_EOF
-
 rc=$(run ps_cl.txt "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" "$VC_BIN/CL.EXE" /nologo /c /I"$VC_INCLUDE" /Fops_gui.obj ps_gui.c)
 if [ "$rc" = "0" ] && [ -f ps_gui.obj ]; then
     pass "PS: CL /c ps_gui.c" ""
@@ -4106,7 +3954,9 @@ if [ -f ps_gui.exe ]; then
         timeout 30 "${WINLOADER_CMD[@]}" "${ZINE_FLAGS[@]+${ZINE_FLAGS[@]}}" ./ps_gui.exe > ps_out.txt 2>&1 &
         PS_APP_PID=$!
         sleep 4
-        timeout 20 python3 ws_ps.py >> ps_out.txt 2>&1
+        timeout 20 bun "$ROOT/tests/scripts/ws_dialog.ts" \
+            --expect show_page_setup_dialog \
+            --reply '{"type":"page_setup_chosen","left":2000,"top":1500,"right":1000,"bottom":500,"paperW":8500,"paperH":11000,"orientation":0}' >> ps_out.txt 2>&1
         wait "$PS_APP_PID"
         if grep -q "ps-check: ok" ps_out.txt 2>/dev/null; then
             pass "PS: run ps_gui.exe" "(PageSetupDlg round-trip via web client)"

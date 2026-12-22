@@ -23,8 +23,10 @@ this guarantee.
 # Default (32-bit x86 on Linux, host architecture on macOS)
 zig build
 
-# 64-bit Linux with native GUI
+# Linux or macOS with native FLTK GUI
+zig build -Dfltk
 zig build -Darch=x86_64 -Dfltk
+zig build -Darch=x86 -Dfltk
 
 # macOS Apple Silicon / Intel
 zig build -Darch=aarch64
@@ -37,19 +39,30 @@ zig build -Darch=wasm32
 zig build -Dall
 ```
 
-`-Dfltk` links the system FLTK 1.3 libraries, so it needs them installed
-first. The build finds the headers in Arch's `/usr/include/fltk1.3/FL` (with
-the libraries in `/usr/lib/fltk1.3`) or Debian's `/usr/include/FL`. On
-Debian/Ubuntu:
+`-Dfltk` links the system FLTK 1.4 libraries on Linux (`x86` and `x86_64`) and
+macOS (`aarch64` and `x86_64`), so they need to be installed first. On macOS,
+the build probes Homebrew (`/opt/homebrew`, `/usr/local`) and MacPorts
+(`/opt/local`):
 
 ```sh
-sudo apt install libfltk1.3-dev libx11-dev libxext-dev libxft-dev \
+brew install fltk
+```
+
+On Linux, the build probes `/usr/local/include/FL` and `/usr/include/FL`.
+Install FLTK 1.4 development packages (`libfltk1.4-dev` or build FLTK 1.4.5
+from source into `/usr/local`) along with the X11 dev packages:
+
+```sh
+sudo apt install libx11-dev libxext-dev libxft-dev \
     libfontconfig1-dev libxinerama-dev libxcursor-dev libxrender-dev \
     libxfixes-dev
 ```
 
-CI installs the pinned `libfltk1.3-dev=1.3.8-6.1build2` archive with its
-SHA-512 verified against the distro index (see `.github/workflows/ci.yml`);
+For 32-bit `-Darch=x86 -Dfltk` on a 64-bit Linux host, install the matching
+32-bit packages (`:i386` on Debian/Ubuntu or `lib32-fltk` on Arch).
+
+CI installs the pinned `fltk-1.4.5-source.tar.gz` headers with its
+SHA-512 verified (see `.github/workflows/ci.yml`);
 an unpinned local install is fine for development, but the version the
 headers declare is what a `-Dfltk` SBOM records.
 
@@ -62,15 +75,12 @@ byte-identical-rebuild gate above.
 
 ### Third-party code
 
-Four things come from outside this repository, and each is pinned where it
-can be:
+Two third-party components come from outside this repository, and each is pinned:
 
 | Component | Version | How it arrives |
 |---|---|---|
 | `zig-toml` (the only Zig package dependency, MIT) | commit `4a13e49`, package `0.3.0` | `build.zig.zon` names a commit-pinned `git+https` URL with a Zig content hash; its license ships as `share/licenses/zine/zig-toml.LICENSE` |
-| VanJS (MIT), embedded in the web UI | repackaged, no upstream release named; SHA-256 pinned | vendored at `src/gui/van.min.js`, shipped as `share/licenses/zine/van.LICENSE` |
-| `websocket-client` (Apache-2.0), MSVC integration tests only | `1.9.2` | `tests/requirements.txt`, exact pin with two sha256 hashes |
-| `PyYAML` (MIT), gate `check_scripts` only | `6.0.5` | `tests/requirements.txt`, exact pin with sdist and cp312-wheel sha256 hashes; installed with `--require-hashes` in CI and version-checked by the gate |
+| VanJS (MIT), embedded in the web UI | `1.6.2` global-script repackaging; SHA-256 pinned | vendored at `src/gui/van.min.js`, shipped as `share/licenses/zine/van.LICENSE` |
 
 Two optional builds link system libraries that arrive from the host package
 manager instead of a manifest, so no patch version is pinned in-tree for
@@ -78,7 +88,7 @@ Wasmer; FLTK's exact linked version is read from its headers (below):
 
 | Component | When it is linked | Version recorded in-tree |
 |---|---|---|
-| FLTK 1.3 (+ the X11 libraries its bridge names), LGPL-2.0-or-later with a static-linking exception | `-Dfltk` | the exact version the found headers declare (`FL_MAJOR_VERSION`/`FL_MINOR_VERSION`/`FL_PATCH_VERSION`), read at configure; CI pins `1.3.8-6.1build2` |
+| FLTK 1.4 (+ X11 libraries on Linux or Cocoa framework on macOS), LGPL-2.0-or-later with a static-linking exception | `-Dfltk` | the exact version the found headers declare (`FL_MAJOR_VERSION`/`FL_MINOR_VERSION`/`FL_PATCH_VERSION`), read at configure; CI pins `1.4.5` |
 | Wasmer C API (`-lwasmer`, `/usr/include/wasmer.h`) plus a system `cc`, MIT | `-Dhost` | the exact version the preflighted header declares (`WASMER_VERSION_MAJOR`/`WASMER_VERSION_MINOR`/`WASMER_VERSION_PATCH`), read at configure; a header without the triple fails configure |
 
 `zig build sbom` writes a CycloneDX 1.5 inventory of the pinned components
@@ -230,7 +240,7 @@ native binary too, and only the WASI build reads the accepted one.
 | `-Dos=macos` | Override target OS to macOS (e.g. `-Darch=x86_64 -Dos=macos`) |
 | `-Dall` | Build all Linux and WASI architectures |
 | `-Doptimize=debug\|safe\|fast\|small` | Optimization mode (default: safe) |
-| `-Dfltk` | Enable native FLTK GUI backend (Linux x86_64 only) |
+| `-Dfltk` | Enable native FLTK GUI backend (Linux x86/x86_64 and macOS) |
 | `-Djit_host` | Enable JIT host imports for WASM builds |
 | `-Dexternal-stubs` | Load Win32 stubs from DLLs instead of embedding |
 | `-Ddll=<name>\|all` | Build Windows DLL stubs as shared libraries |
@@ -243,9 +253,7 @@ an existing MSVC 6.0 installation at `tools/MSVC600/`, including `VC98/Bin`,
 `VC98/Include`, `VC98/Lib`, and `Common/`. These proprietary fixtures are not
 included in a clone. The script builds the selected interpreter automatically;
 WASM execution also requires the selected runtime on `PATH`. WebSocket tests
-require Python 3 and the dependencies in `tests/requirements.txt`, installed
-with `uv pip sync --require-hashes tests/requirements.txt` so the
-sha256 pins in that file are actually enforced (the same command CI runs).
+require pinned Bun (`.bun-version`).
 
 ```sh
 # Unit tests (no Windows binaries or GUI dependencies needed)
@@ -334,8 +342,7 @@ checks, and no WASM runtime is needed either (`test-cli` covers only the
 native targets in the gate; the wasm32 CLI suite needs an unpinned
 `wasmtime` on `PATH`, outside the gate). One system
 package is: the `check_cxx` step compiles `src/gui/fltk_bridge.cpp`, so the
-FLTK 1.3 development headers have to be installed (`libfltk1.3-dev` on
-Debian/Ubuntu). The headers alone are enough, because that step links nothing
+FLTK 1.4 development headers have to be installed (`brew install fltk` on macOS, or FLTK 1.4 headers in `/usr/local/include/FL` or `/usr/include/FL` on Linux). The headers alone are enough, because that step links nothing
 and never reaches an X11 runtime. The gate exports
 `LC_ALL=C` and `TZ=UTC` so its own output, and the sort order inside it, do
 not follow the developer's locale, and pins `PYTHONHASHSEED=0` and

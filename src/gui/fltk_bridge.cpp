@@ -1,5 +1,5 @@
 /*
- * C-callable FLTK 1.3 bridge for fltk_ui.zig. Covers windows, framebuffer
+ * C-callable FLTK 1.4 bridge for fltk_ui.zig. Covers windows, framebuffer
  * blits, the menu bar, dialogs, and threading.
  */
 
@@ -2019,10 +2019,10 @@ void fltk_edit_set_text(const char* text) {
     g_edit_guest_change = false;
 }
 
-/* Normalized selection [b, e): Fl_Input selection is between position() and
- * mark(); return b <= e ordered. */
+/* Normalized selection [b, e): Fl_Input selection is between insert_position()
+ * and mark(); return b <= e ordered. */
 static void edit_norm_sel(int* b, int* e) {
-    int pos = g_edit_input->position();
+    int pos = g_edit_input->insert_position();
     int mk = g_edit_input->mark();
     *b = pos < mk ? pos : mk;
     *e = pos < mk ? mk : pos;
@@ -2035,7 +2035,7 @@ void fltk_edit_set_sel(int start, int end) {
     if (end < 0 || end > len) end = len;
     if (start > len) start = len;
     g_edit_guest_change = true;
-    g_edit_input->position(end);
+    g_edit_input->insert_position(end);
     g_edit_input->mark(start);
     g_edit_guest_change = false;
 }
@@ -2055,7 +2055,7 @@ void fltk_edit_replace_sel(const char* text) {
     tmp[(size_t)len - (e - b) + n] = 0;
     g_edit_guest_change = true;
     g_edit_input->value(tmp);
-    g_edit_input->position(b + n);
+    g_edit_input->insert_position(b + n);
     g_edit_input->mark(b + n);
     g_edit_guest_change = false;
     free(tmp);
@@ -2109,7 +2109,7 @@ void fltk_edit_insert_char(unsigned ch) {
         if (b == e && b > 0) b = edit_prev_cluster_start(g_edit_input->value(), b);
         g_edit_guest_change = true;
         g_edit_input->replace(b, e, "");
-        g_edit_input->position(b);
+        g_edit_input->insert_position(b);
         g_edit_input->mark(b);
         g_edit_guest_change = false;
         return;
@@ -2125,7 +2125,7 @@ void fltk_edit_undo(void) {
 }
 
 void fltk_edit_scroll_caret(void) {
-    if (g_edit_input) g_edit_input->position(g_edit_input->position());
+    if (g_edit_input) g_edit_input->insert_position(g_edit_input->insert_position());
 }
 
 /* Guest font for the edit control (web set_edit_font twin). Face lookup
@@ -2189,7 +2189,7 @@ static bool parse_int_field(Fl_Input* in, int lo, int hi, int* out) {
 static bool refocus_bad_field(Fl_Input* in) {
     if (!in) return true;
     in->take_focus();
-    in->position(0);
+    in->insert_position(0);
     return false;
 }
 /* Inline-error helper: name the fix in place, matching the web print

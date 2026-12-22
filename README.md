@@ -9,7 +9,7 @@
 
 Zine runs Win98/Win2K-era 32-bit Windows apps and games on Linux, macOS, and in
 the browser without Windows or Wine. It includes a software x86 CPU, PE loader,
-Win32 stubs, native FLTK (Linux), and a web UI served by the native process.
+Win32 stubs, native FLTK (Linux and macOS), and a web UI served by the native process.
 
 Supported hosts are x86/x86_64 Linux, aarch64/x86_64 macOS, and wasm32/wasm64
 WASI. Linux x86 runs guests directly (requiring host IA32 emulation); Linux
@@ -26,7 +26,7 @@ Get standalone builds from [GitHub Releases](https://github.com/maci0/zine/relea
 - **macOS (standalone, links `/usr/lib/libSystem.B.dylib` only):** `macos-aarch64-static` (Apple Silicon) or `macos-x86_64-static` (Intel)
 
 All archives run 32-bit Windows programs and include the web UI and embedded
-Win32 stubs. The optional FLTK backend (Linux x86_64) requires a source build.
+Win32 stubs. The optional FLTK backend (Linux x86/x86_64 and macOS) requires a source build.
 
 Download the archive and `SHA256SUMS` into the same directory. For example,
 to verify and run the 64-bit Linux or Apple Silicon macOS build of 0.16.0:

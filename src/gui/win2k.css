@@ -16,54 +16,20 @@
 * { box-sizing: border-box; }
 
 /* ===================================================================
- * Win2K System Cursors (pixel-accurate SVG recreations)
+ * Win2K System Cursors (1-bit pixel-grid SVG recreations)
  *
- * Cursor source: Windows 2000 %SystemRoot%\cursors defaults
- * Each cursor is a 32×32 SVG matching the original .cur pixel layout.
- * Hotspot coordinates are specified after the url() value.
+ * Cursor source: Windows 2000 built-in user32.dll resources at 96 DPI.
+ * Each SVG uses shape-rendering='crispEdges' on a 32×32 canvas with
+ * exact pixel coordinates and hotspot offsets.
  * =================================================================== */
 
-/* --- Arrow (aero_arrow.cur) --- */
-/* Classic white arrow with black outline, shadow edge, hotspot at (0,0) */
-html                        { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpath d='M0,0 L0,18 L4,14 L7,20 L10,19 L7,13 L12,13 Z' fill='white' stroke='black' stroke-width='1' stroke-linejoin='miter'/%3E%3C/svg%3E") 0 0, default; }
+/* IDC_ARROW (12×19, hotspot 0 0) */
+html                        { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M0,0h1v1h-1zM0,1h2v1h-2zM0,2h1v1h-1zM2,2h1v1h-1zM0,3h1v1h-1zM3,3h1v1h-1zM0,4h1v1h-1zM4,4h1v1h-1zM0,5h1v1h-1zM5,5h1v1h-1zM0,6h1v1h-1zM6,6h1v1h-1zM0,7h1v1h-1zM7,7h1v1h-1zM0,8h1v1h-1zM8,8h1v1h-1zM0,9h1v1h-1zM9,9h1v1h-1zM0,10h1v1h-1zM10,10h1v1h-1zM0,11h1v1h-1zM7,11h5v1h-5zM0,12h1v1h-1zM4,12h1v1h-1zM7,12h1v1h-1zM0,13h1v1h-1zM3,13h1v1h-1zM5,13h1v1h-1zM8,13h1v1h-1zM0,14h1v1h-1zM2,14h1v1h-1zM5,14h1v1h-1zM8,14h1v1h-1zM0,15h2v1h-2zM6,15h1v1h-1zM9,15h1v1h-1zM0,16h1v1h-1zM6,16h1v1h-1zM9,16h1v1h-1zM7,17h1v1h-1zM10,17h1v1h-1zM8,18h2v1h-2z'/%3E%3Cpath fill='%23fff' d='M1,2h1v1h-1zM1,3h2v1h-2zM1,4h3v1h-3zM1,5h4v1h-4zM1,6h5v1h-5zM1,7h6v1h-6zM1,8h7v1h-7zM1,9h8v1h-8zM1,10h9v1h-9zM1,11h6v1h-6zM1,12h3v1h-3zM5,12h2v1h-2zM1,13h2v1h-2zM6,13h2v1h-2zM1,14h1v1h-1zM6,14h2v1h-2zM7,15h2v1h-2zM7,16h2v1h-2zM8,17h2v1h-2z'/%3E%3C/svg%3E") 0 0, default; }
 
-/* --- Hand / Link Select (aero_link.cur) --- */
-/* Pointing hand cursor, hotspot at (6,0) */
-/* Applied to: buttons, links, clickable elements */
+/* IDC_HAND (17×21, hotspot 5 0) — links only; Win2K uses arrow on buttons/controls */
+:any-link { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M5,0h2v1h-2zM4,1h1v1h-1zM7,1h1v1h-1zM4,2h1v1h-1zM7,2h1v1h-1zM4,3h1v1h-1zM7,3h1v1h-1zM4,4h1v1h-1zM7,4h1v1h-1zM4,5h1v1h-1zM7,5h3v1h-3zM4,6h1v1h-1zM7,6h1v1h-1zM10,6h3v1h-3zM4,7h1v1h-1zM7,7h1v1h-1zM10,7h1v1h-1zM13,7h1v1h-1zM1,8h2v1h-2zM4,8h1v1h-1zM7,8h1v1h-1zM10,8h1v1h-1zM13,8h3v1h-3zM0,9h1v1h-1zM3,9h2v1h-2zM7,9h1v1h-1zM10,9h1v1h-1zM13,9h1v1h-1zM16,9h1v1h-1zM0,10h1v1h-1zM4,10h1v1h-1zM7,10h1v1h-1zM10,10h1v1h-1zM13,10h1v1h-1zM16,10h1v1h-1zM1,11h1v1h-1zM4,11h1v1h-1zM16,11h1v1h-1zM2,12h1v1h-1zM16,12h1v1h-1zM2,13h1v1h-1zM16,13h1v1h-1zM3,14h1v1h-1zM15,14h1v1h-1zM3,15h1v1h-1zM15,15h1v1h-1zM4,16h1v1h-1zM14,16h1v1h-1zM4,17h1v1h-1zM14,17h1v1h-1zM5,18h1v1h-1zM13,18h1v1h-1zM5,19h1v1h-1zM13,19h1v1h-1zM5,20h9v1h-9z'/%3E%3Cpath fill='%23fff' d='M5,1h2v1h-2zM5,2h2v1h-2zM5,3h2v1h-2zM5,4h2v1h-2zM5,5h2v1h-2zM5,6h2v1h-2zM8,6h2v1h-2zM5,7h2v1h-2zM8,7h2v1h-2zM11,7h2v1h-2zM5,8h2v1h-2zM8,8h2v1h-2zM11,8h2v1h-2zM1,9h2v1h-2zM5,9h2v1h-2zM8,9h2v1h-2zM11,9h2v1h-2zM14,9h2v1h-2zM1,10h3v1h-3zM5,10h2v1h-2zM8,10h2v1h-2zM11,10h2v1h-2zM14,10h2v1h-2zM2,11h2v1h-2zM5,11h11v1h-11zM3,12h13v1h-13zM3,13h13v1h-13zM4,14h11v1h-11zM4,15h11v1h-11zM5,16h9v1h-9zM5,17h9v1h-9zM6,18h7v1h-7zM6,19h7v1h-7z'/%3E%3C/svg%3E") 5 0, pointer !important; }
 
-/* --- I-Beam / Text Select (beam_r.cur) --- */
-/* Thin I-beam text cursor, hotspot at center (8,10) */
-
-/* --- Move (move_r.cur) --- */
-/* 4-way arrow cross, hotspot at center (11,11) */
-
-/* --- NS Resize (size1_r.cur / size_ns.cur) --- */
-/* Vertical double-headed arrow, hotspot at center (4,10) */
-
-/* --- EW Resize (size2_r.cur / size_we.cur) --- */
-/* Horizontal double-headed arrow, hotspot at center (10,4) */
-
-/* --- NWSE Resize (size3_r.cur / size_nwse.cur) --- */
-/* Diagonal ↘↖ double-headed arrow, hotspot at center (8,8) */
-
-/* --- NESW Resize (size4_r.cur / size_nesw.cur) --- */
-/* Diagonal ↙↗ double-headed arrow, hotspot at center (8,8) */
-
-/* --- Crosshair / Precision (cross_r.cur) --- */
-/* + shaped crosshair, hotspot at center (15,15) */
-
-/* --- Wait / Busy (busy_r.cur) --- */
-/* Hourglass, hotspot at center (8,8) */
-
-/* --- Help Select (help_r.cur) --- */
-/* Arrow with question mark, hotspot at (0,0) */
-
-/* Global cursor overrides using Win2K system cursors */
-
-/* pointer → Win2K hand (links only — Win2K uses the arrow cursor for buttons/controls) */
-:any-link { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpath d='M8,1 L8,8 L5,8 L5,9 L4,9 L4,11 L3,11 L3,13 L4,13 L4,14 L5,14 L5,15 L4,15 L4,21 L14,21 L14,15 L15,15 L15,13 L16,13 L16,11 L14,11 L14,8 L11,8 L11,6 L10,6 L10,1 Z' fill='black'/%3E%3Cpath d='M9,2 L9,9 L6,9 L6,10 L5,10 L5,12 L4,12 L4,13 L5,13 L5,14 L6,14 L6,15 L5,15 L5,20 L13,20 L13,15 L14,15 L14,13 L15,13 L15,12 L13,12 L13,9 L11,9 L11,6 L10,6 L10,9 L9,9 Z' fill='white'/%3E%3C/svg%3E") 9 1, pointer !important; }
-
-/* text → Win2K I-beam */
+/* IDC_IBEAM (7×16, hotspot 3 8) */
 [contenteditable="true"],
 input[type="text"],
 input[type="password"],
@@ -74,27 +40,27 @@ input[type="url"],
 input[type="tel"],
 textarea,
 .win2k-edit,
-#edit-control   { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Crect x='3' y='3' width='11' height='1' fill='black'/%3E%3Crect x='8' y='4' width='1' height='16' fill='black'/%3E%3Crect x='3' y='20' width='11' height='1' fill='black'/%3E%3Crect x='3' y='4' width='1' height='2' fill='black'/%3E%3Crect x='13' y='4' width='1' height='2' fill='black'/%3E%3Crect x='3' y='19' width='1' height='2' fill='black'/%3E%3Crect x='13' y='19' width='1' height='2' fill='black'/%3E%3C/svg%3E") 8 12, text !important; }
+#edit-control   { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M0,0h2v1h-2zM5,0h2v1h-2zM2,1h1v1h-1zM4,1h1v1h-1zM3,2h1v1h-1zM3,3h1v1h-1zM3,4h1v1h-1zM3,5h1v1h-1zM3,6h1v1h-1zM3,7h1v1h-1zM3,8h1v1h-1zM3,9h1v1h-1zM3,10h1v1h-1zM3,11h1v1h-1zM3,12h1v1h-1zM3,13h1v1h-1zM2,14h1v1h-1zM4,14h1v1h-1zM0,15h2v1h-2zM5,15h2v1h-2z'/%3E%3C/svg%3E") 3 8, text !important; }
 
-/* move → Win2K 4-way arrow */
-[style*="cursor: move"]  { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpath d='M10,2 L10,7 L6,7 L6,8 L1,8 L1,14 L6,14 L6,15 L10,15 L10,20 L12,20 L12,15 L16,15 L16,14 L21,14 L21,8 L16,8 L16,7 L12,7 L12,2 Z' fill='white'/%3E%3Cpath d='M11,0 L11,7 L7,7 L7,8 L0,8 L0,14 L7,14 L7,15 L11,15 L11,22 L11,20 L13,20 L13,15 L17,15 L17,14 L22,14 L22,8 L17,8 L17,7 L13,7 L13,0 Z' fill='black'/%3E%3Cpath d='M10,2 L10,7 L6,7 L6,8 L1,8 L1,14 L6,14 L6,15 L10,15 L10,20 L12,20 L12,15 L16,15 L16,14 L21,14 L21,8 L16,8 L16,7 L12,7 L12,2 Z' fill='white'/%3E%3C/svg%3E") 11 11, move !important; }
+/* IDC_SIZEALL (21×21, hotspot 10 10) */
+[style*="cursor: move"]  { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M10,0h1v1h-1zM9,1h1v1h-1zM11,1h1v1h-1zM8,2h1v1h-1zM12,2h1v1h-1zM7,3h1v1h-1zM13,3h1v1h-1zM6,4h1v1h-1zM14,4h1v1h-1zM7,5h3v1h-3zM11,5h3v1h-3zM4,6h1v1h-1zM9,6h1v1h-1zM11,6h1v1h-1zM16,6h1v1h-1zM3,7h1v1h-1zM5,7h1v1h-1zM9,7h1v1h-1zM11,7h1v1h-1zM15,7h1v1h-1zM17,7h1v1h-1zM2,8h1v1h-1zM5,8h1v1h-1zM9,8h1v1h-1zM11,8h1v1h-1zM15,8h1v1h-1zM18,8h1v1h-1zM1,9h1v1h-1zM5,9h5v1h-5zM11,9h5v1h-5zM19,9h1v1h-1zM0,10h1v1h-1zM20,10h1v1h-1zM1,11h1v1h-1zM5,11h5v1h-5zM11,11h5v1h-5zM19,11h1v1h-1zM2,12h1v1h-1zM5,12h1v1h-1zM9,12h1v1h-1zM11,12h1v1h-1zM15,12h1v1h-1zM18,12h1v1h-1zM3,13h1v1h-1zM5,13h1v1h-1zM9,13h1v1h-1zM11,13h1v1h-1zM15,13h1v1h-1zM17,13h1v1h-1zM4,14h1v1h-1zM9,14h1v1h-1zM11,14h1v1h-1zM16,14h1v1h-1zM7,15h3v1h-3zM11,15h3v1h-3zM6,16h1v1h-1zM14,16h1v1h-1zM7,17h1v1h-1zM13,17h1v1h-1zM8,18h1v1h-1zM12,18h1v1h-1zM9,19h1v1h-1zM11,19h1v1h-1zM10,20h1v1h-1z'/%3E%3Cpath fill='%23fff' d='M10,1h1v1h-1zM9,2h3v1h-3zM8,3h5v1h-5zM7,4h7v1h-7zM10,5h1v1h-1zM10,6h1v1h-1zM4,7h1v1h-1zM10,7h1v1h-1zM16,7h1v1h-1zM3,8h2v1h-2zM10,8h1v1h-1zM16,8h2v1h-2zM2,9h3v1h-3zM10,9h1v1h-1zM16,9h3v1h-3zM1,10h19v1h-19zM2,11h3v1h-3zM10,11h1v1h-1zM16,11h3v1h-3zM3,12h2v1h-2zM10,12h1v1h-1zM16,12h2v1h-2zM4,13h1v1h-1zM10,13h1v1h-1zM16,13h1v1h-1zM10,14h1v1h-1zM10,15h1v1h-1zM7,16h7v1h-7zM8,17h5v1h-5zM9,18h3v1h-3zM10,19h1v1h-1z'/%3E%3C/svg%3E") 10 10, move !important; }
 
-/* resize: n-s → Win2K vertical double arrow */
+/* IDC_SIZENS (9×21, hotspot 4 10) */
 .resize-n,
-.resize-s  { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpath d='M5,0 L11,6 L8,6 L8,14 L11,14 L5,20 L-1,14 L2,14 L2,6 L-1,6 Z' fill='white' stroke='black' stroke-width='1' stroke-linejoin='miter' transform='translate(6,2)'/%3E%3C/svg%3E") 11 12, ns-resize !important; }
+.resize-s  { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M4,0h1v1h-1zM3,1h1v1h-1zM5,1h1v1h-1zM2,2h1v1h-1zM6,2h1v1h-1zM1,3h1v1h-1zM7,3h1v1h-1zM0,4h4v1h-4zM5,4h4v1h-4zM3,5h1v1h-1zM5,5h1v1h-1zM3,6h1v1h-1zM5,6h1v1h-1zM3,7h1v1h-1zM5,7h1v1h-1zM3,8h1v1h-1zM5,8h1v1h-1zM3,9h1v1h-1zM5,9h1v1h-1zM3,10h1v1h-1zM5,10h1v1h-1zM3,11h1v1h-1zM5,11h1v1h-1zM3,12h1v1h-1zM5,12h1v1h-1zM3,13h1v1h-1zM5,13h1v1h-1zM3,14h1v1h-1zM5,14h1v1h-1zM3,15h1v1h-1zM5,15h1v1h-1zM0,16h4v1h-4zM5,16h4v1h-4zM1,17h1v1h-1zM7,17h1v1h-1zM2,18h1v1h-1zM6,18h1v1h-1zM3,19h1v1h-1zM5,19h1v1h-1zM4,20h1v1h-1z'/%3E%3Cpath fill='%23fff' d='M4,1h1v1h-1zM3,2h3v1h-3zM2,3h5v1h-5zM4,4h1v1h-1zM4,5h1v1h-1zM4,6h1v1h-1zM4,7h1v1h-1zM4,8h1v1h-1zM4,9h1v1h-1zM4,10h1v1h-1zM4,11h1v1h-1zM4,12h1v1h-1zM4,13h1v1h-1zM4,14h1v1h-1zM4,15h1v1h-1zM4,16h1v1h-1zM2,17h5v1h-5zM3,18h3v1h-3zM4,19h1v1h-1z'/%3E%3C/svg%3E") 4 10, ns-resize !important; }
 
-/* resize: e-w → Win2K horizontal double arrow */
+/* IDC_SIZEWE (21×9, hotspot 10 4) */
 .resize-w,
-.resize-e  { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpath d='M0,5 L6,11 L6,8 L14,8 L14,11 L20,5 L14,-1 L14,2 L6,2 L6,-1 Z' fill='white' stroke='black' stroke-width='1' stroke-linejoin='miter' transform='translate(2,6)'/%3E%3C/svg%3E") 12 11, ew-resize !important; }
+.resize-e  { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M4,0h1v1h-1zM16,0h1v1h-1zM3,1h2v1h-2zM16,1h2v1h-2zM2,2h1v1h-1zM4,2h1v1h-1zM16,2h1v1h-1zM18,2h1v1h-1zM1,3h1v1h-1zM4,3h13v1h-13zM19,3h1v1h-1zM0,4h1v1h-1zM20,4h1v1h-1zM1,5h1v1h-1zM4,5h13v1h-13zM19,5h1v1h-1zM2,6h1v1h-1zM4,6h1v1h-1zM16,6h1v1h-1zM18,6h1v1h-1zM3,7h2v1h-2zM16,7h2v1h-2zM4,8h1v1h-1zM16,8h1v1h-1z'/%3E%3Cpath fill='%23fff' d='M3,2h1v1h-1zM17,2h1v1h-1zM2,3h2v1h-2zM17,3h2v1h-2zM1,4h19v1h-19zM2,5h2v1h-2zM17,5h2v1h-2zM3,6h1v1h-1zM17,6h1v1h-1z'/%3E%3C/svg%3E") 10 4, ew-resize !important; }
 
-/* resize: nw-se → Win2K diagonal double arrow */
+/* IDC_SIZENWSE (15×15, hotspot 7 7) */
 .resize-nw,
 .resize-se,
-.win2k-statusbar-grip { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpath d='M0,0 L8,0 L8,2 L4,2 L13,11 L15,11 L15,7 L17,7 L17,15 L15,15 L9,15 L9,13 L13,13 L4,4 L2,4 L2,8 L0,8 Z' fill='white' stroke='black' stroke-width='1' stroke-linejoin='miter' transform='translate(4,4)'/%3E%3C/svg%3E") 12 12, nwse-resize !important; }
+.win2k-statusbar-grip { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M0,0h5v1h-5zM0,1h1v1h-1zM5,1h1v1h-1zM0,2h1v1h-1zM4,2h1v1h-1zM0,3h1v1h-1zM4,3h1v1h-1zM0,4h1v1h-1zM2,4h2v1h-2zM5,4h1v1h-1zM1,5h1v1h-1zM4,5h1v1h-1zM6,5h1v1h-1zM5,6h1v1h-1zM7,6h1v1h-1zM6,7h1v1h-1zM8,7h1v1h-1zM7,8h1v1h-1zM9,8h1v1h-1zM8,9h1v1h-1zM10,9h1v1h-1zM13,9h1v1h-1zM9,10h1v1h-1zM11,10h2v1h-2zM14,10h1v1h-1zM10,11h1v1h-1zM14,11h1v1h-1zM10,12h1v1h-1zM14,12h1v1h-1zM9,13h1v1h-1zM14,13h1v1h-1zM10,14h5v1h-5z'/%3E%3Cpath fill='%23fff' d='M1,1h4v1h-4zM1,2h3v1h-3zM1,3h3v1h-3zM1,4h1v1h-1zM4,4h1v1h-1zM5,5h1v1h-1zM6,6h1v1h-1zM7,7h1v1h-1zM8,8h1v1h-1zM9,9h1v1h-1zM10,10h1v1h-1zM13,10h1v1h-1zM11,11h3v1h-3zM11,12h3v1h-3zM10,13h4v1h-4z'/%3E%3C/svg%3E") 7 7, nwse-resize !important; }
 
-/* resize: ne-sw → Win2K diagonal double arrow */
+/* IDC_SIZENESW (15×15, hotspot 7 7) */
 .resize-ne,
-.resize-sw { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32'%3E%3Cpath d='M9,0 L17,0 L17,8 L15,8 L15,4 L6,13 L4,13 L4,9 L2,9 L2,15 L0,15 L8,15 L8,13 L4,13 L13,4 L13,2 L9,2 Z' fill='white' stroke='black' stroke-width='1' stroke-linejoin='miter' transform='translate(4,4)'/%3E%3C/svg%3E") 12 12, nesw-resize !important; }
+.resize-sw { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' shape-rendering='crispEdges'%3E%3Cpath fill='%23000' d='M10,0h5v1h-5zM9,1h1v1h-1zM14,1h1v1h-1zM10,2h1v1h-1zM14,2h1v1h-1zM10,3h1v1h-1zM14,3h1v1h-1zM9,4h1v1h-1zM11,4h2v1h-2zM14,4h1v1h-1zM8,5h1v1h-1zM10,5h1v1h-1zM13,5h1v1h-1zM7,6h1v1h-1zM9,6h1v1h-1zM6,7h1v1h-1zM8,7h1v1h-1zM5,8h1v1h-1zM7,8h1v1h-1zM1,9h1v1h-1zM4,9h1v1h-1zM6,9h1v1h-1zM0,10h1v1h-1zM2,10h2v1h-2zM5,10h1v1h-1zM0,11h1v1h-1zM4,11h1v1h-1zM0,12h1v1h-1zM4,12h1v1h-1zM0,13h1v1h-1zM5,13h1v1h-1zM0,14h5v1h-5z'/%3E%3Cpath fill='%23fff' d='M10,1h4v1h-4zM11,2h3v1h-3zM11,3h3v1h-3zM10,4h1v1h-1zM13,4h1v1h-1zM9,5h1v1h-1zM8,6h1v1h-1zM7,7h1v1h-1zM6,8h1v1h-1zM5,9h1v1h-1zM1,10h1v1h-1zM4,10h1v1h-1zM1,11h3v1h-3zM1,12h3v1h-3zM1,13h4v1h-4z'/%3E%3C/svg%3E") 7 7, nesw-resize !important; }
 
 /* Fullscreen games render their own cursor; hide the browser one */
 canvas                      { cursor: none; }

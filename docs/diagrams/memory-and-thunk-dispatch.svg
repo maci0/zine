@@ -1,95 +1,187 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 560" width="1080" height="560" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 584" width="1080" height="584" font-family="Tahoma, 'MS Sans Serif', 'Segoe UI', Arial, sans-serif">
   <defs>
-    <linearGradient id="bg2" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#1e293b"/>
+    <linearGradient id="titlebar2" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0A246A"/>
+      <stop offset="100%" stop-color="#2F5D8A"/>
     </linearGradient>
-    <linearGradient id="hdr2" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#34d399"/>
-      <stop offset="100%" stop-color="#38bdf8"/>
-    </linearGradient>
-    <filter id="shadow2" x="-4%" y="-4%" width="108%" height="112%">
-      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#020617" flood-opacity="0.45"/>
-    </filter>
     <marker id="arrow2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0A246A"/>
     </marker>
-    <marker id="arrow2b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    <marker id="arrow2g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1E6B1E"/>
     </marker>
   </defs>
 
-  <rect width="1080" height="560" rx="16" fill="url(#bg2)"/>
+  <!-- Win2K Outer Window Frame (raised 2px bevel) -->
+  <rect x="0" y="0" width="1080" height="584" fill="#D4D0C8"/>
+  <path d="M0,583 L0,0 L1079,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+  <path d="M1,582 L1,1 L1078,1" fill="none" stroke="#D4D0C8" stroke-width="1"/>
+  <path d="M1079,0 L1079,583 L0,583" fill="none" stroke="#404040" stroke-width="1"/>
+  <path d="M1078,1 L1078,582 L1,582" fill="none" stroke="#808080" stroke-width="1"/>
 
-  <!-- Header -->
-  <text x="40" y="44" fill="#f8fafc" font-size="22" font-weight="700" letter-spacing="-0.3">Guest Address Space &amp; Win32 Thunk Dispatch</text>
-  <text x="40" y="66" fill="#94a3b8" font-size="13">How Zine preserves a fixed 32-bit Windows guest address space on 32-bit and 64-bit hosts (including Apple Silicon macOS)</text>
-  <rect x="40" y="78" width="1000" height="2" rx="1" fill="url(#hdr2)" opacity="0.6"/>
+  <!-- Win2K Title Bar -->
+  <rect x="4" y="4" width="1072" height="26" fill="url(#titlebar2)"/>
+  <rect x="10" y="10" width="14" height="14" fill="#446104" stroke="#FFFFFF" stroke-width="1"/>
+  <path d="M23,11 L23,23 L11,23" fill="none" stroke="#404040" stroke-width="1"/>
+  <text x="32" y="21" fill="#FFFFFF" font-size="13" font-weight="700">Guest Address Space &amp; Win32 Thunk Dispatch</text>
+  <!-- Caption Buttons (_, [], X) -->
+  <g transform="translate(1014, 9)">
+    <rect x="0" y="0" width="18" height="16" fill="#D4D0C8"/>
+    <path d="M0,15 L0,0 L17,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M17,0 L17,15 L0,15" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M16,1 L16,14 L1,14" fill="none" stroke="#808080" stroke-width="1"/>
+    <rect x="4" y="11" width="8" height="2" fill="#000000"/>
 
-  <!-- Left Card: GuestMemory Buffer Layout (macOS & WASM) -->
-  <g filter="url(#shadow2)">
-    <rect x="40" y="102" width="485" height="422" rx="12" fill="#1e293b" stroke="#34d399" stroke-width="1.5"/>
-    <text x="62" y="132" fill="#34d399" font-size="14" font-weight="700">GuestMemory Layout (macOS &amp; WASM)</text>
-    <text x="62" y="150" fill="#94a3b8" font-size="11.5">runner.GuestImage — single contiguous host buffer mapped at ImageBase</text>
+    <rect x="20" y="0" width="18" height="16" fill="#D4D0C8"/>
+    <path d="M20,15 L20,0 L37,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M37,0 L37,15 L20,15" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M36,1 L36,14 L21,14" fill="none" stroke="#808080" stroke-width="1"/>
+    <rect x="24" y="3" width="10" height="9" fill="none" stroke="#000000" stroke-width="1.5"/>
+    <rect x="24" y="3" width="10" height="2" fill="#000000"/>
 
-    <!-- Memory bar -->
-    <rect x="62" y="170" width="440" height="64" rx="8" fill="#0c4a6e" stroke="#38bdf8"/>
-    <text x="78" y="196" fill="#f8fafc" font-size="13" font-weight="700">PE Image (code + data + patched IAT)</text>
-    <text x="78" y="216" fill="#bae6fd" font-size="11">VA: preferred_base (0x00400000) · reverse-relocated to preferred_base</text>
-
-    <rect x="62" y="242" width="440" height="58" rx="8" fill="#312e81" stroke="#818cf8"/>
-    <text x="78" y="266" fill="#f8fafc" font-size="13" font-weight="700">Guest Stack (64 KB – 16 MB)</text>
-    <text x="78" y="286" fill="#c7d2fe" font-size="11">PE SizeOfStackReserve · ESP starts at thunk_base_addr - 16</text>
-
-    <rect x="62" y="308" width="440" height="58" rx="8" fill="#4c1d95" stroke="#c084fc"/>
-    <text x="78" y="332" fill="#f8fafc" font-size="13" font-weight="700">INT 0xFE Thunk Area (24 KB)</text>
-    <text x="78" y="352" fill="#ddd6fe" font-size="11">6-byte slots: [CD FE] [u32 thunk_id] · IAT entries point here</text>
-
-    <rect x="62" y="374" width="440" height="68" rx="8" fill="#064e3b" stroke="#34d399"/>
-    <text x="78" y="398" fill="#f8fafc" font-size="13" font-weight="700">Guest Heap (128 MB – 512 MB)</text>
-    <text x="78" y="416" fill="#a7f3d0" font-size="11">Relocated data exports (_iob, __pioinfo, _acmdln), TEB/PEB/TLS,</text>
-    <text x="78" y="432" fill="#a7f3d0" font-size="11">VirtualAlloc / HeapAlloc / malloc (14 power-of-2 free lists)</text>
-
-    <!-- Translation formula -->
-    <rect x="62" y="454" width="440" height="52" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="78" y="475" fill="#e2e8f0" font-size="11.5" font-weight="600">host_ptr  = base.ptr + (guest_va - base_addr)   // guestToHost()</text>
-    <text x="78" y="494" fill="#6ee7b7" font-size="11.5" font-weight="600">guest_va  = base_addr + (host_ptr - base.ptr)   // hostToGuest()</text>
+    <rect x="40" y="0" width="18" height="16" fill="#D4D0C8"/>
+    <path d="M40,15 L40,0 L57,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M57,0 L57,15 L40,15" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M56,1 L56,14 L41,14" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M45,4 L53,12 M53,4 L45,12" stroke="#000000" stroke-width="1.6"/>
   </g>
 
-  <!-- Right Card: API Call Dispatch Flow -->
-  <g filter="url(#shadow2)">
-    <rect x="555" y="102" width="485" height="422" rx="12" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
-    <text x="577" y="132" fill="#38bdf8" font-size="14" font-weight="700">Win32 API Call Dispatch (INT 0xFE Path)</text>
-    <text x="577" y="150" fill="#94a3b8" font-size="11.5">Shared comptime thunk pipeline for macOS, WASM, and x86_64 compat</text>
+  <!-- Subtitle Strip -->
+  <text x="18" y="51" fill="#000000" font-size="12">How Zine preserves a fixed 32-bit Windows guest address space on 32-bit and 64-bit hosts (including Apple Silicon macOS)</text>
+  <line x1="6" y1="62" x2="1074" y2="62" stroke="#808080" stroke-width="1"/>
+  <line x1="6" y1="63" x2="1074" y2="63" stroke="#FFFFFF" stroke-width="1"/>
+
+  <!-- Sunken Workspace Well -->
+  <rect x="14" y="74" width="1052" height="478" fill="#ECE9E2"/>
+  <path d="M14,552 L14,74 L1066,74" fill="none" stroke="#808080" stroke-width="1"/>
+  <path d="M15,551 L15,75 L1065,75" fill="none" stroke="#404040" stroke-width="1"/>
+  <path d="M1066,74 L1066,552 L14,552" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+  <path d="M1065,75 L1065,551 L15,551" fill="none" stroke="#D4D0C8" stroke-width="1"/>
+
+  <!-- Left Panel: GuestMemory Layout (macOS & WASM) -->
+  <g transform="translate(30, 90)">
+    <rect x="0" y="0" width="500" height="446" fill="#D4D0C8"/>
+    <path d="M0,445 L0,0 L499,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M499,0 L499,445 L0,445" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M498,1 L498,444 L1,444" fill="none" stroke="#808080" stroke-width="1"/>
+
+    <!-- Panel Header Strip -->
+    <rect x="4" y="4" width="492" height="24" fill="#1E6B1E"/>
+    <text x="14" y="20" fill="#FFFFFF" font-size="12.5" font-weight="700">GuestMemory Layout (macOS &amp; WASM)</text>
+    <text x="16" y="46" fill="#595959" font-size="11">runner.GuestImage — single contiguous host buffer mapped at ImageBase</text>
+
+    <!-- Region 1: PE Image -->
+    <rect x="16" y="58" width="468" height="66" fill="#DCE6F7"/>
+    <path d="M16,123 L16,58 L483,58" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M483,58 L483,123 L16,123" fill="none" stroke="#0A246A" stroke-width="1"/>
+    <text x="30" y="83" fill="#0A246A" font-size="12.5" font-weight="700">PE Image (code + data + patched IAT)</text>
+    <text x="30" y="105" fill="#000000" font-size="11">VA: preferred_base (0x00400000) · reverse-relocated to preferred_base</text>
+
+    <!-- Region 2: Guest Stack -->
+    <rect x="16" y="132" width="468" height="60" fill="#FDF0CE"/>
+    <path d="M16,191 L16,132 L483,132" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M483,132 L483,191 L16,191" fill="none" stroke="#7A4B00" stroke-width="1"/>
+    <text x="30" y="156" fill="#7A4B00" font-size="12.5" font-weight="700">Guest Stack (64 KB – 16 MB)</text>
+    <text x="30" y="177" fill="#000000" font-size="11">PE SizeOfStackReserve · ESP starts at thunk_base_addr - 16</text>
+
+    <!-- Region 3: INT 0xFE Thunk Area -->
+    <rect x="16" y="200" width="468" height="60" fill="#EFE2FA"/>
+    <path d="M16,259 L16,200 L483,200" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M483,200 L483,259 L16,259" fill="none" stroke="#54227A" stroke-width="1"/>
+    <text x="30" y="224" fill="#54227A" font-size="12.5" font-weight="700">INT 0xFE Thunk Area (24 KB)</text>
+    <text x="30" y="245" fill="#000000" font-size="11">6-byte slots: [CD FE] [u32 thunk_id] · IAT entries point here</text>
+
+    <!-- Region 4: Guest Heap -->
+    <rect x="16" y="268" width="468" height="76" fill="#E2F4E2"/>
+    <path d="M16,343 L16,268 L483,268" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M483,268 L483,343 L16,343" fill="none" stroke="#1E6B1E" stroke-width="1"/>
+    <text x="30" y="292" fill="#1E6B1E" font-size="12.5" font-weight="700">Guest Heap (128 MB – 512 MB)</text>
+    <text x="30" y="312" fill="#000000" font-size="11">Relocated data exports (_iob, __pioinfo, _acmdln), TEB/PEB/TLS,</text>
+    <text x="30" y="330" fill="#000000" font-size="11">VirtualAlloc / HeapAlloc / malloc (14 power-of-2 free lists)</text>
+
+    <!-- Translation Formula Well -->
+    <rect x="16" y="358" width="468" height="72" fill="#FFFFFF"/>
+    <path d="M16,429 L16,358 L483,358" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M17,428 L17,359 L482,359" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M483,358 L483,429 L16,429" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="28" y="378" fill="#595959" font-size="10.5" font-weight="700">32-BIT VA ↔ HOST POINTER TRANSLATION</text>
+    <text x="28" y="399" fill="#0A246A" font-size="11" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">host_ptr = base.ptr + (guest_va - base_addr)  // guestToHost()</text>
+    <text x="28" y="418" fill="#1E6B1E" font-size="11" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">guest_va = base_addr + (host_ptr - base.ptr)  // hostToGuest()</text>
+  </g>
+
+  <!-- Right Panel: Win32 API Call Dispatch -->
+  <g transform="translate(550, 90)">
+    <rect x="0" y="0" width="500" height="446" fill="#D4D0C8"/>
+    <path d="M0,445 L0,0 L499,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M499,0 L499,445 L0,445" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M498,1 L498,444 L1,444" fill="none" stroke="#808080" stroke-width="1"/>
+
+    <!-- Panel Header Strip -->
+    <rect x="4" y="4" width="492" height="24" fill="#0A246A"/>
+    <text x="14" y="20" fill="#FFFFFF" font-size="12.5" font-weight="700">Win32 API Call Dispatch (INT 0xFE Path)</text>
+    <text x="16" y="46" fill="#595959" font-size="11">Shared comptime thunk pipeline for macOS, WASM, and x86_64 compat</text>
 
     <!-- Step 1 -->
-    <rect x="577" y="170" width="440" height="52" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="593" y="191" fill="#38bdf8" font-size="12" font-weight="700">1. Guest x86 executes CALL [IAT_entry]</text>
-    <text x="593" y="210" fill="#94a3b8" font-size="11">Jumps to 32-bit thunk VA containing bytes CD FE &lt;thunk_id&gt;</text>
+    <rect x="16" y="58" width="468" height="60" fill="#FFFFFF"/>
+    <path d="M16,117 L16,58 L483,58" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M17,116 L17,59 L482,59" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M483,58 L483,117 L16,117" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <rect x="26" y="68" width="22" height="18" fill="#0A246A"/>
+    <text x="37" y="81" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">1</text>
+    <text x="56" y="81" fill="#0A246A" font-size="12" font-weight="700">Guest x86 executes CALL [IAT_entry]</text>
+    <text x="26" y="103" fill="#000000" font-size="11">Jumps to 32-bit thunk VA containing bytes CD FE &lt;thunk_id&gt;</text>
 
-    <line x1="797" y1="222" x2="797" y2="244" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arrow2b)"/>
+    <line x1="250" y1="118" x2="250" y2="140" stroke="#0A246A" stroke-width="1.8" marker-end="url(#arrow2)"/>
 
     <!-- Step 2 -->
-    <rect x="577" y="248" width="440" height="62" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="593" y="269" fill="#c084fc" font-size="12" font-weight="700">2. Trap / Interpreter Dispatch</text>
-    <text x="593" y="287" fill="#94a3b8" font-size="11">• macOS &amp; WASM: x86/execute.zig decodes INT 0xFE → thunks.dispatch()</text>
-    <text x="593" y="302" fill="#94a3b8" font-size="11">• Linux x86_64: SIGSEGV handler reads CD FE → compat_thunks</text>
+    <rect x="16" y="144" width="468" height="70" fill="#FFFFFF"/>
+    <path d="M16,213 L16,144 L483,144" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M17,212 L17,145 L482,145" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M483,144 L483,213 L16,213" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <rect x="26" y="154" width="22" height="18" fill="#54227A"/>
+    <text x="37" y="167" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">2</text>
+    <text x="56" y="167" fill="#54227A" font-size="12" font-weight="700">Trap / Interpreter Dispatch</text>
+    <text x="26" y="187" fill="#000000" font-size="11">• macOS &amp; WASM: x86/execute.zig decodes INT 0xFE → thunks.dispatch()</text>
+    <text x="26" y="203" fill="#595959" font-size="11">• Linux x86_64: SIGSEGV handler reads CD FE → compat_thunks</text>
 
-    <line x1="797" y1="310" x2="797" y2="332" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrow2)"/>
+    <line x1="250" y1="214" x2="250" y2="236" stroke="#1E6B1E" stroke-width="1.8" marker-end="url(#arrow2g)"/>
 
-    <!-- Step 3 -->
-    <rect x="577" y="336" width="440" height="66" rx="8" fill="#0f172a" stroke="#34d399"/>
-    <text x="593" y="357" fill="#34d399" font-size="12" font-weight="700">3. Comptime Typed Marshalling (loader/env.zig)</text>
-    <text x="593" y="375" fill="#94a3b8" font-size="11">Reads 32-bit args from guest ESP (and ECX for __thiscall),</text>
-    <text x="593" y="391" fill="#94a3b8" font-size="11">translates guest pointers via guestToHost(), calls typed Zig stub</text>
+    <!-- Step 3 (highlighted) -->
+    <rect x="16" y="240" width="468" height="72" fill="#F4FBF4"/>
+    <path d="M16,311 L16,240 L483,240" fill="none" stroke="#1E6B1E" stroke-width="1"/>
+    <path d="M17,310 L17,241 L482,241" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M483,240 L483,311 L16,311" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <rect x="26" y="250" width="22" height="18" fill="#1E6B1E"/>
+    <text x="37" y="263" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">3</text>
+    <text x="56" y="263" fill="#1E6B1E" font-size="12" font-weight="700">Comptime Typed Marshalling (loader/env.zig)</text>
+    <text x="26" y="283" fill="#000000" font-size="11">Reads 32-bit args from guest ESP (and ECX for __thiscall),</text>
+    <text x="26" y="299" fill="#000000" font-size="11">translates guest pointers via guestToHost(), calls typed Zig stub</text>
 
-    <line x1="797" y1="402" x2="797" y2="424" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrow2)"/>
+    <line x1="250" y1="312" x2="250" y2="334" stroke="#1E6B1E" stroke-width="1.8" marker-end="url(#arrow2g)"/>
 
     <!-- Step 4 -->
-    <rect x="577" y="428" width="440" height="78" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="593" y="449" fill="#fbbf24" font-size="12" font-weight="700">4. Return &amp; Calling-Convention Cleanup</text>
-    <text x="593" y="467" fill="#94a3b8" font-size="11">• Pointer return values reverse-translated via hostToGuest() → EAX</text>
-    <text x="593" y="483" fill="#94a3b8" font-size="11">• stdcall / thiscall: callee pops stack args from guest ESP</text>
-    <text x="593" y="499" fill="#94a3b8" font-size="11">• cdecl (MSVCRT, MSVCP, wsprintf*): caller cleans stack; EIP = ret_addr</text>
+    <rect x="16" y="338" width="468" height="92" fill="#FFFFFF"/>
+    <path d="M16,429 L16,338 L483,338" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M17,428 L17,339 L482,339" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M483,338 L483,429 L16,429" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <rect x="26" y="348" width="22" height="18" fill="#7A4B00"/>
+    <text x="37" y="361" text-anchor="middle" fill="#FFFFFF" font-size="11" font-weight="700">4</text>
+    <text x="56" y="361" fill="#7A4B00" font-size="12" font-weight="700">Return &amp; Calling-Convention Cleanup</text>
+    <text x="26" y="381" fill="#000000" font-size="11">• Pointer return values reverse-translated via hostToGuest() → EAX</text>
+    <text x="26" y="398" fill="#000000" font-size="11">• stdcall / thiscall: callee pops stack args from guest ESP</text>
+    <text x="26" y="415" fill="#595959" font-size="11">• cdecl (MSVCRT, MSVCP, wsprintf*): caller cleans stack; EIP = ret_addr</text>
+  </g>
+
+  <!-- Win2K Status Bar -->
+  <g transform="translate(14, 558)">
+    <rect x="0" y="0" width="700" height="20" fill="#D4D0C8"/>
+    <path d="M0,19 L0,0 L699,0" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M699,0 L699,19 L0,19" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="8" y="14" fill="#000000" font-size="11">32-bit guest VA invariant across 32-bit and 64-bit hosts (wide_host)</text>
+
+    <rect x="704" y="0" width="348" height="20" fill="#D4D0C8"/>
+    <path d="M704,19 L704,0 L1051,0" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M1051,0 L1051,19 L704,19" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="712" y="14" fill="#595959" font-size="11">src/runner.zig · src/loader/env.zig · src/x86/execute.zig</text>
   </g>
 </svg>

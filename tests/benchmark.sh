@@ -291,7 +291,7 @@ inconclusive() { echo -e "${YELLOW}  INCONCLUSIVE: $1${NC}"; }
 # Fingerprint of the bytes about to run: size plus SHA-256. A reader
 # comparing two runs can only trust the numbers if this reads the
 # same on both sides; a rebuild between rounds changes it. Without
-# python3 there is no hash to compare, so the fingerprint says
+# bun there is no hash to compare, so the fingerprint says
 # NOHASH instead of printing a size shaped like a fingerprint: a
 # size-only line must never be read as proof the bytes matched.
 # Callers must read the NOHASH verdict off the printed prefix, not
@@ -303,8 +303,8 @@ inconclusive() { echo -e "${YELLOW}  INCONCLUSIVE: $1${NC}"; }
 fingerprint() {
     local path=$1 size hash=""
     size=$(wc -c < "$path" | tr -d ' ')
-    if command -v python3 >/dev/null 2>&1; then
-        hash=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$path" | cut -c1-16)
+    if command -v bun >/dev/null 2>&1; then
+        hash=$(bun -e 'const h = new Bun.CryptoHasher("sha256"); h.update(await Bun.file(Bun.argv[1]!).bytes()); console.log(h.digest("hex"));' "$path" | cut -c1-16)
     fi
     if [ -n "$hash" ]; then
         echo "${hash}/size=${size}"
@@ -486,7 +486,7 @@ run() {
     local fps_first="${fps[*]:-}"
     local hashless_note=""
     if ((fp_hashless)); then
-        hashless_note=" hashless(no python3): fingerprints decide nothing"
+        hashless_note=" hashless(no bun): fingerprints decide nothing"
     fi
     # A MISSING entry in the fingerprint line: a named binary was
     # absent before round 1, so the rates this run goes on to print

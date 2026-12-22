@@ -8,21 +8,12 @@ version on mismatch. Bump that pin to upgrade: patch releases can change shipped
 Only the first build needs network access to fetch the TOML dependency.
 
 Unit tests and the gate need no services or Windows fixtures. Install FLTK
-1.3 headers (`libfltk1.3-dev` on Debian/Ubuntu) for `check_cxx`, which compiles
+1.4 headers (`brew install fltk` on macOS, or FLTK 1.4 headers under
+`/usr/local/include/FL` or `/usr/include/FL` on Linux) for `check_cxx`, which compiles
 `src/gui/fltk_bridge.cpp` without linking. The gate stops if headers are
 absent. FLTK libraries and X11 are unnecessary for that check, and the FLTK
-GUI build is optional. Set up pinned Python and the hash-verified
-`tests/requirements.txt` dependencies with uv. `check_scripts` refuses any
-other PyYAML version.
-
-```sh
-uv venv --python "$(cat .python-version)" .venv
-. .venv/bin/activate
-uv pip sync --require-hashes tests/requirements.txt
-uvx --from ty==1.3.0 ty check --python .venv/bin/python tests/performance
-```
-
-Keep the environment active when running the gate or the optional MSVC suite.
+GUI build is optional. Install pinned Bun (`.bun-version`) for web/TypeScript
+checks, gate validators, and the WebSocket test helpers.
 The gate checks tracked Python files with ty and compiles the inline Python
 snippets with the pinned interpreter. The `check_web` step parses the tracked JavaScript with Bun's built-in
 `Bun.Transpiler`, so the gate also needs the Bun version `.bun-version` pins
@@ -111,10 +102,10 @@ and `zig-pkg/` from a cache keyed on a digest of `build.zig`, `build.zig.zon`,
 OS and image), which pins the toolchain and the dependency set. Both paths are content addressed, so a restored entry
 that no longer matches is recompiled rather than reused; a run that misses the
 cache pays the full build. A second cache, keyed on every pinned package
-version in its install step (`version=` for `libfltk1.3-dev`,
+version in its install step (`version=` for `fltk`,
 `shellcheck_version=` and `binutils_version=` for the gate tools), holds
 `.apt-debs/`: the exact archives the job installed. The step names
-`libfltk1.3-dev_1.3.8-6.1build2_amd64.deb` (the version ubuntu-24.04 shipped)
+`fltk-1.4.5-source.tar.gz` (upstream FLTK 1.4.5 headers)
 and reinstalls the saved archives on an exact hit, so a mirror outage or a
 later archive rebuild cannot change the headers or gate tools under one
 commit, and bumping any of the three versions misses that cache instead of

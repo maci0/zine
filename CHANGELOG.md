@@ -18,6 +18,14 @@ compatibility promise, so breaking changes take the next minor version.
 
 #### Added
 
+- Native FLTK GUI backend (`-Dfltk`) now targets FLTK 1.4 (1.4.5, dropping
+  FLTK 1.3) and supports 32-bit Linux (`-Darch=x86`) and macOS (`aarch64` and
+  `x86_64`, running the Cocoa event loop on the main thread and the guest
+  interpreter on a worker thread).
+- Updated vendored VanJS (`src/gui/van.min.js`) to 1.6.2.
+- Replaced all Python gate, benchmark, and WebSocket test scripts with
+  TypeScript using Bun built-ins, dropping Python, `uv`, `PyYAML`, and
+  `websocket-client` from the repository and CI.
 - Opt-in `-Dbrowser_ui=true` WASM build flag (`src/gui/browser_ui.zig`) adding
   seven `zine_ui` host imports for browser `<canvas>` framebuffer presentation,
   window titles, PCM audio streaming, keyboard/mouse input polling, and

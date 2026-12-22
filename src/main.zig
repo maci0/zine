@@ -733,6 +733,38 @@ pub fn main(init: std.process.Init) !void {
 
             trace.print("Interpreter (guest memory): EIP=0x{X} ESP=0x{X} fs_base=0x{X} (image base=0x{X})\n", .{ cpu.eip, cpu.esp, cpu.fs_base, guest_image.preferred_base });
 
+            if (comptime platform.is_macos) {
+                if (renderer.active_backend == .fltk) {
+                    const GuestRunCtx = struct {
+                        cpu: *x86_cpu.Cpu,
+                        allocator: std.mem.Allocator,
+                        use_jit: bool,
+                        done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+                    };
+                    var ctx = GuestRunCtx{
+                        .cpu = &cpu,
+                        .allocator = allocator,
+                        .use_jit = use_jit,
+                    };
+                    const guest_thread = try std.Thread.spawn(.{ .stack_size = 8 * 1024 * 1024 }, struct {
+                        fn run(c_ptr: *GuestRunCtx) void {
+                            defer c_ptr.done.store(true, .release);
+                            if (c_ptr.use_jit) {
+                                log.warn("JIT on guest-memory host: blocks will be compiled to WASM for validation but NOT executed", .{});
+                                runner.runWithJit(c_ptr.cpu, c_ptr.allocator);
+                            } else {
+                                x86_execute.run(c_ptr.cpu);
+                            }
+                        }
+                    }.run, .{&ctx});
+                    @import("gui/fltk_ui.zig").runMainThreadLoop(&ctx.done);
+                    guest_thread.join();
+                    profiler.dump();
+                    trace.print("*** Interpreter halted, EAX=0x{X} ***\n", .{cpu.eax});
+                    std.process.exit(@truncate(cpu.eax));
+                }
+            }
+
             if (use_jit) {
                 log.warn("JIT on guest-memory host: blocks will be compiled to WASM for validation but NOT executed", .{});
                 runner.runWithJit(&cpu, allocator);

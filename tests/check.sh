@@ -27,12 +27,6 @@ set -euo pipefail
 # between its two builds to prove the artifacts do not depend on it.
 export LC_ALL=C TZ=UTC
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-0}"
-# Hash randomization seeds Python's hash() and dict/set iteration order per
-# process, and py_compile embeds the source mtime in the .pyc it writes; both
-# make a gate artifact or diagnostic depend on ambient process state, so pin
-# them the same way locale and epoch are pinned above.
-export PYTHONHASHSEED=0
-export PYTHONDONTWRITEBYTECODE=1
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -61,7 +55,7 @@ export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$PWD/.zig-cache/global}"
 export ZIG_LOCAL_CACHE_DIR="${ZIG_LOCAL_CACHE_DIR:-$PWD/.zig-cache/local}"
 export ZIG_LOCAL_PKG_DIR="${ZIG_LOCAL_PKG_DIR:-$PWD/zig-pkg}";
 
-required=(zig shellcheck bun uv uvx python3 git cmp diff grep sed awk readelf mktemp find sort cp basename timeout head dpkg-query)
+required=(zig shellcheck bun git cmp diff grep sed awk readelf mktemp find sort cp basename timeout head dpkg-query)
 missing=()
 for cmd in "${required[@]}"; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
@@ -113,27 +107,6 @@ have_bun=$(bun --version)
 if [[ "$have_bun" != "$pinned_bun" ]]; then
     printf 'bun %s is installed, this project checks web scripts with exactly %s (see .bun-version)\n' "$have_bun" "$pinned_bun" >&2
     printf 'install it from https://bun.sh/\n' >&2
-    exit 1
-fi
-
-# python3 parses the inline websocket clients and the workflow/menu JSON,
-# so the gate pins the exact interpreter CI installs rather than whatever
-# the host has: a newer interpreter can accept syntax the pinned one
-# rejects (and vice versa), and py_compile diagnostics follow its version.
-# .python-version is the one declaration, like .bun-version for bun; CI reads it
-# with uv and this check refuses any other installed
-# version, so a bump cannot leave the two on different releases. Unlike the
-# Zig and Bun pins this is about comparability of the gate, not about
-# byte-identical shipped artifacts: python never compiles one.
-pinned_python=$(cat .python-version)
-if [[ -z "$pinned_python" ]]; then
-    printf 'cannot read the pinned python version from .python-version\n' >&2
-    exit 1
-fi
-have_python=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")')
-if [[ "$have_python" != "$pinned_python" ]]; then
-    printf 'python3 %s is installed, this project checks scripts with exactly %s (see .python-version)\n' "$have_python" "$pinned_python" >&2
-    printf 'install it from https://www.python.org/downloads/\n' >&2
     exit 1
 fi
 
@@ -465,7 +438,7 @@ check_shell() {
 # .scratch/ instead of the repo root.
 #
 # src/gui/fltk_bridge.cpp is deliberately absent: it is C++ and needs the
-# FLTK headers from libfltk1.3-dev, so check_cxx below covers it instead.
+# FLTK 1.4 headers, so check_cxx below covers it instead.
 check_c() {
     local objdir=".scratch/c-check"
     mkdir -p "$objdir"
@@ -555,458 +528,19 @@ check_cxx() {
 # Inline <script> blocks in tracked HTML are scripts too and *.js never
 # sees them: tests/gui_file_dialog.html carries its harness inline, so a
 # syntax error there passed this step and surfaced only when someone opened
-# the page. They are extracted (src-bearing tags skipped, those files are
-# checked above) and parsed the same way. Extraction is the python3 the
-# gate preflight already pins, writing under the gitignored .scratch/ the
-# way check_shell and check_scripts stage their extracted bodies. A tree
-# with tracked HTML but no inline block at all fails rather than passing
-# on an empty list, the way the other file-list steps do.
+# the page. Both tracked *.js files and inline <script> blocks are parsed by
+# tests/scripts/check_web.ts via Bun's built-in Transpiler.
 check_web() {
-    # The gate runs each step inside `if ! ...`, which suspends errexit for the
-    # whole body, so a failing command in the loop below does not abort it.
-    # The status is collected and returned here instead, or the step would
-    # report success on a script that does not parse.
-    local script status=0 count=0
-    while IFS= read -r script; do
-        count=$((count + 1))
-        bun -e 'new Bun.Transpiler({ loader: "js" }).transformSync(await Bun.file(Bun.argv[1]).text());' "$script" || status=1
-    done < <(git ls-files '*.js')
-    if ((count == 0)); then
-        printf 'check_web: no tracked scripts found, so nothing was checked\n' >&2
-        return 1
-    fi
-    local objdir=".scratch/web-check" html_count=0 inline_count=0 inline_expected=0
-    mkdir -p "$objdir"
-    rm -f "$objdir"/*.js
-    # Basenames only would collide: two pages in different directories with
-    # inline blocks would stage under one name, the later overwriting the
-    # earlier, and the count below would still pass on the survivors. Number
-    # each staged file by its position in the tracked list instead.
-    local html_index=0
-    while IFS= read -r script; do
-        html_count=$((html_count + 1))
-        html_index=$((html_index + 1))
-        local blocks
-        if ! blocks=$(python3 - "$script" "$objdir" "$html_index" <<'PYEOF'
-import re, sys, os
-html = open(sys.argv[1]).read()
-outdir = sys.argv[2]
-index = sys.argv[3]
-blocks = re.findall(r"<script(?![^>]*\bsrc\s*=)[^>]*>(.*?)</script>", html, re.S | re.I)
-for i, body in enumerate(blocks):
-    open(os.path.join(outdir, "%s-inline-%d.js" % (index, i)), "w").write(body + "\n")
-print(len(blocks))
-PYEOF
-        )
-        then
-            printf 'check_web: extracting inline scripts from %s failed\n' "$script" >&2
-            rm -f "$objdir"/*.js
-            return 1
-        fi
-        if [[ ! "$blocks" =~ ^[0-9]+$ ]]; then
-            printf 'check_web: extracting inline scripts from %s printed no block count\n' "$script" >&2
-            rm -f "$objdir"/*.js
-            return 1
-        fi
-        inline_expected=$((inline_expected + blocks))
-    done < <(git ls-files '*.html')
-    if ((html_count == 0)); then
-        printf 'check_web: no tracked HTML found, so no inline scripts were checked\n' >&2
-        rm -f "$objdir"/*.js
-        return 1
-    fi
-    # Total the extracted files actually staged: the per-file extraction
-    # above runs in heredoc subshells, so a counter there cannot reach
-    # this loop.
-    local inline
-    for inline in "$objdir"/*.js; do
-        [[ -f "$inline" ]] || continue
-        inline_count=$((inline_count + 1))
-        bun -e 'new Bun.Transpiler({ loader: "js" }).transformSync(await Bun.file(Bun.argv[1]).text());' "$inline" || status=1
-    done
-    rm -f "$objdir"/*.js
-    rmdir "$objdir" 2>/dev/null || true
-    if ((inline_count != inline_expected)); then
-        printf 'check_web: staged %d of %d inline script(s) from tracked HTML, so some were not checked\n' "$inline_count" "$inline_expected" >&2
-        return 1
-    fi
-    if ((inline_count == 0)); then
-        printf 'check_web: no inline scripts found in tracked HTML, so nothing was checked\n' >&2
-        return 1
-    fi
-    count=$((count + inline_count))
-    ((status == 0)) || return 1
-    printf 'check_web: every tracked script parses (%d, including %d inline)\n' "$count" "$inline_count"
+    bun tests/scripts/check_web.ts
 }
 
-# The secondary languages the main gate steps do not reach: the inline
-# Python websocket clients tests/test_msvc_cli.sh writes from heredocs
-# (they are not tracked files, so no .py file list ever sees them, and a
-# syntax error surfaces only when that long script reaches them) and the
-# CI workflow itself, whose YAML nothing else parses. python3 is already
-# a test dependency (tests/requirements.txt), so the gate requires it
-# rather than adding a tool, and PyYAML parses the workflow. Its release
-# is pinned in tests/requirements.txt with sha256 hashes like every other
-# Python dependency here, from the same hash-pinned manifest as the Zig,
-# Node and Python pins: the runner image's ambient copy is a different
-# parser on every run, and a gate that rejects no version of it passes on
-# one machine and fails on the next for a reason no file in the tree
-# records. Preflighted below by version so a missing or wrong-version
-# PyYAML fails by name, with the install command, instead of surfacing
-# later as a one-line traceback.
-# The heredoc bodies are extracted with
-# the markers read from the script itself, so a renamed client is still
-# found, and a run that finds no client fails instead of passing on an
-# empty list, the way the other file-list steps do.
+# Secondary scripts and data files the main gate steps do not reach:
+# tracked TypeScript helpers (*.ts), YAML workflows/dependabot, menu JSON,
+# registry TOML, GUI/docs SVGs, tracked HTML tag balance, and shipped CSS
+# brace balance. Everything runs via tests/scripts/check_scripts.ts on the
+# pinned bun binary using Bun built-ins with zero external packages.
 check_scripts() {
-    local status=0 count=0
-    local -a python_files=()
-    mapfile -d '' -t python_files < <(git ls-files -z '*.py')
-    if (( ${#python_files[@]} )); then
-        uvx --from ty==1.3.0 ty check --python "$(command -v python3)" "${python_files[@]}" || status=1
-    fi
-    if ! python3 -c 'import yaml' >/dev/null 2>&1; then
-        printf 'check_scripts: PyYAML is not importable by python3 %s, so the workflow cannot be parsed; install it from tests/requirements.txt (uv pip sync --require-hashes tests/requirements.txt)\n' "$have_python" >&2
-        return 1
-    fi
-    # tests/requirements.txt is the one declaration, like .bun-version and
-    # build.zig.zon for the interpreters: the pin is read out of it, not
-    # restated here, so a bump cannot leave the gate checking another
-    # version than CI installs. An unparseable pin or a version mismatch
-    # fails here with the install command, not as a traceback below.
-    local pinned_pyyaml have_pyyaml
-    # Exactly one pin line, read the way the shellcheck/binutils pins in
-    # preflight are: head -n 1 silently took the first of two, so a
-    # duplicated or edited second pin line never fired and the installed
-    # version could differ from what a later line declares. A second
-    # match is a named failure, as in preflight.
-    pinned_pyyaml=$(sed -n 's/^PyYAML==\([^ \\]*\).*/\1/p' tests/requirements.txt)
-    if [[ -z "$pinned_pyyaml" || $(printf '%s\n' "$pinned_pyyaml" | grep -c .) -ne 1 ]]; then
-        printf 'check_scripts: expected exactly one pinned PyYAML version line in tests/requirements.txt, found: %s\n' "${pinned_pyyaml:-none}" >&2
-        return 1
-    fi
-    have_pyyaml=$(python3 -c 'import yaml; print(yaml.__version__)' 2>/dev/null || true)
-    if [[ "$have_pyyaml" != "$pinned_pyyaml" ]]; then
-        printf 'check_scripts: PyYAML %s is available to python3 %s, this gate checks the workflow with exactly %s (see tests/requirements.txt)\n' "${have_pyyaml:-none}" "$have_python" "$pinned_pyyaml" >&2
-        printf 'install it with: uv pip sync --require-hashes tests/requirements.txt\n' >&2
-        return 1
-    fi
-    mkdir -p .scratch/check-scripts
-    rm -f .scratch/check-scripts/*.py
-    # The count printed is every `cat > *.py` heredoc header in the script,
-    # extracted or not; the compile loop below must stage that many files.
-    # Matching the ws_* names and *_EOF delimiters only would let a renamed
-    # client, or a body holding a line like AWS_X_EOF, pass unchecked while
-    # this step still reports the rest as covered. Capture the actual
-    # delimiter and require every header to yield one extracted file.
-    local found_msgs
-    if ! found_msgs=$(python3 - tests/test_msvc_cli.sh .scratch/check-scripts <<'PYEOF'
-import os, re, sys
-src = open(sys.argv[1]).read()
-outdir = sys.argv[2]
-headers = re.findall(r"^cat > ([A-Za-z0-9_./-]+\.py) <<'([^']+)'[ \t]*$", src, re.M)
-found = []
-for name, delim in headers:
-    body = re.search(r"^cat > %s <<'%s'[ \t]*\n(.*?)\n%s[ \t]*$" % (re.escape(name), re.escape(delim), re.escape(delim)), src, re.S | re.M)
-    if body is None:
-        print("no terminating %s for %s" % (delim, name))
-        continue
-    found.append(name)
-    open(os.path.join(outdir, name), "w").write(body.group(1) + "\n")
-print("%d/%d" % (len(found), len(headers)))
-PYEOF
-    )
-    then
-        printf 'check_scripts: extracting the inline Python clients failed\n' >&2
-        rm -rf .scratch/check-scripts
-        return 1
-    fi
-    local extracted="${found_msgs##*$'\n'}"
-    if [[ "$extracted" != */* || "${extracted%/*}" != "${extracted#*/}" ]]; then
-        printf 'check_scripts: extracting the inline Python clients from tests/test_msvc_cli.sh failed:\n%s\n' "$found_msgs" >&2
-        rm -rf .scratch/check-scripts
-        return 1
-    fi
-    # -W error turns compile-time warnings (invalid escape sequences and
-    # other SyntaxWarnings) into failures: without it py_compile prints
-    # them and still returns 0, so a client carrying a warning passes the
-    # gate and only shows it when test_msvc_cli.sh runs it. Every extracted
-    # client compiles warning-free under the pinned python3, verified by
-    # running them under -W error before enabling it here.
-    local client
-    for client in .scratch/check-scripts/*.py; do
-        [[ -f "$client" ]] || continue
-        count=$((count + 1))
-        python3 -W error -m py_compile "$client" || status=1
-    done
-    rm -rf .scratch/check-scripts
-    if ((count == 0)); then
-        printf 'check_scripts: no inline Python clients found in tests/test_msvc_cli.sh, so nothing was checked\n' >&2
-        return 1
-    fi
-    if ((count != ${extracted#*/})); then
-        printf 'check_scripts: staged %d of %s inline Python client(s) from tests/test_msvc_cli.sh, so some were not compile-checked\n' "$count" "${extracted#*/}" >&2
-        return 1
-    fi
-    # This script's own heredoc Python runs as `python3 -` (stdin),
-    # where -W error does not promote SyntaxWarnings (verified: a
-    # stdin program with an invalid escape sequence exits 0 under
-    # -W error), so the bodies get the same py_compile -W error the
-    # extracted clients get: stage each heredoc body and compile it,
-    # failing if none is found. The extractor below is itself one of
-    # the bodies it stages, so the count includes it.
-    local heredoc_py=".scratch/check-scripts/heredoc"
-    mkdir -p "$heredoc_py"
-    rm -f "$heredoc_py"/*.py
-    if ! found_heredocs=$(python3 - "$heredoc_py" <<'PYEOF'
-import os, sys
-outdir = sys.argv[1]
-cur = None
-found = 0
-for line in open("tests/check.sh"):
-    if cur is None and "<<'PYEOF'" in line:
-        cur = []
-    elif cur is not None and line.rstrip("\n") == "PYEOF":
-        open(os.path.join(outdir, "heredoc-%d.py" % found), "w").write("\n".join(cur) + "\n")
-        found += 1
-        cur = None
-    elif cur is not None:
-        cur.append(line.rstrip("\n"))
-print(found)
-PYEOF
-)
-    then
-        printf 'check_scripts: extracting the gate heredoc Python failed\n' >&2
-        rm -rf "$heredoc_py"
-        return 1
-    fi
-    if [[ ! "$found_heredocs" =~ ^[0-9]+$ ]]; then
-        printf 'check_scripts: extracting the gate heredoc Python printed no block count\n' >&2
-        rm -rf "$heredoc_py"
-        return 1
-    fi
-    local hcount=0 heredoc_client
-    for heredoc_client in "$heredoc_py"/*.py; do
-        [[ -f "$heredoc_client" ]] || continue
-        hcount=$((hcount + 1))
-        python3 -W error -m py_compile "$heredoc_client" || status=1
-    done
-    rm -rf "$heredoc_py"
-    if ((hcount == 0)); then
-        printf 'check_scripts: no heredoc Python found in tests/check.sh, so the gate scripts were not compile-checked\n' >&2
-        return 1
-    fi
-    if ((hcount != found_heredocs)); then
-        printf 'check_scripts: staged %d of %s heredoc Python block(s), so some were not compile-checked\n' "$hcount" "$found_heredocs" >&2
-        return 1
-    fi
-    # Strict parsers: safe_load / plain json.load silently keep the last
-    # value when a key repeats, so a duplicated step name or env key in
-    # the workflow (or a duplicated menu entry) would parse clean and the
-    # earlier definition would vanish unnoticed. Reject duplicates here.
-    # dependabot.yml gets the same StrictLoader parse as ci.yml: a
-    # duplicate key there would silently drop an update entry or a pin
-    # rule, and nothing else parses the file. registry.toml is embedded
-    # and only parsed at guest startup (a malformed edit exits the guest
-    # process, not the gate), so tomllib parses it here ahead of time;
-    # tomllib already rejects duplicate keys/tables, the strictness the
-    # YAML/JSON parsers above have to add themselves.
-    # The GUI SVGs are XML served to the browser and nothing else parses
-    # them, so a malformed one ships a broken icon silently; ElementTree
-    # parses well-formedness for the same stdlib reason YAML/JSON are
-    # parsed here, and it does not resolve external entities. A missing
-    # asset directory fails rather than parsing an empty list. The docs
-    # SVGs (README logos) get the same parse: they are XML too, and a
-    # malformed one breaks the front page. Tracked HTML gets a tag-balance
-    # parse (HTMLParser tolerates everything, so balance is the check that
-    # can fail: a stray or mismatched close, or a non-optional element
-    # left open at EOF) and the shipped stylesheet a brace-balance scan
-    # (strings and comments skipped, so a brace inside a data URI or a
-    # comment cannot mask a missing close): Bun.Transpiler covers the
-    # scripts inside the HTML, but nothing else reads the markup or the
-    # CSS, so a dropped close tag or brace ships a broken page silently.
-    # An empty file list for any of them fails rather than passing on
-    # nothing, the way the other file-list steps do.
-    if ! python3 - <<'PYEOF'
-import glob, json, re, tomllib, xml.etree.ElementTree, yaml
-from html.parser import HTMLParser
-
-class StrictLoader(yaml.SafeLoader):
-    pass
-
-def _construct_mapping(loader, node):
-    seen = {}
-    for key_node, _value_node in node.value:
-        key = loader.construct_object(key_node, deep=True)
-        try:
-            duplicate = key in seen
-        except TypeError:
-            duplicate = False
-        if duplicate:
-            raise ValueError("duplicate key %r at line %d" % (key, key_node.start_mark.line + 1))
-        seen[key] = True
-    return yaml.SafeLoader.construct_mapping(loader, node)
-
-StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
-yaml.load(open(".github/workflows/ci.yml"), Loader=StrictLoader)
-yaml.load(open(".github/dependabot.yml"), Loader=StrictLoader)
-
-def _no_duplicates(pairs):
-    obj = {}
-    for key, value in pairs:
-        if key in obj:
-            raise ValueError("duplicate key %r" % (key,))
-        obj[key] = value
-    return obj
-
-json.load(open("src/gui/menu.json"), object_pairs_hook=_no_duplicates)
-tomllib.load(open("src/win32/advapi32/registry.toml", "rb"))
-
-svgs = sorted(glob.glob("src/gui/assets/*.svg"))
-if not svgs:
-    raise ValueError("no GUI SVGs found under src/gui/assets, so nothing was checked")
-docs_svgs = sorted(glob.glob("docs/*.svg"))
-if not docs_svgs:
-    raise ValueError("no docs SVGs found under docs/, so nothing was checked")
-for svg in svgs + docs_svgs:
-    xml.etree.ElementTree.parse(svg)
-
-_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
-_OPTIONAL = {"p", "li", "dt", "dd", "tr", "td", "th", "thead", "tbody", "option", "optgroup", "caption", "colgroup"}
-
-class _Balance(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.stack = []
-        self.errors = []
-    def handle_starttag(self, tag, attrs):
-        if tag not in _VOID:
-            self.stack.append(tag)
-    def handle_startendtag(self, tag, attrs):
-        pass
-    def handle_endtag(self, tag):
-        if tag in _VOID:
-            return
-        while self.stack and self.stack[-1] in _OPTIONAL and self.stack[-1] != tag:
-            self.stack.pop()
-        if not self.stack:
-            self.errors.append("stray close for " + tag)
-        elif self.stack[-1] == tag:
-            self.stack.pop()
-        else:
-            self.errors.append("mismatched close for " + tag)
-
-htmls = sorted(glob.glob("src/**/*.html", recursive=True) + glob.glob("tests/*.html"))
-if not htmls:
-    raise ValueError("no tracked HTML found, so nothing was checked")
-for path in htmls:
-    _parser = _Balance()
-    _parser.feed(open(path).read())
-    _parser.close()
-    _unclosed = [t for t in _parser.stack if t not in _OPTIONAL]
-    if _parser.errors or _unclosed:
-        raise ValueError("%s: %s unclosed=%r" % (path, _parser.errors, _unclosed))
-
-css_files = sorted(glob.glob("src/**/*.css", recursive=True))
-if not css_files:
-    raise ValueError("no shipped stylesheet found under src/, so nothing was checked")
-for path in css_files:
-    _css = open(path).read()
-    _depth = 0
-    _state = None
-    _i = 0
-    while _i < len(_css):
-        _c = _css[_i]
-        if _state == "comment":
-            if _css[_i:_i + 2] == "*/":
-                _state = None
-                _i += 2
-                continue
-        elif _state in ("'", '"'):
-            if _c == chr(92):
-                _i += 2
-                continue
-            if _c == _state:
-                _state = None
-        elif _css[_i:_i + 2] == "/*":
-            _state = "comment"
-            _i += 2
-            continue
-        elif _c in ("'", '"'):
-            _state = _c
-        elif _c == "{":
-            _depth += 1
-        elif _c == "}":
-            _depth -= 1
-            if _depth < 0:
-                raise ValueError("%s: stray close brace" % path)
-        _i += 1
-    if _depth != 0 or _state is not None:
-        raise ValueError("%s: unbalanced braces or unterminated string/comment" % path)
-
-# Cache wiring: every ${{ steps.<id>.outputs.<name> }} the workflow reads
-# must be written by that step's run block, and every ${{ env.<name> }} it
-# reads must be defined in a workflow/job/step env: block. A typoed output
-# or an undefined env name expands empty in the runner, so a cache key or
-# restore prefix built from it silently never matches: the zig restore
-# prefix was built from an env name no env: block defines while the key
-# itself carried the runner shell var of the same spelling. A step whose
-# `if:` compares cache-matched-key against its cache step is likewise
-# dead unless that cache step sets restore-keys: without them the matched
-# key is only ever the exact key or empty, so the comparison can never
-# fire. Both are properties of the parsed workflow, checked here rather
-# than by grepping spellings that comments also contain.
-def _walk(node):
-    if isinstance(node, dict):
-        for _v in node.values():
-            yield from _walk(_v)
-    elif isinstance(node, list):
-        for _v in node:
-            yield from _walk(_v)
-    elif isinstance(node, str):
-        yield node
-
-_workflow = yaml.load(open(".github/workflows/ci.yml"), Loader=StrictLoader)
-_env_defined = set()
-_env_defined.update((_workflow.get("env") or {}).keys())
-_outputs_written = {}
-_steps_by_id = {}
-for _job in (_workflow.get("jobs") or {}).values():
-    _env_defined.update((_job.get("env") or {}).keys())
-    for _step in (_job.get("steps") or []):
-        _env_defined.update((_step.get("env") or {}).keys())
-        if _step.get("id"):
-            _steps_by_id[_step["id"]] = _step
-            _written = set()
-            for _m in re.finditer(r'["\']([A-Za-z_][A-Za-z0-9_-]*)=', _step.get("run", "")):
-                _written.add(_m.group(1))
-            # Action-provided outputs of a uses: step (cache-hit,
-            # cache-matched-key) are written by the action, not a run block.
-            if str(_step.get("uses", "")).startswith("actions/cache@"):
-                _written.update(("cache-hit", "cache-matched-key", "cache-primary-key"))
-            _outputs_written[_step["id"]] = _written
-for _text in _walk(_workflow):
-    for _m in re.finditer(r"\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\.([A-Za-z0-9_-]+)\s*\}\}", _text):
-        if _m.group(2) not in _outputs_written.get(_m.group(1), set()):
-            raise ValueError("workflow reads steps.%s.outputs.%s but that step never writes it" % (_m.group(1), _m.group(2)))
-    for _m in re.finditer(r"\$\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", _text):
-        if _m.group(1) not in _env_defined:
-            raise ValueError("workflow reads env.%s but no env: block defines it, so it expands empty" % _m.group(1))
-for _job in (_workflow.get("jobs") or {}).values():
-    for _step in (_job.get("steps") or []):
-        _cond = _step.get("if", "")
-        if isinstance(_cond, str) and "cache-matched-key" in _cond:
-            for _m in re.finditer(r"steps\.([A-Za-z0-9_-]+)\.outputs\.cache-matched-key", _cond):
-                _cache_step = _steps_by_id.get(_m.group(1), {})
-                if "restore-keys" not in (_cache_step.get("with") or {}):
-                    raise ValueError("step %s compares cache-matched-key of %s, which sets no restore-keys, so the comparison can never fire" % (_step.get("name"), _m.group(1)))
-PYEOF
-    then
-        printf 'check_scripts: the workflow, dependabot config, menu JSON or registry TOML failed to parse (duplicate keys included), or a GUI/docs SVG, tracked HTML tag balance, or shipped stylesheet brace balance failed\n' >&2
-        status=1
-    fi
-    ((status == 0)) || return 1
-    printf 'check_scripts: %d inline Python client(s) compile and the workflow, dependabot config, menu JSON, registry TOML, GUI/docs SVGs, HTML tag balance and stylesheet braces parse\n' "$count"
+    bun tests/scripts/check_scripts.ts
 }
 
 # A test block only runs when src/test_root.zig reaches its file, directly or
@@ -1187,8 +721,8 @@ check_tests() {
 # a licenseFile the install never ships, a component with no license) would
 # still install silently. This parses the generated document, resolves
 # every dependsOn ref, and cross-checks each pinned component against the
-# manifest it transcribes (build.zig.zon for zig-toml, tests/requirements.txt
-# for the Python pair, the vendored bytes for VanJS). When the host carries
+# manifest it transcribes (build.zig.zon for zig-toml, the vendored bytes
+# for VanJS). When the host carries
 # the -Dhost/-Dfltk headers it also builds those inventories and requires
 # the system component to carry the exact version the header declares, the
 # same rule build.zig enforces at configure; a host without them skips only
@@ -1206,147 +740,11 @@ check_sbom() {
         printf 'check_sbom: %s was not written, so the inventory was not checked\n' "$sbom" >&2
         return 1
     fi
-    python3 - "$sbom" <<'PYEOF' || status=1
-import hashlib, json, re, sys
-
-sbom_path = sys.argv[1]
-doc = json.load(open(sbom_path))
-errors = []
-
-def fail(msg):
-    errors.append(msg)
-
-if doc.get("bomFormat") != "CycloneDX" or doc.get("specVersion") != "1.5":
-    fail("not a CycloneDX 1.5 document")
-
-components = doc.get("components", [])
-by_ref = {}
-for comp in components:
-    ref = comp.get("bom-ref")
-    if not ref:
-        fail("component %r has no bom-ref" % comp.get("name"))
-        continue
-    if ref in by_ref:
-        fail("duplicate bom-ref %s" % ref)
-    by_ref[ref] = comp
-    name = comp.get("name", "?")
-    if not comp.get("licenses"):
-        fail("component %s carries no license" % name)
-    for lic in comp.get("licenses", []):
-        lic_id = lic.get("license", {}).get("id", "")
-        if lic_id == "NOASSERTION":
-            fail("component %s license is NOASSERTION" % name)
-
-root_ref = doc.get("metadata", {}).get("component", {}).get("bom-ref")
-known = set(by_ref) | ({root_ref} if root_ref else set())
-for dep in doc.get("dependencies", []):
-    if dep.get("ref") not in known:
-        fail("dependency ref %r is not a component" % dep.get("ref"))
-    for target in dep.get("dependsOn", []):
-        if target not in known:
-            fail("dependsOn target %r (from %r) is not a component" % (target, dep.get("ref")))
-
-def component_named(name):
-    for comp in components:
-        if comp.get("name") == name:
-            return comp
-    return None
-
-zon = open("build.zig.zon").read()
-
-toml = component_named("zig-toml")
-if toml is None:
-    fail("zig-toml component missing")
-else:
-    props = {p.get("name"): p.get("value") for p in toml.get("properties", [])}
-    zig_hash = props.get("zine:zigContentHash", "")
-    if not zig_hash or zig_hash not in zon:
-        fail("zig-toml zigContentHash %r is not the build.zig.zon pin" % zig_hash)
-    m = re.search(r'sam701/zig-toml\.git#([0-9a-f]{40})', zon)
-    if not m or m.group(1) not in toml.get("bom-ref", ""):
-        fail("zig-toml bom-ref does not carry the build.zig.zon commit pin")
-    lic_file = props.get("zine:licenseFile", "")
-    if lic_file != "share/licenses/zine/zig-toml.LICENSE":
-        fail("zig-toml licenseFile is %r" % lic_file)
-
-van = component_named("vanjs")
-if van is None:
-    fail("vanjs component missing")
-else:
-    digest = hashlib.sha256(open("src/gui/van.min.js", "rb").read()).hexdigest()
-    hashes = [h.get("content") for h in van.get("hashes", [])]
-    if digest not in hashes:
-        fail("vanjs hashes do not carry the vendored bytes digest")
-    props = {p.get("name"): p.get("value") for p in van.get("properties", [])}
-    if props.get("zine:licenseFile") != "share/licenses/zine/van.LICENSE":
-        fail("vanjs licenseFile is %r" % props.get("zine:licenseFile"))
-
-requirements = open("tests/requirements.txt").read()
-for pkg in ("websocket-client", "PyYAML"):
-    comp = component_named(pkg)
-    if comp is None:
-        fail("%s component missing" % pkg)
-        continue
-    m = re.search(re.escape(pkg) + r"==([^ \\\n]+)", requirements)
-    if not m:
-        fail("tests/requirements.txt does not pin %s" % pkg)
-        continue
-    if comp.get("version") != m.group(1):
-        fail("%s SBOM version %r is not the requirements.txt pin %r" % (pkg, comp.get("version"), m.group(1)))
-    hashes = [h.get("content") for h in comp.get("hashes", [])]
-    if not hashes or any(h not in requirements for h in hashes):
-        fail("%s SBOM hashes are not the requirements.txt hashes" % pkg)
-    if comp.get("scope") != "excluded":
-        fail("%s scope is %r, expected excluded (test/gate only)" % (pkg, comp.get("scope")))
-
-import os
-installed = []
-if os.path.isdir("zig-out/share/licenses"):
-    for dirpath, _dirs, files in os.walk("zig-out/share/licenses"):
-        for f in files:
-            installed.append(os.path.relpath(os.path.join(dirpath, f), "zig-out"))
-# No license files installed is a failure, not a skipped branch: build.zig
-# installs zig-toml.LICENSE and van.LICENSE (and the own LICENSE) on every
-# target, so an empty directory means the install step did not ship what the
-# inventory claims. Passing here would let a broken install ref read as a
-# full SBOM pass. Fail by name, like the missing-document case above.
-if installed:
-    for comp in components:
-        for prop in comp.get("properties", []):
-            if prop.get("name") == "zine:licenseFile" and prop.get("value") not in installed:
-                fail("licenseFile %r for %s was not installed" % (prop.get("value"), comp.get("name")))
-else:
-    fail("no license files under zig-out/share/licenses, so licenseFile installs were not checked")
-
-if errors:
-    for e in errors:
-        print("check_sbom: %s" % e, file=sys.stderr)
-    sys.exit(1)
-print("check_sbom: %d components, pins and refs resolve" % len(components))
-PYEOF
+    bun tests/scripts/check_sbom.ts "$sbom" || status=1
     if [[ -f /usr/include/wasmer.h ]]; then
         zig build sbom -Dhost=true -p .scratch/sbom-host --summary all || status=1
         local host_sbom=.scratch/sbom-host/share/zine/sbom/zine.cdx.json
-        python3 - "$host_sbom" <<'PYEOF' || status=1
-import json, re, sys
-doc = json.load(open(sys.argv[1]))
-header = open("/usr/include/wasmer.h").read()
-def define(name):
-    m = re.search(r"#define %s\s+([0-9]+)" % name, header)
-    return m.group(1) if m else None
-major, minor, patch = (define("WASMER_VERSION_" + part) for part in ("MAJOR", "MINOR", "PATCH"))
-expected = "%s.%s.%s" % (major, minor, patch) if None not in (major, minor, patch) else None
-comp = next((c for c in doc.get("components", []) if c.get("name") == "wasmer"), None)
-if comp is None:
-    print("check_sbom: -Dhost inventory has no wasmer component", file=sys.stderr); sys.exit(1)
-if expected is None:
-    print("check_sbom: wasmer.h declares no WASMER_VERSION triple", file=sys.stderr); sys.exit(1)
-if comp.get("version") != expected or "@" + expected not in comp.get("bom-ref", ""):
-    print("check_sbom: wasmer version %r is not the header triple %r" % (comp.get("version"), expected), file=sys.stderr); sys.exit(1)
-if not comp.get("licenses"):
-    print("check_sbom: wasmer component carries no license", file=sys.stderr); sys.exit(1)
-print("check_sbom: -Dhost wasmer entry names %s" % expected)
-PYEOF
+        bun tests/scripts/check_sbom.ts --wasmer "$host_sbom" || status=1
     else
         # Not a silent pass: name the skipped branch in the durable step
         # summary as well as the log, so a run page shows the -Dhost entry
@@ -1357,32 +755,36 @@ PYEOF
         fi
     fi
     local fltk_header=""
-    if [[ -f /usr/include/fltk1.3/FL/Enumerations.H ]]; then
-        fltk_header=/usr/include/fltk1.3/FL/Enumerations.H
-    elif [[ -f /usr/include/FL/Enumerations.H ]]; then
-        fltk_header=/usr/include/FL/Enumerations.H
+    local fltk_candidates=()
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+        fltk_candidates=(
+            /opt/homebrew/opt/fltk/include/FL/Enumerations.H
+            /usr/local/opt/fltk/include/FL/Enumerations.H
+            /opt/homebrew/include/FL/Enumerations.H
+            /usr/local/include/FL/Enumerations.H
+            /opt/local/include/FL/Enumerations.H
+        )
+    else
+        fltk_candidates=(
+            /usr/local/include/FL/Enumerations.H
+            /usr/include/FL/Enumerations.H
+        )
     fi
+    local candidate
+    for candidate in "${fltk_candidates[@]}"; do
+        if [[ -f "$candidate" ]]; then
+            fltk_header="$candidate"
+            break
+        fi
+    done
     if [[ -n "$fltk_header" ]]; then
-        zig build sbom -Darch=x86_64 -Dfltk=true -p .scratch/sbom-fltk --summary all || status=1
+        if [[ "$(uname -s)" == "Darwin" ]]; then
+            zig build sbom -Dfltk=true -p .scratch/sbom-fltk --summary all || status=1
+        else
+            zig build sbom -Darch=x86_64 -Dfltk=true -p .scratch/sbom-fltk --summary all || status=1
+        fi
         local fltk_sbom=.scratch/sbom-fltk/share/zine/sbom/zine.cdx.json
-        python3 - "$fltk_sbom" "$fltk_header" <<'PYEOF' || status=1
-import json, re, sys
-doc = json.load(open(sys.argv[1]))
-header = open(sys.argv[2]).read()
-def define(name):
-    m = re.search(r"#define %s\s+([0-9]+)" % name, header)
-    return m.group(1) if m else None
-major, minor, patch = (define("FL_" + part + "_VERSION") for part in ("MAJOR", "MINOR", "PATCH"))
-expected = "%s.%s.%s" % (major, minor, patch) if None not in (major, minor, patch) else None
-comp = next((c for c in doc.get("components", []) if c.get("name") == "fltk"), None)
-if comp is None:
-    print("check_sbom: -Dfltk inventory has no fltk component", file=sys.stderr); sys.exit(1)
-if expected is None:
-    print("check_sbom: FLTK header declares no version triple", file=sys.stderr); sys.exit(1)
-if comp.get("version") != expected or "@" + expected not in comp.get("bom-ref", ""):
-    print("check_sbom: fltk version %r is not the header triple %r" % (comp.get("version"), expected), file=sys.stderr); sys.exit(1)
-print("check_sbom: -Dfltk fltk entry names %s" % expected)
-PYEOF
+        bun tests/scripts/check_sbom.ts --fltk "$fltk_sbom" "$fltk_header" || status=1
     else
         printf 'check_sbom: skipped: no FLTK Enumerations.H under /usr/include, so the -Dfltk entry was not checked\n'
         if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then

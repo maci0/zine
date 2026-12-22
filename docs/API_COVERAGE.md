@@ -66,6 +66,6 @@ Counts below are measured directly from `addBuiltinExport*` / `addBuiltinDataExp
 | Guest execution | Direct native (or `--interpret`) | Compat64 `CS=0x23` (or `--interpret`) | Software interpreter (`GuestMemory`) | Software interpreter (`GuestMemory`) |
 | Embedded Win32 stubs | 36 | 36 | 36 | 37 (includes `mspdb60`) |
 | Web UI (HTTP + WebSocket) | Yes | Yes | Yes | No |
-| Native FLTK 1.3 GUI | No | Optional (`-Dfltk`) | No | No |
+| Native FLTK 1.4 GUI | Optional (`-Dfltk`) | Optional (`-Dfltk`) | Optional (`-Dfltk`) | No |
 | POSIX threading / `pipe` / `dup` | Yes | Yes | Yes | No (single-threaded) |
 | Host sockets (`ws2_32`) | Yes | Yes | Stubbed | Stubbed |

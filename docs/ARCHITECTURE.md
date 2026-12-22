@@ -3,7 +3,7 @@
 Zine is a Zig emulator for 32-bit Windows Portable Executable (PE) files.
 It runs natively on Linux (x86/x86_64), macOS (aarch64/x86_64), and in browsers
 via WebAssembly, resolves imports through built-in Win32 API stubs, and renders
-GUIs over WebSocket (or optional FLTK 1.3 on Linux x86_64).
+GUIs over WebSocket (or optional FLTK 1.4 on Linux x86/x86_64 and macOS).
 
 ## High-Level Overview
 

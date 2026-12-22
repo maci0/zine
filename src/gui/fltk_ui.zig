@@ -3,10 +3,13 @@
 //! This module bridges Zig to native FLTK via the C bridge in fltk_bridge.cpp.
 //!
 //! Threading model:
-//!   - Main thread: renders the window + runs the guest (FLTK init + show
-//!     happen here, before setupFS switches FS to the guest TEB — so FLTK and
-//!     fontconfig see real host TLS).
-//!   - FLTK thread: spawned in init(), runs Fl::check() + drains commands.
+//!   - Linux: Main thread creates/shows the window before setupFS switches FS
+//!     to the guest TEB, then spawns the FLTK thread (Fl::check() + drainQueue)
+//!     and runs the guest.
+//!   - macOS: Cocoa/AppKit requires all GUI event pumping on the main thread,
+//!     so init() does not spawn an FLTK thread; main.zig runs the guest
+//!     interpreter on a worker thread and calls runMainThreadLoop() on the main
+//!     thread.
 //!
 //! The guest thread enqueues commands into a lock-free ring buffer. No
 //! Fl::awake() is called: host TLS is corrupted in the guest-thread signal
@@ -14,6 +17,7 @@
 //! the 1ms event-loop poll picks commands up anyway.
 
 const std = @import("std");
+const platform = @import("../platform.zig");
 const runtime = @import("../runtime.zig");
 const log = @import("../log.zig");
 const renderer = @import("renderer.zig");
@@ -691,13 +695,26 @@ fn fltkEventLoop() void {
         drainQueue();
 
         // Brief sleep to avoid burning CPU (FLTK check() returns immediately)
-        @import("../platform.zig").sleep(1 * std.time.ns_per_ms);
+        platform.sleep(1 * std.time.ns_per_ms);
     }
 }
 
-/// Initializes the FLTK backend and spawns the single FLTK thread (window
-/// creation + event loop both live there; the guest thread only enqueues
-/// commands and calls the thread-safe Fl::awake()).
+/// Pumps FLTK events and drains the command queue on the main thread until
+/// `done` becomes true. Required on macOS where Cocoa/AppKit forbids
+/// running the GUI event loop on a secondary thread.
+pub fn runMainThreadLoop(done: *const std.atomic.Value(bool)) void {
+    if (!build_options.use_fltk) return;
+    while (!done.load(.acquire)) {
+        c.fltk_run_check();
+        drainQueue();
+        platform.sleep(1 * std.time.ns_per_ms);
+    }
+    drainQueue();
+}
+
+/// Initializes the FLTK backend. On Linux, spawns the background FLTK event
+/// loop thread; on macOS, the main thread must pump Cocoa events via
+/// runMainThreadLoop() while the guest runs on a worker thread.
 pub fn init(allocator: std.mem.Allocator) !void {
     g_allocator = allocator;
 
@@ -708,8 +725,7 @@ pub fn init(allocator: std.mem.Allocator) !void {
 
     // Initialize and show the window on THIS (main) thread. renderer.init runs
     // BEFORE setupFS in main.zig, so the main thread's FS is still real host
-    // TLS here — FLTK/fontconfig initialize correctly. The spawned thread
-    // only pumps events and drains commands.
+    // TLS here — FLTK/fontconfig initialize correctly.
     c.fltk_init(640, 480, "Zine");
     c.fltk_set_event_callback(&eventCallback);
     c.fltk_set_file_callback(&fileCallback);
@@ -720,13 +736,18 @@ pub fn init(allocator: std.mem.Allocator) !void {
     c.fltk_set_edit_text_callback(&editTextCallback);
     c.fltk_show_window();
 
+    if (comptime platform.is_macos) {
+        init_ready.store(true, .release);
+        log.info("FLTK native GUI backend initialized (main-thread loop)", .{});
+        return;
+    }
+
     const thread = try std.Thread.spawn(.{}, fltkEventLoop, .{});
     thread.detach();
 
     // Wait until the window is up before the guest starts running, so the
     // guest's first enqueue/Fl::awake() cannot race window creation (which
     // crashed with a NULL deref in the X11 layer).
-    const platform = @import("../platform.zig");
     var spins: usize = 0;
     while (!init_ready.load(.acquire)) {
         platform.yield();

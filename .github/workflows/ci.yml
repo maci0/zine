@@ -109,9 +109,9 @@ jobs:
             asset_files+=("src/gui/$asset")
           done <<< "$asset_paths"
           if command -v sha256sum >/dev/null 2>&1; then
-            digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig tests/requirements.txt "${asset_files[@]}" | sha256sum | awk '{print $1}')
+            digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig "${asset_files[@]}" | sha256sum | awk '{print $1}')
           else
-            digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig tests/requirements.txt "${asset_files[@]}" | shasum -a 256 | awk '{print $1}')
+            digest=$(cat build.zig build.zig.zon src/gui/web_asset_paths.zig "${asset_files[@]}" | shasum -a 256 | awk '{print $1}')
           fi
           image_os=${ImageOS:-unknown}
           echo "image-os=$image_os" >> "$GITHUB_OUTPUT"
@@ -180,7 +180,7 @@ jobs:
           read_one() {
             local pattern="$1" label="$2"
             local matches
-            matches=$(sed -n "s/^ *${pattern}=\([0-9][^ ]*\).*/\1/p" .github/workflows/ci.yml)
+            matches=$(sed -n "s/^ *${pattern}=\([0-9a-f][^ ]*\).*/\1/p" .github/workflows/ci.yml)
             if [[ -z "$matches" || $(printf '%s\n' "$matches" | grep -c .) -ne 1 ]]; then
               echo "expected exactly one pinned $label version line in this workflow, found: $matches" >&2
               exit 1
@@ -188,10 +188,10 @@ jobs:
             printf '%s\n' "$matches"
           }
           {
-            echo "fltk=$(read_one version 'libfltk1.3-dev')"
+            echo "fltk=$(read_one version 'fltk')"
             echo "shellcheck=$(read_one shellcheck_version shellcheck)"
             echo "binutils=$(read_one binutils_version binutils)"
-            echo "fltk_sha512=$(read_one sha512 'libfltk1.3-dev archive')"
+            echo "fltk_sha512=$(read_one sha512 'fltk archive')"
             echo "shellcheck_sha512=$(read_one shellcheck_sha512 shellcheck)"
           } >> "$GITHUB_OUTPUT"
           # shellcheck disable=SC2016  # the $ in the sed range below is literal text in the workflow line being matched, not an expansion here
@@ -210,7 +210,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .apt-debs
-          key: apt-debs-${{ runner.os }}-libfltk1.3-dev_${{ steps.apt-debs-version.outputs.fltk }}-${{ steps.apt-debs-version.outputs.fltk_sha512 }}-shellcheck_${{ steps.apt-debs-version.outputs.shellcheck }}-${{ steps.apt-debs-version.outputs.shellcheck_sha512 }}-binutils_${{ steps.apt-debs-version.outputs.binutils }}-${{ steps.apt-debs-version.outputs.binutils_block }}
+          key: apt-debs-${{ runner.os }}-fltk_${{ steps.apt-debs-version.outputs.fltk }}-${{ steps.apt-debs-version.outputs.fltk_sha512 }}-shellcheck_${{ steps.apt-debs-version.outputs.shellcheck }}-${{ steps.apt-debs-version.outputs.shellcheck_sha512 }}-binutils_${{ steps.apt-debs-version.outputs.binutils }}-${{ steps.apt-debs-version.outputs.binutils_block }}
           restore-keys: |
             apt-debs-${{ runner.os }}-
       # Same reporting as the build cache: exact hit, prefix restore, or a
@@ -242,19 +242,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: .bun-version
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: '0.13.17'
-      - name: Set up pinned Python and test dependencies
-        shell: bash
-        env:
-          UV_HTTP_TIMEOUT: '30'
-          UV_HTTP_RETRIES: '2'
-        run: |
-          set -euo pipefail
-          uv venv --python "$(cat .python-version)" .venv
-          uv pip sync --python .venv/bin/python --require-hashes tests/requirements.txt
-          printf '%s\n' "$PWD/.venv/bin" >> "$GITHUB_PATH"
       # shellcheck (check_shell) and readelf/binutils (hardening) are pinned
       # the same way, from their .deb archives with SHA-512 verified against
       # the noble indexes, instead of the runner image's ambient copies: a
@@ -305,10 +292,9 @@ jobs:
             1e1d3f16553bf9eb1aa84975ae24e86b7092a05a01d6050ee8ad41cf74b14af6778c03afcf3d0e68b053690182b012766edc1e7801af8256ef253228df15aa13 ".apt-debs/libbinutils_${binutils_version}_amd64.deb" | sha512sum -c -
           sudo apt-get install -y --no-install-recommends "./.apt-debs/$shellcheck_deb" "./.apt-debs/binutils_${binutils_version}_amd64.deb" "./.apt-debs/binutils-x86-64-linux-gnu_${binutils_version}_amd64.deb" "./.apt-debs/libbinutils_${binutils_version}_amd64.deb"
       # No separate version check here: tests/check.sh compares the installed
-      # `zig version` against build.zig.zon, the installed bun against
-      # .bun-version and the installed python3 against .python-version, and
-      # reports a mismatch before it runs anything, and every step below
-      # goes through it.
+      # `zig version` against build.zig.zon and the installed bun against
+      # .bun-version, and reports a mismatch before it runs anything, and
+      # every step below goes through it.
       #
       # Every gate step below runs out of tests/check.sh, so each command and
       # each file list has one home. The step names here are the script's step
@@ -335,30 +321,28 @@ jobs:
       # the workflow analyzes it. check-cxx compiles it alone, which needs the
       # FLTK development headers and none of the X11 runtime they come with.
       #
-      # The package is pinned to the version ubuntu-24.04 shipped and
-      # installed from the archive saved below, so a mirror outage or a
-      # later archive rebuild cannot change the headers under one commit.
-      # A cache hit skips the download; a miss records the .deb that was
-      # actually installed so the next run repeats it. The SHA-512 is the
-      # one apt's own noble/universe index records for this exact .deb
-      # (`apt-get download --print-uris`); verifying it here means a
-      # poisoned cache entry or a rebuilt archive fails the install
-      # instead of silently changing the headers a later gate step reads.
+      # The FLTK 1.4.5 release tarball is pinned by exact version and SHA-512
+      # and cached in .apt-debs/ alongside the pinned gate tools. check-cxx
+      # only needs the FL/ headers and FL/fl_config.h, with none of the X11
+      # runtime libraries.
       - name: Install the FLTK development headers
         run: |
           set -euo pipefail
-          version=1.3.8-6.1build2
-          deb=libfltk1.3-dev_${version}_amd64.deb
-          sha512=048e7b41d9e7b5f2db402381bc7cc407256b44258f58de925ba23e917898d79c55a606a70e05198e87d75ec4099c86aba839a51f2dfc2930254f5f2f626bfef6
+          version=1.4.5
+          tarball=fltk-${version}-source.tar.gz
+          sha512=c793943e2db4968dd3c6c43e788f4971df7ebab96976e4bfb586b6ccae7dcf76f3f8dad6f91de734042d7cf2be8d19f38f71a8d4c388f6a3c59da63b0b0ef92d
           mkdir -p .apt-debs
-          if [[ ! -f .apt-debs/$deb ]]; then
+          if [[ ! -f .apt-debs/$tarball ]]; then
             # Bounded: an unbounded fetch can hang the job until the 45-minute timeout with no step to blame.
-            sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 update
-            apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 download "libfltk1.3-dev=$version"
-            mv "$deb" .apt-debs/
+            curl -fsSL --connect-timeout 30 --max-time 120 --retry 2 \
+              -o ".apt-debs/$tarball" \
+              "https://github.com/fltk/fltk/releases/download/release-${version}/${tarball}"
           fi
-          printf '%s  %s\n' "$sha512" ".apt-debs/$deb" | sha512sum -c -
-          sudo apt-get install -y --no-install-recommends "./.apt-debs/$deb"
+          printf '%s  %s\n' "$sha512" ".apt-debs/$tarball" | sha512sum -c -
+          sudo mkdir -p /usr/local/include
+          sudo tar -xzf ".apt-debs/$tarball" -C /usr/local/include --strip-components=1 "fltk-${version}/FL"
+          printf '#ifndef _FL_fl_config_h_\n#define _FL_fl_config_h_\n#define FLTK_HAVE_FORMS 1\n#define FLTK_USE_X11 1\n#define FLTK_USE_STD 0\n#endif\n' \
+            | sudo tee /usr/local/include/FL/fl_config.h >/dev/null
       - name: C++ sources compile warning-free
         run: bash tests/check.sh check_cxx
       # src/gui/app.js is embedded into the wasm artifact and served to a

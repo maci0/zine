@@ -1,197 +1,318 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 860" width="1080" height="860" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 886" width="1080" height="886" font-family="Tahoma, 'MS Sans Serif', 'Segoe UI', Arial, sans-serif">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#1e293b"/>
+    <linearGradient id="titlebar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0A246A"/>
+      <stop offset="100%" stop-color="#2F5D8A"/>
     </linearGradient>
-    <linearGradient id="hdr" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="100%" stop-color="#818cf8"/>
-    </linearGradient>
-    <filter id="shadow" x="-4%" y="-4%" width="108%" height="112%">
-      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#020617" flood-opacity="0.45"/>
-    </filter>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#404040"/>
     </marker>
   </defs>
 
-  <!-- Canvas -->
-  <rect width="1080" height="860" rx="16" fill="url(#bg)"/>
+  <!-- Win2K Outer Window Frame (raised 2px bevel) -->
+  <rect x="0" y="0" width="1080" height="886" fill="#D4D0C8"/>
+  <path d="M0,885 L0,0 L1079,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+  <path d="M1,884 L1,1 L1078,1" fill="none" stroke="#D4D0C8" stroke-width="1"/>
+  <path d="M1079,0 L1079,885 L0,885" fill="none" stroke="#404040" stroke-width="1"/>
+  <path d="M1078,1 L1078,884 L1,884" fill="none" stroke="#808080" stroke-width="1"/>
 
-  <!-- Title -->
-  <text x="40" y="46" fill="#f8fafc" font-size="24" font-weight="700" letter-spacing="-0.3">Zine Architecture — Abstraction Layers</text>
-  <text x="40" y="70" fill="#94a3b8" font-size="13">Comptime-dispatched Win32 PE emulator across Linux (x86 / x86_64), macOS (aarch64 / x86_64), and WASI (wasm32 / wasm64)</text>
-  <rect x="40" y="82" width="1000" height="2" rx="1" fill="url(#hdr)" opacity="0.6"/>
+  <!-- Win2K Title Bar -->
+  <rect x="4" y="4" width="1072" height="26" fill="url(#titlebar)"/>
+  <!-- Zine Accent Icon -->
+  <rect x="10" y="10" width="14" height="14" fill="#446104" stroke="#FFFFFF" stroke-width="1"/>
+  <path d="M23,11 L23,23 L11,23" fill="none" stroke="#404040" stroke-width="1"/>
+  <text x="32" y="21" fill="#FFFFFF" font-size="13" font-weight="700">Zine Architecture — Abstraction Layers</text>
+  <!-- Caption Buttons (_, [], X) -->
+  <g transform="translate(1014, 9)">
+    <rect x="0" y="0" width="18" height="16" fill="#D4D0C8"/>
+    <path d="M0,15 L0,0 L17,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M17,0 L17,15 L0,15" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M16,1 L16,14 L1,14" fill="none" stroke="#808080" stroke-width="1"/>
+    <rect x="4" y="11" width="8" height="2" fill="#000000"/>
 
-  <!-- Layer 1: Entry & CLI -->
-  <g filter="url(#shadow)">
-    <rect x="40" y="104" width="1000" height="92" rx="12" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
-    <rect x="40" y="104" width="150" height="92" rx="12" fill="#0c4a6e"/>
-    <rect x="178" y="104" width="12" height="92" fill="#0c4a6e"/>
-    <text x="56" y="142" fill="#7dd3fc" font-size="11" font-weight="700" letter-spacing="1">LAYER 1</text>
-    <text x="56" y="162" fill="#f8fafc" font-size="15" font-weight="700">CLI &amp; Entry</text>
-    <text x="56" y="180" fill="#bae6fd" font-size="11">clig.dev + CLI Spec</text>
+    <rect x="20" y="0" width="18" height="16" fill="#D4D0C8"/>
+    <path d="M20,15 L20,0 L37,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M37,0 L37,15 L20,15" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M36,1 L36,14 L21,14" fill="none" stroke="#808080" stroke-width="1"/>
+    <rect x="24" y="3" width="10" height="9" fill="none" stroke="#000000" stroke-width="1.5"/>
+    <rect x="24" y="3" width="10" height="2" fill="#000000"/>
 
-    <rect x="210" y="118" width="250" height="64" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="226" y="140" fill="#e2e8f0" font-size="13" font-weight="600">src/main.zig</text>
-    <text x="226" y="158" fill="#94a3b8" font-size="11">Native CLI (Linux x86/x86_64, macOS)</text>
-    <text x="226" y="172" fill="#64748b" font-size="10.5">BAT runner, Web UI / FLTK launch</text>
-
-    <rect x="478" y="118" width="250" height="64" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="494" y="140" fill="#e2e8f0" font-size="13" font-weight="600">src/wasm_main.zig</text>
-    <text x="494" y="158" fill="#94a3b8" font-size="11">WASI CLI &amp; Browser entry point</text>
-    <text x="494" y="172" fill="#64748b" font-size="10.5">wasm32 / wasm64, optional JIT host</text>
-
-    <rect x="746" y="118" width="276" height="64" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="762" y="140" fill="#e2e8f0" font-size="13" font-weight="600">src/clispec.zig · config.zig</text>
-    <text x="762" y="158" fill="#94a3b8" font-size="11">schema, -o auto|text|json, ZINE_* env</text>
-    <text x="762" y="172" fill="#64748b" font-size="10.5">NO_COLOR, virtual clock, guest seed</text>
+    <rect x="40" y="0" width="18" height="16" fill="#D4D0C8"/>
+    <path d="M40,15 L40,0 L57,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M57,0 L57,15 L40,15" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M56,1 L56,14 L41,14" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M45,4 L53,12 M53,4 L45,12" stroke="#000000" stroke-width="1.6"/>
   </g>
 
-  <!-- Arrow 1->2 -->
-  <line x1="540" y1="196" x2="540" y2="218" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <!-- Toolbar / Subtitle Strip -->
+  <text x="18" y="51" fill="#000000" font-size="12">Comptime-dispatched Win32 PE emulator across Linux (x86 / x86_64), macOS (aarch64 / x86_64), and WASI (wasm32 / wasm64)</text>
+  <line x1="6" y1="62" x2="1074" y2="62" stroke="#808080" stroke-width="1"/>
+  <line x1="6" y1="63" x2="1074" y2="63" stroke="#FFFFFF" stroke-width="1"/>
 
-  <!-- Layer 2: Runner & Loader -->
-  <g filter="url(#shadow)">
-    <rect x="40" y="222" width="1000" height="96" rx="12" fill="#1e293b" stroke="#818cf8" stroke-width="1.5"/>
-    <rect x="40" y="222" width="150" height="96" rx="12" fill="#312e81"/>
-    <rect x="178" y="222" width="12" height="96" fill="#312e81"/>
-    <text x="56" y="260" fill="#c7d2fe" font-size="11" font-weight="700" letter-spacing="1">LAYER 2</text>
-    <text x="56" y="280" fill="#f8fafc" font-size="15" font-weight="700">Loader &amp; Runner</text>
-    <text x="56" y="298" fill="#a5b4fc" font-size="11">PE32 + IAT + Relocs</text>
+  <!-- Sunken Workspace Well -->
+  <rect x="14" y="74" width="1052" height="780" fill="#ECE9E2"/>
+  <path d="M14,854 L14,74 L1066,74" fill="none" stroke="#808080" stroke-width="1"/>
+  <path d="M15,853 L15,75 L1065,75" fill="none" stroke="#404040" stroke-width="1"/>
+  <path d="M1066,74 L1066,854 L14,854" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+  <path d="M1065,75 L1065,853 L15,853" fill="none" stroke="#D4D0C8" stroke-width="1"/>
 
-    <rect x="210" y="236" width="250" height="68" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="226" y="258" fill="#e2e8f0" font-size="13" font-weight="600">src/runner.zig</text>
-    <text x="226" y="276" fill="#94a3b8" font-size="11">Stub registration, import loop,</text>
-    <text x="226" y="292" fill="#a5b4fc" font-size="10.5">GuestImage (shared macOS/WASM layout)</text>
+  <!-- LAYER 1: CLI & Entry -->
+  <g transform="translate(30, 90)">
+    <rect x="0" y="0" width="1020" height="94" fill="#D4D0C8"/>
+    <path d="M0,93 L0,0 L1019,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M1019,0 L1019,93 L0,93" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M1018,1 L1018,92 L1,92" fill="none" stroke="#808080" stroke-width="1"/>
 
-    <rect x="478" y="236" width="250" height="68" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="494" y="258" fill="#e2e8f0" font-size="13" font-weight="600">src/pe.zig · loader/module.zig</text>
-    <text x="494" y="276" fill="#94a3b8" font-size="11">PE/COFF headers, sections, resources,</text>
-    <text x="494" y="292" fill="#64748b" font-size="10.5">base relocations &amp; reverse relocations</text>
+    <rect x="4" y="4" width="154" height="86" fill="#0A246A"/>
+    <text x="18" y="34" fill="#DCE6F7" font-size="10.5" font-weight="700" letter-spacing="1">LAYER 1</text>
+    <text x="18" y="54" fill="#FFFFFF" font-size="14" font-weight="700">CLI &amp; Entry</text>
+    <text x="18" y="72" fill="#DCE6F7" font-size="11">clig.dev + CLI Spec</text>
 
-    <rect x="746" y="236" width="276" height="68" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="762" y="258" fill="#e2e8f0" font-size="13" font-weight="600">loader/{env,loader,registry}.zig</text>
-    <text x="762" y="276" fill="#94a3b8" font-size="11">Comptime thunk generation, IAT patching,</text>
-    <text x="762" y="292" fill="#64748b" font-size="10.5">DLL search order &amp; fileId deduplication</text>
+    <!-- Box 1 -->
+    <rect x="172" y="10" width="268" height="74" fill="#FFFFFF"/>
+    <path d="M172,83 L172,10 L439,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M173,82 L173,11 L438,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M439,10 L439,83 L172,83" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="186" y="31" fill="#0A246A" font-size="12.5" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">src/main.zig</text>
+    <text x="186" y="50" fill="#000000" font-size="11">Native CLI (Linux x86/x86_64, macOS)</text>
+    <text x="186" y="67" fill="#595959" font-size="10.5">BAT runner, Web UI / FLTK launch</text>
+
+    <!-- Box 2 -->
+    <rect x="452" y="10" width="268" height="74" fill="#FFFFFF"/>
+    <path d="M452,83 L452,10 L719,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M453,82 L453,11 L718,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M719,10 L719,83 L452,83" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="466" y="31" fill="#0A246A" font-size="12.5" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">src/wasm_main.zig</text>
+    <text x="466" y="50" fill="#000000" font-size="11">WASI CLI &amp; Browser entry point</text>
+    <text x="466" y="67" fill="#595959" font-size="10.5">wasm32 / wasm64, optional JIT host</text>
+
+    <!-- Box 3 -->
+    <rect x="732" y="10" width="278" height="74" fill="#FFFFFF"/>
+    <path d="M732,83 L732,10 L1009,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M733,82 L733,11 L1008,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M1009,10 L1009,83 L732,83" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="746" y="31" fill="#0A246A" font-size="12.5" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">src/clispec.zig · config.zig</text>
+    <text x="746" y="50" fill="#000000" font-size="11">schema, -o auto|text|json, ZINE_* env</text>
+    <text x="746" y="67" fill="#595959" font-size="10.5">NO_COLOR, virtual clock, guest seed</text>
   </g>
 
-  <!-- Arrow 2->3 -->
-  <line x1="540" y1="318" x2="540" y2="340" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="540" y1="184" x2="540" y2="206" stroke="#404040" stroke-width="1.8" marker-end="url(#arrow)"/>
 
-  <!-- Layer 3: Execution Engine -->
-  <g filter="url(#shadow)">
-    <rect x="40" y="344" width="1000" height="122" rx="12" fill="#1e293b" stroke="#a78bfa" stroke-width="1.5"/>
-    <rect x="40" y="344" width="150" height="122" rx="12" fill="#4c1d95"/>
-    <rect x="178" y="344" width="12" height="122" fill="#4c1d95"/>
-    <text x="56" y="392" fill="#ddd6fe" font-size="11" font-weight="700" letter-spacing="1">LAYER 3</text>
-    <text x="56" y="412" fill="#f8fafc" font-size="15" font-weight="700">Execution Modes</text>
-    <text x="56" y="430" fill="#c4b5fd" font-size="11">Comptime-selected</text>
+  <!-- LAYER 2: Loader & Runner -->
+  <g transform="translate(30, 210)">
+    <rect x="0" y="0" width="1020" height="96" fill="#D4D0C8"/>
+    <path d="M0,95 L0,0 L1019,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M1019,0 L1019,95 L0,95" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M1018,1 L1018,94 L1,94" fill="none" stroke="#808080" stroke-width="1"/>
 
-    <rect x="210" y="358" width="250" height="94" rx="8" fill="#0f172a" stroke="#475569"/>
-    <text x="226" y="378" fill="#38bdf8" font-size="12" font-weight="700">Direct Native (is_x86)</text>
-    <text x="226" y="396" fill="#e2e8f0" font-size="11">i386-linux · image_base 0x70000000</text>
-    <text x="226" y="414" fill="#94a3b8" font-size="10.5">• Direct jump to PE entry point</text>
-    <text x="226" y="429" fill="#94a3b8" font-size="10.5">• Host ptr == Guest VA (32-bit)</text>
-    <text x="226" y="444" fill="#94a3b8" font-size="10.5">• Hardware FS via set_thread_area</text>
+    <rect x="4" y="4" width="154" height="88" fill="#2F5D8A"/>
+    <text x="18" y="35" fill="#DCE6F7" font-size="10.5" font-weight="700" letter-spacing="1">LAYER 2</text>
+    <text x="18" y="55" fill="#FFFFFF" font-size="14" font-weight="700">Loader &amp; Runner</text>
+    <text x="18" y="73" fill="#DCE6F7" font-size="11">PE32 + IAT + Relocs</text>
 
-    <rect x="478" y="358" width="250" height="94" rx="8" fill="#0f172a" stroke="#475569"/>
-    <text x="494" y="378" fill="#c084fc" font-size="12" font-weight="700">Compat64 (is_x86_64)</text>
-    <text x="494" y="396" fill="#e2e8f0" font-size="11">x86_64-linux · CS=0x23 + MAP_32BIT</text>
-    <text x="494" y="414" fill="#94a3b8" font-size="10.5">• iretq into 32-bit compatibility mode</text>
-    <text x="494" y="429" fill="#94a3b8" font-size="10.5">• INT 0xFE → SIGSEGV compat_thunks</text>
-    <text x="494" y="444" fill="#94a3b8" font-size="10.5">• Hardware FS via arch_prctl + LDT</text>
+    <rect x="172" y="10" width="268" height="76" fill="#FFFFFF"/>
+    <path d="M172,85 L172,10 L439,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M173,84 L173,11 L438,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M439,10 L439,85 L172,85" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="186" y="31" fill="#0A246A" font-size="12.5" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">src/runner.zig</text>
+    <text x="186" y="50" fill="#000000" font-size="11">Stub registration, import loop,</text>
+    <text x="186" y="68" fill="#2F5D8A" font-size="10.5" font-weight="700">GuestImage (shared macOS/WASM layout)</text>
 
-    <rect x="746" y="358" width="276" height="94" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.3"/>
-    <text x="762" y="378" fill="#34d399" font-size="12" font-weight="700">Interpreter (uses_guest_memory)</text>
-    <text x="762" y="396" fill="#e2e8f0" font-size="11">macOS (arm64/x64) · WASI (wasm32/64)</text>
-    <text x="762" y="414" fill="#94a3b8" font-size="10.5">• src/x86/{cpu,decoder,execute,sse,fpu}</text>
-    <text x="762" y="429" fill="#94a3b8" font-size="10.5">• GuestMemory 32-bit VA ↔ Host ptr</text>
-    <text x="762" y="444" fill="#94a3b8" font-size="10.5">• Software FS (cpu.fs_base) + INT 0xFE</text>
+    <rect x="452" y="10" width="268" height="76" fill="#FFFFFF"/>
+    <path d="M452,85 L452,10 L719,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M453,84 L453,11 L718,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M719,10 L719,85 L452,85" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="466" y="31" fill="#0A246A" font-size="12.5" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">src/pe.zig · loader/module.zig</text>
+    <text x="466" y="50" fill="#000000" font-size="11">PE/COFF headers, sections, resources,</text>
+    <text x="466" y="68" fill="#595959" font-size="10.5">base relocations &amp; reverse relocations</text>
+
+    <rect x="732" y="10" width="278" height="76" fill="#FFFFFF"/>
+    <path d="M732,85 L732,10 L1009,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M733,84 L733,11 L1008,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M1009,10 L1009,85 L732,85" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="746" y="31" fill="#0A246A" font-size="11.5" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">loader/{env,loader,registry}.zig</text>
+    <text x="746" y="50" fill="#000000" font-size="11">Comptime thunk generation, IAT patching,</text>
+    <text x="746" y="68" fill="#595959" font-size="10.5">DLL search order &amp; fileId deduplication</text>
   </g>
 
-  <!-- Arrow 3->4 -->
-  <line x1="540" y1="466" x2="540" y2="488" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="540" y1="306" x2="540" y2="328" stroke="#404040" stroke-width="1.8" marker-end="url(#arrow)"/>
 
-  <!-- Layer 4: Win32 Stubs & GUI -->
-  <g filter="url(#shadow)">
-    <rect x="40" y="492" width="1000" height="96" rx="12" fill="#1e293b" stroke="#34d399" stroke-width="1.5"/>
-    <rect x="40" y="492" width="150" height="96" rx="12" fill="#064e3b"/>
-    <rect x="178" y="492" width="12" height="96" fill="#064e3b"/>
-    <text x="56" y="530" fill="#a7f3d0" font-size="11" font-weight="700" letter-spacing="1">LAYER 4</text>
-    <text x="56" y="550" fill="#f8fafc" font-size="15" font-weight="700">Win32 &amp; GUI</text>
-    <text x="56" y="568" fill="#6ee7b7" font-size="11">37 DLL modules</text>
+  <!-- LAYER 3: Execution Modes -->
+  <g transform="translate(30, 332)">
+    <rect x="0" y="0" width="1020" height="122" fill="#D4D0C8"/>
+    <path d="M0,121 L0,0 L1019,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M1019,0 L1019,121 L0,121" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M1018,1 L1018,120 L1,120" fill="none" stroke="#808080" stroke-width="1"/>
 
-    <rect x="210" y="506" width="380" height="68" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="226" y="528" fill="#e2e8f0" font-size="13" font-weight="600">src/win32/* (37 embedded DLL stub modules)</text>
-    <text x="226" y="546" fill="#94a3b8" font-size="11">KERNEL32, MSVCRT, USER32, GDI32, ADVAPI32, OLE32, SHELL32,</text>
-    <text x="226" y="562" fill="#64748b" font-size="10.5">DDRAW, D3D7 (SW rasterizer), D3D8, DSOUND, DINPUT, WS2_32, MFC42…</text>
+    <rect x="4" y="4" width="154" height="114" fill="#54227A"/>
+    <text x="18" y="48" fill="#EFE2FA" font-size="10.5" font-weight="700" letter-spacing="1">LAYER 3</text>
+    <text x="18" y="68" fill="#FFFFFF" font-size="14" font-weight="700">Execution Modes</text>
+    <text x="18" y="86" fill="#EFE2FA" font-size="11">Comptime-selected</text>
 
-    <rect x="608" y="506" width="190" height="68" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="624" y="528" fill="#e2e8f0" font-size="13" font-weight="600">TEB / PEB / ABI</text>
-    <text x="624" y="546" fill="#94a3b8" font-size="11">win32/teb.zig, teb_layout</text>
-    <text x="624" y="562" fill="#64748b" font-size="10.5">calling_convention.zig</text>
+    <rect x="172" y="10" width="268" height="102" fill="#FFFFFF"/>
+    <path d="M172,111 L172,10 L439,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M173,110 L173,11 L438,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M439,10 L439,111 L172,111" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <rect x="174" y="12" width="264" height="22" fill="#DCE6F7"/>
+    <text x="186" y="27" fill="#0A246A" font-size="11.5" font-weight="700">Direct Native (is_x86)</text>
+    <text x="186" y="49" fill="#000000" font-size="11" font-weight="700">i386-linux · image_base 0x70000000</text>
+    <text x="186" y="67" fill="#595959" font-size="10.5">• Direct jump to PE entry point</text>
+    <text x="186" y="83" fill="#595959" font-size="10.5">• Host ptr == Guest VA (32-bit)</text>
+    <text x="186" y="99" fill="#595959" font-size="10.5">• Hardware FS via set_thread_area</text>
 
-    <rect x="816" y="506" width="206" height="68" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="832" y="528" fill="#e2e8f0" font-size="13" font-weight="600">src/gui/*</text>
-    <text x="832" y="546" fill="#94a3b8" font-size="11">Web UI (HTTP + WebSocket)</text>
-    <text x="832" y="562" fill="#64748b" font-size="10.5">Optional FLTK 1.3 (Linux x64)</text>
+    <rect x="452" y="10" width="268" height="102" fill="#FFFFFF"/>
+    <path d="M452,111 L452,10 L719,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M453,110 L453,11 L718,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M719,10 L719,111 L452,111" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <rect x="454" y="12" width="264" height="22" fill="#EFE2FA"/>
+    <text x="466" y="27" fill="#54227A" font-size="11.5" font-weight="700">Compat64 (is_x86_64)</text>
+    <text x="466" y="49" fill="#000000" font-size="11" font-weight="700">x86_64-linux · CS=0x23 + MAP_32BIT</text>
+    <text x="466" y="67" fill="#595959" font-size="10.5">• iretq into 32-bit compatibility mode</text>
+    <text x="466" y="83" fill="#595959" font-size="10.5">• INT 0xFE → SIGSEGV compat_thunks</text>
+    <text x="466" y="99" fill="#595959" font-size="10.5">• Hardware FS via arch_prctl + LDT</text>
+
+    <rect x="732" y="10" width="278" height="102" fill="#F4FBF4"/>
+    <path d="M732,111 L732,10 L1009,10" fill="none" stroke="#1E6B1E" stroke-width="1"/>
+    <path d="M733,110 L733,11 L1008,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M1009,10 L1009,111 L732,111" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <rect x="734" y="12" width="274" height="22" fill="#E2F4E2"/>
+    <text x="746" y="27" fill="#1E6B1E" font-size="11.5" font-weight="700">Interpreter (uses_guest_memory)</text>
+    <text x="746" y="49" fill="#000000" font-size="11" font-weight="700">macOS (arm64/x64) · WASI (wasm32/64)</text>
+    <text x="746" y="67" fill="#595959" font-size="10.5">• src/x86/{cpu,decoder,execute,sse,fpu}</text>
+    <text x="746" y="83" fill="#595959" font-size="10.5">• GuestMemory 32-bit VA ↔ Host ptr</text>
+    <text x="746" y="99" fill="#595959" font-size="10.5">• Software FS (cpu.fs_base) + INT 0xFE</text>
   </g>
 
-  <!-- Arrow 4->5 -->
-  <line x1="540" y1="588" x2="540" y2="610" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="540" y1="454" x2="540" y2="476" stroke="#404040" stroke-width="1.8" marker-end="url(#arrow)"/>
 
-  <!-- Layer 5: Host I/O & Runtime -->
-  <g filter="url(#shadow)">
-    <rect x="40" y="614" width="1000" height="86" rx="12" fill="#1e293b" stroke="#fbbf24" stroke-width="1.5"/>
-    <rect x="40" y="614" width="150" height="86" rx="12" fill="#78350f"/>
-    <rect x="178" y="614" width="12" height="86" fill="#78350f"/>
-    <text x="56" y="648" fill="#fde68a" font-size="11" font-weight="700" letter-spacing="1">LAYER 5</text>
-    <text x="56" y="668" fill="#f8fafc" font-size="15" font-weight="700">Host I/O &amp; RT</text>
-    <text x="56" y="686" fill="#fcd34d" font-size="11">OS-neutral services</text>
+  <!-- LAYER 4: Win32 & GUI -->
+  <g transform="translate(30, 480)">
+    <rect x="0" y="0" width="1020" height="96" fill="#D4D0C8"/>
+    <path d="M0,95 L0,0 L1019,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M1019,0 L1019,95 L0,95" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M1018,1 L1018,94 L1,94" fill="none" stroke="#808080" stroke-width="1"/>
 
-    <rect x="210" y="628" width="260" height="58" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="226" y="649" fill="#e2e8f0" font-size="13" font-weight="600">win32/host_io.zig · posix_fs.zig</text>
-    <text x="226" y="669" fill="#94a3b8" font-size="11">Unified file read/write/open/close</text>
+    <rect x="4" y="4" width="154" height="88" fill="#1E6B1E"/>
+    <text x="18" y="35" fill="#E2F4E2" font-size="10.5" font-weight="700" letter-spacing="1">LAYER 4</text>
+    <text x="18" y="55" fill="#FFFFFF" font-size="14" font-weight="700">Win32 &amp; GUI</text>
+    <text x="18" y="73" fill="#E2F4E2" font-size="11">37 DLL modules</text>
 
-    <rect x="488" y="628" width="260" height="58" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="504" y="649" fill="#e2e8f0" font-size="13" font-weight="600">src/path_utils.zig</text>
-    <text x="504" y="669" fill="#94a3b8" font-size="11">Win32 ↔ POSIX paths &amp; CI lookup</text>
+    <rect x="172" y="10" width="408" height="76" fill="#FFFFFF"/>
+    <path d="M172,85 L172,10 L579,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M173,84 L173,11 L578,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M579,10 L579,85 L172,85" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="186" y="31" fill="#1E6B1E" font-size="12.5" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">src/win32/* (37 embedded DLL stubs)</text>
+    <text x="186" y="50" fill="#000000" font-size="11">KERNEL32, MSVCRT, USER32, GDI32, ADVAPI32, OLE32, SHELL32,</text>
+    <text x="186" y="68" fill="#595959" font-size="10.5">DDRAW, D3D7 (SW rasterizer), D3D8, DSOUND, DINPUT, WS2_32, MFC42…</text>
 
-    <rect x="766" y="628" width="256" height="58" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="782" y="649" fill="#e2e8f0" font-size="13" font-weight="600">src/runtime.zig · log.zig · trace.zig</text>
-    <text x="782" y="669" fill="#94a3b8" font-size="11">Clocks, seeded RNG, Mutex, logging</text>
+    <rect x="592" y="10" width="198" height="76" fill="#FFFFFF"/>
+    <path d="M592,85 L592,10 L789,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M593,84 L593,11 L788,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M789,10 L789,85 L592,85" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="606" y="31" fill="#1E6B1E" font-size="12.5" font-weight="700">TEB / PEB / ABI</text>
+    <text x="606" y="50" fill="#000000" font-size="10.5" font-family="'Lucida Console', Consolas, 'Courier New', monospace">win32/teb.zig, teb_layout</text>
+    <text x="606" y="68" fill="#595959" font-size="10.5" font-family="'Lucida Console', Consolas, 'Courier New', monospace">calling_convention.zig</text>
+
+    <rect x="802" y="10" width="208" height="76" fill="#FFFFFF"/>
+    <path d="M802,85 L802,10 L1009,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M803,84 L803,11 L1008,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M1009,10 L1009,85 L802,85" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="816" y="31" fill="#1E6B1E" font-size="12.5" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">src/gui/*</text>
+    <text x="816" y="50" fill="#000000" font-size="11">Web UI (HTTP + WebSocket)</text>
+    <text x="816" y="68" fill="#595959" font-size="10.5">Optional FLTK 1.3 (Linux x64)</text>
   </g>
 
-  <!-- Arrow 5->6 -->
-  <line x1="540" y1="700" x2="540" y2="722" stroke="#94a3b8" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <line x1="540" y1="576" x2="540" y2="598" stroke="#404040" stroke-width="1.8" marker-end="url(#arrow)"/>
 
-  <!-- Layer 6: Comptime Platform Abstraction -->
-  <g filter="url(#shadow)">
-    <rect x="40" y="726" width="1000" height="106" rx="12" fill="#1e293b" stroke="#fb7185" stroke-width="1.5"/>
-    <rect x="40" y="726" width="150" height="106" rx="12" fill="#881337"/>
-    <rect x="178" y="726" width="12" height="106" fill="#881337"/>
-    <text x="56" y="766" fill="#fecdd3" font-size="11" font-weight="700" letter-spacing="1">LAYER 6</text>
-    <text x="56" y="786" fill="#f8fafc" font-size="15" font-weight="700">Platform HAL</text>
-    <text x="56" y="804" fill="#fda4af" font-size="11">src/platform.zig</text>
+  <!-- LAYER 5: Host I/O & Runtime -->
+  <g transform="translate(30, 602)">
+    <rect x="0" y="0" width="1020" height="86" fill="#D4D0C8"/>
+    <path d="M0,85 L0,0 L1019,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M1019,0 L1019,85 L0,85" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M1018,1 L1018,84 L1,84" fill="none" stroke="#808080" stroke-width="1"/>
 
-    <rect x="210" y="740" width="250" height="78" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="226" y="760" fill="#fda4af" font-size="12.5" font-weight="700">platform/native.zig (Linux)</text>
-    <text x="226" y="778" fill="#94a3b8" font-size="10.5">mmap/mprotect, statx fileId, fsync,</text>
-    <text x="226" y="793" fill="#94a3b8" font-size="10.5">sigaction SEH, arch_prctl/set_thread_area</text>
-    <text x="226" y="808" fill="#64748b" font-size="10">is_native=true · host_pointers_fit_u32=true</text>
+    <rect x="4" y="4" width="154" height="78" fill="#7A4B00"/>
+    <text x="18" y="31" fill="#FDF0CE" font-size="10.5" font-weight="700" letter-spacing="1">LAYER 5</text>
+    <text x="18" y="51" fill="#FFFFFF" font-size="14" font-weight="700">Host I/O &amp; RT</text>
+    <text x="18" y="69" fill="#FDF0CE" font-size="11">OS-neutral services</text>
 
-    <rect x="478" y="740" width="250" height="78" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.3"/>
-    <text x="494" y="760" fill="#6ee7b7" font-size="12.5" font-weight="700">platform/macos.zig (macOS)</text>
-    <text x="494" y="778" fill="#94a3b8" font-size="10.5">libSystem mmap (16 KB pages, W^X-safe),</text>
-    <text x="494" y="793" fill="#94a3b8" font-size="10.5">fstatat fileId, fsync, pipe/dup, threads</text>
-    <text x="494" y="808" fill="#6ee7b7" font-size="10">is_native=true · uses_guest_memory=true</text>
+    <rect x="172" y="10" width="276" height="66" fill="#FFFFFF"/>
+    <path d="M172,75 L172,10 L447,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M173,74 L173,11 L446,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M447,10 L447,75 L172,75" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="186" y="33" fill="#7A4B00" font-size="12" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">win32/host_io · posix_fs</text>
+    <text x="186" y="54" fill="#000000" font-size="11">Unified file read/write/open/close</text>
 
-    <rect x="746" y="740" width="276" height="78" rx="8" fill="#0f172a" stroke="#334155"/>
-    <text x="762" y="760" fill="#7dd3fc" font-size="12.5" font-weight="700">platform/wasm.zig (WASI)</text>
-    <text x="762" y="778" fill="#94a3b8" font-size="10.5">page_allocator mmap, WASI fd_seek,</text>
-    <text x="762" y="793" fill="#94a3b8" font-size="10.5">single-threaded no-op mutex/signals</text>
-    <text x="762" y="808" fill="#64748b" font-size="10">is_wasm=true · uses_guest_memory=true</text>
+    <rect x="460" y="10" width="260" height="66" fill="#FFFFFF"/>
+    <path d="M460,75 L460,10 L719,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M461,74 L461,11 L718,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M719,10 L719,75 L460,75" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="474" y="33" fill="#7A4B00" font-size="12" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">src/path_utils.zig</text>
+    <text x="474" y="54" fill="#000000" font-size="11">Win32 ↔ POSIX paths &amp; CI lookup</text>
+
+    <rect x="732" y="10" width="278" height="66" fill="#FFFFFF"/>
+    <path d="M732,75 L732,10 L1009,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M733,74 L733,11 L1008,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M1009,10 L1009,75 L732,75" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="746" y="33" fill="#7A4B00" font-size="12" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">runtime · log · trace.zig</text>
+    <text x="746" y="54" fill="#000000" font-size="11">Clocks, seeded RNG, Mutex, logging</text>
+  </g>
+
+  <line x1="540" y1="688" x2="540" y2="710" stroke="#404040" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- LAYER 6: Platform HAL -->
+  <g transform="translate(30, 714)">
+    <rect x="0" y="0" width="1020" height="122" fill="#D4D0C8"/>
+    <path d="M0,121 L0,0 L1019,0" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <path d="M1019,0 L1019,121 L0,121" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M1018,1 L1018,120 L1,120" fill="none" stroke="#808080" stroke-width="1"/>
+
+    <rect x="4" y="4" width="154" height="114" fill="#446104"/>
+    <text x="18" y="48" fill="#E2F4E2" font-size="10.5" font-weight="700" letter-spacing="1">LAYER 6</text>
+    <text x="18" y="68" fill="#FFFFFF" font-size="14" font-weight="700">Platform HAL</text>
+    <text x="18" y="86" fill="#E2F4E2" font-size="11" font-family="'Lucida Console', Consolas, 'Courier New', monospace">src/platform.zig</text>
+
+    <rect x="172" y="10" width="268" height="102" fill="#FFFFFF"/>
+    <path d="M172,111 L172,10 L439,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M173,110 L173,11 L438,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M439,10 L439,111 L172,111" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <rect x="174" y="12" width="264" height="22" fill="#FDF0CE"/>
+    <text x="186" y="27" fill="#7A4B00" font-size="11.5" font-weight="700">platform/native.zig (Linux)</text>
+    <text x="186" y="49" fill="#000000" font-size="10.5">mmap/mprotect, statx fileId, fsync,</text>
+    <text x="186" y="66" fill="#000000" font-size="10.5">sigaction SEH, arch_prctl/set_thread_area</text>
+    <text x="186" y="96" fill="#595959" font-size="9.5" font-family="'Lucida Console', Consolas, 'Courier New', monospace">is_native=true · host_pointers_fit_u32=true</text>
+
+    <rect x="452" y="10" width="268" height="102" fill="#F4FBF4"/>
+    <path d="M452,111 L452,10 L719,10" fill="none" stroke="#1E6B1E" stroke-width="1"/>
+    <path d="M453,110 L453,11 L718,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M719,10 L719,111 L452,111" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <rect x="454" y="12" width="264" height="22" fill="#E2F4E2"/>
+    <text x="466" y="27" fill="#1E6B1E" font-size="11.5" font-weight="700">platform/macos.zig (macOS)</text>
+    <text x="466" y="49" fill="#000000" font-size="10.5">libSystem mmap (16 KB, W^X-safe),</text>
+    <text x="466" y="66" fill="#000000" font-size="10.5">fstatat fileId, fsync, pipe/dup, threads</text>
+    <text x="466" y="96" fill="#1E6B1E" font-size="9.5" font-weight="700" font-family="'Lucida Console', Consolas, 'Courier New', monospace">is_native=true · uses_guest_memory=true</text>
+
+    <rect x="732" y="10" width="278" height="102" fill="#FFFFFF"/>
+    <path d="M732,111 L732,10 L1009,10" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M733,110 L733,11 L1008,11" fill="none" stroke="#404040" stroke-width="1"/>
+    <path d="M1009,10 L1009,111 L732,111" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <rect x="734" y="12" width="274" height="22" fill="#DCE6F7"/>
+    <text x="746" y="27" fill="#0A246A" font-size="11.5" font-weight="700">platform/wasm.zig (WASI)</text>
+    <text x="746" y="49" fill="#000000" font-size="10.5">page_allocator mmap, WASI fd_seek,</text>
+    <text x="746" y="66" fill="#000000" font-size="10.5">single-threaded no-op mutex/signals</text>
+    <text x="746" y="96" fill="#595959" font-size="9.5" font-family="'Lucida Console', Consolas, 'Courier New', monospace">is_wasm=true · uses_guest_memory=true</text>
+  </g>
+
+  <!-- Win2K Status Bar -->
+  <g transform="translate(14, 860)">
+    <rect x="0" y="0" width="760" height="20" fill="#D4D0C8"/>
+    <path d="M0,19 L0,0 L759,0" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M759,0 L759,19 L0,19" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="8" y="14" fill="#000000" font-size="11">6 abstraction layers · Comptime HAL dispatch (src/platform.zig)</text>
+
+    <rect x="764" y="0" width="288" height="20" fill="#D4D0C8"/>
+    <path d="M764,19 L764,0 L1051,0" fill="none" stroke="#808080" stroke-width="1"/>
+    <path d="M1051,0 L1051,19 L764,19" fill="none" stroke="#FFFFFF" stroke-width="1"/>
+    <text x="772" y="14" fill="#595959" font-size="11">Linux x86/x64 · macOS arm64/x64 · WASI</text>
   </g>
 </svg>
