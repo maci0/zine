@@ -212,15 +212,39 @@ fn indexObjectLocked(handle: usize, idx: usize) void {
     }
 }
 
-/// Drop every index slot on `handle`'s probe chain naming `idx` (its
-/// entry moved or was removed). Caller holds gdi_mutex.
+/// Drop `idx` on `handle`'s probe chain using backward-shift deletion so
+/// displaced entries later in the cluster stay reachable on O(1) probes.
+/// Caller holds gdi_mutex.
 fn unindexObjectLocked(handle: usize, idx: usize) void {
+    const mask = GDI_INDEX_SLOTS - 1;
     var probe: usize = gdiIndexSlot(handle);
     var steps: usize = 0;
     while (steps < GDI_INDEX_SLOTS) : (steps += 1) {
         const cur = gdi_index[probe] orelse return;
-        if (cur == @as(u16, @intCast(idx))) gdi_index[probe] = null;
-        probe = (probe + 1) & (GDI_INDEX_SLOTS - 1);
+        if (cur == @as(u16, @intCast(idx))) {
+            var hole = probe;
+            var scan = (hole + 1) & mask;
+            var shift_steps: usize = 0;
+            while (shift_steps < GDI_INDEX_SLOTS) : (shift_steps += 1) {
+                const resident = gdi_index[scan] orelse break;
+                if (resident >= gdi_object_count) {
+                    // Stale slot from a wholesale test restore: clear and keep compacting.
+                    gdi_index[scan] = null;
+                    scan = (scan + 1) & mask;
+                    continue;
+                }
+                const home = gdiIndexSlot(gdi_objects[resident].handle);
+                // Move resident into hole iff hole lies cyclically in [home, scan).
+                if (((scan -% home) & mask) >= ((scan -% hole) & mask)) {
+                    gdi_index[hole] = resident;
+                    hole = scan;
+                }
+                scan = (scan + 1) & mask;
+            }
+            gdi_index[hole] = null;
+            return;
+        }
+        probe = (probe + 1) & mask;
     }
 }
 
@@ -561,12 +585,33 @@ fn indexDcLocked(handle: usize, idx: usize) void {
 }
 
 fn unindexDcLocked(handle: usize, idx: usize) void {
+    const mask = DC_INDEX_SLOTS - 1;
     var probe: usize = dcIndexSlot(handle);
     var steps: usize = 0;
     while (steps < DC_INDEX_SLOTS) : (steps += 1) {
         const cur = dc_index[probe] orelse return;
-        if (cur == @as(u16, @intCast(idx))) dc_index[probe] = null;
-        probe = (probe + 1) & (DC_INDEX_SLOTS - 1);
+        if (cur == @as(u16, @intCast(idx))) {
+            var hole = probe;
+            var scan = (hole + 1) & mask;
+            var shift_steps: usize = 0;
+            while (shift_steps < DC_INDEX_SLOTS) : (shift_steps += 1) {
+                const resident = dc_index[scan] orelse break;
+                if (resident >= dc_count) {
+                    dc_index[scan] = null;
+                    scan = (scan + 1) & mask;
+                    continue;
+                }
+                const home = dcIndexSlot(dc_entries[resident].handle);
+                if (((scan -% home) & mask) >= ((scan -% hole) & mask)) {
+                    dc_index[hole] = resident;
+                    hole = scan;
+                }
+                scan = (scan + 1) & mask;
+            }
+            dc_index[hole] = null;
+            return;
+        }
+        probe = (probe + 1) & mask;
     }
 }
 
@@ -574,10 +619,8 @@ fn unindexDcLocked(handle: usize, idx: usize) void {
 /// Borrowed: swap-remove moves entries, so prefer copyDc for reads that
 /// must survive a concurrent unregisterDc.
 pub fn getDc(handle: usize) ?*DeviceContext {
-    for (dc_entries[0..dc_count]) |*dc_entry| {
-        if (dc_entry.handle == handle) return dc_entry;
-    }
-    return null;
+    const idx = findDcSlotLocked(handle) orelse return null;
+    return &dc_entries[idx];
 }
 
 /// Copies the DeviceContext for `handle` out under `gdi_mutex`.
@@ -656,10 +699,16 @@ pub fn bindDcBitmap(dc_handle: usize, bmp_handle: usize) void {
     }
 }
 
-/// Copies the DIB info selected into a DC out under the lock.
+/// Copies the DIB info selected into a DC out under a single lock acquisition.
 pub fn getDcDibCopy(dc_handle: usize) ?DibInfo {
-    const entry = copyDc(dc_handle) orelse return null;
-    return findDibCopy(entry.bitmap);
+    gdi_mutex.lock();
+    defer gdi_mutex.unlock();
+    const dc_idx = findDcSlotLocked(dc_handle) orelse return null;
+    const bmp_handle = dc_entries[dc_idx].bitmap;
+    if (bmp_handle == 0) return null;
+    const obj_idx = findObjectSlotLocked(bmp_handle) orelse return null;
+    if (gdi_objects[obj_idx].obj_type != .Bitmap) return null;
+    return gdi_objects[obj_idx].data.bitmap;
 }
 
 test "owned DIB bytes are charged against the aggregate cap and released on unregister" {

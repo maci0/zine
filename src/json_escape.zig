@@ -26,6 +26,22 @@ const FixedSink = struct {
         @memcpy(self.out[self.pos .. self.pos + bytes.len], bytes);
         self.pos += bytes.len;
     }
+
+    /// Emit a contiguous span of unescaped ASCII bytes while matching the
+    /// per-byte boundary rule (stop as soon as fewer than 6 bytes remain).
+    fn emitSpan(self: *FixedSink, bytes: []const u8) EscapeError!void {
+        const rem = self.out.len - self.pos;
+        if (rem < 6) return error.Truncated;
+        const max_writable = rem - 5;
+        if (bytes.len <= max_writable) {
+            @memcpy(self.out[self.pos .. self.pos + bytes.len], bytes);
+            self.pos += bytes.len;
+            return;
+        }
+        @memcpy(self.out[self.pos .. self.pos + max_writable], bytes[0..max_writable]);
+        self.pos += max_writable;
+        return error.Truncated;
+    }
 };
 
 /// Builder sink: never truncates; capacity is reserved by the caller.
@@ -36,7 +52,15 @@ const AppendSink = struct {
     fn emit(self: *AppendSink, bytes: []const u8) EscapeError!void {
         try self.list.appendSlice(self.allocator, bytes);
     }
+
+    fn emitSpan(self: *AppendSink, bytes: []const u8) EscapeError!void {
+        try self.list.appendSlice(self.allocator, bytes);
+    }
 };
+
+inline fn isPlainJsonAscii(c: u8) bool {
+    return c >= 0x20 and c < 0x80 and c != '"' and c != '\\';
+}
 
 /// One escaping pass over `text` into `sink`. Rules shared by both public
 /// forms: quotes/backslash and \n, \t, \b, \f take short escapes, CR is
@@ -45,6 +69,12 @@ const AppendSink = struct {
 fn escapeInto(sink: anytype, text: []const u8) EscapeError!void {
     var i: usize = 0;
     while (i < text.len) {
+        const run_start = i;
+        while (i < text.len and isPlainJsonAscii(text[i])) : (i += 1) {}
+        if (i > run_start) {
+            try sink.emitSpan(text[run_start..i]);
+            if (i == text.len) break;
+        }
         const c = text[i];
         i += 1;
         switch (c) {
@@ -75,7 +105,7 @@ fn escapeInto(sink: anytype, text: []const u8) EscapeError!void {
                 try sink.emit(enc[0..enc_len]);
                 i += width - 1;
             },
-            else => try sink.emit(&[_]u8{c}),
+            else => unreachable,
         }
     }
 }
@@ -94,14 +124,10 @@ pub fn jsonEscape(text: []const u8, out: []u8) usize {
 
 /// Append a string to the JSON builder, escaping special JSON characters.
 pub fn jsonEscapeAppend(allocator: std.mem.Allocator, json: *std.ArrayList(u8), s: []const u8) error{OutOfMemory}!void {
-    // Same rules as jsonEscape: a listing built here and a frame built there
-    // must escape one string the same way, or a name the client can parse in
-    // one message breaks the other. Reserve once up front: directory
-    // listings append many names, and per-byte appends would otherwise
-    // realloc (doubling, copying) all the way. Worst case is 6 bytes per
-    // input byte (\u00XX); reserving only `s.len` would let a name full of
-    // control characters realloc per escape.
-    try json.ensureUnusedCapacity(allocator, s.len * 6);
+    // Reserve exact input length (common case: unescaped ASCII) instead of
+    // 6x worst-case over-allocation; ArrayList grows automatically if escapes
+    // expand the string.
+    try json.ensureUnusedCapacity(allocator, s.len);
     var sink = AppendSink{ .allocator = allocator, .list = json };
     escapeInto(&sink, s) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,

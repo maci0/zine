@@ -93,6 +93,12 @@ pub fn ensureAndClearZBuffer(w: u32, h: u32, depth: f32) void {
     clearZBuffer(depth);
 }
 
+/// Ensure the depth target exists for `(w, h)` without clearing existing
+/// depths (used by scoped Clear calls with explicit rectangles).
+pub fn ensureZBufferForClear(w: u32, h: u32) void {
+    ensureZBuffer(w, h);
+}
+
 /// Clear only rect [x0,x1)x[y0,y1) of the z-buffer (Clear with rects):
 /// pixels outside keep their depth, unlike a full-surface clear.
 pub fn clearZRect(x0: u32, y0: u32, x1: u32, y1: u32, depth: f32) void {
@@ -104,10 +110,9 @@ pub fn clearZRect(x0: u32, y0: u32, x1: u32, y1: u32, depth: f32) void {
     var y: u32 = y0;
     while (y < cy1) : (y += 1) {
         const row = @as(usize, y) * @as(usize, z_buffer_w);
-        for (x0..cx1) |x| {
-            const idx = row + x;
-            if (idx < z_buffer.len) z_buffer[idx] = clamped;
-        }
+        const start = row + x0;
+        const end = @min(row + cx1, z_buffer.len);
+        if (start < end) @memset(z_buffer[start..end], clamped);
     }
 }
 
@@ -241,7 +246,7 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
     // interpolates vertex colors per pixel with the same
     // perspective-correct weights as depth (TL vertices have inv_w=1,
     // so their weights reduce to screen-linear, as on hardware).
-    const shade_gouraud = state.render_states[9] != 1;
+    const shade_gouraud = state.render_states[9] != 1 and (v0.color != v1.color or v0.color != v2.color);
     const r0: u32 = (v0.color >> 16) & 0xFF;
     const r1: u32 = (v1.color >> 16) & 0xFF;
     const r2: u32 = (v2.color >> 16) & 0xFF;
@@ -254,6 +259,21 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
     const a0: u32 = (v0.color >> 24) & 0xFF;
     const a1: u32 = (v1.color >> 24) & 0xFF;
     const a2: u32 = (v2.color >> 24) & 0xFF;
+    const fr0: f32 = @floatFromInt(r0);
+    const fr1: f32 = @floatFromInt(r1);
+    const fr2: f32 = @floatFromInt(r2);
+    const fg0: f32 = @floatFromInt(g0);
+    const fg1: f32 = @floatFromInt(g1);
+    const fg2: f32 = @floatFromInt(g2);
+    const fb0: f32 = @floatFromInt(b0);
+    const fb1: f32 = @floatFromInt(b1);
+    const fb2: f32 = @floatFromInt(b2);
+    const fa0: f32 = @floatFromInt(a0);
+    const fa1: f32 = @floatFromInt(a1);
+    const fa2: f32 = @floatFromInt(a2);
+    const v0_z_iw = v0.z * v0.inv_w;
+    const v1_z_iw = v1.z * v1.inv_w;
+    const v2_z_iw = v2.z * v2.inv_w;
     // Use first vertex color for flat shading. The framebuffer is BGRA
     // (byte0=B, byte2=R — see display_surface.unpack16To32 and the
     // presenters, which swap R/B once for their RGBA targets), so red
@@ -264,6 +284,7 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
     const r: u8 = @intCast((color >> 16) & 0xFF);
     const g: u8 = @intCast((color >> 8) & 0xFF);
     const b: u8 = @intCast(color & 0xFF);
+    const flat_bgra_word: u32 = @as(u32, b) | (@as(u32, g) << 8) | (@as(u32, r) << 16) | 0xFF000000;
 
     // Alpha path inputs, read once per triangle like the depth state
     // below. D3DRS_ALPHATESTENABLE=15, ALPHAREF=24, ALPHAFUNC=25;
@@ -279,11 +300,6 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
     const src_blend = state.render_states[19];
     const dest_blend = state.render_states[20];
 
-    // Per-triangle edge deltas and render states hoisted verbatim out of
-    // the per-pixel loop: nothing in the loop writes them (the z-buffer
-    // stores below touch only the depth values). Each product and
-    // subtraction keeps its original operands and order, so every
-    // barycentric value is bit-identical to the unhoisted form.
     const e01x = v1.x - v0.x;
     const e01y = v1.y - v0.y;
     const e12x = v2.x - v1.x;
@@ -295,25 +311,53 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
     const zfunc = state.render_states[23]; // D3DRS_ZFUNC
     const z_len = z_buffer.len;
     const w_usize: usize = @intCast(w);
+    const fx_start: f32 = @floatFromInt(min_x);
+    const fx0_off = fx_start - v0.x;
+    const fx1_off = fx_start - v1.x;
+    const fx2_off = fx_start - v2.x;
+    const opaque_full_write = !alpha_blend_enabled and colorwrite == 0x0F;
+
+    const chan = struct {
+        inline fn f(q0: f32, q1: f32, q2: f32, x0: f32, x1: f32, x2: f32, fallback: u32) u32 {
+            const v = q0 * x0 + q1 * x1 + q2 * x2;
+            if (!std.math.isFinite(v)) return fallback;
+            const c = @min(@max(v + 0.5, 0.0), 255.0);
+            return @intFromFloat(c);
+        }
+    }.f;
+
+    const blend_helpers = struct {
+        inline fn factor255(factor: u32, a: u32) u32 {
+            return switch (factor) {
+                1 => 0, // ZERO
+                2 => 255, // ONE
+                5 => a, // SRCALPHA
+                6 => 255 - a, // INVSRCALPHA
+                else => 255, // unknown: ONE
+            };
+        }
+        inline fn apply(fs: u32, fd: u32, src_c: u32, dst_c: u32) u8 {
+            // Exact equivalent of @min((num + 127) / 255, 255) for all num >= 0.
+            const t = src_c * fs + dst_c * fd + 127;
+            return @intCast(@min((t + 1 + (t >> 8)) >> 8, 255));
+        }
+    };
 
     var py = min_y;
     while (py <= max_y) : (py += 1) {
         const fy: f32 = @floatFromInt(py);
-        // Row-constant terms of each edge function, hoisted verbatim.
-        const w0_row = e01x * (fy - v0.y);
-        const w1_row = e12x * (fy - v1.y);
-        const w2_row = e20x * (fy - v2.y);
+        var w0 = e01x * (fy - v0.y) - e01y * fx0_off;
+        var w1 = e12x * (fy - v1.y) - e12y * fx1_off;
+        var w2 = e20x * (fy - v2.y) - e20y * fx2_off;
         const row_base = @as(usize, @intCast(py)) * w_usize;
 
         var px = min_x;
-        while (px <= max_x) : (px += 1) {
-            const fx: f32 = @floatFromInt(px);
-
-            // Barycentric coordinates via edge functions
-            const w0 = w0_row - e01y * (fx - v0.x);
-            const w1 = w1_row - e12y * (fx - v1.x);
-            const w2 = w2_row - e20y * (fx - v2.x);
-
+        while (px <= max_x) : ({
+            px += 1;
+            w0 -= e01y;
+            w1 -= e12y;
+            w2 -= e20y;
+        }) {
             // Inside test (handle both CW and CCW winding)
             const outside = if (positive_area)
                 (w0 < 0 or w1 < 0 or w2 < 0)
@@ -321,52 +365,64 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
                 (w0 > 0 or w1 > 0 or w2 > 0);
             if (outside) continue;
 
-            // Interpolate depth perspective-correctly. NDC z and 1/w are
-            // both linear in clip space, so (z/w) and (1/w) are each
-            // screen-linear: interpolate both, then divide. Interpolating
-            // z directly (the old form) bows depth for tilted triangles
-            // and orders overlapping surfaces wrongly. Falls back to the
-            // linear form when inv_w is degenerate (TL vertices, w==0).
+            // Perspective-correct depth with a single reciprocal instead of
+            // up to 4 float divisions per pixel.
             const bary0 = w1 * inv_area;
             const bary1 = w2 * inv_area;
             const bary2 = w0 * inv_area;
             const iw = bary0 * v0.inv_w + bary1 * v1.inv_w + bary2 * v2.inv_w;
-            const z = if (iw != 0 and std.math.isFinite(iw)) (bary0 * (v0.z * v0.inv_w) + bary1 * (v1.z * v1.inv_w) + bary2 * (v2.z * v2.inv_w)) / iw else v0.z * bary0 + v1.z * bary1 + v2.z * bary2;
+            const valid_iw = iw != 0 and std.math.isFinite(iw);
+            const inv_iw: f32 = if (valid_iw) 1.0 / iw else 0.0;
+            const z = if (valid_iw)
+                (bary0 * v0_z_iw + bary1 * v1_z_iw + bary2 * v2_z_iw) * inv_iw
+            else
+                v0.z * bary0 + v1.z * bary1 + v2.z * bary2;
 
-            // Per-pixel source colour: flat = v0, Gouraud = weighted
-            // vertex colours (same weights as depth). bp/ap/rp/gp are
-            // [0,255] after clamp; non-finite weights fall back to v0.
+            const idx = row_base + @as(usize, @intCast(px));
+
+            // Early-Z before Gouraud color interpolation when alpha test is off
+            // (alpha test can discard a pixel before depth write).
+            if (!alpha_test_enabled) {
+                const z_pass: bool = blk: {
+                    if (!z_enabled or idx >= z_len) break :blk true;
+                    const stored = z_buffer[idx];
+                    break :blk switch (zfunc) {
+                        1 => false,
+                        2 => z < stored,
+                        3 => z == stored,
+                        4 => z <= stored,
+                        5 => z > stored,
+                        6 => z != stored,
+                        7 => z >= stored,
+                        8 => true,
+                        else => z <= stored,
+                    };
+                };
+                if (!z_pass) continue;
+            }
+
+            // Per-pixel source colour: flat = v0, Gouraud = weighted vertex colours.
             var pr: u32 = r;
             var pg: u32 = g;
             var pb: u32 = b;
             var pa: u32 = sa;
             if (shade_gouraud) {
-                const chan = struct {
-                    fn f(q0: f32, q1: f32, q2: f32, x0: u32, x1: u32, x2: u32) u32 {
-                        const v = q0 * @as(f32, @floatFromInt(x0)) + q1 * @as(f32, @floatFromInt(x1)) + q2 * @as(f32, @floatFromInt(x2));
-                        if (!std.math.isFinite(v)) return x0;
-                        const c = @min(@max(v + 0.5, 0.0), 255.0);
-                        return @intFromFloat(c);
-                    }
-                }.f;
-                if (iw != 0 and std.math.isFinite(iw)) {
-                    const q0 = bary0 * v0.inv_w / iw;
-                    const q1 = bary1 * v1.inv_w / iw;
-                    const q2 = bary2 * v2.inv_w / iw;
-                    pr = chan(q0, q1, q2, r0, r1, r2);
-                    pg = chan(q0, q1, q2, g0, g1, g2);
-                    pb = chan(q0, q1, q2, b0, b1, b2);
-                    pa = chan(q0, q1, q2, a0, a1, a2);
+                if (valid_iw) {
+                    const q0 = (bary0 * v0.inv_w) * inv_iw;
+                    const q1 = (bary1 * v1.inv_w) * inv_iw;
+                    const q2 = (bary2 * v2.inv_w) * inv_iw;
+                    pr = chan(q0, q1, q2, fr0, fr1, fr2, r0);
+                    pg = chan(q0, q1, q2, fg0, fg1, fg2, g0);
+                    pb = chan(q0, q1, q2, fb0, fb1, fb2, b0);
+                    pa = chan(q0, q1, q2, fa0, fa1, fa2, a0);
                 } else {
-                    pr = chan(bary0, bary1, bary2, r0, r1, r2);
-                    pg = chan(bary0, bary1, bary2, g0, g1, g2);
-                    pb = chan(bary0, bary1, bary2, b0, b1, b2);
-                    pa = chan(bary0, bary1, bary2, a0, a1, a2);
+                    pr = chan(bary0, bary1, bary2, fr0, fr1, fr2, r0);
+                    pg = chan(bary0, bary1, bary2, fg0, fg1, fg2, g0);
+                    pb = chan(bary0, bary1, bary2, fb0, fb1, fb2, b0);
+                    pa = chan(bary0, bary1, bary2, fa0, fa1, fa2, a0);
                 }
             }
 
-            // Alpha test (D3DRS_ALPHATESTENABLE): discard before any
-            // depth/color write, D3DCMP_* func on (src alpha, ALPHAREF).
             if (alpha_test_enabled) {
                 const a_pass = switch (alpha_func) {
                     1 => false,
@@ -377,79 +433,49 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
                     6 => pa != alpha_ref,
                     7 => pa >= alpha_ref,
                     8 => true,
-                    else => true, // D3DCMP_ALWAYS default
+                    else => true,
                 };
                 if (!a_pass) continue;
+
+                const z_pass: bool = blk: {
+                    if (!z_enabled or idx >= z_len) break :blk true;
+                    const stored = z_buffer[idx];
+                    break :blk switch (zfunc) {
+                        1 => false,
+                        2 => z < stored,
+                        3 => z == stored,
+                        4 => z <= stored,
+                        5 => z > stored,
+                        6 => z != stored,
+                        7 => z >= stored,
+                        8 => true,
+                        else => z <= stored,
+                    };
+                };
+                if (!z_pass) continue;
             }
 
-            // Z-buffer test honoring D3DRS_ZFUNC (23), then pixel write.
-            // Default is D3DCMP_LESSEQUAL(4): equal-depth redraws (coplanar
-            // decals, second pass at same depth) must pass; the old strict
-            // `<` dropped them. D3DRS_ZENABLE(7)=0 disables the test and the
-            // write; D3DRS_ZWRITEENABLE(14)=0 tests without writing.
-            // A missing z-buffer (never allocated: allocation failed, or
-            // ensureZBuffer skipped on a zero size) must not fail every
-            // pixel when depth testing is on but nothing was ever
-            // cleared: passing untested matches a cleared-to-far buffer
-            // (LESSEQUAL vs 1.0) for in-range depth, while the old
-            // `idx >= z_len -> false` blanked the whole frame.
-            const idx = row_base + @as(usize, @intCast(px));
-            const z_pass: bool = blk: {
-                if (!z_enabled or idx >= z_len) break :blk true;
-                const stored = z_buffer[idx];
-                break :blk switch (zfunc) {
-                    1 => false, // NEVER
-                    2 => z < stored, // LESS
-                    3 => z == stored, // EQUAL
-                    4 => z <= stored, // LESSEQUAL (default)
-                    5 => z > stored, // GREATER
-                    6 => z != stored, // NOTEQUAL
-                    7 => z >= stored, // GREATEREQUAL
-                    8 => true, // ALWAYS
-                    else => z <= stored, // unknown: D3D default
-                };
-            };
-            if (z_pass) {
-                if (idx < z_len and z_enabled and z_write) z_buffer[idx] = z;
-                const di = idx * 4;
-                if (di + 3 < buf.len) {
-                    if (alpha_blend_enabled and pa != 255) {
-                        // Generic SRC/DEST factors in the stored gamma
-                        // bytes: the framebuffer is sRGB bytes end to
-                        // end, never decoded, so no linear conversion
-                        // here. out = (src*Fs + dst*Fd + 127)/255, one
-                        // rounding of the sum. sa==255 and blend-off
-                        // keep the old verbatim store bit-identical.
-                        const blend = struct {
-                            fn factor255(factor: u32, a: u32) u32 {
-                                return switch (factor) {
-                                    1 => 0, // ZERO
-                                    2 => 255, // ONE
-                                    5 => a, // SRCALPHA
-                                    6 => 255 - a, // INVSRCALPHA
-                                    else => 255, // unknown: ONE
-                                };
-                            }
-                            fn f(src_factor: u32, dst_factor: u32, src_c: u32, dst_c: u32, a: u32) u8 {
-                                const num = src_c * factor255(src_factor, a) + dst_c * factor255(dst_factor, a);
-                                return @intCast(@min((num + 127) / 255, 255));
-                            }
-                        }.f;
-                        if (colorwrite & 4 != 0) buf[di + 0] = blend(src_blend, dest_blend, pb, buf[di + 0], pa);
-                        if (colorwrite & 2 != 0) buf[di + 1] = blend(src_blend, dest_blend, pg, buf[di + 1], pa);
-                        if (colorwrite & 1 != 0) buf[di + 2] = blend(src_blend, dest_blend, pr, buf[di + 2], pa);
-                        // Alpha stays opaque: every presenter forces
-                        // 255 (display_surface unpackers) or treats
-                        // <255 as premultiplied transparency (Canvas2D
-                        // putImageData, FLTK RGBA), so a blended alpha
-                        // of e.g. 191 would darken the presented pixel.
-                        if (colorwrite & 8 != 0) buf[di + 3] = 255;
-                    } else {
-                        if (colorwrite & 4 != 0) buf[di + 0] = @intCast(pb);
-                        if (colorwrite & 2 != 0) buf[di + 1] = @intCast(pg);
-                        if (colorwrite & 1 != 0) buf[di + 2] = @intCast(pr);
-                        if (colorwrite & 8 != 0) buf[di + 3] = 255;
-                    }
+            if (idx < z_len and z_enabled and z_write) z_buffer[idx] = z;
+            const di = idx * 4;
+            if (di + 3 < buf.len) {
+                if (opaque_full_write) {
+                    const word: u32 = if (!shade_gouraud)
+                        flat_bgra_word
+                    else
+                        pb | (pg << 8) | (pr << 16) | 0xFF000000;
+                    @as(*align(1) u32, @ptrCast(buf.ptr + di)).* = word;
+                } else if (alpha_blend_enabled and pa != 255) {
+                    const fs = blend_helpers.factor255(src_blend, pa);
+                    const fd = blend_helpers.factor255(dest_blend, pa);
+                    if (colorwrite & 4 != 0) buf[di + 0] = blend_helpers.apply(fs, fd, pb, buf[di + 0]);
+                    if (colorwrite & 2 != 0) buf[di + 1] = blend_helpers.apply(fs, fd, pg, buf[di + 1]);
+                    if (colorwrite & 1 != 0) buf[di + 2] = blend_helpers.apply(fs, fd, pr, buf[di + 2]);
+                    if (colorwrite & 8 != 0) buf[di + 3] = 255;
+                } else {
+                    if (colorwrite & 4 != 0) buf[di + 0] = @intCast(pb);
+                    if (colorwrite & 2 != 0) buf[di + 1] = @intCast(pg);
+                    if (colorwrite & 1 != 0) buf[di + 2] = @intCast(pr);
+                    if (colorwrite & 8 != 0) buf[di + 3] = 255;
                 }
             }
         }
@@ -542,12 +568,15 @@ fn drawTriangles(comptime is_tl: bool, primType: usize, lpVertices: usize, count
             }
         },
         D3DPT_TRIANGLEFAN => {
-            const sv0 = parseVertex(lpVertices, stride, getIdx(0, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-            var i: usize = 1;
-            while (i + 1 < count) : (i += 1) {
-                const sv1 = parseVertex(lpVertices, stride, getIdx(i, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                const sv2 = parseVertex(lpVertices, stride, getIdx(i + 1, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                rasterizeTriangle(sv0, sv1, sv2, buf, vw, vh);
+            if (count >= 3) {
+                const sv0 = parseVertex(lpVertices, stride, getIdx(0, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
+                var prev = parseVertex(lpVertices, stride, getIdx(1, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
+                var i: usize = 1;
+                while (i + 1 < count) : (i += 1) {
+                    const sv2 = parseVertex(lpVertices, stride, getIdx(i + 1, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
+                    rasterizeTriangle(sv0, prev, sv2, buf, vw, vh);
+                    prev = sv2;
+                }
             }
         },
         else => {},

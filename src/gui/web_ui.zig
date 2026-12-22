@@ -126,7 +126,7 @@ fn broadcast(parts: []const []const u8, op: std.http.Server.WebSocket.Opcode) vo
     var i: usize = 0;
     while (i < clients.items.len) {
         const stream = clients.items[i].stream;
-        var out_buf: [4096]u8 = undefined;
+        var out_buf: [65536]u8 = undefined;
         var w = std.Io.net.Stream.writer(stream, runtime.io(), &out_buf);
         var ws: std.http.Server.WebSocket = .{
             .input = undefined,
@@ -899,6 +899,11 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             pushFrame();
             replayCachedState(allocator);
 
+            // Per-message arena reset with retained capacity so long-lived
+            // connections (mouse/key streams) never leak JSON parse trees.
+            var msg_arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer msg_arena.deinit();
+
             while (true) {
                 const msg = ws.readSmallMessage() catch |err| {
                     switch (err) {
@@ -914,7 +919,8 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 // A frame the server cannot act on is answered with the error
                 // envelope, like a text frame it cannot read.
                 if (msg.opcode == .text) {
-                    dispatchSocketMessage(&ws, allocator, msg, client_id);
+                    dispatchSocketMessage(&ws, msg_arena.allocator(), msg, client_id);
+                    _ = msg_arena.reset(.retain_capacity);
                 } else {
                     log.warn("WebUI: client {d}: rejected non-text WebSocket message (opcode={s})", .{ client_id, @tagName(msg.opcode) });
                     sendError(&ws, "only text messages are accepted");
@@ -1782,9 +1788,30 @@ fn staticCsp(buf: []u8) []const u8 {
     return std.mem.print(buf, "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' {s}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", .{config.web_server.wsUrl(&ws_buf)}) catch "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 }
 
+/// Returns the build-time SHA-256 digest when `content` is an embedded asset
+/// slice, avoiding per-request re-hashing of immutable assets.
+fn embeddedContentDigest(content: []const u8) ?[std.crypto.hash.sha2.Sha256.digest_length]u8 {
+    const assets = @import("web_assets");
+    const list = @import("web_asset_paths.zig");
+    inline for (list.assets) |asset| {
+        const bytes: []const u8 = if (std.mem.eql(u8, asset.path, "index.html"))
+            assets.index_html
+        else
+            @field(assets, asset.path);
+        if (content.ptr == bytes.ptr and content.len == bytes.len) {
+            return @field(assets, asset.path ++ "_digest");
+        }
+    }
+    return null;
+}
+
 fn respondStaticContent(req: *std.http.Server.Request, content: []const u8, content_type: []const u8) !void {
     var digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(content, &digest, .{});
+    if (embeddedContentDigest(content)) |known| {
+        digest = known;
+    } else {
+        std.crypto.hash.sha2.Sha256.hash(content, &digest, .{});
+    }
     const content_digest = digest;
     // A digested URL promises the bytes it names. One that does not match is a
     // stale name, and serving it would pin a different asset in a cache entry

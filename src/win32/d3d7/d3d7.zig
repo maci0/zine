@@ -789,10 +789,18 @@ fn clearRects(dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32
     const has_color = dwFlags & D3DCLEAR_TARGET != 0;
     const has_z = dwFlags & D3DCLEAR_ZBUFFER != 0;
     if (!has_color and !has_z) return;
-    // Depth first so a later draw in the same call frame sees the clear
-    // even when no color buffer exists yet.
-    if (has_z) rasterizer.ensureAndClearZBuffer(vw, vh, dvZ);
     const rect_count: usize = if (lpRects == 0) 0 else dwCount;
+    // Depth first so a later draw in the same call frame sees the clear even
+    // when no color buffer exists yet. Only clear the full z-buffer when no
+    // explicit rects were supplied; scoped clears ensure allocation and clear
+    // each rect below without wiping depths outside the rects.
+    if (has_z) {
+        if (rect_count == 0) {
+            rasterizer.ensureAndClearZBuffer(vw, vh, dvZ);
+        } else {
+            rasterizer.ensureZBufferForClear(vw, vh);
+        }
+    }
     var ri: usize = 0;
     while (ri < @max(rect_count, 1)) : (ri += 1) {
         var x0: i64 = 0;

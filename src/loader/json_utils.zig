@@ -15,8 +15,19 @@ const std = @import("std");
 /// because raw invalid bytes would make the whole JSON value unparseable
 /// and the resource text they came from is untrusted PE content.
 pub fn writeJsonString(w: *std.Io.Writer, text: []const u8) !void {
+    const hex = "0123456789abcdef";
     var i: usize = 0;
     while (i < text.len) {
+        const run_start = i;
+        while (i < text.len) {
+            const c = text[i];
+            if (c < 0x20 or c >= 0x80 or c == '"' or c == '\\') break;
+            i += 1;
+        }
+        if (i > run_start) {
+            try w.writeAll(text[run_start..i]);
+            if (i == text.len) break;
+        }
         const char = text[i];
         if (char == '"') {
             try w.writeAll("\\\"");
@@ -25,10 +36,8 @@ pub fn writeJsonString(w: *std.Io.Writer, text: []const u8) !void {
             try w.writeAll("\\\\");
             i += 1;
         } else if (char < 0x20) {
-            try w.print("\\u{x:0>4}", .{char});
-            i += 1;
-        } else if (char < 0x80) {
-            try w.writeByte(char);
+            const esc = [6]u8{ '\\', 'u', '0', '0', hex[char >> 4], hex[char & 0xF] };
+            try w.writeAll(&esc);
             i += 1;
         } else {
             // Validate one multi-byte sequence; only well-formed UTF-8

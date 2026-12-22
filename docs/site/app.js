@@ -31,6 +31,7 @@
 
   const SAB_WRITE_HEAD = 0;
   const SAB_READ_HEAD = 1;
+  const SAB_SLEEP_LOCK = 2;
   const SAB_STOP_FLAG = 3;
   const SAB_RING_BASE = 4;
   const SAB_RING_MASK = 127;
@@ -599,6 +600,7 @@
     activeInputView[slot + 2] = b;
     activeInputView[slot + 3] = c;
     Atomics.store(activeInputView, SAB_WRITE_HEAD, w + 1);
+    Atomics.notify(activeInputView, SAB_SLEEP_LOCK, 1);
   }
 
   function applyCanvasScale() {
@@ -665,6 +667,7 @@
     if (activeWorker) {
       if (activeInputView) {
         Atomics.store(activeInputView, SAB_STOP_FLAG, 1);
+        Atomics.notify(activeInputView, SAB_SLEEP_LOCK, 1);
       }
       activeWorker.terminate();
       activeWorker = null;

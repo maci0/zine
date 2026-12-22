@@ -49,34 +49,27 @@ pub inline fn unpack32To32(src: [*]const u8, si: usize, di: usize) void {
     renderer.global_framebuf[di * 4 + 3] = 255; // A
 }
 
-/// Bulk form of unpack16To32 over `pixels` consecutive pixels: one pass
-/// over local dst/src slices once, instead of recomputing both bases
-/// (and the global_framebuf slice header) per pixel at frame rate.
+/// Bulk form of unpack16To32 over `pixels` consecutive pixels: single-pass
+/// u16 -> u32 word expansion without per-pixel byte scatter.
 pub fn unpack16Block(src: [*]const u8, dst: [*]u8, pixels: usize) void {
-    var i: usize = 0;
-    while (i < pixels) : (i += 1) {
-        const rgb565 = std.mem.readInt(u16, src[i * 2 ..][0..2], .little);
-        // Same expansion as unpack16To32 (see unpack16Pixel).
-        const px = unpack16Pixel(rgb565);
-        dst[i * 4 + 0] = @truncate(px);
-        dst[i * 4 + 1] = @truncate(px >> 8);
-        dst[i * 4 + 2] = @truncate(px >> 16);
-        dst[i * 4 + 3] = 255;
+    const src_u16: [*]align(1) const u16 = @ptrCast(src);
+    const dst_u32: [*]align(1) u32 = @ptrCast(dst);
+    for (0..pixels) |i| {
+        const rgb565 = std.mem.littleToNative(u16, src_u16[i]);
+        dst_u32[i] = std.mem.nativeToLittle(u32, unpack16Pixel(rgb565));
     }
 }
 
-/// Bulk form of unpack32To32 over a contiguous run: one verbatim BGRA
-/// copy into `dst`, then the alpha lane forced opaque in a strided
-/// pass. The copy is a single memcpy (autovectorized, no per-pixel
-/// branch or reload); the alpha pass touches one byte per pixel and
-/// only after the bulk copy, so it cannot slow the copy itself. The
-/// per-pixel form is still used for scaled blits, where source order
-/// is not contiguous.
+/// Bulk form of unpack32To32 over a contiguous run: single-pass word copy
+/// forcing the opaque alpha byte in place (one memory pass instead of memcpy
+/// plus a strided alpha overwrite pass).
 pub fn unpack32Block(src: [*]const u8, dst: [*]u8, pixels: usize) void {
-    const bytes = pixels * 4;
-    @memcpy(dst[0..bytes], src[0..bytes]);
-    var i: usize = 3;
-    while (i < bytes) : (i += 4) dst[i] = 255;
+    const src_u32: [*]align(1) const u32 = @ptrCast(src);
+    const dst_u32: [*]align(1) u32 = @ptrCast(dst);
+    const alpha_mask: u32 = comptime std.mem.nativeToLittle(u32, 0xFF000000);
+    for (0..pixels) |i| {
+        dst_u32[i] = src_u32[i] | alpha_mask;
+    }
 }
 
 /// Convert the module-level `buffer` to BGRA in global_framebuf and push frame.

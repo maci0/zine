@@ -110,11 +110,8 @@ pub fn BitBlt(hdcDest: usize, x: i32, y: i32, cx: i32, cy: i32, hdcSrc: usize, x
         }
 
         if (op == .copy_ and src_bpp == 4) {
-            // Fast path: 32bpp SRCCOPY moves one word per pixel.
-            for (0..row_span) |k| {
-                const word = @as(*align(1) const u32, @ptrCast(src_row + k * 4)).*;
-                @as(*align(1) u32, @ptrCast(dst_row + k * 4)).* = word;
-            }
+            // Fast path: 32bpp SRCCOPY is a contiguous bulk copy.
+            @memcpy(dst_row[0 .. row_span * 4], src_row[0 .. row_span * 4]);
             continue;
         }
 
@@ -228,16 +225,23 @@ pub fn StretchBlt(hdcDest: usize, xDest: i32, yDest: i32, wDest: i32, hDest: i32
         return 1;
     }
 
-    var dy: u64 = 0;
     const step_x: u64 = @intCast(wSrc);
     const step_y: u64 = @intCast(hSrc);
-    var err_y: u64 = 0;
-    var sy: u64 = ysrc;
-    while (dy < lo_dy) : (dy += 1) {
-        err_y += step_y;
-        while (err_y >= hd) : (err_y -= hd) sy += 1;
-    }
-    dy = lo_dy;
+    // Direct O(1) initialization for clipped start offsets (lo_dy, lo_dx)
+    // and quotient+remainder stepping so each step does at most one subtract.
+    const y_init = lo_dy * step_y;
+    var sy: u64 = ysrc + y_init / hd;
+    var err_y: u64 = y_init % hd;
+    const step_y_q: u64 = step_y / hd;
+    const step_y_r: u64 = step_y % hd;
+
+    const x_init = lo_dx * step_x;
+    const init_sx: u64 = xsrc + x_init / wd;
+    const init_err_x: u64 = x_init % wd;
+    const step_x_q: u64 = step_x / wd;
+    const step_x_r: u64 = step_x % wd;
+
+    var dy: u64 = lo_dy;
     while (dy < eff_hi_dy) : (dy += 1) {
         const dpy: usize = @intCast(yDest + @as(i64, @intCast(dy)));
         const dbase: u64 = (@as(u64, dpy) * dest_w + @as(u64, @intCast(xDest))) * 4;
@@ -254,32 +258,49 @@ pub fn StretchBlt(hdcDest: usize, xDest: i32, yDest: i32, wDest: i32, hDest: i32
         // scaled sx repeats mean a linear span clamp would be wrong here.
         const risky_row = (sy == src_h - 1);
 
-        var err_x: u64 = 0;
-        var sx: u64 = xsrc;
-        for (0..@as(usize, @intCast(lo_dx))) |_| {
-            err_x += step_x;
-            while (err_x >= wd) : (err_x -= wd) sx += 1;
-        }
-        // Row base bound once: the old form recomputed sy*src_stride and
-        // sx*src_bpp (two multiplies) for every pixel of every row. Same
-        // integers, same order of operations, so si is identical.
+        var err_x: u64 = init_err_x;
+        var sx: u64 = init_sx;
         const sy_base: u64 = sy * src_stride;
-        var k: usize = 0;
-        while (k < row_span) : (k += 1) {
-            const si: usize = @intCast(sy_base + sx * src_bpp);
-            if (risky_row and si + 2 >= src_size) break;
-            const di = k * 4;
-            dst_row[di + 0] = src_ptr[si + 0];
-            dst_row[di + 1] = src_ptr[si + 1];
-            dst_row[di + 2] = src_ptr[si + 2];
-            dst_row[di + 3] = if (src_bpp == 4) src_ptr[si + 3] else 255;
+        if (src_bpp == 4 and !risky_row) {
+            const src_row_ptr = src_ptr + @as(usize, @intCast(sy_base));
+            const dst_words: [*]align(1) u32 = @ptrCast(dst_row);
+            const src_words: [*]align(1) const u32 = @ptrCast(src_row_ptr);
+            var k: usize = 0;
+            while (k < row_span) : (k += 1) {
+                dst_words[k] = src_words[@intCast(sx)];
+                sx += step_x_q;
+                err_x += step_x_r;
+                if (err_x >= wd) {
+                    err_x -= wd;
+                    sx += 1;
+                }
+            }
+        } else {
+            var k: usize = 0;
+            while (k < row_span) : (k += 1) {
+                const si: usize = @intCast(sy_base + sx * src_bpp);
+                if (risky_row and si + 2 >= src_size) break;
+                const di = k * 4;
+                dst_row[di + 0] = src_ptr[si + 0];
+                dst_row[di + 1] = src_ptr[si + 1];
+                dst_row[di + 2] = src_ptr[si + 2];
+                dst_row[di + 3] = if (src_bpp == 4) src_ptr[si + 3] else 255;
 
-            err_x += step_x;
-            while (err_x >= wd) : (err_x -= wd) sx += 1;
+                sx += step_x_q;
+                err_x += step_x_r;
+                if (err_x >= wd) {
+                    err_x -= wd;
+                    sx += 1;
+                }
+            }
         }
 
-        err_y += step_y;
-        while (err_y >= hd) : (err_y -= hd) sy += 1;
+        sy += step_y_q;
+        err_y += step_y_r;
+        if (err_y >= hd) {
+            err_y -= hd;
+            sy += 1;
+        }
     }
 
     if (dest_dib == null) renderer.markScreenDirty();
@@ -382,207 +403,282 @@ pub fn blitDIBScaled(lpBits: usize, lpbmi: usize, dest_buf: []u8, dest_w: u32, d
     }
     if (hi_dy <= lo_dy or hi_dx <= lo_dx) return;
 
-    const op: enum { or_, and_, xor_, copy_ } = switch (rop) {
+    const BlitOp = enum { or_, and_, xor_, copy_ };
+    const op: BlitOp = switch (rop) {
         0x00EE0086 => .or_,
         0x008800C6 => .and_,
         0x00660046 => .xor_,
         else => .copy_,
     };
 
-    var dy: i64 = lo_dy;
-    while (dy < hi_dy) : (dy += 1) {
-        // Scaled rows step the source like StretchBlt (error accumulation
-        // == floor(dy*blitH/stretch.h)); 1:1 rows take srcY+dy directly.
-        const src_y_logical: u32 = if (scaled) blk: {
-            var err: u64 = 0;
-            var sy: u64 = 0;
-            var n: i64 = 0;
-            while (n < dy) : (n += 1) {
-                err += blitH;
-                while (err >= stretch.?.h) : (err -= stretch.?.h) sy += 1;
+    const RowKernel = struct {
+        inline fn writePixel(comptime rop_op: BlitOp, dst_row: [*]u8, di: usize, r: u8, g: u8, b: u8) void {
+            switch (rop_op) {
+                .copy_ => {
+                    const px: u32 = @as(u32, r) | (@as(u32, g) << 8) | (@as(u32, b) << 16) | 0xFF000000;
+                    @as(*align(1) u32, @ptrCast(dst_row + di)).* = px;
+                },
+                .or_ => {
+                    dst_row[di + 0] |= r;
+                    dst_row[di + 1] |= g;
+                    dst_row[di + 2] |= b;
+                    dst_row[di + 3] = 255;
+                },
+                .and_ => {
+                    dst_row[di + 0] &= r;
+                    dst_row[di + 1] &= g;
+                    dst_row[di + 2] &= b;
+                    dst_row[di + 3] = 255;
+                },
+                .xor_ => {
+                    dst_row[di + 0] ^= r;
+                    dst_row[di + 1] ^= g;
+                    dst_row[di + 2] ^= b;
+                    dst_row[di + 3] = 255;
+                },
             }
-            break :blk @intCast(@as(i64, srcY) + @as(i64, @intCast(sy)));
-        } else @intCast(srcY + dy);
-        // True physical row in the DIB bits (handles bottom-up vs top-down)
-        const src_y_physical: u32 = if (bottom_up) h - 1 - src_y_logical else src_y_logical;
-
-        const src_row = src + @as(usize, src_y_physical) * actual_row_stride;
-
-        const screen_y: u32 = @intCast(dstY + dy);
-        var row_span: usize = @intCast(hi_dx - lo_dx);
-        // Clamp the span where a 4-byte dest write would cross the buffer
-        // (dest writes are monotonic within the row).
-        const dbase: usize = (@as(usize, screen_y) * dest_w + @as(usize, @intCast(dstX + lo_dx))) * 4;
-        if (dbase + (row_span - 1) * 4 + 3 >= dest_buf.len) {
-            const room: u64 = if (dest_buf.len > dbase + 3) dest_buf.len - 3 - dbase else 0;
-            row_span = @intCast((room + 3) / 4);
         }
-        const dst_row = dest_buf.ptr + dbase;
 
-        const src_x0: u32 = @intCast(srcX + lo_dx);
-        // Scaled columns step per pixel (same recurrence as rows);
-        // 1:1 columns are src_x0+k directly. The clip above keeps the
-        // stepped index inside the source, so no per-pixel check.
-        var scaled_x: u64 = blk: {
-            var err: u64 = 0;
-            var sx: u64 = 0;
-            var n: i64 = 0;
-            while (n < lo_dx) : (n += 1) {
-                err += blitW;
-                while (err >= stretch.?.w) : (err -= stretch.?.w) sx += 1;
-            }
-            break :blk if (scaled) sx else 0;
-        };
-        var scaled_err: u64 = blk: {
-            var err: u64 = 0;
-            var n: i64 = 0;
-            while (n < lo_dx) : (n += 1) {
-                err += blitW;
-                while (err >= stretch.?.w) : (err -= stretch.?.w) {}
-            }
-            break :blk if (scaled) err else 0;
-        };
-        // Dispatch once per blit row, not per pixel: frame-constant switches
-        // hoisted out of the pixel loop. Each branch's body is verbatim the
-        // old per-pixel switch arms, so row_span-clamped output is identical.
-        // Scaled stepping above is folded into each branch below.
-        switch (bi_bitcount) {
-            24 => {
-                for (0..row_span) |k| {
-                    const src_x_logical: u32 = if (scaled) @intCast(@as(u64, @intCast(@as(u32, @intCast(srcX)))) + scaled_x) else src_x0 + @as(u32, @intCast(k));
-                    if (scaled) {
-                        scaled_err += blitW;
-                        while (scaled_err >= stretch.?.w) : (scaled_err -= stretch.?.w) scaled_x += 1;
-                    }
-                    const di = k * 4;
-                    const si = src_x_logical * 3;
-                    const b = src_row[si + 0];
-                    const g = src_row[si + 1];
-                    const r = src_row[si + 2];
-                    switch (op) {
-                        .or_ => {
-                            dst_row[di + 0] |= r;
-                            dst_row[di + 1] |= g;
-                            dst_row[di + 2] |= b;
-                            dst_row[di + 3] = 255;
-                        },
-                        .and_ => {
-                            dst_row[di + 0] &= r;
-                            dst_row[di + 1] &= g;
-                            dst_row[di + 2] &= b;
-                            dst_row[di + 3] = 255;
-                        },
-                        .xor_ => {
-                            dst_row[di + 0] ^= r;
-                            dst_row[di + 1] ^= g;
-                            dst_row[di + 2] ^= b;
-                            dst_row[di + 3] = 255;
-                        },
-                        .copy_ => {
-                            dst_row[di + 0] = r;
-                            dst_row[di + 1] = g;
-                            dst_row[di + 2] = b;
-                            dst_row[di + 3] = 255;
-                        },
-                    }
-                }
-            },
-            32 => {
-                for (0..row_span) |k| {
-                    const src_x_logical: u32 = if (scaled) @intCast(@as(u64, @intCast(@as(u32, @intCast(srcX)))) + scaled_x) else src_x0 + @as(u32, @intCast(k));
-                    if (scaled) {
-                        scaled_err += blitW;
-                        while (scaled_err >= stretch.?.w) : (scaled_err -= stretch.?.w) scaled_x += 1;
-                    }
-                    const di = k * 4;
-                    const si = src_x_logical * 4;
-                    const b = src_row[si + 0];
-                    const g = src_row[si + 1];
-                    const r = src_row[si + 2];
-                    switch (op) {
-                        .or_ => {
-                            dst_row[di + 0] |= r;
-                            dst_row[di + 1] |= g;
-                            dst_row[di + 2] |= b;
-                            dst_row[di + 3] = 255;
-                        },
-                        .and_ => {
-                            dst_row[di + 0] &= r;
-                            dst_row[di + 1] &= g;
-                            dst_row[di + 2] &= b;
-                            dst_row[di + 3] = 255;
-                        },
-                        .xor_ => {
-                            dst_row[di + 0] ^= r;
-                            dst_row[di + 1] ^= g;
-                            dst_row[di + 2] ^= b;
-                            dst_row[di + 3] = 255;
-                        },
-                        .copy_ => {
-                            dst_row[di + 0] = r;
-                            dst_row[di + 1] = g;
-                            dst_row[di + 2] = b;
-                            dst_row[di + 3] = 255;
-                        },
-                    }
-                }
-            },
-            4, 8 => {
-                for (0..row_span) |k| {
-                    const src_x_logical: u32 = if (scaled) @intCast(@as(u64, @intCast(@as(u32, @intCast(srcX)))) + scaled_x) else src_x0 + @as(u32, @intCast(k));
-                    if (scaled) {
-                        scaled_err += blitW;
-                        while (scaled_err >= stretch.?.w) : (scaled_err -= stretch.?.w) scaled_x += 1;
-                    }
-                    const di = k * 4;
-                    var r: u8 = 0;
-                    var g: u8 = 0;
-                    var b: u8 = 0;
-                    if (bi_bitcount == 4) {
-                        // 4bpp: each byte has 2 pixels, high nibble = left
-                        const byte_val = src_row[src_x_logical / 2];
-                        const color_idx: u8 = if (src_x_logical % 2 == 0) (byte_val >> 4) else (byte_val & 0x0F);
-                        const pe = color_idx * 4; // palette entry (B, G, R, reserved)
-                        b = palette_ptr[pe + 0];
-                        g = palette_ptr[pe + 1];
-                        r = palette_ptr[pe + 2];
-                    } else {
-                        const color_idx = src_row[src_x_logical];
-                        const pe = @as(u32, color_idx) * 4;
-                        b = palette_ptr[pe + 0];
-                        g = palette_ptr[pe + 1];
-                        r = palette_ptr[pe + 2];
-                    }
-                    switch (op) {
-                        .or_ => {
-                            dst_row[di + 0] |= r;
-                            dst_row[di + 1] |= g;
-                            dst_row[di + 2] |= b;
-                            dst_row[di + 3] = 255;
-                        },
-                        .and_ => {
-                            dst_row[di + 0] &= r;
-                            dst_row[di + 1] &= g;
-                            dst_row[di + 2] &= b;
-                            dst_row[di + 3] = 255;
-                        },
-                        .xor_ => {
-                            dst_row[di + 0] ^= r;
-                            dst_row[di + 1] ^= g;
-                            dst_row[di + 2] ^= b;
-                            dst_row[di + 3] = 255;
-                        },
-                        .copy_ => {
-                            dst_row[di + 0] = r;
-                            dst_row[di + 1] = g;
-                            dst_row[di + 2] = b;
-                            dst_row[di + 3] = 255;
-                        },
-                    }
-                }
-            },
-            else => {},
+        inline fn bgrWordToRgba(w_px: u32) u32 {
+            // Little-endian BGRX -> RGBA with opaque alpha:
+            // byte 0 = R (was byte 2), byte 1 = G (byte 1), byte 2 = B (was byte 0), byte 3 = 0xFF.
+            return (w_px & 0x0000FF00) | ((w_px & 0x00FF0000) >> 16) | ((w_px & 0x000000FF) << 16) | 0xFF000000;
         }
+
+        fn runRows(
+            comptime bpp: u16,
+            comptime is_scaled: bool,
+            comptime rop_op: BlitOp,
+            src_base: [*]const u8,
+            palette: [*]const u8,
+            dest: []u8,
+            dest_width: u32,
+            src_stride: u32,
+            src_h_val: u32,
+            is_bottom_up: bool,
+            dst_x: i32,
+            dst_y: i32,
+            src_x: i32,
+            src_y: i32,
+            lo_dx_v: i64,
+            hi_dx_v: i64,
+            lo_dy_v: i64,
+            hi_dy_v: i64,
+            blit_w: u32,
+            blit_h: u32,
+            stretch_w: u32,
+            stretch_h: u32,
+        ) void {
+            const span_x: usize = @intCast(hi_dx_v - lo_dx_v);
+            const src_x0: u32 = if (!is_scaled) @intCast(src_x + lo_dx_v) else 0;
+            const src_x_u: u64 = if (is_scaled) @intCast(src_x) else 0;
+            const x_init: u64 = if (is_scaled) @as(u64, @intCast(lo_dx_v)) * blit_w else 0;
+            const init_sx: u64 = if (is_scaled) src_x_u + x_init / stretch_w else 0;
+            const init_err_x: u64 = if (is_scaled) x_init % stretch_w else 0;
+            const step_x_q: u64 = if (is_scaled) blit_w / stretch_w else 0;
+            const step_x_r: u64 = if (is_scaled) blit_w % stretch_w else 0;
+
+            const y_init: u64 = if (is_scaled) @as(u64, @intCast(lo_dy_v)) * blit_h else 0;
+            var sy_acc: u64 = if (is_scaled) @as(u64, @intCast(src_y)) + y_init / stretch_h else 0;
+            var err_y: u64 = if (is_scaled) y_init % stretch_h else 0;
+            const step_y_q: u64 = if (is_scaled) blit_h / stretch_h else 0;
+            const step_y_r: u64 = if (is_scaled) blit_h % stretch_h else 0;
+
+            var dy: i64 = lo_dy_v;
+            while (dy < hi_dy_v) : (dy += 1) {
+                const src_y_logical: u32 = if (is_scaled) @intCast(sy_acc) else @intCast(src_y + dy);
+                const src_y_physical: u32 = if (is_bottom_up) src_h_val - 1 - src_y_logical else src_y_logical;
+                const src_row = src_base + @as(usize, src_y_physical) * src_stride;
+
+                const screen_y: u32 = @intCast(dst_y + dy);
+                var row_span: usize = span_x;
+                const dbase: usize = (@as(usize, screen_y) * dest_width + @as(usize, @intCast(dst_x + lo_dx_v))) * 4;
+                if (dbase + (row_span - 1) * 4 + 3 >= dest.len) {
+                    const room: u64 = if (dest.len > dbase + 3) dest.len - 3 - dbase else 0;
+                    row_span = @intCast((room + 3) / 4);
+                }
+                const dst_row = dest.ptr + dbase;
+
+                var sx_cur: u64 = init_sx;
+                var err_x: u64 = init_err_x;
+
+                switch (bpp) {
+                    32 => {
+                        const src_words: [*]align(1) const u32 = @ptrCast(src_row);
+                        const dst_words: [*]align(1) u32 = @ptrCast(dst_row);
+                        if (rop_op == .copy_) {
+                            if (!is_scaled) {
+                                const sw_row = src_words + src_x0;
+                                for (0..row_span) |k| {
+                                    dst_words[k] = bgrWordToRgba(sw_row[k]);
+                                }
+                            } else {
+                                for (0..row_span) |k| {
+                                    dst_words[k] = bgrWordToRgba(src_words[@intCast(sx_cur)]);
+                                    sx_cur += step_x_q;
+                                    err_x += step_x_r;
+                                    if (err_x >= stretch_w) {
+                                        err_x -= stretch_w;
+                                        sx_cur += 1;
+                                    }
+                                }
+                            }
+                        } else {
+                            for (0..row_span) |k| {
+                                const sx_i: usize = if (is_scaled) @intCast(sx_cur) else @as(usize, src_x0) + k;
+                                if (is_scaled) {
+                                    sx_cur += step_x_q;
+                                    err_x += step_x_r;
+                                    if (err_x >= stretch_w) {
+                                        err_x -= stretch_w;
+                                        sx_cur += 1;
+                                    }
+                                }
+                                const si = sx_i * 4;
+                                writePixel(rop_op, dst_row, k * 4, src_row[si + 2], src_row[si + 1], src_row[si + 0]);
+                            }
+                        }
+                    },
+                    24 => {
+                        if (!is_scaled) {
+                            var si: usize = @as(usize, src_x0) * 3;
+                            for (0..row_span) |k| {
+                                writePixel(rop_op, dst_row, k * 4, src_row[si + 2], src_row[si + 1], src_row[si + 0]);
+                                si += 3;
+                            }
+                        } else {
+                            for (0..row_span) |k| {
+                                const si: usize = @as(usize, @intCast(sx_cur)) * 3;
+                                writePixel(rop_op, dst_row, k * 4, src_row[si + 2], src_row[si + 1], src_row[si + 0]);
+                                sx_cur += step_x_q;
+                                err_x += step_x_r;
+                                if (err_x >= stretch_w) {
+                                    err_x -= stretch_w;
+                                    sx_cur += 1;
+                                }
+                            }
+                        }
+                    },
+                    8 => {
+                        const pal_words: [*]align(1) const u32 = @ptrCast(palette);
+                        const dst_words: [*]align(1) u32 = @ptrCast(dst_row);
+                        if (rop_op == .copy_) {
+                            if (!is_scaled) {
+                                const sr = src_row + src_x0;
+                                for (0..row_span) |k| {
+                                    dst_words[k] = bgrWordToRgba(pal_words[sr[k]]);
+                                }
+                            } else {
+                                for (0..row_span) |k| {
+                                    dst_words[k] = bgrWordToRgba(pal_words[src_row[@intCast(sx_cur)]]);
+                                    sx_cur += step_x_q;
+                                    err_x += step_x_r;
+                                    if (err_x >= stretch_w) {
+                                        err_x -= stretch_w;
+                                        sx_cur += 1;
+                                    }
+                                }
+                            }
+                        } else {
+                            for (0..row_span) |k| {
+                                const sx_i: usize = if (is_scaled) @intCast(sx_cur) else @as(usize, src_x0) + k;
+                                if (is_scaled) {
+                                    sx_cur += step_x_q;
+                                    err_x += step_x_r;
+                                    if (err_x >= stretch_w) {
+                                        err_x -= stretch_w;
+                                        sx_cur += 1;
+                                    }
+                                }
+                                const pe = @as(usize, src_row[sx_i]) * 4;
+                                writePixel(rop_op, dst_row, k * 4, palette[pe + 2], palette[pe + 1], palette[pe + 0]);
+                            }
+                        }
+                    },
+                    4 => {
+                        for (0..row_span) |k| {
+                            const sx_i: usize = if (is_scaled) @intCast(sx_cur) else @as(usize, src_x0) + k;
+                            if (is_scaled) {
+                                sx_cur += step_x_q;
+                                err_x += step_x_r;
+                                if (err_x >= stretch_w) {
+                                    err_x -= stretch_w;
+                                    sx_cur += 1;
+                                }
+                            }
+                            const byte_val = src_row[sx_i >> 1];
+                            const color_idx: usize = if ((sx_i & 1) == 0) (byte_val >> 4) else (byte_val & 0x0F);
+                            const pe = color_idx * 4;
+                            writePixel(rop_op, dst_row, k * 4, palette[pe + 2], palette[pe + 1], palette[pe + 0]);
+                        }
+                    },
+                    else => {},
+                }
+
+                if (is_scaled) {
+                    sy_acc += step_y_q;
+                    err_y += step_y_r;
+                    if (err_y >= stretch_h) {
+                        err_y -= stretch_h;
+                        sy_acc += 1;
+                    }
+                }
+            }
+        }
+
+        fn dispatchOp(
+            comptime bpp: u16,
+            comptime is_scaled: bool,
+            rop_op: BlitOp,
+            src_base: [*]const u8,
+            palette: [*]const u8,
+            dest: []u8,
+            dest_width: u32,
+            src_stride: u32,
+            src_h_val: u32,
+            is_bottom_up: bool,
+            dst_x: i32,
+            dst_y: i32,
+            src_x: i32,
+            src_y: i32,
+            lo_dx_v: i64,
+            hi_dx_v: i64,
+            lo_dy_v: i64,
+            hi_dy_v: i64,
+            blit_w: u32,
+            blit_h: u32,
+            stretch_w: u32,
+            stretch_h: u32,
+        ) void {
+            switch (rop_op) {
+                .copy_ => runRows(bpp, is_scaled, .copy_, src_base, palette, dest, dest_width, src_stride, src_h_val, is_bottom_up, dst_x, dst_y, src_x, src_y, lo_dx_v, hi_dx_v, lo_dy_v, hi_dy_v, blit_w, blit_h, stretch_w, stretch_h),
+                .or_ => runRows(bpp, is_scaled, .or_, src_base, palette, dest, dest_width, src_stride, src_h_val, is_bottom_up, dst_x, dst_y, src_x, src_y, lo_dx_v, hi_dx_v, lo_dy_v, hi_dy_v, blit_w, blit_h, stretch_w, stretch_h),
+                .and_ => runRows(bpp, is_scaled, .and_, src_base, palette, dest, dest_width, src_stride, src_h_val, is_bottom_up, dst_x, dst_y, src_x, src_y, lo_dx_v, hi_dx_v, lo_dy_v, hi_dy_v, blit_w, blit_h, stretch_w, stretch_h),
+                .xor_ => runRows(bpp, is_scaled, .xor_, src_base, palette, dest, dest_width, src_stride, src_h_val, is_bottom_up, dst_x, dst_y, src_x, src_y, lo_dx_v, hi_dx_v, lo_dy_v, hi_dy_v, blit_w, blit_h, stretch_w, stretch_h),
+            }
+        }
+    };
+
+    const sw_val: u32 = if (scaled) stretch.?.w else 1;
+    const sh_val: u32 = if (scaled) stretch.?.h else 1;
+    switch (bi_bitcount) {
+        32 => if (scaled)
+            RowKernel.dispatchOp(32, true, op, src, palette_ptr, dest_buf, dest_w, actual_row_stride, h, bottom_up, dstX, dstY, srcX, srcY, lo_dx, hi_dx, lo_dy, hi_dy, blitW, blitH, sw_val, sh_val)
+        else
+            RowKernel.dispatchOp(32, false, op, src, palette_ptr, dest_buf, dest_w, actual_row_stride, h, bottom_up, dstX, dstY, srcX, srcY, lo_dx, hi_dx, lo_dy, hi_dy, blitW, blitH, 1, 1),
+        24 => if (scaled)
+            RowKernel.dispatchOp(24, true, op, src, palette_ptr, dest_buf, dest_w, actual_row_stride, h, bottom_up, dstX, dstY, srcX, srcY, lo_dx, hi_dx, lo_dy, hi_dy, blitW, blitH, sw_val, sh_val)
+        else
+            RowKernel.dispatchOp(24, false, op, src, palette_ptr, dest_buf, dest_w, actual_row_stride, h, bottom_up, dstX, dstY, srcX, srcY, lo_dx, hi_dx, lo_dy, hi_dy, blitW, blitH, 1, 1),
+        8 => if (scaled)
+            RowKernel.dispatchOp(8, true, op, src, palette_ptr, dest_buf, dest_w, actual_row_stride, h, bottom_up, dstX, dstY, srcX, srcY, lo_dx, hi_dx, lo_dy, hi_dy, blitW, blitH, sw_val, sh_val)
+        else
+            RowKernel.dispatchOp(8, false, op, src, palette_ptr, dest_buf, dest_w, actual_row_stride, h, bottom_up, dstX, dstY, srcX, srcY, lo_dx, hi_dx, lo_dy, hi_dy, blitW, blitH, 1, 1),
+        4 => if (scaled)
+            RowKernel.dispatchOp(4, true, op, src, palette_ptr, dest_buf, dest_w, actual_row_stride, h, bottom_up, dstX, dstY, srcX, srcY, lo_dx, hi_dx, lo_dy, hi_dy, blitW, blitH, sw_val, sh_val)
+        else
+            RowKernel.dispatchOp(4, false, op, src, palette_ptr, dest_buf, dest_w, actual_row_stride, h, bottom_up, dstX, dstY, srcX, srcY, lo_dx, hi_dx, lo_dy, hi_dy, blitW, blitH, 1, 1),
+        else => {},
     }
 }
 
@@ -719,13 +815,12 @@ pub const FramebufferInfo = struct {
 
         // COLORREF 0x00BBGGRR -> BGRA word (little-endian byte order B,G,R,A).
         const px: u32 = ((color >> 16) & 0xFF) | (((color >> 8) & 0xFF) << 8) | ((color & 0xFF) << 16) | 0xFF000000;
+        const n: usize = @intCast(x1 - x0);
         var cy: u64 = y0;
         while (cy < y1) : (cy += 1) {
             const row = self.buf.ptr + @as(usize, @intCast(cy * self.w + x0)) * 4;
-            var k: usize = 0;
-            while (k < x1 - x0) : (k += 1) {
-                @as(*align(1) u32, @ptrCast(row + k * 4)).* = px;
-            }
+            const words: []align(1) u32 = @ptrCast(row[0 .. n * 4]);
+            @memset(words, px);
         }
     }
 };

@@ -448,6 +448,15 @@ pub const MAX_CACHED_CONTROL_UPDATES = 256;
 /// ownership of nothing.
 fn cacheControlUpdate(json: []const u8) void {
     if (!g_allocator_ready) return;
+    cache_mutex.lock();
+    defer cache_mutex.unlock();
+    // Check consecutive duplicate before allocating so repeated identical
+    // control updates do zero heap work.
+    if (cached_control_text_updates.items.len > 0) {
+        if (std.mem.eql(u8, cached_control_text_updates.items[cached_control_text_updates.items.len - 1], json)) {
+            return;
+        }
+    }
     const owned = g_allocator.dupe(u8, json) catch |err| {
         // The update still reached live clients; only the reconnect-replay
         // copy is lost. Say so, or a reconnect desync looks like a UI bug
@@ -455,19 +464,6 @@ fn cacheControlUpdate(json: []const u8) void {
         log.err("renderer: cacheControlUpdate copy failed ({d} bytes will not replay to reconnecting clients): {t}", .{ json.len, err });
         return;
     };
-    cache_mutex.lock();
-    defer cache_mutex.unlock();
-    // A guest that re-issues the identical set (same control, same text or
-    // value) has already been cached: appending again only makes a
-    // reconnecting client apply the same set twice and evicts distinct
-    // updates sooner. Consecutive duplicates drop; a repeat after a
-    // different update is a fresh entry, as replay order requires.
-    if (cached_control_text_updates.items.len > 0) {
-        if (std.mem.eql(u8, cached_control_text_updates.items[cached_control_text_updates.items.len - 1], json)) {
-            g_allocator.free(owned);
-            return;
-        }
-    }
     // Evict in one batch instead of orderedRemove(0) per insert: that
     // memmoves the surviving 255 pointers on every update once the cap is
     // reached (progress bars update continuously), so drop a quarter of
