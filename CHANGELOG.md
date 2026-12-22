@@ -16,6 +16,14 @@ compatibility promise, so breaking changes take the next minor version.
 
 ### Unreleased
 
+### 0.16.0 (2026-12-22)
+
+#### Fixed
+
+- Cleaned up `tests/` by removing orphaned Game Boy ROM fixtures, fixing a
+  `pipefail` shellcheck warning in `tests/benchmark.sh`, expanding `NO_COLOR`
+  and `ZINE_SEED` checks in `tests/test_cli.sh`, and adding `tests/README.md`.
+
 ### 0.15.0 (2026-12-22)
 
 #### Added
