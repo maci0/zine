@@ -1,0 +1,137 @@
+Analysis of sampling zine.aarch64.sym (pid 69044) every 1 millisecond
+Process:         zine.aarch64.sym [69044]
+Path:            /Users/USER/*/zine.aarch64.sym
+Load Address:    0x102308000
+Identifier:      zine.aarch64.sym
+Version:         ???
+Code Type:       ARM64
+Parent Process:  Python [68925]
+Target Type:     live task
+
+Date/Time:       2026-12-22 17:46:12.831 +0800
+Launch Time:     2026-12-22 17:46:12.466 +0800
+OS Version:      macOS 27.3 (26C62)
+Report Version:  7
+Analysis Tool:   /usr/bin/sample
+----
+
+Call graph:
+    243 Thread_6800987: Main Thread
+    + 239 _dyld_start  (in dyld) + 0  [0x103298bf0]
+    + 3 start  (in dyld) + 6560  [0x1855d0f34]
+    + ! 3 dyld4::start(dyld4::KernelArgs*, void*, void*, unsigned long long)::$_1::operator()() const  (in dyld) + 320  [0x1855d1b28]
+    + !   3 dyld4::prepare(dyld4::APIs&, mach_o::UnsafeHeader const*)  (in dyld) + 4500  [0x1855d2cd8]
+    + !     3 dyld4::RuntimeState::notifyDebuggerLoad(std::span<dyld4::Loader const*, 18446744073709551615ul> const&)  (in dyld) + 592  [0x1855e3638]
+    + !       3 dyld4::ExternallyViewableState::addImages(lsl::Allocator&, lsl::Allocator&, std::span<dyld4::ExternallyViewableState::ImageInfo, 18446744073709551615ul> const&)  (in dyld) + 1280  [0x1855ef014]
+    + !         3 dyld4::ExternallyViewableState::triggerNotifications(dyld_image_mode, unsigned int, dyld_image_info const*)  (in dyld) + 304  [0x1855ee820]
+    + !           3 dyld4::RemoteNotificationResponder::blockOnSynchronousEvent(unsigned int)  (in dyld) + 48  [0x1856136e4]
+    + !             3 dyld4::RemoteNotificationResponder::sendMessage(int, unsigned int, mach_msg_header_t*)  (in dyld) + 244  [0x18561332c]
+    + !               3 mach_msg_overwrite  (in dyld) + 244  [0x18561fc90]
+    + !                 3 mach_msg2_internal  (in dyld) + 76  [0x18561fae8]
+    + !                   3 mach_msg2_trap  (in dyld) + 8  [0x1855a072c]
+    + 1 start  (in dyld) + 6012  [0x1032c5d10]
+    +   1 dyld4::ExternallyViewableState::createMinimalInfo(lsl::Allocator&, unsigned long long, char const*, unsigned long long, char const*, DyldSharedCache const*)  (in dyld) + 1528  [0x1032e2f94]
+    +     1 dyld4::ExternallyViewableState::triggerNotifications(dyld_image_mode, unsigned int, dyld_image_info const*)  (in dyld) + 304  [0x1032e3820]
+    +       1 dyld4::RemoteNotificationResponder::blockOnSynchronousEvent(unsigned int)  (in dyld) + 48  [0x1033086e4]
+    +         1 dyld4::RemoteNotificationResponder::sendMessage(int, unsigned int, mach_msg_header_t*)  (in dyld) + 244  [0x10330832c]
+    +           1 mach_msg_overwrite  (in dyld) + 244  [0x103314c90]
+    +             1 mach_msg2_internal  (in dyld) + 76  [0x103314ae8]
+    +               1 mach_msg2_trap  (in dyld) + 8  [0x10329572c]
+    1445 Thread_6800987   DispatchQueue_1: com.apple.main-thread  (serial)
+      1445 start  (in dyld) + 6652  [0x1855d0f90]
+        1445 main  (in zine.aarch64.sym) + 1036  [0x102361440]
+          1436 main.main  (in zine.aarch64.sym) + 59632  [0x102360f78]
+          ! 1404 x86.execute.run  (in zine.aarch64.sym) + 104  [0x1023a7480]
+          ! : 673 x86.execute.step  (in zine.aarch64.sym) + 4504  [0x1023bd17c]
+          ! : | 372 x86.execute.executeInsn  (in zine.aarch64.sym) + 60,2568,...  [0x1023bf92c,0x1023c02f8,...]
+          ! : | 89 x86.execute.execAlu  (in zine.aarch64.sym) + 816,32,...  [0x1023db958,0x1023db648,...]
+          ! : | 42 x86.execute.execAlu  (in zine.aarch64.sym) + 1612  [0x1023dbc74]
+          ! : | + 42 x86.flags.LazyFlags.getCF  (in zine.aarch64.sym) + 376,52,...  [0x1023bf740,0x1023bf5fc,...]
+          ! : | 42 x86.execute.execGroup1  (in zine.aarch64.sym) + 836  [0x1023dc5e0]
+          ! : | + 42 x86.flags.LazyFlags.getCF  (in zine.aarch64.sym) + 376,88,...  [0x1023bf740,0x1023bf620,...]
+          ! : | 39 x86.execute.execGroup1  (in zine.aarch64.sym) + 968,24,...  [0x1023dc664,0x1023dc2b4,...]
+          ! : | 37 x86.execute.executeInsn  (in zine.aarch64.sym) + 62008  [0x1023ceb28]
+          ! : | + 19 x86.flags.LazyFlags.toEflags  (in zine.aarch64.sym) + 184,136,...  [0x1023df97c,0x1023df94c,...]
+          ! : | + 9 x86.flags.LazyFlags.toEflags  (in zine.aarch64.sym) + 56  [0x1023df8fc]
+          ! : | + ! 9 x86.flags.LazyFlags.getCF  (in zine.aarch64.sym) + 376,52,...  [0x1023bf740,0x1023bf5fc,...]
+          ! : | + 6 x86.flags.LazyFlags.getOF  (in zine.aarch64.sym) + 272,276  [0x1023bf8b4,0x1023bf8b8]
+          ! : | + 3 x86.flags.LazyFlags.toEflags  (in zine.aarch64.sym) + 284  [0x1023df9e0]
+          ! : | +   3 x86.flags.LazyFlags.getOF  (in zine.aarch64.sym) + 12,80,...  [0x1023bf7b0,0x1023bf7f4,...]
+          ! : | 11 x86.execute.executeInsn  (in zine.aarch64.sym) + 14412  [0x1023c313c]
+          ! : | + 11 x86.execute.executeInsn  (in zine.aarch64.sym) + 1792  [0x1023bfff0]
+          ! : | +   11 x86.execute.readOperandSized  (in zine.aarch64.sym) + 0,32,...  [0x1023dcde4,0x1023dce04,...]
+          ! : | 10 x86.execute.executeInsn  (in zine.aarch64.sym) + 66124  [0x1023cfb3c]
+          ! : | + 7 x86.flags.LazyFlags.evaluateCC  (in zine.aarch64.sym) + 28,692,...  [0x1023bf0b8,0x1023bf350,...]
+          ! : | + 3 x86.flags.LazyFlags.getCF  (in zine.aarch64.sym) + 36,116,...  [0x1023bf5ec,0x1023bf63c,...]
+          ! : | 7 x86.execute.execMovs  (in zine.aarch64.sym) + 328  [0x1023df438]
+          ! : | 7 x86.execute.executeInsn  (in zine.aarch64.sym) + 61996  [0x1023ceb1c]
+          ! : | + 7 x86.execute.writeRegDest  (in zine.aarch64.sym) + 260,12,...  [0x1023dcddc,0x1023dcce4,...]
+          ! : | 4 x86.execute.writeRegDest  (in zine.aarch64.sym) + 152,12,...  [0x1023dcd70,0x1023dcce4,...]
+          ! : | 3 x86.execute.execStosd  (in zine.aarch64.sym) + 524  [0x1023dee98]
+          ! : | + 3 x86.execute.execStosd  (in zine.aarch64.sym) + 524  [0x1023dee98]
+          ! : | +   3 <deduplicated_symbol>  (in zine.aarch64.sym) + 220  [0x102309b10]
+          ! : | 3 x86.execute.executeInsn  (in zine.aarch64.sym) + 7360  [0x1023c15b0]
+          ! : | + 3 x86.sse.execPunpckl__func_5635  (in zine.aarch64.sym) + 768,208  [0x1023d6fa8,0x1023d6d78]
+          ! : | 2 x86.execute.executeInsn  (in zine.aarch64.sym) + 7936  [0x1023c17f0]
+          ! : | + 2 x86.sse.writeXmm128  (in zine.aarch64.sym) + 8  [0x1023d81fc]
+          ! : | 2 x86.execute.executeInsn  (in zine.aarch64.sym) + 8372  [0x1023c19a4]
+          ! : | + 2 x86.execute.executeInsn  (in zine.aarch64.sym) + 7244  [0x1023c153c]
+          ! : | +   2 x86.sse.readXmm32  (in zine.aarch64.sym) + 16,32  [0x1023d8adc,0x1023d8aec]
+          ! : | 1 x86.execute.executeInsn  (in zine.aarch64.sym) + 9232  [0x1023c1d00]
+          ! : | + 1 x86.sse.execPunpckl__func_5634  (in zine.aarch64.sym) + 424  [0x1023d7178]
+          ! : | 1 x86.flags.LazyFlags.toEflags  (in zine.aarch64.sym) + 308  [0x1023df9f8]
+          ! : | 1 x86.sse.execIntBin__func_5654  (in zine.aarch64.sym) + 312  [0x1023d1d88]
+          ! : 328 x86.execute.step  (in zine.aarch64.sym) + 352,4336,...  [0x1023bc144,0x1023bd0d4,...]
+          ! : 134 x86.execute.step  (in zine.aarch64.sym) + 456  [0x1023bc1ac]
+          ! : | 134 mem.eqlBytes  (in zine.aarch64.sym) + 204,232,...  [0x1025887f0,0x10258880c,...]
+          ! : 118 x86.execute.step  (in zine.aarch64.sym) + 72  [0x1023bc02c]
+          ! : | 118 x86.thunks.findImport  (in zine.aarch64.sym) + 72,12,...  [0x1023e1860,0x1023e1824,...]
+          ! : 53 x86.thunks.findImport  (in zine.aarch64.sym) + 3768,3760  [0x1023e26d0,0x1023e26c8]
+          ! : 44 x86.execute.executeInsn  (in zine.aarch64.sym) + 67632,15344,...  [0x1023d0120,0x1023c34e0,...]
+          ! : 38 x86.execute.step  (in zine.aarch64.sym) + 9576  [0x1023be54c]
+          ! : | 27 x86.flags.LazyFlags.evaluateCC  (in zine.aarch64.sym) + 28,840,...  [0x1023bf0b8,0x1023bf3e4,...]
+          ! : | 11 x86.flags.LazyFlags.getCF  (in zine.aarch64.sym) + 376,88,...  [0x1023bf740,0x1023bf620,...]
+          ! : 8 x86.execute.execAlu  (in zine.aarch64.sym) + 2244  [0x1023dbeec]
+          ! : 5 x86.execute.execGroup1  (in zine.aarch64.sym) + 1356  [0x1023dc7e8]
+          ! : 3 x86.flags.LazyFlags.evaluateCC  (in zine.aarch64.sym) + 1144  [0x1023bf514]
+          ! 32 x86.execute.step  (in zine.aarch64.sym) + 11016,11000,...  [0x1023beaec,0x1023beadc,...]
+          6 main.main  (in zine.aarch64.sym) + 36704  [0x10235b5e8]
+          ! 6 __bzero  (in libsystem_platform.dylib) + 64  [0x18a702a70]
+          2 main.main  (in zine.aarch64.sym) + 39492  [0x10235c0cc]
+          ! 2 loader.loader.resolveImports  (in zine.aarch64.sym) + 536  [0x10234ef48]
+          !   1 loader.registry.Registry.loadModule  (in zine.aarch64.sym) + 2496  [0x102348618]
+          !   : 1 Io.Threaded.dirOpenDirPosix  (in zine.aarch64.sym) + 184  [0x10239a4ec]
+          !   :   1 openat  (in libsystem_kernel.dylib) + 76  [0x18567d990]
+          !   :     1 __openat  (in libsystem_kernel.dylib) + 8  [0x1856625a8]
+          !   1 loader.registry.Registry.loadModule  (in zine.aarch64.sym) + 2884  [0x10234879c]
+          !     1 Io.Threaded.dirReadDarwin  (in zine.aarch64.sym) + 332  [0x10239a1e8]
+          !       1 __getdirentries64  (in libsystem_kernel.dylib) + 8  [0x1856629c0]
+          1 main.main  (in zine.aarch64.sym) + 15820  [0x102356454]
+            1 runner.registerAllStubs  (in zine.aarch64.sym) + 196  [0x102334270]
+              1 win32.msvcrt.register  (in zine.aarch64.sym) + 1440  [0x10230c8d0]
+                1 win32.shared.raw_alloc  (in zine.aarch64.sym) + 128  [0x1023e6d74]
+                  1 win32.shared.heapAlloc  (in zine.aarch64.sym) + 596  [0x1023eb1f4]
+                    1 __bzero  (in libsystem_platform.dylib) + 64  [0x18a702a70]
+
+Total number in stack (recursive counted multiple, when >=5):
+        5       x86.flags.LazyFlags.getCF  (in zine.aarch64.sym) + 0  [0x1023bf5c8]
+
+Sort by top of stack, same collapsed (when >= 5):
+        x86.execute.executeInsn  (in zine.aarch64.sym)        416
+        x86.execute.step  (in zine.aarch64.sym)        360
+        _dyld_start  (in dyld)        239
+        x86.thunks.findImport  (in zine.aarch64.sym)        171
+        mem.eqlBytes  (in zine.aarch64.sym)        134
+        x86.flags.LazyFlags.getCF  (in zine.aarch64.sym)        107
+        x86.execute.execAlu  (in zine.aarch64.sym)        97
+        x86.execute.execGroup1  (in zine.aarch64.sym)        44
+        x86.flags.LazyFlags.evaluateCC  (in zine.aarch64.sym)        37
+        x86.flags.LazyFlags.toEflags  (in zine.aarch64.sym)        20
+        x86.execute.readOperandSized  (in zine.aarch64.sym)        11
+        x86.execute.writeRegDest  (in zine.aarch64.sym)        11
+        x86.flags.LazyFlags.getOF  (in zine.aarch64.sym)        9
+        __bzero  (in libsystem_platform.dylib)        7
+        x86.execute.execMovs  (in zine.aarch64.sym)        7
+
+Binary images description not available
+

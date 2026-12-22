@@ -1,0 +1,275 @@
+{
+  "cpubench_fixed": {
+    "profiler": "macOS /usr/bin/sample (1 ms sampling interval)",
+    "total_samples": 1688,
+    "folded_path": "/Users/mwysocki/Code/zine/docs/performance/campaign/profiles/baseline/cpubench_fixed.folded",
+    "top_self": [
+      {
+        "fn": "x86.execute.executeInsn + 60,2568,...  [0x1023bf92c,0x1023c02f8,...]",
+        "samples": 372,
+        "pct": 22.04
+      },
+      {
+        "fn": "x86.execute.step + 352,4336,...  [0x1023bc144,0x1023bd0d4,...]",
+        "samples": 328,
+        "pct": 19.43
+      },
+      {
+        "fn": "_dyld_start",
+        "samples": 239,
+        "pct": 14.16
+      },
+      {
+        "fn": "mem.eqlBytes + 204,232,...  [0x1025887f0,0x10258880c,...]",
+        "samples": 134,
+        "pct": 7.94
+      },
+      {
+        "fn": "x86.thunks.findImport + 72,12,...  [0x1023e1860,0x1023e1824,...]",
+        "samples": 118,
+        "pct": 6.99
+      },
+      {
+        "fn": "x86.execute.execAlu + 816,32,...  [0x1023db958,0x1023db648,...]",
+        "samples": 89,
+        "pct": 5.27
+      },
+      {
+        "fn": "x86.flags.LazyFlags.getCF + 376,88,...  [0x1023bf740,0x1023bf620,...]",
+        "samples": 53,
+        "pct": 3.14
+      },
+      {
+        "fn": "x86.thunks.findImport + 3768,3760  [0x1023e26d0,0x1023e26c8]",
+        "samples": 53,
+        "pct": 3.14
+      },
+      {
+        "fn": "x86.flags.LazyFlags.getCF + 376,52,...  [0x1023bf740,0x1023bf5fc,...]",
+        "samples": 51,
+        "pct": 3.02
+      },
+      {
+        "fn": "x86.execute.executeInsn + 67632,15344,...  [0x1023d0120,0x1023c34e0,...]",
+        "samples": 44,
+        "pct": 2.61
+      },
+      {
+        "fn": "x86.execute.execGroup1 + 968,24,...  [0x1023dc664,0x1023dc2b4,...]",
+        "samples": 39,
+        "pct": 2.31
+      },
+      {
+        "fn": "x86.execute.step + 11016,11000,...  [0x1023beaec,0x1023beadc,...]",
+        "samples": 32,
+        "pct": 1.9
+      },
+      {
+        "fn": "x86.flags.LazyFlags.evaluateCC + 28,840,...  [0x1023bf0b8,0x1023bf3e4,...]",
+        "samples": 27,
+        "pct": 1.6
+      },
+      {
+        "fn": "x86.flags.LazyFlags.toEflags + 184,136,...  [0x1023df97c,0x1023df94c,...]",
+        "samples": 19,
+        "pct": 1.13
+      },
+      {
+        "fn": "x86.execute.readOperandSized + 0,32,...  [0x1023dcde4,0x1023dce04,...]",
+        "samples": 11,
+        "pct": 0.65
+      }
+    ],
+    "top_inclusive": [
+      {
+        "fn": "thread",
+        "samples": 1688,
+        "pct": 100.0
+      },
+      {
+        "fn": "start",
+        "samples": 1449,
+        "pct": 85.84
+      },
+      {
+        "fn": "main",
+        "samples": 1445,
+        "pct": 85.6
+      },
+      {
+        "fn": "main.main",
+        "samples": 1445,
+        "pct": 85.6
+      },
+      {
+        "fn": "x86.execute.run",
+        "samples": 1404,
+        "pct": 83.18
+      },
+      {
+        "fn": "x86.execute.step",
+        "samples": 963,
+        "pct": 57.05
+      },
+      {
+        "fn": "x86.execute.executeInsn + 60,2568,...  [0x1023bf92c,0x1023c02f8,...]",
+        "samples": 372,
+        "pct": 22.04
+      },
+      {
+        "fn": "x86.execute.step + 352,4336,...  [0x1023bc144,0x1023bd0d4,...]",
+        "samples": 328,
+        "pct": 19.43
+      },
+      {
+        "fn": "_dyld_start",
+        "samples": 239,
+        "pct": 14.16
+      },
+      {
+        "fn": "mem.eqlBytes + 204,232,...  [0x1025887f0,0x10258880c,...]",
+        "samples": 134,
+        "pct": 7.94
+      },
+      {
+        "fn": "x86.thunks.findImport + 72,12,...  [0x1023e1860,0x1023e1824,...]",
+        "samples": 118,
+        "pct": 6.99
+      },
+      {
+        "fn": "x86.execute.execAlu + 816,32,...  [0x1023db958,0x1023db648,...]",
+        "samples": 89,
+        "pct": 5.27
+      },
+      {
+        "fn": "x86.execute.executeInsn",
+        "samples": 73,
+        "pct": 4.32
+      },
+      {
+        "fn": "x86.flags.LazyFlags.getCF + 376,88,...  [0x1023bf740,0x1023bf620,...]",
+        "samples": 53,
+        "pct": 3.14
+      },
+      {
+        "fn": "x86.thunks.findImport + 3768,3760  [0x1023e26d0,0x1023e26c8]",
+        "samples": 53,
+        "pct": 3.14
+      }
+    ]
+  },
+  "gdi_bench": {
+    "profiler": "macOS /usr/bin/sample (1 ms sampling interval)",
+    "total_samples": 597,
+    "folded_path": "/Users/mwysocki/Code/zine/docs/performance/campaign/profiles/baseline/gdi_bench.folded",
+    "top_self": [
+      {
+        "fn": "win32.gdi32.drawing.blitDIBScaled + 1760,2128,...  [0x100ad6094,0x100ad6204,...]",
+        "samples": 513,
+        "pct": 85.93
+      },
+      {
+        "fn": "win32.gdi32.drawing.blitDIBScaled + 1760,1848,...  [0x100ad6094,0x100ad60ec,...]",
+        "samples": 46,
+        "pct": 7.71
+      },
+      {
+        "fn": "win32.gdi32.drawing.BitBlt",
+        "samples": 20,
+        "pct": 3.35
+      },
+      {
+        "fn": "win32.gdi32.drawing.PatBlt + 384,392  [0x100ad4e10,0x100ad4e18]",
+        "samples": 16,
+        "pct": 2.68
+      },
+      {
+        "fn": "x86.execute.executeInsn",
+        "samples": 1,
+        "pct": 0.17
+      },
+      {
+        "fn": "x86.thunks.dispatch",
+        "samples": 1,
+        "pct": 0.17
+      }
+    ],
+    "top_inclusive": [
+      {
+        "fn": "start",
+        "samples": 597,
+        "pct": 100.0
+      },
+      {
+        "fn": "thread",
+        "samples": 597,
+        "pct": 100.0
+      },
+      {
+        "fn": "x86.execute.step",
+        "samples": 597,
+        "pct": 100.0
+      },
+      {
+        "fn": "x86.execute.run",
+        "samples": 597,
+        "pct": 100.0
+      },
+      {
+        "fn": "main",
+        "samples": 597,
+        "pct": 100.0
+      },
+      {
+        "fn": "main.main",
+        "samples": 597,
+        "pct": 100.0
+      },
+      {
+        "fn": "x86.thunks.dispatch",
+        "samples": 596,
+        "pct": 99.83
+      },
+      {
+        "fn": "win32.gdi32.drawing.blitDIBScaled + 1760,2128,...  [0x100ad6094,0x100ad6204,...]",
+        "samples": 513,
+        "pct": 85.93
+      },
+      {
+        "fn": "loader.env.Environment.addBuiltinExportComptimeCC__func_3917__struct_3919.thunkHandler",
+        "samples": 513,
+        "pct": 85.93
+      },
+      {
+        "fn": "win32.gdi32.drawing.StretchDIBits",
+        "samples": 513,
+        "pct": 85.93
+      },
+      {
+        "fn": "win32.gdi32.drawing.blitDIBScaled + 1760,1848,...  [0x100ad6094,0x100ad60ec,...]",
+        "samples": 46,
+        "pct": 7.71
+      },
+      {
+        "fn": "loader.env.Environment.addBuiltinExportComptimeCC__func_3949__struct_3951.thunkHandler",
+        "samples": 46,
+        "pct": 7.71
+      },
+      {
+        "fn": "win32.gdi32.drawing.SetDIBitsToDevice",
+        "samples": 46,
+        "pct": 7.71
+      },
+      {
+        "fn": "loader.env.Environment.addBuiltinExportComptimeCC__func_3909__struct_3911.thunkHandler",
+        "samples": 20,
+        "pct": 3.35
+      },
+      {
+        "fn": "win32.gdi32.drawing.BitBlt",
+        "samples": 20,
+        "pct": 3.35
+      }
+    ]
+  }
+}

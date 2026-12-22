@@ -1,0 +1,701 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1402 1549" width="1402" height="1549" role="img" aria-label="Zine 1 to 100B Scaling Sweeps: Baseline vs Optimized">
+  <title>Zine 1 to 100B Scaling Sweeps: Baseline vs Optimized</title>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; fill: #0f172a; }
+    .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace; }
+    .muted { fill: #475569; }
+    .sub { fill: #64748b; }
+    .frame:hover rect { stroke: #0f172a; stroke-width: 1.2; }
+  </style>
+  <rect x="0" y="0" width="1402" height="1549" fill="#ffffff"/>
+
+  <text x="32" y="36" font-size="22" font-weight="700">Zine 1 to 100B Scaling Sweeps (ReleaseSafe)</text>
+  <text x="32" y="58" font-size="13" class="muted">Baseline (e991b42) vs Optimized (c5442f1) across 13 core subsystems. Solid line + filled circle = Measured (M); dashed line + hollow diamond = Projected (P); shaded region = N/A.</text>
+  <line x1="32" y1="76" x2="56" y2="76" stroke="#dc2626" stroke-width="2.5"/>
+  <circle cx="44" cy="76" r="3.5" fill="#dc2626"/>
+  <text x="62" y="80" font-size="12" class="muted">Baseline (M)</text>
+  <line x1="158" y1="76" x2="182" y2="76" stroke="#dc2626" stroke-width="2" stroke-dasharray="4 3"/>
+  <text x="188" y="80" font-size="12" class="muted">Baseline (P)</text>
+  <line x1="282" y1="76" x2="306" y2="76" stroke="#0284c7" stroke-width="2.5"/>
+  <circle cx="294" cy="76" r="3.5" fill="#0284c7"/>
+  <text x="312" y="80" font-size="12" class="muted">Optimized (M)</text>
+  <line x1="420" y1="76" x2="444" y2="76" stroke="#0284c7" stroke-width="2" stroke-dasharray="4 3"/>
+  <text x="450" y="80" font-size="12" class="muted">Optimized (P)</text>
+  <rect x="554" y="69" width="16" height="12" fill="#f1f5f9" stroke="#cbd5e1"/>
+  <text x="576" y="80" font-size="12" class="muted">N/A domain bound</text>
+  <rect x="32" y="92" width="430" height="265" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="44" y="113" font-size="12.5" font-weight="700">x86 Interpreter ALU + Branch Loop</text>
+  <rect x="356.4" y="100" width="96" height="19" rx="9" fill="#0d9488"/>
+  <text x="404.2" y="113" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">5.07x @ 10^7</text>
+  <rect x="88" y="128" width="358" height="185" fill="#ffffff" stroke="#e2e8f0"/>
+  <line x1="88.0" y1="128" x2="88.0" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="88.0" y="327" font-size="9.5" text-anchor="middle" class="sub">1</text>
+  <line x1="185.6" y1="128" x2="185.6" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="185.6" y="327" font-size="9.5" text-anchor="middle" class="sub">1K</text>
+  <line x1="283.3" y1="128" x2="283.3" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="283.3" y="327" font-size="9.5" text-anchor="middle" class="sub">1M</text>
+  <line x1="380.9" y1="128" x2="380.9" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="380.9" y="327" font-size="9.5" text-anchor="middle" class="sub">1B</text>
+  <line x1="446.0" y1="128" x2="446.0" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="446.0" y="327" font-size="9.5" text-anchor="middle" class="sub">100B</text>
+  <line x1="88" y1="313.0" x2="446" y2="313.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="316.0" font-size="9" text-anchor="end" class="sub">1us</text>
+  <line x1="88" y1="276.0" x2="446" y2="276.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="279.0" font-size="9" text-anchor="end" class="sub">10^5ns</text>
+  <line x1="88" y1="239.0" x2="446" y2="239.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="242.0" font-size="9" text-anchor="end" class="sub">10^7ns</text>
+  <line x1="88" y1="202.0" x2="446" y2="202.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="205.0" font-size="9" text-anchor="end" class="sub">1s</text>
+  <line x1="88" y1="165.0" x2="446" y2="165.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="168.0" font-size="9" text-anchor="end" class="sub">10^11ns</text>
+  <line x1="88" y1="128.0" x2="446" y2="128.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="131.0" font-size="9" text-anchor="end" class="sub">10^13ns</text>
+  <path d="M88.0,305.4 L120.5,305.7 L153.1,301.5 L185.6,288.5 L218.2,269.7 L250.7,251.8 L283.3,228.2 L315.8,207.0" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+  <path d="M315.8,207.0 L348.4,189.7 L380.9,171.2 L413.5,152.7 L446.0,134.2" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="88.0" cy="305.4" r="3" fill="#dc2626"><title>x86 Interpreter ALU + Branch Loop N=1 (M): 2.56 us</title></circle>
+  <circle cx="120.5" cy="305.7" r="3" fill="#dc2626"><title>x86 Interpreter ALU + Branch Loop N=10 (M): 2.49 us</title></circle>
+  <circle cx="153.1" cy="301.5" r="3" fill="#dc2626"><title>x86 Interpreter ALU + Branch Loop N=100 (M): 4.16 us</title></circle>
+  <circle cx="185.6" cy="288.5" r="3" fill="#dc2626"><title>x86 Interpreter ALU + Branch Loop N=1000 (M): 21.10 us</title></circle>
+  <circle cx="218.2" cy="269.7" r="3" fill="#dc2626"><title>x86 Interpreter ALU + Branch Loop N=10000 (M): 218.60 us</title></circle>
+  <circle cx="250.7" cy="251.8" r="3" fill="#dc2626"><title>x86 Interpreter ALU + Branch Loop N=100000 (M): 2.02 ms</title></circle>
+  <circle cx="283.3" cy="228.2" r="3" fill="#dc2626"><title>x86 Interpreter ALU + Branch Loop N=1000000 (M): 38.18 ms</title></circle>
+  <circle cx="315.8" cy="207.0" r="3" fill="#dc2626"><title>x86 Interpreter ALU + Branch Loop N=10000000 (M): 539.86 ms</title></circle>
+  <polygon points="348.4,186.5 351.6,189.7 348.4,192.9 345.2,189.7" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86 Interpreter ALU + Branch Loop N=100000000 (P): 4.61 s</title></polygon>
+  <polygon points="380.9,168.0 384.1,171.2 380.9,174.4 377.7,171.2" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86 Interpreter ALU + Branch Loop N=1000000000 (P): 46.08 s</title></polygon>
+  <polygon points="413.5,149.5 416.7,152.7 413.5,155.9 410.3,152.7" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86 Interpreter ALU + Branch Loop N=10000000000 (P): 7.7 min</title></polygon>
+  <polygon points="446.0,131.0 449.2,134.2 446.0,137.4 442.8,134.2" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86 Interpreter ALU + Branch Loop N=100000000000 (P): 1.3 hr</title></polygon>
+  <path d="M88.0,310.0 L120.5,309.7 L153.1,305.4 L185.6,292.4 L218.2,273.7 L250.7,255.3 L283.3,236.9 L315.8,220.0" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+  <path d="M315.8,220.0 L348.4,200.6 L380.9,182.1 L413.5,163.6 L446.0,145.1" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="88.0" cy="310.0" r="3" fill="#0284c7"><title>x86 Interpreter ALU + Branch Loop N=1 (M): 1.46 us</title></circle>
+  <circle cx="120.5" cy="309.7" r="3" fill="#0284c7"><title>x86 Interpreter ALU + Branch Loop N=10 (M): 1.51 us</title></circle>
+  <circle cx="153.1" cy="305.4" r="3" fill="#0284c7"><title>x86 Interpreter ALU + Branch Loop N=100 (M): 2.56 us</title></circle>
+  <circle cx="185.6" cy="292.4" r="3" fill="#0284c7"><title>x86 Interpreter ALU + Branch Loop N=1000 (M): 13.00 us</title></circle>
+  <circle cx="218.2" cy="273.7" r="3" fill="#0284c7"><title>x86 Interpreter ALU + Branch Loop N=10000 (M): 132.60 us</title></circle>
+  <circle cx="250.7" cy="255.3" r="3" fill="#0284c7"><title>x86 Interpreter ALU + Branch Loop N=100000 (M): 1.32 ms</title></circle>
+  <circle cx="283.3" cy="236.9" r="3" fill="#0284c7"><title>x86 Interpreter ALU + Branch Loop N=1000000 (M): 13.05 ms</title></circle>
+  <circle cx="315.8" cy="220.0" r="3" fill="#0284c7"><title>x86 Interpreter ALU + Branch Loop N=10000000 (M): 106.46 ms</title></circle>
+  <polygon points="348.4,197.4 351.6,200.6 348.4,203.8 345.2,200.6" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86 Interpreter ALU + Branch Loop N=100000000 (P): 1.18 s</title></polygon>
+  <polygon points="380.9,178.9 384.1,182.1 380.9,185.3 377.7,182.1" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86 Interpreter ALU + Branch Loop N=1000000000 (P): 11.85 s</title></polygon>
+  <polygon points="413.5,160.4 416.7,163.6 413.5,166.8 410.3,163.6" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86 Interpreter ALU + Branch Loop N=10000000000 (P): 2.0 min</title></polygon>
+  <polygon points="446.0,141.9 449.2,145.1 446.0,148.3 442.8,145.1" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86 Interpreter ALU + Branch Loop N=100000000000 (P): 19.7 min</title></polygon>
+  <text x="44" y="345" font-size="10" class="muted">unit: guest_insns | opt b=0.95 (base b=1.21)</text>
+  <rect x="486" y="92" width="430" height="265" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="498" y="113" font-size="12.5" font-weight="700">x86 Interpreter REP MOVSB</text>
+  <rect x="810.4" y="100" width="96" height="19" rx="9" fill="#0d9488"/>
+  <text x="858.2" y="113" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">51.3x @ 10^7</text>
+  <rect x="542" y="128" width="358" height="185" fill="#ffffff" stroke="#e2e8f0"/>
+  <rect x="851.2" y="128" width="48.8" height="185" fill="#f1f5f9"/>
+  <text x="875.6" y="142" font-size="9.5" text-anchor="middle" class="sub">N/A</text>
+  <line x1="542.0" y1="128" x2="542.0" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="542.0" y="327" font-size="9.5" text-anchor="middle" class="sub">1</text>
+  <line x1="639.6" y1="128" x2="639.6" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="639.6" y="327" font-size="9.5" text-anchor="middle" class="sub">1K</text>
+  <line x1="737.3" y1="128" x2="737.3" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="737.3" y="327" font-size="9.5" text-anchor="middle" class="sub">1M</text>
+  <line x1="834.9" y1="128" x2="834.9" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="834.9" y="327" font-size="9.5" text-anchor="middle" class="sub">1B</text>
+  <line x1="900.0" y1="128" x2="900.0" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="327" font-size="9.5" text-anchor="middle" class="sub">100B</text>
+  <line x1="542" y1="313.0" x2="900" y2="313.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="316.0" font-size="9" text-anchor="end" class="sub">1us</text>
+  <line x1="542" y1="251.3" x2="900" y2="251.3" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="254.3" font-size="9" text-anchor="end" class="sub">10^5ns</text>
+  <line x1="542" y1="189.7" x2="900" y2="189.7" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="192.7" font-size="9" text-anchor="end" class="sub">10^7ns</text>
+  <line x1="542" y1="128.0" x2="900" y2="128.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="131.0" font-size="9" text-anchor="end" class="sub">1s</text>
+  <path d="M542.0,310.8 L574.5,310.6 L607.1,299.7 L639.6,298.7 L672.2,287.3 L704.7,261.0 L737.3,229.5 L769.8,186.8" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+  <path d="M769.8,186.8 L802.4,160.6 L834.9,129.8" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="542.0" cy="310.8" r="3" fill="#dc2626"><title>x86 Interpreter REP MOVSB N=1 (M): 1.18 us</title></circle>
+  <circle cx="574.5" cy="310.6" r="3" fill="#dc2626"><title>x86 Interpreter REP MOVSB N=10 (M): 1.20 us</title></circle>
+  <circle cx="607.1" cy="299.7" r="3" fill="#dc2626"><title>x86 Interpreter REP MOVSB N=100 (M): 2.70 us</title></circle>
+  <circle cx="639.6" cy="298.7" r="3" fill="#dc2626"><title>x86 Interpreter REP MOVSB N=1000 (M): 2.92 us</title></circle>
+  <circle cx="672.2" cy="287.3" r="3" fill="#dc2626"><title>x86 Interpreter REP MOVSB N=10000 (M): 6.80 us</title></circle>
+  <circle cx="704.7" cy="261.0" r="3" fill="#dc2626"><title>x86 Interpreter REP MOVSB N=100000 (M): 48.60 us</title></circle>
+  <circle cx="737.3" cy="229.5" r="3" fill="#dc2626"><title>x86 Interpreter REP MOVSB N=1000000 (M): 510.00 us</title></circle>
+  <circle cx="769.8" cy="186.8" r="3" fill="#dc2626"><title>x86 Interpreter REP MOVSB N=10000000 (M): 12.41 ms</title></circle>
+  <polygon points="802.4,157.4 805.6,160.6 802.4,163.8 799.2,160.6" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86 Interpreter REP MOVSB N=100000000 (P): 87.54 ms</title></polygon>
+  <polygon points="834.9,126.6 838.1,129.8 834.9,133.0 831.7,129.8" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86 Interpreter REP MOVSB N=1000000000 (P): 875.40 ms</title></polygon>
+  <path d="M542.0,308.5 L574.5,308.5 L607.1,308.5 L639.6,308.3 L672.2,306.7 L704.7,291.4 L737.3,269.9 L769.8,239.5" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+  <path d="M769.8,239.5 L802.4,208.4 L834.9,177.6" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="542.0" cy="308.5" r="3" fill="#0284c7"><title>x86 Interpreter REP MOVSB N=1 (M): 1.40 us</title></circle>
+  <circle cx="574.5" cy="308.5" r="3" fill="#0284c7"><title>x86 Interpreter REP MOVSB N=10 (M): 1.40 us</title></circle>
+  <circle cx="607.1" cy="308.5" r="3" fill="#0284c7"><title>x86 Interpreter REP MOVSB N=100 (M): 1.40 us</title></circle>
+  <circle cx="639.6" cy="308.3" r="3" fill="#0284c7"><title>x86 Interpreter REP MOVSB N=1000 (M): 1.42 us</title></circle>
+  <circle cx="672.2" cy="306.7" r="3" fill="#0284c7"><title>x86 Interpreter REP MOVSB N=10000 (M): 1.60 us</title></circle>
+  <circle cx="704.7" cy="291.4" r="3" fill="#0284c7"><title>x86 Interpreter REP MOVSB N=100000 (M): 5.00 us</title></circle>
+  <circle cx="737.3" cy="269.9" r="3" fill="#0284c7"><title>x86 Interpreter REP MOVSB N=1000000 (M): 25.00 us</title></circle>
+  <circle cx="769.8" cy="239.5" r="3" fill="#0284c7"><title>x86 Interpreter REP MOVSB N=10000000 (M): 242.00 us</title></circle>
+  <polygon points="802.4,205.2 805.6,208.4 802.4,211.6 799.2,208.4" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86 Interpreter REP MOVSB N=100000000 (P): 2.46 ms</title></polygon>
+  <polygon points="834.9,174.4 838.1,177.6 834.9,180.8 831.7,177.6" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86 Interpreter REP MOVSB N=1000000000 (P): 24.60 ms</title></polygon>
+  <text x="498" y="345" font-size="10" class="muted">unit: bytes | opt b=0.84 (base b=1.20)</text>
+  <rect x="940" y="92" width="430" height="265" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="952" y="113" font-size="12.5" font-weight="700">x86 Interpreter REP STOSD</text>
+  <rect x="1264.4" y="100" width="96" height="19" rx="9" fill="#0d9488"/>
+  <text x="1312.2" y="113" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">1.38x @ 10^7</text>
+  <rect x="996" y="128" width="358" height="185" fill="#ffffff" stroke="#e2e8f0"/>
+  <rect x="1305.2" y="128" width="48.8" height="185" fill="#f1f5f9"/>
+  <text x="1329.6" y="142" font-size="9.5" text-anchor="middle" class="sub">N/A</text>
+  <line x1="996.0" y1="128" x2="996.0" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="996.0" y="327" font-size="9.5" text-anchor="middle" class="sub">1</text>
+  <line x1="1093.6" y1="128" x2="1093.6" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1093.6" y="327" font-size="9.5" text-anchor="middle" class="sub">1K</text>
+  <line x1="1191.3" y1="128" x2="1191.3" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1191.3" y="327" font-size="9.5" text-anchor="middle" class="sub">1M</text>
+  <line x1="1288.9" y1="128" x2="1288.9" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1288.9" y="327" font-size="9.5" text-anchor="middle" class="sub">1B</text>
+  <line x1="1354.0" y1="128" x2="1354.0" y2="313" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1354.0" y="327" font-size="9.5" text-anchor="middle" class="sub">100B</text>
+  <line x1="996" y1="313.0" x2="1354" y2="313.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="316.0" font-size="9" text-anchor="end" class="sub">1us</text>
+  <line x1="996" y1="276.0" x2="1354" y2="276.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="279.0" font-size="9" text-anchor="end" class="sub">10^4ns</text>
+  <line x1="996" y1="239.0" x2="1354" y2="239.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="242.0" font-size="9" text-anchor="end" class="sub">10^5ns</text>
+  <line x1="996" y1="202.0" x2="1354" y2="202.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="205.0" font-size="9" text-anchor="end" class="sub">1ms</text>
+  <line x1="996" y1="165.0" x2="1354" y2="165.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="168.0" font-size="9" text-anchor="end" class="sub">10^7ns</text>
+  <line x1="996" y1="128.0" x2="1354" y2="128.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="131.0" font-size="9" text-anchor="end" class="sub">10^8ns</text>
+  <path d="M996.0,300.9 L1028.5,295.9 L1061.1,297.2 L1093.6,297.5 L1126.2,307.6 L1158.7,294.3 L1191.3,260.0 L1223.8,223.0" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+  <path d="M1223.8,223.0 L1256.4,186.0 L1288.9,149.0" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="996.0" cy="300.9" r="3" fill="#dc2626"><title>x86 Interpreter REP STOSD N=1 (M): 2.12 us</title></circle>
+  <circle cx="1028.5" cy="295.9" r="3" fill="#dc2626"><title>x86 Interpreter REP STOSD N=10 (M): 2.90 us</title></circle>
+  <circle cx="1061.1" cy="297.2" r="3" fill="#dc2626"><title>x86 Interpreter REP STOSD N=100 (M): 2.68 us</title></circle>
+  <circle cx="1093.6" cy="297.5" r="3" fill="#dc2626"><title>x86 Interpreter REP STOSD N=1000 (M): 2.62 us</title></circle>
+  <circle cx="1126.2" cy="307.6" r="3" fill="#dc2626"><title>x86 Interpreter REP STOSD N=10000 (M): 1.40 us</title></circle>
+  <circle cx="1158.7" cy="294.3" r="3" fill="#dc2626"><title>x86 Interpreter REP STOSD N=100000 (M): 3.20 us</title></circle>
+  <circle cx="1191.3" cy="260.0" r="3" fill="#dc2626"><title>x86 Interpreter REP STOSD N=1000000 (M): 27.00 us</title></circle>
+  <circle cx="1223.8" cy="223.0" r="3" fill="#dc2626"><title>x86 Interpreter REP STOSD N=10000000 (M): 270.00 us</title></circle>
+  <polygon points="1256.4,182.8 1259.6,186.0 1256.4,189.2 1253.2,186.0" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86 Interpreter REP STOSD N=100000000 (P): 2.70 ms</title></polygon>
+  <polygon points="1288.9,145.8 1292.1,149.0 1288.9,152.2 1285.7,149.0" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86 Interpreter REP STOSD N=1000000000 (P): 27.00 ms</title></polygon>
+  <path d="M996.0,305.2 L1028.5,305.2 L1061.1,305.2 L1093.6,305.1 L1126.2,303.6 L1158.7,292.4 L1191.3,264.1 L1223.8,228.3" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+  <path d="M1223.8,228.3 L1256.4,190.7 L1288.9,153.7" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="996.0" cy="305.2" r="3" fill="#0284c7"><title>x86 Interpreter REP STOSD N=1 (M): 1.62 us</title></circle>
+  <circle cx="1028.5" cy="305.2" r="3" fill="#0284c7"><title>x86 Interpreter REP STOSD N=10 (M): 1.62 us</title></circle>
+  <circle cx="1061.1" cy="305.2" r="3" fill="#0284c7"><title>x86 Interpreter REP STOSD N=100 (M): 1.62 us</title></circle>
+  <circle cx="1093.6" cy="305.1" r="3" fill="#0284c7"><title>x86 Interpreter REP STOSD N=1000 (M): 1.64 us</title></circle>
+  <circle cx="1126.2" cy="303.6" r="3" fill="#0284c7"><title>x86 Interpreter REP STOSD N=10000 (M): 1.80 us</title></circle>
+  <circle cx="1158.7" cy="292.4" r="3" fill="#0284c7"><title>x86 Interpreter REP STOSD N=100000 (M): 3.60 us</title></circle>
+  <circle cx="1191.3" cy="264.1" r="3" fill="#0284c7"><title>x86 Interpreter REP STOSD N=1000000 (M): 21.00 us</title></circle>
+  <circle cx="1223.8" cy="228.3" r="3" fill="#0284c7"><title>x86 Interpreter REP STOSD N=10000000 (M): 195.00 us</title></circle>
+  <polygon points="1256.4,187.5 1259.6,190.7 1256.4,193.9 1253.2,190.7" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86 Interpreter REP STOSD N=100000000 (P): 2.02 ms</title></polygon>
+  <polygon points="1288.9,150.5 1292.1,153.7 1288.9,156.9 1285.7,153.7" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86 Interpreter REP STOSD N=1000000000 (P): 20.25 ms</title></polygon>
+  <text x="952" y="345" font-size="10" class="muted">unit: bytes | opt b=0.87 (base b=0.96)</text>
+  <rect x="32" y="381" width="430" height="265" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="44" y="402" font-size="12.5" font-weight="700">GDI blitDIBScaled (32bpp 2x Scale)</text>
+  <rect x="356.4" y="389" width="96" height="19" rx="9" fill="#0d9488"/>
+  <text x="404.2" y="402" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">3.49x @ 10^7</text>
+  <rect x="88" y="417" width="358" height="185" fill="#ffffff" stroke="#e2e8f0"/>
+  <line x1="88.0" y1="417" x2="88.0" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="88.0" y="616" font-size="9.5" text-anchor="middle" class="sub">1</text>
+  <line x1="185.6" y1="417" x2="185.6" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="185.6" y="616" font-size="9.5" text-anchor="middle" class="sub">1K</text>
+  <line x1="283.3" y1="417" x2="283.3" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="283.3" y="616" font-size="9.5" text-anchor="middle" class="sub">1M</text>
+  <line x1="380.9" y1="417" x2="380.9" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="380.9" y="616" font-size="9.5" text-anchor="middle" class="sub">1B</text>
+  <line x1="446.0" y1="417" x2="446.0" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="446.0" y="616" font-size="9.5" text-anchor="middle" class="sub">100B</text>
+  <line x1="88" y1="602.0" x2="446" y2="602.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="605.0" font-size="9" text-anchor="end" class="sub">10^0ns</text>
+  <line x1="88" y1="555.8" x2="446" y2="555.8" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="558.8" font-size="9" text-anchor="end" class="sub">1us</text>
+  <line x1="88" y1="509.5" x2="446" y2="509.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="512.5" font-size="9" text-anchor="end" class="sub">1ms</text>
+  <line x1="88" y1="463.3" x2="446" y2="463.3" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="466.3" font-size="9" text-anchor="end" class="sub">1s</text>
+  <line x1="88" y1="417.0" x2="446" y2="417.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="420.0" font-size="9" text-anchor="end" class="sub">10^3s</text>
+  <path d="M88.0,591.2 L120.5,579.2 L153.1,564.5 L185.6,543.9 L218.2,533.4 L250.7,518.6 L283.3,497.2 L315.8,486.0" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+  <path d="M315.8,486.0 L348.4,468.0 L380.9,451.7 L413.5,435.4 L446.0,419.1" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="88.0" cy="591.2" r="3" fill="#dc2626"><title>GDI blitDIBScaled (32bpp 2x Scale) N=1 (M): 5 ns</title></circle>
+  <circle cx="120.5" cy="579.2" r="3" fill="#dc2626"><title>GDI blitDIBScaled (32bpp 2x Scale) N=10 (M): 30 ns</title></circle>
+  <circle cx="153.1" cy="564.5" r="3" fill="#dc2626"><title>GDI blitDIBScaled (32bpp 2x Scale) N=100 (M): 270 ns</title></circle>
+  <circle cx="185.6" cy="543.9" r="3" fill="#dc2626"><title>GDI blitDIBScaled (32bpp 2x Scale) N=1000 (M): 5.86 us</title></circle>
+  <circle cx="218.2" cy="533.4" r="3" fill="#dc2626"><title>GDI blitDIBScaled (32bpp 2x Scale) N=10000 (M): 28.20 us</title></circle>
+  <circle cx="250.7" cy="518.6" r="3" fill="#dc2626"><title>GDI blitDIBScaled (32bpp 2x Scale) N=100000 (M): 257.00 us</title></circle>
+  <circle cx="283.3" cy="497.2" r="3" fill="#dc2626"><title>GDI blitDIBScaled (32bpp 2x Scale) N=1000000 (M): 6.32 ms</title></circle>
+  <circle cx="315.8" cy="486.0" r="3" fill="#dc2626"><title>GDI blitDIBScaled (32bpp 2x Scale) N=10000000 (M): 33.45 ms</title></circle>
+  <polygon points="348.4,464.8 351.6,468.0 348.4,471.2 345.2,468.0" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>GDI blitDIBScaled (32bpp 2x Scale) N=100000000 (P): 492.78 ms</title></polygon>
+  <polygon points="380.9,448.5 384.1,451.7 380.9,454.9 377.7,451.7" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>GDI blitDIBScaled (32bpp 2x Scale) N=1000000000 (P): 5.62 s</title></polygon>
+  <polygon points="413.5,432.2 416.7,435.4 413.5,438.6 410.3,435.4" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>GDI blitDIBScaled (32bpp 2x Scale) N=10000000000 (P): 1.1 min</title></polygon>
+  <polygon points="446.0,415.9 449.2,419.1 446.0,422.3 442.8,419.1" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>GDI blitDIBScaled (32bpp 2x Scale) N=100000000000 (P): 12.2 min</title></polygon>
+  <path d="M88.0,591.2 L120.5,581.9 L153.1,568.9 L185.6,553.7 L218.2,538.1 L250.7,523.1 L283.3,508.9 L315.8,494.4" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+  <path d="M315.8,494.4 L348.4,480.1 L380.9,465.7 L413.5,451.4 L446.0,437.0" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="88.0" cy="591.2" r="3" fill="#0284c7"><title>GDI blitDIBScaled (32bpp 2x Scale) N=1 (M): 5 ns</title></circle>
+  <circle cx="120.5" cy="581.9" r="3" fill="#0284c7"><title>GDI blitDIBScaled (32bpp 2x Scale) N=10 (M): 20 ns</title></circle>
+  <circle cx="153.1" cy="568.9" r="3" fill="#0284c7"><title>GDI blitDIBScaled (32bpp 2x Scale) N=100 (M): 140 ns</title></circle>
+  <circle cx="185.6" cy="553.7" r="3" fill="#0284c7"><title>GDI blitDIBScaled (32bpp 2x Scale) N=1000 (M): 1.35 us</title></circle>
+  <circle cx="218.2" cy="538.1" r="3" fill="#0284c7"><title>GDI blitDIBScaled (32bpp 2x Scale) N=10000 (M): 13.90 us</title></circle>
+  <circle cx="250.7" cy="523.1" r="3" fill="#0284c7"><title>GDI blitDIBScaled (32bpp 2x Scale) N=100000 (M): 132.00 us</title></circle>
+  <circle cx="283.3" cy="508.9" r="3" fill="#0284c7"><title>GDI blitDIBScaled (32bpp 2x Scale) N=1000000 (M): 1.10 ms</title></circle>
+  <circle cx="315.8" cy="494.4" r="3" fill="#0284c7"><title>GDI blitDIBScaled (32bpp 2x Scale) N=10000000 (M): 9.59 ms</title></circle>
+  <polygon points="348.4,476.9 351.6,480.1 348.4,483.3 345.2,480.1" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>GDI blitDIBScaled (32bpp 2x Scale) N=100000000 (P): 81.08 ms</title></polygon>
+  <polygon points="380.9,462.5 384.1,465.7 380.9,468.9 377.7,465.7" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>GDI blitDIBScaled (32bpp 2x Scale) N=1000000000 (P): 690.98 ms</title></polygon>
+  <polygon points="413.5,448.2 416.7,451.4 413.5,454.6 410.3,451.4" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>GDI blitDIBScaled (32bpp 2x Scale) N=10000000000 (P): 5.89 s</title></polygon>
+  <polygon points="446.0,433.8 449.2,437.0 446.0,440.2 442.8,437.0" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>GDI blitDIBScaled (32bpp 2x Scale) N=100000000000 (P): 50.18 s</title></polygon>
+  <text x="44" y="634" font-size="10" class="muted">unit: output_pixels | opt b=0.93 (base b=1.06)</text>
+  <rect x="486" y="381" width="430" height="265" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="498" y="402" font-size="12.5" font-weight="700">D3D7 Software Triangle Rasterizer (Gouraud + Z)</text>
+  <rect x="810.4" y="389" width="96" height="19" rx="9" fill="#0d9488"/>
+  <text x="858.2" y="402" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">3.62x @ 10^7</text>
+  <rect x="542" y="417" width="358" height="185" fill="#ffffff" stroke="#e2e8f0"/>
+  <line x1="542.0" y1="417" x2="542.0" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="542.0" y="616" font-size="9.5" text-anchor="middle" class="sub">1</text>
+  <line x1="639.6" y1="417" x2="639.6" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="639.6" y="616" font-size="9.5" text-anchor="middle" class="sub">1K</text>
+  <line x1="737.3" y1="417" x2="737.3" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="737.3" y="616" font-size="9.5" text-anchor="middle" class="sub">1M</text>
+  <line x1="834.9" y1="417" x2="834.9" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="834.9" y="616" font-size="9.5" text-anchor="middle" class="sub">1B</text>
+  <line x1="900.0" y1="417" x2="900.0" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="616" font-size="9.5" text-anchor="middle" class="sub">100B</text>
+  <line x1="542" y1="602.0" x2="900" y2="602.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="605.0" font-size="9" text-anchor="end" class="sub">10^1ns</text>
+  <line x1="542" y1="555.8" x2="900" y2="555.8" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="558.8" font-size="9" text-anchor="end" class="sub">10^4ns</text>
+  <line x1="542" y1="509.5" x2="900" y2="509.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="512.5" font-size="9" text-anchor="end" class="sub">10^7ns</text>
+  <line x1="542" y1="463.3" x2="900" y2="463.3" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="466.3" font-size="9" text-anchor="end" class="sub">10^10ns</text>
+  <line x1="542" y1="417.0" x2="900" y2="417.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="420.0" font-size="9" text-anchor="end" class="sub">10^13ns</text>
+  <path d="M542.0,586.6 L574.5,578.8 L607.1,566.6 L639.6,552.1 L672.2,536.5 L704.7,522.1 L737.3,499.6 L769.8,488.1" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+  <path d="M769.8,488.1 L802.4,470.5 L834.9,455.1 L867.5,439.6 L900.0,424.2" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="542.0" cy="586.6" r="3" fill="#dc2626"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=1 (M): 100 ns</title></circle>
+  <circle cx="574.5" cy="578.8" r="3" fill="#dc2626"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=10 (M): 320 ns</title></circle>
+  <circle cx="607.1" cy="566.6" r="3" fill="#dc2626"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=100 (M): 1.99 us</title></circle>
+  <circle cx="639.6" cy="552.1" r="3" fill="#dc2626"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=1000 (M): 17.34 us</title></circle>
+  <circle cx="672.2" cy="536.5" r="3" fill="#dc2626"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=10000 (M): 176.00 us</title></circle>
+  <circle cx="704.7" cy="522.1" r="3" fill="#dc2626"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=100000 (M): 1.51 ms</title></circle>
+  <circle cx="737.3" cy="499.6" r="3" fill="#dc2626"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=1000000 (M): 43.55 ms</title></circle>
+  <circle cx="769.8" cy="488.1" r="3" fill="#dc2626"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=10000000 (M): 244.41 ms</title></circle>
+  <polygon points="802.4,467.3 805.6,470.5 802.4,473.7 799.2,470.5" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=100000000 (P): 3.40 s</title></polygon>
+  <polygon points="834.9,451.9 838.1,455.1 834.9,458.3 831.7,455.1" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=1000000000 (P): 34.00 s</title></polygon>
+  <polygon points="867.5,436.4 870.7,439.6 867.5,442.8 864.3,439.6" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=10000000000 (P): 5.7 min</title></polygon>
+  <polygon points="900.0,421.0 903.2,424.2 900.0,427.4 896.8,424.2" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=100000000000 (P): 56.7 min</title></polygon>
+  <path d="M542.0,590.0 L574.5,583.4 L607.1,571.4 L639.6,557.4 L672.2,542.1 L704.7,526.7 L737.3,512.3 L769.8,496.7" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+  <path d="M769.8,496.7 L802.4,481.4 L834.9,466.0 L867.5,450.5 L900.0,435.1" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="542.0" cy="590.0" r="3" fill="#0284c7"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=1 (M): 60 ns</title></circle>
+  <circle cx="574.5" cy="583.4" r="3" fill="#0284c7"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=10 (M): 160 ns</title></circle>
+  <circle cx="607.1" cy="571.4" r="3" fill="#0284c7"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=100 (M): 970 ns</title></circle>
+  <circle cx="639.6" cy="557.4" r="3" fill="#0284c7"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=1000 (M): 7.82 us</title></circle>
+  <circle cx="672.2" cy="542.1" r="3" fill="#0284c7"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=10000 (M): 76.90 us</title></circle>
+  <circle cx="704.7" cy="526.7" r="3" fill="#0284c7"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=100000 (M): 763.00 us</title></circle>
+  <circle cx="737.3" cy="512.3" r="3" fill="#0284c7"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=1000000 (M): 6.58 ms</title></circle>
+  <circle cx="769.8" cy="496.7" r="3" fill="#0284c7"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=10000000 (M): 67.60 ms</title></circle>
+  <polygon points="802.4,478.2 805.6,481.4 802.4,484.6 799.2,481.4" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=100000000 (P): 667.00 ms</title></polygon>
+  <polygon points="834.9,462.8 838.1,466.0 834.9,469.2 831.7,466.0" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=1000000000 (P): 6.67 s</title></polygon>
+  <polygon points="867.5,447.3 870.7,450.5 867.5,453.7 864.3,450.5" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=10000000000 (P): 1.1 min</title></polygon>
+  <polygon points="900.0,431.9 903.2,435.1 900.0,438.3 896.8,435.1" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>D3D7 Software Triangle Rasterizer (Gouraud + Z) N=100000000000 (P): 11.1 min</title></polygon>
+  <text x="498" y="634" font-size="10" class="muted">unit: rasterized_pixels | opt b=0.97 (base b=1.10)</text>
+  <rect x="940" y="381" width="430" height="265" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="952" y="402" font-size="12.5" font-weight="700">Display Surface unpack32Block (BGRA-&gt;Opaque)</text>
+  <rect x="1264.4" y="389" width="96" height="19" rx="9" fill="#0d9488"/>
+  <text x="1312.2" y="402" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">6.79x @ 10^7</text>
+  <rect x="996" y="417" width="358" height="185" fill="#ffffff" stroke="#e2e8f0"/>
+  <line x1="996.0" y1="417" x2="996.0" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="996.0" y="616" font-size="9.5" text-anchor="middle" class="sub">1</text>
+  <line x1="1093.6" y1="417" x2="1093.6" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1093.6" y="616" font-size="9.5" text-anchor="middle" class="sub">1K</text>
+  <line x1="1191.3" y1="417" x2="1191.3" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1191.3" y="616" font-size="9.5" text-anchor="middle" class="sub">1M</text>
+  <line x1="1288.9" y1="417" x2="1288.9" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1288.9" y="616" font-size="9.5" text-anchor="middle" class="sub">1B</text>
+  <line x1="1354.0" y1="417" x2="1354.0" y2="602" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1354.0" y="616" font-size="9.5" text-anchor="middle" class="sub">100B</text>
+  <line x1="996" y1="602.0" x2="1354" y2="602.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="605.0" font-size="9" text-anchor="end" class="sub">10^0ns</text>
+  <line x1="996" y1="555.8" x2="1354" y2="555.8" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="558.8" font-size="9" text-anchor="end" class="sub">1us</text>
+  <line x1="996" y1="509.5" x2="1354" y2="509.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="512.5" font-size="9" text-anchor="end" class="sub">1ms</text>
+  <line x1="996" y1="463.3" x2="1354" y2="463.3" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="466.3" font-size="9" text-anchor="end" class="sub">1s</text>
+  <line x1="996" y1="417.0" x2="1354" y2="417.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="420.0" font-size="9" text-anchor="end" class="sub">10^3s</text>
+  <path d="M996.0,592.7 L1028.5,586.6 L1061.1,574.6 L1093.6,558.5 L1126.2,543.3 L1158.7,527.0 L1191.3,511.3 L1223.8,486.6" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+  <path d="M1223.8,486.6 L1256.4,474.3 L1288.9,458.9 L1321.5,443.5 L1354.0,428.1" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="996.0" cy="592.7" r="3" fill="#dc2626"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=1 (M): 4 ns</title></circle>
+  <circle cx="1028.5" cy="586.6" r="3" fill="#dc2626"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=10 (M): 10 ns</title></circle>
+  <circle cx="1061.1" cy="574.6" r="3" fill="#dc2626"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=100 (M): 60 ns</title></circle>
+  <circle cx="1093.6" cy="558.5" r="3" fill="#dc2626"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=1000 (M): 660 ns</title></circle>
+  <circle cx="1126.2" cy="543.3" r="3" fill="#dc2626"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=10000 (M): 6.40 us</title></circle>
+  <circle cx="1158.7" cy="527.0" r="3" fill="#dc2626"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=100000 (M): 73.00 us</title></circle>
+  <circle cx="1191.3" cy="511.3" r="3" fill="#dc2626"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=1000000 (M): 760.00 us</title></circle>
+  <circle cx="1223.8" cy="486.6" r="3" fill="#dc2626"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=10000000 (M): 30.78 ms</title></circle>
+  <polygon points="1256.4,471.1 1259.6,474.3 1256.4,477.5 1253.2,474.3" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=100000000 (P): 191.88 ms</title></polygon>
+  <polygon points="1288.9,455.7 1292.1,458.9 1288.9,462.1 1285.7,458.9" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=1000000000 (P): 1.92 s</title></polygon>
+  <polygon points="1321.5,440.3 1324.7,443.5 1321.5,446.7 1318.3,443.5" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=10000000000 (P): 19.19 s</title></polygon>
+  <polygon points="1354.0,424.9 1357.2,428.1 1354.0,431.3 1350.8,428.1" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=100000000000 (P): 3.2 min</title></polygon>
+  <path d="M996.0,597.4 L1028.5,590.0 L1061.1,575.5 L1093.6,561.3 L1126.2,546.0 L1158.7,530.6 L1191.3,515.2 L1223.8,499.4" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+  <path d="M1223.8,499.4 L1256.4,484.1 L1288.9,468.7 L1321.5,453.3 L1354.0,437.9" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="996.0" cy="597.4" r="3" fill="#0284c7"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=1 (M): 2 ns</title></circle>
+  <circle cx="1028.5" cy="590.0" r="3" fill="#0284c7"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=10 (M): 6 ns</title></circle>
+  <circle cx="1061.1" cy="575.5" r="3" fill="#0284c7"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=100 (M): 52 ns</title></circle>
+  <circle cx="1093.6" cy="561.3" r="3" fill="#0284c7"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=1000 (M): 438 ns</title></circle>
+  <circle cx="1126.2" cy="546.0" r="3" fill="#0284c7"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=10000 (M): 4.30 us</title></circle>
+  <circle cx="1158.7" cy="530.6" r="3" fill="#0284c7"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=100000 (M): 42.75 us</title></circle>
+  <circle cx="1191.3" cy="515.2" r="3" fill="#0284c7"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=1000000 (M): 429.00 us</title></circle>
+  <circle cx="1223.8" cy="499.4" r="3" fill="#0284c7"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=10000000 (M): 4.53 ms</title></circle>
+  <polygon points="1256.4,480.9 1259.6,484.1 1256.4,487.3 1253.2,484.1" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=100000000 (P): 44.12 ms</title></polygon>
+  <polygon points="1288.9,465.5 1292.1,468.7 1288.9,471.9 1285.7,468.7" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=1000000000 (P): 441.15 ms</title></polygon>
+  <polygon points="1321.5,450.1 1324.7,453.3 1321.5,456.5 1318.3,453.3" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=10000000000 (P): 4.41 s</title></polygon>
+  <polygon points="1354.0,434.7 1357.2,437.9 1354.0,441.1 1350.8,437.9" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>Display Surface unpack32Block (BGRA-&gt;Opaque) N=100000000000 (P): 44.12 s</title></polygon>
+  <text x="952" y="634" font-size="10" class="muted">unit: pixels | opt b=1.01 (base b=1.31)</text>
+  <rect x="32" y="670" width="430" height="265" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="44" y="691" font-size="12.5" font-weight="700">CP1252 Case Folding (toLowerAnsiByte)</text>
+  <rect x="356.4" y="678" width="96" height="19" rx="9" fill="#0d9488"/>
+  <text x="404.2" y="691" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">17.1x @ 10^7</text>
+  <rect x="88" y="706" width="358" height="185" fill="#ffffff" stroke="#e2e8f0"/>
+  <line x1="88.0" y1="706" x2="88.0" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="88.0" y="905" font-size="9.5" text-anchor="middle" class="sub">1</text>
+  <line x1="185.6" y1="706" x2="185.6" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="185.6" y="905" font-size="9.5" text-anchor="middle" class="sub">1K</text>
+  <line x1="283.3" y1="706" x2="283.3" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="283.3" y="905" font-size="9.5" text-anchor="middle" class="sub">1M</text>
+  <line x1="380.9" y1="706" x2="380.9" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="380.9" y="905" font-size="9.5" text-anchor="middle" class="sub">1B</text>
+  <line x1="446.0" y1="706" x2="446.0" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="446.0" y="905" font-size="9.5" text-anchor="middle" class="sub">100B</text>
+  <line x1="88" y1="891.0" x2="446" y2="891.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="894.0" font-size="9" text-anchor="end" class="sub">10^0ns</text>
+  <line x1="88" y1="844.8" x2="446" y2="844.8" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="847.8" font-size="9" text-anchor="end" class="sub">1us</text>
+  <line x1="88" y1="798.5" x2="446" y2="798.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="801.5" font-size="9" text-anchor="end" class="sub">1ms</text>
+  <line x1="88" y1="752.3" x2="446" y2="752.3" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="755.3" font-size="9" text-anchor="end" class="sub">1s</text>
+  <line x1="88" y1="706.0" x2="446" y2="706.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="709.0" font-size="9" text-anchor="end" class="sub">10^3s</text>
+  <path d="M88.0,881.7 L120.5,868.2 L153.1,851.7 L185.6,833.0 L218.2,818.9 L250.7,804.0 L283.3,787.6 L315.8,768.4" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+  <path d="M315.8,768.4 L348.4,754.6 L380.9,739.2 L413.5,723.8 L446.0,708.4" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="88.0" cy="881.7" r="3" fill="#dc2626"><title>CP1252 Case Folding (toLowerAnsiByte) N=1 (M): 4 ns</title></circle>
+  <circle cx="120.5" cy="868.2" r="3" fill="#dc2626"><title>CP1252 Case Folding (toLowerAnsiByte) N=10 (M): 30 ns</title></circle>
+  <circle cx="153.1" cy="851.7" r="3" fill="#dc2626"><title>CP1252 Case Folding (toLowerAnsiByte) N=100 (M): 354 ns</title></circle>
+  <circle cx="185.6" cy="833.0" r="3" fill="#dc2626"><title>CP1252 Case Folding (toLowerAnsiByte) N=1000 (M): 5.82 us</title></circle>
+  <circle cx="218.2" cy="818.9" r="3" fill="#dc2626"><title>CP1252 Case Folding (toLowerAnsiByte) N=10000 (M): 47.55 us</title></circle>
+  <circle cx="250.7" cy="804.0" r="3" fill="#dc2626"><title>CP1252 Case Folding (toLowerAnsiByte) N=100000 (M): 441.55 us</title></circle>
+  <circle cx="283.3" cy="787.6" r="3" fill="#dc2626"><title>CP1252 Case Folding (toLowerAnsiByte) N=1000000 (M): 5.10 ms</title></circle>
+  <circle cx="315.8" cy="768.4" r="3" fill="#dc2626"><title>CP1252 Case Folding (toLowerAnsiByte) N=10000000 (M): 89.44 ms</title></circle>
+  <polygon points="348.4,751.4 351.6,754.6 348.4,757.8 345.2,754.6" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>CP1252 Case Folding (toLowerAnsiByte) N=100000000 (P): 702.32 ms</title></polygon>
+  <polygon points="380.9,736.0 384.1,739.2 380.9,742.4 377.7,739.2" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>CP1252 Case Folding (toLowerAnsiByte) N=1000000000 (P): 7.02 s</title></polygon>
+  <polygon points="413.5,720.6 416.7,723.8 413.5,727.0 410.3,723.8" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>CP1252 Case Folding (toLowerAnsiByte) N=10000000000 (P): 1.2 min</title></polygon>
+  <polygon points="446.0,705.2 449.2,708.4 446.0,711.6 442.8,708.4" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>CP1252 Case Folding (toLowerAnsiByte) N=100000000000 (P): 11.7 min</title></polygon>
+  <path d="M88.0,891.0 L120.5,879.0 L153.1,864.5 L185.6,849.2 L218.2,833.8 L250.7,818.5 L283.3,802.9 L315.8,787.4" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+  <path d="M315.8,787.4 L348.4,772.0 L380.9,756.6 L413.5,741.2 L446.0,725.8" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="88.0" cy="891.0" r="3" fill="#0284c7"><title>CP1252 Case Folding (toLowerAnsiByte) N=1 (M): 1 ns</title></circle>
+  <circle cx="120.5" cy="879.0" r="3" fill="#0284c7"><title>CP1252 Case Folding (toLowerAnsiByte) N=10 (M): 6 ns</title></circle>
+  <circle cx="153.1" cy="864.5" r="3" fill="#0284c7"><title>CP1252 Case Folding (toLowerAnsiByte) N=100 (M): 52 ns</title></circle>
+  <circle cx="185.6" cy="849.2" r="3" fill="#0284c7"><title>CP1252 Case Folding (toLowerAnsiByte) N=1000 (M): 518 ns</title></circle>
+  <circle cx="218.2" cy="833.8" r="3" fill="#0284c7"><title>CP1252 Case Folding (toLowerAnsiByte) N=10000 (M): 5.15 us</title></circle>
+  <circle cx="250.7" cy="818.5" r="3" fill="#0284c7"><title>CP1252 Case Folding (toLowerAnsiByte) N=100000 (M): 50.10 us</title></circle>
+  <circle cx="283.3" cy="802.9" r="3" fill="#0284c7"><title>CP1252 Case Folding (toLowerAnsiByte) N=1000000 (M): 520.00 us</title></circle>
+  <circle cx="315.8" cy="787.4" r="3" fill="#0284c7"><title>CP1252 Case Folding (toLowerAnsiByte) N=10000000 (M): 5.24 ms</title></circle>
+  <polygon points="348.4,768.8 351.6,772.0 348.4,775.2 345.2,772.0" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>CP1252 Case Folding (toLowerAnsiByte) N=100000000 (P): 52.18 ms</title></polygon>
+  <polygon points="380.9,753.4 384.1,756.6 380.9,759.8 377.7,756.6" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>CP1252 Case Folding (toLowerAnsiByte) N=1000000000 (P): 521.80 ms</title></polygon>
+  <polygon points="413.5,738.0 416.7,741.2 413.5,744.4 410.3,741.2" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>CP1252 Case Folding (toLowerAnsiByte) N=10000000000 (P): 5.22 s</title></polygon>
+  <polygon points="446.0,722.6 449.2,725.8 446.0,729.0 442.8,725.8" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>CP1252 Case Folding (toLowerAnsiByte) N=100000000000 (P): 52.18 s</title></polygon>
+  <text x="44" y="923" font-size="10" class="muted">unit: bytes | opt b=1.01 (base b=1.15)</text>
+  <rect x="486" y="670" width="430" height="265" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="498" y="691" font-size="12.5" font-weight="700">UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase)</text>
+  <rect x="817.2" y="678" width="89" height="19" rx="9" fill="#0d9488"/>
+  <text x="861.6" y="691" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">102.9x @ 1M</text>
+  <rect x="542" y="706" width="358" height="185" fill="#ffffff" stroke="#e2e8f0"/>
+  <line x1="542.0" y1="706" x2="542.0" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="542.0" y="905" font-size="9.5" text-anchor="middle" class="sub">1</text>
+  <line x1="639.6" y1="706" x2="639.6" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="639.6" y="905" font-size="9.5" text-anchor="middle" class="sub">1K</text>
+  <line x1="737.3" y1="706" x2="737.3" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="737.3" y="905" font-size="9.5" text-anchor="middle" class="sub">1M</text>
+  <line x1="834.9" y1="706" x2="834.9" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="834.9" y="905" font-size="9.5" text-anchor="middle" class="sub">1B</text>
+  <line x1="900.0" y1="706" x2="900.0" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="905" font-size="9.5" text-anchor="middle" class="sub">100B</text>
+  <line x1="542" y1="891.0" x2="900" y2="891.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="894.0" font-size="9" text-anchor="end" class="sub">10^0ns</text>
+  <line x1="542" y1="851.4" x2="900" y2="851.4" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="854.4" font-size="9" text-anchor="end" class="sub">1us</text>
+  <line x1="542" y1="811.7" x2="900" y2="811.7" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="814.7" font-size="9" text-anchor="end" class="sub">1ms</text>
+  <line x1="542" y1="772.1" x2="900" y2="772.1" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="775.1" font-size="9" text-anchor="end" class="sub">1s</text>
+  <line x1="542" y1="732.4" x2="900" y2="732.4" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="735.4" font-size="9" text-anchor="end" class="sub">10^3s</text>
+  <path d="M542.0,866.3 L574.5,851.5 L607.1,836.3 L639.6,824.4 L672.2,809.6 L704.7,797.9 L737.3,782.1" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+  <path d="M737.3,782.1 L769.8,770.0 L802.4,756.8 L834.9,743.6 L867.5,730.4 L900.0,717.2" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="542.0" cy="866.3" r="3" fill="#dc2626"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=1 (M): 74 ns</title></circle>
+  <circle cx="574.5" cy="851.5" r="3" fill="#dc2626"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=10 (M): 980 ns</title></circle>
+  <circle cx="607.1" cy="836.3" r="3" fill="#dc2626"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=100 (M): 13.72 us</title></circle>
+  <circle cx="639.6" cy="824.4" r="3" fill="#dc2626"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=1000 (M): 109.40 us</title></circle>
+  <circle cx="672.2" cy="809.6" r="3" fill="#dc2626"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=10000 (M): 1.45 ms</title></circle>
+  <circle cx="704.7" cy="797.9" r="3" fill="#dc2626"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=100000 (M): 11.17 ms</title></circle>
+  <circle cx="737.3" cy="782.1" r="3" fill="#dc2626"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=1000000 (M): 173.97 ms</title></circle>
+  <polygon points="769.8,766.8 773.0,770.0 769.8,773.2 766.6,770.0" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=10000000 (P): 1.43 s</title></polygon>
+  <polygon points="802.4,753.6 805.6,756.8 802.4,760.0 799.2,756.8" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=100000000 (P): 14.28 s</title></polygon>
+  <polygon points="834.9,740.4 838.1,743.6 834.9,746.8 831.7,743.6" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=1000000000 (P): 2.4 min</title></polygon>
+  <polygon points="867.5,727.2 870.7,730.4 867.5,733.6 864.3,730.4" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=10000000000 (P): 23.8 min</title></polygon>
+  <polygon points="900.0,714.0 903.2,717.2 900.0,720.4 896.8,717.2" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=100000000000 (P): 4.0 hr</title></polygon>
+  <path d="M542.0,887.0 L574.5,874.4 L607.1,861.1 L639.6,848.3 L672.2,835.2 L704.7,822.0 L737.3,808.7" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+  <path d="M737.3,808.7 L769.8,795.5 L802.4,782.3 L834.9,769.1 L867.5,755.9 L900.0,742.6" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="542.0" cy="887.0" r="3" fill="#0284c7"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=1 (M): 2 ns</title></circle>
+  <circle cx="574.5" cy="874.4" r="3" fill="#0284c7"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=10 (M): 18 ns</title></circle>
+  <circle cx="607.1" cy="861.1" r="3" fill="#0284c7"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=100 (M): 184 ns</title></circle>
+  <circle cx="639.6" cy="848.3" r="3" fill="#0284c7"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=1000 (M): 1.70 us</title></circle>
+  <circle cx="672.2" cy="835.2" r="3" fill="#0284c7"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=10000 (M): 16.75 us</title></circle>
+  <circle cx="704.7" cy="822.0" r="3" fill="#0284c7"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=100000 (M): 168.00 us</title></circle>
+  <circle cx="737.3" cy="808.7" r="3" fill="#0284c7"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=1000000 (M): 1.69 ms</title></circle>
+  <polygon points="769.8,792.3 773.0,795.5 769.8,798.7 766.6,795.5" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=10000000 (P): 16.85 ms</title></polygon>
+  <polygon points="802.4,779.1 805.6,782.3 802.4,785.5 799.2,782.3" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=100000000 (P): 168.50 ms</title></polygon>
+  <polygon points="834.9,765.9 838.1,769.1 834.9,772.3 831.7,769.1" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=1000000000 (P): 1.69 s</title></polygon>
+  <polygon points="867.5,752.7 870.7,755.9 867.5,759.1 864.3,755.9" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=10000000000 (P): 16.85 s</title></polygon>
+  <polygon points="900.0,739.4 903.2,742.6 900.0,745.8 896.8,742.6" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>UTF-16 Case-Insensitive Compare (eqlWideIgnoreCase) N=100000000000 (P): 2.8 min</title></polygon>
+  <text x="498" y="923" font-size="10" class="muted">unit: utf16_units | opt b=1.00 (base b=1.04)</text>
+  <rect x="940" y="670" width="430" height="265" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="952" y="691" font-size="12.5" font-weight="700">JSON String Escaping (jsonEscapeAppend)</text>
+  <rect x="1264.4" y="678" width="96" height="19" rx="9" fill="#0d9488"/>
+  <text x="1312.2" y="691" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">5.39x @ 10^7</text>
+  <rect x="996" y="706" width="358" height="185" fill="#ffffff" stroke="#e2e8f0"/>
+  <rect x="1305.2" y="706" width="48.8" height="185" fill="#f1f5f9"/>
+  <text x="1329.6" y="720" font-size="9.5" text-anchor="middle" class="sub">N/A</text>
+  <line x1="996.0" y1="706" x2="996.0" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="996.0" y="905" font-size="9.5" text-anchor="middle" class="sub">1</text>
+  <line x1="1093.6" y1="706" x2="1093.6" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1093.6" y="905" font-size="9.5" text-anchor="middle" class="sub">1K</text>
+  <line x1="1191.3" y1="706" x2="1191.3" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1191.3" y="905" font-size="9.5" text-anchor="middle" class="sub">1M</text>
+  <line x1="1288.9" y1="706" x2="1288.9" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1288.9" y="905" font-size="9.5" text-anchor="middle" class="sub">1B</text>
+  <line x1="1354.0" y1="706" x2="1354.0" y2="891" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1354.0" y="905" font-size="9.5" text-anchor="middle" class="sub">100B</text>
+  <line x1="996" y1="891.0" x2="1354" y2="891.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="894.0" font-size="9" text-anchor="end" class="sub">10^1ns</text>
+  <line x1="996" y1="849.9" x2="1354" y2="849.9" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="852.9" font-size="9" text-anchor="end" class="sub">1us</text>
+  <line x1="996" y1="808.8" x2="1354" y2="808.8" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="811.8" font-size="9" text-anchor="end" class="sub">10^5ns</text>
+  <line x1="996" y1="767.7" x2="1354" y2="767.7" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="770.7" font-size="9" text-anchor="end" class="sub">10^7ns</text>
+  <line x1="996" y1="726.6" x2="1354" y2="726.6" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="729.6" font-size="9" text-anchor="end" class="sub">1s</text>
+  <path d="M996.0,884.8 L1028.5,875.8 L1061.1,858.4 L1093.6,835.7 L1126.2,805.2 L1158.7,792.2 L1191.3,769.5 L1223.8,747.0" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+  <path d="M1223.8,747.0 L1256.4,727.3 L1288.9,706.8" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="996.0" cy="884.8" r="3" fill="#dc2626"><title>JSON String Escaping (jsonEscapeAppend) N=1 (M): 20 ns</title></circle>
+  <circle cx="1028.5" cy="875.8" r="3" fill="#dc2626"><title>JSON String Escaping (jsonEscapeAppend) N=10 (M): 55 ns</title></circle>
+  <circle cx="1061.1" cy="858.4" r="3" fill="#dc2626"><title>JSON String Escaping (jsonEscapeAppend) N=100 (M): 385 ns</title></circle>
+  <circle cx="1093.6" cy="835.7" r="3" fill="#dc2626"><title>JSON String Escaping (jsonEscapeAppend) N=1000 (M): 4.92 us</title></circle>
+  <circle cx="1126.2" cy="805.2" r="3" fill="#dc2626"><title>JSON String Escaping (jsonEscapeAppend) N=10000 (M): 150.00 us</title></circle>
+  <circle cx="1158.7" cy="792.2" r="3" fill="#dc2626"><title>JSON String Escaping (jsonEscapeAppend) N=100000 (M): 644.00 us</title></circle>
+  <circle cx="1191.3" cy="769.5" r="3" fill="#dc2626"><title>JSON String Escaping (jsonEscapeAppend) N=1000000 (M): 8.12 ms</title></circle>
+  <circle cx="1223.8" cy="747.0" r="3" fill="#dc2626"><title>JSON String Escaping (jsonEscapeAppend) N=10000000 (M): 101.81 ms</title></circle>
+  <polygon points="1256.4,724.1 1259.6,727.3 1256.4,730.5 1253.2,727.3" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>JSON String Escaping (jsonEscapeAppend) N=100000000 (P): 915.05 ms</title></polygon>
+  <polygon points="1288.9,703.6 1292.1,706.8 1288.9,710.0 1285.7,706.8" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>JSON String Escaping (jsonEscapeAppend) N=1000000000 (P): 9.15 s</title></polygon>
+  <path d="M996.0,884.8 L1028.5,882.8 L1061.1,866.2 L1093.6,846.2 L1126.2,825.9 L1158.7,804.3 L1191.3,782.8 L1223.8,762.0" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+  <path d="M1223.8,762.0 L1256.4,741.6 L1288.9,721.0" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="996.0" cy="884.8" r="3" fill="#0284c7"><title>JSON String Escaping (jsonEscapeAppend) N=1 (M): 20 ns</title></circle>
+  <circle cx="1028.5" cy="882.8" r="3" fill="#0284c7"><title>JSON String Escaping (jsonEscapeAppend) N=10 (M): 25 ns</title></circle>
+  <circle cx="1061.1" cy="866.2" r="3" fill="#0284c7"><title>JSON String Escaping (jsonEscapeAppend) N=100 (M): 160 ns</title></circle>
+  <circle cx="1093.6" cy="846.2" r="3" fill="#0284c7"><title>JSON String Escaping (jsonEscapeAppend) N=1000 (M): 1.51 us</title></circle>
+  <circle cx="1126.2" cy="825.9" r="3" fill="#0284c7"><title>JSON String Escaping (jsonEscapeAppend) N=10000 (M): 14.75 us</title></circle>
+  <circle cx="1158.7" cy="804.3" r="3" fill="#0284c7"><title>JSON String Escaping (jsonEscapeAppend) N=100000 (M): 165.00 us</title></circle>
+  <circle cx="1191.3" cy="782.8" r="3" fill="#0284c7"><title>JSON String Escaping (jsonEscapeAppend) N=1000000 (M): 1.83 ms</title></circle>
+  <circle cx="1223.8" cy="762.0" r="3" fill="#0284c7"><title>JSON String Escaping (jsonEscapeAppend) N=10000000 (M): 18.89 ms</title></circle>
+  <polygon points="1256.4,738.4 1259.6,741.6 1256.4,744.8 1253.2,741.6" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>JSON String Escaping (jsonEscapeAppend) N=100000000 (P): 186.20 ms</title></polygon>
+  <polygon points="1288.9,717.8 1292.1,721.0 1288.9,724.2 1285.7,721.0" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>JSON String Escaping (jsonEscapeAppend) N=1000000000 (P): 1.86 s</title></polygon>
+  <text x="952" y="923" font-size="10" class="muted">unit: bytes | opt b=1.03 (base b=1.10)</text>
+  <rect x="32" y="959" width="430" height="265" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="44" y="980" font-size="12.5" font-weight="700">PE DLGTEMPLATE Parser (parseDialogData)</text>
+  <rect x="356.4" y="967" width="96" height="19" rx="9" fill="#0d9488"/>
+  <text x="404.2" y="980" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">4.73x @ 10^4</text>
+  <rect x="88" y="995" width="358" height="185" fill="#ffffff" stroke="#e2e8f0"/>
+  <rect x="234.5" y="995" width="211.5" height="185" fill="#f1f5f9"/>
+  <text x="340.2" y="1009" font-size="9.5" text-anchor="middle" class="sub">N/A</text>
+  <line x1="88.0" y1="995" x2="88.0" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="88.0" y="1194" font-size="9.5" text-anchor="middle" class="sub">1</text>
+  <line x1="185.6" y1="995" x2="185.6" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="185.6" y="1194" font-size="9.5" text-anchor="middle" class="sub">1K</text>
+  <line x1="283.3" y1="995" x2="283.3" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="283.3" y="1194" font-size="9.5" text-anchor="middle" class="sub">1M</text>
+  <line x1="380.9" y1="995" x2="380.9" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="380.9" y="1194" font-size="9.5" text-anchor="middle" class="sub">1B</text>
+  <line x1="446.0" y1="995" x2="446.0" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="446.0" y="1194" font-size="9.5" text-anchor="middle" class="sub">100B</text>
+  <line x1="88" y1="1180.0" x2="446" y2="1180.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="1183.0" font-size="9" text-anchor="end" class="sub">10^2ns</text>
+  <line x1="88" y1="1143.0" x2="446" y2="1143.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="1146.0" font-size="9" text-anchor="end" class="sub">1us</text>
+  <line x1="88" y1="1106.0" x2="446" y2="1106.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="1109.0" font-size="9" text-anchor="end" class="sub">10^4ns</text>
+  <line x1="88" y1="1069.0" x2="446" y2="1069.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="1072.0" font-size="9" text-anchor="end" class="sub">10^5ns</text>
+  <line x1="88" y1="1032.0" x2="446" y2="1032.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="1035.0" font-size="9" text-anchor="end" class="sub">1ms</text>
+  <line x1="88" y1="995.0" x2="446" y2="995.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="998.0" font-size="9" text-anchor="end" class="sub">10^7ns</text>
+  <path d="M88.0,1150.9 L120.5,1121.2 L153.1,1080.9 L185.6,1043.6 L218.2,997.3" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+  <circle cx="88.0" cy="1150.9" r="3" fill="#dc2626"><title>PE DLGTEMPLATE Parser (parseDialogData) N=1 (M): 610 ns</title></circle>
+  <circle cx="120.5" cy="1121.2" r="3" fill="#dc2626"><title>PE DLGTEMPLATE Parser (parseDialogData) N=10 (M): 3.88 us</title></circle>
+  <circle cx="153.1" cy="1080.9" r="3" fill="#dc2626"><title>PE DLGTEMPLATE Parser (parseDialogData) N=100 (M): 47.75 us</title></circle>
+  <circle cx="185.6" cy="1043.6" r="3" fill="#dc2626"><title>PE DLGTEMPLATE Parser (parseDialogData) N=1000 (M): 486.00 us</title></circle>
+  <circle cx="218.2" cy="997.3" r="3" fill="#dc2626"><title>PE DLGTEMPLATE Parser (parseDialogData) N=10000 (M): 8.67 ms</title></circle>
+  <path d="M88.0,1157.7 L120.5,1129.9 L153.1,1095.6 L185.6,1056.3 L218.2,1022.3" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+  <circle cx="88.0" cy="1157.7" r="3" fill="#0284c7"><title>PE DLGTEMPLATE Parser (parseDialogData) N=1 (M): 400 ns</title></circle>
+  <circle cx="120.5" cy="1129.9" r="3" fill="#0284c7"><title>PE DLGTEMPLATE Parser (parseDialogData) N=10 (M): 2.26 us</title></circle>
+  <circle cx="153.1" cy="1095.6" r="3" fill="#0284c7"><title>PE DLGTEMPLATE Parser (parseDialogData) N=100 (M): 19.10 us</title></circle>
+  <circle cx="185.6" cy="1056.3" r="3" fill="#0284c7"><title>PE DLGTEMPLATE Parser (parseDialogData) N=1000 (M): 220.00 us</title></circle>
+  <circle cx="218.2" cy="1022.3" r="3" fill="#0284c7"><title>PE DLGTEMPLATE Parser (parseDialogData) N=10000 (M): 1.83 ms</title></circle>
+  <text x="44" y="1212" font-size="10" class="muted">unit: controls | opt b=0.99 (base b=1.13)</text>
+  <rect x="486" y="959" width="430" height="265" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="498" y="980" font-size="12.5" font-weight="700">PE Menu Resource Parser (parseMenuResource)</text>
+  <rect x="810.4" y="967" width="96" height="19" rx="9" fill="#0d9488"/>
+  <text x="858.2" y="980" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">6.24x @ 10^5</text>
+  <rect x="542" y="995" width="358" height="185" fill="#ffffff" stroke="#e2e8f0"/>
+  <rect x="818.6" y="995" width="81.4" height="185" fill="#f1f5f9"/>
+  <text x="859.3" y="1009" font-size="9.5" text-anchor="middle" class="sub">N/A</text>
+  <line x1="542.0" y1="995" x2="542.0" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="542.0" y="1194" font-size="9.5" text-anchor="middle" class="sub">1</text>
+  <line x1="639.6" y1="995" x2="639.6" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="639.6" y="1194" font-size="9.5" text-anchor="middle" class="sub">1K</text>
+  <line x1="737.3" y1="995" x2="737.3" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="737.3" y="1194" font-size="9.5" text-anchor="middle" class="sub">1M</text>
+  <line x1="834.9" y1="995" x2="834.9" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="834.9" y="1194" font-size="9.5" text-anchor="middle" class="sub">1B</text>
+  <line x1="900.0" y1="995" x2="900.0" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="900.0" y="1194" font-size="9.5" text-anchor="middle" class="sub">100B</text>
+  <line x1="542" y1="1180.0" x2="900" y2="1180.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="1183.0" font-size="9" text-anchor="end" class="sub">10^2ns</text>
+  <line x1="542" y1="1138.9" x2="900" y2="1138.9" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="1141.9" font-size="9" text-anchor="end" class="sub">10^4ns</text>
+  <line x1="542" y1="1097.8" x2="900" y2="1097.8" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="1100.8" font-size="9" text-anchor="end" class="sub">1ms</text>
+  <line x1="542" y1="1056.7" x2="900" y2="1056.7" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="1059.7" font-size="9" text-anchor="end" class="sub">10^8ns</text>
+  <line x1="542" y1="1015.6" x2="900" y2="1015.6" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="537" y="1018.6" font-size="9" text-anchor="end" class="sub">10^10ns</text>
+  <path d="M542.0,1170.8 L574.5,1152.0 L607.1,1130.5 L639.6,1110.8 L672.2,1083.1 L704.7,1063.8" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+  <path d="M704.7,1063.8 L737.3,1042.6 L769.8,1022.0 L802.4,1001.5" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="542.0" cy="1170.8" r="3" fill="#dc2626"><title>PE Menu Resource Parser (parseMenuResource) N=1 (M): 280 ns</title></circle>
+  <circle cx="574.5" cy="1152.0" r="3" fill="#dc2626"><title>PE Menu Resource Parser (parseMenuResource) N=10 (M): 2.30 us</title></circle>
+  <circle cx="607.1" cy="1130.5" r="3" fill="#dc2626"><title>PE Menu Resource Parser (parseMenuResource) N=100 (M): 25.60 us</title></circle>
+  <circle cx="639.6" cy="1110.8" r="3" fill="#dc2626"><title>PE Menu Resource Parser (parseMenuResource) N=1000 (M): 232.00 us</title></circle>
+  <circle cx="672.2" cy="1083.1" r="3" fill="#dc2626"><title>PE Menu Resource Parser (parseMenuResource) N=10000 (M): 5.18 ms</title></circle>
+  <circle cx="704.7" cy="1063.8" r="3" fill="#dc2626"><title>PE Menu Resource Parser (parseMenuResource) N=100000 (M): 45.17 ms</title></circle>
+  <polygon points="737.3,1039.4 740.5,1042.6 737.3,1045.8 734.1,1042.6" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>PE Menu Resource Parser (parseMenuResource) N=1000000 (P): 485.03 ms</title></polygon>
+  <polygon points="769.8,1018.8 773.0,1022.0 769.8,1025.2 766.6,1022.0" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>PE Menu Resource Parser (parseMenuResource) N=10000000 (P): 4.85 s</title></polygon>
+  <polygon points="802.4,998.3 805.6,1001.5 802.4,1004.7 799.2,1001.5" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>PE Menu Resource Parser (parseMenuResource) N=100000000 (P): 48.50 s</title></polygon>
+  <path d="M542.0,1177.0 L574.5,1161.2 L607.1,1141.7 L639.6,1121.8 L672.2,1100.6 L704.7,1080.1" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+  <path d="M704.7,1080.1 L737.3,1059.5 L769.8,1039.0 L802.4,1018.4" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="542.0" cy="1177.0" r="3" fill="#0284c7"><title>PE Menu Resource Parser (parseMenuResource) N=1 (M): 140 ns</title></circle>
+  <circle cx="574.5" cy="1161.2" r="3" fill="#0284c7"><title>PE Menu Resource Parser (parseMenuResource) N=10 (M): 820 ns</title></circle>
+  <circle cx="607.1" cy="1141.7" r="3" fill="#0284c7"><title>PE Menu Resource Parser (parseMenuResource) N=100 (M): 7.30 us</title></circle>
+  <circle cx="639.6" cy="1121.8" r="3" fill="#0284c7"><title>PE Menu Resource Parser (parseMenuResource) N=1000 (M): 68.00 us</title></circle>
+  <circle cx="672.2" cy="1100.6" r="3" fill="#0284c7"><title>PE Menu Resource Parser (parseMenuResource) N=10000 (M): 726.00 us</title></circle>
+  <circle cx="704.7" cy="1080.1" r="3" fill="#0284c7"><title>PE Menu Resource Parser (parseMenuResource) N=100000 (M): 7.24 ms</title></circle>
+  <polygon points="737.3,1056.3 740.5,1059.5 737.3,1062.7 734.1,1059.5" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>PE Menu Resource Parser (parseMenuResource) N=1000000 (P): 72.50 ms</title></polygon>
+  <polygon points="769.8,1035.8 773.0,1039.0 769.8,1042.2 766.6,1039.0" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>PE Menu Resource Parser (parseMenuResource) N=10000000 (P): 724.95 ms</title></polygon>
+  <polygon points="802.4,1015.2 805.6,1018.4 802.4,1021.6 799.2,1018.4" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>PE Menu Resource Parser (parseMenuResource) N=100000000 (P): 7.25 s</title></polygon>
+  <text x="498" y="1212" font-size="10" class="muted">unit: menu_items | opt b=1.01 (base b=1.14)</text>
+  <rect x="940" y="959" width="430" height="265" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="952" y="980" font-size="12.5" font-weight="700">Batch Env Init &amp; Variable Expansion (BatEnv)</text>
+  <rect x="1276" y="967" width="84" height="19" rx="9" fill="#0d9488"/>
+  <text x="1318.0" y="980" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">73.4x @ 1K</text>
+  <rect x="996" y="995" width="358" height="185" fill="#ffffff" stroke="#e2e8f0"/>
+  <rect x="1207.5" y="995" width="146.5" height="185" fill="#f1f5f9"/>
+  <text x="1280.8" y="1009" font-size="9.5" text-anchor="middle" class="sub">N/A</text>
+  <line x1="996.0" y1="995" x2="996.0" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="996.0" y="1194" font-size="9.5" text-anchor="middle" class="sub">1</text>
+  <line x1="1093.6" y1="995" x2="1093.6" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1093.6" y="1194" font-size="9.5" text-anchor="middle" class="sub">1K</text>
+  <line x1="1191.3" y1="995" x2="1191.3" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1191.3" y="1194" font-size="9.5" text-anchor="middle" class="sub">1M</text>
+  <line x1="1288.9" y1="995" x2="1288.9" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1288.9" y="1194" font-size="9.5" text-anchor="middle" class="sub">1B</text>
+  <line x1="1354.0" y1="995" x2="1354.0" y2="1180" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="1354.0" y="1194" font-size="9.5" text-anchor="middle" class="sub">100B</text>
+  <line x1="996" y1="1180.0" x2="1354" y2="1180.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="1183.0" font-size="9" text-anchor="end" class="sub">10^4ns</text>
+  <line x1="996" y1="1143.0" x2="1354" y2="1143.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="1146.0" font-size="9" text-anchor="end" class="sub">1ms</text>
+  <line x1="996" y1="1106.0" x2="1354" y2="1106.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="1109.0" font-size="9" text-anchor="end" class="sub">10^8ns</text>
+  <line x1="996" y1="1069.0" x2="1354" y2="1069.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="1072.0" font-size="9" text-anchor="end" class="sub">10^10ns</text>
+  <line x1="996" y1="1032.0" x2="1354" y2="1032.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="1035.0" font-size="9" text-anchor="end" class="sub">10^3s</text>
+  <line x1="996" y1="995.0" x2="1354" y2="995.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="991" y="998.0" font-size="9" text-anchor="end" class="sub">10^14ns</text>
+  <path d="M996.0,1164.5 L1028.5,1163.6 L1061.1,1153.9 L1093.6,1116.3" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+  <path d="M1093.6,1116.3 L1126.2,1078.7 L1158.7,1041.1 L1191.3,1003.5" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="996.0" cy="1164.5" r="3" fill="#dc2626"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=1 (M): 69.00 us</title></circle>
+  <circle cx="1028.5" cy="1163.6" r="3" fill="#dc2626"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=10 (M): 77.00 us</title></circle>
+  <circle cx="1061.1" cy="1153.9" r="3" fill="#dc2626"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=100 (M): 258.00 us</title></circle>
+  <circle cx="1093.6" cy="1116.3" r="3" fill="#dc2626"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=1000 (M): 27.82 ms</title></circle>
+  <polygon points="1126.2,1075.5 1129.4,1078.7 1126.2,1081.9 1123.0,1078.7" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=10000 (P): 3.00 s</title></polygon>
+  <polygon points="1158.7,1037.9 1161.9,1041.1 1158.7,1044.3 1155.5,1041.1" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=100000 (P): 5.4 min</title></polygon>
+  <polygon points="1191.3,1000.3 1194.5,1003.5 1191.3,1006.7 1188.1,1003.5" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=1000000 (P): 9.7 hr</title></polygon>
+  <path d="M996.0,1169.7 L1028.5,1169.5 L1061.1,1164.7 L1093.6,1150.8" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+  <path d="M1093.6,1150.8 L1126.2,1136.9 L1158.7,1123.0 L1191.3,1109.0" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="996.0" cy="1169.7" r="3" fill="#0284c7"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=1 (M): 36.00 us</title></circle>
+  <circle cx="1028.5" cy="1169.5" r="3" fill="#0284c7"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=10 (M): 37.00 us</title></circle>
+  <circle cx="1061.1" cy="1164.7" r="3" fill="#0284c7"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=100 (M): 67.00 us</title></circle>
+  <circle cx="1093.6" cy="1150.8" r="3" fill="#0284c7"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=1000 (M): 379.00 us</title></circle>
+  <polygon points="1126.2,1133.7 1129.4,1136.9 1126.2,1140.1 1123.0,1136.9" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=10000 (P): 2.14 ms</title></polygon>
+  <polygon points="1158.7,1119.8 1161.9,1123.0 1158.7,1126.2 1155.5,1123.0" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=100000 (P): 12.13 ms</title></polygon>
+  <polygon points="1191.3,1105.8 1194.5,1109.0 1191.3,1112.2 1188.1,1109.0" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>Batch Env Init &amp; Variable Expansion (BatEnv) N=1000000 (P): 68.60 ms</title></polygon>
+  <text x="952" y="1212" font-size="10" class="muted">unit: variables | opt b=0.75 (base b=2.03)</text>
+  <rect x="32" y="1248" width="430" height="265" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="44" y="1269" font-size="12.5" font-weight="700">x86-to-WASM JIT Block Compiler</text>
+  <rect x="356.4" y="1256" width="96" height="19" rx="9" fill="#0d9488"/>
+  <text x="404.2" y="1269" font-size="10.5" font-weight="700" text-anchor="middle" fill="#ffffff">5.75x @ 10^5</text>
+  <rect x="88" y="1284" width="358" height="185" fill="#ffffff" stroke="#e2e8f0"/>
+  <line x1="88.0" y1="1284" x2="88.0" y2="1469" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="88.0" y="1483" font-size="9.5" text-anchor="middle" class="sub">1</text>
+  <line x1="185.6" y1="1284" x2="185.6" y2="1469" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="185.6" y="1483" font-size="9.5" text-anchor="middle" class="sub">1K</text>
+  <line x1="283.3" y1="1284" x2="283.3" y2="1469" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="283.3" y="1483" font-size="9.5" text-anchor="middle" class="sub">1M</text>
+  <line x1="380.9" y1="1284" x2="380.9" y2="1469" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="380.9" y="1483" font-size="9.5" text-anchor="middle" class="sub">1B</text>
+  <line x1="446.0" y1="1284" x2="446.0" y2="1469" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="446.0" y="1483" font-size="9.5" text-anchor="middle" class="sub">100B</text>
+  <line x1="88" y1="1469.0" x2="446" y2="1469.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="1472.0" font-size="9" text-anchor="end" class="sub">1us</text>
+  <line x1="88" y1="1422.8" x2="446" y2="1422.8" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="1425.8" font-size="9" text-anchor="end" class="sub">1ms</text>
+  <line x1="88" y1="1376.5" x2="446" y2="1376.5" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="1379.5" font-size="9" text-anchor="end" class="sub">1s</text>
+  <line x1="88" y1="1330.3" x2="446" y2="1330.3" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="1333.3" font-size="9" text-anchor="end" class="sub">10^3s</text>
+  <line x1="88" y1="1284.0" x2="446" y2="1284.0" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="83" y="1287.0" font-size="9" text-anchor="end" class="sub">10^15ns</text>
+  <path d="M120.5,1457.0 L153.1,1441.9 L185.6,1426.8 L218.2,1410.0 L250.7,1389.3" fill="none" stroke="#dc2626" stroke-width="2.2"/>
+  <path d="M250.7,1389.3 L283.3,1376.0 L315.8,1360.6 L348.4,1345.2 L380.9,1329.8 L413.5,1314.4 L446.0,1298.9" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="120.5" cy="1457.0" r="3" fill="#dc2626"><title>x86-to-WASM JIT Block Compiler N=10 (M): 6.00 us</title></circle>
+  <circle cx="153.1" cy="1441.9" r="3" fill="#dc2626"><title>x86-to-WASM JIT Block Compiler N=100 (M): 57.00 us</title></circle>
+  <circle cx="185.6" cy="1426.8" r="3" fill="#dc2626"><title>x86-to-WASM JIT Block Compiler N=1000 (M): 547.00 us</title></circle>
+  <circle cx="218.2" cy="1410.0" r="3" fill="#dc2626"><title>x86-to-WASM JIT Block Compiler N=10000 (M): 6.67 ms</title></circle>
+  <circle cx="250.7" cy="1389.3" r="3" fill="#dc2626"><title>x86-to-WASM JIT Block Compiler N=100000 (M): 148.14 ms</title></circle>
+  <polygon points="283.3,1372.8 286.5,1376.0 283.3,1379.2 280.1,1376.0" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86-to-WASM JIT Block Compiler N=1000000 (P): 1.07 s</title></polygon>
+  <polygon points="315.8,1357.4 319.0,1360.6 315.8,1363.8 312.6,1360.6" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86-to-WASM JIT Block Compiler N=10000000 (P): 10.74 s</title></polygon>
+  <polygon points="348.4,1342.0 351.6,1345.2 348.4,1348.4 345.2,1345.2" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86-to-WASM JIT Block Compiler N=100000000 (P): 1.8 min</title></polygon>
+  <polygon points="380.9,1326.6 384.1,1329.8 380.9,1333.0 377.7,1329.8" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86-to-WASM JIT Block Compiler N=1000000000 (P): 17.9 min</title></polygon>
+  <polygon points="413.5,1311.2 416.7,1314.4 413.5,1317.6 410.3,1314.4" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86-to-WASM JIT Block Compiler N=10000000000 (P): 3.0 hr</title></polygon>
+  <polygon points="446.0,1295.7 449.2,1298.9 446.0,1302.1 442.8,1298.9" fill="#ffffff" stroke="#dc2626" stroke-width="1.3"><title>x86-to-WASM JIT Block Compiler N=100000000000 (P): 29.8 hr</title></polygon>
+  <path d="M120.5,1461.6 L153.1,1447.2 L185.6,1432.0 L218.2,1416.0 L250.7,1401.0" fill="none" stroke="#0284c7" stroke-width="2.2"/>
+  <path d="M250.7,1401.0 L283.3,1385.4 L315.8,1370.0 L348.4,1354.5 L380.9,1339.1 L413.5,1323.7 L446.0,1308.3" fill="none" stroke="#0284c7" stroke-width="1.8" stroke-dasharray="4 3" opacity="0.85"/>
+  <circle cx="120.5" cy="1461.6" r="3" fill="#0284c7"><title>x86-to-WASM JIT Block Compiler N=10 (M): 3.00 us</title></circle>
+  <circle cx="153.1" cy="1447.2" r="3" fill="#0284c7"><title>x86-to-WASM JIT Block Compiler N=100 (M): 26.00 us</title></circle>
+  <circle cx="185.6" cy="1432.0" r="3" fill="#0284c7"><title>x86-to-WASM JIT Block Compiler N=1000 (M): 253.00 us</title></circle>
+  <circle cx="218.2" cy="1416.0" r="3" fill="#0284c7"><title>x86-to-WASM JIT Block Compiler N=10000 (M): 2.74 ms</title></circle>
+  <circle cx="250.7" cy="1401.0" r="3" fill="#0284c7"><title>x86-to-WASM JIT Block Compiler N=100000 (M): 25.75 ms</title></circle>
+  <polygon points="283.3,1382.2 286.5,1385.4 283.3,1388.6 280.1,1385.4" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86-to-WASM JIT Block Compiler N=1000000 (P): 265.82 ms</title></polygon>
+  <polygon points="315.8,1366.8 319.0,1370.0 315.8,1373.2 312.6,1370.0" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86-to-WASM JIT Block Compiler N=10000000 (P): 2.66 s</title></polygon>
+  <polygon points="348.4,1351.3 351.6,1354.5 348.4,1357.7 345.2,1354.5" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86-to-WASM JIT Block Compiler N=100000000 (P): 26.58 s</title></polygon>
+  <polygon points="380.9,1335.9 384.1,1339.1 380.9,1342.3 377.7,1339.1" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86-to-WASM JIT Block Compiler N=1000000000 (P): 4.4 min</title></polygon>
+  <polygon points="413.5,1320.5 416.7,1323.7 413.5,1326.9 410.3,1323.7" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86-to-WASM JIT Block Compiler N=10000000000 (P): 44.3 min</title></polygon>
+  <polygon points="446.0,1305.1 449.2,1308.3 446.0,1311.5 442.8,1308.3" fill="#ffffff" stroke="#0284c7" stroke-width="1.3"><title>x86-to-WASM JIT Block Compiler N=100000000000 (P): 7.4 hr</title></polygon>
+  <text x="44" y="1501" font-size="10" class="muted">unit: x86_insns | opt b=1.00 (base b=1.22)</text>
+</svg>

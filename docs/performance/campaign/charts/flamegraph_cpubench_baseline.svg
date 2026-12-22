@@ -1,0 +1,241 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 341" width="1200" height="341" role="img" aria-label="CPU Flamegraph (Baseline): CPU Fixed (x86 ALU + Sieve + REP)">
+  <title>CPU Flamegraph (Baseline): CPU Fixed (x86 ALU + Sieve + REP)</title>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; fill: #0f172a; }
+    .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace; }
+    .muted { fill: #475569; }
+    .sub { fill: #64748b; }
+    .frame:hover rect { stroke: #0f172a; stroke-width: 1.2; }
+  </style>
+  <rect x="0" y="0" width="1200" height="341" fill="#ffffff"/>
+
+  <text x="20" y="30" font-size="18" font-weight="700">CPU Flamegraph (Baseline): CPU Fixed (x86 ALU + Sieve + REP)</text>
+  <text x="20" y="50" font-size="12" class="muted">macOS /usr/bin/sample (1 ms) on baseline e991b42 (1,688 samples)</text>
+  <g class="frame">
+    <title>all (1688 samples, 100.00%)</title>
+    <rect x="20.00" y="296" width="1159.40" height="17.5" rx="2" fill="#e2e8f0" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="309" font-size="10.5" class="mono">all</text>
+  </g>
+  <g class="frame">
+    <title>thread (1688 samples, 100.00%)</title>
+    <rect x="20.00" y="277" width="1159.40" height="17.5" rx="2" fill="rgb(237,143,48)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="290" font-size="10.5" class="mono">thread</text>
+  </g>
+  <g class="frame">
+    <title>_dyld_start (239 samples, 14.16%)</title>
+    <rect x="20.00" y="258" width="163.64" height="17.5" rx="2" fill="rgb(222,192,74)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="271" font-size="10.5" class="mono">_dyld_start</text>
+  </g>
+  <g class="frame">
+    <title>start (1449 samples, 85.84%)</title>
+    <rect x="184.24" y="258" width="995.16" height="17.5" rx="2" fill="rgb(228,98,57)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="188.24" y="271" font-size="10.5" class="mono">start</text>
+  </g>
+  <g class="frame">
+    <title>dyld4::start(dyld4::KernelArgs*, void*, void*, unsigned long long)::$_1::operator()() const (3 samples, 0.18%)</title>
+    <rect x="184.93" y="239" width="1.46" height="17.5" rx="2" fill="rgb(240,139,55)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>dyld4::prepare(dyld4::APIs&amp;, mach_o::UnsafeHeader const*) (3 samples, 0.18%)</title>
+    <rect x="184.93" y="220" width="1.46" height="17.5" rx="2" fill="rgb(246,185,58)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>dyld4::RuntimeState::notifyDebuggerLoad(std::span&lt;dyld4::Loader const*, 18446744073709551615ul&gt; const&amp;) (3 samples, 0.18%)</title>
+    <rect x="184.93" y="201" width="1.46" height="17.5" rx="2" fill="rgb(237,130,63)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>dyld4::ExternallyViewableState::addImages(lsl::Allocator&amp;, lsl::Allocator&amp;, std::span&lt;dyld4::ExternallyViewableState::ImageInfo, 18446744073709551615ul&gt; const&amp;) (3 samples, 0.18%)</title>
+    <rect x="184.93" y="182" width="1.46" height="17.5" rx="2" fill="rgb(250,145,80)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>dyld4::ExternallyViewableState::triggerNotifications(dyld_image_mode, unsigned int, dyld_image_info const*) (3 samples, 0.18%)</title>
+    <rect x="184.93" y="163" width="1.46" height="17.5" rx="2" fill="rgb(239,212,81)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>dyld4::RemoteNotificationResponder::blockOnSynchronousEvent(unsigned int) (3 samples, 0.18%)</title>
+    <rect x="184.93" y="144" width="1.46" height="17.5" rx="2" fill="rgb(236,140,61)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>dyld4::RemoteNotificationResponder::sendMessage(int, unsigned int, mach_msg_header_t*) (3 samples, 0.18%)</title>
+    <rect x="184.93" y="125" width="1.46" height="17.5" rx="2" fill="rgb(235,112,80)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>mach_msg_overwrite (3 samples, 0.18%)</title>
+    <rect x="184.93" y="106" width="1.46" height="17.5" rx="2" fill="rgb(235,145,62)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>mach_msg2_internal (3 samples, 0.18%)</title>
+    <rect x="184.93" y="87" width="1.46" height="17.5" rx="2" fill="rgb(219,154,102)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>mach_msg2_trap (3 samples, 0.18%)</title>
+    <rect x="184.93" y="68" width="1.46" height="17.5" rx="2" fill="rgb(233,183,61)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>main (1445 samples, 85.60%)</title>
+    <rect x="186.99" y="239" width="992.41" height="17.5" rx="2" fill="rgb(249,201,79)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="190.99" y="252" font-size="10.5" class="mono">main</text>
+  </g>
+  <g class="frame">
+    <title>main.main (1445 samples, 85.60%)</title>
+    <rect x="186.99" y="220" width="992.41" height="17.5" rx="2" fill="rgb(238,172,99)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="190.99" y="233" font-size="10.5" class="mono">main.main</text>
+  </g>
+  <g class="frame">
+    <title>__bzero (6 samples, 0.36%)</title>
+    <rect x="186.99" y="201" width="3.52" height="17.5" rx="2" fill="rgb(212,186,67)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>loader.loader.resolveImports (2 samples, 0.12%)</title>
+    <rect x="191.11" y="201" width="0.80" height="17.5" rx="2" fill="rgb(244,101,73)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>loader.registry.Registry.loadModule (2 samples, 0.12%)</title>
+    <rect x="191.11" y="182" width="0.80" height="17.5" rx="2" fill="rgb(226,174,60)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.execute.run (1404 samples, 83.18%)</title>
+    <rect x="193.18" y="201" width="964.23" height="17.5" rx="2" fill="rgb(226,139,96)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="197.18" y="214" font-size="10.5" class="mono">x86.execute.run</text>
+  </g>
+  <g class="frame">
+    <title>x86.execute.execAlu (8 samples, 0.47%)</title>
+    <rect x="193.18" y="182" width="4.90" height="17.5" rx="2" fill="rgb(222,98,65)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.execute.execGroup1 (5 samples, 0.30%)</title>
+    <rect x="198.67" y="182" width="2.84" height="17.5" rx="2" fill="rgb(251,99,50)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.execute.executeInsn (44 samples, 2.61%)</title>
+    <rect x="202.11" y="182" width="29.64" height="17.5" rx="2" fill="rgb(222,125,56)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.execute.step (1291 samples, 76.48%)</title>
+    <rect x="232.35" y="182" width="886.58" height="17.5" rx="2" fill="rgb(251,171,95)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="236.35" y="195" font-size="10.5" class="mono">x86.execute.step</text>
+  </g>
+  <g class="frame">
+    <title>mem.eqlBytes (134 samples, 7.94%)</title>
+    <rect x="232.35" y="163" width="91.49" height="17.5" rx="2" fill="rgb(236,103,59)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="236.35" y="176" font-size="10.5" class="mono">mem.eqlBytes</text>
+  </g>
+  <g class="frame">
+    <title>x86.execute.execAlu (131 samples, 7.76%)</title>
+    <rect x="324.43" y="163" width="89.42" height="17.5" rx="2" fill="rgb(222,98,65)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="328.43" y="176" font-size="10.5" class="mono">x86.execute...</text>
+  </g>
+  <g class="frame">
+    <title>x86.flags.LazyFlags.getCF (42 samples, 2.49%)</title>
+    <rect x="324.43" y="144" width="28.26" height="17.5" rx="2" fill="rgb(224,126,55)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.execute.execGroup1 (81 samples, 4.80%)</title>
+    <rect x="414.45" y="163" width="55.06" height="17.5" rx="2" fill="rgb(251,99,50)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="418.45" y="176" font-size="10.5" class="mono">x86.ex..</text>
+  </g>
+  <g class="frame">
+    <title>x86.flags.LazyFlags.getCF (42 samples, 2.49%)</title>
+    <rect x="414.45" y="144" width="28.26" height="17.5" rx="2" fill="rgb(224,126,55)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.execute.execMovs (7 samples, 0.41%)</title>
+    <rect x="470.12" y="163" width="4.21" height="17.5" rx="2" fill="rgb(246,102,77)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.execute.execStosd (3 samples, 0.18%)</title>
+    <rect x="474.93" y="163" width="1.46" height="17.5" rx="2" fill="rgb(233,206,76)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.execute.execStosd (3 samples, 0.18%)</title>
+    <rect x="474.93" y="144" width="1.46" height="17.5" rx="2" fill="rgb(233,206,76)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>&lt;deduplicated_symbol&gt; (3 samples, 0.18%)</title>
+    <rect x="474.93" y="125" width="1.46" height="17.5" rx="2" fill="rgb(222,130,63)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.execute.executeInsn (445 samples, 26.36%)</title>
+    <rect x="476.99" y="163" width="305.21" height="17.5" rx="2" fill="rgb(222,125,56)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="480.99" y="176" font-size="10.5" class="mono">x86.execute.executeInsn</text>
+  </g>
+  <g class="frame">
+    <title>x86.execute.executeInsn (13 samples, 0.77%)</title>
+    <rect x="476.99" y="144" width="8.33" height="17.5" rx="2" fill="rgb(222,125,56)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.execute.readOperandSized (11 samples, 0.65%)</title>
+    <rect x="476.99" y="125" width="6.96" height="17.5" rx="2" fill="rgb(248,142,100)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.sse.readXmm32 (2 samples, 0.12%)</title>
+    <rect x="484.55" y="125" width="0.80" height="17.5" rx="2" fill="rgb(231,143,91)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.execute.writeRegDest (7 samples, 0.41%)</title>
+    <rect x="485.92" y="144" width="4.21" height="17.5" rx="2" fill="rgb(238,101,89)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.flags.LazyFlags.evaluateCC (7 samples, 0.41%)</title>
+    <rect x="490.73" y="144" width="4.21" height="17.5" rx="2" fill="rgb(222,129,88)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.flags.LazyFlags.getCF (3 samples, 0.18%)</title>
+    <rect x="495.55" y="144" width="1.46" height="17.5" rx="2" fill="rgb(224,126,55)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.flags.LazyFlags.getOF (6 samples, 0.36%)</title>
+    <rect x="497.61" y="144" width="3.52" height="17.5" rx="2" fill="rgb(232,152,48)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.flags.LazyFlags.toEflags (31 samples, 1.84%)</title>
+    <rect x="501.73" y="144" width="20.70" height="17.5" rx="2" fill="rgb(233,99,87)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.flags.LazyFlags.getCF (9 samples, 0.53%)</title>
+    <rect x="501.73" y="125" width="5.58" height="17.5" rx="2" fill="rgb(224,126,55)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.flags.LazyFlags.getOF (3 samples, 0.18%)</title>
+    <rect x="507.91" y="125" width="1.46" height="17.5" rx="2" fill="rgb(232,152,48)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.sse.execPunpckl__func_5635 (3 samples, 0.18%)</title>
+    <rect x="523.72" y="144" width="1.46" height="17.5" rx="2" fill="rgb(233,131,60)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.sse.writeXmm128 (2 samples, 0.12%)</title>
+    <rect x="525.78" y="144" width="0.80" height="17.5" rx="2" fill="rgb(218,155,88)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.execute.writeRegDest (4 samples, 0.24%)</title>
+    <rect x="782.80" y="163" width="2.15" height="17.5" rx="2" fill="rgb(238,101,89)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.flags.LazyFlags.evaluateCC (27 samples, 1.60%)</title>
+    <rect x="785.55" y="163" width="17.95" height="17.5" rx="2" fill="rgb(222,129,88)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.flags.LazyFlags.getCF (11 samples, 0.65%)</title>
+    <rect x="804.10" y="163" width="6.96" height="17.5" rx="2" fill="rgb(224,126,55)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.thunks.findImport (118 samples, 6.99%)</title>
+    <rect x="813.03" y="163" width="80.49" height="17.5" rx="2" fill="rgb(244,135,95)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="817.03" y="176" font-size="10.5" class="mono">x86.thunks..</text>
+  </g>
+  <g class="frame">
+    <title>x86.flags.LazyFlags.evaluateCC (3 samples, 0.18%)</title>
+    <rect x="1119.53" y="182" width="1.46" height="17.5" rx="2" fill="rgb(222,129,88)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.thunks.findImport (53 samples, 3.14%)</title>
+    <rect x="1121.59" y="182" width="35.82" height="17.5" rx="2" fill="rgb(244,135,95)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.execute.step (32 samples, 1.90%)</title>
+    <rect x="1158.01" y="201" width="21.39" height="17.5" rx="2" fill="rgb(251,171,95)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <text x="20" y="333" font-size="10.5" class="sub">Hover any frame for sample counts and percentage. Bottom-up call stacks (root at bottom, hot leaf at top).</text>
+</svg>

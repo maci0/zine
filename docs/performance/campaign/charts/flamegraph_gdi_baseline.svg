@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 303" width="1200" height="303" role="img" aria-label="CPU Flamegraph (Baseline): GDI Blit (StretchDIBits + BitBlt + PatBlt)">
+  <title>CPU Flamegraph (Baseline): GDI Blit (StretchDIBits + BitBlt + PatBlt)</title>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; fill: #0f172a; }
+    .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Monaco, Consolas, monospace; }
+    .muted { fill: #475569; }
+    .sub { fill: #64748b; }
+    .frame:hover rect { stroke: #0f172a; stroke-width: 1.2; }
+  </style>
+  <rect x="0" y="0" width="1200" height="303" fill="#ffffff"/>
+
+  <text x="20" y="30" font-size="18" font-weight="700">CPU Flamegraph (Baseline): GDI Blit (StretchDIBits + BitBlt + PatBlt)</text>
+  <text x="20" y="50" font-size="12" class="muted">macOS /usr/bin/sample (1 ms) on baseline e991b42 (597 samples)</text>
+  <g class="frame">
+    <title>all (597 samples, 100.00%)</title>
+    <rect x="20.00" y="258" width="1159.40" height="17.5" rx="2" fill="#e2e8f0" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="271" font-size="10.5" class="mono">all</text>
+  </g>
+  <g class="frame">
+    <title>thread (597 samples, 100.00%)</title>
+    <rect x="20.00" y="239" width="1159.40" height="17.5" rx="2" fill="rgb(237,143,48)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="252" font-size="10.5" class="mono">thread</text>
+  </g>
+  <g class="frame">
+    <title>start (597 samples, 100.00%)</title>
+    <rect x="20.00" y="220" width="1159.40" height="17.5" rx="2" fill="rgb(228,98,57)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="233" font-size="10.5" class="mono">start</text>
+  </g>
+  <g class="frame">
+    <title>main (597 samples, 100.00%)</title>
+    <rect x="20.00" y="201" width="1159.40" height="17.5" rx="2" fill="rgb(249,201,79)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="214" font-size="10.5" class="mono">main</text>
+  </g>
+  <g class="frame">
+    <title>main.main (597 samples, 100.00%)</title>
+    <rect x="20.00" y="182" width="1159.40" height="17.5" rx="2" fill="rgb(238,172,99)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="195" font-size="10.5" class="mono">main.main</text>
+  </g>
+  <g class="frame">
+    <title>x86.execute.run (597 samples, 100.00%)</title>
+    <rect x="20.00" y="163" width="1159.40" height="17.5" rx="2" fill="rgb(226,139,96)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="176" font-size="10.5" class="mono">x86.execute.run</text>
+  </g>
+  <g class="frame">
+    <title>x86.execute.step (597 samples, 100.00%)</title>
+    <rect x="20.00" y="144" width="1159.40" height="17.5" rx="2" fill="rgb(251,171,95)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="24.00" y="157" font-size="10.5" class="mono">x86.execute.step</text>
+  </g>
+  <g class="frame">
+    <title>x86.execute.executeInsn (1 samples, 0.17%)</title>
+    <rect x="20.00" y="125" width="1.34" height="17.5" rx="2" fill="rgb(222,125,56)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>x86.thunks.dispatch (596 samples, 99.83%)</title>
+    <rect x="21.94" y="125" width="1157.46" height="17.5" rx="2" fill="rgb(229,186,87)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="25.94" y="138" font-size="10.5" class="mono">x86.thunks.dispatch</text>
+  </g>
+  <g class="frame">
+    <title>loader.env.Environment.addBuiltinExportComptimeCC__func_3909__struct_3911.thunkHandler (20 samples, 3.35%)</title>
+    <rect x="21.94" y="106" width="38.26" height="17.5" rx="2" fill="rgb(214,116,97)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="25.94" y="119" font-size="10.5" class="mono">loa..</text>
+  </g>
+  <g class="frame">
+    <title>win32.gdi32.drawing.BitBlt (20 samples, 3.35%)</title>
+    <rect x="21.94" y="87" width="38.26" height="17.5" rx="2" fill="rgb(220,169,73)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="25.94" y="100" font-size="10.5" class="mono">win..</text>
+  </g>
+  <g class="frame">
+    <title>loader.env.Environment.addBuiltinExportComptimeCC__func_3917__struct_3919.thunkHandler (513 samples, 85.93%)</title>
+    <rect x="60.80" y="106" width="996.18" height="17.5" rx="2" fill="rgb(219,171,65)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="64.80" y="119" font-size="10.5" class="mono">loader.env.Environment.addBuiltinExportComptimeCC__func_3917__struct_3919.thunkHandler</text>
+  </g>
+  <g class="frame">
+    <title>win32.gdi32.drawing.StretchDIBits (513 samples, 85.93%)</title>
+    <rect x="60.80" y="87" width="996.18" height="17.5" rx="2" fill="rgb(249,163,89)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="64.80" y="100" font-size="10.5" class="mono">win32.gdi32.drawing.StretchDIBits</text>
+  </g>
+  <g class="frame">
+    <title>win32.gdi32.drawing.blitDIBScaled (513 samples, 85.93%)</title>
+    <rect x="60.80" y="68" width="996.18" height="17.5" rx="2" fill="rgb(216,200,56)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="64.80" y="81" font-size="10.5" class="mono">win32.gdi32.drawing.blitDIBScaled</text>
+  </g>
+  <g class="frame">
+    <title>loader.env.Environment.addBuiltinExportComptimeCC__func_3949__struct_3951.thunkHandler (46 samples, 7.71%)</title>
+    <rect x="1057.59" y="106" width="88.78" height="17.5" rx="2" fill="rgb(215,128,61)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="1061.59" y="119" font-size="10.5" class="mono">loader.env...</text>
+  </g>
+  <g class="frame">
+    <title>win32.gdi32.drawing.SetDIBitsToDevice (46 samples, 7.71%)</title>
+    <rect x="1057.59" y="87" width="88.78" height="17.5" rx="2" fill="rgb(250,145,64)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="1061.59" y="100" font-size="10.5" class="mono">win32.gdi32..</text>
+  </g>
+  <g class="frame">
+    <title>win32.gdi32.drawing.blitDIBScaled (46 samples, 7.71%)</title>
+    <rect x="1057.59" y="68" width="88.78" height="17.5" rx="2" fill="rgb(216,200,56)" stroke="#ffffff" stroke-width="0.5"/>
+    <text x="1061.59" y="81" font-size="10.5" class="mono">win32.gdi32..</text>
+  </g>
+  <g class="frame">
+    <title>loader.env.Environment.addBuiltinExportComptimeCC__func_3957__struct_3959.thunkHandler (16 samples, 2.68%)</title>
+    <rect x="1146.97" y="106" width="30.49" height="17.5" rx="2" fill="rgb(217,166,73)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <g class="frame">
+    <title>win32.gdi32.drawing.PatBlt (16 samples, 2.68%)</title>
+    <rect x="1146.97" y="87" width="30.49" height="17.5" rx="2" fill="rgb(220,211,89)" stroke="#ffffff" stroke-width="0.5"/>
+  </g>
+  <text x="20" y="295" font-size="10.5" class="sub">Hover any frame for sample counts and percentage. Bottom-up call stacks (root at bottom, hot leaf at top).</text>
+</svg>

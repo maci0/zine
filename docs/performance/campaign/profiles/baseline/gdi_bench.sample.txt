@@ -1,0 +1,130 @@
+Analysis of sampling zine.aarch64.sym (pid 69339) every 1 millisecond
+Process:         zine.aarch64.sym [69339]
+Path:            /Users/USER/*/zine.aarch64.sym
+Load Address:    0x100974000
+Identifier:      zine.aarch64.sym
+Version:         0
+Code Type:       ARM64
+Platform:        macOS
+Parent Process:  Python [68925]
+Target Type:     live task
+
+Date/Time:       2026-12-22 17:46:15.170 +0800
+Launch Time:     2026-12-22 17:46:15.076 +0800
+OS Version:      macOS 27.3 (26C62)
+Report Version:  7
+Analysis Tool:   /usr/bin/sample
+----
+
+Call graph:
+    597 Thread_6801853   DispatchQueue_1: com.apple.main-thread  (serial)
+      597 start  (in dyld) + 6652  [0x1855d0f90]
+        597 main  (in zine.aarch64.sym) + 1036  [0x1009cd440]
+          597 main.main  (in zine.aarch64.sym) + 59632  [0x1009ccf78]
+            597 x86.execute.run  (in zine.aarch64.sym) + 104  [0x100a13480]
+              597 x86.execute.step  (in zine.aarch64.sym) + 4504  [0x100a2917c]
+                595 x86.thunks.dispatch  (in zine.aarch64.sym) + 524  [0x100a4c71c]
+                + 513 loader.env.Environment.addBuiltinExportComptimeCC__func_3917__struct_3919.thunkHandler  (in zine.aarch64.sym) + 1272  [0x100ad887c]
+                + ! 513 win32.gdi32.drawing.StretchDIBits  (in zine.aarch64.sym) + 844  [0x100ad8c14]
+                + !   513 win32.gdi32.drawing.blitDIBScaled  (in zine.aarch64.sym) + 1760,2128,...  [0x100ad6094,0x100ad6204,...]
+                + 46 loader.env.Environment.addBuiltinExportComptimeCC__func_3949__struct_3951.thunkHandler  (in zine.aarch64.sym) + 1180  [0x100ad5344]
+                + ! 46 win32.gdi32.drawing.SetDIBitsToDevice  (in zine.aarch64.sym) + 1308  [0x100ad58ac]
+                + !   46 win32.gdi32.drawing.blitDIBScaled  (in zine.aarch64.sym) + 1760,1848,...  [0x100ad6094,0x100ad60ec,...]
+                + 20 loader.env.Environment.addBuiltinExportComptimeCC__func_3909__struct_3911.thunkHandler  (in zine.aarch64.sym) + 896  [0x100ad9bd4]
+                + ! 20 win32.gdi32.drawing.BitBlt  (in zine.aarch64.sym) + 2136  [0x100ada478]
+                + 16 loader.env.Environment.addBuiltinExportComptimeCC__func_3957__struct_3959.thunkHandler  (in zine.aarch64.sym) + 620  [0x100ad4c48]
+                +   16 win32.gdi32.drawing.PatBlt  (in zine.aarch64.sym) + 384,392  [0x100ad4e10,0x100ad4e18]
+                1 x86.execute.executeInsn  (in zine.aarch64.sym) + 4796  [0x100a2cbac]
+                1 x86.thunks.dispatch  (in zine.aarch64.sym) + 156  [0x100a4c5ac]
+
+Total number in stack (recursive counted multiple, when >=5):
+
+Sort by top of stack, same collapsed (when >= 5):
+        win32.gdi32.drawing.blitDIBScaled  (in zine.aarch64.sym)        559
+        win32.gdi32.drawing.BitBlt  (in zine.aarch64.sym)        20
+        win32.gdi32.drawing.PatBlt  (in zine.aarch64.sym)        16
+
+Binary Images:
+       0x100974000 -        0x100d13267 +zine.aarch64.sym (0) <C5A13510-33DD-3181-845B-404057C37508> /Users/*/zine.aarch64.sym
+       0x18551c000 -        0x18556b78b  libobjc.A.dylib (973.2) <DF2ADA7A-8595-382F-B7BE-39E7D1D85195> /usr/lib/libobjc.A.dylib
+       0x18556c000 -        0x18557623f  libsharedcache.dylib (0) <29A7D66E-8E54-3922-92EF-388F2EA58143> /usr/lib/libsharedcache.dylib
+       0x185577000 -        0x18559ed23  libdyld.dylib (27200.1) <790B80C3-C31C-310F-8C86-8BA51F5A1455> /usr/lib/system/libdyld.dylib
+       0x18559f000 -        0x18565f447  dyld (1.0.0 - 27200.1) <A78F36BC-F394-3F6A-B97E-83107986D2AC> /usr/lib/dyld
+       0x185660000 -        0x18569eb03  libsystem_kernel.dylib (13432.61.2) <F70DBC7E-C99B-3321-BE30-BEC88573C2C2> /usr/lib/system/libsystem_kernel.dylib
+       0x18569f000 -        0x1856ab8ab  libsystem_pthread.dylib (553.40.2) <F7DF6363-84DC-3921-BB96-180AC3B85C41> /usr/lib/system/libsystem_pthread.dylib
+       0x1856ac000 -        0x1856bdb8b  libsystem_notify.dylib (368.40.2) <34721FDE-63BE-357C-BFC5-BA4DFEFE55FD> /usr/lib/system/libsystem_notify.dylib
+       0x1856be000 -        0x185740d03  libsystem_c.dylib (1786.60.2) <1073F573-2C72-3B53-9CE3-D1EAAB29CE72> /usr/lib/system/libsystem_c.dylib
+       0x186fb1000 -        0x187006c0f  libsystem_malloc.dylib (886.60.6) <37623B3E-A3F4-33C0-94CD-523965B9906A> /usr/lib/system/libsystem_malloc.dylib
+       0x187007000 -        0x187010b13  libsystem_darwin.dylib (1786.60.2) <6E9C75D0-C50E-36D9-8252-E24663CFF1D7> /usr/lib/system/libsystem_darwin.dylib
+       0x189cd0000 -        0x189d250d7  libxpc.dylib (3298.60.20) <F6BA6C80-82D5-3EFA-A75F-F886412D0551> /usr/lib/system/libxpc.dylib
+       0x189d26000 -        0x189ddb837  libcorecrypto.dylib (2109.60.7) <BA302487-1EE3-3F87-8409-90319AA63C77> /usr/lib/system/libcorecrypto.dylib
+       0x189ddc000 -        0x189e0a9d3  libsystem_info.dylib (603.40.2) <52C9928E-7D42-3DB9-8F83-F5410F3422EA> /usr/lib/system/libsystem_info.dylib
+       0x189e0b000 -        0x189e24eff  libc++abi.dylib (2200.32) <2D7C8BAE-3565-380C-AA42-298B682D8DB8> /usr/lib/libc++abi.dylib
+       0x18a4d5000 -        0x18a4db1e7  libsystem_coreservices.dylib (203.1.1) <A61B609C-BC66-3A9B-A801-2334A63B9B0F> /usr/lib/system/libsystem_coreservices.dylib
+       0x18a693000 -        0x18a6b305b  libsystem_trace.dylib (1966.60.8) <E4113EB1-A3E6-320B-BB20-6768C9B5FAEE> /usr/lib/system/libsystem_trace.dylib
+       0x18a6b4000 -        0x18a6b701f  libsystem_blocks.dylib (98.1) <5B0D600F-0099-3506-9092-492A78F5B7A1> /usr/lib/system/libsystem_blocks.dylib
+       0x18a6b8000 -        0x18a6fe27f  libdispatch.dylib (1605.60.5) <E84B684D-E48B-3099-AED0-D10885D849D1> /usr/lib/system/libdispatch.dylib
+       0x18a6ff000 -        0x18a708553  libsystem_platform.dylib (402.60.2) <145F116B-0C43-33EC-84B4-78D556D88B14> /usr/lib/system/libsystem_platform.dylib
+       0x18a709000 -        0x18a70bd2b  libsystem_featureflags.dylib (111) <8AE18127-E00C-3C7C-B6D7-99CD1C08293D> /usr/lib/system/libsystem_featureflags.dylib
+       0x18a70c000 -        0x18a7a1033  libc++.1.dylib (2200.32) <4A4581F2-8283-3C94-815D-0B5CAFC3D15A> /usr/lib/libc++.1.dylib
+       0x18c259000 -        0x18c294bd3  libsystem_containermanager.dylib (833.61.1) <911FC286-AA6B-3C07-A95E-2B80E38A93C2> /usr/lib/system/libsystem_containermanager.dylib
+       0x18c83f000 -        0x18c856397  libsystem_asl.dylib (409.60.2) <DF67E638-5D1A-3EE2-9C72-370732C63EF2> /usr/lib/system/libsystem_asl.dylib
+       0x18d118000 -        0x18d118f2f  libobjcMsgSend.dylib (973.2) <2F196697-8722-3295-9466-97D0E8BB3CAC> /usr/lib/objc/libobjcMsgSend.dylib
+       0x194eef000 -        0x194f07643  libsystem_networkextension.dylib (2365.60.13.0.1) <486483FC-EF16-3D5D-9381-A9A62F74866E> /usr/lib/system/libsystem_networkextension.dylib
+       0x1950b8000 -        0x1950befc3  libsystem_sandbox.dylib (3051.61.1) <D7CDBD3D-B968-393C-BC24-EA18BBEECC6D> /usr/lib/system/libsystem_sandbox.dylib
+       0x195118000 -        0x195118f2f  libobjcMsgSend1.dylib (973.2) <5E8B64CB-E318-3D31-B6AF-4F1D3ACEF7F4> /usr/lib/objc/libobjcMsgSend1.dylib
+       0x198f42000 -        0x198f49edf  libsystem_symptoms.dylib (2394.60.12) <809CBE70-D03E-358D-A816-931282127C43> /usr/lib/system/libsystem_symptoms.dylib
+       0x19d118000 -        0x19d118f2f  libobjcMsgSend2.dylib (973.2) <0EE51097-5C1E-31A1-B3DD-57B2D8C769E7> /usr/lib/objc/libobjcMsgSend2.dylib
+       0x1a2149000 -        0x1a214d27f  libsystem_configuration.dylib (1453.61.1) <1E034E7D-C18B-317D-BBA2-6CC202C05887> /usr/lib/system/libsystem_configuration.dylib
+       0x1a5118000 -        0x1a5118f2f  libobjcMsgSend3.dylib (973.2) <94FBE2B2-B214-3DE6-B339-45A671062936> /usr/lib/objc/libobjcMsgSend3.dylib
+       0x1ad118000 -        0x1ad118f2f  libobjcMsgSend4.dylib (973.2) <B2ECB0E8-D57B-3870-B4ED-13B932F150C8> /usr/lib/objc/libobjcMsgSend4.dylib
+       0x1b5118000 -        0x1b5118f2f  libobjcMsgSend5.dylib (973.2) <8241416C-F050-3A1F-AFC4-6250E53F8CC9> /usr/lib/objc/libobjcMsgSend5.dylib
+       0x1bcce2000 -        0x1bcceaaf7  libsystem_dnssd.dylib (3111.60.12) <544F324E-C49D-326A-B8CC-9A046F634153> /usr/lib/system/libsystem_dnssd.dylib
+       0x1bd118000 -        0x1bd118f2f  libobjcMsgSend6.dylib (973.2) <D3A86FEA-D9E4-3397-A4C5-2346DDC93909> /usr/lib/objc/libobjcMsgSend6.dylib
+       0x1c3c70000 -        0x1c3c72f73  libquarantine.dylib (217.40.5) <82FFD11E-1245-3C2B-A207-0DA916E821A3> /usr/lib/system/libquarantine.dylib
+       0x1c5118000 -        0x1c5118f2f  libobjcMsgSend7.dylib (973.2) <8A57B846-C023-3EDF-A72A-BF47240CE0CD> /usr/lib/objc/libobjcMsgSend7.dylib
+       0x1c5c1b000 -        0x1c5c25837  libcopyfile.dylib (260.40.4) <8C9F9304-7285-304F-A966-50D6F1CF7039> /usr/lib/system/libcopyfile.dylib
+       0x1c9aab000 -        0x1c9ab1fe5  libRosetta.dylib (385) <EC3FFA01-0FC5-3108-B8BD-E41D69814163> /usr/lib/libRosetta.dylib
+       0x1cd118000 -        0x1cd118f2f  libobjcMsgSend8.dylib (973.2) <9C11B4B4-879F-33EC-8CFF-B4EADFF4738B> /usr/lib/objc/libobjcMsgSend8.dylib
+       0x1d5118000 -        0x1d5118f2f  libobjcMsgSend9.dylib (973.2) <8CAA625A-E987-33EB-BD7C-BC8C9F0570B7> /usr/lib/objc/libobjcMsgSend9.dylib
+       0x1dd118000 -        0x1dd118f2f  libobjcMsgSend10.dylib (973.2) <DAC82C61-C79D-3F07-B542-88E009B7A0E3> /usr/lib/objc/libobjcMsgSend10.dylib
+       0x1e5118000 -        0x1e5118f2f  libobjcMsgSend11.dylib (973.2) <1E29B293-2102-3CC7-93C7-261F65A817E4> /usr/lib/objc/libobjcMsgSend11.dylib
+       0x20d118000 -        0x20d118f2f  libobjcMsgSend12.dylib (973.2) <380EFF35-0D3E-3728-B3A8-563C2492FC48> /usr/lib/objc/libobjcMsgSend12.dylib
+       0x215118000 -        0x215118f2f  libobjcMsgSend13.dylib (973.2) <76C24C87-9848-3C27-BE2B-60DC79C2C21A> /usr/lib/objc/libobjcMsgSend13.dylib
+       0x21d118000 -        0x21d118f2f  libobjcMsgSend14.dylib (973.2) <7701C60D-4ACD-3CB5-8F0A-0967643B36AF> /usr/lib/objc/libobjcMsgSend14.dylib
+       0x225118000 -        0x225118f2f  libobjcMsgSend15.dylib (973.2) <16D4AABA-BAFE-3059-8939-A5DCCF390798> /usr/lib/objc/libobjcMsgSend15.dylib
+       0x22d118000 -        0x22d118f2f  libobjcMsgSend16.dylib (973.2) <B574B872-65F5-3FDD-96DF-A81EE7C5A391> /usr/lib/objc/libobjcMsgSend16.dylib
+       0x235118000 -        0x235118f2f  libobjcMsgSend17.dylib (973.2) <FFB77F96-DB5F-3F8D-B1A4-9474F3AE4FCA> /usr/lib/objc/libobjcMsgSend17.dylib
+       0x23d118000 -        0x23d118f2f  libobjcMsgSend18.dylib (973.2) <B1FE1826-67D3-3367-A0DB-2C4FFF809BF3> /usr/lib/objc/libobjcMsgSend18.dylib
+       0x245118000 -        0x245118f2f  libobjcMsgSend19.dylib (973.2) <3CF87B3F-14D2-374B-9E30-8E95A26B8E1F> /usr/lib/objc/libobjcMsgSend19.dylib
+       0x24d118000 -        0x24d118f2f  libobjcMsgSend20.dylib (973.2) <7F82D711-78CC-3A00-8BEC-76F70CC39BDC> /usr/lib/objc/libobjcMsgSend20.dylib
+       0x255118000 -        0x255118f2f  libobjcMsgSend21.dylib (973.2) <6D25DDCF-2E7C-38F0-AE84-0FDC3B5D70F5> /usr/lib/objc/libobjcMsgSend21.dylib
+       0x25d118000 -        0x25d118f2f  libobjcMsgSend22.dylib (973.2) <EA3A6D72-7BC6-3845-ADDF-BC602DA8C7EC> /usr/lib/objc/libobjcMsgSend22.dylib
+       0x265118000 -        0x265118f2f  libobjcMsgSend23.dylib (973.2) <BF8300B5-0B64-3B6D-9D4C-6941623C638C> /usr/lib/objc/libobjcMsgSend23.dylib
+       0x26d118000 -        0x26d118f2f  libobjcMsgSend24.dylib (973.2) <0CFE9ACF-D164-3834-85D9-1F4E3A89DCEC> /usr/lib/objc/libobjcMsgSend24.dylib
+       0x28d118000 -        0x28d118f2f  libobjcMsgSend25.dylib (973.2) <E04EA458-135E-3BCF-A3F6-26BF7B2C319B> /usr/lib/objc/libobjcMsgSend25.dylib
+       0x295118000 -        0x295118f2f  libobjcMsgSend26.dylib (973.2) <54A36130-CAD6-3102-B9EA-DD665FF09BFB> /usr/lib/objc/libobjcMsgSend26.dylib
+       0x29d118000 -        0x29d118f2f  libobjcMsgSend27.dylib (973.2) <7CEC7549-40A1-3F82-BF98-2EA585366B23> /usr/lib/objc/libobjcMsgSend27.dylib
+       0x2a5118000 -        0x2a5118f2f  libobjcMsgSend28.dylib (973.2) <13ADAD36-4B1C-3EB1-8F0A-BC6AC57CD19A> /usr/lib/objc/libobjcMsgSend28.dylib
+       0x2ad118000 -        0x2ad118f2f  libobjcMsgSend29.dylib (973.2) <FAFEE330-82E4-3833-B4DD-91C3F5D321E2> /usr/lib/objc/libobjcMsgSend29.dylib
+       0x2b5118000 -        0x2b5118f2f  libobjcMsgSend30.dylib (973.2) <9607B025-155B-379F-ABA3-135E38535B6A> /usr/lib/objc/libobjcMsgSend30.dylib
+       0x2bd118000 -        0x2bd118f2f  libobjcMsgSend31.dylib (973.2) <5BF991AE-A8DB-3520-B740-08641B80B361> /usr/lib/objc/libobjcMsgSend31.dylib
+       0x2c5118000 -        0x2c5118f2f  libobjcMsgSend32.dylib (973.2) <D9C915A7-6232-326B-96B1-4A75AAC38BCA> /usr/lib/objc/libobjcMsgSend32.dylib
+       0x2cd118000 -        0x2cd118f2f  libobjcMsgSend33.dylib (973.2) <226A9916-ED0F-354D-A168-9FC518630619> /usr/lib/objc/libobjcMsgSend33.dylib
+       0x2d45e0000 -        0x2d45e18f3  libSystem.B.dylib (1359.40.3) <6422F757-58E5-35F3-B85D-679FDFE63258> /usr/lib/libSystem.B.dylib
+       0x2d5118000 -        0x2d5118f2f  libobjcMsgSend34.dylib (973.2) <99CA9116-FD11-39C6-8CC3-6E568BF252D6> /usr/lib/objc/libobjcMsgSend34.dylib
+       0x2d67b1000 -        0x2d67b5f1b  libcache.dylib (95) <A58C99A3-5CF2-3EF9-A7DE-944D230E9A73> /usr/lib/system/libcache.dylib
+       0x2d67b6000 -        0x2d67c27ef  libcommonCrypto.dylib (600041.60.3) <5C1DB91C-56D8-3295-BE34-AD06B05A402D> /usr/lib/system/libcommonCrypto.dylib
+       0x2d67c3000 -        0x2d67c68bf  libcompiler_rt.dylib (103.4) <97E60E2A-9DC3-3E64-86A6-E587E1FD3B76> /usr/lib/system/libcompiler_rt.dylib
+       0x2d6930000 -        0x2d6930e27  libkeymgr.dylib (31) <325CE1E3-639C-3E67-A1EE-C57DB0A4FC42> /usr/lib/system/libkeymgr.dylib
+       0x2d694b000 -        0x2d694e4f7  libmacho.dylib (27200.1) <6B7A06A3-5464-3711-BDA7-2F9F567CBA6C> /usr/lib/system/libmacho.dylib
+       0x2d694f000 -        0x2d6951987  libremovefile.dylib (96.40.3) <C0466289-855A-34A2-8260-29A8D87DC8EF> /usr/lib/system/libremovefile.dylib
+       0x2d6952000 -        0x2d695707f  libsystem_collections.dylib (1786.60.2) <3E8DE901-01C4-32E1-87D1-20D31EB52123> /usr/lib/system/libsystem_collections.dylib
+       0x2d6958000 -        0x2d695b75b  libsystem_darwindirectory.dylib (129.0.1) <FD3938DD-C3F5-3FE0-8ADA-0F52F48AA30B> /usr/lib/system/libsystem_darwindirectory.dylib
+       0x2d695c000 -        0x2d69670df  libsystem_eligibility.dylib (446.61.2) <46990FCC-070A-3710-9A62-635450022A10> /usr/lib/system/libsystem_eligibility.dylib
+       0x2d6968000 -        0x2d69a5b67  libsystem_m.dylib (3326.40.2) <E9B769E8-9A01-3C0E-82B5-64698D263D92> /usr/lib/system/libsystem_m.dylib
+       0x2d69a6000 -        0x2d69af42b  libsystem_sanitizers.dylib (32) <17F09227-66D6-3709-94A9-ED70C4BDD6A9> /usr/lib/system/libsystem_sanitizers.dylib
+       0x2d69b0000 -        0x2d69b2f1f  libsystem_secinit.dylib (182.40.2) <09DB4F07-16EE-338F-8BA7-2FF0289D3747> /usr/lib/system/libsystem_secinit.dylib
+       0x2d69b3000 -        0x2d69b3a1b  libsystem_trial.dylib (511.2.4) <6CBF00DF-753A-318A-97CC-016EF7CC4F10> /usr/lib/system/libsystem_trial.dylib
+       0x2d69b5000 -        0x2d69bec87  libunwind.dylib (2200.5) <DD7D2EAC-B96A-3D81-A7CC-93A1F819FFDA> /usr/lib/system/libunwind.dylib
+       0x2dd118000 -        0x2dd118f2f  libobjcMsgSend35.dylib (973.2) <7849D305-1A38-3C7B-8034-F1886A84CD37> /usr/lib/objc/libobjcMsgSend35.dylib

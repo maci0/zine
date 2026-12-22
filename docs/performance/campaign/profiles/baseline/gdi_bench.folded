@@ -1,0 +1,6 @@
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.execute.executeInsn 1
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.thunks.dispatch 1
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.thunks.dispatch;loader.env.Environment.addBuiltinExportComptimeCC__func_3909__struct_3911.thunkHandler;win32.gdi32.drawing.BitBlt 20
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.thunks.dispatch;loader.env.Environment.addBuiltinExportComptimeCC__func_3917__struct_3919.thunkHandler;win32.gdi32.drawing.StretchDIBits;win32.gdi32.drawing.blitDIBScaled 513
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.thunks.dispatch;loader.env.Environment.addBuiltinExportComptimeCC__func_3949__struct_3951.thunkHandler;win32.gdi32.drawing.SetDIBitsToDevice;win32.gdi32.drawing.blitDIBScaled 46
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.thunks.dispatch;loader.env.Environment.addBuiltinExportComptimeCC__func_3957__struct_3959.thunkHandler;win32.gdi32.drawing.PatBlt 16

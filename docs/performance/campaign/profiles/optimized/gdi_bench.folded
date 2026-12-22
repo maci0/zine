@@ -1,0 +1,8 @@
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.execute.execGroup5 1
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.execute.executeInsn 2
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.thunks.dispatch;loader.env.Environment.addBuiltinExportComptimeCC__func_3909__struct_3911.thunkHandler;win32.gdi32.drawing.BitBlt 1
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.thunks.dispatch;loader.env.Environment.addBuiltinExportComptimeCC__func_3909__struct_3911.thunkHandler;win32.gdi32.drawing.BitBlt;win32.gdi32.drawing.BitBlt;<deduplicated_symbol> 8
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.thunks.dispatch;loader.env.Environment.addBuiltinExportComptimeCC__func_3917__struct_3919.thunkHandler;win32.gdi32.drawing.StretchDIBits;win32.gdi32.drawing.blitDIBScaled;win32.gdi32.drawing.blitDIBScaled.RowKernel.dispatchOp__func_7503 263
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.thunks.dispatch;loader.env.Environment.addBuiltinExportComptimeCC__func_3917__struct_3919.thunkHandler;win32.gdi32.drawing.StretchDIBits;win32.gdi32.drawing.blitDIBScaled;win32.gdi32.drawing.blitDIBScaled.RowKernel.dispatchOp__func_7507 264
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.thunks.dispatch;loader.env.Environment.addBuiltinExportComptimeCC__func_3949__struct_3951.thunkHandler;win32.gdi32.drawing.SetDIBitsToDevice;win32.gdi32.drawing.blitDIBScaled;win32.gdi32.drawing.blitDIBScaled.RowKernel.dispatchOp__func_7504 40
+thread;start;main;main.main;x86.execute.run;x86.execute.step;x86.thunks.dispatch;loader.env.Environment.addBuiltinExportComptimeCC__func_3957__struct_3959.thunkHandler;win32.gdi32.drawing.PatBlt 35
