@@ -336,8 +336,13 @@ pub const GuestImage = struct {
         const heap_size: u32 = @intCast(pe_mod.guestHeapReserve(nt.OptionalHeader.SizeOfHeapReserve));
         const total_size: usize = @as(usize, image_size) + stack_size + THUNK_RESERVE_BYTES + heap_size;
 
-        const combined_buf = try std.heap.page_allocator.alloc(u8, total_size);
-        @memset(combined_buf, 0);
+        // Use platform.mmap directly rather than page_allocator.alloc: in
+        // ReleaseSafe, Allocator.alloc fills the entire 128-512 MiB region
+        // with 0xAA, eagerly faulting thousands of physical pages on startup.
+        // Anonymous mmap returns OS demand-zeroed pages with zero upfront RSS.
+        const platform = @import("platform.zig");
+        const combined_buf = try platform.mmap(null, total_size, false, -1, 0, false, false);
+        if (comptime platform.is_wasm) @memset(combined_buf, 0);
 
         const thunk_base_addr: u32 = preferred_base +% image_size +% stack_size;
         const gmem = try allocator.create(x86_memory.GuestMemory);

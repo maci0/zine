@@ -418,12 +418,18 @@ pub fn main(init: std.process.Init) !void {
         return error.ImageTooLarge;
     }
     const image_size: u32 = @intCast(mapped_len);
-    const combined_buf = try allocator.alloc(u8, @intCast(combined_size));
+    // Use rawAlloc on page_allocator so ReleaseSafe does not poison-fill the
+    // entire 128-512 MiB heap with 0xAA (WASM memory.grow pages start zeroed,
+    // image/stack/thunks are initialized below, and guestAlloc zeroes blocks).
+    const combined_len: usize = @intCast(combined_size);
+    const combined_ptr = std.heap.page_allocator.rawAlloc(combined_len, .@"1", @returnAddress()) orelse return error.OutOfMemory;
+    const combined_buf: []u8 = combined_ptr[0..combined_len];
 
     @memset(combined_buf[image_size .. image_size + STACK_SIZE], 0);
 
-    // Fill the thunk area with INT3 (0xCC) for safety
-    @memset(combined_buf[image_size + STACK_SIZE ..], 0xCC);
+    // Fill only the thunk reserve with INT3 (0xCC) for safety; do not touch
+    // the 128-512 MiB heap region beyond it (guestAlloc zeroes on allocation).
+    @memset(combined_buf[image_size + STACK_SIZE .. image_size + STACK_SIZE + THUNK_RESERVE], 0xCC);
 
     const thunk_base_addr = preferred_base +% image_size +% STACK_SIZE;
 
@@ -888,7 +894,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
             if (p) |s| std.heap.page_allocator.free(std.mem.span(s));
         }
         child_argv_ptrs.deinit(std.heap.page_allocator);
-        if (child_buf) |b| child_alloc.free(b);
+        if (child_buf) |b| std.heap.page_allocator.rawFree(b, .@"1", @returnAddress());
         child_env.deinit();
     }
 
@@ -942,8 +948,11 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     // do this if the parent's combined_buf doesn't overlap. If both PEs have the
     // same preferred base, fall back to a separate buffer (child won't get correct
     // pointer dereferences in stubs, but at least won't crash the parent).
-    child_buf = child_alloc.alloc(u8, @intCast(child_combined_size)) catch |e| {
-        log.err("wasm: spawn handler: allocating {d} bytes for '{s}' failed: {}", .{ child_combined_size, exe_path, e });
+    const child_len: usize = @intCast(child_combined_size);
+    child_buf = if (std.heap.page_allocator.rawAlloc(child_len, .@"1", @returnAddress())) |p|
+        p[0..child_len]
+    else {
+        log.err("wasm: spawn handler: allocating {d} bytes for '{s}' failed: OutOfMemory", .{ child_combined_size, exe_path });
         return -1;
     };
     const child_mem = child_buf.?;
@@ -956,7 +965,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
         pe_preferred;
 
     @memset(child_mem[child_image_size .. child_image_size + CHILD_STACK], 0);
-    @memset(child_mem[child_image_size + CHILD_STACK ..], 0xCC);
+    @memset(child_mem[child_image_size + CHILD_STACK .. child_image_size + CHILD_STACK + CHILD_THUNK], 0xCC);
 
     const child_thunk_base = child_preferred +% child_image_size +% CHILD_STACK;
     var child_guest_mem = x86_memory.GuestMemory{

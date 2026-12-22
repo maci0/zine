@@ -66,18 +66,26 @@ fn getElapsedMs() u64 {
 const PAGE_SHIFT = 12; // 4 KB pages
 const MAX_PAGES = 256 * 1024; // 1 GB coverage → 256K pages
 
-/// Hot counters are atomic: tickEip runs per instruction on every guest
-/// thread, and a plain `+=` lost updates under load (reproduced at
-/// 608235/1600000 expected). Relaxed suffices — the report only needs
-/// approximate totals, and dump() runs after guest threads stop.
-var eip_pages_plain: [MAX_PAGES]u64 = @splat(0);
+/// Lazily allocated on first tick so normal runs (without `--profile`) pay
+/// zero BSS/RSS/linear-memory cost for the 2 MiB page heat map.
+var eip_pages_plain: ?[]u64 = null;
 var total_insns_plain: u64 = 0;
+
+fn ensureEipPagesLocked() ?[]u64 {
+    if (eip_pages_plain) |pages| return pages;
+    const pages = std.heap.page_allocator.alloc(u64, MAX_PAGES) catch return null;
+    @memset(pages, 0);
+    eip_pages_plain = pages;
+    return pages;
+}
 
 fn tickEipLocked(eip: u32) void {
     total_insns_plain += 1;
     const page = eip >> PAGE_SHIFT;
     if (page < MAX_PAGES) {
-        eip_pages_plain[page] += 1;
+        if (ensureEipPagesLocked()) |pages| {
+            pages[page] += 1;
+        }
     }
 }
 
@@ -222,21 +230,23 @@ pub fn dump() void {
         var top_idx: [TOP_N]u32 = @splat(0);
         var top_cnt: [TOP_N]u64 = @splat(0);
         var top_n: usize = 0;
-        for (0..MAX_PAGES) |i| {
-            const cnt = eip_pages_plain[i];
-            if (cnt == 0) continue;
-            var pos: usize = 0;
-            while (pos < top_n and top_cnt[pos] > cnt) : (pos += 1) {}
-            if (pos == TOP_N) continue;
-            const upto = @min(top_n, TOP_N - 1);
-            var k = upto;
-            while (k > pos) : (k -= 1) {
-                top_idx[k] = top_idx[k - 1];
-                top_cnt[k] = top_cnt[k - 1];
+        if (eip_pages_plain) |pages| {
+            for (0..MAX_PAGES) |i| {
+                const cnt = pages[i];
+                if (cnt == 0) continue;
+                var pos: usize = 0;
+                while (pos < top_n and top_cnt[pos] > cnt) : (pos += 1) {}
+                if (pos == TOP_N) continue;
+                const upto = @min(top_n, TOP_N - 1);
+                var k = upto;
+                while (k > pos) : (k -= 1) {
+                    top_idx[k] = top_idx[k - 1];
+                    top_cnt[k] = top_cnt[k - 1];
+                }
+                top_idx[pos] = @intCast(i);
+                top_cnt[pos] = cnt;
+                if (top_n < TOP_N) top_n += 1;
             }
-            top_idx[pos] = @intCast(i);
-            top_cnt[pos] = cnt;
-            if (top_n < TOP_N) top_n += 1;
         }
         for (top_idx[0..top_n], top_cnt[0..top_n]) |page, cnt| {
             const addr = page << PAGE_SHIFT;
@@ -315,7 +325,7 @@ pub fn dump() void {
 pub fn reset() void {
     counters_mutex.lock();
     defer counters_mutex.unlock();
-    @memset(eip_pages_plain[0..], 0);
+    if (eip_pages_plain) |pages| @memset(pages, 0);
     @memset(opcode_counts_plain[0..], 0);
     @memset(thunk_counts_plain[0..], 0);
     thunk_names_mutex.lock();
@@ -345,7 +355,7 @@ test "profiler: tick and dump" {
     tickEip(0x00402000); // different page
     tickEip(0x00401000);
     try std.testing.expectEqual(@as(u64, 3), total_insns_plain);
-    try std.testing.expectEqual(@as(u64, 2), eip_pages_plain[page_idx]);
+    try std.testing.expectEqual(@as(u64, 2), eip_pages_plain.?[page_idx]);
 
     tickOpcode(0x89); // MOV
     tickOpcode(0x89);
@@ -356,7 +366,7 @@ test "profiler: tick and dump" {
     // Batched tick drives both tables from one call, as the interpreter does.
     tickInsn(0x00401000, 0x89);
     try std.testing.expectEqual(@as(u64, 4), total_insns_plain);
-    try std.testing.expectEqual(@as(u64, 3), eip_pages_plain[page_idx]);
+    try std.testing.expectEqual(@as(u64, 3), eip_pages_plain.?[page_idx]);
     try std.testing.expectEqual(@as(u64, 3), opcode_counts_plain[0x89]);
 
     registerThunkName(0, "GetMessage");
@@ -408,13 +418,13 @@ test "profiler: out of range indices are safe" {
     // The last page inside the tracked 1 GB, then the first one past it.
     // 0x3FFFFFFF >> 12 is MAX_PAGES - 1, 0x40000000 >> 12 is MAX_PAGES.
     tickEip(0x3FFFFFFF);
-    try std.testing.expectEqual(@as(u64, 1), eip_pages_plain[MAX_PAGES - 1]);
+    try std.testing.expectEqual(@as(u64, 1), eip_pages_plain.?[MAX_PAGES - 1]);
 
     tickEip(0x40000000);
     try std.testing.expectEqual(@as(u64, 2), total_insns_plain); // counted
     // The tick past the range must leave every page entry untouched, so the
     // last tracked page still holds the single count from above.
-    try std.testing.expectEqual(@as(u64, 1), eip_pages_plain[MAX_PAGES - 1]);
+    try std.testing.expectEqual(@as(u64, 1), eip_pages_plain.?[MAX_PAGES - 1]);
 
     // Highest valid thunk ID is counted; anything at or above MAX_THUNKS
     // must be dropped instead of writing past the table.

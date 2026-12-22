@@ -337,7 +337,11 @@ pub noinline fn callCompat32_4(target: u32, arg0: u32, arg1: u32, arg2: u32, arg
         log.err("compat: no thunk pool, cannot call a 32-bit target", .{});
         return 0;
     }
-    // Allocate return stub (INT 0xFE) if not yet done
+    // Allocate and cache the return stub (INT 0xFE) once so repeated compat
+    // callbacks do not leak 6-byte slots from the fixed thunk pool.
+    const RetStub = struct {
+        var addr: u32 = 0;
+    };
     if (return_thunk_id == 0) {
         return_thunk_id = thunks.registerThunk(.{
             .name = "__compat_return",
@@ -349,10 +353,13 @@ pub noinline fn callCompat32_4(target: u32, arg0: u32, arg1: u32, arg2: u32, arg
             }.handler,
         });
     }
-    const ret_stub = allocThunk(return_thunk_id) orelse {
-        log.err("compat: thunk pool exhausted, cannot allocate a return stub", .{});
-        return 0;
-    };
+    if (RetStub.addr == 0) {
+        RetStub.addr = allocThunk(return_thunk_id) orelse {
+            log.err("compat: thunk pool exhausted, cannot allocate a return stub", .{});
+            return 0;
+        };
+    }
+    const ret_stub = RetStub.addr;
 
     // Use a shared 1MB guest stack for all compat calls (avoid C1063 stack
     // overflow errors from CRT stack checks). The stack is allocated once

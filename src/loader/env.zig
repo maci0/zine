@@ -135,8 +135,17 @@ pub const Environment = struct {
     /// Ensure a BuiltinModule exists for the given DLL name (case-insensitive).
     /// Creates a fake PE header for the module if it doesn't exist yet.
     fn getOrCreateModule(self: *Environment, dll: []const u8) !*BuiltinModule {
-        const lower_dll = try self.allocator.alloc(u8, dll.len);
-        defer self.allocator.free(lower_dll);
+        var stack_buf: [128]u8 = undefined;
+        var heap_buf: ?[]u8 = null;
+        defer if (heap_buf) |b| self.allocator.free(b);
+
+        const lower_dll: []u8 = if (dll.len <= stack_buf.len)
+            stack_buf[0..dll.len]
+        else blk: {
+            const b = try self.allocator.alloc(u8, dll.len);
+            heap_buf = b;
+            break :blk b;
+        };
         _ = std.ascii.lowerString(lower_dll, dll);
 
         if (self.builtins.get(lower_dll)) |existing| {
@@ -456,12 +465,12 @@ pub const Environment = struct {
                     // Pop return address (pushed by the CALL instruction)
                     const ret_addr = cpu.pop32();
 
-                    // Read parameters from guest stack; a thiscall stub
-                    // takes ECX as its first.
+                    // Read only the stub's actual parameters from the guest stack
+                    // instead of all 16 slots; a thiscall stub takes ECX as arg 0.
                     const first_stack_arg: usize = if (conv == .thiscall) 1 else 0;
                     var args: [16]u32 = undefined;
                     if (conv == .thiscall) args[0] = cpu.ecx;
-                    inline for (first_stack_arg..16) |i| {
+                    inline for (first_stack_arg..param_len) |i| {
                         args[i] = cpu.memory.read32(cpu.esp +% @as(u32, @intCast((i - first_stack_arg) * 4)));
                     }
 
@@ -627,9 +636,9 @@ pub const Environment = struct {
                 fn thunkHandler(cpu: *Cpu) void {
                     const ret_addr = cpu.pop32();
 
-                    // Read fixed parameters from guest stack
-                    var args: [16]u32 = undefined;
-                    inline for (0..16) |i| {
+                    // Read only fixed parameters from guest stack
+                    var args: [fixed_params]u32 = undefined;
+                    inline for (0..fixed_params) |i| {
                         args[i] = cpu.memory.read32(cpu.esp +% @as(u32, @intCast(i * 4)));
                     }
 

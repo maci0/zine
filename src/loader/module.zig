@@ -178,8 +178,12 @@ pub const Module = struct {
             log.err("Module.load: '{s}': file size {d} exceeds the {d}-byte loader cap (32-bit guest address space)", .{ path, file_size, max_pe_file_bytes });
             return error.InvalidPELayout;
         }
-        const file_data = try allocator.alloc(u8, @intCast(file_size));
-        errdefer allocator.free(file_data);
+        // Stage raw file bytes in page_allocator (outside the caller's arena)
+        // so freeing after section mapping actually releases the memory; keep
+        // `allocator` in unit tests so testing.allocator still tracks every byte.
+        const file_alloc = if (builtin.is_test) allocator else std.heap.page_allocator;
+        const file_data = try file_alloc.alloc(u8, @intCast(file_size));
+        defer file_alloc.free(file_data);
 
         // A short read leaves the tail of file_data uninitialized, and the PE
         // parser would then read garbage as if it were file content. Report
@@ -376,10 +380,9 @@ pub const Module = struct {
             null;
         // The file bytes were only a staging buffer for the mapping above.
         // Repoint the parser at the mapped header page (same offsets, guest
-        // relocations applied to it like any other image byte) and free the
-        // staging copy now: retaining it doubled every loaded PE's memory.
+        // relocations applied to it like any other image byte); `defer` above
+        // releases the staging copy on return.
         parser.data = mapped_slice;
-        allocator.free(file_data);
         mod.* = .{
             .allocator = allocator,
             .name = name,

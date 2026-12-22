@@ -281,8 +281,7 @@ fn neutralizeControlChars(src: []const u8, dst: []u8) []const u8 {
         }
     }
     if (!has_control) {
-        @memcpy(dst[0..src.len], src);
-        return dst[0..src.len];
+        return src;
     }
     const digits = "0123456789abcdef";
     var read: usize = 0;
@@ -372,24 +371,24 @@ pub fn redactEnvValue(name: []const u8, value: []const u8) []const u8 {
 /// it is inlined into every caller; on x86_64 the compat SIGSEGV dispatcher
 /// runs host code on the guest's stack, which cannot hold 80 KiB more per
 /// frame. `emit_mutex` is a spinlock because TLS is unusable in that handler.
-var emit_mutex: runtime.Mutex = .{};
-var log_buf: [16384]u8 = undefined;
-var clean_buf: [log_buf.len * 4]u8 = undefined;
-
 /// Records larger than `log_buf` are truncated, not kept whole: the marker
 /// says so in the record itself. A truncated guest string (a file name, a
 /// window title) otherwise reads as the value itself, and the next record
 /// starts mid-string with nothing to say the line was cut.
 const truncated_marker = "…[truncated]";
 
-/// Buffers for a truncated record: `clean_buf` plus the marker. Static
-/// (like `log_buf`/`clean_buf`) because `emit` inlines into every caller.
-var marked_buf: [log_buf.len * 4 + truncated_marker.len]u8 = undefined;
+var emit_mutex: runtime.Mutex = .{};
+var log_buf: [16384]u8 = undefined;
+/// Holds neutralized output plus optional `truncated_marker` suffix.
+var clean_buf: [log_buf.len * 4 + truncated_marker.len]u8 = undefined;
 
-/// Stack buffer for `printSanitized` format output before neutralization.
-/// Sized like `log_buf`: the sanitized paths interpolate one argv/target
-/// string, never a record.
-var sanitized_scratch: [16384]u8 = undefined;
+fn appendTruncatedMarker(redacted: []const u8) []const u8 {
+    if (redacted.ptr != &clean_buf) {
+        @memcpy(clean_buf[0..redacted.len], redacted);
+    }
+    @memcpy(clean_buf[redacted.len..][0..truncated_marker.len], truncated_marker);
+    return clean_buf[0 .. redacted.len + truncated_marker.len];
+}
 
 /// Formats `fmt`/`args`, neutralizes control bytes (including interior
 /// newlines, which would forge a second line), redacts the home path, and
@@ -406,7 +405,7 @@ pub fn printSanitized(comptime fmt: []const u8, args: anytype) void {
 
     var overflowed = false;
     const body = blk: {
-        var w: std.Io.Writer = .fixed(&sanitized_scratch);
+        var w: std.Io.Writer = .fixed(&log_buf);
         w.print(fmt, args) catch {
             overflowed = true;
             break :blk w.buffered();
@@ -419,9 +418,7 @@ pub fn printSanitized(comptime fmt: []const u8, args: anytype) void {
         std.debug.print("{s}", .{redacted});
         return;
     }
-    @memcpy(marked_buf[0..redacted.len], redacted);
-    @memcpy(marked_buf[redacted.len..][0..truncated_marker.len], truncated_marker);
-    std.debug.print("{s}", .{marked_buf[0 .. redacted.len + truncated_marker.len]});
+    std.debug.print("{s}", .{appendTruncatedMarker(redacted)});
 }
 
 test "printSanitized neutralization primitives escape controls and interior newlines" {
@@ -498,11 +495,7 @@ pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
     };
 
     const redacted0 = neutralizeControlChars(redactHome(@constCast(body)), &clean_buf);
-    const redacted = if (overflowed) blk: {
-        @memcpy(marked_buf[0..redacted0.len], redacted0);
-        @memcpy(marked_buf[redacted0.len..][0..truncated_marker.len], truncated_marker);
-        break :blk marked_buf[0 .. redacted0.len + truncated_marker.len];
-    } else redacted0;
+    const redacted = if (overflowed) appendTruncatedMarker(redacted0) else redacted0;
     const needs_nl = redacted.len == 0 or redacted[redacted.len - 1] != '\n';
     if (builtin.target.os.tag == .linux) {
         // Direct write to fd 2 avoids the locked-stderr vtable in std.debug.print.

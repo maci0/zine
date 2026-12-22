@@ -193,7 +193,9 @@ fn heapAlloc(size: usize) ?[*]u8 {
     if (heap_base == null or heap_pos + want > heap_cap) {
         const chunk_size = @max(want + 4096, heap_chunk_size);
         const mem = allocHeapChunk(chunk_size) orelse return null;
-        @memset(mem, 0);
+        // Native anonymous mmap returns OS demand-zeroed pages; only WASM
+        // (which recycles linear memory) needs an explicit memset here.
+        if (comptime @import("../platform.zig").is_wasm) @memset(mem, 0);
         heap_base = mem.ptr;
         heap_pos = 0;
         heap_cap = chunk_size;

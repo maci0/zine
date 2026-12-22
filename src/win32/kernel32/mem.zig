@@ -89,7 +89,7 @@ pub fn VirtualAlloc(lpAddress: usize, dwSize: usize, flAllocationType: u32, flPr
             log.err("VirtualAlloc(reserve): mmap(size={d}) failed: {t}", .{ dwSize, err });
             return 0;
         };
-        @memset(ptr, 0);
+        if (comptime platform.is_wasm) @memset(ptr, 0);
         vallocTrack(@intFromPtr(ptr.ptr), dwSize);
         if (trace.enable_tracing) trace.print("KERNEL32: VirtualAlloc -> {x} (reserved)\n", .{@intFromPtr(ptr.ptr)});
         return @intFromPtr(ptr.ptr);
@@ -103,7 +103,7 @@ pub fn VirtualAlloc(lpAddress: usize, dwSize: usize, flAllocationType: u32, flPr
         log.err("VirtualAlloc: mmap(size={d}, exec={}) failed: {t}", .{ alloc_size, needs_exec, err });
         return 0;
     };
-    @memset(ptr, 0);
+    if (comptime platform.is_wasm) @memset(ptr, 0);
     vallocTrack(@intFromPtr(ptr.ptr), alloc_size);
 
     if (trace.enable_tracing) trace.print("KERNEL32: VirtualAlloc -> {x}\n", .{@intFromPtr(ptr.ptr)});
