@@ -430,8 +430,8 @@ jobs:
       - name: Unit tests
         run: bash tests/check.sh test
       # Every test-bearing source must be reached from src/test_root.zig, or
-      # its tests run nowhere while the suite stays green. After the unit
-      # tests so the collection proof reads the binary they just built.
+      # its tests run nowhere while the suite stays green. Reuse the full
+      # unit test build to verify the collected declarations.
       - name: Every test file is collected
         run: bash tests/check.sh check_tests
       - name: Shipped-level lane exactness tests
