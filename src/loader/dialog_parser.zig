@@ -28,17 +28,23 @@ pub const DialogItem = struct {
     class: []const u8,
 };
 
-/// Reads a NUL-terminated UTF-16 string from a PE resource and returns it as
-/// UTF-8. Surrogate pairs are combined, so characters outside the BMP survive
-/// the trip into the JSON the frontend parses; an unpaired half has no UTF-8
-/// form and becomes U+FFFD. `first` is the leading code unit when the caller
-/// has already read it.
-fn readUtf16String(allocator: std.mem.Allocator, reader: *std.Io.Reader, first: ?u16) ![]u8 {
-    var list: std.ArrayList(u8) = .empty;
-    errdefer list.deinit(allocator);
+/// Reads a NUL-terminated UTF-16 string from a PE resource into `list` as
+/// UTF-8 (clearing `list` first, retaining capacity). Surrogate pairs are
+/// combined, so characters outside the BMP survive the trip into the JSON the
+/// frontend parses; an unpaired half has no UTF-8 form and becomes U+FFFD.
+/// `first` is the leading code unit when the caller has already read it.
+fn readUtf16StringInto(allocator: std.mem.Allocator, list: *std.ArrayList(u8), reader: *std.Io.Reader, first: ?u16, comptime strip_cr: bool) !void {
+    list.clearRetainingCapacity();
 
     var unit = first orelse try reader.takeInt(u16, .little);
     while (unit != 0) {
+        if (unit < 0x80) {
+            if (!strip_cr or unit != '\r') {
+                try list.append(allocator, @intCast(unit));
+            }
+            unit = try reader.takeInt(u16, .little);
+            continue;
+        }
         var cp: u21 = unit;
         if (unit >= 0xD800 and unit < 0xDC00) {
             cp = 0xFFFD;
@@ -50,17 +56,18 @@ fn readUtf16String(allocator: std.mem.Allocator, reader: *std.Io.Reader, first: 
                     // `next` is already consumed and is not part of the pair,
                     // so it must be emitted as a code point of its own or the
                     // character is lost from the string.
-                    try appendCodepoint(allocator, &list, 0xFFFD);
-                    try appendCodepoint(allocator, &list, next);
+                    try appendCodepoint(allocator, list, 0xFFFD);
+                    if (!strip_cr or next != '\r') {
+                        try appendCodepoint(allocator, list, next);
+                    }
                 }
             }
         } else if (unit >= 0xDC00 and unit < 0xE000) {
             cp = 0xFFFD;
         }
-        try appendCodepoint(allocator, &list, cp);
+        try appendCodepoint(allocator, list, cp);
         unit = try reader.takeInt(u16, .little);
     }
-    return list.toOwnedSlice(allocator);
 }
 
 fn appendCodepoint(allocator: std.mem.Allocator, list: *std.ArrayList(u8), cp: u21) !void {
@@ -139,8 +146,10 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
         }
     }
 
-    const title = try readUtf16String(allocator, &reader, null);
-    defer allocator.free(title);
+    var scratch: std.ArrayList(u8) = .empty;
+    defer scratch.deinit(allocator);
+
+    try readUtf16StringInto(allocator, &scratch, &reader, null, false);
 
     // DS_SETFONT = 0x40
     if ((style & 0x40) != 0) {
@@ -156,21 +165,15 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
         }
     }
 
-    // Parse items
-    var items = std.ArrayList(DialogItem).empty;
-    defer {
-        for (items.items) |item| {
-            allocator.free(item.text);
-        }
-        items.deinit(allocator);
-    }
-    var owned_classes = std.ArrayList([]const u8).empty;
-    defer {
-        for (owned_classes.items) |class| {
-            allocator.free(class);
-        }
-        owned_classes.deinit(allocator);
-    }
+    // Stream directly into the JSON writer instead of building an intermediate
+    // DialogItem AST (eliminates O(cdit) per-item heap allocations).
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const w = &aw.writer;
+
+    try w.writeAll("{\"type\": \"custom_dialog\", \"title\": \"");
+    try json_utils.writeJsonString(w, scratch.items);
+    try w.print("\", \"x\": {d}, \"y\": {d}, \"cx\": {d}, \"cy\": {d}, \"items\": [", .{ dlg_x, dlg_y, dlg_cx, dlg_cy });
 
     var i: usize = 0;
     while (i < cdit) : (i += 1) {
@@ -227,63 +230,31 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
             // String class name — capture it (e.g. SysTabControl32, SysListView32).
             // `c` is the first code unit, already consumed; pass it on or the
             // first character of every string class name is lost.
-            const class_buf = try readUtf16String(allocator, &reader, c);
-            if (class_buf.len > 0) {
-                class_name = class_buf;
-                // The atom names above are string literals, so only the parsed
-                // ones are owned and freed on the way out.
-                try owned_classes.append(allocator, class_buf);
-            } else {
-                allocator.free(class_buf);
+            try readUtf16StringInto(allocator, &scratch, &reader, c, false);
+            if (scratch.items.len > 0) {
+                class_name = scratch.items;
             }
         }
 
-        // Title array
-        var text_buf: std.ArrayList(u8) = .empty;
-        defer text_buf.deinit(allocator);
+        if (i > 0) try w.writeAll(", ");
+        try w.print("{{\"id\": {d}, \"x\": {d}, \"y\": {d}, \"cx\": {d}, \"cy\": {d}, \"style\": {d}, \"class\": \"", .{ id, item_x, item_y, item_cx, item_cy, item_style });
+        try json_utils.writeJsonString(w, class_name);
+        try w.writeAll("\", \"text\": \"");
+
+        // Title array (reuse scratch now that class_name has been written)
         c = try reader.takeInt(u16, .little);
         if (c == 0xFFFF) {
             _ = try reader.takeInt(u16, .little);
         } else {
             // The first unit was already consumed; CR/LF pairs become a single
             // LF, as the resource compiler stores multi-line text that way.
-            const text = try readUtf16String(allocator, &reader, c);
-            defer allocator.free(text);
-            for (text) |unit| {
-                if (unit != '\r') try text_buf.append(allocator, unit);
-            }
+            try readUtf16StringInto(allocator, &scratch, &reader, c, true);
+            try json_utils.writeJsonString(w, scratch.items);
         }
+        try w.writeAll("\"}");
 
         const creation_data_len = try reader.takeInt(u16, .little);
         try reader.discardAll(creation_data_len);
-
-        try items.append(allocator, .{
-            .id = id,
-            .x = item_x,
-            .y = item_y,
-            .cx = item_cx,
-            .cy = item_cy,
-            .style = item_style,
-            .text = try text_buf.toOwnedSlice(allocator),
-            .class = class_name,
-        });
-    }
-
-    var aw: std.Io.Writer.Allocating = .init(allocator);
-    defer aw.deinit();
-    const w = &aw.writer;
-
-    try w.writeAll("{\"type\": \"custom_dialog\", \"title\": \"");
-    try json_utils.writeJsonString(w, title);
-    try w.print("\", \"x\": {d}, \"y\": {d}, \"cx\": {d}, \"cy\": {d}, \"items\": [", .{ dlg_x, dlg_y, dlg_cx, dlg_cy });
-
-    for (items.items, 0..) |item, idx| {
-        if (idx > 0) try w.writeAll(", ");
-        try w.print("{{\"id\": {d}, \"x\": {d}, \"y\": {d}, \"cx\": {d}, \"cy\": {d}, \"style\": {d}, \"class\": \"", .{ item.id, item.x, item.y, item.cx, item.cy, item.style });
-        try json_utils.writeJsonString(w, item.class);
-        try w.writeAll("\", \"text\": \"");
-        try json_utils.writeJsonString(w, item.text);
-        try w.writeAll("\"}");
     }
 
     try w.writeAll("]}");

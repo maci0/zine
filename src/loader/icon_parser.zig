@@ -80,36 +80,46 @@ pub fn parseIconData(allocator: std.mem.Allocator, data: []const u8, icon_data: 
         return null;
     }
 
-    // Build ICO buffer
-    var ico_alloc: std.Io.Writer.Allocating = .init(allocator);
-    defer ico_alloc.deinit();
-    const writer = &ico_alloc.writer;
-    try writer.writeInt(u16, 0, .little);
-    try writer.writeInt(u16, 1, .little);
-    try writer.writeInt(u16, 1, .little);
+    // Build 22-byte ICO header on the stack and base64-encode straight into
+    // the final JSON buffer (1 allocation instead of 3 full payload copies).
+    var hdr: [22]u8 = undefined;
+    std.mem.writeInt(u16, hdr[0..2], 0, .little);
+    std.mem.writeInt(u16, hdr[2..4], 1, .little);
+    std.mem.writeInt(u16, hdr[4..6], 1, .little);
+    hdr[6] = bWidth;
+    hdr[7] = bHeight;
+    hdr[8] = bColorCount;
+    hdr[9] = bReserved;
+    std.mem.writeInt(u16, hdr[10..12], wPlanes, .little);
+    std.mem.writeInt(u16, hdr[12..14], wBitCount, .little);
+    std.mem.writeInt(u32, hdr[14..18], @intCast(icon_data.len), .little);
+    std.mem.writeInt(u32, hdr[18..22], 22, .little);
 
-    try writer.writeByte(bWidth);
-    try writer.writeByte(bHeight);
-    try writer.writeByte(bColorCount);
-    try writer.writeByte(bReserved);
-    try writer.writeInt(u16, wPlanes, .little);
-    try writer.writeInt(u16, wBitCount, .little);
-    try writer.writeInt(u32, @intCast(icon_data.len), .little);
-    try writer.writeInt(u32, 22, .little);
-
-    try writer.writeAll(icon_data);
-
-    const ico_bytes = writer.buffer[0..writer.end];
-
-    // Base64 encode
+    const prefix = "{\"type\":\"set_icon\",\"base64\":\"";
+    const suffix = "\"}";
     const b64_encoder = std.base64.standard.Encoder;
-    const b64_len = b64_encoder.calcSize(ico_bytes.len);
+    const ico_len = hdr.len + icon_data.len;
+    const b64_len = b64_encoder.calcSize(ico_len);
 
-    const b64_buf = try allocator.alloc(u8, b64_len);
-    defer allocator.free(b64_buf);
-    _ = b64_encoder.encode(b64_buf, ico_bytes);
-
-    const json_str = try allocator.print("{{\"type\":\"set_icon\",\"base64\":\"{s}\"}}", .{b64_buf});
+    const json_str = try allocator.alloc(u8, prefix.len + b64_len + suffix.len);
+    @memcpy(json_str[0..prefix.len], prefix);
+    const b64_dst = json_str[prefix.len .. prefix.len + b64_len];
+    if (icon_data.len < 2) {
+        var combined: [24]u8 = undefined;
+        @memcpy(combined[0..22], &hdr);
+        @memcpy(combined[22 .. 22 + icon_data.len], icon_data);
+        _ = b64_encoder.encode(b64_dst, combined[0 .. 22 + icon_data.len]);
+    } else {
+        // 22 header bytes + first 2 payload bytes = 24 bytes (exact multiple
+        // of 3 -> 32 base64 chars with no padding), then encode the rest directly.
+        var head24: [24]u8 = undefined;
+        @memcpy(head24[0..22], &hdr);
+        head24[22] = icon_data[0];
+        head24[23] = icon_data[1];
+        _ = b64_encoder.encode(b64_dst[0..32], &head24);
+        _ = b64_encoder.encode(b64_dst[32..], icon_data[2..]);
+    }
+    @memcpy(json_str[prefix.len + b64_len ..], suffix);
 
     if (trace.enable_tracing) trace.print("ICON PARSER: Successfully extracted icon and encoded to base64\n", .{});
     return json_str;

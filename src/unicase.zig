@@ -212,6 +212,7 @@ fn pairIsUpper(c: u16) ?bool {
 /// Whether `c` is an upper-case letter. German sharp s and the other letters
 /// with no upper-case form are not one.
 pub fn isUpper(c: u16) bool {
+    if (c < 0x80) return c >= 'A' and c <= 'Z';
     if (pairIsUpper(c)) |in_block| return in_block;
     for (upper_case_only) |u| {
         if (c == u) return true;
@@ -222,6 +223,7 @@ pub fn isUpper(c: u16) bool {
 /// Whether `c` is a lower-case letter. Dotted capital I, y diaeresis and the
 /// other letters with no lower-case form are not one.
 pub fn isLower(c: u16) bool {
+    if (c < 0x80) return c >= 'a' and c <= 'z';
     if (pairIsUpper(c)) |in_block| return !in_block;
     for (lower_case_only) |l| {
         if (c == l) return true;
@@ -273,6 +275,7 @@ fn isCaselessLetter(c: u16) bool {
 /// Whether `c` is a letter: one with a case partner, one of the fixed-case
 /// letters, or one of the caseless letters.
 pub fn isAlphabetic(c: u16) bool {
+    if (c < 0x80) return (c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z');
     if (isUpper(c) or isLower(c)) return true;
     for (case_less_letters) |l| {
         if (c == l) return true;
@@ -370,19 +373,39 @@ fn langSubtagLen(name: []const u8) usize {
     return name.len;
 }
 
+const ansi_lower_lut: [256]u8 = blk: {
+    @setEvalBranchQuota(100_000);
+    var lut: [256]u8 = undefined;
+    for (0..256) |i| {
+        const b: u8 = @intCast(i);
+        const folded = toLower(@as(u16, @intCast(ansi.byteToCodepoint(b))));
+        lut[i] = ansi.codepointToByte(folded) orelse b;
+    }
+    break :blk lut;
+};
+
+const ansi_upper_lut: [256]u8 = blk: {
+    @setEvalBranchQuota(100_000);
+    var lut: [256]u8 = undefined;
+    for (0..256) |i| {
+        const b: u8 = @intCast(i);
+        const mapped = toUpper(@as(u16, @intCast(ansi.byteToCodepoint(b))));
+        lut[i] = ansi.codepointToByte(mapped) orelse b;
+    }
+    break :blk lut;
+};
+
 /// Lowercase one CP1252 byte, mapping the byte through the ANSI code page so
 /// accented Latin characters fold the way the wide comparison folds them.
 /// CP1252 has no 0x130 or 0x131, so this mapping is the same in every locale.
 pub fn toLowerAnsiByte(b: u8) u8 {
-    const folded = toLower(@as(u16, @intCast(ansi.byteToCodepoint(b))));
-    return ansi.codepointToByte(folded) orelse b;
+    return ansi_lower_lut[b];
 }
 
 /// Uppercase one CP1252 byte. Bytes with no encoding in the code page (the
 /// 0x80-0x9F range) are returned unchanged.
 pub fn toUpperAnsiByte(b: u8) u8 {
-    const mapped = toUpper(@as(u16, @intCast(ansi.byteToCodepoint(b))));
-    return ansi.codepointToByte(mapped) orelse b;
+    return ansi_upper_lut[b];
 }
 
 const testing = std.testing;

@@ -842,6 +842,7 @@ const table = [_]Decomp{
 /// covered ranges. Hangul syllables decompose algorithmically instead; see
 /// `hangulDecomp`.
 pub fn decomposition(cp: u21) ?[]const u21 {
+    if (cp < 0xC0 or cp > 0x212B) return null;
     var lo: usize = 0;
     var hi: usize = table.len;
     while (lo < hi) {
@@ -883,7 +884,8 @@ pub fn hangulDecomp(cp: u21, out: *[3]u21) ?usize {
 /// unlisted block never reorders against a listed one of a different
 /// class either; extending the ranges is the upgrade path.
 pub fn combiningClass(cp: u21) u8 {
-    if (cp >= 0x300 and cp <= 0x36F) {
+    if (cp < 0x300) return 0;
+    if (cp <= 0x36F) {
         const idx: usize = @intCast(cp - 0x300);
         return ccc_block[idx];
     }
@@ -1243,6 +1245,10 @@ pub const FoldedIter = struct {
 /// Split one code point into its canonical pieces: the table row when it
 /// has one, the Hangul jamo when it is a syllable, or the code point itself.
 pub fn decompose(cp: u21, out: *[max_decomp]u21) usize {
+    if (cp < 0xC0) {
+        out[0] = cp;
+        return 1;
+    }
     var hangul: [3]u21 = undefined;
     if (hangulDecomp(cp, &hangul)) |n| {
         for (hangul[0..n], 0..) |piece, i| out[i] = piece;

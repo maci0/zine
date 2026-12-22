@@ -24,6 +24,11 @@ pub var current_directory: [1024]u8 = undefined;
 /// Length in bytes of the valid prefix of `current_directory` (0 = unset).
 pub var current_directory_len: usize = 0;
 
+/// Cached POSIX form of `current_directory` (without trailing slash) so
+/// `toHostPath` does not re-run `win32ToPosix` on every relative path lookup.
+var current_directory_posix: [1024]u8 = undefined;
+var current_directory_posix_len: usize = 0;
+
 /// Guards the two fields above. Any guest thread can call SetCurrentDirectory
 /// or open a relative path, and `toHostPath` reads the buffer across a
 /// `win32ToPosix` conversion, so an unsynchronized writer hands the reader a
@@ -38,11 +43,31 @@ pub var current_directory_mutex: runtime.Mutex = .{};
 /// through a character, so the stored directory stays decodable.
 pub fn setCurrentDirectory(path: []const u8) void {
     const copy_len = text_utils.truncateUtf8(path, current_directory.len - 1).len;
+    var posix_tmp: [1024]u8 = undefined;
+    var posix_len: usize = win32ToPosix(path[0..copy_len], &posix_tmp) catch 0;
+    while (posix_len > 0 and posix_tmp[posix_len - 1] == '/') posix_len -= 1;
+
     current_directory_mutex.lock();
     defer current_directory_mutex.unlock();
     @memcpy(current_directory[0..copy_len], path[0..copy_len]);
     current_directory[copy_len] = 0;
     current_directory_len = copy_len;
+    @memcpy(current_directory_posix[0..posix_len], posix_tmp[0..posix_len]);
+    current_directory_posix_len = posix_len;
+}
+
+fn copyCurrentDirectoryPosix(out: *[1024]u8) usize {
+    current_directory_mutex.lock();
+    defer current_directory_mutex.unlock();
+    if (current_directory_posix_len > 0) {
+        @memcpy(out[0..current_directory_posix_len], current_directory_posix[0..current_directory_posix_len]);
+        return current_directory_posix_len;
+    }
+    if (current_directory_len == 0) return 0;
+    // Fallback if a test mutated `current_directory` / `current_directory_len` directly.
+    var len = win32ToPosix(current_directory[0..current_directory_len], out) catch return 0;
+    while (len > 0 and out[len - 1] == '/') len -= 1;
+    return len;
 }
 
 /// Lowercase the filename portion of `buf[0..len]` in place, returning the
@@ -94,12 +119,62 @@ const wasi_preopen_name_max = 4096;
 /// instead of relying on the host to fail promptly.
 const wasi_preopen_max = 64;
 
+/// Cached WASI preopen table (preopens are immutable for the process lifetime).
+/// Avoids repeated `fd_prestat_get` / `fd_prestat_dir_name` host calls on every
+/// file open/stat/access under WASI.
+const WasiPreopenEntry = struct {
+    fd: std.os.wasi.fd_t = 0,
+    name_len: u16 = 0,
+    name: [256]u8 = undefined,
+};
+var wasi_preopen_cache: [wasi_preopen_max]WasiPreopenEntry = undefined;
+var wasi_preopen_count: usize = 0;
+var wasi_preopen_has_long_name: bool = false;
+var wasi_preopen_inited: bool = false;
+
+fn ensureWasiPreopens() void {
+    if (comptime !is_wasi) return;
+    if (wasi_preopen_inited) return;
+    wasi_preopen_inited = true;
+    var fd: std.os.wasi.fd_t = 3;
+    var count: usize = 0;
+    while (count < wasi_preopen_max) : (fd += 1) {
+        var prestat: std.os.wasi.prestat_t = undefined;
+        switch (std.os.wasi.fd_prestat_get(fd, &prestat)) {
+            .SUCCESS => {},
+            else => break,
+        }
+        const name_len = prestat.u.dir.pr_name_len;
+        if (name_len > wasi_preopen_cache[0].name.len) {
+            wasi_preopen_has_long_name = true;
+            continue;
+        }
+        switch (std.os.wasi.fd_prestat_dir_name(fd, &wasi_preopen_cache[count].name, name_len)) {
+            .SUCCESS => {
+                wasi_preopen_cache[count].fd = fd;
+                wasi_preopen_cache[count].name_len = @intCast(name_len);
+                count += 1;
+            },
+            else => continue,
+        }
+    }
+    wasi_preopen_count = count;
+}
+
 /// Call `op.tryDir(dir)` for every preopened directory on WASI, in fd order,
 /// returning the first non-null result. The relative-path callers (fd 3 may
 /// be "/" under zine-host rather than the cwd) tried this walk copy-pasted
 /// in four places; one helper now owns the bound and the prestat probe.
 pub fn tryWasiPreopens(comptime T: type, op: anytype) ?T {
     if (comptime !is_wasi) return null;
+    ensureWasiPreopens();
+    if (!wasi_preopen_has_long_name) {
+        for (wasi_preopen_cache[0..wasi_preopen_count]) |*entry| {
+            const dir = std.Io.Dir{ .handle = entry.fd };
+            if (op.tryDir(dir)) |value| return value;
+        }
+        return null;
+    }
     var fd: std.os.wasi.fd_t = 3;
     var probed: usize = 0;
     while (probed < wasi_preopen_max) : (probed += 1) {
@@ -138,10 +213,21 @@ fn wasiPreopenSubPath(abs_path: []const u8, preopen_path: []const u8) ?[]const u
 /// the path.
 pub fn resolveWasiPath(abs_path: []const u8) ?ResolvedPath {
     if (comptime !is_wasi) return null;
+    ensureWasiPreopens();
     // The longest matching preopen wins, so a nested preopen stays reachable
     // when a broader one has a lower fd.
     var best: ?ResolvedPath = null;
     var best_len: usize = 0;
+    if (!wasi_preopen_has_long_name) {
+        for (wasi_preopen_cache[0..wasi_preopen_count]) |*entry| {
+            const preopen_path = entry.name[0..entry.name_len];
+            const rel_path = wasiPreopenSubPath(abs_path, preopen_path) orelse continue;
+            if (preopen_path.len <= best_len) continue;
+            best = .{ .dir = .{ .handle = entry.fd }, .rel_path = rel_path };
+            best_len = preopen_path.len;
+        }
+        return best;
+    }
     var fd: std.os.wasi.fd_t = 3;
     while (true) : (fd += 1) {
         var prestat: std.os.wasi.prestat_t = undefined;
@@ -517,16 +603,9 @@ pub fn toHostPath(win_path: []const u8, out: []u8) usize {
     }
 
     // Step 6: Relative path — resolve against virtual CWD
-    var cwd_snapshot: [1024]u8 = undefined;
-    const current_len = copyCurrentDirectory(&cwd_snapshot);
-    if (current_len > 0) {
-        const cwd_win = cwd_snapshot[0..current_len];
-        var cwd_posix: [1024]u8 = undefined;
-        const cwd_len = win32ToPosix(cwd_win, &cwd_posix) catch return 0;
-        // Strip trailing slash
-        var cwd_end = cwd_len;
-        while (cwd_end > 0 and cwd_posix[cwd_end - 1] == '/') cwd_end -= 1;
-
+    var cwd_posix: [1024]u8 = undefined;
+    const cwd_end = copyCurrentDirectoryPosix(&cwd_posix);
+    if (cwd_end > 0) {
         if (cwd_end + 1 + src.len < out.len) {
             @memcpy(out[0..cwd_end], cwd_posix[0..cwd_end]);
             out[cwd_end] = '/';

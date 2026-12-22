@@ -33,28 +33,24 @@ pub fn parseMenuResource(allocator: std.mem.Allocator, data: []const u8) ![]cons
     _ = std.mem.readInt(u16, data[offset + 2 ..][0..2], .little); // cbHeader
     offset += 4;
 
-    var root_items: std.ArrayList(MenuItem) = .empty;
-    defer {
-        for (root_items.items) |*item| freeMenuItem(allocator, item);
-        root_items.deinit(allocator);
-    }
-
-    while (offset < data.len) {
-        var item = try parseItem(allocator, data, &offset, 0);
-        errdefer freeMenuItem(allocator, &item);
-        try root_items.append(allocator, item);
-        if ((item.flags & MF_END) != 0) {
-            break;
-        }
-    }
+    // Stream directly into the JSON writer using one reusable scratch buffer
+    // for UTF-16LE -> UTF-8 name decoding (eliminates O(items) AST allocations).
+    var name_utf8: std.ArrayList(u8) = .empty;
+    defer name_utf8.deinit(allocator);
 
     var aw: std.Io.Writer.Allocating = .init(allocator);
     errdefer aw.deinit();
     const writer = &aw.writer;
     try writer.writeAll("{\"type\":\"menu\",\"menu\":[");
-    for (root_items.items, 0..) |item, i| {
-        if (i > 0) try writer.writeAll(",");
-        try writeMenuItemJson(writer, item);
+
+    var count: usize = 0;
+    while (offset < data.len) {
+        if (count > 0) try writer.writeAll(",");
+        const flags = try parseItemInto(allocator, writer, &name_utf8, data, &offset, 0);
+        count += 1;
+        if ((flags & MF_END) != 0) {
+            break;
+        }
     }
     try writer.writeAll("]}");
 
@@ -68,7 +64,14 @@ pub fn parseMenuResource(allocator: std.mem.Allocator, data: []const u8) ![]cons
 /// unbounded walk overflows the stack well before the input is exhausted.
 pub const max_popup_depth = 32;
 
-fn parseItem(allocator: std.mem.Allocator, data: []const u8, offset: *usize, depth: u32) !MenuItem {
+fn parseItemInto(
+    allocator: std.mem.Allocator,
+    writer: *std.Io.Writer,
+    name_utf8: *std.ArrayList(u8),
+    data: []const u8,
+    offset: *usize,
+    depth: u32,
+) !u16 {
     if (depth > max_popup_depth) return error.MenuNestingTooDeep;
     if (offset.* + 2 > data.len) return error.InvalidMenuResource;
     const flags = std.mem.readInt(u16, data[offset.*..][0..2], .little);
@@ -83,75 +86,58 @@ fn parseItem(allocator: std.mem.Allocator, data: []const u8, offset: *usize, dep
         offset.* += 2;
     }
 
-    var name_u16: std.ArrayList(u16) = .empty;
-    defer name_u16.deinit(allocator);
-
+    // Decode UTF-16LE name straight into the reusable UTF-8 buffer, preserving
+    // the exact surrogate validation errors of std.unicode.utf16LeToUtf8Alloc.
+    name_utf8.clearRetainingCapacity();
     while (true) {
         if (data.len - offset.* < 2) return error.InvalidMenuResource;
         const c = std.mem.readInt(u16, data[offset.*..][0..2], .little);
         offset.* += 2;
         if (c == 0) break;
         if (c == '\t') {
-            try name_u16.appendNTimes(allocator, std.mem.nativeToLittle(u16, ' '), 3);
+            try name_utf8.appendSlice(allocator, "   ");
+        } else if (c < 0x80) {
+            try name_utf8.append(allocator, @intCast(c));
+        } else if (c >= 0xD800 and c < 0xDC00) {
+            // High surrogate: must be followed by a low surrogate before NUL.
+            if (data.len - offset.* < 2) return error.InvalidMenuResource;
+            const low = std.mem.readInt(u16, data[offset.*..][0..2], .little);
+            if (low == 0) return error.DanglingSurrogateHalf;
+            offset.* += 2;
+            if (low < 0xDC00 or low >= 0xE000) return error.ExpectedSecondSurrogateHalf;
+            const cp: u21 = 0x10000 + ((@as(u21, c) - 0xD800) << 10) + (@as(u21, low) - 0xDC00);
+            var u8_buf: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(cp, &u8_buf) catch unreachable;
+            try name_utf8.appendSlice(allocator, u8_buf[0..n]);
+        } else if (c >= 0xDC00 and c < 0xE000) {
+            return error.UnexpectedSecondSurrogateHalf;
         } else {
-            try name_u16.append(allocator, std.mem.nativeToLittle(u16, c));
+            var u8_buf: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(c, &u8_buf) catch unreachable;
+            try name_utf8.appendSlice(allocator, u8_buf[0..n]);
         }
     }
 
-    var item = MenuItem{
-        .id = id,
-        .name = try std.unicode.utf16LeToUtf8Alloc(allocator, name_u16.items),
-        .flags = flags,
-        .popup = null,
-    };
-    errdefer freeMenuItem(allocator, &item);
+    try writer.print("{{\"id\":{d},\"name\":\"", .{id});
+    try json_utils.writeJsonString(writer, name_utf8.items);
+    try writer.print("\",\"flags\":{d}", .{flags});
 
     if (is_popup) {
-        var children: std.ArrayList(MenuItem) = .empty;
-        errdefer {
-            for (children.items) |*child| freeMenuItem(allocator, child);
-            children.deinit(allocator);
-        }
-
+        try writer.writeAll(",\"popup\":[");
+        var child_count: usize = 0;
         while (offset.* < data.len) {
-            var child = try parseItem(allocator, data, offset, depth + 1);
-            errdefer freeMenuItem(allocator, &child);
-            try children.append(allocator, child);
-            if ((child.flags & MF_END) != 0) {
+            if (child_count > 0) try writer.writeAll(",");
+            const child_flags = try parseItemInto(allocator, writer, name_utf8, data, offset, depth + 1);
+            child_count += 1;
+            if ((child_flags & MF_END) != 0) {
                 break;
             }
-        }
-        item.popup = try children.toOwnedSlice(allocator);
-    }
-
-    return item;
-}
-
-fn writeMenuItemJson(writer: anytype, item: MenuItem) !void {
-    try writer.print("{{\"id\":{d},\"name\":\"", .{item.id});
-    try json_utils.writeJsonString(writer, item.name);
-    try writer.print("\",\"flags\":{d}", .{item.flags});
-
-    if (item.popup) |popup| {
-        try writer.writeAll(",\"popup\":[");
-        for (popup, 0..) |child, i| {
-            if (i > 0) try writer.writeAll(",");
-            try writeMenuItemJson(writer, child);
         }
         try writer.writeAll("]");
     }
 
     try writer.writeAll("}");
-}
-
-fn freeMenuItem(allocator: std.mem.Allocator, item: *MenuItem) void {
-    allocator.free(item.name);
-    if (item.popup) |popup| {
-        for (popup) |*child| {
-            freeMenuItem(allocator, child);
-        }
-        allocator.free(popup);
-    }
+    return flags;
 }
 
 // Tests

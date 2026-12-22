@@ -1147,7 +1147,7 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
 
         // Only attempt JIT at basic block entries (discontinuous EIP changes)
         if (eip != expected_next_eip and eip < jit_max_eip) {
-            const cache_idx = eip & jit_compiler.BLOCK_CACHE_MASK;
+            const cache_idx = jit_compiler.blockCacheIndex(eip);
             var block_id: ?jit_host_mod.BlockId = null;
             if (cpu.memory.readSlice(eip, @intCast(jit_compiler.MAX_JIT_BLOCK_BYTES))) |code| {
                 // A hit means these exact bytes are what produced the block.
@@ -1163,9 +1163,6 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
                     jit.invalidateEip(eip);
                     const block_len = runner.scanBlock(code);
                     if (block_len > 0) {
-                        jit.module.deinit();
-                        jit.module = @import("jit/emitter.zig").WasmModule.init(allocator);
-
                         if (jit.compile(eip, code[0..block_len])) |wasm_bin| {
                             // Send to host for compilation
                             if (host_wasm.compile(wasm_bin)) |new_block_id| {
@@ -1246,7 +1243,10 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
                 insn_len = insn.length;
             } else {
                 const decoded = x86_decoder.decode(code);
-                if (decoded.length > 0) insn_len = decoded.length;
+                if (decoded.length > 0) {
+                    insn_len = decoded.length;
+                    decode_cache.insert(start_eip, code, decoded);
+                }
             }
         }
         x86_execute.step(cpu, &decode_cache);

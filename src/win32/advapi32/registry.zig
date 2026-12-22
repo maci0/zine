@@ -132,21 +132,14 @@ pub fn RegOpenKeyExA(hKey: usize, lpSubKey: usize, ulOptions: u32, samDesired: u
     const key = if (lpSubKey != 0) trace.c_span(lpSubKey) else "";
 
     // Build full registry path from root key handle + subkey
-    const full_path = buildFullPath(hKey, key);
+    var path_buf: [1024]u8 = undefined;
+    const full_path = buildFullPath(hKey, key, &path_buf);
 
     // A key this process created is openable on a rerun: RegCreateKeyEx*
     // recorded it, so RegOpenKeyEx* must find it instead of reporting
     // not-found for a key the guest just created.
-    // Snapshot first: buildFullPath returns a shared static buffer, and
-    // upperString into another buffer is safe, but the snapshot also
-    // survives the storeHandlePath copy below.
-    var snap_buf: [768]u8 = undefined;
     var upper_buf: [768]u8 = undefined;
-    const full_snap = if (full_path.len < snap_buf.len) blk: {
-        @memcpy(snap_buf[0..full_path.len], full_path);
-        break :blk snap_buf[0..full_path.len];
-    } else full_path;
-    const upper_full = if (full_snap.len < upper_buf.len) upperAnsiString(&upper_buf, full_snap) else full_snap;
+    const upper_full = if (full_path.len < upper_buf.len) upperAnsiString(&upper_buf, full_path) else full_path;
     const guest_created = isCreatedRegKey(upper_full);
     // Check TOML config first
     if (guest_created or reg_config.keyExists(full_path)) {
@@ -201,11 +194,10 @@ fn allocRegHandle() u32 {
 fn storeHandlePath(handle: u32, path: []const u8) void {
     registry_mutex.lock();
     defer registry_mutex.unlock();
-    // Reuse a slot freed by RegCloseKey, else append. Without reuse a guest
-    // opening/closing keys in a loop fills MAX_HANDLES once for the process:
-    // later opens still return a handle but store no path, so queries stop
-    // resolving. Scan for a free slot first so closed keys recycle.
-    for (&handle_paths) |*entry| {
+    // Reuse a slot freed by RegCloseKey within [0..handle_count], else append.
+    // Bounding scans by handle_count avoids walking 256 empty 512-byte slots
+    // (133 KiB) when only a handful of keys have ever been opened.
+    for (handle_paths[0..handle_count]) |*entry| {
         if (entry.handle == 0) {
             entry.handle = handle;
             const copy_len = @min(path.len, entry.path.len);
@@ -226,16 +218,14 @@ fn storeHandlePath(handle: u32, path: []const u8) void {
 /// Copies a handle's path into `out` under the lock. The caller reads the
 /// slice after this returns, so a slice into the table raced `storeHandlePath`
 /// recycling the slot (closed key's slot reused for a new path overwrites
-/// path/len mid-read). Scan the whole table, not [0..handle_count]:
-/// `storeHandlePath` recycles the first free (handle==0) slot, which is
-/// slot 0 for the first handle ever stored, while handle_count only grows
-/// on the append path once no free slot exists. A nonzero handle never
-/// matches a free slot.
+/// path/len mid-read). Bounded to [0..handle_count] since every live handle
+/// sits below the high-water mark.
 fn lookupHandlePathInto(handle: u32, out: *[512]u8) ?[]const u8 {
+    if (handle == 0) return null;
     registry_mutex.lock();
     defer registry_mutex.unlock();
-    for (&handle_paths) |*entry| {
-        if (entry.handle != 0 and entry.handle == handle) {
+    for (handle_paths[0..handle_count]) |*entry| {
+        if (entry.handle == handle) {
             @memcpy(out[0..entry.len], entry.path[0..entry.len]);
             return out[0..entry.len];
         }
@@ -246,9 +236,10 @@ fn lookupHandlePathInto(handle: u32, out: *[512]u8) ?[]const u8 {
 /// Frees a handle's slot so a later open can reuse it. Returns true when the
 /// handle named a live entry. CPU_REG_HANDLE is never stored, so it misses.
 fn releaseHandlePath(handle: u32) bool {
+    if (handle == 0) return false;
     registry_mutex.lock();
     defer registry_mutex.unlock();
-    for (&handle_paths) |*entry| {
+    for (handle_paths[0..handle_count]) |*entry| {
         if (entry.handle == handle) {
             entry.handle = 0;
             entry.len = 0;
@@ -465,49 +456,48 @@ pub fn RegCloseKey(hKey: usize) callconv(w32cc.WINAPI) u32 {
     return 0; // ERROR_SUCCESS
 }
 
-/// Build full registry path from a root key handle + subkey.
+/// Build full registry path from a root key handle + subkey into caller's
+/// stack buffer (avoids `threadlocal` which is unsafe under x86_64 compat
+/// mode where `%fs` points at the guest TEB).
 /// E.g., (0x80000002, "Software\\Microsoft") → "HKLM\\Software\\Microsoft"
-/// Per-thread scratch for `buildFullPath`: two guest threads opening keys
-/// concurrently overwrote the one static buffer, so a thread could store or
-/// query a path built for another thread's key. Thread-local keeps the
-/// returned slice valid for the caller's own next use (callers snapshot
-/// before a second `buildFullPath` call, exactly as with the shared buffer).
-threadlocal var build_path_buf: [1024]u8 = undefined;
-
-fn buildFullPath(hKey: usize, subkey: []const u8) []const u8 {
-    // If hKey is a previously opened handle, prepend its path
-    var parent_buf: [512]u8 = undefined;
-    if (lookupHandlePathInto(@truncate(hKey), &parent_buf)) |parent_path| {
-        if (subkey.len == 0) {
-            const total = parent_path.len;
-            @memcpy(build_path_buf[0..total], parent_path);
-            return build_path_buf[0..total];
-        }
-        const total = parent_path.len + 1 + subkey.len;
-        if (total > build_path_buf.len) return subkey;
-        @memcpy(build_path_buf[0..parent_path.len], parent_path);
-        build_path_buf[parent_path.len] = '\\';
-        @memcpy(build_path_buf[parent_path.len + 1 ..][0..subkey.len], subkey);
-        return build_path_buf[0..total];
-    }
-
-    // Root key handles
-    const prefix: []const u8 = switch (hKey) {
+fn buildFullPath(hKey: usize, subkey: []const u8, buf: *[1024]u8) []const u8 {
+    // Check predefined root key handles first: they are never stored in
+    // `handle_paths`, so checking them first skips a mutex lock + table scan.
+    const root_prefix: ?[]const u8 = switch (hKey) {
         0x80000000 => "HKCR",
         0x80000001 => "HKCU",
         0x80000002 => "HKLM",
         0x80000003 => "HKU",
         0x80000005 => "HKCC",
-        else => return subkey,
+        else => null,
     };
+    if (root_prefix) |prefix| {
+        if (subkey.len == 0) return prefix;
+        const total = prefix.len + 1 + subkey.len;
+        if (total > buf.len) return subkey;
+        @memcpy(buf[0..prefix.len], prefix);
+        buf[prefix.len] = '\\';
+        @memcpy(buf[prefix.len + 1 ..][0..subkey.len], subkey);
+        return buf[0..total];
+    }
 
-    if (subkey.len == 0) return prefix;
-    const total = prefix.len + 1 + subkey.len;
-    if (total > build_path_buf.len) return subkey;
-    @memcpy(build_path_buf[0..prefix.len], prefix);
-    build_path_buf[prefix.len] = '\\';
-    @memcpy(build_path_buf[prefix.len + 1 ..][0..subkey.len], subkey);
-    return build_path_buf[0..total];
+    // If hKey is a previously opened handle, prepend its path
+    var parent_buf: [512]u8 = undefined;
+    if (lookupHandlePathInto(@truncate(hKey), &parent_buf)) |parent_path| {
+        if (subkey.len == 0) {
+            const total = parent_path.len;
+            @memcpy(buf[0..total], parent_path);
+            return buf[0..total];
+        }
+        const total = parent_path.len + 1 + subkey.len;
+        if (total > buf.len) return subkey;
+        @memcpy(buf[0..parent_path.len], parent_path);
+        buf[parent_path.len] = '\\';
+        @memcpy(buf[parent_path.len + 1 ..][0..subkey.len], subkey);
+        return buf[0..total];
+    }
+
+    return subkey;
 }
 
 fn isCpuRegKey(hKey: usize, key: []const u8) bool {
@@ -657,23 +647,17 @@ pub fn RegCreateKeyExA(
     }
     // The full path decides created-vs-opened; a key with no subkey is its
     // parent. Uppercase it once, as keyExists compares case-insensitively.
-    // Snapshot first: buildFullPath's static buffer would otherwise be
-    // uppercased in place by a later call before storeHandlePath copies it.
     var upper_buf: [768]u8 = undefined;
-    var snap_buf: [768]u8 = undefined;
-    const full_path = buildFullPath(hKey, key);
-    const full_snap = if (full_path.len < snap_buf.len) blk: {
-        @memcpy(snap_buf[0..full_path.len], full_path);
-        break :blk snap_buf[0..full_path.len];
-    } else full_path;
-    const upper_path = if (full_snap.len < upper_buf.len) upperAnsiString(&upper_buf, full_snap) else full_snap;
+    var path_buf: [1024]u8 = undefined;
+    const full_path = buildFullPath(hKey, key, &path_buf);
+    const upper_path = if (full_path.len < upper_buf.len) upperAnsiString(&upper_buf, full_path) else full_path;
     const disposition = regCreateDisposition(upper_path);
     if (phkResult != 0) {
         const handle = allocRegHandle();
         @as(*u32, @ptrFromInt(trace.addr(phkResult))).* = handle;
         // Keep the handle→path mapping so the created key resolves to the
         // same config values RegOpenKeyEx-found keys do.
-        storeHandlePath(handle, full_snap);
+        storeHandlePath(handle, full_path);
     }
     if (lpdwDisposition != 0) {
         @as(*u32, @ptrFromInt(trace.addr(lpdwDisposition))).* = disposition;
@@ -707,7 +691,8 @@ pub fn RegDeleteKeyA(hKey: usize, lpSubKey: usize) callconv(w32cc.WINAPI) u32 {
     const key = if (lpSubKey != 0) trace.c_span(lpSubKey) else "";
     if (trace.enable_tracing) trace.print("ADVAPI32: RegDeleteKeyA\n", .{});
     var upper_buf: [768]u8 = undefined;
-    const full_path = buildFullPath(hKey, key);
+    var path_buf: [1024]u8 = undefined;
+    const full_path = buildFullPath(hKey, key, &path_buf);
     if (full_path.len < upper_buf.len) {
         const upper = upperAnsiString(&upper_buf, full_path);
         deleteGuestRegValuesForKey(upper);
@@ -951,7 +936,8 @@ pub fn RegOpenKeyExW(hKey: usize, lpSubKey: usize, ulOptions: u32, samDesired: u
     // by the narrowed full path.
     var narrow_buf: [768]u8 = undefined;
     if (narrowWideName(key, &narrow_buf)) |narrow| {
-        const full_path = buildFullPath(hKey, narrow);
+        var path_buf: [1024]u8 = undefined;
+        const full_path = buildFullPath(hKey, narrow, &path_buf);
         var upper_buf: [768]u8 = undefined;
         if (full_path.len < upper_buf.len and
             (isCreatedRegKey(upperAnsiString(&upper_buf, full_path)) or reg_config.keyExists(full_path)))
@@ -987,7 +973,8 @@ pub fn RegCreateKeyExW(hKey: usize, lpSubKey: usize, reserved: u32, lpClass: usi
     // compare against, then take the same disposition path as the A twin.
     var narrow_buf: [512]u8 = undefined;
     const narrow = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 234; // ERROR_MORE_DATA
-    const full_path = buildFullPath(hKey, narrow);
+    var path_buf: [1024]u8 = undefined;
+    const full_path = buildFullPath(hKey, narrow, &path_buf);
     var upper_buf: [768]u8 = undefined;
     const upper_path = if (full_path.len < upper_buf.len) upperAnsiString(&upper_buf, full_path) else full_path;
     const disposition = regCreateDisposition(upper_path);
@@ -1017,7 +1004,8 @@ pub fn RegDeleteKeyW(hKey: usize, lpSubKey: usize) callconv(w32cc.WINAPI) u32 {
     var narrow_buf: [512]u8 = undefined;
     const narrow = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 2; // ERROR_FILE_NOT_FOUND
     var upper_buf: [768]u8 = undefined;
-    const full_path = buildFullPath(hKey, narrow);
+    var path_buf: [1024]u8 = undefined;
+    const full_path = buildFullPath(hKey, narrow, &path_buf);
     if (full_path.len < upper_buf.len) {
         const upper = upperAnsiString(&upper_buf, full_path);
         deleteGuestRegValuesForKey(upper);
@@ -1047,7 +1035,8 @@ pub fn stub_RegSetValueW(hKey: usize, lpSubKey: usize, dwType: u32, lpData: usiz
     if (hKey == CPU_REG_HANDLE or cbData == 0 or lpData == 0) return 87; // ERROR_INVALID_PARAMETER
     var narrow_buf: [768]u8 = undefined;
     const narrow = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 234; // ERROR_MORE_DATA
-    const full_path = buildFullPath(hKey, narrow);
+    var path_buf: [1024]u8 = undefined;
+    const full_path = buildFullPath(hKey, narrow, &path_buf);
     const data = @as([*]const u8, @ptrFromInt(trace.addr(lpData)))[0..cbData];
     // Created keys open by name too, so RegSetValue on a created-then-
     // reopened subkey lands under the same full path.
@@ -1060,7 +1049,8 @@ pub fn stub_RegSetValueA(hKey: usize, lpSubKey: usize, dwType: u32, lpData: usiz
     if (trace.enable_tracing) trace.print("ADVAPI32: RegSetValueA\n", .{});
     if (hKey == CPU_REG_HANDLE or cbData == 0 or lpData == 0) return 87; // ERROR_INVALID_PARAMETER
     const subkey = if (lpSubKey != 0) trace.c_span(lpSubKey) else "";
-    const full_path = buildFullPath(hKey, subkey);
+    var path_buf: [1024]u8 = undefined;
+    const full_path = buildFullPath(hKey, subkey, &path_buf);
     const data = @as([*]const u8, @ptrFromInt(trace.addr(lpData)))[0..cbData];
     return storeGuestRegValue(full_path, "", dwType, data);
 }
@@ -1071,7 +1061,8 @@ pub fn stub_RegSetValueA(hKey: usize, lpSubKey: usize, dwType: u32, lpData: usiz
 pub fn stub_RegQueryValueA(hKey: usize, lpSubKey: usize, lpData: usize, lpcbData: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueA\n", .{});
     const subkey = if (lpSubKey != 0) trace.c_span(lpSubKey) else "";
-    const full_path = buildFullPath(hKey, subkey);
+    var path_buf: [1024]u8 = undefined;
+    const full_path = buildFullPath(hKey, subkey, &path_buf);
     var g_upper: [MAX_GUEST_REG_KEY_LEN]u8 = undefined;
     if (upperGuestKey(full_path, &g_upper)) |key_upper| {
         if (findGuestRegValue(key_upper, "")) |gv_copy| {
@@ -1099,7 +1090,8 @@ pub fn stub_RegQueryValueW(hKey: usize, lpSubKey: usize, lpData: usize, lpcbData
     if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueW\n", .{});
     var narrow_buf: [768]u8 = undefined;
     const narrow = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 2; // ERROR_FILE_NOT_FOUND
-    const full_path = buildFullPath(hKey, narrow);
+    var path_buf: [1024]u8 = undefined;
+    const full_path = buildFullPath(hKey, narrow, &path_buf);
     var g_upper: [MAX_GUEST_REG_KEY_LEN]u8 = undefined;
     if (upperGuestKey(full_path, &g_upper)) |key_upper| {
         if (findGuestRegValue(key_upper, "")) |gv_copy| {

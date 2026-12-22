@@ -6,6 +6,8 @@
 const std = @import("std");
 const toml = @import("toml");
 const log = @import("../../log.zig");
+const runtime = @import("../../runtime.zig");
+const text_utils = @import("../../text_utils.zig");
 const unicase = @import("../../unicase.zig");
 const ansi = @import("../../ansi.zig");
 const nfd = @import("../../nfd.zig");
@@ -28,6 +30,11 @@ const nfd = @import("../../nfd.zig");
 /// precomposed code point never needs more bytes than the code point
 /// itself took, combining marks included).
 fn upperIdentity(dst: []u8, src: []const u8) []const u8 {
+    if (text_utils.isPureAscii(src)) {
+        const n = @min(dst.len, src.len);
+        for (dst[0..n], src[0..n]) |*d, c| d.* = std.ascii.toUpper(c);
+        return dst[0..n];
+    }
     if (std.unicode.Utf8View.init(src)) |view| {
         var it = view.iterator();
         var n: usize = 0;
@@ -101,10 +108,15 @@ const RegConfig = struct {
 };
 
 var global_config: ?RegConfig = null;
+var config_allocator: ?std.mem.Allocator = null;
+var config_loaded: bool = false;
+var config_mutex: runtime.Mutex = .{};
 
 /// Current application module basename (uppercase), set at startup. When a
 /// per-app override exists for this module it takes precedence over the
-/// global value.
+/// global value. Stored in a small static buffer for common names to avoid
+/// an mmap/page_allocator syscall on every process startup.
+var current_app_module_buf: [512]u8 = undefined;
 var current_app_module: []const u8 = "";
 
 /// Embedded TOML config (baked into the binary at compile time).
@@ -114,18 +126,43 @@ const embedded_toml = @embedFile("registry.toml");
 /// startup with the main executable's name so `app:<MODULE>:` overrides apply.
 pub fn setAppModule(module_basename: []const u8) void {
     if (module_basename.len == 0) return;
-    const upper = std.heap.page_allocator.alloc(u8, module_basename.len * 3 + 3) catch return;
+    const needed = module_basename.len * 3 + 3;
+    if (needed <= current_app_module_buf.len) {
+        current_app_module = upperIdentity(&current_app_module_buf, module_basename);
+        return;
+    }
+    const upper = std.heap.page_allocator.alloc(u8, needed) catch return;
     current_app_module = upperIdentity(upper, module_basename);
 }
 
-/// Initialize the registry config from the embedded TOML.
-/// Call once at startup. Subsequent calls are no-ops.
+/// Register the allocator used to lazily parse the embedded TOML config on
+/// the first registry query (`lookup`/`keyExists`). Programs that never query
+/// the registry pay zero TOML parse time and zero heap allocations at startup.
+/// Subsequent calls are no-ops.
+pub fn init(allocator: std.mem.Allocator) void {
+    config_mutex.lock();
+    defer config_mutex.unlock();
+    if (config_allocator != null or global_config != null) return;
+    config_allocator = allocator;
+}
+
+fn ensureLoaded() ?*const RegConfig {
+    if (@atomicLoad(bool, &config_loaded, .acquire)) {
+        return if (global_config) |*cfg| cfg else null;
+    }
+    config_mutex.lock();
+    defer config_mutex.unlock();
+    if (global_config) |*cfg| return cfg;
+    const allocator = config_allocator orelse return null;
+    parseEmbeddedTomlLocked(allocator);
+    @atomicStore(bool, &config_loaded, true, .release);
+    return if (global_config) |*cfg| cfg else null;
+}
+
 /// An allocation failure stops the process like malformed TOML: silently
 /// dropping entries would leave guest lookups reporting "not found" for a
 /// host fault, and the file is embedded so the fault is never a guest input.
-pub fn init(allocator: std.mem.Allocator) void {
-    if (global_config != null) return;
-
+fn parseEmbeddedTomlLocked(allocator: std.mem.Allocator) void {
     var config = RegConfig{
         .entries = std.StringHashMap(RegValue).init(allocator),
         .keys = std.StringHashMap(void).init(allocator),
@@ -228,6 +265,10 @@ pub fn init(allocator: std.mem.Allocator) void {
 /// once and exits, so only tests call this; the maps own the keys and the
 /// dupe'd value strings, so both are freed here.
 pub fn deinit(allocator: std.mem.Allocator) void {
+    config_mutex.lock();
+    defer config_mutex.unlock();
+    @atomicStore(bool, &config_loaded, false, .release);
+    config_allocator = null;
     var config = global_config orelse return;
 
     freeEntries(allocator, &config.entries);
@@ -256,7 +297,7 @@ fn freeEntries(allocator: std.mem.Allocator, map: *std.StringHashMap(RegValue)) 
 /// TOML row, not only the TOML's own casing.
 /// Per-application overrides (keyed by the current module) take precedence.
 pub fn lookup(key_path: []const u8, value_name: []const u8) ?RegValue {
-    const config = global_config orelse return null;
+    const config = ensureLoaded() orelse return null;
 
     var buf: [3072]u8 = undefined;
     // The slices below are sized `len*3+3` for the folded form, so the
@@ -292,7 +333,7 @@ pub fn lookup(key_path: []const u8, value_name: []const u8) ?RegValue {
 
 /// Check if a registry key path exists in the configuration.
 pub fn keyExists(key_path: []const u8) bool {
-    const config = global_config orelse return false;
+    const config = ensureLoaded() orelse return false;
     var buf: [1536]u8 = undefined;
     // Same folded-size guard as `lookup`: the slice needs `len*3+3`.
     if (key_path.len > (buf.len -| 3) / 3) return false;

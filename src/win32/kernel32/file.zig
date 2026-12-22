@@ -181,7 +181,6 @@ pub fn GetFileInformationByHandle(hFile: usize, file_info: *w32.BY_HANDLE_FILE_I
 /// Creates or opens a file or I/O device.
 /// Implementation status: Partially implemented (supports basic file creation and opening)
 pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32, lpSecurityAttributes: usize, dwCreationDisposition: u32, dwFlagsAndAttributes: u32, hTemplateFile: usize) callconv(w32cc.WINAPI) usize {
-    _ = dwDesiredAccess;
     _ = dwShareMode;
     _ = lpSecurityAttributes;
     _ = dwFlagsAndAttributes;
@@ -260,22 +259,21 @@ pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32
         }
         if (trace.enable_tracing) trace.print("  -> createFile failed\n", .{});
     } else {
-        // Try original name RDWR
-        var rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), O_RDWR, 0);
-        if (rc >= 0) return @as(usize, @intCast(rc));
+        // posix_fs.open already tries exact, lowercased, and case-insensitive
+        // directory resolution, so avoid redundant retries here. Honor
+        // dwDesiredAccess: read-only opens go straight to O_RDONLY instead of
+        // probing O_RDWR first.
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+        const GENERIC_ALL: u32 = 0x1000_0000;
+        const FILE_WRITE_DATA: u32 = 0x0002;
+        const FILE_APPEND_DATA: u32 = 0x0004;
+        const wants_write = (dwDesiredAccess & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0;
 
-        // Try original name RDONLY
-        rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), 0, 0);
-        if (rc >= 0) return @as(usize, @intCast(rc));
-
-        // Try lowercase name RDWR
-        fixed_path[path_utils.foldFilenameInPlace(&fixed_path, len)] = 0;
-
-        rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), O_RDWR, 0);
-        if (rc >= 0) return @as(usize, @intCast(rc));
-
-        // Try lowercase name RDONLY
-        rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), 0, 0);
+        if (wants_write) {
+            const rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), O_RDWR, 0);
+            if (rc >= 0) return @as(usize, @intCast(rc));
+        }
+        const rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed_path)), 0, 0);
         if (rc >= 0) return @as(usize, @intCast(rc));
 
         if (trace.enable_tracing) trace.print("  -> openFile failed\n", .{});

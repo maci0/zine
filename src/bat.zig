@@ -21,15 +21,51 @@ pub fn isBatchFile(path: []const u8) bool {
         std.ascii.endsWithIgnoreCase(path, ".cmd");
 }
 
+const CaseInsensitiveNameContext = struct {
+    pub fn hash(_: @This(), s: []const u8) u64 {
+        var h = std.hash.Wyhash.init(0);
+        if (text_utils.isPureAscii(s)) {
+            h.update(&.{1}); // valid UTF-8 domain
+            var buf: [64]u8 = undefined;
+            var i: usize = 0;
+            while (i < s.len) {
+                const n = @min(buf.len, s.len - i);
+                for (0..n) |j| buf[j] = std.ascii.toLower(s[i + j]);
+                h.update(buf[0..n]);
+                i += n;
+            }
+            return h.final();
+        }
+        const is_utf8 = (std.unicode.Utf8View.init(s) catch null) != null;
+        h.update(&.{if (is_utf8) @as(u8, 1) else @as(u8, 0)});
+        var fold_buf: [512]u8 = undefined;
+        const folded = text_utils.foldKeyUtf8(s, &fold_buf);
+        h.update(folded);
+        return h.final();
+    }
+
+    pub fn eql(_: @This(), a: []const u8, b: []const u8) bool {
+        if (text_utils.isPureAscii(a) and text_utils.isPureAscii(b)) {
+            return std.ascii.eqlIgnoreCase(a, b);
+        }
+        const a_utf8 = (std.unicode.Utf8View.init(a) catch null) != null;
+        const b_utf8 = (std.unicode.Utf8View.init(b) catch null) != null;
+        if (a_utf8 != b_utf8) return false;
+        return text_utils.eqlIgnoreCaseName(a, b);
+    }
+};
+
+pub const EnvMap = std.HashMap([]const u8, []const u8, CaseInsensitiveNameContext, std.hash_map.default_max_load_percentage);
+
 pub const BatEnv = struct {
     allocator: std.mem.Allocator,
-    env: std.StringHashMap([]const u8),
+    env: EnvMap,
 
     /// Initializes a new batch environment.
     pub fn init(allocator: std.mem.Allocator) !BatEnv {
         var self = BatEnv{
             .allocator = allocator,
-            .env = std.StringHashMap([]const u8).init(allocator),
+            .env = EnvMap.init(allocator),
         };
         errdefer self.deinit();
         // Load initial env
@@ -67,16 +103,12 @@ pub const BatEnv = struct {
         const value_copy = try self.allocator.dupe(u8, value);
         errdefer self.allocator.free(value_copy);
         // One entry per variable however it was cased when set: reuse the
-        // existing key (found by folded comparison, so a non-ASCII name
-        // folds too) instead of leaving a second, differently-cased entry
-        // for buildEnvp to emit twice.
-        var it = self.env.iterator();
-        while (it.next()) |entry| {
-            if (text_utils.eqlIgnoreCaseName(entry.key_ptr.*, name)) {
-                self.allocator.free(entry.value_ptr.*);
-                entry.value_ptr.* = value_copy;
-                return;
-            }
+        // existing key (matched case-insensitively by EnvMap) instead of
+        // leaving a second, differently-cased entry for buildEnvp to emit twice.
+        if (self.env.getEntry(name)) |entry| {
+            self.allocator.free(entry.value_ptr.*);
+            entry.value_ptr.* = value_copy;
+            return;
         }
         const key_copy = try self.allocator.dupe(u8, name);
         errdefer self.allocator.free(key_copy);
@@ -86,76 +118,64 @@ pub const BatEnv = struct {
     /// Removes a variable, freeing its owned key and value. Matching is
     /// folded like expansion, so `set Path=` removes a `PATH` entry.
     fn removeVariable(self: *BatEnv, name: []const u8) void {
-        var it = self.env.iterator();
-        while (it.next()) |entry| {
-            if (text_utils.eqlIgnoreCaseName(entry.key_ptr.*, name)) {
-                const key = entry.key_ptr.*;
-                const value = entry.value_ptr.*;
-                _ = self.env.remove(key);
-                self.allocator.free(key);
-                self.allocator.free(value);
-                return;
-            }
+        if (self.env.fetchRemove(name)) |kv| {
+            self.allocator.free(kv.key);
+            self.allocator.free(kv.value);
         }
     }
 
     fn expand(self: *BatEnv, input: []const u8, args: [][]const u8, current_bat_dir: []const u8) ![]const u8 {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(self.allocator);
+        try out.ensureTotalCapacity(self.allocator, input.len);
 
         var i: usize = 0;
         while (i < input.len) {
-            if (input[i] == '%') {
-                if (i + 1 < input.len and input[i + 1] == '*') {
-                    var first = true;
-                    if (args.len > 1) {
-                        for (args[1..]) |arg| {
-                            if (!first) try out.append(self.allocator, ' ');
-                            try out.appendSlice(self.allocator, arg);
-                            first = false;
-                        }
+            const pct = std.mem.findScalarPos(u8, input, i, '%') orelse {
+                try out.appendSlice(self.allocator, input[i..]);
+                break;
+            };
+            if (pct > i) {
+                try out.appendSlice(self.allocator, input[i..pct]);
+                i = pct;
+            }
+            if (i + 1 < input.len and input[i + 1] == '*') {
+                var first = true;
+                if (args.len > 1) {
+                    for (args[1..]) |arg| {
+                        if (!first) try out.append(self.allocator, ' ');
+                        try out.appendSlice(self.allocator, arg);
+                        first = false;
                     }
-                    i += 2;
-                    continue;
                 }
+                i += 2;
+                continue;
+            }
 
-                if (i + 1 < input.len and input[i + 1] >= '0' and input[i + 1] <= '9') {
-                    const arg_idx = input[i + 1] - '0';
-                    if (arg_idx < args.len) {
-                        try out.appendSlice(self.allocator, args[arg_idx]);
-                    }
-                    i += 2;
-                    continue;
+            if (i + 1 < input.len and input[i + 1] >= '0' and input[i + 1] <= '9') {
+                const arg_idx = input[i + 1] - '0';
+                if (arg_idx < args.len) {
+                    try out.appendSlice(self.allocator, args[arg_idx]);
                 }
+                i += 2;
+                continue;
+            }
 
-                if (i + 5 <= input.len and std.mem.eql(u8, input[i .. i + 5], "%~dp0")) {
-                    try out.appendSlice(self.allocator, current_bat_dir);
-                    try out.append(self.allocator, '\\');
-                    i += 5;
-                    continue;
+            if (i + 5 <= input.len and std.mem.eql(u8, input[i .. i + 5], "%~dp0")) {
+                try out.appendSlice(self.allocator, current_bat_dir);
+                try out.append(self.allocator, '\\');
+                i += 5;
+                continue;
+            }
+
+            if (std.mem.findScalarPos(u8, input, i + 1, '%')) |end_idx| {
+                const var_name = input[i + 1 .. end_idx];
+                if (self.env.get(var_name)) |val| {
+                    try out.appendSlice(self.allocator, val);
                 }
-
-                if (std.mem.findScalarPos(u8, input, i + 1, '%')) |end_idx| {
-                    const var_name = input[i + 1 .. end_idx];
-                    var found = false;
-
-                    // Case-insensitive matching for environment variables,
-                    // folded per code point so a non-ASCII name set in one
-                    // case expands in another.
-                    var env_it = self.env.iterator();
-                    while (env_it.next()) |entry| {
-                        if (text_utils.eqlIgnoreCaseName(entry.key_ptr.*, var_name)) {
-                            try out.appendSlice(self.allocator, entry.value_ptr.*);
-                            found = true;
-                            break;
-                        }
-                    }
-                    if (!found) {
-                        // Windows batch expands undefined variables to empty string
-                    }
-                    i = end_idx + 1;
-                    continue;
-                }
+                // Windows batch expands undefined variables to empty string
+                i = end_idx + 1;
+                continue;
             }
             try out.append(self.allocator, input[i]);
             i += 1;
@@ -388,7 +408,7 @@ fn isBareWord(line: []const u8, word: []const u8) bool {
 fn testBatEnv() BatEnv {
     return .{
         .allocator = testing.allocator,
-        .env = std.StringHashMap([]const u8).init(testing.allocator),
+        .env = EnvMap.init(testing.allocator),
     };
 }
 

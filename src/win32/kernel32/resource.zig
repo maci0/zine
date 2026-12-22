@@ -1,7 +1,41 @@
 const trace = @import("../../trace.zig");
+const runtime = @import("../../runtime.zig");
 
 const state = @import("state.zig");
 const w32cc = @import("../../calling_convention.zig");
+
+/// Direct-mapped cache of (resource data pointer -> byte size) populated by
+/// `findResourceImpl` so `stub_SizeofResource` resolves in O(1) instead of
+/// scanning the entire `.rsrc` directory at 4-byte stride.
+const RES_SIZE_CACHE_SLOTS = 64;
+const ResSizeEntry = struct {
+    ptr: usize = 0,
+    size: u32 = 0,
+};
+var res_size_cache: [RES_SIZE_CACHE_SLOTS]ResSizeEntry = @splat(.{});
+var res_size_mutex: runtime.Mutex = .{};
+
+fn resSizeCacheIndex(ptr: usize) usize {
+    return ((ptr >> 2) *% 2654435761) & (RES_SIZE_CACHE_SLOTS - 1);
+}
+
+fn cacheResourceSize(data: []const u8) usize {
+    const ptr = @intFromPtr(data.ptr);
+    if (data.len <= 0xFFFF_FFFF) {
+        res_size_mutex.lock();
+        res_size_cache[resSizeCacheIndex(ptr)] = .{ .ptr = ptr, .size = @intCast(data.len) };
+        res_size_mutex.unlock();
+    }
+    return ptr;
+}
+
+fn lookupResourceSize(ptr: usize) ?u32 {
+    res_size_mutex.lock();
+    defer res_size_mutex.unlock();
+    const entry = res_size_cache[resSizeCacheIndex(ptr)];
+    if (entry.ptr == ptr) return entry.size;
+    return null;
+}
 
 /// Determines the location of a resource with the specified type and name in the specified module.
 /// Implementation status: Partially implemented (supports integer IDs)
@@ -39,13 +73,13 @@ fn findResourceImpl(hModule: usize, lpName: usize, lpType: usize) usize {
             if (type_ptr) |type_name| {
                 if (m.getResourceByTypeName(resource_id, type_name)) |data| {
                     if (trace.enable_tracing) trace.print("KERNEL32: FindResource -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len });
-                    return @intFromPtr(data.ptr);
+                    return cacheResourceSize(data);
                 }
             } else {
                 const resource_type: u32 = @intCast(lpType & 0xFFFF);
                 if (m.getResource(resource_type, resource_id)) |data| {
                     if (trace.enable_tracing) trace.print("KERNEL32: FindResource -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len });
-                    return @intFromPtr(data.ptr);
+                    return cacheResourceSize(data);
                 }
             }
         } else {
@@ -54,13 +88,13 @@ fn findResourceImpl(hModule: usize, lpName: usize, lpType: usize) usize {
             if (type_ptr) |type_name| {
                 if (m.getResourceByTypeAndName(type_name, name_str)) |data| {
                     if (trace.enable_tracing) trace.print("KERNEL32: FindResource('{s}') -> {x} (size={d})\n", .{ name_str, @intFromPtr(data.ptr), data.len });
-                    return @intFromPtr(data.ptr);
+                    return cacheResourceSize(data);
                 }
             } else {
                 const resource_type: u32 = @intCast(lpType & 0xFFFF);
                 if (m.getResourceByName(resource_type, name_str)) |data| {
                     if (trace.enable_tracing) trace.print("KERNEL32: FindResource('{s}') -> {x} (size={d})\n", .{ name_str, @intFromPtr(data.ptr), data.len });
-                    return @intFromPtr(data.ptr);
+                    return cacheResourceSize(data);
                 }
             }
         }
@@ -84,6 +118,7 @@ pub fn LoadResource(hModule: usize, hResInfo: usize) callconv(w32cc.WINAPI) usiz
 /// before the data in the PE's resource data entry structure.
 pub fn stub_SizeofResource(hModule: usize, hResInfo: usize) callconv(w32cc.WINAPI) u32 {
     if (hResInfo == 0) return 0;
+    if (lookupResourceSize(hResInfo)) |cached_size| return cached_size;
     // Walk backwards from the data pointer to find the IMAGE_RESOURCE_DATA_ENTRY
     // that contains the Size field. Our FindResource returns the actual data start
     // (mapped_memory[OffsetToData]). The DATA_ENTRY is elsewhere in the resource

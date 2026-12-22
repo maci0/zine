@@ -719,7 +719,7 @@ pub fn spawnvp(mode: i32, cmdname_ptr: usize, argv_ptr: usize) callconv(.c) i32 
         // execve reads C strings; the slices in `args` carry no terminator.
         c_args.append(alloc, (alloc.dupeSentinel(u8, arg, 0) catch return -1).ptr) catch return -1;
 
-        if (arg.len > 1 and arg[0] == '@') {
+        if (trace.enable_tracing and arg.len > 1 and arg[0] == '@') {
             // A guest-chosen response-file name goes through toHostPath
             // like every other guest path: `C:\\x\\@rsp` and relative
             // names anchor in drive_c/ (or at the virtual CWD) instead of

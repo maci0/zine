@@ -481,7 +481,6 @@ pub fn scanBlock(code: []const u8) usize {
 }
 
 const jit_compiler = @import("jit/compiler.zig");
-const jit_emitter = @import("jit/emitter.zig");
 
 /// JIT validation loop: compiles x86 blocks to WASM while executing via
 /// the software interpreter. Compiled blocks are validated but not executed
@@ -502,9 +501,6 @@ pub fn runWithJit(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator) void {
             if (cpu.memory.readSlice(eip, 256)) |code| {
                 const block_len = scanBlock(code);
                 if (block_len > 0) {
-                    jit.module.deinit();
-                    jit.module = jit_emitter.WasmModule.init(allocator);
-
                     if (jit.compile(eip, code[0..block_len])) |wasm_bin| {
                         blocks_compiled += 1;
                         if (blocks_compiled <= 10) {

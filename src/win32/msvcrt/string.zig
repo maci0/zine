@@ -76,52 +76,58 @@ pub fn strncmp(s1: [*:0]const u8, s2: [*:0]const u8, count: usize) callconv(.c) 
 
 /// Implementation status: Partially implemented
 pub fn stricmp(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) i32 {
-    const sp1 = std.mem.span(s1);
-    const sp2 = std.mem.span(s2);
     var i: usize = 0;
     var ret: i32 = 0;
-    while (i < sp1.len and i < sp2.len) : (i += 1) {
-        const c1 = unicase.toLowerAnsiByte(sp1[i]);
-        const c2 = unicase.toLowerAnsiByte(sp2[i]);
+    while (true) : (i += 1) {
+        const b1 = s1[i];
+        const b2 = s2[i];
+        if (b1 == 0 or b2 == 0) {
+            if (b1 != b2) ret = if (b1 == 0) -1 else 1;
+            break;
+        }
+        if (b1 == b2) continue;
+        const c1 = unicase.toLowerAnsiByte(b1);
+        const c2 = unicase.toLowerAnsiByte(b2);
         if (c1 != c2) {
             ret = @as(i32, c1) - @as(i32, c2);
             break;
         }
     }
-    if (ret == 0) {
-        if (sp1.len < sp2.len) ret = -1 else if (sp1.len > sp2.len) ret = 1;
-    }
-    if (trace.enable_tracing) trace.print("MSVCRT: stricmp('{s}', '{s}') = {d}\n", .{ sp1, sp2, ret });
+    if (trace.enable_tracing) trace.print("MSVCRT: stricmp('{s}', '{s}') = {d}\n", .{ std.mem.span(s1), std.mem.span(s2), ret });
     return ret;
 }
 
 pub fn mbsicmp(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) i32 {
-    const sp1 = std.mem.span(s1);
-    const sp2 = std.mem.span(s2);
     var i: usize = 0;
-    while (i < sp1.len and i < sp2.len) : (i += 1) {
-        const c1 = unicase.toLowerAnsiByte(sp1[i]);
-        const c2 = unicase.toLowerAnsiByte(sp2[i]);
+    while (true) : (i += 1) {
+        const b1 = s1[i];
+        const b2 = s2[i];
+        if (b1 == 0 or b2 == 0) {
+            const ret: i32 = if (b1 == b2) 0 else if (b1 == 0) -1 else 1;
+            if (trace.enable_tracing) trace.print("MSVCRT: _mbsicmp('{s}', '{s}') = {d}\n", .{ std.mem.span(s1), std.mem.span(s2), ret });
+            return ret;
+        }
+        if (b1 == b2) continue;
+        const c1 = unicase.toLowerAnsiByte(b1);
+        const c2 = unicase.toLowerAnsiByte(b2);
         if (c1 != c2) return @as(i32, c1) - @as(i32, c2);
     }
-    const ret: i32 = if (sp1.len < sp2.len) -1 else if (sp1.len > sp2.len) @as(i32, 1) else 0;
-    if (trace.enable_tracing) trace.print("MSVCRT: _mbsicmp('{s}', '{s}') = {d}\n", .{ sp1, sp2, ret });
-    return ret;
 }
 
 pub fn strnicmp(s1: [*:0]const u8, s2: [*:0]const u8, count: usize) callconv(.c) i32 {
-    if (count == 0) return 0;
-    const sp1 = std.mem.span(s1);
-    const sp2 = std.mem.span(s2);
     var i: usize = 0;
-    while (i < count and i < sp1.len and i < sp2.len) : (i += 1) {
-        const c1 = unicase.toLowerAnsiByte(sp1[i]);
-        const c2 = unicase.toLowerAnsiByte(sp2[i]);
+    while (i < count) : (i += 1) {
+        const b1 = s1[i];
+        const b2 = s2[i];
+        if (b1 == 0 or b2 == 0) {
+            if (b1 == b2) return 0;
+            return if (b1 == 0) -1 else 1;
+        }
+        if (b1 == b2) continue;
+        const c1 = unicase.toLowerAnsiByte(b1);
+        const c2 = unicase.toLowerAnsiByte(b2);
         if (c1 != c2) return @as(i32, c1) - @as(i32, c2);
     }
-    if (i == count) return 0;
-    if (i < sp1.len) return 1;
-    if (i < sp2.len) return -1;
     return 0;
 }
 

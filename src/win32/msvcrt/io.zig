@@ -196,30 +196,6 @@ const StreamReadBuf = struct {
 };
 var stream_read_bufs: [max_files + 3]StreamReadBuf = @as([max_files + 3]StreamReadBuf, @splat(.{}));
 
-/// Buffer-table index for a FILE* host pointer, mirroring getFile's std
-/// stream and dynamic-slot resolution. Takes the table lock; callers must
-/// not already hold it.
-fn streamBufIndex(ptr_val: usize) ?usize {
-    if (iob_guest_addr != 0) {
-        const iob_host = trace.addr(iob_guest_addr);
-        const iob_end = iob_host + @sizeOf([3]MSVCRT_FILE);
-        if (ptr_val >= iob_host and ptr_val < iob_end) {
-            return max_files + (ptr_val - iob_host) / @sizeOf(MSVCRT_FILE);
-        }
-    } else {
-        const iob_start = @intFromPtr(&msvcrt_iob);
-        if (ptr_val >= iob_start and ptr_val < iob_start + @sizeOf(@TypeOf(msvcrt_iob))) {
-            return max_files + (ptr_val - iob_start) / @sizeOf(MSVCRT_FILE);
-        }
-    }
-    file_table_mutex.lock();
-    defer file_table_mutex.unlock();
-    for (0..max_files) |idx| {
-        if (file_ptrs[idx] == ptr_val and file_handles[idx] != null) return idx;
-    }
-    return null;
-}
-
 /// Next byte from a stream's read-ahead buffer, refilling with one read
 /// when empty. Null is EOF (sticky until the buffer is cleared).
 fn streamGetByte(idx: usize, file: std.Io.File) error{ReadFailed}!?u8 {
@@ -254,44 +230,47 @@ fn recycleFileSlotPtr(ptr: usize) void {
     file_ptr_free_count += 1;
 }
 
-/// Map MSVCRT_FILE pointers to Zig File handles.
-/// Implementation status: Partially implemented
-pub fn getFile(ptr: ?*anyopaque) ?std.Io.File {
-    if (ptr) |p| {
-        // The thunk layer hands us a HOST pointer for the guest FILE*.
-        const ptr_val = @intFromPtr(p);
+const ResolvedStream = struct {
+    file: std.Io.File,
+    buf_idx: usize,
+};
 
-        // Check standard streams
-        if (trace.enable_tracing) trace.print("MSVCRT: getFile(ptr_val={X}, iob_guest_addr={X})\n", .{ ptr_val, iob_guest_addr });
-        if (iob_guest_addr != 0) {
-            // iob_guest_addr is a GUEST address; translate to a host address
-            // for the comparison (trace.addr is a no-op where guest==host).
-            // On WASM, failing to translate made stdio FILE* lookups miss and
-            // silently dropped every fwrite/fputs to stdout/stderr.
-            const iob_host = trace.addr(iob_guest_addr);
-            const iob_end = iob_host + @sizeOf([3]MSVCRT_FILE);
-            if (ptr_val >= iob_host and ptr_val < iob_end) {
-                if (trace.enable_tracing) trace.print("MSVCRT: got std idx {d}\n", .{(ptr_val - iob_host) / @sizeOf(MSVCRT_FILE)});
-                return stdFileFromIobIndex((ptr_val - iob_host) / @sizeOf(MSVCRT_FILE));
-            }
-        } else {
-            // Host-address _iob (pure native fallback)
-            const iob_start = @intFromPtr(&msvcrt_iob);
-            if (ptr_val >= iob_start and ptr_val < iob_start + @sizeOf(@TypeOf(msvcrt_iob))) {
-                return stdFileFromIobIndex((ptr_val - iob_start) / @sizeOf(MSVCRT_FILE));
-            }
+/// Resolve both the host `File` and read-ahead buffer index for a FILE*
+/// under a single `file_table_mutex` acquisition.
+fn getFileAndBufIndex(ptr: ?*anyopaque) ?ResolvedStream {
+    const p = ptr orelse return null;
+    const ptr_val = @intFromPtr(p);
+    if (iob_guest_addr != 0) {
+        const iob_host = trace.addr(iob_guest_addr);
+        const iob_end = iob_host + @sizeOf([3]MSVCRT_FILE);
+        if (ptr_val >= iob_host and ptr_val < iob_end) {
+            const std_idx = (ptr_val - iob_host) / @sizeOf(MSVCRT_FILE);
+            const file = stdFileFromIobIndex(std_idx) orelse return null;
+            return .{ .file = file, .buf_idx = max_files + std_idx };
         }
-
-        // Check dynamically opened files
-        file_table_mutex.lock();
-        defer file_table_mutex.unlock();
-        for (0..max_files) |idx| {
-            if (file_ptrs[idx] == ptr_val and file_handles[idx] != null) {
-                return file_handles[idx];
-            }
+    } else {
+        const iob_start = @intFromPtr(&msvcrt_iob);
+        if (ptr_val >= iob_start and ptr_val < iob_start + @sizeOf(@TypeOf(msvcrt_iob))) {
+            const std_idx = (ptr_val - iob_start) / @sizeOf(MSVCRT_FILE);
+            const file = stdFileFromIobIndex(std_idx) orelse return null;
+            return .{ .file = file, .buf_idx = max_files + std_idx };
+        }
+    }
+    file_table_mutex.lock();
+    defer file_table_mutex.unlock();
+    for (0..max_files) |idx| {
+        if (file_ptrs[idx] == ptr_val) {
+            if (file_handles[idx]) |file| return .{ .file = file, .buf_idx = idx };
         }
     }
     return null;
+}
+
+/// Map MSVCRT_FILE pointers to Zig File handles.
+/// Implementation status: Partially implemented
+pub fn getFile(ptr: ?*anyopaque) ?std.Io.File {
+    const resolved = getFileAndBufIndex(ptr) orelse return null;
+    return resolved.file;
 }
 
 /// Map _iob index (0=stdin, 1=stdout, 2=stderr) to a std.Io.File.
@@ -723,7 +702,8 @@ pub fn freopen(filename_ptr: usize, mode_ptr: usize, f: ?*anyopaque) callconv(.c
 /// Reads data from a stream.
 /// Implementation status: Partially implemented
 pub fn fread(buffer: [*]u8, size: usize, count: usize, f: ?*anyopaque) callconv(.c) usize {
-    if (getFile(f)) |file| {
+    if (getFileAndBufIndex(f)) |resolved| {
+        const file = resolved.file;
         // size and count are guest u32s. On the x86 target usize is u32, so
         // fread(buf, 0x10000, 0x10000) would overflow the product.
         if (size != 0 and count > std.math.maxInt(usize) / size) {
@@ -734,24 +714,24 @@ pub fn fread(buffer: [*]u8, size: usize, count: usize, f: ?*anyopaque) callconv(
         if (bytes_to_read == 0) return 0;
         // Drain any fgetc/fgets read-ahead first, or those bytes would be
         // skipped once the fd position has run past them.
-        var drained: usize = 0;
-        if (f) |ptr| {
-            if (streamBufIndex(@intFromPtr(ptr))) |bidx| {
-                const sb = &stream_read_bufs[bidx];
-                const avail = sb.len - sb.pos;
-                const n = @min(avail, bytes_to_read);
-                @memcpy(buffer[0..n], sb.data[sb.pos..][0..n]);
-                sb.pos += n;
-                drained = n;
-            }
+        const sb = &stream_read_bufs[resolved.buf_idx];
+        const avail = sb.len - sb.pos;
+        const drained = @min(avail, bytes_to_read);
+        if (drained > 0) {
+            @memcpy(buffer[0..drained], sb.data[sb.pos..][0..drained]);
+            sb.pos += drained;
         }
-        const read_bytes = drained + (@import("../host_io.zig").readFromFile(file, buffer[drained..bytes_to_read]) catch |err| {
-            // A failed read is not EOF: report it through _IOERR so the guest's
-            // ferror() sees it. Returning 0 alone makes the guest stop reading
-            // a stream that still has data.
-            setStreamError(f, "read", err);
-            return 0;
-        });
+        const extra = if (drained < bytes_to_read)
+            (@import("../host_io.zig").readFromFile(file, buffer[drained..bytes_to_read]) catch |err| {
+                // A failed read is not EOF: report it through _IOERR so the guest's
+                // ferror() sees it. Returning 0 alone makes the guest stop reading
+                // a stream that still has data.
+                setStreamError(f, "read", err);
+                return 0;
+            })
+        else
+            0;
+        const read_bytes = drained + extra;
         const ret_count = read_bytes / size;
         if (read_bytes < bytes_to_read) {
             if (f) |ptr| {
@@ -811,13 +791,11 @@ pub fn fwrite(buffer: [*]const u8, size: usize, count: usize, f: ?*anyopaque) ca
 pub fn fseek(f: ?*anyopaque, offset: i32, origin: i32) callconv(.c) i32 {
     trace.print("MSVCRT_IO: fseek(offset={d}, origin={d})\n", .{ offset, origin });
     if (origin < 0 or origin > 2) return -1;
-    if (getFile(f)) |file| {
-        const pos = @import("../../platform.zig").lseek(file.handle, offset, @intCast(origin));
+    if (getFileAndBufIndex(f)) |resolved| {
+        const pos = @import("../../platform.zig").lseek(resolved.file.handle, offset, @intCast(origin));
         if (pos < 0) return -1;
         // Read-ahead bytes were read from the old position; drop them.
-        if (f) |ptr| {
-            if (streamBufIndex(@intFromPtr(ptr))) |bidx| stream_read_bufs[bidx] = .{};
-        }
+        stream_read_bufs[resolved.buf_idx] = .{};
         return 0;
     }
     return -1;
@@ -859,17 +837,12 @@ pub fn feof(f: ?*anyopaque) callconv(.c) i32 {
 /// Gets the current position of a file pointer.
 /// Implementation status: Partially implemented
 pub fn ftell(f: ?*anyopaque) callconv(.c) i32 {
-    if (getFile(f)) |file| {
-        const pos = @import("../../platform.zig").lseek(file.handle, 0, 1);
+    if (getFileAndBufIndex(f)) |resolved| {
+        const pos = @import("../../platform.zig").lseek(resolved.file.handle, 0, 1);
         if (pos < 0) return -1;
         // The fd sits past the read-ahead tail the guest has not consumed.
-        var logical = pos;
-        if (f) |ptr| {
-            if (streamBufIndex(@intFromPtr(ptr))) |bidx| {
-                const sb = &stream_read_bufs[bidx];
-                logical -= @intCast(sb.len - sb.pos);
-            }
-        }
+        const sb = &stream_read_bufs[resolved.buf_idx];
+        const logical = pos - @as(i64, @intCast(sb.len - sb.pos));
         trace.print("MSVCRT_IO: ftell -> {d}\n", .{logical});
         // 32-bit ftell: past INT32_MAX the position is unrepresentable,
         // so fail (-1) instead of trapping/wrapping a >2GiB stream offset
@@ -885,14 +858,15 @@ pub fn ftell(f: ?*anyopaque) callconv(.c) i32 {
 /// Implementation status: Partially implemented
 pub fn fgets(buf_ptr: usize, max_count: i32, f: ?*anyopaque) callconv(.c) usize {
     if (buf_ptr == 0 or max_count <= 1) return 0;
-    if (getFile(f)) |file| {
+    if (getFileAndBufIndex(f)) |resolved| {
+        const file = resolved.file;
+        const bidx = resolved.buf_idx;
         // buf_ptr is a guest VA (usize param — not auto-translated). Without
         // translation the line was written to the raw guest VA in linear
         // memory, leaving the guest's buffer empty — LINK's response-file
         // (@file) expansion then saw no arguments → LNK4001/LNK1561.
         const buf = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
         const limit = @as(usize, @intCast(max_count - 1));
-        const bidx = streamBufIndex(@intFromPtr(f.?)) orelse return 0;
         var i: usize = 0;
         var hit_eof = false;
         while (i < limit) {
@@ -927,8 +901,9 @@ pub fn fgets(buf_ptr: usize, max_count: i32, f: ?*anyopaque) callconv(.c) usize 
 /// Gets a character from a stream.
 /// Implementation status: Partially implemented
 pub fn fgetc(f: ?*anyopaque) callconv(.c) i32 {
-    if (getFile(f)) |file| {
-        const bidx = streamBufIndex(@intFromPtr(f.?)) orelse return -1;
+    if (getFileAndBufIndex(f)) |resolved| {
+        const file = resolved.file;
+        const bidx = resolved.buf_idx;
         // Buffered: one syscall per 4 KiB fill, not per byte.
         const c = streamGetByte(bidx, file) catch |err| {
             // -1 is also the EOF result, so the only way the guest can see a

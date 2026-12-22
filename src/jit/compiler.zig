@@ -22,6 +22,13 @@ pub const EMPTY_KEY: u32 = 0xFFFFFFFF;
 pub const BLOCK_CACHE_SLOTS: u32 = 4096;
 pub const BLOCK_CACHE_MASK: u32 = BLOCK_CACHE_SLOTS - 1;
 
+/// Multiplicative hash for direct-mapped JIT block tables so page-aligned
+/// guest addresses (0x401000, 0x402000, ...) do not alias onto slot 0.
+pub inline fn blockCacheIndex(eip: u32) usize {
+    comptime std.debug.assert(BLOCK_CACHE_SLOTS == (1 << 12));
+    return @intCast((eip *% 0x9E3779B1) >> (32 - 12));
+}
+
 /// Largest x86 block the JIT scans and compiles (runner.scanBlock window).
 pub const MAX_JIT_BLOCK_BYTES: usize = 256;
 
@@ -79,11 +86,11 @@ pub const BlockIndex = struct {
     /// Returns null when the slot is empty, holds another EIP, or the guest
     /// bytes changed since the block was compiled.
     pub fn lookup(self: *const BlockIndex, eip: u32, current: []const u8) ?u32 {
-        const idx = eip & BLOCK_CACHE_MASK;
+        const idx = blockCacheIndex(eip);
         if (self.keys[idx] != eip) return null;
         const len = self.code_len[idx];
         if (len == 0 or len > current.len or len > MAX_JIT_BLOCK_BYTES) return null;
-        const base = @as(usize, idx) * MAX_JIT_BLOCK_BYTES;
+        const base = idx * MAX_JIT_BLOCK_BYTES;
         if (!std.mem.eql(u8, self.code[base .. base + len], current[0..len])) return null;
         return self.vals[idx];
     }
@@ -91,19 +98,19 @@ pub const BlockIndex = struct {
     /// Record that `block_id` was compiled from the first `code.len` bytes
     /// now at `eip`. Blocks longer than the scan window are not indexable.
     pub fn store(self: *BlockIndex, eip: u32, code: []const u8, block_id: u32) void {
-        const idx = eip & BLOCK_CACHE_MASK;
+        const idx = blockCacheIndex(eip);
         self.keys[idx] = eip;
         self.vals[idx] = block_id;
         self.code_len[idx] = 0;
         if (code.len == 0 or code.len > MAX_JIT_BLOCK_BYTES) return;
-        const base = @as(usize, idx) * MAX_JIT_BLOCK_BYTES;
+        const base = idx * MAX_JIT_BLOCK_BYTES;
         @memcpy(self.code[base .. base + code.len], code);
         self.code_len[idx] = @intCast(code.len);
     }
 
     /// Drop the slot for `eip`. Used when the surrounding cache is flushed.
     pub fn invalidateEip(self: *BlockIndex, eip: u32) void {
-        const idx = eip & BLOCK_CACHE_MASK;
+        const idx = blockCacheIndex(eip);
         if (self.keys[idx] == eip) self.keys[idx] = EMPTY_KEY;
     }
 
@@ -118,6 +125,8 @@ pub const BlockIndex = struct {
 pub const JitCompiler = struct {
     allocator: std.mem.Allocator,
     module: emitter.WasmModule,
+    /// Reusable function body scratch buffer (avoids per-block heap churn).
+    body: Body,
     /// EIPs a compile was attempted for. A set key suppresses another attempt
     /// at that address; nothing reads a compiled function index back out, so
     /// no parallel value array is kept.
@@ -130,6 +139,7 @@ pub const JitCompiler = struct {
         return .{
             .allocator = allocator,
             .module = emitter.WasmModule.init(allocator),
+            .body = Body.init(allocator),
             .block_cache_keys = @as([BLOCK_CACHE_SLOTS]u32, @splat(EMPTY_KEY)),
             .state_addr = state_addr,
         };
@@ -138,23 +148,24 @@ pub const JitCompiler = struct {
     /// Frees all resources associated with the JIT compiler.
     pub fn deinit(self: *JitCompiler) void {
         // Map properties bound statically.
+        self.body.deinit();
         self.module.deinit();
     }
 
     pub fn isCached(self: *JitCompiler, eip: u32) bool {
-        const idx = eip & BLOCK_CACHE_MASK;
+        const idx = blockCacheIndex(eip);
         return self.block_cache_keys[idx] == eip;
     }
 
     pub fn markCached(self: *JitCompiler, eip: u32) void {
-        self.block_cache_keys[eip & BLOCK_CACHE_MASK] = eip;
+        self.block_cache_keys[blockCacheIndex(eip)] = eip;
     }
 
     /// Drop the "already compiled" mark for `eip` so the next visit
     /// recompiles. Callers that rewrote or unmapped guest code use this so
     /// the mark cannot suppress a recompile of changed bytes.
     pub fn invalidateEip(self: *JitCompiler, eip: u32) void {
-        const idx = eip & BLOCK_CACHE_MASK;
+        const idx = blockCacheIndex(eip);
         if (self.block_cache_keys[idx] == eip) self.block_cache_keys[idx] = EMPTY_KEY;
     }
 
@@ -172,6 +183,9 @@ pub const JitCompiler = struct {
         // a failed compile would silence this EIP for the rest of the run. The
         // mark belongs to a block that exists only once the module is finished.
         errdefer self.invalidateEip(guest_eip);
+
+        self.module.reset();
+        self.body.clearRetainingCapacity();
 
         // Type section: 1 function type (void -> void)
         try self.module.type_section.appendUleb128(1);
@@ -200,9 +214,8 @@ pub const JitCompiler = struct {
         try self.module.export_section.append(@backingInt(wasm.ExportType.func));
         try self.module.export_section.appendUleb128(0); // function index 0
 
-        // Code section: 1 function body
-        var body = Body.init(self.allocator);
-        defer body.deinit();
+        // Code section: 1 function body (reusing self.body)
+        const body = &self.body;
 
         // Locals: LOCAL_COUNT i32 variables
         try body.appendUleb128(1); // 1 local entry
@@ -210,20 +223,20 @@ pub const JitCompiler = struct {
         try body.append(@backingInt(wasm.ValType.i32));
 
         // === PROLOGUE: load CPU state from shared memory ===
-        try emitPrologue(&body, self.state_addr);
+        try emitPrologue(body, self.state_addr);
 
         // === BODY: translate non-control-flow instructions ===
         while (offset < x86_code.len) {
             const insn = decoder.decode(x86_code[offset..]);
             if (insn.length == 0) break;
             if (isControlFlow(&insn)) break;
-            try translateInstruction(&body, &insn);
+            try translateInstruction(body, &insn);
             offset += insn.length;
         }
 
         // === EPILOGUE: store CPU state back to shared memory ===
         const final_eip = guest_eip +% @as(u32, @intCast(offset));
-        try emitEpilogue(&body, self.state_addr, final_eip);
+        try emitEpilogue(body, self.state_addr, final_eip);
 
         try body.appendOpcode(.end);
 
@@ -2110,8 +2123,10 @@ test "block index: slot aliasing evicts and never returns another EIP's block" {
     defer index.deinit();
 
     const eip_a: u32 = 0x401000;
-    const eip_b = eip_a + BLOCK_CACHE_SLOTS;
-    try std.testing.expectEqual(eip_a & BLOCK_CACHE_MASK, eip_b & BLOCK_CACHE_MASK);
+    const slot_a = blockCacheIndex(eip_a);
+    var eip_b: u32 = eip_a + 1;
+    while (blockCacheIndex(eip_b) != slot_a) : (eip_b += 1) {}
+    try std.testing.expectEqual(blockCacheIndex(eip_a), blockCacheIndex(eip_b));
 
     const code_a = [_]u8{0x90};
     const code_b = [_]u8{0xCC};
@@ -2156,7 +2171,7 @@ test "compiler: invalidateEip clears the compile mark for that EIP only" {
 
     const eip_a: u32 = 0x401000;
     const eip_b: u32 = 0x401004;
-    try std.testing.expect(eip_a & BLOCK_CACHE_MASK != eip_b & BLOCK_CACHE_MASK);
+    try std.testing.expect(blockCacheIndex(eip_a) != blockCacheIndex(eip_b));
 
     compiler.markCached(eip_a);
     compiler.markCached(eip_b);

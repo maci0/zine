@@ -283,10 +283,12 @@ pub fn stat(path: [*:0]const u8) ?std.Io.File.Stat {
     // Try exact path
     if (fsStat(p)) |s| return s;
 
-    // Try lowercased filename
+    // Try lowercased filename (skip syscall if already identical)
     var lower_buf: [1024]u8 = undefined;
     if (tryLower(p, &lower_buf)) |lower_p| {
-        if (fsStat(lower_p)) |s| return s;
+        if (!std.mem.eql(u8, lower_p, p)) {
+            if (fsStat(lower_p)) |s| return s;
+        }
     }
 
     // Try case-insensitive dir scan
@@ -311,10 +313,12 @@ pub fn access(path: [*:0]const u8, mode: i32) i32 {
     // Try exact path
     if (fsAccess(p)) return 0;
 
-    // Try lowercased filename
+    // Try lowercased filename (skip syscall if already identical)
     var lower_buf: [1024]u8 = undefined;
     if (tryLower(p, &lower_buf)) |lower_p| {
-        if (fsAccess(lower_p)) return 0;
+        if (!std.mem.eql(u8, lower_p, p)) {
+            if (fsAccess(lower_p)) return 0;
+        }
     }
 
     // Try case-insensitive dir scan
@@ -324,6 +328,66 @@ pub fn access(path: [*:0]const u8, mode: i32) i32 {
     }
 
     return -1;
+}
+
+fn openOnePath(p: []const u8, flags: u32, is_write: bool, is_create: bool, is_trunc: bool, is_append: bool) ?i32 {
+    if (is_write) {
+        if (is_create) {
+            if (fsCreateFile(p, .{
+                .read = (flags & O_RDWR) != 0,
+                .truncate = is_trunc,
+                .exclusive = (flags & O_EXCL) != 0,
+            })) |f| {
+                if (is_append) _ = @import("../platform.zig").lseek(f.handle, 0, 2);
+                markCloexec(f.handle);
+                return @intCast(f.handle);
+            } else |_| {}
+        } else {
+            if (fsOpenFile(p, .{
+                .mode = if ((flags & O_RDWR) != 0) .read_write else .write_only,
+            })) |f| {
+                if (is_trunc) {
+                    // O_TRUNC must actually truncate. If it fails (read-only
+                    // mount, quota, permissions) the caller would otherwise
+                    // get a valid fd on a file whose old contents survive, so
+                    // a shorter write would leave stale trailing bytes in a
+                    // file the guest believes is empty. Fail the open instead.
+                    if (comptime builtin.target.os.tag == .linux) {
+                        const rc = std.os.linux.ftruncate(f.handle, 0);
+                        if (std.os.linux.errno(rc) != .SUCCESS) {
+                            log.err("_open('{s}'): O_TRUNC ftruncate failed, errno {t}", .{ p, std.os.linux.errno(rc) });
+                            _ = std.os.linux.close(f.handle);
+                            return -1;
+                        }
+                    } else {
+                        f.setLength(runtime.io(), 0) catch |err| {
+                            log.err("_open('{s}'): O_TRUNC failed: {t}", .{ p, err });
+                            f.close(runtime.io());
+                            return -1;
+                        };
+                    }
+                    if (@import("../platform.zig").lseek(f.handle, 0, 0) < 0) {
+                        log.err("_open('{s}'): rewind after O_TRUNC failed", .{p});
+                        if (comptime builtin.target.os.tag == .linux) {
+                            _ = std.os.linux.close(f.handle);
+                        } else {
+                            f.close(runtime.io());
+                        }
+                        return -1;
+                    }
+                }
+                if (is_append) _ = @import("../platform.zig").lseek(f.handle, 0, 2);
+                markCloexec(f.handle);
+                return @intCast(f.handle);
+            } else |_| {}
+        }
+    } else {
+        if (fsOpenFile(p, .{ .mode = .read_only })) |f| {
+            markCloexec(f.handle);
+            return @intCast(f.handle);
+        } else |_| {}
+    }
+    return null;
 }
 
 /// Opens a file.
@@ -343,84 +407,44 @@ pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
     const is_trunc = (flags & O_TRUNC) != 0;
     const is_append = (flags & O_APPEND) != 0;
 
+    const p0 = host_buf[0..host_len];
     var lower_buf: [1024]u8 = undefined;
     var ci_buf: [1024]u8 = undefined;
-
-    const p0 = host_buf[0..host_len];
-    const p1 = tryLower(p0, &lower_buf);
-    const p2 = path_utils.tryCaseInsensitiveResolve(p0, &ci_buf);
 
     // O_CREAT|O_EXCL is the guest's create-only-if-absent guard. The Win32
     // namespace is case-insensitive, so a variant spelling of an existing
     // file must fail here, not create a second file the guest cannot tell
     // apart from the first. Host O_EXCL only sees the exact spelling.
     if (is_create and (flags & O_EXCL) != 0) {
-        for ([_]?[]const u8{ p0, p1, p2 }) |maybe| {
-            if (fsStat(maybe orelse continue) != null) return -1;
+        if (fsStat(p0) != null) return -1;
+        const p1 = tryLower(p0, &lower_buf);
+        if (p1) |lp| {
+            if (!std.mem.eql(u8, lp, p0) and fsStat(lp) != null) return -1;
+        }
+        if (path_utils.tryCaseInsensitiveResolve(p0, &ci_buf)) |cp| {
+            if (fsStat(cp) != null) return -1;
+        }
+        if (openOnePath(p0, flags, is_write, is_create, is_trunc, is_append)) |fd| return fd;
+        if (p1) |lp| {
+            if (!std.mem.eql(u8, lp, p0)) {
+                if (openOnePath(lp, flags, is_write, is_create, is_trunc, is_append)) |fd| return fd;
+            }
+        }
+        return -1;
+    }
+
+    // Fast path: try the exact path first. Only fold/scan the directory when
+    // the exact open fails (avoids an opendir/readdir scan on every open).
+    if (openOnePath(p0, flags, is_write, is_create, is_trunc, is_append)) |fd| return fd;
+
+    if (tryLower(p0, &lower_buf)) |p1| {
+        if (!std.mem.eql(u8, p1, p0)) {
+            if (openOnePath(p1, flags, is_write, is_create, is_trunc, is_append)) |fd| return fd;
         }
     }
 
-    const candidates = [_]?[]const u8{ p0, p1, p2 };
-
-    for (candidates) |maybe_path| {
-        const p = maybe_path orelse continue;
-
-        if (is_write) {
-            if (is_create) {
-                if (fsCreateFile(p, .{
-                    .read = (flags & O_RDWR) != 0,
-                    .truncate = is_trunc,
-                    .exclusive = (flags & O_EXCL) != 0,
-                })) |f| {
-                    if (is_append) _ = @import("../platform.zig").lseek(f.handle, 0, 2);
-                    markCloexec(f.handle);
-                    return @intCast(f.handle);
-                } else |_| {}
-            } else {
-                if (fsOpenFile(p, .{
-                    .mode = if ((flags & O_RDWR) != 0) .read_write else .write_only,
-                })) |f| {
-                    if (is_trunc) {
-                        // O_TRUNC must actually truncate. If it fails (read-only
-                        // mount, quota, permissions) the caller would otherwise
-                        // get a valid fd on a file whose old contents survive, so
-                        // a shorter write would leave stale trailing bytes in a
-                        // file the guest believes is empty. Fail the open instead.
-                        if (comptime builtin.target.os.tag == .linux) {
-                            const rc = std.os.linux.ftruncate(f.handle, 0);
-                            if (std.os.linux.errno(rc) != .SUCCESS) {
-                                log.err("_open('{s}'): O_TRUNC ftruncate failed, errno {t}", .{ p, std.os.linux.errno(rc) });
-                                _ = std.os.linux.close(f.handle);
-                                return -1;
-                            }
-                        } else {
-                            f.setLength(runtime.io(), 0) catch |err| {
-                                log.err("_open('{s}'): O_TRUNC failed: {t}", .{ p, err });
-                                f.close(runtime.io());
-                                return -1;
-                            };
-                        }
-                        if (@import("../platform.zig").lseek(f.handle, 0, 0) < 0) {
-                            log.err("_open('{s}'): rewind after O_TRUNC failed", .{p});
-                            if (comptime builtin.target.os.tag == .linux) {
-                                _ = std.os.linux.close(f.handle);
-                            } else {
-                                f.close(runtime.io());
-                            }
-                            return -1;
-                        }
-                    }
-                    if (is_append) _ = @import("../platform.zig").lseek(f.handle, 0, 2);
-                    markCloexec(f.handle);
-                    return @intCast(f.handle);
-                } else |_| {}
-            }
-        } else {
-            if (fsOpenFile(p, .{ .mode = .read_only })) |f| {
-                markCloexec(f.handle);
-                return @intCast(f.handle);
-            } else |_| {}
-        }
+    if (path_utils.tryCaseInsensitiveResolve(p0, &ci_buf)) |p2| {
+        if (openOnePath(p2, flags, is_write, is_create, is_trunc, is_append)) |fd| return fd;
     }
 
     return -1;

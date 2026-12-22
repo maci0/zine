@@ -27,6 +27,11 @@ pub const Buffer = struct {
         self.bytes.deinit(self.allocator);
     }
 
+    /// Resets the buffer length to zero while retaining its heap capacity.
+    pub fn clearRetainingCapacity(self: *Buffer) void {
+        self.bytes.clearRetainingCapacity();
+    }
+
     /// Appends a single byte to the buffer.
     pub fn append(self: *Buffer, byte: u8) !void {
         try self.bytes.append(self.allocator, byte);
@@ -112,6 +117,32 @@ pub const WasmModule = struct {
         self.code_section.deinit();
     }
 
+    /// Clears all sections while retaining their backing buffers for reuse
+    /// across compiled blocks.
+    pub fn reset(self: *WasmModule) void {
+        self.type_section.clearRetainingCapacity();
+        self.import_section.clearRetainingCapacity();
+        self.func_section.clearRetainingCapacity();
+        self.export_section.clearRetainingCapacity();
+        self.code_section.clearRetainingCapacity();
+    }
+
+    fn uleb128Size(value: u32) usize {
+        var v = value;
+        var n: usize = 1;
+        while (v >= 0x80) {
+            v >>= 7;
+            n += 1;
+        }
+        return n;
+    }
+
+    fn sectionEncodedSize(content: *const Buffer) usize {
+        const len = content.bytes.items.len;
+        if (len == 0) return 0;
+        return 1 + uleb128Size(@as(u32, @intCast(len))) + len;
+    }
+
     /// Writes a single section to the output buffer.
     fn writeSection(out: *Buffer, id: wasm.SectionId, content: *const Buffer) !void {
         if (content.bytes.items.len == 0) return;
@@ -125,6 +156,14 @@ pub const WasmModule = struct {
     pub fn finish(self: *WasmModule) ![]u8 {
         var out = Buffer.init(self.allocator);
         errdefer out.deinit();
+
+        const total_size = wasm.magic.len + wasm.version.len +
+            sectionEncodedSize(&self.type_section) +
+            sectionEncodedSize(&self.import_section) +
+            sectionEncodedSize(&self.func_section) +
+            sectionEncodedSize(&self.export_section) +
+            sectionEncodedSize(&self.code_section);
+        try out.bytes.ensureTotalCapacityPrecise(self.allocator, total_size);
 
         try out.appendSlice(&wasm.magic);
         try out.appendSlice(&wasm.version);

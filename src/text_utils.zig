@@ -490,6 +490,31 @@ pub const WideFoldIter = struct {
 /// then by length. Both inputs may be NUL-terminated spans or not: the
 /// NUL unit ends the string when present.
 pub fn eqlWideIgnoreCase(a: []const u16, b: []const u16) i32 {
+    // Fast path for pure-ASCII wide strings (overwhelming common case for
+    // Win32 filenames, class names, window titles): ASCII units < 0x80 are
+    // starters that never decompose or reorder with preceding characters,
+    // so a single-pass comparison agrees identically with WideFoldIter and
+    // falls back on the first non-ASCII unit.
+    const n = @min(a.len, b.len);
+    var i: usize = 0;
+    while (i < n) : (i += 1) {
+        const ca = a[i];
+        const cb = b[i];
+        if (ca == 0 or cb == 0) {
+            if (ca == 0 and cb == 0) return 0;
+            return if (ca == 0) -1 else 1;
+        }
+        if (ca >= 0x80 or cb >= 0x80) return eqlWideIgnoreCaseFolded(a, b);
+        const la = if (ca >= 'A' and ca <= 'Z') ca + 32 else ca;
+        const lb = if (cb >= 'A' and cb <= 'Z') cb + 32 else cb;
+        if (la != lb) return if (la < lb) -1 else 1;
+    }
+    if (i < a.len and a[i] != 0) return 1;
+    if (i < b.len and b[i] != 0) return -1;
+    return 0;
+}
+
+fn eqlWideIgnoreCaseFolded(a: []const u16, b: []const u16) i32 {
     const as = stripWideNul(a);
     const bs = stripWideNul(b);
     var ia = WideFoldIter{ .wide = as };

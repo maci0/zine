@@ -82,7 +82,7 @@ fn run(allocator: std.mem.Allocator, data: []const u8) Failure!?[][]const u8 {
     var script_args = args;
     var env = bat.BatEnv{
         .allocator = allocator,
-        .env = std.StringHashMap([]const u8).init(allocator),
+        .env = bat.EnvMap.init(allocator),
     };
     defer env.deinit();
 
