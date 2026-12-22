@@ -20,11 +20,15 @@ requires byte-identical installed files. Only shipped, stripped modes carry
 this guarantee.
 
 ```sh
-# Default 32-bit x86 interpreter
+# Default (32-bit x86 on Linux, host architecture on macOS)
 zig build
 
-# 64-bit with native GUI
+# 64-bit Linux with native GUI
 zig build -Darch=x86_64 -Dfltk
+
+# macOS Apple Silicon / Intel
+zig build -Darch=aarch64
+zig build -Darch=x86_64 -Dos=macos
 
 # WASM target
 zig build -Darch=wasm32
@@ -354,7 +358,7 @@ bash tests/check.sh check_c        # warning-free compile of every tracked C sou
 bash tests/check.sh check_cxx      # the FLTK bridge, compiled without linking it
 bash tests/check.sh build build-x86_64 build-wasm32 build-wasm64
 bash tests/check.sh hardening       # static link and non-executable stack, read from the binaries
-bash tests/check.sh check_web       # every tracked JavaScript file, and every inline script in tracked HTML, parses under node --check
+bash tests/check.sh check_web       # every tracked JavaScript file, and every inline script in tracked HTML, parses under Bun's built-in Bun.Transpiler
 bash tests/check.sh dll external-stubs
 bash tests/check.sh reproducible  # two builds of one source tree, byte-identical
 bash tests/check.sh test

@@ -6,6 +6,7 @@
 | [CHANGELOG.md](../CHANGELOG.md) | Release history and upgrade guidance |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Subsystem layout, abstraction layers (SVG diagrams), execution contexts, build options |
 | [API_COVERAGE.md](API_COVERAGE.md) | Win32 DLL export summary, platform parity, and links to per-DLL function docs under `docs/dlls/` |
+| [tests/README.md](../tests/README.md) | Test suites, CI gate, benchmarks, and fixtures under `tests/` |
 | [STATUS.md](STATUS.md) | Current implementation state and dated suite results |
 | [TODO.md](TODO.md) | Open work, prioritized |
 | [CLI_STATUS.md](CLI_STATUS.md) | Per-binary MSVC CLI toolchain tracker |
