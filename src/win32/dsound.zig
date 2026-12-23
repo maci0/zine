@@ -8,6 +8,7 @@ const log = @import("../log.zig");
 const renderer = @import("../gui/renderer.zig");
 const w32 = @import("constants.zig");
 const w32cc = @import("../calling_convention.zig");
+const platform = @import("../platform.zig");
 
 // --- COM VTables ---
 //
@@ -68,7 +69,8 @@ const MAX_SOUND_BUFFERS = 128;
 
 /// Per-buffer state for secondary DirectSound buffers.
 const SoundBufferState = struct {
-    com_obj: IDirectSoundBuffer = undefined,
+    com_obj: IDirectSoundBuffer = .{ .lpVtbl = 0 },
+    /// Shared with the duplicates of the buffer.
     data: [*]u8 = undefined,
     has_data: bool = false,
     size: u32 = 0,
@@ -109,14 +111,172 @@ inline fn findBufferLocked(this: usize) ?*SoundBufferState {
     return if (@intFromPtr(&primary_buffer.com_obj) == this) &primary_buffer else null;
 }
 
-/// Value copy of a buffer's fields. SoundBufferState holds a guest-
-/// visible `data` pointer handed out by Lock; the copy is for the
-/// scalar fields (format/volume/cursors) that COM methods read/write.
-fn snapshotBuffer(this: usize) ?SoundBufferState {
+/// Takes a slot that no buffer uses, or null. Caller holds `dsound_mutex`.
+fn claimBufferLocked() ?*SoundBufferState {
+    const buf = for (buffer_pool[0..buffer_pool_count]) |*slot| {
+        if (!slot.allocated) break slot;
+    } else blk: {
+        if (buffer_pool_count == MAX_SOUND_BUFFERS) return null;
+        buffer_pool_count += 1;
+        break :blk &buffer_pool[buffer_pool_count - 1];
+    };
+    buf.* = .{ .allocated = true };
+    return buf;
+}
+
+/// The buffer of a method's `this`, up to date with the clock. The caller unlocks
+/// `dsound_mutex`, unless this returns null.
+fn acquire(this: usize) ?*SoundBufferState {
     dsound_mutex.lock();
-    defer dsound_mutex.unlock();
-    const buf = findBufferLocked(this) orelse return null;
-    return buf.*;
+    if (findBufferLocked(this)) |buf| {
+        _ = advancePlayCursor(buf, clock());
+        return buf;
+    }
+    dsound_mutex.unlock();
+    return null;
+}
+
+// --- Mixer ---
+//
+// The output is one stream, which a thread sends while any buffer plays. Every
+// method first mixes the samples whose time has passed, so the guest can change
+// them, and what it changes in how they play is heard from now on.
+
+const output_rate = 44100;
+/// Frames the web UI takes from its queue at a time: it leaves a shorter rest there.
+const output_block = 4096;
+/// How long the thread sleeps, so how late a sound is at most.
+const mix_period_ms = 25;
+
+/// Whether the thread runs. The rest is only of use then.
+var mixing: bool = false;
+/// Time of the last frame mixed.
+var mixed_until: i128 = 0;
+/// Frames the thread has not sent yet, before saturation. The samples of a longer
+/// delay than fits are left out.
+var mixed: [2 * output_block][2]i32 = undefined;
+var mixed_len: usize = 0;
+/// Frames sent, modulo `output_block`.
+var sent: usize = 0;
+
+/// The time up to which all buffers are played. Caller holds `dsound_mutex`.
+fn clock() i128 {
+    const now = runtime.monoNanoTimestamp();
+    if (!mixing) return now;
+    mixUntil(now);
+    return mixed_until;
+}
+
+/// Mixes the whole frames that have passed. Caller holds `dsound_mutex`.
+fn mixUntil(now: i128) void {
+    const frames = @divFloor((now - mixed_until) * output_rate, std.time.ns_per_s);
+    if (frames <= 0) return;
+    const out = mixed[mixed_len..][0..@intCast(@min(frames, mixed.len - mixed_len))];
+    @memset(out, .{ 0, 0 });
+    mixed_len += out.len;
+    // Rounded up, so that the positions never fall just short of a sample.
+    mixed_until += @divFloor(frames * std.time.ns_per_s + output_rate - 1, output_rate);
+    for (buffer_pool[0..buffer_pool_count]) |*buf| {
+        if (!buf.playing) continue;
+        mixBuffer(buf, out);
+        _ = advancePlayCursor(buf, mixed_until);
+    }
+}
+
+/// Adds what `buf` plays from its position on.
+fn mixBuffer(buf: *const SoundBufferState, out: [][2]i32) void {
+    const frame_size: u32 = buf.block_align;
+    const frames: usize = buf.size / frame_size;
+    if (frames == 0) return;
+    const gains: volumePanGains = .fromState(buf.volume +| primary_buffer.volume, buf.pan);
+    const gain = [2]i32{ @intFromFloat(@round(gains.left_mul * 32768)), @intFromFloat(@round(gains.right_mul * 32768)) };
+    // Positions are 32.32 fixed point.
+    const step = (@as(u64, buf.bytes_per_sec / frame_size) << 32) / output_rate;
+    const ns_position = @as(u128, buf.play_cursor) * std.time.ns_per_s + buf.play_remainder;
+    var position: u64 = @intCast((ns_position << 32) / (@as(u64, frame_size) * std.time.ns_per_s));
+    const second = @intFromBool(buf.channels > 1);
+    switch (buf.bits_per_sample) {
+        inline 8, 16, 24, 32 => |bits| for (out) |*frame| {
+            if (position >> 32 >= frames) {
+                if (!buf.looping) return;
+                position %= @as(u64, frames) << 32;
+            }
+            const at: usize = @intCast(position >> 32);
+            const next = if (at + 1 < frames) at + 1 else if (buf.looping) 0 else at;
+            const fraction: i32 = @intCast(position >> 17 & 0x7FFF);
+            const bytes = [2][*]const u8{ buf.data + at * frame_size, buf.data + next * frame_size };
+            for (frame, gain, [2]usize{ 0, second }) |*sum, g, channel| {
+                const a = sampleAt(bits, bytes[0], channel);
+                const b = sampleAt(bits, bytes[1], channel);
+                sum.* += ((a + ((b - a) * fraction >> 15)) * g + 0x4000) >> 15;
+            }
+            position += step;
+        },
+        else => {},
+    }
+}
+
+/// A sample in 16 bits. One of 8 bits is unsigned.
+inline fn sampleAt(comptime bits: u16, frame: [*]const u8, channel: usize) i32 {
+    if (bits == 8) return (@as(i32, frame[channel]) - 128) << 8;
+    const high = frame + channel * (bits / 8) + (bits / 8 - 2);
+    return std.mem.readInt(i16, high[0..2], .little);
+}
+
+/// Starts the thread for a buffer that begins to play, if anything is there to
+/// hear it. Without it the clock alone moves the positions.
+/// Caller holds `dsound_mutex`.
+fn startMixer(now: i128) void {
+    if (comptime !platform.is_native) return;
+    if (mixing or renderer.active_backend != .web_ui) return;
+    if (!format_sent) renderer.setAudioFormat(output_rate, 2, 16);
+    format_sent = true;
+    mixed_until = now;
+    mixed_len = 0;
+    const thread = std.Thread.spawn(.{}, runMixer, .{}) catch |err| {
+        log.err("DSOUND: Play: cannot spawn the mixer thread: {t}", .{err});
+        return;
+    };
+    thread.detach();
+    mixing = true;
+}
+
+fn runMixer() void {
+    var samples: Output = undefined;
+    while (true) {
+        runtime.hostSleep(mix_period_ms * std.time.ns_per_ms);
+        dsound_mutex.lock();
+        const len = takeMixed(&samples, runtime.monoNanoTimestamp());
+        const done = !mixing;
+        dsound_mutex.unlock();
+        // Outside the lock, as a slow client can block it.
+        renderer.pushAudio(std.mem.sliceAsBytes(samples[0..len]));
+        if (done) return;
+    }
+}
+
+const Output = [mixed.len + output_block][2]i16;
+
+/// Mixes until `now` and moves the result to `out`. Returns its length, and clears
+/// `mixing` when no buffer plays on. Caller holds `dsound_mutex`.
+fn takeMixed(out: *Output, now: i128) usize {
+    mixUntil(now);
+    var len = mixed_len;
+    for (out[0..len], mixed[0..len]) |*to, from| {
+        for (to, from) |*sample, sum| sample.* = std.math.lossyCast(i16, sum);
+    }
+    mixed_len = 0;
+    sent = (sent + len) % output_block;
+    mixing = for (buffer_pool[0..buffer_pool_count]) |*buf| {
+        if (buf.playing) break true;
+    } else false;
+    if (!mixing and sent != 0) {
+        const silence = out[len..][0 .. output_block - sent];
+        @memset(silence, .{ 0, 0 });
+        len += silence.len;
+        sent = 0;
+    }
+    return len;
 }
 
 // --- COM Instances ---
@@ -204,33 +364,18 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
             return @bitCast(@as(u32, 0x80070057)); // DSERR_INVALIDPARAM
         }
 
-        // Secondary buffer: reuse a slot a released buffer freed, else take
-        // the next one. Reusing keeps create/release cycles from exhausting
-        // the pool. Claim the slot under `dsound_mutex` (two guest threads
-        // racing here previously double-claimed one slot), allocate outside
-        // it, then publish under it.
+        // Secondary buffer: claimed under the lock, as guest threads race here.
         dsound_mutex.lock();
-        const free_slot = blk: {
-            for (0..buffer_pool_count) |i| {
-                if (!buffer_pool[i].allocated) break :blk i;
-            }
-            if (buffer_pool_count >= MAX_SOUND_BUFFERS) break :blk null;
-            break :blk @as(usize, buffer_pool_count);
-        };
-        if (free_slot) |idx| {
-            const is_fresh_slot = idx == buffer_pool_count;
-            buffer_pool[idx].allocated = true;
-            if (is_fresh_slot) buffer_pool_count += 1;
-        }
+        const claimed = claimBufferLocked();
         dsound_mutex.unlock();
-        if (free_slot) |idx| {
+        if (claimed) |buf| {
             // Set buffer size
             const buf_size = desc.dwBufferBytes;
             var data_ptr: ?[*]u8 = null;
             if (@import("kernel32/state.zig").global_env != null) {
                 const data = @import("com.zig").allocLockable(buf_size) orelse {
                     dsound_mutex.lock();
-                    buffer_pool[idx].allocated = false;
+                    buf.allocated = false;
                     dsound_mutex.unlock();
                     if (ppDSBuffer != 0) @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = 0;
                     log.err("DSOUND: CreateSoundBuffer: cannot allocate {d} bytes for a secondary buffer", .{buf_size});
@@ -240,7 +385,6 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
                 data_ptr = data.ptr;
             }
             dsound_mutex.lock();
-            var buf = &buffer_pool[idx];
             buf.com_obj.lpVtbl = @truncate(@intFromPtr(&dsbuffer_vtbl));
             buf.size = buf_size;
             if (data_ptr) |dp| {
@@ -252,7 +396,7 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
             }
             const com_addr = @intFromPtr(&buf.com_obj);
             dsound_mutex.unlock();
-            if (trace.enable_tracing) trace.print("DSOUND:   -> secondary buffer #{d}, size={d}\n", .{ idx, buf_size });
+            if (trace.enable_tracing) trace.print("DSOUND:   -> secondary buffer #{d}, size={d}\n", .{ buf - &buffer_pool[0], buf_size });
             if (ppDSBuffer != 0) {
                 @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = @truncate(com_addr);
             }
@@ -266,10 +410,25 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
     return @bitCast(@as(u32, if (pcDSBufferDesc == 0) 0x80070057 else 0x8007000E)); // DSERR_INVALIDPARAM, DSERR_OUTOFMEMORY
 }
 
-/// Implementation status: Stub (fails, so that the guest creates a buffer of its own)
-fn dsound_DuplicateSoundBuffer(_: usize, _: usize, ppDuplicate: usize) callconv(w32cc.WINAPI) i32 {
-    if (ppDuplicate != 0) @as(*align(1) u32, @ptrFromInt(ppDuplicate)).* = 0;
-    return @bitCast(@as(u32, 0x8007000E)); // DSERR_OUTOFMEMORY
+/// IDirectSound::DuplicateSoundBuffer — a buffer with a position of its own and the
+/// samples of another.
+/// Implementation status: Fully implemented
+fn dsound_DuplicateSoundBuffer(_: usize, original: usize, ppDuplicate: usize) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("DSOUND: IDirectSound::DuplicateSoundBuffer\n", .{});
+    const invalid: i32 = @bitCast(@as(u32, 0x80070057)); // DSERR_INVALIDPARAM
+    if (ppDuplicate == 0) return invalid;
+    const out: *align(1) u32 = @ptrFromInt(ppDuplicate);
+    out.* = 0;
+    const source = acquire(original) orelse return invalid;
+    defer dsound_mutex.unlock();
+    if (source == &primary_buffer) return invalid;
+    const copy = claimBufferLocked() orelse return @bitCast(@as(u32, 0x8007000E)); // DSERR_OUTOFMEMORY
+    copy.* = source.*;
+    copy.playing = false;
+    copy.play_cursor = 0;
+    copy.play_remainder = 0;
+    out.* = @truncate(@intFromPtr(&copy.com_obj));
+    return 0;
 }
 
 fn parseWaveFormatInto(buf: *SoundBufferState, fmt_addr: u32) void {
@@ -298,16 +457,12 @@ fn parseWaveFormatInto(buf: *SoundBufferState, fmt_addr: u32) void {
     if (trace.enable_tracing) trace.print("DSOUND:   format: {d}Hz {d}ch {d}bit\n", .{ buf.sample_rate, buf.channels, buf.bits_per_sample });
 }
 
-/// Legacy wrapper for primary buffer format parsing.
+/// Whether the backend knows the format of the output.
 var format_sent: bool = false;
 
-/// Serializes `buffer_pool`/`buffer_pool_count`, `scratch_buf`, and
-/// `format_sent`: guest threads create/release/play buffers concurrently
-/// while another guest thread pushes audio. Without it the pool count
-/// check-then-increment double-claims a slot and two Unlocks interleave
-/// in the shared scratch buffer. Held only for field reads/writes (and
-/// the scratch copy+transform); never across `pushAudio`, allocation, or
-/// guest callbacks, so it cannot invert order with any other lock.
+/// Guards the buffers and the mixer. Guest threads create, release and play
+/// buffers concurrently. Never held across `pushAudio`, an allocation or a call of
+/// the guest, so it cannot invert order with another lock.
 var dsound_mutex: runtime.Mutex = .{};
 
 // --- IDirectSoundBuffer Implementation ---
@@ -335,10 +490,9 @@ pub fn setDsoundVolumeLinear(linear: f32) void {
 fn dsbuffer_SetFormat(this: usize, pcfxFormat: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: IDirectSoundBuffer::SetFormat\n", .{});
     if (pcfxFormat != 0) {
-        dsound_mutex.lock();
-        if (findBufferLocked(this)) |buf| parseWaveFormatInto(buf, @intCast(pcfxFormat));
-        format_sent = false;
-        dsound_mutex.unlock();
+        const buf = acquire(this) orelse return 0;
+        defer dsound_mutex.unlock();
+        parseWaveFormatInto(buf, @intCast(pcfxFormat));
     }
     return 0;
 }
@@ -349,12 +503,13 @@ fn dsbuffer_GetFormat(this: usize, pwfxFormat: usize, dwSizeAllocated: u32, pdwS
     if (pdwSizeWritten != 0) @as(*align(1) u32, @ptrFromInt(pdwSizeWritten)).* = wfx_size;
 
     if (pwfxFormat != 0 and dwSizeAllocated >= wfx_size) {
-        const buf = snapshotBuffer(this) orelse return 0;
+        const buf = acquire(this) orelse return 0;
+        defer dsound_mutex.unlock();
         const fmt = @as(*align(1) w32.WAVEFORMATEX, @ptrFromInt(pwfxFormat));
         fmt.wFormatTag = 1;
         fmt.nChannels = buf.channels;
         fmt.nSamplesPerSec = buf.sample_rate;
-        fmt.nAvgBytesPerSec = buf.bytes_per_sec;
+        fmt.nAvgBytesPerSec = buf.sample_rate * buf.block_align;
         fmt.nBlockAlign = buf.block_align;
         fmt.wBitsPerSample = buf.bits_per_sample;
         fmt.cbSize = 0;
@@ -365,7 +520,8 @@ fn dsbuffer_GetFormat(this: usize, pwfxFormat: usize, dwSizeAllocated: u32, pdwS
 fn dsbuffer_GetCaps(this: usize, pDSBCaps: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: IDirectSoundBuffer::GetCaps\n", .{});
     if (pDSBCaps != 0) {
-        const buf = snapshotBuffer(this) orelse return 0;
+        const buf = acquire(this) orelse return 0;
+        defer dsound_mutex.unlock();
         const caps = @as([*]u8, @ptrFromInt(pDSBCaps));
         const size = @as(*align(1) u32, @ptrFromInt(pDSBCaps));
         @memset(caps[0..@min(size.*, 20)], 0);
@@ -377,11 +533,10 @@ fn dsbuffer_GetCaps(this: usize, pDSBCaps: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 fn dsbuffer_Lock(this: usize, dwOffset: u32, dwBytes: u32, ppvAudioPtr1: usize, pdwAudioBytes1: usize, ppvAudioPtr2: usize, pdwAudioBytes2: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    // Snapshot scalars under the mutex; `data`/`size` are publish-once at
-    // create (before the COM pointer is handed out), so the snapshot's
-    // copy stays valid for the pointer arithmetic below.
-    var buf_copy = snapshotBuffer(this) orelse return 0;
-    const buf = &buf_copy;
+    // The mixer is done with the samples that have played, so the guest can
+    // replace them.
+    const buf = acquire(this) orelse return 0;
+    defer dsound_mutex.unlock();
     if (trace.enable_tracing) trace.print("DSOUND: Lock(off={d}, bytes={d}, size={d})\n", .{ dwOffset, dwBytes, buf.size });
 
     var offset = dwOffset;
@@ -390,19 +545,7 @@ fn dsbuffer_Lock(this: usize, dwOffset: u32, dwBytes: u32, ppvAudioPtr1: usize, 
     if (buf.size == 0) return @bitCast(@as(u32, 0x88780046)); // DSERR_PRIOLEVEL
 
     if (dwFlags & w32.DSBLOCK_FROMWRITECURSOR != 0) {
-        // Advance the live buffer (not this snapshot) so the write cursor
-        // is current and the advance is banked, then mirror the result
-        // into the snapshot the pointer math below reads.
-        dsound_mutex.lock();
-        if (findBufferLocked(this)) |live| {
-            const play = advancePlayCursor(live, runtime.monoNanoTimestamp());
-            offset = writeCursorForPlay(play, live);
-            buf_copy.play_cursor = live.play_cursor;
-            buf_copy.playing = live.playing;
-        } else {
-            offset = writeCursorForPlay(buf.play_cursor, buf);
-        }
-        dsound_mutex.unlock();
+        offset = writeCursorForPlay(buf.play_cursor - buf.play_cursor % buf.block_align, buf);
     }
     if (dwFlags & w32.DSBLOCK_ENTIREBUFFER != 0) {
         offset = 0;
@@ -429,17 +572,8 @@ fn dsbuffer_Lock(this: usize, dwOffset: u32, dwBytes: u32, ppvAudioPtr1: usize, 
     return 0;
 }
 
-/// Scratch buffer for applying volume/pan without modifying the original buffer data.
-var scratch_buf: [65536]u8 align(2) = undefined;
-
-/// Linear volume/pan gains for one buffer, clamped once from the guest
-/// hundredths-of-dB state. `applyVolumeAndPan` used to rebuild these with
-/// `pow` on every call; `pushAudioWithEffects` calls it once per 64 KiB
-/// chunk of one unlock, so the gains are now computed once and passed in.
-/// Each gain keeps its original expression verbatim (same operands, same
-/// float-cast order), so every scaled sample is bit-identical.
+/// Linear gains of the two output channels.
 const volumePanGains = struct {
-    vol_linear: f32,
     left_mul: f32,
     right_mul: f32,
 
@@ -450,7 +584,7 @@ const volumePanGains = struct {
         // square-wave them).
         const volume = std.math.clamp(volume_in, w32.DSBVOLUME_MIN, w32.DSBVOLUME_MAX);
         const pan = std.math.clamp(pan_in, -10000, 10000);
-        if (volume == 0 and pan == 0) return .{ .vol_linear = 1.0, .left_mul = 1.0, .right_mul = 1.0 };
+        if (volume == 0 and pan == 0) return .{ .left_mul = 1.0, .right_mul = 1.0 };
 
         // Convert volume from hundredths of dB to linear: 10^(vol/2000)
         const vol_f: f64 = @floatFromInt(volume);
@@ -466,127 +600,23 @@ const volumePanGains = struct {
             const pan_f: f64 = @floatFromInt(-pan);
             left_mul *= @floatCast(std.math.pow(f64, 10.0, pan_f / 2000.0));
         }
-        return .{ .vol_linear = v, .left_mul = left_mul, .right_mul = right_mul };
+        return .{ .left_mul = left_mul, .right_mul = right_mul };
     }
 };
 
-/// Apply per-buffer volume and pan to 16-bit PCM data into a scratch buffer.
-/// Volume: hundredths of dB (-10000..0), Pan: hundredths of dB (-10000..10000)
-fn applyVolumeAndPan(dst: []u8, src: []const u8, volume_in: i32, pan_in: i32, channels: u16, bits: u16) void {
-    @memcpy(dst[0..src.len], src);
-    const gains = volumePanGains.fromState(volume_in, pan_in);
-    applyVolumePanGains(dst[0..src.len], gains, channels, bits);
-}
-
-/// `applyVolumeAndPan` with precomputed gains: the per-sample loop over
-/// already-copied `dst`. Callers processing several chunks of one buffer
-/// pass gains computed once so the `pow` cost is paid once per unlock.
-fn applyVolumePanGains(dst: []u8, gains: volumePanGains, channels: u16, bits: u16) void {
-    // Round to nearest before the truncating cast: sample 3 at half gain
-    // is 1.5 and must become 2 (not 1), and -3 must become -2 (not -1);
-    // bare truncation drops every fractional sample toward zero, audibly
-    // biasing quiet passages down by up to a full LSB.
-    if (bits == 16 and channels == 2) {
-        const aligned: []align(2) u8 = @alignCast(dst);
-        const samples = std.mem.bytesAsSlice(i16, aligned);
-        var i: usize = 0;
-        while (i + 1 < samples.len) : (i += 2) {
-            samples[i] = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(samples[i])) * gains.left_mul), -32768.0, 32767.0));
-            samples[i + 1] = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(samples[i + 1])) * gains.right_mul), -32768.0, 32767.0));
-        }
-    } else if (bits == 16 and channels == 1) {
-        const aligned: []align(2) u8 = @alignCast(dst);
-        const samples = std.mem.bytesAsSlice(i16, aligned);
-        for (samples) |*s| {
-            s.* = @intFromFloat(std.math.clamp(@round(@as(f32, @floatFromInt(s.*)) * gains.vol_linear), -32768.0, 32767.0));
-        }
-    }
-}
-
-fn pushAudioWithEffects(snap: SoundBufferState, raw: []const u8) void {
-    if (raw.len == 0) return;
-    if (snap.volume == 0 and snap.pan == 0) {
-        renderer.pushAudio(raw);
-        return;
-    }
-    // Gains are fixed for this buffer during one unlock: compute them once
-    // instead of one `pow` per 64 KiB chunk. Volume/pan cannot change
-    // mid-unlock on this thread (SetVolume/SetPan are guest calls that
-    // cannot interleave a single Unlock), so every chunk sees the gains
-    // the old per-chunk computation produced, bit for bit.
-    const gains = volumePanGains.fromState(snap.volume, snap.pan);
-    // Process in chunks that fit the scratch buffer. The shared
-    // `scratch_buf` copy + transform + `pushAudio` run under
-    // `dsound_mutex`; holding the lock across pushAudio (only in the
-    // effects path) serializes the whole push. Overlapping would need a
-    // thread-local chunk copy. The no-effects fast path above takes no
-    // lock at all.
-    var offset: usize = 0;
-    while (offset < raw.len) {
-        const chunk = @min(raw.len - offset, scratch_buf.len);
-        dsound_mutex.lock();
-        @memcpy(scratch_buf[0..chunk], raw[offset..][0..chunk]);
-        applyVolumePanGains(scratch_buf[0..chunk], gains, snap.channels, snap.bits_per_sample);
-        renderer.pushAudio(scratch_buf[0..chunk]);
-        dsound_mutex.unlock();
-        offset += chunk;
-    }
-}
-
-/// Tells the backend the buffer's format, once per SetFormat.
-fn sendFormatOnce(buf: SoundBufferState) void {
-    if (buf.size == 0) return; // the primary: the secondary buffers carry the samples
-    dsound_mutex.lock();
-    const need_fmt = !format_sent;
-    if (need_fmt) format_sent = true;
-    dsound_mutex.unlock();
-    if (need_fmt) renderer.setAudioFormat(buf.sample_rate, buf.channels, buf.bits_per_sample);
-}
-
-fn dsbuffer_Unlock(this: usize, pvAudioPtr1: usize, dwAudioBytes1: u32, pvAudioPtr2: usize, dwAudioBytes2: u32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("DSOUND: Unlock(bytes1={d}, bytes2={d})\n", .{ dwAudioBytes1, dwAudioBytes2 });
-
-    dsound_mutex.lock();
-    const live = findBufferLocked(this) orelse {
-        dsound_mutex.unlock();
-        return 0;
-    };
-    if (live.playing) _ = advancePlayCursor(live, runtime.monoNanoTimestamp());
-    const buf = live.*;
-    dsound_mutex.unlock();
-    // Play sends what a stopped buffer has.
-    if (!buf.playing) return 0;
-    sendFormatOnce(buf);
-
-    if (dwAudioBytes1 > 0 and pvAudioPtr1 != 0) {
-        const data = @as([*]const u8, @ptrFromInt(pvAudioPtr1))[0..dwAudioBytes1];
-        pushAudioWithEffects(buf, data);
-    }
-    if (dwAudioBytes2 > 0 and pvAudioPtr2 != 0) {
-        const data = @as([*]const u8, @ptrFromInt(pvAudioPtr2))[0..dwAudioBytes2];
-        pushAudioWithEffects(buf, data);
-    }
-    return 0;
-}
-
-/// Starts a buffer, or changes the looping of one that plays. Returns the
-/// samples to send now: those of a stopped buffer from its position on. The ones
-/// a playing buffer gets later go out as Unlock hands them over.
+/// Starts a buffer, or changes the looping of one that plays.
 /// Caller holds `dsound_mutex`.
-fn startPlaying(buf: *SoundBufferState, looping: bool, now: i128) []const u8 {
+fn startPlaying(buf: *SoundBufferState, looping: bool, now: i128) void {
     // Banks the position, and finds out whether the buffer ran to its end.
     if (buf.playing) _ = advancePlayCursor(buf, now);
-    const was_playing = buf.playing;
     // A Play resumes where Stop left the buffer, but from the end it starts over.
-    if (!was_playing and buf.play_cursor >= buf.size) {
+    if (!buf.playing and buf.play_cursor >= buf.size) {
         buf.play_cursor = 0;
         buf.play_remainder = 0;
     }
     buf.playing = true;
     buf.looping = looping;
     buf.play_start_ns = now;
-    // Only the primary has no samples.
-    return if (was_playing or buf.size == 0) &.{} else buf.data[buf.play_cursor..buf.size];
 }
 
 fn dsbuffer_Play(this: usize, dwReserved1: u32, dwPriority: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
@@ -594,30 +624,21 @@ fn dsbuffer_Play(this: usize, dwReserved1: u32, dwPriority: u32, dwFlags: u32) c
     _ = dwPriority;
     if (trace.enable_tracing) trace.print("DSOUND: Play\n", .{});
     const looping = (dwFlags & 1) != 0; // DSBPLAY_LOOPING
-    dsound_mutex.lock();
-    const buf = findBufferLocked(this) orelse {
-        dsound_mutex.unlock();
-        return 0;
-    };
-    const samples = startPlaying(buf, looping, runtime.monoNanoTimestamp());
-    const snapshot = buf.*;
-    dsound_mutex.unlock();
-    sendFormatOnce(snapshot);
-    pushAudioWithEffects(snapshot, samples);
+    const buf = acquire(this) orelse return 0;
+    defer dsound_mutex.unlock();
+    const now = clock();
+    // The primary has no samples.
+    if (buf.size != 0) startMixer(now);
+    startPlaying(buf, looping, now);
     return 0;
 }
 
 fn dsbuffer_Stop(this: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: Stop\n", .{});
-    dsound_mutex.lock();
-    if (findBufferLocked(this)) |buf| {
-        // Bank the position so a later Play resumes where playback stopped
-        // instead of restarting from the position at the last poll, and so
-        // a non-looping buffer that ran out stays stopped at the end.
-        _ = advancePlayCursor(buf, runtime.monoNanoTimestamp());
-        buf.playing = false;
-    }
-    dsound_mutex.unlock();
+    // Stops where `acquire` brought it, so that a later Play resumes there.
+    const buf = acquire(this) orelse return 0;
+    defer dsound_mutex.unlock();
+    buf.playing = false;
     return 0;
 }
 
@@ -670,17 +691,11 @@ fn writeCursorForPlay(play: u32, buf: *const SoundBufferState) u32 {
 }
 
 fn dsbuffer_GetCurrentPosition(this: usize, pdwCurrentPlayCursor: usize, pdwCurrentWriteCursor: usize) callconv(w32cc.WINAPI) i32 {
-    // One lock, one advance: advancing a snapshot and persisting only its
-    // cursor (the old form) re-anchored nothing, so the next poll recomputed
-    // the same elapsed from the original start and dropped every fraction.
-    dsound_mutex.lock();
-    const live = findBufferLocked(this) orelse {
-        dsound_mutex.unlock();
-        return 0;
-    };
-    const play = advancePlayCursor(live, runtime.monoNanoTimestamp());
-    const write = writeCursorForPlay(play, live);
-    dsound_mutex.unlock();
+    const buf = acquire(this) orelse return 0;
+    defer dsound_mutex.unlock();
+    // The guest copies whole frames from here.
+    const play = buf.play_cursor - buf.play_cursor % buf.block_align;
+    const write = writeCursorForPlay(play, buf);
     if (pdwCurrentPlayCursor != 0) @as(*align(1) u32, @ptrFromInt(pdwCurrentPlayCursor)).* = play;
     if (pdwCurrentWriteCursor != 0) @as(*align(1) u32, @ptrFromInt(pdwCurrentWriteCursor)).* = write;
     return 0;
@@ -688,43 +703,32 @@ fn dsbuffer_GetCurrentPosition(this: usize, pdwCurrentPlayCursor: usize, pdwCurr
 
 fn dsbuffer_GetStatus(this: usize, pdwStatus: usize) callconv(w32cc.WINAPI) i32 {
     if (pdwStatus != 0) {
-        dsound_mutex.lock();
-        const live = findBufferLocked(this) orelse {
-            dsound_mutex.unlock();
-            return 0;
-        };
-        // Bank first: a non-looping buffer whose time ran out reads stopped
-        // (and without the LOOPING bit it never carried), not playing.
-        _ = advancePlayCursor(live, runtime.monoNanoTimestamp());
-        const status: u32 = blk: {
-            if (!live.playing) break :blk 0;
-            break :blk w32.DSBSTATUS_PLAYING | (if (live.looping) @as(u32, w32.DSBSTATUS_LOOPING) else 0);
-        };
-        dsound_mutex.unlock();
+        const buf = acquire(this) orelse return 0;
+        defer dsound_mutex.unlock();
+        const looping: u32 = if (buf.looping) w32.DSBSTATUS_LOOPING else 0;
+        const status = if (buf.playing) w32.DSBSTATUS_PLAYING | looping else 0;
         @as(*align(1) u32, @ptrFromInt(pdwStatus)).* = status;
     }
     return 0;
 }
 
 fn dsbuffer_SetCurrentPosition(this: usize, dwNewPosition: u32) callconv(w32cc.WINAPI) i32 {
-    dsound_mutex.lock();
-    if (findBufferLocked(this)) |buf| {
-        buf.play_cursor = if (buf.size > 0) dwNewPosition % buf.size else 0;
-        // Re-anchor: a stale start from the old position would jump the
-        // cursor by the elapsed time since the previous Play on the next
-        // poll; the fraction belongs to the old position too.
-        buf.play_remainder = 0;
-        buf.play_start_ns = runtime.monoNanoTimestamp();
-    }
-    dsound_mutex.unlock();
+    const buf = acquire(this) orelse return 0;
+    defer dsound_mutex.unlock();
+    // A position inside a frame would swap its bytes and channels.
+    const position = if (buf.size > 0) dwNewPosition % buf.size else 0;
+    buf.play_cursor = position - position % buf.block_align;
+    // The fraction belongs to the old position.
+    buf.play_remainder = 0;
     return 0;
 }
 
 fn dsbuffer_SetVolume(this: usize, lVolume: i32) callconv(w32cc.WINAPI) i32 {
     const vol = std.math.clamp(lVolume, w32.DSBVOLUME_MIN, w32.DSBVOLUME_MAX);
-    dsound_mutex.lock();
-    if (findBufferLocked(this)) |buf| buf.volume = vol;
-    dsound_mutex.unlock();
+    if (acquire(this)) |buf| {
+        defer dsound_mutex.unlock();
+        buf.volume = vol;
+    }
     setDsoundVolume(vol);
     if (trace.enable_tracing) trace.print("DSOUND: SetVolume({d})\n", .{vol});
     return 0;
@@ -732,16 +736,18 @@ fn dsbuffer_SetVolume(this: usize, lVolume: i32) callconv(w32cc.WINAPI) i32 {
 
 fn dsbuffer_SetPan(this: usize, lPan: i32) callconv(w32cc.WINAPI) i32 {
     const pan = std.math.clamp(lPan, -10000, 10000);
-    dsound_mutex.lock();
-    if (findBufferLocked(this)) |buf| buf.pan = pan;
-    dsound_mutex.unlock();
+    if (acquire(this)) |buf| {
+        defer dsound_mutex.unlock();
+        buf.pan = pan;
+    }
     if (trace.enable_tracing) trace.print("DSOUND: SetPan({d})\n", .{pan});
     return 0;
 }
 
 fn dsbuffer_GetPan(this: usize, plPan: usize) callconv(w32cc.WINAPI) i32 {
     if (plPan != 0) {
-        const buf = snapshotBuffer(this) orelse return 0;
+        const buf = acquire(this) orelse return 0;
+        defer dsound_mutex.unlock();
         @as(*align(1) i32, @ptrFromInt(plPan)).* = buf.pan;
     }
     return 0;
@@ -749,39 +755,46 @@ fn dsbuffer_GetPan(this: usize, plPan: usize) callconv(w32cc.WINAPI) i32 {
 
 fn dsbuffer_GetVolume(this: usize, plVolume: usize) callconv(w32cc.WINAPI) i32 {
     if (plVolume != 0) {
-        const buf = snapshotBuffer(this) orelse return 0;
+        const buf = acquire(this) orelse return 0;
+        defer dsound_mutex.unlock();
         @as(*align(1) i32, @ptrFromInt(plVolume)).* = buf.volume;
     }
     return 0;
 }
 
-/// IDirectSoundBuffer::Release — returns the buffer's audio storage and frees
-/// its pool slot. Each secondary buffer holds up to 256 KB; without this the
-/// pool fills up and every later CreateSoundBuffer fails.
-/// Implementation status: Stub
+/// IDirectSoundBuffer::SetFrequency — how fast the samples play; 0 as recorded.
+/// Implementation status: Fully implemented
+fn dsbuffer_SetFrequency(this: usize, frequency: u32) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("DSOUND: SetFrequency({d})\n", .{frequency});
+    // DSBFREQUENCY_MIN and DSBFREQUENCY_MAX.
+    if (frequency != 0 and (frequency < 100 or frequency > 200000)) return @bitCast(@as(u32, 0x80070057)); // DSERR_INVALIDPARAM
+    const buf = acquire(this) orelse return 0;
+    defer dsound_mutex.unlock();
+    buf.bytes_per_sec = (if (frequency != 0) frequency else buf.sample_rate) * buf.block_align;
+    return 0;
+}
+
+fn dsbuffer_GetFrequency(this: usize, out: usize) callconv(w32cc.WINAPI) i32 {
+    if (out == 0) return @bitCast(@as(u32, 0x80070057)); // DSERR_INVALIDPARAM
+    const buf = acquire(this) orelse return 0;
+    defer dsound_mutex.unlock();
+    @as(*align(1) u32, @ptrFromInt(out)).* = buf.bytes_per_sec / buf.block_align;
+    return 0;
+}
+
+/// IDirectSoundBuffer::Release — frees the buffer's slot, and its samples with the
+/// last buffer that shares them.
+/// Implementation status: Partially implemented (AddRef does not count)
 fn dsbuffer_Release(this: *anyopaque) callconv(w32cc.WINAPI) u32 {
-    // Detach the storage under the mutex, free outside it (allocator may
-    // contend), so a concurrent Lock snapshot cannot observe a freed
-    // `data` pointer paired with a live `size`.
-    dsound_mutex.lock();
-    const live = findBufferLocked(@intFromPtr(this)) orelse {
-        dsound_mutex.unlock();
-        return 0;
-    };
-    if (live == &primary_buffer) {
-        live.playing = false;
-        dsound_mutex.unlock();
-        return 0;
-    }
-    const data_ptr = live.data;
-    const had_data = live.has_data;
-    live.has_data = false;
-    live.allocated = false;
-    live.playing = false;
-    live.size = 0;
-    live.com_obj.lpVtbl = 0;
+    const buf = acquire(@intFromPtr(this)) orelse return 0;
+    const last = buf.*;
+    if (buf == &primary_buffer) buf.playing = false else buf.* = .{};
+    const shared = for (buffer_pool[0..buffer_pool_count]) |*other| {
+        if (other.has_data and other.data == last.data) break true;
+    } else false;
     dsound_mutex.unlock();
-    if (had_data) @import("shared.zig").raw_free(data_ptr);
+    // Outside the lock, as the allocator may contend.
+    if (last.has_data and !shared) @import("shared.zig").raw_free(last.data);
     return 0;
 }
 
@@ -815,7 +828,7 @@ pub fn register(environment: *env.Environment) !void {
         .GetFormat = method(dsbuffer_GetFormat),
         .GetVolume = method(dsbuffer_GetVolume),
         .GetPan = method(dsbuffer_GetPan),
-        .GetFrequency = d2,
+        .GetFrequency = method(dsbuffer_GetFrequency),
         .GetStatus = method(dsbuffer_GetStatus),
         .Initialize = d3,
         .Lock = method(dsbuffer_Lock),
@@ -824,9 +837,9 @@ pub fn register(environment: *env.Environment) !void {
         .SetFormat = method(dsbuffer_SetFormat),
         .SetVolume = method(dsbuffer_SetVolume),
         .SetPan = method(dsbuffer_SetPan),
-        .SetFrequency = d2,
+        .SetFrequency = method(dsbuffer_SetFrequency),
         .Stop = method(dsbuffer_Stop),
-        .Unlock = method(dsbuffer_Unlock),
+        .Unlock = noop(5, "DSOUND: Unlock"),
         .Restore = d1,
     };
 
@@ -858,33 +871,27 @@ fn stub_DirectSoundEnumerateA(lpDSEnumCallback: usize, lpContext: usize) callcon
     return 0;
 }
 
-test "applyVolumeAndPan: out-of-range volume never amplifies" {
-    const testing = std.testing;
-    var dst: [4]u8 align(2) = undefined;
-    // Sample 10000 (LE i16) stereo mono-duplicated; +10000 hundredths-dB
-    // unclamped would gain 10^5 and saturate 15-bit samples to full scale.
-    const src = [_]u8{ 0x10, 0x27, 0x10, 0x27 };
-    applyVolumeAndPan(&dst, &src, 10000, 0, 1, 16);
-    const samples: []align(2) i16 = std.mem.bytesAsSlice(i16, @as([*]align(2) u8, @ptrCast(&dst[0]))[0..dst.len]);
-    try testing.expectEqual(@as(i16, 10000), samples[0]);
-    // -20000 clamps to -10000 (0.00001 gain): 10000 * 1e-5 truncates to 0.
-    applyVolumeAndPan(&dst, &src, -20000, 0, 1, 16);
-    try testing.expectEqual(@as(i16, 0), samples[0]);
+/// What a buffer of 16-bit samples at the output rate adds to one frame.
+fn mixForTest(sample: i16, channels: u16, volume: i32) [2]i32 {
+    var samples = [2]i16{ sample, sample };
+    const buf: SoundBufferState = .{ .data = @ptrCast(&samples), .size = 4, .volume = volume, .channels = channels, .block_align = 2 * channels, .bytes_per_sec = @as(u32, output_rate * 2) * channels };
+    var out = [1][2]i32{.{ 0, 0 }};
+    mixBuffer(&buf, &out);
+    return out[0];
 }
 
-test "applyVolumeAndPan rounds scaled samples instead of truncating toward zero" {
-    const testing = std.testing;
-    var dst: [4]u8 align(2) = undefined;
-    const src = [_]u8{ 3, 0, 0xFD, 0xFF };
-    applyVolumeAndPan(&dst, &src, -602, 0, 1, 16);
-    const samples: []align(2) i16 = std.mem.bytesAsSlice(i16, @as([*]align(2) u8, @ptrCast(&dst[0]))[0..dst.len]);
-    try testing.expectEqual(@as(i16, 2), samples[0]);
-    try testing.expectEqual(@as(i16, -2), samples[1]);
-    var dst2: [4]u8 align(2) = undefined;
-    applyVolumeAndPan(&dst2, &src, -602, 0, 2, 16);
-    const samples2: []align(2) i16 = std.mem.bytesAsSlice(i16, @as([*]align(2) u8, @ptrCast(&dst2[0]))[0..dst2.len]);
-    try testing.expectEqual(@as(i16, 2), samples2[0]);
-    try testing.expectEqual(@as(i16, -2), samples2[1]);
+test "out-of-range volume never amplifies" {
+    // +10000 hundredths of a dB unclamped would gain 10^5.
+    try std.testing.expectEqual([2]i32{ 10000, 10000 }, mixForTest(10000, 1, 10000));
+    // -20000 clamps to -10000 (0.00001 gain): 10000 * 1e-5 truncates to 0.
+    try std.testing.expectEqual([2]i32{ 0, 0 }, mixForTest(10000, 1, -20000));
+}
+
+test "scaled samples are rounded instead of truncated toward zero" {
+    for ([_]u16{ 1, 2 }) |channels| {
+        try std.testing.expectEqual([2]i32{ 2, 2 }, mixForTest(3, channels, -602));
+        try std.testing.expectEqual([2]i32{ -2, -2 }, mixForTest(-3, channels, -602));
+    }
 }
 
 test "play cursor: non-looping stops at the end, looping wraps, fractions accumulate" {
@@ -951,7 +958,7 @@ test "buffers handed out by Lock lie below 4 GiB" {
     var buffer: u32 = 0;
     try std.testing.expectEqual(@as(i32, 0), dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&buffer), 0));
     defer _ = dsbuffer_Release(@ptrFromInt(buffer));
-    const data = snapshotBuffer(buffer).?.data;
+    const data = findBufferLocked(buffer).?.data;
     var locked: [4]u32 = @splat(0);
     try std.testing.expectEqual(@as(i32, 0), dsbuffer_Lock(buffer, 0, 4096, @intFromPtr(&locked[0]), @intFromPtr(&locked[1]), @intFromPtr(&locked[2]), @intFromPtr(&locked[3]), 0));
     try std.testing.expectEqual(@intFromPtr(data), locked[0]);
@@ -974,6 +981,7 @@ test "the primary buffer does not stand in for the first secondary buffer" {
     desc.dwBufferBytes = 0;
     var primary: u32 = 0;
     _ = dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&primary), 0);
+    defer primary_buffer.volume = 0;
     _ = dsbuffer_SetVolume(primary, -1000);
     _ = dsbuffer_Play(primary, 0, 0, 1);
     _ = dsbuffer_Release(@ptrFromInt(primary));
@@ -984,7 +992,7 @@ test "the primary buffer does not stand in for the first secondary buffer" {
     _ = dsbuffer_GetStatus(secondary, @intFromPtr(&status));
     try std.testing.expectEqual(@as(i32, 0), volume);
     try std.testing.expectEqual(@as(u32, 0), status);
-    try std.testing.expectEqual(@as(u32, 4096), snapshotBuffer(secondary).?.size);
+    try std.testing.expectEqual(@as(u32, 4096), findBufferLocked(secondary).?.size);
 }
 
 test "a WAVEFORMATEX is read and written at any address" {
@@ -1067,21 +1075,178 @@ test "a sound buffer has the size the guest asked for, or none" {
     }
 }
 
-test "Play sends the samples of a stopped buffer, however often it is played" {
-    var samples = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8 };
-    var buf: SoundBufferState = .{ .data = &samples, .size = 8, .bytes_per_sec = 8, .block_align = 1 };
+test "Play resumes where the buffer stopped, and starts over from its end" {
+    var buf: SoundBufferState = .{ .size = 8, .bytes_per_sec = 8, .block_align = 1 };
     const s = std.time.ns_per_s;
-    try std.testing.expectEqualSlices(u8, &samples, startPlaying(&buf, false, 0));
+    startPlaying(&buf, false, 0);
     // A Play in between changes nothing.
-    try std.testing.expectEqualSlices(u8, &.{}, startPlaying(&buf, false, s / 2));
+    startPlaying(&buf, false, s / 2);
+    try std.testing.expectEqual(@as(u32, 4), buf.play_cursor);
     // It ran to its end, whether or not the guest asked for the status.
-    try std.testing.expectEqualSlices(u8, &samples, startPlaying(&buf, false, 5 * s));
+    startPlaying(&buf, false, 5 * s);
     try std.testing.expectEqual(@as(u32, 0), buf.play_cursor);
     try std.testing.expect(buf.playing);
     // Stopped in the middle, it resumes there.
     _ = advancePlayCursor(&buf, 5 * s + s / 4);
     buf.playing = false;
-    try std.testing.expectEqualSlices(u8, samples[2..], startPlaying(&buf, true, 9 * s));
-    var primary: SoundBufferState = .{};
-    try std.testing.expectEqualSlices(u8, &.{}, startPlaying(&primary, true, 0));
+    startPlaying(&buf, true, 9 * s);
+    try std.testing.expectEqual(@as(u32, 2), buf.play_cursor);
+}
+
+/// The buffers and the mixer as if its thread ran, for one test.
+const TestMixer = struct {
+    pool: @TypeOf(buffer_pool),
+    pool_count: u32,
+
+    fn init(comptime buffers: usize) TestMixer {
+        const saved: TestMixer = .{ .pool = buffer_pool, .pool_count = buffer_pool_count };
+        buffer_pool_count = buffers;
+        for (buffer_pool[0..buffers]) |*buf| buf.* = .{ .allocated = true };
+        mixing = true;
+        mixed_until = 0;
+        mixed_len = 0;
+        sent = 0;
+        return saved;
+    }
+
+    fn deinit(self: *const TestMixer) void {
+        buffer_pool = self.pool;
+        buffer_pool_count = self.pool_count;
+        mixing = false;
+        sent = 0;
+    }
+
+    /// Time shortly after `frame` output frames.
+    fn at(frame: i128) i128 {
+        return @divFloor(frame * std.time.ns_per_s, output_rate) + 100;
+    }
+};
+
+test "the mixer loops, adds overlapping buffers and saturates" {
+    const saved: TestMixer = .init(2);
+    defer saved.deinit();
+    var ramp: [100]i16 = undefined;
+    for (&ramp, 0..) |*sample, i| sample.* = @intCast(i);
+    var loud: [2][2]i16 = @splat(.{ 32767, -32768 });
+    const mono: *SoundBufferState = &buffer_pool[0];
+    const stereo: *SoundBufferState = &buffer_pool[1];
+    mono.* = .{ .allocated = true, .data = @ptrCast(&ramp), .size = 200, .channels = 1, .block_align = 2, .bytes_per_sec = output_rate * 2 };
+    stereo.* = .{ .allocated = true, .data = @ptrCast(&loud), .size = 8 };
+    startPlaying(mono, true, 0);
+    var out: Output = undefined;
+    try std.testing.expectEqual(@as(usize, 150), takeMixed(&out, TestMixer.at(150)));
+    try std.testing.expectEqual([6][2]i16{ .{ 0, 0 }, .{ 1, 1 }, .{ 2, 2 }, .{ 99, 99 }, .{ 0, 0 }, .{ 49, 49 } }, .{ out[0], out[1], out[2], out[99], out[100], out[149] });
+    try std.testing.expectEqual(@as(u32, 100), mono.play_cursor);
+    // A second buffer that starts later, for two frames.
+    startPlaying(stereo, false, mixed_until);
+    try std.testing.expectEqual(@as(usize, 60), takeMixed(&out, TestMixer.at(210)));
+    try std.testing.expectEqual([4][2]i16{ .{ 32767, -32718 }, .{ 32767, -32717 }, .{ 52, 52 }, .{ 9, 9 } }, .{ out[0], out[1], out[2], out[59] });
+    try std.testing.expect(!stereo.playing and mixing);
+}
+
+test "a new position, volume, pan or frequency is heard from its time on" {
+    const saved: TestMixer = .init(1);
+    defer saved.deinit();
+    var ramp: [1000]i16 = undefined;
+    for (&ramp, 0..) |*sample, i| sample.* = @intCast(i * 10);
+    const buf: *SoundBufferState = &buffer_pool[0];
+    buf.* = .{ .allocated = true, .data = @ptrCast(&ramp), .size = 2000, .channels = 1, .block_align = 2, .sample_rate = output_rate, .bytes_per_sec = output_rate * 2 };
+    const this = @intFromPtr(&buf.com_obj);
+    // Far in the future, so that the methods' own clock adds nothing.
+    const start = runtime.monoNanoTimestamp() + std.time.ns_per_hour;
+    mixed_until = start;
+    startPlaying(buf, false, start);
+    mixUntil(start + TestMixer.at(10));
+    try std.testing.expectEqual(@as(i32, 0), dsbuffer_SetCurrentPosition(this, 1001));
+    mixUntil(start + TestMixer.at(20));
+    _ = dsbuffer_SetVolume(this, -602);
+    mixUntil(start + TestMixer.at(30));
+    _ = dsbuffer_SetVolume(this, 0);
+    _ = dsbuffer_SetPan(this, -10000);
+    mixUntil(start + TestMixer.at(40));
+    _ = dsbuffer_SetPan(this, 0);
+    try std.testing.expectEqual(@as(i32, 0), dsbuffer_SetFrequency(this, output_rate / 2));
+    mixUntil(start + TestMixer.at(50));
+    var frequency: u32 = 0;
+    _ = dsbuffer_GetFrequency(this, @intFromPtr(&frequency));
+    try std.testing.expectEqual(@as(u32, output_rate / 2), frequency);
+    _ = dsbuffer_SetFrequency(this, 0);
+    var out: Output = undefined;
+    try std.testing.expectEqual(@as(usize, 60), takeMixed(&out, start + TestMixer.at(60)));
+    const wanted = [_]struct { usize, i32, i32 }{ .{ 9, 90, 90 }, .{ 10, 5000, 5000 }, .{ 19, 5090, 5090 }, .{ 20, 2550, 2550 }, .{ 30, 5200, 0 }, .{ 40, 5300, 5300 }, .{ 41, 5305, 5305 }, .{ 50, 5350, 5350 }, .{ 51, 5360, 5360 } };
+    for (wanted) |want| {
+        // The clock counts whole nanoseconds, so a sample can be a little off.
+        try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(want[1])), @as(f32, @floatFromInt(out[want[0]][0])), 2);
+        try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(want[2])), @as(f32, @floatFromInt(out[want[0]][1])), 2);
+    }
+    var position: u32 = 0;
+    _ = dsbuffer_GetCurrentPosition(this, @intFromPtr(&position), 0);
+    try std.testing.expectApproxEqAbs(@as(f32, 2 * 545), @as(f32, @floatFromInt(position)), 2);
+}
+
+test "the mixer converts the formats of a buffer" {
+    const wanted = [2][2]i32{ .{ 0x1200, -0x1200 }, .{ 0x7F00, -0x8000 } };
+    const Case = struct { u16, []const u8 };
+    for ([_]Case{
+        .{ 8, &.{ 0x92, 0x6E, 0xFF, 0x00 } },
+        .{ 16, &.{ 0x00, 0x12, 0x00, 0xEE, 0x00, 0x7F, 0x00, 0x80 } },
+        .{ 24, &.{ 9, 0x00, 0x12, 9, 0x00, 0xEE, 9, 0x00, 0x7F, 9, 0x00, 0x80 } },
+        .{ 32, &.{ 9, 9, 0x00, 0x12, 9, 9, 0x00, 0xEE, 9, 9, 0x00, 0x7F, 9, 9, 0x00, 0x80 } },
+    }) |case| {
+        const frame_size = case[0] / 4;
+        // At half the output rate, every other frame is one of the buffer.
+        const buf: SoundBufferState = .{ .data = @constCast(case[1].ptr), .size = @intCast(case[1].len), .bits_per_sample = case[0], .block_align = frame_size, .bytes_per_sec = output_rate / 2 * @as(u32, frame_size) };
+        var out: [4][2]i32 = @splat(.{ 0, 0 });
+        mixBuffer(&buf, &out);
+        try std.testing.expectEqual(wanted, [2][2]i32{ out[0], out[2] });
+        try std.testing.expectEqual(@divFloor(wanted[0][0] + wanted[1][0], 2), out[1][0]);
+    }
+}
+
+test "the last sound is sent in whole blocks, and a stalled client bounds the queue" {
+    const saved: TestMixer = .init(1);
+    defer saved.deinit();
+    var samples: [4]i16 = @splat(5);
+    const buf: *SoundBufferState = &buffer_pool[0];
+    buf.* = .{ .allocated = true, .data = @ptrCast(&samples), .size = 8 };
+    startPlaying(buf, false, 0);
+    var out: Output = undefined;
+    try std.testing.expectEqual(@as(usize, output_block), takeMixed(&out, TestMixer.at(100)));
+    try std.testing.expectEqual([4][2]i16{ .{ 5, 5 }, .{ 0, 0 }, .{ 0, 0 }, .{ 0, 0 } }, .{ out[1], out[2], out[100], out[output_block - 1] });
+    try std.testing.expect(!mixing);
+
+    mixing = true;
+    startPlaying(buf, true, mixed_until);
+    const len = takeMixed(&out, 1000 * std.time.ns_per_s);
+    try std.testing.expectEqual(mixed.len, len);
+    try std.testing.expect(mixing and buf.play_cursor < 8);
+}
+
+test "a duplicate shares the samples and plays by itself" {
+    const state = @import("kernel32/state.zig");
+    var environment = env.Environment.init(std.heap.page_allocator);
+    defer environment.deinit();
+    const saved_env = state.global_env;
+    state.global_env = &environment;
+    defer state.global_env = saved_env;
+    try register(&environment);
+    const desc = w32.DSBUFFERDESC{ .dwBufferBytes = 4096 };
+    var first: u32 = 0;
+    var second: u32 = 0;
+    try std.testing.expectEqual(@as(i32, 0), dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&first), 0));
+    _ = dsbuffer_SetPan(first, -300);
+    _ = dsbuffer_Play(first, 0, 0, 1);
+    try std.testing.expectEqual(@as(i32, 0), dsound_DuplicateSoundBuffer(0, first, @intFromPtr(&second)));
+    try std.testing.expect(second != first);
+    const data = findBufferLocked(first).?.data;
+    try std.testing.expectEqual(data, findBufferLocked(second).?.data);
+    try std.testing.expect(!findBufferLocked(second).?.playing);
+    _ = dsbuffer_Release(@ptrFromInt(first));
+    data[4095] = 1; // still the second buffer's
+    // The slot of a released buffer is as new.
+    try std.testing.expectEqual(@as(i32, 0), dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&first), 0));
+    try std.testing.expectEqual(@as(i32, 0), findBufferLocked(first).?.pan);
+    _ = dsbuffer_Release(@ptrFromInt(second));
+    _ = dsbuffer_Release(@ptrFromInt(first));
+    try std.testing.expect(dsound_DuplicateSoundBuffer(0, @intFromPtr(&primary_buffer.com_obj), @intFromPtr(&second)) < 0);
 }
