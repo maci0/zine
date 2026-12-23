@@ -132,6 +132,93 @@ fn toU32(val: anytype, cpu_ref: *Cpu) u32 {
     };
 }
 
+/// Whether a value fills two guest stack slots, or EDX:EAX. `usize` stays one
+/// slot on every host.
+fn isTwoDwords(comptime T: type) bool {
+    return T == f64 or T == i64 or T == u64;
+}
+
+/// The guest stack slots the parameters of `Fn` fill.
+fn argDwords(comptime Fn: type) u32 {
+    var count: u32 = 0;
+    for (@typeInfo(Fn).@"fn".param_types) |param| count += if (isTwoDwords(param.?)) 2 else 1;
+    return count;
+}
+
+/// Calls the stub `func` with arguments read from the guest stack and leaves
+/// its result where the guest's calling convention looks for it.
+fn GuestCall(comptime func: anytype, comptime conv: Convention) type {
+    const compat_abi = @import("../x86/compat_abi.zig");
+    const Fn = FnType(func);
+    const params = @typeInfo(Fn).@"fn".param_types;
+    const dword_count = argDwords(Fn);
+    return struct {
+        fn callAndConvert(args: *const [dword_count]u32, cpu: *Cpu) void {
+            var call_args: std.meta.ArgsTuple(Fn) = undefined;
+            var pointer_slots: [params.len]usize = @splat(0);
+            comptime var slot = 0;
+            inline for (params, 0..) |param, i| {
+                const T = param.?;
+                if (comptime isTwoDwords(T)) {
+                    call_args[i] = @bitCast(@as(u64, args[slot + 1]) << 32 | args[slot]);
+                    slot += 2;
+                    continue;
+                }
+                if (comptime compat_abi.isPointerSlot(T)) {
+                    // Pointer outputs need host-to-guest translation as well as four-byte slots.
+                    pointer_slots[i] = translateGuestAddr(cpu.memory.read32(args[slot]), cpu);
+                    call_args[i] = @ptrCast(&pointer_slots[i]);
+                } else call_args[i] = castArg(T, args[slot], cpu);
+                slot += 1;
+            }
+
+            const result = @call(.auto, func, call_args);
+            comptime slot = 0;
+            inline for (params, 0..) |param, i| {
+                if (comptime compat_abi.isPointerSlot(param.?)) {
+                    const value = pointer_slots[i];
+                    cpu.memory.write32(args[slot], if (value == 0) 0 else toU32(@as(*anyopaque, @ptrFromInt(value)), cpu));
+                }
+                slot += if (isTwoDwords(param.?)) 2 else 1;
+            }
+            const Result = @TypeOf(result);
+            if (comptime Result == f64 or Result == f32) {
+                cpu.fpu.push(result); // ST(0)
+            } else if (comptime isTwoDwords(Result)) {
+                const bits: u64 = @bitCast(result);
+                cpu.eax = @truncate(bits);
+                cpu.edx = @truncate(bits >> 32);
+            } else cpu.eax = toU32(result, cpu);
+        }
+
+        fn thunkHandler(cpu: *Cpu) void {
+            // Pop return address (pushed by the CALL instruction)
+            const ret_addr = cpu.pop32();
+
+            // Read only the stub's actual parameters from the guest stack
+            // instead of all 16 slots; a thiscall stub takes ECX as arg 0.
+            const first_stack_arg: usize = if (conv == .thiscall) 1 else 0;
+            var args: [dword_count]u32 = undefined;
+            if (conv == .thiscall) args[0] = cpu.ecx;
+            inline for (first_stack_arg..dword_count) |i| {
+                args[i] = cpu.memory.read32(cpu.esp +% @as(u32, @intCast((i - first_stack_arg) * 4)));
+            }
+
+            callAndConvert(&args, cpu);
+
+            // stdcall and thiscall: the callee pops its stack
+            // parameters. cdecl (MSVCRT): the caller pops them.
+            switch (conv) {
+                .cdecl => {},
+                .stdcall => cpu.esp +%= dword_count * 4,
+                .thiscall => cpu.esp +%= (dword_count - 1) * 4,
+            }
+
+            cpu.eip = ret_addr;
+        }
+    };
+}
+
 /// Guest addresses go through the GuestMemory mapping.
 fn translateGuestAddr(val: u32, cpu: *Cpu) usize {
     if (val == 0) return 0;
@@ -181,9 +268,6 @@ fn castArg(comptime T: type, val: u32, cpu: *Cpu) T {
                 break :blk @bitCast(val);
             } else if (T == f32) {
                 break :blk @bitCast(val);
-            } else if (T == f64) {
-                // f64 is 64 bits — we only have 32 bits; treat as f32 then widen
-                break :blk @as(f64, @as(f32, @bitCast(val)));
             } else {
                 // Unsupported type — return zero-initialized
                 break :blk std.mem.zeroes(T);
@@ -387,7 +471,7 @@ pub const Environment = struct {
         try builtin.exports.put(name, .{
             .name = name,
             .addr = @import("../x86/compat_abi.zig").nativeAddress(func),
-            .param_bytes = @typeInfo(FnType(func)).@"fn".param_types.len * 4,
+            .param_bytes = comptime argDwords(FnType(func)) * 4,
             .thunk_handler = handler,
             .conv = conv,
             .thiscall_entry = if (conv == .thiscall and comptime platform.is_x86) thiscallShim(func) else 0,
@@ -398,62 +482,13 @@ pub const Environment = struct {
     pub fn addBuiltinExportComptimeCC(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, comptime conv: Convention) !void {
         if (conv == .thiscall) std.debug.assert(@import("../calling_convention.zig").isThiscallName(name));
         const fn_info = @typeInfo(FnType(func)).@"fn";
-        const param_len = fn_info.param_types.len;
 
         // On WASM, generate a comptime thunk handler that reads args from the
         // guest stack and calls the function with the exact correct signature.
         // On native, the thunk_handler is null (dispatchNativeCall handles it).
         // Variadic functions can't have ArgsTuple created, so skip thunk generation for them.
         const handler: ?*const fn (*Cpu) void = if (comptime platform.uses_guest_memory and !fn_info.attrs.varargs)
-            &(struct {
-                fn callAndConvert(args: [16]u32, cpu: *Cpu) u32 {
-                    var call_args: std.meta.ArgsTuple(FnType(func)) = undefined;
-                    var pointer_slots: [param_len]usize = @splat(0);
-                    inline for (0..param_len) |i| {
-                        const ParamType = fn_info.param_types[i].?;
-                        if (comptime @import("../x86/compat_abi.zig").isPointerSlot(ParamType)) {
-                            // Pointer outputs need host-to-guest translation as well as four-byte slots.
-                            pointer_slots[i] = translateGuestAddr(cpu.memory.read32(args[i]), cpu);
-                            call_args[i] = @ptrCast(&pointer_slots[i]);
-                        } else call_args[i] = castArg(ParamType, args[i], cpu);
-                    }
-
-                    const result = @call(.auto, func, call_args);
-                    inline for (0..param_len) |i| {
-                        if (comptime @import("../x86/compat_abi.zig").isPointerSlot(fn_info.param_types[i].?)) {
-                            const value = pointer_slots[i];
-                            cpu.memory.write32(args[i], if (value == 0) 0 else toU32(@as(*anyopaque, @ptrFromInt(value)), cpu));
-                        }
-                    }
-                    return toU32(result, cpu);
-                }
-
-                fn thunkHandler(cpu: *Cpu) void {
-                    // Pop return address (pushed by the CALL instruction)
-                    const ret_addr = cpu.pop32();
-
-                    // Read only the stub's actual parameters from the guest stack
-                    // instead of all 16 slots; a thiscall stub takes ECX as arg 0.
-                    const first_stack_arg: usize = if (conv == .thiscall) 1 else 0;
-                    var args: [16]u32 = undefined;
-                    if (conv == .thiscall) args[0] = cpu.ecx;
-                    inline for (first_stack_arg..param_len) |i| {
-                        args[i] = cpu.memory.read32(cpu.esp +% @as(u32, @intCast((i - first_stack_arg) * 4)));
-                    }
-
-                    cpu.eax = callAndConvert(args, cpu);
-
-                    // stdcall and thiscall: the callee pops its stack
-                    // parameters. cdecl (MSVCRT): the caller pops them.
-                    switch (conv) {
-                        .cdecl => {},
-                        .stdcall => cpu.esp +%= @as(u32, param_len * 4),
-                        .thiscall => cpu.esp +%= @as(u32, (param_len - 1) * 4),
-                    }
-
-                    cpu.eip = ret_addr;
-                }
-            }.thunkHandler)
+            &GuestCall(func, conv).thunkHandler
         else
             null;
 
@@ -762,6 +797,25 @@ test "builtin handles keep the live export table across name map growth" {
     try testing.expect(indexed.module == try env.getOrCreateModule(indexed.dll_name));
     try testing.expectEqual(0x1234, indexed.module.exports.get("First").?.addr);
     try testing.expectEqual(0x5678, indexed.module.exports.get("ordinal_7").?.addr);
+}
+
+test "64-bit guest arguments and results fill two dwords or ST(0)" {
+    const Stubs = struct {
+        fn scale(x: f64, by: i32, bias: i64) callconv(.c) f64 {
+            return x * @as(f64, @floatFromInt(by)) + @as(f64, @floatFromInt(bias));
+        }
+        fn negate(value: i64) callconv(.c) i64 {
+            return -value;
+        }
+    };
+    try testing.expectEqual(5, argDwords(@TypeOf(Stubs.scale)));
+    var cpu = Cpu{};
+    const x: u64 = @bitCast(@as(f64, 2.5));
+    const bias: u64 = @bitCast(@as(i64, -5_000_000_000));
+    GuestCall(Stubs.scale, .cdecl).callAndConvert(&.{ @truncate(x), @truncate(x >> 32), 4, @truncate(bias), @truncate(bias >> 32) }, &cpu);
+    try testing.expectEqual(@as(f64, -4_999_999_990), cpu.fpu.pop());
+    GuestCall(Stubs.negate, .cdecl).callAndConvert(&.{ @truncate(bias), @truncate(bias >> 32) }, &cpu);
+    try testing.expectEqual(5_000_000_000, @as(u64, cpu.edx) << 32 | cpu.eax);
 }
 
 test "a fake PE export directory lists every export or is refused" {
