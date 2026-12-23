@@ -261,7 +261,7 @@ pub fn getCwd(buf: []u8) usize {
     return win_len;
 }
 
-test "getCwd excludes the terminator and resolves relative paths" {
+test "getCwd excludes the terminator" {
     const cwd = try std.process.currentPathAlloc(runtime.io(), std.testing.allocator);
     defer std.testing.allocator.free(cwd);
     var expected: [1024]u8 = undefined;
@@ -271,83 +271,12 @@ test "getCwd excludes the terminator and resolves relative paths" {
     try std.testing.expectEqual(expected_len, actual_len);
     try std.testing.expectEqualStrings(expected[0..expected_len], actual[0..actual_len]);
     try std.testing.expectEqual(@as(u8, 0), actual[actual_len]);
-
-    const full_len = getFullPath("child.txt", &actual);
-    const separator: []const u8 = if (expected[expected_len - 1] == '\\') "" else "\\";
-    const full = try std.testing.allocator.print("{s}{s}child.txt", .{ expected[0..expected_len], separator });
-    defer std.testing.allocator.free(full);
-    try std.testing.expectEqualStrings(full, actual[0..full_len]);
 }
 
 test "getCwd rejects undersized buffers" {
     var buf: [1]u8 = undefined;
     try std.testing.expectEqual(@as(usize, 0), getCwd(&buf));
     try std.testing.expectEqual(@as(usize, 0), getCwd(buf[0..0]));
-}
-
-/// Resolve a relative Win32 path to an absolute Win32 path.
-/// Returns the number of bytes written, or 0 on failure.
-pub fn getFullPath(rel_path: []const u8, buf: []u8) usize {
-    // If already absolute (has drive letter), just normalize slashes
-    if (rel_path.len >= 2 and rel_path[1] == ':' and std.ascii.isAlphabetic(rel_path[0])) {
-        if (rel_path.len >= buf.len) return 0;
-        @memcpy(buf[0..rel_path.len], rel_path);
-        // Normalize forward slashes to backslashes
-        std.mem.replaceScalar(u8, buf[0..rel_path.len], '/', '\\');
-        buf[rel_path.len] = 0;
-        return rel_path.len;
-    }
-
-    // Relative: combine with CWD
-    var cwd_buf: [1024]u8 = undefined;
-    const cwd_len = getCwd(&cwd_buf);
-    if (cwd_len == 0) return 0;
-
-    // cwd_buf has "C:\some\dir", rel_path has "subdir\file.txt"
-    // Result: "C:\some\dir\subdir\file.txt"
-    var pos: usize = cwd_len;
-    if (pos > 0 and cwd_buf[pos - 1] != '\\') {
-        if (pos >= buf.len) return 0;
-        cwd_buf[pos] = '\\';
-        pos += 1;
-    }
-    if (pos >= buf.len or rel_path.len >= buf.len - pos) return 0;
-    @memmove(buf[pos..][0..rel_path.len], rel_path);
-    @memcpy(buf[0..pos], cwd_buf[0..pos]);
-    pos += rel_path.len;
-
-    std.mem.replaceScalar(u8, buf[0..pos], '/', '\\');
-    buf[pos] = 0;
-    return pos;
-}
-
-test "getFullPath builds long relative paths in the caller buffer" {
-    var cwd: [1024]u8 = undefined;
-    const cwd_len = getCwd(&cwd);
-    try std.testing.expect(cwd_len > 0);
-    const separator: []const u8 = if (cwd[cwd_len - 1] == '\\') "" else "\\";
-    const relative = @as([1120]u8, @bitCast(@as([160][7]u8, @splat(.{ 102, 111, 108, 100, 101, 114, 47 })))) ++ "file.txt";
-    const expected = try std.testing.allocator.print("{s}{s}{s}", .{ cwd[0..cwd_len], separator, relative });
-    defer std.testing.allocator.free(expected);
-    std.mem.replaceScalar(u8, expected, '/', '\\');
-
-    var buf: [4096]u8 = @splat(0xaa);
-    try std.testing.expectEqual(@as(usize, 0), getFullPath(relative, buf[0..expected.len]));
-    const len = getFullPath(relative, buf[0 .. expected.len + 1]);
-    try std.testing.expectEqualStrings(expected, buf[0..len]);
-    try std.testing.expectEqual(@as(u8, 0), buf[len]);
-    try std.testing.expectEqual(@as(u8, 0xaa), buf[len + 1]);
-
-    @memcpy(buf[0..relative.len], relative);
-    const aliased_len = getFullPath(buf[0..relative.len], &buf);
-    try std.testing.expectEqualStrings(expected, buf[0..aliased_len]);
-    try std.testing.expectEqual(@as(u8, 0), buf[aliased_len]);
-
-    const source_offset = cwd_len + 16;
-    @memcpy(buf[source_offset..][0..relative.len], relative);
-    const overlapping_len = getFullPath(buf[source_offset..][0..relative.len], &buf);
-    try std.testing.expectEqualStrings(expected, buf[0..overlapping_len]);
-    try std.testing.expectEqual(@as(u8, 0), buf[overlapping_len]);
 }
 
 /// Create a std.Io.File from an integer file descriptor.

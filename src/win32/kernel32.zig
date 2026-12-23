@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const env = @import("../loader/env.zig");
+const w32cc = @import("../calling_convention.zig");
 const module = @import("../loader/module.zig");
 
 /// Process-global state lives in kernel32/state.zig so submodules read it
@@ -62,7 +63,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetFileInformationByHandle", kernel32_file.GetFileInformationByHandle);
     try environment.addBuiltinExportComptime(m, "GetFileAttributesA", kernel32_file.GetFileAttributesA);
     try environment.addBuiltinExportComptime(m, "GetFileAttributesW", kernel32_file.GetFileAttributesW);
-    try environment.addBuiltinExportComptime(m, "SetFileAttributesA", kernel32_file.stub_SetFileAttributesA);
+    try environment.addBuiltinExportComptime(m, "SetFileAttributesA", kernel32_file.SetFileAttributesA);
     try environment.addBuiltinExportComptime(m, "GetStdHandle", kernel32_file.GetStdHandle);
     try environment.addBuiltinExportComptime(m, "SetStdHandle", kernel32_file.SetStdHandle);
     try environment.addBuiltinExportComptime(m, "FlushFileBuffers", kernel32_file.FlushFileBuffers);
@@ -89,7 +90,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetCommState", stub_args2);
     try environment.addBuiltinExportComptime(m, "SetCommState", stub_args2);
     try environment.addBuiltinExportComptime(m, "SetCommTimeouts", stub_args2);
-    try environment.addBuiltinExportComptime(m, "GetOverlappedResult", stub_args4);
+    try environment.addBuiltinExportComptime(m, "GetOverlappedResult", kernel32_file.GetOverlappedResult);
     try environment.addBuiltinExportComptime(m, "CreateFileMappingW", kernel32_file.CreateFileMappingW);
     try environment.addBuiltinExportComptime(m, "DeleteFileW", kernel32_file.DeleteFileW);
 
@@ -141,12 +142,12 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "FreeLibrary", kernel32_process.stub_FreeLibrary);
     try environment.addBuiltinExportComptime(m, "GetModuleHandleA", kernel32_process.GetModuleHandleA);
     try environment.addBuiltinExportComptime(m, "GetProcAddress", kernel32_process.GetProcAddress);
-    try environment.addBuiltinExportComptime(m, "GetModuleFileNameA", kernel32_process.GetModuleFileNameA_Full);
+    try environment.addBuiltinExportComptime(m, "GetModuleFileNameA", kernel32_process.GetModuleFileNameA);
     try environment.addBuiltinExportComptime(m, "GetModuleFileNameW", kernel32_process.GetModuleFileNameW);
     try environment.addBuiltinExportComptime(m, "SetConsoleCtrlHandler", kernel32_process.stub_SetConsoleCtrlHandler);
     try environment.addBuiltinExportComptime(m, "DisableThreadLibraryCalls", kernel32_process.stub_DisableThreadLibraryCalls);
     try environment.addBuiltinExportComptime(m, "OpenProcess", kernel32_process.stub_OpenProcess);
-    try environment.addBuiltinExportComptime(m, "TerminateProcess", kernel32_process.stub_TerminateProcess);
+    try environment.addBuiltinExportComptime(m, "TerminateProcess", kernel32_process.TerminateProcess);
     try environment.addBuiltinExportComptime(m, "SetPriorityClass", kernel32_process.stub_SetPriorityClass);
     try environment.addBuiltinExportComptime(m, "SetThreadPriority", kernel32_process.stub_SetThreadPriority);
     try environment.addBuiltinExportComptime(m, "ResumeThread", kernel32_process.ResumeThread);
@@ -160,7 +161,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "PeekNamedPipe", stub_args6); // stub — returns 0 (no data)
     try environment.addBuiltinExportComptime(m, "SetNamedPipeHandleState", stub_args4); // stub — returns 0
     try environment.addBuiltinExportComptime(m, "TransactNamedPipe", stub_args7); // stub — returns 0
-    try environment.addBuiltinExportComptime(m, "CreateNamedPipeW", stub_args8); // stub — returns INVALID_HANDLE_VALUE
+    try environment.addBuiltinExportComptime(m, "CreateNamedPipeW", noNamedPipe);
     try environment.addBuiltinExportComptime(m, "DisconnectNamedPipe", stub_args1); // stub — returns 0
     try environment.addBuiltinExportComptime(m, "WaitNamedPipeA", stub_args2); // stub — returns 0
     try environment.addBuiltinExportComptime(m, "ConnectNamedPipe", stub_args2); // stub — returns 0
@@ -168,13 +169,13 @@ pub fn register(environment: *env.Environment) !void {
 
     try environment.addBuiltinExportComptime(m, "WriteProcessMemory", stub_args5);
     try environment.addBuiltinExportComptime(m, "WritePrivateProfileSectionA", kernel32_profile.stub_WritePrivateProfileSectionA);
-    try environment.addBuiltinExportComptime(m, "WaitForMultipleObjectsEx", stub_args5);
+    try environment.addBuiltinExportComptime(m, "WaitForMultipleObjectsEx", WaitForMultipleObjectsEx);
     try environment.addBuiltinExportComptime(m, "SetVolumeLabelA", stub_args2);
     try environment.addBuiltinExportComptime(m, "QueryDosDeviceW", stub_args3);
     try environment.addBuiltinExportComptime(m, "OpenMutexA", kernel32_sync.OpenMutexA);
     try environment.addBuiltinExportComptime(m, "GetVolumeInformationA", stub_args8);
-    try environment.addBuiltinExportComptime(m, "GetShortPathNameA", stub_args3);
-    try environment.addBuiltinExportComptime(m, "GetProfileIntA", stub_args3);
+    try environment.addBuiltinExportComptime(m, "GetShortPathNameA", kernel32_path.GetShortPathNameA);
+    try environment.addBuiltinExportComptime(m, "GetProfileIntA", kernel32_profile.GetProfileIntA);
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileSectionA", kernel32_profile.GetPrivateProfileSectionA);
     try environment.addBuiltinExportComptime(m, "FlushInstructionCache", kernel32_mem.FlushInstructionCache);
     try environment.addBuiltinExportComptime(m, "ExpandEnvironmentStringsA", kernel32_process.ExpandEnvironmentStringsA);
@@ -187,8 +188,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "FindFirstFileW", kernel32_file.FindFirstFileW);
     try environment.addBuiltinExportComptime(m, "FindNextFileW", kernel32_file.FindNextFileW);
     try environment.addBuiltinExportComptime(m, "GetExitCodeThread", kernel32_process.GetExitCodeThread);
-    try environment.addBuiltinExportComptime(m, "SetThreadAffinityMask", stub_args2); // returns previous mask (0 is ok)
-    try environment.addBuiltinExportComptime(m, "SignalObjectAndWait", stub_args4); // returns WAIT_OBJECT_0 (0)
+    try environment.addBuiltinExportComptime(m, "SetThreadAffinityMask", stub_args2);
+    try environment.addBuiltinExportComptime(m, "SignalObjectAndWait", SignalObjectAndWait);
 
     // --- Environment (process.zig) ---
     try environment.addBuiltinExportComptime(m, "GetEnvironmentStrings", kernel32_process.GetEnvironmentStringsA);
@@ -307,7 +308,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "FatalAppExitA", kernel32_error.FatalAppExitA);
     try environment.addBuiltinExportComptime(m, "SetLastError", kernel32_error.SetLastError);
     try environment.addBuiltinExportComptime(m, "GetLastError", kernel32_error.GetLastError);
-    try environment.addBuiltinExportComptime(m, "SetErrorMode", kernel32_error.stub_SetErrorMode);
+    try environment.addBuiltinExportComptime(m, "SetErrorMode", kernel32_error.SetErrorMode);
     try environment.addBuiltinExportComptime(m, "GetSystemInfo", kernel32_sysinfo.GetSystemInfo);
     try environment.addBuiltinExportComptime(m, "IsProcessorFeaturePresent", kernel32_sysinfo.IsProcessorFeaturePresent);
     try environment.addBuiltinExportComptime(m, "IsBadReadPtr", kernel32_sysinfo.IsBadReadPtr);
@@ -343,7 +344,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileStringA", kernel32_profile.GetPrivateProfileStringA);
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileIntA", kernel32_profile.GetPrivateProfileIntA);
     try environment.addBuiltinExportComptime(m, "WritePrivateProfileStringA", kernel32_profile.stub_WritePrivateProfileStringA);
-    try environment.addBuiltinExportComptime(m, "GetProfileStringA", kernel32_profile.stub_GetProfileStringA);
+    try environment.addBuiltinExportComptime(m, "GetProfileStringA", kernel32_profile.GetProfileStringA);
     try environment.addBuiltinExportComptime(m, "FindResourceA", kernel32_resource.FindResourceA);
     try environment.addBuiltinExportComptime(m, "FindResourceW", kernel32_resource.FindResourceW);
     try environment.addBuiltinExportComptime(m, "LoadResource", kernel32_resource.LoadResource);
@@ -357,9 +358,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreateEventW", kernel32_sync.CreateEventW);
     try environment.addBuiltinExportComptime(m, "GetStartupInfoW", kernel32_process.GetStartupInfoA);
     try environment.addBuiltinExportComptime(m, "GlobalReAlloc", kernel32_mem.GlobalReAlloc);
-    try environment.addBuiltinExportComptime(m, "GetProfileIntW", stub_args3);
-    try environment.addBuiltinExportComptime(m, "GetProfileStringW", stub_args5);
-    try environment.addBuiltinExportComptime(m, "WriteProfileStringW", stub_args3);
+    try environment.addBuiltinExportComptime(m, "GetProfileIntW", kernel32_profile.GetProfileIntW);
+    try environment.addBuiltinExportComptime(m, "GetProfileStringW", kernel32_profile.GetProfileStringW);
+    try environment.addBuiltinExportComptime(m, "WriteProfileStringW", kernel32_profile.WriteProfileStringW);
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileIntW", kernel32_profile.GetPrivateProfileIntW);
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileStringW", kernel32_profile.GetPrivateProfileStringW);
     try environment.addBuiltinExportComptime(m, "WritePrivateProfileStringW", kernel32_profile.stub_WritePrivateProfileStringW);
@@ -368,7 +369,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreateDirectoryW", kernel32_path.CreateDirectoryW);
     try environment.addBuiltinExportComptime(m, "SetCurrentDirectoryW", kernel32_path.SetCurrentDirectoryW);
     try environment.addBuiltinExportComptime(m, "GetCurrentDirectoryW", kernel32_path.GetCurrentDirectoryW);
-    try environment.addBuiltinExportComptime(m, "GetShortPathNameW", stub_args3);
+    try environment.addBuiltinExportComptime(m, "GetShortPathNameW", kernel32_path.GetLongPathNameW);
     try environment.addBuiltinExportComptime(m, "GetNumberFormatW", stub_args6);
     try environment.addBuiltinExportComptime(m, "GetVersionExW", kernel32_time.GetVersionExW);
     try environment.addBuiltinExportComptime(m, "GetComputerNameW", kernel32_process.GetComputerNameW);
@@ -403,12 +404,12 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ScrollConsoleScreenBufferW", stub_args5);
     try environment.addBuiltinExportComptime(m, "SetConsoleTextAttribute", stub_args2);
     try environment.addBuiltinExportComptime(m, "FillConsoleOutputAttribute", stub_args5);
-    try environment.addBuiltinExportComptime(m, "SetFileAttributesW", stub_args2);
+    try environment.addBuiltinExportComptime(m, "SetFileAttributesW", kernel32_file.SetFileAttributesW);
     try environment.addBuiltinExportComptime(m, "CopyFileW", kernel32_file.CopyFileW);
     try environment.addBuiltinExportComptime(m, "RemoveDirectoryW", kernel32_path.RemoveDirectoryW);
     try environment.addBuiltinExportComptime(m, "RemoveDirectoryA", kernel32_path.RemoveDirectoryA);
     try environment.addBuiltinExportComptime(m, "CompareFileTime", kernel32_time.CompareFileTime);
-    try environment.addBuiltinExportComptime(m, "GetConsoleOutputCP", kernel32_console.stub_GetConsoleOutputCP);
+    try environment.addBuiltinExportComptime(m, "GetConsoleOutputCP", kernel32_locale.GetACP);
     try environment.addBuiltinExportComptime(m, "SetThreadLocale", kernel32_console.stub_ret_true_1);
     try environment.addBuiltinExportComptime(m, "CmdBatNotification", stub_args1);
     try environment.addBuiltinExportComptime(m, "MoveFileW", kernel32_file.MoveFileW);
@@ -472,7 +473,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "InitializeSRWLock", stub_args1);
 
     // Toolhelp (used by MinGW CRT startup for module enumeration)
-    try environment.addBuiltinExportComptime(m, "CreateToolhelp32Snapshot", stub_args2);
+    try environment.addBuiltinExportComptime(m, "CreateToolhelp32Snapshot", noSnapshot);
     try environment.addBuiltinExportComptime(m, "Module32First", stub_args2);
     try environment.addBuiltinExportComptime(m, "Module32Next", stub_args2);
     try environment.addBuiltinExportComptime(m, "K32GetModuleFileNameExW", stub_args4);
@@ -482,11 +483,50 @@ pub fn register(environment: *env.Environment) !void {
     // --- 7-Zip KERNEL32 stubs ---
     try environment.addBuiltinExportComptime(m, "OpenEventW", kernel32_sync.OpenEventW);
     try environment.addBuiltinExportComptime(m, "OpenFileMappingW", kernel32_file.OpenFileMappingW);
-    try environment.addBuiltinExportComptime(m, "GetDiskFreeSpaceW", stub_args5);
+    try environment.addBuiltinExportComptime(m, "GetDiskFreeSpaceW", kernel32_file.GetDiskFreeSpaceA);
     try environment.addBuiltinExportComptime(m, "GetLogicalDriveStringsW", stub_args2);
     try environment.addBuiltinExportComptime(m, "CreateSemaphoreW", kernel32_sync.CreateSemaphoreW);
     try environment.addBuiltinExportComptime(m, "OpenSemaphoreW", kernel32_sync.OpenSemaphoreW);
     try environment.addBuiltinExportComptime(m, "DosDateTimeToFileTime", kernel32_time.DosDateTimeToFileTime);
+}
+
+/// Implementation status: Partially implemented (never alertable)
+fn WaitForMultipleObjectsEx(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMilliseconds: u32, bAlertable: i32) callconv(w32cc.WINAPI) u32 {
+    _ = bAlertable;
+    return kernel32_sync.WaitForMultipleObjects(nCount, lpHandles, bWaitAll, dwMilliseconds);
+}
+
+/// Implementation status: Partially implemented (never alertable)
+fn SignalObjectAndWait(hObjectToSignal: usize, hObjectToWaitOn: usize, dwMilliseconds: u32, bAlertable: i32) callconv(w32cc.WINAPI) u32 {
+    _ = bAlertable;
+    // Each of these refuses the objects of the others.
+    if (kernel32_sync.SetEvent(hObjectToSignal) == 0 and
+        kernel32_sync.ReleaseMutex(hObjectToSignal) == 0 and
+        kernel32_sync.ReleaseSemaphore(hObjectToSignal, 1, 0) == 0) return 0xFFFFFFFF; // WAIT_FAILED
+    return kernel32_sync.WaitForSingleObject(hObjectToWaitOn, dwMilliseconds);
+}
+
+const ERROR_CALL_NOT_IMPLEMENTED = 120;
+
+/// CreateNamedPipeW. Implementation status: Stub (always fails)
+fn noNamedPipe(_: usize, _: u32, _: u32, _: u32, _: u32, _: u32, _: u32, _: usize) callconv(w32cc.WINAPI) u32 {
+    return kernel32_error.failOnes(ERROR_CALL_NOT_IMPLEMENTED); // INVALID_HANDLE_VALUE
+}
+
+/// CreateToolhelp32Snapshot. Implementation status: Stub (always fails)
+fn noSnapshot(_: u32, _: u32) callconv(w32cc.WINAPI) u32 {
+    return kernel32_error.failOnes(ERROR_CALL_NOT_IMPLEMENTED); // INVALID_HANDLE_VALUE
+}
+
+test "SignalObjectAndWait signals one object and waits for the other" {
+    const event = kernel32_sync.CreateEventA(0, 0, 0, 0);
+    const semaphore = kernel32_sync.CreateSemaphoreA(0, 0, 1, 0);
+    defer _ = kernel32_file.CloseHandle(event);
+    defer _ = kernel32_file.CloseHandle(semaphore);
+    try std.testing.expectEqual(0x102, SignalObjectAndWait(semaphore, event, 0, 0)); // WAIT_TIMEOUT
+    try std.testing.expectEqual(0, WaitForMultipleObjectsEx(1, @intFromPtr(&[_]u32{@intCast(semaphore)}), 0, 0, 0));
+    try std.testing.expectEqual(0x102, WaitForMultipleObjectsEx(1, @intFromPtr(&[_]u32{@intCast(semaphore)}), 0, 0, 0));
+    try std.testing.expectEqual(0xFFFFFFFF, SignalObjectAndWait(1, event, 0, 0));
 }
 
 // Re-export generic stubs from stub_common for backward compatibility

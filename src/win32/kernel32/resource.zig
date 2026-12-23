@@ -1,11 +1,17 @@
+const std = @import("std");
 const trace = @import("../../trace.zig");
+const ansi = @import("../../ansi.zig");
+const hostToGuest = @import("../../x86/memory.zig").hostToGuest;
 const runtime = @import("../../runtime.zig");
 
 const state = @import("state.zig");
 const w32cc = @import("../../calling_convention.zig");
+const fail = @import("error.zig").fail;
+
+const ERROR_RESOURCE_NAME_NOT_FOUND = 1814;
 
 /// Direct-mapped cache of (resource data pointer -> byte size) populated by
-/// `findResourceImpl` so `stub_SizeofResource` resolves in O(1) instead of
+/// `findResource` so `stub_SizeofResource` resolves in O(1) instead of
 /// scanning the entire `.rsrc` directory at 4-byte stride.
 const RES_SIZE_CACHE_SLOTS = 64;
 const ResSizeEntry = struct {
@@ -20,7 +26,7 @@ fn resSizeCacheIndex(ptr: usize) usize {
 }
 
 fn cacheResourceSize(data: []const u8) usize {
-    const ptr = @intFromPtr(data.ptr);
+    const ptr = hostToGuest(@intFromPtr(data.ptr));
     if (data.len <= 0xFFFF_FFFF) {
         res_size_mutex.lock();
         res_size_cache[resSizeCacheIndex(ptr)] = .{ .ptr = ptr, .size = @intCast(data.len) };
@@ -37,58 +43,53 @@ fn lookupResourceSize(ptr: usize) ?u32 {
     return null;
 }
 
-/// Determines the location of a resource with the specified type and name in the specified module.
-/// Implementation status: Partially implemented (supports integer IDs)
-pub fn FindResourceA(hModule: usize, lpName: usize, lpType: usize) callconv(w32cc.WINAPI) usize {
-    if (trace.enable_tracing) {
-        const name_s = if (lpName > 0xFFFF) trace.c_span(lpName) else "INTRESOURCE";
-        const type_s = if (lpType > 0xFFFF) trace.c_span(lpType) else "INTRESOURCE";
-        trace.print("KERNEL32: FindResourceA(hMod={x}, name={s}({x}), type={s}({x}))\n", .{ hModule, name_s, lpName, type_s, lpType });
+/// A resource name or type: a number, or a string in the resource directory.
+const ResourceName = union(enum) {
+    id: u32,
+    text: []const u8,
+
+    /// `from` reads the string at a guest address that is no number.
+    fn from(value: usize, comptime Unit: type, buf: []u8) ResourceName {
+        if (value <= 0xFFFF) return .{ .id = @intCast(value) };
+        const text = if (Unit == u8) trace.c_span(value) else ansi.narrowWide(trace.c_span_w(value), buf);
+        if (std.mem.cutPrefix(u8, text, "#")) |number| {
+            if (std.fmt.parseInt(u16, number, 10)) |id| return .{ .id = id } else |_| {}
+        }
+        return .{ .text = text };
     }
-    return findResourceImpl(hModule, lpName, lpType);
+};
+
+/// Determines the location of a resource with the specified type and name in the specified module.
+/// Implementation status: Fully implemented
+pub fn FindResourceA(hModule: usize, lpName: usize, lpType: usize) callconv(w32cc.WINAPI) usize {
+    return findResource(u8, hModule, lpName, lpType);
 }
 
 /// Determines the location of a resource with the specified type and name in the specified module (Unicode version).
-/// Implementation status: Partially implemented (supports integer IDs)
+/// Implementation status: Fully implemented
 pub fn FindResourceW(hModule: usize, lpName: usize, lpType: usize) callconv(w32cc.WINAPI) usize {
-    if (trace.enable_tracing) {
-        trace.print("KERNEL32: FindResourceW(hMod={x}, name={x}, type={x})\n", .{ hModule, lpName, lpType });
-    }
-    return findResourceImpl(hModule, lpName, lpType);
+    return findResource(u16, hModule, lpName, lpType);
 }
 
-fn findResourceImpl(hModule: usize, lpName: usize, lpType: usize) usize {
-    // Find the module to get its resource data
-    const mod_handle = if (hModule == 0) state.main_module_handle else hModule;
-    if (state.moduleForInstance(mod_handle)) |m| {
-        // lpType is an integer ID, an ANSI string, or (from FindResourceW) a
-        // wide string. A string type resolves through the named-entry walk;
-        // `getResourceByName` takes ASCII/lowercase bytes, so a wide type is
-        // narrowed to its low bytes below (the W entry point reaches here
-        // with a wide pointer).
-        const type_ptr: ?[]const u8 = if (lpType > 0xFFFF) trace.c_span(lpType) else null;
-        const type_id: u32 = @intCast(lpType & 0xFFFF);
-        const found = if (lpName <= 0xFFFF) blk: {
-            // Integer resource ID
-            const resource_id: u32 = @intCast(lpName);
-            break :blk if (type_ptr) |type_name| m.getResourceByTypeName(resource_id, type_name) else m.getResource(type_id, resource_id);
-        } else blk: {
-            // String resource name — look up by name in the PE resource directory
-            const name_str = trace.c_span(lpName);
-            break :blk if (type_ptr) |type_name| m.getResourceByTypeAndName(type_name, name_str) else m.getResourceByName(type_id, name_str);
-        };
-        if (found) |data| {
-            if (trace.enable_tracing) {
-                if (lpName <= 0xFFFF)
-                    trace.print("KERNEL32: FindResource -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len })
-                else
-                    trace.print("KERNEL32: FindResource('{s}') -> {x} (size={d})\n", .{ trace.c_span(lpName), @intFromPtr(data.ptr), data.len });
-            }
-            return cacheResourceSize(data);
-        }
-    }
-    if (trace.enable_tracing) trace.print("KERNEL32: FindResource -> 0 (not found)\n", .{});
-    return 0;
+fn findResource(comptime Unit: type, hModule: usize, lpName: usize, lpType: usize) usize {
+    if (trace.enable_tracing) trace.print("KERNEL32: FindResource(hMod={x}, name={x}, type={x})\n", .{ hModule, lpName, lpType });
+    var name_buf: [256]u8 = undefined;
+    var type_buf: [256]u8 = undefined;
+    const name = ResourceName.from(lpName, Unit, &name_buf);
+    const m = state.moduleForInstance(if (hModule == 0) state.main_module_handle else hModule) orelse return fail(ERROR_RESOURCE_NAME_NOT_FOUND);
+    const found = switch (ResourceName.from(lpType, Unit, &type_buf)) {
+        .id => |type_id| switch (name) {
+            .id => |id| m.getResource(type_id, id),
+            .text => |text| m.getResourceByName(type_id, text),
+        },
+        .text => |type_name| switch (name) {
+            .id => |id| m.getResourceByTypeName(id, type_name),
+            .text => |text| m.getResourceByTypeAndName(type_name, text),
+        },
+    };
+    const data = found orelse return fail(ERROR_RESOURCE_NAME_NOT_FOUND);
+    if (trace.enable_tracing) trace.print("  -> {x} (size={d})\n", .{ @intFromPtr(data.ptr), data.len });
+    return cacheResourceSize(data);
 }
 
 /// Returns a handle for obtaining a pointer to the specified resource's first byte in memory.
@@ -99,46 +100,27 @@ pub fn LoadResource(hModule: usize, hResInfo: usize) callconv(w32cc.WINAPI) usiz
     return hResInfo;
 }
 
-/// Retrieves the size, in bytes, of the specified resource.
-/// Our FindResource returns a pointer to the PE's mapped resource data.
-/// The resource data entry's Size field is at (data_entry_ptr - 8).Size,
-/// but since we return the data pointer directly, we store the size just
-/// before the data in the PE's resource data entry structure.
+/// Retrieves the size, in bytes, of the specified resource. FindResource gives
+/// out the address of the data itself, whose size it remembers; when a later
+/// resource took its place, the data entry that points there has it.
+/// Implementation status: Fully implemented
 pub fn stub_SizeofResource(hModule: usize, hResInfo: usize) callconv(w32cc.WINAPI) u32 {
     if (hResInfo == 0) return 0;
     if (lookupResourceSize(hResInfo)) |cached_size| return cached_size;
-    // Walk backwards from the data pointer to find the IMAGE_RESOURCE_DATA_ENTRY
-    // that contains the Size field. Our FindResource returns the actual data start
-    // (mapped_memory[OffsetToData]). The DATA_ENTRY is elsewhere in the resource
-    // directory, so we can't easily find the size from just the pointer.
-    // Pragmatic approach: scan backwards for the data entry that points to this offset.
-    // The module comes from the caller's handle (0 = main module, as
-    // FindResource treats it) via the same resolver, instead of scanning
-    // every loaded module for the main image on each call.
-    const mod_handle = if (hModule == 0) state.main_module_handle else hModule;
-    if (state.moduleForInstance(mod_handle)) |m| {
-        const base = @intFromPtr(m.mapped_memory.ptr);
-        if (hResInfo >= base and hResInfo < base + m.mapped_memory.len) {
-            const offset = hResInfo - base;
-            // Search for a DATA_ENTRY with OffsetToData == offset
-            const pe_res = @import("../../pe_resources.zig");
-            const res_dir = m.parser.getNtHeaders().OptionalHeader.DataDirectory[@import("../../pe.zig").IMAGE_DIRECTORY_ENTRY_RESOURCE];
-            if (res_dir.VirtualAddress == 0) return 0;
-            // Scan all potential data entries in the resource directory.
-            // The directory RVA and size come from the PE but are not
-            // covered by any image-bound check, so both the end offset
-            // and the cursor are widened to u64 and clamped to the
-            // mapped image before the walk starts.
-            const image_len: u64 = m.mapped_memory.len;
-            const res_end: u64 = @min(@as(u64, res_dir.VirtualAddress) + res_dir.Size, image_len);
-            var pos: u64 = res_dir.VirtualAddress;
-            while (pos + @sizeOf(pe_res.IMAGE_RESOURCE_DATA_ENTRY) <= res_end) : (pos += 4) {
-                const de = @as(*align(1) const pe_res.IMAGE_RESOURCE_DATA_ENTRY, @ptrCast(&m.mapped_memory[@intCast(pos)]));
-                if (de.OffsetToData == offset and de.Size > 0 and de.Size < m.mapped_memory.len) {
-                    return de.Size;
-                }
-            }
-        }
+    const m = state.moduleForInstance(if (hModule == 0) state.main_module_handle else hModule) orelse return 0;
+    const offset = trace.addr(hResInfo) -% @intFromPtr(m.mapped_memory.ptr);
+    if (offset >= m.mapped_memory.len) return 0;
+    const pe_res = @import("../../pe_resources.zig");
+    const res_dir = m.parser.getNtHeaders().OptionalHeader.DataDirectory[@import("../../pe.zig").IMAGE_DIRECTORY_ENTRY_RESOURCE];
+    if (res_dir.VirtualAddress == 0) return 0;
+    // The directory RVA and size come from the PE but are not covered by any
+    // image-bound check, so both the end offset and the cursor are widened to
+    // u64 and clamped to the mapped image before the walk starts.
+    const res_end: u64 = @min(@as(u64, res_dir.VirtualAddress) + res_dir.Size, m.mapped_memory.len);
+    var pos: u64 = res_dir.VirtualAddress;
+    while (pos + @sizeOf(pe_res.IMAGE_RESOURCE_DATA_ENTRY) <= res_end) : (pos += 4) {
+        const de = @as(*align(1) const pe_res.IMAGE_RESOURCE_DATA_ENTRY, @ptrCast(&m.mapped_memory[@intCast(pos)]));
+        if (de.OffsetToData == offset and de.Size > 0 and de.Size < m.mapped_memory.len) return de.Size;
     }
     return 0;
 }
@@ -150,10 +132,22 @@ pub fn LockResource(hResData: usize) callconv(w32cc.WINAPI) usize {
     return hResData;
 }
 
-/// Decrements (decreases by one) the reference count of a loaded resource.
-/// In 32-bit Windows, this function is obsolete and returns TRUE.
+/// Obsolete: resources go with their module. FALSE is the success value.
 /// Implementation status: Fully implemented
 pub fn FreeResource(hResData: usize) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("KERNEL32: FreeResource({x}) -> 1 (no-op)\n", .{hResData});
-    return 1; // TRUE — always succeeds (obsolete in Win32)
+    if (trace.enable_tracing) trace.print("KERNEL32: FreeResource({x}) -> 0 (no-op)\n", .{hResData});
+    return 0;
+}
+
+test "a resource name is a number, text of either width, or a number as text" {
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqual(7, ResourceName.from(7, u16, &buf).id);
+    try std.testing.expectEqual(12, ResourceName.from(@intFromPtr("#12"), u8, &buf).id);
+    try std.testing.expectEqual(12, ResourceName.from(@intFromPtr(wide("#12")), u16, &buf).id);
+    try std.testing.expectEqualStrings("MAIN", ResourceName.from(@intFromPtr("MAIN"), u8, &buf).text);
+    try std.testing.expectEqualStrings("MAIN", ResourceName.from(@intFromPtr(wide("MAIN")), u16, &buf).text);
+    @import("error.zig").SetLastError(0);
+    try std.testing.expectEqual(0, FindResourceW(0x999, 1, 2));
+    try std.testing.expectEqual(ERROR_RESOURCE_NAME_NOT_FOUND, @import("error.zig").GetLastError());
 }

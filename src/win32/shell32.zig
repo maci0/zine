@@ -73,11 +73,10 @@ pub fn CommandLineToArgvW(lpCmdLine: usize, pNumArgs: ?*align(1) i32) callconv(w
     const arena = arena_state.allocator();
     const block = split: {
         var args: std.ArrayList([]const u8) = .empty;
-        const wide_line = if (lpCmdLine == 0) &[_]u16{} else trace.c_span_w(lpCmdLine);
+        const wide_line = trace.c_span_w(lpCmdLine);
         if (wide_line.len == 0) {
-            var path: [1024]u16 = undefined;
-            const len = process.GetModuleFileNameW(0, @intFromPtr(&path), path.len);
-            args.append(arena, std.unicode.wtf16LeToWtf8Alloc(arena, path[0..len]) catch break :split null) catch break :split null;
+            var path: [1024]u8 = undefined;
+            args.append(arena, arena.dupe(u8, process.moduleFileName(0, &path).?) catch break :split null) catch break :split null;
         } else {
             const line = std.unicode.wtf16LeToWtf8Alloc(arena, wide_line) catch break :split null;
             const split = process.splitProgram(line);

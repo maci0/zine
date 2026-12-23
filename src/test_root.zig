@@ -76,6 +76,7 @@ comptime {
     _ = @import("win32/civil_time.zig");
     _ = @import("win32/kernel32.zig");
     _ = @import("win32/kernel32/error.zig");
+    _ = @import("win32/kernel32/resource.zig");
     _ = @import("win32/kernel32/time.zig");
     _ = @import("win32/kernel32/locale.zig");
     _ = @import("win32/kernel32/file.zig");
