@@ -831,7 +831,7 @@ pub fn WaitForMultipleObjects(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMi
     if (trace.enable_tracing) trace.print("KERNEL32: WaitForMultipleObjects(n={d}, all={d}, ms={d})\n", .{ nCount, bWaitAll, dwMilliseconds });
 
     if (nCount == 0 or nCount > 64 or lpHandles == 0) return waitFailed(ERROR_INVALID_PARAMETER); // MAXIMUM_WAIT_OBJECTS
-    const handles = @as([*]align(1) const u32, @ptrFromInt(lpHandles))[0..nCount];
+    const handles = @as([*]align(1) const u32, @ptrFromInt(trace.addr(lpHandles)))[0..nCount];
 
     // Timeout is a monotonic-clock deadline (same as WaitForSingleObject),
     // not an iteration count.

@@ -389,9 +389,11 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
         0x0FFD => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .add }), // PADDW
         0x0FFE => execPacked(cpu, insn, pfx, intBinOp, .{ 4, .add }), // PADDD
 
-        // --- Group 15: LDMXCSR/STMXCSR/LFENCE/MFENCE/SFENCE ---
+        // --- Group 15: FXSAVE/FXRSTOR/LDMXCSR/STMXCSR/LFENCE/MFENCE/SFENCE ---
         // The fences (/5-/7) order nothing in an interpreter.
         0x0FAE => if (insn.has_modrm and insn.op0_kind == .mem) switch (insn.modrm_reg) {
+            0 => saveState(cpu, cpu.effectiveAddress(insn)), // FXSAVE
+            1 => restoreState(cpu, cpu.effectiveAddress(insn)), // FXRSTOR
             2 => cpu.mxcsr = cpu.memory.read32(cpu.effectiveAddress(insn)),
             3 => cpu.memory.write32(cpu.effectiveAddress(insn), cpu.mxcsr),
             else => {},
@@ -402,6 +404,32 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
         else => {
             log.warn("sse: unhandled opcode 0x{X:0>4} (pfx={s})", .{ insn.opcode, @tagName(pfx) });
         },
+    }
+}
+
+/// FXSAVE: the 512-byte x87, MMX and SSE image. The last instruction and
+/// operand pointers are not tracked and read as zero.
+fn saveState(cpu: *Cpu, addr: u32) void {
+    cpu.memory.store(u16, addr, cpu.fpu.control_word);
+    cpu.memory.store(u16, addr +% 2, cpu.fpu.getStatusWord());
+    cpu.memory.store(u32, addr +% 4, cpu.fpu.abridgedTagWord());
+    for ([_]u32{ 0, 0, 0, 0, cpu.mxcsr, 0xFFFF }, 2..) |val, i| cpu.memory.write32(addr +% @as(u32, @intCast(i * 4)), val);
+    for (0..8) |i| {
+        const slot = addr +% 32 +% @as(u32, @intCast(i * 16));
+        cpu.memory.store(u128, slot, @as(u80, @bitCast(cpu.fpu.st(@intCast(i)))));
+        cpu.memory.store(u128, slot +% 128, cpu.xmm[i]);
+    }
+}
+
+fn restoreState(cpu: *Cpu, addr: u32) void {
+    cpu.fpu.control_word = cpu.memory.read16(addr);
+    cpu.fpu.setStatusWord(cpu.memory.read16(addr +% 2));
+    cpu.fpu.setAbridgedTagWord(cpu.memory.read8(addr +% 4));
+    cpu.mxcsr = cpu.memory.read32(addr +% 24);
+    for (0..8) |i| {
+        const slot = addr +% 32 +% @as(u32, @intCast(i * 16));
+        cpu.fpu.stack[cpu.fpu.top +% @as(u3, @intCast(i))] = @truncate(cpu.memory.load(u128, slot));
+        cpu.xmm[i] = cpu.memory.load(u128, slot +% 128);
     }
 }
 
@@ -428,7 +456,7 @@ fn mxcsrRc(cpu: *const Cpu) u2 {
 
 /// CVTSI2SS and its packed kin: an i32 rounded per MXCSR.
 fn intToSingle(cpu: *const Cpu, val: i32) f32 {
-    return fpu.toSingle(mxcsrRc(cpu), @floatFromInt(val));
+    return fpu.narrow(f32, mxcsrRc(cpu), @as(f64, @floatFromInt(val)));
 }
 
 /// `floatToI32` of each lane, packed from the low end with zeros above.
@@ -532,11 +560,11 @@ fn execConvertFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
         },
         .pF2 => { // CVTSD2SS
             const d: f64 = @bitCast(readXmm(u64, cpu, insn, 1));
-            setLow(cpu, dst, @as(u32, @bitCast(fpu.toSingle(mxcsrRc(cpu), d))));
+            setLow(cpu, dst, @as(u32, @bitCast(fpu.narrow(f32, mxcsrRc(cpu), d))));
         },
         .p66 => { // CVTPD2PS
             const d: [2]f64 = @bitCast(readXmm(u128, cpu, insn, 1));
-            cpu.xmm[dst] = @bitCast([4]f32{ fpu.toSingle(mxcsrRc(cpu), d[0]), fpu.toSingle(mxcsrRc(cpu), d[1]), 0, 0 });
+            cpu.xmm[dst] = @bitCast([4]f32{ fpu.narrow(f32, mxcsrRc(cpu), d[0]), fpu.narrow(f32, mxcsrRc(cpu), d[1]), 0, 0 });
         },
         .none => { // CVTPS2PD
             const f: [2]f32 = @bitCast(readXmm(u64, cpu, insn, 1));
@@ -1374,4 +1402,25 @@ test "MXCSR rounding control governs arithmetic and narrowing" {
             if (want) |bits| try testing.expectEqual(bits, @as(u32, @truncate(xmm)));
         }
     }
+}
+
+test "FXSAVE and FXRSTOR round trip the x87 and SSE state" {
+    var mem: [1024]u8 = @splat(0);
+    var cpu = Cpu{ .memory = .{ .base = &mem } };
+    for (&cpu.xmm, 1..) |*x, i| x.* = @as(u128, i) << 100 | i;
+    cpu.mxcsr = 0x7F80;
+    cpu.fpu.control_word = 0x027F;
+    cpu.fpu.push(1.5);
+    cpu.fpu.push(-2);
+    const before = cpu;
+    step(&cpu, &.{ 0x0F, 0xAE, 0x05, 0, 1, 0, 0 }); // FXSAVE [0x100]
+    try testing.expectEqual(@as(u8, 0xC0), mem[0x104]);
+    cpu = .{ .memory = cpu.memory };
+    step(&cpu, &.{ 0x0F, 0xAE, 0x0D, 0, 1, 0, 0 }); // FXRSTOR [0x100]
+    try testing.expectEqual(before.xmm, cpu.xmm);
+    try testing.expectEqual(before.mxcsr, cpu.mxcsr);
+    try testing.expectEqual(before.fpu.stack, cpu.fpu.stack);
+    try testing.expectEqual(before.fpu.top, cpu.fpu.top);
+    try testing.expectEqual(before.fpu.tag_word, cpu.fpu.tag_word);
+    try testing.expectEqual(@as(u16, 0x027F), cpu.fpu.control_word);
 }

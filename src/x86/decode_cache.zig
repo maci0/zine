@@ -37,7 +37,7 @@ pub fn DecodeCache(comptime Handler: type, comptime select: fn (*const Instructi
         /// Fast hot-path lookup for full 16-byte instruction fetches in `execute.step`.
         /// Validates only the stored instruction bytes (`entry.code_len`, typically 1..6 B)
         /// via unaligned little-endian u64 word compare instead of a 16-byte `mem.eqlBytes`
-        /// call, and returns a pointer to avoid copying the 28-byte Instruction.
+        /// call, and returns a pointer to avoid copying the 32-byte Instruction.
         pub inline fn lookupEntry(self: *const Self, eip: u32, code: *const [MAX_CODE_BYTES]u8) ?*const Entry {
             const entry = &self.entries[index(eip)];
             const len = entry.code_len;

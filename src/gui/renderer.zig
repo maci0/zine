@@ -403,6 +403,16 @@ pub fn editInsertChar(cp: u21) void {
 pub var context_menu_chosen: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
 /// The ID of the item chosen from the context menu.
 pub var context_menu_result: std.atomic.Value(u32) = std.atomic.Value(u32).init(0);
+/// Wakes the guest thread that waits in TrackPopupMenu.
+pub var on_context_menu_chosen: ?*const fn () void = null;
+
+/// Reports the chosen item to the waiting guest thread. The result goes first,
+/// so a guest that sees `context_menu_chosen` also sees it.
+pub fn chooseContextMenu(id: u32) void {
+    context_menu_result.store(id, .release);
+    context_menu_chosen.store(true, .release);
+    if (on_context_menu_chosen) |cb| cb();
+}
 
 // --- Cached JSON replay state (written by guest thread, read by web clients) ---
 

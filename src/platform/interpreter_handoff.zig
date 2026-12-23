@@ -1,21 +1,9 @@
 //! Interpreter handoff state shared by the x86 interpreter and the Win32
 //! stub layer.
 //!
-//! Dependency-free on purpose (only its own types): the `x86/execute.zig`
-//! dispatcher must recognize two MSVCRT stubs whose calling conventions the
-//! generic native-call path cannot serve (`_EH_prolog`, `_ftol`). Importing
-//! the stubs closed a cycle, so the stub layer publishes their addresses here
-//! at registration time, and the interpreter reads only this leaf — the same
-//! role `platform/seh_state.zig` plays for the SEH redirect stash.
-
-/// Host address of the registered MSVCRT `_EH_prolog` stub, or 0 until
-/// `win32/msvcrt.zig` registers it. Matched against the native-call target
-/// in `x86/execute.zig`'s dispatcher.
-pub var eh_prolog_addr: usize = 0;
-
-/// Host address of the registered MSVCRT `_ftol` stub, or 0 until
-/// `win32/msvcrt.zig` registers it.
-pub var ftol_addr: usize = 0;
+//! Dependency-free on purpose: thread teardown reaches tables of stub modules
+//! that import it, so the owners publish their release functions here — the
+//! same role `platform/seh_state.zig` plays for the SEH redirect stash.
 
 /// Releases the calling host thread's entry in a per-host-thread kernel32
 /// table, registered by the owning stub module (`kernel32/sync.zig` for TLS,

@@ -16,7 +16,6 @@
 
 const std = @import("std");
 const platform = @import("../platform.zig");
-const fpu_mod = @import("fpu.zig");
 const thunks = @import("thunks.zig");
 const log = @import("../log.zig");
 const compat_handoff = @import("../platform/compat_handoff.zig");
@@ -204,6 +203,8 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
         return;
     }
 
+    if (entry.helper) |helper| return runHelper(uctx, helper, guest_esp, ret_addr);
+
     // Read arguments from the guest stack. Only read as many as needed
     // (param_bytes/4) plus a few extra for safety, to avoid reading past
     // the end of a stack mapping.
@@ -237,59 +238,6 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
         }
     }
 
-    // Check if this is the special _ftol thunk which requires reading from ST(0) in the FPU struct natively.
-    if (std.mem.eql(u8, entry.name, "_ftol")) {
-        const fpregs = uctx.mcontext.fpregs;
-        var top: usize = 0;
-        var result: i64 = 0;
-
-        // Scan the entire physical FPU stack to heuristically identify the parameter
-        // This is necessary since Linux x86_64 FXSAVE state sync occasionally desyncs
-        // logical FSW TOP values from their physical FPR0-FPR7 memory locations natively.
-        for (0..8) |i| {
-            const st_i = &fpregs.st[i];
-            const candidate_fval: f80 = @as(*align(1) f80, @ptrCast(st_i)).*;
-            // A guest can leave +inf, -inf or an out-of-range value in a
-            // stack slot while scanning: `@intFromFloat` traps on those in
-            // safe modes. `safeFloatToInt` yields the x87 integer
-            // indefinite (INT64_MIN) for them, which the scan below already
-            // treats as "not the parameter". The f80->f64 narrowing only
-            // matters past f64 range, where the result is indefinite too.
-            // Round nearest-even (the reset default RC): bare truncation
-            // here would misread a fractional stack slot the interpreter
-            // paths convert with the control word.
-            const candidate_res: i64 = fpu_mod.safeFloatToInt(i64, fpu_mod.roundPerRc(0b00, @as(f64, @floatCast(candidate_fval))));
-            if (trace.enable_tracing) trace.print("compat: ST[{d}] parsed i64 = {d}\n", .{ i, candidate_res });
-            if (candidate_res != 0 and candidate_res != -9223372036854775808) {
-                result = candidate_res;
-                top = i;
-                break;
-            }
-        }
-
-        // If we found nothing valid, fallback to 0
-        // No explicit top overwrite if 0 because we didn't find the float.
-
-        // Emulate x87 FPU pop by brutally resetting the entire FPU stack.
-        // C1.DLL finishes calculations before calling _ftol, so resetting is completely safe natively.
-        fpregs.swd &= ~@as(u16, 0x3800); // TOP = 0
-        fpregs.ftw = 0; // ALL registers EMPTY
-
-        uctx.mcontext.gregs[REG.RAX] = @bitCast(@as(usize, @as(u32, @truncate(@as(u64, @bitCast(result))))));
-        uctx.mcontext.gregs[REG.RDX] = @bitCast(@as(usize, @as(u32, @truncate(@as(u64, @bitCast(result)) >> 32))));
-        uctx.mcontext.gregs[REG.RSP] = @as(usize, guest_esp);
-        uctx.mcontext.gregs[REG.RIP] = @as(usize, ret_addr);
-        if (trace.enable_tracing) {
-            trace.print("compat: fpregs ptr is 0x{X}\n", .{@intFromPtr(fpregs)});
-            trace.print("compat: FXSAVE raw: ", .{});
-            const raw_fpregs = @as([*]const u8, @ptrCast(fpregs))[0..128];
-            for (raw_fpregs) |b| trace.print("{X:0>2} ", .{b});
-            trace.print("\n", .{});
-            trace.print("compat: intercepted _ftol ST(0) from FXSAVE -> {d} (0x{X})\n", .{ result, result });
-        }
-        return;
-    }
-
     // Call the 64-bit stub
     const guest_ecx: u32 = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RCX])));
     const result = thunks.callStub(target_addr, entry.typed_call, entry.native_conv, entry.native_param_bytes, args, guest_ecx);
@@ -303,6 +251,39 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
     uctx.mcontext.gregs[REG.RIP] = @as(usize, ret_addr);
 }
 
+/// Runs a register helper on the guest state that sigreturn restores.
+/// `guest_esp` is the stack pointer above `ret_addr`.
+fn runHelper(uctx: *@import("../platform/signal_context.zig").ucontext_t, helper: thunks.RegisterHelper, guest_esp: u32, ret_addr: u32) void {
+    const REG = @import("../platform/signal_context.zig").REG;
+    const gregs = &uctx.mcontext.gregs;
+    // In the order of `Cpu.gprs`.
+    const registers = [_]usize{ REG.RAX, REG.RCX, REG.RDX, REG.RBX, REG.RSP, REG.RBP, REG.RSI, REG.RDI };
+    var cpu: @import("cpu.zig").Cpu = .{ .memory = .{ .base = &.{}, .native_linear = true } };
+    for (cpu.gprs(), registers) |*value, register| value.* = @truncate(gregs[register]);
+    cpu.esp = guest_esp;
+    switch (helper) {
+        // Converted here: the emulated x87 stack holds f64, 11 bits short.
+        ._ftol => {
+            const value = popSt0(uctx.mcontext.fpregs);
+            // False for NaN too, which gives the integer indefinite.
+            const result: i64 = if (@abs(value) < 0x1p63) @intFromFloat(value) else std.math.minInt(i64);
+            cpu.eax = @truncate(@as(u64, @bitCast(result)));
+            cpu.edx = @truncate(@as(u64, @bitCast(result)) >> 32);
+            cpu.eip = ret_addr;
+        },
+        ._EH_prolog => {
+            // The TEB's own address, the base of the guest's FS.
+            cpu.fs_base = asm volatile ("movl %%fs:0x18, %[out]"
+                : [out] "=r" (-> u32),
+            );
+            helper.run(&cpu, ret_addr);
+        },
+        else => helper.run(&cpu, ret_addr),
+    }
+    for (cpu.gprs(), registers) |value, register| gregs[register] = value;
+    gregs[REG.RIP] = cpu.eip;
+}
+
 const FpRegs = @typeInfo(@FieldType(@import("../platform/signal_context.zig").mcontext_t, "fpregs")).pointer.child;
 
 /// Pushes `value` on the x87 stack that sigreturn restores. FXSAVE keeps the
@@ -314,6 +295,16 @@ fn pushSt0(fp: *FpRegs, value: f80) void {
     fp.ftw |= @as(u16, 1) << top;
     @memmove(fp.st[1..], fp.st[0..7]);
     @as(*align(1) f80, @ptrCast(&fp.st[0])).* = value;
+}
+
+/// Undoes `pushSt0`.
+fn popSt0(fp: *FpRegs) f80 {
+    const value = @as(*align(1) const f80, @ptrCast(&fp.st[0])).*;
+    const top: u3 = @truncate(fp.swd >> 11);
+    fp.swd = fp.swd & ~@as(u16, 7 << 11) | @as(u16, top +% 1) << 11;
+    fp.ftw &= ~(@as(u16, 1) << top);
+    @memmove(fp.st[0..7], fp.st[1..]);
+    return value;
 }
 
 // callCompat32: call a 32-bit function from 64-bit mode and return

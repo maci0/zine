@@ -329,10 +329,23 @@ fn registerGuestThunk(exp: BuiltinExport, dll_name: []const u8, func_name: []con
     });
 }
 
+/// The address a guest on a native host reads a data export at: its own, or
+/// that of a copy when it lies above 4 GiB.
+fn nativeDataAddress(exp: BuiltinExport) u32 {
+    if (comptime platform.is_x86_64) {
+        if (exp.addr > 0xFFFFFFFF and exp.data_size != 0) {
+            if (@import("../x86/compat_thunks.zig").allocData(@ptrFromInt(exp.addr), exp.data_size)) |addr32| return addr32;
+        }
+    }
+    return @truncate(exp.addr);
+}
+
 /// Allocate a guest thunk for a builtin export resolved at runtime (e.g. via
-/// GetProcAddress).  Returns the guest VA of the thunk, or 0 on failure.
+/// GetProcAddress).  Returns the guest VA of the thunk, or 0 on failure. A data
+/// export needs no thunk: the result is the address of the data.
 /// On native targets this is a no-op and returns the host address unchanged.
 pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: []const u8) usize {
+    if (exp.is_data) return if (comptime platform.uses_guest_memory) exp.addr else nativeDataAddress(exp);
     if (comptime !platform.uses_guest_memory) {
         // Native: register for dispatch and return host addr directly
         const entry = registerNativeEntry(exp, dll_name, func_name);
@@ -347,7 +360,6 @@ pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: 
         }
         return entry;
     }
-    if (exp.is_data) return exp.addr;
     const thunk_id = registerGuestThunk(exp, dll_name, func_name);
     if (thunk_memory) |mem| return allocThunkCode(mem, thunk_id);
     return exp.addr; // fallback
@@ -397,14 +409,7 @@ fn patchImport(
         // Use compat_thunks to allocate INT 0xFE stubs in the low 4GB pool.
         const compat_thunks = @import("../x86/compat_thunks.zig");
         if (exp.is_data) {
-            // Data export: copy into pool so guest has a <4GB address
-            if (exp.addr <= 0xFFFFFFFF or exp.data_size == 0) {
-                first_thunk.* = @truncate(exp.addr);
-            } else if (compat_thunks.allocData(@ptrFromInt(exp.addr), exp.data_size)) |addr32| {
-                first_thunk.* = addr32;
-            } else {
-                first_thunk.* = @truncate(exp.addr);
-            }
+            first_thunk.* = nativeDataAddress(exp);
             if (trace.enable_tracing) {
                 trace.print("loader: {s} -> {s} at {X} (data compat)\n", .{ dll_name, func_name, first_thunk.* });
             }
@@ -831,7 +836,8 @@ fn runGuestCode(
     for (signals, &saved) |sig, *act| std.posix.sigaction(sig, null, act);
     platform.installSegfaultHandler();
     defer for (signals, &saved) |sig, *act| std.posix.sigaction(sig, act, null);
-    if (compat_thunks.getPoolRange() == null) try compat_thunks.init();
+    // Always: another test may have reset the thunk table under the pool.
+    try compat_thunks.init();
 
     const page = try platform.mmap(null, 4096, true, -1, 0, false, false);
     defer platform.munmap(page);
@@ -844,11 +850,17 @@ fn runGuestCode(
     emit(env, page, base);
     var cpu = @import("../x86/cpu.zig").Cpu{ .memory = .{ .base = page, .base_addr = base, .native_linear = true } };
     page[2048] = 0xF4; // HLT
-    cpu.esp = base + 4096;
+    cpu.esp = base + 4096 - 256; // dispatch reads 16 dwords whatever the arity
     cpu.push32(base + 2048);
     cpu.eip = base;
     @import("../x86/execute.zig").run(&cpu);
     try check(page, base);
+}
+
+/// Writes instruction bytes that end in a 32-bit immediate or address.
+fn op(code: *std.Io.Writer, bytes: []const u8, immediate: u32) void {
+    code.writeAll(bytes) catch unreachable;
+    code.writeInt(u32, immediate, .little) catch unreachable;
 }
 
 /// The address GetProcAddress returns for the builtin `name` of msvcrt.dll.
@@ -886,10 +898,6 @@ test "guest calls pass and return 64-bit integers and doubles" {
             op(&code, "\x89\x15", base + 3092);
             code.writeByte(0xC3) catch unreachable;
         }
-        fn op(code: *std.Io.Writer, bytes: []const u8, immediate: u32) void {
-            code.writeAll(bytes) catch unreachable;
-            code.writeInt(u32, immediate, .little) catch unreachable;
-        }
         fn check(page: []align(4096) u8, _: u32) !void {
             const doubles: *const [2]f64 = @ptrCast(page[3072..]);
             try testing.expectEqual([2]f64{ -4_999_999_990, 1 }, doubles.*);
@@ -901,4 +909,67 @@ test "guest calls pass and return 64-bit integers and doubles" {
     try env.addBuiltinExportComptime("MSVCRT.dll", "scale", Guest.scale);
     try env.addBuiltinExportComptime("MSVCRT.dll", "negate", Guest.negate);
     try runGuestCode(&env, Guest.emit, Guest.check);
+}
+
+test "guest calls to register helpers change ESP and the x87 stack" {
+    if (comptime !platform.is_x86_64 or !platform.is_native) return error.SkipZigTest;
+    const Guest = struct {
+        fn emit(env: *Environment, page: []align(4096) u8, base: u32) void {
+            @as(*f64, @ptrCast(page[3136..])).* = 4294967297.75;
+            var code: std.Io.Writer = .fixed(page);
+            // fld1; fld [x]; _ftol; store EDX:EAX; fldz; _ftol; store EAX; fstp the 1
+            op(&code, "\xD9\xE8\xDD\x05", base + 3136);
+            op(&code, "\xB8", testExport(env, "_ftol"));
+            op(&code, "\xFF\xD0\xA3", base + 3072);
+            op(&code, "\x89\x15", base + 3076);
+            op(&code, "\xD9\xEE\xB8", testExport(env, "_ftol"));
+            op(&code, "\xFF\xD0\xA3", base + 3080);
+            op(&code, "\xDD\x1D", base + 3088);
+            // mov esi, esp; probe EAX bytes; sub esi, esp; store ESI; add esp, esi
+            for ([_][]const u8{ "_chkstk", "_alloca_probe" }, 0..) |name, i| {
+                op(&code, "\x89\xE6\xB8", 0x2345);
+                op(&code, "\xB9", testExport(env, name));
+                op(&code, "\xFF\xD1\x29\xE6\x89\x35", base + 3096 + @as(u32, @intCast(i)) * 4);
+                code.writeAll("\x01\xF4") catch unreachable;
+            }
+            // _setjmp3(env, 0); inc [count]; if it returned 0, longjmp(env, 0); store EAX
+            op(&code, "\x6A\x00\x68", base + 3200);
+            op(&code, "\xB8", testExport(env, "_setjmp3"));
+            op(&code, "\xFF\xD0\x83\xC4\x08\xFF\x05", base + 3104);
+            op(&code, "\x85\xC0\x75\x0E\x6A\x00\x68", base + 3200);
+            op(&code, "\xB8", testExport(env, "longjmp"));
+            op(&code, "\xFF\xD0\xA3", base + 3108);
+            code.writeByte(0xC3) catch unreachable;
+        }
+        fn check(page: []align(4096) u8, _: u32) !void {
+            const results: *const [10]u32 = @ptrCast(page[3072..]);
+            try testing.expectEqual([_]u32{ 1, 1, 0 }, results[0..3].*);
+            try testing.expectEqual(1, @as(*const f64, @ptrCast(page[3088..])).*);
+            try testing.expectEqual([_]u32{ 0x2345, 0x2345, 2, 1 }, results[6..10].*);
+        }
+    };
+    var env = Environment.init(testing.allocator);
+    defer env.deinit();
+    for ([_][]const u8{ "_ftol", "_chkstk", "_alloca_probe", "_setjmp3", "longjmp" }) |name| {
+        try env.addBuiltinExport("MSVCRT.dll", name, @intFromPtr(&struct {
+            fn stub() callconv(.c) u32 {
+                return 0;
+            }
+        }.stub));
+    }
+    try runGuestCode(&env, Guest.emit, Guest.check);
+}
+
+test "GetProcAddress of a data export returns the data, not a code stub" {
+    if (comptime platform.uses_guest_memory) return error.SkipZigTest;
+    const compat_thunks = @import("../x86/compat_thunks.zig");
+    if (comptime platform.is_x86_64) {
+        if (compat_thunks.getPoolRange() == null) try compat_thunks.init();
+    }
+    var value: u32 = 0x11223344;
+    var env = Environment.init(testing.allocator);
+    defer env.deinit();
+    try env.addBuiltinDataExport("MSVCRT.dll", "_acmdln", @intFromPtr(&value), @sizeOf(u32));
+    const guest: *align(1) const u32 = @ptrFromInt(testExport(&env, "_acmdln"));
+    try testing.expectEqual(value, guest.*);
 }

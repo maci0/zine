@@ -387,12 +387,12 @@ fn chkstk_generic() callconv(w32cc.WINAPI) void {}
 
 /// LONGLONG arguments take two stack slots each, low half first; the product
 /// comes back in EDX:EAX.
-/// Implementation status: Fully implemented on x86 (EAX only elsewhere)
+/// Implementation status: Fully implemented
 pub fn allmul(a_lo: u32, a_hi: u32, b_lo: u32, b_hi: u32) callconv(w32cc.WINAPI) u64 {
     return wide64(a_lo, a_hi) *% wide64(b_lo, b_hi);
 }
 
-/// Implementation status: Fully implemented on x86 (EAX only elsewhere)
+/// Implementation status: Fully implemented
 pub fn alldiv(a_lo: u32, a_hi: u32, b_lo: u32, b_hi: u32) callconv(w32cc.WINAPI) i64 {
     const dividend: i64 = @bitCast(wide64(a_lo, a_hi));
     const divisor: i64 = @bitCast(wide64(b_lo, b_hi));

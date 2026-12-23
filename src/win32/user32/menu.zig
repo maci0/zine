@@ -232,10 +232,10 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
     // Block until the frontend reports a selection (context_menu_select).
     // Atomic load: the flag is stored from FLTK/web backend threads; a plain
     // bool could be hoisted out of this loop by the optimizer.
-    while (!renderer.context_menu_chosen.load(.acquire)) {
-        // Simulated time under a virtual clock: the guest's timeline advances
-        // by the wait, not by how long the host needed to answer.
-        @import("../../runtime.zig").pauseOrAdvance(10 * std.time.ns_per_ms);
+    while (true) {
+        const epoch = user32.queue_event.epoch();
+        if (renderer.context_menu_chosen.load(.acquire)) break;
+        _ = user32.queue_event.wait(epoch, null, 10 * std.time.ns_per_ms);
     }
     const chosen = renderer.context_menu_result.load(.acquire);
     if (trace.enable_tracing) trace.print("USER32: TrackPopupMenu -> {d}\n", .{chosen});
@@ -887,10 +887,16 @@ test "TrackPopupMenu returns the command or posts it" {
             // TrackPopupMenu resets the flag before it shows the menu.
             while (renderer.context_menu_chosen.load(.acquire)) std.atomic.spinLoopHint();
             @import("../../runtime.zig").pauseOrAdvance(20 * std.time.ns_per_ms);
-            renderer.context_menu_result.store(941, .release);
-            renderer.context_menu_chosen.store(true, .release);
+            renderer.chooseContextMenu(941);
         }
     };
+    const saved_hook = renderer.on_context_menu_chosen;
+    defer renderer.on_context_menu_chosen = saved_hook;
+    renderer.on_context_menu_chosen = struct {
+        fn wake() void {
+            user32.queue_event.wake();
+        }
+    }.wake;
     const saved_backend = renderer.active_backend;
     defer renderer.active_backend = saved_backend;
     renderer.active_backend = .browser_wasm; // Shows nothing and does not refuse.
