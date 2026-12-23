@@ -493,6 +493,45 @@ body {
 }
 
 /* ===================================================================
+ * Taskbar Context Menu  (right-click on taskbar app button)
+ * =================================================================== */
+
+.taskbar-context-menu {
+    display: none;
+    position: fixed;
+    background-color: var(--sys-menu);
+    border: 1px solid var(--sys-frame);
+    box-shadow: inset 1px 1px 0 var(--sys-hilight),
+                inset -1px -1px 0 var(--sys-shadow),
+                2px 2px 3px var(--sys-drop-shadow);
+    min-width: 160px;
+    z-index: 7000;
+    padding: 2px 0;
+}
+
+.taskbar-context-menu .popup-item {
+    padding: 2px 20px;
+}
+
+.taskbar-context-menu .popup-header {
+    padding: 2px 8px;
+    color: var(--sys-gray-text);
+    font-size: 10px;
+    font-weight: bold;
+}
+
+/* Start menu drops above the taskbar's left edge. It is host chrome
+   opening from the Start button that wears the mark, so it carries
+   the same 4px slab as the button and the status line; the taskbar
+   window's own context menu (guest chrome) has none. */
+#start-menu {
+    left: 3px;
+    bottom: 32px;
+    min-width: 180px;
+    border-left: 4px solid var(--zine-accent);
+}
+
+/* ===================================================================
  * Push Button
  *
  * Min height  24px (WCAG 2.5.8)  |  H padding  12px  |  V padding  ~4px
