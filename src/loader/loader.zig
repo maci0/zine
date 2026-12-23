@@ -301,10 +301,10 @@ pub fn protectImageSections(
 fn registerNativeEntry(exp: BuiltinExport, dll_name: []const u8, func_name: []const u8) usize {
     if (w32cc.isThiscallExport(exp.conv, func_name)) {
         const entry = if (exp.thiscall_entry != 0) exp.thiscall_entry else exp.addr;
-        x86_thunks.registerThiscallImport(entry, exp.addr, exp.param_bytes);
+        x86_thunks.registerThiscallImport(entry, exp.addr, exp.param_bytes, exp.typed_call);
         return entry;
     }
-    x86_thunks.registerNativeImport(exp.addr, dll_name, func_name, exp.param_bytes);
+    x86_thunks.registerNativeImportTyped(exp.addr, dll_name, func_name, exp.param_bytes, exp.typed_call);
     return exp.addr;
 }
 
@@ -340,7 +340,7 @@ pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: 
             // On x86_64 compat mode, allocate an INT 0xFE stub in the low 4GB pool
             const compat_thunks = @import("../x86/compat_thunks.zig");
             const conv = w32cc.registeredConvention(exp.conv, dll_name, func_name);
-            const thunk_id = x86_thunks.registerNativeThunkVA(thunkName(exp, func_name), exp.addr, exp.param_bytes, conv, exp.va_fixed);
+            const thunk_id = x86_thunks.registerNativeThunkTyped(thunkName(exp, func_name), exp.addr, exp.param_bytes, conv, exp.va_fixed, exp.typed_call);
             if (compat_thunks.allocThunk(thunk_id)) |addr32| {
                 return @as(usize, addr32);
             }
@@ -411,7 +411,7 @@ fn patchImport(
         } else if (exp.is_native) {
             // Function export: register as a native thunk for signal dispatch.
             const conv = w32cc.registeredConvention(exp.conv, dll_name, func_name);
-            const thunk_id = x86_thunks.registerNativeThunkVA(thunkName(exp, func_name), exp.addr, exp.param_bytes, conv, exp.va_fixed);
+            const thunk_id = x86_thunks.registerNativeThunkTyped(thunkName(exp, func_name), exp.addr, exp.param_bytes, conv, exp.va_fixed, exp.typed_call);
             if (compat_thunks.allocThunk(thunk_id)) |addr32| {
                 first_thunk.* = addr32;
             } else {
@@ -816,4 +816,89 @@ test "saveThunkState round-trips the thunk area base for nested spawns" {
     restoreThunkState(inner);
     try testing.expectEqual(@as(u32, 0x1000), thunk_area_base);
     try testing.expectEqual(@as(u32, 0x1000), thunk_write_addr);
+}
+
+/// Runs 32-bit code in compat mode and in the interpreter. `emit` writes the
+/// code at the start of the page `check` then reads.
+fn runGuestCode(
+    env: *Environment,
+    comptime emit: fn (env: *Environment, page: []align(4096) u8, base: u32) void,
+    comptime check: fn (page: []align(4096) u8, base: u32) anyerror!void,
+) !void {
+    const compat_thunks = @import("../x86/compat_thunks.zig");
+    const signals = [_]std.posix.SIG{ .SEGV, .FPE, .ILL };
+    var saved: [signals.len]std.posix.Sigaction = undefined;
+    for (signals, &saved) |sig, *act| std.posix.sigaction(sig, null, act);
+    platform.installSegfaultHandler();
+    defer for (signals, &saved) |sig, *act| std.posix.sigaction(sig, act, null);
+    if (compat_thunks.getPoolRange() == null) try compat_thunks.init();
+
+    const page = try platform.mmap(null, 4096, true, -1, 0, false, false);
+    defer platform.munmap(page);
+    const base: u32 = @intCast(@intFromPtr(page.ptr));
+    emit(env, page, base);
+    _ = compat_thunks.callCompat32(base, 0, 0, 0);
+    try check(page, base);
+
+    @memset(page, 0);
+    emit(env, page, base);
+    var cpu = @import("../x86/cpu.zig").Cpu{ .memory = .{ .base = page, .base_addr = base, .native_linear = true } };
+    page[2048] = 0xF4; // HLT
+    cpu.esp = base + 4096;
+    cpu.push32(base + 2048);
+    cpu.eip = base;
+    @import("../x86/execute.zig").run(&cpu);
+    try check(page, base);
+}
+
+/// The address GetProcAddress returns for the builtin `name` of msvcrt.dll.
+fn testExport(env: *Environment, name: []const u8) u32 {
+    const exp = env.builtins.get("msvcrt.dll").?.exports.get(name).?;
+    return @intCast(allocThunkForExport(exp, "MSVCRT.dll", name));
+}
+
+test "guest calls pass and return 64-bit integers and doubles" {
+    if (comptime !platform.is_x86_64 or !platform.is_native) return error.SkipZigTest;
+    const Guest = struct {
+        const x = 2.5;
+        const bias: i64 = -5_000_000_000;
+
+        fn scale(value: f64, by: i32, add: i64) callconv(.c) f64 {
+            return value * @as(f64, @floatFromInt(by)) + @as(f64, @floatFromInt(add));
+        }
+        fn negate(value: i64) callconv(.c) i64 {
+            return -value;
+        }
+        fn emit(env: *Environment, page: []align(4096) u8, base: u32) void {
+            const x_bits: u64 = @bitCast(@as(f64, x));
+            const bias_bits: u64 = @bitCast(bias);
+            var code: std.Io.Writer = .fixed(page);
+            // fld1; scale(x, 4, bias); fstp both the result and the 1
+            code.writeAll("\xD9\xE8") catch unreachable;
+            for ([_]u32{ @truncate(bias_bits >> 32), @truncate(bias_bits), 4, @truncate(x_bits >> 32), @truncate(x_bits) }) |arg| op(&code, "\x68", arg);
+            op(&code, "\xB8", testExport(env, "scale"));
+            op(&code, "\xFF\xD0\x83\xC4\x14\xDD\x1D", base + 3072);
+            op(&code, "\xDD\x1D", base + 3080);
+            // negate(bias); store EDX:EAX
+            for ([_]u32{ @truncate(bias_bits >> 32), @truncate(bias_bits) }) |arg| op(&code, "\x68", arg);
+            op(&code, "\xB8", testExport(env, "negate"));
+            op(&code, "\xFF\xD0\x83\xC4\x08\xA3", base + 3088);
+            op(&code, "\x89\x15", base + 3092);
+            code.writeByte(0xC3) catch unreachable;
+        }
+        fn op(code: *std.Io.Writer, bytes: []const u8, immediate: u32) void {
+            code.writeAll(bytes) catch unreachable;
+            code.writeInt(u32, immediate, .little) catch unreachable;
+        }
+        fn check(page: []align(4096) u8, _: u32) !void {
+            const doubles: *const [2]f64 = @ptrCast(page[3072..]);
+            try testing.expectEqual([2]f64{ -4_999_999_990, 1 }, doubles.*);
+            try testing.expectEqual(-bias, std.mem.readInt(i64, page[3088..][0..8], .little));
+        }
+    };
+    var env = Environment.init(testing.allocator);
+    defer env.deinit();
+    try env.addBuiltinExportComptime("MSVCRT.dll", "scale", Guest.scale);
+    try env.addBuiltinExportComptime("MSVCRT.dll", "negate", Guest.negate);
+    try runGuestCode(&env, Guest.emit, Guest.check);
 }

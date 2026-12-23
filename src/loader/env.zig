@@ -12,6 +12,8 @@ const x86_thunks = @import("../x86/thunks.zig");
 const platform = @import("../platform.zig");
 
 const Cpu = x86_cpu.Cpu;
+const GuestMemory = x86_cpu.GuestMemory;
+const StubValue = x86_thunks.StubValue;
 
 /// Represents a built-in export from a stub DLL.
 pub const BuiltinExport = struct {
@@ -33,6 +35,9 @@ pub const BuiltinExport = struct {
     is_data: bool = false,
     /// Size in bytes of the data export (only meaningful when is_data == true).
     data_size: u32 = 0,
+    /// Native dispatch: calls a stub whose arguments or result are 64-bit or
+    /// floating-point. Null for the others, which take their dwords as they are.
+    typed_call: ?x86_thunks.TypedCall = null,
     /// Number of fixed params for variadic functions (0 = not variadic).
     /// Used on x86_64 compat mode to pass a guest stack pointer as the va_list arg.
     va_fixed: u8 = 0,
@@ -106,7 +111,7 @@ fn FnType(comptime func: anytype) type {
 // For pointer return types on WASM, reverse-translate
 // host address back to guest VA so the x86 code gets
 // a valid guest-space pointer.
-fn toU32(val: anytype, cpu_ref: *Cpu) u32 {
+fn toU32(val: anytype, memory: ?*const GuestMemory) u32 {
     const T = @TypeOf(val);
     const ti = @typeInfo(T);
     return switch (ti) {
@@ -115,14 +120,13 @@ fn toU32(val: anytype, cpu_ref: *Cpu) u32 {
             const host_addr = @intFromPtr(val);
             if (host_addr == 0) break :blk 0;
             // Reverse translate: host addr → guest VA
-            const base_ptr = @intFromPtr(cpu_ref.memory.base.ptr);
-            const base_end = base_ptr + cpu_ref.memory.base.len;
-            if (host_addr >= base_ptr and host_addr < base_end) {
-                break :blk cpu_ref.memory.base_addr +% @as(u32, @intCast(host_addr - base_ptr));
+            if (memory) |mem| {
+                const offset = host_addr -% @intFromPtr(mem.base.ptr);
+                if (offset < mem.base.len) break :blk mem.base_addr +% @as(u32, @intCast(offset));
             }
             break :blk @as(u32, @truncate(host_addr));
         },
-        .optional => if (val) |v| toU32(v, cpu_ref) else 0,
+        .optional => if (val) |v| toU32(v, memory) else 0,
         .int => |int_info| if (int_info.signedness == .signed)
             @truncate(@as(u64, @bitCast(@as(i64, val))))
         else
@@ -147,15 +151,31 @@ fn argDwords(comptime Fn: type) comptime_int {
     }
 }
 
-/// Calls the stub `func` with arguments read from the guest stack and leaves
-/// its result where the guest's calling convention looks for it.
+/// Whether the dwords of a guest call do not fit `Fn` as they are: 64-bit
+/// arguments and results fill two, floating-point ones live in the x87 stack.
+fn needsGuestCall(comptime Fn: type) bool {
+    comptime {
+        const info = @typeInfo(Fn).@"fn";
+        const isWide = struct {
+            fn f(T: type) bool {
+                return isTwoDwords(T) or T == f32;
+            }
+        }.f;
+        for (info.param_types) |param| if (isWide(param.?)) return true;
+        return isWide(info.return_type.?);
+    }
+}
+
+/// Calls the stub `func` with dwords read from the guest stack and names the
+/// register its result belongs in.
 fn GuestCall(comptime func: anytype, comptime conv: Convention) type {
     const compat_abi = @import("../x86/compat_abi.zig");
     const Fn = FnType(func);
     const params = @typeInfo(Fn).@"fn".param_types;
     const dword_count = argDwords(Fn);
     return struct {
-        fn callAndConvert(args: *const [dword_count]u32, cpu: *Cpu) void {
+        /// `memory` is null on hosts where a guest address is a host address.
+        inline fn call(args: *const [dword_count]u32, memory: ?*GuestMemory) StubValue {
             var call_args: std.meta.ArgsTuple(Fn) = undefined;
             var pointer_slots: [params.len]usize = @splat(0);
             comptime var slot = 0;
@@ -168,9 +188,9 @@ fn GuestCall(comptime func: anytype, comptime conv: Convention) type {
                 }
                 if (comptime compat_abi.isPointerSlot(T)) {
                     // Pointer outputs need host-to-guest translation as well as four-byte slots.
-                    pointer_slots[i] = translateGuestAddr(cpu.memory.read32(args[slot]), cpu);
+                    pointer_slots[i] = translateGuestAddr(if (memory) |mem| mem.read32(args[slot]) else @as(*align(1) const u32, @ptrFromInt(args[slot])).*, memory);
                     call_args[i] = @ptrCast(&pointer_slots[i]);
-                } else call_args[i] = castArg(T, args[slot], cpu);
+                } else call_args[i] = castArg(T, args[slot], memory);
                 slot += 1;
             }
 
@@ -179,18 +199,23 @@ fn GuestCall(comptime func: anytype, comptime conv: Convention) type {
             inline for (params, 0..) |param, i| {
                 if (comptime compat_abi.isPointerSlot(param.?)) {
                     const value = pointer_slots[i];
-                    cpu.memory.write32(args[slot], if (value == 0) 0 else toU32(@as(*anyopaque, @ptrFromInt(value)), cpu));
+                    const guest_value = if (value == 0) 0 else toU32(@as(*anyopaque, @ptrFromInt(value)), memory);
+                    if (memory) |mem| mem.write32(args[slot], guest_value) else @as(*align(1) u32, @ptrFromInt(args[slot])).* = guest_value;
                 }
                 slot += comptime if (isTwoDwords(param.?)) 2 else 1;
             }
             const Result = @TypeOf(result);
-            if (comptime Result == f64 or Result == f32) {
-                cpu.fpu.push(result); // ST(0)
-            } else if (comptime isTwoDwords(Result)) {
+            if (comptime Result == f64 or Result == f32) return .{ .st0 = result };
+            if (comptime isTwoDwords(Result)) {
                 const bits: u64 = @bitCast(result);
-                cpu.eax = @truncate(bits);
-                cpu.edx = @truncate(bits >> 32);
-            } else cpu.eax = toU32(result, cpu);
+                return .{ .eax = @truncate(bits), .edx = @truncate(bits >> 32) };
+            }
+            return .{ .eax = toU32(result, memory) };
+        }
+
+        /// `call` for a dispatcher that has read the arguments already.
+        fn native(args: *const [16]u32) StubValue {
+            return call(args[0..dword_count], null);
         }
 
         fn thunkHandler(cpu: *Cpu) void {
@@ -206,7 +231,7 @@ fn GuestCall(comptime func: anytype, comptime conv: Convention) type {
                 args[i] = cpu.memory.read32(cpu.esp +% @as(u32, @intCast((i - first_stack_arg) * 4)));
             }
 
-            callAndConvert(&args, cpu);
+            call(&args, &cpu.memory).store(cpu);
 
             // stdcall and thiscall: the callee pops its stack
             // parameters. cdecl (MSVCRT): the caller pops them.
@@ -222,25 +247,26 @@ fn GuestCall(comptime func: anytype, comptime conv: Convention) type {
 }
 
 /// Guest addresses go through the GuestMemory mapping.
-fn translateGuestAddr(val: u32, cpu: *Cpu) usize {
+fn translateGuestAddr(val: u32, memory: ?*const GuestMemory) usize {
+    const mem = memory orelse return val;
     if (val == 0) return 0;
-    const offset = val -% cpu.memory.base_addr;
-    if (offset >= cpu.memory.base.len) {
+    const offset = val -% mem.base_addr;
+    if (offset >= mem.base.len) {
         // Address outside the combined buffer — might be a
         // host-returned pointer from a previous stub call
         // (e.g. malloc). Pass it through as-is.
         return val;
     }
-    return @intFromPtr(cpu.memory.base.ptr) + offset;
+    return @intFromPtr(mem.base.ptr) + offset;
 }
 
-fn castArg(comptime T: type, val: u32, cpu: *Cpu) T {
+fn castArg(comptime T: type, val: u32, memory: ?*const GuestMemory) T {
     const ti = @typeInfo(T);
     return switch (ti) {
-        .pointer => @ptrFromInt(translateGuestAddr(val, cpu)),
+        .pointer => @ptrFromInt(translateGuestAddr(val, memory)),
         .optional => |opt| blk: {
             if (@typeInfo(opt.child) == .pointer) {
-                break :blk if (val == 0) null else @as(T, @ptrFromInt(translateGuestAddr(val, cpu)));
+                break :blk if (val == 0) null else @as(T, @ptrFromInt(translateGuestAddr(val, memory)));
             }
             break :blk @bitCast(val);
         },
@@ -475,6 +501,7 @@ pub const Environment = struct {
             .addr = @import("../x86/compat_abi.zig").nativeAddress(func),
             .param_bytes = argDwords(FnType(func)) * 4,
             .thunk_handler = handler,
+            .typed_call = if (comptime !platform.uses_guest_memory and needsGuestCall(FnType(func))) &GuestCall(func, .cdecl).native else null,
             .conv = conv,
             .thiscall_entry = if (conv == .thiscall and comptime platform.is_x86) thiscallShim(func) else 0,
         });
@@ -555,15 +582,15 @@ pub const Environment = struct {
                     // Fill fixed params (all except the last, which is va_list)
                     inline for (0..fixed_params) |i| {
                         const ParamType = fn_info.param_types[i].?;
-                        call_args[i] = castArg(ParamType, args[i], cpu);
+                        call_args[i] = castArg(ParamType, args[i], &cpu.memory);
                     }
 
                     // Last param is the va_list: translated host pointer to
                     // the guest stack location of the first variadic argument
                     const va_guest_addr = cpu.esp +% @as(u32, fixed_params * 4);
-                    call_args[fixed_params] = translateGuestAddr(va_guest_addr, cpu);
+                    call_args[fixed_params] = translateGuestAddr(va_guest_addr, &cpu.memory);
 
-                    cpu.eax = toU32(@call(.auto, func, call_args), cpu);
+                    cpu.eax = toU32(@call(.auto, func, call_args), &cpu.memory);
 
                     // cdecl: caller pops, so we don't adjust ESP
                     cpu.eip = ret_addr;
@@ -814,9 +841,9 @@ test "64-bit guest arguments and results fill two dwords or ST(0)" {
     var cpu = Cpu{};
     const x: u64 = @bitCast(@as(f64, 2.5));
     const bias: u64 = @bitCast(@as(i64, -5_000_000_000));
-    GuestCall(Stubs.scale, .cdecl).callAndConvert(&.{ @truncate(x), @truncate(x >> 32), 4, @truncate(bias), @truncate(bias >> 32) }, &cpu);
+    GuestCall(Stubs.scale, .cdecl).call(&.{ @truncate(x), @truncate(x >> 32), 4, @truncate(bias), @truncate(bias >> 32) }, &cpu.memory).store(&cpu);
     try testing.expectEqual(@as(f64, -4_999_999_990), cpu.fpu.pop());
-    GuestCall(Stubs.negate, .cdecl).callAndConvert(&.{ @truncate(bias), @truncate(bias >> 32) }, &cpu);
+    GuestCall(Stubs.negate, .cdecl).call(&.{ @truncate(bias), @truncate(bias >> 32) }, &cpu.memory).store(&cpu);
     try testing.expectEqual(5_000_000_000, @as(u64, cpu.edx) << 32 | cpu.eax);
 }
 

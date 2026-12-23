@@ -283,13 +283,28 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
 
     // Call the 64-bit stub
     const guest_ecx: u32 = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RCX])));
-    const result = thunks.callStub(target_addr, entry.native_conv, entry.native_param_bytes, args, guest_ecx);
+    const result = thunks.callStub(target_addr, entry.typed_call, entry.native_conv, entry.native_param_bytes, args, guest_ecx);
     guest_esp += result.pop;
 
     // Set return value and resume guest at the return address
-    uctx.mcontext.gregs[REG.RAX] = @as(usize, result.eax);
+    uctx.mcontext.gregs[REG.RAX] = @as(usize, result.value.eax);
+    if (result.value.edx) |edx| uctx.mcontext.gregs[REG.RDX] = @as(usize, edx);
+    if (result.value.st0) |st0| pushSt0(uctx.mcontext.fpregs, st0);
     uctx.mcontext.gregs[REG.RSP] = @as(usize, guest_esp);
     uctx.mcontext.gregs[REG.RIP] = @as(usize, ret_addr);
+}
+
+const FpRegs = @typeInfo(@FieldType(@import("../platform/signal_context.zig").mcontext_t, "fpregs")).pointer.child;
+
+/// Pushes `value` on the x87 stack that sigreturn restores. FXSAVE keeps the
+/// registers in stack order, so the other seven move, and one tag bit per
+/// physical register, set when it is in use.
+fn pushSt0(fp: *FpRegs, value: f80) void {
+    const top = @as(u3, @truncate(fp.swd >> 11)) -% 1;
+    fp.swd = fp.swd & ~@as(u16, 7 << 11) | @as(u16, top) << 11;
+    fp.ftw |= @as(u16, 1) << top;
+    @memmove(fp.st[1..], fp.st[0..7]);
+    @as(*align(1) f80, @ptrCast(&fp.st[0])).* = value;
 }
 
 // callCompat32: call a 32-bit function from 64-bit mode and return
