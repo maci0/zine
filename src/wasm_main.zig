@@ -944,7 +944,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     stubs_msvcrt.global_argc = @intCast(arg_strings.items.len);
     stubs_msvcrt.global_argv = child_argv_ptrs.items.ptr;
     var child_cmdline: [4096]u8 = undefined;
-    _ = runner.writeCommandLine(&child_cmdline, child_argv_ptrs.items);
+    _ = kernel32_process.writeCommandLine(&child_cmdline, child_argv_ptrs.items);
     stubs_msvcrt.msvcrt_acmdln = @intFromPtr(&child_cmdline);
     kernel32_process.resetCommandLine();
     msvcrt_process.resetGuestArgs();

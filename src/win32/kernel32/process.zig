@@ -1172,10 +1172,11 @@ pub fn putChildDirectory(child_env: *std.process.Environ.Map, directory: ?[]cons
     var resolved_buf: [1024]u8 = undefined;
     if (directory != null) {
         const dir = std.Io.Dir.cwd();
-        if (dir.openDir(runtime.io(), host_dir, .{}) catch blk: {
+        const opened = dir.openDir(runtime.io(), host_dir, .{}) catch blk: {
             host_dir = path_utils.tryCaseInsensitiveResolve(host_dir, &resolved_buf) orelse return false;
             break :blk dir.openDir(runtime.io(), host_dir, .{}) catch return false;
-        }) |opened| opened.close(runtime.io());
+        };
+        opened.close(runtime.io());
     }
     var root_buf: [1024]u8 = undefined;
     const root = root_buf[0..host_io.getCwd(&root_buf)];
