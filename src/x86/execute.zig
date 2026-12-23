@@ -227,9 +227,6 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     // The return address was pushed by the CALL instruction
     const ret_addr = cpu.pop32();
 
-    // Stdcall/cdecl functions won't read more of these than they need.
-    var args: [16]u32 = undefined;
-    _ = cpu.memory.readDwords(cpu.esp, &args);
     // Check if this is a call to the not_implemented stub — decode the guest's
     // CALL instruction to identify which unresolved API is being called.
     // Must happen before the call because not_implemented exits the process.
@@ -258,6 +255,8 @@ fn dispatchNativeCall(cpu: *Cpu) void {
 
     const import_info = thunks.getImportInfo(target_addr);
     if (import_info.helper) |helper| return helper.run(cpu, ret_addr);
+    // A cdecl stub may be variadic, with more arguments than its fixed ones.
+    const args = thunks.readArguments(cpu, if (import_info.conv == .cdecl) 64 else import_info.param_bytes);
     const call = thunks.callStub(import_info.call_addr, import_info.typed_call, import_info.conv, import_info.param_bytes, args, cpu.ecx);
     call.value.store(cpu);
     cpu.eip = ret_addr;

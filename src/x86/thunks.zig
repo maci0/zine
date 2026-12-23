@@ -327,6 +327,14 @@ pub fn callStub(addr: usize, typed_call: ?TypedCall, conv: Convention, param_byt
     };
 }
 
+/// The stub's arguments, zeros above them. The guest's stack may end right
+/// after the last one.
+pub fn readArguments(cpu: *const Cpu, param_bytes: u32) [16]u32 {
+    var args: [16]u32 = @splat(0);
+    _ = cpu.memory.readDwords(cpu.esp, args[0..@min(param_bytes / 4, 16)]);
+    return args;
+}
+
 /// Exports that read or change registers a C call cannot, such as ESP. No host
 /// stub can serve them unless the guest runs natively, so the dispatchers do.
 pub const RegisterHelper = enum {
@@ -444,9 +452,7 @@ fn dispatchNativeThunk(cpu: *Cpu) void {
     if (entry.helper) |helper| return helper.run(cpu, ret_addr);
 
     if (comptime platform.is_native) {
-        // Read up to 16 dword arguments from guest stack, one bounded span
-        var args: [16]u32 = undefined;
-        _ = cpu.memory.readDwords(cpu.esp, &args);
+        var args = readArguments(cpu, entry.native_param_bytes);
 
         if (entry.native_va_fixed > 0) {
             const va_idx = entry.native_va_fixed;
@@ -963,4 +969,28 @@ test "thunks: writeThunkCode advances by THUNK_CODE_BYTES and round-trips" {
     try testing.expectEqual(@as(u8, 0xCD), buf[0]);
     try testing.expectEqual(@as(u8, 0xFE), buf[1]);
     try testing.expectEqual(@as(u32, 0x00AB_CDEF), std.mem.readInt(u32, buf[2..6], .little));
+}
+
+test "thunks: a stub takes its arguments from the very top of the stack" {
+    if (comptime !platform.is_x86_64 or platform.uses_guest_memory) return error.SkipZigTest;
+    reset();
+    defer reset();
+    const id = registerNativeThunk("one argument", @intFromPtr(&struct {
+        fn stub(value: usize) callconv(@import("../calling_convention.zig").WINAPI) usize {
+            return value + 1;
+        }
+    }.stub), 4, .stdcall);
+    const pages = try platform.mmap(null, 8192, false, -1, 0, false, false);
+    defer platform.munmap(pages);
+    const base: u32 = @intCast(@intFromPtr(pages.ptr));
+    try platform.mprotect(base + 4096, 4096, false, false, false);
+    var cpu = Cpu{ .memory = .{ .base = &.{}, .native_linear = true } };
+    _ = writeThunkCode(&cpu.memory, base, id);
+    cpu.eip = base + 2;
+    cpu.esp = base + 4096;
+    cpu.push32(41);
+    cpu.push32(0x401000);
+    dispatch(&cpu);
+    try testing.expectEqual(@as(u32, 42), cpu.eax);
+    try testing.expectEqual(base + 4096, cpu.esp);
 }

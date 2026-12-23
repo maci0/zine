@@ -173,13 +173,10 @@ pub fn dispatchFromSignal(uctx: *signal_context.ucontext_t, thunk_id: u32) void 
 
     if (entry.helper) |helper| return runHelper(uctx, helper, guest_esp, ret_addr);
 
-    // Read arguments from the guest stack. Only read as many as needed
-    // (param_bytes/4) plus a few extra for safety, to avoid reading past
-    // the end of a stack mapping.
-    var args: [16]u32 = @as([16]u32, @splat(0));
-    const n_args = @min(@as(usize, entry.native_param_bytes / 4) + 4, 16);
-    for (0..n_args) |i| {
-        args[i] = @as(*const u32, @ptrFromInt(@as(usize, guest_esp) + i * 4)).*;
+    // Only what the stub takes: the guest's stack may end right after it.
+    var args: [16]u32 = @splat(0);
+    for (args[0..@min(entry.native_param_bytes / 4, 16)], 0..) |*arg, i| {
+        arg.* = @as(*align(1) const u32, @ptrFromInt(@as(usize, guest_esp) + i * 4)).*;
     }
 
     // For variadic functions (printf, sprintf, etc.), the native stub expects
