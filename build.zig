@@ -330,27 +330,18 @@ fn queryForArch(arch: std.Target.Cpu.Arch, os_override: ?std.Target.Os.Tag) std.
         }
     }
     return switch (arch) {
-        .x86 => blk: {
+        .x86 => .{
+            .cpu_arch = .x86,
+            .os_tag = .linux,
+            // glibc, matching the x86_64 query below: Zig's default
+            // musl ABI gives a dynamic binary needing
+            // /lib/ld-linux.so.2's musl twin, absent on glibc hosts.
+            // The static link still serves musl hosts.
+            .abi = .gnu,
+            .cpu_model = .{ .explicit = &std.Target.x86.cpu.pentium },
             // Disable SIMD to match legacy 32-bit x86 target and avoid stack alignment
             // issues with Win32 binaries expecting 4-byte aligned stacks.
-            const features = std.Target.x86.Feature;
-            var disabled_features = std.Target.Cpu.Feature.Set.empty;
-            disabled_features.addFeature(@backingInt(features.sse));
-            disabled_features.addFeature(@backingInt(features.sse2));
-            disabled_features.addFeature(@backingInt(features.avx));
-            disabled_features.addFeature(@backingInt(features.avx2));
-
-            break :blk std.Target.Query{
-                .cpu_arch = .x86,
-                .os_tag = .linux,
-                // glibc, matching the x86_64 query below: Zig's default
-                // musl ABI gives a dynamic binary needing
-                // /lib/ld-linux.so.2's musl twin, absent on glibc hosts.
-                // The static link still serves musl hosts.
-                .abi = .gnu,
-                .cpu_model = .{ .explicit = &std.Target.x86.cpu.pentium },
-                .cpu_features_sub = disabled_features,
-            };
+            .cpu_features_sub = std.Target.x86.featureSet(&.{ .sse, .sse2, .avx, .avx2 }),
         },
         .x86_64 => .{
             .cpu_arch = .x86_64,
@@ -1302,43 +1293,13 @@ pub fn build(b: *std.Build) void {
         dll_options.addOption(bool, "enable_browser_ui", false);
         win32_mod.addOptions("build_options", dll_options);
 
-        const dll_names = [_]struct { name: []const u8, src: []const u8 }{
-            .{ .name = "msvcrt", .src = "src/dll/msvcrt_dll.zig" },
-            .{ .name = "kernel32", .src = "src/dll/kernel32_dll.zig" },
-            .{ .name = "advapi32", .src = "src/dll/advapi32_dll.zig" },
-            .{ .name = "user32", .src = "src/dll/user32_dll.zig" },
-            .{ .name = "gdi32", .src = "src/dll/gdi32_dll.zig" },
-            .{ .name = "shell32", .src = "src/dll/shell32_dll.zig" },
-            .{ .name = "ole32", .src = "src/dll/ole32_dll.zig" },
-            .{ .name = "oleaut32", .src = "src/dll/oleaut32_dll.zig" },
-            .{ .name = "comctl32", .src = "src/dll/comctl32_dll.zig" },
-            .{ .name = "comdlg32", .src = "src/dll/comdlg32_dll.zig" },
-            .{ .name = "winmm", .src = "src/dll/winmm_dll.zig" },
-            .{ .name = "version", .src = "src/dll/version_dll.zig" },
-            .{ .name = "shlwapi", .src = "src/dll/shlwapi_dll.zig" },
-            .{ .name = "ntdll", .src = "src/dll/ntdll_dll.zig" },
-            .{ .name = "imagehlp", .src = "src/dll/imagehlp_dll.zig" },
-            .{ .name = "imm32", .src = "src/dll/imm32_dll.zig" },
-            .{ .name = "setupapi", .src = "src/dll/setupapi_dll.zig" },
-            .{ .name = "winspool", .src = "src/dll/winspool_dll.zig" },
-            .{ .name = "mss32", .src = "src/dll/mss32_dll.zig" },
-            .{ .name = "rpcrt4", .src = "src/dll/rpcrt4_dll.zig" },
-            .{ .name = "ws2_32", .src = "src/dll/ws2_32_dll.zig" },
-            .{ .name = "wsock32", .src = "src/dll/wsock32_dll.zig" },
-            .{ .name = "d3d8", .src = "src/dll/d3d8_dll.zig" },
-            .{ .name = "ddraw", .src = "src/dll/ddraw_dll.zig" },
-            .{ .name = "dinput", .src = "src/dll/dinput_dll.zig" },
-            .{ .name = "dinput8", .src = "src/dll/dinput8_dll.zig" },
-            .{ .name = "dsound", .src = "src/dll/dsound_dll.zig" },
-            .{ .name = "mspdb60", .src = "src/dll/mspdb60_dll.zig" },
-            .{ .name = "msvcp60", .src = "src/dll/msvcp60_dll.zig" },
-            .{ .name = "rcdll", .src = "src/dll/rcdll_dll.zig" },
-            .{ .name = "mfc42", .src = "src/dll/mfc42_dll.zig" },
-            .{ .name = "cards", .src = "src/dll/cards_dll.zig" },
-            .{ .name = "icmp", .src = "src/dll/icmp_dll.zig" },
-            .{ .name = "nddeapi", .src = "src/dll/nddeapi_dll.zig" },
-            .{ .name = "vdmdbg", .src = "src/dll/vdmdbg_dll.zig" },
-            .{ .name = "mag_hook", .src = "src/dll/mag_hook_dll.zig" },
+        // Each is built from src/dll/<name>_dll.zig.
+        const dll_names = [_][]const u8{
+            "msvcrt",   "kernel32", "advapi32", "user32",   "gdi32",   "shell32", "ole32",    "oleaut32",
+            "comctl32", "comdlg32", "winmm",    "version",  "shlwapi", "ntdll",   "imagehlp", "imm32",
+            "setupapi", "winspool", "mss32",    "rpcrt4",   "ws2_32",  "wsock32", "d3d8",     "ddraw",
+            "dinput",   "dinput8",  "dsound",   "mspdb60",  "msvcp60", "rcdll",   "mfc42",    "cards",
+            "icmp",     "nddeapi",  "vdmdbg",   "mag_hook",
         };
 
         const build_all_dlls = std.mem.eql(u8, arg, "true") or std.mem.eql(u8, arg, "all");
@@ -1347,26 +1308,26 @@ pub fn build(b: *std.Build) void {
         // executable and report success, hiding a typo in a DLL name from a
         // release cut. Reject it and list the real names.
         if (!build_all_dlls) {
-            for (dll_names) |entry| {
-                if (std.mem.eql(u8, arg, entry.name)) break;
+            for (dll_names) |name| {
+                if (std.mem.eql(u8, arg, name)) break;
             } else {
                 var names: [2048]u8 = undefined;
                 var stream = std.Io.Writer.fixed(&names);
-                for (dll_names, 0..) |entry, i| {
-                    stream.print("{s}'{s}'", .{ if (i == 0) "" else ", ", entry.name }) catch break;
+                for (dll_names, 0..) |name, i| {
+                    stream.print("{s}'{s}'", .{ if (i == 0) "" else ", ", name }) catch break;
                 }
                 std.log.err("no DLL is named '{s}'. Names: all, {s}", .{ arg, stream.buffered() });
                 @panic("unknown -Ddll name");
             }
         }
 
-        for (dll_names) |entry| {
-            if (build_all_dlls or std.mem.eql(u8, arg, entry.name)) {
+        for (dll_names) |name| {
+            if (build_all_dlls or std.mem.eql(u8, arg, name)) {
                 const dll = b.addLibrary(.{
-                    .name = entry.name,
+                    .name = name,
                     .linkage = .dynamic,
                     .root_module = b.createModule(.{
-                        .root_source_file = b.path(entry.src),
+                        .root_source_file = b.path(b.fmt("src/dll/{s}_dll.zig", .{name})),
                         .target = dll_target,
                         .optimize = optimize,
                         .imports = &.{
