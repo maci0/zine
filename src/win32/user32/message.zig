@@ -1103,7 +1103,9 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
             else => return null,
         };
     }
-    const failed: isize = st.count -| 1;
+    // What a failed request returns: FALSE from the common controls, LB_ERR or
+    // CB_ERR (-1) from a list or combo box.
+    const failed: isize = if (is_common) 0 else -1;
     var text_buf: LbText = undefined;
     switch (op) {
         0x0180 => return listBoxAddString(st, -1, user32.guestText(@bitCast(lParam), wide, &text_buf)), // LB_ADDSTRING
@@ -1150,7 +1152,10 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
                 st.item_lens[i] = st.item_lens[i + 1];
             }
             st.count -= 1;
-            if (st.cursor >= @as(i32, @intCast(st.count))) st.cursor = @intCast(st.count -| 1);
+            // The selection follows its item, and goes with it in a list box.
+            if (!is_common and st.cursor == @as(i32, @intCast(idx))) {
+                st.cursor = -1;
+            } else if (st.cursor > @as(i32, @intCast(idx)) or st.cursor >= @as(i32, @intCast(st.count))) st.cursor -= 1;
             notifyListboxItems(st);
             // TCM_DELETEITEM / LVM_DELETEITEM return TRUE (LB_DELETESTRING
             // returns the count).
@@ -1164,8 +1169,14 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
         },
         0x0186 => { // LB_SETCURSEL
             const prev = st.cursor;
-            st.cursor = if (wParam == 0xFFFFFFFF) -1 else w32val(wParam);
-            return prev;
+            const index = w32val(wParam);
+            if (index < -1 or index >= @as(i32, @intCast(st.count))) {
+                if (is_cb) st.cursor = -1; // Only a combo box drops its selection.
+                return -1;
+            }
+            st.cursor = index;
+            // TCM_SETCURSEL returns the previous tab, the others the new one.
+            return if (is_tab) prev else index;
         },
         0x0188 => return st.cursor, // LB_GETCURSEL
         0x0189 => { // LB_GETTEXT / TCM_GETITEM / LVM_GETITEMTEXTA / TVM_GETITEMA
@@ -1206,7 +1217,11 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
         0x018B => return @intCast(st.count), // LB_GETCOUNT
         0x018C, 0x018F => { // LB_SELECTSTRING / LB_FINDSTRING: item starting with lParam; only the first selects it
             const prefix = user32.guestText(@bitCast(lParam), wide, &text_buf);
-            for (0..st.count) |at| {
+            // wParam is the item before the first one searched, -1 for the
+            // whole list; the search wraps around to it.
+            const first: usize = if (wParam < st.count) wParam + 1 else 0;
+            for (0..st.count) |n| {
+                const at = (first + n) % st.count;
                 if (!listBoxStartsWith(st.items[at][0..st.item_lens[at]], prefix)) continue;
                 if (op == 0x018C) st.cursor = @intCast(at);
                 return @intCast(at);
@@ -2120,12 +2135,11 @@ test "LB_FINDSTRING and LB_SELECTSTRING match case- and form-insensitively" {
     try testing.expectEqual(@as(isize, 8), n);
     try testing.expectEqualStrings("caf\xE9.txt", out_buf[0..8]);
     try testing.expectEqual(@as(u8, 0), out_buf[8]);
-    // A prefix that is not a prefix still misses (LB returns LB_ERR = -1-ish
-    // count-1 here, never the found index).
+    // A prefix that is not a prefix still misses: LB_ERR.
     const miss = "caf\xE9z\x00";
     const lp_miss = @as(isize, @bitCast(@intFromPtr(miss.ptr)));
     const found = SendMessageA(hwnd, 0x018F, 0xFFFFFFFF, lp_miss);
-    try testing.expectEqual(@as(isize, 2), found);
+    try testing.expectEqual(@as(isize, -1), found);
 }
 
 test "retry: HDM_INSERTITEMA at same index twice keeps one column" {
@@ -2603,4 +2617,28 @@ test "SendMessageW list box strings are UTF-16" {
     var narrow: [8]u8 = @splat(0xFF);
     try testing.expectEqual(@as(isize, 4), sendText(SendMessageA, hwnd, 0x0189, 0, &narrow));
     try testing.expectEqualStrings("caf\xE9\x00\xFF", narrow[0..6]);
+}
+
+test "list box requests report LB_ERR and searches start after wParam" {
+    const hwnd: usize = 0x10017;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "ListBox");
+    for ([_][*:0]const u8{ "ab", "xy", "ac" }) |item| _ = sendText(SendMessageA, hwnd, 0x0180, 0, item);
+    var out: [8]u8 = @splat(0xFF);
+    try testing.expectEqual(@as(isize, -1), sendText(SendMessageA, hwnd, 0x0189, 3, &out)); // LB_GETTEXT
+    try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x018A, 3, 0)); // LB_GETTEXTLEN
+    try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x0182, 3, 0)); // LB_DELETESTRING
+    // LB_FINDSTRING: the item after wParam first, then around to the top.
+    try testing.expectEqual(@as(isize, 2), sendText(SendMessageA, hwnd, 0x018F, 0, "a"));
+    try testing.expectEqual(@as(isize, 0), sendText(SendMessageA, hwnd, 0x018F, 2, "a"));
+    try testing.expectEqual(@as(isize, 0), sendText(SendMessageA, hwnd, 0x018F, 0x7FFFFFFF, "a"));
+    // LB_SETCURSEL
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x0186, 2, 0));
+    try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x0186, 3, 0));
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x0188, 0, 0));
+    // The selection follows its item when one above it goes away.
+    try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x0182, 0, 0));
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0188, 0, 0));
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0182, 1, 0));
+    try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x0188, 0, 0));
 }
