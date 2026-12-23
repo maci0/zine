@@ -3,6 +3,7 @@ const trace = @import("../../trace.zig");
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const dialog = @import("dialog.zig");
+const hook = @import("hook.zig");
 const user32 = @import("state.zig");
 const kernel32 = @import("../kernel32.zig");
 const state = @import("../kernel32/state.zig");
@@ -327,6 +328,26 @@ fn ansiClassEql(class_ptr: usize, target: []const u8) bool {
 /// CreateWindowEx arguments that reach the WndProc as the guest passed them.
 const GuestCreateArgs = struct { class: usize, name: usize, instance: usize, param: usize };
 
+/// CREATESTRUCT, in memory the guest can address. Freed with `raw_free`.
+fn newCreateStruct(dwExStyle: u32, dwStyle: u32, x: i32, y: i32, nWidth: i32, nHeight: i32, hWndParent: usize, hMenu: usize, guest: GuestCreateArgs) ?*align(1) [12]u32 {
+    const cs: *align(1) [12]u32 = @ptrCast(shared.raw_alloc(48) orelse return null);
+    cs.* = .{
+        @truncate(guest.param), // lpCreateParams
+        @truncate(if (guest.instance != 0) guest.instance else state.main_module_handle),
+        @truncate(hMenu),
+        @truncate(hWndParent),
+        @bitCast(nHeight),
+        @bitCast(nWidth),
+        @bitCast(y),
+        @bitCast(x),
+        dwStyle,
+        @truncate(guest.name), // lpszName
+        @truncate(guest.class), // lpszClass
+        dwExStyle,
+    };
+    return cs;
+}
+
 fn createWindowExInternal(
     dwExStyle: u32,
     class_name: []const u8,
@@ -384,27 +405,16 @@ fn createWindowExInternal(
         }
         user32.setGlobalHwnd(0x00000123);
 
+        const cs = newCreateStruct(dwExStyle, dwStyle, x, y, nWidth, nHeight, hWndParent, hMenu, guest) orelse return 0;
+        defer shared.raw_free(@ptrCast(cs));
+        const cs_address = x86_memory.hostToGuest(@intFromPtr(cs));
+        // The hook may subclass the window: it runs before the WndProc is read.
+        if (!hook.allowsCreate(user32.getGlobalHwnd(), cs_address)) return 0;
+
         // Dispatch WM_NCCREATE (0x0081) and WM_CREATE (0x0001) to WndProc
         const wndproc = user32.getGlobalWndproc();
         if (wndproc != 0) {
-            // CREATESTRUCT, in memory the guest can address.
-            const cs: *align(1) [12]u32 = @ptrCast(shared.raw_alloc(48) orelse return 0);
-            defer shared.raw_free(@ptrCast(cs));
-            cs.* = .{
-                @truncate(guest.param), // lpCreateParams
-                @truncate(if (guest.instance != 0) guest.instance else state.main_module_handle),
-                @truncate(hMenu),
-                @truncate(hWndParent),
-                @bitCast(nHeight),
-                @bitCast(nWidth),
-                @bitCast(y),
-                @bitCast(x),
-                dwStyle,
-                @truncate(guest.name), // lpszName
-                @truncate(guest.class), // lpszClass
-                dwExStyle,
-            };
-            const lp: isize = @bitCast(x86_memory.hostToGuest(@intFromPtr(cs)));
+            const lp: isize = @bitCast(cs_address);
             var err_flag: u32 = 0;
             _ = user32.callWndProcSafe(wndproc, user32.getGlobalHwnd(), 0x0081, 0, lp, &err_flag); // WM_NCCREATE
             if (err_flag == 0) {
@@ -458,6 +468,16 @@ fn createWindowExInternal(
     // it back (the edit/rich-edit controls use their own buffer instead).
     if (window_name.len > 0) {
         user32.hwnd_texts.set(child_hwnd, window_name);
+    }
+
+    {
+        const cs = newCreateStruct(dwExStyle, dwStyle, x, y, nWidth, nHeight, hWndParent, hMenu, guest) orelse return 0;
+        defer shared.raw_free(@ptrCast(cs));
+        if (!hook.allowsCreate(child_hwnd, x86_memory.hostToGuest(@intFromPtr(cs)))) {
+            user32.removeWindowInfo(child_hwnd);
+            user32.hwnd_texts.remove(child_hwnd);
+            return 0;
+        }
     }
 
     if (is_edit or is_rich_edit) {
@@ -843,10 +863,19 @@ pub fn stub_ShowWindow(hWnd: usize, nCmdShow: i32) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
+/// Where WM_DESTROY goes: the window's own procedure, else the class-wide one. A
+/// system control that is not subclassed handles it itself: the main window's
+/// procedure would take it for its own end and post WM_QUIT.
+fn destroyProcOf(hwnd: usize) usize {
+    if (user32.getWndProc(hwnd)) |proc| return proc;
+    return if (isEditHwnd(hwnd) or @import("message.zig").hasControlClass(hwnd)) 0 else user32.getGlobalWndproc();
+}
+
 pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: DestroyWindow(0x{X})\n", .{hWnd});
+    if (!hook.allows(hook.HCBT_DESTROYWND, hWnd, 0)) return 0;
     // Send WM_DESTROY to WndProc so the app calls PostQuitMessage
-    const wndproc = user32.getGlobalWndproc();
+    const wndproc = destroyProcOf(hWnd);
     if (wndproc != 0) {
         var err: u32 = 0;
         _ = user32.callWndProcSafe(wndproc, hWnd, w32.WM_DESTROY, 0, 0, &err);
@@ -922,6 +951,7 @@ pub fn stub_GetDesktopWindow() callconv(w32cc.WINAPI) usize {
 
 pub fn stub_SetFocus(hWnd: usize) callconv(w32cc.WINAPI) usize {
     const prev = user32.getFocusedHwnd();
+    if (!hook.allows(hook.HCBT_SETFOCUS, hWnd, prev)) return 0;
     user32.setFocusedHwnd(hWnd);
     if (trace.enable_tracing) trace.print("USER32: SetFocus({x}) prev={x}\n", .{ hWnd, prev });
     return prev;
@@ -1290,10 +1320,86 @@ pub fn stub_FrameRect(hDC: usize, lprc: usize, hbr: usize) callconv(w32cc.WINAPI
 
 // --- Window Enumeration & State ---
 
-pub fn stub_EnumWindows(lpEnumFunc: usize, lParam: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpEnumFunc;
-    _ = lParam;
-    return 1;
+/// Handles collected before a guest callback runs: it may create or destroy
+/// windows, and no lock may be held while it does.
+const WindowList = struct {
+    items: [user32.MAX_WINDOWS + 1]usize = undefined,
+    len: usize = 0,
+
+    fn append(self: *WindowList, hwnd: usize) void {
+        if (self.len == self.items.len or std.mem.findScalar(usize, self.items[0..self.len], hwnd) != null) return;
+        self.items[self.len] = hwnd;
+        self.len += 1;
+    }
+
+    /// The main window, then every other window that is not a child.
+    fn topLevel() WindowList {
+        var list: WindowList = .{};
+        const main_hwnd = user32.getGlobalHwnd();
+        if (main_hwnd != 0) list.append(main_hwnd);
+        user32.window_info_mutex.lock();
+        defer user32.window_info_mutex.unlock();
+        for (user32.window_info_table[0..user32.window_info_count]) |*info| {
+            if (info.parent == 0 or (@as(u32, @bitCast(info.style)) & w32.WS_CHILD) == 0) list.append(info.hwnd);
+        }
+        return list;
+    }
+
+    /// Every descendant of `parent`, each level after the one above it.
+    fn descendants(parent: usize) WindowList {
+        var list: WindowList = .{};
+        user32.window_info_mutex.lock();
+        defer user32.window_info_mutex.unlock();
+        var above = parent;
+        var next: usize = 0;
+        while (true) : (next += 1) {
+            for (user32.window_info_table[0..user32.window_info_count]) |*info| {
+                const child = (@as(u32, @bitCast(info.style)) & w32.WS_CHILD) != 0; // else `parent` owns it
+                if (child and info.parent == above and info.hwnd != parent) list.append(info.hwnd);
+            }
+            if (next == list.len) return list;
+            above = list.items[next];
+        }
+    }
+
+    /// Calls `callback(hwnd, lParam)` per window until it returns FALSE, which
+    /// is then the result too. A window an earlier call destroyed is skipped.
+    fn enumerate(self: *const WindowList, callback: usize, lParam: usize) i32 {
+        if (callback == 0) {
+            @import("../kernel32/error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
+            return 0;
+        }
+        const main_hwnd = user32.getGlobalHwnd();
+        for (self.items[0..self.len]) |hwnd| {
+            if (hwnd != main_hwnd and user32.findWindowInfo(hwnd) == null) continue;
+            if (@import("../com.zig").callGuest(callback, .{ hwnd, lParam }) == 0) return 0;
+        }
+        return 1;
+    }
+};
+
+/// Fully implemented for the guest's own windows; there are no others.
+pub fn EnumWindows(lpEnumFunc: usize, lParam: usize) callconv(w32cc.WINAPI) i32 {
+    return WindowList.topLevel().enumerate(lpEnumFunc, lParam);
+}
+
+pub fn EnumDesktopWindows(hDesktop: usize, lpfn: usize, lParam: usize) callconv(w32cc.WINAPI) i32 {
+    _ = hDesktop;
+    return EnumWindows(lpfn, lParam);
+}
+
+/// Every window belongs to the main thread, as GetWindowThreadProcessId says.
+pub fn EnumThreadWindows(dwThreadId: u32, lpfn: usize, lParam: usize) callconv(w32cc.WINAPI) i32 {
+    if (dwThreadId != @import("../kernel32/process.zig").main_thread_id) return 0;
+    const list = WindowList.topLevel();
+    return if (list.len == 0) 0 else list.enumerate(lpfn, lParam);
+}
+
+/// Partially implemented: the controls of a dialog template have no window
+/// entry, so only windows made by CreateWindowEx are found.
+pub fn EnumChildWindows(hWndParent: usize, lpEnumFunc: usize, lParam: usize) callconv(w32cc.WINAPI) i32 {
+    if (hWndParent == 0) return EnumWindows(lpEnumFunc, lParam);
+    return WindowList.descendants(hWndParent).enumerate(lpEnumFunc, lParam);
 }
 
 pub fn stub_IsChild(hWndParent: usize, hWnd: usize) callconv(w32cc.WINAPI) i32 {
@@ -1646,6 +1752,53 @@ pub fn GetWindowTextLengthW(hWnd: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 const testing = std.testing;
+
+test "destroying a system control does not reach the main window's procedure" {
+    const message = @import("message.zig");
+    const hwnd: usize = 0x1001D;
+    const saved_proc = user32.getGlobalWndproc();
+    defer user32.setGlobalWndproc(saved_proc);
+    user32.setGlobalWndproc(0x401000);
+    try std.testing.expectEqual(@as(usize, 0x401000), destroyProcOf(hwnd));
+    message.setControlClass(hwnd, "Button");
+    defer message.releaseControlState(hwnd);
+    try std.testing.expectEqual(@as(usize, 0), destroyProcOf(hwnd));
+    user32.setWndProc(hwnd, 0x402000);
+    defer user32.removeWindowInfo(hwnd);
+    try std.testing.expectEqual(@as(usize, 0x402000), destroyProcOf(hwnd));
+}
+
+test "window lists hold each window once, children below their parent" {
+    const saved_table = user32.window_info_table;
+    const saved_count = user32.window_info_count;
+    const saved_hwnd = user32.getGlobalHwnd();
+    defer {
+        user32.window_info_table = saved_table;
+        user32.window_info_count = saved_count;
+        user32.setGlobalHwnd(saved_hwnd);
+    }
+    user32.window_info_count = 0;
+    user32.setGlobalHwnd(0x123);
+    for ([_][3]usize{
+        .{ 0x123, 0, 0 },
+        .{ 0x2001, 0x2000, w32.WS_CHILD }, // a grandchild listed before its parent
+        .{ 0x2000, 0x123, w32.WS_CHILD },
+        .{ 0x2002, 0x123, w32.WS_CHILD },
+        .{ 0x457, 0, 0 },
+        .{ 0x458, 0x123, 0 }, // owned, not a child
+        .{ 0x2003, 0x2003, w32.WS_CHILD }, // its own parent
+    }) |row| {
+        user32.updateWindowInfo(row[0], .parent, row[1]);
+        user32.updateWindowInfo(row[0], .style, @intCast(row[2]));
+    }
+    const top = WindowList.topLevel();
+    try std.testing.expectEqualSlices(usize, &.{ 0x123, 0x457, 0x458 }, top.items[0..top.len]);
+    const below = WindowList.descendants(0x123);
+    try std.testing.expectEqualSlices(usize, &.{ 0x2000, 0x2002, 0x2001 }, below.items[0..below.len]);
+    try std.testing.expectEqual(@as(usize, 0), WindowList.descendants(0x2003).len);
+    try std.testing.expectEqual(@as(i32, 0), EnumThreadWindows(0xDEAD, 1, 0));
+    try std.testing.expectEqual(@as(i32, 0), EnumWindows(0, 0));
+}
 
 test "window text: length and text APIs agree for a control with text" {
     const hWnd: usize = 0x7788;

@@ -185,9 +185,6 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
     var items_len: usize = 0;
     items_len = 1;
     items_buf[0] = '[';
-    const MF_CHECKED: u32 = 0x0008;
-    const MF_GRAYED: u32 = 0x0001;
-    const MF_DISABLED: u32 = 0x0002;
     for (pm.items[0..pm.count], 0..) |it, idx| {
         var item_json: [512]u8 = undefined;
         var item_len: usize = 0;
@@ -297,20 +294,56 @@ fn mirrorMenuSlotFlags(key: MenuItemKey, flags: u32) void {
     slot.flags = (slot.flags & ~mask) | (flags & mask);
 }
 
+const MF_BYPOSITION: u32 = 0x0400;
+const MF_CHECKED: u32 = 0x0008;
+const MF_GRAYED: u32 = 0x0001;
+const MF_DISABLED: u32 = 0x0002;
+
+/// The tracked item `item` names: an index with MF_BYPOSITION, else a command
+/// id. Caller holds `menu_mutex`.
+fn findPopupItemLocked(hMenu: usize, item: u32, flags: u32) ?*PopupItem {
+    const pm = findPopupMenuLocked(hMenu) orelse return null;
+    if ((flags & MF_BYPOSITION) != 0) return if (item < pm.count) &pm.items[item] else null;
+    for (pm.items[0..pm.count]) |*it| {
+        if (it.id == item) return it;
+    }
+    return null;
+}
+
+/// State key of the item `item` names. A position with no known command id gets
+/// a key of its own: command ids have 16 bits, so bit 31 keeps the two apart.
+/// Caller holds `menu_mutex`.
+fn itemKeyLocked(hMenu: usize, item: u32, flags: u32) MenuItemKey {
+    if ((flags & MF_BYPOSITION) == 0) return menuItemKey(hMenu, item);
+    if (findPopupItemLocked(hMenu, item, flags)) |it| if (it.id >= 0) return menuItemKey(hMenu, @intCast(it.id));
+    return menuItemKey(hMenu, item | 0x8000_0000);
+}
+
+/// Sets an item's `mask` bits to those in `flags` and returns the ones it had:
+/// CheckMenuItem, EnableMenuItem. The popup menu shows its tracked items; an item
+/// of the menu bar is known to the frontend by command id only, so one named by
+/// position stays as it was drawn.
+fn setMenuItemState(hMenu: usize, item: u32, flags: u32, mask: u32) u32 {
+    const previous, const in_menu_bar = blk: {
+        menu_mutex.lock();
+        defer menu_mutex.unlock();
+        if (findPopupItemLocked(hMenu, item, flags)) |it| it.flags = (it.flags & ~mask) | (flags & mask);
+        const in_menu_bar = findPopupMenuLocked(hMenu) == null and (flags & MF_BYPOSITION) == 0;
+        const slot = findOrAllocMenuSlotLocked(itemKeyLocked(hMenu, item, flags)) orelse break :blk .{ 0, in_menu_bar };
+        const previous = slot.flags & mask;
+        slot.flags = (slot.flags & ~mask) | (flags & mask);
+        break :blk .{ previous, in_menu_bar };
+    };
+    if (in_menu_bar) {
+        const renderer = @import("../../gui/renderer.zig");
+        if (mask == MF_CHECKED) renderer.checkMenuItem(item, (flags & MF_CHECKED) != 0) else renderer.enableMenuItem(item, (flags & mask) == 0);
+    }
+    return previous;
+}
+
 pub fn CheckMenuItem(hMenu: usize, uIDCheckItem: u32, uCheck: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("USER32: CheckMenuItem(menu={X}, item={d}, check={x})\n", .{ hMenu, uIDCheckItem, uCheck });
-    const MF_CHECKED: u32 = 0x0008;
-    const key = menuItemKey(hMenu, uIDCheckItem);
-    menu_mutex.lock();
-    defer menu_mutex.unlock();
-    const slot = findOrAllocMenuSlotLocked(key) orelse return 0;
-    const prev = slot.flags & MF_CHECKED;
-    if ((uCheck & MF_CHECKED) != 0) {
-        slot.flags |= MF_CHECKED;
-    } else {
-        slot.flags &= ~MF_CHECKED;
-    }
-    return prev;
+    return setMenuItemState(hMenu, uIDCheckItem, uCheck, MF_CHECKED);
 }
 
 var next_menu_handle: usize = 0x00001000;
@@ -373,17 +406,7 @@ pub fn CreatePopupMenu() callconv(w32cc.WINAPI) usize {
 }
 
 pub fn EnableMenuItem(hMenu: usize, uIDEnableItem: u32, uEnable: u32) callconv(w32cc.WINAPI) i32 {
-    const MF_GRAYED: u32 = 0x0001;
-    const MF_DISABLED: u32 = 0x0002;
-    const key = menuItemKey(hMenu, uIDEnableItem);
-    menu_mutex.lock();
-    defer menu_mutex.unlock();
-    const slot = findOrAllocMenuSlotLocked(key) orelse return 0;
-    const prev: i32 = @bitCast(slot.flags & (MF_GRAYED | MF_DISABLED));
-    // Clear old enable state, set new
-    slot.flags &= ~(MF_GRAYED | MF_DISABLED);
-    slot.flags |= uEnable & (MF_GRAYED | MF_DISABLED);
-    return prev;
+    return @bitCast(setMenuItemState(hMenu, uIDEnableItem, uEnable, MF_GRAYED | MF_DISABLED));
 }
 
 /// InsertMenuA. Implementation status: Partially implemented (tracked
@@ -399,7 +422,6 @@ pub fn stub_InsertMenuW(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: u
 }
 
 fn insertMenuCommon(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: usize, lpNewItem: usize, wide: bool) i32 {
-    const MF_BYPOSITION: u32 = 0x0400;
     if (trace.enable_tracing) trace.print("USER32: InsertMenu{s} (menu={X}, pos={d}, id={d}, flags={x})\n", .{ if (wide) "W" else "A", hMenu, uPosition, uIDNewItem, uFlags });
     if ((uFlags & MF_SEPARATOR) != 0) {
         if (!insertPopupItem(hMenu, uPosition, (uFlags & MF_BYPOSITION) != 0, -1, "", uFlags)) return 0;
@@ -483,7 +505,6 @@ fn insertMenuItem(comptime api: []const u8, hMenu: usize, item: u32, fByPosition
 /// the tracked popup list and the 64-entry item-state table until both
 /// were full for the process lifetime.
 pub fn stub_DeleteMenu(hMenu: usize, uPosition: u32, uFlags: u32) callconv(w32cc.WINAPI) i32 {
-    const MF_BYPOSITION: u32 = 0x0400;
     if (trace.enable_tracing) trace.print("USER32: DeleteMenu(menu={X}, pos={d}, flags={x})\n", .{ hMenu, uPosition, uFlags });
     menu_mutex.lock();
     defer menu_mutex.unlock();
@@ -530,20 +551,23 @@ pub fn stub_GetMenuItemCount(hMenu: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 pub fn GetMenuState(hMenu: usize, uId: u32, uFlags: u32) callconv(w32cc.WINAPI) u32 {
-    _ = uFlags;
-    const key = menuItemKey(hMenu, uId);
     if (trace.enable_tracing) trace.print("USER32: GetMenuState(menu={X}, id={d})\n", .{ hMenu, uId });
     menu_mutex.lock();
     defer menu_mutex.unlock();
-    return if (findMenuSlotLocked(key)) |s| s.flags else 0;
+    return if (findMenuSlotLocked(itemKeyLocked(hMenu, uId, uFlags))) |s| s.flags else 0;
 }
 
-pub fn stub_CheckMenuRadioItem(hMenu: usize, first: u32, last: u32, check: u32, flags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = hMenu;
-    _ = first;
-    _ = last;
-    _ = check;
-    _ = flags;
+/// Checks one item of a group and clears the others. Implementation status:
+/// Partially implemented (the mark is a check, not a bullet).
+pub fn CheckMenuRadioItem(hMenu: usize, first: u32, last: u32, check: u32, flags: u32) callconv(w32cc.WINAPI) i32 {
+    const by = flags & MF_BYPOSITION;
+    var item = first;
+    while (item <= @min(last, 0xFFFF)) : (item += 1) {
+        // The state table has a slot per item it was told about, so a wide
+        // group must not fill it with items that were never checked.
+        if (item != check and (GetMenuState(hMenu, item, by) & MF_CHECKED) == 0) continue;
+        _ = setMenuItemState(hMenu, item, by | if (item == check) MF_CHECKED else 0, MF_CHECKED);
+    }
     return 1;
 }
 
@@ -878,6 +902,24 @@ test "menu item info uses the documented 48-byte layout" {
     try std.testing.expectEqual(@as(u32, 0xCCCCCCCC), raw[8]);
     try std.testing.expectEqual(@as(u32, 0), raw[10]);
     try std.testing.expectEqual(@as(u8, 0), guest.text[0]);
+}
+
+test "EnableMenuItem and CheckMenuItem change the shown popup item" {
+    defer releasePopupMenu(0x7777);
+    for ([_]usize{ 951, 952, 953 }) |id| _ = stub_AppendMenuA(0x7777, 0, id, @intFromPtr("Item"));
+    try std.testing.expectEqual(@as(i32, 0), EnableMenuItem(0x7777, 951, MF_GRAYED));
+    try std.testing.expectEqual(@as(i32, 1), EnableMenuItem(0x7777, 0, MF_BYPOSITION)); // the same item
+    try std.testing.expectEqual(@as(i32, 0), EnableMenuItem(0x7777, 1, MF_BYPOSITION | MF_GRAYED));
+    try std.testing.expectEqual(MF_GRAYED, GetMenuState(0x7777, 952, 0));
+    _ = CheckMenuItem(0x7777, 951, MF_CHECKED);
+    try std.testing.expectEqual(@as(i32, 1), CheckMenuRadioItem(0x7777, 951, 953, 953, 0));
+    const menu = snapshotPopupMenu(0x7777).?;
+    try std.testing.expectEqual([3]u32{ 0, MF_GRAYED, MF_CHECKED }, [3]u32{ menu.items[0].flags, menu.items[1].flags, menu.items[2].flags });
+    // Position 5 of the menu bar is not command 5.
+    defer releasePopupMenu(0x7778);
+    _ = CheckMenuItem(0x7778, 5, MF_BYPOSITION | MF_CHECKED);
+    try std.testing.expectEqual(@as(u32, 0), GetMenuState(0x7778, 5, 0));
+    try std.testing.expectEqual(MF_CHECKED, GetMenuState(0x7778, 5, MF_BYPOSITION));
 }
 
 test "TrackPopupMenu returns the command or posts it" {
