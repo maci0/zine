@@ -809,7 +809,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     const saved_argc = stubs_msvcrt.global_argc;
     const saved_argv = stubs_msvcrt.global_argv;
     const saved_acmdln = stubs_msvcrt.msvcrt_acmdln;
-    const saved_cmdline_exports = msvcrt_process.command_line_exports;
+    const saved_guest_globals = stubs_msvcrt.guest_globals;
     const saved_thunk = loader.saveThunkState();
     const child_alloc = std.heap.page_allocator;
     var child_env = Environment.init(child_alloc);
@@ -829,7 +829,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
         stubs_msvcrt.global_argc = saved_argc;
         stubs_msvcrt.global_argv = saved_argv;
         stubs_msvcrt.msvcrt_acmdln = saved_acmdln;
-        msvcrt_process.command_line_exports = saved_cmdline_exports;
+        stubs_msvcrt.relocateGlobals(saved_guest_globals);
         loader.restoreThunkState(saved_thunk);
         // The child resolved exports into its own thunk memory; those
         // addresses are gone now, so the parent must resolve them again

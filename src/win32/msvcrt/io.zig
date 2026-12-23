@@ -150,11 +150,6 @@ pub fn initPioinfo() void {
     pioinfo[0] = @intFromPtr(&ioinfo_table0);
 }
 
-/// MSVCRT _nhandle. The handle table below holds only max_files entries, so
-/// this over-reports: a guest that sizes its fd array from it works, but can
-/// never reach EMFILE here.
-pub var nhandle: i32 = 256;
-
 const max_files = 64;
 var file_handles: [max_files]?std.Io.File = @as([max_files]?std.Io.File, @splat(null));
 var file_ptrs: [max_files]usize = @as([max_files]usize, @splat(0));
@@ -619,7 +614,7 @@ pub fn fclose(f: ?*anyopaque) callconv(.c) i32 {
 /// only discover on a later write, after believing fflush succeeded.
 pub fn fflush(f: ?*anyopaque) callconv(.c) i32 {
     if (f == null) {
-        // _flushall reports the open-stream count, not a sync result; sync
+        // flushall reports the open-stream count, not a sync result; sync
         // the standard streams so a NULL-flush failure is not silent.
         var failed = false;
         for ([_]i32{ 0, 1, 2 }) |fd| {
@@ -629,7 +624,7 @@ pub fn fflush(f: ?*anyopaque) callconv(.c) i32 {
                 failed = true;
             }
         }
-        _ = _flushall();
+        _ = flushall();
         return if (failed) -1 else 0;
     }
     if (getFile(f)) |file| {
@@ -664,7 +659,7 @@ fn syncFile(file: std.Io.File) ?anyerror {
 }
 
 /// Flushes all streams; returns the number of streams open.
-pub fn _flushall() callconv(.c) i32 {
+pub fn flushall() callconv(.c) i32 {
     var n: i32 = 3; // stdin/stdout/stderr always open
     file_table_mutex.lock();
     defer file_table_mutex.unlock();
@@ -687,7 +682,7 @@ pub fn setvbuf(stream: ?*anyopaque, buffer: ?*anyopaque, mode: i32, size: usize)
 /// would invite a double-close of a recycled fd), but the failure is
 /// logged and the stream is not counted as closed, so the caller does
 /// not mistake a partial close-all for a clean one.
-pub fn _fcloseall() callconv(.c) i32 {
+pub fn fcloseall() callconv(.c) i32 {
     var closed: i32 = 0;
     var failed: i32 = 0;
     file_table_mutex.lock();
@@ -699,7 +694,7 @@ pub fn _fcloseall() callconv(.c) i32 {
                 const rc = std.os.linux.close(file.handle);
                 if (@as(isize, @bitCast(rc)) < 0) {
                     close_failed = true;
-                    log.err("MSVCRT_IO: _fcloseall: closing fd {d} failed: {t}", .{ file.handle, std.os.linux.errno(rc) });
+                    log.err("MSVCRT_IO: fcloseall: closing fd {d} failed: {t}", .{ file.handle, std.os.linux.errno(rc) });
                 }
             } else {
                 file.close(runtime.io());
@@ -708,7 +703,7 @@ pub fn _fcloseall() callconv(.c) i32 {
             if (close_failed) failed += 1 else closed += 1;
         }
     }
-    if (failed > 0) log.err("MSVCRT_IO: _fcloseall: {d} stream(s) closed with errors, {d} closed cleanly", .{ failed, closed });
+    if (failed > 0) log.err("MSVCRT_IO: fcloseall: {d} stream(s) closed with errors, {d} closed cleanly", .{ failed, closed });
     return closed;
 }
 

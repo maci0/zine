@@ -8,7 +8,7 @@ pub fn controlfp(new: u32, mask: u32) callconv(.c) u32 {
 }
 
 /// Implementation status: Stub
-pub fn stub_setusermatherr(handler: *anyopaque) callconv(.c) void {
+pub fn setusermatherr(handler: *anyopaque) callconv(.c) void {
     _ = handler;
 }
 

@@ -147,8 +147,9 @@ pub fn ctime(time_in: ?*const i32) callconv(.c) [*]const u8 {
 /// Set time zone environment variables.
 /// Implementation status: Partially implemented
 pub fn tzset() callconv(.c) void {
-    msvcrt.msvcrt_timezone = 0;
-    msvcrt.msvcrt_daylight = 0;
+    const globals = msvcrt.liveGlobals();
+    globals.timezone = 0;
+    globals.daylight = 0;
     if (trace.enable_tracing) trace.print("MSVCRT: _tzset()\n", .{});
 }
 
@@ -200,7 +201,7 @@ fn applyUtime(file: std.Io.File, times_ptr: usize) i32 {
 
 /// Set file modification time.
 /// Implementation status: Partially implemented
-pub fn stub_utime(path_ptr: usize, times_ptr: usize) callconv(.c) i32 {
+pub fn utime(path_ptr: usize, times_ptr: usize) callconv(.c) i32 {
     if (path_ptr < 0x10000) return -1;
     const host_io = @import("../host_io.zig");
     const path = trace.c_span(path_ptr);
@@ -217,7 +218,7 @@ pub fn stub_utime(path_ptr: usize, times_ptr: usize) callconv(.c) i32 {
 
 /// Set file modification time using file descriptor.
 /// Implementation status: Partially implemented
-pub fn stub_futime(fd: i32, times_ptr: usize) callconv(.c) i32 {
+pub fn futime(fd: i32, times_ptr: usize) callconv(.c) i32 {
     const host_io = @import("../host_io.zig");
     const file = host_io.fileFromFd(fd);
     const rc = applyUtime(file, times_ptr);
@@ -801,14 +802,14 @@ test "_futime with null times stamps nanoseconds, not epoch seconds" {
     defer @import("../host_io.zig").closeFile(file);
     const fd: i32 = @intCast(file.handle);
 
-    try testing.expectEqual(@as(i32, 0), stub_futime(fd, 0));
+    try testing.expectEqual(@as(i32, 0), futime(fd, 0));
     const st = try file.stat(runtime.io());
     try testing.expectEqual(stamp_ns, st.mtime.nanoseconds);
     try testing.expectEqual(stamp_ns, st.atime.?.nanoseconds);
 
     // Explicit times still land as guest time_t seconds.
     const tb: Utimbuf = .{ .actime = 100, .modtime = 200 };
-    try testing.expectEqual(@as(i32, 0), stub_futime(fd, @intFromPtr(&tb)));
+    try testing.expectEqual(@as(i32, 0), futime(fd, @intFromPtr(&tb)));
     const st2 = try file.stat(runtime.io());
     try testing.expectEqual(@as(i128, 100 * std.time.ns_per_s), st2.atime.?.nanoseconds);
     try testing.expectEqual(@as(i128, 200 * std.time.ns_per_s), st2.mtime.nanoseconds);

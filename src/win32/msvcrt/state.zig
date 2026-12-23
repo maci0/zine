@@ -1,7 +1,7 @@
 //! MSVCRT process-global state shared by the stub submodules.
 //!
-//! Dependency-light on purpose: only `runtime` (mutex), `log` and
-//! `text_utils`, so `msvcrt/*.zig` stubs can read the globals and env
+//! Dependency-light on purpose: only `runtime` (mutex), `log`, `text_utils`
+//! and the guest memory window, so `msvcrt/*.zig` stubs can read the globals and env
 //! override table without importing the `msvcrt.zig` facade — which
 //! imports them for registration. That edge is the same wrong-direction
 //! pattern `kernel32/state.zig` and `gdi32/state.zig` were extracted to
@@ -12,6 +12,7 @@ const std = @import("std");
 const log = @import("../../log.zig");
 const runtime = @import("../../runtime.zig");
 const text_utils = @import("../../text_utils.zig");
+const x86_memory = @import("../../x86/memory.zig");
 
 /// Argument count for the guest process (argc).
 pub var global_argc: i32 = 0;
@@ -51,102 +52,177 @@ pub fn guestEnvEntryHidden(entry: []const u8) bool {
     return true;
 }
 
-/// MSVCRT _fmode (file translation mode) global.
-pub var msvcrt_fmode: u32 = 0;
-/// MSVCRT _commode (commit mode) global.
-pub var msvcrt_commode: u16 = 0;
-/// MSVCRT _pgmptr (program name) global.
-pub var msvcrt_pgmptr: ?*anyopaque = null;
-/// MSVCRT _adjust_fdiv (Pentium FDIV bug workaround) global.
-pub var msvcrt_adjust_fdiv: i32 = 0;
-/// MSVCRT _errno global. Per guest thread, like kernel32 last-error
-/// (error.zig): errno is defined per-thread in MSVCRT, so one process-wide
-/// slot let thread A's failure overwrite thread B's before B read it via
-/// errno()/_doserrno — silently wrong error propagation under load.
-/// `msvcrt_errno_val` stays as the overflow slot (writes from threads past
-/// the table drop there, never into another thread's slot); all host-side
-/// access goes through getErrno/setErrno/errnoSlot below the mutex — the
-/// mutex only guards slot assignment, values are plain i32 per slot.
-pub var msvcrt_errno_val: i32 = 0;
+/// The thread owning each slot of `Globals.errnos`, 0 when free. errno is
+/// per-thread in MSVCRT, like kernel32's last error: with one process-wide slot
+/// thread A's failure overwrote thread B's before B read it.
+var errno_owners: [MAX_ERRNO_THREADS]u64 = @splat(0);
 const MAX_ERRNO_THREADS = @import("../thread_limits.zig").MAX_GUEST_THREADS + 1;
+/// Guards slot assignment; a value is its owner's alone.
 var errno_mutex = runtime.Mutex{};
-const ErrnoEntry = struct { thread_id: u64, value: i32 };
-var errno_threads: [MAX_ERRNO_THREADS]ErrnoEntry = @splat(.{ .thread_id = 0, .value = 0 });
 
-fn errnoSlotLocked() *i32 {
-    const tid = runtime.currentThreadId();
-    for (&errno_threads) |*e| {
-        if (e.thread_id == tid) return &e.value;
-    }
-    for (&errno_threads) |*e| {
-        if (e.thread_id == 0) {
-            e.thread_id = tid;
-            return &e.value;
-        }
-    }
-    return &msvcrt_errno_val;
-}
-
-/// Caller must hold errno_mutex OR be the slot's owning thread afterwards;
-/// slot assignment needs the lock, plain value access by the owner does not.
-pub fn errnoSlot() *i32 {
+/// The calling thread's errno, where the guest reads and clears it. Threads
+/// past the table share the slot behind it, never another thread's.
+pub fn errnoSlot() *align(1) i32 {
+    const owner = runtime.currentThreadId();
     errno_mutex.lock();
     defer errno_mutex.unlock();
-    return errnoSlotLocked();
+    const slot = std.mem.findScalar(u64, &errno_owners, owner) orelse std.mem.findScalar(u64, &errno_owners, 0) orelse errno_owners.len;
+    if (slot < errno_owners.len) errno_owners[slot] = owner;
+    return &liveGlobals().errnos[slot];
 }
 pub fn getErrno() i32 {
-    errno_mutex.lock();
-    defer errno_mutex.unlock();
-    return errnoSlotLocked().*;
+    return errnoSlot().*;
 }
 pub fn setErrno(v: i32) void {
-    errno_mutex.lock();
-    defer errno_mutex.unlock();
-    errnoSlotLocked().* = v;
+    errnoSlot().* = v;
 }
 /// Clears the calling thread's entry so a recycled host thread id starts
 /// at zero. Called from the guest thread exit path (process.zig).
 pub fn releaseErrnoForCurrentThread() void {
-    const tid = runtime.currentThreadId();
+    setErrno(0);
     errno_mutex.lock();
     defer errno_mutex.unlock();
-    for (&errno_threads) |*e| {
-        if (e.thread_id == tid) {
-            e.* = .{ .thread_id = 0, .value = 0 };
-            return;
-        }
-    }
+    if (std.mem.findScalar(u64, &errno_owners, runtime.currentThreadId())) |slot| errno_owners[slot] = 0;
 }
-/// MSVCRT __mb_cur_max (max bytes in multi-byte character) global.
-pub var msvcrt_mb_cur_max: i32 = 1;
-
-/// MSVCRT _acmdln / _wcmdln data exports: these are char*/wchar_t* pointers
-/// Initialized to point to empty strings; main.zig sets _acmdln to the real command line
-pub var acmdln_default: [1]u8 = .{0};
-/// MSVCRT _acmdln (ANSI command line) global pointer, always a host address.
+/// The command line behind `_acmdln`, always a host address; 0 until startup
+/// has built it.
 pub var msvcrt_acmdln: usize = 0;
-pub var wcmdln_default: [2]u8 = .{ 0, 0 };
-/// MSVCRT __initenv: the environment main received, which the guest's startup
-/// code stores here.
-pub var msvcrt_initenv: usize = 0;
-/// MSVCRT _wcmdln (Unicode command line) global pointer.
-pub var msvcrt_wcmdln: usize = 0;
 
-/// MSVCRT _timezone global.
-pub var msvcrt_timezone: i32 = 0;
-/// MSVCRT _daylight global.
-pub var msvcrt_daylight: i32 = 0;
-/// MSVCRT _tzname (timezone name) global. UTC labels: the guest clock is UTC
-/// with zero bias and no DST (see kernel32/time.zig GetLocalTime), so the
-/// names must not claim a Pacific zone the offsets contradict.
-pub var msvcrt_tzname: [2]?*anyopaque = [_]?*anyopaque{ @ptrCast(@constCast("UTC\x00")), @ptrCast(@constCast("UTC\x00")) };
+/// The variables MSVCRT exports, in the 32-bit guest's layout, with the static
+/// data the guest reaches through pointers. A field carries its export's name
+/// without the leading underscores (`_acmdln`, `__argc`).
+pub const Globals = extern struct {
+    argc: i32 = 0,
+    argv: u32 = 0,
+    wargv: u32 = 0,
+    environ: u32 = 0,
+    wenviron: u32 = 0,
+    /// The environment main received, stored by the guest's startup code.
+    initenv: u32 = 0,
+    winitenv: u32 = 0,
+    pgmptr: u32 = 0,
+    wpgmptr: u32 = 0,
+    acmdln: u32 = 0,
+    wcmdln: u32 = 0,
+    fmode: u32 = 0,
+    commode: u32 = 0,
+    osver: u32 = 0,
+    winver: u32 = 0,
+    winmajor: u32 = 0,
+    winminor: u32 = 0,
+    /// The guest clock is UTC with zero bias and no DST (see kernel32/time.zig
+    /// GetLocalTime), so the zone may not claim an offset or a name.
+    timezone: i32 = 0,
+    daylight: i32 = 0,
+    tzname: [2]u32 = .{ 0, 0 },
+    adjust_fdiv: i32 = 0,
+    mb_cur_max: i32 = 1,
+    /// `file_handles` in io.zig holds fewer entries: a guest that sizes its fd
+    /// array from this works, but can never reach EMFILE here.
+    nhandle: i32 = 256,
+    /// Address of `ctype[1]`: -1 (EOF) has a class as well.
+    pctype: u32 = 0,
+    ctype: [257]u16 = ctype,
+    /// `_SBUP` and `_SBLOW` of the ANSI code page, from EOF as well.
+    mbctype: [257]u8 = mbctype,
+    /// See `errnoSlot`.
+    errnos: [MAX_ERRNO_THREADS + 1]i32 = @splat(0),
+    lconv: Lconv = .{},
+    utc: [4]u8 = "UTC\x00".*,
+    /// The name of the "C" locale.
+    c_locale: [2]u8 = "C\x00".*,
+    decimal_point: [2]u8 = ".\x00".*,
+    empty: [2]u8 = .{ 0, 0 },
+};
 
-/// MSVCRT _pctype table.
-pub var msvcrt_pctype: [257]u16 = @as([257]u16, @splat(0));
-/// Pointer to the _pctype table.
-pub var msvcrt_pctype_ptr: *u16 = &msvcrt_pctype[1];
-/// MSVCRT _mbctype table.
-pub var msvcrt_mbctype: [257]u8 = @as([257]u8, @splat(0));
+/// The guest's `struct lconv`: ten string pointers and eight chars. CHAR_MAX in
+/// a char marks a value the "C" locale does not define.
+pub const Lconv = extern struct {
+    decimal_point: u32 = 0,
+    undefined_strings: [9]u32 = @splat(0),
+    undefined_chars: [8]u8 = @splat(127),
+};
+
+/// The variables of a native guest, whose exports are these addresses: they
+/// fit 32 bits (image base 0x70000000). Read through `liveGlobals`.
+pub var globals: Globals = .{};
+
+/// Guest address of the copy a guest behind guest memory uses instead: the one
+/// `Environment.relocateDataExports` made or, before that, one allocated here.
+pub var guest_globals: u32 = 0;
+
+/// The copy whose pointers are set.
+var linked_globals: ?*align(1) Globals = null;
+
+/// The variables the guest sees, wherever they are.
+pub fn liveGlobals() *align(1) Globals {
+    const live = guestGlobals() orelse &globals;
+    if (@atomicLoad(?*align(1) Globals, &linked_globals, .acquire) == live) return live;
+    const base: u32 = @truncate(x86_memory.hostToGuest(@intFromPtr(live)));
+    live.pctype = base + @offsetOf(Globals, "ctype") + @sizeOf(u16);
+    live.tzname = @splat(base + @offsetOf(Globals, "utc"));
+    const empty = base + @offsetOf(Globals, "empty");
+    live.lconv.decimal_point = base + @offsetOf(Globals, "decimal_point");
+    live.lconv.undefined_strings = @splat(empty);
+    // Until `publishCommandLine` has one.
+    live.acmdln = empty;
+    live.wcmdln = empty;
+    @atomicStore(?*align(1) Globals, &linked_globals, live, .release);
+    return live;
+}
+
+fn guestGlobals() ?*align(1) Globals {
+    const gmem = x86_memory.guest_memory orelse return null;
+    if (guest_globals -% gmem.base_addr >= gmem.base.len) {
+        const addr = gmem.guestAlloc(@sizeOf(Globals));
+        // A native interpreter run shares the host's address space.
+        if (addr == 0) return null;
+        guest_globals = addr;
+        @memcpy(gmem.base[addr - gmem.base_addr ..][0..@sizeOf(Globals)], std.mem.asBytes(&Globals{}));
+        linked_globals = null;
+    }
+    return @ptrCast(gmem.base[guest_globals - gmem.base_addr ..]);
+}
+
+/// Names the relocated copy of `globals`, whose pointers are still unset.
+pub fn relocateGlobals(addr: u32) void {
+    guest_globals = addr;
+    linked_globals = null;
+}
+
+/// Guest address of one variable.
+pub fn globalAddress(comptime field: []const u8) usize {
+    return x86_memory.hostToGuest(@intFromPtr(liveGlobals())) + @offsetOf(Globals, field);
+}
+
+/// The "C" locale's `_pctype` classes from EOF on; it has none above 0x7F.
+pub const ctype: [257]u16 = table: {
+    var classes: [257]u16 = @splat(0);
+    for (classes[1..129], 0..) |*class, c| class.* = switch (c) {
+        '\t'...'\r' => 0x28, // _CONTROL | _SPACE
+        0...'\t' - 1, '\r' + 1...0x1F, 0x7F => 0x20, // _CONTROL
+        ' ' => 0x48, // _BLANK | _SPACE
+        '0'...'9' => 0x84, // _HEX | _DIGIT
+        'A'...'F' => 0x81, // _HEX | _UPPER
+        'G'...'Z' => 0x01,
+        'a'...'f' => 0x82, // _HEX | _LOWER
+        'g'...'z' => 0x02,
+        else => 0x10, // _PUNCT
+    };
+    break :table classes;
+};
+
+const mbctype: [257]u8 = table: {
+    @setEvalBranchQuota(4000);
+    var classes: [257]u8 = @splat(0);
+    for (classes[1..], 0..) |*class, c| class.* = switch (c) {
+        'A'...'Z', 0x8A, 0x8C, 0x8E, 0x9F, 0xC0...0xD6, 0xD8...0xDE => 0x10,
+        'a'...'z', 0x83, 0x9A, 0x9C, 0x9E, 0xAA, 0xB5, 0xBA, 0xDF...0xF6, 0xF8...0xFF => 0x20,
+        else => 0,
+    };
+    break :table classes;
+};
+
 /// Represents an environment variable key-value pair.
 /// `deleted` marks a tombstone: the guest removed this name, so it must
 /// shadow any inherited entry of the same (or different-case) name instead

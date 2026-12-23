@@ -309,46 +309,17 @@ pub fn bsearch(key: usize, base: usize, num: usize, width: usize, compare_ptr: u
     return 0;
 }
 
-/// --- errno ---
-/// Returns a pointer to the errno value. On WASM, returns a guest VA
-/// so the x86 interpreter can dereference it.
-pub fn errno() callconv(.c) *i32 {
-    // On WASM, use guest globals slot so x86 code can dereference
-    const process = @import("process.zig");
-    const g = process.ensureGuestGlobals();
-    if (g != 0) {
-        if (x86_memory.guest_memory) |gmem| {
-            // Sync host errno into guest slot
-            const off = g + process.g_errno - gmem.base_addr;
-            @as(*align(1) i32, @ptrCast(gmem.base[off..][0..4].ptr)).* = msvcrt.getErrno();
-            return @ptrCast(@alignCast(gmem.base[off..][0..4].ptr));
-        }
-    }
-    return msvcrt.errnoSlot();
+/// `_errno`: the guest address of the calling thread's errno.
+/// Implementation status: Fully implemented
+pub fn errno() callconv(.c) usize {
+    return x86_memory.hostToGuest(@intFromPtr(msvcrt.errnoSlot()));
 }
 
-var setlocale_buf: [2]u8 = .{ 'C', 0 };
-
-/// --- Locale ---
-/// Returns a pointer to the locale string. On WASM, returns a guest VA.
-pub fn setlocale(category: i32, locale: ?[*:0]const u8) callconv(.c) ?[*:0]const u8 {
-    if (trace.enable_tracing) {
-        if (locale) |loc| {
-            trace.print("MSVCRT: setlocale({d}, '{s}')\n", .{ category, std.mem.span(loc) });
-        } else {
-            trace.print("MSVCRT: setlocale({d}, NULL)\n", .{category});
-        }
-    }
-    // On WASM, return from guest globals slot
-    const process = @import("process.zig");
-    const g = process.ensureGuestGlobals();
-    if (g != 0) {
-        if (x86_memory.guest_memory) |gmem| {
-            const off = g + process.g_setlocale - gmem.base_addr;
-            return @ptrCast(gmem.base[off..].ptr);
-        }
-    }
-    return @ptrCast(&setlocale_buf);
+/// Returns the name of the "C" locale, whatever locale was asked for.
+/// Implementation status: Partially implemented
+pub fn setlocale(category: i32, locale: ?[*:0]const u8) callconv(.c) usize {
+    if (trace.enable_tracing) trace.print("MSVCRT: setlocale({d}, '{s}')\n", .{ category, locale orelse "NULL" });
+    return msvcrt.globalAddress("c_locale");
 }
 
 /// Returns the "C" locale's numeric conventions, the only locale `setlocale`
@@ -356,15 +327,7 @@ pub fn setlocale(category: i32, locale: ?[*:0]const u8) callconv(.c) ?[*:0]const
 /// Implementation status: Fully implemented
 pub fn localeconv() callconv(.c) usize {
     if (trace.enable_tracing) trace.print("MSVCRT: localeconv()\n", .{});
-    const process = @import("process.zig");
-    if (process.guestGlobal(process.g_lconv)) |addr| return addr;
-    // Native x86: the guest reads host memory at 32-bit addresses.
-    const static = struct {
-        var strings = process.lconv_strings;
-        var lconv: process.Lconv = undefined;
-    };
-    static.lconv = .init(@truncate(@intFromPtr(&static.strings)));
-    return @intFromPtr(&static.lconv);
+    return msvcrt.globalAddress("lconv");
 }
 
 /// Converts a multibyte character to a wide character in the ANSI code page

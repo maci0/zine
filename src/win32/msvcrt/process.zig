@@ -13,60 +13,6 @@ const shared = @import("../shared.zig");
 const path_utils = @import("../../path_utils.zig");
 const platform = @import("../../platform.zig");
 
-// --- Guest-accessible MSVCRT globals (WASM) ---
-// On WASM, the x86 interpreter can only read guest memory. The `__p_xxx`
-// stubs return pointers to globals, which must be guest virtual addresses.
-// We allocate a small block in guest memory and mirror the globals there.
-const guest_globals_size: u32 = 2048 + 64;
-
-// Offsets within the guest globals block
-pub const g_argc: u32 = 0; // i32
-pub const g_argv: u32 = 4; // u32 (pointer to argv array)
-pub const g_envp: u32 = 8; // u32 (pointer to envp array)
-pub const g_fmode: u32 = 12; // u32
-pub const g_commode: u32 = 16; // u16 padded to u32
-pub const g_initenv: u32 = 20; // u32
-pub const g_pgmptr: u32 = 24; // u32
-pub const g_acmdln: u32 = 28; // u32 (pointer to acmdln string)
-// Static return value slots that x86 code dereferences
-pub const g_errno: u32 = 32; // i32
-pub const g_doserrno: u32 = 36; // u32
-pub const g_setlocale: u32 = 40; // 2 bytes ("C\0") padded
-pub const g_timezone: u32 = 44; // i32
-pub const g_daylight: u32 = 48; // i32
-pub const g_tzname: u32 = 52; // [2]u32
-pub const g_adjust_fdiv: u32 = 60; // i32
-pub const g_mb_cur_max: u32 = 64; // i32
-pub const g_nhandle: u32 = 68; // i32
-pub const g_pctype_ptr: u32 = 72; // u32
-pub const g_mbctype_ptr: u32 = 76; // u32
-pub const g_wcmdln: u32 = 80; // u32 (pointer to wcmdln string)
-
-pub const g_pctype_array: u32 = 84; // 257 * 2 = 514 bytes
-pub const g_mbctype_array: u32 = 600; // 257 bytes
-pub const g_wargv: u32 = 860; // u32 (pointer to wide argv array)
-pub const g_wenvp: u32 = 864; // u32 (pointer to wide envp array)
-pub const g_lconv: u32 = 868; // struct lconv, then its strings
-/// Strings whose length is only known at startup fill the rest of the block.
-const g_strings: u32 = g_lconv + @sizeOf(Lconv) + lconv_strings.len;
-
-/// The 32-bit guest's `struct lconv`: ten string pointers and eight chars.
-/// CHAR_MAX in a char marks a value the "C" locale does not define.
-pub const Lconv = extern struct {
-    decimal_point: u32,
-    undefined_strings: [9]u32,
-    undefined_chars: [8]u8 = @splat(127),
-
-    /// The "C" locale, with `lconv_strings` stored at guest address `strings`.
-    pub fn init(strings: u32) Lconv {
-        return .{ .decimal_point = strings, .undefined_strings = @splat(strings + 1) };
-    }
-};
-/// "." and the empty string that follows its terminator.
-pub const lconv_strings = ".\x00\x00".*;
-
-pub var guest_globals_addr: u32 = 0; // guest virtual address of globals block
-
 /// Units of `hostText` as UTF-16. The host hands arguments and environment
 /// over as UTF-8; bytes that are not valid UTF-8 are read as CP1252.
 fn wideLen(text: []const u8) usize {
@@ -101,141 +47,6 @@ fn widen(out: []u8, text: []const u8) bool {
     return true;
 }
 
-/// The preceding byte strings may end at an odd offset. Align the guest
-/// wchar_t array before checking that the string and terminator fit.
-fn copyWideCommandLine(block: []u8, cursor: u32, cmdline: usize) u32 {
-    if (cmdline == 0) return 0;
-    const dest = std.mem.alignForward(u32, cursor, @alignOf(u16));
-    const narrow = std.mem.span(@as([*:0]const u8, @ptrFromInt(cmdline)));
-    if (dest > block.len or !widen(block[dest..], narrow)) return 0;
-    return dest;
-}
-
-pub fn ensureGuestGlobals() u32 {
-    if (guest_globals_addr != 0) return guest_globals_addr;
-    if (x86_memory.guest_memory) |gmem| {
-        const addr = gmem.guestAlloc(guest_globals_size);
-        if (addr == 0) return 0;
-        guest_globals_addr = addr;
-
-        const block = gmem.base[addr - gmem.base_addr ..][0..guest_globals_size];
-        fillGuestGlobals(block.ptr, addr);
-        // argv/envp will be filled by ensureGuestArgs → getmainargs
-        gmem.write32(addr + g_argv, guest_argv_addr);
-        gmem.write32(addr + g_envp, guest_envp_addr);
-        gmem.write32(addr + g_pgmptr, 0); // null
-        // _tzname[0..1] point at copies of the host strings in the tail of
-        // the block that holds _pctype/_mbctype (from g_strings), the
-        // same bytes initGuestIob's guestAlloc mirrors for the _iob buffers.
-        // Fall back to null only when no slot fits — the two defaults are
-        // 5 bytes each, so the first slot always has room in practice.
-        const tzname_slot: u32 = g_strings;
-        if (msvcrt.msvcrt_tzname[0]) |tz0| {
-            if (msvcrt.msvcrt_tzname[1]) |tz1| {
-                const s0 = std.mem.span(@as([*:0]const u8, @ptrCast(tz0)));
-                const s1 = std.mem.span(@as([*:0]const u8, @ptrCast(tz1)));
-                if (tzname_slot + s0.len + 1 + s1.len + 1 <= guest_globals_size) {
-                    const base = addr - gmem.base_addr;
-                    @memcpy(gmem.base[base + tzname_slot ..][0..s0.len], s0);
-                    gmem.base[base + tzname_slot + s0.len] = 0;
-                    @memcpy(gmem.base[base + tzname_slot + s0.len + 1 ..][0..s1.len], s1);
-                    gmem.base[base + tzname_slot + s0.len + 1 + s1.len] = 0;
-                    gmem.write32(addr + g_tzname, addr + tzname_slot);
-                    gmem.write32(addr + g_tzname + 4, addr + tzname_slot + @as(u32, @intCast(s0.len)) + 1);
-                }
-            }
-        }
-
-        return addr;
-    }
-    // On x86_64 compat mode, __p_xxx stubs return pointers that 32-bit guest
-    // code dereferences. Host globals are above 4GB, so allocate a low-4GB
-    // block via platform.mmap (MAP_32BIT) and mirror the globals there.
-    if (comptime platform.is_x86_64) {
-        // Allocate a large low-4GB block for globals + copied strings
-        const block_size: usize = 64 * 1024; // 64KB for globals + string copies
-        const mem = platform.mmap(null, block_size, false, -1, 0, false, false) catch return 0;
-        const addr: u32 = @intCast(@intFromPtr(mem.ptr));
-        guest_globals_addr = addr;
-        const ptr = mem.ptr;
-        // String copy area starts after the globals header (256 bytes)
-        var str_cursor: u32 = guest_globals_size;
-
-        // Helper to copy a NUL-terminated string into the low-4GB block
-        const copyStr = struct {
-            fn f(base: [*]u8, cursor: *u32, src: usize, limit: u32) u32 {
-                if (src == 0 or cursor.* >= limit) return 0;
-                const s = @as([*]const u8, @ptrFromInt(src));
-                var len: u32 = 0;
-                while (len < limit - cursor.* - 1 and s[len] != 0) : (len += 1) {}
-                const dest = cursor.*;
-                @memcpy(base[dest .. dest + len], s[0..len]);
-                base[dest + len] = 0;
-                cursor.* += len + 1;
-                return dest;
-            }
-        }.f;
-
-        const limit: u32 = @intCast(block_size);
-        const pgmptr_off = copyStr(ptr, &str_cursor, @intFromPtr(msvcrt.msvcrt_pgmptr), limit);
-        const acmdln_off = copyStr(ptr, &str_cursor, msvcrt.msvcrt_acmdln, limit);
-        // Host defaults are "UTC\0" — see state.zig.
-        const tzname0_off = copyStr(ptr, &str_cursor, @intFromPtr(msvcrt.msvcrt_tzname[0]), limit);
-        const tzname1_off = copyStr(ptr, &str_cursor, @intFromPtr(msvcrt.msvcrt_tzname[1]), limit);
-
-        fillGuestGlobals(ptr, addr);
-        // argv/envp: these are arrays of pointers. The pointers themselves
-        // may be in low 4GB (from arena+mmap), just truncate for now.
-        writeU32(ptr, g_argv, @truncate(@intFromPtr(msvcrt.global_argv)));
-        writeU32(ptr, g_envp, @truncate(@intFromPtr(msvcrt.global_envp)));
-        // pgmptr: pointer TO the string, stored as addr + pgmptr_off
-        writeU32(ptr, g_pgmptr, if (pgmptr_off != 0) addr + pgmptr_off else 0);
-        writeU32(ptr, g_acmdln, if (acmdln_off != 0) addr + acmdln_off else 0);
-        // _wcmdln: widened copy of _acmdln, mirroring GetCommandLineW.
-        const wcmdln_off = copyWideCommandLine(mem, str_cursor, msvcrt.msvcrt_acmdln);
-        writeU32(ptr, g_wcmdln, if (wcmdln_off != 0) addr + wcmdln_off else 0);
-
-        writeU32(ptr, g_tzname, if (tzname0_off != 0) addr + tzname0_off else 0);
-        writeU32(ptr, g_tzname + 4, if (tzname1_off != 0) addr + tzname1_off else 0);
-
-        return addr;
-    }
-    return 0;
-}
-
-/// Mirrors the globals both backends store alike into the block at host
-/// address `ptr`, which the guest sees at `addr`.
-fn fillGuestGlobals(ptr: [*]u8, addr: u32) void {
-    writeU32(ptr, g_argc, @bitCast(msvcrt.global_argc));
-    writeU32(ptr, g_fmode, msvcrt.msvcrt_fmode);
-    writeU32(ptr, g_commode, msvcrt.msvcrt_commode);
-    writeU32(ptr, g_initenv, 0);
-    // Static return value slots
-    writeU32(ptr, g_errno, 0);
-    writeU32(ptr, g_doserrno, 0);
-    ptr[g_setlocale] = 'C';
-    ptr[g_setlocale + 1] = 0;
-    writeU32(ptr, g_timezone, @bitCast(msvcrt.msvcrt_timezone));
-    writeU32(ptr, g_daylight, @bitCast(msvcrt.msvcrt_daylight));
-    writeU32(ptr, g_adjust_fdiv, @bitCast(msvcrt.msvcrt_adjust_fdiv));
-    writeU32(ptr, g_mb_cur_max, @bitCast(msvcrt.msvcrt_mb_cur_max));
-    writeU32(ptr, g_nhandle, @bitCast(io.nhandle));
-    writeU32(ptr, g_pctype_ptr, addr + g_pctype_array + 2); // points to [1]
-    writeU32(ptr, g_mbctype_ptr, addr + g_mbctype_array + 1); // points to [1]
-    @memcpy(ptr[g_pctype_array..][0..514], std.mem.sliceAsBytes(&msvcrt.msvcrt_pctype));
-    @memcpy(ptr[g_mbctype_array..][0..257], &msvcrt.msvcrt_mbctype);
-    // argv/envp in wide form are built when first asked for.
-    writeU32(ptr, g_wargv, 0);
-    writeU32(ptr, g_wenvp, 0);
-    const lconv: Lconv = .init(addr + g_lconv + @sizeOf(Lconv));
-    @memcpy(ptr[g_lconv..][0..@sizeOf(Lconv)], std.mem.asBytes(&lconv));
-    @memcpy(ptr[g_lconv + @sizeOf(Lconv) ..][0..lconv_strings.len], &lconv_strings);
-}
-
-fn writeU32(base: [*]u8, offset: u32, value: u32) void {
-    @as(*align(1) u32, @ptrCast(base + offset)).* = value;
-}
-
 /// Stores the command line behind `_acmdln` and `_wcmdln`. Both exports are
 /// registered before the command line exists, so without this a guest whose
 /// WinMain startup parses them sees an empty one.
@@ -243,119 +54,70 @@ pub fn publishCommandLine() void {
     if (command_line_published or msvcrt.msvcrt_acmdln == 0) return;
     var block = ArgBlock.init(null, 16 * 1024) orelse return;
     const text = std.mem.span(@as([*:0]const u8, @ptrFromInt(msvcrt.msvcrt_acmdln)));
-    const narrow = block.putStr(u8, text) orelse return;
-    const wide = block.putStr(u16, text) orelse return;
-    if (x86_memory.guest_memory) |gmem| {
-        for (command_line_exports, [_]u32{ narrow, wide }) |slot, line| {
-            if (slot != 0) gmem.write32(slot, line);
-        }
-    } else if (guest_globals_addr != 0) {
-        const globals: [*]u8 = @ptrFromInt(guest_globals_addr);
-        writeU32(globals, g_acmdln, narrow);
-        writeU32(globals, g_wcmdln, wide);
-    } else {
-        // Native x86 reads the host variables, and `_acmdln` is set already.
-        msvcrt.msvcrt_wcmdln = wide;
-    }
+    const globals = msvcrt.liveGlobals();
+    globals.acmdln = block.putStr(u8, text) orelse return;
+    globals.wcmdln = block.putStr(u16, text) orelse return;
     command_line_published = true;
 }
 
-/// Guest addresses of `_acmdln` and `_wcmdln` once relocation has copied both
-/// exports into guest memory, where writes to the host variables do not reach.
-pub var command_line_exports: [2]u32 = .{ 0, 0 };
+/// The exported variables that also have an accessor named `__p_` plus the
+/// export's name.
+const variables = [_][]const u8{
+    "__argc",   "__argv",       "__wargv",   "_environ",  "_wenviron", "__initenv", "__winitenv",
+    "_pgmptr",  "_wpgmptr",     "_acmdln",   "_wcmdln",   "_fmode",    "_commode",  "_osver",
+    "_winver",  "_winmajor",    "_winminor", "_timezone", "_daylight", "_tzname",   "_pctype",
+    "_mbctype", "__mb_cur_max",
+};
+const variables_without_accessor = [_][]const u8{ "_adjust_fdiv", "_nhandle" };
 
-/// Finds the copies `publishCommandLine` fills. Call after
+/// Implementation status: Partially implemented
+pub fn registerVariables(environment: anytype, comptime dll: []const u8) !void {
+    _ = msvcrt.liveGlobals(); // sets the pointers among them
+    const globals = &msvcrt.globals;
+    const version = @import("../kernel32/time.zig").GetVersion();
+    globals.osver = version >> 16;
+    globals.winmajor = version & 0xFF;
+    globals.winminor = version >> 8 & 0xFF;
+    globals.winver = globals.winmajor << 8 | globals.winminor;
+    // Host addresses. Guest memory gets one copy of them all, through the first
+    // variable's size.
+    comptime std.debug.assert(@offsetOf(msvcrt.Globals, field(variables[0])) == 0);
+    try environment.addBuiltinDataExport(dll, variables[0], @intFromPtr(globals), @sizeOf(msvcrt.Globals));
+    inline for (variables[1..] ++ variables_without_accessor) |name| {
+        try environment.addBuiltinDataExport(dll, name, @intFromPtr(&@field(globals, field(name))), 0);
+    }
+    inline for (variables) |name| try environment.addBuiltinExportComptime(dll, "__p_" ++ name, Accessor(field(name)).get);
+}
+
+fn field(comptime export_name: []const u8) []const u8 {
+    return std.mem.trimStart(u8, export_name, "_");
+}
+
+/// Returns a variable's guest address, once what startup knows is in it.
+fn Accessor(comptime name: []const u8) type {
+    return struct {
+        fn get() callconv(.c) usize {
+            if (name[0] == 'w') ensureWideGuestArgs() else ensureGuestArgs();
+            publishCommandLine();
+            return msvcrt.globalAddress(name);
+        }
+    };
+}
+
+/// Points the variables' exports into their guest copy. Call after
 /// `Environment.relocateDataExports`.
 pub fn locateCommandLineExports(environment: anytype) void {
-    for (&command_line_exports, [_][]const u8{ "_acmdln", "_wcmdln" }) |*slot, name| {
-        slot.* = if (environment.resolveExport("MSVCRT.dll", name)) |exp| @intCast(exp.addr) else 0;
+    const exports = &(environment.builtins.get("msvcrt.dll") orelse return).exports;
+    const base = (exports.get(variables[0]) orelse return).addr;
+    msvcrt.relocateGlobals(@intCast(base));
+    inline for (variables[1..] ++ variables_without_accessor) |name| {
+        if (exports.getPtr(name)) |variable| variable.addr = base + @offsetOf(msvcrt.Globals, field(name));
     }
 }
 
-/// Update guest globals after argv/envp are built
-/// Implementation status: Partially implemented
-pub fn updateGuestGlobals() void {
-    publishCommandLine();
-    if (guest_globals_addr == 0) return;
-    if (x86_memory.guest_memory) |gmem| {
-        gmem.write32(guest_globals_addr + g_argc, @bitCast(msvcrt.global_argc));
-        gmem.write32(guest_globals_addr + g_argv, guest_argv_addr);
-        gmem.write32(guest_globals_addr + g_envp, guest_envp_addr);
-        gmem.write32(guest_globals_addr + g_pgmptr, guest_pgmptr_addr);
-    } else if (comptime platform.is_x86_64) {
-        const ptr = @as([*]u8, @ptrFromInt(guest_globals_addr));
-        writeU32(ptr, g_argc, @bitCast(msvcrt.global_argc));
-        writeU32(ptr, g_argv, guest_argv_addr);
-        writeU32(ptr, g_envp, guest_envp_addr);
-        writeU32(ptr, g_pgmptr, guest_pgmptr_addr);
-    }
-}
-
-/// Guest address of one mirrored global, or null when the guest reads the
-/// host variable directly (native x86).
-pub fn guestGlobal(offset: u32) ?usize {
-    const g = ensureGuestGlobals();
-    return if (g != 0) g + offset else null;
-}
-
-/// Implementation status: Partially implemented
-pub fn p_argc() callconv(.c) usize {
-    return guestGlobal(g_argc) orelse @intFromPtr(&msvcrt.global_argc);
-}
-
-/// Implementation status: Partially implemented
-pub fn p_argv() callconv(.c) usize {
-    const g = ensureGuestGlobals();
-    if (g != 0) {
-        // Guest args must be built first.
-        ensureGuestArgs();
-        updateGuestGlobals();
-        return g + g_argv;
-    }
-    return @intFromPtr(&msvcrt.global_argv);
-}
-
-/// Implementation status: Partially implemented
-pub fn p_environ() callconv(.c) usize {
-    const g = ensureGuestGlobals();
-    if (g != 0) {
-        ensureGuestArgs();
-        updateGuestGlobals();
-        return g + g_envp;
-    }
-    const static_p = struct {
-        var p: [*]const ?[*:0]const u8 = undefined;
-    };
-    static_p.p = msvcrt.global_envp;
-    return @intFromPtr(&static_p.p);
-}
-
-/// Implementation status: Partially implemented
-pub fn p_wargv() callconv(.c) usize {
-    return wideArgsPointer(g_wargv, &guest_wargv_addr);
-}
-
-/// Implementation status: Partially implemented
-pub fn p_wenviron() callconv(.c) usize {
-    return wideArgsPointer(g_wenvp, &guest_wenvp_addr);
-}
-
-/// Guest address of a variable holding `array.*`: its mirror at `offset`, or
-/// on native x86 the host variable itself.
-fn wideArgsPointer(offset: u32, array: *u32) usize {
-    ensureWideGuestArgs();
-    const slot = guestGlobal(offset) orelse return @intFromPtr(array);
-    @as(*align(1) u32, @ptrFromInt(trace.addr(slot))).* = array.*;
-    return slot;
-}
-
-// Guest-accessible buffer for interpreter mode argv/envp data.
-// Allocated once at low address via platform.mmap so x86 guest code
-// can read the 32-bit pointers.  Lazily initialized.
-var guest_args_buf: ?[]u8 = null;
+/// Guest addresses of the argument and environment arrays, 0 until built.
 pub var guest_argv_addr: u32 = 0;
 pub var guest_envp_addr: u32 = 0;
-pub var guest_pgmptr_addr: u32 = 0;
 var guest_wargv_addr: u32 = 0;
 var guest_wenvp_addr: u32 = 0;
 var command_line_published = false;
@@ -363,13 +125,10 @@ var command_line_published = false;
 /// Reset cached guest argv/envp state. Called by the WASM spawn handler
 /// so the child PE's CRT rebuilds argv from the new global_argv.
 pub fn resetGuestArgs() void {
-    guest_args_buf = null;
     guest_argv_addr = 0;
     guest_envp_addr = 0;
-    guest_pgmptr_addr = 0;
     guest_wargv_addr = 0;
     guest_wenvp_addr = 0;
-    guest_globals_addr = 0;
     command_line_published = false;
 }
 const guest_args_base: u32 = 0x04000000;
@@ -437,8 +196,8 @@ const ArgBlock = struct {
     }
 
     /// Copies argv and the guest-visible environment and returns the guest
-    /// addresses of their pointer arrays.
-    fn putArgs(self: *ArgBlock, comptime Unit: type) struct { argv: u32, envp: u32 } {
+    /// addresses of their pointer arrays and of the program's name.
+    fn putArgs(self: *ArgBlock, comptime Unit: type) struct { argv: u32, envp: u32, pgmptr: u32 } {
         // 1) Copy argv strings, record 32-bit addresses
         const argc_val: usize = @intCast(msvcrt.global_argc);
         var argv_addrs: [MAX_GUEST_ARGV]u32 = undefined;
@@ -477,19 +236,22 @@ const ArgBlock = struct {
             };
             envp_count += 1;
         }
-        return .{ .argv = argv, .envp = self.putPtrs(envp_addrs[0..envp_count]) };
+        return .{ .argv = argv, .envp = self.putPtrs(envp_addrs[0..envp_count]), .pgmptr = if (argv_count > 0) argv_addrs[0] else 0 };
     }
 };
 
 pub fn ensureGuestArgs() void {
-    if (guest_args_buf != null) return;
+    if (guest_argv_addr != 0) return;
     var block = ArgBlock.init(@ptrFromInt(guest_args_base), 256 * 1024) orelse return;
-    guest_args_buf = block.buf;
     const args = block.putArgs(u8);
     guest_argv_addr = args.argv;
     guest_envp_addr = args.envp;
-    // argv[0], or the array's null terminator
-    guest_pgmptr_addr = std.mem.readInt(u32, block.buf[args.argv - block.base ..][0..4], .little);
+    const globals = msvcrt.liveGlobals();
+    globals.argc = msvcrt.global_argc;
+    globals.argv = args.argv;
+    globals.environ = args.envp;
+    globals.initenv = args.envp;
+    globals.pgmptr = args.pgmptr;
     if (trace.enable_tracing) trace.print("MSVCRT: built guest args at 0x{X} ({d} bytes)\n", .{ block.base, block.pos });
 }
 
@@ -500,6 +262,12 @@ fn ensureWideGuestArgs() void {
     const args = block.putArgs(u16);
     guest_wargv_addr = args.argv;
     guest_wenvp_addr = args.envp;
+    const globals = msvcrt.liveGlobals();
+    globals.argc = msvcrt.global_argc;
+    globals.wargv = args.argv;
+    globals.wenviron = args.envp;
+    globals.winitenv = args.envp;
+    globals.wpgmptr = args.pgmptr;
     if (trace.enable_tracing) trace.print("MSVCRT: built wide guest args at 0x{X} ({d} bytes)\n", .{ block.base, block.pos });
 }
 
@@ -529,7 +297,7 @@ pub fn getmainargs(
         @as(*u32, @ptrFromInt(trace.addr(envp_ptr))).* = guest_envp_addr;
     }
 
-    updateGuestGlobals();
+    publishCommandLine();
 
     if (trace.enable_tracing) {
         trace.print("MSVCRT: __getmainargs argc={d} argv=0x{X} envp=0x{X}\n", .{
@@ -1097,37 +865,8 @@ pub fn putenv(envstring_ptr: usize) callconv(.c) i32 {
     return if (msvcrt.setEnvVar(key, if (val.len == 0) null else val)) 0 else -1;
 }
 
-/// Implementation status: Partially implemented
-pub fn p_pgmptr() callconv(.c) usize {
-    const g = ensureGuestGlobals();
-    if (g != 0) {
-        // argv[0] must be in guest memory for pgmptr.
-        ensureGuestArgs();
-        // pgmptr = argv[0]
-        if (x86_memory.guest_memory) |gmem| {
-            if (guest_argv_addr != 0) {
-                const first_arg = gmem.read32(guest_argv_addr);
-                gmem.write32(g + g_pgmptr, first_arg);
-                if (trace.enable_tracing) trace.print("MSVCRT: __p__pgmptr -> 0x{X} (points to string: '{s}')\n", .{ g + g_pgmptr, trace.c_span(first_arg) });
-            }
-        } else if (guest_argv_addr != 0) {
-            // Native x86_64: guest_argv_addr points to the low-4GB argv array.
-            // Read argv[0] directly from it.
-            const first_arg = @as(*const u32, @ptrFromInt(@as(usize, guest_argv_addr))).*;
-            @as(*align(1) u32, @ptrFromInt(@as(usize, g + g_pgmptr))).* = first_arg;
-        }
-        return g + g_pgmptr;
-    }
-    if (msvcrt.msvcrt_pgmptr == null and msvcrt.global_argc > 0) {
-        if (msvcrt.global_argv[0]) |first| {
-            msvcrt.msvcrt_pgmptr = @ptrCast(@constCast(first));
-        }
-    }
-    return @intFromPtr(&msvcrt.msvcrt_pgmptr);
-}
-
 /// Implementation status: Stub
-pub fn stub_XcptFilter(xcptnum: u32, pxcptinfoptrs: *anyopaque) callconv(.c) i32 {
+pub fn XcptFilter(xcptnum: u32, pxcptinfoptrs: *anyopaque) callconv(.c) i32 {
     _ = xcptnum;
     _ = pxcptinfoptrs;
     return 0;
@@ -1233,40 +972,8 @@ pub fn initterm_e(pfbegin: [*]const ?*const fn () callconv(.c) i32, pfend: [*]co
     return 0;
 }
 
-/// Implementation status: Partially implemented
-pub fn p_fmode() callconv(.c) usize {
-    return guestGlobal(g_fmode) orelse @intFromPtr(&msvcrt.msvcrt_fmode);
-}
-
-/// Implementation status: Partially implemented
-pub fn p_commode() callconv(.c) usize {
-    return guestGlobal(g_commode) orelse @intFromPtr(&msvcrt.msvcrt_commode);
-}
-
-/// Implementation status: Partially implemented
-pub fn p_initenv() callconv(.c) usize {
-    if (guestGlobal(g_initenv)) |addr| return addr;
-    msvcrt.msvcrt_initenv = @intFromPtr(msvcrt.global_envp);
-    return @intFromPtr(&msvcrt.msvcrt_initenv);
-}
-
-/// Implementation status: Partially implemented
-pub fn p_timezone() callconv(.c) *i32 {
-    return if (guestGlobal(g_timezone)) |addr| @ptrFromInt(addr) else &msvcrt.msvcrt_timezone;
-}
-
-/// Implementation status: Partially implemented
-pub fn p_daylight() callconv(.c) *i32 {
-    return if (guestGlobal(g_daylight)) |addr| @ptrFromInt(addr) else &msvcrt.msvcrt_daylight;
-}
-
-/// Implementation status: Partially implemented
-pub fn p_tzname() callconv(.c) *[2]?*anyopaque {
-    return if (guestGlobal(g_tzname)) |addr| @ptrFromInt(addr) else &msvcrt.msvcrt_tzname;
-}
-
 /// Implementation status: Stub
-pub fn stub_set_app_type(app_type: i32) callconv(.c) void {
+pub fn set_app_type(app_type: i32) callconv(.c) void {
     _ = app_type;
 }
 
@@ -1282,7 +989,7 @@ pub fn wgetmainargs(
     _ = dowildcard;
     _ = startinfo;
     ensureWideGuestArgs();
-    updateGuestGlobals();
+    publishCommandLine();
     argc.* = msvcrt.global_argc;
     argv.* = guest_wargv_addr;
     envp.* = guest_wenvp_addr;
@@ -1294,18 +1001,9 @@ pub fn abort() callconv(.c) void {
     platform.exitProcess(3);
 }
 
-pub fn stub_crt_atexit(func: usize) callconv(.c) i32 {
+pub fn crt_atexit(func: usize) callconv(.c) i32 {
     _ = func;
     return 0; // success
-}
-
-test "wide command line accounts for alignment padding and the terminator" {
-    var block: [8]u8 = @splat(0xaa);
-    const cmdline = @intFromPtr("A\x80");
-    try std.testing.expectEqual(0, copyWideCommandLine(block[0..7], 1, cmdline));
-    try std.testing.expectEqual(2, copyWideCommandLine(&block, 1, cmdline));
-    try std.testing.expectEqualSlices(u8, &.{ 0xaa, 0xaa, 'A', 0, 0xac, 0x20, 0, 0 }, &block);
-    try std.testing.expectEqual(2, copyWideCommandLine(&block, 2, cmdline));
 }
 
 test "putenv empty value deletes; getenv sees deletion" {
@@ -1429,51 +1127,62 @@ test "__wgetmainargs hands out UTF-16 behind 32-bit pointers" {
     try std.testing.expectEqualSlices(u16, wide("PATH=\u{e9}"), std.mem.span(@as([*:0]const u16, @ptrFromInt(env[0]))));
     try std.testing.expectEqual(@as(u32, 0), env[1]);
     // __p___wargv and __p__wenviron name variables holding the same arrays.
-    try std.testing.expectEqual(out[0], @as(*align(1) const u32, @ptrFromInt(p_wargv())).*);
-    try std.testing.expectEqual(out[2], @as(*align(1) const u32, @ptrFromInt(p_wenviron())).*);
+    try std.testing.expectEqual(out[0], @as(*align(1) const u32, @ptrFromInt(Accessor("wargv").get())).*);
+    try std.testing.expectEqual(out[2], @as(*align(1) const u32, @ptrFromInt(Accessor("wenviron").get())).*);
 }
 
-test "wide command line decodes the host's UTF-8" {
-    var block: [16]u8 = @splat(0xaa);
-    try std.testing.expectEqual(0, copyWideCommandLine(block[0..6], 0, @intFromPtr("\u{e9}\u{20ac}b")));
-    try std.testing.expectEqual(2, copyWideCommandLine(&block, 1, @intFromPtr("\u{e9}\u{20ac}b")));
-    try std.testing.expectEqualSlices(u8, &.{ 0xE9, 0, 0xAC, 0x20, 'b', 0, 0, 0 }, block[2..10]);
+test "a guest block refuses a string whose terminator does not fit" {
+    var block: ArgBlock = undefined;
+    var buf: [8]u8 align(4) = @splat(0xaa);
+    block = .{ .buf = buf[0..6], .base = 0x1000 };
+    try std.testing.expectEqual(null, block.putStr(u16, "\u{e9}\u{20ac}b"));
+    block = .{ .buf = &buf, .base = 0x1000 };
+    try std.testing.expectEqual(0x1000, block.putStr(u16, "\u{e9}\u{20ac}b"));
+    try std.testing.expectEqualSlices(u8, &.{ 0xE9, 0, 0xAC, 0x20, 'b', 0, 0, 0 }, &buf);
+    block.pos = 0;
+    // Not UTF-8: read as CP1252.
+    try std.testing.expectEqual(0x1000, block.putStr(u16, "A\x80"));
+    try std.testing.expectEqualSlices(u8, &.{ 'A', 0, 0xac, 0x20, 0, 0 }, buf[0..6]);
+    try std.testing.expectEqual(null, block.putStr(u8, ""));
 }
 
-test "_acmdln and _wcmdln carry the command line once startup asks for argv" {
-    if (comptime !platform.is_x86_64) return error.SkipZigTest;
-    const saved = .{ msvcrt.msvcrt_acmdln, command_line_published };
-    defer msvcrt.msvcrt_acmdln, command_line_published = saved;
-    const globals: [*]u8 = @ptrFromInt(ensureGuestGlobals());
-    msvcrt.msvcrt_acmdln = @intFromPtr("a.exe \u{e9}");
-    command_line_published = false;
-    publishCommandLine();
-    const narrow: [*:0]const u8 = @ptrFromInt(std.mem.readInt(u32, globals[g_acmdln..][0..4], .little));
-    try std.testing.expectEqualStrings("a.exe \u{e9}", std.mem.span(narrow));
-    const wide: [*:0]const u16 = @ptrFromInt(std.mem.readInt(u32, globals[g_wcmdln..][0..4], .little));
-    try std.testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("a.exe \u{e9}"), std.mem.span(wide));
-}
-
-test "both command line exports are filled in guest memory" {
-    var mem: [32 * 1024]u8 = @splat(0);
+test "_acmdln and _wcmdln carry the command line" {
+    const saved = .{ msvcrt.msvcrt_acmdln, command_line_published, x86_memory.guest_memory, msvcrt.guest_globals };
+    defer msvcrt.msvcrt_acmdln, command_line_published, x86_memory.guest_memory, msvcrt.guest_globals = saved;
+    var mem: [64 * 1024]u8 = @splat(0);
     var gmem: x86_memory.GuestMemory = .{ .base = &mem, .base_addr = 0x40_0000, .heap_start = 1024, .heap_cursor = 1024 };
-    const saved = .{ x86_memory.guest_memory, msvcrt.msvcrt_acmdln, command_line_published, command_line_exports };
-    defer x86_memory.guest_memory, msvcrt.msvcrt_acmdln, command_line_published, command_line_exports = saved;
-    x86_memory.guest_memory = &gmem;
     msvcrt.msvcrt_acmdln = @intFromPtr("a.exe \u{e9}");
-    command_line_published = false;
-
-    const Exports = struct {
-        fn resolveExport(_: @This(), _: []const u8, name: []const u8) ?struct { addr: usize } {
-            return .{ .addr = if (name[1] == 'a') 0x40_0010 else 0x40_0020 };
+    for ([_]?*x86_memory.GuestMemory{ null, &gmem }) |memory| {
+        if (memory == null and !platform.host_pointers_fit_u32) continue;
+        x86_memory.guest_memory = memory;
+        // Relocated, the exports name the guest's copy.
+        var environment: @import("../../loader/env.zig").Environment = .init(std.testing.allocator);
+        defer environment.deinit();
+        try registerVariables(&environment, "MSVCRT.dll");
+        if (memory) |guest| {
+            try environment.relocateDataExports(guest, &mem, guest.base_addr);
+            locateCommandLineExports(&environment);
         }
-    };
-    locateCommandLineExports(Exports{});
-    publishCommandLine();
-    const narrow = mem[gmem.read32(0x40_0010) - gmem.base_addr ..];
-    try std.testing.expectEqualStrings("a.exe \u{e9}\x00", narrow[0..9]);
-    const wide = mem[gmem.read32(0x40_0020) - gmem.base_addr ..];
-    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(std.unicode.utf8ToUtf16LeStringLiteral("a.exe \u{e9}\x00")), wide[0..16]);
+        command_line_published = false;
+        publishCommandLine();
+        const narrow = readVariable(&environment, "_acmdln");
+        try std.testing.expectEqualStrings("a.exe \u{e9}", std.mem.span(@as([*:0]const u8, @ptrFromInt(x86_memory.guestToHost(narrow)))));
+        const wide: [*:0]align(1) const u16 = @ptrFromInt(x86_memory.guestToHost(readVariable(&environment, "_wcmdln")));
+        try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(std.unicode.utf8ToUtf16LeStringLiteral("a.exe \u{e9}\x00")), @as([*]const u8, @ptrCast(wide))[0..16]);
+        // An accessor names the same variable, and pointers lead to guest data.
+        inline for (variables) |name| {
+            try std.testing.expectEqual(environment.resolveExport("MSVCRT.dll", name).?.addr, Accessor(field(name)).get());
+        }
+        const classes: [*]align(1) const u16 = @ptrFromInt(x86_memory.guestToHost(readVariable(&environment, "_pctype")));
+        try std.testing.expectEqual(0x81, classes['A']);
+        const zone: [*:0]const u8 = @ptrFromInt(x86_memory.guestToHost(readVariable(&environment, "_tzname")));
+        try std.testing.expectEqualStrings("UTC", std.mem.span(zone));
+        try std.testing.expectEqual(0x0501, readVariable(&environment, "_winver"));
+    }
+}
+
+fn readVariable(environment: anytype, name: []const u8) u32 {
+    return @as(*align(1) const u32, @ptrFromInt(x86_memory.guestToHost(environment.resolveExport("MSVCRT.dll", name).?.addr))).*;
 }
 
 test "_initterm_e under the interpreter returns the first nonzero result" {

@@ -31,7 +31,7 @@ pub fn calloc(num: usize, size: usize) callconv(.c) ?*anyopaque {
 }
 
 /// Implementation status: Partially implemented (freed blocks recycle by exact size)
-pub fn stub_free(ptr: ?*anyopaque) callconv(.c) void {
+pub fn free(ptr: ?*anyopaque) callconv(.c) void {
     if (ptr) |p| stub_common.raw_free(p);
 }
 
@@ -39,7 +39,7 @@ pub fn stub_free(ptr: ?*anyopaque) callconv(.c) void {
 pub fn realloc(ptr: ?*anyopaque, size: usize) callconv(.c) ?*anyopaque {
     if (trace.enable_tracing) trace.print("MSVCRT: realloc({x}, {x})\n", .{ @intFromPtr(ptr), size });
     if (size == 0) {
-        stub_free(ptr);
+        free(ptr);
         return null;
     }
     return stub_common.raw_realloc(ptr, size);
