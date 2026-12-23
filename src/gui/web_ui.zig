@@ -225,13 +225,14 @@ fn copyCached(allocator: std.mem.Allocator, field: *const ?[]const u8) ?[]const 
     return allocator.dupe(u8, json) catch null;
 }
 
-/// Replays the guest thread's cached UI state to a client that just
-/// connected. Each field is copied under `cache_mutex` and sent after the
-/// lock is released: a `pushMessage` blocks on a socket write, and
+/// Replays the guest thread's cached UI state to `ws`, a client that just
+/// connected; the others have it already, and a second copy would reopen a
+/// dialog or clear their canvas. Each field is copied under `cache_mutex` and
+/// sent after the lock is released: the send blocks on a socket write, and
 /// `cache_mutex` is a plain spinlock the guest thread also needs to refill
 /// these strings, so sending under it would stall the emulator on one slow
 /// browser.
-fn replayCachedState(allocator: std.mem.Allocator) void {
+fn replayCachedState(ws: *std.http.Server.WebSocket, allocator: std.mem.Allocator) !void {
     inline for (.{
         &renderer.last_resolution_json,
         &renderer.dynamic_menu_json,
@@ -251,8 +252,8 @@ fn replayCachedState(allocator: std.mem.Allocator) void {
         // disconnect; free each copy after sending or every reconnect
         // strands one copy of every cached field for that connection's life.
         if (copyCached(allocator, field)) |json| {
-            pushMessage(json);
-            allocator.free(json);
+            defer allocator.free(json);
+            try ws.writeMessage(json, .text);
         }
     }
 
@@ -291,10 +292,7 @@ fn replayCachedState(allocator: std.mem.Allocator) void {
         log.warn("WebUI: replay dropped {d} cached control update(s)", .{dropped_replay});
     }
 
-    for (updates.items) |json| {
-        pushMessage(json);
-        allocator.free(json);
-    }
+    for (updates.items) |json| try ws.writeMessage(json, .text);
 }
 
 fn serverLoop() void {
@@ -880,41 +878,32 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 log.warn("WebUI: client {d}: WebSocket upgrade refused, {d} clients already registered", .{ client_id, max_ws_clients });
                 return refuse(stream, &req, .service_unavailable, "Too many clients", null);
             }
-            clients.append(g_allocator, .{ .stream = stream, .client_id = client_id }) catch |err| {
-                // Registration failed, so broadcasts will never reach this
-                // client; log it instead of silently dropping the socket from
-                // every later frame. The client is still served by its
-                // handler thread, so this is a warn, not a close.
-                log.warn("WebUI: client {d}: cannot register for broadcasts: {}", .{ client_id, err });
-            };
-            clients_mutex.unlock();
-
-            var ws = req.respondWebSocket(.{ .key = upgrade.websocket.? }) catch |err| {
-                // Registered above, but the handshake failed: deregister or
-                // the entry occupies one of max_ws_clients slots forever and
-                // broadcasts keep writing to the closing fd. handleClient
-                // closes the stream on this error return.
-                clients_mutex.lock();
-                _ = deregister(stream);
-                clients_mutex.unlock();
-                return err;
-            };
-            ws.flush() catch |err| {
-                log.warn("WebUI: client {d}: WebSocket handshake flush failed: {}", .{ client_id, err });
+            // Registered last, all under one lock: a broadcast before the 101
+            // response would be read as the response. A record cached during
+            // the replay waits for the lock to be pushed, so it is not lost.
+            var ws = blk: {
+                defer clients_mutex.unlock();
+                var ws = try req.respondWebSocket(.{ .key = upgrade.websocket.? });
+                try ws.flush();
+                // Frame last: the replayed set_resolution clears the canvas,
+                // and a client drops a frame that does not fit the size it
+                // knows. The guest may be mid-paint, so this frame is sent
+                // without being remembered: its next push goes out even if the
+                // pixels match.
+                try replayCachedState(&ws, allocator);
+                sent_frame_len = 0;
+                try ws.writeMessage(visibleFrame(), .binary);
+                clients.append(g_allocator, .{ .stream = stream, .client_id = client_id }) catch |err| {
+                    // Broadcasts will never reach this client; log it instead
+                    // of silently leaving it on its first frame. Its handler
+                    // thread still serves it, so this is a warn, not a close.
+                    log.warn("WebUI: client {d}: cannot register for broadcasts: {}", .{ client_id, err });
+                };
+                break :blk ws;
             };
             // The connection is live for broadcasts now; this record is the
             // join point between the HTTP handshake and the frame records.
             log.info("WebUI: client {d}: WebSocket connected", .{client_id});
-
-            // Frame last: the replayed set_resolution clears the canvas, and
-            // a client drops a frame that does not fit the size it knows. The
-            // guest may be mid-paint, so this frame is sent without being
-            // remembered: its next push goes out even if the pixels match.
-            replayCachedState(allocator);
-            clients_mutex.lock();
-            sent_frame_len = 0;
-            broadcastLocked(&.{visibleFrame()}, .binary);
-            clients_mutex.unlock();
 
             // Per-message arena reset with retained capacity so long-lived
             // connections (mouse/key streams) never leak JSON parse trees.
@@ -2909,4 +2898,94 @@ fn mapBrowserKey(key_str: []const u8) usize {
     if (std.mem.eql(u8, key_str, "Digit3")) return 0x33;
     if (std.mem.eql(u8, key_str, "Digit4")) return 0x34;
     return 0;
+}
+
+/// One end of a socket pair as a client stream, the other as the browser's fd.
+const TestClient = struct {
+    stream: std.Io.net.Stream,
+    peer: i32,
+
+    fn open() !TestClient {
+        if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
+        const linux = std.os.linux;
+        var fds: [2]i32 = undefined;
+        if (linux.errno(linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &fds)) != .SUCCESS) return error.SkipZigTest;
+        return .{ .stream = .{ .socket = .{ .handle = fds[0], .address = try .parse("127.0.0.1", 0) } }, .peer = fds[1] };
+    }
+
+    /// Sends the upgrade request, ends the connection, and serves it.
+    fn connect(client: TestClient, id: u64) !void {
+        const linux = std.os.linux;
+        const request = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:1995\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" ++
+            "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+        _ = linux.write(client.peer, request, request.len);
+        _ = linux.shutdown(client.peer, linux.SHUT.WR);
+        try handleClientInner(client.stream, id);
+    }
+
+    /// The bytes waiting on the browser's side.
+    fn received(client: TestClient, buf: []u8) []const u8 {
+        const n = std.os.linux.recvfrom(client.peer, buf.ptr, buf.len, std.os.linux.MSG.DONTWAIT, null, null);
+        return if (std.os.linux.errno(n) == .SUCCESS) buf[0..n] else buf[0..0];
+    }
+};
+
+fn useTestClients() void {
+    g_allocator = std.testing.allocator;
+    clients = .empty;
+}
+
+test "a new client gets the cached state, and the others get no second copy" {
+    useTestClients();
+    defer clients.deinit(std.testing.allocator);
+    const saved_title = renderer.last_title_json;
+    defer renderer.last_title_json = saved_title;
+    renderer.last_title_json = "{\"type\":\"set_title\",\"title\":\"cached\"}";
+
+    const old = try TestClient.open();
+    defer _ = std.os.linux.close(old.peer);
+    defer old.stream.close(runtime.io());
+    try clients.append(std.testing.allocator, .{ .stream = old.stream, .client_id = 1 });
+
+    const new = try TestClient.open();
+    defer _ = std.os.linux.close(new.peer);
+    try new.connect(2);
+
+    var buf: [4096]u8 = undefined;
+    const got = new.received(&buf);
+    try std.testing.expect(std.mem.startsWith(u8, got, "HTTP/1.1 101 "));
+    try std.testing.expect(std.mem.find(u8, got, "cached") != null);
+    try std.testing.expectEqual(@as(usize, 0), old.received(&buf).len);
+    try std.testing.expectEqual(@as(usize, 1), clients.items.len);
+}
+
+test "no broadcast reaches a client before its 101 response" {
+    useTestClients();
+    defer clients.deinit(std.testing.allocator);
+
+    // The pusher sends a few messages per connection: nobody reads the socket
+    // while it is served, and a full one would block the broadcast.
+    var budget: std.atomic.Value(u32) = .init(0);
+    var stop: std.atomic.Value(bool) = .init(false);
+    const pusher = try std.Thread.spawn(.{}, struct {
+        fn run(left: *std.atomic.Value(u32), flag: *std.atomic.Value(bool)) void {
+            while (!flag.load(.acquire)) {
+                if (left.load(.acquire) == 0) continue;
+                pushMessage("{}");
+                _ = left.fetchSub(1, .acq_rel);
+            }
+        }
+    }.run, .{ &budget, &stop });
+    defer pusher.join();
+    defer stop.store(true, .release);
+
+    for (0..500) |id| {
+        const client = try TestClient.open();
+        while (budget.load(.acquire) != 0) std.atomic.spinLoopHint();
+        budget.store(100, .release);
+        defer _ = std.os.linux.close(client.peer);
+        try client.connect(id + 1);
+        var buf: [64]u8 = undefined;
+        try std.testing.expect(std.mem.startsWith(u8, client.received(&buf), "HTTP/1.1 101 "));
+    }
 }
