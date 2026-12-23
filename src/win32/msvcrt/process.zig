@@ -1135,8 +1135,8 @@ pub fn stub_XcptFilter(xcptnum: u32, pxcptinfoptrs: *anyopaque) callconv(.c) i32
 
 /// Implementation status: Partially implemented
 pub fn initterm(pfbegin: [*]const ?*const fn () callconv(.c) void, pfend: [*]const ?*const fn () callconv(.c) void) callconv(.c) void {
-    if (comptime !platform.is_native) {
-        // On WASM, the function pointers are guest x86 addresses stored as
+    if (comptime platform.uses_guest_memory) {
+        // There, the function pointers are guest x86 addresses stored as
         // u32 values in the PE's .CRT section. We read them and enqueue for
         // the interpreter to execute after this stub returns.
         const begin_addr = @intFromPtr(pfbegin);
@@ -1216,7 +1216,7 @@ fn emitCheckedInit(code: *[checked_init_size]u8, at: u32, func: u32) void {
 /// _initterm_e — like _initterm but callbacks return int (0 = success)
 /// Implementation status: Partially implemented
 pub fn initterm_e(pfbegin: [*]const ?*const fn () callconv(.c) i32, pfend: [*]const ?*const fn () callconv(.c) i32) callconv(.c) i32 {
-    if (comptime !platform.is_native) {
+    if (comptime platform.uses_guest_memory) {
         const begin_addr = @intFromPtr(pfbegin);
         const end_addr = @intFromPtr(pfend);
         if (trace.enable_tracing) trace.print("MSVCRT: _initterm_e({x}, {x}) [WASM collect]\n", .{ begin_addr, end_addr });

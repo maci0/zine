@@ -77,7 +77,7 @@ var tables: Tables = .{};
 var tables_va: u32 = 0;
 
 fn tablesVa() u32 {
-    if (comptime platform.is_wasm) {
+    if (comptime platform.uses_guest_memory) {
         if (tables_va == 0) {
             const gmem = x86_memory.guest_memory orelse return 0;
             const va = gmem.guestAlloc(@sizeOf(Tables));

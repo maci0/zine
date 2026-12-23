@@ -24,7 +24,7 @@ pub const CONTEXT = teb_layout.CONTEXT;
 /// Read a u32 the guest can see: on WASM the address is a guest VA (read via
 /// guest memory); on native, guest == host (direct pointer read).
 pub fn readGuestU32(va: u32) u32 {
-    if (comptime platform.is_wasm) {
+    if (comptime platform.uses_guest_memory) {
         if (x86_memory.guest_memory) |gmem| return gmem.read32(va);
         return 0;
     }
@@ -32,7 +32,7 @@ pub fn readGuestU32(va: u32) u32 {
 }
 
 pub fn writeGuestU32(va: u32, value: u32) void {
-    if (comptime platform.is_wasm) {
+    if (comptime platform.uses_guest_memory) {
         if (x86_memory.guest_memory) |gmem| gmem.write32(va, value);
         return;
     }
@@ -195,7 +195,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
             }
             // On WASM, a host-side _except_handler3 that accepted sets the
             // redirect for the suspended interpreter — stop the walk.
-            if (comptime platform.is_wasm) {
+            if (comptime platform.uses_guest_memory) {
                 if (seh_state.wasm_seh_redirect != null) {
                     if (trace.enable_tracing) trace.print("  WASM SEH redirect set — stopping walk\n", .{});
                     return;
@@ -213,7 +213,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
                     if (trace.enable_tracing) trace.print("  ExceptionContinueExecution: EIP unchanged ({x}), treating as ContinueSearch\n", .{ctx.Eip});
                 } else {
                     if (trace.enable_tracing) trace.print("  ExceptionContinueExecution: resuming at EIP={x}\n", .{ctx.Eip});
-                    if (comptime platform.is_native) {
+                    if (comptime !platform.uses_guest_memory) {
                         resumeAt(ctx);
                     }
                     return;
@@ -315,7 +315,7 @@ pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, retur
 /// itself on the guest's stack, or for the WASM interpreter, which gives stubs
 /// a stack of their own, space below the guest's.
 pub fn guestLocal(comptime T: type, local: *T) *T {
-    if (comptime !platform.is_wasm) return local;
+    if (comptime !platform.uses_guest_memory) return local;
     seh_state.seh_current_guest_esp = (seh_state.seh_current_guest_esp -% @sizeOf(T)) & ~@as(u32, 15);
     return @ptrFromInt(trace.addr(seh_state.seh_current_guest_esp));
 }
@@ -365,7 +365,7 @@ noinline fn callHandler(handler: u32, record: u32, frame: u32, context: u32) ?u3
         }
         return @import("../../x86/compat_thunks.zig").callCompat32_4(handler, record, frame, context, 0);
     }
-    if (comptime platform.is_wasm) return interpret(handler, seh_state.seh_current_guest_ebp, 0, &.{ record, frame, context, 0 });
+    if (comptime platform.uses_guest_memory) return interpret(handler, seh_state.seh_current_guest_ebp, 0, &.{ record, frame, context, 0 });
     return 1; // ExceptionContinueSearch
 }
 
@@ -402,7 +402,7 @@ pub noinline fn callGuestCode(target: u32, ebp: u32, this: u32, args: []const u3
         @memcpy(frame[3..][0..args.len], args);
         return compat_thunks.callCompat32Args(compat_thunks.register_call_stub, frame[0 .. 3 + args.len]);
     }
-    if (comptime platform.is_wasm) return interpret(target, ebp, this, args);
+    if (comptime platform.uses_guest_memory) return interpret(target, ebp, this, args);
     return 0;
 }
 
@@ -467,7 +467,7 @@ fn resumeAt(ctx: *const CONTEXT) noreturn {
 /// Continues the guest at `eip` with the stack of a frame that took an
 /// exception. On WASM the stub's caller is redirected once the stub returns.
 pub fn jumpToGuest(eip: u32, esp: u32, ebp: u32) void {
-    if (comptime platform.is_wasm) {
+    if (comptime platform.uses_guest_memory) {
         seh_state.wasm_seh_redirect = .{ .eip = eip, .esp = esp, .ebp = ebp };
         return;
     }
@@ -594,7 +594,7 @@ pub const TestGuest = struct {
     pub const base = 0x20000000;
     const size = 0x10000;
     pub const stack = base + size - 256;
-    pub const runs = platform.is_x86 or platform.is_wasm;
+    pub const runs = platform.is_x86 or platform.uses_guest_memory;
 
     memory: x86_memory.GuestMemory,
     saved_memory: ?*x86_memory.GuestMemory,
@@ -604,7 +604,7 @@ pub const TestGuest = struct {
     pub fn start(self: *TestGuest) !void {
         self.saved_memory = x86_memory.guest_memory;
         self.saved_teb = teb_layout.tebBaseAddr();
-        if (comptime platform.is_wasm) {
+        if (comptime platform.uses_guest_memory) {
             self.bytes = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(4096), size);
             @memset(self.bytes, 0);
             self.memory = .{ .base = self.bytes, .base_addr = base };
@@ -618,7 +618,7 @@ pub const TestGuest = struct {
     pub fn stop(self: *TestGuest) void {
         teb_layout.setTebBaseAddr(self.saved_teb);
         x86_memory.guest_memory = self.saved_memory;
-        if (comptime platform.is_wasm) std.testing.allocator.free(self.bytes) else platform.munmap(self.bytes);
+        if (comptime platform.uses_guest_memory) std.testing.allocator.free(self.bytes) else platform.munmap(self.bytes);
     }
 
     pub fn put(self: *TestGuest, offset: u32, comptime T: type, items: []const T) void {

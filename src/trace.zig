@@ -137,13 +137,9 @@ test "guest strings may end at the last byte of a mapping" {
 
 /// Translate a guest virtual address to a host address.
 /// On native x86, this is a no-op (guest addresses ARE host addresses).
-/// On WASM, translates through the GuestMemory buffer.
+/// On WASM and macOS, translates through the GuestMemory buffer.
 pub fn addr(guest_addr: usize) usize {
-    // `builtin` target check, not platform.is_native: this low-level bridge
-    // is itself imported by platform backends (via compat_thunks), so
-    // importing platform.zig here would close a cycle. The two predicates
-    // agree: is_native is false exactly on WASM targets.
-    if (comptime builtin.target.cpu.arch.isWasm()) {
+    if (comptime @import("platform.zig").uses_guest_memory) {
         return x86_memory.guestToHost(guest_addr);
     }
     return guest_addr;

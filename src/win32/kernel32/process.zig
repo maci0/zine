@@ -231,7 +231,7 @@ fn loadLibrary(name: []const u8) usize {
                 };
             }
 
-            if (comptime platform.is_wasm) {
+            if (comptime platform.uses_guest_memory) {
                 loader.copyModuleToGuest(mod);
             }
 
@@ -2979,7 +2979,7 @@ test "ExitThread ends the thread from any depth and frees its compat calls" {
 }
 
 test "interpreted threads and callbacks run on guest addresses" {
-    if (comptime !platform.is_wasm) return error.SkipZigTest;
+    if (comptime !platform.uses_guest_memory) return error.SkipZigTest;
     const thunks = @import("../../x86/thunks.zig");
     const base = try std.testing.allocator.alloc(u8, 12 * 1024 * 1024);
     defer std.testing.allocator.free(base);

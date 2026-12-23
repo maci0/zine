@@ -68,7 +68,7 @@ pub fn stub_UuidToStringA(uuid_ptr: usize, string_ptr: usize) callconv(w32cc.WIN
 
     // On WASM, allocate from guest heap so the x86 code can read the string.
     // On native, allocate from page_allocator (host addresses work directly).
-    if (comptime !platform.is_native) {
+    if (comptime platform.uses_guest_memory) {
         if (x86_memory.guest_memory) |gmem| {
             const guest_va = gmem.guestAlloc(uuid_len + 1);
             if (guest_va != 0) {
@@ -108,10 +108,10 @@ pub fn stub_RpcStringFreeA(string_ptr: usize) callconv(w32cc.WINAPI) i32 {
             // pointers, so a guest-owned string stays untouched.
             // A guest caller's double free would corrupt the guest
             // free list, which C makes UB anyway.
-            // On a native host with guest memory (the WASM-mode test host)
+            // Without guest memory, or on a unit-test host that sets one,
             // the pointer may be a raw_alloc block translated by the caller;
             // raw_free handles both guest and native blocks.
-            if (platform.is_native or x86_memory.guest_memory == null) {
+            if (!platform.uses_guest_memory or x86_memory.guest_memory == null) {
                 @import("shared.zig").raw_free(@ptrFromInt(trace.addr(str)));
             } else {
                 x86_memory.guest_memory.?.guestFreeSized(str, 37);
