@@ -1742,13 +1742,22 @@ fn setTooltipText(hwnd: usize, text: []const u8) void {
     e.len = @intCast(text_utils.copyCString(&e.text, text));
 }
 
-/// SendMessageTimeoutA — sends a message with a timeout.
-/// Delegates to SendMessageA and returns its result.
-pub fn SendMessageTimeoutA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, fuFlags: u32, uTimeout: u32) callconv(w32cc.WINAPI) isize {
-    _ = fuFlags;
-    _ = uTimeout;
-    if (trace.enable_tracing) trace.print("USER32: SendMessageTimeoutA(hwnd={x}, Msg={x}, wParam={x})\n", .{ hWnd, Msg, wParam });
-    return SendMessageA(hWnd, Msg, wParam, lParam);
+/// SendMessageTimeoutA/W — SendMessage with a time limit. The limit never
+/// applies: the call runs on the sender's thread. The message's own result goes
+/// to `lpdwResult`; the return value only says that the call did not time out.
+pub fn SendMessageTimeoutA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, fuFlags: u32, uTimeout: u32, lpdwResult: ?*align(1) u32) callconv(w32cc.WINAPI) isize {
+    _ = .{ fuFlags, uTimeout };
+    return messageDelivered(sendMessage("SendMessageTimeoutA", hWnd, Msg, wParam, lParam, false), lpdwResult);
+}
+
+pub fn SendMessageTimeoutW(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, fuFlags: u32, uTimeout: u32, lpdwResult: ?*align(1) u32) callconv(w32cc.WINAPI) isize {
+    _ = .{ fuFlags, uTimeout };
+    return messageDelivered(sendMessage("SendMessageTimeoutW", hWnd, Msg, wParam, lParam, true), lpdwResult);
+}
+
+fn messageDelivered(result: isize, lpdwResult: ?*align(1) u32) isize {
+    if (lpdwResult) |out| out.* = @truncate(@as(usize, @bitCast(result)));
+    return 1;
 }
 
 /// WaitMessage — blocks until the queue holds something or one frame passes.
@@ -2666,6 +2675,19 @@ test "list box requests report LB_ERR and searches start after wParam" {
     try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0188, 0, 0));
     try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0182, 1, 0));
     try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x0188, 0, 0));
+}
+
+test "SendMessageTimeout stores the message result and returns nonzero" {
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+    const hwnd: usize = 0x10018;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "ListBox");
+    var result: u32 = 0xCCCCCCCC;
+    try testing.expectEqual(@as(isize, 1), SendMessageTimeoutW(hwnd, 0x0180, 0, @bitCast(@intFromPtr(L("one"))), 0, 100, &result));
+    try testing.expectEqual(@as(u32, 0), result);
+    try testing.expectEqual(@as(isize, 1), SendMessageTimeoutA(hwnd, 0x018B, 0, 0, 0, 100, &result));
+    try testing.expectEqual(@as(u32, 1), result);
+    try testing.expectEqual(@as(isize, 1), SendMessageTimeoutA(hwnd, 0x018B, 0, 0, 0, 100, null));
 }
 
 test "up-down range takes the maximum from the low word, both signed" {
