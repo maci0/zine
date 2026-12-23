@@ -187,7 +187,9 @@ const IDirectDrawSurfaceVtbl = extern struct {
 // --- Instances ---
 
 var global_ddraw: IDirectDraw = undefined;
-var global_primary_surface: IDirectDrawSurface = undefined;
+/// The same as IDirectDraw, whose SetDisplayMode has two arguments less.
+var global_ddraw1: IDirectDraw = undefined;
+var global_primary_surface: IDirectDrawSurface = .{};
 var global_clipper: IDirectDrawClipper = undefined;
 
 /// Windows bounds the number of surfaces by memory alone.
@@ -450,6 +452,17 @@ fn ddraw_QueryInterface(this: *anyopaque, riid: usize, ppvObj: *?*anyopaque) cal
             ppvObj.* = @ptrCast(&d3d7.global_d3d7);
             return w32.S_OK;
         }
+        if (first_dword == 0x6C14DB80) { // IID_IDirectDraw
+            ppvObj.* = @ptrCast(&global_ddraw1);
+            return w32.S_OK;
+        }
+        if (first_dword == 0xB3A6F3E0 or // IID_IDirectDraw2
+            first_dword == 0x9C59509A or // IID_IDirectDraw4
+            first_dword == 0x15E65EC0) // IID_IDirectDraw7
+        {
+            ppvObj.* = @ptrCast(&global_ddraw);
+            return w32.S_OK;
+        }
         if (first_dword == 0x93281502) { // IID_IDirect3DTexture2
             if (trace.enable_tracing) trace.print("DDRAW: QueryInterface -> IDirect3DTexture2\n", .{});
             ppvObj.* = @ptrCast(d3d7.allocTexture());
@@ -459,7 +472,7 @@ fn ddraw_QueryInterface(this: *anyopaque, riid: usize, ppvObj: *?*anyopaque) cal
         if (trace.enable_tracing) trace.print("DDRAW: QueryInterface(riid=NULL)\n", .{});
     }
 
-    // For IDirectDraw upgrades (IDirectDraw4, IDirectDraw7, etc.), return self
+    // For IUnknown and the versions of a surface, return self
     ppvObj.* = this;
     return w32.S_OK;
 }
@@ -754,6 +767,11 @@ fn ddraw_SetDisplayMode(this: *IDirectDraw, dwWidth: u32, dwHeight: u32, dwBPP: 
         }
     }
     return w32.DD_OK;
+}
+
+/// SetDisplayMode of the first IDirectDraw.
+fn ddraw1_SetDisplayMode(this: *IDirectDraw, width: u32, height: u32, depth: u32) callconv(w32cc.WINAPI) i32 {
+    return ddraw_SetDisplayMode(this, width, height, depth, 0, 0);
 }
 
 /// IDirectDraw::SetCooperativeLevel — how the guest shares the screen.
@@ -1145,6 +1163,7 @@ fn surface_GetPixelFormat(this: *IDirectDrawSurface, lpDDPixelFormat: usize) cal
 
 var clipper_vtbl: IDirectDrawClipperVtbl = undefined;
 var ddraw_vtbl: IDirectDrawVtbl = undefined;
+var ddraw1_vtbl: IDirectDrawVtbl = undefined;
 var surface_vtbl: IDirectDrawSurfaceVtbl = undefined;
 
 /// Registers the DirectDraw module and its vtables.
@@ -1255,7 +1274,11 @@ pub fn register(environment: *env.Environment) !void {
         .GetLOD = answering(0),
     };
 
+    ddraw1_vtbl = ddraw_vtbl;
+    ddraw1_vtbl.SetDisplayMode = method(ddraw1_SetDisplayMode);
+
     global_ddraw.lpVtbl = &ddraw_vtbl;
+    global_ddraw1.lpVtbl = &ddraw1_vtbl;
     global_primary_surface.lpVtbl = &surface_vtbl;
     global_clipper.lpVtbl = &clipper_vtbl;
 
@@ -1274,7 +1297,8 @@ fn stub_DirectDrawCreate(lpGUID: usize, lplpDD: *?*IDirectDraw, pUnkOuter: usize
     _ = pUnkOuter;
     if (trace.enable_tracing) trace.print("DDRAW: DirectDrawCreate()\n", .{});
 
-    lplpDD.* = &global_ddraw;
+    // The guest asks QueryInterface for a later version.
+    lplpDD.* = &global_ddraw1;
     return w32.DD_OK;
 }
 
@@ -1483,6 +1507,15 @@ test "DirectDraw vtables match the SDK's slot count and argument counts" {
     const expectArity = @import("com.zig").expectArity;
     try expectArity("311423233", &clipper_vtbl);
     try expectArity("311145435513232222213634311343", &ddraw_vtbl);
+    // SetDisplayMode of the first version has no refresh rate and no flags.
+    try expectArity("311145435513232222213434311343", &ddraw1_vtbl);
+    var created: ?*IDirectDraw = null;
+    try std.testing.expectEqual(w32.DD_OK, stub_DirectDrawCreate(0, &created, 0));
+    try std.testing.expectEqual(&ddraw1_vtbl, created.?.lpVtbl);
+    var later: ?*anyopaque = null;
+    const iid_ddraw2 = [4]u32{ 0xB3A6F3E0, 0x11CF2B43, 0xAA00DEA2, 0x5633B900 };
+    try std.testing.expectEqual(w32.S_OK, ddraw_QueryInterface(created.?, @intFromPtr(&iid_ddraw2), &later));
+    try std.testing.expectEqual(@as(*anyopaque, &global_ddraw), later.?);
     try expectArity("3112264633433222322322231521233226232223542212222", &surface_vtbl);
 }
 
