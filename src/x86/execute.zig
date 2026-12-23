@@ -683,7 +683,7 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
         0x50...0x57 => pushSized(cpu, insn.op_size, readOperand(cpu, insn, 0)),
         0x68 => pushSized(cpu, insn.op_size, insn.imm),
         // PUSH imm8 sign-extended (6A)
-        0x6A => cpu.push32(insn.imm),
+        0x6A => pushSized(cpu, insn.op_size, insn.imm),
         // POP reg (58-5F), POP r/m (8F /0) — e.g. POP DWORD PTR FS:[0] for
         // SEH epilogue.
         0x58...0x5F, 0x8F => writeOperand(cpu, insn, 0, popSized(cpu, insn.op_size)),
@@ -800,7 +800,7 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
         // LEAVE (C9)
         0xC9 => {
             cpu.esp = cpu.ebp;
-            cpu.ebp = cpu.pop32();
+            writeRegSized(cpu, 5, popSized(cpu, insn.op_size), insn.op_size);
         },
 
         // Shift/Rotate Group 2 (C0,C1,D0-D3)
@@ -965,28 +965,19 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
             log.warn("x86: BCD adjust 0x{X:0>2} stubbed at 0x{X}", .{ opcode, eip });
         },
 
-        // PUSHAD (0x60)
+        // PUSHAD, PUSHAW (60): EAX to EDI, with ESP as it was before
         0x60 => {
-            const tmp = cpu.esp;
-            cpu.push32(cpu.eax);
-            cpu.push32(cpu.ecx);
-            cpu.push32(cpu.edx);
-            cpu.push32(cpu.ebx);
-            cpu.push32(tmp);
-            cpu.push32(cpu.ebp);
-            cpu.push32(cpu.esi);
-            cpu.push32(cpu.edi);
+            const regs = cpu.gprs().*;
+            for (regs) |val| pushSized(cpu, insn.op_size, val);
         },
-        // POPAD (0x61)
+        // POPAD, POPAW (61): the ESP slot is skipped
         0x61 => {
-            cpu.edi = cpu.pop32();
-            cpu.esi = cpu.pop32();
-            cpu.ebp = cpu.pop32();
-            _ = cpu.pop32();
-            cpu.ebx = cpu.pop32();
-            cpu.edx = cpu.pop32();
-            cpu.ecx = cpu.pop32();
-            cpu.eax = cpu.pop32();
+            var i: u3 = 7;
+            while (true) : (i -= 1) {
+                const val = popSized(cpu, insn.op_size);
+                if (i != 4) writeRegSized(cpu, i, val, insn.op_size);
+                if (i == 0) break;
+            }
         },
 
         // BOUND (0x62): no-op in user mode.
@@ -1004,11 +995,20 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
 
         // ENTER imm16, imm8 (C8)
         0xC8 => {
-            const frame_size: u16 = @truncate(insn.imm);
-            // nesting level is the 3rd byte, but we only handle level 0
-            cpu.push32(cpu.ebp);
-            cpu.ebp = cpu.esp;
-            cpu.esp -%= frame_size;
+            pushSized(cpu, insn.op_size, cpu.ebp);
+            const frame = cpu.esp;
+            // Each nested level copies one of the caller's frame pointers.
+            const level: u5 = @truncate(insn.imm >> 16);
+            for (0..level) |i| {
+                if (i + 1 == level) {
+                    pushSized(cpu, insn.op_size, frame);
+                } else {
+                    cpu.ebp -%= if (insn.op_size == .word) 2 else 4;
+                    pushSized(cpu, insn.op_size, readMem(cpu, cpu.ebp, insn.op_size));
+                }
+            }
+            writeRegSized(cpu, 5, frame, insn.op_size);
+            cpu.esp -%= @as(u16, @truncate(insn.imm));
         },
 
         // LES/LDS (C4/C5) — rarely used, stub
@@ -1030,7 +1030,7 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
 
         // XLAT (D7)
         0xD7 => {
-            const addr = cpu.ebx +% @as(u32, cpu.getReg8(0));
+            const addr = cpu.resolveSegmentAddress(insn.seg_override orelse .ds, cpu.ebx +% cpu.getReg8(0));
             cpu.setReg8(0, cpu.memory.read8(addr));
         },
 
@@ -1047,8 +1047,11 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
             const a = readOperand(cpu, insn, 0);
             const b = readOperand(cpu, insn, 1);
             const result = a +% b;
+            // A memory operand is addressed with the register as it was, and
+            // the sum wins when both operands are the same register.
+            if (insn.op0_kind == .mem) writeOperand(cpu, insn, 0, result);
             writeOperand(cpu, insn, 1, a);
-            writeOperand(cpu, insn, 0, result);
+            if (insn.op0_kind == .reg) writeOperand(cpu, insn, 0, result);
             cpu.flags.update(.add, insn.op_size, result, a, b);
         },
 
@@ -1462,8 +1465,8 @@ fn execGroup5(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
         4 => { // JMP r/m32 (indirect)
             cpu.eip = readOperand(cpu, insn, 0);
         },
-        6 => { // PUSH r/m32
-            cpu.push32(readOperand(cpu, insn, 0));
+        6 => { // PUSH r/m32, r/m16
+            pushSized(cpu, insn.op_size, readOperand(cpu, insn, 0));
         },
         else => {
             // `eip` is the instruction address (cpu.eip already advanced past
@@ -1575,12 +1578,21 @@ fn execRotate(cpu: *Cpu, insn: *const Instruction, sub_op: u3, val: u32, count: 
 fn execString(cpu: *Cpu, insn: *const Instruction, size: OpSize) void {
     const elem: u32 = size.bits() / 8;
     const delta: u32 = if (cpu.flags.getDF()) 0 -% elem else elem;
+    // MOVS, STOS and LODS repeat under either prefix.
+    const repeated = insn.rep or insn.repne;
+    // An override moves the source segment; only FS and GS have a base.
+    const base = if (insn.seg_override) |seg| cpu.resolveSegmentAddress(seg, 0) else 0;
+    cpu.esi +%= base;
+    defer cpu.esi -%= base;
     switch (insn.opcode) {
-        0xA4, 0xA5 => execMovs(cpu, insn.rep, size, delta),
-        0xAA, 0xAB => execStos(cpu, insn.rep, size, delta),
+        0xA4, 0xA5 => execMovs(cpu, repeated, size, delta),
+        0xAA, 0xAB => execStos(cpu, repeated, size, delta),
         0xAC, 0xAD => {
-            writeAccumulator(cpu, size, readMem(cpu, cpu.esi, size));
-            cpu.esi +%= delta;
+            const count = if (repeated) cpu.ecx else 1;
+            // Only the last element of a repeat stays in the accumulator.
+            cpu.esi +%= count *% delta;
+            if (repeated) cpu.ecx = 0;
+            if (count != 0) writeAccumulator(cpu, size, readMem(cpu, cpu.esi -% delta, size));
         },
         else => execCmpsScas(cpu, insn, size, delta),
     }
@@ -1630,7 +1642,7 @@ fn execMovs(cpu: *Cpu, repeated: bool, size: OpSize, delta: u32) void {
     // Bulk path for the common forward case: one copy replaces ECX
     // checked elements. Disjoint ranges use @memcpy and backward-shift
     // overlaps (edi <= esi) use @memmove; only true forward overlaps
-    // (esi < edi < esi + total) need the ascending byte loop to preserve
+    // (esi < edi < esi + total) need the ascending element loop to preserve
     // REP MOVS prefix-replication semantics.
     if (repeated and !cpu.flags.getDF()) {
         const total: u64 = @as(u64, cpu.ecx) * delta;
@@ -1646,7 +1658,11 @@ fn execMovs(cpu: *Cpu, repeated: bool, size: OpSize, delta: u32) void {
             } else if (edi64 <= esi64) {
                 @memmove(dst, src);
             } else {
-                for (dst, src) |*d, s| d.* = s;
+                // Whole elements: one that overlaps its own source is read
+                // before it is written.
+                const elem: usize = delta;
+                var off: usize = 0;
+                while (off < dst.len) : (off += elem) @memmove(dst[off..][0..elem], src[off..][0..elem]);
             }
             cpu.esi +%= @as(u32, @truncate(total));
             cpu.edi +%= @as(u32, @truncate(total));
@@ -2545,4 +2561,109 @@ test "execute: IDIV raises #DE when the quotient does not fit, at every width" {
     try expectHardware(&.{
         .{ .code = &.{ 0x66, 0xF7, 0xF9 }, .eax = 0x1234FFF9, .ecx = 2, .edx = 0x5678FFFF, .out = .{ 0x1234FFFD, 2, 0x5678FFFF } },
     });
+}
+
+test "execute: memory XADD addresses with the register before it is loaded" {
+    // 0F C1 48 40 = XADD [EAX+0x40], ECX and 0F C1 00 = XADD [EAX], EAX
+    var mem: [256]u8 = @splat(0);
+    @memcpy(mem[0..5], &[_]u8{ 0x0F, 0xC1, 0x40, 0x40, 0xF4 });
+    mem[0x50] = 5;
+    var cpu = makeCpu(&mem);
+    cpu.eax = 0x10;
+    run(&cpu);
+    try testing.expectEqual(@as(u32, 5), cpu.eax);
+    try testing.expectEqual(@as(u32, 0x15), cpu.memory.read32(0x50));
+}
+
+test "execute: 66-prefixed PUSH imm8, PUSH m16, PUSHA, POPA and LEAVE move words" {
+    // PUSH -2; PUSHA; POPA; PUSH word [0x40]; LEAVE
+    var mem: [256]u8 = @splat(0);
+    const code = [_]u8{ 0x66, 0x6A, 0xFE, 0x66, 0x60, 0x66, 0x61, 0x66, 0xFF, 0x35, 0x40, 0, 0, 0, 0xF4 };
+    @memcpy(mem[0..code.len], &code);
+    mem[0x40] = 0x34;
+    mem[0x41] = 0x12;
+    var cpu = makeCpu(&mem);
+    cpu.gprs().* = .{ 0xAAAA0001, 0xBBBB0002, 0xCCCC0003, 0xDDDD0004, 0xF0, 0xEEEE0006, 0x11110007, 0x22220008 };
+    run(&cpu);
+    try testing.expectEqual([8]u32{ 0xAAAA0001, 0xBBBB0002, 0xCCCC0003, 0xDDDD0004, 0xEC, 0xEEEE0006, 0x11110007, 0x22220008 }, cpu.gprs().*);
+    try testing.expectEqual(@as(u32, 0xFFFE1234), cpu.memory.read32(0xEC));
+
+    @memcpy(mem[0..3], &[_]u8{ 0x66, 0xC9, 0xF4 });
+    cpu = makeCpu(&mem);
+    cpu.ebp = 0xEC;
+    run(&cpu);
+    try testing.expectEqual(@as(u32, 0x1234), cpu.ebp);
+    try testing.expectEqual(@as(u32, 0xEE), cpu.esp);
+}
+
+test "execute: ENTER with a nesting level copies the enclosing frame pointers" {
+    // ENTER 8, 2
+    var mem: [256]u8 = @splat(0);
+    @memcpy(mem[0..5], &[_]u8{ 0xC8, 8, 0, 2, 0xF4 });
+    var cpu = makeCpu(&mem);
+    cpu.esp = 0xF0;
+    cpu.ebp = 0x80;
+    cpu.memory.write32(0x7C, 0x1234);
+    run(&cpu);
+    try testing.expectEqual(@as(u32, 0xEC), cpu.ebp);
+    try testing.expectEqual(@as(u32, 0xEC - 8 - 8), cpu.esp);
+    try testing.expectEqual(@as(u32, 0x80), cpu.memory.read32(0xEC));
+    try testing.expectEqual(@as(u32, 0x1234), cpu.memory.read32(0xE8));
+    try testing.expectEqual(@as(u32, 0xEC), cpu.memory.read32(0xE4));
+}
+
+test "execute: MOVS, STOS and LODS repeat under either prefix" {
+    var mem: [256]u8 = @splat(0);
+    for ([_]u8{ 0xF2, 0xF3 }) |prefix| {
+        // MOVSD, STOSB and LODSW, each with ECX = 3
+        for ([_][3]u8{ .{ prefix, 0xA5, 0xF4 }, .{ prefix, 0xAA, 0xF4 } }) |code| {
+            @memset(mem[0x60..0x80], 0);
+            @memcpy(mem[0..3], &code);
+            for (mem[0x40..0x4C], 1..) |*b, i| b.* = @intCast(i);
+            var cpu = makeCpu(&mem);
+            cpu.eax = 0x77;
+            cpu.esi = 0x40;
+            cpu.edi = 0x60;
+            cpu.ecx = 3;
+            run(&cpu);
+            try testing.expectEqual(@as(u32, 0), cpu.ecx);
+            if (code[1] == 0xA5) {
+                try testing.expectEqualSlices(u8, mem[0x40..0x4C], mem[0x60..0x6C]);
+            } else {
+                try testing.expectEqualSlices(u8, &.{ 0x77, 0x77, 0x77, 0 }, mem[0x60..0x64]);
+            }
+        }
+        @memcpy(mem[0..4], &[_]u8{ prefix, 0x66, 0xAD, 0xF4 });
+        var cpu = makeCpu(&mem);
+        cpu.esi = 0x40;
+        cpu.ecx = 3;
+        run(&cpu);
+        try testing.expectEqual([3]u32{ 0x0605, 0, 0x46 }, [3]u32{ cpu.eax, cpu.ecx, cpu.esi });
+    }
+}
+
+test "execute: REP MOVSD over an overlap shorter than an element" {
+    // The first dword is read whole before EDI = ESI + 2 is written.
+    var mem: [256]u8 = @splat(0);
+    @memcpy(mem[0..3], &[_]u8{ 0xF3, 0xA5, 0xF4 });
+    for (mem[0x40..0x4A], 1..) |*b, i| b.* = @intCast(i);
+    var cpu = makeCpu(&mem);
+    cpu.esi = 0x40;
+    cpu.edi = 0x42;
+    cpu.ecx = 2;
+    run(&cpu);
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 1, 2, 3, 4, 3, 4, 7, 8 }, mem[0x40..0x4A]);
+}
+
+test "execute: a segment override reaches the source of string ops and XLAT" {
+    // LODS DWORD PTR FS:[ESI]; XLAT FS:[EBX+AL]
+    var mem: [256]u8 = @splat(0);
+    @memcpy(mem[0..5], &[_]u8{ 0x64, 0xAD, 0x64, 0xD7, 0xF4 });
+    mem[0x80] = 3;
+    mem[0x83] = 0x99;
+    var cpu = makeCpu(&mem);
+    cpu.fs_base = 0x80;
+    run(&cpu);
+    try testing.expectEqual(@as(u32, 0x99000099), cpu.eax);
+    try testing.expectEqual(@as(u32, 4), cpu.esi);
 }

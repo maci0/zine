@@ -238,6 +238,7 @@ pub fn decode(bytes: []const u8) Instruction {
         // ENTER imm16, imm8
         0xC8 => if (pos + 2 < bytes.len) {
             _ = readImm(bytes, &pos, .word, &insn);
+            insn.imm |= @as(u32, bytes[pos]) << 16;
             pos += 1;
         },
         0x70...0x7F, 0xE0...0xE3, 0xEB => if (readSignedImm(bytes, &pos, .byte, &insn)) {
