@@ -32,16 +32,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
         defer user32.pending_command_mutex.unlock();
 
         if (!user32.getHasActivated()) {
-            {
-                const msg = lpMsg;
-                msg.hwnd = @intCast(user32.getGlobalHwnd());
-                msg.message = w32.WM_ACTIVATE;
-                msg.wParam = w32.WA_ACTIVE;
-                msg.lParam = 0;
-                msg.time = user32.msgTime();
-                msg.pt_x = 0;
-                msg.pt_y = 0;
-            }
+            lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_ACTIVATE, w32.WA_ACTIVE, 0);
 
             if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
                 if (trace.enable_tracing) trace.print("USER32: PeekMessageA -> Returning WM_ACTIVATE\n", .{});
@@ -56,16 +47,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
             var sent: bool = false;
         };
         if (!AA.sent) {
-            {
-                const msg = lpMsg;
-                msg.hwnd = @intCast(user32.getGlobalHwnd());
-                msg.message = w32.WM_ACTIVATEAPP;
-                msg.wParam = 1; // TRUE = app is being activated
-                msg.lParam = 0;
-                msg.time = user32.msgTime();
-                msg.pt_x = 0;
-                msg.pt_y = 0;
-            }
+            lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_ACTIVATEAPP, 1, 0); // TRUE = app is being activated
             if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
                 if (trace.enable_tracing) trace.print("USER32: PeekMessageA -> Returning WM_ACTIVATEAPP\n", .{});
                 AA.sent = true;
@@ -74,16 +56,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
         }
 
         if (user32.pending_command) |cmd_id| {
-            {
-                const msg = lpMsg;
-                msg.hwnd = @intCast(user32.getGlobalHwnd());
-                msg.message = w32.WM_COMMAND;
-                msg.wParam = cmd_id;
-                msg.lParam = 0;
-                msg.time = user32.msgTime();
-                msg.pt_x = 0;
-                msg.pt_y = 0;
-            }
+            lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_COMMAND, cmd_id, 0);
 
             if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
                 if (trace.enable_tracing) trace.print("USER32: PeekMessageA -> Returning WM_COMMAND({d})\n", .{cmd_id});
@@ -93,10 +66,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
         }
 
         if (user32.pending_messages_tail != user32.pending_messages_head) {
-            {
-                const msg = lpMsg;
-                msg.* = user32.pending_messages[user32.pending_messages_tail];
-            }
+            lpMsg.* = user32.pending_messages[user32.pending_messages_tail];
             if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
                 user32.pending_messages_tail = (user32.pending_messages_tail + 1) % user32.pending_messages.len;
             }
@@ -118,16 +88,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
                 }
             }
             // Return WM_PAINT for the main form
-            {
-                const msg = lpMsg;
-                msg.hwnd = @intCast(user32.getGlobalHwnd());
-                msg.message = w32.WM_PAINT;
-                msg.wParam = 0;
-                msg.lParam = 0;
-                msg.time = user32.msgTime();
-                msg.pt_x = 0;
-                msg.pt_y = 0;
-            }
+            lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_PAINT, 0, 0);
             return 1;
         }
     } // mutex released here
@@ -161,14 +122,7 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     else
         input.peekDueTimer(now);
     if (due) |timer| {
-        const msg = lpMsg;
-        msg.hwnd = @intCast(timer.hwnd);
-        msg.message = w32.WM_TIMER;
-        msg.wParam = @intCast(timer.id);
-        msg.lParam = 0;
-        msg.time = user32.msgTime();
-        msg.pt_x = 0;
-        msg.pt_y = 0;
+        lpMsg.* = user32.makeMsg(timer.hwnd, w32.WM_TIMER, timer.id, 0);
         return 1;
     }
 
@@ -189,21 +143,6 @@ pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFil
     return 0; // No messages
 }
 
-/// Posts a message to the queue targeting a specific hwnd.
-pub fn postMessageTo(hwnd: usize, msg_id: u32, wParam: usize, lParam: isize) void {
-    user32.pending_command_mutex.lock();
-    defer user32.pending_command_mutex.unlock();
-    _ = user32.enqueuePendingMessage(.{
-        .hwnd = @intCast(hwnd),
-        .message = msg_id,
-        .wParam = @intCast(wParam),
-        .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),
-        .time = user32.msgTime(),
-        .pt_x = 0,
-        .pt_y = 0,
-    });
-}
-
 /// TranslateMessage: converts WM_KEYDOWN/WM_SYSKEYDOWN into WM_CHAR/
 /// WM_SYSCHAR using the current keyboard state (US layout).
 pub fn TranslateMessage(lpMsg: ?*user32.MSG) callconv(w32cc.WINAPI) i32 {
@@ -211,7 +150,7 @@ pub fn TranslateMessage(lpMsg: ?*user32.MSG) callconv(w32cc.WINAPI) i32 {
     if (msg.message == w32.WM_KEYDOWN or msg.message == w32.WM_SYSKEYDOWN) {
         if (charFromVk(@intCast(msg.wParam & 0xFF))) |ch| {
             const char_msg = if (msg.message == w32.WM_SYSKEYDOWN) w32.WM_SYSCHAR else w32.WM_CHAR;
-            postMessageTo(@as(usize, msg.hwnd), char_msg, ch, @as(isize, @intCast(@as(i32, @bitCast(msg.lParam)))));
+            user32.postMessageTo(@as(usize, msg.hwnd), char_msg, ch, @as(isize, @intCast(@as(i32, @bitCast(msg.lParam)))));
             return 1;
         }
     }
@@ -356,16 +295,7 @@ pub fn GetMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilt
         // guest time and not after the same number of host iterations.
         if (waited_ns >= paint_interval_ns) {
             waited_ns = 0;
-            {
-                const msg = lpMsg;
-                msg.hwnd = @intCast(user32.getGlobalHwnd());
-                msg.message = w32.WM_PAINT;
-                msg.wParam = 0;
-                msg.lParam = 0;
-                msg.time = user32.msgTime();
-                msg.pt_x = 0;
-                msg.pt_y = 0;
-            }
+            lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_PAINT, 0, 0);
             return 1;
         }
 
@@ -380,35 +310,14 @@ pub fn GetMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilt
 pub fn PostMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: PostMessageA(hwnd={x}, Msg={x})\n", .{ hWnd, Msg });
 
-    // Queue the message in the pending messages ring buffer
-    user32.pending_command_mutex.lock();
-    defer user32.pending_command_mutex.unlock();
-    _ = user32.enqueuePendingMessage(.{
-        .hwnd = @intCast(if (hWnd == 0) user32.getGlobalHwnd() else hWnd),
-        .message = Msg,
-        .wParam = @intCast(wParam),
-        .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),
-        .time = user32.msgTime(),
-        .pt_x = 0,
-        .pt_y = 0,
-    });
+    user32.postMessageTo(if (hWnd == 0) user32.getGlobalHwnd() else hWnd, Msg, wParam, lParam);
     return 1;
 }
 
 pub fn PostQuitMessage(nExitCode: i32) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("USER32: PostQuitMessage({d})\n", .{nExitCode});
     // Queue WM_QUIT in the message queue to allow cleanup
-    user32.pending_command_mutex.lock();
-    defer user32.pending_command_mutex.unlock();
-    _ = user32.enqueuePendingMessage(.{
-        .hwnd = @intCast(user32.getGlobalHwnd()),
-        .message = w32.WM_QUIT,
-        .wParam = @intCast(@as(u32, @bitCast(nExitCode))),
-        .lParam = 0,
-        .time = user32.msgTime(),
-        .pt_x = 0,
-        .pt_y = 0,
-    });
+    user32.postMessageTo(user32.getGlobalHwnd(), w32.WM_QUIT, @as(u32, @bitCast(nExitCode)), 0);
 }
 
 pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
@@ -2245,6 +2154,14 @@ pub fn WaitMessage() callconv(w32cc.WINAPI) i32 {
     return 1; // TRUE = success
 }
 
+/// Whether the posted-message ring is non-empty. The head/tail pair is
+/// written under pending_command_mutex; an unlocked read could tear.
+fn hasQueuedMessage() bool {
+    user32.pending_command_mutex.lock();
+    defer user32.pending_command_mutex.unlock();
+    return user32.pending_messages_head != user32.pending_messages_tail;
+}
+
 // Message / hook
 
 pub fn GetMessageTime() callconv(w32cc.WINAPI) i32 {
@@ -2256,32 +2173,17 @@ pub fn GetMessageTime() callconv(w32cc.WINAPI) i32 {
 
 pub fn stub_MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dwMilliseconds: u32, dwWakeMask: u32) callconv(w32cc.WINAPI) u32 {
     _ = .{ pHandles, fWaitAll, dwWakeMask };
-    // Poll-signal the objects on the monotonic clock, then sleep the
-    // remaining interval in bounded chunks (so a signal landing mid-wait
-    // is seen promptly). Sleeping 50ms at a time under a requested 5s
-    // timeout and then claiming the queue signaled returned the full
-    // 5s early as "signaled" every pass, so a guest waiting on an event
-    // with a long timeout would spin through thousands of wakeups
-    // instead of blocking until the event or the deadline.
-    if (dwMilliseconds == 0) {
-        // Poll once: queue counts as signaled only when a message waits.
-        // The head/tail pair is written under pending_command_mutex by
-        // PostMessage; reading it unlocked could tear the comparison.
-        user32.pending_command_mutex.lock();
-        const queued = user32.pending_messages_head != user32.pending_messages_tail;
-        user32.pending_command_mutex.unlock();
-        if (!queued) return 0xFFFFFFFF; // WAIT_TIMEOUT
-        return nCount;
-    }
+    // Poll the queue on the monotonic clock, sleeping the remaining
+    // interval in bounded chunks. Claiming the queue signaled before the
+    // deadline makes a guest with a long timeout spin. The handles are never
+    // tested.
+    if (dwMilliseconds == 0) return if (hasQueuedMessage()) nCount else 0xFFFFFFFF; // WAIT_TIMEOUT
     const deadline_ms: i64 = if (dwMilliseconds == 0xFFFFFFFF)
         std.math.maxInt(i64)
     else
         runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
     while (true) {
-        user32.pending_command_mutex.lock();
-        const queued = user32.pending_messages_head != user32.pending_messages_tail;
-        user32.pending_command_mutex.unlock();
-        if (queued) return nCount;
+        if (hasQueuedMessage()) return nCount;
         if (runtime.monoMilliTimestamp() >= deadline_ms) return 0xFFFFFFFF; // WAIT_TIMEOUT
         const chunk_ms: u64 = @min(@as(u64, 10), @as(u64, @intCast(deadline_ms - runtime.monoMilliTimestamp())));
         runtime.pauseOrAdvance(chunk_ms * std.time.ns_per_ms);
@@ -2829,7 +2731,7 @@ test "postMessageTo preserves bit-31 lParam from WM_KEYUP without overflow" {
     }
 
     const keyup_lp: u32 = 1 << 31;
-    postMessageTo(0x1234, w32.WM_KEYUP, 0x41, @as(isize, @intCast(@as(i32, @bitCast(keyup_lp)))));
+    user32.postMessageTo(0x1234, w32.WM_KEYUP, 0x41, @as(isize, @intCast(@as(i32, @bitCast(keyup_lp)))));
 
     user32.pending_command_mutex.lock();
     const tail = user32.pending_messages_tail;

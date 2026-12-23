@@ -150,38 +150,7 @@ fn modalMessageLoop(dlgproc: usize) void {
 
             // Dialog-manager keyboard: Tab/Enter/Escape handled like
             // IsDialogMessage does for modeless dialogs.
-            if (msg.message == 0x0100 or msg.message == 0x0104) { // WM_KEYDOWN / WM_SYSKEYDOWN
-                const vk = msg.wParam & 0xFF;
-                const handled = switch (vk) {
-                    0x09 => blk: { // VK_TAB
-                        const shift_val = blk2: {
-                            renderer.input_mutex.lock();
-                            defer renderer.input_mutex.unlock();
-                            break :blk2 (renderer.keyboard_state[0x10] & 0x80) != 0;
-                        };
-                        const shift = shift_val;
-                        const next = nextTabStop(DIALOG_HWND, user32.getFocusedHwnd(), shift);
-                        if (next != user32.getFocusedHwnd()) {
-                            _ = @import("window.zig").stub_SetFocus(next);
-                        }
-                        break :blk true;
-                    },
-                    0x0D => blk: { // VK_RETURN
-                        const def_btn = findDefaultButton(DIALOG_HWND);
-                        if (def_btn != 0) {
-                            const id = if (user32.snapshotWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
-                            sendDialogCommand(DIALOG_HWND, id);
-                        }
-                        break :blk true;
-                    },
-                    0x1B => blk: { // VK_ESCAPE
-                        sendDialogCommand(DIALOG_HWND, DLGKB_IDCANCEL);
-                        break :blk true;
-                    },
-                    else => false,
-                };
-                if (handled) continue;
-            }
+            if (handleDialogKey(DIALOG_HWND, msg.message, msg.wParam)) continue;
 
             if (dlgproc != 0) {
                 var err_flag: u32 = 0;
@@ -241,22 +210,17 @@ var ctrl_text_mutex: runtime_mod.Mutex = .{};
 fn setCtrlText(id: i32, text: []const u8) void {
     ctrl_text_mutex.lock();
     defer ctrl_text_mutex.unlock();
-    for (ctrl_texts[0..ctrl_text_count]) |*e| {
-        if (e.id == id) {
-            const n = text_utils.truncateUtf8(text, e.text.len);
-            @memcpy(e.text[0..n.len], n);
-            e.len = @intCast(n.len);
-            return;
-        }
-    }
-    if (ctrl_text_count < ctrl_texts.len) {
-        const e = &ctrl_texts[ctrl_text_count];
-        e.id = id;
-        const n = text_utils.truncateUtf8(text, e.text.len);
-        @memcpy(e.text[0..n.len], n);
-        e.len = @intCast(n.len);
+    const e = for (ctrl_texts[0..ctrl_text_count]) |*e| {
+        if (e.id == id) break e;
+    } else blk: {
+        if (ctrl_text_count == ctrl_texts.len) return;
         ctrl_text_count += 1;
-    }
+        break :blk &ctrl_texts[ctrl_text_count - 1];
+    };
+    const n = text_utils.truncateUtf8(text, e.text.len);
+    e.id = id;
+    @memcpy(e.text[0..n.len], n);
+    e.len = @intCast(n.len);
 }
 
 /// Copies the entry out under `ctrl_text_mutex` into `buf`; no live slice
@@ -309,31 +273,13 @@ pub fn GetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize, cchMax: i3
     // The store holds UTF-8 (either the CP1252 text SetDlgItemTextA decoded, or
     // the UTF-16 of SetDlgItemTextW); the caller asked for ANSI bytes.
     var text_buf: [512]u8 = undefined;
-    const text = copyCtrlText(nIDDlgItem, &text_buf);
-    var buf: [512]u8 = undefined;
-    const converted = ansi.fromUtf8(text, &buf);
-    if (lpString != 0 and cchMax > 0) {
-        const dst: [*]u8 = @ptrFromInt(trace.addr(lpString));
-        const n = @min(converted.len, @as(usize, @intCast(cchMax)) - 1);
-        @memcpy(dst[0..n], converted[0..n]);
-        dst[n] = 0;
-        return @intCast(n);
-    }
-    return 0;
+    return user32.copyAnsiToGuest(copyCtrlText(nIDDlgItem, &text_buf), lpString, cchMax);
 }
 
 pub fn GetDlgItemTextW(hDlg: usize, nIDDlgItem: i32, lpString: usize, cchMax: i32) callconv(w32cc.WINAPI) i32 {
     _ = hDlg;
     var text_buf: [512]u8 = undefined;
-    const text = copyCtrlText(nIDDlgItem, &text_buf);
-    if (lpString != 0 and cchMax > 0) {
-        const dst: [*]u16 = @ptrFromInt(trace.addr(lpString));
-        // One code unit is reserved for the terminator.
-        const pos = text_utils.utf8ToWide(text, dst[0 .. @as(usize, @intCast(cchMax)) - 1]);
-        dst[pos] = 0;
-        return @intCast(pos);
-    }
-    return 0;
+    return user32.copyWideToGuest(copyCtrlText(nIDDlgItem, &text_buf), lpString, cchMax);
 }
 
 pub fn stub_SendDlgItemMessageA(hDlg: usize, nIDDlgItem: i32, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
@@ -604,9 +550,37 @@ fn findDefaultButton(hDlg: usize) usize {
     return 0;
 }
 
+/// Dialog-manager keyboard: Tab moves focus, Enter activates the default
+/// button, Escape activates IDCANCEL. Returns whether the key was consumed.
+fn handleDialogKey(hDlg: usize, message: u32, wparam: u32) bool {
+    if (message != DLGKB_WM_KEYDOWN and message != DLGKB_WM_SYSKEYDOWN) return false;
+    switch (wparam & 0xFF) {
+        DLGKB_VK_TAB => {
+            const shift = blk: {
+                renderer.input_mutex.lock();
+                defer renderer.input_mutex.unlock();
+                break :blk (renderer.keyboard_state[0x10] & 0x80) != 0; // VK_SHIFT
+            };
+            const next = nextTabStop(hDlg, user32.getFocusedHwnd(), shift);
+            if (next != user32.getFocusedHwnd()) {
+                _ = @import("window.zig").stub_SetFocus(next);
+            }
+        },
+        DLGKB_VK_RETURN => {
+            const def_btn = findDefaultButton(hDlg);
+            if (def_btn != 0) {
+                const id = if (user32.snapshotWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
+                sendDialogCommand(hDlg, id);
+            }
+        },
+        DLGKB_VK_ESCAPE => sendDialogCommand(hDlg, DLGKB_IDCANCEL),
+        else => return false,
+    }
+    return true;
+}
+
 /// IsDialogMessageA: dialog-manager keyboard handling. Returns 1 if the
-/// message was consumed (Tab moves focus, Enter activates the default button,
-/// Escape activates IDCANCEL), 0 otherwise.
+/// message was consumed (see `handleDialogKey`), 0 otherwise.
 pub fn IsDialogMessageA(hDlg: usize, lpMsg: usize) callconv(w32cc.WINAPI) i32 {
     if (lpMsg == 0) return 0;
 
@@ -615,36 +589,10 @@ pub fn IsDialogMessageA(hDlg: usize, lpMsg: usize) callconv(w32cc.WINAPI) i32 {
     const message = std.mem.readInt(u32, msg_ptr[4..8], .little);
     const wparam = std.mem.readInt(u32, msg_ptr[8..12], .little);
 
-    if (message == DLGKB_WM_KEYDOWN or message == DLGKB_WM_SYSKEYDOWN) {
-        const vk = wparam & 0xFF;
-        switch (vk) {
-            DLGKB_VK_TAB => {
-                const shift = blk: {
-                    renderer.input_mutex.lock();
-                    defer renderer.input_mutex.unlock();
-                    break :blk (renderer.keyboard_state[0x10] & 0x80) != 0; // VK_SHIFT
-                };
-                const next = nextTabStop(hDlg, user32.getFocusedHwnd(), shift);
-                if (next != user32.getFocusedHwnd()) {
-                    _ = @import("window.zig").stub_SetFocus(next);
-                }
-                if (trace.enable_tracing) trace.print("USER32: IsDialogMessage Tab -> focus={x}\n", .{next});
-                return 1;
-            },
-            DLGKB_VK_RETURN => {
-                const def_btn = findDefaultButton(hDlg);
-                if (def_btn != 0) {
-                    const id = if (user32.snapshotWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
-                    sendDialogCommand(hDlg, id);
-                }
-                return 1;
-            },
-            DLGKB_VK_ESCAPE => {
-                sendDialogCommand(hDlg, DLGKB_IDCANCEL);
-                return 1;
-            },
-            else => {},
-        }
+    if (handleDialogKey(hDlg, message, wparam)) {
+        if (trace.enable_tracing and wparam & 0xFF == DLGKB_VK_TAB)
+            trace.print("USER32: IsDialogMessage Tab -> focus={x}\n", .{user32.getFocusedHwnd()});
+        return 1;
     }
 
     // WM_CHAR: if the focused control is the edit control (which wants

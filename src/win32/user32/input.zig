@@ -61,6 +61,7 @@ pub fn ReleaseCapture() callconv(w32cc.WINAPI) i32 {
 
 const std = @import("std");
 const runtime = @import("../../runtime.zig");
+const user32 = @import("state.zig");
 
 pub const TimerEntry = struct {
     hwnd: usize,
@@ -174,22 +175,19 @@ fn timerThread() void {
         // and resuming the same walk let SetTimer reuse a slot the scan had
         // already passed (that timer then waits a full extra period) and post
         // a slot twice when KillTimer freed it for a new id mid-pass.
-        var due_hwnd: [timers.len]usize = undefined;
-        var due_id: [timers.len]usize = undefined;
+        var due: [timers.len]DueTimer = undefined;
         var due_count: usize = 0;
         timers_mutex.lock();
         for (&timers) |*t| {
             if (advanceDue(t, now)) {
-                due_hwnd[due_count] = t.hwnd;
-                due_id[due_count] = t.id;
+                due[due_count] = .{ .hwnd = t.hwnd, .id = t.id };
                 due_count += 1;
             }
         }
         timers_mutex.unlock();
         // Post outside the lock to avoid deadlock if the queue is full.
-        const msg_mod = @import("message.zig");
-        for (due_hwnd[0..due_count], due_id[0..due_count]) |hwnd, id| {
-            msg_mod.postMessageTo(hwnd, 0x0113, id, 0); // WM_TIMER
+        for (due[0..due_count]) |t| {
+            user32.postMessageTo(t.hwnd, w32.WM_TIMER, t.id, 0);
         }
         // Under a virtual clock each pass advances simulated time instead of
         // sleeping, so WM_TIMER fires after a count of passes that does not

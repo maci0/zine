@@ -13,7 +13,7 @@ const w32cc = @import("../../calling_convention.zig");
 const kernel32_error = @import("../kernel32/error.zig");
 
 /// ERROR_CLASS_ALREADY_EXISTS
-const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
+pub const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
 
 /// Class names this process registered, with the atom each was handed.
 /// A duplicate RegisterClass* of a live name must fail (0 +
@@ -21,109 +21,99 @@ const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
 /// fresh success, so a guest retry cannot mistake "already there" for
 /// "just created" — and cannot overwrite the first registration's
 /// window procedure. Bounded: once the table is full a new name is
-/// handed the dummy atom and not recorded, as before this table existed.
-const MAX_REGISTERED_CLASSES = 128;
-const RegisteredClassName = struct { buf: [255]u8 = @splat(0), len: usize = 0, atom: u16 = 0 };
-var registered_classes: [MAX_REGISTERED_CLASSES]RegisteredClassName = @splat(.{});
-var registered_class_count: usize = 0;
-/// Guards this table (and `next_class_atom`): RegisterClass is
-/// check-then-insert, so two guest threads registering at once both pass the
-/// duplicate check, both write slot `registered_class_count`, and one class
-/// is lost while both report success.
-pub var class_table_mutex: runtime.Mutex = .{};
+/// handed a free atom and not recorded, as before this table existed.
+pub const ClassTable = struct {
+    const max_classes = 128;
+    const Entry = struct { buf: [255]u8 = @splat(0), len: usize = 0, atom: u16 = 0 };
 
-/// Returns the atom for `name` when already registered (case-insensitive
-/// by the same fold module names use, so "MyClass" and "MYCLASS" are one
-/// class), else null.
-pub fn findRegisteredClass(name: []const u8) ?u16 {
-    if (name.len == 0) return null;
-    class_table_mutex.lock();
-    defer class_table_mutex.unlock();
-    return findRegisteredClassLocked(name);
-}
+    /// Bottom of this table's atom range, so two tables share no atom.
+    first_atom: u16,
+    entries: [max_classes]Entry = @splat(.{}),
+    count: usize = 0,
+    /// Registration is check-then-insert: unguarded, two guest threads
+    /// registering at once both pass the duplicate check, both write slot
+    /// `count`, and one class is lost while both report success.
+    mutex: runtime.Mutex = .{},
 
-/// `findRegisteredClass` without the lock, for callers already holding
-/// `class_table_mutex` (a spinlock is not reentrant).
-fn findRegisteredClassLocked(name: []const u8) ?u16 {
-    for (registered_classes[0..registered_class_count]) |*entry| {
-        if (text_utils.eqlIgnoreCaseName(entry.buf[0..entry.len], name)) return entry.atom;
-    }
-    return null;
-}
-
-/// Next dummy atom: one per distinct class name, so two different classes
-/// never share the atom a guest might use to tell them apart.
-var next_class_atom: u16 = 0xC000;
-
-fn allocClassAtom(name: []const u8) u16 {
-    class_table_mutex.lock();
-    defer class_table_mutex.unlock();
-    if (findRegisteredClassLocked(name)) |atom| return atom;
-    // Lowest free atom in the class range, not a marching counter: after
-    // 0x4000 Register/Unregister cycles the counter wrapped (next_class_atom
-    // is u16) and re-issued a live class's atom, so two different classes
-    // compared equal. Freed atoms (removeRegisteredClass) are reusable.
-    var atom: ?u16 = null;
-    var cand: u32 = 0xC000;
-    while (cand <= 0xFFFF) : (cand += 1) {
-        const c: u16 = @intCast(cand);
-        var used = false;
-        for (registered_classes[0..registered_class_count]) |*entry| {
-            if (entry.atom == c) {
-                used = true;
-                break;
-            }
+    fn indexOfLocked(self: *const ClassTable, name: []const u8) ?usize {
+        if (name.len == 0) return null;
+        for (self.entries[0..self.count], 0..) |*entry, i| {
+            if (text_utils.eqlIgnoreCaseName(entry.buf[0..entry.len], name)) return i;
         }
-        if (!used) {
-            atom = c;
-            break;
-        }
+        return null;
     }
-    const got = atom orelse return 0;
-    next_class_atom = got +% 1;
-    if (name.len > 0 and name.len <= 255 and registered_class_count < MAX_REGISTERED_CLASSES) {
-        const entry = &registered_classes[registered_class_count];
-        @memcpy(entry.buf[0..name.len], name);
-        entry.len = name.len;
-        entry.atom = got;
-        registered_class_count += 1;
-    }
-    return got;
-}
 
-/// Swap-remove a registered class by name (UnregisterClassA). Without this
-/// the bounded table filled once for the process: Register+Unregister cycles
-/// with fresh names exhausted it and later classes went unrecorded.
-pub fn removeRegisteredClass(name: []const u8) bool {
-    if (name.len == 0) return false;
-    class_table_mutex.lock();
-    defer class_table_mutex.unlock();
-    var i: usize = 0;
-    while (i < registered_class_count) : (i += 1) {
-        if (!text_utils.eqlIgnoreCaseName(registered_classes[i].buf[0..registered_classes[i].len], name)) continue;
-        registered_class_count -= 1;
-        if (i != registered_class_count) registered_classes[i] = registered_classes[registered_class_count];
+    fn indexOfAtomLocked(self: *const ClassTable, atom: u16) ?usize {
+        for (self.entries[0..self.count], 0..) |*entry, i| {
+            if (entry.atom == atom) return i;
+        }
+        return null;
+    }
+
+    /// Returns the atom for `name` when already registered (case-insensitive
+    /// by the same fold module names use, so "MyClass" and "MYCLASS" are one
+    /// class), else null.
+    pub fn find(self: *ClassTable, name: []const u8) ?u16 {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        return self.entries[self.indexOfLocked(name) orelse return null].atom;
+    }
+
+    /// The atom `name` holds, or a fresh one recorded for it; 0 when the
+    /// range is exhausted.
+    pub fn alloc(self: *ClassTable, name: []const u8) u16 {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (self.indexOfLocked(name)) |i| return self.entries[i].atom;
+        // Lowest free atom, not a marching counter: a wrapped u16 counter
+        // re-issued a live class's atom, so two different classes compared
+        // equal. Freed atoms are reusable.
+        var candidate: u32 = self.first_atom;
+        while (self.indexOfAtomLocked(@intCast(candidate)) != null) {
+            candidate += 1;
+            if (candidate > 0xFFFF) return 0;
+        }
+        const atom: u16 = @intCast(candidate);
+        if (name.len > 0 and name.len <= 255 and self.count < max_classes) {
+            const entry = &self.entries[self.count];
+            @memcpy(entry.buf[0..name.len], name);
+            entry.len = name.len;
+            entry.atom = atom;
+            self.count += 1;
+        }
+        return atom;
+    }
+
+    /// Swap-remove by name (UnregisterClassA). Without this the bounded table
+    /// filled once for the process: Register+Unregister cycles with fresh
+    /// names exhausted it and later classes went unrecorded.
+    pub fn remove(self: *ClassTable, name: []const u8) bool {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        return self.removeAtLocked(self.indexOfLocked(name));
+    }
+
+    /// Swap-remove by atom (UnregisterClassA with a MAKEINTATOM).
+    pub fn removeAtom(self: *ClassTable, atom: u16) bool {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        return self.removeAtLocked(self.indexOfAtomLocked(atom));
+    }
+
+    fn removeAtLocked(self: *ClassTable, index: ?usize) bool {
+        const i = index orelse return false;
+        self.count -= 1;
+        self.entries[i] = self.entries[self.count];
         return true;
     }
-    return false;
-}
+};
 
-/// Swap-remove a registered class by atom (UnregisterClassA with a MAKEINTATOM).
-pub fn removeRegisteredClassByAtom(atom: u16) bool {
-    class_table_mutex.lock();
-    defer class_table_mutex.unlock();
-    var i: usize = 0;
-    while (i < registered_class_count) : (i += 1) {
-        if (registered_classes[i].atom != atom) continue;
-        registered_class_count -= 1;
-        if (i != registered_class_count) registered_classes[i] = registered_classes[registered_class_count];
-        return true;
-    }
-    return false;
-}
+/// Classes registered through RegisterClassA. RegisterClassEx* records its
+/// own in class.zig; no path holds both table locks.
+pub var classes: ClassTable = .{ .first_atom = 0xC000 };
 
 /// Reports a duplicate registration: 0 with ERROR_CLASS_ALREADY_EXISTS.
-fn classAlreadyExists() u16 {
+pub fn classAlreadyExists() u16 {
     kernel32_error.SetLastError(ERROR_CLASS_ALREADY_EXISTS);
     return 0;
 }
@@ -246,7 +236,7 @@ pub fn RegisterClassA(wc_ptr: ?*const w32.WNDCLASSA) callconv(w32cc.WINAPI) u16 
         // guest retry that re-registers (double-init, replayed setup)
         // learns ERROR_CLASS_ALREADY_EXISTS instead of silently
         // replacing the class.
-        if (findRegisteredClass(class_name) != null) {
+        if (classes.find(class_name) != null) {
             if (trace.enable_tracing) trace.print("USER32: RegisterClassA('{s}') -> already exists\n", .{class_name});
             return classAlreadyExists();
         }
@@ -264,7 +254,7 @@ pub fn RegisterClassA(wc_ptr: ?*const w32.WNDCLASSA) callconv(w32cc.WINAPI) u16 
         }
 
         if (trace.enable_tracing) trace.print("USER32: RegisterClassA(class='{s}', menu='{s}', hbrBg={x})\n", .{ if (class_name.len == 0) "(null)" else class_name, menu_name, wc.hbrBackground });
-        return allocClassAtom(class_name);
+        return classes.alloc(class_name);
     }
     if (trace.enable_tracing) trace.print("USER32: RegisterClassA(NULL)\n", .{});
     return classAlreadyExists();
@@ -310,16 +300,17 @@ fn applyWindowSize(dwStyle: u32, dwExStyle: u32, nWidth: i32, nHeight: i32) void
     if (w == w32.CW_USEDEFAULT or w <= 0) w = 768; // ~75% of 1024
     if (h == w32.CW_USEDEFAULT or h <= 0) h = 554; // ~75% of 738
 
+    setWindowSize(w, h, dwStyle, dwExStyle);
+    renderer.setResolution(@intCast(user32.getCurrentClientWidth()), @intCast(user32.getCurrentClientHeight()));
+}
+
+/// Records the main window's outer size and the client size its frame leaves.
+fn setWindowSize(w: i32, h: i32, dwStyle: u32, dwExStyle: u32) void {
     user32.setWindowWidth(w);
     user32.setWindowHeight(h);
-
     const adj = user32.calcFrameAdjustments(dwStyle, user32.getWindowHasMenu(), dwExStyle);
-    user32.setCurrentClientWidth(w - adj.left - adj.right);
-    if (user32.getCurrentClientWidth() < 1) user32.setCurrentClientWidth(1);
-    user32.setCurrentClientHeight(h - adj.top - adj.bottom);
-    if (user32.getCurrentClientHeight() < 1) user32.setCurrentClientHeight(1);
-
-    renderer.setResolution(@intCast(user32.getCurrentClientWidth()), @intCast(user32.getCurrentClientHeight()));
+    user32.setCurrentClientWidth(@max(1, w - adj.left - adj.right));
+    user32.setCurrentClientHeight(@max(1, h - adj.top - adj.bottom));
 }
 
 // Check if an ANSI class name matches a target (case-insensitive)
@@ -796,15 +787,7 @@ pub fn stub_SetWindowPos(hWnd: usize, hWndInsertAfter: usize, X: i32, Y: i32, cx
     const is_main_window = (hWnd == user32.getGlobalHwnd()) or (hWnd == 0);
 
     if (is_main_window and (uFlags & w32.SWP_NOSIZE) == 0 and cx > 0 and cy > 0) {
-        user32.setWindowWidth(cx);
-        user32.setWindowHeight(cy);
-
-        const adj = user32.calcFrameAdjustments(user32.getWindowStyle(), user32.getWindowHasMenu(), user32.getWindowExStyle());
-        user32.setCurrentClientWidth(cx - adj.left - adj.right);
-        if (user32.getCurrentClientWidth() < 1) user32.setCurrentClientWidth(1);
-        user32.setCurrentClientHeight(cy - adj.top - adj.bottom);
-        if (user32.getCurrentClientHeight() < 1) user32.setCurrentClientHeight(1);
-
+        setWindowSize(cx, cy, user32.getWindowStyle(), user32.getWindowExStyle());
         if (trace.enable_tracing) trace.print("  -> client {d}x{d}\n", .{ user32.getCurrentClientWidth(), user32.getCurrentClientHeight() });
 
         renderer.setResolution(@intCast(user32.getCurrentClientWidth()), @intCast(user32.getCurrentClientHeight()));
@@ -838,7 +821,7 @@ pub fn stub_ShowWindow(hWnd: usize, nCmdShow: i32) callconv(w32cc.WINAPI) i32 {
     if (nCmdShow != 0 and (hWnd == user32.getGlobalHwnd() or hWnd == 0)) {
         user32.setNeedsPaint(true);
         // Dispatch WM_SHOWWINDOW(TRUE) to the WndProc
-        const wndproc_addr: usize = if (user32.getWndProc(hWnd)) |p| p else if (user32.getGlobalWndproc()) |p| @intFromPtr(p) else 0;
+        const wndproc_addr = user32.windowProcOf(hWnd);
         if (wndproc_addr != 0) {
             var err: u32 = 0;
             _ = user32.callWndProcSafe(wndproc_addr, hWnd, 0x0018, 1, 0, &err); // WM_SHOWWINDOW
@@ -1101,7 +1084,7 @@ pub fn stub_BeginPaint(hWnd: usize, lpPaint: usize) callconv(w32cc.WINAPI) usize
     if (user32.getBgNeedsErase()) {
         user32.setBgNeedsErase(false);
 
-        const wndproc_addr: usize = if (user32.getWndProc(hWnd)) |p| p else if (user32.getGlobalWndproc()) |p| @intFromPtr(p) else 0;
+        const wndproc_addr = user32.windowProcOf(hWnd);
 
         if (wndproc_addr != 0) {
             var err_flag: u32 = 0;
@@ -1574,11 +1557,6 @@ pub fn stub_GetWindowDC(hWnd: usize) callconv(w32cc.WINAPI) usize {
     return 0xDC123; // same as GetDC
 }
 
-pub fn stub_DrawMenuBar(hWnd: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    return 1;
-}
-
 // Window query / property / rect
 
 pub fn stub_SetActiveWindow(hWnd: usize) callconv(w32cc.WINAPI) usize {
@@ -1626,83 +1604,46 @@ fn windowText(hWnd: usize, out: []u8) ?[]u8 {
     return if (text.len > 0) text else null;
 }
 
-pub fn stub_GetWindowTextA(hWnd: usize, lpString: usize, nMaxCount: i32) callconv(w32cc.WINAPI) i32 {
+/// Hands `hWnd`'s text to `copy` with the guest's buffer and count. No text is
+/// the empty string: it reads back as a NUL and a length of 0.
+fn getWindowText(hWnd: usize, lpString: usize, nMaxCount: i32, comptime copy: fn ([]const u8, usize, i32) i32) i32 {
     if (isEditHwnd(hWnd)) {
         const text = renderer.copyEditText(runtime.gpa());
         defer if (text.len > 0) runtime.gpa().free(text);
-        if (text.len == 0) {
-            if (lpString != 0 and nMaxCount > 0) @as([*]u8, @ptrFromInt(lpString))[0] = 0;
-            return 0;
-        }
-        if (lpString == 0 or nMaxCount <= 0) return user32.ansiLen(text);
-        return user32.copyAnsiToGuest(text, lpString, nMaxCount);
+        return copy(text, lpString, nMaxCount);
     }
     var text_buf: [512]u8 = undefined;
-    const text = windowText(hWnd, &text_buf) orelse {
-        if (lpString != 0 and nMaxCount > 0) {
-            @as([*]u8, @ptrFromInt(lpString))[0] = 0;
-        }
-        return 0;
-    };
+    return copy(windowText(hWnd, &text_buf) orelse "", lpString, nMaxCount);
+}
+
+/// The CP1252 length when the guest gave no buffer, else what was copied.
+fn copyTextA(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
     if (lpString == 0 or nMaxCount <= 0) return user32.ansiLen(text);
     return user32.copyAnsiToGuest(text, lpString, nMaxCount);
 }
 
-pub fn stub_GetWindowTextLengthA(hWnd: usize) callconv(w32cc.WINAPI) i32 {
-    if (isEditHwnd(hWnd)) {
-        const text = renderer.copyEditText(runtime.gpa());
-        defer if (text.len > 0) runtime.gpa().free(text);
-        return user32.ansiLen(text);
-    }
-    var text_buf: [512]u8 = undefined;
-    const text = windowText(hWnd, &text_buf) orelse return 0;
-    return user32.ansiLen(text);
+/// Wide twin of `copyTextA`: UTF-16 code units, not CP1252 bytes.
+fn copyTextW(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
+    if (lpString == 0 or nMaxCount <= 0) return @intCast(text_utils.utf16Len(text));
+    return user32.copyWideToGuest(text, lpString, nMaxCount);
 }
 
-/// Wide twin of GetWindowTextA. Copies UTF-16 code units (the form
-/// GetWindowTextW's buffer holds) where the A twin copies CP1252 bytes
-/// via copyAnsiToGuest; the text source is the same windowText().
+pub fn stub_GetWindowTextA(hWnd: usize, lpString: usize, nMaxCount: i32) callconv(w32cc.WINAPI) i32 {
+    return getWindowText(hWnd, lpString, nMaxCount, copyTextA);
+}
+
+pub fn stub_GetWindowTextLengthA(hWnd: usize) callconv(w32cc.WINAPI) i32 {
+    return getWindowText(hWnd, 0, 0, copyTextA);
+}
+
 /// Implementation status: Partially implemented (windowText source)
 pub fn GetWindowTextW(hWnd: usize, lpString: usize, nMaxCount: i32) callconv(w32cc.WINAPI) i32 {
-    if (isEditHwnd(hWnd)) {
-        const text = renderer.copyEditText(runtime.gpa());
-        defer if (text.len > 0) runtime.gpa().free(text);
-        if (text.len == 0) {
-            if (lpString != 0 and nMaxCount > 0) @as([*]u16, @ptrFromInt(trace.addr(lpString)))[0] = 0;
-            return 0;
-        }
-        if (lpString == 0 or nMaxCount <= 0) return @intCast(text_utils.utf16Len(text));
-        const dst: [*]u16 = @ptrFromInt(trace.addr(lpString));
-        const pos = text_utils.utf8ToWide(text, dst[0 .. @as(usize, @intCast(nMaxCount)) - 1]);
-        dst[pos] = 0;
-        return @intCast(pos);
-    }
-    var text_buf: [512]u8 = undefined;
-    const text = windowText(hWnd, &text_buf) orelse {
-        if (lpString != 0 and nMaxCount > 0) {
-            @as([*]u16, @ptrFromInt(trace.addr(lpString)))[0] = 0;
-        }
-        return 0;
-    };
-    if (lpString == 0 or nMaxCount <= 0) return @intCast(text_utils.utf16Len(text));
-    const dst: [*]u16 = @ptrFromInt(trace.addr(lpString));
-    const pos = text_utils.utf8ToWide(text, dst[0 .. @as(usize, @intCast(nMaxCount)) - 1]);
-    dst[pos] = 0;
-    return @intCast(pos);
+    return getWindowText(hWnd, lpString, nMaxCount, copyTextW);
 }
 
-/// Wide twin of GetWindowTextLengthA: UTF-16 code units, not CP1252 bytes,
-/// so ANSI length and wide length agree per-variant like the text APIs do.
 /// Implementation status: Partially implemented (windowText source)
 pub fn GetWindowTextLengthW(hWnd: usize) callconv(w32cc.WINAPI) i32 {
-    if (isEditHwnd(hWnd)) {
-        const text = renderer.copyEditText(runtime.gpa());
-        defer if (text.len > 0) runtime.gpa().free(text);
-        return @intCast(text_utils.utf16Len(text));
-    }
-    var text_buf: [512]u8 = undefined;
-    const text = windowText(hWnd, &text_buf) orelse return 0;
-    return @intCast(text_utils.utf16Len(text));
+    return getWindowText(hWnd, 0, 0, copyTextW);
 }
 
 const testing = std.testing;

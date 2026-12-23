@@ -130,6 +130,16 @@ pub fn copyAnsiToGuest(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
     return @intCast(written);
 }
 
+/// Wide twin of `copyAnsiToGuest`: returns the UTF-16 code units written,
+/// excluding the terminator, never splitting a surrogate pair.
+pub fn copyWideToGuest(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
+    if (lpString == 0 or nMaxCount <= 0) return 0;
+    const dst: [*]u16 = @ptrFromInt(trace.addr(lpString));
+    const len = text_utils.utf8ToWide(text, dst[0 .. @as(usize, @intCast(nMaxCount)) - 1]);
+    dst[len] = 0;
+    return @intCast(len);
+}
+
 /// Byte length a UTF-8 host string occupies once encoded as CP1252, the unit
 /// the `*A` length getters report.
 pub fn ansiLen(text: []const u8) i32 {
@@ -302,6 +312,12 @@ pub fn getWndProc(hwnd: usize) ?usize {
     return null;
 }
 
+/// The window's own WndProc, else the class-wide one, else 0.
+pub fn windowProcOf(hwnd: usize) usize {
+    if (getWndProc(hwnd)) |proc| return proc;
+    return if (getGlobalWndproc()) |proc| @intFromPtr(proc) else 0;
+}
+
 /// Sets one field of a window's info under the lock, allocating the entry
 /// when absent (the `getWindowInfo` contract). For the field-by-field
 /// writes CreateWindowEx / SetWindowLongA make right after allocating:
@@ -336,29 +352,24 @@ pub var hwnd_text_count: usize = 0;
 /// Serializes the hwnd text store above: a writer partially overwriting a
 /// 512-byte entry while a reader slices it (or two writers inserting at
 /// `hwnd_text_count`) tears the entry or claims one slot twice.
-/// `getHwndText` copies out under this lock; no live slice escapes it.
+/// `copyHwndText` copies out under this lock; no live slice escapes it.
 pub var hwnd_text_mutex: runtime_mod.Mutex = .{};
 
 pub fn setHwndText(hwnd: usize, text: []const u8) void {
     if (hwnd == 0) return;
     hwnd_text_mutex.lock();
     defer hwnd_text_mutex.unlock();
-    for (hwnd_texts[0..hwnd_text_count]) |*e| {
-        if (e.hwnd == hwnd) {
-            const n = text_utils.truncateUtf8(text, e.text.len);
-            @memcpy(e.text[0..n.len], n);
-            e.len = @intCast(n.len);
-            return;
-        }
-    }
-    if (hwnd_text_count < hwnd_texts.len) {
-        const e = &hwnd_texts[hwnd_text_count];
-        e.hwnd = hwnd;
-        const n = text_utils.truncateUtf8(text, e.text.len);
-        @memcpy(e.text[0..n.len], n);
-        e.len = @intCast(n.len);
+    const e = for (hwnd_texts[0..hwnd_text_count]) |*e| {
+        if (e.hwnd == hwnd) break e;
+    } else blk: {
+        if (hwnd_text_count == hwnd_texts.len) return;
         hwnd_text_count += 1;
-    }
+        break :blk &hwnd_texts[hwnd_text_count - 1];
+    };
+    const n = text_utils.truncateUtf8(text, e.text.len);
+    e.hwnd = hwnd;
+    @memcpy(e.text[0..n.len], n);
+    e.len = @intCast(n.len);
 }
 
 /// Copies the entry out under `hwnd_text_mutex` into `buf` and returns the
@@ -378,21 +389,6 @@ pub fn copyHwndText(hwnd: usize, buf: []u8) []const u8 {
             @memcpy(buf[0..n], e.text[0..n]);
             return buf[0..n];
         }
-    }
-    return "";
-}
-
-pub fn getHwndText(hwnd: usize) []const u8 {
-    // Retained for single-threaded test callers that consume the result
-    // synchronously before any other thread can touch the store; production
-    // reads use `copyHwndText` so no live slice escapes the lock.
-    hwnd_text_mutex.lock();
-    defer hwnd_text_mutex.unlock();
-    var i: usize = hwnd_text_count;
-    while (i > 0) {
-        i -= 1;
-        const e = &hwnd_texts[i];
-        if (e.hwnd == hwnd) return e.text[0..e.len];
     }
     return "";
 }
@@ -693,25 +689,34 @@ pub fn msgTime() u32 {
     return @truncate(@as(u64, @bitCast(runtime_mod.monoMilliTimestamp())));
 }
 
+/// A queue entry stamped with the current message time.
+pub fn makeMsg(hwnd: usize, message: u32, wParam: usize, lParam: isize) MSG {
+    return .{
+        .hwnd = @intCast(hwnd),
+        .message = message,
+        .wParam = @intCast(wParam),
+        .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),
+        .time = msgTime(),
+        .pt_x = 0,
+        .pt_y = 0,
+    };
+}
+
 pub fn postCommand(id: u32) void {
     pending_command_mutex.lock();
     defer pending_command_mutex.unlock();
     pending_command = id;
 }
 
-pub fn postGenericMessage(msg_id: u32, wParam: usize, lParam: isize) void {
+/// Posts a message to the queue targeting a specific hwnd.
+pub fn postMessageTo(hwnd: usize, message: u32, wParam: usize, lParam: isize) void {
     pending_command_mutex.lock();
     defer pending_command_mutex.unlock();
+    _ = enqueuePendingMessage(makeMsg(hwnd, message, wParam, lParam));
+}
 
-    _ = enqueuePendingMessage(.{
-        .hwnd = @intCast(getGlobalHwnd()),
-        .message = msg_id,
-        .wParam = @intCast(wParam),
-        .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),
-        .time = msgTime(),
-        .pt_x = 0,
-        .pt_y = 0,
-    });
+pub fn postGenericMessage(msg_id: u32, wParam: usize, lParam: isize) void {
+    postMessageTo(getGlobalHwnd(), msg_id, wParam, lParam);
 }
 
 // --- Renderer Input Callbacks ---

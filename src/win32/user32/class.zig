@@ -7,119 +7,44 @@ const kernel32_error = @import("../kernel32/error.zig");
 const text_utils = @import("../../text_utils.zig");
 const user32 = @import("state.zig");
 
-/// ERROR_CLASS_ALREADY_EXISTS: a repeat registration of a live class name.
-const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
 /// ERROR_CLASS_NOT_FOUND: UnregisterClassA of a name/atom never registered.
 const ERROR_CLASS_NOT_FOUND: u32 = 1411;
 
-/// Registered class names (Ex variants share the table with RegisterClassA
-/// in window.zig): a duplicate create fails with 0 +
-/// ERROR_CLASS_ALREADY_EXISTS and leaves the first registration's window
-/// procedure in place, so a guest retry (double-init, replayed setup)
-/// cannot silently replace the class every window of that type uses.
-/// Bounded table: past capacity a new name is not recorded and gets a
-/// fresh atom each time, as before this table existed.
-const MAX_REGISTERED_CLASSES_EX = 128;
-const RegisteredClassNameEx = struct { buf: [255]u8 = @splat(0), len: usize = 0, atom: u16 = 0 };
-var registered_classes_ex: [MAX_REGISTERED_CLASSES_EX]RegisteredClassNameEx = @splat(.{});
-var registered_class_count_ex: usize = 0;
-var next_class_atom_ex: u16 = 0xD000;
-/// Guards this table + atom counter; same check-then-insert race as the
-/// plain table in window.zig. The cross-table check in `findRegisteredClassEx`
-/// runs after this lock is released, so no path holds both table locks.
-var class_table_ex_mutex = @import("../../runtime.zig").Mutex{};
+/// Classes registered through RegisterClassEx*. A name is live when either
+/// this table or the plain one in window.zig holds it.
+var classes_ex: window.ClassTable = .{ .first_atom = 0xD000 };
 
-fn findRegisteredClassEx(name: []const u8) ?u16 {
-    if (name.len == 0) return null;
-    class_table_ex_mutex.lock();
-    defer class_table_ex_mutex.unlock();
-    for (registered_classes_ex[0..registered_class_count_ex]) |*entry| {
-        if (text_utils.eqlIgnoreCaseName(entry.buf[0..entry.len], name)) return entry.atom;
-    }
-    return null;
-}
-
-/// Ex-table lookup plus the plain table in window.zig, in two separate
-/// critical sections so neither lock is held while taking the other.
-fn findRegisteredClassAny(name: []const u8) ?u16 {
-    if (findRegisteredClassEx(name)) |atom| return atom;
-    return window.findRegisteredClass(name);
-}
-
-fn allocClassAtomEx(name: []const u8) u16 {
-    class_table_ex_mutex.lock();
-    defer class_table_ex_mutex.unlock();
-    if (name.len != 0) {
-        for (registered_classes_ex[0..registered_class_count_ex]) |*entry| {
-            if (text_utils.eqlIgnoreCaseName(entry.buf[0..entry.len], name)) return entry.atom;
-        }
-    }
-    // Lowest free Ex-range atom (see window.zig allocClassAtom): a
-    // marching u16 counter wraps into a live atom after 0x3000 cycles.
-    var atom: ?u16 = null;
-    var cand: u32 = 0xD000;
-    while (cand <= 0xFFFF) : (cand += 1) {
-        const c: u16 = @intCast(cand);
-        var used = false;
-        for (registered_classes_ex[0..registered_class_count_ex]) |*entry| {
-            if (entry.atom == c) {
-                used = true;
-                break;
-            }
-        }
-        if (!used) {
-            atom = c;
-            break;
-        }
-    }
-    const got = atom orelse return 0;
-    next_class_atom_ex = got +% 1;
-    const atom_val = got;
-    if (name.len > 0 and name.len <= 255 and registered_class_count_ex < MAX_REGISTERED_CLASSES_EX) {
-        const entry = &registered_classes_ex[registered_class_count_ex];
-        @memcpy(entry.buf[0..name.len], name);
-        entry.len = name.len;
-        entry.atom = atom_val;
-        registered_class_count_ex += 1;
-    }
-    _ = window;
-    return atom_val;
-}
-
-fn classAlreadyExistsEx() u16 {
-    kernel32_error.SetLastError(ERROR_CLASS_ALREADY_EXISTS);
-    return 0;
+/// Looks in both tables, in two separate critical sections so neither lock is
+/// held while taking the other.
+fn isRegisteredClass(name: []const u8) bool {
+    return classes_ex.find(name) != null or window.classes.find(name) != null;
 }
 
 /// Create or open a window class (extended). Implementation status: Partially implemented
 pub fn RegisterClassExA(lpwcx: usize) callconv(w32cc.WINAPI) u16 {
-    if (lpwcx == 0) return classAlreadyExistsEx();
+    if (lpwcx == 0) return window.classAlreadyExists();
     const wc: *const w32.WNDCLASSEXA = @ptrFromInt(trace.addr(lpwcx));
     const name = if (wc.lpszClassName != 0) trace.c_span(wc.lpszClassName) else "";
-    if (findRegisteredClassAny(name) != null) {
+    if (isRegisteredClass(name)) {
         if (trace.enable_tracing) trace.print("USER32: RegisterClassExA('{s}') -> already exists\n", .{name});
-        return classAlreadyExistsEx();
+        return window.classAlreadyExists();
     }
     if (trace.enable_tracing) trace.print("USER32: RegisterClassExA('{s}')\n", .{name});
-    return allocClassAtomEx(name);
+    return classes_ex.alloc(name);
 }
 
 /// Wide twin of RegisterClassExA. Implementation status: Partially implemented
 pub fn RegisterClassExW(lpwcx: usize) callconv(w32cc.WINAPI) u16 {
-    if (lpwcx == 0) return classAlreadyExistsEx();
+    if (lpwcx == 0) return window.classAlreadyExists();
     const wc: *const w32.WNDCLASSEXA = @ptrFromInt(trace.addr(lpwcx));
-    const name = if (wc.lpszClassName != 0) window.wideToUtf8(wc.lpszClassName) else "";
-    // wideToUtf8 returns a slice into a shared buffer valid until the next
-    // call; copy into a stack buffer before the recorded-name compare.
     var name_buf: [256]u8 = undefined;
-    const n = text_utils.truncateUtf8(name, name_buf.len).len;
-    @memcpy(name_buf[0..n], name[0..n]);
-    if (findRegisteredClassAny(name_buf[0..n]) != null) {
+    const name = window.wideToUtf8Copy(wc.lpszClassName, &name_buf);
+    if (isRegisteredClass(name)) {
         if (trace.enable_tracing) trace.print("USER32: RegisterClassExW -> already exists\n", .{});
-        return classAlreadyExistsEx();
+        return window.classAlreadyExists();
     }
-    if (trace.enable_tracing) trace.print("USER32: RegisterClassExW('{s}')\n", .{name_buf[0..n]});
-    return allocClassAtomEx(name_buf[0..n]);
+    if (trace.enable_tracing) trace.print("USER32: RegisterClassExW('{s}')\n", .{name});
+    return classes_ex.alloc(name);
 }
 
 var next_registered_msg: u32 = 0xC000;
@@ -195,47 +120,15 @@ pub fn RegisterClipboardFormatW(lpszFormat: usize) callconv(w32cc.WINAPI) u32 {
     return registerMessageName("RegisterClipboardFormatW", window.wideToUtf8(lpszFormat));
 }
 
-/// Swap-remove an Ex-table class by name. Mirrors window.zig's plain table.
-fn removeRegisteredClassEx(name: []const u8) bool {
-    if (name.len == 0) return false;
-    class_table_ex_mutex.lock();
-    defer class_table_ex_mutex.unlock();
-    var i: usize = 0;
-    while (i < registered_class_count_ex) : (i += 1) {
-        if (!text_utils.eqlIgnoreCaseName(registered_classes_ex[i].buf[0..registered_classes_ex[i].len], name)) continue;
-        registered_class_count_ex -= 1;
-        if (i != registered_class_count_ex) registered_classes_ex[i] = registered_classes_ex[registered_class_count_ex];
-        return true;
-    }
-    return false;
-}
-
-fn removeRegisteredClassExByAtom(atom: u16) bool {
-    class_table_ex_mutex.lock();
-    defer class_table_ex_mutex.unlock();
-    var i: usize = 0;
-    while (i < registered_class_count_ex) : (i += 1) {
-        if (registered_classes_ex[i].atom != atom) continue;
-        registered_class_count_ex -= 1;
-        if (i != registered_class_count_ex) registered_classes_ex[i] = registered_classes_ex[registered_class_count_ex];
-        return true;
-    }
-    return false;
-}
-
 /// Frees a registered class (RegisterClass[/Ex] -> UnregisterClass cycles
 /// must recycle the bounded tables instead of filling them once).
 /// Implementation status: Partially implemented (frees table slot; no window check)
 pub fn stub_UnregisterClassA(lpClassName: usize, hInstance: usize) callconv(w32cc.WINAPI) i32 {
     _ = hInstance;
-    if (lpClassName == 0) {
-        kernel32_error.SetLastError(ERROR_CLASS_NOT_FOUND);
-        return 0;
-    }
-    // MAKEINTATOM: low 16 bits nonzero, no name string to read.
+    // MAKEINTATOM: no name string to read. 0 is no atom, so it matches none.
     if (lpClassName <= 0xFFFF) {
         const atom: u16 = @truncate(lpClassName);
-        if (window.removeRegisteredClassByAtom(atom) or removeRegisteredClassExByAtom(atom)) {
+        if (window.classes.removeAtom(atom) or classes_ex.removeAtom(atom)) {
             if (trace.enable_tracing) trace.print("USER32: UnregisterClass(atom=0x{X}) -> 1\n", .{atom});
             return 1;
         }
@@ -250,7 +143,7 @@ pub fn stub_UnregisterClassA(lpClassName: usize, hInstance: usize) callconv(w32c
     const n = text_utils.truncateUtf8(name, name_buf.len - 1).len;
     @memcpy(name_buf[0..n], name[0..n]);
     if (trace.enable_tracing) trace.print("USER32: UnregisterClassA('{s}')\n", .{name_buf[0..n]});
-    if (window.removeRegisteredClass(name_buf[0..n]) or removeRegisteredClassEx(name_buf[0..n])) return 1;
+    if (window.classes.remove(name_buf[0..n]) or classes_ex.remove(name_buf[0..n])) return 1;
     kernel32_error.SetLastError(ERROR_CLASS_NOT_FOUND);
     return 0;
 }
@@ -339,11 +232,9 @@ pub fn GetClassNameW(hWnd: usize, lpString: usize, cchMax: i32) callconv(w32cc.W
     var cls_buf: [64]u8 = undefined;
     const name = @import("message.zig").copyControlClass(hWnd, &cls_buf) orelse "";
     if (lpString == 0 or cchMax <= 0) return @intCast(name.len);
-    const dst: [*]u16 = @ptrFromInt(trace.addr(lpString));
-    const pos = text_utils.utf8ToWide(name, dst[0 .. @as(usize, @intCast(cchMax)) - 1]);
-    dst[pos] = 0;
+    const pos = user32.copyWideToGuest(name, lpString, cchMax);
     if (trace.enable_tracing) trace.print("USER32: GetClassNameW -> {d}\n", .{pos});
-    return @intCast(pos);
+    return pos;
 }
 
 /// GetClassLongA/W — returns a value from the WNDCLASS structure:
@@ -456,13 +347,9 @@ test "RegisterClassExA duplicate registration fails and keeps the atom" {
     // Save/restore the whole Ex table: resetting only the count orphaned
     // entries other tests registered and leaked this test's behind, so
     // pass/fail depended on which tests ran earlier in the process.
-    const saved_classes_ex = registered_classes_ex;
-    const saved_count_ex = registered_class_count_ex;
-    defer {
-        registered_classes_ex = saved_classes_ex;
-        registered_class_count_ex = saved_count_ex;
-    }
-    registered_class_count_ex = 0;
+    const saved_classes_ex = classes_ex;
+    defer classes_ex = saved_classes_ex;
+    classes_ex.count = 0;
     const saved_error = kernel32_error.GetLastError();
     defer kernel32_error.SetLastError(saved_error);
 
@@ -472,7 +359,7 @@ test "RegisterClassExA duplicate registration fails and keeps the atom" {
     try std.testing.expect(first != 0);
     kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(u16, 0), RegisterClassExA(@intFromPtr(&wc)));
-    try std.testing.expectEqual(ERROR_CLASS_ALREADY_EXISTS, kernel32_error.GetLastError());
+    try std.testing.expectEqual(window.ERROR_CLASS_ALREADY_EXISTS, kernel32_error.GetLastError());
     // Case-insensitive repeat is the same class.
     wc.lpszClassName = @as(u32, @truncate(@intFromPtr("idempotentexclass".ptr)));
     try std.testing.expectEqual(@as(u16, 0), RegisterClassExA(@intFromPtr(&wc)));
