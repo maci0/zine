@@ -471,9 +471,28 @@ inline fn compute(comptime T: type, op: ArithOp, a: T, b: T) T {
     };
 }
 
+/// `x` without the excess precision an x87 register of an x86 host gives it.
+inline fn stored(comptime T: type, x: T) T {
+    if (builtin.cpu.arch != .x86) return x;
+    var slot = x;
+    return @as(*volatile T, &slot).*;
+}
+
+/// Rounds an f80 result to `T` once, for x86 hosts, whose f64 expressions
+/// round twice. Null outside the normal range of `T`.
+inline fn roundOnce(comptime T: type, rc: u2, r: f80, exact: Order) ?T {
+    if (!(@abs(r) >= std.math.floatMin(T) and @abs(r) < std.math.floatMax(T) / 2)) return null;
+    return @floatCast(roundBits(r, std.math.floatFractionalBits(T) + 1, rc, exact));
+}
+
 /// One arithmetic operation under rounding control `rc`.
 pub inline fn arith(comptime T: type, rc: u2, op: ArithOp, a: T, b: T) T {
-    const r = compute(T, op, a, b);
+    if (builtin.cpu.arch == .x86 and T == f64) {
+        const wide = compute(f80, op, a, b);
+        // Infinite operands give a zero, an infinity or a NaN.
+        if (roundOnce(T, rc, wide, if (@abs(wide) < 0x1p1023) exactOrder(f80, op, a, b, wide) else .eq)) |r| return r;
+    }
+    const r = stored(T, compute(T, op, a, b));
     return if (rc == 0) r else arithDirected(T, rc, op, a, b, r);
 }
 
@@ -542,14 +561,18 @@ fn sqrtOrder(comptime T: type, x: T, r: T) Order {
 
 /// Square root under rounding control `rc`.
 pub fn sqrt(comptime T: type, rc: u2, x: T) T {
-    const r = @sqrt(x);
+    if (builtin.cpu.arch == .x86 and T == f64) {
+        const wide = @sqrt(@as(f80, x));
+        if (roundOnce(T, rc, wide, if (std.math.isFinite(wide)) sqrtOrder(f80, x, wide) else .eq)) |r| return r;
+    }
+    const r = stored(T, @sqrt(x));
     if (rc == 0 or !std.math.isFinite(r)) return r;
     return redirect(T, rc, r, sqrtOrder(T, x, r));
 }
 
 /// Narrows a wider float to `T` under rounding control `rc`.
 pub fn narrow(comptime T: type, rc: u2, x: anytype) T {
-    const r: T = @floatCast(x);
+    const r = stored(T, @floatCast(x));
     if (rc == 0 or !std.math.isFinite(x)) return r;
     return redirect(T, rc, r, std.math.order(x, r));
 }

@@ -526,9 +526,20 @@ fn execBinFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, op: BinOp) 
     switch (pfx) {
         inline else => |p| {
             const form = FloatForm(p);
-            const src = form.source(cpu, insn);
-            var r: form.Lanes = @bitCast(cpu.xmm[insn.op0_reg]);
-            for (r[0..form.active], src[0..form.active]) |*d, b| d.* = applyBinOp(form.Lane, mxcsrRc(cpu), d.*, b, op);
+            // As bits: loading a signaling NaN into the x87 of an x86 host
+            // would quiet it, and MIN and MAX return an operand as it is.
+            const Lanes = [128 / @bitSizeOf(form.Lane)]form.Bits;
+            const src: Lanes = @bitCast(form.source(cpu, insn));
+            var r: Lanes = @bitCast(cpu.xmm[insn.op0_reg]);
+            for (r[0..form.active], src[0..form.active]) |*d, b| {
+                const x: form.Lane = @bitCast(d.*);
+                const y: form.Lane = @bitCast(b);
+                d.* = switch (op) {
+                    .min => if (x < y) d.* else b,
+                    .max => if (x > y) d.* else b,
+                    else => @bitCast(applyBinOp(form.Lane, mxcsrRc(cpu), x, y, op)),
+                };
+            }
             cpu.xmm[insn.op0_reg] = @bitCast(r);
         },
     }
@@ -1423,4 +1434,13 @@ test "FXSAVE and FXRSTOR round trip the x87 and SSE state" {
     try testing.expectEqual(before.fpu.top, cpu.fpu.top);
     try testing.expectEqual(before.fpu.tag_word, cpu.fpu.tag_word);
     try testing.expectEqual(@as(u16, 0x027F), cpu.fpu.control_word);
+}
+
+test "MINPS returns a signaling NaN operand unchanged" {
+    var mem: [16]u8 = @splat(0);
+    var cpu = Cpu{ .memory = .{ .base = &mem } };
+    cpu.xmm[0] = @bitCast([4]f32{ 1, 2, 3, 4 });
+    cpu.xmm[1] = @as(u128, 0x7F812345) << 32 | 0xFF812345;
+    step(&cpu, &.{ 0x0F, 0x5D, 0xC1 }); // MINPS XMM0, XMM1
+    try testing.expectEqual(@as(u128, 0x7F812345) << 32 | 0xFF812345, cpu.xmm[0]);
 }
