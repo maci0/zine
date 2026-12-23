@@ -29,27 +29,15 @@ pub const OpSize = enum {
     dword,
 
     pub inline fn bits(self: OpSize) u6 {
-        return switch (self) {
-            .byte => 8,
-            .word => 16,
-            .dword => 32,
-        };
+        return @as(u6, 8) << @backingInt(self);
     }
 
     pub inline fn mask(self: OpSize) u32 {
-        return switch (self) {
-            .byte => 0xFF,
-            .word => 0xFFFF,
-            .dword => 0xFFFFFFFF,
-        };
+        return @as(u32, 0xFFFFFFFF) >> @truncate(32 - self.bits());
     }
 
     pub inline fn signBit(self: OpSize) u32 {
-        return switch (self) {
-            .byte => 0x80,
-            .word => 0x8000,
-            .dword => 0x80000000,
-        };
+        return @as(u32, 1) << @truncate(self.bits() - 1);
     }
 };
 
@@ -63,10 +51,16 @@ pub const LazyFlags = struct {
     carry_in: u32 = 0,
     size: OpSize = .dword,
 
-    /// CF value carried in directly for instructions the shift formula does
-    /// not describe (double-precision shifts, rotates through carry). Null
-    /// means "derive CF from op and the operands".
-    cf_forced: ?bool = null,
+    /// CF and OF supplied directly by instructions whose operands do not
+    /// give them (rotates, double shifts, multiplies). An unset flag derives
+    /// from `op`. One byte, so clearing it costs an update a single store.
+    forced: packed struct(u8) {
+        cf_set: bool = false,
+        cf: bool = false,
+        of_set: bool = false,
+        of: bool = false,
+        _: u4 = 0,
+    } = .{},
 
     // Holds the raw EFLAGS bits when op == .none.
     raw_flags: u32 = EFLAGS_DEFAULT, // IF set, reserved bit 1 set
@@ -88,7 +82,7 @@ pub const LazyFlags = struct {
 
     pub fn getCF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_CF) != 0;
-        if (self.cf_forced) |cf| return cf;
+        if (self.forced.cf_set) return self.forced.cf;
         const m = self.size.mask();
         return switch (self.op) {
             .add => (self.result & m) < (self.operand1 & m),
@@ -120,6 +114,7 @@ pub const LazyFlags = struct {
 
     pub fn getOF(self: *const LazyFlags) bool {
         if (self.op == .none) return (self.raw_flags & FLAG_OF) != 0;
+        if (self.forced.of_set) return self.forced.of;
         const sb = self.size.signBit();
         return switch (self.op) {
             .add, .adc => ((~(self.operand1 ^ self.operand2)) & (self.operand1 ^ self.result) & sb) != 0,
@@ -168,26 +163,28 @@ pub const LazyFlags = struct {
         };
     }
 
+    /// SF != OF: the signed "less" of a comparison.
+    inline fn isLess(self: *const LazyFlags) bool {
+        // CMP's operands answer directly, unless a multiply since forced OF.
+        if (self.op == .sub and self.size == .dword and !self.forced.of_set)
+            return @as(i32, @bitCast(self.operand1)) < @as(i32, @bitCast(self.operand2));
+        return self.getSF() != self.getOF();
+    }
+
     /// Evaluate a condition code (Jcc, SETcc, CMOVcc). `cc` is the low 4 bits of the opcode.
     pub fn evaluateCC(self: *const LazyFlags, cc: u4) bool {
-        return switch (cc) {
-            0x0 => self.getOF(), // O
-            0x1 => !self.getOF(), // NO
-            0x2 => self.getCF(), // B/NAE/C
-            0x3 => !self.getCF(), // NB/AE/NC
-            0x4 => self.getZF(), // E/Z
-            0x5 => !self.getZF(), // NE/NZ
-            0x6 => self.getCF() or self.getZF(), // BE/NA
-            0x7 => !self.getCF() and !self.getZF(), // NBE/A
-            0x8 => self.getSF(), // S
-            0x9 => !self.getSF(), // NS
-            0xA => self.getPF(), // P/PE
-            0xB => !self.getPF(), // NP/PO
-            0xC => self.getSF() != self.getOF(), // L/NGE
-            0xD => self.getSF() == self.getOF(), // NL/GE
-            0xE => self.getZF() or (self.getSF() != self.getOF()), // LE/NG
-            0xF => !self.getZF() and (self.getSF() == self.getOF()), // NLE/G
+        // Each odd code is the negation of the even one below it.
+        const holds = switch (@as(u3, @intCast(cc >> 1))) {
+            0x0 => self.getOF(), // O / NO
+            0x1 => self.getCF(), // B / AE
+            0x2 => self.getZF(), // E / NE
+            0x3 => self.getCF() or self.getZF(), // BE / A
+            0x4 => self.getSF(), // S / NS
+            0x5 => self.getPF(), // P / NP
+            0x6 => self.isLess(), // L / GE
+            0x7 => self.getZF() or self.isLess(), // LE / G
         };
+        return holds != (cc & 1 != 0);
     }
 
     /// Full EFLAGS value (PUSHFD, LAHF).
@@ -228,14 +225,7 @@ pub const LazyFlags = struct {
     /// storing it here would make the next flag read fall through to the
     /// `unreachable` arms in `getCF`/`getOF`/`getAF`.
     pub inline fn update(self: *LazyFlags, op: FlagOp, size: OpSize, result: u32, op1: u32, op2: u32) void {
-        std.debug.assert(op != .none);
-        self.op = op;
-        self.size = size;
-        self.result = result;
-        self.operand1 = op1;
-        self.operand2 = op2;
-        self.carry_in = 0;
-        self.cf_forced = null;
+        self.updateCarry(op, size, result, op1, op2, 0);
     }
 
     /// Set flags after an ALU operation with carry/borrow input. `op` must
@@ -248,7 +238,7 @@ pub const LazyFlags = struct {
         self.operand1 = op1;
         self.operand2 = op2;
         self.carry_in = carry_in;
-        self.cf_forced = null;
+        self.forced = .{};
     }
 
     /// Set flags after an operation whose CF does not follow from its
@@ -256,29 +246,33 @@ pub const LazyFlags = struct {
     /// other flag comes from `op` as usual.
     pub fn updateWithCF(self: *LazyFlags, op: FlagOp, size: OpSize, result: u32, op1: u32, op2: u32, cf: bool) void {
         self.update(op, size, result, op1, op2);
-        self.cf_forced = cf;
+        self.forced = .{ .cf_set = true, .cf = cf };
+    }
+
+    /// Replaces CF and OF, leaving the other flags as they read now.
+    pub inline fn forceCarryOverflow(self: *LazyFlags, cf: bool, of: bool) void {
+        if (self.op == .none) {
+            self.raw_flags &= ~(FLAG_CF | FLAG_OF);
+            if (cf) self.raw_flags |= FLAG_CF;
+            if (of) self.raw_flags |= FLAG_OF;
+        } else self.forced = .{ .cf_set = true, .cf = cf, .of_set = true, .of = of };
+    }
+
+    /// Sets (`on`) or clears every flag in `mask`, leaving the others as they
+    /// read now.
+    pub fn assignFlags(self: *LazyFlags, mask: u32, on: bool) void {
+        const ef = self.toEflags();
+        self.fromEflags(if (on) ef | mask else ef & ~mask);
     }
 
     pub inline fn clearFlag(self: *LazyFlags, comptime flag: u32) void {
         // DF is stored separately — avoid full materialization for CLD.
-        if (comptime flag == FLAG_DF) {
-            self.df = false;
-            return;
-        }
-        var ef = self.toEflags();
-        ef &= ~flag;
-        self.fromEflags(ef);
+        if (comptime flag == FLAG_DF) self.df = false else self.assignFlags(flag, false);
     }
 
     pub inline fn setFlag(self: *LazyFlags, comptime flag: u32) void {
         // DF is stored separately — avoid full materialization for STD.
-        if (comptime flag == FLAG_DF) {
-            self.df = true;
-            return;
-        }
-        var ef = self.toEflags();
-        ef |= flag;
-        self.fromEflags(ef);
+        if (comptime flag == FLAG_DF) self.df = true else self.assignFlags(flag, true);
     }
 
     pub inline fn toggleFlag(self: *LazyFlags, comptime flag: u32) void {
@@ -287,9 +281,7 @@ pub const LazyFlags = struct {
             self.df = !self.df;
             return;
         }
-        var ef = self.toEflags();
-        ef ^= flag;
-        self.fromEflags(ef);
+        self.fromEflags(self.toEflags() ^ flag);
     }
 };
 
@@ -309,7 +301,7 @@ pub const FLAG_OF: u32 = 1 << 11;
 
 // Tests
 
-const testing = @import("std").testing;
+const testing = std.testing;
 
 test "lazy flags: add with carry" {
     var f = LazyFlags{};
@@ -341,6 +333,27 @@ test "lazy flags: logic zeroes CF and OF" {
     try testing.expect(!f.getCF());
     try testing.expect(!f.getOF());
     try testing.expect(!f.getZF());
+}
+
+test "lazy flags: a forced CF and OF override the operands and spare the rest" {
+    var f = LazyFlags{};
+    // CMP 1, 2: signed less, CF set. A multiply that overflows then forces
+    // OF, which turns SF != OF around.
+    f.update(.sub, .dword, 0xFFFFFFFF, 1, 2);
+    try testing.expect(f.evaluateCC(0xC)); // JL
+    f.forceCarryOverflow(false, true);
+    try testing.expect(!f.evaluateCC(0xC));
+    try testing.expect(!f.getCF());
+    try testing.expect(f.getOF());
+    try testing.expect(f.getSF());
+    try testing.expectEqual(EFLAGS_DEFAULT | FLAG_OF | FLAG_SF | FLAG_PF | FLAG_AF, f.toEflags());
+
+    // Explicitly set flags change in place, and the next update drops both.
+    f.fromEflags(FLAG_CF | FLAG_ZF);
+    f.forceCarryOverflow(false, true);
+    try testing.expectEqual(FLAG_RESERVED | FLAG_ZF | FLAG_OF, f.toEflags());
+    f.update(.logic, .dword, 1, 1, 1);
+    try testing.expect(!f.getOF());
 }
 
 test "lazy flags: evaluate condition codes" {

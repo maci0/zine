@@ -1891,7 +1891,7 @@ fn executeInsn(cpu: *Cpu, insn: *const Instruction, eip: u32) void {
         0x0FFD,
         0x0FFE, // PSUB / PADD
         0x0FAE, // LDMXCSR / STMXCSR / LFENCE / MFENCE / SFENCE
-        => @import("sse.zig").execute(cpu, insn, eip),
+        => @import("sse.zig").execute(cpu, insn),
 
         else => {
             @branchHint(.cold);
