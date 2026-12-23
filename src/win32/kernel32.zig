@@ -307,7 +307,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "FatalAppExitA", kernel32_error.FatalAppExitA);
     try environment.addBuiltinExportComptime(m, "SetLastError", kernel32_error.SetLastError);
     try environment.addBuiltinExportComptime(m, "GetLastError", kernel32_error.GetLastError);
-    try environment.addBuiltinExportComptime(m, "SetErrorMode", kernel32_error.stub_SetErrorMode);
+    try environment.addBuiltinExportComptime(m, "SetErrorMode", kernel32_error.SetErrorMode);
     try environment.addBuiltinExportComptime(m, "GetSystemInfo", kernel32_sysinfo.GetSystemInfo);
     try environment.addBuiltinExportComptime(m, "IsProcessorFeaturePresent", kernel32_sysinfo.IsProcessorFeaturePresent);
     try environment.addBuiltinExportComptime(m, "IsBadReadPtr", kernel32_sysinfo.IsBadReadPtr);
@@ -408,7 +408,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "RemoveDirectoryW", kernel32_path.RemoveDirectoryW);
     try environment.addBuiltinExportComptime(m, "RemoveDirectoryA", kernel32_path.RemoveDirectoryA);
     try environment.addBuiltinExportComptime(m, "CompareFileTime", kernel32_time.CompareFileTime);
-    try environment.addBuiltinExportComptime(m, "GetConsoleOutputCP", kernel32_console.stub_GetConsoleOutputCP);
+    try environment.addBuiltinExportComptime(m, "GetConsoleOutputCP", kernel32_locale.GetACP);
     try environment.addBuiltinExportComptime(m, "SetThreadLocale", kernel32_console.stub_ret_true_1);
     try environment.addBuiltinExportComptime(m, "CmdBatNotification", stub_args1);
     try environment.addBuiltinExportComptime(m, "MoveFileW", kernel32_file.MoveFileW);
