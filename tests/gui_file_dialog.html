@@ -180,6 +180,8 @@
             block51();
             await settleControls();
             block52();
+            await settleControls();
+            block53();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state, message box default, up-down steps, trackbar range, offline retry, control window text, control captions, deferred stylesheets, trackbar face, forced colors, error descriptions';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -1902,6 +1904,15 @@
             receive({type: 'update_control_value', id: 522, value: 50});
             assert(fill() === '50%', 'A new control must start with the default range, got ' + fill());
             document.getElementById('controls-container').remove();
+        }
+
+        // block53: a space is text to find.
+        function block53() {
+            receive({type: 'open_find_dialog', mode: 'find', findText: ' '});
+            sent.length = 0;
+            document.querySelector('#dialog-content [data-dialog-default]').click();
+            assert(sent.length === 1 && sent[0].findText === ' ', 'Find must search for a space, got ' + JSON.stringify(sent));
+            receive({type: 'close_find_dialog'});
         }
     </script>
 </body>

@@ -636,7 +636,7 @@ function openFindDialog(msg) {
         findInput.setAttribute('aria-invalid', 'false');
     });
     function sendFindAction(action) {
-        if (action !== 'close' && findText.trim() === '') {
+        if (action !== 'close' && findText === '') {
             setError(findError, 'Type text to find.');
             findInput.setAttribute('aria-invalid', 'true');
             findInput.focus();
