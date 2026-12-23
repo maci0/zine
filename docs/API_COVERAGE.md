@@ -15,7 +15,7 @@ Counts below are measured directly from `addBuiltinExport*` / `addBuiltinDataExp
 
 - **Embedded DLL modules:** 37 (36 on native Linux & macOS, 37 on WASM)
 - **Standalone DLL builds (`-Ddll=all`):** 36 (all except `mpr`)
-- **Total exported symbols:** 2075 (Full: 163, Partial: 1042, Stub / No-op: 855, Data: 15; includes 12 variadic `VA` and 9 `__thiscall` exports)
+- **Total exported symbols:** 2075 (Full: 166, Partial: 1039, Stub / No-op: 855, Data: 15; includes 12 variadic `VA` and 9 `__thiscall` exports)
 
 ## Per-DLL Coverage
 
@@ -30,7 +30,7 @@ Counts below are measured directly from `addBuiltinExport*` / `addBuiltinDataExp
 | [`winmm.dll`](dlls/winmm.md) | Multimedia | 60 | 0 | 0 | 0 | 0 | 10 | 50 | Yes | `timeGetTime`, waveOut, MIDI, joystick, mmio |
 | [`wsock32.dll`](dlls/wsock32.md) | Networking | 62 | 0 | 0 | 0 | 8 | 54 | 0 | Yes | Winsock 1.1 forwarding to `ws2_32` |
 | [`mss32.dll`](dlls/mss32.md) | Audio | 51 | 0 | 0 | 0 | 0 | 1 | 50 | Yes | Miles Sound System (AIL) |
-| [`shlwapi.dll`](dlls/shlwapi.md) | Shell Utils | 50 | 0 | 0 | 0 | 17 | 15 | 18 | Yes | Path and string helpers |
+| [`shlwapi.dll`](dlls/shlwapi.md) | Shell Utils | 50 | 0 | 0 | 0 | 20 | 12 | 18 | Yes | Path and string helpers |
 | [`mfc42.dll`](dlls/mfc42.md) | MFC 4.2 | 41 | 0 | 0 | 0 | 0 | 0 | 41 | Yes | 41 ordinal stubs registered dynamically |
 | [`msvcp60.dll`](dlls/msvcp60.md) | C++6 CRT | 39 | 2 | 0 | 9 | 0 | 15 | 22 | Yes | `ostrstream` inserters (thiscall members + cdecl free inserters) |
 | [`comctl32.dll`](dlls/comctl32.md) | UI Controls | 39 | 0 | 0 | 0 | 0 | 11 | 28 | Yes | ListView, TreeView, Tab, Header, Toolbar, ImageList |

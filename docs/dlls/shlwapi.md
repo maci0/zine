@@ -3,7 +3,7 @@
 - **Registration module:** `src/win32/shlwapi.zig`
 - **Standalone DLL (`-Ddll=all`):** `src/dll/shlwapi_dll.zig`
 - **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 50 (Full: 17, Partial: 15, Stub / No-op: 18, Data: 0)
+- **Total exports:** 50 (Full: 20, Partial: 12, Stub / No-op: 18, Data: 0)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
@@ -35,18 +35,18 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `SHAutoComplete` | stdcall | Stub | `src/win32/shlwapi.zig:36` (`stub_args(2)`) |
 | `StrCatBuffA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:157` (`Str(u8).CatBuff`) |
 | `StrCatBuffW` | stdcall | Fully implemented | `src/win32/shlwapi.zig:157` (`Str(u16).CatBuff`) |
-| `StrCatW` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:1168` (`locale.lstrcatW`) |
+| `StrCatW` | stdcall | Fully implemented | `src/win32/kernel32/locale.zig:896` (`locale.lstrcatW`) |
 | `StrChrA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:132` (`Str(u8).Chr`) |
 | `StrChrIA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:136` (`Str(u8).ChrI`) |
 | `StrChrIW` | stdcall | Fully implemented | `src/win32/shlwapi.zig:136` (`Str(u16).ChrI`) |
 | `StrChrW` | stdcall | Fully implemented | `src/win32/shlwapi.zig:132` (`Str(u16).Chr`) |
-| `StrCmpIW` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:1200` (`locale.lstrcmpiW`) |
+| `StrCmpIW` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:946` (`locale.lstrcmpiW`) |
 | `StrCmpNA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:148` (`Str(u8).CmpN`) |
 | `StrCmpNIA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:152` (`Str(u8).CmpNI`) |
 | `StrCmpNIW` | stdcall | Fully implemented | `src/win32/shlwapi.zig:152` (`Str(u16).CmpNI`) |
-| `StrCmpW` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:1194` (`locale.lstrcmpW`) |
-| `StrCpyNW` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:1143` (`locale.lstrcpynW`) |
-| `StrCpyW` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:1130` (`locale.lstrcpyW`) |
+| `StrCmpW` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:938` (`locale.lstrcmpW`) |
+| `StrCpyNW` | stdcall | Fully implemented | `src/win32/kernel32/locale.zig:908` (`locale.lstrcpynW`) |
+| `StrCpyW` | stdcall | Fully implemented | `src/win32/kernel32/locale.zig:884` (`locale.lstrcpyW`) |
 | `StrDupA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:90` (`StrDupA`) |
 | `StrDupW` | stdcall | Fully implemented | `src/win32/shlwapi.zig:95` (`StrDupW`) |
 | `StrFormatByteSizeW` | stdcall | Stub | `src/win32/shlwapi.zig:53` (`stub_args(4)`) |

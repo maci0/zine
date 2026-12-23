@@ -274,11 +274,11 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `GetPrivateProfileIntA` | stdcall | Partially implemented | `src/win32/kernel32/profile.zig:220` (`kernel32_profile.GetPrivateProfileIntA`) |
 | `WritePrivateProfileStringA` | stdcall | Partially implemented | `src/win32/kernel32/profile.zig:640` (`kernel32_profile.stub_WritePrivateProfileStringA`) |
 | `GetProfileStringA` | stdcall | Stub | `src/win32/kernel32/profile.zig:1042` (`kernel32_profile.stub_GetProfileStringA`) |
-| `FindResourceA` | stdcall | Partially implemented | `src/win32/kernel32/resource.zig:44` (`kernel32_resource.FindResourceA`) |
-| `FindResourceW` | stdcall | Partially implemented | `src/win32/kernel32/resource.zig:55` (`kernel32_resource.FindResourceW`) |
-| `LoadResource` | stdcall | Partially implemented | `src/win32/kernel32/resource.zig:92` (`kernel32_resource.LoadResource`) |
-| `SizeofResource` | stdcall | Partially implemented | `src/win32/kernel32/resource.zig:103` (`kernel32_resource.stub_SizeofResource`) |
-| `LockResource` | stdcall | Partially implemented | `src/win32/kernel32/resource.zig:144` (`kernel32_resource.LockResource`) |
+| `FindResourceA` | stdcall | Partially implemented | `src/win32/kernel32/resource.zig:48` (`kernel32_resource.FindResourceA`) |
+| `FindResourceW` | stdcall | Partially implemented | `src/win32/kernel32/resource.zig:54` (`kernel32_resource.FindResourceW`) |
+| `LoadResource` | stdcall | Partially implemented | `src/win32/kernel32/resource.zig:83` (`kernel32_resource.LoadResource`) |
+| `SizeofResource` | stdcall | Partially implemented | `src/win32/kernel32/resource.zig:93` (`kernel32_resource.stub_SizeofResource`) |
+| `LockResource` | stdcall | Partially implemented | `src/win32/kernel32/resource.zig:116` (`kernel32_resource.LockResource`) |
 | `OpenFile` | stdcall | Stub | `src/win32/kernel32/file.zig:2483` (`kernel32_file.stub_OpenFile`) |
 | `DeviceIoControl` | stdcall | Partially implemented | `src/win32/kernel32/file.zig:598` (`kernel32_file.DeviceIoControl`) |
 | `GetModuleHandleW` | stdcall | Partially implemented | `src/win32/kernel32/process.zig:582` (`kernel32_process.GetModuleHandleW`) |
@@ -355,7 +355,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `EnumDateFormatsW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args3`) |
 | `EnumTimeFormatsW` | stdcall | Stub | `src/win32/shared.zig` (`stub_args3`) |
 | `InterlockedCompareExchange` | stdcall | Partially implemented | `src/win32/kernel32/sync.zig:1187` (`kernel32_sync.InterlockedCompareExchange`) |
-| `FreeResource` | stdcall | Fully implemented | `src/win32/kernel32/resource.zig:152` (`kernel32_resource.FreeResource`) |
+| `FreeResource` | stdcall | Fully implemented | `src/win32/kernel32/resource.zig:123` (`kernel32_resource.FreeResource`) |
 | `FindFirstChangeNotificationW` | stdcall | No-op fallback | `src/win32/kernel32/sync.zig:1205` (`kernel32_sync.stub_FindFirstChangeNotificationW`) |
 | `FindNextChangeNotification` | stdcall | No-op fallback | `src/win32/kernel32/sync.zig:1215` (`kernel32_sync.stub_FindNextChangeNotification`) |
 | `FindCloseChangeNotification` | stdcall | Stub | `src/win32/shared.zig` (`stub_args1`) |
