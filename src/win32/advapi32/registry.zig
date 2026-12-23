@@ -33,7 +33,7 @@ fn upperPath(full_path: []const u8, buf: *[768]u8) []const u8 {
 }
 
 fn writeOut(ptr: usize, value: u32) void {
-    if (ptr != 0) @as(*u32, @ptrFromInt(trace.addr(ptr))).* = value;
+    if (ptr != 0) @as(*align(1) u32, @ptrFromInt(trace.addr(ptr))).* = value;
 }
 
 /// Narrow a wide registry name to the CP1252 bytes the A APIs and the
@@ -122,8 +122,11 @@ test "RegQueryValueExW copies the value out and reports a short buffer" {
     try std.testing.expectEqual(@as(u16, 0xAAAA), buf[18]);
 }
 
-var next_reg_handle: u32 = 0xDE000001;
+/// Key handles run from here up to `CPU_REG_HANDLE`, which names the
+/// hardcoded CPU key, and start over below it.
+const FIRST_REG_HANDLE: u32 = 0xDE000001;
 const CPU_REG_HANDLE: u32 = 0xDE00C000;
+var next_reg_handle: u32 = FIRST_REG_HANDLE;
 
 /// Opens the specified registry key.
 /// Implementation status: Stub (always returns ERROR_FILE_NOT_FOUND)
@@ -163,9 +166,11 @@ fn openStoredKey(full_path: []const u8, phkResult: usize) bool {
 
 /// Hands the guest a new handle, keeping its path for later value lookups.
 fn newKeyHandle(full_path: []const u8, phkResult: usize) void {
+    registry_mutex.lock();
+    defer registry_mutex.unlock();
     const handle = allocRegHandle();
-    writeOut(phkResult, handle);
     storeHandlePath(handle, full_path);
+    writeOut(phkResult, handle);
 }
 
 // Handle → key path mapping (for TOML config lookups)
@@ -183,25 +188,28 @@ var handle_count: usize = 0;
 /// key. Each section is a counter bump or a 512-byte copy.
 var registry_mutex: runtime.Mutex = .{};
 
-/// Reserves the next key handle. Unique across threads, so a handle paired
-/// with its path in a separate section cannot be claimed twice.
+/// The next key handle no open key uses, for callers holding `registry_mutex`.
 fn allocRegHandle() u32 {
-    registry_mutex.lock();
-    defer registry_mutex.unlock();
-    const handle = next_reg_handle;
-    next_reg_handle +%= 1;
-    return handle;
+    while (true) {
+        const handle = next_reg_handle;
+        next_reg_handle = if (handle + 1 == CPU_REG_HANDLE) FIRST_REG_HANDLE else handle + 1;
+        if (handleEntry(handle) == null) return handle;
+    }
 }
 
+fn handleEntry(handle: u32) ?*HandleEntry {
+    for (handle_paths[0..handle_count]) |*entry| {
+        if (entry.handle == handle) return entry;
+    }
+    return null;
+}
+
+/// For callers holding `registry_mutex`.
 fn storeHandlePath(handle: u32, path: []const u8) void {
-    registry_mutex.lock();
-    defer registry_mutex.unlock();
     // Reuse a slot freed by RegCloseKey within [0..handle_count], else append.
     // Bounding scans by handle_count avoids walking 256 empty 512-byte slots
     // (133 KiB) when only a handful of keys have ever been opened.
-    const entry = for (handle_paths[0..handle_count]) |*entry| {
-        if (entry.handle == 0) break entry;
-    } else new: {
+    const entry = handleEntry(0) orelse new: {
         if (handle_count >= MAX_HANDLES) return;
         handle_count += 1;
         break :new &handle_paths[handle_count - 1];
@@ -221,29 +229,21 @@ fn lookupHandlePathInto(handle: u32, out: *[512]u8) ?[]const u8 {
     if (handle == 0) return null;
     registry_mutex.lock();
     defer registry_mutex.unlock();
-    for (handle_paths[0..handle_count]) |*entry| {
-        if (entry.handle == handle) {
-            @memcpy(out[0..entry.len], entry.path[0..entry.len]);
-            return out[0..entry.len];
-        }
-    }
-    return null;
+    const entry = handleEntry(handle) orelse return null;
+    @memcpy(out[0..entry.len], entry.path[0..entry.len]);
+    return out[0..entry.len];
 }
 
-/// Frees a handle's slot so a later open can reuse it. Returns true when the
-/// handle named a live entry. CPU_REG_HANDLE is never stored, so it misses.
-fn releaseHandlePath(handle: u32) bool {
-    if (handle == 0) return false;
+/// Frees a handle's slot so a later open can reuse it. CPU_REG_HANDLE is
+/// never stored, so it misses.
+fn releaseHandlePath(handle: u32) void {
+    if (handle == 0) return;
     registry_mutex.lock();
     defer registry_mutex.unlock();
-    for (handle_paths[0..handle_count]) |*entry| {
-        if (entry.handle == handle) {
-            entry.handle = 0;
-            entry.len = 0;
-            return true;
-        }
+    if (handleEntry(handle)) |entry| {
+        entry.handle = 0;
+        entry.len = 0;
     }
-    return false;
 }
 
 /// Full uppercase paths this process has created via RegCreateKeyEx*,
@@ -311,6 +311,8 @@ const GuestRegValue = struct {
     name_len: u16 = 0,
     data_len: u16 = 0,
     reg_type: u32 = 0,
+    /// Set through a W API: string data is UTF-16, not CP1252.
+    wide: bool = false,
     key_upper: [MAX_GUEST_REG_KEY_LEN]u8 = undefined,
     name: [MAX_GUEST_REG_NAME_LEN]u8 = undefined,
     data: [MAX_GUEST_REG_DATA_LEN]u8 = undefined,
@@ -351,6 +353,7 @@ fn upperGuestKey(key_path: []const u8, buf: *[MAX_GUEST_REG_KEY_LEN]u8) ?[]const
 /// entry mid-copy (torn length/data). A value copy under the lock is safe.
 const GuestRegValueCopy = struct {
     reg_type: u32,
+    wide: bool,
     data_len: u16,
     data: [MAX_GUEST_REG_DATA_LEN]u8,
 };
@@ -361,6 +364,7 @@ fn findGuestRegValue(key_path_upper: []const u8, value_name: []const u8) ?GuestR
     const entry = &guest_reg_values[guestRegValueIndex(key_path_upper, value_name) orelse return null];
     var copy: GuestRegValueCopy = .{
         .reg_type = entry.reg_type,
+        .wide = entry.wide,
         .data_len = entry.data_len,
         .data = undefined,
     };
@@ -368,7 +372,7 @@ fn findGuestRegValue(key_path_upper: []const u8, value_name: []const u8) ?GuestR
     return copy;
 }
 
-fn storeGuestRegValue(key_path: []const u8, value_name: []const u8, reg_type: u32, data: []const u8) u32 {
+fn storeGuestRegValue(key_path: []const u8, value_name: []const u8, reg_type: u32, data: []const u8, wide: bool) u32 {
     var key_upper_buf: [MAX_GUEST_REG_KEY_LEN]u8 = undefined;
     const key_upper = upperGuestKey(key_path, &key_upper_buf) orelse return 234; // ERROR_MORE_DATA
     if (value_name.len > MAX_GUEST_REG_NAME_LEN or data.len > MAX_GUEST_REG_DATA_LEN or
@@ -391,6 +395,7 @@ fn storeGuestRegValue(key_path: []const u8, value_name: []const u8, reg_type: u3
     entry.data_len = @intCast(data.len);
     @memcpy(entry.data[0..data.len], data);
     entry.reg_type = reg_type;
+    entry.wide = wide;
     return 0;
 }
 
@@ -434,7 +439,7 @@ fn forgetCreatedRegKey(full_path_upper: []const u8) void {
 /// report success: most key handles are synthetic counters with no slot.
 /// Implementation status: Partially implemented
 pub fn RegCloseKey(hKey: usize) callconv(w32cc.WINAPI) u32 {
-    _ = releaseHandlePath(@truncate(hKey));
+    releaseHandlePath(@truncate(hKey));
     if (trace.enable_tracing) trace.print("ADVAPI32: RegCloseKey(0x{X})\n", .{hKey});
     return 0; // ERROR_SUCCESS
 }
@@ -508,7 +513,7 @@ fn queryStoredValue(hKey: usize, name: []const u8, out: RegOut, wide: bool) ?u32
     const key_path = lookupHandlePathInto(@truncate(hKey), &key_buf) orelse return null;
     if (queryGuestValue(key_path, name)) |guest| {
         if (!wide and trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueExA('{s}\\{s}') -> guest value\n", .{ key_path, name });
-        return out.write(guest.reg_type, guest.data[0..guest.data_len], 0);
+        return out.writeGuest(&guest, wide);
     }
     const val = reg_config.lookup(key_path, name) orelse return null;
     if (!wide and trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueExA('{s}\\{s}') -> config\n", .{ key_path, name });
@@ -526,13 +531,21 @@ const RegOut = struct {
     data: ?[*]u8,
     size: ?*align(1) u32,
 
+    fn fromGuest(reg_type: usize, data: usize, size: usize) RegOut {
+        return .{
+            .reg_type = @ptrFromInt(trace.addr(reg_type)),
+            .data = @ptrFromInt(trace.addr(data)),
+            .size = @ptrFromInt(trace.addr(size)),
+        };
+    }
+
     /// The RegQueryValueEx contract: the size (or ERROR_MORE_DATA) is
     /// reported even when the buffer is absent or short, and a short buffer
     /// is left untouched. `nul_len` zero bytes follow `value`.
     fn write(out: RegOut, reg_type: u32, value: []const u8, nul_len: usize) u32 {
         const needed: u32 = @intCast(value.len + nul_len);
         if (out.reg_type) |p| p.* = reg_type;
-        const size = out.size orelse return 0;
+        const size = out.size orelse return if (out.data == null) 0 else 87; // ERROR_INVALID_PARAMETER
         const capacity = size.*;
         size.* = needed;
         const dst = out.data orelse return 0; // just querying size
@@ -545,13 +558,28 @@ const RegOut = struct {
     fn writeConfig(out: RegOut, value: reg_config.RegValue, wide: bool) u32 {
         switch (value) {
             .string => |s| return if (wide) out.writeWide(s) else out.write(1, s, 1), // REG_SZ
-            .dword => |d| {
-                if (out.reg_type) |p| p.* = 4; // REG_DWORD
-                if (out.size) |p| p.* = 4;
-                if (out.data) |p| @as(*align(1) u32, @ptrCast(p)).* = d;
-                return 0;
-            },
+            .dword => |d| return out.write(4, std.mem.asBytes(&d), 0), // REG_DWORD
         }
+    }
+
+    /// A string crosses between the A and W APIs through the code page; other
+    /// types are bytes.
+    fn writeGuest(out: RegOut, value: *const GuestRegValueCopy, wide: bool) u32 {
+        const data = value.data[0..value.data_len];
+        const is_string = switch (value.reg_type) {
+            1, 2, 7 => true, // REG_SZ, REG_EXPAND_SZ, REG_MULTI_SZ
+            else => false,
+        };
+        if (!is_string or value.wide == wide) return out.write(value.reg_type, data, 0);
+        var units: [MAX_GUEST_REG_DATA_LEN]u16 = undefined;
+        if (wide) {
+            for (data, units[0..data.len]) |b, *unit| unit.* = @intCast(ansi.byteToCodepoint(b));
+            return out.write(value.reg_type, std.mem.sliceAsBytes(units[0..data.len]), 0);
+        }
+        const len = data.len / 2;
+        @memcpy(std.mem.sliceAsBytes(units[0..len]), data[0 .. len * 2]);
+        var bytes: [MAX_GUEST_REG_DATA_LEN]u8 = undefined;
+        return out.write(value.reg_type, ansi.wideToAnsi(units[0..len], &bytes), 0);
     }
 
     /// `value` is CP1252 bytes (hardcoded strings are ASCII, config
@@ -621,16 +649,16 @@ pub fn RegSetValueExA(hKey: usize, lpValueName: usize, reserved: u32, dwType: u3
     _ = reserved;
     const name = trace.c_span(lpValueName);
     if (trace.enable_tracing) trace.print("ADVAPI32: RegSetValueExA('{s}')\n", .{name});
-    return setValue(hKey, name, dwType, lpData, cbData);
+    return setValue(hKey, name, dwType, lpData, cbData, false);
 }
 
 /// `name` is null when a wide name has no CP1252 form.
-fn setValue(hKey: usize, name: ?[]const u8, dwType: u32, lpData: usize, cbData: u32) u32 {
+fn setValue(hKey: usize, name: ?[]const u8, dwType: u32, lpData: usize, cbData: u32, wide: bool) u32 {
     if (hKey == CPU_REG_HANDLE or cbData == 0 or lpData == 0) return 87; // ERROR_INVALID_PARAMETER
     var key_buf: [512]u8 = undefined;
     const key_path = lookupHandlePathInto(@truncate(hKey), &key_buf) orelse return 2; // ERROR_FILE_NOT_FOUND
     const data = @as([*]const u8, @ptrFromInt(trace.addr(lpData)))[0..cbData];
-    return storeGuestRegValue(key_path, name orelse return 234, dwType, data); // ERROR_MORE_DATA
+    return storeGuestRegValue(key_path, name orelse return 234, dwType, data, wide); // ERROR_MORE_DATA
 }
 
 /// Deletes a subkey and its values from the specified platform-specific view of the registry.
@@ -679,11 +707,12 @@ pub fn stub_RegEnumKeyExA(hKey: usize, dwIndex: u32, lpName: usize, lpcchName: u
         // two of them ('0' and the NUL), so anything smaller cannot be stored
         // and Win32 reports ERROR_MORE_DATA.
         if (lpName != 0 and lpcchName != 0) {
-            if (lpcchName < 2) return 234; // ERROR_MORE_DATA
+            const capacity = @as(*align(1) u32, @ptrFromInt(trace.addr(lpcchName)));
+            if (capacity.* < 2) return 234; // ERROR_MORE_DATA
             const name = @as([*]u8, @ptrFromInt(trace.addr(lpName)));
             name[0] = '0';
             name[1] = 0;
-            @as(*u32, @ptrFromInt(trace.addr(lpcchName))).* = 1;
+            capacity.* = 1;
         }
         return 0; // ERROR_SUCCESS
     }
@@ -712,7 +741,7 @@ pub fn RegQueryInfoKeyA(hKey: usize, lpClass: usize, lpcchClass: usize, lpReserv
     if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryInfoKeyA\n", .{});
     // Fill counts with 0
     for ([_]usize{ lpcSubKeys, lpcbMaxSubKeyLen, lpcbMaxClassLen, lpcValues, lpcbMaxValueNameLen, lpcbMaxValueLen, lpcbSecurityDescriptor }) |count| {
-        if (count != 0) @as(*u32, @ptrFromInt(count)).* = 0;
+        writeOut(count, 0);
     }
     return 0;
 }
@@ -724,22 +753,16 @@ pub fn stub_RegFlushKey(hKey: usize) callconv(w32cc.WINAPI) u32 {
     return 0;
 }
 
-/// Implementation status: No-op fallback
+/// Implementation status: Partially implemented
 pub fn stub_RegOpenKeyA(hKey: usize, lpSubKey: usize, phkResult: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hKey;
-    _ = phkResult;
-    if (trace.enable_tracing) {
-        const key = if (lpSubKey != 0) trace.c_span(lpSubKey) else "(null)";
-        trace.print("ADVAPI32: RegOpenKeyA('{s}') -> ERROR_FILE_NOT_FOUND\n", .{key});
-    }
-    return 2; // ERROR_FILE_NOT_FOUND
+    return RegOpenKeyExA(hKey, lpSubKey, 0, 0, phkResult);
 }
 
 /// Implementation status: Partially implemented
 pub fn RegQueryValueExW(hKey: usize, lpValueName: usize, lpReserved: usize, lpType: usize, lpData: usize, lpcbData: usize) callconv(w32cc.WINAPI) u32 {
     _ = lpReserved;
     const name = trace.c_span_w(lpValueName);
-    const out = RegOut{ .reg_type = @ptrFromInt(lpType), .data = @ptrFromInt(lpData), .size = @ptrFromInt(lpcbData) };
+    const out: RegOut = .fromGuest(lpType, lpData, lpcbData);
 
     // Registry names narrow to CP1252. A name with no CP1252 form cannot
     // have been stored, so it falls through to not-found.
@@ -765,7 +788,7 @@ pub fn RegSetValueExW(hKey: usize, lpValueName: usize, reserved: u32, dwType: u3
     _ = reserved;
     if (trace.enable_tracing) trace.print("ADVAPI32: RegSetValueExW\n", .{});
     var narrow_buf: [MAX_GUEST_REG_NAME_LEN]u8 = undefined;
-    return setValue(hKey, narrowWideName(trace.c_span_w(lpValueName), &narrow_buf), dwType, lpData, cbData);
+    return setValue(hKey, narrowWideName(trace.c_span_w(lpValueName), &narrow_buf), dwType, lpData, cbData, true);
 }
 
 /// Implementation status: Stub
@@ -825,13 +848,9 @@ pub fn RegCreateKeyExW(hKey: usize, lpSubKey: usize, reserved: u32, lpClass: usi
     return createKey(hKey, narrow, phkResult, lpdwDisposition);
 }
 
-/// Implementation status: No-op fallback
+/// Implementation status: Partially implemented
 pub fn stub_RegOpenKeyW(hKey: usize, lpSubKey: usize, phkResult: usize) callconv(w32cc.WINAPI) u32 {
-    _ = hKey;
-    _ = lpSubKey;
-    if (trace.enable_tracing) trace.print("ADVAPI32: RegOpenKeyW -> ERROR_FILE_NOT_FOUND\n", .{});
-    writeOut(phkResult, 0);
-    return 2;
+    return RegOpenKeyExW(hKey, lpSubKey, 0, 0, phkResult);
 }
 
 /// Implementation status: Partially implemented
@@ -854,25 +873,25 @@ pub fn stub_RegDeleteValueW(hKey: usize, lpValueName: usize) callconv(w32cc.WINA
 pub fn stub_RegSetValueW(hKey: usize, lpSubKey: usize, dwType: u32, lpData: usize, cbData: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: RegSetValueW\n", .{});
     var narrow_buf: [768]u8 = undefined;
-    return setDefaultValue(hKey, narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf), dwType, lpData, cbData);
+    return setDefaultValue(hKey, narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf), dwType, lpData, cbData, true);
 }
 
 /// RegSetValueA(hKey, lpSubKey, dwType, lpData, cbData): narrow twin.
 /// Implementation status: Partially implemented
 pub fn stub_RegSetValueA(hKey: usize, lpSubKey: usize, dwType: u32, lpData: usize, cbData: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: RegSetValueA\n", .{});
-    return setDefaultValue(hKey, trace.c_span(lpSubKey), dwType, lpData, cbData);
+    return setDefaultValue(hKey, trace.c_span(lpSubKey), dwType, lpData, cbData, false);
 }
 
 /// `subkey` is null when a wide name has no CP1252 form. Created keys open by
 /// name too, so RegSetValue on a created-then-reopened subkey lands under the
 /// same full path.
-fn setDefaultValue(hKey: usize, subkey: ?[]const u8, dwType: u32, lpData: usize, cbData: u32) u32 {
+fn setDefaultValue(hKey: usize, subkey: ?[]const u8, dwType: u32, lpData: usize, cbData: u32, wide: bool) u32 {
     if (hKey == CPU_REG_HANDLE or cbData == 0 or lpData == 0) return 87; // ERROR_INVALID_PARAMETER
     var path_buf: [1024]u8 = undefined;
     const full_path = buildFullPath(hKey, subkey orelse return 234, &path_buf); // ERROR_MORE_DATA
     const data = @as([*]const u8, @ptrFromInt(trace.addr(lpData)))[0..cbData];
-    return storeGuestRegValue(full_path, "", dwType, data);
+    return storeGuestRegValue(full_path, "", dwType, data, wide);
 }
 
 /// RegQueryValueA/W read the default value ("" name) of the key or
@@ -880,16 +899,13 @@ fn setDefaultValue(hKey: usize, subkey: ?[]const u8, dwType: u32, lpData: usize,
 /// is found before the embedded config.
 pub fn stub_RegQueryValueA(hKey: usize, lpSubKey: usize, lpData: usize, lpcbData: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueA\n", .{});
-    return queryDefaultValue(hKey, trace.c_span(lpSubKey), .{
-        .data = if (lpData != 0) @ptrFromInt(trace.addr(lpData)) else null,
-        .size = if (lpcbData != 0) @ptrFromInt(trace.addr(lpcbData)) else null,
-    });
+    return queryDefaultValue(hKey, trace.c_span(lpSubKey), .fromGuest(0, lpData, lpcbData), false);
 }
 
-fn queryDefaultValue(hKey: usize, subkey: []const u8, out: RegOut) u32 {
+fn queryDefaultValue(hKey: usize, subkey: []const u8, out: RegOut, wide: bool) u32 {
     var path_buf: [1024]u8 = undefined;
     const guest = queryGuestValue(buildFullPath(hKey, subkey, &path_buf), "") orelse return 2; // ERROR_FILE_NOT_FOUND
-    return out.write(guest.reg_type, guest.data[0..guest.data_len], 0);
+    return out.writeGuest(&guest, wide);
 }
 
 /// Implementation status: Partially implemented
@@ -907,7 +923,7 @@ pub fn stub_RegQueryValueW(hKey: usize, lpSubKey: usize, lpData: usize, lpcbData
     if (trace.enable_tracing) trace.print("ADVAPI32: RegQueryValueW\n", .{});
     var narrow_buf: [768]u8 = undefined;
     const subkey = narrowWideName(trace.c_span_w(lpSubKey), &narrow_buf) orelse return 2; // ERROR_FILE_NOT_FOUND
-    return queryDefaultValue(hKey, subkey, .{ .data = @ptrFromInt(lpData), .size = @ptrFromInt(lpcbData) });
+    return queryDefaultValue(hKey, subkey, .fromGuest(0, lpData, lpcbData), true);
 }
 
 test "RegCreateKeyExA reports created once, opened on a repeat" {
@@ -986,4 +1002,69 @@ test "RegCreateKeyExW with unmappable character creates no aliased key" {
     var handle: u32 = 0;
     try std.testing.expectEqual(@as(u32, 234), RegCreateKeyExW(0x80000001, @intFromPtr(subkey), 0, 0, 0, 0, 0, @intFromPtr(&handle), 0));
     try std.testing.expectEqual(saved_count, created_reg_key_count);
+}
+
+test "key handles never reach the CPU key's or an open key's" {
+    const saved_next = next_reg_handle;
+    defer next_reg_handle = saved_next;
+    var open: u32 = 0;
+    newKeyHandle("HKCU\\Software\\Open", @intFromPtr(&open));
+    defer _ = RegCloseKey(open);
+    next_reg_handle = CPU_REG_HANDLE - 1;
+    try std.testing.expectEqual(CPU_REG_HANDLE - 1, allocRegHandle());
+    next_reg_handle = open;
+    const wrapped = allocRegHandle();
+    try std.testing.expect(wrapped != open and wrapped != CPU_REG_HANDLE);
+}
+
+test "RegEnumKeyExA reads the caller's buffer size" {
+    var name: [4]u8 = @splat(0xAA);
+    var size: u32 = 1;
+    try std.testing.expectEqual(@as(u32, 234), stub_RegEnumKeyExA(CPU_REG_HANDLE, 0, @intFromPtr(&name), @intFromPtr(&size), 0, 0, 0, 0));
+    try std.testing.expectEqual(@as(u8, 0xAA), name[0]);
+    size = 2;
+    try std.testing.expectEqual(@as(u32, 0), stub_RegEnumKeyExA(CPU_REG_HANDLE, 0, @intFromPtr(&name), @intFromPtr(&size), 0, 0, 0, 0));
+    try std.testing.expectEqualStrings("0", std.mem.sliceTo(&name, 0));
+    try std.testing.expectEqual(@as(u32, 1), size);
+}
+
+test "a DWORD value never overruns the caller's buffer" {
+    var data: [4]u8 = @splat(0xAA);
+    var size: u32 = 2;
+    try std.testing.expectEqual(@as(u32, 234), RegQueryValueExA(CPU_REG_HANDLE, "~MHz", 0, null, &data, &size));
+    try std.testing.expectEqual(@as(u32, 4), size);
+    try std.testing.expectEqualSlices(u8, &@as([4]u8, @splat(0xAA)), &data);
+    try std.testing.expectEqual(@as(u32, 87), RegQueryValueExA(CPU_REG_HANDLE, "~MHz", 0, null, &data, null));
+    try std.testing.expectEqual(@as(u32, 0), RegQueryValueExA(CPU_REG_HANDLE, "~MHz", 0, null, &data, &size));
+    try std.testing.expectEqual(@as(u32, 1000), std.mem.readInt(u32, &data, .little));
+}
+
+test "a string value converts between the A and W APIs" {
+    const saved_values = guest_reg_value_count;
+    const saved_keys = created_reg_key_count;
+    defer {
+        guest_reg_value_count = saved_values;
+        created_reg_key_count = saved_keys;
+    }
+    const subkey = "Software\\CrossWidthKey";
+    var created: u32 = 0;
+    try std.testing.expectEqual(@as(u32, 0), stub_RegCreateKeyA(0x80000001, @intFromPtr(subkey.ptr), @intFromPtr(&created)));
+    defer _ = RegCloseKey(created);
+    var key: u32 = 0;
+    try std.testing.expectEqual(@as(u32, 0), stub_RegOpenKeyA(0x80000001, @intFromPtr(subkey.ptr), @intFromPtr(&key)));
+    defer _ = RegCloseKey(key);
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+
+    try std.testing.expectEqual(@as(u32, 0), RegSetValueExA(key, @intFromPtr("Price"), 0, 1, @intFromPtr("\x80" ++ "5\x00"), 3));
+    var units: [8]u16 = undefined;
+    var size: u32 = @sizeOf(@TypeOf(units));
+    try std.testing.expectEqual(@as(u32, 0), RegQueryValueExW(key, @intFromPtr(wide("Price")), 0, 0, @intFromPtr(&units), @intFromPtr(&size)));
+    try std.testing.expectEqual(@as(u32, 6), size);
+    try std.testing.expectEqualSlices(u16, &.{ 0x20AC, '5', 0 }, units[0..3]);
+
+    try std.testing.expectEqual(@as(u32, 0), RegSetValueExW(key, @intFromPtr(wide("Name")), 0, 1, @intFromPtr(wide("zine")), 10));
+    var bytes: [8]u8 = undefined;
+    size = bytes.len;
+    try std.testing.expectEqual(@as(u32, 0), RegQueryValueExA(key, "Name", 0, null, &bytes, &size));
+    try std.testing.expectEqualStrings("zine\x00", bytes[0..size]);
 }

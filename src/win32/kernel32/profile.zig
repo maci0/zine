@@ -4,6 +4,7 @@ const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
 const w32cc = @import("../../calling_convention.zig");
 const text_utils = @import("../../text_utils.zig");
+const ansi = @import("../../ansi.zig");
 const host_io = @import("../host_io.zig");
 
 /// Serializes the shared INI read buffer below: guest threads calling
@@ -104,29 +105,26 @@ pub fn lookupIniSection(content_in: []const u8, section_name: []const u8, out: [
     return out_pos + 1;
 }
 
-/// Reads the start of the INI file at `path`, up to `buf.len` bytes, or
-/// null when it cannot be opened. `host_io.open` converts the path and
-/// resolves its case.
+/// Reads the INI file at `path` into `buf`, or null when it cannot be opened.
+/// `host_io.open` converts the path and resolves its case.
 fn readIniFile(path: []const u8, buf: []u8) !?[]const u8 {
     const fd = host_io.open(path, host_io.O_RDONLY, 0);
     if (fd < 0) return null;
     const file = host_io.fileFromFd(@intCast(fd));
     defer file.close(runtime.io());
-    return buf[0..try file.readPositionalAll(runtime.io(), buf, 0)];
+    const len = try file.readPositionalAll(runtime.io(), buf, 0);
+    if (len == buf.len) log.warn("KERNEL32: '{s}' is read up to its first {d} bytes only", .{ path, len });
+    return buf[0..len];
 }
 
 /// Reads the INI file, looks up section/key, and copies the value into
-/// `out` (truncated to `out.len`). Returns the copied prefix of `out`, or
-/// null when the key is absent. The value is copied out before returning
+/// `out` (truncated to `out.len`). Returns the length copied, or null when
+/// the key is absent. The value is copied out before returning
 /// because two guest threads reading profiles concurrently must not share
 /// the file buffer: the previous shared static let one thread's read
 /// overwrite the slice another thread was still copying from.
-fn readIniValueInto(lpFileName: usize, lpAppName: usize, lpKeyName: usize, out: []u8) ?[]const u8 {
-    if (lpFileName == 0 or lpAppName == 0 or lpKeyName == 0) return null;
-
-    const file_path_raw = trace.c_span(lpFileName);
-    const section_name = trace.c_span(lpAppName);
-    const key_name = trace.c_span(lpKeyName);
+fn readIniValueInto(comptime Unit: type, file: ?[]const u8, section: ?[]const u8, key: ?[]const u8, out: []Unit) ?usize {
+    const path = file orelse return null;
 
     ini_buf_mutex.lock();
     defer ini_buf_mutex.unlock();
@@ -134,45 +132,44 @@ fn readIniValueInto(lpFileName: usize, lpAppName: usize, lpKeyName: usize, out: 
     // A read fault is not an absent key: the caller substitutes lpDefault on
     // null, so reporting null here would run the guest on default settings
     // with nothing saying the file could not be read.
-    const content = (readIniFile(file_path_raw, &ini_content_buf) catch |err| {
-        log.err("KERNEL32: GetPrivateProfileString: cannot read '{s}': {}", .{ file_path_raw, err });
+    const content = (readIniFile(path, &ini_content_buf) catch |err| {
+        log.err("KERNEL32: GetPrivateProfileString: cannot read '{s}': {}", .{ path, err });
         return null;
     }) orelse return null;
-    const value = lookupIniValue(content, section_name, key_name) orelse return null;
+    const value = lookupIniValue(content, section orelse return null, key orelse return null) orelse return null;
     const n = @min(value.len, out.len);
-    @memcpy(out[0..n], value[0..n]);
-    return out[0..n];
+    copyUnits(Unit, out[0..n], value[0..n]);
+    return n;
+}
+
+/// Copies CP1252 bytes into narrow or wide units, one per byte.
+fn copyUnits(comptime Unit: type, out: []Unit, bytes: []const u8) void {
+    for (out, bytes) |*unit, b| unit.* = if (Unit == u8) b else @intCast(ansi.byteToCodepoint(b));
 }
 
 /// Retrieves a string from the specified section in an initialization file.
 /// Implementation status: Partially implemented (supports basic key-value parsing from INI files)
 pub fn GetPrivateProfileStringA(lpAppName: usize, lpKeyName: usize, lpDefault: usize, lpReturnedString: usize, nSize: u32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
-    if (trace.enable_tracing) {
-        const app = if (lpAppName != 0) trace.c_span(lpAppName) else "(null)";
-        const key = if (lpKeyName != 0) trace.c_span(lpKeyName) else "(null)";
-        const fname = if (lpFileName != 0) trace.c_span(lpFileName) else "(null)";
-        trace.print("KERNEL32: GetPrivateProfileStringA('{s}', '{s}', file='{s}')\n", .{ app, key, fname });
-    }
-    if (lpReturnedString == 0 or nSize == 0) return 0;
-    const buf = @as([*]u8, @ptrFromInt(lpReturnedString));
-
-    if (readIniValueInto(lpFileName, lpAppName, lpKeyName, buf[0 .. @as(usize, nSize) - 1])) |value| {
-        buf[value.len] = 0;
-        if (trace.enable_tracing) trace.print("  -> {d} bytes\n", .{value.len});
-        return @intCast(value.len);
-    }
-
-    return copyDefault(lpDefault, buf[0..nSize]);
+    return profileString(u8, narrowArg(lpAppName), narrowArg(lpKeyName), trace.c_span(lpDefault), lpReturnedString, nSize, narrowArg(lpFileName));
 }
 
-/// Copies the guest's default string, empty when null, into the non-empty
-/// `out`, truncated and NUL-terminated. Returns the length copied.
-fn copyDefault(lpDefault: usize, out: []u8) u32 {
-    const def = trace.c_span(lpDefault);
-    const copy_len = @min(def.len, out.len - 1);
-    @memcpy(out[0..copy_len], def[0..copy_len]);
-    out[copy_len] = 0;
-    return @intCast(copy_len);
+fn profileString(comptime Unit: type, section: ?[]const u8, key: ?[]const u8, default: []const Unit, lpReturnedString: usize, nSize: u32, file: ?[]const u8) u32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: GetPrivateProfileString{s}('{s}', '{s}', file='{s}')\n", .{ if (Unit == u8) "A" else "W", section orelse "(null)", key orelse "(null)", file orelse "(null)" });
+    if (lpReturnedString == 0 or nSize == 0) return 0;
+    const out = @as([*]Unit, @ptrFromInt(trace.addr(lpReturnedString)))[0..nSize];
+    const len = readIniValueInto(Unit, file, section, key, out[0 .. nSize - 1]) orelse return copyDefault(Unit, default, out);
+    out[len] = 0;
+    if (trace.enable_tracing) trace.print("  -> {d} characters\n", .{len});
+    return @intCast(len);
+}
+
+/// Copies the guest's default string into the non-empty `out`, truncated and
+/// NUL-terminated. Returns the length copied.
+fn copyDefault(comptime Unit: type, default: []const Unit, out: []Unit) u32 {
+    const len = @min(default.len, out.len - 1);
+    @memcpy(out[0..len], default[0..len]);
+    out[len] = 0;
+    return @intCast(len);
 }
 
 /// Parses an INI integer the way Win32 does: skip blanks, take an optional
@@ -197,22 +194,16 @@ fn parseIniInt(value: []const u8, nDefault: i32) i32 {
 /// Retrieves an integer associated with a key in the specified section of an initialization file.
 /// Implementation status: Partially implemented (supports basic key-value parsing from INI files)
 pub fn GetPrivateProfileIntA(lpAppName: usize, lpKeyName: usize, nDefault: i32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
-    return profileInt("GetPrivateProfileIntA", lpAppName, lpKeyName, nDefault, lpFileName);
+    return profileInt("GetPrivateProfileIntA", narrowArg(lpAppName), narrowArg(lpKeyName), nDefault, narrowArg(lpFileName));
 }
 
-fn profileInt(label: []const u8, lpAppName: usize, lpKeyName: usize, nDefault: i32, lpFileName: usize) u32 {
-    if (trace.enable_tracing) {
-        const app = if (lpAppName != 0) trace.c_span(lpAppName) else "(null)";
-        const key = if (lpKeyName != 0) trace.c_span(lpKeyName) else "(null)";
-        trace.print("KERNEL32: {s}('{s}', '{s}', default={d})\n", .{ label, app, key, nDefault });
-    }
+fn profileInt(label: []const u8, section: ?[]const u8, key: ?[]const u8, nDefault: i32, file: ?[]const u8) u32 {
+    if (trace.enable_tracing) trace.print("KERNEL32: {s}('{s}', '{s}', default={d})\n", .{ label, section orelse "(null)", key orelse "(null)", nDefault });
     var value_buf: [2048]u8 = undefined;
-    if (readIniValueInto(lpFileName, lpAppName, lpKeyName, &value_buf)) |value| {
-        const result = parseIniInt(value, nDefault);
-        if (trace.enable_tracing) trace.print("  -> {d}\n", .{result});
-        return @bitCast(result);
-    }
-    return @bitCast(nDefault);
+    const len = readIniValueInto(u8, file, section, key, &value_buf) orelse return @bitCast(nDefault);
+    const result = parseIniInt(value_buf[0..len], nDefault);
+    if (trace.enable_tracing) trace.print("  -> {d}\n", .{result});
+    return @bitCast(result);
 }
 
 /// Unicode twin of `GetPrivateProfileIntA`: the section, key and file name
@@ -223,7 +214,7 @@ pub fn GetPrivateProfileIntW(lpAppName: usize, lpKeyName: usize, nDefault: i32, 
     var app_buf: [256]u8 = undefined;
     var key_buf: [256]u8 = undefined;
     var fname_buf: [512]u8 = undefined;
-    return profileInt("GetPrivateProfileIntW", narrowArg(lpAppName, &app_buf), narrowArg(lpKeyName, &key_buf), nDefault, narrowArg(lpFileName, &fname_buf));
+    return profileInt("GetPrivateProfileIntW", narrowWideArg(lpAppName, &app_buf), narrowWideArg(lpKeyName, &key_buf), nDefault, narrowWideArg(lpFileName, &fname_buf));
 }
 
 test "parseIniInt: leading integer wins, junk and overflow follow Win32" {
@@ -242,90 +233,40 @@ test "parseIniInt: leading integer wins, junk and overflow follow Win32" {
 /// Retrieves all keys and values for the specified section of an INI file.
 /// Returns key=value pairs as null-terminated strings, followed by an extra null.
 pub fn GetPrivateProfileSectionA(lpAppName: usize, lpReturnedString: usize, nSize: u32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
-    if (lpReturnedString == 0 or nSize < 2) return 0;
-
-    const buf = @as([*]u8, @ptrFromInt(lpReturnedString));
-    buf[0] = 0;
-    buf[1] = 0; // Double-null terminator for empty result
-
-    if (lpAppName == 0 or lpFileName == 0) return 0;
-
-    const section_name = trace.c_span(lpAppName);
-    const file_path_raw = trace.c_span(lpFileName);
-
-    if (trace.enable_tracing) trace.print("KERNEL32: GetPrivateProfileSectionA('{s}', buf=0x{X}, size={d}, file='{s}')\n", .{ section_name, lpReturnedString, nSize, file_path_raw });
-
-    var content_buf: [max_ini_file_bytes]u8 = undefined;
-    const content = (readIniFile(file_path_raw, &content_buf) catch |err| {
-        log.err("GetPrivateProfileSectionA: reading '{s}' failed, the section is reported as empty: {t}", .{ file_path_raw, err });
-        return 0;
-    }) orelse return 0;
-
-    // lookupIniSection returns used bytes including the final NUL; the
-    // Win32 return here excludes it (the double NUL is content, not count).
-    const used = lookupIniSection(content, section_name, buf[0..nSize]) orelse return 0;
-
-    if (trace.enable_tracing) trace.print("  -> {d} bytes\n", .{used - 1});
-    return @intCast(used - 1);
+    return profileSection(u8, narrowArg(lpAppName), lpReturnedString, nSize, narrowArg(lpFileName));
 }
 
-/// Wide twin of `GetPrivateProfileSectionA`: the section and file names
-/// narrow first, then the ANSI double-NUL section copy is widened into
-/// the caller's wide buffer entry by entry — the same decode
-/// `GetPrivateProfileStringW` applies to a single value, so a non-ASCII
-/// key widens by code point, not by byte. `nSize` counts wide units here
-/// and in the return value, as Win32 documents for the W form.
+/// Wide twin of `GetPrivateProfileSectionA`. `nSize` and the return value
+/// count wide units.
 pub fn GetPrivateProfileSectionW(lpAppName: usize, lpReturnedString: usize, nSize: u32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
-    if (lpReturnedString == 0 or nSize < 2) return 0;
-    const out = @as([*]u16, @ptrFromInt(lpReturnedString));
-    out[0] = 0;
-    out[1] = 0; // Double-null terminator for an empty result
-
-    if (lpAppName == 0 or lpFileName == 0) return 0;
-
     var app_buf: [256]u8 = undefined;
     var fname_buf: [1024]u8 = undefined;
-    const section_name = wideToNarrow(lpAppName, &app_buf);
-    const fname_narrow = wideToNarrow(lpFileName, &fname_buf);
+    return profileSection(u16, narrowWideArg(lpAppName, &app_buf), lpReturnedString, nSize, narrowWideArg(lpFileName, &fname_buf));
+}
 
-    if (trace.enable_tracing) trace.print("KERNEL32: GetPrivateProfileSectionW('{s}', size={d})\n", .{ section_name, nSize });
+fn profileSection(comptime Unit: type, section_name: ?[]const u8, lpReturnedString: usize, nSize: u32, file: ?[]const u8) u32 {
+    if (lpReturnedString == 0 or nSize < 2) return 0;
+    const out = @as([*]Unit, @ptrFromInt(trace.addr(lpReturnedString)))[0..nSize];
+    @memset(out[0..2], 0); // Double-null terminator for an empty result
 
-    // Read the INI file and stage the narrow section here, exactly as
-    // `GetPrivateProfileSectionA` does, but over the narrowed slices:
-    // re-entering the ANSI entry point with stack pointers would run its
-    // `c_span` guest-pointer guard over host addresses. The loop below
-    // then enforces the caller's wide room entry by entry.
+    const section = section_name orelse return 0;
+    const path = file orelse return 0;
+    if (trace.enable_tracing) trace.print("KERNEL32: GetPrivateProfileSection{s}('{s}', buf=0x{X}, size={d}, file='{s}')\n", .{ if (Unit == u8) "A" else "W", section, lpReturnedString, nSize, path });
+
     var content_buf: [max_ini_file_bytes]u8 = undefined;
-    const content = (readIniFile(fname_narrow, &content_buf) catch |err| {
-        log.err("GetPrivateProfileSectionW: reading failed, the section is reported as empty: {t}", .{err});
+    const content = (readIniFile(path, &content_buf) catch |err| {
+        log.err("GetPrivateProfileSection: reading '{s}' failed, the section is reported as empty: {t}", .{ path, err });
         return 0;
     }) orelse return 0;
-    var narrow_buf: [4096]u8 = undefined;
-    const used = lookupIniSection(content, section_name, &narrow_buf) orelse return 0;
-    // Leaving out the final NUL but keeping each entry's terminator, entries
-    // are narrow_buf[0..total] split on NUL. Each entry widens into a
-    // scratch first: `lookupIniSection` ends the walk at the first line that
-    // does not fit (reserving the closing double NUL), and the same drop, not
-    // a truncated entry, is the wide answer for a short buffer.
-    var wide_scratch: [4096]u16 = undefined;
-    var written: usize = 0;
-    var pos: usize = 0;
-    const total = used - 1;
-    while (pos < total) {
-        const end = std.mem.indexOfScalar(u8, narrow_buf[pos..total], 0) orelse total - pos;
-        const entry = narrow_buf[pos .. pos + end];
-        pos += end + 1;
-        if (entry.len == 0) break; // closing empty string
-        const len = narrowToWide(entry, &wide_scratch);
-        const room = @as(usize, nSize) - written;
-        if (len + 2 > room) break; // no room for entry, its NUL, and the closing NUL
-        @memcpy(out[written..][0..len], wide_scratch[0..len]);
-        written += len;
-        out[written] = 0;
-        written += 1;
-    }
-    out[written] = 0;
-    return @intCast(written);
+
+    // A section never outgrows its file, but for the NULs after a last line
+    // without a newline. The lookup keeps room for one NUL more than Win32
+    // needs, and the return value leaves the final one out.
+    var narrow_buf: [max_ini_file_bytes + 3]u8 = undefined;
+    const used = lookupIniSection(content, section, narrow_buf[0..@min(@as(usize, nSize) + 1, narrow_buf.len)]) orelse return 0;
+    copyUnits(Unit, out[0..used], narrow_buf[0..used]);
+    if (trace.enable_tracing) trace.print("  -> {d} characters\n", .{used - 1});
+    return @intCast(used - 1);
 }
 
 /// The line starting at `pos`, its terminator included, or null at the end
@@ -517,12 +458,11 @@ fn rewriteIniFileLocked(label: []const u8, file_path_raw: []const u8, bytes: []c
 }
 
 /// Writes `section`/`key`/`value` (null value deletes the key) into the
-/// INI file `lpFileName`, creating it when absent. Returns Win32 success
+/// INI file `file_path_raw`, creating it when absent. Returns Win32 success
 /// (1) or 0 with last error set. Re-running the same write converges on
 /// the same bytes (`upsertIniValue`), and a write that finds the value
 /// already stored leaves the file untouched.
-fn writePrivateProfileValue(section: []const u8, key: ?[]const u8, value: ?[]const u8, lpFileName: usize) i32 {
-    const file_path_raw = trace.c_span(lpFileName);
+fn writePrivateProfileValue(section: []const u8, key: ?[]const u8, value: ?[]const u8, file_path_raw: []const u8) i32 {
     if (file_path_raw.len == 0 or section.len == 0) return 0;
     // Serialize the whole read-modify-write: two guest threads writing
     // different keys to the same file previously each read the pre-write
@@ -558,7 +498,7 @@ pub fn stub_WritePrivateProfileStringA(lpAppName: usize, lpKeyName: usize, lpStr
     const value: ?[]const u8 = if (lpString == 0) null else trace.c_span(lpString);
     // Null key deletes the whole section (Win32); lpString is ignored then.
     const key: ?[]const u8 = if (lpKeyName == 0) null else trace.c_span(lpKeyName);
-    const rc = writePrivateProfileValue(section, key, value, lpFileName);
+    const rc = writePrivateProfileValue(section, key, value, trace.c_span(lpFileName));
     if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileStringA('{s}', '{s}', file='{s}') -> {d}\n", .{ section, key orelse "<section>", trace.c_span(lpFileName), rc });
     return rc;
 }
@@ -569,13 +509,12 @@ pub fn stub_WritePrivateProfileStringW(lpAppName: usize, lpKeyName: usize, lpStr
     if (lpAppName == 0 or lpFileName == 0) return 0;
     var sec_buf: [256]u8 = undefined;
     var key_buf: [256]u8 = undefined;
-    var str_buf: [1024]u8 = undefined;
+    var str_buf: [max_ini_file_bytes]u8 = undefined;
     var fname_buf: [512]u8 = undefined;
     const section = wideToNarrow(lpAppName, &sec_buf);
     const key: ?[]const u8 = if (lpKeyName == 0) null else wideToNarrow(lpKeyName, &key_buf);
     const value: ?[]const u8 = if (lpString == 0) null else wideToNarrow(lpString, &str_buf);
-    _ = wideToNarrow(lpFileName, &fname_buf);
-    const rc = writePrivateProfileValue(section, key, value, @intFromPtr(&fname_buf));
+    const rc = writePrivateProfileValue(section, key, value, wideToNarrow(lpFileName, &fname_buf));
     if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileStringW('{s}', '{s}') -> {d}\n", .{ section, key orelse "<section>", rc });
     return rc;
 }
@@ -586,7 +525,7 @@ const IniSectionEntry = struct { key: []const u8, value: []const u8 };
 /// Upserts every `(key, value)` pair parsed from `section_data` (the
 /// double-NUL `GetPrivateProfileSection` layout: NUL-terminated
 /// `key=value` strings closed by an empty string) under `[section]`
-/// in the INI file at `lpFileName`, key by key through
+/// in the INI file at `file_path_raw`, key by key through
 /// `upsertIniValue`. Naturally idempotent: (section, key) is the natural
 /// key, so the same section buffer run twice converges on the same file
 /// bytes — a guest retry of a setup/config write after an ambiguous
@@ -596,8 +535,7 @@ const IniSectionEntry = struct { key: []const u8, value: []const u8 };
 /// retries from the last whole file, never a torn one. A null
 /// `section_data` clears the section (Win32 deletion). Entries without
 /// `=` are skipped, as the lookup walk skips them. Returns 1 on success.
-fn writePrivateProfileSection(section: []const u8, section_data: ?[]const u8, lpFileName: usize) i32 {
-    const file_path_raw = trace.c_span(lpFileName);
+fn writePrivateProfileSection(section: []const u8, section_data: ?[]const u8, file_path_raw: []const u8) i32 {
     if (file_path_raw.len == 0 or section.len == 0) return 0;
     // The guest buffer outlives nothing: copy each entry's key/value out
     // before the RMW, since `upsertIniValue` views are consulted per pair
@@ -674,7 +612,7 @@ pub fn stub_WritePrivateProfileSectionA(lpAppName: usize, lpString: usize, lpFil
     if (lpAppName == 0 or lpFileName == 0) return 0;
     const section = trace.c_span(lpAppName);
     const data: ?[]const u8 = if (lpString == 0) null else @as([*]const u8, @ptrFromInt(trace.addr(lpString)))[0..max_ini_file_bytes];
-    const rc = writePrivateProfileSection(section, data, lpFileName);
+    const rc = writePrivateProfileSection(section, data, trace.c_span(lpFileName));
     if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileSectionA('{s}', file='{s}') -> {d}\n", .{ section, trace.c_span(lpFileName), rc });
     return rc;
 }
@@ -687,7 +625,6 @@ pub fn stub_WritePrivateProfileSectionW(lpAppName: usize, lpString: usize, lpFil
     var sec_buf: [256]u8 = undefined;
     var fname_buf: [512]u8 = undefined;
     const section = wideToNarrow(lpAppName, &sec_buf);
-    _ = wideToNarrow(lpFileName, &fname_buf);
     var data_buf: [max_ini_file_bytes]u8 = undefined;
     var data_len: usize = 0;
     if (lpString != 0) {
@@ -702,7 +639,7 @@ pub fn stub_WritePrivateProfileSectionW(lpAppName: usize, lpString: usize, lpFil
             const units = wide_buf[pos..end];
             const room = data_buf.len - data_len;
             if (room < 2) break;
-            const narrowed = @import("../../ansi.zig").narrowWide(units, data_buf[data_len .. data_len + room]);
+            const narrowed = ansi.narrowWide(units, data_buf[data_len .. data_len + room]);
             data_len += narrowed.len;
             if (data_len < data_buf.len) {
                 data_buf[data_len] = 0;
@@ -713,74 +650,33 @@ pub fn stub_WritePrivateProfileSectionW(lpAppName: usize, lpString: usize, lpFil
         }
     }
     const data: ?[]const u8 = if (lpString == 0) null else data_buf[0..data_len];
-    const rc = writePrivateProfileSection(section, data, @intFromPtr(&fname_buf));
+    const rc = writePrivateProfileSection(section, data, wideToNarrow(lpFileName, &fname_buf));
     if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileSectionW('{s}') -> {d}\n", .{ section, rc });
     return rc;
 }
 
 fn wideToNarrow(wide_ptr: usize, buf: []u8) []const u8 {
     if (wide_ptr == 0) return "";
-    const ansi = @import("../../ansi.zig");
     return ansi.narrowWide(trace.c_span_w(wide_ptr), buf);
 }
 
-/// `wideToNarrow` for handing on to an A form: null stays null, so an
-/// absent name is not read back from a buffer nothing was written to.
-fn narrowArg(wide_ptr: usize, buf: []u8) usize {
-    return if (wide_ptr == 0) 0 else @intFromPtr(wideToNarrow(wide_ptr, buf).ptr);
+/// A guest's narrow string argument, null when absent.
+fn narrowArg(ptr: usize) ?[]const u8 {
+    return if (ptr == 0) null else trace.c_span(ptr);
 }
 
-/// Widen CP1252 narrow bytes into wide units (the reverse of `wideToNarrow`),
-/// one unit per byte. Copying the bytes as units would turn a character
-/// above 0x7F (0x80 is U+20AC) into an unrelated one.
-fn narrowToWide(narrow: []const u8, out: []u16) usize {
-    const ansi = @import("../../ansi.zig");
-    var utf8_buf: [4096]u8 = undefined;
-    return text_utils.utf8ToWide(ansi.toUtf8(narrow, &utf8_buf), out);
+fn narrowWideArg(wide_ptr: usize, buf: []u8) ?[]const u8 {
+    return if (wide_ptr == 0) null else wideToNarrow(wide_ptr, buf);
 }
 
 /// Retrieves a string from the specified section in an initialization file (Unicode version).
-/// Implementation status: Partially implemented (wraps the ANSI version)
+/// Implementation status: Partially implemented (supports basic key-value parsing from INI files)
 pub fn GetPrivateProfileStringW(lpAppName: usize, lpKeyName: usize, lpDefault: usize, lpReturnedString: usize, nSize: u32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
     var app_buf: [256]u8 = undefined;
     var key_buf: [256]u8 = undefined;
     var fname_buf: [512]u8 = undefined;
-    const app = narrowArg(lpAppName, &app_buf);
-    const key = narrowArg(lpKeyName, &key_buf);
-    if (trace.enable_tracing) trace.print("KERNEL32: GetPrivateProfileStringW('{s}', '{s}')\n", .{ trace.c_span(app), trace.c_span(key) });
-    if (lpReturnedString == 0 or nSize == 0) return 0;
-
-    const out = @as([*]u16, @ptrFromInt(lpReturnedString));
-
-    var narrow_result: [1024]u8 = undefined;
-    const narrow_len = GetPrivateProfileStringA(
-        app,
-        key,
-        0, // no default for A version, handle W default below
-        @intFromPtr(&narrow_result),
-        @min(nSize, narrow_result.len),
-        narrowArg(lpFileName, &fname_buf),
-    );
-
-    if (narrow_len > 0) {
-        // One wide unit per narrow byte, so the A form's size cap holds.
-        const len = narrowToWide(narrow_result[0..narrow_len], out[0..narrow_len]);
-        out[len] = 0;
-        return @intCast(len);
-    }
-
-    if (lpDefault != 0) {
-        const def = @as([*]const u16, @ptrFromInt(lpDefault));
-        var i: usize = 0;
-        while (i < nSize - 1 and def[i] != 0) : (i += 1) {
-            out[i] = def[i];
-        }
-        out[i] = 0;
-        return @intCast(i);
-    }
-
-    out[0] = 0;
-    return 0;
+    const default: []const u16 = if (lpDefault == 0) &.{} else trace.c_span_w(lpDefault);
+    return profileString(u16, narrowWideArg(lpAppName, &app_buf), narrowWideArg(lpKeyName, &key_buf), default, lpReturnedString, nSize, narrowWideArg(lpFileName, &fname_buf));
 }
 
 test "upsertIniValue: writing the same key twice converges on one line" {
@@ -908,8 +804,8 @@ test "deleteIniSection: repeat delete is a no-op" {
 /// Implementation status: Stub (returns the default value)
 pub fn stub_GetProfileStringA(lpAppName: usize, lpKeyName: usize, lpDefault: usize, lpReturnedString: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
     if (lpReturnedString == 0 or nSize == 0) return 0;
-    const buf = @as([*]u8, @ptrFromInt(lpReturnedString));
-    const copied = copyDefault(lpDefault, buf[0..nSize]);
+    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpReturnedString)));
+    const copied = copyDefault(u8, trace.c_span(lpDefault), buf[0..nSize]);
     if (trace.enable_tracing and lpDefault != 0) {
         const app = if (lpAppName != 0) trace.c_span(lpAppName) else "(null)";
         const key = if (lpKeyName != 0) trace.c_span(lpKeyName) else "(null)";
@@ -967,4 +863,35 @@ test "the wide profile reads fall back to the default for a null section or key"
     var out: [8]u16 = undefined;
     try std.testing.expectEqual(@as(u32, 5), GetPrivateProfileStringW(@intFromPtr(name), 0, @intFromPtr(name), @intFromPtr(&out), out.len, @intFromPtr(name)));
     try std.testing.expectEqualSlices(u16, name[0..6], out[0..6]);
+}
+
+test "long and empty values reach the wide profile reads whole" {
+    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    const path = ".zig-cache/tmp/zine-ini-long.ini";
+    const long: [6000]u8 = @splat('v');
+    {
+        const fd = host_io.open(path, host_io.O_WRONLY | host_io.O_CREAT | host_io.O_TRUNC, 0o666);
+        try std.testing.expect(fd >= 0);
+        const file = host_io.fileFromFd(fd);
+        defer host_io.closeFile(file);
+        try host_io.writeAllToFile(file, "[Main]\nEmpty=\nLong=" ++ &long ++ "\nEuro=\x80");
+    }
+    defer _ = host_io.deleteFile(path);
+    const lit = std.unicode.utf8ToUtf16LeStringLiteral;
+    const main = @intFromPtr(lit("Main"));
+    const file_w = @intFromPtr(lit(path));
+    var out: [6100]u16 = undefined;
+    try std.testing.expectEqual(6000, GetPrivateProfileStringW(main, @intFromPtr(lit("Long")), 0, @intFromPtr(&out), out.len, file_w));
+    try std.testing.expectEqual('v', out[5999]);
+    try std.testing.expectEqual(0, out[6000]);
+    // Present but empty is not absent: no default, as in the A form.
+    try std.testing.expectEqual(0, GetPrivateProfileStringW(main, @intFromPtr(lit("Empty")), @intFromPtr(lit("default")), @intFromPtr(&out), out.len, file_w));
+    try std.testing.expectEqual(1, GetPrivateProfileStringW(main, @intFromPtr(lit("Euro")), 0, @intFromPtr(&out), out.len, file_w));
+    try std.testing.expectEqual(0x20AC, out[0]);
+    // "Empty=" and "Long=..." and "Euro=.", each with its NUL.
+    const section_len = 7 + 6006 + 7;
+    try std.testing.expectEqual(section_len, GetPrivateProfileSectionW(main, @intFromPtr(&out), out.len, file_w));
+    // A buffer the section fits exactly takes all of it.
+    var exact: [section_len + 1]u8 = undefined;
+    try std.testing.expectEqual(section_len, GetPrivateProfileSectionA(@intFromPtr("Main"), @intFromPtr(&exact), exact.len, @intFromPtr(path)));
 }

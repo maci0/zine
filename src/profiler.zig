@@ -37,21 +37,9 @@ pub fn start() void {
     start_ns_plain = runtime.hostMonoNanoTimestamp();
 }
 
-/// `getElapsedMs` for a caller already holding `counters_mutex` (dump).
+/// Milliseconds since `start`. The caller holds `counters_mutex`.
 fn getElapsedMsLocked() u64 {
     if (comptime builtin.target.cpu.arch.isWasm()) return 0;
-    const s = start_ns_plain;
-    if (s == 0) return 0;
-    const now = runtime.hostMonoNanoTimestamp();
-    const delta = now - s;
-    if (delta < 0) return 0;
-    return @intCast(@as(u128, @intCast(delta)) / 1_000_000);
-}
-
-fn getElapsedMs() u64 {
-    if (comptime builtin.target.cpu.arch.isWasm()) return 0;
-    counters_mutex.lock();
-    defer counters_mutex.unlock();
     const s = start_ns_plain;
     if (s == 0) return 0;
     const now = runtime.hostMonoNanoTimestamp();
@@ -89,14 +77,6 @@ fn tickEipLocked(eip: u32) void {
     }
 }
 
-/// Tick the heat map for a given EIP.  Called once per interpreted instruction.
-pub inline fn tickEip(eip: u32) void {
-    if (!enabled.load(.monotonic)) return;
-    counters_mutex.lock();
-    defer counters_mutex.unlock();
-    tickEipLocked(eip);
-}
-
 // 2. Opcode Frequency Table
 // Callers pass 1-byte opcodes (0x00-0xFF) and 0F-prefixed 2-byte opcodes
 // encoded as 0x0F00-0x0FFF. tickOpcode maps the second range onto table
@@ -113,26 +93,15 @@ fn opcodeIndex(opcode: u16) usize {
         opcode; // 0x00..0xFF
 }
 
+/// `opcode` uses the decoder encoding: single-byte opcodes are 0x00-0xFF,
+/// two-byte are 0x0F00-0x0FFF.
 fn tickOpcodeLocked(opcode: u16) void {
     const idx = opcodeIndex(opcode);
     if (idx < MAX_OPCODES) opcode_counts_plain[idx] += 1;
 }
 
-/// Tick the opcode counter.  `opcode` uses the same encoding as decoder:
-/// single-byte opcodes are 0x00-0xFF, two-byte are 0x0F00-0x0FFF.
-pub inline fn tickOpcode(opcode: u16) void {
-    if (!enabled.load(.monotonic)) return;
-    const idx = opcodeIndex(opcode);
-    if (idx < MAX_OPCODES) {
-        counters_mutex.lock();
-        defer counters_mutex.unlock();
-        opcode_counts_plain[idx] += 1;
-    }
-}
-
 /// Tick EIP heat map and opcode table under one lock acquisition. The
-/// interpreter ticks both per instruction, so separate ticks paid two
-/// spinlock round-trips (plus two enabled loads) per instruction.
+/// interpreter ticks both per instruction.
 pub inline fn tickInsn(eip: u32, opcode: u16) void {
     if (!enabled.load(.monotonic)) return;
     counters_mutex.lock();
@@ -259,27 +228,7 @@ pub fn dump() void {
     log.info("profiler: --- Top {d} Opcodes ---", .{TOP_N});
     {
         var indices: [MAX_OPCODES]u16 = undefined;
-        var n: usize = 0;
-        for (0..MAX_OPCODES) |i| {
-            if (opcode_counts_plain[i] > 0) {
-                indices[n] = @intCast(i);
-                n += 1;
-            }
-        }
-        const show = @min(n, TOP_N);
-        for (0..show) |i| {
-            var max_idx = i;
-            for (i + 1..n) |j| {
-                if (opcode_counts_plain[indices[j]] > opcode_counts_plain[indices[max_idx]]) {
-                    max_idx = j;
-                }
-            }
-            const tmp = indices[i];
-            indices[i] = indices[max_idx];
-            indices[max_idx] = tmp;
-        }
-        for (0..show) |i| {
-            const idx = indices[i];
+        for (topIndices(&opcode_counts_plain, &indices)) |idx| {
             const opcode: u16 = if (idx >= 0x100)
                 0x0F00 | (idx - 0x100)
             else
@@ -292,33 +241,34 @@ pub fn dump() void {
     log.info("profiler: --- Top {d} Stub Calls ---", .{TOP_N});
     {
         var indices: [MAX_THUNKS]u16 = undefined;
-        var n: usize = 0;
-        for (0..MAX_THUNKS) |i| {
-            if (thunk_counts_plain[i] > 0) {
-                indices[n] = @intCast(i);
-                n += 1;
-            }
-        }
-        const show = @min(n, TOP_N);
-        for (0..show) |i| {
-            var max_idx = i;
-            for (i + 1..n) |j| {
-                if (thunk_counts_plain[indices[j]] > thunk_counts_plain[indices[max_idx]]) {
-                    max_idx = j;
-                }
-            }
-            const tmp = indices[i];
-            indices[i] = indices[max_idx];
-            indices[max_idx] = tmp;
-        }
-        for (0..show) |i| {
-            const id = indices[i];
+        for (topIndices(&thunk_counts_plain, &indices)) |id| {
             thunk_names_mutex.lock();
             const name = thunk_names[id] orelse "<unknown>";
             thunk_names_mutex.unlock();
             log.info("profiler:   [{d:>3}] {s}: {d:>12}", .{ id, name, thunk_counts_plain[id] });
         }
     }
+}
+
+/// Indices of the TOP_N largest nonzero `counts`, largest first, selected in
+/// `indices` (as long as `counts`).
+fn topIndices(counts: []const u64, indices: []u16) []const u16 {
+    var n: usize = 0;
+    for (counts, 0..) |count, i| {
+        if (count > 0) {
+            indices[n] = @intCast(i);
+            n += 1;
+        }
+    }
+    const show = @min(n, TOP_N);
+    for (0..show) |i| {
+        var max_idx = i;
+        for (i + 1..n) |j| {
+            if (counts[indices[j]] > counts[indices[max_idx]]) max_idx = j;
+        }
+        std.mem.swap(u16, &indices[i], &indices[max_idx]);
+    }
+    return indices[0..show];
 }
 
 /// Reset all counters (for testing).
@@ -351,15 +301,15 @@ test "profiler: tick and dump" {
 
     const page_idx = 0x00401000 >> PAGE_SHIFT;
 
-    tickEip(0x00401000);
-    tickEip(0x00402000); // different page
-    tickEip(0x00401000);
+    tickEipLocked(0x00401000);
+    tickEipLocked(0x00402000); // different page
+    tickEipLocked(0x00401000);
     try std.testing.expectEqual(@as(u64, 3), total_insns_plain);
     try std.testing.expectEqual(@as(u64, 2), eip_pages_plain.?[page_idx]);
 
-    tickOpcode(0x89); // MOV
-    tickOpcode(0x89);
-    tickOpcode(0x0F84); // JE near
+    tickOpcodeLocked(0x89); // MOV
+    tickOpcodeLocked(0x89);
+    tickOpcodeLocked(0x0F84); // JE near
     try std.testing.expectEqual(@as(u64, 2), opcode_counts_plain[0x89]);
     try std.testing.expectEqual(@as(u64, 1), opcode_counts_plain[0x100 + 0x84]);
 
@@ -386,7 +336,7 @@ test "profiler: dump is one-shot and consumes enabled" {
         reset();
     }
     start();
-    tickEip(0x00401000);
+    tickEipLocked(0x00401000);
     dump();
     try std.testing.expect(!enabled.load(.acquire));
     dump(); // second call: no-op, must not re-enable or crash
@@ -397,8 +347,6 @@ test "profiler: disabled does not tick" {
     reset();
     enabled.store(false, .release);
 
-    tickEip(0x00401000);
-    tickOpcode(0x89);
     tickInsn(0x00401000, 0x89);
     tickThunk(0);
 
@@ -417,10 +365,10 @@ test "profiler: out of range indices are safe" {
 
     // The last page inside the tracked 1 GB, then the first one past it.
     // 0x3FFFFFFF >> 12 is MAX_PAGES - 1, 0x40000000 >> 12 is MAX_PAGES.
-    tickEip(0x3FFFFFFF);
+    tickEipLocked(0x3FFFFFFF);
     try std.testing.expectEqual(@as(u64, 1), eip_pages_plain.?[MAX_PAGES - 1]);
 
-    tickEip(0x40000000);
+    tickEipLocked(0x40000000);
     try std.testing.expectEqual(@as(u64, 2), total_insns_plain); // counted
     // The tick past the range must leave every page entry untouched, so the
     // last tracked page still holds the single count from above.

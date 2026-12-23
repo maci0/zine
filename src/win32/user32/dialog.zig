@@ -8,7 +8,7 @@ const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const log = @import("../../log.zig");
 
-const DIALOG_HWND: usize = 0x00000456;
+pub const DIALOG_HWND: usize = 0x00000456;
 
 // --- Modal dialog state ---
 // Written by the guest thread (DialogBoxParamA loop, EndDialog) and read by
@@ -153,9 +153,9 @@ fn modalMessageLoop(dlgproc: usize) void {
             // IsDialogMessage does for modeless dialogs.
             if (handleDialogKey(DIALOG_HWND, msg.message, msg.wParam)) continue;
 
-            if (dlgproc != 0) {
+            if (!user32.callTimerProc(msg) and dlgproc != 0) {
                 var err_flag: u32 = 0;
-                _ = user32.callWndProcSafe(dlgproc, DIALOG_HWND, msg.message, msg.wParam, @as(isize, @intCast(msg.lParam)), &err_flag);
+                _ = user32.callWndProcSafe(dlgproc, DIALOG_HWND, msg.message, msg.wParam, @as(i32, @bitCast(msg.lParam)), &err_flag);
             }
         }
 
@@ -196,6 +196,13 @@ pub fn GetDlgItem(hDlg: usize, nIDDlgItem: i32) callconv(w32cc.WINAPI) usize {
     return (hDlg << 8) ^ @as(usize, @bitCast(@as(isize, nIDDlgItem)));
 }
 
+/// The control id inside a handle GetDlgItem made for the modal dialog, or null.
+pub fn controlIdFromHwnd(hwnd: usize) ?i32 {
+    const base = DIALOG_HWND << 8;
+    if (hwnd < base or hwnd >= base + 0x10000) return null;
+    return @intCast(hwnd ^ base);
+}
+
 // --- Dialog control text store (guest-visible state) ---
 // SetDlgItemTextA/W and SetDlgItemInt write here; GetDlgItemTextA/W and
 // GetDlgItemInt read it back, matching real Win32 where the control owns its
@@ -203,7 +210,7 @@ pub fn GetDlgItem(hDlg: usize, nIDDlgItem: i32) callconv(w32cc.WINAPI) usize {
 pub var ctrl_texts: user32.TextStore(i32) = .{};
 
 /// Stores a control's text and shows it.
-fn setCtrlText(id: i32, text: []const u8) void {
+pub fn setCtrlText(id: i32, text: []const u8) void {
     ctrl_texts.set(id, text);
     renderer.updateControlText(id, text);
 }

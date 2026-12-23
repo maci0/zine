@@ -19,9 +19,8 @@
 //! become code units, so mutations produce surrogates and unmappable
 //! values) and, on the narrow path, used as-is. Arguments are derived
 //! from the input exactly as in `printf_fmt.buildArgs` (every slot safe
-//! to consume as `%s`), with one addition: wide `%s`/`%S`-shaped
-//! conversions are not distinguished by the core, which reads narrow
-//! pointers only, so no wide string pointer is ever handed out.
+//! to consume as `%s`). A string conversion that takes wide text reads the
+//! same pages as UTF-16; their zero fill terminates it.
 //!
 //! Contracts checked, in addition to the core's (repeatability and
 //! termination are `printf_fmt`'s to prove again here only as sentinels):
@@ -33,8 +32,9 @@
 //! - `swprintf` and `sprintf` write only inside the sentinel-guarded
 //!   window (4096 scratch + NUL is the ceiling), NUL-terminate at the
 //!   returned length, and agree with `_vsnwprintf`'s untruncated bytes;
-//! - a wide format and its ASCII narrow twin format identically (the
-//!   narrowing is lossless below U+0080).
+//! - a wide format and its ASCII narrow twin format identically when it
+//!   holds no text conversion: MSVC gives %s and %c wide arguments in the
+//!   wide functions and narrow ones in the narrow functions.
 
 const std = @import("std");
 const fmtmod = @import("../win32/msvcrt/fmt.zig");
@@ -211,12 +211,14 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     try expectSentinelU8(&sp_backing, sp_len);
 
     // ASCII twin: when every format byte is below U+0080 the wide and
-    // narrow formats are the same string, so the outputs must match.
+    // narrow formats are the same string, so the outputs must match unless
+    // a text conversion reads the same argument at the other width.
     var ascii_only = true;
     for (data[0..wide_len]) |b| {
         if (b >= 0x80) ascii_only = false;
     }
-    if (ascii_only and sp_len == sw_len) {
+    const has_text = std.mem.findAny(u8, data[0..wide_len], "sScC") != null;
+    if (ascii_only and !has_text and sp_len == sw_len) {
         for (sp_out[0..sp_len], sw_bytes) |got, want| {
             if (got != want) return error.WrapperDisagreement;
         }

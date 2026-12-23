@@ -549,55 +549,7 @@ pub fn main(init: std.process.Init) !void {
     {
         const cmdline_guest_va = thunk_guest_mem.guestAlloc(4096);
         if (cmdline_guest_va != 0) {
-            const cmdline_offset = cmdline_guest_va - preferred_base;
-            var pos: usize = 0;
-            var first = true;
-            for (app_args.items) |arg_opt| {
-                if (arg_opt) |arg| {
-                    const span = std.mem.span(arg);
-                    // Same quoting as the native _acmdln builder: an
-                    // argument with a blank or quote (or an empty one)
-                    // is quoted so the CRT split returns the launched
-                    // argv; an already-quoted argument is not doubled.
-                    const already_quoted = span.len >= 2 and span[0] == '"' and span[span.len - 1] == '"';
-                    var needs_quotes = span.len == 0;
-                    for (span) |c| {
-                        if (c == ' ' or c == '\t' or c == '"') needs_quotes = true;
-                    }
-                    const write_arg = if (already_quoted) span[1 .. span.len - 1] else span;
-                    if (!first and pos < 4095) {
-                        combined_buf[cmdline_offset + pos] = ' ';
-                        pos += 1;
-                    }
-                    first = false;
-                    if (needs_quotes and pos < 4095) {
-                        combined_buf[cmdline_offset + pos] = '"';
-                        pos += 1;
-                    }
-                    var ai: usize = 0;
-                    while (ai < write_arg.len) {
-                        const c = write_arg[ai];
-                        if (c == '"' and pos < 4095) {
-                            combined_buf[cmdline_offset + pos] = '\\';
-                            pos += 1;
-                        }
-                        var clen: usize = 1;
-                        if (c >= 0xC0) clen = if (c >= 0xF0) 4 else if (c >= 0xE0) 3 else 2;
-                        if (clen > write_arg.len - ai) clen = write_arg.len - ai;
-                        const avail = 4095 - pos;
-                        const take = text_utils.truncateUtf8(write_arg[ai .. ai + clen], @min(avail, clen)).len;
-                        if (take == 0) break;
-                        @memcpy(combined_buf[cmdline_offset + pos ..][0..take], write_arg[ai .. ai + take]);
-                        pos += take;
-                        ai += clen;
-                    }
-                    if (needs_quotes and pos < 4095) {
-                        combined_buf[cmdline_offset + pos] = '"';
-                        pos += 1;
-                    }
-                }
-            }
-            combined_buf[cmdline_offset + pos] = 0;
+            _ = runner.writeCommandLine(combined_buf[cmdline_guest_va - preferred_base ..][0..4096], app_args.items);
             stubs_msvcrt.msvcrt_acmdln = cmdline_guest_va;
 
             if (stubs_msvcrt.msvcrt_acmdln_guest != 0) {
@@ -1232,25 +1184,9 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
             }
         }
 
-        // Fall back to interpreter for one instruction. Track the linear
-        // continuation so a branch (discontinuous EIP change) marks its target
-        // as a block entry on the next iteration.
-        const start_eip = cpu.eip;
-        var insn_len: u8 = 1;
-        if (cpu.memory.readSlice(start_eip, 16)) |code| {
-            const code_ptr = code[0..16];
-            if (decode_cache.lookupInsn(start_eip, code_ptr)) |insn| {
-                insn_len = insn.length;
-            } else {
-                const decoded = x86_decoder.decode(code);
-                if (decoded.length > 0) {
-                    insn_len = decoded.length;
-                    _ = decode_cache.storeInsn(start_eip, code_ptr, decoded);
-                }
-            }
-        }
-        x86_execute.step(cpu, &decode_cache);
-        expected_next_eip = start_eip +% insn_len;
+        // Fall back to interpreter for one instruction. A branch then differs
+        // from the linear continuation and marks its target as a block entry.
+        expected_next_eip = runner.stepLinear(cpu, &decode_cache);
     }
 
     log.info("JIT: compiled {d} blocks, executed {d} block calls", .{ blocks_compiled, blocks_executed });

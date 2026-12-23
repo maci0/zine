@@ -29,7 +29,7 @@ comptime {
     @export(stub_args(1), .{ .name = "_AIL_sample_loop_count@4" });
     @export(stub_args(1), .{ .name = "_AIL_active_sample_count@4" });
     @export(stub_args(1), .{ .name = "_AIL_sample_position@4" });
-    @export(stub_args(1), .{ .name = "_AIL_stream_status@4" });
+    @export(&miles.stub_sample_status, .{ .name = "_AIL_stream_status@4" });
     @export(stub_args(1), .{ .name = "_AIL_stream_playback_rate@4" });
     @export(stub_args(1), .{ .name = "_AIL_stream_volume@4" });
     @export(stub_args(1), .{ .name = "_AIL_stream_pan@4" });

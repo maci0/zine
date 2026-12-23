@@ -63,8 +63,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(advapi32, "IsValidSecurityDescriptor", services.stub_ret_true_1);
     try environment.addBuiltinExportComptime(advapi32, "GetSecurityDescriptorLength", security.GetSecurityDescriptorLength);
     try environment.addBuiltinExportComptime(advapi32, "MakeSelfRelativeSD", services.stub_ret_true_3);
-    try environment.addBuiltinExportComptime(advapi32, "GetSecurityInfoExW", kernel32.stub_args8);
-    try environment.addBuiltinExportComptime(advapi32, "GetSiteSidFromToken", kernel32.stub_args2);
+    try environment.addBuiltinExportComptime(advapi32, "GetSecurityInfoExW", kernel32.stub_args9);
+    try environment.addBuiltinExportComptime(advapi32, "GetSiteSidFromToken", kernel32.stub_args1);
     try environment.addBuiltinExportComptime(advapi32, "IsValidSid", services.stub_ret_true_1);
     try environment.addBuiltinExportComptime(advapi32, "IsTokenRestricted", kernel32.stub_args1);
     try environment.addBuiltinExportComptime(advapi32, "LookupAccountSidW", kernel32.stub_args7);
@@ -92,7 +92,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(advapi32, "SetSecurityDescriptorGroup", services.stub_ret_true_3);
     try environment.addBuiltinExportComptime(advapi32, "SetSecurityDescriptorOwner", services.stub_ret_true_3);
     try environment.addBuiltinExportComptime(advapi32, "AccessCheck", kernel32.stub_args8);
-    try environment.addBuiltinExportComptime(advapi32, "RevertToSelf", services.stub_ret_true_1);
+    try environment.addBuiltinExportComptime(advapi32, "RevertToSelf", services.stub_ret_true_0);
     try environment.addBuiltinExportComptime(advapi32, "ControlService", services.ControlService);
     try environment.addBuiltinExportComptime(advapi32, "StartServiceA", services.StartServiceA);
     try environment.addBuiltinExportComptime(advapi32, "DeleteService", services.stub_ret_true_1);

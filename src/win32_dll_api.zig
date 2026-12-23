@@ -67,11 +67,14 @@ pub const mss32 = struct {
 };
 
 pub const imm32 = @import("win32/imm32.zig");
+pub const mspdb60 = @import("win32/mspdb60.zig");
+pub const nddeapi = @import("win32/nddeapi.zig");
 pub const rpcrt4 = @import("win32/rpcrt4.zig");
 pub const setupapi = @import("win32/setupapi.zig");
 pub const shlwapi = @import("win32/shlwapi.zig");
 pub const version = @import("win32/version.zig");
 pub const winspool = @import("win32/winspool.zig");
+pub const winsock = @import("win32/ws2_32/winsock.zig");
 
 pub const calling_convention = @import("./calling_convention.zig");
 pub const shared = @import("win32/shared.zig");

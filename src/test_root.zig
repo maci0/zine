@@ -4,7 +4,9 @@
 
 comptime {
     _ = @import("win32/ole32/com.zig");
+    _ = @import("win32/ole32/wmi.zig");
     _ = @import("win32/d3d8.zig");
+    _ = @import("win32/dinput.zig");
     _ = @import("win32/shared.zig");
     _ = @import("win32/user32/message.zig");
     _ = @import("win32/user32/window.zig");
@@ -27,6 +29,7 @@ comptime {
     // JIT compiler tests
     _ = @import("jit/compiler.zig");
     _ = @import("jit/host.zig");
+    _ = @import("jit/lowering_test.zig");
 
     // Loader tests
     _ = @import("loader/json_utils.zig");
@@ -70,6 +73,8 @@ comptime {
     _ = @import("win32/host_io.zig");
     _ = @import("win32/comdlg32/dialogs.zig");
     _ = @import("win32/civil_time.zig");
+    _ = @import("win32/kernel32.zig");
+    _ = @import("win32/kernel32/error.zig");
     _ = @import("win32/kernel32/time.zig");
     _ = @import("win32/kernel32/locale.zig");
     _ = @import("win32/kernel32/file.zig");
@@ -99,6 +104,9 @@ comptime {
     _ = @import("win32/gdi32.zig");
     _ = @import("win32/ws2_32/winsock.zig");
     _ = @import("win32/rpcrt4.zig");
+    _ = @import("win32/ordinals.zig");
+    _ = @import("win32/shlwapi.zig");
+    _ = @import("win32/shell32/shell.zig");
     _ = @import("win32/d3d7/rasterizer.zig");
     _ = @import("win32/d3d7/state.zig");
 

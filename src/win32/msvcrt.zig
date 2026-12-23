@@ -94,6 +94,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinDataExport(m, "_acmdln", exportAddr(g_base, process.g_acmdln, &state.msvcrt_acmdln), @sizeOf(@TypeOf(state.msvcrt_acmdln)));
     try environment.addBuiltinDataExport(m, "_wcmdln", exportAddr(g_base, process.g_wcmdln, &state.msvcrt_wcmdln), @sizeOf(@TypeOf(state.msvcrt_wcmdln)));
 
+    try environment.addBuiltinDataExport(m, "__initenv", exportAddr(g_base, process.g_initenv, &state.msvcrt_initenv), @sizeOf(@TypeOf(state.msvcrt_initenv)));
+
     // Process & Startup
     try environment.addBuiltinExportComptime(m, "__wgetmainargs", process.wgetmainargs);
     try environment.addBuiltinExportComptime(m, "__getmainargs", process.getmainargs);
@@ -113,7 +115,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "__p___argc", process.p_argc);
     try environment.addBuiltinExportComptime(m, "__p___argv", process.p_argv);
     try environment.addBuiltinExportComptime(m, "__p__environ", process.p_environ);
-    try environment.addBuiltinExportComptime(m, "__p__wenviron", process.p_environ);
+    try environment.addBuiltinExportComptime(m, "__p__wenviron", process.p_wenviron);
     try environment.addBuiltinExportComptime(m, "_spawnvp", process.spawnvp);
     try environment.addBuiltinExportComptime(m, "_spawnv", process.spawnvp);
     try environment.addBuiltinExportComptime(m, "signal", misc.stub_ignore_ptr);
@@ -159,7 +161,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "atol", string.atoi);
     try environment.addBuiltinExportComptime(m, "_itoa", string.itoa);
     try environment.addBuiltinExportComptime(m, "_ltoa", string.itoa);
-    try environment.addBuiltinExportComptime(m, "_ultoa", string.itoa);
+    try environment.addBuiltinExportComptime(m, "_ultoa", string.ultoa);
     try environment.addBuiltinExportComptime(m, "strtoul", string.strtoul);
     try environment.addBuiltinExportComptime(m, "strtol", string.strtol);
     try environment.addBuiltinExportComptime(m, "strerror", misc.stub_ignore_ptr);
@@ -260,7 +262,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptimeVA(m, "printf", fmt.printf, 1);
     try environment.addBuiltinExportComptime(m, "vprintf", fmt.vprintf);
     try environment.addBuiltinExportComptimeVA(m, "fprintf", io.fprintf, 2);
-    try environment.addBuiltinExportComptime(m, "fwprintf", io.fwprintf);
+    try environment.addBuiltinExportComptimeVA(m, "fwprintf", io.fwprintf, 2);
     try environment.addBuiltinExportComptime(m, "vfprintf", fmt.vfprintf);
     try environment.addBuiltinExportComptime(m, "_vsnprintf", fmt.vsnprintf);
     try environment.addBuiltinExportComptimeVA(m, "_snprintf", fmt.snprintf, 3);
@@ -289,6 +291,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "towupper", string.towupper);
     try environment.addBuiltinExportComptime(m, "mbtowc", misc.mbtowc);
     try environment.addBuiltinExportComptime(m, "setlocale", misc.setlocale);
+    try environment.addBuiltinExportComptime(m, "localeconv", misc.localeconv);
     try environment.addBuiltinExportComptime(m, "_isctype", string.isctype);
 
     // Multi-byte String
@@ -375,7 +378,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_findfirst", file.findfirst);
     try environment.addBuiltinExportComptime(m, "_findnext", file.findnext);
     try environment.addBuiltinExportComptime(m, "_findclose", file.findclose);
-    try environment.addBuiltinExportComptime(m, "__p___wargv", misc.stub_ignore_ptr);
+    try environment.addBuiltinExportComptime(m, "__p___wargv", process.p_wargv);
     try environment.addBuiltinExportComptime(m, "__p__wpgmptr", misc.stub_ignore_ptr);
 
     try environment.addBuiltinExportComptime(m, "??1type_info@@UAE@XZ", misc.stub_ignore_i32);
@@ -397,11 +400,11 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "wcsstr", string.wcsstr);
     try environment.addBuiltinExportComptime(m, "_vsnwprintf", fmt.vsnwprintf);
     try environment.addBuiltinExportComptime(m, "_wcslwr", string.wcslwr);
-    try environment.addBuiltinExportComptime(m, "_getdcwd", path.getcwd);
-    try environment.addBuiltinExportComptime(m, "_itow", string.itoa);
+    try environment.addBuiltinExportComptime(m, "_getdcwd", path.getdcwd);
+    try environment.addBuiltinExportComptime(m, "_itow", string.itow);
     try environment.addBuiltinExportComptime(m, "wcstok", misc.stub_ignore_ptr);
-    try environment.addBuiltinExportComptime(m, "_ltow", string.itoa);
-    try environment.addBuiltinExportComptime(m, "_wsplitpath", path.splitpath);
+    try environment.addBuiltinExportComptime(m, "_ltow", string.itow);
+    try environment.addBuiltinExportComptime(m, "_wsplitpath", path.wsplitpath);
     try environment.addBuiltinExportComptime(m, "wcstod", misc.stub_ignore_i32);
     try environment.addBuiltinExportComptime(m, "wcscoll", string.wcscmp);
 

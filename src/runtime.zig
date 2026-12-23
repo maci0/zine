@@ -5,6 +5,7 @@
 //! logging outside an Io call chain.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 /// Compat-mode stubs and signal handlers run with FS pointing at the guest
 /// TEB. Zig's cached Linux thread ID reads host TLS through FS on x86_64.
@@ -91,28 +92,103 @@ pub fn writeCliOut(bytes: []const u8) void {
     };
 }
 
-/// Plain spinlock. Deliberately NOT `std.Io.Mutex`:
-/// std.Io.Mutex goes through the Io cancel-protection machinery when contended
-/// (futexWait via the io instance), which reads per-thread TLS
-/// (Io.Threaded.Thread.current). In x86_64 compat mode the guest runs with
-/// FS = LDT selector 0x07 (its TEB), so TLS reads from host stubs (which
-/// execute inside the SIGSEGV dispatch handler) dereference the guest TEB —
-/// crashing (null+0x308) or deadlocking in the park logic while inside a
-/// signal handler. A raw spinlock uses neither TLS nor io and its critical
-/// sections here are always short (queue pushes, message posts).
+/// Parks the calling host thread while `ptr` still holds `expected`, until a
+/// `futexWake`, a host signal, or `timeout_ns`. Returns early without saying
+/// why, so callers re-check their condition in a loop.
+///
+/// Neither backend touches TLS or errno: the Linux call is a raw syscall and
+/// the Darwin one runs with NO_ERRNO. Compat-mode stubs run inside the SIGSEGV
+/// dispatch handler with FS at the guest TEB, where `std.Io` futexes (which
+/// read `Io.Threaded.Thread.current`) crash or deadlock. WASI has no second
+/// thread to wake a parked one, so there the caller's loop polls.
+fn futexWait(ptr: *const std.atomic.Value(u32), expected: u32, timeout_ns: ?u64) void {
+    switch (comptime builtin.os.tag) {
+        .wasi => hostSleep(@min(timeout_ns orelse std.math.maxInt(u64), 10 * std.time.ns_per_ms)),
+        // Linux, and the x86-windows stub DLLs, which run inside zine there.
+        else => {
+            const linux = std.os.linux;
+            var ts: linux.timespec = undefined;
+            if (timeout_ns) |ns| ts = .{
+                .sec = @intCast(ns / std.time.ns_per_s),
+                .nsec = @intCast(ns % std.time.ns_per_s),
+            };
+            _ = linux.futex_4arg(ptr, .{ .cmd = .WAIT, .private = true }, expected, if (timeout_ns != null) &ts else null);
+        },
+        // A zero timeout means "forever" to ulock, so round it up.
+        .macos => _ = std.c.__ulock_wait2(.{ .op = .COMPARE_AND_WAIT, .NO_ERRNO = true }, ptr, expected, if (timeout_ns) |ns| @max(ns, 1) else 0, 0),
+    }
+}
+
+/// Wakes one thread parked on `ptr`, or every one of them.
+noinline fn futexWake(ptr: *const std.atomic.Value(u32), who: enum { one, all }) void {
+    switch (comptime builtin.os.tag) {
+        .wasi => {},
+        else => _ = std.os.linux.futex_3arg(ptr, .{ .cmd = .WAKE, .private = true }, if (who == .one) 1 else std.math.maxInt(i32)),
+        .macos => {
+            const op: std.c.UL = .{ .op = .COMPARE_AND_WAIT, .NO_ERRNO = true, .WAKE_ALL = who == .all };
+            // A host signal can cut the call short before it reaches a waiter.
+            while (true) switch (std.c.__ulock_wake(op, ptr, 0)) {
+                -@as(c_int, @backingInt(std.c.E.INTR)), -@as(c_int, @backingInt(std.c.E.CANCELED)) => {},
+                else => return,
+            };
+        },
+    }
+}
+
+/// Polls of a contended lock before parking. Long enough for a running holder
+/// to leave a short critical section, short enough that a blocked guest thread
+/// leaves its core within microseconds.
+const spin_limit = 100;
+
+/// Polls of a condition before parking. A handoff between two running threads
+/// arrives within microseconds and then costs neither side a syscall; at 200
+/// polls a producer/consumer guest ran three times slower than with this.
+const handoff_spin_limit = 1000;
+
+/// Three-state futex lock: an uncontended lock/unlock pair makes no syscall.
+/// Deliberately not `std.Io.Mutex`; see `futexWait`. Guest waits on a Win32
+/// mutex or critical section block on this lock for as long as the guest
+/// holds it, so waiters park after a bounded spin.
 pub const Mutex = struct {
-    state: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    state: std.atomic.Value(u32) = std.atomic.Value(u32).init(unlocked),
+
+    const unlocked = 0;
+    const locked = 1;
+    /// Locked, and a thread may be parked: unlock must wake one.
+    const contended = 2;
 
     pub fn lock(self: *Mutex) void {
-        while (self.state.cmpxchgWeak(0, 1, .acquire, .monotonic) != null) {
-            std.atomic.spinLoopHint();
-        }
+        if (!self.tryLock()) _ = self.lockContended(null);
+    }
+    /// Blocks for at most `timeout_ns` of host time. Returns whether the lock
+    /// was taken.
+    pub fn lockTimeout(self: *Mutex, timeout_ns: u64) bool {
+        return self.tryLock() or self.lockContended(hostMonoNanoTimestamp() + timeout_ns);
     }
     pub fn unlock(self: *Mutex) void {
-        self.state.store(0, .release);
+        if (self.state.swap(unlocked, .release) == contended) futexWake(&self.state, .one);
     }
     pub fn tryLock(self: *Mutex) bool {
-        return self.state.cmpxchgStrong(0, 1, .acquire, .monotonic) == null;
+        return self.state.cmpxchgStrong(unlocked, locked, .acquire, .monotonic) == null;
+    }
+
+    noinline fn lockContended(self: *Mutex, deadline_ns: ?i128) bool {
+        @branchHint(.cold);
+        for (0..spin_limit) |_| {
+            std.atomic.spinLoopHint();
+            if (self.state.load(.monotonic) == unlocked and self.tryLock()) return true;
+        }
+        // Taking the lock as `contended` costs at most one needless wake; it
+        // keeps other parked threads from being forgotten.
+        while (self.state.swap(contended, .acquire) != unlocked) {
+            const left: ?u64 = if (deadline_ns) |at| left: {
+                const now = hostMonoNanoTimestamp();
+                if (now >= at) return false;
+                break :left @intCast(at - now);
+            } else null;
+            futexWait(&self.state, contended, left);
+        }
+        return true;
     }
 };
 
@@ -158,7 +234,7 @@ pub fn installVirtualClock(clock: *VirtualClock) void {
     // first read instead of reading pinned at the cap.
     const cap: i128 = @as(i128, std.math.maxInt(i64)) * std.time.ns_per_ms;
     if (clock.now_ns > cap) clock.now_ns = cap;
-    virtual_clock = clock;
+    @atomicStore(?*VirtualClock, &virtual_clock, clock, .release);
 }
 
 /// Returns to the host clocks. The counterpart of `installVirtualClock`, so a
@@ -166,21 +242,21 @@ pub fn installVirtualClock(clock: *VirtualClock) void {
 pub fn useHostClock() void {
     virtual_clock_mutex.lock();
     defer virtual_clock_mutex.unlock();
-    virtual_clock = null;
+    @atomicStore(?*VirtualClock, &virtual_clock, null, .release);
 }
 
 /// Whether a virtual clock is installed, so a caller can tell whether a
-/// reading is simulated without consuming a clock tick to find out.
+/// reading is simulated without consuming a clock tick to find out. Lock-free:
+/// every host clock read asks first.
 pub fn useVirtualClock() bool {
-    virtual_clock_mutex.lock();
-    defer virtual_clock_mutex.unlock();
-    return virtual_clock != null;
+    return @atomicLoad(?*VirtualClock, &virtual_clock, .acquire) != null;
 }
 
 /// Charges a guest wait to the virtual clock and reports whether it did. A
 /// real clock is never advanced, so the caller must sleep for the same
 /// duration when this returns false.
 pub fn advanceVirtualClock(ns: u64) bool {
+    if (!useVirtualClock()) return false;
     virtual_clock_mutex.lock();
     defer virtual_clock_mutex.unlock();
     const clock = virtual_clock orelse return false;
@@ -197,36 +273,68 @@ pub fn advanceVirtualClock(ns: u64) bool {
 /// a simulated run spends no real time and its clock moves by exactly the
 /// duration the guest asked for.
 pub fn pauseOrAdvance(ns: u64) void {
-    if (advanceVirtualClock(ns)) return;
-    // Raw nanosleep, the platform backend's sleep: std.Io reads per-thread
-    // TLS and is unsafe inside the compat-mode dispatch handler, and a WASM
-    // host has no thread to suspend, so this is a no-op there. Inlined rather
-    // than imported from platform.zig: platform backends alias this module's
-    // Mutex, so importing platform here would close a cycle
-    // (platform -> runtime -> platform).
-    if (comptime @import("builtin").target.cpu.arch.isWasm()) return;
-    if (comptime @import("builtin").target.os.tag == .linux) {
-        var req = std.os.linux.timespec{
-            .sec = @intCast(ns / std.time.ns_per_s),
-            .nsec = @intCast(ns % std.time.ns_per_s),
-        };
-        var rem: std.os.linux.timespec = undefined;
-        while (std.os.linux.nanosleep(&req, &rem) == @backingInt(std.os.linux.E.INTR)) {
-            if (rem.sec == 0 and rem.nsec == 0) break;
-            req = rem;
-        }
-    } else if (comptime @import("builtin").target.os.tag == .macos) {
-        var req = std.c.timespec{
-            .sec = @intCast(ns / std.time.ns_per_s),
-            .nsec = @intCast(ns % std.time.ns_per_s),
-        };
-        var rem: std.c.timespec = undefined;
-        while (std.c.nanosleep(&req, &rem) != 0) {
-            if (std.posix.errno(-1) != .INTR) break;
-            if (rem.sec == 0 and rem.nsec == 0) break;
-            req = rem;
-        }
+    if (!advanceVirtualClock(ns)) hostSleep(ns);
+}
+
+/// Suspends the calling thread for `ns`. Covers the full interval: zine
+/// installs its own signal handlers, so a guest Sleep() is routinely cut short
+/// by SIGSEGV/SIGALRM delivery and must resume from the unslept remainder
+/// instead of returning early.
+///
+/// Raw nanosleep: std.Io reads per-thread TLS and is unsafe inside the
+/// compat-mode dispatch handler. Lives here rather than in the platform backends,
+/// which alias it: they import this module, so the reverse closes a cycle.
+pub fn hostSleep(ns: u64) void {
+    switch (comptime builtin.os.tag) {
+        .wasi => {
+            // The browser host cuts a sleep at one second, and either host can
+            // return early.
+            const deadline = hostMonoNanoTimestamp() + ns;
+            while (true) {
+                const left = deadline - hostMonoNanoTimestamp();
+                if (left <= 0) return;
+                wasiSleep(@intCast(@min(left, std.time.ns_per_s)));
+            }
+        },
+        // Linux, and the x86-windows stub DLLs, which run inside zine there.
+        else => {
+            var req = std.os.linux.timespec{
+                .sec = @intCast(ns / std.time.ns_per_s),
+                .nsec = @intCast(ns % std.time.ns_per_s),
+            };
+            var rem: std.os.linux.timespec = undefined;
+            // The raw syscall returns -EINTR, which `errno` decodes.
+            while (std.os.linux.errno(std.os.linux.nanosleep(&req, &rem)) == .INTR) req = rem;
+        },
+        .macos => {
+            var req = std.c.timespec{
+                .sec = @intCast(ns / std.time.ns_per_s),
+                .nsec = @intCast(ns % std.time.ns_per_s),
+            };
+            var rem: std.c.timespec = undefined;
+            while (std.c.nanosleep(&req, &rem) != 0) {
+                if (std.posix.errno(-1) != .INTR) break;
+                req = rem;
+            }
+        },
     }
+}
+
+const browser_host = @import("build_options").enable_browser_ui;
+extern "zine_ui" fn zine_ui_sleep_ms(ms: u32) void;
+
+fn wasiSleep(ns: u64) void {
+    if (comptime browser_host) return zine_ui_sleep_ms(@intCast(std.math.divCeil(u64, ns, std.time.ns_per_ms) catch unreachable));
+    const wasi = std.os.wasi;
+    const timer: wasi.subscription_t = .{ .userdata = 0, .u = .{ .tag = .CLOCK, .u = .{ .clock = .{
+        .id = .MONOTONIC,
+        .timeout = ns,
+        .precision = 0,
+        .flags = 0,
+    } } } };
+    var event: wasi.event_t = undefined;
+    var count: usize = 0;
+    _ = wasi.poll_oneoff(&timer, &event, 1, &count);
 }
 
 /// Seeded guest randomness: one stream behind every guest-visible random
@@ -321,6 +429,7 @@ pub fn guestRandomBytes(buf: []u8) bool {
 
 /// Reads and advances the virtual clock; null when the host clocks are in use.
 fn virtualNow() ?i128 {
+    if (!useVirtualClock()) return null;
     virtual_clock_mutex.lock();
     defer virtual_clock_mutex.unlock();
     const clock = virtual_clock orelse return null;
@@ -408,30 +517,70 @@ pub fn hostMonoNanoTimestamp() i128 {
     return hostMonoNanoTimestampRaw();
 }
 
-/// Spin-based condition variable (see `Mutex` above for why we avoid
-/// `std.Io.Condition` — it parks on the io instance, which breaks inside the
-/// compat-mode signal dispatch context).
+/// Condition variable over `futexWait`; see there for why it is not
+/// `std.Io.Condition`. Signalling costs no syscall while nobody waits.
+///
+/// A waiter that checks its predicate without a lock shared with the
+/// signaller parks on the epoch it read before the check:
+///
+///     while (true) {
+///         const seen = cond.current();
+///         if (predicate()) break;
+///         cond.park(seen, timeout_ns);
+///     }
+///
+/// No wakeup is lost: a signaller publishes its state, bumps the epoch, then
+/// reads `waiters`; a waiter reads the epoch, checks the state, counts itself
+/// in `waiters`, then has the host compare the epoch. All of it is
+/// sequentially consistent, so either that comparison sees the new epoch or
+/// the signaller sees the waiter.
 pub const Condition = struct {
     epoch: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    waiters: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
 
-    pub fn wait(self: *Condition, m: *Mutex) void {
-        const e = self.epoch.load(.acquire);
-        m.unlock();
-        while (self.epoch.load(.acquire) == e) {
+    pub fn current(self: *const Condition) u32 {
+        return self.epoch.load(.seq_cst);
+    }
+    /// Blocks until a signal later than `seen` or for `timeout_ns` of host
+    /// time (null: no limit). Can return early.
+    pub fn park(self: *Condition, seen: u32, timeout_ns: ?u64) void {
+        for (0..handoff_spin_limit) |_| {
+            if (self.current() != seen) return;
             std.atomic.spinLoopHint();
         }
+        // Counted only now, so a signal that lands during the spin makes no
+        // syscall. One that misses this count has already moved the epoch,
+        // which the host re-checks before it blocks the thread.
+        _ = self.waiters.fetchAdd(1, .seq_cst);
+        futexWait(&self.epoch, seen, timeout_ns);
+        _ = self.waiters.fetchSub(1, .monotonic);
+    }
+
+    /// Releases `m`, waits for a signal, and takes `m` again. Can return
+    /// early: callers loop on their predicate.
+    pub fn wait(self: *Condition, m: *Mutex, timeout_ns: ?u64) void {
+        const seen = self.current();
+        m.unlock();
+        self.park(seen, timeout_ns);
         m.lock();
     }
+
+    /// Wakes one waiter: for a state change only one waiter can consume.
     pub fn signal(self: *Condition) void {
-        // `signal` and `broadcast` are this one op: waiters re-check their
-        // predicate under the mutex, so waking every epoch waiter is correct
-        // for both. Kept as two names because callers speak Win32 events.
-        _ = self.epoch.fetchAdd(1, .release);
+        self.notify(.one);
     }
     pub fn broadcast(self: *Condition) void {
-        self.signal();
+        self.notify(.all);
+    }
+    fn notify(self: *Condition, who: @EnumLiteral()) void {
+        _ = self.epoch.fetchAdd(1, .seq_cst);
+        if (self.waiters.load(.seq_cst) != 0) futexWake(&self.epoch, who);
     }
 };
+
+/// Signalled after any waitable guest object changes to signalled, for waits
+/// that watch several objects at once.
+pub var object_signaled: Condition = .{};
 
 const testing = std.testing;
 
@@ -598,4 +747,119 @@ test "guest seed: child seeds derive from the stream and differ per spawn" {
     try std.testing.expectEqual(second, nextChildGuestSeed().?);
     clearGuestSeed();
     try std.testing.expectEqual(@as(?u64, null), nextChildGuestSeed());
+}
+
+test "futex mutex excludes and never strands a parked waiter" {
+    // Holders sleep past the bounded spin, so waiters park; a missed wake
+    // hangs the join.
+    const Ctx = struct {
+        mutex: Mutex = .{},
+        count: usize = 0,
+        fn run(ctx: *@This(), worker: usize) void {
+            for (0..400) |i| {
+                if (worker % 2 == 0) ctx.mutex.lock() else while (!ctx.mutex.lockTimeout(50 * std.time.ns_per_us)) {}
+                defer ctx.mutex.unlock();
+                const before = ctx.count;
+                if (i % 16 == worker) pauseOrAdvance(20 * std.time.ns_per_us);
+                ctx.count = before + 1;
+            }
+        }
+    };
+    var ctx: Ctx = .{};
+    var threads: [8]std.Thread = undefined;
+    for (&threads, 0..) |*t, i| t.* = try std.Thread.spawn(.{}, Ctx.run, .{ &ctx, i });
+    for (threads) |t| t.join();
+    try testing.expectEqual(@as(usize, 8 * 400), ctx.count);
+    try testing.expect(ctx.mutex.tryLock());
+    // Held: a bounded lock gives up no earlier than asked.
+    const start = hostMonoNanoTimestamp();
+    try testing.expect(!ctx.mutex.lockTimeout(5 * std.time.ns_per_ms));
+    try testing.expect(hostMonoNanoTimestamp() - start >= 5 * std.time.ns_per_ms);
+    ctx.mutex.unlock();
+    try testing.expect(ctx.mutex.tryLock());
+}
+
+test "condition loses no wakeup between the predicate check and the park" {
+    // One token handed back and forth: a single lost signal hangs the test.
+    // Even turns wait under the mutex, odd ones through enter/current/park.
+    const Ctx = struct {
+        mutex: Mutex = .{},
+        cond: Condition = .{},
+        turn: std.atomic.Value(u32) = .init(0),
+        const rounds = 20_000;
+        fn locked(ctx: *@This()) void {
+            var i: u32 = 0;
+            while (i < rounds) : (i += 2) {
+                ctx.mutex.lock();
+                while (ctx.turn.load(.monotonic) != i) ctx.cond.wait(&ctx.mutex, null);
+                ctx.turn.store(i + 1, .monotonic);
+                ctx.mutex.unlock();
+                ctx.cond.signal();
+            }
+        }
+        fn lockless(ctx: *@This()) void {
+            var i: u32 = 1;
+            while (i < rounds) : (i += 2) {
+                while (true) {
+                    const seen = ctx.cond.current();
+                    if (ctx.turn.load(.monotonic) == i) break;
+                    ctx.cond.park(seen, null);
+                }
+                ctx.mutex.lock();
+                ctx.turn.store(i + 1, .monotonic);
+                ctx.mutex.unlock();
+                ctx.cond.signal();
+            }
+        }
+    };
+    var ctx: Ctx = .{};
+    const a = try std.Thread.spawn(.{}, Ctx.locked, .{&ctx});
+    const b = try std.Thread.spawn(.{}, Ctx.lockless, .{&ctx});
+    a.join();
+    b.join();
+    try testing.expectEqual(@as(u32, Ctx.rounds), ctx.turn.load(.monotonic));
+    try testing.expectEqual(@as(u32, 0), ctx.cond.waiters.load(.monotonic));
+}
+
+test "blocked waiters park instead of spinning" {
+    if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
+    const Ctx = struct {
+        mutex: Mutex = .{},
+        cond: Condition = .{},
+        ready: bool = false,
+        cpu_ns: [2]i128 = undefined,
+        fn cpuNow() i128 {
+            var ts: std.os.linux.timespec = undefined;
+            _ = std.os.linux.clock_gettime(.THREAD_CPUTIME_ID, &ts);
+            return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
+        }
+        fn onCondition(ctx: *@This()) void {
+            const start = cpuNow();
+            ctx.mutex.lock();
+            while (!ctx.ready) ctx.cond.wait(&ctx.mutex, null);
+            ctx.mutex.unlock();
+            ctx.cpu_ns[0] = cpuNow() - start;
+        }
+        fn onMutex(ctx: *@This(), held: *Mutex) void {
+            const start = cpuNow();
+            held.lock();
+            held.unlock();
+            ctx.cpu_ns[1] = cpuNow() - start;
+        }
+    };
+    var ctx: Ctx = .{};
+    var held: Mutex = .{};
+    held.lock();
+    const a = try std.Thread.spawn(.{}, Ctx.onCondition, .{&ctx});
+    const b = try std.Thread.spawn(.{}, Ctx.onMutex, .{ &ctx, &held });
+    pauseOrAdvance(200 * std.time.ns_per_ms);
+    held.unlock();
+    ctx.mutex.lock();
+    ctx.ready = true;
+    ctx.mutex.unlock();
+    ctx.cond.signal();
+    a.join();
+    b.join();
+    // Spinning would burn the whole 200ms block (less under host load).
+    for (ctx.cpu_ns) |cpu_ns| try testing.expect(cpu_ns < 20 * std.time.ns_per_ms);
 }

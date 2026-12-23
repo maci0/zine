@@ -19,19 +19,7 @@ pub fn yield() void {
     std.Thread.yield() catch {};
 }
 
-pub fn sleep(ns: u64) void {
-    var req = std.c.timespec{
-        .sec = @intCast(ns / std.time.ns_per_s),
-        .nsec = @intCast(ns % std.time.ns_per_s),
-    };
-    var rem: std.c.timespec = undefined;
-    while (std.c.nanosleep(&req, &rem) != 0) {
-        if (std.posix.errno(-1) != .INTR) break;
-        if (rem.sec == 0 and rem.nsec == 0) break;
-        req = rem;
-    }
-}
-
+pub const sleep = runtime.hostSleep;
 pub const Mutex = runtime.Mutex;
 
 pub fn saveHostFsBase() void {}

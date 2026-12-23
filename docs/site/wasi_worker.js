@@ -74,6 +74,11 @@ function growFile(data, size) {
   return next;
 }
 
+/** What every path below directory `dir` starts with. */
+function childPrefix(dir) {
+  return dir === "/" ? "/" : dir + "/";
+}
+
 function createVfs(initialFiles) {
   const files = new Map();
   const dirs = new Set(["/", "/drive_c"]);
@@ -94,7 +99,12 @@ function createVfs(initialFiles) {
     files.set(p, new Uint8Array(bytes));
   }
 
-  return { files, dirs, ensureParentDirs };
+  function isEmptyDir(path) {
+    const prefix = childPrefix(path);
+    return ![...files.keys(), ...dirs].some((p) => p !== path && p.startsWith(prefix));
+  }
+
+  return { files, dirs, ensureParentDirs, isEmptyDir };
 }
 
 function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbacks, inputSab) {
@@ -390,7 +400,7 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
     fd_readdir(fd, bufPtr, bufLen, cookieBig, bufUsedPtr) {
       const entry = fds.get(fd);
       if (!entry || (entry.type !== "dir" && entry.type !== "preopen")) return ERRNO_BADF;
-      const prefix = entry.path === "/" ? "/" : entry.path + "/";
+      const prefix = childPrefix(entry.path);
       const children = new Map();
       for (const d of vfs.dirs) {
         if (d === entry.path || !d.startsWith(prefix)) continue;
@@ -489,11 +499,8 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
       const base = fds.get(dirFd);
       if (!base) return ERRNO_BADF;
       const full = normPath(base.path, readStr(pathPtr, pathLen));
-      if (!vfs.dirs.has(full)) return ERRNO_NOENT;
-      const prefix = full + "/";
-      for (const f of vfs.files.keys()) {
-        if (f.startsWith(prefix)) return ERRNO_NOTEMPTY;
-      }
+      if (!vfs.dirs.has(full)) return vfs.files.has(full) ? ERRNO_NOTDIR : ERRNO_NOENT;
+      if (!vfs.isEmptyDir(full)) return ERRNO_NOTEMPTY;
       vfs.dirs.delete(full);
       return ERRNO_SUCCESS;
     },
@@ -503,10 +510,33 @@ function runZineWasi(wasmModule, args, envMap, initialFiles, onOutput, uiCallbac
       if (!oldBase || !newBase) return ERRNO_BADF;
       const src = normPath(oldBase.path, readStr(oldPtr, oldLen));
       const dst = normPath(newBase.path, readStr(newPtr, newLen));
-      if (!vfs.files.has(src)) return ERRNO_NOENT;
+      const isDir = vfs.dirs.has(src);
+      if (!isDir && !vfs.files.has(src)) return ERRNO_NOENT;
+      if (src === dst) return ERRNO_SUCCESS;
+      if (isDir) {
+        if (dst.startsWith(childPrefix(src))) return ERRNO_INVAL;
+        if (vfs.files.has(dst)) return ERRNO_NOTDIR;
+        if (vfs.dirs.has(dst) && !vfs.isEmptyDir(dst)) return ERRNO_NOTEMPTY;
+      } else if (vfs.dirs.has(dst)) {
+        return ERRNO_ISDIR;
+      }
       vfs.ensureParentDirs(dst);
-      vfs.files.set(dst, vfs.files.get(src));
-      vfs.files.delete(src);
+      const moves = (path) => path === src || (isDir && path.startsWith(childPrefix(src)));
+      const moved = (path) => dst + path.slice(src.length);
+      for (const [path, bytes] of [...vfs.files]) {
+        if (!moves(path)) continue;
+        vfs.files.delete(path);
+        vfs.files.set(moved(path), bytes);
+      }
+      for (const path of [...vfs.dirs]) {
+        if (!moves(path)) continue;
+        vfs.dirs.delete(path);
+        vfs.dirs.add(moved(path));
+      }
+      // Open handles follow the file they were opened on.
+      for (const entry of fds.values()) {
+        if (entry.path !== undefined && moves(entry.path)) entry.path = moved(entry.path);
+      }
       return ERRNO_SUCCESS;
     },
     path_link() { return ERRNO_NOSYS; },

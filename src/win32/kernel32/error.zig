@@ -28,7 +28,39 @@ fn readGuestU32(va: u32) u32 {
         if (x86_memory.guest_memory) |gmem| return gmem.read32(va);
         return 0;
     }
-    return @as(*const u32, @ptrFromInt(va)).*;
+    return @as(*align(1) const u32, @ptrFromInt(va)).*;
+}
+
+fn writeGuestU32(va: u32, value: u32) void {
+    if (comptime platform.is_wasm) {
+        if (x86_memory.guest_memory) |gmem| gmem.write32(va, value);
+        return;
+    }
+    @as(*align(1) u32, @ptrFromInt(va)).* = value;
+}
+
+/// TEB of the guest thread running on this host thread, 0 for the main one.
+threadlocal var thread_teb: usize = 0;
+
+/// Gives a starting guest thread its own SEH chain and dispatch state. On
+/// x86_64 thread-locals live below the TEB, which the next thread reuses with
+/// whatever the last one left there.
+pub fn startThreadExceptions(teb_addr: usize) void {
+    thread_teb = teb_addr;
+    seh_state.raise_exception_depth = 0;
+    seh_state.handler_faulted = false;
+    seh_state.saved_hw_context = null;
+}
+
+fn currentTebAddr() usize {
+    return if (thread_teb != 0) thread_teb else teb_layout.tebBaseAddr();
+}
+
+/// Head of the calling thread's SEH chain (FS:[0]), read from the TEB itself:
+/// interpreted code reaches it without going through the FS register.
+fn exceptionList() u32 {
+    const teb = currentTebAddr();
+    return if (teb != 0) readGuestU32(@truncate(teb)) else 0xFFFFFFFF;
 }
 
 /// Raises an exception in the calling thread.
@@ -52,6 +84,32 @@ pub fn clearAccessViolationSuppression() bool {
     return suppress_access_violations.swap(false, .acq_rel);
 }
 
+/// Names the C++ exception whose `_CxxThrowException` arguments are at `args`
+/// (magic, object, ThrowInfo). 32-bit MSVC uses absolute pointers throughout.
+fn traceThrow(args: u32) void {
+    const object = readGuestU32(args + 4);
+    const throw_info = readGuestU32(args + 8);
+    trace.print("  C++ Exception: magic={x}, throwObj={x}, throwInfo={x}\n", .{ readGuestU32(args), object, throw_info });
+    if (throw_info < 0x400000) return;
+    const types = readGuestU32(throw_info + 12);
+    if (types >= 0x400000 and readGuestU32(types) -% 1 < 19) {
+        const first = readGuestU32(types + 4);
+        const descriptor = if (first >= 0x400000) readGuestU32(first + 4) else 0;
+        // type_descriptor: [vtable, spare, name...]
+        if (descriptor >= 0x400000) trace.print("  C++ Exception type: {s}\n", .{trace.c_span(descriptor + 8)});
+    }
+    if (object <= 0x10000) return;
+    // Try as std::exception: [vtable, _Mywhat (char*), _DoFree]
+    const what = readGuestU32(object + 4);
+    if (what > 0x10000 and what < 0x70000000) trace.print("  Exception what(): {s}\n", .{trace.c_span(what)});
+    // Try as UString (7z CMessagePathException): [_chars (wchar_t*), _len, _capacity]
+    const chars = readGuestU32(object);
+    if (chars > 0x10000 and chars < 0x70000000) {
+        var narrow: [256]u8 = undefined;
+        trace.print("  UString content: {s}\n", .{@import("../../ansi.zig").narrowWide(trace.c_span_w(chars), &narrow)});
+    }
+}
+
 pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArguments: u32, lpArguments: usize) callconv(w32cc.WINAPI) void {
     // During Delphi form creation, suppress access violations caused by
     // uninitialized object pointers. This allows CreateForm to complete
@@ -68,71 +126,12 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
         return;
     }
     seh_state.raise_exception_depth += 1;
-    defer seh_state.raise_exception_depth -= 1;
+    defer seh_state.raise_exception_depth = 0; // RtlUnwind may have ended this dispatch
     if (trace.enable_tracing) {
         trace.print("KERNEL32: RaiseException(code={x}, flags={x}, nArgs={d})\n", .{ dwExceptionCode, dwExceptionFlags, nNumberOfArguments });
         // For MSVC C++ exceptions (0xE06D7363), dump the exception args
         if (dwExceptionCode == 0xE06D7363 and lpArguments != 0 and nNumberOfArguments >= 3) {
-            const args = @as([*]const u32, @ptrFromInt(lpArguments));
-            trace.print("  C++ Exception: magic={x}, throwObj={x}, throwInfo={x}\n", .{ args[0], args[1], args[2] });
-            // Try to read the thrown object's type from ThrowInfo
-            const throw_info = args[2];
-            if (throw_info >= 0x400000) {
-                // 32-bit MSVC uses absolute pointers in ThrowInfo
-                const catchable_array_ptr = @as(*const u32, @ptrFromInt(throw_info + 12)).*;
-                if (catchable_array_ptr >= 0x400000) {
-                    const count = @as(*const u32, @ptrFromInt(catchable_array_ptr)).*;
-                    if (count > 0 and count < 20) {
-                        const first_ptr = @as(*const u32, @ptrFromInt(catchable_array_ptr + 4)).*;
-                        if (first_ptr >= 0x400000) {
-                            // CatchableType: pType is at offset 4
-                            const type_desc_ptr = @as(*const u32, @ptrFromInt(first_ptr + 4)).*;
-                            if (type_desc_ptr >= 0x400000) {
-                                // type_descriptor: [vtable, spare, name...]
-                                const name_ptr = type_desc_ptr + 8;
-                                trace.print("  C++ Exception type: {s}\n", .{trace.c_span(name_ptr)});
-                            }
-                        }
-                    }
-                }
-                // Read thrown object contents
-                const obj = args[1];
-                if (obj > 0x10000) {
-                    // Try as std::exception: [vtable, _Mywhat (char*), _DoFree]
-                    const msg_ptr = @as(*const u32, @ptrFromInt(obj + 4)).*;
-                    if (msg_ptr > 0x10000 and msg_ptr < 0x70000000) {
-                        trace.print("  Exception what(): {s}\n", .{trace.c_span(msg_ptr)});
-                    }
-                    // Try as UString (7z CMessagePathException): [_chars (wchar_t*), _len, _capacity]
-                    const wptr = @as(*const u32, @ptrFromInt(obj)).*;
-                    if (wptr > 0x10000 and wptr < 0x70000000) {
-                        const wsrc = @as([*]const u16, @ptrFromInt(wptr));
-                        var wbuf: [256]u8 = undefined;
-                        var wlen: usize = 0;
-                        while (wlen < 255 and wsrc[wlen] != 0) : (wlen += 1) {
-                            wbuf[wlen] = @truncate(wsrc[wlen]);
-                        }
-                        if (wlen > 0) {
-                            trace.print("  UString content: {s}\n", .{wbuf[0..wlen]});
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    var exception_list: u32 = platform.readExceptionList();
-    // In interpret mode, FS:[0] might not reflect the guest's SEH chain
-    // because the interpreter writes through native_linear memory (direct
-    // pointer dereference) but readExceptionList uses the FS segment register.
-    // If the result is 0 or 0xFFFFFFFF (empty), try reading directly from TEB.
-    if (exception_list == 0 or exception_list == 0xFFFFFFFF) {
-        const teb_mod = @import("../../teb_layout.zig");
-        if (teb_mod.tebBaseAddr() != 0) {
-            const teb_val = readGuestU32(@intCast(teb_mod.tebBaseAddr()));
-            if (teb_val != 0 and teb_val != 0xFFFFFFFF) {
-                exception_list = teb_val;
-            }
+            traceThrow(@truncate(lpArguments));
         }
     }
 
@@ -173,10 +172,8 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
     rec.ExceptionFlags = dwExceptionFlags;
     rec.NumberParameters = nNumberOfArguments;
     if (nNumberOfArguments > 0 and lpArguments != 0) {
-        const args = @as([*]u32, @ptrFromInt(lpArguments));
-        const limit = @min(nNumberOfArguments, 15);
-        for (0..limit) |i| {
-            rec.ExceptionInformation[i] = args[i];
+        for (rec.ExceptionInformation[0..@min(nNumberOfArguments, 15)], 0..) |*info, i| {
+            info.* = readGuestU32(@truncate(lpArguments + i * 4));
         }
     }
 
@@ -190,7 +187,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
     rec.ExceptionAddress = ctx.Eip; // for ContinueExecution loop detection
     seh_state.saved_hw_context = null; // consume it
 
-    var current_node = exception_list;
+    var current_node = exceptionList();
     var seh_walk_count: u32 = 0;
     while (current_node != 0 and current_node != 0xFFFFFFFF) {
         seh_walk_count += 1;
@@ -215,8 +212,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
             const disp = if (comptime platform.is_x86_64) blk: {
                 // On x86_64, SEH handlers are 32-bit PE code — call via compat mode
                 const compat_thunks = @import("../../x86/compat_thunks.zig");
-                const teb = @import("../../teb_layout.zig");
-                const teb_ptr = @as(*teb.TEB, @ptrFromInt(teb.tebBaseAddr()));
+                const teb_ptr = @as(*teb_layout.TEB, @ptrFromInt(currentTebAddr()));
                 const old_limit = teb_ptr.NtTib.StackLimit;
                 const old_base = teb_ptr.NtTib.StackBase;
                 teb_ptr.NtTib.StackBase = 0xFFFFFFFF;
@@ -266,19 +262,30 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
                 if (teb_mod.tebBaseAddr() != 0) cpu.fs_base = @intCast(teb_mod.tebBaseAddr());
                 cpu.esp = seh_state.seh_current_guest_esp;
                 cpu.ebp = seh_state.seh_current_guest_ebp;
-                // cdecl: push args right-to-left, then a halt return address.
+                // cdecl: push args right-to-left, then the address of a HLT.
+                cpu.push32(0xF4);
+                const halt = cpu.esp;
                 cpu.push32(0); // dispatcherContext (arg4)
                 cpu.push32(ctx_va); // arg3
                 cpu.push32(current_node); // arg2 (establisher frame)
                 cpu.push32(rec_va); // arg1
-                cpu.push32(0);
+                cpu.push32(halt);
                 cpu.eip = handler;
                 x86_execute.run(&cpu);
+                if (cpu.eip != halt +% 1) {
+                    // The handler jumped to its catch block and the thread ran
+                    // to its end in there. Stop the CPU that raised the
+                    // exception as well, with the same EAX.
+                    cpu.esp -%= 8;
+                    cpu.memory.write8(cpu.esp, 0xB8); // mov eax, imm32
+                    cpu.memory.write32(cpu.esp +% 1, cpu.eax);
+                    cpu.memory.write8(cpu.esp +% 5, 0xF4); // hlt
+                    seh_state.wasm_seh_redirect = .{ .eip = cpu.esp, .esp = cpu.esp, .ebp = cpu.ebp };
+                    return;
+                }
                 break :blk @as(i32, @bitCast(cpu.eax)); // disposition if it returned
             } else blk: {
-                const HandlerFn = *const fn (record: *EXCEPTION_RECORD, establisherFrame: u32, contextRecord: *CONTEXT, dispatcherContext: u32) callconv(w32cc.WINAPI) u32;
-                const func = @as(HandlerFn, @ptrFromInt(handler));
-                break :blk func(rec, current_node, ctx, 0);
+                break :blk callHandler(handler, rec, current_node, ctx);
             };
             // If the handler itself faulted (nested exception), skip it
             if (seh_state.handler_faulted) {
@@ -354,63 +361,61 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
     platform.exitProcess(1);
 }
 
-/// Unwinds the stack to TargetFrame, calling SEH handlers along the way, then transfer control to TargetIp.
-/// Implementation status: Partially implemented
-pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, returnValue: u32) callconv(w32cc.WINAPI) void {
-    if (trace.enable_tracing) trace.print("KERNEL32: RtlUnwind(frame={x}, ip={x}, retVal={x})\n", .{ targetFrame, targetIp, returnValue });
-
-    // Walk the SEH chain and call handlers with EXCEPTION_UNWIND (0x2)
-    var exception_list: u32 = platform.readExceptionList();
-    if (exception_list == 0 or exception_list == 0xFFFFFFFF) {
-        const teb_mod = @import("../../teb_layout.zig");
-        if (teb_mod.tebBaseAddr() != 0) {
-            const teb_val = @as(*const u32, @ptrFromInt(teb_mod.tebBaseAddr())).*;
-            if (teb_val != 0 and teb_val != 0xFFFFFFFF) {
-                exception_list = teb_val;
-            }
-        }
-    }
-
+/// Unwinds the SEH chain to TargetFrame. As on Windows x86, control goes back
+/// to the caller with ReturnValue in EAX and TargetIp is not used.
+/// Implementation status: Partially implemented (the frames it removes do not
+/// get their EXCEPTION_UNWINDING call)
+pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, returnValue: u32) callconv(w32cc.WINAPI) u32 {
     _ = pExceptionRecord;
+    if (trace.enable_tracing) trace.print("KERNEL32: RtlUnwind(frame={x}, ip={x}, retVal={x})\n", .{ targetFrame, targetIp, returnValue });
 
     // Remove SEH frames from the chain up to (but not including) targetFrame.
     // We do NOT call the handlers with EXCEPTION_UNWINDING because we're
     // already inside a handler call from RaiseException — calling handlers
     // re-entrantly corrupts the stack. The MSVC C++ exception handler
     // (__CxxFrameHandler) that called us will handle the control transfer.
-    const teb_mod = @import("../../teb_layout.zig");
-    var current_node = exception_list;
+    var current_node = exceptionList();
     while (current_node != 0 and current_node != 0xFFFFFFFF) {
         if (targetFrame != 0 and current_node == targetFrame) break;
-        const next = @as(*const u32, @ptrFromInt(current_node)).*;
         if (trace.enable_tracing) trace.print("  RtlUnwind: removing frame {x}\n", .{current_node});
-        current_node = next;
+        current_node = readGuestU32(current_node);
     }
-    // Update FS:[0] / TEB to point to the target frame (or the frame we stopped at)
-    if (teb_mod.tebBaseAddr() != 0) {
-        @as(*u32, @ptrFromInt(teb_mod.tebBaseAddr())).* = current_node;
-    }
+    if (currentTebAddr() != 0) writeGuestU32(@truncate(currentTebAddr()), current_node);
     if (trace.enable_tracing) trace.print("  RtlUnwind: chain head now {x}\n", .{current_node});
 
-    // If called from within signal handler's SEH dispatch, modify the signal
-    // context to resume at targetIp with EBP set to the target frame.
-    // This prevents the handler from jumping out of the signal handler context.
-    if (seh_state.signal_context) |uctx| {
-        if (targetIp != 0 and comptime platform.is_native) {
-            const REG = @import("../../platform/signal_context.zig").REG;
-            const frame_ebp = targetFrame +% 8;
-            if (comptime platform.is_x86) {
-                uctx.mcontext.gregs[REG.EIP] = targetIp;
-                uctx.mcontext.gregs[REG.EBP] = frame_ebp;
-                uctx.mcontext.gregs[REG.EAX] = returnValue;
-            } else if (comptime platform.is_x86_64) {
-                uctx.mcontext.gregs[REG.RIP] = targetIp;
-                uctx.mcontext.gregs[REG.RBP] = frame_ebp;
-                uctx.mcontext.gregs[REG.RAX] = returnValue;
-            }
-            if (trace.enable_tracing) trace.print("  RtlUnwind: modified signal context EIP={x} EBP={x}\n", .{ targetIp, frame_ebp });
-        }
-    }
+    // The handler took the exception and jumps to its catch block next, so
+    // the dispatch that called it never returns.
+    seh_state.raise_exception_depth = 0;
+    return returnValue;
+}
+
+/// Calls an SEH handler on native x86. Handlers are cdecl, but some Delphi
+/// ones pop their arguments, and like ntdll this takes either: EBP, which both
+/// keep, restores ESP.
+noinline fn callHandler(handler: u32, rec: *EXCEPTION_RECORD, frame: u32, ctx: *CONTEXT) u32 {
+    if (comptime !platform.is_x86) return 1; // ExceptionContinueSearch
+    return asm volatile (
+        \\ pushl %%ebp
+        \\ pushl %%ebx
+        \\ pushl %%esi
+        \\ pushl %%edi
+        \\ movl %%esp, %%ebp
+        \\ pushl $0
+        \\ pushl %%ecx
+        \\ pushl %%edx
+        \\ pushl %%ebx
+        \\ call *%%eax
+        \\ movl %%ebp, %%esp
+        \\ popl %%edi
+        \\ popl %%esi
+        \\ popl %%ebx
+        \\ popl %%ebp
+        : [ret] "={eax}" (-> u32),
+        : [handler] "{eax}" (handler),
+          [rec] "{ebx}" (rec),
+          [frame] "{edx}" (frame),
+          [ctx] "{ecx}" (ctx),
+        : .{ .ecx = true, .edx = true, .memory = true, .cc = true });
 }
 
 /// Resume execution at a new EIP with specified register state.
@@ -539,4 +544,29 @@ pub fn OutputDebugStringW(lpOutputString: usize) callconv(w32cc.WINAPI) void {
         const s = ansi.narrowWide(trace.c_span_w(lpOutputString), buf[0..]);
         trace.print("KERNEL32: OutputDebugStringW('{s}')\n", .{s});
     }
+}
+
+test "RtlUnwind drops the frames above its target and ends the dispatch" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    // Guest addresses are 32-bit, and nodes sit wherever the guest's ESP was.
+    const mem = try platform.mmap(null, 4096, false, -1, 0, false, false);
+    defer platform.munmap(mem);
+    const base: u32 = @intCast(@intFromPtr(mem.ptr));
+    const saved_teb = teb_layout.tebBaseAddr();
+    const saved_depth = seh_state.raise_exception_depth;
+    defer {
+        teb_layout.setTebBaseAddr(saved_teb);
+        seh_state.raise_exception_depth = saved_depth;
+    }
+    teb_layout.setTebBaseAddr(base);
+    const nodes = [_]u32{ base + 101, base + 202, base + 303 };
+    writeGuestU32(base, nodes[0]);
+    writeGuestU32(nodes[0], nodes[1]);
+    writeGuestU32(nodes[1], nodes[2]);
+    writeGuestU32(nodes[2], 0xFFFFFFFF);
+    seh_state.raise_exception_depth = 1;
+    try std.testing.expectEqual(0x1234, RtlUnwind(nodes[1], 0, 0, 0x1234));
+    try std.testing.expectEqual(nodes[1], exceptionList());
+    // The next exception is a first one again, not nested in this one.
+    try std.testing.expectEqual(0, seh_state.raise_exception_depth);
 }

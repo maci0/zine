@@ -96,6 +96,11 @@ pub fn stub_GetConsoleOutputCP() callconv(w32cc.WINAPI) u32 {
     return 437;
 }
 
+/// Implementation status: Fully implemented (the file APIs never leave the ANSI code page)
+pub fn AreFileApisANSI() callconv(w32cc.WINAPI) i32 {
+    return 1;
+}
+
 /// Dummy helper that always returns TRUE (1).
 pub fn stub_ret_true_1(a: usize) callconv(w32cc.WINAPI) i32 {
     _ = a;
