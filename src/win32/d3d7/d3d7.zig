@@ -12,6 +12,7 @@ const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const display_surface = @import("../display_surface.zig");
 const noop = @import("../com.zig").noop;
+const method = @import("../com.zig").method;
 const callGuest = @import("../com.zig").callGuest;
 const rasterizer = @import("rasterizer.zig");
 const state = @import("state.zig");
@@ -24,14 +25,14 @@ pub const IDirect3D7 = extern struct {
 
 // IDirect3D7 vtable: 8 methods
 const IDirect3D7Vtbl = extern struct {
-    QueryInterface: *const fn (*IDirect3D7, usize, *?*anyopaque) callconv(w32cc.WINAPI) i32, // 0
-    AddRef: *const fn (*IDirect3D7) callconv(w32cc.WINAPI) u32, // 1
-    Release: *const fn (*IDirect3D7) callconv(w32cc.WINAPI) u32, // 2
-    EnumDevices: *const fn (*IDirect3D7, usize, usize) callconv(w32cc.WINAPI) i32, // 3
-    CreateDevice: *const fn (*IDirect3D7, usize, usize, *?*anyopaque) callconv(w32cc.WINAPI) i32, // 4
-    CreateVertexBuffer: *const fn (*IDirect3D7, usize, *?*anyopaque, u32) callconv(w32cc.WINAPI) i32, // 5
-    EnumZBufferFormats: *const fn (*IDirect3D7, usize, usize, usize) callconv(w32cc.WINAPI) i32, // 6
-    EvictManagedTextures: usize, // 7
+    QueryInterface: u32, // 0
+    AddRef: u32, // 1
+    Release: u32, // 2
+    EnumDevices: u32, // 3
+    CreateDevice: u32, // 4
+    CreateVertexBuffer: u32, // 5
+    EnumZBufferFormats: u32, // 6
+    EvictManagedTextures: u32, // 7
 };
 
 // IDirect3D3 vtable: 12 methods (from Wine d3d.h)
@@ -48,18 +49,18 @@ const IDirect3D7Vtbl = extern struct {
 // 10: EnumZBufferFormats
 // 11: EvictManagedTextures
 const IDirect3D3Vtbl = extern struct {
-    QueryInterface: *const fn (*IDirect3D7, usize, *?*anyopaque) callconv(w32cc.WINAPI) i32, // 0
-    AddRef: *const fn (*IDirect3D7) callconv(w32cc.WINAPI) u32, // 1
-    Release: *const fn (*IDirect3D7) callconv(w32cc.WINAPI) u32, // 2
-    EnumDevices: *const fn (*IDirect3D7, usize, usize) callconv(w32cc.WINAPI) i32, // 3
-    CreateLight: *const fn (*IDirect3D7, *?*anyopaque, usize) callconv(w32cc.WINAPI) i32, // 4
-    CreateMaterial: *const fn (*IDirect3D7, *?*anyopaque, usize) callconv(w32cc.WINAPI) i32, // 5
-    CreateViewport: *const fn (*IDirect3D7, *?*anyopaque, usize) callconv(w32cc.WINAPI) i32, // 6
-    FindDevice: *const fn (*IDirect3D7, usize, usize) callconv(w32cc.WINAPI) i32, // 7
-    CreateDevice: *const fn (*IDirect3D7, usize, usize, *?*anyopaque, usize) callconv(w32cc.WINAPI) i32, // 8
-    CreateVertexBuffer: *const fn (*IDirect3D7, usize, *?*anyopaque, u32) callconv(w32cc.WINAPI) i32, // 9
-    EnumZBufferFormats: *const fn (*IDirect3D7, usize, usize, usize) callconv(w32cc.WINAPI) i32, // 10
-    EvictManagedTextures: usize, // 11
+    QueryInterface: u32, // 0
+    AddRef: u32, // 1
+    Release: u32, // 2
+    EnumDevices: u32, // 3
+    CreateLight: u32, // 4
+    CreateMaterial: u32, // 5
+    CreateViewport: u32, // 6
+    FindDevice: u32, // 7
+    CreateDevice: u32, // 8
+    CreateVertexBuffer: u32, // 9
+    EnumZBufferFormats: u32, // 10
+    EvictManagedTextures: u32, // 11
 };
 
 // ===== IDirect3DDevice3 =====
@@ -71,49 +72,49 @@ pub const IDirect3DDevice3 = extern struct {
 
 const IDirect3DDevice3Vtbl = extern struct {
     // IUnknown (0-2)
-    QueryInterface: usize, // 0: 0x00
-    AddRef: usize, // 1: 0x04
-    Release: usize, // 2: 0x08
+    QueryInterface: u32, // 0: 0x00
+    AddRef: u32, // 1: 0x04
+    Release: u32, // 2: 0x08
     // IDirect3DDevice3 (3-41)
-    GetCaps: usize, // 3: 0x0C  GetCaps(D3DDEVICEDESC*, D3DDEVICEDESC*)
-    GetStats: usize, // 4: 0x10
-    AddViewport: usize, // 5: 0x14  AddViewport(IDirect3DViewport3*)
-    DeleteViewport: usize, // 6: 0x18
-    NextViewport: usize, // 7: 0x1C
-    EnumTextureFormats: usize, // 8: 0x20  EnumTextureFormats(callback, ctx)
-    BeginScene: usize, // 9: 0x24
-    EndScene: *const fn (usize) callconv(w32cc.WINAPI) i32, // 10: 0x28
-    GetDirect3D: usize, // 11: 0x2C
-    SetCurrentViewport: usize, // 12: 0x30
-    GetCurrentViewport: usize, // 13: 0x34
-    SetRenderTarget: usize, // 14: 0x38
-    GetRenderTarget: usize, // 15: 0x3C
-    Begin: usize, // 16: 0x40
-    BeginIndexed: usize, // 17: 0x44
-    Vertex: usize, // 18: 0x48
-    Index: usize, // 19: 0x4C
-    End: usize, // 20: 0x50
-    GetRenderState: usize, // 21: 0x54
-    SetRenderState: usize, // 22: 0x58
-    GetLightState: usize, // 23: 0x5C
-    SetLightState: usize, // 24: 0x60
-    SetTransform: usize, // 25: 0x64
-    GetTransform: usize, // 26: 0x68
-    MultiplyTransform: usize, // 27: 0x6C
-    DrawPrimitive: usize, // 28: 0x70
-    DrawIndexedPrimitive: usize, // 29: 0x74
-    SetClipStatus: usize, // 30: 0x78
-    GetClipStatus: usize, // 31: 0x7C
-    DrawPrimitiveStrided: usize, // 32: 0x80
-    DrawIndexedPrimitiveStrided: usize, // 33: 0x84
-    DrawPrimitiveVB: usize, // 34: 0x88
-    DrawIndexedPrimitiveVB: usize, // 35: 0x8C
-    ComputeSphereVisibility: usize, // 36: 0x90
-    GetTexture: usize, // 37: 0x94
-    SetTexture: usize, // 38: 0x98
-    GetTextureStageState: usize, // 39: 0x9C
-    SetTextureStageState: usize, // 40: 0xA0
-    ValidateDevice: usize, // 41: 0xA4
+    GetCaps: u32, // 3: 0x0C  GetCaps(D3DDEVICEDESC*, D3DDEVICEDESC*)
+    GetStats: u32, // 4: 0x10
+    AddViewport: u32, // 5: 0x14  AddViewport(IDirect3DViewport3*)
+    DeleteViewport: u32, // 6: 0x18
+    NextViewport: u32, // 7: 0x1C
+    EnumTextureFormats: u32, // 8: 0x20  EnumTextureFormats(callback, ctx)
+    BeginScene: u32, // 9: 0x24
+    EndScene: u32, // 10: 0x28
+    GetDirect3D: u32, // 11: 0x2C
+    SetCurrentViewport: u32, // 12: 0x30
+    GetCurrentViewport: u32, // 13: 0x34
+    SetRenderTarget: u32, // 14: 0x38
+    GetRenderTarget: u32, // 15: 0x3C
+    Begin: u32, // 16: 0x40
+    BeginIndexed: u32, // 17: 0x44
+    Vertex: u32, // 18: 0x48
+    Index: u32, // 19: 0x4C
+    End: u32, // 20: 0x50
+    GetRenderState: u32, // 21: 0x54
+    SetRenderState: u32, // 22: 0x58
+    GetLightState: u32, // 23: 0x5C
+    SetLightState: u32, // 24: 0x60
+    SetTransform: u32, // 25: 0x64
+    GetTransform: u32, // 26: 0x68
+    MultiplyTransform: u32, // 27: 0x6C
+    DrawPrimitive: u32, // 28: 0x70
+    DrawIndexedPrimitive: u32, // 29: 0x74
+    SetClipStatus: u32, // 30: 0x78
+    GetClipStatus: u32, // 31: 0x7C
+    DrawPrimitiveStrided: u32, // 32: 0x80
+    DrawIndexedPrimitiveStrided: u32, // 33: 0x84
+    DrawPrimitiveVB: u32, // 34: 0x88
+    DrawIndexedPrimitiveVB: u32, // 35: 0x8C
+    ComputeSphereVisibility: u32, // 36: 0x90
+    GetTexture: u32, // 37: 0x94
+    SetTexture: u32, // 38: 0x98
+    GetTextureStageState: u32, // 39: 0x9C
+    SetTextureStageState: u32, // 40: 0xA0
+    ValidateDevice: u32, // 41: 0xA4
 };
 
 // ===== IDirect3DViewport3 =====
@@ -124,27 +125,27 @@ pub const IDirect3DViewport3 = extern struct {
 };
 
 const IDirect3DViewport3Vtbl = extern struct {
-    QueryInterface: usize, // 0: 0x00
-    AddRef: usize, // 1: 0x04
-    Release: usize, // 2: 0x08
-    Initialize: usize, // 3: 0x0C
-    GetViewport: usize, // 4: 0x10
-    SetViewport: usize, // 5: 0x14
-    TransformVertices: usize, // 6: 0x18
-    LightElements: usize, // 7: 0x1C
-    SetBackground: usize, // 8: 0x20
-    GetBackground: usize, // 9: 0x24
-    SetBackgroundDepth: usize, // 10: 0x28
-    GetBackgroundDepth: usize, // 11: 0x2C
-    Clear: usize, // 12: 0x30
-    AddLight: usize, // 13: 0x34
-    DeleteLight: usize, // 14: 0x38
-    NextLight: usize, // 15: 0x3C
-    GetViewport2: usize, // 16: 0x40
-    SetViewport2: usize, // 17: 0x44
-    SetBackgroundDepth2: usize, // 18: 0x48
-    GetBackgroundDepth2: usize, // 19: 0x4C
-    Clear2: usize, // 20: 0x50
+    QueryInterface: u32, // 0: 0x00
+    AddRef: u32, // 1: 0x04
+    Release: u32, // 2: 0x08
+    Initialize: u32, // 3: 0x0C
+    GetViewport: u32, // 4: 0x10
+    SetViewport: u32, // 5: 0x14
+    TransformVertices: u32, // 6: 0x18
+    LightElements: u32, // 7: 0x1C
+    SetBackground: u32, // 8: 0x20
+    GetBackground: u32, // 9: 0x24
+    SetBackgroundDepth: u32, // 10: 0x28
+    GetBackgroundDepth: u32, // 11: 0x2C
+    Clear: u32, // 12: 0x30
+    AddLight: u32, // 13: 0x34
+    DeleteLight: u32, // 14: 0x38
+    NextLight: u32, // 15: 0x3C
+    GetViewport2: u32, // 16: 0x40
+    SetViewport2: u32, // 17: 0x44
+    SetBackgroundDepth2: u32, // 18: 0x48
+    GetBackgroundDepth2: u32, // 19: 0x4C
+    Clear2: u32, // 20: 0x50
 };
 
 // ===== IDirect3DDevice7 (still needed for IDirect3D7 path) =====
@@ -155,54 +156,54 @@ pub const IDirect3DDevice7 = extern struct {
 
 // IDirect3DDevice7 vtable: 48 methods
 const IDirect3DDevice7Vtbl = extern struct {
-    QueryInterface: usize, // 0: 0x00
-    AddRef: usize, // 1: 0x04
-    Release: usize, // 2: 0x08
-    GetCaps: *const fn (*IDirect3DDevice7, usize) callconv(w32cc.WINAPI) i32, // 3: 0x0C
-    EnumTextureFormats: *const fn (*IDirect3DDevice7, usize, usize) callconv(w32cc.WINAPI) i32, // 4: 0x10
-    BeginScene: usize, // 5: 0x14
-    EndScene: *const fn (usize) callconv(w32cc.WINAPI) i32, // 6: 0x18
-    GetDirect3D: usize, // 7
-    SetRenderTarget: usize, // 8
-    GetRenderTarget: usize, // 9
-    Clear: *const fn (*IDirect3DDevice7, u32, usize, u32, u32, f32, u32) callconv(w32cc.WINAPI) i32, // 10
-    SetTransform: usize, // 11
-    GetTransform: usize, // 12
-    SetViewport: usize, // 13
-    MultiplyTransform: usize, // 14
-    GetViewport: usize, // 15
-    SetMaterial: usize, // 16
-    GetMaterial: usize, // 17
-    SetLight: usize, // 18
-    GetLight: usize, // 19
-    SetRenderState: usize, // 20
-    GetRenderState: usize, // 21
-    BeginStateBlock: usize, // 22
-    EndStateBlock: usize, // 23
-    PreLoad: usize, // 24
-    DrawPrimitive: usize, // 25
-    DrawIndexedPrimitive: usize, // 26
-    SetClipStatus: usize, // 27
-    GetClipStatus: usize, // 28
-    DrawPrimitiveStrided: usize, // 29
-    DrawIndexedPrimitiveStrided: usize, // 30
-    DrawPrimitiveVB: usize, // 31
-    DrawIndexedPrimitiveVB: usize, // 32
-    ComputeSphereVisibility: usize, // 33
-    GetTexture: usize, // 34
-    SetTexture: usize, // 35
-    GetTextureStageState: usize, // 36
-    SetTextureStageState: usize, // 37
-    ValidateDevice: usize, // 38
-    ApplyStateBlock: usize, // 39
-    CaptureStateBlock: usize, // 40
-    DeleteStateBlock: usize, // 41
-    CreateStateBlock: usize, // 42
-    Load: usize, // 43
-    LightEnable: usize, // 44
-    GetLightEnable: usize, // 45
-    SetClipPlane: usize, // 46
-    GetClipPlane: usize, // 47
+    QueryInterface: u32, // 0: 0x00
+    AddRef: u32, // 1: 0x04
+    Release: u32, // 2: 0x08
+    GetCaps: u32, // 3: 0x0C
+    EnumTextureFormats: u32, // 4: 0x10
+    BeginScene: u32, // 5: 0x14
+    EndScene: u32, // 6: 0x18
+    GetDirect3D: u32, // 7
+    SetRenderTarget: u32, // 8
+    GetRenderTarget: u32, // 9
+    Clear: u32, // 10
+    SetTransform: u32, // 11
+    GetTransform: u32, // 12
+    SetViewport: u32, // 13
+    MultiplyTransform: u32, // 14
+    GetViewport: u32, // 15
+    SetMaterial: u32, // 16
+    GetMaterial: u32, // 17
+    SetLight: u32, // 18
+    GetLight: u32, // 19
+    SetRenderState: u32, // 20
+    GetRenderState: u32, // 21
+    BeginStateBlock: u32, // 22
+    EndStateBlock: u32, // 23
+    PreLoad: u32, // 24
+    DrawPrimitive: u32, // 25
+    DrawIndexedPrimitive: u32, // 26
+    SetClipStatus: u32, // 27
+    GetClipStatus: u32, // 28
+    DrawPrimitiveStrided: u32, // 29
+    DrawIndexedPrimitiveStrided: u32, // 30
+    DrawPrimitiveVB: u32, // 31
+    DrawIndexedPrimitiveVB: u32, // 32
+    ComputeSphereVisibility: u32, // 33
+    GetTexture: u32, // 34
+    SetTexture: u32, // 35
+    GetTextureStageState: u32, // 36
+    SetTextureStageState: u32, // 37
+    ValidateDevice: u32, // 38
+    ApplyStateBlock: u32, // 39
+    CaptureStateBlock: u32, // 40
+    DeleteStateBlock: u32, // 41
+    CreateStateBlock: u32, // 42
+    Load: u32, // 43
+    LightEnable: u32, // 44
+    GetLightEnable: u32, // 45
+    SetClipPlane: u32, // 46
+    GetClipPlane: u32, // 47
 };
 
 // ===== IDirect3DMaterial3 =====
@@ -213,13 +214,13 @@ pub const IDirect3DMaterial3 = extern struct {
 
 const IDirect3DMaterial3Vtbl = extern struct {
     // IUnknown
-    QueryInterface: usize, // 0
-    AddRef: usize, // 1
-    Release: usize, // 2
+    QueryInterface: u32, // 0
+    AddRef: u32, // 1
+    Release: u32, // 2
     // IDirect3DMaterial3
-    SetMaterial: usize, // 3
-    GetMaterial: usize, // 4
-    GetHandle: usize, // 5
+    SetMaterial: u32, // 3
+    GetMaterial: u32, // 4
+    GetHandle: u32, // 5
 };
 
 // ===== IDirect3DLight =====
@@ -230,13 +231,13 @@ pub const IDirect3DLight = extern struct {
 
 const IDirect3DLightVtbl = extern struct {
     // IUnknown
-    QueryInterface: usize, // 0
-    AddRef: usize, // 1
-    Release: usize, // 2
+    QueryInterface: u32, // 0
+    AddRef: u32, // 1
+    Release: u32, // 2
     // IDirect3DLight
-    Initialize: usize, // 3
-    SetLight: usize, // 4
-    GetLight: usize, // 5
+    Initialize: u32, // 3
+    SetLight: u32, // 4
+    GetLight: u32, // 5
 };
 
 // ===== IDirect3DTexture2 =====
@@ -247,13 +248,13 @@ pub const IDirect3DTexture2 = extern struct {
 
 const IDirect3DTexture2Vtbl = extern struct {
     // IUnknown (0-2)
-    QueryInterface: usize, // 0
-    AddRef: usize, // 1
-    Release: usize, // 2
+    QueryInterface: u32, // 0
+    AddRef: u32, // 1
+    Release: u32, // 2
     // IDirect3DTexture2 (3-5)
-    GetHandle: *const fn (*IDirect3DTexture2, usize, *u32) callconv(w32cc.WINAPI) i32, // 3
-    PaletteChanged: usize, // 4
-    Load: usize, // 5
+    GetHandle: u32, // 3
+    PaletteChanged: u32, // 4
+    Load: u32, // 5
 };
 
 const MAX_TEXTURES = 64;
@@ -855,8 +856,6 @@ fn impl_GetTextureStageState(this: usize, dwStage: usize, dwState: usize, lpdwVa
 /// ===== Registration =====
 /// Implementation status: Partially implemented
 pub fn init() void {
-    const comPtr = @import("../../x86/thunks.zig").comPtr;
-
     const N1 = noop(1, null);
     const N2 = noop(2, null);
     const N3 = noop(3, null);
@@ -865,28 +864,28 @@ pub fn init() void {
     const N8 = noop(8, null);
 
     d3d7_vtbl = .{
-        .QueryInterface = d3d7_QueryInterface,
-        .AddRef = d3d7_AddRef,
-        .Release = d3d7_Release,
-        .EnumDevices = d3d7_EnumDevices,
-        .CreateDevice = d3d7_CreateDevice,
-        .CreateVertexBuffer = d3d7_CreateVertexBuffer,
-        .EnumZBufferFormats = d3d7_EnumZBufferFormats,
+        .QueryInterface = method(d3d7_QueryInterface),
+        .AddRef = method(d3d7_AddRef),
+        .Release = method(d3d7_Release),
+        .EnumDevices = method(d3d7_EnumDevices),
+        .CreateDevice = method(d3d7_CreateDevice),
+        .CreateVertexBuffer = method(d3d7_CreateVertexBuffer),
+        .EnumZBufferFormats = method(d3d7_EnumZBufferFormats),
         .EvictManagedTextures = noop(1, null),
     };
 
     d3d3_vtbl = .{
-        .QueryInterface = d3d7_QueryInterface,
-        .AddRef = d3d7_AddRef,
-        .Release = d3d7_Release,
-        .EnumDevices = d3d3_EnumDevices,
-        .CreateLight = d3d3_CreateLight,
-        .CreateMaterial = d3d3_CreateMaterial,
-        .CreateViewport = d3d3_CreateViewport,
-        .FindDevice = d3d3_FindDevice,
-        .CreateDevice = d3d3_CreateDevice,
-        .CreateVertexBuffer = d3d7_CreateVertexBuffer,
-        .EnumZBufferFormats = d3d7_EnumZBufferFormats,
+        .QueryInterface = method(d3d7_QueryInterface),
+        .AddRef = method(d3d7_AddRef),
+        .Release = method(d3d7_Release),
+        .EnumDevices = method(d3d3_EnumDevices),
+        .CreateLight = method(d3d3_CreateLight),
+        .CreateMaterial = method(d3d3_CreateMaterial),
+        .CreateViewport = method(d3d3_CreateViewport),
+        .FindDevice = method(d3d3_FindDevice),
+        .CreateDevice = method(d3d3_CreateDevice),
+        .CreateVertexBuffer = method(d3d7_CreateVertexBuffer),
+        .EnumZBufferFormats = method(d3d7_EnumZBufferFormats),
         .EvictManagedTextures = noop(1, null),
     };
 
@@ -900,9 +899,9 @@ pub fn init() void {
         .AddViewport = noop(2, "D3D3Dev: AddViewport"), // 5
         .DeleteViewport = noop(2, "D3D3Dev: DeleteViewport"), // 6
         .NextViewport = noop(4, "D3D3Dev: NextViewport"), // 7
-        .EnumTextureFormats = comPtr(device3_EnumTextureFormats, "IDirect3DDevice3::EnumTextureFormats"), // 8
+        .EnumTextureFormats = method(device3_EnumTextureFormats), // 8
         .BeginScene = noop(1, "D3D7: BeginScene"), // 9
-        .EndScene = device_EndScene, // 10
+        .EndScene = method(device_EndScene), // 10
         .GetDirect3D = noop(2, "D3D3Dev: GetDirect3D"), // 11
         .SetCurrentViewport = noop(2, "D3D3Dev: SetCurrentViewport"), // 12
         .GetCurrentViewport = noop(2, "D3D3Dev: GetCurrentViewport"), // 13
@@ -913,15 +912,15 @@ pub fn init() void {
         .Vertex = noop(2, "D3D3Dev: Vertex"), // 18
         .Index = noop(2, "D3D3Dev: Index"), // 19
         .End = noop(2, "D3D3Dev: End"), // 20
-        .GetRenderState = comPtr(impl_GetRenderState, "IDirect3DDevice3::GetRenderState"), // 21
-        .SetRenderState = comPtr(impl_SetRenderState, "IDirect3DDevice3::SetRenderState"), // 22
+        .GetRenderState = method(impl_GetRenderState), // 21
+        .SetRenderState = method(impl_SetRenderState), // 22
         .GetLightState = noop(3, "D3D3Dev: GetLightState"), // 23
         .SetLightState = noop(3, "D3D3Dev: SetLightState"), // 24
-        .SetTransform = comPtr(impl_SetTransform, "IDirect3DDevice3::SetTransform"), // 25
-        .GetTransform = comPtr(impl_GetTransform, "IDirect3DDevice3::GetTransform"), // 26
-        .MultiplyTransform = comPtr(impl_MultiplyTransform, "IDirect3DDevice3::MultiplyTransform"), // 27
-        .DrawPrimitive = comPtr(rasterizer.impl_DrawPrimitive, "IDirect3DDevice3::DrawPrimitive"), // 28
-        .DrawIndexedPrimitive = comPtr(rasterizer.impl_DrawIndexedPrimitive, "IDirect3DDevice3::DrawIndexedPrimitive"), // 29
+        .SetTransform = method(impl_SetTransform), // 25
+        .GetTransform = method(impl_GetTransform), // 26
+        .MultiplyTransform = method(impl_MultiplyTransform), // 27
+        .DrawPrimitive = method(rasterizer.impl_DrawPrimitive), // 28
+        .DrawIndexedPrimitive = method(rasterizer.impl_DrawIndexedPrimitive), // 29
         .SetClipStatus = noop(2, "D3D3Dev: SetClipStatus"), // 30
         .GetClipStatus = noop(2, "D3D3Dev: GetClipStatus"), // 31
         .DrawPrimitiveStrided = noop(6, "D3D3Dev: DrawPrimitiveStrided"), // 32
@@ -930,9 +929,9 @@ pub fn init() void {
         .DrawIndexedPrimitiveVB = noop(6, "D3D3Dev: DrawIndexedPrimitiveVB"), // 35
         .ComputeSphereVisibility = noop(6, "D3D3Dev: ComputeSphereVisibility"), // 36
         .GetTexture = noop(3, "D3D3Dev: GetTexture"), // 37
-        .SetTexture = comPtr(impl_SetTexture, "IDirect3DDevice3::SetTexture"), // 38
-        .GetTextureStageState = comPtr(impl_GetTextureStageState, "IDirect3DDevice3::GetTextureStageState"), // 39
-        .SetTextureStageState = comPtr(impl_SetTextureStageState, "IDirect3DDevice3::SetTextureStageState"), // 40
+        .SetTexture = method(impl_SetTexture), // 38
+        .GetTextureStageState = method(impl_GetTextureStageState), // 39
+        .SetTextureStageState = method(impl_SetTextureStageState), // 40
         .ValidateDevice = noop(2, "D3D3Dev: ValidateDevice"), // 41
     };
 
@@ -943,30 +942,30 @@ pub fn init() void {
         .QueryInterface = N3,
         .AddRef = N1,
         .Release = N1,
-        .GetCaps = device7_GetCaps,
-        .EnumTextureFormats = device7_EnumTextureFormats,
+        .GetCaps = method(device7_GetCaps),
+        .EnumTextureFormats = method(device7_EnumTextureFormats),
         .BeginScene = noop(1, "D3D7: BeginScene"),
-        .EndScene = device_EndScene,
+        .EndScene = method(device_EndScene),
         .GetDirect3D = N2,
         .SetRenderTarget = N3,
         .GetRenderTarget = N2,
-        .Clear = device7_Clear,
-        .SetTransform = comPtr(impl_SetTransform, "IDirect3DDevice7::SetTransform"),
-        .GetTransform = comPtr(impl_GetTransform, "IDirect3DDevice7::GetTransform"),
-        .SetViewport = comPtr(vp_SetViewport2, "IDirect3DDevice7::SetViewport"),
-        .MultiplyTransform = comPtr(impl_MultiplyTransform, "IDirect3DDevice7::MultiplyTransform"),
-        .GetViewport = comPtr(vp_GetViewport2, "IDirect3DDevice7::GetViewport"),
+        .Clear = method(device7_Clear),
+        .SetTransform = method(impl_SetTransform),
+        .GetTransform = method(impl_GetTransform),
+        .SetViewport = method(vp_SetViewport2),
+        .MultiplyTransform = method(impl_MultiplyTransform),
+        .GetViewport = method(vp_GetViewport2),
         .SetMaterial = N2,
         .GetMaterial = N2,
         .SetLight = N3,
         .GetLight = N3,
-        .SetRenderState = comPtr(impl_SetRenderState, "IDirect3DDevice7::SetRenderState"),
-        .GetRenderState = comPtr(impl_GetRenderState, "IDirect3DDevice7::GetRenderState"),
+        .SetRenderState = method(impl_SetRenderState),
+        .GetRenderState = method(impl_GetRenderState),
         .BeginStateBlock = N1,
         .EndStateBlock = N2,
         .PreLoad = N2,
-        .DrawPrimitive = comPtr(rasterizer.impl_DrawPrimitive, "IDirect3DDevice7::DrawPrimitive"),
-        .DrawIndexedPrimitive = comPtr(rasterizer.impl_DrawIndexedPrimitive, "IDirect3DDevice7::DrawIndexedPrimitive"),
+        .DrawPrimitive = method(rasterizer.impl_DrawPrimitive),
+        .DrawIndexedPrimitive = method(rasterizer.impl_DrawIndexedPrimitive),
         .SetClipStatus = N2,
         .GetClipStatus = N2,
         .DrawPrimitiveStrided = N6,
@@ -975,9 +974,9 @@ pub fn init() void {
         .DrawIndexedPrimitiveVB = N8,
         .ComputeSphereVisibility = N6,
         .GetTexture = N3,
-        .SetTexture = comPtr(impl_SetTexture, "IDirect3DDevice7::SetTexture"),
-        .GetTextureStageState = comPtr(impl_GetTextureStageState, "IDirect3DDevice7::GetTextureStageState"),
-        .SetTextureStageState = comPtr(impl_SetTextureStageState, "IDirect3DDevice7::SetTextureStageState"),
+        .SetTexture = method(impl_SetTexture),
+        .GetTextureStageState = method(impl_GetTextureStageState),
+        .SetTextureStageState = method(impl_SetTextureStageState),
         .ValidateDevice = N2,
         .ApplyStateBlock = N2,
         .CaptureStateBlock = N2,
@@ -996,23 +995,23 @@ pub fn init() void {
         .AddRef = N1, // 1
         .Release = N1, // 2
         .Initialize = N2, // 3
-        .GetViewport = comPtr(vp_GetViewport, "IDirect3DViewport3::GetViewport"), // 4
-        .SetViewport = comPtr(vp_SetViewport, "IDirect3DViewport3::SetViewport"), // 5
+        .GetViewport = method(vp_GetViewport), // 4
+        .SetViewport = method(vp_SetViewport), // 5
         .TransformVertices = N4, // 6
         .LightElements = N3, // 7
-        .SetBackground = comPtr(vp_SetBackground, "IDirect3DViewport3::SetBackground"), // 8
+        .SetBackground = method(vp_SetBackground), // 8
         .GetBackground = N3, // 9
-        .SetBackgroundDepth = comPtr(vp_SetBackgroundDepth, "IDirect3DViewport3::SetBackgroundDepth"), // 10
+        .SetBackgroundDepth = method(vp_SetBackgroundDepth), // 10
         .GetBackgroundDepth = N3, // 11
-        .Clear = comPtr(vp_Clear, "IDirect3DViewport3::Clear"), // 12: this, count, rects, flags
+        .Clear = method(vp_Clear), // 12: this, count, rects, flags
         .AddLight = N2, // 13
         .DeleteLight = N2, // 14
         .NextLight = N4, // 15
-        .GetViewport2 = comPtr(vp_GetViewport2, "IDirect3DViewport3::GetViewport2"), // 16
-        .SetViewport2 = comPtr(vp_SetViewport2, "IDirect3DViewport3::SetViewport2"), // 17
-        .SetBackgroundDepth2 = comPtr(vp_SetBackgroundDepth, "IDirect3DViewport3::SetBackgroundDepth2"), // 18
+        .GetViewport2 = method(vp_GetViewport2), // 16
+        .SetViewport2 = method(vp_SetViewport2), // 17
+        .SetBackgroundDepth2 = method(vp_SetBackgroundDepth), // 18
         .GetBackgroundDepth2 = N3, // 19
-        .Clear2 = comPtr(vp_Clear2, "IDirect3DViewport3::Clear2"), // 20: this, count, rects, flags, color, z, stencil
+        .Clear2 = method(vp_Clear2), // 20: this, count, rects, flags, color, z, stencil
     };
 
     // IDirect3DMaterial3 vtable — 6 methods
@@ -1040,7 +1039,7 @@ pub fn init() void {
         .QueryInterface = N3,
         .AddRef = N1,
         .Release = N1,
-        .GetHandle = texture2_GetHandle,
+        .GetHandle = method(texture2_GetHandle),
         .PaletteChanged = N2,
         .Load = N3,
     };
@@ -1055,16 +1054,7 @@ pub fn init() void {
 }
 
 /// Implementation status: Partially implemented
-pub fn registerVtables(environment: anytype) void {
-    environment.addBuiltinVtableComptime(IDirect3D7Vtbl, &d3d7_vtbl);
-    environment.addBuiltinVtableComptime(IDirect3D3Vtbl, &d3d3_vtbl);
-    environment.addBuiltinVtableComptime(IDirect3DDevice7Vtbl, &device7_vtbl);
-    environment.addBuiltinVtableComptime(IDirect3DDevice3Vtbl, &device3_vtbl);
-    environment.addBuiltinVtableComptime(IDirect3DViewport3Vtbl, &viewport3_vtbl);
-    environment.addBuiltinVtableComptime(IDirect3DMaterial3Vtbl, &material3_vtbl);
-    environment.addBuiltinVtableComptime(IDirect3DLightVtbl, &light_vtbl);
-    environment.addBuiltinVtableComptime(IDirect3DTexture2Vtbl, &texture2_vtbl);
-}
+pub fn registerVtables(environment: anytype) void {}
 
 test "device7_Clear: target clear fills BGRA bytes and forces alpha" {
     const saved_buf = display_surface.buffer;

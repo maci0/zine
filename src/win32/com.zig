@@ -8,7 +8,6 @@ const platform = @import("../platform.zig");
 const shared = @import("shared.zig");
 const x86_memory = @import("../x86/memory.zig");
 const x86_thunks = @import("../x86/thunks.zig");
-const comPtr = x86_thunks.comPtr;
 
 /// Call the 32-bit guest function `target` with the tuple `args` as stdcall
 /// dwords and return its EAX. An integer passes as it is. A pointer passes the
@@ -96,5 +95,31 @@ pub fn noop(comptime argc: usize, comptime message: ?[]const u8) u32 {
             return ok();
         }
     };
-    return comPtr(@field(by_argc, std.fmt.comptimePrint("{d}", .{argc})), "noop");
+    return method(@field(by_argc, std.fmt.comptimePrint("{d}", .{argc})));
+}
+
+/// Vtable entry for `func`, whose stdcall arguments the guest passes as
+/// dwords. 32-bit code cannot run x86_64 code, so there the entry is a thunk
+/// from the pool the import table uses, one per function however many slots
+/// share it. COM objects are not supported on hosts with guest memory.
+pub fn method(comptime func: anytype) u32 {
+    if (comptime platform.uses_guest_memory) return @truncate(@intFromPtr(&func));
+    const param_bytes = @typeInfo(@TypeOf(func)).@"fn".param_types.len * 4;
+    const address = @import("../x86/compat_abi.zig").nativeAddress(func);
+    if (comptime !platform.is_x86_64) {
+        x86_thunks.registerNativeImport(address, "COM", "method", param_bytes);
+        return @intCast(address);
+    }
+    const entry = struct {
+        const target = func;
+        var thunk: u32 = 0;
+    };
+    if (entry.thunk == 0) {
+        const compat_thunks = @import("../x86/compat_thunks.zig");
+        // The unit tests register stubs without main's startup.
+        if (@import("builtin").is_test and compat_thunks.getPoolRange() == null) compat_thunks.init() catch @panic("compat thunk pool");
+        entry.thunk = compat_thunks.allocThunk(x86_thunks.registerNativeThunk("COM method", address, param_bytes, .stdcall)) orelse
+            @panic("no compat thunk for a COM method");
+    }
+    return entry.thunk;
 }

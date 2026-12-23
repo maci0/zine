@@ -126,8 +126,8 @@ var dsbuffer_vtbl: IDirectSoundBufferVtbl = undefined;
 
 /// Truncate a host pointer to a 32-bit address for COM vtable entries
 /// and register it as a native import with correct param count.
-const comPtr = @import("../x86/thunks.zig").comPtr;
 const noop = @import("com.zig").noop;
+const method = @import("com.zig").method;
 const callGuest = @import("com.zig").callGuest;
 
 // --- IDirectSound Implementation ---
@@ -761,11 +761,11 @@ pub fn register(environment: *env.Environment) !void {
     const d3 = noop(3, "DSOUND: DummyStub3");
 
     dsound_vtbl = .{
-        .QueryInterface = comPtr(dsound_QueryInterface, "IDirectSound::QueryInterface"),
+        .QueryInterface = method(dsound_QueryInterface),
         .AddRef = d1,
         .Release = d1,
-        .CreateSoundBuffer = comPtr(dsound_CreateSoundBuffer, "IDirectSound::CreateSoundBuffer"),
-        .GetCaps = comPtr(dsound_GetCaps, "IDirectSound::GetCaps"),
+        .CreateSoundBuffer = method(dsound_CreateSoundBuffer),
+        .GetCaps = method(dsound_GetCaps),
         .DuplicateSoundBuffer = d3,
         .SetCooperativeLevel = noop(3, "DSOUND: IDirectSound::SetCooperativeLevel"),
         .Compact = d1,
@@ -777,24 +777,24 @@ pub fn register(environment: *env.Environment) !void {
     dsbuffer_vtbl = .{
         .QueryInterface = d3,
         .AddRef = d1,
-        .Release = comPtr(dsbuffer_Release, "IDirectSoundBuffer::Release"),
-        .GetCaps = comPtr(dsbuffer_GetCaps, "IDirectSoundBuffer::GetCaps"),
-        .GetCurrentPosition = comPtr(dsbuffer_GetCurrentPosition, "IDirectSoundBuffer::GetCurrentPosition"),
-        .GetFormat = comPtr(dsbuffer_GetFormat, "IDirectSoundBuffer::GetFormat"),
-        .GetVolume = comPtr(dsbuffer_GetVolume, "IDirectSoundBuffer::GetVolume"),
-        .GetPan = comPtr(dsbuffer_GetPan, "IDirectSoundBuffer::GetPan"),
+        .Release = method(dsbuffer_Release),
+        .GetCaps = method(dsbuffer_GetCaps),
+        .GetCurrentPosition = method(dsbuffer_GetCurrentPosition),
+        .GetFormat = method(dsbuffer_GetFormat),
+        .GetVolume = method(dsbuffer_GetVolume),
+        .GetPan = method(dsbuffer_GetPan),
         .GetFrequency = d2,
-        .GetStatus = comPtr(dsbuffer_GetStatus, "IDirectSoundBuffer::GetStatus"),
+        .GetStatus = method(dsbuffer_GetStatus),
         .Initialize = d3,
-        .Lock = comPtr(dsbuffer_Lock, "IDirectSoundBuffer::Lock"),
-        .Play = comPtr(dsbuffer_Play, "IDirectSoundBuffer::Play"),
-        .SetCurrentPosition = comPtr(dsbuffer_SetCurrentPosition, "IDirectSoundBuffer::SetCurrentPosition"),
-        .SetFormat = comPtr(dsbuffer_SetFormat, "IDirectSoundBuffer::SetFormat"),
-        .SetVolume = comPtr(dsbuffer_SetVolume, "IDirectSoundBuffer::SetVolume"),
-        .SetPan = comPtr(dsbuffer_SetPan, "IDirectSoundBuffer::SetPan"),
+        .Lock = method(dsbuffer_Lock),
+        .Play = method(dsbuffer_Play),
+        .SetCurrentPosition = method(dsbuffer_SetCurrentPosition),
+        .SetFormat = method(dsbuffer_SetFormat),
+        .SetVolume = method(dsbuffer_SetVolume),
+        .SetPan = method(dsbuffer_SetPan),
         .SetFrequency = d2,
-        .Stop = comPtr(dsbuffer_Stop, "IDirectSoundBuffer::Stop"),
-        .Unlock = comPtr(dsbuffer_Unlock, "IDirectSoundBuffer::Unlock"),
+        .Stop = method(dsbuffer_Stop),
+        .Unlock = method(dsbuffer_Unlock),
         .Restore = d1,
     };
 
@@ -805,9 +805,6 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(builtin_module, ordinals.DSOUND.DirectSoundCreate, stub_DirectSoundCreate);
     try environment.addBuiltinExportComptime(builtin_module, "DirectSoundCreate", stub_DirectSoundCreate);
     try environment.addBuiltinExportComptime(builtin_module, "DirectSoundEnumerateA", stub_DirectSoundEnumerateA);
-
-    environment.addBuiltinVtableComptime(IDirectSoundVtbl, &dsound_vtbl);
-    environment.addBuiltinVtableComptime(IDirectSoundBufferVtbl, &dsbuffer_vtbl);
 }
 
 fn stub_DirectSoundCreate(pcGuidDevice: usize, ppDS: usize, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {

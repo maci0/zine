@@ -14,6 +14,7 @@ const w32cc = @import("../calling_convention.zig");
 const d3d7 = @import("d3d7/d3d7.zig");
 const display_surface = @import("display_surface.zig");
 const noop = @import("com.zig").noop;
+const method = @import("com.zig").method;
 const callGuest = @import("com.zig").callGuest;
 const runtime = @import("../runtime.zig");
 
@@ -33,37 +34,37 @@ const IDirectDrawSurface = extern struct {
 /// All `usize` entries are filled with @intFromPtr(&ddraw_Dummy) at init
 /// to prevent EIP=0 crashes when the game calls unimplemented methods.
 const IDirectDrawVtbl = extern struct {
-    QueryInterface: *const fn (*anyopaque, usize, *?*anyopaque) callconv(w32cc.WINAPI) i32,
-    AddRef: usize,
-    Release: *const fn (*anyopaque) callconv(w32cc.WINAPI) u32,
-    Compact: usize,
-    CreateClipper: *const fn (*IDirectDraw, u32, *?*IDirectDrawClipper, usize) callconv(w32cc.WINAPI) i32,
-    CreatePalette: usize,
-    CreateSurface: *const fn (*IDirectDraw, usize, *?*IDirectDrawSurface, usize) callconv(w32cc.WINAPI) i32,
-    DuplicateSurface: usize,
-    EnumDisplayModes: *const fn (*IDirectDraw, u32, usize, usize, usize) callconv(w32cc.WINAPI) i32,
-    EnumSurfaces: usize,
-    FlipToGDISurface: usize,
-    GetCaps: usize,
-    GetDisplayMode: *const fn (*IDirectDraw, usize) callconv(w32cc.WINAPI) i32,
-    GetFourCCCodes: usize,
-    GetGDISurface: usize,
-    GetMonitorFrequency: usize,
-    GetScanLine: usize,
-    GetVerticalBlankStatus: usize,
-    Initialize: usize,
-    RestoreDisplayMode: *const fn (*IDirectDraw) callconv(w32cc.WINAPI) i32,
-    SetCooperativeLevel: usize,
-    SetDisplayMode: *const fn (*IDirectDraw, u32, u32, u32, u32, u32) callconv(w32cc.WINAPI) i32,
-    WaitForVerticalBlank: usize,
+    QueryInterface: u32,
+    AddRef: u32,
+    Release: u32,
+    Compact: u32,
+    CreateClipper: u32,
+    CreatePalette: u32,
+    CreateSurface: u32,
+    DuplicateSurface: u32,
+    EnumDisplayModes: u32,
+    EnumSurfaces: u32,
+    FlipToGDISurface: u32,
+    GetCaps: u32,
+    GetDisplayMode: u32,
+    GetFourCCCodes: u32,
+    GetGDISurface: u32,
+    GetMonitorFrequency: u32,
+    GetScanLine: u32,
+    GetVerticalBlankStatus: u32,
+    Initialize: u32,
+    RestoreDisplayMode: u32,
+    SetCooperativeLevel: u32,
+    SetDisplayMode: u32,
+    WaitForVerticalBlank: u32,
     // IDirectDraw7 additions (indices 23-29):
-    GetAvailableVidMem: usize,
-    GetSurfaceFromDC: usize,
-    RestoreAllSurfaces: usize,
-    TestCooperativeLevel: usize,
-    GetDeviceIdentifier: usize,
-    StartModeTest: usize,
-    EvaluateMode: usize,
+    GetAvailableVidMem: u32,
+    GetSurfaceFromDC: u32,
+    RestoreAllSurfaces: u32,
+    TestCooperativeLevel: u32,
+    GetDeviceIdentifier: u32,
+    StartModeTest: u32,
+    EvaluateMode: u32,
 };
 
 /// DirectDraw clipper COM object.
@@ -73,69 +74,69 @@ const IDirectDrawClipper = extern struct {
 
 /// IDirectDrawClipper vtable.
 const IDirectDrawClipperVtbl = extern struct {
-    QueryInterface: *const fn (*anyopaque, usize, *?*anyopaque) callconv(w32cc.WINAPI) i32,
-    AddRef: usize,
-    Release: *const fn (*anyopaque) callconv(w32cc.WINAPI) u32,
-    GetClipList: usize,
-    GetHWnd: usize,
-    Initialize: usize,
-    IsClipListChanged: usize,
-    SetClipList: usize,
-    SetHWnd: usize,
+    QueryInterface: u32,
+    AddRef: u32,
+    Release: u32,
+    GetClipList: u32,
+    GetHWnd: u32,
+    Initialize: u32,
+    IsClipListChanged: u32,
+    SetClipList: u32,
+    SetHWnd: u32,
 };
 
 /// IDirectDrawSurface7 vtable (superset of IDirectDrawSurface — 40+ entries).
 const IDirectDrawSurfaceVtbl = extern struct {
-    QueryInterface: *const fn (*anyopaque, usize, *?*anyopaque) callconv(w32cc.WINAPI) i32,
-    AddRef: usize,
-    Release: *const fn (*anyopaque) callconv(w32cc.WINAPI) u32,
-    AddAttachedSurface: usize,
-    AddOverlay: usize,
-    Blt: *const fn (*IDirectDrawSurface, usize, usize, usize, u32, usize) callconv(w32cc.WINAPI) i32,
-    BltBatch: usize,
-    BltFast: *const fn (*IDirectDrawSurface, u32, u32, usize, usize, u32) callconv(w32cc.WINAPI) i32,
-    DeleteAttachedSurface: usize,
-    EnumAttachedSurfaces: usize,
-    EnumOverlayZOrders: usize,
-    Flip: *const fn (*IDirectDrawSurface, usize, u32) callconv(w32cc.WINAPI) i32,
-    GetAttachedSurface: *const fn (*IDirectDrawSurface, usize, *?*IDirectDrawSurface) callconv(w32cc.WINAPI) i32,
-    GetBltStatus: usize,
-    GetCaps: *const fn (*IDirectDrawSurface, usize) callconv(w32cc.WINAPI) i32,
-    GetClipper: usize,
-    GetColorKey: usize,
-    GetDC: *const fn (*IDirectDrawSurface, *u32) callconv(w32cc.WINAPI) i32,
-    GetFlipStatus: usize,
-    GetOverlayPosition: usize,
-    GetPalette: usize,
-    GetPixelFormat: *const fn (*IDirectDrawSurface, usize) callconv(w32cc.WINAPI) i32,
-    GetSurfaceDesc: *const fn (*IDirectDrawSurface, usize) callconv(w32cc.WINAPI) i32,
-    Initialize: usize,
-    IsLost: usize,
-    Lock: *const fn (*IDirectDrawSurface, usize, usize, u32, usize) callconv(w32cc.WINAPI) i32,
-    ReleaseDC: *const fn (*IDirectDrawSurface, u32) callconv(w32cc.WINAPI) i32,
-    Restore: usize,
-    SetClipper: usize,
-    SetColorKey: usize,
-    SetOverlayPosition: usize,
-    SetPalette: usize,
-    Unlock: *const fn (*IDirectDrawSurface, usize) callconv(w32cc.WINAPI) i32,
-    UpdateOverlay: usize,
-    UpdateOverlayDisplay: usize,
-    UpdateOverlayZOrder: usize,
+    QueryInterface: u32,
+    AddRef: u32,
+    Release: u32,
+    AddAttachedSurface: u32,
+    AddOverlay: u32,
+    Blt: u32,
+    BltBatch: u32,
+    BltFast: u32,
+    DeleteAttachedSurface: u32,
+    EnumAttachedSurfaces: u32,
+    EnumOverlayZOrders: u32,
+    Flip: u32,
+    GetAttachedSurface: u32,
+    GetBltStatus: u32,
+    GetCaps: u32,
+    GetClipper: u32,
+    GetColorKey: u32,
+    GetDC: u32,
+    GetFlipStatus: u32,
+    GetOverlayPosition: u32,
+    GetPalette: u32,
+    GetPixelFormat: u32,
+    GetSurfaceDesc: u32,
+    Initialize: u32,
+    IsLost: u32,
+    Lock: u32,
+    ReleaseDC: u32,
+    Restore: u32,
+    SetClipper: u32,
+    SetColorKey: u32,
+    SetOverlayPosition: u32,
+    SetPalette: u32,
+    Unlock: u32,
+    UpdateOverlay: u32,
+    UpdateOverlayDisplay: u32,
+    UpdateOverlayZOrder: u32,
     // IDirectDrawSurface7 additions:
-    GetDDInterface: usize,
-    PageLock: usize,
-    PageUnlock: usize,
-    SetSurfaceDesc: usize,
-    SetPrivateData: usize,
-    GetPrivateData: usize,
-    FreePrivateData: usize,
-    GetUniquenessValue: usize,
-    ChangeUniquenessValue: usize,
-    SetPriority: usize,
-    GetPriority: usize,
-    SetLOD: usize,
-    GetLOD: usize,
+    GetDDInterface: u32,
+    PageLock: u32,
+    PageUnlock: u32,
+    SetSurfaceDesc: u32,
+    SetPrivateData: u32,
+    GetPrivateData: u32,
+    FreePrivateData: u32,
+    GetUniquenessValue: u32,
+    ChangeUniquenessValue: u32,
+    SetPriority: u32,
+    GetPriority: u32,
+    SetLOD: u32,
+    GetLOD: u32,
 };
 
 // --- Instances ---
@@ -945,17 +946,16 @@ var surface_vtbl: IDirectDrawSurfaceVtbl = undefined;
 /// Registers the DirectDraw module and its vtables.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    const comPtr = @import("../x86/thunks.zig").comPtr;
-    const D1: usize = comPtr(ddraw_Dummy, "IDirectDraw::Dummy1");
-    const D2: usize = noop(2, "DDRAW: Dummy2");
-    const D3: usize = comPtr(ddraw_Dum3, "IDirectDraw::Dummy3");
-    const D4: usize = noop(4, "DDRAW: Dummy4");
-    const D5: usize = comPtr(ddraw_Dum5, "IDirectDraw::Dummy5");
+    const D1 = method(ddraw_Dummy);
+    const D2 = noop(2, "DDRAW: Dummy2");
+    const D3 = method(ddraw_Dum3);
+    const D4 = noop(4, "DDRAW: Dummy4");
+    const D5 = method(ddraw_Dum5);
 
     clipper_vtbl = .{
-        .QueryInterface = @ptrCast(&ddraw_QueryInterface),
+        .QueryInterface = method(ddraw_QueryInterface),
         .AddRef = D1,
-        .Release = ddraw_Release,
+        .Release = method(ddraw_Release),
         .GetClipList = D4, // this,rect,rgn,size
         .GetHWnd = D2, // this,hwnd
         .Initialize = D2, // this,dd
@@ -965,28 +965,28 @@ pub fn register(environment: *env.Environment) !void {
     };
 
     ddraw_vtbl = .{
-        .QueryInterface = @ptrCast(&ddraw_QueryInterface),
+        .QueryInterface = method(ddraw_QueryInterface),
         .AddRef = D1,
-        .Release = ddraw_Release,
+        .Release = method(ddraw_Release),
         .Compact = D1,
-        .CreateClipper = ddraw_CreateClipper,
+        .CreateClipper = method(ddraw_CreateClipper),
         .CreatePalette = D5, // this,flags,entries,pal,unk
-        .CreateSurface = ddraw_CreateSurface,
+        .CreateSurface = method(ddraw_CreateSurface),
         .DuplicateSurface = D3, // this,src,dst
-        .EnumDisplayModes = ddraw_EnumDisplayModes,
+        .EnumDisplayModes = method(ddraw_EnumDisplayModes),
         .EnumSurfaces = D5, // this,flags,desc,ctx,cb
         .FlipToGDISurface = D1,
         .GetCaps = D3, // this,drivercaps,helcaps
-        .GetDisplayMode = ddraw_GetDisplayMode,
+        .GetDisplayMode = method(ddraw_GetDisplayMode),
         .GetFourCCCodes = D3, // this,numcodes,codes
         .GetGDISurface = D2, // this,surf
         .GetMonitorFrequency = D2, // this,freq
         .GetScanLine = D2, // this,scanline
         .GetVerticalBlankStatus = D2, // this,status
         .Initialize = D2, // this,guid
-        .RestoreDisplayMode = @ptrCast(&ddraw_RestoreDisplayMode),
+        .RestoreDisplayMode = method(ddraw_RestoreDisplayMode),
         .SetCooperativeLevel = noop(3, "DDRAW: IDirectDraw::SetCooperativeLevel"),
-        .SetDisplayMode = ddraw_SetDisplayMode,
+        .SetDisplayMode = method(ddraw_SetDisplayMode),
         .WaitForVerticalBlank = noop(3, null),
         // IDirectDraw7 extras:
         .GetAvailableVidMem = D4, // this,caps,total,free
@@ -999,48 +999,48 @@ pub fn register(environment: *env.Environment) !void {
     };
 
     surface_vtbl = .{
-        .QueryInterface = @ptrCast(&ddraw_QueryInterface),
+        .QueryInterface = method(ddraw_QueryInterface),
         .AddRef = noop(1, "DDRAW.Surf: AddRef"),
-        .Release = ddraw_Release,
+        .Release = method(ddraw_Release),
         .AddAttachedSurface = noop(2, "DDRAW.Surf: AddAttachedSurface"),
         .AddOverlay = noop(6, "DDRAW.Surf: AddOverlayDirtyRect"),
-        .Blt = surface_Blt,
+        .Blt = method(surface_Blt),
         .BltBatch = noop(4, "DDRAW.Surf: BltBatch"),
-        .BltFast = surface_BltFast,
-        .DeleteAttachedSurface = comPtr(surf_tn3("DeleteAttachedSurface"), "IDirectDrawSurface::DeleteAttachedSurface"),
-        .EnumAttachedSurfaces = comPtr(surf_tn3("EnumAttachedSurfaces"), "IDirectDrawSurface::EnumAttachedSurfaces"),
+        .BltFast = method(surface_BltFast),
+        .DeleteAttachedSurface = method(surf_tn3("DeleteAttachedSurface")),
+        .EnumAttachedSurfaces = method(surf_tn3("EnumAttachedSurfaces")),
         .EnumOverlayZOrders = noop(4, "DDRAW.Surf: EnumOverlayZOrders"),
-        .Flip = surface_Flip,
-        .GetAttachedSurface = surface_GetAttachedSurface,
+        .Flip = method(surface_Flip),
+        .GetAttachedSurface = method(surface_GetAttachedSurface),
         .GetBltStatus = noop(2, "DDRAW.Surf: GetBltStatus"),
-        .GetCaps = @ptrCast(&surface_GetCaps),
+        .GetCaps = method(surface_GetCaps),
         .GetClipper = noop(2, "DDRAW.Surf: GetClipper"),
-        .GetColorKey = comPtr(surf_tn3("GetColorKey"), "IDirectDrawSurface::GetColorKey"),
-        .GetDC = surface_GetDC,
+        .GetColorKey = method(surf_tn3("GetColorKey")),
+        .GetDC = method(surface_GetDC),
         .GetFlipStatus = noop(2, "DDRAW.Surf: GetFlipStatus"),
-        .GetOverlayPosition = comPtr(surf_tn3("GetOverlayPosition"), "IDirectDrawSurface::GetOverlayPosition"),
+        .GetOverlayPosition = method(surf_tn3("GetOverlayPosition")),
         .GetPalette = noop(2, "DDRAW.Surf: GetPalette"),
-        .GetPixelFormat = @ptrCast(&surface_GetPixelFormat),
-        .GetSurfaceDesc = @ptrCast(&surface_GetSurfaceDesc),
-        .Initialize = comPtr(surf_tn3("Initialize"), "IDirectDrawSurface::Initialize"),
+        .GetPixelFormat = method(surface_GetPixelFormat),
+        .GetSurfaceDesc = method(surface_GetSurfaceDesc),
+        .Initialize = method(surf_tn3("Initialize")),
         .IsLost = noop(1, null),
-        .Lock = surface_Lock,
-        .ReleaseDC = surface_ReleaseDC,
+        .Lock = method(surface_Lock),
+        .ReleaseDC = method(surface_ReleaseDC),
         .Restore = noop(1, null),
         .SetClipper = noop(2, null),
-        .SetColorKey = comPtr(surf_tn3("SetColorKey"), "IDirectDrawSurface::SetColorKey"),
-        .SetOverlayPosition = comPtr(surf_tn3("SetOverlayPosition"), "IDirectDrawSurface::SetOverlayPosition"),
+        .SetColorKey = method(surf_tn3("SetColorKey")),
+        .SetOverlayPosition = method(surf_tn3("SetOverlayPosition")),
         .SetPalette = noop(2, "DDRAW.Surf: SetPalette"),
-        .Unlock = surface_Unlock,
+        .Unlock = method(surface_Unlock),
         .UpdateOverlay = noop(6, "DDRAW.Surf: UpdateOverlay"),
         .UpdateOverlayDisplay = noop(2, "DDRAW.Surf: UpdateOverlayDisplay"),
-        .UpdateOverlayZOrder = comPtr(surf_tn3("UpdateOverlayZOrder"), "IDirectDrawSurface::UpdateOverlayZOrder"),
+        .UpdateOverlayZOrder = method(surf_tn3("UpdateOverlayZOrder")),
         // IDirectDrawSurface2+ extras:
         .GetDDInterface = noop(2, "DDRAW.Surf: GetDDInterface"),
         .PageLock = noop(2, "DDRAW.Surf: PageLock"),
         .PageUnlock = noop(2, "DDRAW.Surf: PageUnlock"),
-        .SetSurfaceDesc = comPtr(surf_tn3("SetSurfaceDesc"), "IDirectDrawSurface::SetSurfaceDesc"),
-        .SetPrivateData = comPtr(surf_tn5("SetPrivateData"), "IDirectDrawSurface::SetPrivateData"),
+        .SetSurfaceDesc = method(surf_tn3("SetSurfaceDesc")),
+        .SetPrivateData = method(surf_tn5("SetPrivateData")),
         .GetPrivateData = noop(4, "DDRAW.Surf: GetPrivateData"),
         .FreePrivateData = noop(2, "DDRAW.Surf: FreePrivateData"),
         .GetUniquenessValue = noop(2, "DDRAW.Surf: GetUniquenessValue"),
@@ -1060,12 +1060,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(builtin_module, "DirectDrawCreateEx", stub_DirectDrawCreateEx);
     try environment.addBuiltinExportComptime(builtin_module, "DirectDrawEnumerateExA", stub_DirectDrawEnumerateExA);
 
-    environment.addBuiltinVtableComptime(IDirectDrawVtbl, &ddraw_vtbl);
-    environment.addBuiltinVtableComptime(IDirectDrawSurfaceVtbl, &surface_vtbl);
-    environment.addBuiltinVtableComptime(IDirectDrawClipperVtbl, &clipper_vtbl);
-
     d3d7.init();
-    d3d7.registerVtables(environment);
 }
 
 /// DirectDrawCreate — creates an instance of a DirectDraw object.
