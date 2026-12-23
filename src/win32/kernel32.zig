@@ -175,7 +175,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "OpenMutexA", kernel32_sync.OpenMutexA);
     try environment.addBuiltinExportComptime(m, "GetVolumeInformationA", stub_args8);
     try environment.addBuiltinExportComptime(m, "GetShortPathNameA", kernel32_path.GetShortPathNameA);
-    try environment.addBuiltinExportComptime(m, "GetProfileIntA", stub_args3);
+    try environment.addBuiltinExportComptime(m, "GetProfileIntA", kernel32_profile.GetProfileIntA);
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileSectionA", kernel32_profile.GetPrivateProfileSectionA);
     try environment.addBuiltinExportComptime(m, "FlushInstructionCache", kernel32_mem.FlushInstructionCache);
     try environment.addBuiltinExportComptime(m, "ExpandEnvironmentStringsA", kernel32_process.ExpandEnvironmentStringsA);
@@ -344,7 +344,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileStringA", kernel32_profile.GetPrivateProfileStringA);
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileIntA", kernel32_profile.GetPrivateProfileIntA);
     try environment.addBuiltinExportComptime(m, "WritePrivateProfileStringA", kernel32_profile.stub_WritePrivateProfileStringA);
-    try environment.addBuiltinExportComptime(m, "GetProfileStringA", kernel32_profile.stub_GetProfileStringA);
+    try environment.addBuiltinExportComptime(m, "GetProfileStringA", kernel32_profile.GetProfileStringA);
     try environment.addBuiltinExportComptime(m, "FindResourceA", kernel32_resource.FindResourceA);
     try environment.addBuiltinExportComptime(m, "FindResourceW", kernel32_resource.FindResourceW);
     try environment.addBuiltinExportComptime(m, "LoadResource", kernel32_resource.LoadResource);
@@ -358,9 +358,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreateEventW", kernel32_sync.CreateEventW);
     try environment.addBuiltinExportComptime(m, "GetStartupInfoW", kernel32_process.GetStartupInfoA);
     try environment.addBuiltinExportComptime(m, "GlobalReAlloc", kernel32_mem.GlobalReAlloc);
-    try environment.addBuiltinExportComptime(m, "GetProfileIntW", stub_args3);
-    try environment.addBuiltinExportComptime(m, "GetProfileStringW", stub_args5);
-    try environment.addBuiltinExportComptime(m, "WriteProfileStringW", stub_args3);
+    try environment.addBuiltinExportComptime(m, "GetProfileIntW", kernel32_profile.GetProfileIntW);
+    try environment.addBuiltinExportComptime(m, "GetProfileStringW", kernel32_profile.GetProfileStringW);
+    try environment.addBuiltinExportComptime(m, "WriteProfileStringW", kernel32_profile.WriteProfileStringW);
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileIntW", kernel32_profile.GetPrivateProfileIntW);
     try environment.addBuiltinExportComptime(m, "GetPrivateProfileStringW", kernel32_profile.GetPrivateProfileStringW);
     try environment.addBuiltinExportComptime(m, "WritePrivateProfileStringW", kernel32_profile.stub_WritePrivateProfileStringW);

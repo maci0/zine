@@ -466,7 +466,7 @@ test "ini: the seed file resolves its value section and rejects misses" {
     try testing.expectEqual(@as(?[]const u8, null), profile.lookupIniValue(ini_fuzz.seeds[0], "main", "missing"));
     try testing.expectEqual(@as(?[]const u8, null), profile.lookupIniValue(ini_fuzz.seeds[0], "missing", "name"));
     var out: [64]u8 = undefined;
-    const used = profile.lookupIniSection(ini_fuzz.seeds[0], "main", &out).?;
+    const used = profile.listIni(u8, ini_fuzz.seeds[0], "main", .lines, &out).? + 1;
     try testing.expectEqualSlices(u8, "name=value\x00other=1\x00\x00", out[0..used]);
 }
 
