@@ -477,9 +477,9 @@ pub fn main(init: std.process.Init) !void {
     stubs_msvcrt.global_argv = app_args.items.ptr;
 
     // Build _acmdln string from argv for MSVCRT data export
-    const cmdline = try allocator.alloc(u8, 4096);
-    _ = @import("win32/kernel32/process.zig").writeCommandLine(cmdline, app_args.items);
-    stubs_msvcrt.msvcrt_acmdln = @intFromPtr(cmdline.ptr);
+    const cmdline_buf = try allocator.alloc(u8, 4096);
+    _ = @import("win32/kernel32/process.zig").writeCommandLine(cmdline_buf, app_args.items);
+    stubs_msvcrt.msvcrt_acmdln = @intFromPtr(cmdline_buf.ptr);
 
     // Dump arguments
     if (trace.enable_tracing) {
