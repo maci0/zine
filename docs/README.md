@@ -1,6 +1,6 @@
 # Zine Documentation
 
-> **Interactive Explorer:** Browse all 37 Win32 DLLs, 2,002 exported symbols, architecture diagrams, and platform parity at [maci0.github.io/zine](https://maci0.github.io/zine/) (source: [`docs/index.html`](index.html)).
+> **Interactive Explorer:** Browse all 37 Win32 DLLs, 2,021 exported symbols, architecture diagrams, and platform parity at [maci0.github.io/zine](https://maci0.github.io/zine/) (source: [`docs/index.html`](index.html)).
 
 ## Getting Started
 
