@@ -1015,9 +1015,12 @@ function fillControl(el, id, items) {
         fillRows({class: 'win2k-listview-row', role: 'option'});
     } else if (el.classList.contains('win2k-tab-control')) {
         const panelId = 'tab-panel-' + id;
+        // A caption update replaces the strip along with the rest of the control.
+        const strip = el.querySelector('.tab-header-row');
+        if (!strip) return;
         // Each tab carries the id its panel is named by, so aria-labelledby
         // names the panel by the tab (WCAG 4.1.2) instead of a copied caption.
-        refill(el.querySelector('.tab-header-row'), (it, idx) => ChooserRow(id, idx, it, {
+        refill(strip, (it, idx) => ChooserRow(id, idx, it, {
             id: 'tab-' + id + '-' + idx, class: 'win2k-tab' + (idx === 0 ? ' active' : ''), role: 'tab',
             tabindex: idx === 0 ? '0' : '-1', 'aria-selected': idx === 0 ? 'true' : 'false', 'aria-controls': panelId,
             style: 'display:inline-block; padding:2px 10px; border:1px solid; border-color:var(--sys-hilight) var(--sys-shadow) var(--sys-shadow) var(--sys-hilight); font-size:11px; margin-right:2px; cursor:default; background:var(--sys-face);'}));
