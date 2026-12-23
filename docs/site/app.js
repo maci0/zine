@@ -434,18 +434,12 @@
     $("detail-status").addEventListener("change", renderDetailRows);
     $("detail-kind").addEventListener("change", renderDetailRows);
 
-    $("fn-search").addEventListener("input", () => {
-      fnPage = 1;
-      renderFunctionsTable();
-    });
-    $("fn-status").addEventListener("change", () => {
-      fnPage = 1;
-      renderFunctionsTable();
-    });
-    $("fn-kind").addEventListener("change", () => {
-      fnPage = 1;
-      renderFunctionsTable();
-    });
+    for (const [id, event] of [["fn-search", "input"], ["fn-status", "change"], ["fn-kind", "change"]]) {
+      $(id).addEventListener(event, () => {
+        fnPage = 1;
+        renderFunctionsTable();
+      });
+    }
 
     window.addEventListener("hashchange", syncFromHash);
 
@@ -588,21 +582,11 @@
     if (frames <= 0) return;
 
     const buf = audioCtx.createBuffer(ch, frames, audioRate || 44100);
-    if (bps === 2) {
-      const i16 = new Int16Array(arrayBuffer, 0, frames * ch);
-      for (let c = 0; c < ch; c++) {
-        const out = buf.getChannelData(c);
-        for (let i = 0; i < frames; i++) {
-          out[i] = i16[i * ch + c] / 32768;
-        }
-      }
-    } else {
-      for (let c = 0; c < ch; c++) {
-        const out = buf.getChannelData(c);
-        for (let i = 0; i < frames; i++) {
-          out[i] = (bytes[i * ch + c] - 128) / 128;
-        }
-      }
+    const samples = bps === 2 ? new Int16Array(arrayBuffer, 0, frames * ch) : bytes;
+    const [zero, scale] = bps === 2 ? [0, 32768] : [128, 128];
+    for (let c = 0; c < ch; c++) {
+      const out = buf.getChannelData(c);
+      for (let i = 0; i < frames; i++) out[i] = (samples[i * ch + c] - zero) / scale;
     }
 
     const src = audioCtx.createBufferSource();
@@ -675,6 +659,8 @@
     appendConsole("C:\\> " + args.join(" ") + "\n", "console-meta");
     try {
       const wasmModule = await ensureWasmModule();
+      // A second click while the module was loading has started its own run.
+      if (activeWorker) releaseWorker(activeWorker);
       const env = { PATH: "/drive_c", ZINE_LOG_LEVEL: "warn" };
       if ($("demo-trace").checked) {
         env.ZINE_TRACE = "1";
@@ -766,18 +752,15 @@
     }
   }
 
+  const NAMED_KEYS = {
+    ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
+    Enter: 0x0D, NumpadEnter: 0x0D, ShiftLeft: 0x10, ShiftRight: 0x10,
+    Space: 0x20, Backspace: 0x08, Tab: 0x09, Escape: 0x1B,
+  };
+
   function mapKeyToVk(ev) {
     const code = ev.code || "";
-    if (code === "ArrowLeft") return 0x25;
-    if (code === "ArrowUp") return 0x26;
-    if (code === "ArrowRight") return 0x27;
-    if (code === "ArrowDown") return 0x28;
-    if (code === "Enter" || code === "NumpadEnter") return 0x0D;
-    if (code === "ShiftLeft" || code === "ShiftRight") return 0x10;
-    if (code === "Space") return 0x20;
-    if (code === "Backspace") return 0x08;
-    if (code === "Tab") return 0x09;
-    if (code === "Escape") return 0x1B;
+    if (Object.hasOwn(NAMED_KEYS, code)) return NAMED_KEYS[code];
     if (code.startsWith("Key") && code.length === 4) {
       return code.charCodeAt(3);
     }
@@ -895,24 +878,15 @@
         const y = Math.max(0, Math.min(guestHeight - 1, Math.floor(((ev.clientY - rect.top) / (rect.height || 1)) * guestHeight)));
         return [x, y];
       };
-      canvas.addEventListener("mousemove", (ev) => {
-        if (!activeWorker) return;
-        const [x, y] = mapMouse(ev);
-        pushInputEvent(EVENT_MOUSE, 0x0200, x, y);
-      });
+      const sendMouse = (ev, msg) => {
+        if (activeWorker) pushInputEvent(EVENT_MOUSE, msg, ...mapMouse(ev));
+      };
+      canvas.addEventListener("mousemove", (ev) => sendMouse(ev, 0x0200));
       canvas.addEventListener("mousedown", (ev) => {
         canvas.focus();
-        if (!activeWorker) return;
-        const [x, y] = mapMouse(ev);
-        const msg = ev.button === 2 ? 0x0204 : 0x0201;
-        pushInputEvent(EVENT_MOUSE, msg, x, y);
+        sendMouse(ev, ev.button === 2 ? 0x0204 : 0x0201);
       });
-      canvas.addEventListener("mouseup", (ev) => {
-        if (!activeWorker) return;
-        const [x, y] = mapMouse(ev);
-        const msg = ev.button === 2 ? 0x0205 : 0x0202;
-        pushInputEvent(EVENT_MOUSE, msg, x, y);
-      });
+      canvas.addEventListener("mouseup", (ev) => sendMouse(ev, ev.button === 2 ? 0x0205 : 0x0202));
       canvas.addEventListener("contextmenu", (ev) => ev.preventDefault());
     }
 

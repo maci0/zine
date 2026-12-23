@@ -27,6 +27,7 @@ const profiler = @import("profiler.zig");
 const version = @import("version.zig");
 const stub_common = @import("win32/shared.zig");
 
+const clispec = @import("clispec.zig");
 const runner = @import("runner.zig");
 const stubs_msvcrt = @import("win32/msvcrt/state.zig");
 const msvcrt_process = @import("win32/msvcrt/process.zig");
@@ -58,16 +59,44 @@ const runtime = @import("runtime.zig");
 /// diagnostic names the option and the offending text, and the process ends
 /// with the usage status rather than continuing with the default bound.
 fn parseJitMaxEip(val: []const u8) u32 {
-    if (val.len == 0) {
-        std.debug.print("{s}", .{"Error: --jit-max-eip requires a non-empty value.\nTry 'zine --help' for more information.\n"});
-        std.process.exit(2);
-    }
+    if (val.len == 0) clispec.usageError("--jit-max-eip requires a non-empty value.");
     return std.fmt.parseInt(u32, val, 0) catch {
-        var err_buf: [512]u8 = undefined;
-        const msg = std.mem.print(&err_buf, "Error: --jit-max-eip requires a u32 value (decimal or 0x-prefixed hex), got '{s}'.\nTry 'zine --help' for more information.\n", .{val}) catch "Error: --jit-max-eip requires a u32 value.\nTry 'zine --help' for more information.\n";
-        std.debug.print("{s}", .{msg});
-        std.process.exit(2);
+        log.printSanitized("Error: --jit-max-eip requires a u32 value (decimal or 0x-prefixed hex), got '{s}'.\nTry 'zine --help' for more information.\n", .{val});
+        clispec.usageExit();
     };
+}
+
+/// Converts an absolute POSIX path in a guest argument to its Win32 form and
+/// keeps the MSVC options that look like one:
+///  - /tmp/hello.c is a path: its first component has 3 characters or more;
+///  - /Fo/tmp/x.obj and /I/usr/include are options with a shorter name;
+///  - /LIBPATH:/x/y and /OUT:e2e.exe carry a value after the ':', so only that
+///    part is converted, or LINK would take the option for an input file.
+fn guestArgument(allocator: std.mem.Allocator, arg: []const u8) ![:0]u8 {
+    const path_start = blk: {
+        if (arg.len <= 2 or arg[0] != '/') break :blk arg.len;
+        const name_end = std.mem.findAnyPos(u8, arg, 1, "/:") orelse break :blk arg.len;
+        if (arg[name_end] == ':') break :blk name_end + 1;
+        break :blk if (name_end > 3) 0 else arg.len;
+    };
+    if (!std.mem.startsWith(u8, arg[path_start..], "/")) return allocator.dupeSentinel(u8, arg, 0);
+    var win_buf: [1024]u8 = undefined;
+    const win_len = try path_utils.posixToWin32(arg[path_start..], &win_buf);
+    return std.mem.concatWithSentinel(allocator, u8, &.{ arg[0..path_start], win_buf[0..win_len] }, 0);
+}
+
+/// Converts a ':'-separated POSIX path list to a ';'-separated Win32 one.
+fn guestPathList(allocator: std.mem.Allocator, value: []const u8) ![]const u8 {
+    var list: std.ArrayList(u8) = .empty;
+    var components = std.mem.tokenizeScalar(u8, value, ':');
+    while (components.next()) |component| {
+        if (list.items.len > 0) try list.append(allocator, ';');
+        // Room for a drive prefix and the terminator.
+        const out = try list.addManyAsSlice(allocator, component.len + 4);
+        const len = try path_utils.posixToWin32(component, out);
+        list.items.len -= out.len - len;
+    }
+    return list.items;
 }
 
 /// The entry point for the WASM build of Zine.
@@ -105,214 +134,120 @@ pub fn main(init: std.process.Init) !void {
         log.warn("guest seed: {d} (0x{x})", .{ seed, seed });
     }
 
-    if (config.diagnostics.trace) {
-        trace.enable_tracing = true;
-    }
-    if (config.diagnostics.trace_insn) {
-        trace.enable_tracing = true;
-        trace.enable_instructions = true;
-    }
-    if (config.diagnostics.profile) {
-        profiler.enabled.store(true, .release);
-    }
+    trace.enable_tracing = trace.enable_tracing or config.diagnostics.trace or config.diagnostics.trace_insn;
+    trace.enable_instructions = trace.enable_instructions or config.diagnostics.trace_insn;
+    if (config.diagnostics.profile) profiler.enabled.store(true, .release);
 
-    var arg_count: usize = 0;
-    while (args.next()) |arg| {
-        const is_first_arg = arg_count == 0;
-        arg_count += 1;
-        // wasmtime forwards its own `--` separator as the first guest
-        // argument. Consuming it here keeps the options behind it parseable; a
-        // second `--` still ends option parsing as usual.
-        if (std.mem.eql(u8, arg, "--")) {
-            if (!is_first_arg) end_of_options = true;
-            continue;
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--trace") or std.mem.eql(u8, arg, "-t") or std.mem.eql(u8, arg, "--trace-insn"))) {
-            trace.enable_tracing = true;
-            trace.enable_instructions = true;
-            continue;
-        }
-        if (!end_of_options and std.mem.eql(u8, arg, "--trace-api")) {
-            trace.enable_tracing = true;
-            continue;
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--interpret") or std.mem.eql(u8, arg, "-i"))) {
-            // WASM always uses the interpreter; accept silently
-            continue;
-        }
-        if (!end_of_options and std.mem.eql(u8, arg, "--jit")) {
-            use_jit = true;
-            continue;
-        }
-        if (!end_of_options and std.mem.eql(u8, arg, "--jit-max-eip")) {
-            // Same two spellings as --argv0: a separate argument, or "=".
-            const val = args.next() orelse {
-                std.debug.print("{s}", .{"Error: --jit-max-eip requires a value.\nTry 'zine --help' for more information.\n"});
-                std.process.exit(2);
-            };
-            jit_max_eip = parseJitMaxEip(val);
-            continue;
-        }
-        if (!end_of_options and std.mem.startsWith(u8, arg, "--jit-max-eip=")) {
-            jit_max_eip = parseJitMaxEip(arg["--jit-max-eip=".len..]);
-            continue;
-        }
-        if (!end_of_options and std.mem.eql(u8, arg, "--profile")) {
-            profiler.enabled.store(true, .release);
-            continue;
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--quiet") or std.mem.eql(u8, arg, "-q"))) {
-            // A flag wins over ZINE_LOG_LEVEL, so this overrides whatever the
-            // environment selected at startup.
-            log.setMinLevel(.warn);
-            continue;
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h"))) {
-            runtime.writeCliOut(
-                \\Usage: zine [options] [--] <target.exe> [args...]
-                \\
-                \\Run a Win32 PE executable in a WebAssembly environment.
-                \\
-                \\Options:
-                \\  -i, --interpret     Use x86 software interpreter (default on WASM)
-                \\      --jit           Use JIT compiler (x86-to-WASM translation)
-                \\      --jit-max-eip <u32>
-                \\                      Only JIT blocks below this EIP (decimal or
-                \\                      0x-prefixed hex; debugging). Also accepted
-                \\                      as --jit-max-eip=<u32>
-                \\      --argv0 <name>  Override argv[0] passed to the target; also
-                \\                      accepted as --argv0=<name>
-                \\  -t, --trace         Enable all tracing (API + instructions)
-                \\      --trace-api     Enable API tracing only
-                \\      --trace-insn    Enable x86 instruction tracing only
-                \\      --profile       Enable profiling (hot code, opcodes, stubs)
-                \\  -q, --quiet         Only report warnings and errors on stderr
-                \\
-                \\  -h, --help          Show this help message
-                \\  -v, --version       Show version information
-                \\  --                  Stop processing options, except in first
-                \\                      position: a leading `--` is the separator
-                \\                      wasmtime forwards, so options behind it
-                \\                      still parse
-                \\
-                \\Environment:
-                \\  ZINE_TRACE          Set to any value to enable API tracing
-                \\  ZINE_TRACE_INSN     Set to any value to enable instruction tracing
-                \\  ZINE_PROFILE        Set to any value to enable profiling
-                \\  ZINE_LOG_LEVEL      fatal, error, err, warn, info, trace (default: trace)
-                \\  ZINE_CWD            Absolute POSIX path used as the guest working
-                \\                      directory (default: .)
-                \\  ZINE_VIRTUAL_CLOCK_NS
-                \\                      Guest clock start in ns since the Unix
-                \\                      epoch; unset uses the host clock
-                \\  ZINE_CLOCK_STEP_NS  Guest clock advance per read, ns
-                \\                      (default: 1000000; needs ZINE_VIRTUAL_CLOCK_NS)
-                \\  ZINE_SEED             Seed every guest-visible random draw (UuidCreate, CryptGenRandom, rand) from one stream; unset keeps host secure randomness
-                \\
-                \\Examples:
-                \\  wasmtime --dir=. zine.wasm32.wasm -- myapp.exe
-                \\  wasmtime --dir=. zine.wasm32.wasm -- --trace myapp.exe
-                \\  wasmtime --dir=. zine.wasm32.wasm -- --argv0 editor notepad.exe
-                \\
-                \\Exit status:
-                \\  0  the guest ran and reported success
-                \\  1  the target could not be run, or the guest exited with this
-                \\     status
-                \\  2  usage error: an unknown option, a missing <target.exe>, or a
-                \\     rejected ZINE_* setting
-                \\
-            );
-            std.process.exit(0);
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-v"))) {
-            runtime.writeCliOut("zine " ++ version.string ++ " (optimize=" ++ @tagName(builtin.mode) ++ ")\n");
-            std.process.exit(0);
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--argv0") or std.mem.startsWith(u8, arg, "--argv0="))) {
-            // Two spellings, same as --jit-max-eip: a separate argument, or "=".
-            const attached = if (std.mem.startsWith(u8, arg, "--argv0=")) arg["--argv0=".len..] else null;
-            const val = attached orelse args.next() orelse {
-                std.debug.print("{s}", .{"Error: --argv0 requires a value.\nTry 'zine --help' for more information.\n"});
-                std.process.exit(2);
-            };
-            if (val.len == 0) {
-                std.debug.print("{s}", .{"Error: --argv0 requires a non-empty value.\nTry 'zine --help' for more information.\n"});
-                std.process.exit(2);
+    var is_first_arg = true;
+    while (args.next()) |arg| : (is_first_arg = false) {
+        if (!end_of_options and arg.len > 1 and arg[0] == '-') {
+            if (std.mem.eql(u8, arg, "--")) {
+                // wasmtime forwards its own `--` separator as the first guest
+                // argument. Consuming it here keeps the options behind it
+                // parseable; a second `--` still ends option parsing as usual.
+                end_of_options = !is_first_arg;
+            } else if (clispec.isOption(arg, "-t", "--trace") or std.mem.eql(u8, arg, "--trace-insn")) {
+                trace.enable_tracing = true;
+                trace.enable_instructions = true;
+            } else if (std.mem.eql(u8, arg, "--trace-api")) {
+                trace.enable_tracing = true;
+            } else if (clispec.isOption(arg, "-i", "--interpret")) {
+                // WASM always uses the interpreter; accept silently
+            } else if (std.mem.eql(u8, arg, "--jit")) {
+                use_jit = true;
+            } else if (std.mem.eql(u8, arg, "--jit-max-eip") or std.mem.startsWith(u8, arg, "--jit-max-eip=")) {
+                jit_max_eip = parseJitMaxEip(std.mem.cutPrefix(u8, arg, "--jit-max-eip=") orelse args.next() orelse
+                    clispec.usageError("--jit-max-eip requires a value."));
+            } else if (std.mem.eql(u8, arg, "--profile")) {
+                profiler.enabled.store(true, .release);
+            } else if (clispec.isOption(arg, "-q", "--quiet")) {
+                // A flag wins over ZINE_LOG_LEVEL, so this overrides whatever the
+                // environment selected at startup.
+                log.setMinLevel(.warn);
+            } else if (clispec.isOption(arg, "-h", "--help")) {
+                runtime.writeCliOut(
+                    \\Usage: zine [options] [--] <target.exe> [args...]
+                    \\
+                    \\Run a Win32 PE executable in a WebAssembly environment.
+                    \\
+                    \\Options:
+                    \\  -i, --interpret     Use x86 software interpreter (default on WASM)
+                    \\      --jit           Use JIT compiler (x86-to-WASM translation)
+                    \\      --jit-max-eip <u32>
+                    \\                      Only JIT blocks below this EIP (decimal or
+                    \\                      0x-prefixed hex; debugging). Also accepted
+                    \\                      as --jit-max-eip=<u32>
+                    \\      --argv0 <name>  Override argv[0] passed to the target; also
+                    \\                      accepted as --argv0=<name>
+                    \\  -t, --trace         Enable all tracing (API + instructions)
+                    \\      --trace-api     Enable API tracing only
+                    \\      --trace-insn    Enable x86 instruction tracing only
+                    \\      --profile       Enable profiling (hot code, opcodes, stubs)
+                    \\  -q, --quiet         Only report warnings and errors on stderr
+                    \\
+                    \\  -h, --help          Show this help message
+                    \\  -v, --version       Show version information
+                    \\  --                  Stop processing options, except in first
+                    \\                      position: a leading `--` is the separator
+                    \\                      wasmtime forwards, so options behind it
+                    \\                      still parse
+                    \\
+                    \\Environment:
+                    \\  ZINE_TRACE          Set to any value to enable API tracing
+                    \\  ZINE_TRACE_INSN     Set to any value to enable instruction tracing
+                    \\  ZINE_PROFILE        Set to any value to enable profiling
+                    \\  ZINE_LOG_LEVEL      fatal, error, err, warn, info, trace (default: trace)
+                    \\  ZINE_CWD            Absolute POSIX path used as the guest working
+                    \\                      directory (default: .)
+                    \\  ZINE_VIRTUAL_CLOCK_NS
+                    \\                      Guest clock start in ns since the Unix
+                    \\                      epoch; unset uses the host clock
+                    \\  ZINE_CLOCK_STEP_NS  Guest clock advance per read, ns
+                    \\                      (default: 1000000; needs ZINE_VIRTUAL_CLOCK_NS)
+                    \\  ZINE_SEED             Seed every guest-visible random draw (UuidCreate, CryptGenRandom, rand) from one stream; unset keeps host secure randomness
+                    \\
+                    \\Examples:
+                    \\  wasmtime --dir=. zine.wasm32.wasm -- myapp.exe
+                    \\  wasmtime --dir=. zine.wasm32.wasm -- --trace myapp.exe
+                    \\  wasmtime --dir=. zine.wasm32.wasm -- --argv0 editor notepad.exe
+                    \\
+                    \\Exit status:
+                    \\  0  the guest ran and reported success
+                    \\  1  the target could not be run, or the guest exited with this
+                    \\     status
+                    \\  2  usage error: an unknown option, a missing <target.exe>, or a
+                    \\     rejected ZINE_* setting
+                    \\
+                );
+                std.process.exit(0);
+            } else if (clispec.isOption(arg, "-v", "--version")) {
+                runtime.writeCliOut("zine " ++ version.string ++ " (optimize=" ++ @tagName(builtin.mode) ++ ")\n");
+                std.process.exit(0);
+            } else if (std.mem.eql(u8, arg, "--argv0") or std.mem.startsWith(u8, arg, "--argv0=")) {
+                const value = std.mem.cutPrefix(u8, arg, "--argv0=") orelse args.next() orelse
+                    clispec.usageError("--argv0 requires a value.");
+                if (value.len == 0) clispec.usageError("--argv0 requires a non-empty value.");
+                argv0_opt = value;
+            } else {
+                log.printSanitized("Error: unknown option '{s}'.\nTry 'zine --help' for more information.\n", .{arg});
+                clispec.usageExit();
             }
-            argv0_opt = val;
             continue;
-        }
-        if (!end_of_options and target_exe_opt == null and arg.len > 1 and arg[0] == '-') {
-            log.printSanitized("Error: unknown option '{s}'.\nTry 'zine --help' for more information.\n", .{arg});
-            std.process.exit(2);
         }
 
         if (target_exe_opt == null) {
             target_exe_opt = arg;
             end_of_options = true; // Stop parsing emulator flags once target is found
             // First positional arg is the target exe — convert to Win32 path for argv[0]
-            const first_arg = if (argv0_opt) |a0| a0 else arg;
             var win_buf: [1024]u8 = undefined;
-            const win_len = try path_utils.posixToWin32(first_arg, &win_buf);
-            if (win_len > 0) {
-                try app_args.append(allocator, try allocator.dupeSentinel(u8, win_buf[0..win_len], 0));
-            } else {
-                try app_args.append(allocator, try allocator.dupeSentinel(u8, first_arg, 0));
-            }
+            const win_len = try path_utils.posixToWin32(argv0_opt orelse arg, &win_buf);
+            try app_args.append(allocator, try allocator.dupeSentinel(u8, win_buf[0..win_len], 0));
         } else {
-            // Convert absolute POSIX paths to Win32 for guest PE arguments.
-            // Distinguish paths from MSVC-style options:
-            //  - /Fo/tmp/x.obj, /I/usr/include → short-name option (first
-            //    component "Fo"/"I" is <=2 chars), passed through as-is;
-            //  - /tmp/hello.c → real path (first component "tmp" is >=3 chars);
-            //  - /LIBPATH:/x/y, /OUT:e2e.exe → option carrying a ':'-separated
-            //    value. Only the value is converted when it is a POSIX path,
-            //    so LINK's /LIBPATH:Z:\...\Lib resolves instead of being
-            //    mistaken for an input file named "Lib.obj".
-            const is_posix_path = blk: {
-                if (arg.len <= 2 or arg[0] != '/') break :blk false;
-                const rest = arg[1..];
-                const next_slash = std.mem.findScalar(u8, rest, '/') orelse break :blk false;
-                // First path component must be >= 3 chars to distinguish from
-                // MSVC options like /Fo, /Fe, /I, /O1, /Ob, /Od, /Zi, etc.
-                break :blk next_slash >= 3;
-            };
-            // Index of the ':' in "/NAME:value" when the option name part
-            // contains it before any path slash (i.e. "/LIBPATH:/x/y").
-            const opt_value_colon = blk: {
-                if (arg.len <= 2 or arg[0] != '/') break :blk null;
-                const rest = arg[1..];
-                const colon = std.mem.findScalar(u8, rest, ':') orelse break :blk null;
-                const next_slash = std.mem.findScalar(u8, rest, '/') orelse rest.len;
-                break :blk if (colon < next_slash) colon + 1 else null;
-            };
-            var converted: ?[]const u8 = null;
-            var win_buf: [1024]u8 = undefined;
-            if (opt_value_colon) |colon_idx| {
-                // Convert the value after ':' if it is an absolute POSIX path;
-                // otherwise pass the option through unchanged.
-                const value = arg[colon_idx + 1 ..];
-                if (value.len > 0 and value[0] == '/') {
-                    const win_len = try path_utils.posixToWin32(value, &win_buf);
-                    if (win_len > 0) {
-                        converted = try allocator.print("{s}{s}", .{ arg[0 .. colon_idx + 1], win_buf[0..win_len] });
-                    }
-                }
-            } else if (is_posix_path) {
-                const win_len = try path_utils.posixToWin32(arg, &win_buf);
-                if (win_len > 0) {
-                    converted = win_buf[0..win_len];
-                }
-            }
-            try app_args.append(allocator, try allocator.dupeSentinel(u8, converted orelse arg, 0));
+            try app_args.append(allocator, try guestArgument(allocator, arg));
         }
     }
 
-    if (target_exe_opt == null) {
-        std.debug.print("{s}", .{"Error: missing required argument <target.exe>.\nTry 'zine --help' for more information.\n"});
-        std.process.exit(2);
-    }
-    const target_exe = target_exe_opt.?;
+    const target_exe = target_exe_opt orelse clispec.usageError("missing required argument <target.exe>.");
 
     // The settings the run resolved, on one line, matching the native startup
     // line: an operator reads the active configuration here rather than
@@ -444,37 +379,11 @@ pub fn main(init: std.process.Init) !void {
             const key = entry.key_ptr.*;
             const val = entry.value_ptr.*;
 
-            const is_path_var = std.ascii.eqlIgnoreCase(key, "INCLUDE") or
-                std.ascii.eqlIgnoreCase(key, "LIB") or
-                std.ascii.eqlIgnoreCase(key, "PATH") or
-                std.ascii.eqlIgnoreCase(key, "TMP") or
-                std.ascii.eqlIgnoreCase(key, "TEMP");
-
-            var win_val_buf: [4096]u8 = undefined;
-            var win_val = val;
-            if (is_path_var and val.len > 0) {
-                var win_pos: usize = 0;
-                var path_iter = std.mem.splitScalar(u8, val, ':');
-                var first = true;
-                while (path_iter.next()) |component| {
-                    if (component.len == 0) continue;
-                    if (!first and win_pos < win_val_buf.len) {
-                        win_val_buf[win_pos] = ';'; // Win32 path separator
-                        win_pos += 1;
-                    }
-                    first = false;
-                    var comp_buf: [1024]u8 = undefined;
-                    const comp_len = try path_utils.posixToWin32(component, &comp_buf);
-                    if (comp_len > 0 and win_pos + comp_len < win_val_buf.len) {
-                        @memcpy(win_val_buf[win_pos..][0..comp_len], comp_buf[0..comp_len]);
-                        win_pos += comp_len;
-                    }
-                }
-
-                win_val = win_val_buf[0..win_pos];
-            }
-            const env_str = allocator.printSentinel("{s}={s}", .{ key, win_val }, 0) catch continue;
-            try env_list.append(allocator, env_str.ptr);
+            const is_path_list = for ([_][]const u8{ "INCLUDE", "LIB", "PATH", "TMP", "TEMP" }) |name| {
+                if (std.ascii.eqlIgnoreCase(key, name)) break true;
+            } else false;
+            const win_val = if (is_path_list) try guestPathList(allocator, val) else val;
+            try env_list.append(allocator, (try allocator.printSentinel("{s}={s}", .{ key, win_val }, 0)).ptr);
         }
         // Sort like the native startup block (src/main.zig): env_map
         // iteration is hash order, so without this the guest-visible
@@ -744,7 +653,7 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
     }
 
     var blocks_compiled: u32 = 0;
-    var blocks_executed: u32 = 0;
+    var blocks_executed: u64 = 0;
     var decode_cache: x86_execute.DecodeCache = undefined;
     decode_cache.reset();
     // Linear continuation: the EIP the interpreter would land on after a
@@ -832,28 +741,17 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
 
     log.info("JIT: compiled {d} blocks, executed {d} block calls", .{ blocks_compiled, blocks_executed });
 
-    // Hot-block report: find the most-executed cached blocks (top 8).
-    // These are the blocks worth pinning/pre-warming for future runs.
-    var hot_idx: [8]u32 = @splat(0);
-    for (0..jit_compiler.BLOCK_CACHE_SLOTS) |i| {
-        const cnt = block_counts[i];
-        if (cnt == 0) continue;
-        for (0..8) |j| {
-            if (cnt > block_counts[hot_idx[j]]) {
-                var k: usize = 7;
-                while (k > j) : (k -= 1) hot_idx[k] = hot_idx[k - 1];
-                hot_idx[j] = @intCast(i);
-                break;
-            }
-        }
-    }
-    for (hot_idx, 0..) |idx, j| {
+    // Hot-block report: the 8 most-executed cached blocks, worth pinning or
+    // pre-warming for future runs.
+    for (1..9) |rank| {
+        const idx = std.mem.findMax(u32, &block_counts);
         if (block_counts[idx] == 0) break;
         log.info("JIT: hot block #{d}: EIP=0x{X} executed {d} times ({d}% of block calls)", .{
-            j + 1,
+            rank,
             block_index.slots[idx].eip,
             block_counts[idx],
-            @as(u32, @intCast((@as(u64, block_counts[idx]) * 100) / @max(blocks_executed, 1))),
+            @as(u64, block_counts[idx]) * 100 / blocks_executed,
         });
+        block_counts[idx] = 0;
     }
 }
