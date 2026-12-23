@@ -364,6 +364,20 @@ fn openOnePath(p: []const u8, flags: u32) ?i32 {
     return @intCast(f.handle);
 }
 
+/// Opens the file at host path `host` with O_CREAT among `flags`, and stores
+/// whether it was there. The Win32 namespace is case-insensitive, so this must
+/// find an existing file under any spelling, and fail for O_EXCL, instead of
+/// creating a second file the guest cannot tell apart from the first. A new
+/// file goes into the directory its path names, whatever the case.
+pub fn openCreating(host: []const u8, flags: u32, existed: *bool) i32 {
+    var buf: [1024]u8 = undefined;
+    const found = existingEntry(host, &buf);
+    existed.* = found != null;
+    if (found != null and flags & O_EXCL != 0) return -1;
+    const target = found orelse hostPath(host, false, &buf) orelse return -1;
+    return openOnePath(target, flags) orelse -1;
+}
+
 /// Opens a file.
 /// Implementation status: Partially implemented
 pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
@@ -374,15 +388,9 @@ pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
     const trace = @import("../trace.zig");
     if (trace.enable_tracing) trace.print("POSIX_FS OPEN: {s} (flags {d})\n", .{ host, flags });
 
-    // The Win32 namespace is case-insensitive, so a creating open must find an
-    // existing file under any spelling, and fail for O_EXCL, instead of
-    // creating a second file the guest cannot tell apart from the first. A new
-    // file goes into the directory its path names, whatever the case.
     if (flags & O_CREAT != 0) {
-        var target_buf: [1024]u8 = undefined;
-        const target = hostPath(host, true, &target_buf) orelse return -1;
-        if (flags & O_EXCL != 0 and fsStat(target) != null) return -1;
-        return openOnePath(target, flags) orelse -1;
+        var existed: bool = undefined;
+        return openCreating(host, flags, &existed);
     }
 
     // The exact path comes first: folding or scanning the directory only when

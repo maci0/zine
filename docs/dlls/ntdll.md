@@ -32,7 +32,7 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `_alloca_probe` | stdcall | Partially implemented | `src/win32/ntdll/ntapi.zig:357` (`@intFromPtr(stubs.stub_chkstk)`) |
 | `_allmul` | stdcall | Fully implemented | `src/win32/ntdll/ntapi.zig:391` (`stubs.allmul`) |
 | `_alldiv` | stdcall | Fully implemented | `src/win32/ntdll/ntapi.zig:396` (`stubs.alldiv`) |
-| `RtlUnwind` | stdcall | Fully implemented | `src/win32/kernel32/error.zig:261` (`stubs.RtlUnwind`) |
+| `RtlUnwind` | stdcall | Fully implemented | `src/win32/kernel32/error.zig:262` (`stubs.RtlUnwind`) |
 | `strrchr` | stdcall | Partially implemented | `src/win32/ntdll/ntapi.zig:417` (`stubs.strrchr`) |
 | `_wcsicmp` | stdcall | Partially implemented | `src/win32/ntdll/ntapi.zig:426` (`stubs.wcsicmp`) |
 | `memmove` | stdcall | Partially implemented | `src/win32/ntdll/ntapi.zig:436` (`stubs.memmove`) |

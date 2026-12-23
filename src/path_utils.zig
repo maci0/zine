@@ -1022,13 +1022,19 @@ fn tryCaseInsensitiveResolveLinux(path: []const u8, buf: []u8) ?[]const u8 {
         return buf[0..path.len];
     }
 
+    // Mostly only the last component is missing, so look for the deepest
+    // directory that is there from the end.
+    var len: usize = path.len;
+    while (std.mem.findScalarLast(u8, path[0..len], '/')) |slash| {
+        len = @max(slash, 1);
+        candidate[len] = 0;
+        if (slash == 0 or linux.faccessat(linux.AT.FDCWD, @ptrCast(&candidate), 0, 0) == 0) break;
+        len = slash;
+    } else len = 0;
+    @memcpy(buf[0..len], path[0..len]);
+
     // Walk iteratively: long guest paths must not consume one stack frame per component.
-    var len: usize = 0;
-    if (path[0] == '/') {
-        buf[0] = '/';
-        len = 1;
-    }
-    var components = std.mem.tokenizeScalar(u8, path, '/');
+    var components = std.mem.tokenizeScalar(u8, path[len..], '/');
     while (components.next()) |component| {
         @memcpy(candidate[0..len], buf[0..len]);
         if (len > 0 and candidate[len - 1] != '/') {

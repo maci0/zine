@@ -306,8 +306,8 @@ fn openHandle(name: []const u8, dwDesiredAccess: u32, dwCreationDisposition: u32
         else => return invalid(ERROR_INVALID_PARAMETER),
     };
     const creates = flags & posix_fs.O_CREAT != 0;
-    const existed = creates and host_io.stat(name) != null;
-    const fd = posix_fs.open(path[0..len :0], flags, 0o666);
+    var existed = false;
+    const fd = if (creates) posix_fs.openCreating(path[0..len], flags, &existed) else posix_fs.open(path[0..len :0], flags, 0o666);
     if (fd < 0) {
         const code = openErrorCode(path[0..len]);
         return invalid(if (existed and dwCreationDisposition == w32.CREATE_NEW)
