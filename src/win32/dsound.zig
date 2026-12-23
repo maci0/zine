@@ -219,8 +219,8 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
             // Set buffer size
             const buf_size = if (desc.dwBufferBytes > 0) @min(desc.dwBufferBytes, 262144) else 65536;
             var data_ptr: ?[*]u8 = null;
-            if (@import("kernel32/state.zig").global_env) |genv| {
-                const data = genv.allocator.alloc(u8, buf_size) catch {
+            if (@import("kernel32/state.zig").global_env != null) {
+                const data = @import("com.zig").allocLockable(buf_size) orelse {
                     dsound_mutex.lock();
                     buffer_pool[idx].allocated = false;
                     dsound_mutex.unlock();
@@ -737,7 +737,6 @@ fn dsbuffer_Release(this: *anyopaque) callconv(w32cc.WINAPI) u32 {
         return 0;
     };
     const data_ptr = live.data;
-    const data_size = live.size;
     const had_data = live.has_data;
     live.has_data = false;
     live.allocated = false;
@@ -745,11 +744,7 @@ fn dsbuffer_Release(this: *anyopaque) callconv(w32cc.WINAPI) u32 {
     live.size = 0;
     live.com_obj.lpVtbl = 0;
     dsound_mutex.unlock();
-    if (had_data) {
-        if (@import("kernel32/state.zig").global_env) |genv| {
-            genv.allocator.free(data_ptr[0..data_size]);
-        }
-    }
+    if (had_data) @import("shared.zig").raw_free(data_ptr);
     return 0;
 }
 
@@ -904,4 +899,23 @@ test "DirectSound vtables match the SDK's slot count and argument counts" {
     const expectArity = @import("com.zig").expectArity;
     try expectArity("31142331222", &dsound_vtbl);
     try expectArity("311234222238422222151", &dsbuffer_vtbl);
+}
+
+test "buffers handed out by Lock lie below 4 GiB" {
+    const state = @import("kernel32/state.zig");
+    var environment = env.Environment.init(std.heap.page_allocator);
+    defer environment.deinit();
+    const saved_env = state.global_env;
+    state.global_env = &environment;
+    defer state.global_env = saved_env;
+    try register(&environment);
+
+    const desc = w32.DSBUFFERDESC{ .dwSize = 20, .dwFlags = 0, .dwBufferBytes = 4096, .dwReserved = 0, .lpwfxFormat = 0 };
+    var buffer: u32 = 0;
+    try std.testing.expectEqual(@as(i32, 0), dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&buffer), 0));
+    defer _ = dsbuffer_Release(@ptrFromInt(buffer));
+    const data = snapshotBuffer(buffer).?.data;
+    var locked: [4]u32 = @splat(0);
+    try std.testing.expectEqual(@as(i32, 0), dsbuffer_Lock(buffer, 0, 4096, @intFromPtr(&locked[0]), @intFromPtr(&locked[1]), @intFromPtr(&locked[2]), @intFromPtr(&locked[3]), 0));
+    try std.testing.expectEqual(@intFromPtr(data), locked[0]);
 }

@@ -98,6 +98,13 @@ pub fn noop(comptime argc: usize, comptime message: ?[]const u8) u32 {
     return method(@field(by_argc, std.fmt.comptimePrint("{d}", .{argc})));
 }
 
+/// Memory for pixels or samples that Lock hands to the guest: like
+/// `shared.raw_alloc`, and unlike a host allocator, at a 32-bit address.
+pub fn allocLockable(len: usize) ?[]u8 {
+    const memory: [*]u8 = @ptrCast(shared.raw_alloc(len) orelse return null);
+    return memory[0..len];
+}
+
 /// IDirect3DDevice7/8::GetInfo: S_FALSE, there are no driver statistics.
 pub fn getInfo(_: usize, _: u32, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
     return 1;

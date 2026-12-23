@@ -222,8 +222,8 @@ fn getOrAllocSurfaceBuffer(this_addr: usize) ?[*]u8 {
     // Flip publish an empty frame and Blt copy nothing, silently.
     if (w == 0 or h == 0) return null;
     const size = @as(usize, w) * @as(usize, h) * 4;
-    if (@import("kernel32/state.zig").global_env) |genv| {
-        const buf = genv.allocator.alloc(u8, size) catch return null;
+    if (@import("kernel32/state.zig").global_env != null) {
+        const buf = @import("com.zig").allocLockable(size) orelse return null;
         @memset(buf, 0);
         sbuf_keys[sbuf_count] = this_addr;
         sbuf_ptrs[sbuf_count] = buf.ptr;
@@ -354,9 +354,7 @@ fn releaseSurfaceBuffer(this_addr: usize) ?usize {
     defer ddraw_mutex.unlock();
     const i = findSurfaceBufferLocked(this_addr) orelse return null;
     const size = sbuf_sizes[i];
-    if (@import("kernel32/state.zig").global_env) |genv| {
-        if (sbuf_ptrs[i]) |p| genv.allocator.free(p[0..size]);
-    }
+    if (sbuf_ptrs[i]) |p| @import("shared.zig").raw_free(p);
     sbuf_count -= 1;
     if (i != sbuf_count) {
         sbuf_keys[i] = sbuf_keys[sbuf_count];
@@ -438,8 +436,8 @@ fn ddraw_CreateSurface(this: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface
     // bounds its copy by the clamped viewport, which setResolution caps
     // at renderer.framebuf_bytes.
     if (display_surface.buffer.len == 0) {
-        if (@import("kernel32/state.zig").global_env) |genv| {
-            display_surface.buffer = genv.allocator.alloc(u8, renderer.framebuf_bytes) catch {
+        if (@import("kernel32/state.zig").global_env != null) {
+            display_surface.buffer = @import("com.zig").allocLockable(renderer.framebuf_bytes) orelse {
                 log.err("ddraw: failed to allocate {d}-byte surface buffer", .{renderer.framebuf_bytes});
                 return @bitCast(@as(u32, 0x8007000E)); // E_OUTOFMEMORY
             };
@@ -1276,6 +1274,25 @@ test "DirectDraw vtables match the SDK's slot count and argument counts" {
     try expectArity("311423233", &clipper_vtbl);
     try expectArity("311145435513232222213634311343", &ddraw_vtbl);
     try expectArity("3112264633433222322322231521233226232223542212222", &surface_vtbl);
+}
+
+test "a surface handed out by Lock lies below 4 GiB" {
+    const state = @import("kernel32/state.zig");
+    var environment = env.Environment.init(std.heap.page_allocator);
+    defer environment.deinit();
+    const saved_env = state.global_env;
+    state.global_env = &environment;
+    defer state.global_env = saved_env;
+    const saved_w = renderer.global_width.swap(64, .acq_rel);
+    const saved_h = renderer.global_height.swap(32, .acq_rel);
+    defer {
+        renderer.global_width.store(saved_w, .release);
+        renderer.global_height.store(saved_h, .release);
+    }
+    const key = 0xDEAD0002;
+    const buf = getOrAllocSurfaceBuffer(key).?;
+    defer _ = releaseSurfaceBuffer(key);
+    try std.testing.expect(@intFromPtr(buf) <= std.math.maxInt(u32));
 }
 
 test {
