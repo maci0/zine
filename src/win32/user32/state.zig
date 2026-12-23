@@ -345,67 +345,59 @@ pub var edit_sel_end: std.atomic.Value(i32) = std.atomic.Value(i32).init(0);
 // SetWindowTextA/WM_SETTEXT on CreateWindowEx child controls (Button, Static,
 // …) write here; GetWindowTextA / WM_GETTEXT read it back, so apps can query
 // control text uniformly (control-ization of the window text APIs).
-pub const HwndText = struct { hwnd: usize, text: [512]u8, len: u16 };
-pub var hwnd_texts: [64]HwndText = undefined;
-pub var hwnd_text_count: usize = 0;
+pub var hwnd_texts: TextStore(usize) = .{};
 
-/// Serializes the hwnd text store above: a writer partially overwriting a
-/// 512-byte entry while a reader slices it (or two writers inserting at
-/// `hwnd_text_count`) tears the entry or claims one slot twice.
-/// `copyHwndText` copies out under this lock; no live slice escapes it.
-pub var hwnd_text_mutex: runtime_mod.Mutex = .{};
+/// Bounded UTF-8 text per window handle or dialog control id. The lock covers
+/// each scan and copy, and only copies leave it: `set` overwrites an entry in
+/// place and `remove` moves the last entry into the freed slot, so a slice held
+/// past the lock would read torn bytes or another window's text.
+pub fn TextStore(comptime Key: type) type {
+    return struct {
+        mutex: runtime_mod.Mutex = .{},
+        entries: [64]struct { key: Key, text: [512]u8, len: u16 } = undefined,
+        count: usize = 0,
 
-pub fn setHwndText(hwnd: usize, text: []const u8) void {
-    if (hwnd == 0) return;
-    hwnd_text_mutex.lock();
-    defer hwnd_text_mutex.unlock();
-    const e = for (hwnd_texts[0..hwnd_text_count]) |*e| {
-        if (e.hwnd == hwnd) break e;
-    } else blk: {
-        if (hwnd_text_count == hwnd_texts.len) return;
-        hwnd_text_count += 1;
-        break :blk &hwnd_texts[hwnd_text_count - 1];
+        fn indexLocked(self: *@This(), key: Key) ?usize {
+            for (self.entries[0..self.count], 0..) |*e, i| {
+                if (e.key == key) return i;
+            }
+            return null;
+        }
+
+        /// Dropped when the key is new and every slot is taken.
+        pub fn set(self: *@This(), key: Key, text: []const u8) void {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            const i = self.indexLocked(key) orelse self.count;
+            if (i == self.entries.len) return;
+            const e = &self.entries[i];
+            const kept = text_utils.truncateUtf8(text, e.text.len);
+            e.key = key;
+            @memcpy(e.text[0..kept.len], kept);
+            e.len = @intCast(kept.len);
+            self.count = @max(self.count, i + 1);
+        }
+
+        /// The key's text copied into `buf`, cut on a UTF-8 boundary so the
+        /// ANSI/wide conversions never see half a sequence; "" when it has none.
+        pub fn copy(self: *@This(), key: Key, buf: []u8) []const u8 {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            const e = &self.entries[self.indexLocked(key) orelse return ""];
+            const text = text_utils.truncateUtf8(e.text[0..e.len], buf.len);
+            @memcpy(buf[0..text.len], text);
+            return buf[0..text.len];
+        }
+
+        /// Frees a destroyed window's slot; an unknown key is a no-op.
+        pub fn remove(self: *@This(), key: Key) void {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            const i = self.indexLocked(key) orelse return;
+            self.count -= 1;
+            self.entries[i] = self.entries[self.count];
+        }
     };
-    const n = text_utils.truncateUtf8(text, e.text.len);
-    e.hwnd = hwnd;
-    @memcpy(e.text[0..n.len], n);
-    e.len = @intCast(n.len);
-}
-
-/// Copies the entry out under `hwnd_text_mutex` into `buf` and returns the
-/// filled slice of `buf` (empty when the hwnd has no text). The live entry
-/// slice cannot escape its lock: a concurrent `setHwndText` overwrites it
-/// in place and `removeHwndText` swap-removes it, so a reader holding the
-/// slice past the lock would read torn bytes or bytes of another window.
-pub fn copyHwndText(hwnd: usize, buf: []u8) []const u8 {
-    hwnd_text_mutex.lock();
-    defer hwnd_text_mutex.unlock();
-    var i: usize = hwnd_text_count;
-    while (i > 0) {
-        i -= 1;
-        const e = &hwnd_texts[i];
-        if (e.hwnd == hwnd) {
-            const n = @min(@as(usize, e.len), buf.len);
-            @memcpy(buf[0..n], e.text[0..n]);
-            return buf[0..n];
-        }
-    }
-    return "";
-}
-
-/// Drops a destroyed window's text entry so the 64-slot store doesn't fill
-/// with entries for windows that no longer exist.
-pub fn removeHwndText(hwnd: usize) void {
-    hwnd_text_mutex.lock();
-    defer hwnd_text_mutex.unlock();
-    for (hwnd_texts[0..hwnd_text_count], 0..) |*e, i| {
-        if (e.hwnd == hwnd) {
-            hwnd_texts[i] = hwnd_texts[hwnd_text_count - 1];
-            hwnd_texts[hwnd_text_count - 1] = .{ .hwnd = 0, .text = @as([512]u8, @splat(0)), .len = 0 };
-            hwnd_text_count -= 1;
-            return;
-        }
-    }
 }
 
 // Main-window geometry/style/flags: written by CreateWindowEx/SetWindowPos

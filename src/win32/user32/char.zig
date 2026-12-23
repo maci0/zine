@@ -50,55 +50,48 @@ pub fn OemToCharA(lpszSrc: usize, lpszDst: usize) callconv(w32cc.WINAPI) i32 {
     return CharToOemA(lpszSrc, lpszDst);
 }
 
-pub fn CharLowerA(lpsz: usize) callconv(w32cc.WINAPI) usize {
+/// CharLowerA/CharUpperA: a value in the byte range is one character, anything
+/// else a string mapped in place.
+fn mapAnsi(lpsz: usize, upper: bool) usize {
     if (lpsz <= 0xFF) {
-        return unicase.toLowerAnsiByte(@truncate(lpsz));
+        const ch: u8 = @truncate(lpsz);
+        return if (upper) unicase.toUpperAnsiByte(ch) else unicase.toLowerAnsiByte(ch);
     }
-    const span = trace.c_span(lpsz);
-    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpsz)));
-    for (0..span.len) |i| buf[i] = unicase.toLowerAnsiByte(buf[i]);
+    mapAnsiBuffer(@as([*]u8, @ptrFromInt(trace.addr(lpsz))), trace.c_span(lpsz).len, upper);
     return lpsz;
+}
+
+pub fn CharLowerA(lpsz: usize) callconv(w32cc.WINAPI) usize {
+    return mapAnsi(lpsz, false);
 }
 
 pub fn CharUpperA(lpsz: usize) callconv(w32cc.WINAPI) usize {
-    if (lpsz <= 0xFF) {
-        return unicase.toUpperAnsiByte(@truncate(lpsz));
-    }
-    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpsz)));
-    const span = trace.c_span(lpsz);
-    for (0..span.len) |i| buf[i] = unicase.toUpperAnsiByte(buf[i]);
-    return lpsz;
+    return mapAnsi(lpsz, true);
 }
 
-pub fn CharUpperW(lpsz: usize) callconv(w32cc.WINAPI) usize {
-    if (lpsz <= 0xFFFF) {
-        // Single BMP character as MAKEINTRESOURCE; an astral character
-        // cannot be passed this way (it is a surrogate pair in memory).
-        const ch: u16 = @truncate(lpsz);
-        if (ch >= 0xD800 and ch < 0xE000) return lpsz;
-        return unicase.toUpper(ch);
-    }
-    const ptr = @as([*]u16, @ptrFromInt(trace.addr(lpsz)));
-    mapWideCase(ptr, true);
-    return lpsz;
-}
-
-pub fn CharLowerW(lpsz: usize) callconv(w32cc.WINAPI) usize {
+/// Wide twin of `mapAnsi`, one BMP character or a string. A lone surrogate maps
+/// to itself: an astral character is a pair in memory and cannot be passed by
+/// value.
+fn mapWide(lpsz: usize, upper: bool) usize {
     if (lpsz <= 0xFFFF) {
         const ch: u16 = @truncate(lpsz);
         if (ch >= 0xD800 and ch < 0xE000) return lpsz;
-        return unicase.toLower(ch);
+        return if (upper) unicase.toUpper(ch) else unicase.toLower(ch);
     }
-    const ptr = @as([*]u16, @ptrFromInt(trace.addr(lpsz)));
-    mapWideCase(ptr, false);
-    return lpsz;
-}
-
-fn mapWideCase(str: [*]u16, upper: bool) void {
+    const str = @as([*]u16, @ptrFromInt(trace.addr(lpsz)));
     // Capped at the trace.c_span_w window (32768 units) instead of scanning
     // past an unterminated buffer.
     const len = std.mem.findScalarPos(u16, str[0..32768], 0, 0) orelse 32768;
     mapWideCaseBounded(str, len, upper);
+    return lpsz;
+}
+
+pub fn CharUpperW(lpsz: usize) callconv(w32cc.WINAPI) usize {
+    return mapWide(lpsz, true);
+}
+
+pub fn CharLowerW(lpsz: usize) callconv(w32cc.WINAPI) usize {
+    return mapWide(lpsz, false);
 }
 
 pub fn CharNextW(lpsz: usize) callconv(w32cc.WINAPI) usize {

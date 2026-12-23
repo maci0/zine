@@ -216,31 +216,19 @@ fn armTimer(hWnd: usize, nIDEvent: usize, uElapse: u32) usize {
     timers_mutex.lock();
     defer timers_mutex.unlock();
 
-    // Find existing timer with same id or a free slot
-    var slot: ?usize = null;
-    for (&timers, 0..) |*t, i| {
-        if (t.active and t.id == nIDEvent and t.hwnd == hWnd) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot == null) {
-        for (&timers, 0..) |*t, i| {
-            if (!t.active) {
-                slot = i;
-                break;
-            }
-        }
-    }
-
-    const s = slot orelse {
+    // The timer already armed under this id, else a free slot.
+    const t = for (&timers) |*t| {
+        if (t.active and t.id == nIDEvent and t.hwnd == hWnd) break t;
+    } else for (&timers) |*t| {
+        if (!t.active) break t;
+    } else {
         if (trace.enable_tracing) {
             trace.print("USER32: SetTimer(hwnd={x}, id={d}) failed: all {d} timer slots in use\n", .{ hWnd, nIDEvent, timers.len });
         }
         return 0;
     };
-    if (!timers[s].active) _ = active_timer_count.fetchAdd(1, .monotonic);
-    timers[s] = .{
+    if (!t.active) _ = active_timer_count.fetchAdd(1, .monotonic);
+    t.* = .{
         .hwnd = hWnd,
         .id = nIDEvent,
         .elapse_ms = if (uElapse < 10) 10 else uElapse, // Win32 minimum is 10ms
@@ -254,15 +242,14 @@ fn armTimer(hWnd: usize, nIDEvent: usize, uElapse: u32) usize {
 pub fn KillTimer(hWnd: usize, uIDEvent: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: KillTimer(hwnd={x}, id={d})\n", .{ hWnd, uIDEvent });
     timers_mutex.lock();
+    defer timers_mutex.unlock();
     for (&timers) |*t| {
         if (t.active and t.id == uIDEvent and t.hwnd == hWnd) {
             t.active = false;
             _ = active_timer_count.fetchSub(1, .monotonic);
-            timers_mutex.unlock();
             return 1;
         }
     }
-    timers_mutex.unlock();
     return 0; // Timer not found
 }
 

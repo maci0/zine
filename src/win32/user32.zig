@@ -971,24 +971,20 @@ test "read-only probes neither allocate nor resurrect dead windows" {
     try std.testing.expectEqual(@as(usize, 0), state.window_info_count);
 }
 
-test "removeHwndText drops destroyed windows" {
+test "removing a window text drops destroyed windows" {
     const saved_texts = state.hwnd_texts;
-    const saved_count = state.hwnd_text_count;
-    defer {
-        state.hwnd_texts = saved_texts;
-        state.hwnd_text_count = saved_count;
-    }
+    defer state.hwnd_texts = saved_texts;
 
-    state.hwnd_text_count = 0;
-    state.setHwndText(0x4444, "hello");
-    state.setHwndText(0x5555, "world");
-    try std.testing.expectEqual(@as(usize, 2), state.hwnd_text_count);
+    state.hwnd_texts.count = 0;
+    state.hwnd_texts.set(0x4444, "hello");
+    state.hwnd_texts.set(0x5555, "world");
+    try std.testing.expectEqual(@as(usize, 2), state.hwnd_texts.count);
 
-    state.removeHwndText(0x4444);
-    try std.testing.expectEqual(@as(usize, 1), state.hwnd_text_count);
+    state.hwnd_texts.remove(0x4444);
+    try std.testing.expectEqual(@as(usize, 1), state.hwnd_texts.count);
     var text_buf: [512]u8 = undefined;
-    try std.testing.expectEqualStrings("world", state.copyHwndText(0x5555, &text_buf));
+    try std.testing.expectEqualStrings("world", state.hwnd_texts.copy(0x5555, &text_buf));
 
-    state.removeHwndText(0x4444); // unknown hwnd is a no-op
-    try std.testing.expectEqual(@as(usize, 1), state.hwnd_text_count);
+    state.hwnd_texts.remove(0x4444); // unknown hwnd is a no-op
+    try std.testing.expectEqual(@as(usize, 1), state.hwnd_texts.count);
 }

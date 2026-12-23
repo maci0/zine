@@ -1,5 +1,6 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
+const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 
 const platform = @import("../../platform.zig");
@@ -76,19 +77,12 @@ pub fn DrawTextA(hdc: usize, lpchText: usize, cchText: i32, lprc: usize, fmt: u3
     const text_height = fh;
 
     if (lprc != 0) {
+        const rect = @as(*w32.RECT, @ptrFromInt(lprc));
         if (fmt & DT_CALCRECT != 0) {
-            // Update the rect with computed dimensions.
-            const bottom_ptr = @as(*i32, @ptrFromInt(lprc + 12));
-            const top_val = @as(*const i32, @ptrFromInt(lprc + 4)).*;
-            bottom_ptr.* = top_val + text_height;
-            const right_ptr = @as(*i32, @ptrFromInt(lprc + 8));
-            const left_val = @as(*const i32, @ptrFromInt(lprc)).*;
-            right_ptr.* = left_val + text_width;
+            rect.bottom = rect.top + text_height;
+            rect.right = rect.left + text_width;
         } else {
-            // Draw text at rect's top-left
-            const left = @as(*const i32, @ptrFromInt(lprc)).*;
-            const top = @as(*const i32, @ptrFromInt(lprc + 4)).*;
-            _ = drawing.TextOutA(hdc, left, top, lpchText, len);
+            _ = drawing.TextOutA(hdc, rect.left, rect.top, lpchText, len);
         }
     }
 

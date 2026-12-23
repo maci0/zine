@@ -152,16 +152,10 @@ pub fn stub_UnregisterClassA(lpClassName: usize, hInstance: usize) callconv(w32c
 const GCL_HMENU: i32 = -8;
 /// GCL_HBRBACKGROUND (-10): offset of the background brush in WNDCLASS.
 const GCL_HBRBACKGROUND: i32 = -10;
-/// GCL_HICON (-14): offset of the icon handle in WNDCLASS.
-const GCL_HICON: i32 = -14;
 /// GCL_STYLE (-16): WNDCLASS style field.
 const GCL_STYLE: i32 = -16;
 /// GCL_WNDPROC (-24): offset of the window procedure in WNDCLASS.
 const GCL_WNDPROC: i32 = -24;
-/// GCL_CBCLSEXTRA (-20): offset of cbClsExtra in WNDCLASS.
-const GCL_CBCLSEXTRA: i32 = -20;
-/// GCL_CBWNDEXTRA (-18): offset of cbWndExtra in WNDCLASS.
-const GCL_CBWNDEXTRA: i32 = -18;
 /// GCL_HMODULE (-2): offset of the instance handle in WNDCLASS.
 const GCL_HMODULE: i32 = -2;
 

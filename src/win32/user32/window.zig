@@ -442,20 +442,15 @@ fn createWindowExInternal(
     // Remember the control's initial text so GetWindowText / WM_GETTEXT read
     // it back (the edit/rich-edit controls use their own buffer instead).
     if (window_name.len > 0) {
-        user32.setHwndText(child_hwnd, window_name);
+        user32.hwnd_texts.set(child_hwnd, window_name);
     }
 
-    if (is_edit) {
-        // Multiline edit control → show native textarea in web UI
-        const is_multiline = (dwStyle & w32.ES_MULTILINE) != 0;
-        user32.setEditHwnd(child_hwnd);
-        renderer.showEditControl(is_multiline);
-    } else if (is_rich_edit) {
-        // RichEdit 1.0/2.0 control — same text machinery as EDIT (it is a
-        // superset of the edit control) plus the EM_* rich messages.
-        const is_multiline = (dwStyle & w32.ES_MULTILINE) != 0;
-        user32.setRichEditHwnd(child_hwnd);
-        renderer.showEditControl(is_multiline);
+    if (is_edit or is_rich_edit) {
+        // Multiline edit control → show native textarea in web UI. RichEdit
+        // 1.0/2.0 uses the same text machinery (it is a superset of the edit
+        // control) plus the EM_* rich messages.
+        if (is_edit) user32.setEditHwnd(child_hwnd) else user32.setRichEditHwnd(child_hwnd);
+        renderer.showEditControl((dwStyle & w32.ES_MULTILINE) != 0);
     } else if (class_name.len > 0 and class_name[0] != '?') {
         // Standard controls (BUTTON/STATIC) and common controls render as
         // native widgets in the web UI / FLTK. For standard controls the
@@ -604,7 +599,7 @@ pub fn stub_SetWindowTextA(hWnd: usize, lpString: usize) callconv(w32cc.WINAPI) 
             renderer.setTitle(title);
         } else {
             // Other child controls: store per-hwnd text (control-ization).
-            user32.setHwndText(hWnd, title);
+            user32.hwnd_texts.set(hWnd, title);
             renderer.updateControlText(@intCast(hWnd), title);
         }
     }
@@ -870,7 +865,7 @@ pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     }
     for (doomed[0..doomed_count]) |dead| {
         user32.removeWindowInfo(dead);
-        user32.removeHwndText(dead);
+        user32.hwnd_texts.remove(dead);
         @import("message.zig").releaseControlState(dead);
         @import("input.zig").killTimersForWindow(dead);
         if (user32.getFocusedHwnd() == dead) user32.setFocusedHwnd(0);
@@ -1135,6 +1130,20 @@ pub fn stub_CopyImage(h: usize, typ: u32, cx: i32, cy: i32, flags: u32) callconv
     return h;
 }
 
+const BF_LEFT: u32 = 0x0001;
+const BF_TOP: u32 = 0x0002;
+const BF_RIGHT: u32 = 0x0004;
+const BF_BOTTOM: u32 = 0x0008;
+const BF_RECT = BF_LEFT | BF_TOP | BF_RIGHT | BF_BOTTOM;
+
+/// Draws the one-pixel sides named by the BF_* bits just inside the rectangle.
+fn fillBorder(fb: anytype, left: i32, top: i32, right: i32, bottom: i32, sides: u32, top_left: u32, bottom_right: u32) void {
+    if ((sides & BF_TOP) != 0) fb.fillRect(left, top, right - left, 1, top_left);
+    if ((sides & BF_LEFT) != 0) fb.fillRect(left, top, 1, bottom - top, top_left);
+    if ((sides & BF_BOTTOM) != 0) fb.fillRect(left, bottom - 1, right - left, 1, bottom_right);
+    if ((sides & BF_RIGHT) != 0) fb.fillRect(right - 1, top, 1, bottom - top, bottom_right);
+}
+
 pub fn stub_DrawEdge(hdc: usize, qrc: usize, edge: u32, grfFlags: u32) callconv(w32cc.WINAPI) i32 {
     if (qrc == 0) return 0;
     const drawing = @import("../gdi32/drawing.zig");
@@ -1158,10 +1167,6 @@ pub fn stub_DrawEdge(hdc: usize, qrc: usize, edge: u32, grfFlags: u32) callconv(
     // EDGE_BUMP   = BDR_RAISEDOUTER | BDR_SUNKENINNER = 0x0009
 
     // Border flags
-    const BF_LEFT: u32 = 0x0001;
-    const BF_TOP: u32 = 0x0002;
-    const BF_RIGHT: u32 = 0x0004;
-    const BF_BOTTOM: u32 = 0x0008;
     const BF_MIDDLE: u32 = 0x0800;
     const BF_ADJUST: u32 = 0x2000;
 
@@ -1198,7 +1203,7 @@ pub fn stub_DrawEdge(hdc: usize, qrc: usize, edge: u32, grfFlags: u32) callconv(
 
     const has_outer = (edge & (BDR_RAISEDOUTER | BDR_SUNKENOUTER)) != 0;
     const has_inner = (edge & (BDR_RAISEDINNER | BDR_SUNKENINNER)) != 0;
-    const sides = if (grfFlags & (BF_LEFT | BF_TOP | BF_RIGHT | BF_BOTTOM) != 0) grfFlags else (BF_LEFT | BF_TOP | BF_RIGHT | BF_BOTTOM);
+    const sides = if (grfFlags & BF_RECT != 0) grfFlags else BF_RECT;
 
     var left = rc.left;
     var top = rc.top;
@@ -1210,24 +1215,15 @@ pub fn stub_DrawEdge(hdc: usize, qrc: usize, edge: u32, grfFlags: u32) callconv(
         fb.fillRect(left, top, right - left, bottom - top, face);
     }
 
-    // Draw outer edge
     if (has_outer) {
-        if ((sides & BF_TOP) != 0) fb.fillRect(left, top, right - left, 1, outer_tl);
-        if ((sides & BF_LEFT) != 0) fb.fillRect(left, top, 1, bottom - top, outer_tl);
-        if ((sides & BF_BOTTOM) != 0) fb.fillRect(left, bottom - 1, right - left, 1, outer_br);
-        if ((sides & BF_RIGHT) != 0) fb.fillRect(right - 1, top, 1, bottom - top, outer_br);
+        fillBorder(fb, left, top, right, bottom, sides, outer_tl, outer_br);
         left += 1;
         top += 1;
         right -= 1;
         bottom -= 1;
     }
-
-    // Draw inner edge
     if (has_inner) {
-        if ((sides & BF_TOP) != 0) fb.fillRect(left, top, right - left, 1, inner_tl);
-        if ((sides & BF_LEFT) != 0) fb.fillRect(left, top, 1, bottom - top, inner_tl);
-        if ((sides & BF_BOTTOM) != 0) fb.fillRect(left, bottom - 1, right - left, 1, inner_br);
-        if ((sides & BF_RIGHT) != 0) fb.fillRect(right - 1, top, 1, bottom - top, inner_br);
+        fillBorder(fb, left, top, right, bottom, sides, inner_tl, inner_br);
         left += 1;
         top += 1;
         right -= 1;
@@ -1270,16 +1266,7 @@ pub fn stub_FrameRect(hDC: usize, lprc: usize, hbr: usize) callconv(w32cc.WINAPI
         if (obj.obj_type == .Brush) color = obj.data.brush.color;
     }
 
-    const left = rc.left;
-    const top = rc.top;
-    const right = rc.right;
-    const bottom = rc.bottom;
-
-    // Draw 1-pixel border on each side
-    fb.fillRect(left, top, right - left, 1, color); // Top
-    fb.fillRect(left, bottom - 1, right - left, 1, color); // Bottom
-    fb.fillRect(left, top, 1, bottom - top, color); // Left
-    fb.fillRect(right - 1, top, 1, bottom - top, color); // Right
+    fillBorder(fb, rc.left, rc.top, rc.right, rc.bottom, BF_RECT, color, color);
 
     if (fb.is_screen) rend.markScreenDirty();
     return 1;
@@ -1420,10 +1407,7 @@ pub fn stub_OffsetRect(lprc: *user32.RECT, dx: i32, dy: i32) callconv(w32cc.WINA
 }
 
 pub fn stub_SetRectEmpty(lprc: *user32.RECT) callconv(w32cc.WINAPI) i32 {
-    lprc.left = 0;
-    lprc.top = 0;
-    lprc.right = 0;
-    lprc.bottom = 0;
+    lprc.* = std.mem.zeroes(user32.RECT);
     return 1;
 }
 
@@ -1459,10 +1443,7 @@ pub fn IntersectRect(lprcDst: *user32.RECT, lprcSrc1: *const user32.RECT, lprcSr
         lprcDst.bottom = bottom;
         return 1;
     }
-    lprcDst.left = 0;
-    lprcDst.top = 0;
-    lprcDst.right = 0;
-    lprcDst.bottom = 0;
+    lprcDst.* = std.mem.zeroes(user32.RECT);
     return 0;
 }
 
@@ -1545,10 +1526,7 @@ pub fn stub_GetUpdateRect(hWnd: usize, lpRect: usize, bErase: i32) callconv(w32c
     _ = bErase;
     if (lpRect != 0) {
         const rect = @as(*user32.RECT, @ptrFromInt(lpRect));
-        rect.left = 0;
-        rect.top = 0;
-        rect.right = 0;
-        rect.bottom = 0;
+        rect.* = std.mem.zeroes(user32.RECT);
     }
     return 0; // no update region
 }
@@ -1654,8 +1632,8 @@ const testing = std.testing;
 
 test "window text: length and text APIs agree for a control with text" {
     const hWnd: usize = 0x7788;
-    user32.setHwndText(hWnd, "Hello");
-    defer user32.removeHwndText(hWnd);
+    user32.hwnd_texts.set(hWnd, "Hello");
+    defer user32.hwnd_texts.remove(hWnd);
 
     var buf: [64]u8 = @splat(0xFF);
     const copied = stub_GetWindowTextA(hWnd, @intFromPtr(&buf), @intCast(buf.len));
@@ -1833,8 +1811,8 @@ test "RegisterClassA duplicate registration fails, first class intact" {
 
 test "GetWindowTextW copies UTF-16 units and its length agrees" {
     const hWnd: usize = 0x779A;
-    user32.setHwndText(hWnd, "Hello");
-    defer user32.removeHwndText(hWnd);
+    user32.hwnd_texts.set(hWnd, "Hello");
+    defer user32.hwnd_texts.remove(hWnd);
 
     var buf: [16]u16 = @splat(0xFFFF);
     const copied = GetWindowTextW(hWnd, @intFromPtr(&buf), @intCast(buf.len));

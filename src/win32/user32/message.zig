@@ -333,10 +333,10 @@ pub fn SendMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callcon
         } else if (hWnd == user32.getGlobalHwnd() or hWnd == DIALOG_HWND) {
             // Main window title update
             renderer.setTitle(text);
-        } else {
+        } else if (hWnd != 0) {
             // Other child controls: store per-hwnd so WM_GETTEXT /
             // GetWindowText read it back.
-            user32.setHwndText(hWnd, text);
+            user32.hwnd_texts.set(hWnd, text);
         }
         return 1;
     }
@@ -826,30 +826,15 @@ fn uncheckRadioGroup(hwnd: usize) void {
     if (n == 0 or self_idx == null) return;
     const self_i = self_idx.?;
 
-    // Group range: [start, end] of creation-order indices bounded by WS_GROUP.
+    // Group range: [start, end) of creation-order indices bounded by WS_GROUP.
     // The control carrying WS_GROUP starts its own group.
-    var start: usize = 0;
-    var i: usize = self_i;
-    while (true) {
-        if ((styles[i] & DLG_WS_GROUP) != 0) {
-            start = i;
-            break;
-        }
-        if (i == 0) break;
-        i -= 1;
-    }
-    var end: usize = n - 1;
-    i = self_i;
-    while (i + 1 < n) {
-        i += 1;
-        if ((styles[i] & DLG_WS_GROUP) != 0) {
-            end = i - 1;
-            break;
-        }
-    }
+    var start = self_i;
+    while (start > 0 and (styles[start] & DLG_WS_GROUP) == 0) start -= 1;
+    var end = self_i + 1;
+    while (end < n and (styles[end] & DLG_WS_GROUP) == 0) end += 1;
 
     const renderer = @import("../../gui/renderer.zig");
-    for (start..end + 1) |idx| {
+    for (start..end) |idx| {
         if (idx == self_i) continue;
         // The renderer notify runs after the lock drops.
         _ = setButtonChecked(radios[idx], 0) orelse continue;
@@ -969,7 +954,7 @@ pub fn getControlTextInto(hWnd: usize, buf: []u8) []const u8 {
     if (hWnd >= dialog_base and hWnd < dialog_base + 0x10000) {
         const ctrl_id: i32 = @intCast(hWnd ^ dialog_base);
         const dialog = @import("dialog.zig");
-        return dialog.copyCtrlText(ctrl_id, buf);
+        return dialog.ctrl_texts.copy(ctrl_id, buf);
     }
     var cls_buf: [64]u8 = undefined;
     if (copyControlClass(hWnd, &cls_buf)) |cls| {
@@ -977,7 +962,7 @@ pub fn getControlTextInto(hWnd: usize, buf: []u8) []const u8 {
             return copyListBoxSelectedText(hWnd, buf);
         }
     }
-    return user32.copyHwndText(hWnd, buf);
+    return user32.hwnd_texts.copy(hWnd, buf);
 }
 
 /// Push the current items of a listbox to the renderer (web/FLTK display).
