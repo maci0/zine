@@ -4,6 +4,7 @@ const env = @import("../loader/env.zig");
 const runtime = @import("../runtime.zig");
 const trace = @import("../trace.zig");
 const w32cc = @import("../calling_convention.zig");
+const noop = @import("com_noop.zig").noop;
 
 // --- DirectInput GUID constants (Data1 field) ---
 const GUID_SysMouse: u32 = 0x6F1D2B60;
@@ -20,12 +21,12 @@ pub const IDirectInput = extern struct {
 pub const IDirectInputVtbl = extern struct {
     QueryInterface: *const fn (*anyopaque, usize, *?*anyopaque) callconv(w32cc.WINAPI) i32,
     AddRef: *const fn (*IDirectInput) callconv(w32cc.WINAPI) u32,
-    Release: *const fn (*IDirectInput) callconv(w32cc.WINAPI) u32,
+    Release: usize,
     CreateDevice: *const fn (*IDirectInput, usize, *?*IDirectInputDevice, usize) callconv(w32cc.WINAPI) i32,
     EnumDevices: *const fn (*IDirectInput, u32, usize, usize, u32) callconv(w32cc.WINAPI) i32,
-    GetDeviceStatus: *const fn (*IDirectInput, usize) callconv(w32cc.WINAPI) i32,
-    RunControlPanel: *const fn (*IDirectInput, usize, u32) callconv(w32cc.WINAPI) i32,
-    Initialize: *const fn (*IDirectInput, usize, u32) callconv(w32cc.WINAPI) i32,
+    GetDeviceStatus: usize,
+    RunControlPanel: usize,
+    Initialize: usize,
 };
 
 /// IDirectInputDevice interface.
@@ -38,39 +39,39 @@ pub const IDirectInputDeviceVtbl = extern struct {
     // IUnknown
     QueryInterface: *const fn (*anyopaque, usize, *?*anyopaque) callconv(w32cc.WINAPI) i32,
     AddRef: *const fn (*IDirectInputDevice) callconv(w32cc.WINAPI) u32,
-    Release: *const fn (*IDirectInputDevice) callconv(w32cc.WINAPI) u32,
+    Release: usize,
     // IDirectInputDevice
     GetCapabilities: *const fn (*IDirectInputDevice, usize) callconv(w32cc.WINAPI) i32,
-    EnumObjects: *const fn (*IDirectInputDevice, usize, usize, u32) callconv(w32cc.WINAPI) i32,
-    GetProperty: *const fn (*IDirectInputDevice, usize, usize) callconv(w32cc.WINAPI) i32,
-    SetProperty: *const fn (*IDirectInputDevice, usize, usize) callconv(w32cc.WINAPI) i32,
+    EnumObjects: usize,
+    GetProperty: usize,
+    SetProperty: usize,
     Acquire: *const fn (*IDirectInputDevice) callconv(w32cc.WINAPI) i32,
     Unacquire: *const fn (*IDirectInputDevice) callconv(w32cc.WINAPI) i32,
     GetDeviceState: *const fn (*IDirectInputDevice, u32, usize) callconv(w32cc.WINAPI) i32,
     GetDeviceData: *const fn (*IDirectInputDevice, u32, usize, *u32, u32) callconv(w32cc.WINAPI) i32,
     SetDataFormat: *const fn (*IDirectInputDevice, usize) callconv(w32cc.WINAPI) i32,
-    SetEventNotification: *const fn (*IDirectInputDevice, usize) callconv(w32cc.WINAPI) i32,
-    SetCooperativeLevel: *const fn (*IDirectInputDevice, usize, u32) callconv(w32cc.WINAPI) i32,
-    GetObjectInfo: *const fn (*IDirectInputDevice, usize, u32, u32) callconv(w32cc.WINAPI) i32,
-    GetDeviceInfo: *const fn (*IDirectInputDevice, usize) callconv(w32cc.WINAPI) i32,
-    RunControlPanel: *const fn (*IDirectInputDevice, usize, u32) callconv(w32cc.WINAPI) i32,
-    Initialize: *const fn (*IDirectInputDevice, usize, u32, usize) callconv(w32cc.WINAPI) i32,
+    SetEventNotification: usize,
+    SetCooperativeLevel: usize,
+    GetObjectInfo: usize,
+    GetDeviceInfo: usize,
+    RunControlPanel: usize,
+    Initialize: usize,
     // IDirectInputDevice2
     CreateEffect: *const fn (*IDirectInputDevice, usize, usize, *?*anyopaque, usize) callconv(w32cc.WINAPI) i32,
-    EnumEffects: *const fn (*IDirectInputDevice, usize, usize, u32) callconv(w32cc.WINAPI) i32,
+    EnumEffects: usize,
     GetEffectInfo: *const fn (*IDirectInputDevice, usize, usize) callconv(w32cc.WINAPI) i32,
     GetForceFeedbackState: *const fn (*IDirectInputDevice, *u32) callconv(w32cc.WINAPI) i32,
-    SendForceFeedbackCommand: *const fn (*IDirectInputDevice, u32) callconv(w32cc.WINAPI) i32,
-    EnumCreatedEffectObjects: *const fn (*IDirectInputDevice, usize, usize, u32) callconv(w32cc.WINAPI) i32,
-    Escape: *const fn (*IDirectInputDevice, usize) callconv(w32cc.WINAPI) i32,
-    Poll: *const fn (*IDirectInputDevice) callconv(w32cc.WINAPI) i32,
+    SendForceFeedbackCommand: usize,
+    EnumCreatedEffectObjects: usize,
+    Escape: usize,
+    Poll: usize,
     SendDeviceData: *const fn (*IDirectInputDevice, u32, usize, *u32, u32) callconv(w32cc.WINAPI) i32,
     // IDirectInputDevice7
-    EnumEffectsInFile: *const fn (*IDirectInputDevice, usize, usize, usize, u32) callconv(w32cc.WINAPI) i32,
-    WriteEffectToFile: *const fn (*IDirectInputDevice, usize, u32, usize, u32) callconv(w32cc.WINAPI) i32,
+    EnumEffectsInFile: usize,
+    WriteEffectToFile: usize,
     // IDirectInputDevice8
-    BuildActionMap: *const fn (*IDirectInputDevice, usize, usize, u32) callconv(w32cc.WINAPI) i32,
-    SetActionMap: *const fn (*IDirectInputDevice, usize, usize, u32) callconv(w32cc.WINAPI) i32,
+    BuildActionMap: usize,
+    SetActionMap: usize,
     GetImageInfo: *const fn (*IDirectInputDevice, usize) callconv(w32cc.WINAPI) i32,
 };
 
@@ -230,11 +231,6 @@ fn dinput_AddRef(_: *IDirectInput) callconv(w32cc.WINAPI) u32 {
     return 1;
 }
 
-fn dinput_Release(_: *IDirectInput) callconv(w32cc.WINAPI) u32 {
-    if (trace.enable_tracing) trace.print("DINPUT: IDirectInput::Release\n", .{});
-    return 0;
-}
-
 fn dinput_CreateDevice(_: *IDirectInput, rguid: usize, lplpDirectInputDevice: *?*IDirectInputDevice, _: usize) callconv(w32cc.WINAPI) i32 {
     // Identify device by GUID.Data1
     var dev_type: DeviceType = .unknown;
@@ -280,18 +276,6 @@ fn dinput_EnumDevices(_: *IDirectInput, _: u32, lpCallback: usize, pvRef: usize,
     return 0; // DI_OK
 }
 
-fn dinput_GetDeviceStatus(_: *IDirectInput, _: usize) callconv(w32cc.WINAPI) i32 {
-    return 0; // DI_OK
-}
-
-fn dinput_RunControlPanel(_: *IDirectInput, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
-    return 0; // DI_OK
-}
-
-fn dinput_Initialize(_: *IDirectInput, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
-    return 0; // DI_OK
-}
-
 // IDirectInputDevice Implementation
 
 fn device_QueryInterface(this: *anyopaque, _: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
@@ -303,30 +287,10 @@ fn device_AddRef(_: *IDirectInputDevice) callconv(w32cc.WINAPI) u32 {
     return 1;
 }
 
-fn device_Release(_: *IDirectInputDevice) callconv(w32cc.WINAPI) u32 {
-    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::Release\n", .{});
-    return 0;
-}
-
 fn device_GetCapabilities(this: *IDirectInputDevice, lpDIDevCaps: usize) callconv(w32cc.WINAPI) i32 {
     _ = lpDIDevCaps;
     if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::GetCapabilities ({s})\n", .{@tagName(getDeviceType(this))});
     // Game should handle zero-filled caps gracefully
-    return 0; // DI_OK
-}
-
-fn device_EnumObjects(_: *IDirectInputDevice, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::EnumObjects\n", .{});
-    return 0; // DI_OK
-}
-
-fn device_GetProperty(_: *IDirectInputDevice, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::GetProperty\n", .{});
-    return 0; // DI_OK
-}
-
-fn device_SetProperty(_: *IDirectInputDevice, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::SetProperty\n", .{});
     return 0; // DI_OK
 }
 
@@ -446,42 +410,9 @@ fn device_SetDataFormat(this: *IDirectInputDevice, lpFormat: usize) callconv(w32
     return 0; // DI_OK
 }
 
-fn device_SetEventNotification(_: *IDirectInputDevice, hEvent: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hEvent;
-    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::SetEventNotification\n", .{});
-    return 0; // DI_OK
-}
-
-fn device_SetCooperativeLevel(_: *IDirectInputDevice, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::SetCooperativeLevel\n", .{});
-    return 0; // DI_OK
-}
-
-fn device_GetObjectInfo(_: *IDirectInputDevice, _: usize, _: u32, _: u32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::GetObjectInfo\n", .{});
-    return 0; // DI_OK
-}
-
-fn device_GetDeviceInfo(_: *IDirectInputDevice, _: usize) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("DINPUT: IDirectInputDevice::GetDeviceInfo\n", .{});
-    return 0; // DI_OK
-}
-
-fn device_RunControlPanel(_: *IDirectInputDevice, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
-    return 0; // DI_OK
-}
-
-fn device_Initialize(_: *IDirectInputDevice, _: usize, _: u32, _: usize) callconv(w32cc.WINAPI) i32 {
-    return 0; // DI_OK
-}
-
 fn device_CreateEffect(_: *IDirectInputDevice, _: usize, _: usize, ppEffect: *?*anyopaque, _: usize) callconv(w32cc.WINAPI) i32 {
     ppEffect.* = null;
     return @bitCast(@as(u32, 0x80004001)); // E_NOTIMPL
-}
-
-fn device_EnumEffects(_: *IDirectInputDevice, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
-    return 0; // DI_OK
 }
 
 fn device_GetEffectInfo(_: *IDirectInputDevice, _: usize, _: usize) callconv(w32cc.WINAPI) i32 {
@@ -493,40 +424,8 @@ fn device_GetForceFeedbackState(_: *IDirectInputDevice, pdwOut: *u32) callconv(w
     return 0; // DI_OK
 }
 
-fn device_SendForceFeedbackCommand(_: *IDirectInputDevice, _: u32) callconv(w32cc.WINAPI) i32 {
-    return 0; // DI_OK
-}
-
-fn device_EnumCreatedEffectObjects(_: *IDirectInputDevice, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
-    return 0; // DI_OK
-}
-
-fn device_Escape(_: *IDirectInputDevice, _: usize) callconv(w32cc.WINAPI) i32 {
-    return 0; // DI_OK
-}
-
-fn device_Poll(_: *IDirectInputDevice) callconv(w32cc.WINAPI) i32 {
-    return 0; // DI_OK
-}
-
 fn device_SendDeviceData(_: *IDirectInputDevice, _: u32, _: usize, pdwInOut: *u32, _: u32) callconv(w32cc.WINAPI) i32 {
     pdwInOut.* = 0;
-    return 0; // DI_OK
-}
-
-fn device_EnumEffectsInFile(_: *IDirectInputDevice, _: usize, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
-    return 0; // DI_OK
-}
-
-fn device_WriteEffectToFile(_: *IDirectInputDevice, _: usize, _: u32, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
-    return 0; // DI_OK
-}
-
-fn device_BuildActionMap(_: *IDirectInputDevice, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
-    return 0; // DI_OK
-}
-
-fn device_SetActionMap(_: *IDirectInputDevice, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
     return 0; // DI_OK
 }
 
@@ -547,47 +446,47 @@ pub fn initVtables() void {
     device_vtbl = .{
         .QueryInterface = @ptrCast(&device_QueryInterface),
         .AddRef = device_AddRef,
-        .Release = device_Release,
+        .Release = noop(1, "DINPUT: IDirectInputDevice::Release"),
         .GetCapabilities = device_GetCapabilities,
-        .EnumObjects = device_EnumObjects,
-        .GetProperty = device_GetProperty,
-        .SetProperty = device_SetProperty,
+        .EnumObjects = noop(4, "DINPUT: IDirectInputDevice::EnumObjects"),
+        .GetProperty = noop(3, "DINPUT: IDirectInputDevice::GetProperty"),
+        .SetProperty = noop(3, "DINPUT: IDirectInputDevice::SetProperty"),
         .Acquire = device_Acquire,
         .Unacquire = device_Unacquire,
         .GetDeviceState = device_GetDeviceState,
         .GetDeviceData = device_GetDeviceData,
         .SetDataFormat = device_SetDataFormat,
-        .SetEventNotification = device_SetEventNotification,
-        .SetCooperativeLevel = device_SetCooperativeLevel,
-        .GetObjectInfo = device_GetObjectInfo,
-        .GetDeviceInfo = device_GetDeviceInfo,
-        .RunControlPanel = device_RunControlPanel,
-        .Initialize = device_Initialize,
+        .SetEventNotification = noop(2, "DINPUT: IDirectInputDevice::SetEventNotification"),
+        .SetCooperativeLevel = noop(3, "DINPUT: IDirectInputDevice::SetCooperativeLevel"),
+        .GetObjectInfo = noop(4, "DINPUT: IDirectInputDevice::GetObjectInfo"),
+        .GetDeviceInfo = noop(2, "DINPUT: IDirectInputDevice::GetDeviceInfo"),
+        .RunControlPanel = noop(3, null),
+        .Initialize = noop(4, null),
         .CreateEffect = device_CreateEffect,
-        .EnumEffects = device_EnumEffects,
+        .EnumEffects = noop(4, null),
         .GetEffectInfo = device_GetEffectInfo,
         .GetForceFeedbackState = device_GetForceFeedbackState,
-        .SendForceFeedbackCommand = device_SendForceFeedbackCommand,
-        .EnumCreatedEffectObjects = device_EnumCreatedEffectObjects,
-        .Escape = device_Escape,
-        .Poll = device_Poll,
+        .SendForceFeedbackCommand = noop(2, null),
+        .EnumCreatedEffectObjects = noop(4, null),
+        .Escape = noop(2, null),
+        .Poll = noop(1, null),
         .SendDeviceData = device_SendDeviceData,
-        .EnumEffectsInFile = device_EnumEffectsInFile,
-        .WriteEffectToFile = device_WriteEffectToFile,
-        .BuildActionMap = device_BuildActionMap,
-        .SetActionMap = device_SetActionMap,
+        .EnumEffectsInFile = noop(5, null),
+        .WriteEffectToFile = noop(5, null),
+        .BuildActionMap = noop(4, null),
+        .SetActionMap = noop(4, null),
         .GetImageInfo = device_GetImageInfo,
     };
 
     dinput_vtbl = .{
         .QueryInterface = @ptrCast(&dinput_QueryInterface),
         .AddRef = dinput_AddRef,
-        .Release = dinput_Release,
+        .Release = noop(1, "DINPUT: IDirectInput::Release"),
         .CreateDevice = dinput_CreateDevice,
         .EnumDevices = dinput_EnumDevices,
-        .GetDeviceStatus = dinput_GetDeviceStatus,
-        .RunControlPanel = dinput_RunControlPanel,
-        .Initialize = dinput_Initialize,
+        .GetDeviceStatus = noop(2, null),
+        .RunControlPanel = noop(3, null),
+        .Initialize = noop(3, null),
     };
 
     global_dinput.lpVtbl = &dinput_vtbl;

@@ -66,8 +66,7 @@ pub fn time(time_out: ?*i32) callconv(.c) i32 {
     // Floor division: a pre-epoch clock at -0.5s is -1s (1969-12-31
     // 23:59:59), matching the floor split GetLocalTime and ftime use;
     // truncating reported the epoch with the second lost.
-    const secs = @divFloor(runtime.nanoTimestamp(), std.time.ns_per_s);
-    const t = @as(i32, @intCast(std.math.clamp(secs, std.math.minInt(i32), std.math.maxInt(i32))));
+    const t = std.math.lossyCast(i32, time64(null));
     if (time_out) |p| p.* = t;
     return t;
 }
@@ -114,6 +113,21 @@ var ctime_buf: [26]u8 = undefined;
 const day_names = [_][]const u8{ "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
 const mon_names = [_][]const u8{ "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
 
+/// "Www Mmm dd hh:mm:ss yyyy\n" with dd right-aligned in 3 columns. Names
+/// fold out-of-range fields instead of indexing out of bounds; negative
+/// numbers print as zero.
+fn formatTm(buf: []u8, tm: *const Tm) ![]u8 {
+    return std.mem.print(buf, "{s} {s}{d:>3} {d:0>2}:{d:0>2}:{d:0>2} {d}\n", .{
+        day_names[@intCast(@mod(tm.tm_wday, 7))],
+        mon_names[@intCast(@mod(tm.tm_mon, 12))],
+        @as(u32, @intCast(@max(tm.tm_mday, 0))),
+        @as(u32, @intCast(@max(tm.tm_hour, 0))),
+        @as(u32, @intCast(@max(tm.tm_min, 0))),
+        @as(u32, @intCast(@max(tm.tm_sec, 0))),
+        @as(i64, tm.tm_year) + 1900,
+    });
+}
+
 /// Convert time_t to a string. Returns a static buffer: "Day Mon DD HH:MM:SS YYYY\n\0"
 /// Implementation status: Partially implemented
 pub fn ctime(time_in: ?*const i32) callconv(.c) [*]const u8 {
@@ -123,22 +137,9 @@ pub fn ctime(time_in: ?*const i32) callconv(.c) [*]const u8 {
     if (time_in) |p| {
         fillTmSigned(&tm, p.*);
     }
-    const wday: usize = @intCast(@mod(tm.tm_wday, 7));
-    const mon: usize = @intCast(@mod(tm.tm_mon, 12));
-    const result = std.mem.print(&ctime_buf, "{s} {s} {d: >2} {d:0>2}:{d:0>2}:{d:0>2} {d}\n", .{
-        day_names[wday],
-        mon_names[mon],
-        @as(u32, @intCast(@max(tm.tm_mday, 0))),
-        @as(u32, @intCast(@max(tm.tm_hour, 0))),
-        @as(u32, @intCast(@max(tm.tm_min, 0))),
-        @as(u32, @intCast(@max(tm.tm_sec, 0))),
-        @as(i64, tm.tm_year) + 1900,
-    }) catch {
-        @memcpy(ctime_buf[0..25], "Thu Jan 01 00:00:00 1970\n");
-        ctime_buf[25] = 0;
-        return &ctime_buf;
-    };
-    if (result.len < ctime_buf.len) ctime_buf[result.len] = 0;
+    // A 32-bit instant always has a four-digit year, so 25 bytes and the NUL.
+    const result = formatTm(&ctime_buf, &tm) catch unreachable;
+    ctime_buf[result.len] = 0;
     if (trace.enable_tracing) trace.print("MSVCRT: ctime -> '{s}'\n", .{result});
     return &ctime_buf;
 }
@@ -224,18 +225,21 @@ pub fn stub_futime(fd: i32, times_ptr: usize) callconv(.c) i32 {
     return rc;
 }
 
-/// Convert struct tm to time_t.
-/// Implementation status: Partially implemented
-pub fn mktime(tm: *Tm) callconv(.c) i32 {
+/// The UTC instant the broken-down fields name, out-of-range ones included.
+fn tmSeconds(tm: *const Tm) i64 {
     // Normalize the month into [1, 12], carrying overflow into the year.
     // tm_mon is 0-based; @divFloor/@mod handle out-of-range and negative values.
     const y: i64 = @as(i64, tm.tm_year) + 1900 + @divFloor(tm.tm_mon, 12);
     const m: i64 = @mod(tm.tm_mon, 12) + 1;
-
     // Days from epoch (1970-01-01), exact Gregorian calendar.
-    const total_days = civil_time.daysFromCivil(y, m, tm.tm_mday);
+    const days = civil_time.daysFromCivil(y, m, tm.tm_mday);
+    return days * 86400 + @as(i64, tm.tm_hour) * 3600 + @as(i64, tm.tm_min) * 60 + @as(i64, tm.tm_sec);
+}
 
-    const total_secs = total_days * 86400 + @as(i64, tm.tm_hour) * 3600 + @as(i64, tm.tm_min) * 60 + @as(i64, tm.tm_sec);
+/// Convert struct tm to time_t.
+/// Implementation status: Partially implemented
+pub fn mktime(tm: *Tm) callconv(.c) i32 {
+    const total_secs = tmSeconds(tm);
 
     // The 32-bit mktime return is a signed time_t: values from
     // 1901-12-13 to 2038-01-19 are representable (negative results before
@@ -252,10 +256,7 @@ pub fn mktime(tm: *Tm) callconv(.c) i32 {
 /// 1901-12-13 round-trip through _localtime64 instead of failing as -1.
 /// Implementation status: Partially implemented
 pub fn mktime64(tm: *Tm) callconv(.c) i64 {
-    const y: i64 = @as(i64, tm.tm_year) + 1900 + @divFloor(tm.tm_mon, 12);
-    const m: i64 = @mod(tm.tm_mon, 12) + 1;
-    const total_days = civil_time.daysFromCivil(y, m, tm.tm_mday);
-    const total_secs = total_days * 86400 + @as(i64, tm.tm_hour) * 3600 + @as(i64, tm.tm_min) * 60 + @as(i64, tm.tm_sec);
+    const total_secs = tmSeconds(tm);
     fillTmSigned(tm, total_secs);
     return total_secs;
 }
@@ -300,17 +301,7 @@ pub fn asctime(tm_ptr: usize) callconv(.c) [*]const u8 {
     } else if (trace.enable_tracing) {
         trace.print("MSVCRT: asctime(NULL tm) -> epoch\n", .{});
     }
-    const wday: usize = @intCast(@mod(tm.tm_wday, 7));
-    const mon: usize = @intCast(@mod(tm.tm_mon, 12));
-    const result = std.mem.print(&asctime_buf, "{s} {s}{d:>3} {d:0>2}:{d:0>2}:{d:0>2} {d}\n", .{
-        day_names[wday],
-        mon_names[mon],
-        @as(u32, @intCast(@max(tm.tm_mday, 0))),
-        @as(u32, @intCast(@max(tm.tm_hour, 0))),
-        @as(u32, @intCast(@max(tm.tm_min, 0))),
-        @as(u32, @intCast(@max(tm.tm_sec, 0))),
-        @as(i64, tm.tm_year) + 1900,
-    }) catch {
+    const result = formatTm(&asctime_buf, &tm) catch {
         const fallback = "Thu Jan  1 00:00:00 1970\n";
         @memcpy(asctime_buf[0..fallback.len], fallback);
         asctime_buf[fallback.len] = 0;
@@ -344,85 +335,52 @@ pub fn time64(t: ?*align(1) i64) callconv(.c) i64 {
     return ts;
 }
 
-var tm64_buf: [64]u8 = @as([64]u8, @splat(0));
-/// Guest-side storage for localtime64 results: one persistent block reused
-/// per call (see asctime_guest_buf), so a guest calling it in a loop does
-/// not grow the free-less guest heap one 64-byte block at a time.
-var tm64_guest_buf: ?*[64]u8 = null;
+/// Static result storage of one 64-bit broken-down-time function: `guest` is
+/// one persistent guest-heap block reused per call (see asctime_guest_buf),
+/// so a guest calling it in a loop does not grow the free-less guest heap one
+/// 64-byte block at a time; `host` serves when there is no guest memory.
+const Tm64Buffer = struct {
+    host: [64]u8 = @splat(0),
+    guest: ?*[64]u8 = null,
+
+    /// Breaks down the time_t at guest address `t`. A null pointer yields the
+    /// epoch, matching the 32-bit localtime. The 64-bit time_t keeps dates past
+    /// the 2038 32-bit limit and before 1970, so the value is read as i64 and
+    /// broken down signed.
+    fn fill(self: *Tm64Buffer, t: usize) *[64]u8 {
+        time_static_mutex.lock();
+        defer time_static_mutex.unlock();
+        const ts: i64 = if (t != 0) @as(*align(1) const i64, @ptrFromInt(trace.addr(t))).* else 0;
+        var tm: Tm = .{};
+        fillTmSigned(&tm, ts);
+        // On WASM, serve from guest memory so x86 can dereference it.
+        if (x86_memory.guest_memory != null and self.guest == null) {
+            self.guest = @ptrCast(@import("../shared.zig").raw_alloc(64));
+        }
+        const out = if (x86_memory.guest_memory != null) self.guest orelse &self.host else &self.host;
+        @memset(out, 0);
+        @memcpy(out[0..@sizeOf(Tm)], std.mem.asBytes(&tm));
+        return out;
+    }
+};
+
+var localtime64_buf: Tm64Buffer = .{};
+var gmtime64_buf: Tm64Buffer = .{};
 
 /// 64-bit version of localtime(). Returns a static buffer.
 /// struct tm is 40 bytes; the buffer is oversized so a guest that reads past
 /// the struct sees zeroes rather than unrelated memory.
 /// Implementation status: Partially implemented
 pub fn localtime64(t: usize) callconv(.c) *[64]u8 {
-    time_static_mutex.lock();
-    defer time_static_mutex.unlock();
-    // A null time pointer yields the epoch, matching the 32-bit localtime.
-    // The 64-bit time_t keeps dates past the 2038 32-bit limit and before
-    // 1970, so the value is read as i64 and broken down signed.
-    var ts: i64 = 0;
-    if (t != 0) {
-        const src: *align(1) const i64 = @ptrFromInt(trace.addr(t));
-        ts = src.*;
-    }
-    var tm: Tm = .{};
-    fillTmSigned(&tm, ts);
-    // On WASM, serve from one persistent guest-memory block so x86 can
-    // dereference it and repeated calls don't grow the heap.
-    const stub_common = @import("../shared.zig");
-    if (x86_memory.guest_memory != null) {
-        if (tm64_guest_buf == null) {
-            if (stub_common.raw_alloc(64)) |raw| {
-                tm64_guest_buf = @as(*[64]u8, @ptrCast(raw));
-            }
-        }
-        if (tm64_guest_buf) |ptr| {
-            @memset(ptr, 0);
-            @memcpy(ptr[0..@sizeOf(Tm)], std.mem.asBytes(&tm));
-            return ptr;
-        }
-        @memset(&tm64_buf, 0);
-        @memcpy(tm64_buf[0..@sizeOf(Tm)], std.mem.asBytes(&tm));
-        return &tm64_buf;
-    }
-    @memset(&tm64_buf, 0);
-    @memcpy(tm64_buf[0..@sizeOf(Tm)], std.mem.asBytes(&tm));
-    return &tm64_buf;
+    return localtime64_buf.fill(t);
 }
-
-var gmtime64_guest_buf: ?*[64]u8 = null;
-var gmtime64_buf: [64]u8 = @as([64]u8, @splat(0));
 
 /// 64-bit gmtime(). Returns a static buffer, separate from _localtime64's
 /// so holding both results at once does not alias. On the UTC guest clock
 /// the fields match _localtime64 for the same instant.
 /// Implementation status: Partially implemented
 pub fn gmtime64(t: usize) callconv(.c) *[64]u8 {
-    time_static_mutex.lock();
-    defer time_static_mutex.unlock();
-    var ts: i64 = 0;
-    if (t != 0) {
-        const src: *align(1) const i64 = @ptrFromInt(trace.addr(t));
-        ts = src.*;
-    }
-    var tm: Tm = .{};
-    fillTmSigned(&tm, ts);
-    const stub_common = @import("../shared.zig");
-    if (x86_memory.guest_memory != null) {
-        if (gmtime64_guest_buf == null) {
-            if (stub_common.raw_alloc(64)) |raw| {
-                gmtime64_guest_buf = @as(*[64]u8, @ptrCast(raw));
-            }
-        }
-        if (gmtime64_guest_buf) |ptr| {
-            @memset(ptr, 0);
-            @memcpy(ptr[0..@sizeOf(Tm)], std.mem.asBytes(&tm));
-            return ptr;
-        }
-    }
-    @memset(&gmtime64_buf, 0);
-    @memcpy(gmtime64_buf[0..@sizeOf(Tm)], std.mem.asBytes(&tm));
-    return &gmtime64_buf;
+    return gmtime64_buf.fill(t);
 }
 
 /// struct __timeb64 for _ftime64: 64-bit time_t seconds plus ms, timezone, dstflag.
@@ -511,15 +469,11 @@ pub fn strftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) ca
         const ch = fmt[i];
         i += 1;
         if (ch != '%') {
-            if (pos >= cap) return 0;
-            scratch[pos] = ch;
-            pos += 1;
+            if (!appendStr(scratch[0..cap], &pos, &.{ch})) return 0;
             continue;
         }
         if (i >= fmt.len) {
-            if (pos >= cap) return 0;
-            scratch[pos] = '%';
-            pos += 1;
+            if (!appendStr(scratch[0..cap], &pos, "%")) return 0;
             break;
         }
         const spec = fmt[i];
@@ -536,13 +490,10 @@ pub fn strftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) ca
             // (std.fmt reserves the pad slot for the sign). Wild guest tm
             // fields fold to 0 via @max, matching ctime/asctime below;
             // @mod results are already non-negative and cast directly.
-            'c' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{s} {s} {d: >2} {d:0>2}:{d:0>2}:{d:0>2} {d}", .{
-                    day_names[wday],           mon_names[mon],            pad2(tm.tm_mday), pad2(@mod(tm.tm_hour, 24)),
-                    pad2(@mod(tm.tm_min, 60)), pad2(@mod(tm.tm_sec, 60)), year_full,
-                }) catch break :blk null;
-                break :blk s;
-            },
+            'c' => std.fmt.bufPrint(&num_buf, "{s} {s} {d: >2} {d:0>2}:{d:0>2}:{d:0>2} {d}", .{
+                day_names[wday],           mon_names[mon],            pad2(tm.tm_mday), pad2(@mod(tm.tm_hour, 24)),
+                pad2(@mod(tm.tm_min, 60)), pad2(@mod(tm.tm_sec, 60)), year_full,
+            }) catch null,
             'C' => blk: {
                 // The signed floor century, zero-padded: %C and %y must
                 // recombine to the year (floor*100 + floored %y == year).
@@ -552,97 +503,40 @@ pub fn strftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) ca
                 // century wider than two digits (100, 199, -2) prints in
                 // full, matching the C library: the pad is a minimum width.
                 const century = @divFloor(year_full, 100);
-                const s = if (century >= 0)
-                    std.fmt.bufPrint(&num_buf, "{d:0>2}", .{@as(u64, @intCast(century))}) catch break :blk null
+                break :blk (if (century >= 0)
+                    std.fmt.bufPrint(&num_buf, "{d:0>2}", .{@as(u64, @intCast(century))})
                 else
-                    std.fmt.bufPrint(&num_buf, "-{d}", .{@as(u64, @intCast(-century))}) catch break :blk null;
-                break :blk s;
+                    std.fmt.bufPrint(&num_buf, "{d}", .{century})) catch null;
             },
-            'd' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(tm.tm_mday)}) catch break :blk null;
-                break :blk s;
-            },
-            'e' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d: >2}", .{pad2(tm.tm_mday)}) catch break :blk null;
-                break :blk s;
-            },
-            'H' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(tm.tm_hour, 24))}) catch break :blk null;
-                break :blk s;
-            },
-            'I' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(hour12)}) catch break :blk null;
-                break :blk s;
-            },
-            'j' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>3}", .{pad3(tm.tm_yday + 1)}) catch break :blk null;
-                break :blk s;
-            },
-            'm' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(tm.tm_mon + 1)}) catch break :blk null;
-                break :blk s;
-            },
-            'M' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(tm.tm_min, 60))}) catch break :blk null;
-                break :blk s;
-            },
+            'd' => std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(tm.tm_mday)}) catch null,
+            'e' => std.fmt.bufPrint(&num_buf, "{d: >2}", .{pad2(tm.tm_mday)}) catch null,
+            'H' => std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(tm.tm_hour, 24))}) catch null,
+            'I' => std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(hour12)}) catch null,
+            'j' => std.fmt.bufPrint(&num_buf, "{d:0>3}", .{pad3(tm.tm_yday + 1)}) catch null,
+            'm' => std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(tm.tm_mon + 1)}) catch null,
+            'M' => std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(tm.tm_min, 60))}) catch null,
             'n' => "\n",
             'p' => if (@mod(tm.tm_hour, 24) < 12) "AM" else "PM",
-            'S' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(tm.tm_sec, 60))}) catch break :blk null;
-                break :blk s;
-            },
+            'S' => std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(tm.tm_sec, 60))}) catch null,
             // Seconds since the Unix epoch (UTC guest clock): recompute the
             // instant from the broken-down fields so %s round-trips with
             // mktime instead of failing the whole format. The fields are
             // folded as mktime folds them (@mod/@divFloor), so an
             // out-of-range tm still yields its normalized instant.
-            's' => blk: {
-                const y: i64 = @as(i64, tm.tm_year) + 1900 + @divFloor(tm.tm_mon, 12);
-                const mo: i64 = @mod(tm.tm_mon, 12) + 1;
-                const days = civil_time.daysFromCivil(y, mo, tm.tm_mday);
-                const secs = days * 86400 + @as(i64, tm.tm_hour) * 3600 + @as(i64, tm.tm_min) * 60 + @as(i64, tm.tm_sec);
-                const s = std.fmt.bufPrint(&num_buf, "{d}", .{secs}) catch break :blk null;
-                break :blk s;
-            },
+            's' => std.fmt.bufPrint(&num_buf, "{d}", .{tmSeconds(&tm)}) catch null,
             't' => "\t",
-            'U' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(weekNumber(&tm, true))}) catch break :blk null;
-                break :blk s;
-            },
-            'w' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d}", .{wday}) catch break :blk null;
-                break :blk s;
-            },
-            'W' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(weekNumber(&tm, false))}) catch break :blk null;
-                break :blk s;
-            },
-            'x' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}/{d:0>2}/{d:0>2}", .{ pad2(tm.tm_mon + 1), pad2(tm.tm_mday), pad2(@mod(year_full, 100)) }) catch break :blk null;
-                break :blk s;
-            },
-            'X' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}:{d:0>2}:{d:0>2}", .{ pad2(hour12), pad2(@mod(tm.tm_min, 60)), pad2(@mod(tm.tm_sec, 60)) }) catch break :blk null;
-                break :blk s;
-            },
-            'y' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(year_full, 100))}) catch break :blk null;
-                break :blk s;
-            },
-            'Y' => blk: {
-                const s = std.fmt.bufPrint(&num_buf, "{d}", .{year_full}) catch break :blk null;
-                break :blk s;
-            },
+            'U' => std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(weekNumber(&tm, true))}) catch null,
+            'w' => std.fmt.bufPrint(&num_buf, "{d}", .{wday}) catch null,
+            'W' => std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(weekNumber(&tm, false))}) catch null,
+            'x' => std.fmt.bufPrint(&num_buf, "{d:0>2}/{d:0>2}/{d:0>2}", .{ pad2(tm.tm_mon + 1), pad2(tm.tm_mday), pad2(@mod(year_full, 100)) }) catch null,
+            'X' => std.fmt.bufPrint(&num_buf, "{d:0>2}:{d:0>2}:{d:0>2}", .{ pad2(hour12), pad2(@mod(tm.tm_min, 60)), pad2(@mod(tm.tm_sec, 60)) }) catch null,
+            'y' => std.fmt.bufPrint(&num_buf, "{d:0>2}", .{pad2(@mod(year_full, 100))}) catch null,
+            'Y' => std.fmt.bufPrint(&num_buf, "{d}", .{year_full}) catch null,
             'z' => "+0000",
             'Z' => "UTC",
             else => null,
         };
-        if (expanded) |exp| {
-            if (!appendStr(scratch[0..cap], &pos, exp)) return 0;
-        } else {
-            return 0;
-        }
+        if (!appendStr(scratch[0..cap], &pos, expanded orelse return 0)) return 0;
     }
     @memcpy(out[0..pos], scratch[0..pos]);
     out[pos] = 0;
@@ -656,24 +550,22 @@ pub fn strftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) ca
 pub fn wcsftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) callconv(.c) usize {
     if (str == 0 or format_ptr < 0x10000 or tm_ptr < 0x10000 or maxsize == 0) return 0;
     const wide_fmt = trace.c_span_w(format_ptr);
-    // Narrow the format to ASCII bytes; a non-ASCII unit cannot be a
-    // conversion specifier here and fails the whole format.
-    var fmt_buf: [512]u8 = undefined;
-    if (wide_fmt.len >= fmt_buf.len) return 0;
-    for (wide_fmt, 0..) |unit, idx| {
-        if (unit > 0x7F) return 0;
-        fmt_buf[idx] = @intCast(unit);
-    }
     // Stage host copies in statics: strftime reads through trace.addr,
     // which is the identity on native targets but translates on WASM,
     // so a stack buffer passed by host address would be mistranslated
     // there. The static staging keeps both paths on one code route.
     const staging = struct {
-        var fmt_storage: [513]u8 = undefined;
+        var fmt_storage: [512]u8 = undefined;
         var tm_storage: Tm = undefined;
         var out_storage: [1024]u8 = undefined;
     };
-    @memcpy(staging.fmt_storage[0..wide_fmt.len], fmt_buf[0..wide_fmt.len]);
+    // Narrow the format to ASCII bytes; a non-ASCII unit cannot be a
+    // conversion specifier here and fails the whole format.
+    if (wide_fmt.len >= staging.fmt_storage.len) return 0;
+    for (wide_fmt, 0..) |unit, idx| {
+        if (unit > 0x7F) return 0;
+        staging.fmt_storage[idx] = @intCast(unit);
+    }
     staging.fmt_storage[wide_fmt.len] = 0;
     const src: *align(1) const Tm = @ptrFromInt(trace.addr(tm_ptr));
     staging.tm_storage = src.*;
@@ -691,10 +583,9 @@ pub fn wcsftime(str: usize, maxsize: usize, format_ptr: usize, tm_ptr: usize) ca
 pub fn strtime(buf_ptr: usize) callconv(.c) void {
     if (buf_ptr < 0x10000) return;
     var tm: Tm = .{};
-    fillTmSigned(&tm, @intCast(@divFloor(runtime.nanoTimestamp(), std.time.ns_per_s)));
+    fillTmSigned(&tm, time64(null));
     const out = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
-    const s = std.fmt.bufPrint(out[0..9], "{d:0>2}:{d:0>2}:{d:0>2}", .{ pad2(tm.tm_hour), pad2(tm.tm_min), pad2(tm.tm_sec) }) catch return;
-    _ = s;
+    _ = std.fmt.bufPrint(out[0..9], "{d:0>2}:{d:0>2}:{d:0>2}", .{ pad2(tm.tm_hour), pad2(tm.tm_min), pad2(tm.tm_sec) }) catch return;
     out[8] = 0;
 }
 
@@ -703,10 +594,9 @@ pub fn strtime(buf_ptr: usize) callconv(.c) void {
 pub fn strdate(buf_ptr: usize) callconv(.c) void {
     if (buf_ptr < 0x10000) return;
     var tm: Tm = .{};
-    fillTmSigned(&tm, @intCast(@divFloor(runtime.nanoTimestamp(), std.time.ns_per_s)));
+    fillTmSigned(&tm, time64(null));
     const out = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
-    const s = std.fmt.bufPrint(out[0..9], "{d:0>2}/{d:0>2}/{d:0>2}", .{ pad2(tm.tm_mon + 1), pad2(tm.tm_mday), pad2(@mod(@as(i64, tm.tm_year) + 1900, 100)) }) catch return;
-    _ = s;
+    _ = std.fmt.bufPrint(out[0..9], "{d:0>2}/{d:0>2}/{d:0>2}", .{ pad2(tm.tm_mon + 1), pad2(tm.tm_mday), pad2(@mod(@as(i64, tm.tm_year) + 1900, 100)) }) catch return;
     out[8] = 0;
 }
 

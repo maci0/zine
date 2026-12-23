@@ -16,6 +16,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <cstdio>
+#include <cstdint>
+#include <unistd.h>
 
 #include "fltk_bridge.h"
 
@@ -71,7 +73,6 @@ static void era_button(Fl_Widget* w) {
     w->labelcolor(FL_BLACK);
 }
 static void era_input(Fl_Input* w) {
-    if (!w) return;
     w->textfont(FL_HELVETICA);
     w->textsize(kEraTextSize);
     w->box(FL_DOWN_BOX);
@@ -83,16 +84,15 @@ static void era_input(Fl_Input* w) {
     w->selection_color(sys_sel());
 }
 
-/* 4px accent slab at the left edge of a host dialog, the FLTK twin of the
+/* Opens `win` for children (the caller ends it) and adds the 4px accent slab
+ * at the left edge of a host dialog, the FLTK twin of the
  * web host titlebar's inset slab (.win2k-titlebar.host). A flat Fl_Box is
  * the slab itself; guest dialogs never call this. */
 static void add_host_accent(Fl_Window* win) {
-    if (!win) return;
     win->begin();
     Fl_Box* slab = new Fl_Box(0, 0, 4, win->h());
     slab->box(FL_FLAT_BOX);
     slab->color(zine_accent());
-    win->end();
 }
 
 /* Menubar height in pixels */
@@ -132,6 +132,33 @@ static int fltk_key_to_vk(int key) {
     return 0;
 }
 
+/* A keystroke aimed at a host control belongs to that control, not the guest
+   -- the web twin's isUiInputTarget guard: forwarding Tab or the arrows from a
+   focused spinbutton/listbox/button to the guest leaves focus trapped there
+   (WCAG 2.1.1, 2.4.3). Registered guest controls (g_ctrls, filled by
+   register_ctrl below) and the menu bar are host chrome; everything else (the
+   canvas, the window itself, no focus) keeps the guest path. */
+static bool host_control_has_focus(void) {
+    const Fl_Widget* f = Fl::focus();
+    if (!f) return false;
+    const Fl_Widget* parent = f->parent();
+    if (g_menubar && (f == g_menubar || parent == g_menubar)) return true;
+    for (int i = 0; i < g_ctrl_count; i++) {
+        if (g_ctrls[i].widget == f || (parent && g_ctrls[i].widget == parent)) return true;
+    }
+    return false;
+}
+
+static void emit(int type, int param1, int param2) {
+    if (g_event_cb) g_event_cb(type, param1, param2);
+}
+
+/* Reports a pointer event in canvas coordinates, clamped below the menu bar. */
+static void emit_mouse(int type) {
+    int y = Fl::event_y() - MENUBAR_H;
+    emit(type, Fl::event_x(), y < 0 ? 0 : y);
+}
+
 /* ───────────────────────────────────────── custom window */
 
 /*
@@ -151,82 +178,33 @@ public:
 
     int handle(int event) override {
         switch (event) {
-            case FL_KEYBOARD: {
-                /* A keystroke aimed at a host control belongs to that
-                   control, not the guest -- the web twin's
-                   isUiInputTarget guard: forwarding Tab or the arrows
-                   from a focused spinbutton/listbox/button to the guest
-                   leaves focus trapped there (WCAG 2.1.1, 2.4.3). The
-                   canvas (g_canvas, untake_focus-able) and the window
-                   itself still forward. Registered guest controls
-                   (g_ctrls, filled by register_ctrl below this class)
-                   and the menu bar are host chrome; everything else
-                   (canvas focus, no focus) keeps the guest path. */
-                if (Fl_Widget* f = Fl::focus()) {
-                    if (f == g_menubar || (g_menubar && f->parent() == (Fl_Group*)g_menubar))
-                        return Fl_Double_Window::handle(event);
-                    for (int i = 0; i < g_ctrl_count; i++) {
-                        if (g_ctrls[i].widget == f || (f->parent() && g_ctrls[i].widget == f->parent()))
-                            return Fl_Double_Window::handle(event);
-                    }
-                }
-                int vk = fltk_key_to_vk(Fl::event_key());
-                if (vk && g_event_cb) g_event_cb(FLTK_EVT_KEY_DOWN, vk, 0);
-                return 1;
-            }
+            case FL_KEYBOARD:
             case FL_KEYUP: {
-                if (Fl_Widget* f = Fl::focus()) {
-                    if (f == g_menubar || (g_menubar && f->parent() == (Fl_Group*)g_menubar))
-                        return Fl_Double_Window::handle(event);
-                    for (int i = 0; i < g_ctrl_count; i++) {
-                        if (g_ctrls[i].widget == f || (f->parent() && g_ctrls[i].widget == f->parent()))
-                            return Fl_Double_Window::handle(event);
-                    }
-                }
+                if (host_control_has_focus()) break;
                 int vk = fltk_key_to_vk(Fl::event_key());
-                if (vk && g_event_cb) g_event_cb(FLTK_EVT_KEY_UP, vk, 0);
+                if (vk) emit(event == FL_KEYUP ? FLTK_EVT_KEY_UP : FLTK_EVT_KEY_DOWN, vk, 0);
                 return 1;
             }
             case FL_CLOSE:
                 /* Don't actually close — let Zig decide */
-                if (g_event_cb) g_event_cb(FLTK_EVT_CLOSE, 0, 0);
+                emit(FLTK_EVT_CLOSE, 0, 0);
                 return 1;
-            case FL_PUSH: {
-                int ex = Fl::event_x();
-                int ey = Fl::event_y() - MENUBAR_H;
-                if (ey < 0) ey = 0;
-                int btn = Fl::event_button();
-                if (g_event_cb) {
-                    if (btn == 3) g_event_cb(FLTK_EVT_RDOWN, ex, ey);
-                    else g_event_cb(FLTK_EVT_LDOWN, ex, ey);
-                }
+            case FL_PUSH:
+                emit_mouse(Fl::event_button() == 3 ? FLTK_EVT_RDOWN : FLTK_EVT_LDOWN);
                 return 1;
-            }
-            case FL_RELEASE: {
-                int ex = Fl::event_x();
-                int ey = Fl::event_y() - MENUBAR_H;
-                if (ey < 0) ey = 0;
-                int btn = Fl::event_button();
-                if (g_event_cb) {
-                    if (btn == 3) g_event_cb(FLTK_EVT_RUP, ex, ey);
-                    else g_event_cb(FLTK_EVT_LUP, ex, ey);
-                }
+            case FL_RELEASE:
+                emit_mouse(Fl::event_button() == 3 ? FLTK_EVT_RUP : FLTK_EVT_LUP);
                 return 1;
-            }
             case FL_DRAG:
-            case FL_MOVE: {
-                int ex = Fl::event_x();
-                int ey = Fl::event_y() - MENUBAR_H;
-                if (ey < 0) ey = 0;
-                if (g_event_cb) g_event_cb(FLTK_EVT_MOVE, ex, ey);
+            case FL_MOVE:
+                emit_mouse(FLTK_EVT_MOVE);
                 return 1;
-            }
             case FL_MOUSEWHEEL: {
                 /* Win32: positive delta = wheel away from user (up). FLTK's
                    event_dy is negative when scrolling up. One notch = 120. */
                 int dy = Fl::event_dy();
                 int delta = (dy < 0) ? 120 : -120;
-                if (g_event_cb) g_event_cb(FLTK_EVT_WHEEL, delta, 0);
+                emit(FLTK_EVT_WHEEL, delta, 0);
                 return 1;
             }
             default:
@@ -240,11 +218,7 @@ public:
         /* Re-layout: menubar at top, canvas fills the rest */
         if (g_menubar) g_menubar->resize(0, 0, w, MENUBAR_H);
         if (g_canvas)  g_canvas->resize(0, MENUBAR_H, w, h - MENUBAR_H);
-        if (g_event_cb) {
-            int cw = w;
-            int ch = h - MENUBAR_H;
-            g_event_cb(FLTK_EVT_RESIZE, cw, ch);
-        }
+        emit(FLTK_EVT_RESIZE, w, h - MENUBAR_H);
     }
 };
 
@@ -253,8 +227,7 @@ ZineWindow::~ZineWindow() = default;
 /* ───────────────────────────────────────── menu callback */
 
 static void menu_cb(Fl_Widget*, void* data) {
-    long id = (long)data;
-    if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, (int)id, 0);
+    emit(FLTK_EVT_MENU_CMD, (int)(intptr_t)data, 0);
 }
 
 /* ─────────────────────────────────── public C API impl */
@@ -306,6 +279,19 @@ void fltk_run_check(void) {
     Fl::check();
 }
 
+void fltk_wait(double seconds) {
+    Fl::wait(seconds);
+}
+
+void fltk_watch_wake_fd(int fd) {
+    /* Consume the count so the level-triggered poll blocks again. The caller
+       drains its queue after fltk_wait returns. */
+    Fl::add_fd(fd, FL_READ, [](FL_SOCKET ready, void*) {
+        uint64_t count;
+        if (read(ready, &count, sizeof(count)) < 0) return;
+    }, nullptr);
+}
+
 void fltk_set_title(const char* title) {
     if (g_window) g_window->copy_label(title);
     /* FLTK exposes the tooltip as the canvas AT name: a static
@@ -315,7 +301,7 @@ void fltk_set_title(const char* title) {
     if (g_canvas && title && title[0]) {
         char tip[576];
         snprintf(tip, sizeof(tip), "Zine guest application screen: %s", title);
-        g_canvas->tooltip(tip);
+        g_canvas->copy_tooltip(tip);
     }
 }
 
@@ -331,7 +317,7 @@ void fltk_set_framebuf(const unsigned char* rgba, int w, int h) {
        recording the new size against a null buffer would skip the retry
        and leave the canvas on a stale image. */
     if (w != g_img_w || h != g_img_h) {
-        unsigned char* buf = (unsigned char*)malloc(sz);
+        unsigned char* buf = (unsigned char*)calloc(1, sz);
         if (!buf) return;
         free(g_imgbuf);
         g_imgbuf = buf;
@@ -342,16 +328,20 @@ void fltk_set_framebuf(const unsigned char* rgba, int w, int h) {
 
     /* global_framebuf is BGRA (B,G,R,A); Fl_RGB_Image(depth=4) reads RGBA.
        Swap R and B per pixel so the native window shows the same colors as
-       the web Canvas2D path (which swaps at blit time in app.js queueFrame). */
+       the web Canvas2D path (which swaps at blit time in app.js queueFrame).
+       Whole little-endian words, so the compiler can vectorize it. */
+    uint32_t changed = 0;
     for (size_t i = 0; i < sz; i += 4) {
-        unsigned char b = rgba[i + 0];
-        unsigned char g = rgba[i + 1];
-        unsigned char r = rgba[i + 2];
-        g_imgbuf[i + 0] = r;
-        g_imgbuf[i + 1] = g;
-        g_imgbuf[i + 2] = b;
-        g_imgbuf[i + 3] = rgba[i + 3];
+        uint32_t bgra, old;
+        memcpy(&bgra, rgba + i, 4);
+        memcpy(&old, g_imgbuf + i, 4);
+        const uint32_t swapped = (bgra & 0xFF00FF00u) | ((bgra >> 16) & 0xFFu) | ((bgra & 0xFFu) << 16);
+        changed |= swapped ^ old;
+        memcpy(g_imgbuf + i, &swapped, 4);
     }
+    /* An idle guest repaints the same pixels on every synthetic WM_PAINT.
+       The canvas already shows them; skip the upload and the redraw. */
+    if (!changed && g_image && w == g_image->w() && h == g_image->h()) return;
 
     /* Replace the image only when its size changes. Fl_RGB_Image wraps
        g_imgbuf by reference (alloc_array==0), so at the same size the
@@ -374,9 +364,9 @@ void fltk_set_framebuf(const unsigned char* rgba, int w, int h) {
     } else {
         g_image->uncache();
     }
-    if (g_canvas) {
-        g_canvas->redraw();
-    }
+    /* The controls sit on the canvas: redrawing it alone would cover them. */
+    if (g_ctrl_count > 0) g_window->redraw();
+    else if (g_canvas) g_canvas->redraw();
     delete old_image;
 }
 
@@ -399,6 +389,14 @@ void fltk_redraw(void) {
  *
  * We build Fl_Menu_Bar paths like "File/New" with menu_cb and user data = id.
  */
+static void copy_without_ampersands(char* out, const char* in, int cap) {
+    int n = 0;
+    for (; *in && n < cap - 1; in++) {
+        if (*in != '&') out[n++] = *in;
+    }
+    out[n] = 0;
+}
+
 void fltk_set_menu_json(const char* json, int len) {
     if (!g_menubar || !json || len <= 0) return;
     g_menubar->clear();
@@ -432,12 +430,8 @@ void fltk_set_menu_json(const char* json, int len) {
             /* When closing an object that has a label, add it to the menu */
             if (cur_label[0] != 0) {
                 /* Remove '&' accelerator markers — FLTK uses '&' differently */
-                char clean_label[128] = {0};
-                int ci = 0;
-                for (int j = 0; cur_label[j] && ci < 126; j++) {
-                    if (cur_label[j] != '&') clean_label[ci++] = cur_label[j];
-                }
-                clean_label[ci] = 0;
+                char clean_label[128];
+                copy_without_ampersands(clean_label, cur_label, sizeof(clean_label));
 
                 /* Build full path using safe snprintf */
                 path[0] = 0;
@@ -464,11 +458,9 @@ void fltk_set_menu_json(const char* json, int len) {
                         snprintf(sep_path, sizeof(sep_path), "%s|", path);
                         g_menubar->add(sep_path, 0, nullptr, nullptr, FL_MENU_DIVIDER);
                     }
-                } else if (has_children) {
-                    /* This is a submenu parent — don't add as item,
-                       children will use it as path prefix */
-                } else {
-                    /* Leaf menu item */
+                } else if (!has_children) {
+                    /* Leaf menu item. A submenu parent is not an item: its
+                       children use it as their path prefix. */
                     char full_path[640] = {0};
                     snprintf(full_path, sizeof(full_path), "%s%s", path, clean_label);
                     int menu_id = (cur_id >= 0) ? cur_id : 0;
@@ -481,12 +473,7 @@ void fltk_set_menu_json(const char* json, int len) {
             if (in_children) {
                 if (path_depth < 8 && cur_label[0] != 0) {
                     /* Remove '&' from parent label too */
-                    int ci = 0;
-                    for (int j = 0; cur_label[j] && ci < 126; j++) {
-                        if (cur_label[j] != '&')
-                            parent_labels[path_depth][ci++] = cur_label[j];
-                    }
-                    parent_labels[path_depth][ci] = 0;
+                    copy_without_ampersands(parent_labels[path_depth], cur_label, sizeof(parent_labels[0]));
                     path_depth++;
                 }
                 in_children = 0;
@@ -541,16 +528,6 @@ void fltk_set_menu_json(const char* json, int len) {
                     has_children = 1;
                     in_children = 1;
                     /* Don't advance — the '[' will be caught by the main loop */
-                } else if (strcmp(key, "type") == 0) {
-                    /* Skip the value (string) */
-                    if (i < len && json[i] == '"') {
-                        i++;
-                        while (i < len && json[i] != '"') {
-                            if (json[i] == '\\' && i + 1 < len) i++;
-                            i++;
-                        }
-                        if (i < len) i++;
-                    }
                 } else {
                     /* Unknown key — skip value */
                     if (i < len && json[i] == '"') {
@@ -576,36 +553,27 @@ void fltk_set_menu_json(const char* json, int len) {
     g_menubar->redraw();
 }
 
-void fltk_enable_menu_item(int id, int enabled) {
-    if (!g_menubar) return;
-    /* Search through menu items for matching user data (id) */
-    for (int i = 0; i < g_menubar->size(); i++) {
+/* Index of the menu entry carrying `id` as its user data, or -1. */
+static int find_menu_item(int id) {
+    for (int i = 0; g_menubar && i < g_menubar->size(); i++) {
         const Fl_Menu_Item* item = &g_menubar->menu()[i];
-        if (item->label() && (long)item->user_data() == id) {
-            /* Can't directly modify const menu — use mode() */
-            if (enabled) {
-                g_menubar->mode(i, g_menubar->mode(i) & ~FL_MENU_INACTIVE);
-            } else {
-                g_menubar->mode(i, g_menubar->mode(i) | FL_MENU_INACTIVE);
-            }
-            break;
-        }
+        if (item->label() && (long)item->user_data() == id) return i;
     }
+    return -1;
+}
+
+void fltk_enable_menu_item(int id, int enabled) {
+    const int i = find_menu_item(id);
+    if (i < 0) return;
+    const int mode = g_menubar->mode(i);
+    g_menubar->mode(i, enabled ? mode & ~FL_MENU_INACTIVE : mode | FL_MENU_INACTIVE);
 }
 
 void fltk_check_menu_item(int id, int checked) {
-    if (!g_menubar) return;
-    for (int i = 0; i < g_menubar->size(); i++) {
-        const Fl_Menu_Item* item = &g_menubar->menu()[i];
-        if (item->label() && (long)item->user_data() == id) {
-            if (checked) {
-                g_menubar->mode(i, g_menubar->mode(i) | FL_MENU_TOGGLE | FL_MENU_VALUE);
-            } else {
-                g_menubar->mode(i, (g_menubar->mode(i) | FL_MENU_TOGGLE) & ~FL_MENU_VALUE);
-            }
-            break;
-        }
-    }
+    const int i = find_menu_item(id);
+    if (i < 0) return;
+    const int mode = g_menubar->mode(i) | FL_MENU_TOGGLE;
+    g_menubar->mode(i, checked ? mode | FL_MENU_VALUE : mode & ~FL_MENU_VALUE);
 }
 
 /* Host message box in the era bevel model, the FLTK twin of the web
@@ -718,7 +686,8 @@ static int host_message_box(const char* title, const char* text,
                 if (take >= (int)sizeof(seg)) take = (int)sizeof(seg) - 1;
                 memcpy(seg, p + off, (size_t)take);
                 seg[take] = '\0';
-                Fl_Box* line = new Fl_Box(0, 0, inner_w, line_h, seg);
+                Fl_Box* line = new Fl_Box(0, 0, inner_w, line_h);
+                line->copy_label(seg);
                 line->box(FL_NO_BOX);
                 line->align(FL_ALIGN_LEFT | FL_ALIGN_TOP);
                 line->labelcolor(FL_FOREGROUND_COLOR);
@@ -774,10 +743,6 @@ int fltk_message_box(const char* title, const char* text, const char* b0, const 
     return host_message_box(title, text, present, n, cancel_index, Fl::focus());
 }
 
-void fltk_awake(void) {
-    Fl::awake();
-}
-
 void fltk_lock(void) {
     Fl::lock();
 }
@@ -794,8 +759,8 @@ void fltk_set_event_callback(fltk_event_cb cb) {
 
 /* ───────────────────────────────────────── controls */
 
-#include <FL/Fl_Button.H>
 #include <FL/Fl_Check_Button.H>
+#include <FL/Fl_Light_Button.H>
 #include <FL/Fl_Round_Button.H>
 #include <FL/Fl_Hold_Browser.H>
 #include <FL/Fl_Choice.H>
@@ -807,7 +772,6 @@ void fltk_set_event_callback(fltk_event_cb cb) {
 #include <FL/Fl_Slider.H>
 #include <FL/Fl_Spinner.H>
 #include <FL/Fl_PNG_Image.H>
-#include <cstdint>
 
 /* Era wells for the list/combo family: the FLTK twins of the web theme's
  * sunk white wells with navy selection (select.win2k-combo, ::selection).
@@ -818,7 +782,6 @@ void fltk_set_event_callback(fltk_event_cb cb) {
  * below does, so the well does not depend on the global surviving a
  * future scheme change. POPUP list frames take the sunk box too. */
 static void era_browser(Fl_Browser_* w) {
-    if (!w) return;
     w->textfont(FL_HELVETICA);
     w->textsize(kEraTextSize);
     w->textcolor(FL_BLACK);
@@ -827,7 +790,6 @@ static void era_browser(Fl_Browser_* w) {
     w->selection_color(sys_sel());
 }
 static void era_choice(Fl_Choice* w) {
-    if (!w) return;
     era_text(w);
     w->textfont(FL_HELVETICA);
     w->textsize(kEraTextSize);
@@ -844,13 +806,6 @@ static void era_choice(Fl_Choice* w) {
    text is its value, not its name (WCAG 4.1.2) -- see
    fltk_update_control_text. */
 
-static Fl_Widget* find_ctrl(int id) {
-    for (int i = 0; i < g_ctrl_count; i++) {
-        if (g_ctrls[i].id == id) return g_ctrls[i].widget;
-    }
-    return nullptr;
-}
-
 static CtrlEntry* find_ctrl_entry(int id) {
     for (int i = 0; i < g_ctrl_count; i++) {
         if (g_ctrls[i].id == id) return &g_ctrls[i];
@@ -858,17 +813,17 @@ static CtrlEntry* find_ctrl_entry(int id) {
     return nullptr;
 }
 
-static void register_ctrl(int id, Fl_Widget* w, const char* cls = nullptr) {
-    if (g_ctrl_count < 128) {
-        g_ctrls[g_ctrl_count].id = id;
-        g_ctrls[g_ctrl_count].widget = w;
-        g_ctrls[g_ctrl_count].cls[0] = 0;
-        if (cls) {
-            strncpy(g_ctrls[g_ctrl_count].cls, cls, sizeof(g_ctrls[g_ctrl_count].cls) - 1);
-            g_ctrls[g_ctrl_count].cls[sizeof(g_ctrls[g_ctrl_count].cls) - 1] = 0;
-        }
-        g_ctrl_count++;
-    }
+static Fl_Widget* find_ctrl(int id) {
+    const CtrlEntry* e = find_ctrl_entry(id);
+    return e ? e->widget : nullptr;
+}
+
+static void register_ctrl(int id, Fl_Widget* w, const char* cls) {
+    if (g_ctrl_count == 128) return;
+    CtrlEntry* e = &g_ctrls[g_ctrl_count++];
+    e->id = id;
+    e->widget = w;
+    snprintf(e->cls, sizeof(e->cls), "%s", cls);
 }
 
 static int ctrl_id_of(Fl_Widget* wgt) {
@@ -876,6 +831,13 @@ static int ctrl_id_of(Fl_Widget* wgt) {
         if (g_ctrls[i].widget == wgt) return g_ctrls[i].id;
     }
     return 0;
+}
+
+/* Every guest control reports its activation, by pointer or keyboard, as a
+   command: without it the highlight or value changes in silence and the guest
+   is never told (WCAG 2.1.1, 4.1.2). */
+static void ctrl_cb(Fl_Widget* w, void*) {
+    emit(FLTK_EVT_MENU_CMD, ctrl_id_of(w), 0);
 }
 
 /* Strip Win32 '&' accelerator markers for display */
@@ -891,7 +853,6 @@ static void strip_accel(char* out, const char* in, size_t cap) {
 
 void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
                       unsigned style, const char* text) {
-    (void)style;
     if (!g_window) return;
     Fl_Widget* wid = find_ctrl(id);
     if (wid) { wid->show(); return; }
@@ -901,13 +862,15 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
 
     int cy = y + MENUBAR_H; /* below the menu bar */
 
-    if (cls && strstr(cls, "Button")) {
+    if (strstr(cls, "Button")) {
         const unsigned bs_type = style & 0xF;
+        const bool is_check = bs_type == 2 || bs_type == 3;
+        const bool is_radio = bs_type == 4 || bs_type == 9;
         Fl_Button* b;
-        if (bs_type == 2 || bs_type == 3) {
+        if (is_check) {
             /* BS_CHECKBOX / BS_AUTOCHECKBOX */
             b = new Fl_Check_Button(x, cy, w, h, label[0] ? label : nullptr);
-        } else if (bs_type == 4 || bs_type == 9) {
+        } else if (is_radio) {
             /* BS_RADIOBUTTON / BS_AUTORADIOBUTTON */
             b = new Fl_Round_Button(x, cy, w, h, label[0] ? label : nullptr);
         } else {
@@ -916,23 +879,10 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         era_text(b);
         /* Raised face like .win2k-button; check/radio keep FLTK's own
            glyph boxes but take the era label face above. */
-        if (!(bs_type == 2 || bs_type == 3 || bs_type == 4 || bs_type == 9)) {
-            b->box(FL_UP_BOX);
-            b->color(sys_face());
-            b->labelcolor(FL_BLACK);
-        }
-        b->callback([](Fl_Widget* wgt, void*) {
-            if (g_event_cb) {
-                /* Find the control id from the widget */
-                int cid = 0;
-                for (int i = 0; i < g_ctrl_count; i++) {
-                    if (g_ctrls[i].widget == wgt) { cid = g_ctrls[i].id; break; }
-                }
-                g_event_cb(FLTK_EVT_MENU_CMD, cid, 0);
-            }
-        });
+        if (!is_check && !is_radio) era_button(b);
+        b->callback(ctrl_cb);
         wid = b;
-    } else if (cls && strstr(cls, "SysTabControl32")) {
+    } else if (strstr(cls, "SysTabControl32")) {
         Fl_Tabs* tabs = new Fl_Tabs(x, cy, w, h);
         era_text(tabs);
         /* Face panel and face tabs like .win2k-tab-control/.win2k-tab:
@@ -944,44 +894,21 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         /* FLTK exposes the tooltip as the AT name; a tab strip without one
            is announced as bare "tabs" (WCAG 4.1.2). */
         tabs->tooltip(label[0] ? label : "Tabs");
-        /* Selecting a tab must reach the guest, or the panel changes in
-           silence (WCAG 2.1.1, 4.1.2), mirroring the web tab strip. */
-        tabs->callback([](Fl_Widget* wgt, void*) {
-            if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
-        });
+        tabs->end();
+        tabs->callback(ctrl_cb);
         wid = tabs;
-    } else if (cls && strstr(cls, "SysListView32")) {
+    } else if (strstr(cls, "SysListView32") || strstr(cls, "SysTreeView32")) {
         Fl_Hold_Browser* lb = new Fl_Hold_Browser(x, cy, w, h);
         era_browser(lb);
-        lb->tooltip(label[0] ? label : "List");
-        /* Keyboard selection must reach the guest, or arrowing through
-           the list changes the highlight in silence (WCAG 2.1.1). */
-        lb->callback([](Fl_Widget* wgt, void*) {
-            if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
-        });
+        lb->tooltip(label[0] ? label : (strstr(cls, "SysListView32") ? "List" : "Tree"));
+        lb->callback(ctrl_cb);
         wid = lb;
-    } else if (cls && strstr(cls, "SysTreeView32")) {
-        Fl_Hold_Browser* tb = new Fl_Hold_Browser(x, cy, w, h);
-        era_browser(tb);
-        tb->tooltip(label[0] ? label : "Tree");
-        tb->callback([](Fl_Widget* wgt, void*) {
-            if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
-        });
-        wid = tb;
-    } else if (cls && strstr(cls, "ComboBox")) {
+    } else if (strstr(cls, "ComboBox")) {
         Fl_Choice* c = new Fl_Choice(x, cy, w, h, label[0] ? label : nullptr);
         era_choice(c);
-        c->callback([](Fl_Widget* wgt, void*) {
-            if (g_event_cb) {
-                int cid = 0;
-                for (int i = 0; i < g_ctrl_count; i++) {
-                    if (g_ctrls[i].widget == wgt) { cid = g_ctrls[i].id; break; }
-                }
-                g_event_cb(FLTK_EVT_MENU_CMD, cid, 0);
-            }
-        });
+        c->callback(ctrl_cb);
         wid = c;
-    } else if (cls && strstr(cls, "msctls_progress32")) {
+    } else if (strstr(cls, "msctls_progress32")) {
         Fl_Progress* p = new Fl_Progress(x, cy, w, h);
         era_text(p);
         p->minimum(0);
@@ -997,7 +924,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
            tabs/list/slider below. */
         p->tooltip(label[0] ? label : "Progress");
         wid = p;
-    } else if (cls && strstr(cls, "msctls_statusbar32")) {
+    } else if (strstr(cls, "msctls_statusbar32")) {
         /* Status bar: sunken box pinned to the bottom of the client area */
         Fl_Box* sb = new Fl_Box(0, 0, 0, 0);
         era_text(sb);
@@ -1007,7 +934,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         sb->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
         if (label[0]) sb->copy_label(label);
         wid = sb;
-    } else if (cls && strstr(cls, "msctls_trackbar32")) {
+    } else if (strstr(cls, "msctls_trackbar32")) {
         Fl_Slider* sl = new Fl_Slider(x, cy, w, h, nullptr);
         era_text(sl);
         sl->type(FL_HORIZONTAL);
@@ -1021,13 +948,9 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         sl->color(sys_face());
         /* Same tooltip-as-name pattern as the font/print fields (WCAG 4.1.2). */
         sl->tooltip(label[0] ? label : "Slider");
-        /* Without this a keyboard arrow changes the value in silence and
-           the guest is never told (WCAG 2.1.1, 4.1.2). */
-        sl->callback([](Fl_Widget* wgt, void*) {
-            if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
-        });
+        sl->callback(ctrl_cb);
         wid = sl;
-    } else if (cls && strstr(cls, "msctls_updown32")) {
+    } else if (strstr(cls, "msctls_updown32")) {
         Fl_Spinner* sp = new Fl_Spinner(x, cy, w, h);
         sp->minimum(0);
         sp->maximum(100);
@@ -1040,11 +963,9 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         sp->color(FL_WHITE);
         sp->selection_color(sys_sel());
         sp->tooltip(label[0] ? label : "Value");
-        sp->callback([](Fl_Widget* wgt, void*) {
-            if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, ctrl_id_of(wgt), 0);
-        });
+        sp->callback(ctrl_cb);
         wid = sp;
-    } else if (cls && strstr(cls, "SysDateTimePick32")) {
+    } else if (strstr(cls, "SysDateTimePick32")) {
         /* The date text is the guest's current value, not a name: a tooltip
            of "2000-01-01" announced the value as the field's name (WCAG
            4.1.2). Name it "Date", like the web pick's fallback. */
@@ -1063,10 +984,14 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         wid = bx;
     }
 
+    /* FLTK keeps the pointers it was given, and `label` ends with this call. */
+    wid->copy_label(wid->label());
+    wid->copy_tooltip(wid->tooltip());
+    g_window->add(wid);
     register_ctrl(id, wid, cls);
 
     /* Status bar: pin to the bottom on window resize */
-    if (cls && strstr(cls, "msctls_statusbar32")) {
+    if (strstr(cls, "msctls_statusbar32")) {
         wid->resize(0, g_window->h() - MENUBAR_H - 20, g_window->w(), 20);
     }
     wid->show();
@@ -1167,7 +1092,7 @@ void fltk_update_control_text(int id, const char* text) {
     if (dynamic_cast<Fl_Progress*>(w) || dynamic_cast<Fl_Slider*>(w) ||
         dynamic_cast<Fl_Spinner*>(w) || dynamic_cast<Fl_Hold_Browser*>(w) ||
         dynamic_cast<Fl_Tabs*>(w)) {
-        if (label[0]) w->tooltip(label);
+        if (label[0]) w->copy_tooltip(label);
         return;
     }
     if (Fl_Input* in = dynamic_cast<Fl_Input*>(w)) {
@@ -1206,7 +1131,7 @@ void fltk_update_control_value(int id, int value) {
         base[n] = 0;
         char tip[80];
         snprintf(tip, sizeof(tip), "%s, %d percent", base, value);
-        p->tooltip(tip);
+        p->copy_tooltip(tip);
     }
     Fl_Slider* sl = dynamic_cast<Fl_Slider*>(find_ctrl(id));
     if (sl) sl->value((double)value);
@@ -1246,24 +1171,21 @@ static void restore_dialog_focus(void) {
    the same pair through its own handle(). */
 static Fl_Button* g_host_default = nullptr;
 static Fl_Button* g_host_cancel = nullptr;
-static int host_dialog_key(int ev) {
-    if (ev == FL_KEYDOWN && Fl::event_key() == FL_Enter) {
-        Fl_Input* in = Fl::focus() ? dynamic_cast<Fl_Input*>(Fl::focus()) : nullptr;
-        if (in && in->type() == FL_MULTILINE_INPUT) return 0;
-        if (g_host_default && g_host_default->visible() && g_host_default->active()) {
-            g_host_default->do_callback();
-            return 1;
-        }
-        return 0;
-    }
-    if (ev == FL_KEYDOWN && Fl::event_key() == FL_Escape) {
-        if (g_host_cancel && g_host_cancel->visible() && g_host_cancel->active()) {
-            g_host_cancel->do_callback();
-            return 1;
-        }
-        return 0;
-    }
-    return 0;
+static bool run_button(Fl_Button* b) {
+    if (!b || !b->visible() || !b->active()) return false;
+    b->do_callback();
+    return true;
+}
+/* Enter: runs `def` unless a multiline field has the focus. */
+static bool enter_runs_default(Fl_Button* def) {
+    const Fl_Input* in = dynamic_cast<const Fl_Input*>(Fl::focus());
+    if (in && in->type() == FL_MULTILINE_INPUT) return false;
+    return run_button(def);
+}
+static bool host_dialog_key(int ev) {
+    if (ev != FL_KEYDOWN) return false;
+    if (Fl::event_key() == FL_Enter) return enter_runs_default(g_host_default);
+    return Fl::event_key() == FL_Escape && run_button(g_host_cancel);
 }
 class ZineHostWindow : public Fl_Window {
 public:
@@ -1277,23 +1199,90 @@ int ZineHostWindow::handle(int ev) {
     /* FL_CLOSE is the window close box (and Alt+F4): route it to
        Cancel so the guest hears the dismissal instead of a window
        that hides itself while the guest stays blocked (WCAG 2.1.1). */
-    if (ev == FL_CLOSE && g_host_cancel &&
-        g_host_cancel->visible() && g_host_cancel->active()) {
-        g_host_cancel->do_callback();
-        return 1;
-    }
+    if (ev == FL_CLOSE && run_button(g_host_cancel)) return 1;
     return Fl_Window::handle(ev);
+}
+
+/* A fresh host dialog in place of `slot`, with no default or cancel yet. */
+static Fl_Window* new_host_dialog(Fl_Window*& slot, int w, int h, const char* title) {
+    delete slot;
+    g_host_default = nullptr;
+    g_host_cancel = nullptr;
+    slot = new ZineHostWindow(w, h, title);
+    slot->color(sys_face());
+    add_host_accent(slot);
+    return slot;
+}
+
+static Fl_Button* add_button(int x, int y, int w, const char* label, Fl_Callback* cb, void* data = nullptr) {
+    Fl_Button* b = new Fl_Button(x, y, w, 26, label);
+    era_button(b);
+    b->callback(cb, data);
+    return b;
+}
+
+/* The confirm/cancel pair. Enter confirms, Escape and the close box cancel
+   (host_dialog_key), as the web twin's default button and dismissDialog do. */
+static void add_confirm_cancel(int x, int y, int w, const char* confirm, Fl_Callback* on_confirm,
+                               Fl_Callback* on_cancel, void* data = nullptr) {
+    g_host_default = add_button(x, y, w, confirm, on_confirm, data);
+    g_host_cancel = add_button(x + w + 10, y, w, "Cancel", on_cancel);
+}
+
+static void add_caption(int x, int y, int w, int h, const char* text, Fl_Align align) {
+    Fl_Box* b = new Fl_Box(FL_NO_BOX, x, y, w, h, nullptr);
+    b->copy_label(text);
+    era_text(b);
+    b->align(align | FL_ALIGN_INSIDE);
+}
+
+/* `name` becomes the tooltip, FLTK's only AT name: the neighboring captions
+   are decoration, not associations, and an unnamed field is announced by its
+   value alone (WCAG 4.1.2). */
+static Fl_Input* add_field(int x, int y, int w, const char* name, const char* value) {
+    Fl_Input* in = new Fl_Input(x, y, w, 25);
+    era_input(in);
+    in->tooltip(name);
+    in->value(value);
+    return in;
+}
+
+static Fl_Input* add_int_field(int x, int y, int w, const char* name, int value) {
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d", value);
+    return add_field(x, y, w, name, buf);
+}
+
+/* Inline error slot, empty until a bad field needs its fix named in place, as
+   the web twins do. */
+static Fl_Box* add_error_slot(int x, int y, int w, int h) {
+    Fl_Box* b = new Fl_Box(FL_NO_BOX, x, y, w, h, "");
+    b->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
+    b->labelcolor(sys_error());
+    b->labelsize(11);
+    return b;
+}
+
+/* Shows the dialog modally and lands focus on `first`: a modal that never
+   takes focus leaves a keyboard user tabbing through the window behind it
+   (WCAG 2.4.3). */
+static void show_host_dialog(Fl_Window* win, Fl_Widget* first) {
+    win->end();
+    win->set_modal();
+    win->show();
+    first->take_focus();
+    Fl::check();
+}
+
+static void close_host_dialog(Fl_Widget* button) {
+    if (button->window()) button->window()->hide();
+    restore_dialog_focus();
 }
 
 void fltk_open_color_dialog(unsigned initial) {
     static Fl_Window* cw = nullptr;
     save_dialog_focus();
-    if (cw) { delete cw; cw = nullptr; }
-    g_host_default = nullptr;
-    g_host_cancel = nullptr;
-    cw = new ZineHostWindow(320, 220, "Choose Color");
-    cw->color(sys_face());
-    add_host_accent(cw);
+    new_host_dialog(cw, 320, 220, "Choose Color");
     Fl_Color_Chooser* cc = new Fl_Color_Chooser(10, 10, 300, 160);
     /* Face ground like the host window it floats on. The chooser's own
        mode Fl_Choice is a private member the bridge cannot reach; it
@@ -1305,49 +1294,26 @@ void fltk_open_color_dialog(unsigned initial) {
     cc->tooltip("Color");
     /* initial is 0x00RRGGBB */
     cc->rgb((initial >> 16) & 0xFF, (initial >> 8) & 0xFF, initial & 0xFF);
-    Fl_Button* ok = new Fl_Button(150, 180, 70, 26, "OK");
-    era_button(ok);
-    Fl_Button* cancel = new Fl_Button(230, 180, 70, 26, "Cancel");
-    era_button(cancel);
-    ok->callback([](Fl_Widget* w, void* d) {
+    add_confirm_cancel(150, 180, 70, "OK", [](Fl_Widget* w, void* d) {
         Fl_Color_Chooser* ch = (Fl_Color_Chooser*)d;
         /* r()/g()/b() return 0..1 doubles; round back to 0..255 the same
            way fl_color_chooser() does for uchar outputs. */
         unsigned char r = (unsigned char)(ch->r() * 255.0 + 0.5);
         unsigned char g = (unsigned char)(ch->g() * 255.0 + 0.5);
         unsigned char b = (unsigned char)(ch->b() * 255.0 + 0.5);
-        unsigned rgb = ((unsigned)r << 16) | ((unsigned)g << 8) | b;
-        if (g_event_cb) g_event_cb(FLTK_EVT_COLOR_SEL, (int)rgb, 0);
-        Fl_Window* ww = w->window();
-        ww->hide();
-        restore_dialog_focus();
+        emit(FLTK_EVT_COLOR_SEL, (r << 16) | (g << 8) | b, 0);
+        close_host_dialog(w);
+    }, [](Fl_Widget* w, void*) {
+        emit(FLTK_EVT_COLOR_SEL, -1, 0);
+        close_host_dialog(w);
     }, cc);
-    cancel->callback([](Fl_Widget* w, void*) {
-        if (g_event_cb) g_event_cb(FLTK_EVT_COLOR_SEL, -1, 0);
-        w->window()->hide();
-        restore_dialog_focus();
-    });
-    /* Enter confirms, Escape/close-box cancel (host_dialog_key above),
-       as the web chooser's OK default and dismissDialog twin do. */
-    g_host_default = ok;
-    g_host_cancel = cancel;
-    cw->end();
-    cw->set_modal();
-    cw->show();
-    /* A modal that never takes focus leaves a keyboard user tabbing
-       through the window behind it (WCAG 2.4.3); land on the chooser,
-       the web twin's first control. */
-    cc->take_focus();
-    Fl::check();
+    show_host_dialog(cw, cc);
 }
 
 void fltk_set_control_color(int id, unsigned color) {
     Fl_Widget* wid = find_ctrl(id);
     if (!wid) return;
-    unsigned char r = (color >> 16) & 0xFF;
-    unsigned char g = (color >> 8) & 0xFF;
-    unsigned char b = color & 0xFF;
-    wid->color(fl_rgb_color(r, g, b));
+    wid->color(fl_rgb_color((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF));
     wid->redraw();
 }
 
@@ -1373,7 +1339,8 @@ void fltk_set_listbox_items(int id, const char* items) {
                 if (lb) lb->add(tmp);
                 if (ch) ch->add(tmp);
                 if (tabs) {
-                    Fl_Group* g = new Fl_Group(0, 0, tabs->w(), tabs->h() - 20, tmp);
+                    Fl_Group* g = new Fl_Group(0, 0, tabs->w(), tabs->h() - 20);
+                    g->copy_label(tmp);
                     era_text(g);
                     g->color(sys_face());
                     g->selection_color(sys_face());
@@ -1394,12 +1361,10 @@ void fltk_set_listbox_items(int id, const char* items) {
 void fltk_set_control_checked(int id, int checked) {
     Fl_Widget* wid = find_ctrl(id);
     if (!wid) return;
-    if (Fl_Check_Button* cb = dynamic_cast<Fl_Check_Button*>(wid)) {
-        cb->value(checked ? 1 : 0);
-        cb->redraw();
-    } else if (Fl_Round_Button* rb = dynamic_cast<Fl_Round_Button*>(wid)) {
-        rb->value(checked ? 1 : 0);
-        rb->redraw();
+    /* The base of both the check and the radio button. */
+    if (Fl_Light_Button* lb = dynamic_cast<Fl_Light_Button*>(wid)) {
+        lb->value(checked ? 1 : 0);
+        lb->redraw();
     }
 }
 
@@ -1438,11 +1403,6 @@ void fltk_show_context_menu(int x, int y, const char* json, int len) {
         if (!id_pos || id_pos - json >= len) break;
         int id = atoi(id_pos + 5);
 
-        const char* sep_pos = strstr(id_pos, "\"separator\":true");
-        if (sep_pos && sep_pos < strstr(id_pos, "\"id\":") + 0) {
-            /* keep scanning below */
-        }
-
         /* find "text":"..." */
         const char* tpos = strstr(id_pos, "\"text\":\"");
         char text[256] = "";
@@ -1468,11 +1428,8 @@ void fltk_show_context_menu(int x, int y, const char* json, int len) {
             memcpy(text, out, o + 1);
         }
 
-        bool separator = false;
         const char* sp = strstr(id_pos, "\"separator\":true");
-        if (sp && sp - json < len && sp < tpos) separator = true;
-
-        if (separator) {
+        if (sp && sp - json < len && sp < tpos) {
             /* A divider the sighted eye sees and the ear skips: FLTK
                names this entry "|" with FL_MENU_DIVIDER so it renders
                as the hairline the web popup draws, and a screen reader
@@ -1480,11 +1437,7 @@ void fltk_show_context_menu(int x, int y, const char* json, int len) {
                as a command it cannot choose (WCAG 4.1.2). */
             menu->add("|", 0, nullptr, nullptr, FL_MENU_DIVIDER);
         } else {
-            menu->add(text[0] ? text : "Item", 0,
-                      [](Fl_Widget*, void* data) {
-                          if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, (int)(intptr_t)data, 0);
-                      },
-                      (void*)(intptr_t)id);
+            menu->add(text[0] ? text : "Item", 0, menu_cb, (void*)(intptr_t)id);
         }
 
         /* advance past this item's closing "}" */
@@ -1497,8 +1450,6 @@ void fltk_show_context_menu(int x, int y, const char* json, int len) {
 }
 
 /* ─────────────────────────────────── modal dialogs */
-
-#include <FL/Fl_Input.H>
 
 /* Dialog-unit -> pixel scale (matches the web frontend) */
 static const float DLG_SCALE_X = 1.75f;
@@ -1532,17 +1483,9 @@ static const char* dlg_caption_for(int x, int y) {
     return best ? best->label : nullptr;
 }
 
-static void dialog_button_cb(Fl_Widget* wgt, void* data) {
-    long id = (long)data;
-    if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, (int)id, 0);
-    /* Close the dialog window after a button click */
-    if (g_dialog) {
-        g_dialog->hide();
-        delete g_dialog;
-        g_dialog = nullptr;
-    }
-    restore_dialog_focus();
-    (void)wgt;
+static void dialog_button_cb(Fl_Widget*, void* data) {
+    emit(FLTK_EVT_MENU_CMD, (int)(intptr_t)data, 0);
+    fltk_close_dialog();
 }
 
 /* Guest-dialog keys the web dialog already answers (app.js onkeydown +
@@ -1552,21 +1495,12 @@ static void dialog_button_cb(Fl_Widget* wgt, void* data) {
    window, so the guest waits forever (WCAG 2.1.1). Enter in a multiline
    field still inserts the newline; Esc only reports, never hides. */
 static Fl_Button* g_dialog_default = nullptr;
-static int dialog_handle_key(int ev) {
-    if (ev == FL_KEYDOWN && Fl::event_key() == FL_Enter) {
-        Fl_Input* in = Fl::focus() ? dynamic_cast<Fl_Input*>(Fl::focus()) : nullptr;
-        if (in && in->type() == FL_MULTILINE_INPUT) return 0;
-        if (g_dialog_default && g_dialog_default->visible() && g_dialog_default->active()) {
-            g_dialog_default->do_callback();
-            return 1;
-        }
-        return 0;
-    }
-    if (ev == FL_KEYDOWN && Fl::event_key() == FL_Escape) {
-        if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, 2, 0);
-        return 1;
-    }
-    return 0;
+static bool dialog_handle_key(int ev) {
+    if (ev != FL_KEYDOWN) return false;
+    if (Fl::event_key() == FL_Enter) return enter_runs_default(g_dialog_default);
+    if (Fl::event_key() != FL_Escape) return false;
+    emit(FLTK_EVT_MENU_CMD, 2, 0);
+    return true;
 }
 
 class ZineDialogWindow : public Fl_Window {
@@ -1586,7 +1520,7 @@ int ZineDialogWindow::handle(int ev) {
     // blocked (WCAG 2.1.1). The guest answers by closing the dialog,
     // which fltk_close_dialog deletes and refocuses.
     if (ev == FL_CLOSE) {
-        if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, 2, 0);
+        emit(FLTK_EVT_MENU_CMD, 2, 0);
         return 1;
     }
     return Fl_Window::handle(ev);
@@ -1599,7 +1533,8 @@ void fltk_show_dialog(const char* title, int cx, int cy) {
     save_dialog_focus();
     if (g_dialog) { delete g_dialog; g_dialog = nullptr; }
     g_dialog_default = nullptr;
-    g_dialog = new ZineDialogWindow(dlgToPx((float)cx, DLG_SCALE_X), dlgToPx((float)cy, DLG_SCALE_Y), title);
+    g_dialog = new ZineDialogWindow(dlgToPx((float)cx, DLG_SCALE_X), dlgToPx((float)cy, DLG_SCALE_Y), nullptr);
+    g_dialog->copy_label(title);
     g_dialog->begin();
 }
 
@@ -1616,14 +1551,10 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
     char label[512];
     strip_accel(label, text ? text : "", sizeof(label));
 
-    if (cls && strstr(cls, "Button")) {
-        Fl_Button* b = new Fl_Button(px, py, pw, ph, label[0] ? label : nullptr);
-        era_text(b);
-        /* Raised face like .win2k-button, as era_button spells for host
-           pushbuttons; the guest dialog twin wore stock FLTK grey. */
-        b->box(FL_UP_BOX);
-        b->color(sys_face());
-        b->labelcolor(FL_BLACK);
+    if (strstr(cls, "Button")) {
+        Fl_Button* b = new Fl_Button(px, py, pw, ph);
+        if (label[0]) b->copy_label(label);
+        era_button(b);
         b->callback(dialog_button_cb, (void*)(intptr_t)id);
         /* BS_DEFPUSHBUTTON (style & 0xF == 1): the Enter key runs it and
            initial focus lands on it, as the web dialog does (WCAG 2.1.1,
@@ -1631,7 +1562,7 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
         if ((style & 0xF) == 1 && !g_dialog_default) {
             g_dialog_default = b;
         }
-    } else if (cls && strstr(cls, "Edit")) {
+    } else if (strstr(cls, "Edit") || strstr(cls, "ComboBox")) {
         Fl_Input* in = new Fl_Input(px, py, pw, ph);
         era_input(in);
         if (label[0]) in->value(label);
@@ -1641,37 +1572,23 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
            (WCAG 4.1.2) — the font/print fields avoid the same trap. */
         const char* cap = dlg_caption_for(x, y);
         in->tooltip(cap ? cap : "Text input");
-    } else if (cls && strstr(cls, "ComboBox")) {
-        Fl_Input* in = new Fl_Input(px, py, pw, ph);
-        era_input(in);
-        if (label[0]) in->value(label);
-        const char* cap = dlg_caption_for(x, y);
-        in->tooltip(cap ? cap : "Text input");
-    } else if (cls && strstr(cls, "ListBox")) {
+    } else if (strstr(cls, "ListBox")) {
         Fl_Hold_Browser* lb = new Fl_Hold_Browser(px, py, pw, ph);
         era_browser(lb);
         /* The control's own text is its value in the sibling Edit branch;
            for a list it is unused, so name it from the caption the guest
            sent, with the generic fallback (WCAG 4.1.2). */
         const char* cap = dlg_caption_for(x, y);
-        lb->tooltip(cap ? cap : (label[0] ? label : "List"));
-        lb->callback([](Fl_Widget* wgt, void* data) {
-            if (g_event_cb) g_event_cb(FLTK_EVT_MENU_CMD, (int)(intptr_t)data, 0);
-            (void)wgt;
-        }, (void*)(intptr_t)id);
-    } else if (cls && strstr(cls, "Static")) {
-        if (label[0] && g_dlg_caption_count < 64) {
+        lb->copy_tooltip(cap ? cap : (label[0] ? label : "List"));
+        lb->callback(menu_cb, (void*)(intptr_t)id);
+    } else {
+        if (strstr(cls, "Static") && label[0] && g_dlg_caption_count < 64) {
             DlgCaption* c = &g_dlg_captions[g_dlg_caption_count++];
             c->x = x; c->y = y;
-            strncpy(c->label, label, sizeof(c->label) - 1);
-            c->label[sizeof(c->label) - 1] = 0;
+            snprintf(c->label, sizeof(c->label), "%s", label);
         }
-        Fl_Box* bx = new Fl_Box(px, py, pw, ph, label[0] ? label : nullptr);
-        era_text(bx);
-        bx->box(FL_FLAT_BOX);
-        bx->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
-    } else {
-        Fl_Box* bx = new Fl_Box(px, py, pw, ph, label[0] ? label : nullptr);
+        Fl_Box* bx = new Fl_Box(px, py, pw, ph);
+        if (label[0]) bx->copy_label(label);
         era_text(bx);
         bx->box(FL_FLAT_BOX);
         bx->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
@@ -1735,34 +1652,11 @@ void fltk_set_file_callback(fltk_file_cb cb) {
     g_file_cb = cb;
 }
 
-/* Minimal filter parsing: "Text\0*.txt\0All\0*.*\0\0" -> "Text (*.txt)" */
-static void parse_filters(const char* raw, char* out, size_t cap) {
-    out[0] = 0;
-    if (!raw || !raw[0]) return;
-    size_t o = 0;
-    size_t i = 0;
-    int first = 1;
-    while (raw[i] && o + 1 < cap) {
-        if (raw[i] == 0) {
-            /* end of a (name, pattern) pair; skip pattern, append name */
-            i += 1;
-            while (raw[i] && o + 1 < cap) i += 1; /* skip pattern */
-            if (first) first = 0; else if (o + 1 < cap) out[o++] = '\t';
-            continue;
-        }
-        out[o++] = raw[i];
-        i += 1;
-    }
-    out[o] = 0;
-}
-
 void fltk_open_file_dialog(const char* filters, int is_save) {
     Fl_Native_File_Chooser nc(is_save ? Fl_Native_File_Chooser::BROWSE_SAVE_FILE
                                       : Fl_Native_File_Chooser::BROWSE_FILE);
     nc.title(is_save ? "Save As" : "Open");
-    char filter_buf[512];
-    parse_filters(filters, filter_buf, sizeof(filter_buf));
-    if (filter_buf[0]) nc.filter(filter_buf);
+    if (filters && filters[0]) nc.filter(filters);
 
     int rc = nc.show();
     if (g_file_cb) {
@@ -1776,10 +1670,6 @@ void fltk_open_file_dialog(const char* filters, int is_save) {
 
 /* ─────────────────────────────── font dialog */
 
-#include <FL/Fl_Choice.H>
-#include <FL/Fl_Input.H>
-#include <FL/Fl_Check_Button.H>
-#include <FL/Fl_Button.H>
 #include <vector>
 #include <string>
 
@@ -1797,36 +1687,18 @@ static Fl_Box*          g_font_preview = nullptr;
 static Fl_Box*          g_font_error = nullptr;
 static std::vector<std::string>* g_font_names = nullptr;
 
-/* Whole-field size parse for the preview and OK: atoi turned "abc" into
-   size 10 and closed the dialog over it, so a typo silently chose a
-   different size than typed. Returns false on junk / out of range. */
-static bool parse_font_size(int* out) {
-    if (!g_font_size) { *out = 10; return true; }
-    const char* s = g_font_size->value() ? g_font_size->value() : "";
-    while (*s == ' ' || *s == '\t') s++;
-    if (!*s) return false;
-    char* end = nullptr;
-    long v = strtol(s, &end, 10);
-    if (end == s) return false;
-    while (*end == ' ' || *end == '\t') end++;
-    if (*end != '\0' || v < 1 || v > 72) return false;
-    *out = (int)v;
-    return true;
-}
-
 /* Defined below beside the print dialog; the font dialog validates its
    size field the same way (see font_ok_cb). */
 static bool parse_int_field(Fl_Input* in, int lo, int hi, int* out);
-static bool refocus_bad_field(Fl_Input* in);
+static void show_field_error(Fl_Box* err, const char* msg, Fl_Input* bad);
 
 static void update_font_preview() {
-    if (!g_font_preview) return;
-    int idx = g_font_choice ? g_font_choice->value() : 0;
+    int idx = g_font_choice->value();
     g_font_preview->labelfont((Fl_Font)(idx >= 0 ? idx : 0));
     int sz = 10;
-    if (parse_font_size(&sz)) {
+    if (parse_int_field(g_font_size, 1, 72, &sz)) {
         g_font_preview->labelsize(sz);
-        if (g_font_error) g_font_error->label("");
+        g_font_error->label("");
     }
     g_font_preview->redraw();
 }
@@ -1836,42 +1708,29 @@ static void font_change_cb(Fl_Widget*, void*) {
 }
 
 static void font_ok_cb(Fl_Widget* w, void*) {
-    /* A non-numeric size used to atoi to 0 and silently clamp to 10,
-       closing as if accepted (the web twin now flags the field instead).
-       Keep the dialog open on the bad field, like the print twin. */
-    int parsed_sz = 0;
-    if (!parse_int_field(g_font_size, 1, 72, &parsed_sz)) {
-        /* Keep the dialog open and name the fix in place, as the web twin
-           does inline: closing over a silently-defaulted size told the
-           user a size they never chose. */
-        if (g_font_error) {
-            g_font_error->label("Enter a size from 1 to 72.");
-            g_font_error->redraw();
-        }
-        refocus_bad_field(g_font_size);
+    /* Keep the dialog open and name the fix in place, as the web twin does
+       inline: closing over a silently-defaulted size told the user a size
+       they never chose. */
+    int sz = 0;
+    if (!parse_int_field(g_font_size, 1, 72, &sz)) {
+        show_field_error(g_font_error, "Enter a size from 1 to 72.", g_font_size);
         return;
     }
-    int idx = g_font_choice ? g_font_choice->value() : -1;
-    const char* nm = (idx >= 0 && g_font_names) ? (*g_font_names)[idx].c_str() : "MS Sans Serif";
-    int sz = parsed_sz;
-    if (g_font_error) g_font_error->label("");
-    if (g_font_cb) g_font_cb(nm, sz,
-                             (g_font_bold && g_font_bold->value()) ? 1 : 0,
-                             (g_font_italic && g_font_italic->value()) ? 1 : 0, 0);
-    if (w->window()) w->window()->hide();
-    restore_dialog_focus();
+    int idx = g_font_choice->value();
+    const char* nm = idx >= 0 ? (*g_font_names)[idx].c_str() : "MS Sans Serif";
+    g_font_error->label("");
+    if (g_font_cb) g_font_cb(nm, sz, g_font_bold->value(), g_font_italic->value(), 0);
+    close_host_dialog(w);
 }
 
 static void font_cancel_cb(Fl_Widget* w, void*) {
     if (g_font_cb) g_font_cb("", 0, 0, 0, 1);
-    if (w->window()) w->window()->hide();
-    restore_dialog_focus();
+    close_host_dialog(w);
 }
 
 void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     static Fl_Window* fw = nullptr;
     save_dialog_focus();
-    if (fw) { delete fw; fw = nullptr; }
     if (!g_font_names) g_font_names = new std::vector<std::string>();
     g_font_names->clear();
 
@@ -1881,11 +1740,7 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
         if (nm && nm[0]) g_font_names->push_back(nm);
     }
 
-    g_host_default = nullptr;
-    g_host_cancel = nullptr;
-    fw = new ZineHostWindow(430, 300, "Choose Font");
-    fw->color(sys_face());
-    add_host_accent(fw);
+    new_host_dialog(fw, 430, 300, "Choose Font");
     g_font_choice = new Fl_Choice(50, 25, 250, 25);
     era_choice(g_font_choice);
     g_font_choice->tooltip("Font");
@@ -1900,15 +1755,7 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     }
     g_font_choice->value(preselect);
 
-    g_font_size = new Fl_Input(330, 25, 60, 25);
-    era_input(g_font_size);
-    /* FLTK has no ATK name separate from label/tooltip: an unlabeled field
-       is announced by its value alone. Name the size field the way the
-       choice above is named, or a screen reader never says what it edits. */
-    g_font_size->tooltip("Size");
-    char sizebuf[16];
-    snprintf(sizebuf, sizeof(sizebuf), "%d", size >= 1 ? size : 10);
-    g_font_size->value(sizebuf);
+    g_font_size = add_int_field(330, 25, 60, "Size", size >= 1 ? size : 10);
 
     g_font_bold = new Fl_Check_Button(50, 65, 120, 25, "Bold");
     era_text(g_font_bold);
@@ -1924,22 +1771,8 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
     g_font_preview->labelcolor(FL_BLACK);
     g_font_preview->align(FL_ALIGN_INSIDE | FL_ALIGN_CENTER);
 
-    /* Inline size error slot, hidden until OK is pressed with a bad size:
-       the same named-fix-in-place pattern as the web font dialog. */
-    g_font_error = new Fl_Box(FL_NO_BOX, 50, 195, 340, 18, "");
-    g_font_error->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    g_font_error->labelcolor(sys_error());
-    g_font_error->labelsize(11);
-
-    Fl_Button* ok = new Fl_Button(240, 260, 70, 26, "OK");
-    era_button(ok);
-    Fl_Button* cancel = new Fl_Button(320, 260, 70, 26, "Cancel");
-    era_button(cancel);
-    ok->callback(font_ok_cb);
-    cancel->callback(font_cancel_cb);
-    // Enter/Escape/close-box answer OK/Cancel (host_dialog_key), as the web twin's default button and dismissDialog do.
-    g_host_default = ok;
-    g_host_cancel = cancel;
+    g_font_error = add_error_slot(50, 195, 340, 18);
+    add_confirm_cancel(240, 260, 70, "OK", font_ok_cb, font_cancel_cb);
     g_font_choice->callback(font_change_cb);
     g_font_size->callback(font_change_cb);
     g_font_bold->callback(font_change_cb);
@@ -1947,19 +1780,11 @@ void fltk_open_font_dialog(const char* face, int size, int bold, int italic) {
 
     update_font_preview();
 
-    fw->end();
-    fw->set_modal();
-    fw->show();
-    /* The first control takes focus, as on the web path: opening a modal
-       dialog with focus still on the hidden guest window leaves a keyboard
-       user tabbing through the window behind it. */
-    if (g_font_choice) g_font_choice->take_focus();
-    Fl::check();
+    show_host_dialog(fw, g_font_choice);
 }
 
 /* ─────────────────────────────── edit / rich-edit control */
 
-#include <FL/Fl_Input.H>
 #include <FL/Fl_Multiline_Input.H>
 
 static Fl_Input* g_edit_input = nullptr;
@@ -2061,65 +1886,6 @@ void fltk_edit_replace_sel(const char* text) {
     free(tmp);
 }
 
-/* Byte offset of the start of the last grapheme cluster ending at `end`
- * in UTF-8 text `s[0..len]`: one code point, extended back over a ZWJ
- * join. Mirrors text_utils.prevGraphemeStart for the combining case;
- * the full cluster rules live there. */
-static int edit_prev_cluster_start(const char* s, int end) {
-    if (end <= 0) return 0;
-    int i = end - 1;
-    while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80) i -= 1;
-    /* ZWJ (E2 80 8D) before this code point joins it to the previous one:
-     * extend the deletion over the ZWJ and its base character. */
-    if (i >= 3 && (unsigned char)s[i - 3] == 0xE2 &&
-        (unsigned char)s[i - 2] == 0x80 && (unsigned char)s[i - 1] == 0x8D) {
-        int j = i - 4;
-        while (j > 0 && ((unsigned char)s[j] & 0xC0) == 0x80) j -= 1;
-        return j;
-    }
-    return i;
-}
-
-void fltk_edit_insert_char(unsigned ch) {
-    if (!g_edit_input) return;
-    char utf8[4];
-    int n = 0;
-    if (ch < 0x80) {
-        utf8[0] = (char)ch; n = 1;
-    } else if (ch < 0x800) {
-        utf8[0] = (char)(0xC0 | (ch >> 6));
-        utf8[1] = (char)(0x80 | (ch & 0x3F)); n = 2;
-    } else if (ch < 0x10000) {
-        utf8[0] = (char)(0xE0 | (ch >> 12));
-        utf8[1] = (char)(0x80 | ((ch >> 6) & 0x3F));
-        utf8[2] = (char)(0x80 | (ch & 0x3F)); n = 3;
-    } else if (ch <= 0x10FFFF) {
-        /* Astral code point: four bytes. The three-byte branch alone
-         * truncated the lead byte and handed the field garbage. */
-        utf8[0] = (char)(0xF0 | (ch >> 18));
-        utf8[1] = (char)(0x80 | ((ch >> 12) & 0x3F));
-        utf8[2] = (char)(0x80 | ((ch >> 6) & 0x3F));
-        utf8[3] = (char)(0x80 | (ch & 0x3F)); n = 4;
-    } else {
-        return; /* beyond the Unicode range */
-    }
-    if (ch == 0x08) { /* backspace: delete the cluster before the cursor */
-        int b, e;
-        edit_norm_sel(&b, &e);
-        if (b == e && b > 0) b = edit_prev_cluster_start(g_edit_input->value(), b);
-        g_edit_guest_change = true;
-        g_edit_input->replace(b, e, "");
-        g_edit_input->insert_position(b);
-        g_edit_input->mark(b);
-        g_edit_guest_change = false;
-        return;
-    }
-    if (ch < 0x20 && ch != '\t') return;
-    g_edit_guest_change = true;
-    g_edit_input->insert(utf8, n);
-    g_edit_guest_change = false;
-}
-
 void fltk_edit_undo(void) {
     /* Fl_Input has no undo; no-op */
 }
@@ -2173,8 +1939,7 @@ static Fl_Box* g_print_error = nullptr;
    Defined ahead of the font dialog (its size field validates the same
    way), not beside its first print-dialog caller. */
 static bool parse_int_field(Fl_Input* in, int lo, int hi, int* out) {
-    if (!in) return false;
-    const char* s = in->value() ? in->value() : "";
+    const char* s = in->value();
     /* Skip leading space, require at least one digit, reject trailing junk. */
     while (*s == ' ' || *s == '\t') s++;
     if (!*s) return false;
@@ -2186,17 +1951,13 @@ static bool parse_int_field(Fl_Input* in, int lo, int hi, int* out) {
     *out = (int)v;
     return true;
 }
-static bool refocus_bad_field(Fl_Input* in) {
-    if (!in) return true;
-    in->take_focus();
-    in->insert_position(0);
-    return false;
-}
 /* Inline-error helper: name the fix in place, matching the web print
    dialog, instead of a bare refocus that reads as a dead Print button. */
 static void show_field_error(Fl_Box* err, const char* msg, Fl_Input* bad) {
-    if (err) { err->label(msg); err->redraw(); }
-    refocus_bad_field(bad);
+    err->label(msg);
+    err->redraw();
+    bad->take_focus();
+    bad->insert_position(0);
 }
 static void print_ok_cb(Fl_Widget* w, void*) {
     int from, to, copies;
@@ -2205,84 +1966,35 @@ static void print_ok_cb(Fl_Widget* w, void*) {
     if (to < from) { show_field_error(g_print_error, "The \"To\" page cannot be before the \"From\" page.", g_print_to); return; }
     if (!parse_int_field(g_print_copies, 1, 999, &copies)) { show_field_error(g_print_error, "Enter a number for Copies.", g_print_copies); return; }
     if (g_print_cb) g_print_cb(from, to, copies, 0);
-    if (w->window()) w->window()->hide();
-    restore_dialog_focus();
+    close_host_dialog(w);
 }
 
 static void print_cancel_cb(Fl_Widget* w, void*) {
     if (g_print_cb) g_print_cb(0, 0, 0, 1);
-    if (w->window()) w->window()->hide();
-    restore_dialog_focus();
+    close_host_dialog(w);
 }
 
 void fltk_open_print_dialog(int from_page, int to_page, int min_page, int max_page, int copies) {
     static Fl_Window* pw = nullptr;
     save_dialog_focus();
-    if (pw) { delete pw; pw = nullptr; }
     if (copies < 1) copies = 1;
     if (from_page < min_page) from_page = min_page;
     if (to_page < from_page) to_page = from_page;
     if (to_page > max_page) to_page = max_page;
 
-    g_host_default = nullptr;
-    g_host_cancel = nullptr;
-    pw = new ZineHostWindow(300, 168, "Print");
-    pw->color(sys_face());
-    add_host_accent(pw);
-    Fl_Box* range_label = new Fl_Box(FL_NO_BOX, 10, 12, 60, 25, "Pages:");
-    era_text(range_label);
-    range_label->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
-    g_print_from = new Fl_Input(80, 12, 40, 25);
-    era_input(g_print_from);
-    /* The neighboring Fl_Box labels are decoration, not associations: name
-       each field so a screen reader says what it edits (WCAG 4.1.2). */
-    g_print_from->tooltip("From page");
-    g_print_to = new Fl_Input(140, 12, 40, 25);
-    era_input(g_print_to);
-    g_print_to->tooltip("To page");
-    Fl_Box* dash = new Fl_Box(FL_NO_BOX, 122, 12, 16, 25, "-");
-    era_text(dash);
-    dash->align(FL_ALIGN_INSIDE | FL_ALIGN_CENTER);
-    char buf[16];
-    snprintf(buf, sizeof(buf), "%d", from_page);
-    g_print_from->value(buf);
-    snprintf(buf, sizeof(buf), "%d", to_page);
-    g_print_to->value(buf);
-
-    Fl_Box* copies_label = new Fl_Box(FL_NO_BOX, 10, 50, 60, 25, "Copies:");
-    era_text(copies_label);
-    copies_label->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
-    g_print_copies = new Fl_Input(80, 50, 40, 25);
-    era_input(g_print_copies);
-    g_print_copies->tooltip("Copies");
-    snprintf(buf, sizeof(buf), "%d", copies);
-    g_print_copies->value(buf);
-
-    g_print_error = new Fl_Box(FL_NO_BOX, 10, 82, 280, 16, "");
-    g_print_error->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    g_print_error->labelcolor(sys_error());
-    g_print_error->labelsize(11);
-
-    Fl_Button* ok = new Fl_Button(110, 122, 80, 26, "Print");
-    era_button(ok);
-    Fl_Button* cancel = new Fl_Button(200, 122, 80, 26, "Cancel");
-    era_button(cancel);
-    ok->callback(print_ok_cb);
-    cancel->callback(print_cancel_cb);
-    // Enter/Escape/close-box answer Print/Cancel (host_dialog_key), as the web twin's default button and dismissDialog do.
-    g_host_default = ok;
-    g_host_cancel = cancel;
-
-    pw->end();
-    pw->set_modal();
-    pw->show();
-    if (g_print_from) g_print_from->take_focus();
-    Fl::check();
+    new_host_dialog(pw, 300, 168, "Print");
+    add_caption(10, 12, 60, 25, "Pages:", FL_ALIGN_RIGHT);
+    g_print_from = add_int_field(80, 12, 40, "From page", from_page);
+    g_print_to = add_int_field(140, 12, 40, "To page", to_page);
+    add_caption(122, 12, 16, 25, "-", FL_ALIGN_CENTER);
+    add_caption(10, 50, 60, 25, "Copies:", FL_ALIGN_RIGHT);
+    g_print_copies = add_int_field(80, 50, 40, "Copies", copies);
+    g_print_error = add_error_slot(10, 82, 280, 16);
+    add_confirm_cancel(110, 122, 80, "Print", print_ok_cb, print_cancel_cb);
+    show_host_dialog(pw, g_print_from);
 }
 
 /* ─────────────────────────────── find / replace dialog (modeless) */
-
-#include <FL/Fl_Round_Button.H>
 
 static fltk_find_cb g_find_cb = nullptr;
 
@@ -2293,139 +2005,76 @@ void fltk_set_find_callback(fltk_find_cb cb) {
 static Fl_Input* g_find_input = nullptr;
 static Fl_Input* g_repl_input = nullptr;
 static Fl_Check_Button* g_find_match = nullptr;
-static Fl_Round_Button* g_find_down = nullptr;
 static Fl_Round_Button* g_find_up = nullptr;
 static Fl_Box* g_find_error = nullptr;
 
-static void find_emit(const char* action) {
+static void find_cb(Fl_Widget*, void* data) {
+    const char* action = (const char*)data;
     /* Empty search: keep the dialog open and name it inline, instead of
-       posting a no-op the user cannot distinguish from a failed search.
-       The bare refocus this replaced said nothing; the web twin already
-       shows "Type text to find." Close always passes. */
-    const char* find_text_pre = g_find_input ? g_find_input->value() : "";
-    if (strcmp(action, "close") != 0 && !(find_text_pre && find_text_pre[0])) {
+       posting a no-op the user cannot distinguish from a failed search, as
+       the web twin does. Close always passes. */
+    if (strcmp(action, "close") != 0 && !g_find_input->value()[0]) {
         show_field_error(g_find_error, "Type text to find.", g_find_input);
         return;
     }
-    if (g_find_error) { g_find_error->label(""); g_find_error->redraw(); }
+    g_find_error->label("");
+    g_find_error->redraw();
     if (g_find_cb) {
-        const char* find_text = g_find_input ? g_find_input->value() : "";
-        const char* repl_text = g_repl_input ? g_repl_input->value() : "";
-        g_find_cb(action, find_text, repl_text,
-                  (g_find_match && g_find_match->value()) ? 1 : 0,
-                  (g_find_up && g_find_up->value()) ? 0 : 1);
+        g_find_cb(action, g_find_input->value(), g_repl_input ? g_repl_input->value() : "",
+                  g_find_match->value(), g_find_up->value() ? 0 : 1);
     }
 }
-
-static void find_next_cb(Fl_Widget*, void*) { find_emit("find_next"); }
-static void find_replace_cb(Fl_Widget*, void*) { find_emit("replace"); }
-static void find_replace_all_cb(Fl_Widget*, void*) { find_emit("replace_all"); }
-static void find_close_cb(Fl_Widget*, void*) { find_emit("close"); }
 
 static Fl_Window* g_find_window = nullptr;
 
 void fltk_close_find_dialog(void) {
-    if (g_find_window) {
-        g_find_window->hide();
-        delete g_find_window;
-        g_find_window = nullptr;
-        g_find_input = nullptr;
-        g_repl_input = nullptr;
-        g_find_match = nullptr;
-        g_find_down = nullptr;
-        g_find_up = nullptr;
-        g_find_error = nullptr;
-    }
+    if (g_find_window) g_find_window->hide();
+    delete g_find_window;
+    g_find_window = nullptr;
 }
 
 static void find_input_changed_cb(Fl_Widget*, void*) {
-    if (g_find_error) { g_find_error->label(""); g_find_error->redraw(); }
+    g_find_error->label("");
+    g_find_error->redraw();
 }
 
 void fltk_open_find_dialog(const char* find_text, const char* replace_text, int is_replace) {
-    if (g_find_window) { delete g_find_window; g_find_window = nullptr; }
-    Fl_Window* fw = nullptr;
     const int W = 360;
     const int H = is_replace ? 208 : 148;
-    g_host_default = nullptr;
-    g_host_cancel = nullptr;
-    fw = new ZineHostWindow(W, H, is_replace ? "Replace" : "Find");
-    fw->color(sys_face());
-    add_host_accent(fw);
+    new_host_dialog(g_find_window, W, H, is_replace ? "Replace" : "Find");
 
-    Fl_Box* fl = new Fl_Box(FL_NO_BOX, 10, 14, 60, 25, "Find:");
-    era_text(fl);
-    fl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
-    g_find_input = new Fl_Input(80, 14, 250, 25);
-    era_input(g_find_input);
-    g_find_input->tooltip("Find what");
-    g_find_input->value(find_text ? find_text : "");
+    add_caption(10, 14, 60, 25, "Find:", FL_ALIGN_RIGHT);
+    g_find_input = add_field(80, 14, 250, "Find what", find_text);
     g_find_input->callback(find_input_changed_cb);
-    /* Inline error slot under the field, as the web find twin: an empty
-       search says "Type text to find." here instead of doing nothing. */
-    g_find_error = new Fl_Box(FL_NO_BOX, 80, 40, 250, 16, "");
-    g_find_error->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    g_find_error->labelcolor(sys_error());
-    g_find_error->labelsize(11);
+    g_find_error = add_error_slot(80, 40, 250, 16);
 
     int y = 58;
+    g_repl_input = nullptr;
     if (is_replace) {
-        Fl_Box* rl = new Fl_Box(FL_NO_BOX, 10, y, 60, 25, "Replace:");
-        era_text(rl);
-        rl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
-        g_repl_input = new Fl_Input(80, y, 250, 25);
-        era_input(g_repl_input);
-        g_repl_input->tooltip("Replace with");
-        g_repl_input->value(replace_text ? replace_text : "");
+        add_caption(10, y, 60, 25, "Replace:", FL_ALIGN_RIGHT);
+        g_repl_input = add_field(80, y, 250, "Replace with", replace_text);
         y += 34;
-    } else {
-        g_repl_input = nullptr;
     }
 
     g_find_match = new Fl_Check_Button(80, y, 120, 22, "Match case");
     era_text(g_find_match);
-    g_find_down = new Fl_Round_Button(210, y, 60, 22, "Down");
-    era_text(g_find_down);
+    Fl_Round_Button* down = new Fl_Round_Button(210, y, 60, 22, "Down");
+    era_text(down);
     g_find_up = new Fl_Round_Button(270, y, 60, 22, "Up");
     era_text(g_find_up);
-    g_find_down->value(1);
-    g_find_down->type(FL_RADIO_BUTTON);
+    down->value(1);
+    down->type(FL_RADIO_BUTTON);
     g_find_up->type(FL_RADIO_BUTTON);
 
     int by = H - 40;
     if (is_replace) {
-        Fl_Button* rb = new Fl_Button(10, by, 90, 26, "Replace");
-        era_button(rb);
-        Fl_Button* ra = new Fl_Button(105, by, 100, 26, "Replace All");
-        era_button(ra);
-        Fl_Button* fn = new Fl_Button(210, by, 80, 26, "Find Next");
-        era_button(fn);
-        Fl_Button* cl = new Fl_Button(295, by, 55, 26, "Close");
-        era_button(cl);
-        rb->callback(find_replace_cb);
-        ra->callback(find_replace_all_cb);
-        fn->callback(find_next_cb);
-        cl->callback(find_close_cb);
-        // Enter finds next; Escape/close-box close (host_dialog_key), as the web twin's default Find Next button and dismissDialog do. Close is the cancel slot: it reports "close" to the guest.
-        g_host_default = fn;
-        g_host_cancel = cl;
-    } else {
-        Fl_Button* fn = new Fl_Button(210, by, 80, 26, "Find Next");
-        era_button(fn);
-        Fl_Button* cl = new Fl_Button(295, by, 55, 26, "Close");
-        era_button(cl);
-        fn->callback(find_next_cb);
-        cl->callback(find_close_cb);
-        g_host_default = fn;
-        g_host_cancel = cl;
+        add_button(10, by, 90, "Replace", find_cb, (void*)"replace");
+        add_button(105, by, 100, "Replace All", find_cb, (void*)"replace_all");
     }
-
-    fw->end();
-    g_find_window = fw;
-    fw->set_modal();
-    fw->show();
-    if (g_find_input) g_find_input->take_focus();
-    Fl::check();
+    // Enter finds next; Escape/close-box close (host_dialog_key), as the web twin's default Find Next button and dismissDialog do. Close is the cancel slot: it reports "close" to the guest.
+    g_host_default = add_button(210, by, 80, "Find Next", find_cb, (void*)"find_next");
+    g_host_cancel = add_button(295, by, 55, "Close", find_cb, (void*)"close");
+    show_host_dialog(g_find_window, g_find_input);
 }
 
 /* ─────────────────────────────── page setup dialog */
@@ -2450,99 +2099,45 @@ static void ps_ok_cb(Fl_Widget* w, void*) {
     if (!parse_int_field(g_ps_right, 0, 999999, &right)) { show_field_error(g_ps_error, "Enter a number 0 or more for Right.", g_ps_right); return; }
     if (!parse_int_field(g_ps_bottom, 0, 999999, &bottom)) { show_field_error(g_ps_error, "Enter a number 0 or more for Bottom.", g_ps_bottom); return; }
     if (g_pagesetup_cb) {
-        g_pagesetup_cb(left, top, right, bottom,
-                       8500, 11000,
-                       (g_ps_landscape && g_ps_landscape->value()) ? 1 : 0, 0);
+        g_pagesetup_cb(left, top, right, bottom, 8500, 11000, g_ps_landscape->value(), 0);
     }
-    if (w->window()) w->window()->hide();
-    restore_dialog_focus();
+    close_host_dialog(w);
 }
 
 static void ps_cancel_cb(Fl_Widget* w, void*) {
     if (g_pagesetup_cb) g_pagesetup_cb(0, 0, 0, 0, 0, 0, 0, 1);
-    if (w->window()) w->window()->hide();
-    restore_dialog_focus();
+    close_host_dialog(w);
 }
 
 void fltk_open_page_setup_dialog(int left, int top, int right, int bottom, int paper_w, int paper_h, int orientation, const char* units) {
     (void)paper_w; (void)paper_h;
     static Fl_Window* pw = nullptr;
     save_dialog_focus();
-    if (pw) { delete pw; pw = nullptr; }
-    g_host_default = nullptr;
-    g_host_cancel = nullptr;
-    pw = new ZineHostWindow(320, 228, "Page Setup");
-    pw->color(sys_face());
-    add_host_accent(pw);
+    new_host_dialog(pw, 320, 228, "Page Setup");
 
     /* The web twin names the unit ("Margins (0.001 in):"); margins typed
        without it are guesses at the guest's scale. */
     char margin_title[64];
-    if (units && units[0]) {
+    if (units[0]) {
         snprintf(margin_title, sizeof(margin_title), "Margins (%s):", units);
     } else {
         snprintf(margin_title, sizeof(margin_title), "Margins:");
     }
-    Fl_Box* mh = new Fl_Box(FL_NO_BOX, 10, 10, 300, 18, margin_title);
-    era_text(mh);
-    mh->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
-
-    Fl_Box* ll = new Fl_Box(FL_NO_BOX, 10, 34, 60, 25, "Left:");
-    era_text(ll);
-    ll->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
-    g_ps_left = new Fl_Input(78, 34, 60, 25);
-    era_input(g_ps_left);
-    g_ps_left->tooltip("Left margin");
-    Fl_Box* tl = new Fl_Box(FL_NO_BOX, 150, 34, 60, 25, "Top:");
-    era_text(tl);
-    tl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
-    g_ps_top = new Fl_Input(218, 34, 60, 25);
-    era_input(g_ps_top);
-    g_ps_top->tooltip("Top margin");
-
-    Fl_Box* rl = new Fl_Box(FL_NO_BOX, 10, 66, 60, 25, "Right:");
-    era_text(rl);
-    rl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
-    g_ps_right = new Fl_Input(78, 66, 60, 25);
-    era_input(g_ps_right);
-    g_ps_right->tooltip("Right margin");
-    Fl_Box* bl = new Fl_Box(FL_NO_BOX, 150, 66, 60, 25, "Bottom:");
-    era_text(bl);
-    bl->align(FL_ALIGN_RIGHT | FL_ALIGN_INSIDE);
-    g_ps_bottom = new Fl_Input(218, 66, 60, 25);
-    era_input(g_ps_bottom);
-    g_ps_bottom->tooltip("Bottom margin");
-
-    char buf[16];
-    snprintf(buf, sizeof(buf), "%d", left); g_ps_left->value(buf);
-    snprintf(buf, sizeof(buf), "%d", top); g_ps_top->value(buf);
-    snprintf(buf, sizeof(buf), "%d", right); g_ps_right->value(buf);
-    snprintf(buf, sizeof(buf), "%d", bottom); g_ps_bottom->value(buf);
+    add_caption(10, 10, 300, 18, margin_title, FL_ALIGN_LEFT);
+    add_caption(10, 34, 60, 25, "Left:", FL_ALIGN_RIGHT);
+    g_ps_left = add_int_field(78, 34, 60, "Left margin", left);
+    add_caption(150, 34, 60, 25, "Top:", FL_ALIGN_RIGHT);
+    g_ps_top = add_int_field(218, 34, 60, "Top margin", top);
+    add_caption(10, 66, 60, 25, "Right:", FL_ALIGN_RIGHT);
+    g_ps_right = add_int_field(78, 66, 60, "Right margin", right);
+    add_caption(150, 66, 60, 25, "Bottom:", FL_ALIGN_RIGHT);
+    g_ps_bottom = add_int_field(218, 66, 60, "Bottom margin", bottom);
 
     g_ps_landscape = new Fl_Check_Button(10, 100, 120, 22, "Landscape");
     era_text(g_ps_landscape);
     g_ps_landscape->value(orientation ? 1 : 0);
 
-    /* Inline error slot, as the web page-setup twin: a bad margin names
-       the field and the fix here instead of a silent refocus. */
-    g_ps_error = new Fl_Box(FL_NO_BOX, 10, 128, 300, 16, "");
-    g_ps_error->align(FL_ALIGN_INSIDE | FL_ALIGN_LEFT | FL_ALIGN_TOP);
-    g_ps_error->labelcolor(sys_error());
-    g_ps_error->labelsize(11);
-
-    Fl_Button* ok = new Fl_Button(110, 183, 80, 26, "OK");
-    era_button(ok);
-    Fl_Button* cancel = new Fl_Button(200, 183, 80, 26, "Cancel");
-    era_button(cancel);
-    ok->callback(ps_ok_cb);
-    cancel->callback(ps_cancel_cb);
-    // Enter/Escape/close-box answer OK/Cancel (host_dialog_key), as the web twin's default button and dismissDialog do.
-    g_host_default = ok;
-    g_host_cancel = cancel;
-
-    pw->end();
-    pw->set_modal();
-    pw->show();
-    if (g_ps_left) g_ps_left->take_focus();
-    Fl::check();
+    g_ps_error = add_error_slot(10, 128, 300, 16);
+    add_confirm_cancel(110, 183, 80, "OK", ps_ok_cb, ps_cancel_cb);
+    show_host_dialog(pw, g_ps_left);
 }

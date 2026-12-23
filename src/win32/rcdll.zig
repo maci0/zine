@@ -10,69 +10,14 @@ const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const log = @import("../log.zig");
 const w32cc = @import("../calling_convention.zig");
+const startsWithIgnoreCase = std.ascii.startsWithIgnoreCase;
 
 // Preprocessor #define map (name -> numeric value) collected from the .rc.
 var define_names: [32][32]u8 = undefined;
 var define_vals: [32]u32 = undefined;
 var define_count: usize = 0;
 
-const MenuCtx = struct {
-    buf: []u8,
-    pos: *usize,
-    text: []const u8,
-
-    fn emit(ctx: *const MenuCtx, name: []const u8, id: u16, flags: u16) bool {
-        if (ctx.pos.* + 4 >= ctx.buf.len) return false;
-        std.mem.writeInt(u16, ctx.buf[ctx.pos.*..][0..2], flags, .little);
-        ctx.pos.* += 2;
-        if ((flags & 0x0010) == 0) { // non-popup has an id
-            std.mem.writeInt(u16, ctx.buf[ctx.pos.*..][0..2], id, .little);
-            ctx.pos.* += 2;
-        }
-        for (name) |ch| {
-            if (ctx.pos.* + 2 >= ctx.buf.len) return false;
-            std.mem.writeInt(u16, ctx.buf[ctx.pos.*..][0..2], ch, .little);
-            ctx.pos.* += 2;
-        }
-        if (ctx.pos.* + 2 >= ctx.buf.len) return false;
-        std.mem.writeInt(u16, ctx.buf[ctx.pos.*..][0..2], 0, .little);
-        ctx.pos.* += 2;
-        return true;
-    }
-};
-
-const DlgItem = struct {
-    st: u32,
-    ex: u32,
-    x: i16,
-    y: i16,
-    cx: i16,
-    cy: i16,
-    id: u16,
-    class_atom: u16,
-    text: [64]u8,
-    tlen: u8,
-};
-
 const RcMenuItem = struct { name: []const u8 = "", id: u16 = 0, flags: u16 = 0 };
-
-/// The .rc script is guest-supplied, so a decimal run is however long the
-/// script makes it. Both accumulators stop at the field's maximum instead of
-/// overflowing, which would panic in a checked build and wrap to a different
-/// number in a fast one.
-fn accumulateI32(acc: i32, digit: u8) i32 {
-    const shifted = std.math.mul(i32, acc, 10) catch return std.math.maxInt(i32);
-    return std.math.add(i32, shifted, @as(i32, digit)) catch std.math.maxInt(i32);
-}
-
-fn accumulateU32(acc: u32, digit: u32) u32 {
-    return accumulateBase(acc, 10, digit);
-}
-
-fn accumulateBase(acc: u32, base: u32, digit: u32) u32 {
-    const shifted = std.math.mul(u32, acc, base) catch return std.math.maxInt(u32);
-    return std.math.add(u32, shifted, digit) catch std.math.maxInt(u32);
-}
 
 /// A coordinate or point size the resource format stores in fewer bits than
 /// the script writes: the value saturates rather than wrapping or panicking.
@@ -85,19 +30,77 @@ fn clampU16(value: u32) u16 {
     return std.math.cast(u16, value) orelse std.math.maxInt(u16);
 }
 
+fn skipSpace(text: []const u8, i: *usize) void {
+    while (i.* < text.len and std.ascii.isWhitespace(text[i.*])) i.* += 1;
+}
+
 fn skipSeparators(text: []const u8, i: *usize) void {
     while (i.* < text.len and (std.ascii.isWhitespace(text[i.*]) or text[i.*] == ',')) i.* += 1;
 }
 
-fn readDefineOrNumber(text: []const u8, i: *usize) ?u32 {
-    if (i.* < text.len and text[i.*] >= '0' and text[i.*] <= '9') {
-        var v: u32 = 0;
-        while (i.* < text.len and text[i.*] >= '0' and text[i.*] <= '9') {
-            v = accumulateU32(v, text[i.*] - '0');
-            i.* += 1;
-        }
-        return v;
+fn skipWord(text: []const u8, i: *usize) void {
+    while (i.* < text.len and !std.ascii.isWhitespace(text[i.*])) i.* += 1;
+}
+
+fn skipLine(text: []const u8, i: *usize) void {
+    while (i.* < text.len and text[i.*] != '\n') i.* += 1;
+    if (i.* < text.len) i.* += 1;
+}
+
+/// Advances past the next `{` or BEGIN.
+fn enterBlock(text: []const u8, i: *usize) void {
+    while (i.* < text.len) : (i.* += 1) {
+        if (skipBracket(text, i, '{', "BEGIN")) return;
     }
+}
+
+/// Skips separators, then a `}` or END. True there and at the end of the text.
+fn atBlockEnd(text: []const u8, i: *usize) bool {
+    skipSeparators(text, i);
+    return i.* >= text.len or skipBracket(text, i, '}', "END");
+}
+
+fn skipBracket(text: []const u8, i: *usize, bracket: u8, keyword: []const u8) bool {
+    if (text[i.*] == bracket) {
+        i.* += 1;
+    } else if (startsWithIgnoreCase(text[i.*..], keyword)) {
+        i.* += keyword.len;
+    } else return false;
+    return true;
+}
+
+/// The .rc script is guest-supplied, so a decimal run is however long the
+/// script makes it. The accumulator stops at the field's maximum instead of
+/// overflowing, which would panic in a checked build and wrap to a different
+/// number in a fast one.
+fn readDigits(text: []const u8, i: *usize, base: u8) u32 {
+    var v: u32 = 0;
+    while (i.* < text.len) : (i.* += 1) {
+        const digit = std.fmt.charToDigit(text[i.*], base) catch break;
+        v = v *| base +| digit;
+    }
+    return v;
+}
+
+fn readDecimal(text: []const u8, i: *usize) u32 {
+    return readDigits(text, i, 10);
+}
+
+fn readHexOrDecimal(text: []const u8, i: *usize) u32 {
+    if (!startsWithIgnoreCase(text[i.*..], "0x")) return readDecimal(text, i);
+    i.* += 2;
+    return readDigits(text, i, 16);
+}
+
+fn readSigned(text: []const u8, i: *usize) i32 {
+    const neg = i.* < text.len and text[i.*] == '-';
+    if (neg) i.* += 1;
+    const magnitude = std.math.lossyCast(i32, readDecimal(text, i));
+    return if (neg) -magnitude else magnitude;
+}
+
+fn readDefineOrNumber(text: []const u8, i: *usize) ?u32 {
+    if (i.* < text.len and std.ascii.isDigit(text[i.*])) return readDecimal(text, i);
     var end = i.*;
     while (end < text.len and !std.ascii.isWhitespace(text[end]) and text[end] != ',') end += 1;
     if (end == i.*) return null;
@@ -109,10 +112,9 @@ fn readDefineOrNumber(text: []const u8, i: *usize) ?u32 {
 }
 
 /// Parses one MENUITEM clause at *pos: `MENUITEM SEPARATOR` or
-/// `MENUITEM "text", id[, CHECKED|GRAYED|INACTIVE|HELP]` (flags only when
-/// `with_flags`). Advances *pos past the consumed text even on failure.
-/// Returns null when the text is not a well-formed MENUITEM.
-fn parseRcMenuitem(rc_text: []const u8, pos: *usize, with_flags: bool) ?RcMenuItem {
+/// `MENUITEM "text", id[, CHECKED|GRAYED|INACTIVE|HELP]`. Advances
+/// *pos past the consumed text even on failure. Returns null when the text is not a well-formed MENUITEM.
+fn parseRcMenuitem(rc_text: []const u8, pos: *usize) ?RcMenuItem {
     if (!startsWithIgnoreCase(rc_text[pos.*..], "MENUITEM")) return null;
     var ci = pos.* + 8;
     skipSeparators(rc_text, &ci);
@@ -128,18 +130,14 @@ fn parseRcMenuitem(rc_text: []const u8, pos: *usize, with_flags: bool) ?RcMenuIt
             return null;
         };
         item.id = @intCast(val & 0xFFFF);
-        if (with_flags) {
-            var lk = ci;
-            skipSeparators(rc_text, &lk);
-            if (lk < rc_text.len and rc_text[lk] != '\n' and rc_text[lk] != '}') {
-                var fend = lk;
-                while (fend < rc_text.len and !std.ascii.isWhitespace(rc_text[fend]) and rc_text[fend] != ',') fend += 1;
-                const fnm = rc_text[lk..fend];
-                if (std.ascii.eqlIgnoreCase(fnm, "CHECKED")) item.flags |= 0x0008;
-                if (std.ascii.eqlIgnoreCase(fnm, "GRAYED") or std.ascii.eqlIgnoreCase(fnm, "INACTIVE")) item.flags |= 0x0001;
-                if (std.ascii.eqlIgnoreCase(fnm, "HELP")) item.flags |= 0x4000;
-            }
-        }
+        var flag_start = ci;
+        skipSeparators(rc_text, &flag_start);
+        var flag_end = flag_start;
+        while (flag_end < rc_text.len and !std.ascii.isWhitespace(rc_text[flag_end]) and rc_text[flag_end] != ',') flag_end += 1;
+        const flag = rc_text[flag_start..flag_end];
+        if (std.ascii.eqlIgnoreCase(flag, "CHECKED")) item.flags |= 0x0008;
+        if (std.ascii.eqlIgnoreCase(flag, "GRAYED") or std.ascii.eqlIgnoreCase(flag, "INACTIVE")) item.flags |= 0x0001;
+        if (std.ascii.eqlIgnoreCase(flag, "HELP")) item.flags |= 0x4000;
     }
     pos.* = ci;
     return item;
@@ -210,18 +208,12 @@ fn compileResources(arg_list: []const []const u8) i32 {
     // Read the .rc file (Win32 path → host path).
     const path_utils = @import("../path_utils.zig");
     var rc_host_buf: [1024]u8 = undefined;
-    const rc_host_len = path_utils.toHostPath(input.?, &rc_host_buf);
-    if (rc_host_len == 0) return 1;
-    const rc_host_path = rc_host_buf[0..rc_host_len];
+    const rc_host_path = rc_host_buf[0..path_utils.toHostPath(input.?, &rc_host_buf)];
+    if (rc_host_path.len == 0) return 1;
     // host_io wraps raw POSIX syscalls on Linux (std.Io's TLS machinery is
     // unsafe inside the native64 compat dispatch context) and WASI on wasm.
     const hio = @import("host_io.zig");
-    const pfs = @import("posix_fs.zig");
-    var rc_path_ntz: [1025]u8 = undefined;
-    const rc_path_len = @min(rc_host_path.len, 1024);
-    @memcpy(rc_path_ntz[0..rc_path_len], rc_host_path[0..rc_path_len]);
-    rc_path_ntz[rc_path_len] = 0;
-    const rc_fd = pfs.open(rc_path_ntz[0..rc_path_len :0], pfs.O_RDONLY, 0);
+    const rc_fd = hio.open(rc_host_path, hio.O_RDONLY, 0);
     if (rc_fd < 0) {
         if (trace.enable_tracing) trace.print("RCDLL: cannot open '{s}'\n", .{rc_host_path});
         return 1;
@@ -291,910 +283,444 @@ fn compileRcText(rc_text: []const u8, output: ?[]const u8) i32 {
     return 0; // success
 }
 
-/// Builds the .res image for one `.rc` script into `out`, which must hold
+/// Builds the .res image for one `.rc` script into `out_buf`, which must hold
 /// `res_capacity` bytes. Returns the number of bytes written, or null when the
 /// script holds no resource data. The whole parse and emit path runs from
 /// `rc_text` alone, so the fuzzer and the tests drive it without a file.
-pub fn buildResImage(rc_text: []const u8, out: []u8) ?usize {
-    const path_utils = @import("../path_utils.zig");
-    const runtime = @import("../runtime.zig");
-    const out_buf = out;
+pub fn buildResImage(rc_text: []const u8, out_buf: []u8) ?usize {
     // A second compile in the same process must not resolve a name the
     // previous script defined, so the table starts empty on every run.
     define_count = 0;
+    collectDefines(rc_text);
 
-    // Minimal preprocessor: collect `#define NAME value` numeric defines so
-    // dialog/control IDs can use symbolic names (as real .rc files do).
-    {
-        var di: usize = 0;
-        while (di < rc_text.len) {
-            // find lines starting with #define
-            if (rc_text[di] == '#') {
-                var li = di + 1;
-                while (li < rc_text.len and std.ascii.isWhitespace(rc_text[li])) li += 1;
-                if (startsWithIgnoreCase(rc_text[li..], "define")) {
-                    li += 6;
-                    while (li < rc_text.len and std.ascii.isWhitespace(rc_text[li])) li += 1;
-                    const name_start = li;
-                    while (li < rc_text.len and !std.ascii.isWhitespace(rc_text[li])) li += 1;
-                    const name = rc_text[name_start..li];
-                    while (li < rc_text.len and std.ascii.isWhitespace(rc_text[li])) li += 1;
-                    var val: u32 = 0;
-                    var is_hex = false;
-                    if (li + 1 < rc_text.len and rc_text[li] == '0' and (rc_text[li + 1] == 'x' or rc_text[li + 1] == 'X')) {
-                        is_hex = true;
-                        li += 2;
-                    }
-                    while (li < rc_text.len) {
-                        const ch = rc_text[li];
-                        const dv: u32 = if (ch >= '0' and ch <= '9') @as(u32, ch - '0') else if (is_hex and ch >= 'a' and ch <= 'f') @as(u32, ch - 'a' + 10) else if (is_hex and ch >= 'A' and ch <= 'F') @as(u32, ch - 'A' + 10) else break;
-                        val = accumulateBase(val, if (is_hex) 16 else 10, dv);
-                        li += 1;
-                    }
-                    if (define_count < define_names.len and name.len > 0 and name.len < 32) {
-                        @memcpy(define_names[define_count][0..name.len], name);
-                        define_names[define_count][name.len] = 0;
-                        define_vals[define_count] = val;
-                        define_count += 1;
-                    }
-                }
-            }
-            // skip to next line
-            while (di < rc_text.len and rc_text[di] != '\n') di += 1;
-            if (di < rc_text.len) di += 1;
-        }
-    }
+    var strings: [64]StringEntry = undefined;
+    const string_count = parseStringTables(rc_text, &strings);
+    if (trace.enable_tracing) trace.print("RCDLL: parsed {d} strings\n", .{string_count});
 
-    // Parse STRINGTABLE blocks: STRINGTABLE { ID, "string" ... }
-    // Collect (id, utf16 string) pairs.
-    var ids: [64]u16 = undefined;
-    var strs: [64][128]u16 = undefined;
-    var str_lens: [64]u16 = undefined;
-    var str_count: usize = 0;
-
-    var idx: usize = 0;
-    while (idx < rc_text.len) {
-        // Skip whitespace
-        while (idx < rc_text.len and std.ascii.isWhitespace(rc_text[idx])) idx += 1;
-        if (idx >= rc_text.len) break;
-        // Look for STRINGTABLE
-        if (startsWithIgnoreCase(rc_text[idx..], "STRINGTABLE")) {
-            idx += "STRINGTABLE".len;
-            // Skip to the '{' or BEGIN
-            while (idx < rc_text.len) {
-                if (rc_text[idx] == '{') {
-                    idx += 1;
-                    break;
-                }
-                if (startsWithIgnoreCase(rc_text[idx..], "BEGIN")) {
-                    idx += "BEGIN".len;
-                    break;
-                }
-                idx += 1;
-            }
-            // Parse entries until '}' or END
-            while (idx < rc_text.len) {
-                while (idx < rc_text.len and (std.ascii.isWhitespace(rc_text[idx]) or rc_text[idx] == ',')) idx += 1;
-                if (idx >= rc_text.len) break;
-                if (rc_text[idx] == '}') {
-                    idx += 1;
-                    break;
-                }
-                if (startsWithIgnoreCase(rc_text[idx..], "END")) {
-                    idx += "END".len;
-                    break;
-                }
-                // Parse the numeric ID (hex 0x.. or decimal)
-                var id_val: u32 = 0;
-                var is_hex = false;
-                if (idx + 1 < rc_text.len and rc_text[idx] == '0' and (rc_text[idx + 1] == 'x' or rc_text[idx + 1] == 'X')) {
-                    is_hex = true;
-                    idx += 2;
-                }
-                while (idx < rc_text.len) {
-                    const ch = rc_text[idx];
-                    const dv: u32 = if (ch >= '0' and ch <= '9') @as(u32, ch - '0') else if (is_hex and ch >= 'a' and ch <= 'f') @as(u32, ch - 'a' + 10) else if (is_hex and ch >= 'A' and ch <= 'F') @as(u32, ch - 'A' + 10) else break;
-                    const mult: u32 = if (is_hex) 16 else 10;
-                    id_val = std.math.mul(u32, id_val, mult) catch std.math.maxInt(u32);
-                    id_val = std.math.add(u32, id_val, dv) catch std.math.maxInt(u32);
-                    idx += 1;
-                }
-                // Skip whitespace/comma to the string
-                while (idx < rc_text.len and (std.ascii.isWhitespace(rc_text[idx]) or rc_text[idx] == ',')) idx += 1;
-                if (idx >= rc_text.len or rc_text[idx] != '"') break;
-                idx += 1;
-                // Parse the quoted string (basic escapes)
-                var u16_buf: [128]u16 = undefined;
-                var ulen: usize = 0;
-                while (idx < rc_text.len and rc_text[idx] != '"' and ulen < 128) {
-                    var ch = rc_text[idx];
-                    idx += 1;
-                    if (ch == '\\' and idx < rc_text.len) {
-                        const esc = rc_text[idx];
-                        idx += 1;
-                        ch = switch (esc) {
-                            'n' => '\n',
-                            't' => '\t',
-                            'r' => '\r',
-                            '"' => '"',
-                            '\\' => '\\',
-                            else => esc,
-                        };
-                    }
-                    u16_buf[ulen] = ch;
-                    ulen += 1;
-                }
-                if (idx < rc_text.len and rc_text[idx] == '"') idx += 1; // closing quote
-                // Entries are separated by commas or newlines — the next loop
-                // iteration skips whitespace/commas, so do NOT eat past the
-                // line (the old code scanned to the next ','/'}' and silently
-                // dropped every entry after the first in newline-separated
-                // STRINGTABLE blocks).
-                if (str_count < ids.len and id_val >= 1 and id_val <= 0xFFFF) {
-                    ids[str_count] = @intCast(id_val);
-                    @memcpy(strs[str_count][0..ulen], u16_buf[0..ulen]);
-                    str_lens[str_count] = @intCast(ulen);
-                    str_count += 1;
-                }
-            }
-            while (idx < rc_text.len and rc_text[idx] != '}') idx += 1;
-            if (idx < rc_text.len) idx += 1;
-        } else {
-            // Skip to next line
-            while (idx < rc_text.len and rc_text[idx] != '\n') idx += 1;
-            if (idx < rc_text.len) idx += 1;
-        }
-    }
-
-    if (trace.enable_tracing) trace.print("RCDLL: parsed {d} strings\n", .{str_count});
-
-    // Parse DIALOG templates (RT_DIALOG = 5). Each produces a binary
-    // DLGTEMPLATE that dialog_parser.zig can read back at runtime.
-    var dlg_ids: [8]u32 = undefined;
-    var dlg_data: [8][4096]u8 = undefined;
-    var dlg_sizes: [8]u32 = undefined;
-    var dlg_count: usize = 0;
-    // MENU resources (RT_MENU = 4).
-    var menu_ids: [8]u32 = undefined;
-    var menu_data: [8][2048]u8 = undefined;
-    var menu_sizes: [8]u32 = undefined;
-    var menu_count: usize = 0;
-    // ICON resources: IDI ICON "file.ico" -> RT_ICON(3) + RT_GROUP_ICON(14).
-    const IconInfo = struct {
-        id: u32,
-        image: [4096]u8,
-        image_len: u32,
-        width: u8,
-        height: u8,
-        planes: u16,
-        bitcount: u16,
-        bytes_in_res: u32,
-    };
-    var icon_infos: [4]IconInfo = undefined;
-    var icon_count: usize = 0;
-    {
-        var mi: usize = 0;
-        while (mi < rc_text.len) {
-            while (mi < rc_text.len and std.ascii.isWhitespace(rc_text[mi])) mi += 1;
-            if (mi >= rc_text.len) break;
-            // numeric id or #define name followed by MENU
-            var mid: u32 = 0;
-            var have_mid = false;
-            var is_menu = false;
-            if (rc_text[mi] >= '0' and rc_text[mi] <= '9') {
-                while (mi < rc_text.len and rc_text[mi] >= '0' and rc_text[mi] <= '9') {
-                    mid = accumulateU32(mid, rc_text[mi] - '0');
-                    mi += 1;
-                }
-                have_mid = true;
-                while (mi < rc_text.len and (std.ascii.isWhitespace(rc_text[mi]) or rc_text[mi] == ',')) mi += 1;
-                if (startsWithIgnoreCase(rc_text[mi..], "MENU")) {
-                    is_menu = true;
-                    mi += 4;
-                }
-            } else {
-                var ne = mi;
-                while (ne < rc_text.len and !std.ascii.isWhitespace(rc_text[ne])) ne += 1;
-                var after = ne;
-                while (after < rc_text.len and std.ascii.isWhitespace(rc_text[after])) after += 1;
-                if (startsWithIgnoreCase(rc_text[after..], "MENU")) {
-                    if (defineLookup(rc_text[mi..ne])) |v| {
-                        mid = v;
-                        have_mid = true;
-                        is_menu = true;
-                        mi = after + 4;
-                    }
-                }
-            }
-            if (!is_menu or !have_mid or menu_count >= menu_ids.len) {
-                while (mi < rc_text.len and rc_text[mi] != '\n') mi += 1;
-                if (mi < rc_text.len) mi += 1;
-                continue;
-            }
-
-            // Skip to BEGIN/{
-            while (mi < rc_text.len) {
-                if (rc_text[mi] == '{') {
-                    mi += 1;
-                    break;
-                }
-                if (startsWithIgnoreCase(rc_text[mi..], "BEGIN")) {
-                    mi += 5;
-                    break;
-                }
-                mi += 1;
-            }
-
-            // Emit: header(version=0, cbHeader=4) + items (flags u16, [id u16], name utf16 + NUL)
-            var mb: usize = 0;
-            var m_buf = &menu_data[menu_count];
-            std.mem.writeInt(u16, m_buf[mb..][0..2], 0, .little);
-            mb += 2;
-            std.mem.writeInt(u16, m_buf[mb..][0..2], 4, .little);
-            mb += 2;
-
-            var ctx = MenuCtx{ .buf = m_buf, .pos = &mb, .text = "" };
-
-            // Parse top-level items until END/}
-            const TItem = struct { is_popup: bool, name: []const u8, id: u16, nchildren: usize, children: [16]struct { name: []const u8, id: u16, flags: u16 } };
-            var tops: [16]TItem = undefined;
-            var top_count: usize = 0;
-            while (mi < rc_text.len) {
-                while (mi < rc_text.len and (std.ascii.isWhitespace(rc_text[mi]) or rc_text[mi] == ',')) mi += 1;
-                if (mi >= rc_text.len) break;
-                if (rc_text[mi] == '}') {
-                    mi += 1;
-                    break;
-                }
-                if (startsWithIgnoreCase(rc_text[mi..], "END")) {
-                    mi += 3;
-                    break;
-                }
-                if (top_count >= tops.len) break;
-                if (startsWithIgnoreCase(rc_text[mi..], "POPUP")) {
-                    mi += 5;
-                    while (mi < rc_text.len and (std.ascii.isWhitespace(rc_text[mi]) or rc_text[mi] == ',')) mi += 1;
-                    const popup_name = parseQuotedString(rc_text, &mi);
-                    var t = TItem{ .is_popup = true, .name = popup_name, .id = 0, .nchildren = 0, .children = undefined };
-                    // children until END/}
-                    while (mi < rc_text.len and t.nchildren < t.children.len) {
-                        while (mi < rc_text.len and (std.ascii.isWhitespace(rc_text[mi]) or rc_text[mi] == ',')) mi += 1;
-                        if (mi >= rc_text.len) break;
-                        if (rc_text[mi] == '}') {
-                            mi += 1;
-                            break;
-                        }
-                        if (startsWithIgnoreCase(rc_text[mi..], "END")) {
-                            mi += 3;
-                            break;
-                        }
-                        // parse a child MENUITEM line: name/id/flags or SEPARATOR
-                        if (parseRcMenuitem(rc_text, &mi, true)) |child| {
-                            t.children[t.nchildren] = .{ .name = child.name, .id = child.id, .flags = child.flags };
-                            t.nchildren += 1;
-                        } else {
-                            while (mi < rc_text.len and rc_text[mi] != '\n') mi += 1;
-                            if (mi < rc_text.len) mi += 1;
-                        }
-                    }
-                    tops[top_count] = t;
-                    top_count += 1;
-                } else {
-                    // top-level MENUITEM
-                    if (parseRcMenuitem(rc_text, &mi, false)) |item| {
-                        tops[top_count] = .{ .is_popup = false, .name = item.name, .id = item.id, .nchildren = 0, .children = undefined };
-                        top_count += 1;
-                    } else {
-                        while (mi < rc_text.len and rc_text[mi] != '\n') mi += 1;
-                        if (mi < rc_text.len) mi += 1;
-                    }
-                }
-            }
-
-            // Emit parsed items: MF_END (0x80) on the last item of each level.
-            for (tops[0..top_count], 0..) |*t, ti| {
-                var tflags: u16 = if (t.is_popup) 0x0010 else 0;
-                if (ti == top_count - 1) tflags |= 0x0080;
-                _ = ctx.emit(t.name, t.id, tflags);
-                if (t.is_popup) {
-                    for (t.children[0..t.nchildren], 0..) |*ch, chi| {
-                        var chflags = ch.flags;
-                        if (chi == t.nchildren - 1) chflags |= 0x0080;
-                        _ = ctx.emit(ch.name, ch.id, chflags);
-                    }
-                }
-            }
-
-            menu_ids[menu_count] = mid;
-            menu_sizes[menu_count] = @intCast(mb);
-            menu_count += 1;
-        }
-    }
+    var menu_bufs: [8][2048]u8 = undefined;
+    var menus: [8]Resource = undefined;
+    const menu_count = parseStatements(rc_text, "MENU", parseMenu, &menu_bufs, &menus);
     if (trace.enable_tracing) trace.print("RCDLL: parsed {d} menus\n", .{menu_count});
-    {
-        var idx2: usize = 0;
-        while (idx2 < rc_text.len) {
-            while (idx2 < rc_text.len and std.ascii.isWhitespace(rc_text[idx2])) idx2 += 1;
-            if (idx2 >= rc_text.len) break;
-            // A DIALOG statement starts with an ID (numeric or #define name)
-            // followed by the keyword DIALOG.
-            const id_start = idx2;
-            var is_dlg = false;
-            // parse optional numeric id or define name
-            var did: u32 = 0;
-            var have_id = false;
-            if (rc_text[idx2] >= '0' and rc_text[idx2] <= '9') {
-                while (idx2 < rc_text.len and rc_text[idx2] >= '0' and rc_text[idx2] <= '9') {
-                    did = accumulateU32(did, rc_text[idx2] - '0');
-                    idx2 += 1;
-                }
-                have_id = true;
-                while (idx2 < rc_text.len and (std.ascii.isWhitespace(rc_text[idx2]) or rc_text[idx2] == ',')) idx2 += 1;
-                if (startsWithIgnoreCase(rc_text[idx2..], "DIALOG")) {
-                    is_dlg = true;
-                    idx2 += 6;
-                }
-            } else {
-                // symbol name — only treat as dialog if followed by DIALOG
-                var name_end = idx2;
-                while (name_end < rc_text.len and !std.ascii.isWhitespace(rc_text[name_end])) name_end += 1;
-                var after = name_end;
-                while (after < rc_text.len and std.ascii.isWhitespace(rc_text[after])) after += 1;
-                if (startsWithIgnoreCase(rc_text[after..], "DIALOG")) {
-                    const name = rc_text[idx2..name_end];
-                    if (defineLookup(name)) |v| {
-                        did = v;
-                        have_id = true;
-                        is_dlg = true;
-                        idx2 = after + 6;
-                    }
-                }
-            }
-            if (!is_dlg or !have_id or dlg_count >= dlg_ids.len) {
-                // skip to next line
-                while (idx2 < rc_text.len and rc_text[idx2] != '\n') idx2 += 1;
-                if (idx2 < rc_text.len) idx2 += 1;
-                _ = id_start;
-                continue;
-            }
 
-            // Parse the DLGTEMPLATE body: exstyle?, x, y, cx, cy, then options
-            // until BEGIN. We write into a byte buffer as we go.
-            var ob: usize = 0;
-            var dlg_buf = &dlg_data[dlg_count];
-            var style: u32 = 0;
-            var exstyle: u32 = 0;
-            var dlg_x: i16 = 0;
-            var dlg_y: i16 = 0;
-            var dlg_cx: i16 = 0;
-            var dlg_cy: i16 = 0;
-            var caption: []const u8 = "";
-            var font_pt: u16 = 0;
-            var font_name: []const u8 = "";
-            var have_font = false;
+    var dialog_bufs: [8][4096]u8 = undefined;
+    var dialogs: [8]Resource = undefined;
+    const dialog_count = parseStatements(rc_text, "DIALOG", parseDialog, &dialog_bufs, &dialogs);
+    if (trace.enable_tracing) trace.print("RCDLL: parsed {d} dialogs\n", .{dialog_count});
 
-            // read up to 5 comma-separated ints (optional leading exstyle).
-            // The header numbers are all on the same line and comma-separated;
-            // stop as soon as we hit a non-comma token (STYLE/CAPTION/FONT).
-            var coords: [5]i32 = .{ 0, 0, 0, 0, 0 };
-            var coord_count: usize = 0;
-            while (idx2 < rc_text.len and coord_count < 5) {
-                while (idx2 < rc_text.len and (std.ascii.isWhitespace(rc_text[idx2]) or rc_text[idx2] == ',')) idx2 += 1;
-                if (idx2 >= rc_text.len or rc_text[idx2] == '\n') break;
-                if (!(rc_text[idx2] >= '0' and rc_text[idx2] <= '9') and rc_text[idx2] != '-') break;
-                var neg = false;
-                if (rc_text[idx2] == '-') {
-                    neg = true;
-                    idx2 += 1;
-                }
-                var val: i32 = 0;
-                while (idx2 < rc_text.len and rc_text[idx2] >= '0' and rc_text[idx2] <= '9') {
-                    val = accumulateI32(val, rc_text[idx2] - '0');
-                    idx2 += 1;
-                }
-                coords[coord_count] = if (neg) -val else val;
-                coord_count += 1;
-                // peek: if next non-ws is a comma, consume it and continue;
-                // otherwise the header numbers are done.
-                var look = idx2;
-                while (look < rc_text.len and std.ascii.isWhitespace(rc_text[look])) look += 1;
-                if (look < rc_text.len and rc_text[look] == ',') {
-                    idx2 = look + 1;
-                } else {
-                    break;
-                }
-            }
+    var out = Out{ .buf = out_buf };
+    emitStringBlocks(&out, strings[0..string_count]);
+    for (dialogs[0..dialog_count]) |dialog| out.resource(RT_DIALOG, dialog.id, dialog.data);
+    for (menus[0..menu_count]) |menu| out.resource(RT_MENU, menu.id, menu.data);
+    const icon_count = emitIcons(rc_text, &out) catch return null;
 
-            // Determine x,y,cx,cy (and optional exstyle as first coord)
-            if (coord_count >= 4) {
-                var cx_i: usize = 0;
-                // If there were 5 coords, the first is the exstyle.
-                if (coord_count == 5) {
-                    exstyle = @bitCast(coords[0]);
-                    cx_i = 1;
-                }
-                dlg_x = clampI16(coords[cx_i]);
-                dlg_y = clampI16(coords[cx_i + 1]);
-                dlg_cx = clampI16(coords[cx_i + 2]);
-                dlg_cy = clampI16(coords[cx_i + 3]);
-            }
-
-            // Parse option keywords until BEGIN/{: STYLE, EXSTYLE, CAPTION, FONT, MENU, CLASS
-            var item_count: usize = 0;
-            var items: [16]DlgItem = undefined;
-            while (idx2 < rc_text.len) {
-                while (idx2 < rc_text.len and (std.ascii.isWhitespace(rc_text[idx2]) or rc_text[idx2] == ',')) idx2 += 1;
-                if (idx2 >= rc_text.len) break;
-                if (rc_text[idx2] == '{' or startsWithIgnoreCase(rc_text[idx2..], "BEGIN")) {
-                    if (rc_text[idx2] == '{') idx2 += 1 else idx2 += 5;
-                    break;
-                }
-                if (startsWithIgnoreCase(rc_text[idx2..], "CAPTION")) {
-                    idx2 += 7;
-                    caption = parseQuotedString(rc_text, &idx2);
-                } else if (startsWithIgnoreCase(rc_text[idx2..], "STYLE")) {
-                    idx2 += 5;
-                    style = parseStyleExpr(rc_text, &idx2);
-                } else if (startsWithIgnoreCase(rc_text[idx2..], "EXSTYLE")) {
-                    idx2 += 7;
-                    exstyle = parseStyleExpr(rc_text, &idx2);
-                } else if (startsWithIgnoreCase(rc_text[idx2..], "FONT")) {
-                    idx2 += 4;
-                    while (idx2 < rc_text.len and std.ascii.isWhitespace(rc_text[idx2])) idx2 += 1;
-                    var pt: u32 = 0;
-                    while (idx2 < rc_text.len and rc_text[idx2] >= '0' and rc_text[idx2] <= '9') {
-                        pt = accumulateU32(pt, rc_text[idx2] - '0');
-                        idx2 += 1;
-                    }
-                    font_pt = clampU16(pt);
-                    have_font = true;
-                    while (idx2 < rc_text.len and (std.ascii.isWhitespace(rc_text[idx2]) or rc_text[idx2] == ',')) idx2 += 1;
-                    font_name = parseQuotedString(rc_text, &idx2);
-                } else if (startsWithIgnoreCase(rc_text[idx2..], "MENU") or startsWithIgnoreCase(rc_text[idx2..], "CLASS") or startsWithIgnoreCase(rc_text[idx2..], "CHARACTERISTICS") or startsWithIgnoreCase(rc_text[idx2..], "LANGUAGE") or startsWithIgnoreCase(rc_text[idx2..], "VERSION")) {
-                    // Skip to end of line (these are accepted but unused)
-                    while (idx2 < rc_text.len and rc_text[idx2] != '\n') idx2 += 1;
-                } else {
-                    // Unknown keyword — skip the token
-                    while (idx2 < rc_text.len and !std.ascii.isWhitespace(rc_text[idx2])) idx2 += 1;
-                }
-            }
-
-            if (have_font) style |= 0x40; // DS_SETFONT
-
-            // Parse controls until END/}
-            while (idx2 < rc_text.len and item_count < items.len) {
-                while (idx2 < rc_text.len and (std.ascii.isWhitespace(rc_text[idx2]) or rc_text[idx2] == ',')) idx2 += 1;
-                if (idx2 >= rc_text.len) break;
-                if (rc_text[idx2] == '}') {
-                    idx2 += 1;
-                    break;
-                }
-                if (startsWithIgnoreCase(rc_text[idx2..], "END")) {
-                    idx2 += 3;
-                    break;
-                }
-                if (parseDialogControl(rc_text, &idx2, &items[item_count])) {
-                    item_count += 1;
-                } else {
-                    // skip to next line on parse failure
-                    while (idx2 < rc_text.len and rc_text[idx2] != '\n') idx2 += 1;
-                    if (idx2 < rc_text.len) idx2 += 1;
-                }
-            }
-
-            // ---- Emit DLGTEMPLATE ----
-            // style(4) exstyle(4) cdit(2) x(2) y(2) cx(2) cy(2)
-            std.mem.writeInt(u32, dlg_buf[ob..][0..4], style, .little);
-            ob += 4;
-            std.mem.writeInt(u32, dlg_buf[ob..][0..4], exstyle, .little);
-            ob += 4;
-            std.mem.writeInt(u16, dlg_buf[ob..][0..2], @intCast(item_count), .little);
-            ob += 2;
-            std.mem.writeInt(u16, dlg_buf[ob..][0..2], @bitCast(dlg_x), .little);
-            ob += 2;
-            std.mem.writeInt(u16, dlg_buf[ob..][0..2], @bitCast(dlg_y), .little);
-            ob += 2;
-            std.mem.writeInt(u16, dlg_buf[ob..][0..2], @bitCast(dlg_cx), .little);
-            ob += 2;
-            std.mem.writeInt(u16, dlg_buf[ob..][0..2], @bitCast(dlg_cy), .little);
-            ob += 2;
-            // menu (0), class (0)
-            std.mem.writeInt(u16, dlg_buf[ob..][0..2], 0, .little);
-            ob += 2;
-            std.mem.writeInt(u16, dlg_buf[ob..][0..2], 0, .little);
-            ob += 2;
-            // caption: count-less utf16 + NUL
-            for (caption) |ch| {
-                std.mem.writeInt(u16, dlg_buf[ob..][0..2], ch, .little);
-                ob += 2;
-            }
-            std.mem.writeInt(u16, dlg_buf[ob..][0..2], 0, .little);
-            ob += 2;
-            // font (DS_SETFONT)
-            if (have_font) {
-                std.mem.writeInt(u16, dlg_buf[ob..][0..2], font_pt, .little);
-                ob += 2;
-                for (font_name) |ch| {
-                    std.mem.writeInt(u16, dlg_buf[ob..][0..2], ch, .little);
-                    ob += 2;
-                }
-                std.mem.writeInt(u16, dlg_buf[ob..][0..2], 0, .little);
-                ob += 2;
-            }
-            // items
-            for (0..item_count) |ii| {
-                // align to DWORD
-                while (ob % 4 != 0) {
-                    dlg_buf[ob] = 0;
-                    ob += 1;
-                }
-                const it = &items[ii];
-                std.mem.writeInt(u32, dlg_buf[ob..][0..4], it.st, .little);
-                ob += 4;
-                std.mem.writeInt(u32, dlg_buf[ob..][0..4], it.ex, .little);
-                ob += 4;
-                std.mem.writeInt(u16, dlg_buf[ob..][0..2], @bitCast(it.x), .little);
-                ob += 2;
-                std.mem.writeInt(u16, dlg_buf[ob..][0..2], @bitCast(it.y), .little);
-                ob += 2;
-                std.mem.writeInt(u16, dlg_buf[ob..][0..2], @bitCast(it.cx), .little);
-                ob += 2;
-                std.mem.writeInt(u16, dlg_buf[ob..][0..2], @bitCast(it.cy), .little);
-                ob += 2;
-                std.mem.writeInt(u16, dlg_buf[ob..][0..2], it.id, .little);
-                ob += 2;
-                // class atom
-                std.mem.writeInt(u16, dlg_buf[ob..][0..2], 0xFFFF, .little);
-                ob += 2;
-                std.mem.writeInt(u16, dlg_buf[ob..][0..2], it.class_atom, .little);
-                ob += 2;
-                // title: count-less utf16 + NUL
-                for (0..it.tlen) |ci| {
-                    std.mem.writeInt(u16, dlg_buf[ob..][0..2], it.text[ci], .little);
-                    ob += 2;
-                }
-                std.mem.writeInt(u16, dlg_buf[ob..][0..2], 0, .little);
-                ob += 2;
-                // creation data length = 0
-                std.mem.writeInt(u16, dlg_buf[ob..][0..2], 0, .little);
-                ob += 2;
-            }
-            // align the whole resource to DWORD
-            while (ob % 4 != 0) {
-                dlg_buf[ob] = 0;
-                ob += 1;
-            }
-
-            dlg_ids[dlg_count] = did;
-            dlg_sizes[dlg_count] = @intCast(ob);
-            dlg_count += 1;
-        }
-    }
-
-    if (trace.enable_tracing) trace.print("RCDLL: parsed {d} dialogs\n", .{dlg_count});
-
-    // Group strings into 16-slot blocks: block = (minID - 1) / 16 + 1
-    const StringEntry = struct { len: u16, chars: [128]u16 };
-    const Block = struct { base: u16, strs: [16]StringEntry };
-    var blocks: [16]Block = undefined;
-    var block_count: usize = 0;
-    for (0..str_count) |si| {
-        const id = ids[si];
-        // Win32 STRINGTABLE convention: string ID N lives in block (N>>4)+1
-        // at index (N & 0xF) — so ID 1 is at block 1 index 1, ID 16 at
-        // block 2 index 0. (The old (id-1)%16 layout mismatched LoadStringA.)
-        const block_idx = (id >> 4) & 0xFF;
-        if (block_idx >= blocks.len) continue;
-        const slot = id & 0xF;
-        // find/create the block
-        var bi: usize = block_count;
-        var found = false;
-        for (0..block_count) |k| {
-            if (blocks[k].base == block_idx + 1) {
-                bi = k;
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            var new_block = Block{ .base = @intCast(block_idx + 1), .strs = undefined };
-            for (0..16) |k| new_block.strs[k] = StringEntry{ .len = 0, .chars = @as([128]u16, @splat(0)) };
-            blocks[block_count] = new_block;
-            block_count += 1;
-            bi = block_count - 1;
-        }
-        blocks[bi].strs[slot].len = str_lens[si];
-        @memcpy(blocks[bi].strs[slot].chars[0..str_lens[si]], strs[si][0..str_lens[si]]);
-    }
-
-    // Parse ICON statements: NAME ICON "file.ico" (numeric or #define name).
-    {
-        var ii: usize = 0;
-        while (ii < rc_text.len) {
-            while (ii < rc_text.len and std.ascii.isWhitespace(rc_text[ii])) ii += 1;
-            if (ii >= rc_text.len) break;
-            var iid: u32 = 0;
-            var have_iid = false;
-            var name_end = ii;
-            while (name_end < rc_text.len and !std.ascii.isWhitespace(rc_text[name_end])) name_end += 1;
-            var after = name_end;
-            while (after < rc_text.len and std.ascii.isWhitespace(rc_text[after])) after += 1;
-            var is_icon = false;
-            if (startsWithIgnoreCase(rc_text[after..], "ICON")) {
-                if (rc_text[ii] >= '0' and rc_text[ii] <= '9') {
-                    var v: u32 = 0;
-                    var dg = ii;
-                    while (dg < name_end and rc_text[dg] >= '0' and rc_text[dg] <= '9') {
-                        v = accumulateU32(v, rc_text[dg] - '0');
-                        dg += 1;
-                    }
-                    iid = v;
-                    have_iid = true;
-                } else if (defineLookup(rc_text[ii..name_end])) |v| {
-                    iid = v;
-                    have_iid = true;
-                }
-                if (have_iid) is_icon = true;
-            }
-            if (!is_icon or icon_count >= icon_infos.len) {
-                while (ii < rc_text.len and rc_text[ii] != '\n') ii += 1;
-                if (ii < rc_text.len) ii += 1;
-                continue;
-            }
-            // Parse the quoted filename
-            var q = after + 4;
-            while (q < rc_text.len and (std.ascii.isWhitespace(rc_text[q]) or rc_text[q] == ',')) q += 1;
-            if (q >= rc_text.len or rc_text[q] != '"') {
-                while (ii < rc_text.len and rc_text[ii] != '\n') ii += 1;
-                if (ii < rc_text.len) ii += 1;
-                continue;
-            }
-            var fend = q + 1;
-            while (fend < rc_text.len and rc_text[fend] != '"') fend += 1;
-            const ico_path = rc_text[q + 1 .. fend];
-
-            // Read the .ico file
-            var ico_host_buf: [1024]u8 = undefined;
-            const ico_host_len = path_utils.toHostPath(ico_path, &ico_host_buf);
-            if (ico_host_len == 0) {
-                trace.print("RCDLL: cannot resolve icon '{s}'\n", .{ico_path});
-                return null;
-            }
-            var ico_file = std.Io.Dir.cwd().openFile(runtime.io(), ico_host_buf[0..ico_host_len], .{}) catch |err| {
-                trace.print("RCDLL: cannot open icon '{s}': {s}\n", .{ ico_host_buf[0..ico_host_len], @errorName(err) });
-                return null;
-            };
-            defer ico_file.close(runtime.io());
-            var ico_data: [8192]u8 = undefined;
-            const ico_len = ico_file.readStreaming(runtime.io(), &.{&ico_data}) catch |err| {
-                trace.print("RCDLL: cannot read icon '{s}': {s}\n", .{ ico_host_buf[0..ico_host_len], @errorName(err) });
-                return null;
-            };
-            if (ico_len < 22) {
-                trace.print("RCDLL: icon '{s}' too short ({d} bytes)\n", .{ ico_host_buf[0..ico_host_len], ico_len });
-                return null;
-            }
-            // ICONDIR: reserved(2) type(2) count(2); first entry at offset 6.
-            const count = std.mem.readInt(u16, ico_data[4..6], .little);
-            if (count == 0) {
-                while (ii < rc_text.len and rc_text[ii] != '\n') ii += 1;
-                if (ii < rc_text.len) ii += 1;
-                continue;
-            }
-            // First ICONDIRENTRY (16 bytes at file offset 6):
-            // bWidth, bHeight, bColorCount, bReserved, wPlanes(4), wBitCount(6),
-            // dwBytesInRes(8), dwImageOffset(12)
-            const width: u8 = ico_data[6];
-            const height: u8 = ico_data[7];
-            const planes = std.mem.readInt(u16, ico_data[10..12], .little);
-            const bitcount = std.mem.readInt(u16, ico_data[12..14], .little);
-            const bytes_in_res = std.mem.readInt(u32, ico_data[14..18], .little);
-            const img_off = std.mem.readInt(u32, ico_data[18..22], .little);
-            if (@as(usize, img_off) + bytes_in_res > ico_len) {
-                while (ii < rc_text.len and rc_text[ii] != '\n') ii += 1;
-                if (ii < rc_text.len) ii += 1;
-                continue;
-            }
-            const ilen = @min(@as(u32, bytes_in_res), @as(u32, icon_infos[icon_count].image.len));
-            @memcpy(icon_infos[icon_count].image[0..ilen], ico_data[img_off .. img_off + ilen]);
-            icon_infos[icon_count].image_len = ilen;
-            icon_infos[icon_count].id = iid;
-            icon_infos[icon_count].width = width;
-            icon_infos[icon_count].height = height;
-            icon_infos[icon_count].planes = planes;
-            icon_infos[icon_count].bitcount = bitcount;
-            icon_infos[icon_count].bytes_in_res = bytes_in_res;
-            icon_count += 1;
-
-            while (ii < rc_text.len and rc_text[ii] != '\n') ii += 1;
-            if (ii < rc_text.len) ii += 1;
-        }
-    }
-
-    if (block_count == 0 and dlg_count == 0 and menu_count == 0 and icon_count == 0) {
+    if (out.pos == 0) {
         if (trace.enable_tracing) trace.print("RCDLL: no resource data\n", .{});
         return null;
     }
-
     if (trace.enable_tracing) trace.print("RCDLL: parsed {d} icons\n", .{icon_count});
+    return out.pos;
+}
 
-    // A slot is a WORD length plus up to 128 UTF-16 chars.
-    const string_block_bytes = 16 * (2 + 128 * 2) + 4;
-    var ob: usize = 0;
+const RT_ICON = 3;
+const RT_MENU = 4;
+const RT_DIALOG = 5;
+const RT_STRING = 6;
+const RT_GROUP_ICON = 14;
 
-    for (0..block_count) |bi| {
-        // Build the string data: 16 slots, each WORD len + chars.
-        var data_buf: [string_block_bytes]u8 = undefined;
-        var db: usize = 0;
-        var data_size: u32 = 0;
-        for (0..16) |slot| {
-            const len = blocks[bi].strs[slot].len;
-            std.mem.writeInt(u16, data_buf[db..][0..2], len, .little);
-            db += 2;
-            data_size += 2;
-            for (0..len) |ci| {
-                std.mem.writeInt(u16, data_buf[db..][0..2], blocks[bi].strs[slot].chars[ci], .little);
-                db += 2;
-                data_size += 2;
+/// Little-endian append cursor over a fixed buffer.
+const Out = struct {
+    buf: []u8,
+    pos: usize = 0,
+
+    fn int(out: *Out, comptime T: type, value: T) void {
+        const size = @sizeOf(T);
+        std.mem.writeInt(T, out.buf[out.pos..][0..size], value, .little);
+        out.pos += size;
+    }
+
+    fn bytes(out: *Out, data: []const u8) void {
+        @memcpy(out.buf[out.pos..][0..data.len], data);
+        out.pos += data.len;
+    }
+
+    /// NUL-terminated UTF-16 copy of a script string.
+    fn wide(out: *Out, text: []const u8) void {
+        for (text) |ch| out.int(u16, ch);
+        out.int(u16, 0);
+    }
+
+    fn alignDword(out: *Out) void {
+        while (out.pos % 4 != 0) out.int(u8, 0);
+    }
+
+    /// One RESOURCEHEADER and its data.
+    fn resource(out: *Out, kind: u32, name: u32, data: []const u8) void {
+        out.int(u32, @intCast(data.len));
+        out.int(u32, 0x20); // HeaderSize
+        out.int(u32, kind);
+        out.int(u32, name);
+        out.int(u32, 0); // DataVersion
+        out.int(u16, 0x30); // MemoryFlags
+        out.int(u16, 0x409); // LanguageId (US English)
+        out.int(u32, 0); // Version
+        out.int(u32, 0); // Characteristics
+        out.bytes(data);
+    }
+};
+
+const Resource = struct { id: u32, data: []const u8 };
+
+const StringEntry = struct { id: u16, len: usize, chars: [128]u16 };
+
+/// Minimal preprocessor: collect `#define NAME value` numeric defines so
+/// dialog/control IDs can use symbolic names (as real .rc files do).
+fn collectDefines(text: []const u8) void {
+    var line: usize = 0;
+    while (line < text.len) : (skipLine(text, &line)) {
+        if (text[line] != '#') continue;
+        var i = line + 1;
+        skipSpace(text, &i);
+        if (!startsWithIgnoreCase(text[i..], "define")) continue;
+        i += "define".len;
+        skipSpace(text, &i);
+        const name_start = i;
+        skipWord(text, &i);
+        const name = text[name_start..i];
+        skipSpace(text, &i);
+        const val = readHexOrDecimal(text, &i);
+        if (define_count < define_names.len and name.len > 0 and name.len < 32) {
+            @memcpy(define_names[define_count][0..name.len], name);
+            define_names[define_count][name.len] = 0;
+            define_vals[define_count] = val;
+            define_count += 1;
+        }
+    }
+}
+
+/// Collects the entries of every `STRINGTABLE { ID, "string" ... }` block.
+fn parseStringTables(text: []const u8, strings: []StringEntry) usize {
+    var count: usize = 0;
+    var i: usize = 0;
+    while (true) {
+        skipSpace(text, &i);
+        if (i >= text.len) return count;
+        if (!startsWithIgnoreCase(text[i..], "STRINGTABLE")) {
+            skipLine(text, &i);
+            continue;
+        }
+        i += "STRINGTABLE".len;
+        enterBlock(text, &i);
+        while (!atBlockEnd(text, &i)) {
+            const id = readHexOrDecimal(text, &i);
+            skipSeparators(text, &i);
+            if (i >= text.len or text[i] != '"') break;
+            i += 1;
+            // Parse the quoted string (basic escapes)
+            var entry = StringEntry{ .id = 0, .len = 0, .chars = undefined };
+            while (i < text.len and text[i] != '"' and entry.len < entry.chars.len) {
+                var ch = text[i];
+                i += 1;
+                if (ch == '\\' and i < text.len) {
+                    ch = switch (text[i]) {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        else => |esc| esc,
+                    };
+                    i += 1;
+                }
+                entry.chars[entry.len] = ch;
+                entry.len += 1;
+            }
+            if (i < text.len and text[i] == '"') i += 1; // closing quote
+            // Entries are separated by commas or newlines — the next loop
+            // iteration skips whitespace/commas, so do NOT eat past the
+            // line (the old code scanned to the next ','/'}' and silently
+            // dropped every entry after the first in newline-separated
+            // STRINGTABLE blocks).
+            if (count < strings.len and id >= 1 and id <= 0xFFFF) {
+                entry.id = @intCast(id);
+                strings[count] = entry;
+                count += 1;
             }
         }
-        // Align data to 4
-        while (data_size % 4 != 0) {
-            data_buf[db] = 0;
-            db += 1;
-            data_size += 1;
+        while (i < text.len and text[i] != '}') i += 1;
+        if (i < text.len) i += 1;
+    }
+}
+
+/// Groups the strings into 16-slot blocks, in order of first use.
+/// Win32 STRINGTABLE convention: string ID N lives in block (N>>4)+1 at index
+/// (N & 0xF) — so ID 1 is at block 1 index 1, ID 16 at block 2 index 0. (The
+/// old (id-1)%16 layout mismatched LoadStringA.)
+fn emitStringBlocks(out: *Out, strings: []const StringEntry) void {
+    const Block = struct { base: u16, slots: [16][]const u16 };
+    var blocks: [16]Block = undefined;
+    var block_count: usize = 0;
+    for (strings) |*string| {
+        const block_idx = (string.id >> 4) & 0xFF;
+        if (block_idx >= blocks.len) continue;
+        const block = for (blocks[0..block_count]) |*block| {
+            if (block.base == block_idx + 1) break block;
+        } else blk: {
+            blocks[block_count] = .{ .base = block_idx + 1, .slots = @splat(&.{}) };
+            block_count += 1;
+            break :blk &blocks[block_count - 1];
+        };
+        block.slots[string.id & 0xF] = string.chars[0..string.len];
+    }
+
+    for (blocks[0..block_count]) |*block| {
+        // A slot is a WORD length plus up to 128 UTF-16 chars.
+        var data_buf: [16 * (2 + 128 * 2) + 4]u8 = undefined;
+        var data = Out{ .buf = &data_buf };
+        for (block.slots) |chars| {
+            data.int(u16, @intCast(chars.len));
+            for (chars) |ch| data.int(u16, ch);
         }
+        data.alignDword();
+        out.resource(RT_STRING, block.base, data_buf[0..data.pos]);
+    }
+}
 
-        // RESOURCEHEADER
-        std.mem.writeInt(u32, out_buf[ob..][0..4], data_size, .little);
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0x20, .little); // HeaderSize
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 6, .little); // RT_STRING
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], blocks[bi].base, .little); // Name = block number
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little); // DataVersion
-        ob += 4;
-        std.mem.writeInt(u16, out_buf[ob..][0..2], 0x30, .little); // MemoryFlags
-        ob += 2;
-        std.mem.writeInt(u16, out_buf[ob..][0..2], 0x409, .little); // LanguageId (US English)
-        ob += 2;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little); // Version
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little); // Characteristics
-        ob += 4;
+/// Finds each `ID <keyword>` statement, where ID is a number or a #define
+/// name, and builds its body into the next of `bufs`. Statements past the last
+/// buffer are skipped.
+fn parseStatements(
+    text: []const u8,
+    comptime keyword: []const u8,
+    comptime parseBody: fn ([]const u8, *usize, *Out) void,
+    bufs: anytype,
+    resources: []Resource,
+) usize {
+    var count: usize = 0;
+    var i: usize = 0;
+    while (true) {
+        skipSpace(text, &i);
+        if (i >= text.len) return count;
+        const id = parseStatementId(text, &i, keyword);
+        if (id == null or count >= resources.len) {
+            skipLine(text, &i);
+            continue;
+        }
+        var body = Out{ .buf = &bufs[count] };
+        parseBody(text, &i, &body);
+        resources[count] = .{ .id = id.?, .data = body.buf[0..body.pos] };
+        count += 1;
+    }
+}
 
-        @memcpy(out_buf[ob .. ob + db], data_buf[0..db]);
-        ob += db;
+fn parseStatementId(text: []const u8, i: *usize, comptime keyword: []const u8) ?u32 {
+    if (std.ascii.isDigit(text[i.*])) {
+        const id = readDecimal(text, i);
+        skipSeparators(text, i);
+        if (!startsWithIgnoreCase(text[i.*..], keyword)) return null;
+        i.* += keyword.len;
+        return id;
+    }
+    // A name counts only when the keyword follows it.
+    var after = i.*;
+    skipWord(text, &after);
+    const name = text[i.*..after];
+    skipSpace(text, &after);
+    if (!startsWithIgnoreCase(text[after..], keyword)) return null;
+    const id = defineLookup(name) orelse return null;
+    i.* = after + keyword.len;
+    return id;
+}
+
+const MF_END: u16 = 0x0080;
+const MF_POPUP: u16 = 0x0010;
+
+/// Parses a MENU body: header(version=0, cbHeader=4), then the items.
+fn parseMenu(text: []const u8, i: *usize, out: *Out) void {
+    enterBlock(text, i);
+    out.int(u16, 0);
+    out.int(u16, 4);
+    parseMenuLevel(text, i, out, true);
+}
+
+/// Parses one menu level of at most 16 items, setting MF_END on its last.
+/// Popups nest only at the top level, where item flags are ignored.
+fn parseMenuLevel(text: []const u8, i: *usize, out: *Out, comptime top: bool) void {
+    var last: ?usize = null;
+    var count: usize = 0;
+    while ((top or count < 16) and !atBlockEnd(text, i)) {
+        if (count >= 16) break;
+        if (top and startsWithIgnoreCase(text[i.*..], "POPUP")) {
+            i.* += "POPUP".len;
+            skipSeparators(text, i);
+            last = emitMenuItem(out, .{ .name = parseQuotedString(text, i), .flags = MF_POPUP });
+            parseMenuLevel(text, i, out, false);
+        } else if (parseRcMenuitem(text, i)) |item| {
+            last = emitMenuItem(out, .{ .name = item.name, .id = item.id, .flags = if (top) 0 else item.flags });
+        } else {
+            skipLine(text, i);
+            continue;
+        }
+        count += 1;
+    }
+    if (last) |flags| out.buf[flags] |= MF_END;
+}
+
+/// Appends flags u16, [id u16], name utf16 + NUL, stopping where the buffer
+/// ends. Returns the offset of the flags, or null when nothing was written.
+fn emitMenuItem(out: *Out, item: RcMenuItem) ?usize {
+    const start = out.pos;
+    if (start + 4 >= out.buf.len) return null;
+    out.int(u16, item.flags);
+    if ((item.flags & MF_POPUP) == 0) out.int(u16, item.id);
+    for (item.name) |ch| {
+        if (out.pos + 2 >= out.buf.len) return start;
+        out.int(u16, ch);
+    }
+    if (out.pos + 2 < out.buf.len) out.int(u16, 0);
+    return start;
+}
+
+/// Parses a DIALOG statement's coordinates, options and controls into a binary
+/// DLGTEMPLATE that dialog_parser.zig can read back at runtime.
+fn parseDialog(text: []const u8, i: *usize, out: *Out) void {
+    // Up to 5 comma-separated ints (optional leading exstyle); the first
+    // non-comma token (STYLE/CAPTION/FONT) ends them.
+    var coords: [5]i32 = undefined;
+    var coord_count: usize = 0;
+    while (coord_count < coords.len) {
+        skipSeparators(text, i);
+        if (i.* >= text.len or !(std.ascii.isDigit(text[i.*]) or text[i.*] == '-')) break;
+        coords[coord_count] = readSigned(text, i);
+        coord_count += 1;
+        var look = i.*;
+        skipSpace(text, &look);
+        if (look >= text.len or text[look] != ',') break;
+        i.* = look + 1;
+    }
+    var exstyle: u32 = if (coord_count == 5) @bitCast(coords[0]) else 0;
+    const rect: [4]i32 = if (coord_count >= 4) coords[coord_count - 4 ..][0..4].* else @splat(0);
+
+    // Option keywords until BEGIN/{: STYLE, EXSTYLE, CAPTION, FONT, MENU, CLASS
+    var style: u32 = 0;
+    var caption: []const u8 = "";
+    var font: ?struct { pt: u16, name: []const u8 } = null;
+    while (true) {
+        skipSeparators(text, i);
+        const rest = text[i.*..];
+        if (rest.len == 0) break;
+        if (rest[0] == '{' or startsWithIgnoreCase(rest, "BEGIN")) {
+            i.* += if (rest[0] == '{') 1 else "BEGIN".len;
+            break;
+        }
+        if (startsWithIgnoreCase(rest, "CAPTION")) {
+            i.* += "CAPTION".len;
+            caption = parseQuotedString(text, i);
+        } else if (startsWithIgnoreCase(rest, "STYLE")) {
+            i.* += "STYLE".len;
+            style = parseStyleExpr(text, i);
+        } else if (startsWithIgnoreCase(rest, "EXSTYLE")) {
+            i.* += "EXSTYLE".len;
+            exstyle = parseStyleExpr(text, i);
+        } else if (startsWithIgnoreCase(rest, "FONT")) {
+            i.* += "FONT".len;
+            skipSpace(text, i);
+            const pt = clampU16(readDecimal(text, i));
+            skipSeparators(text, i);
+            font = .{ .pt = pt, .name = parseQuotedString(text, i) };
+        } else for ([_][]const u8{ "MENU", "CLASS", "CHARACTERISTICS", "LANGUAGE", "VERSION" }) |unused| {
+            if (startsWithIgnoreCase(rest, unused)) {
+                skipLine(text, i);
+                break;
+            }
+        } else skipWord(text, i); // Unknown keyword
+    }
+    if (font != null) style |= 0x40; // DS_SETFONT
+
+    // DLGTEMPLATE: style(4) exstyle(4) cdit(2) x(2) y(2) cx(2) cy(2)
+    out.int(u32, style);
+    out.int(u32, exstyle);
+    const cdit = out.pos;
+    out.int(u16, 0); // set once the controls are counted
+    for (rect) |coord| out.int(i16, clampI16(coord));
+    out.int(u16, 0); // menu
+    out.int(u16, 0); // class
+    out.wide(caption);
+    if (font) |f| {
+        out.int(u16, f.pt);
+        out.wide(f.name);
     }
 
-    // Emit DIALOG resources (RT_DIALOG = 5).
-    for (0..dlg_count) |di| {
-        const dsize = dlg_sizes[di];
-        // RESOURCEHEADER
-        std.mem.writeInt(u32, out_buf[ob..][0..4], dsize, .little);
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0x20, .little); // HeaderSize
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 5, .little); // RT_DIALOG
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], dlg_ids[di], .little); // Name = dialog id
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little); // DataVersion
-        ob += 4;
-        std.mem.writeInt(u16, out_buf[ob..][0..2], 0x30, .little); // MemoryFlags
-        ob += 2;
-        std.mem.writeInt(u16, out_buf[ob..][0..2], 0x409, .little); // LanguageId
-        ob += 2;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little); // Version
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little); // Characteristics
-        ob += 4;
-
-        @memcpy(out_buf[ob .. ob + dsize], dlg_data[di][0..dsize]);
-        ob += dsize;
+    var count: u8 = 0;
+    while (count < 16 and !atBlockEnd(text, i)) {
+        if (parseDialogControl(text, i, out)) count += 1 else skipLine(text, i);
     }
+    out.buf[cdit] = count;
+    out.alignDword();
+}
 
-    // Emit MENU resources (RT_MENU = 4).
-    for (0..menu_count) |mei| {
-        const msize = menu_sizes[mei];
-        std.mem.writeInt(u32, out_buf[ob..][0..4], msize, .little);
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0x20, .little);
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 4, .little); // RT_MENU
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], menu_ids[mei], .little);
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little);
-        ob += 4;
-        std.mem.writeInt(u16, out_buf[ob..][0..2], 0x30, .little);
-        ob += 2;
-        std.mem.writeInt(u16, out_buf[ob..][0..2], 0x409, .little);
-        ob += 2;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little);
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little);
-        ob += 4;
-        @memcpy(out_buf[ob .. ob + msize], menu_data[mei][0..msize]);
-        ob += msize;
+/// Emits RT_ICON + RT_GROUP_ICON for each `ID ICON "file.ico"` statement, at
+/// most 4. Fails when an icon file cannot be read.
+fn emitIcons(text: []const u8, out: *Out) error{IconUnreadable}!usize {
+    const path_utils = @import("../path_utils.zig");
+    const io = @import("../runtime.zig").io();
+    var count: usize = 0;
+    var i: usize = 0;
+    while (count < 4) : (skipLine(text, &i)) {
+        skipSpace(text, &i);
+        if (i >= text.len) break;
+        var pos = i;
+        skipWord(text, &pos);
+        const name = text[i..pos];
+        skipSpace(text, &pos);
+        if (!startsWithIgnoreCase(text[pos..], "ICON")) continue;
+        var digits: usize = 0;
+        const id = if (std.ascii.isDigit(name[0])) readDecimal(name, &digits) else defineLookup(name) orelse continue;
+        pos += "ICON".len;
+        skipSeparators(text, &pos);
+        if (pos >= text.len or text[pos] != '"') continue;
+        const ico_path = parseQuotedString(text, &pos);
+
+        var ico_host_buf: [1024]u8 = undefined;
+        const ico_host = ico_host_buf[0..path_utils.toHostPath(ico_path, &ico_host_buf)];
+        if (ico_host.len == 0) {
+            trace.print("RCDLL: cannot resolve icon '{s}'\n", .{ico_path});
+            return error.IconUnreadable;
+        }
+        var ico_file = std.Io.Dir.cwd().openFile(io, ico_host, .{}) catch |err| {
+            trace.print("RCDLL: cannot open icon '{s}': {s}\n", .{ ico_host, @errorName(err) });
+            return error.IconUnreadable;
+        };
+        defer ico_file.close(io);
+        var ico_data: [8192]u8 = undefined;
+        const ico_len = ico_file.readStreaming(io, &.{&ico_data}) catch |err| {
+            trace.print("RCDLL: cannot read icon '{s}': {s}\n", .{ ico_host, @errorName(err) });
+            return error.IconUnreadable;
+        };
+        if (ico_len < 22) {
+            trace.print("RCDLL: icon '{s}' too short ({d} bytes)\n", .{ ico_host, ico_len });
+            return error.IconUnreadable;
+        }
+        // ICONDIR: reserved(2) type(2) count(2)
+        if (std.mem.readInt(u16, ico_data[4..6], .little) == 0) continue;
+        // First ICONDIRENTRY (16 bytes at file offset 6):
+        // bWidth, bHeight, bColorCount, bReserved, wPlanes(4), wBitCount(6),
+        // dwBytesInRes(8), dwImageOffset(12)
+        const bytes_in_res = std.mem.readInt(u32, ico_data[14..18], .little);
+        const img_off = std.mem.readInt(u32, ico_data[18..22], .little);
+        if (@as(usize, img_off) + bytes_in_res > ico_len) continue;
+        out.resource(RT_ICON, 1, ico_data[img_off..][0..@min(bytes_in_res, 4096)]);
+
+        var group_buf: [20]u8 = undefined;
+        var group = Out{ .buf = &group_buf };
+        group.int(u16, 0); // reserved
+        group.int(u16, 1); // type = icon
+        group.int(u16, 1); // count
+        group.bytes(ico_data[6..8]); // width, height
+        group.int(u16, 0); // color count, reserved
+        group.bytes(ico_data[10..18]); // planes, bit count, bytes in resource
+        group.int(u16, 1); // nId -> RT_ICON name
+        out.resource(RT_GROUP_ICON, id, &group_buf);
+        count += 1;
     }
-
-    // Emit ICON resources: RT_ICON (3) named 1..N, then RT_GROUP_ICON (14).
-    for (0..icon_count) |ii| {
-        const ic = &icon_infos[ii];
-        // RT_ICON
-        std.mem.writeInt(u32, out_buf[ob..][0..4], ic.image_len, .little);
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0x20, .little);
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 3, .little); // RT_ICON
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 1, .little); // Name = 1
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little);
-        ob += 4;
-        std.mem.writeInt(u16, out_buf[ob..][0..2], 0x30, .little);
-        ob += 2;
-        std.mem.writeInt(u16, out_buf[ob..][0..2], 0x409, .little);
-        ob += 2;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little);
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little);
-        ob += 4;
-        @memcpy(out_buf[ob .. ob + ic.image_len], ic.image[0..ic.image_len]);
-        ob += ic.image_len;
-
-        // RT_GROUP_ICON: GRPICONDIR
-        var grp: [32]u8 = undefined;
-        var gb: usize = 0;
-        std.mem.writeInt(u16, grp[gb..][0..2], 0, .little); // reserved
-        gb += 2;
-        std.mem.writeInt(u16, grp[gb..][0..2], 1, .little); // type = icon
-        gb += 2;
-        std.mem.writeInt(u16, grp[gb..][0..2], 1, .little); // count
-        gb += 2;
-        grp[gb] = ic.width;
-        gb += 1;
-        grp[gb] = ic.height;
-        gb += 1;
-        grp[gb] = 0; // color count
-        gb += 1;
-        grp[gb] = 0; // reserved
-        gb += 1;
-        std.mem.writeInt(u16, grp[gb..][0..2], ic.planes, .little);
-        gb += 2;
-        std.mem.writeInt(u16, grp[gb..][0..2], ic.bitcount, .little);
-        gb += 2;
-        std.mem.writeInt(u32, grp[gb..][0..4], ic.bytes_in_res, .little);
-        gb += 4;
-        std.mem.writeInt(u16, grp[gb..][0..2], 1, .little); // nId -> RT_ICON name
-        gb += 2;
-
-        std.mem.writeInt(u32, out_buf[ob..][0..4], @intCast(gb), .little);
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0x20, .little);
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 14, .little); // RT_GROUP_ICON
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], ic.id, .little); // Name = icon id
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little);
-        ob += 4;
-        std.mem.writeInt(u16, out_buf[ob..][0..2], 0x30, .little);
-        ob += 2;
-        std.mem.writeInt(u16, out_buf[ob..][0..2], 0x409, .little);
-        ob += 2;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little);
-        ob += 4;
-        std.mem.writeInt(u32, out_buf[ob..][0..4], 0, .little);
-        ob += 4;
-        @memcpy(out_buf[ob .. ob + gb], grp[0..gb]);
-        ob += gb;
-    }
-
-    return ob;
+    return count;
 }
 
 /// Parses a double-quoted string starting at `*idx` (which must point at the
@@ -1215,14 +741,8 @@ fn parseStyleExpr(text: []const u8, idx: *usize) u32 {
     while (true) {
         while (idx.* < text.len and (std.ascii.isWhitespace(text[idx.*]) or text[idx.*] == '|' or text[idx.*] == ',')) idx.* += 1;
         if (idx.* >= text.len) break;
-        // numeric?
-        if (text[idx.*] >= '0' and text[idx.*] <= '9') {
-            var v: u32 = 0;
-            while (idx.* < text.len and text[idx.*] >= '0' and text[idx.*] <= '9') {
-                v = accumulateU32(v, text[idx.*] - '0');
-                idx.* += 1;
-            }
-            result |= v;
+        if (std.ascii.isDigit(text[idx.*])) {
+            result |= readDecimal(text, idx);
         } else {
             // style name
             const start = idx.*;
@@ -1232,7 +752,7 @@ fn parseStyleExpr(text: []const u8, idx: *usize) u32 {
         }
         // after a name, continue if the next non-ws char is '|'
         var look = idx.*;
-        while (look < text.len and std.ascii.isWhitespace(text[look])) look += 1;
+        skipSpace(text, &look);
         if (look >= text.len or text[look] != '|') break;
         idx.* = look + 1;
     }
@@ -1240,99 +760,53 @@ fn parseStyleExpr(text: []const u8, idx: *usize) u32 {
 }
 
 fn styleFromName(name: []const u8) u32 {
-    const WS_POPUP: u32 = 0x80000000;
-    const WS_CHILD: u32 = 0x40000000;
-    const WS_MINIMIZE: u32 = 0x20000000;
-    const WS_VISIBLE: u32 = 0x10000000;
-    const WS_DISABLED: u32 = 0x08000000;
-    const WS_CLIPSIBLINGS: u32 = 0x04000000;
-    const WS_CLIPCHILDREN: u32 = 0x02000000;
-    const WS_MAXIMIZE: u32 = 0x01000000;
-    const WS_CAPTION: u32 = 0x00C00000;
-    const WS_BORDER: u32 = 0x00800000;
-    const WS_DLGFRAME: u32 = 0x00400000;
-    const WS_VSCROLL: u32 = 0x00200000;
-    const WS_HSCROLL: u32 = 0x00100000;
-    const WS_SYSMENU: u32 = 0x00080000;
-    const WS_THICKFRAME: u32 = 0x00040000;
-    const WS_GROUP: u32 = 0x00020000;
-    const WS_TABSTOP: u32 = 0x00010000;
-    const DS_MODALFRAME: u32 = 0x00000080;
-    const DS_SETFONT: u32 = 0x00000040;
-    const DS_CENTER: u32 = 0x00000800;
-    const WS_EX_CLIENTEDGE: u32 = 0x00000200;
-    const ES_CENTER: u32 = 0x0001;
-    const ES_RIGHT: u32 = 0x0002;
-    const ES_MULTILINE: u32 = 0x0004;
-    const ES_PASSWORD: u32 = 0x0020;
-    const ES_AUTOHSCROLL: u32 = 0x0080;
-    const ES_READONLY: u32 = 0x0800;
-    const SS_CENTER: u32 = 0x0001;
-    const SS_RIGHT: u32 = 0x0002;
-    const SS_ICON: u32 = 0x0003;
-    const SS_BLACKFRAME: u32 = 0x0007;
-    const SS_SUNKEN: u32 = 0x1000;
-    const BS_DEFPUSHBUTTON: u32 = 0x0001;
-    const BS_CHECKBOX: u32 = 0x0002;
-    const BS_AUTOCHECKBOX: u32 = 0x0003;
-    const BS_RADIOBUTTON: u32 = 0x0004;
-    const BS_3STATE: u32 = 0x0005;
-    const BS_AUTO3STATE: u32 = 0x0006;
-    const BS_GROUPBOX: u32 = 0x0007;
-    const BS_AUTORADIOBUTTON: u32 = 0x0009;
-    const BS_OWNERDRAW: u32 = 0x000B;
-    const CBS_DROPDOWN: u32 = 0x0002;
-    const CBS_DROPDOWNLIST: u32 = 0x0003;
-    const LBS_SORT: u32 = 0x0002;
-    const LBS_MULTIPLESEL: u32 = 0x0008;
-    const SBS_VERT: u32 = 0x0001;
     const table = [_]struct { name: []const u8, val: u32 }{
-        .{ .name = "WS_POPUP", .val = WS_POPUP },
-        .{ .name = "WS_CHILD", .val = WS_CHILD },
-        .{ .name = "WS_MINIMIZE", .val = WS_MINIMIZE },
-        .{ .name = "WS_VISIBLE", .val = WS_VISIBLE },
-        .{ .name = "WS_DISABLED", .val = WS_DISABLED },
-        .{ .name = "WS_CLIPSIBLINGS", .val = WS_CLIPSIBLINGS },
-        .{ .name = "WS_CLIPCHILDREN", .val = WS_CLIPCHILDREN },
-        .{ .name = "WS_MAXIMIZE", .val = WS_MAXIMIZE },
-        .{ .name = "WS_CAPTION", .val = WS_CAPTION },
-        .{ .name = "WS_BORDER", .val = WS_BORDER },
-        .{ .name = "WS_DLGFRAME", .val = WS_DLGFRAME },
-        .{ .name = "WS_VSCROLL", .val = WS_VSCROLL },
-        .{ .name = "WS_HSCROLL", .val = WS_HSCROLL },
-        .{ .name = "WS_SYSMENU", .val = WS_SYSMENU },
-        .{ .name = "WS_THICKFRAME", .val = WS_THICKFRAME },
-        .{ .name = "WS_GROUP", .val = WS_GROUP },
-        .{ .name = "WS_TABSTOP", .val = WS_TABSTOP },
-        .{ .name = "DS_MODALFRAME", .val = DS_MODALFRAME },
-        .{ .name = "DS_SETFONT", .val = DS_SETFONT },
-        .{ .name = "DS_CENTER", .val = DS_CENTER },
-        .{ .name = "WS_EX_CLIENTEDGE", .val = WS_EX_CLIENTEDGE },
-        .{ .name = "ES_CENTER", .val = ES_CENTER },
-        .{ .name = "ES_RIGHT", .val = ES_RIGHT },
-        .{ .name = "ES_MULTILINE", .val = ES_MULTILINE },
-        .{ .name = "ES_PASSWORD", .val = ES_PASSWORD },
-        .{ .name = "ES_AUTOHSCROLL", .val = ES_AUTOHSCROLL },
-        .{ .name = "ES_READONLY", .val = ES_READONLY },
-        .{ .name = "SS_CENTER", .val = SS_CENTER },
-        .{ .name = "SS_RIGHT", .val = SS_RIGHT },
-        .{ .name = "SS_ICON", .val = SS_ICON },
-        .{ .name = "SS_BLACKFRAME", .val = SS_BLACKFRAME },
-        .{ .name = "SS_SUNKEN", .val = SS_SUNKEN },
-        .{ .name = "BS_DEFPUSHBUTTON", .val = BS_DEFPUSHBUTTON },
-        .{ .name = "BS_CHECKBOX", .val = BS_CHECKBOX },
-        .{ .name = "BS_AUTOCHECKBOX", .val = BS_AUTOCHECKBOX },
-        .{ .name = "BS_RADIOBUTTON", .val = BS_RADIOBUTTON },
-        .{ .name = "BS_3STATE", .val = BS_3STATE },
-        .{ .name = "BS_AUTO3STATE", .val = BS_AUTO3STATE },
-        .{ .name = "BS_GROUPBOX", .val = BS_GROUPBOX },
-        .{ .name = "BS_AUTORADIOBUTTON", .val = BS_AUTORADIOBUTTON },
-        .{ .name = "BS_OWNERDRAW", .val = BS_OWNERDRAW },
-        .{ .name = "CBS_DROPDOWN", .val = CBS_DROPDOWN },
-        .{ .name = "CBS_DROPDOWNLIST", .val = CBS_DROPDOWNLIST },
-        .{ .name = "LBS_SORT", .val = LBS_SORT },
-        .{ .name = "LBS_MULTIPLESEL", .val = LBS_MULTIPLESEL },
-        .{ .name = "SBS_VERT", .val = SBS_VERT },
+        .{ .name = "WS_POPUP", .val = 0x80000000 },
+        .{ .name = "WS_CHILD", .val = 0x40000000 },
+        .{ .name = "WS_MINIMIZE", .val = 0x20000000 },
+        .{ .name = "WS_VISIBLE", .val = 0x10000000 },
+        .{ .name = "WS_DISABLED", .val = 0x08000000 },
+        .{ .name = "WS_CLIPSIBLINGS", .val = 0x04000000 },
+        .{ .name = "WS_CLIPCHILDREN", .val = 0x02000000 },
+        .{ .name = "WS_MAXIMIZE", .val = 0x01000000 },
+        .{ .name = "WS_CAPTION", .val = 0x00C00000 },
+        .{ .name = "WS_BORDER", .val = 0x00800000 },
+        .{ .name = "WS_DLGFRAME", .val = 0x00400000 },
+        .{ .name = "WS_VSCROLL", .val = 0x00200000 },
+        .{ .name = "WS_HSCROLL", .val = 0x00100000 },
+        .{ .name = "WS_SYSMENU", .val = 0x00080000 },
+        .{ .name = "WS_THICKFRAME", .val = 0x00040000 },
+        .{ .name = "WS_GROUP", .val = 0x00020000 },
+        .{ .name = "WS_TABSTOP", .val = 0x00010000 },
+        .{ .name = "DS_MODALFRAME", .val = 0x00000080 },
+        .{ .name = "DS_SETFONT", .val = 0x00000040 },
+        .{ .name = "DS_CENTER", .val = 0x00000800 },
+        .{ .name = "WS_EX_CLIENTEDGE", .val = 0x00000200 },
+        .{ .name = "ES_CENTER", .val = 0x0001 },
+        .{ .name = "ES_RIGHT", .val = 0x0002 },
+        .{ .name = "ES_MULTILINE", .val = 0x0004 },
+        .{ .name = "ES_PASSWORD", .val = 0x0020 },
+        .{ .name = "ES_AUTOHSCROLL", .val = 0x0080 },
+        .{ .name = "ES_READONLY", .val = 0x0800 },
+        .{ .name = "SS_CENTER", .val = 0x0001 },
+        .{ .name = "SS_RIGHT", .val = 0x0002 },
+        .{ .name = "SS_ICON", .val = 0x0003 },
+        .{ .name = "SS_BLACKFRAME", .val = 0x0007 },
+        .{ .name = "SS_SUNKEN", .val = 0x1000 },
+        .{ .name = "BS_DEFPUSHBUTTON", .val = 0x0001 },
+        .{ .name = "BS_CHECKBOX", .val = 0x0002 },
+        .{ .name = "BS_AUTOCHECKBOX", .val = 0x0003 },
+        .{ .name = "BS_RADIOBUTTON", .val = 0x0004 },
+        .{ .name = "BS_3STATE", .val = 0x0005 },
+        .{ .name = "BS_AUTO3STATE", .val = 0x0006 },
+        .{ .name = "BS_GROUPBOX", .val = 0x0007 },
+        .{ .name = "BS_AUTORADIOBUTTON", .val = 0x0009 },
+        .{ .name = "BS_OWNERDRAW", .val = 0x000B },
+        .{ .name = "CBS_DROPDOWN", .val = 0x0002 },
+        .{ .name = "CBS_DROPDOWNLIST", .val = 0x0003 },
+        .{ .name = "LBS_SORT", .val = 0x0002 },
+        .{ .name = "LBS_MULTIPLESEL", .val = 0x0008 },
+        .{ .name = "SBS_VERT", .val = 0x0001 },
     };
     for (table) |t| {
         if (std.ascii.eqlIgnoreCase(t.name, name)) return t.val;
@@ -1341,8 +815,8 @@ fn styleFromName(name: []const u8) u32 {
 }
 
 /// Parses one dialog control statement. Returns false if the line is not a
-/// known control type. `out` receives the parsed DLGITEMTEMPLATE fields.
-fn parseDialogControl(text: []const u8, idx: *usize, out: *DlgItem) bool {
+/// known control type; otherwise appends its DLGITEMTEMPLATE to `out`.
+fn parseDialogControl(text: []const u8, idx: *usize, out: *Out) bool {
     const WS_CHILD: u32 = 0x40000000;
     const WS_VISIBLE: u32 = 0x10000000;
     const WS_BORDER: u32 = 0x00800000;
@@ -1351,125 +825,70 @@ fn parseDialogControl(text: []const u8, idx: *usize, out: *DlgItem) bool {
         name: []const u8,
         class_atom: u16,
         base_style: u32,
-        needs_text: bool, // text is the first quoted arg
-        text_is_id: bool, // "text" is actually a resource id (e.g. ICON)
+        has_text: bool = true, // the first arg is quoted (for ICON, a resource id)
     };
     const types = [_]ctrl_type{
-        .{ .name = "PUSHBUTTON", .class_atom = 0x0080, .base_style = 0x0000, .needs_text = true, .text_is_id = false },
-        .{ .name = "DEFPUSHBUTTON", .class_atom = 0x0080, .base_style = 0x0001, .needs_text = true, .text_is_id = false },
-        .{ .name = "CHECKBOX", .class_atom = 0x0080, .base_style = 0x0002, .needs_text = true, .text_is_id = false },
-        .{ .name = "AUTOCHECKBOX", .class_atom = 0x0080, .base_style = 0x0003, .needs_text = true, .text_is_id = false },
-        .{ .name = "RADIOBUTTON", .class_atom = 0x0080, .base_style = 0x0004, .needs_text = true, .text_is_id = false },
-        .{ .name = "AUTORADIOBUTTON", .class_atom = 0x0080, .base_style = 0x0009, .needs_text = true, .text_is_id = false },
-        .{ .name = "GROUPBOX", .class_atom = 0x0080, .base_style = 0x0007, .needs_text = true, .text_is_id = false },
-        .{ .name = "PUSHBOX", .class_atom = 0x0080, .base_style = 0x000A, .needs_text = true, .text_is_id = false },
-        .{ .name = "LTEXT", .class_atom = 0x0082, .base_style = 0x0000, .needs_text = true, .text_is_id = false },
-        .{ .name = "CTEXT", .class_atom = 0x0082, .base_style = 0x0001, .needs_text = true, .text_is_id = false },
-        .{ .name = "RTEXT", .class_atom = 0x0082, .base_style = 0x0002, .needs_text = true, .text_is_id = false },
-        .{ .name = "EDITTEXT", .class_atom = 0x0081, .base_style = 0x0080, .needs_text = false, .text_is_id = false },
-        .{ .name = "COMBOBOX", .class_atom = 0x0085, .base_style = 0x0002, .needs_text = false, .text_is_id = false },
-        .{ .name = "LISTBOX", .class_atom = 0x0083, .base_style = 0x0002, .needs_text = false, .text_is_id = false },
-        .{ .name = "SCROLLBAR", .class_atom = 0x0084, .base_style = 0x0000, .needs_text = false, .text_is_id = false },
-        .{ .name = "ICON", .class_atom = 0x0082, .base_style = 0x0003, .needs_text = false, .text_is_id = true },
+        .{ .name = "PUSHBUTTON", .class_atom = 0x0080, .base_style = 0x0000 },
+        .{ .name = "DEFPUSHBUTTON", .class_atom = 0x0080, .base_style = 0x0001 },
+        .{ .name = "CHECKBOX", .class_atom = 0x0080, .base_style = 0x0002 },
+        .{ .name = "AUTOCHECKBOX", .class_atom = 0x0080, .base_style = 0x0003 },
+        .{ .name = "RADIOBUTTON", .class_atom = 0x0080, .base_style = 0x0004 },
+        .{ .name = "AUTORADIOBUTTON", .class_atom = 0x0080, .base_style = 0x0009 },
+        .{ .name = "GROUPBOX", .class_atom = 0x0080, .base_style = 0x0007 },
+        .{ .name = "PUSHBOX", .class_atom = 0x0080, .base_style = 0x000A },
+        .{ .name = "LTEXT", .class_atom = 0x0082, .base_style = 0x0000 },
+        .{ .name = "CTEXT", .class_atom = 0x0082, .base_style = 0x0001 },
+        .{ .name = "RTEXT", .class_atom = 0x0082, .base_style = 0x0002 },
+        .{ .name = "EDITTEXT", .class_atom = 0x0081, .base_style = 0x0080, .has_text = false },
+        .{ .name = "COMBOBOX", .class_atom = 0x0085, .base_style = 0x0002, .has_text = false },
+        .{ .name = "LISTBOX", .class_atom = 0x0083, .base_style = 0x0002, .has_text = false },
+        .{ .name = "SCROLLBAR", .class_atom = 0x0084, .base_style = 0x0000, .has_text = false },
+        .{ .name = "ICON", .class_atom = 0x0082, .base_style = 0x0003 },
     };
 
-    var t: ?ctrl_type = null;
-    for (types) |ct| {
-        if (startsWithIgnoreCase(text[idx.*..], ct.name)) {
-            t = ct;
-            idx.* += ct.name.len;
-            break;
-        }
-    }
-    if (t == null) return false;
-    const ct = t.?;
-
+    const ct = for (types) |ct| {
+        if (startsWithIgnoreCase(text[idx.*..], ct.name)) break ct;
+    } else return false;
+    idx.* += ct.name.len;
     skipSeparators(text, idx);
 
     var ctl_text: []const u8 = "";
-    if (ct.needs_text or ct.text_is_id) {
+    if (ct.has_text) {
         if (idx.* >= text.len or text[idx.*] != '"') return false;
         ctl_text = parseQuotedString(text, idx);
         skipSeparators(text, idx);
     }
 
-    var id: u32 = 0;
-    var have_numeric = false;
-    {
-        var look = idx.*;
-        while (look < text.len and std.ascii.isWhitespace(text[look])) look += 1;
-        if (look < text.len and text[look] == '-') {
-            idx.* = look + 1;
-            var neg: u32 = 0;
-            while (idx.* < text.len and text[idx.*] >= '0' and text[idx.*] <= '9') {
-                neg = accumulateU32(neg, text[idx.*] - '0');
-                idx.* += 1;
-            }
-            id = (~neg) +% 1;
-            have_numeric = true;
-        }
-    }
-    if (!have_numeric) {
-        if (readDefineOrNumber(text, idx)) |v| {
-            id = v;
-            have_numeric = true;
-        }
-    }
-    if (!have_numeric) return false;
+    const id = if (idx.* < text.len and text[idx.*] == '-') blk: {
+        idx.* += 1;
+        break :blk 0 -% readDecimal(text, idx);
+    } else readDefineOrNumber(text, idx) orelse return false;
 
-    var vals: [4]i32 = undefined;
-    for (0..4) |vi| {
+    var rect: [4]i32 = undefined;
+    for (&rect) |*coord| {
         skipSeparators(text, idx);
-        var v: i32 = 0;
-        var neg = false;
-        if (idx.* < text.len and text[idx.*] == '-') {
-            neg = true;
-            idx.* += 1;
-        }
-        while (idx.* < text.len and text[idx.*] >= '0' and text[idx.*] <= '9') {
-            v = accumulateI32(v, text[idx.*] - '0');
-            idx.* += 1;
-        }
-        vals[vi] = if (neg) -v else v;
+        coord.* = readSigned(text, idx);
     }
 
-    // optional trailing style expression (after the 4 coords)
-    var extra_style: u32 = 0;
-    {
-        var look = idx.*;
-        while (look < text.len and std.ascii.isWhitespace(text[look])) look += 1;
-        if (look < text.len and text[look] != '\n' and text[look] != '}' and text[look] != ',') {
-            // there may be a comma then the style
-            if (text[look] == ',') {
-                idx.* = look + 1;
-                extra_style = parseStyleExpr(text, idx);
-            }
-        }
-    }
-
-    var style: u32 = WS_CHILD | WS_VISIBLE;
+    // A style expression after the coordinates is not applied: its tokens name
+    // no control, so the caller skips them.
+    var style: u32 = WS_CHILD | WS_VISIBLE | ct.base_style;
     // controls are dialog units; WS_BORDER for edit, WS_TABSTOP for buttons
     switch (ct.class_atom) {
         0x0081 => style |= WS_BORDER | WS_TABSTOP, // edit
         0x0080 => style |= WS_TABSTOP, // button
         else => {},
     }
-    style |= ct.base_style | extra_style;
 
-    out.st = style;
-    out.ex = 0;
-    out.x = clampI16(vals[0]);
-    out.y = clampI16(vals[1]);
-    out.cx = clampI16(vals[2]);
-    out.cy = clampI16(vals[3]);
-    out.id = @intCast(id & 0xFFFF);
-    out.class_atom = ct.class_atom;
-    out.tlen = 0;
-    if (ctl_text.len > 0) {
-        const copy = @min(ctl_text.len, 63);
-        @memcpy(out.text[0..copy], ctl_text[0..copy]);
-        out.tlen = @intCast(copy);
-    }
+    out.alignDword();
+    out.int(u32, style);
+    out.int(u32, 0); // exstyle
+    for (rect) |coord| out.int(i16, clampI16(coord));
+    out.int(u16, @truncate(id));
+    out.int(u16, 0xFFFF); // class atom
+    out.int(u16, ct.class_atom);
+    out.wide(ctl_text[0..@min(ctl_text.len, 63)]);
+    out.int(u16, 0); // creation data length
     return true;
 }
 
@@ -1510,11 +929,6 @@ test "resource compilation preserves output when an icon cannot be loaded" {
     try std.testing.expectEqual(@as(usize, 76), len);
     try std.testing.expectEqual(@as(u32, 6), std.mem.readInt(u32, contents[8..12], .little));
     try std.testing.expectEqualSlices(u8, "h\x00e\x00l\x00l\x00o\x00", contents[36..46]);
-}
-
-fn startsWithIgnoreCase(haystack: []const u8, needle: []const u8) bool {
-    if (haystack.len < needle.len) return false;
-    return std.ascii.eqlIgnoreCase(haystack[0..needle.len], needle);
 }
 
 /// Handler callback registration — no-op.

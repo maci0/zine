@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const cpu_mod = @import("cpu.zig");
+const fpu = @import("fpu.zig");
 const profiler = @import("../profiler.zig");
 const log = @import("../log.zig");
 const trace = @import("../trace.zig");
@@ -309,6 +310,16 @@ pub fn callStub(addr: usize, conv: Convention, param_bytes: u32, stack: [16]u32,
     };
 }
 
+/// `_ftol` for a guest whose x87 stack is emulated: pops ST(0) into EDX:EAX
+/// and returns the popped value.
+pub fn emulateFtol(cpu: *Cpu) f64 {
+    const fval = cpu.fpu.pop();
+    const uval: u64 = @bitCast(fpu.ftolFromControlWord(cpu.fpu.control_word, fval));
+    cpu.eax = @truncate(uval);
+    cpu.edx = @truncate(uval >> 32);
+    return fval;
+}
+
 /// Generic handler for native thunks on WASM.
 /// Called when INT 0xFE fires for a thunk registered via registerNativeThunk.
 fn dispatchNativeThunk(cpu: *Cpu) void {
@@ -341,11 +352,7 @@ fn dispatchNativeThunk(cpu: *Cpu) void {
     // when computing its internal heap limits, so a wrong result surfaces
     // as "fatal error C1076/C1063: compiler heap exhausted".
     if (std.mem.eql(u8, entry.name, "_ftol")) {
-        const fval = cpu.fpu.pop();
-        const ival = @import("fpu.zig").ftolFromControlWord(cpu.fpu.control_word, fval);
-        const uval = @as(u64, @bitCast(ival));
-        cpu.eax = @truncate(uval);
-        cpu.edx = @truncate(uval >> 32);
+        _ = emulateFtol(cpu);
         cpu.eip = ret_addr;
         // _ftol is cdecl (no cleanup needed)
         return;
@@ -579,9 +586,11 @@ fn ensureImportsSorted() void {
     imports_sorted = true;
 }
 
-/// Binary search for an import entry by address.
-fn findImport(addr: usize) ?*const ImportEntry {
-    if (import_count == 0 or addr < import_min_addr or addr > import_max_addr) return null;
+/// Looks an import entry up by address. Inline because `isNativeImport` asks
+/// on every interpreted instruction.
+inline fn findImport(addr: usize) ?*const ImportEntry {
+    // An empty registry has min > max, so the range test covers it.
+    if (addr < import_min_addr or addr > import_max_addr) return null;
     // A clear filter bit means no registered address hashes there, so the
     // search below cannot match and is skipped.
     const slot = filterSlot(addr);
@@ -602,12 +611,7 @@ noinline fn findImportSlow(addr: usize) ?*const ImportEntry {
 
 /// Returns true if the address corresponds to a registered native import.
 pub inline fn isNativeImport(addr: u32) bool {
-    if (import_count == 0) return false;
-    const a: usize = addr;
-    if (a < import_min_addr or a > import_max_addr) return false;
-    const slot = filterSlot(a);
-    if (import_filter[slot.word] & slot.bit == 0) return false;
-    return findImportSlow(a) != null;
+    return findImport(addr) != null;
 }
 
 /// The one address whose call means "unresolved import": every unresolved
@@ -650,23 +654,17 @@ pub fn registerUnresolvedImport(iat_slot_addr: u32, dll_name: []const u8, func_n
     if (unresolved_count >= MAX_UNRESOLVED) return;
     var entry = &unresolved_registry[unresolved_count];
     entry.iat_slot_addr = iat_slot_addr;
-    // Format as "DLL::FuncName"
-    var pos: usize = 0;
-    for (dll_name) |c| {
-        if (pos >= 127) break;
-        entry.name[pos] = c;
-        pos += 1;
-    }
+    // Format as "DLL::FuncName", cut to 127 bytes.
+    const dll = dll_name[0..@min(dll_name.len, 127)];
+    @memcpy(entry.name[0..dll.len], dll);
+    var pos = dll.len;
     if (pos + 2 < 127) {
-        entry.name[pos] = ':';
-        entry.name[pos + 1] = ':';
+        entry.name[pos..][0..2].* = "::".*;
         pos += 2;
     }
-    for (func_name) |c| {
-        if (pos >= 127) break;
-        entry.name[pos] = c;
-        pos += 1;
-    }
+    const func = func_name[0..@min(func_name.len, 127 - pos)];
+    @memcpy(entry.name[pos..][0..func.len], func);
+    pos += func.len;
     entry.name_len = @intCast(pos);
     unresolved_count += 1;
     unresolved_sorted = false;
@@ -713,39 +711,32 @@ pub fn lookupUnresolvedName_bySlot(iat_slot: u32) ?[]const u8 {
     return null;
 }
 
+/// The same for a caller that reached the IAT through an import thunk: an
+/// `E8 rel32` call to `FF 25 [addr32]`.
+fn lookupThunkedName(ret_addr: usize) ?[]const u8 {
+    if (ret_addr < 5) return null;
+    const call_site: [*]const u8 = @ptrFromInt(ret_addr - 5);
+    if (call_site[0] != 0xE8) return null;
+    const rel = @as(*align(1) const i32, @ptrCast(call_site + 1)).*;
+    const thunk: [*]const u8 = @ptrFromInt(@as(usize, @intCast(@as(isize, @intCast(ret_addr)) + rel)));
+    if (thunk[0] != 0xFF or thunk[1] != 0x25) return null;
+    return lookupUnresolvedName_bySlot(@as(*align(1) const u32, @ptrCast(thunk + 2)).*);
+}
+
 /// Fallback function for unimplemented Win32 APIs, moved from main.zig.
 /// It attempts to resolve the name of the missing API and logs a fatal error.
 pub fn not_implemented_stub() callconv(.c) void {
     const ra = @returnAddress();
-    const name = lookupUnresolvedName(ra);
-    if (name) |func_name| {
+    if (lookupUnresolvedName(ra) orelse lookupThunkedName(ra)) |func_name| {
         log.fatal("Unimplemented Win32 API: {s} (called from 0x{X})", .{ func_name, ra });
     } else {
-        // Try to identify via E8->FF25 thunk chain
-        var found_name: ?[]const u8 = null;
-        if (ra >= 5) {
-            const call_site: [*]const u8 = @ptrFromInt(ra - 5);
-            if (call_site[0] == 0xE8) {
-                const rel = @as(*align(1) const i32, @ptrCast(call_site + 1)).*;
-                const target: usize = @intCast(@as(isize, @intCast(ra)) + rel);
-                const thunk_ptr: [*]const u8 = @ptrFromInt(target);
-                if (thunk_ptr[0] == 0xFF and thunk_ptr[1] == 0x25) {
-                    const iat_slot = @as(*align(1) const u32, @ptrCast(thunk_ptr + 2)).*;
-                    found_name = lookupUnresolvedName_bySlot(iat_slot);
-                }
-            }
-        }
-        if (found_name) |func_name| {
-            log.fatal("Unimplemented Win32 API: {s} (called from 0x{X})", .{ func_name, ra });
-        } else {
-            log.fatal("Unimplemented Win32 API called from 0x{X}", .{ra});
-            const esp: usize = @frameAddress();
-            if (esp > 0x1000) {
-                const stack = @as([*]const u32, @ptrFromInt(esp));
-                log.fatal("  Stack context:", .{});
-                for (0..8) |i| {
-                    log.fatal("    [{d}] = 0x{X}", .{ i, stack[i] });
-                }
+        log.fatal("Unimplemented Win32 API called from 0x{X}", .{ra});
+        const esp: usize = @frameAddress();
+        if (esp > 0x1000) {
+            const stack = @as([*]const u32, @ptrFromInt(esp));
+            log.fatal("  Stack context:", .{});
+            for (0..8) |i| {
+                log.fatal("    [{d}] = 0x{X}", .{ i, stack[i] });
             }
         }
     }

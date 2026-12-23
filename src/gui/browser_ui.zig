@@ -29,8 +29,6 @@ pub const EVENT_KEY: u32 = 1; // out[0] = vk, out[1] = is_down (0/1)
 pub const EVENT_MOUSE: u32 = 2; // out[0] = msg_id, out[1] = x, out[2] = y
 pub const EVENT_CLOSE: u32 = 3;
 
-pub fn init() void {}
-
 pub fn setResolution(w: u32, h: u32) void {
     if (comptime !enabled) return;
     Host.zine_ui_set_resolution(w, h);

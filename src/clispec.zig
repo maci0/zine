@@ -26,19 +26,23 @@ pub fn failureExit() noreturn {
     std.process.exit(@as(u8, 1));
 }
 
-pub fn setMode(value: []const u8) void {
-    if (std.mem.eql(u8, value, "auto")) {
-        mode = .auto;
-    } else if (std.mem.eql(u8, value, "text")) {
-        mode = .text;
-    } else if (std.mem.eql(u8, value, "json")) {
-        mode = .json;
-    } else {
-        // Keep any previously selected mode: a usage exit in explicit JSON
-        // mode ends with the error object, including for a bad --output value.
-        std.debug.print("{s}", .{"Error: --output requires auto, text, or json.\nTry 'zine --help' for more information.\n"});
-        usageExit();
-    }
+/// Reports a usage error on stderr and exits.
+pub fn usageError(comptime message: []const u8) noreturn {
+    std.debug.print("{s}", .{"Error: " ++ message ++ "\nTry 'zine --help' for more information.\n"});
+    usageExit();
+}
+
+/// Whether `arg` is either spelling of an option.
+pub fn isOption(arg: []const u8, comptime short: []const u8, comptime long: []const u8) bool {
+    return std.mem.eql(u8, arg, short) or std.mem.eql(u8, arg, long);
+}
+
+/// Applies the `--output` value; a missing one is null.
+pub fn setMode(value: ?[]const u8) void {
+    // A bad value keeps any previously selected mode: a usage exit in explicit
+    // JSON mode ends with the error object, including for a bad --output value.
+    mode = std.meta.stringToEnum(Mode, value orelse "") orelse
+        usageError("--output requires auto, text, or json.");
 }
 
 const Cmd = struct {
@@ -85,15 +89,7 @@ fn render(alloc: std.mem.Allocator, filter: []const u8) ![]u8 {
     for (cmds) |cmd| {
         if (!selected(cmd.name, filter)) continue;
         if (count != 0) try list.appendSlice(alloc, ",");
-        try list.appendSlice(alloc, "{\"name\":\"");
-        try list.appendSlice(alloc, cmd.name);
-        try list.appendSlice(alloc, "\",\"description\":\"");
-        try list.appendSlice(alloc, cmd.description);
-        try list.appendSlice(alloc, "\",\"effects\":\"");
-        try list.appendSlice(alloc, cmd.effects);
-        try list.appendSlice(alloc, "\",");
-        try list.appendSlice(alloc, cmd.body);
-        try list.appendSlice(alloc, "}");
+        try list.print(alloc, "{{\"name\":\"{s}\",\"description\":\"{s}\",\"effects\":\"{s}\",{s}}}", .{ cmd.name, cmd.description, cmd.effects, cmd.body });
         count += 1;
     }
     if (count == 0) return error.UnknownPath;
@@ -105,8 +101,7 @@ fn render(alloc: std.mem.Allocator, filter: []const u8) ![]u8 {
 pub fn prepare(init: std.process.Init) void {
     const alloc = init.arena.allocator();
     var args = init.minimal.args.iterateAllocator(alloc) catch {
-        std.debug.print("{s}", .{"Error: failed to read arguments.\nTry 'zine --help' for more information.\n"});
-        usageExit();
+        usageError("failed to read arguments.");
     };
     defer args.deinit();
     _ = args.next();
@@ -123,45 +118,23 @@ pub fn prepare(init: std.process.Init) void {
         // guest flag) must not be consumed here. `--help`/`--version` exit
         // the main parser at once, so nothing after them is an option either.
         if (saw_positional and !saw_schema) break;
-        if (!end_of_options and std.mem.eql(u8, arg, "--")) {
-            end_of_options = true;
-            continue;
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output"))) {
-            const value = args.next() orelse {
-                std.debug.print("{s}", .{"Error: --output requires auto, text, or json.\nTry 'zine --help' for more information.\n"});
-                usageExit();
-            };
-            setMode(value);
-            continue;
-        }
-        if (!end_of_options and std.mem.startsWith(u8, arg, "--output=")) {
-            setMode(arg["--output=".len..]);
-            continue;
-        }
-        if (!end_of_options and std.mem.eql(u8, arg, "--argv0")) {
-            _ = args.next();
-            continue;
-        }
-        if (!end_of_options and std.mem.startsWith(u8, arg, "--argv0=")) continue;
-        if (!end_of_options and (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h"))) {
-            if (saw_schema) {
+        if (!end_of_options and arg.len > 1 and arg[0] == '-') {
+            if (std.mem.eql(u8, arg, "--")) {
+                end_of_options = true;
+            } else if (isOption(arg, "-o", "--output")) {
+                setMode(args.next());
+            } else if (std.mem.cutPrefix(u8, arg, "--output=")) |value| {
+                setMode(value);
+            } else if (std.mem.eql(u8, arg, "--argv0")) {
+                _ = args.next();
+            } else if (isOption(arg, "-h", "--help")) {
+                if (!saw_schema) break;
                 runtime.writeCliOut("usage: zine schema [command]\n");
                 std.process.exit(0);
-            }
-            break;
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-v"))) {
-            if (saw_schema) {
-                std.debug.print("{s}", .{"Error: unknown option.\nTry 'zine --help' for more information.\n"});
-                usageExit();
-            }
-            break;
-        }
-        if (!end_of_options and arg.len > 1 and arg[0] == '-') {
-            if (saw_schema) {
-                std.debug.print("{s}", .{"Error: unknown option.\nTry 'zine --help' for more information.\n"});
-                usageExit();
+            } else if (saw_schema and !std.mem.startsWith(u8, arg, "--argv0=")) {
+                usageError("unknown option.");
+            } else if (isOption(arg, "-v", "--version")) {
+                break;
             }
             continue;
         }

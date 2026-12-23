@@ -135,10 +135,6 @@ input[type="color"].win2k-color:focus-visible {
     margin-bottom: 6px;
 }
 
-.comdlg-toolbar-row label {
-    white-space: nowrap;
-}
-
 .comdlg-lookin {
     flex: 1;
     min-height: 24px;
@@ -182,11 +178,6 @@ input[type="color"].win2k-color:focus-visible {
 .comdlg-toolbar-btn:active {
     border-color: var(--sys-dk-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-dk-shadow);
     box-shadow: inset 1px 1px 0 var(--sys-shadow);
-}
-
-.comdlg-toolbar-btn svg {
-    width: 16px;
-    height: 16px;
 }
 
 /* --- Main content area (Places Bar + file list) --- */
@@ -251,12 +242,6 @@ input[type="color"].win2k-color:focus-visible {
     text-decoration: underline;
 }
 
-.comdlg-place-item svg {
-    width: 24px;
-    height: 24px;
-    flex-shrink: 0;
-}
-
 .comdlg-place-item span {
     white-space: nowrap;
     overflow: hidden;
@@ -276,11 +261,8 @@ input[type="color"].win2k-color:focus-visible {
 .comdlg-file-list .file-item {
     padding: 2px 4px;
     width: 100%;
-    box-sizing: border-box;
     font-size: 11px;
     white-space: nowrap;
-    display: flex;
-    align-items: center;
     gap: 4px;
 }
 
@@ -294,20 +276,10 @@ input[type="color"].win2k-color:focus-visible {
     text-overflow: ellipsis;
 }
 
-.comdlg-file-list .file-item:hover {
-    background-color: var(--sys-sel);
-    color: var(--sys-sel-text);
-}
-
+.comdlg-file-list .file-item:hover,
 .comdlg-file-list .file-item.selected {
     background-color: var(--sys-sel);
     color: var(--sys-sel-text);
-}
-
-.comdlg-file-list .file-item svg {
-    width: 16px;
-    height: 16px;
-    flex-shrink: 0;
 }
 
 /* Shown when the folder is empty, or when the selected type hides everything */
@@ -328,7 +300,6 @@ input[type="color"].win2k-color:focus-visible {
 
 .win2k-updown-val {
     min-width: 24px;
-    min-height: 24px;
     flex: 1 1 auto;
     justify-content: center;
 }
@@ -348,8 +319,7 @@ input[type="color"].win2k-color:focus-visible {
     white-space: nowrap;
 }
 
-.comdlg-bottom-row .win2k-edit,
-.comdlg-bottom-row input.win2k-edit {
+.comdlg-bottom-row .win2k-edit {
     flex: 1;
     min-height: 24px;
 }

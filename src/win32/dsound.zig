@@ -127,29 +127,9 @@ var dsbuffer_vtbl: IDirectSoundBufferVtbl = undefined;
 /// Truncate a host pointer to a 32-bit address for COM vtable entries
 /// and register it as a native import with correct param count.
 const comPtr = @import("../x86/thunks.zig").comPtr;
+const noop = @import("com_noop.zig").noop;
 
 // --- IDirectSound Implementation ---
-
-fn dsound_Dummy(this: *anyopaque) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    if (trace.enable_tracing) trace.print("DSOUND: DummyStub1\n", .{});
-    return 0;
-}
-
-fn dsound_Dummy2(a: usize, b: usize) callconv(w32cc.WINAPI) i32 {
-    _ = a;
-    _ = b;
-    if (trace.enable_tracing) trace.print("DSOUND: DummyStub2\n", .{});
-    return 0;
-}
-
-fn dsound_Dummy3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) i32 {
-    _ = a;
-    _ = b;
-    _ = c;
-    if (trace.enable_tracing) trace.print("DSOUND: DummyStub3\n", .{});
-    return 0;
-}
 
 fn dsound_QueryInterface(this: *anyopaque, riid: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
     _ = this;
@@ -194,14 +174,6 @@ fn dsound_GetCaps(this: usize, pDSCaps: usize) callconv(w32cc.WINAPI) i32 {
         // dwFreeHwMemBytes
         @as(*u32, @ptrFromInt(pDSCaps + 60)).* = 16 * 1024 * 1024;
     }
-    return 0;
-}
-
-fn dsound_SetCooperativeLevel(this: usize, hwnd: usize, dwLevel: u32) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    _ = hwnd;
-    _ = dwLevel;
-    if (trace.enable_tracing) trace.print("DSOUND: IDirectSound::SetCooperativeLevel\n", .{});
     return 0;
 }
 
@@ -308,12 +280,9 @@ fn parseWaveFormatInto(buf: *SoundBufferState, fmt_addr: u32) void {
     // nBlockAlign and nAvgBytesPerSec are not validated above and a guest may
     // pass 0 for either. A zero block align makes every buffer-length
     // calculation collapse to zero, and a zero byte rate freezes the play
-    // cursor for the life of the buffer, so derive what the format implies
-    // and only trust a guest value that agrees with it.
-    const frame_bytes: u16 = (buf.channels * (buf.bits_per_sample / 8));
-    buf.block_align = if (fmt.nBlockAlign == frame_bytes) fmt.nBlockAlign else frame_bytes;
-    const derived_rate: u32 = buf.sample_rate * buf.block_align;
-    buf.bytes_per_sec = if (fmt.nAvgBytesPerSec == derived_rate) fmt.nAvgBytesPerSec else derived_rate;
+    // cursor for the life of the buffer, so derive what the format implies.
+    buf.block_align = buf.channels * (buf.bits_per_sample / 8);
+    buf.bytes_per_sec = buf.sample_rate * buf.block_align;
 
     if (trace.enable_tracing) trace.print("DSOUND:   format: {d}Hz {d}ch {d}bit\n", .{ buf.sample_rate, buf.channels, buf.bits_per_sample });
 }
@@ -345,13 +314,18 @@ pub fn setDsoundVolume(v: i32) void {
     @atomicStore(i32, &dsound_volume, v, .release);
 }
 
+/// Sets the DirectSound volume from a linear 0..1 gain.
+pub fn setDsoundVolumeLinear(linear: f32) void {
+    if (linear <= 0.0001) return setDsoundVolume(-10000);
+    const db100: i32 = @intFromFloat(@round(@log10(@as(f64, linear)) * 2000.0));
+    setDsoundVolume(std.math.clamp(db100, -10000, 0));
+}
+
 fn dsbuffer_SetFormat(this: usize, pcfxFormat: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DSOUND: IDirectSoundBuffer::SetFormat\n", .{});
     if (pcfxFormat != 0) {
         dsound_mutex.lock();
         if (findBufferLocked(this)) |buf| parseWaveFormatInto(buf, @intCast(pcfxFormat));
-        dsound_mutex.unlock();
-        dsound_mutex.lock();
         format_sent = false;
         dsound_mutex.unlock();
     }
@@ -547,15 +521,20 @@ fn pushAudioWithEffects(snap: SoundBufferState, raw: []const u8) void {
     }
 }
 
-fn dsbuffer_Unlock(this: usize, pvAudioPtr1: usize, dwAudioBytes1: u32, pvAudioPtr2: usize, dwAudioBytes2: u32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("DSOUND: Unlock(bytes1={d}, bytes2={d})\n", .{ dwAudioBytes1, dwAudioBytes2 });
-
-    const buf = snapshotBuffer(this) orelse return 0;
+/// Tells the backend the buffer's format, once per SetFormat.
+fn sendFormatOnce(buf: SoundBufferState) void {
     dsound_mutex.lock();
     const need_fmt = !format_sent;
     if (need_fmt) format_sent = true;
     dsound_mutex.unlock();
     if (need_fmt) renderer.setAudioFormat(buf.sample_rate, buf.channels, buf.bits_per_sample);
+}
+
+fn dsbuffer_Unlock(this: usize, pvAudioPtr1: usize, dwAudioBytes1: u32, pvAudioPtr2: usize, dwAudioBytes2: u32) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("DSOUND: Unlock(bytes1={d}, bytes2={d})\n", .{ dwAudioBytes1, dwAudioBytes2 });
+
+    const buf = snapshotBuffer(this) orelse return 0;
+    sendFormatOnce(buf);
 
     if (dwAudioBytes1 > 0 and pvAudioPtr1 != 0) {
         const data = @as([*]const u8, @ptrFromInt(pvAudioPtr1))[0..dwAudioBytes1];
@@ -591,13 +570,7 @@ fn dsbuffer_Play(this: usize, dwReserved1: u32, dwPriority: u32, dwFlags: u32) c
         buf.play_start_ns = runtime.monoNanoTimestamp();
     }
     dsound_mutex.unlock();
-    if (snapshotBuffer(this)) |buf| {
-        dsound_mutex.lock();
-        const need_fmt = !format_sent;
-        if (need_fmt) format_sent = true;
-        dsound_mutex.unlock();
-        if (need_fmt) renderer.setAudioFormat(buf.sample_rate, buf.channels, buf.bits_per_sample);
-    }
+    if (snapshotBuffer(this)) |buf| sendFormatOnce(buf);
     return 0;
 }
 
@@ -782,9 +755,9 @@ fn dsbuffer_Release(this: *anyopaque) callconv(w32cc.WINAPI) u32 {
 /// Registers DSOUND.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    const d1 = comPtr(dsound_Dummy, "IDirectSound::Dummy");
-    const d2 = comPtr(dsound_Dummy2, "IDirectSound::Dummy2");
-    const d3 = comPtr(dsound_Dummy3, "IDirectSound::Dummy3");
+    const d1 = noop(1, "DSOUND: DummyStub1");
+    const d2 = noop(2, "DSOUND: DummyStub2");
+    const d3 = noop(3, "DSOUND: DummyStub3");
 
     dsound_vtbl = .{
         .QueryInterface = comPtr(dsound_QueryInterface, "IDirectSound::QueryInterface"),
@@ -793,7 +766,7 @@ pub fn register(environment: *env.Environment) !void {
         .CreateSoundBuffer = comPtr(dsound_CreateSoundBuffer, "IDirectSound::CreateSoundBuffer"),
         .GetCaps = comPtr(dsound_GetCaps, "IDirectSound::GetCaps"),
         .DuplicateSoundBuffer = d3,
-        .SetCooperativeLevel = comPtr(dsound_SetCooperativeLevel, "IDirectSound::SetCooperativeLevel"),
+        .SetCooperativeLevel = noop(3, "DSOUND: IDirectSound::SetCooperativeLevel"),
         .Compact = d1,
         .GetSpeakerConfig = d2,
         .SetSpeakerConfig = d2,

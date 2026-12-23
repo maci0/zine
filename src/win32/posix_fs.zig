@@ -99,7 +99,7 @@ fn statFromLinuxStatx(stx: *const std.os.linux.Statx) ?std.Io.File.Stat {
 
 /// Null-terminate a slice in a stack buffer (statx/open/faccessat need
 /// [*:0]const u8 paths). Returns null if the path is too long.
-fn nullTermBuf(path: []const u8, buf: *[std.posix.PATH_MAX]u8) ?[*:0]const u8 {
+pub fn nullTermBuf(path: []const u8, buf: *[std.posix.PATH_MAX]u8) ?[*:0]const u8 {
     if (path.len >= buf.len) return null;
     @memcpy(buf[0..path.len], path);
     buf[path.len] = 0;
@@ -169,48 +169,30 @@ fn fsOpenFileLinux(path: []const u8, mode: std.Io.Dir.OpenFileOptions) !std.Io.F
     return fileFromFd(@intCast(fd));
 }
 
+/// The directory and name to hand `std.Io.Dir` for a host path. WASI has no
+/// absolute paths, so there it is the preopen that contains the path.
+fn hostDir(path: []const u8) ?path_utils.ResolvedPath {
+    if (comptime builtin.target.os.tag == .wasi) {
+        if (std.fs.path.isAbsolute(path)) return path_utils.resolveWasiPath(path);
+    }
+    return .{ .dir = std.Io.Dir.cwd(), .rel_path = path };
+}
+
 fn fsStat(path: []const u8) ?std.Io.File.Stat {
     if (comptime builtin.target.os.tag == .linux) return fsStatLinux(path);
-    if (std.fs.path.isAbsolute(path)) {
-        if (comptime @import("builtin").target.os.tag != .wasi) {
-            return std.Io.Dir.cwd().statFile(runtime.io(), path, .{}) catch null;
-        }
-        if (path_utils.resolveWasiPath(path)) |resolved| {
-            return resolved.dir.statFile(runtime.io(), resolved.rel_path, .{}) catch null;
-        }
-        return null;
-    } else {
-        return std.Io.Dir.cwd().statFile(runtime.io(), path, .{}) catch null;
-    }
+    const at = hostDir(path) orelse return null;
+    return at.dir.statFile(runtime.io(), at.rel_path, .{}) catch null;
 }
 
 fn fsAccess(path: []const u8) bool {
     const trace = @import("../trace.zig");
     if (trace.enable_tracing) trace.print("POSIX_FS ACCESS: '{s}'\n", .{path});
     if (comptime builtin.target.os.tag == .linux) return fsAccessLinux(path);
-    if (std.fs.path.isAbsolute(path)) {
-        if (comptime @import("builtin").target.os.tag != .wasi) {
-            if (std.Io.Dir.openFileAbsolute(runtime.io(), path, .{})) |file| {
-                file.close(runtime.io());
-                return true;
-            } else |_| {}
-            return false;
-        }
-        if (path_utils.resolveWasiPath(path)) |resolved| {
-            if (resolved.dir.openFile(runtime.io(), resolved.rel_path, .{})) |file| {
-                file.close(runtime.io());
-                return true;
-            } else |_| {}
-        }
-        return false;
-    }
-
-    // Use openFile+close instead of access/accessAbsolute — faccessat panics on WASI.
-    if (std.Io.Dir.cwd().openFile(runtime.io(), path, .{})) |file| {
-        file.close(runtime.io());
-        return true;
-    } else |_| {}
-    return false;
+    const at = hostDir(path) orelse return false;
+    // Use openFile+close instead of access — faccessat panics on WASI.
+    const file = at.dir.openFile(runtime.io(), at.rel_path, .{}) catch return false;
+    file.close(runtime.io());
+    return true;
 }
 
 fn fsCreateFile(path: []const u8, flags: std.Io.Dir.CreateFileOptions) !std.Io.File {
@@ -233,21 +215,9 @@ fn fsFile(
         if (create) return fsCreateFileLinux(path, flags);
         return fsOpenFileLinux(path, flags);
     }
-    if (std.fs.path.isAbsolute(path)) {
-        if (comptime builtin.target.os.tag != .wasi) {
-            if (create) return std.Io.Dir.createFileAbsolute(io, path, flags);
-            return std.Io.Dir.openFileAbsolute(io, path, flags);
-        }
-        if (path_utils.resolveWasiPath(path)) |resolved| {
-            if (create) return resolved.dir.createFile(io, resolved.rel_path, flags);
-            return resolved.dir.openFile(io, resolved.rel_path, flags);
-        }
-        return error.FileNotFound;
-    }
-
     // Relative path: the WASI cwd (fd 3) may be "/" rather than the real cwd
     // (zine-host preopens "/" first), so try every preopened dir.
-    if (comptime builtin.target.os.tag == .wasi) {
+    if (comptime builtin.target.os.tag == .wasi) if (!std.fs.path.isAbsolute(path)) {
         const Opener = struct {
             path: []const u8,
             io: std.Io,
@@ -258,9 +228,10 @@ fn fsFile(
             }
         };
         return path_utils.tryWasiPreopens(std.Io.File, Opener{ .path = path, .io = io, .create_flags = flags }) orelse error.FileNotFound;
-    }
+    };
 
-    const result = if (create) std.Io.Dir.cwd().createFile(io, path, flags) else std.Io.Dir.cwd().openFile(io, path, flags);
+    const at = hostDir(path) orelse return error.FileNotFound;
+    const result = if (create) at.dir.createFile(io, at.rel_path, flags) else at.dir.openFile(io, at.rel_path, flags);
     return result catch return error.FileNotFound;
 }
 
@@ -271,32 +242,43 @@ fn tryLower(path: []const u8, buf: []u8) ?[]const u8 {
     return buf[0..len];
 }
 
+/// Translates a Win32 path into `buf`; null when it has no host spelling.
+fn toHost(win_path: []const u8, buf: *[1024]u8) ?[]const u8 {
+    const len = path_utils.toHostPath(win_path, buf);
+    return if (len == 0) null else buf[0..len];
+}
+
+/// The host spellings a Win32 name may have on a case-sensitive filesystem,
+/// cheapest first: as given, with the filename lowercased when that differs,
+/// then whatever a case-insensitive directory scan finds.
+const Spellings = struct {
+    path: []const u8,
+    buf: [1024]u8 = undefined,
+    tried: enum { none, exact, lower, all } = .none,
+
+    fn next(self: *Spellings) ?[]const u8 {
+        if (self.tried == .none) {
+            self.tried = .exact;
+            return self.path;
+        }
+        if (self.tried == .exact) {
+            self.tried = .lower;
+            if (tryLower(self.path, &self.buf)) |lower| {
+                if (!std.mem.eql(u8, lower, self.path)) return lower;
+            }
+        }
+        if (self.tried == .all) return null;
+        self.tried = .all;
+        return path_utils.tryCaseInsensitiveResolve(self.path, &self.buf);
+    }
+};
+
 /// Get status information on a file.
 /// Implementation status: Partially implemented
 pub fn stat(path: [*:0]const u8) ?std.Io.File.Stat {
-    const span = std.mem.span(path);
     var host_buf: [1024]u8 = undefined;
-    const host_len = path_utils.toHostPath(span, &host_buf);
-    if (host_len == 0) return null;
-    const p = host_buf[0..host_len];
-
-    // Try exact path
-    if (fsStat(p)) |s| return s;
-
-    // Try lowercased filename (skip syscall if already identical)
-    var lower_buf: [1024]u8 = undefined;
-    if (tryLower(p, &lower_buf)) |lower_p| {
-        if (!std.mem.eql(u8, lower_p, p)) {
-            if (fsStat(lower_p)) |s| return s;
-        }
-    }
-
-    // Try case-insensitive dir scan
-    var ci_buf: [1024]u8 = undefined;
-    if (path_utils.tryCaseInsensitiveResolve(p, &ci_buf)) |ci_path| {
-        if (fsStat(ci_path)) |s| return s;
-    }
-
+    var spellings = Spellings{ .path = toHost(std.mem.span(path), &host_buf) orelse return null };
+    while (spellings.next()) |p| if (fsStat(p)) |s| return s;
     return null;
 }
 
@@ -304,154 +286,93 @@ pub fn stat(path: [*:0]const u8) ?std.Io.File.Stat {
 /// Implementation status: Partially implemented
 pub fn access(path: [*:0]const u8, mode: i32) i32 {
     _ = mode;
-    const span = std.mem.span(path);
     var host_buf: [1024]u8 = undefined;
-    const host_len = path_utils.toHostPath(span, &host_buf);
-    if (host_len == 0) return -1;
-    const p = host_buf[0..host_len];
-
-    // Try exact path
-    if (fsAccess(p)) return 0;
-
-    // Try lowercased filename (skip syscall if already identical)
-    var lower_buf: [1024]u8 = undefined;
-    if (tryLower(p, &lower_buf)) |lower_p| {
-        if (!std.mem.eql(u8, lower_p, p)) {
-            if (fsAccess(lower_p)) return 0;
-        }
-    }
-
-    // Try case-insensitive dir scan
-    var ci_buf: [1024]u8 = undefined;
-    if (path_utils.tryCaseInsensitiveResolve(p, &ci_buf)) |ci_path| {
-        if (fsAccess(ci_path)) return 0;
-    }
-
+    var spellings = Spellings{ .path = toHost(std.mem.span(path), &host_buf) orelse return -1 };
+    while (spellings.next()) |p| if (fsAccess(p)) return 0;
     return -1;
 }
 
-fn openOnePath(p: []const u8, flags: u32, is_write: bool, is_create: bool, is_trunc: bool, is_append: bool) ?i32 {
-    if (is_write) {
-        if (is_create) {
-            if (fsCreateFile(p, .{
-                .read = (flags & O_RDWR) != 0,
-                .truncate = is_trunc,
-                .exclusive = (flags & O_EXCL) != 0,
-            })) |f| {
-                if (is_append) _ = @import("../platform.zig").lseek(f.handle, 0, 2);
-                markCloexec(f.handle);
-                return @intCast(f.handle);
-            } else |_| {}
-        } else {
-            if (fsOpenFile(p, .{
-                .mode = if ((flags & O_RDWR) != 0) .read_write else .write_only,
-            })) |f| {
-                if (is_trunc) {
-                    // O_TRUNC must actually truncate. If it fails (read-only
-                    // mount, quota, permissions) the caller would otherwise
-                    // get a valid fd on a file whose old contents survive, so
-                    // a shorter write would leave stale trailing bytes in a
-                    // file the guest believes is empty. Fail the open instead.
-                    if (comptime builtin.target.os.tag == .linux) {
-                        const rc = std.os.linux.ftruncate(f.handle, 0);
-                        if (std.os.linux.errno(rc) != .SUCCESS) {
-                            log.err("_open('{s}'): O_TRUNC ftruncate failed, errno {t}", .{ p, std.os.linux.errno(rc) });
-                            _ = std.os.linux.close(f.handle);
-                            return -1;
-                        }
-                    } else {
-                        f.setLength(runtime.io(), 0) catch |err| {
-                            log.err("_open('{s}'): O_TRUNC failed: {t}", .{ p, err });
-                            f.close(runtime.io());
-                            return -1;
-                        };
-                    }
-                    if (@import("../platform.zig").lseek(f.handle, 0, 0) < 0) {
-                        log.err("_open('{s}'): rewind after O_TRUNC failed", .{p});
-                        if (comptime builtin.target.os.tag == .linux) {
-                            _ = std.os.linux.close(f.handle);
-                        } else {
-                            f.close(runtime.io());
-                        }
-                        return -1;
-                    }
-                }
-                if (is_append) _ = @import("../platform.zig").lseek(f.handle, 0, 2);
-                markCloexec(f.handle);
-                return @intCast(f.handle);
-            } else |_| {}
-        }
+/// Raw close on Linux (see fsStatLinux for why std.Io is avoided).
+fn fsClose(file: std.Io.File) void {
+    if (comptime builtin.target.os.tag == .linux) {
+        _ = std.os.linux.close(file.handle);
     } else {
-        if (fsOpenFile(p, .{ .mode = .read_only })) |f| {
-            markCloexec(f.handle);
-            return @intCast(f.handle);
-        } else |_| {}
+        file.close(runtime.io());
     }
-    return null;
+}
+
+/// Opens one host spelling. Null means it could not be opened and another
+/// spelling may be tried; -1 means the open itself must fail.
+fn openOnePath(p: []const u8, flags: u32) ?i32 {
+    const is_write = flags & (O_WRONLY | O_RDWR) != 0;
+    const is_create = is_write and flags & O_CREAT != 0;
+    const is_trunc = flags & O_TRUNC != 0;
+    const f = (if (is_create) fsCreateFile(p, .{
+        .read = (flags & O_RDWR) != 0,
+        .truncate = is_trunc,
+        .exclusive = (flags & O_EXCL) != 0,
+    }) else fsOpenFile(p, .{
+        .mode = if (!is_write) .read_only else if ((flags & O_RDWR) != 0) .read_write else .write_only,
+    })) catch return null;
+    if (is_write and !is_create and is_trunc) {
+        // O_TRUNC must actually truncate. If it fails (read-only
+        // mount, quota, permissions) the caller would otherwise
+        // get a valid fd on a file whose old contents survive, so
+        // a shorter write would leave stale trailing bytes in a
+        // file the guest believes is empty. Fail the open instead.
+        if (comptime builtin.target.os.tag == .linux) {
+            const rc = std.os.linux.ftruncate(f.handle, 0);
+            if (std.os.linux.errno(rc) != .SUCCESS) {
+                log.err("_open('{s}'): O_TRUNC ftruncate failed, errno {t}", .{ p, std.os.linux.errno(rc) });
+                fsClose(f);
+                return -1;
+            }
+        } else {
+            f.setLength(runtime.io(), 0) catch |err| {
+                log.err("_open('{s}'): O_TRUNC failed: {t}", .{ p, err });
+                fsClose(f);
+                return -1;
+            };
+        }
+        if (@import("../platform.zig").lseek(f.handle, 0, 0) < 0) {
+            log.err("_open('{s}'): rewind after O_TRUNC failed", .{p});
+            fsClose(f);
+            return -1;
+        }
+    }
+    if (is_write and flags & O_APPEND != 0) _ = @import("../platform.zig").lseek(f.handle, 0, 2);
+    markCloexec(f.handle);
+    return @intCast(f.handle);
 }
 
 /// Opens a file.
 /// Implementation status: Partially implemented
 pub fn open(path: [*:0]const u8, flags: u32, mode: u32) i32 {
     _ = mode;
-    const span = std.mem.span(path);
     var host_buf: [1024]u8 = undefined;
-    const host_len = path_utils.toHostPath(span, &host_buf);
-    if (host_len == 0) return -1;
+    const host = toHost(std.mem.span(path), &host_buf) orelse return -1;
 
     const trace = @import("../trace.zig");
-    if (trace.enable_tracing) trace.print("POSIX_FS OPEN: {s} (flags {d})\n", .{ host_buf[0..host_len], flags });
-
-    const is_write = (flags & O_WRONLY) != 0 or (flags & O_RDWR) != 0;
-    const is_create = (flags & O_CREAT) != 0;
-    const is_trunc = (flags & O_TRUNC) != 0;
-    const is_append = (flags & O_APPEND) != 0;
-
-    const p0 = host_buf[0..host_len];
-    var lower_buf: [1024]u8 = undefined;
-    var ci_buf: [1024]u8 = undefined;
+    if (trace.enable_tracing) trace.print("POSIX_FS OPEN: {s} (flags {d})\n", .{ host, flags });
 
     // O_CREAT|O_EXCL is the guest's create-only-if-absent guard. The Win32
     // namespace is case-insensitive, so a variant spelling of an existing
     // file must fail here, not create a second file the guest cannot tell
     // apart from the first. Host O_EXCL only sees the exact spelling.
-    if (is_create and (flags & O_EXCL) != 0) {
-        if (fsStat(p0) != null) return -1;
-        const p1 = tryLower(p0, &lower_buf);
-        if (p1) |lp| {
-            if (!std.mem.eql(u8, lp, p0) and fsStat(lp) != null) return -1;
-        }
-        if (path_utils.tryCaseInsensitiveResolve(p0, &ci_buf)) |cp| {
-            if (fsStat(cp) != null) return -1;
-        }
-        if (openOnePath(p0, flags, is_write, is_create, is_trunc, is_append)) |fd| return fd;
-        if (p1) |lp| {
-            if (!std.mem.eql(u8, lp, p0)) {
-                if (openOnePath(lp, flags, is_write, is_create, is_trunc, is_append)) |fd| return fd;
-            }
-        }
-        return -1;
+    if ((flags & O_CREAT) != 0 and (flags & O_EXCL) != 0) {
+        var existing = Spellings{ .path = host };
+        while (existing.next()) |p| if (fsStat(p) != null) return -1;
     }
 
-    // Fast path: try the exact path first. Only fold/scan the directory when
-    // the exact open fails (avoids an opendir/readdir scan on every open).
-    if (openOnePath(p0, flags, is_write, is_create, is_trunc, is_append)) |fd| return fd;
-
-    if (tryLower(p0, &lower_buf)) |p1| {
-        if (!std.mem.eql(u8, p1, p0)) {
-            if (openOnePath(p1, flags, is_write, is_create, is_trunc, is_append)) |fd| return fd;
-        }
-    }
-
-    if (path_utils.tryCaseInsensitiveResolve(p0, &ci_buf)) |p2| {
-        if (openOnePath(p2, flags, is_write, is_create, is_trunc, is_append)) |fd| return fd;
-    }
-
+    // The exact path comes first: folding or scanning the directory only when
+    // it fails avoids an opendir/readdir scan on every open.
+    var spellings = Spellings{ .path = host };
+    while (spellings.next()) |p| if (openOnePath(p, flags)) |fd| return fd;
     return -1;
 }
 
 /// Raw unlink (see fsStat for why std.Io is avoided on Linux).
-fn fsDelete(path: []const u8) bool {
+pub fn fsDelete(path: []const u8) bool {
     if (comptime builtin.target.os.tag == .linux) {
         var buf: [std.posix.PATH_MAX]u8 = undefined;
         const path_nt = nullTermBuf(path, &buf) orelse return false;
@@ -462,30 +383,23 @@ fn fsDelete(path: []const u8) bool {
     return true;
 }
 
-/// Outcome of a raw rename attempt.
-pub const RenameOutcome = enum {
-    /// The rename completed.
+/// Outcome of `moveFileWin32`, so kernel32 can name the refusal: a
+/// destination that already exists (and replacement was not requested)
+/// is ERROR_FILE_EXISTS, not a generic failure.
+pub const MoveOutcome = enum {
     ok,
-    /// Failed because old and new paths live on different filesystems
-    /// (Linux EXDEV / Zig error.CrossDevice).
-    cross_device,
-    /// Failed because the destination already exists and the caller asked
-    /// for a no-replace rename (CRT `rename`, `MoveFile` without
-    /// MOVEFILE_REPLACE_EXISTING). A rerun must not replace the file the
-    /// first run produced.
     exists,
-    /// Failed for any other reason.
     failed,
 };
 
-/// Raw rename (see fsStat for why std.Io is avoided on Linux). Distinguishes
-/// the cross-filesystem case so Win32 MoveFile can fall back to copy+delete,
+/// Raw rename (see fsStat for why std.Io is avoided on Linux). Returns null
+/// for paths on different filesystems so Win32 MoveFile can fall back to copy+delete,
 /// matching Windows where moving across volumes succeeds. `replace == false`
 /// uses an atomic no-replace rename where the platform offers one
 /// (Linux `renameat2(RENAME_NOREPLACE)`, `renamePreserve` elsewhere), so a
 /// destination created between the caller's existence check and the rename
 /// is reported `.exists` instead of being silently overwritten.
-fn fsRename(old_path: []const u8, new_path: []const u8, replace: bool) RenameOutcome {
+fn fsRename(old_path: []const u8, new_path: []const u8, replace: bool) ?MoveOutcome {
     if (comptime builtin.target.os.tag == .linux) {
         var old_buf: [std.posix.PATH_MAX]u8 = undefined;
         var new_buf: [std.posix.PATH_MAX]u8 = undefined;
@@ -499,7 +413,7 @@ fn fsRename(old_path: []const u8, new_path: []const u8, replace: bool) RenameOut
         // Syscalls return -errno; compare through linux.errno, not the raw
         // backing value (the raw form never matches and silently loses the
         // cross-device and exists distinctions).
-        if (std.os.linux.errno(rc) == .XDEV) return .cross_device;
+        if (std.os.linux.errno(rc) == .XDEV) return null;
         if (!replace and std.os.linux.errno(rc) == .EXIST) return .exists;
         // Kernels without renameat2 report ENOSYS; fall back to the plain
         // rename. The caller already checked the destination under the
@@ -507,26 +421,26 @@ fn fsRename(old_path: []const u8, new_path: []const u8, replace: bool) RenameOut
         if (!replace and std.os.linux.errno(rc) == .NOSYS) {
             const retry = std.os.linux.rename(old_nt, new_nt);
             if (@as(isize, @bitCast(retry)) == 0) return .ok;
-            if (std.os.linux.errno(retry) == .XDEV) return .cross_device;
+            if (std.os.linux.errno(retry) == .XDEV) return null;
         }
         return .failed;
     }
     const cwd = std.Io.Dir.cwd();
     if (replace) {
         cwd.rename(old_path, cwd, new_path, runtime.io()) catch |err| switch (err) {
-            error.CrossDevice => return .cross_device,
+            error.CrossDevice => return null,
             else => return .failed,
         };
         return .ok;
     }
     cwd.renamePreserve(old_path, cwd, new_path, runtime.io()) catch |err| switch (err) {
-        error.CrossDevice => return .cross_device,
+        error.CrossDevice => return null,
         error.PathAlreadyExists => return .exists,
         error.OperationUnsupported => {
             // No atomic no-replace rename here; the caller already checked
             // the destination under the same single-threaded dispatch.
             cwd.rename(old_path, cwd, new_path, runtime.io()) catch |rename_err| switch (rename_err) {
-                error.CrossDevice => return .cross_device,
+                error.CrossDevice => return null,
                 else => return .failed,
             };
         },
@@ -671,50 +585,13 @@ fn copyDeleteMoveLinux(old_p: []const u8, new_p: []const u8, replace: bool) bool
     return true;
 }
 
-/// Apply fsRename once, optionally falling back to copy+delete when the two
-/// paths turn out to live on different filesystems. Reports whether a
-/// destination that already existed was refused (`exists`), which a plain
-/// failure cannot distinguish.
-fn renameOnce(old_p: []const u8, new_p: []const u8, allow_copy_move: bool, replace: bool) RenameOutcome {
-    return switch (fsRename(old_p, new_p, replace)) {
-        .ok => .ok,
-        .exists => .exists,
-        .cross_device => if (allow_copy_move and copyDeleteMove(old_p, new_p, replace)) .ok else .failed,
-        .failed => .failed,
-    };
-}
-
 /// remove / _unlink — delete a file named by a Win32 path. Returns 0 on
 /// success, -1 on failure.
 pub fn unlink(path: []const u8) i32 {
     var host_buf: [1024]u8 = undefined;
-    const host_len = path_utils.toHostPath(path, &host_buf);
-    if (host_len == 0) return -1;
-    const p = host_buf[0..host_len];
-
-    // Exact path
-    if (fsDelete(p)) return 0;
-
-    // Lowercased filename
-    var lower_buf: [1024]u8 = undefined;
-    if (tryLower(p, &lower_buf)) |lower_p| {
-        if (fsDelete(lower_p)) return 0;
-    }
-
-    // Case-insensitive dir scan
-    var ci_buf: [1024]u8 = undefined;
-    if (path_utils.tryCaseInsensitiveResolve(p, &ci_buf)) |ci_path| {
-        if (fsDelete(ci_path)) return 0;
-    }
-
+    var spellings = Spellings{ .path = toHost(path, &host_buf) orelse return -1 };
+    while (spellings.next()) |p| if (fsDelete(p)) return 0;
     return -1;
-}
-
-/// True when `host_path` names an existing directory. Used only to tell a
-/// rename onto a directory (always refused) from a plain missing target.
-fn isDirectoryPath(host_path: []const u8) bool {
-    const st = fsStat(host_path) orelse return false;
-    return st.kind == .directory;
 }
 
 /// Core of rename given Win32-format path slices. Shared with
@@ -726,36 +603,8 @@ fn isDirectoryPath(host_path: []const u8) bool {
 /// first run produced. The existence check runs under the same
 /// single-threaded guest dispatch as the rename itself.
 pub fn renameWin32(old_win: []const u8, new_win: []const u8) i32 {
-    var old_buf: [1024]u8 = undefined;
-    var new_buf: [1024]u8 = undefined;
-    const old_len = path_utils.toHostPath(old_win, &old_buf);
-    if (old_len == 0) return -1;
-    const new_len = path_utils.toHostPath(new_win, &new_buf);
-    if (new_len == 0) return -1;
-    const old_p = old_buf[0..old_len];
-    const new_p = new_buf[0..new_len];
-
-    if (fsStat(new_p) != null or isDirectoryPath(new_p)) return -1;
-
-    if (renameOnce(old_p, new_p, false, false) == .ok) return 0;
-
-    // Lowercased filename fallback
-    var old_lower: [1024]u8 = undefined;
-    if (tryLower(old_p, &old_lower)) |old_l| {
-        if (renameOnce(old_l, new_p, false, false) == .ok) return 0;
-    }
-
-    return -1;
+    return if (movePath(old_win, new_win, false, false) == .ok) 0 else -1;
 }
-
-/// Outcome of `moveFileWin32`, so kernel32 can name the refusal: a
-/// destination that already exists (and replacement was not requested)
-/// is ERROR_FILE_EXISTS, not a generic failure.
-pub const MoveOutcome = enum {
-    ok,
-    exists,
-    failed,
-};
 
 /// Core of kernel32 MoveFile given Win32-format path slices. Win32
 /// MoveFile works across volumes, unlike CRT rename(): when the host
@@ -769,36 +618,29 @@ pub const MoveOutcome = enum {
 /// delete the file the first run placed at the destination. The directory
 /// case refuses both ways, matching Windows.
 pub fn moveFileWin32(old_win: []const u8, new_win: []const u8, replace: bool) MoveOutcome {
+    return movePath(old_win, new_win, true, replace);
+}
+
+/// `across_volumes` is what separates MoveFile from CRT rename(): it copies
+/// between filesystems and leaves an existing file to the rename to refuse.
+fn movePath(old_win: []const u8, new_win: []const u8, across_volumes: bool, replace: bool) MoveOutcome {
     var old_buf: [1024]u8 = undefined;
     var new_buf: [1024]u8 = undefined;
-    const old_len = path_utils.toHostPath(old_win, &old_buf);
-    if (old_len == 0) return .failed;
-    const new_len = path_utils.toHostPath(new_win, &new_buf);
-    if (new_len == 0) return .failed;
-    const old_p = old_buf[0..old_len];
-    const new_p = new_buf[0..new_len];
+    const old_p = toHost(old_win, &old_buf) orelse return .failed;
+    const new_p = toHost(new_win, &new_buf) orelse return .failed;
 
     // A directory destination is refused even when replacing: Windows
     // MoveFile onto an existing directory fails, and host rename would
     // move the source inside it or replace an empty one.
-    if (isDirectoryPath(new_p)) return .failed;
+    if (fsStat(new_p)) |st| if (!across_volumes or st.kind == .directory) return .failed;
 
-    switch (renameOnce(old_p, new_p, true, replace)) {
-        .ok => return .ok,
-        .exists => return .exists,
-        .failed, .cross_device => {},
+    var lower_buf: [1024]u8 = undefined;
+    for ([_]?[]const u8{ old_p, tryLower(old_p, &lower_buf) }) |spelling| {
+        const old = spelling orelse continue;
+        const outcome = fsRename(old, new_p, replace) orelse
+            if (across_volumes and copyDeleteMove(old, new_p, replace)) MoveOutcome.ok else .failed;
+        if (outcome != .failed) return outcome;
     }
-
-    // Lowercased filename fallback
-    var old_lower: [1024]u8 = undefined;
-    if (tryLower(old_p, &old_lower)) |old_l| {
-        switch (renameOnce(old_l, new_p, true, replace)) {
-            .ok => return .ok,
-            .exists => return .exists,
-            .failed, .cross_device => {},
-        }
-    }
-
     return .failed;
 }
 

@@ -843,19 +843,12 @@ const table = [_]Decomp{
 /// `hangulDecomp`.
 pub fn decomposition(cp: u21) ?[]const u21 {
     if (cp < 0xC0 or cp > 0x212B) return null;
-    var lo: usize = 0;
-    var hi: usize = table.len;
-    while (lo < hi) {
-        const mid = lo + (hi - lo) / 2;
-        if (table[mid].cp < cp) {
-            lo = mid + 1;
-        } else if (table[mid].cp > cp) {
-            hi = mid;
-        } else {
-            return table[mid].d[0..table[mid].n];
-        }
-    }
-    return null;
+    const index = std.sort.binarySearch(Decomp, &table, cp, orderByCodepoint) orelse return null;
+    return table[index].d[0..table[index].n];
+}
+
+fn orderByCodepoint(cp: u21, row: Decomp) std.math.Order {
+    return std.math.order(cp, row.cp);
 }
 
 /// Hangul syllable decomposition (Unicode algorithmic mapping): a syllable
@@ -885,15 +878,17 @@ pub fn hangulDecomp(cp: u21, out: *[3]u21) ?usize {
 /// class either; extending the ranges is the upgrade path.
 pub fn combiningClass(cp: u21) u8 {
     if (cp < 0x300) return 0;
-    if (cp <= 0x36F) {
-        const idx: usize = @intCast(cp - 0x300);
-        return ccc_block[idx];
-    }
-    return combiningClassExtra(cp);
-}
-
-fn combiningClassExtra(cp: u21) u8 {
     return switch (cp) {
+        // Combining Diacritical Marks (U+034F, the grapheme joiner, is 0).
+        0x0334...0x0338 => 1,
+        0x0321...0x0322, 0x0327...0x0328 => 202,
+        0x031B => 216,
+        0x0316...0x0319, 0x031C...0x0320, 0x0323...0x0326, 0x0329...0x0333, 0x0339...0x033C, 0x0347...0x0349, 0x034D...0x034E, 0x0353...0x0356, 0x0359...0x035A => 220,
+        0x0300...0x0314, 0x033D...0x0344, 0x0346, 0x034A...0x034C, 0x0350...0x0352, 0x0357, 0x035B, 0x0363...0x036F => 230,
+        0x0315, 0x031A, 0x0358 => 232,
+        0x035C, 0x035F, 0x0362 => 233,
+        0x035D...0x035E, 0x0360...0x0361 => 234,
+        0x0345 => 240,
         // Hebrew accents and points: points U+05B0..U+05BD carry classes
         // 10..22 in order (U+05B9/U+05BA share 19); accents are 220/230
         // with U+059A/U+05AD at 222 and U+05AE at 228.
@@ -975,123 +970,6 @@ fn combiningClassExtra(cp: u21) u8 {
     };
 }
 
-const ccc_block = blk: {
-    var block: [0x70]u8 = @splat(0);
-
-    block[0x0] = 230;
-    block[0x1] = 230;
-    block[0x2] = 230;
-    block[0x3] = 230;
-    block[0x4] = 230;
-    block[0x5] = 230;
-    block[0x6] = 230;
-    block[0x7] = 230;
-    block[0x8] = 230;
-    block[0x9] = 230;
-    block[0xA] = 230;
-    block[0xB] = 230;
-    block[0xC] = 230;
-    block[0xD] = 230;
-    block[0xE] = 230;
-    block[0xF] = 230;
-    block[0x10] = 230;
-    block[0x11] = 230;
-    block[0x12] = 230;
-    block[0x13] = 230;
-    block[0x14] = 230;
-    block[0x15] = 232;
-    block[0x16] = 220;
-    block[0x17] = 220;
-    block[0x18] = 220;
-    block[0x19] = 220;
-    block[0x1A] = 232;
-    block[0x1B] = 216;
-    block[0x1C] = 220;
-    block[0x1D] = 220;
-    block[0x1E] = 220;
-    block[0x1F] = 220;
-    block[0x20] = 220;
-    block[0x21] = 202;
-    block[0x22] = 202;
-    block[0x23] = 220;
-    block[0x24] = 220;
-    block[0x25] = 220;
-    block[0x26] = 220;
-    block[0x27] = 202;
-    block[0x28] = 202;
-    block[0x29] = 220;
-    block[0x2A] = 220;
-    block[0x2B] = 220;
-    block[0x2C] = 220;
-    block[0x2D] = 220;
-    block[0x2E] = 220;
-    block[0x2F] = 220;
-    block[0x30] = 220;
-    block[0x31] = 220;
-    block[0x32] = 220;
-    block[0x33] = 220;
-    block[0x34] = 1;
-    block[0x35] = 1;
-    block[0x36] = 1;
-    block[0x37] = 1;
-    block[0x38] = 1;
-    block[0x39] = 220;
-    block[0x3A] = 220;
-    block[0x3B] = 220;
-    block[0x3C] = 220;
-    block[0x3D] = 230;
-    block[0x3E] = 230;
-    block[0x3F] = 230;
-    block[0x40] = 230;
-    block[0x41] = 230;
-    block[0x42] = 230;
-    block[0x43] = 230;
-    block[0x44] = 230;
-    block[0x45] = 240;
-    block[0x46] = 230;
-    block[0x47] = 220;
-    block[0x48] = 220;
-    block[0x49] = 220;
-    block[0x4A] = 230;
-    block[0x4B] = 230;
-    block[0x4C] = 230;
-    block[0x4D] = 220;
-    block[0x4E] = 220;
-    block[0x50] = 230;
-    block[0x51] = 230;
-    block[0x52] = 230;
-    block[0x53] = 220;
-    block[0x54] = 220;
-    block[0x55] = 220;
-    block[0x56] = 220;
-    block[0x57] = 230;
-    block[0x58] = 232;
-    block[0x59] = 220;
-    block[0x5A] = 220;
-    block[0x5B] = 230;
-    block[0x5C] = 233;
-    block[0x5D] = 234;
-    block[0x5E] = 234;
-    block[0x5F] = 233;
-    block[0x60] = 234;
-    block[0x61] = 234;
-    block[0x62] = 233;
-    block[0x63] = 230;
-    block[0x64] = 230;
-    block[0x65] = 230;
-    block[0x66] = 230;
-    block[0x67] = 230;
-    block[0x68] = 230;
-    block[0x69] = 230;
-    block[0x6A] = 230;
-    block[0x6B] = 230;
-    block[0x6C] = 230;
-    block[0x6D] = 230;
-    block[0x6E] = 230;
-    block[0x6F] = 230;
-    break :blk block;
-};
-
 /// The longest decomposition this module produces: a three-way split.
 pub const max_decomp = 4;
 
@@ -1115,7 +993,8 @@ pub fn eqlFolded(a: []const u8, b: []const u8, fold: fn (u21) u21) ?bool {
     }
 }
 
-/// Iterator over one UTF-8 string decomposed and folded piece by piece.
+/// Iterator over one string decomposed and folded piece by piece. `decodeNext`
+/// decodes the code point at `pos` (always inside `text`) and advances past it.
 /// A segment is a starter and the combining marks that follow it (a
 /// precomposed character contributes its starter and marks as one segment).
 /// Marks are stable-sorted by canonical combining class inside the segment
@@ -1124,123 +1003,129 @@ pub fn eqlFolded(a: []const u8, b: []const u8, fold: fn (u21) u21) ?bool {
 /// pieces; a longer run of marks flushes its sorted prefix and starts a
 /// fresh segment, which can misorder marks past the cap. That ceiling is
 /// unreachable for a filename and is named here rather than hidden.
-pub const FoldedIter = struct {
-    text: []const u8,
-    byte_pos: usize = 0,
-    // Decoded code point not yet consumed, when one was read ahead.
-    peeked: ?u21 = null,
-    // Folded pieces of the current segment not yet emitted.
-    seg: [segment_cap]u21 = undefined,
-    seg_len: usize = 0,
-    seg_pos: usize = 0,
-    overflow: [segment_cap]u21 = undefined,
-    overflow_len: usize = 0,
-    invalid: bool = false,
+pub fn FoldedTextIter(
+    comptime Unit: type,
+    comptime decodeNext: fn (text: []const Unit, pos: *usize) error{InvalidText}!u21,
+) type {
+    return struct {
+        const Self = @This();
 
-    const segment_cap = 32;
-    const overflow_cap = segment_cap;
+        text: []const Unit,
+        pos: usize = 0,
+        // Decoded code point not yet consumed, when one was read ahead.
+        peeked: ?u21 = null,
+        // Folded pieces of the current segment not yet emitted.
+        seg: [segment_cap]u21 = undefined,
+        seg_len: usize = 0,
+        seg_pos: usize = 0,
+        overflow: [segment_cap]u21 = undefined,
+        overflow_len: usize = 0,
+        invalid: bool = false,
 
-    pub fn next(self: *FoldedIter, fold: fn (u21) u21) ?u21 {
-        while (true) {
-            if (self.seg_pos < self.seg_len) {
-                const cp = self.seg[self.seg_pos];
-                self.seg_pos += 1;
-                if (self.seg_pos == self.seg_len) {
-                    self.seg_len = 0;
-                    self.seg_pos = 0;
+        const segment_cap = 32;
+
+        pub fn next(self: *Self, fold: fn (u21) u21) ?u21 {
+            while (true) {
+                if (self.seg_pos < self.seg_len) {
+                    const cp = self.seg[self.seg_pos];
+                    self.seg_pos += 1;
+                    if (self.seg_pos == self.seg_len) {
+                        self.seg_len = 0;
+                        self.seg_pos = 0;
+                    }
+                    return cp;
                 }
+                if (self.invalid) return null;
+                if (self.overflow_len > 0) {
+                    @memcpy(self.seg[0..self.overflow_len], self.overflow[0..self.overflow_len]);
+                    self.seg_len = self.overflow_len;
+                    self.overflow_len = 0;
+                    self.seg_pos = 0;
+                    continue;
+                }
+                if (!self.fillSegment(fold)) return null;
+            }
+        }
+
+        fn readCp(self: *Self) ?u21 {
+            if (self.peeked) |cp| {
+                self.peeked = null;
                 return cp;
             }
-            if (self.invalid) return null;
-            if (self.overflow_len > 0) {
-                @memcpy(self.seg[0..self.overflow_len], self.overflow[0..self.overflow_len]);
-                self.seg_len = self.overflow_len;
-                self.overflow_len = 0;
-                self.seg_pos = 0;
-                continue;
-            }
-            if (!self.fillSegment(fold)) return null;
+            if (self.pos >= self.text.len) return null;
+            return decodeNext(self.text, &self.pos) catch {
+                self.invalid = true;
+                return null;
+            };
         }
-    }
 
-    fn readCp(self: *FoldedIter) ?u21 {
-        if (self.peeked) |cp| {
-            self.peeked = null;
-            return cp;
-        }
-        if (self.byte_pos >= self.text.len) return null;
-        // Decode only the sequence at byte_pos. Validating the whole
-        // suffix per code point (Utf8View.init) made folding O(n^2);
-        // utf8Decode rejects overlong forms and surrogates, matching
-        // Utf8View on one sequence.
-        const tail = self.text[self.byte_pos..];
-        const seq_len = std.unicode.utf8ByteSequenceLength(tail[0]) catch {
-            self.invalid = true;
-            return null;
-        };
-        if (seq_len > tail.len) {
-            self.invalid = true;
-            return null;
-        }
-        const cp = std.unicode.utf8Decode(tail[0..seq_len]) catch {
-            self.invalid = true;
-            return null;
-        };
-        self.byte_pos += seq_len;
-        return cp;
-    }
-
-    fn fillSegment(self: *FoldedIter, fold: fn (u21) u21) bool {
-        self.seg_len = 0;
-        self.seg_pos = 0;
-        var first = true;
-        while (true) {
-            const cp = self.readCp() orelse break;
-            var pieces: [max_decomp]u21 = undefined;
-            const n = decompose(cp, &pieces);
-            if (!first and combiningClass(pieces[0]) == 0) {
-                // Next starter: put the code point back and stop, so the
-                // buffered segment emits first.
-                self.peeked = cp;
-                break;
-            }
-            first = false;
-            // A segment holds at most segment_cap pieces. Pieces past the
-            // cap (a starter plus dozens of marks) are held in `overflow`
-            // and emitted as the next segment, in order, unsorted against
-            // the flushed prefix.
-            for (pieces[0..n]) |piece| {
-                if (self.seg_len < segment_cap) {
-                    self.seg[self.seg_len] = fold(piece);
-                    self.seg_len += 1;
-                } else if (self.overflow_len < overflow_cap) {
-                    self.overflow[self.overflow_len] = fold(piece);
-                    self.overflow_len += 1;
+        fn fillSegment(self: *Self, fold: fn (u21) u21) bool {
+            self.seg_len = 0;
+            self.seg_pos = 0;
+            var first = true;
+            while (true) {
+                const cp = self.readCp() orelse break;
+                var pieces: [max_decomp]u21 = undefined;
+                const n = decompose(cp, &pieces);
+                if (!first and combiningClass(pieces[0]) == 0) {
+                    // Next starter: put the code point back and stop, so the
+                    // buffered segment emits first.
+                    self.peeked = cp;
+                    break;
                 }
-                // Past overflow_cap the pieces are dropped: thirty-two
-                // buffered marks plus thirty-two held ones already exceed
-                // any real name, and the comparison stays total.
+                first = false;
+                // A segment holds at most segment_cap pieces. Pieces past the
+                // cap (a starter plus dozens of marks) are held in `overflow`
+                // and emitted as the next segment, in order, unsorted against
+                // the flushed prefix.
+                for (pieces[0..n]) |piece| {
+                    if (self.seg_len < segment_cap) {
+                        self.seg[self.seg_len] = fold(piece);
+                        self.seg_len += 1;
+                    } else if (self.overflow_len < segment_cap) {
+                        self.overflow[self.overflow_len] = fold(piece);
+                        self.overflow_len += 1;
+                    }
+                    // Past that second cap the pieces are dropped: thirty-two
+                    // buffered marks plus thirty-two held ones already exceed
+                    // any real name, and the comparison stays total.
+                }
+                if (self.seg_len >= segment_cap) break;
             }
-            if (self.seg_len >= segment_cap) break;
+            self.sortMarks();
+            return self.seg_len > 0;
         }
-        self.sortMarks();
-        return self.seg_len > 0;
-    }
 
-    fn sortMarks(self: *FoldedIter) void {
-        if (self.seg_len <= 2) return;
-        for (1..self.seg_len) |i| {
-            const key = self.seg[i];
-            const kc = combiningClass(key);
-            var j = i;
-            while (j > 1 and combiningClass(self.seg[j - 1]) > kc) {
-                self.seg[j] = self.seg[j - 1];
-                j -= 1;
+        fn sortMarks(self: *Self) void {
+            if (self.seg_len <= 2) return;
+            for (1..self.seg_len) |i| {
+                const key = self.seg[i];
+                const kc = combiningClass(key);
+                var j = i;
+                while (j > 1 and combiningClass(self.seg[j - 1]) > kc) {
+                    self.seg[j] = self.seg[j - 1];
+                    j -= 1;
+                }
+                self.seg[j] = key;
             }
-            self.seg[j] = key;
         }
-    }
-};
+    };
+}
+
+/// `FoldedTextIter` over UTF-8 text.
+pub const FoldedIter = FoldedTextIter(u8, decodeUtf8);
+
+/// Decode only the sequence at `pos`. Validating the whole suffix per code
+/// point (Utf8View.init) made folding O(n^2); utf8Decode rejects overlong
+/// forms and surrogates, matching Utf8View on one sequence.
+fn decodeUtf8(text: []const u8, pos: *usize) error{InvalidText}!u21 {
+    const tail = text[pos.*..];
+    const seq_len = std.unicode.utf8ByteSequenceLength(tail[0]) catch return error.InvalidText;
+    if (seq_len > tail.len) return error.InvalidText;
+    const cp = std.unicode.utf8Decode(tail[0..seq_len]) catch return error.InvalidText;
+    pos.* += seq_len;
+    return cp;
+}
 
 /// Split one code point into its canonical pieces: the table row when it
 /// has one, the Hangul jamo when it is a syllable, or the code point itself.
@@ -1249,13 +1134,9 @@ pub fn decompose(cp: u21, out: *[max_decomp]u21) usize {
         out[0] = cp;
         return 1;
     }
-    var hangul: [3]u21 = undefined;
-    if (hangulDecomp(cp, &hangul)) |n| {
-        for (hangul[0..n], 0..) |piece, i| out[i] = piece;
-        return n;
-    }
+    if (hangulDecomp(cp, out[0..3])) |n| return n;
     if (decomposition(cp)) |d| {
-        for (d, 0..) |piece, i| out[i] = piece;
+        @memcpy(out[0..d.len], d);
         return d.len;
     }
     out[0] = cp;

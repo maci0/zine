@@ -5,6 +5,7 @@
 //! It also provides helper functions for register access and stack
 //! operations.
 
+const std = @import("std");
 const flags_mod = @import("flags.zig");
 const fpu_mod = @import("fpu.zig");
 const mem_mod = @import("memory.zig");
@@ -88,60 +89,43 @@ pub const Cpu = struct {
 
     // --- Register access by index ---
 
+    // Zig may reorder struct fields, so `gprs` checks the layout it relies on.
+    comptime {
+        for (std.meta.fieldNames(RegIndex), 0..) |name, i| {
+            std.debug.assert(@offsetOf(Cpu, name) == @offsetOf(Cpu, "eax") + i * @sizeOf(u32));
+        }
+    }
+
+    /// The general-purpose registers as an array in ModR/M encoding order, so
+    /// a decoded register field indexes it instead of branching on it.
+    pub inline fn gprs(self: *const Cpu) *[8]u32 {
+        return @ptrCast(@constCast(&self.eax));
+    }
+
     /// Gets the value of a general-purpose register by its 3-bit index.
     pub inline fn getReg(self: *const Cpu, idx: RegIndex) u32 {
-        return switch (idx) {
-            .eax => self.eax,
-            .ecx => self.ecx,
-            .edx => self.edx,
-            .ebx => self.ebx,
-            .esp => self.esp,
-            .ebp => self.ebp,
-            .esi => self.esi,
-            .edi => self.edi,
-        };
+        return self.gprs()[@backingInt(idx)];
     }
 
     /// Sets the value of a general-purpose register by its 3-bit index.
     pub inline fn setReg(self: *Cpu, idx: RegIndex, val: u32) void {
-        switch (idx) {
-            .eax => self.eax = val,
-            .ecx => self.ecx = val,
-            .edx => self.edx = val,
-            .ebx => self.ebx = val,
-            .esp => self.esp = val,
-            .ebp => self.ebp = val,
-            .esi => self.esi = val,
-            .edi => self.edi = val,
-        }
+        self.gprs()[@backingInt(idx)] = val;
     }
 
-    /// 0-3 = AL, CL, DL, BL (low byte), 4-7 = AH, CH, DH, BH (high byte).
+    /// Bit position of an 8-bit register in its 32-bit one: 0-3 = AL, CL, DL,
+    /// BL (low byte), 4-7 = AH, CH, DH, BH (high byte).
+    inline fn reg8Shift(idx: u3) u5 {
+        return @as(u5, idx >> 2) * 8;
+    }
+
     pub inline fn getReg8(self: *const Cpu, idx: u3) u8 {
-        return switch (idx) {
-            0 => @truncate(self.eax), // AL
-            1 => @truncate(self.ecx), // CL
-            2 => @truncate(self.edx), // DL
-            3 => @truncate(self.ebx), // BL
-            4 => @truncate(self.eax >> 8), // AH
-            5 => @truncate(self.ecx >> 8), // CH
-            6 => @truncate(self.edx >> 8), // DH
-            7 => @truncate(self.ebx >> 8), // BH
-        };
+        return @truncate(self.gprs()[idx & 3] >> reg8Shift(idx));
     }
 
     pub inline fn setReg8(self: *Cpu, idx: u3, val: u8) void {
-        const v32: u32 = val;
-        switch (idx) {
-            0 => self.eax = (self.eax & 0xFFFFFF00) | v32, // AL
-            1 => self.ecx = (self.ecx & 0xFFFFFF00) | v32, // CL
-            2 => self.edx = (self.edx & 0xFFFFFF00) | v32, // DL
-            3 => self.ebx = (self.ebx & 0xFFFFFF00) | v32, // BL
-            4 => self.eax = (self.eax & 0xFFFF00FF) | (v32 << 8), // AH
-            5 => self.ecx = (self.ecx & 0xFFFF00FF) | (v32 << 8), // CH
-            6 => self.edx = (self.edx & 0xFFFF00FF) | (v32 << 8), // DH
-            7 => self.ebx = (self.ebx & 0xFFFF00FF) | (v32 << 8), // BH
-        }
+        const reg = &self.gprs()[idx & 3];
+        const shift = reg8Shift(idx);
+        reg.* = (reg.* & ~(@as(u32, 0xFF) << shift)) | (@as(u32, val) << shift);
     }
 
     pub inline fn getReg16(self: *const Cpu, idx: u3) u16 {
@@ -181,40 +165,6 @@ pub const Cpu = struct {
         const val = self.memory.read16(self.esp);
         self.esp +%= 2;
         return val;
-    }
-
-    // --- XMM register access ---
-
-    pub fn getXmmF32(self: *const Cpu, idx: u3) [4]f32 {
-        return @bitCast(self.xmm[idx]);
-    }
-
-    pub fn setXmmF32(self: *Cpu, idx: u3, val: [4]f32) void {
-        self.xmm[idx] = @bitCast(val);
-    }
-
-    pub fn getXmmF64(self: *const Cpu, idx: u3) [2]f64 {
-        return @bitCast(self.xmm[idx]);
-    }
-
-    pub fn setXmmF64(self: *Cpu, idx: u3, val: [2]f64) void {
-        self.xmm[idx] = @bitCast(val);
-    }
-
-    pub fn getXmmU32(self: *const Cpu, idx: u3) [4]u32 {
-        return @bitCast(self.xmm[idx]);
-    }
-
-    pub fn setXmmU32(self: *Cpu, idx: u3, val: [4]u32) void {
-        self.xmm[idx] = @bitCast(val);
-    }
-
-    pub fn getXmmU64(self: *const Cpu, idx: u3) [2]u64 {
-        return @bitCast(self.xmm[idx]);
-    }
-
-    pub fn setXmmU64(self: *Cpu, idx: u3, val: [2]u64) void {
-        self.xmm[idx] = @bitCast(val);
     }
 
     // --- MMX register access (aliased to x87 FPU stack physical slots) ---
@@ -274,7 +224,7 @@ pub inline fn signExtend8to16(val: u8) u16 {
 
 // Tests
 
-const testing = @import("std").testing;
+const testing = std.testing;
 
 test "cpu: register access by index" {
     var cpu = Cpu{};

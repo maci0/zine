@@ -140,13 +140,10 @@ pub const BatEnv = struct {
                 i = pct;
             }
             if (i + 1 < input.len and input[i + 1] == '*') {
-                var first = true;
-                if (args.len > 1) {
-                    for (args[1..]) |arg| {
-                        if (!first) try out.append(self.allocator, ' ');
-                        try out.appendSlice(self.allocator, arg);
-                        first = false;
-                    }
+                for (args, 0..) |arg, arg_idx| {
+                    if (arg_idx == 0) continue;
+                    if (arg_idx > 1) try out.append(self.allocator, ' ');
+                    try out.appendSlice(self.allocator, arg);
                 }
                 i += 2;
                 continue;
@@ -191,10 +188,7 @@ pub const BatEnv = struct {
     /// The error set is spelled out because `parseFile` and `runScript`
     /// call each other through CALL, which an inferred set cannot resolve.
     pub fn parseFile(self: *BatEnv, bat_path: []const u8, args: [][]const u8) anyerror!?[][]const u8 {
-        var open_path = bat_path;
-        if (open_path.len >= 2 and open_path[1] == ':' and std.ascii.isAlphabetic(open_path[0])) {
-            open_path = open_path[2..];
-        }
+        const open_path = if (path_utils.hasDriveLetter(bat_path)) bat_path[2..] else bat_path;
         const io = runtime.io();
         var file = try path_utils.openHostFile(open_path);
         defer file.close(io);
@@ -224,9 +218,7 @@ pub const BatEnv = struct {
     fn scriptDir(self: *BatEnv, parent_dir: []const u8) ![]u8 {
         var buf: [max_script_dir_len]u8 = undefined;
         const lead: []const u8 = if (parent_dir.len > 0 and parent_dir[0] == '/') "C:" else "C:\\";
-        const total = lead.len + parent_dir.len;
-        if (total > buf.len) return error.NameTooLong;
-        const out = std.mem.print(buf[0..total], "{s}{s}", .{ lead, parent_dir }) catch return error.NameTooLong;
+        const out = std.mem.print(&buf, "{s}{s}", .{ lead, parent_dir }) catch return error.NameTooLong;
         std.mem.replaceScalar(u8, out, '/', '\\');
         return self.allocator.dupe(u8, out);
     }
@@ -348,11 +340,9 @@ pub const BatEnv = struct {
             defer final_args.deinit(self.allocator);
             var it = std.mem.tokenizeAny(u8, cmd_line, " \t");
             while (it.next()) |token| {
-                if (token.len > 0 and token[0] == '"' and token[token.len - 1] == '"' and token.len >= 2) {
-                    try final_args.append(self.allocator, try self.allocator.dupe(u8, token[1 .. token.len - 1]));
-                } else {
-                    try final_args.append(self.allocator, try self.allocator.dupe(u8, token));
-                }
+                const quoted = token.len >= 2 and token[0] == '"' and token[token.len - 1] == '"';
+                const arg = if (quoted) token[1 .. token.len - 1] else token;
+                try final_args.append(self.allocator, try self.allocator.dupe(u8, arg));
             }
             // A quoted empty first token names no program, so the line runs
             // nothing and the next candidate line is still the one to run.
@@ -374,19 +364,14 @@ pub const BatEnv = struct {
         var envp_list: std.ArrayList(?[*:0]u8) = .empty;
         var it = self.env.iterator();
         while (it.next()) |entry| {
-            const str = try self.allocator.print("{s}={s}", .{ entry.key_ptr.*, entry.value_ptr.* });
-            defer self.allocator.free(str);
-            const strZ = try self.allocator.dupeSentinel(u8, str, 0);
+            const strZ = try self.allocator.printSentinel("{s}={s}", .{ entry.key_ptr.*, entry.value_ptr.* }, 0);
             try envp_list.append(self.allocator, strZ.ptr);
         }
 
         // Sort the array (excluding the null terminator we will add)
         const lessThan = struct {
-            fn lessThan(context: void, lhs: ?[*:0]u8, rhs: ?[*:0]u8) bool {
-                _ = context;
-                const l = std.mem.span(lhs.?);
-                const r = std.mem.span(rhs.?);
-                return std.ascii.orderIgnoreCase(l, r) == .lt;
+            fn lessThan(_: void, lhs: ?[*:0]u8, rhs: ?[*:0]u8) bool {
+                return std.ascii.orderIgnoreCase(std.mem.span(lhs.?), std.mem.span(rhs.?)) == .lt;
             }
         }.lessThan;
         std.mem.sort(?[*:0]u8, envp_list.items, {}, lessThan);

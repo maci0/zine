@@ -8,6 +8,7 @@ const decoder = @import("../x86/decoder.zig");
 const cpu_mod = @import("../x86/cpu.zig");
 
 const Body = emitter.Buffer;
+pub const OpSize = cpu_mod.OpSize;
 
 /// Carry Flag (CF) local variable index.
 pub const LOCAL_CF: u32 = 8;
@@ -52,193 +53,130 @@ pub const REG_EDI: u32 = 7;
 /// Emit code to push the effective address of a memory operand onto the Wasm stack.
 pub fn emitEffectiveAddress(body: *Body, insn: *const decoder.Instruction, idx: u1) !void {
     const kind = if (idx == 0) insn.op0_kind else insn.op1_kind;
-    if (kind == .mem) {
-        var has_value = false;
-        if (insn.mem_base != 0xF) {
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(@as(u3, @truncate(insn.mem_base)));
-            has_value = true;
-        }
-        if (insn.mem_index != 0xF) {
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(@as(u3, @truncate(insn.mem_index)));
-            if (insn.mem_scale > 0) {
-                try body.appendOpcode(.i32_const);
-                try body.appendUleb128(@as(u32, 1) << insn.mem_scale);
-                try body.appendOpcode(.i32_mul);
-            }
-            if (has_value) {
-                try body.appendOpcode(.i32_add);
-            } else {
-                has_value = true;
-            }
-        }
-        if (insn.mem_disp != 0) {
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(insn.mem_disp);
-            if (has_value) {
-                try body.appendOpcode(.i32_add);
-            } else {
-                has_value = true;
-            }
-        }
-        if (!has_value) {
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(0);
-        }
-    } else {
-        try body.appendOpcode(.i32_const);
-        try body.appendIleb128(0);
+    if (kind != .mem) return body.i32Const(0);
+
+    var has_value = false;
+    if (insn.mem_base != 0xF) {
+        try body.localGet(@as(u3, @truncate(insn.mem_base)));
+        has_value = true;
     }
+    if (insn.mem_index != 0xF) {
+        try body.localGet(@as(u3, @truncate(insn.mem_index)));
+        if (insn.mem_scale > 0) try body.opConst(.i32_mul, @as(i32, 1) << insn.mem_scale);
+        if (has_value) try body.appendOpcode(.i32_add);
+        has_value = true;
+    }
+    if (insn.mem_disp != 0 or !has_value) {
+        try body.i32Const(insn.mem_disp);
+        if (has_value) try body.appendOpcode(.i32_add);
+    }
+}
+
+/// Push the WASM linear memory address of a memory operand.
+fn emitHostAddress(body: *Body, insn: *const decoder.Instruction, idx: u1) !void {
+    try emitEffectiveAddress(body, insn, idx);
+    // FS-relative operand: add guest FS base (TEB) to the address.
+    // Other segments are flat (base 0) in this emulator.
+    if (insn.mem_seg == .fs) {
+        try body.localGet(LOCAL_FS_BASE);
+        try body.appendOpcode(.i32_add);
+    }
+    try emitTranslateAddress(body);
+}
+
+/// Translate the guest VA on the Wasm stack to a WASM linear memory address.
+pub fn emitTranslateAddress(body: *Body) !void {
+    try body.localGet(LOCAL_MEM_BASE);
+    try body.appendOpcode(.i32_add);
+}
+
+/// Load `op_size` bytes from the linear address on the Wasm stack, zero-extended.
+fn emitLoad(body: *Body, op_size: OpSize) !void {
+    switch (op_size) {
+        .byte => try body.memOp(.i32_load8_u, 0, 0),
+        .word => try body.memOp(.i32_load16_u, 1, 0),
+        .dword => try body.memOp(.i32_load, 2, 0),
+    }
+}
+
+/// Store the low `op_size` bytes of the value on the Wasm stack to the linear
+/// address below it.
+pub fn emitStore(body: *Body, op_size: OpSize) !void {
+    switch (op_size) {
+        .byte => try body.memOp(.i32_store8, 0, 0),
+        .word => try body.memOp(.i32_store16, 1, 0),
+        .dword => try body.memOp(.i32_store, 2, 0),
+    }
+}
+
+/// Load `op_size` bytes from the guest VA held in `reg_local`.
+pub fn emitLoadAtReg(body: *Body, reg_local: u32, op_size: OpSize) !void {
+    try body.localGet(reg_local);
+    try emitTranslateAddress(body);
+    try emitLoad(body, op_size);
 }
 
 /// Masks the value on top of the Wasm stack down to the operand size, so a
 /// byte or word operand never sees the 32 bits above it (`or al, al` looks at
 /// AL alone). A dword operand already holds the full 32 bits.
-pub fn emitTruncateToSize(body: *Body, op_size: cpu_mod.OpSize) !void {
+pub fn emitTruncateToSize(body: *Body, op_size: OpSize) !void {
     switch (op_size) {
-        .byte => {
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(0xFF);
-            try body.appendOpcode(.i32_and);
-        },
-        .word => {
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(0xFFFF);
-            try body.appendOpcode(.i32_and);
-        },
+        .byte => try body.opConst(.i32_and, 0xFF),
+        .word => try body.opConst(.i32_and, 0xFFFF),
         .dword => {},
     }
 }
 
 /// Load operand value onto Wasm stack.
 pub fn emitLoadOperand(body: *Body, insn: *const decoder.Instruction, idx: u1) !void {
-    const kind = if (idx == 0) insn.op0_kind else insn.op1_kind;
-    const reg = if (idx == 0) insn.op0_reg else insn.op1_reg;
-    switch (kind) {
-        .reg => {
-            if (insn.op_size == .byte and reg >= 4) {
-                // AH/CH/DH/BH: byte at offset 8 of the base register local
-                const base = reg - 4;
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(base);
-                try body.appendOpcode(.i32_const);
-                try body.appendIleb128(8);
-                try body.appendOpcode(.i32_shr_u);
-                try body.appendOpcode(.i32_const);
-                try body.appendIleb128(0xFF);
-                try body.appendOpcode(.i32_and);
-            } else {
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(reg);
-                // Byte/word register operands read only the low 8/16 bits
-                // (e.g. `cmp al, [mem]` must not see the full EAX).
-                try emitTruncateToSize(body, insn.op_size);
-            }
-        },
-        .mem => {
-            try emitEffectiveAddress(body, insn, idx);
-            // FS-relative operand: add guest FS base (TEB) to the address.
-            // Other segments are flat (base 0) in this emulator.
-            if (insn.mem_seg == .fs) {
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(LOCAL_FS_BASE);
-                try body.appendOpcode(.i32_add);
-            }
-            // Translate guest VA to WASM linear memory address
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_MEM_BASE);
-            try body.appendOpcode(.i32_add);
-            switch (insn.op_size) {
-                .byte => {
-                    try body.appendOpcode(.i32_load8_u);
-                    try body.appendUleb128(0);
-                    try body.appendUleb128(0);
-                },
-                .word => {
-                    try body.appendOpcode(.i32_load16_u);
-                    try body.appendUleb128(1);
-                    try body.appendUleb128(0);
-                },
-                .dword => {
-                    try body.appendOpcode(.i32_load);
-                    try body.appendUleb128(2);
-                    try body.appendUleb128(0);
-                },
-            }
-        },
-        .imm, .rel => {
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(@as(i32, @bitCast(insn.imm)));
-        },
-        .none => {
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(0);
-        },
-    }
+    try emitLoadOperandSized(body, insn, idx, insn.op_size);
 }
 
 /// Load an operand at an explicit size (the MOVZX/MOVSX two-width case,
 /// where `insn.op_size` is the source width and the 66 prefix picks the
-/// destination). Byte/word register reads mask to the size, like
-/// `emitLoadOperand`.
-pub fn emitLoadOperandSized(body: *Body, insn: *const decoder.Instruction, idx: u1, size: cpu_mod.OpSize) !void {
+/// destination). Byte/word register operands read only the low 8/16 bits
+/// (e.g. `cmp al, [mem]` must not see the full EAX).
+pub fn emitLoadOperandSized(body: *Body, insn: *const decoder.Instruction, idx: u1, size: OpSize) !void {
     const kind = if (idx == 0) insn.op0_kind else insn.op1_kind;
     const reg = if (idx == 0) insn.op0_reg else insn.op1_reg;
     switch (kind) {
         .reg => {
             if (size == .byte and reg >= 4) {
-                const base = reg - 4;
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(base);
-                try body.appendOpcode(.i32_const);
-                try body.appendIleb128(8);
-                try body.appendOpcode(.i32_shr_u);
-                try body.appendOpcode(.i32_const);
-                try body.appendIleb128(0xFF);
-                try body.appendOpcode(.i32_and);
+                // AH/CH/DH/BH: byte at offset 8 of the base register local
+                try body.localGet(reg - 4);
+                try body.opConst(.i32_shr_u, 8);
             } else {
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(reg);
-                try emitTruncateToSize(body, size);
+                try body.localGet(reg);
             }
+            try emitTruncateToSize(body, size);
         },
         .mem => {
-            try emitEffectiveAddress(body, insn, idx);
-            if (insn.mem_seg == .fs) {
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(LOCAL_FS_BASE);
-                try body.appendOpcode(.i32_add);
-            }
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_MEM_BASE);
-            try body.appendOpcode(.i32_add);
-            switch (size) {
-                .byte => {
-                    try body.appendOpcode(.i32_load8_u);
-                    try body.appendUleb128(0);
-                    try body.appendUleb128(0);
-                },
-                .word => {
-                    try body.appendOpcode(.i32_load16_u);
-                    try body.appendUleb128(1);
-                    try body.appendUleb128(0);
-                },
-                .dword => {
-                    try body.appendOpcode(.i32_load);
-                    try body.appendUleb128(2);
-                    try body.appendUleb128(0);
-                },
-            }
+            try emitHostAddress(body, insn, idx);
+            try emitLoad(body, size);
         },
-        .imm, .rel => {
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(@as(i32, @bitCast(insn.imm)));
-        },
-        .none => {
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(0);
-        },
+        .imm, .rel => try body.i32Const(@bitCast(insn.imm)),
+        .none => try body.i32Const(0),
+    }
+}
+
+/// Merge the value on the Wasm stack into the bits of `reg_local` selected by
+/// `mask`, keeping the other bits. The value must have no bits outside `mask`.
+fn emitMergeInto(body: *Body, reg_local: u32, mask: u32) !void {
+    try body.localGet(reg_local);
+    try body.opConst(.i32_and, @bitCast(~mask));
+    try body.appendOpcode(.i32_or);
+    try body.localSet(reg_local);
+}
+
+/// Store the Wasm stack value to the low `op_size` bytes of `reg_local`. x86
+/// byte/word register writes preserve the untouched upper bits (`mov al, x`
+/// leaves AH and upper EAX intact).
+pub fn emitStoreRegLow(body: *Body, reg_local: u32, op_size: OpSize) !void {
+    try emitTruncateToSize(body, op_size);
+    switch (op_size) {
+        .byte => try emitMergeInto(body, reg_local, 0xFF),
+        .word => try emitMergeInto(body, reg_local, 0xFFFF),
+        .dword => try body.localSet(reg_local),
     }
 }
 
@@ -246,22 +184,7 @@ pub fn emitLoadOperandSized(body: *Body, insn: *const decoder.Instruction, idx: 
 /// field, held in `reg_local`) at the destination width: a 66-prefixed form
 /// merges only the low 16 bits and preserves the upper half.
 pub fn emitStoreRegDest(body: *Body, insn: *const decoder.Instruction, reg_local: u32) !void {
-    if (insn.operand_size_override) {
-        try body.appendOpcode(.i32_const);
-        try body.appendIleb128(@as(i32, 0xFFFF));
-        try body.appendOpcode(.i32_and);
-        try body.appendOpcode(.local_get);
-        try body.appendUleb128(reg_local);
-        try body.appendOpcode(.i32_const);
-        try body.appendIleb128(@as(i32, @bitCast(@as(u32, 0xFFFF0000))));
-        try body.appendOpcode(.i32_and);
-        try body.appendOpcode(.i32_or);
-        try body.appendOpcode(.local_set);
-        try body.appendUleb128(reg_local);
-    } else {
-        try body.appendOpcode(.local_set);
-        try body.appendUleb128(reg_local);
-    }
+    try emitStoreRegLow(body, reg_local, if (insn.operand_size_override) .word else .dword);
 }
 
 /// Store value from Wasm stack to operand destination.
@@ -270,96 +193,22 @@ pub fn emitStoreOperand(body: *Body, insn: *const decoder.Instruction, idx: u1) 
     const reg = if (idx == 0) insn.op0_reg else insn.op1_reg;
     switch (kind) {
         .reg => {
-            // Byte/word register stores must preserve the untouched upper
-            // bits (x86: `mov al, x` leaves AH/upper EAX intact). Merge the
-            // low 8/16 bits into the 32-bit register local.
-            switch (insn.op_size) {
-                .byte => {
-                    // Mask value to 8 bits first
-                    try body.appendOpcode(.i32_const);
-                    try body.appendIleb128(0xFF);
-                    try body.appendOpcode(.i32_and);
-                    if (reg < 4) {
-                        // AL/CL/DL/BL: replace low byte
-                        try body.appendOpcode(.local_get);
-                        try body.appendUleb128(reg);
-                        try body.appendOpcode(.i32_const);
-                        try body.appendIleb128(@as(i32, @bitCast(@as(u32, 0xFFFFFF00))));
-                        try body.appendOpcode(.i32_and);
-                        try body.appendOpcode(.i32_or);
-                        try body.appendOpcode(.local_set);
-                        try body.appendUleb128(reg);
-                    } else {
-                        // AH/CH/DH/BH: replace byte at offset 8 of base reg
-                        const base = reg - 4;
-                        try body.appendOpcode(.i32_const);
-                        try body.appendIleb128(8);
-                        try body.appendOpcode(.i32_shl);
-                        try body.appendOpcode(.local_get);
-                        try body.appendUleb128(base);
-                        try body.appendOpcode(.i32_const);
-                        try body.appendIleb128(@as(i32, @bitCast(@as(u32, 0xFFFF00FF))));
-                        try body.appendOpcode(.i32_and);
-                        try body.appendOpcode(.i32_or);
-                        try body.appendOpcode(.local_set);
-                        try body.appendUleb128(base);
-                    }
-                },
-                .word => {
-                    // Mask value to 16 bits, merge low 16, preserve upper 16
-                    try body.appendOpcode(.i32_const);
-                    try body.appendIleb128(0xFFFF);
-                    try body.appendOpcode(.i32_and);
-                    try body.appendOpcode(.local_get);
-                    try body.appendUleb128(reg);
-                    try body.appendOpcode(.i32_const);
-                    try body.appendIleb128(@as(i32, @bitCast(@as(u32, 0xFFFF0000))));
-                    try body.appendOpcode(.i32_and);
-                    try body.appendOpcode(.i32_or);
-                    try body.appendOpcode(.local_set);
-                    try body.appendUleb128(reg);
-                },
-                .dword => {
-                    try body.appendOpcode(.local_set);
-                    try body.appendUleb128(reg);
-                },
+            if (insn.op_size == .byte and reg >= 4) {
+                // AH/CH/DH/BH: replace byte at offset 8 of base reg
+                try emitTruncateToSize(body, .byte);
+                try body.opConst(.i32_shl, 8);
+                try emitMergeInto(body, reg - 4, 0xFF00);
+            } else {
+                try emitStoreRegLow(body, reg, insn.op_size);
             }
         },
         .mem => {
             // Value is on stack. We need address below it.
             // Save value to scratch, push addr + mem_base, push value back, store.
-            try body.appendOpcode(.local_set);
-            try body.appendUleb128(LOCAL_SCRATCH);
-            try emitEffectiveAddress(body, insn, idx);
-            // FS-relative operand: add guest FS base (TEB) to the address.
-            if (insn.mem_seg == .fs) {
-                try body.appendOpcode(.local_get);
-                try body.appendUleb128(LOCAL_FS_BASE);
-                try body.appendOpcode(.i32_add);
-            }
-            // Translate guest VA to WASM linear memory address
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_MEM_BASE);
-            try body.appendOpcode(.i32_add);
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_SCRATCH);
-            switch (insn.op_size) {
-                .byte => {
-                    try body.appendOpcode(.i32_store8);
-                    try body.appendUleb128(0);
-                    try body.appendUleb128(0);
-                },
-                .word => {
-                    try body.appendOpcode(.i32_store16);
-                    try body.appendUleb128(1);
-                    try body.appendUleb128(0);
-                },
-                .dword => {
-                    try body.appendOpcode(.i32_store);
-                    try body.appendUleb128(2);
-                    try body.appendUleb128(0);
-                },
-            }
+            try body.localSet(LOCAL_SCRATCH);
+            try emitHostAddress(body, insn, idx);
+            try body.localGet(LOCAL_SCRATCH);
+            try emitStore(body, insn.op_size);
         },
         else => {},
     }
@@ -371,255 +220,139 @@ pub fn emitStoreOperand(body: *Body, insn: *const decoder.Instruction, idx: u1) 
 /// `and 0xFF` / `and 0xFFFF`) so ZF/SF reflect the truncated result —
 /// e.g. `cmp bl, imm` sets SF from bit 7, not from the zero-extended
 /// 32-bit value (`0xAD` is +173 as u32 but bit 7 set => SF=1).
-pub fn emitUpdateZfSf(body: *Body, op_size: cpu_mod.OpSize) !void {
+pub fn emitUpdateZfSf(body: *Body, op_size: OpSize) !void {
     // tee to scratch for reuse
-    try body.appendOpcode(.local_tee);
-    try body.appendUleb128(LOCAL_SCRATCH);
+    try body.localTee(LOCAL_SCRATCH);
     // Truncate to the operand size (dword is already full 32-bit).
     try emitTruncateToSize(body, op_size);
     // Store the truncated result back so SF reads the masked value.
-    try body.appendOpcode(.local_set);
-    try body.appendUleb128(LOCAL_SCRATCH);
+    try body.localSet(LOCAL_SCRATCH);
     // ZF = (result == 0)
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(LOCAL_SCRATCH);
+    try body.localGet(LOCAL_SCRATCH);
     try body.appendOpcode(.i32_eqz);
-    try body.appendOpcode(.local_set);
-    try body.appendUleb128(LOCAL_ZF);
+    try body.localSet(LOCAL_ZF);
     // SF = sign bit of the truncated result
-    //   byte:  bit 7  -> value > 0x7F
-    //   word:  bit 15 -> value > 0x7FFF
-    //   dword: bit 31 -> value < 0 (signed)
+    try body.localGet(LOCAL_SCRATCH);
     switch (op_size) {
-        .byte => {
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_SCRATCH);
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(0x7F);
-            try body.appendOpcode(.i32_gt_u);
-        },
-        .word => {
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_SCRATCH);
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(0x7FFF);
-            try body.appendOpcode(.i32_gt_u);
-        },
-        .dword => {
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_SCRATCH);
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(0);
-            try body.appendOpcode(.i32_lt_s);
-        },
+        .byte => try body.opConst(.i32_gt_u, 0x7F),
+        .word => try body.opConst(.i32_gt_u, 0x7FFF),
+        .dword => try body.opConst(.i32_lt_s, 0),
     }
-    try body.appendOpcode(.local_set);
-    try body.appendUleb128(LOCAL_SF);
+    try body.localSet(LOCAL_SF);
 }
 
 /// Emit CF=0, OF=0 (for logic ops like AND, OR, XOR, TEST).
 pub fn emitClearCfOf(body: *Body) !void {
-    try body.appendOpcode(.i32_const);
-    try body.appendIleb128(0);
-    try body.appendOpcode(.local_set);
-    try body.appendUleb128(LOCAL_CF);
-    try body.appendOpcode(.i32_const);
-    try body.appendIleb128(0);
-    try body.appendOpcode(.local_set);
-    try body.appendUleb128(LOCAL_OF);
+    try body.i32Const(0);
+    try body.localSet(LOCAL_CF);
+    try body.i32Const(0);
+    try body.localSet(LOCAL_OF);
 }
 
-/// Emit the sign bit (0 or 1) of a local, masked to the instruction's operand size.
-fn emitSignOfLocal(body: *Body, insn: *const decoder.Instruction, local: u32) !void {
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(local);
-    const bits: u6 = switch (insn.op_size) {
-        .byte => 8,
-        .word => 16,
-        .dword => 32,
-    };
-    if (bits == 8) {
-        try body.appendOpcode(.i32_const);
-        try body.appendIleb128(0xFF);
-        try body.appendOpcode(.i32_and);
-    } else if (bits == 16) {
-        try body.appendOpcode(.i32_const);
-        try body.appendIleb128(0xFFFF);
-        try body.appendOpcode(.i32_and);
-    }
-    try body.appendOpcode(.i32_const);
-    try body.appendIleb128(@as(i32, @intCast(bits - 1)));
-    try body.appendOpcode(.i32_shr_u);
-    try body.appendOpcode(.i32_const);
-    try body.appendIleb128(1);
+/// Emit the sign bit (0 or 1) of a local, masked to the operand size.
+fn emitSignOfLocal(body: *Body, op_size: OpSize, local: u32) !void {
+    try body.localGet(local);
+    try emitTruncateToSize(body, op_size);
+    try body.opConst(.i32_shr_u, switch (op_size) {
+        .byte => 7,
+        .word => 15,
+        .dword => 31,
+    });
+    try body.opConst(.i32_and, 1);
+}
+
+/// Emit OF = `signs_cmp`(signA, signB) && (signR != signA), for operand A in
+/// LOCAL_SCRATCH2, operand B in LOCAL_SCRATCH3 and the result in LOCAL_SCRATCH.
+/// An add overflows on equal operand signs (`.i32_eq`), a subtract on
+/// different ones (`.i32_ne`).
+fn emitOverflow(body: *Body, op_size: OpSize, signs_cmp: wasm.Opcode) !void {
+    try emitSignOfLocal(body, op_size, LOCAL_SCRATCH2);
+    try emitSignOfLocal(body, op_size, LOCAL_SCRATCH3);
+    try body.appendOpcode(signs_cmp);
+    try emitSignOfLocal(body, op_size, LOCAL_SCRATCH);
+    try emitSignOfLocal(body, op_size, LOCAL_SCRATCH2);
+    try body.appendOpcode(.i32_ne);
     try body.appendOpcode(.i32_and);
+    try body.localSet(LOCAL_OF);
 }
 
 /// Emit CF and OF for an add-style op (ADD, ADC).
-/// Operand A in dest_local, operand B in src_local; result in LOCAL_SCRATCH.
-/// CF = carry out; OF = (signA == signB) && (signR != signA).
-pub fn emitAddCfOf(body: *Body, insn: *const decoder.Instruction, dest_local: u32, src_local: u32) !void {
+/// Operand A in LOCAL_SCRATCH2, operand B in LOCAL_SCRATCH3; result in LOCAL_SCRATCH.
+pub fn emitAddCfOf(body: *Body, op_size: OpSize) !void {
     // CF: for dword, carry out = (result < A) unsigned. For byte/word the
     // zero-extended operands make the wasm add exact, so CF = result > max.
-    switch (insn.op_size) {
-        .byte => {
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_SCRATCH);
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(0xFF);
-            try body.appendOpcode(.i32_gt_u);
-        },
-        .word => {
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_SCRATCH);
-            try body.appendOpcode(.i32_const);
-            try body.appendIleb128(0xFFFF);
-            try body.appendOpcode(.i32_gt_u);
-        },
+    try body.localGet(LOCAL_SCRATCH);
+    switch (op_size) {
+        .byte => try body.opConst(.i32_gt_u, 0xFF),
+        .word => try body.opConst(.i32_gt_u, 0xFFFF),
         .dword => {
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_SCRATCH);
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(dest_local);
+            try body.localGet(LOCAL_SCRATCH2);
             try body.appendOpcode(.i32_lt_u);
         },
     }
-    try body.appendOpcode(.local_set);
-    try body.appendUleb128(LOCAL_CF);
-
-    // OF = (signA == signB) && (signR != signA)
-    try emitSignOfLocal(body, insn, dest_local);
-    try emitSignOfLocal(body, insn, src_local);
-    try body.appendOpcode(.i32_eq);
-    try emitSignOfLocal(body, insn, LOCAL_SCRATCH);
-    try emitSignOfLocal(body, insn, dest_local);
-    try body.appendOpcode(.i32_ne);
-    try body.appendOpcode(.i32_and);
-    try body.appendOpcode(.local_set);
-    try body.appendUleb128(LOCAL_OF);
+    try body.localSet(LOCAL_CF);
+    try emitOverflow(body, op_size, .i32_eq);
 }
 
 /// Emit CF and OF for a subtract-style op (SUB, SBB, CMP).
-/// Operand A in dest_local, operand B in src_local; result in LOCAL_SCRATCH.
-/// CF = borrow (A < B unsigned); OF = (signA != signB) && (signR != signA).
-pub fn emitSubCfOf(body: *Body, insn: *const decoder.Instruction, dest_local: u32, src_local: u32) !void {
+/// Operand A in LOCAL_SCRATCH2, operand B in LOCAL_SCRATCH3; result in LOCAL_SCRATCH.
+pub fn emitSubCfOf(body: *Body, op_size: OpSize) !void {
     // CF = A < B (unsigned borrow)
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(dest_local);
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(src_local);
+    try body.localGet(LOCAL_SCRATCH2);
+    try body.localGet(LOCAL_SCRATCH3);
     try body.appendOpcode(.i32_lt_u);
-    try body.appendOpcode(.local_set);
-    try body.appendUleb128(LOCAL_CF);
-
-    // OF = (signA != signB) && (signR != signA)
-    try emitSignOfLocal(body, insn, dest_local);
-    try emitSignOfLocal(body, insn, src_local);
-    try body.appendOpcode(.i32_ne);
-    try emitSignOfLocal(body, insn, LOCAL_SCRATCH);
-    try emitSignOfLocal(body, insn, dest_local);
-    try body.appendOpcode(.i32_ne);
-    try body.appendOpcode(.i32_and);
-    try body.appendOpcode(.local_set);
-    try body.appendUleb128(LOCAL_OF);
+    try body.localSet(LOCAL_CF);
+    try emitOverflow(body, op_size, .i32_ne);
 }
 
 /// Emit a Jcc condition check. Pushes 0 or 1 onto the Wasm stack.
 pub fn emitConditionCode(body: *Body, cc: u4) !void {
     switch (cc) {
-        0x0 => { // JO: OF=1
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_OF);
-        },
-        0x1 => { // JNO: OF=0
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_OF);
-            try body.appendOpcode(.i32_eqz);
-        },
-        0x2 => { // JB: CF=1
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_CF);
-        },
-        0x3 => { // JNB: CF=0
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_CF);
-            try body.appendOpcode(.i32_eqz);
-        },
-        0x4 => { // JZ: ZF=1
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_ZF);
-        },
-        0x5 => { // JNZ: ZF=0
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_ZF);
-            try body.appendOpcode(.i32_eqz);
+        // One flag, inverted when the low bit is set.
+        0x0...0x5, 0x8...0xB => {
+            try body.localGet(switch (cc) {
+                0x0, 0x1 => LOCAL_OF, // JO, JNO
+                0x2, 0x3 => LOCAL_CF, // JB, JNB
+                0x4, 0x5 => LOCAL_ZF, // JZ, JNZ
+                0x8, 0x9 => LOCAL_SF, // JS, JNS
+                else => LOCAL_PF, // JP, JNP
+            });
+            if (cc & 1 != 0) try body.appendOpcode(.i32_eqz);
         },
         0x6 => { // JBE: CF=1 OR ZF=1
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_CF);
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_ZF);
+            try body.localGet(LOCAL_CF);
+            try body.localGet(LOCAL_ZF);
             try body.appendOpcode(.i32_or);
         },
         0x7 => { // JA: CF=0 AND ZF=0
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_CF);
+            try body.localGet(LOCAL_CF);
             try body.appendOpcode(.i32_eqz);
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_ZF);
+            try body.localGet(LOCAL_ZF);
             try body.appendOpcode(.i32_eqz);
             try body.appendOpcode(.i32_and);
         },
-        0x8 => { // JS: SF=1
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_SF);
-        },
-        0x9 => { // JNS: SF=0
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_SF);
-            try body.appendOpcode(.i32_eqz);
-        },
-        0xA => { // JP: PF=1
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_PF);
-        },
-        0xB => { // JNP: PF=0
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_PF);
-            try body.appendOpcode(.i32_eqz);
-        },
         0xC => { // JL: SF!=OF
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_SF);
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_OF);
+            try body.localGet(LOCAL_SF);
+            try body.localGet(LOCAL_OF);
             try body.appendOpcode(.i32_ne);
         },
         0xD => { // JGE: SF==OF
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_SF);
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_OF);
+            try body.localGet(LOCAL_SF);
+            try body.localGet(LOCAL_OF);
             try body.appendOpcode(.i32_eq);
         },
         0xE => { // JLE: ZF=1 OR SF!=OF
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_ZF);
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_SF);
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_OF);
+            try body.localGet(LOCAL_ZF);
+            try body.localGet(LOCAL_SF);
+            try body.localGet(LOCAL_OF);
             try body.appendOpcode(.i32_ne);
             try body.appendOpcode(.i32_or);
         },
         0xF => { // JG: ZF=0 AND SF==OF
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_ZF);
+            try body.localGet(LOCAL_ZF);
             try body.appendOpcode(.i32_eqz);
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_SF);
-            try body.appendOpcode(.local_get);
-            try body.appendUleb128(LOCAL_OF);
+            try body.localGet(LOCAL_SF);
+            try body.localGet(LOCAL_OF);
             try body.appendOpcode(.i32_eq);
             try body.appendOpcode(.i32_and);
         },
@@ -627,7 +360,7 @@ pub fn emitConditionCode(body: *Body, cc: u4) !void {
 }
 
 /// Get the Wasm ALU opcode for an x86 ALU group.
-pub fn aluGroupToWasmOp(group: u3) ?wasm.Opcode {
+pub fn aluGroupToWasmOp(group: u3) wasm.Opcode {
     return switch (group) {
         0 => .i32_add, // ADD
         1 => .i32_or, // OR
@@ -640,91 +373,26 @@ pub fn aluGroupToWasmOp(group: u3) ?wasm.Opcode {
     };
 }
 
-/// Emit PUSH: decrement ESP, store value at [ESP + mem_base].
-/// Value must already be on the Wasm stack.
-pub fn emitPush32(body: *Body) !void {
-    try body.appendOpcode(.local_set);
-    try body.appendUleb128(LOCAL_SCRATCH);
-    // ESP -= 4
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(REG_ESP);
-    try body.appendOpcode(.i32_const);
-    try body.appendIleb128(4);
-    try body.appendOpcode(.i32_sub);
-    try body.appendOpcode(.local_tee);
-    try body.appendUleb128(REG_ESP);
-    // Translate guest VA to WASM linear memory address
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(LOCAL_MEM_BASE);
-    try body.appendOpcode(.i32_add);
-    // store [ESP + mem_base] = value
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(LOCAL_SCRATCH);
-    try body.appendOpcode(.i32_store);
-    try body.appendUleb128(2);
-    try body.appendUleb128(0);
+/// Emit PUSH: move ESP down by the operand size (.word or .dword) and store the
+/// value on the Wasm stack at the new top. The JIT never corrects the stack
+/// half-pointer the way real 66-prefixed pushes do in 32-bit mode.
+pub fn emitPush(body: *Body, op_size: OpSize) !void {
+    try body.localSet(LOCAL_SCRATCH);
+    try body.localGet(REG_ESP);
+    try body.opConst(.i32_sub, op_size.bits() / 8);
+    try body.localTee(REG_ESP);
+    try emitTranslateAddress(body);
+    try body.localGet(LOCAL_SCRATCH);
+    try emitStore(body, op_size);
 }
 
-/// Emit POP: load from [ESP + mem_base], increment ESP. Result on Wasm stack.
-/// Push the low 16 bits, adjusting ESP by 2 (the JIT never corrects the
-/// stack half-pointer the way real 66-prefixed pushes do in 32-bit mode).
-pub fn emitPush16(body: *Body) !void {
-    try body.appendOpcode(.local_set);
-    try body.appendUleb128(LOCAL_SCRATCH);
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(REG_ESP);
-    try body.appendOpcode(.i32_const);
-    try body.appendIleb128(2);
-    try body.appendOpcode(.i32_sub);
-    try body.appendOpcode(.local_tee);
-    try body.appendUleb128(REG_ESP);
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(LOCAL_MEM_BASE);
-    try body.appendOpcode(.i32_add);
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(LOCAL_SCRATCH);
-    try body.appendOpcode(.i32_store16);
-    try body.appendUleb128(1);
-    try body.appendUleb128(0);
-}
-
-/// Pop 16 bits, adjusting ESP by 2. Mirrors `emitPop32` at half width.
-pub fn emitPop16(body: *Body) !void {
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(REG_ESP);
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(LOCAL_MEM_BASE);
-    try body.appendOpcode(.i32_add);
-    try body.appendOpcode(.i32_load16_u);
-    try body.appendUleb128(1);
-    try body.appendUleb128(0);
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(REG_ESP);
-    try body.appendOpcode(.i32_const);
-    try body.appendIleb128(2);
-    try body.appendOpcode(.i32_add);
-    try body.appendOpcode(.local_set);
-    try body.appendUleb128(REG_ESP);
-}
-
-pub fn emitPop32(body: *Body) !void {
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(REG_ESP);
-    // Translate guest VA to WASM linear memory address
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(LOCAL_MEM_BASE);
-    try body.appendOpcode(.i32_add);
-    try body.appendOpcode(.i32_load);
-    try body.appendUleb128(2);
-    try body.appendUleb128(0);
-    // ESP += 4
-    try body.appendOpcode(.local_get);
-    try body.appendUleb128(REG_ESP);
-    try body.appendOpcode(.i32_const);
-    try body.appendIleb128(4);
-    try body.appendOpcode(.i32_add);
-    try body.appendOpcode(.local_set);
-    try body.appendUleb128(REG_ESP);
+/// Emit POP: load the operand size (.word or .dword) from the stack top, then
+/// move ESP past it. Result on Wasm stack.
+pub fn emitPop(body: *Body, op_size: OpSize) !void {
+    try emitLoadAtReg(body, REG_ESP, op_size);
+    try body.localGet(REG_ESP);
+    try body.opConst(.i32_add, op_size.bits() / 8);
+    try body.localSet(REG_ESP);
 }
 
 // --- tests ---
@@ -808,12 +476,10 @@ test "every ALU group maps to the x86 operation it stands for" {
         .{ .group = 7, .op = .i32_sub }, // CMP (result discarded)
     };
     for (table) |entry| {
-        try std.testing.expectEqual(entry.op, aluGroupToWasmOp(entry.group).?);
+        try std.testing.expectEqual(entry.op, aluGroupToWasmOp(entry.group));
     }
-    // u3 is fully covered by the table, so no group may return null.
-    for (0..8) |group| {
-        _ = aluGroupToWasmOp(@intCast(group)) orelse return error.TestUnexpectedResult;
-    }
+    // A u3 has eight values, so the table covers every group.
+    try std.testing.expectEqual(8, table.len);
 }
 
 test "effective address emits base, scaled index, and displacement" {
@@ -937,7 +603,7 @@ test "each Jcc condition reads exactly the flags its x86 encoding defines" {
 test "PUSH stores at the decremented ESP and POP loads from the old one" {
     var push_body: Body = .init(std.testing.allocator);
     defer push_body.deinit();
-    try emitPush32(&push_body);
+    try emitPush(&push_body, .dword);
     // value -> scratch; ESP = ESP-4; address = ESP+mem_base; store
     try expectTokens(&.{
         localToken(.local_set, LOCAL_SCRATCH),
@@ -960,7 +626,7 @@ test "PUSH stores at the decremented ESP and POP loads from the old one" {
 
     var pop_body: Body = .init(std.testing.allocator);
     defer pop_body.deinit();
-    try emitPop32(&pop_body);
+    try emitPop(&pop_body, .dword);
     // load [ESP+mem_base] first, then bump ESP, so the result is the old top.
     try expectTokens(&.{
         localToken(.local_get, REG_ESP),

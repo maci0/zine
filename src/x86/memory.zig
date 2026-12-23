@@ -232,241 +232,65 @@ pub const GuestMemory = struct {
         self.heap_free_lists[cls] = off;
     }
 
-    // --- Read operations ---
+    // --- Read and write operations ---
 
-    /// Reads an 8-bit value from guest memory at `addr`.
+    /// The host bytes behind a `len`-byte access at `addr`, or null when any
+    /// of them is out of bounds: one translate and one check for the whole
+    /// access, so a range half in bounds never assembles a torn value.
+    inline fn hostBytes(self: *const GuestMemory, addr: u32, comptime len: comptime_int) ?*[len]u8 {
+        if (can_use_native_linear and self.native_linear) {
+            if (addr < 4096) return null;
+            // The wide forms also refuse a range that wraps the address space.
+            if (len > 4 and addr > 0x1_0000_0000 - len) return null;
+            return @ptrFromInt(addr);
+        }
+        const a = self.translate(addr) orelse return null;
+        if (self.base.len < len or a > self.base.len - len) return null;
+        return @ptrCast(self.base.ptr + a);
+    }
+
+    /// Reads a little-endian `T` at `addr`, zero when out of bounds.
+    pub inline fn load(self: *const GuestMemory, comptime T: type, addr: u32) T {
+        const bytes = self.hostBytes(addr, @sizeOf(T)) orelse return 0;
+        return std.mem.readInt(T, bytes, .little);
+    }
+
+    /// Writes a little-endian `T` at `addr`; dropped when out of bounds or
+    /// write-protected.
+    pub inline fn store(self: *GuestMemory, comptime T: type, addr: u32, val: T) void {
+        const len = @sizeOf(T);
+        if (!(can_use_native_linear and self.native_linear)) {
+            // The scalar forms test the first byte only. The wide forms refuse
+            // a range reaching past a writable section into protected image
+            // whole, where a per-dword store would drop just the high part.
+            if (if (len <= 4) self.isWriteProtected(addr) else !self.writeRangeAllowed(addr, len)) return;
+        }
+        const bytes = self.hostBytes(addr, len) orelse return;
+        std.mem.writeInt(T, bytes, val, .little);
+    }
+
     pub inline fn read8(self: *const GuestMemory, addr: u32) u8 {
-        if (comptime can_use_native_linear) {
-            if (self.native_linear) {
-                if (addr < 4096) return 0;
-                return @as(*const u8, @ptrFromInt(addr)).*;
-            }
-        }
-        const a = self.translate(addr) orelse return 0;
-        if (a >= self.base.len) return 0;
-        return self.base[a];
+        return self.load(u8, addr);
     }
 
-    /// True when the host is little-endian, so an unaligned multi-byte load
-    /// from the guest buffer already holds the little-endian value. Guest
-    /// memory is always little-endian regardless of the host.
-    const host_is_little = builtin.target.cpu.arch.endian() == .little;
-
-    /// Reads a 16-bit little-endian value from guest memory at `addr`.
     pub inline fn read16(self: *const GuestMemory, addr: u32) u16 {
-        if (comptime can_use_native_linear) {
-            if (self.native_linear) {
-                if (addr < 4096) return 0;
-                // A native load is only the guest value on a little-endian
-                // host; elsewhere assemble it from bytes like the buffered path.
-                if (comptime host_is_little) {
-                    return @as(*align(1) const u16, @ptrFromInt(addr)).*;
-                }
-                return @as(*const u8, @ptrFromInt(addr)).* |
-                    (@as(u16, @as(*const u8, @ptrFromInt(addr +% 1)).*) << 8);
-            }
-        }
-        const a = self.translate(addr) orelse return 0;
-        if (self.base.len < 2 or a > self.base.len - 2) return 0;
-        if (comptime host_is_little) {
-            return @as(*align(1) const u16, @ptrCast(self.base.ptr + a)).*;
-        }
-        return @as(u16, self.base[a]) | (@as(u16, self.base[a + 1]) << 8);
+        return self.load(u16, addr);
     }
 
-    /// Reads a 32-bit little-endian value from guest memory at `addr`.
     pub inline fn read32(self: *const GuestMemory, addr: u32) u32 {
-        if (comptime can_use_native_linear) {
-            if (self.native_linear) {
-                if (addr < 4096) return 0;
-                if (comptime host_is_little) {
-                    return @as(*align(1) const u32, @ptrFromInt(addr)).*;
-                }
-                const bytes = @as([*]const u8, @ptrFromInt(addr));
-                return @as(u32, bytes[0]) |
-                    (@as(u32, bytes[1]) << 8) |
-                    (@as(u32, bytes[2]) << 16) |
-                    (@as(u32, bytes[3]) << 24);
-            }
-        }
-        const a = self.translate(addr) orelse return 0;
-        if (self.base.len < 4 or a > self.base.len - 4) return 0;
-        if (comptime host_is_little) {
-            return @as(*align(1) const u32, @ptrCast(self.base.ptr + a)).*;
-        }
-        return @as(u32, self.base[a]) |
-            (@as(u32, self.base[a + 1]) << 8) |
-            (@as(u32, self.base[a + 2]) << 16) |
-            (@as(u32, self.base[a + 3]) << 24);
+        return self.load(u32, addr);
     }
 
-    // --- Write operations ---
-
-    /// Writes an 8-bit value to guest memory at `addr`.
     pub inline fn write8(self: *GuestMemory, addr: u32, val: u8) void {
-        if (comptime can_use_native_linear) {
-            if (self.native_linear) {
-                if (addr >= 4096) @as(*u8, @ptrFromInt(addr)).* = val;
-                return;
-            }
-        }
-        if (self.isWriteProtected(addr)) return;
-        const a = self.translate(addr) orelse return;
-        if (a >= self.base.len) return;
-        self.base[a] = val;
+        self.store(u8, addr, val);
     }
 
-    /// Writes a 16-bit little-endian value to guest memory at `addr`.
     pub inline fn write16(self: *GuestMemory, addr: u32, val: u16) void {
-        if (comptime can_use_native_linear) {
-            if (self.native_linear) {
-                if (addr >= 4096) {
-                    if (comptime host_is_little) {
-                        @as(*align(1) u16, @ptrFromInt(addr)).* = val;
-                    } else {
-                        const bytes = @as([*]u8, @ptrFromInt(addr));
-                        bytes[0] = @truncate(val);
-                        bytes[1] = @truncate(val >> 8);
-                    }
-                }
-                return;
-            }
-        }
-        if (self.isWriteProtected(addr)) return;
-        const a = self.translate(addr) orelse return;
-        if (self.base.len < 2 or a > self.base.len - 2) return;
-        if (comptime host_is_little) {
-            @as(*align(1) u16, @ptrCast(self.base.ptr + a)).* = val;
-            return;
-        }
-        self.base[a] = @truncate(val);
-        self.base[a + 1] = @truncate(val >> 8);
+        self.store(u16, addr, val);
     }
 
-    /// Writes a 32-bit little-endian value to guest memory at `addr`.
     pub inline fn write32(self: *GuestMemory, addr: u32, val: u32) void {
-        if (comptime can_use_native_linear) {
-            if (self.native_linear) {
-                if (addr >= 4096) {
-                    if (comptime host_is_little) {
-                        @as(*align(1) u32, @ptrFromInt(addr)).* = val;
-                    } else {
-                        const bytes = @as([*]u8, @ptrFromInt(addr));
-                        bytes[0] = @truncate(val);
-                        bytes[1] = @truncate(val >> 8);
-                        bytes[2] = @truncate(val >> 16);
-                        bytes[3] = @truncate(val >> 24);
-                    }
-                }
-                return;
-            }
-        }
-        if (self.isWriteProtected(addr)) return;
-        const a = self.translate(addr) orelse return;
-        if (self.base.len < 4 or a > self.base.len - 4) return;
-        if (comptime host_is_little) {
-            @as(*align(1) u32, @ptrCast(self.base.ptr + a)).* = val;
-            return;
-        }
-        self.base[a] = @truncate(val);
-        self.base[a + 1] = @truncate(val >> 8);
-        self.base[a + 2] = @truncate(val >> 16);
-        self.base[a + 3] = @truncate(val >> 24);
-    }
-
-    /// Reads a 64-bit little-endian value from guest memory at `addr`.
-    /// One translate and one bounds check for the whole access, like
-    /// read32: the decomposed form paid two per dword (four per 128-bit
-    /// SSE load), and a range half in bounds assembled a torn value from
-    /// a zero low half or a zero high half instead of reading as zero
-    /// out of bounds like the narrower reads.
-    pub inline fn read64(self: *const GuestMemory, addr: u32) u64 {
-        if (self.native_linear) {
-            if (addr < 4096 or @as(u64, addr) + 8 > 0x100000000) return 0;
-            if (comptime host_is_little) {
-                return @as(*align(1) const u64, @ptrFromInt(addr)).*;
-            }
-            return @as(u64, self.read32(addr)) | (@as(u64, self.read32(addr +% 4)) << 32);
-        }
-        const a = self.translate(addr) orelse return 0;
-        if (self.base.len < 8 or a > self.base.len - 8) return 0;
-        if (comptime host_is_little) {
-            return @as(*align(1) const u64, @ptrCast(self.base.ptr + a)).*;
-        }
-        return std.mem.readInt(u64, self.base[a..][0..8], .little);
-    }
-
-    /// Writes a 64-bit little-endian value to guest memory at `addr`.
-    /// One write-protection scan and one bounds check for the whole
-    /// access; the decomposed form could store the low dword and drop
-    /// the high one when the range straddled a protected section or the
-    /// buffer end.
-    pub inline fn write64(self: *GuestMemory, addr: u32, val: u64) void {
-        if (self.native_linear) {
-            if (addr >= 4096 and @as(u64, addr) + 8 <= 0x100000000) {
-                if (comptime host_is_little) {
-                    @as(*align(1) u64, @ptrFromInt(addr)).* = val;
-                } else {
-                    self.write32(addr, @truncate(val));
-                    self.write32(addr +% 4, @truncate(val >> 32));
-                }
-            }
-            return;
-        }
-        // writeRangeAllowed refuses a range reaching past a writable
-        // section into protected image whole, where the per-dword form
-        // stored the low half and dropped the high one.
-        if (!self.writeRangeAllowed(addr, 8)) return;
-        const a = self.translate(addr) orelse return;
-        if (self.base.len < 8 or a > self.base.len - 8) return;
-        if (comptime host_is_little) {
-            @as(*align(1) u64, @ptrCast(self.base.ptr + a)).* = val;
-            return;
-        }
-        std.mem.writeInt(u64, self.base[a..][0..8], val, .little);
-    }
-
-    /// Reads a 128-bit little-endian value from guest memory at `addr`:
-    /// one translate and one bounds check, as read64.
-    pub inline fn read128(self: *const GuestMemory, addr: u32) u128 {
-        if (self.native_linear) {
-            if (addr < 4096 or @as(u64, addr) + 16 > 0x100000000) return 0;
-            if (comptime host_is_little) {
-                return @as(*align(1) const u128, @ptrFromInt(addr)).*;
-            }
-            return @as(u128, self.read64(addr)) | (@as(u128, self.read64(addr +% 8)) << 64);
-        }
-        const a = self.translate(addr) orelse return 0;
-        if (self.base.len < 16 or a > self.base.len - 16) return 0;
-        if (comptime host_is_little) {
-            return @as(*align(1) const u128, @ptrCast(self.base.ptr + a)).*;
-        }
-        return std.mem.readInt(u128, self.base[a..][0..16], .little);
-    }
-
-    /// Writes a 128-bit little-endian value to guest memory at `addr`:
-    /// one write-protection scan and one bounds check, as write64.
-    pub inline fn write128(self: *GuestMemory, addr: u32, val: u128) void {
-        if (self.native_linear) {
-            if (addr >= 4096 and @as(u64, addr) + 16 <= 0x100000000) {
-                if (comptime host_is_little) {
-                    @as(*align(1) u128, @ptrFromInt(addr)).* = val;
-                } else {
-                    self.write64(addr, @truncate(val));
-                    self.write64(addr +% 8, @truncate(val >> 64));
-                }
-            }
-            return;
-        }
-        if (self.writeRangeAllowed(addr, 16)) {
-            const a = self.translate(addr) orelse return;
-            if (self.base.len < 16 or a > self.base.len - 16) return;
-            if (comptime host_is_little) {
-                @as(*align(1) u128, @ptrCast(self.base.ptr + a)).* = val;
-                return;
-            }
-            std.mem.writeInt(u128, self.base[a..][0..16], val, .little);
-        }
+        self.store(u32, addr, val);
     }
 
     /// Fills `out` with the consecutive dwords at `addr`, `addr+4`, …,
@@ -518,6 +342,11 @@ pub const GuestMemory = struct {
         const a: usize = addr - self.base_addr;
         if (a > self.base.len or len > self.base.len - a) return null;
         return self.base[a..][0..len];
+    }
+
+    /// `readSlice` for a length known at compile time.
+    pub inline fn readArray(self: *const GuestMemory, comptime len: comptime_int, addr: u32) ?*const [len]u8 {
+        return (self.readSlice(addr, len) orelse return null)[0..len];
     }
 
     /// Get a mutable slice of guest memory. All-or-nothing, as readSlice, and
@@ -686,8 +515,8 @@ test "guest memory: unaligned multi-byte access matches little-endian layout" {
         try testing.expectEqual(@as(u8, 0xBE), buf[off + 1]);
         try testing.expectEqual(@as(u16, 0xBEEF), mem.read16(off));
 
-        mem.write64(off, 0xDEADBEEFCAFEBABE);
-        try testing.expectEqual(@as(u64, 0xDEADBEEFCAFEBABE), mem.read64(off));
+        mem.store(u64, off, 0xDEADBEEFCAFEBABE);
+        try testing.expectEqual(@as(u64, 0xDEADBEEFCAFEBABE), mem.load(u64, off));
         try testing.expectEqual(@as(u32, 0xCAFEBABE), mem.read32(off));
         try testing.expectEqual(@as(u32, 0xDEADBEEF), mem.read32(off + 4));
     }
@@ -706,8 +535,8 @@ test "guest memory: non-zero base_addr translation" {
 test "guest memory: read64/write64" {
     var buf: [16]u8 = @splat(0);
     var mem = GuestMemory{ .base = &buf };
-    mem.write64(0, 0xDEADBEEFCAFEBABE);
-    try testing.expectEqual(@as(u64, 0xDEADBEEFCAFEBABE), mem.read64(0));
+    mem.store(u64, 0, 0xDEADBEEFCAFEBABE);
+    try testing.expectEqual(@as(u64, 0xDEADBEEFCAFEBABE), mem.load(u64, 0));
     // Low 32 bits at offset 0, high 32 bits at offset 4
     try testing.expectEqual(@as(u32, 0xCAFEBABE), mem.read32(0));
     try testing.expectEqual(@as(u32, 0xDEADBEEF), mem.read32(4));
@@ -891,8 +720,8 @@ test "guest memory: read/write 128-bit" {
     var buf: [32]u8 = @splat(0);
     var mem = GuestMemory{ .base = &buf };
     const val: u128 = 0xDEADBEEFCAFEBABE_1234567890ABCDEF;
-    mem.write128(0, val);
-    try testing.expectEqual(val, mem.read128(0));
+    mem.store(u128, 0, val);
+    try testing.expectEqual(val, mem.load(u128, 0));
 }
 
 test "guest memory: wide accesses are all-or-nothing at the buffer end" {
@@ -902,15 +731,15 @@ test "guest memory: wide accesses are all-or-nothing at the buffer end" {
     // and stored half a value.
     var buf: [12]u8 = @splat(0xAA);
     var mem = GuestMemory{ .base = &buf };
-    try testing.expectEqual(@as(u64, 0), mem.read64(8));
-    try testing.expectEqual(@as(u128, 0), mem.read128(4));
-    mem.write64(8, 0xDEADBEEFCAFEBABE);
-    mem.write128(4, 0xDEADBEEFCAFEBABE_1234567890ABCDEF);
+    try testing.expectEqual(@as(u64, 0), mem.load(u64, 8));
+    try testing.expectEqual(@as(u128, 0), mem.load(u128, 4));
+    mem.store(u64, 8, 0xDEADBEEFCAFEBABE);
+    mem.store(u128, 4, 0xDEADBEEFCAFEBABE_1234567890ABCDEF);
     for (buf) |byte| try testing.expectEqual(@as(u8, 0xAA), byte);
 
     // The last in-bounds wide accesses still land.
-    mem.write64(4, 0xDEADBEEFCAFEBABE);
-    try testing.expectEqual(@as(u64, 0xDEADBEEFCAFEBABE), mem.read64(4));
+    mem.store(u64, 4, 0xDEADBEEFCAFEBABE);
+    try testing.expectEqual(@as(u64, 0xDEADBEEFCAFEBABE), mem.load(u64, 4));
 }
 
 test "guest memory: writeSlice returns mutable view" {

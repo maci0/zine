@@ -4,6 +4,8 @@ const std = @import("std");
 const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
 const io = @import("io.zig");
+const state = @import("state.zig");
+const host_io = @import("../host_io.zig");
 const string = @import("string.zig");
 const platform = @import("../../platform.zig");
 
@@ -31,182 +33,119 @@ fn appendDigit(val: usize, digit: u8) usize {
 /// the new write offset. The NUL terminator slot is left free. A '-' flag
 /// left-justifies; a '0' flag right-justifies with zeroes.
 fn emitPadded(buf: [*]u8, oi: usize, max: usize, width: usize, pad_char: u8, left: bool, sign: ?u8, text: []const u8) usize {
-    const sign_len: usize = if (sign != null) 1 else 0;
-    const content = text.len + sign_len;
-    var pad: usize = if (width > content) width - content else 0;
-    var o = oi;
+    const end = max - 1;
+    const pad = width -| (text.len + @intFromBool(sign != null));
+    // A '0' pad fills after the sign, a space pad before the whole field.
     const zero_pad = !left and pad_char == '0';
-    if (!left) {
-        // A '0' pad fills after the sign, a space pad before the whole field.
-        if (zero_pad) {
-            if (sign) |s| {
-                if (o < max - 1) {
-                    buf[o] = s;
-                    o += 1;
-                }
-            }
-        }
-        while (pad > 0 and o < max - 1) : (pad -= 1) {
-            buf[o] = if (zero_pad) '0' else pad_char;
-            o += 1;
-        }
-        if (!zero_pad) {
-            if (sign) |s| {
-                if (o < max - 1) {
-                    buf[o] = s;
-                    o += 1;
-                }
-            }
-        }
-    } else if (sign) |s| {
-        if (o < max - 1) {
-            buf[o] = s;
-            o += 1;
-        }
-    }
-    const n = @min(text.len, max - 1 - o);
+    var o = oi;
+    if (!left and !zero_pad) o = emitRun(buf, o, end, pad_char, pad);
+    if (sign) |s| o = emitRun(buf, o, end, s, 1);
+    if (zero_pad) o = emitRun(buf, o, end, '0', pad);
+    const n = @min(text.len, end - o);
     @memcpy(buf[o .. o + n], text[0..n]);
     o += n;
-    if (left) {
-        while (pad > 0 and o < max - 1) : (pad -= 1) {
-            buf[o] = pad_char;
-            o += 1;
-        }
-    }
+    if (left) o = emitRun(buf, o, end, pad_char, pad);
     return o;
 }
 
-/// Exact decimal expansion of a non-negative finite f64: value is
-/// `0.digits * 10^dec_exp` with digits most-significant first. C's `%f`/`%e`
-/// round the exact binary value (round-half-even), whereas Zig's `{d:.prec}`
-/// pads the shortest repr (0.1 at prec 20 reads `0.10000000000000000000`)
-/// and breaks ties away from zero (2.5 -> "3", C -> "2"; 2.675 -> "2.68",
-/// exact binary 2.67499... -> "2.67"). Generation starts from the integer
-/// mantissa and multiplies/divides by 2: an odd division step appends an
-/// exact decimal 5 digit, so the digit array is the exact value, never a
-/// shortest-round-trip approximation.
-const EXACT_MAX_DIGITS = 800;
+fn emitRun(buf: [*]u8, o: usize, end: usize, c: u8, count: usize) usize {
+    const n = @min(count, end - o);
+    @memset(buf[o..][0..n], c);
+    return o + n;
+}
 
-const ExactDecimal = struct { digits: [EXACT_MAX_DIGITS]u8, len: usize, dec_exp: i32 };
+fn signChar(negative: bool, force: bool, space: bool) ?u8 {
+    return if (negative) '-' else if (force) '+' else if (space) ' ' else null;
+}
+
+/// Exact decimal expansion of a non-negative finite f64: value is
+/// `0.digits * 10^dec_exp` with digits most-significant first and no
+/// trailing zeros (zero is the single digit 0). C's `%f`/`%e` round the exact
+/// binary value (round-half-even), whereas Zig's `{d:.prec}` pads the shortest
+/// repr (0.1 at prec 20 reads `0.10000000000000000000`) and breaks ties away
+/// from zero (2.5 -> "3", C -> "2"; 2.675 -> "2.68", exact binary 2.67499...
+/// -> "2.67").
+const ExactDecimal = struct { digits: [EXACT_LIMBS * 9]u8, len: usize, dec_exp: i32 };
+
+/// Base-1e9 limbs for the longest expansion: the largest subnormal has 767
+/// significant digits.
+const EXACT_LIMBS = 86;
 
 fn exactDecimal(mag: f64) ExactDecimal {
+    var result: ExactDecimal = .{ .digits = undefined, .len = 1, .dec_exp = 1 };
+    if (mag == 0) {
+        result.digits[0] = 0;
+        return result;
+    }
     const bits: u64 = @bitCast(mag);
-    const exp_field: i64 = @intCast((bits >> 52) & 0x7FF);
-    const frac: u64 = bits & ((@as(u64, 1) << 52) - 1);
-    var mant: u64 = undefined;
-    var e: i32 = undefined;
-    if (exp_field == 0) {
-        mant = frac;
-        e = -1074;
-    } else {
-        mant = frac | (@as(u64, 1) << 52);
-        e = @intCast(exp_field - 1075);
+    const exp_field: i32 = @intCast(bits >> 52);
+    var mant: u64 = bits & ((1 << 52) - 1);
+    if (exp_field != 0) mant |= 1 << 52;
+    const shift = @ctz(mant);
+    mant >>= @intCast(shift);
+    // mag = mant * 2^e, and for e < 0 that is mant * 5^-e / 10^-e: either way
+    // the digits are an integer product, built here little-endian.
+    const e = @as(i32, @max(exp_field, 1)) - 1075 + shift;
+    var limbs: [EXACT_LIMBS]u32 = undefined;
+    var n: usize = 0;
+    var carry = mant;
+    while (carry > 0) : (n += 1) {
+        limbs[n] = @intCast(carry % 1_000_000_000);
+        carry /= 1_000_000_000;
     }
-    var d: [EXACT_MAX_DIGITS]u8 = undefined;
-    var nd: usize = 0;
-    var t = mant;
-    if (t == 0) {
-        d[0] = 0;
-        nd = 1;
-    }
-    while (t > 0) {
-        d[nd] = @intCast(t % 10);
-        nd += 1;
-        t /= 10;
-    }
-    var exp10: i32 = 0;
-    if (e >= 0) {
-        var k: i32 = 0;
-        while (k < e) : (k += 1) {
-            var carry: u32 = 0;
-            for (d[0..nd]) |*x| {
-                const v: u32 = @as(u32, x.*) * 2 + carry;
-                x.* = @intCast(v % 10);
-                carry = v / 10;
-            }
-            if (carry > 0 and nd < EXACT_MAX_DIGITS) {
-                d[nd] = @intCast(carry);
-                nd += 1;
-            }
+    var left: u32 = @abs(e);
+    while (left > 0) {
+        const step = @min(left, 13); // 5^13 is the largest power of 5 in a u32
+        left -= step;
+        const factor = std.math.pow(u64, if (e < 0) 5 else 2, step);
+        for (limbs[0..n]) |*limb| {
+            carry += limb.* * factor;
+            limb.* = @intCast(carry % 1_000_000_000);
+            carry /= 1_000_000_000;
         }
-    } else {
-        var k: i32 = 0;
-        const steps = -e;
-        while (k < steps) : (k += 1) {
-            var rem: u32 = 0;
-            var idx: usize = nd;
-            while (idx > 0) {
-                idx -= 1;
-                const cur: u32 = rem * 10 + d[idx];
-                d[idx] = @intCast(cur / 2);
-                rem = cur % 2;
-            }
-            while (nd > 1 and d[nd - 1] == 0) nd -= 1;
-            if (rem == 1 and nd < EXACT_MAX_DIGITS) {
-                exp10 -= 1;
-                var i: usize = nd;
-                while (i > 0) {
-                    i -= 1;
-                    d[i + 1] = d[i];
-                }
-                d[0] = 5;
-                nd += 1;
-            }
+        while (carry > 0) : (n += 1) {
+            limbs[n] = @intCast(carry % 1_000_000_000);
+            carry /= 1_000_000_000;
         }
     }
-    while (nd > 1 and d[0] == 0) {
-        var i: usize = 0;
-        while (i + 1 < nd) : (i += 1) d[i] = d[i + 1];
-        nd -= 1;
-        exp10 += 1;
+    // Digits most-significant first, without the top limb's leading zeros.
+    result.len = 0;
+    while (n > 0) {
+        n -= 1;
+        var unit: u32 = 100_000_000;
+        while (unit > 0) : (unit /= 10) {
+            const digit: u8 = @intCast(limbs[n] / unit % 10);
+            if (result.len == 0 and digit == 0) continue;
+            result.digits[result.len] = digit;
+            result.len += 1;
+        }
     }
-    var result: ExactDecimal = .{ .digits = undefined, .len = nd, .dec_exp = @as(i32, @intCast(nd)) + exp10 };
-    for (0..nd) |i| result.digits[i] = d[nd - 1 - i];
+    result.dec_exp = @as(i32, @intCast(result.len)) + @min(e, 0);
+    while (result.digits[result.len - 1] == 0) result.len -= 1;
     return result;
 }
 
 /// Round an exact expansion to `n` significant digits, ties to even, with
-/// the discarded tail as the sticky bit.
+/// the discarded tail as the sticky bit. Digits past `len` read as zero.
 fn roundExactToSig(ex: *ExactDecimal, n: usize) void {
-    var len = ex.len;
-    while (len > 1 and ex.digits[len - 1] == 0) len -= 1;
-    ex.len = len;
-    if (len <= n or n == 0) return;
-    const first_disc = ex.digits[n];
-    var sticky = false;
-    for (ex.digits[n + 1 .. len]) |dig| {
-        if (dig != 0) sticky = true;
-    }
-    var up = false;
-    if (first_disc > 5 or (first_disc == 5 and sticky)) {
-        up = true;
-    } else if (first_disc == 5 and !sticky and ex.digits[n - 1] % 2 == 1) {
-        up = true;
-    }
+    if (ex.len <= n or n == 0) return;
+    // The expansion has no trailing zeros, so any digit after a 5 breaks the tie.
+    const tie = ex.digits[n] == 5 and ex.len == n + 1;
+    const up = if (tie) ex.digits[n - 1] % 2 == 1 else ex.digits[n] >= 5;
     ex.len = n;
     if (!up) return;
     var i: usize = n;
-    var carry = true;
-    while (carry and i > 0) {
+    while (i > 0) {
         i -= 1;
-        if (ex.digits[i] == 9) {
-            ex.digits[i] = 0;
-        } else {
+        if (ex.digits[i] != 9) {
             ex.digits[i] += 1;
-            carry = false;
+            return;
         }
+        ex.digits[i] = 0;
     }
-    if (carry) {
-        // 999.. rounds to 1000..: length and decimal exponent both grow.
-        var j: usize = ex.len;
-        while (j > 0) {
-            j -= 1;
-            ex.digits[j + 1] = ex.digits[j];
-        }
-        ex.digits[0] = 1;
-        ex.len += 1;
-        ex.dec_exp += 1;
-    }
+    // 999.. rounds to 1000..
+    ex.digits[0] = 1;
+    ex.dec_exp += 1;
 }
 
 fn emitByte(buf: []u8, idx: *usize, c: u8) void {
@@ -218,8 +157,8 @@ fn emitByte(buf: []u8, idx: *usize, c: u8) void {
 
 /// %f of a non-negative magnitude, with C's "always keep the point under #"
 /// rule handled by the caller-visible `alt` flag.
-fn formatFixed(mag: f64, prec: usize, alt: bool, out: []u8) []u8 {
-    var ex = exactDecimal(mag);
+fn formatFixed(exact: ExactDecimal, prec: usize, alt: bool, out: []u8) []u8 {
+    var ex = exact;
     const need_i: i64 = @as(i64, ex.dec_exp) + @as(i64, @intCast(@min(prec, 100000)));
     if (need_i > 0) roundExactToSig(&ex, @intCast(need_i));
     var o: usize = 0;
@@ -241,63 +180,36 @@ fn formatFixed(mag: f64, prec: usize, alt: bool, out: []u8) []u8 {
     return out[0..o];
 }
 
-/// Decimal exponent of a magnitude rounded to `prec + 1` significant
-/// digits (the `%e` exponent), from the exact expansion.
-fn exactSciExp(mag: f64, prec: usize) i32 {
-    var ex = exactDecimal(mag);
-    if (ex.len == 1 and ex.digits[0] == 0) return 0;
-    roundExactToSig(&ex, prec + 1);
-    return ex.dec_exp - 1;
-}
-
 /// %e/%E: a mantissa in [1, 10) and an explicitly signed exponent of at least
 /// two digits, which is what C prints and what Zig's `{e}` does not.
-fn formatSci(mag: f64, prec: usize, upper: bool, alt: bool, out: []u8) []u8 {
-    var ex = exactDecimal(mag);
+fn formatSci(exact: ExactDecimal, prec: usize, upper: bool, alt: bool, out: []u8) []u8 {
+    var ex = exact;
     roundExactToSig(&ex, prec + 1);
     var o: usize = 0;
-    const d0: u8 = if (ex.len > 0) ex.digits[0] else 0;
-    emitByte(out, &o, '0' + d0);
+    emitByte(out, &o, '0' + ex.digits[0]);
     if (prec > 0 or alt) emitByte(out, &o, '.');
     for (0..prec) |i| {
         emitByte(out, &o, '0' + if (i + 1 < ex.len) ex.digits[i + 1] else 0);
     }
-    emitByte(out, &o, if (upper) 'E' else 'e');
-    const exp: i32 = if (ex.len == 1 and ex.digits[0] == 0) 0 else ex.dec_exp - 1;
-    emitByte(out, &o, if (exp < 0) '-' else '+');
-    var aexp: u32 = if (exp < 0) @intCast(-@as(i64, exp)) else @intCast(exp);
-    var tmp_rev: [12]u8 = undefined;
-    var tn: usize = 0;
-    if (aexp == 0) {
-        tmp_rev[0] = '0';
-        tn = 1;
-    }
-    while (aexp > 0) {
-        tmp_rev[tn] = '0' + @as(u8, @intCast(aexp % 10));
-        tn += 1;
-        aexp /= 10;
-    }
-    if (tn == 1) emitByte(out, &o, '0');
-    var ri: usize = tn;
-    while (ri > 0) {
-        ri -= 1;
-        emitByte(out, &o, tmp_rev[ri]);
-    }
-    return out[0..o];
+    const exp = ex.dec_exp - 1;
+    const suffix = std.mem.print(out[o..], "{c}{c}{d:0>2}", .{
+        @as(u8, if (upper) 'E' else 'e'), @as(u8, if (exp < 0) '-' else '+'), @abs(exp),
+    }) catch "";
+    return out[0 .. o + suffix.len];
 }
 
 /// %g/%G: the shorter of %e and %f at precision P-1, with trailing zeros
 /// dropped unless '#' asked to keep them.
-fn formatGeneral(mag: f64, prec_in: usize, upper: bool, alt: bool, out: []u8) []u8 {
+fn formatGeneral(exact: ExactDecimal, prec_in: usize, upper: bool, alt: bool, out: []u8) []u8 {
     const p: usize = if (prec_in == 0) 1 else prec_in;
-    const exp = exactSciExp(mag, p - 1);
-    var text: []u8 = undefined;
-    if (exp < -4 or exp >= @as(i32, @intCast(p)))
-        text = formatSci(mag, p - 1, upper, alt, out)
-    else {
-        const fixed_prec = @as(i32, @intCast(p)) - 1 - exp;
-        text = formatFixed(mag, @intCast(@max(fixed_prec, 0)), alt, out);
-    }
+    // The style depends on the exponent %e would print, so after rounding.
+    var ex = exact;
+    roundExactToSig(&ex, p);
+    const exp = ex.dec_exp - 1;
+    const text = if (exp < -4 or exp >= @as(i32, @intCast(p)))
+        formatSci(ex, p - 1, upper, alt, out)
+    else
+        formatFixed(ex, @intCast(@as(i32, @intCast(p)) - 1 - exp), alt, out);
     if (alt) return text;
     // Strip trailing fractional zeros, then a bare trailing point. In the
     // exponent form they sit before the 'e'.
@@ -409,40 +321,28 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
                 }
                 ai += 1;
             } else if (c == 'd' or c == 'i') {
-                const v = @as(i32, @bitCast(@as(u32, @truncate(args[ai]))));
+                const v: i32 = @bitCast(args[ai]);
                 ai += 1;
                 var nb: [32]u8 = undefined;
-                const sign: ?u8 = if (v < 0)
-                    '-'
-                else if (force_sign)
-                    '+'
-                else if (space_sign)
-                    ' '
-                else
-                    null;
                 // A negative value prints its magnitude, so the sign lands
                 // where the field expects it rather than inside the digits.
-                const mag: u32 = if (v < 0) @as(u32, @bitCast(~@as(u32, @bitCast(v)) +% 1)) else @as(u32, @bitCast(v));
-                oi = emitPadded(buf, oi, max, width, pad_char, left, sign, std.mem.print(&nb, "{d}", .{mag}) catch "");
+                const sign = signChar(v < 0, force_sign, space_sign);
+                oi = emitPadded(buf, oi, max, width, pad_char, left, sign, std.mem.print(&nb, "{d}", .{@abs(v)}) catch "");
             } else if (c == 'x' or c == 'X' or c == 'p') {
                 const v = args[ai];
                 ai += 1;
                 var nb: [32]u8 = undefined;
-                var prefix: []const u8 = "";
-                if (c != 'p' and alt and v != 0) prefix = if (c == 'x') "0x" else "0X";
-                const ns = if (c == 'X')
-                    std.mem.print(&nb, "{X}", .{v}) catch ""
+                const prefix = if (c == 'p' or !alt or v == 0) "" else if (c == 'x') "0x" else "0X";
+                const text = (if (c == 'X')
+                    std.mem.print(&nb, "{s}{X}", .{ prefix, v })
                 else
-                    std.mem.print(&nb, "{x}", .{v}) catch "";
-                var pb: [34]u8 = undefined;
-                @memcpy(pb[0..prefix.len], prefix);
-                @memcpy(pb[prefix.len .. prefix.len + ns.len], ns);
-                oi = emitPadded(buf, oi, max, width, pad_char, left, null, pb[0 .. prefix.len + ns.len]);
+                    std.mem.print(&nb, "{s}{x}", .{ prefix, v })) catch "";
+                oi = emitPadded(buf, oi, max, width, pad_char, left, null, text);
             } else if (c == 'u') {
-                const v = @as(u32, @truncate(args[ai]));
+                const v = args[ai];
                 ai += 1;
                 var nb: [32]u8 = undefined;
-                const sign: ?u8 = if (force_sign) '+' else if (space_sign) ' ' else null;
+                const sign = signChar(false, force_sign, space_sign);
                 oi = emitPadded(buf, oi, max, width, pad_char, left, sign, std.mem.print(&nb, "{d}", .{v}) catch "");
             } else if (c == 'c') {
                 const ch = [1]u8{@truncate(args[ai])};
@@ -450,40 +350,31 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
                 ai += 1;
             } else if (c == 'f' or c == 'e' or c == 'E' or c == 'g' or c == 'G') {
                 // Floating point: double is 8 bytes (2 x u32 on stack)
-                {
-                    const lo: u32 = @truncate(args[ai]);
-                    const hi: u32 = @truncate(args[ai + 1]);
-                    ai += 2;
-                    const bits: u64 = (@as(u64, hi) << 32) | @as(u64, lo);
-                    const val: f64 = @bitCast(bits);
-                    // A float with no precision prints six fractional digits,
-                    // and an explicit one (including ".0") prints exactly
-                    // that many, so "$%.0f" of 3.5 reads "4" and not "3.5".
-                    const prec: usize = if (precision_given) @min(precision, 20) else 6;
-                    // The exact %f of a huge magnitude (1e300 needs 309
-                    // integer digits) exceeds the old 512-byte scratch only
-                    // at the margins; 1200 covers 309 + precision + exponent.
-                    const sign: ?u8 = if (val < 0 or std.math.signbit(val))
-                        '-'
-                    else if (force_sign)
-                        '+'
-                    else if (space_sign)
-                        ' '
-                    else
-                        null;
-                    const mag = if (val < 0) -val else val;
-                    var nb: [1200]u8 = undefined;
-                    const text: []const u8 = if (std.math.isNan(mag) or std.math.isInf(mag))
-                        // Neither has a C exponent form, so it passes through
-                        // spelled out, with the sign in the field.
-                        if (std.math.isNan(mag)) "nan" else "inf"
-                    else switch (c) {
-                        'f' => formatFixed(mag, prec, alt, &nb),
-                        'e', 'E' => formatSci(mag, prec, c == 'E', alt, &nb),
-                        else => formatGeneral(mag, prec, c == 'G', alt, &nb),
-                    };
-                    oi = emitPadded(buf, oi, max, width, pad_char, left, sign, text);
-                }
+                const bits: u64 = (@as(u64, args[ai + 1]) << 32) | args[ai];
+                ai += 2;
+                const val: f64 = @bitCast(bits);
+                const mag = @abs(val);
+                const sign = signChar(std.math.signbit(val), force_sign, space_sign);
+                // A float with no precision prints six fractional digits,
+                // and an explicit one (including ".0") prints exactly
+                // that many, so "$%.0f" of 3.5 reads "4" and not "3.5".
+                const prec: usize = if (precision_given) @min(precision, 20) else 6;
+                // The exact %f of a huge magnitude (1e300 needs 309
+                // integer digits) exceeds the old 512-byte scratch only
+                // at the margins; 1200 covers 309 + precision + exponent.
+                var nb: [1200]u8 = undefined;
+                // NaN and infinity have no C exponent form, so they pass
+                // through spelled out, with the sign in the field.
+                const text: []const u8 = if (std.math.isNan(mag))
+                    "nan"
+                else if (std.math.isInf(mag))
+                    "inf"
+                else switch (c) {
+                    'f' => formatFixed(exactDecimal(mag), prec, alt, &nb),
+                    'e', 'E' => formatSci(exactDecimal(mag), prec, c == 'E', alt, &nb),
+                    else => formatGeneral(exactDecimal(mag), prec, c == 'G', alt, &nb),
+                };
+                oi = emitPadded(buf, oi, max, width, pad_char, left, sign, text);
             } else if (c == '%') {
                 if (oi < max - 1) {
                     buf[oi] = '%';
@@ -521,30 +412,24 @@ fn stub_printf_native(fmt_ptr: usize, ...) callconv(.c) i32 {
 }
 
 fn printf_impl(fmt: [*:0]const u8, ap: usize) i32 {
-    var buf: [4096]u8 = undefined;
-    const len = x86_vsnprintf(&buf, 4096, fmt, ap);
-    if (trace.enable_tracing) trace.print("MSVCRT: printf '{s}'\n", .{buf[0..len]});
-    const out_file = @import("../host_io.zig").fileFromFd(1); // stdout
-    @import("../../win32/host_io.zig").writeAllToFile(out_file, buf[0..len]) catch |err| {
-        // -1 signals failure; log and set errno so the cause is not lost
-        // (puts/fputs do the same for their writes).
-        log.err("MSVCRT: printf write to stdout failed, {d} bytes lost: {t}", .{ len, err });
-        @import("state.zig").setErrno(5); // EIO
-        return -1;
-    };
-    return @intCast(len);
+    return printStdout("printf", fmt, ap);
 }
 
 /// Prints formatted output to the standard output stream using a pointer to a list of arguments.
 /// Implementation status: Fully implemented
 pub fn vprintf(fmt: [*:0]const u8, ap: [*]const u32) callconv(.c) i32 {
+    return printStdout("vprintf", fmt, @intFromPtr(ap));
+}
+
+fn printStdout(comptime name: []const u8, fmt: [*:0]const u8, ap: usize) i32 {
     var buf: [4096]u8 = undefined;
-    const len = x86_vsnprintf(&buf, 4096, fmt, @intFromPtr(ap));
-    if (trace.enable_tracing) trace.print("MSVCRT: vprintf '{s}'\n", .{buf[0..len]});
-    const out_file = @import("../host_io.zig").fileFromFd(1);
-    @import("../../win32/host_io.zig").writeAllToFile(out_file, buf[0..len]) catch |err| {
-        log.err("MSVCRT: vprintf write to stdout failed, {d} bytes lost: {t}", .{ len, err });
-        @import("state.zig").setErrno(5); // EIO
+    const len = x86_vsnprintf(&buf, 4096, fmt, ap);
+    if (trace.enable_tracing) trace.print("MSVCRT: " ++ name ++ " '{s}'\n", .{buf[0..len]});
+    host_io.writeAllToFile(host_io.fileFromFd(1), buf[0..len]) catch |err| {
+        // -1 signals failure; log and set errno so the cause is not lost
+        // (puts/fputs do the same for their writes).
+        log.err("MSVCRT: " ++ name ++ " write to stdout failed, {d} bytes lost: {t}", .{ len, err });
+        state.setErrno(5); // EIO
         return -1;
     };
     return @intCast(len);
@@ -562,17 +447,17 @@ pub fn vfprintf(stream: ?*anyopaque, fmt: [*:0]const u8, ap: [*]const u32) callc
     const iob_end = iob_base + @sizeOf(@TypeOf(io.msvcrt_iob));
     const stream_addr = if (stream) |s| @intFromPtr(s) else 0;
     const out_file = if (stream_addr >= iob_base and stream_addr < iob_end)
-        @import("../host_io.zig").fileFromFd(@intCast((stream_addr - iob_base) / @sizeOf(io.MSVCRT_FILE)))
+        host_io.fileFromFd(@intCast((stream_addr - iob_base) / @sizeOf(io.MSVCRT_FILE)))
     else if (stream != null)
-        io.getFile(stream) orelse @import("../host_io.zig").fileFromFd(1)
+        io.getFile(stream) orelse host_io.fileFromFd(1)
     else
-        @import("../host_io.zig").fileFromFd(1);
-    @import("../../win32/host_io.zig").writeAllToFile(out_file, buf[0..len]) catch |err| {
+        host_io.fileFromFd(1);
+    host_io.writeAllToFile(out_file, buf[0..len]) catch |err| {
         // Match fwrite: set the _IOERR indicator (and errno) so ferror()
         // agrees with the -1 return instead of reporting a clean stream
         // over lost output.
         io.setStreamError(stream, "vfprintf", err);
-        @import("state.zig").setErrno(5); // EIO
+        state.setErrno(5); // EIO
         return -1;
     };
     return @intCast(len);
@@ -581,10 +466,14 @@ pub fn vfprintf(stream: ?*anyopaque, fmt: [*:0]const u8, ap: [*]const u32) callc
 /// Writes formatted data to a string using a pointer to a list of arguments.
 /// Implementation status: Fully implemented
 pub fn vsnprintf(out: [*]u8, max: usize, fmt: [*:0]const u8, ap: [*]const u32) callconv(.c) i32 {
+    return printBounded("_vsnprintf", out, max, fmt, @intFromPtr(ap));
+}
+
+fn printBounded(comptime name: []const u8, out: [*]u8, max: usize, fmt: [*:0]const u8, ap: usize) i32 {
     if (max == 0) return 0;
     var buf: [4096]u8 = undefined;
-    const len = x86_vsnprintf(&buf, 4096, fmt, @intFromPtr(ap));
-    if (trace.enable_tracing) trace.print("MSVCRT: _vsnprintf '{s}'\n", .{buf[0..len]});
+    const len = x86_vsnprintf(&buf, 4096, fmt, ap);
+    if (trace.enable_tracing) trace.print("MSVCRT: " ++ name ++ " '{s}'\n", .{buf[0..len]});
     const copy_len = @min(len, max - 1);
     @memcpy(out[0..copy_len], buf[0..copy_len]);
     out[copy_len] = 0;
@@ -600,26 +489,13 @@ pub const snprintf = if (!platform.is_x86) stub_snprintf_wasm else stub_snprintf
 // `max` is a count, not an address: the variadic registration path translates
 // every usize fixed parameter, so it has to be typed u32 to survive intact.
 fn stub_snprintf_wasm(out: [*]u8, max: u32, fmt: [*:0]const u8, ap: usize) callconv(.c) i32 {
-    return snprintf_impl(out, @as(usize, max), fmt, ap);
+    return printBounded("_snprintf", out, @as(usize, max), fmt, ap);
 }
 
 fn stub_snprintf_native(buf_ptr: usize, max: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
     var ap = @cVaStart();
     defer @cVaEnd(&ap);
-    return snprintf_impl(@ptrFromInt(buf_ptr), max, @ptrFromInt(fmt_ptr), va_list_to_usize(ap));
-}
-
-fn snprintf_impl(out: [*]u8, max: usize, fmt: [*:0]const u8, ap: usize) i32 {
-    if (max == 0) return 0;
-    var buf: [4096]u8 = undefined;
-    const len = x86_vsnprintf(&buf, 4096, fmt, ap);
-    if (trace.enable_tracing) trace.print("MSVCRT: _snprintf '{s}'\n", .{buf[0..len]});
-    const copy_len = @min(len, max - 1);
-    @memcpy(out[0..copy_len], buf[0..copy_len]);
-    out[copy_len] = 0;
-    // -1 signals truncation to the caller; the copied length would look like
-    // a complete write.
-    return if (len >= max) -1 else @as(i32, @intCast(copy_len));
+    return printBounded("_snprintf", @ptrFromInt(buf_ptr), max, @ptrFromInt(fmt_ptr), va_list_to_usize(ap));
 }
 
 /// Writes formatted data to a wide-character string.
@@ -717,7 +593,6 @@ pub fn sprintf_impl(out: [*]u8, fmt: [*:0]const u8, ap: usize) i32 {
 /// Implementation status: Fully implemented
 pub fn puts(str: [*:0]const u8) callconv(.c) i32 {
     const s = std.mem.span(str);
-    const host_io = @import("../host_io.zig");
     const f = host_io.fileFromFd(1);
     // Emit the string and its newline in a single write so a failure cannot
     // leave a stray newline on stdout, and report the failure: returning 0
@@ -748,7 +623,7 @@ pub fn fputs(str: [*:0]const u8, file_ptr: ?*anyopaque) callconv(.c) i32 {
     const s = std.mem.span(str);
     if (trace.enable_tracing) trace.print("MSVCRT: fputs '{s}'\n", .{s});
     if (io.getFile(file_ptr)) |file| {
-        @import("../host_io.zig").writeAllToFile(file, s) catch |err| {
+        host_io.writeAllToFile(file, s) catch |err| {
             log.err("MSVCRT: fputs write failed, {d} bytes lost: {t}", .{ s.len, err });
             return -1;
         };
@@ -934,7 +809,7 @@ pub fn sscanf_impl(input: [*:0]const u8, fmt_str: [*:0]const u8, ap: usize) i32 
                 // Default target is float (4 bytes); 'l' widens to double.
                 // Overflow yields +/-HUGE_VAL (Inf here) per C, which
                 // parseFloat already produces for "1e9999".
-                const scanned = @import("string.zig").scanFloatPrefix(f64, buf, buf_idx) orelse break;
+                const scanned = string.scanFloatPrefix(f64, buf, buf_idx) orelse break;
                 if (out_addr != 0) {
                     const out: [*]u8 = @ptrFromInt(out_addr);
                     // 'l' was consumed above without touching `size` (for

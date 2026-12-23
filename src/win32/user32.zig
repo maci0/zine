@@ -117,7 +117,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SetMenu", menu.SetMenu);
     try environment.addBuiltinExportComptime(m, "DestroyMenu", menu.stub_DestroyMenu);
     try environment.addBuiltinExportComptime(m, "GetSubMenu", menu.stub_GetSubMenu);
-    try environment.addBuiltinExportComptime(m, "TrackPopupMenu", menu.stub_TrackPopupMenu);
+    try environment.addBuiltinExportComptime(m, "TrackPopupMenu", menu.TrackPopupMenu);
     try environment.addBuiltinExportComptime(m, "AppendMenuA", menu.stub_AppendMenuA);
     try environment.addBuiltinExportComptime(m, "CheckMenuItem", menu.CheckMenuItem);
 
@@ -410,7 +410,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "AllowSetForegroundWindow", stub_ret0_1);
     try environment.addBuiltinExportComptime(m, "GetMenuItemRect", stub_ret0_4);
     try environment.addBuiltinExportComptime(m, "MonitorFromWindow", stub_MonitorFromWindow);
-    try environment.addBuiltinExportComptime(m, "OemToCharBuffA", stub_OemToCharBuffA);
+    try environment.addBuiltinExportComptime(m, "OemToCharBuffA", stub_CharToOemBuffA);
     try environment.addBuiltinExportComptime(m, "SetWindowsHookExW", message.stub_SetWindowsHookExA);
     try environment.addBuiltinExportComptime(m, "GetNextDlgTabItem", stub_ret0_3);
 
@@ -504,112 +504,8 @@ const stub_ret0_9 = stub_common.stub_args(9);
 // --- Shared Types ---
 
 /// Shared types/state live in user32/state.zig so submodules read them
-/// without importing this facade (which imports them). Re-exported here
-/// for the entry points and other DLLs that already name them through us.
-pub const state = @import("user32/state.zig");
-pub const RECT = state.RECT;
-pub const MSG = state.MSG;
-pub const SM_CXBORDER = state.SM_CXBORDER;
-pub const SM_CYBORDER = state.SM_CYBORDER;
-pub const SM_CXFRAME = state.SM_CXFRAME;
-pub const SM_CYFRAME = state.SM_CYFRAME;
-pub const SM_CXDLGFRAME = state.SM_CXDLGFRAME;
-pub const SM_CYDLGFRAME = state.SM_CYDLGFRAME;
-pub const SM_CYCAPTION = state.SM_CYCAPTION;
-pub const SM_CYMENU = state.SM_CYMENU;
-pub const SM_CXEDGE = state.SM_CXEDGE;
-pub const SM_CYEDGE = state.SM_CYEDGE;
-pub const WS_BORDER = state.WS_BORDER;
-pub const WS_CAPTION = state.WS_CAPTION;
-pub const WS_DLGFRAME = state.WS_DLGFRAME;
-pub const WS_THICKFRAME = state.WS_THICKFRAME;
-pub const WS_VSCROLL = state.WS_VSCROLL;
-pub const WS_HSCROLL = state.WS_HSCROLL;
-pub const WS_EX_CLIENTEDGE = state.WS_EX_CLIENTEDGE;
-pub const WS_EX_WINDOWEDGE = state.WS_EX_WINDOWEDGE;
-pub const WS_EX_STATICEDGE = state.WS_EX_STATICEDGE;
-pub const getGlobalWndproc = state.getGlobalWndproc;
-pub const setGlobalWndproc = state.setGlobalWndproc;
-pub const getGlobalHwnd = state.getGlobalHwnd;
-pub const setGlobalHwnd = state.setGlobalHwnd;
-pub const getMainFormCreated = state.getMainFormCreated;
-pub const setMainFormCreated = state.setMainFormCreated;
-pub const getNeedsPaint = state.getNeedsPaint;
-pub const setNeedsPaint = state.setNeedsPaint;
-pub const getWndclassBgBrush = state.getWndclassBgBrush;
-pub const setWndclassBgBrush = state.setWndclassBgBrush;
-pub const getBgNeedsErase = state.getBgNeedsErase;
-pub const setBgNeedsErase = state.setBgNeedsErase;
-pub const getFocusedHwnd = state.getFocusedHwnd;
-pub const setFocusedHwnd = state.setFocusedHwnd;
-pub const main_window_title = &state.main_window_title;
-pub const main_window_title_len = &state.main_window_title_len;
-pub const copyAnsiToGuest = state.copyAnsiToGuest;
-pub const ansiLen = state.ansiLen;
-pub const window_table_mutex = &state.window_table_mutex;
-pub const setMainWindowTitle = state.setMainWindowTitle;
-pub const copyMainWindowTitle = state.copyMainWindowTitle;
-pub const WindowInfo = state.WindowInfo;
-pub const window_info_table = &state.window_info_table;
-pub const window_info_count = &state.window_info_count;
-pub const window_info_mutex = &state.window_info_mutex;
-pub const findWindowInfoLocked = state.findWindowInfoLocked;
-pub const getWindowInfoLocked = state.getWindowInfoLocked;
-pub const getWindowInfo = state.getWindowInfo;
-pub const snapshotWindowInfo = state.snapshotWindowInfo;
-pub const snapshotAllWindowInfo = state.snapshotAllWindowInfo;
-pub const findWindowInfo = state.findWindowInfo;
-pub const removeWindowInfo = state.removeWindowInfo;
-pub const setWndProc = state.setWndProc;
-pub const getWndProc = state.getWndProc;
-pub const updateWindowInfo = state.updateWindowInfo;
-pub const getEditHwnd = state.getEditHwnd;
-pub const setEditHwnd = state.setEditHwnd;
-pub const getRichEditHwnd = state.getRichEditHwnd;
-pub const setRichEditHwnd = state.setRichEditHwnd;
-pub const getEditSelStart = state.getEditSelStart;
-pub const setEditSelStart = state.setEditSelStart;
-pub const getEditSelEnd = state.getEditSelEnd;
-pub const setEditSelEnd = state.setEditSelEnd;
-pub const HwndText = state.HwndText;
-pub const hwnd_texts = &state.hwnd_texts;
-pub const hwnd_text_count = &state.hwnd_text_count;
-pub const hwnd_text_mutex = &state.hwnd_text_mutex;
-pub const setHwndText = state.setHwndText;
-pub const copyHwndText = state.copyHwndText;
-pub const getHwndText = state.getHwndText;
-pub const removeHwndText = state.removeHwndText;
-pub const getWindowStyle = state.getWindowStyle;
-pub const setWindowStyle = state.setWindowStyle;
-pub const getWindowExStyle = state.getWindowExStyle;
-pub const setWindowExStyle = state.setWindowExStyle;
-pub const getWindowX = state.getWindowX;
-pub const setWindowX = state.setWindowX;
-pub const getWindowY = state.getWindowY;
-pub const setWindowY = state.setWindowY;
-pub const getWindowWidth = state.getWindowWidth;
-pub const setWindowWidth = state.setWindowWidth;
-pub const getWindowHeight = state.getWindowHeight;
-pub const setWindowHeight = state.setWindowHeight;
-pub const getWindowHasMenu = state.getWindowHasMenu;
-pub const setWindowHasMenu = state.setWindowHasMenu;
-pub const getCurrentClientWidth = state.getCurrentClientWidth;
-pub const setCurrentClientWidth = state.setCurrentClientWidth;
-pub const getCurrentClientHeight = state.getCurrentClientHeight;
-pub const setCurrentClientHeight = state.setCurrentClientHeight;
-pub const getHasActivated = state.getHasActivated;
-pub const setHasActivated = state.setHasActivated;
-pub const pending_command = &state.pending_command;
-pub const pending_command_mutex = &state.pending_command_mutex;
-pub const pending_messages = &state.pending_messages;
-pub const pending_messages_head = &state.pending_messages_head;
-pub const pending_messages_tail = &state.pending_messages_tail;
-pub const enqueuePendingMessage = state.enqueuePendingMessage;
-pub const calcFrameAdjustments = state.calcFrameAdjustments;
-pub const msgTime = state.msgTime;
-pub const postCommand = state.postCommand;
-pub const postGenericMessage = state.postGenericMessage;
-pub const callWndProcSafe = state.callWndProcSafe;
+/// without importing this facade (which imports them).
+const state = @import("user32/state.zig");
 
 // --- Renderer Input Callbacks ---
 
@@ -618,7 +514,7 @@ fn handleCommand(id: u32) void {
     // WM_COMMAND is delivered (real button-class behavior).
     const msg_mod = @import("user32/message.zig");
     msg_mod.toggleAutoButton(id);
-    postCommand(id);
+    state.postCommand(id);
 }
 
 fn handleListboxSelect(id: u32, index: i32) void {
@@ -627,13 +523,13 @@ fn handleListboxSelect(id: u32, index: i32) void {
 }
 
 fn handleClose() void {
-    postGenericMessage(w32.WM_CLOSE, 0, 0);
+    state.postGenericMessage(w32.WM_CLOSE, 0, 0);
 }
 
 fn handleExternalResize(clientW: i32, clientH: i32, sizeType: usize) void {
     if (clientW <= 0 or clientH <= 0) return;
 
-    const adj = calcFrameAdjustments(state.getWindowStyle(), state.getWindowHasMenu(), state.getWindowExStyle());
+    const adj = state.calcFrameAdjustments(state.getWindowStyle(), state.getWindowHasMenu(), state.getWindowExStyle());
     state.setCurrentClientWidth(clientW);
     state.setCurrentClientHeight(clientH);
     state.setWindowWidth(clientW + adj.left + adj.right);
@@ -641,7 +537,7 @@ fn handleExternalResize(clientW: i32, clientH: i32, sizeType: usize) void {
 
     const w: u32 = @intCast(@as(u16, @truncate(@as(u32, @bitCast(clientW)))));
     const h: u32 = @intCast(@as(u16, @truncate(@as(u32, @bitCast(clientH)))));
-    postGenericMessage(w32.WM_SIZE, sizeType, @as(isize, @intCast((h << 16) | w)));
+    state.postGenericMessage(w32.WM_SIZE, sizeType, @as(isize, @intCast((h << 16) | w)));
 }
 
 fn handleKeyEvent(vk_code: usize, is_down: bool) void {
@@ -681,19 +577,15 @@ fn handleKeyEvent(vk_code: usize, is_down: bool) void {
     // control has focus (SetFocus / IsDialogMessage Tab), deliver there so
     // WM_KEYDOWN → TranslateMessage → WM_CHAR reaches the edit control etc.
     const focused = state.getFocusedHwnd();
-    const target_hwnd = if (focused != 0 and focused != state.getGlobalHwnd())
-        focused
-    else
-        state.getGlobalHwnd();
-    const msg_mod = @import("user32/message.zig");
-    msg_mod.postMessageTo(target_hwnd, msg_id, vk_code, @as(isize, @intCast(@as(i32, @bitCast(lp)))));
+    const target_hwnd = if (focused != 0) focused else state.getGlobalHwnd();
+    state.postMessageTo(target_hwnd, msg_id, vk_code, @as(isize, @intCast(@as(i32, @bitCast(lp)))));
 }
 
 fn handleWheelEvent(delta: i32, x: i32, y: i32) void {
     // WM_MOUSEWHEEL: wParam = (delta << 16) | key flags, lParam = screen coords
     const w: u32 = @bitCast(@as(i32, delta) << 16);
     const lp: i32 = ((y & 0xFFFF) << 16) | (x & 0xFFFF);
-    postGenericMessage(w32.WM_MOUSEWHEEL, w, @intCast(lp));
+    state.postGenericMessage(w32.WM_MOUSEWHEEL, w, @intCast(lp));
 }
 
 fn handleMouseEvent(msg_id: u32, x: i32, y: i32) void {
@@ -713,40 +605,23 @@ fn handleMouseEvent(msg_id: u32, x: i32, y: i32) void {
     rend.last_mouse_x = x;
     rend.last_mouse_y = y;
 
-    // Button state for DirectInput mouse (0x80 = pressed), paired with the
-    // DIMOFS offset to report.
-    const button: ?struct { offset: u8, pressed: u8 } = switch (msg_id) {
-        w32.WM_LBUTTONDOWN => blk: {
-            rend.mouse_buttons[0] = 0x80;
-            break :blk .{ .offset = 12, .pressed = 0x80 };
-        },
-        w32.WM_LBUTTONUP => blk: {
-            rend.mouse_buttons[0] = 0;
-            break :blk .{ .offset = 12, .pressed = 0x00 };
-        },
-        w32.WM_RBUTTONDOWN => blk: {
-            rend.mouse_buttons[1] = 0x80;
-            break :blk .{ .offset = 13, .pressed = 0x80 };
-        },
-        w32.WM_RBUTTONUP => blk: {
-            rend.mouse_buttons[1] = 0;
-            break :blk .{ .offset = 13, .pressed = 0x00 };
-        },
-        w32.WM_MBUTTONDOWN => blk: {
-            rend.mouse_buttons[2] = 0x80;
-            break :blk .{ .offset = 14, .pressed = 0x80 };
-        },
-        w32.WM_MBUTTONUP => blk: {
-            rend.mouse_buttons[2] = 0;
-            break :blk .{ .offset = 14, .pressed = 0x00 };
-        },
+    // Button state for DirectInput mouse (0x80 = pressed). The buttons are
+    // numbered as in `mouse_buttons`, and DIMOFS_BUTTON0 = 12.
+    const button: ?struct { index: u8, pressed: u8 } = switch (msg_id) {
+        w32.WM_LBUTTONDOWN => .{ .index = 0, .pressed = 0x80 },
+        w32.WM_LBUTTONUP => .{ .index = 0, .pressed = 0 },
+        w32.WM_RBUTTONDOWN => .{ .index = 1, .pressed = 0x80 },
+        w32.WM_RBUTTONUP => .{ .index = 1, .pressed = 0 },
+        w32.WM_MBUTTONDOWN => .{ .index = 2, .pressed = 0x80 },
+        w32.WM_MBUTTONUP => .{ .index = 2, .pressed = 0 },
         else => null,
     };
+    if (button) |b| rend.mouse_buttons[b.index] = b.pressed;
     rend.input_mutex.unlock();
 
     if (dx != 0) dinput.pushMouseEvent(0, @bitCast(dx)); // DIMOFS_X = 0
     if (dy != 0) dinput.pushMouseEvent(4, @bitCast(dy)); // DIMOFS_Y = 4
-    if (button) |b| dinput.pushMouseEvent(b.offset, b.pressed);
+    if (button) |b| dinput.pushMouseEvent(12 + b.index, b.pressed);
 
     // lParam = MAKELPARAM(x, y) = (y << 16) | (x & 0xFFFF)
     const lx: u32 = @as(u32, @bitCast(x)) & 0xFFFF;
@@ -755,13 +630,10 @@ fn handleMouseEvent(msg_id: u32, x: i32, y: i32) void {
 
     // wParam = key flags (MK_LBUTTON / MK_RBUTTON)
     var wParam: usize = 0;
-    if (msg_id == w32.WM_LBUTTONDOWN or msg_id == w32.WM_MOUSEMOVE) {
-        // Set MK_LBUTTON if this is a down event or if left mouse is held during move
-        if (msg_id == w32.WM_LBUTTONDOWN) wParam |= w32.MK_LBUTTON;
-    }
+    if (msg_id == w32.WM_LBUTTONDOWN) wParam |= w32.MK_LBUTTON;
     if (msg_id == w32.WM_RBUTTONDOWN) wParam |= w32.MK_RBUTTON;
 
-    postGenericMessage(msg_id, wParam, lParam);
+    state.postGenericMessage(msg_id, wParam, lParam);
 }
 
 // --- SEH / WndProc Safe Call ---
@@ -840,7 +712,7 @@ fn stub_CallWindowProcW(lpPrevWndFunc: usize, hWnd: usize, msg: u32, wParam: usi
 
     // Safety check - use callWndProcSafe to prevent SEH crashes if the old proc faults
     var err_flag: u32 = 0;
-    return callWndProcSafe(lpPrevWndFunc, hWnd, msg, wParam, lParam, &err_flag);
+    return state.callWndProcSafe(lpPrevWndFunc, hWnd, msg, wParam, lParam, &err_flag);
 }
 
 // --- DefFrameProcA / DefMDIChildProcA ---
@@ -863,21 +735,13 @@ fn stub_DefMDIChildProcA(hWnd: usize, uMsg: u32, wParam: usize, lParam: isize) c
 // destination length read past the end of the source and filled the caller's
 // buffer with whatever followed it. Win32 returns the number of characters
 // converted, not TRUE.
-fn oemToCharBuff(lpszSrc: usize, lpszDst: usize, cchDstLength: u32) callconv(w32cc.WINAPI) i32 {
+fn stub_CharToOemBuffA(lpszSrc: usize, lpszDst: usize, cchDstLength: u32) callconv(w32cc.WINAPI) i32 {
     if (lpszSrc == 0 or lpszDst == 0 or cchDstLength == 0) return 0;
     const src = @as([*]const u8, @ptrFromInt(trace.addr(lpszSrc)));
     const dst = @as([*]u8, @ptrFromInt(trace.addr(lpszDst)));
     var i: u32 = 0;
     while (i < cchDstLength and src[i] != 0) : (i += 1) dst[i] = src[i];
     return @intCast(i);
-}
-
-fn stub_CharToOemBuffA(lpszSrc: usize, lpszDst: usize, cchDstLength: u32) callconv(w32cc.WINAPI) i32 {
-    return oemToCharBuff(lpszSrc, lpszDst, cchDstLength);
-}
-
-fn stub_OemToCharBuffA(lpszSrc: usize, lpszDst: usize, cchDstLength: u32) callconv(w32cc.WINAPI) i32 {
-    return oemToCharBuff(lpszSrc, lpszDst, cchDstLength);
 }
 
 // --- GetLastActivePopup ---
@@ -917,29 +781,29 @@ fn stub_EndDeferWindowPos(hWinPosInfo: usize) callconv(w32cc.WINAPI) i32 {
 
 test "calcFrameAdjustments returns correct bounds" {
     // 1. Thick frame + Caption
-    const adj1 = calcFrameAdjustments(WS_THICKFRAME | WS_CAPTION, false, 0);
-    try std.testing.expectEqual(@as(i32, SM_CXFRAME), adj1.left);
-    try std.testing.expectEqual(@as(i32, SM_CXFRAME), adj1.right);
-    try std.testing.expectEqual(@as(i32, SM_CYFRAME + SM_CYCAPTION), adj1.top);
-    try std.testing.expectEqual(@as(i32, SM_CYFRAME), adj1.bottom);
+    const adj1 = state.calcFrameAdjustments(state.WS_THICKFRAME | state.WS_CAPTION, false, 0);
+    try std.testing.expectEqual(@as(i32, state.SM_CXFRAME), adj1.left);
+    try std.testing.expectEqual(@as(i32, state.SM_CXFRAME), adj1.right);
+    try std.testing.expectEqual(@as(i32, state.SM_CYFRAME + state.SM_CYCAPTION), adj1.top);
+    try std.testing.expectEqual(@as(i32, state.SM_CYFRAME), adj1.bottom);
 
     // 2. Dialog frame + Menu
-    const adj2 = calcFrameAdjustments(WS_DLGFRAME, true, 0);
-    try std.testing.expectEqual(@as(i32, SM_CXDLGFRAME), adj2.left);
-    try std.testing.expectEqual(@as(i32, SM_CXDLGFRAME), adj2.right);
-    try std.testing.expectEqual(@as(i32, SM_CYDLGFRAME + SM_CYMENU), adj2.top);
-    try std.testing.expectEqual(@as(i32, SM_CYDLGFRAME), adj2.bottom);
+    const adj2 = state.calcFrameAdjustments(state.WS_DLGFRAME, true, 0);
+    try std.testing.expectEqual(@as(i32, state.SM_CXDLGFRAME), adj2.left);
+    try std.testing.expectEqual(@as(i32, state.SM_CXDLGFRAME), adj2.right);
+    try std.testing.expectEqual(@as(i32, state.SM_CYDLGFRAME + state.SM_CYMENU), adj2.top);
+    try std.testing.expectEqual(@as(i32, state.SM_CYDLGFRAME), adj2.bottom);
 
     // 3. Border + Client Edge
-    const adj3 = calcFrameAdjustments(WS_BORDER, false, WS_EX_CLIENTEDGE);
-    try std.testing.expectEqual(@as(i32, SM_CXBORDER + SM_CXEDGE), adj3.left);
-    try std.testing.expectEqual(@as(i32, SM_CXBORDER + SM_CXEDGE), adj3.right);
-    try std.testing.expectEqual(@as(i32, SM_CYBORDER + SM_CYEDGE), adj3.top);
-    try std.testing.expectEqual(@as(i32, SM_CYBORDER + SM_CYEDGE), adj3.bottom);
+    const adj3 = state.calcFrameAdjustments(state.WS_BORDER, false, state.WS_EX_CLIENTEDGE);
+    try std.testing.expectEqual(@as(i32, state.SM_CXBORDER + state.SM_CXEDGE), adj3.left);
+    try std.testing.expectEqual(@as(i32, state.SM_CXBORDER + state.SM_CXEDGE), adj3.right);
+    try std.testing.expectEqual(@as(i32, state.SM_CYBORDER + state.SM_CYEDGE), adj3.top);
+    try std.testing.expectEqual(@as(i32, state.SM_CYBORDER + state.SM_CYEDGE), adj3.bottom);
 
     // 4. No frame, no caption, no menu: zero adjustments. A stray bit must
     // not invent a border a frameless guest window does not have.
-    const adj0 = calcFrameAdjustments(0, false, 0);
+    const adj0 = state.calcFrameAdjustments(0, false, 0);
     try std.testing.expectEqual(@as(i32, 0), adj0.left);
     try std.testing.expectEqual(@as(i32, 0), adj0.top);
     try std.testing.expectEqual(@as(i32, 0), adj0.right);
@@ -947,24 +811,24 @@ test "calcFrameAdjustments returns correct bounds" {
 
     // 5. Scrollbars widen only right/bottom, caption adds only to top.
     // WS_CAPTION is both caption bits; a single caption bit adds nothing.
-    const adj_scroll = calcFrameAdjustments(WS_VSCROLL | WS_HSCROLL, false, 0);
+    const adj_scroll = state.calcFrameAdjustments(state.WS_VSCROLL | state.WS_HSCROLL, false, 0);
     try std.testing.expectEqual(@as(i32, 0), adj_scroll.left);
     try std.testing.expectEqual(@as(i32, 0), adj_scroll.top);
     try std.testing.expectEqual(@as(i32, 17), adj_scroll.right);
     try std.testing.expectEqual(@as(i32, 17), adj_scroll.bottom);
-    const adj_half_caption = calcFrameAdjustments(WS_CAPTION & ~@as(u32, 0x00C00000), false, 0);
+    const adj_half_caption = state.calcFrameAdjustments(state.WS_CAPTION & ~@as(u32, 0x00C00000), false, 0);
     try std.testing.expectEqual(@as(i32, 0), adj_half_caption.top);
 
     // 6. WindowEdge and StaticEdge ex-styles stack with ClientEdge widths.
-    const adj_wedge = calcFrameAdjustments(0, false, WS_EX_WINDOWEDGE);
-    try std.testing.expectEqual(@as(i32, SM_CXEDGE), adj_wedge.left);
-    try std.testing.expectEqual(@as(i32, SM_CXEDGE), adj_wedge.right);
-    try std.testing.expectEqual(@as(i32, SM_CYEDGE), adj_wedge.top);
-    try std.testing.expectEqual(@as(i32, SM_CYEDGE), adj_wedge.bottom);
-    const adj_sedge = calcFrameAdjustments(0, false, WS_EX_STATICEDGE);
-    try std.testing.expectEqual(@as(i32, SM_CXBORDER), adj_sedge.left);
-    try std.testing.expectEqual(@as(i32, SM_CYBORDER), adj_sedge.top);
-    try std.testing.expectEqual(@as(i32, SM_CYBORDER), adj_sedge.bottom);
+    const adj_wedge = state.calcFrameAdjustments(0, false, state.WS_EX_WINDOWEDGE);
+    try std.testing.expectEqual(@as(i32, state.SM_CXEDGE), adj_wedge.left);
+    try std.testing.expectEqual(@as(i32, state.SM_CXEDGE), adj_wedge.right);
+    try std.testing.expectEqual(@as(i32, state.SM_CYEDGE), adj_wedge.top);
+    try std.testing.expectEqual(@as(i32, state.SM_CYEDGE), adj_wedge.bottom);
+    const adj_sedge = state.calcFrameAdjustments(0, false, state.WS_EX_STATICEDGE);
+    try std.testing.expectEqual(@as(i32, state.SM_CXBORDER), adj_sedge.left);
+    try std.testing.expectEqual(@as(i32, state.SM_CYBORDER), adj_sedge.top);
+    try std.testing.expectEqual(@as(i32, state.SM_CYBORDER), adj_sedge.bottom);
 }
 
 // IsCharAlphaA/W, IsCharAlphaNumericA/W, IsCharLowerA/W, IsCharUpperA/W.
@@ -1052,7 +916,7 @@ fn stub_CallWindowProcA(lpPrevWndFunc: usize, hWnd: usize, Msg: u32, wParam: usi
     if (trace.enable_tracing) trace.print("USER32: CallWindowProcA(proc=0x{X}, hwnd=0x{X}, Msg=0x{X})\n", .{ lpPrevWndFunc, hWnd, Msg });
     if (lpPrevWndFunc == 0) return 0;
     var err_flag: u32 = 0;
-    return callWndProcSafe(lpPrevWndFunc, hWnd, Msg, wParam, lParam, &err_flag);
+    return state.callWndProcSafe(lpPrevWndFunc, hWnd, Msg, wParam, lParam, &err_flag);
 }
 
 // Window info / hwnd text registry lifecycle: entries must be removed on
@@ -1066,23 +930,23 @@ test "removeWindowInfo drops destroyed windows" {
     }
 
     state.window_info_count = 0;
-    _ = getWindowInfo(0x1111).?;
-    _ = getWindowInfo(0x2222).?;
-    _ = getWindowInfo(0x3333).?;
+    _ = state.getWindowInfo(0x1111).?;
+    _ = state.getWindowInfo(0x2222).?;
+    _ = state.getWindowInfo(0x3333).?;
     try std.testing.expectEqual(@as(usize, 3), state.window_info_count);
 
-    setWndProc(0x1111, 0xBEEF);
-    removeWindowInfo(0x2222);
+    state.setWndProc(0x1111, 0xBEEF);
+    state.removeWindowInfo(0x2222);
     try std.testing.expectEqual(@as(usize, 2), state.window_info_count);
     for (state.window_info_table[0..state.window_info_count]) |*e| {
         try std.testing.expect(e.hwnd != 0x2222);
     }
 
     // Remaining lookups still resolve.
-    try std.testing.expectEqual(@as(usize, 0xBEEF), getWndProc(0x1111).?);
+    try std.testing.expectEqual(@as(usize, 0xBEEF), state.getWndProc(0x1111).?);
 
-    removeWindowInfo(0x1111);
-    removeWindowInfo(0x3333);
+    state.removeWindowInfo(0x1111);
+    state.removeWindowInfo(0x3333);
     try std.testing.expectEqual(@as(usize, 0), state.window_info_count);
 }
 
@@ -1095,35 +959,32 @@ test "read-only probes neither allocate nor resurrect dead windows" {
     }
 
     state.window_info_count = 0;
-    setWndProc(0x7777, 0xBEEF);
+    state.setWndProc(0x7777, 0xBEEF);
     try std.testing.expectEqual(@as(usize, 1), state.window_info_count);
-    removeWindowInfo(0x7777);
+    state.removeWindowInfo(0x7777);
     try std.testing.expectEqual(@as(usize, 0), state.window_info_count);
-    try std.testing.expectEqual(@as(?usize, null), getWndProc(0x7777));
-    try std.testing.expectEqual(@as(?*WindowInfo, null), findWindowInfo(0x7777));
+    try std.testing.expectEqual(@as(?usize, null), state.getWndProc(0x7777));
+    try std.testing.expectEqual(@as(?*state.WindowInfo, null), state.findWindowInfo(0x7777));
     for (0..MAX_WINDOWS) |i| {
-        _ = findWindowInfo(0x9000 + i);
+        _ = state.findWindowInfo(0x9000 + i);
     }
     try std.testing.expectEqual(@as(usize, 0), state.window_info_count);
 }
 
-test "removeHwndText drops destroyed windows" {
+test "removing a window text drops destroyed windows" {
     const saved_texts = state.hwnd_texts;
-    const saved_count = state.hwnd_text_count;
-    defer {
-        state.hwnd_texts = saved_texts;
-        state.hwnd_text_count = saved_count;
-    }
+    defer state.hwnd_texts = saved_texts;
 
-    state.hwnd_text_count = 0;
-    setHwndText(0x4444, "hello");
-    setHwndText(0x5555, "world");
-    try std.testing.expectEqual(@as(usize, 2), state.hwnd_text_count);
+    state.hwnd_texts.count = 0;
+    state.hwnd_texts.set(0x4444, "hello");
+    state.hwnd_texts.set(0x5555, "world");
+    try std.testing.expectEqual(@as(usize, 2), state.hwnd_texts.count);
 
-    removeHwndText(0x4444);
-    try std.testing.expectEqual(@as(usize, 1), state.hwnd_text_count);
-    try std.testing.expectEqualStrings("world", getHwndText(0x5555));
+    state.hwnd_texts.remove(0x4444);
+    try std.testing.expectEqual(@as(usize, 1), state.hwnd_texts.count);
+    var text_buf: [512]u8 = undefined;
+    try std.testing.expectEqualStrings("world", state.hwnd_texts.copy(0x5555, &text_buf));
 
-    removeHwndText(0x4444); // unknown hwnd is a no-op
-    try std.testing.expectEqual(@as(usize, 1), state.hwnd_text_count);
+    state.hwnd_texts.remove(0x4444); // unknown hwnd is a no-op
+    try std.testing.expectEqual(@as(usize, 1), state.hwnd_texts.count);
 }

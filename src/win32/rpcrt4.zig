@@ -108,17 +108,13 @@ pub fn stub_RpcStringFreeA(string_ptr: usize) callconv(w32cc.WINAPI) i32 {
             // pointers, so a guest-owned string stays untouched.
             // A guest caller's double free would corrupt the guest
             // free list, which C makes UB anyway.
-            if (x86_memory.guest_memory) |gmem| {
-                if (platform.is_native) {
-                    // Native WASM-mode test host: the pointer may be a
-                    // raw_alloc block translated by the caller; raw_free
-                    // handles both guest and native blocks.
-                    @import("shared.zig").raw_free(@ptrFromInt(trace.addr(@as(usize, str))));
-                } else {
-                    gmem.guestFreeSized(str, 37);
-                }
+            // On a native host with guest memory (the WASM-mode test host)
+            // the pointer may be a raw_alloc block translated by the caller;
+            // raw_free handles both guest and native blocks.
+            if (platform.is_native or x86_memory.guest_memory == null) {
+                @import("shared.zig").raw_free(@ptrFromInt(trace.addr(str)));
             } else {
-                @import("shared.zig").raw_free(@ptrFromInt(trace.addr(@as(usize, str))));
+                x86_memory.guest_memory.?.guestFreeSized(str, 37);
             }
         }
     }

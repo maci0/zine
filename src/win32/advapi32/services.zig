@@ -10,38 +10,26 @@ const w32cc = @import("../../calling_convention.zig");
 /// Implementation status: Partially implemented (returns hardcoded "User")
 pub fn GetUserNameA(lpBuffer: ?[*]u8, pcbBuffer: ?*u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: GetUserNameA\n", .{});
-    const name = "User";
-    if (lpBuffer) |buf| {
-        if (pcbBuffer) |cb| {
-            if (cb.* >= name.len + 1) {
-                @memcpy(buf[0..name.len], name);
-                buf[name.len] = 0;
-                cb.* = @intCast(name.len + 1);
-                return 1;
-            }
-        }
-    }
-    if (pcbBuffer) |cb| cb.* = @intCast(name.len + 1);
-    return 0;
+    return copyUserName(u8, lpBuffer, pcbBuffer);
 }
 
 /// Wide-char version of GetUserNameA. Returns hardcoded L"User".
 /// Implementation status: Partially implemented (returns hardcoded "User")
 pub fn GetUserNameW(lpBuffer: ?[*]u16, pcbBuffer: ?*u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("ADVAPI32: GetUserNameW\n", .{});
-    const name = [_]u16{ 'U', 's', 'e', 'r', 0 };
-    const name_chars: u32 = 5; // 4 chars + null
-    if (lpBuffer) |buf| {
-        if (pcbBuffer) |cb| {
-            if (cb.* >= name_chars) {
-                for (0..name_chars) |i| buf[i] = name[i];
-                cb.* = name_chars;
-                return 1;
-            }
-        }
-    }
-    if (pcbBuffer) |cb| cb.* = name_chars;
-    return 0;
+    return copyUserName(u16, lpBuffer, pcbBuffer);
+}
+
+/// The size slot always receives the length with the NUL, copied or not.
+fn copyUserName(comptime C: type, buffer: ?[*]C, size: ?*u32) i32 {
+    const name = [_]C{ 'U', 's', 'e', 'r', 0 };
+    const cb = size orelse return 0;
+    const capacity = cb.*;
+    cb.* = name.len;
+    const buf = buffer orelse return 0;
+    if (capacity < name.len) return 0;
+    buf[0..name.len].* = name;
+    return 1;
 }
 
 /// Advances the fake CSP handle CryptAcquireContext hands out: each
@@ -209,10 +197,7 @@ pub fn ControlService(hService: usize, dwControl: u32, lpServiceStatus: usize) c
         // INTERROGATE (4) → RUNNING, STOP (1) → STOP_PENDING
         status[1] = if (dwControl == 1) @as(u32, 3) else @as(u32, 4);
         status[2] = 0x05; // SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PAUSE_CONTINUE
-        status[3] = 0;
-        status[4] = 0;
-        status[5] = 0;
-        status[6] = 0;
+        @memset(status[3..7], 0);
     }
     return 1; // TRUE
 }
@@ -224,11 +209,8 @@ pub fn QueryServiceStatus(hService: usize, lpServiceStatus: usize) callconv(w32c
         const status = @as([*]u32, @ptrFromInt(lpServiceStatus));
         status[0] = 0x10; // SERVICE_WIN32_OWN_PROCESS
         status[1] = 1; // SERVICE_STOPPED
-        status[2] = 0; // dwControlsAccepted
-        status[3] = 0; // dwWin32ExitCode
-        status[4] = 0; // dwServiceSpecificExitCode
-        status[5] = 0; // dwCheckPoint
-        status[6] = 0; // dwWaitHint
+        // Controls accepted, exit codes, checkpoint and wait hint
+        @memset(status[2..7], 0);
     }
     return 1; // TRUE
 }

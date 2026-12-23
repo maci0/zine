@@ -21,20 +21,16 @@ const unicase = @import("unicase.zig");
 /// U+FFFD REPLACEMENT CHARACTER, the substitution for an unpaired surrogate.
 const replacement: u21 = 0xFFFD;
 
-/// Decode one UTF-16 sequence starting at `i`, returning the code point and
-/// the index of the last code unit it consumed. An unpaired surrogate
-/// decodes to U+FFFD and consumes one unit.
-fn nextCodepoint(wide: []const u16, i: usize) struct { cp: u21, next: usize } {
-    const unit = wide[i];
-    if (unit >= 0xD800 and unit < 0xDC00) {
-        if (i + 1 < wide.len and wide[i + 1] >= 0xDC00 and wide[i + 1] < 0xE000) {
-            const cp: u21 = 0x10000 + ((@as(u21, unit) - 0xD800) << 10) + (@as(u21, wide[i + 1]) - 0xDC00);
-            return .{ .cp = cp, .next = i + 2 };
-        }
-        return .{ .cp = replacement, .next = i + 1 };
-    }
-    if (unit >= 0xDC00 and unit < 0xE000) return .{ .cp = replacement, .next = i + 1 };
-    return .{ .cp = unit, .next = i + 1 };
+/// Decode the UTF-16 sequence at `pos` and advance past it. An unpaired
+/// surrogate decodes to U+FFFD and consumes one unit.
+fn nextCodepoint(wide: []const u16, pos: *usize) u21 {
+    const unit = wide[pos.*];
+    pos.* += 1;
+    if (!std.unicode.utf16IsHighSurrogate(unit)) return if (std.unicode.utf16IsLowSurrogate(unit)) replacement else unit;
+    if (pos.* >= wide.len or !std.unicode.utf16IsLowSurrogate(wide[pos.*])) return replacement;
+    const low = wide[pos.*];
+    pos.* += 1;
+    return 0x10000 + ((@as(u21, unit) - 0xD800) << 10) + (low - 0xDC00);
 }
 
 /// Convert UTF-16 to UTF-8 in `out`, stopping on a code point boundary when
@@ -43,43 +39,21 @@ pub fn wideToUtf8(wide: []const u16, out: []u8) []const u8 {
     var n: usize = 0;
     var i: usize = 0;
     while (i < wide.len) {
-        const step = nextCodepoint(wide, i);
-        i = step.next;
-        const width = std.unicode.utf8CodepointSequenceLength(step.cp) catch break;
+        const cp = nextCodepoint(wide, &i);
+        const width = std.unicode.utf8CodepointSequenceLength(cp) catch break;
         if (n + width > out.len) break;
-        n += std.unicode.utf8Encode(step.cp, out[n..]) catch break;
+        n += std.unicode.utf8Encode(cp, out[n..]) catch break;
     }
     return out[0..n];
-}
-
-/// Encode one code point as UTF-16 (1 or 2 code units, surrogate pair).
-/// Surrogate code points never reach here: `nextCodepoint` replaces them.
-fn encodeUtf16(cp: u21, out: *[2]u16) usize {
-    if (cp < 0x10000) {
-        out[0] = @intCast(cp);
-        return 1;
-    }
-    const v = cp - 0x10000;
-    out[0] = @intCast(0xD800 + (v >> 10));
-    out[1] = @intCast(0xDC00 + (v & 0x3FF));
-    return 2;
 }
 
 /// Number of UTF-16 code units `utf8ToWide` produces for `utf8`, so the
 /// wide length getters report what the wide text getters will copy.
 pub fn utf16Len(utf8: []const u8) usize {
-    var scratch: [2]u16 = undefined;
+    const view = std.unicode.Utf8View.init(utf8) catch return utf8.len;
     var n: usize = 0;
-    const view = std.unicode.Utf8View.init(utf8) catch {
-        for (utf8) |b| {
-            n += encodeUtf16(if (b < 0x80) b else replacement, &scratch);
-        }
-        return n;
-    };
     var it = view.iterator();
-    while (it.nextCodepoint()) |cp| {
-        n += encodeUtf16(cp, &scratch);
-    }
+    while (it.nextCodepoint()) |cp| n += if (cp < 0x10000) 1 else 2;
     return n;
 }
 
@@ -88,27 +62,24 @@ pub fn utf16Len(utf8: []const u8) usize {
 /// that was corrupted upstream still yields displayable text. Returns the
 /// number of code units written.
 pub fn utf8ToWide(utf8: []const u8, out: []u16) usize {
-    var pos: usize = 0;
     const view = std.unicode.Utf8View.init(utf8) catch {
-        for (utf8) |b| {
-            var pair: [2]u16 = undefined;
-            const n = encodeUtf16(if (b < 0x80) b else replacement, &pair);
-            if (pos + n > out.len) break;
-            for (pair[0..n]) |u| {
-                out[pos] = u;
-                pos += 1;
-            }
-        }
-        return pos;
+        const n = @min(utf8.len, out.len);
+        for (out[0..n], utf8[0..n]) |*unit, b| unit.* = if (b < 0x80) b else replacement;
+        return n;
     };
+    var pos: usize = 0;
     var it = view.iterator();
     while (it.nextCodepoint()) |cp| {
-        var pair: [2]u16 = undefined;
-        const n = encodeUtf16(cp, &pair);
-        if (pos + n > out.len) break;
-        for (pair[0..n]) |u| {
-            out[pos] = u;
+        if (cp < 0x10000) {
+            if (pos + 1 > out.len) break;
+            out[pos] = @intCast(cp);
             pos += 1;
+        } else {
+            if (pos + 2 > out.len) break;
+            const v = cp - 0x10000;
+            out[pos] = @intCast(0xD800 + (v >> 10));
+            out[pos + 1] = @intCast(0xDC00 + (v & 0x3FF));
+            pos += 2;
         }
     }
     return pos;
@@ -231,12 +202,6 @@ pub fn isPureAscii(s: []const u8) bool {
     return true;
 }
 
-/// Case-insensitive comparison for a name the host filesystem holds as
-/// arbitrary bytes (filenames, module names). Folds per code point when both
-/// sides are valid UTF-8, and falls back to folding ASCII bytes otherwise, so
-/// a name that is not valid UTF-8 still matches the same bytes in another
-/// case. A case that matters only above ASCII ("CAFÉ.TXT" against
-/// "café.txt") resolves through the first branch.
 /// One-pass ASCII-fold comparison: `true`/`false` when every byte pair up
 /// to the deciding difference is ASCII (ASCII bytes decompose to
 /// themselves and fold to lowercase, so a differing ASCII pair settles the
@@ -245,22 +210,20 @@ pub fn isPureAscii(s: []const u8) bool {
 /// pair also yields `null`: the longer side's tail may carry a combining
 /// mark the folded path would absorb.
 fn eqlAsciiFold(a: []const u8, b: []const u8) ?bool {
-    if (a.len != b.len) {
-        // A deciding pair can still settle it before any non-ASCII byte.
-        const n = @min(a.len, b.len);
-        for (a[0..n], b[0..n]) |ca, cb| {
-            if (ca >= 0x80 or cb >= 0x80) return null;
-            if (std.ascii.toLower(ca) != std.ascii.toLower(cb)) return false;
-        }
-        return null;
-    }
-    for (a, b) |ca, cb| {
+    const n = @min(a.len, b.len);
+    for (a[0..n], b[0..n]) |ca, cb| {
         if (ca >= 0x80 or cb >= 0x80) return null;
         if (std.ascii.toLower(ca) != std.ascii.toLower(cb)) return false;
     }
-    return true;
+    return if (a.len == b.len) true else null;
 }
 
+/// Case-insensitive comparison for a name the host filesystem holds as
+/// arbitrary bytes (filenames, module names). Folds per code point when both
+/// sides are valid UTF-8, and falls back to folding ASCII bytes otherwise, so
+/// a name that is not valid UTF-8 still matches the same bytes in another
+/// case. A case that matters only above ASCII ("CAFÉ.TXT" against
+/// "café.txt") resolves through the first branch.
 pub fn eqlIgnoreCaseName(a: []const u8, b: []const u8) bool {
     // Pure ASCII on both sides is the overwhelming case (env names, class
     // names, module names): one pass both proves ASCII and compares,
@@ -294,15 +257,14 @@ pub fn foldKeyUtf8(name: []const u8, out: []u8) []const u8 {
         const n = @min(name.len, out.len);
         return std.ascii.lowerString(out[0..n], name[0..n]);
     }
-    const view = std.unicode.Utf8View.init(name) catch {
+    if (!std.unicode.utf8ValidateSlice(name)) {
         // CP1252 fallback, matching eqlIgnoreCaseName: fold accented
         // bytes (0xC9 -> 0xE9), not only ASCII, or a key and a comparison
         // disagree about whether two spellings are one name.
         const n = @min(name.len, out.len);
         for (0..n) |i| out[i] = unicase.toLowerAnsiByte(name[i]);
         return out[0..n];
-    };
-    _ = view;
+    }
     // FoldedIter decomposes, folds, and canonically orders combining marks
     // exactly as eqlFolded compares, so a key and a comparison can never
     // disagree about whether two spellings are one name.
@@ -382,108 +344,14 @@ pub fn upperCodepoint(cp: u21) u21 {
     return cp;
 }
 
-/// One step of the decomposed-fold stream over UTF-16 units, mirroring
-/// `nfd.FoldedIter` for wide text: decode a code point, split it into
-/// canonical pieces, fold each piece, and canonically reorder combining
-/// marks within a starter segment. Used by the wide comparison helpers so
-/// an astral letter folds as a whole code point and an NFC spelling meets
-/// its NFD twin, instead of comparing surrogate halves byte-wise.
-pub const WideFoldIter = struct {
-    wide: []const u16,
-    unit_pos: usize = 0,
-    peeked: ?Decoded = null,
-    seg: [32]u21 = undefined,
-    seg_len: usize = 0,
-    seg_pos: usize = 0,
-    overflow: [32]u21 = undefined,
-    overflow_len: usize = 0,
-    done: bool = false,
+/// `nfd.FoldedIter` for wide text, so an astral letter folds as a whole code
+/// point and an NFC spelling meets its NFD twin, instead of comparing
+/// surrogate halves byte-wise.
+const WideFoldIter = nfd.FoldedTextIter(u16, decodeUtf16);
 
-    const Decoded = struct { cp: u21, next: usize };
-
-    fn readCp(self: *WideFoldIter) ?Decoded {
-        if (self.peeked) |p| {
-            self.peeked = null;
-            return p;
-        }
-        if (self.unit_pos >= self.wide.len) return null;
-        const step = nextCodepoint(self.wide, self.unit_pos);
-        self.unit_pos = step.next;
-        return .{ .cp = step.cp, .next = step.next };
-    }
-
-    fn fillSegment(self: *WideFoldIter) bool {
-        self.seg_len = 0;
-        self.seg_pos = 0;
-        var first = true;
-        while (true) {
-            const decoded = self.readCp() orelse break;
-            var pieces: [nfd.max_decomp]u21 = undefined;
-            const count = nfd.decompose(decoded.cp, &pieces);
-            if (!first and nfd.combiningClass(pieces[0]) == 0) {
-                self.peeked = decoded;
-                break;
-            }
-            first = false;
-            // Past overflow the pieces are dropped, matching FoldedIter:
-            // 32 buffered plus 32 held already exceed any real name, and
-            // the comparison stays total.
-            for (pieces[0..count]) |piece| {
-                const folded = foldCodepoint(piece);
-                if (self.seg_len < self.seg.len) {
-                    self.seg[self.seg_len] = folded;
-                    self.seg_len += 1;
-                } else if (self.overflow_len < self.overflow.len) {
-                    self.overflow[self.overflow_len] = folded;
-                    self.overflow_len += 1;
-                }
-            }
-            if (self.seg_len >= self.seg.len) break;
-        }
-        sortMarks(&self.seg, self.seg_len);
-        return self.seg_len > 0;
-    }
-
-    fn sortMarks(seg: []u21, len: usize) void {
-        if (len <= 2) return;
-        for (1..len) |idx| {
-            const key = seg[idx];
-            const kc = nfd.combiningClass(key);
-            var j = idx;
-            while (j > 1 and nfd.combiningClass(seg[j - 1]) > kc) {
-                seg[j] = seg[j - 1];
-                j -= 1;
-            }
-            seg[j] = key;
-        }
-    }
-
-    pub fn nextCp(self: *WideFoldIter) ?u21 {
-        while (true) {
-            if (self.seg_pos < self.seg_len) {
-                const cp = self.seg[self.seg_pos];
-                self.seg_pos += 1;
-                if (self.seg_pos == self.seg_len) {
-                    self.seg_len = 0;
-                    self.seg_pos = 0;
-                }
-                return cp;
-            }
-            if (self.done) return null;
-            if (self.overflow_len > 0) {
-                @memcpy(self.seg[0..self.overflow_len], self.overflow[0..self.overflow_len]);
-                self.seg_len = self.overflow_len;
-                self.overflow_len = 0;
-                self.seg_pos = 0;
-                continue;
-            }
-            if (!self.fillSegment()) {
-                self.done = true;
-                return null;
-            }
-        }
-    }
-};
+fn decodeUtf16(wide: []const u16, pos: *usize) error{InvalidText}!u21 {
+    return nextCodepoint(wide, pos);
+}
 
 /// Case-insensitive wide comparison over folded code points (astral-aware,
 /// NFC/NFD-insensitive). Returns -1/0/1 by first differing folded piece,
@@ -515,23 +383,17 @@ pub fn eqlWideIgnoreCase(a: []const u16, b: []const u16) i32 {
 }
 
 fn eqlWideIgnoreCaseFolded(a: []const u16, b: []const u16) i32 {
-    const as = stripWideNul(a);
-    const bs = stripWideNul(b);
-    var ia = WideFoldIter{ .wide = as };
-    var ib = WideFoldIter{ .wide = bs };
+    // Wide spans handed to the stubs are usually copied out of a fixed
+    // buffer past the terminator.
+    var ia = WideFoldIter{ .text = std.mem.sliceTo(a, 0) };
+    var ib = WideFoldIter{ .text = std.mem.sliceTo(b, 0) };
     while (true) {
-        const lhs = ia.nextCp();
-        const rhs = ib.nextCp();
-        if (lhs == null and rhs == null) return 0;
-        if (lhs == null) return -1;
-        if (rhs == null) return 1;
-        if (lhs.? < rhs.?) return -1;
-        if (lhs.? > rhs.?) return 1;
+        const lhs = ia.next(foldCodepoint) orelse return if (ib.next(foldCodepoint) == null) 0 else -1;
+        const rhs = ib.next(foldCodepoint) orelse return 1;
+        if (lhs != rhs) return if (lhs < rhs) -1 else 1;
     }
 }
 
-/// Drop a trailing NUL unit and anything after it: wide spans handed to
-/// the stubs are usually copied out of a fixed buffer past the terminator.
 /// Start byte of the last grapheme cluster in `text[0..end]`: the previous
 /// code point, extended back over combining marks, variation selectors,
 /// skin-tone modifiers, a ZWJ-joined sequence, and a regional-indicator
@@ -606,13 +468,6 @@ fn decodeAt(text: []const u8, at: usize) ?u21 {
     const seq_len = std.unicode.utf8ByteSequenceLength(text[at]) catch return null;
     if (at + seq_len > text.len) return null;
     return std.unicode.utf8Decode(text[at .. at + seq_len]) catch null;
-}
-
-pub fn stripWideNul(wide: []const u16) []const u16 {
-    for (wide, 0..) |unit, idx| {
-        if (unit == 0) return wide[0..idx];
-    }
-    return wide;
 }
 
 const testing = std.testing;

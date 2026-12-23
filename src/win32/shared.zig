@@ -50,46 +50,39 @@ pub var smc_invalidate_cache: ?*const fn () callconv(.c) void = null;
 const runtime = @import("../runtime.zig");
 
 const heap_chunk_size: usize = 16 * 1024 * 1024; // 16 MB per chunk
-const heap_free_cap: usize = 4096;
-/// Per-class free stacks: classes 0..11 pop/push in O(1) at their own
-/// cursor; class 12 (overflow) holds exact-size entries scanned linearly.
-var heap_free_ptrs: [heap_free_cap]?[*]u8 = @as([heap_free_cap]?[*]u8, @splat(null));
-var heap_free_sizes: [heap_free_cap]usize = @as([heap_free_cap]usize, @splat(0));
-/// Stack cursors for classes 0..11, and the overflow scan bound for
-/// class 12 (`heap_free_overflow_count` pop/pushes there).
-var heap_free_class_counts: [12]usize = @splat(0);
-var heap_free_overflow_count: usize = 0;
+/// Pooled blocks per size class. The bound is per class: a push to a full
+/// class evicts its own oldest slot, never another class's.
+const heap_free_per_class: usize = 315;
+/// One free stack per class; see `heapFreeClass`.
+var heap_free_ptrs: [heap_free_class_count][heap_free_per_class][*]u8 = undefined;
+var heap_free_counts: [heap_free_class_count]usize = @splat(0);
+/// Block sizes of the overflow class, whose entries differ in size.
+var heap_free_overflow_sizes: [heap_free_per_class]usize = undefined;
 var heap_free_pos: usize = 0;
-/// Overflow entries start here; classes 0..11 occupy `cap/13` slots each
-/// (315 * 13 = 4095, one spare) so the per-class bound is structural:
-/// a push to a full class evicts its own oldest slot, never another
-/// class's. Overflow gets the same share.
-const heap_free_per_class: usize = heap_free_cap / 13;
-fn heapFreeClassBase(cls: usize) usize {
-    return cls * heap_free_per_class;
-}
 
 /// Size classes over the pooled blocks above: class `c < 12` covers
 /// `(8 << c, 8 << (c+1)]` bytes (class 12 is overflow, exact-size
 /// only). Blocks are pooled at their *class* size — freed blocks round
 /// up, allocations round up, and the bump carve is the class size.
-/// One stack per class (`heap_free_stacks`), so a lookup pops its own
+/// One stack per class (`heap_free_ptrs`), so a lookup pops its own
 /// class in O(1): the flat table it replaced scanned all 4096 slots on
 /// every alloc, hit or miss (Delphi FastMM churn). The overflow class
 /// keeps an exact-size scan, but only over its own entries. Indexing
 /// is by `total >> 3` class bits of the 8-byte-aligned size; see
 /// `heapFreeClass`.
 const heap_free_class_count: usize = 13;
+const heap_overflow_class: usize = heap_free_class_count - 1;
 
 inline fn heapFreeClass(aligned: usize) usize {
     if (aligned <= 8) return 0;
     const bit = @bitSizeOf(usize) - 1 - @clz(aligned -% 1);
     const cls = bit -% 2;
-    return if (cls >= heap_free_class_count) heap_free_class_count - 1 else @intCast(cls);
+    return @min(cls, heap_overflow_class);
 }
 
-inline fn heapClassSize(cls: usize) usize {
-    return @as(usize, 8) << @intCast(cls);
+/// Size a block of `aligned` bytes is carved and pooled at.
+inline fn heapBlockSize(cls: usize, aligned: usize) usize {
+    return if (cls == heap_overflow_class) aligned else @as(usize, 8) << @intCast(cls);
 }
 var heap_base: ?[*]u8 = null;
 var heap_pos: usize = 0;
@@ -164,31 +157,19 @@ fn heapAlloc(size: usize) ?[*]u8 {
     defer heap_mutex.unlock();
     const aligned = (size + 7) & ~@as(usize, 7); // 8-byte align
     const cls = heapFreeClass(aligned);
-    const want = if (cls < heap_free_class_count - 1) heapClassSize(cls) else aligned;
-    if (cls < heap_free_class_count - 1) {
-        const base = heapFreeClassBase(cls);
-        if (heap_free_class_counts[cls] > 0) {
-            heap_free_class_counts[cls] -= 1;
-            const idx = base + heap_free_class_counts[cls];
-            const p = heap_free_ptrs[idx].?;
-            heap_free_ptrs[idx] = null;
-            @memset(p[0..want], 0);
-            return p;
-        }
-    } else {
-        const base = heapFreeClassBase(heap_free_class_count - 1);
-        var i: usize = 0;
-        while (i < heap_free_overflow_count) : (i += 1) {
-            if (heap_free_sizes[base + i] == want) {
-                const p = heap_free_ptrs[base + i].?;
-                const last = heap_free_overflow_count - 1;
-                heap_free_ptrs[base + i] = heap_free_ptrs[base + last];
-                heap_free_sizes[base + i] = heap_free_sizes[base + last];
-                heap_free_overflow_count -= 1;
-                @memset(p[0..want], 0);
-                return p;
-            }
-        }
+    const want = heapBlockSize(cls, aligned);
+    const blocks = heap_free_ptrs[cls][0..heap_free_counts[cls]];
+    const reusable = if (cls == heap_overflow_class)
+        std.mem.findScalar(usize, heap_free_overflow_sizes[0..blocks.len], want)
+    else if (blocks.len > 0) blocks.len - 1 else null;
+    if (reusable) |i| {
+        const p = blocks[i];
+        const last = blocks.len - 1;
+        blocks[i] = blocks[last];
+        if (cls == heap_overflow_class) heap_free_overflow_sizes[i] = heap_free_overflow_sizes[last];
+        heap_free_counts[cls] = last;
+        @memset(p[0..want], 0);
+        return p;
     }
     if (heap_base == null or heap_pos + want > heap_cap) {
         const chunk_size = @max(want + 4096, heap_chunk_size);
@@ -209,37 +190,19 @@ fn heapFreeToList(base_ptr: [*]u8, size: usize) void {
     const aligned = (size + 7) & ~@as(usize, 7);
     if (aligned == 0) return;
     const cls = heapFreeClass(aligned);
-    const stored = if (cls < heap_free_class_count - 1) heapClassSize(cls) else aligned;
     heap_mutex.lock();
     defer heap_mutex.unlock();
-    const cls_base = heapFreeClassBase(cls);
-    if (cls < heap_free_class_count - 1) {
-        if (heap_free_class_counts[cls] < heap_free_per_class) {
-            const idx = cls_base + heap_free_class_counts[cls];
-            heap_free_ptrs[idx] = base_ptr;
-            heap_free_sizes[idx] = stored;
-            heap_free_class_counts[cls] += 1;
-        } else {
-            // Class full: evict its oldest slot (ring), losing only that
-            // block's reuse claim, never another class's entries.
-            const evict = cls_base + (heap_free_pos % heap_free_per_class);
-            heap_free_ptrs[evict] = base_ptr;
-            heap_free_sizes[evict] = stored;
-            heap_free_pos += 1;
-        }
+    var slot = heap_free_counts[cls];
+    if (slot < heap_free_per_class) {
+        heap_free_counts[cls] += 1;
     } else {
-        if (heap_free_overflow_count < heap_free_per_class) {
-            const idx = cls_base + heap_free_overflow_count;
-            heap_free_ptrs[idx] = base_ptr;
-            heap_free_sizes[idx] = stored;
-            heap_free_overflow_count += 1;
-        } else {
-            const evict = cls_base + (heap_free_pos % heap_free_per_class);
-            heap_free_ptrs[evict] = base_ptr;
-            heap_free_sizes[evict] = stored;
-            heap_free_pos += 1;
-        }
+        // Class full: evict its oldest slot (ring), losing only that
+        // block's reuse claim, never another class's entries.
+        slot = heap_free_pos % heap_free_per_class;
+        heap_free_pos += 1;
     }
+    heap_free_ptrs[cls][slot] = base_ptr;
+    if (cls == heap_overflow_class) heap_free_overflow_sizes[slot] = aligned;
 }
 
 /// Return a `raw_alloc` block for exact-size reuse. On WASM the block
@@ -460,24 +423,34 @@ var env_cache_mutex: runtime.Mutex = .{};
 pub fn invalidateEnvCache(name: []const u8) void {
     env_cache_mutex.lock();
     defer env_cache_mutex.unlock();
-    var i: usize = 0;
-    while (i < env_cache_len) : (i += 1) {
-        if (!text_utils.eqlIgnoreCaseName(env_cache[i].name, name)) continue;
-        // Free the cached copy before dropping the entry: raw_alloc blocks
-        // otherwise leak on every putenv of a cached name, growing the
-        // guest heap by the value's length per change.
-        raw_free(@ptrCast(env_cache[i].value));
-        env_cache_len -= 1;
-        if (i != env_cache_len) env_cache[i] = env_cache[env_cache_len];
-        return;
-    }
+    const i = envCacheIndex(name) orelse return;
+    // Free the cached copy before dropping the entry: raw_alloc blocks
+    // otherwise leak on every putenv of a cached name, growing the
+    // guest heap by the value's length per change.
+    raw_free(@ptrCast(env_cache[i].value));
+    env_cache_len -= 1;
+    if (i != env_cache_len) env_cache[i] = env_cache[env_cache_len];
 }
 
 pub fn cachedEnv(name: []const u8) ?[*:0]u8 {
     env_cache_mutex.lock();
     defer env_cache_mutex.unlock();
+    return env_cache[envCacheIndex(name) orelse return null].value;
+}
+
+/// Slot holding `name`, for callers holding `env_cache_mutex`.
+fn envCacheIndex(name: []const u8) ?usize {
+    for (env_cache[0..env_cache_len], 0..) |entry, i| {
+        if (text_utils.eqlIgnoreCaseName(entry.name, name)) return i;
+    }
+    return null;
+}
+
+/// The cached copy of `value` under `name`, for callers holding `env_cache_mutex`.
+fn cachedEnvValue(name: []const u8, value: []const u8) ?[*:0]u8 {
     for (env_cache[0..env_cache_len]) |entry| {
-        if (text_utils.eqlIgnoreCaseName(entry.name, name)) return entry.value;
+        if (text_utils.eqlIgnoreCaseName(entry.name, name) and
+            std.mem.eql(u8, std.mem.sliceTo(entry.value, 0), value)) return entry.value;
     }
     return null;
 }
@@ -489,16 +462,11 @@ pub fn cachedEnv(name: []const u8) ?[*:0]u8 {
 /// the cache together, or a repeat after an ambiguous failure) is
 /// indistinguishable from running it once.
 pub fn cacheEnv(name: []const u8, value: []const u8) ?[*:0]u8 {
-    env_cache_mutex.lock();
-    for (env_cache[0..env_cache_len]) |entry| {
-        if (text_utils.eqlIgnoreCaseName(entry.name, name) and
-            std.mem.eql(u8, std.mem.sliceTo(entry.value, 0), value))
-        {
-            env_cache_mutex.unlock();
-            return entry.value;
-        }
+    {
+        env_cache_mutex.lock();
+        defer env_cache_mutex.unlock();
+        if (cachedEnvValue(name, value)) |cached| return cached;
     }
-    env_cache_mutex.unlock();
 
     const ptr = @as([*]u8, @ptrCast(raw_alloc(value.len + 1) orelse return null));
     @memcpy(ptr[0..value.len], value);
@@ -507,29 +475,21 @@ pub fn cacheEnv(name: []const u8, value: []const u8) ?[*:0]u8 {
     env_cache_mutex.lock();
     defer env_cache_mutex.unlock();
     // A racing thread may have cached this name+value while raw_alloc ran.
-    const slot = blk: {
-        for (env_cache[0..env_cache_len]) |entry| {
-            if (text_utils.eqlIgnoreCaseName(entry.name, name) and
-                std.mem.eql(u8, std.mem.sliceTo(entry.value, 0), value))
-            {
-                raw_free(ptr);
-                return entry.value;
-            }
-        }
-        break :blk if (env_cache_len < env_cache_cap) blk2: {
-            const i = env_cache_len;
-            env_cache_len += 1;
-            break :blk2 i;
-        } else blk3: {
-            const i = env_cache_next;
-            env_cache_next = (env_cache_next + 1) % env_cache_cap;
-            // Evicted copy goes back to the recycling pool instead of leaking:
-            // a guest cycling more than env_cache_cap distinct names (include
-            // search does) otherwise grows the heap one value per lookup forever.
-            raw_free(@ptrCast(env_cache[i].value));
-            break :blk3 i;
-        };
-    };
+    if (cachedEnvValue(name, value)) |cached| {
+        raw_free(ptr);
+        return cached;
+    }
+    var slot = env_cache_len;
+    if (slot < env_cache_cap) {
+        env_cache_len += 1;
+    } else {
+        slot = env_cache_next;
+        env_cache_next = (env_cache_next + 1) % env_cache_cap;
+        // Evicted copy goes back to the recycling pool instead of leaking:
+        // a guest cycling more than env_cache_cap distinct names (include
+        // search does) otherwise grows the heap one value per lookup forever.
+        raw_free(@ptrCast(env_cache[slot].value));
+    }
     env_cache[slot] = .{ .name = name, .value = @ptrCast(ptr) };
     return @ptrCast(ptr);
 }
@@ -649,20 +609,7 @@ inline fn traceStub(comptime n: comptime_int) void {
 }
 
 fn StubType(comptime argc: usize) type {
-    return switch (argc) {
-        0 => *const fn () callconv(w32cc.WINAPI) usize,
-        1 => *const fn (usize) callconv(w32cc.WINAPI) usize,
-        2 => *const fn (usize, usize) callconv(w32cc.WINAPI) usize,
-        3 => *const fn (usize, usize, usize) callconv(w32cc.WINAPI) usize,
-        4 => *const fn (usize, usize, usize, usize) callconv(w32cc.WINAPI) usize,
-        5 => *const fn (usize, usize, usize, usize, usize) callconv(w32cc.WINAPI) usize,
-        6 => *const fn (usize, usize, usize, usize, usize, usize) callconv(w32cc.WINAPI) usize,
-        7 => *const fn (usize, usize, usize, usize, usize, usize, usize) callconv(w32cc.WINAPI) usize,
-        8 => *const fn (usize, usize, usize, usize, usize, usize, usize, usize) callconv(w32cc.WINAPI) usize,
-        9 => *const fn (usize, usize, usize, usize, usize, usize, usize, usize, usize) callconv(w32cc.WINAPI) usize,
-        10 => *const fn (usize, usize, usize, usize, usize, usize, usize, usize, usize, usize) callconv(w32cc.WINAPI) usize,
-        else => @compileError("max stub unsupported"),
-    };
+    return *const @Fn(&@as([argc]type, @splat(usize)), &@as([argc]std.lang.Type.Fn.ParamAttributes, @splat(.{})), usize, .{ .@"callconv" = w32cc.WINAPI });
 }
 
 /// Generates a no-op Win32 API stub taking `argc` arguments returning 0.
@@ -675,71 +622,61 @@ pub fn stub_args(comptime argc: usize) StubType(argc) {
             }
         }.f,
         1 => struct {
-            pub fn f(a: usize) callconv(w32cc.WINAPI) usize {
-                _ = a;
+            pub fn f(_: usize) callconv(w32cc.WINAPI) usize {
                 traceStub(1);
                 return 0;
             }
         }.f,
         2 => struct {
-            pub fn f(a: usize, b: usize) callconv(w32cc.WINAPI) usize {
-                _ = .{ a, b };
+            pub fn f(_: usize, _: usize) callconv(w32cc.WINAPI) usize {
                 traceStub(2);
                 return 0;
             }
         }.f,
         3 => struct {
-            pub fn f(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) usize {
-                _ = .{ a, b, c };
+            pub fn f(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
                 traceStub(3);
                 return 0;
             }
         }.f,
         4 => struct {
-            pub fn f(a: usize, b: usize, c: usize, d: usize) callconv(w32cc.WINAPI) usize {
-                _ = .{ a, b, c, d };
+            pub fn f(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
                 traceStub(4);
                 return 0;
             }
         }.f,
         5 => struct {
-            pub fn f(a: usize, b: usize, c: usize, d: usize, e: usize) callconv(w32cc.WINAPI) usize {
-                _ = .{ a, b, c, d, e };
+            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
                 traceStub(5);
                 return 0;
             }
         }.f,
         6 => struct {
-            pub fn f(a: usize, b: usize, c: usize, d: usize, e: usize, f_arg: usize) callconv(w32cc.WINAPI) usize {
-                _ = .{ a, b, c, d, e, f_arg };
+            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
                 traceStub(6);
                 return 0;
             }
         }.f,
         7 => struct {
-            pub fn f(a: usize, b: usize, c: usize, d: usize, e: usize, f_arg: usize, g: usize) callconv(w32cc.WINAPI) usize {
-                _ = .{ a, b, c, d, e, f_arg, g };
+            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
                 traceStub(7);
                 return 0;
             }
         }.f,
         8 => struct {
-            pub fn f(a: usize, b: usize, c: usize, d: usize, e: usize, f_arg: usize, g: usize, h: usize) callconv(w32cc.WINAPI) usize {
-                _ = .{ a, b, c, d, e, f_arg, g, h };
+            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
                 traceStub(8);
                 return 0;
             }
         }.f,
         9 => struct {
-            pub fn f(a: usize, b: usize, c: usize, d: usize, e: usize, f_arg: usize, g: usize, h: usize, i: usize) callconv(w32cc.WINAPI) usize {
-                _ = .{ a, b, c, d, e, f_arg, g, h, i };
+            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
                 traceStub(9);
                 return 0;
             }
         }.f,
         10 => struct {
-            pub fn f(a: usize, b: usize, c: usize, d: usize, e: usize, f_arg: usize, g: usize, h: usize, i: usize, j: usize) callconv(w32cc.WINAPI) usize {
-                _ = .{ a, b, c, d, e, f_arg, g, h, i, j };
+            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
                 traceStub(10);
                 return 0;
             }
@@ -751,8 +688,8 @@ pub fn stub_args(comptime argc: usize) StubType(argc) {
 /// Total pooled blocks across every class stack (test snapshot only;
 /// production paths pop/push per class in O(1) and never scan this).
 fn heapFreeTotal() usize {
-    var total: usize = heap_free_overflow_count;
-    for (heap_free_class_counts) |n| total += n;
+    var total: usize = 0;
+    for (heap_free_counts) |n| total += n;
     return total;
 }
 
@@ -763,21 +700,16 @@ test "raw_realloc frees the old block for reuse" {
     // the 32-byte class so the free evicts instead of pushing.
     heap_mutex.lock();
     const saved_ptrs = heap_free_ptrs;
-    const saved_sizes = heap_free_sizes;
-    const saved_counts = heap_free_class_counts;
-    const saved_overflow = heap_free_overflow_count;
+    const saved_sizes = heap_free_overflow_sizes;
+    const saved_counts = heap_free_counts;
     const saved_pos = heap_free_pos;
-    heap_free_ptrs = @splat(null);
-    heap_free_sizes = @splat(0);
-    heap_free_class_counts = @splat(0);
-    heap_free_overflow_count = 0;
+    heap_free_counts = @splat(0);
     heap_mutex.unlock();
     defer {
         heap_mutex.lock();
         heap_free_ptrs = saved_ptrs;
-        heap_free_sizes = saved_sizes;
-        heap_free_class_counts = saved_counts;
-        heap_free_overflow_count = saved_overflow;
+        heap_free_overflow_sizes = saved_sizes;
+        heap_free_counts = saved_counts;
         heap_free_pos = saved_pos;
         heap_mutex.unlock();
     }

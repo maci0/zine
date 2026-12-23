@@ -19,6 +19,21 @@ fn nullGdiObject(api: []const u8) usize {
     return 0;
 }
 
+/// Registers a new object and returns its handle, or NULL on a full table.
+fn createObject(api: []const u8, obj_type: state.ObjectType, data: @FieldType(state.GdiObject, "data")) usize {
+    const handle = state.nextHandle();
+    if (!state.registerObject(.{ .handle = handle, .obj_type = obj_type, .data = data })) return nullGdiObject(api);
+    return handle;
+}
+
+/// Stores the guest's face name (up to 32 bytes, NUL-terminated if shorter).
+fn setFaceName(fd: *state.FontData, face: *const [32]u8) void {
+    const len = std.mem.findScalar(u8, face, 0) orelse 32;
+    const stored = text_utils.truncateUtf8(face[0..len], 31);
+    @memcpy(fd.face_name[0..stored.len], stored);
+    fd.face_len = @intCast(stored.len);
+}
+
 /// Retrieve a handle to one of the stock GDI objects.
 /// Implementation status: Partially implemented
 pub fn GetStockObject(fnObject: i32) callconv(w32cc.WINAPI) usize {
@@ -37,48 +52,26 @@ pub fn GetStockObject(fnObject: i32) callconv(w32cc.WINAPI) usize {
 /// Implementation status: Partially implemented
 pub fn SelectObject(hdc: usize, h: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("GDI32: SelectObject(dc=0x{x}, obj=0x{x})\n", .{ hdc, h });
-    var old_obj: usize = 0;
-
-    if (state.copyObject(h)) |obj| {
-        state.gdi_mutex.lock();
-        defer state.gdi_mutex.unlock();
-        if (state.getDc(hdc)) |dc_entry| {
-            switch (obj.obj_type) {
-                .Bitmap => {
-                    old_obj = dc_entry.bitmap;
-                    dc_entry.bitmap = h;
-                },
-                .Brush => {
-                    old_obj = dc_entry.brush;
-                    dc_entry.brush = h;
-                },
-                .Pen => {
-                    old_obj = dc_entry.pen;
-                    dc_entry.pen = h;
-                },
-                .Font => {
-                    old_obj = dc_entry.font;
-                    dc_entry.font = h;
-                },
-                // Palette/Region cannot be selected into a DC; old_obj stays 0.
-                .Palette, .Region => {},
-            }
-        }
-    } else if (state.findDibCopy(h) != null) {
-        // Handle is a bitmap registered in the DIB registry (e.g. from CreateCompatibleBitmap)
-        state.gdi_mutex.lock();
-        defer state.gdi_mutex.unlock();
-        if (state.getDc(hdc)) |dc_entry| {
-            old_obj = dc_entry.bitmap;
-            dc_entry.bitmap = h;
-        }
-    }
     // Win32 returns the object that was previously selected, and NULL when
     // nothing was selected (or the object could not be selected). Returning
     // the requested handle on failure would make a guest's
     // `SelectObject(hdc, bad)` check pass and its `DeleteObject(old)` free a
     // live object.
-    return old_obj;
+    const obj = state.copyObject(h) orelse return 0;
+    state.gdi_mutex.lock();
+    defer state.gdi_mutex.unlock();
+    const dc = state.getDc(hdc) orelse return 0;
+    const selected: *usize = switch (obj.obj_type) {
+        .Bitmap => &dc.bitmap,
+        .Brush => &dc.brush,
+        .Pen => &dc.pen,
+        .Font => &dc.font,
+        // Palette/Region cannot be selected into a DC.
+        .Palette, .Region => return 0,
+    };
+    const old = selected.*;
+    selected.* = h;
+    return old;
 }
 
 /// Deletes a GDI object, releasing its pixel buffer when zine allocated one.
@@ -107,9 +100,7 @@ pub fn stub_DeleteObject(h: usize) callconv(w32cc.WINAPI) i32 {
 /// Create a logical brush that has the specified solid color.
 /// Implementation status: Partially implemented
 pub fn CreateSolidBrush(crColor: u32) callconv(w32cc.WINAPI) usize {
-    const handle = state.nextHandle();
-    if (!state.registerObject(.{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = crColor, .style = 0 } } })) return nullGdiObject("CreateSolidBrush");
-    return handle;
+    return createObject("CreateSolidBrush", .Brush, .{ .brush = .{ .color = crColor, .style = 0 } });
 }
 
 test "DeleteObject removes entries so create/delete cycles stay bounded" {
@@ -223,9 +214,7 @@ test "DeleteObject frees owned DIB buffers but not caller-owned ones" {
 /// Create a logical pen with the specified style, width, and color.
 /// Implementation status: Partially implemented
 pub fn CreatePen(iStyle: i32, cWidth: i32, crColor: u32) callconv(w32cc.WINAPI) usize {
-    const handle = state.nextHandle();
-    if (!state.registerObject(.{ .handle = handle, .obj_type = .Pen, .data = .{ .pen = .{ .color = crColor, .width = cWidth, .style = iStyle } } })) return nullGdiObject("CreatePen");
-    return handle;
+    return createObject("CreatePen", .Pen, .{ .pen = .{ .color = crColor, .width = cWidth, .style = iStyle } });
 }
 
 /// Create a logical font from a LOGFONT structure.
@@ -239,18 +228,12 @@ pub fn CreateFontIndirectA(lplf: ?*align(1) const w32.LOGFONTA) callconv(w32cc.W
         fd.weight = font.lfWeight;
         fd.italic = font.lfItalic != 0;
         fd.charset = font.lfCharSet;
-        const face = &font.lfFaceName;
-        const len = std.mem.findScalar(u8, face[0..32], 0) orelse 32;
-        const stored = text_utils.truncateUtf8(face[0..len], 31);
-        @memcpy(fd.face_name[0..stored.len], stored);
-        fd.face_len = @intCast(stored.len);
+        setFaceName(&fd, &font.lfFaceName);
         if (trace.enable_tracing) trace.print("GDI32: CreateFontIndirectA(face='{s}', h={d})\n", .{ fd.face_name[0..fd.face_len], fd.height });
     } else {
         if (trace.enable_tracing) trace.print("GDI32: CreateFontIndirectA(NULL)\n", .{});
     }
-    const handle = state.nextHandle();
-    if (!state.registerObject(.{ .handle = handle, .obj_type = .Font, .data = .{ .font = fd } })) return nullGdiObject("CreateFontIndirectA");
-    return handle;
+    return createObject("CreateFontIndirectA", .Font, .{ .font = fd });
 }
 
 /// Create a bitmap compatible with the device that is associated with the specified DC.
@@ -377,30 +360,9 @@ pub fn CreateDIBSection(_: usize, pbmi: usize, _: u32, ppvBits: usize, _: usize,
 pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
     if (c <= 0) return 0;
 
-    if (state.findDibCopy(h)) |dib| {
-        // BITMAP struct: { LONG bmType; LONG bmWidth; LONG bmHeight; LONG bmWidthBytes; WORD bmPlanes; WORD bmBitsPixel; LPVOID bmBits; }
-        const BITMAP_SIZE: i32 = 24; // sizeof(BITMAP) on 32-bit
-        if (pv == 0) return BITMAP_SIZE;
-        if (c >= BITMAP_SIZE) {
-            const ptr = @as([*]u8, @ptrFromInt(pv));
-            @memset(ptr[0..@intCast(@as(u32, @bitCast(c)))], 0);
-            @as(*i32, @ptrFromInt(pv + 0)).* = 0; // bmType
-            @as(*i32, @ptrFromInt(pv + 4)).* = @intCast(dib.width); // bmWidth
-            @as(*i32, @ptrFromInt(pv + 8)).* = @intCast(dib.height); // bmHeight
-            @as(*i32, @ptrFromInt(pv + 12)).* = @intCast(state.dibRowStride(dib.width, dib.bpp)); // bmWidthBytes
-            @as(*u16, @ptrFromInt(pv + 16)).* = 1; // bmPlanes
-            @as(*u16, @ptrFromInt(pv + 18)).* = dib.bpp; // bmBitsPixel
-            @as(*u32, @ptrFromInt(pv + 20)).* = @truncate(dib.buffer); // bmBits
-        }
-        return BITMAP_SIZE;
-    }
-
-    // Check registered GDI objects. Sibling: the DIB branch above writes
-    // every field; writing only the size here left successful `GetObjectA`
-    // calls handing guest buffers full of zeroes.
     if (state.copyObject(h)) |obj| {
         const struct_size: i32 = switch (obj.obj_type) {
-            .Bitmap => 24, // sizeof(BITMAP); fields filled below
+            .Bitmap => 24, // sizeof(BITMAP) on 32-bit
             .Brush => 12, // sizeof(LOGBRUSH)
             .Pen => 16, // sizeof(LOGPEN)
             .Font => 60, // sizeof(LOGFONT)
@@ -416,6 +378,7 @@ pub fn GetObjectA(h: usize, c: i32, pv: usize) callconv(w32cc.WINAPI) i32 {
             const ptr = @as([*]u8, @ptrFromInt(pv));
             @memset(ptr[0..@intCast(@as(u32, @bitCast(c)))], 0);
             switch (obj.obj_type) {
+                // BITMAP struct: { LONG bmType; LONG bmWidth; LONG bmHeight; LONG bmWidthBytes; WORD bmPlanes; WORD bmBitsPixel; LPVOID bmBits; }
                 .Bitmap => {
                     const dib = obj.data.bitmap;
                     @as(*i32, @ptrFromInt(pv + 0)).* = 0; // bmType
@@ -515,26 +478,14 @@ pub fn stub_LoadImageA(_: usize, _: usize, tp: u32, _: i32, _: i32, _: u32) call
     // IMAGE_ICON=1, IMAGE_CURSOR=2, IMAGE_BITMAP=0 (real LoadImage types);
     // the tracked types have no draw path here, so register the closest
     // GDI object kind (bitmap for all) purely as a lifecycle slot.
-    const handle = state.nextHandle();
-    if (!state.registerObject(.{ .handle = handle, .obj_type = .Bitmap, .data = .{ .bitmap = .{
-        .handle = handle,
-        .buffer = 0,
-        .width = 0,
-        .height = 0,
-        .bpp = 0,
-        .alloc_len = 0,
-        .owned = false,
-    } } })) return nullGdiObject("LoadImageA");
-    return handle;
+    return createObject("LoadImageA", .Bitmap, .{ .bitmap = .{ .handle = 0, .buffer = 0, .width = 0, .height = 0, .bpp = 0 } });
 }
 
 /// Create a logical palette.
 /// Implementation status: Partially implemented
 pub fn stub_CreatePalette(_: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("GDI32: CreatePalette\n", .{});
-    const handle = state.nextHandle();
-    if (!state.registerObject(.{ .handle = handle, .obj_type = .Palette, .data = .{ .none = {} } })) return nullGdiObject("CreatePalette");
-    return handle;
+    return createObject("CreatePalette", .Palette, .{ .none = {} });
 }
 
 /// Select the specified logical palette into the specified device context.
@@ -555,46 +506,32 @@ pub fn stub_RealizePalette(_: usize) callconv(w32cc.WINAPI) u32 {
 /// Implementation status: Partially implemented
 pub fn stub_CreateRectRgn(_: i32, _: i32, _: i32, _: i32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("GDI32: CreateRectRgn\n", .{});
-    const handle = state.nextHandle();
-    if (!state.registerObject(.{ .handle = handle, .obj_type = .Region, .data = .{ .none = {} } })) return nullGdiObject("CreateRectRgn");
-    return handle;
+    return createObject("CreateRectRgn", .Region, .{ .none = {} });
 }
 
 /// Create a logical brush that has the style, color, and pattern specified in a LOGBRUSH structure.
 /// Implementation status: Partially implemented
 pub fn CreateBrushIndirect(lplb: usize) callconv(w32cc.WINAPI) usize {
-    const handle = state.nextHandle();
-    var color: u32 = 0;
-    var style: i32 = 0;
+    var brush: state.BrushData = .{ .color = 0, .style = 0 };
     if (lplb != 0) {
         // LOGBRUSH: { UINT lbStyle; COLORREF lbColor; ULONG_PTR lbHatch; }
-        const lb_style = @as(*const u32, @ptrFromInt(lplb)).*;
-        const lb_color = @as(*const u32, @ptrFromInt(lplb + 4)).*;
-        style = @bitCast(lb_style);
-        color = lb_color;
+        brush.style = @as(*const i32, @ptrFromInt(lplb)).*;
+        brush.color = @as(*const u32, @ptrFromInt(lplb + 4)).*;
     }
-    if (!state.registerObject(.{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = color, .style = style } } })) return nullGdiObject("CreateBrushIndirect");
-    return handle;
+    return createObject("CreateBrushIndirect", .Brush, .{ .brush = brush });
 }
 
 /// Create a logical pen that has the style, width, and color specified in a structure.
 /// Implementation status: Partially implemented
 pub fn CreatePenIndirect(lplgpn: usize) callconv(w32cc.WINAPI) usize {
-    const handle = state.nextHandle();
-    var color: u32 = 0;
-    var width: i32 = 1;
-    var style: i32 = 0;
+    var pen: state.PenData = .{ .color = 0, .width = 1, .style = 0 };
     if (lplgpn != 0) {
         // LOGPEN: { UINT lopnStyle; POINT lopnWidth; COLORREF lopnColor; }
-        const pen_style = @as(*const u32, @ptrFromInt(lplgpn)).*;
-        const pen_width = @as(*const i32, @ptrFromInt(lplgpn + 4)).*;
-        const pen_color = @as(*const u32, @ptrFromInt(lplgpn + 12)).*;
-        style = @bitCast(pen_style);
-        width = pen_width;
-        color = pen_color;
+        pen.style = @as(*const i32, @ptrFromInt(lplgpn)).*;
+        pen.width = @as(*const i32, @ptrFromInt(lplgpn + 4)).*;
+        pen.color = @as(*const u32, @ptrFromInt(lplgpn + 12)).*;
     }
-    if (!state.registerObject(.{ .handle = handle, .obj_type = .Pen, .data = .{ .pen = .{ .color = color, .width = width, .style = style } } })) return nullGdiObject("CreatePenIndirect");
-    return handle;
+    return createObject("CreatePenIndirect", .Pen, .{ .pen = pen });
 }
 
 /// Create a logical font with the specified characteristics.
@@ -614,17 +551,9 @@ pub fn CreateFontA(nHeight: i32, nWidth: i32, nEscapement: i32, nOrientation: i3
     fd.weight = fnWeight;
     fd.italic = (fdwItalic != 0);
     fd.charset = fdwCharSet;
-    if (lpszFace != 0) {
-        const face = @as([*]const u8, @ptrFromInt(lpszFace));
-        const len = std.mem.findScalar(u8, face[0..32], 0) orelse 32;
-        const stored = text_utils.truncateUtf8(face[0..len], 31);
-        @memcpy(fd.face_name[0..stored.len], stored);
-        fd.face_len = @intCast(stored.len);
-    }
+    if (lpszFace != 0) setFaceName(&fd, @ptrFromInt(lpszFace));
     if (trace.enable_tracing) trace.print("GDI32: CreateFontA(h={d}, face='{s}')\n", .{ nHeight, fd.face_name[0..fd.face_len] });
-    const handle = state.nextHandle();
-    if (!state.registerObject(.{ .handle = handle, .obj_type = .Font, .data = .{ .font = fd } })) return nullGdiObject("CreateFontA");
-    return handle;
+    return createObject("CreateFontA", .Font, .{ .font = fd });
 }
 
 /// Set RGB (red, green, blue) color values and flags in a range of entries in a logical palette.
@@ -643,9 +572,8 @@ pub fn stub_UnrealizeObject(_: usize) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Partially implemented
 pub fn CreateHalftonePalette(hdc: usize) callconv(w32cc.WINAPI) usize {
     _ = hdc;
-    const handle = state.nextHandle();
-    if (!state.registerObject(.{ .handle = handle, .obj_type = .Palette, .data = .{ .none = {} } })) return nullGdiObject("CreateHalftonePalette");
-    if (trace.enable_tracing) trace.print("GDI32: CreateHalftonePalette -> 0x{x}\n", .{handle});
+    const handle = createObject("CreateHalftonePalette", .Palette, .{ .none = {} });
+    if (trace.enable_tracing and handle != 0) trace.print("GDI32: CreateHalftonePalette -> 0x{x}\n", .{handle});
     return handle;
 }
 
@@ -653,10 +581,9 @@ pub fn CreateHalftonePalette(hdc: usize) callconv(w32cc.WINAPI) usize {
 /// Implementation status: Partially implemented
 pub fn CreatePatternBrush(hBitmap: usize) callconv(w32cc.WINAPI) usize {
     _ = hBitmap;
-    const handle = state.nextHandle();
     // style 3 = pattern
-    if (!state.registerObject(.{ .handle = handle, .obj_type = .Brush, .data = .{ .brush = .{ .color = 0, .style = 3 } } })) return nullGdiObject("CreatePatternBrush");
-    if (trace.enable_tracing) trace.print("GDI32: CreatePatternBrush -> 0x{x}\n", .{handle});
+    const handle = createObject("CreatePatternBrush", .Brush, .{ .brush = .{ .color = 0, .style = 3 } });
+    if (trace.enable_tracing and handle != 0) trace.print("GDI32: CreatePatternBrush -> 0x{x}\n", .{handle});
     return handle;
 }
 

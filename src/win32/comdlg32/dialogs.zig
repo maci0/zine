@@ -24,44 +24,64 @@ const kernel32 = @import("../kernel32.zig");
 const json_escape = @import("../../json_escape.zig");
 const runtime = @import("../../runtime.zig");
 
-/// Guards every dialog result variable below (pending_file_path,
-/// dialog_cancelled, pending_color, font/print/pagesetup results). The guest
-/// thread resets and polls them while FLTK/web backend threads store the
-/// outcomes from their own threads.
+/// Guards every dialog result below (the `pending_*` slots and
+/// dialog_cancelled). The guest thread resets and polls them while FLTK/web
+/// backend threads store the outcomes from their own threads.
 var dlg_result_mutex: runtime.Mutex = .{};
 
 var dialog_cancelled: bool = false;
 var pending_file_path: ?[]const u8 = null;
+var pending_color: ?u32 = null;
+var pending_font: ?FontResult = null;
+var pending_print: ?PrintResult = null;
+var pending_page_setup: ?PageSetupResult = null;
+
+const FontResult = struct { face: [33]u8, len: usize, size: i32, bold: bool, italic: bool };
+const PrintResult = struct { from: i32, to: i32, copies: i32 };
+const PageSetupResult = struct { left: i32, top: i32, right: i32, bottom: i32, paper_w: i32, paper_h: i32 };
+
 const file_path_allocator = if (@import("builtin").is_test) std.testing.allocator else std.heap.page_allocator;
 
-fn fileDialogDone() bool {
+/// Clears `pending` and the cancel flag before a dialog opens.
+fn resetResult(pending: anytype) void {
     dlg_result_mutex.lock();
     defer dlg_result_mutex.unlock();
-    return pending_file_path != null or dialog_cancelled;
+    pending.* = null;
+    dialog_cancelled = false;
 }
 
-fn colorDialogDone() bool {
+fn storeResult(pending: anytype, result: anytype) void {
     dlg_result_mutex.lock();
     defer dlg_result_mutex.unlock();
-    return pending_color != null or dialog_cancelled;
+    pending.* = result;
 }
 
-fn fontDialogDone() bool {
+/// Takes the result out under the lock, so the guest write-back never reads
+/// fields a host-thread callback is storing.
+fn takeResult(pending: anytype) @TypeOf(pending.*) {
     dlg_result_mutex.lock();
     defer dlg_result_mutex.unlock();
-    return font_pending or dialog_cancelled;
+    defer pending.* = null;
+    return pending.*;
 }
 
-fn printDialogDone() bool {
+fn dialogDone(pending: anytype) bool {
     dlg_result_mutex.lock();
     defer dlg_result_mutex.unlock();
-    return print_pending or dialog_cancelled;
+    return pending.* != null or dialog_cancelled;
 }
 
-fn pageSetupDialogDone() bool {
-    dlg_result_mutex.lock();
-    defer dlg_result_mutex.unlock();
-    return page_setup_pending or dialog_cancelled;
+/// Blocks an open modal dialog's caller until `handler`, installed as the
+/// renderer callback `callback_name`, fills `pending` or the user cancels.
+fn waitForDialog(comptime callback_name: []const u8, handler: anytype, pending: anytype) void {
+    const callback = &@field(renderer, callback_name);
+    const prev_callback = callback.*;
+    const prev_cancel = renderer.on_cancel_dialog;
+    callback.* = handler;
+    renderer.on_cancel_dialog = &handleCancelDialog;
+    while (!dialogDone(pending)) runtime.pauseOrAdvance(10 * std.time.ns_per_ms);
+    callback.* = prev_callback;
+    renderer.on_cancel_dialog = prev_cancel;
 }
 
 fn handleCancelDialog() void {
@@ -83,38 +103,6 @@ fn clearPendingFilePathLocked() void {
     pending_file_path = null;
 }
 
-/// Locked snapshot of the font result: the post-poll read-back below ran
-/// unlocked while the host-thread callback (`handleFontChosen`) writes the
-/// same fields under `dlg_result_mutex` — a torn face-name/size pair was
-/// possible. Copy once under the lock, then write to the guest untouched.
-const FontResult = struct { face: [33]u8, len: usize, size: i32, bold: bool, italic: bool };
-fn takeFontResult() ?FontResult {
-    dlg_result_mutex.lock();
-    defer dlg_result_mutex.unlock();
-    if (!font_pending) return null;
-    return .{ .face = pending_font_face, .len = pending_font_len, .size = pending_font_size, .bold = pending_font_bold, .italic = pending_font_italic };
-}
-fn takePrintResult() ?struct { from: i32, to: i32, copies: i32 } {
-    dlg_result_mutex.lock();
-    defer dlg_result_mutex.unlock();
-    if (!print_pending) return null;
-    return .{ .from = pending_print_from, .to = pending_print_to, .copies = pending_print_copies };
-}
-fn takePageSetupResult() ?struct { left: i32, top: i32, right: i32, bottom: i32, paper_w: i32, paper_h: i32 } {
-    dlg_result_mutex.lock();
-    defer dlg_result_mutex.unlock();
-    if (!page_setup_pending) return null;
-    return .{ .left = pending_ps_left, .top = pending_ps_top, .right = pending_ps_right, .bottom = pending_ps_bottom, .paper_w = pending_ps_paper_w, .paper_h = pending_ps_paper_h };
-}
-
-fn takePendingFilePath() ?[]const u8 {
-    dlg_result_mutex.lock();
-    defer dlg_result_mutex.unlock();
-    const path = pending_file_path;
-    pending_file_path = null;
-    return path;
-}
-
 test "file dialog paths own borrowed input and release replaced results" {
     defer clearPendingFilePathLocked();
     var input = "drive_c/first.txt".*;
@@ -125,7 +113,7 @@ test "file dialog paths own borrowed input and release replaced results" {
     for (0..128) |_| {
         handleFileUploaded("drive_c/replacement.txt");
     }
-    const taken = takePendingFilePath().?;
+    const taken = takeResult(&pending_file_path).?;
     defer file_path_allocator.free(taken);
     try std.testing.expect(pending_file_path == null);
     try std.testing.expectEqualStrings("drive_c/replacement.txt", taken);
@@ -134,7 +122,7 @@ test "file dialog paths own borrowed input and release replaced results" {
     clearPendingFilePathLocked();
     try std.testing.expect(pending_file_path == null);
     try std.testing.expectEqualStrings("drive_c/replacement.txt", taken);
-    try std.testing.expect(takePendingFilePath() == null);
+    try std.testing.expect(takeResult(&pending_file_path) == null);
 }
 
 /// Upper bound on the default-extension scan. The guest string is read as
@@ -155,17 +143,7 @@ fn defExtW(ptr: u32) ?[]const u16 {
     return if (len > 0) ext[0..len] else null;
 }
 
-fn commonFileDialogA(lpofn_ptr: usize, is_save: bool) i32 {
-    return commonFileDialog(u8, parseFilterStringA, defExtA, lpofn_ptr, is_save);
-}
-
-fn commonFileDialog(
-    comptime C: type,
-    comptime filter_of: fn (u32) ?[]const u8,
-    comptime def_ext_of: fn (u32) ?[]const C,
-    lpofn_ptr: usize,
-    is_save: bool,
-) i32 {
+fn commonFileDialog(comptime C: type, lpofn_ptr: usize, is_save: bool) i32 {
     {
         dlg_result_mutex.lock();
         defer dlg_result_mutex.unlock();
@@ -181,29 +159,18 @@ fn commonFileDialog(
     if (lpofn_ptr != 0) {
         const ofn = @as(*w32.OPENFILENAMEA, @ptrFromInt(lpofn_ptr));
         if (ofn.lpstrFilter != 0) {
-            filters_json = filter_of(ofn.lpstrFilter);
+            filters_json = parseFilterString(C, ofn.lpstrFilter);
         }
-        def_ext = def_ext_of(ofn.lpstrDefExt);
+        def_ext = if (C == u8) defExtA(ofn.lpstrDefExt) else defExtW(ofn.lpstrDefExt);
     }
     defer if (filters_json) |f| std.heap.page_allocator.free(f);
 
     renderer.openFileDialog(filters_json, is_save);
 
-    const prev_file_cb = renderer.on_file_uploaded;
-    const prev_cancel_cb = renderer.on_cancel_dialog;
-    renderer.on_file_uploaded = &handleFileUploaded;
-    renderer.on_cancel_dialog = &handleCancelDialog;
-
-    while (!fileDialogDone()) {
-        @import("../../runtime.zig").pauseOrAdvance(10 * std.time.ns_per_ms);
-    }
-
-    renderer.on_file_uploaded = prev_file_cb;
-    renderer.on_cancel_dialog = prev_cancel_cb;
-
+    waitForDialog("on_file_uploaded", &handleFileUploaded, &pending_file_path);
     renderer.closeDialog();
 
-    if (takePendingFilePath()) |path| {
+    if (takeResult(&pending_file_path)) |path| {
         defer file_path_allocator.free(path);
         if (lpofn_ptr != 0) {
             const ofn = @as(*w32.OPENFILENAMEA, @ptrFromInt(lpofn_ptr));
@@ -216,18 +183,8 @@ fn commonFileDialog(
                 var final_len = path.len;
 
                 if (def_ext) |ext| {
-                    var has_dot = false;
-                    var last_sep: usize = 0;
-                    for (0..path.len) |i| {
-                        if (path[i] == '/' or path[i] == '\\') last_sep = i + 1;
-                    }
-                    for (last_sep..path.len) |i| {
-                        if (path[i] == '.') {
-                            has_dot = true;
-                            break;
-                        }
-                    }
-                    if (!has_dot) {
+                    const name = path[if (std.mem.findLastAny(u8, path, "/\\")) |i| i + 1 else 0..];
+                    if (std.mem.findScalar(u8, name, '.') == null) {
                         if (final_len + 1 + ext.len < ofn.nMaxFile) {
                             lpstrFile[final_len] = dot;
                             for (ext, 0..) |ch, i| lpstrFile[final_len + 1 + i] = ch;
@@ -237,16 +194,9 @@ fn commonFileDialog(
                 }
                 lpstrFile[final_len] = 0;
 
-                var file_offset: u16 = 0;
-                var ext_offset: u16 = 0;
-                for (0..final_len) |i| {
-                    if (lpstrFile[i] == sep) {
-                        file_offset = @intCast(i + 1);
-                    }
-                    if (lpstrFile[i] == dot) {
-                        ext_offset = @intCast(i + 1);
-                    }
-                }
+                const file = lpstrFile[0..final_len];
+                const file_offset: u16 = @intCast(if (std.mem.findScalarLast(C, file, sep)) |i| i + 1 else 0);
+                const ext_offset: u16 = @intCast(if (std.mem.findScalarLast(C, file, dot)) |i| i + 1 else 0);
 
                 ofn.nFileOffset = file_offset;
                 ofn.nFileExtension = ext_offset;
@@ -255,9 +205,7 @@ fn commonFileDialog(
                     const title_len = final_len - file_offset;
                     if (ofn.nMaxFileTitle > title_len) {
                         const lpstrFileTitle = @as([*]C, @ptrFromInt(ofn.lpstrFileTitle));
-                        for (0..title_len) |i| {
-                            lpstrFileTitle[i] = lpstrFile[file_offset + i];
-                        }
+                        @memcpy(lpstrFileTitle[0..title_len], file[file_offset..]);
                         lpstrFileTitle[title_len] = 0;
                     }
                 }
@@ -281,40 +229,32 @@ fn commonFileDialog(
 /// Implementation status: Partially implemented (delegates to the host browser's file dialog)
 pub fn GetOpenFileNameA(lpofn_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("COMDLG32: GetOpenFileNameA({x})\n", .{lpofn_ptr});
-    return commonFileDialogA(lpofn_ptr, false);
+    return commonFileDialog(u8, lpofn_ptr, false);
 }
 
 /// Creates a Save dialog box that lets the user specify the drive, directory, and name of a file to save.
 /// Implementation status: Partially implemented (delegates to the host browser's file dialog)
 pub fn GetSaveFileNameA(lpofn_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("COMDLG32: GetSaveFileNameA({x})\n", .{lpofn_ptr});
-    return commonFileDialogA(lpofn_ptr, true);
-}
-
-fn commonFileDialogW(lpofn_ptr: usize, is_save: bool) i32 {
-    return commonFileDialog(u16, parseFilterStringW, defExtW, lpofn_ptr, is_save);
+    return commonFileDialog(u8, lpofn_ptr, true);
 }
 
 /// Creates an Open dialog box that lets the user specify the drive, directory, and the name of a file or set of files to be opened (Unicode version).
 /// Implementation status: Partially implemented (delegates to the host browser's file dialog)
 pub fn GetOpenFileNameW(lpofn_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("COMDLG32: GetOpenFileNameW({x})\n", .{lpofn_ptr});
-    return commonFileDialogW(lpofn_ptr, false);
+    return commonFileDialog(u16, lpofn_ptr, false);
 }
 
 /// Creates a Save dialog box that lets the user specify the drive, directory, and name of a file to save (Unicode version).
 /// Implementation status: Partially implemented (delegates to the host browser's file dialog)
 pub fn GetSaveFileNameW(lpofn_ptr: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("COMDLG32: GetSaveFileNameW({x})\n", .{lpofn_ptr});
-    return commonFileDialogW(lpofn_ptr, true);
+    return commonFileDialog(u16, lpofn_ptr, true);
 }
 
-var pending_color: ?u32 = null;
-
 fn handleColorSelected(color: u32) void {
-    dlg_result_mutex.lock();
-    defer dlg_result_mutex.unlock();
-    pending_color = color;
+    storeResult(&pending_color, color);
 }
 
 /// Creates a Color dialog box that lets the user select a color.
@@ -325,35 +265,15 @@ pub fn ChooseColorA(lpcc_ptr: usize) callconv(w32cc.WINAPI) i32 {
     const initial = @as(*align(1) const u32, @ptrCast(cc + 12)).*; // rgbResult
     if (trace.enable_tracing) trace.print("COMDLG32: ChooseColorA(initial={x})\n", .{initial});
 
-    {
-        dlg_result_mutex.lock();
-        defer dlg_result_mutex.unlock();
-        pending_color = null;
-        dialog_cancelled = false;
-    }
+    resetResult(&pending_color);
     renderer.openColorDialog(initial & 0xFFFFFF);
 
-    const prev_color_cb = renderer.on_color_selected;
-    const prev_cancel_cb = renderer.on_cancel_dialog;
-    renderer.on_color_selected = &handleColorSelected;
-    renderer.on_cancel_dialog = &handleCancelDialog;
-
-    while (!colorDialogDone()) {
-        @import("../../runtime.zig").pauseOrAdvance(10 * std.time.ns_per_ms);
-    }
-
-    renderer.on_color_selected = prev_color_cb;
-    renderer.on_cancel_dialog = prev_cancel_cb;
+    waitForDialog("on_color_selected", &handleColorSelected, &pending_color);
     // The color chooser's own cache, not the modal one: closeDialog would
     // leave last_color_dialog_json to replay the answered chooser.
     renderer.closeColorDialog();
 
-    const color_opt: ?u32 = blk: {
-        dlg_result_mutex.lock();
-        defer dlg_result_mutex.unlock();
-        break :blk pending_color;
-    };
-    if (color_opt) |color| {
+    if (takeResult(&pending_color)) |color| {
         @as(*align(1) u32, @ptrCast(cc + 12)).* = color & 0xFFFFFF; // rgbResult
         if (trace.enable_tracing) trace.print("COMDLG32: ChooseColorA -> {x} (ok)\n", .{color});
         return 1;
@@ -371,24 +291,10 @@ const ITALIC_FONTTYPE: u16 = 0x0200;
 const PD_RETURNDEFAULT: u32 = 0x00000400;
 const PD_RETURNDC: u32 = 0x00000100;
 
-var font_pending: bool = false;
-var pending_font_face: [33]u8 = undefined;
-var pending_font_len: usize = 0;
-var pending_font_size: i32 = 0;
-var pending_font_bold: bool = false;
-var pending_font_italic: bool = false;
-
 fn handleFontChosen(face: []const u8, size: i32, bold: bool, italic: bool) void {
-    dlg_result_mutex.lock();
-    defer dlg_result_mutex.unlock();
-    const n = @min(face.len, pending_font_face.len - 1);
-    @memcpy(pending_font_face[0..n], face[0..n]);
-    pending_font_face[n] = 0;
-    pending_font_len = n;
-    pending_font_size = size;
-    pending_font_bold = bold;
-    pending_font_italic = italic;
-    font_pending = true;
+    var result = FontResult{ .face = undefined, .len = @min(face.len, 32), .size = size, .bold = bold, .italic = italic };
+    @memcpy(result.face[0..result.len], face[0..result.len]);
+    storeResult(&pending_font, result);
 }
 
 /// Shared ChooseFont core. CHOOSEFONT layout (32-bit):
@@ -463,9 +369,7 @@ fn commonChooseFont(lpcf_ptr: usize, wide: bool) i32 {
     if (trace.enable_tracing) trace.print("COMDLG32: ChooseFont(face='{s}')\n", .{face_buf[0..face_len]});
 
     // Point size: prefer iPointSize (1/10 pt), else derive from lfHeight at 96 dpi.
-    var pt: i32 = chooseFontPointSize(ipt_size, lf_height);
-    if (pt < 1) pt = 1;
-    if (pt > 72) pt = 72;
+    var pt: i32 = std.math.clamp(chooseFontPointSize(ipt_size, lf_height), 1, 72);
     if ((flags & CF_LIMITSIZE) != 0 and nsize_max >= nsize_min and nsize_max > 0) {
         const lo = @divTrunc(nsize_min, 10);
         const hi = @divTrunc(nsize_max, 10);
@@ -474,28 +378,13 @@ fn commonChooseFont(lpcf_ptr: usize, wide: bool) i32 {
         if (pt < 1) pt = 1;
     }
 
-    {
-        dlg_result_mutex.lock();
-        defer dlg_result_mutex.unlock();
-        font_pending = false;
-        dialog_cancelled = false;
-    }
+    resetResult(&pending_font);
     renderer.openFontDialog(face_buf[0..face_len], pt, lf_weight >= 600, lf_italic != 0);
 
-    const prev_font_cb = renderer.on_font_chosen;
-    const prev_cancel_cb = renderer.on_cancel_dialog;
-    renderer.on_font_chosen = &handleFontChosen;
-    renderer.on_cancel_dialog = &handleCancelDialog;
-
-    while (!fontDialogDone()) {
-        @import("../../runtime.zig").pauseOrAdvance(10 * std.time.ns_per_ms);
-    }
-
-    renderer.on_font_chosen = prev_font_cb;
-    renderer.on_cancel_dialog = prev_cancel_cb;
+    waitForDialog("on_font_chosen", &handleFontChosen, &pending_font);
     renderer.closeDialog();
 
-    if (takeFontResult()) |fr| {
+    if (takeResult(&pending_font)) |fr| {
         // Write the chosen font back into the caller's LOGFONT.
         if (lp_logfont != 0) {
             const lf = @as([*]u8, @ptrFromInt(trace.addr(lp_logfont)));
@@ -511,18 +400,10 @@ fn commonChooseFont(lpcf_ptr: usize, wide: bool) i32 {
             if (wide) {
                 const wface: [*]u16 = @ptrCast(@alignCast(lf + 28));
                 for (0..flen) |i| wface[i] = fr.face[i];
-                var wi: usize = flen;
-                wface[wi] = 0;
-                wi += 1;
-                wface[wi] = 0; // keep the wide string double-terminated
-                wi += 1;
-                while (wi < 32) : (wi += 1) wface[wi] = 0;
+                @memset(wface[flen..32], 0);
             } else {
-                const dst: [*]u8 = @ptrFromInt(trace.addr(lp_logfont) + 28);
-                for (0..flen) |i| dst[i] = fr.face[i];
-                dst[flen] = 0;
-                var zi: usize = flen + 1;
-                while (zi < 32) : (zi += 1) dst[zi] = 0;
+                @memcpy(lf[28..][0..flen], fr.face[0..flen]);
+                @memset(lf[28 + flen .. 60], 0);
             }
         }
         @as(*align(1) i32, @ptrCast(cf + 16)).* = fontSizeToIpt(fr.size); // iPointSize
@@ -549,20 +430,8 @@ pub fn ChooseFontW(lpcf: usize) callconv(w32cc.WINAPI) i32 {
     return commonChooseFont(lpcf, true);
 }
 
-// PrintDlg state: pending result + the print-pending flag (set by the host
-// dialog callback, like the ChooseFont flow).
-var print_pending: bool = false;
-var pending_print_from: i32 = 1;
-var pending_print_to: i32 = 1;
-var pending_print_copies: i32 = 1;
-
 fn handlePrintChosen(from_page: i32, to_page: i32, copies: i32) void {
-    dlg_result_mutex.lock();
-    defer dlg_result_mutex.unlock();
-    pending_print_from = from_page;
-    pending_print_to = to_page;
-    pending_print_copies = copies;
-    print_pending = true;
+    storeResult(&pending_print, PrintResult{ .from = from_page, .to = to_page, .copies = copies });
 }
 
 /// Shared PrintDlg core. PRINTDLGA layout (32-bit):
@@ -589,28 +458,13 @@ fn commonPrintDlg(lppd_ptr: usize) i32 {
     const copies = @as(*align(1) const u16, @ptrCast(pd + 32)).*;
     if (trace.enable_tracing) trace.print("COMDLG32: PrintDlg(pages={d}-{d}/{d}-{d}, copies={d})\n", .{ from_page, to_page, min_page, max_page, copies });
 
-    {
-        dlg_result_mutex.lock();
-        defer dlg_result_mutex.unlock();
-        print_pending = false;
-        dialog_cancelled = false;
-    }
+    resetResult(&pending_print);
     renderer.openPrintDialog(from_page, to_page, min_page, max_page, copies);
 
-    const prev_print_cb = renderer.on_print_chosen;
-    const prev_cancel_cb = renderer.on_cancel_dialog;
-    renderer.on_print_chosen = &handlePrintChosen;
-    renderer.on_cancel_dialog = &handleCancelDialog;
-
-    while (!printDialogDone()) {
-        @import("../../runtime.zig").pauseOrAdvance(10 * std.time.ns_per_ms);
-    }
-
-    renderer.on_print_chosen = prev_print_cb;
-    renderer.on_cancel_dialog = prev_cancel_cb;
+    waitForDialog("on_print_chosen", &handlePrintChosen, &pending_print);
     renderer.closeDialog();
 
-    if (takePrintResult()) |pr| {
+    if (takeResult(&pending_print)) |pr| {
         @as(*align(1) u16, @ptrCast(pd + 24)).* = @intCast(pr.from); // nFromPage
         @as(*align(1) u16, @ptrCast(pd + 26)).* = @intCast(pr.to); // nToPage
         @as(*align(1) u16, @ptrCast(pd + 32)).* = @intCast(pr.copies); // nCopies
@@ -637,28 +491,16 @@ pub fn PrintDlgW(lppd: usize) callconv(w32cc.WINAPI) i32 {
     return commonPrintDlg(lppd);
 }
 
-/// Parse a Win32 lpstrFilter (double-null-terminated pairs: "desc\0pattern\0...\0\0")
-/// Returns a JSON array string like: ["Text Documents (*.txt)","All Files (*.*)"]
-fn parseFilterStringA(filter_ptr: u32) ?[]const u8 {
-    return parseFilterString(u8, filter_ptr);
-}
-
-fn parseFilterStringW(filter_ptr: u32) ?[]const u8 {
-    return parseFilterString(u16, filter_ptr);
-}
-
 /// The JSON output is ASCII, so a wide code unit above 127 is reported as '?'.
 fn filterChar(comptime C: type, wc: C) u8 {
     if (C == u16) return if (wc < 128) @intCast(wc) else '?';
     return wc;
 }
 
-fn parseFilterString(comptime C: type, filter_ptr: u32) ?[]const u8 {
-    const ptr = @as([*]const C, @ptrFromInt(filter_ptr));
-    return parseFilterStringPtr(C, ptr);
-}
-
-fn parseFilterStringPtr(comptime C: type, ptr: [*]const C) ?[]const u8 {
+/// Parse a Win32 lpstrFilter (double-null-terminated pairs: "desc\0pattern\0...\0\0")
+/// Returns a JSON array string like: ["Text Documents (*.txt)","All Files (*.*)"]
+fn parseFilterString(comptime C: type, filter_ptr: usize) ?[]const u8 {
+    const ptr: [*]const C = @ptrFromInt(filter_ptr);
     var result: std.ArrayList(u8) = .empty;
     const alloc = std.heap.page_allocator;
 
@@ -676,9 +518,7 @@ fn parseFilterStringPtr(comptime C: type, ptr: [*]const C) ?[]const u8 {
         pos += 1;
 
         // Read pattern (null-terminated)
-        const pat_start = pos;
         while (pos < max_len and ptr[pos] != 0) : (pos += 1) {}
-        _ = ptr[pat_start..pos];
         pos += 1;
 
         if (!first) result.appendSlice(alloc, ",") catch return null;
@@ -730,18 +570,8 @@ fn findWriteBackAndNotify(action: []const u8, find_text: []const u8, replace_tex
     const find_cap = @as(*align(1) const u16, @ptrCast(pfr + 24)).*;
     const repl_cap = @as(*align(1) const u16, @ptrCast(pfr + 26)).*;
 
-    if (lpstr_find != 0 and find_text.len > 0) {
-        const dst: [*]u8 = @ptrFromInt(trace.addr(lpstr_find));
-        const n = @min(find_text.len, @as(usize, find_cap) - 1);
-        @memcpy(dst[0..n], find_text[0..n]);
-        dst[n] = 0;
-    }
-    if (lpstr_repl != 0 and replace_text.len > 0) {
-        const dst: [*]u8 = @ptrFromInt(trace.addr(lpstr_repl));
-        const n = @min(replace_text.len, @as(usize, repl_cap) - 1);
-        @memcpy(dst[0..n], replace_text[0..n]);
-        dst[n] = 0;
-    }
+    writeFindField(lpstr_find, find_cap, find_text);
+    writeFindField(lpstr_repl, repl_cap, replace_text);
 
     var new_flags: u32 = if (search_down) FR_DOWN else 0;
     if (match_case) new_flags |= FR_MATCHCASE;
@@ -763,6 +593,23 @@ fn findWriteBackAndNotify(action: []const u8, find_text: []const u8, replace_tex
     }
 }
 
+fn writeFindField(ptr: u32, capacity: u16, text: []const u8) void {
+    if (ptr == 0 or text.len == 0) return;
+    const dst: [*]u8 = @ptrFromInt(trace.addr(ptr));
+    const n = @min(text.len, @as(usize, capacity) - 1);
+    @memcpy(dst[0..n], text[0..n]);
+    dst[n] = 0;
+}
+
+/// Copies the guest string at `ptr` (null reads as empty), at most 255 bytes.
+fn readFindField(ptr: u32, buf: *[255]u8) []const u8 {
+    if (ptr == 0) return "";
+    const text = trace.c_span(ptr);
+    const n = @min(text.len, buf.len);
+    @memcpy(buf[0..n], text[0..n]);
+    return buf[0..n];
+}
+
 fn commonFindText(lpfr_ptr: usize, is_replace: bool) usize {
     if (lpfr_ptr == 0) return 0;
     const pfr = @as([*]u8, @ptrFromInt(trace.addr(lpfr_ptr)));
@@ -771,20 +618,10 @@ fn commonFindText(lpfr_ptr: usize, is_replace: bool) usize {
     const lpstr_repl = @as(*align(1) const u32, @ptrCast(pfr + 20)).*;
 
     // Initial values from the caller's struct (guest strings).
-    var find_buf: [256]u8 = @as([256]u8, @splat(0));
-    var find_len: usize = 0;
-    if (lpstr_find != 0) {
-        const s = trace.c_span(@as(usize, @intCast(lpstr_find)));
-        find_len = @min(s.len, 255);
-        @memcpy(find_buf[0..find_len], s[0..find_len]);
-    }
-    var repl_buf: [256]u8 = @as([256]u8, @splat(0));
-    var repl_len: usize = 0;
-    if (lpstr_repl != 0 and is_replace) {
-        const s = trace.c_span(@as(usize, @intCast(lpstr_repl)));
-        repl_len = @min(s.len, 255);
-        @memcpy(repl_buf[0..repl_len], s[0..repl_len]);
-    }
+    var find_buf: [255]u8 = undefined;
+    const find_text = readFindField(lpstr_find, &find_buf);
+    var repl_buf: [255]u8 = undefined;
+    const repl_text = if (is_replace) readFindField(lpstr_repl, &repl_buf) else "";
 
     find_pfr = lpfr_ptr;
     find_owner = owner;
@@ -809,7 +646,7 @@ fn commonFindText(lpfr_ptr: usize, is_replace: bool) usize {
         if (hwnd == 0) hwnd = @atomicRmw(usize, &find_hwnd, .Add, 1, .monotonic);
     }
     renderer.on_find_action = &findWriteBackAndNotify;
-    renderer.openFindDialog(find_buf[0..find_len], repl_buf[0..repl_len], is_replace);
+    renderer.openFindDialog(find_text, repl_text, is_replace);
     if (trace.enable_tracing) trace.print("COMDLG32: {s} -> hwnd={x} owner={x}\n", .{ if (is_replace) "ReplaceTextA" else "FindTextA", hwnd, owner });
     return hwnd;
 }
@@ -836,26 +673,10 @@ const PSD_MARGINS: u32 = 0x00000002;
 const PSD_INHUNDREDTHSOFMILLIMETERS: u32 = 0x00000008;
 const PSD_RETURNDEFAULT: u32 = 0x00000400;
 
-var page_setup_pending: bool = false;
-var pending_ps_left: i32 = 0;
-var pending_ps_top: i32 = 0;
-var pending_ps_right: i32 = 0;
-var pending_ps_bottom: i32 = 0;
-var pending_ps_paper_w: i32 = 8500;
-var pending_ps_paper_h: i32 = 11000;
-var pending_ps_orientation: i32 = 0;
-
-fn handlePageSetupChosen(left: i32, top: i32, right: i32, bottom: i32, paper_w: i32, paper_h: i32, orientation: i32) void {
-    dlg_result_mutex.lock();
-    defer dlg_result_mutex.unlock();
-    pending_ps_left = left;
-    pending_ps_top = top;
-    pending_ps_right = right;
-    pending_ps_bottom = bottom;
-    pending_ps_paper_w = paper_w;
-    pending_ps_paper_h = paper_h;
-    pending_ps_orientation = orientation;
-    page_setup_pending = true;
+/// The orientation is dropped: PAGESETUPDLG carries it only in the DEVMODE,
+/// which we don't track.
+fn handlePageSetupChosen(left: i32, top: i32, right: i32, bottom: i32, paper_w: i32, paper_h: i32, _: i32) void {
+    storeResult(&pending_page_setup, PageSetupResult{ .left = left, .top = top, .right = right, .bottom = bottom, .paper_w = paper_w, .paper_h = paper_h });
 }
 
 /// Shared PageSetupDlg core.
@@ -881,28 +702,13 @@ fn commonPageSetupDlg(lppsd_ptr: usize) i32 {
     const units_label: []const u8 = if ((flags & PSD_INHUNDREDTHSOFMILLIMETERS) != 0) "0.01 mm" else "0.001 in";
     if (trace.enable_tracing) trace.print("COMDLG32: PageSetupDlg(margins={d},{d},{d},{d} paper={d}x{d})\n", .{ init_left, init_top, init_right, init_bottom, paper_w, paper_h });
 
-    {
-        dlg_result_mutex.lock();
-        defer dlg_result_mutex.unlock();
-        page_setup_pending = false;
-        dialog_cancelled = false;
-    }
+    resetResult(&pending_page_setup);
     renderer.openPageSetupDialog(init_left, init_top, init_right, init_bottom, paper_w, paper_h, 0, units_label);
 
-    const prev_cb = renderer.on_page_setup_chosen;
-    const prev_cancel_cb = renderer.on_cancel_dialog;
-    renderer.on_page_setup_chosen = &handlePageSetupChosen;
-    renderer.on_cancel_dialog = &handleCancelDialog;
-
-    while (!pageSetupDialogDone()) {
-        @import("../../runtime.zig").pauseOrAdvance(10 * std.time.ns_per_ms);
-    }
-
-    renderer.on_page_setup_chosen = prev_cb;
-    renderer.on_cancel_dialog = prev_cancel_cb;
+    waitForDialog("on_page_setup_chosen", &handlePageSetupChosen, &pending_page_setup);
     renderer.closeDialog();
 
-    if (takePageSetupResult()) |sr| {
+    if (takeResult(&pending_page_setup)) |sr| {
         @as(*align(1) i32, @ptrCast(psd + 44)).* = sr.left;
         @as(*align(1) i32, @ptrCast(psd + 48)).* = sr.top;
         @as(*align(1) i32, @ptrCast(psd + 52)).* = sr.right;
@@ -936,7 +742,7 @@ test "parseFilterString escapes control bytes so the frame stays valid JSON" {
     const raw = "Bad\x01\n\x1b\"desc\\name\x00*.txt\x00\x00";
     var buf: [64]u8 = undefined;
     @memcpy(buf[0..raw.len], raw);
-    const json = parseFilterStringPtr(u8, &buf).?;
+    const json = parseFilterString(u8, @intFromPtr(&buf)).?;
     defer std.heap.page_allocator.free(json);
     // LF now takes the shared escaper's short \n form (was \u000a); decoded
     // value below is unchanged.

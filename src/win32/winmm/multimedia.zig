@@ -1,7 +1,8 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
-const renderer = if (@import("builtin").target.os.tag != .windows) @import("../../gui/renderer.zig") else struct {
+const renderer = if (builtin.target.os.tag != .windows) @import("../../gui/renderer.zig") else struct {
     pub fn setVolume(_: anytype) void {}
     pub fn setAudioFormat(_: u32, _: u16, _: u16) void {}
     pub fn pushAudio(_: []const u8) void {}
@@ -52,12 +53,7 @@ pub fn waveOutSetVolume(_: u32, dwVolume: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("WINMM: waveOutSetVolume(0x{x:0>8}) -> linear={d:.3}\n", .{ dwVolume, avg });
 
     // Also sync DirectSound volume state (convert linear to hundredths-of-dB)
-    if (avg <= 0.0001) {
-        dsound_stubs.setDsoundVolume(-10000);
-    } else {
-        const db100: i32 = @intFromFloat(@round(@log10(@as(f64, avg)) * 2000.0));
-        dsound_stubs.setDsoundVolume(std.math.clamp(db100, -10000, 0));
-    }
+    dsound_stubs.setDsoundVolumeLinear(avg);
 
     renderer.setVolume(avg);
     return 0; // MMSYSERR_NOERROR
@@ -113,8 +109,8 @@ pub const MmTimer = struct {
     callback: usize = 0,
     user_data: usize = 0,
     periodic: bool = false,
-    /// Bumped every time the slot is reissued. A timer thread that outlives
-    /// its slot (killed, then the slot handed to a new timer) compares this
+    /// Bumped every time the slot is killed or reissued, and the futex word the
+    /// timer thread waits on. A thread that outlives its timer compares this
     /// against the generation it was spawned with and exits, so the stale
     /// thread never fires the new timer's callback.
     generation: u32 = 0,
@@ -131,166 +127,109 @@ pub var mm_timers: [MAX_MM_TIMERS]MmTimer = @as([MAX_MM_TIMERS]MmTimer, @splat(.
 /// could read a callback paired with another timer's id and user data.
 var mm_timers_mutex: runtime.Mutex = .{};
 
-/// What one timer thread needs per round. Snapshotted under
-/// `mm_timers_mutex` so a concurrent reissue of the slot cannot tear the
-/// identity fields the callback is invoked with.
-const MmTimerRound = struct {
-    active: bool,
-    id: u32,
-    delay_ns: u64,
-    callback: usize,
-    user_data: usize,
-    periodic: bool,
-    generation_matches: bool,
-};
-
-/// Reads the entry for `generation` in one critical section. The timer thread
-/// runs the callback outside the lock; only this snapshot is held.
-fn mmTimerSnapshot(idx: usize, generation: u32) MmTimerRound {
+/// Copies the entry in one critical section, or returns null once the timer
+/// `generation` names is over. The timer thread runs the callback outside the
+/// lock, so a concurrent reissue of the slot cannot tear the identity fields
+/// the callback is invoked with.
+fn liveTimer(idx: usize, generation: u32) ?MmTimer {
     mm_timers_mutex.lock();
     defer mm_timers_mutex.unlock();
-    const timer = &mm_timers[idx];
-    return .{
-        .active = timer.active.load(.acquire),
-        .id = timer.id,
-        .delay_ns = @as(u64, timer.delay_ms) * 1_000_000,
-        .callback = timer.callback,
-        .user_data = timer.user_data,
-        .periodic = timer.periodic,
-        .generation_matches = timer.generation == generation,
-    };
+    const timer = mm_timers[idx];
+    return if (timer.active.load(.acquire) and timer.generation == generation) timer else null;
 }
 
-const MmTimerCtx = struct { idx: usize, generation: u32 };
+/// Waits out one timer period, or until timeKillEvent ends the timer: a killed
+/// timer's thread must exit promptly instead of pinning its stack for the full
+/// delay. A virtual clock is charged the period instead, which fixes the
+/// number of callbacks a replay produces.
+fn waitPeriod(idx: usize, generation: u32, ns: u64) void {
+    if (comptime builtin.target.os.tag == .linux) {
+        if (runtime.advanceVirtualClock(ns)) return;
+        // Raw futex on the generation word: std.Io waits need TLS (see
+        // runtime.pauseOrAdvance). An absolute deadline survives EINTR.
+        const linux = std.os.linux;
+        const deadline = runtime.monoNanoTimestamp() + ns;
+        const until: linux.timespec = .{
+            .sec = @intCast(@divFloor(deadline, std.time.ns_per_s)),
+            .nsec = @intCast(@mod(deadline, std.time.ns_per_s)),
+        };
+        const word = &mm_timers[idx].generation;
+        while (linux.errno(linux.futex(word, .{ .cmd = .WAIT_BITSET, .private = true }, generation, .{ .timeout = &until }, null, 0xFFFFFFFF)) == .INTR) {}
+        return;
+    }
+    // No timed wait elsewhere: sleep in chunks, re-checking between them.
+    var remaining_ns = ns;
+    while (remaining_ns > 0 and liveTimer(idx, generation) != null) {
+        const chunk_ns = @min(remaining_ns, 10 * std.time.ns_per_ms);
+        runtime.pauseOrAdvance(chunk_ns);
+        remaining_ns -= chunk_ns;
+    }
+}
 
-fn mmTimerThread(ctx: MmTimerCtx) void {
-    const idx = ctx.idx;
+const TimeProc = *const fn (u32, u32, usize, usize, usize) callconv(w32cc.WINAPI) void;
+
+/// Runs the guest callback, which reads its TEB through FS: point FS at the
+/// TEB for the call and restore it after.
+fn fireTimer(timer: MmTimer) void {
+    const cb = @as(TimeProc, @ptrFromInt(timer.callback));
     const teb = @import("../../teb_layout.zig");
-    const builtin = @import("builtin");
-
-    while (true) {
-        // A virtual clock advances simulated time instead of sleeping, which
-        // fixes the number of callbacks a replay produces.
-        const first = mmTimerSnapshot(idx, ctx.generation);
-        if (!first.active or !first.generation_matches) break;
-        // Sleep in chunks, re-checking the slot between them: a killed or
-        // reissued timer's thread must exit promptly instead of pinning its
-        // stack for the full delay (one stack per arm/kill cycle at the
-        // guest's arming rate). Total virtual-clock charge is unchanged, so
-        // replay counts stay fixed.
-        var remaining_ns = first.delay_ns;
-        while (remaining_ns > 0) {
-            const chunk_ns = @min(remaining_ns, 10 * std.time.ns_per_ms);
-            @import("../../runtime.zig").pauseOrAdvance(chunk_ns);
-            remaining_ns -= chunk_ns;
-            if (remaining_ns > 0) {
-                const mid = mmTimerSnapshot(idx, ctx.generation);
-                if (!mid.active or !mid.generation_matches) break;
-            }
-        }
-
-        // Re-read after the sleep: the timer may have been killed, or the slot
-        // reissued to a new timer, while this thread waited.
-        const round = mmTimerSnapshot(idx, ctx.generation);
-        if (!round.active or !round.generation_matches) break;
-
-        if (round.callback != 0) {
-            // Save current FS base and set TEB FS base for x86 context.
-            // The game's timer callback accesses TEB via fs: segment,
-            // so we must set FS to point to the TEB before calling it.
-            if (comptime builtin.target.cpu.arch == .x86_64) {
-                if (teb.tebAddress() != 0) {
-                    var saved_fs: usize = 0;
-                    asm volatile ("syscall"
-                        :
-                        : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.arch_prctl))), // __NR_arch_prctl
-                          [arg1] "{rdi}" (@as(usize, 0x1003)), // ARCH_GET_FS
-                          [arg2] "{rsi}" (@intFromPtr(&saved_fs)),
-                        : .{ .rax = true, .rcx = true, .r11 = true, .memory = true });
-
-                    asm volatile ("syscall"
-                        :
-                        : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.arch_prctl))), // __NR_arch_prctl
-                          [arg1] "{rdi}" (@as(usize, 0x1002)), // ARCH_SET_FS
-                          [arg2] "{rsi}" (teb.tebAddress()),
-                        : .{ .rax = true, .rcx = true, .r11 = true, .memory = true });
-
-                    const cb = @as(*const fn (u32, u32, usize, usize, usize) callconv(w32cc.WINAPI) void, @ptrFromInt(round.callback));
-                    cb(round.id, 0, round.user_data, 0, 0);
-                    if (trace.enable_tracing) trace.print("WINMM: TimeProc cb (timer {d})\n", .{round.id});
-
-                    asm volatile ("syscall"
-                        :
-                        : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.arch_prctl))), // __NR_arch_prctl
-                          [arg1] "{rdi}" (@as(usize, 0x1002)), // ARCH_SET_FS
-                          [arg2] "{rsi}" (saved_fs),
-                        : .{ .rax = true, .rcx = true, .r11 = true, .memory = true });
-                }
-            } else if (comptime builtin.target.cpu.arch == .x86) {
-                // x86 (32-bit): Save/restore FS selector for game's TEB
-                if (teb.tebFsSelector() != 0) {
-                    var saved_fs: u16 = undefined;
-                    asm volatile ("mov %%fs, %[out]"
-                        : [out] "=r" (saved_fs),
-                    );
-
-                    asm volatile ("mov %[sel], %%fs"
-                        :
-                        : [sel] "r" (teb.tebFsSelector()),
-                    );
-
-                    if (trace.enable_tracing) trace.print("WINMM: TimeProc (timer {d}) callback=0x{x}\n", .{ round.id, round.callback });
-
-                    const cb = @as(*const fn (u32, u32, usize, usize, usize) callconv(w32cc.WINAPI) void, @ptrFromInt(round.callback));
-                    cb(round.id, 0, round.user_data, 0, 0);
-
-                    if (trace.enable_tracing) {
-                        trace.print("WINMM: TimeProc returned (timer {d})\n", .{round.id});
-                    }
-
-                    asm volatile ("mov %[sel], %%fs"
-                        :
-                        : [sel] "r" (saved_fs),
-                    );
-                }
-            } else {
-                // Other architectures: call without FS setup.
-                if (trace.enable_tracing) trace.print("WINMM: firing TimeProc callback 0x{x} (timer {d})\n", .{ round.callback, round.id });
-                const cb = @as(*const fn (u32, u32, usize, usize, usize) callconv(w32cc.WINAPI) void, @ptrFromInt(round.callback));
-                cb(round.id, 0, round.user_data, 0, 0);
-                if (trace.enable_tracing) trace.print("WINMM: TimeProc callback returned (timer {d})\n", .{round.id});
-            }
-        }
-
-        if (!round.periodic) {
-            // Generation-checked deactivate: the slot may have been
-            // killed and reissued (generation+1) while the callback ran;
-            // the prior unconditional store through the stale slot
-            // pointer deactivated the NEW timer this thread never owned.
-            mm_timers_mutex.lock();
-            if (mm_timers[idx].generation == ctx.generation)
-                mm_timers[idx].active.store(false, .release);
-            mm_timers_mutex.unlock();
-            break;
-        }
+    if (comptime builtin.target.cpu.arch == .x86_64) {
+        if (teb.tebAddress() == 0) return;
+        const arch_set_fs = 0x1002;
+        const arch_get_fs = 0x1003;
+        var saved_fs: usize = 0;
+        _ = std.os.linux.syscall2(.arch_prctl, arch_get_fs, @intFromPtr(&saved_fs));
+        _ = std.os.linux.syscall2(.arch_prctl, arch_set_fs, teb.tebAddress());
+        cb(timer.id, 0, timer.user_data, 0, 0);
+        if (trace.enable_tracing) trace.print("WINMM: TimeProc cb (timer {d})\n", .{timer.id});
+        _ = std.os.linux.syscall2(.arch_prctl, arch_set_fs, saved_fs);
+    } else if (comptime builtin.target.cpu.arch == .x86) {
+        if (teb.tebFsSelector() == 0) return;
+        var saved_fs: u16 = undefined;
+        asm volatile ("mov %%fs, %[out]"
+            : [out] "=r" (saved_fs),
+        );
+        asm volatile ("mov %[sel], %%fs"
+            :
+            : [sel] "r" (teb.tebFsSelector()),
+        );
+        if (trace.enable_tracing) trace.print("WINMM: TimeProc (timer {d}) callback=0x{x}\n", .{ timer.id, timer.callback });
+        cb(timer.id, 0, timer.user_data, 0, 0);
+        if (trace.enable_tracing) trace.print("WINMM: TimeProc returned (timer {d})\n", .{timer.id});
+        asm volatile ("mov %[sel], %%fs"
+            :
+            : [sel] "r" (saved_fs),
+        );
+    } else {
+        // Other architectures: call without FS setup.
+        if (trace.enable_tracing) trace.print("WINMM: firing TimeProc callback 0x{x} (timer {d})\n", .{ timer.callback, timer.id });
+        cb(timer.id, 0, timer.user_data, 0, 0);
+        if (trace.enable_tracing) trace.print("WINMM: TimeProc callback returned (timer {d})\n", .{timer.id});
     }
-    // Clear the thread handle this thread was spawned with, so a later
-    // reissue of the slot does not detach an already-exited thread and
-    // timeKillEvent does not detach a corpse. Only clear when the slot
-    // still names this generation's thread: a reissued slot holds the new
-    // timer's handle, not ours. This thread's own handle is taken out and
-    // detached on the spot: nobody can join it (the slot handle must go
-    // null before it can be reissued), and dropping joinable handles
-    // outright pins every exited thread's stack for process life, one per
-    // one-shot arm/kill cycle.
-    if (comptime platform.is_native) {
-        mm_timers_mutex.lock();
-        if (mm_timers[idx].generation == ctx.generation) {
-            if (mm_timers[idx].thread) |own| own.detach();
-            mm_timers[idx].thread = null;
-        }
-        mm_timers_mutex.unlock();
+}
+
+fn mmTimerThread(idx: usize, generation: u32) void {
+    while (liveTimer(idx, generation)) |armed| {
+        waitPeriod(idx, generation, @as(u64, armed.delay_ms) * std.time.ns_per_ms);
+        // Re-read after the wait: the timer may have been killed, or the slot
+        // reissued to a new timer, meanwhile.
+        const timer = liveTimer(idx, generation) orelse break;
+        if (timer.callback != 0) fireTimer(timer);
+        if (!timer.periodic) break;
     }
+    // Free the slot, unless it was killed (and perhaps reissued) while the
+    // callback ran: then it is not this thread's any more. This thread's own
+    // handle is taken out and detached on the spot: nobody can join it (the
+    // slot handle must go null before it can be reissued), and dropping
+    // joinable handles outright pins every exited thread's stack for process
+    // life, one per one-shot arm/kill cycle.
+    mm_timers_mutex.lock();
+    defer mm_timers_mutex.unlock();
+    const slot = &mm_timers[idx];
+    if (slot.generation != generation) return;
+    slot.active.store(false, .release);
+    if (slot.thread) |own| own.detach();
+    slot.thread = null;
 }
 
 /// Implementation status: Partially implemented
@@ -306,14 +245,9 @@ pub fn timeSetEvent(uDelay: u32, _: u32, fptc: usize, dwUser: usize, fuEvent: u3
     defer mm_timers_mutex.unlock();
 
     // Find a free timer slot
-    var slot: ?usize = null;
-    for (&mm_timers, 0..) |*t, i| {
-        if (!t.active.load(.acquire)) {
-            slot = i;
-            break;
-        }
-    }
-    const idx = slot orelse return 0; // No free slots
+    const idx = for (&mm_timers, 0..) |*t, i| {
+        if (!t.active.load(.acquire)) break i;
+    } else return 0;
 
     const id = timer_id_counter;
     timer_id_counter += 1;
@@ -342,7 +276,7 @@ pub fn timeSetEvent(uDelay: u32, _: u32, fptc: usize, dwUser: usize, fuEvent: u3
 
     // Spawn timer thread (only on native — WASM is single-threaded)
     if (comptime platform.is_native) {
-        mm_timers[idx].thread = std.Thread.spawn(.{}, mmTimerThread, .{MmTimerCtx{ .idx = idx, .generation = generation }}) catch |err| {
+        mm_timers[idx].thread = std.Thread.spawn(.{}, mmTimerThread, .{ idx, generation }) catch |err| {
             @import("../../log.zig").err("WINMM: timeSetEvent: cannot spawn timer thread: {t}", .{err});
             mm_timers[idx].active.store(false, .release);
             return 0;
@@ -361,10 +295,11 @@ pub fn timeKillEvent(uTimerID: u32) callconv(w32cc.WINAPI) u32 {
     for (&mm_timers) |*t| {
         if (t.active.load(.acquire) and t.id == uTimerID) {
             t.active.store(false, .release);
+            t.generation +%= 1;
+            if (comptime builtin.target.os.tag == .linux)
+                _ = std.os.linux.futex_3arg(&t.generation, .{ .cmd = .WAKE, .private = true }, 1);
             if (comptime platform.is_native) {
-                if (t.thread) |thread| {
-                    thread.detach();
-                }
+                if (t.thread) |thread| thread.detach();
                 t.thread = null;
             }
             break;
@@ -554,6 +489,30 @@ test "concurrent timeSetEvent arms distinct timer slots" {
         for (ctx.ids[0..i]) |other| try std.testing.expect(other != id);
         try std.testing.expectEqual(@as(u32, 0), timeKillEvent(id));
     }
+}
+
+test "timeKillEvent ends a period wait early, and a wait runs its full period otherwise" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+
+    const saved_timers = mm_timers;
+    defer mm_timers = saved_timers;
+    mm_timers = @as([MAX_MM_TIMERS]MmTimer, @splat(.{}));
+    const long_wait = 60 * std.time.ns_per_s;
+
+    mm_timers[0] = .{ .active = .init(true), .id = 77, .generation = 5 };
+    const start = runtime.hostMonoNanoTimestamp();
+    waitPeriod(0, 5, 20 * std.time.ns_per_ms);
+    try std.testing.expect(runtime.hostMonoNanoTimestamp() - start >= 20 * std.time.ns_per_ms);
+
+    const waiter = try std.Thread.spawn(.{}, waitPeriod, .{ @as(usize, 0), @as(u32, 5), @as(u64, long_wait) });
+    runtime.pauseOrAdvance(20 * std.time.ns_per_ms);
+    _ = timeKillEvent(77);
+    waiter.join();
+    try std.testing.expect(runtime.hostMonoNanoTimestamp() - start < long_wait);
+    try std.testing.expect(liveTimer(0, 5) == null);
+    // The wait of a timer that is already dead returns at once.
+    waitPeriod(0, 5, long_wait);
+    try std.testing.expect(runtime.hostMonoNanoTimestamp() - start < long_wait);
 }
 
 test "timeSetEvent slot reuse detaches the previous timer thread" {

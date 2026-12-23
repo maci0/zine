@@ -9,6 +9,8 @@ extern "C" {
 void fltk_init(int w, int h, const char* title);
 void fltk_show_window(void);
 void fltk_run_check(void);  /* non-blocking event pump (Fl::check()) */
+void fltk_wait(double seconds);     /* blocking event pump (Fl::wait()) */
+void fltk_watch_wake_fd(int fd);    /* end fltk_wait when this eventfd is written */
 
 /* Window chrome */
 void fltk_set_title(const char* title);
@@ -89,7 +91,6 @@ void fltk_edit_resize(int x, int y, int w, int h);
 void fltk_edit_set_text(const char* text);
 void fltk_edit_set_sel(int start, int end);
 void fltk_edit_replace_sel(const char* text);
-void fltk_edit_insert_char(unsigned ch);
 void fltk_edit_undo(void);
 void fltk_edit_scroll_caret(void);
 /* Apply a guest font to the edit control: face name ("" = keep current
@@ -103,7 +104,6 @@ void fltk_statusbar_set_parts(int count);
 void fltk_statusbar_set_text(int part, const char* text);
 
 /* Threading */
-void fltk_awake(void);      /* wake FLTK main thread from worker */
 void fltk_lock(void);
 void fltk_unlock(void);
 
@@ -124,7 +124,6 @@ void fltk_set_event_callback(fltk_event_cb cb);
 #define FLTK_EVT_MOVE         10
 #define FLTK_EVT_WHEEL        11
 #define FLTK_EVT_COLOR_SEL    12
-#define FLTK_EVT_FONT_SEL     13
 
 #ifdef __cplusplus
 }

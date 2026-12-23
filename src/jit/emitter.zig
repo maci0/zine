@@ -79,6 +79,44 @@ pub const Buffer = struct {
     pub fn appendOpcode(self: *Buffer, op: wasm.Opcode) !void {
         try self.append(@backingInt(op));
     }
+
+    /// Appends `local.get index`.
+    pub fn localGet(self: *Buffer, index: u32) !void {
+        try self.appendOpcode(.local_get);
+        try self.appendUleb128(index);
+    }
+
+    /// Appends `local.set index`.
+    pub fn localSet(self: *Buffer, index: u32) !void {
+        try self.appendOpcode(.local_set);
+        try self.appendUleb128(index);
+    }
+
+    /// Appends `local.tee index`.
+    pub fn localTee(self: *Buffer, index: u32) !void {
+        try self.appendOpcode(.local_tee);
+        try self.appendUleb128(index);
+    }
+
+    /// Appends `i32.const value`.
+    pub fn i32Const(self: *Buffer, value: i32) !void {
+        try self.appendOpcode(.i32_const);
+        try self.appendIleb128(value);
+    }
+
+    /// Appends `i32.const value` followed by the binary operator `op`.
+    pub fn opConst(self: *Buffer, op: wasm.Opcode, value: i32) !void {
+        try self.i32Const(value);
+        try self.appendOpcode(op);
+    }
+
+    /// Appends a load or store with its memarg; `log2_align` is the exponent
+    /// the format stores (2 for a 4-byte access).
+    pub fn memOp(self: *Buffer, op: wasm.Opcode, log2_align: u32, offset: u32) !void {
+        try self.appendOpcode(op);
+        try self.appendUleb128(log2_align);
+        try self.appendUleb128(offset);
+    }
 };
 
 /// A builder for a complete WASM binary module.
