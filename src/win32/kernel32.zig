@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const env = @import("../loader/env.zig");
+const w32cc = @import("../calling_convention.zig");
 const module = @import("../loader/module.zig");
 
 /// Process-global state lives in kernel32/state.zig so submodules read it
@@ -160,7 +161,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "PeekNamedPipe", stub_args6); // stub — returns 0 (no data)
     try environment.addBuiltinExportComptime(m, "SetNamedPipeHandleState", stub_args4); // stub — returns 0
     try environment.addBuiltinExportComptime(m, "TransactNamedPipe", stub_args7); // stub — returns 0
-    try environment.addBuiltinExportComptime(m, "CreateNamedPipeW", stub_args8); // stub — returns INVALID_HANDLE_VALUE
+    try environment.addBuiltinExportComptime(m, "CreateNamedPipeW", noNamedPipe);
     try environment.addBuiltinExportComptime(m, "DisconnectNamedPipe", stub_args1); // stub — returns 0
     try environment.addBuiltinExportComptime(m, "WaitNamedPipeA", stub_args2); // stub — returns 0
     try environment.addBuiltinExportComptime(m, "ConnectNamedPipe", stub_args2); // stub — returns 0
@@ -168,7 +169,7 @@ pub fn register(environment: *env.Environment) !void {
 
     try environment.addBuiltinExportComptime(m, "WriteProcessMemory", stub_args5);
     try environment.addBuiltinExportComptime(m, "WritePrivateProfileSectionA", kernel32_profile.stub_WritePrivateProfileSectionA);
-    try environment.addBuiltinExportComptime(m, "WaitForMultipleObjectsEx", stub_args5);
+    try environment.addBuiltinExportComptime(m, "WaitForMultipleObjectsEx", WaitForMultipleObjectsEx);
     try environment.addBuiltinExportComptime(m, "SetVolumeLabelA", stub_args2);
     try environment.addBuiltinExportComptime(m, "QueryDosDeviceW", stub_args3);
     try environment.addBuiltinExportComptime(m, "OpenMutexA", kernel32_sync.OpenMutexA);
@@ -187,8 +188,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "FindFirstFileW", kernel32_file.FindFirstFileW);
     try environment.addBuiltinExportComptime(m, "FindNextFileW", kernel32_file.FindNextFileW);
     try environment.addBuiltinExportComptime(m, "GetExitCodeThread", kernel32_process.GetExitCodeThread);
-    try environment.addBuiltinExportComptime(m, "SetThreadAffinityMask", stub_args2); // returns previous mask (0 is ok)
-    try environment.addBuiltinExportComptime(m, "SignalObjectAndWait", stub_args4); // returns WAIT_OBJECT_0 (0)
+    try environment.addBuiltinExportComptime(m, "SetThreadAffinityMask", stub_args2);
+    try environment.addBuiltinExportComptime(m, "SignalObjectAndWait", SignalObjectAndWait);
 
     // --- Environment (process.zig) ---
     try environment.addBuiltinExportComptime(m, "GetEnvironmentStrings", kernel32_process.GetEnvironmentStringsA);
@@ -472,7 +473,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "InitializeSRWLock", stub_args1);
 
     // Toolhelp (used by MinGW CRT startup for module enumeration)
-    try environment.addBuiltinExportComptime(m, "CreateToolhelp32Snapshot", stub_args2);
+    try environment.addBuiltinExportComptime(m, "CreateToolhelp32Snapshot", noSnapshot);
     try environment.addBuiltinExportComptime(m, "Module32First", stub_args2);
     try environment.addBuiltinExportComptime(m, "Module32Next", stub_args2);
     try environment.addBuiltinExportComptime(m, "K32GetModuleFileNameExW", stub_args4);
@@ -487,6 +488,45 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreateSemaphoreW", kernel32_sync.CreateSemaphoreW);
     try environment.addBuiltinExportComptime(m, "OpenSemaphoreW", kernel32_sync.OpenSemaphoreW);
     try environment.addBuiltinExportComptime(m, "DosDateTimeToFileTime", kernel32_time.DosDateTimeToFileTime);
+}
+
+/// Implementation status: Partially implemented (never alertable)
+fn WaitForMultipleObjectsEx(nCount: u32, lpHandles: usize, bWaitAll: i32, dwMilliseconds: u32, bAlertable: i32) callconv(w32cc.WINAPI) u32 {
+    _ = bAlertable;
+    return kernel32_sync.WaitForMultipleObjects(nCount, lpHandles, bWaitAll, dwMilliseconds);
+}
+
+/// Implementation status: Partially implemented (never alertable)
+fn SignalObjectAndWait(hObjectToSignal: usize, hObjectToWaitOn: usize, dwMilliseconds: u32, bAlertable: i32) callconv(w32cc.WINAPI) u32 {
+    _ = bAlertable;
+    // Each of these refuses the objects of the others.
+    if (kernel32_sync.SetEvent(hObjectToSignal) == 0 and
+        kernel32_sync.ReleaseMutex(hObjectToSignal) == 0 and
+        kernel32_sync.ReleaseSemaphore(hObjectToSignal, 1, 0) == 0) return 0xFFFFFFFF; // WAIT_FAILED
+    return kernel32_sync.WaitForSingleObject(hObjectToWaitOn, dwMilliseconds);
+}
+
+const ERROR_CALL_NOT_IMPLEMENTED = 120;
+
+/// CreateNamedPipeW. Implementation status: Stub (always fails)
+fn noNamedPipe(_: usize, _: u32, _: u32, _: u32, _: u32, _: u32, _: u32, _: usize) callconv(w32cc.WINAPI) u32 {
+    return kernel32_error.failOnes(ERROR_CALL_NOT_IMPLEMENTED); // INVALID_HANDLE_VALUE
+}
+
+/// CreateToolhelp32Snapshot. Implementation status: Stub (always fails)
+fn noSnapshot(_: u32, _: u32) callconv(w32cc.WINAPI) u32 {
+    return kernel32_error.failOnes(ERROR_CALL_NOT_IMPLEMENTED); // INVALID_HANDLE_VALUE
+}
+
+test "SignalObjectAndWait signals one object and waits for the other" {
+    const event = kernel32_sync.CreateEventA(0, 0, 0, 0);
+    const semaphore = kernel32_sync.CreateSemaphoreA(0, 0, 1, 0);
+    defer _ = kernel32_file.CloseHandle(event);
+    defer _ = kernel32_file.CloseHandle(semaphore);
+    try std.testing.expectEqual(0x102, SignalObjectAndWait(semaphore, event, 0, 0)); // WAIT_TIMEOUT
+    try std.testing.expectEqual(0, WaitForMultipleObjectsEx(1, @intFromPtr(&[_]u32{@intCast(semaphore)}), 0, 0, 0));
+    try std.testing.expectEqual(0x102, WaitForMultipleObjectsEx(1, @intFromPtr(&[_]u32{@intCast(semaphore)}), 0, 0, 0));
+    try std.testing.expectEqual(0xFFFFFFFF, SignalObjectAndWait(1, event, 0, 0));
 }
 
 // Re-export generic stubs from stub_common for backward compatibility
