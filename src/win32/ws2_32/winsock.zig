@@ -23,7 +23,12 @@ const WSAEINTR: i32 = 10004;
 const WSAEBADF: i32 = 10009;
 const WSAEINVAL: i32 = 10022;
 const WSAEMFILE: i32 = 10024;
+const WSAEWOULDBLOCK: i32 = 10035;
+const WSAEALREADY: i32 = 10037;
 const WSAENOTSOCK: i32 = 10038;
+const WSAEMSGSIZE: i32 = 10040;
+const WSAENOPROTOOPT: i32 = 10042;
+const WSAEPROTONOSUPPORT: i32 = 10043;
 const WSAEOPNOTSUPP: i32 = 10045;
 const WSAEAFNOSUPPORT: i32 = 10047;
 const WSAEADDRINUSE: i32 = 10048;
@@ -36,10 +41,12 @@ const WSAECONNRESET: i32 = 10054;
 const WSAENOBUFS: i32 = 10055;
 const WSAEISCONN: i32 = 10056;
 const WSAENOTCONN: i32 = 10057;
+const WSAESHUTDOWN: i32 = 10058;
 const WSAETIMEDOUT: i32 = 10060;
 const WSAECONNREFUSED: i32 = 10061;
 const WSAEHOSTDOWN: i32 = 10064;
 const WSAEHOSTUNREACH: i32 = 10065;
+const WSAHOST_NOT_FOUND: i32 = 11001;
 
 /// The error the next WSAGetLastError reports. Winsock scopes it to the
 /// calling thread, so it rides kernel32's per-thread table (error.zig) —
@@ -77,6 +84,14 @@ fn wsaCodeFromErrno(errno: linux.E) i32 {
         .INVAL => WSAEINVAL,
         .MFILE, .NFILE => WSAEMFILE,
         .NOBUFS => WSAENOBUFS,
+        // Winsock reports a pending non-blocking connect like any other
+        // operation that would block.
+        .AGAIN, .INPROGRESS => WSAEWOULDBLOCK,
+        .ALREADY => WSAEALREADY,
+        .MSGSIZE => WSAEMSGSIZE,
+        .NOPROTOOPT => WSAENOPROTOOPT,
+        .PROTONOSUPPORT => WSAEPROTONOSUPPORT,
+        .PIPE => WSAESHUTDOWN,
         .NOTSOCK => WSAENOTSOCK,
         .ADDRINUSE => WSAEADDRINUSE,
         .ADDRNOTAVAIL => WSAEADDRNOTAVAIL,
@@ -92,7 +107,6 @@ fn wsaCodeFromErrno(errno: linux.E) i32 {
         .CONNREFUSED => WSAECONNREFUSED,
         .HOSTDOWN => WSAEHOSTDOWN,
         .HOSTUNREACH => WSAEHOSTUNREACH,
-        .OPNOTSUPP, .NOPROTOOPT, .PROTONOSUPPORT => WSAEOPNOTSUPP,
         else => WSAEOPNOTSUPP,
     };
 }
@@ -111,46 +125,20 @@ fn hostResult(comptime name: ?[]const u8, ret: usize) ?usize {
     return null;
 }
 
-/// Minimal AF_INET address used by winsock compat; replaces SockAddrInet.
-const SockAddrInet = extern struct {
-    any: linux.sockaddr = .{ .family = linux.AF.UNSPEC, .data = @as([14]u8, @splat(0)) },
-    port: u16 = 0,
-    addr: u32 = 0,
-
-    pub fn initIp4(octets: [4]u8, p: u16) SockAddrInet {
-        var self: SockAddrInet = .{};
-        self.port = p;
-        // Network order bytes: assemble explicitly so a big-endian host
-        // stores the same value as the little-endian hosts this targets.
-        self.addr = std.mem.readInt(u32, &octets, .big);
-        const sa_in: *linux.sockaddr.in = @ptrCast(@alignCast(&self.any));
-        sa_in.* = .{ .family = linux.AF.INET, .port = @byteSwap(p), .addr = self.addr, .zero = @as([8]u8, @splat(0)) };
-        return self;
-    }
-
-    pub fn getPort(self: SockAddrInet) u16 {
-        const sa_in: *const linux.sockaddr.in = @ptrCast(@alignCast(&self.any));
-        return @byteSwap(sa_in.port);
-    }
-};
-
 // Win32 Winsock address family constants (same as POSIX for AF_INET)
 const AF_INET: i32 = 2;
 
-// Win32 sockaddr_in layout (same as POSIX, 16 bytes)
-const WinSockAddrIn = extern struct {
-    sin_family: u16,
-    sin_port: u16, // network byte order
-    sin_addr: u32, // network byte order
-    sin_zero: [8]u8,
-};
+/// Winsock's sockaddr_in is laid out like the host's: port and address in
+/// network byte order.
+const SockaddrIn = linux.sockaddr.in;
 
 // Helpers: convert between native fd and guest SOCKET handle
 
 /// On native, SOCKET values are the raw posix fd cast to usize.
 inline fn socketToFd(s: usize) if (platform.is_native) i32 else void {
     if (comptime !platform.is_native) return {};
-    return @intCast(@as(isize, @bitCast(s)));
+    // A SOCKET is a 32-bit guest value; INVALID_SOCKET arrives as 0xFFFFFFFF.
+    return @bitCast(@as(u32, @truncate(s)));
 }
 
 inline fn fdToSocket(fd: if (platform.is_native) i32 else void) usize {
@@ -158,32 +146,42 @@ inline fn fdToSocket(fd: if (platform.is_native) i32 else void) usize {
     return @as(usize, @bitCast(@as(isize, fd)));
 }
 
-/// Convert a guest sockaddr pointer + length into a SockAddrInet.
-fn sockaddrToAddress(name: usize, namelen: i32) ?SockAddrInet {
-    if (name == 0 or namelen < @sizeOf(WinSockAddrIn)) return null;
-    const sa = @as(*const WinSockAddrIn, @ptrFromInt(name));
-    if (sa.sin_family != AF_INET) return null; // only IPv4 for Win2K era
-    return SockAddrInet.initIp4(
-        @bitCast(sa.sin_addr),
-        @byteSwap(sa.sin_port),
-    );
+/// The IPv4 address a guest passes in, or null once the error is recorded.
+fn guestSockaddr(name: usize, namelen: i32) ?*const linux.sockaddr {
+    if (name == 0 or namelen < @sizeOf(SockaddrIn)) {
+        setWsaError(WSAEFAULT);
+        return null;
+    }
+    if (@as(*align(1) const u16, @ptrFromInt(name)).* != AF_INET) { // only IPv4 for Win2K era
+        setWsaError(WSAEAFNOSUPPORT);
+        return null;
+    }
+    return @ptrFromInt(name);
 }
 
-/// Write a SockAddrInet back into a guest sockaddr buffer.
-fn addressToSockaddr(addr: SockAddrInet, name: usize, addrlen: usize) void {
-    if (name == 0) return;
-    const sa = @as(*WinSockAddrIn, @ptrFromInt(name));
-    if (addr.any.family == linux.AF.INET) {
-        sa.sin_family = AF_INET;
-        sa.sin_port = @byteSwap(addr.getPort());
-        sa.sin_addr = addr.addr;
-        sa.sin_zero = @as([8]u8, @splat(0));
+/// An address the host fills in for the guest.
+const AddressOut = struct {
+    host: SockaddrIn = .{ .family = linux.AF.UNSPEC, .port = 0, .addr = 0 },
+    len: linux.socklen_t = @sizeOf(SockaddrIn),
+
+    /// False, with the error recorded, when the guest's buffer cannot hold
+    /// the address. A null `name` or `namelen` asks for none.
+    fn fits(name: usize, namelen: usize) bool {
+        if (name == 0 or namelen == 0 or @as(*align(1) const i32, @ptrFromInt(namelen)).* >= @sizeOf(SockaddrIn)) return true;
+        setWsaError(WSAEFAULT);
+        return false;
     }
-    if (addrlen != 0) {
-        const lenp = @as(*i32, @ptrFromInt(addrlen));
-        lenp.* = @sizeOf(WinSockAddrIn);
+
+    fn any(self: *AddressOut) *linux.sockaddr {
+        return @ptrCast(&self.host);
     }
-}
+
+    fn store(self: *const AddressOut, name: usize, namelen: usize) void {
+        if (name == 0 or namelen == 0 or self.host.family != linux.AF.INET) return;
+        @as(*align(1) SockaddrIn, @ptrFromInt(name)).* = self.host;
+        @as(*align(1) i32, @ptrFromInt(namelen)).* = @sizeOf(SockaddrIn);
+    }
+};
 
 /// Winsock stub implementations (all pub, shared with wsock32)
 /// Implementation status: Partially implemented
@@ -191,7 +189,7 @@ pub fn WSAStartup(wVersionRequired: u16, lpWSAData: usize) callconv(w32cc.WINAPI
     _ = wVersionRequired;
     if (trace.enable_tracing) trace.print("WS2_32: WSAStartup\n", .{});
     if (lpWSAData != 0) {
-        const wsa = @as(*w32.WSADATA, @ptrFromInt(lpWSAData));
+        const wsa = @as(*align(1) w32.WSADATA, @ptrFromInt(trace.addr(lpWSAData)));
         wsa.* = .{};
         wsa.wVersion = 0x0202;
         wsa.wHighVersion = 0x0202;
@@ -237,8 +235,8 @@ pub fn socket(af: i32, sock_type: i32, protocol: i32) callconv(w32cc.WINAPI) usi
 pub fn bind(s: usize, name: usize, namelen: i32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("WS2_32: bind(s={d})\n", .{s});
     if (comptime platform.is_native) {
-        const addr = sockaddrToAddress(name, namelen) orelse return wsaFail(WSAEFAULT);
-        _ = hostResult("bind", linux.bind(socketToFd(s), &addr.any, @bitCast(namelen))) orelse return SOCKET_ERROR;
+        const addr = guestSockaddr(name, namelen) orelse return SOCKET_ERROR;
+        _ = hostResult("bind", linux.bind(socketToFd(s), addr, @sizeOf(SockaddrIn))) orelse return SOCKET_ERROR;
         return 0;
     }
     return wsaFail(WSAENOTSOCK);
@@ -258,10 +256,10 @@ pub fn listen(s: usize, backlog: i32) callconv(w32cc.WINAPI) i32 {
 pub fn accept(s: usize, addr: usize, addrlen: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("WS2_32: accept(s={d})\n", .{s});
     if (comptime platform.is_native) {
-        var address: SockAddrInet = SockAddrInet.initIp4(.{ 0, 0, 0, 0 }, 0);
-        var addr_len: linux.socklen_t = 16; // sizeof(sockaddr_in)
-        const new_fd: i32 = @intCast(hostResult("accept", linux.accept4(socketToFd(s), &address.any, &addr_len, linux.SOCK.CLOEXEC)) orelse return INVALID_SOCKET);
-        addressToSockaddr(address, addr, addrlen);
+        if (!AddressOut.fits(addr, addrlen)) return INVALID_SOCKET;
+        var peer: AddressOut = .{};
+        const new_fd: i32 = @intCast(hostResult("accept", linux.accept4(socketToFd(s), peer.any(), &peer.len, linux.SOCK.CLOEXEC)) orelse return INVALID_SOCKET);
+        peer.store(addr, addrlen);
         if (trace.enable_tracing) trace.print("WS2_32: accept => fd {d}\n", .{new_fd});
         return fdToSocket(new_fd);
     }
@@ -272,19 +270,35 @@ pub fn accept(s: usize, addr: usize, addrlen: usize) callconv(w32cc.WINAPI) usiz
 pub fn connect(s: usize, name: usize, namelen: i32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("WS2_32: connect(s={d})\n", .{s});
     if (comptime platform.is_native) {
-        const addr = sockaddrToAddress(name, namelen) orelse return wsaFail(WSAEFAULT);
-        _ = hostResult("connect", linux.connect(socketToFd(s), &addr.any, @bitCast(namelen))) orelse return SOCKET_ERROR;
+        const addr = guestSockaddr(name, namelen) orelse return SOCKET_ERROR;
+        _ = hostResult("connect", linux.connect(socketToFd(s), addr, @sizeOf(SockaddrIn))) orelse return SOCKET_ERROR;
         return 0;
     }
     return wsaFail(WSAENOTSOCK);
 }
 
+/// The guest's send/recv buffer, or null once the error is recorded. A zero
+/// length is valid: it sends or takes an empty datagram.
+fn guestBuffer(buf: usize, len: i32) ?[]u8 {
+    if (len == 0) return &.{};
+    if (buf == 0 or len < 0) {
+        setWsaError(if (len < 0) WSAEINVAL else WSAEFAULT);
+        return null;
+    }
+    return @as([*]u8, @ptrFromInt(buf))[0..@intCast(len)];
+}
+
+/// Winsock reports a closed connection through the return value; the host's
+/// SIGPIPE would end the process instead.
+fn sendFlags(flags: i32) u32 {
+    return @as(u32, @bitCast(flags)) | linux.MSG.NOSIGNAL;
+}
+
 /// Implementation status: Partially implemented
 pub fn send(s: usize, buf: usize, len: i32, flags: i32) callconv(w32cc.WINAPI) i32 {
     if (comptime platform.is_native) {
-        if (buf == 0 or len <= 0) return wsaFail(WSAEINVAL);
-        const data: [*]const u8 = @ptrFromInt(buf);
-        const sent = hostResult("send", linux.sendto(socketToFd(s), data, @intCast(len), @bitCast(flags), null, 0)) orelse return SOCKET_ERROR;
+        const data = guestBuffer(buf, len) orelse return SOCKET_ERROR;
+        const sent = hostResult("send", linux.sendto(socketToFd(s), data.ptr, data.len, sendFlags(flags), null, 0)) orelse return SOCKET_ERROR;
         return @intCast(sent);
     }
     // Reporting `len` bytes sent would tell the guest its data reached the
@@ -295,21 +309,19 @@ pub fn send(s: usize, buf: usize, len: i32, flags: i32) callconv(w32cc.WINAPI) i
 /// Implementation status: Partially implemented
 pub fn sendto(s: usize, buf: usize, len: i32, flags: i32, to: usize, tolen: i32) callconv(w32cc.WINAPI) i32 {
     if (comptime platform.is_native) {
-        if (buf == 0 or len <= 0) return wsaFail(WSAEINVAL);
-        const data: [*]const u8 = @ptrFromInt(buf);
+        const data = guestBuffer(buf, len) orelse return SOCKET_ERROR;
         const dest_len: linux.socklen_t = if (to != 0) @bitCast(tolen) else 0;
-        const sent = hostResult("sendto", linux.sendto(socketToFd(s), data, @intCast(len), @bitCast(flags), @ptrFromInt(to), dest_len)) orelse return SOCKET_ERROR;
+        const sent = hostResult("sendto", linux.sendto(socketToFd(s), data.ptr, data.len, sendFlags(flags), @ptrFromInt(to), dest_len)) orelse return SOCKET_ERROR;
         return @intCast(sent);
     }
-    return len;
+    return wsaFail(WSAENOTSOCK);
 }
 
 /// Implementation status: Partially implemented
 pub fn recv(s: usize, buf: usize, len: i32, flags: i32) callconv(w32cc.WINAPI) i32 {
     if (comptime platform.is_native) {
-        if (buf == 0 or len <= 0) return wsaFail(WSAEINVAL);
-        const buffer: [*]u8 = @ptrFromInt(buf);
-        const received = hostResult("recv", linux.recvfrom(socketToFd(s), buffer, @intCast(len), @bitCast(flags), null, null)) orelse return SOCKET_ERROR;
+        const buffer = guestBuffer(buf, len) orelse return SOCKET_ERROR;
+        const received = hostResult("recv", linux.recvfrom(socketToFd(s), buffer.ptr, buffer.len, @bitCast(flags), null, null)) orelse return SOCKET_ERROR;
         return @intCast(received);
     }
     return wsaFail(WSAENOTSOCK);
@@ -318,12 +330,11 @@ pub fn recv(s: usize, buf: usize, len: i32, flags: i32) callconv(w32cc.WINAPI) i
 /// Implementation status: Partially implemented
 pub fn recvfrom(s: usize, buf: usize, len: i32, flags: i32, from: usize, fromlen: usize) callconv(w32cc.WINAPI) i32 {
     if (comptime platform.is_native) {
-        if (buf == 0 or len <= 0) return wsaFail(WSAEINVAL);
-        const buffer: [*]u8 = @ptrFromInt(buf);
-        var src_addr: SockAddrInet = SockAddrInet.initIp4(.{ 0, 0, 0, 0 }, 0);
-        var addr_len: linux.socklen_t = 16; // sizeof(sockaddr_in)
-        const received = hostResult("recvfrom", linux.recvfrom(socketToFd(s), buffer, @intCast(len), @bitCast(flags), &src_addr.any, &addr_len)) orelse return SOCKET_ERROR;
-        addressToSockaddr(src_addr, from, fromlen);
+        const buffer = guestBuffer(buf, len) orelse return SOCKET_ERROR;
+        if (!AddressOut.fits(from, fromlen)) return SOCKET_ERROR;
+        var source: AddressOut = .{};
+        const received = hostResult("recvfrom", linux.recvfrom(socketToFd(s), buffer.ptr, buffer.len, @bitCast(flags), source.any(), &source.len)) orelse return SOCKET_ERROR;
+        source.store(from, fromlen);
         return @intCast(received);
     }
     return wsaFail(WSAENOTSOCK);
@@ -384,7 +395,7 @@ fn timevalToNs(tv_sec: i32, tv_usec: i32) u64 {
 /// guest memory, so a set claiming more entries than the fd_array can hold
 /// would otherwise be walked past the end of the caller's buffer.
 fn clampFdCount(set: usize) u32 {
-    const count = @as(*const u32, @ptrFromInt(set)).*;
+    const count = @as(*align(1) const u32, @ptrFromInt(set)).*;
     return @min(count, fd_setsize);
 }
 
@@ -400,7 +411,7 @@ pub fn select(nfds: i32, readfds: usize, writefds: usize, exceptfds: usize, time
             .{ .addr = writefds, .events = POLL.OUT, .ready = POLL.OUT },
             .{ .addr = exceptfds, .events = POLL.ERR | POLL.HUP, .ready = POLL.ERR | POLL.HUP },
         };
-        const tv: ?*const TimeVal = if (timeout != 0) @ptrFromInt(timeout) else null;
+        const tv: ?*align(1) const TimeVal = if (timeout != 0) @ptrFromInt(timeout) else null;
         const timeout_ns = if (tv) |t| timevalToNs(t.tv_sec, t.tv_usec) else 0;
 
         var pollfds: [3 * fd_setsize]std.posix.pollfd = undefined;
@@ -408,7 +419,7 @@ pub fn select(nfds: i32, readfds: usize, writefds: usize, exceptfds: usize, time
         for (sets) |set| {
             if (set.addr == 0) continue;
             for (0..clampFdCount(set.addr)) |i| {
-                const sockets: [*]const u32 = @ptrFromInt(set.addr + 4);
+                const sockets: [*]align(1) const u32 = @ptrFromInt(set.addr + 4);
                 pollfds[n_poll] = .{ .fd = socketToFd(sockets[i]), .events = set.events, .revents = 0 };
                 n_poll += 1;
             }
@@ -440,8 +451,8 @@ pub fn select(nfds: i32, readfds: usize, writefds: usize, exceptfds: usize, time
         var result_count: i32 = 0;
         for (sets) |set| {
             if (set.addr == 0) continue;
-            const count: *u32 = @ptrFromInt(set.addr);
-            const sockets: [*]u32 = @ptrFromInt(set.addr + 4);
+            const count: *align(1) u32 = @ptrFromInt(set.addr);
+            const sockets: [*]align(1) u32 = @ptrFromInt(set.addr + 4);
             var out_count: u32 = 0;
             for (0..clampFdCount(set.addr)) |i| {
                 if (pollfds[poll_idx].revents & set.ready != 0) {
@@ -459,25 +470,33 @@ pub fn select(nfds: i32, readfds: usize, writefds: usize, exceptfds: usize, time
     return 0; // no sockets ready
 }
 
+/// Winsock's LINGER holds two u_shorts where the host's `linger` has two ints.
+const WinLinger = packed struct(u32) { onoff: u16, linger: u16 };
+
 /// Implementation status: Partially implemented
 pub fn setsockopt(s: usize, level: i32, optname: i32, optval: usize, optlen: i32) callconv(w32cc.WINAPI) i32 {
     if (comptime platform.is_native) {
-        const val_ptr: ?[*]const u8 = if (optval != 0 and optlen > 0)
-            @ptrFromInt(optval)
-        else
-            null;
-        const val_len: usize = if (optlen > 0) @intCast(@as(u32, @bitCast(optlen))) else 0;
+        const value: []const u8 = guestBuffer(optval, optlen) orelse return SOCKET_ERROR;
         const native_level = translateSockLevel(level);
         const native_optname = translateSockOpt(native_level, optname);
-        std.posix.setsockopt(
-            socketToFd(s),
-            native_level,
-            native_optname,
-            if (val_ptr) |p| p[0..val_len] else &[_]u8{},
-        ) catch |err| {
-            if (trace.enable_tracing) trace.print("WS2_32: setsockopt failed: {}\n", .{err});
-            return wsaFail(WSAENOTSOCK);
+        var host_value: HostOption = undefined;
+        const host_bytes: []const u8 = switch (hostOptionKind(native_level, native_optname)) {
+            .same => value,
+            .linger => blk: {
+                if (value.len < @sizeOf(WinLinger)) return wsaFail(WSAEFAULT);
+                const guest = std.mem.bytesToValue(WinLinger, value[0..@sizeOf(WinLinger)]);
+                host_value = .{ .linger = .{ .onoff = guest.onoff, .linger = guest.linger } };
+                break :blk std.mem.asBytes(&host_value.linger);
+            },
+            .milliseconds => blk: {
+                if (value.len < 4) return wsaFail(WSAEFAULT);
+                const ms = std.mem.readInt(u32, value[0..4], .little);
+                host_value = .{ .timeval = .{ .sec = @intCast(ms / 1000), .usec = @intCast(ms % 1000 * 1000) } };
+                break :blk std.mem.asBytes(&host_value.timeval);
+            },
+            .errno => return wsaFail(WSAENOPROTOOPT),
         };
+        _ = hostResult("setsockopt", linux.setsockopt(socketToFd(s), native_level, native_optname, host_bytes.ptr, @intCast(host_bytes.len))) orelse return SOCKET_ERROR;
         return 0;
     }
     return 0;
@@ -487,12 +506,30 @@ pub fn setsockopt(s: usize, level: i32, optname: i32, optval: usize, optlen: i32
 pub fn getsockopt(s: usize, level: i32, optname: i32, optval: usize, optlen: usize) callconv(w32cc.WINAPI) i32 {
     if (comptime platform.is_native) {
         if (optval == 0 or optlen == 0) return wsaFail(WSAEINVAL);
-        const lenp = @as(*linux.socklen_t, @ptrFromInt(optlen));
+        const guest_len = @as(*align(1) u32, @ptrFromInt(optlen));
         const native_level = translateSockLevel(level);
         const native_optname = translateSockOpt(native_level, optname);
-        // The host's length write-back stays out of the guest's `optlen`.
-        var host_len = lenp.*;
-        _ = hostResult("getsockopt", linux.getsockopt(socketToFd(s), native_level, native_optname, @ptrFromInt(optval), &host_len)) orelse return wsaFail(WSAENOTSOCK);
+        const kind = hostOptionKind(native_level, native_optname);
+        if (kind == .same) {
+            var host_len: linux.socklen_t = guest_len.*;
+            _ = hostResult("getsockopt", linux.getsockopt(socketToFd(s), native_level, native_optname, @ptrFromInt(optval), &host_len)) orelse return SOCKET_ERROR;
+            guest_len.* = host_len;
+            return 0;
+        }
+        if (guest_len.* < 4) return wsaFail(WSAEFAULT);
+        var host_value: HostOption = undefined;
+        var host_len: linux.socklen_t = @sizeOf(HostOption);
+        _ = hostResult("getsockopt", linux.getsockopt(socketToFd(s), native_level, native_optname, @ptrCast(&host_value), &host_len)) orelse return SOCKET_ERROR;
+        const value: u32 = switch (kind) {
+            .same => unreachable,
+            .linger => @bitCast(WinLinger{ .onoff = @intFromBool(host_value.linger.onoff != 0), .linger = @truncate(@as(u32, @bitCast(host_value.linger.linger))) }),
+            .milliseconds => @truncate(@as(u64, @intCast(host_value.timeval.sec)) * 1000 + @as(u64, @intCast(host_value.timeval.usec)) / 1000),
+            // SO_ERROR reads and clears the pending error; the guest compares
+            // it with Winsock codes.
+            .errno => if (host_value.errno == 0) 0 else @bitCast(wsaCodeFromErrno(@fromBackingInt(@intCast(host_value.errno)))),
+        };
+        @as(*align(1) u32, @ptrFromInt(optval)).* = value;
+        guest_len.* = 4;
         return 0;
     }
     return wsaFail(WSAENOTSOCK);
@@ -501,16 +538,21 @@ pub fn getsockopt(s: usize, level: i32, optname: i32, optval: usize, optlen: usi
 /// Implementation status: Partially implemented
 pub fn ioctlsocket(s: usize, cmd: i32, argp: usize) callconv(w32cc.WINAPI) i32 {
     if (comptime platform.is_native) {
-        // FIONBIO = 0x8004667E on Windows → set non-blocking via fcntl F_SETFL
-        const FIONBIO_WIN32: i32 = @bitCast(@as(u32, 0x8004667E));
-        if (cmd == FIONBIO_WIN32) {
-            if (argp != 0) {
-                const flag = @as(*const u32, @ptrFromInt(argp)).*;
+        if (argp == 0) return wsaFail(WSAEFAULT);
+        const arg = @as(*align(1) u32, @ptrFromInt(argp));
+        switch (@as(u32, @bitCast(cmd))) {
+            0x8004667E => { // FIONBIO
                 const cur = hostResult(null, linux.fcntl(socketToFd(s), linux.F.GETFL, 0)) orelse return SOCKET_ERROR;
                 const nonblock = @as(u32, @bitCast(linux.O{ .NONBLOCK = true }));
-                const new_flags = if (flag != 0) cur | nonblock else cur & ~nonblock;
+                const new_flags = if (arg.* != 0) cur | nonblock else cur & ~nonblock;
                 _ = hostResult(null, linux.fcntl(socketToFd(s), linux.F.SETFL, new_flags)) orelse return SOCKET_ERROR;
-            }
+            },
+            0x4004667F => { // FIONREAD
+                var available: c_int = 0;
+                _ = hostResult(null, linux.ioctl(socketToFd(s), linux.T.FIONREAD, @intFromPtr(&available))) orelse return SOCKET_ERROR;
+                arg.* = @bitCast(available);
+            },
+            else => {},
         }
         return 0;
     }
@@ -521,10 +563,11 @@ pub fn ioctlsocket(s: usize, cmd: i32, argp: usize) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Partially implemented
 pub fn getpeername(s: usize, name: usize, namelen: usize) callconv(w32cc.WINAPI) i32 {
     if (comptime platform.is_native) {
-        var addr: SockAddrInet = SockAddrInet.initIp4(.{ 0, 0, 0, 0 }, 0);
-        var addr_len: linux.socklen_t = 16; // sizeof(sockaddr_in)
-        _ = hostResult(null, linux.getpeername(socketToFd(s), &addr.any, &addr_len)) orelse return SOCKET_ERROR;
-        addressToSockaddr(addr, name, namelen);
+        if (name == 0 or namelen == 0) return wsaFail(WSAEFAULT);
+        if (!AddressOut.fits(name, namelen)) return SOCKET_ERROR;
+        var addr: AddressOut = .{};
+        _ = hostResult(null, linux.getpeername(socketToFd(s), addr.any(), &addr.len)) orelse return SOCKET_ERROR;
+        addr.store(name, namelen);
         return 0;
     }
     return wsaFail(WSAENOTSOCK);
@@ -533,10 +576,11 @@ pub fn getpeername(s: usize, name: usize, namelen: usize) callconv(w32cc.WINAPI)
 /// Implementation status: Partially implemented
 pub fn getsockname(s: usize, name: usize, namelen: usize) callconv(w32cc.WINAPI) i32 {
     if (comptime platform.is_native) {
-        var addr: SockAddrInet = SockAddrInet.initIp4(.{ 0, 0, 0, 0 }, 0);
-        var addr_len: linux.socklen_t = 16; // sizeof(sockaddr_in)
-        _ = hostResult(null, linux.getsockname(socketToFd(s), &addr.any, &addr_len)) orelse return SOCKET_ERROR;
-        addressToSockaddr(addr, name, namelen);
+        if (name == 0 or namelen == 0) return wsaFail(WSAEFAULT);
+        if (!AddressOut.fits(name, namelen)) return SOCKET_ERROR;
+        var addr: AddressOut = .{};
+        _ = hostResult(null, linux.getsockname(socketToFd(s), addr.any(), &addr.len)) orelse return SOCKET_ERROR;
+        addr.store(name, namelen);
         return 0;
     }
     return wsaFail(WSAENOTSOCK);
@@ -592,12 +636,22 @@ fn parseIp4Manual(ip_str: []const u8) ?[4]u8 {
 
 /// Implementation status: Partially implemented
 pub fn inet_addr(cp: usize) callconv(w32cc.WINAPI) u32 {
-    if (cp == 0) return 0xFFFFFFFF;
-    const str = @as([*]const u8, @ptrFromInt(cp));
-    const len = std.mem.findScalar(u8, str[0..256], 0) orelse return 0xFFFFFFFF;
-    const ip_str = str[0..len];
-    const octets = parseIp4Manual(ip_str) orelse return 0xFFFFFFFF;
+    const octets = parseIp4Manual(trace.c_span(cp)) orelse return 0xFFFFFFFF; // INADDR_NONE
     return @bitCast(octets);
+}
+
+/// The Winsock 1.1 fd_set: only the first `count` sockets are members.
+const FdSet = extern struct { count: u32, sockets: [fd_setsize]u32 };
+
+/// Backs the FD_ISSET macro.
+/// Implementation status: Fully implemented
+pub fn __WSAFDIsSet(s: usize, set: usize) callconv(w32cc.WINAPI) i32 {
+    if (set == 0) return 0;
+    const members = @as(*align(1) const FdSet, @ptrFromInt(trace.addr(set)));
+    for (members.sockets[0..@min(members.count, fd_setsize)]) |member| {
+        if (member == @as(u32, @truncate(s))) return 1;
+    }
+    return 0;
 }
 
 var inet_ntoa_buf: [16]u8 = undefined;
@@ -659,7 +713,6 @@ const WinHostent = extern struct {
 var hostent_buf: WinHostent = undefined;
 var hostent_name_buf: [256]u8 = undefined;
 var hostent_addr: u32 = 0;
-var hostent_addr_ptr: u32 = 0;
 var hostent_addr_list: [2]u32 = undefined;
 var hostent_alias_list: [1]u32 = .{0};
 
@@ -678,7 +731,7 @@ fn fillHostent(name_str: []const u8, addr_bytes: [4]u8) usize {
             if (shared.raw_alloc(288)) |raw| hostent_guest_buf = @as([*]u8, @ptrCast(raw));
         }
         const base = hostent_guest_buf orelse return 0;
-        const base_addr: u32 = @truncate(@intFromPtr(base));
+        const base_addr: u32 = @truncate(shared.hostToGuest(@intFromPtr(base)));
 
         // Copy name string at offset 16
         const stored = text_utils.truncateUtf8(name_str, 255);
@@ -703,7 +756,7 @@ fn fillHostent(name_str: []const u8, addr_bytes: [4]u8) usize {
         he.h_length = 4;
         he.h_addr_list = base_addr + 276;
 
-        return @intFromPtr(base);
+        return base_addr;
     }
 
     // Native path: use static buffers
@@ -712,7 +765,6 @@ fn fillHostent(name_str: []const u8, addr_bytes: [4]u8) usize {
     hostent_name_buf[copy_len] = 0;
 
     hostent_addr = @bitCast(addr_bytes);
-    hostent_addr_ptr = @intCast(@intFromPtr(&hostent_addr));
     hostent_addr_list[0] = @intCast(@intFromPtr(&hostent_addr));
     hostent_addr_list[1] = 0;
 
@@ -747,7 +799,7 @@ pub fn gethostbyname(name: usize) callconv(w32cc.WINAPI) usize {
         const io = runtime.io();
         const host_name = std.Io.net.HostName.init(name_str) catch |err| {
             @import("../../log.zig").err("WS2_32: gethostbyname('{s}'): invalid host name: {t}", .{ name_str, err });
-            setWsaError(11001); // WSANO_DATA
+            setWsaError(WSAHOST_NOT_FOUND);
             return 0;
         };
         var lookup_buffer: [32]std.Io.net.HostName.LookupResult = undefined;
@@ -776,8 +828,8 @@ pub fn gethostbyname(name: usize) callconv(w32cc.WINAPI) usize {
                 @import("../../log.zig").err("WS2_32: gethostbyname('{s}'): DNS lookup failed: {t}", .{ name_str, await_err });
             },
         }
-        setWsaError(11001); // WSANO_DATA
     }
+    setWsaError(WSAHOST_NOT_FOUND);
     return 0;
 }
 
@@ -786,19 +838,15 @@ pub fn gethostbyaddr(addr: usize, len: i32, atype: i32) callconv(w32cc.WINAPI) u
     _ = atype;
     if (trace.enable_tracing) trace.print("WS2_32: gethostbyaddr\n", .{});
     if (addr == 0 or len < 4) return 0;
-    const ip_bytes = @as(*const [4]u8, @ptrFromInt(addr));
+    const ip_bytes = @as(*const [4]u8, @ptrFromInt(trace.addr(addr)));
     return fillHostent("unknown", ip_bytes.*);
 }
 
 /// Implementation status: Partially implemented
 pub fn gethostname(name: usize, namelen: i32) callconv(w32cc.WINAPI) i32 {
-    if (name != 0 and namelen > 0) {
-        const hostname = "localhost";
-        const buf = @as([*]u8, @ptrFromInt(name));
-        const copy_len = @min(hostname.len, @as(usize, @intCast(namelen)) - 1);
-        @memcpy(buf[0..copy_len], hostname[0..copy_len]);
-        buf[copy_len] = 0;
-    }
+    const hostname = "localhost";
+    if (name == 0 or namelen <= hostname.len) return wsaFail(WSAEFAULT);
+    @as(*[hostname.len:0]u8, @ptrFromInt(trace.addr(name))).* = hostname.*;
     return 0;
 }
 
@@ -820,6 +868,8 @@ fn translateSockOpt(level: i32, optname: i32) u32 {
             0x0080 => std.posix.SO.LINGER,
             0x1001 => std.posix.SO.SNDBUF,
             0x1002 => std.posix.SO.RCVBUF,
+            0x1005 => std.posix.SO.SNDTIMEO,
+            0x1006 => std.posix.SO.RCVTIMEO,
             0x1007 => std.posix.SO.ERROR,
             0x1008 => std.posix.SO.TYPE,
             else => @bitCast(optname),
@@ -827,6 +877,20 @@ fn translateSockOpt(level: i32, optname: i32) u32 {
     }
     // IPPROTO_TCP level: TCP_NODELAY = 1 on both platforms
     return @bitCast(optname);
+}
+
+/// A socket option whose host value differs from the guest's.
+const HostOption = extern union { linger: linux.linger, timeval: linux.timeval, errno: i32 };
+
+/// How a guest's option value relates to the host's.
+fn hostOptionKind(native_level: i32, native_optname: u32) enum { same, linger, milliseconds, errno } {
+    if (native_level != linux.SOL.SOCKET) return .same;
+    return switch (native_optname) {
+        std.posix.SO.LINGER => .linger,
+        std.posix.SO.SNDTIMEO, std.posix.SO.RCVTIMEO => .milliseconds,
+        std.posix.SO.ERROR => .errno,
+        else => .same,
+    };
 }
 
 // Tests
@@ -935,9 +999,151 @@ test "timeval to nanoseconds conversion keeps microseconds exact" {
     try testing.expectEqual(@as(u64, 0), timevalToNs(0, -1));
 }
 
-test "initIp4 stores the address in network byte order on any host" {
-    const expected: u32 = 0xC0A8_0001;
-    try testing.expectEqual(expected, SockAddrInet.initIp4(.{ 192, 168, 0, 1 }, 80).addr);
+/// A bound loopback socket and the address the guest reads back for it.
+fn loopbackSocket(sock_type: i32) !struct { usize, SockaddrIn } {
+    const s = socket(AF_INET, sock_type, 0);
+    if (s == INVALID_SOCKET) return error.SkipZigTest;
+    var any_port: SockaddrIn = .{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+    if (bind(s, @intFromPtr(&any_port), @sizeOf(SockaddrIn)) != 0) return error.SkipZigTest;
+    var bound: SockaddrIn = undefined;
+    var len: i32 = @sizeOf(SockaddrIn);
+    try testing.expectEqual(@as(i32, 0), getsockname(s, @intFromPtr(&bound), @intFromPtr(&len)));
+    return .{ s, bound };
+}
+
+fn expectLoopback(addr: SockaddrIn, port: u16) !void {
+    try testing.expectEqual(@as(u16, @intCast(AF_INET)), addr.family);
+    // in_addr holds the octets in network byte order: first octet first.
+    try testing.expectEqualSlices(u8, &.{ 127, 0, 0, 1 }, std.mem.asBytes(&addr.addr));
+    try testing.expectEqual(port, addr.port);
+}
+
+test "socket calls carry addresses in network byte order on any host" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const listener, const listen_addr = try loopbackSocket(linux.SOCK.STREAM);
+    defer _ = closesocket(listener);
+    try expectLoopback(listen_addr, listen_addr.port);
+    try testing.expect(listen_addr.port != 0);
+    try testing.expectEqual(@as(i32, 0), listen(listener, 1));
+
+    const client = socket(AF_INET, linux.SOCK.STREAM, 0);
+    defer _ = closesocket(client);
+    try testing.expectEqual(@as(i32, 0), connect(client, @intFromPtr(&listen_addr), @sizeOf(SockaddrIn)));
+    var client_addr: SockaddrIn = undefined;
+    var len: i32 = @sizeOf(SockaddrIn);
+    try testing.expectEqual(@as(i32, 0), getsockname(client, @intFromPtr(&client_addr), @intFromPtr(&len)));
+
+    var short: i32 = @sizeOf(SockaddrIn) - 1;
+    var peer: SockaddrIn = undefined;
+    try testing.expectEqual(INVALID_SOCKET, accept(listener, @intFromPtr(&peer), @intFromPtr(&short)));
+    try testing.expectEqual(WSAEFAULT, stub_WSAGetLastError());
+    len = 64;
+    const server = accept(listener, @intFromPtr(&peer), @intFromPtr(&len));
+    defer _ = closesocket(server);
+    try testing.expectEqual(@as(i32, @sizeOf(SockaddrIn)), len);
+    try expectLoopback(peer, client_addr.port);
+
+    var remote: SockaddrIn = undefined;
+    try testing.expectEqual(@as(i32, 0), getpeername(client, @intFromPtr(&remote), @intFromPtr(&len)));
+    try expectLoopback(remote, listen_addr.port);
+}
+
+test "recvfrom reports the sender and an empty datagram" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const receiver, const to = try loopbackSocket(linux.SOCK.DGRAM);
+    defer _ = closesocket(receiver);
+    const sender, const from = try loopbackSocket(linux.SOCK.DGRAM);
+    defer _ = closesocket(sender);
+
+    try testing.expectEqual(@as(i32, 2), sendto(sender, @intFromPtr("hi"), 2, 0, @intFromPtr(&to), @sizeOf(SockaddrIn)));
+    try testing.expectEqual(@as(i32, 0), sendto(sender, 0, 0, 0, @intFromPtr(&to), @sizeOf(SockaddrIn)));
+    var pending: u32 = 0;
+    try testing.expectEqual(@as(i32, 0), ioctlsocket(receiver, 0x4004667F, @intFromPtr(&pending)));
+    try testing.expectEqual(@as(u32, 2), pending);
+    var buf: [8]u8 = undefined;
+    var source: SockaddrIn = undefined;
+    var len: i32 = @sizeOf(SockaddrIn);
+    try testing.expectEqual(@as(i32, 2), recvfrom(receiver, @intFromPtr(&buf), buf.len, 0, @intFromPtr(&source), @intFromPtr(&len)));
+    try testing.expectEqualStrings("hi", buf[0..2]);
+    try expectLoopback(source, from.port);
+    try testing.expectEqual(@as(i32, 0), recvfrom(receiver, @intFromPtr(&buf), buf.len, 0, 0, 0));
+
+    // A drained non-blocking socket would block, which a guest polls for.
+    var on: u32 = 1;
+    try testing.expectEqual(@as(i32, 0), ioctlsocket(receiver, @bitCast(@as(u32, 0x8004667E)), @intFromPtr(&on)));
+    try testing.expectEqual(SOCKET_ERROR, recv(receiver, @intFromPtr(&buf), buf.len, 0));
+    try testing.expectEqual(WSAEWOULDBLOCK, stub_WSAGetLastError());
+}
+
+test "sending on a closed connection fails without a signal" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    var fds: [2]i32 = undefined;
+    if (linux.socketpair(linux.AF.UNIX, linux.SOCK.STREAM, 0, &fds) != 0) return error.SkipZigTest;
+    _ = linux.close(fds[1]);
+    defer _ = linux.close(fds[0]);
+    try testing.expectEqual(SOCKET_ERROR, send(fdToSocket(fds[0]), @intFromPtr("x"), 1, 0));
+    try testing.expectEqual(WSAESHUTDOWN, stub_WSAGetLastError());
+}
+
+test "socket options use Winsock value layouts and report their length" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const s = socket(AF_INET, linux.SOCK.STREAM, 0);
+    if (s == INVALID_SOCKET) return error.SkipZigTest;
+    defer _ = closesocket(s);
+    const sol_socket = 0xFFFF;
+
+    var value: [4]u32 = @splat(0xAAAAAAAA);
+    var len: i32 = @sizeOf(@TypeOf(value));
+    try testing.expectEqual(@as(i32, 0), getsockopt(s, sol_socket, 0x1008, @intFromPtr(&value), @intFromPtr(&len))); // SO_TYPE
+    try testing.expectEqual(@as(i32, 4), len);
+    try testing.expectEqual(@as(u32, linux.SOCK.STREAM), value[0]);
+
+    const timeout_ms: u32 = 1500;
+    try testing.expectEqual(@as(i32, 0), setsockopt(s, sol_socket, 0x1006, @intFromPtr(&timeout_ms), 4)); // SO_RCVTIMEO
+    try testing.expectEqual(@as(i32, 0), getsockopt(s, sol_socket, 0x1006, @intFromPtr(&value), @intFromPtr(&len)));
+    try testing.expectEqual(timeout_ms, value[0]);
+
+    const linger: WinLinger = .{ .onoff = 1, .linger = 5 };
+    try testing.expectEqual(@as(i32, 0), setsockopt(s, sol_socket, 0x0080, @intFromPtr(&linger), @sizeOf(WinLinger))); // SO_LINGER
+    try testing.expectEqual(@as(i32, 0), getsockopt(s, sol_socket, 0x0080, @intFromPtr(&value), @intFromPtr(&len)));
+    try testing.expectEqual(@as(u32, @bitCast(linger)), value[0]);
+
+    // A refused connect leaves its reason in SO_ERROR as a Winsock code.
+    const unused, const closed_addr = try loopbackSocket(linux.SOCK.STREAM);
+    defer _ = closesocket(unused);
+    var on: u32 = 1;
+    try testing.expectEqual(@as(i32, 0), ioctlsocket(s, @bitCast(@as(u32, 0x8004667E)), @intFromPtr(&on)));
+    try testing.expectEqual(SOCKET_ERROR, connect(s, @intFromPtr(&closed_addr), @sizeOf(SockaddrIn)));
+    if (stub_WSAGetLastError() == WSAEWOULDBLOCK) {
+        try testing.expectEqual(@as(i32, 0), getsockopt(s, sol_socket, 0x1007, @intFromPtr(&value), @intFromPtr(&len))); // SO_ERROR
+        try testing.expectEqual(@as(u32, @bitCast(WSAECONNREFUSED)), value[0]);
+    } else try testing.expectEqual(WSAECONNREFUSED, stub_WSAGetLastError());
+}
+
+test "INVALID_SOCKET fails instead of trapping on a wide host" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const guest_invalid: usize = 0xFFFF_FFFF;
+    try testing.expectEqual(SOCKET_ERROR, listen(guest_invalid, 1));
+    try testing.expectEqual(WSAEBADF, stub_WSAGetLastError());
+    try testing.expectEqual(SOCKET_ERROR, setsockopt(guest_invalid, 0xFFFF, 4, @intFromPtr(&guest_invalid), 4));
+    try testing.expectEqual(WSAEBADF, stub_WSAGetLastError());
+}
+
+test "__WSAFDIsSet reads only the set's members" {
+    var set: FdSet = .{ .count = 2, .sockets = @splat(0) };
+    set.sockets[0..3].* = .{ 5, 7, 9 };
+    try testing.expectEqual(@as(i32, 1), __WSAFDIsSet(7, @intFromPtr(&set)));
+    try testing.expectEqual(@as(i32, 0), __WSAFDIsSet(9, @intFromPtr(&set)));
+    try testing.expectEqual(@as(i32, 0), __WSAFDIsSet(7, 0));
+}
+
+test "gethostname refuses a buffer the name does not fit" {
+    var buf: [10]u8 = @splat(0xAA);
+    try testing.expectEqual(SOCKET_ERROR, gethostname(@intFromPtr(&buf), 9));
+    try testing.expectEqual(WSAEFAULT, stub_WSAGetLastError());
+    try testing.expectEqual(@as(u8, 0xAA), buf[0]);
+    try testing.expectEqual(@as(i32, 0), gethostname(@intFromPtr(&buf), buf.len));
+    try testing.expectEqualStrings("localhost", std.mem.sliceTo(&buf, 0));
 }
 
 test "a failing socket call records a code WSAGetLastError reports" {
@@ -948,13 +1154,11 @@ test "a failing socket call records a code WSAGetLastError reports" {
     // A descriptor that is not a socket, given a well-formed address so the
     // host syscall is what fails: the guest must be able to read why rather
     // than seeing a bare SOCKET_ERROR.
-    var sa: WinSockAddrIn = .{
-        .sin_family = @intCast(AF_INET),
-        .sin_port = std.mem.nativeToBig(u16, 80),
-        .sin_addr = @bitCast([_]u8{ 127, 0, 0, 1 }),
-        .sin_zero = @as([8]u8, @splat(0)),
+    var sa: SockaddrIn = .{
+        .port = std.mem.nativeToBig(u16, 80),
+        .addr = @bitCast([_]u8{ 127, 0, 0, 1 }),
     };
-    try testing.expectEqual(SOCKET_ERROR, connect(0xFFFF, @intFromPtr(&sa), @sizeOf(WinSockAddrIn)));
+    try testing.expectEqual(SOCKET_ERROR, connect(0xFFFF, @intFromPtr(&sa), @sizeOf(SockaddrIn)));
     // Pin the exact code: fd 65535 is not open sockets, so connect(2) fails
     // EBADF and the guest must read WSAEBADF (10009). Comparing against
     // wsaCodeFromErrno instead would pass for any errno, including a wrong
