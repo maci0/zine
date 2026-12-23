@@ -57,6 +57,8 @@ const Command = union(enum) {
     set_control_color: struct { id: i32, color: u32 },
     open_color_dialog: u32,
     show_context_menu: struct { x: i32, y: i32, json: []const u8 },
+    enable_menu_item: struct { id: u32, enabled: bool },
+    check_menu_item: struct { id: u32, checked: bool },
     show_dialog: []const u8,
     show_controls: []const u8,
     close_dialog,
@@ -212,7 +214,10 @@ fn processCommand(cmd: Command) void {
             c.fltk_resize_window(r.x, r.y, r.w, r.h);
         },
         .set_menu => |json| {
-            c.fltk_set_menu_json(json.ptr, @intCast(json.len));
+            const parsed = parseRecord("menu", json, .object) orelse return;
+            defer parsed.deinit();
+            addMenuEntries(jsonItems(parsed.value.object, "menu"));
+            c.fltk_menu_show_bar();
         },
         .show_message_box => |mb| {
             var title_buf: [256]u8 = undefined;
@@ -273,10 +278,19 @@ fn processCommand(cmd: Command) void {
             c.fltk_open_color_dialog(oc);
         },
         .show_context_menu => |cm| {
-            var buf: [4096]u8 = undefined;
-            const n = text_utils.copyCString(&buf, cm.json);
-            c.fltk_show_context_menu(cm.x, cm.y, &buf, @intCast(n));
+            // The guest blocks in TrackPopupMenu until this is answered, so a
+            // record that does not parse counts as a dismissed menu.
+            var chosen: c_int = 0;
+            if (parseRecord("context menu", cm.json, .array)) |parsed| {
+                defer parsed.deinit();
+                addMenuEntries(parsed.value.array.items);
+                chosen = c.fltk_menu_popup(cm.x, cm.y);
+            }
+            renderer.context_menu_result.store(@bitCast(chosen), .release);
+            renderer.context_menu_chosen.store(true, .release);
         },
+        .enable_menu_item => |em| c.fltk_enable_menu_item(@bitCast(em.id), @intFromBool(em.enabled)),
+        .check_menu_item => |cm| c.fltk_check_menu_item(@bitCast(cm.id), @intFromBool(cm.checked)),
         .show_dialog => |json| processDialogJson(json),
         .show_controls => |json| processControlsJson(json),
         .close_dialog => c.fltk_close_dialog(),
@@ -329,16 +343,19 @@ fn processCommand(cmd: Command) void {
     }
 }
 
-/// Parses one JSON record into its root object, or null when there is nothing
+/// Parses one JSON record whose root is of type `root`, or null when there is nothing
 /// to apply. A record that does not parse is a producer/consumer mismatch, not
 /// a guest choice: name the drop so it is distinguishable from the guest not
 /// having asked for anything.
-fn parseRecord(comptime kind: []const u8, json: []const u8) ?std.json.Parsed(std.json.Value) {
+fn parseRecord(comptime kind: []const u8, json: []const u8, root: enum { object, array }) ?std.json.Parsed(std.json.Value) {
     const parsed = std.json.parseFromSlice(std.json.Value, g_allocator, json, .{}) catch |e| {
         log.warn("fltk: " ++ kind ++ " record dropped, parse failed: {} (len={d})", .{ e, json.len });
         return null;
     };
-    if (parsed.value == .object) return parsed;
+    if (switch (root) {
+        .object => parsed.value == .object,
+        .array => parsed.value == .array,
+    }) return parsed;
     parsed.deinit();
     return null;
 }
@@ -356,10 +373,67 @@ fn jsonString(object: std.json.ObjectMap, key: []const u8) []const u8 {
     return if (value == .string) value.string else "";
 }
 
-/// The `items` array, or an empty slice when it is absent or not an array.
-fn jsonItems(object: std.json.ObjectMap) []const std.json.Value {
-    const value = object.get("items") orelse return &.{};
+/// The array at `key`, or an empty slice when it is absent or not an array.
+fn jsonItems(object: std.json.ObjectMap, key: []const u8) []const std.json.Value {
+    const value = object.get(key) orelse return &.{};
     return if (value == .array) value.array.items else &.{};
+}
+
+fn jsonFlag(object: std.json.ObjectMap, key: []const u8) bool {
+    const value = object.get(key) orelse return false;
+    return value == .bool and value.bool;
+}
+
+const mf_grayed = 0x0001;
+const mf_disabled = 0x0002;
+const mf_checked = 0x0008;
+
+/// One menu entry, from either producer: the menu resource (`name`, MF_*
+/// `flags`, `popup`) or TrackPopupMenu (`text`, `disabled`, `checked`).
+const MenuEntry = struct {
+    label: []const u8,
+    id: u32,
+    disabled: bool,
+    checked: bool,
+    children: ?[]const std.json.Value,
+
+    fn from(value: std.json.Value) MenuEntry {
+        const o = if (value == .object) value.object else std.json.ObjectMap.empty;
+        const flags = jsonInt(u32, o, "flags", 0);
+        const name = jsonString(o, "name");
+        return .{
+            .label = if (name.len > 0) name else jsonString(o, "text"),
+            .id = jsonInt(u32, o, "id", 0),
+            .disabled = flags & (mf_grayed | mf_disabled) != 0 or jsonFlag(o, "disabled"),
+            .checked = flags & mf_checked != 0 or jsonFlag(o, "checked"),
+            .children = if (o.contains("popup")) jsonItems(o, "popup") else null,
+        };
+    }
+
+    /// Both producers write a separator as an entry without a label.
+    fn isSeparator(entry: MenuEntry) bool {
+        return entry.label.len == 0;
+    }
+};
+
+/// Hands the entries, submenus included, to the bridge.
+fn addMenuEntries(items: []const std.json.Value) void {
+    for (items, 0..) |item, i| {
+        const entry: MenuEntry = .from(item);
+        if (entry.isSeparator()) continue;
+        var flags: c_int = 0;
+        if (entry.disabled) flags |= c.FLTK_MENU_DISABLED;
+        if (entry.checked) flags |= c.FLTK_MENU_CHECKED;
+        if (i + 1 < items.len and MenuEntry.from(items[i + 1]).isSeparator()) flags |= c.FLTK_MENU_DIVIDER;
+        var label: [512]u8 = undefined;
+        if (entry.children) |children| {
+            c.fltk_menu_submenu(cString(&label, entry.label), flags);
+            addMenuEntries(children);
+            c.fltk_menu_end_submenu();
+        } else {
+            c.fltk_menu_item(cString(&label, entry.label), @bitCast(entry.id), flags);
+        }
+    }
 }
 
 /// Dialog items built from one custom_dialog record; the rest are dropped.
@@ -367,14 +441,14 @@ const max_dialog_items = 64;
 
 /// Parse a custom_dialog JSON and build the FLTK modal dialog.
 fn processDialogJson(json: []const u8) void {
-    const parsed = parseRecord("custom_dialog", json) orelse return;
+    const parsed = parseRecord("custom_dialog", json, .object) orelse return;
     defer parsed.deinit();
     const root = parsed.value.object;
 
     var title: [256]u8 = undefined;
     c.fltk_show_dialog(cString(&title, jsonString(root, "title")), jsonInt(i32, root, "cx", 200), jsonInt(i32, root, "cy", 120));
     var item_count: usize = 0;
-    for (jsonItems(root)) |item| {
+    for (jsonItems(root, "items")) |item| {
         if (item != .object) continue;
         if (item_count == max_dialog_items) break;
         item_count += 1;
@@ -397,9 +471,9 @@ fn processDialogJson(json: []const u8) void {
 
 /// Parse a show_controls JSON and place the controls into the main window.
 fn processControlsJson(json: []const u8) void {
-    const parsed = parseRecord("show_controls", json) orelse return;
+    const parsed = parseRecord("show_controls", json, .object) orelse return;
     defer parsed.deinit();
-    for (jsonItems(parsed.value.object)) |item| {
+    for (jsonItems(parsed.value.object, "items")) |item| {
         if (item != .object) continue;
         const o = item.object;
         var class: [64]u8 = undefined;
@@ -419,7 +493,7 @@ fn processControlsJson(json: []const u8) void {
 
 /// Parse a set_icon JSON {"type":"set_icon","base64":"..."} and apply it.
 fn processIconJson(json: []const u8) void {
-    const parsed = parseRecord("set_icon", json) orelse return;
+    const parsed = parseRecord("set_icon", json, .object) orelse return;
     defer parsed.deinit();
     const b64 = parsed.value.object.get("base64") orelse return;
     if (b64 != .string) return;
@@ -488,17 +562,7 @@ fn eventCallback(event_type: c_int, param1: c_int, param2: c_int) callconv(.c) v
             }
         },
         c.FLTK_EVT_MENU_CMD => {
-            if (context_menu_open.load(.acquire)) {
-                // A popup (TrackPopupMenu) is waiting — deliver the selection
-                // the same way the web backend's context_menu_select does.
-                // Result first: the guest only reads it after it observes
-                // chosen==true via acquire.
-                renderer.context_menu_result.store(@intCast(param1), .release);
-                renderer.context_menu_chosen.store(true, .release);
-                context_menu_open.store(false, .release);
-            } else if (renderer.on_command) |cb| {
-                cb(@intCast(param1));
-            }
+            if (renderer.on_command) |cb| cb(@bitCast(param1));
         },
         else => {},
     }
@@ -674,16 +738,12 @@ pub fn setMenu(json: []const u8) void {
 
 /// Enables or disables a menu item by ID.
 pub fn enableMenuItem(id: u32, enabled: bool) void {
-    if (build_options.use_fltk) {
-        c.fltk_enable_menu_item(@intCast(id), @intFromBool(enabled));
-    }
+    enqueue(.{ .enable_menu_item = .{ .id = id, .enabled = enabled } });
 }
 
 /// Checks or unchecks a menu item by ID.
 pub fn checkMenuItem(id: u32, checked: bool) void {
-    if (build_options.use_fltk) {
-        c.fltk_check_menu_item(@intCast(id), @intFromBool(checked));
-    }
+    enqueue(.{ .check_menu_item = .{ .id = id, .checked = checked } });
 }
 
 // --- Edit Control ---
@@ -764,14 +824,14 @@ pub fn setClipboard(text: []const u8) void {
 }
 
 // --- Context Menu ---
-/// Written by the guest thread (showContextMenu), cleared by the FLTK thread
-/// (eventCallback), so it must be atomic.
-var context_menu_open: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
-
 /// Displays a context menu at the specified coordinates.
 pub fn showContextMenu(x: i32, y: i32, items_json: []const u8) void {
-    const owned = g_allocator.dupe(u8, items_json) catch return;
-    context_menu_open.store(true, .release);
+    const owned = g_allocator.dupe(u8, items_json) catch |e| {
+        log.err("fltk: showContextMenu copy failed: {}", .{e});
+        // Dismissed: the guest waits for an answer nobody else will give.
+        renderer.context_menu_chosen.store(true, .release);
+        return;
+    };
     enqueue(.{ .show_context_menu = .{ .x = x, .y = y, .json = owned } });
 }
 
@@ -919,4 +979,39 @@ pub fn closeDialog() void {
 /// Closes the modeless find dialog.
 pub fn closeFindDialog() void {
     enqueue(.close_find_dialog);
+}
+
+test "a menu state change waits in the queue for the FLTK thread" {
+    // Called straight from the guest thread, FLTK would find the guest TEB
+    // where its thread-local storage belongs.
+    const start = cmd_read.load(.acquire);
+    try std.testing.expectEqual(start, cmd_write.load(.acquire));
+    defer cmd_write.store(start, .release);
+    enableMenuItem(40001, false);
+    checkMenuItem(40002, true);
+    try std.testing.expectEqual(start + 2, cmd_write.load(.acquire));
+    try std.testing.expectEqual(Command{ .enable_menu_item = .{ .id = 40001, .enabled = false } }, cmd_queue[start]);
+    try std.testing.expectEqual(Command{ .check_menu_item = .{ .id = 40002, .checked = true } }, cmd_queue[start + 1]);
+}
+
+test "menu entries read alike from a menu resource and from TrackPopupMenu" {
+    const json =
+        \\[{"id":7,"name":"&Open/Close","flags":9},{"id":0,"name":"","flags":0},
+        \\ {"id":0,"name":"Sub","flags":16,"popup":[{"id":8,"name":"x","flags":0}]},
+        \\ {"id":9,"text":"Copy","disabled":true,"checked":false},{"id":0,"text":"","separator":true},7]
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json, .{});
+    defer parsed.deinit();
+    const items = parsed.value.array.items;
+
+    const open: MenuEntry = .from(items[0]);
+    try std.testing.expectEqualStrings("&Open/Close", open.label);
+    try std.testing.expect(open.id == 7 and open.disabled and open.checked and open.children == null);
+    try std.testing.expect(MenuEntry.from(items[1]).isSeparator());
+    try std.testing.expectEqual(@as(usize, 1), MenuEntry.from(items[2]).children.?.len);
+    const copy: MenuEntry = .from(items[3]);
+    try std.testing.expectEqualStrings("Copy", copy.label);
+    try std.testing.expect(copy.id == 9 and copy.disabled and !copy.checked and !copy.isSeparator());
+    try std.testing.expect(MenuEntry.from(items[4]).isSeparator());
+    try std.testing.expect(MenuEntry.from(items[5]).isSeparator());
 }

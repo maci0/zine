@@ -374,190 +374,97 @@ void fltk_redraw(void) {
     if (g_window) g_window->redraw();
 }
 
-/*
- * Minimal JSON menu parser.
- *
- * Expected format:
- *   {"type":"set_menu","items":[
- *     {"label":"&File","children":[
- *       {"label":"&New","id":40001},
- *       {"label":"-"},            // separator
- *       {"label":"E&xit","id":40002}
- *     ]},
- *     ...
- *   ]}
- *
- * We build Fl_Menu_Bar paths like "File/New" with menu_cb and user data = id.
- */
-static void copy_without_ampersands(char* out, const char* in, int cap) {
-    int n = 0;
-    for (; *in && n < cap - 1; in++) {
-        if (*in != '&') out[n++] = *in;
+/* ───────────────────────────────────────── menus */
+
+/* Menu under construction, as the flat array FLTK walks: a submenu title is
+   followed by its entries and an entry without a label. Fl_Menu_::add() is not
+   used because it reads '/' in a label as a path and merges equal labels. */
+static Fl_Menu_Item* g_menu_build = nullptr;
+static int g_menu_build_count = 0;
+static int g_menu_build_cap = 0;
+
+static void menu_push(const char* label, Fl_Callback* cb, int id, int flags) {
+    if (g_menu_build_count == g_menu_build_cap) {
+        const int cap = g_menu_build_cap ? g_menu_build_cap * 2 : 32;
+        Fl_Menu_Item* grown = (Fl_Menu_Item*)realloc(g_menu_build, (size_t)cap * sizeof(Fl_Menu_Item));
+        if (!grown) return;
+        g_menu_build = grown;
+        g_menu_build_cap = cap;
     }
-    out[n] = 0;
+    Fl_Menu_Item item = {label ? strdup(label) : nullptr, 0, cb, (void*)(intptr_t)id, flags, 0, 0, 0, 0};
+    g_menu_build[g_menu_build_count++] = item;
 }
 
-void fltk_set_menu_json(const char* json, int len) {
-    if (!g_menubar || !json || len <= 0) return;
-    g_menubar->clear();
+/* Ends the menu under construction and hands it to the caller, who releases it
+   with free_menu. Null when out of memory. */
+static Fl_Menu_Item* take_menu(void) {
+    menu_push(nullptr, nullptr, 0, 0);
+    Fl_Menu_Item* items = g_menu_build;
+    if (items) items[g_menu_build_count - 1].text = nullptr;
+    g_menu_build = nullptr;
+    g_menu_build_count = g_menu_build_cap = 0;
+    return items;
+}
 
-    /* Simple character-by-character state machine parser */
-    /* We look for "label":"..." and "id":NNN patterns */
-    /* Track nesting to build path strings like "File/New" */
+static void free_menu(Fl_Menu_Item* items) {
+    if (!items) return;
+    for (int i = items->size(); i--;) free((void*)items[i].text);
+    free(items);
+}
 
-    char path[512] = {0};
-    int path_depth = 0;
-    char parent_labels[8][128];  /* up to 8 levels deep */
-    memset(parent_labels, 0, sizeof(parent_labels));
+static void menu_bar_cb(Fl_Widget*, void* data) {
+    /* FLTK flips a checked entry when it is picked; in Win32 only the guest
+       changes the mark, with CheckMenuItem. */
+    const int i = g_menubar->value();
+    if (g_menubar->mode(i) & FL_MENU_TOGGLE) g_menubar->mode(i, g_menubar->mode(i) ^ FL_MENU_VALUE);
+    emit(FLTK_EVT_MENU_CMD, (int)(intptr_t)data, 0);
+}
 
-    int in_children = 0;
+static int menu_flags(int flags) {
+    return ((flags & FLTK_MENU_DISABLED) ? FL_MENU_INACTIVE : 0) |
+           ((flags & FLTK_MENU_CHECKED) ? FL_MENU_TOGGLE | FL_MENU_VALUE : 0) |
+           ((flags & FLTK_MENU_DIVIDER) ? FL_MENU_DIVIDER : 0);
+}
 
-    /* State for current object being parsed */
-    char cur_label[128] = {0};
-    int  cur_id = -1;
-    int  has_children = 0;
+void fltk_menu_item(const char* label, int id, int flags) {
+    menu_push(label, menu_bar_cb, id, menu_flags(flags));
+}
 
-    int i = 0;
-    while (i < len) {
-        if (json[i] == '{') {
-            /* Reset current object state */
-            cur_label[0] = 0;
-            cur_id = -1;
-            has_children = 0;
-            i++;
-        } else if (json[i] == '}') {
+void fltk_menu_submenu(const char* label, int flags) {
+    menu_push(label, nullptr, 0, menu_flags(flags) | FL_SUBMENU);
+}
 
-            /* When closing an object that has a label, add it to the menu */
-            if (cur_label[0] != 0) {
-                /* Remove '&' accelerator markers — FLTK uses '&' differently */
-                char clean_label[128];
-                copy_without_ampersands(clean_label, cur_label, sizeof(clean_label));
+void fltk_menu_end_submenu(void) {
+    menu_push(nullptr, nullptr, 0, 0);
+}
 
-                /* Build full path using safe snprintf */
-                path[0] = 0;
-                {
-                    int ppos = 0;
-                    for (int d = 0; d < path_depth && ppos < (int)sizeof(path) - 1; d++) {
-                        if (d > 0 && ppos < (int)sizeof(path) - 1)
-                            ppos += snprintf(path + ppos, sizeof(path) - ppos, "/");
-                        ppos += snprintf(path + ppos, sizeof(path) - ppos, "%s", parent_labels[d]);
-                    }
-                    if (path_depth > 0 && ppos < (int)sizeof(path) - 1)
-                        snprintf(path + ppos, sizeof(path) - ppos, "/");
-                }
-
-                if (clean_label[0] == '-') {
-                    /* Separator: a divider the sighted eye sees. FLTK
-                       renders it from FL_MENU_DIVIDER on the previous
-                       item (the same "|"/divider spelling the context
-                       menu in fltk_show_context_menu uses), instead of
-                       dropping the row and merging the groups it was
-                       meant to separate (WCAG 1.3.1). */
-                    if (path_depth > 0) {
-                        char sep_path[640] = {0};
-                        snprintf(sep_path, sizeof(sep_path), "%s|", path);
-                        g_menubar->add(sep_path, 0, nullptr, nullptr, FL_MENU_DIVIDER);
-                    }
-                } else if (!has_children) {
-                    /* Leaf menu item. A submenu parent is not an item: its
-                       children use it as their path prefix. */
-                    char full_path[640] = {0};
-                    snprintf(full_path, sizeof(full_path), "%s%s", path, clean_label);
-                    int menu_id = (cur_id >= 0) ? cur_id : 0;
-                    g_menubar->add(full_path, 0, menu_cb, (void*)(long)menu_id);
-                }
-            }
-            i++;
-        } else if (json[i] == '[') {
-            /* If we just saw "children", push the current label as parent */
-            if (in_children) {
-                if (path_depth < 8 && cur_label[0] != 0) {
-                    /* Remove '&' from parent label too */
-                    copy_without_ampersands(parent_labels[path_depth], cur_label, sizeof(parent_labels[0]));
-                    path_depth++;
-                }
-                in_children = 0;
-            }
-            i++;
-        } else if (json[i] == ']') {
-            if (path_depth > 0) path_depth--;
-            i++;
-        } else if (json[i] == '"') {
-            /* Parse a string */
-            i++;
-            char key[64] = {0};
-            int ki = 0;
-            while (i < len && json[i] != '"' && ki < 62) {
-                key[ki++] = json[i++];
-            }
-            key[ki] = 0;
-            if (i < len) i++; /* skip closing quote */
-
-            /* Check if next is ':' (this is a key) */
-            /* Skip whitespace */
-            while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\n' || json[i] == '\r')) i++;
-
-            if (i < len && json[i] == ':') {
-                i++; /* skip ':' */
-                /* Skip whitespace */
-                while (i < len && (json[i] == ' ' || json[i] == '\t' || json[i] == '\n' || json[i] == '\r')) i++;
-
-                if (strcmp(key, "label") == 0 && i < len && json[i] == '"') {
-                    /* Parse string value */
-                    i++; /* skip opening quote */
-                    int li = 0;
-                    while (i < len && json[i] != '"' && li < 126) {
-                        if (json[i] == '\\' && i + 1 < len) {
-                            i++; /* skip backslash, take next char */
-                        }
-                        cur_label[li++] = json[i++];
-                    }
-                    cur_label[li] = 0;
-                    if (i < len) i++; /* skip closing quote */
-                } else if (strcmp(key, "id") == 0) {
-                    /* Parse integer value */
-                    cur_id = 0;
-                    int neg = 0;
-                    if (i < len && json[i] == '-') { neg = 1; i++; }
-                    while (i < len && json[i] >= '0' && json[i] <= '9') {
-                        cur_id = cur_id * 10 + (json[i] - '0');
-                        i++;
-                    }
-                    if (neg) cur_id = -cur_id;
-                } else if (strcmp(key, "children") == 0) {
-                    has_children = 1;
-                    in_children = 1;
-                    /* Don't advance — the '[' will be caught by the main loop */
-                } else {
-                    /* Unknown key — skip value */
-                    if (i < len && json[i] == '"') {
-                        i++;
-                        while (i < len && json[i] != '"') {
-                            if (json[i] == '\\' && i + 1 < len) i++;
-                            i++;
-                        }
-                        if (i < len) i++;
-                    } else if (i < len && (json[i] >= '0' && json[i] <= '9')) {
-                        while (i < len && json[i] >= '0' && json[i] <= '9') i++;
-                    } else if (i < len && (json[i] == 't' || json[i] == 'f' || json[i] == 'n')) {
-                        while (i < len && json[i] != ',' && json[i] != '}' && json[i] != ']') i++;
-                    }
-                }
-            }
-            /* If not followed by ':', this was a standalone string value — already consumed */
-        } else {
-            i++;
-        }
-    }
-
+void fltk_menu_show_bar(void) {
+    static Fl_Menu_Item* shown = nullptr;
+    Fl_Menu_Item* items = take_menu();
+    if (!g_menubar || !items) return free_menu(items);
+    g_menubar->menu(items);
     g_menubar->redraw();
+    free_menu(shown);
+    shown = items;
+}
+
+int fltk_menu_popup(int x, int y) {
+    Fl_Menu_Item* items = take_menu();
+    int id = 0;
+    /* The bar lends its font and its window, which x and y are relative to. */
+    if (g_menubar && items && items->text) {
+        const Fl_Menu_Item* picked = items->popup(x, y + MENUBAR_H, nullptr, nullptr, g_menubar);
+        if (picked) id = (int)picked->argument();
+    }
+    free_menu(items);
+    return id;
 }
 
 /* Index of the menu entry carrying `id` as its user data, or -1. */
 static int find_menu_item(int id) {
     for (int i = 0; g_menubar && i < g_menubar->size(); i++) {
         const Fl_Menu_Item* item = &g_menubar->menu()[i];
-        if (item->label() && (long)item->user_data() == id) return i;
+        if (item->label() && !item->submenu() && item->argument() == id) return i;
     }
     return -1;
 }
@@ -768,7 +675,6 @@ void fltk_set_event_callback(fltk_event_cb cb) {
 #include <FL/Fl_Group.H>
 #include <FL/Fl_Color_Chooser.H>
 #include <FL/Fl_Progress.H>
-#include <FL/Fl_Menu_Button.H>
 #include <FL/Fl_Slider.H>
 #include <FL/Fl_Spinner.H>
 #include <FL/Fl_PNG_Image.H>
@@ -1380,73 +1286,6 @@ void fltk_update_control_range(int id, int min, int max) {
         p->minimum(lo);
         p->maximum(hi);
     }
-}
-
-/* ───────────────────────────────────── context menu */
-
-/* Minimal JSON scan for {"id":N,"text":"..."} and "separator":true */
-void fltk_show_context_menu(int x, int y, const char* json, int len) {
-    if (!g_window) return;
-
-    Fl_Menu_Button* menu = new Fl_Menu_Button(x, y + MENUBAR_H, 1, 1);
-    menu->type(Fl_Menu_Button::POPUP3);
-    /* Same era menu face as the menu bar (fltk_init): FLTK's popup
-       default read at stock size/colour beside it. */
-    menu->textfont(FL_HELVETICA);
-    menu->textsize(kEraTextSize);
-    menu->textcolor(FL_BLACK);
-
-    int idx = 0;
-    while (idx < len) {
-        /* find next "id":N */
-        const char* id_pos = strstr(json + idx, "\"id\":");
-        if (!id_pos || id_pos - json >= len) break;
-        int id = atoi(id_pos + 5);
-
-        /* find "text":"..." */
-        const char* tpos = strstr(id_pos, "\"text\":\"");
-        char text[256] = "";
-        if (tpos && tpos - json < len) {
-            const char* tstart = tpos + 8;
-            const char* tend = tstart;
-            while (*tend && *tend != '"' && tend - json < len) tend++;
-            size_t n = (size_t)(tend - tstart);
-            if (n >= sizeof(text)) n = sizeof(text) - 1;
-            memcpy(text, tstart, n);
-            text[n] = 0;
-            /* unescape \\\" and \\n minimally */
-            char out[256]; size_t o = 0;
-            for (size_t i = 0; i < n && o + 1 < sizeof(out); i++) {
-                if (text[i] == '\\' && i + 1 < n) {
-                    if (text[i+1] == 'n') { out[o++] = '\n'; i++; }
-                    else if (text[i+1] == '"') { out[o++] = '"'; i++; }
-                    else if (text[i+1] == '\\') { out[o++] = '\\'; i++; }
-                    else out[o++] = text[i];
-                } else out[o++] = text[i];
-            }
-            out[o] = 0;
-            memcpy(text, out, o + 1);
-        }
-
-        const char* sp = strstr(id_pos, "\"separator\":true");
-        if (sp && sp - json < len && sp < tpos) {
-            /* A divider the sighted eye sees and the ear skips: FLTK
-               names this entry "|" with FL_MENU_DIVIDER so it renders
-               as the hairline the web popup draws, and a screen reader
-               walks past it instead of reading a stray separator row
-               as a command it cannot choose (WCAG 4.1.2). */
-            menu->add("|", 0, nullptr, nullptr, FL_MENU_DIVIDER);
-        } else {
-            menu->add(text[0] ? text : "Item", 0, menu_cb, (void*)(intptr_t)id);
-        }
-
-        /* advance past this item's closing "}" */
-        const char* close = strchr(id_pos, '}');
-        idx = close ? (int)(close - json) + 1 : len;
-    }
-
-    menu->popup();
-    delete menu;
 }
 
 /* ─────────────────────────────────── modal dialogs */

@@ -20,8 +20,16 @@ void fltk_resize_window(int x, int y, int w, int h);
 void fltk_set_framebuf(const unsigned char* rgba, int w, int h);
 void fltk_redraw(void);
 
-/* Menu bar */
-void fltk_set_menu_json(const char* json, int len);
+/* Menus: list the entries in order, then show them as the menu bar or as a
+ * popup. An '&' marks the underlined letter, as in Win32. */
+#define FLTK_MENU_DISABLED 1
+#define FLTK_MENU_CHECKED  2
+#define FLTK_MENU_DIVIDER  4   /* a separator follows the entry */
+void fltk_menu_item(const char* label, int id, int flags);
+void fltk_menu_submenu(const char* label, int flags);
+void fltk_menu_end_submenu(void);
+void fltk_menu_show_bar(void);
+int fltk_menu_popup(int x, int y);  /* blocks; the chosen id, or 0 when dismissed */
 void fltk_enable_menu_item(int id, int enabled);
 void fltk_check_menu_item(int id, int checked);
 
@@ -49,9 +57,6 @@ void fltk_set_listbox_items(int id, const char* items);
 void fltk_set_control_color(int id, unsigned color);
 void fltk_open_color_dialog(unsigned initial);
 void fltk_update_control_range(int id, int min, int max);
-
-/* Context menu: items JSON like [{"id":1,"text":"Open","separator":false,...}] */
-void fltk_show_context_menu(int x, int y, const char* items_json, int len);
 
 /* Clipboard + window icon */
 void fltk_set_clipboard(const char* text);
