@@ -39,18 +39,21 @@ pub fn print(comptime fmt: []const u8, args: anytype) void {
     // this runs inside the compat-mode signal dispatch on the guest stack.
     trace_mutex.lock();
     defer trace_mutex.unlock();
-    // A record that overflows the buffer keeps the prefix that fit and
-    // names the claimed length, instead of vanishing behind a bare
-    // "TOO SMALL" line that says neither what was lost nor how much:
-    // a guest string longer than the buffer is exactly the record an
-    // operator tracing a failing call needs.
-    var overflowed = false;
     var w: std.Io.Writer = .fixed(&trace_buf);
-    w.print(fmt, args) catch {
-        overflowed = true;
-    };
+    const overflowed = if (w.print(fmt, args)) false else |_| true;
+    emitRecord(&w, overflowed);
+}
+
+/// The part of `print` that does not depend on the format, out of line so it
+/// is compiled once instead of per traced call. The caller holds `trace_mutex`.
+noinline fn emitRecord(w: *std.Io.Writer, overflowed: bool) void {
     const trimmed = std.mem.trimEnd(u8, w.buffered(), "\n");
     if (overflowed) {
+        // A record that overflows the buffer keeps the prefix that fit and
+        // names the claimed length, instead of vanishing behind a bare
+        // "TOO SMALL" line that says neither what was lost nor how much:
+        // a guest string longer than the buffer is exactly the record an
+        // operator tracing a failing call needs.
         // `w.end` is the claimed length: the fixed writer counts every
         // byte it was asked to write, beyond the buffer it holds.
         log.emit(.trace, "{s} …[truncated: record is {d} bytes, buffer holds {d}]", .{

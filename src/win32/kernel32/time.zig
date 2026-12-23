@@ -8,6 +8,9 @@ const civil_time = @import("../civil_time.zig");
 const kernel32_error = @import("error.zig");
 const ERROR_INVALID_PARAMETER: u32 = 87;
 
+// Pointer casts below are `align(1)`: 32-bit guests align a LARGE_INTEGER to 4
+// bytes, and Windows accepts any alignment.
+
 const ns_per_tick: i128 = 100;
 const ticks_per_second: i128 = 10_000_000;
 
@@ -24,7 +27,7 @@ pub fn GetTimeZoneInformation(lpTimeZoneInformation: usize) callconv(w32cc.WINAP
 /// Implementation status: Partially implemented
 pub fn QueryPerformanceCounter(lpPerformanceCount: usize) callconv(w32cc.WINAPI) i32 {
     if (lpPerformanceCount != 0) {
-        const ptr = @as(*u64, @ptrFromInt(lpPerformanceCount));
+        const ptr = @as(*align(1) u64, @ptrFromInt(lpPerformanceCount));
         // Windows guarantees QPC never steps backwards (NTP, manual clock
         // changes), so it must read the monotonic clock, not the wall clock.
         ptr.* = @intCast(@as(u64, @truncate(@as(u128, @bitCast(runtime.monoNanoTimestamp())))));
@@ -36,7 +39,7 @@ pub fn QueryPerformanceCounter(lpPerformanceCount: usize) callconv(w32cc.WINAPI)
 /// Implementation status: Partially implemented
 pub fn QueryPerformanceFrequency(lpFrequency: usize) callconv(w32cc.WINAPI) i32 {
     if (lpFrequency != 0) {
-        const ptr = @as(*u64, @ptrFromInt(lpFrequency));
+        const ptr = @as(*align(1) u64, @ptrFromInt(lpFrequency));
         ptr.* = 1000000000; // 1 GHz
     }
     if (trace.enable_tracing) trace.print("KERNEL32: QueryPerformanceFrequency({x})\n", .{lpFrequency});
@@ -46,28 +49,21 @@ pub fn QueryPerformanceFrequency(lpFrequency: usize) callconv(w32cc.WINAPI) i32 
 /// Implementation status: Partially implemented
 pub fn GetVersionExA(lpVersionInfo: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetVersionExA({x})\n", .{lpVersionInfo});
-    if (lpVersionInfo == 0) return 0;
-    // The caller states how much room it has; a smaller struct must fail
-    // rather than be written past.
-    const info = @as(*w32.OSVERSIONINFOA, @ptrFromInt(lpVersionInfo));
-    if (info.dwOSVersionInfoSize < @sizeOf(w32.OSVERSIONINFOA)) {
-        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
-        return 0;
-    }
-    info.dwMajorVersion = 5;
-    info.dwMinorVersion = 1;
-    info.dwBuildNumber = 2600;
-    info.dwPlatformId = w32.VER_PLATFORM_WIN32_NT;
-    info.szCSDVersion = @as([128]u8, @splat(0));
-    return 1;
+    return writeVersionInfo(w32.OSVERSIONINFOA, lpVersionInfo);
 }
 
 /// Implementation status: Partially implemented
 pub fn GetVersionExW(lpVersionInfo: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetVersionExW({x})\n", .{lpVersionInfo});
+    return writeVersionInfo(w32.OSVERSIONINFOW, lpVersionInfo);
+}
+
+fn writeVersionInfo(comptime Info: type, lpVersionInfo: usize) i32 {
     if (lpVersionInfo == 0) return 0;
-    const info = @as(*w32.OSVERSIONINFOW, @ptrFromInt(lpVersionInfo));
-    if (info.dwOSVersionInfoSize < @sizeOf(w32.OSVERSIONINFOW)) {
+    // The caller states how much room it has; a smaller struct must fail
+    // rather than be written past.
+    const info = @as(*align(1) Info, @ptrFromInt(lpVersionInfo));
+    if (info.dwOSVersionInfoSize < @sizeOf(Info)) {
         kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }
@@ -75,7 +71,7 @@ pub fn GetVersionExW(lpVersionInfo: usize) callconv(w32cc.WINAPI) i32 {
     info.dwMinorVersion = 1;
     info.dwBuildNumber = 2600;
     info.dwPlatformId = w32.VER_PLATFORM_WIN32_NT;
-    info.szCSDVersion = @as([256]u8, @splat(0));
+    info.szCSDVersion = @splat(0);
     return 1;
 }
 
@@ -88,7 +84,7 @@ pub fn GetLocalTime(lpSystemTime: usize) callconv(w32cc.WINAPI) void {
     // agreement; converting only one side would corrupt every conversion
     // built on top of them.
     if (lpSystemTime == 0) return;
-    const st = @as(*w32.SYSTEMTIME, @ptrFromInt(lpSystemTime));
+    const st = @as(*align(1) w32.SYSTEMTIME, @ptrFromInt(lpSystemTime));
     // A virtual clock can name years SYSTEMTIME's u16 cannot hold; clamp to
     // the representable span instead of trapping the @intCast below (debug)
     // or wrapping into a wrong year (release).
@@ -97,17 +93,24 @@ pub fn GetLocalTime(lpSystemTime: usize) callconv(w32cc.WINAPI) void {
     // negative ms to 0 lost the whole pre-epoch date while the millisecond
     // field claimed a floor split.
     const secs = @divFloor(ms, 1000);
-    const days = @divFloor(secs, 86400);
-    const secs_into_day: u17 = @intCast(@mod(secs, 86400));
+    writeSystemTime(st, secs, @intCast(@mod(ms, 1000)));
+}
+
+/// Splits `unix_secs` (a second SYSTEMTIME can name) into calendar fields.
+fn writeSystemTime(st: *align(1) w32.SYSTEMTIME, unix_secs: i64, milliseconds: u16) void {
+    const days = @divFloor(unix_secs, 86400);
+    const secs_into_day: u17 = @intCast(@mod(unix_secs, 86400));
     const cd = civil_time.civilFromDays(days);
-    st.wYear = @intCast(cd.year);
-    st.wMonth = @intCast(cd.month);
-    st.wDayOfWeek = @intCast(@mod(days + 4, 7));
-    st.wDay = @intCast(cd.day);
-    st.wHour = @intCast(secs_into_day / 3600);
-    st.wMinute = @intCast((secs_into_day / 60) % 60);
-    st.wSecond = @intCast(secs_into_day % 60);
-    st.wMilliseconds = @intCast(@mod(ms, 1000));
+    st.* = .{
+        .wYear = @intCast(cd.year),
+        .wMonth = @intCast(cd.month),
+        .wDayOfWeek = @intCast(@mod(days + 4, 7)),
+        .wDay = @intCast(cd.day),
+        .wHour = @intCast(secs_into_day / 3600),
+        .wMinute = @intCast((secs_into_day / 60) % 60),
+        .wSecond = @intCast(secs_into_day % 60),
+        .wMilliseconds = milliseconds,
+    };
 }
 
 /// Seconds between the FILETIME epoch (1601-01-01) and the Unix epoch.
@@ -133,16 +136,16 @@ pub fn GetSystemTimeAsFileTime(lpSystemTimeAsFileTime: usize) callconv(w32cc.WIN
     if (trace.enable_tracing) trace.print("KERNEL32: GetSystemTimeAsFileTime({x})\n", .{lpSystemTimeAsFileTime});
     if (lpSystemTimeAsFileTime == 0) return;
     const filetime = unixNsToFileTime(runtime.nanoTimestamp());
-    const ft = @as(*w32.FILETIME, @ptrFromInt(lpSystemTimeAsFileTime));
+    const ft = @as(*align(1) w32.FILETIME, @ptrFromInt(lpSystemTimeAsFileTime));
     ft.dwLowDateTime = @intCast(filetime & 0xFFFFFFFF);
     ft.dwHighDateTime = @intCast(filetime >> 32);
 }
 
 /// Implementation status: Partially implemented
 pub fn GetSystemTimeAdjustment(lpTimeAdjustment: usize, lpTimeIncrement: usize, lpTimeAdjustmentDisabled: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpTimeAdjustment != 0) @as(*u32, @ptrFromInt(lpTimeAdjustment)).* = 0;
-    if (lpTimeIncrement != 0) @as(*u32, @ptrFromInt(lpTimeIncrement)).* = 156250;
-    if (lpTimeAdjustmentDisabled != 0) @as(*i32, @ptrFromInt(lpTimeAdjustmentDisabled)).* = 1; // TRUE
+    if (lpTimeAdjustment != 0) @as(*align(1) u32, @ptrFromInt(lpTimeAdjustment)).* = 0;
+    if (lpTimeIncrement != 0) @as(*align(1) u32, @ptrFromInt(lpTimeIncrement)).* = 156250;
+    if (lpTimeAdjustmentDisabled != 0) @as(*align(1) i32, @ptrFromInt(lpTimeAdjustmentDisabled)).* = 1; // TRUE
     return 1;
 }
 
@@ -170,16 +173,16 @@ pub fn GetTickCount64() callconv(w32cc.WINAPI) u64 {
 /// Implementation status: Partially implemented
 pub fn Sleep(dwMilliseconds: u32) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("KERNEL32: Sleep({d})\n", .{dwMilliseconds});
-    if (dwMilliseconds > 0) {
-        const ns = @as(u64, dwMilliseconds) * std.time.ns_per_ms;
-        // Under a virtual clock the wait costs simulated time only, so a
-        // replay reaches the same clock values without spending real time.
-        if (!runtime.advanceVirtualClock(ns)) {
-            platform.sleep(ns);
-        }
-    } else {
-        platform.yield();
-    }
+    sleepFor(dwMilliseconds);
+}
+
+/// Suspends the guest thread for the whole interval, 0 giving up the rest of
+/// its time slice. INFINITE never ends: sleeping it out as a duration would
+/// return after 49.7 days, and move a virtual clock by as much.
+pub fn sleepFor(milliseconds: u32) void {
+    if (milliseconds == 0) return platform.yield();
+    while (milliseconds == 0xFFFFFFFF) runtime.pauseOrAdvance(10 * std.time.ns_per_ms);
+    runtime.pauseOrAdvance(@as(u64, milliseconds) * std.time.ns_per_ms);
 }
 
 /// Implementation status: Partially implemented
@@ -196,8 +199,8 @@ pub fn GetVersion() callconv(w32cc.WINAPI) u32 {
 /// Implementation status: Partially implemented
 pub fn CompareFileTime(lpft1: usize, lpft2: usize) callconv(w32cc.WINAPI) i32 {
     if (lpft1 == 0 or lpft2 == 0) return 0;
-    const ft1 = @as(*const w32.FILETIME, @ptrFromInt(lpft1));
-    const ft2 = @as(*const w32.FILETIME, @ptrFromInt(lpft2));
+    const ft1 = @as(*align(1) const w32.FILETIME, @ptrFromInt(lpft1));
+    const ft2 = @as(*align(1) const w32.FILETIME, @ptrFromInt(lpft2));
 
     const t1: u64 = (@as(u64, ft1.dwHighDateTime) << 32) | ft1.dwLowDateTime;
     const t2: u64 = (@as(u64, ft2.dwHighDateTime) << 32) | ft2.dwLowDateTime;
@@ -255,8 +258,8 @@ pub fn GetSystemTime(lpSystemTime: usize) callconv(w32cc.WINAPI) void {
 /// Implementation status: Partially implemented
 pub fn SystemTimeToFileTime(lpSystemTime: usize, lpFileTime: usize) callconv(w32cc.WINAPI) i32 {
     if (lpSystemTime == 0 or lpFileTime == 0) return 0;
-    const st = @as(*const w32.SYSTEMTIME, @ptrFromInt(lpSystemTime));
-    const ft = @as(*w32.FILETIME, @ptrFromInt(lpFileTime));
+    const st = @as(*align(1) const w32.SYSTEMTIME, @ptrFromInt(lpSystemTime));
+    const ft = @as(*align(1) w32.FILETIME, @ptrFromInt(lpFileTime));
 
     if (st.wYear < 1601 or st.wYear > 30827 or
         st.wMonth < 1 or st.wMonth > 12 or
@@ -287,8 +290,8 @@ pub fn SystemTimeToFileTime(lpSystemTime: usize, lpFileTime: usize) callconv(w32
 /// Implementation status: Partially implemented
 pub fn FileTimeToSystemTime(lpFileTime: usize, lpSystemTime: usize) callconv(w32cc.WINAPI) i32 {
     if (lpFileTime == 0 or lpSystemTime == 0) return 0;
-    const ft = @as(*const w32.FILETIME, @ptrFromInt(lpFileTime));
-    const st = @as(*w32.SYSTEMTIME, @ptrFromInt(lpSystemTime));
+    const ft = @as(*align(1) const w32.FILETIME, @ptrFromInt(lpFileTime));
+    const st = @as(*align(1) w32.SYSTEMTIME, @ptrFromInt(lpSystemTime));
 
     const total_100ns: u64 = (@as(u64, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
     // Reject above the last SYSTEMTIME-representable tick (30827-12-31
@@ -309,18 +312,7 @@ pub fn FileTimeToSystemTime(lpFileTime: usize, lpSystemTime: usize) callconv(w32
     // Seconds since the Unix epoch; FILETIMEs between 1601 and 1970 are
     // valid and must not be clamped to 1970.
     const unix_secs: i64 = total_secs - 11644473600;
-    // std.time.epoch only handles post-1970 days, so convert via civil date.
-    const cd = civil_time.civilFromDays(@divFloor(unix_secs, 86400));
-    const secs_into_day: u17 = @intCast(@mod(unix_secs, 86400));
-
-    st.wYear = @intCast(cd.year);
-    st.wMonth = @intCast(cd.month);
-    st.wDayOfWeek = @intCast(@mod(@divFloor(unix_secs, 86400) + 4, 7));
-    st.wDay = @intCast(cd.day);
-    st.wHour = @intCast(secs_into_day / 3600);
-    st.wMinute = @intCast((secs_into_day / 60) % 60);
-    st.wSecond = @intCast(secs_into_day % 60);
-    st.wMilliseconds = @intCast(remaining_100ns / 10_000);
+    writeSystemTime(st, unix_secs, @intCast(remaining_100ns / 10_000));
     return 1; // TRUE
 }
 
@@ -333,7 +325,7 @@ pub fn FileTimeToSystemTime(lpFileTime: usize, lpSystemTime: usize) callconv(w32
 /// Implementation status: Partially implemented
 pub fn FileTimeToDosDateTime(lpFileTime: usize, lpDosDate: usize, lpDosTime: usize) callconv(w32cc.WINAPI) i32 {
     if (lpFileTime == 0 or lpDosDate == 0 or lpDosTime == 0) return 0;
-    const ft = @as(*const w32.FILETIME, @ptrFromInt(lpFileTime));
+    const ft = @as(*align(1) const w32.FILETIME, @ptrFromInt(lpFileTime));
     const total_100ns: u64 = (@as(u64, ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
     if (total_100ns > std.math.maxInt(i64)) {
         kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
@@ -349,8 +341,8 @@ pub fn FileTimeToDosDateTime(lpFileTime: usize, lpDosDate: usize, lpDosTime: usi
     const secs_into_day: u17 = @intCast(@mod(unix_secs, 86400));
     const dos_date: u16 = @intCast(((cd.year - 1980) << 9) | (cd.month << 5) | cd.day);
     const dos_time: u16 = @intCast((@as(u17, secs_into_day / 3600) << 11) | ((secs_into_day / 60) % 60 << 5) | ((secs_into_day % 60) / 2));
-    @as(*u16, @ptrFromInt(lpDosDate)).* = dos_date;
-    @as(*u16, @ptrFromInt(lpDosTime)).* = dos_time;
+    @as(*align(1) u16, @ptrFromInt(lpDosDate)).* = dos_date;
+    @as(*align(1) u16, @ptrFromInt(lpDosTime)).* = dos_time;
     return 1; // TRUE
 }
 
@@ -376,8 +368,8 @@ pub fn FileTimeToLocalFileTime(lpFileTime: usize, lpLocalFileTime: usize) callco
     if (lpFileTime == 0 or lpLocalFileTime == 0) return 0;
     // The guest clock is UTC (see GetLocalTime), so local == UTC and the
     // conversion is the identity by policy.
-    const src = @as(*const w32.FILETIME, @ptrFromInt(lpFileTime));
-    const dst = @as(*w32.FILETIME, @ptrFromInt(lpLocalFileTime));
+    const src = @as(*align(1) const w32.FILETIME, @ptrFromInt(lpFileTime));
+    const dst = @as(*align(1) w32.FILETIME, @ptrFromInt(lpLocalFileTime));
     dst.* = src.*;
     return 1; // TRUE
 }
@@ -417,14 +409,7 @@ pub fn SystemTimeToTzSpecificLocalTime(lpTimeZone: usize, lpUniversalTime: usize
 /// (Feb 29 on a non-leap year fails) instead of copying garbage through.
 /// Implementation status: Partially implemented
 pub fn TzSpecificLocalTimeToSystemTime(lpTimeZone: usize, lpLocalTime: usize, lpUniversalTime: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpTimeZone;
-    if (lpLocalTime == 0 or lpUniversalTime == 0) {
-        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
-        return 0;
-    }
-    var scratch: w32.FILETIME = .{};
-    if (SystemTimeToFileTime(lpLocalTime, @intFromPtr(&scratch)) == 0) return 0;
-    return FileTimeToSystemTime(@intFromPtr(&scratch), lpUniversalTime);
+    return SystemTimeToTzSpecificLocalTime(lpTimeZone, lpLocalTime, lpUniversalTime);
 }
 
 const testing = std.testing;
@@ -828,4 +813,17 @@ test "named-zone conversions are the UTC identity and validate the calendar" {
     try testing.expectEqual(@as(u16, 1999), local.wYear);
     try testing.expectEqual(@as(i32, 0), SystemTimeToTzSpecificLocalTime(0, 0, @intFromPtr(&local)));
     try testing.expectEqual(@as(i32, 0), TzSpecificLocalTimeToSystemTime(0, @intFromPtr(&bad), 0));
+}
+
+test "clock and time stubs accept a pointer of any alignment" {
+    var buf: [256]u8 align(16) = @splat(0);
+    const at = @intFromPtr(&buf) + 4;
+    try testing.expectEqual(@as(i32, 1), QueryPerformanceFrequency(at));
+    try testing.expectEqual(@as(u64, 1_000_000_000), std.mem.readInt(u64, buf[4..12], .native));
+    try testing.expectEqual(@as(i32, 1), QueryPerformanceCounter(at));
+    try testing.expect(std.mem.readInt(u64, buf[4..12], .native) != 0);
+    GetSystemTimeAsFileTime(at + 1);
+    try testing.expectEqual(@as(i32, 1), FileTimeToSystemTime(at + 1, at + 17));
+    try testing.expectEqual(@as(i32, 1), SystemTimeToFileTime(at + 17, at + 41));
+    try testing.expect(std.mem.readInt(u64, buf[45..53], .native) != 0);
 }

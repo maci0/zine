@@ -29,58 +29,56 @@ pub fn yield() void {
     std.Thread.yield() catch {};
 }
 
-/// Suspends execution for the specified number of nanoseconds. Covers the full
-/// interval: zine installs its own signal handlers, so a guest Sleep() is
-/// routinely cut short by SIGSEGV/SIGALRM delivery and must resume from the
-/// unslept remainder instead of returning early.
-pub fn sleep(ns: u64) void {
-    var req = linux.timespec{
-        .sec = @intCast(ns / std.time.ns_per_s),
-        .nsec = @intCast(ns % std.time.ns_per_s),
-    };
-    var rem: linux.timespec = undefined;
-    while (linux.nanosleep(&req, &rem) == @backingInt(linux.E.INTR)) {
-        if (rem.sec == 0 and rem.nsec == 0) break;
-        req = rem;
-    }
-}
-
+pub const sleep = runtime.hostSleep;
 pub const Mutex = runtime.Mutex;
 
 // FS segment swap for libc calls from stub contexts
 
-/// Host TLS base of the main thread, captured before setupFS switches FS to
-/// the guest TEB. libc (pthread_create, malloc, ...) reads per-thread state
-/// via %fs; inside a compat-mode stub the FS selector points at the guest
-/// TEB, so libc sees garbage. useHostFs() temporarily restores the host TLS
-/// so such calls work, and restoreFs() puts the guest selector back.
-var host_fs_base: usize = 0;
+const max_tebs = @import("../win32/thread_limits.zig").MAX_GUEST_THREADS + 1;
+const ARCH_SET_FS = 0x1002;
+const ARCH_GET_FS = 0x1003;
 
-/// Capture the host FS base (call once from main, before setupFS).
-pub fn saveHostFsBase() void {
-    if (comptime is_x86_64) {
-        var base: usize = 0;
-        _ = std.os.linux.syscall2(std.os.linux.SYS.arch_prctl, 0x1003, @intFromPtr(&base)); // ARCH_GET_FS
-        host_fs_base = base;
+/// The TEB each LDT entry describes, zero for a free one. The LDT is shared by
+/// the process and the kernel reloads FS from its selector at every context
+/// switch, so threads sharing an entry would all end up on the last TEB
+/// written to it. An entry stays with its TEB: thread registry slots reuse
+/// theirs, which bounds the table.
+var ldt_tebs: [max_tebs]std.atomic.Value(u32) = @splat(.init(0));
+
+/// Host TLS base of the thread on each LDT entry, captured before setupFS
+/// switches FS to the guest TEB. libc (pthread_create, malloc, ...) reads
+/// per-thread state via %fs; inside a compat-mode stub the FS selector points
+/// at the guest TEB, so libc sees garbage. useHostFs() temporarily restores
+/// the host TLS so such calls work, and restoreFs() puts the guest selector
+/// back.
+var host_fs_bases: [max_tebs]usize = @splat(0);
+
+/// Finds or claims the LDT entry for `teb`.
+fn ldtEntryFor(teb_addr: u32) ?usize {
+    for (&ldt_tebs, 0..) |*entry, i| {
+        const owner = entry.cmpxchgStrong(0, teb_addr, .acq_rel, .acquire) orelse return i;
+        if (owner == teb_addr) return i;
     }
+    return null;
 }
 
-/// Switch the current thread to host TLS (selector 0 + MSR host base).
-/// Returns the FS selector to restore with restoreFs().
+fn fsSelector() u16 {
+    return asm volatile ("mov %%fs, %[out]"
+        : [out] "=r" (-> u16),
+    );
+}
+
+/// setupFS captures the base of each thread itself.
+pub fn saveHostFsBase() void {}
+
+/// Switch the calling thread to its host TLS. Returns the FS selector to
+/// restore with restoreFs(), 0 for a thread already on host TLS.
 pub fn useHostFs() u16 {
-    if (comptime is_x86_64) {
-        var sel: u16 = undefined;
-        asm volatile ("mov %%fs, %[s]"
-            : [s] "=r" (sel),
-        );
-        asm volatile ("mov %[z], %%fs"
-            :
-            : [z] "r" (@as(u16, 0)),
-        );
-        _ = std.os.linux.syscall2(std.os.linux.SYS.arch_prctl, 0x1002, host_fs_base); // ARCH_SET_FS
-        return sel;
-    }
-    return 0;
+    if (comptime !is_x86_64) return 0;
+    const sel = fsSelector();
+    // Setting the base also clears the selector.
+    if (sel != 0) _ = linux.syscall2(.arch_prctl, ARCH_SET_FS, host_fs_bases[sel >> 3]);
+    return sel;
 }
 
 /// Restore the guest FS selector captured by useHostFs().
@@ -187,12 +185,7 @@ pub const guest_process_id: u32 = 4;
 /// (FS segment is set to TEB, not Zig's TLS, so cleanup would crash).
 pub fn exitProcess(code: u8) noreturn {
     if (comptime is_x86_64) {
-        asm volatile ("syscall"
-            :
-            : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.exit_group))),
-              [arg1] "{rdi}" (@as(usize, code)),
-            : .{ .rcx = true, .r11 = true });
-        unreachable;
+        linux.exit_group(code);
     }
     std.process.exit(code);
 }
@@ -458,25 +451,19 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
     const arch = builtin.target.cpu.arch;
 
     if (arch == .x86) {
-        // x86: use set_thread_area syscall via int $0x80
-        // No Zig std equivalent — this is a Linux-specific syscall for
+        // x86: set_thread_area is a Linux-specific syscall for
         // configuring x86 segment descriptors (needed for Win32 FS: TEB access).
-        const SYS_set_thread_area: usize = @backingInt(std.os.linux.SYS.set_thread_area);
-
+        // A thread inherits its creator's descriptors, and there are only three
+        // per thread: ask for a free one (-1) once, then replace that one.
+        const known = teb.tebFsSelector();
         var desc: [4]u32 = [_]u32{
-            0xFFFFFFFF, // entry_number = -1
+            if (known == 0) 0xFFFFFFFF else known >> 3, // entry_number
             @truncate(@intFromPtr(teb_ptr)), // base_addr
             0xfffff, // limit
             0 | (1 << 0) | (0 << 1) | (0 << 3) | (1 << 4) | (0 << 5) | (1 << 6),
         };
 
-        var rc: usize = undefined;
-        asm volatile ("int $0x80"
-            : [ret] "={eax}" (rc),
-            : [num] "{eax}" (SYS_set_thread_area),
-              [arg1] "{ebx}" (@intFromPtr(&desc)),
-            : .{ .memory = true, .cc = true });
-
+        const rc = linux.syscall1(.set_thread_area, @intFromPtr(&desc));
         if (rc > 0xfffff000) {
             log.err("set_thread_area failed: {d}", .{rc});
             return error.SetThreadAreaFailed;
@@ -499,16 +486,12 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
         // AND set_thread_area for 32-bit compat mode FS access.
         // 32-bit compat mode (CS=0x23) uses GDT-based FS, not the MSR-based
         // FS base from arch_prctl. Both are needed.
-        const SYS_arch_prctl: usize = @backingInt(std.os.linux.SYS.arch_prctl);
-        const ARCH_SET_FS: usize = 0x1002;
-        var rc: usize = undefined;
-        asm volatile ("syscall"
-            : [ret] "={rax}" (rc),
-            : [num] "{rax}" (SYS_arch_prctl),
-              [arg1] "{rdi}" (ARCH_SET_FS),
-              [arg2] "{rsi}" (@intFromPtr(teb_ptr)),
-            : .{ .rcx = true, .r11 = true, .memory = true });
-
+        const entry_number = ldtEntryFor(@truncate(@intFromPtr(teb_ptr))) orelse {
+            log.err("no LDT entry left for the TEB at 0x{X}", .{@intFromPtr(teb_ptr)});
+            return error.SetThreadAreaFailed;
+        };
+        if (fsSelector() == 0) _ = linux.syscall2(.arch_prctl, ARCH_GET_FS, @intFromPtr(&host_fs_bases[entry_number]));
+        const rc = linux.syscall2(.arch_prctl, ARCH_SET_FS, @intFromPtr(teb_ptr));
         if (rc > 0xfffffffffffff000) {
             log.err("arch_prctl(ARCH_SET_FS) failed: {d}", .{rc});
             return error.SetThreadAreaFailed;
@@ -517,7 +500,6 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
         // Also set up a LDT entry for FS so 32-bit compat mode code can use
         // fs: prefix (e.g. `mov eax, fs:[0]` for SEH chain).
         // set_thread_area is not available on x86_64, but modify_ldt is.
-        const SYS_modify_ldt: usize = @backingInt(std.os.linux.SYS.modify_ldt);
         const teb_addr_32: u32 = @truncate(@intFromPtr(teb_ptr));
         const ldt_entry = extern struct {
             entry_number: u32,
@@ -525,7 +507,7 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
             limit: u32,
             flags: u32,
         }{
-            .entry_number = 0, // LDT entry 0
+            .entry_number = @intCast(entry_number),
             .base_addr = teb_addr_32,
             .limit = 0xFFFFF, // 4GB (granularity=page)
             .flags = (1 << 0) | // seg_32bit
@@ -535,25 +517,16 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
                 (0 << 5) | // seg_not_present = 0 (present)
                 (1 << 6), // useable = 1
         };
-        var rc2: usize = undefined;
-        asm volatile ("syscall"
-            : [ret] "={rax}" (rc2),
-            : [num] "{rax}" (SYS_modify_ldt),
-              [arg1] "{rdi}" (@as(usize, 1)), // write
-              [arg2] "{rsi}" (@intFromPtr(&ldt_entry)),
-              [arg3] "{rdx}" (@as(usize, @sizeOf(@TypeOf(ldt_entry)))),
-            : .{ .rcx = true, .r11 = true, .memory = true });
-
+        const rc2 = linux.syscall3(.modify_ldt, 1, @intFromPtr(&ldt_entry), @sizeOf(@TypeOf(ldt_entry))); // 1 = write
         if (rc2 > 0xfffffffffffff000) {
             log.warn("modify_ldt failed on x86_64: {d} (compat mode FS won't work)", .{rc2});
         } else {
             // LDT selector: (entry_number << 3) | 0x4 (LDT bit) | 0x3 (RPL 3)
-            const selector: u16 = (0 << 3) | 0x4 | 0x3; // = 0x07
+            const selector: u16 = @intCast((entry_number << 3) | 0x4 | 0x3);
             asm volatile ("movw %[sel], %%fs"
                 :
                 : [sel] "r" (selector),
             );
-            teb.setTebFsSelector(selector);
             log.info("FS LDT entry set for compat mode: selector=0x{X}, TEB at 0x{X}", .{ selector, teb_addr_32 });
         }
 
@@ -561,6 +534,55 @@ pub fn setupFS(teb_ptr: *anyopaque) !void {
     } else {
         return; // Unsupported architecture
     }
+}
+
+test "every thread keeps its own TEB in FS across context switches" {
+    if (comptime !is_x86_64) return error.SkipZigTest;
+    const size = 1 << 16;
+    const tebs = try mmap(null, 4 * size, false, -1, 0, false, false);
+    defer munmap(tebs);
+
+    const Ctx = struct {
+        started: std.atomic.Value(u32) = .init(0),
+        wrong: std.atomic.Value(u32) = .init(0),
+
+        /// Runs on the guest FS, so nothing here may reach host TLS.
+        fn run(ctx: *@This(), own: usize) void {
+            const host_base = hostBase();
+            setupFS(@ptrFromInt(own)) catch {
+                _ = ctx.wrong.fetchAdd(1000, .monotonic);
+                _ = ctx.started.fetchAdd(1, .monotonic);
+                return;
+            };
+            _ = ctx.started.fetchAdd(1, .monotonic);
+            while (ctx.started.load(.monotonic) < 4) sleep(100 * std.time.ns_per_us);
+            for (0..20) |_| {
+                sleep(100 * std.time.ns_per_us);
+                const self = asm volatile ("movl %%fs:0x18, %[out]"
+                    : [out] "=r" (-> u32),
+                );
+                if (self != own) _ = ctx.wrong.fetchAdd(1, .monotonic);
+            }
+            _ = useHostFs();
+            // Already on host TLS: a second call must leave it alone.
+            if (useHostFs() != 0 or hostBase() != host_base) _ = ctx.wrong.fetchAdd(1, .monotonic);
+        }
+        fn hostBase() usize {
+            var base: usize = 0;
+            _ = linux.syscall2(.arch_prctl, ARCH_GET_FS, @intFromPtr(&base));
+            return base;
+        }
+    };
+    var ctx: Ctx = .{};
+    var threads: [4]std.Thread = undefined;
+    for (&threads, 0..) |*thread, i| {
+        // Above its start, so setupFS's own logging finds zeroed host TLS.
+        const own = @intFromPtr(tebs.ptr) + (i + 1) * size - 4096;
+        @as(*u32, @ptrFromInt(own + 0x18)).* = @intCast(own);
+        thread.* = try std.Thread.spawn(.{}, Ctx.run, .{ &ctx, own });
+    }
+    for (threads) |thread| thread.join();
+    try std.testing.expectEqual(@as(u32, 0), ctx.wrong.load(.monotonic));
 }
 
 // Memory Protection
@@ -595,7 +617,6 @@ pub fn mprotectExec(addr: *anyopaque, len: usize) !void {
 
 /// 32/64-bit lseek wrapper. Returns the new file position, or -1 on error.
 pub fn lseek(fd: i32, offset: i64, whence: u32) i64 {
-    if (comptime builtin.target.cpu.arch.isWasm()) return -1;
     if (@sizeOf(usize) == 8) {
         const rc = std.os.linux.lseek(fd, offset, whence);
         const signed: isize = @bitCast(rc);
@@ -884,7 +905,6 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
             return;
         }
     }
-    const is_priv_instruction = false;
     // Check if IP is within the zine binary's code segment. We use the address
     // of this handler function as a reference point — all Zig-compiled stubs
     // (COM vtable methods, Win32 API stubs) are in the same binary and within
@@ -1256,8 +1276,6 @@ fn sigsegvHandler(sig: std.posix.SIG, info: *const std.posix.siginfo_t, ctx_ptr:
 
     const exc_code: u32 = if (sig == std.posix.SIG.ILL)
         0xC000001D // EXCEPTION_ILLEGAL_INSTRUCTION
-    else if (is_priv_instruction)
-        0xC0000096 // EXCEPTION_PRIV_INSTRUCTION
     else
         0xC0000005; // EXCEPTION_ACCESS_VIOLATION
 
