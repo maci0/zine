@@ -106,35 +106,17 @@ fn clampDepth(depth: f32) f32 {
     return if (std.math.isFinite(depth)) @min(@max(depth, 0.0), 1.0) else 1.0;
 }
 
-pub fn clearZBuffer(depth: f32) void {
-    @memset(z_buffer, clampDepth(depth));
-}
-
-/// Allocate (or keep) the depth target for the current surface size and
-/// clear it, so a Clear that arrives before any draw is not lost: the old
-/// code cleared an empty buffer and ensureZBuffer then filled 1.0, so a
-/// guest clear to e.g. 0.5 was replaced by 1.0 and near geometry at the
-/// cleared depth was culled.
-pub fn ensureAndClearZBuffer(w: u32, h: u32, depth: f32) void {
+/// Clears a rectangle of the depth target, clipped to its size, after allocating it
+/// for `(w, h)` if there is none: a Clear can come before any draw.
+pub fn clearZBuffer(w: u32, h: u32, left: i64, top: i64, right: i64, bottom: i64, depth: f32) void {
     ensureZBuffer(w, h);
-    clearZBuffer(depth);
-}
-
-/// Clear only rect [x0,x1)x[y0,y1) of the z-buffer (Clear with rects):
-/// pixels outside keep their depth, unlike a full-surface clear.
-pub fn clearZRect(x0: u32, y0: u32, x1: u32, y1: u32, depth: f32) void {
-    if (z_buffer.len == 0 or z_buffer_w == 0) return;
-    const clamped = clampDepth(depth);
-    const cx1 = @min(x1, z_buffer_w);
-    const cy1 = @min(y1, z_buffer_h);
-    if (cx1 <= x0 or cy1 <= y0) return;
-    var y: u32 = y0;
-    while (y < cy1) : (y += 1) {
-        const row = @as(usize, y) * @as(usize, z_buffer_w);
-        const start = row + x0;
-        const end = @min(row + cx1, z_buffer.len);
-        if (start < end) @memset(z_buffer[start..end], clamped);
-    }
+    if (z_buffer.len < @as(usize, z_buffer_w) * z_buffer_h) return;
+    const x0: usize = @intCast(std.math.clamp(left, 0, z_buffer_w));
+    const x1: usize = @intCast(std.math.clamp(right, 0, z_buffer_w));
+    const y0: usize = @intCast(std.math.clamp(top, 0, z_buffer_h));
+    const y1: usize = @intCast(std.math.clamp(bottom, 0, z_buffer_h));
+    if (x1 <= x0) return;
+    for (y0..@max(y0, y1)) |y| @memset(z_buffer[y * z_buffer_w ..][x0..x1], clampDepth(depth));
 }
 
 // ===== Transform Pipeline =====
@@ -617,8 +599,7 @@ fn viewport(guest: bool) Viewport {
 // ===== Public Entry Points =====
 
 /// DrawPrimitive: (this, primType, vertexType, lpVertices, dwVertexCount, dwFlags)
-pub fn impl_DrawPrimitive(this: usize, primType: usize, vertexTypeOrFVF: usize, lpVertices: usize, dwVertexCount: usize, dwFlags: usize) callconv(w32cc.WINAPI) usize {
-    _ = this;
+pub fn impl_DrawPrimitive(_: usize, primType: usize, vertexTypeOrFVF: usize, lpVertices: usize, dwVertexCount: usize, dwFlags: usize) callconv(w32cc.WINAPI) usize {
     _ = dwFlags;
     if (lpVertices == 0) return 0;
     if (trace.enable_tracing) trace.print("D3D7: DrawPrimitive(type={d}, vtxType={d}, count={d})\n", .{ primType, vertexTypeOrFVF, dwVertexCount });
@@ -628,8 +609,7 @@ pub fn impl_DrawPrimitive(this: usize, primType: usize, vertexTypeOrFVF: usize, 
 }
 
 /// DrawIndexedPrimitive: (this, primType, vertexType, lpVertices, dwVertexCount, lpIndices, dwIndexCount, dwFlags)
-pub fn impl_DrawIndexedPrimitive(this: usize, primType: usize, vertexTypeOrFVF: usize, lpVertices: usize, dwVertexCount: usize, lpIndices: usize, dwIndexCount: usize, dwFlags: usize) callconv(w32cc.WINAPI) usize {
-    _ = this;
+pub fn impl_DrawIndexedPrimitive(_: usize, primType: usize, vertexTypeOrFVF: usize, lpVertices: usize, dwVertexCount: usize, lpIndices: usize, dwIndexCount: usize, dwFlags: usize) callconv(w32cc.WINAPI) usize {
     _ = dwVertexCount;
     _ = dwFlags;
     if (lpVertices == 0 or lpIndices == 0) return 0;
@@ -874,7 +854,7 @@ test "rasterizeTriangle: the same triangle again is at equal depth in every pixe
     state.render_states[14] = 1; // ZWRITEENABLE
     state.render_states[23] = 4; // LESSEQUAL
     var pix: [32 * 32 * 4]u8 = @splat(0);
-    ensureAndClearZBuffer(32, 32, 1.0);
+    clearZBuffer(32, 32, 0, 0, 32, 32, 1.0);
     // Slanted in depth and in w, so that no pixel's depth is a round number.
     const points = [3][4]f32{ .{ 1.3, 1.1, 0.13, 0.9 }, .{ 30.7, 2.9, 0.71, 0.37 }, .{ 3.1, 29.3, 0.47, 0.23 } };
     for ([_]u32{ 0x00FF0000, 0x0000FF00 }) |color| {
@@ -1146,15 +1126,15 @@ test "clearZBuffer: non-finite and out-of-range depths clamp" {
     z_buffer = &zb;
     z_buffer_w = 2;
     z_buffer_h = 2;
-    clearZBuffer(std.math.nan(f32));
+    clearZBuffer(2, 2, 0, 0, 2, 2, std.math.nan(f32));
     try testing.expectEqual(@as(f32, 1.0), zb[0]);
-    clearZBuffer(std.math.inf(f32));
+    clearZBuffer(2, 2, 0, 0, 2, 2, std.math.inf(f32));
     try testing.expectEqual(@as(f32, 1.0), zb[0]);
-    clearZBuffer(2.5);
+    clearZBuffer(2, 2, 0, 0, 2, 2, 2.5);
     try testing.expectEqual(@as(f32, 1.0), zb[0]);
-    clearZBuffer(-0.5);
+    clearZBuffer(2, 2, 0, 0, 2, 2, -0.5);
     try testing.expectEqual(@as(f32, 0.0), zb[0]);
-    clearZBuffer(0.5);
+    clearZBuffer(2, 2, 0, 0, 2, 2, 0.5);
     try testing.expectEqual(@as(f32, 0.5), zb[0]);
 }
 

@@ -397,7 +397,7 @@ var render_target: ?*IDirectDrawSurface = null;
 /// Whether that buffer, and not the target, has the newest pixels.
 var rendering: bool = false;
 
-fn renderView() View {
+pub fn renderView() View {
     return (View{ .buf = display_surface.buffer, .w = renderer.frameWidth(), .h = renderer.frameHeight(), .is_screen = false }).clamped();
 }
 
@@ -846,8 +846,7 @@ fn clipper_GetHWnd(_: *IDirectDrawClipper, out: *align(1) u32) callconv(w32cc.WI
 
 /// IDirectDraw::CreateClipper — creates a DirectDrawClipper object.
 /// Implementation status: Partially implemented (returns global instance)
-fn ddraw_CreateClipper(this: *IDirectDraw, dwFlags: u32, lplpDDClipper: *?*IDirectDrawClipper, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn ddraw_CreateClipper(_: *IDirectDraw, dwFlags: u32, lplpDDClipper: *?*IDirectDrawClipper, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
     _ = pUnkOuter;
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::CreateClipper\n", .{});
@@ -857,8 +856,7 @@ fn ddraw_CreateClipper(this: *IDirectDraw, dwFlags: u32, lplpDDClipper: *?*IDire
 
 /// IDirectDraw::CreateSurface — creates a DirectDrawSurface object.
 /// Implementation status: Partially implemented (supports primary, backbuffer, and offscreen surfaces)
-fn ddraw_CreateSurface(this: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface: *?*IDirectDrawSurface, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn ddraw_CreateSurface(_: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface: *?*IDirectDrawSurface, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
     _ = pUnkOuter;
 
     // Ensure shared surface buffer exists (fallback for shared operations).
@@ -929,8 +927,7 @@ fn ddraw_CreateSurface(this: *IDirectDraw, lpDDSurfaceDesc: usize, lplpDDSurface
 
 /// IDirectDraw::SetDisplayMode — sets the mode of the display-device hardware.
 /// Implementation status: Partially implemented (updates internal state and renderer resolution)
-fn ddraw_SetDisplayMode(this: *IDirectDraw, dwWidth: u32, dwHeight: u32, dwBPP: u32, dwRefreshRate: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn ddraw_SetDisplayMode(_: *IDirectDraw, dwWidth: u32, dwHeight: u32, dwBPP: u32, dwRefreshRate: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     _ = dwRefreshRate;
     _ = dwFlags;
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::SetDisplayMode({d}x{d} @ {d}bpp)\n", .{ dwWidth, dwHeight, dwBPP });
@@ -979,8 +976,7 @@ fn ddraw_SetCooperativeLevel(_: *IDirectDraw, _: usize, dwFlags: u32) callconv(w
 
 /// IDirectDraw::RestoreDisplayMode — restores the display mode to the original mode.
 /// Implementation status: Partially implemented (resets to 640x480x32)
-fn ddraw_RestoreDisplayMode(this: *IDirectDraw) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn ddraw_RestoreDisplayMode(_: *IDirectDraw) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::RestoreDisplayMode\n", .{});
     display_surface.width = 640;
     display_surface.height = 480;
@@ -1003,8 +999,7 @@ fn setPixelFormat(pf: *align(1) w32.DDPIXELFORMAT, bit_count: u32, alpha_mask: u
 
 /// IDirectDraw::GetDisplayMode — retrieves the current display mode.
 /// Implementation status: Partially implemented (returns current width, height, and pixel format)
-fn ddraw_GetDisplayMode(this: *IDirectDraw, lpDDSurfaceDesc: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn ddraw_GetDisplayMode(_: *IDirectDraw, lpDDSurfaceDesc: usize) callconv(w32cc.WINAPI) i32 {
     const ret_addr = @returnAddress();
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::GetDisplayMode (ret: 0x{x})\n", .{ret_addr});
 
@@ -1023,8 +1018,7 @@ fn ddraw_GetDisplayMode(this: *IDirectDraw, lpDDSurfaceDesc: usize) callconv(w32
 
 /// IDirectDraw::EnumDisplayModes — enumerates all of the display modes the hardware supports.
 /// Implementation status: Partially implemented (enumerates several common modes)
-fn ddraw_EnumDisplayModes(this: *IDirectDraw, dwFlags: u32, lpDDSurfaceDesc: usize, lpContext: usize, lpEnumCallback: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn ddraw_EnumDisplayModes(_: *IDirectDraw, dwFlags: u32, lpDDSurfaceDesc: usize, lpContext: usize, lpEnumCallback: usize) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
     _ = lpDDSurfaceDesc;
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::EnumDisplayModes\n", .{});
@@ -1107,15 +1101,8 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
     if (dwFlags & DDBLT_DEPTHFILL != 0) {
         // There is one depth buffer, as large as the frame. The value is of the
         // 16-bit format that EnumZBufferFormats offers.
-        const all: View = .{ .buf = &.{}, .w = renderer.frameWidth(), .h = renderer.frameHeight(), .is_screen = false };
         const depth = @as(f32, @floatFromInt(@min(fx[80 / 4], 0xFFFF))) / 0xFFFF;
-        const rasterizer = @import("d3d7/rasterizer.zig");
-        if (lpDestRect == 0 or to.covers(&all)) {
-            rasterizer.ensureAndClearZBuffer(all.w, all.h, depth);
-        } else {
-            rasterizer.ensureZBuffer(all.w, all.h);
-            rasterizer.clearZRect(@intCast(std.math.clamp(to.x, 0, all.w)), @intCast(std.math.clamp(to.y, 0, all.h)), @intCast(std.math.clamp(to.x + to.w, 0, all.w)), @intCast(std.math.clamp(to.y + to.h, 0, all.h)), depth);
-        }
+        @import("d3d7/rasterizer.zig").clearZBuffer(renderer.frameWidth(), renderer.frameHeight(), to.x, to.y, to.x + to.w, to.y + to.h, depth);
         return w32.DD_OK;
     }
     // Without a source there is nothing else to draw.
@@ -1352,8 +1339,7 @@ fn describe(surface: *const IDirectDrawSurface, address: usize) void {
 
 /// IDirectDrawSurface::GetPixelFormat — retrieves the pixel format of the surface.
 /// Implementation status: Partially implemented (returns current display mode pixel format)
-fn surface_GetPixelFormat(this: *IDirectDrawSurface, lpDDPixelFormat: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn surface_GetPixelFormat(_: *IDirectDrawSurface, lpDDPixelFormat: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::GetPixelFormat\n", .{});
     if (lpDDPixelFormat != 0) {
         setPixelFormat(@ptrFromInt(lpDDPixelFormat), surfaceDepth(), 0xFF000000);

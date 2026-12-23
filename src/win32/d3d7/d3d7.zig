@@ -10,12 +10,13 @@ const trace = @import("../../trace.zig");
 const renderer = @import("../../gui/renderer.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
-const failing = @import("../com.zig").failing;
+const com = @import("../com.zig");
+const failing = com.failing;
 const display_surface = @import("../display_surface.zig");
 const ddraw = @import("../ddraw.zig");
-const noop = @import("../com.zig").noop;
-const method = @import("../com.zig").method;
-const callGuest = @import("../com.zig").callGuest;
+const noop = com.noop;
+const method = com.method;
+const callGuest = com.callGuest;
 const rasterizer = @import("rasterizer.zig");
 const vertex_buffer = @import("vertex_buffer.zig");
 const state = @import("state.zig");
@@ -303,36 +304,38 @@ pub fn allocTexture() *IDirect3DTexture2 {
     return &texture_pool[MAX_TEXTURES - 1];
 }
 
-/// A viewport struct the guest set: D3DVIEWPORT and D3DVIEWPORT2 are both 44
-/// bytes and share dwSize(0), dwX(4), dwY(8), dwWidth(12), dwHeight(16).
-const StoredViewport = struct {
-    data: [44]u8 = @splat(0),
-    valid: bool = false,
+/// The set and get methods of a viewport structure of `dwords`, whose dwX, dwY,
+/// dwWidth and dwHeight start at `rect`. D3DVIEWPORT and D3DVIEWPORT2 have their
+/// size before that, D3DVIEWPORT7 has none.
+fn StoredViewport(comptime name: []const u8, comptime dwords: usize, comptime rect: usize) type {
+    return struct {
+        var stored: ?[dwords]u32 = null;
 
-    fn set(self: *StoredViewport, lpData: usize) void {
-        const fields = @as(*align(1) const [5]u32, @ptrFromInt(lpData));
-        const copy_len = @min(fields[0], 44); // the guest's dwSize
-        @memcpy(self.data[0..copy_len], @as([*]const u8, @ptrFromInt(lpData))[0..copy_len]);
-        self.valid = true;
-        if (copy_len >= 20) rasterizer.setViewportRect(fields[1], fields[2], fields[3], fields[4]);
-    }
-
-    /// The stored struct, or the display mode's size before any set.
-    fn get(self: *const StoredViewport, lpData: usize) void {
-        const dst = @as(*[44]u8, @ptrFromInt(lpData));
-        if (self.valid) {
-            dst.* = self.data;
-        } else {
-            @memset(dst, 0);
-            const fields = @as(*align(1) [5]u32, @ptrFromInt(lpData));
-            fields[0] = 44;
-            fields[3] = display_surface.width;
-            fields[4] = display_surface.height;
+        fn set(_: usize, viewport: ?*align(1) const [dwords]u32) callconv(w32cc.WINAPI) i32 {
+            const given = (viewport orelse return w32.DDERR_INVALIDPARAMS).*;
+            if (rect == 1 and given[0] != dwords * 4) return w32.DDERR_INVALIDPARAMS;
+            stored = given;
+            rasterizer.setViewportRect(given[rect], given[rect + 1], given[rect + 2], given[rect + 3]);
+            if (trace.enable_tracing) trace.print("D3D7: Set" ++ name ++ "(width={d}, height={d})\n", .{ given[rect + 2], given[rect + 3] });
+            return w32.D3D_OK;
         }
-    }
-};
-var stored_viewport2: StoredViewport = .{};
-var stored_viewport: StoredViewport = .{}; // legacy D3DVIEWPORT
+
+        /// Before any set, the display mode's size.
+        fn get(_: usize, viewport: ?*align(1) [dwords]u32) callconv(w32cc.WINAPI) i32 {
+            const out = viewport orelse return w32.DDERR_INVALIDPARAMS;
+            var initial: [dwords]u32 = @splat(0);
+            if (rect == 1) initial[0] = dwords * 4 else initial[5] = @bitCast(@as(f32, 1)); // dvMaxZ
+            initial[rect + 2] = display_surface.width;
+            initial[rect + 3] = display_surface.height;
+            out.* = stored orelse initial;
+            if (trace.enable_tracing) trace.print("D3D7: Get" ++ name ++ " -> width={d}, height={d}\n", .{ out[rect + 2], out[rect + 3] });
+            return w32.D3D_OK;
+        }
+    };
+}
+const Viewport1 = StoredViewport("Viewport", 11, 1);
+const Viewport2 = StoredViewport("Viewport2", 11, 1);
+const Viewport7 = StoredViewport("Viewport7", 6, 0);
 
 // ===== Pipeline State Storage =====
 
@@ -344,83 +347,32 @@ var texture_stage_states: [MAX_TEXTURE_STAGES][MAX_TSS_STATES]u32 = @as([MAX_TEX
 /// Active texture handles per stage.
 var texture_handles: [MAX_TEXTURE_STAGES]usize = @as([MAX_TEXTURE_STAGES]usize, @splat(0));
 
-/// Viewport background for IDirect3DViewport3::Clear (no color/z args):
-/// SetBackground stores a D3DCOLORVALUE, SetBackgroundDepth a depth.
-/// Defaults black / far (1.0), the D3D viewport defaults.
+/// The diffuse color of the material, ARGB.
+var material_color: u32 = 0;
+/// What IDirect3DViewport3::Clear fills with.
 var viewport_bg_color: u32 = 0;
-var viewport_bg_depth: f32 = 1.0;
 
-/// IDirect3DViewport3::SetBackground(this, lpColor).
-fn vp_SetBackground(this: usize, lpColor: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    if (lpColor != 0) {
-        const c = @as(*align(1) const [4]f32, @ptrFromInt(lpColor));
-        const chan = struct {
-            fn f(v: f32) u32 {
-                if (!std.math.isFinite(v)) return 0;
-                const clamped = @min(@max(v, 0.0), 1.0);
-                return @intFromFloat(clamped * 255.0 + 0.5);
-            }
-        }.f;
-        viewport_bg_color = (chan(c[3]) << 24) | (chan(c[0]) << 16) | (chan(c[1]) << 8) | chan(c[2]);
-    }
-    return w32.D3D_OK;
-}
+/// Handle of the one material.
+const material_handle = 1;
 
-fn vp_SetBackgroundDepth(this: usize, lpDepth: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    if (lpDepth != 0) viewport_bg_depth = @as(*align(1) const f32, @ptrFromInt(lpDepth)).*;
-    return w32.D3D_OK;
-}
-
-// ===== Viewport Implementations =====
-
-/// IDirect3DViewport3::SetViewport2(this, lpViewport2)
-fn vp_SetViewport2(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    if (lpData != 0) {
-        stored_viewport2.set(lpData);
-        if (trace.enable_tracing) {
-            // D3DVIEWPORT2 layout: dwSize(0), dwX(4), dwY(8), dwWidth(12), dwHeight(16)
-            const w = @as(*align(1) const u32, @ptrFromInt(lpData + 12)).*;
-            const h = @as(*align(1) const u32, @ptrFromInt(lpData + 16)).*;
-            trace.print("D3D7: SetViewport2(width={d}, height={d})\n", .{ w, h });
+/// Keeps the diffuse color of a D3DMATERIAL, which follows its size.
+fn material3_SetMaterial(_: usize, material: ?*align(1) const extern struct { size: u32, diffuse: [4]f32 }) callconv(w32cc.WINAPI) i32 {
+    const c = (material orelse return w32.DDERR_INVALIDPARAMS).diffuse;
+    const chan = struct {
+        fn f(v: f32) u32 {
+            if (!std.math.isFinite(v)) return 0;
+            return @intFromFloat(@min(@max(v, 0.0), 1.0) * 255.0 + 0.5);
         }
-    }
+    }.f;
+    material_color = (chan(c[3]) << 24) | (chan(c[0]) << 16) | (chan(c[1]) << 8) | chan(c[2]);
     return w32.D3D_OK;
 }
 
-/// IDirect3DViewport3::GetViewport2(this, lpViewport2)
-fn vp_GetViewport2(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    if (lpData != 0) {
-        stored_viewport2.get(lpData);
-        if (trace.enable_tracing) {
-            const w = @as(*align(1) const u32, @ptrFromInt(lpData + 12)).*;
-            const h = @as(*align(1) const u32, @ptrFromInt(lpData + 16)).*;
-            trace.print("D3D7: GetViewport2 -> width={d}, height={d}\n", .{ w, h });
-        }
-    }
-    return w32.D3D_OK;
-}
-
-/// IDirect3DViewport3::SetViewport(this, lpViewport) — legacy D3DVIEWPORT
-fn vp_SetViewport(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    if (lpData != 0) {
-        stored_viewport.set(lpData);
-        if (trace.enable_tracing) trace.print("D3D7: SetViewport\n", .{});
-    }
-    return w32.D3D_OK;
-}
-
-/// IDirect3DViewport3::GetViewport(this, lpViewport) — legacy D3DVIEWPORT
-fn vp_GetViewport(this: usize, lpData: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    if (lpData != 0) {
-        stored_viewport.get(lpData);
-        if (trace.enable_tracing) trace.print("D3D7: GetViewport\n", .{});
-    }
+/// The color is that of the material now: as all share one object, a later
+/// SetMaterial is likely for another.
+fn vp_SetBackground(_: usize, handle: u32) callconv(w32cc.WINAPI) i32 {
+    if (handle != material_handle) return w32.DDERR_INVALIDPARAMS;
+    viewport_bg_color = material_color;
     return w32.D3D_OK;
 }
 
@@ -436,13 +388,11 @@ fn d3d7_QueryInterface(this: *IDirect3D7, riid: usize, ppvObj: *?*anyopaque) cal
     return w32.S_OK;
 }
 
-fn d3d7_AddRef(this: *IDirect3D7) callconv(w32cc.WINAPI) u32 {
-    _ = this;
+fn d3d7_AddRef(_: *IDirect3D7) callconv(w32cc.WINAPI) u32 {
     return 1;
 }
 
-fn d3d7_Release(this: *IDirect3D7) callconv(w32cc.WINAPI) u32 {
-    _ = this;
+fn d3d7_Release(_: *IDirect3D7) callconv(w32cc.WINAPI) u32 {
     return 1;
 }
 
@@ -506,8 +456,7 @@ const device_desc7: [59]u32 = blk: {
     break :blk desc;
 };
 
-fn d3d7_EnumDevices(this: *IDirect3D7, lpEnumDevicesCallback: usize, lpUserArg: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn d3d7_EnumDevices(_: *IDirect3D7, lpEnumDevicesCallback: usize, lpUserArg: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: IDirect3D7::EnumDevices\n", .{});
 
     if (lpEnumDevicesCallback != 0) {
@@ -519,8 +468,7 @@ fn d3d7_EnumDevices(this: *IDirect3D7, lpEnumDevicesCallback: usize, lpUserArg: 
 
 /// IDirect3D3 EnumDevices — callback takes 6 args:
 /// HRESULT CALLBACK(GUID* lpGuid, LPSTR lpDesc, LPSTR lpName, LPD3DDEVICEDESC lpHWDesc, LPD3DDEVICEDESC lpHELDesc, LPVOID lpCtx)
-fn d3d3_EnumDevices(this: *IDirect3D7, lpEnumDevicesCallback: usize, lpUserArg: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn d3d3_EnumDevices(_: *IDirect3D7, lpEnumDevicesCallback: usize, lpUserArg: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: IDirect3D3::EnumDevices\n", .{});
 
     if (lpEnumDevicesCallback != 0) {
@@ -534,8 +482,7 @@ fn d3d3_EnumDevices(this: *IDirect3D7, lpEnumDevicesCallback: usize, lpUserArg: 
     return w32.D3D_OK;
 }
 
-fn d3d7_CreateDevice(this: *IDirect3D7, rclsid: usize, lpDDS: usize, lplpD3DDevice: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn d3d7_CreateDevice(_: *IDirect3D7, rclsid: usize, lpDDS: usize, lplpD3DDevice: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
     _ = rclsid;
     if (trace.enable_tracing) trace.print("D3D7: IDirect3D7::CreateDevice\n", .{});
     renderer.setResolution(display_surface.width, display_surface.height);
@@ -545,8 +492,7 @@ fn d3d7_CreateDevice(this: *IDirect3D7, rclsid: usize, lpDDS: usize, lplpD3DDevi
 }
 
 /// IDirect3D3::CreateDevice(this, rclsid, pDDS, ppDevice, pUnkOuter)
-fn d3d3_CreateDevice(this: *IDirect3D7, rclsid: usize, lpDDS: usize, lplpD3DDevice: *?*anyopaque, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn d3d3_CreateDevice(_: *IDirect3D7, rclsid: usize, lpDDS: usize, lplpD3DDevice: *?*anyopaque, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
     _ = rclsid;
     _ = pUnkOuter;
     if (trace.enable_tracing) trace.print("D3D7: IDirect3D3::CreateDevice\n", .{});
@@ -573,8 +519,7 @@ fn d3d3_CreateVertexBuffer(this: *IDirect3D7, lpVBDesc: usize, lplpD3DVertexBuff
     return d3d7_CreateVertexBuffer(this, lpVBDesc, lplpD3DVertexBuffer, dwFlags);
 }
 
-fn d3d7_EnumZBufferFormats(this: *IDirect3D7, riidDevice: usize, lpEnumCallback: usize, lpContext: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn d3d7_EnumZBufferFormats(_: *IDirect3D7, riidDevice: usize, lpEnumCallback: usize, lpContext: usize) callconv(w32cc.WINAPI) i32 {
     _ = riidDevice;
     if (trace.enable_tracing) trace.print("D3D7: EnumZBufferFormats\n", .{});
     if (lpEnumCallback != 0) {
@@ -590,32 +535,18 @@ fn d3d7_EnumZBufferFormats(this: *IDirect3D7, riidDevice: usize, lpEnumCallback:
 
 // ===== IDirect3D3 Specific Stubs =====
 
-fn d3d3_CreateLight(this: *IDirect3D7, ppLight: *?*anyopaque, pUnk: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    _ = pUnk;
-    if (trace.enable_tracing) trace.print("D3D7: IDirect3D3::CreateLight\n", .{});
-    ppLight.* = @ptrCast(&global_light);
-    return w32.D3D_OK;
+/// Vtable entry of a method that creates one of the global objects.
+fn creating(comptime object: anytype, comptime name: []const u8) u32 {
+    return method(struct {
+        fn func(_: *IDirect3D7, out: *?*anyopaque, _: usize) callconv(w32cc.WINAPI) i32 {
+            if (trace.enable_tracing) trace.print("D3D7: IDirect3D3::Create" ++ name ++ "\n", .{});
+            out.* = @ptrCast(object);
+            return w32.D3D_OK;
+        }
+    }.func);
 }
 
-fn d3d3_CreateMaterial(this: *IDirect3D7, ppMaterial: *?*anyopaque, pUnk: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    _ = pUnk;
-    if (trace.enable_tracing) trace.print("D3D7: IDirect3D3::CreateMaterial\n", .{});
-    ppMaterial.* = @ptrCast(&global_material3);
-    return w32.D3D_OK;
-}
-
-fn d3d3_CreateViewport(this: *IDirect3D7, ppViewport: *?*anyopaque, pUnk: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    _ = pUnk;
-    if (trace.enable_tracing) trace.print("D3D7: IDirect3D3::CreateViewport\n", .{});
-    ppViewport.* = @ptrCast(&global_viewport3);
-    return w32.D3D_OK;
-}
-
-fn d3d3_FindDevice(this: *IDirect3D7, pSearch: usize, pResult: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn d3d3_FindDevice(_: *IDirect3D7, pSearch: usize, pResult: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: IDirect3D3::FindDevice(search=0x{x}, result=0x{x})\n", .{ pSearch, pResult });
     if (pResult != 0) {
         const dest = @as([*]u8, @ptrFromInt(pResult + 4));
@@ -671,17 +602,9 @@ fn device7_GetTexture(_: usize, stage: u32, out: *?*anyopaque) callconv(w32cc.WI
     return w32.D3D_OK;
 }
 
-/// ValidateDevice: the rasterizer draws any state in one pass.
-fn device_ValidateDevice(_: usize, passes: usize) callconv(w32cc.WINAPI) i32 {
-    if (passes == 0) return w32.DDERR_INVALIDPARAMS;
-    @as(*align(1) u32, @ptrFromInt(passes)).* = 1;
-    return w32.D3D_OK;
-}
-
-/// IDirect3DMaterial3::GetHandle: there is one material.
 fn material3_GetHandle(_: usize, _: usize, handle: usize) callconv(w32cc.WINAPI) i32 {
     if (handle == 0) return w32.DDERR_INVALIDPARAMS;
-    @as(*align(1) u32, @ptrFromInt(handle)).* = 1;
+    @as(*align(1) u32, @ptrFromInt(handle)).* = material_handle;
     return w32.D3D_OK;
 }
 
@@ -695,8 +618,7 @@ fn device_GetRenderTarget(_: usize, out: *?*anyopaque) callconv(w32cc.WINAPI) i3
     return w32.D3D_OK;
 }
 
-fn device_EndScene(this: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn device_EndScene(_: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: EndScene\n", .{});
     ddraw.endScene();
     return w32.D3D_OK;
@@ -720,8 +642,7 @@ fn enumTextureFormats(formats: []const PixelFormat, lpd3dEnumPixelProc: usize, l
     }
 }
 
-fn device3_EnumTextureFormats(this: usize, lpd3dEnumPixelProc: usize, lpArg: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn device3_EnumTextureFormats(_: usize, lpd3dEnumPixelProc: usize, lpArg: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D3Dev: EnumTextureFormats\n", .{});
     enumTextureFormats(&.{
         .{ .bpp = 16, .r = 0xF800, .g = 0x07E0, .b = 0x001F, .a = 0, .flags = 0x40 }, // RGB565
@@ -734,16 +655,14 @@ fn device3_EnumTextureFormats(this: usize, lpd3dEnumPixelProc: usize, lpArg: usi
 
 // ===== IDirect3DDevice7 Implementations =====
 
-fn device7_GetCaps(this: *IDirect3DDevice7, pCaps: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn device7_GetCaps(_: *IDirect3DDevice7, pCaps: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: IDirect3DDevice7::GetCaps\n", .{});
     if (pCaps == 0) return w32.DDERR_INVALIDPARAMS;
     @as(*align(1) [59]u32, @ptrFromInt(pCaps)).* = device_desc7;
     return w32.D3D_OK;
 }
 
-fn device7_EnumTextureFormats(this: *IDirect3DDevice7, lpd3dEnumPixelProc: usize, lpArg: usize) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn device7_EnumTextureFormats(_: *IDirect3DDevice7, lpd3dEnumPixelProc: usize, lpArg: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: EnumTextureFormats\n", .{});
     enumTextureFormats(&.{
         .{ .bpp = 16, .r = 0xF800, .g = 0x07E0, .b = 0x001F, .a = 0, .flags = 0x40 },
@@ -753,73 +672,24 @@ fn device7_EnumTextureFormats(this: *IDirect3DDevice7, lpd3dEnumPixelProc: usize
     return w32.D3D_OK;
 }
 
-/// Clear target+z-buffer over `rects` (null/empty count = whole surface),
-/// packed-color channel decode shared by device/viewport Clear. Rects are
-/// guest D3DRECTs {x1,y1,x2,y2} as i32, one per count; out-of-surface and
-/// inverted rects clip to nothing instead of wrapping. Color clear never
-/// touches pixels outside the rect(s): the old full-surface fill erased
-/// the frame a viewport Clear meant to preserve outside its rect.
-fn clearRects(dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32) void {
-    const vw = renderer.frameWidth();
-    const vh = renderer.frameHeight();
-    if (vw == 0 or vh == 0) return;
+/// Clears the target and the z-buffer in `rects`, D3DRECTs of left, top, right and
+/// bottom, or all of them without any. What lies outside keeps its pixels.
+fn clearRects(count: u32, rects: usize, flags: u32, color: u32, depth: f32) void {
     const D3DCLEAR_TARGET: u32 = 0x1;
     const D3DCLEAR_ZBUFFER: u32 = 0x2;
-    const has_color = dwFlags & D3DCLEAR_TARGET != 0;
-    const has_z = dwFlags & D3DCLEAR_ZBUFFER != 0;
-    if (!has_color and !has_z) return;
-    if (has_color) ddraw.beginRender();
-    const rect_count: usize = if (lpRects == 0) 0 else dwCount;
-    // Depth first so a later draw in the same call frame sees the clear even
-    // when no color buffer exists yet. Only clear the full z-buffer when no
-    // explicit rects were supplied; scoped clears ensure allocation and clear
-    // each rect below without wiping depths outside the rects.
-    if (has_z) {
-        if (rect_count == 0) {
-            rasterizer.ensureAndClearZBuffer(vw, vh, dvZ);
-        } else {
-            rasterizer.ensureZBuffer(vw, vh);
-        }
-    }
-    var ri: usize = 0;
-    while (ri < @max(rect_count, 1)) : (ri += 1) {
-        var x0: i64 = 0;
-        var y0: i64 = 0;
-        var x1: i64 = vw;
-        var y1: i64 = vh;
-        if (rect_count > 0) {
-            const rect = @as(*align(1) const [4]i32, @ptrFromInt(lpRects + ri * 16));
-            x0 = rect[0];
-            y0 = rect[1];
-            x1 = rect[2];
-            y1 = rect[3];
-        }
-        const cx0: i64 = @max(x0, 0);
-        const cy0: i64 = @max(y0, 0);
-        const cx1: i64 = @min(x1, @as(i64, vw));
-        const cy1: i64 = @min(y1, @as(i64, vh));
-        if (cx1 <= cx0 or cy1 <= cy0) continue;
-        if (has_color and display_surface.buffer.len >= @as(usize, vw) * @as(usize, vh) * 4) {
-            // One BGRA word per pixel: an ARGB color is that word.
-            const px: u32 = dwColor | 0xFF000000;
-            var y: i64 = cy0;
-            while (y < cy1) : (y += 1) {
-                const row_start = (@as(usize, @intCast(y)) * @as(usize, vw) + @as(usize, @intCast(cx0))) * 4;
-                const row_end = (@as(usize, @intCast(y)) * @as(usize, vw) + @as(usize, @intCast(cx1))) * 4;
-                const words: []align(1) u32 = @ptrCast(display_surface.buffer[row_start..row_end]);
-                @memset(words, px);
-            }
-        }
-        if (has_z and rect_count > 0) {
-            // Scoped z clear: re-clear only this rect (the full clear
-            // above already handled the whole-surface case).
-            rasterizer.clearZRect(@intCast(cx0), @intCast(cy0), @intCast(cx1), @intCast(cy1), dvZ);
-        }
+    const w = renderer.frameWidth();
+    const h = renderer.frameHeight();
+    if (flags & D3DCLEAR_TARGET != 0) ddraw.beginRender();
+    const all = [1][4]i32{.{ 0, 0, std.math.maxInt(i32), std.math.maxInt(i32) }};
+    const areas: []align(1) const [4]i32 = if (rects == 0 or count == 0) &all else @as([*]align(1) const [4]i32, @ptrFromInt(rects))[0..count];
+    for (areas) |r| {
+        // An ARGB color is the BGRA pixel of the target.
+        if (flags & D3DCLEAR_TARGET != 0) ddraw.renderView().fillValue(r[0], r[1], r[2], r[3], color | 0xFF000000);
+        if (flags & D3DCLEAR_ZBUFFER != 0) rasterizer.clearZBuffer(w, h, r[0], r[1], r[2], r[3], depth);
     }
 }
 
-fn device7_Clear(this: *IDirect3DDevice7, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32, dwStencil: u32) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn device7_Clear(_: *IDirect3DDevice7, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32, dwStencil: u32) callconv(w32cc.WINAPI) i32 {
     _ = dwStencil;
     if (trace.enable_tracing) trace.print("D3D7: Clear(count={d}, flags=0x{x}, color=0x{x:0>8}, z={d})\n", .{ dwCount, dwFlags, dwColor, @as(u32, @bitCast(dvZ)) });
     clearRects(dwCount, lpRects, dwFlags, dwColor, dvZ);
@@ -827,17 +697,14 @@ fn device7_Clear(this: *IDirect3DDevice7, dwCount: u32, lpRects: usize, dwFlags:
 }
 
 /// IDirect3DViewport3::Clear(this, dwCount, lpRects, dwFlags).
-fn vp_Clear(this: usize, dwCount: u32, lpRects: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn vp_Clear(_: usize, dwCount: u32, lpRects: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: Viewport3::Clear(count={d}, flags=0x{x})\n", .{ dwCount, dwFlags });
-    // No color/z arguments: clear to the stored viewport background
-    // (SetBackground/SetBackgroundDepth).
-    clearRects(dwCount, lpRects, dwFlags, viewport_bg_color, viewport_bg_depth);
+    // Without a background depth surface, that is the far plane.
+    clearRects(dwCount, lpRects, dwFlags, viewport_bg_color, 1);
     return w32.D3D_OK;
 }
 
-fn vp_Clear2(this: usize, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32, dwStencil: u32) callconv(w32cc.WINAPI) i32 {
-    _ = this;
+fn vp_Clear2(_: usize, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32, dwStencil: u32) callconv(w32cc.WINAPI) i32 {
     _ = dwStencil;
     if (trace.enable_tracing) trace.print("D3D7: Viewport3::Clear2(count={d}, flags=0x{x})\n", .{ dwCount, dwFlags });
     clearRects(dwCount, lpRects, dwFlags, dwColor, dvZ);
@@ -847,8 +714,7 @@ fn vp_Clear2(this: usize, dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u
 /// ===== Pipeline State Implementations =====
 /// SetTransform — shared implementation for Device3 (this, type, matrix) and Device7.
 /// D3D3 Device3 slot 25: SetTransform(this, d3dts, lpD3DMatrix)
-fn impl_SetTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WINAPI) usize {
-    _ = this;
+fn impl_SetTransform(_: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WINAPI) usize {
     if (d3dts < state.max_transforms and lpMatrix != 0) {
         const src = @as(*align(1) const [16]f32, @ptrFromInt(lpMatrix));
         state.transform_matrices[d3dts] = src.*;
@@ -858,8 +724,7 @@ fn impl_SetTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.
 }
 
 /// GetTransform — retrieves a stored transform matrix.
-fn impl_GetTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WINAPI) usize {
-    _ = this;
+fn impl_GetTransform(_: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WINAPI) usize {
     if (d3dts < state.max_transforms and lpMatrix != 0) {
         const dst = @as(*align(1) [16]f32, @ptrFromInt(lpMatrix));
         dst.* = state.transform_matrices[d3dts];
@@ -869,8 +734,7 @@ fn impl_GetTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.
 }
 
 /// MultiplyTransform — multiplies current matrix by new matrix: M[type] = M[type] × lpMatrix.
-fn impl_MultiplyTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WINAPI) usize {
-    _ = this;
+fn impl_MultiplyTransform(_: usize, d3dts: usize, lpMatrix: usize) callconv(w32cc.WINAPI) usize {
     if (d3dts < state.max_transforms and lpMatrix != 0) {
         const m = @as(*align(1) const [16]f32, @ptrFromInt(lpMatrix));
         state.transform_matrices[d3dts] = state.mat4x4Multiply(state.transform_matrices[d3dts], m.*);
@@ -880,9 +744,7 @@ fn impl_MultiplyTransform(this: usize, d3dts: usize, lpMatrix: usize) callconv(w
 }
 
 /// SetRenderState — stores a render state value.
-fn impl_SetRenderState(this: usize, dwState: usize, dwValue: usize) callconv(w32cc.WINAPI) usize {
-    _ = this;
-
+fn impl_SetRenderState(_: usize, dwState: usize, dwValue: usize) callconv(w32cc.WINAPI) usize {
     if (dwState < state.max_render_states) {
         state.render_states[dwState] = @truncate(dwValue);
         if (trace.enable_tracing) trace.print("D3D7: SetRenderState({d} = 0x{x})\n", .{ dwState, dwValue });
@@ -891,9 +753,7 @@ fn impl_SetRenderState(this: usize, dwState: usize, dwValue: usize) callconv(w32
 }
 
 /// GetRenderState — retrieves a stored render state.
-fn impl_GetRenderState(this: usize, dwState: usize, lpdwValue: usize) callconv(w32cc.WINAPI) usize {
-    _ = this;
-
+fn impl_GetRenderState(_: usize, dwState: usize, lpdwValue: usize) callconv(w32cc.WINAPI) usize {
     if (dwState < state.max_render_states and lpdwValue != 0) {
         @as(*align(1) u32, @ptrFromInt(lpdwValue)).* = state.render_states[dwState];
     }
@@ -901,8 +761,7 @@ fn impl_GetRenderState(this: usize, dwState: usize, lpdwValue: usize) callconv(w
 }
 
 /// SetTexture — binds a texture handle to a stage.
-fn impl_SetTexture(this: usize, dwStage: usize, lpTexture: usize) callconv(w32cc.WINAPI) usize {
-    _ = this;
+fn impl_SetTexture(_: usize, dwStage: usize, lpTexture: usize) callconv(w32cc.WINAPI) usize {
     if (dwStage < MAX_TEXTURE_STAGES) {
         texture_handles[dwStage] = lpTexture;
         if (trace.enable_tracing) trace.print("D3D7: SetTexture(stage={d}, tex=0x{x})\n", .{ dwStage, lpTexture });
@@ -911,8 +770,7 @@ fn impl_SetTexture(this: usize, dwStage: usize, lpTexture: usize) callconv(w32cc
 }
 
 /// SetTextureStageState — stores a texture stage state value.
-fn impl_SetTextureStageState(this: usize, dwStage: usize, dwState: usize, dwValue: usize) callconv(w32cc.WINAPI) usize {
-    _ = this;
+fn impl_SetTextureStageState(_: usize, dwStage: usize, dwState: usize, dwValue: usize) callconv(w32cc.WINAPI) usize {
     if (dwStage < MAX_TEXTURE_STAGES and dwState < MAX_TSS_STATES) {
         texture_stage_states[dwStage][dwState] = @truncate(dwValue);
         if (trace.enable_tracing) trace.print("D3D7: SetTextureStageState(stage={d}, state={d}, val=0x{x})\n", .{ dwStage, dwState, dwValue });
@@ -921,8 +779,7 @@ fn impl_SetTextureStageState(this: usize, dwStage: usize, dwState: usize, dwValu
 }
 
 /// GetTextureStageState — retrieves a stored texture stage state.
-fn impl_GetTextureStageState(this: usize, dwStage: usize, dwState: usize, lpdwValue: usize) callconv(w32cc.WINAPI) usize {
-    _ = this;
+fn impl_GetTextureStageState(_: usize, dwStage: usize, dwState: usize, lpdwValue: usize) callconv(w32cc.WINAPI) usize {
     if (dwStage < MAX_TEXTURE_STAGES and dwState < MAX_TSS_STATES and lpdwValue != 0) {
         @as(*align(1) u32, @ptrFromInt(lpdwValue)).* = texture_stage_states[dwStage][dwState];
     }
@@ -953,9 +810,9 @@ pub fn init() void {
         .AddRef = method(d3d7_AddRef),
         .Release = method(d3d7_Release),
         .EnumDevices = method(d3d3_EnumDevices),
-        .CreateLight = method(d3d3_CreateLight),
-        .CreateMaterial = method(d3d3_CreateMaterial),
-        .CreateViewport = method(d3d3_CreateViewport),
+        .CreateLight = creating(&global_light, "Light"),
+        .CreateMaterial = creating(&global_material3, "Material"),
+        .CreateViewport = creating(&global_viewport3, "Viewport"),
         .FindDevice = method(d3d3_FindDevice),
         .CreateDevice = method(d3d3_CreateDevice),
         .CreateVertexBuffer = method(d3d3_CreateVertexBuffer),
@@ -970,7 +827,7 @@ pub fn init() void {
 
     // IDirect3DDevice3 vtable — 42 methods (traced stubs)
     device3_vtbl = .{
-        .QueryInterface = method(@import("../com.zig").noInterface), // 0
+        .QueryInterface = method(com.noInterface), // 0
         .AddRef = noop(1, "D3D3Dev: AddRef"), // 1
         .Release = noop(1, "D3D3Dev: Release"), // 2
         .GetCaps = method(device3_GetCaps), // 3
@@ -1011,14 +868,12 @@ pub fn init() void {
         .SetTexture = method(impl_SetTexture), // 38
         .GetTextureStageState = method(impl_GetTextureStageState), // 39
         .SetTextureStageState = method(impl_SetTextureStageState), // 40
-        .ValidateDevice = method(device_ValidateDevice), // 41
+        .ValidateDevice = method(com.validateDevice), // 41
     };
 
-    // IDirect3DDevice7 vtable — 48 methods. SetViewport/GetViewport are
-    // wired to the same handlers as IDirect3DViewport3's: the viewport-set
-    // path must not depend on which interface the guest calls through.
+    // IDirect3DDevice7 vtable — 49 methods
     device7_vtbl = .{
-        .QueryInterface = method(@import("../com.zig").noInterface),
+        .QueryInterface = method(com.noInterface),
         .AddRef = N1,
         .Release = N1,
         .GetCaps = method(device7_GetCaps),
@@ -1031,9 +886,9 @@ pub fn init() void {
         .Clear = method(device7_Clear),
         .SetTransform = method(impl_SetTransform),
         .GetTransform = method(impl_GetTransform),
-        .SetViewport = method(vp_SetViewport2),
+        .SetViewport = method(Viewport7.set),
         .MultiplyTransform = method(impl_MultiplyTransform),
-        .GetViewport = method(vp_GetViewport2),
+        .GetViewport = method(Viewport7.get),
         .SetMaterial = N2,
         .GetMaterial = F2,
         .SetLight = N3,
@@ -1056,7 +911,7 @@ pub fn init() void {
         .SetTexture = method(impl_SetTexture),
         .GetTextureStageState = method(impl_GetTextureStageState),
         .SetTextureStageState = method(impl_SetTextureStageState),
-        .ValidateDevice = method(device_ValidateDevice),
+        .ValidateDevice = method(com.validateDevice),
         .ApplyStateBlock = F2,
         .CaptureStateBlock = F2,
         .DeleteStateBlock = F2,
@@ -1066,47 +921,47 @@ pub fn init() void {
         .GetLightEnable = F3,
         .SetClipPlane = N3,
         .GetClipPlane = F3,
-        .GetInfo = method(@import("../com.zig").getInfo),
+        .GetInfo = method(com.getInfo),
     };
 
     // IDirect3DViewport3 vtable — 21 methods
     viewport3_vtbl = .{
-        .QueryInterface = method(@import("../com.zig").noInterface), // 0
+        .QueryInterface = method(com.noInterface), // 0
         .AddRef = N1, // 1
         .Release = N1, // 2
         .Initialize = N2, // 3
-        .GetViewport = method(vp_GetViewport), // 4
-        .SetViewport = method(vp_SetViewport), // 5
+        .GetViewport = method(Viewport1.get), // 4
+        .SetViewport = method(Viewport1.set), // 5
         .TransformVertices = failing(5, 0x80004001), // 6
         .LightElements = F3, // 7
         .SetBackground = method(vp_SetBackground), // 8
         .GetBackground = F3, // 9
-        .SetBackgroundDepth = method(vp_SetBackgroundDepth), // 10
+        .SetBackgroundDepth = F2, // 10
         .GetBackgroundDepth = F3, // 11
         .Clear = method(vp_Clear), // 12: this, count, rects, flags
         .AddLight = N2, // 13
         .DeleteLight = N2, // 14
         .NextLight = failing(4, 0x80004001), // 15
-        .GetViewport2 = method(vp_GetViewport2), // 16
-        .SetViewport2 = method(vp_SetViewport2), // 17
-        .SetBackgroundDepth2 = method(vp_SetBackgroundDepth), // 18
+        .GetViewport2 = method(Viewport2.get), // 16
+        .SetViewport2 = method(Viewport2.set), // 17
+        .SetBackgroundDepth2 = F2, // 18
         .GetBackgroundDepth2 = F3, // 19
         .Clear2 = method(vp_Clear2), // 20: this, count, rects, flags, color, z, stencil
     };
 
     // IDirect3DMaterial3 vtable — 6 methods
     material3_vtbl = .{
-        .QueryInterface = method(@import("../com.zig").noInterface),
+        .QueryInterface = method(com.noInterface),
         .AddRef = N1,
         .Release = N1,
-        .SetMaterial = N2,
+        .SetMaterial = method(material3_SetMaterial),
         .GetMaterial = F2,
         .GetHandle = method(material3_GetHandle),
     };
 
     // IDirect3DLight vtable — 6 methods
     light_vtbl = .{
-        .QueryInterface = method(@import("../com.zig").noInterface),
+        .QueryInterface = method(com.noInterface),
         .AddRef = N1,
         .Release = N1,
         .Initialize = N2,
@@ -1116,7 +971,7 @@ pub fn init() void {
 
     // IDirect3DTexture2 vtable — 6 methods
     texture2_vtbl = .{
-        .QueryInterface = method(@import("../com.zig").noInterface),
+        .QueryInterface = method(com.noInterface),
         .AddRef = N1,
         .Release = N1,
         .GetHandle = method(texture2_GetHandle),
@@ -1152,6 +1007,54 @@ test "device7_Clear: target clear fills BGRA bytes and forces alpha" {
     for (buf) |v| try std.testing.expectEqual(@as(u8, 0xA5), v);
 }
 
+test "a viewport is read and written in the layout of its interface" {
+    const testing = std.testing;
+    const saved = .{ rasterizer.guest_viewport, Viewport7.stored, Viewport2.stored };
+    defer rasterizer.guest_viewport, Viewport7.stored, Viewport2.stored = saved;
+    // D3DVIEWPORT7: dwX, dwY, dwWidth, dwHeight, dvMinZ, dvMaxZ, 24 bytes.
+    var out: [12]u32 = @splat(0xAA);
+    Viewport7.stored = null;
+    try testing.expectEqual(w32.D3D_OK, Viewport7.get(0, out[0..6]));
+    try testing.expectEqual([5]u32{ display_surface.width, display_surface.height, 0, @bitCast(@as(f32, 1)), 0xAA }, out[2..7].*);
+    try testing.expectEqual(w32.D3D_OK, Viewport7.set(0, &.{ 0, 16, 320, 200, 0, @bitCast(@as(f32, 0.5)) }));
+    try testing.expectEqual(@TypeOf(rasterizer.guest_viewport){ .x = 0, .y = 16, .w = 320, .h = 200 }, rasterizer.guest_viewport);
+    try testing.expectEqual(w32.D3D_OK, Viewport7.get(0, out[0..6]));
+    try testing.expectEqual([4]u32{ 0, 16, 320, 200 }, out[0..4].*);
+    // The others start with dwSize.
+    var viewport2: [11]u32 = @splat(0);
+    viewport2[0..5].* = .{ 44, 1, 2, 30, 40 };
+    try testing.expectEqual(w32.D3D_OK, Viewport2.set(0, &viewport2));
+    try testing.expectEqual(@TypeOf(rasterizer.guest_viewport){ .x = 1, .y = 2, .w = 30, .h = 40 }, rasterizer.guest_viewport);
+    viewport2[0] = 0;
+    try testing.expectEqual(w32.DDERR_INVALIDPARAMS, Viewport2.set(0, &viewport2));
+}
+
+test "Viewport3 clears to the color of the background's material" {
+    const testing = std.testing;
+    const saved = .{ display_surface.buffer, renderer.frameWidth(), renderer.frameHeight(), viewport_bg_color, material_color };
+    defer {
+        display_surface.buffer = saved[0];
+        renderer.setFrameWidth(saved[1]);
+        renderer.setFrameHeight(saved[2]);
+        viewport_bg_color = saved[3];
+        material_color = saved[4];
+    }
+    var pixels: [2]u32 = .{ 0xA5A5A5A5, 0xA5A5A5A5 };
+    display_surface.buffer = std.mem.sliceAsBytes(&pixels);
+    renderer.setFrameWidth(2);
+    renderer.setFrameHeight(1);
+    // D3DMATERIAL starts with dwSize and the diffuse r, g, b, a. The handle that
+    // SetBackground takes is no address.
+    try testing.expectEqual(w32.D3D_OK, material3_SetMaterial(0, &.{ .size = 80, .diffuse = .{ 1, 0.5, 0, 1 } }));
+    var handle: u32 = 0;
+    try testing.expectEqual(w32.D3D_OK, material3_GetHandle(0, 0, @intFromPtr(&handle)));
+    try testing.expectEqual(w32.D3D_OK, vp_SetBackground(0, handle));
+    try testing.expectEqual(w32.DDERR_INVALIDPARAMS, vp_SetBackground(0, handle + 1));
+    const rect = [4]i32{ 1, -5, 90, 1 };
+    try testing.expectEqual(w32.D3D_OK, vp_Clear(0, 1, @intFromPtr(&rect), 1));
+    try testing.expectEqual([2]u32{ 0xA5A5A5A5, 0xFFFF8000 }, pixels);
+}
+
 test "EndScene without a framebuffer presents nothing" {
     const saved_buf = display_surface.buffer;
     const saved_fb = renderer.global_framebuf;
@@ -1173,7 +1076,7 @@ test "EndScene without a framebuffer presents nothing" {
 
 test "D3D7 vtables match the SDK's slot count and argument counts" {
     init();
-    const expectArity = @import("../com.zig").expectArity;
+    const expectArity = com.expectArity;
     try expectArity("31134441", &d3d7_vtbl);
     try expectArity("311333335541", &d3d3_vtbl);
     try expectArity("311322243112223246222333333368226866633442", &device3_vtbl);
