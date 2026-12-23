@@ -19,8 +19,7 @@
 const std = @import("std");
 const path_utils = @import("../path_utils.zig");
 
-/// 140 single-letter components: deeper than the 128-component stack
-/// `normalizePath` holds, so the capacity refusal runs.
+/// 140 single-letter components, deeper than a MAX_PATH path can be.
 const deep_path = blk: {
     var bytes: [140 * 2 + 8]u8 = undefined;
     for (0..140) |i| {
@@ -34,7 +33,7 @@ const deep_path = blk: {
 /// Seed corpus: the drive, UNC, root-relative, POSIX, and relative shapes
 /// real callers produce, then the traversal and boundary degenerates:
 /// surplus `..`, dot components, an embedded NUL, bare drive letters, a
-/// path deeper than the component stack, and empty input.
+/// very deep path, and empty input.
 pub const seeds = [_][]const u8{
     "Desktop\\games\\doom.exe",
     "C:\\Program Files\\app.exe",

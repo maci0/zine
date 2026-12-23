@@ -47,19 +47,11 @@ pub var current_directory_mutex: runtime.Mutex = .{};
 /// through a character, so the stored directory stays decodable.
 pub fn setCurrentDirectory(path: []const u8) void {
     const copy_len = text_utils.truncateUtf8(path, current_directory.len - 1).len;
-    var posix_tmp: [1024]u8 = undefined;
-    var posix_len: usize = win32ToPosix(path[0..copy_len], &posix_tmp) catch 0;
-    while (posix_len > 0 and posix_tmp[posix_len - 1] == '/') posix_len -= 1;
-
     current_directory_mutex.lock();
     defer current_directory_mutex.unlock();
     @memcpy(current_directory[0..copy_len], path[0..copy_len]);
     current_directory[copy_len] = 0;
     current_directory_len = copy_len;
-    @memcpy(current_directory_posix[0..posix_len], posix_tmp[0..posix_len]);
-    current_directory_posix_len = posix_len;
-    @memcpy(current_directory_posix_src[0..copy_len], path[0..copy_len]);
-    current_directory_posix_src_len = copy_len;
 }
 
 fn copyCurrentDirectoryPosix(out: *[1024]u8) usize {
@@ -73,8 +65,6 @@ fn copyCurrentDirectoryPosix(out: *[1024]u8) usize {
         @memcpy(out[0..current_directory_posix_len], current_directory_posix[0..current_directory_posix_len]);
         return current_directory_posix_len;
     }
-    // Recompute and refresh cache if a caller mutated `current_directory` /
-    // `current_directory_len` directly (e.g. startup init or test restore).
     var len = win32ToPosix(cur, out) catch return 0;
     while (len > 0 and out[len - 1] == '/') len -= 1;
     @memcpy(current_directory_posix[0..len], out[0..len]);
@@ -120,9 +110,9 @@ pub const ResolvedPath = struct {
     rel_path: []const u8,
 };
 
-/// Longest preopen name accepted, so one fd_prestat_dir_name call has a
-/// bounded buffer. Longer preopens are skipped rather than truncated.
-const wasi_preopen_name_max = 4096;
+/// Room for the names of all preopens. One that does not fit is skipped
+/// rather than truncated.
+const wasi_preopen_names_max = 16 * 1024;
 
 /// Most preopened directories probed on WASI. fd_prestat_get fails past the
 /// last preopen, so the walk terminates there; this asserts that bound
@@ -133,42 +123,29 @@ const wasi_preopen_max = 64;
 /// Avoids repeated `fd_prestat_get` / `fd_prestat_dir_name` host calls on every
 /// file open/stat/access under WASI.
 const WasiPreopenEntry = struct {
-    fd: std.os.wasi.fd_t = 0,
-    name_len: u16 = 0,
-    name: [256]u8 = undefined,
+    fd: std.os.wasi.fd_t,
+    /// Empty when the name is unknown, which no absolute path matches.
+    name: []const u8,
 };
 var wasi_preopen_cache: [wasi_preopen_max]WasiPreopenEntry = undefined;
 var wasi_preopen_count: usize = 0;
-var wasi_preopen_has_long_name: bool = false;
+var wasi_preopen_names: [wasi_preopen_names_max]u8 = undefined;
 var wasi_preopen_inited: bool = false;
 
-fn ensureWasiPreopens() void {
-    if (comptime !is_wasi) return;
-    if (wasi_preopen_inited) return;
+fn wasiPreopens() []const WasiPreopenEntry {
+    if (wasi_preopen_inited) return wasi_preopen_cache[0..wasi_preopen_count];
     wasi_preopen_inited = true;
-    var fd: std.os.wasi.fd_t = 3;
-    var count: usize = 0;
-    while (count < wasi_preopen_max) : (fd += 1) {
+    var names: []u8 = &wasi_preopen_names;
+    while (wasi_preopen_count < wasi_preopen_max) : (wasi_preopen_count += 1) {
+        const fd: std.os.wasi.fd_t = @intCast(3 + wasi_preopen_count);
         var prestat: std.os.wasi.prestat_t = undefined;
-        switch (std.os.wasi.fd_prestat_get(fd, &prestat)) {
-            .SUCCESS => {},
-            else => break,
-        }
-        const name_len = prestat.u.dir.pr_name_len;
-        if (name_len > wasi_preopen_cache[0].name.len) {
-            wasi_preopen_has_long_name = true;
-            continue;
-        }
-        switch (std.os.wasi.fd_prestat_dir_name(fd, &wasi_preopen_cache[count].name, name_len)) {
-            .SUCCESS => {
-                wasi_preopen_cache[count].fd = fd;
-                wasi_preopen_cache[count].name_len = @intCast(name_len);
-                count += 1;
-            },
-            else => continue,
-        }
+        if (std.os.wasi.fd_prestat_get(fd, &prestat) != .SUCCESS) break;
+        var name = names[0..@min(names.len, prestat.u.dir.pr_name_len)];
+        if (name.len < prestat.u.dir.pr_name_len or std.os.wasi.fd_prestat_dir_name(fd, name.ptr, name.len) != .SUCCESS) name = name[0..0];
+        names = names[name.len..];
+        wasi_preopen_cache[wasi_preopen_count] = .{ .fd = fd, .name = name };
     }
-    wasi_preopen_count = count;
+    return wasi_preopen_cache[0..wasi_preopen_count];
 }
 
 /// Call `op.tryDir(dir)` for every preopened directory on WASI, in fd order,
@@ -177,25 +154,8 @@ fn ensureWasiPreopens() void {
 /// in four places; one helper now owns the bound and the prestat probe.
 pub fn tryWasiPreopens(comptime T: type, op: anytype) ?T {
     if (comptime !is_wasi) return null;
-    ensureWasiPreopens();
-    if (!wasi_preopen_has_long_name) {
-        for (wasi_preopen_cache[0..wasi_preopen_count]) |*entry| {
-            const dir = std.Io.Dir{ .handle = entry.fd };
-            if (op.tryDir(dir)) |value| return value;
-        }
-        return null;
-    }
-    var fd: std.os.wasi.fd_t = 3;
-    var probed: usize = 0;
-    while (probed < wasi_preopen_max) : (probed += 1) {
-        var prestat: std.os.wasi.prestat_t = undefined;
-        switch (std.os.wasi.fd_prestat_get(fd, &prestat)) {
-            .SUCCESS => {},
-            else => break,
-        }
-        const dir = std.Io.Dir{ .handle = fd };
-        if (op.tryDir(dir)) |value| return value;
-        fd += 1;
+    for (wasiPreopens()) |entry| {
+        if (op.tryDir(std.Io.Dir{ .handle = entry.fd })) |value| return value;
     }
     return null;
 }
@@ -223,41 +183,13 @@ fn wasiPreopenSubPath(abs_path: []const u8, preopen_path: []const u8) ?[]const u
 /// the path.
 pub fn resolveWasiPath(abs_path: []const u8) ?ResolvedPath {
     if (comptime !is_wasi) return null;
-    ensureWasiPreopens();
-    // The longest matching preopen wins, so a nested preopen stays reachable
-    // when a broader one has a lower fd.
     var best: ?ResolvedPath = null;
     var best_len: usize = 0;
-    if (!wasi_preopen_has_long_name) {
-        for (wasi_preopen_cache[0..wasi_preopen_count]) |*entry| {
-            const preopen_path = entry.name[0..entry.name_len];
-            const rel_path = wasiPreopenSubPath(abs_path, preopen_path) orelse continue;
-            if (preopen_path.len <= best_len) continue;
-            best = .{ .dir = .{ .handle = entry.fd }, .rel_path = rel_path };
-            best_len = preopen_path.len;
-        }
-        return best;
-    }
-    var fd: std.os.wasi.fd_t = 3;
-    while (true) : (fd += 1) {
-        var prestat: std.os.wasi.prestat_t = undefined;
-        switch (std.os.wasi.fd_prestat_get(fd, &prestat)) {
-            .SUCCESS => {},
-            else => break,
-        }
-        const name_len = prestat.u.dir.pr_name_len;
-        var name_buf: [wasi_preopen_name_max]u8 = undefined;
-        if (name_len > name_buf.len) continue;
-        switch (std.os.wasi.fd_prestat_dir_name(fd, &name_buf, name_len)) {
-            .SUCCESS => {},
-            else => continue,
-        }
-        const preopen_path = name_buf[0..name_len];
-
-        const rel_path = wasiPreopenSubPath(abs_path, preopen_path) orelse continue;
-        if (preopen_path.len <= best_len) continue;
-        best = .{ .dir = .{ .handle = fd }, .rel_path = rel_path };
-        best_len = preopen_path.len;
+    for (wasiPreopens()) |entry| {
+        if (entry.name.len <= best_len) continue;
+        const rel_path = wasiPreopenSubPath(abs_path, entry.name) orelse continue;
+        best = .{ .dir = .{ .handle = entry.fd }, .rel_path = rel_path };
+        best_len = entry.name.len;
     }
     return best;
 }
@@ -449,24 +381,6 @@ pub fn hasDriveLetter(path: []const u8) bool {
 // The result is written to `out` and the length is returned.
 // Returns 0 if the input is empty/null.
 
-/// Component capacity of `normalizePath`'s in-place stack.
-const MAX_PATH_COMPONENTS = 128;
-
-/// Count the non-empty, '/'-separated components of a path.
-fn countComponents(path: []const u8) usize {
-    var count: usize = 0;
-    var in_component = false;
-    for (path) |c| {
-        if (c == '/') {
-            in_component = false;
-        } else if (!in_component) {
-            in_component = true;
-            count += 1;
-        }
-    }
-    return count;
-}
-
 /// Map a client-supplied virtual path (what the Web UI sends over the socket,
 /// e.g. "Desktop/games") to a host path confined to drive_c/.
 ///
@@ -481,9 +395,6 @@ pub fn virtualPathToDriveC(virtual_path: []const u8, out: []u8) usize {
     if (std.mem.findScalar(u8, virtual_path, '\\') != null) return 0;
     if (virtual_path[0] == '/') return 0;
     if (hasDriveLetter(virtual_path)) return 0;
-    // normalizePath drops components past its stack capacity, which would
-    // silently retarget the request at a different path. Refuse instead.
-    if (countComponents(virtual_path) > MAX_PATH_COMPONENTS) return 0;
 
     var it = std.mem.splitScalar(u8, virtual_path, '/');
     while (it.next()) |comp| {
@@ -510,59 +421,28 @@ fn joinNormalized(out: []u8, prefix: []const u8, rest: []const u8, anchor: usize
 /// The `anchor` parameter specifies a prefix length that `..` cannot escape past
 /// (e.g. length of "drive_c/" to keep paths inside the virtual drive).
 fn normalizePath(buf: []u8, len: usize, anchor: usize) usize {
-    // Split into components, resolve . and .., then rejoin.
-    // We work in-place using a stack of component start offsets.
-    var comp_starts: [MAX_PATH_COMPONENTS]usize = undefined;
-    var comp_lens: [MAX_PATH_COMPONENTS]usize = undefined;
-    var n_comps: usize = 0;
-
-    var i: usize = anchor;
+    // The result is never longer than what has been read, so it grows in place.
+    var end = anchor;
+    var i = anchor;
     while (i < len) {
-        // Skip slashes
-        while (i < len and buf[i] == '/') i += 1;
-        if (i >= len) break;
         const start = i;
         while (i < len and buf[i] != '/') i += 1;
-        const comp = buf[start..i];
-        if (comp.len == 1 and comp[0] == '.') {
-            // Skip "." component
+        const component = buf[start..i];
+        i += 1;
+        if (component.len == 0 or std.mem.eql(u8, component, ".")) continue;
+        if (std.mem.eql(u8, component, "..")) {
+            end = @max(anchor, std.mem.findScalarLast(u8, buf[0..end], '/') orelse 0);
             continue;
-        } else if (comp.len == 2 and comp[0] == '.' and comp[1] == '.') {
-            // Pop last component if we have one (but never go below anchor)
-            if (n_comps > 0) n_comps -= 1;
-        } else {
-            // Past the component stack the tail would be silently
-            // dropped, retargeting the caller at a different path.
-            // Refuse, like virtualPathToDriveC does for the same cap.
-            if (n_comps >= comp_starts.len) return 0;
-            comp_starts[n_comps] = start;
-            comp_lens[n_comps] = comp.len;
-            n_comps += 1;
         }
+        if (end > 0 and buf[end - 1] != '/') {
+            buf[end] = '/';
+            end += 1;
+        }
+        @memmove(buf[end..][0..component.len], component);
+        end += component.len;
     }
-
-    // Rebuild the path: anchor prefix + normalized components
-    var pos: usize = anchor;
-    for (0..n_comps) |ci| {
-        if (ci > 0 or (pos > 0 and buf[pos - 1] != '/')) {
-            if (pos < buf.len) {
-                buf[pos] = '/';
-                pos += 1;
-            }
-        }
-        const clen = comp_lens[ci];
-        const src_start = comp_starts[ci];
-        if (pos + clen <= buf.len) {
-            // Copy component (may overlap, use manual copy)
-            var j: usize = 0;
-            while (j < clen) : (j += 1) {
-                buf[pos + j] = buf[src_start + j];
-            }
-            pos += clen;
-        }
-    }
-    if (pos < buf.len) buf[pos] = 0;
-    return pos;
+    if (end < buf.len) buf[end] = 0;
+    return end;
 }
 
 /// Convert any Win32 path to a host-usable POSIX path, resolving CWD and
@@ -927,12 +807,11 @@ test "virtualPathToDriveC: rejects input that does not fit" {
     try testing.expectEqual(@as(usize, 0), virtualPathToDriveC(&input, &buf));
 }
 
-test "virtualPathToDriveC: rejects deeper paths than normalizePath can hold" {
+test "virtualPathToDriveC: a deep path keeps its depth" {
     var deep_buf: [4096]u8 = undefined;
     const deep = @as([400]u8, @bitCast(@as([200][2]u8, @splat(.{ 97, 47 })))) ++ "file.txt";
     var buf: [4096]u8 = undefined;
-    try testing.expectEqual(@as(usize, 0), virtualPathToDriveC(deep, &buf));
-    // 128 components is still accepted and keeps its full depth.
+    try testing.expectEqualStrings("drive_c/" ++ deep, buf[0..virtualPathToDriveC(deep, &buf)]);
     const ok_deep = @as([254]u8, @bitCast(@as([127][2]u8, @splat(.{ 97, 47 })))) ++ "file.txt";
     const len = virtualPathToDriveC(ok_deep, &deep_buf);
     try testing.expect(std.mem.endsWith(u8, deep_buf[0..len], "a/file.txt"));
@@ -1287,7 +1166,7 @@ test "tryCaseInsensitiveResolve matches NFD query to NFC filename" {
     try testing.expect(std.mem.endsWith(u8, resolved, "/caf\u{00E9}.txt"));
 }
 
-test "toHostPath: deeper than the component stack is refused, not truncated" {
+test "toHostPath: a deep path keeps its depth" {
     const saved_dir = current_directory;
     const saved_len = current_directory_len;
     defer {
@@ -1307,7 +1186,8 @@ test "toHostPath: deeper than the component stack is refused, not truncated" {
     @memcpy(deep[pos..][0..tail.len], tail);
     pos += tail.len;
     const len = toHostPath(deep[0..pos], &buf);
-    try std.testing.expectEqual(@as(usize, 0), len);
+    try testing.expectEqualStrings("drive_c/game/", buf[0..13]);
+    try testing.expectEqualStrings(deep[0..pos], buf[13..len]);
 }
 
 test "toHostPath: cached POSIX cwd stays coherent with direct current_directory mutations" {
