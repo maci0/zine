@@ -23,7 +23,7 @@ pub const CONTEXT = teb_layout.CONTEXT;
 
 /// Read a u32 the guest can see: on WASM the address is a guest VA (read via
 /// guest memory); on native, guest == host (direct pointer read).
-fn readGuestU32(va: u32) u32 {
+pub fn readGuestU32(va: u32) u32 {
     if (comptime platform.is_wasm) {
         if (x86_memory.guest_memory) |gmem| return gmem.read32(va);
         return 0;
@@ -31,7 +31,7 @@ fn readGuestU32(va: u32) u32 {
     return @as(*align(1) const u32, @ptrFromInt(va)).*;
 }
 
-fn writeGuestU32(va: u32, value: u32) void {
+pub fn writeGuestU32(va: u32, value: u32) void {
     if (comptime platform.is_wasm) {
         if (x86_memory.guest_memory) |gmem| gmem.write32(va, value);
         return;
@@ -135,37 +135,12 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
         }
     }
 
-    // On x86_64, EXCEPTION_RECORD and CONTEXT must be in low 4GB because
-    // 32-bit SEH handlers receive pointers to them as u32 arguments.
-    // Use static buffers (which on x86_64 are in the .bss of the Zig binary,
-    // potentially above 4GB) — so use the compat thunk pool for allocation.
-    const RecCtx = struct {
-        // threadlocal: two guest threads dispatching exceptions at once
-        // overwrote one shared record/context, so a handler saw (or
-        // resumed with) another thread's exception.
-        threadlocal var rec_buf: EXCEPTION_RECORD = std.mem.zeroes(EXCEPTION_RECORD);
-        threadlocal var ctx_buf: CONTEXT = std.mem.zeroes(CONTEXT);
-        // Low-4GB copies (allocated via mmap)
-        threadlocal var low_rec: ?*EXCEPTION_RECORD = null;
-        threadlocal var low_ctx: ?*CONTEXT = null;
-
-        fn getLow() struct { rec: *EXCEPTION_RECORD, ctx: *CONTEXT } {
-            if (comptime platform.is_x86_64) {
-                if (low_rec == null) {
-                    const size = @sizeOf(EXCEPTION_RECORD) + @sizeOf(CONTEXT) + 64;
-                    const mem = platform.mmap(null, size, false, -1, 0, false, false) catch
-                        return .{ .rec = &rec_buf, .ctx = &ctx_buf };
-                    low_rec = @ptrCast(@alignCast(mem.ptr));
-                    low_ctx = @ptrCast(@alignCast(mem.ptr + @sizeOf(EXCEPTION_RECORD)));
-                }
-                return .{ .rec = low_rec.?, .ctx = low_ctx.? };
-            }
-            return .{ .rec = &rec_buf, .ctx = &ctx_buf };
-        }
-    };
-    const ptrs = RecCtx.getLow();
-    const rec = ptrs.rec;
-    const ctx = ptrs.ctx;
+    var local_rec: EXCEPTION_RECORD = undefined;
+    var local_ctx: CONTEXT = undefined;
+    const rec = guestLocal(EXCEPTION_RECORD, &local_rec);
+    const ctx = guestLocal(CONTEXT, &local_ctx);
+    const rec_va = guestAddress(rec);
+    const ctx_va = guestAddress(ctx);
 
     rec.* = std.mem.zeroes(EXCEPTION_RECORD);
     rec.ExceptionCode = dwExceptionCode;
@@ -179,6 +154,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
 
     // Use saved CONTEXT from signal handler if available (hardware exceptions),
     // otherwise create a zeroed CONTEXT (software exceptions like C++ throw).
+    const from_hardware = seh_state.saved_hw_context != null;
     ctx.* = if (seh_state.saved_hw_context) |hwctx|
         @as(*const CONTEXT, @ptrCast(hwctx)).*
     else
@@ -209,84 +185,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
         if (handler != 0) {
             if (trace.enable_tracing) trace.print("  Calling SEH Handler: {x}\n", .{handler});
             seh_state.handler_faulted = false;
-            const disp = if (comptime platform.is_x86_64) blk: {
-                // On x86_64, SEH handlers are 32-bit PE code — call via compat mode
-                const compat_thunks = @import("../../x86/compat_thunks.zig");
-                const teb_ptr = @as(*teb_layout.TEB, @ptrFromInt(currentTebAddr()));
-                const old_limit = teb_ptr.NtTib.StackLimit;
-                const old_base = teb_ptr.NtTib.StackBase;
-                teb_ptr.NtTib.StackBase = 0xFFFFFFFF;
-                teb_ptr.NtTib.StackLimit = 0;
-
-                const disp_res = compat_thunks.callCompat32_4(
-                    handler,
-                    @truncate(@intFromPtr(rec)),
-                    current_node,
-                    @truncate(@intFromPtr(ctx)),
-                    0, // dispatcherContext
-                );
-
-                teb_ptr.NtTib.StackBase = old_base;
-                teb_ptr.NtTib.StackLimit = old_limit;
-                break :blk disp_res;
-            } else if (comptime platform.is_wasm) blk: {
-                // WASM: the SEH handler is guest x86 code at a guest VA — run it
-                // via the interpreter on the app's own stack. If the handler
-                // accepts, it jumps into the __except block and the nested run
-                // continues the app (never returns). If it declines it returns a
-                // disposition for the walk. rec/ctx must live in guest memory so
-                // the interpreted handler can read them.
-                const except_mod = @import("../msvcrt/except.zig");
-                const teb_mod = @import("../../teb_layout.zig");
-                // Reused buffers: a fresh pair per handler walk bumped the
-                // never-rewinding guest heap cursor on every exception, so an
-                // app raising exceptions in a loop exhausted it. Sequential
-                // walks share one copy (the handler runs to completion or
-                // jumps away before the next dispatch).
-                var rec_va: u32 = 0;
-                var ctx_va: u32 = 0;
-                if (x86_memory.guest_memory) |gmem| {
-                    rec_va = except_mod.sehRecordVa();
-                    ctx_va = except_mod.sehContextVa();
-                    if (gmem.writeSlice(rec_va, @sizeOf(EXCEPTION_RECORD))) |dst| {
-                        @memcpy(dst, @as([*]const u8, @ptrCast(rec))[0..@sizeOf(EXCEPTION_RECORD)]);
-                    }
-                    if (gmem.writeSlice(ctx_va, @sizeOf(CONTEXT))) |dst| {
-                        @memcpy(dst, @as([*]const u8, @ptrCast(ctx))[0..@sizeOf(CONTEXT)]);
-                    }
-                }
-                const x86_cpu = @import("../../x86/cpu.zig");
-                const x86_execute = @import("../../x86/execute.zig");
-                var cpu = x86_cpu.Cpu{};
-                if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
-                if (teb_mod.tebBaseAddr() != 0) cpu.fs_base = @intCast(teb_mod.tebBaseAddr());
-                cpu.esp = seh_state.seh_current_guest_esp;
-                cpu.ebp = seh_state.seh_current_guest_ebp;
-                // cdecl: push args right-to-left, then the address of a HLT.
-                cpu.push32(0xF4);
-                const halt = cpu.esp;
-                cpu.push32(0); // dispatcherContext (arg4)
-                cpu.push32(ctx_va); // arg3
-                cpu.push32(current_node); // arg2 (establisher frame)
-                cpu.push32(rec_va); // arg1
-                cpu.push32(halt);
-                cpu.eip = handler;
-                x86_execute.run(&cpu);
-                if (cpu.eip != halt +% 1) {
-                    // The handler jumped to its catch block and the thread ran
-                    // to its end in there. Stop the CPU that raised the
-                    // exception as well, with the same EAX.
-                    cpu.esp -%= 8;
-                    cpu.memory.write8(cpu.esp, 0xB8); // mov eax, imm32
-                    cpu.memory.write32(cpu.esp +% 1, cpu.eax);
-                    cpu.memory.write8(cpu.esp +% 5, 0xF4); // hlt
-                    seh_state.wasm_seh_redirect = .{ .eip = cpu.esp, .esp = cpu.esp, .ebp = cpu.ebp };
-                    return;
-                }
-                break :blk @as(i32, @bitCast(cpu.eax)); // disposition if it returned
-            } else blk: {
-                break :blk callHandler(handler, rec, current_node, ctx);
-            };
+            const disp = callHandler(handler, rec_va, current_node, ctx_va) orelse return;
             // If the handler itself faulted (nested exception), skip it
             if (seh_state.handler_faulted) {
                 seh_state.handler_faulted = false;
@@ -305,6 +204,8 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
             if (trace.enable_tracing) trace.print("  Handler returned: {d}\n", .{disp});
 
             if (disp == 0) { // ExceptionContinueExecution
+                // RaiseException returns to its caller.
+                if (!from_hardware) return;
                 // If the handler didn't change EIP, continuing would re-fault
                 // at the same instruction. Treat as ExceptionContinueSearch
                 // to avoid infinite loops.
@@ -313,8 +214,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
                 } else {
                     if (trace.enable_tracing) trace.print("  ExceptionContinueExecution: resuming at EIP={x}\n", .{ctx.Eip});
                     if (comptime platform.is_native) {
-                        resumeAtEip(ctx.Eip, ctx.Esp, ctx.Ebp, ctx.Eax, ctx.Ebx, ctx.Ecx, ctx.Edx, ctx.Esi, ctx.Edi);
-                        unreachable;
+                        resumeAt(ctx);
                     }
                     return;
                 }
@@ -361,81 +261,222 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
     platform.exitProcess(1);
 }
 
-/// Unwinds the SEH chain to TargetFrame. As on Windows x86, control goes back
-/// to the caller with ReturnValue in EAX and TargetIp is not used.
-/// Implementation status: Partially implemented (the frames it removes do not
-/// get their EXCEPTION_UNWINDING call)
+const EXCEPTION_UNWINDING = 2;
+const EXCEPTION_EXIT_UNWIND = 4;
+
+/// Whether the record at guest address `record` announces an unwind, in which
+/// a handler only cleans up its frame, and not an exception.
+pub fn isUnwinding(record: u32) bool {
+    return readGuestU32(record + 4) & (EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND) != 0;
+}
+
+/// Unwinds the SEH chain to TargetFrame, or all of it for 0: each handler above
+/// it is called with EXCEPTION_UNWINDING, which runs its __finally blocks and
+/// C++ destructors, and then unlinked. As on Windows x86, control goes back to
+/// the caller with ReturnValue in EAX and TargetIp is not used.
+/// Implementation status: Fully implemented
 pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, returnValue: u32) callconv(w32cc.WINAPI) u32 {
-    _ = pExceptionRecord;
     if (trace.enable_tracing) trace.print("KERNEL32: RtlUnwind(frame={x}, ip={x}, retVal={x})\n", .{ targetFrame, targetIp, returnValue });
 
-    // Remove SEH frames from the chain up to (but not including) targetFrame.
-    // We do NOT call the handlers with EXCEPTION_UNWINDING because we're
-    // already inside a handler call from RaiseException — calling handlers
-    // re-entrantly corrupts the stack. The MSVC C++ exception handler
-    // (__CxxFrameHandler) that called us will handle the control transfer.
-    var current_node = exceptionList();
-    while (current_node != 0 and current_node != 0xFFFFFFFF) {
-        if (targetFrame != 0 and current_node == targetFrame) break;
-        if (trace.enable_tracing) trace.print("  RtlUnwind: removing frame {x}\n", .{current_node});
-        current_node = readGuestU32(current_node);
-    }
-    if (currentTebAddr() != 0) writeGuestU32(@truncate(currentTebAddr()), current_node);
-    if (trace.enable_tracing) trace.print("  RtlUnwind: chain head now {x}\n", .{current_node});
-
-    // The handler took the exception and jumps to its catch block next, so
-    // the dispatch that called it never returns.
+    // The dispatch whose handler took the exception never returns, and what
+    // the handlers called here raise is a new exception.
     seh_state.raise_exception_depth = 0;
+
+    var local_ctx = std.mem.zeroes(CONTEXT);
+    const ctx = guestLocal(CONTEXT, &local_ctx);
+    ctx.* = local_ctx;
+    ctx.ContextFlags = 0x10007; // CONTEXT_FULL
+    var local_rec = std.mem.zeroes(EXCEPTION_RECORD);
+    var record: u32 = @truncate(pExceptionRecord);
+    if (record == 0) {
+        local_rec.ExceptionCode = 0xC0000027; // STATUS_UNWIND
+        const rec = guestLocal(EXCEPTION_RECORD, &local_rec);
+        rec.* = local_rec;
+        record = guestAddress(rec);
+    }
+    const teb: u32 = @truncate(currentTebAddr());
+    var node = exceptionList();
+    while (node != 0 and node != 0xFFFFFFFF and node != targetFrame) {
+        const handler = readGuestU32(node + 4);
+        if (trace.enable_tracing) trace.print("  RtlUnwind: unwinding frame {x}, handler {x}\n", .{ node, handler });
+        if (handler != 0) {
+            const exit_unwind: u32 = if (targetFrame == 0) EXCEPTION_EXIT_UNWIND else 0;
+            writeGuestU32(record + 4, readGuestU32(record + 4) | EXCEPTION_UNWINDING | exit_unwind);
+            _ = callHandler(handler, record, node, guestAddress(ctx)) orelse return returnValue;
+        }
+        node = readGuestU32(node);
+        if (teb != 0) writeGuestU32(teb, node);
+    }
+    if (trace.enable_tracing) trace.print("  RtlUnwind: chain head now {x}\n", .{node});
     return returnValue;
 }
 
-/// Calls an SEH handler on native x86. Handlers are cdecl, but some Delphi
-/// ones pop their arguments, and like ntdll this takes either: EBP, which both
-/// keep, restores ESP.
-noinline fn callHandler(handler: u32, rec: *EXCEPTION_RECORD, frame: u32, ctx: *CONTEXT) u32 {
-    if (comptime !platform.is_x86) return 1; // ExceptionContinueSearch
-    return asm volatile (
+/// Storage for a `T` that the guest code this stub calls can read: `local`
+/// itself on the guest's stack, or for the WASM interpreter, which gives stubs
+/// a stack of their own, space below the guest's.
+pub fn guestLocal(comptime T: type, local: *T) *T {
+    if (comptime !platform.is_wasm) return local;
+    seh_state.seh_current_guest_esp = (seh_state.seh_current_guest_esp -% @sizeOf(T)) & ~@as(u32, 15);
+    return @ptrFromInt(trace.addr(seh_state.seh_current_guest_esp));
+}
+
+pub fn guestAddress(ptr: anytype) u32 {
+    return @truncate(x86_memory.hostToGuest(@intFromPtr(ptr)));
+}
+
+/// Calls an SEH handler. Handlers are cdecl, but some Delphi ones pop their
+/// arguments. Null when the handler ended the thread: see `interpret`.
+noinline fn callHandler(handler: u32, record: u32, frame: u32, context: u32) ?u32 {
+    if (comptime platform.is_x86) {
+        // Like ntdll this takes either convention: EBP, which both keep,
+        // restores ESP.
+        return asm volatile (
+            \\ pushl %%ebp
+            \\ pushl %%ebx
+            \\ pushl %%esi
+            \\ pushl %%edi
+            \\ movl %%esp, %%ebp
+            \\ pushl $0
+            \\ pushl %%ecx
+            \\ pushl %%edx
+            \\ pushl %%ebx
+            \\ call *%%eax
+            \\ movl %%ebp, %%esp
+            \\ popl %%edi
+            \\ popl %%esi
+            \\ popl %%ebx
+            \\ popl %%ebp
+            : [ret] "={eax}" (-> u32),
+            : [handler] "{eax}" (handler),
+              [record] "{ebx}" (record),
+              [frame] "{edx}" (frame),
+              [context] "{ecx}" (context),
+            : .{ .ecx = true, .edx = true, .memory = true, .cc = true });
+    }
+    if (comptime platform.is_x86_64) {
+        // The handler runs on a stack outside the TEB's bounds.
+        const tib = &@as(*teb_layout.TEB, @ptrFromInt(currentTebAddr())).NtTib;
+        const limit, const base = .{ tib.StackLimit, tib.StackBase };
+        tib.StackLimit = 0;
+        tib.StackBase = 0xFFFFFFFF;
+        defer {
+            tib.StackLimit = limit;
+            tib.StackBase = base;
+        }
+        return @import("../../x86/compat_thunks.zig").callCompat32_4(handler, record, frame, context, 0);
+    }
+    if (comptime platform.is_wasm) return interpret(handler, seh_state.seh_current_guest_ebp, 0, &.{ record, frame, context, 0 });
+    return 1; // ExceptionContinueSearch
+}
+
+/// Calls the part of a guest function that the compiler split off for the
+/// exception runtime (a filter, a __finally or catch block, a destructor call),
+/// which finds the locals through `ebp`, or a method on `this`, which pops
+/// `args`. Null when it ended the thread: see `interpret`.
+pub noinline fn callGuestCode(target: u32, ebp: u32, this: u32, args: []const u32) ?u32 {
+    if (comptime platform.is_x86) return asm volatile (
         \\ pushl %%ebp
         \\ pushl %%ebx
         \\ pushl %%esi
         \\ pushl %%edi
-        \\ movl %%esp, %%ebp
-        \\ pushl $0
-        \\ pushl %%ecx
-        \\ pushl %%edx
-        \\ pushl %%ebx
-        \\ call *%%eax
-        \\ movl %%ebp, %%esp
+        \\ movl %%ebx, %%ebp
+        \\ 1: decl %%edi
+        \\ js 2f
+        \\ pushl (%%esi,%%edi,4)
+        \\ jmp 1b
+        \\ 2: call *%%eax
         \\ popl %%edi
         \\ popl %%esi
         \\ popl %%ebx
         \\ popl %%ebp
         : [ret] "={eax}" (-> u32),
-        : [handler] "{eax}" (handler),
-          [rec] "{ebx}" (rec),
-          [frame] "{edx}" (frame),
-          [ctx] "{ecx}" (ctx),
+        : [target] "{eax}" (target),
+          [ebp] "{ebx}" (ebp),
+          [this] "{ecx}" (this),
+          [args] "{esi}" (args.ptr),
+          [len] "{edi}" (args.len),
         : .{ .ecx = true, .edx = true, .memory = true, .cc = true });
+    if (comptime platform.is_x86_64) {
+        const compat_thunks = @import("../../x86/compat_thunks.zig");
+        var frame: [8]u32 = .{ ebp, this, target } ++ @as([5]u32, @splat(0));
+        @memcpy(frame[3..][0..args.len], args);
+        return compat_thunks.callCompat32Args(compat_thunks.register_call_stub, frame[0 .. 3 + args.len]);
+    }
+    if (comptime platform.is_wasm) return interpret(target, ebp, this, args);
+    return 0;
 }
 
-/// Resume execution at a new EIP with specified register state.
-noinline fn resumeAtEip(eip: u32, esp_val: u32, ebp_val: u32, eax: u32, ebx: u32, ecx: u32, edx: u32, esi: u32, edi: u32) void {
-    _ = .{ eax, ebx, ecx, edx, esi, edi }; // passed in regs but asm accesses via stack
-    if (comptime platform.is_x86) {
-        asm volatile (
-            \\movl %[ebp_r], %%ebp
-            \\movl %[esp_r], %%esp
-            \\jmp *%[eip_r]
-            :
-            : [eip_r] "r" (eip),
-              [esp_r] "r" (esp_val),
-              [ebp_r] "r" (ebp_val),
-        );
-    } else if (comptime platform.is_x86_64) {
-        // On x86_64, resume execution in 32-bit compat mode at the given EIP.
-        const compat_thunks = @import("../../x86/compat_thunks.zig");
-        compat_thunks.enterCompatMode(eip, esp_val);
+/// Runs guest code below the stack of the guest code that called this stub and
+/// returns its EAX. Null when it did not return, because it jumped into a catch
+/// block and the thread ran to its end in there: the CPU that called this stub
+/// is then redirected to a HLT with the same EAX.
+fn interpret(target: u32, ebp: u32, ecx: u32, args: []const u32) ?u32 {
+    const esp, const caller_ebp = .{ seh_state.seh_current_guest_esp, seh_state.seh_current_guest_ebp };
+    defer {
+        seh_state.seh_current_guest_esp = esp;
+        seh_state.seh_current_guest_ebp = caller_ebp;
     }
+    var cpu = @import("../../x86/cpu.zig").Cpu{};
+    cpu.memory = (x86_memory.guest_memory orelse return 0).*;
+    cpu.fs_base = @intCast(currentTebAddr());
+    cpu.esp = esp;
+    cpu.ebp = ebp;
+    cpu.ecx = ecx;
+    // The return address is that of a HLT.
+    cpu.push32(0xF4);
+    const halt = cpu.esp;
+    var i = args.len;
+    while (i > 0) {
+        i -= 1;
+        cpu.push32(args[i]);
+    }
+    cpu.push32(halt);
+    cpu.eip = target;
+    @import("../../x86/execute.zig").run(&cpu);
+    if (cpu.eip == halt +% 1) return cpu.eax;
+    cpu.esp -%= 8;
+    cpu.memory.write8(cpu.esp, 0xB8); // mov eax, imm32
+    cpu.memory.write32(cpu.esp +% 1, cpu.eax);
+    cpu.memory.write8(cpu.esp +% 5, 0xF4); // hlt
+    seh_state.wasm_seh_redirect = .{ .eip = cpu.esp, .esp = cpu.esp, .ebp = cpu.ebp };
+    return null;
+}
+
+/// Continues the guest at `ctx`, abandoning every frame of this stub.
+fn resumeAt(ctx: *const CONTEXT) noreturn {
+    if (comptime !(platform.is_x86 or platform.is_x86_64)) unreachable;
+    // popfd; popad; ret on a frame below the new ESP, which nothing owns.
+    const words = [_]u32{ ctx.EFlags, ctx.Edi, ctx.Esi, ctx.Ebp, 0, ctx.Ebx, ctx.Edx, ctx.Ecx, ctx.Eax, ctx.Eip };
+    const frame = ctx.Esp - @sizeOf(@TypeOf(words));
+    @as(*align(1) [words.len]u32, @ptrFromInt(frame)).* = words;
+    if (comptime platform.is_x86_64) {
+        const compat_thunks = @import("../../x86/compat_thunks.zig");
+        compat_thunks.enterCompatMode(compat_thunks.register_load_stub, frame);
+    }
+    asm volatile (
+        \\ movl %[frame], %%esp
+        \\ popfl
+        \\ popal
+        \\ ret
+        :
+        : [frame] "r" (frame),
+    );
+    unreachable;
+}
+
+/// Continues the guest at `eip` with the stack of a frame that took an
+/// exception. On WASM the stub's caller is redirected once the stub returns.
+pub fn jumpToGuest(eip: u32, esp: u32, ebp: u32) void {
+    if (comptime platform.is_wasm) {
+        seh_state.wasm_seh_redirect = .{ .eip = eip, .esp = esp, .ebp = ebp };
+        return;
+    }
+    var ctx = std.mem.zeroes(CONTEXT);
+    ctx.Eip = eip;
+    ctx.Esp = esp;
+    ctx.Ebp = ebp;
+    ctx.EFlags = 0x202;
+    resumeAt(&ctx);
 }
 
 /// Last error code for the calling thread. Win32 scopes this per thread,
@@ -546,27 +587,86 @@ pub fn OutputDebugStringW(lpOutputString: usize) callconv(w32cc.WINAPI) void {
     }
 }
 
-test "RtlUnwind drops the frames above its target and ends the dispatch" {
-    if (comptime !platform.is_native) return error.SkipZigTest;
-    // Guest addresses are 32-bit, and nodes sit wherever the guest's ESP was.
-    const mem = try platform.mmap(null, 4096, false, -1, 0, false, false);
-    defer platform.munmap(mem);
-    const base: u32 = @intCast(@intFromPtr(mem.ptr));
-    const saved_teb = teb_layout.tebBaseAddr();
-    const saved_depth = seh_state.raise_exception_depth;
-    defer {
-        teb_layout.setTebBaseAddr(saved_teb);
-        seh_state.raise_exception_depth = saved_depth;
+/// 64 KiB of guest memory at a fixed address for tests that run guest code:
+/// natively on x86, interpreted on WASM. It starts with a TEB whose SEH chain
+/// is empty; the guest's stack ends at `stack`.
+pub const TestGuest = struct {
+    pub const base = 0x20000000;
+    const size = 0x10000;
+    pub const stack = base + size - 256;
+    pub const runs = platform.is_x86 or platform.is_wasm;
+
+    memory: x86_memory.GuestMemory,
+    saved_memory: ?*x86_memory.GuestMemory,
+    saved_teb: usize,
+    bytes: []align(4096) u8,
+
+    pub fn start(self: *TestGuest) !void {
+        self.saved_memory = x86_memory.guest_memory;
+        self.saved_teb = teb_layout.tebBaseAddr();
+        if (comptime platform.is_wasm) {
+            self.bytes = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(4096), size);
+            @memset(self.bytes, 0);
+            self.memory = .{ .base = self.bytes, .base_addr = base };
+            x86_memory.guest_memory = &self.memory;
+        } else self.bytes = try platform.mmap(@ptrFromInt(base), size, true, -1, 0, false, true);
+        teb_layout.setTebBaseAddr(base);
+        writeGuestU32(base, 0xFFFFFFFF);
+        seh_state.seh_current_guest_esp = stack;
     }
-    teb_layout.setTebBaseAddr(base);
-    const nodes = [_]u32{ base + 101, base + 202, base + 303 };
+
+    pub fn stop(self: *TestGuest) void {
+        teb_layout.setTebBaseAddr(self.saved_teb);
+        x86_memory.guest_memory = self.saved_memory;
+        if (comptime platform.is_wasm) std.testing.allocator.free(self.bytes) else platform.munmap(self.bytes);
+    }
+
+    pub fn put(self: *TestGuest, offset: u32, comptime T: type, items: []const T) void {
+        @memcpy(self.bytes[offset..][0 .. items.len * @sizeOf(T)], std.mem.sliceAsBytes(items));
+    }
+};
+
+test "RtlUnwind calls the handlers above its target and ends the dispatch" {
+    if (comptime !TestGuest.runs) return error.SkipZigTest;
+    var guest: TestGuest = undefined;
+    try guest.start();
+    defer guest.stop();
+    const base = TestGuest.base;
+    // mov eax, [esp+4]; mov eax, [eax+4]; mov [base+2000h], eax;
+    // inc dword [base+2004h]; mov eax, 1; ret
+    guest.put(0x1000, u8, "\x8B\x44\x24\x04\x8B\x40\x04\xA3\x00\x20\x00\x20\xFF\x05\x04\x20\x00\x20\xB8\x01\x00\x00\x00\xC3");
+    const nodes = [_]u32{ base + 0x3101, base + 0x3202, base + 0x3303 };
     writeGuestU32(base, nodes[0]);
-    writeGuestU32(nodes[0], nodes[1]);
-    writeGuestU32(nodes[1], nodes[2]);
-    writeGuestU32(nodes[2], 0xFFFFFFFF);
+    for (nodes, [_]u32{ nodes[1], nodes[2], 0xFFFFFFFF }) |node, next| {
+        writeGuestU32(node, next);
+        writeGuestU32(node + 4, base + 0x1000);
+    }
+    const saved_depth = seh_state.raise_exception_depth;
+    defer seh_state.raise_exception_depth = saved_depth;
     seh_state.raise_exception_depth = 1;
     try std.testing.expectEqual(0x1234, RtlUnwind(nodes[1], 0, 0, 0x1234));
     try std.testing.expectEqual(nodes[1], exceptionList());
+    try std.testing.expectEqual(1, readGuestU32(base + 0x2004));
+    try std.testing.expectEqual(EXCEPTION_UNWINDING, readGuestU32(base + 0x2000));
     // The next exception is a first one again, not nested in this one.
+    try std.testing.expectEqual(0, seh_state.raise_exception_depth);
+
+    _ = RtlUnwind(0, 0, 0, 0);
+    try std.testing.expectEqual(0xFFFFFFFF, exceptionList());
+    try std.testing.expectEqual(3, readGuestU32(base + 0x2004));
+    try std.testing.expectEqual(EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND, readGuestU32(base + 0x2000));
+}
+
+test "RaiseException returns when a handler continues the execution" {
+    if (comptime !TestGuest.runs) return error.SkipZigTest;
+    var guest: TestGuest = undefined;
+    try guest.start();
+    defer guest.stop();
+    const base = TestGuest.base;
+    guest.put(0x1000, u8, "\x31\xC0\xC3"); // xor eax, eax; ret
+    guest.put(0x3000, u32, &.{ 0xFFFFFFFF, base + 0x1000 });
+    writeGuestU32(base, base + 0x3000);
+    // What a debugger is told a thread's name with. Unhandled it is fatal.
+    RaiseException(0x406D1388, 0, 0, 0);
     try std.testing.expectEqual(0, seh_state.raise_exception_depth);
 }

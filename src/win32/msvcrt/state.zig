@@ -123,10 +123,8 @@ pub var msvcrt_mb_cur_max: i32 = 1;
 /// MSVCRT _acmdln / _wcmdln data exports: these are char*/wchar_t* pointers
 /// Initialized to point to empty strings; main.zig sets _acmdln to the real command line
 pub var acmdln_default: [1]u8 = .{0};
-/// MSVCRT _acmdln (ANSI command line) global pointer.
+/// MSVCRT _acmdln (ANSI command line) global pointer, always a host address.
 pub var msvcrt_acmdln: usize = 0;
-/// Guest virtual address of _acmdln on WASM.
-pub var msvcrt_acmdln_guest: usize = 0; // Guest VA on WASM
 pub var wcmdln_default: [2]u8 = .{ 0, 0 };
 /// MSVCRT __initenv: the environment main received, which the guest's startup
 /// code stores here.

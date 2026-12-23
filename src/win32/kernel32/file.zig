@@ -101,6 +101,40 @@ fn handleToFd(hFile: usize) i32 {
     return @bitCast(@as(u32, @truncate(hFile)));
 }
 
+/// Descriptors above this are never inherited.
+pub const max_inheritable = 1024;
+/// The descriptors whose handle is inheritable, one bit each. The host's
+/// close-on-exec flag stays set: a child gets them only when CreateProcess is
+/// told to inherit handles.
+var inheritable_fds: [max_inheritable / 32]std.atomic.Value(u32) = @splat(.init(0));
+
+pub fn setInheritable(handle: usize, inherit: bool) void {
+    if (handle >= max_inheritable) return;
+    const bit = @as(u32, 1) << @intCast(handle % 32);
+    const word = &inheritable_fds[handle / 32];
+    _ = if (inherit) word.fetchOr(bit, .monotonic) else word.fetchAnd(~bit, .monotonic);
+}
+
+/// bInheritHandle of the guest's optional SECURITY_ATTRIBUTES.
+pub fn wantsInheritance(attributes: usize) bool {
+    return attributes != 0 and @as(*align(1) const u32, @ptrFromInt(trace.addr(attributes + 8))).* != 0;
+}
+
+/// The open files a child inherits. The standard streams are not among them.
+pub fn inheritableFiles(out: *[max_inheritable]std.Io.File) []const std.Io.File {
+    var len: usize = 0;
+    for (&inheritable_fds, 0..) |*word, i| {
+        var bits = word.load(.monotonic);
+        while (bits != 0) : (bits &= bits - 1) {
+            const file = host_io.fileFromFd(@intCast(i * 32 + @ctz(bits)));
+            if (file.handle <= 2 or host_io.statFile(file) == null) continue;
+            out[len] = file;
+            len += 1;
+        }
+    }
+    return out[0..len];
+}
+
 /// Retrieves the size of the specified file.
 /// Implementation status: Partially implemented
 pub fn GetFileSize(hFile: usize, lpFileSizeHigh: usize) callconv(w32cc.WINAPI) u32 {
@@ -187,6 +221,20 @@ fn setFindName(find_data: *align(1) w32.WIN32_FIND_DATAA, name: []const u8) void
     @memcpy(find_data.cFileName[0..cut.len], cut);
 }
 
+/// Splits an inode number, which can take 64 bits on btrfs and overlayfs.
+fn setFileIndex(file_info: *w32.BY_HANDLE_FILE_INFORMATION, inode: std.Io.File.INode) void {
+    const index: u64 = @intCast(inode);
+    file_info.nFileIndexHigh = @truncate(index >> 32);
+    file_info.nFileIndexLow = @truncate(index);
+}
+
+test "a file index keeps all 64 bits of the inode" {
+    var file_info: w32.BY_HANDLE_FILE_INFORMATION = .{};
+    setFileIndex(&file_info, 0x1234_8765_4321);
+    try std.testing.expectEqual(0x1234, file_info.nFileIndexHigh);
+    try std.testing.expectEqual(0x8765_4321, file_info.nFileIndexLow);
+}
+
 /// Retrieves file information for the specified file.
 /// Implementation status: Partially implemented
 pub fn GetFileInformationByHandle(hFile: usize, file_info: *w32.BY_HANDLE_FILE_INFORMATION) callconv(w32cc.WINAPI) i32 {
@@ -201,9 +249,7 @@ pub fn GetFileInformationByHandle(hFile: usize, file_info: *w32.BY_HANDLE_FILE_I
             file_info.nFileSizeHigh = @intCast(stat.size >> 32);
             file_info.nFileSizeLow = @intCast(stat.size & 0xFFFFFFFF);
             file_info.nNumberOfLinks = 1;
-            const inode: u64 = @intCast(stat.inode);
-            file_info.nFileIndexHigh = @truncate(inode >> 32);
-            file_info.nFileIndexLow = @truncate(inode);
+            setFileIndex(file_info, stat.inode);
             file_info.ftCreationTime = fileTimeFromNs(stat.ctime.nanoseconds);
             if (stat.atime) |atime| file_info.ftLastAccessTime = fileTimeFromNs(atime.nanoseconds);
             file_info.ftLastWriteTime = fileTimeFromNs(stat.mtime.nanoseconds);
@@ -219,14 +265,19 @@ pub fn GetFileInformationByHandle(hFile: usize, file_info: *w32.BY_HANDLE_FILE_I
 /// Implementation status: Partially implemented (supports basic file creation and opening)
 pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32, lpSecurityAttributes: usize, dwCreationDisposition: u32, dwFlagsAndAttributes: u32, hTemplateFile: usize) callconv(w32cc.WINAPI) usize {
     _ = dwShareMode;
-    _ = lpSecurityAttributes;
     _ = dwFlagsAndAttributes;
     _ = hTemplateFile;
     if (lpFileName_ptr == 0) return invalidName(w32.INVALID_HANDLE_VALUE);
-    return createFile(trace.c_span(lpFileName_ptr), dwDesiredAccess, dwCreationDisposition);
+    return createFile(trace.c_span(lpFileName_ptr), dwDesiredAccess, lpSecurityAttributes, dwCreationDisposition);
 }
 
-fn createFile(name: []const u8, dwDesiredAccess: u32, dwCreationDisposition: u32) usize {
+fn createFile(name: []const u8, dwDesiredAccess: u32, lpSecurityAttributes: usize, dwCreationDisposition: u32) usize {
+    const handle = openHandle(name, dwDesiredAccess, dwCreationDisposition);
+    setInheritable(handle, wantsInheritance(lpSecurityAttributes));
+    return handle;
+}
+
+fn openHandle(name: []const u8, dwDesiredAccess: u32, dwCreationDisposition: u32) usize {
     var fixed_path: [1024]u8 = undefined;
     // toHostPath (not win32ToPosix): resolves ".." inside the drive_c anchor
     // so a guest cannot escape the virtual drive via C:\..\..\ paths.
@@ -708,6 +759,7 @@ pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
     const fd = @as(i32, @bitCast(@as(u32, @truncate(hObject))));
     if (fd <= 2) return 1;
 
+    setInheritable(hObject, false);
     const file = host_io.fileFromFd(fd);
     if (comptime builtin.target.os.tag == .linux) {
         // Raw close: surface a failed close (e.g. delayed writeback) as
@@ -784,26 +836,24 @@ pub fn ReadFile(hFile: usize, lpBuffer: [*]u8, nNumberOfBytesToRead: u32, lpNumb
     return 1;
 }
 
+/// The standard input, output and error handles.
+pub var std_handles: [3]std.atomic.Value(u32) = .{ .init(0), .init(1), .init(2) };
+
+/// The entry of STD_INPUT_HANDLE (-10), STD_OUTPUT_HANDLE (-11) or
+/// STD_ERROR_HANDLE (-12). An unknown selector has no device; aliasing it to
+/// stdin would let the guest use a stream it never asked for.
+fn stdHandle(nStdHandle: u32) ?*std.atomic.Value(u32) {
+    const slot = @as(u32, @bitCast(@as(i32, -10))) -% nStdHandle;
+    if (slot < std_handles.len) return &std_handles[slot];
+    kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+    return null;
+}
+
 /// Retrieves a handle for the specified standard device (standard input, standard output, or standard error).
 /// Implementation status: Fully implemented
 pub fn GetStdHandle(nStdHandle: u32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("KERNEL32: GetStdHandle({d})\n", .{nStdHandle});
-    const STD_INPUT_HANDLE: u32 = @bitCast(@as(i32, -10));
-    const STD_OUTPUT_HANDLE: u32 = @bitCast(@as(i32, -11));
-    const STD_ERROR_HANDLE: u32 = @bitCast(@as(i32, -12));
-    return switch (nStdHandle) {
-        STD_INPUT_HANDLE => 0,
-        STD_OUTPUT_HANDLE => 1,
-        STD_ERROR_HANDLE => 2,
-        else => blk: {
-            // An unknown selector has no device; aliasing it to stdin (0)
-            // would let the guest read/write a stream it never asked for.
-            // Windows returns INVALID_HANDLE_VALUE with
-            // ERROR_INVALID_PARAMETER.
-            kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
-            break :blk w32.INVALID_HANDLE_VALUE;
-        },
-    };
+    return if (stdHandle(nStdHandle)) |handle| handle.load(.monotonic) else w32.INVALID_HANDLE_VALUE;
 }
 
 test "GetStdHandle maps the three standard selectors and rejects others" {
@@ -1374,6 +1424,8 @@ const WildcardMatch = union(enum) {
     all,
     /// "*" and a literal tail, the usual "*.ext".
     suffix: []const u8,
+    /// "name.": a name without an extension.
+    bare: []const u8,
     glob: []const u8,
 };
 
@@ -1381,6 +1433,7 @@ fn prepWildcard(pattern: []const u8, key_buf: []u8) WildcardMatch {
     // "*.*" is every name, one without a dot included.
     if (std.mem.eql(u8, pattern, "*") or std.mem.eql(u8, pattern, "*.*")) return .all;
     const key = text_utils.foldKeyUtf8(pattern, key_buf);
+    if (key.len > 1 and key[key.len - 1] == '.') return .{ .bare = key[0 .. key.len - 1] };
     if (key.len > 1 and key[0] == '*' and std.mem.findAny(u8, key[1..], "*?") == null) return .{ .suffix = key[1..] };
     return .{ .glob = key };
 }
@@ -1394,6 +1447,7 @@ fn matchWildcard(name: []const u8, wildcard: WildcardMatch) bool {
     return switch (wildcard) {
         .all => unreachable,
         .suffix => |suffix| std.mem.endsWith(u8, key, suffix),
+        .bare => |glob| std.mem.findScalar(u8, std.mem.trimEnd(u8, key, "."), '.') == null and matchGlob(key, glob),
         .glob => |glob| name.len <= 255 and matchGlob(key, glob),
     };
 }
@@ -1692,12 +1746,11 @@ pub fn WriteFile(hFile: usize, lpBuffer: [*]const u8, nNumberOfBytesToWrite: u32
 /// Implementation status: Partially implemented (delegates to CreateFileA)
 pub fn CreateFileW(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32, lpSecurityAttributes: usize, dwCreationDisposition: u32, dwFlagsAndAttributes: u32, hTemplateFile: usize) callconv(w32cc.WINAPI) usize {
     _ = dwShareMode;
-    _ = lpSecurityAttributes;
     _ = dwFlagsAndAttributes;
     _ = hTemplateFile;
     if (lpFileName_ptr == 0) return invalidName(w32.INVALID_HANDLE_VALUE);
     var narrow_buf: [1024]u8 = undefined;
-    return createFile(ansi.narrowWide(trace.c_span_w(lpFileName_ptr), &narrow_buf), dwDesiredAccess, dwCreationDisposition);
+    return createFile(ansi.narrowWide(trace.c_span_w(lpFileName_ptr), &narrow_buf), dwDesiredAccess, lpSecurityAttributes, dwCreationDisposition);
 }
 
 /// Maps a view of a file mapping into the address space of a calling process.
@@ -2119,11 +2172,40 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
     return 1;
 }
 
-/// Sets the handle for the specified standard device.
-/// Implementation status: Stub
-pub fn stub_SetStdHandle(nStdHandle: u32, hHandle: usize) callconv(w32cc.WINAPI) i32 {
+/// Sets the handle for the specified standard device, which GetStdHandle then
+/// returns and a child process gets.
+/// Implementation status: Fully implemented
+pub fn SetStdHandle(nStdHandle: u32, hHandle: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: SetStdHandle({d}, {x})\n", .{ nStdHandle, hHandle });
+    const handle = stdHandle(nStdHandle) orelse return 0;
+    handle.store(@truncate(hHandle), .monotonic);
     return 1;
+}
+
+test "SetStdHandle replaces the handle GetStdHandle returns" {
+    const output: u32 = @bitCast(@as(i32, -11));
+    defer _ = SetStdHandle(output, 1);
+    try std.testing.expectEqual(1, SetStdHandle(output, 77));
+    try std.testing.expectEqual(77, GetStdHandle(output));
+    try std.testing.expectEqual(0, GetStdHandle(output + 1));
+    try std.testing.expectEqual(0, SetStdHandle(0, 77));
+}
+
+test "only open handles marked inheritable reach a child" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const attributes = [_]u32{ 12, 0, 1 };
+    var handles: [4]u32 = undefined;
+    const process = @import("process.zig");
+    try std.testing.expectEqual(1, process.CreatePipe(&handles[0], &handles[1], @intFromPtr(&attributes), 0));
+    try std.testing.expectEqual(1, process.CreatePipe(&handles[2], &handles[3], 0, 0));
+    // As in a parent that keeps its end of the pipe to itself.
+    try std.testing.expectEqual(1, process.SetHandleInformation(handles[0], 1, 0));
+    var buf: [max_inheritable]std.Io.File = undefined;
+    const files = inheritableFiles(&buf);
+    try std.testing.expectEqual(1, files.len);
+    try std.testing.expectEqual(@as(i32, @bitCast(handles[1])), files[0].handle);
+    for (handles) |handle| try std.testing.expectEqual(1, CloseHandle(handle));
+    try std.testing.expectEqual(0, inheritableFiles(&buf).len);
 }
 
 /// Sets the number of handles that a process can use.
@@ -2899,6 +2981,8 @@ test "find patterns take wildcards anywhere" {
         .{ "caf?.txt", "CAF\u{00C9}.TXT", true }, .{ "???", "ab", true },
         .{ "a*b*c", "a1b2b3c", true },            .{ "a*b*c", "a1c2b", false },
         .{ "setup.*", "setup", true },            .{ "setup.*", "setup.exe", true },
+        .{ "*.", "readme", true },                .{ "*.", "a.txt", false },
+        .{ "setup.", "SETUP", true },             .{ "setup.", "setup.exe", false },
         .{ "setup.*", "setups", false },          .{ "*.ht*", "index.HTML", true },
         .{ "a.txt", "A.TXT", true },              .{ "a.txt", "a.txt2", false },
     };

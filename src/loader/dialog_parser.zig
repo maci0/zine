@@ -7,6 +7,7 @@ const std = @import("std");
 const Module = @import("module.zig").Module;
 const pe_resources = @import("../pe_resources.zig");
 const json_utils = @import("json_utils.zig");
+const renderer = @import("../gui/renderer.zig");
 
 /// Reads a NUL-terminated UTF-16 string from a PE resource into `list` as
 /// UTF-8 (clearing `list` first, retaining capacity). Surrogate pairs are
@@ -143,7 +144,7 @@ pub fn parseDialogData(allocator: std.mem.Allocator, data: []const u8) !?[]const
             // first character of every string class name is lost.
             try readUtf16StringInto(allocator, &scratch, &reader, c, false);
             if (scratch.items.len > 0) {
-                class_name = scratch.items;
+                class_name = renderer.controlClass(scratch.items);
             }
         }
 
@@ -241,4 +242,13 @@ test "parseDialogData: string class name keeps its first character" {
     try testing.expectEqual(@as(usize, 1), items.items.len);
     try testing.expectEqualStrings("SysTabControl32", items.items[0].object.get("class").?.string);
     try testing.expectEqualStrings("Hi", items.items[0].object.get("text").?.string);
+}
+
+test "parseDialogData: a string class name gets the spelling the UIs compare" {
+    // The template above with one item of class "BUTTON" and no title.
+    const header = [_]u16{ 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
+    const item = [_]u16{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 'B', 'U', 'T', 'T', 'O', 'N', 0, 0, 0 };
+    const json = (try parseDialogData(testing.allocator, std.mem.sliceAsBytes(&(header ++ item)))).?;
+    defer testing.allocator.free(json);
+    try testing.expect(std.mem.find(u8, json, "\"class\": \"Button\"") != null);
 }
