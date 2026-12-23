@@ -100,10 +100,10 @@ pub fn writeCliOut(bytes: []const u8) void {
 /// the Darwin one runs with NO_ERRNO. Compat-mode stubs run inside the SIGSEGV
 /// dispatch handler with FS at the guest TEB, where `std.Io` futexes (which
 /// read `Io.Threaded.Thread.current`) crash or deadlock. WASI has no second
-/// thread to wake a parked one, so there the caller's loop spins.
+/// thread to wake a parked one, so there the caller's loop polls.
 fn futexWait(ptr: *const std.atomic.Value(u32), expected: u32, timeout_ns: ?u64) void {
     switch (comptime builtin.os.tag) {
-        .wasi => std.atomic.spinLoopHint(),
+        .wasi => hostSleep(@min(timeout_ns orelse std.math.maxInt(u64), 10 * std.time.ns_per_ms)),
         // Linux, and the x86-windows stub DLLs, which run inside zine there.
         else => {
             const linux = std.os.linux;
@@ -282,12 +282,20 @@ pub fn pauseOrAdvance(ns: u64) void {
 /// instead of returning early.
 ///
 /// Raw nanosleep: std.Io reads per-thread TLS and is unsafe inside the
-/// compat-mode dispatch handler. A WASM host has no thread to suspend, so
-/// this is a no-op there. Lives here rather than in the platform backends,
+/// compat-mode dispatch handler. Lives here rather than in the platform backends,
 /// which alias it: they import this module, so the reverse closes a cycle.
 pub fn hostSleep(ns: u64) void {
     switch (comptime builtin.os.tag) {
-        .wasi => {},
+        .wasi => {
+            // The browser host cuts a sleep at one second, and either host can
+            // return early.
+            const deadline = hostMonoNanoTimestamp() + ns;
+            while (true) {
+                const left = deadline - hostMonoNanoTimestamp();
+                if (left <= 0) return;
+                wasiSleep(@intCast(@min(left, std.time.ns_per_s)));
+            }
+        },
         // Linux, and the x86-windows stub DLLs, which run inside zine there.
         else => {
             var req = std.os.linux.timespec{
@@ -310,6 +318,23 @@ pub fn hostSleep(ns: u64) void {
             }
         },
     }
+}
+
+const browser_host = @import("build_options").enable_browser_ui;
+extern "zine_ui" fn zine_ui_sleep_ms(ms: u32) void;
+
+fn wasiSleep(ns: u64) void {
+    if (comptime browser_host) return zine_ui_sleep_ms(@intCast(std.math.divCeil(u64, ns, std.time.ns_per_ms) catch unreachable));
+    const wasi = std.os.wasi;
+    const timer: wasi.subscription_t = .{ .userdata = 0, .u = .{ .tag = .CLOCK, .u = .{ .clock = .{
+        .id = .MONOTONIC,
+        .timeout = ns,
+        .precision = 0,
+        .flags = 0,
+    } } } };
+    var event: wasi.event_t = undefined;
+    var count: usize = 0;
+    _ = wasi.poll_oneoff(&timer, &event, 1, &count);
 }
 
 /// Seeded guest randomness: one stream behind every guest-visible random
