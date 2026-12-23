@@ -1,6 +1,4 @@
 const std = @import("std");
-const trace = @import("../../trace.zig");
-const io = @import("io.zig");
 
 /// Implementation status: Partially implemented
 pub fn controlfp(new: u32, mask: u32) callconv(.c) u32 {
