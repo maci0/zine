@@ -20,9 +20,9 @@ const display_surface = @import("../display_surface.zig");
 const ScreenVertex = struct {
     x: f32,
     y: f32,
-    z: f32, // depth (0..1) for z-buffer (perspective-correct: see inv_w)
+    z: f32, // depth (0..1) for z-buffer: z/w, which is linear on the screen
     color: u32, // ARGB packed color
-    inv_w: f32 = 1.0, // 1/clip-w; screen-linear interpolation is wrong under perspective
+    inv_w: f32 = 1.0, // 1/clip-w: colors are linear in space, not on the screen
 };
 
 /// Where a vertex keeps its fields, from its flexible vertex format: position,
@@ -213,7 +213,8 @@ inline fn transformToScreen(pos: Vec4, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w:
     const behind = w < 0 or !std.math.isFinite(clip[0]) or !std.math.isFinite(clip[1]) or !std.math.isFinite(clip[2]);
     const sx = if (behind) -1.0e9 else vp_x + (1.0 + ndc_x) * 0.5 * vp_w;
     const sy = if (behind) -1.0e9 else vp_y + (1.0 - ndc_y) * 0.5 * vp_h;
-    const sz = if (behind) 2.0 else (ndc_z + 1.0) * 0.5; // map to [0,1]
+    // Direct3D's view volume runs from 0 (near) to 1 (far) in z, OpenGL's from -1.
+    const sz = if (behind) 2.0 else ndc_z;
 
     return .{
         .x = sx,
@@ -289,9 +290,8 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
 
     // Shading mode: D3DRS_SHADEMODE (9): D3DSHADE_FLAT=1, GOURAUD=2
     // (the D3D default when unset). Flat uses v0's color; Gouraud
-    // interpolates vertex colors per pixel with the same
-    // perspective-correct weights as depth (TL vertices have inv_w=1,
-    // so their weights reduce to screen-linear, as on hardware).
+    // interpolates vertex colors per pixel with perspective-correct
+    // weights (TL vertices have inv_w=1, so theirs are screen-linear).
     const shade_gouraud = state.render_states[9] != 1 and (v0.color != v1.color or v0.color != v2.color);
     // Flat color, and the fallback for a non-finite interpolation.
     const flat = channels(v0.color);
@@ -300,9 +300,6 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
         floatChannels(v1.color),
         floatChannels(v2.color),
     };
-    const v0_z_iw = v0.z * v0.inv_w;
-    const v1_z_iw = v1.z * v1.inv_w;
-    const v2_z_iw = v2.z * v2.inv_w;
     // Use first vertex color for flat shading. The framebuffer is BGRA
     // (byte0=B, byte2=R — see display_surface.unpack16To32 and the
     // presenters, which swap R/B once for their RGBA targets), so an ARGB
@@ -404,13 +401,7 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
             const bary0 = w1 * inv_area;
             const bary1 = w2 * inv_area;
             const bary2 = w0 * inv_area;
-            const iw = bary0 * v0.inv_w + bary1 * v1.inv_w + bary2 * v2.inv_w;
-            const valid_iw = iw != 0 and std.math.isFinite(iw);
-            const inv_iw: f32 = if (valid_iw) 1.0 / iw else 0.0;
-            const z = if (valid_iw)
-                (bary0 * v0_z_iw + bary1 * v1_z_iw + bary2 * v2_z_iw) * inv_iw
-            else
-                v0.z * bary0 + v1.z * bary1 + v2.z * bary2;
+            const z = v0.z * bary0 + v1.z * bary1 + v2.z * bary2;
 
             const idx = row_base + @as(usize, @intCast(px));
 
@@ -422,10 +413,11 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
             // Per-pixel source colour: flat = v0, Gouraud = weighted vertex colours.
             var src = flat;
             if (shade_gouraud) {
-                const q: [3]f32 = if (valid_iw)
-                    .{ (bary0 * v0.inv_w) * inv_iw, (bary1 * v1.inv_w) * inv_iw, (bary2 * v2.inv_w) * inv_iw }
-                else
-                    .{ bary0, bary1, bary2 };
+                const iw = bary0 * v0.inv_w + bary1 * v1.inv_w + bary2 * v2.inv_w;
+                const q: [3]f32 = if (iw != 0 and std.math.isFinite(iw)) blk: {
+                    const inv_iw = 1.0 / iw;
+                    break :blk .{ (bary0 * v0.inv_w) * inv_iw, (bary1 * v1.inv_w) * inv_iw, (bary2 * v2.inv_w) * inv_iw };
+                } else .{ bary0, bary1, bary2 };
                 inline for (&src, 0..) |*c, i| {
                     c.* = chan(q[0], q[1], q[2], vertex_channels[0][i], vertex_channels[1][i], vertex_channels[2][i], flat[i]);
                 }
@@ -927,7 +919,8 @@ test "rasterizeTriangle: perspective depth, Gouraud and colorwrite" {
     const fa = ScreenVertex{ .x = 2, .y = 14, .z = 0.9, .color = 0xFFFF0000, .inv_w = 1.0 / 3.0 };
     const fbv = ScreenVertex{ .x = 14, .y = 14, .z = 0.9, .color = 0xFFFF0000, .inv_w = 1.0 / 3.0 };
     rasterizeTriangle(near, fa, fbv, &pixbuf, 16, 16);
-    try testing.expect(zb[8 * 16 + 8] < 0.5);
+    // z/w is linear on the screen: halfway between 0.2 and 0.9.
+    try testing.expectApproxEqAbs(@as(f32, 0.55), zb[8 * 16 + 8], 1e-6);
     const q0 = ScreenVertex{ .x = 1, .y = 1, .z = 0.5, .color = 0xFF00FF00, .inv_w = 1 };
     const q1 = ScreenVertex{ .x = 1, .y = 15, .z = 0.5, .color = 0xFF00FF00, .inv_w = 1 };
     const q2 = ScreenVertex{ .x = 15, .y = 15, .z = 0.5, .color = 0xFF00FF00, .inv_w = 1 };
@@ -1078,6 +1071,16 @@ test "parseVertex: vertices step by the format's stride and take its color" {
     // No diffuse color: white.
     const plain = VertexLayout.of(0x112).?;
     try expectEqual(@as(u32, 0xFFFFFFFF), parseVertex(@intFromPtr(&floats), &plain, 0, identity, 0, 0, 8, 8, false).color);
+}
+
+test "a projected depth compares with the depth of a transformed vertex and of Clear" {
+    // D3DX's left-handed perspective matrix from z 1 to 11: z 1 is depth 0, 11 is 1.
+    const q = 11.0 / 10.0;
+    const projection = [16]f32{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, q, 1, 0, 0, -q, 0 };
+    for ([_][2]f32{ .{ 1, 0 }, .{ 2, 0.55 }, .{ 11, 1 } }) |case| {
+        const v = transformToScreen(.{ 0, 0, case[0], 1 }, projection, 0, 0, 8, 8);
+        try testing.expectApproxEqAbs(case[1], v.z, 1e-6);
+    }
 }
 
 test "VertexLayout: strides and offsets of the SDK's formats" {
