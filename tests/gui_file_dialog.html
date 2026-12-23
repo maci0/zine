@@ -178,6 +178,8 @@
             block50();
             await settleControls();
             block51();
+            await settleControls();
+            block52();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state, message box default, up-down steps, trackbar range, offline retry, control window text, control captions, deferred stylesheets, trackbar face, forced colors, error descriptions';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -1878,6 +1880,28 @@
             row('Off').click();
             assert(!row('Off').classList.contains('open'), 'A disabled submenu must stay closed');
             receive({type: 'menu', menu: []});
+        }
+
+        // block52: a guest clears a label by setting an empty text, and a new
+        // control does not inherit the range of the one that had its id.
+        function block52() {
+            const add = (id, cls, text) => receive({type: 'add_control', id, class: cls, style: 0, x: 0, y: 0, cx: 100, cy: 20, text});
+            for (const [id, cls] of [[520, 'Static'], [521, 'Other']]) {
+                add(id, cls, 'Working');
+                const el = () => [...document.querySelectorAll('#controls-container > *')].at(-1);
+                if (cls === 'Other') assert(el().dataset.id === '521', 'A label of unknown class must be reachable by its id');
+                receive({type: 'update_control_text', id, text: ''});
+                assert(el().textContent === '', 'An empty text must clear the ' + cls + ' label, got ' + el().textContent);
+            }
+            const fill = () => document.querySelector('#controls-container [data-id="522"] .win2k-progress-fill').style.width;
+            add(522, 'msctls_progress32', '');
+            receive({type: 'update_control_range', id: 522, min: 0, max: 200});
+            receive({type: 'update_control_value', id: 522, value: 50});
+            assert(fill() === '25%', 'A position must follow the range, got ' + fill());
+            add(522, 'msctls_progress32', '');
+            receive({type: 'update_control_value', id: 522, value: 50});
+            assert(fill() === '50%', 'A new control must start with the default range, got ' + fill());
+            document.getElementById('controls-container').remove();
         }
     </script>
 </body>

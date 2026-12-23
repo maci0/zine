@@ -258,7 +258,7 @@ const SVG_PRE = 'data:image/svg+xml;utf8,';
 const fileIconSrc = SVG_PRE + "<svg viewBox='0 0 16 16' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges' stroke-width='1'>  <path d='M4 1h5l3 3v11H4z' fill='white' stroke='%23404040'/> <path d='M9 1v3h3z' fill='%23D4D0C8' stroke='%23404040'/> <path d='M6 7h4M6 9h4M6 11h3' stroke='%23404040'/> <path d='M6 12h4v1H6z' fill='gray'/></svg>";
 const folderIconSrc = SVG_PRE + "<svg viewBox='0 0 16 16' xmlns='http://www.w3.org/2000/svg' shape-rendering='crispEdges' stroke-width='1'>  <path d='M1 2h5l2 2h7v9H1z' fill='%23D4D0C8' stroke='%23404040'/> <path d='M1 5h14v1H1z' fill='white'/> <path d='M2 6h12v6H2z' fill='white' stroke='gray'/> <path d='M2 6h12v1H2z' fill='%23D4D0C8'/> <path d='M1 12h14v1H1z' fill='gray'/></svg>";
 const hasEditControl = van.state(false);
-// Progress-bar state per control id: {value, min, max} -> fill width.
+// Position and range of the progress, trackbar and up-down controls, by id.
 const controlRanges = {};
 // Controls the guest addresses by id, so a message finds its element instead
 // of scanning every data-id in the document. A checkbox keeps its id on the
@@ -1572,6 +1572,10 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         // too, as Win32 draws the underlined letter without the '&'.
         return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => sendCommand(item.id)}, stripAccel(item.text));
     }
+    // Strip '&' like the update path and the FLTK twin: Win32 draws a static's
+    // marker as the underlined letter, never the '&', so the raw caption showed
+    // (and spoke, where a caption names a field) "&Name:" (WCAG 4.1.2).
+    const caption = (align = '') => div({style: absPos + ` ${align} white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;`, dir: 'auto', "data-id": item.id}, stripAccel(item.text));
     // Static
     if (cls === 'Static') {
         const ssType = sty & 0x1F;
@@ -1585,11 +1589,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             return div({style: absPos + ' border-top:1px solid var(--sys-shadow); border-left:1px solid var(--sys-shadow); border-right:1px solid var(--sys-hilight); border-bottom:1px solid var(--sys-hilight);'});
         }
         const align = (ssType === 1) ? 'text-align:center;' : '';
-        // Strip '&' like the update path and the FLTK twin: Win32 draws a
-        // static's marker as the underlined letter, never the '&', so the
-        // raw caption showed (and spoke, where a caption names a field)
-        // "&Name:" instead of "Name:" (WCAG 4.1.2).
-        return div({style: absPos + ` ${align} white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;`, dir: 'auto', "data-id": item.id}, stripAccel(item.text));
+        return caption(align);
     }
     // Edit
     if (cls === 'Edit') {
@@ -1715,11 +1715,9 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         // left every localized dialog without clickable buttons.
         const isButton = cls === 'Button' || (cls === '' || cls === 'Unknown') && item.id !== 0;
         if (isButton) {
-            const label = stripAccel(item.text);
-            return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => sendCommand(item.id)}, label);
+            return button({class: 'win2k-button', style: absPos, dir: 'auto', "data-id": item.id, onclick: () => sendCommand(item.id)}, stripAccel(item.text));
         }
-        // Same strip as the classified Static above (WCAG 4.1.2).
-        return div({style: absPos + ' white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;', dir: 'auto'}, stripAccel(item.text));
+        return caption();
     }
     return div({style: absPos + SUNKEN_BORDER, "data-id": item.id});
 }
@@ -1988,6 +1986,8 @@ function connect() {
                         if (msg.title) setWindowTitle(msg.title);
                     });
                 } else if (msg.type === "add_control") {
+                    // The next program counts its controls from the same ids.
+                    delete controlRanges[msg.id];
                     queueControlsBuild(() => {
                         const ctrlContainer = getOrCreateControlsContainer();
                         // Replays stack a duplicate per id; drop the live one.
@@ -2038,12 +2038,10 @@ function connect() {
                             // Win32 keeps the window text of a list, a header
                             // or a tab control but never draws it. Their
                             // rows live here, so writing it removed them.
-                        } else if (displayText) {
-                            // Caption controls (button/static/label): the
-                            // text is the visible caption. An empty update
-                            // keeps the caption: blanking textContent left
-                            // the control unnamed for AT (WCAG 4.1.2), the
-                            // same guard setGuestText applies to titles.
+                        } else if (displayText || el.tagName !== 'BUTTON') {
+                            // An empty update keeps the caption of a button,
+                            // which AT would have no name for without it
+                            // (WCAG 4.1.2), but does clear a label.
                             el.textContent = displayText;
                         }
                     });
