@@ -890,7 +890,7 @@ test "thunks: _ftol returns EDX:EAX and preserves the caller stack" {
         try testing.expectEqual(@as(u32, 0x12345678), cpu.eip);
         try testing.expectEqual(@as(u32, 200), cpu.esp);
         try testing.expectEqual(@as(u3, 7), cpu.fpu.top);
-        try testing.expectEqual(@as(f64, 42.0), cpu.fpu.st(0));
+        try testing.expectEqual(@as(f80, 42.0), cpu.fpu.st(0));
     }
 }
 
