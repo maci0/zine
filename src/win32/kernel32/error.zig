@@ -21,12 +21,6 @@ const teb_layout = @import("../../teb_layout.zig");
 pub const EXCEPTION_RECORD = teb_layout.EXCEPTION_RECORD;
 pub const CONTEXT = teb_layout.CONTEXT;
 
-/// Represents an entry in the structured exception handling (SEH) chain.
-pub const EXCEPTION_REGISTRATION_RECORD = extern struct {
-    Next: u32,
-    Handler: u32,
-};
-
 /// Read a u32 the guest can see: on WASM the address is a guest VA (read via
 /// guest memory); on native, guest == host (direct pointer read).
 fn readGuestU32(va: u32) u32 {
@@ -466,10 +460,6 @@ fn lastErrorSlot() *u32 {
     return &last_error_overflow;
 }
 
-/// Legacy process-wide slot, kept for existing readers. New per-thread
-/// access goes through SetLastError/GetLastError.
-pub var last_error: u32 = 0;
-
 /// Clears the calling thread's entry, so a recycled host thread id starts
 /// at zero instead of inheriting a dead thread's error (same hazard the TLS
 /// release in sync.zig guards). Called from the guest thread exit path.
@@ -491,7 +481,6 @@ pub fn SetLastError(dwErrCode: u32) callconv(w32cc.WINAPI) void {
     last_error_mutex.lock();
     defer last_error_mutex.unlock();
     lastErrorSlot().* = dwErrCode;
-    last_error = dwErrCode;
 }
 
 /// Retrieves the calling thread's last-error code value.

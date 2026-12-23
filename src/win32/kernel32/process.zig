@@ -13,6 +13,9 @@ const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const ansi = @import("../../ansi.zig");
 const kernel32_error = @import("error.zig");
+const kernel32_path = @import("path.zig");
+const path_utils = @import("../../path_utils.zig");
+const msvcrt = @import("../msvcrt/state.zig");
 
 /// Signal a tracked child and, when it leads its own process group
 /// (`CreateProcessA` spawns with `pgid = 0`), its whole group. Killing
@@ -31,6 +34,28 @@ fn signalChildGroup(pid: i32, sig: std.os.linux.SIG) void {
         }
     }
     _ = std.os.linux.kill(pid, sig);
+}
+
+/// SIGTERM a live child, then reap it, escalating to SIGKILL (uncatchable)
+/// after a short grace: Child.kill sends SIGTERM and blocks in waitpid, so a
+/// child that ignores SIGTERM would hang this guest thread forever. Clears
+/// `child.id` once reaped; an error leaves it set beside a possible zombie.
+fn terminateChild(child: *std.process.Child) !void {
+    const pid = child.id orelse return;
+    signalChildGroup(pid, std.os.linux.SIG.TERM);
+    for (0..100) |_| {
+        var wait_status: i32 = 0;
+        const wrc = std.os.linux.waitpid(pid, &wait_status, std.os.linux.W.NOHANG);
+        const errno = std.os.linux.errno(wrc);
+        if ((errno == .SUCCESS and wrc != 0) or errno == .CHILD) {
+            child.id = null;
+            return;
+        }
+        runtime.pauseOrAdvance(1 * std.time.ns_per_ms);
+    }
+    signalChildGroup(pid, std.os.linux.SIG.KILL);
+    _ = try child.wait(runtime.io());
+    child.id = null;
 }
 
 /// Detect if a Win32 path references a system directory.
@@ -114,28 +139,10 @@ pub fn reapAllChildrenOnExit() void {
         if (cp.reserved or cp.handle == 0 or cp.exitCode() != null) continue;
         const child = &(cp.child orelse continue);
         const pid: i32 = child.id orelse continue;
-        signalChildGroup(pid, std.os.linux.SIG.TERM);
-        var spins: usize = 0;
-        while (spins < 100) : (spins += 1) {
-            var wait_status: i32 = 0;
-            const wrc = std.os.linux.waitpid(pid, &wait_status, std.os.linux.W.NOHANG);
-            if (std.os.linux.errno(wrc) == .SUCCESS and wrc != 0) {
-                child.id = null;
-                break;
-            }
-            if (std.os.linux.errno(wrc) == .CHILD) {
-                child.id = null;
-                break;
-            }
-            runtime.pauseOrAdvance(1 * std.time.ns_per_ms);
-        }
-        if (child.id != null) {
-            signalChildGroup(pid, std.os.linux.SIG.KILL);
-            _ = child.wait(runtime.io()) catch |err| {
-                log.err("ExitProcess: child {d} could not be reaped: {t}", .{ pid, err });
-            };
+        terminateChild(child) catch |err| {
+            log.err("ExitProcess: child {d} could not be reaped: {t}", .{ pid, err });
             child.id = null;
-        }
+        };
     }
 }
 
@@ -188,7 +195,6 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
         // Convert Win32 path (e.g. C:\Desktop\Guild\MP3DEC.ASI) to POSIX.
         // toHostPath anchors ".." inside drive_c/ so LoadLibrary cannot point
         // the PE loader at arbitrary host files outside the virtual drive.
-        const path_utils = @import("../../path_utils.zig");
         var posix_buf: [1024]u8 = undefined;
         // A bare name ("MSDIS110.DLL") goes through the DLL search path, as
         // on Windows; toHostPath would pin it to the current directory.
@@ -206,10 +212,7 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
         // check builtins FIRST. This is critical for proxy DLLs like dxwrapper that
         // try to LoadLibrary the "real" system DLL — they should get our builtin stubs.
         if (isSystemDirPath(name)) {
-            var basename = name;
-            for (name, 0..) |c, i| {
-                if (c == '\\' or c == '/') basename = name[i + 1 ..];
-            }
+            const basename = name[kernel32_path.fileNameStart(u8, name)..];
             if (genv.getBuiltinHandle(basename)) |handle| {
                 if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA found builtin '{s}' for system path '{s}', returning handle {x}\n", .{ basename, name, handle });
                 return handle;
@@ -271,14 +274,10 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
                                 temp_cpu.memory.write8(stack_base, 0xF4); // HLT
 
                                 temp_cpu.esp = stack_base + 64;
-                                temp_cpu.esp -= 4;
-                                temp_cpu.memory.write32(temp_cpu.esp, 0); // lpReserved
-                                temp_cpu.esp -= 4;
-                                temp_cpu.memory.write32(temp_cpu.esp, 1); // DLL_PROCESS_ATTACH
-                                temp_cpu.esp -= 4;
-                                temp_cpu.memory.write32(temp_cpu.esp, @truncate(mod.image_base)); // hModule
-                                temp_cpu.esp -= 4;
-                                temp_cpu.memory.write32(temp_cpu.esp, stack_base); // Return to HLT
+                                temp_cpu.push32(0); // lpReserved
+                                temp_cpu.push32(1); // DLL_PROCESS_ATTACH
+                                temp_cpu.push32(@truncate(mod.image_base)); // hModule
+                                temp_cpu.push32(stack_base); // Return to HLT
 
                                 temp_cpu.eip = @truncate(mod.image_base + opt_header.AddressOfEntryPoint);
 
@@ -310,10 +309,7 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
             }
 
             // Strip path (e.g. "C:\WINDOWS\SYSTEM32\advapi32.dll" -> "advapi32.dll")
-            var basename = name;
-            for (name, 0..) |c, i| {
-                if (c == '\\' or c == '/') basename = name[i + 1 ..];
-            }
+            const basename = name[kernel32_path.fileNameStart(u8, name)..];
             if (basename.len != name.len) {
                 if (genv.getBuiltinHandle(basename)) |handle| {
                     if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA found builtin '{s}' (from '{s}'), returning handle {x}\n", .{ basename, name, handle });
@@ -323,19 +319,8 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
 
             // Try with .dll extension appended (e.g. "kernel32" -> "kernel32.dll")
             // MSVC CRT loads DLLs without extension
-            var has_dot = false;
-            for (basename) |c| {
-                if (c == '.') {
-                    has_dot = true;
-                    break;
-                }
-            }
-            if (!has_dot and basename.len < 250) {
-                var ext_buf: [256]u8 = undefined;
-                @memcpy(ext_buf[0..basename.len], basename);
-                @memcpy(ext_buf[basename.len .. basename.len + 4], ".dll");
-                ext_buf[basename.len + 4] = 0;
-                if (genv.getBuiltinHandle(ext_buf[0 .. basename.len + 4])) |handle| {
+            if (std.mem.findScalar(u8, basename, '.') == null) {
+                if (builtinHandleForStem(genv, basename)) |handle| {
                     if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA found builtin '{s}.dll' (from '{s}'), returning handle {x}\n", .{ basename, name, handle });
                     return handle;
                 }
@@ -348,6 +333,12 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
     return 0;
 }
 
+/// Handle of the built-in module named `stem` plus ".dll".
+fn builtinHandleForStem(genv: *env.Environment, stem: []const u8) ?usize {
+    var buf: [256]u8 = undefined;
+    return genv.getBuiltinHandle(std.mem.print(&buf, "{s}.dll", .{stem}) catch return null);
+}
+
 /// Cache of resolved builtin-export lookups, keyed by (module handle, name).
 /// Win32 returns a stable pointer for a given (module, name) pair; without
 /// this cache every lookup allocates a fresh thunk (WASM/x86_64 pool) or
@@ -355,31 +346,17 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
 /// exhausts those fixed-size tables. Hash-keyed by (handle, name): guests
 /// probe dozens of names per DLL, and the linear list this replaced walked
 /// up to the full cap on every call.
-const ProcCacheKey = struct {
-    hmodule: usize,
-    name: []const u8,
-
-    pub fn hash(self: ProcCacheKey) u64 {
-        var h = std.hash.Wyhash.hash(0, std.mem.asBytes(&self.hmodule));
-        h = std.hash.Wyhash.hash(h, self.name);
-        return h;
-    }
-    pub fn eql(self: ProcCacheKey, other: ProcCacheKey) bool {
-        return self.hmodule == other.hmodule and std.mem.eql(u8, self.name, other.name);
-    }
-};
+const ProcCacheKey = struct { hmodule: usize, name: []const u8 };
 const ProcCacheValue = struct { name: []u8, addr: usize };
-var proc_cache: std.HashMapUnmanaged(ProcCacheKey, ProcCacheValue, ProcCacheKeyContext, 80) = .empty;
 const ProcCacheKeyContext = struct {
-    pub fn hash(self: @This(), key: ProcCacheKey) u64 {
-        _ = self;
-        return key.hash();
+    pub fn hash(_: @This(), key: ProcCacheKey) u64 {
+        return std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, std.mem.asBytes(&key.hmodule)), key.name);
     }
-    pub fn eql(self: @This(), a: ProcCacheKey, b: ProcCacheKey) bool {
-        _ = self;
-        return a.eql(b);
+    pub fn eql(_: @This(), a: ProcCacheKey, b: ProcCacheKey) bool {
+        return a.hmodule == b.hmodule and std.mem.eql(u8, a.name, b.name);
     }
 };
+var proc_cache: std.HashMapUnmanaged(ProcCacheKey, ProcCacheValue, ProcCacheKeyContext, 80) = .empty;
 /// Allocator the cached name copies came from, captured on the first insert.
 var proc_cache_allocator: ?std.mem.Allocator = null;
 /// Guest threads call `GetProcAddress` concurrently; map growth reallocates
@@ -438,85 +415,59 @@ pub fn resetProcCache() void {
 pub fn GetProcAddress(hModule: usize, lpProcName_ptr: usize) callconv(w32cc.WINAPI) usize {
     if (hModule == 0 or lpProcName_ptr == 0) return 0;
 
-    var is_ordinal = false;
-    if (lpProcName_ptr < 0x10000) {
-        is_ordinal = true;
-    }
+    // Ordinal lookup: builtins key exports by the same ordinal_N spelling
+    // import resolution uses, and so does the cache; PE modules resolve
+    // through the registry ordinal walk (forwarder-aware).
+    const is_ordinal = lpProcName_ptr < 0x10000;
+    const tracing = trace.enable_tracing and !is_ordinal;
+    var ord_buf: [32]u8 = undefined;
+    const name = if (is_ordinal)
+        std.mem.print(&ord_buf, "ordinal_{d}", .{lpProcName_ptr}) catch unreachable
+    else
+        trace.c_span(lpProcName_ptr);
 
     if (state.global_env) |genv| {
-        if (is_ordinal) {
-            // Ordinal lookup: builtins key exports by the same ordinal_N
-            // spelling import resolution uses; PE modules resolve through
-            // the registry ordinal walk (forwarder-aware).
-            const ord: u32 = @intCast(lpProcName_ptr);
-            var ord_buf: [32]u8 = undefined;
-            const ord_name = std.mem.print(&ord_buf, "ordinal_{d}", .{ord}) catch "ordinal_0";
-            if (lookupCachedProcAddress(hModule, ord_name)) |cached| return cached;
-            if (genv.builtins_by_handle.get(hModule)) |indexed| {
-                if (indexed.module.exports.get(ord_name)) |exp| {
-                    const loader_mod = @import("../../loader/loader.zig");
-                    const result = loader_mod.allocThunkForExport(exp, indexed.dll_name, ord_name);
-                    if (result != 0) cacheProcAddress(genv.allocator, hModule, ord_name, result);
-                    return result;
-                }
-            }
-            if (genv.registry.moduleForImageBase(hModule)) |mod| {
-                if (genv.registry.getExportByOrdinal(mod.name, ord)) |addr| {
-                    cacheProcAddress(genv.allocator, hModule, ord_name, addr);
-                    return addr;
-                }
-            }
-            return 0;
+        if (lookupCachedProcAddress(hModule, name)) |cached| {
+            if (tracing) trace.print("KERNEL32: GetProcAddress('{s}') -> {x} (cached)\n", .{ name, cached });
+            return cached;
         }
-        {
-            const name = trace.c_span(lpProcName_ptr);
-            if (lookupCachedProcAddress(hModule, name)) |cached| {
-                if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress('{s}') -> {x} (cached)\n", .{ name, cached });
-                return cached;
-            }
-            // O(1) by handle instead of scanning every builtin module: a
-            // guest probing one DLL's exports pays per call, and there are
-            // dozens of builtin modules. The DLL key feeds only the thunk
-            // registration, recovered from the handle index's module.
-            if (genv.builtins_by_handle.get(hModule)) |indexed| {
-                if (indexed.module.exports.get(name)) |exp| {
-                    const loader_mod = @import("../../loader/loader.zig");
-                    const result = loader_mod.allocThunkForExport(exp, indexed.dll_name, name);
-                    // Cache successful results; names must be duped because
-                    // c_span points into mutable guest memory.
-                    if (result != 0) {
-                        cacheProcAddress(genv.allocator, hModule, name, result);
-                    }
-                    if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress('{s}') -> {x} (from builtin)\n", .{ name, result });
-                    return result;
-                }
+        // O(1) by handle instead of scanning every builtin module: a
+        // guest probing one DLL's exports pays per call, and there are
+        // dozens of builtin modules. The DLL key feeds only the thunk
+        // registration, recovered from the handle index's module.
+        if (genv.builtins_by_handle.get(hModule)) |indexed| {
+            if (indexed.module.exports.get(name)) |exp| {
+                const result = loader.allocThunkForExport(exp, indexed.dll_name, name);
+                // Cache successful results; names must be duped because
+                // c_span points into mutable guest memory.
+                if (result != 0) cacheProcAddress(genv.allocator, hModule, name, result);
+                if (tracing) trace.print("KERNEL32: GetProcAddress('{s}') -> {x} (from builtin)\n", .{ name, result });
+                return result;
             }
         }
 
         // Load-order walk under the registry lock: `moduleForImageBase`
         // finds the same first match the snapshot walk did, without a heap
         // copy of every module pointer per `GetProcAddress` call.
-        const target_mod = genv.registry.moduleForImageBase(hModule);
-
-        if (target_mod) |mod| {
-            const name = trace.c_span(lpProcName_ptr);
-            if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress('{s}')\n", .{name});
+        if (genv.registry.moduleForImageBase(hModule)) |mod| {
+            if (tracing) trace.print("KERNEL32: GetProcAddress('{s}')\n", .{name});
             // Follow a forwarded export to its target module: the
             // registry walk is the one `resolveExport` shares.
-            if (genv.registry.getExport(mod.name, name)) |addr| {
+            const found = if (is_ordinal)
+                genv.registry.getExportByOrdinal(mod.name, @intCast(lpProcName_ptr))
+            else
+                genv.registry.getExport(mod.name, name);
+            if (found) |addr| {
                 // Cache PE-module hits like builtin hits: the address is
                 // stable for the module's lifetime, and an uncached
                 // guest re-walks the export table on every call.
                 cacheProcAddress(genv.allocator, hModule, name, addr);
-                if (trace.enable_tracing) trace.print("KERNEL32: GetProcAddress -> {x}\n", .{addr});
+                if (tracing) trace.print("KERNEL32: GetProcAddress -> {x}\n", .{addr});
                 return addr;
             }
         }
     }
-    if (trace.enable_tracing and !is_ordinal) {
-        const name = trace.c_span(lpProcName_ptr);
-        trace.print("KERNEL32: GetProcAddress('{s}') -> NOT FOUND\n", .{name});
-    }
+    if (tracing) trace.print("KERNEL32: GetProcAddress('{s}') -> NOT FOUND\n", .{name});
     return 0;
 }
 
@@ -542,10 +493,7 @@ pub fn GetModuleHandleA(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
     if (state.global_env) |genv| {
         // Basename form, for the built-in modules the guest may also name by
         // path.
-        var basename = name;
-        for (name, 0..) |c, i| {
-            if (c == '\\' or c == '/') basename = name[i + 1 ..];
-        }
+        const basename = name[kernel32_path.fileNameStart(u8, name)..];
 
         if (genv.registry.findModuleByName(name)) |found| {
             const handle = @intFromPtr(found.mapped_memory.ptr);
@@ -564,11 +512,8 @@ pub fn GetModuleHandleA(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
         }
 
         // Try with ".dll" suffix appended (games often pass "KERNEL32" without extension)
-        if (basename.len < 248 and !std.ascii.endsWithIgnoreCase(basename, ".dll")) {
-            var ext_buf: [256]u8 = undefined;
-            @memcpy(ext_buf[0..basename.len], basename);
-            @memcpy(ext_buf[basename.len .. basename.len + 4], ".dll");
-            if (genv.getBuiltinHandle(ext_buf[0 .. basename.len + 4])) |handle| {
+        if (!std.ascii.endsWithIgnoreCase(basename, ".dll")) {
+            if (builtinHandleForStem(genv, basename)) |handle| {
                 if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA('{s}' + .dll) -> {x}\n", .{ basename, handle });
                 return handle;
             }
@@ -590,15 +535,12 @@ pub fn GetModuleHandleW(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
     return GetModuleHandleA(@intFromPtr(name.ptr));
 }
 
-var cmdline_initialized: bool = false;
-var cmdline_host_addr: usize = 0; // Host pointer to the command-line buffer
-var cmdline_guest_addr: usize = 0; // Guest VA handed back to the x86 code
+/// Guest VAs of the command-line strings handed back to the x86 code, 0
+/// until built.
+var cmdline_guest_addr: usize = 0;
+var cmdline_w_guest_addr: usize = 0;
 
-var cmdline_w_initialized: bool = false;
-var cmdline_w_host_addr: usize = 0; // Host pointer to the wide command-line buffer
-var cmdline_w_guest_addr: usize = 0; // Guest VA handed back to the x86 code
-
-/// Guards the six globals above. Not reentrant, so `GetCommandLineW` builds the
+/// Guards the globals above. Not reentrant, so `GetCommandLineW` builds the
 /// wide string in a separate critical section after `ensureCommandLineA` has
 /// released it, never nested.
 var cmdline_mutex: runtime.Mutex = .{};
@@ -608,11 +550,7 @@ var cmdline_mutex: runtime.Mutex = .{};
 pub fn resetCommandLine() void {
     cmdline_mutex.lock();
     defer cmdline_mutex.unlock();
-    cmdline_initialized = false;
-    cmdline_host_addr = 0;
     cmdline_guest_addr = 0;
-    cmdline_w_initialized = false;
-    cmdline_w_host_addr = 0;
     cmdline_w_guest_addr = 0;
 }
 
@@ -631,80 +569,55 @@ pub fn GetCommandLineA() callconv(w32cc.WINAPI) usize {
 fn ensureCommandLineA() usize {
     cmdline_mutex.lock();
     defer cmdline_mutex.unlock();
-    if (!cmdline_initialized) {
-        // Determine working buffer: allocate from shared guest heap.
-        // raw_alloc returns a HOST pointer; writes below use it directly and
-        // hostToGuest() derives the guest VA that x86 code sees in EAX.
-        const kernel32_mem_mod = @import("mem.zig");
-        if (cmdline_host_addr == 0) {
-            const raw = kernel32_mem_mod.raw_alloc(4096) orelse return 0;
-            cmdline_host_addr = @intFromPtr(raw);
-            cmdline_guest_addr = @import("../shared.zig").hostToGuest(cmdline_host_addr);
-        }
+    if (cmdline_guest_addr == 0) {
+        // raw_alloc returns a HOST pointer from the shared guest heap;
+        // writes below use it directly and hostToGuest() derives the guest
+        // VA that x86 code sees in EAX.
+        const raw = kernel32_mem.raw_alloc(4096) orelse return 0;
+        const buf = @as([*]u8, @ptrCast(raw))[0..4096];
 
-        const host_ptr = @as([*]u8, @ptrFromInt(cmdline_host_addr));
-        var buf: []u8 = host_ptr[0..4096];
+        // The actual argv[0] already has a Win32-style path from posixToWin32.
+        // global_argv entries are HOST pointers — read without translation.
+        const argv0 = if (msvcrt.global_argc > 0) msvcrt.global_argv[0] else null;
+        const exe = if (argv0) |arg| trace.host_c_span(@intFromPtr(arg)) else "C:\\program.exe";
+        var pos = text_utils.truncateUtf8(exe, 4094).len;
+        @memcpy(buf[0..pos], exe[0..pos]);
 
-        const msvcrt = @import("../msvcrt/state.zig");
-        var pos: usize = 0;
-        if (msvcrt.global_argc > 0) {
-            // Use the actual argv[0] (already has Win32-style path from posixToWin32).
-            // global_argv entries are HOST pointers — read without translation.
-            if (msvcrt.global_argv[0]) |argv0| {
-                const span = trace.host_c_span(@intFromPtr(argv0));
-                const copy_len = text_utils.truncateUtf8(span, 4094).len;
-                @memcpy(buf[0..copy_len], span[0..copy_len]);
-                pos = copy_len;
-            } else {
-                const exe_stub = "C:\\program.exe";
-                @memcpy(buf[0..exe_stub.len], exe_stub);
-                pos = exe_stub.len;
-            }
+        var i: usize = 1;
+        while (i < msvcrt.global_argc) : (i += 1) {
+            if (msvcrt.global_argv[i]) |arg_ptr| {
+                const arg = trace.host_c_span(@intFromPtr(arg_ptr));
 
-            var i: usize = 1;
-            while (i < msvcrt.global_argc) : (i += 1) {
-                if (msvcrt.global_argv[i]) |arg_ptr| {
-                    const arg = trace.host_c_span(@intFromPtr(arg_ptr));
+                if (pos < 4094) {
+                    buf[pos] = ' ';
+                    pos += 1;
+                }
 
-                    if (pos < 4094) {
-                        buf[pos] = ' ';
-                        pos += 1;
-                    }
+                var write_arg = arg;
+                var needs_quotes = std.mem.findAny(u8, arg, " \t") != null;
 
-                    var write_arg = arg;
-                    var needs_quotes = false;
-                    for (write_arg) |c| {
-                        if (c == ' ' or c == '\t') needs_quotes = true;
-                    }
+                if (write_arg.len >= 2 and write_arg[0] == '"' and write_arg[write_arg.len - 1] == '"') {
+                    write_arg = write_arg[1 .. write_arg.len - 1];
+                    needs_quotes = true;
+                }
 
-                    if (write_arg.len >= 2 and write_arg[0] == '"' and write_arg[write_arg.len - 1] == '"') {
-                        write_arg = write_arg[1 .. write_arg.len - 1];
-                        needs_quotes = true;
-                    }
+                if (needs_quotes and pos < 4094) {
+                    buf[pos] = '"';
+                    pos += 1;
+                }
 
-                    if (needs_quotes and pos < 4094) {
-                        buf[pos] = '"';
-                        pos += 1;
-                    }
+                const copy_len = text_utils.truncateUtf8(write_arg, 4094 - pos).len;
+                @memcpy(buf[pos .. pos + copy_len], write_arg[0..copy_len]);
+                pos += copy_len;
 
-                    const copy_len = text_utils.truncateUtf8(write_arg, 4094 - pos).len;
-                    @memcpy(buf[pos .. pos + copy_len], write_arg[0..copy_len]);
-                    pos += copy_len;
-
-                    if (needs_quotes and pos < 4094) {
-                        buf[pos] = '"';
-                        pos += 1;
-                    }
+                if (needs_quotes and pos < 4094) {
+                    buf[pos] = '"';
+                    pos += 1;
                 }
             }
-        } else {
-            const dummy = "C:\\program.exe";
-            @memcpy(buf[0..dummy.len], dummy);
-            pos = dummy.len;
         }
         buf[pos] = 0;
-
-        cmdline_initialized = true;
+        cmdline_guest_addr = @import("../shared.zig").hostToGuest(@intFromPtr(raw));
     }
 
     if (trace.enable_tracing) trace.print("KERNEL32: GetCommandLineA -> '{s}'\n", .{trace.c_span(cmdline_guest_addr)});
@@ -738,7 +651,6 @@ pub fn SetEnvironmentVariableA(lpName: usize, lpValue: usize) callconv(w32cc.WIN
     // The name may be cached from the inherited block; drop that copy before
     // the override below replaces it.
     @import("../shared.zig").invalidateEnvCache(name);
-    const msvcrt = @import("../msvcrt/state.zig");
     // Win32 contract: lpValue == NULL deletes the variable.
     if (lpValue != 0) {
         const value = trace.c_span(lpValue);
@@ -749,16 +661,13 @@ pub fn SetEnvironmentVariableA(lpName: usize, lpValue: usize) callconv(w32cc.WIN
     return if (msvcrt.setEnvVar(name, null)) 1 else 0;
 }
 
-const EnvLookup = struct { value: []const u8, owned: bool };
-
 /// Look up an environment variable by narrow name as a caller-owned copy in
 /// both branches (override values are duped under the lock; the inherited
 /// fallback slices process-lifetime host storage and is duped here too), so
 /// every caller frees unconditionally and no live table slice escapes its
 /// lock. A tombstone means the guest deleted the name: it must not fall
 /// through to the inherited value. Null when absent (or allocation fails).
-fn getEnvValue(name: []const u8) ?EnvLookup {
-    const msvcrt = @import("../msvcrt/state.zig");
+fn getEnvValue(name: []const u8) ?[]const u8 {
     // First check overridden vars under the lock and dupe the value out: a
     // concurrent putenv frees the old value in place, so the live slice
     // cannot escape the lock.
@@ -782,7 +691,7 @@ fn getEnvValue(name: []const u8) ?EnvLookup {
         break :blk .none;
     };
     switch (override) {
-        .value => |v| return .{ .value = v, .owned = true },
+        .value => |v| return v,
         .tombstone => return null,
         .none => {},
     }
@@ -801,8 +710,7 @@ fn getEnvValue(name: []const u8) ?EnvLookup {
         const eq = std.mem.findScalar(u8, e_str, '=') orelse continue;
         if (!text_utils.eqlIgnoreCaseName(e_str[0..eq], name)) continue;
         const inherited = e_str[eq + 1 ..];
-        const dupe = std.heap.page_allocator.dupe(u8, inherited) catch return null;
-        return .{ .value = dupe, .owned = true };
+        return std.heap.page_allocator.dupe(u8, inherited) catch null;
     }
     return null;
 }
@@ -810,10 +718,10 @@ fn getEnvValue(name: []const u8) ?EnvLookup {
 /// Test view of `getEnvValue`: copies the value into `out`, frees the owned
 /// lookup copy, and returns the `out` slice.
 fn envValueForTest(name: []const u8, out: []u8) []const u8 {
-    const lookup = getEnvValue(name).?;
-    defer std.heap.page_allocator.free(lookup.value);
-    const n = @min(lookup.value.len, out.len);
-    @memcpy(out[0..n], lookup.value[0..n]);
+    const value = getEnvValue(name).?;
+    defer std.heap.page_allocator.free(value);
+    const n = @min(value.len, out.len);
+    @memcpy(out[0..n], value[0..n]);
     return out[0..n];
 }
 
@@ -822,18 +730,15 @@ pub fn GetEnvironmentVariableA(lpName: usize, lpBuffer: usize, nSize: u32) callc
     const name = trace.c_span(lpName);
     if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentVariableA('{s}')\n", .{name});
 
-    const lookup = getEnvValue(name) orelse return 0; // Not found
-    defer std.heap.page_allocator.free(lookup.value);
-    const value = lookup.value;
+    return copyEnvValue(u8, name, lpBuffer, nSize);
+}
 
-    if (lpBuffer != 0 and nSize > value.len) {
-        // lpBuffer is a guest VA (usize param — not auto-translated)
-        const buf = @as([*]u8, @ptrFromInt(trace.addr(lpBuffer)));
-        @memcpy(buf[0..value.len], value);
-        buf[value.len] = 0;
-        return @intCast(value.len);
-    }
-    return @intCast(value.len + 1); // Return required size
+/// The guest variable `name` copied to `lpBuffer`: its length, or the size
+/// required incl. NUL when it does not fit. 0 when the variable is unset.
+fn copyEnvValue(comptime Unit: type, name: []const u8, lpBuffer: usize, nSize: u32) u32 {
+    const value = getEnvValue(name) orelse return 0;
+    defer std.heap.page_allocator.free(value);
+    return kernel32_path.copyAnsiString(Unit, value, lpBuffer, nSize);
 }
 
 /// GetEnvironmentVariableW — retrieves the value of an environment variable (wide).
@@ -847,52 +752,24 @@ pub fn GetEnvironmentVariableW(lpName: usize, lpBuffer: usize, nSize: u32) callc
     var narrow_buf: [512]u8 = undefined;
     const name = ansi.narrowWide(name_w, &narrow_buf);
 
-    const lookup = getEnvValue(name) orelse return 0;
-    defer std.heap.page_allocator.free(lookup.value);
-    const value = lookup.value;
-
-    if (lpBuffer != 0 and @as(usize, nSize) > value.len) {
-        // lpBuffer is a guest VA (usize param — not auto-translated).
-        // Widen through CP1252, not byte identity: 0x80 is U+20AC and 0x93
-        // is U+201C, so copying the byte as a code unit handed the guest a
-        // C1 control instead of the character its A twin returned.
-        const buf = @as([*]u16, @ptrFromInt(trace.addr(lpBuffer)));
-        for (value, 0..) |c, i| {
-            buf[i] = @intCast(ansi.byteToCodepoint(c));
-        }
-        buf[value.len] = 0;
-        return @intCast(value.len);
-    }
-    return @intCast(value.len + 1); // Required size in WCHARs (incl. NUL)
+    return copyEnvValue(u16, name, lpBuffer, nSize);
 }
 
 /// Implementation status: Partially implemented
 pub fn GetModuleFileNameA(hModule: usize, lpFilename: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
     _ = hModule;
-    if (lpFilename != 0 and nSize > 0) {
-        if (state.global_env) |genv| {
-            _ = genv;
-            const msvcrt = @import("../msvcrt/state.zig");
-            if (msvcrt.global_argc > 0 and msvcrt.global_argv[0] != null) {
-                const exe_path = std.mem.span(msvcrt.global_argv[0].?);
-                const host_buf_addr = trace.addr(lpFilename);
-                const buf = @as([*]u8, @ptrFromInt(host_buf_addr));
-                // exe_path is host UTF-8: cut on a code point boundary, or
-                // nSize-1 landing inside a multi-byte sequence (caf\xC3\xA9
-                // at nSize=8) hands the guest a lone lead byte.
-                const copy_len = text_utils.truncateUtf8(exe_path, @as(usize, nSize) - 1).len;
-                const buf_slice = buf[0..copy_len];
-                @memcpy(buf_slice, exe_path[0..copy_len]);
-                buf[copy_len] = 0;
-
-                std.mem.replaceScalar(u8, buf_slice, '/', '\\');
-
-                if (trace.enable_tracing) trace.print("KERNEL32: GetModuleFileNameA -> '{s}'\n", .{buf[0..copy_len]});
-                return @intCast(copy_len);
-            }
-        }
-    }
-    return 0;
+    if (lpFilename == 0 or nSize == 0 or state.global_env == null or msvcrt.global_argc <= 0) return 0;
+    const exe_path = std.mem.span(msvcrt.global_argv[0] orelse return 0);
+    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpFilename)));
+    // exe_path is host UTF-8: cut on a code point boundary, or
+    // nSize-1 landing inside a multi-byte sequence (caf\xC3\xA9
+    // at nSize=8) hands the guest a lone lead byte.
+    const copy_len = text_utils.truncateUtf8(exe_path, @as(usize, nSize) - 1).len;
+    @memcpy(buf[0..copy_len], exe_path[0..copy_len]);
+    buf[copy_len] = 0;
+    std.mem.replaceScalar(u8, buf[0..copy_len], '/', '\\');
+    if (trace.enable_tracing) trace.print("KERNEL32: GetModuleFileNameA -> '{s}'\n", .{buf[0..copy_len]});
+    return @intCast(copy_len);
 }
 
 // --- Child process tracking ---
@@ -1108,6 +985,149 @@ pub fn releaseChild(cp: *ChildProc, pid: ?i32, code: u32) void {
     }
 }
 
+/// Launch arguments of a Win32 command line: split at spaces, a leading
+/// quote running to its closing one.
+const CommandLineArgs = struct {
+    text: []const u8,
+    pos: usize = 0,
+
+    fn next(self: *CommandLineArgs) ?[]const u8 {
+        if (self.pos >= self.text.len) return null;
+        const quoted = self.text[self.pos] == '"';
+        const start = self.pos + @intFromBool(quoted);
+        const end = std.mem.findScalarPos(u8, self.text, start, if (quoted) '"' else ' ') orelse self.text.len;
+        self.pos = end + @intFromBool(quoted);
+        while (self.pos < self.text.len and self.text[self.pos] == ' ') self.pos += 1;
+        return self.text[start..end];
+    }
+};
+
+/// The documented fallback where no child can be spawned: TRUE with handles
+/// that name nothing.
+fn reportFakeChild(lpProcessInformation: usize) i32 {
+    if (lpProcessInformation != 0) {
+        @as(*align(1) w32.PROCESS_INFORMATION, @ptrFromInt(lpProcessInformation)).* = .{
+            .hProcess = 0x1234,
+            .hThread = 0x5678,
+            .dwProcessId = 1337,
+            .dwThreadId = 1338,
+        };
+    }
+    return 1;
+}
+
+fn putChildSetting(child_env: *std.process.Environ.Map, name: []const u8, value: []const u8) void {
+    child_env.put(name, value) catch |err| log.warn("CreateProcessA: cannot set {s} for child: {}", .{ name, err });
+}
+
+fn putChildNumber(child_env: *std.process.Environ.Map, name: []const u8, value: anytype) void {
+    var buf: [32]u8 = undefined;
+    putChildSetting(child_env, name, std.mem.print(&buf, "{d}", .{value}) catch unreachable);
+}
+
+/// Fills the environment of a spawned child emulator: the host block with the
+/// guest's overrides applied, minus every `ZINE_*` and loader variable, then
+/// the parent's own effective settings.
+fn buildChildEnvironment(child_env: *std.process.Environ.Map) void {
+    var host_map = runtime.environ().createMap(std.heap.page_allocator) catch |err| blk: {
+        log.warn("CreateProcessA: host environment unreadable ({}); child starts with a bare environment", .{err});
+        break :blk null;
+    };
+    if (host_map) |*hm| {
+        defer hm.deinit();
+        const shared_mod = @import("../shared.zig");
+        // Guest overrides (putenv/SetEnvironmentVariable) shadow the
+        // host block below, tombstones included: a name the guest set
+        // or deleted must not re-resolve to its inherited value in the
+        // child, and a guest override is what the loader filter must
+        // judge. Snapshot under the lock; copies outlive the lock.
+        const override_snapshot: []msvcrt.EnvVar = blk: {
+            msvcrt.env_vars_mutex.lock();
+            defer msvcrt.env_vars_mutex.unlock();
+            const snap = std.heap.page_allocator.dupe(msvcrt.EnvVar, msvcrt.msvcrt_env_vars.items) catch |snap_err| {
+                // Empty snapshot: every guest override is invisible to
+                // the child build below (host values leak through,
+                // deletes resurrect). Name it; the child still starts.
+                log.warn("CreateProcessA: snapshotting guest env overrides failed: {t} (child built from host env only)", .{snap_err});
+                break :blk &[_]msvcrt.EnvVar{};
+            };
+            for (snap) |*v| {
+                // A failed dupe keeps the table slice, which the table
+                // still owns: blank it so the deferred free below does
+                // not free the table's copy a second time.
+                if (std.heap.page_allocator.dupe(u8, v.key)) |kd| v.key = kd else |_| v.key = "";
+                if (std.heap.page_allocator.dupe(u8, v.val)) |vd| v.val = vd else |_| v.val = "";
+            }
+            break :blk snap;
+        };
+        defer {
+            for (override_snapshot) |v| {
+                std.heap.page_allocator.free(v.key);
+                std.heap.page_allocator.free(v.val);
+            }
+            std.heap.page_allocator.free(override_snapshot);
+        }
+        const guestShadows = struct {
+            fn f(vars: []const msvcrt.EnvVar, key: []const u8) bool {
+                for (vars) |v| {
+                    // Fold like getEnvValue, or an accented guest
+                    // override fails to shadow the inherited entry
+                    // and the child gets the stale value too.
+                    if (text_utils.eqlIgnoreCaseName(v.key, key)) return true;
+                }
+                return false;
+            }
+        }.f;
+        var it = hm.iterator();
+        while (it.next()) |entry| {
+            const key = entry.key_ptr.*;
+            // Fold case like the guest-visible filter (getEnvValue):
+            // a differently-cased guest `ZINE_` name must not ride
+            // along to the child either.
+            if (std.ascii.startsWithIgnoreCase(key, "ZINE_")) continue;
+            if (shared_mod.isHostLoaderVar(key)) continue;
+            if (guestShadows(override_snapshot, key)) continue;
+            child_env.put(key, entry.value_ptr.*) catch |err| {
+                log.warn("CreateProcessA: dropping environment variable '{s}' for child: {}", .{ key, err });
+                break;
+            };
+        }
+        for (override_snapshot) |v| {
+            if (v.deleted) continue;
+            if (std.ascii.startsWithIgnoreCase(v.key, "ZINE_")) continue;
+            if (shared_mod.isHostLoaderVar(v.key)) continue;
+            child_env.put(v.key, v.val) catch |err| {
+                log.warn("CreateProcessA: dropping environment variable '{s}' for child: {}", .{ v.key, err });
+            };
+        }
+    }
+    putChildSetting(child_env, "ZINE_LOG_LEVEL", @tagName(log.getMinLevel()));
+    // The parent's remaining effective settings propagate the same way
+    // (see the MSVCRT spawner): live globals, never inherited strings a
+    // guest putenv could have forged. Without this the child traces
+    // nothing, binds a different web port, or (WASI) runs against a
+    // different guest root than the parent chose. Child-process env
+    // only; the guest-visible filter above still strips every ZINE_*.
+    const cfg = @import("../../config.zig");
+    if (trace.enable_tracing) putChildSetting(child_env, "ZINE_TRACE", "");
+    if (trace.enable_instructions) putChildSetting(child_env, "ZINE_TRACE_INSN", "");
+    if (@import("../../profiler.zig").enabled.load(.acquire)) putChildSetting(child_env, "ZINE_PROFILE", "");
+    if (cfg.guest.cwd()) |cwd| putChildSetting(child_env, "ZINE_CWD", cwd);
+    const web = cfg.web_server;
+    if (!std.mem.eql(u8, web.host(), cfg.default_host) or web.port != cfg.default_port) {
+        putChildSetting(child_env, "ZINE_WEB_HOST", web.host());
+        putChildNumber(child_env, "ZINE_WEB_PORT", web.port);
+    }
+    // Deterministic-run settings propagate to the child emulator:
+    // without them the child replays host time/random while the parent
+    // is seeded/virtual, so one seed cannot replay the whole run.
+    if (runtime.nextChildGuestSeed()) |seed| putChildNumber(child_env, "ZINE_SEED", seed);
+    if (cfg.clock.start_ns) |start_ns| {
+        putChildNumber(child_env, "ZINE_VIRTUAL_CLOCK_NS", start_ns);
+        putChildNumber(child_env, "ZINE_CLOCK_STEP_NS", cfg.clock.step_ns);
+    }
+}
+
 /// Creates a new process and its primary thread.
 /// Implementation status: Partially implemented (spawns a new instance of zine with the target PE)
 pub fn CreateProcessA(
@@ -1137,39 +1157,16 @@ pub fn CreateProcessA(
 
     if (comptime !platform.is_native) {
         // WASM: can't spawn processes, return fake handles
-        if (lpProcessInformation != 0) {
-            const pi = @as(*align(1) w32.PROCESS_INFORMATION, @ptrFromInt(lpProcessInformation));
-            pi.hProcess = 0x1234;
-            pi.hThread = 0x5678;
-            pi.dwProcessId = 1337;
-            pi.dwThreadId = 1338;
-        }
-        return 1;
+        return reportFakeChild(lpProcessInformation);
     }
 
     // Determine the target PE path from either app_name or cmd_line
-    var target_path_buf: [1024]u8 = undefined;
-    var target_path_len: usize = 0;
+    var cmd_args: CommandLineArgs = .{ .text = cmd_line };
+    const cmd_exe = cmd_args.next() orelse "";
+    const requested = if (app_name.len > 0) app_name else cmd_exe;
+    const target_path = requested[0..@min(requested.len, 1023)];
 
-    if (app_name.len > 0) {
-        target_path_len = @min(app_name.len, 1023);
-        @memcpy(target_path_buf[0..target_path_len], app_name[0..target_path_len]);
-    } else if (cmd_line.len > 0) {
-        // Parse the executable from the command line (may be quoted)
-        var start: usize = 0;
-        var end: usize = 0;
-        if (cmd_line[0] == '"') {
-            start = 1;
-            end = start;
-            while (end < cmd_line.len and cmd_line[end] != '"') : (end += 1) {}
-        } else {
-            while (end < cmd_line.len and cmd_line[end] != ' ') : (end += 1) {}
-        }
-        target_path_len = @min(end - start, 1023);
-        @memcpy(target_path_buf[0..target_path_len], cmd_line[start .. start + target_path_len]);
-    }
-
-    if (target_path_len == 0) {
+    if (target_path.len == 0) {
         log.warn("CreateProcessA: no target executable specified", .{});
         kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
         return 0;
@@ -1178,13 +1175,12 @@ pub fn CreateProcessA(
     // Convert Win32 path to POSIX. toHostPath anchors ".." inside drive_c/
     // (win32ToPosix does not normalize), keeping child launches inside the
     // virtual drive.
-    const path_utils = @import("../../path_utils.zig");
     var posix_buf: [1024]u8 = undefined;
-    const posix_len = path_utils.toHostPath(target_path_buf[0..target_path_len], &posix_buf);
+    const posix_len = path_utils.toHostPath(target_path, &posix_buf);
     if (posix_len == 0) {
         // Cannot be distinguished from a missing file by the guest, so
         // name the offending path for the operator instead of a silent 0.
-        log.warn("CreateProcessA: cannot resolve target '{s}' to a host path", .{target_path_buf[0..target_path_len]});
+        log.warn("CreateProcessA: cannot resolve target '{s}' to a host path", .{target_path});
         kernel32_error.SetLastError(3); // ERROR_PATH_NOT_FOUND
         return 0;
     }
@@ -1198,7 +1194,7 @@ pub fn CreateProcessA(
     // /proc it fails and the spawn below cannot re-invoke the emulator.
     // Name the API, not the procfs path, in the diagnosis.
     const self_exe_len = std.process.executablePath(rt_io, &self_exe_buf) catch |exe_err| blk: {
-        log.warn("CreateProcessA('{s}'): failed to determine own executable path: {t}", .{ target_path_buf[0..target_path_len], exe_err });
+        log.warn("CreateProcessA('{s}'): failed to determine own executable path: {t}", .{ target_path, exe_err });
         break :blk @as(usize, 0);
     };
     if (self_exe_len == 0) {
@@ -1206,61 +1202,16 @@ pub fn CreateProcessA(
         // spawn that never happened, so keep the documented fallback but
         // record why a real child does not exist.
         kernel32_error.SetLastError(50); // ERROR_NOT_SUPPORTED
-        if (lpProcessInformation != 0) {
-            const pi = @as(*align(1) w32.PROCESS_INFORMATION, @ptrFromInt(lpProcessInformation));
-            pi.hProcess = 0x1234;
-            pi.hThread = 0x5678;
-            pi.dwProcessId = 1337;
-            pi.dwThreadId = 1338;
-        }
-        return 1;
+        return reportFakeChild(lpProcessInformation);
     }
     const self_exe = self_exe_buf[0..self_exe_len];
 
     // Build argv: [zine, "--", <posix_path>]
     // Also pass through any additional command-line args from cmd_line
-    var argv_buf: [16][]const u8 = undefined;
-    var argc: usize = 0;
-    argv_buf[argc] = self_exe;
-    argc += 1;
-    argv_buf[argc] = "--";
-    argc += 1;
-    argv_buf[argc] = posix_buf[0..posix_len];
-    argc += 1;
-
-    // Parse additional args from cmd_line (after the executable)
-    if (cmd_line.len > 0) {
-        var arg_start: usize = 0;
-        // Skip past the executable in cmd_line
-        if (cmd_line[0] == '"') {
-            arg_start = 1;
-            while (arg_start < cmd_line.len and cmd_line[arg_start] != '"') : (arg_start += 1) {}
-            if (arg_start < cmd_line.len) arg_start += 1;
-        } else {
-            while (arg_start < cmd_line.len and cmd_line[arg_start] != ' ') : (arg_start += 1) {}
-        }
-        while (arg_start < cmd_line.len and cmd_line[arg_start] == ' ') : (arg_start += 1) {}
-        // Add remaining args (split by spaces, respecting quotes)
-        while (arg_start < cmd_line.len and argc < argv_buf.len - 1) {
-            var arg_end = arg_start;
-            if (cmd_line[arg_start] == '"') {
-                arg_start += 1;
-                arg_end = arg_start;
-                while (arg_end < cmd_line.len and cmd_line[arg_end] != '"') : (arg_end += 1) {}
-                argv_buf[argc] = cmd_line[arg_start..arg_end];
-                argc += 1;
-                arg_end += 1;
-            } else {
-                while (arg_end < cmd_line.len and cmd_line[arg_end] != ' ') : (arg_end += 1) {}
-                if (arg_end > arg_start) {
-                    argv_buf[argc] = cmd_line[arg_start..arg_end];
-                    argc += 1;
-                }
-            }
-            arg_start = arg_end;
-            while (arg_start < cmd_line.len and cmd_line[arg_start] == ' ') : (arg_start += 1) {}
-        }
-    }
+    var argv_buf: [15][]const u8 = undefined;
+    argv_buf[0..3].* = .{ self_exe, "--", posix_buf[0..posix_len] };
+    var argc: usize = 3;
+    while (argc < argv_buf.len) : (argc += 1) argv_buf[argc] = cmd_args.next() orelse break;
 
     if (trace.enable_tracing) {
         trace.print("KERNEL32: CreateProcessA -> exec:", .{});
@@ -1277,7 +1228,7 @@ pub fn CreateProcessA(
     child_procs_mutex.lock();
     const reserved_slot = reserveChildSlot() orelse {
         child_procs_mutex.unlock();
-        log.warn("CreateProcessA('{s}'): child process table full ({d} live children)", .{ target_path_buf[0..target_path_len], max_child_procs });
+        log.warn("CreateProcessA('{s}'): child process table full ({d} live children)", .{ target_path, max_child_procs });
         kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
         return 0; // FALSE
     };
@@ -1292,147 +1243,7 @@ pub fn CreateProcessA(
     // the parent's effective level, as on the MSVCRT spawn path.
     var child_env = std.process.Environ.Map.init(std.heap.page_allocator);
     defer child_env.deinit();
-    {
-        var host_map = runtime.environ().createMap(std.heap.page_allocator) catch |err| blk: {
-            log.warn("CreateProcessA: host environment unreadable ({}); child starts with a bare environment", .{err});
-            break :blk null;
-        };
-        if (host_map) |*hm| {
-            defer hm.deinit();
-            const shared_mod = @import("../shared.zig");
-            // Guest overrides (putenv/SetEnvironmentVariable) shadow the
-            // host block below, tombstones included: a name the guest set
-            // or deleted must not re-resolve to its inherited value in the
-            // child, and a guest override is what the loader filter must
-            // judge. Snapshot under the lock; copies outlive the lock.
-            const msvcrt_mod = @import("../msvcrt/state.zig");
-            const override_snapshot: []msvcrt_mod.EnvVar = blk: {
-                msvcrt_mod.env_vars_mutex.lock();
-                defer msvcrt_mod.env_vars_mutex.unlock();
-                const snap = std.heap.page_allocator.dupe(msvcrt_mod.EnvVar, msvcrt_mod.msvcrt_env_vars.items) catch |snap_err| {
-                    // Empty snapshot: every guest override is invisible to
-                    // the child build below (host values leak through,
-                    // deletes resurrect). Name it; the child still starts.
-                    log.warn("CreateProcessA: snapshotting guest env overrides failed: {t} (child built from host env only)", .{snap_err});
-                    break :blk &[_]msvcrt_mod.EnvVar{};
-                };
-                for (snap) |*v| {
-                    // A failed dupe keeps the table slice, which the table
-                    // still owns: blank it so the deferred free below does
-                    // not free the table's copy a second time.
-                    if (std.heap.page_allocator.dupe(u8, v.key)) |kd| v.key = kd else |_| v.key = "";
-                    if (std.heap.page_allocator.dupe(u8, v.val)) |vd| v.val = vd else |_| v.val = "";
-                }
-                break :blk snap;
-            };
-            defer {
-                for (override_snapshot) |v| {
-                    std.heap.page_allocator.free(v.key);
-                    std.heap.page_allocator.free(v.val);
-                }
-                std.heap.page_allocator.free(override_snapshot);
-            }
-            const guestShadows = struct {
-                fn f(vars: []const msvcrt_mod.EnvVar, key: []const u8) bool {
-                    for (vars) |v| {
-                        // Fold like getEnvValue, or an accented guest
-                        // override fails to shadow the inherited entry
-                        // and the child gets the stale value too.
-                        if (text_utils.eqlIgnoreCaseName(v.key, key)) return true;
-                    }
-                    return false;
-                }
-            }.f;
-            var it = hm.iterator();
-            while (it.next()) |entry| {
-                const key = entry.key_ptr.*;
-                // Fold case like the guest-visible filter (getEnvValue):
-                // a differently-cased guest `ZINE_` name must not ride
-                // along to the child either.
-                if (std.ascii.startsWithIgnoreCase(key, "ZINE_")) continue;
-                if (shared_mod.isHostLoaderVar(key)) continue;
-                if (guestShadows(override_snapshot, key)) continue;
-                child_env.put(key, entry.value_ptr.*) catch |err| {
-                    log.warn("CreateProcessA: dropping environment variable '{s}' for child: {}", .{ key, err });
-                    break;
-                };
-            }
-            for (override_snapshot) |v| {
-                if (v.deleted) continue;
-                if (std.ascii.startsWithIgnoreCase(v.key, "ZINE_")) continue;
-                if (shared_mod.isHostLoaderVar(v.key)) continue;
-                child_env.put(v.key, v.val) catch |err| {
-                    log.warn("CreateProcessA: dropping environment variable '{s}' for child: {}", .{ v.key, err });
-                };
-            }
-        }
-        child_env.put("ZINE_LOG_LEVEL", @tagName(log.getMinLevel())) catch |err| {
-            log.warn("CreateProcessA: cannot set ZINE_LOG_LEVEL for child: {}", .{err});
-        };
-        // The parent's remaining effective settings propagate the same way
-        // (see the MSVCRT spawner): live globals, never inherited strings a
-        // guest putenv could have forged. Without this the child traces
-        // nothing, binds a different web port, or (WASI) runs against a
-        // different guest root than the parent chose. Child-process env
-        // only; the guest-visible filter above still strips every ZINE_*.
-        const cfg = @import("../../config.zig");
-        const prof = @import("../../profiler.zig");
-        if (trace.enable_tracing) {
-            child_env.put("ZINE_TRACE", "") catch |err| log.warn("CreateProcessA: cannot set ZINE_TRACE for child: {}", .{err});
-        }
-        if (trace.enable_instructions) {
-            child_env.put("ZINE_TRACE_INSN", "") catch |err| log.warn("CreateProcessA: cannot set ZINE_TRACE_INSN for child: {}", .{err});
-        }
-        if (prof.enabled.load(.acquire)) {
-            child_env.put("ZINE_PROFILE", "") catch |err| log.warn("CreateProcessA: cannot set ZINE_PROFILE for child: {}", .{err});
-        }
-        if (cfg.guest.cwd()) |cwd| {
-            child_env.put("ZINE_CWD", cwd) catch |err| log.warn("CreateProcessA: cannot set ZINE_CWD for child: {}", .{err});
-        }
-        // Stack buffers live until the spawn below consumes child_env.
-        var port_buf: [32]u8 = undefined;
-        const web = cfg.web_server;
-        if (!std.mem.eql(u8, web.host(), cfg.default_host) or web.port != cfg.default_port) {
-            child_env.put("ZINE_WEB_HOST", web.host()) catch |err| log.warn("CreateProcessA: cannot set ZINE_WEB_HOST for child: {}", .{err});
-            if (std.fmt.bufPrint(&port_buf, "{d}", .{web.port})) |port_text| {
-                child_env.put("ZINE_WEB_PORT", port_text) catch |err| log.warn("CreateProcessA: cannot set ZINE_WEB_PORT for child: {}", .{err});
-            } else |err| {
-                log.warn("CreateProcessA: cannot format ZINE_WEB_PORT for child: {}", .{err});
-            }
-        }
-        // Deterministic-run settings propagate to the child emulator:
-        // without them the child replays host time/random while the parent
-        // is seeded/virtual, so one seed cannot replay the whole run.
-        var seed_buf: [32]u8 = undefined;
-        var clock_buf: [32]u8 = undefined;
-        var step_buf: [32]u8 = undefined;
-        if (runtime.nextChildGuestSeed()) |seed| {
-            if (std.fmt.bufPrint(&seed_buf, "{d}", .{seed})) |text| {
-                child_env.put("ZINE_SEED", text) catch |err| {
-                    log.warn("CreateProcessA: cannot set ZINE_SEED for child: {}", .{err});
-                };
-            } else |err| {
-                log.warn("CreateProcessA: cannot format ZINE_SEED for child: {}", .{err});
-            }
-        }
-        if (cfg.clock.start_ns) |start_ns| {
-            if (std.fmt.bufPrint(&clock_buf, "{d}", .{start_ns})) |text| {
-                child_env.put("ZINE_VIRTUAL_CLOCK_NS", text) catch |err| {
-                    log.warn("CreateProcessA: cannot set ZINE_VIRTUAL_CLOCK_NS for child: {}", .{err});
-                };
-            } else |err| {
-                log.warn("CreateProcessA: cannot format ZINE_VIRTUAL_CLOCK_NS for child: {}", .{err});
-            }
-            if (std.fmt.bufPrint(&step_buf, "{d}", .{cfg.clock.step_ns})) |step_text| {
-                child_env.put("ZINE_CLOCK_STEP_NS", step_text) catch |err| {
-                    log.warn("CreateProcessA: cannot set ZINE_CLOCK_STEP_NS for child: {}", .{err});
-                };
-            } else |err| {
-                log.warn("CreateProcessA: cannot format ZINE_CLOCK_STEP_NS for child: {}", .{err});
-            }
-        }
-        _ = .{ &port_buf, &seed_buf, &clock_buf, &step_buf };
-    }
+    buildChildEnvironment(&child_env);
     // `pgid = 0`: the child leads its own process group (setpgid(0, 0) in
     // the fork child, before exec), so TerminateProcess/reapAllChildren-
     // OnExit can kill(-pid) the whole tree instead of orphaning whatever
@@ -1442,7 +1253,7 @@ pub fn CreateProcessA(
     const child_pgid: ?std.posix.pid_t = if (comptime platform.is_native and @import("builtin").target.os.tag == .linux) 0 else null;
     const child = std.process.spawn(rt_io, .{ .argv = argv_buf[0..argc], .environ_map = &child_env, .pgid = child_pgid }) catch |err| {
         releaseChildSlot(reserved_slot);
-        log.warn("CreateProcessA('{s}'): spawn failed: {t}", .{ target_path_buf[0..target_path_len], err });
+        log.warn("CreateProcessA('{s}'): spawn failed: {t}", .{ target_path, err });
         kernel32_error.SetLastError(switch (err) {
             error.FileNotFound => 2, // ERROR_FILE_NOT_FOUND
             error.AccessDenied => 5, // ERROR_ACCESS_DENIED
@@ -1457,14 +1268,15 @@ pub fn CreateProcessA(
     child_procs_mutex.unlock();
 
     if (lpProcessInformation != 0) {
-        const pi = @as(*align(1) w32.PROCESS_INFORMATION, @ptrFromInt(lpProcessInformation));
-        pi.hProcess = @truncate(proc_handle);
-        pi.hThread = @truncate(proc_handle + 0x10000); // fake thread handle
         // Guest-visible ids are guest handles, not the host pid: the host
         // pid differs on every run, so a guest writing it to output could
         // not replay byte-for-byte. Same rule as GetCurrentProcessId.
-        pi.dwProcessId = @truncate(proc_handle & 0xFFFF);
-        pi.dwThreadId = @truncate((proc_handle + 0x10000) & 0xFFFF);
+        @as(*align(1) w32.PROCESS_INFORMATION, @ptrFromInt(lpProcessInformation)).* = .{
+            .hProcess = @truncate(proc_handle),
+            .hThread = @truncate(proc_handle + 0x10000), // fake thread handle
+            .dwProcessId = @truncate(proc_handle & 0xFFFF),
+            .dwThreadId = @truncate((proc_handle + 0x10000) & 0xFFFF),
+        };
     }
 
     log.info("Spawned child process (pid={d}, handle=0x{X})", .{ child.id orelse 0, proc_handle });
@@ -1515,32 +1327,31 @@ pub fn CreateProcessW(
     );
 }
 
+/// Entry `i` of the inherited block, null past its end or before main has
+/// built it. Entries are HOST pointers.
+fn inheritedEnvEntry(i: usize) ?[]const u8 {
+    if (!msvcrt.global_env_initialized) return null;
+    return trace.host_c_span(@intFromPtr(msvcrt.global_envp[i] orelse return null));
+}
+
 /// Implementation status: Partially implemented
 pub fn GetEnvironmentStringsA() callconv(w32cc.WINAPI) ?*anyopaque {
     if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentStringsA()\n", .{});
-    const msvcrt = @import("../msvcrt/state.zig");
     var total_len: usize = 1; // Final null
-    if (msvcrt.global_env_initialized) {
-        var i: usize = 0;
-        while (msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
-            total_len += trace.host_c_span(@intFromPtr(env_ptr)).len + 1;
-        }
-    }
+    var i: usize = 0;
+    while (inheritedEnvEntry(i)) |entry| : (i += 1) total_len += entry.len + 1;
 
     const ptr = kernel32_mem.raw_alloc(total_len) orelse return null;
     const buf = @as([*]u8, @ptrCast(ptr));
     var pos: usize = 0;
-    if (msvcrt.global_env_initialized) {
-        var i: usize = 0;
-        while (msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
-            const span = trace.host_c_span(@intFromPtr(env_ptr));
-            // Operator ZINE_* settings are not guest variables (see getEnvValue).
-            if (std.ascii.startsWithIgnoreCase(span, "ZINE_")) continue;
-            @memcpy(buf[pos .. pos + span.len], span);
-            pos += span.len;
-            buf[pos] = 0;
-            pos += 1;
-        }
+    i = 0;
+    while (inheritedEnvEntry(i)) |entry| : (i += 1) {
+        // Operator ZINE_* settings are not guest variables (see getEnvValue).
+        if (std.ascii.startsWithIgnoreCase(entry, "ZINE_")) continue;
+        @memcpy(buf[pos .. pos + entry.len], entry);
+        pos += entry.len;
+        buf[pos] = 0;
+        pos += 1;
     }
     buf[pos] = 0;
     return ptr;
@@ -1552,44 +1363,31 @@ pub fn FreeEnvironmentStringsA(penv: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
-/// Implementation status: Partially implemented (recycles via raw_free)
-pub fn FreeEnvironmentStringsW(penv: usize) callconv(w32cc.WINAPI) i32 {
-    if (penv != 0) kernel32_mem.raw_free(@ptrFromInt(trace.addr(penv)));
-    return 1;
-}
+pub const FreeEnvironmentStringsW = FreeEnvironmentStringsA;
 
 /// Implementation status: Partially implemented
 pub fn GetEnvironmentStringsW() callconv(w32cc.WINAPI) ?*anyopaque {
     if (trace.enable_tracing) trace.print("KERNEL32: GetEnvironmentStringsW()\n", .{});
-    const msvcrt = @import("../msvcrt/state.zig");
     // The inherited block is host UTF-8 (see getEnvValue), so its wide
     // length is UTF-16 code units, not bytes: "CAF\u{00E9}=v" is 8 UTF-8
     // bytes but 7 WCHARs. Counting/widening per byte handed the guest
     // U+00C3 U+00A9 for "e-acute" and astral characters as broken halves.
     var total_chars: usize = 1; // Final null
-    if (msvcrt.global_env_initialized) {
-        var i: usize = 0;
-        while (msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
-            const span = trace.host_c_span(@intFromPtr(env_ptr));
-            // The size pass counts hidden ZINE_* entries the copy pass
-            // skips; the slack is harmless (the block is NUL-padded).
-            total_chars += text_utils.utf16Len(span) + 1;
-        }
-    }
+    // The size pass counts hidden ZINE_* entries the copy pass
+    // skips; the slack is harmless (the block is NUL-padded).
+    var i: usize = 0;
+    while (inheritedEnvEntry(i)) |entry| : (i += 1) total_chars += text_utils.utf16Len(entry) + 1;
 
     const ptr = kernel32_mem.raw_alloc(total_chars * 2) orelse return null;
     const buf = @as([*]u16, @ptrCast(@alignCast(ptr)));
     var pos: usize = 0;
-    if (msvcrt.global_env_initialized) {
-        var i: usize = 0;
-        while (msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
-            const span = trace.host_c_span(@intFromPtr(env_ptr));
-            // Operator ZINE_* settings are not guest variables (see getEnvValue).
-            if (std.ascii.startsWithIgnoreCase(span, "ZINE_")) continue;
-            pos += text_utils.utf8ToWide(span, buf[pos..total_chars]);
-            buf[pos] = 0;
-            pos += 1;
-        }
+    i = 0;
+    while (inheritedEnvEntry(i)) |entry| : (i += 1) {
+        // Operator ZINE_* settings are not guest variables (see getEnvValue).
+        if (std.ascii.startsWithIgnoreCase(entry, "ZINE_")) continue;
+        pos += text_utils.utf8ToWide(entry, buf[pos..total_chars]);
+        buf[pos] = 0;
+        pos += 1;
     }
     buf[pos] = 0;
     return ptr;
@@ -1609,19 +1407,23 @@ fn guestThreadId(handle: usize) u32 {
     return @truncate(handle & 0xFFFF);
 }
 
+/// Registry slot the calling thread runs in, null for the main thread.
+fn callingThreadInfoLocked() ?*ThreadInfo {
+    if (comptime !platform.is_native) return null;
+    const host_id = runtime.currentThreadId();
+    for (&thread_registry) |*ti| {
+        if (ti.handle != 0 and ti.isRunning() and ti.hostThreadId() == host_id) return ti;
+    }
+    return null;
+}
+
 /// Thread id of the calling thread, from the registry slot it runs in.
 fn currentGuestThreadId() u32 {
-    if (comptime platform.is_native) {
-        const host_id = runtime.currentThreadId();
-        // `handle` is plain storage that CreateThread and CloseHandle write
-        // under this lock, so the scan has to take it too.
-        thread_registry_mutex.lock();
-        defer thread_registry_mutex.unlock();
-        for (&thread_registry) |*ti| {
-            if (ti.handle != 0 and ti.isRunning() and ti.hostThreadId() == host_id) return guestThreadId(ti.handle);
-        }
-    }
-    return main_thread_id;
+    // `handle` is plain storage that CreateThread and CloseHandle write
+    // under this lock, so the scan has to take it too.
+    thread_registry_mutex.lock();
+    defer thread_registry_mutex.unlock();
+    return if (callingThreadInfoLocked()) |ti| guestThreadId(ti.handle) else main_thread_id;
 }
 
 // --- Thread Handle Registry ---
@@ -1703,28 +1505,16 @@ fn handleForSlot(i: usize) usize {
 /// Explicit-handle claim for tests that must name the slot they claimed.
 /// Production derives the handle from the slot (claimThreadInfo).
 fn claimThreadInfoForTest(handle: usize) ?*ThreadInfo {
-    thread_registry_mutex.lock();
-    defer thread_registry_mutex.unlock();
-    for (&thread_registry) |*ti| {
-        if (ti.handle == 0 and ti.users == 0) return claim(ti, handle);
-    }
-    for (&thread_registry) |*ti| {
-        if (!ti.isRunning() and ti.users == 0) {
-            if (comptime platform.is_native) {
-                if (ti.thread) |t| t.detach();
-                ti.thread = null;
-            }
-            return claim(ti, handle);
-        }
-    }
-    return null;
+    const ti = claimThreadInfo() orelse return null;
+    ti.handle = handle;
+    return ti;
 }
 
 fn claimThreadInfo() ?*ThreadInfo {
     thread_registry_mutex.lock();
     defer thread_registry_mutex.unlock();
     for (&thread_registry, 0..) |*ti, i| {
-        if (ti.handle == 0) return claim(ti, handleForSlot(i));
+        if (ti.handle == 0 and ti.users == 0) return claim(ti, handleForSlot(i));
     }
     // Recycle a finished thread's slot so sequential CreateThread cycles
     // don't exhaust the registry with exited entries. A closed handle joins
@@ -1799,20 +1589,14 @@ pub fn closeThreadHandle(handle: usize) bool {
                 // while the detached thread still writes it.
                 if (ti.thread) |t| t.detach();
                 ti.thread = null;
-                if (ti.isRunning()) {
-                    // The guest can no longer wait on or close this handle,
-                    // so mark it closed: `claimThreadInfo` may recycle the
-                    // slot once the wrapper clears `running`, instead of
-                    // pinning one registry entry per closed-while-running
-                    // thread for process life. The slot (and its TEB block)
-                    // stay with the wrapper until it exits.
-                    ti.handle_closed = true;
-                    return true;
-                }
-                if (ti.users > 0) {
-                    // A waiter still holds this slot (polling `running` or
-                    // about to join): mark closed and let
-                    // `releaseThreadInfoRef` reset it on the last drop.
+                // The guest can no longer wait on or close this handle. Mark
+                // it closed, instead of pinning one registry entry per
+                // closed-while-running thread for process life, while the
+                // wrapper (which keeps the slot and its TEB block until it
+                // clears `running`, when `claimThreadInfo` may recycle it) or
+                // a waiter polling `running` or about to join (whose last
+                // `releaseThreadInfoRef` resets it) still uses the slot.
+                if (ti.isRunning() or ti.users > 0) {
                     ti.handle_closed = true;
                     return true;
                 }
@@ -2097,18 +1881,10 @@ pub fn ExitThread(dwExitCode: u32) callconv(w32cc.WINAPI) void {
     // Store the exit code on this thread's own slot. Matching on the host
     // thread id, not on "some running thread", is what keeps one guest thread
     // from overwriting another's exit code.
-    if (comptime platform.is_native) {
-        const tid = runtime.currentThreadId();
-        // Same reason as currentGuestThreadId: the scan reads `handle`, which
-        // CreateThread and CloseHandle mutate under the registry lock.
+    {
         thread_registry_mutex.lock();
         defer thread_registry_mutex.unlock();
-        for (&thread_registry) |*ti| {
-            if (ti.handle != 0 and ti.isRunning() and ti.hostThreadId() == tid) {
-                ti.setExitCode(dwExitCode);
-                break;
-            }
-        }
+        if (callingThreadInfoLocked()) |ti| ti.setExitCode(dwExitCode);
     }
     // On native x86 this returns to threadWrapper, which then sets
     // running=false. On WASM the interpreter continues until halt.
@@ -2120,7 +1896,6 @@ pub fn GetModuleFileNameW(hModule: usize, lpFilename: usize, nSize: u32) callcon
     if (trace.enable_tracing) trace.print("KERNEL32: GetModuleFileNameW\n", .{});
     if (lpFilename == 0 or nSize == 0) return 0;
 
-    const msvcrt = @import("../msvcrt/state.zig");
     if (msvcrt.global_argc > 0 and msvcrt.global_argv[0] != null) {
         // global_argv[0] is the host UTF-8 path (see GetModuleFileNameA).
         // Convert UTF-8 -> UTF-16 code points, never one unit per byte, or
@@ -2156,17 +1931,10 @@ pub fn GetCommandLineW() callconv(w32cc.WINAPI) usize {
 
     cmdline_mutex.lock();
     defer cmdline_mutex.unlock();
-    if (!cmdline_w_initialized) {
+    if (cmdline_w_guest_addr == 0) {
         const narrow = trace.c_span(narrow_ptr);
-
-        const kernel32_mem_mod = @import("mem.zig");
-        if (cmdline_w_host_addr == 0) {
-            const raw = kernel32_mem_mod.raw_alloc(8192) orelse return 0;
-            cmdline_w_host_addr = @intFromPtr(raw);
-            cmdline_w_guest_addr = @import("../shared.zig").hostToGuest(cmdline_w_host_addr);
-        }
-
-        const wbuf = @as([*]u16, @ptrFromInt(cmdline_w_host_addr));
+        const raw = kernel32_mem.raw_alloc(8192) orelse return 0;
+        const wbuf = @as([*]u16, @ptrCast(@alignCast(raw)));
         const copy_len = @min(narrow.len, 4095);
         for (0..copy_len) |i| {
             // Widen through CP1252 (see GetEnvironmentVariableW): a byte in
@@ -2174,7 +1942,7 @@ pub fn GetCommandLineW() callconv(w32cc.WINAPI) usize {
             wbuf[i] = @intCast(ansi.byteToCodepoint(narrow[i]));
         }
         wbuf[copy_len] = 0;
-        cmdline_w_initialized = true;
+        cmdline_w_guest_addr = @import("../shared.zig").hostToGuest(@intFromPtr(raw));
     }
     return cmdline_w_guest_addr;
 }
@@ -2215,13 +1983,13 @@ pub fn CreatePipe(hReadPipe: usize, hWritePipe: usize, lpPipeAttributes: usize, 
     if (trace.enable_tracing) trace.print("KERNEL32: CreatePipe()\n", .{});
 
     if (hReadPipe == 0 or hWritePipe == 0) {
-        @import("error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
         return 0;
     }
 
     if (comptime !platform.is_native) {
         // WASM: can't create pipes
-        @import("error.zig").SetLastError(50); // ERROR_NOT_SUPPORTED
+        kernel32_error.SetLastError(50); // ERROR_NOT_SUPPORTED
         return 0;
     }
 
@@ -2230,7 +1998,7 @@ pub fn CreatePipe(hReadPipe: usize, hWritePipe: usize, lpPipeAttributes: usize, 
         // reads GetLastError after FALSE, and a recycled code misdirects
         // its recovery (e.g. retrying a parameter error that is really EMFILE).
         log.err("KERNEL32: CreatePipe pipe() failed: {t}", .{err});
-        @import("error.zig").SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+        kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
         return 0;
     };
     @as(*u32, @ptrFromInt(hReadPipe)).* = @bitCast(fds[0]);
@@ -2331,40 +2099,14 @@ pub fn stub_TerminateProcess(hProcess: usize, uExitCode: u32) callconv(w32cc.WIN
             defer releaseChildProc(cp);
             if (cp.exitCode() == null) {
                 if (cp.child) |*child| {
-                    if (child.id) |pid| {
-                        // Child.kill sends SIGTERM then blocks in waitpid:
-                        // a child that ignores SIGTERM hangs this guest
-                        // thread forever, holding the slot and the process.
-                        // Escalate to SIGKILL (uncatchable) on a short grace
-                        // so TerminateProcess always reaps, as on Windows.
-                        signalChildGroup(pid, std.os.linux.SIG.TERM);
-                        var spins: usize = 0;
-                        while (spins < 100) : (spins += 1) {
-                            var wait_status: i32 = 0;
-                            const wrc = std.os.linux.waitpid(pid, &wait_status, std.os.linux.W.NOHANG);
-                            if (std.os.linux.errno(wrc) == .SUCCESS and wrc != 0) {
-                                child.id = null;
-                                break;
-                            }
-                            if (std.os.linux.errno(wrc) == .CHILD) {
-                                child.id = null;
-                                break;
-                            }
-                            runtime.pauseOrAdvance(1 * std.time.ns_per_ms);
-                        }
-                        if (child.id != null) {
-                            signalChildGroup(pid, std.os.linux.SIG.KILL);
-                            // The SIGKILL wait is the reap: a failure here
-                            // leaves a zombie and the slot evictable beside a
-                            // live process. Report it instead of recording a
-                            // clean exit over it.
-                            _ = child.wait(runtime.io()) catch |err| {
-                                log.err("TerminateProcess({x}): SIGKILLed child {d} could not be reaped: {t}", .{ hProcess, pid, err });
-                                return 0;
-                            };
-                            child.id = null;
-                        }
-                    }
+                    const pid = child.id;
+                    // A failure here leaves a zombie and the slot evictable
+                    // beside a live process. Report it instead of recording
+                    // a clean exit over it.
+                    terminateChild(child) catch |err| {
+                        log.err("TerminateProcess({x}): SIGKILLed child {?d} could not be reaped: {t}", .{ hProcess, pid, err });
+                        return 0;
+                    };
                 }
                 cp.setExitCode(uExitCode);
             }
@@ -2380,11 +2122,7 @@ pub fn GetExitCodeProcess(hProcess: usize, lpExitCode: usize) callconv(w32cc.WIN
 
     if (getChildProc(hProcess)) |cp| {
         defer releaseChildProc(cp);
-        if (cp.exitCode()) |code| {
-            @as(*u32, @ptrFromInt(lpExitCode)).* = code;
-        } else {
-            @as(*u32, @ptrFromInt(lpExitCode)).* = 259; // STILL_ACTIVE
-        }
+        @as(*u32, @ptrFromInt(lpExitCode)).* = cp.exitCode() orelse 259; // STILL_ACTIVE
         return 1;
     }
 
@@ -2396,7 +2134,7 @@ pub fn GetExitCodeProcess(hProcess: usize, lpExitCode: usize) callconv(w32cc.WIN
 /// Implementation status: Partially implemented
 pub fn GetExitCodeThread(hThread: usize, lpExitCode: usize) callconv(w32cc.WINAPI) i32 {
     if (lpExitCode == 0) {
-        @import("error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
         return 0;
     }
     if (getThreadInfo(hThread)) |ti| {
@@ -2405,7 +2143,7 @@ pub fn GetExitCodeThread(hThread: usize, lpExitCode: usize) callconv(w32cc.WINAP
         @as(*u32, @ptrFromInt(trace.addr(lpExitCode))).* = code;
         return 1;
     }
-    @import("error.zig").SetLastError(6); // ERROR_INVALID_HANDLE
+    kernel32_error.SetLastError(6); // ERROR_INVALID_HANDLE
     return 0;
 }
 
@@ -2416,6 +2154,18 @@ pub fn stub_SuspendThread(hThread: usize) callconv(w32cc.WINAPI) u32 {
 }
 
 // Module / atom / env-string
+
+/// Writes `file_name` under the main executable's directory. Null, leaving
+/// `buf` alone, when it and its NUL do not fit in `size`.
+fn copyExeDirPath(buf: [*]u8, size: u32, file_name: []const u8) ?u32 {
+    const dir = runtime.main_exe_dir;
+    const total = dir.len + file_name.len;
+    if (total >= size) return null;
+    @memcpy(buf[0..dir.len], dir);
+    @memcpy(buf[dir.len..total], file_name);
+    buf[total] = 0;
+    return @intCast(total);
+}
 
 /// Returns the path of the executable file of the current process.
 pub fn GetModuleFileNameA_Full(hModule: usize, lpFilename: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
@@ -2429,41 +2179,17 @@ pub fn GetModuleFileNameA_Full(hModule: usize, lpFilename: usize, nSize: u32) ca
         if (result > 0) return result;
 
         // Fallback to exe dir + generic name
-        const dir = runtime.main_exe_dir;
-        const exe_name = "program.exe";
-        const total = dir.len + exe_name.len;
-        if (total < nSize) {
-            @memcpy(buf[0..dir.len], dir);
-            @memcpy(buf[dir.len..total], exe_name);
-            buf[total] = 0;
-            return @intCast(total);
-        }
+        if (copyExeDirPath(buf, nSize, "program.exe")) |len| return len;
     }
 
     // Fallback: try to find module name from registry
     if (state.moduleForInstance(hModule)) |m| {
-        const dir = runtime.main_exe_dir;
-        const mname = m.name;
-        const total = dir.len + mname.len;
-        if (total < nSize) {
-            @memcpy(buf[0..dir.len], dir);
-            @memcpy(buf[dir.len..total], mname);
-            buf[total] = 0;
-            return @intCast(total);
-        }
+        if (copyExeDirPath(buf, nSize, m.name)) |len| return len;
     }
 
     // Last resort fallback: use main_exe_dir if available
     if (runtime.main_exe_dir.len > 0) {
-        const dir = runtime.main_exe_dir;
-        const exe_name = "program.exe";
-        const total = dir.len + exe_name.len;
-        if (total < nSize) {
-            @memcpy(buf[0..dir.len], dir);
-            @memcpy(buf[dir.len..total], exe_name);
-            buf[total] = 0;
-            return @intCast(total);
-        }
+        if (copyExeDirPath(buf, nSize, "program.exe")) |len| return len;
     }
     const name = "C:\\program.exe";
     const copy_len = @min(name.len, @as(usize, nSize) - 1);
@@ -2546,38 +2272,28 @@ pub fn GlobalAddAtomW(lpString: usize) callconv(w32cc.WINAPI) u16 {
 pub const computer_name = "ZINE";
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
+fn copyComputerName(comptime Unit: type, lpBuffer: usize, nSize: *u32) i32 {
+    const capacity = nSize.*;
+    nSize.* = computer_name.len + 1;
+    if (kernel32_path.copyAnsiString(Unit, computer_name, lpBuffer, capacity) > computer_name.len) {
+        kernel32_error.SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
+    return 1;
+}
+
 /// Identifies the local computer. On too-small buffer (or a null/in-size
 /// probe) reports the required size in characters incl. NUL via
 /// `nSize` and fails, per the Win32 contract.
 pub fn GetComputerNameA(lpBuffer: usize, nSize: *u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetComputerNameA\n", .{});
-    const required: u32 = computer_name.len + 1;
-    if (lpBuffer == 0 or nSize.* < required) {
-        nSize.* = required;
-        @import("error.zig").SetLastError(ERROR_INSUFFICIENT_BUFFER);
-        return 0;
-    }
-    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpBuffer)));
-    @memcpy(buf[0..computer_name.len], computer_name);
-    buf[computer_name.len] = 0;
-    nSize.* = required;
-    return 1;
+    return copyComputerName(u8, lpBuffer, nSize);
 }
 
 /// Wide twin of `GetComputerNameA`, reporting the same name.
 pub fn GetComputerNameW(lpBuffer: usize, nSize: *u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetComputerNameW\n", .{});
-    const required: u32 = computer_name.len + 1;
-    if (lpBuffer == 0 or nSize.* < required) {
-        nSize.* = required;
-        @import("error.zig").SetLastError(ERROR_INSUFFICIENT_BUFFER);
-        return 0;
-    }
-    const buf = @as([*]u16, @ptrFromInt(trace.addr(lpBuffer)));
-    for (computer_name, 0..) |c, i| buf[i] = c;
-    buf[computer_name.len] = 0;
-    nSize.* = required;
-    return 1;
+    return copyComputerName(u16, lpBuffer, nSize);
 }
 
 /// Wide twin of `SetEnvironmentVariableA`: narrows name/value through the
@@ -2589,22 +2305,10 @@ pub fn SetEnvironmentVariableW(lpName: usize, lpValue: usize) callconv(w32cc.WIN
     if (name_w.len == 0) return 0;
     var name_buf: [512]u8 = undefined;
     const name = ansi.narrowWide(name_w, &name_buf);
-    // Copy before the value conversion reuses any shared scratch: narrowWide
-    // writes into name_buf, and SetEnvironmentVariableA reads name first.
-    var name_copy: [512]u8 = undefined;
-    const name_len = @min(name.len, name_copy.len);
-    @memcpy(name_copy[0..name_len], name[0..name_len]);
-    name_copy[name_len] = 0;
-    if (lpValue == 0) {
-        return SetEnvironmentVariableA(@intFromPtr(&name_copy), 0);
-    }
+    if (lpValue == 0) return SetEnvironmentVariableA(@intFromPtr(name.ptr), 0);
     var value_buf: [1024]u8 = undefined;
     const value = ansi.narrowWide(trace.c_span_w(lpValue), &value_buf);
-    var value_copy: [1024]u8 = undefined;
-    const value_len = @min(value.len, value_copy.len);
-    @memcpy(value_copy[0..value_len], value[0..value_len]);
-    value_copy[value_len] = 0;
-    return SetEnvironmentVariableA(@intFromPtr(&name_copy), @intFromPtr(&value_copy));
+    return SetEnvironmentVariableA(@intFromPtr(name.ptr), @intFromPtr(value.ptr));
 }
 
 /// Expands every `%NAME%` in `src` through the guest environment (guest
@@ -2632,9 +2336,9 @@ fn expandEnvironmentInto(alloc: std.mem.Allocator, src: []const u8, out: *std.Ar
             continue;
         }
         const name = src[i + 1 .. end];
-        if (getEnvValue(name)) |lookup| {
-            defer std.heap.page_allocator.free(lookup.value);
-            out.appendSlice(alloc, lookup.value) catch return false;
+        if (getEnvValue(name)) |value| {
+            defer std.heap.page_allocator.free(value);
+            out.appendSlice(alloc, value) catch return false;
         } else {
             out.appendSlice(alloc, src[i .. end + 1]) catch return false;
         }
@@ -2643,16 +2347,15 @@ fn expandEnvironmentInto(alloc: std.mem.Allocator, src: []const u8, out: *std.Ar
     return true;
 }
 
-/// Copies `expanded` (narrow) chars into a guest narrow buffer, returning
-/// the required size incl. NUL. Writes only when the buffer holds the
-/// whole string plus NUL; a null/short buffer just reports the size.
-fn copyExpandedA(expanded: []const u8, lpDst: usize, nSize: u32) u32 {
-    if (lpDst != 0 and @as(usize, nSize) > expanded.len) {
-        const dst = @as([*]u8, @ptrFromInt(trace.addr(lpDst)));
-        @memcpy(dst[0..expanded.len], expanded);
-        dst[expanded.len] = 0;
-    }
-    return @intCast(expanded.len + 1);
+/// Writes the expansion of `src` when the buffer holds the whole string plus
+/// NUL; a null/short buffer just reports the size. Returns the required size
+/// incl. NUL either way, 0 when out of memory.
+fn copyExpanded(comptime Unit: type, src: []const u8, lpDst: usize, nSize: u32) u32 {
+    var expanded: std.ArrayList(u8) = .empty;
+    defer expanded.deinit(std.heap.page_allocator);
+    if (!expandEnvironmentInto(std.heap.page_allocator, src, &expanded)) return 0;
+    _ = kernel32_path.copyAnsiString(Unit, expanded.items, lpDst, nSize);
+    return @intCast(expanded.items.len + 1);
 }
 
 /// ExpandEnvironmentStringsA — expands %VARIABLE% references in a string.
@@ -2662,49 +2365,23 @@ fn copyExpandedA(expanded: []const u8, lpDst: usize, nSize: u32) u32 {
 /// an allocation failure returns 0)
 pub fn ExpandEnvironmentStringsA(lpSrc: usize, lpDst: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
     if (lpSrc == 0) {
-        @import("error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
         return 0;
     }
     const src = trace.c_span(lpSrc);
     if (trace.enable_tracing) trace.print("KERNEL32: ExpandEnvironmentStringsA('{s}')\n", .{src});
-
-    var expanded: std.ArrayList(u8) = .empty;
-    defer expanded.deinit(std.heap.page_allocator);
-    if (!expandEnvironmentInto(std.heap.page_allocator, src, &expanded)) return 0;
-    return copyExpandedA(expanded.items, lpDst, nSize);
+    return copyExpanded(u8, src, lpDst, nSize);
 }
 
 /// Wide twin of `ExpandEnvironmentStringsA`: expands in the narrow store,
 /// then widens. The return value is the required size in WCHARs incl. NUL.
 pub fn ExpandEnvironmentStringsW(lpSrc: usize, lpDst: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
     if (lpSrc == 0) {
-        @import("error.zig").SetLastError(87); // ERROR_INVALID_PARAMETER
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
         return 0;
     }
-    const src_w = trace.c_span_w(lpSrc);
     var narrow_src: [2048]u8 = undefined;
-    const src = ansi.narrowWide(src_w, &narrow_src);
-    var expanded: std.ArrayList(u8) = .empty;
-    defer expanded.deinit(std.heap.page_allocator);
-    if (!expandEnvironmentInto(std.heap.page_allocator, src, &expanded)) return 0;
-    // Widen through UTF-8-aware conversion so a CP1252 value byte does not
-    // widen as one code unit per byte for values above 0x7F differently
-    // from GetEnvironmentVariableW (which widens byte-by-byte): values here
-    // reached the store as CP1252 bytes, so decode CP1252 to code points.
-    var wide_buf: [2048]u16 = undefined;
-    var wide_len: usize = 0;
-    for (expanded.items) |b| {
-        if (wide_len >= wide_buf.len) break;
-        wide_buf[wide_len] = @intCast(ansi.byteToCodepoint(b));
-        wide_len += 1;
-    }
-    const wide = wide_buf[0..wide_len];
-    if (lpDst != 0 and @as(usize, nSize) > wide.len) {
-        const dst = @as([*]u16, @ptrFromInt(trace.addr(lpDst)));
-        @memcpy(dst[0..wide.len], wide);
-        dst[wide.len] = 0;
-    }
-    return @intCast(wide.len + 1);
+    return copyExpanded(u16, ansi.narrowWide(trace.c_span_w(lpSrc), &narrow_src), lpDst, nSize);
 }
 
 test "GetComputerNameA/W report the same name and size contract" {
@@ -2730,7 +2407,6 @@ test "GetComputerNameA/W report the same name and size contract" {
 }
 
 test "ExpandEnvironmentStringsA expands guest vars and keeps unknowns literal" {
-    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -2764,7 +2440,6 @@ test "ExpandEnvironmentStringsA expands guest vars and keeps unknowns literal" {
 }
 
 test "ExpandEnvironmentStringsW widens the A expansion" {
-    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -2793,7 +2468,6 @@ test "ExpandEnvironmentStringsW widens the A expansion" {
 }
 
 test "SetEnvironmentVariableW shares the A store" {
-    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -3354,7 +3028,6 @@ test "resetProcCache drops entries so no address outlives its guest memory" {
 }
 
 test "SetEnvironmentVariableA NULL value deletes and shadows inherited vars" {
-    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -3409,7 +3082,6 @@ test "GetExitCodeThread reports running, finished, and invalid handles" {
 }
 
 test "deleting an absent environment variable twice keeps one tombstone" {
-    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -3446,7 +3118,6 @@ test "deleting an absent environment variable twice keeps one tombstone" {
 }
 
 test "cycling an environment variable reuses its slot" {
-    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -3485,7 +3156,6 @@ test "cycling an environment variable reuses its slot" {
 
 test "operator ZINE_ settings are not guest environment variables" {
     // Inherited host block carries ZINE_SEED; the guest must not read it.
-    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     msvcrt.msvcrt_env_vars = .empty;
@@ -3496,17 +3166,14 @@ test "operator ZINE_ settings are not guest environment variables" {
         msvcrt.global_envp = saved_envp;
     }
     try std.testing.expect(getEnvValue("ZINE_SEED") == null);
-    // getEnvValue returns an owned copy the caller frees; read its value
-    // through EnvLookup rather than expecting a bare slice.
     {
         const other = getEnvValue("OTHER").?;
-        defer std.heap.page_allocator.free(other.value);
-        try std.testing.expectEqualStrings("1", other.value);
+        defer std.heap.page_allocator.free(other);
+        try std.testing.expectEqualStrings("1", other);
     }
 }
 
 test "GetEnvironmentVariableW widens CP1252 bytes, not C1 controls" {
-    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     var empty_envp: [1]?[*:0]const u8 = .{null};
@@ -3551,7 +3218,6 @@ test "GetEnvironmentVariableW widens CP1252 bytes, not C1 controls" {
 }
 
 test "GetEnvironmentStringsW widens host UTF-8, not bytes" {
-    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
     const saved_init = msvcrt.global_env_initialized;
@@ -3574,7 +3240,6 @@ test "GetEnvironmentStringsW widens host UTF-8, not bytes" {
 }
 
 test "GetModuleFileNameA/W cut a UTF-8 host path on a code point boundary" {
-    const msvcrt = @import("../msvcrt/state.zig");
     const saved_argc = msvcrt.global_argc;
     const saved_argv = msvcrt.global_argv;
     const saved_env = state.global_env;
@@ -3604,7 +3269,6 @@ test "GetModuleFileNameA/W cut a UTF-8 host path on a code point boundary" {
 }
 
 test "environment override table is bounded" {
-    const msvcrt = @import("../msvcrt/state.zig");
     const saved_vars = msvcrt.msvcrt_env_vars;
     var empty_envp: [1]?[*:0]const u8 = .{null};
     const saved_envp = msvcrt.global_envp;
