@@ -269,7 +269,7 @@ fn processCommand(cmd: Command) void {
             c.fltk_set_control_checked(uc.id, @intFromBool(uc.checked));
         },
         .set_listbox_items => |sl| {
-            c.fltk_set_listbox_items(sl.id, @ptrCast(sl.items.ptr));
+            c.fltk_set_listbox_items(sl.id, sl.items.ptr, @intCast(sl.items.len));
         },
         .set_control_color => |sc| {
             c.fltk_set_control_color(sc.id, sc.color);
@@ -291,8 +291,8 @@ fn processCommand(cmd: Command) void {
         },
         .enable_menu_item => |em| c.fltk_enable_menu_item(@bitCast(em.id), @intFromBool(em.enabled)),
         .check_menu_item => |cm| c.fltk_check_menu_item(@bitCast(cm.id), @intFromBool(cm.checked)),
-        .show_dialog => |json| processDialogJson(json),
-        .show_controls => |json| processControlsJson(json),
+        .show_dialog => |json| processDialogJson(json, .modal),
+        .show_controls => |json| processDialogJson(json, .window),
         .close_dialog => c.fltk_close_dialog(),
         .close_find_dialog => c.fltk_close_find_dialog(),
         .set_clipboard => |text| {
@@ -436,26 +436,31 @@ fn addMenuEntries(items: []const std.json.Value) void {
     }
 }
 
-/// Dialog items built from one custom_dialog record; the rest are dropped.
-const max_dialog_items = 64;
-
-/// Parse a custom_dialog JSON and build the FLTK modal dialog.
-fn processDialogJson(json: []const u8) void {
-    const parsed = parseRecord("custom_dialog", json, .object) orelse return;
+/// Parse a custom_dialog JSON and build the FLTK modal dialog, or a
+/// show_controls JSON and place the controls into the main window.
+fn processDialogJson(json: []const u8, where: enum { modal, window }) void {
+    const parsed = parseRecord("dialog", json, .object) orelse return;
     defer parsed.deinit();
     const root = parsed.value.object;
 
-    var title: [256]u8 = undefined;
-    c.fltk_show_dialog(cString(&title, jsonString(root, "title")), jsonInt(i32, root, "cx", 200), jsonInt(i32, root, "cy", 120));
-    var item_count: usize = 0;
+    var title_buf: [256]u8 = undefined;
+    const title = cString(&title_buf, jsonString(root, "title"));
+    const cx = jsonInt(i32, root, "cx", 200);
+    const cy = jsonInt(i32, root, "cy", 120);
+    switch (where) {
+        .modal => c.fltk_show_dialog(title, cx, cy),
+        .window => c.fltk_begin_controls(title, cx, cy),
+    }
+    const add = switch (where) {
+        .modal => &c.fltk_add_dialog_item,
+        .window => &c.fltk_add_dialog_control,
+    };
     for (jsonItems(root, "items")) |item| {
         if (item != .object) continue;
-        if (item_count == max_dialog_items) break;
-        item_count += 1;
         const o = item.object;
-        var class: [32]u8 = undefined;
-        var text: [256]u8 = undefined;
-        c.fltk_add_dialog_item(
+        var class: [64]u8 = undefined;
+        var text: [512]u8 = undefined;
+        add(
             cString(&class, jsonString(o, "class")),
             jsonInt(i32, o, "id", 0),
             jsonInt(i32, o, "x", 0),
@@ -466,29 +471,7 @@ fn processDialogJson(json: []const u8) void {
             jsonInt(u32, o, "style", 0),
         );
     }
-    c.fltk_finish_dialog();
-}
-
-/// Parse a show_controls JSON and place the controls into the main window.
-fn processControlsJson(json: []const u8) void {
-    const parsed = parseRecord("show_controls", json, .object) orelse return;
-    defer parsed.deinit();
-    for (jsonItems(parsed.value.object, "items")) |item| {
-        if (item != .object) continue;
-        const o = item.object;
-        var class: [64]u8 = undefined;
-        var text: [512]u8 = undefined;
-        c.fltk_add_control(
-            cString(&class, jsonString(o, "class")),
-            jsonInt(i32, o, "id", 0),
-            jsonInt(i32, o, "x", 0),
-            jsonInt(i32, o, "y", 0),
-            jsonInt(i32, o, "cx", 40),
-            jsonInt(i32, o, "cy", 14),
-            jsonInt(u32, o, "style", 0),
-            cString(&text, jsonString(o, "text")),
-        );
-    }
+    if (where == .modal) c.fltk_finish_dialog();
 }
 
 /// Parse a set_icon JSON {"type":"set_icon","base64":"..."} and apply it.

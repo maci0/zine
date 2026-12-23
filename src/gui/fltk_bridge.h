@@ -47,13 +47,19 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
 void fltk_finish_dialog(void);
 void fltk_close_dialog(void);
 
+/* Modeless dialog drawn in the main window: replaces its controls and size.
+ * Coordinates are dialog units, as for the modal dialog. */
+void fltk_begin_controls(const char* title, int cx, int cy);
+void fltk_add_dialog_control(const char* cls, int id, int x, int y, int cx, int cy,
+                             const char* text, unsigned style);
+
 /* Controls (buttons, labels, status bar, progress bar) */
 void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
                       unsigned style, const char* text);
 void fltk_update_control_text(int id, const char* text);
 void fltk_update_control_value(int id, int value);
 void fltk_set_control_checked(int id, int checked);
-void fltk_set_listbox_items(int id, const char* items);
+void fltk_set_listbox_items(int id, const char* items, int count);  /* `count` bytes, one item per line */
 void fltk_set_control_color(int id, unsigned color);
 void fltk_open_color_dialog(unsigned initial);
 void fltk_update_control_range(int id, int min, int max);
