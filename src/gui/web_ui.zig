@@ -956,6 +956,9 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             if (deregister(stream)) stream.close(runtime.io());
             clients_mutex.unlock();
             log.info("WebUI: client {d}: WebSocket disconnected", .{client_id});
+            // Not the next request: the descriptor is closed, and may already
+            // belong to another connection or a guest file.
+            return;
         } else {
             // Static assets carry the same Host gate as the upgrade above.
             // A rebinding page that fetches the document under its own name
@@ -2058,11 +2061,14 @@ test "a find action with a wrong-typed style flag is refused, not searched diffe
 
 const file_recorder = struct {
     var calls: usize = 0;
+    var buf: [128]u8 = undefined;
     var last: []const u8 = "";
 
+    /// The path is freed when the callback returns.
     fn record(path: []const u8) void {
         calls += 1;
-        last = path;
+        last = buf[0..path.len];
+        @memcpy(buf[0..path.len], path);
     }
 };
 
