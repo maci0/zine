@@ -392,12 +392,12 @@ pub fn main(init: std.process.Init) !void {
     var environment = Environment.init(allocator);
     defer environment.deinit();
 
-    try runner.registerAllStubs(&environment, @intFromPtr(&x86_thunks.not_implemented_stub));
-
     // On x86_64, initialize the compat thunk pool for 32-bit PE execution
     if (comptime platform.is_x86_64) {
         try compat_thunks.init();
     }
+
+    try runner.registerAllStubs(&environment, @intFromPtr(&x86_thunks.not_implemented_stub));
 
     // Search paths: CWD + the target's directory + BAT PATH or host PATH
     var extra_paths: std.ArrayList([]const u8) = .empty;

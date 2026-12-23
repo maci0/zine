@@ -95,6 +95,10 @@ const SoundBufferState = struct {
 var buffer_pool: [MAX_SOUND_BUFFERS]SoundBufferState = @as([MAX_SOUND_BUFFERS]SoundBufferState, @splat(.{}));
 var buffer_pool_count: u32 = 0;
 
+/// The primary buffer every guest shares. It has a format, a volume and a play
+/// state of its own, but no samples: nothing mixes from it.
+var primary_buffer: SoundBufferState = .{};
+
 /// Look up buffer state by `this` COM pointer. Caller must hold
 /// `dsound_mutex` (the pool swap/claim races otherwise).
 inline fn findBufferLocked(this: usize) ?*SoundBufferState {
@@ -102,9 +106,7 @@ inline fn findBufferLocked(this: usize) ?*SoundBufferState {
         if (i >= buffer_pool_count) break;
         if (@intFromPtr(&buf.com_obj) == this) return buf;
     }
-    // Fall back to buffer 0 if found
-    if (buffer_pool_count > 0) return &buffer_pool[0];
-    return null;
+    return if (@intFromPtr(&primary_buffer.com_obj) == this) &primary_buffer else null;
 }
 
 /// Value copy of a buffer's fields. SoundBufferState holds a guest-
@@ -120,14 +122,14 @@ fn snapshotBuffer(this: usize) ?SoundBufferState {
 // --- COM Instances ---
 
 var global_dsound: IDirectSound = undefined;
-var global_dsbuffer_primary: IDirectSoundBuffer = undefined;
 var dsound_vtbl: IDirectSoundVtbl = undefined;
 var dsbuffer_vtbl: IDirectSoundBufferVtbl = undefined;
 
 /// Truncate a host pointer to a 32-bit address for COM vtable entries
 /// and register it as a native import with correct param count.
-const comPtr = @import("../x86/thunks.zig").comPtr;
-const noop = @import("com_noop.zig").noop;
+const noop = @import("com.zig").noop;
+const method = @import("com.zig").method;
+const callGuest = @import("com.zig").callGuest;
 
 // --- IDirectSound Implementation ---
 
@@ -190,7 +192,7 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
         if (desc.dwFlags & w32.DSBCAPS_PRIMARYBUFFER != 0) {
             if (trace.enable_tracing) trace.print("DSOUND:   -> primary buffer\n", .{});
             if (ppDSBuffer != 0) {
-                @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = @truncate(@intFromPtr(&global_dsbuffer_primary));
+                @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = @truncate(@intFromPtr(&primary_buffer.com_obj));
             }
             return 0;
         }
@@ -218,8 +220,8 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
             // Set buffer size
             const buf_size = if (desc.dwBufferBytes > 0) @min(desc.dwBufferBytes, 262144) else 65536;
             var data_ptr: ?[*]u8 = null;
-            if (@import("kernel32/state.zig").global_env) |genv| {
-                const data = genv.allocator.alloc(u8, buf_size) catch {
+            if (@import("kernel32/state.zig").global_env != null) {
+                const data = @import("com.zig").allocLockable(buf_size) orelse {
                     dsound_mutex.lock();
                     buffer_pool[idx].allocated = false;
                     dsound_mutex.unlock();
@@ -375,7 +377,8 @@ fn dsbuffer_Lock(this: usize, dwOffset: u32, dwBytes: u32, ppvAudioPtr1: usize, 
 
     var offset = dwOffset;
     var bytes = dwBytes;
-    if (buf.size == 0) return 0;
+    // Only the primary has no samples; writing to it takes DSSCL_WRITEPRIMARY.
+    if (buf.size == 0) return @bitCast(@as(u32, 0x88780046)); // DSERR_PRIOLEVEL
 
     if (dwFlags & w32.DSBLOCK_FROMWRITECURSOR != 0) {
         // Advance the live buffer (not this snapshot) so the write cursor
@@ -523,6 +526,7 @@ fn pushAudioWithEffects(snap: SoundBufferState, raw: []const u8) void {
 
 /// Tells the backend the buffer's format, once per SetFormat.
 fn sendFormatOnce(buf: SoundBufferState) void {
+    if (buf.size == 0) return; // the primary: the secondary buffers carry the samples
     dsound_mutex.lock();
     const need_fmt = !format_sent;
     if (need_fmt) format_sent = true;
@@ -735,8 +739,12 @@ fn dsbuffer_Release(this: *anyopaque) callconv(w32cc.WINAPI) u32 {
         dsound_mutex.unlock();
         return 0;
     };
+    if (live == &primary_buffer) {
+        live.playing = false;
+        dsound_mutex.unlock();
+        return 0;
+    }
     const data_ptr = live.data;
-    const data_size = live.size;
     const had_data = live.has_data;
     live.has_data = false;
     live.allocated = false;
@@ -744,11 +752,7 @@ fn dsbuffer_Release(this: *anyopaque) callconv(w32cc.WINAPI) u32 {
     live.size = 0;
     live.com_obj.lpVtbl = 0;
     dsound_mutex.unlock();
-    if (had_data) {
-        if (@import("kernel32/state.zig").global_env) |genv| {
-            genv.allocator.free(data_ptr[0..data_size]);
-        }
-    }
+    if (had_data) @import("shared.zig").raw_free(data_ptr);
     return 0;
 }
 
@@ -760,11 +764,11 @@ pub fn register(environment: *env.Environment) !void {
     const d3 = noop(3, "DSOUND: DummyStub3");
 
     dsound_vtbl = .{
-        .QueryInterface = comPtr(dsound_QueryInterface, "IDirectSound::QueryInterface"),
+        .QueryInterface = method(dsound_QueryInterface),
         .AddRef = d1,
         .Release = d1,
-        .CreateSoundBuffer = comPtr(dsound_CreateSoundBuffer, "IDirectSound::CreateSoundBuffer"),
-        .GetCaps = comPtr(dsound_GetCaps, "IDirectSound::GetCaps"),
+        .CreateSoundBuffer = method(dsound_CreateSoundBuffer),
+        .GetCaps = method(dsound_GetCaps),
         .DuplicateSoundBuffer = d3,
         .SetCooperativeLevel = noop(3, "DSOUND: IDirectSound::SetCooperativeLevel"),
         .Compact = d1,
@@ -776,37 +780,34 @@ pub fn register(environment: *env.Environment) !void {
     dsbuffer_vtbl = .{
         .QueryInterface = d3,
         .AddRef = d1,
-        .Release = comPtr(dsbuffer_Release, "IDirectSoundBuffer::Release"),
-        .GetCaps = comPtr(dsbuffer_GetCaps, "IDirectSoundBuffer::GetCaps"),
-        .GetCurrentPosition = comPtr(dsbuffer_GetCurrentPosition, "IDirectSoundBuffer::GetCurrentPosition"),
-        .GetFormat = comPtr(dsbuffer_GetFormat, "IDirectSoundBuffer::GetFormat"),
-        .GetVolume = comPtr(dsbuffer_GetVolume, "IDirectSoundBuffer::GetVolume"),
-        .GetPan = comPtr(dsbuffer_GetPan, "IDirectSoundBuffer::GetPan"),
+        .Release = method(dsbuffer_Release),
+        .GetCaps = method(dsbuffer_GetCaps),
+        .GetCurrentPosition = method(dsbuffer_GetCurrentPosition),
+        .GetFormat = method(dsbuffer_GetFormat),
+        .GetVolume = method(dsbuffer_GetVolume),
+        .GetPan = method(dsbuffer_GetPan),
         .GetFrequency = d2,
-        .GetStatus = comPtr(dsbuffer_GetStatus, "IDirectSoundBuffer::GetStatus"),
+        .GetStatus = method(dsbuffer_GetStatus),
         .Initialize = d3,
-        .Lock = comPtr(dsbuffer_Lock, "IDirectSoundBuffer::Lock"),
-        .Play = comPtr(dsbuffer_Play, "IDirectSoundBuffer::Play"),
-        .SetCurrentPosition = comPtr(dsbuffer_SetCurrentPosition, "IDirectSoundBuffer::SetCurrentPosition"),
-        .SetFormat = comPtr(dsbuffer_SetFormat, "IDirectSoundBuffer::SetFormat"),
-        .SetVolume = comPtr(dsbuffer_SetVolume, "IDirectSoundBuffer::SetVolume"),
-        .SetPan = comPtr(dsbuffer_SetPan, "IDirectSoundBuffer::SetPan"),
+        .Lock = method(dsbuffer_Lock),
+        .Play = method(dsbuffer_Play),
+        .SetCurrentPosition = method(dsbuffer_SetCurrentPosition),
+        .SetFormat = method(dsbuffer_SetFormat),
+        .SetVolume = method(dsbuffer_SetVolume),
+        .SetPan = method(dsbuffer_SetPan),
         .SetFrequency = d2,
-        .Stop = comPtr(dsbuffer_Stop, "IDirectSoundBuffer::Stop"),
-        .Unlock = comPtr(dsbuffer_Unlock, "IDirectSoundBuffer::Unlock"),
+        .Stop = method(dsbuffer_Stop),
+        .Unlock = method(dsbuffer_Unlock),
         .Restore = d1,
     };
 
     global_dsound.lpVtbl = @truncate(@intFromPtr(&dsound_vtbl));
-    global_dsbuffer_primary.lpVtbl = @truncate(@intFromPtr(&dsbuffer_vtbl));
+    primary_buffer.com_obj.lpVtbl = @truncate(@intFromPtr(&dsbuffer_vtbl));
 
     const builtin_module = "DSOUND.dll";
     try environment.addBuiltinExportComptime(builtin_module, ordinals.DSOUND.DirectSoundCreate, stub_DirectSoundCreate);
     try environment.addBuiltinExportComptime(builtin_module, "DirectSoundCreate", stub_DirectSoundCreate);
     try environment.addBuiltinExportComptime(builtin_module, "DirectSoundEnumerateA", stub_DirectSoundEnumerateA);
-
-    environment.addBuiltinVtableComptime(IDirectSoundVtbl, &dsound_vtbl);
-    environment.addBuiltinVtableComptime(IDirectSoundBufferVtbl, &dsbuffer_vtbl);
 }
 
 fn stub_DirectSoundCreate(pcGuidDevice: usize, ppDS: usize, pUnkOuter: usize) callconv(w32cc.WINAPI) i32 {
@@ -823,8 +824,7 @@ fn stub_DirectSoundEnumerateA(lpDSEnumCallback: usize, lpContext: usize) callcon
     if (trace.enable_tracing) trace.print("DSOUND: DirectSoundEnumerateA()\n", .{});
     if (lpDSEnumCallback != 0) {
         // Call the callback with NULL GUID (default device)
-        const cb = @as(*const fn (usize, usize, usize, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(lpDSEnumCallback));
-        _ = cb(0, @intFromPtr("Primary Sound Driver"), @intFromPtr(""), lpContext);
+        _ = callGuest(lpDSEnumCallback, .{ 0, "Primary Sound Driver", "", lpContext });
     }
     return 0;
 }
@@ -898,4 +898,62 @@ test "play cursor: a poll gap past u32 bytes wraps looping and stops one-shot" {
     var one_shot = SoundBufferState{ .playing = true, .play_start_ns = base, .size = 1000, .bytes_per_sec = 176400, .play_cursor = 900 };
     try testing.expectEqual(@as(u32, 1000), advancePlayCursor(&one_shot, base + gap));
     try testing.expect(!one_shot.playing);
+}
+
+test "DirectSound vtables match the SDK's slot count and argument counts" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    try register(&environment);
+    const expectArity = @import("com.zig").expectArity;
+    try expectArity("31142331222", &dsound_vtbl);
+    try expectArity("311234222238422222151", &dsbuffer_vtbl);
+}
+
+test "buffers handed out by Lock lie below 4 GiB" {
+    const state = @import("kernel32/state.zig");
+    var environment = env.Environment.init(std.heap.page_allocator);
+    defer environment.deinit();
+    const saved_env = state.global_env;
+    state.global_env = &environment;
+    defer state.global_env = saved_env;
+    try register(&environment);
+
+    const desc = w32.DSBUFFERDESC{ .dwSize = 20, .dwFlags = 0, .dwBufferBytes = 4096, .dwReserved = 0, .lpwfxFormat = 0 };
+    var buffer: u32 = 0;
+    try std.testing.expectEqual(@as(i32, 0), dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&buffer), 0));
+    defer _ = dsbuffer_Release(@ptrFromInt(buffer));
+    const data = snapshotBuffer(buffer).?.data;
+    var locked: [4]u32 = @splat(0);
+    try std.testing.expectEqual(@as(i32, 0), dsbuffer_Lock(buffer, 0, 4096, @intFromPtr(&locked[0]), @intFromPtr(&locked[1]), @intFromPtr(&locked[2]), @intFromPtr(&locked[3]), 0));
+    try std.testing.expectEqual(@intFromPtr(data), locked[0]);
+}
+
+test "the primary buffer does not stand in for the first secondary buffer" {
+    const state = @import("kernel32/state.zig");
+    var environment = env.Environment.init(std.heap.page_allocator);
+    defer environment.deinit();
+    const saved_env = state.global_env;
+    state.global_env = &environment;
+    defer state.global_env = saved_env;
+    try register(&environment);
+
+    var desc = w32.DSBUFFERDESC{ .dwSize = 20, .dwFlags = 0, .dwBufferBytes = 4096, .dwReserved = 0, .lpwfxFormat = 0 };
+    var secondary: u32 = 0;
+    _ = dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&secondary), 0);
+    defer _ = dsbuffer_Release(@ptrFromInt(secondary));
+    desc.dwFlags = w32.DSBCAPS_PRIMARYBUFFER;
+    desc.dwBufferBytes = 0;
+    var primary: u32 = 0;
+    _ = dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&primary), 0);
+    _ = dsbuffer_SetVolume(primary, -1000);
+    _ = dsbuffer_Play(primary, 0, 0, 1);
+    _ = dsbuffer_Release(@ptrFromInt(primary));
+
+    var volume: i32 = 1;
+    var status: u32 = 99;
+    _ = dsbuffer_GetVolume(secondary, @intFromPtr(&volume));
+    _ = dsbuffer_GetStatus(secondary, @intFromPtr(&status));
+    try std.testing.expectEqual(@as(i32, 0), volume);
+    try std.testing.expectEqual(@as(u32, 0), status);
+    try std.testing.expectEqual(@as(u32, 4096), snapshotBuffer(secondary).?.size);
 }
