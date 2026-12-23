@@ -194,8 +194,8 @@ pub fn decode(bytes: []const u8) Instruction {
         0x80...0x83, 0xC0, 0xC1, 0xD0...0xD3, 0xF6, 0xF7, 0xFE, 0xFF => pos = decodeModRM(bytes, pos, &insn, .rm_only),
         // POP, MOV r/m, imm, x87
         0x8F, 0xC6, 0xC7, 0xD8...0xDF => pos = decodeModRM(bytes, pos, &insn, .rm_only),
-        // NOP, PSxx imm8, SETcc, Group 15, BTx imm8
-        0x0F18...0x0F1F, 0x0F71...0x0F73, 0x0F90...0x0F9F, 0x0FAE, 0x0FBA => pos = decodeModRM(bytes, pos, &insn, .rm_only),
+        // NOP, PSxx imm8, SETcc, Group 15, BTx imm8, CMPXCHG8B
+        0x0F18...0x0F1F, 0x0F71...0x0F73, 0x0F90...0x0F9F, 0x0FAE, 0x0FBA, 0x0FC7 => pos = decodeModRM(bytes, pos, &insn, .rm_only),
 
         // Register in the opcode's low bits: INC, DEC, PUSH, POP, XCHG EAX,
         // MOV r, imm and BSWAP.

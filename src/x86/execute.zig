@@ -959,11 +959,10 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
         0x1E => cpu.push32(cpu.ds), // PUSH DS
         0x1F => cpu.ds = @truncate(cpu.pop32()), // POP DS
 
-        // BCD adjust (stub: update flags minimally).
-        0x27, 0x2F, 0x37, 0x3F => {
-            // DAA/DAS/AAA/AAS — rarely used, stub as no-op
-            log.warn("x86: BCD adjust 0x{X:0>2} stubbed at 0x{X}", .{ opcode, eip });
-        },
+        // DAA, DAS, AAA, AAS (27, 2F, 37, 3F), AAM, AAD (D4, D5)
+        0x27, 0x2F => execDecimalAdjust(cpu, opcode == 0x2F),
+        0x37, 0x3F => execAsciiAdjust(cpu, opcode == 0x3F),
+        0xD4, 0xD5 => execAsciiScale(cpu, opcode == 0xD5, @truncate(insn.imm)),
 
         // PUSHAD, PUSHAW (60): EAX to EDI, with ESP as it was before
         0x60 => {
@@ -1034,11 +1033,6 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
             cpu.setReg8(0, cpu.memory.read8(addr));
         },
 
-        // AAM/AAD (D4/D5) — stub
-        0xD4, 0xD5 => {
-            log.warn("x86: AAM/AAD stubbed at 0x{X}", .{eip});
-        },
-
         // Multi-byte NOP (0F 1F and 0F 18-1E)
         0x0F18, 0x0F19, 0x0F1A, 0x0F1B, 0x0F1C, 0x0F1D, 0x0F1E, 0x0F1F => {},
 
@@ -1068,6 +1062,19 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
             // mismatch path overwrote it.
             cpu.flags.update(.sub, insn.op_size, acc -% dst, acc, dst);
         },
+
+        // CMPXCHG8B (0F C7 /1): changes ZF alone.
+        0x0FC7 => if (insn.modrm_reg == 1 and insn.op0_kind == .mem) {
+            const addr = cpu.effectiveAddress(insn);
+            const old = cpu.memory.load(u64, addr);
+            const equal = old == readWideAccumulator(cpu, .dword);
+            if (equal) {
+                cpu.memory.store(u64, addr, @as(u64, cpu.ecx) << 32 | cpu.ebx);
+            } else {
+                writeWideAccumulator(cpu, .dword, old);
+            }
+            cpu.flags.assignFlags(flags_mod.FLAG_ZF, equal);
+        } else handleUnimplementedOpcode(cpu, insn, eip),
 
         // LSL/LAR (0F 02/03) — stub
         0x0F02, 0x0F03 => {
@@ -1447,6 +1454,46 @@ fn writeWideAccumulator(cpu: *Cpu, size: OpSize, val: u64) void {
     if (size == .byte) return cpu.setReg16(0, @truncate(val));
     writeRegSized(cpu, 0, @truncate(val), size);
     writeRegSized(cpu, 2, @truncate(val >> size.bits()), size);
+}
+
+/// DAA and DAS: packs AL back to two decimal digits after an addition or a
+/// subtraction (`negate`) of packed values.
+fn execDecimalAdjust(cpu: *Cpu, negate: bool) void {
+    const al = cpu.getReg8(0);
+    const low = al & 0xF > 9 or cpu.flags.getAF();
+    const high = al > 0x99 or cpu.flags.getCF();
+    const adjust = (if (low) @as(u8, 0x06) else 0) + (if (high) @as(u8, 0x60) else 0);
+    const result = if (negate) al -% adjust else al +% adjust;
+    cpu.setReg8(0, result);
+    // The low digit's own carry counts even when the high one is in range.
+    const cf = high or (low and if (negate) al < 0x06 else al > 0xF9);
+    cpu.flags.update(.logic, .byte, result, 0, 0);
+    cpu.flags.assignFlags(flags_mod.FLAG_AF, low);
+    cpu.flags.assignFlags(flags_mod.FLAG_CF, cf);
+}
+
+/// AAA and AAS: leaves one decimal digit in AL and carries into AH after an
+/// addition or a subtraction (`negate`).
+fn execAsciiAdjust(cpu: *Cpu, negate: bool) void {
+    const ax = cpu.getReg16(0);
+    const carry = ax & 0xF > 9 or cpu.flags.getAF();
+    const adjusted = if (!carry) ax else if (negate) ax -% 0x106 else ax +% 0x106;
+    cpu.setReg16(0, adjusted & 0xFF0F);
+    cpu.flags.assignFlags(flags_mod.FLAG_AF | flags_mod.FLAG_CF, carry);
+}
+
+/// AAM splits AL into digits of `base` in AH and AL, AAD (`join`) puts them
+/// back together. AAM with a zero base raises #DE.
+fn execAsciiScale(cpu: *Cpu, join: bool, base: u8) void {
+    if (!join and base == 0) {
+        cpu.halted = true;
+        return;
+    }
+    const al = cpu.getReg8(0);
+    const result: u8 = if (join) al +% cpu.getReg8(4) *% base else al % base;
+    cpu.setReg8(4, if (join) 0 else al / base);
+    cpu.setReg8(0, result);
+    cpu.flags.update(.logic, .byte, result, 0, 0);
 }
 
 /// Executes Group 5 indirect control flow and arithmetic (FF).
@@ -2563,6 +2610,18 @@ test "execute: IDIV raises #DE when the quotient does not fit, at every width" {
     });
 }
 
+test "execute: decimal and ASCII adjusts" {
+    try expectHardware(&.{
+        .{ .code = &.{0x27}, .eax = 0xAE, .out = .{ 0x14, 0, 0 }, .ef_out = 0x15, .mask = 0xD5 }, // DAA
+        .{ .code = &.{0x27}, .eax = 0x35, .ef = 1, .out = .{ 0x95, 0, 0 }, .ef_out = 0x85, .mask = 0xD5 },
+        .{ .code = &.{0x2F}, .eax = 0xEE, .ef = 0x11, .out = .{ 0x88, 0, 0 }, .ef_out = 0x95, .mask = 0xD5 }, // DAS
+        .{ .code = &.{0x37}, .eax = 0x020C, .out = .{ 0x0302, 0, 0 }, .ef_out = 0x11, .mask = 0x11 }, // AAA
+        .{ .code = &.{0x3F}, .eax = 0x02FE, .ef = 0x10, .out = .{ 0x0108, 0, 0 }, .ef_out = 0x11, .mask = 0x11 }, // AAS
+        .{ .code = &.{ 0xD4, 0x0A }, .eax = 0x3F, .out = .{ 0x0603, 0, 0 }, .ef_out = 0x04, .mask = 0xC4 }, // AAM
+        .{ .code = &.{ 0xD5, 0x0A }, .eax = 0x0603, .out = .{ 0x003F, 0, 0 }, .ef_out = 0x04, .mask = 0xC4 }, // AAD
+    });
+}
+
 test "execute: memory XADD addresses with the register before it is loaded" {
     // 0F C1 48 40 = XADD [EAX+0x40], ECX and 0F C1 00 = XADD [EAX], EAX
     var mem: [256]u8 = @splat(0);
@@ -2610,6 +2669,26 @@ test "execute: ENTER with a nesting level copies the enclosing frame pointers" {
     try testing.expectEqual(@as(u32, 0x80), cpu.memory.read32(0xEC));
     try testing.expectEqual(@as(u32, 0x1234), cpu.memory.read32(0xE8));
     try testing.expectEqual(@as(u32, 0xEC), cpu.memory.read32(0xE4));
+}
+
+test "execute: CMPXCHG8B exchanges on a match and loads otherwise" {
+    // 0F C7 0D 40 00 00 00 = CMPXCHG8B [0x40]
+    var mem: [256]u8 = @splat(0);
+    @memcpy(mem[0..8], &[_]u8{ 0x0F, 0xC7, 0x0D, 0x40, 0, 0, 0, 0xF4 });
+    var cpu = makeCpu(&mem);
+    cpu.memory.write32(0x40, 1);
+    cpu.memory.write32(0x44, 2);
+    cpu.ebx = 3;
+    cpu.ecx = 4;
+    run(&cpu);
+    try testing.expect(!cpu.flags.getZF());
+    try testing.expectEqual([2]u32{ 1, 2 }, [2]u32{ cpu.eax, cpu.edx });
+    cpu.halted = false;
+    cpu.eip = 0;
+    run(&cpu);
+    try testing.expect(cpu.flags.getZF());
+    try testing.expectEqual(@as(u32, 3), cpu.memory.read32(0x40));
+    try testing.expectEqual(@as(u32, 4), cpu.memory.read32(0x44));
 }
 
 test "execute: MOVS, STOS and LODS repeat under either prefix" {
@@ -2666,4 +2745,28 @@ test "execute: a segment override reaches the source of string ops and XLAT" {
     run(&cpu);
     try testing.expectEqual(@as(u32, 0x99000099), cpu.eax);
     try testing.expectEqual(@as(u32, 4), cpu.esi);
+}
+
+test "x87: FNSAVE and FRSTOR round trip, FBSTP and FBLD pack decimals" {
+    var mem: [512]u8 = @splat(0);
+    // FNSAVE [0x80]; FRSTOR [0x80]
+    @memcpy(mem[0..13], &[_]u8{ 0xDD, 0x35, 0x80, 0, 0, 0, 0xDD, 0x25, 0x80, 0, 0, 0, 0xF4 });
+    var cpu = makeCpu(&mem);
+    cpu.fpu.control_word = 0x0C7F;
+    cpu.fpu.push(-1.5);
+    cpu.fpu.push(42);
+    run(&cpu);
+    try testing.expectEqual(@as(u16, 0x0C7F), cpu.fpu.control_word);
+    try testing.expectEqual(@as(u3, 6), cpu.fpu.top);
+    try testing.expectEqual(@as(u16, 0x0FFF), cpu.fpu.tag_word);
+    try testing.expectEqual(@as(f64, 42), cpu.fpu.st(0));
+    try testing.expectEqual(@as(f64, -1.5), cpu.fpu.st(1));
+
+    // FBSTP [0x40]; FBLD [0x40]
+    @memcpy(mem[0..13], &[_]u8{ 0xDF, 0x35, 0x40, 0, 0, 0, 0xDF, 0x25, 0x40, 0, 0, 0, 0xF4 });
+    cpu = makeCpu(&mem);
+    cpu.fpu.push(-1234567);
+    run(&cpu);
+    try testing.expectEqualSlices(u8, &.{ 0x67, 0x45, 0x23, 0x01, 0, 0, 0, 0, 0, 0x80 }, mem[0x40..0x4A]);
+    try testing.expectEqual(@as(f64, -1234567), cpu.fpu.st(0));
 }
