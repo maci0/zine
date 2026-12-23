@@ -2467,6 +2467,32 @@ test "ExpandEnvironmentStringsW widens the A expansion" {
     _ = SetEnvironmentVariableA(@intFromPtr(name), 0);
 }
 
+test "ExpandEnvironmentStringsW returns text past 2048 units whole" {
+    const src_w: [2000:0]u16 = @splat('x');
+    const long: [100:0]u8 = @splat('v');
+    _ = SetEnvironmentVariableA(@intFromPtr("LONG_EXPAND_VAR"), @intFromPtr(&long));
+    defer _ = SetEnvironmentVariableA(@intFromPtr("LONG_EXPAND_VAR"), 0);
+    var text = src_w;
+    for (text[0..17], "%LONG_EXPAND_VAR%") |*unit, c| unit.* = c;
+    var out: [2100]u16 = undefined;
+    // 1983 literal units, the 100-unit value, and the NUL.
+    try std.testing.expectEqual(@as(u32, 2084), ExpandEnvironmentStringsW(@intFromPtr(&text), @intFromPtr(&out), out.len));
+    try std.testing.expectEqual(@as(u16, 'x'), out[2082]);
+    try std.testing.expectEqual(@as(u16, 0), out[2083]);
+}
+
+test "CommandLineArgs splits at spaces and honors quotes" {
+    var args: CommandLineArgs = .{ .text = "\"my app.exe\"tail  a \"b c\" \"\" \"open" };
+    for ([_][]const u8{ "my app.exe", "tail", "a", "b c", "", "open" }) |want| {
+        try std.testing.expectEqualStrings(want, args.next().?);
+    }
+    try std.testing.expect(args.next() == null);
+    // A leading space names an empty executable, which CreateProcess refuses.
+    var blank: CommandLineArgs = .{ .text = " x" };
+    try std.testing.expectEqualStrings("", blank.next().?);
+    try std.testing.expectEqualStrings("x", blank.next().?);
+}
+
 test "SetEnvironmentVariableW shares the A store" {
     const saved_vars = msvcrt.msvcrt_env_vars;
     const saved_envp = msvcrt.global_envp;
