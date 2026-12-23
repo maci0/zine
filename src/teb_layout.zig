@@ -221,23 +221,16 @@ pub const TEB = extern struct {
     _padding: [0x1000 - 0xCC]u8 = @as([(0x1000 - 0xCC)]u8, @splat(0)),
 };
 
-/// Global TEB address — needed by timer threads that must set up FS base
-/// for calling game x86 callbacks.
-pub var teb_address: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
-/// On x86 (32-bit), the FS selector for the TEB GDT entry.
-/// Timer threads need this to set FS to the game's TEB before calling callbacks.
+/// On x86, the FS selector for the TEB GDT entry, which threads inherit.
 pub var teb_fs_selector: std.atomic.Value(u16) = std.atomic.Value(u16).init(0);
+/// The main thread's TEB.
 pub var teb_base_addr: std.atomic.Value(usize) = std.atomic.Value(usize).init(0);
+/// TEB `setupFS` gave the calling thread, 0 for one without its own.
+pub threadlocal var thread_teb: usize = 0;
 
-/// Snapshot readers: timer threads read these while the main thread
-/// may (re)publish them, so plain loads/stores race. Writers use the
-/// accessors below; the inline asm in the timer callback reads the
-/// snapshot once into a local.
-pub fn tebAddress() usize {
-    return teb_address.load(.acquire);
-}
-pub fn setTebAddress(v: usize) void {
-    teb_address.store(v, .release);
+/// The TEB the calling thread's guest code sees.
+pub fn currentTebAddr() usize {
+    return if (thread_teb != 0) thread_teb else tebBaseAddr();
 }
 pub fn tebFsSelector() u16 {
     return teb_fs_selector.load(.acquire);
