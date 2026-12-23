@@ -6,7 +6,6 @@
 
 const std = @import("std");
 const env = @import("../loader/env.zig");
-const x86_memory = @import("../x86/memory.zig");
 const trace = @import("../trace.zig");
 const log = @import("../log.zig");
 const renderer = @import("../gui/renderer.zig");
@@ -14,7 +13,8 @@ const w32 = @import("constants.zig");
 const w32cc = @import("../calling_convention.zig");
 const d3d7 = @import("d3d7/d3d7.zig");
 const display_surface = @import("display_surface.zig");
-const noop = @import("com_noop.zig").noop;
+const noop = @import("com.zig").noop;
+const callGuest = @import("com.zig").callGuest;
 const runtime = @import("../runtime.zig");
 
 // --- COM VTables ---
@@ -602,39 +602,11 @@ fn ddraw_EnumDisplayModes(this: *IDirectDraw, dwFlags: u32, lpDDSurfaceDesc: usi
 
             setPixelFormat(&desc.ddpfPixelFormat, mode.bpp, 0);
 
-            const cont = ddrawCallEnumCallback(lpEnumCallback, @intFromPtr(&desc), lpContext);
+            const cont = callGuest(lpEnumCallback, .{ &desc, lpContext });
             if (cont == 0) break; // DDENUMRET_CANCEL
         }
     }
     return w32.DD_OK;
-}
-
-/// Invoke a 32-bit guest callback with (arg0, arg1): direct on native x86,
-/// via the compat dispatcher on native x86_64 (a direct 64-bit call
-/// misdecodes the 32-bit machine code), interpreter on WASM.
-fn ddrawCallEnumCallback(cb_addr: usize, arg0: usize, arg1: usize) i32 {
-    const platform = @import("../platform.zig");
-    if (comptime platform.is_x86) {
-        const cb = @as(*const fn (usize, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(cb_addr));
-        return cb(arg0, arg1);
-    }
-    if (comptime platform.is_x86_64) {
-        const compat = @import("../x86/compat_thunks.zig");
-        return @bitCast(compat.callCompat32_4(@truncate(cb_addr), @truncate(arg0), @truncate(arg1), 0, 0));
-    }
-    // WASM: interpreter.
-    const x86_cpu = @import("../x86/cpu.zig");
-    const x86_execute = @import("../x86/execute.zig");
-    var cpu = x86_cpu.Cpu{};
-    if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
-    var stack: [256]u8 = undefined;
-    cpu.esp = @truncate(@intFromPtr(&stack) + stack.len - 16);
-    cpu.push32(@intCast(arg1));
-    cpu.push32(@intCast(arg0));
-    cpu.push32(0);
-    cpu.eip = @intCast(cb_addr);
-    x86_execute.run(&cpu);
-    return @bitCast(cpu.eax);
 }
 
 /// IDirectDrawSurface::Blt — performs a bit block transfer.
@@ -1125,9 +1097,7 @@ fn stub_DirectDrawEnumerateExA(lpCallback: usize, lpContext: usize, dwFlags: u32
     if (trace.enable_tracing) trace.print("DDRAW: DirectDrawEnumerateExA()\n", .{});
     if (lpCallback != 0) {
         // Call back once with NULL GUID = primary display device
-        // Must pass valid string pointers — the game's callback reads them
-        const cb = @as(*const fn (usize, usize, usize, usize, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(lpCallback));
-        _ = cb(0, @intFromPtr("Primary Display Driver\x00".ptr), @intFromPtr("display\x00".ptr), lpContext, 0);
+        _ = callGuest(lpCallback, .{ 0, "Primary Display Driver", "display", lpContext, 0 });
     }
     return w32.DD_OK;
 }

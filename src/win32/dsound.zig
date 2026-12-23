@@ -127,7 +127,8 @@ var dsbuffer_vtbl: IDirectSoundBufferVtbl = undefined;
 /// Truncate a host pointer to a 32-bit address for COM vtable entries
 /// and register it as a native import with correct param count.
 const comPtr = @import("../x86/thunks.zig").comPtr;
-const noop = @import("com_noop.zig").noop;
+const noop = @import("com.zig").noop;
+const callGuest = @import("com.zig").callGuest;
 
 // --- IDirectSound Implementation ---
 
@@ -823,8 +824,7 @@ fn stub_DirectSoundEnumerateA(lpDSEnumCallback: usize, lpContext: usize) callcon
     if (trace.enable_tracing) trace.print("DSOUND: DirectSoundEnumerateA()\n", .{});
     if (lpDSEnumCallback != 0) {
         // Call the callback with NULL GUID (default device)
-        const cb = @as(*const fn (usize, usize, usize, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(lpDSEnumCallback));
-        _ = cb(0, @intFromPtr("Primary Sound Driver"), @intFromPtr(""), lpContext);
+        _ = callGuest(lpDSEnumCallback, .{ 0, "Primary Sound Driver", "", lpContext });
     }
     return 0;
 }

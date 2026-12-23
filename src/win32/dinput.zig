@@ -4,7 +4,8 @@ const env = @import("../loader/env.zig");
 const runtime = @import("../runtime.zig");
 const trace = @import("../trace.zig");
 const w32cc = @import("../calling_convention.zig");
-const noop = @import("com_noop.zig").noop;
+const noop = @import("com.zig").noop;
+const callGuest = @import("com.zig").callGuest;
 
 // --- DirectInput GUID constants (Data1 field) ---
 const GUID_SysMouse: u32 = 0x6F1D2B60;
@@ -270,8 +271,7 @@ fn dinput_EnumDevices(_: *IDirectInput, _: u32, lpCallback: usize, pvRef: usize,
         @memset(&inst, 0);
         // Only the header fields exist, so dwSize is the modeled struct size, not sizeof(DIDEVICEINSTANCEA).
         @as(*u32, @ptrCast(@alignCast(&inst[0]))).* = 260;
-        const cb = @as(*const fn (usize, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(lpCallback));
-        _ = cb(@intFromPtr(&inst), pvRef);
+        _ = callGuest(lpCallback, .{ &inst, pvRef });
     }
     return 0; // DI_OK
 }

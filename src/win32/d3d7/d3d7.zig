@@ -11,7 +11,8 @@ const renderer = @import("../../gui/renderer.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
 const display_surface = @import("../display_surface.zig");
-const noop = @import("../com_noop.zig").noop;
+const noop = @import("../com.zig").noop;
+const callGuest = @import("../com.zig").callGuest;
 const rasterizer = @import("rasterizer.zig");
 const state = @import("state.zig");
 
@@ -446,17 +447,12 @@ fn d3d7_EnumDevices(this: *IDirect3D7, lpEnumDevicesCallback: usize, lpUserArg: 
 
     if (lpEnumDevicesCallback != 0) {
         // D3D7 EnumDevices callback: HRESULT CALLBACK(LPSTR lpDeviceDescription, LPSTR lpDeviceName, LPD3DDEVICEDESC7 lpD3DDeviceDesc, LPVOID lpContext)
-        const cb = @as(*const fn (usize, usize, usize, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(lpEnumDevicesCallback));
-
         // Create D3DDEVICEDESC7 (smaller than D3DDEVICEDESC — different struct)
         var desc7: [544]u8 = @as([544]u8, @splat(0));
         @as(*align(1) u32, @ptrFromInt(@intFromPtr(&desc7))).* = 0x00017FF1; // dwDevCaps
         // ... fill dpcLineCaps, dpcTriCaps, etc.
 
-        const device_desc_str = "Zine HAL Device\x00";
-        const device_name_str = "HAL\x00";
-        const result = cb(@intFromPtr(device_desc_str.ptr), @intFromPtr(device_name_str.ptr), @intFromPtr(&desc7), lpUserArg);
-        _ = result;
+        _ = callGuest(lpEnumDevicesCallback, .{ "Zine HAL Device", "HAL", &desc7, lpUserArg });
     }
     return w32.D3D_OK;
 }
@@ -468,8 +464,6 @@ fn d3d3_EnumDevices(this: *IDirect3D7, lpEnumDevicesCallback: usize, lpUserArg: 
     if (trace.enable_tracing) trace.print("D3D7: IDirect3D3::EnumDevices\n", .{});
 
     if (lpEnumDevicesCallback != 0) {
-        const cb = @as(*const fn (usize, usize, usize, usize, usize, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(lpEnumDevicesCallback));
-
         // D3DDEVICEDESC (old-style) = 252 bytes (0xFC), as DWORDs.
         // IMPORTANT: D3DPRIMCAPS is 56 bytes (14 DWORDs), NOT 48!
         // Layout verified from Wine d3dcaps.h — see docs/DX_VTABLES.md
@@ -512,10 +506,8 @@ fn d3d3_EnumDevices(this: *IDirect3D7, lpEnumDevicesCallback: usize, lpUserArg: 
         var hel_desc: [63]u32 = @splat(0);
         hel_desc[0x00 / 4] = 252; // dwSize
 
-        const device_desc_str = "Zine HAL Device\x00";
-        const device_name_str = "HAL\x00";
         if (trace.enable_tracing) trace.print("D3D7: EnumDevices callback=0x{x} calling with HAL guid\n", .{lpEnumDevicesCallback});
-        const result = cb(@intFromPtr(&hal_guid), @intFromPtr(device_desc_str.ptr), @intFromPtr(device_name_str.ptr), @intFromPtr(&hw_desc), @intFromPtr(&hel_desc), lpUserArg);
+        const result = callGuest(lpEnumDevicesCallback, .{ &hal_guid, "Zine HAL Device", "HAL", &hw_desc, &hel_desc, lpUserArg });
         if (trace.enable_tracing) trace.print("D3D7: EnumDevices callback returned {d}\n", .{result});
     }
     return w32.D3D_OK;
@@ -561,13 +553,12 @@ fn d3d7_EnumZBufferFormats(this: *IDirect3D7, riidDevice: usize, lpEnumCallback:
     _ = riidDevice;
     if (trace.enable_tracing) trace.print("D3D7: EnumZBufferFormats\n", .{});
     if (lpEnumCallback != 0) {
-        const cb = @as(*const fn (usize, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(lpEnumCallback));
         var pf: w32.DDPIXELFORMAT = std.mem.zeroes(w32.DDPIXELFORMAT);
         pf.dwSize = 32;
         pf.dwFlags = 0x00000400; // DDPF_ZBUFFER
         pf.dwRGBBitCount = 16; // dwZBufferBitDepth
         pf.dwRBitMask = 0xFFFF; // dwZBitMask
-        _ = cb(@intFromPtr(&pf), lpContext);
+        _ = callGuest(lpEnumCallback, .{ &pf, lpContext });
     }
     return w32.D3D_OK;
 }
@@ -635,7 +626,6 @@ const PixelFormat = struct { bpp: u32, r: u32, g: u32, b: u32, a: u32, flags: u3
 
 fn enumTextureFormats(formats: []const PixelFormat, lpd3dEnumPixelProc: usize, lpArg: usize) void {
     if (lpd3dEnumPixelProc == 0) return;
-    const cb = @as(*const fn (usize, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(lpd3dEnumPixelProc));
     for (formats) |fmt| {
         var pf: w32.DDPIXELFORMAT = std.mem.zeroes(w32.DDPIXELFORMAT);
         pf.dwSize = 32;
@@ -645,8 +635,7 @@ fn enumTextureFormats(formats: []const PixelFormat, lpd3dEnumPixelProc: usize, l
         pf.dwGBitMask = fmt.g;
         pf.dwBBitMask = fmt.b;
         pf.dwRGBAlphaBitMask = fmt.a;
-        const cont = cb(@intFromPtr(&pf), lpArg);
-        if (cont == 0) break;
+        if (callGuest(lpd3dEnumPixelProc, .{ &pf, lpArg }) == 0) break;
     }
 }
 
