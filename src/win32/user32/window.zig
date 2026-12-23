@@ -326,10 +326,10 @@ fn ansiClassEql(class_ptr: usize, target: []const u8) bool {
 }
 
 /// CreateWindowEx arguments that reach the WndProc as the guest passed them.
-const GuestCreateArgs = struct { class: usize, name: usize, instance: usize, param: usize };
+pub const GuestCreateArgs = struct { class: usize, name: usize, instance: usize, param: usize };
 
 /// CREATESTRUCT, in memory the guest can address. Freed with `raw_free`.
-fn newCreateStruct(dwExStyle: u32, dwStyle: u32, x: i32, y: i32, nWidth: i32, nHeight: i32, hWndParent: usize, hMenu: usize, guest: GuestCreateArgs) ?*align(1) [12]u32 {
+pub fn newCreateStruct(dwExStyle: u32, dwStyle: u32, x: i32, y: i32, nWidth: i32, nHeight: i32, hWndParent: usize, hMenu: usize, guest: GuestCreateArgs) ?*align(1) [12]u32 {
     const cs: *align(1) [12]u32 = @ptrCast(shared.raw_alloc(48) orelse return null);
     cs.* = .{
         @truncate(guest.param), // lpCreateParams
@@ -442,7 +442,7 @@ fn createWindowExInternal(
     }
 
     // Child window
-    const child_hwnd = @atomicRmw(usize, &next_child_hwnd, .Add, 1, .monotonic);
+    const child_hwnd = newChildHwnd();
 
     if (trace.enable_tracing) trace.print("USER32: CreateWindowEx child(class={s}, name='{s}', style={x}, parent={x}, pos={d},{d},{d},{d}) -> {x}\n", .{ class_name, window_name, dwStyle, hWndParent, x, y, nWidth, nHeight, child_hwnd });
 
@@ -461,6 +461,7 @@ fn createWindowExInternal(
             info.style = @bitCast(dwStyle);
             info.exstyle = @bitCast(dwExStyle);
             info.parent = hWndParent;
+            info.ctrl_id = @bitCast(@as(u32, @truncate(hMenu)));
         }
     }
 
@@ -541,7 +542,12 @@ fn wideClassEql(class_ptr: usize, target: []const u8) bool {
     return text_utils.eqlIgnoreCaseName(name, target);
 }
 
-var next_child_hwnd: usize = 0x00001000;
+const first_child_hwnd: usize = 0x00001000;
+var next_child_hwnd: usize = first_child_hwnd;
+
+pub fn newChildHwnd() usize {
+    return @atomicRmw(usize, &next_child_hwnd, .Add, 1, .monotonic);
+}
 
 pub fn CreateWindowExA(
     dwExStyle: u32,
@@ -871,15 +877,19 @@ fn destroyProcOf(hwnd: usize) usize {
     return if (isEditHwnd(hwnd) or @import("message.zig").hasControlClass(hwnd)) 0 else user32.getGlobalWndproc();
 }
 
+const WM_NCDESTROY: u32 = 0x0082;
+
+fn sendOwn(proc: usize, hwnd: usize, message: u32) void {
+    if (proc == 0) return;
+    var err: u32 = 0;
+    _ = user32.callWndProcSafe(proc, hwnd, message, 0, 0, &err);
+}
+
 pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: DestroyWindow(0x{X})\n", .{hWnd});
     if (!hook.allows(hook.HCBT_DESTROYWND, hWnd, 0)) return 0;
     // Send WM_DESTROY to WndProc so the app calls PostQuitMessage
-    const wndproc = destroyProcOf(hWnd);
-    if (wndproc != 0) {
-        var err: u32 = 0;
-        _ = user32.callWndProcSafe(wndproc, hWnd, w32.WM_DESTROY, 0, 0, &err);
-    }
+    sendOwn(destroyProcOf(hWnd), hWnd, w32.WM_DESTROY);
     // Release the per-window registry entries so create/destroy cycles don't
     // exhaust the fixed tables. Descendants first (deepest last is fine —
     // every slot is dropped either way): a parent destroy must not leave
@@ -906,8 +916,19 @@ pub fn stub_DestroyWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
             }
         }
     }
+    // The descendants with a procedure of their own hear of it too, and every
+    // window ends with WM_NCDESTROY, the last below first: MFC lets go of the
+    // handle there.
+    for (doomed[1..doomed_count]) |dead| sendOwn(user32.getWndProc(dead) orelse 0, dead, w32.WM_DESTROY);
+    var last = doomed_count;
+    while (last > 1) {
+        last -= 1;
+        sendOwn(user32.getWndProc(doomed[last]) orelse 0, doomed[last], WM_NCDESTROY);
+    }
+    sendOwn(destroyProcOf(hWnd), hWnd, WM_NCDESTROY);
     for (doomed[0..doomed_count]) |dead| {
         user32.removeWindowInfo(dead);
+        dialog.closePopup(dead);
         user32.hwnd_texts.remove(dead);
         @import("message.zig").releaseControlState(dead);
         @import("input.zig").killTimersForWindow(dead);
@@ -927,9 +948,17 @@ pub fn stub_EnableWindow(hWnd: usize, bEnable: i32) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
-pub fn stub_IsWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    return 1;
+/// FALSE for no handle and for a window that was destroyed. The windows without
+/// an entry in the table (the main one, common controls) count as existing.
+pub fn IsWindow(hWnd: usize) callconv(w32cc.WINAPI) i32 {
+    if (hWnd == 0) return 0;
+    user32.window_info_mutex.lock();
+    defer user32.window_info_mutex.unlock();
+    for (user32.window_info_table[0..user32.window_info_count]) |*info| if (info.hwnd == hWnd) return 1;
+    // When the table is full, a living window may be missing from it.
+    if (user32.window_info_count == user32.MAX_WINDOWS) return 1;
+    const was_child = hWnd >= first_child_hwnd and hWnd < @atomicLoad(usize, &next_child_hwnd, .monotonic);
+    return @intFromBool(!was_child and !dialog.wasDialog(hWnd));
 }
 
 pub fn stub_GetForegroundWindow() callconv(w32cc.WINAPI) usize {
@@ -1345,18 +1374,28 @@ const WindowList = struct {
         return list;
     }
 
+    /// The children of `parent` in creation order; for 0 the top-level windows.
+    fn children(parent: usize) WindowList {
+        if (parent == 0) return topLevel();
+        var list: WindowList = .{};
+        user32.window_info_mutex.lock();
+        for (user32.window_info_table[0..user32.window_info_count]) |*info| {
+            if (info.parent == parent and info.hwnd != parent and (@as(u32, @bitCast(info.style)) & w32.WS_CHILD) != 0) list.append(info.hwnd);
+        }
+        user32.window_info_mutex.unlock();
+        // Handles count up; destroying a window reorders the table.
+        std.mem.sort(usize, list.items[0..list.len], {}, std.sort.asc(usize));
+        return list;
+    }
+
     /// Every descendant of `parent`, each level after the one above it.
     fn descendants(parent: usize) WindowList {
         var list: WindowList = .{};
-        user32.window_info_mutex.lock();
-        defer user32.window_info_mutex.unlock();
         var above = parent;
         var next: usize = 0;
         while (true) : (next += 1) {
-            for (user32.window_info_table[0..user32.window_info_count]) |*info| {
-                const child = (@as(u32, @bitCast(info.style)) & w32.WS_CHILD) != 0; // else `parent` owns it
-                if (child and info.parent == above and info.hwnd != parent) list.append(info.hwnd);
-            }
+            const level = children(above);
+            for (level.items[0..level.len]) |hwnd| if (hwnd != parent) list.append(hwnd);
             if (next == list.len) return list;
             above = list.items[next];
         }
@@ -1395,16 +1434,20 @@ pub fn EnumThreadWindows(dwThreadId: u32, lpfn: usize, lParam: usize) callconv(w
     return if (list.len == 0) 0 else list.enumerate(lpfn, lParam);
 }
 
-/// Partially implemented: the controls of a dialog template have no window
-/// entry, so only windows made by CreateWindowEx are found.
 pub fn EnumChildWindows(hWndParent: usize, lpEnumFunc: usize, lParam: usize) callconv(w32cc.WINAPI) i32 {
     if (hWndParent == 0) return EnumWindows(lpEnumFunc, lParam);
     return WindowList.descendants(hWndParent).enumerate(lpEnumFunc, lParam);
 }
 
-pub fn stub_IsChild(hWndParent: usize, hWnd: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWndParent;
-    _ = hWnd;
+pub fn IsChild(hWndParent: usize, hWnd: usize) callconv(w32cc.WINAPI) i32 {
+    var hwnd = hWnd;
+    // As many steps as windows: a cycle of parents ends too.
+    for (0..user32.MAX_WINDOWS) |_| {
+        const info = user32.snapshotWindowInfo(hwnd) orelse return 0;
+        if ((@as(u32, @bitCast(info.style)) & w32.WS_CHILD) == 0 or info.parent == 0) return 0;
+        if (info.parent == hWndParent) return 1;
+        hwnd = info.parent;
+    }
     return 0;
 }
 
@@ -1668,9 +1711,12 @@ pub fn stub_SetActiveWindow(hWnd: usize) callconv(w32cc.WINAPI) usize {
     return hWnd;
 }
 
-pub fn stub_GetParent(hWnd: usize) callconv(w32cc.WINAPI) usize {
-    _ = hWnd;
-    return 0;
+/// The parent of a child window or the owner of a popup; an overlapped window
+/// reports neither.
+pub fn GetParent(hWnd: usize) callconv(w32cc.WINAPI) usize {
+    const info = user32.snapshotWindowInfo(hWnd) orelse return 0;
+    const WS_POPUP: u32 = 0x8000_0000;
+    return if ((@as(u32, @bitCast(info.style)) & (w32.WS_CHILD | WS_POPUP)) != 0) info.parent else 0;
 }
 
 pub fn stub_FindWindowA(lpClassName: usize, lpWindowName: usize) callconv(w32cc.WINAPI) usize {
@@ -1752,6 +1798,46 @@ pub fn GetWindowTextLengthW(hWnd: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 const testing = std.testing;
+
+test "relations between windows follow creation order" {
+    const style: i32 = @bitCast(w32.WS_CHILD);
+    const top: usize = 0x5A00;
+    const saved = .{ user32.window_info_table, user32.window_info_count };
+    defer user32.window_info_table, user32.window_info_count = saved;
+    user32.window_info_count = 0;
+    // Destroying a window reorders the table, so the newest child may be first.
+    for ([_]user32.WindowInfo{
+        .{ .hwnd = 0x5A03, .style = style, .parent = top, .ctrl_id = 12 },
+        .{ .hwnd = top, .parent = 0x5A10, .style = std.math.minInt(i32) }, // WS_POPUP: owned
+        .{ .hwnd = 0x5A20, .parent = 0x5A10 }, // overlapped
+        .{ .hwnd = 0x5A01, .style = style, .parent = top, .ctrl_id = -1 },
+        .{ .hwnd = 0x5A02, .style = style, .parent = top, .ctrl_id = 11 },
+        .{ .hwnd = 0x5A04, .style = style, .parent = 0x5A02, .ctrl_id = 13 },
+    }) |info| {
+        user32.window_info_table[user32.window_info_count] = info;
+        user32.window_info_count += 1;
+    }
+    const all = WindowList.descendants(top);
+    try testing.expectEqualSlices(usize, &.{ 0x5A01, 0x5A02, 0x5A03, 0x5A04 }, all.items[0..all.len]);
+    try testing.expectEqual(@as(usize, 0x5A01), GetWindow(top, 5)); // GW_CHILD
+    try testing.expectEqual(@as(usize, 0x5A01), GetTopWindow(top));
+    try testing.expectEqual(@as(usize, 0x5A10), GetWindow(top, 4)); // GW_OWNER
+    try testing.expectEqual(@as(usize, 0), GetWindow(0x5A02, 4));
+    const siblings = [4]usize{ GetWindow(0x5A02, 0), GetWindow(0x5A02, 1), GetWindow(0x5A02, 2), GetWindow(0x5A02, 3) };
+    try testing.expectEqual([4]usize{ 0x5A01, 0x5A03, 0x5A03, 0x5A01 }, siblings);
+    try testing.expectEqual(@as(usize, 0), GetWindow(0x5A03, 2));
+    try testing.expectEqual([3]i32{ 1, 1, 0 }, [3]i32{ IsChild(top, 0x5A04), IsChild(0x5A02, 0x5A04), IsChild(0x5A10, 0x5A04) });
+    try testing.expectEqual([3]usize{ top, 0x5A10, 0 }, [3]usize{ GetParent(0x5A03), GetParent(top), GetParent(0x5A20) });
+    try testing.expectEqual(@as(usize, 0x5A02), dialog.GetDlgItem(top, 11));
+    try testing.expectEqual([2]i32{ -1, 12 }, [2]i32{ dialog.GetDlgCtrlID(0x5A01), dialog.GetDlgCtrlID(0x5A03) });
+}
+
+test "IsWindow is false once a window is destroyed" {
+    const child = CreateWindowExA(0, @intFromPtr("Button"), @intFromPtr("OK"), w32.WS_CHILD, 1, 2, 30, 12, 0x456, 78, 0, 0);
+    try testing.expectEqual([2]i32{ 1, 0 }, [2]i32{ IsWindow(child), IsWindow(0) });
+    _ = stub_DestroyWindow(child);
+    try testing.expectEqual(@as(i32, 0), IsWindow(child));
+}
 
 test "destroying a system control does not reach the main window's procedure" {
     const message = @import("message.zig");
@@ -1885,15 +1971,37 @@ pub fn stub_BringWindowToTop(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
-pub fn stub_GetWindow(hWnd: usize, uCmd: u32) callconv(w32cc.WINAPI) usize {
-    _ = hWnd;
-    _ = uCmd;
-    return 0; // No window found
+/// A window related to `hWnd`; siblings are in creation order.
+pub fn GetWindow(hWnd: usize, uCmd: u32) callconv(w32cc.WINAPI) usize {
+    const GW_HWNDLAST = 1;
+    const GW_HWNDNEXT = 2;
+    const GW_HWNDPREV = 3;
+    const GW_OWNER = 4;
+    const GW_CHILD = 5;
+    if (uCmd == GW_CHILD) {
+        if (hWnd == 0) return 0;
+        const list = WindowList.children(hWnd);
+        return if (list.len == 0) 0 else list.items[0];
+    }
+    const info = user32.snapshotWindowInfo(hWnd);
+    const is_child = if (info) |i| (@as(u32, @bitCast(i.style)) & w32.WS_CHILD) != 0 else false;
+    const parent = if (info) |i| i.parent else 0;
+    if (uCmd == GW_OWNER) return if (is_child) 0 else parent;
+    if (uCmd > GW_OWNER) return 0;
+    const list = WindowList.children(if (is_child) parent else 0);
+    const siblings = list.items[0..list.len];
+    const at = std.mem.findScalar(usize, siblings, hWnd) orelse return 0;
+    return switch (uCmd) {
+        GW_HWNDLAST => siblings[siblings.len - 1],
+        GW_HWNDNEXT => if (at + 1 < siblings.len) siblings[at + 1] else 0,
+        GW_HWNDPREV => if (at > 0) siblings[at - 1] else 0,
+        else => siblings[0], // GW_HWNDFIRST
+    };
 }
 
-pub fn stub_GetTopWindow(hWnd: usize) callconv(w32cc.WINAPI) usize {
-    _ = hWnd;
-    return 0;
+pub fn GetTopWindow(hWnd: usize) callconv(w32cc.WINAPI) usize {
+    const list = WindowList.children(hWnd);
+    return if (list.len == 0) 0 else list.items[0];
 }
 
 pub fn GetWindowThreadProcessId(hWnd: usize, lpdwProcessId: usize) callconv(w32cc.WINAPI) u32 {

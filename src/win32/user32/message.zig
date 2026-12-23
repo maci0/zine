@@ -70,7 +70,7 @@ fn peekMessage(lpMsg: *user32.MSG, wRemoveMsg: u32) i32 {
         }
 
         if (user32.pending_command) |cmd_id| {
-            lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_COMMAND, cmd_id, 0);
+            lpMsg.* = user32.commandMsg(cmd_id);
 
             if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
                 if (trace.enable_tracing) trace.print("USER32: PeekMessageA -> Returning WM_COMMAND({d})\n", .{cmd_id});
@@ -110,7 +110,7 @@ fn peekMessage(lpMsg: *user32.MSG, wRemoveMsg: u32) i32 {
     // dialog loop in dialog.zig, which dispatches outside the lock).
     if (paint_infos) |*targets| {
         for (targets.entries[0..targets.count]) |*info| {
-            if (info.hwnd != 0 and info.hwnd != user32.getGlobalHwnd()) {
+            if (info.hwnd != 0 and info.hwnd != user32.getGlobalHwnd() and !(info.template and info.proc == 0)) {
                 // Use per-window WndProc if set, else class WndProc
                 const wp = if (info.proc != 0) info.proc else paint_proc;
                 if (trace.enable_tracing) trace.print("USER32: WM_PAINT dispatch child hwnd={x} proc={x}\n", .{ info.hwnd, wp });
@@ -680,7 +680,7 @@ const control_class_name_max: usize = 32;
 const ControlClass = struct { hwnd: usize, class: [control_class_name_max]u8 = undefined, len: u8 = 0 };
 /// Width of a recorded class name, terminator included.
 const max_control_class_len = @sizeOf(@FieldType(ControlClass, "class"));
-var control_classes: HwndTable(ControlClass, 64) = .{};
+var control_classes: HwndTable(ControlClass, user32.MAX_WINDOWS) = .{};
 
 /// Serializes `control_classes` and borrows of its class-name slices: a
 /// concurrent append or swap-remove could hand back a torn name or a name
@@ -849,8 +849,9 @@ fn notifyButtonParent(hwnd: usize, ctrl_id: i32) void {
 /// WM_COMMAND is delivered, so the app sees the updated BM_GETCHECK state.
 pub fn toggleAutoButton(ctrl_id: u32) void {
     const all_infos = user32.snapshotAllWindowInfo();
+    const popup = user32.command_target.load(.acquire);
     for (all_infos.entries[0..all_infos.count]) |*entry| {
-        if (entry.id != @as(i32, @intCast(ctrl_id))) continue;
+        if (entry.id != @as(i32, @intCast(ctrl_id)) or (popup != 0 and entry.parent != popup)) continue;
         const hwnd = entry.hwnd;
         var cls_buf: [max_control_class_len]u8 = undefined;
         const cls = copyControlClass(hwnd, &cls_buf) orelse continue;
@@ -860,6 +861,26 @@ pub fn toggleAutoButton(ctrl_id: u32) void {
         renderer.updateControlChecked(@intCast(ctrl_id), bs.checked != 0);
         return;
     }
+}
+
+pub fn isButton(hwnd: usize) bool {
+    var cls_buf: [max_control_class_len]u8 = undefined;
+    return std.ascii.eqlIgnoreCase(copyControlClass(hwnd, &cls_buf) orelse return false, "Button");
+}
+
+/// BST_* state of a button that has one, else null.
+pub fn buttonChecked(hwnd: usize) ?u32 {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    return if (button_states.find(hwnd)) |bs| bs.checked else null;
+}
+
+/// CheckDlgButton for a button's own handle. False when the table is full.
+pub fn setButtonCheckedOf(hwnd: usize, checked: u32) bool {
+    const want = checked & 3;
+    _ = setButtonChecked(hwnd, want) orelse return false;
+    if (want != 0 and buttonTypeOf(hwnd) == 9) uncheckRadioGroup(hwnd);
+    return true;
 }
 
 /// Checked state of the button with control id `ctrl_id`, or null when no
@@ -883,12 +904,7 @@ pub fn setButtonCheckedById(ctrl_id: i32, checked: u32) bool {
     const all = user32.snapshotAllWindowInfo();
     for (all.entries[0..all.count]) |*entry| {
         if (entry.id != ctrl_id) continue;
-        const hwnd = entry.hwnd;
-        const style = @as(u32, @bitCast(entry.style)) & 0xF;
-        const want = checked & 3;
-        _ = setButtonChecked(hwnd, want) orelse return false;
-        if (want != 0 and style == 9) uncheckRadioGroup(hwnd);
-        return true;
+        return setButtonCheckedOf(entry.hwnd, checked);
     }
     return false;
 }
@@ -1331,8 +1347,9 @@ pub fn applyCtlColor(control_hwnd: usize, class_name: []const u8) u32 {
 /// Set the listbox cursor for a control id (used by the web/FLTK click path).
 pub fn setListboxCursor(ctrl_id: u32, index: i32) void {
     const all_infos = user32.snapshotAllWindowInfo();
+    const popup = user32.command_target.load(.acquire);
     for (all_infos.entries[0..all_infos.count]) |*entry| {
-        if (entry.id != @as(i32, @intCast(ctrl_id))) continue;
+        if (entry.id != @as(i32, @intCast(ctrl_id)) or (popup != 0 and entry.parent != popup)) continue;
         var cls_buf: [max_control_class_len]u8 = undefined;
         const class = copyControlClass(entry.hwnd, &cls_buf) orelse continue;
         if (!std.ascii.eqlIgnoreCase(class, "ListBox")) continue;
@@ -1359,6 +1376,9 @@ const StatusState = struct {
     hwnd: usize,
     parts: u16 = 1,
     edges: [max_parts]i32 = @splat(-1),
+    /// SBT_* style of each part, and the value of an owner-drawn one.
+    styles: [max_parts]u8 = @splat(0),
+    values: [max_parts]u32 = @splat(0),
 };
 var status_states: HwndTable(StatusState, 8) = .{};
 
@@ -1368,21 +1388,52 @@ fn statusStateOf(hwnd: usize) ?*StatusState {
     return status_states.findOrAdd(hwnd);
 }
 
+/// Texts of the parts after the first, whose text is the window's own. The key
+/// is the window handle and the part.
+var status_texts: user32.TextStore(u64) = .{};
+
+fn statusTextKey(hwnd: usize, part: usize) u64 {
+    return @as(u64, hwnd) << 8 | part;
+}
+
+fn copyStatusText(hwnd: usize, part: usize, buf: []u8) []const u8 {
+    return if (part == 0) user32.hwnd_texts.copy(hwnd, buf) else status_texts.copy(statusTextKey(hwnd, part), buf);
+}
+
+fn dropStatusText(hwnd: usize, st: *StatusState, part: usize) void {
+    status_texts.remove(statusTextKey(hwnd, part));
+    st.styles[part] = 0;
+}
+
+const SBT_OWNERDRAW: u32 = 0x10; // in the high byte, 0x1000
+
 /// SB_SETTEXT: the low byte of wParam is the part, the next one the style. An
 /// owner-drawn part has no text: lParam is the application's own value.
 fn setStatusText(hwnd: usize, wParam: usize, text_ptr: usize, wide: bool) isize {
-    const SBT_OWNERDRAW: usize = 0x1000;
-    if (text_ptr == 0 or (wParam & SBT_OWNERDRAW) != 0) return 1;
     const part = wParam & 0xFF;
-    const parts = if (statusStateOf(hwnd)) |st| st.parts else 1;
-    if (part >= parts and part != 0xFF) return 0; // 0xFF: SB_SIMPLEID
+    const style: u8 = @truncate(wParam >> 8);
+    const st = statusStateOf(hwnd) orelse return 0;
+    if (part >= st.parts and part != 0xFF) return 0; // 0xFF: SB_SIMPLEID
+    st.styles[part] = style;
+    st.values[part] = @truncate(text_ptr);
     var buf: [512]u8 = undefined;
-    const text = user32.guestText(text_ptr, wide, &buf);
-    if (part == 0) user32.hwnd_texts.set(hwnd, text);
-    // An undivided bar goes through the control's own text, which is replayed
-    // to a client that connects later.
-    if (parts == 1) renderer.updateControlText(@intCast(hwnd), text) else renderer.setStatusBarText(part, text);
+    const text = if (text_ptr == 0 or (style & SBT_OWNERDRAW) != 0) "" else user32.guestText(text_ptr, wide, &buf);
+    if (part == 0) user32.hwnd_texts.set(hwnd, text) else status_texts.set(statusTextKey(hwnd, part), text);
+    // An undivided bar shows its text as the control's own.
+    if (st.parts == 1) renderer.updateControlText(@intCast(hwnd), text) else renderer.setStatusBarText(part, text);
     return 1;
+}
+
+/// SB_GETTEXT and, with no buffer, SB_GETTEXTLENGTH: the length in the low word
+/// and the style in the high word, or the value of an owner-drawn part.
+fn statusText(hwnd: usize, wParam: usize, dst: usize, wide: bool) isize {
+    const part = wParam & 0xFF;
+    const st = statusStateOf(hwnd) orelse return 0;
+    if ((st.styles[part] & SBT_OWNERDRAW) != 0) return @as(i32, @bitCast(st.values[part]));
+    var buf: [512]u8 = undefined;
+    const text = copyStatusText(hwnd, part, &buf);
+    const len = if (wide) window.copyTextW(text, dst, buf.len + 1) else window.copyTextA(text, dst, buf.len + 1);
+    return makeLong(len, @as(i32, st.styles[part]) << 8);
 }
 
 /// Handle common control messages (ListView, TabControl, StatusBar, ProgressBar, etc.)
@@ -1393,19 +1444,24 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
     if (class != null and std.ascii.eqlIgnoreCase(class.?, "msctls_statusbar32")) {
         return switch (Msg) {
             0x0401, 0x040B => setStatusText(hWnd, wParam, @bitCast(lParam), Msg == 0x040B), // SB_SETTEXTA/W
+            0x0402, 0x040D => statusText(hWnd, wParam, @bitCast(lParam), Msg == 0x040D), // SB_GETTEXTA/W
+            0x0403, 0x040C => statusText(hWnd, wParam, 0, Msg == 0x040C), // SB_GETTEXTLENGTHA/W
             0x0404 => blk: { // SB_SETPARTS: wParam = count, lParam = right edges
                 if (wParam == 0 or wParam > StatusState.max_parts or lParam == 0) break :blk 0;
                 const st = statusStateOf(hWnd) orelse break :blk 0;
                 const edges: [*]align(1) const i32 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
                 @memcpy(st.edges[0..wParam], edges[0..wParam]);
-                // The frontend empties the parts it makes, and guests send this
-                // on every resize: same count, same texts.
+                // Guests send this on every resize: same count, same texts.
                 if (st.parts == wParam) break :blk 1;
+                for (wParam..@max(st.parts, wParam)) |part| dropStatusText(hWnd, st, part);
                 st.parts = @intCast(wParam);
+                // The frontend empties the parts it makes.
                 renderer.setStatusBarParts(wParam);
-                var buf: [512]u8 = undefined;
-                const text = user32.hwnd_texts.copy(hWnd, &buf);
-                if (text.len > 0) renderer.setStatusBarText(0, text);
+                for (0..wParam) |part| {
+                    var buf: [512]u8 = undefined;
+                    const text = copyStatusText(hWnd, part, &buf);
+                    if (text.len > 0) renderer.setStatusBarText(part, text);
+                }
                 break :blk 1;
             },
             0x0406 => blk: { // SB_GETPARTS: wParam = capacity, lParam = right edges
@@ -1666,7 +1722,10 @@ pub fn releaseControlState(hwnd: usize) void {
     }
     button_states.remove(hwnd);
     progress_states.remove(hwnd);
-    status_states.remove(hwnd);
+    if (status_states.find(hwnd)) |st| {
+        for (1..StatusState.max_parts) |part| if (part < st.parts or part == 0xFF) status_texts.remove(statusTextKey(hwnd, part));
+        status_states.remove(hwnd);
+    }
     updown_states.remove(hwnd);
     dtp_states.remove(hwnd);
     tooltip_states.remove(hwnd);
@@ -2778,7 +2837,7 @@ test "up-down range reaches the frontend" {
     try testing.expect(std.mem.endsWith(u8, renderer.cached_control_text_updates.getLast(), "\"value\":37}"));
 }
 
-test "a status bar keeps its parts and the text of the first" {
+test "a status bar keeps its parts and text of each" {
     const saved_texts = user32.hwnd_texts;
     defer user32.hwnd_texts = saved_texts;
     const hwnd: usize = 0x1001C;
@@ -2803,6 +2862,19 @@ test "a status bar keeps its parts and the text of the first" {
     try testing.expectEqual([4]i32{ 100, 200, -1, 7 }, guest.got);
     var buf: [512]u8 = undefined;
     try testing.expectEqualStrings("Ready", user32.hwnd_texts.copy(hwnd, &buf));
+    // SB_GETTEXTA, SB_GETTEXTLENGTHW: the style is in the high word.
+    var out: [8]u8 = @splat(0xCC);
+    try testing.expectEqual(@as(isize, 0x0200_0005), SendMessageA(hwnd, 0x0402, 2, @bitCast(@intFromPtr(&out))));
+    try testing.expectEqualStrings("Ready", out[0..5]);
+    try testing.expectEqual(@as(isize, 0x0200_0005), SendMessageA(hwnd, 0x040C, 2, 0));
+    try testing.expectEqual(@as(isize, 0x1234), SendMessageA(hwnd, 0x0402, 1, @bitCast(@intFromPtr(&out)))); // the owner's value
+    // Parts that still exist keep their text, a dropped one comes back empty.
+    _ = SendMessageA(hwnd, 0x0401, 1, text_ptr);
+    _ = SendMessageA(hwnd, 0x0404, 2, edges_ptr);
+    _ = SendMessageA(hwnd, 0x0404, 3, edges_ptr);
+    try testing.expectEqual(@as(isize, 5), SendMessageA(hwnd, 0x0403, 0, 0));
+    try testing.expectEqual(@as(isize, 5), SendMessageA(hwnd, 0x0403, 1, 0));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0403, 2, 0));
 }
 
 test "hooks are kept by handle and refused with the documented error" {
