@@ -33,7 +33,6 @@ pub const setErrno = state.setErrno;
 pub const releaseErrnoForCurrentThread = state.releaseErrnoForCurrentThread;
 pub const msvcrt_mb_cur_max = &state.msvcrt_mb_cur_max;
 pub const msvcrt_acmdln = &state.msvcrt_acmdln;
-pub const msvcrt_acmdln_guest = &state.msvcrt_acmdln_guest;
 pub const msvcrt_wcmdln = &state.msvcrt_wcmdln;
 pub const msvcrt_timezone = &state.msvcrt_timezone;
 pub const msvcrt_daylight = &state.msvcrt_daylight;
