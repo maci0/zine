@@ -354,7 +354,7 @@ pub fn redactEnvValue(name: []const u8, value: []const u8) []const u8 {
 /// Buffers for `emit`, static rather than on the stack. `emit` is generic, so
 /// it is inlined into every caller; on x86_64 the compat SIGSEGV dispatcher
 /// runs host code on the guest's stack, which cannot hold 80 KiB more per
-/// frame. `emit_mutex` is a spinlock because TLS is unusable in that handler.
+/// frame.
 /// Records larger than `log_buf` are truncated, not kept whole: the marker
 /// says so in the record itself. A truncated guest string (a file name, a
 /// window title) otherwise reads as the value itself, and the next record

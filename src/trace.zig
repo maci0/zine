@@ -1,7 +1,7 @@
 //! API-call tracing (`trace.print`) and guest-memory peek helpers.
 //!
 //! `print` is the hot path every Win32 stub traces through: it formats into
-//! a shared static buffer under a mutex (never stack, never TLS — it runs
+//! a shared static buffer under a mutex (never stack: it runs
 //! inside the compat-mode SIGSEGV dispatch on the guest stack) and emits at
 //! log.trace level. `c_span`/`addr` translate guest addresses for display
 //! only; stubs doing real work use the typed host-pointer path in
@@ -26,9 +26,7 @@ var trace_buf: [16384]u8 = undefined;
 /// formatting into the shared buffer then emitting it without a lock let one
 /// thread's record overwrite (or tear) another's between the format and the
 /// emit. The lock is held across the emit (lock order: trace, then log's
-/// emit mutex — log never traces back), so the record stays intact; a
-/// thread-local would dodge the lock but faults when FS points at the guest
-/// TEB inside the compat dispatch handler.
+/// emit mutex — log never traces back), so the record stays intact.
 var trace_mutex: runtime.Mutex = .{};
 
 /// Emits a trace-level message if tracing is enabled.
