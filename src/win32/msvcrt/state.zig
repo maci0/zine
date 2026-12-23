@@ -128,11 +128,28 @@ pub const Globals = extern struct {
     /// See `errnoSlot`.
     errnos: [MAX_ERRNO_THREADS + 1]i32 = @splat(0),
     lconv: Lconv = .{},
+    /// The results localtime, gmtime and their 64-bit forms, asctime and ctime
+    /// overwrite per call.
+    local_tm: Tm = .{},
+    utc_tm: Tm = .{},
+    time_text: [48]u8 = @splat(0),
     utc: [4]u8 = "UTC\x00".*,
     /// The name of the "C" locale.
     c_locale: [2]u8 = "C\x00".*,
     decimal_point: [2]u8 = ".\x00".*,
     empty: [2]u8 = .{ 0, 0 },
+};
+
+pub const Tm = extern struct {
+    tm_sec: i32 = 0,
+    tm_min: i32 = 0,
+    tm_hour: i32 = 0,
+    tm_mday: i32 = 0,
+    tm_mon: i32 = 0,
+    tm_year: i32 = 0,
+    tm_wday: i32 = 0,
+    tm_yday: i32 = 0,
+    tm_isdst: i32 = 0,
 };
 
 /// The guest's `struct lconv`: ten string pointers and eight chars. CHAR_MAX in
