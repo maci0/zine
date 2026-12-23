@@ -14,12 +14,7 @@ pub fn setusermatherr(handler: *anyopaque) callconv(.c) void {
 
 const platform = @import("../../platform.zig");
 
-pub const ftol = if (platform.is_x86)
-    &stub_ftol_x86
-else if (platform.is_x86_64)
-    &stub_ftol_x64
-else
-    &stub_ftol_generic;
+pub const ftol = if (platform.is_x86) &stub_ftol_x86 else &@import("except.zig").servedByName;
 
 /// Converts ST(0) as a C cast does, toward zero: FISTP rounds by the control
 /// word, whose default is to nearest, so the store runs under its own.
@@ -41,19 +36,6 @@ fn stub_ftol_x86() callconv(.naked) void {
         \\  pop %%ebp
         \\  ret
     );
-}
-
-fn stub_ftol_x64() callconv(.c) i64 {
-    // On x86_64 the _ftol thunk is called from the interpreter which
-    // passes the f64 value as a regular C argument.
-    // Native x87-calling-convention path only applies to 32-bit.
-    return 0;
-}
-
-fn stub_ftol_generic() callconv(.c) i64 {
-    // On WASM, _ftol is never called directly by native code.
-    // The x86 interpreter handles it via the thunk mechanism.
-    return 0;
 }
 
 /// `@ceil` and `@floor` are wrong here on x86: without SSE they call
@@ -128,64 +110,52 @@ fn inDoublePrecision(comptime function: anytype, args: anytype) f64 {
     return @call(.auto, target, args);
 }
 
+/// The CRT function that computes `function` in double precision.
+fn library(comptime function: anytype) fn (f64) callconv(.c) f64 {
+    return struct {
+        fn double(x: f64) f64 {
+            return function(x);
+        }
+        fn call(x: f64) callconv(.c) f64 {
+            return inDoublePrecision(double, .{x});
+        }
+    }.call;
+}
+
 /// Implementation status: Fully implemented
 pub fn sqrt(x: f64) callconv(.c) f64 {
     return @sqrt(x);
 }
 
 /// Implementation status: Fully implemented
-pub fn sin(x: f64) callconv(.c) f64 {
-    return inDoublePrecision(struct {
-        fn f(v: f64) f64 {
-            return @sin(v);
-        }
-    }.f, .{x});
-}
+pub const sin = library(struct {
+    fn f(x: f64) f64 {
+        return @sin(x);
+    }
+}.f);
 
 /// Implementation status: Fully implemented
-pub fn cos(x: f64) callconv(.c) f64 {
-    return inDoublePrecision(struct {
-        fn f(v: f64) f64 {
-            return @cos(v);
-        }
-    }.f, .{x});
-}
+pub const cos = library(struct {
+    fn f(x: f64) f64 {
+        return @cos(x);
+    }
+}.f);
 
 /// Implementation status: Fully implemented
-pub fn tan(x: f64) callconv(.c) f64 {
-    return inDoublePrecision(struct {
-        fn f(v: f64) f64 {
-            return @tan(v);
-        }
-    }.f, .{x});
-}
+pub const tan = library(struct {
+    fn f(x: f64) f64 {
+        return @tan(x);
+    }
+}.f);
 
 /// Implementation status: Fully implemented
-pub fn asin(x: f64) callconv(.c) f64 {
-    return inDoublePrecision(struct {
-        fn f(v: f64) f64 {
-            return std.math.asin(v);
-        }
-    }.f, .{x});
-}
+pub const asin = library(std.math.asin);
 
 /// Implementation status: Fully implemented
-pub fn acos(x: f64) callconv(.c) f64 {
-    return inDoublePrecision(struct {
-        fn f(v: f64) f64 {
-            return std.math.acos(v);
-        }
-    }.f, .{x});
-}
+pub const acos = library(std.math.acos);
 
 /// Implementation status: Fully implemented
-pub fn atan(x: f64) callconv(.c) f64 {
-    return inDoublePrecision(struct {
-        fn f(v: f64) f64 {
-            return std.math.atan(v);
-        }
-    }.f, .{x});
-}
+pub const atan = library(std.math.atan);
 
 /// Implementation status: Fully implemented
 pub fn atan2(y: f64, x: f64) callconv(.c) f64 {
@@ -197,58 +167,34 @@ pub fn atan2(y: f64, x: f64) callconv(.c) f64 {
 }
 
 /// Implementation status: Fully implemented
-pub fn exp(x: f64) callconv(.c) f64 {
-    return inDoublePrecision(struct {
-        fn f(v: f64) f64 {
-            return @exp(v);
-        }
-    }.f, .{x});
-}
+pub const exp = library(struct {
+    fn f(x: f64) f64 {
+        return @exp(x);
+    }
+}.f);
 
 /// Implementation status: Fully implemented
-pub fn log(x: f64) callconv(.c) f64 {
-    return inDoublePrecision(struct {
-        fn f(v: f64) f64 {
-            return @log(v);
-        }
-    }.f, .{x});
-}
+pub const log = library(struct {
+    fn f(x: f64) f64 {
+        return @log(x);
+    }
+}.f);
 
 /// Implementation status: Fully implemented
-pub fn log10(x: f64) callconv(.c) f64 {
-    return inDoublePrecision(struct {
-        fn f(v: f64) f64 {
-            return @log10(v);
-        }
-    }.f, .{x});
-}
+pub const log10 = library(struct {
+    fn f(x: f64) f64 {
+        return @log10(x);
+    }
+}.f);
 
 /// Implementation status: Fully implemented
-pub fn sinh(x: f64) callconv(.c) f64 {
-    return inDoublePrecision(struct {
-        fn f(v: f64) f64 {
-            return std.math.sinh(v);
-        }
-    }.f, .{x});
-}
+pub const sinh = library(std.math.sinh);
 
 /// Implementation status: Fully implemented
-pub fn cosh(x: f64) callconv(.c) f64 {
-    return inDoublePrecision(struct {
-        fn f(v: f64) f64 {
-            return std.math.cosh(v);
-        }
-    }.f, .{x});
-}
+pub const cosh = library(std.math.cosh);
 
 /// Implementation status: Fully implemented
-pub fn tanh(x: f64) callconv(.c) f64 {
-    return inDoublePrecision(struct {
-        fn f(v: f64) f64 {
-            return std.math.tanh(v);
-        }
-    }.f, .{x});
-}
+pub const tanh = library(std.math.tanh);
 
 /// What MSVC calls for a maths function under /Oi: the operands, last in
 /// ST(0), are replaced by the result. Exported as `intrinsicEntry`.
