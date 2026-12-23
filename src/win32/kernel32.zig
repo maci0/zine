@@ -130,6 +130,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetCurrentThreadId", kernel32_process.GetCurrentThreadId);
     try environment.addBuiltinExportComptime(m, "CreateThread", kernel32_process.CreateThread);
     try environment.addBuiltinExportComptime(m, "ExitThread", kernel32_process.ExitThread);
+    if (comptime @import("../platform.zig").uses_guest_memory) {
+        environment.builtins.get("kernel32.dll").?.exports.getPtr("ExitThread").?.thunk_handler = &kernel32_process.exitThreadHandler;
+    }
     try environment.addBuiltinExportComptime(m, "GetStartupInfoA", kernel32_process.GetStartupInfoA);
     try environment.addBuiltinExportComptime(m, "GetCommandLineA", kernel32_process.GetCommandLineA);
     try environment.addBuiltinExportComptime(m, "GetCommandLineW", kernel32_process.GetCommandLineW);

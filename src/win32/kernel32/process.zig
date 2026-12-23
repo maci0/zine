@@ -1393,7 +1393,6 @@ pub fn GetEnvironmentStringsW() callconv(w32cc.WINAPI) ?*anyopaque {
     return ptr;
 }
 
-const ThreadStartFn = *const fn (usize) callconv(w32cc.WINAPI) u32;
 var next_thread_handle: usize = 0xA0010001;
 
 /// Thread id the main thread reports. It owns no registry slot, and Windows
@@ -1409,7 +1408,8 @@ fn guestThreadId(handle: usize) u32 {
 
 /// Registry slot the calling thread runs in, null for the main thread.
 fn callingThreadInfoLocked() ?*ThreadInfo {
-    if (comptime !platform.is_native) return null;
+    // Threads run synchronously on the creator's host thread there.
+    if (comptime !platform.is_native) return if (interpreted_thread) |t| t.info else null;
     const host_id = runtime.currentThreadId();
     for (&thread_registry) |*ti| {
         if (ti.handle != 0 and ti.isRunning() and ti.hostThreadId() == host_id) return ti;
@@ -1462,6 +1462,8 @@ const ThreadInfo = struct {
     /// it leaked one page-allocator block per finished thread; slots are
     /// bounded (MAX_GUEST_THREADS) so reuse bounds total TEB memory too.
     teb_mem: ?[]u8 = null,
+    /// x86: host ESP that ExitThread returns to (see `callGuestThread`).
+    host_esp: usize = 0,
 
     pub fn isRunning(self: *const ThreadInfo) bool {
         return self.running.load(.acquire);
@@ -1658,6 +1660,15 @@ pub fn releaseThreadInfoRef(ti: *ThreadInfo) void {
     if (ti.users == 0 and ti.handle_closed and !ti.isRunning()) releaseThreadInfo(ti);
 }
 
+/// Threads that have not ended, the main thread included. As on Windows, the
+/// process outlives an ExitThread from the main thread and ends with its last
+/// thread, whose exit code it takes.
+var live_threads: std.atomic.Value(u32) = .init(1);
+
+fn endLiveThread(exit_code: u32) void {
+    if (live_threads.fetchSub(1, .acq_rel) == 1) ExitProcess(exit_code);
+}
+
 const ThreadWrapperCtx = struct {
     start_address: usize,
     parameter: usize,
@@ -1665,8 +1676,6 @@ const ThreadWrapperCtx = struct {
 };
 
 fn threadWrapper(ctx: ThreadWrapperCtx) void {
-    const start_address = ctx.start_address;
-    const parameter = ctx.parameter;
     const thread_info = ctx.thread_info;
 
     // Publish this host thread's id before any guest code runs, so an
@@ -1674,158 +1683,188 @@ fn threadWrapper(ctx: ThreadWrapperCtx) void {
     // running thread's.
     thread_info.setHostThreadId(runtime.currentThreadId());
 
-    // Allocate a per-thread TEB so each thread has its own SEH chain and TLS.
-    // Copy the main thread's TEB as a template. The allocation belongs to the
-    // registry slot (thread_info.teb_mem) and is reused across CreateThread
-    // cycles on that slot, so repeated thread create/exit stays bounded.
-    const teb_mod = @import("../../teb_layout.zig");
-    const teb_setup = @import("../teb.zig");
-    const builtin_mod = @import("builtin");
-
-    // This OS thread's own TLS location, captured before setupFS points FS
-    // at the guest TEB. Restored in the defer below: past this function the
-    // spawned thread still runs its own exit path (std.Thread/pthread
-    // teardown reads per-thread libc state via %fs), and with the slot-owned
-    // TEB now reusable by the next CreateThread, leaving FS aimed at it would
-    // let a dying thread corrupt its successor's TLS. It also stops every
-    // finished thread from reading TLS out of leaked TEB memory forever.
-    var saved_fs_base: usize = 0;
-    var saved_fs_sel: u16 = 0;
-    defer {
-        if (comptime builtin_mod.os.tag == .linux and platform.is_native) {
-            if (comptime builtin_mod.target.cpu.arch == .x86_64) {
-                if (saved_fs_base != 0) {
-                    asm volatile ("syscall"
-                        :
-                        : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.arch_prctl))), // __NR_arch_prctl
-                          [arg1] "{rdi}" (@as(usize, 0x1002)), // ARCH_SET_FS
-                          [arg2] "{rsi}" (saved_fs_base),
-                        : .{ .rax = true, .rcx = true, .r11 = true, .memory = true });
-                }
-            } else if (comptime builtin_mod.target.cpu.arch == .x86) {
-                if (saved_fs_sel != 0) {
-                    asm volatile ("mov %[sel], %%fs"
-                        :
-                        : [sel] "r" (saved_fs_sel),
-                    );
-                }
-            }
-        }
-        // Clear running only after FS is back on host TLS: claimThreadInfo
-        // recycles any slot whose thread is !running, and the recycled TEB
-        // must not be repopulated while this thread can still reach it.
-        // The TLS entry is keyed by host thread id, which the next thread
-        // spawned on this slot can be given; releasing it here keeps that
-        // thread from starting with this one's values.
-        // Released through the handoff leaf (callbacks published by
-        // kernel32.zig at registration) instead of importing those sibling
-        // stub modules here: registry -> sync/error and error/sync sizing
-        // back into this module closed a cycle. No-ops until registered.
-        const handoff = @import("../../platform/interpreter_handoff.zig");
-        if (handoff.release_tls_entry) |release_tls| release_tls();
-        if (handoff.release_last_error) |release_err| release_err();
-        if (handoff.release_errno) |release_errno| release_errno();
-        thread_info.setRunning(false);
+    if (ctx.start_address != 0) {
+        const exit_code = if (comptime platform.uses_guest_memory)
+            interpretGuestThread(thread_info, ctx.start_address, ctx.parameter)
+        else
+            runGuestThreadOnTeb(thread_info, ctx.start_address, ctx.parameter);
+        thread_info.setExitCode(exit_code);
     }
 
-    if (teb_mod.tebBaseAddr() != 0) {
-        const teb_size = @sizeOf(teb_mod.TEB);
-        const thread_teb_mem = blk: {
-            if (thread_info.teb_mem) |m| break :blk m;
-            const m = teb_setup.allocNativeTeb() catch |err| {
-                log.err("CreateThread: TEB allocation failed ({d} bytes): {}, sharing main TEB", .{ teb_size, err });
-                // Fallback: share main thread's TEB
-                teb_setup.setupFS(@ptrFromInt(teb_mod.tebBaseAddr())) catch |fs_err| {
-                    log.err("CreateThread: setupFS(main TEB) failed: {}", .{fs_err});
-                };
-                if (start_address != 0) {
-                    const func = @as(ThreadStartFn, @ptrFromInt(start_address));
-                    thread_info.setExitCode(func(parameter));
-                }
-                return;
-            };
-            thread_info.teb_mem = m;
-            break :blk m;
-        };
+    // The TLS entry is keyed by host thread id, which the next thread
+    // spawned on this slot can be given; releasing it here keeps that
+    // thread from starting with this one's values.
+    // Released through the handoff leaf (callbacks published by
+    // kernel32.zig at registration) instead of importing those sibling
+    // stub modules here: registry -> sync/error and error/sync sizing
+    // back into this module closed a cycle. No-ops until registered.
+    const handoff = @import("../../platform/interpreter_handoff.zig");
+    if (handoff.release_tls_entry) |release_tls| release_tls();
+    if (handoff.release_last_error) |release_err| release_err();
+    if (handoff.release_errno) |release_errno| release_errno();
+    // Clear running only after FS is back on host TLS: claimThreadInfo
+    // recycles any slot whose thread is !running, and the recycled TEB
+    // must not be repopulated while this thread can still reach it.
+    const exit_code = thread_info.exitCode();
+    thread_info.setRunning(false);
+    endLiveThread(exit_code);
+}
 
-        // Capture the pre-swap TLS base/selector for the defer above.
-        if (comptime builtin_mod.os.tag == .linux and platform.is_native) {
-            if (comptime builtin_mod.target.cpu.arch == .x86_64) {
-                // ARCH_GET_FS writes through arg2; rax return (0 or -errno) unused.
-                _ = asm volatile ("syscall"
-                    : [ret] "={rax}" (-> usize),
-                    : [num] "{rax}" (@as(usize, @backingInt(std.os.linux.SYS.arch_prctl))), // __NR_arch_prctl
-                      [arg1] "{rdi}" (@as(usize, 0x1003)), // ARCH_GET_FS
-                      [arg2] "{rsi}" (@intFromPtr(&saved_fs_base)),
-                    : .{ .rax = true, .rcx = true, .r11 = true, .memory = true });
-            } else if (comptime builtin_mod.target.cpu.arch == .x86) {
-                asm volatile ("mov %%fs, %[out]"
-                    : [out] "=r" (saved_fs_sel),
-                );
-            }
-        }
-
-        // Copy main thread's TEB
-        const main_teb = @as([*]const u8, @ptrFromInt(teb_mod.tebBaseAddr()));
-        @memcpy(thread_teb_mem[0..teb_size], main_teb[0..teb_size]);
-        // Initialize per-thread fields
-        const thread_teb = @as(*teb_mod.TEB, @ptrCast(@alignCast(thread_teb_mem.ptr)));
-        thread_teb.NtTib.ExceptionList = 0xFFFFFFFF; // Empty SEH chain
-        thread_teb.NtTib.Self = @truncate(@intFromPtr(thread_teb_mem.ptr) + 0x18); // Self pointer
-        // Set up FS to point to this thread's TEB. Without it the guest
-        // thread runs with the host FS base: every FS-relative access
-        // (TEB fields, SEH chain) reads host TLS, so fail loudly instead
-        // of letting the thread fault later with no trace to this cause.
-        teb_setup.setupFS(@ptrCast(@alignCast(thread_teb_mem.ptr))) catch |err| {
-            log.err("CreateThread: setupFS(thread TEB at 0x{X}) failed: {}", .{ @intFromPtr(thread_teb_mem.ptr), err });
-        };
-    }
-
-    if (start_address == 0) {
-        return;
-    }
-
-    // On native x86, guest code runs natively — call directly as before.
-    // On x86_64, guest code runs in compat mode via signal-based dispatcher.
-    // On WASM, guest code runs through the x86 interpreter.
-    if (comptime !platform.is_native) {
-        // WASM: use x86 interpreter for guest code
-        const x86_cpu = @import("../../x86/cpu.zig");
-        const x86_execute = @import("../../x86/execute.zig");
-        const shared = @import("../shared.zig");
-
-        var cpu = x86_cpu.Cpu{};
-        // Share the same guest memory
-        if (x86_memory.guest_memory) |gm| {
-            cpu.memory = gm.*;
-        }
-        cpu.eip = @intCast(start_address);
-        // Allocate 8MB guest stack (standard Linux thread stack size, Windows default is 1MB but compilers are hungry)
-        const stack_size: u32 = 8 * 1024 * 1024;
-        const stack_ptr = shared.raw_alloc(stack_size);
-        if (stack_ptr) |sp| {
-            cpu.esp = @intCast(@intFromPtr(sp) + stack_size - 16);
-        }
-        defer if (stack_ptr) |sp| shared.raw_free(sp);
-        // Win32 LPTHREAD_START_ROUTINE: push parameter, push return address (0 = halt)
-        cpu.push32(@intCast(parameter));
-        cpu.push32(0); // Return to address 0 causes halt
-
-        if (teb_mod.tebBaseAddr() != 0) {
-            cpu.fs_base = @intCast(teb_mod.tebBaseAddr());
-        }
-
-        x86_execute.run(&cpu);
-        thread_info.setExitCode(cpu.eax);
-    } else if (comptime platform.is_x86_64) {
-        // x86_64: use compat mode (signal-based CS=0x23 execution)
-        const compat_thunks = @import("../../x86/compat_thunks.zig");
-        thread_info.setExitCode(compat_thunks.callCompat32(@intCast(start_address), @intCast(parameter), 0, 0));
+/// Runs a guest thread natively with FS on a TEB of its own, so each thread
+/// has its own SEH chain and TLS, and puts FS back on the host's afterwards:
+/// the spawned thread still runs its own exit path (std.Thread/pthread
+/// teardown reads per-thread libc state via %fs), and the slot-owned TEB is
+/// reused by the next CreateThread.
+fn runGuestThreadOnTeb(thread_info: *ThreadInfo, start_address: usize, parameter: usize) u32 {
+    const linux = std.os.linux;
+    var host_fs_base: usize = 0;
+    var host_fs_sel: u16 = 0;
+    if (comptime platform.is_x86_64) {
+        _ = linux.syscall2(linux.SYS.arch_prctl, linux.ARCH.GET_FS, @intFromPtr(&host_fs_base));
     } else {
-        // Native x86: call directly — guest code runs natively on host CPU
-        const func = @as(ThreadStartFn, @ptrFromInt(start_address));
-        thread_info.setExitCode(func(parameter));
+        asm volatile ("mov %%fs, %[out]"
+            : [out] "=r" (host_fs_sel),
+        );
     }
+    defer if (comptime platform.is_x86_64) {
+        _ = linux.syscall2(linux.SYS.arch_prctl, linux.ARCH.SET_FS, host_fs_base);
+    } else {
+        asm volatile ("mov %[sel], %%fs"
+            :
+            : [sel] "r" (host_fs_sel),
+        );
+    };
+
+    if (thread_info.teb_mem != null) setupThreadTeb(thread_info, @frameAddress());
+
+    if (comptime platform.is_x86_64) {
+        // 32-bit code: signal-based compat mode (CS=0x23).
+        const compat_thunks = @import("../../x86/compat_thunks.zig");
+        defer compat_thunks.releaseStaleSlots();
+        return compat_thunks.callCompat32(@intCast(start_address), @intCast(parameter), 0, 0);
+    }
+    return callGuestThread(&thread_info.host_esp, start_address, parameter);
+}
+
+/// Points FS at this thread's TEB: a copy of the main thread's in the block
+/// the registry slot owns (see `CreateThread`).
+fn setupThreadTeb(thread_info: *ThreadInfo, stack_top: usize) void {
+    const teb_mod = @import("../../teb_layout.zig");
+    const teb: *teb_mod.TEB = @ptrCast(@alignCast(thread_info.teb_mem.?.ptr));
+    teb.* = @as(*const teb_mod.TEB, @ptrFromInt(teb_mod.tebBaseAddr())).*;
+    teb.NtTib.ExceptionList = 0xFFFFFFFF; // Empty SEH chain
+    teb.NtTib.Self = @truncate(@intFromPtr(teb));
+    teb.ClientId.UniqueThread = guestThreadId(thread_info.handle);
+    if (comptime platform.is_x86_64) {
+        // Compat call stacks can lie at the very end of the MAP_32BIT range.
+        teb.NtTib.StackBase = 0x8000_0000;
+    } else {
+        teb.NtTib.StackBase = stack_top;
+        teb.NtTib.StackLimit = stack_top - std.Thread.SpawnConfig.default_stack_size / 2;
+    }
+    @import("../teb.zig").setupFS(teb) catch |err| {
+        log.err("CreateThread: setupFS(thread TEB at 0x{X}) failed: {}", .{ @intFromPtr(teb), err });
+    };
+    kernel32_error.startThreadExceptions(@intFromPtr(teb));
+}
+
+/// Calls a guest thread procedure on native x86, storing the host ESP in
+/// `host_esp` so that `leaveGuestThread` can end the call from any depth.
+noinline fn callGuestThread(host_esp: *usize, start_address: usize, parameter: usize) u32 {
+    if (comptime !platform.is_x86) unreachable;
+    return asm volatile (
+        \\ pushl %%ebp
+        \\ pushl %%ebx
+        \\ pushl %%esi
+        \\ pushl %%edi
+        \\ movl %%esp, (%%ecx)
+        \\ movl %%esp, %%ebp
+        \\ pushl %%edx
+        \\ call *%%eax
+        // A callee keeps EBP, so this holds for a cdecl procedure too.
+        \\ movl %%ebp, %%esp
+        \\ popl %%edi
+        \\ popl %%esi
+        \\ popl %%ebx
+        \\ popl %%ebp
+        : [ret] "={eax}" (-> u32),
+        : [func] "{eax}" (start_address),
+          [param] "{edx}" (parameter),
+          [slot] "{ecx}" (host_esp),
+        : .{ .ecx = true, .edx = true, .memory = true, .cc = true });
+}
+
+/// Returns `exit_code` from the `callGuestThread` that stored `host_esp`:
+/// the call above left its return address two slots below that.
+fn leaveGuestThread(host_esp: usize, exit_code: u32) noreturn {
+    asm volatile (
+        \\ movl %%ecx, %%ebp
+        \\ leal -8(%%ecx), %%esp
+        \\ ret
+        :
+        : [esp] "{ecx}" (host_esp),
+          [ret] "{eax}" (exit_code),
+    );
+    unreachable;
+}
+
+/// The guest thread the interpreter is running on this host thread.
+/// ExitThread halts its CPU even when called from a nested callback's.
+const InterpretedThread = struct {
+    cpu: @import("../../x86/cpu.zig").Cpu = .{},
+    info: *ThreadInfo,
+    exited: bool = false,
+};
+threadlocal var interpreted_thread: ?*InterpretedThread = null;
+
+fn interpretGuestThread(thread_info: *ThreadInfo, start_address: usize, parameter: usize) u32 {
+    const teb_mod = @import("../../teb_layout.zig");
+    const shared = @import("../shared.zig");
+
+    // 8MB guest stack (standard Linux thread stack size, Windows default is
+    // 1MB but compilers are hungry).
+    const stack_size: u32 = 8 * 1024 * 1024;
+    const stack = shared.raw_alloc(stack_size) orelse {
+        log.err("CreateThread: no memory for a {d}-byte guest stack", .{stack_size});
+        return 0;
+    };
+    defer shared.raw_free(stack);
+
+    var thread: InterpretedThread = .{ .info = thread_info };
+    const cpu = &thread.cpu;
+    // Copied after the allocation: the copy carries the heap cursor.
+    if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
+    cpu.eip = @intCast(start_address);
+    const stack_limit: u32 = @intCast(x86_memory.hostToGuest(@intFromPtr(stack)));
+    cpu.esp = stack_limit + stack_size - 16;
+    // The procedure returns to a HLT above its parameter.
+    cpu.push32(0xF4);
+    const halt = cpu.esp;
+    cpu.push32(@intCast(parameter));
+    cpu.push32(halt);
+
+    // The thread borrows the main TEB, and gives it back as its creator had it.
+    const teb_addr = teb_mod.tebBaseAddr();
+    const teb: ?*align(1) teb_mod.TEB = if (teb_addr != 0) @ptrFromInt(trace.addr(teb_addr)) else null;
+    var saved: teb_mod.TEB = undefined;
+    if (teb) |t| {
+        saved = t.*;
+        cpu.fs_base = @intCast(teb_addr);
+        t.NtTib.ExceptionList = 0xFFFFFFFF; // Empty SEH chain
+        t.NtTib.StackBase = stack_limit + stack_size;
+        t.NtTib.StackLimit = stack_limit;
+        t.ClientId.UniqueThread = guestThreadId(thread_info.handle);
+    }
+    defer if (teb) |t| {
+        t.NtTib = saved.NtTib;
+        t.ClientId = saved.ClientId;
+    };
+
+    const creator = interpreted_thread;
+    interpreted_thread = &thread;
+    defer interpreted_thread = creator;
+    @import("../../x86/execute.zig").run(cpu);
+    return if (thread.exited) thread_info.exitCode() else cpu.eax;
 }
 
 /// CreateThread: Creates a thread to execute within the virtual address space of the calling process.
@@ -1841,25 +1880,31 @@ pub fn CreateThread(lpThreadAttributes: usize, dwStackSize: usize, lpStartAddres
     // handle comes from the claimed slot (see claimThreadInfo).
     const ti = claimThreadInfo() orelse {
         if (trace.enable_tracing) trace.print("KERNEL32: CreateThread failed — thread registry full\n", .{});
+        kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
         return 0;
     };
     const handle = ti.handle;
 
-    if (lpThreadId != 0) {
-        @as(*u32, @ptrFromInt(lpThreadId)).* = guestThreadId(handle);
+    // The thread cannot run without a TEB: FS-relative guest accesses would
+    // reach host TLS, or the SEH chain of the main thread.
+    const needs_teb = !platform.uses_guest_memory and @import("../../teb_layout.zig").tebBaseAddr() != 0;
+    if (needs_teb and ti.teb_mem == null) {
+        ti.teb_mem = @import("../teb.zig").allocNativeTeb() catch |err| return failThreadStart(ti, "allocating its TEB", err);
     }
 
+    if (lpThreadId != 0) {
+        @as(*align(1) u32, @ptrFromInt(trace.addr(lpThreadId))).* = guestThreadId(handle);
+    }
+
+    _ = live_threads.fetchAdd(1, .monotonic);
     if (comptime platform.is_native) {
         const thread = std.Thread.spawn(.{}, threadWrapper, .{ThreadWrapperCtx{
             .start_address = lpStartAddress,
             .parameter = lpParameter,
             .thread_info = ti,
-        }}) catch {
-            if (trace.enable_tracing) trace.print("KERNEL32: CreateThread spawn failed\n", .{});
-            thread_registry_mutex.lock();
-            defer thread_registry_mutex.unlock();
-            if (ti.handle == handle) releaseThreadInfo(ti);
-            return 0;
+        }}) catch |err| {
+            _ = live_threads.fetchSub(1, .monotonic);
+            return failThreadStart(ti, "starting it", err);
         };
         setThreadHandle(ti, thread);
     } else {
@@ -1874,20 +1919,49 @@ pub fn CreateThread(lpThreadAttributes: usize, dwStackSize: usize, lpStartAddres
     return handle;
 }
 
+/// Takes back the slot of a thread that never ran, and fails its creation.
+fn failThreadStart(ti: *ThreadInfo, step: []const u8, err: anyerror) usize {
+    log.err("CreateThread: {s} failed: {t}", .{ step, err });
+    kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
+    thread_registry_mutex.lock();
+    defer thread_registry_mutex.unlock();
+    releaseThreadInfo(ti);
+    return 0;
+}
+
 /// ExitThread: Ends the calling thread.
-/// Implementation status: Partially implemented
+/// Implementation status: Fully implemented (interpreted: a callback nested
+/// inside another callback of the thread still finishes the outer one)
 pub fn ExitThread(dwExitCode: u32) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("KERNEL32: ExitThread({d})\n", .{dwExitCode});
-    // Store the exit code on this thread's own slot. Matching on the host
-    // thread id, not on "some running thread", is what keeps one guest thread
-    // from overwriting another's exit code.
-    {
+    if (comptime platform.uses_guest_memory) {
+        if (interpreted_thread) |t| {
+            t.info.setExitCode(dwExitCode);
+            t.exited = true;
+            t.cpu.halted = true;
+            return;
+        }
+    } else {
+        // Matching on the host thread id, not on "some running thread", is
+        // what keeps one guest thread from ending another.
         thread_registry_mutex.lock();
-        defer thread_registry_mutex.unlock();
-        if (callingThreadInfoLocked()) |ti| ti.setExitCode(dwExitCode);
+        const calling = callingThreadInfoLocked();
+        thread_registry_mutex.unlock();
+        if (calling) |ti| {
+            if (comptime platform.is_x86_64) @import("../../x86/compat_thunks.zig").leaveThread(dwExitCode);
+            leaveGuestThread(ti.host_esp, dwExitCode);
+        }
     }
-    // On native x86 this returns to threadWrapper, which then sets
-    // running=false. On WASM the interpreter continues until halt.
+    if (comptime !platform.is_native) return ExitProcess(dwExitCode);
+    endLiveThread(dwExitCode);
+    while (true) platform.sleep(std.time.ns_per_hour);
+}
+
+/// ExitThread as the interpreter dispatches it: the CPU that made the call
+/// stops too, when that is a callback's and not the thread's own.
+pub fn exitThreadHandler(cpu: *@import("../../x86/cpu.zig").Cpu) void {
+    ExitThread(cpu.memory.read32(cpu.esp +% 4));
+    cpu.halted = true;
 }
 
 /// Implementation status: Partially implemented
@@ -2616,6 +2690,80 @@ test "child handles derive from the slot, not a marching counter" {
     try std.testing.expect(h3 != h2);
 }
 
+test "ExitThread ends the thread from any depth and frees its compat calls" {
+    if (comptime !platform.is_x86_64 or !platform.is_native) return error.SkipZigTest;
+    const compat_thunks = @import("../../x86/compat_thunks.zig");
+    const thunks = @import("../../x86/thunks.zig");
+    const sync = @import("sync.zig");
+
+    var saved: [3]std.posix.Sigaction = undefined;
+    const signals = [_]std.posix.SIG{ .SEGV, .FPE, .ILL };
+    for (signals, &saved) |sig, *act| std.posix.sigaction(sig, null, act);
+    platform.installSegfaultHandler();
+    defer for (signals, &saved) |sig, *act| std.posix.sigaction(sig, act, null);
+    try compat_thunks.init();
+
+    const code = try platform.mmap(null, 4096, true, -1, 0, false, false);
+    const base: u32 = @intCast(@intFromPtr(code.ptr));
+    const Callback = struct {
+        /// A stub that calls back into the guest, which ends the thread there.
+        fn call(target: u32) callconv(w32cc.WINAPI) u32 {
+            return compat_thunks.callCompat32(target, 11, 0, 0) + 1;
+        }
+    };
+    const exit_stub = compat_thunks.allocThunk(thunks.registerNativeThunkVA("ExitThread", @intFromPtr(&ExitThread), 4, .stdcall, 0)).?;
+    const call_stub = compat_thunks.allocThunk(thunks.registerNativeThunkVA("Callback", @intFromPtr(&Callback.call), 4, .stdcall, 0)).?;
+    // push [esp+4]; mov eax, stub; call eax; mov eax, 99; ret 4
+    for ([_]u32{ exit_stub, call_stub }, 0..) |stub, i| {
+        const proc = code[i * 32 ..];
+        @memcpy(proc[0..19], "\xFF\x74\x24\x04\xB8\x00\x00\x00\x00\xFF\xD0\xB8\x63\x00\x00\x00\xC2\x04\x00");
+        std.mem.writeInt(u32, proc[5..9], stub, .little);
+    }
+
+    // More rounds than there are call slots: one left claimed fails the later.
+    for (0..40) |_| {
+        for ([_][3]u32{ .{ base, 7, 7 }, .{ base + 32, base, 11 } }) |case| {
+            const thread = CreateThread(0, 0, case[0], case[1], 0, 0);
+            try std.testing.expect(thread != 0);
+            defer _ = closeThreadHandle(thread);
+            try std.testing.expectEqual(0, sync.WaitForSingleObject(thread, 0xFFFFFFFF));
+            var exit_code: u32 = 0;
+            _ = GetExitCodeThread(thread, @intFromPtr(&exit_code));
+            try std.testing.expectEqual(case[2], exit_code);
+        }
+    }
+}
+
+test "interpreted threads and callbacks run on guest addresses" {
+    if (comptime !platform.is_wasm) return error.SkipZigTest;
+    const thunks = @import("../../x86/thunks.zig");
+    const base = try std.testing.allocator.alloc(u8, 12 * 1024 * 1024);
+    defer std.testing.allocator.free(base);
+    @memset(base, 0);
+    var memory: x86_memory.GuestMemory = .{ .base = base, .base_addr = 0x400000, .heap_start = 0x10000, .heap_cursor = 0x10000 };
+    const saved_memory = x86_memory.guest_memory;
+    x86_memory.guest_memory = &memory;
+    defer x86_memory.guest_memory = saved_memory;
+
+    // mov eax, [esp+4]; mov al, [eax+7]; mov [0x402000], al; ret 4
+    @memcpy(base[0x1000..][0..15], "\x8B\x44\x24\x04\x8A\x40\x07\xA2\x00\x20\x40\x00\xC2\x04\x00");
+    try std.testing.expectEqual(1, @import("locale.zig").EnumSystemLocalesA(0x401000, 1));
+    try std.testing.expectEqual('9', base[0x2000]);
+
+    // mov eax, [esp+4]; inc eax; ret 4
+    @memcpy(base[0x1040..][0..8], "\x8B\x44\x24\x04\x40\xC2\x04\x00");
+    // push [esp+4]; call ExitThread; mov eax, 99; ret 4
+    @memcpy(base[0x1080..][0..17], "\xFF\x74\x24\x04\xE8\x37\x00\x00\x00\xB8\x63\x00\x00\x00\xC2\x04\x00");
+    const thunk = thunks.registerThunk(.{ .name = "ExitThread", .param_count = null, .handler = &exitThreadHandler });
+    _ = thunks.writeThunkCode(&memory, 0x4010C0, thunk);
+    for ([_][3]u32{ .{ 0x401040, 7, 8 }, .{ 0x401080, 7, 7 } }) |case| {
+        const thread = CreateThread(0, 0, case[0], case[1], 0, 0x402010);
+        defer _ = closeThreadHandle(thread);
+        try std.testing.expect(memory.read32(0x402010) != 0);
+        try std.testing.expectEqual(1, GetExitCodeThread(thread, 0x402020));
+        try std.testing.expectEqual(case[2], memory.read32(0x402020));
+    }
+}
 test "thread handles derive from the slot, not a marching counter" {
     const saved_registry = thread_registry;
     defer thread_registry = saved_registry;

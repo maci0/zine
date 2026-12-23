@@ -747,49 +747,21 @@ pub fn stub_IsValidLocale(Locale: u32, dwFlags: u32) callconv(w32cc.WINAPI) i32 
 /// Implementation status: Partially implemented
 pub fn EnumSystemLocalesA(lpLocaleEnumProc: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
-    if (lpLocaleEnumProc != 0) {
-        var buf: [9]u8 = .{ '0', '0', '0', '0', '0', '4', '0', '9', 0 }; // "00000409", English US
-        callGuestCallback1(lpLocaleEnumProc, @intFromPtr(&buf));
-    }
-    return 1;
+    return enumLocales(u8, lpLocaleEnumProc);
 }
 
 /// Enumerates the Unicode locales that are either installed on or supported by an operating system.
 /// Implementation status: Partially implemented
 pub fn EnumSystemLocalesW(lpLocaleEnumProc: usize, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
     _ = dwFlags;
-    if (lpLocaleEnumProc != 0) {
-        var buf: [9]u16 = .{ '0', '0', '0', '0', '0', '4', '0', '9', 0 }; // L"00000409", English US
-        callGuestCallback1(lpLocaleEnumProc, @intFromPtr(&buf));
-    }
-    return 1;
+    return enumLocales(u16, lpLocaleEnumProc);
 }
 
-/// Invoke a 32-bit guest callback: direct on native x86, via the compat
-/// dispatcher on native x86_64 (a direct 64-bit call misdecodes the 32-bit
-/// machine code), and via the interpreter on WASM.
-fn callGuestCallback1(cb_addr: usize, arg0: usize) void {
-    const platform = @import("../../platform.zig");
-    if (comptime platform.is_x86) {
-        const cb = @as(*const fn (usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(cb_addr));
-        _ = cb(arg0);
-    } else if (comptime platform.is_x86_64) {
-        const compat = @import("../../x86/compat_thunks.zig");
-        _ = compat.callCompat32_4(@truncate(cb_addr), @truncate(arg0), 0, 0, 0);
-    } else {
-        // WASM: run the callback via the interpreter (guest fn ptr is not a
-        // valid WASM indirect-call index).
-        const x86_cpu = @import("../../x86/cpu.zig");
-        const x86_execute = @import("../../x86/execute.zig");
-        var cpu = x86_cpu.Cpu{};
-        if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
-        var stack: [256]u8 = undefined;
-        cpu.esp = @truncate(@intFromPtr(&stack) + stack.len - 16);
-        cpu.push32(@intCast(arg0));
-        cpu.push32(0);
-        cpu.eip = @intCast(cb_addr);
-        x86_execute.run(&cpu);
-    }
+/// Hands the callback the one locale there is, as a NUL-terminated string.
+fn enumLocales(comptime Unit: type, callback: usize) i32 {
+    const id: [9]Unit = .{ '0', '0', '0', '0', '0', '4', '0', '9', 0 }; // English US
+    if (callback != 0) _ = @import("../com.zig").callGuest(callback, .{&id});
+    return 1;
 }
 
 /// Maps one character string to another, performing a specified locale-dependent transformation using a locale name.
@@ -936,8 +908,7 @@ const full_month_names = [_][]const u8{
 /// guest clock (same policy as GetLocalTime).
 fn formatInputSystemTime(lpSystemTime: usize) w32.SYSTEMTIME {
     if (lpSystemTime != 0) {
-        const st = @as(*const w32.SYSTEMTIME, @ptrFromInt(trace.addr(lpSystemTime)));
-        return st.*;
+        return @as(*align(1) const w32.SYSTEMTIME, @ptrFromInt(trace.addr(lpSystemTime))).*;
     }
     var now = w32.SYSTEMTIME{};
     kernel32_time.GetLocalTime(@intFromPtr(&now));
