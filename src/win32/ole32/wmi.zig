@@ -8,7 +8,7 @@ const std = @import("std");
 const trace = @import("../../trace.zig");
 const w32cc = @import("../../calling_convention.zig");
 const shared = @import("../shared.zig");
-const runtime = @import("../../runtime.zig");
+const com = @import("com.zig");
 
 /// CLSID for WbemLocator: {4590F811-1D3A-11D0-891F-00AA004B2E24}
 pub const CLSID_WbemLocator = [16]u8{
@@ -39,6 +39,18 @@ fn comStub7(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize
     return 0;
 }
 
+/// A vtable of `len` slots: IUnknown, the listed `{ slot, method }` pairs, and
+/// `unused` in every other slot. Guest code reads the slots, so the tables are
+/// plain data the loader relocates.
+fn comVtable(comptime len: usize, comptime unused: *const anyopaque, comptime methods: anytype) [len]*const anyopaque {
+    var table: [len]*const anyopaque = @splat(unused);
+    table[0] = &comQueryInterface;
+    table[1] = &comAddRef;
+    table[2] = &comRelease;
+    for (methods) |entry| table[entry[0]] = entry[1];
+    return table;
+}
+
 // --- IWbemLocator ---
 // vtable[3] = ConnectServer
 
@@ -56,15 +68,14 @@ fn wbemLocatorConnectServer(
     _ = .{ this, strNetworkResource, strUser, strPassword, strLocale, lSecurityFlags, strAuthority, pCtx };
     if (trace.enable_tracing) trace.print("WMI: IWbemLocator::ConnectServer\n", .{});
     if (ppNamespace != 0) {
-        initAll();
         trace.writeGuestPtr(ppNamespace, @intFromPtr(&wbem_services_obj));
     }
     return 0; // S_OK (WBEM_S_NO_ERROR)
 }
 
-var wbem_locator_vtable: [4]usize = undefined;
+var wbem_locator_vtable = comVtable(4, &comStub4, .{.{ 3, &wbemLocatorConnectServer }});
 /// IWbemLocator instance.
-pub var wbem_locator_obj: [1]usize = undefined;
+pub var wbem_locator_obj = [1]*const anyopaque{&wbem_locator_vtable};
 
 // --- IWbemServices ---
 // vtable[20] = ExecQuery
@@ -79,7 +90,6 @@ fn wbemServicesCreateInstanceEnum(
     _ = .{ this, strFilter, lFlags, pCtx };
     if (trace.enable_tracing) trace.print("WMI: IWbemServices::CreateInstanceEnum\n", .{});
     if (ppEnum != 0) {
-        initAll();
         enum_returned.store(false, .release);
         trace.writeGuestPtr(ppEnum, @intFromPtr(&wbem_enum_obj));
     }
@@ -106,15 +116,14 @@ fn wbemServicesExecQuery(
         }
     }
     if (ppEnum != 0) {
-        initAll();
         enum_returned.store(false, .release); // reset enumerator
         trace.writeGuestPtr(ppEnum, @intFromPtr(&wbem_enum_obj));
     }
     return 0; // WBEM_S_NO_ERROR
 }
 
-var wbem_services_vtable: [26]usize = undefined;
-var wbem_services_obj: [1]usize = undefined;
+var wbem_services_vtable = comVtable(26, &comStub7, .{ .{ 18, &wbemServicesCreateInstanceEnum }, .{ 20, &wbemServicesExecQuery } });
+var wbem_services_obj = [1]*const anyopaque{&wbem_services_vtable};
 
 // --- IEnumWbemClassObject ---
 // vtable[4] = Next
@@ -134,7 +143,6 @@ fn wbemEnumNext(
     if (trace.enable_tracing) trace.print("WMI: IEnumWbemClassObject::Next(count={d})\n", .{uCount});
     if (!enum_returned.load(.acquire) and uCount >= 1 and apObjects != 0) {
         enum_returned.store(true, .release);
-        initAll();
         trace.writeGuestPtr(apObjects, @intFromPtr(&wbem_class_obj));
         if (puReturned != 0) @as(*u32, @ptrFromInt(puReturned)).* = 1;
         return 0; // WBEM_S_NO_ERROR
@@ -143,8 +151,8 @@ fn wbemEnumNext(
     return 1; // WBEM_S_FALSE (no more items)
 }
 
-var wbem_enum_vtable: [8]usize = undefined;
-var wbem_enum_obj: [1]usize = undefined;
+var wbem_enum_vtable = comVtable(8, &comStub4, .{.{ 4, &wbemEnumNext }});
+var wbem_enum_obj = [1]*const anyopaque{&wbem_enum_vtable};
 
 // --- IWbemClassObject ---
 // vtable[4] = Get(name, flags, pVal, pType, pFlavor)
@@ -226,105 +234,31 @@ fn setVariantI4(pVal: usize, val: i32) void {
     @as(*align(1) i32, @ptrFromInt(pVal + 8)).* = val;
 }
 
-fn setVariantSmbios(pVal: usize) void {
-    // Build a minimal SMBIOS table with just a Type 4 (Processor) entry.
-    // SMBIOS Type 4 structure (minimal, 32-bit spec):
-    //   Header: type(1), length(1), handle(2)
-    //   Socket Designation str index(1), Processor Type(1), Processor Family(1),
-    //   Processor Manufacturer str index(1), Processor ID(8), Processor Version str index(1),
-    //   Voltage(1), External Clock(2), Max Speed(2), Current Speed(2), ...
-    // Followed by strings section (null-terminated strings, double-null at end)
-    const proc_name = "Intel Compatible Processor";
-
-    // SMBIOS Type 4 entry (length=0x2A = 42 bytes for 2.3 spec)
-    var smbios_data: [128]u8 = @as([128]u8, @splat(0));
-    var pos: usize = 0;
-    // Type 4 header
-    smbios_data[pos] = 4;
-    pos += 1; // Type
-    smbios_data[pos] = 0x2A;
-    pos += 1; // Length (42 bytes)
-    smbios_data[pos] = 0x01;
-    pos += 1; // Handle low
-    smbios_data[pos] = 0x00;
-    pos += 1; // Handle high
-    smbios_data[pos] = 1;
-    pos += 1; // Socket Designation (string index 1)
-    smbios_data[pos] = 3;
-    pos += 1; // Processor Type: Central Processor
-    smbios_data[pos] = 0xFE;
-    pos += 1; // Processor Family: see Family2
-    smbios_data[pos] = 2;
-    pos += 1; // Processor Manufacturer (string index 2)
+/// A minimal SMBIOS table: one Type 4 (Processor) entry and the end marker.
+const smbios_table = [_]u8{
+    4, 0x2A, 1, 0, // type, length (42 bytes for the 2.3 spec), handle
+    1, // Socket Designation (string index 1)
+    3, // Processor Type: Central Processor
+    0xFE, // Processor Family: see Family2
+    2, // Processor Manufacturer (string index 2)
     // Processor ID (8 bytes) — CPUID(1) result
-    smbios_data[pos] = 0x33;
-    pos += 1; // EAX: Family 6, Model 8, Stepping 3
-    smbios_data[pos] = 0x06;
-    pos += 1;
-    smbios_data[pos] = 0x00;
-    pos += 1;
-    smbios_data[pos] = 0x00;
-    pos += 1;
-    smbios_data[pos] = 0xFF;
-    pos += 1; // EDX feature flags
-    smbios_data[pos] = 0xFB;
-    pos += 1;
-    smbios_data[pos] = 0x8B;
-    pos += 1;
-    smbios_data[pos] = 0x07;
-    pos += 1;
-    smbios_data[pos] = 3;
-    pos += 1; // Processor Version (string index 3)
-    smbios_data[pos] = 0x80;
-    pos += 1; // Voltage: 3.3V
-    smbios_data[pos] = 0x64;
-    pos += 1; // External Clock: 100 MHz (low)
-    smbios_data[pos] = 0x00;
-    pos += 1; // External Clock: (high)
-    smbios_data[pos] = 0xB8;
-    pos += 1; // Max Speed: 3000 MHz (low)
-    smbios_data[pos] = 0x0B;
-    pos += 1; // Max Speed: (high)
-    smbios_data[pos] = 0xB8;
-    pos += 1; // Current Speed: 3000 MHz (low)
-    smbios_data[pos] = 0x0B;
-    pos += 1; // Current Speed: (high)
-    // Fill remaining bytes to reach length 0x2A
-    while (pos < 4 + 0x2A) : (pos += 1) smbios_data[pos] = 0;
-    pos = 4 + 0x2A;
+    0x33, 0x06, 0x00, 0x00, // EAX: Family 6, Model 8, Stepping 3
+    0xFF, 0xFB, 0x8B, 0x07, // EDX feature flags
+    3, // Processor Version (string index 3)
+    0x80, // Voltage: 3.3V
+    0x64, 0x00, // External Clock: 100 MHz
+    0xB8, 0x0B, // Max Speed: 3000 MHz
+    0xB8, 0x0B, // Current Speed: 3000 MHz
+} ++ @as([22]u8, @splat(0)) ++ // the entry's remaining bytes
     // Strings section: string1\0string2\0string3\0\0
-    @memcpy(smbios_data[pos .. pos + 7], "Socket0");
-    pos += 7;
-    smbios_data[pos] = 0;
-    pos += 1;
-    @memcpy(smbios_data[pos .. pos + 12], "GenuineIntel");
-    pos += 12;
-    smbios_data[pos] = 0;
-    pos += 1;
-    @memcpy(smbios_data[pos .. pos + proc_name.len], proc_name);
-    pos += proc_name.len;
-    smbios_data[pos] = 0;
-    pos += 1;
-    smbios_data[pos] = 0;
-    pos += 1; // double-null terminator
+    "Socket0\x00GenuineIntel\x00Intel Compatible Processor\x00\x00".* ++
+    // End-of-table marker (Type 127): type, length, handle, double-null
+    [_]u8{ 127, 4, 0xFF, 0xFF, 0, 0 };
 
-    // End-of-table marker (Type 127)
-    smbios_data[pos] = 127;
-    pos += 1; // Type
-    smbios_data[pos] = 4;
-    pos += 1; // Length
-    smbios_data[pos] = 0xFF;
-    pos += 1; // Handle
-    smbios_data[pos] = 0xFF;
-    pos += 1;
-    smbios_data[pos] = 0;
-    pos += 1; // no strings
-    smbios_data[pos] = 0;
-    pos += 1; // double-null
-
+fn setVariantSmbios(pVal: usize) void {
     // SAFEARRAY: cDims(2), fFeatures(2), cbElements(4), cLocks(4),
     //            pvData(4), rgsabound[0]={cElements(4), lLbound(4)}
-    const data_size: u32 = @intCast(pos);
+    const data_size: u32 = smbios_table.len;
     const sa_size = 24 + data_size; // SAFEARRAY header + data
     const sa_ptr = shared.raw_alloc(sa_size) orelse return;
     const sa = @intFromPtr(sa_ptr);
@@ -334,96 +268,20 @@ fn setVariantSmbios(pVal: usize) void {
     @as(*align(1) u32, @ptrFromInt(sa + 4)).* = 1; // cbElements = 1 byte
     @as(*align(1) u32, @ptrFromInt(sa + 12)).* = @intCast(sa + 24); // pvData
     @as(*align(1) u32, @ptrFromInt(sa + 16)).* = data_size; // rgsabound[0].cElements
-    @memcpy(@as([*]u8, @ptrFromInt(sa + 24))[0..data_size], smbios_data[0..data_size]);
+    @memcpy(@as([*]u8, @ptrFromInt(sa + 24))[0..data_size], &smbios_table);
 
     @as(*u16, @ptrFromInt(pVal)).* = 0x2011; // VT_ARRAY|VT_UI1
     @as(*align(1) u32, @ptrFromInt(pVal + 8)).* = @intCast(sa);
 }
 
 fn allocBstrFromAscii(comptime str: []const u8) usize {
-    const byte_len = str.len * 2;
-    const alloc_size = 4 + byte_len + 2;
-    const ptr = shared.raw_alloc(alloc_size) orelse return 0;
-    const base = @intFromPtr(ptr);
-    @as(*align(1) u32, @ptrFromInt(base)).* = @intCast(byte_len);
-    const data = base + 4;
-    const dst = @as([*]u16, @ptrFromInt(data));
-    for (0..str.len) |i| dst[i] = str[i];
-    dst[str.len] = 0;
-    return data;
+    const bstr = com.allocateBstr(null, str.len) orelse return 0;
+    for (bstr[0..str.len], str) |*unit, char| unit.* = char;
+    return @intFromPtr(bstr);
 }
 
-var wbem_class_vtable: [27]usize = undefined;
-var wbem_class_obj: [1]usize = undefined;
-
-// --- Initialization ---
-
-var wmi_initialized: bool = false;
-/// Guards `initAll`: two guest threads constructing a locator at once both
-/// passed the flag check and wrote the same vtables concurrently. The lock
-/// is taken only on the cold path — the flag read stays lock-free (plain
-/// load before the lock, re-checked under it).
-var wmi_init_mutex: runtime.Mutex = .{};
-
-fn initAll() void {
-    if (wmi_initialized) return;
-    wmi_init_mutex.lock();
-    defer wmi_init_mutex.unlock();
-    if (wmi_initialized) return;
-
-    // IWbemLocator
-    wbem_locator_vtable[0] = @intFromPtr(&comQueryInterface);
-    wbem_locator_vtable[1] = @intFromPtr(&comAddRef);
-    wbem_locator_vtable[2] = @intFromPtr(&comRelease);
-    wbem_locator_vtable[3] = @intFromPtr(&wbemLocatorConnectServer);
-    wbem_locator_obj[0] = @intFromPtr(&wbem_locator_vtable);
-
-    // IWbemServices — 26 methods, ExecQuery at [20]
-    for (0..26) |i| {
-        wbem_services_vtable[i] = switch (i) {
-            0 => @intFromPtr(&comQueryInterface),
-            1 => @intFromPtr(&comAddRef),
-            2 => @intFromPtr(&comRelease),
-            18 => @intFromPtr(&wbemServicesCreateInstanceEnum),
-            20 => @intFromPtr(&wbemServicesExecQuery),
-            else => @intFromPtr(&comStub7), // safe stub for unused methods
-        };
-    }
-    wbem_services_obj[0] = @intFromPtr(&wbem_services_vtable);
-
-    // IEnumWbemClassObject — 8 methods, Next at [4]
-    for (0..8) |i| {
-        wbem_enum_vtable[i] = switch (i) {
-            0 => @intFromPtr(&comQueryInterface),
-            1 => @intFromPtr(&comAddRef),
-            2 => @intFromPtr(&comRelease),
-            4 => @intFromPtr(&wbemEnumNext),
-            else => @intFromPtr(&comStub4),
-        };
-    }
-    wbem_enum_obj[0] = @intFromPtr(&wbem_enum_vtable);
-
-    // IWbemClassObject — 27 methods, Get at [4]
-    for (0..27) |i| {
-        wbem_class_vtable[i] = switch (i) {
-            0 => @intFromPtr(&comQueryInterface),
-            1 => @intFromPtr(&comAddRef),
-            2 => @intFromPtr(&comRelease),
-            4 => @intFromPtr(&wbemClassGet),
-            else => @intFromPtr(&comStub5),
-        };
-    }
-    wbem_class_obj[0] = @intFromPtr(&wbem_class_vtable);
-
-    // IUnsecuredApartment — 4 methods
-    unsecured_vtable[0] = @intFromPtr(&comQueryInterface);
-    unsecured_vtable[1] = @intFromPtr(&comAddRef);
-    unsecured_vtable[2] = @intFromPtr(&comRelease);
-    unsecured_vtable[3] = @intFromPtr(&unsecuredCreateObjectStub);
-    unsecured_obj[0] = @intFromPtr(&unsecured_vtable);
-
-    wmi_initialized = true;
-}
+var wbem_class_vtable = comVtable(27, &comStub5, .{.{ 4, &wbemClassGet }});
+var wbem_class_obj = [1]*const anyopaque{&wbem_class_vtable};
 
 // --- IUnsecuredApartment ---
 // CLSID: {49bd2028-1523-11d1-ad79-00c04fd8fdff}
@@ -441,8 +299,8 @@ fn unsecuredCreateObjectStub(this: usize, pObject: usize, ppStub: usize) callcon
     return 0; // S_OK
 }
 
-var unsecured_vtable: [4]usize = undefined;
-var unsecured_obj: [1]usize = undefined;
+var unsecured_vtable = comVtable(4, &comStub4, .{.{ 3, &unsecuredCreateObjectStub }});
+var unsecured_obj = [1]*const anyopaque{&unsecured_vtable};
 
 // CLSID for WbemContext: {674B6698-EE92-11D0-AD71-00C04FD8FDFF}
 // Also match alternate CLSID {C71566F2-561E-11D1-AD76-00C04FD8FDFF}
@@ -460,21 +318,17 @@ pub fn tryCreateWbemLocator(rclsid: usize, ppv: usize) bool {
     if (rclsid == 0) return false;
     const clsid = @as(*const [16]u8, @ptrFromInt(rclsid));
     if (std.mem.eql(u8, clsid, &CLSID_WbemLocator)) {
-        initAll();
         if (ppv != 0) trace.writeGuestPtr(ppv, @intFromPtr(&wbem_locator_obj));
         if (trace.enable_tracing) trace.print("WMI: Created IWbemLocator\n", .{});
         return true;
     }
     if (std.mem.eql(u8, clsid, &CLSID_UnsecuredApartment)) {
-        initAll();
         if (ppv != 0) trace.writeGuestPtr(ppv, @intFromPtr(&unsecured_obj));
         if (trace.enable_tracing) trace.print("WMI: Created IUnsecuredApartment\n", .{});
         return true;
     }
     // WbemContext — used for query parameters. Return a dummy COM object.
     if (std.mem.eql(u8, clsid, &CLSID_WbemContext1) or std.mem.eql(u8, clsid, &CLSID_WbemContext2)) {
-        initAll();
-        ensureDummyVtable();
         if (ppv != 0) trace.writeGuestPtr(ppv, @intFromPtr(&dummy_com_object));
         if (trace.enable_tracing) trace.print("WMI: Created IWbemContext (dummy)\n", .{});
         return true;
@@ -487,30 +341,16 @@ pub fn tryCreateWbemLocator(rclsid: usize, ppv: usize) bool {
 // 64-slot vtable: QueryInterface, AddRef, Release, then methods that zero any
 // output pointer handed to them and report S_OK. Callers get a non-NULL
 // interface so they can check the HRESULT instead of dereferencing NULL.
-var dummy_vtable: [64]usize = undefined;
-var dummy_vtable_initialized: bool = false;
-var dummy_init_mutex: runtime.Mutex = .{};
-var dummy_com_object: [1]usize = undefined;
-
-fn ensureDummyVtable() void {
-    if (dummy_vtable_initialized) return;
-    dummy_init_mutex.lock();
-    defer dummy_init_mutex.unlock();
-    if (dummy_vtable_initialized) return;
-    dummy_vtable[0] = @intFromPtr(&dummyQueryInterface);
-    dummy_vtable[1] = @intFromPtr(&dummyAddRef);
-    dummy_vtable[2] = @intFromPtr(&dummyRelease);
-    for (3..64) |i| {
-        dummy_vtable[i] = switch (i % 3) {
-            0 => @intFromPtr(&dummyComMethod1),
-            1 => @intFromPtr(&dummyComMethod2),
-            2 => @intFromPtr(&dummyComMethod3),
-            else => unreachable,
-        };
-    }
-    dummy_com_object[0] = @intFromPtr(&dummy_vtable);
-    dummy_vtable_initialized = true;
-}
+var dummy_vtable = blk: {
+    var table = comVtable(64, &dummyComMethod1, .{});
+    for (table[3..], 3..) |*slot, i| slot.* = switch (i % 3) {
+        0 => &dummyComMethod1,
+        1 => &dummyComMethod2,
+        else => &dummyComMethod3,
+    };
+    break :blk table;
+};
+var dummy_com_object = [1]*const anyopaque{&dummy_vtable};
 
 fn zeroIfPointer(p: usize) void {
     if (p > 0x10000 and p < 0xF0000000) @as(*align(1) u32, @ptrFromInt(p)).* = 0;
@@ -533,17 +373,4 @@ fn dummyComMethod3(this: usize, a: usize, b: usize, c: usize) callconv(w32cc.WIN
     zeroIfPointer(b);
     zeroIfPointer(c);
     return 0; // S_OK
-}
-fn dummyQueryInterface(this: usize, riid: usize, ppv: usize) callconv(w32cc.WINAPI) i32 {
-    _ = .{ this, riid };
-    if (ppv != 0) trace.writeGuestPtr(ppv, @intFromPtr(&dummy_com_object));
-    return 0; // S_OK - return self for any interface query
-}
-fn dummyAddRef(this: usize) callconv(w32cc.WINAPI) u32 {
-    _ = this;
-    return 1;
-}
-fn dummyRelease(this: usize) callconv(w32cc.WINAPI) u32 {
-    _ = this;
-    return 1;
 }

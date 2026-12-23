@@ -18,7 +18,7 @@ const teb_layout = @import("./teb_layout.zig");
 const Module = @import("loader/module.zig").Module;
 const pe_resources = @import("pe_resources.zig");
 const Environment = @import("loader/env.zig").Environment;
-const loader = @import("loader/loader.zig");
+const runner = @import("runner.zig");
 const stubs_msvcrt = @import("win32/msvcrt/state.zig");
 const state = @import("win32/kernel32/state.zig");
 const bat_module = @import("bat.zig");
@@ -100,6 +100,44 @@ fn buildCmdLineString(allocator: std.mem.Allocator, app_args_items: []const ?[*:
     return @intFromPtr(cmdline_buf.ptr);
 }
 
+const compat_stack_size = 16 * 1024 * 1024;
+
+fn runInterpreter(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, use_jit: bool) void {
+    if (use_jit) {
+        const host = if (platform.uses_guest_memory) "guest-memory host" else "native x86";
+        log.warn("JIT on " ++ host ++ ": blocks will be compiled to WASM for validation but NOT executed", .{});
+        runner.runWithJit(cpu, allocator);
+    } else {
+        x86_execute.run(cpu);
+    }
+}
+
+fn exitWithEax(cpu: *const x86_cpu.Cpu) noreturn {
+    profiler.dump();
+    trace.print("*** Interpreter halted, EAX=0x{X} ***\n", .{cpu.eax});
+    std.process.exit(@truncate(cpu.eax));
+}
+
+/// Maps the guest stack and returns its top address. The TEB bounds are set to
+/// match: C1.DLL checks the StackBase - StackLimit span, and one above ~1MB
+/// makes it panic with C1063 during deep recursion.
+fn mapGuestStack(thread_env: *teb_layout.TEB, size: usize) !usize {
+    const stack = try platform.mmap(@ptrFromInt(0x05000000), size, true, -1, 0, false, true);
+    const base = @intFromPtr(stack.ptr);
+    thread_env.NtTib.StackBase = @intCast(base + size);
+    thread_env.NtTib.StackLimit = @intCast(base);
+    return base + size;
+}
+
+/// Sets the directory the guest resolves relative paths against, cut on a
+/// character boundary to the buffer.
+fn setGuestCwd(win_path: []const u8) void {
+    const dir = text_utils.truncateUtf8(win_path, path_utils.current_directory.len - 1);
+    @memcpy(path_utils.current_directory[0..dir.len], dir);
+    path_utils.current_directory[dir.len] = 0;
+    path_utils.current_directory_len = dir.len;
+}
+
 /// The entry point for the native Zine executable.
 /// It handles CLI argument parsing, environment setup, and starts the emulation.
 pub fn main(init: std.process.Init) !void {
@@ -163,155 +201,116 @@ pub fn main(init: std.process.Init) !void {
 
     var end_of_options = false;
     while (args.next()) |arg| {
-        if (!end_of_options and std.mem.eql(u8, arg, "--")) {
-            end_of_options = true;
-            continue;
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--output") or std.mem.startsWith(u8, arg, "--output="))) {
-            const attached = if (std.mem.startsWith(u8, arg, "--output=")) arg["--output=".len..] else null;
-            const value = attached orelse args.next() orelse {
-                std.debug.print("{s}", .{"Error: --output requires auto, text, or json.\nTry 'zine --help' for more information.\n"});
-                clispec.usageExit();
-            };
-            clispec.setMode(value);
-            continue;
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--trace") or std.mem.eql(u8, arg, "-t"))) {
-            trace.enable_tracing = true;
-            trace.enable_instructions = true;
-            continue;
-        }
-        if (!end_of_options and std.mem.eql(u8, arg, "--trace-api")) {
-            trace.enable_tracing = true;
-            continue;
-        }
-        if (!end_of_options and std.mem.eql(u8, arg, "--trace-insn")) {
-            trace.enable_tracing = true;
-            trace.enable_instructions = true;
-            continue;
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--interpret") or std.mem.eql(u8, arg, "-i"))) {
-            use_interpreter = true;
-            continue;
-        }
-        if (!end_of_options and std.mem.eql(u8, arg, "--jit")) {
-            use_jit = true;
-            continue;
-        }
-        if (!end_of_options and std.mem.eql(u8, arg, "--profile")) {
-            profiler.enabled.store(true, .release);
-            continue;
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--quiet") or std.mem.eql(u8, arg, "-q"))) {
-            // A flag wins over ZINE_LOG_LEVEL, so this overrides whatever the
-            // environment selected at startup.
-            log.setMinLevel(.warn);
-            continue;
-        }
-        if (!end_of_options and std.mem.eql(u8, arg, "--fltk")) {
-            if (!build_options.use_fltk) {
-                std.debug.print("{s}", .{"Error: --fltk is not available in this build.\nRebuild with: zig build -Dfltk\nTry 'zine --help' for more information.\n"});
-                clispec.usageExit();
-            }
-            renderer.active_backend = .fltk;
-            continue;
-        }
-        if (!end_of_options and std.mem.eql(u8, arg, "--no-gui")) {
-            no_gui = true;
-            continue;
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h"))) {
-            runtime.writeCliOut(
-                \\Usage: zine [options] [--] <target.exe> [args...]
-                \\
-                \\Run a Win32 PE executable on Linux or macOS.
-                \\
-                \\Options:
-                \\  -i, --interpret     Use x86 software interpreter (default on macOS)
-                \\      --jit           Use JIT compiler (x86-to-WASM translation)
-                \\      --argv0 <name>  Override argv[0] passed to the target; also
-                \\                      accepted as --argv0=<name>
-                \\  -t, --trace         Enable all tracing (API + instructions)
-                \\      --trace-api     Enable API tracing only
-                \\      --trace-insn    Enable x86 instruction tracing only
-                \\      --profile       Enable profiling (hot code, opcodes, stubs)
-                \\  -q, --quiet         Only report warnings and errors on stderr
-                \\
-                \\      --fltk          Use native FLTK GUI instead of web UI
-                \\      --no-gui        Disable GUI (no web server), even for GUI apps
-                \\
-                \\  -h, --help          Show this help message
-                \\  -v, --version       Show version information
-                \\  -o, --output FMT    auto, text, or json. auto stays text on a pipe
-                \\      schema          Print the CLI Spec document and exit
-                \\  --                  Stop processing options; zine -- schema runs a file named schema
-                \\
-                \\Environment:
-                \\  ZINE_TRACE          Set to any value to enable API tracing
-                \\  ZINE_TRACE_INSN     Set to any value to enable instruction tracing
-                \\  ZINE_PROFILE        Set to any value to enable profiling
-                \\  ZINE_LOG_LEVEL      fatal, error, err, warn, info, trace (default: trace)
-                \\  ZINE_WEB_HOST       Web UI bind address, IP literal (default: 127.0.0.1)
-                \\  ZINE_WEB_PORT       Web UI port, 1-65535 (default: 1995)
-                \\  ZINE_CWD            Absolute POSIX path validated at startup;
-                \\                      the native build resolves relative guest
-                \\                      paths against its own working directory,
-                \\                      so only the WASI build consults it
-                \\  ZINE_VIRTUAL_CLOCK_NS
-                \\                      Guest clock start in ns since the Unix
-                \\                      epoch; unset uses the host clock
-                \\  ZINE_CLOCK_STEP_NS  Guest clock advance per read, ns
-                \\                      (default: 1000000; needs ZINE_VIRTUAL_CLOCK_NS)
-                \\  ZINE_SEED           Seed every guest-visible random draw (UuidCreate,
-                \\                      CryptGenRandom, rand) from one stream; unset
-                \\                      keeps host secure randomness
-                \\  NO_COLOR            Disable ANSI colors in stderr diagnostics
-                \\                      (see https://no-color.org)
-                \\
-                \\Examples:
-                \\  zine myapp.exe
-                \\  zine --trace myapp.exe input.txt
-                \\  zine --argv0 editor notepad.exe file.txt
-                \\  zine -- -weird-name.exe
-                \\  zine schema
-                \\  zine -- schema
-                \\
-                \\Exit status:
-                \\  0  the guest ran and reported success
-                \\  1  the target could not be run, or the guest exited with this
-                \\     status
-                \\  2  usage error: an unknown option, a missing <target.exe>, or a
-                \\     rejected ZINE_* setting
-                \\
-            );
-            std.process.exit(0);
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--version") or std.mem.eql(u8, arg, "-v"))) {
-            if (clispec.mode == .json) {
-                runtime.writeCliOut("{\"version\":\"" ++ version.string ++ "\"}\n");
+        if (!end_of_options and arg.len > 1 and arg[0] == '-') {
+            if (std.mem.eql(u8, arg, "--")) {
+                end_of_options = true;
+            } else if (clispec.isOption(arg, "-o", "--output")) {
+                clispec.setMode(args.next());
+            } else if (std.mem.cutPrefix(u8, arg, "--output=")) |value| {
+                clispec.setMode(value);
+            } else if (clispec.isOption(arg, "-t", "--trace") or std.mem.eql(u8, arg, "--trace-insn")) {
+                trace.enable_tracing = true;
+                trace.enable_instructions = true;
+            } else if (std.mem.eql(u8, arg, "--trace-api")) {
+                trace.enable_tracing = true;
+            } else if (clispec.isOption(arg, "-i", "--interpret")) {
+                use_interpreter = true;
+            } else if (std.mem.eql(u8, arg, "--jit")) {
+                use_jit = true;
+            } else if (std.mem.eql(u8, arg, "--profile")) {
+                profiler.enabled.store(true, .release);
+            } else if (clispec.isOption(arg, "-q", "--quiet")) {
+                // A flag wins over ZINE_LOG_LEVEL, so this overrides whatever the
+                // environment selected at startup.
+                log.setMinLevel(.warn);
+            } else if (std.mem.eql(u8, arg, "--fltk")) {
+                if (!build_options.use_fltk) clispec.usageError("--fltk is not available in this build.\nRebuild with: zig build -Dfltk");
+                renderer.active_backend = .fltk;
+            } else if (std.mem.eql(u8, arg, "--no-gui")) {
+                no_gui = true;
+            } else if (clispec.isOption(arg, "-h", "--help")) {
+                runtime.writeCliOut(
+                    \\Usage: zine [options] [--] <target.exe> [args...]
+                    \\
+                    \\Run a Win32 PE executable on Linux or macOS.
+                    \\
+                    \\Options:
+                    \\  -i, --interpret     Use x86 software interpreter (default on macOS)
+                    \\      --jit           Use JIT compiler (x86-to-WASM translation)
+                    \\      --argv0 <name>  Override argv[0] passed to the target; also
+                    \\                      accepted as --argv0=<name>
+                    \\  -t, --trace         Enable all tracing (API + instructions)
+                    \\      --trace-api     Enable API tracing only
+                    \\      --trace-insn    Enable x86 instruction tracing only
+                    \\      --profile       Enable profiling (hot code, opcodes, stubs)
+                    \\  -q, --quiet         Only report warnings and errors on stderr
+                    \\
+                    \\      --fltk          Use native FLTK GUI instead of web UI
+                    \\      --no-gui        Disable GUI (no web server), even for GUI apps
+                    \\
+                    \\  -h, --help          Show this help message
+                    \\  -v, --version       Show version information
+                    \\  -o, --output FMT    auto, text, or json. auto stays text on a pipe
+                    \\      schema          Print the CLI Spec document and exit
+                    \\  --                  Stop processing options; zine -- schema runs a file named schema
+                    \\
+                    \\Environment:
+                    \\  ZINE_TRACE          Set to any value to enable API tracing
+                    \\  ZINE_TRACE_INSN     Set to any value to enable instruction tracing
+                    \\  ZINE_PROFILE        Set to any value to enable profiling
+                    \\  ZINE_LOG_LEVEL      fatal, error, err, warn, info, trace (default: trace)
+                    \\  ZINE_WEB_HOST       Web UI bind address, IP literal (default: 127.0.0.1)
+                    \\  ZINE_WEB_PORT       Web UI port, 1-65535 (default: 1995)
+                    \\  ZINE_CWD            Absolute POSIX path validated at startup;
+                    \\                      the native build resolves relative guest
+                    \\                      paths against its own working directory,
+                    \\                      so only the WASI build consults it
+                    \\  ZINE_VIRTUAL_CLOCK_NS
+                    \\                      Guest clock start in ns since the Unix
+                    \\                      epoch; unset uses the host clock
+                    \\  ZINE_CLOCK_STEP_NS  Guest clock advance per read, ns
+                    \\                      (default: 1000000; needs ZINE_VIRTUAL_CLOCK_NS)
+                    \\  ZINE_SEED           Seed every guest-visible random draw (UuidCreate,
+                    \\                      CryptGenRandom, rand) from one stream; unset
+                    \\                      keeps host secure randomness
+                    \\  NO_COLOR            Disable ANSI colors in stderr diagnostics
+                    \\                      (see https://no-color.org)
+                    \\
+                    \\Examples:
+                    \\  zine myapp.exe
+                    \\  zine --trace myapp.exe input.txt
+                    \\  zine --argv0 editor notepad.exe file.txt
+                    \\  zine -- -weird-name.exe
+                    \\  zine schema
+                    \\  zine -- schema
+                    \\
+                    \\Exit status:
+                    \\  0  the guest ran and reported success
+                    \\  1  the target could not be run, or the guest exited with this
+                    \\     status
+                    \\  2  usage error: an unknown option, a missing <target.exe>, or a
+                    \\     rejected ZINE_* setting
+                    \\
+                );
+                std.process.exit(0);
+            } else if (clispec.isOption(arg, "-v", "--version")) {
+                if (clispec.mode == .json) {
+                    runtime.writeCliOut("{\"version\":\"" ++ version.string ++ "\"}\n");
+                } else {
+                    runtime.writeCliOut("zine " ++ version.string ++ " (optimize=" ++ @tagName(builtin.mode) ++ ")\n");
+                }
+                std.process.exit(0);
+            } else if (std.mem.eql(u8, arg, "--argv0") or std.mem.startsWith(u8, arg, "--argv0=")) {
+                const value = std.mem.cutPrefix(u8, arg, "--argv0=") orelse args.next() orelse
+                    clispec.usageError("--argv0 requires a value.");
+                if (value.len == 0) clispec.usageError("--argv0 requires a non-empty value.");
+                argv0_opt = value;
             } else {
-                runtime.writeCliOut("zine " ++ version.string ++ " (optimize=" ++ @tagName(builtin.mode) ++ ")\n");
-            }
-            std.process.exit(0);
-        }
-        if (!end_of_options and (std.mem.eql(u8, arg, "--argv0") or std.mem.startsWith(u8, arg, "--argv0="))) {
-            // Two spellings: a separate argument, or "=".
-            const attached = if (std.mem.startsWith(u8, arg, "--argv0=")) arg["--argv0=".len..] else null;
-            const val = attached orelse args.next() orelse {
-                std.debug.print("{s}", .{"Error: --argv0 requires a value.\nTry 'zine --help' for more information.\n"});
-                clispec.usageExit();
-            };
-            if (val.len == 0) {
-                std.debug.print("{s}", .{"Error: --argv0 requires a non-empty value.\nTry 'zine --help' for more information.\n"});
+                // `arg` is argv text; sanitize before it reaches the terminal.
+                log.printSanitized("Error: unknown option '{s}'.\nTry 'zine --help' for more information.\n", .{arg});
                 clispec.usageExit();
             }
-            argv0_opt = val;
             continue;
-        }
-        if (!end_of_options and target_exe_opt == null and arg.len > 1 and arg[0] == '-') {
-            // `arg` is argv text; sanitize before it reaches the terminal.
-            log.printSanitized("Error: unknown option '{s}'.\nTry 'zine --help' for more information.\n", .{arg});
-            clispec.usageExit();
         }
 
         if (target_exe_opt == null) {
@@ -319,7 +318,7 @@ pub fn main(init: std.process.Init) !void {
             end_of_options = true; // Stop parsing emulator flags once target is found
 
             // Push argv0 if provided, otherwise the target_exe
-            var first_arg = if (argv0_opt) |a0| a0 else arg;
+            var first_arg = argv0_opt orelse arg;
 
             // Strip ALL surrounding quotes from first_arg
             while (first_arg.len >= 2 and first_arg[0] == '"' and first_arg[first_arg.len - 1] == '"') {
@@ -348,23 +347,16 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    if (no_gui and renderer.active_backend == .fltk) {
-        std.debug.print("{s}", .{"Error: --fltk and --no-gui are mutually exclusive.\nTry 'zine --help' for more information.\n"});
-        clispec.usageExit();
-    }
+    if (no_gui and renderer.active_backend == .fltk) clispec.usageError("--fltk and --no-gui are mutually exclusive.");
     if (use_interpreter and use_jit) {
         log.warn("--interpret is ignored when --jit is specified", .{});
     }
 
-    if (target_exe_opt == null) {
-        std.debug.print("{s}", .{"Error: missing required argument <target.exe>.\nTry 'zine --help' for more information.\n"});
-        clispec.usageExit();
-    }
+    var target_exe = target_exe_opt orelse clispec.usageError("missing required argument <target.exe>.");
     platform.installSegfaultHandler();
     platform.mapNullPage();
     platform.raiseStackLimit();
 
-    var target_exe = target_exe_opt.?;
     var final_envp: ?[*]?[*:0]u8 = null;
     var bat_env_opt: ?BatEnv = null;
 
@@ -397,8 +389,6 @@ pub fn main(init: std.process.Init) !void {
         }
     }
 
-    const runner = @import("runner.zig");
-
     var environment = Environment.init(allocator);
     defer environment.deinit();
 
@@ -411,14 +401,9 @@ pub fn main(init: std.process.Init) !void {
 
     // Search paths: CWD + the target's directory + BAT PATH or host PATH
     var extra_paths: std.ArrayList([]const u8) = .empty;
-    defer {
-        for (extra_paths.items) |p| allocator.free(p);
-        extra_paths.deinit(allocator);
-    }
+    defer runner.freeHostPathDirs(allocator, &extra_paths);
     if (bat_env_opt) |*be| {
-        var bat_path_opt = be.env.get("PATH");
-        if (bat_path_opt == null) bat_path_opt = be.env.get("Path");
-        if (bat_path_opt) |bat_path| {
+        if (be.env.get("PATH") orelse be.env.get("Path")) |bat_path| {
             trace.print("ZINE BAT PATH: {s}\n", .{bat_path});
             // A guest PATH is `;`-separated Win32 paths: tokenizing on
             // `;:` shreds every drive letter (`C:\x` searched as `C` and
@@ -436,18 +421,11 @@ pub fn main(init: std.process.Init) !void {
             for (bat_dirs.items) |d| {
                 var host_buf: [1024]u8 = undefined;
                 const host_len = path_utils.toHostPath(d, &host_buf);
-                if (host_len > 0) {
-                    extra_paths.appendAssumeCapacity(try allocator.dupe(u8, host_buf[0..host_len]));
-                } else {
-                    extra_paths.appendAssumeCapacity(try allocator.dupe(u8, d));
-                }
+                extra_paths.appendAssumeCapacity(try allocator.dupe(u8, if (host_len > 0) host_buf[0..host_len] else d));
             }
         }
     } else {
-        var host_dirs = try runner.getHostPathDirs(allocator);
-        defer runner.freeHostPathDirs(allocator, &host_dirs);
-        try extra_paths.ensureUnusedCapacity(allocator, host_dirs.items.len);
-        for (host_dirs.items) |d| extra_paths.appendAssumeCapacity(try allocator.dupe(u8, d));
+        extra_paths = try runner.getHostPathDirs(allocator);
     }
     try runner.setupSearchPaths(&environment, allocator, target_exe, extra_paths.items);
 
@@ -461,17 +439,11 @@ pub fn main(init: std.process.Init) !void {
     state.main_module = main_module;
 
     // Set app code bounds from the PE's .text section for SIGSEGV recovery
-    {
-        const pe_base = @intFromPtr(main_module.mapped_memory.ptr);
-        {
-            const sections = main_module.parser.sections;
-            for (sections) |sec| {
-                if (sec.Characteristics & pe.IMAGE_SCN_CNT_CODE != 0) {
-                    runtime.app_code_start = pe_base + sec.VirtualAddress;
-                    runtime.app_code_end = pe_base + sec.VirtualAddress + sec.Misc.VirtualSize;
-                    break;
-                }
-            }
+    for (main_module.parser.sections) |sec| {
+        if (sec.Characteristics & pe.IMAGE_SCN_CNT_CODE != 0) {
+            runtime.app_code_start = @intFromPtr(main_module.mapped_memory.ptr) + sec.VirtualAddress;
+            runtime.app_code_end = runtime.app_code_start + sec.Misc.VirtualSize;
+            break;
         }
     }
 
@@ -499,19 +471,14 @@ pub fn main(init: std.process.Init) !void {
             if (std.Io.Dir.cwd().realPathFileAlloc(io, ".", allocator)) |real_cwd| {
                 var cwd_win_buf: [1024]u8 = undefined;
                 const cwd_win_len = try path_utils.posixToWin32(real_cwd, &cwd_win_buf);
-                const cwd_copy_len = text_utils.truncateUtf8(cwd_win_buf[0..cwd_win_len], path_utils.current_directory.len - 1).len;
-                @memcpy(path_utils.current_directory[0..cwd_copy_len], cwd_win_buf[0..cwd_copy_len]);
-                path_utils.current_directory_len = cwd_copy_len;
+                setGuestCwd(cwd_win_buf[0..cwd_win_len]);
             } else |err| {
                 // Fallback: use exe dir if we can't get the real cwd. The
                 // guest resolves relative paths against this, so say which one
                 // it got rather than letting relative opens land somewhere the
                 // user never named.
                 log.warn("Cannot resolve the current directory ({}), relative paths resolve against the target's directory", .{err});
-                const fb_len = text_utils.truncateUtf8(win_dir_buf[0..win_dir_len], path_utils.current_directory.len - 1).len;
-                @memcpy(path_utils.current_directory[0..fb_len], win_dir_buf[0..fb_len]);
-                path_utils.current_directory[fb_len] = 0;
-                path_utils.current_directory_len = fb_len;
+                setGuestCwd(win_dir_buf[0..win_dir_len]);
             }
         }
     }
@@ -621,17 +588,15 @@ pub fn main(init: std.process.Init) !void {
         config.guest.cwd() orelse ".",
     });
 
-    if (final_envp) |envp| {
-        stubs_msvcrt.global_envp = @ptrCast(envp);
+    if (final_envp) |bat_envp| {
+        stubs_msvcrt.global_envp = @ptrCast(bat_envp);
     } else {
         const env_map = init.environ_map;
         const c_envp = try allocator.alloc(?[*:0]u8, env_map.count() + 1);
         var it = env_map.iterator();
         var i: usize = 0;
         while (it.next()) |entry| {
-            const env_str = try allocator.print("{s}={s}", .{ entry.key_ptr.*, entry.value_ptr.* });
-            c_envp[i] = (try allocator.dupeSentinel(u8, env_str, 0)).ptr;
-            allocator.free(env_str);
+            c_envp[i] = (try allocator.printSentinel("{s}={s}", .{ entry.key_ptr.*, entry.value_ptr.* }, 0)).ptr;
             i += 1;
         }
         c_envp[i] = null;
@@ -649,7 +614,8 @@ pub fn main(init: std.process.Init) !void {
             return std.ascii.orderIgnoreCase(l, r) == .lt;
         }
     }.lessThan;
-    std.mem.sort(?[*:0]const u8, @as([*]?[*:0]const u8, @ptrCast(@constCast(stubs_msvcrt.global_envp)))[0..envp_len], {}, lessThanEnv);
+    const envp = @as([*]?[*:0]const u8, @ptrCast(@constCast(stubs_msvcrt.global_envp)))[0..envp_len];
+    std.mem.sort(?[*:0]const u8, envp, {}, lessThanEnv);
 
     stubs_msvcrt.global_env_initialized = true;
 
@@ -673,13 +639,10 @@ pub fn main(init: std.process.Init) !void {
     // units, not bytes, or a non-ASCII value overflows/truncates and
     // reads back as mojibake (U+00C3 U+00A9 for one accented letter).
     var env_total_chars: usize = 1; // Final null
-    if (stubs_msvcrt.global_env_initialized) {
-        var i: usize = 0;
-        while (stubs_msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
-            const span = trace.host_c_span(@intFromPtr(env_ptr));
-            if (stubs_msvcrt.guestEnvEntryHidden(span)) continue;
-            env_total_chars += text_utils.utf16Len(span) + 1;
-        }
+    for (envp) |entry| {
+        const span = trace.host_c_span(@intFromPtr(entry));
+        if (stubs_msvcrt.guestEnvEntryHidden(span)) continue;
+        env_total_chars += text_utils.utf16Len(span) + 1;
     }
     // Allocate wide env block.
     // In interpreter mode, must be in low 32-bit memory since the PEB's
@@ -698,15 +661,12 @@ pub fn main(init: std.process.Init) !void {
     };
     const env_block = env_block_ptr[0..env_total_chars];
     var env_pos: usize = 0;
-    if (stubs_msvcrt.global_env_initialized) {
-        var i: usize = 0;
-        while (stubs_msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
-            const span = trace.host_c_span(@intFromPtr(env_ptr));
-            if (stubs_msvcrt.guestEnvEntryHidden(span)) continue;
-            env_pos += text_utils.utf8ToWide(span, env_block[env_pos .. env_pos + text_utils.utf16Len(span)]);
-            env_block[env_pos] = 0;
-            env_pos += 1;
-        }
+    for (envp) |entry| {
+        const span = trace.host_c_span(@intFromPtr(entry));
+        if (stubs_msvcrt.guestEnvEntryHidden(span)) continue;
+        env_pos += text_utils.utf8ToWide(span, env_block[env_pos .. env_pos + text_utils.utf16Len(span)]);
+        env_block[env_pos] = 0;
+        env_pos += 1;
     }
     env_block[env_pos] = 0;
 
@@ -740,40 +700,26 @@ pub fn main(init: std.process.Init) !void {
                         allocator: std.mem.Allocator,
                         use_jit: bool,
                         done: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+
+                        fn run(ctx: *@This()) void {
+                            defer ctx.done.store(true, .release);
+                            runInterpreter(ctx.cpu, ctx.allocator, ctx.use_jit);
+                        }
                     };
                     var ctx = GuestRunCtx{
                         .cpu = &cpu,
                         .allocator = allocator,
                         .use_jit = use_jit,
                     };
-                    const guest_thread = try std.Thread.spawn(.{ .stack_size = 8 * 1024 * 1024 }, struct {
-                        fn run(c_ptr: *GuestRunCtx) void {
-                            defer c_ptr.done.store(true, .release);
-                            if (c_ptr.use_jit) {
-                                log.warn("JIT on guest-memory host: blocks will be compiled to WASM for validation but NOT executed", .{});
-                                runner.runWithJit(c_ptr.cpu, c_ptr.allocator);
-                            } else {
-                                x86_execute.run(c_ptr.cpu);
-                            }
-                        }
-                    }.run, .{&ctx});
+                    const guest_thread = try std.Thread.spawn(.{ .stack_size = 8 * 1024 * 1024 }, GuestRunCtx.run, .{&ctx});
                     @import("gui/fltk_ui.zig").runMainThreadLoop(&ctx.done);
                     guest_thread.join();
-                    profiler.dump();
-                    trace.print("*** Interpreter halted, EAX=0x{X} ***\n", .{cpu.eax});
-                    std.process.exit(@truncate(cpu.eax));
+                    exitWithEax(&cpu);
                 }
             }
 
-            if (use_jit) {
-                log.warn("JIT on guest-memory host: blocks will be compiled to WASM for validation but NOT executed", .{});
-                runner.runWithJit(&cpu, allocator);
-            } else {
-                x86_execute.run(&cpu);
-            }
-            profiler.dump();
-            trace.print("*** Interpreter halted, EAX=0x{X} ***\n", .{cpu.eax});
-            std.process.exit(@truncate(cpu.eax));
+            runInterpreter(&cpu, allocator, use_jit);
+            exitWithEax(&cpu);
         }
 
         const ep = main_module.entry_point orelse {
@@ -785,12 +731,7 @@ pub fn main(init: std.process.Init) !void {
         // 64KB/capped 16MB): a fixed 1MB overflowed silently for any PE
         // reserving more, exactly the bug the WASM layout already fixed.
         const stack_size: usize = pe.guestStackReserve(main_module.parser.getNtHeaders().OptionalHeader.SizeOfStackReserve);
-        const stack_mem = try platform.mmap(@ptrFromInt(0x05000000), stack_size, true, -1, 0, false, true);
-
-        // Set proper TEB stack bounds for MSVC compiler pass stack checks
-        // C1.DLL mathematically verifies the StackBase - StackLimit native span.
-        thread_env.NtTib.StackBase = @intCast(@intFromPtr(stack_mem.ptr) + stack_size);
-        thread_env.NtTib.StackLimit = @intCast(@intFromPtr(stack_mem.ptr));
+        const stack_top = try mapGuestStack(thread_env, stack_size);
 
         var cpu = x86_cpu.Cpu{};
         cpu.memory = x86_memory.GuestMemory{
@@ -799,53 +740,33 @@ pub fn main(init: std.process.Init) !void {
             .native_linear = true, // allow any virtual address to pass through to host memory
         };
         cpu.eip = @truncate(ep);
-        cpu.esp = @intCast(@intFromPtr(stack_mem.ptr) + stack_size - 16);
+        cpu.esp = @intCast(stack_top - 16);
         cpu.ebp = cpu.esp;
         cpu.fs_base = @truncate(teb_layout.tebBaseAddr());
 
-        trace.print("Interpreter: EIP=0x{X} ESP=0x{X} fs_base=0x{X} (image base=0x{X}, stack base=0x{X})\n", .{ cpu.eip, cpu.esp, cpu.fs_base, base, @intFromPtr(stack_mem.ptr) });
+        trace.print("Interpreter: EIP=0x{X} ESP=0x{X} fs_base=0x{X} (image base=0x{X}, stack base=0x{X})\n", .{ cpu.eip, cpu.esp, cpu.fs_base, base, stack_top - stack_size });
 
-        if (use_jit) {
-            log.warn("JIT on native x86: blocks will be compiled to WASM for validation but NOT executed", .{});
-            runner.runWithJit(&cpu, allocator);
-        } else {
-            x86_execute.run(&cpu);
-        }
-        profiler.dump();
-        trace.print("*** Interpreter halted, EAX=0x{X} ***\n", .{cpu.eax});
-        std.process.exit(@truncate(cpu.eax));
+        runInterpreter(&cpu, allocator, use_jit);
+        exitWithEax(&cpu);
     }
 
-    if (stubs_msvcrt.global_env_initialized) {
-        var i: usize = 0;
-        while (stubs_msvcrt.global_envp[i]) |env_ptr| : (i += 1) {
-            const env_str = trace.host_c_span(@intFromPtr(env_ptr));
-            if (std.ascii.startsWithIgnoreCase(env_str, "LIB=")) {
-                if (trace.enable_tracing) trace.print("ENV LIB: {s}\n", .{env_str});
-            }
-        }
-    }
-
+    const compiler_pass = main_module.getExport("_InvokeCompilerPass@12");
     if (trace.enable_tracing) {
-        if (main_module.getExport("_InvokeCompilerPass@12")) |addr| {
+        for (envp) |entry| {
+            const env_str = trace.host_c_span(@intFromPtr(entry));
+            if (std.ascii.startsWithIgnoreCase(env_str, "LIB=")) trace.print("ENV LIB: {s}\n", .{env_str});
+        }
+        if (compiler_pass) |addr| {
             trace.print("Found _InvokeCompilerPass@12 at 0x{X}\n", .{addr});
         } else {
             trace.print("_InvokeCompilerPass@12 not found in {s}\n", .{exe_name});
         }
     }
-    if (main_module.getExport("_InvokeCompilerPass@12")) |invoke_addr| {
+    if (compiler_pass) |invoke_addr| {
         trace.print("Executing MSVC Compiler Pass...\n", .{});
         if (comptime platform.is_x86_64) {
             // On x86_64, _InvokeCompilerPass is in a 32-bit PE — must use compat mode
-            const guest_stack_size = 16 * 1024 * 1024; // 16MB
-            const guest_stack_mem = try platform.mmap(@ptrFromInt(0x05000000), guest_stack_size, true, -1, 0, false, true);
-            const guest_esp_top: u32 = @intCast(@intFromPtr(guest_stack_mem.ptr) + guest_stack_size - 64);
-
-            // Set proper TEB stack bounds for MSVC compiler pass stack checks
-            // C1.DLL mathematically verifies the StackBase - StackLimit native span.
-            // If the span exceeds ~1MB, C1.DLL natively panics resulting in C1063 during deep recursion.
-            thread_env.NtTib.StackBase = @intCast(@intFromPtr(guest_stack_mem.ptr) + guest_stack_size);
-            thread_env.NtTib.StackLimit = @intCast(@intFromPtr(guest_stack_mem.ptr));
+            const guest_esp_top: u32 = @intCast(try mapGuestStack(thread_env, compat_stack_size) - 64);
 
             // Push arguments for _InvokeCompilerPass@12 (stdcall: 3 params)
             // Stack layout: [exit_stub] [arg1: argc] [arg2: argv] [arg3: envp]
@@ -873,12 +794,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (main_module.entry_point) |ep| {
         if (comptime platform.is_x86_64) {
             // On x86_64, PE entry point is 32-bit code — use compat mode
-            const guest_stack_size = 16 * 1024 * 1024; // 16MB
-            const guest_stack_mem = try platform.mmap(@ptrFromInt(0x05000000), guest_stack_size, true, -1, 0, false, true);
-            const guest_esp: u32 = @intCast(@intFromPtr(guest_stack_mem.ptr) + guest_stack_size - 64);
-            // Update TEB stack bounds to match the guest stack
-            thread_env.NtTib.StackBase = @intCast(@intFromPtr(guest_stack_mem.ptr) + guest_stack_size);
-            thread_env.NtTib.StackLimit = @intCast(@intFromPtr(guest_stack_mem.ptr));
+            const guest_esp: u32 = @intCast(try mapGuestStack(thread_env, compat_stack_size) - 64);
 
             // Push exit stub as return address
             const exit_stub = compat_thunks.makeExitStub();

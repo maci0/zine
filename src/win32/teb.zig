@@ -88,7 +88,7 @@ pub fn initTEB() !*TEB {
         const tls_data = kernel32_mem.raw_alloc(4096) orelse return error.OutOfMemory;
         @memset(@as([*]u8, @ptrCast(tls_data))[0..4096], 0);
         const data_addr: u32 = @truncate(x86_memory.hostToGuest(@intFromPtr(tls_data)));
-        for (0..64) |i| arr[i] = data_addr;
+        @memset(arr, data_addr);
         break :blk arr;
     };
     teb_val.ThreadLocalStoragePointer = @truncate(x86_memory.hostToGuest(@intFromPtr(tls_array)));

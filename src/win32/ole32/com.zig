@@ -111,9 +111,11 @@ pub fn stub_DoDragDrop(pDataObj: usize, pDropSource: usize, dwOKEffects: u32, pd
 pub fn SysFreeString(bstrString: usize) callconv(w32cc.WINAPI) void {
     if (trace.enable_tracing) trace.print("OLEAUT32: SysFreeString(0x{X})\n", .{bstrString});
     if (bstrString == 0) return;
-    const host = trace.addr(bstrString);
-    if (host < 12) return;
-    shared.raw_free(@ptrFromInt(host - 4));
+    freeBstr(trace.addr(bstrString));
+}
+
+fn freeBstr(host: usize) void {
+    if (host >= 12) shared.raw_free(@ptrFromInt(host - 4));
 }
 
 /// SysAllocStringLen — allocate a BSTR (length-prefixed wide string)
@@ -124,7 +126,8 @@ pub fn SysAllocStringLen(strIn: usize, ui: u32) callconv(w32cc.WINAPI) usize {
     return shared.hostToGuest(@intFromPtr(result));
 }
 
-fn allocateBstr(source: ?[*]const u16, len: u32) ?[*]u16 {
+/// A zero-filled BSTR of `len` units when `source` is null.
+pub fn allocateBstr(source: ?[*]const u16, len: u32) ?[*]u16 {
     const byte_len = std.math.mul(u32, len, 2) catch return null;
     const allocation = std.math.add(u32, byte_len, 6) catch return null;
     _ = std.math.add(u32, allocation, 8) catch return null; // Shared allocator header.
@@ -148,10 +151,7 @@ pub fn SysReAllocStringLen(destination: *?[*]u16, source: ?[*]const u16, len: u3
     // its block — length prefix at -4 behind raw_alloc's header — or every
     // realloc leaks one string. Heap pointers here are host pointers
     // (typed-pointer dispatch), so no guest translation applies.
-    if (old) |old_ptr| {
-        const old_host = @intFromPtr(old_ptr);
-        if (old_host >= 12) shared.raw_free(@ptrFromInt(old_host - 4));
-    }
+    if (old) |old_ptr| freeBstr(@intFromPtr(old_ptr));
     return 1;
 }
 

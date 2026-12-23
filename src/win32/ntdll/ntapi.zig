@@ -64,23 +64,18 @@ pub fn stub_RtlTimeToElapsedTimeFields(time: usize, timeFields: usize) callconv(
     if (trace.enable_tracing) trace.print("NTDLL: RtlTimeToElapsedTimeFields({x}, {x})\n", .{ time, timeFields });
     if (time == 0 or timeFields == 0) return;
     const ticks: i64 = readLargeInteger(time);
-    const neg = ticks < 0;
-    const mag: u64 = if (neg) @intCast(-@as(i128, ticks)) else @as(u64, @intCast(ticks));
-    const ticks_per_second: u64 = 10_000_000;
-    const total_secs = mag / ticks_per_second;
-    const days_u = total_secs / 86_400;
-    const secs_of_day = total_secs % 86_400;
-    const days: i64 = @min(@as(i64, @intCast(@min(days_u, @as(u64, @intCast(@as(u64, @intCast(std.math.maxInt(i16)))))))), std.math.maxInt(i16));
-    const out = @as(*align(1) TimeFields, @ptrFromInt(trace.addr(timeFields)));
-    const sgn: i64 = if (neg) -1 else 1;
-    out.* = .{
+    const ticks_per_second = 10_000_000;
+    const total_secs = @divTrunc(ticks, ticks_per_second);
+    const days = @divTrunc(total_secs, 86_400);
+    const secs_of_day = @rem(total_secs, 86_400);
+    @as(*align(1) TimeFields, @ptrFromInt(trace.addr(timeFields))).* = .{
         .Year = 0,
         .Month = 0,
-        .Day = @intCast(@as(i64, sgn) * days),
-        .Hour = @intCast(sgn * @as(i64, @intCast(secs_of_day / 3600))),
-        .Minute = @intCast(sgn * @as(i64, @intCast((secs_of_day / 60) % 60))),
-        .Second = @intCast(sgn * @as(i64, @intCast(secs_of_day % 60))),
-        .Milliseconds = @intCast(sgn * @as(i64, @intCast((mag % ticks_per_second) / 10_000))),
+        .Day = @intCast(std.math.clamp(days, -std.math.maxInt(i16), std.math.maxInt(i16))),
+        .Hour = @intCast(@divTrunc(secs_of_day, 3600)),
+        .Minute = @intCast(@rem(@divTrunc(secs_of_day, 60), 60)),
+        .Second = @intCast(@rem(secs_of_day, 60)),
+        .Milliseconds = @intCast(@divTrunc(@rem(ticks, ticks_per_second), 10_000)),
         .Weekday = 0,
     };
 }
@@ -189,36 +184,31 @@ pub fn stub_RtlUnwind(targetFrame: usize, targetIp: usize, exceptionRecord: usiz
 /// Implementation status: Partially implemented
 pub fn NtQuerySystemInformation(systemInformationClass: u32, systemInformation: usize, systemInformationLength: u32, returnLength: usize) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("NTDLL: NtQuerySystemInformation(class={d}, info={x}, len={d}, ret_len={x})\n", .{ systemInformationClass, systemInformation, systemInformationLength, returnLength });
-    if (systemInformationClass == 0) { // SystemBasicInformation
-        if (systemInformationLength >= 44) {
-            const info = @as(*w32.SYSTEM_BASIC_INFORMATION, @ptrFromInt(systemInformation));
-            info.* = .{
-                .PageSize = 4096,
-                .NumberOfPhysicalPages = 1024 * 1024,
-                .AllocationGranularity = 65536,
-                .MinimumUserModeAddress = 0x10000,
-                .MaximumUserModeAddress = 0x7FFEFFFF,
-                .ActiveProcessorsAffinityMask = 1,
-                .NumberOfProcessors = 1,
-            };
-            if (returnLength != 0) {
-                @as(*u32, @ptrFromInt(returnLength)).* = 44;
-            }
-            return 0;
-        }
-    } else if (systemInformationClass == 2) { // SystemPerformanceInformation
-        if (systemInformationLength >= 312) {
-            const info = @as([*]u8, @ptrFromInt(systemInformation));
-            @memset(info[0..312], 0);
-            if (returnLength != 0) {
-                @as(*u32, @ptrFromInt(returnLength)).* = 312;
-            }
-            return 0;
-        }
-    } else if (systemInformationClass == 3) { // SystemTimeOfDayInformation
-        if (systemInformationLength >= 32) {
-            const info = @as([*]u8, @ptrFromInt(systemInformation));
-            @memset(info[0..32], 0);
+    const size: u32 = switch (systemInformationClass) {
+        0 => 44, // SystemBasicInformation
+        2 => 312, // SystemPerformanceInformation
+        3 => 32, // SystemTimeOfDayInformation
+        5 => 136, // SystemProcessInformation
+        8 => 48, // SystemProcessorPerformanceInformation
+        11 => 4, // SystemModuleInformation: a zero module count
+        18 => 32, // SystemPageFileInformation
+        21 => 36, // SystemFileCacheInformation
+        else => return 0xC0000002, // STATUS_NOT_IMPLEMENTED
+    };
+    if (systemInformationLength < size) return 0xC0000002;
+    const info = @as([*]u8, @ptrFromInt(systemInformation));
+    @memset(info[0..size], 0);
+    switch (systemInformationClass) {
+        0 => @as(*w32.SYSTEM_BASIC_INFORMATION, @ptrFromInt(systemInformation)).* = .{
+            .PageSize = 4096,
+            .NumberOfPhysicalPages = 1024 * 1024,
+            .AllocationGranularity = 65536,
+            .MinimumUserModeAddress = 0x10000,
+            .MaximumUserModeAddress = 0x7FFEFFFF,
+            .ActiveProcessorsAffinityMask = 1,
+            .NumberOfProcessors = 1,
+        },
+        3 => {
             // SYSTEMTIMEOFDAY_INFORMATION: BootTime (FILETIME), CurrentTime
             // (FILETIME), TimeZoneBias, Unknown[3]. Populating CurrentTime
             // from the guest clock keeps a guest reading the system time
@@ -227,63 +217,17 @@ pub fn NtQuerySystemInformation(systemInformationClass: u32, systemInformation: 
             const ticks: i128 = @divFloor(runtime.nanoTimestamp(), 100) + 11644473600 * 10_000_000;
             const filetime: u64 = @intCast(@max(ticks, 0));
             @as(*align(1) u64, @ptrCast(info + 8)).* = filetime;
-            if (returnLength != 0) {
-                @as(*u32, @ptrFromInt(returnLength)).* = 32;
-            }
-            return 0;
-        }
-    } else if (systemInformationClass == 5) { // SystemProcessInformation
-        if (systemInformationLength >= 136) {
-            const info = @as([*]u8, @ptrFromInt(systemInformation));
-            @memset(info[0..136], 0);
-            if (returnLength != 0) {
-                @as(*u32, @ptrFromInt(returnLength)).* = 136;
-            }
-            return 0;
-        }
-    } else if (systemInformationClass == 8) { // SystemProcessorPerformanceInformation
-        const total: u32 = 48;
-        if (systemInformationLength >= total) {
-            const info = @as([*]u8, @ptrFromInt(systemInformation));
-            @memset(info[0..total], 0);
+        },
+        8 => {
             const qwords = @as([*]align(1) u64, @ptrCast(info));
             qwords[0] = 100000000; // IdleTime
             qwords[1] = 200000000; // KernelTime
             qwords[2] = 150000000; // UserTime
-            if (returnLength != 0) {
-                @as(*u32, @ptrFromInt(returnLength)).* = total;
-            }
-            return 0;
-        }
-    } else if (systemInformationClass == 11) { // SystemModuleInformation
-        if (systemInformationLength >= 4) {
-            const info = @as([*]u32, @ptrFromInt(systemInformation));
-            info[0] = 0;
-            if (returnLength != 0) {
-                @as(*u32, @ptrFromInt(returnLength)).* = 4;
-            }
-            return 0;
-        }
-    } else if (systemInformationClass == 18) { // SystemPageFileInformation
-        if (systemInformationLength >= 32) {
-            const info = @as([*]u8, @ptrFromInt(systemInformation));
-            @memset(info[0..32], 0);
-            if (returnLength != 0) {
-                @as(*u32, @ptrFromInt(returnLength)).* = 32;
-            }
-            return 0;
-        }
-    } else if (systemInformationClass == 21) { // SystemFileCacheInformation
-        if (systemInformationLength >= 36) {
-            const info = @as([*]u8, @ptrFromInt(systemInformation));
-            @memset(info[0..36], 0);
-            if (returnLength != 0) {
-                @as(*u32, @ptrFromInt(returnLength)).* = 36;
-            }
-            return 0;
-        }
+        },
+        else => {},
     }
-    return 0xC0000002; // STATUS_NOT_IMPLEMENTED
+    if (returnLength != 0) @as(*u32, @ptrFromInt(returnLength)).* = size;
+    return 0;
 }
 
 /// Implementation status: Partially implemented
@@ -520,16 +464,10 @@ fn alldiv_generic() callconv(w32cc.WINAPI) usize {
 /// Implementation status: Partially implemented
 pub fn strrchr(str_ptr: usize, c: i32) callconv(w32cc.WINAPI) usize {
     if (str_ptr == 0) return 0;
-    const s = @as([*]const u8, @ptrFromInt(str_ptr));
+    const s = std.mem.span(@as([*:0]const u8, @ptrFromInt(str_ptr)));
     const ch: u8 = @truncate(@as(u32, @bitCast(c)));
-    var last: usize = 0;
-    var i: usize = 0;
-    while (true) {
-        if (s[i] == ch) last = str_ptr + i;
-        if (s[i] == 0) break;
-        i += 1;
-    }
-    return last;
+    if (ch == 0) return str_ptr + s.len;
+    return if (std.mem.findScalarLast(u8, s, ch)) |i| str_ptr + i else 0;
 }
 
 /// Implementation status: Partially implemented
@@ -547,17 +485,7 @@ pub fn memmove(dest_ptr: usize, src_ptr: usize, count: usize) callconv(w32cc.WIN
     if (dest_ptr == 0 or src_ptr == 0 or count == 0) return dest_ptr;
     const dst = @as([*]u8, @ptrFromInt(dest_ptr));
     const src = @as([*]const u8, @ptrFromInt(src_ptr));
-    if (dest_ptr < src_ptr or dest_ptr >= src_ptr + count) {
-        for (0..count) |i| {
-            dst[i] = src[i];
-        }
-    } else {
-        var i = count;
-        while (i > 0) {
-            i -= 1;
-            dst[i] = src[i];
-        }
-    }
+    @memmove(dst[0..count], src[0..count]);
     return dest_ptr;
 }
 

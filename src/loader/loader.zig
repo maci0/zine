@@ -10,6 +10,7 @@ const std = @import("std");
 const pe = @import("../pe.zig");
 const Module = @import("module.zig").Module;
 const Environment = @import("env.zig").Environment;
+const DllIndex = @import("registry.zig").DllIndex;
 const BuiltinExport = @import("env.zig").BuiltinExport;
 const trace = @import("../trace.zig");
 const log = @import("../log.zig");
@@ -209,13 +210,9 @@ pub fn applyReverseRelocations(
                     const patch_addr: u64 = @as(u64, block_va) + (entry & 0x0FFF);
                     if (patch_addr >= img_end) continue;
                     const patch: u32 = @intCast(patch_addr);
-                    var in_iat = false;
-                    for (iat_ranges[0..iat_range_count]) |range| {
-                        if (patch >= range[0] and patch < range[1]) {
-                            in_iat = true;
-                            break;
-                        }
-                    }
+                    const in_iat = for (iat_ranges[0..iat_range_count]) |range| {
+                        if (patch >= range[0] and patch < range[1]) break true;
+                    } else false;
                     if (in_iat) continue;
                     if (patch_addr + 4 <= img_end) {
                         const ptr = @as(*align(1) u32, @ptrCast(buf[patch..].ptr));
@@ -286,20 +283,16 @@ pub fn protectImageSections(
         if (start < preferred_base or start > image_end or end > image_end or end <= start) continue;
         if (resource_in_image and start < resource_end and resource_start < end) continue;
         if (!memory.addWritableSection(@intCast(start), @intCast(end))) {
-            protectFatal(false);
-            continue;
+            // Dropping a writable section leaves the guest's writes to it
+            // silently discarded, which reads as an unrelated misbehaviour
+            // much later, so running out is fatal rather than a dropped
+            // registration.
+            log.fatal("PE write-protection table overflow ({d} entries)", .{x86_memory.MAX_WRITABLE_SECTIONS});
         }
         registered += 1;
     }
     if (registered == 0) return;
     memory.pe_image_end = @intCast(image_end);
-}
-
-/// Dropping a writable section leaves the guest's writes to it silently
-/// discarded, which reads as an unrelated misbehaviour much later, so
-/// running out is fatal rather than a dropped registration.
-fn protectFatal(ok: bool) void {
-    if (!ok) log.fatal("PE write-protection table overflow ({d} entries)", .{x86_memory.MAX_WRITABLE_SECTIONS});
 }
 
 /// Registers a native export for the interpreter's dispatch and returns the
@@ -313,6 +306,20 @@ fn registerNativeEntry(exp: BuiltinExport, dll_name: []const u8, func_name: []co
     }
     x86_thunks.registerNativeImport(exp.addr, dll_name, func_name, exp.param_bytes);
     return exp.addr;
+}
+
+/// Registers a WASM thunk for a function export and returns its id. A comptime
+/// handler calls the stub with its exact signature (avoids WASM type
+/// mismatch); anything else (e.g. _EH_prolog, _ftol) gets a generic thunk
+/// dispatching to the host function.
+fn registerGuestThunk(exp: BuiltinExport, dll_name: []const u8, func_name: []const u8) u32 {
+    const handler = exp.thunk_handler orelse
+        return x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, w32cc.registeredConvention(exp.conv, dll_name, func_name));
+    return x86_thunks.registerThunk(.{
+        .name = func_name,
+        .param_count = null, // handler manages ESP itself
+        .handler = handler,
+    });
 }
 
 /// Allocate a guest thunk for a builtin export resolved at runtime (e.g. via
@@ -334,21 +341,8 @@ pub fn allocThunkForExport(exp: BuiltinExport, dll_name: []const u8, func_name: 
         return entry;
     }
     if (exp.is_data) return exp.addr;
-    if (exp.thunk_handler) |handler| {
-        const thunk_id = x86_thunks.registerThunk(.{
-            .name = func_name,
-            .param_count = null,
-            .handler = handler,
-        });
-        if (thunk_memory) |mem| {
-            return allocThunkCode(mem, thunk_id);
-        }
-    } else {
-        const thunk_id = x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, w32cc.registeredConvention(exp.conv, dll_name, func_name));
-        if (thunk_memory) |mem| {
-            return allocThunkCode(mem, thunk_id);
-        }
-    }
+    const thunk_id = registerGuestThunk(exp, dll_name, func_name);
+    if (thunk_memory) |mem| return allocThunkCode(mem, thunk_id);
     return exp.addr; // fallback
 }
 
@@ -378,17 +372,7 @@ fn patchImport(
                 trace.print("loader: {s} -> {s} at {X} (data export)\n", .{ dll_name, func_name, exp.addr });
             }
         } else {
-            // A comptime handler calls the stub with its exact signature
-            // (avoids WASM type mismatch); anything else (e.g. _EH_prolog,
-            // _ftol) gets a generic thunk dispatching to the host function.
-            const thunk_id = if (exp.thunk_handler) |handler|
-                x86_thunks.registerThunk(.{
-                    .name = func_name,
-                    .param_count = null, // handler manages ESP itself
-                    .handler = handler,
-                })
-            else
-                x86_thunks.registerNativeThunk(func_name, exp.addr, exp.param_bytes, w32cc.registeredConvention(exp.conv, dll_name, func_name));
+            const thunk_id = registerGuestThunk(exp, dll_name, func_name);
             if (thunk_memory) |mem| {
                 const guest_addr = allocThunkCode(mem, thunk_id);
                 first_thunk.* = guest_addr;
@@ -462,6 +446,12 @@ fn patchImport(
 /// thunk addresses (on WASM). Imports that resolve to nothing are registered
 /// for diagnostics rather than aborting the load.
 pub fn resolveImports(env: *Environment, mod: *Module) !void {
+    var index = DllIndex{ .allocator = env.registry.allocator };
+    defer index.deinit();
+    return resolveImportsIndexed(env, mod, &index);
+}
+
+fn resolveImportsIndexed(env: *Environment, mod: *Module, index: *DllIndex) !void {
     if (mod.imports_resolved.load(.acquire)) return;
     // Claim atomically before walking the table: a module importing itself
     // (Zig's kernel32.dll imports KERNEL32.dll) or an import cycle returns
@@ -494,11 +484,11 @@ pub fn resolveImports(env: *Environment, mod: *Module) !void {
             break;
         };
 
-        if (env.registry.loadModule(dll_name)) |loaded_mod| {
+        if (env.registry.loadModuleIndexed(dll_name, index)) |loaded_mod| {
             log.info("Loaded dependency: {s}", .{loaded_mod.name});
 
             if (!loaded_mod.imports_resolved.load(.acquire)) {
-                resolveImports(env, loaded_mod) catch |resolve_err| {
+                resolveImportsIndexed(env, loaded_mod, index) catch |resolve_err| {
                     log.warn("loader: failed to resolve imports for {s}: {} — its exports will be stubs", .{ dll_name, resolve_err });
                 };
             }
@@ -533,25 +523,12 @@ pub fn resolveImports(env: *Environment, mod: *Module) !void {
                 if (trace.enable_tracing) trace.print("WATCHPOINT: IAT overwrite detected! dll={s} orig_thunk_u1={x}\n", .{ dll_name, orig_thunk.u1.Ordinal });
             }
 
-            if ((orig_thunk.u1.Ordinal & 0x80000000) != 0) {
-                const ordinal = orig_thunk.u1.Ordinal & 0xFFFF;
-                var ord_name_buf: [32]u8 = undefined;
-                const ord_name = std.mem.print(&ord_name_buf, "ordinal_{d}", .{ordinal}) catch "ordinal_0";
-
-                if (env.resolveExport(dll_name, ord_name)) |exp| {
-                    patchImport(first_thunk, exp, dll_name, ord_name);
-                } else {
-                    const not_implemented = env.resolveExport("builtin", "not_implemented");
-                    if (not_implemented) |ni| {
-                        patchImport(first_thunk, ni, dll_name, ord_name);
-                    } else {
-                        first_thunk.* = 0;
-                    }
-                    const ord_str = std.mem.print(&ord_name_buf, "ordinal_{d}", .{ordinal}) catch "ordinal_?";
-                    log.warn("Unresolved ordinal import {s} -> {d}", .{ dll_name, ordinal });
-                    x86_thunks.registerUnresolvedImport(@truncate(mod.image_base + iat_rva), dll_name, ord_str);
-                }
-            } else {
+            const by_ordinal = (orig_thunk.u1.Ordinal & 0x80000000) != 0;
+            const ordinal = orig_thunk.u1.Ordinal & 0xFFFF;
+            var ord_name_buf: [32]u8 = undefined;
+            const func_name = if (by_ordinal)
+                std.mem.print(&ord_name_buf, "ordinal_{d}", .{ordinal}) catch unreachable
+            else name: {
                 // u64: AddressOfData is a guest u32, so the add wraps at
                 // 0xFFFFFFFF and the bounds check would pass.
                 const name_rva: u64 = @as(u64, orig_thunk.u1.AddressOfData) + @sizeOf(pe.IMAGE_IMPORT_BY_NAME);
@@ -560,25 +537,28 @@ pub fn resolveImports(env: *Environment, mod: *Module) !void {
                     first_thunk.* = 0;
                     continue;
                 }
-                const func_name = mod.stringAt(@intCast(name_rva)) orelse {
+                break :name mod.stringAt(@intCast(name_rva)) orelse {
                     log.warn("loader: {s}: unterminated import name RVA 0x{X} for {s}, skipping", .{ mod.name, orig_thunk.u1.AddressOfData, dll_name });
                     first_thunk.* = 0;
                     continue;
                 };
+            };
 
-                if (env.resolveExport(dll_name, func_name)) |exp| {
-                    patchImport(first_thunk, exp, dll_name, func_name);
-                } else {
-                    const not_implemented = env.resolveExport("builtin", "not_implemented");
-                    if (not_implemented) |ni| {
-                        patchImport(first_thunk, ni, dll_name, func_name);
-                    } else {
-                        first_thunk.* = 0;
-                    }
-                    log.warn("Unresolved import {s} -> {s}", .{ dll_name, func_name });
-                    x86_thunks.registerUnresolvedImport(@truncate(mod.image_base + iat_rva), dll_name, func_name);
-                }
+            if (env.resolveExport(dll_name, func_name)) |exp| {
+                patchImport(first_thunk, exp, dll_name, func_name);
+                continue;
             }
+            if (env.resolveExport("builtin", "not_implemented")) |ni| {
+                patchImport(first_thunk, ni, dll_name, func_name);
+            } else {
+                first_thunk.* = 0;
+            }
+            if (by_ordinal) {
+                log.warn("Unresolved ordinal import {s} -> {d}", .{ dll_name, ordinal });
+            } else {
+                log.warn("Unresolved import {s} -> {s}", .{ dll_name, func_name });
+            }
+            x86_thunks.registerUnresolvedImport(@truncate(mod.image_base + iat_rva), dll_name, func_name);
         }
         import_desc_offset += @sizeOf(pe.IMAGE_IMPORT_DESCRIPTOR);
     }

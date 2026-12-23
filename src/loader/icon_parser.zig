@@ -12,13 +12,10 @@ const res = @import("../pe_resources.zig");
 /// Extracts an icon resource from a PE module and returns it as a base64-encoded JSON message.
 /// If icon_group_id is null, the first available icon group is used.
 pub fn parseIconResource(allocator: std.mem.Allocator, module: *Module, icon_group_id: ?u32) !?[]const u8 {
-    var group_data: ?[]const u8 = null;
-
-    if (icon_group_id) |id| {
-        group_data = module.getResource(res.RT_GROUP_ICON, id);
-    } else {
-        group_data = module.getFirstResource(res.RT_GROUP_ICON);
-    }
+    const group_data = if (icon_group_id) |id|
+        module.getResource(res.RT_GROUP_ICON, id)
+    else
+        module.getFirstResource(res.RT_GROUP_ICON);
 
     if (group_data) |data| {
         const icon_data = module.getResource(res.RT_ICON, groupIconId(data) orelse return null) orelse return null;
@@ -63,12 +60,6 @@ pub fn parseIconData(allocator: std.mem.Allocator, data: []const u8, icon_data: 
 
     // The first icon entry from the group
     const entry = data[entry_offset..group_dir_len];
-    const bWidth = entry[0];
-    const bHeight = entry[1];
-    const bColorCount = entry[2];
-    const bReserved = entry[3];
-    const wPlanes = std.mem.readInt(u16, entry[4..6], .little);
-    const wBitCount = std.mem.readInt(u16, entry[6..8], .little);
     const dwBytesInRes = std.mem.readInt(u32, entry[8..12], .little);
 
     if (icon_data.len != dwBytesInRes) {
@@ -83,15 +74,9 @@ pub fn parseIconData(allocator: std.mem.Allocator, data: []const u8, icon_data: 
     // Build 22-byte ICO header on the stack and base64-encode straight into
     // the final JSON buffer (1 allocation instead of 3 full payload copies).
     var hdr: [22]u8 = undefined;
-    std.mem.writeInt(u16, hdr[0..2], 0, .little);
-    std.mem.writeInt(u16, hdr[2..4], 1, .little);
-    std.mem.writeInt(u16, hdr[4..6], 1, .little);
-    hdr[6] = bWidth;
-    hdr[7] = bHeight;
-    hdr[8] = bColorCount;
-    hdr[9] = bReserved;
-    std.mem.writeInt(u16, hdr[10..12], wPlanes, .little);
-    std.mem.writeInt(u16, hdr[12..14], wBitCount, .little);
+    hdr[0..6].* = .{ 0, 0, 1, 0, 1, 0 }; // reserved, type = icon, one image
+    // Width, height, colour count, reserved, planes and bit count carry over.
+    hdr[6..14].* = entry[0..8].*;
     std.mem.writeInt(u32, hdr[14..18], @intCast(icon_data.len), .little);
     std.mem.writeInt(u32, hdr[18..22], 22, .little);
 
@@ -104,21 +89,15 @@ pub fn parseIconData(allocator: std.mem.Allocator, data: []const u8, icon_data: 
     const json_str = try allocator.alloc(u8, prefix.len + b64_len + suffix.len);
     @memcpy(json_str[0..prefix.len], prefix);
     const b64_dst = json_str[prefix.len .. prefix.len + b64_len];
-    if (icon_data.len < 2) {
-        var combined: [24]u8 = undefined;
-        @memcpy(combined[0..22], &hdr);
-        @memcpy(combined[22 .. 22 + icon_data.len], icon_data);
-        _ = b64_encoder.encode(b64_dst, combined[0 .. 22 + icon_data.len]);
-    } else {
-        // 22 header bytes + first 2 payload bytes = 24 bytes (exact multiple
-        // of 3 -> 32 base64 chars with no padding), then encode the rest directly.
-        var head24: [24]u8 = undefined;
-        @memcpy(head24[0..22], &hdr);
-        head24[22] = icon_data[0];
-        head24[23] = icon_data[1];
-        _ = b64_encoder.encode(b64_dst[0..32], &head24);
-        _ = b64_encoder.encode(b64_dst[32..], icon_data[2..]);
-    }
+    // The header and the first 2 payload bytes are 24 bytes, a multiple of 3,
+    // so they encode without padding and the rest encodes on its own.
+    const head_payload: usize = @min(icon_data.len, 2);
+    var head: [24]u8 = undefined;
+    head[0..22].* = hdr;
+    @memcpy(head[22..][0..head_payload], icon_data[0..head_payload]);
+    const head_b64_len = b64_encoder.calcSize(22 + head_payload);
+    _ = b64_encoder.encode(b64_dst[0..head_b64_len], head[0 .. 22 + head_payload]);
+    _ = b64_encoder.encode(b64_dst[head_b64_len..], icon_data[head_payload..]);
     @memcpy(json_str[prefix.len + b64_len ..], suffix);
 
     if (trace.enable_tracing) trace.print("ICON PARSER: Successfully extracted icon and encoded to base64\n", .{});

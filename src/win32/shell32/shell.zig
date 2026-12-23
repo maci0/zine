@@ -89,10 +89,7 @@ pub fn SHGetFileInfoA(pszPath: usize, dwFileAttributes: u32, psfi: usize, cbFile
             if (pszPath != 0) {
                 const name = trace.c_span(pszPath);
                 // Find last backslash to get basename
-                var basename_start: usize = 0;
-                for (name, 0..) |c, i| {
-                    if (c == '\\' or c == '/') basename_start = i + 1;
-                }
+                const basename_start = if (std.mem.findLastAny(u8, name, "\\/")) |sep| sep + 1 else 0;
                 const basename = name[basename_start..];
                 const display_ptr = @as([*]u8, @ptrFromInt(psfi + 12));
                 const stored = text_utils.truncateUtf8(basename, 259);

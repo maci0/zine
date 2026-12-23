@@ -66,7 +66,12 @@ pub const mss32 = struct {
     pub const miles = @import("win32/mss32/miles.zig");
 };
 
+pub const imm32 = @import("win32/imm32.zig");
 pub const rpcrt4 = @import("win32/rpcrt4.zig");
+pub const setupapi = @import("win32/setupapi.zig");
+pub const shlwapi = @import("win32/shlwapi.zig");
+pub const version = @import("win32/version.zig");
+pub const winspool = @import("win32/winspool.zig");
 
 pub const calling_convention = @import("./calling_convention.zig");
 pub const shared = @import("win32/shared.zig");

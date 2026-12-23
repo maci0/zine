@@ -50,10 +50,9 @@ fn stub_UnDecorateSymbolName(lpName_ptr: usize, lpOutput_ptr: usize, nSize: u32,
     return @intCast(copy_len);
 }
 
-/// Appends the C spelling of one MSVC type code to `out` at `*wp`.
-/// Returns false if the code is unrecognized or the buffer would overflow.
-fn appendMsType(code: u8, out: []u8, wp: *usize) bool {
-    const text: []const u8 = switch (code) {
+/// C spelling of one MSVC type code, or null when unrecognized.
+fn msTypeName(code: u8) ?[]const u8 {
+    return switch (code) {
         'X' => "void",
         'D' => "char",
         'C' => "signed char",
@@ -68,12 +67,8 @@ fn appendMsType(code: u8, out: []u8, wp: *usize) bool {
         'N' => "double",
         'O' => "long double",
         'A' => "int",
-        else => return false,
+        else => null,
     };
-    if (wp.* + text.len >= out.len) return false;
-    @memcpy(out[wp.*..][0..text.len], text);
-    wp.* += text.len;
-    return true;
 }
 
 /// Minimal MSVC name demangler for the common "?name@@..." form emitted by
@@ -99,60 +94,21 @@ fn demangleMsName(name: []const u8, out: *[1024]u8) []const u8 {
     // Leaf component of a qualified name (last '@'-separated piece).
     const leaf = if (std.mem.findScalarLast(u8, qualified, '@')) |at| qualified[at + 1 ..] else qualified;
 
-    // Collect the parameter list (with commas) into a scratch area.
-    var params_buf: [512]u8 = undefined;
-    var pp: usize = 0;
-    var pos: usize = 1; // skip calling convention
-    const ret_code = sig[pos];
-    pos += 1;
-    var any_param = false;
-    while (pos < sig.len) : (pos += 1) {
-        if (sig[pos] == '@' and pos + 1 < sig.len and sig[pos + 1] == 'Z') {
-            pos += 1; // consume the '@Z' terminator
-            break;
-        }
-        if (sig[pos] == 'X') {
-            // Explicit void parameter — render as "void" and stop.
-            if (pp + 4 >= params_buf.len) return name;
-            @memcpy(params_buf[pp..][0..4], "void");
-            pp += 4;
-            any_param = true;
-            break;
-        }
-        if (any_param) {
-            if (pp + 2 >= params_buf.len) return name;
-            @memcpy(params_buf[pp..][0..2], ", ");
-            pp += 2;
-        }
-        if (!appendMsType(sig[pos], &params_buf, &pp)) return name;
-        any_param = true;
-    }
+    const ret = msTypeName(sig[1]) orelse return name;
 
-    // Compose: "<ret> <cc> <leaf>(<params>)". The guard must reserve the
-    // rendered parameter list too: reserving only `cc` + `leaf` + framing
-    // let a long leaf plus a long parameter list write past `out`.
-    var wp: usize = 0;
-    if (!appendMsType(ret_code, out, &wp)) return name;
-    const params_len: usize = if (any_param) pp else "void".len;
-    if (wp + 1 + cc.len + 1 + leaf.len + 1 + params_len + 1 >= out.len) return name;
-    out[wp] = ' ';
-    wp += 1;
-    @memcpy(out[wp..][0..cc.len], cc);
-    wp += cc.len;
-    out[wp] = ' ';
-    wp += 1;
-    @memcpy(out[wp..][0..leaf.len], leaf);
-    wp += leaf.len;
-    out[wp] = '(';
-    wp += 1;
-    if (any_param) {
-        @memcpy(out[wp..][0..pp], params_buf[0..pp]);
-        wp += pp;
-    } else {
-        @memcpy(out[wp..][0..4], "void");
-        wp += 4;
+    var params_buf: [511]u8 = undefined;
+    var params: std.Io.Writer = .fixed(&params_buf);
+    // Up to the "@Z" terminator or an explicit void parameter.
+    for (sig[2..], 2..) |code, pos| {
+        if (std.mem.startsWith(u8, sig[pos..], "@Z")) break;
+        if (code == 'X') {
+            params.writeAll("void") catch return name;
+            break;
+        }
+        if (params.end > 0) params.writeAll(", ") catch return name;
+        params.writeAll(msTypeName(code) orelse return name) catch return name;
     }
-    out[wp] = ')';
-    wp += 1;
-    return out[0..wp];
+    if (params.end == 0) params.writeAll("void") catch unreachable;
+
+    return std.mem.print(out[0 .. out.len - 1], "{s} {s} {s}({s})", .{ ret, cc, leaf, params.buffered() }) catch name;
 }

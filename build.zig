@@ -7,6 +7,8 @@ const FltkLayout = struct {
     include_dir: []const u8,
     /// null: the libraries are on the default linker search path.
     lib_dir: ?[]const u8,
+    /// The version the headers declare, set on the layout findFltk returns.
+    version: []const u8 = "",
 };
 
 /// Probed in order for FLTK 1.4.
@@ -46,43 +48,25 @@ fn findFltk(b: *std.Build) ?FltkLayout {
         b.dependOnDirectoryMetadata(b.graph.cwdRelativePath(layout.include_dir));
         const header = b.pathJoin(&.{ layout.include_dir, "FL", "Fl.H" });
         std.Io.Dir.accessAbsolute(b.graph.io, header, .{}) catch continue;
-        if (!isFltk14(b, layout)) continue;
-        return layout;
+        const enumerations = b.pathJoin(&.{ layout.include_dir, "FL", "Enumerations.H" });
+        const version = declaredVersion(b, enumerations, "FL") orelse continue;
+        if (!std.mem.startsWith(u8, version, "1.4.")) continue;
+        var found = layout;
+        found.version = version;
+        return found;
     }
     return null;
 }
 
-/// Whether the layout's Enumerations.H declares the FLTK 1.4 series. A layout
-/// whose version does not parse counts as unsupported so fltkVersion stays
-/// the sole reporter for the selected layout.
-fn isFltk14(b: *std.Build, layout: FltkLayout) bool {
-    const header_path = b.pathJoin(&.{ layout.include_dir, "FL", "Enumerations.H" });
-    b.dependOnFileContents(b.graph.cwdRelativePath(header_path));
-    const file = std.Io.Dir.openFileAbsolute(b.graph.io, header_path, .{}) catch return false;
-    defer file.close(b.graph.io);
-    var buf: [4096]u8 = undefined;
-    var reader = file.reader(b.graph.io, &buf);
-    const source = reader.interface.allocRemaining(b.allocator, .limited(64 << 10)) catch return false;
-    defer b.allocator.free(source);
-    const major = headerDefineValue(source, "FL_MAJOR_VERSION") orelse return false;
-    const minor = headerDefineValue(source, "FL_MINOR_VERSION") orelse return false;
-    const patch = headerDefineValue(source, "FL_PATCH_VERSION") orelse return false;
-    _ = patch;
-    return major == 1 and minor == 4;
-}
-
-/// The exact FLTK version the found headers declare, as "major.minor.patch",
-/// or null when the header does not parse. The SBOM names this exact version
-/// instead of the 1.3 series the probe accepts: CI pins 1.3.8-6.1build2, so a
-/// series-only entry would describe a different library on every other host.
-/// The header is a configure dependency, so installing a different FLTK
-/// invalidates a cached configuration the way findFltk's directory does. A
-/// found layout whose version does not parse fails configure: addSbom would
-/// otherwise record the "1.3" series fallback for a library it could not
-/// version, shipping an inventory that describes every 1.3 host identically
-/// while the bytes differ.
-fn fltkVersion(b: *std.Build, layout: FltkLayout) ?[]const u8 {
-    const header_path = b.pathJoin(&.{ layout.include_dir, "FL", "Enumerations.H" });
+/// The version the header's <prefix>_MAJOR_VERSION/_MINOR_/_PATCH_ (FLTK) or
+/// <prefix>_VERSION_MAJOR/_MINOR/_PATCH (Wasmer) macros declare, as
+/// "major.minor.patch", or null when the header does not parse. The SBOM names
+/// this exact version: these are unpinned system libraries, a series-only entry
+/// would describe a different library on every other host, and a scanner cannot
+/// match a CVE against a component with no version. The header is a configure
+/// dependency, so installing a different library invalidates a cached
+/// configuration the way findFltk's directory does.
+fn declaredVersion(b: *std.Build, header_path: []const u8, comptime prefix: []const u8) ?[]const u8 {
     b.dependOnFileContents(b.graph.cwdRelativePath(header_path));
     const file = std.Io.Dir.openFileAbsolute(b.graph.io, header_path, .{}) catch return null;
     defer file.close(b.graph.io);
@@ -90,10 +74,12 @@ fn fltkVersion(b: *std.Build, layout: FltkLayout) ?[]const u8 {
     var reader = file.reader(b.graph.io, &buf);
     const source = reader.interface.allocRemaining(b.allocator, .limited(64 << 10)) catch return null;
     defer b.allocator.free(source);
-    const major = headerDefineValue(source, "FL_MAJOR_VERSION") orelse return null;
-    const minor = headerDefineValue(source, "FL_MINOR_VERSION") orelse return null;
-    const patch = headerDefineValue(source, "FL_PATCH_VERSION") orelse return null;
-    return std.fmt.allocPrint(b.allocator, "{d}.{d}.{d}", .{ major, minor, patch }) catch null;
+    var parts: [3]u32 = undefined;
+    inline for (&parts, .{ "MAJOR", "MINOR", "PATCH" }) |*part, name| {
+        part.* = headerDefineValue(source, prefix ++ "_" ++ name ++ "_VERSION") orelse
+            headerDefineValue(source, prefix ++ "_VERSION_" ++ name) orelse return null;
+    }
+    return b.fmt("{d}.{d}.{d}", .{ parts[0], parts[1], parts[2] });
 }
 
 fn headerDefineValue(source: []const u8, name: []const u8) ?u32 {
@@ -109,29 +95,6 @@ fn headerDefineValue(source: []const u8, name: []const u8) ?u32 {
     while (end < rest.len and std.ascii.isDigit(rest[end])) : (end += 1) {}
     if (end == 0) return null;
     return std.fmt.parseInt(u32, rest[0..end], 10) catch null;
-}
-
-/// The exact Wasmer version the preflighted C-API header declares, as
-/// "major.minor.patch", or null when it carries no WASMER_VERSION triple.
-/// Upstream wasmer.h has carried WASMER_VERSION_MAJOR/MINOR/PATCH since the
-/// C API's first releases, and the SBOM names this exact version instead of
-/// a versionless component: a scanner cannot match a CVE against a component
-/// with no version, so a versionless -Dhost inventory silently opts out of
-/// vulnerability matching. The header is a configure dependency, so
-/// installing a different Wasmer invalidates a cached configuration the way
-/// fltkVersion's header does.
-fn wasmerVersion(b: *std.Build, header_path: []const u8) ?[]const u8 {
-    b.dependOnFileContents(b.graph.cwdRelativePath(header_path));
-    const file = std.Io.Dir.openFileAbsolute(b.graph.io, header_path, .{}) catch return null;
-    defer file.close(b.graph.io);
-    var buf: [4096]u8 = undefined;
-    var reader = file.reader(b.graph.io, &buf);
-    const source = reader.interface.allocRemaining(b.allocator, .limited(64 << 10)) catch return null;
-    defer b.allocator.free(source);
-    const major = headerDefineValue(source, "WASMER_VERSION_MAJOR") orelse return null;
-    const minor = headerDefineValue(source, "WASMER_VERSION_MINOR") orelse return null;
-    const patch = headerDefineValue(source, "WASMER_VERSION_PATCH") orelse return null;
-    return std.fmt.allocPrint(b.allocator, "{d}.{d}.{d}", .{ major, minor, patch }) catch null;
 }
 
 /// A directory holding only the layout's FL/. Putting /usr/include itself on
@@ -221,6 +184,29 @@ comptime {
     }
 }
 
+/// What a trimmed line opens, when it opens a test block: anonymous `test {`,
+/// `test "name" {`, or `test decl {`. Null for anything else, including a
+/// bare `test` prefix (an identifier starting with those letters).
+const TestDecl = union(enum) { anonymous, named: []const u8, decl: []const u8 };
+
+fn testDecl(line: []const u8) ?TestDecl {
+    if (!std.mem.startsWith(u8, line, "test")) return null;
+    const after = line["test".len..];
+    const rest = std.mem.trimStart(u8, after, " \t");
+    if (rest.len == 0) return null;
+    if (rest[0] == '{') return .anonymous;
+    if (rest.len == after.len) return null;
+    if (rest[0] == '"') {
+        const close = std.mem.indexOfScalar(u8, rest[1..], '"') orelse return null;
+        return .{ .named = rest[1..][0..close] };
+    }
+    if (!(std.ascii.isAlphabetic(rest[0]) or rest[0] == '_')) return null;
+    var i: usize = 1;
+    while (i < rest.len and (std.ascii.isAlphanumeric(rest[i]) or rest[i] == '_' or rest[i] == '.')) i += 1;
+    if (!std.mem.startsWith(u8, std.mem.trimStart(u8, rest[i..], " \t"), "{")) return null;
+    return .{ .decl = rest[0..i] };
+}
+
 /// Counts the test declarations (`test "name" {`, anonymous `test {`, and
 /// `test decl {`) under src/ that a `-Dtest-filter` would select, and reports
 /// the total found. A filter that matches nothing is
@@ -251,57 +237,6 @@ comptime {
 /// file, reports the total as inconclusive (0) rather than failing, so a
 /// change to the declaration syntax cannot turn this into a gate failure and
 /// an unreadable file cannot read as "this filter matches nothing".
-/// What a trimmed line opens, when it opens a test block: `test "name" {`,
-/// anonymous `test {`, or `test decl {`. Null for anything else, including a
-/// bare `test` prefix (an identifier starting with those letters).
-const TestDeclKind = enum { named, anonymous, decl };
-
-fn testDeclKind(rest: []const u8) ?TestDeclKind {
-    if (!std.mem.startsWith(u8, rest, "test")) return null;
-    const after = rest["test".len..];
-    if (after.len == 0) return null;
-    const c = after[0];
-    if (c == '{') return .anonymous;
-    if (c != ' ' and c != '\t') return null;
-    const trimmed = std.mem.trimStart(u8, after, " \t");
-    if (trimmed.len == 0) return null;
-    if (trimmed[0] == '{') return .anonymous;
-    if (trimmed[0] == '"') {
-        if (std.mem.indexOfScalar(u8, trimmed[1..], '"') == null) return null;
-        return .named;
-    }
-    if (!(std.ascii.isAlphabetic(trimmed[0]) or trimmed[0] == '_')) return null;
-    var i: usize = 1;
-    while (i < trimmed.len and (std.ascii.isAlphanumeric(trimmed[i]) or trimmed[i] == '_' or trimmed[i] == '.')) i += 1;
-    const tail = std.mem.trimStart(u8, trimmed[i..], " \t");
-    if (tail.len == 0 or tail[0] != '{') return null;
-    return .decl;
-}
-
-/// The qualified name Zig hands the filter for one declaration, allocated
-/// from `gpa`: `<dotted>.test.<name>`, `<dotted>.decltest.<decl>`, or
-/// `<dotted>.test_<anon_index>` for an anonymous test. Null when the name
-/// cannot be read back (an unterminated string, which isTestDecl already
-/// rejects, or OOM); the caller then counts it as unmatched rather than
-/// guessing, except that anonymous tests match unconditionally anyway.
-fn qualifiedTestName(gpa: std.mem.Allocator, dotted: []const u8, kind: TestDeclKind, anon_index: usize, rest: []const u8) ?[]u8 {
-    switch (kind) {
-        .anonymous => return std.fmt.allocPrint(gpa, "{s}.test_{d}", .{ dotted, anon_index }) catch null,
-        .named => {
-            const after = std.mem.trimStart(u8, rest["test".len..], " \t");
-            const name = after[1..];
-            const close = std.mem.indexOfScalar(u8, name, '"') orelse return null;
-            return std.fmt.allocPrint(gpa, "{s}.test.{s}", .{ dotted, name[0..close] }) catch null;
-        },
-        .decl => {
-            const after = std.mem.trimStart(u8, rest["test".len..], " \t");
-            var i: usize = 0;
-            while (i < after.len and (std.ascii.isAlphanumeric(after[i]) or after[i] == '_' or after[i] == '.')) i += 1;
-            return std.fmt.allocPrint(gpa, "{s}.decltest.{s}", .{ dotted, after[0..i] }) catch null;
-        },
-    }
-}
-
 fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize, total: usize } {
     const io = b.graph.io;
     const gpa = b.allocator;
@@ -337,25 +272,22 @@ fn testFilterMatches(b: *std.Build, filter: []const u8) struct { matched: usize,
             return .{ .matched = matched, .total = total };
         };
         defer gpa.free(dotted);
-        for (dotted, 0..) |c, i| {
-            if (c == '/') dotted[i] = '.';
-        }
+        std.mem.replaceScalar(u8, dotted, '/', '.');
 
         var lines = std.mem.splitScalar(u8, source, '\n');
-        var anon_index: usize = 0;
         while (lines.next()) |line| {
-            const rest = std.mem.trimStart(u8, line, " \t");
-            const kind = testDeclKind(rest) orelse continue;
+            const decl = testDecl(std.mem.trimStart(u8, line, " \t")) orelse continue;
             total += 1;
-            // Anonymous tests always run (see the note above), so they match
-            // every filter; assign their synthetic index in file order,
-            // which is the order the compiler numbers them.
-            if (kind == .anonymous) {
-                matched += 1;
-                anon_index += 1;
-                continue;
-            }
-            const qualified = qualifiedTestName(gpa, dotted, kind, anon_index, rest) orelse continue;
+            const qualified = switch (decl) {
+                // Anonymous tests always run (see the note above), so they
+                // match every filter.
+                .anonymous => {
+                    matched += 1;
+                    continue;
+                },
+                .named => |name| b.fmt("{s}.test.{s}", .{ dotted, name }),
+                .decl => |name| b.fmt("{s}.decltest.{s}", .{ dotted, name }),
+            };
             defer gpa.free(qualified);
             if (std.mem.find(u8, qualified, filter) != null) matched += 1;
         }
@@ -448,58 +380,50 @@ fn nameForArch(arch: std.Target.Cpu.Arch, os_tag: std.Target.Os.Tag) []const u8 
 /// not rewrite a logical comp_dir, both maps together do). The lib dir
 /// comes from `zig env`'s own report shape (`b.graph.zig_exe`'s parent's
 /// `lib/`); an unresolvable spelling is skipped rather than failing a
-/// build whose artifacts strip anyway. Caller frees the slice and
-/// strings. A debug compile needs no maps (its DWARF is path-dependent
+/// build whose artifacts strip anyway. A debug compile needs no maps (its DWARF is path-dependent
 /// by design, see the `strip` notes), so the caller gates on optimize.
 fn prefixMapFlags(b: *std.Build) []const []const u8 {
     var flags: std.ArrayList([]const u8) = .empty;
-    errdefer flags.deinit(b.allocator);
-    var seen: std.StringHashMap(void) = .init(b.allocator);
-    defer seen.deinit();
-    const add_map = struct {
-        fn addMap(allocator: std.mem.Allocator, out: *std.ArrayList([]const u8), dedup: *std.StringHashMap(void), old: []const u8) !void {
-            if (old.len == 0) return;
-            const key = try std.fmt.allocPrint(allocator, "-ffile-prefix-map={s}=.", .{old});
-            defer allocator.free(key);
-            if (dedup.contains(key)) return;
-            try dedup.put(key, {});
-            try out.append(allocator, try allocator.dupe(u8, key));
-            try out.append(allocator, try std.fmt.allocPrint(allocator, "-fdebug-prefix-map={s}=.", .{old}));
-            try out.append(allocator, try std.fmt.allocPrint(allocator, "-fmacro-prefix-map={s}=.", .{old}));
-        }
-    }.addMap;
     // Physical checkout: realpath of the build root.
-    var buf: [std.posix.PATH_MAX]u8 = undefined;
-    if (std.Io.Dir.cwd().realPathFile(b.graph.io, ".", &buf)) |len| {
-        if (len > 0) add_map(b.allocator, &flags, &seen, buf[0..len]) catch {};
-    } else |_| {}
+    var physical_buf: [std.posix.PATH_MAX]u8 = undefined;
+    const physical = physical_buf[0 .. std.Io.Dir.cwd().realPathFile(b.graph.io, ".", &physical_buf) catch 0];
+    addPrefixMaps(b, &flags, physical);
     // Logical checkout: `$PWD`, which clang prefers for DW_AT_comp_dir
     // when it still names this directory. Validated against the physical
     // path so a stale `$PWD` from another directory maps nothing.
-    if (b.graph.environ_map.get("PWD")) |pwd| {
-        if (pwd.len > 0 and std.fs.path.isAbsolute(pwd)) {
-            var pbuf: [std.posix.PATH_MAX]u8 = undefined;
-            if (std.Io.Dir.realPathFileAbsolute(b.graph.io, pwd, &pbuf)) |plen| {
-                const real = pbuf[0..plen];
-                var rbuf: [std.posix.PATH_MAX]u8 = undefined;
-                var same = false;
-                if (std.Io.Dir.cwd().realPathFile(b.graph.io, ".", &rbuf)) |rlen| {
-                    same = std.mem.eql(u8, real, rbuf[0..rlen]);
-                } else |_| {}
-                if (same) add_map(b.allocator, &flags, &seen, pwd) catch {};
-            } else |_| {}
-        }
+    const pwd = b.graph.environ_map.get("PWD") orelse "";
+    if (std.fs.path.isAbsolute(pwd) and !std.mem.eql(u8, pwd, physical)) {
+        var real_buf: [std.posix.PATH_MAX]u8 = undefined;
+        const real = real_buf[0 .. std.Io.Dir.realPathFileAbsolute(b.graph.io, pwd, &real_buf) catch 0];
+        if (real.len > 0 and std.mem.eql(u8, real, physical)) addPrefixMaps(b, &flags, pwd);
     }
     // Toolchain lib dir: the parent of the zig executable's directory is
     // the install root; its `lib/` holds the stdlib and libcxx headers
     // absolute paths reach into DWARF and type strings.
     if (std.fs.path.dirname(b.graph.zig_exe)) |zig_dir| {
-        if (std.fs.path.dirname(zig_dir)) |install_root| {
-            const lib_dir = b.pathJoin(&.{ install_root, "lib" });
-            add_map(b.allocator, &flags, &seen, lib_dir) catch {};
-        }
+        if (std.fs.path.dirname(zig_dir)) |install_root| addPrefixMaps(b, &flags, b.pathJoin(&.{ install_root, "lib" }));
     }
-    return flags.toOwnedSlice(b.allocator) catch &.{};
+    return flags.items;
+}
+
+fn addPrefixMaps(b: *std.Build, flags: *std.ArrayList([]const u8), old: []const u8) void {
+    if (old.len == 0) return;
+    for ([_][]const u8{ "file", "debug", "macro" }) |kind| {
+        flags.append(b.allocator, b.fmt("-f{s}-prefix-map={s}=.", .{ kind, old })) catch @panic("OOM");
+    }
+}
+
+/// The bridge's compile flags. Shipped modes strip the Zig side but not the
+/// C++ TU's DWARF/type strings, so they add the prefix maps; a debug compile
+/// keeps paths by design.
+fn fltkBridgeFlags(b: *std.Build, optimize: std.lang.Optimize) []const []const u8 {
+    if (optimize == .debug) return &fltk_bridge_cxx_flags;
+    return std.mem.concat(b.allocator, []const u8, &.{ &fltk_bridge_cxx_flags, prefixMapFlags(b) }) catch @panic("OOM");
+}
+
+fn addLibraryPathIfPresent(b: *std.Build, module: *std.Build.Module, dir: []const u8) void {
+    std.Io.Dir.accessAbsolute(b.graph.io, dir, .{}) catch return;
+    module.addLibraryPath(b.graph.cwdRelativePath(dir));
 }
 
 fn addNativeExe(
@@ -547,19 +471,9 @@ fn addNativeExe(
         // shortcut: use the supported translation step; switch to the translate-c package before Zig 0.18.
         const bridge = b.addTranslateC(.{ .root_source_file = b.path("src/gui/fltk_bridge.h"), .target = target, .optimize = optimize });
         exe.root_module.addImport("fltk_bridge", bridge.createModule());
-        // Shipped modes strip the Zig side but not the C++ TU's DWARF/type
-        // strings, so the bridge needs its prefix maps whenever the exe
-        // strips; a debug exe keeps paths by design.
-        const bridge_flags = blk: {
-            if (optimize == .debug) break :blk &fltk_bridge_cxx_flags;
-            var combined: std.ArrayList([]const u8) = .empty;
-            combined.appendSlice(b.allocator, &fltk_bridge_cxx_flags) catch break :blk &fltk_bridge_cxx_flags;
-            combined.appendSlice(b.allocator, prefixMapFlags(b)) catch {};
-            break :blk combined.toOwnedSlice(b.allocator) catch &fltk_bridge_cxx_flags;
-        };
         exe.root_module.addCSourceFile(.{
             .file = b.path("src/gui/fltk_bridge.cpp"),
-            .flags = bridge_flags,
+            .flags = fltkBridgeFlags(b, optimize),
         });
         exe.root_module.addIncludePath(b.path("src/gui"));
         exe.root_module.addSystemIncludePath(fltkIncludeDir(b, layout));
@@ -568,44 +482,24 @@ fn addNativeExe(
         exe.root_module.link_libc = true;
         exe.root_module.link_libcpp = true;
 
+        if (layout.lib_dir) |dir| {
+            if (arch == .x86 and std.mem.eql(u8, dir, "/usr/local/lib")) addLibraryPathIfPresent(b, exe.root_module, "/usr/local/lib32");
+            exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
+        }
         if (target.result.os.tag == .macos) {
-            if (layout.lib_dir) |dir| exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
             exe.root_module.linkFramework("Cocoa", .{});
         } else {
-            if (arch == .x86) {
-                // 32-bit Linux FLTK library paths: Arch uses /usr/lib32,
-                // Debian/Ubuntu multiarch uses /usr/lib/i386-linux-gnu, and
-                // 32-bit hosts use /usr/lib.
-                if (layout.lib_dir) |dir| {
-                    if (std.mem.eql(u8, dir, "/usr/local/lib")) {
-                        if (std.Io.Dir.accessAbsolute(b.graph.io, "/usr/local/lib32", .{})) |_| {
-                            exe.root_module.addLibraryPath(b.graph.cwdRelativePath("/usr/local/lib32"));
-                        } else |_| {}
-                    }
-                    exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
-                }
-                inline for ([_][]const u8{ "/usr/lib/i386-linux-gnu", "/usr/lib32", "/usr/lib" }) |dir| {
-                    if (std.Io.Dir.accessAbsolute(b.graph.io, dir, .{})) |_| {
-                        exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
-                    } else |_| {}
-                }
-            } else {
-                if (layout.lib_dir) |dir| exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
-                inline for ([_][]const u8{ "/usr/lib/x86_64-linux-gnu", "/usr/lib" }) |dir| {
-                    if (std.Io.Dir.accessAbsolute(b.graph.io, dir, .{})) |_| {
-                        exe.root_module.addLibraryPath(b.graph.cwdRelativePath(dir));
-                    } else |_| {}
-                }
+            // 32-bit Linux FLTK library paths: Arch uses /usr/lib32,
+            // Debian/Ubuntu multiarch uses /usr/lib/i386-linux-gnu, and
+            // 32-bit hosts use /usr/lib.
+            const system_dirs: []const []const u8 = if (arch == .x86)
+                &.{ "/usr/lib/i386-linux-gnu", "/usr/lib32", "/usr/lib" }
+            else
+                &.{ "/usr/lib/x86_64-linux-gnu", "/usr/lib" };
+            for (system_dirs) |dir| addLibraryPathIfPresent(b, exe.root_module, dir);
+            for ([_][]const u8{ "X11", "Xext", "Xft", "fontconfig", "Xinerama", "Xcursor", "Xrender", "Xfixes", "pthread" }) |name| {
+                exe.root_module.linkSystemLibrary(name, .{});
             }
-            exe.root_module.linkSystemLibrary("X11", .{});
-            exe.root_module.linkSystemLibrary("Xext", .{});
-            exe.root_module.linkSystemLibrary("Xft", .{});
-            exe.root_module.linkSystemLibrary("fontconfig", .{});
-            exe.root_module.linkSystemLibrary("Xinerama", .{});
-            exe.root_module.linkSystemLibrary("Xcursor", .{});
-            exe.root_module.linkSystemLibrary("Xrender", .{});
-            exe.root_module.linkSystemLibrary("Xfixes", .{});
-            exe.root_module.linkSystemLibrary("pthread", .{});
             // Linking libc turns on stack canaries, read from fs:0x28. Host code
             // runs with FS on the guest TEB after setupFS, so every canary check
             // spanning the switch fails. The static build has none either.
@@ -688,13 +582,8 @@ const DigestReference = struct {
 /// a build with no edit serves the same names and the caches hold.
 fn rewriteReference(allocator: std.mem.Allocator, content: []const u8, reference: DigestReference) ![]const u8 {
     const absolute_path = try allocator.print("/{s}", .{reference.path});
-    const absolute = try replaceAll(allocator, content, absolute_path, reference.url);
-    return replaceAll(allocator, absolute, reference.path, reference.url);
-}
-
-fn replaceAll(allocator: std.mem.Allocator, content: []const u8, needle: []const u8, replacement: []const u8) ![]const u8 {
-    if (std.mem.find(u8, content, needle) == null) return content;
-    return std.mem.replaceOwned(u8, allocator, content, needle, replacement);
+    const absolute = try std.mem.replaceOwned(u8, allocator, content, absolute_path, reference.url);
+    return std.mem.replaceOwned(u8, allocator, absolute, reference.path, reference.url);
 }
 
 /// The bytes an embedded text asset is served as: the source with its comments
@@ -746,7 +635,7 @@ fn collapseLeadingWhitespace(allocator: std.mem.Allocator, content: []const u8) 
             // decides whether it separates two content lines; a run of
             // newlines (with only spaces between them, already skipped
             // above while `at_line_start` holds) collapses to that one.
-            if (!pending_newline) pending_newline = true;
+            pending_newline = true;
             at_line_start = true;
             continue;
         }
@@ -761,6 +650,24 @@ fn collapseLeadingWhitespace(allocator: std.mem.Allocator, content: []const u8) 
     return try out.toOwnedSlice();
 }
 
+/// Copies the byte at `i`, and the byte it escapes when it is a backslash.
+fn copyChar(out: *std.Io.Writer, content: []const u8, i: *usize) !u8 {
+    const c = content[i.*];
+    const len: usize = if (c == '\\' and i.* + 1 < content.len) 2 else 1;
+    try out.writeAll(content[i.*..][0..len]);
+    i.* += len;
+    return c;
+}
+
+/// Skips the `/* ... */` comment at `i`, copying the newlines it spans.
+fn skipBlockComment(out: *std.Io.Writer, content: []const u8, i: *usize) !void {
+    i.* += 2;
+    while (i.* + 1 < content.len and !std.mem.startsWith(u8, content[i.*..], "*/")) : (i.* += 1) {
+        if (content[i.*] == '\n') try out.writeByte('\n');
+    }
+    i.* += 2;
+}
+
 /// Drop `/* ... */` comments, keeping the newlines they span so a line number in
 /// either copy still names the same rule. `/*` inside a quoted string is data.
 fn stripCssComments(allocator: std.mem.Allocator, content: []const u8) ![]const u8 {
@@ -769,25 +676,14 @@ fn stripCssComments(allocator: std.mem.Allocator, content: []const u8) ![]const 
     while (i < content.len) {
         const c = content[i];
         if (c == '"' or c == '\'') {
-            const quote = c;
             try out.writer.writeByte(c);
             i += 1;
             while (i < content.len) {
-                const s = content[i];
-                try out.writer.writeByte(s);
-                i += 1;
-                if (s == '\\' and i < content.len) {
-                    try out.writer.writeByte(content[i]);
-                    i += 1;
-                } else if (s == quote) break;
+                const s = try copyChar(&out.writer, content, &i);
+                if (s == c) break;
             }
         } else if (c == '/' and i + 1 < content.len and content[i + 1] == '*') {
-            i += 2;
-            while (i + 1 < content.len and !(content[i] == '*' and content[i + 1] == '/')) {
-                if (content[i] == '\n') try out.writer.writeByte('\n');
-                i += 1;
-            }
-            i += 2;
+            try skipBlockComment(&out.writer, content, &i);
         } else {
             try out.writer.writeByte(c);
             i += 1;
@@ -813,17 +709,11 @@ fn stripJsComments(allocator: std.mem.Allocator, content: []const u8) ![]const u
     while (i < content.len) {
         const c = content[i];
         if (c == '"' or c == '\'') {
-            const quote = c;
             try out.writer.writeByte(c);
             i += 1;
             while (i < content.len) {
-                const s = content[i];
-                try out.writer.writeByte(s);
-                i += 1;
-                if (s == '\\' and i < content.len) {
-                    try out.writer.writeByte(content[i]);
-                    i += 1;
-                } else if (s == quote or s == '\n') break;
+                const s = try copyChar(&out.writer, content, &i);
+                if (s == c or s == '\n') break;
             }
             operand_end = true;
         } else if (c == '`') {
@@ -831,13 +721,8 @@ fn stripJsComments(allocator: std.mem.Allocator, content: []const u8) ![]const u
             i += 1;
             var depth: usize = 0;
             while (i < content.len) {
-                const s = content[i];
-                try out.writer.writeByte(s);
-                i += 1;
-                if (s == '\\' and i < content.len) {
-                    try out.writer.writeByte(content[i]);
-                    i += 1;
-                } else if (depth == 0 and s == '$' and i < content.len and content[i] == '{') {
+                const s = try copyChar(&out.writer, content, &i);
+                if (depth == 0 and s == '$' and i < content.len and content[i] == '{') {
                     try out.writer.writeByte(content[i]);
                     i += 1;
                     depth = 1;
@@ -854,12 +739,7 @@ fn stripJsComments(allocator: std.mem.Allocator, content: []const u8) ![]const u
             i += 2;
             while (i < content.len and content[i] != '\n') i += 1;
         } else if (c == '/' and i + 1 < content.len and content[i + 1] == '*') {
-            i += 2;
-            while (i + 1 < content.len and !(content[i] == '*' and content[i + 1] == '/')) {
-                if (content[i] == '\n') try out.writer.writeByte('\n');
-                i += 1;
-            }
-            i += 2;
+            try skipBlockComment(&out.writer, content, &i);
         } else if (c == '/' and !operand_end) {
             // A regex literal: copy to its closing `/`, honoring `[...]` classes
             // and escapes, then its flags. An unterminated one is copied as-is.
@@ -867,13 +747,8 @@ fn stripJsComments(allocator: std.mem.Allocator, content: []const u8) ![]const u
             i += 1;
             var in_class = false;
             while (i < content.len) {
-                const s = content[i];
-                try out.writer.writeByte(s);
-                i += 1;
-                if (s == '\\' and i < content.len) {
-                    try out.writer.writeByte(content[i]);
-                    i += 1;
-                } else if (s == '[') {
+                const s = try copyChar(&out.writer, content, &i);
+                if (s == '[') {
                     in_class = true;
                 } else if (s == ']') {
                     in_class = false;
@@ -1025,6 +900,16 @@ const sbom_toml_hash = "toml-0.3.0-bV14BRmkAQDSILPPyXc31aAXPtJa1Uh8Frug3i6InAUc"
 // inventory carries the same value so a consumer can verify the shipped copy.
 const sbom_vanjs_sha256 = "8136cb3c24633cbbb26b0dc7154a739d532ef9a0c4f8dd32bb4df752f99ae4c5";
 
+/// A library a build links from the host, as the SBOM describes it.
+const SystemLibrary = struct {
+    name: []const u8,
+    version: []const u8,
+    /// Entries of the CycloneDX `licenses` array.
+    licenses: []const u8,
+    website: []const u8,
+    consumer: []const u8,
+};
+
 /// CycloneDX 1.5 inventory of the third-party components behind a shipped
 /// artifact. Downstream consumers and vulnerability scanners cannot recover
 /// this by reading the manifests, so it is generated and installed next to the
@@ -1037,11 +922,8 @@ const sbom_vanjs_sha256 = "8136cb3c24633cbbb26b0dc7154a739d532ef9a0c4f8dd32bb4df
 /// the inventory only when the build that produced this document actually
 /// links them, so a default install never claims a component it does not
 /// contain — and a -Dfltk install names the LGPL-licensed library a consumer
-/// would otherwise miss. FLTK records the exact version its own headers
-/// declare (fltkVersion), read at configure from the layout findFltk selected.
-/// Wasmer records the exact version its preflighted header declares
-/// (wasmerVersion, the WASMER_VERSION_MAJOR/MINOR/PATCH triple upstream
-/// wasmer.h carries) for the same reason; its license is MIT.
+/// would otherwise miss. Each records the exact version its own header
+/// declares (declaredVersion).
 ///
 /// No timestamp and no serial number: the byte-identical rebuild gate compares
 /// two builds of one commit, and a generated identity would differ between
@@ -1052,7 +934,7 @@ const sbom_vanjs_sha256 = "8136cb3c24633cbbb26b0dc7154a739d532ef9a0c4f8dd32bb4df
 /// the one build.zig.zon asks for. tests/check.sh refuses to run the gate on
 /// any other version, so a rebuild only reproduces the artifact when the two
 /// agree, and the inventory is what tells a consumer whether it does.
-fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: bool, fltk_exact_version: ?[]const u8, wasmer_exact_version: ?[]const u8) void {
+fn addSbom(b: *std.Build, system_libraries: []const SystemLibrary) void {
     const zon = @embedFile("build.zig.zon");
     if (std.mem.find(u8, zon, sbom_toml_commit) == null) {
         std.log.err("build.zig.zon no longer pins zig-toml at {s}; update sbom_toml_commit and the SBOM in build.zig", .{sbom_toml_commit});
@@ -1084,81 +966,33 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
     // matches no published artifact (see sbom_vanjs_sha256), so an npm purl
     // would name a package the inventory cannot verify against.
     const vanjs_ref = "pkg:generic/vanjs";
-    // The caller fails configure when a linked FLTK's version does not
-    // parse, so no shipped inventory reaches this fallback; it names the
-    // series only for a document that lists no FLTK component at all.
-    const fltk_version = fltk_exact_version orelse "1.4";
-    // Runtime purl: fltk_version comes from the host headers at configure,
-    // so the ref (and every fragment naming it) is formatted, not concatted.
-    const fltk_ref = std.fmt.allocPrint(b.allocator, "pkg:generic/fltk@{s}", .{fltk_version}) catch @panic("out of memory");
-    // The caller fails configure when a linked Wasmer's version does not
-    // parse, so no shipped inventory reaches this fallback; it names no
-    // version only for a document that lists no Wasmer component at all.
-    const wasmer_version = wasmer_exact_version orelse "";
-    // Runtime purl for the same reason as fltk_ref above.
-    const wasmer_ref = std.fmt.allocPrint(b.allocator, "pkg:generic/wasmer@{s}", .{wasmer_version}) catch @panic("out of memory");
 
-    // The system-library components and the dependency edges that name them:
-    // assembled at runtime (not concatenated into the literal below) because
-    // whether they belong in this document depends on the build options. Each
-    // fragment ends with its own separator, so any combination stays valid
-    // JSON: PyYAML is followed by a comma exactly when a system
-    // component follows it, and the zine edge lists a system ref exactly when
-    // that component is present. FLTK is LGPL-2.0-or-later with a
-    // static-linking exception (its own license text,
-    // /usr/share/doc/libfltk1.3-dev/copyright on Debian), so the SPDX id
-    // names the LGPL grant a scanner keys on and a LicenseRef carries the
-    // exception itself; Wasmer is MIT (upstream LICENSE), named so a
-    // scanner keys on the grant instead of skipping a NOASSERTION entry.
-    // Runtime formatting throughout: fltk_ref and fltk_version are
-    // configure-time values, so the component cannot be a comptime concat.
-    const fltk_component = std.fmt.allocPrint(
-        b.allocator,
-        "    {{\n" ++
+    // The system-library fragments: each starts with the comma that separates
+    // it from the entry before it, so any number of them stays valid JSON.
+    var components: []const u8 = "";
+    var zine_edge: []const u8 = "";
+    var edges: []const u8 = "";
+    for (system_libraries) |library| {
+        const ref = b.fmt("pkg:generic/{s}@{s}", .{ library.name, library.version });
+        components = b.fmt("{s},\n" ++
+            "    {{\n" ++
             "      \"type\": \"library\",\n" ++
             "      \"bom-ref\": \"{s}\",\n" ++
-            "      \"name\": \"fltk\",\n" ++
+            "      \"name\": \"{s}\",\n" ++
             "      \"version\": \"{s}\",\n" ++
             "      \"purl\": \"{s}\",\n" ++
-            "      \"licenses\": [ {{ \"license\": {{ \"id\": \"LGPL-2.0-or-later\" }} }}, {{ \"expression\": \"LicenseRef-FLTK-static-linking-exception\" }} ],\n" ++
+            "      \"licenses\": [ {s} ],\n" ++
             "      \"externalReferences\": [\n" ++
-            "        {{ \"type\": \"website\", \"url\": \"https://www.fltk.org\" }}\n" ++
+            "        {{ \"type\": \"website\", \"url\": \"{s}\" }}\n" ++
             "      ],\n" ++
             "      \"properties\": [\n" ++
-            "        {{ \"name\": \"zine:consumer\", \"value\": \"src/gui/fltk_bridge.cpp (only under -Dfltk)\" }},\n" ++
+            "        {{ \"name\": \"zine:consumer\", \"value\": \"{s}\" }},\n" ++
             "        {{ \"name\": \"zine:unpinnedSystemDependency\", \"value\": \"true\" }}\n" ++
             "      ]\n" ++
-            "    }}{s}",
-        .{ fltk_ref, fltk_version, fltk_ref, if (include_wasmer) ",\n" else "\n" },
-    ) catch @panic("out of memory");
-    const wasmer_component = std.fmt.allocPrint(
-        b.allocator,
-        "    {{\n" ++
-            "      \"type\": \"library\",\n" ++
-            "      \"bom-ref\": \"{s}\",\n" ++
-            "      \"name\": \"wasmer\",\n" ++
-            "      \"version\": \"{s}\",\n" ++
-            "      \"purl\": \"{s}\",\n" ++
-            "      \"licenses\": [ {{ \"license\": {{ \"id\": \"MIT\" }} }} ],\n" ++
-            "      \"externalReferences\": [\n" ++
-            "        {{ \"type\": \"website\", \"url\": \"https://wasmer.io\" }}\n" ++
-            "      ],\n" ++
-            "      \"properties\": [\n" ++
-            "        {{ \"name\": \"zine:consumer\", \"value\": \"src/host_main.zig (only under -Dhost)\" }},\n" ++
-            "        {{ \"name\": \"zine:unpinnedSystemDependency\", \"value\": \"true\" }}\n" ++
-            "      ]\n" ++
-            "    }}\n",
-        .{ wasmer_ref, wasmer_version, wasmer_ref },
-    ) catch @panic("out of memory");
-    const zine_edge = blk: {
-        const head = "    { \"ref\": \"" ++ zine_ref ++ "\", \"dependsOn\": [ \"" ++ toml_ref ++ "\", \"" ++ vanjs_ref ++ "\"";
-        const wasmer_edge = std.fmt.allocPrint(b.allocator, ", \"{s}\"", .{wasmer_ref}) catch @panic("out of memory");
-        const wasmer_tail: []const u8 = if (include_wasmer) wasmer_edge else "";
-        if (include_fltk) {
-            break :blk std.fmt.allocPrint(b.allocator, "{s}, \"{s}\"{s} ] }},\n", .{ head, fltk_ref, wasmer_tail }) catch @panic("out of memory");
-        }
-        break :blk std.fmt.allocPrint(b.allocator, "{s}{s} ] }},\n", .{ head, wasmer_tail }) catch @panic("out of memory");
-    };
+            "    }}", .{ components, ref, library.name, library.version, ref, library.licenses, library.website, library.consumer });
+        zine_edge = b.fmt("{s}, \"{s}\"", .{ zine_edge, ref });
+        edges = b.fmt("{s},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}", .{ edges, ref });
+    }
 
     const document =
         "{\n" ++
@@ -1223,29 +1057,15 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
         "        { \"name\": \"zine:vendored\", \"value\": \"src/gui/van.min.js\" },\n" ++
         "        { \"name\": \"zine:licenseFile\", \"value\": \"share/licenses/zine/van.LICENSE\" }\n" ++
         "      ]\n" ++
-        "    }" ++ (if (include_fltk or include_wasmer) ",\n" else "\n");
-    // System libraries, present only in a build that links them; see
-    // fltk_component / wasmer_component above for how each block reads.
-    // The tail joins the comptime document head to the runtime fragments
-    // (fltk_component, zine_edge, the FLTK dependency line) with the
-    // allocator, because ++ on a runtime slice is a comptime error.
-    const fltk_dep = if (include_fltk)
-        std.fmt.allocPrint(b.allocator, ",\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}", .{fltk_ref}) catch @panic("out of memory")
-    else
-        "";
-    const wasmer_dep = if (include_wasmer)
-        std.fmt.allocPrint(b.allocator, ",\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}", .{wasmer_ref}) catch @panic("out of memory")
-    else
-        "";
-    const rest = std.fmt.allocPrint(b.allocator, "  ],\n  \"dependencies\": [\n{s}    {{ \"ref\": \"{s}\", \"dependsOn\": [] }},\n    {{ \"ref\": \"{s}\", \"dependsOn\": [] }}{s}{s}\n  ]\n}}\n", .{
-        zine_edge, toml_ref, vanjs_ref, fltk_dep, wasmer_dep,
-    }) catch @panic("out of memory");
-    const document_full = std.fmt.allocPrint(b.allocator, "{s}{s}{s}{s}", .{
-        document,
-        if (include_fltk) fltk_component else "",
-        if (include_wasmer) wasmer_component else "",
-        rest,
-    }) catch @panic("out of memory");
+        "    }";
+    const document_full = b.fmt("{s}{s}\n" ++
+        "  ],\n" ++
+        "  \"dependencies\": [\n" ++
+        "    {{ \"ref\": \"" ++ zine_ref ++ "\", \"dependsOn\": [ \"" ++ toml_ref ++ "\", \"" ++ vanjs_ref ++ "\"{s} ] }},\n" ++
+        "    {{ \"ref\": \"" ++ toml_ref ++ "\", \"dependsOn\": [] }},\n" ++
+        "    {{ \"ref\": \"" ++ vanjs_ref ++ "\", \"dependsOn\": [] }}{s}\n" ++
+        "  ]\n" ++
+        "}}\n", .{ document, components, zine_edge, edges });
 
     const generated = b.addWriteFiles();
     const document_path = generated.add("zine.cdx.json", document_full);
@@ -1255,6 +1075,35 @@ fn addSbom(b: *std.Build, comptime include_fltk: bool, comptime include_wasmer: 
     sbom_step.dependOn(&install_document.step);
 }
 
+/// A test binary over src/test_root.zig, which reaches registry_config.zig, the
+/// one consumer of the pinned toml package: without that import the parse path
+/// is unanalyzable under `zig build test`.
+fn addRootTest(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+    filters: []const []const u8,
+    build_options: *std.Build.Step.Options,
+    web_assets: *std.Build.Step.Options,
+) *std.Build.Step.Compile {
+    const toml_dep = b.dependency("toml", .{ .target = target, .optimize = optimize });
+    const t = b.addTest(.{
+        .filters = filters,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/test_root.zig"),
+            .target = target,
+            .optimize = optimize,
+            .single_threaded = if (target.result.cpu.arch == .wasm32) true else null,
+            .imports = &.{
+                .{ .name = "toml", .module = toml_dep.module("toml") },
+            },
+        }),
+    });
+    t.root_module.addOptions("build_options", build_options);
+    t.root_module.addOptions("web_assets", web_assets);
+    return t;
+}
+
 pub fn build(b: *std.Build) void {
     const web_assets = embeddedWebAssets(b) catch @panic("failed to embed Web UI assets");
     const arch = b.option(std.Target.Cpu.Arch, "arch", "Target architecture (x86, x86_64, aarch64, wasm32, or wasm64)");
@@ -1262,7 +1111,7 @@ pub fn build(b: *std.Build) void {
     const build_all = b.option(bool, "all", "Build all targets (x86 + x86_64 + wasm32 + wasm64)") orelse false;
 
     const use_fltk = b.option(bool, "fltk", "Enable FLTK native GUI backend (Linux x86/x86_64 and macOS)") orelse false;
-    const build_host_early = b.option(bool, "host", "Build zine-host (wasmer wrapper with JIT support; needs /usr/include/wasmer.h, -lwasmer, and cc on PATH)") orelse false;
+    const build_host = b.option(bool, "host", "Build zine-host (wasmer wrapper with JIT support; needs /usr/include/wasmer.h, -lwasmer, and cc on PATH)") orelse false;
     const embed_stubs = !(b.option(bool, "external-stubs", "Load Win32 stubs from external DLLs instead of embedding them") orelse false);
     const enable_jit_host = b.option(bool, "jit_host", "Enable JIT host imports (requires zine-host or browser)") orelse false;
     const enable_browser_ui = b.option(bool, "browser_ui", "Enable browser WASM canvas/input/audio host imports (wasm32/wasm64)") orelse false;
@@ -1328,26 +1177,33 @@ pub fn build(b: *std.Build) void {
             // license text alongside it keeps the attribution grant traceable.
             const van_license = b.addInstallFileWithDir(b.path("src/gui/van.LICENSE"), .prefix, "share/licenses/zine/van.LICENSE");
             b.getInstallStep().dependOn(&van_license.step);
-            const fltk_exact = if (use_fltk and fltk != null) fltkVersion(b, fltk.?) else null;
-            if (use_fltk and fltk != null and fltk_exact == null) {
-                std.log.err("FLTK headers at {s} did not declare FL_MAJOR_VERSION/FL_MINOR_VERSION/FL_PATCH_VERSION; cannot record the linked version in the SBOM", .{fltk.?.include_dir});
-                @panic("FLTK version unreadable");
+            var system_libraries: std.ArrayList(SystemLibrary) = .empty;
+            if (use_fltk) system_libraries.append(b.allocator, .{
+                .name = "fltk",
+                .version = fltk.?.version,
+                // LGPL-2.0-or-later with a static-linking exception (its own
+                // license text, /usr/share/doc/libfltk1.3-dev/copyright on
+                // Debian): the SPDX id names the grant a scanner keys on, the
+                // LicenseRef the exception.
+                .licenses = "{ \"license\": { \"id\": \"LGPL-2.0-or-later\" } }, { \"expression\": \"LicenseRef-FLTK-static-linking-exception\" }",
+                .website = "https://www.fltk.org",
+                .consumer = "src/gui/fltk_bridge.cpp (only under -Dfltk)",
+            }) catch @panic("OOM");
+            if (build_host) {
+                const wasmer_header_path = b.pathJoin(&.{ usr_include, "wasmer.h" });
+                const version = declaredVersion(b, wasmer_header_path, "WASMER") orelse {
+                    std.log.err("{s} did not declare WASMER_VERSION_MAJOR/WASMER_VERSION_MINOR/WASMER_VERSION_PATCH; cannot record the linked version in the SBOM", .{wasmer_header_path});
+                    @panic("Wasmer version unreadable");
+                };
+                system_libraries.append(b.allocator, .{
+                    .name = "wasmer",
+                    .version = version,
+                    .licenses = "{ \"license\": { \"id\": \"MIT\" } }",
+                    .website = "https://wasmer.io",
+                    .consumer = "src/host_main.zig (only under -Dhost)",
+                }) catch @panic("OOM");
             }
-            const wasmer_header_path = b.pathJoin(&.{ usr_include, "wasmer.h" });
-            const wasmer_exact = if (build_host_early) wasmerVersion(b, wasmer_header_path) else null;
-            if (build_host_early and wasmer_exact == null) {
-                std.log.err("{s} did not declare WASMER_VERSION_MAJOR/WASMER_VERSION_MINOR/WASMER_VERSION_PATCH; cannot record the linked version in the SBOM", .{wasmer_header_path});
-                @panic("Wasmer version unreadable");
-            }
-            if (use_fltk and fltk != null and build_host_early) {
-                addSbom(b, true, true, fltk_exact, wasmer_exact);
-            } else if (use_fltk and fltk != null) {
-                addSbom(b, true, false, fltk_exact, null);
-            } else if (build_host_early) {
-                addSbom(b, false, true, null, wasmer_exact);
-            } else {
-                addSbom(b, false, false, null, null);
-            }
+            addSbom(b, system_libraries.items);
         }
 
         if (a == .wasm32 or a == .wasm64) {
@@ -1394,9 +1250,8 @@ pub fn build(b: *std.Build) void {
                 const run_step = b.step("run", "Run the app (without installing; defaults to -Doptimize=debug)");
                 const run_optimize = optimize_opt orelse release_opt orelse std.lang.Optimize.debug;
                 const run_exe = if (run_optimize == optimize) exe else blk: {
-                    const run_target = if (is_macos_host_default) b.graph.host else b.resolveTargetQuery(if (use_fltk) fltkQuery(b, a, os_override) else queryForArch(a, os_override));
-                    const run_toml = b.dependency("toml", .{ .target = run_target, .optimize = run_optimize });
-                    break :blk addNativeExe(b, a, run_target, run_optimize, run_toml.module("toml"), if (use_fltk) fltk else null, embed_stubs, web_assets);
+                    const run_toml = b.dependency("toml", .{ .target = target, .optimize = run_optimize });
+                    break :blk addNativeExe(b, a, target, run_optimize, run_toml.module("toml"), if (use_fltk) fltk else null, embed_stubs, web_assets);
                 };
                 const run_cmd = b.addRunArtifact(run_exe);
                 run_step.dependOn(&run_cmd.step);
@@ -1424,10 +1279,10 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
             .link_libc = true,
         });
-        const win32_build_options = b.addOptions();
-        win32_build_options.addOption(bool, "use_fltk", false);
-        win32_build_options.addOption(bool, "enable_browser_ui", false);
-        win32_mod.addOptions("build_options", win32_build_options);
+        const dll_options = b.addOptions();
+        dll_options.addOption(bool, "use_fltk", false);
+        dll_options.addOption(bool, "enable_browser_ui", false);
+        win32_mod.addOptions("build_options", dll_options);
 
         const dll_names = [_]struct { name: []const u8, src: []const u8 }{
             .{ .name = "msvcrt", .src = "src/dll/msvcrt_dll.zig" },
@@ -1502,9 +1357,6 @@ pub fn build(b: *std.Build) void {
                     }),
                 });
 
-                const dll_options = b.addOptions();
-                dll_options.addOption(bool, "use_fltk", false);
-                dll_options.addOption(bool, "enable_browser_ui", false);
                 dll.root_module.addOptions("build_options", dll_options);
                 dll.root_module.strip = optimize != .debug;
 
@@ -1521,7 +1373,6 @@ pub fn build(b: *std.Build) void {
     // zine-host: native wrapper for running zine.wasm with JIT support
     // Uses the wasmer C API for WASI + custom JIT imports.
     // -----------------------------------------------------------------------
-    const build_host = build_host_early;
     if (build_host) {
         // Fail configure with the dependency named, not translate-c's raw
         // FileNotFound. This is the same preflight the FLTK path does.
@@ -1627,10 +1478,6 @@ pub fn build(b: *std.Build) void {
 
     const test_step = b.step("test", "Run unit tests");
     const test_filter = b.option([]const u8, "test-filter", "Run unit tests whose names contain this substring");
-    // registry_config.zig is the one consumer of the pinned toml package and
-    // src/test_root.zig reaches it, so the test root needs the same import the
-    // shipped executables carry. Without it the parse path is unanalyzable
-    // under `zig build test`.
     // A filtered run is the edit loop: it compiles the whole test root to run
     // a handful of tests, so it defaults to debug (measured cold: 3 s vs 39 s
     // for the safe compile of the same binary). An unfiltered run is the
@@ -1639,10 +1486,6 @@ pub fn build(b: *std.Build) void {
     // either default, so an explicit release request never silently runs
     // debug bytes.
     const test_optimize = optimize_opt orelse release_opt orelse if (test_filter != null) .debug else optimize;
-    const toml_test_dep = b.dependency("toml", .{
-        .target = b.graph.host,
-        .optimize = test_optimize,
-    });
     if (test_filter) |filter| {
         const scan = testFilterMatches(b, filter);
         if (scan.matched == 0) {
@@ -1661,17 +1504,6 @@ pub fn build(b: *std.Build) void {
             }
         }
     }
-    const t = b.addTest(.{
-        .filters = if (test_filter) |filter| &.{filter} else &.{},
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/test_root.zig"),
-            .target = b.graph.host,
-            .optimize = test_optimize,
-            .imports = &.{
-                .{ .name = "toml", .module = toml_test_dep.module("toml") },
-            },
-        }),
-    });
     // runner.zig (and anything importing it) reads build_options; provide
     // defaults matching a plain embedded-stubs native build.
     const test_options = b.addOptions();
@@ -1679,8 +1511,8 @@ pub fn build(b: *std.Build) void {
     test_options.addOption(bool, "enable_browser_ui", false);
     test_options.addOption(bool, "embed_stubs", true);
     test_options.addOption(bool, "enable_jit_host", false);
-    t.root_module.addOptions("build_options", test_options);
-    t.root_module.addOptions("web_assets", web_assets);
+    const filters: []const []const u8 = if (test_filter) |filter| &.{filter} else &.{};
+    const t = addRootTest(b, b.graph.host, test_optimize, filters, test_options, web_assets);
     test_step.dependOn(&fmt_check.step);
     test_step.dependOn(&b.addRunArtifact(t).step);
     const test_binary_step = b.step("test-binary", "Install the unit test binary for collection checks");
@@ -1718,21 +1550,7 @@ pub fn build(b: *std.Build) void {
         .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .gnu },
         queryForArch(.x86, null),
     }) |lvl_query| {
-        const lvl_target = b.resolveTargetQuery(lvl_query);
-        const lvl_toml = b.dependency("toml", .{ .target = lvl_target, .optimize = shipped_optimize });
-        const lvl_test = b.addTest(.{
-            .filters = &.{ "mat4x4Multiply", "transformVec4", "transformDotSequential", "dotSequential", "getWVPMatrix", "pool claim" },
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("src/test_root.zig"),
-                .target = lvl_target,
-                .optimize = shipped_optimize,
-                .imports = &.{
-                    .{ .name = "toml", .module = lvl_toml.module("toml") },
-                },
-            }),
-        });
-        lvl_test.root_module.addOptions("build_options", test_options);
-        lvl_test.root_module.addOptions("web_assets", web_assets);
+        const lvl_test = addRootTest(b, b.resolveTargetQuery(lvl_query), shipped_optimize, &.{ "mat4x4Multiply", "transformVec4", "transformDotSequential", "dotSequential", "getWVPMatrix", "pool claim" }, test_options, web_assets);
         shipped_test_step.dependOn(&b.addRunArtifact(lvl_test).step);
     }
     {
@@ -1741,22 +1559,7 @@ pub fn build(b: *std.Build) void {
         // native-only: wasm32 here is single-threaded, so its threads
         // cannot spawn and the every-job-once claim is already pinned by
         // the two native levels above.
-        const wasm_target = b.resolveTargetQuery(queryForArch(.wasm32, null));
-        const wasm_toml = b.dependency("toml", .{ .target = wasm_target, .optimize = shipped_optimize });
-        const wasm_test = b.addTest(.{
-            .filters = &.{ "mat4x4Multiply", "transformVec4", "transformDotSequential", "dotSequential", "getWVPMatrix" },
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("src/test_root.zig"),
-                .target = wasm_target,
-                .optimize = shipped_optimize,
-                .single_threaded = true,
-                .imports = &.{
-                    .{ .name = "toml", .module = wasm_toml.module("toml") },
-                },
-            }),
-        });
-        wasm_test.root_module.addOptions("build_options", test_options);
-        wasm_test.root_module.addOptions("web_assets", web_assets);
+        const wasm_test = addRootTest(b, b.resolveTargetQuery(queryForArch(.wasm32, null)), shipped_optimize, &.{ "mat4x4Multiply", "transformVec4", "transformDotSequential", "dotSequential", "getWVPMatrix" }, test_options, web_assets);
         const wasm_run = b.addSystemCommand(&.{"bun"});
         wasm_run.addFileArg(b.path("tests/wasm_test_runner.mjs"));
         wasm_run.addArtifactArg(wasm_test);
@@ -1787,19 +1590,9 @@ pub fn build(b: *std.Build) void {
                 .optimize = optimize,
             }),
         });
-        // The check object carries the same DWARF the shipped bridge
-        // would, so it compiles with the same prefix maps in shipped
-        // modes; the warning set stays the shared one either way.
-        const check_flags = blk: {
-            if (optimize == .debug) break :blk &fltk_bridge_cxx_flags;
-            var combined: std.ArrayList([]const u8) = .empty;
-            combined.appendSlice(b.allocator, &fltk_bridge_cxx_flags) catch break :blk &fltk_bridge_cxx_flags;
-            combined.appendSlice(b.allocator, prefixMapFlags(b)) catch {};
-            break :blk combined.toOwnedSlice(b.allocator) catch &fltk_bridge_cxx_flags;
-        };
         cxx_check.root_module.addCSourceFile(.{
             .file = b.path("src/gui/fltk_bridge.cpp"),
-            .flags = check_flags,
+            .flags = fltkBridgeFlags(b, optimize),
         });
         cxx_check.root_module.addIncludePath(b.path("src/gui"));
         cxx_check.root_module.addSystemIncludePath(fltkIncludeDir(b, layout));
