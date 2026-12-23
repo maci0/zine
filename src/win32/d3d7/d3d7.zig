@@ -798,7 +798,7 @@ fn clearRects(dwCount: u32, lpRects: usize, dwFlags: u32, dwColor: u32, dvZ: f32
         if (rect_count == 0) {
             rasterizer.ensureAndClearZBuffer(vw, vh, dvZ);
         } else {
-            rasterizer.ensureZBufferForClear(vw, vh);
+            rasterizer.ensureZBuffer(vw, vh);
         }
     }
     var ri: usize = 0;

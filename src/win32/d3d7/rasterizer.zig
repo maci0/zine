@@ -56,7 +56,9 @@ var z_buffer: []f32 = &[_]f32{};
 var z_buffer_w: u32 = 0;
 var z_buffer_h: u32 = 0;
 
-fn ensureZBuffer(w: u32, h: u32) void {
+/// Ensure the depth target exists for `(w, h)` without clearing existing
+/// depths.
+pub fn ensureZBuffer(w: u32, h: u32) void {
     // A zero-size request (minimized / not yet sized) keeps the old pair:
     // freeing to an empty buffer would make every depth test read "pass"
     // against nothing and then index past a stale len on the next frame.
@@ -73,14 +75,15 @@ fn ensureZBuffer(w: u32, h: u32) void {
     }
 }
 
+/// dvZ comes from the guest / Clear call. A non-finite clear value would
+/// poison every stored depth (all compares false: blank frame). Clamp to the
+/// documented [0,1] range; non-finite -> far.
+fn clampDepth(depth: f32) f32 {
+    return if (std.math.isFinite(depth)) @min(@max(depth, 0.0), 1.0) else 1.0;
+}
+
 pub fn clearZBuffer(depth: f32) void {
-    if (z_buffer.len > 0) {
-        // dvZ comes from the guest / Clear call. A non-finite clear value
-        // would poison every stored depth (all compares false: blank
-        // frame). Clamp to the documented [0,1] range; non-finite -> far.
-        const clamped: f32 = if (!std.math.isFinite(depth)) 1.0 else @min(@max(depth, 0.0), 1.0);
-        @memset(z_buffer, clamped);
-    }
+    @memset(z_buffer, clampDepth(depth));
 }
 
 /// Allocate (or keep) the depth target for the current surface size and
@@ -93,17 +96,11 @@ pub fn ensureAndClearZBuffer(w: u32, h: u32, depth: f32) void {
     clearZBuffer(depth);
 }
 
-/// Ensure the depth target exists for `(w, h)` without clearing existing
-/// depths (used by scoped Clear calls with explicit rectangles).
-pub fn ensureZBufferForClear(w: u32, h: u32) void {
-    ensureZBuffer(w, h);
-}
-
 /// Clear only rect [x0,x1)x[y0,y1) of the z-buffer (Clear with rects):
 /// pixels outside keep their depth, unlike a full-surface clear.
 pub fn clearZRect(x0: u32, y0: u32, x1: u32, y1: u32, depth: f32) void {
     if (z_buffer.len == 0 or z_buffer_w == 0) return;
-    const clamped: f32 = if (!std.math.isFinite(depth)) 1.0 else @min(@max(depth, 0.0), 1.0);
+    const clamped = clampDepth(depth);
     const cx1 = @min(x1, z_buffer_w);
     const cy1 = @min(y1, z_buffer_h);
     if (cx1 <= x0 or cy1 <= y0) return;
@@ -216,6 +213,31 @@ fn pixelIndex(v: f32, comptime round_up: bool) ?i32 {
     return @intFromFloat(r);
 }
 
+/// D3DCMP_* comparison; ALWAYS (8) and unknown functions pass.
+inline fn compare(func: u32, a: anytype, b: @TypeOf(a)) bool {
+    return switch (func) {
+        1 => false,
+        2 => a < b,
+        3 => a == b,
+        4 => a <= b,
+        5 => a > b,
+        6 => a != b,
+        7 => a >= b,
+        else => true,
+    };
+}
+
+/// Blue, green, red and alpha of an ARGB color: the framebuffer's byte order.
+inline fn channels(color: u32) [4]u32 {
+    return .{ color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF, color >> 24 };
+}
+
+inline fn floatChannels(color: u32) [4]f32 {
+    var out: [4]f32 = undefined;
+    inline for (&out, channels(color)) |*f, c| f.* = @floatFromInt(c);
+    return out;
+}
+
 /// Rasterize a single flat-shaded triangle with z-buffer test.
 /// Marked inline — this is called per-triangle in the draw loop.
 inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex, buf: []u8, w: u32, h: u32) void {
@@ -247,44 +269,21 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
     // perspective-correct weights as depth (TL vertices have inv_w=1,
     // so their weights reduce to screen-linear, as on hardware).
     const shade_gouraud = state.render_states[9] != 1 and (v0.color != v1.color or v0.color != v2.color);
-    const r0: u32 = (v0.color >> 16) & 0xFF;
-    const r1: u32 = (v1.color >> 16) & 0xFF;
-    const r2: u32 = (v2.color >> 16) & 0xFF;
-    const g0: u32 = (v0.color >> 8) & 0xFF;
-    const g1: u32 = (v1.color >> 8) & 0xFF;
-    const g2: u32 = (v2.color >> 8) & 0xFF;
-    const b0: u32 = v0.color & 0xFF;
-    const b1: u32 = v1.color & 0xFF;
-    const b2: u32 = v2.color & 0xFF;
-    const a0: u32 = (v0.color >> 24) & 0xFF;
-    const a1: u32 = (v1.color >> 24) & 0xFF;
-    const a2: u32 = (v2.color >> 24) & 0xFF;
-    const fr0: f32 = @floatFromInt(r0);
-    const fr1: f32 = @floatFromInt(r1);
-    const fr2: f32 = @floatFromInt(r2);
-    const fg0: f32 = @floatFromInt(g0);
-    const fg1: f32 = @floatFromInt(g1);
-    const fg2: f32 = @floatFromInt(g2);
-    const fb0: f32 = @floatFromInt(b0);
-    const fb1: f32 = @floatFromInt(b1);
-    const fb2: f32 = @floatFromInt(b2);
-    const fa0: f32 = @floatFromInt(a0);
-    const fa1: f32 = @floatFromInt(a1);
-    const fa2: f32 = @floatFromInt(a2);
+    // Flat color, and the fallback for a non-finite interpolation.
+    const flat = channels(v0.color);
+    const vertex_channels: [3][4]f32 = .{
+        floatChannels(v0.color),
+        floatChannels(v1.color),
+        floatChannels(v2.color),
+    };
     const v0_z_iw = v0.z * v0.inv_w;
     const v1_z_iw = v1.z * v1.inv_w;
     const v2_z_iw = v2.z * v2.inv_w;
     // Use first vertex color for flat shading. The framebuffer is BGRA
     // (byte0=B, byte2=R — see display_surface.unpack16To32 and the
-    // presenters, which swap R/B once for their RGBA targets), so red
-    // must land in byte2: writing r to byte0 swapped every drawn
-    // triangle's red and blue channels.
-    const color = v0.color;
-    const sa: u32 = (color >> 24) & 0xFF;
-    const r: u8 = @intCast((color >> 16) & 0xFF);
-    const g: u8 = @intCast((color >> 8) & 0xFF);
-    const b: u8 = @intCast(color & 0xFF);
-    const flat_bgra_word: u32 = @as(u32, b) | (@as(u32, g) << 8) | (@as(u32, r) << 16) | 0xFF000000;
+    // presenters, which swap R/B once for their RGBA targets), so an ARGB
+    // word is stored as is.
+    const flat_bgra_word: u32 = v0.color | 0xFF000000;
 
     // Alpha path inputs, read once per triangle like the depth state
     // below. D3DRS_ALPHATESTENABLE=15, ALPHAREF=24, ALPHAFUNC=25;
@@ -308,7 +307,11 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
     const e20y = v0.y - v2.y;
     const z_enabled = state.render_states[7] != 0; // D3DRS_ZENABLE
     const z_write = state.render_states[14] != 0; // D3DRS_ZWRITEENABLE
-    const zfunc = state.render_states[23]; // D3DRS_ZFUNC
+    // D3DRS_ZFUNC; anything outside D3DCMP_* reads as LESSEQUAL.
+    const zfunc: u32 = switch (state.render_states[23]) {
+        1...8 => |func| func,
+        else => 4,
+    };
     const z_len = z_buffer.len;
     const w_usize: usize = @intCast(w);
     const fx_start: f32 = @floatFromInt(min_x);
@@ -351,6 +354,7 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
         var w2 = e20x * (fy - v2.y) - e20y * fx2_off;
         const row_base = @as(usize, @intCast(py)) * w_usize;
 
+        var entered = false;
         var px = min_x;
         while (px <= max_x) : ({
             px += 1;
@@ -363,7 +367,13 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
                 (w0 < 0 or w1 < 0 or w2 < 0)
             else
                 (w0 > 0 or w1 > 0 or w2 > 0);
-            if (outside) continue;
+            if (outside) {
+                // Each edge value moves one way along the row, so the pixels
+                // inside all three form one run: past its end none follow.
+                if (entered) break;
+                continue;
+            }
+            entered = true;
 
             // Perspective-correct depth with a single reciprocal instead of
             // up to 4 float divisions per pixel.
@@ -380,101 +390,43 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
 
             const idx = row_base + @as(usize, @intCast(px));
 
-            // Early-Z before Gouraud color interpolation when alpha test is off
-            // (alpha test can discard a pixel before depth write).
-            if (!alpha_test_enabled) {
-                const z_pass: bool = blk: {
-                    if (!z_enabled or idx >= z_len) break :blk true;
-                    const stored = z_buffer[idx];
-                    break :blk switch (zfunc) {
-                        1 => false,
-                        2 => z < stored,
-                        3 => z == stored,
-                        4 => z <= stored,
-                        5 => z > stored,
-                        6 => z != stored,
-                        7 => z >= stored,
-                        8 => true,
-                        else => z <= stored,
-                    };
-                };
-                if (!z_pass) continue;
-            }
+            // Early-Z before the color interpolation and alpha test: neither
+            // has a side effect, and depth is written only after both.
+            const z_tested = z_enabled and idx < z_len;
+            if (z_tested and !compare(zfunc, z, z_buffer[idx])) continue;
 
             // Per-pixel source colour: flat = v0, Gouraud = weighted vertex colours.
-            var pr: u32 = r;
-            var pg: u32 = g;
-            var pb: u32 = b;
-            var pa: u32 = sa;
+            var src = flat;
             if (shade_gouraud) {
-                if (valid_iw) {
-                    const q0 = (bary0 * v0.inv_w) * inv_iw;
-                    const q1 = (bary1 * v1.inv_w) * inv_iw;
-                    const q2 = (bary2 * v2.inv_w) * inv_iw;
-                    pr = chan(q0, q1, q2, fr0, fr1, fr2, r0);
-                    pg = chan(q0, q1, q2, fg0, fg1, fg2, g0);
-                    pb = chan(q0, q1, q2, fb0, fb1, fb2, b0);
-                    pa = chan(q0, q1, q2, fa0, fa1, fa2, a0);
-                } else {
-                    pr = chan(bary0, bary1, bary2, fr0, fr1, fr2, r0);
-                    pg = chan(bary0, bary1, bary2, fg0, fg1, fg2, g0);
-                    pb = chan(bary0, bary1, bary2, fb0, fb1, fb2, b0);
-                    pa = chan(bary0, bary1, bary2, fa0, fa1, fa2, a0);
+                const q: [3]f32 = if (valid_iw)
+                    .{ (bary0 * v0.inv_w) * inv_iw, (bary1 * v1.inv_w) * inv_iw, (bary2 * v2.inv_w) * inv_iw }
+                else
+                    .{ bary0, bary1, bary2 };
+                inline for (&src, 0..) |*c, i| {
+                    c.* = chan(q[0], q[1], q[2], vertex_channels[0][i], vertex_channels[1][i], vertex_channels[2][i], flat[i]);
                 }
             }
+            const pa = src[3];
+            if (alpha_test_enabled and !compare(alpha_func, pa, alpha_ref)) continue;
 
-            if (alpha_test_enabled) {
-                const a_pass = switch (alpha_func) {
-                    1 => false,
-                    2 => pa < alpha_ref,
-                    3 => pa == alpha_ref,
-                    4 => pa <= alpha_ref,
-                    5 => pa > alpha_ref,
-                    6 => pa != alpha_ref,
-                    7 => pa >= alpha_ref,
-                    8 => true,
-                    else => true,
-                };
-                if (!a_pass) continue;
-
-                const z_pass: bool = blk: {
-                    if (!z_enabled or idx >= z_len) break :blk true;
-                    const stored = z_buffer[idx];
-                    break :blk switch (zfunc) {
-                        1 => false,
-                        2 => z < stored,
-                        3 => z == stored,
-                        4 => z <= stored,
-                        5 => z > stored,
-                        6 => z != stored,
-                        7 => z >= stored,
-                        8 => true,
-                        else => z <= stored,
-                    };
-                };
-                if (!z_pass) continue;
-            }
-
-            if (idx < z_len and z_enabled and z_write) z_buffer[idx] = z;
+            if (z_tested and z_write) z_buffer[idx] = z;
             const di = idx * 4;
             if (di + 3 < buf.len) {
                 if (opaque_full_write) {
                     const word: u32 = if (!shade_gouraud)
                         flat_bgra_word
                     else
-                        pb | (pg << 8) | (pr << 16) | 0xFF000000;
+                        src[0] | (src[1] << 8) | (src[2] << 16) | 0xFF000000;
                     @as(*align(1) u32, @ptrCast(buf.ptr + di)).* = word;
-                } else if (alpha_blend_enabled and pa != 255) {
+                } else {
+                    const blend = alpha_blend_enabled and pa != 255;
                     const fs = blend_helpers.factor255(src_blend, pa);
                     const fd = blend_helpers.factor255(dest_blend, pa);
-                    if (colorwrite & 4 != 0) buf[di + 0] = blend_helpers.apply(fs, fd, pb, buf[di + 0]);
-                    if (colorwrite & 2 != 0) buf[di + 1] = blend_helpers.apply(fs, fd, pg, buf[di + 1]);
-                    if (colorwrite & 1 != 0) buf[di + 2] = blend_helpers.apply(fs, fd, pr, buf[di + 2]);
-                    if (colorwrite & 8 != 0) buf[di + 3] = 255;
-                } else {
-                    if (colorwrite & 4 != 0) buf[di + 0] = @intCast(pb);
-                    if (colorwrite & 2 != 0) buf[di + 1] = @intCast(pg);
-                    if (colorwrite & 1 != 0) buf[di + 2] = @intCast(pr);
+                    // COLORWRITEENABLE bits of B, G and R.
+                    inline for (.{ 4, 2, 1 }, 0..) |bit, i| {
+                        const dst = &buf[di + i];
+                        if (colorwrite & bit != 0) dst.* = if (blend) blend_helpers.apply(fs, fd, src[i], dst.*) else @intCast(src[i]);
+                    }
                     if (colorwrite & 8 != 0) buf[di + 3] = 255;
                 }
             }
@@ -519,69 +471,69 @@ inline fn parseVertex(ptr: usize, stride: usize, idx: usize, wvp: [16]f32, vp_x:
 
 // ===== Draw Loop (comptime-parameterised) =====
 
-/// Generic draw loop, monomorphised on `comptime is_tl` to avoid per-vertex branch.
-fn drawTriangles(comptime is_tl: bool, primType: usize, lpVertices: usize, count: usize, indices_opt: ?[*]const u16, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32, buf: []u8, vw: u32, vh: u32) void {
-    // Stride from the vertex layout: D3DLVERTEX is 40 bytes, D3DTLVERTEX
-    // is 32. One fixed stride read every vertex after the first from the
-    // wrong record (garbage positions and colors).
-    const stride: usize = if (is_tl) vertex_stride_tl else vertex_stride_l;
+/// One DrawPrimitive call: its vertices, their mapping to the screen, and the
+/// surface they land on.
+const Draw = struct {
+    vertices: usize,
+    indices: ?[*]const u16,
+    count: usize,
+    wvp: [16]f32,
+    vp_x: f32,
+    vp_y: f32,
+    vp_w: f32,
+    vp_h: f32,
+    buf: []u8,
+    w: u32,
+    h: u32,
 
-    // Helper to fetch vertex index
-    const getIdx = struct {
-        inline fn get(idx: usize, idxs: ?[*]const u16) usize {
-            return if (idxs) |ib| ib[idx] else idx;
-        }
-    }.get;
-
-    switch (primType) {
-        D3DPT_TRIANGLELIST => {
-            var i: usize = 0;
-            while (i + 2 < count) : (i += 3) {
-                const sv0 = parseVertex(lpVertices, stride, getIdx(i, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                const sv1 = parseVertex(lpVertices, stride, getIdx(i + 1, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                const sv2 = parseVertex(lpVertices, stride, getIdx(i + 2, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                rasterizeTriangle(sv0, sv1, sv2, buf, vw, vh);
-            }
-        },
-        D3DPT_TRIANGLESTRIP => {
-            // Each interior vertex belongs to two consecutive triangles.
-            // The old form parsed all three vertices per triangle, so
-            // every interior vertex was transformed twice. Carry the
-            // previous triangle's last two vertices forward: vertex i+1
-            // becomes the next triangle's sv0 and i+2 its sv1 (in strip
-            // order, before the even/odd winding swap below). Parsing is
-            // a pure read of guest memory, so reusing the parsed value is
-            // byte-identical to re-parsing the same record.
-            if (count >= 3) {
-                var prev0 = parseVertex(lpVertices, stride, getIdx(0, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                var prev1 = parseVertex(lpVertices, stride, getIdx(1, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                var i: usize = 0;
-                while (i + 2 < count) : (i += 1) {
-                    const sv2 = parseVertex(lpVertices, stride, getIdx(i + 2, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                    if (i % 2 == 0)
-                        rasterizeTriangle(prev0, prev1, sv2, buf, vw, vh)
-                    else
-                        rasterizeTriangle(prev0, sv2, prev1, buf, vw, vh);
-                    prev0 = prev1;
-                    prev1 = sv2;
-                }
-            }
-        },
-        D3DPT_TRIANGLEFAN => {
-            if (count >= 3) {
-                const sv0 = parseVertex(lpVertices, stride, getIdx(0, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                var prev = parseVertex(lpVertices, stride, getIdx(1, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                var i: usize = 1;
-                while (i + 1 < count) : (i += 1) {
-                    const sv2 = parseVertex(lpVertices, stride, getIdx(i + 1, indices_opt), wvp, vp_x, vp_y, vp_w, vp_h, is_tl);
-                    rasterizeTriangle(sv0, prev, sv2, buf, vw, vh);
-                    prev = sv2;
-                }
-            }
-        },
-        else => {},
+    inline fn vertex(self: *const Draw, comptime is_tl: bool, i: usize) ScreenVertex {
+        // Stride from the vertex layout: D3DLVERTEX is 40 bytes, D3DTLVERTEX
+        // is 32. One fixed stride read every vertex after the first from the
+        // wrong record (garbage positions and colors).
+        const stride: usize = if (is_tl) vertex_stride_tl else vertex_stride_l;
+        const idx: usize = if (self.indices) |ib| ib[i] else i;
+        return parseVertex(self.vertices, stride, idx, self.wvp, self.vp_x, self.vp_y, self.vp_w, self.vp_h, is_tl);
     }
-}
+
+    /// Generic draw loop, monomorphised on `comptime is_tl` to avoid per-vertex branch.
+    fn triangles(self: *const Draw, comptime is_tl: bool, primType: usize) void {
+        switch (primType) {
+            D3DPT_TRIANGLELIST => {
+                var i: usize = 0;
+                while (i + 2 < self.count) : (i += 3) {
+                    rasterizeTriangle(self.vertex(is_tl, i), self.vertex(is_tl, i + 1), self.vertex(is_tl, i + 2), self.buf, self.w, self.h);
+                }
+            },
+            D3DPT_TRIANGLESTRIP => {
+                // Each interior vertex belongs to two consecutive triangles:
+                // carry the previous triangle's last two vertices forward
+                // instead of transforming them again.
+                var prev0 = self.vertex(is_tl, 0);
+                var prev1 = self.vertex(is_tl, 1);
+                for (2..self.count) |i| {
+                    const next = self.vertex(is_tl, i);
+                    // Every other triangle swaps two vertices to keep the winding.
+                    if (i % 2 == 0)
+                        rasterizeTriangle(prev0, prev1, next, self.buf, self.w, self.h)
+                    else
+                        rasterizeTriangle(prev0, next, prev1, self.buf, self.w, self.h);
+                    prev0 = prev1;
+                    prev1 = next;
+                }
+            },
+            D3DPT_TRIANGLEFAN => {
+                const hub = self.vertex(is_tl, 0);
+                var prev = self.vertex(is_tl, 1);
+                for (2..self.count) |i| {
+                    const next = self.vertex(is_tl, i);
+                    rasterizeTriangle(hub, prev, next, self.buf, self.w, self.h);
+                    prev = next;
+                }
+            },
+            else => {},
+        }
+    }
+};
 
 /// Guest viewport from D3DVIEWPORT2/D3DVIEWPORT, fed by SetViewport2 /
 /// SetViewport (see setViewportRect). Defaults to the full surface; a zero
@@ -596,26 +548,37 @@ pub fn setViewportRect(x: u32, y: u32, w: u32, h: u32) void {
     guest_viewport.h = @floatFromInt(h);
 }
 
-/// Shared setup for both DrawPrimitive and DrawIndexedPrimitive.
-fn setupDraw(vertexTypeOrFVF: usize, vw: u32, vh: u32) struct { is_tl: bool, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32, buf: []u8 } {
+/// Draws `count` (at least 3) vertices, picked through `indices` when given.
+fn drawPrimitives(primType: usize, vertexTypeOrFVF: usize, vertices: usize, count: usize, indices: ?[*]const u16) void {
+    const vw = renderer.frameWidth();
+    const vh = renderer.frameHeight();
+    if (vw == 0 or vh == 0) return;
+    ensureZBuffer(vw, vh);
+
     const is_tl = (vertexTypeOrFVF == 3) or (vertexTypeOrFVF & 0x004) != 0;
-    const wvp = if (!is_tl) getWVPMatrix() else state.identity_4x4;
-    const buf = if (display_surface.buffer.len >= @as(usize, vw) * @as(usize, vh) * 4)
-        display_surface.buffer
-    else
-        renderer.global_framebuf;
     // Use the guest viewport when set; TL (screen-space) vertices are
     // already in pixels and must not be re-mapped by it.
     const use_vp = !is_tl and guest_viewport.w > 0 and guest_viewport.h > 0;
-    return .{
-        .is_tl = is_tl,
-        .wvp = wvp,
+    const draw: Draw = .{
+        .vertices = vertices,
+        .indices = indices,
+        .count = count,
+        .wvp = if (!is_tl) getWVPMatrix() else state.identity_4x4,
         .vp_x = if (use_vp) guest_viewport.x else 0,
         .vp_y = if (use_vp) guest_viewport.y else 0,
         .vp_w = if (use_vp) guest_viewport.w else @floatFromInt(vw),
         .vp_h = if (use_vp) guest_viewport.h else @floatFromInt(vh),
-        .buf = buf,
+        .buf = if (display_surface.buffer.len >= @as(usize, vw) * @as(usize, vh) * 4)
+            display_surface.buffer
+        else
+            renderer.global_framebuf,
+        .w = vw,
+        .h = vh,
     };
+    // Runtime branch here, but the hot loop inside is fully monomorphised
+    switch (is_tl) {
+        inline else => |tl| draw.triangles(tl, primType),
+    }
 }
 
 // ===== Public Entry Points =====
@@ -627,17 +590,7 @@ pub fn impl_DrawPrimitive(this: usize, primType: usize, vertexTypeOrFVF: usize, 
     if (lpVertices == 0 or dwVertexCount < 3) return 0;
     if (trace.enable_tracing) trace.print("D3D7: DrawPrimitive(type={d}, vtxType={d}, count={d})\n", .{ primType, vertexTypeOrFVF, dwVertexCount });
 
-    const vw = renderer.frameWidth();
-    const vh = renderer.frameHeight();
-    if (vw == 0 or vh == 0) return 0;
-    ensureZBuffer(vw, vh);
-
-    const s = setupDraw(vertexTypeOrFVF, vw, vh);
-    // Runtime branch here, but the hot loop inside is fully monomorphised
-    if (s.is_tl)
-        drawTriangles(true, primType, lpVertices, dwVertexCount, null, s.wvp, s.vp_x, s.vp_y, s.vp_w, s.vp_h, s.buf, vw, vh)
-    else
-        drawTriangles(false, primType, lpVertices, dwVertexCount, null, s.wvp, s.vp_x, s.vp_y, s.vp_w, s.vp_h, s.buf, vw, vh);
+    drawPrimitives(primType, vertexTypeOrFVF, lpVertices, dwVertexCount, null);
     return 0;
 }
 
@@ -649,17 +602,7 @@ pub fn impl_DrawIndexedPrimitive(this: usize, primType: usize, vertexTypeOrFVF: 
     if (lpVertices == 0 or lpIndices == 0 or dwIndexCount < 3) return 0;
     if (trace.enable_tracing) trace.print("D3D7: DrawIndexedPrimitive(type={d}, count={d})\n", .{ primType, dwIndexCount });
 
-    const vw = renderer.frameWidth();
-    const vh = renderer.frameHeight();
-    if (vw == 0 or vh == 0) return 0;
-    ensureZBuffer(vw, vh);
-
-    const s = setupDraw(vertexTypeOrFVF, vw, vh);
-    const indices = @as([*]const u16, @ptrFromInt(lpIndices));
-    if (s.is_tl)
-        drawTriangles(true, primType, lpVertices, dwIndexCount, indices, s.wvp, s.vp_x, s.vp_y, s.vp_w, s.vp_h, s.buf, vw, vh)
-    else
-        drawTriangles(false, primType, lpVertices, dwIndexCount, indices, s.wvp, s.vp_x, s.vp_y, s.vp_w, s.vp_h, s.buf, vw, vh);
+    drawPrimitives(primType, vertexTypeOrFVF, lpVertices, dwIndexCount, @ptrFromInt(lpIndices));
     return 0;
 }
 
@@ -981,6 +924,47 @@ test "rasterizeTriangle: perspective depth, Gouraud and colorwrite" {
     try testing.expectEqual(@as(u8, 255), small[mid + 2]);
     try testing.expectEqual(@as(u8, 0xEE), small[mid + 3]);
 }
+test "rasterizeTriangle: covers exactly the pixels inside all three edges" {
+    const size = 24;
+    var pix: [size * size * 4]u8 = undefined;
+    var zb: [size * size]f32 = @splat(1.0);
+    const old_z = z_buffer;
+    const old_rs = state.render_states;
+    defer {
+        z_buffer = old_z;
+        state.render_states = old_rs;
+    }
+    z_buffer = &zb;
+    state.render_states[7] = 0; // ZENABLE off
+    state.render_states[22] = 1; // CULLMODE none
+
+    // Coordinates on a quarter-pixel grid keep every edge value exact.
+    var prng = std.Random.DefaultPrng.init(0x7121);
+    const r = prng.random();
+    for (0..500) |_| {
+        var v: [3]ScreenVertex = undefined;
+        for (&v) |*p| p.* = .{
+            .x = @as(f32, @floatFromInt(r.intRangeAtMost(i32, -40, 140))) / 4,
+            .y = @as(f32, @floatFromInt(r.intRangeAtMost(i32, -40, 140))) / 4,
+            .z = 0.5,
+            .color = 0xFFFFFFFF,
+        };
+        @memset(&pix, 0);
+        rasterizeTriangle(v[0], v[1], v[2], &pix, size, size);
+        const area = (v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y);
+        for (0..size) |y| for (0..size) |x| {
+            var inside = area != 0;
+            for (0..3) |i| {
+                const a = v[i];
+                const b = v[(i + 1) % 3];
+                const edge = (b.x - a.x) * (@as(f32, @floatFromInt(y)) - a.y) - (b.y - a.y) * (@as(f32, @floatFromInt(x)) - a.x);
+                if (edge * std.math.sign(area) < 0) inside = false;
+            }
+            try testing.expectEqual(@as(u8, if (inside) 255 else 0), pix[(y * size + x) * 4]);
+        };
+    }
+}
+
 test "rasterizeTriangle: vertex color lands in BGRA slots" {
     var pix: [8 * 8 * 4]u8 = @splat(0);
     var zb: [8 * 8]f32 = @splat(1.0);
