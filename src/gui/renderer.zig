@@ -488,7 +488,7 @@ fn cacheControlUpdate(json: []const u8) void {
 /// color channels are 0xC0 and alpha is 0xFF.
 const btnface_pixel = [4]u8{ 0xC0, 0xC0, 0xC0, 0xFF };
 
-/// Fills the first `len` bytes of the framebuffer with `btnface_pixel`,
+/// Fills the first `len` bytes of the framebuffer with `pixel`,
 /// rounding down to whole pixels so a partial trailing pixel is left alone.
 ///
 /// The framebuffer is 4 MiB and `setResolution` refills the visible area every
@@ -496,11 +496,11 @@ const btnface_pixel = [4]u8{ 0xC0, 0xC0, 0xC0, 0xFF };
 /// iterations per fill. Seeding one pixel and doubling the written prefix with
 /// `memcpy` covers the same whole pixels in log2 steps, each one a vectorized
 /// block copy.
-fn fillBtnface(len: usize) void {
-    const whole = len - len % btnface_pixel.len;
-    if (whole < btnface_pixel.len) return;
-    @memcpy(global_framebuf[0..btnface_pixel.len], &btnface_pixel);
-    var filled: usize = btnface_pixel.len;
+pub fn fillPixels(len: usize, pixel: [4]u8) void {
+    const whole = len - len % pixel.len;
+    if (whole < pixel.len) return;
+    @memcpy(global_framebuf[0..pixel.len], &pixel);
+    var filled: usize = pixel.len;
     while (filled < whole) {
         const n = @min(filled, whole - filled);
         @memcpy(global_framebuf[filled..][0..n], global_framebuf[0..n]);
@@ -514,12 +514,11 @@ pub fn init(allocator: std.mem.Allocator) !void {
     g_allocator_ready = true;
     global_framebuf = try allocator.alloc(u8, framebuf_bytes);
     // Unpainted areas default to the Win32 button face instead of black.
-    fillBtnface(global_framebuf.len);
+    fillPixels(global_framebuf.len, btnface_pixel);
     switch (active_backend) {
         .web_ui => try web_ui.init(),
         .fltk => try fltk_ui.init(allocator),
-        .browser_wasm => browser_ui.init(),
-        .none => {},
+        .browser_wasm, .none => {},
     }
     // Send desktop icons to the web UI
     sendDesktopIcons();
@@ -600,21 +599,56 @@ pub fn setResolution(w_in: u32, h_in: u32) void {
     // changes to prevent stale pixels from a previous stride causing stagger artifacts.
     const area = @as(usize, w) * @as(usize, h) * 4;
     if (area <= global_framebuf.len) {
-        fillBtnface(area);
+        fillPixels(area, btnface_pixel);
     }
 
     switch (active_backend) {
         .web_ui => {
-            var buf: [128]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_resolution\",\"width\":{d},\"height\":{d}}}", .{ w, h }) catch return;
-            cacheReplace(&last_resolution_json, json);
-            web_ui.pushMessage(json);
+            pushReplayed(&last_resolution_json, 128, "{{\"type\":\"set_resolution\",\"width\":{d},\"height\":{d}}}", .{ w, h });
             web_ui.forgetSentFrame();
         },
         .fltk => fltk_ui.setResolution(w, h),
         .browser_wasm => browser_ui.setResolution(w, h),
         .none => {},
     }
+}
+
+// --- Web records ---
+
+/// `text` JSON-escaped into `buf`, cut short when it does not fit.
+fn escapeInto(text: []const u8, buf: []u8) []const u8 {
+    return buf[0..jsonEscape(text, buf)];
+}
+
+/// `escapeInto` that names a cut-off value in the log.
+fn escapeWarned(comptime what: []const u8, text: []const u8, buf: []u8) []const u8 {
+    const escaped = escapeInto(text, buf);
+    warnIfEscapeTruncated(what, text.len, escaped.len, buf.len);
+    return escaped;
+}
+
+/// Sends one record of at most `max` bytes to the web clients; a longer one
+/// is dropped.
+fn pushRecord(comptime max: usize, comptime fmt: []const u8, args: anytype) void {
+    var buf: [max]u8 = undefined;
+    web_ui.pushMessage(std.mem.print(&buf, fmt, args) catch return);
+}
+
+/// `pushRecord` that also keeps the record in `cache` for reconnecting clients.
+fn pushReplayed(cache: *?[]const u8, comptime max: usize, comptime fmt: []const u8, args: anytype) void {
+    var buf: [max]u8 = undefined;
+    const json = std.mem.print(&buf, fmt, args) catch return;
+    cacheReplace(cache, json);
+    web_ui.pushMessage(json);
+}
+
+/// Caches a control update for replay on reconnect, whatever the backend, and
+/// sends it to the web clients.
+fn updateControl(comptime fmt: []const u8, args: anytype) void {
+    var buf: [1024]u8 = undefined;
+    const json = std.mem.print(&buf, fmt, args) catch return;
+    cacheControlUpdate(json);
+    if (active_backend == .web_ui) web_ui.pushMessage(json);
 }
 
 // --- Output: Window Chrome ---
@@ -624,10 +658,10 @@ pub fn setTitle(title: []const u8) void {
     switch (active_backend) {
         .web_ui => {
             var escaped: [512]u8 = undefined;
-            const esc_len = jsonEscape(title, &escaped);
+            const esc_text = escapeInto(title, &escaped);
             var buf: [1024]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_title\",\"title\":\"{s}\"}}", .{escaped[0..esc_len]}) catch {
-                log.warn("renderer: set_title record does not fit, title dropped (len={d})", .{esc_len});
+            const json = std.mem.print(&buf, "{{\"type\":\"set_title\",\"title\":\"{s}\"}}", .{esc_text}) catch {
+                log.warn("renderer: set_title record does not fit, title dropped (len={d})", .{esc_text.len});
                 return;
             };
             cacheReplace(&last_title_json, json);
@@ -642,12 +676,7 @@ pub fn setTitle(title: []const u8) void {
 /// Sets the window position and size.
 pub fn setWindowPos(cx: i32, cy: i32, clientW: i32, clientH: i32) void {
     switch (active_backend) {
-        .web_ui => {
-            var buf: [192]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_window_pos\",\"cx\":{d},\"cy\":{d},\"clientW\":{d},\"clientH\":{d}}}", .{ cx, cy, clientW, clientH }) catch return;
-            cacheReplace(&last_window_pos_json, json);
-            web_ui.pushMessage(json);
-        },
+        .web_ui => pushReplayed(&last_window_pos_json, 192, "{{\"type\":\"set_window_pos\",\"cx\":{d},\"cy\":{d},\"clientW\":{d},\"clientH\":{d}}}", .{ cx, cy, clientW, clientH }),
         .fltk => fltk_ui.setWindowPos(cx, cy, clientW, clientH),
         .none, .browser_wasm => {},
     }
@@ -669,11 +698,7 @@ pub fn showEditControl(multiline: bool) void {
 /// Resizes the native edit control.
 pub fn resizeEditControl(x: i32, y: i32, width: i32, height: i32) void {
     switch (active_backend) {
-        .web_ui => {
-            var buf: [256]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"resize_edit_control\",\"x\":{d},\"y\":{d},\"width\":{d},\"height\":{d}}}", .{ x, y, width, height }) catch return;
-            web_ui.pushMessage(json);
-        },
+        .web_ui => pushRecord(256, "{{\"type\":\"resize_edit_control\",\"x\":{d},\"y\":{d},\"width\":{d},\"height\":{d}}}", .{ x, y, width, height }),
         .fltk => fltk_ui.resizeEditControl(x, y, width, height),
         .none, .browser_wasm => {},
     }
@@ -704,14 +729,12 @@ pub fn setEditFont(hwnd: usize, face: []const u8, pt_size: i32, bold: bool, ital
     switch (active_backend) {
         .web_ui => {
             var esc_face: [512]u8 = undefined;
-            const face_len = jsonEscape(face, &esc_face);
-            var buf: [1024]u8 = undefined;
-            const json = std.mem.print(
-                &buf,
+            const esc_name = escapeInto(face, &esc_face);
+            pushRecord(
+                1024,
                 "{{\"type\":\"set_edit_font\",\"hwnd\":{d},\"face\":\"{s}\",\"size\":{d},\"bold\":{},\"italic\":{}}}",
-                .{ hwnd, esc_face[0..face_len], pt_size, bold, italic },
-            ) catch return;
-            web_ui.pushMessage(json);
+                .{ hwnd, esc_name, pt_size, bold, italic },
+            );
         },
         .fltk => fltk_ui.setEditFont(hwnd, face, pt_size, bold, italic),
         .none, .browser_wasm => {},
@@ -727,13 +750,11 @@ pub fn setEditFont(hwnd: usize, face: []const u8, pt_size: i32, bold: bool, ital
 pub fn setEditSelection(start: i32, end: i32) void {
     switch (active_backend) {
         .web_ui => {
-            var buf: [128]u8 = undefined;
-            const json = std.mem.print(
-                &buf,
+            pushRecord(
+                128,
                 "{{\"type\":\"edit_setsel\",\"start\":{d},\"end\":{d}}}",
                 .{ start, end },
-            ) catch return;
-            web_ui.pushMessage(json);
+            );
         },
         .fltk => fltk_ui.setEditSelection(start, end),
         .none, .browser_wasm => {},
@@ -775,15 +796,12 @@ pub fn replaceEditSelection(text: []const u8) void {
     switch (active_backend) {
         .web_ui => {
             var escaped_buf: [4096]u8 = undefined;
-            const esc_len = jsonEscape(text, &escaped_buf);
-            warnIfEscapeTruncated("edit replacement text", text.len, esc_len, escaped_buf.len);
-            const escaped = escaped_buf[0..esc_len];
-
+            const esc_text = escapeWarned("edit replacement text", text, &escaped_buf);
             var buf: [8192]u8 = undefined;
             const json = std.mem.print(
                 &buf,
                 "{{\"type\":\"edit_replacesel\",\"text\":\"{s}\"}}",
-                .{escaped},
+                .{esc_text},
             ) catch {
                 log.warn("WebUI: edit_replacesel frame did not fit its buffer (text {d} bytes); edit replace dropped", .{text.len});
                 return;
@@ -816,11 +834,7 @@ pub fn editScrollCaret() void {
 /// Enables or disables a menu item by ID.
 pub fn enableMenuItem(id: u32, enabled: bool) void {
     switch (active_backend) {
-        .web_ui => {
-            var buf: [128]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"enable_menu_item\",\"id\":{d},\"enabled\":{}}}", .{ id, enabled }) catch return;
-            web_ui.pushMessage(json);
-        },
+        .web_ui => pushRecord(128, "{{\"type\":\"enable_menu_item\",\"id\":{d},\"enabled\":{}}}", .{ id, enabled }),
         .fltk => fltk_ui.enableMenuItem(id, enabled),
         .none, .browser_wasm => {},
     }
@@ -829,11 +843,7 @@ pub fn enableMenuItem(id: u32, enabled: bool) void {
 /// Sets the check state of a menu item by ID.
 pub fn checkMenuItem(id: u32, checked: bool) void {
     switch (active_backend) {
-        .web_ui => {
-            var buf: [128]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"check_menu_item\",\"id\":{d},\"checked\":{}}}", .{ id, checked }) catch return;
-            web_ui.pushMessage(json);
-        },
+        .web_ui => pushRecord(128, "{{\"type\":\"check_menu_item\",\"id\":{d},\"checked\":{}}}", .{ id, checked }),
         .fltk => fltk_ui.checkMenuItem(id, checked),
         .none, .browser_wasm => {},
     }
@@ -844,11 +854,7 @@ pub fn checkMenuItem(id: u32, checked: bool) void {
 /// Sets the number of parts in the status bar.
 pub fn setStatusBarParts(count: usize) void {
     switch (active_backend) {
-        .web_ui => {
-            var buf: [64]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_statusbar_parts\",\"count\":{d}}}", .{count}) catch return;
-            web_ui.pushMessage(json);
-        },
+        .web_ui => pushRecord(64, "{{\"type\":\"set_statusbar_parts\",\"count\":{d}}}", .{count}),
         .fltk => fltk_ui.setStatusBarParts(count),
         .none, .browser_wasm => {},
     }
@@ -859,10 +865,8 @@ pub fn setStatusBarText(part: usize, text: []const u8) void {
     switch (active_backend) {
         .web_ui => {
             var escaped: [512]u8 = undefined;
-            const esc_len = jsonEscape(text, &escaped);
-            var buf: [1024]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_statusbar_text\",\"part\":{d},\"text\":\"{s}\"}}", .{ part, escaped[0..esc_len] }) catch return;
-            web_ui.pushMessage(json);
+            const esc_text = escapeInto(text, &escaped);
+            pushRecord(1024, "{{\"type\":\"set_statusbar_text\",\"part\":{d},\"text\":\"{s}\"}}", .{ part, esc_text });
         },
         .fltk => fltk_ui.setStatusBarText(part, text),
         .none, .browser_wasm => {},
@@ -876,10 +880,9 @@ pub fn setClipboard(text: []const u8) void {
     switch (active_backend) {
         .web_ui => {
             var escaped: [4096]u8 = undefined;
-            const esc_len = jsonEscape(text, &escaped);
-            warnIfEscapeTruncated("clipboard text", text.len, esc_len, escaped.len);
+            const esc_text = escapeWarned("clipboard text", text, &escaped);
             var buf: [8192]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_clipboard\",\"text\":\"{s}\"}}", .{escaped[0..esc_len]}) catch {
+            const json = std.mem.print(&buf, "{{\"type\":\"set_clipboard\",\"text\":\"{s}\"}}", .{esc_text}) catch {
                 log.warn("WebUI: set_clipboard frame did not fit its buffer (text {d} bytes); clipboard update dropped", .{text.len});
                 return;
             };
@@ -897,12 +900,9 @@ pub fn setEditText(text: []const u8) void {
     switch (active_backend) {
         .web_ui => {
             var escaped_buf: [8192]u8 = undefined;
-            const esc_len = jsonEscape(text, &escaped_buf);
-            warnIfEscapeTruncated("edit control text", text.len, esc_len, escaped_buf.len);
-            const escaped = escaped_buf[0..esc_len];
-
+            const esc_text = escapeWarned("edit control text", text, &escaped_buf);
             var buf: [16384]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_edit_text\",\"len\":{d},\"text\":\"{s}\"}}", .{ text.len, escaped }) catch {
+            const json = std.mem.print(&buf, "{{\"type\":\"set_edit_text\",\"len\":{d},\"text\":\"{s}\"}}", .{ text.len, esc_text }) catch {
                 log.warn("WebUI: set_edit_text frame did not fit its buffer (text {d} bytes); edit text update dropped", .{text.len});
                 return;
             };
@@ -918,11 +918,7 @@ pub fn setEditText(text: []const u8) void {
 /// Displays a context menu at the specified coordinates.
 pub fn showContextMenu(x: i32, y: i32, items_json: []const u8) void {
     switch (active_backend) {
-        .web_ui => {
-            var buf: [4096]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"show_context_menu\",\"x\":{d},\"y\":{d},\"items\":{s}}}", .{ x, y, items_json }) catch return;
-            web_ui.pushMessage(json);
-        },
+        .web_ui => pushRecord(4096, "{{\"type\":\"show_context_menu\",\"x\":{d},\"y\":{d},\"items\":{s}}}", .{ x, y, items_json }),
         .fltk => fltk_ui.showContextMenu(x, y, items_json),
         .none, .browser_wasm => {},
     }
@@ -973,16 +969,12 @@ pub fn showMessageBox(title: []const u8, text: []const u8) void {
     switch (active_backend) {
         .web_ui => {
             var escaped_buf: [4096]u8 = undefined;
-            const esc_len = jsonEscape(text, &escaped_buf);
-            warnIfEscapeTruncated("message box text", text.len, esc_len, escaped_buf.len);
-            const escaped = escaped_buf[0..esc_len];
-
+            const esc_text = escapeWarned("message box text", text, &escaped_buf);
             var title_escaped: [512]u8 = undefined;
-            const title_esc_len = jsonEscape(title, &title_escaped);
-            warnIfEscapeTruncated("message box title", title.len, title_esc_len, title_escaped.len);
+            const esc_title = escapeWarned("message box title", title, &title_escaped);
 
             var buf: [8192]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"message_box\",\"title\":\"{s}\",\"text\":\"{s}\"}}", .{ title_escaped[0..title_esc_len], escaped }) catch {
+            const json = std.mem.print(&buf, "{{\"type\":\"message_box\",\"title\":\"{s}\",\"text\":\"{s}\"}}", .{ esc_title, esc_text }) catch {
                 log.warn("WebUI: message_box frame did not fit its buffer (text {d} bytes, title {d} bytes); dialog not sent", .{ text.len, title.len });
                 return;
             };
@@ -1015,11 +1007,9 @@ pub fn showMessageBoxTyped(title: []const u8, text: []const u8, u_type: u32) i32
         .fltk => return fltk_ui.showMessageBoxTyped(title, text, u_type),
         .web_ui => {
             var escaped_buf: [4096]u8 = undefined;
-            const esc_len = jsonEscape(text, &escaped_buf);
-            warnIfEscapeTruncated("message box text", text.len, esc_len, escaped_buf.len);
+            const esc_text = escapeWarned("message box text", text, &escaped_buf);
             var title_escaped: [512]u8 = undefined;
-            const title_esc_len = jsonEscape(title, &title_escaped);
-            warnIfEscapeTruncated("message box title", title.len, title_esc_len, title_escaped.len);
+            const esc_title = escapeWarned("message box title", title, &title_escaped);
             var buttons_buf: [256]u8 = undefined;
             var blen: usize = 0;
             for (messageBoxButtons(u_type), 0..) |b, i| {
@@ -1027,7 +1017,7 @@ pub fn showMessageBoxTyped(title: []const u8, text: []const u8, u_type: u32) i32
                 blen += part.len;
             }
             var buf: [8192]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"message_box\",\"title\":\"{s}\",\"text\":\"{s}\",\"buttons\":[{s}],\"default\":{d},\"cancel\":{d}}}", .{ title_escaped[0..title_esc_len], escaped_buf[0..esc_len], buttons_buf[0..blen], messageBoxDefault(u_type), messageBoxCancelId(u_type) }) catch {
+            const json = std.mem.print(&buf, "{{\"type\":\"message_box\",\"title\":\"{s}\",\"text\":\"{s}\",\"buttons\":[{s}],\"default\":{d},\"cancel\":{d}}}", .{ esc_title, esc_text, buttons_buf[0..blen], messageBoxDefault(u_type), messageBoxCancelId(u_type) }) catch {
                 // The guest thread blocks awaiting an answer that will never
                 // arrive if the prompt is dropped silently; name it here so
                 // an operator sees why the run hung instead of proceeded.
@@ -1077,14 +1067,14 @@ pub fn addControl(class: []const u8, hwnd_id: usize, x: i32, y: i32, w: i32, h: 
     switch (active_backend) {
         .web_ui => {
             var escaped: [512]u8 = undefined;
-            const esc_len = jsonEscape(text, &escaped);
+            const esc_text = escapeInto(text, &escaped);
             var esc_class: [512]u8 = undefined;
-            const class_len = jsonEscape(class, &esc_class);
+            const esc_kind = escapeInto(class, &esc_class);
             var buf: [2048]u8 = undefined;
             const json = std.mem.print(
                 &buf,
                 "{{\"type\":\"add_control\",\"class\":\"{s}\",\"id\":{d},\"x\":{d},\"y\":{d},\"cx\":{d},\"cy\":{d},\"style\":{d},\"text\":\"{s}\"}}",
-                .{ esc_class[0..class_len], hwnd_id, x, y, w, h, style, escaped[0..esc_len] },
+                .{ esc_kind, hwnd_id, x, y, w, h, style, esc_text },
             ) catch return;
             web_ui.pushMessage(json);
             // Cache for reconnect: like resolution/title, controls created before
@@ -1099,18 +1089,9 @@ pub fn addControl(class: []const u8, hwnd_id: usize, x: i32, y: i32, w: i32, h: 
 /// Update the text of an existing control by its dialog item ID.
 pub fn updateControlText(nIDDlgItem: i32, text: []const u8) void {
     var escaped: [512]u8 = undefined;
-    const esc_len = jsonEscape(text, &escaped);
-    var buf: [1024]u8 = undefined;
-    const json = std.mem.print(&buf, "{{\"type\":\"update_control_text\",\"id\":{d},\"text\":\"{s}\"}}", .{ nIDDlgItem, escaped[0..esc_len] }) catch return;
-    // Cache for replay on reconnect (only when the renderer allocator is live —
-    // console apps keep backend .none and never call init()).
-    cacheControlUpdate(json);
-
-    switch (active_backend) {
-        .web_ui => web_ui.pushMessage(json),
-        .fltk => fltk_ui.updateControlText(nIDDlgItem, text),
-        .none, .browser_wasm => {},
-    }
+    const esc_text = escapeInto(text, &escaped);
+    updateControl("{{\"type\":\"update_control_text\",\"id\":{d},\"text\":\"{s}\"}}", .{ nIDDlgItem, esc_text });
+    if (active_backend == .fltk) fltk_ui.updateControlText(nIDDlgItem, text);
 }
 
 /// Update the value (position) of a control, e.g. progress-bar fill.
@@ -1134,12 +1115,7 @@ pub fn updateControlColor(nIDDlgItem: i32, color: u32) void {
 /// for reconnect replay until answered; closeColorDialog drops that cache.
 pub fn openColorDialog(initial: u32) void {
     switch (active_backend) {
-        .web_ui => {
-            var buf: [128]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"show_color_dialog\",\"initial\":{d}}}", .{initial}) catch return;
-            cacheReplace(&last_color_dialog_json, json);
-            web_ui.pushMessage(json);
-        },
+        .web_ui => pushReplayed(&last_color_dialog_json, 128, "{{\"type\":\"show_color_dialog\",\"initial\":{d}}}", .{initial}),
         .fltk => fltk_ui.openColorDialog(initial),
         .none, .browser_wasm => {},
     }
@@ -1167,10 +1143,9 @@ pub fn setControlItems(nIDDlgItem: i32, items: []const u8) void {
         .web_ui => {
             // JSON-escape and send as an array of strings.
             var esc: [8192]u8 = undefined;
-            const esc_len = jsonEscape(items, &esc);
-            warnIfEscapeTruncated("listbox items", items.len, esc_len, esc.len);
+            const esc_text = escapeWarned("listbox items", items, &esc);
             var buf: [16384]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_listbox_items\",\"id\":{d},\"items\":\"{s}\"}}", .{ nIDDlgItem, esc[0..esc_len] }) catch {
+            const json = std.mem.print(&buf, "{{\"type\":\"set_listbox_items\",\"id\":{d},\"items\":\"{s}\"}}", .{ nIDDlgItem, esc_text }) catch {
                 log.warn("WebUI: set_listbox_items frame did not fit its buffer (id {d}, items {d} bytes); listbox update dropped", .{ nIDDlgItem, items.len });
                 return;
             };
@@ -1184,39 +1159,19 @@ pub fn setControlItems(nIDDlgItem: i32, items: []const u8) void {
 
 /// Updates the checked state of a checkbox/radio button control.
 pub fn updateControlChecked(nIDDlgItem: i32, checked: bool) void {
-    var buf: [256]u8 = undefined;
-    const json = std.mem.print(&buf, "{{\"type\":\"set_control_checked\",\"id\":{d},\"checked\":{}}}", .{ nIDDlgItem, checked }) catch return;
-    cacheControlUpdate(json);
-    switch (active_backend) {
-        .web_ui => web_ui.pushMessage(json),
-        .fltk => fltk_ui.updateControlChecked(nIDDlgItem, checked),
-        .none, .browser_wasm => {},
-    }
+    updateControl("{{\"type\":\"set_control_checked\",\"id\":{d},\"checked\":{}}}", .{ nIDDlgItem, checked });
+    if (active_backend == .fltk) fltk_ui.updateControlChecked(nIDDlgItem, checked);
 }
 
 pub fn updateControlValue(nIDDlgItem: i32, value: i32) void {
-    var buf: [256]u8 = undefined;
-    const json = std.mem.print(&buf, "{{\"type\":\"update_control_value\",\"id\":{d},\"value\":{d}}}", .{ nIDDlgItem, value }) catch return;
-    cacheControlUpdate(json);
-
-    switch (active_backend) {
-        .web_ui => web_ui.pushMessage(json),
-        .fltk => fltk_ui.updateControlValue(nIDDlgItem, value),
-        .none, .browser_wasm => {},
-    }
+    updateControl("{{\"type\":\"update_control_value\",\"id\":{d},\"value\":{d}}}", .{ nIDDlgItem, value });
+    if (active_backend == .fltk) fltk_ui.updateControlValue(nIDDlgItem, value);
 }
 
 /// Update the range (min/max) of a control, e.g. progress-bar bounds.
 pub fn updateControlRange(nIDDlgItem: i32, min: i32, max: i32) void {
-    var buf: [256]u8 = undefined;
-    const json = std.mem.print(&buf, "{{\"type\":\"update_control_range\",\"id\":{d},\"min\":{d},\"max\":{d}}}", .{ nIDDlgItem, min, max }) catch return;
-    cacheControlUpdate(json);
-
-    switch (active_backend) {
-        .web_ui => web_ui.pushMessage(json),
-        .fltk => fltk_ui.updateControlRange(nIDDlgItem, min, max),
-        .none, .browser_wasm => {},
-    }
+    updateControl("{{\"type\":\"update_control_range\",\"id\":{d},\"min\":{d},\"max\":{d}}}", .{ nIDDlgItem, min, max });
+    if (active_backend == .fltk) fltk_ui.updateControlRange(nIDDlgItem, min, max);
 }
 
 /// Opens a file selection dialog.
@@ -1309,62 +1264,47 @@ fn appendDirectoryListing(json: *std.ArrayList(u8), path: []const u8) !bool {
             break :blk null;
         });
 
-    // One pass over the directory, buffering the escaped names per kind:
-    // folders must precede files in the JSON, but a single readdir yields
-    // them interleaved, and re-opening to re-scan (the previous shape)
-    // doubled the syscalls and raced directory changes between passes.
-    var folders_buf: std.ArrayList(u8) = .empty;
-    defer folders_buf.deinit(g_allocator);
-    var files_buf: std.ArrayList(u8) = .empty;
-    defer files_buf.deinit(g_allocator);
-    // readdir order is host filesystem order: buffer names per kind and
-    // sort, so the listing replays byte-for-byte.
-    var folder_names: std.ArrayList([]u8) = .empty;
-    defer {
-        for (folder_names.items) |n| g_allocator.free(n);
-        folder_names.deinit(g_allocator);
-    }
-    var file_names: std.ArrayList([]u8) = .empty;
-    defer {
-        for (file_names.items) |n| g_allocator.free(n);
-        file_names.deinit(g_allocator);
-    }
+    // One pass over the directory: folders must precede files in the JSON, but
+    // a single readdir yields them interleaved, and re-opening to re-scan (the
+    // previous shape) doubled the syscalls and raced directory changes between
+    // passes. readdir order is host filesystem order: buffer names per kind
+    // and sort, so the listing replays byte-for-byte.
+    var arena_state: std.heap.ArenaAllocator = .init(g_allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var folders: std.ArrayList([]const u8) = .empty;
+    var files: std.ArrayList([]const u8) = .empty;
     if (dir) |*d| {
         defer d.close(runtime.io());
         var it = d.iterate();
         while (try nextEntry(&it, host_path)) |entry| {
-            const is_dir = entry.kind == .directory;
-            if (!is_dir and entry.kind != .file) continue;
-            const list = if (is_dir) &folder_names else &file_names;
-            try list.append(g_allocator, try g_allocator.dupe(u8, entry.name));
+            const list = switch (entry.kind) {
+                .directory => &folders,
+                .file => &files,
+                else => continue,
+            };
+            try list.append(arena, try arena.dupe(u8, entry.name));
         }
     }
-    const byName = struct {
+    try json.appendSlice(g_allocator, ",\"folders\":[");
+    try appendSortedNames(json, folders.items);
+    try json.appendSlice(g_allocator, "],\"files\":[");
+    try appendSortedNames(json, files.items);
+    try json.appendSlice(g_allocator, "]");
+    return true;
+}
+
+fn appendSortedNames(json: *std.ArrayList(u8), names: [][]const u8) !void {
+    std.mem.sort([]const u8, names, {}, struct {
         fn lessThan(_: void, lhs: []const u8, rhs: []const u8) bool {
             return std.mem.order(u8, lhs, rhs) == .lt;
         }
-    }.lessThan;
-    std.mem.sort([]u8, folder_names.items, {}, byName);
-    std.mem.sort([]u8, file_names.items, {}, byName);
-    for (folder_names.items, 0..) |name, idx| {
-        if (idx > 0) try folders_buf.appendSlice(g_allocator, ",");
-        try folders_buf.appendSlice(g_allocator, "\"");
-        try jsonEscapeAppend(&folders_buf, name);
-        try folders_buf.appendSlice(g_allocator, "\"");
+    }.lessThan);
+    for (names, 0..) |name, idx| {
+        try json.appendSlice(g_allocator, if (idx > 0) ",\"" else "\"");
+        try jsonEscapeAppend(json, name);
+        try json.appendSlice(g_allocator, "\"");
     }
-    for (file_names.items, 0..) |name, idx| {
-        if (idx > 0) try files_buf.appendSlice(g_allocator, ",");
-        try files_buf.appendSlice(g_allocator, "\"");
-        try jsonEscapeAppend(&files_buf, name);
-        try files_buf.appendSlice(g_allocator, "\"");
-    }
-
-    try json.appendSlice(g_allocator, ",\"folders\":[");
-    try json.appendSlice(g_allocator, folders_buf.items);
-    try json.appendSlice(g_allocator, "],\"files\":[");
-    try json.appendSlice(g_allocator, files_buf.items);
-    try json.appendSlice(g_allocator, "]");
-    return true;
 }
 
 fn nextEntry(it: *std.Io.Dir.Iterator, host_path: []const u8) std.Io.Dir.Iterator.Error!?std.Io.Dir.Entry {
@@ -1395,15 +1335,13 @@ pub fn openFontDialog(face_name: []const u8, point_size: i32, bold: bool, italic
     switch (active_backend) {
         .web_ui => {
             var esc_face: [512]u8 = undefined;
-            const f_len = jsonEscape(face_name, &esc_face);
-            var buf: [1024]u8 = undefined;
-            const json = std.mem.print(
-                &buf,
+            const esc_first = escapeInto(face_name, &esc_face);
+            pushReplayed(
+                &active_dialog,
+                1024,
                 "{{\"type\":\"open_font_dialog\",\"face\":\"{s}\",\"size\":{d},\"bold\":{},\"italic\":{}}}",
-                .{ esc_face[0..f_len], point_size, bold, italic },
-            ) catch return;
-            cacheReplace(&active_dialog, json);
-            web_ui.pushMessage(json);
+                .{ esc_first, point_size, bold, italic },
+            );
         },
         .fltk => fltk_ui.openFontDialog(face_name, point_size, bold, italic),
         .none, .browser_wasm => {},
@@ -1414,14 +1352,12 @@ pub fn openFontDialog(face_name: []const u8, point_size: i32, bold: bool, italic
 pub fn openPrintDialog(from_page: i32, to_page: i32, min_page: i32, max_page: i32, copies: i32) void {
     switch (active_backend) {
         .web_ui => {
-            var buf: [256]u8 = undefined;
-            const json = std.mem.print(
-                &buf,
+            pushReplayed(
+                &active_dialog,
+                256,
                 "{{\"type\":\"show_print_dialog\",\"from\":{d},\"to\":{d},\"min\":{d},\"max\":{d},\"copies\":{d}}}",
                 .{ from_page, to_page, min_page, max_page, copies },
-            ) catch return;
-            cacheReplace(&active_dialog, json);
-            web_ui.pushMessage(json);
+            );
         },
         .fltk => fltk_ui.openPrintDialog(from_page, to_page, min_page, max_page, copies),
         .none, .browser_wasm => {},
@@ -1433,17 +1369,15 @@ pub fn openFindDialog(find_text: []const u8, replace_text: []const u8, is_replac
     switch (active_backend) {
         .web_ui => {
             var esc_find: [512]u8 = undefined;
-            const f_len = jsonEscape(find_text, &esc_find);
+            const esc_first = escapeInto(find_text, &esc_find);
             var esc_repl: [512]u8 = undefined;
-            const r_len = jsonEscape(replace_text, &esc_repl);
-            var buf: [1536]u8 = undefined;
-            const json = std.mem.print(
-                &buf,
+            const esc_second = escapeInto(replace_text, &esc_repl);
+            pushReplayed(
+                &active_find_dialog,
+                1536,
                 "{{\"type\":\"open_find_dialog\",\"mode\":\"{s}\",\"findText\":\"{s}\",\"replaceText\":\"{s}\"}}",
-                .{ if (is_replace) "replace" else "find", esc_find[0..f_len], esc_repl[0..r_len] },
-            ) catch return;
-            cacheReplace(&active_find_dialog, json);
-            web_ui.pushMessage(json);
+                .{ if (is_replace) "replace" else "find", esc_first, esc_second },
+            );
         },
         .fltk => fltk_ui.openFindDialog(find_text, replace_text, is_replace),
         .none, .browser_wasm => {},
@@ -1457,15 +1391,13 @@ pub fn openPageSetupDialog(left: i32, top: i32, right: i32, bottom: i32, paper_w
     switch (active_backend) {
         .web_ui => {
             var esc_label: [64]u8 = undefined;
-            const l_len = jsonEscape(units_label, &esc_label);
-            var buf: [512]u8 = undefined;
-            const json = std.mem.print(
-                &buf,
+            const esc_units = escapeInto(units_label, &esc_label);
+            pushReplayed(
+                &active_dialog,
+                512,
                 "{{\"type\":\"show_page_setup_dialog\",\"left\":{d},\"top\":{d},\"right\":{d},\"bottom\":{d},\"paperW\":{d},\"paperH\":{d},\"orientation\":{d},\"units\":\"{s}\"}}",
-                .{ left, top, right, bottom, paper_w, paper_h, orientation, esc_label[0..l_len] },
-            ) catch return;
-            cacheReplace(&active_dialog, json);
-            web_ui.pushMessage(json);
+                .{ left, top, right, bottom, paper_w, paper_h, orientation, esc_units },
+            );
         },
         .fltk => fltk_ui.openPageSetupDialog(left, top, right, bottom, paper_w, paper_h, orientation, units_label),
         .none, .browser_wasm => {},
@@ -1504,7 +1436,7 @@ pub fn closeDialog() void {
 /// Callback for when the audio volume is changed via the UI.
 pub var on_volume_change: ?*const fn (f32) void = null;
 
-// --- Output: Audio ---
+// --- Output: Audio (unimplemented in the FLTK backend) ---
 
 /// Sanitises a linear gain (0.0 to 1.0) for the audio backends: a NaN
 /// compares false against every bound, so `clamp(NaN, 0, 1)` would report
@@ -1522,27 +1454,18 @@ pub fn setVolume(linear: f32) void {
             // Round rather than truncate: a linear gain of 0.9998 is a
             // 100% volume setting, not 99%.
             const vol_int: u32 = @intFromFloat(@round(clamped * 100.0));
-            var buf: [64]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"set_volume\",\"volume\":{d}}}", .{vol_int}) catch return;
-            web_ui.pushMessage(json);
+            pushRecord(64, "{{\"type\":\"set_volume\",\"volume\":{d}}}", .{vol_int});
         },
-        .fltk => fltk_ui.setVolume(clamped),
-        .none, .browser_wasm => {},
+        .fltk, .none, .browser_wasm => {},
     }
 }
 
 /// Sets the output audio format.
 pub fn setAudioFormat(sample_rate: u32, channels: u16, bits_per_sample: u16) void {
     switch (active_backend) {
-        .web_ui => {
-            var buf: [128]u8 = undefined;
-            const json = std.mem.print(&buf, "{{\"type\":\"audio_format\",\"sampleRate\":{d},\"channels\":{d},\"bitsPerSample\":{d}}}", .{ sample_rate, channels, bits_per_sample }) catch return;
-            cacheReplace(&last_audio_format_json, json);
-            web_ui.pushMessage(json);
-        },
-        .fltk => fltk_ui.setAudioFormat(sample_rate, channels, bits_per_sample),
+        .web_ui => pushReplayed(&last_audio_format_json, 128, "{{\"type\":\"audio_format\",\"sampleRate\":{d},\"channels\":{d},\"bitsPerSample\":{d}}}", .{ sample_rate, channels, bits_per_sample }),
         .browser_wasm => browser_ui.setAudioFormat(sample_rate, channels, bits_per_sample),
-        .none => {},
+        .fltk, .none => {},
     }
 }
 
@@ -1550,9 +1473,8 @@ pub fn setAudioFormat(sample_rate: u32, channels: u16, bits_per_sample: u16) voi
 pub fn pushAudio(data: []const u8) void {
     switch (active_backend) {
         .web_ui => web_ui.pushAudio(data),
-        .fltk => fltk_ui.pushAudio(data),
         .browser_wasm => browser_ui.pushAudio(data),
-        .none => {},
+        .fltk, .none => {},
     }
 }
 
@@ -1646,7 +1568,7 @@ test "closeFindDialog drops only the find cache, not a modal behind it" {
     try std.testing.expect(active_dialog != null);
 }
 
-test "fillBtnface covers every whole pixel and stops at a partial tail" {
+test "fillPixels covers every whole pixel and stops at a partial tail" {
     const saved = global_framebuf;
     defer global_framebuf = saved;
     // 3002 bytes is 750 whole pixels plus a 2-byte tail, and it is past the
@@ -1656,14 +1578,14 @@ test "fillBtnface covers every whole pixel and stops at a partial tail" {
     defer std.testing.allocator.free(global_framebuf);
     @memset(global_framebuf, 0);
 
-    fillBtnface(3002);
+    fillPixels(3002, btnface_pixel);
     for (global_framebuf[0..3000], 0..) |byte, i| {
         try std.testing.expectEqual(btnface_pixel[i % 4], byte);
     }
     for (global_framebuf[3000..3002]) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
     // A length below one pixel writes nothing at all.
     @memset(global_framebuf, 0);
-    fillBtnface(3);
+    fillPixels(3, btnface_pixel);
     for (global_framebuf[0..3]) |byte| try std.testing.expectEqual(@as(u8, 0), byte);
 }
 

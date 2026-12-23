@@ -24,6 +24,7 @@ const runtime = @import("../runtime.zig");
 const log = @import("../log.zig");
 const renderer = @import("renderer.zig");
 const text_utils = @import("../text_utils.zig");
+const constants = @import("../win32/constants.zig");
 const build_options = @import("build_options");
 
 /// Conditionally import the C bridge — only available when -Dfltk=true
@@ -72,7 +73,6 @@ const Command = union(enum) {
     edit_set_text: []const u8,
     edit_set_sel: struct { start: i32, end: i32 },
     edit_replace_sel: []const u8,
-    edit_insert_char: u8,
     edit_undo,
     edit_scroll_caret,
     edit_set_font: struct { face: []const u8, size: i32, bold: bool, italic: bool },
@@ -89,43 +89,20 @@ var queue_mutex: runtime.Mutex = .{};
 /// Frees the heap strings owned by a command's payload. Callers enqueue
 /// `g_allocator.dupe`d slices; once the command has been delivered (or is
 /// dropped because the queue is full) nobody references them again — the FLTK
-/// bridge copies every string it keeps.
+/// bridge copies every string it keeps. Every `[]const u8` in a payload is
+/// owned, so the type alone says what to free.
 fn freeCommandPayload(cmd: *const Command) void {
     switch (cmd.*) {
-        .set_title,
-        .set_menu,
-        .show_dialog,
-        .show_controls,
-        .set_icon,
-        .set_clipboard,
-        .edit_set_text,
-        .edit_replace_sel,
-        => |s| g_allocator.free(s),
-        .update_control_text => |ut| g_allocator.free(ut.text),
-        .set_listbox_items => |sl| g_allocator.free(sl.items),
-        .show_message_box => |mb| {
-            g_allocator.free(mb.title);
-            g_allocator.free(mb.text);
+        inline else => |payload| {
+            const Payload = @TypeOf(payload);
+            if (Payload == []const u8) {
+                g_allocator.free(payload);
+            } else if (@typeInfo(Payload) == .@"struct") {
+                inline for (comptime std.meta.fieldNames(Payload)) |name| {
+                    if (@FieldType(Payload, name) == []const u8) g_allocator.free(@field(payload, name));
+                }
+            }
         },
-        .show_message_box_typed => |mb| {
-            g_allocator.free(mb.title);
-            g_allocator.free(mb.text);
-        },
-        .add_control => |ac| {
-            g_allocator.free(ac.class);
-            g_allocator.free(ac.text);
-        },
-        .open_file_dialog => |fd| g_allocator.free(fd.filters),
-        .open_font_dialog => |ff| g_allocator.free(ff.face),
-        .open_find_dialog => |fd| {
-            g_allocator.free(fd.find_text);
-            g_allocator.free(fd.replace_text);
-        },
-        .open_page_setup_dialog => |ps| g_allocator.free(ps.units),
-        .show_context_menu => |cm| g_allocator.free(cm.json),
-        .edit_set_font => |ef| g_allocator.free(ef.face),
-        .statusbar_set_text => |st| g_allocator.free(st.text),
-        else => {},
     }
 }
 
@@ -165,6 +142,16 @@ fn enqueue(cmd: Command) void {
     }
 }
 
+/// Enqueues a command whose whole payload is a copy of `text`: the caller's
+/// buffer may be reused before the FLTK thread reads it.
+fn enqueueCopy(comptime tag: std.meta.Tag(Command), comptime caller: []const u8, text: []const u8) void {
+    const owned = g_allocator.dupe(u8, text) catch |e| {
+        log.err("fltk: " ++ caller ++ " copy failed: {}", .{e});
+        return;
+    };
+    enqueue(@unionInit(Command, @tagName(tag), owned));
+}
+
 fn drainQueue() void {
     while (true) {
         // Take the slot under `queue_mutex` (the same lock every enqueue
@@ -196,15 +183,20 @@ fn drainQueue() void {
     }
 }
 
+/// Copies `text` into `buf`, cut at a UTF-8 boundary to fit, as the C string
+/// the bridge takes.
+fn cString(buf: []u8, text: []const u8) [*:0]const u8 {
+    _ = text_utils.copyCString(buf, text);
+    return @ptrCast(buf.ptr);
+}
+
 fn processCommand(cmd: Command) void {
     if (!build_options.use_fltk) return;
 
     switch (cmd) {
         .set_title => |title| {
-            // Need null-terminated string for C
             var buf: [512]u8 = undefined;
-            _ = text_utils.copyCString(&buf, title);
-            c.fltk_set_title(&buf);
+            c.fltk_set_title(cString(&buf, title));
         },
         .set_framebuf => |fb| {
             const total = fb.w * fb.h * 4;
@@ -223,18 +215,13 @@ fn processCommand(cmd: Command) void {
             c.fltk_set_menu_json(json.ptr, @intCast(json.len));
         },
         .show_message_box => |mb| {
-            // Need null-terminated strings
             var title_buf: [256]u8 = undefined;
             var text_buf: [2048]u8 = undefined;
-            _ = text_utils.copyCString(&title_buf, mb.title);
-            _ = text_utils.copyCString(&text_buf, mb.text);
-            c.fltk_alert(&title_buf, &text_buf);
+            c.fltk_alert(cString(&title_buf, mb.title), cString(&text_buf, mb.text));
         },
         .show_message_box_typed => |mb| {
             var title_buf: [256]u8 = undefined;
             var text_buf: [2048]u8 = undefined;
-            _ = text_utils.copyCString(&title_buf, mb.title);
-            _ = text_utils.copyCString(&text_buf, mb.text);
             const buttons = renderer.messageBoxButtons(mb.u_type);
             var bufs: [3][32]u8 = undefined;
             var labels: [3][*:0]const u8 = .{ "", "", "" };
@@ -246,7 +233,7 @@ fn processCommand(cmd: Command) void {
                 }
                 if (b.id == renderer.messageBoxCancelId(mb.u_type)) cancel_index = @intCast(i);
             }
-            const chosen = c.fltk_message_box(&title_buf, &text_buf, labels[0], labels[1], labels[2], cancel_index);
+            const chosen = c.fltk_message_box(cString(&title_buf, mb.title), cString(&text_buf, mb.text), labels[0], labels[1], labels[2], cancel_index);
             const idx: usize = if (chosen < 0 or chosen >= buttons.len) 0 else @intCast(chosen);
             renderer.message_box_result.store(buttons[idx].id, .release);
             renderer.message_box_chosen.store(true, .release);
@@ -260,15 +247,12 @@ fn processCommand(cmd: Command) void {
         },
         .add_control => |ac| {
             var cls: [64]u8 = undefined;
-            _ = text_utils.copyCString(&cls, ac.class);
             var text: [512]u8 = undefined;
-            _ = text_utils.copyCString(&text, ac.text);
-            c.fltk_add_control(&cls, @intCast(ac.id), ac.x, ac.y, ac.w, ac.h, ac.style, &text);
+            c.fltk_add_control(cString(&cls, ac.class), @intCast(ac.id), ac.x, ac.y, ac.w, ac.h, ac.style, cString(&text, ac.text));
         },
         .update_control_text => |ut| {
             var text: [512]u8 = undefined;
-            _ = text_utils.copyCString(&text, ut.text);
-            c.fltk_update_control_text(ut.id, &text);
+            c.fltk_update_control_text(ut.id, cString(&text, ut.text));
         },
         .update_control_value => |uv| {
             c.fltk_update_control_value(uv.id, uv.value);
@@ -277,7 +261,7 @@ fn processCommand(cmd: Command) void {
             c.fltk_update_control_range(ur.id, ur.min, ur.max);
         },
         .update_control_checked => |uc| {
-            c.fltk_set_control_checked(uc.id, if (uc.checked) 1 else 0);
+            c.fltk_set_control_checked(uc.id, @intFromBool(uc.checked));
         },
         .set_listbox_items => |sl| {
             c.fltk_set_listbox_items(sl.id, @ptrCast(sl.items.ptr));
@@ -299,214 +283,145 @@ fn processCommand(cmd: Command) void {
         .close_find_dialog => c.fltk_close_find_dialog(),
         .set_clipboard => |text| {
             var buf: [4096]u8 = undefined;
-            _ = text_utils.copyCString(&buf, text);
-            c.fltk_set_clipboard(&buf);
+            c.fltk_set_clipboard(cString(&buf, text));
         },
         .set_icon => |json| processIconJson(json),
         .open_file_dialog => |fd| {
             var buf: [512]u8 = undefined;
-            _ = text_utils.copyCString(&buf, fd.filters);
-            c.fltk_open_file_dialog(&buf, if (fd.is_save) 1 else 0);
+            c.fltk_open_file_dialog(cString(&buf, fd.filters), @intFromBool(fd.is_save));
         },
         .open_font_dialog => |ff| {
             var buf: [64]u8 = undefined;
-            _ = text_utils.copyCString(&buf, ff.face);
-            c.fltk_open_font_dialog(&buf, ff.size, if (ff.bold) 1 else 0, if (ff.italic) 1 else 0);
+            c.fltk_open_font_dialog(cString(&buf, ff.face), ff.size, @intFromBool(ff.bold), @intFromBool(ff.italic));
         },
         .open_print_dialog => |pd| c.fltk_open_print_dialog(pd.from_page, pd.to_page, pd.min_page, pd.max_page, pd.copies),
         .open_find_dialog => |fd| {
             var fbuf: [512]u8 = undefined;
-            _ = text_utils.copyCString(&fbuf, fd.find_text);
             var rbuf: [512]u8 = undefined;
-            _ = text_utils.copyCString(&rbuf, fd.replace_text);
-            c.fltk_open_find_dialog(&fbuf, &rbuf, if (fd.is_replace) 1 else 0);
+            c.fltk_open_find_dialog(cString(&fbuf, fd.find_text), cString(&rbuf, fd.replace_text), @intFromBool(fd.is_replace));
         },
         .open_page_setup_dialog => |ps| {
             var ubuf: [128]u8 = undefined;
-            _ = text_utils.copyCString(&ubuf, ps.units);
-            c.fltk_open_page_setup_dialog(ps.left, ps.top, ps.right, ps.bottom, ps.paper_w, ps.paper_h, ps.orientation, &ubuf);
+            c.fltk_open_page_setup_dialog(ps.left, ps.top, ps.right, ps.bottom, ps.paper_w, ps.paper_h, ps.orientation, cString(&ubuf, ps.units));
         },
-        .edit_show => |es| c.fltk_edit_show(if (es.multiline) 1 else 0),
+        .edit_show => |es| c.fltk_edit_show(@intFromBool(es.multiline)),
         .edit_resize => |er| c.fltk_edit_resize(er.x, er.y, er.w, er.h),
         .edit_set_text => |t| {
             var buf: [4096]u8 = undefined;
-            _ = text_utils.copyCString(&buf, t);
-            c.fltk_edit_set_text(&buf);
+            c.fltk_edit_set_text(cString(&buf, t));
         },
         .edit_set_sel => |es| c.fltk_edit_set_sel(es.start, es.end),
         .edit_replace_sel => |t| {
             var buf: [4096]u8 = undefined;
-            _ = text_utils.copyCString(&buf, t);
-            c.fltk_edit_replace_sel(&buf);
+            c.fltk_edit_replace_sel(cString(&buf, t));
         },
-        .edit_insert_char => |ch| c.fltk_edit_insert_char(ch),
         .edit_undo => c.fltk_edit_undo(),
         .edit_scroll_caret => c.fltk_edit_scroll_caret(),
         .edit_set_font => |ef| {
             var buf: [256]u8 = undefined;
-            _ = text_utils.copyCString(&buf, ef.face);
-            c.fltk_edit_set_font(&buf, ef.size, if (ef.bold) 1 else 0, if (ef.italic) 1 else 0);
+            c.fltk_edit_set_font(cString(&buf, ef.face), ef.size, @intFromBool(ef.bold), @intFromBool(ef.italic));
         },
         .statusbar_set_parts => |count| c.fltk_statusbar_set_parts(@intCast(count)),
         .statusbar_set_text => |st| {
             var buf: [512]u8 = undefined;
-            _ = text_utils.copyCString(&buf, st.text);
-            c.fltk_statusbar_set_text(@intCast(st.part), &buf);
+            c.fltk_statusbar_set_text(@intCast(st.part), cString(&buf, st.text));
         },
     }
 }
 
+/// Parses one JSON record into its root object, or null when there is nothing
+/// to apply. A record that does not parse is a producer/consumer mismatch, not
+/// a guest choice: name the drop so it is distinguishable from the guest not
+/// having asked for anything.
+fn parseRecord(comptime kind: []const u8, json: []const u8) ?std.json.Parsed(std.json.Value) {
+    const parsed = std.json.parseFromSlice(std.json.Value, g_allocator, json, .{}) catch |e| {
+        log.warn("fltk: " ++ kind ++ " record dropped, parse failed: {} (len={d})", .{ e, json.len });
+        return null;
+    };
+    if (parsed.value == .object) return parsed;
+    parsed.deinit();
+    return null;
+}
+
+/// The integer at `key`, or `default` when it is absent, not an integer, or
+/// out of range for `T`.
+fn jsonInt(comptime T: type, object: std.json.ObjectMap, key: []const u8, default: T) T {
+    const value = object.get(key) orelse return default;
+    return if (value == .integer) std.math.cast(T, value.integer) orelse default else default;
+}
+
+/// The string at `key`, or "" when it is absent or not a string.
+fn jsonString(object: std.json.ObjectMap, key: []const u8) []const u8 {
+    const value = object.get(key) orelse return "";
+    return if (value == .string) value.string else "";
+}
+
+/// The `items` array, or an empty slice when it is absent or not an array.
+fn jsonItems(object: std.json.ObjectMap) []const std.json.Value {
+    const value = object.get("items") orelse return &.{};
+    return if (value == .array) value.array.items else &.{};
+}
+
+/// Dialog items built from one custom_dialog record; the rest are dropped.
+const max_dialog_items = 64;
+
 /// Parse a custom_dialog JSON and build the FLTK modal dialog.
 fn processDialogJson(json: []const u8) void {
-    // A record that does not parse is a producer/consumer mismatch, not a
-    // guest choice: name the drop so it is distinguishable from the guest
-    // not having shown a dialog.
-    // Zeroed so an absent title still reaches the bridge as an empty C string.
-    var title_buf: [256]u8 = @as([256]u8, @splat(0));
-    var cx: i32 = 200;
-    var cy: i32 = 120;
-    var items: [64]struct { id: i32, x: i32, y: i32, cx: i32, cy: i32, style: u32, class: [32]u8, text: [256]u8 } = undefined;
-    var item_count: usize = 0;
-
-    const parsed = std.json.parseFromSlice(std.json.Value, g_allocator, json, .{}) catch |e| {
-        log.warn("fltk: custom_dialog record dropped, parse failed: {} (len={d})", .{ e, json.len });
-        return;
-    };
+    const parsed = parseRecord("custom_dialog", json) orelse return;
     defer parsed.deinit();
-    const root = parsed.value;
-    if (root != .object) return;
+    const root = parsed.value.object;
 
-    if (root.object.get("title")) |t| {
-        if (t == .string) {
-            _ = text_utils.copyCString(&title_buf, t.string);
-        }
-    }
-    if (root.object.get("cx")) |v| {
-        if (v == .integer) cx = @intCast(v.integer);
-    }
-    if (root.object.get("cy")) |v| {
-        if (v == .integer) cy = @intCast(v.integer);
-    }
-
-    if (root.object.get("items")) |arr| {
-        if (arr == .array) {
-            for (arr.array.items) |it| {
-                if (item_count >= items.len or it != .object) continue;
-                const itm = &items[item_count];
-                itm.* = .{ .id = 0, .x = 0, .y = 0, .cx = 10, .cy = 10, .style = 0, .class = undefined, .text = undefined };
-                if (it.object.get("id")) |v| {
-                    if (v == .integer) itm.id = @intCast(v.integer);
-                }
-                if (it.object.get("x")) |v| {
-                    if (v == .integer) itm.x = @intCast(v.integer);
-                }
-                if (it.object.get("y")) |v| {
-                    if (v == .integer) itm.y = @intCast(v.integer);
-                }
-                if (it.object.get("cx")) |v| {
-                    if (v == .integer) itm.cx = @intCast(v.integer);
-                }
-                if (it.object.get("style")) |v| {
-                    if (v == .integer and v.integer >= 0) itm.style = @intCast(v.integer);
-                }
-                if (it.object.get("cy")) |v| {
-                    if (v == .integer) itm.cy = @intCast(v.integer);
-                }
-                if (it.object.get("class")) |v| {
-                    if (v == .string) {
-                        _ = text_utils.copyCString(&itm.class, v.string);
-                    }
-                }
-                if (it.object.get("text")) |v| {
-                    if (v == .string) {
-                        _ = text_utils.copyCString(&itm.text, v.string);
-                    }
-                }
-                item_count += 1;
-            }
-        }
-    }
-
-    c.fltk_show_dialog(&title_buf, cx, cy);
-    for (items[0..item_count]) |itm| {
-        var cls_buf: [64]u8 = undefined;
-        var text_buf: [512]u8 = undefined;
-        _ = text_utils.copyCString(&cls_buf, std.mem.span(@as([*:0]const u8, @ptrCast(&itm.class))));
-        _ = text_utils.copyCString(&text_buf, std.mem.span(@as([*:0]const u8, @ptrCast(&itm.text))));
-        c.fltk_add_dialog_item(&cls_buf, itm.id, itm.x, itm.y, itm.cx, itm.cy, &text_buf, itm.style);
+    var title: [256]u8 = undefined;
+    c.fltk_show_dialog(cString(&title, jsonString(root, "title")), jsonInt(i32, root, "cx", 200), jsonInt(i32, root, "cy", 120));
+    var item_count: usize = 0;
+    for (jsonItems(root)) |item| {
+        if (item != .object) continue;
+        if (item_count == max_dialog_items) break;
+        item_count += 1;
+        const o = item.object;
+        var class: [32]u8 = undefined;
+        var text: [256]u8 = undefined;
+        c.fltk_add_dialog_item(
+            cString(&class, jsonString(o, "class")),
+            jsonInt(i32, o, "id", 0),
+            jsonInt(i32, o, "x", 0),
+            jsonInt(i32, o, "y", 0),
+            jsonInt(i32, o, "cx", 10),
+            jsonInt(i32, o, "cy", 10),
+            cString(&text, jsonString(o, "text")),
+            jsonInt(u32, o, "style", 0),
+        );
     }
     c.fltk_finish_dialog();
 }
 
 /// Parse a show_controls JSON and place the controls into the main window.
 fn processControlsJson(json: []const u8) void {
-    const parsed = std.json.parseFromSlice(std.json.Value, g_allocator, json, .{}) catch |e| {
-        log.warn("fltk: show_controls record dropped, parse failed: {} (len={d})", .{ e, json.len });
-        return;
-    };
+    const parsed = parseRecord("show_controls", json) orelse return;
     defer parsed.deinit();
-    const root = parsed.value;
-    if (root != .object) return;
-    if (root.object.get("items")) |arr| {
-        if (arr == .array) {
-            for (arr.array.items) |it| {
-                if (it != .object) continue;
-                var id: i32 = 0;
-                var x: i32 = 0;
-                var y: i32 = 0;
-                var cx: i32 = 40;
-                var cy: i32 = 14;
-                var style: u32 = 0;
-                var cls: [64]u8 = undefined;
-                var text: [512]u8 = undefined;
-                var clen: usize = 0;
-                var tlen: usize = 0;
-                if (it.object.get("id")) |v| {
-                    if (v == .integer) id = @intCast(v.integer);
-                }
-                if (it.object.get("x")) |v| {
-                    if (v == .integer) x = @intCast(v.integer);
-                }
-                if (it.object.get("y")) |v| {
-                    if (v == .integer) y = @intCast(v.integer);
-                }
-                if (it.object.get("cx")) |v| {
-                    if (v == .integer) cx = @intCast(v.integer);
-                }
-                if (it.object.get("cy")) |v| {
-                    if (v == .integer) cy = @intCast(v.integer);
-                }
-                if (it.object.get("style")) |v| {
-                    if (v == .integer) style = @intCast(v.integer);
-                }
-                if (it.object.get("class")) |v| {
-                    if (v == .string) {
-                        clen = text_utils.copyCString(&cls, v.string);
-                    }
-                }
-                if (it.object.get("text")) |v| {
-                    if (v == .string) {
-                        tlen = text_utils.copyCString(&text, v.string);
-                    }
-                }
-                cls[clen] = 0;
-                text[tlen] = 0;
-                c.fltk_add_control(&cls, @intCast(id), x, y, cx, cy, style, &text);
-            }
-        }
+    for (jsonItems(parsed.value.object)) |item| {
+        if (item != .object) continue;
+        const o = item.object;
+        var class: [64]u8 = undefined;
+        var text: [512]u8 = undefined;
+        c.fltk_add_control(
+            cString(&class, jsonString(o, "class")),
+            jsonInt(i32, o, "id", 0),
+            jsonInt(i32, o, "x", 0),
+            jsonInt(i32, o, "y", 0),
+            jsonInt(i32, o, "cx", 40),
+            jsonInt(i32, o, "cy", 14),
+            jsonInt(u32, o, "style", 0),
+            cString(&text, jsonString(o, "text")),
+        );
     }
 }
 
 /// Parse a set_icon JSON {"type":"set_icon","base64":"..."} and apply it.
 fn processIconJson(json: []const u8) void {
-    const parsed = std.json.parseFromSlice(std.json.Value, g_allocator, json, .{}) catch |e| {
-        log.warn("fltk: set_icon record dropped, parse failed: {} (len={d})", .{ e, json.len });
-        return;
-    };
+    const parsed = parseRecord("set_icon", json) orelse return;
     defer parsed.deinit();
-    const root = parsed.value;
-    if (root != .object) return;
-    const b64 = root.object.get("base64") orelse return;
+    const b64 = parsed.value.object.get("base64") orelse return;
     if (b64 != .string) return;
 
     const dec_len = std.base64.standard.Decoder.calcSizeForSlice(b64.string) catch |e| {
@@ -532,27 +447,18 @@ fn eventCallback(event_type: c_int, param1: c_int, param2: c_int) callconv(.c) v
     if (!build_options.use_fltk) return;
 
     switch (event_type) {
-        c.FLTK_EVT_KEY_DOWN => {
-            if (renderer.on_key_event) |cb| cb(@intCast(param1), true);
-            // Update keyboard state table
+        c.FLTK_EVT_KEY_DOWN, c.FLTK_EVT_KEY_UP => {
+            const is_down = event_type == c.FLTK_EVT_KEY_DOWN;
             const vk: usize = @intCast(param1);
-            if (vk < 256) {
+            if (renderer.on_key_event) |cb| cb(vk, is_down);
+            if (vk < renderer.keyboard_state.len) {
                 // This callback runs on the FLTK thread while the guest thread
                 // reads the table under input_mutex, so the write takes the
                 // same lock: an unsynchronized byte here is a half-updated
                 // table for GetKeyboardState and the shift lookup in
                 // charFromVk.
                 renderer.input_mutex.lock();
-                renderer.keyboard_state[vk] = 0x80;
-                renderer.input_mutex.unlock();
-            }
-        },
-        c.FLTK_EVT_KEY_UP => {
-            if (renderer.on_key_event) |cb| cb(@intCast(param1), false);
-            const vk: usize = @intCast(param1);
-            if (vk < 256) {
-                renderer.input_mutex.lock();
-                renderer.keyboard_state[vk] = 0;
+                renderer.keyboard_state[vk] = if (is_down) 0x80 else 0;
                 renderer.input_mutex.unlock();
             }
         },
@@ -562,21 +468,11 @@ fn eventCallback(event_type: c_int, param1: c_int, param2: c_int) callconv(.c) v
         c.FLTK_EVT_RESIZE => {
             if (renderer.on_resize) |cb| cb(param1, param2, 0); // SIZE_RESTORED = 0
         },
-        c.FLTK_EVT_LDOWN => {
-            if (renderer.on_mouse_event) |cb| cb(0x0201, param1, param2); // WM_LBUTTONDOWN
-        },
-        c.FLTK_EVT_LUP => {
-            if (renderer.on_mouse_event) |cb| cb(0x0202, param1, param2); // WM_LBUTTONUP
-        },
-        c.FLTK_EVT_RDOWN => {
-            if (renderer.on_mouse_event) |cb| cb(0x0204, param1, param2); // WM_RBUTTONDOWN
-        },
-        c.FLTK_EVT_RUP => {
-            if (renderer.on_mouse_event) |cb| cb(0x0205, param1, param2); // WM_RBUTTONUP
-        },
-        c.FLTK_EVT_MOVE => {
-            if (renderer.on_mouse_event) |cb| cb(0x0200, param1, param2); // WM_MOUSEMOVE
-        },
+        c.FLTK_EVT_LDOWN => mouseEvent(constants.WM_LBUTTONDOWN, param1, param2),
+        c.FLTK_EVT_LUP => mouseEvent(constants.WM_LBUTTONUP, param1, param2),
+        c.FLTK_EVT_RDOWN => mouseEvent(constants.WM_RBUTTONDOWN, param1, param2),
+        c.FLTK_EVT_RUP => mouseEvent(constants.WM_RBUTTONUP, param1, param2),
+        c.FLTK_EVT_MOVE => mouseEvent(constants.WM_MOUSEMOVE, param1, param2),
         c.FLTK_EVT_WHEEL => {
             if (renderer.on_wheel_event) |cb| cb(param1, 0, 0);
         },
@@ -608,16 +504,17 @@ fn eventCallback(event_type: c_int, param1: c_int, param2: c_int) callconv(.c) v
     }
 }
 
+fn mouseEvent(msg: u32, x: c_int, y: c_int) void {
+    if (renderer.on_mouse_event) |cb| cb(msg, x, y);
+}
+
 /// Called on the FLTK thread when the native file chooser closes.
 fn fileCallback(path: [*c]const u8, cancelled: c_int) callconv(.c) void {
     if (cancelled != 0) {
         if (renderer.on_cancel_dialog) |cb| cb();
         return;
     }
-    const path_slice = std.mem.span(@as([*:0]const u8, @ptrCast(path)));
-    if (renderer.on_file_uploaded) |cb| {
-        cb(path_slice);
-    }
+    if (renderer.on_file_uploaded) |cb| cb(std.mem.span(path));
 }
 
 /// Called on the FLTK thread when the font chooser closes (OK or Cancel).
@@ -626,20 +523,9 @@ fn fontCallback(face: [*c]const u8, size: c_int, bold: c_int, italic: c_int, can
         if (renderer.on_cancel_dialog) |cb| cb();
         return;
     }
-    const face_slice = std.mem.span(@as([*:0]const u8, @ptrCast(face)));
-    if (renderer.on_font_chosen) |cb| {
-        // Copy immediately — the comdlg stub stores the face in its own buffer.
-        // The callback copies synchronously, so release the dupe here or
-        // every ChooseFont leaks it for the life of the process. A failed
-        // dupe drops the chosen font on the floor (the dialog already
-        // closed OK), so report it instead of silently discarding the pick.
-        const owned = g_allocator.dupe(u8, face_slice) catch |err| {
-            log.err("FLTK: fontCallback dupe of '{s}' failed, chosen font dropped: {t}", .{ face_slice, err });
-            return;
-        };
-        defer g_allocator.free(owned);
-        cb(owned, size, bold != 0, italic != 0);
-    }
+    // The callback copies synchronously: the comdlg stub stores the face in
+    // its own buffer.
+    if (renderer.on_font_chosen) |cb| cb(std.mem.span(face), size, bold != 0, italic != 0);
 }
 
 /// Called on the FLTK thread when the print dialog closes (Print or Cancel).
@@ -653,29 +539,9 @@ fn printCallback(from_page: c_int, to_page: c_int, copies: c_int, cancelled: c_i
 
 /// Called on the FLTK thread when the find/replace dialog acts.
 fn findCallback(action: [*c]const u8, find_text: [*c]const u8, replace_text: [*c]const u8, match_case: c_int, search_down: c_int) callconv(.c) void {
+    // The callback copies synchronously (findWriteBackAndNotify).
     if (renderer.on_find_action) |cb| {
-        const a = std.mem.span(@as([*:0]const u8, @ptrCast(action)));
-        const f = std.mem.span(@as([*:0]const u8, @ptrCast(find_text)));
-        const r = std.mem.span(@as([*:0]const u8, @ptrCast(replace_text)));
-        const owned_a = g_allocator.dupe(u8, a) catch |err| {
-            log.err("FLTK: findCallback dupe of action text failed, find/replace action dropped: {t}", .{err});
-            return;
-        };
-        defer g_allocator.free(owned_a);
-        const owned_f = g_allocator.dupe(u8, f) catch |err| {
-            log.err("FLTK: findCallback dupe of find text failed, find/replace action dropped: {t}", .{err});
-            return;
-        };
-        defer g_allocator.free(owned_f);
-        const owned_r = g_allocator.dupe(u8, r) catch |err| {
-            log.err("FLTK: findCallback dupe of replace text failed, find/replace action dropped: {t}", .{err});
-            return;
-        };
-        defer g_allocator.free(owned_r);
-        // Callbacks copy synchronously (findWriteBackAndNotify), so the
-        // defers above release every dupe; owned_f/owned_r also release
-        // when a later dupe fails.
-        cb(owned_a, owned_f, owned_r, match_case != 0, search_down != 0);
+        cb(std.mem.span(action), std.mem.span(find_text), std.mem.span(replace_text), match_case != 0, search_down != 0);
     }
 }
 
@@ -779,12 +645,7 @@ pub fn pushFrame() void {
 
 /// Sets the window title.
 pub fn setTitle(title: []const u8) void {
-    // Copy the title since the caller's buffer may be reused
-    const owned = g_allocator.dupe(u8, title) catch |e| {
-        log.err("fltk: setTitle copy failed: {}", .{e});
-        return;
-    };
-    enqueue(.{ .set_title = owned });
+    enqueueCopy(.set_title, "setTitle", title);
 }
 
 /// Sets the window position and size.
@@ -801,35 +662,27 @@ pub fn setResolution(w: u32, h: u32) void {
 
 /// Updates the window icon from a base64-encoded string.
 pub fn setIcon(json: []const u8) void {
-    const owned = g_allocator.dupe(u8, json) catch |e| {
-        log.err("fltk: setIcon copy failed: {}", .{e});
-        return;
-    };
-    enqueue(.{ .set_icon = owned });
+    enqueueCopy(.set_icon, "setIcon", json);
 }
 
 // --- Menu ---
 
 /// Configures the window menu using a JSON definition.
 pub fn setMenu(json: []const u8) void {
-    const owned = g_allocator.dupe(u8, json) catch |e| {
-        log.err("fltk: setMenu copy failed: {}", .{e});
-        return;
-    };
-    enqueue(.{ .set_menu = owned });
+    enqueueCopy(.set_menu, "setMenu", json);
 }
 
 /// Enables or disables a menu item by ID.
 pub fn enableMenuItem(id: u32, enabled: bool) void {
     if (build_options.use_fltk) {
-        c.fltk_enable_menu_item(@intCast(id), if (enabled) 1 else 0);
+        c.fltk_enable_menu_item(@intCast(id), @intFromBool(enabled));
     }
 }
 
 /// Checks or unchecks a menu item by ID.
 pub fn checkMenuItem(id: u32, checked: bool) void {
     if (build_options.use_fltk) {
-        c.fltk_check_menu_item(@intCast(id), if (checked) 1 else 0);
+        c.fltk_check_menu_item(@intCast(id), @intFromBool(checked));
     }
 }
 
@@ -886,8 +739,7 @@ pub fn setEditText(text: []const u8) void {
 /// this for guest-driven updates).
 fn editTextCallback(text: [*c]const u8) callconv(.c) void {
     if (text == null) return;
-    const text_slice = std.mem.span(@as([*:0]const u8, @ptrCast(text)));
-    renderer.setEditTextFromSlice(text_slice);
+    renderer.setEditTextFromSlice(std.mem.span(text));
 }
 
 // --- Status Bar ---
@@ -908,11 +760,7 @@ pub fn setStatusBarText(part: usize, text: []const u8) void {
 
 /// Copies text to the system clipboard.
 pub fn setClipboard(text: []const u8) void {
-    const owned = g_allocator.dupe(u8, text) catch |e| {
-        log.err("fltk: setClipboard copy failed: {}", .{e});
-        return;
-    };
-    enqueue(.{ .set_clipboard = owned });
+    enqueueCopy(.set_clipboard, "setClipboard", text);
 }
 
 // --- Context Menu ---
@@ -962,20 +810,12 @@ pub fn showMessageBoxTyped(title: []const u8, text: []const u8, u_type: u32) i32
 
 /// Shows a modal dialog with the given JSON definition.
 pub fn showDialog(json: []const u8) void {
-    const owned = g_allocator.dupe(u8, json) catch |e| {
-        log.err("fltk: showDialog copy failed: {}", .{e});
-        return;
-    };
-    enqueue(.{ .show_dialog = owned });
+    enqueueCopy(.show_dialog, "showDialog", json);
 }
 
 /// Displays a collection of controls in the main window.
 pub fn showControls(json: []const u8) void {
-    const owned = g_allocator.dupe(u8, json) catch |e| {
-        log.err("fltk: showControls copy failed: {}", .{e});
-        return;
-    };
-    enqueue(.{ .show_controls = owned });
+    enqueueCopy(.show_controls, "showControls", json);
 }
 
 /// Adds a control (button/label/status bar/progress bar) to the window.
@@ -1080,14 +920,3 @@ pub fn closeDialog() void {
 pub fn closeFindDialog() void {
     enqueue(.close_find_dialog);
 }
-
-// --- Audio ---
-
-/// Unimplemented in the FLTK backend.
-pub fn setVolume(_: f32) void {}
-
-/// Unimplemented in the FLTK backend.
-pub fn setAudioFormat(_: u32, _: u16, _: u16) void {}
-
-/// Unimplemented in the FLTK backend.
-pub fn pushAudio(_: []const u8) void {}
