@@ -95,28 +95,10 @@ pub fn CharLowerW(lpsz: usize) callconv(w32cc.WINAPI) usize {
 }
 
 fn mapWideCase(str: [*]u16, upper: bool) void {
-    // Bounded like trace.c_span_w (32768 units): the bounded twin
-    // mapWideCaseBounded already caps at the caller's count; this
-    // unbounded form caps at the c_span_w window instead of scanning
-    // past an unterminated buffer (and past its end for a surrogate
-    // pair starting at the last unit).
+    // Capped at the trace.c_span_w window (32768 units) instead of scanning
+    // past an unterminated buffer.
     const len = std.mem.findScalarPos(u16, str[0..32768], 0, 0) orelse 32768;
-    var i: usize = 0;
-    while (i < len) : (i += 1) {
-        const unit = str[i];
-        if (unit >= 0xD800 and unit < 0xDC00 and i + 1 < len and str[i + 1] >= 0xDC00 and str[i + 1] < 0xE000) {
-            const cp: u21 = 0x10000 + ((@as(u21, unit) - 0xD800) << 10) + (@as(u21, str[i + 1]) - 0xDC00);
-            const mapped = if (upper) text_utils.upperCodepoint(cp) else text_utils.lowerCodepoint(cp);
-            if (mapped != cp) {
-                const v = mapped - 0x10000;
-                str[i] = @intCast(0xD800 + (v >> 10));
-                str[i + 1] = @intCast(0xDC00 + (v & 0x3FF));
-            }
-            i += 1;
-            continue;
-        }
-        if (unit < 0xD800 or unit >= 0xE000) str[i] = if (upper) unicase.toUpper(unit) else unicase.toLower(unit);
-    }
+    mapWideCaseBounded(str, len, upper);
 }
 
 pub fn CharNextW(lpsz: usize) callconv(w32cc.WINAPI) usize {
