@@ -83,21 +83,8 @@ pub fn init() !void {
     clients = .empty;
     sent_frame = try g_allocator.alloc(u8, renderer.framebuf_bytes);
 
-    // Clear buffer to black (BGRA pixel order: B=0, G=0, R=0, A=255). One
-    // pixel seeded, then doubling memcopies — the renderer.fillBtnface
-    // shape — instead of 1M strided single-byte stores the compiler cannot
-    // vectorize (stride 4 defeats auto-vectorization). Runs once at init,
-    // so this is size, not rate: 4 MiB either way.
-    const fb = renderer.global_framebuf[0..renderer.framebuf_bytes];
-    if (fb.len >= 4) {
-        @memcpy(fb[0..4], &[4]u8{ 0, 0, 0, 255 });
-        var filled: usize = 4;
-        while (filled < fb.len) {
-            const n = @min(filled, fb.len - filled);
-            @memcpy(fb[filled..][0..n], fb[0..n]);
-            filled += n;
-        }
-    }
+    // Black until the guest paints.
+    renderer.fillPixels(renderer.framebuf_bytes, .{ 0, 0, 0, 255 });
 
     if (comptime platform.is_native) {
         const thread = try std.Thread.spawn(.{}, serverLoop, .{});
@@ -431,37 +418,31 @@ fn errorFrame(msg: []const u8, buf: []u8) ?[]const u8 {
 /// `sendError` only runs on that thread, so no synchronization is needed.
 threadlocal var current_client_id: u64 = 0;
 
+/// Warns under the connection's own id when there is one.
+fn warnClient(comptime fmt: []const u8, args: anytype) void {
+    if (current_client_id != 0) {
+        log.warn("WebUI: client {d}: " ++ fmt, .{current_client_id} ++ args);
+    } else {
+        log.warn("WebUI: " ++ fmt, args);
+    }
+}
+
 fn sendError(ws: *std.http.Server.WebSocket, msg: []const u8) void {
-    const client_id = current_client_id;
     // Every rejection message reaches the operator log as well as the
     // client: before this, the dozens of validation failures below
     // (bad field, out of range, oversize payload) were visible only to
     // the browser tab, so a stale or buggy client was indistinguishable
     // host-side from a silent drop. Name the client so the rejection
     // joins its `WebSocket connected`/`disconnected` records.
-    if (client_id != 0) {
-        log.warn("WebUI: client {d}: rejected client message: {s}", .{ client_id, msg });
-    } else {
-        log.warn("WebUI: rejected client message: {s}", .{msg});
-    }
+    warnClient("rejected client message: {s}", .{msg});
     var buf: [max_error_message_len * 6 + 64]u8 = undefined;
     const json = errorFrame(msg, &buf) orelse {
-        if (client_id != 0) {
-            log.warn("WebUI: client {d}: error frame for '{s}' did not fit its buffer", .{ client_id, msg });
-        } else {
-            log.warn("WebUI: error frame for '{s}' did not fit its buffer", .{msg});
-        }
+        warnClient("error frame for '{s}' did not fit its buffer", .{msg});
         return;
     };
     ws_write_mutex.lock();
     defer ws_write_mutex.unlock();
-    ws.writeMessage(json, .text) catch |err| {
-        if (client_id != 0) {
-            log.warn("WebUI: client {d}: failed to send error frame ('{s}'): {}", .{ client_id, msg, err });
-        } else {
-            log.warn("WebUI: failed to send error frame ('{s}'): {}", .{ msg, err });
-        }
-    };
+    ws.writeMessage(json, .text) catch |err| warnClient("failed to send error frame ('{s}'): {}", .{ msg, err });
 }
 
 /// What the status bar shows after a desktop icon or a Start menu entry is
@@ -619,14 +600,12 @@ const PrintRequest = struct {
 /// type. On failure the rejection reason is written to `reason` as a
 /// NUL-terminated string, which is what the caller reports to the client.
 fn parsePrintRequest(object: std.json.ObjectMap, reason: []u8) error{Malformed}!PrintRequest {
-    const from_page = std.math.cast(i32, jsonInt(object, "from") orelse return reject(
-        reason,
-        "print_chosen requires integer fields \"from\" and \"to\"",
-    )) orelse return reject(reason, "print_chosen field \"from\" is out of range");
-    const to_page = std.math.cast(i32, jsonInt(object, "to") orelse return reject(
-        reason,
-        "print_chosen requires integer fields \"from\" and \"to\"",
-    )) orelse return reject(reason, "print_chosen field \"to\" is out of range");
+    const message_type = "print_chosen";
+    const required = "print_chosen requires integer fields \"from\" and \"to\"";
+    const from = jsonInt(object, "from") orelse return reject(reason, required);
+    const from_page = try narrow(i32, from, message_type, "from", reason);
+    const to = jsonInt(object, "to") orelse return reject(reason, required);
+    const to_page = try narrow(i32, to, message_type, "to", reason);
     if (from_page < 1 or to_page < 1) {
         return reject(reason, "print_chosen fields \"from\" and \"to\" must be positive");
     }
@@ -636,19 +615,7 @@ fn parsePrintRequest(object: std.json.ObjectMap, reason: []u8) error{Malformed}!
     // the callback cannot hold) with one would print a different run than
     // the client asked for, where `page_setup_chosen` refuses the same
     // shape instead of substituting its default.
-    const copies: i32 = blk: {
-        if (object.get("copies")) |_| {
-            const raw = jsonInt(object, "copies") orelse return reject(
-                reason,
-                "print_chosen field \"copies\" must be an integer",
-            );
-            break :blk std.math.cast(i32, raw) orelse return reject(
-                reason,
-                "print_chosen field \"copies\" is out of range",
-            );
-        }
-        break :blk 1;
-    };
+    const copies = try optionalInt(i32, object, "copies", 1, message_type, reason);
     if (copies < 1) {
         return reject(reason, "print_chosen field \"copies\" must be positive");
     }
@@ -667,25 +634,20 @@ const FontRequest = struct {
 /// Reads `{ face, size, bold, italic }`. `face` and `size` are required; the
 /// styles default to off, as the dialog shows them.
 fn parseFontRequest(object: std.json.ObjectMap, reason: []u8) error{Malformed}!FontRequest {
-    const face = jsonStr(object, "face") orelse return reject(
-        reason,
-        "font_chosen requires a string field \"face\" and an integer field \"size\"",
-    );
-    const pt_size = std.math.cast(i32, jsonInt(object, "size") orelse return reject(
-        reason,
-        "font_chosen requires a string field \"face\" and an integer field \"size\"",
-    )) orelse return reject(reason, "font_chosen field \"size\" is out of range");
+    const message_type = "font_chosen";
+    const required = "font_chosen requires a string field \"face\" and an integer field \"size\"";
+    const face = jsonStr(object, "face") orelse return reject(reason, required);
+    const size = jsonInt(object, "size") orelse return reject(reason, required);
+    const pt_size = try narrow(i32, size, message_type, "size", reason);
     if (pt_size < 1) return reject(reason, "font_chosen field \"size\" must be positive");
     // `bold` and `italic` default to off only when absent. A present value of
     // the wrong type is refused by name, like `copies` in `parsePrintRequest`,
     // rather than silently answering with the style off.
-    const bold = try optionalBool(object, "bold", false, "font_chosen", reason);
-    const italic = try optionalBool(object, "italic", false, "font_chosen", reason);
     return .{
         .face = face,
         .size = pt_size,
-        .bold = bold,
-        .italic = italic,
+        .bold = try optionalBool(object, "bold", false, message_type, reason),
+        .italic = try optionalBool(object, "italic", false, message_type, reason),
     };
 }
 
@@ -715,9 +677,9 @@ fn parsePageSetupRequest(object: std.json.ObjectMap, reason: []u8) error{Malform
     const required = "page_setup_chosen requires integer fields \"left\" and \"top\"";
     const left = jsonInt(object, "left") orelse return reject(reason, required);
     const top = jsonInt(object, "top") orelse return reject(reason, required);
-    const paper_w = try optionalI32(object, "paperW", default_paper_width, "page_setup_chosen", reason);
-    const paper_h = try optionalI32(object, "paperH", default_paper_height, "page_setup_chosen", reason);
-    const orientation = try optionalI32(object, "orientation", 0, "page_setup_chosen", reason);
+    const paper_w = try optionalInt(i32, object, "paperW", default_paper_width, "page_setup_chosen", reason);
+    const paper_h = try optionalInt(i32, object, "paperH", default_paper_height, "page_setup_chosen", reason);
+    const orientation = try optionalInt(i32, object, "orientation", 0, "page_setup_chosen", reason);
     // A paper size of zero or less has no page, and an orientation other than
     // portrait or landscape is not a setup the guest dialog can apply.
     if (paper_w <= 0 or paper_h <= 0) {
@@ -727,53 +689,40 @@ fn parsePageSetupRequest(object: std.json.ObjectMap, reason: []u8) error{Malform
         return reject(reason, "page_setup_chosen field \"orientation\" must be 0 or 1");
     }
     return .{
-        .left = try narrowToI32(left, "page_setup_chosen", "left", reason),
-        .top = try narrowToI32(top, "page_setup_chosen", "top", reason),
-        .right = try optionalI32(object, "right", 0, "page_setup_chosen", reason),
-        .bottom = try optionalI32(object, "bottom", 0, "page_setup_chosen", reason),
+        .left = try narrow(i32, left, "page_setup_chosen", "left", reason),
+        .top = try narrow(i32, top, "page_setup_chosen", "top", reason),
+        .right = try optionalInt(i32, object, "right", 0, "page_setup_chosen", reason),
+        .bottom = try optionalInt(i32, object, "bottom", 0, "page_setup_chosen", reason),
         .paper_w = paper_w,
         .paper_h = paper_h,
         .orientation = orientation,
     };
 }
 
-/// Narrows a client's integer to the i32 a dialog callback takes. Truncating
-/// would answer with a different number than the client sent, so a value that
-/// does not fit is refused by name.
-fn narrowToI32(raw: i64, message_type: []const u8, key: []const u8, reason: []u8) error{Malformed}!i32 {
-    return std.math.cast(i32, raw) orelse blk: {
-        var msg_buf: [128]u8 = undefined;
-        const msg = std.mem.print(&msg_buf, "{s} field \"{s}\" is out of range", .{ message_type, key }) catch
-            "field is out of range";
-        break :blk reject(reason, msg);
-    };
+/// Narrows a client's integer to the type its handler takes. Truncating would
+/// answer with a different number than the client sent, so a value that does
+/// not fit is refused by name.
+fn narrow(comptime T: type, raw: i64, message_type: []const u8, key: []const u8, reason: []u8) error{Malformed}!T {
+    return std.math.cast(T, raw) orelse rejectField(reason, message_type, key, "is out of range");
 }
 
 /// A field with a default: only an absent field takes the default. A present
-/// value of the wrong type is refused by name, as `copies` in
-/// `parsePrintRequest` is, rather than answered with a margin or paper size
-/// the client never chose; a value too large for the callback is refused by
-/// `narrowToI32`.
-fn optionalI32(
+/// value of the wrong type is refused by name rather than answered with a
+/// value the client never chose; one too large for `T` is refused by `narrow`.
+fn optionalInt(
+    comptime T: type,
     object: std.json.ObjectMap,
     key: []const u8,
-    default: i32,
+    default: T,
     message_type: []const u8,
     reason: []u8,
-) error{Malformed}!i32 {
+) error{Malformed}!T {
     if (object.get(key) == null) return default;
-    const raw = jsonInt(object, key) orelse {
-        var msg_buf: [128]u8 = undefined;
-        const msg = std.mem.print(&msg_buf, "{s} field \"{s}\" must be an integer", .{ message_type, key }) catch
-            "field must be an integer";
-        return reject(reason, msg);
-    };
-    return narrowToI32(raw, message_type, key, reason);
+    const raw = jsonInt(object, key) orelse return rejectField(reason, message_type, key, "must be an integer");
+    return narrow(T, raw, message_type, key, reason);
 }
 
-/// A boolean field with a default: only an absent field takes the default. A
-/// present value of the wrong type is refused by name, as `copies` in
-/// `parsePrintRequest` is.
+/// `optionalInt` for a boolean field.
 fn optionalBool(
     object: std.json.ObjectMap,
     key: []const u8,
@@ -782,13 +731,26 @@ fn optionalBool(
     reason: []u8,
 ) error{Malformed}!bool {
     const value = object.get(key) orelse return default;
-    if (value != .bool) {
-        var msg_buf: [128]u8 = undefined;
-        const msg = std.mem.print(&msg_buf, "{s} field \"{s}\" must be a boolean", .{ message_type, key }) catch
-            "field must be a boolean";
-        return reject(reason, msg);
-    }
-    return value.bool;
+    return if (value == .bool) value.bool else rejectField(reason, message_type, key, "must be a boolean");
+}
+
+/// `optionalInt` for a string field.
+fn optionalStr(
+    object: std.json.ObjectMap,
+    key: []const u8,
+    default: []const u8,
+    message_type: []const u8,
+    reason: []u8,
+) error{Malformed}![]const u8 {
+    if (object.get(key) == null) return default;
+    return jsonStr(object, key) orelse rejectField(reason, message_type, key, "must be a string");
+}
+
+/// `reject` with a message naming the field at fault.
+fn rejectField(reason: []u8, message_type: []const u8, key: []const u8, comptime problem: []const u8) error{Malformed} {
+    var msg_buf: [128]u8 = undefined;
+    return reject(reason, std.mem.print(&msg_buf, "{s} field \"{s}\" " ++ problem, .{ message_type, key }) catch
+        "field " ++ problem);
 }
 
 /// Writes `msg` to `reason` and fails, so a rejection reason lives next to the
@@ -836,6 +798,29 @@ fn hostAllowed(req: *const std.http.Server.Request) bool {
     return false;
 }
 
+/// Answers a request the server will not serve and ends its connection.
+fn refuse(
+    stream: std.Io.net.Stream,
+    req: *std.http.Server.Request,
+    status: std.http.Status,
+    body: []const u8,
+    allow: ?[]const u8,
+) !void {
+    try respondStatus(req, status, body, allow);
+    stream.close(runtime.io());
+}
+
+/// Drops `stream` from the broadcast list; false when a failed broadcast
+/// already did, and closed it. Call with `clients_mutex` held.
+fn deregister(stream: std.Io.net.Stream) bool {
+    for (clients.items, 0..) |entry, i| {
+        if (entry.stream.socket.handle != stream.socket.handle) continue;
+        _ = clients.swapRemove(i);
+        return true;
+    }
+    return false;
+}
+
 fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
     // Name this connection's rejections in `sendError` (see its comment):
     // one handler thread serves one connection, so the threadlocal holds
@@ -873,32 +858,27 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
         if (std.mem.eql(u8, req_path, "/ws")) {
             if (!hostAllowed(&req)) {
                 log.warn("WebUI: client {d}: WebSocket upgrade refused, host not allowed", .{client_id});
-                try respondStatus(&req, .forbidden, "Forbidden", null);
-                return stream.close(runtime.io());
+                return refuse(stream, &req, .forbidden, "Forbidden", null);
             }
             if (!originAllowed(&req)) {
                 log.warn("WebUI: client {d}: WebSocket upgrade refused, origin not allowed", .{client_id});
-                try respondStatus(&req, .forbidden, "Forbidden", null);
-                return stream.close(runtime.io());
+                return refuse(stream, &req, .forbidden, "Forbidden", null);
             }
             if (!methodAllowed(req.head.method, websocket_allowed_methods)) {
                 log.warn("WebUI: client {d}: WebSocket upgrade refused, method {s} not allowed", .{ client_id, @tagName(req.head.method) });
-                try respondStatus(&req, .method_not_allowed, "Method not allowed", websocket_allowed_methods);
-                return stream.close(runtime.io());
+                return refuse(stream, &req, .method_not_allowed, "Method not allowed", websocket_allowed_methods);
             }
             const upgrade = req.upgradeRequested();
             if (upgrade != .websocket) {
                 log.warn("WebUI: client {d}: WebSocket upgrade refused, no upgrade requested", .{client_id});
-                try respondStatus(&req, .bad_request, "Expected websocket upgrade", null);
-                return stream.close(runtime.io());
+                return refuse(stream, &req, .bad_request, "Expected websocket upgrade", null);
             }
 
             clients_mutex.lock();
             if (clients.items.len >= max_ws_clients) {
                 clients_mutex.unlock();
                 log.warn("WebUI: client {d}: WebSocket upgrade refused, {d} clients already registered", .{ client_id, max_ws_clients });
-                try respondStatus(&req, .service_unavailable, "Too many clients", null);
-                return stream.close(runtime.io());
+                return refuse(stream, &req, .service_unavailable, "Too many clients", null);
             }
             clients.append(g_allocator, .{ .stream = stream, .client_id = client_id }) catch |err| {
                 // Registration failed, so broadcasts will never reach this
@@ -915,12 +895,7 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 // broadcasts keep writing to the closing fd. handleClient
                 // closes the stream on this error return.
                 clients_mutex.lock();
-                for (clients.items, 0..) |entry, idx| {
-                    if (entry.stream.socket.handle == stream.socket.handle) {
-                        _ = clients.swapRemove(idx);
-                        break;
-                    }
-                }
+                _ = deregister(stream);
                 clients_mutex.unlock();
                 return err;
             };
@@ -978,15 +953,7 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             // recycled descriptor. The still-registered case (normal exit)
             // owns the close instead, under the same lock.
             clients_mutex.lock();
-            var still_registered = false;
-            for (clients.items, 0..) |entry, i| {
-                if (entry.stream.socket.handle == stream.socket.handle) {
-                    _ = clients.swapRemove(i);
-                    still_registered = true;
-                    break;
-                }
-            }
-            if (still_registered) stream.close(runtime.io());
+            if (deregister(stream)) stream.close(runtime.io());
             clients_mutex.unlock();
             log.info("WebUI: client {d}: WebSocket disconnected", .{client_id});
         } else {
@@ -1000,35 +967,25 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             // (HTTP/1.1), so refusing absence costs no legitimate client.
             if (!hostAllowed(&req)) {
                 log.warn("WebUI: client {d}: static request refused, host not allowed", .{client_id});
-                try respondStatus(&req, .forbidden, "Forbidden", null);
-                return stream.close(runtime.io());
+                return refuse(stream, &req, .forbidden, "Forbidden", null);
             }
             if (!methodAllowed(req.head.method, static_allowed_methods)) {
                 log.warn("WebUI: client {d}: static request refused, method {s} not allowed for {s}", .{ client_id, @tagName(req.head.method), req_path });
-                try respondStatus(&req, .method_not_allowed, "Method not allowed", static_allowed_methods);
-                return stream.close(runtime.io());
+                return refuse(stream, &req, .method_not_allowed, "Method not allowed", static_allowed_methods);
             }
 
             var file_path_buf: [256]u8 = undefined;
             var asset_path = req_path;
             if (std.mem.eql(u8, asset_path, "/")) asset_path = "/index.html";
 
-            // The document and the favicon are served from the build, not
-            // from disk: the document names the assets by digest, and only
-            // this build knows those digests. Both keep stable URLs.
-            if (std.mem.eql(u8, asset_path, "/index.html")) {
-                const assets = @import("web_assets");
-                try respondStaticContent(&req, assets.index_html, contentTypeForPath(asset_path).?);
-                continue;
-            }
-            if (std.mem.eql(u8, asset_path, "/assets/favicon.svg")) {
-                const assets = @import("web_assets");
-                try respondStaticContent(&req, @field(assets, "assets/favicon.svg"), contentTypeForPath(asset_path).?);
-                continue;
-            }
-            if (std.mem.eql(u8, asset_path, "/assets/og.png")) {
-                const assets = @import("web_assets");
-                try respondStaticContent(&req, @field(assets, "assets/og.png"), contentTypeForPath(asset_path).?);
+            // The document, favicon and social card are served from the build,
+            // not from disk: the document names the assets by digest, and only
+            // this build knows those digests. All keep stable URLs.
+            if (std.mem.eql(u8, asset_path, "/index.html") or
+                std.mem.eql(u8, asset_path, "/assets/favicon.svg") or
+                std.mem.eql(u8, asset_path, "/assets/og.png"))
+            {
+                try respondStaticContent(&req, embeddedByPath(asset_path).?, contentTypeForPath(asset_path).?);
                 continue;
             }
 
@@ -1040,8 +997,7 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             if (urlDigest(asset_path)) |digest| {
                 const content = embeddedContent(digest) orelse {
                     log.warn("WebUI: client {d}: digested asset not embedded: {s}", .{ client_id, asset_path });
-                    try respondStatus(&req, .not_found, "Not found", null);
-                    return stream.close(runtime.io());
+                    return refuse(stream, &req, .not_found, "Not found", null);
                 };
                 try respondStaticContent(&req, content, contentTypeForPath(asset_path).?);
                 continue;
@@ -1055,13 +1011,11 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             switch (staticPathGate(asset_path)) {
                 .refused => {
                     log.warn("WebUI: client {d}: static request refused, path escapes asset root: {s}", .{ client_id, asset_path });
-                    try respondStatus(&req, .forbidden, "Forbidden", null);
-                    return stream.close(runtime.io());
+                    return refuse(stream, &req, .forbidden, "Forbidden", null);
                 },
                 .undeclared => {
                     log.warn("WebUI: client {d}: static request refused, asset not declared: {s}", .{ client_id, asset_path });
-                    try respondStatus(&req, .not_found, "Not found", null);
-                    return stream.close(runtime.io());
+                    return refuse(stream, &req, .not_found, "Not found", null);
                 },
                 .allowed => {},
             }
@@ -1072,8 +1026,7 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
                 // from a dead storage path. Named so a run of these is
                 // visible as one failure mode, not a dropped socket.
                 log.err("WebUI: client {d}: asset path too long for buffer: {s}", .{ client_id, asset_path });
-                try respondStatus(&req, .internal_server_error, "Internal server error", null);
-                return stream.close(runtime.io());
+                return refuse(stream, &req, .internal_server_error, "Internal server error", null);
             };
 
             // A declared asset requested by its plain name is served from
@@ -1087,21 +1040,12 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
             // each asset, hashed over the disk bytes. An edited file
             // (or a missing one) falls through to the disk read below
             // and revalidates on its own bytes, exactly as before.
-            var served_embedded = false;
             if (embeddedByPath(asset_path)) |embedded| {
-                if (std.Io.Dir.cwd().readFileAlloc(runtime.io(), full_path, std.heap.page_allocator, .limited(max_static_file_size))) |disk_bytes| {
-                    defer std.heap.page_allocator.free(disk_bytes);
-                    var disk_digest: [std.crypto.hash.sha2.Sha256.digest_length]u8 = undefined;
-                    std.crypto.hash.sha2.Sha256.hash(disk_bytes, &disk_digest, .{});
-                    if (sourceDigestForPath(asset_path)) |source_digest| {
-                        if (std.mem.eql(u8, &disk_digest, &source_digest)) {
-                            try respondStaticContent(&req, embedded, contentTypeForPath(asset_path) orelse "application/octet-stream");
-                            served_embedded = true;
-                        }
-                    }
-                } else |_| {}
+                if (diskCopyIsUnedited(asset_path, full_path)) {
+                    try respondStaticContent(&req, embedded, contentTypeForPath(asset_path) orelse "application/octet-stream");
+                    continue;
+                }
             }
-            if (served_embedded) continue;
 
             if (try respondAssetFromDisk(&req, asset_path, full_path, client_id) == .close_connection) {
                 return stream.close(runtime.io());
@@ -1109,6 +1053,17 @@ fn handleClientInner(stream: std.Io.net.Stream, client_id: u64) !void {
         }
     }
     stream.close(runtime.io());
+}
+
+/// Whether the file at `full_path` hashes to the source `asset_path` was
+/// embedded from.
+fn diskCopyIsUnedited(asset_path: []const u8, full_path: []const u8) bool {
+    const source_digest = sourceDigestForPath(asset_path) orelse return false;
+    const disk_bytes = std.Io.Dir.cwd().readFileAlloc(runtime.io(), full_path, std.heap.page_allocator, .limited(max_static_file_size)) catch return false;
+    defer std.heap.page_allocator.free(disk_bytes);
+    var disk_digest: [source_digest.len]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(disk_bytes, &disk_digest, .{});
+    return std.mem.eql(u8, &disk_digest, &source_digest);
 }
 
 /// What serving one request leaves for the connection.
@@ -1134,8 +1089,6 @@ fn respondAssetFromDisk(
             try respondStatus(req, .not_found, "Not found", null);
         } else {
             try respondStatus(req, .internal_server_error, "Internal server error", null);
-        }
-        if (err != error.FileNotFound) {
             log.err("WebUI: client {d}: cannot open {s}: {s}, ending the connection", .{ client_id, full_path, @errorName(err) });
         }
         return .close_connection;
@@ -1233,138 +1186,87 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
         sendError(ws, "field \"type\" must be a string");
         return;
     }
-    if (std.mem.eql(u8, type_val.string, "command")) {
-        if (jsonInt(root.object, "id")) |id| {
-            if (std.math.cast(u32, id)) |cmd_id| {
-                if (renderer.on_command) |cb| cb(cmd_id);
-            } else {
-                sendError(ws, "command field \"id\" is out of range");
-            }
-        } else {
-            sendError(ws, "command requires an integer field \"id\"");
-        }
-    } else if (std.mem.eql(u8, type_val.string, "open_file")) {
-        if (jsonStr(root.object, "filename")) |file_val| {
-            // `dir` defaults to Desktop only when it is absent. A present
-            // value of the wrong type is refused by name, like `copies` in
-            // `parsePrintRequest`, rather than opening a file from a
-            // directory the client did not name.
-            const dir_path: []const u8 = blk: {
-                if (root.object.get("dir")) |_| {
-                    break :blk jsonStr(root.object, "dir") orelse {
-                        sendError(ws, "open_file field \"dir\" must be a string");
-                        return;
-                    };
-                }
-                break :blk "Desktop";
-            };
+    var reason: [max_error_message_len]u8 = undefined;
+    handleMessage(root.object, type_val.string, &reason) catch |err| switch (err) {
+        error.Malformed => sendReason(ws, &reason),
+        error.UnknownType => {
+            // The client is told, but an operator debugging a stale or
+            // forward-versioned tab otherwise cannot see which type the
+            // server refused. Quote the type prefix only: the frame is
+            // client-controlled and log.emit neutralizes control characters.
+            log.warn("WebUI: client {d}: unknown message type '{s}' (len={d})", .{ client_id, type_val.string[0..text_utils.truncateUtf8(type_val.string, 64).len], msg.data.len });
+            sendError(ws, "unknown message type");
+        },
+    };
+}
 
-            var rel_buf: [1024]u8 = undefined;
-            const rel = std.mem.print(&rel_buf, "{s}/{s}", .{ dir_path, file_val }) catch {
-                sendError(ws, "Path too long");
-                return;
-            };
-            // Reject anything that resolves outside drive_c/
-            // (absolute, drive-qualified, "..", NUL).
-            var path_buf: [1024]u8 = undefined;
-            const resolved = path_utils.virtualPathToDriveC(rel, &path_buf);
-            if (resolved == 0) {
-                sendError(ws, "Invalid path");
-            } else if (!deliverLaunch(path_buf[0..resolved])) {
-                sendError(ws, launch_without_handler_message);
-            }
-        } else {
-            sendError(ws, "open_file requires a string field \"filename\"");
-        }
-    } else if (std.mem.eql(u8, type_val.string, "browse_directory")) {
-        // Client requests directory listing for navigation
-        if (jsonStr(root.object, "path")) |path_val| {
-            // Listing stays inside drive_c/; listDirectory
-            // resolves and rejects escaping paths itself.
-            renderer.listDirectory(path_val);
-        } else {
-            sendError(ws, "browse_directory requires a string field \"path\"");
-        }
-    } else if (std.mem.eql(u8, type_val.string, "launch")) {
+/// Resolves a path the client named and hands it to the waiting launch
+/// handler. Anything that resolves outside drive_c/ (absolute,
+/// drive-qualified, "..", NUL) is refused.
+fn launchPath(path: []const u8, reason: []u8) error{Malformed}!void {
+    var path_buf: [1024]u8 = undefined;
+    const resolved = path_utils.virtualPathToDriveC(path, &path_buf);
+    if (resolved == 0) return reject(reason, "Invalid path");
+    if (!deliverLaunch(path_buf[0..resolved])) return reject(reason, launch_without_handler_message);
+}
+
+/// The `text` payload of a sync message, refused past `max_sync_text_len`.
+fn syncText(object: std.json.ObjectMap, comptime message_type: []const u8, comptime oversize: []const u8, reason: []u8) error{Malformed}![]const u8 {
+    const text = jsonStr(object, "text") orelse return reject(reason, message_type ++ " requires a string field \"text\"");
+    return if (text.len > max_sync_text_len) reject(reason, oversize) else text;
+}
+
+/// Applies one message of type `kind` through the renderer callbacks. A
+/// message whose fields cannot be used fails with the text for the client in
+/// `reason`. Out-of-range integers are refused by name: narrowing one panics,
+/// and truncating it would act on a value the client never sent.
+fn handleMessage(object: std.json.ObjectMap, kind: []const u8, reason: []u8) error{ Malformed, UnknownType }!void {
+    if (std.mem.eql(u8, kind, "command")) {
+        const id = jsonInt(object, "id") orelse return reject(reason, "command requires an integer field \"id\"");
+        const cmd_id = try narrow(u32, id, kind, "id", reason);
+        if (renderer.on_command) |cb| cb(cmd_id);
+    } else if (std.mem.eql(u8, kind, "open_file")) {
+        const file = jsonStr(object, "filename") orelse return reject(reason, "open_file requires a string field \"filename\"");
+        const dir = try optionalStr(object, "dir", "Desktop", kind, reason);
+        var rel_buf: [1024]u8 = undefined;
+        const rel = std.mem.print(&rel_buf, "{s}/{s}", .{ dir, file }) catch return reject(reason, "Path too long");
+        try launchPath(rel, reason);
+    } else if (std.mem.eql(u8, kind, "browse_directory")) {
+        // Listing stays inside drive_c/; listDirectory resolves and rejects
+        // escaping paths itself.
+        renderer.listDirectory(jsonStr(object, "path") orelse
+            return reject(reason, "browse_directory requires a string field \"path\""));
+    } else if (std.mem.eql(u8, kind, "launch")) {
         // Desktop icon double-click: launch a file from drive_c/
-        if (jsonStr(root.object, "path")) |path_val| {
-            var path_buf: [1024]u8 = undefined;
-            const resolved = path_utils.virtualPathToDriveC(path_val, &path_buf);
-            if (resolved != 0) {
-                if (!deliverLaunch(path_buf[0..resolved])) {
-                    sendError(ws, launch_without_handler_message);
-                }
-            } else {
-                sendError(ws, "Invalid path");
-            }
-        } else {
-            sendError(ws, "launch requires a string field \"path\"");
-        }
-    } else if (std.mem.eql(u8, type_val.string, "resize")) {
-        const client_w = jsonInt(root.object, "clientW") orelse {
-            sendError(ws, "resize requires integer fields \"clientW\" and \"clientH\"");
-            return;
-        };
-        const client_h = jsonInt(root.object, "clientH") orelse {
-            sendError(ws, "resize requires integer fields \"clientW\" and \"clientH\"");
-            return;
-        };
-        const new_cw = std.math.cast(i32, client_w) orelse {
-            sendError(ws, "resize field \"clientW\" is out of range");
-            return;
-        };
-        const new_ch = std.math.cast(i32, client_h) orelse {
-            sendError(ws, "resize field \"clientH\" is out of range");
-            return;
-        };
+        try launchPath(jsonStr(object, "path") orelse
+            return reject(reason, "launch requires a string field \"path\""), reason);
+    } else if (std.mem.eql(u8, kind, "resize")) {
+        const required = "resize requires integer fields \"clientW\" and \"clientH\"";
+        const client_w = jsonInt(object, "clientW") orelse return reject(reason, required);
+        const client_h = jsonInt(object, "clientH") orelse return reject(reason, required);
+        const new_cw = try narrow(i32, client_w, kind, "clientW", reason);
+        const new_ch = try narrow(i32, client_h, kind, "clientH", reason);
         // A non-positive client size reaches the guest as a zero or
         // wrapped window dimension, so it is refused here rather
         // than dropped without telling the client.
         if (new_cw <= 0 or new_ch <= 0) {
-            sendError(ws, "resize fields \"clientW\" and \"clientH\" must be positive");
-            return;
+            return reject(reason, "resize fields \"clientW\" and \"clientH\" must be positive");
         }
-        // The callback takes a usize, which is 32 bits wide on
-        // wasm32: a client value above that narrows and panics. A present
-        // value of the wrong type is refused by name, like `copies`, rather
-        // than answered with the absent-field default; a negative value
-        // keeps the documented clamp to 0.
-        const size_type: usize = blk: {
-            if (root.object.get("sizeType")) |_| {
-                const raw = jsonInt(root.object, "sizeType") orelse {
-                    sendError(ws, "resize field \"sizeType\" must be an integer");
-                    return;
-                };
-                break :blk std.math.cast(usize, @max(raw, 0)) orelse {
-                    sendError(ws, "resize field \"sizeType\" is out of range");
-                    return;
-                };
-            }
-            break :blk 0;
-        };
+        // The callback takes a usize, which is 32 bits wide on wasm32. A
+        // negative value keeps the documented clamp to 0.
+        const raw_size_type = try optionalInt(i64, object, "sizeType", 0, kind, reason);
+        const size_type = try narrow(usize, @max(raw_size_type, 0), kind, "sizeType", reason);
         if (renderer.on_resize) |cb| cb(new_cw, new_ch, size_type);
-    } else if (std.mem.eql(u8, type_val.string, "close")) {
+    } else if (std.mem.eql(u8, kind, "close")) {
         if (renderer.on_close) |cb| cb();
-    } else if (std.mem.eql(u8, type_val.string, "font_chosen")) {
-        var reason: [128]u8 = undefined;
-        const request = parseFontRequest(root.object, &reason) catch {
-            sendReason(ws, &reason);
-            return;
-        };
+    } else if (std.mem.eql(u8, kind, "font_chosen")) {
+        const request = try parseFontRequest(object, reason);
         if (renderer.on_font_chosen) |cb| cb(request.face, request.size, request.bold, request.italic);
-    } else if (std.mem.eql(u8, type_val.string, "print_chosen")) {
-        var reason: [128]u8 = undefined;
-        const request = parsePrintRequest(root.object, &reason) catch {
-            sendReason(ws, &reason);
-            return;
-        };
+    } else if (std.mem.eql(u8, kind, "print_chosen")) {
+        const request = try parsePrintRequest(object, reason);
         if (renderer.on_print_chosen) |cb| cb(request.from, request.to, request.copies);
-    } else if (std.mem.eql(u8, type_val.string, "page_setup_chosen")) {
-        var reason: [128]u8 = undefined;
-        const request = parsePageSetupRequest(root.object, &reason) catch {
-            sendReason(ws, &reason);
-            return;
-        };
+    } else if (std.mem.eql(u8, kind, "page_setup_chosen")) {
+        const request = try parsePageSetupRequest(object, reason);
         if (renderer.on_page_setup_chosen) |cb| {
             cb(
                 request.left,
@@ -1376,258 +1278,106 @@ fn dispatchSocketMessage(ws: *std.http.Server.WebSocket, allocator: std.mem.Allo
                 request.orientation,
             );
         }
-    } else if (std.mem.eql(u8, type_val.string, "cancel_dialog")) {
+    } else if (std.mem.eql(u8, kind, "cancel_dialog")) {
         if (renderer.on_cancel_dialog) |cb| cb();
-    } else if (std.mem.eql(u8, type_val.string, "message_box_select")) {
-        const raw_id = jsonInt(root.object, "id") orelse {
-            sendError(ws, "message_box_select requires an integer field \"id\"");
-            return;
-        };
-        const chosen_id = std.math.cast(i32, raw_id) orelse {
-            sendError(ws, "message_box_select field \"id\" is out of range");
-            return;
-        };
+    } else if (std.mem.eql(u8, kind, "message_box_select")) {
+        const id = jsonInt(object, "id") orelse return reject(reason, "message_box_select requires an integer field \"id\"");
         // Result first, so a guest that observes chosen==true sees the id.
-        renderer.message_box_result.store(chosen_id, .release);
+        renderer.message_box_result.store(try narrow(i32, id, kind, "id", reason), .release);
         renderer.message_box_chosen.store(true, .release);
-    } else if (std.mem.eql(u8, type_val.string, "find_action")) {
-        // Parse: { action: "find_next"|"replace"|"replace_all"|"close",
-        //          findText: "...", replaceText: "...",
-        //          matchCase: bool, searchDown: bool }
-        const action = jsonStr(root.object, "action") orelse {
-            sendError(ws, "find_action requires string fields \"action\" and \"findText\"");
-            return;
-        };
-        const find_text = jsonStr(root.object, "findText") orelse {
-            sendError(ws, "find_action requires string fields \"action\" and \"findText\"");
-            return;
-        };
-        // `replaceText` defaults to empty only when it is absent. A present
-        // value of the wrong type is refused by name, like `matchCase`
-        // below, rather than replacing with empty text.
-        const replace_str: []const u8 = blk: {
-            if (root.object.get("replaceText")) |_| {
-                break :blk jsonStr(root.object, "replaceText") orelse {
-                    sendError(ws, "find_action field \"replaceText\" must be a string");
-                    return;
-                };
-            }
-            break :blk "";
-        };
-        // `matchCase` and `searchDown` default only when absent. A present
-        // value of the wrong type is refused by name, like `copies` in
-        // `parsePrintRequest`, rather than silently searching a different
-        // way than the client asked for.
-        var find_reason: [128]u8 = undefined;
-        const match_case = optionalBool(root.object, "matchCase", false, "find_action", &find_reason) catch {
-            sendReason(ws, &find_reason);
-            return;
-        };
-        const search_down = optionalBool(root.object, "searchDown", true, "find_action", &find_reason) catch {
-            sendReason(ws, &find_reason);
-            return;
-        };
+    } else if (std.mem.eql(u8, kind, "find_action")) {
+        // { action: "find_next"|"replace"|"replace_all"|"close",
+        //   findText: "...", replaceText: "...",
+        //   matchCase: bool, searchDown: bool }
+        const required = "find_action requires string fields \"action\" and \"findText\"";
+        const action = jsonStr(object, "action") orelse return reject(reason, required);
+        const find_text = jsonStr(object, "findText") orelse return reject(reason, required);
+        const replace_text = try optionalStr(object, "replaceText", "", kind, reason);
+        const match_case = try optionalBool(object, "matchCase", false, kind, reason);
+        const search_down = try optionalBool(object, "searchDown", true, kind, reason);
         if (!isFindAction(action)) {
-            sendError(ws, "find_action field \"action\" must be \"find_next\", \"replace\", \"replace_all\", or \"close\"");
-            return;
+            return reject(reason, "find_action field \"action\" must be \"find_next\", \"replace\", \"replace_all\", or \"close\"");
         }
-        if (renderer.on_find_action) |cb| cb(action, find_text, replace_str, match_case, search_down);
-    } else if (std.mem.eql(u8, type_val.string, "text_sync")) {
+        if (renderer.on_find_action) |cb| cb(action, find_text, replace_text, match_case, search_down);
+    } else if (std.mem.eql(u8, kind, "text_sync")) {
         // Frontend syncs textarea content to backend cache
-        if (jsonStr(root.object, "text")) |text| {
-            if (text.len > max_sync_text_len) {
-                sendError(ws, "Text payload exceeds maximum size");
-                return;
-            }
-            renderer.setEditTextFromSlice(text);
-        } else {
-            sendError(ws, "text_sync requires a string field \"text\"");
-        }
-    } else if (std.mem.eql(u8, type_val.string, "clipboard_sync")) {
+        renderer.setEditTextFromSlice(try syncText(object, "text_sync", "Text payload exceeds maximum size", reason));
+    } else if (std.mem.eql(u8, kind, "clipboard_sync")) {
         // Browser clipboard → backend clipboard buffer
-        if (jsonStr(root.object, "text")) |text| {
-            if (text.len > max_sync_text_len) {
-                sendError(ws, "Clipboard payload exceeds maximum size");
-                return;
-            }
-            renderer.setClipboard(text);
-        } else {
-            sendError(ws, "clipboard_sync requires a string field \"text\"");
-        }
-    } else if (std.mem.eql(u8, type_val.string, "color_selected")) {
+        renderer.setClipboard(try syncText(object, "clipboard_sync", "Clipboard payload exceeds maximum size", reason));
+    } else if (std.mem.eql(u8, kind, "color_selected")) {
         // Color dialog result: { color: 0xRRGGBB } (negative = cancel)
-        if (jsonInt(root.object, "color")) |color| {
-            if (color < 0) {
-                if (renderer.on_cancel_dialog) |cb| cb();
-            } else if (color > max_dialog_color) {
-                sendError(ws, "color_selected field \"color\" is out of range");
-            } else if (renderer.on_color_selected) |cb| {
-                cb(@intCast(@as(u64, @bitCast(color)) & 0xFFFFFF));
-            }
-        } else {
-            sendError(ws, "color_selected requires an integer field \"color\"");
+        const color = jsonInt(object, "color") orelse return reject(reason, "color_selected requires an integer field \"color\"");
+        if (color < 0) {
+            if (renderer.on_cancel_dialog) |cb| cb();
+        } else if (color > max_dialog_color) {
+            return rejectField(reason, kind, "color", "is out of range");
+        } else if (renderer.on_color_selected) |cb| {
+            cb(@intCast(color));
         }
-    } else if (std.mem.eql(u8, type_val.string, "listbox_select")) {
-        // Listbox item clicked: (id, index). Both fields narrow
-        // to the callback's types, so an out-of-range value is
-        // refused rather than narrowing, which panics and takes
-        // the whole emulator down.
-        const raw_id = jsonInt(root.object, "id") orelse {
-            sendError(ws, "listbox_select requires integer fields \"id\" and \"index\"");
-            return;
-        };
-        const raw_index = jsonInt(root.object, "index") orelse {
-            sendError(ws, "listbox_select requires integer fields \"id\" and \"index\"");
-            return;
-        };
-        const cb_id = std.math.cast(u32, raw_id) orelse {
-            sendError(ws, "listbox_select field \"id\" is out of range");
-            return;
-        };
-        const cb_index = std.math.cast(i32, raw_index) orelse {
-            sendError(ws, "listbox_select field \"index\" is out of range");
-            return;
-        };
-        if (renderer.on_listbox_select) |cb| {
-            cb(cb_id, cb_index);
-        }
-    } else if (std.mem.eql(u8, type_val.string, "context_menu_select")) {
-        // Context menu item selected. An id outside the callback's range is
-        // refused rather than truncated, which would select a different item
-        // than the client asked for, matching the check `command` and
-        // `listbox_select` apply.
-        if (contextMenuId(root.object)) |menu_id| {
-            // Result first so a guest that observes
-            // chosen==true also observes the result.
-            renderer.context_menu_result.store(menu_id, .release);
-            renderer.context_menu_chosen.store(true, .release);
-        } else {
-            sendError(ws, "context_menu_select requires an integer field \"id\" in u32 range");
-        }
-    } else if (std.mem.eql(u8, type_val.string, "set_volume")) {
-        if (jsonInt(root.object, "volume")) |pct| {
-            const linear = std.math.clamp(@as(f32, @floatFromInt(pct)) / 100.0, 0.0, 1.0);
-            if (renderer.on_volume_change) |cb| cb(linear);
-        } else {
-            sendError(ws, "set_volume requires an integer field \"volume\"");
-        }
-    } else if (std.mem.eql(u8, type_val.string, "keydown") or std.mem.eql(u8, type_val.string, "keyup")) {
-        const is_down = std.mem.eql(u8, type_val.string, "keydown");
-        if (jsonStr(root.object, "key")) |key| {
-            // A key with no Win32 equivalent is not an
-            // error: browsers report many more keys than
-            // the guest window can use.
-            const vk_code = mapBrowserKey(key);
-            if (vk_code != 0) {
-                if (renderer.on_key_event) |cb| cb(vk_code, is_down);
-            }
-        } else {
-            sendError(ws, "key event requires a string field \"key\"");
-        }
-    } else if (std.mem.eql(u8, type_val.string, "wheel")) {
-        if (jsonInt(root.object, "delta")) |raw_delta| {
-            const delta = std.math.cast(i32, raw_delta) orelse {
-                sendError(ws, "wheel field \"delta\" is out of range");
-                return;
-            };
-            // WM_MOUSEWHEEL carries the pointer position. A client that omits
-            // x and y wheels at the window origin, which is where a wheel
-            // arrives when the host UI has no pointer to report. A present
-            // value of the wrong type or one that does not fit i32 is
-            // refused by name, like `button` on a press, rather than
-            // landing at a point the client did not send.
-            const wheel_x: i32 = blk: {
-                if (root.object.get("x")) |_| {
-                    const raw = jsonInt(root.object, "x") orelse {
-                        sendError(ws, "wheel field \"x\" must be an integer");
-                        return;
-                    };
-                    break :blk std.math.cast(i32, raw) orelse {
-                        sendError(ws, "wheel field \"x\" is out of range");
-                        return;
-                    };
-                }
-                break :blk 0;
-            };
-            const wheel_y: i32 = blk: {
-                if (root.object.get("y")) |_| {
-                    const raw = jsonInt(root.object, "y") orelse {
-                        sendError(ws, "wheel field \"y\" must be an integer");
-                        return;
-                    };
-                    break :blk std.math.cast(i32, raw) orelse {
-                        sendError(ws, "wheel field \"y\" is out of range");
-                        return;
-                    };
-                }
-                break :blk 0;
-            };
-            if (renderer.on_wheel_event) |cb| cb(delta, wheel_x, wheel_y);
-        } else {
-            sendError(ws, "wheel requires an integer field \"delta\"");
-        }
-    } else if (std.mem.eql(u8, type_val.string, "mousedown") or
-        std.mem.eql(u8, type_val.string, "mouseup") or
-        std.mem.eql(u8, type_val.string, "mousemove"))
+    } else if (std.mem.eql(u8, kind, "listbox_select")) {
+        const required = "listbox_select requires integer fields \"id\" and \"index\"";
+        const raw_id = jsonInt(object, "id") orelse return reject(reason, required);
+        const raw_index = jsonInt(object, "index") orelse return reject(reason, required);
+        const id = try narrow(u32, raw_id, kind, "id", reason);
+        const index = try narrow(i32, raw_index, kind, "index", reason);
+        if (renderer.on_listbox_select) |cb| cb(id, index);
+    } else if (std.mem.eql(u8, kind, "context_menu_select")) {
+        const menu_id = contextMenuId(object) orelse
+            return reject(reason, "context_menu_select requires an integer field \"id\" in u32 range");
+        // Result first so a guest that observes
+        // chosen==true also observes the result.
+        renderer.context_menu_result.store(menu_id, .release);
+        renderer.context_menu_chosen.store(true, .release);
+    } else if (std.mem.eql(u8, kind, "set_volume")) {
+        const pct = jsonInt(object, "volume") orelse return reject(reason, "set_volume requires an integer field \"volume\"");
+        const linear = std.math.clamp(@as(f32, @floatFromInt(pct)) / 100.0, 0.0, 1.0);
+        if (renderer.on_volume_change) |cb| cb(linear);
+    } else if (std.mem.eql(u8, kind, "keydown") or std.mem.eql(u8, kind, "keyup")) {
+        const key = jsonStr(object, "key") orelse return reject(reason, "key event requires a string field \"key\"");
+        // A key with no Win32 equivalent is not an
+        // error: browsers report many more keys than
+        // the guest window can use.
+        const vk_code = mapBrowserKey(key);
+        if (vk_code == 0) return;
+        if (renderer.on_key_event) |cb| cb(vk_code, std.mem.eql(u8, kind, "keydown"));
+    } else if (std.mem.eql(u8, kind, "wheel")) {
+        const raw_delta = jsonInt(object, "delta") orelse return reject(reason, "wheel requires an integer field \"delta\"");
+        const delta = try narrow(i32, raw_delta, kind, "delta", reason);
+        // WM_MOUSEWHEEL carries the pointer position. A client that omits
+        // x and y wheels at the window origin, which is where a wheel
+        // arrives when the host UI has no pointer to report.
+        const x = try optionalInt(i32, object, "x", 0, kind, reason);
+        const y = try optionalInt(i32, object, "y", 0, kind, reason);
+        if (renderer.on_wheel_event) |cb| cb(delta, x, y);
+    } else if (std.mem.eql(u8, kind, "mousedown") or
+        std.mem.eql(u8, kind, "mouseup") or
+        std.mem.eql(u8, kind, "mousemove"))
     {
-        const x = std.math.cast(i32, jsonInt(root.object, "x") orelse {
-            sendError(ws, "mouse event requires integer fields \"x\" and \"y\"");
-            return;
-        }) orelse {
-            sendError(ws, "mouse event field \"x\" is out of range");
-            return;
-        };
-        const y = std.math.cast(i32, jsonInt(root.object, "y") orelse {
-            sendError(ws, "mouse event requires integer fields \"x\" and \"y\"");
-            return;
-        }) orelse {
-            sendError(ws, "mouse event field \"y\" is out of range");
-            return;
-        };
-        const is_move = std.mem.eql(u8, type_val.string, "mousemove");
-        // `button` defaults to the primary button only when it is absent.
-        // A present value of the wrong type or outside i32 must not fall
-        // back to that default on a press: it would deliver a left click
-        // for an event the client never described as one, where the
-        // integer values with no Win32 equivalent (the middle button)
-        // are dropped below. A move carries no button to act on, so it
-        // ignores the field entirely, as the protocol documents.
-        const button: i32 = blk: {
-            if (is_move) break :blk 0;
-            if (root.object.get("button")) |_| {
-                const raw = jsonInt(root.object, "button") orelse {
-                    sendError(ws, "mouse event field \"button\" must be an integer");
-                    return;
-                };
-                break :blk std.math.cast(i32, raw) orelse {
-                    sendError(ws, "mouse event field \"button\" is out of range");
-                    return;
-                };
-            }
-            break :blk 0;
-        };
+        const name = "mouse event";
+        const required = "mouse event requires integer fields \"x\" and \"y\"";
+        const x = try narrow(i32, jsonInt(object, "x") orelse return reject(reason, required), name, "x", reason);
+        const y = try narrow(i32, jsonInt(object, "y") orelse return reject(reason, required), name, "y", reason);
         const w32 = @import("../win32/constants.zig");
-        // A browser reports the middle button as 1, and the guest window has
-        // no use for it. Delivering it as the primary button would click
-        // wherever the user scrolled, so a button with no Win32 equivalent is
-        // dropped, the same way a key with no Win32 equivalent is.
-        if (!is_move and button != 0 and button != 2) return;
         var msg_id: u32 = w32.WM_MOUSEMOVE;
-        if (!is_move) {
-            if (std.mem.eql(u8, type_val.string, "mousedown")) {
-                msg_id = if (button == 2) w32.WM_RBUTTONDOWN else w32.WM_LBUTTONDOWN;
-            } else {
-                msg_id = if (button == 2) w32.WM_RBUTTONUP else w32.WM_LBUTTONUP;
-            }
+        // A move carries no button to act on, so it ignores the field
+        // entirely, as the protocol documents.
+        if (!std.mem.eql(u8, kind, "mousemove")) {
+            const button = try optionalInt(i32, object, "button", 0, name, reason);
+            const is_down = std.mem.eql(u8, kind, "mousedown");
+            // A browser reports the middle button as 1, and the guest window has
+            // no use for it. Delivering it as the primary button would click
+            // wherever the user scrolled, so a button with no Win32 equivalent is
+            // dropped, the same way a key with no Win32 equivalent is.
+            msg_id = switch (button) {
+                0 => if (is_down) w32.WM_LBUTTONDOWN else w32.WM_LBUTTONUP,
+                2 => if (is_down) w32.WM_RBUTTONDOWN else w32.WM_RBUTTONUP,
+                else => return,
+            };
         }
         if (renderer.on_mouse_event) |cb| cb(msg_id, x, y);
     } else {
-        // The client is told, but an operator debugging a stale or
-        // forward-versioned tab otherwise cannot see which type the
-        // server refused. Quote the type prefix only: the frame is
-        // client-controlled and log.emit neutralizes control characters.
-        log.warn("WebUI: client {d}: unknown message type '{s}' (len={d})", .{ client_id, type_val.string[0..text_utils.truncateUtf8(type_val.string, 64).len], msg.data.len });
-        sendError(ws, "unknown message type");
+        return error.UnknownType;
     }
 }
 
@@ -1687,13 +1437,7 @@ fn acceptsGzip(req: *const std.http.Server.Request) bool {
 /// The disk branch reads out of `src/gui/`, which also holds the server's own
 /// source, so the request path has to be a lookup in that list.
 fn isDeclaredAsset(asset_path: []const u8) bool {
-    const list = @import("web_asset_paths.zig");
-    if (asset_path.len == 0 or asset_path[0] != '/') return false;
-    const name = asset_path[1..];
-    for (list.assets) |asset| {
-        if (std.mem.eql(u8, name, asset.path)) return true;
-    }
-    return false;
+    return embeddedByPath(asset_path) != null;
 }
 
 /// Verdict of the static-path gate on one request target (query already
@@ -2545,7 +2289,7 @@ test "message fields are read by JSON type, missing and wrong-typed alike" {
     try std.testing.expectEqualStrings("Arial", jsonStr(object, "face").?);
     try std.testing.expect(jsonStr(object, "id") == null);
     try std.testing.expect(jsonStr(object, "absent") == null);
-    // Optional fields with defaults are read by optionalI32/optionalBool,
+    // Optional fields with defaults are read by optionalInt/optionalBool,
     // which default only when absent and refuse a present wrong-typed or
     // out-of-range value; a lenient default-on-wrong-type helper would
     // answer with a number the client never chose (see parsePrintRequest).
