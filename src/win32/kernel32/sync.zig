@@ -483,14 +483,26 @@ fn storedName(name: []const u8) []const u8 {
     return text_utils.truncateUtf8(name, 127);
 }
 
+const max_name_units = 260; // MAX_PATH
+
+/// The name at `lpName`, a string of `Unit`s or null, as UTF-8.
+fn objectName(comptime Unit: type, lpName: usize, buf: *[max_name_units * 3]u8) []const u8 {
+    if (lpName == 0) return "";
+    if (Unit == u8) return trace.c_span(lpName);
+    const wide = trace.c_span_w(lpName);
+    return buf[0..std.unicode.wtf16LeToWtf8(buf, wide[0..@min(wide.len, max_name_units)])];
+}
+
 /// Creates a kernel object and returns its handle, or 0 when the table is
 /// full. A guest `lpName` that names a live object of this type opens that one
 /// instead: it gains a reference, keeps its state, and the call reports
 /// ERROR_ALREADY_EXISTS. A name another type holds fails with
 /// ERROR_INVALID_HANDLE. Finding and creating share one lock, so two
 /// concurrent creators cannot allocate two objects under one name.
-fn createKernelObject(lpName: usize, params: KernelObjectInit) usize {
-    const name = if (lpName != 0) storedName(trace.c_span(lpName)) else "";
+fn createKernelObject(comptime Unit: type, lpName: usize, params: KernelObjectInit) usize {
+    var name_buf: [max_name_units * 3]u8 = undefined;
+    const name = storedName(objectName(Unit, lpName, &name_buf));
+    if (trace.enable_tracing) trace.print("KERNEL32: create {t} '{s}'\n", .{ params, name });
     if (lpName != 0 and name.len == 0) return 0;
     const ko, const created = found: {
         kernel_objects_mutex.lock();
@@ -516,7 +528,10 @@ fn createKernelObject(lpName: usize, params: KernelObjectInit) usize {
 
 /// Opens the live object of `obj_type` named `name`, taking a reference.
 /// Returns 0 with the last error set when there is none.
-fn openNamed(obj_type: KernelObjectType, name: []const u8) usize {
+fn openNamed(comptime Unit: type, obj_type: KernelObjectType, lpName: usize) usize {
+    var name_buf: [max_name_units * 3]u8 = undefined;
+    const name = objectName(Unit, lpName, &name_buf);
+    if (trace.enable_tracing) trace.print("KERNEL32: open {t} '{s}'\n", .{ obj_type, name });
     kernel_objects_mutex.lock();
     defer kernel_objects_mutex.unlock();
     const found = if (name.len != 0) findByNameLocked(storedName(name)) else null;
@@ -537,9 +552,20 @@ fn openNamed(obj_type: KernelObjectType, name: []const u8) usize {
 /// Implementation status: Partially implemented
 pub fn CreateEventA(lpEventAttributes: usize, bManualReset: i32, bInitialState: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
     _ = lpEventAttributes;
-    if (trace.enable_tracing) trace.print("KERNEL32: CreateEventA(manual={d}, initial={d})\n", .{ bManualReset, bInitialState });
+    return createEvent(u8, bManualReset, bInitialState, lpName);
+}
 
-    return createKernelObject(lpName, .{ .event = .{ .manual_reset = bManualReset != 0, .signaled = bInitialState != 0 } });
+/// Unicode twin of `CreateEventA`.
+/// Implementation status: Partially implemented
+pub fn CreateEventW(lpEventAttributes: usize, bManualReset: i32, bInitialState: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
+    _ = lpEventAttributes;
+    return createEvent(u16, bManualReset, bInitialState, lpName);
+}
+
+fn createEvent(comptime Unit: type, bManualReset: i32, bInitialState: i32, lpName: usize) usize {
+    if (trace.enable_tracing) trace.print("KERNEL32: CreateEvent(manual={d}, initial={d})\n", .{ bManualReset, bInitialState });
+
+    return createKernelObject(Unit, lpName, .{ .event = .{ .manual_reset = bManualReset != 0, .signaled = bInitialState != 0 } });
 }
 
 /// SetEvent: Sets the specified event object to the signaled state.
@@ -605,9 +631,16 @@ pub fn OpenEventA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) call
     _ = dwDesiredAccess;
     _ = bInheritHandle;
     if (lpName == 0) return 0;
-    const name = trace.c_span(lpName);
-    if (trace.enable_tracing) trace.print("KERNEL32: OpenEventA('{s}')\n", .{name});
-    return openNamed(.event, name);
+    return openNamed(u8, .event, lpName);
+}
+
+/// Unicode twin of `OpenEventA`.
+/// Implementation status: Partially implemented
+pub fn OpenEventW(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
+    _ = dwDesiredAccess;
+    _ = bInheritHandle;
+    if (lpName == 0) return 0;
+    return openNamed(u16, .event, lpName);
 }
 
 // WaitForSingleObject / WaitForMultipleObjects
@@ -1135,12 +1168,18 @@ pub fn TlsFree(dwTlsIndex: u32) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Partially implemented
 pub fn CreateMutexA(lpMutexAttributes: usize, bInitialOwner: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
     _ = lpMutexAttributes;
-    if (lpName != 0) {
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateMutexA('{s}')\n", .{trace.c_span(lpName)});
-    } else {
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateMutexA(unnamed)\n", .{});
-    }
-    return createKernelObject(lpName, .{ .mutex = .{ .owned = bInitialOwner != 0 } });
+    return createMutex(u8, bInitialOwner, lpName);
+}
+
+/// Unicode twin of `CreateMutexA`.
+/// Implementation status: Partially implemented
+pub fn CreateMutexW(lpMutexAttributes: usize, bInitialOwner: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
+    _ = lpMutexAttributes;
+    return createMutex(u16, bInitialOwner, lpName);
+}
+
+fn createMutex(comptime Unit: type, bInitialOwner: i32, lpName: usize) usize {
+    return createKernelObject(Unit, lpName, .{ .mutex = .{ .owned = bInitialOwner != 0 } });
 }
 
 /// OpenMutexA: Opens an existing named mutex object.
@@ -1149,9 +1188,16 @@ pub fn OpenMutexA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) call
     _ = dwDesiredAccess;
     _ = bInheritHandle;
     if (lpName == 0) return 0;
-    const name = trace.c_span(lpName);
-    if (trace.enable_tracing) trace.print("KERNEL32: OpenMutexA('{s}')\n", .{name});
-    return openNamed(.mutex, name);
+    return openNamed(u8, .mutex, lpName);
+}
+
+/// Unicode twin of `OpenMutexA`.
+/// Implementation status: Partially implemented
+pub fn OpenMutexW(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
+    _ = dwDesiredAccess;
+    _ = bInheritHandle;
+    if (lpName == 0) return 0;
+    return openNamed(u16, .mutex, lpName);
 }
 
 /// ReleaseMutex: Releases ownership of the specified mutex object.
@@ -1177,16 +1223,23 @@ pub fn ReleaseMutex(hMutex: usize) callconv(w32cc.WINAPI) i32 {
 /// Implementation status: Partially implemented
 pub fn CreateSemaphoreA(lpSemaphoreAttributes: usize, lInitialCount: i32, lMaximumCount: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
     _ = lpSemaphoreAttributes;
-    if (lpName != 0) {
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphoreA('{s}')\n", .{trace.c_span(lpName)});
-    } else {
-        if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphoreA(unnamed, init={d}, max={d})\n", .{ lInitialCount, lMaximumCount });
-    }
+    return createSemaphore(u8, lInitialCount, lMaximumCount, lpName);
+}
+
+/// Unicode twin of `CreateSemaphoreA`.
+/// Implementation status: Partially implemented
+pub fn CreateSemaphoreW(lpSemaphoreAttributes: usize, lInitialCount: i32, lMaximumCount: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
+    _ = lpSemaphoreAttributes;
+    return createSemaphore(u16, lInitialCount, lMaximumCount, lpName);
+}
+
+fn createSemaphore(comptime Unit: type, lInitialCount: i32, lMaximumCount: i32, lpName: usize) usize {
+    if (trace.enable_tracing) trace.print("KERNEL32: CreateSemaphore(init={d}, max={d})\n", .{ lInitialCount, lMaximumCount });
     if (lMaximumCount <= 0 or lInitialCount < 0 or lInitialCount > lMaximumCount) {
         kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }
-    return createKernelObject(lpName, .{ .semaphore = .{ .count = lInitialCount, .max_count = lMaximumCount } });
+    return createKernelObject(Unit, lpName, .{ .semaphore = .{ .count = lInitialCount, .max_count = lMaximumCount } });
 }
 
 /// OpenSemaphoreA: Opens an existing named semaphore object.
@@ -1195,9 +1248,16 @@ pub fn OpenSemaphoreA(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) 
     _ = dwDesiredAccess;
     _ = bInheritHandle;
     if (lpName == 0) return 0;
-    const name = trace.c_span(lpName);
-    if (trace.enable_tracing) trace.print("KERNEL32: OpenSemaphoreA('{s}')\n", .{name});
-    return openNamed(.semaphore, name);
+    return openNamed(u8, .semaphore, lpName);
+}
+
+/// Unicode twin of `OpenSemaphoreA`.
+/// Implementation status: Partially implemented
+pub fn OpenSemaphoreW(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize) callconv(w32cc.WINAPI) usize {
+    _ = dwDesiredAccess;
+    _ = bInheritHandle;
+    if (lpName == 0) return 0;
+    return openNamed(u16, .semaphore, lpName);
 }
 
 /// ReleaseSemaphore: Increases the count of the specified semaphore object.
@@ -1622,10 +1682,10 @@ test "named kernel objects: a repeat create opens, never resets" {
     try std.testing.expect(ev_ko.event.signaled);
     // One close drops one reference; the object stays findable by name.
     try std.testing.expect(closeKernelObject(ev1));
-    try std.testing.expect(openNamed(.event, ev_name) != 0);
+    try std.testing.expect(openNamed(u8, .event, @intFromPtr(ev_name.ptr)) != 0);
     try std.testing.expect(closeKernelObject(ev1));
     try std.testing.expect(closeKernelObject(ev1));
-    try std.testing.expect(openNamed(.event, ev_name) == 0);
+    try std.testing.expect(openNamed(u8, .event, @intFromPtr(ev_name.ptr)) == 0);
 
     // Semaphore: the duplicate's initial count never resets the first.
     const sem_name = "IdemSem";
@@ -1950,6 +2010,21 @@ test "an object name belongs to one type and a fresh create clears the last erro
     kernel32_error.SetLastError(0);
     try std.testing.expectEqual(@as(usize, 0), OpenSemaphoreA(0, 0, name));
     try std.testing.expectEqual(@as(u32, ERROR_INVALID_HANDLE), kernel32_error.GetLastError());
+}
+
+test "a wide object name counts whole and names what its ANSI form does" {
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    const mutex = CreateMutexW(0, 0, @intFromPtr(wide("zine-wide-1")));
+    defer _ = closeKernelObject(mutex);
+    // It shares the first letter only.
+    const event = CreateEventW(0, 0, 0, @intFromPtr(wide("zine-wide-2")));
+    defer _ = closeKernelObject(event);
+    try std.testing.expect(event != 0);
+    try std.testing.expectEqual(0, kernel32_error.GetLastError());
+    try std.testing.expectEqual(mutex, OpenMutexA(0, 0, @intFromPtr("zine-wide-1")));
+    try std.testing.expect(closeKernelObject(mutex));
+    try std.testing.expectEqual(0, OpenSemaphoreW(0, 0, @intFromPtr(wide("zine-wide-3"))));
+    try std.testing.expectEqual(ERROR_FILE_NOT_FOUND, kernel32_error.GetLastError());
 }
 
 test "only the owner releases a mutex and an exiting owner abandons it" {

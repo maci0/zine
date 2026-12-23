@@ -354,7 +354,7 @@ pub fn register(environment: *env.Environment) !void {
 
     // W variants needed by win2k apps
     try environment.addBuiltinExportComptime(m, "GetModuleHandleW", kernel32_process.GetModuleHandleW);
-    try environment.addBuiltinExportComptime(m, "CreateEventW", kernel32_sync.CreateEventA);
+    try environment.addBuiltinExportComptime(m, "CreateEventW", kernel32_sync.CreateEventW);
     try environment.addBuiltinExportComptime(m, "GetStartupInfoW", kernel32_process.GetStartupInfoA);
     try environment.addBuiltinExportComptime(m, "GlobalReAlloc", kernel32_mem.GlobalReAlloc);
     try environment.addBuiltinExportComptime(m, "GetProfileIntW", stub_args3);
@@ -415,8 +415,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetDiskFreeSpaceExW", stub_args4);
     try environment.addBuiltinExportComptime(m, "GetTempPathW", kernel32_file.GetTempPathW);
     try environment.addBuiltinExportComptime(m, "GetTempFileNameW", kernel32_file.GetTempFileNameW);
-    try environment.addBuiltinExportComptime(m, "CreateMutexW", kernel32_sync.CreateMutexA);
-    try environment.addBuiltinExportComptime(m, "OpenMutexW", kernel32_sync.OpenMutexA);
+    try environment.addBuiltinExportComptime(m, "CreateMutexW", kernel32_sync.CreateMutexW);
+    try environment.addBuiltinExportComptime(m, "OpenMutexW", kernel32_sync.OpenMutexW);
     try environment.addBuiltinExportComptime(m, "SetProcessShutdownParameters", kernel32_console.stub_ret_true_2);
     try environment.addBuiltinExportComptime(m, "GetPriorityClass", kernel32_process.stub_GetPriorityClass);
     try environment.addBuiltinExportComptime(m, "SetProcessAffinityMask", kernel32_console.stub_ret_true_2);
@@ -480,12 +480,12 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "RtlCaptureStackBackTrace", stub_args4);
 
     // --- 7-Zip KERNEL32 stubs ---
-    try environment.addBuiltinExportComptime(m, "OpenEventW", kernel32_sync.OpenEventA);
+    try environment.addBuiltinExportComptime(m, "OpenEventW", kernel32_sync.OpenEventW);
     try environment.addBuiltinExportComptime(m, "OpenFileMappingW", kernel32_file.OpenFileMappingW);
     try environment.addBuiltinExportComptime(m, "GetDiskFreeSpaceW", stub_args5);
     try environment.addBuiltinExportComptime(m, "GetLogicalDriveStringsW", stub_args2);
-    try environment.addBuiltinExportComptime(m, "CreateSemaphoreW", kernel32_sync.CreateSemaphoreA);
-    try environment.addBuiltinExportComptime(m, "OpenSemaphoreW", kernel32_sync.OpenSemaphoreA);
+    try environment.addBuiltinExportComptime(m, "CreateSemaphoreW", kernel32_sync.CreateSemaphoreW);
+    try environment.addBuiltinExportComptime(m, "OpenSemaphoreW", kernel32_sync.OpenSemaphoreW);
     try environment.addBuiltinExportComptime(m, "DosDateTimeToFileTime", kernel32_time.DosDateTimeToFileTime);
 }
 
