@@ -179,6 +179,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "__stdio_common_vfprintf", fmt.stdio_common_vfprintf);
     try environment.addBuiltinExportComptime(m, "__stdio_common_vsprintf", fmt.stdio_common_vsprintf);
     try environment.addBuiltinExportComptime(m, "__stdio_common_vfscanf", fmt.stdio_common_vfscanf);
+    try environment.addBuiltinExportComptime(m, "__stdio_common_vsscanf", fmt.stdio_common_vsscanf);
     try environment.addBuiltinExportComptime(m, "_configure_narrow_argv", process.stub_set_app_type);
     try environment.addBuiltinExportComptime(m, "_initialize_narrow_environment", process.stub_set_app_type);
     try environment.addBuiltinExportComptime(m, "_set_new_mode", process.stub_set_app_type);
@@ -254,7 +255,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "putc", io.fputc);
     try environment.addBuiltinExportComptime(m, "puts", fmt.puts);
     try environment.addBuiltinExportComptime(m, "fputs", fmt.fputs);
-    try environment.addBuiltinExportComptime(m, "ungetc", misc.stub_ignore_i32);
+    try environment.addBuiltinExportComptime(m, "ungetc", io.ungetc);
     try environment.addBuiltinExportComptime(m, "fflush", io.fflush);
     try environment.addBuiltinExportComptime(m, "_flushall", io._flushall);
     try environment.addBuiltinExportComptime(m, "setvbuf", io.setvbuf);
@@ -279,6 +280,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptimeVA(m, "sprintf", fmt.sprintf, 2);
     try environment.addBuiltinExportComptimeVA(m, "swprintf", fmt.swprintf, 2);
     try environment.addBuiltinExportComptimeVA(m, "sscanf", fmt.sscanf, 2);
+    try environment.addBuiltinExportComptimeVA(m, "fscanf", fmt.fscanf, 2);
+    try environment.addBuiltinExportComptimeVA(m, "scanf", fmt.scanf, 1);
     try environment.addBuiltinExportComptime(m, "tmpfile", misc.stub_ignore_ptr);
 
     // Char Types & Locale

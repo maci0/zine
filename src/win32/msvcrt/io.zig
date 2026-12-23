@@ -220,6 +220,83 @@ fn streamGetByte(idx: usize, file: std.Io.File) error{ReadFailed}!?u8 {
     return c;
 }
 
+/// A stream as the scanf family reads it: characters its last field did not
+/// take stay in the read-ahead buffer for the next read of any kind.
+pub const StreamSource = struct {
+    stream: ?*anyopaque,
+    file: std.Io.File,
+    buffer: *StreamReadBuf,
+    taken: usize = 0,
+
+    pub fn open(f: ?*anyopaque) ?StreamSource {
+        const resolved = getFileAndBufIndex(f) orelse return null;
+        return .{ .stream = f, .file = resolved.file, .buffer = &stream_read_bufs[resolved.buf_idx] };
+    }
+
+    /// The byte `ahead` places past the next one. Null at the end of the
+    /// stream or after a failed read, either of which sets its indicator, and
+    /// past what the buffer holds.
+    pub fn at(self: *StreamSource, ahead: usize) ?u8 {
+        const c = self.peek(ahead) orelse return null;
+        // Text mode reads CR LF as LF, as fgets does.
+        if (c == '\r' and ahead == 0 and self.peek(1) == '\n') {
+            self.buffer.pos += 1;
+            return '\n';
+        }
+        return c;
+    }
+
+    fn peek(self: *StreamSource, ahead: usize) ?u8 {
+        const sb = self.buffer;
+        while (sb.len - sb.pos <= ahead) {
+            if (!sb.eof) {
+                @memmove(sb.data[0 .. sb.len - sb.pos], sb.data[sb.pos..sb.len]);
+                sb.len -= sb.pos;
+                sb.pos = 0;
+                if (sb.len == sb.data.len) return null;
+                const n = host_io.readFromFile(self.file, sb.data[sb.len..]) catch |err| {
+                    setStreamError(self.stream, "read", err);
+                    return null;
+                };
+                sb.len += n;
+                sb.eof = n == 0;
+            }
+            if (sb.eof) {
+                setStreamEof(self.stream);
+                return null;
+            }
+        }
+        return sb.data[sb.pos + ahead];
+    }
+
+    pub fn skip(self: *StreamSource, count: usize) void {
+        self.buffer.pos += count;
+        self.taken += count;
+    }
+};
+
+/// The guest's stdin, as a host pointer.
+pub fn stdinStream() ?*anyopaque {
+    return @ptrFromInt(iobAddr());
+}
+
+/// Puts one character back in front of the next read.
+/// Implementation status: Partially implemented
+pub fn ungetc(c: i32, f: ?*anyopaque) callconv(.c) i32 {
+    const resolved = getFileAndBufIndex(f) orelse return -1;
+    if (c == -1) return -1; // EOF
+    const sb = &stream_read_bufs[resolved.buf_idx];
+    if (sb.pos == 0) {
+        if (sb.len == sb.data.len) return -1;
+        @memmove(sb.data[1..][0..sb.len], sb.data[0..sb.len]);
+        sb.len += 1;
+    } else sb.pos -= 1;
+    const byte: u8 = @truncate(@as(u32, @bitCast(c)));
+    sb.data[sb.pos] = byte;
+    @as(*MSVCRT_FILE, @ptrCast(@alignCast(f.?)))._flag &= ~FLAG_IOEOF;
+    return byte;
+}
+
 fn takeFileSlotPtr() usize {
     if (file_ptr_free_count > 0) {
         file_ptr_free_count -= 1;
@@ -866,7 +943,7 @@ pub fn fgetc(f: ?*anyopaque) callconv(.c) i32 {
 /// Gets a character from stdin.
 /// Implementation status: Partially implemented
 pub fn getchar() callconv(.c) i32 {
-    return fgetc(@ptrFromInt(iobAddr()));
+    return fgetc(stdinStream());
 }
 
 /// Writes a character to a stream.
@@ -1237,4 +1314,48 @@ test "_setmode accepts any open descriptor and no closed one" {
     file.close(std.testing.io);
     try std.testing.expectEqual(@as(i32, -1), setmode(fd, O_BINARY));
     try std.testing.expectEqual(@as(i32, 9), state.getErrno());
+}
+
+test "fscanf and ungetc leave unread characters for the next read" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const saved = .{ iob_guest_addr, stream_read_bufs[max_files] };
+    defer iob_guest_addr, stream_read_bufs[max_files] = saved;
+    var copy = msvcrt_iob;
+    iob_guest_addr = @intFromPtr(&copy);
+    const buffer = &stream_read_bufs[max_files];
+    buffer.clear();
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(std.testing.io, "in", .{ .read = true });
+    defer file.close(std.testing.io);
+    // The fields straddle the end of the first 4 KiB fill.
+    const pad: [4090]u8 = @splat(' ');
+    try host_io.writeAllToFile(file, pad ++ "12345678 12x\r\nrest\r\n");
+    _ = std.os.linux.lseek(file.handle, 0, 0);
+    const in_fd = RedirectedFd.init(0, file);
+    defer in_fd.restore();
+
+    const stdin: *anyopaque = @ptrCast(&copy[0]);
+    const page = try platform_mod.mmap(null, 4096, false, -1, 0, false, false);
+    defer platform_mod.munmap(page);
+    const base: u32 = @intCast(@intFromPtr(page.ptr));
+    const args = [_]u32{ base, base + 4, base + 8 };
+    const out: [*]const u32 = @ptrCast(@alignCast(page.ptr));
+    try std.testing.expectEqual(2, fmt_mod.stdio_common_vfscanf(0, stdin, "%d%d%n", 0, &args));
+    try std.testing.expectEqualSlices(u32, &.{ 12345678, 12, 4090 + 11 }, out[0..3]);
+    try std.testing.expectEqual('x', fgetc(stdin));
+    try std.testing.expectEqual('y', ungetc('y', stdin));
+    // The CR of a line end is not part of the line.
+    try std.testing.expectEqual(2, fmt_mod.stdio_common_vfscanf(0, stdin, "%[^\n]%*c%s", 0, &args));
+    try std.testing.expectEqualStrings("y\x00", page[0..2]);
+    try std.testing.expectEqualStrings("rest\x00", page[4..9]);
+    try std.testing.expectEqual(0, feof(stdin));
+    try std.testing.expectEqual(-1, fmt_mod.stdio_common_vfscanf(0, stdin, "%d", 0, &args));
+    try std.testing.expect(feof(stdin) != 0);
+    // At the end of the file as well.
+    try std.testing.expectEqual('z', ungetc('z', stdin));
+    try std.testing.expectEqual(0, feof(stdin));
+    try std.testing.expectEqual('z', fgetc(stdin));
+    try std.testing.expectEqual(-1, ungetc(-1, stdin));
 }
