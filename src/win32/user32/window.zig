@@ -975,7 +975,7 @@ pub fn stub_InvalidateRect(hWnd: usize, lpRect: usize, bErase: i32) callconv(w32
 pub fn stub_ClientToScreen(hWnd: usize, lpPoint: usize) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
     if (lpPoint == 0) return 0;
-    const pt = @as(*w32.POINT, @ptrFromInt(lpPoint));
+    const pt = @as(*w32.POINT, @ptrFromInt(trace.addr(lpPoint)));
     // Add frame offsets to convert from client to screen coordinates
     const adj = user32.calcFrameAdjustments(user32.getWindowStyle(), user32.getWindowHasMenu(), user32.getWindowExStyle());
     pt.x += user32.getWindowX() + adj.left;
@@ -986,7 +986,7 @@ pub fn stub_ClientToScreen(hWnd: usize, lpPoint: usize) callconv(w32cc.WINAPI) i
 pub fn stub_ScreenToClient(hWnd: usize, lpPoint: usize) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
     if (lpPoint == 0) return 0;
-    const pt = @as(*w32.POINT, @ptrFromInt(lpPoint));
+    const pt = @as(*w32.POINT, @ptrFromInt(trace.addr(lpPoint)));
     // Subtract frame offsets to convert from screen to client coordinates
     const adj = user32.calcFrameAdjustments(user32.getWindowStyle(), user32.getWindowHasMenu(), user32.getWindowExStyle());
     pt.x -= user32.getWindowX() + adj.left;
@@ -1003,11 +1003,12 @@ pub fn stub_MapWindowPoints(hWndFrom: usize, hWndTo: usize, lpPoints: usize, cPo
 }
 
 pub fn stub_FillRect(hDC: usize, lprc: usize, hbr: usize) callconv(w32cc.WINAPI) i32 {
+    if (lprc == 0) return 0;
     const drawing = @import("../gdi32/drawing.zig");
     const rend = @import("../../gui/renderer.zig");
 
     if (drawing.getFramebufferForDc(hDC)) |fb| {
-        const rect = @as(*const w32.RECT, @ptrFromInt(lprc));
+        const rect = @as(*const w32.RECT, @ptrFromInt(trace.addr(lprc)));
         var color: u32 = 0x00FFFFFF; // Default white
 
         // hbr can be a real brush handle or a system color index + 1.
@@ -1081,15 +1082,15 @@ pub fn stub_BeginPaint(hWnd: usize, lpPaint: usize) callconv(w32cc.WINAPI) usize
 
     // Fill the PAINTSTRUCT so Delphi knows the paint area
     if (lpPaint != 0) {
-        const ps = @as([*]u8, @ptrFromInt(lpPaint));
+        const ps = @as([*]u8, @ptrFromInt(trace.addr(lpPaint)));
         @memset(ps[0..64], 0); // zero PAINTSTRUCT
-        @as(*u32, @ptrFromInt(lpPaint + 0)).* = @truncate(hdc); // hdc
-        @as(*i32, @ptrFromInt(lpPaint + 4)).* = 1; // fErase = TRUE
+        @as(*u32, @ptrFromInt(trace.addr(lpPaint + 0))).* = @truncate(hdc); // hdc
+        @as(*i32, @ptrFromInt(trace.addr(lpPaint + 4))).* = 1; // fErase = TRUE
         // rcPaint = full client area
-        @as(*i32, @ptrFromInt(lpPaint + 8)).* = 0; // left
-        @as(*i32, @ptrFromInt(lpPaint + 12)).* = 0; // top
-        @as(*i32, @ptrFromInt(lpPaint + 16)).* = user32.getCurrentClientWidth(); // right
-        @as(*i32, @ptrFromInt(lpPaint + 20)).* = user32.getCurrentClientHeight(); // bottom
+        @as(*i32, @ptrFromInt(trace.addr(lpPaint + 8))).* = 0; // left
+        @as(*i32, @ptrFromInt(trace.addr(lpPaint + 12))).* = 0; // top
+        @as(*i32, @ptrFromInt(trace.addr(lpPaint + 16))).* = user32.getCurrentClientWidth(); // right
+        @as(*i32, @ptrFromInt(trace.addr(lpPaint + 20))).* = user32.getCurrentClientHeight(); // bottom
     }
 
     if (trace.enable_tracing) trace.print("USER32: BeginPaint(hwnd={x}) -> dc={x}, rect=0,0,{d},{d}\n", .{ hWnd, hdc, user32.getCurrentClientWidth(), user32.getCurrentClientHeight() });
@@ -1166,7 +1167,7 @@ pub fn stub_DrawEdge(hdc: usize, qrc: usize, edge: u32, grfFlags: u32) callconv(
     const display = @import("display.zig");
 
     const fb = drawing.getFramebufferForDc(hdc) orelse return 0;
-    const rc = @as(*w32.RECT, @ptrFromInt(qrc));
+    const rc = @as(*w32.RECT, @ptrFromInt(trace.addr(qrc)));
 
     if (trace.enable_tracing) trace.print("USER32: DrawEdge(edge={x}, flags={x}, rect={d},{d},{d},{d})\n", .{ edge, grfFlags, rc.left, rc.top, rc.right, rc.bottom });
 
@@ -1270,7 +1271,7 @@ pub fn stub_FrameRect(hDC: usize, lprc: usize, hbr: usize) callconv(w32cc.WINAPI
     const display = @import("display.zig");
 
     const fb = drawing.getFramebufferForDc(hDC) orelse return 0;
-    const rc = @as(*const w32.RECT, @ptrFromInt(lprc));
+    const rc = @as(*const w32.RECT, @ptrFromInt(trace.addr(lprc)));
 
     // Resolve brush color
     var color: u32 = 0x00000000;
@@ -1540,7 +1541,7 @@ pub fn stub_GetUpdateRect(hWnd: usize, lpRect: usize, bErase: i32) callconv(w32c
     _ = hWnd;
     _ = bErase;
     if (lpRect != 0) {
-        const rect = @as(*user32.RECT, @ptrFromInt(lpRect));
+        const rect = @as(*user32.RECT, @ptrFromInt(trace.addr(lpRect)));
         rect.* = std.mem.zeroes(user32.RECT);
     }
     return 0; // no update region
@@ -1703,7 +1704,7 @@ pub fn stub_GetSystemMenu(hWnd: usize, bRevert: i32) callconv(w32cc.WINAPI) usiz
 pub fn GetWindowPlacement(hWnd: usize, lpwndpl: usize) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
     if (lpwndpl != 0) {
-        const wp = @as(*w32.WINDOWPLACEMENT, @ptrFromInt(lpwndpl));
+        const wp = @as(*w32.WINDOWPLACEMENT, @ptrFromInt(trace.addr(lpwndpl)));
         wp.* = .{}; // zero all, length defaults to 44
     }
     return 1;
@@ -1749,7 +1750,7 @@ pub fn GetWindowThreadProcessId(hWnd: usize, lpdwProcessId: usize) callconv(w32c
     // sees the same pair every run.
     const pid = @import("../../platform.zig").guest_process_id;
     if (lpdwProcessId != 0) {
-        @as(*u32, @ptrFromInt(lpdwProcessId)).* = pid;
+        @as(*u32, @ptrFromInt(trace.addr(lpdwProcessId))).* = pid;
     }
     return @import("../kernel32/process.zig").main_thread_id;
 }

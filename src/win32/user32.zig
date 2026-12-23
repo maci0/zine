@@ -670,10 +670,10 @@ fn stub_GetMonitorInfoW(hMonitor: usize, lpmi: usize) callconv(w32cc.WINAPI) i32
     _ = hMonitor;
     if (lpmi == 0) return 0;
 
-    const cbSize = @as(*align(1) const u32, @ptrFromInt(lpmi)).*;
+    const cbSize = @as(*align(1) const u32, @ptrFromInt(trace.addr(lpmi))).*;
     if (cbSize < 40) return 0;
 
-    const mi = @as(*w32.MONITORINFO, @ptrFromInt(lpmi));
+    const mi = @as(*w32.MONITORINFO, @ptrFromInt(trace.addr(lpmi)));
     mi.rcMonitor = .{ .left = 0, .top = 0, .right = 800, .bottom = 600 };
     mi.rcWork = .{ .left = 0, .top = 0, .right = 800, .bottom = 600 };
     mi.dwFlags = w32.MONITORINFOF_PRIMARY;

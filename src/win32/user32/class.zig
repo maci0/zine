@@ -257,19 +257,11 @@ pub fn GetClassInfoA(hInstance: usize, lpClassName: usize, lpWndClass: usize) ca
     }
 
     if (lpWndClass != 0) {
-        // Zero out the WNDCLASSA struct (40 bytes)
-        const wc_ptr = @as([*]u8, @ptrFromInt(lpWndClass));
-        @memset(wc_ptr[0..40], 0);
-
-        // Set lpfnWndProc at offset 8
-        const wndproc_val: usize = user32.getGlobalWndproc();
-        @as(*align(1) u32, @ptrFromInt(lpWndClass + 8)).* = @truncate(wndproc_val);
-
-        // Set hInstance at offset 20
-        @as(*align(1) u32, @ptrFromInt(lpWndClass + 20)).* = @truncate(hInstance);
-
-        // Set hCursor at offset 24
-        @as(*align(1) u32, @ptrFromInt(lpWndClass + 24)).* = 0x10001; // fake cursor
+        const wc: *align(1) w32.WNDCLASSA = @ptrFromInt(trace.addr(lpWndClass));
+        wc.* = std.mem.zeroes(w32.WNDCLASSA);
+        wc.lpfnWndProc = @truncate(user32.getGlobalWndproc());
+        wc.hInstance = @truncate(hInstance);
+        wc.hCursor = 0x10001; // fake cursor
     }
 
     return if (is_string) 1 else 0;
@@ -409,4 +401,15 @@ test "GetClassLong/SetClassLong round-trip and report the previous value" {
     try std.testing.expectEqual(@as(u32, 0), SetClassLongA(hwnd, 999, 1));
     try std.testing.expectEqual(@as(u32, 87), kernel32_error.GetLastError());
     try std.testing.expectEqual(@as(u32, 0), GetClassLongA(hwnd, 999));
+}
+
+test "GetClassInfoA fills WNDCLASSA at its own offsets" {
+    const saved_proc = user32.getGlobalWndproc();
+    defer user32.setGlobalWndproc(saved_proc);
+    user32.setGlobalWndproc(0x401000);
+    // style, lpfnWndProc, cbClsExtra, cbWndExtra, hInstance, hIcon, hCursor,
+    // hbrBackground, lpszMenuName, lpszClassName
+    var raw: [10]u32 = @splat(0xCCCCCCCC);
+    try std.testing.expectEqual(@as(i32, 1), GetClassInfoA(0x400000, @intFromPtr("Edit"), @intFromPtr(&raw)));
+    try std.testing.expectEqualSlices(u32, &.{ 0, 0x401000, 0, 0, 0x400000, 0, 0x10001, 0, 0, 0 }, &raw);
 }

@@ -7,7 +7,7 @@ pub fn GetKeyboardState(lpKeyState: usize) callconv(w32cc.WINAPI) i32 {
     renderer.pollHostEvents();
     if (lpKeyState != 0) {
         renderer.input_mutex.lock();
-        @memcpy(@as([*]u8, @ptrFromInt(lpKeyState))[0..256], &renderer.keyboard_state);
+        @memcpy(@as([*]u8, @ptrFromInt(trace.addr(lpKeyState)))[0..256], &renderer.keyboard_state);
         renderer.input_mutex.unlock();
     }
     return 1;
@@ -30,7 +30,7 @@ pub fn stub_SetCursor(hCursor: usize) callconv(w32cc.WINAPI) usize {
 
 pub fn GetCursorPos(lpPoint: usize) callconv(w32cc.WINAPI) i32 {
     if (lpPoint != 0) {
-        const pt = @as(*w32.POINT, @ptrFromInt(lpPoint));
+        const pt = @as(*w32.POINT, @ptrFromInt(trace.addr(lpPoint)));
         renderer.input_mutex.lock();
         pt.x = renderer.last_mouse_x;
         pt.y = renderer.last_mouse_y;
@@ -321,7 +321,7 @@ pub fn stub_GetCaretBlinkTime() callconv(w32cc.WINAPI) u32 {
 pub fn SetKeyboardState(lpKeyState: usize) callconv(w32cc.WINAPI) i32 {
     if (lpKeyState != 0) {
         renderer.input_mutex.lock();
-        @memcpy(&renderer.keyboard_state, @as([*]const u8, @ptrFromInt(lpKeyState))[0..256]);
+        @memcpy(&renderer.keyboard_state, @as([*]const u8, @ptrFromInt(trace.addr(lpKeyState)))[0..256]);
         renderer.input_mutex.unlock();
     }
     return 1;
