@@ -289,6 +289,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "towupper", string.towupper);
     try environment.addBuiltinExportComptime(m, "mbtowc", misc.mbtowc);
     try environment.addBuiltinExportComptime(m, "setlocale", misc.setlocale);
+    try environment.addBuiltinExportComptime(m, "localeconv", misc.localeconv);
     try environment.addBuiltinExportComptime(m, "_isctype", string.isctype);
 
     // Multi-byte String

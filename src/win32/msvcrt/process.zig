@@ -17,7 +17,7 @@ const platform = @import("../../platform.zig");
 // On WASM, the x86 interpreter can only read guest memory. The `__p_xxx`
 // stubs return pointers to globals, which must be guest virtual addresses.
 // We allocate a small block in guest memory and mirror the globals there.
-const guest_globals_size: u32 = 2048;
+const guest_globals_size: u32 = 2048 + 64;
 
 // Offsets within the guest globals block
 pub const g_argc: u32 = 0; // i32
@@ -44,6 +44,26 @@ pub const g_wcmdln: u32 = 80; // u32 (pointer to wcmdln string)
 
 pub const g_pctype_array: u32 = 84; // 257 * 2 = 514 bytes
 pub const g_mbctype_array: u32 = 600; // 257 bytes
+pub const g_wargv: u32 = 860; // u32 (pointer to wide argv array)
+pub const g_wenvp: u32 = 864; // u32 (pointer to wide envp array)
+pub const g_lconv: u32 = 868; // struct lconv, then its strings
+/// Strings whose length is only known at startup fill the rest of the block.
+const g_strings: u32 = g_lconv + @sizeOf(Lconv) + lconv_strings.len;
+
+/// The 32-bit guest's `struct lconv`: ten string pointers and eight chars.
+/// CHAR_MAX in a char marks a value the "C" locale does not define.
+pub const Lconv = extern struct {
+    decimal_point: u32,
+    undefined_strings: [9]u32,
+    undefined_chars: [8]u8 = @splat(127),
+
+    /// The "C" locale, with `lconv_strings` stored at guest address `strings`.
+    pub fn init(strings: u32) Lconv {
+        return .{ .decimal_point = strings, .undefined_strings = @splat(strings + 1) };
+    }
+};
+/// "." and the empty string that follows its terminator.
+pub const lconv_strings = ".\x00\x00".*;
 
 pub var guest_globals_addr: u32 = 0; // guest virtual address of globals block
 
@@ -75,11 +95,11 @@ pub fn ensureGuestGlobals() u32 {
         gmem.write32(addr + g_pgmptr, 0); // null
         gmem.write32(addr + g_acmdln, @truncate(msvcrt.msvcrt_acmdln));
         // _tzname[0..1] point at copies of the host strings in the tail of
-        // the block that holds _pctype/_mbctype (offsets 857..2048), the
+        // the block that holds _pctype/_mbctype (from g_strings), the
         // same bytes initGuestIob's guestAlloc mirrors for the _iob buffers.
         // Fall back to null only when no slot fits — the two defaults are
         // 5 bytes each, so the first slot always has room in practice.
-        const tzname_slot: u32 = g_mbctype_array + 257;
+        const tzname_slot: u32 = g_strings;
         if (msvcrt.msvcrt_tzname[0]) |tz0| {
             if (msvcrt.msvcrt_tzname[1]) |tz1| {
                 const s0 = std.mem.span(@as([*:0]const u8, @ptrCast(tz0)));
@@ -97,7 +117,7 @@ pub fn ensureGuestGlobals() u32 {
         }
 
         // _wcmdln: widened copy of _acmdln after the tzname copies, in the
-        // same tail area (offsets 857..2048). Skipped when it does not fit.
+        // same tail area. Skipped when it does not fit.
         const w_slot = copyWideCommandLine(block, tzname_slot + 16, msvcrt.msvcrt_acmdln);
         gmem.write32(addr + g_wcmdln, if (w_slot != 0) addr + w_slot else 0);
 
@@ -179,6 +199,12 @@ fn fillGuestGlobals(ptr: [*]u8, addr: u32) void {
     writeU32(ptr, g_mbctype_ptr, addr + g_mbctype_array + 1); // points to [1]
     @memcpy(ptr[g_pctype_array..][0..514], std.mem.sliceAsBytes(&msvcrt.msvcrt_pctype));
     @memcpy(ptr[g_mbctype_array..][0..257], &msvcrt.msvcrt_mbctype);
+    // argv/envp in wide form are built when first asked for.
+    writeU32(ptr, g_wargv, 0);
+    writeU32(ptr, g_wenvp, 0);
+    const lconv: Lconv = .init(addr + g_lconv + @sizeOf(Lconv));
+    @memcpy(ptr[g_lconv..][0..@sizeOf(Lconv)], std.mem.asBytes(&lconv));
+    @memcpy(ptr[g_lconv + @sizeOf(Lconv) ..][0..lconv_strings.len], &lconv_strings);
 }
 
 fn writeU32(base: [*]u8, offset: u32, value: u32) void {
