@@ -70,7 +70,7 @@ fn peekMessage(lpMsg: *user32.MSG, wRemoveMsg: u32) i32 {
         }
 
         if (user32.pending_command) |cmd_id| {
-            lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_COMMAND, cmd_id, 0);
+            lpMsg.* = user32.commandMsg(cmd_id);
 
             if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
                 if (trace.enable_tracing) trace.print("USER32: PeekMessageA -> Returning WM_COMMAND({d})\n", .{cmd_id});
@@ -110,7 +110,7 @@ fn peekMessage(lpMsg: *user32.MSG, wRemoveMsg: u32) i32 {
     // dialog loop in dialog.zig, which dispatches outside the lock).
     if (paint_infos) |*targets| {
         for (targets.entries[0..targets.count]) |*info| {
-            if (info.hwnd != 0 and info.hwnd != user32.getGlobalHwnd()) {
+            if (info.hwnd != 0 and info.hwnd != user32.getGlobalHwnd() and !(info.template and info.proc == 0)) {
                 // Use per-window WndProc if set, else class WndProc
                 const wp = if (info.proc != 0) info.proc else paint_proc;
                 if (trace.enable_tracing) trace.print("USER32: WM_PAINT dispatch child hwnd={x} proc={x}\n", .{ info.hwnd, wp });
@@ -680,7 +680,7 @@ const control_class_name_max: usize = 32;
 const ControlClass = struct { hwnd: usize, class: [control_class_name_max]u8 = undefined, len: u8 = 0 };
 /// Width of a recorded class name, terminator included.
 const max_control_class_len = @sizeOf(@FieldType(ControlClass, "class"));
-var control_classes: HwndTable(ControlClass, 64) = .{};
+var control_classes: HwndTable(ControlClass, user32.MAX_WINDOWS) = .{};
 
 /// Serializes `control_classes` and borrows of its class-name slices: a
 /// concurrent append or swap-remove could hand back a torn name or a name
@@ -849,8 +849,9 @@ fn notifyButtonParent(hwnd: usize, ctrl_id: i32) void {
 /// WM_COMMAND is delivered, so the app sees the updated BM_GETCHECK state.
 pub fn toggleAutoButton(ctrl_id: u32) void {
     const all_infos = user32.snapshotAllWindowInfo();
+    const popup = user32.command_target.load(.acquire);
     for (all_infos.entries[0..all_infos.count]) |*entry| {
-        if (entry.id != @as(i32, @intCast(ctrl_id))) continue;
+        if (entry.id != @as(i32, @intCast(ctrl_id)) or (popup != 0 and entry.parent != popup)) continue;
         const hwnd = entry.hwnd;
         var cls_buf: [max_control_class_len]u8 = undefined;
         const cls = copyControlClass(hwnd, &cls_buf) orelse continue;
@@ -860,6 +861,26 @@ pub fn toggleAutoButton(ctrl_id: u32) void {
         renderer.updateControlChecked(@intCast(ctrl_id), bs.checked != 0);
         return;
     }
+}
+
+pub fn isButton(hwnd: usize) bool {
+    var cls_buf: [max_control_class_len]u8 = undefined;
+    return std.ascii.eqlIgnoreCase(copyControlClass(hwnd, &cls_buf) orelse return false, "Button");
+}
+
+/// BST_* state of a button that has one, else null.
+pub fn buttonChecked(hwnd: usize) ?u32 {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    return if (button_states.find(hwnd)) |bs| bs.checked else null;
+}
+
+/// CheckDlgButton for a button's own handle. False when the table is full.
+pub fn setButtonCheckedOf(hwnd: usize, checked: u32) bool {
+    const want = checked & 3;
+    _ = setButtonChecked(hwnd, want) orelse return false;
+    if (want != 0 and buttonTypeOf(hwnd) == 9) uncheckRadioGroup(hwnd);
+    return true;
 }
 
 /// Checked state of the button with control id `ctrl_id`, or null when no
@@ -883,12 +904,7 @@ pub fn setButtonCheckedById(ctrl_id: i32, checked: u32) bool {
     const all = user32.snapshotAllWindowInfo();
     for (all.entries[0..all.count]) |*entry| {
         if (entry.id != ctrl_id) continue;
-        const hwnd = entry.hwnd;
-        const style = @as(u32, @bitCast(entry.style)) & 0xF;
-        const want = checked & 3;
-        _ = setButtonChecked(hwnd, want) orelse return false;
-        if (want != 0 and style == 9) uncheckRadioGroup(hwnd);
-        return true;
+        return setButtonCheckedOf(entry.hwnd, checked);
     }
     return false;
 }
@@ -1331,8 +1347,9 @@ pub fn applyCtlColor(control_hwnd: usize, class_name: []const u8) u32 {
 /// Set the listbox cursor for a control id (used by the web/FLTK click path).
 pub fn setListboxCursor(ctrl_id: u32, index: i32) void {
     const all_infos = user32.snapshotAllWindowInfo();
+    const popup = user32.command_target.load(.acquire);
     for (all_infos.entries[0..all_infos.count]) |*entry| {
-        if (entry.id != @as(i32, @intCast(ctrl_id))) continue;
+        if (entry.id != @as(i32, @intCast(ctrl_id)) or (popup != 0 and entry.parent != popup)) continue;
         var cls_buf: [max_control_class_len]u8 = undefined;
         const class = copyControlClass(entry.hwnd, &cls_buf) orelse continue;
         if (!std.ascii.eqlIgnoreCase(class, "ListBox")) continue;
