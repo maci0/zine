@@ -283,13 +283,28 @@ pub fn dispatchFromSignal(uctx: *@import("../platform/signal_context.zig").ucont
 
     // Call the 64-bit stub
     const guest_ecx: u32 = @truncate(@as(usize, @bitCast(uctx.mcontext.gregs[REG.RCX])));
-    const result = thunks.callStub(target_addr, entry.native_conv, entry.native_param_bytes, args, guest_ecx);
+    const result = thunks.callStub(target_addr, entry.typed_call, entry.native_conv, entry.native_param_bytes, args, guest_ecx);
     guest_esp += result.pop;
 
     // Set return value and resume guest at the return address
-    uctx.mcontext.gregs[REG.RAX] = @as(usize, result.eax);
+    uctx.mcontext.gregs[REG.RAX] = @as(usize, result.value.eax);
+    if (result.value.edx) |edx| uctx.mcontext.gregs[REG.RDX] = @as(usize, edx);
+    if (result.value.st0) |st0| pushSt0(uctx.mcontext.fpregs, st0);
     uctx.mcontext.gregs[REG.RSP] = @as(usize, guest_esp);
     uctx.mcontext.gregs[REG.RIP] = @as(usize, ret_addr);
+}
+
+const FpRegs = @typeInfo(@FieldType(@import("../platform/signal_context.zig").mcontext_t, "fpregs")).pointer.child;
+
+/// Pushes `value` on the x87 stack that sigreturn restores. FXSAVE keeps the
+/// registers in stack order, so the other seven move, and one tag bit per
+/// physical register, set when it is in use.
+fn pushSt0(fp: *FpRegs, value: f80) void {
+    const top = @as(u3, @truncate(fp.swd >> 11)) -% 1;
+    fp.swd = fp.swd & ~@as(u16, 7 << 11) | @as(u16, top) << 11;
+    fp.ftw |= @as(u16, 1) << top;
+    @memmove(fp.st[1..], fp.st[0..7]);
+    @as(*align(1) f80, @ptrCast(&fp.st[0])).* = value;
 }
 
 // callCompat32: call a 32-bit function from 64-bit mode and return
@@ -320,8 +335,8 @@ var return_thunk_id: u32 = 0;
 var return_stub: u32 = 0;
 
 fn claimCallSlot() ?u5 {
-    releaseStaleSlots();
     const tid = std.os.linux.gettid();
+    if (slots_used.load(.monotonic) != 0) releaseStaleSlotsOf(tid);
     var used = slots_used.load(.monotonic);
     while (used != std.math.maxInt(u32)) {
         const slot: u5 = @intCast(@ctz(~used));
@@ -390,7 +405,11 @@ pub fn leaveThread(exit_code: u32) noreturn {
 
 /// Frees the calls this thread left without returning.
 pub fn releaseStaleSlots() void {
-    releaseCallSlots(ownedSlots(std.os.linux.gettid()) & ~activeSlots(@frameAddress()).mask);
+    releaseStaleSlotsOf(std.os.linux.gettid());
+}
+
+fn releaseStaleSlotsOf(tid: i32) void {
+    releaseCallSlots(ownedSlots(tid) & ~activeSlots(@frameAddress()).mask);
 }
 
 /// The slot whose stack holds the guest ESP, or null when it is on none.

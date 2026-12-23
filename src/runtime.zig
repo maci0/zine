@@ -166,7 +166,15 @@ pub const Mutex = struct {
         return self.tryLock() or self.lockContended(hostMonoNanoTimestamp() + timeout_ns);
     }
     pub fn unlock(self: *Mutex) void {
-        if (self.state.swap(unlocked, .release) == contended) futexWake(&self.state, .one);
+        if (self.release()) self.wake();
+    }
+    /// Unlocks without waking. True when the caller owes a `wake`, which it can
+    /// make after dropping another lock the woken thread takes next.
+    pub fn release(self: *Mutex) bool {
+        return self.state.swap(unlocked, .release) == contended;
+    }
+    pub fn wake(self: *const Mutex) void {
+        futexWake(&self.state, .one);
     }
     pub fn tryLock(self: *Mutex) bool {
         return self.state.cmpxchgStrong(unlocked, locked, .acquire, .monotonic) == null;

@@ -343,6 +343,17 @@ test "parseStackMapping reads the [stack] range and clamps the guest limit" {
     try std.testing.expectEqual(@as(u32, 0x7ffff000 - guest_stack_bytes), bounds.stack_limit);
 }
 
+test "parseStackMapping keeps the low 32 bits of a 64-bit stack" {
+    var bounds: StackBounds = undefined;
+    try std.testing.expect(parseStackMapping("7ffc7ffe0000-7ffc7ffff000 rw-p 00000000 00:00 0 [stack]", 0x7ffc7fff8000, &bounds));
+    try std.testing.expectEqual(@as(u32, 0x7ffff000), bounds.stack_base);
+    try std.testing.expectEqual(@as(u32, 0x7f7ff000), bounds.stack_limit);
+    // Less than the guest stack size above a 4 GiB boundary: the limit wraps.
+    try std.testing.expect(parseStackMapping("7ffc001e0000-7ffc00200000 rw-p 00000000 00:00 0 [stack]", 0x7ffc001f0000, &bounds));
+    try std.testing.expectEqual(@as(u32, 0x00200000), bounds.stack_base);
+    try std.testing.expectEqual(@as(u32, 0xffa00000), bounds.stack_limit);
+}
+
 test "parseStackMapping ignores unrelated and malformed lines" {
     var bounds = StackBounds{ .stack_base = 0, .stack_limit = 0 };
     try std.testing.expect(!parseStackMapping("55a1b2000-55a1b3000 rw-p 00000000 00:00 0    /usr/lib/libc.so.6", 0x7fff8000, &bounds));
@@ -379,21 +390,15 @@ test "getStackBounds finds the host [stack] mapping" {
     var probe: u8 = 0;
     const probe_addr = @intFromPtr(&probe);
     const bounds = getStackBounds(probe_addr);
-    // The fallback (frame-derived) result is also non-zero and ordered, so
-    // those two checks alone pass even when /proc parsing finds nothing.
-    // Pin what distinguishes the real mapping: stack_limit is the detected
-    // base minus the 8 MiB guest probe, and the probe address truncated to
-    // 32 bits lies inside [stack_limit, stack_base). On a host whose stack
-    // base fits the guest range this holds; a host with a >4 GiB frame
-    // address truncates, so only require the containment when it fits.
-    try std.testing.expect(bounds.stack_base != 0);
-    try std.testing.expect(bounds.stack_limit < bounds.stack_base);
-    try std.testing.expectEqual(@as(u32, @truncate(bounds.stack_base -% guest_stack_bytes)), bounds.stack_limit);
-    if (probe_addr <= std.math.maxInt(u32)) {
-        const probe32: u32 = @truncate(probe_addr);
-        try std.testing.expect(probe32 >= bounds.stack_limit);
-        try std.testing.expect(probe32 < bounds.stack_base);
-    }
+    // A 64-bit host truncates its stack addresses, so the range may wrap
+    // through zero, and which end reads lower depends on where the kernel put
+    // the stack. Distances modulo 2^32 are defined on every host. (Callers on
+    // such a host replace both values; see `main.zig`.)
+    const probe32: u32 = @truncate(probe_addr);
+    try std.testing.expectEqual(@as(u32, guest_stack_bytes), bounds.stack_base -% bounds.stack_limit);
+    try std.testing.expect(bounds.stack_base -% probe32 -% 1 < guest_stack_bytes);
+    try std.testing.expect(probe32 -% bounds.stack_limit < guest_stack_bytes);
+    if (probe_addr <= std.math.maxInt(u32)) try std.testing.expect(bounds.stack_limit < bounds.stack_base);
     // The frame-derived fallback must agree with the documented formula
     // when findStackMapping finds nothing: feeding getStackBounds an
     // address outside every mapping still returns the fallback, which is

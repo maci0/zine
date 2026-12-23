@@ -40,6 +40,8 @@ pub const ThunkEntry = struct {
     /// guest-visible fixed params (e.g., 1 for printf). The dispatch
     /// passes a pointer to the remaining guest stack args as the last arg.
     native_va_fixed: u8 = 0,
+    /// Set for a stub with 64-bit or floating-point arguments or result.
+    typed_call: ?TypedCall = null,
 };
 
 /// Bytes of guest code per thunk (`CD FE` + 4-byte ID, see `writeThunkCode`).
@@ -274,6 +276,11 @@ pub fn registerNativeThunk(name: []const u8, native_addr: usize, param_bytes: u3
 /// Register a variadic native function. va_fixed = number of fixed params
 /// (e.g. 1 for printf, 2 for sprintf). 0 = not variadic.
 pub fn registerNativeThunkVA(name: []const u8, native_addr: usize, param_bytes: u32, conv: Convention, va_fixed: u8) u32 {
+    return registerNativeThunkTyped(name, native_addr, param_bytes, conv, va_fixed, null);
+}
+
+/// Register a native function that `typed_call`, when given, calls.
+pub fn registerNativeThunkTyped(name: []const u8, native_addr: usize, param_bytes: u32, conv: Convention, va_fixed: u8, typed_call: ?TypedCall) u32 {
     return registerThunk(.{
         .name = name,
         .param_count = null,
@@ -282,30 +289,50 @@ pub fn registerNativeThunkVA(name: []const u8, native_addr: usize, param_bytes: 
         .native_param_bytes = param_bytes,
         .native_conv = conv,
         .native_va_fixed = va_fixed,
+        .typed_call = typed_call,
     });
 }
 
+/// A stub's result, by the guest register it belongs in.
+pub const StubValue = struct {
+    eax: u32 = 0,
+    /// High half of a 64-bit integer.
+    edx: ?u32 = null,
+    /// A floating-point result, to be pushed on the x87 stack.
+    st0: ?f64 = null,
+
+    /// Leaves EDX and the x87 stack alone unless the stub returned in them.
+    pub inline fn store(self: StubValue, cpu: *Cpu) void {
+        cpu.eax = self.eax;
+        if (self.edx) |edx| cpu.edx = edx;
+        if (self.st0) |st0| cpu.fpu.push(st0);
+    }
+};
+
+/// Calls a stub with the exact signature that generic dispatch, which passes
+/// each guest dword as one integer, cannot (see `GuestCall` in loader/env.zig).
+pub const TypedCall = *const fn (args: *const [16]u32) StubValue;
+
 /// The result of calling a native stub on the guest's behalf.
 pub const StubResult = struct {
-    /// The value for guest EAX.
-    eax: u32,
+    value: StubValue,
     /// Bytes the callee pops off the guest stack after the return address.
     pop: u32,
 };
 
-/// Calls the native stub at `addr` the way `conv` passes guest arguments:
-/// `stack` holds the dwords above the guest's return address and `ecx` is
+/// Calls the native stub at `addr`, through `typed_call` when it has one, the
+/// way `conv` passes guest arguments: `stack` holds the dwords above the guest's return address and `ecx` is
 /// the guest's ECX, which a thiscall stub takes as its first parameter.
 /// `param_bytes` counts every stub parameter, `this` included.
-pub fn callStub(addr: usize, conv: Convention, param_bytes: u32, stack: [16]u32, ecx: u32) StubResult {
+pub fn callStub(addr: usize, typed_call: ?TypedCall, conv: Convention, param_bytes: u32, stack: [16]u32, ecx: u32) StubResult {
     return switch (conv) {
-        .cdecl => .{ .eax = callNativeCdecl(addr, stack), .pop = 0 },
-        .stdcall => .{ .eax = callNativeByArity(addr, param_bytes, stack), .pop = param_bytes },
+        .cdecl => .{ .value = if (typed_call) |call| call(&stack) else .{ .eax = callNativeCdecl(addr, stack) }, .pop = 0 },
+        .stdcall => .{ .value = if (typed_call) |call| call(&stack) else .{ .eax = callNativeByArity(addr, param_bytes, stack) }, .pop = param_bytes },
         .thiscall => blk: {
             var args: [16]u32 = undefined;
             args[0] = ecx;
             @memcpy(args[1..], stack[0..15]);
-            break :blk .{ .eax = callNativeByArity(addr, param_bytes, args), .pop = param_bytes -| 4 };
+            break :blk .{ .value = if (typed_call) |call| call(&args) else .{ .eax = callNativeByArity(addr, param_bytes, args) }, .pop = param_bytes -| 4 };
         },
     };
 }
@@ -368,8 +395,8 @@ fn dispatchNativeThunk(cpu: *Cpu) void {
             args[va_idx] = cpu.esp +% @as(u32, va_idx * 4);
         }
 
-        const result = callStub(target_addr, entry.native_conv, entry.native_param_bytes, args, cpu.ecx);
-        cpu.eax = result.eax;
+        const result = callStub(target_addr, entry.typed_call, entry.native_conv, entry.native_param_bytes, args, cpu.ecx);
+        result.value.store(cpu);
         cpu.esp +%= result.pop;
     } else {
         // On WASM, we cannot use indirect function calls through computed
@@ -472,6 +499,7 @@ const ImportEntry = struct {
     /// Every stub parameter in bytes (n_params * 4), `this` included.
     param_bytes: u32,
     conv: Convention,
+    typed_call: ?TypedCall = null,
 };
 
 var import_registry: [MAX_IMPORTS]ImportEntry = undefined;
@@ -522,6 +550,11 @@ pub fn comPtr(comptime func: anytype, comptime name: []const u8) u32 {
 /// Register a resolved import address with its stdcall parameter byte count.
 /// Called from loader.zig during import resolution.
 pub fn registerNativeImport(addr: usize, dll_name: []const u8, func_name: []const u8, param_bytes: u32) void {
+    registerNativeImportTyped(addr, dll_name, func_name, param_bytes, null);
+}
+
+/// The same for a stub that `typed_call`, when given, calls.
+pub fn registerNativeImportTyped(addr: usize, dll_name: []const u8, func_name: []const u8, param_bytes: u32, typed_call: ?TypedCall) void {
     const is_cdecl = @import("../calling_convention.zig").isCdeclExport(dll_name, func_name);
 
     // Check for @N suffix (decorated stdcall names)
@@ -538,14 +571,15 @@ pub fn registerNativeImport(addr: usize, dll_name: []const u8, func_name: []cons
         .call_addr = addr,
         .param_bytes = resolved_bytes,
         .conv = if (is_cdecl) .cdecl else .stdcall,
+        .typed_call = typed_call,
     });
 }
 
 /// Register a thiscall export: the guest calls `entry_addr`, and the
 /// interpreter calls `call_addr` with ECX as the first argument. They differ
 /// on native x86, where `entry_addr` is the ECX shim.
-pub fn registerThiscallImport(entry_addr: usize, call_addr: usize, param_bytes: u32) void {
-    addImport(.{ .addr = entry_addr, .call_addr = call_addr, .param_bytes = param_bytes, .conv = .thiscall });
+pub fn registerThiscallImport(entry_addr: usize, call_addr: usize, param_bytes: u32, typed_call: ?TypedCall) void {
+    addImport(.{ .addr = entry_addr, .call_addr = call_addr, .param_bytes = param_bytes, .conv = .thiscall, .typed_call = typed_call });
 }
 
 fn addImport(entry: ImportEntry) void {
@@ -625,11 +659,9 @@ pub fn isNotImplementedCall(addr: u32) bool {
 /// Combined lookup in a single binary search, for dispatchNativeCall. An
 /// unregistered address reads as a stdcall stub with no parameters, called
 /// where the guest called.
-pub fn getImportInfo(addr: u32) struct { conv: Convention, param_bytes: u32, call_addr: usize } {
-    if (findImport(@as(usize, addr))) |entry| {
-        return .{ .conv = entry.conv, .param_bytes = entry.param_bytes, .call_addr = entry.call_addr };
-    }
-    return .{ .conv = .stdcall, .param_bytes = 0, .call_addr = addr };
+pub fn getImportInfo(addr: u32) ImportEntry {
+    if (findImport(addr)) |entry| return entry.*;
+    return .{ .addr = addr, .call_addr = addr, .param_bytes = 0, .conv = .stdcall };
 }
 
 // Unresolved Import Name Table

@@ -37,7 +37,7 @@ const Field = struct { width: usize, zero_fill: bool, left: bool };
 /// terminator slot free: `prefix` (sign or radix), `zeros` leading zeroes,
 /// then `text`. A '0' fill goes after the prefix, a space fill before it or,
 /// left-justified, after the text (where C ignores the '0' flag).
-fn emitPadded(comptime Char: type, buf: [*]Char, oi: usize, max: usize, field: Field, prefix: []const u8, zeros: usize, text: []const u8) usize {
+fn emitPadded(comptime Char: type, buf: [*]Char, oi: usize, max: usize, field: Field, prefix: []const u8, zeros: usize, text: anytype) usize {
     const end = max - 1;
     const fill = field.width -| (prefix.len +| zeros +| text.len);
     const zero_fill = field.zero_fill and !field.left;
@@ -56,11 +56,16 @@ fn emitRun(comptime Char: type, buf: [*]Char, o: usize, end: usize, c: u8, count
     return o + n;
 }
 
-/// Copies CP1252 `text`, widened when `Char` is u16.
-fn emitText(comptime Char: type, buf: [*]Char, o: usize, end: usize, text: []const u8) usize {
+/// Copies `text`, converting through CP1252 when its width is not `Char`'s.
+fn emitText(comptime Char: type, buf: [*]Char, o: usize, end: usize, text: anytype) usize {
     const n = @min(text.len, end - o);
-    for (buf[o..][0..n], text[0..n]) |*out, byte| {
-        out.* = if (Char == u8) byte else @intCast(ansi.byteToCodepoint(byte));
+    for (buf[o..][0..n], text[0..n]) |*out, unit| {
+        out.* = if (@TypeOf(unit) == Char)
+            unit
+        else if (Char == u16)
+            @intCast(ansi.byteToCodepoint(unit))
+        else
+            ansi.codepointToByte(unit) orelse ansi.default_char;
     }
     return o + n;
 }
@@ -69,7 +74,8 @@ fn signPrefix(negative: bool, force: bool, space: bool) []const u8 {
     return if (negative) "-" else if (force) "+" else if (space) " " else "";
 }
 
-/// Size a length modifier gives an integer.
+/// Size a length modifier gives an integer; `long` also marks wide text and
+/// `short`/`char` narrow text.
 const Length = enum { none, char, short, long, long_long };
 
 /// Consumes the length modifiers at `format[ii.*]`. MSVC's I64 and I32 select
@@ -98,11 +104,14 @@ fn parseLength(comptime Char: type, format: [*:0]const Char, ii: *usize) Length 
 /// The guest string a %s argument names, at most `limit` units and read no
 /// further: with a precision it need not be terminated. NULL prints "(null)",
 /// as the CRT does, and any other address in the guarded first 64 KiB nothing.
-fn guestText(arg: u32, limit: usize) []const u8 {
-    if (arg == 0) return "(null)"[0..@min(limit, 6)];
-    if (arg < 0x10000) return "";
-    const text: [*:0]const u8 = @ptrFromInt(trace.addr(arg));
-    if (limit == std.math.maxInt(usize)) return std.mem.span(text);
+fn guestText(comptime T: type, arg: u32, limit: usize) []align(1) const T {
+    const text: [*]align(1) const T = if (arg == 0)
+        if (T == u8) "(null)" else std.unicode.utf8ToUtf16LeStringLiteral("(null)")
+    else if (arg < 0x10000)
+        return &.{}
+    else
+        @ptrFromInt(trace.addr(arg));
+    if (T == u8 and limit == std.math.maxInt(usize)) return std.mem.span(@as([*:0]const u8, @ptrCast(text)));
     var len: usize = 0;
     while (len < limit and text[len] != 0) len += 1;
     return text[0..len];
@@ -289,8 +298,8 @@ pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: us
     return formatInto(u8, buf, max, format, args_ptr);
 }
 
-/// The wide form of `x86_vsnprintf`. Text conversions still take narrow
-/// arguments.
+/// The wide form of `x86_vsnprintf`, where %s and %c take wide text and %S
+/// and %C narrow, the reverse of the narrow functions.
 /// Implementation status: Partially implemented
 pub fn formatWide(buf: [*]u16, max: usize, format: [*:0]const u16, args_ptr: usize) usize {
     return formatInto(u16, buf, max, format, args_ptr);
@@ -374,13 +383,26 @@ fn formatInto(comptime Char: type, buf: [*]Char, max: usize, format: [*:0]const 
             if (format[ii] == 0) break;
             const c = std.math.cast(u8, format[ii]) orelse 0;
             var field: Field = .{ .width = width, .zero_fill = zero_fill, .left = left };
-            if (c == 's') {
-                const limit = if (precision_given) precision else std.math.maxInt(usize);
-                oi = emitPadded(Char, buf, oi, max, field, "", 0, guestText(args[ai], limit));
+            if (c == 's' or c == 'S' or c == 'c' or c == 'C') {
+                const wide = switch (length) {
+                    .char, .short => false,
+                    .long, .long_long => true,
+                    .none => (Char == u16) == (c == 's' or c == 'c'),
+                };
+                const arg = args[ai];
                 ai += 1;
-            } else if (c == 'c') {
-                oi = emitPadded(Char, buf, oi, max, field, "", 0, &[1]u8{@truncate(args[ai])});
-                ai += 1;
+                if (c == 'c' or c == 'C') {
+                    oi = if (wide)
+                        emitPadded(Char, buf, oi, max, field, "", 0, &[1]u16{@truncate(arg)})
+                    else
+                        emitPadded(Char, buf, oi, max, field, "", 0, &[1]u8{@truncate(arg)});
+                } else {
+                    const limit = if (precision_given) precision else std.math.maxInt(usize);
+                    oi = if (wide)
+                        emitPadded(Char, buf, oi, max, field, "", 0, guestText(u16, arg, limit))
+                    else
+                        emitPadded(Char, buf, oi, max, field, "", 0, guestText(u8, arg, limit));
+                }
             } else if (std.mem.findScalar(u8, "diuoxXp", c) != null) {
                 var bits: u64 = args[ai];
                 ai += 1;
@@ -1292,14 +1314,35 @@ test "vsnprintf integer sizes, precision, radix and fill follow C" {
     try testing.expectEqualStrings("-INF", buf[0..x86_vsnprintf(&buf, 64, "%G", @intFromPtr(&inf))]);
 }
 
-test "printf strings: NULL, long text, bounded reads, and wide output" {
+test "printf text conversions pick narrow or wide text as MSVC documents" {
     if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
     if (comptime !platform.is_native) return error.SkipZigTest;
     const page = try platform.mmap(null, 3 * 4096, false, -1, 0, false, false);
     defer platform.munmap(page);
     @memset(page, 0);
+    @memcpy(page[0..4], "caf\xe9");
+    const wide_text = std.unicode.utf8ToUtf16LeStringLiteral("p\u{20ac}x\u{4f60}");
+    @memcpy(page[64..][0..8], std.mem.sliceAsBytes(wide_text));
     const base: u32 = @intCast(@intFromPtr(page.ptr));
+    var args = [_]u32{ base, base + 64 };
+
     var buf: [8192]u8 = undefined;
+    try testing.expectEqualStrings("caf\xe9 p\x80x?", buf[0..x86_vsnprintf(&buf, 64, "%s %S", @intFromPtr(&args))]);
+    try testing.expectEqualStrings("caf\xe9 p\x80x?", buf[0..x86_vsnprintf(&buf, 64, "%hs %ls", @intFromPtr(&args))]);
+    var wbuf: [64]u16 = undefined;
+    const want = std.unicode.utf8ToUtf16LeStringLiteral("caf\u{e9} p\u{20ac}x\u{4f60}");
+    const wide_native = std.unicode.utf8ToUtf16LeStringLiteral("%S %s");
+    const wide_sized = std.unicode.utf8ToUtf16LeStringLiteral("%hs %ls");
+    try testing.expectEqualSlices(u16, want, wbuf[0..@intCast(swprintf_impl(&wbuf, wide_native, @intFromPtr(&args)))]);
+    try testing.expectEqualSlices(u16, want, wbuf[0..@intCast(vsnwprintf(&wbuf, 64, wide_sized, &args))]);
+    // Text of the format itself passes through, CP1252 or not.
+    const literal = std.unicode.utf8ToUtf16LeStringLiteral("\u{20ac}\u{4f60}");
+    try testing.expectEqualSlices(u16, literal, wbuf[0..@intCast(swprintf_impl(&wbuf, literal, @intFromPtr(&args)))]);
+
+    var chars = [_]u32{ 0x20AC, 0x80 };
+    try testing.expectEqualStrings("\x80\x80", buf[0..x86_vsnprintf(&buf, 64, "%C%c", @intFromPtr(&chars))]);
+    const wide_chars = std.unicode.utf8ToUtf16LeStringLiteral("%c%C");
+    try testing.expectEqualSlices(u16, &.{ 0x20AC, 0x20AC }, wbuf[0..@intCast(swprintf_impl(&wbuf, wide_chars, @intFromPtr(&chars)))]);
 
     var none = [_]u32{ 0, 0 };
     try testing.expectEqualStrings("(null) (nu", buf[0..x86_vsnprintf(&buf, 64, "%s %.3s", @intFromPtr(&none))]);
@@ -1312,15 +1355,6 @@ test "printf strings: NULL, long text, bounded reads, and wide output" {
     @memset(page[3 * 4096 - 4 ..], 'e');
     var edge = [_]u32{base + 3 * 4096 - 4};
     try testing.expectEqualStrings("eeee", buf[0..x86_vsnprintf(&buf, 64, "%.4s", @intFromPtr(&edge))]);
-
-    // Wide output keeps the format's own text and widens narrow text as CP1252.
-    page[0] = 0x80;
-    var wbuf: [64]u16 = undefined;
-    var args = [_]u32{base};
-    const want = std.unicode.utf8ToUtf16LeStringLiteral("\u{20ac}\u{4f60}\u{20ac}");
-    const format = std.unicode.utf8ToUtf16LeStringLiteral("\u{20ac}\u{4f60}%s");
-    try testing.expectEqualSlices(u16, want, wbuf[0..@intCast(swprintf_impl(&wbuf, format, @intFromPtr(&args)))]);
-    try testing.expectEqualSlices(u16, want, wbuf[0..@intCast(vsnwprintf(&wbuf, 64, format, &args))]);
 }
 
 test "UCRT snprintf reports the length the whole output needs" {

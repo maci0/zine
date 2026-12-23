@@ -1065,6 +1065,22 @@ pub fn showControls(json: []const u8) void {
     }
 }
 
+/// The spellings both UIs dispatch on.
+const control_classes = [_][]const u8{
+    "Button",          "Static",             "Edit",              "ListBox",
+    "ComboBox",        "ScrollBar",          "SysTabControl32",   "SysListView32",
+    "SysTreeView32",   "SysHeader32",        "SysDateTimePick32", "SysMonthCal32",
+    "SysAnimate32",    "msctls_statusbar32", "msctls_progress32", "msctls_trackbar32",
+    "msctls_updown32",
+};
+
+/// The UIs' spelling of a window class: Win32 class names ignore case, and
+/// guests write "BUTTON" as often as "Button".
+pub fn controlClass(class: []const u8) []const u8 {
+    for (control_classes) |known| if (std.ascii.eqlIgnoreCase(class, known)) return known;
+    return class;
+}
+
 /// Add a single child control to the in-place controls container.
 pub fn addControl(class: []const u8, hwnd_id: usize, x: i32, y: i32, w: i32, h: i32, style: u32, text: []const u8) void {
     switch (active_backend) {
@@ -1072,7 +1088,7 @@ pub fn addControl(class: []const u8, hwnd_id: usize, x: i32, y: i32, w: i32, h: 
             var escaped: [512]u8 = undefined;
             const esc_text = escapeInto(text, &escaped);
             var esc_class: [512]u8 = undefined;
-            const esc_kind = escapeInto(class, &esc_class);
+            const esc_kind = escapeInto(controlClass(class), &esc_class);
             var buf: [2048]u8 = undefined;
             const json = std.mem.print(
                 &buf,
@@ -1084,7 +1100,7 @@ pub fn addControl(class: []const u8, hwnd_id: usize, x: i32, y: i32, w: i32, h: 
             // a client connects would otherwise never reach the browser.
             cacheControlUpdate(json);
         },
-        .fltk => fltk_ui.addControl(class, hwnd_id, x, y, w, h, style, text),
+        .fltk => fltk_ui.addControl(controlClass(class), hwnd_id, x, y, w, h, style, text),
         .none, .browser_wasm => {},
     }
 }
@@ -1824,4 +1840,27 @@ test "closeColorDialog drops the color replay cache" {
     try std.testing.expect(last_color_dialog_json != null);
     closeColorDialog();
     try std.testing.expect(last_color_dialog_json == null);
+}
+
+test "a control reaches the UI under the class spelling it dispatches on" {
+    const saved_allocator = swapAllocatorForTest(std.testing.allocator);
+    const saved_backend = active_backend;
+    const saved_updates = cached_control_text_updates;
+    defer {
+        for (cached_control_text_updates.items) |old| std.testing.allocator.free(old);
+        cached_control_text_updates.deinit(std.testing.allocator);
+        cached_control_text_updates = saved_updates;
+        active_backend = saved_backend;
+        restoreAllocatorForTest(saved_allocator);
+    }
+    active_backend = .web_ui;
+    cached_control_text_updates = .empty;
+
+    addControl("BUTTON", 1, 0, 0, 10, 10, 0, "OK");
+    addControl("SYSLISTVIEW32", 2, 0, 0, 10, 10, 0, "");
+    addControl("MyGuestClass", 3, 0, 0, 10, 10, 0, "");
+    const sent = cached_control_text_updates.items;
+    try std.testing.expect(std.mem.find(u8, sent[0], "\"class\":\"Button\"") != null);
+    try std.testing.expect(std.mem.find(u8, sent[1], "\"class\":\"SysListView32\"") != null);
+    try std.testing.expect(std.mem.find(u8, sent[2], "\"class\":\"MyGuestClass\"") != null);
 }

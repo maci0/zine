@@ -349,10 +349,10 @@ fn dispatchNativeCall(cpu: *Cpu) void {
     // Call the native function through a generic function pointer.
     // Single lookup to get both calling convention and param count.
     const import_info = thunks.getImportInfo(target_addr);
-    const call = thunks.callStub(import_info.call_addr, import_info.conv, import_info.param_bytes, args, cpu.ecx);
-    const result = call.eax;
+    const call = thunks.callStub(import_info.call_addr, import_info.typed_call, import_info.conv, import_info.param_bytes, args, cpu.ecx);
+    const result = call.value.eax;
 
-    cpu.eax = result;
+    call.value.store(cpu);
     cpu.eip = ret_addr;
 
     // Adjust guest ESP for callee cleanup: the PE code expects a stdcall or
@@ -1155,7 +1155,7 @@ noinline fn handleUnimplementedOpcode(cpu: *Cpu, insn: *const Instruction, eip: 
     const teb_mod = teb_layout;
     var seh_head: u32 = 0;
     if (teb_mod.tebBaseAddr() != 0) {
-        seh_head = @as(*const u32, @ptrFromInt(teb_mod.tebBaseAddr())).*;
+        seh_head = cpu.memory.read32(@intCast(teb_mod.tebBaseAddr()));
     }
     if (seh_head != 0 and seh_head != 0xFFFFFFFF) {
         log.info("x86: unimplemented opcode 0x{X:0>2} at 0x{X}, dispatching to SEH", .{ insn.opcode, eip });

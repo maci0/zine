@@ -549,7 +549,7 @@ pub fn main(init: std.process.Init) !void {
     {
         const cmdline_guest_va = thunk_guest_mem.guestAlloc(4096);
         if (cmdline_guest_va != 0) {
-            _ = runner.writeCommandLine(combined_buf[cmdline_guest_va - preferred_base ..][0..4096], app_args.items);
+            _ = @import("win32/kernel32/process.zig").writeCommandLine(combined_buf[cmdline_guest_va - preferred_base ..][0..4096], app_args.items);
             stubs_msvcrt.msvcrt_acmdln = cmdline_guest_va;
 
             if (stubs_msvcrt.msvcrt_acmdln_guest != 0) {
@@ -689,10 +689,10 @@ pub fn main(init: std.process.Init) !void {
     cpu.ebp = cpu.esp;
 
     // Point FS at the TEB for interpreter FS-relative accesses
-    cpu.fs_base = @truncate(@intFromPtr(thread_env));
+    cpu.fs_base = thread_env.NtTib.Self;
     // Record the TEB base so host stubs (e.g. RaiseException's SEH walk) can
     // read the guest's FS:[0] exception chain via guest memory.
-    teb_layout.setTebBaseAddr(@intFromPtr(thread_env));
+    teb_layout.setTebBaseAddr(thread_env.NtTib.Self);
 
     log.info("wasm: starting x86 interpreter at EIP=0x{X}, ESP=0x{X}, FS_BASE=0x{X}", .{
         cpu.eip,
