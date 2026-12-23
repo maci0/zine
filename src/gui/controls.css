@@ -1,91 +1,13 @@
-/* Guest-control stylesheet: the Form Controls through ListBox sections
- * that used to ride the render-blocking win2k.css. Nothing on the first
+/* Guest-control stylesheet: the rules that only guest controls use, which
+ * used to ride the render-blocking win2k.css. Nothing on the first
  * paint (shell window, taskbar, desktop) uses these selectors; they
  * style controls the guest creates after connecting, so app.js appends
  * this sheet on the first custom_dialog / show_controls / add_control
  * message and waits for it before building them. The base
- * .win2k-button / .win2k-edit rules stay in win2k.css: message boxes
- * and common dialogs use them without ever creating a guest control.
+ * .win2k-button / .win2k-edit rules, the checkbox, radio and select faces
+ * and the disabled state stay in win2k.css: the volume popup, message
+ * boxes and common dialogs use them without ever creating a guest control.
  */
-
-/* ===================================================================
- * Form Controls (Checkbox, Radio, Select)
- * =================================================================== */
-
-input[type="checkbox"],
-input[type="radio"] {
-    -webkit-appearance: none;
-    appearance: none;
-    width: 13px;
-    height: 13px;
-    margin: 0 4px 0 0;
-    background-color: var(--sys-window);
-    border: 1px solid;
-    border-color: var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);
-    box-shadow: inset 1px 1px 0 var(--sys-dk-shadow), inset -1px -1px 0 var(--sys-light);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    vertical-align: middle;
-    /* WCAG 2.5.8: the visible box stays 13px like the era control, the
-       hit area grows to 24x24 the way the titlebar buttons do. Without
-       it a motor-impaired user must hit a 13px box to toggle (2.5.8). */
-    position: relative;
-    flex: none;
-}
-
-input[type="checkbox"]::before,
-input[type="radio"]::before {
-    content: '';
-    position: absolute;
-    top: -6px;
-    left: -6px;
-    right: -6px;
-    bottom: -6px;
-}
-
-input[type="radio"] {
-    border-radius: 50%;
-}
-
-/* The tick/dot lives on ::after so ::before stays the hit area above in
-   both states; reusing it for the mark would shrink the target back to
-   13px the moment the box is checked. */
-input[type="checkbox"]:checked::after,
-input[type="radio"]:checked::after {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-}
-
-input[type="checkbox"]:checked::after {
-    width: 7px;
-    height: 7px;
-    background-image: url('data:image/svg+xml;utf8,<svg width="7" height="7" viewBox="0 0 7 7" xmlns="http://www.w3.org/2000/svg"><path d="M2 3 L3 4 L6 1 L7 2 L3 6 L1 4 Z" fill="black"/></svg>');
-    background-position: center;
-    background-repeat: no-repeat;
-}
-
-input[type="radio"]:checked::after {
-    width: 5px;
-    height: 5px;
-    background-color: var(--sys-text);
-    border-radius: 50%;
-}
-
-/* The era arrow well. Without appearance:none the well cannot paint and the
-   native arrow plus the browser's rounded corner stay. */
-select.win2k-combo,
-select.win2k-edit {
-    -webkit-appearance: none;
-    appearance: none;
-    padding-right: 18px;
-    background-image: url('data:image/svg+xml;utf8,<svg width="16" height="16" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="16" height="16" fill="%23D4D0C8"/><rect x="0" y="0" width="15" height="15" fill="none" stroke="%23FFFFFF" stroke-width="1"/><rect x="0" y="0" width="16" height="16" fill="none" stroke="%23404040" stroke-width="1"/><path d="M4 6 L12 6 L8 11 Z" fill="black"/></svg>');
-    background-position: right 1px center;
-    background-repeat: no-repeat;
-}
 
 /* Guest combo boxes reuse the select face; without it the native arrow
    sat at the 20px classic height and the control fell under the 24px
@@ -106,21 +28,6 @@ input[type="date"].win2k-edit:focus-visible,
 select.win2k-combo:focus-visible {
     outline: 1px dotted var(--sys-text);
     outline-offset: -2px;
-}
-
-/* ===================================================================
- * Disabled States
- * =================================================================== */
-
-:disabled {
-    color: var(--sys-gray-text);
-    text-shadow: 1px 1px 0 var(--sys-hilight);
-}
-
-input[type="checkbox"]:disabled,
-input[type="radio"]:disabled,
-select.win2k-edit:disabled {
-    background-color: var(--sys-face);
 }
 
 /* ===================================================================
