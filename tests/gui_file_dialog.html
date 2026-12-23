@@ -164,6 +164,8 @@
             block43();
             await settleControls();
             block44();
+            await settleControls();
+            block45();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -1682,6 +1684,26 @@
             fill(document.querySelector('.fontdlg-list-item.selected'), 'The font list', true);
             hideDialog();
             probe.remove();
+        }
+
+        // block45: a field is described by its error box only while there is an
+        // error: a hidden description is still read out with the field.
+        function block45() {
+            const described = () => [...document.querySelectorAll('#dialog-content [aria-describedby$="-error"]')]
+                .map(el => document.getElementById(el.getAttribute('aria-describedby')).textContent).join('');
+            const expectSilent = when => assert(described() === '', when + ' must describe no error, got "' + described() + '"');
+            receive({type: 'show_print_dialog', from: 4, to: 2, max: 9});
+            expectSilent('A new print dialog');
+            document.querySelector('#dialog-content [data-dialog-default]').click();
+            assert(described().includes('cannot be before'), 'A backwards range must describe its fields');
+            const to = document.getElementById('print-to-input');
+            to.value = '5';
+            to.dispatchEvent(new Event('change'));
+            expectSilent('A corrected range');
+            hideDialog();
+            receive({type: 'open_find_dialog', mode: 'find'});
+            expectSilent('A new find dialog');
+            hideDialog();
         }
     </script>
 </body>
