@@ -84,7 +84,8 @@ static void era_input(Fl_Input* w) {
     w->selection_color(sys_sel());
 }
 
-/* 4px accent slab at the left edge of a host dialog, the FLTK twin of the
+/* Opens `win` for children (the caller ends it) and adds the 4px accent slab
+ * at the left edge of a host dialog, the FLTK twin of the
  * web host titlebar's inset slab (.win2k-titlebar.host). A flat Fl_Box is
  * the slab itself; guest dialogs never call this. */
 static void add_host_accent(Fl_Window* win) {
@@ -92,7 +93,6 @@ static void add_host_accent(Fl_Window* win) {
     Fl_Box* slab = new Fl_Box(0, 0, 4, win->h());
     slab->box(FL_FLAT_BOX);
     slab->color(zine_accent());
-    win->end();
 }
 
 /* Menubar height in pixels */
