@@ -152,7 +152,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetTextFaceW", dc.GetTextFaceW);
     try environment.addBuiltinExportComptime(m, "SetBrushOrgEx", stub.stub_args(4));
     try environment.addBuiltinExportComptime(m, "GetPaletteEntries", stub.stub_args(4));
-    try environment.addBuiltinExportComptime(m, "GetTextExtentPointW", stub.stub_args(4));
+    try environment.addBuiltinExportComptime(m, "GetTextExtentPointW", dc.GetTextExtentPoint32W);
     try environment.addBuiltinExportComptime(m, "PtVisible", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "CreateDIBitmap", stub.stub_args(6));
     try environment.addBuiltinExportComptime(m, "PlayMetaFile", stub.stub_args(2));
@@ -173,7 +173,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetEnhMetaFileBits", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "GetMetaFileBitsEx", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "DeleteEnhMetaFile", stub.stub_args(1));
-    try environment.addBuiltinExportComptime(m, "GetTextExtentPointA", stub.stub_args(4));
+    try environment.addBuiltinExportComptime(m, "GetTextExtentPointA", dc.GetTextExtentPoint32A);
     try environment.addBuiltinExportComptime(m, "SetMetaFileBitsEx", stub.stub_args(2));
     try environment.addBuiltinExportComptime(m, "CreateBitmapIndirect", stub.stub_args(1));
     try environment.addBuiltinExportComptime(m, "SetBitmapDimensionEx", stub.stub_args(4));
@@ -233,6 +233,16 @@ test "GDI32 pops the argument bytes the SDK declares" {
     }
     // USER32 exports it, GDI32 does not.
     try std.testing.expect(environment.resolveExport("GDI32.dll", "LoadImageA") == null);
+}
+
+test "GetTextExtentPoint measures like GetTextExtentPoint32" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    try register(&environment);
+    inline for (.{ "A", "W" }) |suffix| {
+        const old = environment.resolveExport("GDI32.dll", "GetTextExtentPoint" ++ suffix).?;
+        try std.testing.expectEqual(environment.resolveExport("GDI32.dll", "GetTextExtentPoint32" ++ suffix).?.addr, old.addr);
+    }
 }
 
 test "a blit is bounded by the DIB's allocation, not its declared 4bpp size" {
