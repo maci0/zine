@@ -264,9 +264,7 @@ fn runHelper(uctx: *@import("../platform/signal_context.zig").ucontext_t, helper
         },
         ._EH_prolog => {
             // The TEB's own address, the base of the guest's FS.
-            cpu.fs_base = asm volatile ("movl %%fs:0x18, %[out]"
-                : [out] "=r" (-> u32),
-            );
+            cpu.fs_base = @intCast(@import("../teb_layout.zig").currentTebAddr());
             helper.run(&cpu, ret_addr);
         },
         else => helper.run(&cpu, ret_addr),
@@ -303,14 +301,15 @@ fn popSt0(fp: *FpRegs) f80 {
 /// Saved state for returning from one compat mode call. Calls nest (DllMain
 /// -> _initterm -> callCompat32 for each init function) and run on several
 /// guest threads at once, so each claims its own slot: a state entry and the
-/// stack of the same index. The return thunk finds the slot from ESP, since
-/// FS is the guest TEB there and no host thread-local can be read.
+/// stack of the same index. The return thunk finds the slot from ESP.
 /// The callee-saved registers are not held here: the asm block pushes and
 /// pops them on the stack, so only the two addresses it takes by name and the
 /// returned value live in the struct.
-const SavedState = struct {
+const SavedState = extern struct {
     rsp: u64,
     rip: u64,
+    /// FS selector for the guest code; the asm reads it at offset 16.
+    guest_fs: u32,
     result: u32,
 };
 
@@ -471,6 +470,7 @@ pub noinline fn callCompat32Args(target: u32, args: []const u32) u32 {
 
     const save_entry = &saved_states[slot];
     save_entry.result = 0;
+    save_entry.guest_fs = platform.guestFs();
 
     // Use inline asm to: save callee-saved regs, do iretq into compat mode,
     // and provide a landing label for returnFromCompat to jump to.
@@ -505,6 +505,13 @@ pub noinline fn callCompat32Args(target: u32, args: []const u32) u32 {
         \\ movq $0x23, %%rax
         \\ movq %%rax, 8(%%rsp)
         \\ movq %%rdx, (%%rsp)
+        // Last, as host thread-locals are out of reach from here on. The
+        // return thunk's signal handler puts FS back.
+        \\ movl 16(%%rsi), %%eax
+        \\ testl %%eax, %%eax
+        \\ jz 2f
+        \\ movw %%ax, %%fs
+        \\ 2:
         \\ iretq
         // Landing: returnFromCompat restored RSP here and set RIP to 1:
         \\ 1:
@@ -570,9 +577,14 @@ fn enterCompatModeImpl(entry_point: u64, guest_esp: u64) noreturn {
         \\ popw %%ax
         \\ popq %%rax
         \\ xorq %%rbp, %%rbp
+        \\ testl %%esi, %%esi
+        \\ jz 2f
+        \\ movw %%si, %%fs
+        \\ 2:
         \\ iretq
         :
-        : [esp_val] "{rcx}" (guest_esp),
+        : [guest_fs] "{esi}" (@as(u32, platform.guestFs())),
+          [esp_val] "{rcx}" (guest_esp),
           [eip] "{rdx}" (entry_point),
         : .{ .rax = true, .rbp = true, .memory = true });
     unreachable;

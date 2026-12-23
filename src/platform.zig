@@ -92,9 +92,9 @@ pub const StackBounds = backend.StackBounds;
 pub const getStackBounds = backend.getStackBounds;
 
 pub const setupFS = backend.setupFS;
-pub const saveHostFsBase = backend.saveHostFsBase;
-pub const useHostFs = backend.useHostFs;
-pub const restoreFs = backend.restoreFs;
+pub const releaseFs = backend.releaseFs;
+/// FS selector to load where host code enters 32-bit guest code.
+pub const guestFs = if (is_x86_64) backend.guestFs else {};
 
 pub const readExceptionList = backend.readExceptionList;
 

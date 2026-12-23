@@ -39,27 +39,10 @@ fn writeGuestU32(va: u32, value: u32) void {
     @as(*align(1) u32, @ptrFromInt(va)).* = value;
 }
 
-/// TEB of the guest thread running on this host thread, 0 for the main one.
-threadlocal var thread_teb: usize = 0;
-
-/// Gives a starting guest thread its own SEH chain and dispatch state. On
-/// x86_64 thread-locals live below the TEB, which the next thread reuses with
-/// whatever the last one left there.
-pub fn startThreadExceptions(teb_addr: usize) void {
-    thread_teb = teb_addr;
-    seh_state.raise_exception_depth = 0;
-    seh_state.handler_faulted = false;
-    seh_state.saved_hw_context = null;
-}
-
-fn currentTebAddr() usize {
-    return if (thread_teb != 0) thread_teb else teb_layout.tebBaseAddr();
-}
-
 /// Head of the calling thread's SEH chain (FS:[0]), read from the TEB itself:
 /// interpreted code reaches it without going through the FS register.
 fn exceptionList() u32 {
-    const teb = currentTebAddr();
+    const teb = teb_layout.currentTebAddr();
     return if (teb != 0) readGuestU32(@truncate(teb)) else 0xFFFFFFFF;
 }
 
@@ -135,37 +118,16 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
         }
     }
 
-    // On x86_64, EXCEPTION_RECORD and CONTEXT must be in low 4GB because
-    // 32-bit SEH handlers receive pointers to them as u32 arguments.
-    // Use static buffers (which on x86_64 are in the .bss of the Zig binary,
-    // potentially above 4GB) — so use the compat thunk pool for allocation.
+    // threadlocal: two guest threads can dispatch exceptions at once.
     const RecCtx = struct {
-        // threadlocal: two guest threads dispatching exceptions at once
-        // overwrote one shared record/context, so a handler saw (or
-        // resumed with) another thread's exception.
-        threadlocal var rec_buf: EXCEPTION_RECORD = std.mem.zeroes(EXCEPTION_RECORD);
-        threadlocal var ctx_buf: CONTEXT = std.mem.zeroes(CONTEXT);
-        // Low-4GB copies (allocated via mmap)
-        threadlocal var low_rec: ?*EXCEPTION_RECORD = null;
-        threadlocal var low_ctx: ?*CONTEXT = null;
-
-        fn getLow() struct { rec: *EXCEPTION_RECORD, ctx: *CONTEXT } {
-            if (comptime platform.is_x86_64) {
-                if (low_rec == null) {
-                    const size = @sizeOf(EXCEPTION_RECORD) + @sizeOf(CONTEXT) + 64;
-                    const mem = platform.mmap(null, size, false, -1, 0, false, false) catch
-                        return .{ .rec = &rec_buf, .ctx = &ctx_buf };
-                    low_rec = @ptrCast(@alignCast(mem.ptr));
-                    low_ctx = @ptrCast(@alignCast(mem.ptr + @sizeOf(EXCEPTION_RECORD)));
-                }
-                return .{ .rec = low_rec.?, .ctx = low_ctx.? };
-            }
-            return .{ .rec = &rec_buf, .ctx = &ctx_buf };
-        }
+        threadlocal var rec_buf: EXCEPTION_RECORD = undefined;
+        threadlocal var ctx_buf: CONTEXT = undefined;
     };
-    const ptrs = RecCtx.getLow();
-    const rec = ptrs.rec;
-    const ctx = ptrs.ctx;
+    // 32-bit handlers get pointers to both, so on x86_64 they live below
+    // 4 GiB, behind the TEB (`allocNativeTeb`).
+    const low = if (comptime platform.is_x86_64) teb_layout.currentTebAddr() else 0;
+    const rec: *EXCEPTION_RECORD = if (low != 0) @ptrFromInt(low + @sizeOf(teb_layout.TEB)) else &RecCtx.rec_buf;
+    const ctx: *CONTEXT = if (low != 0) @ptrFromInt(@intFromPtr(rec) + @sizeOf(EXCEPTION_RECORD)) else &RecCtx.ctx_buf;
 
     rec.* = std.mem.zeroes(EXCEPTION_RECORD);
     rec.ExceptionCode = dwExceptionCode;
@@ -212,7 +174,7 @@ pub fn RaiseException(dwExceptionCode: u32, dwExceptionFlags: u32, nNumberOfArgu
             const disp = if (comptime platform.is_x86_64) blk: {
                 // On x86_64, SEH handlers are 32-bit PE code — call via compat mode
                 const compat_thunks = @import("../../x86/compat_thunks.zig");
-                const teb_ptr = @as(*teb_layout.TEB, @ptrFromInt(currentTebAddr()));
+                const teb_ptr = @as(*teb_layout.TEB, @ptrFromInt(teb_layout.currentTebAddr()));
                 const old_limit = teb_ptr.NtTib.StackLimit;
                 const old_base = teb_ptr.NtTib.StackBase;
                 teb_ptr.NtTib.StackBase = 0xFFFFFFFF;
@@ -380,7 +342,7 @@ pub fn RtlUnwind(targetFrame: u32, targetIp: u32, pExceptionRecord: usize, retur
         if (trace.enable_tracing) trace.print("  RtlUnwind: removing frame {x}\n", .{current_node});
         current_node = readGuestU32(current_node);
     }
-    if (currentTebAddr() != 0) writeGuestU32(@truncate(currentTebAddr()), current_node);
+    if (teb_layout.currentTebAddr() != 0) writeGuestU32(@truncate(teb_layout.currentTebAddr()), current_node);
     if (trace.enable_tracing) trace.print("  RtlUnwind: chain head now {x}\n", .{current_node});
 
     // The handler took the exception and jumps to its catch block next, so
