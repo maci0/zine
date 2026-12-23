@@ -15,6 +15,8 @@ const Cpu = x86_cpu.Cpu;
 
 /// Represents a built-in export from a stub DLL.
 pub const BuiltinExport = struct {
+    /// The registered name, which outlives any thunk. Empty for a PE export.
+    name: []const u8 = "",
     /// Host address of the stub function, or guest VA of the relocated data.
     addr: usize,
     /// Number of bytes to pop from the guest stack (for stdcall).
@@ -290,14 +292,14 @@ pub const Environment = struct {
     /// This bypasses comptime type checking and thunk generation.
     pub fn addBuiltinExport(self: *Environment, dll: []const u8, name: []const u8, addr: usize) !void {
         const builtin = try self.getOrCreateModule(dll);
-        try builtin.exports.put(name, .{ .addr = addr, .param_bytes = 0 });
+        try builtin.exports.put(name, .{ .name = name, .addr = addr, .param_bytes = 0 });
     }
 
     /// Register a data export (e.g., _iob, _adjust_fdiv). On WASM, these are
     /// written directly to the IAT as data addresses, not wrapped in thunks.
     pub fn addBuiltinDataExport(self: *Environment, dll: []const u8, name: []const u8, addr: usize, size: u32) !void {
         const builtin = try self.getOrCreateModule(dll);
-        try builtin.exports.put(name, .{ .addr = addr, .param_bytes = 0, .is_data = true, .data_size = size });
+        try builtin.exports.put(name, .{ .name = name, .addr = addr, .param_bytes = 0, .is_data = true, .data_size = size });
     }
 
     /// One data export waiting to be relocated, tagged with the module and
@@ -383,6 +385,7 @@ pub const Environment = struct {
     fn putTypedExport(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, conv: Convention, handler: ?*const fn (*Cpu) void) !void {
         const builtin = try self.getOrCreateModule(dll);
         try builtin.exports.put(name, .{
+            .name = name,
             .addr = @import("../x86/compat_abi.zig").nativeAddress(func),
             .param_bytes = @typeInfo(FnType(func)).@"fn".param_types.len * 4,
             .thunk_handler = handler,
@@ -536,6 +539,7 @@ pub const Environment = struct {
         // For variadic functions, param_bytes is just the fixed params
         // (cdecl — caller cleans up, so exact byte count doesn't matter for ESP adjustment)
         try builtin.exports.put(name, .{
+            .name = name,
             .addr = @intFromPtr(if (@typeInfo(@TypeOf(func)) == .@"fn") &func else func),
             .param_bytes = fixed_params * 4,
             .thunk_handler = handler,
@@ -583,8 +587,9 @@ pub const Environment = struct {
     /// Build a real PE export directory in the fake header page so games
     /// that manually parse PE exports (instead of GetProcAddress) can find
     /// the registered exports.  Must be called AFTER all exports are registered.
-    /// Fails when the header page cannot be made executable: the thunks
-    /// would fault on first use, so the caller must see the failure.
+    /// Fails when the exports do not fit the page, or when it cannot be made
+    /// executable: the thunks would fault on first use, so the caller must
+    /// see the failure.
     pub fn finalizeExports(self: *Environment, dll_name: []const u8) !void {
         if (comptime platform.uses_guest_memory) return;
         const builtin = self.findBuiltin(dll_name) orelse return;
@@ -621,8 +626,8 @@ pub const Environment = struct {
         // Layout within page (all offsets from base):
         //   0x200: IMAGE_EXPORT_DIRECTORY (40 bytes)
         //   0x228: DLL name string (up to 64 bytes)
-        //   0x268: Thunks — 10 bytes each: FF 25 [addr32] + the 4-byte target (for up to 32 exports)
-        //   0x368: AddressOfFunctions array (n * 4) — RVAs to thunks
+        //   0x268: Thunks — 10 bytes each: FF 25 [addr32] + the 4-byte target
+        //   after: AddressOfFunctions array (n * 4) — RVAs to thunks
         //   after: AddressOfNames array (n * 4) — RVAs to name strings
         //   after: AddressOfNameOrdinals array (n * 2)
         //   after: Name strings (packed, null-terminated)
@@ -631,11 +636,6 @@ pub const Environment = struct {
         const dll_name_off: u32 = 0x228;
         const thunks_off: u32 = 0x268;
         const thunk_size: u32 = 10; // 6 bytes for jmp + 4 bytes for the target address
-        const funcs_off: u32 = thunks_off + @as(u32, @intCast(n)) * thunk_size;
-        const names_off: u32 = funcs_off + @as(u32, @intCast(n)) * 4;
-        const ords_off: u32 = names_off + @as(u32, @intCast(n)) * 4;
-        const strings_off: u32 = ords_off + @as(u32, @intCast(n)) * 2;
-
         // Write DLL name
         const dll_copy_len = @min(dll_name.len, @as(usize, 63));
         @memcpy(header[dll_name_off .. dll_name_off + dll_copy_len], dll_name[0..dll_copy_len]);
@@ -649,17 +649,26 @@ pub const Environment = struct {
                 return std.mem.lessThan(u8, a.name, b.name);
             }
         };
-        var sorted: [64]Export = undefined;
-        const count = @min(n, sorted.len);
+        const sorted = try self.allocator.alloc(Export, n);
+        defer self.allocator.free(sorted);
+        var name_bytes: usize = 0;
         var it = builtin.exports.iterator();
-        for (sorted[0..count]) |*slot| {
+        for (sorted) |*slot| {
             const entry = it.next().?;
             slot.* = .{ .name = entry.key_ptr.*, .addr = entry.value_ptr.addr };
+            name_bytes += slot.name.len + 1;
         }
-        std.mem.sort(Export, sorted[0..count], {}, Export.lessThan);
+        std.mem.sort(Export, sorted, {}, Export.lessThan);
+
+        if (thunks_off + n * (thunk_size + 4 + 4 + 2) + name_bytes > builtin.header.len) return error.ExportTableTooLarge;
+        const count: u32 = @intCast(n);
+        const funcs_off: u32 = thunks_off + count * thunk_size;
+        const names_off: u32 = funcs_off + count * 4;
+        const ords_off: u32 = names_off + count * 4;
+        const strings_off: u32 = ords_off + count * 2;
 
         var str_pos: u32 = strings_off;
-        for (0..count) |si| {
+        for (sorted, 0..) |exported, si| {
             // Build a jmp thunk: FF 25 [absolute 4-byte addr]
             // This is an indirect jump through an absolute address.
             // On x86: FF 25 DD CC BB AA  → jmp dword ptr [0xAABBCCDD]
@@ -673,7 +682,7 @@ pub const Environment = struct {
             // On x86_64, stub addresses are above 4GB (in the Zig binary) and
             // can't fit in the 32-bit jmp thunk. Truncate — these thunks are
             // only used by games that manually parse PE exports (very rare).
-            @as(*align(1) u32, @ptrFromInt(base + thunk_addr + 6)).* = @truncate(sorted[si].addr);
+            @as(*align(1) u32, @ptrFromInt(base + thunk_addr + 6)).* = @truncate(exported.addr);
 
             // Function RVA → thunk offset
             @as(*align(1) u32, @ptrFromInt(base + funcs_off + si * 4)).* = thunk_addr;
@@ -683,18 +692,16 @@ pub const Environment = struct {
             @as(*align(1) u16, @ptrFromInt(base + ords_off + si * 2)).* = @intCast(si);
 
             // Write name string
-            const name_str = sorted[si].name;
-            const name_len: u32 = @intCast(@min(name_str.len, @as(usize, 4096 - str_pos - 1)));
-            @memcpy(header[str_pos .. str_pos + name_len], name_str[0..name_len]);
-            header[str_pos + name_len] = 0;
-            str_pos += name_len + 1;
+            @memcpy(header[str_pos..][0..exported.name.len], exported.name);
+            header[str_pos + exported.name.len] = 0;
+            str_pos += @intCast(exported.name.len + 1);
         }
 
         // Write IMAGE_EXPORT_DIRECTORY (40 bytes at export_dir_off)
         @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x0C)).* = dll_name_off; // Name RVA
         @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x10)).* = 1; // Base
-        @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x14)).* = @intCast(count); // NumberOfFunctions
-        @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x18)).* = @intCast(count); // NumberOfNames
+        @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x14)).* = count; // NumberOfFunctions
+        @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x18)).* = count; // NumberOfNames
         @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x1C)).* = funcs_off; // AddressOfFunctions RVA
         @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x20)).* = names_off; // AddressOfNames RVA
         @as(*align(1) u32, @ptrFromInt(base + export_dir_off + 0x24)).* = ords_off; // AddressOfNameOrdinals RVA
@@ -719,8 +726,11 @@ pub const Environment = struct {
         }
 
         // Fallback: check PE DLLs loaded from disk (following forwarded
-        // exports to their target module).
-        if (self.registry.getExport(dll_name, func_name)) |exported_addr| {
+        // exports to their target module). An ordinal import arrives under its
+        // builtin key.
+        const ordinal = if (std.mem.startsWith(u8, func_name, "ordinal_")) std.fmt.parseInt(u32, func_name["ordinal_".len..], 10) catch null else null;
+        const exported = if (ordinal) |n| self.registry.getExportByOrdinal(dll_name, n) else self.registry.getExport(dll_name, func_name);
+        if (exported) |exported_addr| {
             return .{ .addr = exported_addr, .param_bytes = 0, .is_native = false };
         }
 
@@ -752,6 +762,36 @@ test "builtin handles keep the live export table across name map growth" {
     try testing.expect(indexed.module == try env.getOrCreateModule(indexed.dll_name));
     try testing.expectEqual(0x1234, indexed.module.exports.get("First").?.addr);
     try testing.expectEqual(0x5678, indexed.module.exports.get("ordinal_7").?.addr);
+}
+
+test "a fake PE export directory lists every export or is refused" {
+    if (comptime platform.uses_guest_memory) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var env = Environment.init(testing.allocator);
+    defer env.deinit();
+
+    for (0..100) |i| try env.addBuiltinExport("many.dll", try arena.allocator().print("Export{d:0>3}", .{i}), 0x1000 + i);
+    try env.finalizeExports("many.dll");
+    const base = env.getBuiltinHandle("many.dll").?;
+    const page = @as([*]const u8, @ptrFromInt(base))[0..4096];
+    const directory = std.mem.readInt(u32, page[0xB8..0xBC], .little);
+    const word = struct {
+        fn at(bytes: []const u8, offset: usize) u32 {
+            return std.mem.readInt(u32, bytes[offset..][0..4], .little);
+        }
+    }.at;
+    try testing.expectEqual(100, word(page, directory + 0x18));
+    for (0..100) |i| {
+        const name = std.mem.sliceTo(page[word(page, word(page, directory + 0x20) + 4 * i)..], 0);
+        var buf: [16]u8 = undefined;
+        try testing.expectEqualStrings(try std.mem.print(&buf, "Export{d:0>3}", .{i}), name);
+        const thunk = word(page, word(page, directory + 0x1C) + 4 * i);
+        try testing.expectEqual(0x1000 + i, word(page, thunk + 6));
+    }
+
+    for (100..200) |i| try env.addBuiltinExport("toomany.dll", try arena.allocator().print("AnExportWithALongName{d}", .{i}), 1);
+    try testing.expectError(error.ExportTableTooLarge, env.finalizeExports("toomany.dll"));
 }
 
 /// Guest memory stand-in: hands out 16-byte-aligned addresses from a fixed
