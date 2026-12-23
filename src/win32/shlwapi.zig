@@ -1,6 +1,5 @@
 //! SHLWAPI.dll registration.
 
-const std = @import("std");
 const env = @import("../loader/env.zig");
 const trace = @import("../trace.zig");
 const stub_common = @import("shared.zig");
@@ -9,7 +8,6 @@ const stub_common = @import("shared.zig");
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
     const m = "SHLWAPI.dll";
-    const s0 = comptime stub_common.stub_args(0);
     const s1 = comptime stub_common.stub_args(1);
     const s2 = comptime stub_common.stub_args(2);
     const s3 = comptime stub_common.stub_args(3);
@@ -69,11 +67,9 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "StrTrimW", s2);
     try environment.addBuiltinExportComptime(m, "UrlEscapeW", s4);
     try environment.addBuiltinExportComptime(m, "UrlUnescapeW", s4);
-
-    _ = s0;
 }
 
-fn stub_identity(ptr: usize) callconv(.c) usize {
+pub fn stub_identity(ptr: usize) callconv(.c) usize {
     return ptr;
 }
 
@@ -90,7 +86,7 @@ fn wcslen(ptr: usize) usize {
 
 /// Removes the trailing filename: "C:\foo\bar.exe" becomes "C:\foo".
 /// Returns TRUE when something was removed.
-fn stub_PathRemoveFileSpecW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
+pub fn stub_PathRemoveFileSpecW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
     if (pszPath == 0) return 0;
     const path = @as([*]u16, @ptrFromInt(pszPath));
     const len = wcslen(pszPath);
@@ -121,7 +117,7 @@ fn stub_PathRemoveFileSpecW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
-fn stub_PathFindFileNameW(pszPath: usize) callconv(w32cc.WINAPI) usize {
+pub fn stub_PathFindFileNameW(pszPath: usize) callconv(w32cc.WINAPI) usize {
     if (pszPath == 0) return pszPath;
     const path = @as([*]const u16, @ptrFromInt(pszPath));
     const len = wcslen(pszPath);
@@ -135,7 +131,7 @@ fn stub_PathFindFileNameW(pszPath: usize) callconv(w32cc.WINAPI) usize {
 }
 
 /// Pointer to the extension start, including the '.'.
-fn stub_PathFindExtensionW(pszPath: usize) callconv(w32cc.WINAPI) usize {
+pub fn stub_PathFindExtensionW(pszPath: usize) callconv(w32cc.WINAPI) usize {
     if (pszPath == 0) return pszPath;
     const path = @as([*]const u16, @ptrFromInt(pszPath));
     const len = wcslen(pszPath);
@@ -160,7 +156,7 @@ fn stub_PathFindExtensionW(pszPath: usize) callconv(w32cc.WINAPI) usize {
 }
 
 /// Drive number (0=A, 1=B, 2=C, ...) or -1.
-fn stub_PathGetDriveNumberW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
+pub fn stub_PathGetDriveNumberW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
     if (pszPath == 0) return -1;
     const path = @as([*]const u16, @ptrFromInt(pszPath));
     if (path[1] == ':') {
@@ -171,7 +167,7 @@ fn stub_PathGetDriveNumberW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
     return -1;
 }
 
-fn stub_PathIsRelativeW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
+pub fn stub_PathIsRelativeW(pszPath: usize) callconv(w32cc.WINAPI) i32 {
     if (pszPath == 0) return 1; // null = relative
     const path = @as([*]const u16, @ptrFromInt(pszPath));
     // Check for "X:\" pattern
