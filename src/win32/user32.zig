@@ -188,7 +188,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "DeleteMenu", menu.stub_DeleteMenu);
     try environment.addBuiltinExportComptime(m, "GetMenuItemCount", menu.stub_GetMenuItemCount);
     try environment.addBuiltinExportComptime(m, "GetMenuState", menu.GetMenuState);
-    try environment.addBuiltinExportComptime(m, "CheckMenuRadioItem", menu.stub_CheckMenuRadioItem);
+    try environment.addBuiltinExportComptime(m, "CheckMenuRadioItem", menu.CheckMenuRadioItem);
 
     // Additional dialog
     try environment.addBuiltinExportComptime(m, "CheckDlgButton", dialog.stub_CheckDlgButton);
