@@ -104,32 +104,40 @@ pub fn SetCurrentDirectoryW(lpPathName: usize) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
+/// Writes ASCII `text` and its NUL at guest address `lpBuffer`, one `Unit`
+/// per character.
+pub fn writeAsciiZ(comptime Unit: type, lpBuffer: usize, text: []const u8) void {
+    const out = @as([*]Unit, @ptrFromInt(trace.addr(lpBuffer)));
+    for (out[0..text.len], text) |*unit, c| unit.* = c;
+    out[text.len] = 0;
+}
+
+/// The shared Get*Directory/GetTempPath contract: the length written when
+/// `path` and its NUL fit in `size` units, else the size required.
+pub fn copyFixedPath(comptime Unit: type, comptime path: []const u8, lpBuffer: usize, size: u32) u32 {
+    if (lpBuffer == 0 or size <= path.len) return path.len + 1;
+    writeAsciiZ(Unit, lpBuffer, path);
+    return path.len;
+}
+
+/// Index just past the last separator of a Win32 path, where its file name
+/// starts.
+pub fn fileNameStart(comptime Unit: type, path: []const Unit) usize {
+    return if (std.mem.findLastAny(Unit, path, &.{ '\\', '/' })) |at| at + 1 else 0;
+}
+
+const windows_directory = "C:\\WINDOWS";
+
 /// Retrieves the path of the Windows directory.
 /// Implementation status: Partially implemented (returns C:\WINDOWS)
 pub fn GetWindowsDirectoryA(lpBuffer: usize, uSize: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetWindowsDirectoryA(buffer={x}, size={d})\n", .{ lpBuffer, uSize });
-    const win_dir = "C:\\WINDOWS";
-    if (lpBuffer != 0 and uSize > win_dir.len) {
-        const host_buf = trace.addr(lpBuffer);
-        const buf = @as([*]u8, @ptrFromInt(host_buf));
-        @memcpy(buf[0..win_dir.len], win_dir);
-        buf[win_dir.len] = 0;
-        return @intCast(win_dir.len);
-    }
-    return @intCast(win_dir.len + 1);
+    return copyFixedPath(u8, windows_directory, lpBuffer, uSize);
 }
 
 pub fn GetWindowsDirectoryW(lpBuffer: usize, uSize: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetWindowsDirectoryW(buffer={x}, size={d})\n", .{ lpBuffer, uSize });
-    const win_dir = "C:\\WINDOWS";
-    if (lpBuffer != 0 and uSize > win_dir.len) {
-        const host_buf = trace.addr(lpBuffer);
-        const buf = @as([*]u16, @ptrFromInt(host_buf));
-        for (0..win_dir.len) |i| buf[i] = win_dir[i];
-        buf[win_dir.len] = 0;
-        return @intCast(win_dir.len);
-    }
-    return @intCast(win_dir.len + 1);
+    return copyFixedPath(u16, windows_directory, lpBuffer, uSize);
 }
 
 /// Retrieves the full path and file name of the specified file.
