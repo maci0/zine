@@ -364,9 +364,9 @@ void fltk_set_framebuf(const unsigned char* rgba, int w, int h) {
     } else {
         g_image->uncache();
     }
-    if (g_canvas) {
-        g_canvas->redraw();
-    }
+    /* The controls sit on the canvas: redrawing it alone would cover them. */
+    if (g_ctrl_count > 0) g_window->redraw();
+    else if (g_canvas) g_canvas->redraw();
     delete old_image;
 }
 
@@ -987,6 +987,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
     /* FLTK keeps the pointers it was given, and `label` ends with this call. */
     wid->copy_label(wid->label());
     wid->copy_tooltip(wid->tooltip());
+    g_window->add(wid);
     register_ctrl(id, wid, cls);
 
     /* Status bar: pin to the bottom on window resize */
