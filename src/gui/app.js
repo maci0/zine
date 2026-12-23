@@ -2748,7 +2748,7 @@ canvas.addEventListener('mouseup', (e) => {
 let pendingMove = null;
 let movePaintQueued = false;
 function queueMousemove(clientX, clientY, button) {
-    pendingMove = { x: clientX, y: clientY, button };
+    pendingMove = { clientX, clientY, button };
     if (movePaintQueued) return;
     movePaintQueued = true;
     requestAnimationFrame(() => {

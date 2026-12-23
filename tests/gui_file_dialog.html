@@ -529,6 +529,14 @@
             socket.onmessage({data: new Uint8Array([10, 20, 200, 255]).buffer});
             queued.forEach(fn => fn());
             assert([...ctx.getImageData(0, 0, 1, 1).data].join() === '200,20,10,255', 'The frame must be painted with red and blue swapped');
+            // A coalesced pointer move reports a guest pixel, not null.
+            queued.length = 0;
+            sent.length = 0;
+            canvas.style.cssText = 'display:block; width:10px; height:10px;';
+            canvas.dispatchEvent(new MouseEvent('mousemove', {clientX: 5, clientY: 5}));
+            queued.forEach(fn => fn());
+            assert(sent.length === 1 && sent[0].type === 'mousemove' && Number.isInteger(sent[0].x) && Number.isInteger(sent[0].y),
+                'A mouse move must carry integer coordinates, got ' + JSON.stringify(sent));
             window.requestAnimationFrame = realFrame;
         }
 
