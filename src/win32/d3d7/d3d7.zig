@@ -15,6 +15,7 @@ const noop = @import("../com.zig").noop;
 const method = @import("../com.zig").method;
 const callGuest = @import("../com.zig").callGuest;
 const rasterizer = @import("rasterizer.zig");
+const vertex_buffer = @import("vertex_buffer.zig");
 const state = @import("state.zig");
 
 // ===== IDirect3D7 =====
@@ -541,13 +542,11 @@ fn d3d3_CreateDevice(this: *IDirect3D7, rclsid: usize, lpDDS: usize, lplpD3DDevi
     return w32.D3D_OK;
 }
 
-fn d3d7_CreateVertexBuffer(this: *IDirect3D7, lpVBDesc: usize, lplpD3DVertexBuffer: *?*anyopaque, dwFlags: u32) callconv(w32cc.WINAPI) i32 {
-    _ = this;
-    _ = lpVBDesc;
-    _ = dwFlags;
+fn d3d7_CreateVertexBuffer(_: *IDirect3D7, lpVBDesc: usize, lplpD3DVertexBuffer: *?*anyopaque, _: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("D3D7: CreateVertexBuffer\n", .{});
-    lplpD3DVertexBuffer.* = @ptrFromInt(0xBEEF7000);
-    return w32.D3D_OK;
+    var result: i32 = undefined;
+    lplpD3DVertexBuffer.* = @ptrCast(vertex_buffer.create(lpVBDesc, &result));
+    return result;
 }
 
 /// IDirect3D3 takes a trailing pUnkOuter that IDirect3D7 dropped.
@@ -934,8 +933,8 @@ pub fn init() void {
         .GetClipStatus = noop(2, "D3D3Dev: GetClipStatus"), // 31
         .DrawPrimitiveStrided = noop(6, "D3D3Dev: DrawPrimitiveStrided"), // 32
         .DrawIndexedPrimitiveStrided = noop(8, "D3D3Dev: DrawIndexedPrimitiveStrided"), // 33
-        .DrawPrimitiveVB = noop(6, "D3D3Dev: DrawPrimitiveVB"), // 34
-        .DrawIndexedPrimitiveVB = noop(6, "D3D3Dev: DrawIndexedPrimitiveVB"), // 35
+        .DrawPrimitiveVB = method(vertex_buffer.DrawPrimitiveVB), // 34
+        .DrawIndexedPrimitiveVB = method(vertex_buffer.Device3_DrawIndexedPrimitiveVB), // 35
         .ComputeSphereVisibility = noop(6, "D3D3Dev: ComputeSphereVisibility"), // 36
         .GetTexture = noop(3, "D3D3Dev: GetTexture"), // 37
         .SetTexture = method(impl_SetTexture), // 38
@@ -979,8 +978,8 @@ pub fn init() void {
         .GetClipStatus = N2,
         .DrawPrimitiveStrided = N6,
         .DrawIndexedPrimitiveStrided = N8,
-        .DrawPrimitiveVB = N6,
-        .DrawIndexedPrimitiveVB = N8,
+        .DrawPrimitiveVB = method(vertex_buffer.DrawPrimitiveVB),
+        .DrawIndexedPrimitiveVB = method(vertex_buffer.Device7_DrawIndexedPrimitiveVB),
         .ComputeSphereVisibility = N6,
         .GetTexture = N3,
         .SetTexture = method(impl_SetTexture),
@@ -1054,6 +1053,7 @@ pub fn init() void {
         .Load = N2,
     };
 
+    vertex_buffer.init();
     global_d3d7.lpVtbl = &d3d7_vtbl;
     global_d3d3.lpVtbl = @ptrCast(&d3d3_vtbl);
     global_d3d7_device.lpVtbl = &device7_vtbl;
@@ -1111,4 +1111,73 @@ test "D3D7 vtables match the SDK's slot count and argument counts" {
     try expectArity("311223", &material3_vtbl);
     try expectArity("311222", &light_vtbl);
     try expectArity("311332", &texture2_vtbl);
+    try expectArity("311418238", &vertex_buffer.vtbl);
+}
+
+test "a vertex buffer keeps its vertices, draws them and transforms them" {
+    const testing = std.testing;
+    init();
+    const saved_buf = display_surface.buffer;
+    const saved_w = renderer.frameWidth();
+    const saved_h = renderer.frameHeight();
+    const saved_states = state.render_states;
+    const saved_viewport = rasterizer.guest_viewport;
+    defer {
+        display_surface.buffer = saved_buf;
+        renderer.setFrameWidth(saved_w);
+        renderer.setFrameHeight(saved_h);
+        state.render_states = saved_states;
+        rasterizer.guest_viewport = saved_viewport;
+    }
+    var pixels: [8 * 8 * 4]u8 align(4) = @splat(0);
+    display_surface.buffer = &pixels;
+    renderer.setFrameWidth(8);
+    renderer.setFrameHeight(8);
+    rasterizer.guest_viewport = .{};
+    state.render_states[7] = 0; // ZENABLE
+    state.render_states[22] = 1; // D3DCULL_NONE
+
+    // dwSize, dwCaps, dwFVF, dwNumVertices.
+    var desc = [4]u32{ 16, 0, 0x1C4, 0 };
+    var object: ?*anyopaque = &desc;
+    try testing.expectEqual(w32.DDERR_INVALIDPARAMS, d3d7_CreateVertexBuffer(&global_d3d7, @intFromPtr(&desc), &object, 0));
+    try testing.expectEqual(@as(?*anyopaque, null), object);
+
+    desc[3] = 4;
+    try testing.expectEqual(w32.D3D_OK, d3d7_CreateVertexBuffer(&global_d3d7, @intFromPtr(&desc), &object, 0));
+    const buffer: *vertex_buffer.VertexBuffer = @ptrCast(@alignCast(object.?));
+    var size: u32 = 0;
+    var data: u32 = 0;
+    try testing.expectEqual(w32.D3D_OK, vertex_buffer.Lock(buffer, 0, @intFromPtr(&data), @intFromPtr(&size)));
+    try testing.expectEqual(@as(u32, 4 * 32), size);
+    const vertices: *align(1) [4][8]f32 = @ptrFromInt(@as(usize, data));
+    // Vertex 0 is skipped below; 1 to 3 cover the upper left half.
+    for (vertices[1..], [_][2]f32{ .{ 0, 0 }, .{ 8, 0 }, .{ 0, 8 } }) |*vertex, at| {
+        vertex.* = .{ at[0], at[1], 0.5, 1, @bitCast(@as(u32, 0xFF0000FF)), 0, 0, 0 };
+    }
+    var desc_out: [4]u32 = undefined;
+    _ = vertex_buffer.GetVertexBufferDesc(buffer, @intFromPtr(&desc_out));
+    try testing.expectEqual(desc, desc_out);
+    try testing.expectEqual(w32.DDERR_INVALIDPARAMS, vertex_buffer.DrawPrimitiveVB(0, 4, buffer, 2, 3, 0));
+    try testing.expectEqual(w32.D3D_OK, vertex_buffer.DrawPrimitiveVB(0, 4, buffer, 1, 3, 0));
+    try testing.expectEqualSlices(u8, &.{ 0xFF, 0, 0, 0xFF }, pixels[4 * 9 ..][0..4]);
+    @memset(&pixels, 0);
+    const indices = [3]u16{ 0, 2, 1 };
+    try testing.expectEqual(w32.D3D_OK, vertex_buffer.Device7_DrawIndexedPrimitiveVB(0, 4, buffer, 1, 3, &indices, 3, 0));
+    try testing.expectEqualSlices(u8, &.{ 0xFF, 0, 0, 0xFF }, pixels[4 * 9 ..][0..4]);
+
+    // XYZ and diffuse, 16 bytes, transformed into the screen space buffer.
+    desc = .{ 16, 0, 0x042, 1 };
+    try testing.expectEqual(w32.D3D_OK, d3d7_CreateVertexBuffer(&global_d3d7, @intFromPtr(&desc), &object, 0));
+    const source: *vertex_buffer.VertexBuffer = @ptrCast(@alignCast(object.?));
+    _ = vertex_buffer.Lock(source, 0, @intFromPtr(&data), 0);
+    @as(*align(1) [4]f32, @ptrFromInt(@as(usize, data))).* = .{ 0.5, -0.5, 0.25, @bitCast(@as(u32, 0x80102030)) };
+    try testing.expectEqual(w32.DDERR_INVALIDPARAMS, vertex_buffer.ProcessVertices(source, 1, 0, 1, buffer, 0, 0, 0));
+    try testing.expectEqual(w32.D3D_OK, vertex_buffer.ProcessVertices(buffer, 1, 3, 1, source, 0, 0, 0));
+    try testing.expectEqual([5]f32{ 6, 6, 0.25, 1, @bitCast(@as(u32, 0x80102030)) }, vertices[3][0..5].*);
+
+    try testing.expectEqual(@as(u32, 2), vertex_buffer.AddRef(buffer));
+    try testing.expectEqual(@as(u32, 1), vertex_buffer.Release(buffer));
+    try testing.expectEqual(@as(u32, 0), vertex_buffer.Release(buffer));
+    try testing.expectEqual(@as(u32, 0), vertex_buffer.Release(source));
 }

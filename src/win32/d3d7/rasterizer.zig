@@ -396,8 +396,6 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
             }
             entered = true;
 
-            // Perspective-correct depth with a single reciprocal instead of
-            // up to 4 float divisions per pixel.
             const bary0 = w1 * inv_area;
             const bary1 = w2 * inv_area;
             const bary2 = w0 * inv_area;
@@ -538,7 +536,8 @@ const Draw = struct {
 /// SetViewport (see setViewportRect). Defaults to the full surface; a zero
 /// width/height (unset guest struct) falls back to the surface size so a
 /// stale zero never collapses the view.
-pub var guest_viewport: struct { x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0 } = .{};
+const Viewport = struct { x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0 };
+pub var guest_viewport: Viewport = .{};
 
 pub fn setViewportRect(x: u32, y: u32, w: u32, h: u32) void {
     guest_viewport.x = @floatFromInt(x);
@@ -559,17 +558,17 @@ pub fn drawPrimitives(primType: usize, vertexTypeOrFVF: usize, vertices: usize, 
     const is_tl = layout.transformed;
     // Use the guest viewport when set; TL (screen-space) vertices are
     // already in pixels and must not be re-mapped by it.
-    const use_vp = !is_tl and guest_viewport.w > 0 and guest_viewport.h > 0;
+    const vp = viewport(!is_tl);
     const draw: Draw = .{
         .vertices = vertices,
         .layout = layout,
         .indices = indices,
         .count = count,
         .wvp = if (!is_tl) getWVPMatrix() else state.identity_4x4,
-        .vp_x = if (use_vp) guest_viewport.x else 0,
-        .vp_y = if (use_vp) guest_viewport.y else 0,
-        .vp_w = if (use_vp) guest_viewport.w else @floatFromInt(vw),
-        .vp_h = if (use_vp) guest_viewport.h else @floatFromInt(vh),
+        .vp_x = vp.x,
+        .vp_y = vp.y,
+        .vp_w = vp.w,
+        .vp_h = vp.h,
         .buf = if (display_surface.buffer.len >= @as(usize, vw) * @as(usize, vh) * 4)
             display_surface.buffer
         else
@@ -581,6 +580,37 @@ pub fn drawPrimitives(primType: usize, vertexTypeOrFVF: usize, vertices: usize, 
     switch (is_tl) {
         inline else => |tl| draw.triangles(tl, primType),
     }
+}
+
+/// ProcessVertices: writes `count` vertices to `dest`, in screen space, with
+/// the colors and first texture coordinates that both formats have. False when
+/// `dest_fvf` is not a screen space format or the source is one.
+pub fn transformVertices(dest: usize, dest_fvf: usize, src: usize, src_fvf: usize, count: usize) bool {
+    const to = VertexLayout.of(dest_fvf) orelse return false;
+    const from = VertexLayout.of(src_fvf) orelse return false;
+    if (!to.transformed or from.transformed) return false;
+    const vp = viewport(true);
+    const wvp = getWVPMatrix();
+    for (0..count) |i| {
+        const out = dest + i * to.stride;
+        const in = src + i * from.stride;
+        const v = parseVertex(src, &from, i, wvp, vp.x, vp.y, vp.w, vp.h, false);
+        @as(*align(1) [4]f32, @ptrFromInt(out)).* = .{ v.x, v.y, v.z, v.inv_w };
+        if (to.diffuse != 0) @as(*align(1) u32, @ptrFromInt(out + to.diffuse)).* = v.color;
+        if (to.specular != 0 and from.specular != 0) copyDwords(1, out + to.specular, in + from.specular);
+        if (to.texture != 0 and from.texture != 0) copyDwords(2, out + to.texture, in + from.texture);
+    }
+    return true;
+}
+
+fn copyDwords(comptime n: usize, dest: usize, src: usize) void {
+    @as(*align(1) [n]u32, @ptrFromInt(dest)).* = @as(*align(1) const [n]u32, @ptrFromInt(src)).*;
+}
+
+/// The guest viewport when `guest` and one is set, or the whole surface.
+fn viewport(guest: bool) Viewport {
+    if (guest and guest_viewport.w > 0 and guest_viewport.h > 0) return guest_viewport;
+    return .{ .w = @floatFromInt(renderer.frameWidth()), .h = @floatFromInt(renderer.frameHeight()) };
 }
 
 // ===== Public Entry Points =====
