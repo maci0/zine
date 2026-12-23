@@ -894,6 +894,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         /* FLTK exposes the tooltip as the AT name; a tab strip without one
            is announced as bare "tabs" (WCAG 4.1.2). */
         tabs->tooltip(label[0] ? label : "Tabs");
+        tabs->end();
         tabs->callback(ctrl_cb);
         wid = tabs;
     } else if (strstr(cls, "SysListView32") || strstr(cls, "SysTreeView32")) {
