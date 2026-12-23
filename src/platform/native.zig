@@ -1402,7 +1402,8 @@ test "a jump to an unmapped address ends the process" {
     if (comptime !is_x86_64) return error.SkipZigTest;
     const pid: linux.pid_t = @intCast(linux.fork());
     if (pid == 0) {
-        _ = linux.close(2); // the crash message
+        // Not the crash message, which reads as a failure of this run.
+        _ = linux.dup2(@intCast(linux.open("/dev/null", .{ .ACCMODE = .WRONLY }, 0)), 2);
         installSegfaultHandler();
         @as(*const fn () callconv(.c) void, @ptrFromInt(0xBAD000))();
         exitProcess(2);
