@@ -33,20 +33,20 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinDataExport(m, "__pioinfo", io.get_pioinfo_guest_addr(), @sizeOf(@TypeOf(io.pioinfo)));
 
     try registerNamed(environment, process, &.{
-        "__wgetmainargs", "__getmainargs", "exit",        "_exit",  "_XcptFilter", "_initterm",      "_initterm_e", "__set_app_type", "_set_app_type",
-        "_spawnvp",       "abort",         "_crt_atexit", "getenv", "_putenv",     "_beginthreadex",
+        "__wgetmainargs", "__getmainargs", "exit",        "_onexit", "_cexit",  "_amsg_exit",     "_purecall", "_XcptFilter", "_initterm", "_initterm_e", "__set_app_type", "_set_app_type",
+        "_spawnvp",       "abort",         "_crt_atexit", "getenv",  "_putenv", "_beginthreadex",
     });
     try registerNamed(environment, mem, &.{
         "malloc", "calloc", "realloc", "free", "memset", "memcpy", "memmove", "memcmp", "_memicmp",
     });
     try registerNamed(environment, string, &.{
-        "strlen",      "strcpy",    "strncpy",  "strcat",  "strncat", "strcmp",    "strncmp",    "_stricmp", "_strnicmp", "strchr",   "strrchr",  "strstr",
-        "strpbrk",     "strcspn",   "strtok",   "_strdup", "_wcsdup", "atoi",      "_itoa",      "_ultoa",   "strtoul",   "strtol",   "_atoi64",  "_strtoi64",
-        "_strtoui64",  "_i64toa",   "_ui64toa", "atof",    "wcslen",  "wcscpy",    "wcsncpy",    "wcscat",   "wcscmp",    "wcsncmp",  "_wcsicmp", "_wcsnicmp",
-        "wcschr",      "_wcsupr",   "wcstol",   "_wtoi",   "_wtoi64", "_wcstoi64", "_wcstoui64", "_i64tow",  "_ui64tow",  "isalnum",  "isalpha",  "isdigit",
-        "isxdigit",    "isspace",   "isprint",  "ispunct", "isupper", "islower",   "tolower",    "toupper",  "iswctype",  "towlower", "towupper", "_isctype",
-        "_ismbcspace", "_mbsinc",   "_mbsicmp", "_mbccpy", "_mbclen", "_mbsdec",   "_strupr",    "_atoldbl", "iswspace",  "iswdigit", "wcsrchr",  "iswalpha",
-        "wcstoul",     "iswxdigit", "wcsstr",   "_wcslwr", "_itow",   "iscntrl",
+        "strlen",      "strcpy",  "strncpy",  "strcat",  "strncat", "strcmp",    "strncmp",    "_stricmp",  "_strnicmp", "strchr",   "strrchr",  "strstr",
+        "strpbrk",     "strcspn", "strtok",   "_strdup", "_wcsdup", "atoi",      "_itoa",      "_ultoa",    "strtoul",   "strtol",   "_atoi64",  "_strtoi64",
+        "_strtoui64",  "_i64toa", "_ui64toa", "atof",    "wcslen",  "wcscpy",    "wcsncpy",    "wcscat",    "wcscmp",    "wcsncmp",  "_wcsicmp", "_wcsnicmp",
+        "wcschr",      "_wcsupr", "wcstol",   "_wtoi",   "_wtoi64", "_wcstoi64", "_wcstoui64", "_i64tow",   "_ui64tow",  "isalnum",  "isalpha",  "isdigit",
+        "isxdigit",    "isspace", "isprint",  "ispunct", "isupper", "islower",   "tolower",    "toupper",   "iswctype",  "towlower", "towupper", "_isctype",
+        "_ismbcspace", "_mbsinc", "_mbccpy",  "_mbclen", "_mbsdec", "_strupr",   "_atoldbl",   "iswspace",  "iswdigit",  "wcsrchr",  "iswalpha", "wcstoul",
+        "strspn",      "wcsspn",  "_wcsrev",  "wcstok",  "strtod",  "wcstod",    "_swab",      "iswxdigit", "wcsstr",    "_wcslwr",  "_itow",    "iscntrl",
     });
     try registerNamed(environment, path, &.{
         "_getcwd", "_searchenv", "tmpnam", "_tempnam", "_mktemp", "_splitpath", "_makepath", "_fullpath", "_getdcwd", "_wsplitpath", "_chdir", "_chdrive",
@@ -65,7 +65,7 @@ pub fn register(environment: *env.Environment) !void {
         "vprintf",                 "vfprintf",                "_vsnprintf",             "_vsnwprintf",
     });
     try registerNamed(environment, misc, &.{
-        "mbtowc", "setlocale", "localeconv", "qsort", "bsearch", "_errno", "rand", "srand", "abs", "labs", "llabs",
+        "mbtowc", "setlocale", "localeconv", "qsort", "bsearch", "_errno", "strerror", "perror", "_pclose", "rand", "srand", "abs", "labs", "llabs",
     });
     try registerNamed(environment, except, &.{
         "_except_handler3", "_local_unwind2", "_global_unwind2",
@@ -80,40 +80,39 @@ pub fn register(environment: *env.Environment) !void {
 
     // Names that differ from their function's.
     inline for (.{
-        .{ "_spawnv", process.spawnvp },                             .{ "_onexit", onexit },                     .{ "__CxxFrameHandler", @import("msvcrt/cxxeh.zig").CxxFrameHandler },
-        .{ "??2@YAPAXI@Z", mem.malloc },                             .{ "??3@YAXPAX@Z", mem.free },              .{ "_strcmpi", string.stricmp },
-        .{ "atol", string.atoi },                                    .{ "_ltoa", string.itoa },                  .{ "_configure_narrow_argv", process.set_app_type },
-        .{ "_initialize_narrow_environment", process.set_app_type }, .{ "_set_new_mode", process.set_app_type }, .{ "_set_invalid_parameter_handler", process.set_app_type },
-        .{ "_wtol", string.wtoi },                                   .{ "remove", file.unlink },                 .{ "getc", io.fgetc },
-        .{ "putc", io.fputc },                                       .{ "__p__iob", io.p_iob },                  .{ "_ismbcalnum", string.isalnum },
-        .{ "_ismbcdigit", string.isdigit },                          .{ "_ismbcalpha", string.isalpha },         .{ "_mbscspn", string.strcspn },
-        .{ "_mbsstr", string.strstr },                               .{ "_mbschr", string.strchr },              .{ "_mbsrchr", string.strrchr },
-        .{ "_mbsncmp", string.strncmp },                             .{ "_mbscmp", string.strcmp },              .{ "_mbsnbcpy", string.strncpy },
-        .{ "_mbsnbcmp", string.strncmp },                            .{ "_mbsnbicmp", string.strnicmp },         .{ "_mbspbrk", string.strpbrk },
-        .{ "_mbstok", string.strtok },                               .{ "_mbstrlen", string.strlen },            .{ "_mbctolower", string.tolower },
-        .{ "_mbctoupper", string.toupper },                          .{ "_mbslwr", string.strlwr },              .{ "_mbsupr", string.strupr },
-        .{ "__doserrno", misc.errno },                               .{ "_flsbuf", io.fputc },                   .{ "_filbuf", io.fgetc },
-        .{ "_CxxThrowException", CxxThrowException },                .{ "?terminate@@YAXXZ", terminate },        .{ "_ltow", string.itow },
-        .{ "wcscoll", string.wcscmp },
+        .{ "_spawnv", process.spawnvp },                             .{ "__CxxFrameHandler", @import("msvcrt/cxxeh.zig").CxxFrameHandler },
+        .{ "??2@YAPAXI@Z", mem.malloc },                             .{ "??3@YAXPAX@Z", mem.free },
+        .{ "_strcmpi", string.stricmp },                             .{ "atol", string.atoi },
+        .{ "_ltoa", string.itoa },                                   .{ "_configure_narrow_argv", process.set_app_type },
+        .{ "_initialize_narrow_environment", process.set_app_type }, .{ "_set_new_mode", process.set_app_type },
+        .{ "_set_invalid_parameter_handler", process.set_app_type }, .{ "_wtol", string.wtoi },
+        .{ "remove", file.unlink },                                  .{ "getc", io.fgetc },
+        .{ "putc", io.fputc },                                       .{ "__p__iob", io.p_iob },
+        .{ "_ismbcalnum", string.isalnum },                          .{ "_ismbcdigit", string.isdigit },
+        .{ "_ismbcalpha", string.isalpha },                          .{ "_mbscspn", string.strcspn },
+        .{ "_mbsspn", string.strspn },                               .{ "_mbsicmp", string.stricmp },
+        .{ "_getch", io.getchar },                                   .{ "_getche", io.getchar },
+        .{ "_exit", process.quickExit },                             .{ "_mbsstr", string.strstr },
+        .{ "_mbschr", string.strchr },                               .{ "_mbsrchr", string.strrchr },
+        .{ "_mbsncmp", string.strncmp },                             .{ "_mbscmp", string.strcmp },
+        .{ "_mbsnbcpy", string.strncpy },                            .{ "_mbsnbcmp", string.strncmp },
+        .{ "_mbsnbicmp", string.strnicmp },                          .{ "_mbspbrk", string.strpbrk },
+        .{ "_mbstok", string.strtok },                               .{ "_mbstrlen", string.strlen },
+        .{ "_mbctolower", string.tolower },                          .{ "_mbctoupper", string.toupper },
+        .{ "_mbslwr", string.strlwr },                               .{ "_mbsupr", string.strupr },
+        .{ "__doserrno", misc.errno },                               .{ "_strerror", misc.strerrorWithMessage },
+        .{ "_flsbuf", io.fputc },                                    .{ "_filbuf", io.fgetc },
+        .{ "_CxxThrowException", CxxThrowException },                .{ "?terminate@@YAXXZ", terminate },
+        .{ "_ltow", string.itow },                                   .{ "wcscoll", string.wcscmp },
     }) |alias| try environment.addBuiltinExportComptime(m, alias[0], alias[1]);
     // Unsupported: these report failure, or nothing where there is none to report.
     inline for (.{
-        "signal", "__dllonexit", "strerror", "_strerror", "tmpfile", "__unDName", "_wcsrev", "_popen", "wcstok",
+        "signal", "__dllonexit", "tmpfile", "__unDName", "_popen",
     }) |name| try environment.addBuiltinExportComptime(m, name, misc.stub_ignore_ptr);
     inline for (.{
-        "_purecall", "_seh_longjmp_unwind", "_getch",      "_ismbblead",           "_mbsspn",
-        "_setmbcp",  "_getmbcp",            "_adj_fdiv_r", "??1type_info@@UAE@XZ", "wcsspn",
-        "_pclose",   "wcstod",
+        "_seh_longjmp_unwind", "_ismbblead", "_setmbcp", "_getmbcp", "_adj_fdiv_r", "??1type_info@@UAE@XZ",
     }) |name| try environment.addBuiltinExportComptime(m, name, misc.stub_ignore_i32);
-    inline for (.{
-        "_lock", "_unlock", "_amsg_exit",
-    }) |name| try environment.addBuiltinExportComptime(m, name, misc.stub_noop1);
-    inline for (.{
-        "_cexit",
-    }) |name| try environment.addBuiltinExportComptime(m, name, misc.stub_noop0);
-    inline for (.{
-        "_swab",
-    }) |name| try environment.addBuiltinExportComptime(m, name, misc.stub_noop3);
+    inline for (.{ "_lock", "_unlock" }) |name| try environment.addBuiltinExportComptime(m, name, misc.stub_noop1);
 
     // Variadic functions take a translated guest stack va_list as the last
     // argument, after the number of parameters given here.
@@ -149,13 +148,6 @@ fn registerNamed(environment: *env.Environment, comptime module: type, comptime 
 
 // Faithful implementations — Tier 6: C++ Exception Handling
 
-/// _onexit: register an exit handler. Returns the function pointer on success.
-fn onexit(func: usize) callconv(.c) usize {
-    // We don't actually track exit handlers, but return non-NULL (success)
-    // so the CRT doesn't treat this as a fatal initialization failure.
-    return func;
-}
-
 /// _CxxThrowException: C++ throw implementation
 /// Raises a Win32 SEH exception with code 0xE06D7363 ("msc") so the
 /// MSVC C++ exception handler (__CxxFrameHandler) can process it.
@@ -180,5 +172,5 @@ fn CxxThrowException(pExceptionObject: usize, pThrowInfo: usize) callconv(.c) vo
 /// Called when exception handling fails or unexpected exception
 fn terminate() callconv(.c) void {
     if (trace.enable_tracing) trace.print("MSVCRT: terminate() — aborting\n", .{});
-    process.exit(3);
+    process.abort();
 }

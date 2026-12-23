@@ -313,9 +313,60 @@ pub fn getmainargs(
     return 0;
 }
 
+/// Registers a function for `exit` to call. Returns it, or 0 when the table is
+/// full.
+/// Implementation status: Partially implemented (256 handlers)
+pub fn onexit(func: u32) callconv(.c) u32 {
+    const globals = msvcrt.liveGlobals();
+    if (func == 0 or globals.exit_count >= globals.exit_handlers.len) return 0;
+    globals.exit_handlers[globals.exit_count] = func;
+    globals.exit_count += 1;
+    return func;
+}
+
+/// `atexit` of the CRTs that import it.
+/// Implementation status: Partially implemented (256 handlers)
+pub fn crt_atexit(func: u32) callconv(.c) i32 {
+    return if (onexit(func) == func) 0 else -1;
+}
+
+/// Runs the exit handlers without ending the process.
+/// Implementation status: Fully implemented
+pub fn cexit() callconv(.c) void {
+    const globals = msvcrt.liveGlobals();
+    // A handler may register another one, or call exit itself.
+    while (globals.exit_count > 0) {
+        globals.exit_count -= 1;
+        const handler = globals.exit_handlers[globals.exit_count];
+        if (trace.enable_tracing) trace.print("MSVCRT: exit handler {x}\n", .{handler});
+        _ = @import("../com.zig").callGuest(handler, .{});
+    }
+}
+
 /// Implementation status: Partially implemented
 pub fn exit(status: i32) callconv(.c) void {
-    if (trace.enable_tracing) trace.print("MSVCRT: exit({d}) called from 0x{X}\n", .{ status, @returnAddress() });
+    cexit();
+    quickExit(status);
+}
+
+/// Ends the process with the CRT's message for a fatal runtime error.
+/// Implementation status: Partially implemented (names the number alone)
+pub fn amsg_exit(number: i32) callconv(.c) void {
+    log.err("guest runtime error R{d}", .{6000 + @as(i64, number)});
+    quickExit(255);
+}
+
+/// Called through the vtable slot of a pure virtual function: R6025.
+/// Implementation status: Fully implemented
+pub fn purecall() callconv(.c) i32 {
+    amsg_exit(25);
+    return 0;
+}
+
+/// `_exit`: ends the process without calling the exit handlers.
+/// Implementation status: Partially implemented
+pub fn quickExit(status: i32) callconv(.c) void {
+    if (trace.enable_tracing) trace.print("MSVCRT: exit({d})\n", .{status});
     // Outcome record, as in ExitProcess: visible without the trace gate.
     log.info("guest exited: exit({d})", .{status});
     @import("../../profiler.zig").dump();
@@ -873,50 +924,25 @@ pub fn XcptFilter(xcptnum: u32, pxcptinfoptrs: *anyopaque) callconv(.c) i32 {
 }
 
 /// Implementation status: Partially implemented
-pub fn initterm(pfbegin: [*]const ?*const fn () callconv(.c) void, pfend: [*]const ?*const fn () callconv(.c) void) callconv(.c) void {
+pub fn initterm(begin: [*]const u32, end: [*]const u32) callconv(.c) void {
+    const funcs = begin[0 .. (@intFromPtr(end) -| @intFromPtr(begin)) / 4];
     if (comptime platform.uses_guest_memory) {
-        // There, the function pointers are guest x86 addresses stored as
-        // u32 values in the PE's .CRT section. We read them and enqueue for
-        // the interpreter to execute after this stub returns.
-        const begin_addr = @intFromPtr(pfbegin);
-        const end_addr = @intFromPtr(pfend);
-        if (trace.enable_tracing) trace.print("MSVCRT: _initterm({x}, {x}) [WASM collect]\n", .{ begin_addr, end_addr });
-        queueInitCallbacks(begin_addr, end_addr);
-        return;
-    }
-    if (comptime platform.is_x86_64) {
-        _ = callCompatInits(@intFromPtr(pfbegin), @intFromPtr(pfend), false);
-        return;
-    }
-    var p = pfbegin;
-    while (@intFromPtr(p) < @intFromPtr(pfend)) : (p += 1) {
-        if (p[0]) |func| func();
-    }
+        // The interpreter executes them after this stub returns.
+        for (funcs) |func| {
+            if (func != 0) @import("../../x86/thunks.zig").queueInittermCallback(func);
+        }
+    } else _ = callInits(funcs, false);
 }
 
-/// Calls every non-null 4-byte guest function pointer in `begin..end`. With
-/// `stop_on_error` the first nonzero result ends the walk and is returned.
-fn callCompatInits(begin: usize, end: usize, stop_on_error: bool) i32 {
-    const compat_thunks = @import("../../x86/compat_thunks.zig");
-    var current = begin;
-    while (current < end) : (current += 4) {
-        const func_addr = @as(*const u32, @ptrFromInt(current)).*;
-        if (func_addr == 0) continue;
-        const result = compat_thunks.callCompat32(func_addr, 0, 0, 0);
+/// Calls every non-null guest function in `funcs`. With `stop_on_error` the
+/// first nonzero result ends the walk and is returned.
+fn callInits(funcs: []const u32, stop_on_error: bool) i32 {
+    for (funcs) |func| {
+        if (func == 0) continue;
+        const result = @import("../com.zig").callGuest(func, .{});
         if (stop_on_error and result != 0) return @bitCast(result);
     }
     return 0;
-}
-
-/// Enqueues every non-null 4-byte guest function pointer in `begin..end`.
-fn queueInitCallbacks(begin: usize, end: usize) void {
-    var current = begin;
-    while (current < end) : (current += 4) {
-        const func_ptr = @as(*const u32, @ptrFromInt(current)).*;
-        if (func_ptr == 0) continue;
-        if (trace.enable_tracing) trace.print("  -> enqueuing init func at guest {x}\n", .{func_ptr});
-        @import("../../x86/thunks.zig").queueInittermCallback(func_ptr);
-    }
 }
 
 /// Bytes `emitCheckedInit` writes per callback.
@@ -954,22 +980,9 @@ fn emitCheckedInit(code: *[checked_init_size]u8, at: u32, func: u32) void {
 
 /// _initterm_e — like _initterm but callbacks return int (0 = success)
 /// Implementation status: Partially implemented
-pub fn initterm_e(pfbegin: [*]const ?*const fn () callconv(.c) i32, pfend: [*]const ?*const fn () callconv(.c) i32) callconv(.c) i32 {
-    if (comptime platform.uses_guest_memory) {
-        const begin_addr = @intFromPtr(pfbegin);
-        const end_addr = @intFromPtr(pfend);
-        if (trace.enable_tracing) trace.print("MSVCRT: _initterm_e({x}, {x}) [WASM collect]\n", .{ begin_addr, end_addr });
-        return queueCheckedInits(@as([*]const u32, @ptrFromInt(begin_addr))[0 .. (end_addr -| begin_addr) / 4]);
-    }
-    if (comptime platform.is_x86_64) return callCompatInits(@intFromPtr(pfbegin), @intFromPtr(pfend), true);
-    var p = pfbegin;
-    while (@intFromPtr(p) < @intFromPtr(pfend)) : (p += 1) {
-        if (p[0]) |func| {
-            const ret = func();
-            if (ret != 0) return ret;
-        }
-    }
-    return 0;
+pub fn initterm_e(begin: [*]const u32, end: [*]const u32) callconv(.c) i32 {
+    const funcs = begin[0 .. (@intFromPtr(end) -| @intFromPtr(begin)) / 4];
+    return if (comptime platform.uses_guest_memory) queueCheckedInits(funcs) else callInits(funcs, true);
 }
 
 /// Implementation status: Stub
@@ -997,13 +1010,9 @@ pub fn wgetmainargs(
     return 0;
 }
 
+/// Implementation status: Partially implemented (raises no SIGABRT)
 pub fn abort() callconv(.c) void {
-    platform.exitProcess(3);
-}
-
-pub fn crt_atexit(func: usize) callconv(.c) i32 {
-    _ = func;
-    return 0; // success
+    quickExit(3);
 }
 
 test "putenv empty value deletes; getenv sees deletion" {

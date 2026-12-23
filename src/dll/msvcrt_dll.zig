@@ -26,7 +26,7 @@ comptime {
     @export(&string.strpbrk, .{ .name = "strpbrk" });
     @export(&string.strcspn, .{ .name = "strcspn" });
     @export(&string.strdup, .{ .name = "_strdup" });
-    @export(&string.mbsicmp, .{ .name = "_mbsicmp" });
+    @export(&string.stricmp, .{ .name = "_mbsicmp" });
     @export(&string.itoa, .{ .name = "_itoa" });
     @export(&string.atof, .{ .name = "atof" });
     @export(&string.atoldbl, .{ .name = "_atoldbl" });

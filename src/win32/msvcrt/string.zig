@@ -22,14 +22,16 @@ pub fn strcpy(dest: [*]u8, src: [*:0]const u8) callconv(.c) [*]u8 {
 }
 
 /// Implementation status: Partially implemented
-pub fn strncpy(dest: [*]u8, src: [*:0]const u8, count: usize) callconv(.c) [*]u8 {
-    if (count == 0) return dest;
-    // VC6 LINK.EXE copies within a single buffer. Scan only up to count
-    // and finish the move before padding can overwrite the source.
-    var src_len: usize = 0;
-    while (src_len < count and src[src_len] != 0) src_len += 1;
-    @memmove(dest[0..src_len], src[0..src_len]);
-    if (src_len < count) @memset(dest[src_len..count], 0);
+pub fn strncpy(dest: [*]u8, src: [*]const u8, count: usize) callconv(.c) [*]u8 {
+    return copyPadded(u8, dest, src, count);
+}
+
+fn copyPadded(comptime T: type, dest: [*]T, src: [*]const T, count: usize) [*]T {
+    // VC6 LINK.EXE copies within a single buffer: finish the move before
+    // padding can overwrite the source.
+    const len = boundedLen(T, src, count);
+    @memmove(dest[0..len], src[0..len]);
+    @memset(dest[len..count], 0);
     return dest;
 }
 
@@ -42,12 +44,20 @@ pub fn strcat(dest: [*]u8, src: [*:0]const u8) callconv(.c) [*]u8 {
     return dest;
 }
 
-pub fn strncat(dest: [*]u8, src: [*:0]const u8, count: usize) callconv(.c) [*]u8 {
+pub fn strncat(dest: [*]u8, src: [*]const u8, count: usize) callconv(.c) [*]u8 {
     const dest_len = std.mem.span(@as([*:0]const u8, @ptrCast(dest))).len;
-    const n = @min(std.mem.span(src).len, count);
+    const n = boundedLen(u8, src, count);
     @memmove(dest[dest_len..][0..n], src[0..n]);
     dest[dest_len + n] = 0;
     return dest;
+}
+
+/// Units before the terminator, reading `count` at most: the source of a
+/// counted copy need not have one.
+fn boundedLen(comptime T: type, str: [*]const T, count: usize) usize {
+    var len: usize = 0;
+    while (len < count and str[len] != 0) len += 1;
+    return len;
 }
 
 /// Difference of the first units that differ within `count`, stopping at a
@@ -74,23 +84,6 @@ pub fn stricmp(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) i32 {
     const ret = strnicmp(s1, s2, std.math.maxInt(usize));
     if (trace.enable_tracing) trace.print("MSVCRT: stricmp('{s}', '{s}') = {d}\n", .{ std.mem.span(s1), std.mem.span(s2), ret });
     return ret;
-}
-
-pub fn mbsicmp(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) i32 {
-    var i: usize = 0;
-    while (true) : (i += 1) {
-        const b1 = s1[i];
-        const b2 = s2[i];
-        if (b1 == 0 or b2 == 0) {
-            const ret: i32 = if (b1 == b2) 0 else if (b1 == 0) -1 else 1;
-            if (trace.enable_tracing) trace.print("MSVCRT: _mbsicmp('{s}', '{s}') = {d}\n", .{ std.mem.span(s1), std.mem.span(s2), ret });
-            return ret;
-        }
-        if (b1 == b2) continue;
-        const c1 = unicase.toLowerAnsiByte(b1);
-        const c2 = unicase.toLowerAnsiByte(b2);
-        if (c1 != c2) return @as(i32, c1) - @as(i32, c2);
-    }
 }
 
 pub fn strnicmp(s1: [*:0]const u8, s2: [*:0]const u8, count: usize) callconv(.c) i32 {
@@ -144,6 +137,33 @@ pub fn strpbrk(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) ?[*]u8 {
 pub fn strcspn(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) usize {
     const sp1 = std.mem.span(s1);
     return std.mem.findAny(u8, sp1, std.mem.span(s2)) orelse sp1.len;
+}
+
+/// Units of `s` before the first one that is in `set`, or that is not.
+fn spanLen(comptime T: type, s: []const T, set: []const T, stop_in_set: bool) usize {
+    for (s, 0..) |unit, i| {
+        if ((std.mem.findScalar(T, set, unit) != null) == stop_in_set) return i;
+    }
+    return s.len;
+}
+
+pub fn strspn(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) usize {
+    return spanLen(u8, std.mem.span(s1), std.mem.span(s2), false);
+}
+
+pub fn wcsspn(s1: [*:0]const u16, s2: [*:0]const u16) callconv(.c) usize {
+    return spanLen(u16, std.mem.span(s1), std.mem.span(s2), false);
+}
+
+pub fn wcsrev(s: [*:0]u16) callconv(.c) [*:0]u16 {
+    std.mem.reverse(u16, std.mem.span(s));
+    return s;
+}
+
+/// Copies byte pairs swapped; the last byte of an odd count is left alone.
+pub fn swab(src: [*]const u8, dest: [*]u8, count: i32) callconv(.c) void {
+    var i: usize = 0;
+    while (i + 1 < @max(count, 0)) : (i += 2) dest[i..][0..2].* = .{ src[i + 1], src[i] };
 }
 
 pub fn strdup(s: [*:0]const u8) callconv(.c) ?[*:0]u8 {
@@ -259,7 +279,9 @@ const ParsedLong = struct {
     }
 
     fn clamp(self: ParsedLong, comptime T: type, limit: T) T {
-        return if (self.overflow) limit else @intCast(@min(self.magnitude, limit));
+        if (!self.overflow and self.magnitude <= limit) return @intCast(self.magnitude);
+        msvcrt.setErrno(34); // ERANGE
+        return limit;
     }
 };
 
@@ -347,7 +369,7 @@ pub fn atoi(str_ptr: usize) callconv(.c) i32 {
 
 /// --- Wide String ---
 pub fn wcslen(str: [*]const u16) callconv(.c) usize {
-    return std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
+    return std.mem.sliceTo(str, 0).len;
 }
 
 /// _wcsupr. Case mapping is the same one towupper applies, so a string
@@ -398,11 +420,7 @@ pub fn wcscpy(dst: [*]u16, src: [*]const u16) callconv(.c) [*]u16 {
 }
 
 pub fn wcsncpy(dst: [*]u16, src: [*]const u16, count: usize) callconv(.c) [*]u16 {
-    if (count == 0) return dst;
-    const n = @min(std.mem.sliceTo(src, 0).len, count);
-    @memmove(dst[0..n], src[0..n]);
-    if (n < count) @memset(dst[n..count], 0);
-    return dst;
+    return copyPadded(u16, dst, src, count);
 }
 
 pub fn wcscat(dst: [*]u16, src: [*]const u16) callconv(.c) [*]u16 {
@@ -424,29 +442,22 @@ pub fn wcsncmp(s1: [*]const u16, s2: [*]const u16, count: usize) callconv(.c) i3
 pub fn wcsicmp(s1: [*]const u16, s2: [*]const u16) callconv(.c) i32 {
     // Fold whole code points (astral-aware, NFC/NFD-insensitive), never
     // surrogate halves: Deseret U+10400 must equal U+10428.
-    const len1 = std.mem.findScalar(u16, s1[0..65536], 0) orelse 65536;
-    const len2 = std.mem.findScalar(u16, s2[0..65536], 0) orelse 65536;
-    return text_utils.eqlWideIgnoreCase(s1[0..len1], s2[0..len2]);
+    return text_utils.eqlWideIgnoreCase(std.mem.sliceTo(s1, 0), std.mem.sliceTo(s2, 0));
 }
 
 pub fn wcsnicmp(s1: [*]const u16, s2: [*]const u16, count: usize) callconv(.c) i32 {
     if (count == 0) return 0;
-    // `count` limits compared code units, as before, but each unit pair is
-    // compared as code points: take spans up to the counted length (never
-    // past a NUL) and strip any surrogate pair the count cut in half.
-    const full1 = std.mem.findScalar(u16, s1[0..65536], 0) orelse 65536;
-    const full2 = std.mem.findScalar(u16, s2[0..65536], 0) orelse 65536;
-    const lim1 = trimToCount(s1[0..full1], count);
-    const lim2 = trimToCount(s2[0..full2], count);
-    return text_utils.eqlWideIgnoreCase(lim1, lim2);
+    // `count` limits compared code units, but each unit pair is compared as
+    // code points: strip any surrogate pair the count cut in half.
+    return text_utils.eqlWideIgnoreCase(countedUnits(s1, count), countedUnits(s2, count));
 }
 
-fn trimToCount(units: []const u16, count: usize) []const u16 {
-    var n = @min(units.len, count);
+fn countedUnits(str: [*]const u16, count: usize) []const u16 {
+    var n = boundedLen(u16, str, count);
     // A trailing high surrogate whose pair the count cut off decodes to
     // U+FFFD in the iterator; drop the dangling half instead.
-    if (n > 0 and units[n - 1] >= 0xD800 and units[n - 1] < 0xDC00) n -= 1;
-    return units[0..n];
+    if (n > 0 and str[n - 1] >= 0xD800 and str[n - 1] < 0xDC00) n -= 1;
+    return str[0..n];
 }
 
 pub fn wcschr(str: [*]const u16, c: i32) callconv(.c) ?[*]const u16 {
@@ -521,54 +532,36 @@ fn pctypeBits(c: i32, mask: u16) i32 {
     return msvcrt.ctype[@intCast(c + 1)] & mask;
 }
 
-/// Implementation status: Partially implemented
-pub fn isalnum(c: i32) callconv(.c) i32 {
-    return pctypeBits(c, 0x0107); // _ALPHA | _DIGIT
+/// An `is*` function: whether a byte or EOF has a class in `mask`.
+fn Class(comptime mask: u16) type {
+    return struct {
+        fn is(c: i32) callconv(.c) i32 {
+            return pctypeBits(c, mask);
+        }
+
+        /// The wide function of the same class.
+        fn isWide(c: i32) callconv(.c) i32 {
+            return iswClass(c, mask);
+        }
+    };
 }
 
-/// Implementation status: Partially implemented
-pub fn isalpha(c: i32) callconv(.c) i32 {
-    const res = pctypeBits(c, 0x0103); // _ALPHA | _UPPER | _LOWER
-    if (trace.enable_tracing and c >= -1 and c <= 255) trace.print("MSVCRT: isalpha({d}) -> {x}\n", .{ c, res });
-    return res;
-}
-
-/// Implementation status: Partially implemented
-pub fn isdigit(c: i32) callconv(.c) i32 {
-    return pctypeBits(c, 0x0004); // _DIGIT
-}
-
-/// Implementation status: Partially implemented
-pub fn isupper(c: i32) callconv(.c) i32 {
-    return pctypeBits(c, 0x0001); // _UPPER
-}
-
-/// Implementation status: Partially implemented
-pub fn islower(c: i32) callconv(.c) i32 {
-    return pctypeBits(c, 0x0002); // _LOWER
-}
-
-/// Implementation status: Partially implemented
-pub fn isspace(c: i32) callconv(.c) i32 {
-    const res = pctypeBits(c, 0x0008); // _SPACE
-    if (trace.enable_tracing and c >= -1 and c <= 255) trace.print("MSVCRT: isspace({d}) -> {x}\n", .{ c, res });
-    return res;
-}
-
-/// Implementation status: Partially implemented
-pub fn isxdigit(c: i32) callconv(.c) i32 {
-    return pctypeBits(c, 0x0080); // _HEX
-}
-
-/// Implementation status: Partially implemented
-pub fn isprint(c: i32) callconv(.c) i32 {
-    return pctypeBits(c, 0x0157); // _BLANK | _PUNCT | _ALPHA | _DIGIT
-}
-
-/// Implementation status: Partially implemented
-pub fn ispunct(c: i32) callconv(.c) i32 {
-    return pctypeBits(c, 0x0010); // _PUNCT
-}
+// _UPPER 1, _LOWER 2, _DIGIT 4, _SPACE 8, _PUNCT 0x10, _CONTROL 0x20,
+// _BLANK 0x40, _HEX 0x80, _ALPHA 0x100.
+pub const isalnum = Class(0x0107).is;
+pub const isalpha = Class(0x0103).is;
+pub const isdigit = Class(0x0004).is;
+pub const isupper = Class(0x0001).is;
+pub const islower = Class(0x0002).is;
+pub const isspace = Class(0x0008).is;
+pub const isxdigit = Class(0x0080).is;
+pub const isprint = Class(0x0157).is;
+pub const ispunct = Class(0x0010).is;
+pub const iscntrl = Class(0x0020).is;
+pub const iswalpha = Class(0x0103).isWide;
+pub const iswspace = Class(0x0008).isWide;
+pub const iswdigit = Class(0x0004).isWide;
+pub const iswxdigit = Class(0x0080).isWide;
 
 /// Implementation status: Partially implemented
 pub fn isctype(c: i32, mask: i32) callconv(.c) i32 {
@@ -590,13 +583,13 @@ pub fn toupper(c: i32) callconv(.c) i32 {
 }
 
 /// Wide (`wint_t`) classification mask for one code unit, the MSVCRT
-/// `_wctype` bits. Units at or below 255 read the narrow table (byte
-/// values are code points there); above it, unicase answers, mirroring
+/// `_wctype` bits. ASCII reads the narrow table; above it, unicase
+/// answers, mirroring
 /// `GetStringTypeW` in kernel32. The digit/space/punct sets mirror
 /// kernel32/locale.zig (`isDecimalDigit`/`isUnicodeSpace`/`getCharTypeW`)
 /// so MSVCRT and KERNEL32 cannot disagree on the same code point.
 fn widePctype(wc: u16) u16 {
-    if (wc <= 255) return msvcrt.ctype[@as(usize, wc) + 1];
+    if (wc <= 0x7F) return msvcrt.ctype[@as(usize, wc) + 1];
     var m: u16 = 0;
     if (wc >= 0xD800 and wc < 0xE000) return 0;
     if (unicase.isUpper(wc)) m |= 0x0001; // _UPPER
@@ -629,6 +622,7 @@ fn isWideSpaceUnit(wc: u16) bool {
 fn isWidePunct(wc: u16) bool {
     return ((wc >= 0x21 and wc <= 0x2F) or (wc >= 0x3A and wc <= 0x40) or
         (wc >= 0x5B and wc <= 0x60) or (wc >= 0x7B and wc <= 0x7E) or
+        (wc >= 0xA1 and wc <= 0xF7 and !unicase.isAlphabetic(wc)) or
         (wc >= 0x2000 and wc <= 0x206F and !isWideSpaceUnit(wc)) or
         (wc >= 0x3001 and wc <= 0x303F) or (wc >= 0xFF01 and wc <= 0xFF0F) or
         (wc >= 0xFF1A and wc <= 0xFF20) or (wc >= 0xFF3B and wc <= 0xFF40) or
@@ -643,31 +637,9 @@ pub fn iswctype(c: i32, desc: i32) callconv(.c) i32 {
     return res;
 }
 
-/// `iswalpha`/`iswspace`/`iswdigit`/`iswxdigit` take no mask argument; the
-/// generic stub registered for them here tests the one property named.
 fn iswClass(c: i32, mask: u16) i32 {
     if (c < 0 or c > 0xFFFF) return 0;
     return if ((widePctype(@intCast(c)) & mask) != 0) 1 else 0;
-}
-
-/// Implementation status: Partially implemented
-pub fn iswalpha(c: i32) callconv(.c) i32 {
-    return iswClass(c, 0x0100); // _ALPHA
-}
-
-/// Implementation status: Partially implemented
-pub fn iswspace(c: i32) callconv(.c) i32 {
-    return iswClass(c, 0x0008); // _SPACE
-}
-
-/// Implementation status: Partially implemented
-pub fn iswdigit(c: i32) callconv(.c) i32 {
-    return iswClass(c, 0x0004); // _DIGIT
-}
-
-/// Implementation status: Partially implemented
-pub fn iswxdigit(c: i32) callconv(.c) i32 {
-    return iswClass(c, 0x0080); // _XDIGIT
 }
 
 /// Implementation status: Partially implemented
@@ -695,10 +667,7 @@ pub fn towlower(c: i32) callconv(.c) i32 {
 
 /// Implementation status: Partially implemented
 pub fn ismbcspace(c: i32) callconv(.c) i32 {
-    // Member of the MBCS family: the argument is one byte (the narrow
-    // table is 0..255 plus EOF). Masking to 16 bits would alias, e.g.,
-    // U+120 (' ', 0x120) or U+10020 onto the space answer.
-    return if (c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0B or c == 0x0C) 1 else 0;
+    return @intFromBool(isspace(c) != 0);
 }
 
 /// Implementation status: Partially implemented
@@ -725,12 +694,6 @@ pub fn mbsdec(start: ?[*]const u8, current: ?[*]const u8) callconv(.c) ?[*]const
     if (start == null or current == null or @intFromPtr(current.?) <= @intFromPtr(start.?)) return null;
     if (trace.enable_tracing) trace.print("MSVCRT: _mbsdec(start={x}, current={x}) -> {x}\n", .{ @intFromPtr(start.?), @intFromPtr(current.?), @intFromPtr(current.?) - 1 });
     return current.? - 1;
-}
-
-/// --- Generic Stubs ---
-/// Implementation status: Partially implemented
-pub fn iscntrl(c: i32) callconv(.c) i32 {
-    return pctypeBits(c, 0x0020); // _CONTROL
 }
 
 /// Longest valid C floating-point prefix of `s` starting at `start`
@@ -808,6 +771,33 @@ pub fn scanFloatPrefix(comptime T: type, s: []const u8, start: usize) ?struct { 
     return .{ .end = end, .value = v };
 }
 
+/// Parses the longest numeric prefix of `str` and stores the guest address of
+/// its end. ERANGE and an infinity for a value too large.
+fn parseDouble(comptime Char: type, str: [*:0]const Char, end_ptr: ?*align(1) u32) f64 {
+    const text = std.mem.span(str);
+    // No numeral needs more characters than this to round correctly.
+    var buf: [1024]u8 = undefined;
+    var start: usize = 0;
+    while (start < text.len and (text[start] == ' ' or text[start] -% '\t' <= '\r' - '\t')) start += 1;
+    var len: usize = 0;
+    while (len < buf.len and start + len < text.len and text[start + len] < 0x80) : (len += 1) buf[len] = @intCast(text[start + len]);
+    const scanned = scanFloatPrefix(f64, buf[0..len], 0);
+    if (end_ptr) |end| end.* = @truncate(x86_memory.hostToGuest(@intFromPtr(str + if (scanned) |found| start + found.end else 0)));
+    const value = if (scanned) |found| found.value else return 0;
+    if (std.math.isInf(value)) msvcrt.setErrno(34); // ERANGE
+    return value;
+}
+
+/// Implementation status: Partially implemented (HUGE_VAL is an infinity)
+pub fn strtod(str: [*:0]const u8, end_ptr: ?*align(1) u32) callconv(.c) f64 {
+    return parseDouble(u8, str, end_ptr);
+}
+
+/// Implementation status: Partially implemented (HUGE_VAL is an infinity)
+pub fn wcstod(str: [*:0]const u16, end_ptr: ?*align(1) u32) callconv(.c) f64 {
+    return parseDouble(u16, str, end_ptr);
+}
+
 pub fn atof(str: [*:0]const u8) callconv(.c) f64 {
     const s = std.mem.span(str);
     var i: usize = 0;
@@ -866,53 +856,40 @@ pub fn strupr(str: ?[*:0]u8) callconv(.c) ?[*:0]u8 {
     return s;
 }
 
-var strtok_state: ?[*:0]u8 = null;
-/// Guards strtok_state: two threads tokenizing at once read/write the
-/// single global cursor unsynchronized, so one thread's continuation
-/// resumed inside the other's buffer. Real MSVCRT keeps one global too
-/// (ANSI strtok is not thread-safe by contract; _strtok_s is the safe
-/// variant), but the cursor access itself must be atomic — the lock
-/// makes each call's read-modify-write indivisible. Leaf lock, held
-/// only across the cursor update, never across trace or guest calls.
-var strtok_mutex: @import("../../runtime.zig").Mutex = .{};
+/// The state of strtok or wcstok: where the next call resumes. Two threads
+/// tokenizing at once share it, by contract, but each call's update must be
+/// indivisible. The lock is a leaf, held across no guest call.
+fn Tokenizer(comptime T: type) type {
+    return struct {
+        var state: ?[*:0]T = null;
+        var mutex: @import("../../runtime.zig").Mutex = .{};
 
-/// _strtok
-pub fn strtok(str: ?[*:0]u8, delim: ?[*:0]const u8) callconv(.c) ?[*:0]u8 {
-    strtok_mutex.lock();
-    defer strtok_mutex.unlock();
-    const s_ptr = str orelse strtok_state orelse return null;
-    const d_ptr = delim orelse return null;
-    if (trace.enable_tracing) trace.print("MSVCRT: _strtok('{s}', '{s}')\n", .{ std.mem.span(s_ptr), std.mem.span(d_ptr) });
+        fn next(str: ?[*:0]T, delimiters: ?[*:0]const T) ?[*:0]T {
+            mutex.lock();
+            defer mutex.unlock();
+            const text = std.mem.span(str orelse state orelse return null);
+            const set = std.mem.span(delimiters orelse return null);
+            state = null;
+            const start = spanLen(T, text, set, false);
+            if (start == text.len) return null;
+            const end = start + spanLen(T, text[start..], set, true);
+            if (end < text.len) {
+                text[end] = 0;
+                state = text[end + 1 ..].ptr;
+            }
+            return @ptrCast(text[start..].ptr);
+        }
+    };
+}
 
-    var s = std.mem.span(s_ptr);
-    const d = std.mem.span(d_ptr);
+/// Implementation status: Fully implemented (one state for all threads)
+pub fn strtok(str: ?[*:0]u8, delimiters: ?[*:0]const u8) callconv(.c) ?[*:0]u8 {
+    return Tokenizer(u8).next(str, delimiters);
+}
 
-    // 256-bit membership set: the rescans below asked findScalar(d) once
-    // per input byte, making every token O(len * delim.len).
-    var is_delim: [32]u8 = @splat(0);
-    for (d) |c| is_delim[c >> 3] |= @as(u8, 1) << @intCast(c & 7);
-
-    // Skip leading delimiters
-    var start: usize = 0;
-    while (start < s.len and (is_delim[s[start] >> 3] >> @intCast(s[start] & 7)) & 1 != 0) : (start += 1) {}
-
-    if (start == s.len) {
-        strtok_state = null;
-        return null;
-    }
-
-    // Find next delimiter
-    var end = start;
-    while (end < s.len and (is_delim[s[end] >> 3] >> @intCast(s[end] & 7)) & 1 == 0) : (end += 1) {}
-
-    if (end < s.len) {
-        s[end] = 0;
-        strtok_state = @ptrCast(s.ptr + end + 1);
-    } else {
-        strtok_state = null;
-    }
-
-    return @ptrCast(s.ptr + start);
+/// Implementation status: Fully implemented (one state for all threads)
+pub fn wcstok(str: ?[*:0]u16, delimiters: ?[*:0]const u16) callconv(.c) ?[*:0]u16 {
+    return Tokenizer(u16).next(str, delimiters);
 }
 
 // --- narrow string copy/concat ---
@@ -1008,13 +985,6 @@ test "strnicmp folds case within count and orders by length past it" {
     try std.testing.expect(strnicmp("ab", "ABC", 5) < 0);
     try std.testing.expect(strnicmp("ABC", "ab", 5) > 0);
     try std.testing.expect(strnicmp("same", "diff", 0) == 0);
-}
-
-test "mbsicmp folds case like stricmp" {
-    try std.testing.expect(mbsicmp("Hello", "hELLO") == 0);
-    try std.testing.expect(mbsicmp("ab", "ABC") < 0);
-    try std.testing.expect(mbsicmp("ABC", "ab") > 0);
-    try std.testing.expectEqual(@as(i32, 'a' - 'b'), mbsicmp("A", "b"));
 }
 
 // --- narrow search ---
@@ -1698,4 +1668,84 @@ test "wcstol stores the guest address of the end, not the host's" {
     var end: u32 = undefined;
     try std.testing.expectEqual(12, wcstol(&units, @intFromPtr(&end), 10));
     try std.testing.expectEqual(0x40_0004, end);
+}
+
+const utf16 = std.unicode.utf8ToUtf16LeStringLiteral;
+
+test "the counted copies and compares read no source past count" {
+    // Without a terminator inside the count, a read past it leaves the array.
+    var narrow: [8]u8 = @splat(0);
+    _ = strncat(&narrow, &[_]u8{ 'a', 'b' }, 2);
+    try std.testing.expectEqualStrings("ab", std.mem.sliceTo(&narrow, 0));
+    const pages = std.heap.pageSize();
+    const mapping = try std.posix.mmap(null, 2 * pages, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    defer std.posix.munmap(mapping);
+    try std.testing.expectEqual(0, std.os.linux.mprotect(mapping[pages..].ptr, pages, .{}));
+    const last: *[2]u16 = @ptrCast(@alignCast(mapping[pages - 4 ..][0..4]));
+    last.* = .{ 'a', 'b' };
+    var copied: [4]u16 = @splat(0xFFFF);
+    _ = wcsncpy(&copied, last, 2);
+    try std.testing.expectEqualSlices(u16, &.{ 'a', 'b', 0xFFFF, 0xFFFF }, &copied);
+    try std.testing.expectEqual(0, wcsnicmp(last, last, 2));
+}
+
+test "wide strings have no length limit" {
+    const text = try std.testing.allocator.alloc(u16, 70_000);
+    defer std.testing.allocator.free(text);
+    @memset(text, 'x');
+    text[text.len - 1] = 0;
+    text[text.len - 2] = 'y';
+    try std.testing.expectEqual(text.len - 1, wcslen(text.ptr));
+    try std.testing.expectEqual(text.ptr + text.len - 2, wcschr(text.ptr, 'y'));
+}
+
+test "strtol reports a value out of range in errno" {
+    msvcrt.setErrno(0);
+    try std.testing.expectEqual(2147483647, strtol(@intFromPtr("2147483647"), 0, 10));
+    try std.testing.expectEqual(0, msvcrt.getErrno());
+    try std.testing.expectEqual(std.math.minInt(i32), strtol(@intFromPtr("-2147483649"), 0, 10));
+    try std.testing.expectEqual(34, msvcrt.getErrno());
+}
+
+test "strspn, wcsspn, wcstok, _wcsrev and _swab" {
+    try std.testing.expectEqual(3, strspn("abcd", "cba"));
+    try std.testing.expectEqual(2, strspn("ab", "ab"));
+    try std.testing.expectEqual(0, strspn("ab", ""));
+    try std.testing.expectEqual(2, wcsspn(utf16("ab\u{131}"), utf16("ab1")));
+
+    var text = utf16(" one,\u{2028}two").*;
+    const delimiters = utf16(" ,\u{2028}");
+    const first = wcstok(&text, delimiters).?;
+    try std.testing.expectEqualSlices(u16, utf16("one"), std.mem.span(first));
+    try std.testing.expectEqualSlices(u16, utf16("eno"), std.mem.span(wcsrev(first)));
+    try std.testing.expectEqualSlices(u16, utf16("two"), std.mem.span(wcstok(null, delimiters).?));
+    try std.testing.expectEqual(null, wcstok(null, delimiters));
+
+    var swapped = "....".*;
+    swab("abc", &swapped, 3);
+    try std.testing.expectEqualStrings("ba..", &swapped);
+    swab("abc", &swapped, -2);
+    try std.testing.expectEqualStrings("ba..", &swapped);
+}
+
+test "strtod and wcstod report where the number ends" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
+    var end: u32 = 0;
+    const narrow = " \t-1.5e3xyz";
+    try std.testing.expectEqual(-1500, strtod(narrow, &end));
+    try std.testing.expectEqual(@intFromPtr(narrow) + 8, end);
+    const text = utf16("0.25\u{e9}");
+    try std.testing.expectEqual(0.25, wcstod(text, &end));
+    try std.testing.expectEqual(@intFromPtr(text) + 8, end);
+    const none = utf16(" x");
+    try std.testing.expectEqual(0, wcstod(none, &end));
+    try std.testing.expectEqual(@intFromPtr(none), end);
+    msvcrt.setErrno(0);
+    try std.testing.expectEqual(std.math.inf(f64), strtod("1e999", null));
+    try std.testing.expectEqual(34, msvcrt.getErrno());
+}
+
+test "the wide classes hold for ASCII letters too" {
+    for ([_]i32{ 'A', 'z', 0xE9, 0x416 }) |c| try std.testing.expect(iswalpha(c) != 0);
+    for ([_]i32{ '1', ' ', 0x20AC, -1 }) |c| try std.testing.expectEqual(0, iswalpha(c));
 }

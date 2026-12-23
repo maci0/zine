@@ -135,6 +135,11 @@ pub const Globals = extern struct {
     time_text: [48]u8 = @splat(0),
     /// The name tmpnam(NULL) returns.
     tmpnam: [32]u8 = @splat(0),
+    /// The message strerror and _strerror return.
+    error_text: [160]u8 = @splat(0),
+    /// Guest functions `exit` calls, the last registered first.
+    exit_count: u32 = 0,
+    exit_handlers: [256]u32 = @splat(0),
     utc: [4]u8 = "UTC\x00".*,
     /// The name of the "C" locale.
     c_locale: [2]u8 = "C\x00".*,

@@ -315,6 +315,62 @@ pub fn errno() callconv(.c) usize {
     return x86_memory.hostToGuest(@intFromPtr(msvcrt.errnoSlot()));
 }
 
+/// msvcrt's messages, by errno.
+const error_messages = [_][]const u8{
+    "No error",                  "Operation not permitted",             "No such file or directory",
+    "No such process",           "Interrupted function call",           "Input/output error",
+    "No such device or address", "Arg list too long",                   "Exec format error",
+    "Bad file descriptor",       "No child processes",                  "Resource temporarily unavailable",
+    "Not enough space",          "Permission denied",                   "Bad address",
+    "Unknown error",             "Resource device",                     "File exists",
+    "Improper link",             "No such device",                      "Not a directory",
+    "Is a directory",            "Invalid argument",                    "Too many open files in system",
+    "Too many open files",       "Inappropriate I/O control operation", "Unknown error",
+    "File too large",            "No space left on device",             "Invalid seek",
+    "Read-only file system",     "Too many links",                      "Broken pipe",
+    "Domain error",              "Result too large",                    "Unknown error",
+    "Resource deadlock avoided", "Unknown error",                       "Filename too long",
+    "No locks available",        "Function not implemented",            "Directory not empty",
+    "Illegal byte sequence",
+};
+
+fn errorMessage(number: i32) []const u8 {
+    return if (number >= 0 and number < error_messages.len) error_messages[@intCast(number)] else "Unknown error";
+}
+
+/// Implementation status: Fully implemented
+pub fn strerror(number: i32) callconv(.c) usize {
+    return errorText("", "", errorMessage(number), "");
+}
+
+/// `_strerror`: errno's message on a line, after the caller's own text.
+/// Implementation status: Fully implemented
+pub fn strerrorWithMessage(text: ?[*:0]const u8) callconv(.c) usize {
+    const prefix = if (text) |t| std.mem.span(t) else "";
+    return errorText(prefix[0..@min(prefix.len, 94)], if (prefix.len > 0) ": " else "", errorMessage(msvcrt.getErrno()), "\n");
+}
+
+fn errorText(prefix: []const u8, separator: []const u8, message: []const u8, end: []const u8) usize {
+    _ = std.mem.printSentinel(&msvcrt.liveGlobals().error_text, "{s}{s}{s}{s}", .{ prefix, separator, message, end }, 0) catch unreachable;
+    return msvcrt.globalAddress("error_text");
+}
+
+/// Implementation status: Fully implemented
+pub fn perror(text: ?[*:0]const u8) callconv(.c) void {
+    const host_io = @import("../host_io.zig");
+    const message = errorMessage(msvcrt.getErrno());
+    for ([_][]const u8{ if (text) |t| std.mem.span(t) else "", if (text != null and text.?[0] != 0) ": " else "", message, "\n" }) |part| {
+        host_io.writeAllToFile(host_io.fileFromFd(2), part) catch return;
+    }
+}
+
+/// No pipe is ever opened (`_popen` fails), so there is none to close.
+/// Implementation status: Stub
+pub fn pclose(_: usize) callconv(.c) i32 {
+    msvcrt.setErrno(9); // EBADF
+    return -1;
+}
+
 /// Returns the name of the "C" locale, whatever locale was asked for.
 /// Implementation status: Partially implemented
 pub fn setlocale(category: i32, locale: ?[*:0]const u8) callconv(.c) usize {
@@ -384,13 +440,25 @@ pub fn llabs(n: i64) callconv(.c) i64 {
 }
 
 /// Implementation status: Stub
-pub fn stub_noop0() callconv(.c) void {}
-/// Implementation status: Stub
 pub fn stub_noop1(_: usize) callconv(.c) void {}
-/// Implementation status: Stub
-pub fn stub_noop3(_: usize, _: usize, _: usize) callconv(.c) void {}
 
 const testing = std.testing;
+
+test "strerror and _strerror name the error" {
+    const text = struct {
+        fn of(address: usize) []const u8 {
+            return std.mem.span(@as([*:0]const u8, @ptrFromInt(trace.addr(address))));
+        }
+    }.of;
+    try testing.expectEqualStrings("No such file or directory", text(strerror(2)));
+    try testing.expectEqualStrings("Illegal byte sequence", text(strerror(42)));
+    for ([_]i32{ -1, 43 }) |number| try testing.expectEqualStrings("Unknown error", text(strerror(number)));
+    msvcrt.setErrno(34);
+    try testing.expectEqualStrings("Result too large\n", text(strerrorWithMessage(null)));
+    try testing.expectEqualStrings("sqrt: Result too large\n", text(strerrorWithMessage("sqrt")));
+    const long: [200:0]u8 = @splat('x');
+    try testing.expectEqual(94 + 2 + 17, text(strerrorWithMessage(&long)).len);
+}
 
 test "abs and friends wrap at INT_MIN instead of trapping" {
     // Concrete bad input: abs(-2147483648). The exact result does not fit
