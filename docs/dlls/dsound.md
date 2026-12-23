@@ -13,6 +13,6 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `ordinals.DSOUND.DirectSoundCreate` | stdcall | Partially implemented | `src/win32/dsound.zig:855` (`stub_DirectSoundCreate`) |
-| `DirectSoundCreate` | stdcall | Partially implemented | `src/win32/dsound.zig:855` (`stub_DirectSoundCreate`) |
-| `DirectSoundEnumerateA` | stdcall | Partially implemented | `src/win32/dsound.zig:865` (`stub_DirectSoundEnumerateA`) |
+| `ordinals.DSOUND.DirectSoundCreate` | stdcall | Partially implemented | `src/win32/dsound.zig:808` (`stub_DirectSoundCreate`) |
+| `DirectSoundCreate` | stdcall | Partially implemented | `src/win32/dsound.zig:808` (`stub_DirectSoundCreate`) |
+| `DirectSoundEnumerateA` | stdcall | Partially implemented | `src/win32/dsound.zig:816` (`stub_DirectSoundEnumerateA`) |

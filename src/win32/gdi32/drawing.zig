@@ -153,8 +153,7 @@ const DibSource = struct {
 
 /// Copies a rectangle of a DIB onto the surface, scaled like StretchBlt.
 /// Implementation status: Partially implemented (no JPEG, no palette-index color table)
-pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHeight: i32, xSrc: i32, ySrc: i32, SrcWidth: i32, SrcHeight: i32, lpBits: ?*const anyopaque, lpbmi: ?*const anyopaque, iUsage: u32, rop: u32) callconv(w32cc.WINAPI) i32 {
-    _ = iUsage;
+pub fn StretchDIBits(hdc: usize, xDest: i32, yDest: i32, DestWidth: i32, DestHeight: i32, xSrc: i32, ySrc: i32, SrcWidth: i32, SrcHeight: i32, lpBits: ?*const anyopaque, lpbmi: ?*const anyopaque, _: u32, rop: u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("GDI32: StretchDIBits({d}x{d} -> {d}x{d})\n", .{ SrcWidth, SrcHeight, DestWidth, DestHeight });
     const bits_ptr = lpBits orelse return 0;
     const bmi_ptr = lpbmi orelse return 0;
@@ -184,8 +183,7 @@ fn surfaceForDc(hdc: usize) FramebufferInfo {
     if (state.getDcDibCopy(hdc)) |dib| return .ofBitmap(&dib);
     // A memory DC starts with a bitmap of one pixel, which shows nowhere.
     if (dcState(hdc).memory) return .{ .buf = &.{}, .w = 0, .h = 0, .is_screen = false };
-    const screen: Surface = .{ .buf = renderer.global_framebuf, .w = renderer.frameWidth(), .h = renderer.frameHeight(), .is_screen = true };
-    return screen.clamped();
+    return surface.screenSurface();
 }
 
 /// The surface of a DC, for shapes: those mix with it by the DC's ROP2.
@@ -353,8 +351,7 @@ pub fn Rectangle(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callc
     return 1;
 }
 
-pub fn SetDIBitsToDevice(hdc: usize, xDest: i32, yDest: i32, w: u32, h: u32, xSrc: i32, ySrc: i32, StartScan: u32, cLines: u32, lpvBits: ?*const anyopaque, lpbmi: ?*const anyopaque, ColorUse: u32) callconv(w32cc.WINAPI) i32 {
-    _ = ColorUse;
+pub fn SetDIBitsToDevice(hdc: usize, xDest: i32, yDest: i32, w: u32, h: u32, xSrc: i32, ySrc: i32, StartScan: u32, cLines: u32, lpvBits: ?*const anyopaque, lpbmi: ?*const anyopaque, _: u32) callconv(w32cc.WINAPI) i32 {
     const bits_ptr = lpvBits orelse return 0;
     const bmi_ptr = lpbmi orelse return 0;
     const hdr = surface.readHeader(@intFromPtr(bmi_ptr));
@@ -487,15 +484,13 @@ pub fn PatBlt(hdc: usize, x: i32, y: i32, w: i32, h: i32, rop: u32) callconv(w32
 
 /// ExtTextOutA: extended text output with opaque rectangle and character positioning.
 /// Implementation status: Partially implemented (delegates to TextOutA after optional opaque rect)
-pub fn ExtTextOutA(hdc: usize, x: i32, y: i32, options: u32, lprect: usize, lpString: usize, c: u32, lpDx: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpDx;
+pub fn ExtTextOutA(hdc: usize, x: i32, y: i32, options: u32, lprect: usize, lpString: usize, c: u32, _: usize) callconv(w32cc.WINAPI) i32 {
     fillOpaqueRect(hdc, options, lprect);
     return TextOutA(hdc, x, y, lpString, @min(c, max_text));
 }
 
 /// ExtTextOutW: Unicode variant of ExtTextOutA.
-pub fn ExtTextOutW(hdc: usize, x: i32, y: i32, options: u32, lprect: usize, lpString: usize, c: u32, lpDx: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpDx;
+pub fn ExtTextOutW(hdc: usize, x: i32, y: i32, options: u32, lprect: usize, lpString: usize, c: u32, _: usize) callconv(w32cc.WINAPI) i32 {
     fillOpaqueRect(hdc, options, lprect);
     return TextOutW(hdc, x, y, lpString, @min(c, max_text));
 }
@@ -509,29 +504,12 @@ fn fillOpaqueRect(hdc: usize, options: u32, lprect: usize) void {
     if (fb.is_screen) renderer.markScreenDirty();
 }
 
-pub fn stub_IntersectClipRect(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callconv(w32cc.WINAPI) i32 {
-    _ = hdc;
-    _ = left;
-    _ = top;
-    _ = right;
-    _ = bottom;
+/// Clipping is not kept; every region is a rectangle.
+pub fn stub_IntersectClipRect(_: usize, _: i32, _: i32, _: i32, _: i32) callconv(w32cc.WINAPI) i32 {
     return 1; // SIMPLEREGION
 }
 
-pub fn stub_ExcludeClipRect(hdc: usize, left: i32, top: i32, right: i32, bottom: i32) callconv(w32cc.WINAPI) i32 {
-    _ = hdc;
-    _ = left;
-    _ = top;
-    _ = right;
-    _ = bottom;
-    return 1;
-}
-
-pub fn stub_CombineRgn(hrgnDst: usize, hrgnSrc1: usize, hrgnSrc2: usize, iMode: i32) callconv(w32cc.WINAPI) i32 {
-    _ = hrgnDst;
-    _ = hrgnSrc1;
-    _ = hrgnSrc2;
-    _ = iMode;
+pub fn stub_CombineRgn(_: usize, _: usize, _: usize, _: i32) callconv(w32cc.WINAPI) i32 {
     return 1;
 }
 
@@ -1010,6 +988,25 @@ test "a copy between surfaces of one format is the one of the raster operation's
             };
         }
         try testing.expectEqualSlices(u8, bufs[1][0..size], bufs[0][0..size]);
+    }
+}
+
+test "a 32bpp copy is opaque on the screen and keeps the top byte elsewhere" {
+    // The top byte of a BI_RGB pixel is unused, so guests leave it 0. The
+    // framebuffer's is an alpha.
+    var px = [_]u32{ 0x00112233, 0x44556677, 0x00112233 };
+    const src: Surface = .{ .buf = std.mem.sliceAsBytes(px[0..2]), .w = 2, .h = 1, .is_screen = false };
+    for ([_]struct { bool, i64, [3]u32 }{
+        .{ false, 2, .{ 0x00112233, 0x44556677, 0 } },
+        .{ true, 2, .{ 0xFF112233, 0xFF556677, 0 } },
+        .{ false, 3, .{ 0x00112233, 0x00112233, 0x44556677 } },
+        .{ true, 3, .{ 0xFF112233, 0xFF112233, 0xFF556677 } },
+    }) |case| {
+        const is_screen, const width, const want = case;
+        var got: [3]u32 = @splat(0);
+        const dest: Surface = .{ .buf = std.mem.asBytes(&got), .w = 3, .h = 1, .is_screen = is_screen };
+        try testing.expect(surface.blit(&dest, &src, .{ .dst = 0, .dst_len = width, .src = 0, .src_len = 2 }, .unscaled(0, 0, 1), .{ .keep_alpha = true }));
+        try testing.expectEqual(want, got);
     }
 }
 

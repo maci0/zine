@@ -106,35 +106,17 @@ fn clampDepth(depth: f32) f32 {
     return if (std.math.isFinite(depth)) @min(@max(depth, 0.0), 1.0) else 1.0;
 }
 
-pub fn clearZBuffer(depth: f32) void {
-    @memset(z_buffer, clampDepth(depth));
-}
-
-/// Allocate (or keep) the depth target for the current surface size and
-/// clear it, so a Clear that arrives before any draw is not lost: the old
-/// code cleared an empty buffer and ensureZBuffer then filled 1.0, so a
-/// guest clear to e.g. 0.5 was replaced by 1.0 and near geometry at the
-/// cleared depth was culled.
-pub fn ensureAndClearZBuffer(w: u32, h: u32, depth: f32) void {
+/// Clears a rectangle of the depth target, clipped to its size, after allocating it
+/// for `(w, h)` if there is none: a Clear can come before any draw.
+pub fn clearZBuffer(w: u32, h: u32, left: i64, top: i64, right: i64, bottom: i64, depth: f32) void {
     ensureZBuffer(w, h);
-    clearZBuffer(depth);
-}
-
-/// Clear only rect [x0,x1)x[y0,y1) of the z-buffer (Clear with rects):
-/// pixels outside keep their depth, unlike a full-surface clear.
-pub fn clearZRect(x0: u32, y0: u32, x1: u32, y1: u32, depth: f32) void {
-    if (z_buffer.len == 0 or z_buffer_w == 0) return;
-    const clamped = clampDepth(depth);
-    const cx1 = @min(x1, z_buffer_w);
-    const cy1 = @min(y1, z_buffer_h);
-    if (cx1 <= x0 or cy1 <= y0) return;
-    var y: u32 = y0;
-    while (y < cy1) : (y += 1) {
-        const row = @as(usize, y) * @as(usize, z_buffer_w);
-        const start = row + x0;
-        const end = @min(row + cx1, z_buffer.len);
-        if (start < end) @memset(z_buffer[start..end], clamped);
-    }
+    if (z_buffer.len < @as(usize, z_buffer_w) * z_buffer_h) return;
+    const x0: usize = @intCast(std.math.clamp(left, 0, z_buffer_w));
+    const x1: usize = @intCast(std.math.clamp(right, 0, z_buffer_w));
+    const y0: usize = @intCast(std.math.clamp(top, 0, z_buffer_h));
+    const y1: usize = @intCast(std.math.clamp(bottom, 0, z_buffer_h));
+    if (x1 <= x0) return;
+    for (y0..@max(y0, y1)) |y| @memset(z_buffer[y * z_buffer_w ..][x0..x1], clampDepth(depth));
 }
 
 // ===== Transform Pipeline =====
@@ -187,7 +169,7 @@ inline fn getWVPMatrix() [16]f32 {
 }
 
 /// Transform a 3D vertex to screen space.
-inline fn transformToScreen(pos: Vec4, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32) ScreenVertex {
+inline fn transformToScreen(pos: Vec4, wvp: [16]f32, vp: Viewport) ScreenVertex {
     const clip = transformVec4(wvp, pos);
     const w = clip[3];
     // w==0 (vertex on the eye plane) must map off-screen like the
@@ -211,8 +193,8 @@ inline fn transformToScreen(pos: Vec4, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w:
     // near-plane clip in this rasterizer); D3D7 guests that cross the near
     // plane without clipping show a hole there instead of wrapped geometry.
     const behind = w < 0 or !std.math.isFinite(clip[0]) or !std.math.isFinite(clip[1]) or !std.math.isFinite(clip[2]);
-    const sx = if (behind) -1.0e9 else vp_x + (1.0 + ndc_x) * 0.5 * vp_w;
-    const sy = if (behind) -1.0e9 else vp_y + (1.0 - ndc_y) * 0.5 * vp_h;
+    const sx = if (behind) -1.0e9 else vp.x + (1.0 + ndc_x) * 0.5 * vp.w;
+    const sy = if (behind) -1.0e9 else vp.y + (1.0 - ndc_y) * 0.5 * vp.h;
     // Direct3D's view volume runs from 0 (near) to 1 (far) in z, OpenGL's from -1.
     const sz = if (behind) 2.0 else ndc_z;
 
@@ -457,14 +439,14 @@ const D3DPT_TRIANGLEFAN = 6;
 
 /// Parse a vertex from guest memory. `comptime is_tl` eliminates the transform
 /// branch — LLVM gets separate code paths for transformed vs untransformed vertices.
-inline fn parseVertex(ptr: usize, layout: *const VertexLayout, idx: usize, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32, comptime is_tl: bool) ScreenVertex {
+inline fn parseVertex(ptr: usize, layout: *const VertexLayout, idx: usize, wvp: [16]f32, vp: Viewport, comptime is_tl: bool) ScreenVertex {
     const base = ptr +% idx *% layout.stride;
     const position = @as(*align(1) const [3]f32, @ptrFromInt(base)).*;
     var sv: ScreenVertex = if (is_tl)
         // x and y are screen coordinates, z is the depth.
         .{ .x = position[0], .y = position[1], .z = position[2], .color = 0 }
     else
-        transformToScreen(.{ position[0], position[1], position[2], 1.0 }, wvp, vp_x, vp_y, vp_w, vp_h);
+        transformToScreen(.{ position[0], position[1], position[2], 1.0 }, wvp, vp);
     sv.color = if (layout.diffuse != 0) @as(*align(1) const u32, @ptrFromInt(base +% layout.diffuse)).* else 0xFFFFFFFF;
     return sv;
 }
@@ -479,17 +461,14 @@ const Draw = struct {
     indices: ?[*]align(1) const u16,
     count: usize,
     wvp: [16]f32,
-    vp_x: f32,
-    vp_y: f32,
-    vp_w: f32,
-    vp_h: f32,
+    vp: Viewport,
     buf: []u8,
     w: u32,
     h: u32,
 
     inline fn vertex(self: *const Draw, comptime is_tl: bool, i: usize) ScreenVertex {
         const idx: usize = if (self.indices) |ib| ib[i] else i;
-        return parseVertex(self.vertices, &self.layout, idx, self.wvp, self.vp_x, self.vp_y, self.vp_w, self.vp_h, is_tl);
+        return parseVertex(self.vertices, &self.layout, idx, self.wvp, self.vp, is_tl);
     }
 
     /// Generic draw loop, monomorphised on `comptime is_tl` to avoid per-vertex branch.
@@ -540,10 +519,7 @@ const Viewport = struct { x: f32 = 0, y: f32 = 0, w: f32 = 0, h: f32 = 0 };
 pub var guest_viewport: Viewport = .{};
 
 pub fn setViewportRect(x: u32, y: u32, w: u32, h: u32) void {
-    guest_viewport.x = @floatFromInt(x);
-    guest_viewport.y = @floatFromInt(y);
-    guest_viewport.w = @floatFromInt(w);
-    guest_viewport.h = @floatFromInt(h);
+    guest_viewport = .{ .x = @floatFromInt(x), .y = @floatFromInt(y), .w = @floatFromInt(w), .h = @floatFromInt(h) };
 }
 
 /// Draws `count` vertices, picked through `indices` when given.
@@ -557,19 +533,15 @@ pub fn drawPrimitives(primType: usize, vertexTypeOrFVF: usize, vertices: usize, 
     @import("../ddraw.zig").beginRender();
 
     const is_tl = layout.transformed;
-    // Use the guest viewport when set; TL (screen-space) vertices are
-    // already in pixels and must not be re-mapped by it.
-    const vp = viewport(!is_tl);
     const draw: Draw = .{
         .vertices = vertices,
         .layout = layout,
         .indices = indices,
         .count = count,
         .wvp = if (!is_tl) getWVPMatrix() else state.identity_4x4,
-        .vp_x = vp.x,
-        .vp_y = vp.y,
-        .vp_w = vp.w,
-        .vp_h = vp.h,
+        // Use the guest viewport when set; TL (screen-space) vertices are
+        // already in pixels and must not be re-mapped by it.
+        .vp = viewport(!is_tl),
         .buf = if (display_surface.buffer.len >= @as(usize, vw) * @as(usize, vh) * 4)
             display_surface.buffer
         else
@@ -595,7 +567,7 @@ pub fn transformVertices(dest: usize, dest_fvf: usize, src: usize, src_fvf: usiz
     for (0..count) |i| {
         const out = dest + i * to.stride;
         const in = src + i * from.stride;
-        const v = parseVertex(src, &from, i, wvp, vp.x, vp.y, vp.w, vp.h, false);
+        const v = parseVertex(src, &from, i, wvp, vp, false);
         @as(*align(1) [4]f32, @ptrFromInt(out)).* = .{ v.x, v.y, v.z, v.inv_w };
         if (to.diffuse != 0) @as(*align(1) u32, @ptrFromInt(out + to.diffuse)).* = v.color;
         if (to.specular != 0 and from.specular != 0) copyDwords(1, out + to.specular, in + from.specular);
@@ -617,9 +589,7 @@ fn viewport(guest: bool) Viewport {
 // ===== Public Entry Points =====
 
 /// DrawPrimitive: (this, primType, vertexType, lpVertices, dwVertexCount, dwFlags)
-pub fn impl_DrawPrimitive(this: usize, primType: usize, vertexTypeOrFVF: usize, lpVertices: usize, dwVertexCount: usize, dwFlags: usize) callconv(w32cc.WINAPI) usize {
-    _ = this;
-    _ = dwFlags;
+pub fn impl_DrawPrimitive(_: usize, primType: usize, vertexTypeOrFVF: usize, lpVertices: usize, dwVertexCount: usize, _: usize) callconv(w32cc.WINAPI) usize {
     if (lpVertices == 0) return 0;
     if (trace.enable_tracing) trace.print("D3D7: DrawPrimitive(type={d}, vtxType={d}, count={d})\n", .{ primType, vertexTypeOrFVF, dwVertexCount });
 
@@ -628,10 +598,7 @@ pub fn impl_DrawPrimitive(this: usize, primType: usize, vertexTypeOrFVF: usize, 
 }
 
 /// DrawIndexedPrimitive: (this, primType, vertexType, lpVertices, dwVertexCount, lpIndices, dwIndexCount, dwFlags)
-pub fn impl_DrawIndexedPrimitive(this: usize, primType: usize, vertexTypeOrFVF: usize, lpVertices: usize, dwVertexCount: usize, lpIndices: usize, dwIndexCount: usize, dwFlags: usize) callconv(w32cc.WINAPI) usize {
-    _ = this;
-    _ = dwVertexCount;
-    _ = dwFlags;
+pub fn impl_DrawIndexedPrimitive(_: usize, primType: usize, vertexTypeOrFVF: usize, lpVertices: usize, _: usize, lpIndices: usize, dwIndexCount: usize, _: usize) callconv(w32cc.WINAPI) usize {
     if (lpVertices == 0 or lpIndices == 0) return 0;
     if (trace.enable_tracing) trace.print("D3D7: DrawIndexedPrimitive(type={d}, count={d})\n", .{ primType, dwIndexCount });
 
@@ -874,7 +841,7 @@ test "rasterizeTriangle: the same triangle again is at equal depth in every pixe
     state.render_states[14] = 1; // ZWRITEENABLE
     state.render_states[23] = 4; // LESSEQUAL
     var pix: [32 * 32 * 4]u8 = @splat(0);
-    ensureAndClearZBuffer(32, 32, 1.0);
+    clearZBuffer(32, 32, 0, 0, 32, 32, 1.0);
     // Slanted in depth and in w, so that no pixel's depth is a round number.
     const points = [3][4]f32{ .{ 1.3, 1.1, 0.13, 0.9 }, .{ 30.7, 2.9, 0.71, 0.37 }, .{ 3.1, 29.3, 0.47, 0.23 } };
     for ([_]u32{ 0x00FF0000, 0x0000FF00 }) |color| {
@@ -909,7 +876,7 @@ test "rasterizeTriangle: CCW default culls CCW and equal depth passes" {
     try testing.expectEqual(@as(u8, 0), pix[(2 * 8 + 2) * 4 + 0]);
     rasterizeTriangle(.{ .x = 1, .y = 1, .z = 0.5, .color = 0x0000FF00 }, .{ .x = 6, .y = 1, .z = 0.5, .color = 0x0000FF00 }, .{ .x = 1, .y = 6, .z = 0.5, .color = 0x0000FF00 }, &pix, 8, 8);
     try testing.expectEqual(@as(u8, 255), pix[(2 * 8 + 2) * 4 + 1]);
-    const behind_sv = transformToScreen(.{ 0, 0, 0, -1.0 }, state.identity_4x4, 0, 0, 8, 8);
+    const behind_sv = transformToScreen(.{ 0, 0, 0, -1.0 }, state.identity_4x4, .{ .w = 8, .h = 8 });
     try testing.expect(behind_sv.x < -100);
 }
 test "transformVec4: bit-identical in tiny and huge exponent bands" {
@@ -1074,7 +1041,7 @@ test "rasterizeTriangle: alpha blend source-over and alpha test discard" {
     rasterizeTriangle(.{ .x = 1, .y = 1, .z = 0.5, .color = 0xFF0000FF }, .{ .x = 6, .y = 1, .z = 0.5, .color = 0xFF0000FF }, .{ .x = 1, .y = 6, .z = 0.5, .color = 0xFF0000FF }, &pix, 8, 8);
     try testing.expectEqual([4]u8{ 255, 0, 0, 255 }, pix[di..][0..4].*);
     // w==0 maps off-screen, never to the origin at z=0.
-    const bad = transformToScreen(.{ 0, 0, 0, 0 }, state.identity_4x4, 0, 0, 8, 8);
+    const bad = transformToScreen(.{ 0, 0, 0, 0 }, state.identity_4x4, .{ .w = 8, .h = 8 });
     try testing.expect(bad.x < -100 and bad.z > 1);
 }
 
@@ -1087,21 +1054,21 @@ test "parseVertex: vertices step by the format's stride and take its color" {
     floats[8..11].* = .{ 10, 20, 30 };
     floats[4] = @bitCast(@as(u32, 0xFFFF0000));
     floats[12] = @bitCast(@as(u32, 0xFF00FF00));
-    const lit = parseVertex(@intFromPtr(&floats), &l, 1, identity, 0, 0, 100, 100, false);
+    const lit = parseVertex(@intFromPtr(&floats), &l, 1, identity, .{ .w = 100, .h = 100 }, false);
     try expectEqual(@as(u32, 0xFF00FF00), lit.color);
     try expectEqual(@as(f32, 550.0), lit.x);
     try expectEqual(@as(f32, -950.0), lit.y);
-    try expectEqual(@as(u32, 0xFFFF0000), parseVertex(@intFromPtr(&floats), &l, 0, identity, 0, 0, 8, 8, false).color);
+    try expectEqual(@as(u32, 0xFFFF0000), parseVertex(@intFromPtr(&floats), &l, 0, identity, .{ .w = 8, .h = 8 }, false).color);
     // D3DTLVERTEX, 32 bytes: x, y, z, rhw, color, specular, tu, tv.
     for ([_]usize{ 3, 0x1C4 }) |vertex_type| {
         const tl = VertexLayout.of(vertex_type).?;
-        const v = parseVertex(@intFromPtr(&floats), &tl, 1, identity, 0, 0, 100, 100, true);
+        const v = parseVertex(@intFromPtr(&floats), &tl, 1, identity, .{ .w = 100, .h = 100 }, true);
         try expectEqual([4]f32{ 10, 20, 30, 1 }, [4]f32{ v.x, v.y, v.z, v.inv_w });
         try expectEqual(@as(u32, 0xFF00FF00), v.color);
     }
     // No diffuse color: white.
     const plain = VertexLayout.of(0x112).?;
-    try expectEqual(@as(u32, 0xFFFFFFFF), parseVertex(@intFromPtr(&floats), &plain, 0, identity, 0, 0, 8, 8, false).color);
+    try expectEqual(@as(u32, 0xFFFFFFFF), parseVertex(@intFromPtr(&floats), &plain, 0, identity, .{ .w = 8, .h = 8 }, false).color);
 }
 
 test "a projected depth compares with the depth of a transformed vertex and of Clear" {
@@ -1109,7 +1076,7 @@ test "a projected depth compares with the depth of a transformed vertex and of C
     const q = 11.0 / 10.0;
     const projection = [16]f32{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, q, 1, 0, 0, -q, 0 };
     for ([_][2]f32{ .{ 1, 0 }, .{ 2, 0.55 }, .{ 11, 1 } }) |case| {
-        const v = transformToScreen(.{ 0, 0, case[0], 1 }, projection, 0, 0, 8, 8);
+        const v = transformToScreen(.{ 0, 0, case[0], 1 }, projection, .{ .w = 8, .h = 8 });
         try testing.expectApproxEqAbs(case[1], v.z, 1e-6);
     }
 }
@@ -1146,15 +1113,15 @@ test "clearZBuffer: non-finite and out-of-range depths clamp" {
     z_buffer = &zb;
     z_buffer_w = 2;
     z_buffer_h = 2;
-    clearZBuffer(std.math.nan(f32));
+    clearZBuffer(2, 2, 0, 0, 2, 2, std.math.nan(f32));
     try testing.expectEqual(@as(f32, 1.0), zb[0]);
-    clearZBuffer(std.math.inf(f32));
+    clearZBuffer(2, 2, 0, 0, 2, 2, std.math.inf(f32));
     try testing.expectEqual(@as(f32, 1.0), zb[0]);
-    clearZBuffer(2.5);
+    clearZBuffer(2, 2, 0, 0, 2, 2, 2.5);
     try testing.expectEqual(@as(f32, 1.0), zb[0]);
-    clearZBuffer(-0.5);
+    clearZBuffer(2, 2, 0, 0, 2, 2, -0.5);
     try testing.expectEqual(@as(f32, 0.0), zb[0]);
-    clearZBuffer(0.5);
+    clearZBuffer(2, 2, 0, 0, 2, 2, 0.5);
     try testing.expectEqual(@as(f32, 0.5), zb[0]);
 }
 

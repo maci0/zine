@@ -166,7 +166,25 @@ pub fn pollHostEvents() void {
     }
 }
 
-/// Flushes the framebuffer to the backend if it has been marked as dirty.
+/// Whether the last frame was one the guest presented, so that a flush may follow
+/// it without a wait.
+var frame_presented: std.atomic.Value(bool) = std.atomic.Value(bool).init(false);
+
+/// Pushes a frame the guest presents, with what was waiting for a flush.
+pub fn presentFrame() void {
+    screen_dirty.store(false, .release);
+    pushFrame();
+    frame_presented.store(true, .release);
+}
+
+/// Whether a frame could be pushed now without a wait.
+pub fn frameIsDue() bool {
+    return runtime.monoMilliTimestamp() - (last_frame_time orelse return true) >= frame_interval_ms;
+}
+
+/// Flushes the framebuffer to the backend if it has been marked as dirty. What a
+/// guest draws after it presented a frame shows at once: the frames pace it, and a
+/// wait here too would halve their rate.
 pub fn flushScreenIfDirty() void {
     // Load first: this runs on every empty PeekMessage poll, and an atomic
     // swap takes the cache line exclusive even when nothing is dirty. The
@@ -175,7 +193,7 @@ pub fn flushScreenIfDirty() void {
     // false load stays set for the next flush.
     if (!screen_dirty.load(.acquire)) return;
     if (screen_dirty.swap(false, .acq_rel)) {
-        pushFrame();
+        if (frame_presented.swap(false, .acq_rel)) sendFrame() else pushFrame();
     }
 }
 
@@ -555,7 +573,15 @@ pub fn pushFrame() void {
         }
     }
     last_frame_time = runtime.monoMilliTimestamp();
+    sendFrame();
+}
 
+/// Brings the framebuffer up to date before it is shown.
+pub var before_frame: ?*const fn () void = null;
+
+fn sendFrame() void {
+    if (!resolutionIsSet()) return;
+    if (before_frame) |update| update();
     switch (active_backend) {
         .web_ui => web_ui.pushFrame(),
         .fltk => fltk_ui.send(.{ .set_framebuf = .{ .w = frameWidth(), .h = frameHeight() } }),
@@ -1199,6 +1225,42 @@ fn sendDesktopIcons() void {
     defer g_allocator.free(json);
 
     pushJson(.{ .field = &desktop_icons_json }, json);
+}
+
+test "what is drawn after a presented frame neither waits nor stays unseen" {
+    const saved = .{ resolutionIsSet(), last_frame_time, before_frame };
+    defer {
+        setResolutionIsSet(saved[0]);
+        last_frame_time = saved[1];
+        before_frame = saved[2];
+    }
+    var clock = runtime.VirtualClock{ .now_ns = 0, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+    setResolutionIsSet(true);
+    last_frame_time = null;
+    const Shown = struct {
+        var count: u32 = 0;
+        fn count1() void {
+            count += 1;
+        }
+    };
+    before_frame = Shown.count1;
+    // Presents and draws like a game that changes the palette after each Flip.
+    for (0..10) |_| {
+        presentFrame();
+        markScreenDirty();
+        flushScreenIfDirty();
+        try std.testing.expect(!screen_dirty.load(.acquire));
+    }
+    try std.testing.expectEqual(@as(u32, 20), Shown.count);
+    try std.testing.expectEqual(@as(i64, 9 * frame_interval_ms), runtime.monoMilliTimestamp());
+    // Drawing alone is paced, from the second frame after the last one presented.
+    for (0..10) |_| {
+        markScreenDirty();
+        flushScreenIfDirty();
+    }
+    try std.testing.expectEqual(@as(i64, 19 * frame_interval_ms), runtime.monoMilliTimestamp());
 }
 
 test "a dialog, its controls, and a menu are dropped when no backend was initialized" {

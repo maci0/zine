@@ -133,89 +133,61 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "ExtTextOutA", drawing.ExtTextOutA);
     try environment.addBuiltinExportComptime(m, "ExtTextOutW", drawing.ExtTextOutW);
     try environment.addBuiltinExportComptime(m, "IntersectClipRect", drawing.stub_IntersectClipRect);
-    try environment.addBuiltinExportComptime(m, "ExcludeClipRect", drawing.stub_ExcludeClipRect);
+    try environment.addBuiltinExportComptime(m, "ExcludeClipRect", drawing.stub_IntersectClipRect);
     try environment.addBuiltinExportComptime(m, "CombineRgn", drawing.stub_CombineRgn);
     try environment.addBuiltinExportComptime(m, "Ellipse", drawing.Ellipse);
     try environment.addBuiltinExportComptime(m, "RoundRect", drawing.RoundRect);
     try environment.addBuiltinExportComptime(m, "Polygon", drawing.Polygon);
     try environment.addBuiltinExportComptime(m, "Polyline", drawing.Polyline);
 
-    // Generic stubs for unimplemented GDI32 functions
-    try environment.addBuiltinExportComptime(m, "StartDocW", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "SetAbortProc", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "StartPage", stub.stub_args(1));
-    try environment.addBuiltinExportComptime(m, "EndPage", stub.stub_args(1));
-    try environment.addBuiltinExportComptime(m, "EndDoc", stub.stub_args(1));
-    try environment.addBuiltinExportComptime(m, "LPtoDP", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "EnumFontsW", stub.stub_args(4));
     try environment.addBuiltinExportComptime(m, "GetTextFaceA", dc.GetTextFaceA);
     try environment.addBuiltinExportComptime(m, "GetTextFaceW", dc.GetTextFaceW);
-    try environment.addBuiltinExportComptime(m, "SetBrushOrgEx", stub.stub_args(4));
-    try environment.addBuiltinExportComptime(m, "GetPaletteEntries", stub.stub_args(4));
     try environment.addBuiltinExportComptime(m, "GetTextExtentPointW", dc.GetTextExtentPoint32W);
-    try environment.addBuiltinExportComptime(m, "PtVisible", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "CreateDIBitmap", drawing.CreateDIBitmap);
-    try environment.addBuiltinExportComptime(m, "PlayMetaFile", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "SetRectRgn", stub.stub_args(5));
-    try environment.addBuiltinExportComptime(m, "FillRgn", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "Escape", stub.stub_args(5));
-    try environment.addBuiltinExportComptime(m, "EnumFontFamiliesExA", stub.stub_args(5));
-    try environment.addBuiltinExportComptime(m, "EnumFontFamiliesExW", stub.stub_args(5));
-    try environment.addBuiltinExportComptime(m, "EnumFontFamiliesW", stub.stub_args(4));
-    try environment.addBuiltinExportComptime(m, "SetWindowOrgEx", stub.stub_args(4));
-    try environment.addBuiltinExportComptime(m, "SetEnhMetaFileBits", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "EnumMetaFile", stub.stub_args(4));
-    try environment.addBuiltinExportComptime(m, "PlayMetaFileRecord", stub.stub_args(4));
-    try environment.addBuiltinExportComptime(m, "PlayEnhMetaFile", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "SetViewportOrgEx", dc.SetViewportOrgEx);
-    try environment.addBuiltinExportComptime(m, "GetEnhMetaFileHeader", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "GetBitmapBits", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "GetEnhMetaFileBits", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "GetMetaFileBitsEx", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "DeleteEnhMetaFile", stub.stub_args(1));
     try environment.addBuiltinExportComptime(m, "GetTextExtentPointA", dc.GetTextExtentPoint32A);
-    try environment.addBuiltinExportComptime(m, "SetMetaFileBitsEx", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "CreateBitmapIndirect", stub.stub_args(1));
-    try environment.addBuiltinExportComptime(m, "SetBitmapDimensionEx", stub.stub_args(4));
-    try environment.addBuiltinExportComptime(m, "CreatePolygonRgn", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "ExtFloodFill", stub.stub_args(5));
-    try environment.addBuiltinExportComptime(m, "OffsetRgn", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "GetDIBColorTable", object.GetDIBColorTable);
     try environment.addBuiltinExportComptime(m, "SetDIBColorTable", object.SetDIBColorTable);
-    try environment.addBuiltinExportComptime(m, "GetNearestPaletteIndex", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "ResizePalette", stub.stub_args(2));
     try environment.addBuiltinExportComptime(m, "SetDIBits", drawing.SetDIBits);
-    try environment.addBuiltinExportComptime(m, "CreateRectRgnIndirect", stub.stub_args(1));
-    try environment.addBuiltinExportComptime(m, "PolyBezier", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "LineDDA", stub.stub_args(6));
-    try environment.addBuiltinExportComptime(m, "GetLayout", stub.stub_args(1));
-    try environment.addBuiltinExportComptime(m, "SetLayout", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "DPtoLP", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "ScaleWindowExtEx", stub.stub_args(6));
-
-    // --- Unicode (W) GDI32 stubs ---
     try environment.addBuiltinExportComptime(m, "GetTextExtentExPointW", dc.GetTextExtentExPointA);
     try environment.addBuiltinExportComptime(m, "CreateFontW", object.CreateFontW);
-
-    // --- hgb.exe GDI32 stubs ---
-    try environment.addBuiltinExportComptime(m, "GetWindowOrgEx", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "GetSystemPaletteEntries", stub.stub_args(4));
     try environment.addBuiltinExportComptime(m, "GetCurrentPositionEx", dc.GetCurrentPositionEx);
     try environment.addBuiltinExportComptime(m, "EnumFontsA", object.EnumFontsA);
-
-    try environment.addBuiltinExportComptime(m, "StartDocA", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "SelectClipRgn", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "PtInRegion", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "GetWinMetaFileBits", stub.stub_args(5));
     try environment.addBuiltinExportComptime(m, "GetTextAlign", dc.GetTextAlign);
-    try environment.addBuiltinExportComptime(m, "GetEnhMetaFilePaletteEntries", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "GetClipRgn", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "GetClipBox", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "GdiFlush", stub.stub_args(0));
-    try environment.addBuiltinExportComptime(m, "ExtCreatePen", stub.stub_args(5));
     try environment.addBuiltinExportComptime(m, "CreateICA", dc.CreateDCA);
-    try environment.addBuiltinExportComptime(m, "CopyEnhMetaFileA", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "AbortDoc", stub.stub_args(1));
+    try environment.addBuiltinExportComptime(m, "PtVisible", dc.PtVisible);
+
+    // Not implemented: these return 0, for failure or for nothing to report.
+    inline for (.{
+        .{ 0, .{
+            "GdiFlush",
+        } },
+        .{ 1, .{
+            "AbortDoc",  "CreateBitmapIndirect", "CreateRectRgnIndirect", "DeleteEnhMetaFile", "EndDoc", "EndPage",
+            "GetLayout", "StartPage",
+        } },
+        .{ 2, .{
+            "CopyEnhMetaFileA", "GetClipBox",        "GetClipRgn",    "GetNearestPaletteIndex", "GetWindowOrgEx",
+            "PlayMetaFile",     "ResizePalette",     "SelectClipRgn", "SetAbortProc",           "SetEnhMetaFileBits",
+            "SetLayout",        "SetMetaFileBitsEx", "StartDocA",     "StartDocW",
+        } },
+        .{ 3, .{
+            "CreatePolygonRgn",             "DPtoLP",            "FillRgn", "GetBitmapBits", "GetEnhMetaFileBits", "GetEnhMetaFileHeader",
+            "GetEnhMetaFilePaletteEntries", "GetMetaFileBitsEx", "LPtoDP",  "OffsetRgn",     "PlayEnhMetaFile",    "PolyBezier",
+            "PtInRegion",
+        } },
+        .{ 4, .{
+            "EnumFontFamiliesW",  "EnumFontsW",           "EnumMetaFile",  "GetPaletteEntries", "GetSystemPaletteEntries",
+            "PlayMetaFileRecord", "SetBitmapDimensionEx", "SetBrushOrgEx", "SetWindowOrgEx",
+        } },
+        .{ 5, .{
+            "EnumFontFamiliesExA", "EnumFontFamiliesExW", "Escape", "ExtCreatePen", "ExtFloodFill",
+            "GetWinMetaFileBits",  "SetRectRgn",
+        } },
+        .{ 6, .{
+            "LineDDA", "ScaleWindowExtEx",
+        } },
+    }) |group| inline for (group[1]) |name| try environment.addBuiltinExportComptime(m, name, stub.stub_args(group[0]));
 }
 
 test "GDI32 pops the argument bytes the SDK declares" {

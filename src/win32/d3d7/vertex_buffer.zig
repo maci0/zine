@@ -17,26 +17,14 @@ const Desc = extern struct {
     dwNumVertices: u32 = 0,
 };
 
-pub const Vtbl = extern struct {
-    QueryInterface: u32, // 0
-    AddRef: u32, // 1
-    Release: u32, // 2
-    Lock: u32, // 3
-    Unlock: u32, // 4
-    ProcessVertices: u32, // 5
-    GetVertexBufferDesc: u32, // 6
-    Optimize: u32, // 7
-    ProcessVerticesStrided: u32, // 8: IDirect3DVertexBuffer7 only
-};
-
-pub var vtbl: Vtbl = undefined;
+pub var vtbl: [9]u32 = undefined;
 
 /// D3DMAXNUMVERTICES: what 16-bit indices reach.
 const max_vertices = 0xFFFF;
 
 /// One block of guest-addressable memory: the object, then its vertices.
 pub const VertexBuffer = extern struct {
-    lpVtbl: *const Vtbl,
+    lpVtbl: *const [9]u32,
     refs: u32 = 1,
     desc: Desc,
 
@@ -133,7 +121,7 @@ pub fn Device7_DrawIndexedPrimitiveVB(_: usize, primitive: usize, buffer: ?*Vert
 }
 
 pub fn init() void {
-    vtbl = .{
+    vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface),
         .AddRef = method(AddRef),
         .Release = method(Release),
@@ -143,5 +131,5 @@ pub fn init() void {
         .GetVertexBufferDesc = method(GetVertexBufferDesc),
         .Optimize = com.noop(3, null),
         .ProcessVerticesStrided = com.failing(8, 0x80004001), // DDERR_UNSUPPORTED
-    };
+    });
 }

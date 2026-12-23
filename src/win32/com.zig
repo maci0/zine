@@ -77,16 +77,64 @@ pub fn allocLockable(len: usize) ?[]u8 {
     return memory[0..len];
 }
 
+pub const E_NOINTERFACE: u32 = 0x80004002;
+
 /// IUnknown::QueryInterface of an object with no other interface: S_OK would
 /// send the guest through a pointer nobody wrote.
 pub fn noInterface(_: usize, _: usize, ppvObj: usize) callconv(w32cc.WINAPI) i32 {
     if (ppvObj != 0) @as(*align(1) u32, @ptrFromInt(ppvObj)).* = 0;
-    return @bitCast(@as(u32, 0x80004002)); // E_NOINTERFACE
+    return @bitCast(E_NOINTERFACE);
+}
+
+/// QueryInterface of an object that is all the interfaces `iids` (the first dwords)
+/// and IUnknown, and no other: their slots are the same as far as each goes.
+pub fn queryInterface(comptime name: []const u8, comptime iids: []const u32) u32 {
+    return method(struct {
+        fn func(this: *anyopaque, riid: ?*align(1) const u32, out: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
+            const iid = if (riid) |guid| guid.* else 1;
+            if (trace.enable_tracing) trace.print(name ++ "::QueryInterface(0x{x:0>8})\n", .{iid});
+            const known = iid == 0 or std.mem.findScalar(u32, iids, iid) != null;
+            out.* = if (known) this else null;
+            return if (known) 0 else @bitCast(E_NOINTERFACE);
+        }
+    }.func);
+}
+
+/// AddRef of an object that lives as long as the process. Its Release is a `noop`,
+/// as guests release in a loop until the count is 0.
+pub fn addRef() u32 {
+    return stub(1, 1, null);
+}
+
+/// Vtable entry of a method that has the same answer for every caller, in the
+/// output pointer that is its second argument.
+pub fn answering(comptime answer: u32) u32 {
+    return method(struct {
+        fn func(_: usize, out: ?*align(1) u32) callconv(w32cc.WINAPI) i32 {
+            (out orelse return @bitCast(@as(u32, 0x80070057))).* = answer; // E_INVALIDARG
+            return 0;
+        }
+    }.func);
 }
 
 /// IDirect3DDevice7/8::GetInfo: S_FALSE, there are no driver statistics.
 pub fn getInfo(_: usize, _: u32, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
     return 1;
+}
+
+/// IDirect3DDevice3/7/8::ValidateDevice: any state takes one pass.
+pub fn validateDevice(_: usize, passes: usize) callconv(w32cc.WINAPI) i32 {
+    if (passes == 0) return @bitCast(@as(u32, 0x80070057)); // E_INVALIDARG
+    @as(*align(1) u32, @ptrFromInt(passes)).* = 1;
+    return 0;
+}
+
+/// The vtable with `slots`, a struct literal that names the methods in their order.
+/// Each takes one dword.
+pub fn vtable(slots: anytype) [std.meta.fieldNames(@TypeOf(slots)).len]u32 {
+    var table: [std.meta.fieldNames(@TypeOf(slots)).len]u32 = undefined;
+    inline for (comptime std.meta.fieldNames(@TypeOf(slots)), &table) |name, *slot| slot.* = @field(slots, name);
+    return table;
 }
 
 /// Vtable entry for `func`, whose stdcall arguments the guest passes as
@@ -127,10 +175,10 @@ fn thunkAt(slot: u32) ?*const x86_thunks.ThunkEntry {
     return x86_thunks.getEntry(std.mem.readInt(u32, code[2..], .little));
 }
 
-/// Test helper: `vtable` has one dword slot per digit of `arity`, the SDK's
+/// Test helper: `table` has one dword slot per digit of `arity`, the SDK's
 /// argument count (`this` included) of the method at that index.
-pub fn expectArity(comptime arity: []const u8, vtable: anytype) !void {
-    const slots: []const u32 = @ptrCast(vtable);
+pub fn expectArity(comptime arity: []const u8, table: anytype) !void {
+    const slots: []const u32 = @ptrCast(table);
     try std.testing.expectEqual(arity.len, slots.len);
     if (comptime !platform.is_x86_64) return;
     for (slots, arity, 0..) |slot, digit, index| {
