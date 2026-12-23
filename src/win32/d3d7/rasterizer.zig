@@ -25,27 +25,51 @@ const ScreenVertex = struct {
     inv_w: f32 = 1.0, // 1/clip-w; screen-linear interpolation is wrong under perspective
 };
 
-/// Guest vertex layouts the rasterizer reads (D3D7 fixed-function).
-/// D3DLVERTEX (untransformed): x,y,z (0..12), normal (12..24),
-/// specular (24..28), diffuse (28..32), tu,tv (32..40) — 40 bytes.
-/// D3DTLVERTEX (pre-transformed): x,y,z,rhw (0..16), color (16..20),
-/// specular (20..24), tu,tv (24..32) — 32 bytes.
-/// The diffuse/color offset differs between the two, so the stride must
-/// come from the vertex type, not a single constant: the old fixed 32
-/// read every vertex after the first out of the wrong record.
-const vertex_stride_l = 40;
-const vertex_stride_tl = 32;
-const diffuse_offset_l = 28;
-const color_offset_tl = 16;
+/// Where a vertex keeps its fields, from its flexible vertex format: position,
+/// normal, a reserved dword, diffuse, specular and texture coordinates, each
+/// only when the format has it. An offset of 0 marks an absent field.
+pub const VertexLayout = struct {
+    /// D3DFVF_XYZRHW: already in screen space.
+    transformed: bool,
+    diffuse: usize = 0,
+    specular: usize = 0,
+    texture: usize = 0,
+    stride: usize,
 
-comptime {
-    // Pin the layout sizes/offsets above against the specification so a
-    // future edit cannot silently reintroduce a mismatched stride.
-    std.debug.assert(vertex_stride_l == 40);
-    std.debug.assert(vertex_stride_tl == 32);
-    std.debug.assert(diffuse_offset_l == 28);
-    std.debug.assert(color_offset_tl == 16);
-}
+    /// Null for a format without a position.
+    pub fn of(vertex_type: usize) ?VertexLayout {
+        // The D3DVERTEXTYPE values that are no format of their own:
+        // D3DVT_VERTEX is D3DFVF_VERTEX and D3DVT_TLVERTEX D3DFVF_TLVERTEX.
+        const fvf: usize = switch (vertex_type) {
+            1 => 0x112,
+            3 => 0x1C4,
+            else => vertex_type,
+        };
+        const position = (fvf & 0xE) >> 1; // 1 XYZ, 2 XYZRHW, 3-7 XYZB1-XYZB5
+        if (position == 0) return null;
+        var self: VertexLayout = .{
+            .transformed = position == 2,
+            .stride = 4 * (if (position < 3) position + 2 else position + 1),
+        };
+        if (fvf & 0x10 != 0) self.stride += 12; // D3DFVF_NORMAL
+        if (fvf & 0x20 != 0) self.stride += 4; // D3DFVF_RESERVED1
+        if (fvf & 0x40 != 0) self.diffuse = self.field(4);
+        if (fvf & 0x80 != 0) self.specular = self.field(4);
+        const sets = @min((fvf >> 8) & 0xF, 8);
+        if (sets != 0) self.texture = self.stride;
+        for (0..sets) |set| {
+            // D3DFVF_TEXTUREFORMAT2, 3, 4 and 1 are 0 to 3.
+            const floats = [4]usize{ 2, 3, 4, 1 };
+            self.stride += 4 * floats[(fvf >> @intCast(16 + 2 * set)) & 3];
+        }
+        return self;
+    }
+
+    fn field(self: *VertexLayout, size: usize) usize {
+        defer self.stride += size;
+        return self.stride;
+    }
+};
 
 /// 4-component vector for homogeneous coordinates.
 const Vec4 = @Vector(4, f32);
@@ -443,30 +467,16 @@ const D3DPT_TRIANGLEFAN = 6;
 
 /// Parse a vertex from guest memory. `comptime is_tl` eliminates the transform
 /// branch — LLVM gets separate code paths for transformed vs untransformed vertices.
-inline fn parseVertex(ptr: usize, stride: usize, idx: usize, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32, comptime is_tl: bool) ScreenVertex {
-    const base = ptr + idx * stride;
-    const x = @as(*align(1) const f32, @ptrFromInt(base)).*;
-    const y = @as(*align(1) const f32, @ptrFromInt(base + 4)).*;
-    const z = @as(*align(1) const f32, @ptrFromInt(base + 8)).*;
-
-    if (is_tl) {
-        // Pre-transformed: x,y are screen coords, z is depth, rhw at +12;
-        // diffuse color at +16 (D3DTLVERTEX layout).
-        const color = @as(*align(1) const u32, @ptrFromInt(base + color_offset_tl)).*;
-        return .{ .x = x, .y = y, .z = z, .color = color };
-    } else {
-        // Transform through WVP
-        var sv = transformToScreen(.{ x, y, z, 1.0 }, wvp, vp_x, vp_y, vp_w, vp_h);
-        // Read diffuse color at the D3DLVERTEX offset (after the normal
-        // and specular fields). The old offset 16 read the normal's z
-        // component as the color.
-        if (stride >= diffuse_offset_l + 4) {
-            sv.color = @as(*align(1) const u32, @ptrFromInt(base + diffuse_offset_l)).*;
-        } else {
-            sv.color = 0xFFFFFFFF;
-        }
-        return sv;
-    }
+inline fn parseVertex(ptr: usize, layout: *const VertexLayout, idx: usize, wvp: [16]f32, vp_x: f32, vp_y: f32, vp_w: f32, vp_h: f32, comptime is_tl: bool) ScreenVertex {
+    const base = ptr +% idx *% layout.stride;
+    const position = @as(*align(1) const [3]f32, @ptrFromInt(base)).*;
+    var sv: ScreenVertex = if (is_tl)
+        // x and y are screen coordinates, z is the depth.
+        .{ .x = position[0], .y = position[1], .z = position[2], .color = 0 }
+    else
+        transformToScreen(.{ position[0], position[1], position[2], 1.0 }, wvp, vp_x, vp_y, vp_w, vp_h);
+    sv.color = if (layout.diffuse != 0) @as(*align(1) const u32, @ptrFromInt(base +% layout.diffuse)).* else 0xFFFFFFFF;
+    return sv;
 }
 
 // ===== Draw Loop (comptime-parameterised) =====
@@ -475,7 +485,8 @@ inline fn parseVertex(ptr: usize, stride: usize, idx: usize, wvp: [16]f32, vp_x:
 /// surface they land on.
 const Draw = struct {
     vertices: usize,
-    indices: ?[*]const u16,
+    layout: VertexLayout,
+    indices: ?[*]align(1) const u16,
     count: usize,
     wvp: [16]f32,
     vp_x: f32,
@@ -487,12 +498,8 @@ const Draw = struct {
     h: u32,
 
     inline fn vertex(self: *const Draw, comptime is_tl: bool, i: usize) ScreenVertex {
-        // Stride from the vertex layout: D3DLVERTEX is 40 bytes, D3DTLVERTEX
-        // is 32. One fixed stride read every vertex after the first from the
-        // wrong record (garbage positions and colors).
-        const stride: usize = if (is_tl) vertex_stride_tl else vertex_stride_l;
         const idx: usize = if (self.indices) |ib| ib[i] else i;
-        return parseVertex(self.vertices, stride, idx, self.wvp, self.vp_x, self.vp_y, self.vp_w, self.vp_h, is_tl);
+        return parseVertex(self.vertices, &self.layout, idx, self.wvp, self.vp_x, self.vp_y, self.vp_w, self.vp_h, is_tl);
     }
 
     /// Generic draw loop, monomorphised on `comptime is_tl` to avoid per-vertex branch.
@@ -548,19 +555,22 @@ pub fn setViewportRect(x: u32, y: u32, w: u32, h: u32) void {
     guest_viewport.h = @floatFromInt(h);
 }
 
-/// Draws `count` (at least 3) vertices, picked through `indices` when given.
-fn drawPrimitives(primType: usize, vertexTypeOrFVF: usize, vertices: usize, count: usize, indices: ?[*]const u16) void {
+/// Draws `count` vertices, picked through `indices` when given.
+pub fn drawPrimitives(primType: usize, vertexTypeOrFVF: usize, vertices: usize, count: usize, indices: ?[*]align(1) const u16) void {
+    const layout = VertexLayout.of(vertexTypeOrFVF) orelse return;
+    if (count < 3) return;
     const vw = renderer.frameWidth();
     const vh = renderer.frameHeight();
     if (vw == 0 or vh == 0) return;
     ensureZBuffer(vw, vh);
 
-    const is_tl = (vertexTypeOrFVF == 3) or (vertexTypeOrFVF & 0x004) != 0;
+    const is_tl = layout.transformed;
     // Use the guest viewport when set; TL (screen-space) vertices are
     // already in pixels and must not be re-mapped by it.
     const use_vp = !is_tl and guest_viewport.w > 0 and guest_viewport.h > 0;
     const draw: Draw = .{
         .vertices = vertices,
+        .layout = layout,
         .indices = indices,
         .count = count,
         .wvp = if (!is_tl) getWVPMatrix() else state.identity_4x4,
@@ -587,7 +597,7 @@ fn drawPrimitives(primType: usize, vertexTypeOrFVF: usize, vertices: usize, coun
 pub fn impl_DrawPrimitive(this: usize, primType: usize, vertexTypeOrFVF: usize, lpVertices: usize, dwVertexCount: usize, dwFlags: usize) callconv(w32cc.WINAPI) usize {
     _ = this;
     _ = dwFlags;
-    if (lpVertices == 0 or dwVertexCount < 3) return 0;
+    if (lpVertices == 0) return 0;
     if (trace.enable_tracing) trace.print("D3D7: DrawPrimitive(type={d}, vtxType={d}, count={d})\n", .{ primType, vertexTypeOrFVF, dwVertexCount });
 
     drawPrimitives(primType, vertexTypeOrFVF, lpVertices, dwVertexCount, null);
@@ -599,7 +609,7 @@ pub fn impl_DrawIndexedPrimitive(this: usize, primType: usize, vertexTypeOrFVF: 
     _ = this;
     _ = dwVertexCount;
     _ = dwFlags;
-    if (lpVertices == 0 or lpIndices == 0 or dwIndexCount < 3) return 0;
+    if (lpVertices == 0 or lpIndices == 0) return 0;
     if (trace.enable_tracing) trace.print("D3D7: DrawIndexedPrimitive(type={d}, count={d})\n", .{ primType, dwIndexCount });
 
     drawPrimitives(primType, vertexTypeOrFVF, lpVertices, dwIndexCount, @ptrFromInt(lpIndices));
@@ -1044,69 +1054,49 @@ test "rasterizeTriangle: alpha blend source-over and alpha test discard" {
     try testing.expect(bad.x < -100 and bad.z > 1);
 }
 
-test "parseVertex: D3DLVERTEX stride steps whole records" {
-    var verts: [3 * 40]u8 = @splat(0);
-    const putF = struct {
-        fn f(buf: []u8, off: usize, v: f32) void {
-            std.mem.writeInt(u32, buf[off..][0..4], @bitCast(v), .little);
-        }
-        fn u(buf: []u8, off: usize, v: u32) void {
-            std.mem.writeInt(u32, buf[off..][0..4], v, .little);
-        }
-    };
-    putF.f(&verts, 8, 1.0);
-    putF.u(&verts, 16, 0xAAAAAAA0);
-    putF.u(&verts, 28, 0xFFFF0000);
-    putF.f(&verts, 40 + 0, 10.0);
-    putF.f(&verts, 40 + 4, 20.0);
-    putF.f(&verts, 40 + 8, 30.0);
-    putF.u(&verts, 40 + 28, 0xFF00FF00);
-    putF.f(&verts, 80 + 0, -1.0);
-    putF.f(&verts, 80 + 4, -2.0);
-    putF.f(&verts, 80 + 8, -3.0);
-    putF.u(&verts, 80 + 28, 0xFF0000FF);
-    const base = @intFromPtr(&verts[0]);
-    const id = state.identity_4x4;
-    const s0 = parseVertex(base, 40, 0, id, 0, 0, 8, 8, false);
-    const s1 = parseVertex(base, 40, 1, id, 0, 0, 100, 100, false);
-    const s2 = parseVertex(base, 40, 2, id, 0, 0, 100, 100, false);
-    try testing.expectEqual(@as(u32, 0xFFFF0000), s0.color);
-    try testing.expectEqual(@as(u32, 0xFF00FF00), s1.color);
-    try testing.expectEqual(@as(u32, 0xFF0000FF), s2.color);
-    try testing.expectEqual(@as(f32, 550.0), s1.x);
-    try testing.expectEqual(@as(f32, -950.0), s1.y);
-    try testing.expectEqual(@as(f32, 0.0), s2.x);
-    try testing.expectEqual(@as(f32, 150.0), s2.y);
+test "parseVertex: vertices step by the format's stride and take its color" {
+    const expectEqual = testing.expectEqual;
+    const identity = state.identity_4x4;
+    var floats: [30]f32 = @splat(0);
+    // D3DLVERTEX, 32 bytes: x, y, z, dwReserved, color, specular, tu, tv.
+    const l = VertexLayout.of(0x1E2).?;
+    floats[8..11].* = .{ 10, 20, 30 };
+    floats[4] = @bitCast(@as(u32, 0xFFFF0000));
+    floats[12] = @bitCast(@as(u32, 0xFF00FF00));
+    const lit = parseVertex(@intFromPtr(&floats), &l, 1, identity, 0, 0, 100, 100, false);
+    try expectEqual(@as(u32, 0xFF00FF00), lit.color);
+    try expectEqual(@as(f32, 550.0), lit.x);
+    try expectEqual(@as(f32, -950.0), lit.y);
+    try expectEqual(@as(u32, 0xFFFF0000), parseVertex(@intFromPtr(&floats), &l, 0, identity, 0, 0, 8, 8, false).color);
+    // D3DTLVERTEX, 32 bytes: x, y, z, rhw, color, specular, tu, tv.
+    for ([_]usize{ 3, 0x1C4 }) |vertex_type| {
+        const tl = VertexLayout.of(vertex_type).?;
+        const v = parseVertex(@intFromPtr(&floats), &tl, 1, identity, 0, 0, 100, 100, true);
+        try expectEqual([4]f32{ 10, 20, 30, 1 }, [4]f32{ v.x, v.y, v.z, v.inv_w });
+        try expectEqual(@as(u32, 0xFF00FF00), v.color);
+    }
+    // No diffuse color: white.
+    const plain = VertexLayout.of(0x112).?;
+    try expectEqual(@as(u32, 0xFFFFFFFF), parseVertex(@intFromPtr(&floats), &plain, 0, identity, 0, 0, 8, 8, false).color);
 }
 
-test "parseVertex: D3DTLVERTEX stride and color at +16" {
-    var verts: [2 * 32]u8 = @splat(0);
-    const putF = struct {
-        fn f(buf: []u8, off: usize, v: f32) void {
-            std.mem.writeInt(u32, buf[off..][0..4], @bitCast(v), .little);
-        }
-        fn u(buf: []u8, off: usize, v: u32) void {
-            std.mem.writeInt(u32, buf[off..][0..4], v, .little);
-        }
+test "VertexLayout: strides and offsets of the SDK's formats" {
+    const expectEqual = testing.expectEqual;
+    try expectEqual(@as(?VertexLayout, null), VertexLayout.of(0x040));
+    const cases = [_]struct { fvf: usize, stride: usize, diffuse: usize }{
+        .{ .fvf = 0x112, .stride = 32, .diffuse = 0 }, // D3DVERTEX
+        .{ .fvf = 0x1E2, .stride = 32, .diffuse = 16 }, // D3DLVERTEX
+        .{ .fvf = 0x1C4, .stride = 32, .diffuse = 16 }, // D3DTLVERTEX
+        .{ .fvf = 0x002, .stride = 12, .diffuse = 0 }, // XYZ
+        .{ .fvf = 0x152, .stride = 36, .diffuse = 24 }, // XYZ, normal, diffuse, one texture
+        .{ .fvf = 0x14E, .stride = 44, .diffuse = 32 }, // XYZB5
+        .{ .fvf = 0x90242, .stride = 44, .diffuse = 12 }, // texture coordinates of 3 and 4 floats
     };
-    putF.f(&verts, 0, 1.0);
-    putF.f(&verts, 4, 2.0);
-    putF.f(&verts, 8, 0.25);
-    putF.u(&verts, 16, 0xFF112233);
-    putF.f(&verts, 32 + 0, 5.0);
-    putF.f(&verts, 32 + 4, 6.0);
-    putF.f(&verts, 32 + 8, 0.75);
-    putF.u(&verts, 32 + 16, 0xFF445566);
-    const base = @intFromPtr(&verts[0]);
-    const id = state.identity_4x4;
-    const t0 = parseVertex(base, 32, 0, id, 0, 0, 100, 100, true);
-    const t1 = parseVertex(base, 32, 1, id, 0, 0, 100, 100, true);
-    try testing.expectEqual(@as(f32, 1.0), t0.x);
-    try testing.expectEqual(@as(u32, 0xFF112233), t0.color);
-    try testing.expectEqual(@as(f32, 5.0), t1.x);
-    try testing.expectEqual(@as(f32, 6.0), t1.y);
-    try testing.expectEqual(@as(f32, 0.75), t1.z);
-    try testing.expectEqual(@as(u32, 0xFF445566), t1.color);
+    for (cases) |case| {
+        const layout = VertexLayout.of(case.fvf).?;
+        try expectEqual(case.stride, layout.stride);
+        try expectEqual(case.diffuse, layout.diffuse);
+    }
 }
 
 test "clearZBuffer: non-finite and out-of-range depths clamp" {
