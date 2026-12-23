@@ -87,6 +87,7 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
   let u8 = null;
   const sab = inputSab ? new Int32Array(inputSab) : null;
   let lastFramePost = 0;
+  let sleepCell = sab;
 
   function refreshMem() {
     if (!u8 || u8.buffer !== memory.buffer) {
@@ -565,11 +566,15 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
     },
     zine_ui_sleep_ms(ms) {
       const dur = Math.min(Math.max(ms >>> 0, 1), 1000);
-      if (sab) {
-        Atomics.wait(sab, SAB_SLEEP_LOCK, 0, dur);
-      } else if (uiCallbacks && uiCallbacks.onSleep) {
+      if (!sleepCell && uiCallbacks && uiCallbacks.onSleep) {
         uiCallbacks.onSleep(dur);
+        return;
       }
+      // A page without cross-origin isolation has no SharedArrayBuffer to
+      // send, but a shared WebAssembly.Memory still backs a timed wait here.
+      // Returning at once would leave the guest's frame loop spinning.
+      sleepCell ??= new Int32Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer);
+      Atomics.wait(sleepCell, SAB_SLEEP_LOCK, 0, dur);
     },
   };
 
