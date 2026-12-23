@@ -33,6 +33,7 @@
   const SAB_STOP_FLAG = 3;
   const SAB_RING_BASE = 4;
   const SAB_RING_MASK = 127;
+  const SAB_HIDDEN_FLAG = 516; // first i32 past the ring
   const EVENT_KEY = 1;
   const EVENT_MOUSE = 2;
 
@@ -526,6 +527,14 @@
     Atomics.notify(activeInputView, SAB_SLEEP_LOCK, 1);
   }
 
+  // The worker holds frames back while the tab is hidden. The wake lets a
+  // sleeping guest deliver the held one as soon as the tab is shown again.
+  function syncHiddenFlag() {
+    if (!activeInputView) return;
+    Atomics.store(activeInputView, SAB_HIDDEN_FLAG, document.hidden ? 1 : 0);
+    Atomics.notify(activeInputView, SAB_SLEEP_LOCK, 1);
+  }
+
   function applyCanvasScale() {
     const canvas = $("demo-canvas");
     if (!canvas) return;
@@ -668,6 +677,7 @@
       activeInputView = null;
       if (typeof SharedArrayBuffer !== "undefined" && window.crossOriginIsolated) {
         activeInputView = new Int32Array(new SharedArrayBuffer(4096));
+        syncHiddenFlag();
       }
 
       const canvas = $("demo-canvas");
@@ -812,6 +822,7 @@
 
   function bindDemoControls() {
     initCrossOriginIsolation();
+    document.addEventListener("visibilitychange", syncHiddenFlag);
 
     $("demo-run-2048").addEventListener("click", () => {
       launchBuiltinRom("site/2048.gb", "2048.gb", "2048 (Game Boy)");

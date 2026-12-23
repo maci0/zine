@@ -31,6 +31,8 @@ const SAB_STOP_FLAG = 3;
 const SAB_RING_BASE = 4;
 const SAB_RING_MASK = 127; // 128 slots x 4 i32s
 
+const SAB_HIDDEN_FLAG = 516; // first i32 past the ring
+
 const EVENT_NONE = 0;
 const EVENT_CLOSE = 3;
 
@@ -88,6 +90,22 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
   const sab = inputSab ? new Int32Array(inputSab) : null;
   let lastFramePost = 0;
   let sleepCell = sab;
+
+  // Arguments of the latest frame not posted yet, because the tab is hidden or
+  // the previous frame went out under 14 ms ago.
+  let heldFrame = null;
+
+  function presentFrame(ptr, width, height) {
+    const now = performance.now();
+    if (now - lastFramePost < 14 || (sab && Atomics.load(sab, SAB_HIDDEN_FLAG) !== 0)) {
+      heldFrame = [ptr, width, height];
+      return;
+    }
+    heldFrame = null;
+    lastFramePost = now;
+    refreshMem();
+    uiCallbacks.onFrame(width, height, u8.slice(ptr, ptr + width * height * 4));
+  }
 
   function refreshMem() {
     if (!u8 || u8.buffer !== memory.buffer) {
@@ -494,6 +512,7 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
 
   const zineUi = {
     zine_ui_set_resolution(w, h) {
+      heldFrame = null;
       if (uiCallbacks && uiCallbacks.onResolution) {
         uiCallbacks.onResolution(w >>> 0, h >>> 0);
       }
@@ -502,15 +521,7 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
       const width = w >>> 0;
       const height = h >>> 0;
       if (!width || !height || !uiCallbacks || !uiCallbacks.onFrame) return;
-      const now = performance.now();
-      if (now - lastFramePost < 14) return;
-      lastFramePost = now;
-
-      refreshMem();
-      const total = width * height * 4;
-      const rgba = new Uint8ClampedArray(total);
-      rgba.set(u8.subarray(ptr >>> 0, (ptr >>> 0) + total));
-      uiCallbacks.onFrame(width, height, rgba);
+      presentFrame(ptr >>> 0, width, height);
     },
     zine_ui_set_title(ptr, len) {
       if (!uiCallbacks || !uiCallbacks.onTitle) return;
@@ -528,6 +539,7 @@ function runZineWasi(wasmBytes, args, envMap, initialFiles, onOutput, uiCallback
       uiCallbacks.onAudio(copy);
     },
     zine_ui_poll_event(outPtr) {
+      if (heldFrame) presentFrame(...heldFrame);
       if (sab) {
         if (Atomics.load(sab, SAB_STOP_FLAG) !== 0) {
           Atomics.store(sab, SAB_STOP_FLAG, 0);
