@@ -1084,12 +1084,13 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
             const frame = cpu.esp;
             // Each nested level copies one of the caller's frame pointers.
             const level: u5 = @truncate(insn.imm >> 16);
+            var outer = cpu.ebp;
             for (0..level) |i| {
                 if (i + 1 == level) {
                     pushSized(cpu, insn.op_size, frame);
                 } else {
-                    cpu.ebp -%= if (insn.op_size == .word) 2 else 4;
-                    pushSized(cpu, insn.op_size, readMem(cpu, cpu.ebp, insn.op_size));
+                    outer -%= if (insn.op_size == .word) 2 else 4;
+                    pushSized(cpu, insn.op_size, readMem(cpu, outer, insn.op_size));
                 }
             }
             writeRegSized(cpu, 5, frame, insn.op_size);
@@ -3078,4 +3079,15 @@ test "execute: a 67 prefix counts LOOP, JCXZ and string ops in CX" {
     run(&cpu);
     try testing.expect(cpu.flags.getZF());
     try testing.expectEqual([2]u32{ 0x00220043, 0x00330005 }, [2]u32{ cpu.edi, cpu.ecx });
+}
+
+test "execute: a 16-bit ENTER keeps the upper half of EBP" {
+    // ENTER 0, 2, whose walk over the outer frames leaves the 64K of EBP
+    var mem: [0x10100]u8 = @splat(0);
+    @memcpy(mem[0..6], &[_]u8{ 0x66, 0xC8, 0, 0, 2, 0xF4 });
+    var cpu = makeCpu(&mem);
+    cpu.esp = 0x8000;
+    cpu.ebp = 0x10000;
+    run(&cpu);
+    try testing.expectEqual([2]u32{ 0x17FFE, 0x7FFA }, [2]u32{ cpu.ebp, cpu.esp });
 }
