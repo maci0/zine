@@ -9,6 +9,10 @@ const builtin = @import("builtin");
 const std = @import("std");
 const Order = std.math.Order;
 
+comptime {
+    _ = @import("host_math.zig");
+}
+
 pub const FpuState = struct {
     /// 8-entry register stack in the 80-bit format. ST(0) = stack[top]. The
     /// low 64 bits of each entry are its MMX register.
