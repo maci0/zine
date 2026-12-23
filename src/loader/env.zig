@@ -90,6 +90,106 @@ pub const BuiltinModule = struct {
     }
 };
 
+/// The function type behind a stub given as a function or a pointer to one.
+fn FnType(comptime func: anytype) type {
+    const T = @TypeOf(func);
+    if (@typeInfo(T) == .@"fn") return T;
+    if (@typeInfo(T) == .pointer and @typeInfo(@typeInfo(T).pointer.child) == .@"fn") return @typeInfo(T).pointer.child;
+    @compileError("a builtin export requires a function or function pointer");
+}
+
+// WASM thunk conversions between guest register/stack values and stub types.
+
+// Convert any return value to u32 for EAX.
+// For pointer return types on WASM, reverse-translate
+// host address back to guest VA so the x86 code gets
+// a valid guest-space pointer.
+fn toU32(val: anytype, cpu_ref: *Cpu) u32 {
+    const T = @TypeOf(val);
+    const ti = @typeInfo(T);
+    return switch (ti) {
+        .void, .noreturn => 0,
+        .pointer => blk: {
+            const host_addr = @intFromPtr(val);
+            if (host_addr == 0) break :blk 0;
+            // Reverse translate: host addr → guest VA
+            const base_ptr = @intFromPtr(cpu_ref.memory.base.ptr);
+            const base_end = base_ptr + cpu_ref.memory.base.len;
+            if (host_addr >= base_ptr and host_addr < base_end) {
+                break :blk cpu_ref.memory.base_addr +% @as(u32, @intCast(host_addr - base_ptr));
+            }
+            break :blk @as(u32, @truncate(host_addr));
+        },
+        .optional => if (val) |v| toU32(v, cpu_ref) else 0,
+        .int => |int_info| if (int_info.signedness == .signed)
+            @truncate(@as(u64, @bitCast(@as(i64, val))))
+        else
+            @truncate(@as(u64, val)),
+        .bool => @intFromBool(val),
+        else => 0,
+    };
+}
+
+/// Guest addresses go through the GuestMemory mapping.
+fn translateGuestAddr(val: u32, cpu: *Cpu) usize {
+    if (val == 0) return 0;
+    const offset = val -% cpu.memory.base_addr;
+    if (offset >= cpu.memory.base.len) {
+        // Address outside the combined buffer — might be a
+        // host-returned pointer from a previous stub call
+        // (e.g. malloc). Pass it through as-is.
+        return val;
+    }
+    return @intFromPtr(cpu.memory.base.ptr) + offset;
+}
+
+fn castArg(comptime T: type, val: u32, cpu: *Cpu) T {
+    const ti = @typeInfo(T);
+    return switch (ti) {
+        .pointer => @ptrFromInt(translateGuestAddr(val, cpu)),
+        .optional => |opt| blk: {
+            if (@typeInfo(opt.child) == .pointer) {
+                break :blk if (val == 0) null else @as(T, @ptrFromInt(translateGuestAddr(val, cpu)));
+            }
+            break :blk @bitCast(val);
+        },
+        .int => |int_info| blk: {
+            // Do NOT auto-translate usize params here: stub
+            // functions call trace.addr() themselves, so
+            // auto-translating would cause double-translation
+            // when the host buffer address overlaps the guest
+            // VA range.
+            if (int_info.signedness == .signed) {
+                if (int_info.bits <= 32) {
+                    break :blk @truncate(@as(i32, @bitCast(val)));
+                }
+                break :blk @as(T, @as(i32, @bitCast(val)));
+            } else {
+                if (int_info.bits <= 32) {
+                    break :blk @truncate(val);
+                }
+                break :blk @as(T, val);
+            }
+        },
+        .bool => val != 0,
+        .@"enum" => @fromBackingInt(@intCast(val)),
+        else => blk: {
+            // Only @bitCast when sizes match (both 32 bits)
+            if (@sizeOf(T) == @sizeOf(u32)) {
+                break :blk @bitCast(val);
+            } else if (T == f32) {
+                break :blk @bitCast(val);
+            } else if (T == f64) {
+                // f64 is 64 bits — we only have 32 bits; treat as f32 then widen
+                break :blk @as(f64, @as(f32, @bitCast(val)));
+            } else {
+                // Unsupported type — return zero-initialized
+                break :blk std.mem.zeroes(T);
+            }
+        },
+    };
+}
+
 /// A builtin module reached by guest handle: the module plus the
 /// lowercased DLL name the `builtins` map keys it by (borrowed key).
 pub const BuiltinByHandle = struct { module: *BuiltinModule, dll_name: []const u8 };
@@ -285,20 +385,15 @@ pub const Environment = struct {
     /// not be comptime-known; dispatch reads the recorded value.
     fn addBuiltinExportComptimeCCRuntime(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, conv: Convention) !void {
         comptime std.debug.assert(!platform.uses_guest_memory);
-        const info = @typeInfo(@TypeOf(func));
-        comptime var param_len: usize = 0;
-        if (info == .pointer and @typeInfo(info.pointer.child) == .@"fn") {
-            param_len = @typeInfo(info.pointer.child).@"fn".param_types.len;
-        } else if (info == .@"fn") {
-            param_len = info.@"fn".param_types.len;
-        } else {
-            @compileError("addBuiltinExportComptime requires a function or function pointer");
-        }
-        const addr = @import("../x86/compat_abi.zig").nativeAddress(func);
+        try self.putTypedExport(dll, name, func, conv, null);
+    }
+
+    fn putTypedExport(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, conv: Convention, handler: ?*const fn (*Cpu) void) !void {
         const builtin = try self.getOrCreateModule(dll);
         try builtin.exports.put(name, .{
-            .addr = addr,
-            .param_bytes = @intCast(param_len * 4),
+            .addr = @import("../x86/compat_abi.zig").nativeAddress(func),
+            .param_bytes = @typeInfo(FnType(func)).@"fn".param_types.len * 4,
+            .thunk_handler = handler,
             .conv = conv,
             .thiscall_entry = if (conv == .thiscall and comptime platform.is_x86) thiscallShim(func) else 0,
         });
@@ -307,75 +402,17 @@ pub const Environment = struct {
     /// Register a typed Zig function as a built-in export with explicit calling convention.
     pub fn addBuiltinExportComptimeCC(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, comptime conv: Convention) !void {
         if (conv == .thiscall) std.debug.assert(@import("../calling_convention.zig").isThiscallName(name));
-        const info = @typeInfo(@TypeOf(func));
-        comptime var param_len: usize = 0;
-        comptime var is_bare_fn = false;
-        comptime var is_variadic = false;
-        if (info == .pointer and @typeInfo(info.pointer.child) == .@"fn") {
-            param_len = @typeInfo(info.pointer.child).@"fn".param_types.len;
-            is_variadic = @typeInfo(info.pointer.child).@"fn".attrs.varargs;
-        } else if (info == .@"fn") {
-            param_len = info.@"fn".param_types.len;
-            is_variadic = info.@"fn".attrs.varargs;
-            is_bare_fn = true;
-        } else {
-            @compileError("addBuiltinExportComptime requires a function or function pointer");
-        }
-        const param_bytes = param_len * 4;
-        const addr = @import("../x86/compat_abi.zig").nativeAddress(func);
+        const fn_info = @typeInfo(FnType(func)).@"fn";
+        const param_len = fn_info.param_types.len;
 
         // On WASM, generate a comptime thunk handler that reads args from the
         // guest stack and calls the function with the exact correct signature.
         // On native, the thunk_handler is null (dispatchNativeCall handles it).
         // Variadic functions can't have ArgsTuple created, so skip thunk generation for them.
-        const handler: ?*const fn (*Cpu) void = if (comptime platform.uses_guest_memory and !is_variadic)
+        const handler: ?*const fn (*Cpu) void = if (comptime platform.uses_guest_memory and !fn_info.attrs.varargs)
             &(struct {
-                // Convert any return value to u32 for EAX.
-                // For pointer return types on WASM, reverse-translate
-                // host address back to guest VA so the x86 code gets
-                // a valid guest-space pointer.
-                fn toU32(val: anytype, cpu_ref: *Cpu) u32 {
-                    const T = @TypeOf(val);
-                    const ti = @typeInfo(T);
-                    return switch (ti) {
-                        .void, .noreturn => 0,
-                        .pointer => blk: {
-                            const host_addr = @intFromPtr(val);
-                            if (host_addr == 0) break :blk 0;
-                            // Reverse translate: host addr → guest VA
-                            const base_ptr = @intFromPtr(cpu_ref.memory.base.ptr);
-                            const base_end = base_ptr + cpu_ref.memory.base.len;
-                            if (host_addr >= base_ptr and host_addr < base_end) {
-                                break :blk cpu_ref.memory.base_addr +% @as(u32, @intCast(host_addr - base_ptr));
-                            }
-                            break :blk @as(u32, @truncate(host_addr));
-                        },
-                        .optional => if (val) |v| toU32(v, cpu_ref) else 0,
-                        .int => |int_info| blk: {
-                            if (int_info.bits <= 32) {
-                                if (int_info.signedness == .signed) {
-                                    break :blk @bitCast(@as(i32, val));
-                                } else {
-                                    break :blk @intCast(val);
-                                }
-                            } else {
-                                if (int_info.signedness == .signed) {
-                                    break :blk @bitCast(@as(i32, @truncate(@as(i64, val))));
-                                } else {
-                                    break :blk @truncate(@as(u64, @intCast(val)));
-                                }
-                            }
-                        },
-                        .bool => @intFromBool(val),
-                        else => 0,
-                    };
-                }
-
-                fn callAndConvert(fptr: anytype, args: [16]u32, cpu: *Cpu) u32 {
-                    const FnType = if (is_bare_fn) @TypeOf(func) else @typeInfo(@TypeOf(func)).pointer.child;
-                    const fn_info = @typeInfo(FnType).@"fn";
-
-                    var call_args: std.meta.ArgsTuple(FnType) = undefined;
+                fn callAndConvert(args: [16]u32, cpu: *Cpu) u32 {
+                    var call_args: std.meta.ArgsTuple(FnType(func)) = undefined;
                     var pointer_slots: [param_len]usize = @splat(0);
                     inline for (0..param_len) |i| {
                         const ParamType = fn_info.param_types[i].?;
@@ -386,7 +423,7 @@ pub const Environment = struct {
                         } else call_args[i] = castArg(ParamType, args[i], cpu);
                     }
 
-                    const result = @call(.auto, fptr, call_args);
+                    const result = @call(.auto, func, call_args);
                     inline for (0..param_len) |i| {
                         if (comptime @import("../x86/compat_abi.zig").isPointerSlot(fn_info.param_types[i].?)) {
                             const value = pointer_slots[i];
@@ -394,71 +431,6 @@ pub const Environment = struct {
                         }
                     }
                     return toU32(result, cpu);
-                }
-
-                fn translateGuestAddr(val: u32, cpu: *Cpu) usize {
-                    if (val == 0) return 0;
-                    // On WASM, guest virtual addresses must be translated
-                    // to host addresses using the GuestMemory mapping.
-                    const plat = @import("../platform.zig");
-                    if (comptime !plat.uses_guest_memory) {
-                        return val; // On direct native, guest = host addresses
-                    }
-                    const offset = val -% cpu.memory.base_addr;
-                    if (offset >= cpu.memory.base.len) {
-                        // Address outside the combined buffer — might be a
-                        // host-returned pointer from a previous stub call
-                        // (e.g. malloc). Pass it through as-is.
-                        return val;
-                    }
-                    return @intFromPtr(cpu.memory.base.ptr) + offset;
-                }
-
-                fn castArg(comptime T: type, val: u32, cpu: *Cpu) T {
-                    const ti = @typeInfo(T);
-                    return switch (ti) {
-                        .pointer => @ptrFromInt(translateGuestAddr(val, cpu)),
-                        .optional => |opt| blk: {
-                            if (@typeInfo(opt.child) == .pointer) {
-                                break :blk if (val == 0) null else @as(T, @ptrFromInt(translateGuestAddr(val, cpu)));
-                            }
-                            break :blk @bitCast(val);
-                        },
-                        .int => |int_info| blk: {
-                            // Do NOT auto-translate usize params here: stub
-                            // functions call trace.addr() themselves, so
-                            // auto-translating would cause double-translation
-                            // when the host buffer address overlaps the guest
-                            // VA range.
-                            if (int_info.signedness == .signed) {
-                                if (int_info.bits <= 32) {
-                                    break :blk @truncate(@as(i32, @bitCast(val)));
-                                }
-                                break :blk @as(T, @as(i32, @bitCast(val)));
-                            } else {
-                                if (int_info.bits <= 32) {
-                                    break :blk @truncate(val);
-                                }
-                                break :blk @as(T, val);
-                            }
-                        },
-                        .bool => val != 0,
-                        .@"enum" => @fromBackingInt(@intCast(val)),
-                        else => blk: {
-                            // Only @bitCast when sizes match (both 32 bits)
-                            if (@sizeOf(T) == @sizeOf(u32)) {
-                                break :blk @bitCast(val);
-                            } else if (T == f32) {
-                                break :blk @bitCast(val);
-                            } else if (T == f64) {
-                                // f64 is 64 bits — we only have 32 bits; treat as f32 then widen
-                                break :blk @as(f64, @as(f32, @bitCast(val)));
-                            } else {
-                                // Unsupported type — return zero-initialized
-                                break :blk std.mem.zeroes(T);
-                            }
-                        },
-                    };
                 }
 
                 fn thunkHandler(cpu: *Cpu) void {
@@ -474,10 +446,7 @@ pub const Environment = struct {
                         args[i] = cpu.memory.read32(cpu.esp +% @as(u32, @intCast((i - first_stack_arg) * 4)));
                     }
 
-                    const FnPtr = if (is_bare_fn) *const @TypeOf(func) else @TypeOf(func);
-                    const fptr: FnPtr = if (is_bare_fn) &func else func;
-
-                    cpu.eax = callAndConvert(fptr, args, cpu);
+                    cpu.eax = callAndConvert(args, cpu);
 
                     // stdcall and thiscall: the callee pops its stack
                     // parameters. cdecl (MSVCRT): the caller pops them.
@@ -493,14 +462,7 @@ pub const Environment = struct {
         else
             null;
 
-        const builtin = try self.getOrCreateModule(dll);
-        try builtin.exports.put(name, .{
-            .addr = addr,
-            .param_bytes = param_bytes,
-            .thunk_handler = handler,
-            .conv = conv,
-            .thiscall_entry = if (conv == .thiscall and comptime platform.is_x86) thiscallShim(func) else 0,
-        });
+        try self.putTypedExport(dll, name, func, conv, handler);
     }
 
     /// Register a variadic C function (printf, sprintf, etc.) as a built-in export.
@@ -521,21 +483,11 @@ pub const Environment = struct {
         comptime func: anytype,
         comptime fixed_params: usize,
     ) !void {
-        const info = @typeInfo(@TypeOf(func));
-        comptime var stub_param_len: usize = 0;
-        comptime var is_bare_fn = false;
-        if (info == .pointer and @typeInfo(info.pointer.child) == .@"fn") {
-            stub_param_len = @typeInfo(info.pointer.child).@"fn".param_types.len;
-        } else if (info == .@"fn") {
-            stub_param_len = info.@"fn".param_types.len;
-            is_bare_fn = true;
-        } else {
-            @compileError("addBuiltinExportComptimeVA requires a function or function pointer");
-        }
+        const fn_info = @typeInfo(FnType(func)).@"fn";
 
         // On WASM, the stub must have fixed_params + 1 params (last is va_list).
         // On native, the stub is variadic with @cVaStart — different param count.
-        if (comptime platform.uses_guest_memory and stub_param_len != fixed_params + 1) {
+        if (comptime platform.uses_guest_memory and fn_info.param_types.len != fixed_params + 1) {
             @compileError("Variadic stub must have exactly fixed_params + 1 parameters (last is va_list)");
         }
 
@@ -544,8 +496,6 @@ pub const Environment = struct {
         // rewritten when it happens to land in the guest VA window. Pointers
         // must be declared as pointers, and integers as a sized int type.
         if (comptime platform.uses_guest_memory) {
-            const fn_type = if (is_bare_fn) @TypeOf(func) else @typeInfo(@TypeOf(func)).pointer.child;
-            const fn_info = @typeInfo(fn_type).@"fn";
             inline for (0..fixed_params) |i| {
                 if (comptime fn_info.param_types[i].? == usize) {
                     @compileError("Variadic stub fixed parameters must not be usize: declare the parameter as a pointer or a sized int");
@@ -553,86 +503,11 @@ pub const Environment = struct {
             }
         }
 
-        const addr = if (is_bare_fn) @intFromPtr(&func) else @intFromPtr(func);
-
         // On WASM, generate a variadic thunk handler that reads fixed params
         // from the guest stack and passes a translated va_list as the last arg.
         // On native, thunk_handler is null — the stubs use @cVaStart directly.
         const handler: ?*const fn (*Cpu) void = if (comptime platform.uses_guest_memory)
             &(struct {
-                fn toU32(val: anytype) u32 {
-                    const T = @TypeOf(val);
-                    const ti = @typeInfo(T);
-                    return switch (ti) {
-                        .void, .noreturn => 0,
-                        .pointer => @as(u32, @truncate(@intFromPtr(val))),
-                        .optional => if (val) |v| toU32(v) else 0,
-                        .int => |int_info| blk: {
-                            if (int_info.bits <= 32) {
-                                if (int_info.signedness == .signed) {
-                                    break :blk @bitCast(@as(i32, val));
-                                } else {
-                                    break :blk @intCast(val);
-                                }
-                            } else {
-                                break :blk @truncate(val);
-                            }
-                        },
-                        .bool => @intFromBool(val),
-                        else => 0,
-                    };
-                }
-
-                fn translateGuestAddr(val: u32, cpu: *Cpu) usize {
-                    if (val == 0) return 0;
-                    const plat = @import("../platform.zig");
-                    if (comptime !plat.uses_guest_memory) return val;
-                    const offset = val -% cpu.memory.base_addr;
-                    if (offset >= cpu.memory.base.len) return val;
-                    return @intFromPtr(cpu.memory.base.ptr) + offset;
-                }
-
-                fn castArg(comptime T: type, val: u32, cpu: *Cpu) T {
-                    const ti = @typeInfo(T);
-                    return switch (ti) {
-                        .pointer => @ptrFromInt(translateGuestAddr(val, cpu)),
-                        .optional => |opt| blk: {
-                            if (@typeInfo(opt.child) == .pointer) {
-                                break :blk if (val == 0) null else @as(T, @ptrFromInt(translateGuestAddr(val, cpu)));
-                            }
-                            break :blk @bitCast(val);
-                        },
-                        .int => |int_info| blk: {
-                            // On WASM, usize parameters are often guest pointers
-                            // (Win32 stubs use usize for pointer args). Translate
-                            // values that fall within the guest VA range.
-                            if (T == usize and comptime platform.uses_guest_memory) {
-                                break :blk translateGuestAddr(val, cpu);
-                            }
-                            if (int_info.signedness == .signed) {
-                                if (int_info.bits <= 32) {
-                                    break :blk @truncate(@as(i32, @bitCast(val)));
-                                }
-                                break :blk @as(T, @as(i32, @bitCast(val)));
-                            } else {
-                                if (int_info.bits <= 32) {
-                                    break :blk @truncate(val);
-                                }
-                                break :blk @as(T, val);
-                            }
-                        },
-                        .bool => val != 0,
-                        .@"enum" => @fromBackingInt(@intCast(val)),
-                        else => blk: {
-                            if (@sizeOf(T) == @sizeOf(u32)) {
-                                break :blk @bitCast(val);
-                            } else {
-                                break :blk std.mem.zeroes(T);
-                            }
-                        },
-                    };
-                }
-
                 fn thunkHandler(cpu: *Cpu) void {
                     const ret_addr = cpu.pop32();
 
@@ -643,10 +518,7 @@ pub const Environment = struct {
                     }
 
                     // Build call args: fixed params + translated va_list
-                    const FnType = if (is_bare_fn) @TypeOf(func) else @typeInfo(@TypeOf(func)).pointer.child;
-                    const fn_info = @typeInfo(FnType).@"fn";
-
-                    var call_args: std.meta.ArgsTuple(FnType) = undefined;
+                    var call_args: std.meta.ArgsTuple(FnType(func)) = undefined;
 
                     // Fill fixed params (all except the last, which is va_list)
                     inline for (0..fixed_params) |i| {
@@ -659,10 +531,7 @@ pub const Environment = struct {
                     const va_guest_addr = cpu.esp +% @as(u32, fixed_params * 4);
                     call_args[fixed_params] = translateGuestAddr(va_guest_addr, cpu);
 
-                    const FnPtr = if (is_bare_fn) *const @TypeOf(func) else @TypeOf(func);
-                    const fptr: FnPtr = if (is_bare_fn) &func else func;
-
-                    cpu.eax = toU32(@call(.auto, fptr, call_args));
+                    cpu.eax = toU32(@call(.auto, func, call_args), cpu);
 
                     // cdecl: caller pops, so we don't adjust ESP
                     cpu.eip = ret_addr;
@@ -675,7 +544,7 @@ pub const Environment = struct {
         // For variadic functions, param_bytes is just the fixed params
         // (cdecl — caller cleans up, so exact byte count doesn't matter for ESP adjustment)
         try builtin.exports.put(name, .{
-            .addr = addr,
+            .addr = @intFromPtr(if (@typeInfo(@TypeOf(func)) == .@"fn") &func else func),
             .param_bytes = fixed_params * 4,
             .thunk_handler = handler,
             .va_fixed = @intCast(fixed_params),
@@ -740,18 +609,14 @@ pub const Environment = struct {
 
     /// Retrieves the fake PE header handle for a built-in module.
     pub fn getBuiltinHandle(self: *Environment, dll_name: []const u8) ?usize {
-        var search_name: []const u8 = dll_name;
-        // Handle case-insensitive lookup for known DLLs
+        return if (self.findBuiltin(dll_name)) |builtin| builtin.handle else null;
+    }
+
+    /// Case-insensitive lookup of a registered DLL.
+    fn findBuiltin(self: *Environment, dll_name: []const u8) ?*BuiltinModule {
         var lower_buf: [256]u8 = undefined;
-        if (dll_name.len <= lower_buf.len) {
-            const lower = lower_buf[0..dll_name.len];
-            _ = std.ascii.lowerString(lower, dll_name);
-            search_name = lower;
-        }
-        if (self.builtins.get(search_name)) |builtin| {
-            return builtin.handle;
-        }
-        return null;
+        const known = dll_name.len <= lower_buf.len;
+        return self.builtins.get(if (known) std.ascii.lowerString(&lower_buf, dll_name) else dll_name);
     }
 
     /// Build a real PE export directory in the fake header page so games
@@ -761,14 +626,7 @@ pub const Environment = struct {
     /// would fault on first use, so the caller must see the failure.
     pub fn finalizeExports(self: *Environment, dll_name: []const u8) !void {
         if (comptime platform.uses_guest_memory) return;
-        var lower_buf: [256]u8 = undefined;
-        var search: []const u8 = dll_name;
-        if (dll_name.len <= lower_buf.len) {
-            const lower = lower_buf[0..dll_name.len];
-            _ = std.ascii.lowerString(lower, dll_name);
-            search = lower;
-        }
-        const builtin = self.builtins.get(search) orelse return;
+        const builtin = self.findBuiltin(dll_name) orelse return;
         const n = builtin.exports.count();
         if (n == 0) return;
 
@@ -823,35 +681,21 @@ pub const Environment = struct {
         header[dll_name_off + dll_copy_len] = 0;
 
         // Collect exports sorted by name (PE requires name table sorted)
-        var sorted_names: [64][]const u8 = undefined;
-        var sorted_addrs: [64]usize = undefined;
-        var idx: usize = 0;
-        var it = builtin.exports.iterator();
-        while (it.next()) |entry| {
-            if (idx >= 64) break;
-            sorted_names[idx] = entry.key_ptr.*;
-            sorted_addrs[idx] = entry.value_ptr.addr;
-            idx += 1;
-        }
-        const count = idx;
-
-        // Simple insertion sort by name
-        var i: usize = 1;
-        while (i < count) : (i += 1) {
-            var j = i;
-            while (j > 0) {
-                const order = std.mem.order(u8, sorted_names[j], sorted_names[j - 1]);
-                if (order == .lt) {
-                    const tmp_name = sorted_names[j];
-                    sorted_names[j] = sorted_names[j - 1];
-                    sorted_names[j - 1] = tmp_name;
-                    const tmp_addr = sorted_addrs[j];
-                    sorted_addrs[j] = sorted_addrs[j - 1];
-                    sorted_addrs[j - 1] = tmp_addr;
-                    j -= 1;
-                } else break;
+        const Export = struct {
+            name: []const u8,
+            addr: usize,
+            fn lessThan(_: void, a: @This(), b: @This()) bool {
+                return std.mem.lessThan(u8, a.name, b.name);
             }
+        };
+        var sorted: [64]Export = undefined;
+        const count = @min(n, sorted.len);
+        var it = builtin.exports.iterator();
+        for (sorted[0..count]) |*slot| {
+            const entry = it.next().?;
+            slot.* = .{ .name = entry.key_ptr.*, .addr = entry.value_ptr.addr };
         }
+        std.mem.sort(Export, sorted[0..count], {}, Export.lessThan);
 
         var str_pos: u32 = strings_off;
         for (0..count) |si| {
@@ -868,7 +712,7 @@ pub const Environment = struct {
             // On x86_64, stub addresses are above 4GB (in the Zig binary) and
             // can't fit in the 32-bit jmp thunk. Truncate — these thunks are
             // only used by games that manually parse PE exports (very rare).
-            @as(*align(1) u32, @ptrFromInt(base + thunk_addr + 6)).* = @truncate(sorted_addrs[si]);
+            @as(*align(1) u32, @ptrFromInt(base + thunk_addr + 6)).* = @truncate(sorted[si].addr);
 
             // Function RVA → thunk offset
             @as(*align(1) u32, @ptrFromInt(base + funcs_off + si * 4)).* = thunk_addr;
@@ -878,7 +722,7 @@ pub const Environment = struct {
             @as(*align(1) u16, @ptrFromInt(base + ords_off + si * 2)).* = @intCast(si);
 
             // Write name string
-            const name_str = sorted_names[si];
+            const name_str = sorted[si].name;
             const name_len: u32 = @intCast(@min(name_str.len, @as(usize, 4096 - str_pos - 1)));
             @memcpy(header[str_pos .. str_pos + name_len], name_str[0..name_len]);
             header[str_pos + name_len] = 0;
@@ -904,48 +748,30 @@ pub const Environment = struct {
 
     /// Resolves an imported function by name from built-in stubs or loaded PE modules.
     pub fn resolveExport(self: *Environment, dll_name: []const u8, func_name: []const u8) ?BuiltinExport {
-        var lower_buf: [256]u8 = undefined;
-        var search_dll: []const u8 = dll_name;
-        if (dll_name.len <= lower_buf.len) {
-            const lower = lower_buf[0..dll_name.len];
-            _ = std.ascii.lowerString(lower, dll_name);
-            search_dll = lower;
-        }
-
         // Check builtin stubs FIRST — these are our verified implementations
         // and take priority over PE exports (e.g. proxy/wrapper DLLs like
         // dxwrapper whose forwarding thunks may point to a missing system DLL).
-        if (self.builtins.get(search_dll)) |builtin| {
+        if (self.findBuiltin(dll_name)) |builtin| {
             if (builtin.exports.get(func_name)) |exp| {
                 return exp;
             }
         }
 
         // Fallback: check PE DLLs loaded from disk (following forwarded
-        // exports to their target module). `getExport` keys the registry by
-        // folded name; `search_dll` is the ASCII-lowercased spelling, which
-        // folds to the same key.
-        if (self.registry.getExport(search_dll, func_name)) |exported_addr| {
+        // exports to their target module).
+        if (self.registry.getExport(dll_name, func_name)) |exported_addr| {
             return .{ .addr = exported_addr, .param_bytes = 0, .is_native = false };
         }
 
         // Windows API set DLLs: redirect api-ms-win-crt-* to MSVCRT.dll
         // and api-ms-win-core-* to kernel32.dll (Universal CRT forwarding).
-        if (std.ascii.startsWithIgnoreCase(search_dll, "api-ms-win-crt-")) {
-            if (self.builtins.get("msvcrt.dll")) |builtin| {
-                if (builtin.exports.get(func_name)) |exp| {
-                    return exp;
-                }
-            }
-        } else if (std.ascii.startsWithIgnoreCase(search_dll, "api-ms-win-core-")) {
-            if (self.builtins.get("kernel32.dll")) |builtin| {
-                if (builtin.exports.get(func_name)) |exp| {
-                    return exp;
-                }
-            }
-        }
-
-        return null;
+        const host_dll = if (std.ascii.startsWithIgnoreCase(dll_name, "api-ms-win-crt-"))
+            "msvcrt.dll"
+        else if (std.ascii.startsWithIgnoreCase(dll_name, "api-ms-win-core-"))
+            "kernel32.dll"
+        else
+            return null;
+        return (self.builtins.get(host_dll) orelse return null).exports.get(func_name);
     }
 };
 
