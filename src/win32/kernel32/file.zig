@@ -1372,14 +1372,11 @@ fn matchWildcard(name: []const u8, wildcard: WildcardMatch) bool {
 /// be stat'd, in which case the find record simply carries no stamp.
 fn statFindEntry(dir_fd: i32, name: []const u8) ?std.Io.File.Stat {
     if (comptime builtin.target.os.tag != .linux) return null;
-    if (name.len >= std.posix.PATH_MAX) return null;
-    var nt_buf: [std.posix.PATH_MAX]u8 = undefined;
-    @memcpy(nt_buf[0..name.len], name);
-    nt_buf[name.len] = 0;
+    const nt = std.posix.toPosixPath(name) catch return null;
     const linux = std.os.linux;
     var stx = std.mem.zeroes(linux.Statx);
     const request: linux.STATX = .{ .TYPE = true, .MODE = true, .ATIME = true, .MTIME = true, .CTIME = true, .INO = true, .SIZE = true, .NLINK = true, .BLOCKS = true };
-    const rc = linux.statx(dir_fd, @ptrCast(&nt_buf), 0, request, &stx);
+    const rc = linux.statx(dir_fd, &nt, 0, request, &stx);
     if (@as(isize, @bitCast(rc)) < 0) return null;
     const check: linux.STATX = .{ .TYPE = true, .MODE = true, .ATIME = false, .MTIME = true, .CTIME = true, .INO = true, .SIZE = true, .NLINK = true, .BLOCKS = false };
     const actual: u32 = @bitCast(stx.mask);
@@ -1909,11 +1906,8 @@ pub fn CopyFileW(lpExistingFileName_ptr: usize, lpNewFileName_ptr: usize, bFailI
 /// Check existence of a host POSIX path.
 fn fileExistsPosix(host_path: []const u8) bool {
     if (comptime builtin.target.os.tag == .linux) {
-        var nt: [1025]u8 = undefined;
-        if (host_path.len >= nt.len) return false;
-        @memcpy(nt[0..host_path.len], host_path);
-        nt[host_path.len] = 0;
-        const rc = std.os.linux.faccessat(std.os.linux.AT.FDCWD, @ptrCast(&nt), 0, 0);
+        const nt = std.posix.toPosixPath(host_path) catch return false;
+        const rc = std.os.linux.faccessat(std.os.linux.AT.FDCWD, &nt, 0, 0);
         return @as(isize, @bitCast(rc)) == 0;
     }
     _ = std.Io.Dir.cwd().statFile(runtime.io(), host_path, .{}) catch return false;
@@ -1950,11 +1944,9 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
     if (comptime builtin.target.os.tag == .linux) {
         // Raw syscalls: std.Io.Dir open/create touch TLS, which faults
         // inside the compat-mode SIGSEGV dispatch handler.
-        var src_nt: [1025]u8 = undefined;
-        if (src_buf.len >= src_nt.len or dst_buf.len >= src_nt.len) return 0;
-        @memcpy(src_nt[0..src_buf.len], src_buf);
-        src_nt[src_buf.len] = 0;
-        const src_rc = std.os.linux.open(@ptrCast(&src_nt), .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
+        const src_nt = std.posix.toPosixPath(src_buf) catch return 0;
+        const dst_nt = std.posix.toPosixPath(dst_buf) catch return 0;
+        const src_rc = std.os.linux.open(&src_nt, .{ .ACCMODE = .RDONLY, .CLOEXEC = true }, 0);
         const src_fd: isize = @bitCast(src_rc);
         // Open failures used to return 0 without a last error, so the guest
         // saw a copy that "failed" with GetLastError still holding whatever
@@ -1965,10 +1957,7 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
         // checked, below, where buffered copy data is at stake).
         defer _ = std.os.linux.close(@intCast(src_fd));
 
-        var dst_nt: [1025]u8 = undefined;
-        @memcpy(dst_nt[0..dst_buf.len], dst_buf);
-        dst_nt[dst_buf.len] = 0;
-        const dst_rc = std.os.linux.open(@ptrCast(&dst_nt), .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o666);
+        const dst_rc = std.os.linux.open(&dst_nt, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o666);
         const dst_fd: isize = @bitCast(dst_rc);
         if (dst_fd < 0) return copyFailed(src_buf, dst_buf, "create", std.posix.errno(dst_rc), null);
         const failure: struct { []const u8, ?std.posix.E } = copy: {
@@ -2001,11 +1990,11 @@ fn copyFileHost(src_buf: []const u8, dst_buf: []const u8) i32 {
             // copy loop: delete the partial destination and fail instead of
             // reporting success over a torn copy.
             if (@as(isize, @bitCast(std.os.linux.close(@intCast(dst_fd)))) >= 0) return 1;
-            _ = std.os.linux.unlink(@ptrCast(&dst_nt));
+            _ = std.os.linux.unlink(&dst_nt);
             return copyFailed(src_buf, dst_buf, "write", null, null);
         };
         _ = std.os.linux.close(@intCast(dst_fd));
-        _ = std.os.linux.unlink(@ptrCast(&dst_nt));
+        _ = std.os.linux.unlink(&dst_nt);
         return copyFailed(src_buf, dst_buf, failure[0], failure[1], null);
     }
     const cwd = std.Io.Dir.cwd();
