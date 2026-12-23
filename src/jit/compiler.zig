@@ -20,7 +20,6 @@ pub const EMPTY_KEY: u32 = 0xFFFFFFFF;
 
 /// Number of slots in the direct-mapped block caches.
 pub const BLOCK_CACHE_SLOTS: u32 = 4096;
-pub const BLOCK_CACHE_MASK: u32 = BLOCK_CACHE_SLOTS - 1;
 
 /// Multiplicative hash for direct-mapped JIT block tables so page-aligned
 /// guest addresses (0x401000, 0x402000, ...) do not alias onto slot 0.
