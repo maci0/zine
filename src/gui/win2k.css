@@ -472,6 +472,7 @@ body {
     line-height: 1;
 }
 
+.menu-item.disabled,
 .popup-item.disabled {
     color: var(--sys-gray-text);
     pointer-events: none;
@@ -1474,7 +1475,7 @@ select.win2k-edit:disabled {
         color: ButtonText;
     }
 
-    .popup-item.disabled, :disabled { color: GrayText; }
+    .menu-item.disabled, .popup-item.disabled, :disabled { color: GrayText; }
 
     .win2k-edit, .comdlg-file-list, .fontdlg-list,
     .win2k-listbox, .win2k-listview, .win2k-treeview,

@@ -166,6 +166,8 @@
             block44();
             await settleControls();
             block45();
+            await settleControls();
+            block46();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state, message box default, up-down steps, trackbar range, offline retry, control window text, control captions, deferred stylesheets, trackbar face, forced colors, error descriptions';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -1704,6 +1706,22 @@
             receive({type: 'open_find_dialog', mode: 'find'});
             expectSilent('A new find dialog');
             hideDialog();
+        }
+
+        // block46: a command the guest enables after the menu was drawn runs,
+        // one it disables does not, on the menu bar itself too.
+        function block46() {
+            receive({type: 'menu', menu: [
+                {name: '&Edit', id: 0, popup: [{name: 'Paste', id: 461, flags: 1}, {name: 'Cut', id: 462, flags: 0}]},
+                {name: 'Go', id: 463, flags: 0}, {name: 'Stop', id: 464, flags: 1}]});
+            const click = id => { sent.length = 0; document.querySelector(`#menu-bar [data-cmd-id="${id}"]`).click(); return sent.length === 1 && sent[0].id === id; };
+            const enable = (id, enabled) => receive({type: 'enable_menu_item', id, enabled});
+            assert(!click(461) && click(462) && click(463) && !click(464), 'Each command must start in the state of its flags');
+            for (const [id, on] of [[461, true], [462, false], [463, false], [464, true]]) {
+                enable(id, on);
+                assert(click(id) === on, 'Command ' + id + (on ? ' must run once enabled' : ' must not run once disabled'));
+            }
+            receive({type: 'menu', menu: []});
         }
     </script>
 </body>

@@ -721,7 +721,7 @@ function showDialog(title, content, host = false, describedById = null) {
 function dialogFocusables() {
     return [...dialogOverlay.querySelectorAll(
         'button, input, select, textarea, [tabindex]:not([tabindex="-1"])')]
-        .filter(el => !el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
+        .filter(el => !el.disabled && !isDisabledRow(el) &&
             el.tabIndex >= 0);
 }
 function hideDialog() {
@@ -1118,6 +1118,10 @@ function setMenuItemState(id, state, on, setFlags, clearFlags) {
     });
     if (currentMenuData) update(currentMenuData);
 }
+/** The guest enables and disables commands while their rows are up. */
+function isDisabledRow(row) {
+    return row.getAttribute('aria-disabled') === 'true';
+}
 /** Build a single popup menu item (VanJS node) */
 function PopupItem(sub, onAfterClick) {
     if (!sub.name || sub.name === '') {
@@ -1127,7 +1131,7 @@ function PopupItem(sub, onAfterClick) {
     const isDisabled = (sub.flags & 0x0003) !== 0; // MF_GRAYED | MF_DISABLED
     return div({class: 'popup-item' + (isChecked ? ' checked' : '') + (isDisabled ? ' disabled' : ''), role: 'menuitemcheckbox', dir: 'auto', tabindex: '-1', 'aria-checked': isChecked ? 'true' : 'false', 'aria-disabled': isDisabled ? 'true' : 'false', 'data-cmd-id': sub.id, onclick: (e) => {
         e.stopPropagation();
-        if (isDisabled) return;
+        if (isDisabledRow(e.currentTarget)) return;
         sendCommand(sub.id);
         if (onAfterClick) onAfterClick();
     }}, menuLabel(sub.name));
@@ -1159,7 +1163,7 @@ function menuRows(menu) {
  * submenu and are walked by its own handler. */
 function menuKeyTarget(key, menu) {
     const rows = menuRows(menu);
-    const enabled = rows.filter(r => r.getAttribute('aria-disabled') !== 'true');
+    const enabled = rows.filter(r => !isDisabledRow(r));
     if (key === 'Home') return enabled[0] || rows[0] || null;
     if (key === 'End') return enabled[enabled.length - 1] || rows[rows.length - 1] || null;
     if (enabled.length === 0 || key !== 'ArrowDown' && key !== 'ArrowUp') return null;
@@ -1271,9 +1275,11 @@ function renderMenu(menuData) {
                 }
             });
         } else {
-            menuItem = div({class: 'menu-item', role: 'menuitem', tabindex: '0', dir: 'auto', onclick: (e) => {
+            const isDisabled = (item.flags & 0x0003) !== 0;
+            menuItem = div({class: 'menu-item' + (isDisabled ? ' disabled' : ''), role: 'menuitem', tabindex: '0', dir: 'auto',
+                'aria-disabled': isDisabled ? 'true' : 'false', 'data-cmd-id': item.id, onclick: (e) => {
                 e.stopPropagation();
-                sendCommand(item.id);
+                if (!isDisabledRow(menuItem)) sendCommand(item.id);
             }}, menuLabel(item.name));
         }
         van.add(menuBar, menuItem);
@@ -1293,10 +1299,7 @@ gid('taskbar-app-btn').addEventListener('contextmenu', (e) => {
                 van.add(ctxMenu, PopupItem(sub, () => ctxMenu.style.display = 'none'));
             });
         } else {
-            van.add(ctxMenu, div({class: 'popup-item', role: 'menuitem', tabindex: '-1', onclick: () => {
-                ctxMenu.style.display = 'none';
-                sendCommand(topItem.id);
-            }}, menuLabel(topItem.name)));
+            van.add(ctxMenu, PopupItem(topItem, () => ctxMenu.style.display = 'none'));
         }
     });
     ctxMenu.style.display = 'block';
