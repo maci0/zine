@@ -107,7 +107,9 @@ pub const MmTimer = struct {
     active: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     id: u32 = 0,
     delay_ms: u32 = 0,
+    /// The TimeProc, or the event handle when `signals_event`.
     callback: usize = 0,
+    signals_event: bool = false,
     user_data: usize = 0,
     periodic: bool = false,
     /// Bumped every time the slot is killed or reissued, and the futex word the
@@ -170,6 +172,10 @@ fn waitPeriod(idx: usize, generation: u32, ns: u64) void {
 /// Runs the guest callback, which reads its TEB through FS: point FS at the
 /// TEB for the call and restore it after.
 fn fireTimer(timer: MmTimer) void {
+    if (timer.signals_event) {
+        _ = @import("../kernel32/sync.zig").SetEvent(timer.callback);
+        return;
+    }
     const args = .{ timer.id, 0, timer.user_data, 0, 0 };
     const teb = @import("../../teb_layout.zig");
     if (comptime builtin.target.cpu.arch == .x86_64) {
@@ -236,6 +242,10 @@ pub fn timeSetEvent(uDelay: u32, _: u32, fptc: usize, dwUser: usize, fuEvent: u3
     if (trace.enable_tracing) trace.print("WINMM: timeSetEvent(delay={d}, callback=0x{x}, flags=0x{x})\n", .{ uDelay, fptc, fuEvent });
 
     const TIME_PERIODIC = 1;
+    // fptc is an event handle to set or to pulse. Both set it: there is no
+    // PulseEvent, and with a waiter an auto-reset event cannot tell them apart.
+    const TIME_CALLBACK_EVENT_SET = 0x10;
+    const TIME_CALLBACK_EVENT_PULSE = 0x20;
 
     // The slot scan, the entry store, and the spawn are one critical section:
     // two guest threads arming timers at once would otherwise both pick the
@@ -267,6 +277,7 @@ pub fn timeSetEvent(uDelay: u32, _: u32, fptc: usize, dwUser: usize, fuEvent: u3
         .id = id,
         .delay_ms = if (uDelay < 1) 1 else uDelay,
         .callback = fptc,
+        .signals_event = fuEvent & (TIME_CALLBACK_EVENT_SET | TIME_CALLBACK_EVENT_PULSE) != 0,
         .user_data = dwUser,
         .periodic = (fuEvent & TIME_PERIODIC) != 0,
         .generation = generation,
@@ -512,6 +523,18 @@ test "timeKillEvent ends a period wait early, and a wait runs its full period ot
     // The wait of a timer that is already dead returns at once.
     waitPeriod(0, 5, long_wait);
     try std.testing.expect(runtime.hostMonoNanoTimestamp() - start < long_wait);
+}
+
+test "timeSetEvent sets the event a TIME_CALLBACK_EVENT timer names" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const sync = @import("../kernel32/sync.zig");
+    for ([_]u32{ 0x10, 0x20 }) |flags| {
+        const event = sync.CreateEventA(0, 0, 0, 0);
+        const id = timeSetEvent(1, 0, event, 0, flags);
+        try std.testing.expect(id != 0);
+        try std.testing.expectEqual(@as(u32, 0), sync.WaitForSingleObject(event, 5000));
+        _ = timeKillEvent(id);
+    }
 }
 
 test "timeSetEvent slot reuse detaches the previous timer thread" {
