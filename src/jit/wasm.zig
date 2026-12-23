@@ -99,6 +99,8 @@ pub const Opcode = enum(u8) {
     i32_ge_s = 0x4E,
     i32_ge_u = 0x4F,
 
+    i64_ne = 0x52,
+
     i32_clz = 0x67,
     i32_ctz = 0x68,
     i32_popcnt = 0x69,
@@ -117,6 +119,9 @@ pub const Opcode = enum(u8) {
     i32_shr_u = 0x76,
     i32_rotl = 0x77,
     i32_rotr = 0x78,
+
+    i64_mul = 0x7E,
+    i64_shr_u = 0x88,
 
     i32_wrap_i64 = 0xA7,
     i64_extend_i32_s = 0xAC,
