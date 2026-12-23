@@ -930,26 +930,27 @@ fn fprintf_impl(f: ?*anyopaque, format: [*:0]const u8, ap: usize) i32 {
     return -1;
 }
 
-/// Writes formatted data to a stream.
+/// Writes formatted wide data to a stream, narrowed to the ANSI code page as
+/// a text stream does. Returns the wide characters written.
 /// Implementation status: Partially implemented
-pub fn fwprintf(f: ?*anyopaque, format_ptr: usize) callconv(.c) i32 {
-    if (getFile(f)) |file| {
-        if (format_ptr != 0) {
-            const fmt = @as([*]const u16, @ptrFromInt(format_ptr));
-            const max_len = 4096;
-            const len = std.mem.findScalar(u16, fmt[0..max_len], 0) orelse max_len;
+pub const fwprintf = if (!platform_mod.is_x86) fwprintf_impl else stub_fwprintf_native;
 
-            var buf: [4096]u8 = undefined;
-            const outer = ansi.wideToAnsi(fmt[0..len], &buf);
-            host_io.writeAllToFile(file, outer) catch |err| {
-                setStreamError(f, "write", err);
-                return -1;
-            };
-            return @intCast(outer.len);
-        }
+fn stub_fwprintf_native(f: ?*anyopaque, format_ptr: usize, ...) callconv(.c) i32 {
+    var ap = @cVaStart();
+    defer @cVaEnd(&ap);
+    return fwprintf_impl(f, @ptrFromInt(format_ptr), fmt_mod.va_list_to_usize(ap));
+}
+
+fn fwprintf_impl(f: ?*anyopaque, format: ?[*:0]const u16, ap: usize) callconv(.c) i32 {
+    const file = getFile(f) orelse return -1;
+    var wide: [4096]u16 = undefined;
+    const len = fmt_mod.formatWide(&wide, wide.len, format orelse return -1, ap);
+    var buf: [4096]u8 = undefined;
+    host_io.writeAllToFile(file, ansi.wideToAnsi(wide[0..len], &buf)) catch |err| {
+        setStreamError(f, "write", err);
         return -1;
-    }
-    return -1;
+    };
+    return @intCast(len);
 }
 
 // Tests

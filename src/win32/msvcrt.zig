@@ -260,7 +260,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptimeVA(m, "printf", fmt.printf, 1);
     try environment.addBuiltinExportComptime(m, "vprintf", fmt.vprintf);
     try environment.addBuiltinExportComptimeVA(m, "fprintf", io.fprintf, 2);
-    try environment.addBuiltinExportComptime(m, "fwprintf", io.fwprintf);
+    try environment.addBuiltinExportComptimeVA(m, "fwprintf", io.fwprintf, 2);
     try environment.addBuiltinExportComptime(m, "vfprintf", fmt.vfprintf);
     try environment.addBuiltinExportComptime(m, "_vsnprintf", fmt.vsnprintf);
     try environment.addBuiltinExportComptimeVA(m, "_snprintf", fmt.snprintf, 3);
