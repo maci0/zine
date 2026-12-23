@@ -97,14 +97,22 @@ pub const StreamSource = struct {
 
     /// The next byte, now read.
     fn next(self: *StreamSource) ?u8 {
-        const buffered = self.buffer.data[self.buffer.pos..self.buffer.len];
-        if (buffered.len > 0 and buffered[0] != '\r') {
-            self.buffer.pos += 1;
-            return buffered[0];
-        }
-        const c = self.at(0) orelse return null;
-        self.buffer.pos += 1;
+        const sb = self.buffer;
+        const c = if (sb.pos < sb.len and sb.data[sb.pos] != '\r') sb.data[sb.pos] else self.at(0) orelse return null;
+        sb.pos += 1;
         return c;
+    }
+
+    /// Reads buffered characters up to a CR or LF; returns their number.
+    fn nextRun(self: *StreamSource, out: []u8) usize {
+        const sb = self.buffer;
+        const count = @min(out.len, sb.len - sb.pos);
+        const taken = for (sb.data[sb.pos..][0..count], out[0..count], 0..) |c, *to, i| {
+            if (c == '\r' or c == '\n') break i;
+            to.* = c;
+        } else count;
+        sb.pos += taken;
+        return taken;
     }
 
     /// The byte `ahead` places past the next one. Null at the end of the
@@ -203,8 +211,11 @@ fn getFileAndBufIndex(ptr: ?*anyopaque) ?ResolvedStream {
     }
     file_table_mutex.lock();
     defer file_table_mutex.unlock();
-    const idx = std.mem.findScalar(usize, &file_ptrs, ptr_val) orelse return null;
-    return .{ .file = file_handles[idx] orelse return null, .buf_idx = idx };
+    // Not findScalar: most guests have few streams open, in the first slots.
+    for (&file_ptrs, &file_handles, 0..) |slot, handle, idx| {
+        if (slot == ptr_val) return .{ .file = handle orelse return null, .buf_idx = idx };
+    }
+    return null;
 }
 
 /// Map FILE pointers to Zig File handles.
@@ -658,7 +669,9 @@ pub fn fgets(buf_ptr: usize, max_count: i32, f: ?*anyopaque) callconv(.c) usize 
     const buf = @as([*]u8, @ptrFromInt(trace.addr(buf_ptr)));
     const limit = @as(usize, @intCast(max_count - 1));
     var len: usize = 0;
-    while (len < limit) {
+    while (true) {
+        len += source.nextRun(buf[len..limit]);
+        if (len == limit) break;
         const c = source.next() orelse {
             // At the end of the file, and after a read error even within a line.
             if (len == 0 or !source.buffer.eof) return 0;
@@ -1122,4 +1135,54 @@ test "freopen redirects a standard stream in place" {
     try std.testing.expectEqual('x', putchar('x'));
     var text: [4]u8 = undefined;
     try std.testing.expectEqualStrings("x", try tmp.dir.readFile(std.testing.io, "log", &text));
+}
+
+/// msvcrt's inline `putc`: it stores the character itself while `_cnt` counts
+/// room (-2 here), and calls the export otherwise.
+fn inlinePutc(c: i32, stream: *align(1) FILE, flsbuf: *const @TypeOf(fputc)) i32 {
+    stream.cnt -= 1;
+    return if (stream.cnt >= 0) -2 else flsbuf(c, stream);
+}
+
+/// The matching `getc`.
+fn inlineGetc(stream: *align(1) FILE, filbuf: *const @TypeOf(fgetc)) i32 {
+    stream.cnt -= 1;
+    return if (stream.cnt >= 0) -2 else filbuf(stream);
+}
+
+test "the inline putc and getc macros keep their order among printf and _write" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    const iob = &state.liveGlobals().iob;
+    const saved = .{ iob.*, stream_read_bufs[max_files] };
+    defer iob.*, stream_read_bufs[max_files] = saved;
+    iob.* = (state.Globals{}).iob;
+    stream_read_bufs[max_files].clear();
+    // The macros reach the CRT through these exports alone.
+    var environment: @import("../../loader/env.zig").Environment = .init(std.testing.allocator);
+    defer environment.deinit();
+    try @import("../msvcrt.zig").register(&environment);
+    for ([_][2][]const u8{ .{ "_flsbuf", "fputc" }, .{ "_filbuf", "fgetc" } }) |names| {
+        try std.testing.expectEqual(environment.resolveExport("msvcrt.dll", names[1]).?.addr, environment.resolveExport("msvcrt.dll", names[0]).?.addr);
+    }
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(std.testing.io, "mixed", .{ .read = true });
+    defer file.close(std.testing.io);
+    {
+        const out_fd = RedirectedFd.init(1, file);
+        defer out_fd.restore();
+        const args = [_]u32{2};
+        for (0..2) |_| {
+            try std.testing.expectEqual('1', inlinePutc('1', &iob[1], fputc));
+            try std.testing.expectEqual(1, fmt_mod.vprintf("%d", &args));
+            try std.testing.expectEqual(1, @import("file.zig").write(1, @intFromPtr("3"), 1));
+        }
+        try std.testing.expectEqual('\n', inlinePutc('\n', &iob[1], fputc));
+    }
+    _ = std.os.linux.lseek(file.handle, 0, 0);
+    const in_fd = RedirectedFd.init(0, file);
+    defer in_fd.restore();
+    for ("123123\n") |c| try std.testing.expectEqual(c, inlineGetc(&iob[0], fgetc));
+    try std.testing.expectEqual(-1, inlineGetc(&iob[0], fgetc));
 }
