@@ -1140,9 +1140,12 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
                     // would suppress the recompile.
                     block_index.invalidateEip(eip);
                     jit.invalidateEip(eip);
-                    const block_len = runner.scanBlock(code);
-                    if (block_len > 0) {
-                        if (jit.compile(eip, code[0..block_len])) |wasm_bin| {
+                    if (jit.compile(eip, code)) |wasm_bin| {
+                        defer allocator.free(wasm_bin);
+                        const block_len = jit.block_len;
+                        // The window may cut an instruction starting this close
+                        // to its end short, so such a block is not run.
+                        if (block_len <= code.len - x86_decoder.max_insn_len) {
                             // Send to host for compilation
                             if (host_wasm.compile(wasm_bin)) |new_block_id| {
                                 block_index.store(eip, code[0..block_len], new_block_id);
@@ -1156,9 +1159,8 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
                                 }
                                 block_id = new_block_id;
                             }
-                            allocator.free(wasm_bin);
-                        } else |_| {}
-                    }
+                        }
+                    } else |_| {}
                 }
             }
 

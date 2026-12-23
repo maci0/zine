@@ -50,7 +50,7 @@ pub const BlockIndex = struct {
     /// Bytes compiled per slot, BLOCK_CACHE_SLOTS * MAX_JIT_BLOCK_BYTES long.
     code: []u8,
     /// Compiled length per slot, 0 for an empty slot.
-    code_len: []u8,
+    code_len: []u16,
 
     pub fn init(allocator: std.mem.Allocator) !BlockIndex {
         const slot_count: usize = BLOCK_CACHE_SLOTS;
@@ -60,7 +60,7 @@ pub const BlockIndex = struct {
         errdefer allocator.free(vals);
         const code = try allocator.alloc(u8, slot_count * MAX_JIT_BLOCK_BYTES);
         errdefer allocator.free(code);
-        const code_len = try allocator.alloc(u8, slot_count);
+        const code_len = try allocator.alloc(u16, slot_count);
         errdefer allocator.free(code_len);
 
         @memset(keys, EMPTY_KEY);
@@ -133,6 +133,9 @@ pub const JitCompiler = struct {
     block_cache_keys: [BLOCK_CACHE_SLOTS]u32,
     /// WASM linear memory address of the JitCpuState struct.
     state_addr: u32,
+    /// x86 bytes the last successful `compile` translated. Shorter than its
+    /// input when control flow ended the block.
+    block_len: usize = 0,
 
     /// Initializes a new JIT compiler instance.
     pub fn init(allocator: std.mem.Allocator, state_addr: u32) JitCompiler {
@@ -232,6 +235,8 @@ pub const JitCompiler = struct {
             try translateInstruction(body, &insn);
             offset += insn.length;
         }
+
+        self.block_len = offset;
 
         // === EPILOGUE: store CPU state back to shared memory ===
         const final_eip = guest_eip +% @as(u32, @intCast(offset));
@@ -1471,6 +1476,15 @@ test "block index: invalidateEip and invalidateAll drop only their targets" {
 
     index.invalidateAll();
     try std.testing.expect(index.lookup(eip_b, &code) == null);
+}
+
+test "block index: a block filling the whole scan window is indexable" {
+    var index = try BlockIndex.init(std.testing.allocator);
+    defer index.deinit();
+
+    const full = @as([MAX_JIT_BLOCK_BYTES]u8, @splat(0x90));
+    index.store(0x401000, &full, 5);
+    try std.testing.expectEqual(@as(?u32, 5), index.lookup(0x401000, &full));
 }
 
 test "block index: blocks beyond the scan window are not indexable" {
