@@ -6,7 +6,6 @@ const user32 = @import("state.zig");
 const renderer = @import("../../gui/renderer.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
-const runtime_mod = @import("../../runtime.zig");
 const log = @import("../../log.zig");
 
 const DIALOG_HWND: usize = 0x00000456;
@@ -150,38 +149,7 @@ fn modalMessageLoop(dlgproc: usize) void {
 
             // Dialog-manager keyboard: Tab/Enter/Escape handled like
             // IsDialogMessage does for modeless dialogs.
-            if (msg.message == 0x0100 or msg.message == 0x0104) { // WM_KEYDOWN / WM_SYSKEYDOWN
-                const vk = msg.wParam & 0xFF;
-                const handled = switch (vk) {
-                    0x09 => blk: { // VK_TAB
-                        const shift_val = blk2: {
-                            renderer.input_mutex.lock();
-                            defer renderer.input_mutex.unlock();
-                            break :blk2 (renderer.keyboard_state[0x10] & 0x80) != 0;
-                        };
-                        const shift = shift_val;
-                        const next = nextTabStop(DIALOG_HWND, user32.getFocusedHwnd(), shift);
-                        if (next != user32.getFocusedHwnd()) {
-                            _ = @import("window.zig").stub_SetFocus(next);
-                        }
-                        break :blk true;
-                    },
-                    0x0D => blk: { // VK_RETURN
-                        const def_btn = findDefaultButton(DIALOG_HWND);
-                        if (def_btn != 0) {
-                            const id = if (user32.snapshotWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
-                            sendDialogCommand(DIALOG_HWND, id);
-                        }
-                        break :blk true;
-                    },
-                    0x1B => blk: { // VK_ESCAPE
-                        sendDialogCommand(DIALOG_HWND, DLGKB_IDCANCEL);
-                        break :blk true;
-                    },
-                    else => false,
-                };
-                if (handled) continue;
-            }
+            if (handleDialogKey(DIALOG_HWND, msg.message, msg.wParam)) continue;
 
             if (dlgproc != 0) {
                 var err_flag: u32 = 0;
@@ -228,55 +196,12 @@ pub fn GetDlgItem(hDlg: usize, nIDDlgItem: i32) callconv(w32cc.WINAPI) usize {
 // SetDlgItemTextA/W and SetDlgItemInt write here; GetDlgItemTextA/W and
 // GetDlgItemInt read it back, matching real Win32 where the control owns its
 // text. Keyed by control id (the same id renderer.updateControlText uses).
-const CtrlText = struct { id: i32, text: [512]u8, len: u16 };
-var ctrl_texts: [64]CtrlText = undefined;
-var ctrl_text_count: usize = 0;
-/// Serializes the dialog control text store: guest threads write it via
-/// SetDlgItemText while the web/FLTK thread reads it back via
-/// GetWindowText/GetDlgItemText, and an unlocked insert/overwrite tears
-/// the 512-byte entry or publishes its count before writing the slot.
-/// Held only across the scan/copy; `copyCtrlText` copies out under it.
-var ctrl_text_mutex: runtime_mod.Mutex = .{};
+pub var ctrl_texts: user32.TextStore(i32) = .{};
 
+/// Stores a control's text and shows it.
 fn setCtrlText(id: i32, text: []const u8) void {
-    ctrl_text_mutex.lock();
-    defer ctrl_text_mutex.unlock();
-    for (ctrl_texts[0..ctrl_text_count]) |*e| {
-        if (e.id == id) {
-            const n = text_utils.truncateUtf8(text, e.text.len);
-            @memcpy(e.text[0..n.len], n);
-            e.len = @intCast(n.len);
-            return;
-        }
-    }
-    if (ctrl_text_count < ctrl_texts.len) {
-        const e = &ctrl_texts[ctrl_text_count];
-        e.id = id;
-        const n = text_utils.truncateUtf8(text, e.text.len);
-        @memcpy(e.text[0..n.len], n);
-        e.len = @intCast(n.len);
-        ctrl_text_count += 1;
-    }
-}
-
-/// Copies the entry out under `ctrl_text_mutex` into `buf`; no live slice
-/// escapes the lock (a concurrent `setCtrlText` overwrites in place).
-pub fn copyCtrlText(id: i32, buf: []u8) []const u8 {
-    ctrl_text_mutex.lock();
-    defer ctrl_text_mutex.unlock();
-    var i: usize = ctrl_text_count;
-    while (i > 0) {
-        i -= 1;
-        const e = &ctrl_texts[i];
-        if (e.id == id) {
-            // The store holds UTF-8; a byte cut could split a sequence and
-            // hand the half-character to the ANSI/Wide conversions below.
-            const n = text_utils.truncateUtf8(e.text[0..e.len], @min(@as(usize, e.len), buf.len)).len;
-            @memcpy(buf[0..n], e.text[0..n]);
-            return buf[0..n];
-        }
-    }
-    return "";
+    ctrl_texts.set(id, text);
+    renderer.updateControlText(id, text);
 }
 
 pub fn SetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize) callconv(w32cc.WINAPI) i32 {
@@ -287,7 +212,6 @@ pub fn SetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize) callconv(w
         trace.print("USER32: SetDlgItemTextA(id={d}, text='{s}')\n", .{ nIDDlgItem, text });
     }
     setCtrlText(nIDDlgItem, text);
-    renderer.updateControlText(nIDDlgItem, text);
     return 1;
 }
 
@@ -300,7 +224,6 @@ pub fn SetDlgItemTextW(hDlg: usize, nIDDlgItem: i32, lpString: usize) callconv(w
         trace.print("USER32: SetDlgItemTextW(id={d}, text='{s}')\n", .{ nIDDlgItem, converted });
     }
     setCtrlText(nIDDlgItem, converted);
-    renderer.updateControlText(nIDDlgItem, converted);
     return 1;
 }
 
@@ -309,31 +232,13 @@ pub fn GetDlgItemTextA(hDlg: usize, nIDDlgItem: i32, lpString: usize, cchMax: i3
     // The store holds UTF-8 (either the CP1252 text SetDlgItemTextA decoded, or
     // the UTF-16 of SetDlgItemTextW); the caller asked for ANSI bytes.
     var text_buf: [512]u8 = undefined;
-    const text = copyCtrlText(nIDDlgItem, &text_buf);
-    var buf: [512]u8 = undefined;
-    const converted = ansi.fromUtf8(text, &buf);
-    if (lpString != 0 and cchMax > 0) {
-        const dst: [*]u8 = @ptrFromInt(trace.addr(lpString));
-        const n = @min(converted.len, @as(usize, @intCast(cchMax)) - 1);
-        @memcpy(dst[0..n], converted[0..n]);
-        dst[n] = 0;
-        return @intCast(n);
-    }
-    return 0;
+    return user32.copyAnsiToGuest(ctrl_texts.copy(nIDDlgItem, &text_buf), lpString, cchMax);
 }
 
 pub fn GetDlgItemTextW(hDlg: usize, nIDDlgItem: i32, lpString: usize, cchMax: i32) callconv(w32cc.WINAPI) i32 {
     _ = hDlg;
     var text_buf: [512]u8 = undefined;
-    const text = copyCtrlText(nIDDlgItem, &text_buf);
-    if (lpString != 0 and cchMax > 0) {
-        const dst: [*]u16 = @ptrFromInt(trace.addr(lpString));
-        // One code unit is reserved for the terminator.
-        const pos = text_utils.utf8ToWide(text, dst[0 .. @as(usize, @intCast(cchMax)) - 1]);
-        dst[pos] = 0;
-        return @intCast(pos);
-    }
-    return 0;
+    return user32.copyWideToGuest(ctrl_texts.copy(nIDDlgItem, &text_buf), lpString, cchMax);
 }
 
 pub fn stub_SendDlgItemMessageA(hDlg: usize, nIDDlgItem: i32, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) isize {
@@ -383,7 +288,7 @@ pub fn stub_IsDlgButtonChecked(hDlg: usize, nIDButton: i32) callconv(w32cc.WINAP
 pub fn GetDlgItemInt(hDlg: usize, nIDDlgItem: i32, lpTranslated: usize, bSigned: i32) callconv(w32cc.WINAPI) u32 {
     _ = hDlg;
     var text_buf: [512]u8 = undefined;
-    const text = copyCtrlText(nIDDlgItem, &text_buf);
+    const text = ctrl_texts.copy(nIDDlgItem, &text_buf);
     var i: usize = 0;
     while (i < text.len and (text[i] == ' ' or text[i] == '\t')) i += 1;
     var neg = false;
@@ -490,14 +395,9 @@ pub fn SetDlgItemInt(hDlg: usize, nIDDlgItem: i32, uValue: u32, bSigned: i32) ca
     // it through the same text path so GetDlgItemInt round-trips and the UI
     // shows the value.
     var buf: [16]u8 = undefined;
-    var text: []const u8 = undefined;
-    if (bSigned != 0 and (@as(i32, @bitCast(uValue)) < 0)) {
-        text = std.mem.print(&buf, "{d}", .{@as(i32, @bitCast(uValue))}) catch buf[0..0];
-    } else {
-        text = std.mem.print(&buf, "{d}", .{uValue}) catch buf[0..0];
-    }
+    const value: i64 = if (bSigned != 0) @as(i32, @bitCast(uValue)) else uValue;
+    const text = std.mem.print(&buf, "{d}", .{value}) catch buf[0..0];
     setCtrlText(nIDDlgItem, text);
-    renderer.updateControlText(nIDDlgItem, text);
     return 1;
 }
 
@@ -604,9 +504,37 @@ fn findDefaultButton(hDlg: usize) usize {
     return 0;
 }
 
+/// Dialog-manager keyboard: Tab moves focus, Enter activates the default
+/// button, Escape activates IDCANCEL. Returns whether the key was consumed.
+fn handleDialogKey(hDlg: usize, message: u32, wparam: u32) bool {
+    if (message != DLGKB_WM_KEYDOWN and message != DLGKB_WM_SYSKEYDOWN) return false;
+    switch (wparam & 0xFF) {
+        DLGKB_VK_TAB => {
+            const shift = blk: {
+                renderer.input_mutex.lock();
+                defer renderer.input_mutex.unlock();
+                break :blk (renderer.keyboard_state[0x10] & 0x80) != 0; // VK_SHIFT
+            };
+            const next = nextTabStop(hDlg, user32.getFocusedHwnd(), shift);
+            if (next != user32.getFocusedHwnd()) {
+                _ = @import("window.zig").stub_SetFocus(next);
+            }
+        },
+        DLGKB_VK_RETURN => {
+            const def_btn = findDefaultButton(hDlg);
+            if (def_btn != 0) {
+                const id = if (user32.snapshotWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
+                sendDialogCommand(hDlg, id);
+            }
+        },
+        DLGKB_VK_ESCAPE => sendDialogCommand(hDlg, DLGKB_IDCANCEL),
+        else => return false,
+    }
+    return true;
+}
+
 /// IsDialogMessageA: dialog-manager keyboard handling. Returns 1 if the
-/// message was consumed (Tab moves focus, Enter activates the default button,
-/// Escape activates IDCANCEL), 0 otherwise.
+/// message was consumed (see `handleDialogKey`), 0 otherwise.
 pub fn IsDialogMessageA(hDlg: usize, lpMsg: usize) callconv(w32cc.WINAPI) i32 {
     if (lpMsg == 0) return 0;
 
@@ -615,36 +543,10 @@ pub fn IsDialogMessageA(hDlg: usize, lpMsg: usize) callconv(w32cc.WINAPI) i32 {
     const message = std.mem.readInt(u32, msg_ptr[4..8], .little);
     const wparam = std.mem.readInt(u32, msg_ptr[8..12], .little);
 
-    if (message == DLGKB_WM_KEYDOWN or message == DLGKB_WM_SYSKEYDOWN) {
-        const vk = wparam & 0xFF;
-        switch (vk) {
-            DLGKB_VK_TAB => {
-                const shift = blk: {
-                    renderer.input_mutex.lock();
-                    defer renderer.input_mutex.unlock();
-                    break :blk (renderer.keyboard_state[0x10] & 0x80) != 0; // VK_SHIFT
-                };
-                const next = nextTabStop(hDlg, user32.getFocusedHwnd(), shift);
-                if (next != user32.getFocusedHwnd()) {
-                    _ = @import("window.zig").stub_SetFocus(next);
-                }
-                if (trace.enable_tracing) trace.print("USER32: IsDialogMessage Tab -> focus={x}\n", .{next});
-                return 1;
-            },
-            DLGKB_VK_RETURN => {
-                const def_btn = findDefaultButton(hDlg);
-                if (def_btn != 0) {
-                    const id = if (user32.snapshotWindowInfo(def_btn)) |info| @as(u32, @intCast(info.id)) else 1;
-                    sendDialogCommand(hDlg, id);
-                }
-                return 1;
-            },
-            DLGKB_VK_ESCAPE => {
-                sendDialogCommand(hDlg, DLGKB_IDCANCEL);
-                return 1;
-            },
-            else => {},
-        }
+    if (handleDialogKey(hDlg, message, wparam)) {
+        if (trace.enable_tracing and wparam & 0xFF == DLGKB_VK_TAB)
+            trace.print("USER32: IsDialogMessage Tab -> focus={x}\n", .{user32.getFocusedHwnd()});
+        return 1;
     }
 
     // WM_CHAR: if the focused control is the edit control (which wants
@@ -742,16 +644,16 @@ pub fn stub_WinHelpA(hWndMain: usize, lpszHelp: usize, uCommand: u32, dwData: us
 }
 
 test "GetDlgItemInt reports an overflowing decimal as untranslated" {
-    const saved_count = ctrl_text_count;
-    defer ctrl_text_count = saved_count;
-    ctrl_text_count = 0;
+    const saved_count = ctrl_texts.count;
+    defer ctrl_texts.count = saved_count;
+    ctrl_texts.count = 0;
 
-    setCtrlText(9101, "4294967296"); // 2^32: wraps to 0 under `*% 10`
+    ctrl_texts.set(9101, "4294967296"); // 2^32: wraps to 0 under `*% 10`
     var translated: i32 = -1;
     try std.testing.expectEqual(@as(u32, 0), GetDlgItemInt(0, 9101, @intFromPtr(&translated), 0));
     try std.testing.expectEqual(@as(i32, 0), translated);
 
-    setCtrlText(9102, "4294967295"); // maxInt(u32): still a clean parse
+    ctrl_texts.set(9102, "4294967295"); // maxInt(u32): still a clean parse
     translated = -1;
     try std.testing.expectEqual(@as(u32, std.math.maxInt(u32)), GetDlgItemInt(0, 9102, @intFromPtr(&translated), 0));
     try std.testing.expectEqual(@as(i32, 1), translated);
@@ -804,18 +706,12 @@ test "CheckDlgButton and IsDlgButtonChecked round-trip through button state" {
     try std.testing.expectEqual(@as(u32, 1), stub_IsDlgButtonChecked(dlg, 9202));
 }
 
-test "copyCtrlText never splits a UTF-8 sequence" {
+test "control text copies never splits a UTF-8 sequence" {
     const testing = std.testing;
     // "caf\xC3\xA9" (cafe with e-acute): a 4-byte copy-out must not
     // deliver the lone lead byte 0xC3 to the ANSI/Wide conversions.
-    defer {
-        ctrl_text_mutex.lock();
-        defer ctrl_text_mutex.unlock();
-        for (ctrl_texts[0..ctrl_text_count]) |*e| {
-            if (e.id == 9203) e.len = 0;
-        }
-    }
-    setCtrlText(9203, "caf\xC3\xA9");
+    defer ctrl_texts.remove(9203);
+    ctrl_texts.set(9203, "caf\xC3\xA9");
     var small: [4]u8 = undefined;
-    try testing.expectEqualStrings("caf", copyCtrlText(9203, &small));
+    try testing.expectEqualStrings("caf", ctrl_texts.copy(9203, &small));
 }

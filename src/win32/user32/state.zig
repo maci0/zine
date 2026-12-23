@@ -130,6 +130,16 @@ pub fn copyAnsiToGuest(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
     return @intCast(written);
 }
 
+/// Wide twin of `copyAnsiToGuest`: returns the UTF-16 code units written,
+/// excluding the terminator, never splitting a surrogate pair.
+pub fn copyWideToGuest(text: []const u8, lpString: usize, nMaxCount: i32) i32 {
+    if (lpString == 0 or nMaxCount <= 0) return 0;
+    const dst: [*]u16 = @ptrFromInt(trace.addr(lpString));
+    const len = text_utils.utf8ToWide(text, dst[0 .. @as(usize, @intCast(nMaxCount)) - 1]);
+    dst[len] = 0;
+    return @intCast(len);
+}
+
 /// Byte length a UTF-8 host string occupies once encoded as CP1252, the unit
 /// the `*A` length getters report.
 pub fn ansiLen(text: []const u8) i32 {
@@ -302,6 +312,12 @@ pub fn getWndProc(hwnd: usize) ?usize {
     return null;
 }
 
+/// The window's own WndProc, else the class-wide one, else 0.
+pub fn windowProcOf(hwnd: usize) usize {
+    if (getWndProc(hwnd)) |proc| return proc;
+    return if (getGlobalWndproc()) |proc| @intFromPtr(proc) else 0;
+}
+
 /// Sets one field of a window's info under the lock, allocating the entry
 /// when absent (the `getWindowInfo` contract). For the field-by-field
 /// writes CreateWindowEx / SetWindowLongA make right after allocating:
@@ -329,87 +345,59 @@ pub var edit_sel_end: std.atomic.Value(i32) = std.atomic.Value(i32).init(0);
 // SetWindowTextA/WM_SETTEXT on CreateWindowEx child controls (Button, Static,
 // …) write here; GetWindowTextA / WM_GETTEXT read it back, so apps can query
 // control text uniformly (control-ization of the window text APIs).
-pub const HwndText = struct { hwnd: usize, text: [512]u8, len: u16 };
-pub var hwnd_texts: [64]HwndText = undefined;
-pub var hwnd_text_count: usize = 0;
+pub var hwnd_texts: TextStore(usize) = .{};
 
-/// Serializes the hwnd text store above: a writer partially overwriting a
-/// 512-byte entry while a reader slices it (or two writers inserting at
-/// `hwnd_text_count`) tears the entry or claims one slot twice.
-/// `getHwndText` copies out under this lock; no live slice escapes it.
-pub var hwnd_text_mutex: runtime_mod.Mutex = .{};
+/// Bounded UTF-8 text per window handle or dialog control id. The lock covers
+/// each scan and copy, and only copies leave it: `set` overwrites an entry in
+/// place and `remove` moves the last entry into the freed slot, so a slice held
+/// past the lock would read torn bytes or another window's text.
+pub fn TextStore(comptime Key: type) type {
+    return struct {
+        mutex: runtime_mod.Mutex = .{},
+        entries: [64]struct { key: Key, text: [512]u8, len: u16 } = undefined,
+        count: usize = 0,
 
-pub fn setHwndText(hwnd: usize, text: []const u8) void {
-    if (hwnd == 0) return;
-    hwnd_text_mutex.lock();
-    defer hwnd_text_mutex.unlock();
-    for (hwnd_texts[0..hwnd_text_count]) |*e| {
-        if (e.hwnd == hwnd) {
-            const n = text_utils.truncateUtf8(text, e.text.len);
-            @memcpy(e.text[0..n.len], n);
-            e.len = @intCast(n.len);
-            return;
+        fn indexLocked(self: *@This(), key: Key) ?usize {
+            for (self.entries[0..self.count], 0..) |*e, i| {
+                if (e.key == key) return i;
+            }
+            return null;
         }
-    }
-    if (hwnd_text_count < hwnd_texts.len) {
-        const e = &hwnd_texts[hwnd_text_count];
-        e.hwnd = hwnd;
-        const n = text_utils.truncateUtf8(text, e.text.len);
-        @memcpy(e.text[0..n.len], n);
-        e.len = @intCast(n.len);
-        hwnd_text_count += 1;
-    }
-}
 
-/// Copies the entry out under `hwnd_text_mutex` into `buf` and returns the
-/// filled slice of `buf` (empty when the hwnd has no text). The live entry
-/// slice cannot escape its lock: a concurrent `setHwndText` overwrites it
-/// in place and `removeHwndText` swap-removes it, so a reader holding the
-/// slice past the lock would read torn bytes or bytes of another window.
-pub fn copyHwndText(hwnd: usize, buf: []u8) []const u8 {
-    hwnd_text_mutex.lock();
-    defer hwnd_text_mutex.unlock();
-    var i: usize = hwnd_text_count;
-    while (i > 0) {
-        i -= 1;
-        const e = &hwnd_texts[i];
-        if (e.hwnd == hwnd) {
-            const n = @min(@as(usize, e.len), buf.len);
-            @memcpy(buf[0..n], e.text[0..n]);
-            return buf[0..n];
+        /// Dropped when the key is new and every slot is taken.
+        pub fn set(self: *@This(), key: Key, text: []const u8) void {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            const i = self.indexLocked(key) orelse self.count;
+            if (i == self.entries.len) return;
+            const e = &self.entries[i];
+            const kept = text_utils.truncateUtf8(text, e.text.len);
+            e.key = key;
+            @memcpy(e.text[0..kept.len], kept);
+            e.len = @intCast(kept.len);
+            self.count = @max(self.count, i + 1);
         }
-    }
-    return "";
-}
 
-pub fn getHwndText(hwnd: usize) []const u8 {
-    // Retained for single-threaded test callers that consume the result
-    // synchronously before any other thread can touch the store; production
-    // reads use `copyHwndText` so no live slice escapes the lock.
-    hwnd_text_mutex.lock();
-    defer hwnd_text_mutex.unlock();
-    var i: usize = hwnd_text_count;
-    while (i > 0) {
-        i -= 1;
-        const e = &hwnd_texts[i];
-        if (e.hwnd == hwnd) return e.text[0..e.len];
-    }
-    return "";
-}
-
-/// Drops a destroyed window's text entry so the 64-slot store doesn't fill
-/// with entries for windows that no longer exist.
-pub fn removeHwndText(hwnd: usize) void {
-    hwnd_text_mutex.lock();
-    defer hwnd_text_mutex.unlock();
-    for (hwnd_texts[0..hwnd_text_count], 0..) |*e, i| {
-        if (e.hwnd == hwnd) {
-            hwnd_texts[i] = hwnd_texts[hwnd_text_count - 1];
-            hwnd_texts[hwnd_text_count - 1] = .{ .hwnd = 0, .text = @as([512]u8, @splat(0)), .len = 0 };
-            hwnd_text_count -= 1;
-            return;
+        /// The key's text copied into `buf`, cut on a UTF-8 boundary so the
+        /// ANSI/wide conversions never see half a sequence; "" when it has none.
+        pub fn copy(self: *@This(), key: Key, buf: []u8) []const u8 {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            const e = &self.entries[self.indexLocked(key) orelse return ""];
+            const text = text_utils.truncateUtf8(e.text[0..e.len], buf.len);
+            @memcpy(buf[0..text.len], text);
+            return buf[0..text.len];
         }
-    }
+
+        /// Frees a destroyed window's slot; an unknown key is a no-op.
+        pub fn remove(self: *@This(), key: Key) void {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            const i = self.indexLocked(key) orelse return;
+            self.count -= 1;
+            self.entries[i] = self.entries[self.count];
+        }
+    };
 }
 
 // Main-window geometry/style/flags: written by CreateWindowEx/SetWindowPos
@@ -693,25 +681,34 @@ pub fn msgTime() u32 {
     return @truncate(@as(u64, @bitCast(runtime_mod.monoMilliTimestamp())));
 }
 
+/// A queue entry stamped with the current message time.
+pub fn makeMsg(hwnd: usize, message: u32, wParam: usize, lParam: isize) MSG {
+    return .{
+        .hwnd = @intCast(hwnd),
+        .message = message,
+        .wParam = @intCast(wParam),
+        .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),
+        .time = msgTime(),
+        .pt_x = 0,
+        .pt_y = 0,
+    };
+}
+
 pub fn postCommand(id: u32) void {
     pending_command_mutex.lock();
     defer pending_command_mutex.unlock();
     pending_command = id;
 }
 
-pub fn postGenericMessage(msg_id: u32, wParam: usize, lParam: isize) void {
+/// Posts a message to the queue targeting a specific hwnd.
+pub fn postMessageTo(hwnd: usize, message: u32, wParam: usize, lParam: isize) void {
     pending_command_mutex.lock();
     defer pending_command_mutex.unlock();
+    _ = enqueuePendingMessage(makeMsg(hwnd, message, wParam, lParam));
+}
 
-    _ = enqueuePendingMessage(.{
-        .hwnd = @intCast(getGlobalHwnd()),
-        .message = msg_id,
-        .wParam = @intCast(wParam),
-        .lParam = @truncate(@as(u64, @bitCast(@as(i64, @intCast(lParam))))),
-        .time = msgTime(),
-        .pt_x = 0,
-        .pt_y = 0,
-    });
+pub fn postGenericMessage(msg_id: u32, wParam: usize, lParam: isize) void {
+    postMessageTo(getGlobalHwnd(), msg_id, wParam, lParam);
 }
 
 // --- Renderer Input Callbacks ---

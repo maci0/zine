@@ -61,6 +61,7 @@ pub fn ReleaseCapture() callconv(w32cc.WINAPI) i32 {
 
 const std = @import("std");
 const runtime = @import("../../runtime.zig");
+const user32 = @import("state.zig");
 
 pub const TimerEntry = struct {
     hwnd: usize,
@@ -174,22 +175,19 @@ fn timerThread() void {
         // and resuming the same walk let SetTimer reuse a slot the scan had
         // already passed (that timer then waits a full extra period) and post
         // a slot twice when KillTimer freed it for a new id mid-pass.
-        var due_hwnd: [timers.len]usize = undefined;
-        var due_id: [timers.len]usize = undefined;
+        var due: [timers.len]DueTimer = undefined;
         var due_count: usize = 0;
         timers_mutex.lock();
         for (&timers) |*t| {
             if (advanceDue(t, now)) {
-                due_hwnd[due_count] = t.hwnd;
-                due_id[due_count] = t.id;
+                due[due_count] = .{ .hwnd = t.hwnd, .id = t.id };
                 due_count += 1;
             }
         }
         timers_mutex.unlock();
         // Post outside the lock to avoid deadlock if the queue is full.
-        const msg_mod = @import("message.zig");
-        for (due_hwnd[0..due_count], due_id[0..due_count]) |hwnd, id| {
-            msg_mod.postMessageTo(hwnd, 0x0113, id, 0); // WM_TIMER
+        for (due[0..due_count]) |t| {
+            user32.postMessageTo(t.hwnd, w32.WM_TIMER, t.id, 0);
         }
         // Under a virtual clock each pass advances simulated time instead of
         // sleeping, so WM_TIMER fires after a count of passes that does not
@@ -218,31 +216,19 @@ fn armTimer(hWnd: usize, nIDEvent: usize, uElapse: u32) usize {
     timers_mutex.lock();
     defer timers_mutex.unlock();
 
-    // Find existing timer with same id or a free slot
-    var slot: ?usize = null;
-    for (&timers, 0..) |*t, i| {
-        if (t.active and t.id == nIDEvent and t.hwnd == hWnd) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot == null) {
-        for (&timers, 0..) |*t, i| {
-            if (!t.active) {
-                slot = i;
-                break;
-            }
-        }
-    }
-
-    const s = slot orelse {
+    // The timer already armed under this id, else a free slot.
+    const t = for (&timers) |*t| {
+        if (t.active and t.id == nIDEvent and t.hwnd == hWnd) break t;
+    } else for (&timers) |*t| {
+        if (!t.active) break t;
+    } else {
         if (trace.enable_tracing) {
             trace.print("USER32: SetTimer(hwnd={x}, id={d}) failed: all {d} timer slots in use\n", .{ hWnd, nIDEvent, timers.len });
         }
         return 0;
     };
-    if (!timers[s].active) _ = active_timer_count.fetchAdd(1, .monotonic);
-    timers[s] = .{
+    if (!t.active) _ = active_timer_count.fetchAdd(1, .monotonic);
+    t.* = .{
         .hwnd = hWnd,
         .id = nIDEvent,
         .elapse_ms = if (uElapse < 10) 10 else uElapse, // Win32 minimum is 10ms
@@ -256,15 +242,14 @@ fn armTimer(hWnd: usize, nIDEvent: usize, uElapse: u32) usize {
 pub fn KillTimer(hWnd: usize, uIDEvent: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: KillTimer(hwnd={x}, id={d})\n", .{ hWnd, uIDEvent });
     timers_mutex.lock();
+    defer timers_mutex.unlock();
     for (&timers) |*t| {
         if (t.active and t.id == uIDEvent and t.hwnd == hWnd) {
             t.active = false;
             _ = active_timer_count.fetchSub(1, .monotonic);
-            timers_mutex.unlock();
             return 1;
         }
     }
-    timers_mutex.unlock();
     return 0; // Timer not found
 }
 

@@ -9,14 +9,7 @@ const w32 = @import("../constants.zig");
 const log = @import("../../log.zig");
 
 pub fn LoadIconA(hInstance: usize, lpIconName: usize) callconv(w32cc.WINAPI) usize {
-    var hInst = hInstance;
-    if (hInst == 0) {
-        hInst = state.main_module_handle;
-    }
-
-    const mod = state.moduleForInstance(hInst);
-
-    if (mod) |m| {
+    if (state.moduleForInstance(if (hInstance != 0) hInstance else state.main_module_handle)) |m| {
         if (lpIconName <= 0xFFFF) {
             if (trace.enable_tracing) trace.print("USER32: LoadIconA(ID={d})\n", .{lpIconName});
             const icon_parser = @import("../../loader/icon_parser.zig");
@@ -203,7 +196,7 @@ pub fn loadStringFromImage(image: []const u8, uID: u32, out_buf: [*]u8, max_len:
     var i: usize = 0;
     while (i < want) {
         if (written >= max_len - 1) break;
-        var unit = std.mem.readInt(u16, image[s.off + i * 2 ..][0..2], .little);
+        const unit = std.mem.readInt(u16, image[s.off + i * 2 ..][0..2], .little);
         i += 1;
         var cp: u21 = unit;
         if (unit >= 0xD800 and unit < 0xDC00) {
@@ -220,7 +213,6 @@ pub fn loadStringFromImage(image: []const u8, uID: u32, out_buf: [*]u8, max_len:
         } else if (unit >= 0xDC00 and unit < 0xE000) {
             cp = 0xFFFD;
         }
-        _ = &unit;
         out_buf[written] = ansi.codepointToByte(cp) orelse ansi.default_char;
         written += 1;
     }
@@ -425,6 +417,11 @@ fn loadBitmapFromPE(hInst: usize, lpBitmapName: usize) usize {
     return 0;
 }
 
+fn loadBitmap(hInstance: usize, lpBitmapName: usize) usize {
+    const bmp = loadBitmapFromPE(if (hInstance != 0) hInstance else state.main_module_handle, lpBitmapName);
+    return if (bmp != 0) bmp else 0xB17B0001; // Dummy bitmap handle
+}
+
 pub fn LoadBitmapA(hInstance: usize, lpBitmapName: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) {
         if (lpBitmapName <= 0xFFFF) {
@@ -433,11 +430,7 @@ pub fn LoadBitmapA(hInstance: usize, lpBitmapName: usize) callconv(w32cc.WINAPI)
             trace.print("USER32: LoadBitmapA(Name={s})\n", .{trace.c_span(lpBitmapName)});
         }
     }
-    var hInst = hInstance;
-    if (hInst == 0) hInst = state.main_module_handle;
-    const bmp = loadBitmapFromPE(hInst, lpBitmapName);
-    if (bmp != 0) return bmp;
-    return 0xB17B0001; // Dummy bitmap handle
+    return loadBitmap(hInstance, lpBitmapName);
 }
 
 pub fn LoadBitmapW(hInstance: usize, lpBitmapName: usize) callconv(w32cc.WINAPI) usize {
@@ -449,11 +442,7 @@ pub fn LoadBitmapW(hInstance: usize, lpBitmapName: usize) callconv(w32cc.WINAPI)
             trace.print("USER32: LoadBitmapW(Name={s})\n", .{window.wideToUtf8(lpBitmapName)});
         }
     }
-    var hInst = hInstance;
-    if (hInst == 0) hInst = state.main_module_handle;
-    const bmp = loadBitmapFromPE(hInst, lpBitmapName);
-    if (bmp != 0) return bmp;
-    return 0xB17B0001; // Dummy bitmap handle
+    return loadBitmap(hInstance, lpBitmapName);
 }
 
 // Tests
