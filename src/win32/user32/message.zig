@@ -248,8 +248,8 @@ pub fn DispatchMessageA(lpMsg: *user32.MSG) callconv(w32cc.WINAPI) isize {
     return 0;
 }
 
-/// How long GetMessageA waits between empty queue polls. Charged to the
-/// virtual clock under simulation, so the loop's cost is simulated time.
+/// What an empty GetMessageA pass charges the virtual clock under simulation,
+/// and how long it sleeps on hosts whose queue wait cannot block.
 const idle_poll_ns: u64 = std.time.ns_per_ms;
 /// Idle time after which an empty GetMessageA returns a synthetic WM_PAINT.
 const paint_interval_ns: u64 = 16 * idle_poll_ns;
@@ -258,6 +258,7 @@ pub fn GetMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilt
     if (trace.enable_tracing) trace.print("USER32: GetMessageA called\n", .{});
     var waited_ns: u64 = 0;
     while (true) {
+        const epoch = user32.queue_event.epoch();
         const result = PeekMessageA(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, w32.PM_REMOVE);
         if (result != 0) {
             // GetMessage returns 0 when it retrieves WM_QUIT — this is how the
@@ -290,8 +291,8 @@ pub fn GetMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilt
         // Flush any pending screen updates while idle
         const rend = @import("../../gui/renderer.zig");
         rend.flushScreenIfDirty();
-        runtime.pauseOrAdvance(idle_poll_ns);
-        waited_ns += idle_poll_ns;
+        // Due timers wake this through the dispatcher thread's post.
+        waited_ns += user32.queue_event.wait(epoch, paint_interval_ns - waited_ns, idle_poll_ns);
     }
 }
 
@@ -1761,13 +1762,21 @@ pub fn SendMessageTimeoutA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, 
     return SendMessageA(hWnd, Msg, wParam, lParam);
 }
 
-/// WaitMessage — blocks until a message is available in the queue.
-/// On real Windows this blocks the thread. We sleep briefly to avoid
-/// burning 100% CPU in the Delphi message loop.
+/// WaitMessage — blocks until the queue holds something or one frame passes.
+/// Real Windows has no time limit. Here the guest's next PeekMessage also
+/// flushes what its other threads drew, which wakes nobody.
 pub fn WaitMessage() callconv(w32cc.WINAPI) i32 {
-    const ns: u64 = 10 * 1000000; // 10ms
-    runtime.pauseOrAdvance(ns);
+    var seen = user32.queue_event.epoch();
+    // A stale epoch returns at once, yet still charges a virtual clock.
+    if (hasPendingCommand() or hasQueuedMessage() or user32.getNeedsPaint()) seen -%= 1;
+    _ = user32.queue_event.wait(seen, paint_interval_ns, 10 * std.time.ns_per_ms);
     return 1; // TRUE = success
+}
+
+fn hasPendingCommand() bool {
+    user32.pending_command_mutex.lock();
+    defer user32.pending_command_mutex.unlock();
+    return user32.pending_command != null;
 }
 
 /// Whether the posted-message ring is non-empty. The head/tail pair is
@@ -1789,20 +1798,25 @@ pub fn GetMessageTime() callconv(w32cc.WINAPI) i32 {
 
 pub fn stub_MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dwMilliseconds: u32, dwWakeMask: u32) callconv(w32cc.WINAPI) u32 {
     _ = .{ pHandles, fWaitAll, dwWakeMask };
-    // Poll the queue on the monotonic clock, sleeping the remaining
-    // interval in bounded chunks. Claiming the queue signaled before the
-    // deadline makes a guest with a long timeout spin. The handles are never
-    // tested.
+    // Only the message queue is watched: the handles are never tested. Block
+    // until a post or the deadline; claiming the queue signaled any earlier
+    // makes a guest with a long timeout spin.
     if (dwMilliseconds == 0) return if (hasQueuedMessage()) nCount else 0xFFFFFFFF; // WAIT_TIMEOUT
     const deadline_ms: i64 = if (dwMilliseconds == 0xFFFFFFFF)
         std.math.maxInt(i64)
     else
         runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
     while (true) {
+        const epoch = user32.queue_event.epoch();
         if (hasQueuedMessage()) return nCount;
         if (runtime.monoMilliTimestamp() >= deadline_ms) return 0xFFFFFFFF; // WAIT_TIMEOUT
-        const chunk_ms: u64 = @min(@as(u64, 10), @as(u64, @intCast(deadline_ms - runtime.monoMilliTimestamp())));
-        runtime.pauseOrAdvance(chunk_ms * std.time.ns_per_ms);
+        const left_ms: u64 = @intCast(@max(0, deadline_ms - runtime.monoMilliTimestamp()));
+        const poll_ms: u64 = @min(10, left_ms);
+        _ = user32.queue_event.wait(
+            epoch,
+            if (dwMilliseconds == 0xFFFFFFFF) null else left_ms * std.time.ns_per_ms,
+            poll_ms * std.time.ns_per_ms,
+        );
     }
 }
 
@@ -2459,4 +2473,52 @@ test "tree items append and read back through their own struct layout" {
     for (0..2) |i| try testing.expectEqual(@as(isize, @intCast(i)), SendMessageA(hwnd, 0x1100, 0, @bitCast(@intFromPtr(&insert))));
     try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x1100, 0, 0));
     try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x1105, 0, 0)); // TVM_GETCOUNT
+}
+
+test "WakeEvent: a wake after the epoch reading ends the wait" {
+    var event: user32.WakeEvent = .{};
+    // Woken before the sleep starts: an unbounded wait must not block.
+    const seen = event.epoch();
+    event.wake();
+    _ = event.wait(seen, null, 1);
+
+    // Woken from another thread while (or before) this one sleeps.
+    const waker = try std.Thread.spawn(.{}, user32.WakeEvent.wake, .{&event});
+    defer waker.join();
+    const before = event.epoch();
+    while (event.epoch() == seen +% 1) _ = event.wait(before, null, std.time.ns_per_ms);
+    try testing.expectEqual(seen +% 2, event.epoch());
+}
+
+test "WakeEvent: a virtual clock is charged the poll and never the limit" {
+    var clock = runtime.VirtualClock{ .now_ns = 1_700_000_000_000_000_000, .step_ns = 0 };
+    runtime.installVirtualClock(&clock);
+    defer runtime.useHostClock();
+    var event: user32.WakeEvent = .{};
+    try testing.expectEqual(@as(u64, 5), event.wait(event.epoch(), null, 5));
+    try testing.expectEqual(@as(u64, 5), event.wait(event.epoch() -% 1, 99, 5));
+    try testing.expectEqual(@as(i128, 1_700_000_000_000_000_010), clock.now_ns);
+    // WaitMessage and an expiring MsgWait charge what they always did.
+    _ = WaitMessage();
+    try testing.expectEqual(@as(i128, 1_700_000_000_010_000_010), clock.now_ns);
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), stub_MsgWaitForMultipleObjects(0, 0, 0, 25, 0));
+    try testing.expectEqual(@as(i128, 1_700_000_000_035_000_010), clock.now_ns);
+}
+
+test "a post ends an infinite MsgWaitForMultipleObjects" {
+    user32.pending_command_mutex.lock();
+    const saved_head = user32.pending_messages_head;
+    const saved_tail = user32.pending_messages_tail;
+    user32.pending_messages_head = 0;
+    user32.pending_messages_tail = 0;
+    user32.pending_command_mutex.unlock();
+    defer {
+        user32.pending_command_mutex.lock();
+        user32.pending_messages_head = saved_head;
+        user32.pending_messages_tail = saved_tail;
+        user32.pending_command_mutex.unlock();
+    }
+    const poster = try std.Thread.spawn(.{}, user32.postMessageTo, .{ 0x1234, w32.WM_USER, 0, 0 });
+    defer poster.join();
+    try testing.expectEqual(@as(u32, 3), stub_MsgWaitForMultipleObjects(3, 0, 0, 0xFFFFFFFF, 0));
 }

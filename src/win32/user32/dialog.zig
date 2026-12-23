@@ -100,7 +100,9 @@ pub fn DialogBoxParamA(hInstance: usize, lpTemplateName: usize, hWndParent: usiz
 /// Modal message loop: processes messages and routes WM_COMMAND to the DlgProc.
 /// Blocks until EndDialog sets modal_dialog_dismissed.
 fn modalMessageLoop(dlgproc: usize) void {
-    while (!modal_dialog_dismissed.load(.acquire)) {
+    while (true) {
+        const epoch = user32.queue_event.epoch();
+        if (modal_dialog_dismissed.load(.acquire)) break;
         var got_message = false;
 
         // Check for pending command (WM_COMMAND from WebSocket/menu)
@@ -161,7 +163,7 @@ fn modalMessageLoop(dlgproc: usize) void {
             // Avoid busy-waiting; the wait is simulated time under a virtual
             // clock, so a modal dialog advances the guest's timeline the same
             // way on every replay.
-            @import("../../runtime.zig").pauseOrAdvance(1 * std.time.ns_per_ms);
+            _ = user32.queue_event.wait(epoch, null, 1 * std.time.ns_per_ms);
         }
     }
 }
@@ -171,6 +173,7 @@ fn handleModalCancel() void {
     if (modal_dialog_active.load(.acquire)) {
         modal_dialog_result.store(0, .release);
         modal_dialog_dismissed.store(true, .release); // IDCANCEL equivalent
+        user32.queue_event.wake();
     }
 }
 
@@ -181,6 +184,7 @@ pub fn EndDialog(hDlg: usize, nResult: isize) callconv(w32cc.WINAPI) i32 {
     if (modal_dialog_active.load(.acquire)) {
         modal_dialog_result.store(nResult, .release);
         modal_dialog_dismissed.store(true, .release);
+        user32.queue_event.wake();
     }
     return 1;
 }

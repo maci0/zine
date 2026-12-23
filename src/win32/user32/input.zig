@@ -97,8 +97,12 @@ fn safeMilliTs() i64 {
     return @import("../../runtime.zig").monoMilliTimestamp();
 }
 
-/// Spawn the WM_TIMER dispatcher thread on first SetTimer. It wakes every
-/// 10ms, posts WM_TIMER for expired timers, and needs no guest interaction.
+/// Woken when a timer is armed, so the dispatcher re-reads its next due time.
+var timer_event: user32.WakeEvent = .{};
+
+/// Spawn the WM_TIMER dispatcher thread on first SetTimer. It sleeps until
+/// the next due time, posts WM_TIMER for expired timers, and needs no guest
+/// interaction.
 /// No-op on WASI, which has no threads; the message pump still expires timers
 /// there when the guest pumps messages, so WM_TIMER is delivered either way.
 fn ensureTimerThread() void {
@@ -170,6 +174,7 @@ pub fn claimDueTimer(now: i64) ?DueTimer {
 
 fn timerThread() void {
     while (true) {
+        const epoch = timer_event.epoch();
         const now = safeMilliTs();
         // Collect under the lock, post after releasing it. Unlocking per timer
         // and resuming the same walk let SetTimer reuse a slot the scan had
@@ -177,11 +182,17 @@ fn timerThread() void {
         // a slot twice when KillTimer freed it for a new id mid-pass.
         var due: [timers.len]DueTimer = undefined;
         var due_count: usize = 0;
+        // Time to the earliest next expiry; null while no timer is armed.
+        var next_ns: ?u64 = null;
         timers_mutex.lock();
         for (&timers) |*t| {
             if (advanceDue(t, now)) {
                 due[due_count] = .{ .hwnd = t.hwnd, .id = t.id };
                 due_count += 1;
+            }
+            if (t.active) {
+                const left_ns = @as(u64, @intCast(t.last_fire + t.elapse_ms - now)) * std.time.ns_per_ms;
+                next_ns = @min(next_ns orelse left_ns, left_ns);
             }
         }
         timers_mutex.unlock();
@@ -192,7 +203,7 @@ fn timerThread() void {
         // Under a virtual clock each pass advances simulated time instead of
         // sleeping, so WM_TIMER fires after a count of passes that does not
         // depend on how fast the host is.
-        @import("../../runtime.zig").pauseOrAdvance(10 * std.time.ns_per_ms);
+        _ = timer_event.wait(epoch, next_ns, 10 * std.time.ns_per_ms);
     }
 }
 
@@ -208,11 +219,12 @@ pub fn SetTimer(hWnd: usize, nIDEvent: usize, uElapse: u32, lpTimerFunc: usize) 
 /// stored leaves the guest waiting for WM_TIMER messages that cannot arrive.
 ///
 /// The slot scan and the store are one critical section. timerThread walks the
-/// same array under timers_mutex every 10ms and rewrites last_fire, so scanning
+/// same array under timers_mutex and rewrites last_fire, so scanning
 /// unlocked both raced on the entries and let the thread observe a half-written
 /// TimerEntry (new id paired with the old hwnd) and post a WM_TIMER carrying a
 /// mix of two timers' identity.
 fn armTimer(hWnd: usize, nIDEvent: usize, uElapse: u32) usize {
+    defer timer_event.wake(); // After the unlock: the dispatcher takes the lock.
     timers_mutex.lock();
     defer timers_mutex.unlock();
 
