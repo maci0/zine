@@ -24,7 +24,7 @@ const msvcrt = @import("../msvcrt/state.zig");
 /// spawned) past host exit. A group signal fails with ESRCH when the
 /// child never became a leader (spawn raced exec, or a test fork), so
 /// fall back to the single pid: the leader still dies either way.
-fn signalChildGroup(pid: i32, sig: std.os.linux.SIG) void {
+fn signalChildGroup(pid: i32, sig: std.posix.SIG) void {
     if (pid <= 0) return;
     if (comptime @import("builtin").target.os.tag == .linux) {
         const rc = std.os.linux.kill(-pid, sig);
@@ -34,7 +34,8 @@ fn signalChildGroup(pid: i32, sig: std.os.linux.SIG) void {
             return;
         }
     }
-    _ = std.os.linux.kill(pid, sig);
+    // A child that ended meanwhile is what the signal is for.
+    std.posix.kill(pid, sig) catch {};
 }
 
 /// SIGTERM a live child, then reap it, escalating to SIGKILL (uncatchable)
@@ -43,20 +44,32 @@ fn signalChildGroup(pid: i32, sig: std.os.linux.SIG) void {
 /// `child.id` once reaped; an error leaves it set beside a possible zombie.
 fn terminateChild(child: *std.process.Child) !void {
     const pid = child.id orelse return;
-    signalChildGroup(pid, std.os.linux.SIG.TERM);
+    signalChildGroup(pid, .TERM);
     for (0..100) |_| {
-        var wait_status: i32 = 0;
-        const wrc = std.os.linux.waitpid(pid, &wait_status, std.os.linux.W.NOHANG);
-        const errno = std.os.linux.errno(wrc);
-        if ((errno == .SUCCESS and wrc != 0) or errno == .CHILD) {
+        if (pollChildExit(pid) != .running) {
             child.id = null;
             return;
         }
         runtime.pauseOrAdvance(1 * std.time.ns_per_ms);
     }
-    signalChildGroup(pid, std.os.linux.SIG.KILL);
+    signalChildGroup(pid, .KILL);
     _ = try child.wait(runtime.io());
     child.id = null;
+}
+
+const ChildPoll = union(enum) { running, exited: u32, unknown };
+
+/// Reaps `pid` when it has ended, without blocking.
+fn pollChildExit(pid: i32) ChildPoll {
+    var status: i32 = 0;
+    const waited = if (comptime @import("builtin").target.os.tag == .linux) blk: {
+        const rc = std.os.linux.waitpid(pid, &status, std.posix.W.NOHANG);
+        break :blk @as(i32, @truncate(@as(isize, @bitCast(rc))));
+    } else std.c.waitpid(pid, &status, std.posix.W.NOHANG);
+    if (waited == 0) return .running;
+    if (waited != pid) return .unknown;
+    const bits: u32 = @bitCast(status);
+    return .{ .exited = if (std.posix.W.IFEXITED(bits)) std.posix.W.EXITSTATUS(bits) else 1 };
 }
 
 /// Detect if a Win32 path references a system directory.
@@ -81,27 +94,14 @@ fn isSystemDirPath(path: []const u8) bool {
     return false;
 }
 
-const EXCEPTION_POINTERS = extern struct {
-    ExceptionRecord: *const @import("../../teb_layout.zig").EXCEPTION_RECORD,
-    ContextRecord: *const @import("../../teb_layout.zig").CONTEXT,
-};
-
-/// Reused guest stack for the WASM DllMain runs below, one allocation per
-/// GuestMemory instance (mirrors wndproc_stack_va in user32.zig). The heap
-/// cursor guestAlloc bumps never rewinds, so a fresh 64-byte allocation per
-/// LoadLibrary leaked on every call and a guest loading DLLs in a loop
-/// exhausted the heap; the runs are strictly sequential, so one region
-/// serves every DllMain. 64 bytes holds the four pushes the run makes.
-var dllmain_stack_va: u32 = 0;
-var dllmain_stack_owner: ?*const anyopaque = null;
-
 /// Called when an exception occurs that is not handled by any exception handlers.
 /// Implementation status: Fully implemented (logs and exits)
-pub fn UnhandledExceptionFilter(ExceptionInfo: usize) callconv(w32cc.WINAPI) u32 {
-    if (ExceptionInfo != 0) {
-        const ptrs = @as(*EXCEPTION_POINTERS, @ptrFromInt(ExceptionInfo));
-        const code = ptrs.ExceptionRecord.ExceptionCode;
-        const addr = ptrs.ExceptionRecord.ExceptionAddress;
+pub fn UnhandledExceptionFilter(ExceptionInfo: ?*align(1) const [2]u32) callconv(w32cc.WINAPI) u32 {
+    // EXCEPTION_POINTERS: guest addresses of the record and the context.
+    if (ExceptionInfo) |ptrs| {
+        const record = @as(*align(1) const @import("../../teb_layout.zig").EXCEPTION_RECORD, @ptrFromInt(trace.addr(ptrs[0])));
+        const code = record.ExceptionCode;
+        const addr = record.ExceptionAddress;
 
         // STATUS_FATAL_APP_EXIT (0x40000015) from _amsg_exit (R6025 pure virtual, etc.)
         // Suppress and continue — the app may recover.
@@ -114,7 +114,7 @@ pub fn UnhandledExceptionFilter(ExceptionInfo: usize) callconv(w32cc.WINAPI) u32
 
         const renderer = @import("../../gui/renderer.zig");
         var buf: [512]u8 = undefined;
-        const text = std.mem.print(&buf, "This program has performed an illegal operation and will be shut down.\\n\\nException Code: 0x{X}\\nFault Address: 0x{X}", .{ code, addr }) catch "Error";
+        const text = std.mem.print(&buf, "This program has performed an illegal operation and will be shut down.\n\nException Code: 0x{X}\nFault Address: 0x{X}", .{ code, addr }) catch "Error";
         renderer.showMessageBox("Application Error", text);
     }
 
@@ -133,7 +133,6 @@ pub fn UnhandledExceptionFilter(ExceptionInfo: usize) callconv(w32cc.WINAPI) u32
 /// No-op on non-native/WASM-nested runs, where the host owns the children.
 pub fn reapAllChildrenOnExit() void {
     if (comptime !platform.is_native) return;
-    if (comptime @import("builtin").target.os.tag != .linux) return;
     child_procs_mutex.lock();
     defer child_procs_mutex.unlock();
     for (&child_procs) |*cp| {
@@ -188,8 +187,10 @@ pub fn stub_DisableThreadLibraryCalls(hLibModule: ?*anyopaque) callconv(w32cc.WI
 /// Implementation status: Partially implemented (supports DLL loading and builtin stubs)
 pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
     if (lpFileName_ptr == 0) return 0;
-    const name = trace.c_span(lpFileName_ptr);
+    return loadLibrary(trace.c_span(lpFileName_ptr));
+}
 
+fn loadLibrary(name: []const u8) usize {
     if (trace.enable_tracing) trace.print("KERNEL32: LoadLibraryA('{s}')\n", .{name});
 
     if (state.global_env) |genv| {
@@ -238,58 +239,10 @@ pub fn LoadLibraryA(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
             if (mod.attached.cmpxchgStrong(false, true, .acq_rel, .acquire) == null) {
                 const opt_header = &mod.parser.getNtHeaders().OptionalHeader;
                 if (opt_header.AddressOfEntryPoint != 0) {
-                    if (comptime !platform.is_wasm) {
-                        const entry_point_addr = @intFromPtr(mod.mapped_memory.ptr) + opt_header.AddressOfEntryPoint;
-                        if (trace.enable_tracing) trace.print("KERNEL32: Executing DllMain for {s} at {x}\n", .{ load_name, entry_point_addr });
-                        if (comptime platform.is_x86_64) {
-                            const compat_thunks_mod = @import("../../x86/compat_thunks.zig");
-                            _ = compat_thunks_mod.callCompat32(
-                                @truncate(entry_point_addr),
-                                @truncate(@intFromPtr(mod.mapped_memory.ptr)),
-                                1, // DLL_PROCESS_ATTACH
-                                0, // lpReserved
-                            );
-                        } else {
-                            const DllMain = @as(*const fn (usize, u32, usize) callconv(w32cc.WINAPI) i32, @ptrFromInt(entry_point_addr));
-                            const ret = DllMain(@intFromPtr(mod.mapped_memory.ptr), 1, 0);
-                            if (trace.enable_tracing) trace.print("KERNEL32: DllMain returned {d}\n", .{ret});
-                        }
-                    } else {
-                        const shared = @import("../shared.zig");
-                        if (x86_memory.guest_memory) |gmem| {
-                            const stack_owner = @as(?*const anyopaque, @ptrCast(x86_memory.guest_memory));
-                            if (dllmain_stack_owner != stack_owner) {
-                                dllmain_stack_va = gmem.guestAlloc(64);
-                                dllmain_stack_owner = stack_owner;
-                            }
-                            const stack_base = dllmain_stack_va;
-                            if (stack_base != 0) {
-                                const x86_cpu = @import("../../x86/cpu.zig");
-                                const x86_execute = @import("../../x86/execute.zig");
-                                var temp_cpu = x86_cpu.Cpu{};
-                                temp_cpu.memory = gmem.*;
-                                if (shared.child_cpu) |child| {
-                                    temp_cpu.fs_base = child.fs_base;
-                                }
-
-                                temp_cpu.memory.write8(stack_base, 0xF4); // HLT
-
-                                temp_cpu.esp = stack_base + 64;
-                                temp_cpu.push32(0); // lpReserved
-                                temp_cpu.push32(1); // DLL_PROCESS_ATTACH
-                                temp_cpu.push32(@truncate(mod.image_base)); // hModule
-                                temp_cpu.push32(stack_base); // Return to HLT
-
-                                temp_cpu.eip = @truncate(mod.image_base + opt_header.AddressOfEntryPoint);
-
-                                if (trace.enable_tracing) trace.print("KERNEL32: Executing DllMain for {s} at guest {x} (WASM emulator)\n", .{ load_name, temp_cpu.eip });
-
-                                x86_execute.run(&temp_cpu);
-
-                                if (trace.enable_tracing) trace.print("KERNEL32: DllMain (WASM) returned {d}\n", .{temp_cpu.eax});
-                            }
-                        }
-                    }
+                    if (trace.enable_tracing) trace.print("KERNEL32: Executing DllMain for {s} at {x}\n", .{ load_name, mod.image_base + opt_header.AddressOfEntryPoint });
+                    const DLL_PROCESS_ATTACH = 1;
+                    const ret = @import("../com.zig").callGuest(mod.image_base + opt_header.AddressOfEntryPoint, .{ mod.image_base, DLL_PROCESS_ATTACH, 0 });
+                    if (trace.enable_tracing) trace.print("KERNEL32: DllMain returned {d}\n", .{ret});
                 }
             }
 
@@ -484,11 +437,13 @@ pub fn GetModuleHandleA(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
     const frame_addr = @frameAddress();
     if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA esp={x}\n", .{frame_addr});
 
-    if (lpModuleName_ptr == 0) {
-        return state.main_module_handle;
-    }
-    const name = trace.c_span(lpModuleName_ptr);
+    return moduleHandle(if (lpModuleName_ptr == 0) null else trace.c_span(lpModuleName_ptr));
+}
 
+/// Handle of the loaded or built-in module `module_name`, 0 when there is
+/// none; null names the main module.
+fn moduleHandle(module_name: ?[]const u8) usize {
+    const name = module_name orelse return state.main_module_handle;
     if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA('{s}')\n", .{name});
 
     if (state.global_env) |genv| {
@@ -497,7 +452,8 @@ pub fn GetModuleHandleA(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
         const basename = name[kernel32_path.fileNameStart(u8, name)..];
 
         if (genv.registry.findModuleByName(name)) |found| {
-            const handle = @intFromPtr(found.mapped_memory.ptr);
+            // As LoadLibrary returns it: the image's guest address.
+            const handle = found.image_base;
             if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleA -> {x}\n", .{handle});
             return handle;
         }
@@ -526,14 +482,8 @@ pub fn GetModuleHandleA(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
 
 /// Implementation status: Partially implemented
 pub fn GetModuleHandleW(lpModuleName_ptr: usize) callconv(w32cc.WINAPI) usize {
-    if (lpModuleName_ptr == 0) {
-        return state.main_module_handle;
-    }
-    // Convert wide string to narrow, then delegate to the A version
-    var narrow_buf: [256]u8 = undefined;
-    const name = ansi.narrowWide(trace.c_span_w(lpModuleName_ptr), &narrow_buf);
-    if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleW('{s}')\n", .{name});
-    return GetModuleHandleA(@intFromPtr(name.ptr));
+    var narrow_buf: [1024]u8 = undefined;
+    return moduleHandle(if (lpModuleName_ptr == 0) null else ansi.narrowWide(trace.c_span_w(lpModuleName_ptr), &narrow_buf));
 }
 
 /// Guest VAs of the command-line strings handed back to the x86 code, 0
@@ -624,13 +574,15 @@ pub fn GetCurrentThreadId() callconv(w32cc.WINAPI) u32 {
 /// Implementation status: Partially implemented
 pub fn SetEnvironmentVariableA(lpName: usize, lpValue: usize) callconv(w32cc.WINAPI) i32 {
     if (lpName == 0) return 0;
-    const name = trace.c_span(lpName);
+    return setEnvironmentVariable(trace.c_span(lpName), if (lpValue == 0) null else trace.c_span(lpValue));
+}
+
+fn setEnvironmentVariable(name: []const u8, new_value: ?[]const u8) i32 {
     // The name may be cached from the inherited block; drop that copy before
     // the override below replaces it.
     @import("../shared.zig").invalidateEnvCache(name);
     // Win32 contract: lpValue == NULL deletes the variable.
-    if (lpValue != 0) {
-        const value = trace.c_span(lpValue);
+    if (new_value) |value| {
         if (trace.enable_tracing) trace.print("KERNEL32: SetEnvironmentVariableA('{s}', '{s}')\n", .{ name, log.redactEnvValue(name, value) });
         return if (msvcrt.setEnvVar(name, value)) 1 else 0;
     }
@@ -867,19 +819,16 @@ fn adoptReservedChild(cp: *ChildProc, child: if (platform.is_native) std.process
 /// the table fills and spawns start failing.
 pub fn reapExitedChildren() void {
     if (comptime !platform.is_native) return;
-    if (comptime @import("builtin").target.os.tag != .linux) return;
     child_procs_mutex.lock();
     defer child_procs_mutex.unlock();
     for (&child_procs) |*cp| {
         if (cp.reserved or cp.handle == 0 or cp.exitCode() != null) continue;
         const child = &(cp.child orelse continue);
         const id = child.id orelse continue;
-        var wait_status: i32 = 0;
-        const wrc = std.os.linux.waitpid(@intCast(id), &wait_status, std.os.linux.W.NOHANG);
-        const waited: isize = @bitCast(wrc);
-        if (waited != id) continue; // still running (0) or error (<0)
-        const status: u32 = @bitCast(wait_status);
-        cp.setExitCode(if (std.posix.W.IFEXITED(status)) @as(u32, std.posix.W.EXITSTATUS(status)) else 1);
+        switch (pollChildExit(id)) {
+            .exited => |code| cp.setExitCode(code),
+            .running, .unknown => continue,
+        }
         // The closed entry's child was reaped above even though no wait
         // will ever name it again; dropping its handle here makes the slot
         // evictable by the next `reserveChildSlot` scan (which requires a
@@ -2079,8 +2028,7 @@ pub fn LoadLibraryW(lpFileName_ptr: usize) callconv(w32cc.WINAPI) usize {
     // Convert wide to narrow
     var narrow_buf: [1024]u8 = undefined;
     const name = ansi.narrowWide(wstr, &narrow_buf);
-    // Delegate to LoadLibraryA
-    return LoadLibraryA(@intFromPtr(name.ptr));
+    return loadLibrary(name);
 }
 
 /// Implementation status: Stub
@@ -2100,16 +2048,19 @@ pub fn stub_SetHandleInformation(hObject: usize, dwMask: u32, dwFlags: u32) call
     return 1;
 }
 
+fn missingParameter() i32 {
+    kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
+    return 0;
+}
+
 /// Implementation status: Partially implemented
-pub fn CreatePipe(hReadPipe: usize, hWritePipe: usize, lpPipeAttributes: usize, nSize: u32) callconv(w32cc.WINAPI) i32 {
+pub fn CreatePipe(hReadPipe: ?*align(1) u32, hWritePipe: ?*align(1) u32, lpPipeAttributes: usize, nSize: u32) callconv(w32cc.WINAPI) i32 {
     _ = lpPipeAttributes;
     _ = nSize;
     if (trace.enable_tracing) trace.print("KERNEL32: CreatePipe()\n", .{});
 
-    if (hReadPipe == 0 or hWritePipe == 0) {
-        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
-        return 0;
-    }
+    const read = hReadPipe orelse return missingParameter();
+    const write = hWritePipe orelse return missingParameter();
 
     if (comptime !platform.is_native) {
         // WASM: can't create pipes
@@ -2125,8 +2076,8 @@ pub fn CreatePipe(hReadPipe: usize, hWritePipe: usize, lpPipeAttributes: usize, 
         kernel32_error.SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
         return 0;
     };
-    @as(*u32, @ptrFromInt(hReadPipe)).* = @bitCast(fds[0]);
-    @as(*u32, @ptrFromInt(hWritePipe)).* = @bitCast(fds[1]);
+    read.* = @bitCast(fds[0]);
+    write.* = @bitCast(fds[1]);
     if (trace.enable_tracing) trace.print("KERNEL32: CreatePipe -> read={d}, write={d}\n", .{ fds[0], fds[1] });
     return 1; // TRUE
 }
@@ -2155,23 +2106,11 @@ pub fn LoadLibraryExW(lpLibFileName: usize, hFile: usize, dwFlags: u32) callconv
 }
 
 /// Implementation status: Partially implemented
-pub fn GetModuleHandleExW(dwFlags: u32, lpModuleName: usize, phModule: usize) callconv(w32cc.WINAPI) i32 {
+pub fn GetModuleHandleExW(dwFlags: u32, lpModuleName: usize, phModule: ?*align(1) u32) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetModuleHandleExW(flags=0x{X})\n", .{dwFlags});
 
-    var handle: usize = 0;
-
-    if (lpModuleName == 0) {
-        // NULL module name = main exe
-        handle = state.main_module_handle;
-    } else {
-        // Convert wide to narrow and use existing GetModuleHandleA
-        var narrow_buf: [1024]u8 = undefined;
-        handle = GetModuleHandleA(@intFromPtr(ansi.narrowWide(trace.c_span_w(lpModuleName), &narrow_buf).ptr));
-    }
-
-    if (phModule != 0) {
-        @as(*u32, @ptrFromInt(phModule)).* = @truncate(handle);
-    }
+    const handle = GetModuleHandleW(lpModuleName);
+    if (phModule) |out| out.* = @truncate(handle);
     return if (handle != 0) 1 else 0;
 }
 
@@ -2241,16 +2180,16 @@ pub fn stub_TerminateProcess(hProcess: usize, uExitCode: u32) callconv(w32cc.WIN
 }
 
 /// Implementation status: Partially implemented
-pub fn GetExitCodeProcess(hProcess: usize, lpExitCode: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpExitCode == 0) return 1;
+pub fn GetExitCodeProcess(hProcess: usize, lpExitCode: ?*align(1) u32) callconv(w32cc.WINAPI) i32 {
+    const out = lpExitCode orelse return 1;
 
     if (getChildProc(hProcess)) |cp| {
         defer releaseChildProc(cp);
-        @as(*u32, @ptrFromInt(lpExitCode)).* = cp.exitCode() orelse 259; // STILL_ACTIVE
+        out.* = cp.exitCode() orelse 259; // STILL_ACTIVE
         return 1;
     }
 
-    @as(*u32, @ptrFromInt(lpExitCode)).* = 0;
+    out.* = 0;
     return 1; // TRUE
 }
 
@@ -2264,7 +2203,7 @@ pub fn GetExitCodeThread(hThread: usize, lpExitCode: usize) callconv(w32cc.WINAP
     if (getThreadInfo(hThread)) |ti| {
         defer releaseThreadInfoRef(ti);
         const code: u32 = if (ti.isRunning()) 259 else ti.exitCode(); // STILL_ACTIVE
-        @as(*u32, @ptrFromInt(trace.addr(lpExitCode))).* = code;
+        @as(*align(1) u32, @ptrFromInt(trace.addr(lpExitCode))).* = code;
         return 1;
     }
     kernel32_error.SetLastError(6); // ERROR_INVALID_HANDLE
@@ -2295,7 +2234,7 @@ fn copyExeDirPath(buf: [*]u8, size: u32, file_name: []const u8) ?u32 {
 pub fn GetModuleFileNameA_Full(hModule: usize, lpFilename: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("KERNEL32: GetModuleFileNameA(hModule={x})\n", .{hModule});
     if (lpFilename == 0 or nSize == 0) return 0;
-    const buf = @as([*]u8, @ptrFromInt(lpFilename));
+    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpFilename)));
 
     // For the main module (hModule == 0 or matches main_module_handle), return real exe path
     if (hModule == 0 or hModule == state.main_module_handle) {
@@ -2429,10 +2368,9 @@ pub fn SetEnvironmentVariableW(lpName: usize, lpValue: usize) callconv(w32cc.WIN
     if (name_w.len == 0) return 0;
     var name_buf: [512]u8 = undefined;
     const name = ansi.narrowWide(name_w, &name_buf);
-    if (lpValue == 0) return SetEnvironmentVariableA(@intFromPtr(name.ptr), 0);
-    var value_buf: [1024]u8 = undefined;
-    const value = ansi.narrowWide(trace.c_span_w(lpValue), &value_buf);
-    return SetEnvironmentVariableA(@intFromPtr(name.ptr), @intFromPtr(value.ptr));
+    // Values run up to 32767 characters.
+    var value_buf: [32768]u8 = undefined;
+    return setEnvironmentVariable(name, if (lpValue == 0) null else ansi.narrowWide(trace.c_span_w(lpValue), &value_buf));
 }
 
 /// Expands every `%NAME%` in `src` through the guest environment (guest
@@ -2842,6 +2780,20 @@ test "interpreted threads and callbacks run on guest addresses" {
         try std.testing.expectEqual(case[2], memory.read32(0x402020));
     }
 }
+
+test "UnhandledExceptionFilter reads 32-bit exception pointers" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const teb = @import("../../teb_layout.zig");
+    const mem = try platform.mmap(null, 4096, false, -1, 0, false, false);
+    defer platform.munmap(mem);
+    const record: *teb.EXCEPTION_RECORD = @ptrCast(mem.ptr);
+    record.ExceptionCode = 0x40000015; // the one code it lets continue
+    // The word after the pair is not part of either pointer.
+    const words: *[3]u32 = @ptrCast(@alignCast(mem.ptr + 1024));
+    words.* = .{ @intCast(@intFromPtr(record)), 0xDEAD, 0xBEEF };
+    try std.testing.expectEqual(0xFFFFFFFF, UnhandledExceptionFilter(words[0..2]));
+}
+
 test "thread handles derive from the slot, not a marching counter" {
     const saved_registry = thread_registry;
     defer thread_registry = saved_registry;
