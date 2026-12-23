@@ -95,6 +95,10 @@ const SoundBufferState = struct {
 var buffer_pool: [MAX_SOUND_BUFFERS]SoundBufferState = @as([MAX_SOUND_BUFFERS]SoundBufferState, @splat(.{}));
 var buffer_pool_count: u32 = 0;
 
+/// The primary buffer every guest shares. It has a format, a volume and a play
+/// state of its own, but no samples: nothing mixes from it.
+var primary_buffer: SoundBufferState = .{};
+
 /// Look up buffer state by `this` COM pointer. Caller must hold
 /// `dsound_mutex` (the pool swap/claim races otherwise).
 inline fn findBufferLocked(this: usize) ?*SoundBufferState {
@@ -102,9 +106,7 @@ inline fn findBufferLocked(this: usize) ?*SoundBufferState {
         if (i >= buffer_pool_count) break;
         if (@intFromPtr(&buf.com_obj) == this) return buf;
     }
-    // Fall back to buffer 0 if found
-    if (buffer_pool_count > 0) return &buffer_pool[0];
-    return null;
+    return if (@intFromPtr(&primary_buffer.com_obj) == this) &primary_buffer else null;
 }
 
 /// Value copy of a buffer's fields. SoundBufferState holds a guest-
@@ -120,7 +122,6 @@ fn snapshotBuffer(this: usize) ?SoundBufferState {
 // --- COM Instances ---
 
 var global_dsound: IDirectSound = undefined;
-var global_dsbuffer_primary: IDirectSoundBuffer = undefined;
 var dsound_vtbl: IDirectSoundVtbl = undefined;
 var dsbuffer_vtbl: IDirectSoundBufferVtbl = undefined;
 
@@ -191,7 +192,7 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
         if (desc.dwFlags & w32.DSBCAPS_PRIMARYBUFFER != 0) {
             if (trace.enable_tracing) trace.print("DSOUND:   -> primary buffer\n", .{});
             if (ppDSBuffer != 0) {
-                @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = @truncate(@intFromPtr(&global_dsbuffer_primary));
+                @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = @truncate(@intFromPtr(&primary_buffer.com_obj));
             }
             return 0;
         }
@@ -376,7 +377,8 @@ fn dsbuffer_Lock(this: usize, dwOffset: u32, dwBytes: u32, ppvAudioPtr1: usize, 
 
     var offset = dwOffset;
     var bytes = dwBytes;
-    if (buf.size == 0) return 0;
+    // Only the primary has no samples; writing to it takes DSSCL_WRITEPRIMARY.
+    if (buf.size == 0) return @bitCast(@as(u32, 0x88780046)); // DSERR_PRIOLEVEL
 
     if (dwFlags & w32.DSBLOCK_FROMWRITECURSOR != 0) {
         // Advance the live buffer (not this snapshot) so the write cursor
@@ -524,6 +526,7 @@ fn pushAudioWithEffects(snap: SoundBufferState, raw: []const u8) void {
 
 /// Tells the backend the buffer's format, once per SetFormat.
 fn sendFormatOnce(buf: SoundBufferState) void {
+    if (buf.size == 0) return; // the primary: the secondary buffers carry the samples
     dsound_mutex.lock();
     const need_fmt = !format_sent;
     if (need_fmt) format_sent = true;
@@ -736,6 +739,11 @@ fn dsbuffer_Release(this: *anyopaque) callconv(w32cc.WINAPI) u32 {
         dsound_mutex.unlock();
         return 0;
     };
+    if (live == &primary_buffer) {
+        live.playing = false;
+        dsound_mutex.unlock();
+        return 0;
+    }
     const data_ptr = live.data;
     const had_data = live.has_data;
     live.has_data = false;
@@ -794,7 +802,7 @@ pub fn register(environment: *env.Environment) !void {
     };
 
     global_dsound.lpVtbl = @truncate(@intFromPtr(&dsound_vtbl));
-    global_dsbuffer_primary.lpVtbl = @truncate(@intFromPtr(&dsbuffer_vtbl));
+    primary_buffer.com_obj.lpVtbl = @truncate(@intFromPtr(&dsbuffer_vtbl));
 
     const builtin_module = "DSOUND.dll";
     try environment.addBuiltinExportComptime(builtin_module, ordinals.DSOUND.DirectSoundCreate, stub_DirectSoundCreate);
@@ -918,4 +926,34 @@ test "buffers handed out by Lock lie below 4 GiB" {
     var locked: [4]u32 = @splat(0);
     try std.testing.expectEqual(@as(i32, 0), dsbuffer_Lock(buffer, 0, 4096, @intFromPtr(&locked[0]), @intFromPtr(&locked[1]), @intFromPtr(&locked[2]), @intFromPtr(&locked[3]), 0));
     try std.testing.expectEqual(@intFromPtr(data), locked[0]);
+}
+
+test "the primary buffer does not stand in for the first secondary buffer" {
+    const state = @import("kernel32/state.zig");
+    var environment = env.Environment.init(std.heap.page_allocator);
+    defer environment.deinit();
+    const saved_env = state.global_env;
+    state.global_env = &environment;
+    defer state.global_env = saved_env;
+    try register(&environment);
+
+    var desc = w32.DSBUFFERDESC{ .dwSize = 20, .dwFlags = 0, .dwBufferBytes = 4096, .dwReserved = 0, .lpwfxFormat = 0 };
+    var secondary: u32 = 0;
+    _ = dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&secondary), 0);
+    defer _ = dsbuffer_Release(@ptrFromInt(secondary));
+    desc.dwFlags = w32.DSBCAPS_PRIMARYBUFFER;
+    desc.dwBufferBytes = 0;
+    var primary: u32 = 0;
+    _ = dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&primary), 0);
+    _ = dsbuffer_SetVolume(primary, -1000);
+    _ = dsbuffer_Play(primary, 0, 0, 1);
+    _ = dsbuffer_Release(@ptrFromInt(primary));
+
+    var volume: i32 = 1;
+    var status: u32 = 99;
+    _ = dsbuffer_GetVolume(secondary, @intFromPtr(&volume));
+    _ = dsbuffer_GetStatus(secondary, @intFromPtr(&status));
+    try std.testing.expectEqual(@as(i32, 0), volume);
+    try std.testing.expectEqual(@as(u32, 0), status);
+    try std.testing.expectEqual(@as(u32, 4096), snapshotBuffer(secondary).?.size);
 }
