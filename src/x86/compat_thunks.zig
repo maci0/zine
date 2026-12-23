@@ -253,14 +253,9 @@ fn runHelper(uctx: *@import("../platform/signal_context.zig").ucontext_t, helper
     for (cpu.gprs(), registers) |*value, register| value.* = @truncate(gregs[register]);
     cpu.esp = guest_esp;
     switch (helper) {
-        // Converted here: the emulated x87 stack holds f64, 11 bits short.
         ._ftol => {
-            const value = popSt0(uctx.mcontext.fpregs);
-            // False for NaN too, which gives the integer indefinite.
-            const result: i64 = if (@abs(value) < 0x1p63) @intFromFloat(value) else std.math.minInt(i64);
-            cpu.eax = @truncate(@as(u64, @bitCast(result)));
-            cpu.edx = @truncate(@as(u64, @bitCast(result)) >> 32);
-            cpu.eip = ret_addr;
+            cpu.fpu.push(popSt0(uctx.mcontext.fpregs));
+            helper.run(&cpu, ret_addr);
         },
         ._EH_prolog => {
             // The TEB's own address, the base of the guest's FS.
