@@ -1057,12 +1057,17 @@ const build_options = @import("build_options");
 
 var global_jit_ptr: ?*jit_compiler.JitCompiler = null;
 var global_block_index_ptr: ?*jit_compiler.BlockIndex = null;
+var global_refused_index_ptr: ?*jit_compiler.BlockIndex = null;
 
 fn flushJitCache() callconv(.c) void {
     // The host's fixed block table only frees ids on reset, so flushing the
     // guest index alone would leave it full and every later compile rejected.
     @import("jit/host_wasm.zig").resetAll();
     if (global_block_index_ptr) |index| {
+        index.invalidateAll();
+    }
+    // A full host table refuses blocks that fit again after the reset.
+    if (global_refused_index_ptr) |index| {
         index.invalidateAll();
     }
     if (global_jit_ptr) |j| {
@@ -1098,6 +1103,15 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
         return;
     };
     defer block_index.deinit();
+    // Code windows the compiler or host refused, so a hot loop holding an
+    // unsupported opcode is not recompiled on every pass. Kept apart from
+    // block_index so a refusal never evicts a compiled block.
+    var refused_index = jit_compiler.BlockIndex.init(allocator) catch {
+        log.err("JIT: refused-block index allocation failed, running interpreted", .{});
+        x86_execute.run(cpu);
+        return;
+    };
+    defer refused_index.deinit();
     // Per-block execution counters (hot-block detection): how many times each
     // cached block ran. Mirrors the ring buffer layout.
     var block_counts = @as([jit_compiler.BLOCK_CACHE_SLOTS]u32, @splat(0));
@@ -1105,10 +1119,12 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
     // Register SMC invalidation hook globally
     global_jit_ptr = &jit;
     global_block_index_ptr = &block_index;
+    global_refused_index_ptr = &refused_index;
     stub_common.smc_invalidate_cache = flushJitCache;
     defer {
         global_jit_ptr = null;
         global_block_index_ptr = null;
+        global_refused_index_ptr = null;
         stub_common.smc_invalidate_cache = null;
     }
 
@@ -1134,7 +1150,7 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
                 // same address, misses and recompiles below.
                 if (block_index.lookup(eip, code)) |cached| {
                     block_id = cached;
-                } else {
+                } else if (refused_index.lookup(eip, code) == null) {
                     // The slot is empty, evicted, or holds stale bytes. Drop
                     // the compile mark too, or a mark left by an earlier visit
                     // would suppress the recompile.
@@ -1144,8 +1160,9 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
                         defer allocator.free(wasm_bin);
                         const block_len = jit.block_len;
                         // The window may cut an instruction starting this close
-                        // to its end short, so such a block is not run.
-                        if (block_len <= code.len - x86_decoder.max_insn_len) {
+                        // to its end short, so such a block is not run. Nor is an
+                        // empty one, which control flow such as an API thunk starts.
+                        if (block_len > 0 and block_len <= code.len - x86_decoder.max_insn_len) {
                             // Send to host for compilation
                             if (host_wasm.compile(wasm_bin)) |new_block_id| {
                                 block_index.store(eip, code[0..block_len], new_block_id);
@@ -1161,6 +1178,7 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
                             }
                         }
                     } else |_| {}
+                    if (block_id == null) refused_index.store(eip, code, 0);
                 }
             }
 
