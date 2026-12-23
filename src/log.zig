@@ -283,7 +283,6 @@ fn neutralizeControlChars(src: []const u8, dst: []u8) []const u8 {
     if (!has_control) {
         return src;
     }
-    const digits = "0123456789abcdef";
     var read: usize = 0;
     var write: usize = 0;
     while (read < src.len) {
@@ -300,13 +299,7 @@ fn neutralizeControlChars(src: []const u8, dst: []u8) []const u8 {
                         (cp >= 0x202a and cp <= 0x202e) or
                         (cp >= 0x2066 and cp <= 0x2069))
                     {
-                        for (src[read..][0..seq_len]) |b| {
-                            dst[write] = '\\';
-                            dst[write + 1] = 'x';
-                            dst[write + 2] = digits[b >> 4];
-                            dst[write + 3] = digits[b & 0xf];
-                            write += 4;
-                        }
+                        for (src[read..][0..seq_len]) |b| write += escapeByte(dst[write..], b);
                         read += seq_len;
                         continue;
                     }
@@ -316,25 +309,9 @@ fn neutralizeControlChars(src: []const u8, dst: []u8) []const u8 {
                     continue;
                 } else |_| {}
             }
-            if (c >= 0x80 and c <= 0x9f) {
-                dst[write] = '\\';
-                dst[write + 1] = 'x';
-                dst[write + 2] = digits[c >> 4];
-                dst[write + 3] = digits[c & 0xf];
-                write += 4;
-            } else {
-                dst[write] = c;
-                write += 1;
-            }
-            read += 1;
-            continue;
         }
-        if ((c < 0x20 and c != '\t') or c == 0x7f) {
-            dst[write] = '\\';
-            dst[write + 1] = 'x';
-            dst[write + 2] = digits[c >> 4];
-            dst[write + 3] = digits[c & 0xf];
-            write += 4;
+        if ((c < 0x20 and c != '\t') or c == 0x7f or (c >= 0x80 and c <= 0x9f)) {
+            write += escapeByte(dst[write..], c);
         } else {
             dst[write] = c;
             write += 1;
@@ -342,6 +319,13 @@ fn neutralizeControlChars(src: []const u8, dst: []u8) []const u8 {
         read += 1;
     }
     return dst[0..write];
+}
+
+/// Writes `b` as `\xNN` and returns the four bytes' length.
+fn escapeByte(dst: []u8, b: u8) usize {
+    const digits = "0123456789abcdef";
+    dst[0..4].* = .{ '\\', 'x', digits[b >> 4], digits[b & 0xf] };
+    return 4;
 }
 
 // ── Identity value redaction ────────────────────────────────────────
@@ -382,6 +366,28 @@ var log_buf: [16384]u8 = undefined;
 /// Holds neutralized output plus optional `truncated_marker` suffix.
 var clean_buf: [log_buf.len * 4 + truncated_marker.len]u8 = undefined;
 
+const Record = struct {
+    /// The formatted text in `log_buf`: a prefix of it when `truncated`.
+    body: []u8,
+    truncated: bool,
+
+    /// Redacts and neutralizes the text, marking the cut when there is one:
+    /// losing the record instead would name neither the message nor the call
+    /// that produced it.
+    fn sanitize(self: Record) []const u8 {
+        const redacted = neutralizeControlChars(redactHome(self.body), &clean_buf);
+        return if (self.truncated) appendTruncatedMarker(redacted) else redacted;
+    }
+};
+
+/// The one part of a record compiled per call site. The caller holds
+/// `emit_mutex`.
+fn formatRecord(comptime fmt: []const u8, args: anytype) Record {
+    var w: std.Io.Writer = .fixed(&log_buf);
+    const truncated = if (w.print(fmt, args)) false else |_| true;
+    return .{ .body = w.buffered(), .truncated = truncated };
+}
+
 fn appendTruncatedMarker(redacted: []const u8) []const u8 {
     if (redacted.ptr != &clean_buf) {
         @memcpy(clean_buf[0..redacted.len], redacted);
@@ -403,22 +409,7 @@ pub fn printSanitized(comptime fmt: []const u8, args: anytype) void {
     emit_mutex.lock();
     defer emit_mutex.unlock();
 
-    var overflowed = false;
-    const body = blk: {
-        var w: std.Io.Writer = .fixed(&log_buf);
-        w.print(fmt, args) catch {
-            overflowed = true;
-            break :blk w.buffered();
-        };
-        break :blk w.buffered();
-    };
-
-    const redacted = neutralizeControlChars(redactHome(@constCast(body)), &clean_buf);
-    if (!overflowed) {
-        std.debug.print("{s}", .{redacted});
-        return;
-    }
-    std.debug.print("{s}", .{appendTruncatedMarker(redacted)});
+    std.debug.print("{s}", .{formatRecord(fmt, args).sanitize()});
 }
 
 test "printSanitized neutralization primitives escape controls and interior newlines" {
@@ -460,17 +451,20 @@ pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
     // Level filtering: skip messages below min_level (lower enum value = higher severity)
     if (@backingInt(level) > @backingInt(getMinLevel())) return;
 
-    const prefix = levelPrefix(level);
-    const tag = if (getUseColor()) prefix.color else prefix.plain;
-
     // Compose the whole record into one buffer, then emit once.
     // `std.debug.print` acquires the stderr lock per call, so batching matters
     // especially on traced runs where `trace.print` lands here per instruction.
     // The timestamp is taken under the lock so its lazy origin is set once.
     emit_mutex.lock();
     defer emit_mutex.unlock();
+    writeRecord(level, formatRecord(fmt, args));
+}
 
-    const elapsed_ms = getElapsedMs();
+/// Writes one formatted record with its prefix and newline. The caller holds
+/// `emit_mutex`. Kept out of line: `emit` is instantiated per call site.
+noinline fn writeRecord(level: Level, record: Record) void {
+    const prefix = levelPrefix(level);
+    const tag = if (getUseColor()) prefix.color else prefix.plain;
     // The emitting thread rides in the prefix: a run has the main/guest
     // thread, the web server and its per-client handler threads, and the
     // FLTK thread, and without it their records interleave under one
@@ -478,38 +472,20 @@ pub fn emit(level: Level, comptime fmt: []const u8, args: anytype) void {
     // The id is stable per thread for the run, so an operator can follow
     // one client's records by that id alone.
     var ts_buf: [48]u8 = undefined;
-    const ts = formatPrefix(&ts_buf, elapsed_ms, runtime.currentThreadId());
-
-    // Format once. On overflow `std.mem.print` reports the error and the
-    // buffer holds a prefix of the record; keep that prefix and mark the
-    // cut below, instead of losing the record behind an overflow line
-    // that names neither the message nor the call that produced it.
-    var overflowed = false;
-    const body = blk: {
-        var w: std.Io.Writer = .fixed(&log_buf);
-        w.print(fmt, args) catch {
-            overflowed = true;
-            break :blk w.buffered();
-        };
-        break :blk w.buffered();
-    };
-
-    const redacted0 = neutralizeControlChars(redactHome(@constCast(body)), &clean_buf);
-    const redacted = if (overflowed) appendTruncatedMarker(redacted0) else redacted0;
-    const needs_nl = redacted.len == 0 or redacted[redacted.len - 1] != '\n';
+    const ts = formatPrefix(&ts_buf, getElapsedMs(), runtime.currentThreadId());
+    // Never ends in a newline of its own: `sanitize` escapes them.
+    const redacted = record.sanitize();
     if (builtin.target.os.tag == .linux) {
         // Direct write to fd 2 avoids the locked-stderr vtable in std.debug.print.
         const iovec = [_]std.posix.iovec_const{
             .{ .base = ts.ptr, .len = ts.len },
             .{ .base = tag.ptr, .len = tag.len },
             .{ .base = redacted.ptr, .len = redacted.len },
-            .{ .base = "\n", .len = @intFromBool(needs_nl) },
+            .{ .base = "\n", .len = 1 },
         };
         _ = std.os.linux.writev(2, &iovec, iovec.len);
-    } else if (needs_nl) {
-        std.debug.print("{s}{s}{s}\n", .{ ts, tag, redacted });
     } else {
-        std.debug.print("{s}{s}{s}", .{ ts, tag, redacted });
+        std.debug.print("{s}{s}{s}\n", .{ ts, tag, redacted });
     }
 }
 
