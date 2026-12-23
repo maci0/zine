@@ -106,6 +106,13 @@ pub fn allocLockable(len: usize) ?[]u8 {
     return memory[0..len];
 }
 
+/// IUnknown::QueryInterface of an object with no other interface: S_OK would
+/// send the guest through a pointer nobody wrote.
+pub fn noInterface(_: usize, _: usize, ppvObj: usize) callconv(w32cc.WINAPI) i32 {
+    if (ppvObj != 0) @as(*align(1) u32, @ptrFromInt(ppvObj)).* = 0;
+    return @bitCast(@as(u32, 0x80004002)); // E_NOINTERFACE
+}
+
 /// IDirect3DDevice7/8::GetInfo: S_FALSE, there are no driver statistics.
 pub fn getInfo(_: usize, _: u32, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
     return 1;

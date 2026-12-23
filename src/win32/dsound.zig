@@ -64,7 +64,7 @@ const IDirectSound = extern struct {
 
 // --- Audio Buffer Pool ---
 
-const MAX_SOUND_BUFFERS = 16;
+const MAX_SOUND_BUFFERS = 128;
 
 /// Per-buffer state for secondary DirectSound buffers.
 const SoundBufferState = struct {
@@ -253,14 +253,16 @@ fn dsound_CreateSoundBuffer(this: usize, pcDSBufferDesc: usize, ppDSBuffer: usiz
         }
     }
 
-    // Fallback: return first buffer
-    dsound_mutex.lock();
-    const fb_addr: ?usize = if (buffer_pool_count > 0) @intFromPtr(&buffer_pool[0].com_obj) else null;
-    dsound_mutex.unlock();
-    if (ppDSBuffer != 0) {
-        if (fb_addr) |a| @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = @truncate(a);
-    }
-    return 0;
+    // No descriptor, or every slot is taken. Another caller's buffer is no
+    // substitute: its first Release would free it under that caller.
+    if (ppDSBuffer != 0) @as(*align(1) u32, @ptrFromInt(ppDSBuffer)).* = 0;
+    return @bitCast(@as(u32, if (pcDSBufferDesc == 0) 0x80070057 else 0x8007000E)); // DSERR_INVALIDPARAM, DSERR_OUTOFMEMORY
+}
+
+/// Implementation status: Stub (fails, so that the guest creates a buffer of its own)
+fn dsound_DuplicateSoundBuffer(_: usize, _: usize, ppDuplicate: usize) callconv(w32cc.WINAPI) i32 {
+    if (ppDuplicate != 0) @as(*align(1) u32, @ptrFromInt(ppDuplicate)).* = 0;
+    return @bitCast(@as(u32, 0x8007000E)); // DSERR_OUTOFMEMORY
 }
 
 fn parseWaveFormatInto(buf: *SoundBufferState, fmt_addr: u32) void {
@@ -769,7 +771,7 @@ pub fn register(environment: *env.Environment) !void {
         .Release = d1,
         .CreateSoundBuffer = method(dsound_CreateSoundBuffer),
         .GetCaps = method(dsound_GetCaps),
-        .DuplicateSoundBuffer = d3,
+        .DuplicateSoundBuffer = method(dsound_DuplicateSoundBuffer),
         .SetCooperativeLevel = noop(3, "DSOUND: IDirectSound::SetCooperativeLevel"),
         .Compact = d1,
         .GetSpeakerConfig = d2,
@@ -778,7 +780,7 @@ pub fn register(environment: *env.Environment) !void {
     };
 
     dsbuffer_vtbl = .{
-        .QueryInterface = d3,
+        .QueryInterface = method(@import("com.zig").noInterface),
         .AddRef = d1,
         .Release = method(dsbuffer_Release),
         .GetCaps = method(dsbuffer_GetCaps),
@@ -956,4 +958,60 @@ test "the primary buffer does not stand in for the first secondary buffer" {
     try std.testing.expectEqual(@as(i32, 0), volume);
     try std.testing.expectEqual(@as(u32, 0), status);
     try std.testing.expectEqual(@as(u32, 4096), snapshotBuffer(secondary).?.size);
+}
+
+test "a WAVEFORMATEX is read and written at any address" {
+    // Its SDK packing is 2, so guests place it at odd multiples of 2.
+    var bytes: [2 + @sizeOf(w32.WAVEFORMATEX)]u8 align(4) = @splat(0);
+    const format: *align(2) w32.WAVEFORMATEX = @ptrCast(@alignCast(bytes[2..]));
+    format.* = .{ .wFormatTag = 1, .nChannels = 2, .nSamplesPerSec = 44100, .wBitsPerSample = 16 };
+    const saved_pool = buffer_pool;
+    const saved_pool_count = buffer_pool_count;
+    defer {
+        buffer_pool = saved_pool;
+        buffer_pool_count = saved_pool_count;
+    }
+    buffer_pool_count = 1;
+    buffer_pool[0].allocated = true;
+    const buffer = @intFromPtr(&buffer_pool[0].com_obj);
+    const guest: [*]u8 = @ptrCast(@import("shared.zig").raw_alloc(bytes.len) orelse return error.OutOfMemory);
+    defer @import("shared.zig").raw_free(guest);
+    @memcpy(guest[0..bytes.len], &bytes);
+    _ = dsbuffer_SetFormat(buffer, @intFromPtr(guest) + 2);
+    format.* = .{};
+    try std.testing.expectEqual(@as(i32, 0), dsbuffer_GetFormat(buffer, @intFromPtr(format), 18, 0));
+    try std.testing.expectEqual(@as(u32, 44100), format.nSamplesPerSec);
+    try std.testing.expectEqual(@as(u32, 44100 * 4), format.nAvgBytesPerSec);
+}
+
+test "CreateSoundBuffer fails instead of handing out a buffer in use" {
+    var buffer: u32 = 1;
+    try std.testing.expectEqual(@as(i32, @bitCast(@as(u32, 0x80070057))), dsound_CreateSoundBuffer(0, 0, @intFromPtr(&buffer), 0));
+    try std.testing.expectEqual(@as(u32, 0), buffer);
+    const saved_pool = buffer_pool;
+    const saved_pool_count = buffer_pool_count;
+    defer {
+        buffer_pool = saved_pool;
+        buffer_pool_count = saved_pool_count;
+    }
+    buffer_pool_count = MAX_SOUND_BUFFERS;
+    for (&buffer_pool) |*slot| slot.allocated = true;
+    const desc = w32.DSBUFFERDESC{ .dwSize = 20, .dwFlags = 0, .dwBufferBytes = 4096, .dwReserved = 0, .lpwfxFormat = 0 };
+    buffer = 1;
+    try std.testing.expect(dsound_DuplicateSoundBuffer(0, 0, @intFromPtr(&buffer)) < 0);
+    try std.testing.expectEqual(@as(u32, 0), buffer);
+    buffer = 1;
+    try std.testing.expectEqual(@as(i32, @bitCast(@as(u32, 0x8007000E))), dsound_CreateSoundBuffer(0, @intFromPtr(&desc), @intFromPtr(&buffer), 0));
+    try std.testing.expectEqual(@as(u32, 0), buffer);
+}
+
+test "QueryInterface of a buffer clears the pointer and fails" {
+    var environment = env.Environment.init(std.testing.allocator);
+    defer environment.deinit();
+    try register(&environment);
+    const com = @import("com.zig");
+    try std.testing.expectEqual(method(com.noInterface), dsbuffer_vtbl.QueryInterface);
+    var object: u32 = 0x1234;
+    try std.testing.expect(com.noInterface(0, 0, @intFromPtr(&object)) < 0);
+    try std.testing.expectEqual(@as(u32, 0), object);
 }

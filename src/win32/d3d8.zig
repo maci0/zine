@@ -929,7 +929,7 @@ pub fn register(environment: *env.Environment) !void {
     const n7 = noop(7, null);
     const n9 = noop(9, null);
     device_vtbl = .{
-        .QueryInterface = n3, // 0: this, riid, ppv
+        .QueryInterface = method(@import("com.zig").noInterface), // 0: this, riid, ppv
         .AddRef = n1, // 1: this
         .Release = noop(1, null),
         .TestCooperativeLevel = noop(1, null),

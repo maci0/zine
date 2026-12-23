@@ -900,7 +900,7 @@ pub fn init() void {
 
     // IDirect3DDevice3 vtable — 42 methods (traced stubs)
     device3_vtbl = .{
-        .QueryInterface = noop(3, "D3D3Dev: QueryInterface"), // 0
+        .QueryInterface = method(@import("../com.zig").noInterface), // 0
         .AddRef = noop(1, "D3D3Dev: AddRef"), // 1
         .Release = noop(1, "D3D3Dev: Release"), // 2
         .GetCaps = noop(3, "D3D3Dev: GetCaps"), // 3
@@ -948,7 +948,7 @@ pub fn init() void {
     // wired to the same handlers as IDirect3DViewport3's: the viewport-set
     // path must not depend on which interface the guest calls through.
     device7_vtbl = .{
-        .QueryInterface = N3,
+        .QueryInterface = method(@import("../com.zig").noInterface),
         .AddRef = N1,
         .Release = N1,
         .GetCaps = method(device7_GetCaps),
@@ -1001,7 +1001,7 @@ pub fn init() void {
 
     // IDirect3DViewport3 vtable — 21 methods
     viewport3_vtbl = .{
-        .QueryInterface = N3, // 0
+        .QueryInterface = method(@import("../com.zig").noInterface), // 0
         .AddRef = N1, // 1
         .Release = N1, // 2
         .Initialize = N2, // 3
@@ -1026,7 +1026,7 @@ pub fn init() void {
 
     // IDirect3DMaterial3 vtable — 6 methods
     material3_vtbl = .{
-        .QueryInterface = N3,
+        .QueryInterface = method(@import("../com.zig").noInterface),
         .AddRef = N1,
         .Release = N1,
         .SetMaterial = N2,
@@ -1036,7 +1036,7 @@ pub fn init() void {
 
     // IDirect3DLight vtable — 6 methods
     light_vtbl = .{
-        .QueryInterface = N3,
+        .QueryInterface = method(@import("../com.zig").noInterface),
         .AddRef = N1,
         .Release = N1,
         .Initialize = N2,
@@ -1046,7 +1046,7 @@ pub fn init() void {
 
     // IDirect3DTexture2 vtable — 6 methods
     texture2_vtbl = .{
-        .QueryInterface = N3,
+        .QueryInterface = method(@import("../com.zig").noInterface),
         .AddRef = N1,
         .Release = N1,
         .GetHandle = method(texture2_GetHandle),
