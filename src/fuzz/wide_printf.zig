@@ -5,10 +5,9 @@
 //! `printf_fmt` fuzzes the shared core `x86_vsnprintf`/`sscanf_impl`
 //! directly. These three wrappers are the only other code a guest format
 //! string reaches: they format through the core, at the width of the
-//! format, into a fixed 4096-unit scratch, and copy the result into the guest
-//! buffer — counted (`_vsnwprintf`: at most `max-1` units plus NUL, `-1`
-//! when truncated) or unbounded (`swprintf`/`sprintf`: `len` units plus
-//! NUL, where `len` is the core's return into the 4096 scratch). A
+//! format, into the guest buffer — counted (`_vsnwprintf`: at most `max-1`
+//! units plus NUL, `-1` when truncated) or bounded by the end of guest memory
+//! alone (`swprintf`/`sprintf`: all `len` units plus NUL). A
 //! regression there traps on a non-ASCII wide format (surrogate pair,
 //! unmappable code point),
 //! writes past the caller's window, or reports a length that disagrees
@@ -29,8 +28,10 @@
 //!   does not fit, and its bytes equal the `swprintf` bytes for the same
 //!   format and arguments (pair assertion across the two wrappers);
 //! - `swprintf` and `sprintf` write only inside the sentinel-guarded
-//!   window (4096 scratch + NUL is the ceiling), NUL-terminate at the
-//!   returned length, and agree with `_vsnwprintf`'s untruncated bytes;
+//!   window, NUL-terminate at the returned length, or at the window's last
+//!   unit when the output is longer, and agree with `_vsnwprintf`'s bytes.
+//!   A width can ask for 2^31 units, more than any window: the harness
+//!   makes the window the end of guest memory, with an unmapped page behind;
 //! - a wide format and its ASCII narrow twin format identically when it
 //!   holds no text conversion: MSVC gives %s and %c wide arguments in the
 //!   wide functions and narrow ones in the narrow functions.
@@ -38,6 +39,7 @@
 const std = @import("std");
 const fmtmod = @import("../win32/msvcrt/fmt.zig");
 const platform = @import("../platform.zig");
+const x86_memory = @import("../x86/memory.zig");
 const printf_fmt = @import("printf_fmt.zig");
 
 /// Seed corpus: wide formats exercising narrowing (surrogates, unmappable
@@ -83,10 +85,38 @@ const arg_slots = 2048;
 /// Counted window: one unit past the largest truncation the seeds name,
 /// sentinel-guarded on both sides via a padded backing array.
 const counted_max = 64;
-/// Unbounded window: the 4096-byte scratch plus its NUL. Backing carries
-/// 16 guard units each side.
-const unbounded_max = 4096;
+/// Longest output the window holds, past the 4096 units that were once the
+/// ceiling. The terminator follows it, and the window ends there.
+const unbounded_max = 5 * 1024 - 1;
 const guard_units = 16;
+
+/// Guest memory whose last bytes are the output window: guard units, then
+/// `unbounded_max + 1` units, then an unmapped page.
+const Window = struct {
+    const size = 3 * page_size;
+
+    memory: x86_memory.GuestMemory,
+    saved: ?*x86_memory.GuestMemory,
+
+    fn init() error{OutOfMemory}!Window {
+        const region = platform.mmap(null, size + page_size, false, -1, 0, false, false) catch return error.OutOfMemory;
+        platform.munmap(@alignCast(region[size..]));
+        return .{ .memory = .{ .base = region[0..size], .base_addr = @intCast(@intFromPtr(region.ptr)) }, .saved = x86_memory.guest_memory };
+    }
+
+    fn deinit(self: *Window) void {
+        x86_memory.guest_memory = self.saved;
+        platform.munmap(@alignCast(self.memory.base));
+    }
+
+    /// The guard units and the window, all sentinels.
+    fn reset(self: *Window, comptime Unit: type) []Unit {
+        x86_memory.guest_memory = &self.memory;
+        @memset(self.memory.base, 0xEE);
+        const units: []Unit = @alignCast(std.mem.bytesAsSlice(Unit, self.memory.base));
+        return units[units.len - guard_units - unbounded_max - 1 ..];
+    }
+};
 
 /// Deterministic argument vector, mirroring `printf_fmt.buildArgs`:
 /// every slot is safe to consume as `%s` (seeded string pointer below
@@ -109,24 +139,16 @@ fn buildArgs(scratch: []u32, data: []const u8, str_base: u32) void {
     }
 }
 
-fn expectSentinelU16(backing: []const u16, used_units: usize) Failure!void {
-    // [0, guard) and [guard+used, len) plus the slot at used (the NUL)
-    // are checked by callers; here only the guard bands.
-    for (backing[0..guard_units]) |u| {
-        if (u != 0xEEEE) return error.WriteOutsideWindow;
-    }
-    for (backing[guard_units + used_units + 1 ..]) |u| {
-        if (u != 0xEEEE) return error.WriteOutsideWindow;
-    }
+/// `backing` holds sentinels before the window and past its terminator.
+fn expectSentinel(comptime Unit: type, backing: []const Unit, used: usize) Failure!void {
+    const sentinel: Unit = @truncate(0xEEEE);
+    if (!std.mem.allEqual(Unit, backing[0..guard_units], sentinel) or
+        !std.mem.allEqual(Unit, backing[guard_units + used + 1 ..], sentinel)) return error.WriteOutsideWindow;
 }
 
-fn expectSentinelU8(backing: []const u8, used_bytes: usize) Failure!void {
-    for (backing[0..guard_units]) |b| {
-        if (b != 0xEE) return error.WriteOutsideWindow;
-    }
-    for (backing[guard_units + used_bytes + 1 ..]) |b| {
-        if (b != 0xEE) return error.WriteOutsideWindow;
-    }
+/// The length sprintf reported; -1 is one no int holds.
+fn printedLength(returned: i32) usize {
+    return std.math.cast(usize, returned) orelse std.math.maxInt(usize);
 }
 
 /// Run one input through the three wrappers and check the contracts in
@@ -154,24 +176,29 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     wide_fmt[wide_len] = 0;
     const wide_fmt_c: [*:0]const u16 = @ptrCast(&wide_fmt);
 
+    var window = try Window.init();
+    defer window.deinit();
+
     // Unbounded swprintf into a sentinel-guarded window.
-    var sw_backing: [guard_units + unbounded_max + 1 + guard_units]u16 = @splat(0xEEEE);
-    const sw_out = sw_backing[guard_units..][0 .. unbounded_max + 1];
+    const sw_backing = window.reset(u16);
+    const sw_out = sw_backing[guard_units..];
     printf_fmt.fillStrings(str_region);
     const sw_len_i = fmtmod.swprintf_impl(sw_out.ptr, wide_fmt_c, ap);
-    if (sw_len_i < 0 or @as(usize, @intCast(sw_len_i)) > unbounded_max) return error.WriteOutsideWindow;
-    const sw_len: usize = @intCast(sw_len_i);
-    if (sw_out[sw_len] != 0) return error.OutputNotTerminated;
-    try expectSentinelU16(&sw_backing, sw_len);
-    const sw_bytes = sw_out[0..sw_len];
+    const sw_len = printedLength(sw_len_i);
+    const sw_stored = @min(sw_len, unbounded_max);
+    if (sw_out[sw_stored] != 0) return error.OutputNotTerminated;
+    try expectSentinel(u16, sw_backing, sw_stored);
+    var sw_copy: [unbounded_max]u16 = undefined;
+    @memcpy(sw_copy[0..sw_stored], sw_out[0..sw_stored]);
+    const sw_bytes = sw_copy[0..sw_stored];
 
     // Counted _vsnwprintf at several capacities, including the exact fit
     // and one short: truncations must be prefixes of the unbounded bytes,
     // NUL-terminated inside the window, `-1` exactly when truncated.
-    const caps = [_]usize{ 1, 2, counted_max, @min(sw_len + 1, unbounded_max + 1) };
+    const caps = [_]usize{ 1, 2, counted_max, sw_stored + 1 };
     for (caps) |cap| {
-        var backing: [guard_units + unbounded_max + 1 + guard_units]u16 = @splat(0xEEEE);
-        const out = backing[guard_units..][0 .. unbounded_max + 1];
+        const backing = window.reset(u16);
+        const out = backing[guard_units..];
         printf_fmt.fillStrings(str_region);
         const rc = fmtmod.vsnwprintf(out.ptr, cap, wide_fmt_c, @ptrCast(&args));
         const fits = sw_len < cap;
@@ -185,17 +212,13 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
         for (out[0..written], sw_bytes[0..written]) |got, want| {
             if (got != want) return error.WrapperDisagreement;
         }
-        try expectSentinelU16(&backing, unbounded_max);
-        // Bytes past the reported terminator inside the window must be
-        // untouched sentinels: nothing partial may leak past `written`.
-        for (out[written + 1 ..]) |u| {
-            if (u != 0xEEEE) return error.WriteOutsideWindow;
-        }
+        // Sentinels past the terminator: nothing partial may leak past it.
+        try expectSentinel(u16, backing, written);
     }
 
     // Narrow sprintf over the same bytes: agrees with the wide result
     // whenever narrowing is lossless (ASCII twin), and never writes past
-    // the scratch ceiling.
+    // the window.
     var narrow_fmt: [4096]u8 = undefined;
     const narrow_len = @min(data.len, narrow_fmt.len - 1);
     @memcpy(narrow_fmt[0..narrow_len], data[0..narrow_len]);
@@ -203,14 +226,14 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     narrow_fmt[narrow_len] = 0;
     const narrow_fmt_c: [*:0]const u8 = @ptrCast(&narrow_fmt);
 
-    var sp_backing: [guard_units + unbounded_max + 1 + guard_units]u8 = @splat(0xEE);
-    const sp_out = sp_backing[guard_units..][0 .. unbounded_max + 1];
+    const sp_backing = window.reset(u8);
+    const sp_out = sp_backing[guard_units..];
     printf_fmt.fillStrings(str_region);
     const sp_len_i = fmtmod.sprintf_impl(sp_out.ptr, narrow_fmt_c, ap);
-    if (sp_len_i < 0 or @as(usize, @intCast(sp_len_i)) > unbounded_max) return error.WriteOutsideWindow;
-    const sp_len: usize = @intCast(sp_len_i);
-    if (sp_out[sp_len] != 0) return error.OutputNotTerminated;
-    try expectSentinelU8(&sp_backing, sp_len);
+    const sp_len = printedLength(sp_len_i);
+    const sp_stored = @min(sp_len, unbounded_max);
+    if (sp_out[sp_stored] != 0) return error.OutputNotTerminated;
+    try expectSentinel(u8, sp_backing, sp_stored);
 
     // ASCII twin: when every format byte is below U+0080 the wide and
     // narrow formats are the same string, so the outputs must match unless
@@ -221,7 +244,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     }
     const has_text = std.mem.findAny(u8, data[0..wide_len], "sScC") != null;
     if (ascii_only and !has_text and sp_len == sw_len) {
-        for (sp_out[0..sp_len], sw_bytes) |got, want| {
+        for (sp_out[0..sp_stored], sw_bytes) |got, want| {
             if (got != want) return error.WrapperDisagreement;
         }
     }

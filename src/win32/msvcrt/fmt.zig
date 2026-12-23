@@ -9,6 +9,7 @@ const host_io = @import("../host_io.zig");
 const string = @import("string.zig");
 const ansi = @import("../../ansi.zig");
 const platform = @import("../../platform.zig");
+const x86_memory = @import("../../x86/memory.zig");
 
 /// Converts a C va_list to a raw usize address.
 /// Implementation status: Fully implemented
@@ -22,52 +23,108 @@ pub inline fn va_list_to_usize(ap: anytype) usize {
     }
 }
 
-/// Fold one printed digit into a width or precision, saturating instead of
-/// overflowing. A guest format string can spell out an arbitrarily long run
-/// ("%99999999999d"), and the padding loops stop at the output buffer anyway.
+/// Fold one printed digit into a width or precision, both of which are ints
+/// in C, saturating instead of overflowing: a guest format string can spell
+/// out an arbitrarily long run ("%99999999999d").
 fn appendDigit(val: usize, digit: u8) usize {
-    const scaled = std.math.mul(usize, val, 10) catch return std.math.maxInt(usize);
-    return std.math.add(usize, scaled, digit) catch std.math.maxInt(usize);
+    return @intCast(@min(@as(u64, val) * 10 + digit, std.math.maxInt(i32)));
+}
+
+/// Where formatted text goes: a buffer of `cap` units, which also takes the
+/// output of a stream in chunks when `file` is set. What does not fit counts
+/// in `total` but is not stored.
+fn Output(comptime Unit: type) type {
+    return struct {
+        buf: [*]Unit,
+        cap: usize,
+        used: usize = 0,
+        total: usize = 0,
+        file: ?std.Io.File = null,
+        failed: bool = false,
+
+        const Self = @This();
+
+        /// The next free units, at most `want`; none when the buffer is full
+        /// for good.
+        fn take(self: *Self, want: usize) []Unit {
+            if (self.used == self.cap) self.flush();
+            const out = self.buf[self.used..][0..@min(want, self.cap - self.used)];
+            self.used += out.len;
+            return out;
+        }
+
+        fn flush(self: *Self) void {
+            const file = self.file orelse return;
+            if (Unit != u8) unreachable; // text streams are narrow
+            if (self.failed) return;
+            const text = self.buf[0..self.used];
+            if (trace.enable_tracing) trace.print("MSVCRT: stream output '{s}'\n", .{text});
+            host_io.writeAllToFile(file, text) catch {
+                self.failed = true;
+                return;
+            };
+            self.used = 0;
+        }
+
+        fn fill(self: *Self, unit: u8, count: usize) void {
+            self.total +|= count;
+            var left = count;
+            while (left > 0) {
+                const out = self.take(left);
+                if (out.len == 0) return;
+                @memset(out, unit);
+                left -= out.len;
+            }
+        }
+
+        /// Copies `text`, converting through CP1252 when its width is not
+        /// `Unit`'s. Front to back, because guests append to a string by
+        /// printing it onto itself: sprintf(buf, "%s, %s", buf, more).
+        fn put(self: *Self, text: anytype) void {
+            self.total +|= text.len;
+            var rest: usize = 0;
+            while (rest < text.len) {
+                const out = self.take(text.len - rest);
+                if (out.len == 0) return;
+                for (out, text[rest..][0..out.len]) |*to, unit| {
+                    to.* = if (@TypeOf(unit) == Unit)
+                        unit
+                    else if (Unit == u16)
+                        @intCast(ansi.byteToCodepoint(unit))
+                    else
+                        ansi.codepointToByte(unit) orelse ansi.default_char;
+                }
+                rest += out.len;
+            }
+        }
+
+        /// One field: `prefix` (sign or radix), `zeros` leading zeroes, then
+        /// `text`. A '0' fill goes after the prefix, a space fill before it or,
+        /// left-justified, after the text (where C ignores the '0' flag).
+        fn pad(self: *Self, field: Field, prefix: []const u8, zeros: usize, text: anytype) void {
+            const space = field.width -| (prefix.len + zeros + text.len);
+            const zero_fill = field.zero_fill and !field.left;
+            if (!field.left and !zero_fill) self.fill(' ', space);
+            self.put(prefix);
+            self.fill('0', if (zero_fill) space + zeros else zeros);
+            self.put(text);
+            if (field.left) self.fill(' ', space);
+        }
+    };
 }
 
 /// Field width, justification and fill of one conversion.
 const Field = struct { width: usize, zero_fill: bool, left: bool };
 
-/// Writes one field at `buf[oi]` and returns the new offset, leaving the
-/// terminator slot free: `prefix` (sign or radix), `zeros` leading zeroes,
-/// then `text`. A '0' fill goes after the prefix, a space fill before it or,
-/// left-justified, after the text (where C ignores the '0' flag).
-fn emitPadded(comptime Char: type, buf: [*]Char, oi: usize, max: usize, field: Field, prefix: []const u8, zeros: usize, text: anytype) usize {
-    const end = max - 1;
-    const fill = field.width -| (prefix.len +| zeros +| text.len);
-    const zero_fill = field.zero_fill and !field.left;
-    var o = oi;
-    if (!field.left and !zero_fill) o = emitRun(Char, buf, o, end, ' ', fill);
-    o = emitText(Char, buf, o, end, prefix);
-    o = emitRun(Char, buf, o, end, '0', if (zero_fill) fill +| zeros else zeros);
-    o = emitText(Char, buf, o, end, text);
-    if (field.left) o = emitRun(Char, buf, o, end, ' ', fill);
-    return o;
-}
-
-fn emitRun(comptime Char: type, buf: [*]Char, o: usize, end: usize, c: u8, count: usize) usize {
-    const n = @min(count, end - o);
-    @memset(buf[o..][0..n], c);
-    return o + n;
-}
-
-/// Copies `text`, converting through CP1252 when its width is not `Char`'s.
-fn emitText(comptime Char: type, buf: [*]Char, o: usize, end: usize, text: anytype) usize {
-    const n = @min(text.len, end - o);
-    for (buf[o..][0..n], text[0..n]) |*out, unit| {
-        out.* = if (@TypeOf(unit) == Char)
-            unit
-        else if (Char == u16)
-            @intCast(ansi.byteToCodepoint(unit))
-        else
-            ansi.codepointToByte(unit) orelse ansi.default_char;
-    }
-    return o + n;
+/// The units a buffer at host address `out` can take without a terminator
+/// when the guest named no size: up to the end of guest memory, past which a
+/// runaway width ("%2000000000d") would reach host memory. A native guest
+/// shares the host's address space, and faults at the first unmapped page.
+fn unboundedRoom(comptime Unit: type, out: [*]Unit) usize {
+    const memory = x86_memory.guest_memory orelse return std.math.maxInt(i32);
+    const offset = @intFromPtr(out) -% @intFromPtr(memory.base.ptr);
+    if (offset >= memory.base.len) return std.math.maxInt(i32);
+    return (memory.base.len - offset) / @sizeOf(Unit) -| 1;
 }
 
 fn signPrefix(negative: bool, force: bool, space: bool) []const u8 {
@@ -343,21 +400,28 @@ fn storeInteger(out: usize, length: Length, bits: u64) void {
 }
 
 /// Formats into `buf`, at most `max` bytes with the terminator, and returns
-/// the length written, which is also what %n stores.
+/// the length stored.
 /// Implementation status: Partially implemented
 pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: usize) usize {
-    return formatInto(u8, buf, max, format, args_ptr);
+    return @min(formatBounded(u8, buf, max, format, args_ptr), max -| 1);
 }
 
-/// The wide form of `x86_vsnprintf`, where %s and %c take wide text and %S
-/// and %C narrow, the reverse of the narrow functions.
-/// Implementation status: Partially implemented
-pub fn formatWide(buf: [*]u16, max: usize, format: [*:0]const u16, args_ptr: usize) usize {
-    return formatInto(u16, buf, max, format, args_ptr);
+/// Stores as much of the output as `max` units hold with a terminator, and
+/// returns the length of all of it.
+fn formatBounded(comptime Char: type, buf: [*]Char, max: usize, format: [*:0]const Char, args_ptr: usize) usize {
+    var out: Output(Char) = .{ .buf = buf, .cap = max -| 1 };
+    formatInto(Char, &out, format, args_ptr);
+    if (max > 0) buf[out.used] = 0;
+    if (trace.enable_tracing) trace.print("MSVCRT: printf -> " ++ (if (Char == u8) "'{s}'\n" else "'{f}'\n"), .{
+        if (Char == u8) buf[0..out.used] else std.unicode.fmtUtf16Le(buf[0..out.used]),
+    });
+    return out.total;
 }
 
-fn formatInto(comptime Char: type, buf: [*]Char, max: usize, format: [*:0]const Char, args_ptr: usize) usize {
-    if (max == 0) return 0;
+/// Formats into `out`, a pointer to an `Output`. %n stores the length so far,
+/// what the buffer did not hold included. In a wide format %s and %c take
+/// wide text and %S and %C narrow, the reverse of the narrow functions.
+fn formatInto(comptime Char: type, out: anytype, format: [*:0]const Char, args_ptr: usize) void {
     // Guest args are always 32-bit values on the x86 stack, even on x86_64 hosts.
     // args_ptr is ALREADY a host pointer: variadic stubs receive it via
     // addBuiltinExportComptimeVA (translated guest stack address) or via a typed
@@ -366,75 +430,67 @@ fn formatInto(comptime Char: type, buf: [*]Char, max: usize, format: [*:0]const 
     // translation turns them into garbage (e.g. printf %s reading 0xCCCCCCCC).
     const args = @as([*]const u32, @ptrFromInt(args_ptr));
     var ai: usize = 0;
-    var oi: usize = 0;
     var ii: usize = 0;
-    // Output bound first: testing the format byte first reads past a
-    // format string that ends exactly at the output cap.
-    while (oi < max - 1 and format[ii] != 0) : (ii += 1) {
-        if (format[ii] == '%') {
-            ii += 1;
-            if (format[ii] == 0) break;
+    while (true) : (ii += 1) {
+        const literal = ii;
+        while (format[ii] != '%' and format[ii] != 0) ii += 1;
+        if (ii > literal) out.put(format[literal..ii]);
+        if (format[ii] == 0) return;
+        ii += 1;
 
-            // Flags. '-' left-justifies; '0' pads with zeroes unless '-'
-            // is also given; '+' and ' ' prefix a sign; '#' keeps the 0x of
-            // %x/%X and the decimal point of %f.
-            var left = false;
-            var zero_fill = false;
-            var force_sign = false;
-            var space_sign = false;
-            var alt = false;
-            flag_loop: while (true) {
-                switch (format[ii]) {
-                    '-' => left = true,
-                    '0' => zero_fill = true,
-                    '+' => force_sign = true,
-                    ' ' => space_sign = true,
-                    '#' => alt = true,
-                    else => break :flag_loop,
-                }
-                ii += 1;
+        // Flags. '-' left-justifies; '0' pads with zeroes unless '-'
+        // is also given; '+' and ' ' prefix a sign; '#' keeps the 0x of
+        // %x/%X and the decimal point of %f.
+        var left = false;
+        var zero_fill = false;
+        var force_sign = false;
+        var space_sign = false;
+        var alt = false;
+        while (true) : (ii += 1) {
+            switch (format[ii]) {
+                '-' => left = true,
+                '0' => zero_fill = true,
+                '+' => force_sign = true,
+                ' ' => space_sign = true,
+                '#' => alt = true,
+                else => break,
             }
-            // A width or precision the guest spells out runs no bound; both
-            // grow as `x * 10 + digit`, so they saturate instead of trapping
-            // the formatter on "%99999999999d".
-            // A '*' width or precision comes from the next argument; a
-            // negative width left-justifies and a negative precision is none.
-            var width: usize = 0;
+        }
+        // A '*' width or precision comes from the next argument; a
+        // negative width left-justifies and a negative precision is none.
+        var width: usize = 0;
+        if (format[ii] == '*') {
+            const w: i32 = @bitCast(args[ai]);
+            ai += 1;
+            ii += 1;
+            if (w < 0) left = true;
+            width = @abs(w);
+        }
+        while (format[ii] >= '0' and format[ii] <= '9') : (ii += 1) width = appendDigit(width, @intCast(format[ii] - '0'));
+        // A bare "." is precision 0, which C treats as a request for no
+        // fractional digits.
+        var precision: ?usize = null;
+        if (format[ii] == '.') {
+            ii += 1;
+            var digits: usize = 0;
+            var given = true;
             if (format[ii] == '*') {
-                const w: i32 = @bitCast(args[ai]);
+                const p: i32 = @bitCast(args[ai]);
                 ai += 1;
                 ii += 1;
-                if (w < 0) left = true;
-                width = @abs(w);
+                given = p >= 0;
+                digits = @max(p, 0);
             }
-            while (format[ii] >= '0' and format[ii] <= '9') {
-                width = appendDigit(width, @intCast(format[ii] - '0'));
-                ii += 1;
-            }
-            // Parse precision (.N). A bare "." is precision 0, which C treats
-            // as a request for no fractional digits.
-            var precision: usize = 0;
-            var precision_given = false;
-            if (format[ii] == '.') {
-                precision_given = true;
-                ii += 1;
-                if (format[ii] == '*') {
-                    const p: i32 = @bitCast(args[ai]);
-                    ai += 1;
-                    ii += 1;
-                    precision_given = p >= 0;
-                    precision = @max(p, 0);
-                }
-                while (format[ii] >= '0' and format[ii] <= '9') {
-                    precision = appendDigit(precision, @intCast(format[ii] - '0'));
-                    ii += 1;
-                }
-            }
-            const length = parseLength(Char, format, &ii);
-            if (format[ii] == 0) break;
-            const c = std.math.cast(u8, format[ii]) orelse 0;
-            var field: Field = .{ .width = width, .zero_fill = zero_fill, .left = left };
-            if (c == 's' or c == 'S' or c == 'c' or c == 'C') {
+            while (format[ii] >= '0' and format[ii] <= '9') : (ii += 1) digits = appendDigit(digits, @intCast(format[ii] - '0'));
+            if (given) precision = digits;
+        }
+        const length = parseLength(Char, format, &ii);
+        if (format[ii] == 0) return;
+        const c = std.math.cast(u8, format[ii]) orelse 0;
+        var field: Field = .{ .width = width, .zero_fill = zero_fill, .left = left };
+        switch (c) {
+            '%' => out.put("%"),
+            's', 'S', 'c', 'C' => {
                 const wide = switch (length) {
                     .char, .short => false,
                     .long, .long_long => true,
@@ -443,18 +499,13 @@ fn formatInto(comptime Char: type, buf: [*]Char, max: usize, format: [*:0]const 
                 const arg = args[ai];
                 ai += 1;
                 if (c == 'c' or c == 'C') {
-                    oi = if (wide)
-                        emitPadded(Char, buf, oi, max, field, "", 0, &[1]u16{@truncate(arg)})
-                    else
-                        emitPadded(Char, buf, oi, max, field, "", 0, &[1]u8{@truncate(arg)});
+                    if (wide) out.pad(field, "", 0, &[1]u16{@truncate(arg)}) else out.pad(field, "", 0, &[1]u8{@truncate(arg)});
                 } else {
-                    const limit = if (precision_given) precision else std.math.maxInt(usize);
-                    oi = if (wide)
-                        emitPadded(Char, buf, oi, max, field, "", 0, guestText(u16, arg, limit))
-                    else
-                        emitPadded(Char, buf, oi, max, field, "", 0, guestText(u8, arg, limit));
+                    const limit = precision orelse std.math.maxInt(usize);
+                    if (wide) out.pad(field, "", 0, guestText(u16, arg, limit)) else out.pad(field, "", 0, guestText(u8, arg, limit));
                 }
-            } else if (std.mem.findScalar(u8, "diuoxXp", c) != null) {
+            },
+            'd', 'i', 'u', 'o', 'x', 'X', 'p' => {
                 var bits: u64 = args[ai];
                 ai += 1;
                 if (length == .long_long) {
@@ -474,21 +525,24 @@ fn formatInto(comptime Char: type, buf: [*]Char, max: usize, format: [*:0]const 
                 const magnitude: u64 = if (negative) @abs(@as(i64, @bitCast(bits)) >> spare) else bits >> spare;
 
                 // A pointer prints as eight uppercase digits, as in the CRT.
-                if (c == 'p') {
-                    precision_given = true;
-                    precision = 8;
-                }
+                if (c == 'p') precision = 8;
                 // C: a precision is the minimum digit count, turns the '0'
                 // flag off, and at zero prints no digit for a zero value.
-                if (precision_given) field.zero_fill = false;
+                if (precision != null) field.zero_fill = false;
                 var nb: [22]u8 = undefined;
                 const base: u8 = switch (c) {
                     'o' => 8,
                     'x', 'X', 'p' => 16,
                     else => 10,
                 };
-                const no_digits = precision_given and precision == 0 and magnitude == 0;
-                const text = nb[0..if (no_digits) 0 else std.fmt.printInt(&nb, magnitude, base, if (c == 'x') .lower else .upper, .{})];
+                const case: std.fmt.Case = if (c == 'x') .lower else .upper;
+                const no_digits = precision == 0 and magnitude == 0;
+                const text = nb[0..if (no_digits)
+                    0
+                else if (std.math.cast(u32, magnitude)) |small| // no 64-bit division on x86
+                    std.fmt.printInt(&nb, small, base, case, .{})
+                else
+                    std.fmt.printInt(&nb, magnitude, base, case, .{})];
                 // '#' gives a nonzero hex value its radix prefix, and raises
                 // the octal precision so that the first digit is a zero.
                 const prefix = if (signed)
@@ -496,10 +550,11 @@ fn formatInto(comptime Char: type, buf: [*]Char, max: usize, format: [*:0]const 
                 else if (!alt or base != 16 or magnitude == 0)
                     ""
                 else if (c == 'x') "0x" else "0X";
-                var zeros = if (precision_given) precision -| text.len else 0;
+                var zeros = (precision orelse 0) -| text.len;
                 if (alt and c == 'o' and zeros == 0 and (no_digits or magnitude != 0)) zeros = 1;
-                oi = emitPadded(Char, buf, oi, max, field, prefix, zeros, text);
-            } else if (std.mem.findScalar(u8, "fFeEgGaA", c) != null) {
+                out.pad(field, prefix, zeros, text);
+            },
+            'f', 'F', 'e', 'E', 'g', 'G', 'a', 'A' => {
                 // Floating point: double is 8 bytes (2 x u32 on stack)
                 const bits: u64 = (@as(u64, args[ai + 1]) << 32) | args[ai];
                 ai += 2;
@@ -511,7 +566,7 @@ fn formatInto(comptime Char: type, buf: [*]Char, max: usize, format: [*:0]const 
                 // that many, so "$%.0f" of 3.5 reads "4" and not "3.5".
                 // The CRT caps it at 512. %a defaults to all its digits.
                 const hex = c == 'a' or c == 'A';
-                const prec: usize = if (precision_given) @min(precision, 512) else if (hex) 13 else 6;
+                const prec: usize = @min(precision orelse @as(usize, if (hex) 13 else 6), 512);
                 // Room for the 309 integer digits of a huge %f, the
                 // precision and an exponent.
                 var nb: [1200]u8 = undefined;
@@ -536,330 +591,210 @@ fn formatInto(comptime Char: type, buf: [*]Char, max: usize, format: [*:0]const 
                     std.mem.print(&prefix_buf, "{s}{s}", .{ sign, if (upper) "0X" else "0x" }) catch unreachable
                 else
                     sign;
-                oi = emitPadded(Char, buf, oi, max, field, prefix, 0, text);
-            } else if (c == '%') {
-                if (oi < max - 1) {
-                    buf[oi] = '%';
-                    oi += 1;
-                }
-            } else if (c == 'n') {
-                if (args[ai] >= 0x10000) storeInteger(trace.addr(args[ai]), length, oi);
+                out.pad(field, prefix, 0, text);
+            },
+            'n' => {
+                if (args[ai] >= 0x10000) storeInteger(trace.addr(args[ai]), length, out.total);
                 ai += 1;
-            } else if (c == 'Z') {
-                oi = if (length == .long)
-                    emitPadded(Char, buf, oi, max, field, "", 0, countedText(u16, args[ai]))
+            },
+            'Z' => {
+                if (length == .long)
+                    out.pad(field, "", 0, countedText(u16, args[ai]))
                 else
-                    emitPadded(Char, buf, oi, max, field, "", 0, countedText(u8, args[ai]));
+                    out.pad(field, "", 0, countedText(u8, args[ai]));
                 ai += 1;
-            } else {
-                // An unsupported conversion still consumes its argument, or
-                // every conversion after it reads one slot too early.
-                ai += 1;
-            }
-        } else {
-            buf[oi] = format[ii];
-            oi += 1;
+            },
+            // An unsupported conversion still consumes its argument, or
+            // every conversion after it reads one slot too early.
+            else => ai += 1,
         }
     }
-    buf[oi] = 0;
-    return oi;
 }
 
-/// Prints formatted output to the standard output stream.
-/// Implementation status: Fully implemented
-// On x86_64 compat mode, use the WASM-style stub (positional fmt + ap args)
-// because the compat thunk dispatcher passes the va_list as a positional arg,
-// not through the C variadic mechanism.
-pub const printf = if (!platform.is_x86) stub_printf_wasm else stub_printf_native;
-
-fn stub_printf_wasm(fmt: [*:0]const u8, ap: usize) callconv(.c) i32 {
-    return printf_impl(fmt, ap);
+/// The printf result for `length` characters.
+fn printedLength(length: usize) i32 {
+    return std.math.cast(i32, length) orelse -1;
 }
 
-fn stub_printf_native(fmt_ptr: usize, ...) callconv(.c) i32 {
-    var ap = @cVaStart();
-    defer @cVaEnd(&ap);
-    return printf_impl(@ptrFromInt(fmt_ptr), va_list_to_usize(ap));
-}
-
-fn printf_impl(fmt: [*:0]const u8, ap: usize) i32 {
-    return printStdout("printf", fmt, ap);
-}
-
-/// Prints formatted output to the standard output stream using a pointer to a list of arguments.
-/// Implementation status: Fully implemented
-pub fn vprintf(fmt: [*:0]const u8, ap: [*]const u32) callconv(.c) i32 {
-    return printStdout("vprintf", fmt, @intFromPtr(ap));
-}
-
-fn printStdout(comptime name: []const u8, fmt: [*:0]const u8, ap: usize) i32 {
-    var buf: [4096]u8 = undefined;
-    const len = x86_vsnprintf(&buf, 4096, fmt, ap);
-    if (trace.enable_tracing) trace.print("MSVCRT: " ++ name ++ " '{s}'\n", .{buf[0..len]});
-    host_io.writeAllToFile(host_io.fileFromFd(1), buf[0..len]) catch |err| {
-        // -1 signals failure; log and set errno so the cause is not lost
-        // (puts/fputs do the same for their writes).
-        log.err("MSVCRT: " ++ name ++ " write to stdout failed, {d} bytes lost: {t}", .{ len, err });
-        state.setErrno(5); // EIO
-        return -1;
-    };
-    return @intCast(len);
-}
-
-/// Writes formatted output to a stream using a pointer to a list of arguments.
-/// Implementation status: Fully implemented
-pub fn vfprintf(stream: ?*anyopaque, fmt: [*:0]const u8, ap: [*]const u32) callconv(.c) i32 {
-    var buf: [4096]u8 = undefined;
-    const len = x86_vsnprintf(&buf, 4096, fmt, @intFromPtr(ap));
-    if (trace.enable_tracing) trace.print("MSVCRT: vfprintf '{s}'\n", .{buf[0..len]});
-
-    const out_file = io.getFile(stream) orelse host_io.fileFromFd(1);
-    host_io.writeAllToFile(out_file, buf[0..len]) catch |err| {
-        // Match fwrite: set the _IOERR indicator (and errno) so ferror()
-        // agrees with the -1 return instead of reporting a clean stream
-        // over lost output.
-        io.setStreamError(stream, "vfprintf", err);
-        state.setErrno(5); // EIO
-        return -1;
-    };
-    return @intCast(len);
-}
-
-/// Writes formatted data to a string using a pointer to a list of arguments.
-/// Implementation status: Fully implemented
-pub fn vsnprintf(out: [*]u8, max: usize, fmt: [*:0]const u8, ap: [*]const u32) callconv(.c) i32 {
-    return printBounded("_vsnprintf", out, max, fmt, @intFromPtr(ap));
-}
-
-fn printBounded(comptime name: []const u8, out: [*]u8, max: usize, fmt: [*:0]const u8, ap: usize) i32 {
-    const len = formatBounded(name, out, max, fmt, ap);
-    // The counted `_s` family reports -1 when the output did not fit; it does
-    // not report the truncated count, which a guest would read as success.
-    return if (len > max -| 1) -1 else @intCast(len);
-}
-
-/// Stores as much of the output as `max` bytes hold with a terminator, and
-/// returns the length of all of it.
-fn formatBounded(comptime name: []const u8, out: ?[*]u8, max: usize, fmt: [*:0]const u8, ap: usize) usize {
-    var buf: [4096]u8 = undefined;
-    const len = x86_vsnprintf(&buf, 4096, fmt, ap);
-    if (trace.enable_tracing) trace.print("MSVCRT: " ++ name ++ " '{s}'\n", .{buf[0..len]});
-    const dest = out orelse return len;
-    if (max > 0) {
-        const copy_len = @min(len, max - 1);
-        @memcpy(dest[0..copy_len], buf[0..copy_len]);
-        dest[copy_len] = 0;
-    }
-    return len;
-}
-
-/// Writes formatted data to a string.
-/// Implementation status: Fully implemented
-pub const snprintf = if (!platform.is_x86) stub_snprintf_wasm else stub_snprintf_native;
-
-// `max` is a count, not an address: the variadic registration path translates
-// every usize fixed parameter, so it has to be typed u32 to survive intact.
-fn stub_snprintf_wasm(out: [*]u8, max: u32, fmt: [*:0]const u8, ap: usize) callconv(.c) i32 {
-    return printBounded("_snprintf", out, @as(usize, max), fmt, ap);
-}
-
-fn stub_snprintf_native(buf_ptr: usize, max: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
-    var ap = @cVaStart();
-    defer @cVaEnd(&ap);
-    return printBounded("_snprintf", @ptrFromInt(buf_ptr), max, @ptrFromInt(fmt_ptr), va_list_to_usize(ap));
-}
-
-/// Writes formatted data to a wide-character string.
-/// Implementation status: Partially implemented
-pub const swprintf = if (!platform.is_x86) stub_swprintf_wasm else stub_swprintf_native;
-
-/// `_vsnwprintf`: the counted wide form. The guest buffer holds `u16`
-/// characters, so the narrow `_vsnprintf` result cannot be written into it.
-/// Returns the number of wide characters written, or -1 when the output did
-/// not fit in `max` characters (always NUL-terminated).
-pub fn vsnwprintf(out: [*]u16, max: usize, fmt: [*:0]const u16, ap: [*]const u32) callconv(.c) i32 {
-    if (max == 0) return -1;
-    var buf: [4096]u16 = undefined;
-    const len = formatWide(&buf, 4096, fmt, @intFromPtr(ap));
-    if (trace.enable_tracing) trace.print("MSVCRT: _vsnwprintf '{f}'\n", .{std.unicode.fmtUtf16Le(buf[0..len])});
-
-    const written = @min(len, max - 1);
-    @memcpy(out[0..written], buf[0..written]);
-    out[written] = 0;
-    return if (len >= max) -1 else @as(i32, @intCast(written));
-}
-
-/// `_snwprintf`: the counted wide form taking a variadic argument list.
-pub const snwprintf = if (!platform.is_x86) stub_snwprintf_wasm else stub_snwprintf_native;
-
-fn stub_snwprintf_wasm(out: [*]u16, max: u32, fmt: [*:0]const u16, ap: usize) callconv(.c) i32 {
-    return vsnwprintf(out, @as(usize, max), fmt, @ptrFromInt(ap));
-}
-
-fn stub_snwprintf_native(buf_ptr: usize, max: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
-    var ap = @cVaStart();
-    defer @cVaEnd(&ap);
-    return vsnwprintf(@ptrFromInt(buf_ptr), max, @ptrFromInt(fmt_ptr), @ptrFromInt(va_list_to_usize(ap)));
-}
-
-fn stub_swprintf_wasm(out: [*]u16, fmt_w: [*]const u16, ap: usize) callconv(.c) i32 {
-    return swprintf_impl(out, fmt_w, ap);
-}
-
-fn stub_swprintf_native(buf_ptr: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
-    var ap = @cVaStart();
-    defer @cVaEnd(&ap);
-    return swprintf_impl(@ptrFromInt(buf_ptr), @ptrFromInt(fmt_ptr), va_list_to_usize(ap));
-}
-
-/// Exposed for the fuzz harness (see `src/fuzz/wide_printf.zig`), like
-/// `sscanf_impl`.
-pub fn swprintf_impl(out: [*]u16, fmt_w: [*]const u16, ap: usize) i32 {
-    var buf: [4096]u16 = undefined;
-    const len = formatWide(&buf, 4096, @ptrCast(fmt_w), ap);
-    if (trace.enable_tracing) trace.print("MSVCRT: swprintf '{f}'\n", .{std.unicode.fmtUtf16Le(buf[0..len])});
-
-    @memcpy(out[0..len], buf[0..len]);
-    out[len] = 0;
-    return @intCast(len);
-}
-
-/// Writes formatted data to a string.
-/// Implementation status: Fully implemented
-pub const sprintf = if (!platform.is_x86) stub_sprintf_wasm else stub_sprintf_native;
-
-fn stub_sprintf_wasm(out: [*]u8, fmt: [*:0]const u8, ap: usize) callconv(.c) i32 {
-    return sprintf_impl(out, fmt, ap);
-}
-
-fn stub_sprintf_native(buf_ptr: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
-    var ap = @cVaStart();
-    defer @cVaEnd(&ap);
-    return sprintf_impl(@ptrFromInt(buf_ptr), @ptrFromInt(fmt_ptr), va_list_to_usize(ap));
-}
-
-/// Exposed for the fuzz harness (see `src/fuzz/wide_printf.zig`), like
-/// `sscanf_impl`.
-pub fn sprintf_impl(out: [*]u8, fmt: [*:0]const u8, ap: usize) i32 {
-    var buf: [4096]u8 = undefined;
-    const len = x86_vsnprintf(&buf, 4096, fmt, ap);
-    if (trace.enable_tracing) trace.print("MSVCRT: sprintf '{s}'\n", .{buf[0..len]});
-    @memcpy(out[0..len], buf[0..len]);
-    out[len] = 0;
-    return @intCast(len);
-}
-
-/// Writes a string to the standard output stream and appends a newline character.
-/// Implementation status: Fully implemented
-pub fn puts(str: [*:0]const u8) callconv(.c) i32 {
-    const s = std.mem.span(str);
-    const f = host_io.fileFromFd(1);
-    // Emit the string and its newline in a single write so a failure cannot
-    // leave a stray newline on stdout, and report the failure: returning 0
-    // told the guest the text had been written when nothing was.
-    var line_buf: [1024]u8 = undefined;
-    if (s.len < line_buf.len) {
-        @memcpy(line_buf[0..s.len], s);
-        line_buf[s.len] = '\n';
-        host_io.writeAllToFile(f, line_buf[0 .. s.len + 1]) catch |err| {
-            log.err("MSVCRT: puts write to stdout failed: {t}", .{err});
-            return -1;
+/// The variadic stub of `function`, whose last parameter is the address of the
+/// variadic arguments. Every dispatcher passes that address itself; native x86
+/// code calls the stub with the arguments on its stack.
+pub fn Variadic(comptime function: anytype) type {
+    const Params = @typeInfo(@TypeOf(function)).@"fn".param_types;
+    return struct {
+        pub const stub = if (!platform.is_x86) function else switch (Params.len) {
+            2 => after1,
+            3 => after2,
+            4 => after3,
+            else => unreachable,
         };
-        return 0;
-    }
-    host_io.writeAllToFile(f, s) catch |err| {
-        log.err("MSVCRT: puts write to stdout failed: {t}", .{err});
-        return -1;
+        fn after1(a: Params[0].?, ...) callconv(.c) i32 {
+            var ap = @cVaStart();
+            defer @cVaEnd(&ap);
+            return function(a, va_list_to_usize(ap));
+        }
+        fn after2(a: Params[0].?, b: Params[1].?, ...) callconv(.c) i32 {
+            var ap = @cVaStart();
+            defer @cVaEnd(&ap);
+            return function(a, b, va_list_to_usize(ap));
+        }
+        fn after3(a: Params[0].?, b: Params[1].?, c: Params[2].?, ...) callconv(.c) i32 {
+            var ap = @cVaStart();
+            defer @cVaEnd(&ap);
+            return function(a, b, c, va_list_to_usize(ap));
+        }
     };
-    host_io.writeAllToFile(f, "\n") catch |err| {
-        log.err("MSVCRT: puts newline write to stdout failed: {t}", .{err});
-        return -1;
-    };
-    return 0;
 }
 
-/// Writes a string to a stream.
-pub fn fputs(str: [*:0]const u8, file_ptr: ?*anyopaque) callconv(.c) i32 {
-    const s = std.mem.span(str);
-    if (trace.enable_tracing) trace.print("MSVCRT: fputs '{s}'\n", .{s});
-    if (io.getFile(file_ptr)) |file| {
-        host_io.writeAllToFile(file, s) catch |err| {
-            log.err("MSVCRT: fputs write failed, {d} bytes lost: {t}", .{ s.len, err });
-            return -1;
-        };
-        return 0;
-    }
+/// Implementation status: Fully implemented
+pub const printf = Variadic(printfTo).stub;
+
+fn printfTo(format: [*:0]const u8, ap: usize) callconv(.c) i32 {
+    return printStream(u8, io.standardStream(1), "printf", format, ap);
+}
+
+/// Implementation status: Fully implemented
+pub fn vprintf(format: [*:0]const u8, ap: [*]const u32) callconv(.c) i32 {
+    return printfTo(format, @intFromPtr(ap));
+}
+
+/// Implementation status: Fully implemented
+pub const fprintf = Variadic(fprintfTo).stub;
+
+fn fprintfTo(stream: ?*anyopaque, format: [*:0]const u8, ap: usize) callconv(.c) i32 {
+    return printStream(u8, stream, "fprintf", format, ap);
+}
+
+/// Implementation status: Fully implemented
+pub fn vfprintf(stream: ?*anyopaque, format: [*:0]const u8, ap: [*]const u32) callconv(.c) i32 {
+    return fprintfTo(stream, format, @intFromPtr(ap));
+}
+
+/// Writes wide text narrowed to the ANSI code page, as a text stream does.
+/// Implementation status: Fully implemented
+pub const fwprintf = Variadic(fwprintfTo).stub;
+
+fn fwprintfTo(stream: ?*anyopaque, format: [*:0]const u16, ap: usize) callconv(.c) i32 {
+    return printStream(u16, stream, "fwprintf", format, ap);
+}
+
+/// A stream over a 4 KiB buffer. A FILE* that names no open stream (a child
+/// process's _iob, which lies outside the recorded range) prints to stdout:
+/// DUMPBIN and LIB lost their diagnostics otherwise.
+fn streamOutput(stream: ?*anyopaque, buf: *[4096]u8) Output(u8) {
+    return .{ .buf = buf, .cap = buf.len, .file = io.getFile(stream) orelse host_io.fileFromFd(1) };
+}
+
+fn printStream(comptime Char: type, stream: ?*anyopaque, comptime name: []const u8, format: [*:0]const Char, ap: usize) i32 {
+    var buf: [4096]u8 = undefined;
+    var out = streamOutput(stream, &buf);
+    formatInto(Char, &out, format, ap);
+    return finishStream(&out, stream, name);
+}
+
+/// Writes what `out` still holds and returns the length printed, or -1 with
+/// ferror() and errno set when a write failed.
+fn finishStream(out: *Output(u8), stream: ?*anyopaque, comptime name: []const u8) i32 {
+    out.flush();
+    if (!out.failed) return printedLength(out.total);
+    io.setStreamError(stream, name, error.WriteFailed);
+    state.setErrno(5); // EIO
     return -1;
 }
 
-/// Reads formatted data from a string.
+/// `_vsnprintf`: at most `max` characters with the terminator, and -1 when
+/// the output did not fit; the truncated count would read as success.
 /// Implementation status: Partially implemented
-pub const sscanf = if (!platform.is_x86) stub_sscanf_wasm else stub_sscanf_native;
-
-fn stub_sscanf_wasm(input: [*:0]const u8, fmt: [*:0]const u8, ap: usize) callconv(.c) i32 {
-    return sscanf_impl(input, fmt, ap);
+pub fn vsnprintf(out: [*]u8, max: usize, format: [*:0]const u8, ap: [*]const u32) callconv(.c) i32 {
+    return printBounded(u8, out, max, format, @intFromPtr(ap));
 }
 
-fn stub_sscanf_native(buf_ptr: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
-    var ap = @cVaStart();
-    defer @cVaEnd(&ap);
-    return sscanf_impl(@ptrFromInt(buf_ptr), @ptrFromInt(fmt_ptr), va_list_to_usize(ap));
-}
-
-/// Reads formatted data from a wide-character string.
+/// The wide form of `vsnprintf`, counting UTF-16 units.
 /// Implementation status: Partially implemented
-pub const swscanf = if (!platform.is_x86) stub_swscanf_wasm else stub_swscanf_native;
-
-fn stub_swscanf_wasm(input: [*:0]const u16, fmt: [*:0]const u16, ap: usize) callconv(.c) i32 {
-    return swscanf_impl(input, fmt, ap);
+pub fn vsnwprintf(out: [*]u16, max: usize, format: [*:0]const u16, ap: [*]const u32) callconv(.c) i32 {
+    return printBounded(u16, out, max, format, @intFromPtr(ap));
 }
 
-fn stub_swscanf_native(buf_ptr: usize, fmt_ptr: usize, ...) callconv(.c) i32 {
-    var ap = @cVaStart();
-    defer @cVaEnd(&ap);
-    return swscanf_impl(@ptrFromInt(buf_ptr), @ptrFromInt(fmt_ptr), va_list_to_usize(ap));
+fn printBounded(comptime Char: type, out: [*]Char, max: usize, format: [*:0]const Char, ap: usize) i32 {
+    const len = formatBounded(Char, out, max, format, ap);
+    return if (len > max -| 1) -1 else printedLength(len);
 }
 
-fn swscanf_impl(input: [*:0]const u16, fmt: [*:0]const u16, ap: usize) i32 {
+/// Implementation status: Partially implemented
+pub const snprintf = Variadic(CountedTo(u8).print).stub;
+/// Implementation status: Partially implemented
+pub const snwprintf = Variadic(CountedTo(u16).print).stub;
+/// Implementation status: Fully implemented
+pub const sprintf = Variadic(sprintf_impl).stub;
+/// Implementation status: Fully implemented
+pub const swprintf = Variadic(swprintf_impl).stub;
+
+// `max` is a count, not an address: the variadic registration path translates
+// every usize fixed parameter, so it has to be typed u32 to survive intact.
+fn CountedTo(comptime Char: type) type {
+    return struct {
+        fn print(out: [*]Char, max: u32, format: [*:0]const Char, ap: usize) callconv(.c) i32 {
+            return printBounded(Char, out, max, format, ap);
+        }
+    };
+}
+
+/// Public, with its wide form, for the fuzz harness (`src/fuzz/wide_printf.zig`).
+pub fn sprintf_impl(out: [*]u8, format: [*:0]const u8, ap: usize) callconv(.c) i32 {
+    return printedLength(formatBounded(u8, out, unboundedRoom(u8, out) + 1, format, ap));
+}
+
+pub fn swprintf_impl(out: [*]u16, format: [*:0]const u16, ap: usize) callconv(.c) i32 {
+    return printedLength(formatBounded(u16, out, unboundedRoom(u16, out) + 1, format, ap));
+}
+
+/// Writes a string and a newline to stdout, in one write when both fit the
+/// buffer, so that a failure leaves no stray newline.
+/// Implementation status: Fully implemented
+pub fn puts(str: [*:0]const u8) callconv(.c) i32 {
+    return putStream(io.standardStream(1), "puts", &.{ std.mem.span(str), "\n" });
+}
+
+/// Implementation status: Fully implemented
+pub fn fputs(str: [*:0]const u8, stream: ?*anyopaque) callconv(.c) i32 {
+    if (io.getFile(stream) == null) return -1;
+    return putStream(stream, "fputs", &.{std.mem.span(str)});
+}
+
+fn putStream(stream: ?*anyopaque, comptime name: []const u8, parts: []const []const u8) i32 {
+    var buf: [4096]u8 = undefined;
+    var out = streamOutput(stream, &buf);
+    for (parts) |part| out.put(part);
+    return @min(finishStream(&out, stream, name), 0);
+}
+
+/// Implementation status: Partially implemented
+pub const sscanf = Variadic(sscanf_impl).stub;
+/// Implementation status: Partially implemented
+pub const swscanf = Variadic(swscanfFrom).stub;
+/// Implementation status: Partially implemented
+pub const fscanf = Variadic(fscanfFrom).stub;
+/// Implementation status: Partially implemented
+pub const scanf = Variadic(scanfFrom).stub;
+
+/// Public for the fuzz harness (`src/fuzz/printf_fmt.zig`).
+pub fn sscanf_impl(input: [*:0]const u8, format: [*:0]const u8, ap: usize) callconv(.c) i32 {
+    var source: TextSource(u8) = .{ .text = std.mem.span(input) };
+    return scan(u8, &source, format, ap);
+}
+
+fn swscanfFrom(input: [*:0]const u16, format: [*:0]const u16, ap: usize) callconv(.c) i32 {
     var source: TextSource(u16) = .{ .text = std.mem.span(input) };
-    return scan(u16, &source, fmt, ap);
+    return scan(u16, &source, format, ap);
 }
 
-/// Reads formatted data from a stream.
-/// Implementation status: Partially implemented
-pub const fscanf = if (!platform.is_x86) fscanf_impl else stub_fscanf_native;
-
-fn stub_fscanf_native(stream: ?*anyopaque, fmt_ptr: usize, ...) callconv(.c) i32 {
-    var ap = @cVaStart();
-    defer @cVaEnd(&ap);
-    return fscanf_impl(stream, @ptrFromInt(fmt_ptr), va_list_to_usize(ap));
-}
-
-fn fscanf_impl(stream: ?*anyopaque, fmt: [*:0]const u8, ap: usize) callconv(.c) i32 {
+fn fscanfFrom(stream: ?*anyopaque, format: [*:0]const u8, ap: usize) callconv(.c) i32 {
     var source = io.StreamSource.open(stream) orelse return -1;
-    return scan(u8, &source, fmt, ap);
+    return scan(u8, &source, format, ap);
 }
 
-/// Reads formatted data from stdin.
-/// Implementation status: Partially implemented
-pub const scanf = if (!platform.is_x86) stub_scanf_wasm else stub_scanf_native;
-
-fn stub_scanf_wasm(fmt: [*:0]const u8, ap: usize) callconv(.c) i32 {
-    return fscanf_impl(io.stdinStream(), fmt, ap);
-}
-
-fn stub_scanf_native(fmt_ptr: usize, ...) callconv(.c) i32 {
-    var ap = @cVaStart();
-    defer @cVaEnd(&ap);
-    return fscanf_impl(io.stdinStream(), @ptrFromInt(fmt_ptr), va_list_to_usize(ap));
-}
-
-/// Accumulate one digit into a parsed number, saturating instead of
-/// overflowing. sscanf keeps consuming digits past the type's range and
-/// stores the clamped value, so a long digit run must not trap.
-fn accumulateDigit(comptime T: type, val: T, base: T, digit: T) T {
-    const scaled = std.math.mul(T, val, base) catch return std.math.maxInt(T);
-    return std.math.add(T, scaled, digit) catch std.math.maxInt(T);
+fn scanfFrom(format: [*:0]const u8, ap: usize) callconv(.c) i32 {
+    return fscanfFrom(io.standardStream(0), format, ap);
 }
 
 /// The rest of a string under scan. `io.StreamSource` is its stream twin.
@@ -915,7 +850,7 @@ fn scanInteger(source: anytype, width: usize, specifier: u8, long_long: bool) ?u
     const digits_start = i;
     var val: u64 = 0;
     while (std.fmt.charToDigit(numberByte(source, i, width), base) catch null) |digit| : (i += 1) {
-        val = accumulateDigit(u64, val, base, digit);
+        val = val *| base +| digit;
     }
     if (i == digits_start) return null;
     source.skip(i);
@@ -958,11 +893,6 @@ fn inScanSet(comptime Char: type, set: []const Char, unit: Char) bool {
 
 fn isScanSpace(unit: anytype) bool {
     return unit == ' ' or (unit >= '\t' and unit <= '\r');
-}
-
-pub fn sscanf_impl(input: [*:0]const u8, fmt: [*:0]const u8, ap: usize) i32 {
-    var source: TextSource(u8) = .{ .text = std.mem.span(input) };
-    return scan(u8, &source, fmt, ap);
 }
 
 /// The scanf family over a source of `Char`s, the unit of the format as well:
@@ -1085,35 +1015,29 @@ fn storeUnit(out: usize, index: usize, wide: bool, unit: anytype) void {
 
 /// UCRT common vfprintf wrapper.
 /// Implementation status: Fully implemented
-pub fn stdio_common_vfprintf(_options: u64, stream: ?*anyopaque, fmt: [*:0]const u8, _locale: usize, ap: [*]const u32) callconv(.c) i32 {
-    _ = _options;
-    _ = _locale;
+pub fn stdio_common_vfprintf(_: u64, stream: ?*anyopaque, fmt: [*:0]const u8, _: usize, ap: [*]const u32) callconv(.c) i32 {
     return vfprintf(stream, fmt, ap);
 }
 
 /// UCRT common vsprintf wrapper. `snprintf` sets option bit 1
 /// (_CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR) for C's result, the
 /// length the whole output needs; a null buffer asks for it too.
-pub fn stdio_common_vsprintf(options: u64, out: ?[*]u8, buf_size: usize, fmt: [*:0]const u8, _locale: usize, ap: [*]const u32) callconv(.c) i32 {
-    _ = _locale;
-    if (options & 2 != 0 or out == null) return @intCast(formatBounded("snprintf", out, buf_size, fmt, @intFromPtr(ap)));
-    return vsnprintf(out.?, buf_size, fmt, ap);
+pub fn stdio_common_vsprintf(options: u64, out: ?[*]u8, buf_size: usize, format: [*:0]const u8, _: usize, ap: [*]const u32) callconv(.c) i32 {
+    const buf = out orelse return printedLength(formatBounded(u8, undefined, 0, format, @intFromPtr(ap)));
+    if (options & 2 != 0) return printedLength(formatBounded(u8, buf, buf_size, format, @intFromPtr(ap)));
+    return vsnprintf(buf, buf_size, format, ap);
 }
 
 /// UCRT common vfscanf wrapper.
 /// Implementation status: Partially implemented
-pub fn stdio_common_vfscanf(_options: u64, stream: ?*anyopaque, fmt: [*:0]const u8, _locale: usize, ap: [*]const u32) callconv(.c) i32 {
-    _ = _options;
-    _ = _locale;
-    return fscanf_impl(stream, fmt, @intFromPtr(ap));
+pub fn stdio_common_vfscanf(_: u64, stream: ?*anyopaque, fmt: [*:0]const u8, _: usize, ap: [*]const u32) callconv(.c) i32 {
+    return fscanfFrom(stream, fmt, @intFromPtr(ap));
 }
 
 /// UCRT common vsscanf wrapper. The input ends at `buf_size` units even
 /// without a terminator.
 /// Implementation status: Partially implemented
-pub fn stdio_common_vsscanf(_options: u64, input: [*]const u8, buf_size: usize, fmt: [*:0]const u8, _locale: usize, ap: [*]const u32) callconv(.c) i32 {
-    _ = _options;
-    _ = _locale;
+pub fn stdio_common_vsscanf(_: u64, input: [*]const u8, buf_size: usize, fmt: [*:0]const u8, _: usize, ap: [*]const u32) callconv(.c) i32 {
     var len: usize = 0;
     while (len < buf_size and input[len] != 0) len += 1;
     var source: TextSource(u8) = .{ .text = input[0..len] };
@@ -1123,15 +1047,6 @@ pub fn stdio_common_vsscanf(_options: u64, input: [*]const u8, buf_size: usize, 
 // Tests
 
 const testing = std.testing;
-
-test "sscanf digit accumulation saturates instead of overflowing" {
-    // A decimal or hex run longer than the target type can hold must clamp,
-    // not trap: sscanf keeps consuming digits past the range.
-    try testing.expectEqual(@as(i32, 1234), accumulateDigit(i32, 123, 10, 4));
-    try testing.expectEqual(std.math.maxInt(i32), accumulateDigit(i32, 2147483647, 10, 9));
-    try testing.expectEqual(std.math.maxInt(u32), accumulateDigit(u32, 0xFFFFFFFF, 16, 0xF));
-    try testing.expectEqual(@as(u32, 0), accumulateDigit(u32, 0, 16, 0));
-}
 
 test "vsnprintf rounds to the requested precision and survives a huge width" {
     // A double reaches the formatter as two 32-bit halves, low word first.
@@ -1276,7 +1191,7 @@ test "swscanf reads input of any length and keeps text outside CP1252" {
     var input: [5000:0]u16 = @splat('x');
     input[4999] = 0x4F60;
     const wide = std.unicode.utf8ToUtf16LeStringLiteral;
-    try testing.expectEqual(1, swscanf_impl(&input, wide("%*4999s%s"), @intFromPtr(&base)));
+    try testing.expectEqual(1, swscanfFrom(&input, wide("%*4999s%s"), @intFromPtr(&base)));
     try testing.expectEqualSlices(u8, &.{ 0x60, 0x4F, 0, 0 }, page[0..4]);
 }
 
@@ -1489,6 +1404,66 @@ test "printf text conversions pick narrow or wide text as MSVC documents" {
     try testing.expectEqualStrings("eeee", buf[0..x86_vsnprintf(&buf, 64, "%.4s", @intFromPtr(&edge))]);
 }
 
+test "printf to a string stores output of any length" {
+    var narrow: [10002]u8 = undefined;
+    var wide: [10002]u16 = undefined;
+    const wide_format = std.unicode.utf8ToUtf16LeStringLiteral("%*d");
+    for ([_]u32{ 4095, 4096, 10000 }) |len| {
+        const args = [_]u32{ len, 7 };
+        const want: i32 = @intCast(len);
+        inline for (.{ u8, u16 }, .{ &narrow, &wide }, .{ "%*d", wide_format }) |Char, buf, format| {
+            // sprintf, then _snprintf with room for all and for one less.
+            for ([_]?usize{ null, len + 1, len }) |max| {
+                @memset(buf, 'x');
+                const returned = if (max) |m| printBounded(Char, buf, m, format, @intFromPtr(&args)) else if (Char == u8)
+                    sprintf_impl(buf, format, @intFromPtr(&args))
+                else
+                    swprintf_impl(buf, format, @intFromPtr(&args));
+                const fits = max == null or max.? > len;
+                const stored = if (fits) len else len - 1;
+                try testing.expectEqual(if (fits) want else -1, returned);
+                try testing.expect(std.mem.allEqual(Char, buf[0 .. len - 1], ' '));
+                if (fits) try testing.expectEqual('7', buf[len - 1]);
+                try testing.expectEqual(0, buf[stored]);
+                try testing.expectEqual('x', buf[stored + 1]);
+            }
+        }
+    }
+}
+
+test "sprintf appends to the string it prints from" {
+    if (comptime !platform.host_pointers_fit_u32) return error.SkipZigTest;
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    const page = try platform.mmap(null, 4096, false, -1, 0, false, false);
+    defer platform.munmap(page);
+    const base: u32 = @intCast(@intFromPtr(page.ptr));
+    const old = "a prefix longer than one vector register, 0123456789";
+    const args = [_]u32{ base, 7 };
+    @memcpy(page[0..old.len], old);
+    page[old.len] = 0;
+    try testing.expectEqual(old.len + 5, @as(usize, @intCast(sprintf_impl(page.ptr, "%s, %dx", @intFromPtr(&args)))) + 1);
+    try testing.expectEqualStrings(old ++ ", 7x", std.mem.sliceTo(page, 0));
+
+    const wide: []u16 = @ptrCast(page);
+    const wide_old = std.unicode.utf8ToUtf16LeStringLiteral(old);
+    @memcpy(wide[0..old.len], wide_old);
+    wide[old.len] = 0;
+    _ = swprintf_impl(wide.ptr, std.unicode.utf8ToUtf16LeStringLiteral("%s, %dx"), @intFromPtr(&args));
+    try testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral(old ++ ", 7x"), std.mem.sliceTo(wide, 0));
+}
+
+test "sprintf stops a runaway width at the end of guest memory" {
+    const saved = x86_memory.guest_memory;
+    defer x86_memory.guest_memory = saved;
+    var bytes: [64]u8 = @splat('x');
+    var memory: x86_memory.GuestMemory = .{ .base = bytes[0..48], .base_addr = 0x10000 };
+    x86_memory.guest_memory = &memory;
+    const args = [_]u32{7};
+    try testing.expectEqual(2000000000, sprintf_impl(bytes[8..], "%2000000000d", @intFromPtr(&args)));
+    try testing.expect(std.mem.allEqual(u8, bytes[8..47], ' '));
+    try testing.expectEqualStrings("\x00x", bytes[47..49]);
+}
+
 test "UCRT snprintf reports the length the whole output needs" {
     const args = [_]u32{12345};
     var out: [4]u8 = undefined;
@@ -1527,7 +1502,7 @@ test "swscanf stores wide text for %s and narrow text for %S" {
     const base: u32 = @intCast(@intFromPtr(page.ptr));
     var args = [_]u32{ base, base + 64 };
     const input = std.unicode.utf8ToUtf16LeStringLiteral("\u{20ac}5 ok");
-    try testing.expectEqual(@as(i32, 2), swscanf_impl(input, std.unicode.utf8ToUtf16LeStringLiteral("%s %S"), @intFromPtr(&args)));
+    try testing.expectEqual(@as(i32, 2), swscanfFrom(input, std.unicode.utf8ToUtf16LeStringLiteral("%s %S"), @intFromPtr(&args)));
     try testing.expectEqualSlices(u8, &.{ 0xAC, 0x20, '5', 0, 0, 0, 0xEE }, page[0..7]);
     try testing.expectEqualSlices(u8, &.{ 'o', 'k', 0, 0xEE }, page[64..68]);
 }
@@ -1599,6 +1574,16 @@ const ScanCheck = struct {
         return std.mem.readInt(i32, self.out(index)[0..4], .little);
     }
 };
+
+test "sscanf saturates integers of any length" {
+    var check: ScanCheck = try .init();
+    defer check.deinit();
+    try check.expect(4, "1234 21474836479999999999999999 FFFFFFFFFFFFFFFFFFFF 0000", "%d %d %x %x");
+    try testing.expectEqual(1234, check.int(0));
+    try testing.expectEqual(std.math.maxInt(i32), check.int(1));
+    try testing.expectEqual(-1, check.int(2));
+    try testing.expectEqual(0, check.int(3));
+}
 
 test "sscanf %c, scan sets, %n, suppression and field widths" {
     var check: ScanCheck = try .init();

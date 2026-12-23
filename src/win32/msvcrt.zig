@@ -270,8 +270,8 @@ pub fn register(environment: *env.Environment) !void {
     // which passes a translated guest stack va_list as the last argument.
     try environment.addBuiltinExportComptimeVA(m, "printf", fmt.printf, 1);
     try environment.addBuiltinExportComptime(m, "vprintf", fmt.vprintf);
-    try environment.addBuiltinExportComptimeVA(m, "fprintf", io.fprintf, 2);
-    try environment.addBuiltinExportComptimeVA(m, "fwprintf", io.fwprintf, 2);
+    try environment.addBuiltinExportComptimeVA(m, "fprintf", fmt.fprintf, 2);
+    try environment.addBuiltinExportComptimeVA(m, "fwprintf", fmt.fwprintf, 2);
     try environment.addBuiltinExportComptime(m, "vfprintf", fmt.vfprintf);
     try environment.addBuiltinExportComptime(m, "_vsnprintf", fmt.vsnprintf);
     try environment.addBuiltinExportComptimeVA(m, "_snprintf", fmt.snprintf, 3);

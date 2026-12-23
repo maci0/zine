@@ -9,7 +9,6 @@ const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
 const platform_mod = @import("../../platform.zig");
-const ansi = @import("../../ansi.zig");
 const state = @import("state.zig");
 const host_io = @import("../host_io.zig");
 
@@ -275,9 +274,9 @@ pub const StreamSource = struct {
     }
 };
 
-/// The guest's stdin, as a host pointer.
-pub fn stdinStream() ?*anyopaque {
-    return @ptrFromInt(iobAddr());
+/// The guest's stdin, stdout or stderr, as a host pointer.
+pub fn standardStream(fd: usize) ?*anyopaque {
+    return @ptrFromInt(iobAddr() + fd * @sizeOf(MSVCRT_FILE));
 }
 
 /// Puts one character back in front of the next read.
@@ -947,7 +946,7 @@ pub fn fgetc(f: ?*anyopaque) callconv(.c) i32 {
 /// Gets a character from stdin.
 /// Implementation status: Partially implemented
 pub fn getchar() callconv(.c) i32 {
-    return fgetc(stdinStream());
+    return fgetc(standardStream(0));
 }
 
 /// Writes a character to a stream.
@@ -982,70 +981,9 @@ pub fn putchar(c: i32) callconv(.c) i32 {
     return buf[0];
 }
 
-const fmt_mod = @import("fmt.zig");
-
-/// Prints formatted data to a stream.
-/// Implementation status: Partially implemented
-pub const fprintf = if (!platform_mod.is_x86) stub_fprintf_wasm else stub_fprintf_native;
-
-// `format` is typed so the variadic registration path translates it. The
-// blanket usize translation of that path would also catch a usize format
-// pointer, leaving the stub to run trace.addr() a second time.
-fn stub_fprintf_wasm(f: ?*anyopaque, format: [*:0]const u8, ap: usize) callconv(.c) i32 {
-    return fprintf_impl(f, format, ap);
-}
-
-fn stub_fprintf_native(f: ?*anyopaque, format_ptr: usize, ...) callconv(.c) i32 {
-    var ap = @cVaStart();
-    defer @cVaEnd(&ap);
-    return fprintf_impl(f, @ptrFromInt(format_ptr), fmt_mod.va_list_to_usize(ap));
-}
-
-fn fprintf_impl(f: ?*anyopaque, format: [*:0]const u8, ap: usize) i32 {
-    // Fall back to stdout when the FILE* can't be resolved (e.g. a child
-    // process's _iob FILE* that doesn't match the recorded iob range) — the
-    // vfprintf stub does the same. Without this, DUMPBIN/LIB diagnostics were
-    // silently dropped (exit 0, no output).
-    const file = getFile(f) orelse host_io.fileFromFd(1);
-    if (@intFromPtr(format) != 0) {
-        const fmt = format;
-        var buf: [4096]u8 = undefined;
-        const len = fmt_mod.x86_vsnprintf(&buf, 4096, fmt, ap);
-        // A dropped write loses formatted output the guest will never see
-        // again; name the stream and the reason before reporting failure.
-        host_io.writeAllToFile(file, buf[0..len]) catch |err| {
-            setStreamError(f, "write", err);
-            return -1;
-        };
-        return @intCast(len);
-    }
-    return -1;
-}
-
-/// Writes formatted wide data to a stream, narrowed to the ANSI code page as
-/// a text stream does. Returns the wide characters written.
-/// Implementation status: Partially implemented
-pub const fwprintf = if (!platform_mod.is_x86) fwprintf_impl else stub_fwprintf_native;
-
-fn stub_fwprintf_native(f: ?*anyopaque, format_ptr: usize, ...) callconv(.c) i32 {
-    var ap = @cVaStart();
-    defer @cVaEnd(&ap);
-    return fwprintf_impl(f, @ptrFromInt(format_ptr), fmt_mod.va_list_to_usize(ap));
-}
-
-fn fwprintf_impl(f: ?*anyopaque, format: ?[*:0]const u16, ap: usize) callconv(.c) i32 {
-    const file = getFile(f) orelse return -1;
-    var wide: [4096]u16 = undefined;
-    const len = fmt_mod.formatWide(&wide, wide.len, format orelse return -1, ap);
-    var buf: [4096]u8 = undefined;
-    host_io.writeAllToFile(file, ansi.wideToAnsi(wide[0..len], &buf)) catch |err| {
-        setStreamError(f, "write", err);
-        return -1;
-    };
-    return @intCast(len);
-}
-
 // Tests
+
+const fmt_mod = @import("fmt.zig");
 
 test "fclose recycles FILE structs across fopen cycles" {
     const saved_handles = file_handles;
@@ -1264,10 +1202,7 @@ test "standard streams resolve through the published _iob copy" {
         try std.testing.expectEqual(@as(i32, 2), fmt_mod.vfprintf(@ptrCast(&copy[2]), "%d\n", &args));
         const wide_format = std.unicode.utf8ToUtf16LeStringLiteral("\u{20ac}%d");
         const wide_args = [_]u32{8};
-        try std.testing.expectEqual(@as(i32, 2), if (comptime platform_mod.is_x86)
-            fwprintf(@ptrCast(&copy[2]), @intFromPtr(wide_format), @as(u32, 8))
-        else
-            fwprintf(@ptrCast(&copy[2]), wide_format, @intFromPtr(&wide_args)));
+        try std.testing.expectEqual(@as(i32, 2), fmt_mod.fwprintf(@ptrCast(&copy[2]), wide_format, if (platform_mod.is_x86) @as(u32, 8) else @intFromPtr(&wide_args)));
     }
     var text: [8]u8 = undefined;
     const n = try host_io.readPositional(file, &text, 0);
@@ -1280,6 +1215,47 @@ test "standard streams resolve through the published _iob copy" {
     try std.testing.expectEqual(@as(i32, -1), getchar());
     // The end-of-file indicator lands in the FILE the guest tests.
     try std.testing.expect(feof(@ptrCast(&copy[0])) != 0);
+}
+
+test "printf to a stream writes output longer than its buffer" {
+    if (comptime @import("builtin").target.os.tag != .linux) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(std.testing.io, "long", .{ .read = true });
+    defer file.close(std.testing.io);
+    const text = try std.testing.allocator.alloc(u8, 10001);
+    defer std.testing.allocator.free(text);
+    for ([_]usize{ 4095, 4096, 10000 }) |len| {
+        const args = [_]u32{ @intCast(len), 7 };
+        @memset(text[0..len], 'l');
+        text[len] = 0;
+        const line = text[0..len :0];
+        const wide_format = std.unicode.utf8ToUtf16LeStringLiteral("%*d");
+        {
+            const out_fd = RedirectedFd.init(1, file);
+            defer out_fd.restore();
+            const stdout = standardStream(1);
+            const returned = [_]i32{
+                fmt_mod.vprintf("%*d", &args),
+                fmt_mod.vfprintf(stdout, "%*d", &args),
+                if (comptime platform_mod.is_x86) fmt_mod.printf("%*d", args[0], args[1]) else fmt_mod.printf("%*d", @intFromPtr(&args)),
+                if (comptime platform_mod.is_x86) fmt_mod.fprintf(stdout, "%*d", args[0], args[1]) else fmt_mod.fprintf(stdout, "%*d", @intFromPtr(&args)),
+                if (comptime platform_mod.is_x86) fmt_mod.fwprintf(stdout, wide_format, args[0], args[1]) else fmt_mod.fwprintf(stdout, wide_format, @intFromPtr(&args)),
+            };
+            for (returned) |length| try std.testing.expectEqual(@as(i32, @intCast(len)), length);
+            try std.testing.expectEqual(0, fmt_mod.fputs(line, stdout));
+            try std.testing.expectEqual(0, fmt_mod.puts(line));
+        }
+        try std.testing.expectEqual(7 * len + 1, (try file.stat(std.testing.io)).size);
+        for (0..5) |i| {
+            try std.testing.expectEqual(len, try host_io.readPositional(file, text[0..len], i * len));
+            try std.testing.expect(std.mem.allEqual(u8, text[0 .. len - 1], ' ') and text[len - 1] == '7');
+        }
+        try std.testing.expectEqual(len + 1, try host_io.readPositional(file, text[0 .. len + 1], 6 * len));
+        try std.testing.expect(std.mem.allEqual(u8, text[0..len], 'l') and text[len] == '\n');
+        _ = std.os.linux.ftruncate(file.handle, 0);
+        _ = std.os.linux.lseek(file.handle, 0, 0);
+    }
 }
 
 test "fgets keeps a carriage return no line feed follows" {
