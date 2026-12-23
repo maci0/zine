@@ -366,6 +366,10 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "srand", misc.srand);
     try environment.addBuiltinExportComptime(m, "ceil", math.ceil);
     try environment.addBuiltinExportComptime(m, "floor", math.floor);
+    try environment.addBuiltinExportComptime(m, "fmod", math.fmod);
+    try environment.addBuiltinExportComptime(m, "modf", math.modf);
+    try environment.addBuiltinExportComptime(m, "frexp", math.frexp);
+    try environment.addBuiltinExportComptime(m, "ldexp", math.ldexp);
     try environment.addBuiltinExport(m, "_ftol", @intFromPtr(math.ftol));
     try environment.addBuiltinExportComptime(m, "_flsbuf", io.fputc);
     try environment.addBuiltinExportComptime(m, "_filbuf", io.fgetc);

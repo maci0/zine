@@ -82,7 +82,17 @@ pub fn modf(x: f64, whole: *align(1) f64) callconv(.c) f64 {
     return std.math.copysign(if (std.math.isInf(x)) 0 else x - whole.*, x);
 }
 
-// --- Memory Management ---
+/// Implementation status: Fully implemented
+pub fn frexp(x: f64, exponent: *align(1) i32) callconv(.c) f64 {
+    const parts = std.math.frexp(x);
+    exponent.* = parts.exponent;
+    return parts.significand;
+}
+
+/// Implementation status: Fully implemented
+pub fn ldexp(x: f64, exponent: i32) callconv(.c) f64 {
+    return std.math.ldexp(x, exponent);
+}
 
 /// Calculates the value of base raised to the power of exp.
 /// Implementation status: Fully implemented (wraps std.math.pow)
@@ -125,4 +135,27 @@ test "_ftol truncates whatever the control word rounds to" {
             : .{ .st0 = true, .st1 = true, .cc = true, .memory = true });
         try std.testing.expectEqual(want, got);
     }
+}
+
+test "fmod, modf, frexp and ldexp split and scale doubles" {
+    const inf = std.math.inf(f64);
+    try std.testing.expectEqual(-1.5, fmod(-7.5, 2));
+    try std.testing.expectEqual(1, fmod(0x1p900, 3));
+    try std.testing.expectEqual(5, fmod(5, inf));
+    try std.testing.expect(std.math.isNan(fmod(5, 0)) and std.math.isNan(fmod(inf, 2)));
+
+    var whole: f64 = undefined;
+    try std.testing.expectEqual(-0.25, modf(-3.25, &whole));
+    try std.testing.expectEqual(-3, whole);
+    try std.testing.expectEqual(0, modf(inf, &whole));
+    try std.testing.expectEqual(inf, whole);
+    try std.testing.expect(std.math.signbit(modf(-2, &whole)));
+
+    var exponent: i32 = undefined;
+    try std.testing.expectEqual(-0.75, frexp(-48, &exponent));
+    try std.testing.expectEqual(6, exponent);
+    try std.testing.expectEqual(0, frexp(0, &exponent));
+    try std.testing.expectEqual(0, exponent);
+    try std.testing.expectEqual(24, ldexp(0.75, 5));
+    try std.testing.expectEqual(inf, ldexp(1, 5000));
 }
