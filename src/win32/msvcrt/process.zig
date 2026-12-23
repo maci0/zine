@@ -124,7 +124,6 @@ pub fn ensureGuestGlobals() u32 {
         gmem.write32(addr + g_argv, guest_argv_addr);
         gmem.write32(addr + g_envp, guest_envp_addr);
         gmem.write32(addr + g_pgmptr, 0); // null
-        gmem.write32(addr + g_acmdln, @truncate(msvcrt.msvcrt_acmdln));
         // _tzname[0..1] point at copies of the host strings in the tail of
         // the block that holds _pctype/_mbctype (from g_strings), the
         // same bytes initGuestIob's guestAlloc mirrors for the _iob buffers.
@@ -146,11 +145,6 @@ pub fn ensureGuestGlobals() u32 {
                 }
             }
         }
-
-        // _wcmdln: widened copy of _acmdln after the tzname copies, in the
-        // same tail area. Skipped when it does not fit.
-        const w_slot = copyWideCommandLine(block, tzname_slot + 16, msvcrt.msvcrt_acmdln);
-        gmem.write32(addr + g_wcmdln, if (w_slot != 0) addr + w_slot else 0);
 
         return addr;
     }
@@ -244,15 +238,18 @@ fn writeU32(base: [*]u8, offset: u32, value: u32) void {
 
 /// Stores the command line behind `_acmdln` and `_wcmdln`. Both exports are
 /// registered before the command line exists, so without this a guest whose
-/// WinMain startup parses them sees an empty one. A guest-memory host patches
-/// `_acmdln` itself.
-fn publishCommandLine() void {
-    if (command_line_published or msvcrt.msvcrt_acmdln == 0 or x86_memory.guest_memory != null) return;
+/// WinMain startup parses them sees an empty one.
+pub fn publishCommandLine() void {
+    if (command_line_published or msvcrt.msvcrt_acmdln == 0) return;
     var block = ArgBlock.init(null, 16 * 1024) orelse return;
     const text = std.mem.span(@as([*:0]const u8, @ptrFromInt(msvcrt.msvcrt_acmdln)));
     const narrow = block.putStr(u8, text) orelse return;
     const wide = block.putStr(u16, text) orelse return;
-    if (guest_globals_addr != 0) {
+    if (x86_memory.guest_memory) |gmem| {
+        for (command_line_exports, [_]u32{ narrow, wide }) |slot, line| {
+            if (slot != 0) gmem.write32(slot, line);
+        }
+    } else if (guest_globals_addr != 0) {
         const globals: [*]u8 = @ptrFromInt(guest_globals_addr);
         writeU32(globals, g_acmdln, narrow);
         writeU32(globals, g_wcmdln, wide);
@@ -261,6 +258,18 @@ fn publishCommandLine() void {
         msvcrt.msvcrt_wcmdln = wide;
     }
     command_line_published = true;
+}
+
+/// Guest addresses of `_acmdln` and `_wcmdln` once relocation has copied both
+/// exports into guest memory, where writes to the host variables do not reach.
+pub var command_line_exports: [2]u32 = .{ 0, 0 };
+
+/// Finds the copies `publishCommandLine` fills. Call after
+/// `Environment.relocateDataExports`.
+pub fn locateCommandLineExports(environment: anytype) void {
+    for (&command_line_exports, [_][]const u8{ "_acmdln", "_wcmdln" }) |*slot, name| {
+        slot.* = if (environment.resolveExport("MSVCRT.dll", name)) |exp| @intCast(exp.addr) else 0;
+    }
 }
 
 /// Update guest globals after argv/envp are built
@@ -1133,7 +1142,7 @@ pub fn initterm(pfbegin: [*]const ?*const fn () callconv(.c) void, pfend: [*]con
         const begin_addr = @intFromPtr(pfbegin);
         const end_addr = @intFromPtr(pfend);
         if (trace.enable_tracing) trace.print("MSVCRT: _initterm({x}, {x}) [WASM collect]\n", .{ begin_addr, end_addr });
-        queueInitCallbacks(begin_addr, end_addr, true);
+        queueInitCallbacks(begin_addr, end_addr);
         return;
     }
     if (comptime platform.is_x86_64) {
@@ -1161,26 +1170,57 @@ fn callCompatInits(begin: usize, end: usize, stop_on_error: bool) i32 {
 }
 
 /// Enqueues every non-null 4-byte guest function pointer in `begin..end`.
-fn queueInitCallbacks(begin: usize, end: usize, comptime trace_each: bool) void {
+fn queueInitCallbacks(begin: usize, end: usize) void {
     var current = begin;
     while (current < end) : (current += 4) {
         const func_ptr = @as(*const u32, @ptrFromInt(current)).*;
         if (func_ptr == 0) continue;
-        if (trace_each and trace.enable_tracing) trace.print("  -> enqueuing init func at guest {x}\n", .{func_ptr});
+        if (trace.enable_tracing) trace.print("  -> enqueuing init func at guest {x}\n", .{func_ptr});
         @import("../../x86/thunks.zig").queueInittermCallback(func_ptr);
     }
+}
+
+/// Bytes `emitCheckedInit` writes per callback.
+const checked_init_size = 10;
+
+/// `_initterm_e` returns before the interpreter can run any callback, so its
+/// result has to come from guest code: queues one routine that calls each
+/// non-null address in `funcs`, returning the first nonzero EAX. The `_initterm`
+/// trampoline leaves that EAX for the caller. Nonzero without guest memory.
+fn queueCheckedInits(funcs: []const u32) i32 {
+    const count = funcs.len - std.mem.countScalar(u32, funcs, 0);
+    if (count == 0) return 0;
+    const gmem = x86_memory.guest_memory orelse return -1;
+    const size: u32 = @intCast(count * checked_init_size + 1);
+    const base = gmem.guestAlloc(size);
+    if (base == 0) return -1;
+    const code = gmem.base[base - gmem.base_addr ..][0..size];
+    var at: u32 = 0;
+    for (funcs) |func| {
+        if (func == 0) continue;
+        emitCheckedInit(code[at..][0..checked_init_size], base + at, func);
+        at += checked_init_size;
+    }
+    code[at] = 0xC3; // RET, with EAX still zero
+    @import("../../x86/thunks.zig").queueInittermCallback(base);
+    return 0;
+}
+
+/// CALL func; TEST EAX, EAX; JZ past the RET; RET, for guest address `at`.
+fn emitCheckedInit(code: *[checked_init_size]u8, at: u32, func: u32) void {
+    code[0] = 0xE8;
+    std.mem.writeInt(u32, code[1..5], func -% (at + 5), .little);
+    code[5..].* = .{ 0x85, 0xC0, 0x74, 0x01, 0xC3 };
 }
 
 /// _initterm_e — like _initterm but callbacks return int (0 = success)
 /// Implementation status: Partially implemented
 pub fn initterm_e(pfbegin: [*]const ?*const fn () callconv(.c) i32, pfend: [*]const ?*const fn () callconv(.c) i32) callconv(.c) i32 {
     if (comptime !platform.is_native) {
-        // WASM path: collect like initterm
         const begin_addr = @intFromPtr(pfbegin);
         const end_addr = @intFromPtr(pfend);
         if (trace.enable_tracing) trace.print("MSVCRT: _initterm_e({x}, {x}) [WASM collect]\n", .{ begin_addr, end_addr });
-        queueInitCallbacks(begin_addr, end_addr, false);
-        return 0;
+        return queueCheckedInits(@as([*]const u32, @ptrFromInt(begin_addr))[0 .. (end_addr -| begin_addr) / 4]);
     }
     if (comptime platform.is_x86_64) return callCompatInits(@intFromPtr(pfbegin), @intFromPtr(pfend), true);
     var p = pfbegin;
@@ -1412,4 +1452,48 @@ test "_acmdln and _wcmdln carry the command line once startup asks for argv" {
     try std.testing.expectEqualStrings("a.exe \u{e9}", std.mem.span(narrow));
     const wide: [*:0]const u16 = @ptrFromInt(std.mem.readInt(u32, globals[g_wcmdln..][0..4], .little));
     try std.testing.expectEqualSlices(u16, std.unicode.utf8ToUtf16LeStringLiteral("a.exe \u{e9}"), std.mem.span(wide));
+}
+
+test "both command line exports are filled in guest memory" {
+    var mem: [32 * 1024]u8 = @splat(0);
+    var gmem: x86_memory.GuestMemory = .{ .base = &mem, .base_addr = 0x40_0000, .heap_start = 1024, .heap_cursor = 1024 };
+    const saved = .{ x86_memory.guest_memory, msvcrt.msvcrt_acmdln, command_line_published, command_line_exports };
+    defer x86_memory.guest_memory, msvcrt.msvcrt_acmdln, command_line_published, command_line_exports = saved;
+    x86_memory.guest_memory = &gmem;
+    msvcrt.msvcrt_acmdln = @intFromPtr("a.exe \u{e9}");
+    command_line_published = false;
+
+    const Exports = struct {
+        fn resolveExport(_: @This(), _: []const u8, name: []const u8) ?struct { addr: usize } {
+            return .{ .addr = if (name[1] == 'a') 0x40_0010 else 0x40_0020 };
+        }
+    };
+    locateCommandLineExports(Exports{});
+    publishCommandLine();
+    const narrow = mem[gmem.read32(0x40_0010) - gmem.base_addr ..];
+    try std.testing.expectEqualStrings("a.exe \u{e9}\x00", narrow[0..9]);
+    const wide = mem[gmem.read32(0x40_0020) - gmem.base_addr ..];
+    try std.testing.expectEqualSlices(u8, std.mem.sliceAsBytes(std.unicode.utf8ToUtf16LeStringLiteral("a.exe \u{e9}\x00")), wide[0..16]);
+}
+
+test "_initterm_e under the interpreter returns the first nonzero result" {
+    const thunks = @import("../../x86/thunks.zig");
+    var mem: [4096]u8 = @splat(0xF4); // HLT
+    // INC ECX; MOV EAX, imm32; RET
+    mem[0x10..][0..7].* = .{ 0x41, 0xB8, 0, 0, 0, 0, 0xC3 };
+    mem[0x20..][0..7].* = .{ 0x41, 0xB8, 7, 0, 0, 0, 0xC3 };
+    var gmem: x86_memory.GuestMemory = .{ .base = &mem, .heap_start = 1024, .heap_cursor = 1024 };
+    const saved = x86_memory.guest_memory;
+    defer x86_memory.guest_memory = saved;
+    x86_memory.guest_memory = &gmem;
+    for ([_][4]u32{ .{ 0x10, 0, 0x20, 0x10 }, .{ 0, 0x10, 0x10, 0 } }, [_]u32{ 7, 0 }) |funcs, want| {
+        try std.testing.expectEqual(0, queueCheckedInits(&funcs));
+        var cpu: @import("../../x86/cpu.zig").Cpu = .{ .memory = gmem, .eip = 0, .esp = 512, .ecx = 0 };
+        thunks.buildInittermTrampoline(&cpu);
+        gmem = cpu.memory;
+        @import("../../x86/execute.zig").run(&cpu);
+        try std.testing.expectEqual(want, cpu.eax);
+        try std.testing.expectEqual(2, cpu.ecx);
+        try std.testing.expectEqual(1, cpu.eip); // back at the caller's HLT
+    }
 }

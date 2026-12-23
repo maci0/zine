@@ -481,6 +481,7 @@ pub fn main(init: std.process.Init) !void {
     const cmdline_buf = try allocator.alloc(u8, 4096);
     _ = @import("win32/kernel32/process.zig").writeCommandLine(cmdline_buf, app_args.items);
     stubs_msvcrt.msvcrt_acmdln = @intFromPtr(cmdline_buf.ptr);
+    if (comptime platform.uses_guest_memory) @import("win32/msvcrt/process.zig").publishCommandLine();
 
     // Dump arguments
     if (trace.enable_tracing) {
