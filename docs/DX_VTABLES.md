@@ -1,11 +1,11 @@
 # DirectX COM Vtable Reference (from Wine headers)
 
-Status: reference for the `src/win32/ddraw.zig` and `src/win32/d3d7/` vtable layouts; slot counts are checked against those files on 2026-09-27. The code also carries tables this document does not list: `IDirect3DDevice7Vtbl` (48 slots), `IDirect3DMaterial3Vtbl`, `IDirect3DLightVtbl`, and `IDirect3DTexture2Vtbl` in `src/win32/d3d7/d3d7.zig`, and the `IDirect3D7` combined layout (`IDirect3D7Vtbl`, 8 slots) that supersedes the `IDirect3D3` table below for version 7 objects.
+Status: reference for the `src/win32/ddraw.zig` and `src/win32/d3d7/` vtable layouts; slot counts are checked against those files on 2026-09-27. The code also carries tables this document does not list: `device7_vtbl` (49 slots), `material3_vtbl`, `light_vtbl`, `texture2_vtbl` and `d3d7_vtbl` (`IDirect3D7`, 8 slots) in `src/win32/d3d7/d3d7.zig`.
 
 ## IDirectDraw7
 
-`src/win32/ddraw.zig` shares the 30-entry `IDirectDrawVtbl` between
-`IDirectDraw` and `IDirectDraw7`.
+`src/win32/ddraw.zig` fills the 30-entry `ddraw_vtbl` for
+`IDirectDraw2` to `IDirectDraw7`. `ddraw1_vtbl` (`IDirectDraw`) differs in the arguments of `SetDisplayMode`.
 
 | Slot | Offset | Method |
 |------|--------|--------|
@@ -197,7 +197,7 @@ Status: reference for the `src/win32/ddraw.zig` and `src/win32/d3d7/` vtable lay
 | 34 | 0x88 | UpdateOverlayDisplay |
 | 35 | 0x8C | UpdateOverlayZOrder |
 
-`IDirectDrawSurfaceVtbl` is the `IDirectDrawSurface7` superset, so the same slot sequence
+`surface_vtbl` is the `IDirectDrawSurface7` superset, so the same slot sequence
 continues with 13 more entries (49 total):
 
 | Slot | Offset | Method |
@@ -216,12 +216,10 @@ continues with 13 more entries (49 total):
 | 47 | 0xBC | SetLOD |
 | 48 | 0xC0 | GetLOD |
 
-In the DirectDraw tables above, a slot the emulator does not implement holds a tracing dummy
-rather than a null pointer, so an unexpected call does not jump to EIP 0. The `IDirectDrawVtbl`
-and `IDirectDrawClipperVtbl` dummies return `DD_OK`; the `IDirectDrawSurfaceVtbl` ones
-(`surf_tn1`..`surf_tn6`) return a plain `0`. Which slots are real is visible in the source:
-the vtable structs declare unimplemented entries as `usize` and `register` fills them with
-those dummies. The d3d7 tables use the same scheme with per-arity no-op stubs.
+A slot the emulator does not implement holds a stub rather than a null pointer, so an unexpected call
+does not jump to EIP 0 and pops the arguments of its method. `noop(argc, trace text)` returns 0, for what can be ignored;
+`failing(argc, HRESULT)` is for what the guest would otherwise take as done or answered. Both are in
+`src/win32/com.zig`, and each table is one `com.vtable` literal that names its methods in slot order.
 
 ## D3DPRIMCAPS (56 bytes / 14 DWORDs)
 

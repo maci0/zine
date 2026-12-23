@@ -13,4 +13,4 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `DirectInputCreateA` | stdcall | Stub | `src/win32/dinput.zig:486` (`stub_DirectInputCreateA`) |
+| `DirectInputCreateA` | stdcall | Stub | `src/win32/dinput.zig:418` (`stub_DirectInputCreateA`) |

@@ -273,6 +273,13 @@ These are the open items; see [`TODO.md`](TODO.md) for the prioritized list.
   overlays; pens wider than a pixel or dashed (drawn thin and solid) and pattern or
   hatched brushes. Setting a texture, light, material, pen or brush succeeds, as
   guests give up when it fails; reading a light or material back fails.
+  Direct3D 8 draws nothing but what the guest writes into the back buffer or clears,
+  although its draw calls succeed. The interfaces `IDirect3D`, `IDirect3D2` and
+  `IDirect3DTexture` fail with `E_NOINTERFACE`. GDI keeps no clip region, mapping mode or
+  palette, and `GetDeviceCaps` reports 1024x768 whatever the mode.
+- **Audio and input** — unsupported: `waveOut` callbacks and its mixing with DirectSound,
+  `PlaySound` and MIDI (both succeed silently), 3D and ADPCM sound buffers, Miles
+  digital output, mixer, aux, wave-in, MCI and joystick devices (all fail as absent).
 - **zine-host CLI toolchain** — CL.EXE reaches the C1.DLL spawn under
   zine-host but the child spawn fails (pre-existing zine-host spawn/file gap,
   unrelated to JIT).
