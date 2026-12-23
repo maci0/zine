@@ -116,6 +116,10 @@ fn wr(va: u32, v: u32) void {
     std.mem.writeInt(u32, host(va)[0..4], v, .little);
 }
 
+fn guestString(va: u32) [:0]const u8 {
+    return std.mem.span(@as([*:0]const u8, @ptrCast(host(va))));
+}
+
 /// The basic_ios subobject of a basic_ostream: vbptr[1] is its offset.
 fn iosOf(os: u32) u32 {
     return os +% rd(rd(os) +% 4);
@@ -152,17 +156,10 @@ fn putPadded(os: u32, text: []const u8, prefix: usize) u32 {
     const pad: usize = if (width > 0 and @as(usize, @intCast(width)) > text.len) @as(usize, @intCast(width)) - text.len else 0;
     const fill = host(ios + ios_fillch)[0];
     const flags = rd(ios + ios_fmtfl);
-    if (flags & left != 0) {
-        for (text) |c| put(ios, c);
-        for (0..pad) |_| put(ios, fill);
-    } else if (flags & internal != 0) {
-        for (text[0..prefix]) |c| put(ios, c);
-        for (0..pad) |_| put(ios, fill);
-        for (text[prefix..]) |c| put(ios, c);
-    } else {
-        for (0..pad) |_| put(ios, fill);
-        for (text) |c| put(ios, c);
-    }
+    const before_fill = if (flags & left != 0) text.len else if (flags & internal != 0) prefix else 0;
+    for (text[0..before_fill]) |c| put(ios, c);
+    for (0..pad) |_| put(ios, fill);
+    for (text[before_fill..]) |c| put(ios, c);
     wr(ios + ios_wide, 0);
     return os;
 }
@@ -223,15 +220,8 @@ pub fn construct(this: u32, buf: u32, size: i32, mode: u32, most_derived: u32) c
     const sb = this + os_sb;
     @memset(host(sb)[0..strstreambuf_size], 0);
     wr(sb, t + @offsetOf(Tables, "vftable"));
-    var len: u32 = 0;
-    if (mode & app != 0 and buf != 0) {
-        while (host(buf)[len] != 0) len += 1;
-    }
-    const n: u32 = if (size > 0) @intCast(size) else if (size == 0) blk: {
-        var l: u32 = 0;
-        while (host(buf)[l] != 0) l += 1;
-        break :blk l;
-    } else std.math.maxInt(i32);
+    const len: u32 = if (mode & app != 0 and buf != 0) @intCast(guestString(buf).len) else 0;
+    const n: u32 = if (size > 0) @intCast(size) else if (size == 0) @intCast(guestString(buf).len) else std.math.maxInt(i32);
     const p = buf + len;
     wr(sb + sb_gbeg, buf);
     wr(sb + sb_gnext, buf);
@@ -287,9 +277,7 @@ pub fn putChar(os: u32, c: u32) callconv(.c) u32 {
 
 /// `operator<<(ostream&, const char *)`.
 pub fn putString(os: u32, s: u32) callconv(.c) u32 {
-    var len: usize = 0;
-    while (host(s)[len] != 0) len += 1;
-    return putPadded(os, host(s)[0..len], 0);
+    return putPadded(os, guestString(s), 0);
 }
 
 /// `std::ends`: a NUL, unpadded.

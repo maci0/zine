@@ -10,6 +10,8 @@ const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
 const platform_mod = @import("../../platform.zig");
 const ansi = @import("../../ansi.zig");
+const state = @import("state.zig");
+const host_io = @import("../host_io.zig");
 
 /// MSVCRT FILE._flag bits for stream error indicators. The guest reads these
 /// through ferror/feof, so a host read or write failure has to set _IOERR
@@ -24,6 +26,12 @@ pub fn setStreamError(f: ?*anyopaque, comptime op: []const u8, err: anyerror) vo
         ms_file._flag |= FLAG_IOERR;
     }
     log.err("MSVCRT_IO: {s} failed, stream error indicator set: {t}", .{ op, err });
+}
+
+/// Sets the end-of-file indicator on a guest FILE.
+fn setStreamEof(f: ?*anyopaque) void {
+    const ms_file = @as(*MSVCRT_FILE, @ptrCast(@alignCast(f orelse return)));
+    ms_file._flag |= FLAG_IOEOF;
 }
 
 /// MSVC CRT FILE structure (32-bit).
@@ -98,22 +106,12 @@ const FDEV: u8 = 0x40;
 pub var ioinfo_table0: [IOINFO_TABLE_SIZE * IOINFO_SIZE]u8 = init_ioinfo: {
     var buf: [IOINFO_TABLE_SIZE * IOINFO_SIZE]u8 = @as([(IOINFO_TABLE_SIZE * IOINFO_SIZE)]u8, @splat(0));
     // fd 0 (stdin):  osfhnd=0, osfile=FOPEN|FTEXT|FDEV
-    buf[0] = 0;
-    buf[1] = 0;
-    buf[2] = 0;
-    buf[3] = 0; // osfhnd = 0
     buf[4] = FOPEN | FTEXT | FDEV; // osfile
     // fd 1 (stdout): osfhnd=1, osfile=FOPEN|FTEXT|FDEV
-    buf[8] = 1;
-    buf[9] = 0;
-    buf[10] = 0;
-    buf[11] = 0; // osfhnd = 1
+    buf[8] = 1; // osfhnd = 1
     buf[12] = FOPEN | FTEXT | FDEV; // osfile
     // fd 2 (stderr): osfhnd=2, osfile=FOPEN|FTEXT|FDEV
-    buf[16] = 2;
-    buf[17] = 0;
-    buf[18] = 0;
-    buf[19] = 0; // osfhnd = 2
+    buf[16] = 2; // osfhnd = 2
     buf[20] = FOPEN | FTEXT | FDEV; // osfile
     break :init_ioinfo buf;
 };
@@ -193,6 +191,13 @@ const StreamReadBuf = struct {
     len: usize = 0,
     pos: usize = 0,
     eof: bool = false,
+
+    /// Drops the read-ahead. The bytes stay: only the cursor makes them valid.
+    fn clear(self: *StreamReadBuf) void {
+        self.len = 0;
+        self.pos = 0;
+        self.eof = false;
+    }
 };
 var stream_read_bufs: [max_files + 3]StreamReadBuf = @as([max_files + 3]StreamReadBuf, @splat(.{}));
 
@@ -202,7 +207,7 @@ fn streamGetByte(idx: usize, file: std.Io.File) error{ReadFailed}!?u8 {
     const sb = &stream_read_bufs[idx];
     if (sb.pos >= sb.len) {
         if (sb.eof) return null;
-        const n = @import("../host_io.zig").readFromFile(file, &sb.data) catch return error.ReadFailed;
+        const n = host_io.readFromFile(file, &sb.data) catch return error.ReadFailed;
         sb.len = n;
         sb.pos = 0;
         if (n == 0) {
@@ -240,21 +245,11 @@ const ResolvedStream = struct {
 fn getFileAndBufIndex(ptr: ?*anyopaque) ?ResolvedStream {
     const p = ptr orelse return null;
     const ptr_val = @intFromPtr(p);
-    if (iob_guest_addr != 0) {
-        const iob_host = trace.addr(iob_guest_addr);
-        const iob_end = iob_host + @sizeOf([3]MSVCRT_FILE);
-        if (ptr_val >= iob_host and ptr_val < iob_end) {
-            const std_idx = (ptr_val - iob_host) / @sizeOf(MSVCRT_FILE);
-            const file = stdFileFromIobIndex(std_idx) orelse return null;
-            return .{ .file = file, .buf_idx = max_files + std_idx };
-        }
-    } else {
-        const iob_start = @intFromPtr(&msvcrt_iob);
-        if (ptr_val >= iob_start and ptr_val < iob_start + @sizeOf(@TypeOf(msvcrt_iob))) {
-            const std_idx = (ptr_val - iob_start) / @sizeOf(MSVCRT_FILE);
-            const file = stdFileFromIobIndex(std_idx) orelse return null;
-            return .{ .file = file, .buf_idx = max_files + std_idx };
-        }
+    const iob_start = if (iob_guest_addr != 0) trace.addr(iob_guest_addr) else @intFromPtr(&msvcrt_iob);
+    if (ptr_val >= iob_start and ptr_val < iob_start + @sizeOf(@TypeOf(msvcrt_iob))) {
+        // _iob index is the descriptor: 0 stdin, 1 stdout, 2 stderr.
+        const std_idx = (ptr_val - iob_start) / @sizeOf(MSVCRT_FILE);
+        return .{ .file = host_io.fileFromFd(@intCast(std_idx)), .buf_idx = max_files + std_idx };
     }
     file_table_mutex.lock();
     defer file_table_mutex.unlock();
@@ -271,17 +266,6 @@ fn getFileAndBufIndex(ptr: ?*anyopaque) ?ResolvedStream {
 pub fn getFile(ptr: ?*anyopaque) ?std.Io.File {
     const resolved = getFileAndBufIndex(ptr) orelse return null;
     return resolved.file;
-}
-
-/// Map _iob index (0=stdin, 1=stdout, 2=stderr) to a std.Io.File.
-fn stdFileFromIobIndex(idx: usize) ?std.Io.File {
-    const hio = @import("../host_io.zig");
-    return switch (idx) {
-        0 => hio.fileFromFd(0),
-        1 => hio.fileFromFd(1),
-        2 => hio.fileFromFd(2),
-        else => null,
-    };
 }
 
 /// Finds a free slot index. The caller claims it under `file_table_mutex`
@@ -373,7 +357,6 @@ var fd_mode_mutex: runtime.Mutex = .{};
 /// raw host reads/writes are not translated, so CRLF conversion stays
 /// the caller's responsibility on this layer)
 pub fn setmode(fd: i32, mode: i32) callconv(.c) i32 {
-    const state = @import("state.zig");
     if (trace.enable_tracing) trace.print("MSVCRT: _setmode(fd={d}, mode={x})\n", .{ fd, mode });
     // A descriptor this process never opened has no mode to change:
     // silently reporting success (previous mode 0) made the guest's
@@ -432,76 +415,34 @@ pub fn fopen(filename_ptr: usize, mode_ptr: usize) callconv(.c) ?*anyopaque {
     // Convert backslashes to forward slashes for Linux
     std.mem.replaceScalar(u8, name_slice, '\\', '/');
 
-    const mode_len = @min(mode.len, 31);
-    var mode_buf: [32]u8 = undefined;
-    const mode_slice = mode_buf[0..mode_len];
-    @memcpy(mode_slice, mode[0..mode_len]);
+    const mode_slice = mode[0..@min(mode.len, 31)];
 
     trace.print("MSVCRT_IO: fopen {s} (mode: {s})\n", .{ name_slice, mode_slice });
 
-    var fixed: [1024]u8 = undefined;
-    const name_len = @min(name_slice.len, 1023);
-    @memcpy(fixed[0..name_len], name_slice[0..name_len]);
-    fixed[name_len] = 0;
+    name_buf[@min(len, 1023)] = 0;
+
+    // "x" is C11 exclusive create: fail when the file exists instead of
+    // truncating it, so a rerun cannot destroy the first run's output.
+    // Combined "wx"/"xw"/"x+" spellings take the same exclusive path.
+    // "r+" opens an existing file for update: no create, no truncate.
     const posix_fs = @import("../posix_fs.zig");
-
-    var file: std.Io.File = undefined;
-    var w_idx: ?usize = null;
-    var a_idx: ?usize = null;
-    var x_idx: ?usize = null;
-    var plus_mode = false;
-    for (0..mode_slice.len) |i| {
-        if (mode_slice[i] == 'w') w_idx = i;
-        if (mode_slice[i] == 'a') a_idx = i;
-        if (mode_slice[i] == 'x') x_idx = i;
-        if (mode_slice[i] == '+') plus_mode = true;
+    const plus_mode = hasMode(mode_slice, '+');
+    const flags: u32, const what: []const u8 = if (hasMode(mode_slice, 'x'))
+        .{ posix_fs.O_CREAT | posix_fs.O_EXCL | posix_fs.O_RDWR, "exclusive create" }
+    else if (hasMode(mode_slice, 'w'))
+        .{ posix_fs.O_CREAT | posix_fs.O_RDWR | posix_fs.O_TRUNC, "createFile" }
+    else if (hasMode(mode_slice, 'a'))
+        .{ posix_fs.O_CREAT | posix_fs.O_RDWR | posix_fs.O_APPEND, "openFile (append)" }
+    else if (plus_mode)
+        .{ posix_fs.O_RDWR, "openFile (r+)" }
+    else
+        .{ posix_fs.O_RDONLY, "openFile" };
+    const rc = posix_fs.open(@ptrCast(&name_buf), flags, 0o666);
+    if (rc < 0) {
+        trace.print("MSVCRT_IO: fopen {s} failed\n", .{what});
+        return null;
     }
-
-    const host_io_mod = @import("../host_io.zig");
-
-    if (x_idx != null) {
-        // "x" is C11 exclusive create: fail when the file exists instead of
-        // truncating it, so a rerun cannot destroy the first run's output.
-        // Combined "wx"/"xw"/"x+" spellings take the same exclusive path;
-        // access follows '+' (RDWR) vs plain (WRONLY-equivalent RDWR here,
-        // matching the "w" branch's flags).
-        const rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed)), posix_fs.O_CREAT | posix_fs.O_EXCL | posix_fs.O_RDWR, 0o666);
-        if (rc < 0) {
-            trace.print("MSVCRT_IO: fopen exclusive create failed\n", .{});
-            return null;
-        }
-        file = @import("../host_io.zig").fileFromFd(@intCast(rc));
-    } else if (w_idx != null) {
-        const rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed)), posix_fs.O_CREAT | posix_fs.O_RDWR | posix_fs.O_TRUNC, 0o666);
-        if (rc < 0) {
-            trace.print("MSVCRT_IO: fopen createFile failed\n", .{});
-            return null;
-        }
-        file = @import("../host_io.zig").fileFromFd(@intCast(rc));
-    } else if (a_idx != null) {
-        const rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed)), posix_fs.O_CREAT | posix_fs.O_RDWR | posix_fs.O_APPEND, 0o666);
-        if (rc < 0) {
-            trace.print("MSVCRT_IO: fopen openFile (append) failed\n", .{});
-            return null;
-        }
-        file = @import("../host_io.zig").fileFromFd(@intCast(rc));
-    } else if (plus_mode) {
-        // "r+": existing file opened for update — no create, no truncate.
-        // Opening O_RDONLY here made writes silently fail.
-        const rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed)), posix_fs.O_RDWR, 0);
-        if (rc < 0) {
-            trace.print("MSVCRT_IO: fopen openFile (r+) failed\n", .{});
-            return null;
-        }
-        file = host_io_mod.fileFromFd(@intCast(rc));
-    } else {
-        const rc = posix_fs.open(@as([*:0]const u8, @ptrCast(&fixed)), 0, 0);
-        if (rc < 0) {
-            trace.print("MSVCRT_IO: fopen openFile failed\n", .{});
-            return null;
-        }
-        file = @import("../host_io.zig").fileFromFd(@intCast(rc));
-    }
+    const file = host_io.fileFromFd(@intCast(rc));
 
     // The slot scan, the FILE* acquisition, and the struct init are one
     // critical section, so a second fopen cannot claim the same slot or the
@@ -510,11 +451,11 @@ pub fn fopen(filename_ptr: usize, mode_ptr: usize) callconv(.c) ?*anyopaque {
     defer file_table_mutex.unlock();
     if (allocateFileSlot()) |idx| {
         file_handles[idx] = file;
-        stream_read_bufs[idx] = .{};
+        stream_read_bufs[idx].clear();
 
         const ptr = takeFileSlotPtr();
         if (ptr == 0) {
-            @import("../host_io.zig").closeFile(file);
+            host_io.closeFile(file);
             file_handles[idx] = null;
             return null;
         }
@@ -536,7 +477,7 @@ pub fn fopen(filename_ptr: usize, mode_ptr: usize) callconv(.c) ?*anyopaque {
         // _flag: 1 (read), 2 (write), 3 (read/write)
         if (plus_mode) {
             ms_file._flag = 0x0003; // _IOREAD | _IOWRT
-        } else if (std.mem.findScalar(u8, mode_slice, 'r') != null) {
+        } else if (hasMode(mode_slice, 'r')) {
             ms_file._flag = 0x0001; // _IOREAD
         } else {
             ms_file._flag = 0x0002; // _IOWRT
@@ -545,9 +486,21 @@ pub fn fopen(filename_ptr: usize, mode_ptr: usize) callconv(.c) ?*anyopaque {
         ms_file._file = @intCast(file.handle); // Store raw fd just in case
         return @ptrCast(ms_file); // Returns the guest pointer (from raw_alloc) mapped down by the thunks
     } else {
-        @import("../host_io.zig").closeFile(file);
+        host_io.closeFile(file);
         return null;
     }
+}
+
+fn hasMode(mode: []const u8, letter: u8) bool {
+    return std.mem.findScalar(u8, mode, letter) != null;
+}
+
+/// Frees a stream slot whose descriptor is closed. Caller holds `file_table_mutex`.
+fn releaseSlot(idx: usize) void {
+    file_handles[idx] = null;
+    stream_read_bufs[idx].clear();
+    recycleFileSlotPtr(file_ptrs[idx]);
+    file_ptrs[idx] = 0;
 }
 
 /// Closes a file.
@@ -562,24 +515,14 @@ pub fn fclose(f: ?*anyopaque) callconv(.c) i32 {
         defer file_table_mutex.unlock();
         for (0..max_files) |idx| {
             if (file_ptrs[idx] == ptr_val) {
-                if (comptime @import("builtin").target.os.tag == .linux) {
-                    // Raw close: std.Io.File.close touches TLS, which faults
-                    // inside the compat-mode SIGSEGV dispatch handler.
-                    // A failed close flushes nothing and loses buffered
-                    // data silently; report EOF (-1) and keep the slot so
-                    // the caller can retry instead of believing success.
-                    const rc = std.os.linux.close(file.handle);
-                    if (@as(isize, @bitCast(rc)) < 0) {
-                        @import("state.zig").setErrno(5); // EIO
-                        return -1;
-                    }
-                } else {
-                    file.close(runtime.io());
+                // A failed close flushes nothing and loses buffered
+                // data silently; report EOF (-1) and keep the slot so
+                // the caller can retry instead of believing success.
+                if (!host_io.closeFileChecked(file)) {
+                    state.setErrno(5); // EIO
+                    return -1;
                 }
-                file_handles[idx] = null;
-                stream_read_bufs[idx] = .{};
-                recycleFileSlotPtr(file_ptrs[idx]);
-                file_ptrs[idx] = 0;
+                releaseSlot(idx);
                 return 0;
             }
         }
@@ -598,7 +541,7 @@ pub fn fflush(f: ?*anyopaque) callconv(.c) i32 {
         // the standard streams so a NULL-flush failure is not silent.
         var failed = false;
         for ([_]i32{ 0, 1, 2 }) |fd| {
-            const file = @import("../host_io.zig").fileFromFd(fd);
+            const file = host_io.fileFromFd(fd);
             if (syncFile(file)) |err| {
                 log.err("MSVCRT_IO: fflush(null) sync of fd {d} failed: {t}", .{ fd, err });
                 failed = true;
@@ -675,10 +618,7 @@ pub fn _fcloseall() callconv(.c) i32 {
             } else {
                 file.close(runtime.io());
             }
-            file_handles[idx] = null;
-            stream_read_bufs[idx] = .{};
-            recycleFileSlotPtr(file_ptrs[idx]);
-            file_ptrs[idx] = 0;
+            releaseSlot(idx);
             if (close_failed) failed += 1 else closed += 1;
         }
     }
@@ -722,7 +662,7 @@ pub fn fread(buffer: [*]u8, size: usize, count: usize, f: ?*anyopaque) callconv(
             sb.pos += drained;
         }
         const extra = if (drained < bytes_to_read)
-            (@import("../host_io.zig").readFromFile(file, buffer[drained..bytes_to_read]) catch |err| {
+            (host_io.readFromFile(file, buffer[drained..bytes_to_read]) catch |err| {
                 // A failed read is not EOF: report it through _IOERR so the guest's
                 // ferror() sees it. Returning 0 alone makes the guest stop reading
                 // a stream that still has data.
@@ -733,12 +673,7 @@ pub fn fread(buffer: [*]u8, size: usize, count: usize, f: ?*anyopaque) callconv(
             0;
         const read_bytes = drained + extra;
         const ret_count = read_bytes / size;
-        if (read_bytes < bytes_to_read) {
-            if (f) |ptr| {
-                var ms_file = @as(*MSVCRT_FILE, @ptrCast(@alignCast(ptr)));
-                ms_file._flag |= FLAG_IOEOF;
-            }
-        }
+        if (read_bytes < bytes_to_read) setStreamEof(f);
         trace.print("MSVCRT_IO: fread (size: {d}, count: {d}) -> returned {d}\n", .{ size, count, ret_count });
         if (read_bytes > 0 and read_bytes < 100) {
             trace.print("  Read bytes: {s} (ptr=0x{x})\n", .{ buffer[0..read_bytes], @intFromPtr(buffer) });
@@ -775,7 +710,7 @@ pub fn fwrite(buffer: [*]const u8, size: usize, count: usize, f: ?*anyopaque) ca
         return 0;
     }
     if (getFile(f)) |file| {
-        @import("../host_io.zig").writeAllToFile(file, buffer[0..bytes_to_write]) catch |err| {
+        host_io.writeAllToFile(file, buffer[0..bytes_to_write]) catch |err| {
             // 0 items is the correct failure return, but without _IOERR the
             // guest cannot tell a full disk from a valid short write.
             setStreamError(f, "write", err);
@@ -795,7 +730,7 @@ pub fn fseek(f: ?*anyopaque, offset: i32, origin: i32) callconv(.c) i32 {
         const pos = @import("../../platform.zig").lseek(resolved.file.handle, offset, @intCast(origin));
         if (pos < 0) return -1;
         // Read-ahead bytes were read from the old position; drop them.
-        stream_read_bufs[resolved.buf_idx] = .{};
+        stream_read_bufs[resolved.buf_idx].clear();
         return 0;
     }
     return -1;
@@ -884,12 +819,7 @@ pub fn fgets(buf_ptr: usize, max_count: i32, f: ?*anyopaque) callconv(.c) usize 
             i += 1;
             if (c == '\n') break;
         }
-        if (hit_eof) {
-            if (f) |ptr| {
-                var ms_file = @as(*MSVCRT_FILE, @ptrCast(@alignCast(ptr)));
-                ms_file._flag |= FLAG_IOEOF;
-            }
-        }
+        if (hit_eof) setStreamEof(f);
         if (i == 0) return 0; // EOF
         buf[i] = 0;
         if (trace.enable_tracing) trace.print("MSVCRT_IO: fgets -> '{s}'\n", .{buf[0..i]});
@@ -911,10 +841,7 @@ pub fn fgetc(f: ?*anyopaque) callconv(.c) i32 {
             setStreamError(f, "read", err);
             return -1;
         } orelse {
-            if (f) |ptr| {
-                var ms_file = @as(*MSVCRT_FILE, @ptrCast(@alignCast(ptr)));
-                ms_file._flag |= FLAG_IOEOF;
-            }
+            setStreamEof(f);
             trace.print("MSVCRT_IO: fgetc -> EOF\n", .{});
             return -1; // EOF
         };
@@ -937,7 +864,7 @@ pub fn fputc(c: i32, f: ?*anyopaque) callconv(.c) i32 {
     if (getFile(f)) |file| {
         var buf: [1]u8 = undefined;
         buf[0] = @intCast(c & 0xFF);
-        @import("../host_io.zig").writeAllToFile(file, &buf) catch |err| {
+        host_io.writeAllToFile(file, &buf) catch |err| {
             // -1 is the documented failure return, but it is also what a
             // character 0xFF would report as a successful unsigned char, so
             // the stream error indicator is the only unambiguous signal.
@@ -955,8 +882,8 @@ pub fn fputc(c: i32, f: ?*anyopaque) callconv(.c) i32 {
 pub fn putchar(c: i32) callconv(.c) i32 {
     var buf: [1]u8 = undefined;
     buf[0] = @intCast(c & 0xFF);
-    const out_file = @import("../host_io.zig").fileFromFd(1);
-    @import("../../win32/host_io.zig").writeAllToFile(out_file, &buf) catch |err| {
+    const out_file = host_io.fileFromFd(1);
+    host_io.writeAllToFile(out_file, &buf) catch |err| {
         log.err("MSVCRT_IO: putchar to stdout failed, character lost: {t}", .{err});
         return -1;
     };
@@ -987,14 +914,14 @@ fn fprintf_impl(f: ?*anyopaque, format: [*:0]const u8, ap: usize) i32 {
     // process's _iob FILE* that doesn't match the recorded iob range) — the
     // vfprintf stub does the same. Without this, DUMPBIN/LIB diagnostics were
     // silently dropped (exit 0, no output).
-    const file = getFile(f) orelse @import("../host_io.zig").fileFromFd(1);
+    const file = getFile(f) orelse host_io.fileFromFd(1);
     if (@intFromPtr(format) != 0) {
         const fmt = format;
         var buf: [4096]u8 = undefined;
         const len = fmt_mod.x86_vsnprintf(&buf, 4096, fmt, ap);
         // A dropped write loses formatted output the guest will never see
         // again; name the stream and the reason before reporting failure.
-        @import("../host_io.zig").writeAllToFile(file, buf[0..len]) catch |err| {
+        host_io.writeAllToFile(file, buf[0..len]) catch |err| {
             setStreamError(f, "write", err);
             return -1;
         };
@@ -1014,7 +941,7 @@ pub fn fwprintf(f: ?*anyopaque, format_ptr: usize) callconv(.c) i32 {
 
             var buf: [4096]u8 = undefined;
             const outer = ansi.wideToAnsi(fmt[0..len], &buf);
-            @import("../host_io.zig").writeAllToFile(file, outer) catch |err| {
+            host_io.writeAllToFile(file, outer) catch |err| {
                 setStreamError(f, "write", err);
                 return -1;
             };
@@ -1181,7 +1108,6 @@ test "fopen x mode refuses a rerun and preserves the first file" {
 }
 
 test "_setmode records the mode, returns the previous, and rejects bad input" {
-    const state = @import("state.zig");
     // fd 1 (stdout) always exists; its default mode is text.
     try std.testing.expectEqual(@as(i32, O_TEXT), setmode(1, O_BINARY));
     try std.testing.expectEqual(@as(i32, O_BINARY), setmode(1, O_TEXT | O_NOINHERIT));

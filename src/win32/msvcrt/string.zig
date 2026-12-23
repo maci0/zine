@@ -1,7 +1,6 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
 const msvcrt = @import("state.zig");
-const io = @import("io.zig");
 const unicase = @import("../../unicase.zig");
 const text_utils = @import("../../text_utils.zig");
 
@@ -10,14 +9,6 @@ pub fn strlen(str: [*:0]const u8) callconv(.c) usize {
     const len = std.mem.span(str).len;
     if (trace.enable_tracing) trace.print("MSVCRT: _strlen('{s}') -> {d}\n", .{ std.mem.span(str), len });
     return len;
-}
-
-/// Length of a NUL-terminated slice, or `whole` when the slice holds no
-/// NUL. Bounds every bulk `@memcpy` below to bytes actually present, so a
-/// guest's unterminated buffer is read only within the slice the caller
-/// already vouched for — the word-at-a-time tail never reads past it.
-inline fn spanLen(slice: []const u8) usize {
-    return std.mem.indexOfScalar(u8, slice, 0) orelse slice.len;
 }
 
 /// Implementation status: Partially implemented
@@ -42,7 +33,7 @@ pub fn strncpy(dest: [*]u8, src: [*:0]const u8, count: usize) callconv(.c) [*]u8
 }
 
 pub fn strcat(dest: [*]u8, src: [*:0]const u8) callconv(.c) [*]u8 {
-    const dest_len = spanLen(std.mem.span(@as([*:0]const u8, @ptrCast(dest))));
+    const dest_len = std.mem.span(@as([*:0]const u8, @ptrCast(dest))).len;
     const src_span = std.mem.span(src);
     @memcpy(dest[dest_len..][0..src_span.len], src_span);
     dest[dest_len + src_span.len] = 0;
@@ -51,23 +42,16 @@ pub fn strcat(dest: [*]u8, src: [*:0]const u8) callconv(.c) [*]u8 {
 }
 
 pub fn strncat(dest: [*]u8, src: [*:0]const u8, count: usize) callconv(.c) [*]u8 {
-    const dest_len = spanLen(std.mem.span(@as([*:0]const u8, @ptrCast(dest))));
-    const n = @min(spanLen(std.mem.span(src)), count);
+    const dest_len = std.mem.span(@as([*:0]const u8, @ptrCast(dest))).len;
+    const n = @min(std.mem.span(src).len, count);
     @memcpy(dest[dest_len..][0..n], src[0..n]);
     dest[dest_len + n] = 0;
     return dest;
 }
 
-/// Implementation status: Partially implemented
-pub fn strcmp(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) i32 {
-    var i: usize = 0;
-    while (s1[i] == s2[i] and s1[i] != 0) : (i += 1) {}
-    return @as(i32, s1[i]) - @as(i32, s2[i]);
-}
-
-pub fn strncmp(s1: [*:0]const u8, s2: [*:0]const u8, count: usize) callconv(.c) i32 {
-    if (trace.enable_tracing) trace.print("MSVCRT: _strncmp('{s}', '{s}', {d})\n", .{ std.mem.span(s1), std.mem.span(s2), count });
-    if (count == 0) return 0;
+/// Difference of the first units that differ within `count`, stopping at a
+/// shared NUL: nothing past either terminator is read.
+fn compareUnits(comptime T: type, s1: [*]const T, s2: [*]const T, count: usize) i32 {
     var i: usize = 0;
     while (i < count and s1[i] == s2[i] and s1[i] != 0) : (i += 1) {}
     if (i == count) return 0;
@@ -75,24 +59,18 @@ pub fn strncmp(s1: [*:0]const u8, s2: [*:0]const u8, count: usize) callconv(.c) 
 }
 
 /// Implementation status: Partially implemented
+pub fn strcmp(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) i32 {
+    return compareUnits(u8, s1, s2, std.math.maxInt(usize));
+}
+
+pub fn strncmp(s1: [*:0]const u8, s2: [*:0]const u8, count: usize) callconv(.c) i32 {
+    if (trace.enable_tracing) trace.print("MSVCRT: _strncmp('{s}', '{s}', {d})\n", .{ std.mem.span(s1), std.mem.span(s2), count });
+    return compareUnits(u8, s1, s2, count);
+}
+
+/// Implementation status: Partially implemented
 pub fn stricmp(s1: [*:0]const u8, s2: [*:0]const u8) callconv(.c) i32 {
-    var i: usize = 0;
-    var ret: i32 = 0;
-    while (true) : (i += 1) {
-        const b1 = s1[i];
-        const b2 = s2[i];
-        if (b1 == 0 or b2 == 0) {
-            if (b1 != b2) ret = if (b1 == 0) -1 else 1;
-            break;
-        }
-        if (b1 == b2) continue;
-        const c1 = unicase.toLowerAnsiByte(b1);
-        const c2 = unicase.toLowerAnsiByte(b2);
-        if (c1 != c2) {
-            ret = @as(i32, c1) - @as(i32, c2);
-            break;
-        }
-    }
+    const ret = strnicmp(s1, s2, std.math.maxInt(usize));
     if (trace.enable_tracing) trace.print("MSVCRT: stricmp('{s}', '{s}') = {d}\n", .{ std.mem.span(s1), std.mem.span(s2), ret });
     return ret;
 }
@@ -182,50 +160,26 @@ fn dupBytes(comptime T: type, bytes: []const T) ?[*]T {
 
 /// Implementation status: Partially implemented
 pub fn wcsdup(str: [*]const u16) callconv(.c) ?[*]u16 {
-    const len = std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
-    return dupBytes(u16, str[0..len]);
+    return dupBytes(u16, str[0..wcslen(str)]);
 }
 
 /// Implementation status: Partially implemented
 pub fn itoa(value: i32, buffer: [*]u8, radix: i32) callconv(.c) [*]u8 {
     if (trace.enable_tracing) trace.print("MSVCRT: _itoa(value={d}, radix={d})\n", .{ value, radix });
-    const slice = buffer[0..33];
     // MSVCRT accepts any radix in 2..36; a value outside that has no digit
     // set, and the empty string is the only result the caller can use.
     if (radix < 2 or radix > 36) {
         buffer[0] = 0;
         return buffer;
     }
-    const u: u32 = if (value < 0) ~@as(u32, @bitCast(value)) +% 1 else @as(u32, @bitCast(value));
-    if (value < 0) {
-        var digits: [32]u8 = undefined;
-        const n = formatRadix(u, @intCast(radix), &digits).len;
-        if (n + 2 > slice.len) return buffer;
-        slice[0] = '-';
-        @memcpy(slice[1 .. 1 + n], digits[0..n]);
-        slice[1 + n] = 0;
-    } else {
-        _ = formatRadix(u, @intCast(radix), slice);
-    }
+    var text: [33]u8 = undefined;
+    const n = std.fmt.printInt(&text, value, @intCast(radix), .lower, .{});
+    // The documented buffer is 33 bytes, terminator included: LONG_MIN in
+    // radix 2 does not fit and leaves it untouched.
+    if (n == text.len) return buffer;
+    @memcpy(buffer[0..n], text[0..n]);
+    buffer[n] = 0;
     return buffer;
-}
-
-/// Writes `value` in `radix` digits with no terminator into `out`, which must
-/// have room for all of them, and returns the written prefix.
-fn formatRadix(value: u32, radix: u8, out: []u8) []const u8 {
-    const digits = "0123456789abcdefghijklmnopqrstuvwxyz";
-    var tmp: [32]u8 = undefined;
-    var n: usize = 0;
-    var v = value;
-    while (true) {
-        tmp[n] = digits[v % radix];
-        n += 1;
-        v /= radix;
-        if (v == 0) break;
-    }
-    for (0..n) |i| out[i] = tmp[n - 1 - i];
-    if (out.len > n) out[n] = 0;
-    return out[0..n];
 }
 
 /// Implementation status: Partially implemented
@@ -234,93 +188,81 @@ pub fn strtoul(str_ptr: usize, end_ptr: usize, radix: i32) callconv(.c) u32 {
     // and pins the result at ULONG_MAX, which is what the C library
     // reports. Wrapping arithmetic would fold "99999999999" to a small
     // positive value.
-    const parsed = parseStrtoul(str_ptr, end_ptr, radix);
-    const final_val = if (parsed.negative) ~parsed.magnitude +% 1 else parsed.magnitude;
+    const final_val = parseNarrowLong(str_ptr, end_ptr, radix).toUnsigned();
     if (trace.enable_tracing) trace.print("MSVCRT: strtoul('{s}', {d}) -> {d}\n", .{ trace.c_span(str_ptr), radix, final_val });
     return final_val;
 }
 
-/// Signed counterpart of `strtoul`: same parsing, but the magnitude
-/// saturates at the `long` edges instead of wrapping. A bit-cast of the
-/// unsigned result folds "99999999999" to 1215752191 and "-99999999999" to
-/// 1; C requires LONG_MAX and LONG_MIN. Exposing the sign and the saturated
-/// flag from the unsigned parse keeps `end_ptr` behaviour identical.
-fn parseStrtoul(str_ptr: usize, end_ptr: usize, radix: i32) struct { magnitude: u32, negative: bool, saturated: bool } {
-    if (str_ptr == 0) return .{ .magnitude = 0, .negative = false, .saturated = false };
-    const str = @as([*:0]const u8, @ptrFromInt(trace.addr(str_ptr)));
+/// One parsed integer. `magnitude` saturates at 2^32, one past ULONG_MAX, so
+/// both conversions can tell an overflow from the largest value.
+const ParsedLong = struct {
+    magnitude: u64 = 0,
+    negative: bool = false,
+    /// Units consumed; zero when nothing converted.
+    end: usize = 0,
+
+    /// strtoul: saturates at ULONG_MAX, then negates modulo 2^32.
+    fn toUnsigned(self: ParsedLong) u32 {
+        const val = std.math.lossyCast(u32, self.magnitude);
+        return if (self.negative) 0 -% val else val;
+    }
+
+    /// strtol: saturates at LONG_MIN and LONG_MAX. A bit-cast of the unsigned
+    /// result folds "99999999999" to 1215752191 and "-99999999999" to 1.
+    fn toSigned(self: ParsedLong) i32 {
+        const val: i64 = @intCast(self.magnitude);
+        return std.math.lossyCast(i32, if (self.negative) -val else val);
+    }
+};
+
+/// Parses the integer at the start of a NUL-terminated string of bytes or
+/// UTF-16 units. Wide units are never masked to a byte: that would skip
+/// U+0109 (low byte tab) and read U+0131 as digit 1.
+fn parseLong(comptime T: type, str: [*]const T, radix: i32) ParsedLong {
+    var parsed: ParsedLong = .{};
     var i: usize = 0;
-    while (std.ascii.isWhitespace(str[i])) i += 1;
-    var negative = false;
-    if (str[i] == '-') {
-        negative = true;
+    while (str[i] == ' ' or (str[i] >= 0x09 and str[i] <= 0x0D)) i += 1;
+    if (str[i] == '-' or str[i] == '+') {
+        parsed.negative = str[i] == '-';
         i += 1;
-    } else if (str[i] == '+') i += 1;
-
-    var r: u8 = if (radix >= 2 and radix <= 36) @intCast(radix) else 10;
-    var parsed = false;
-    // A "0x" prefix is consumed only when a hex digit follows; a bare
-    // "0x" converts as the lone "0" like C (end after the 0, not at start).
-    const hex_prefix = str[i] == '0' and (str[i + 1] == 'x' or str[i + 1] == 'X');
-    const has_hex_digit = hex_prefix and (std.fmt.charToDigit(str[i + 2], 16) catch null) != null;
-    if (radix == 0) {
-        if (has_hex_digit) {
-            r = 16;
+    }
+    // A radix outside 2..36 has no digit set to convert with; C falls back to
+    // base 10 rather than trapping on the u8 cast.
+    var base: u8 = if (radix >= 2 and radix <= 36) @intCast(radix) else 10;
+    if (radix == 0 or radix == 16) {
+        // A "0x" prefix is consumed only when a hex digit follows; a bare
+        // "0x" converts as the lone "0" like C (end after the 0, not at start).
+        if (str[i] == '0' and (str[i + 1] == 'x' or str[i + 1] == 'X') and digitOf(str[i + 2], 16) != null) {
+            base = 16;
             i += 2;
-        } else if (str[i] == '0') {
-            r = 8;
-            i += 1;
-            parsed = true;
-        } else r = 10;
-    } else if (r == 16) {
-        if (has_hex_digit) i += 2 else if (hex_prefix) {
-            parsed = true;
-            i += 1;
-        }
+        } else if (radix == 0 and str[i] == '0') base = 8;
     }
-
-    var val: u32 = 0;
-    var saturated = false;
-    while (str[i] != 0) : (i += 1) {
-        const digit = std.fmt.charToDigit(str[i], r) catch break;
-        if (!saturated) {
-            const scaled = std.math.mul(u32, val, r) catch {
-                saturated = true;
-                val = std.math.maxInt(u32);
-                parsed = true;
-                continue;
-            };
-            val = std.math.add(u32, scaled, digit) catch {
-                saturated = true;
-                val = std.math.maxInt(u32);
-                parsed = true;
-                continue;
-            };
-        }
-        parsed = true;
+    // A long digit run keeps consuming and pins the result instead of
+    // wrapping "99999999999" to a small positive value.
+    while (digitOf(str[i], base)) |digit| {
+        parsed.magnitude = @min(parsed.magnitude * base + digit, 1 << 32);
+        i += 1;
+        parsed.end = i;
     }
-    if (end_ptr != 0) {
-        const end_val: u32 = @truncate(if (parsed) str_ptr + i else str_ptr);
-        @as(*u32, @ptrFromInt(trace.addr(end_ptr))).* = end_val;
-    }
-    return .{ .magnitude = val, .negative = negative, .saturated = saturated };
+    return parsed;
 }
 
-fn signedFromStrtoul(str_ptr: usize, end_ptr: usize, radix: i32) i32 {
-    const parsed = parseStrtoul(str_ptr, end_ptr, radix);
-    const limit: u32 = if (parsed.negative) 0x8000_0000 else std.math.maxInt(i32);
-    if (parsed.saturated or parsed.magnitude > limit) {
-        return if (parsed.negative) std.math.minInt(i32) else std.math.maxInt(i32);
-    }
-    if (parsed.negative) {
-        if (parsed.magnitude == 0x8000_0000) return std.math.minInt(i32);
-        return -@as(i32, @intCast(parsed.magnitude));
-    }
-    return @intCast(parsed.magnitude);
+fn digitOf(unit: u16, base: u8) ?u8 {
+    if (unit >= 128) return null;
+    return std.fmt.charToDigit(@intCast(unit), base) catch null;
+}
+
+/// `parseLong` on a guest string address, storing the guest end address.
+fn parseNarrowLong(str_ptr: usize, end_ptr: usize, radix: i32) ParsedLong {
+    if (str_ptr == 0) return .{};
+    const parsed = parseLong(u8, @ptrFromInt(trace.addr(str_ptr)), radix);
+    if (end_ptr != 0) @as(*u32, @ptrFromInt(trace.addr(end_ptr))).* = @truncate(str_ptr + parsed.end);
+    return parsed;
 }
 
 /// Implementation status: Partially implemented
 pub fn strtol(str_ptr: usize, end_ptr: usize, radix: i32) callconv(.c) i32 {
-    const val = signedFromStrtoul(str_ptr, end_ptr, radix);
+    const val = parseNarrowLong(str_ptr, end_ptr, radix).toSigned();
     if (trace.enable_tracing) {
         trace.print("MSVCRT: strtol('{s}', {d}) -> {d}\n", .{ trace.c_span(str_ptr), radix, val });
     }
@@ -329,7 +271,7 @@ pub fn strtol(str_ptr: usize, end_ptr: usize, radix: i32) callconv(.c) i32 {
 
 /// Implementation status: Partially implemented
 pub fn atoi(str_ptr: usize) callconv(.c) i32 {
-    const val = signedFromStrtoul(str_ptr, 0, 10);
+    const val = parseNarrowLong(str_ptr, 0, 10).toSigned();
     if (trace.enable_tracing) {
         if (str_ptr != 0) {
             trace.print("MSVCRT: atoi('{s}') -> {d} from {x}\n", .{ trace.c_span(str_ptr), val, @returnAddress() });
@@ -359,7 +301,7 @@ pub fn wcslwr(str: [*]u16) callconv(.c) [*]u16 {
 }
 
 fn mapWideCodePoints(str: [*]u16, upper: bool) void {
-    const len = std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
+    const len = wcslen(str);
     const span = str[0..len];
     var i: usize = 0;
     while (i < len) {
@@ -407,17 +349,11 @@ pub fn wcscat(dst: [*]u16, src: [*]const u16) callconv(.c) [*]u16 {
 }
 
 pub fn wcscmp(s1: [*]const u16, s2: [*]const u16) callconv(.c) i32 {
-    var i: usize = 0;
-    while (s1[i] == s2[i] and s1[i] != 0) : (i += 1) {}
-    return @as(i32, s1[i]) - @as(i32, s2[i]);
+    return compareUnits(u16, s1, s2, std.math.maxInt(usize));
 }
 
 pub fn wcsncmp(s1: [*]const u16, s2: [*]const u16, count: usize) callconv(.c) i32 {
-    if (count == 0) return 0;
-    var i: usize = 0;
-    while (i < count and s1[i] == s2[i] and s1[i] != 0) : (i += 1) {}
-    if (i == count) return 0;
-    return @as(i32, s1[i]) - @as(i32, s2[i]);
+    return compareUnits(u16, s1, s2, count);
 }
 
 pub fn wcsicmp(s1: [*]const u16, s2: [*]const u16) callconv(.c) i32 {
@@ -425,9 +361,7 @@ pub fn wcsicmp(s1: [*]const u16, s2: [*]const u16) callconv(.c) i32 {
     // surrogate halves: Deseret U+10400 must equal U+10428.
     const len1 = std.mem.findScalar(u16, s1[0..65536], 0) orelse 65536;
     const len2 = std.mem.findScalar(u16, s2[0..65536], 0) orelse 65536;
-    const cmp = text_utils.eqlWideIgnoreCase(s1[0..len1], s2[0..len2]);
-    if (cmp != 0) return cmp;
-    return 0;
+    return text_utils.eqlWideIgnoreCase(s1[0..len1], s2[0..len2]);
 }
 
 pub fn wcsnicmp(s1: [*]const u16, s2: [*]const u16, count: usize) callconv(.c) i32 {
@@ -437,8 +371,8 @@ pub fn wcsnicmp(s1: [*]const u16, s2: [*]const u16, count: usize) callconv(.c) i
     // past a NUL) and strip any surrogate pair the count cut in half.
     const full1 = std.mem.findScalar(u16, s1[0..65536], 0) orelse 65536;
     const full2 = std.mem.findScalar(u16, s2[0..65536], 0) orelse 65536;
-    const lim1 = trimToCount(text_utils.stripWideNul(s1[0..full1]), count);
-    const lim2 = trimToCount(text_utils.stripWideNul(s2[0..full2]), count);
+    const lim1 = trimToCount(s1[0..full1], count);
+    const lim2 = trimToCount(s2[0..full2], count);
     return text_utils.eqlWideIgnoreCase(lim1, lim2);
 }
 
@@ -452,7 +386,7 @@ fn trimToCount(units: []const u16, count: usize) []const u16 {
 
 pub fn wcschr(str: [*]const u16, c: i32) callconv(.c) ?[*]const u16 {
     const target = @as(u16, @intCast(c & 0xFFFF));
-    const len = std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
+    const len = wcslen(str);
     if (target == 0) return str + len;
     if (std.mem.findScalar(u16, str[0..len], target)) |idx| return str + idx;
     return null;
@@ -460,139 +394,43 @@ pub fn wcschr(str: [*]const u16, c: i32) callconv(.c) ?[*]const u16 {
 
 pub fn wcsrchr(str: [*]const u16, c: i32) callconv(.c) ?[*]const u16 {
     const target = @as(u16, @intCast(c & 0xFFFF));
-    const len = std.mem.findScalar(u16, str[0..65536], 0) orelse 0;
+    const len = wcslen(str);
     if (target == 0) return str + len;
     if (std.mem.findScalarLast(u16, str[0..len], target)) |idx| return str + idx;
     return null;
 }
 
 pub fn wcsstr(haystack: [*]const u16, needle: [*]const u16) callconv(.c) ?[*]const u16 {
-    const h_len = std.mem.findScalar(u16, haystack[0..65536], 0) orelse 0;
-    const n_len = std.mem.findScalar(u16, needle[0..65536], 0) orelse 0;
-    if (n_len == 0) return haystack;
-    if (h_len < n_len) return null;
+    const h = haystack[0..wcslen(haystack)];
+    const n = needle[0..wcslen(needle)];
+    if (n.len == 0) return haystack;
     // std.mem.find skips by the needle's first unit (memmem), replacing the
     // per-offset compare with its worst case on a long haystack.
-    if (std.mem.find(u16, haystack[0..h_len], needle[0..n_len])) |idx| return haystack + idx;
+    if (std.mem.find(u16, h, n)) |idx| return haystack + idx;
     return null;
 }
 
-/// Whitespace the wide parsers skip, as whole code units: masking a unit to
-/// its low byte would skip U+0109 (low byte tab) and read U+0131 as digit 1.
-fn isWideSpace(unit: u16) bool {
-    return unit == ' ' or (unit >= 0x09 and unit <= 0x0D);
-}
-
-fn parseWcstoul(str: [*]const u16, end_ptr: usize, radix: i32) struct { magnitude: u32, negative: bool, saturated: bool } {
-    var i: usize = 0;
-    while (str[i] != 0 and isWideSpace(str[i])) i += 1;
-    var negative = false;
-    if (str[i] == '-') {
-        negative = true;
-        i += 1;
-    } else if (str[i] == '+') i += 1;
-    // A radix outside 2..36 has no digit set to convert with; C falls back to
-    // base 10 rather than trapping on the u8 cast.
-    var r: u8 = if (radix >= 2 and radix <= 36) @intCast(radix) else 10;
-    var parsed = false;
-    // Same prefix rules as the narrow parser: "0x" only with a following
-    // hex digit, and a bare radix-0 "0" counts as a conversion (the narrow
-    // fix the wide twin missed, so end_ptr stayed at the start).
-    const hex_prefix = str[i] == '0' and (str[i + 1] == 'x' or str[i + 1] == 'X');
-    const has_hex_digit = hex_prefix and str[i + 2] < 128 and (std.fmt.charToDigit(@intCast(str[i + 2]), 16) catch null) != null;
-    if (radix == 0) {
-        if (has_hex_digit) {
-            r = 16;
-            i += 2;
-        } else if (str[i] == '0') {
-            r = 8;
-            i += 1;
-            parsed = true;
-        } else r = 10;
-    } else if (r == 16) {
-        if (has_hex_digit) i += 2 else if (hex_prefix) {
-            parsed = true;
-            i += 1;
-        }
-    }
-    var val: u32 = 0;
-    var saturated = false;
-    while (str[i] != 0) : (i += 1) {
-        if (str[i] >= 128) break;
-        const digit = std.fmt.charToDigit(@intCast(str[i]), r) catch break;
-        if (!saturated) {
-            const scaled = std.math.mul(u32, val, r) catch {
-                saturated = true;
-                val = std.math.maxInt(u32);
-                parsed = true;
-                continue;
-            };
-            val = std.math.add(u32, scaled, digit) catch {
-                saturated = true;
-                val = std.math.maxInt(u32);
-                parsed = true;
-                continue;
-            };
-        }
-        parsed = true;
-    }
+fn parseWideLong(str: [*]const u16, end_ptr: usize, radix: i32) ParsedLong {
+    const parsed = parseLong(u16, str, radix);
     // end_ptr stays usize — writes back a guest VA for x86 code
-    if (end_ptr != 0) {
-        const end_val: u32 = @truncate(if (parsed) @intFromPtr(str) + i * 2 else @intFromPtr(str));
-        @as(*u32, @ptrFromInt(end_ptr)).* = end_val;
-    }
-    return .{ .magnitude = val, .negative = negative, .saturated = saturated };
+    if (end_ptr != 0) @as(*u32, @ptrFromInt(end_ptr)).* = @truncate(@intFromPtr(str + parsed.end));
+    return parsed;
 }
 
 /// wcstol — keeps end_ptr as usize (writes guest VA back)
 pub fn wcstol(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) i32 {
-    const parsed = parseWcstoul(str, end_ptr, radix);
-    const limit: u32 = if (parsed.negative) 0x8000_0000 else std.math.maxInt(i32);
-    if (parsed.saturated or parsed.magnitude > limit) {
-        return if (parsed.negative) std.math.minInt(i32) else std.math.maxInt(i32);
-    }
-    if (parsed.negative) {
-        if (parsed.magnitude == 0x8000_0000) return std.math.minInt(i32);
-        return -@as(i32, @intCast(parsed.magnitude));
-    }
-    return @intCast(parsed.magnitude);
+    return parseWideLong(str, end_ptr, radix).toSigned();
 }
 
 /// wcstoul — unsigned twin: negate modulo 2^32 and saturate at ULONG_MAX,
 /// like strtoul. Registering the signed parser here folded "2147483648"
 /// to LONG_MAX and a long digit run to 0x7FFFFFFF.
 pub fn wcstoul(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) u32 {
-    const parsed = parseWcstoul(str, end_ptr, radix);
-    return if (parsed.negative) ~parsed.magnitude +% 1 else parsed.magnitude;
+    return parseWideLong(str, end_ptr, radix).toUnsigned();
 }
 
 pub fn wtoi(str: [*]const u16) callconv(.c) i32 {
-    var i: usize = 0;
-    while (str[i] != 0 and isWideSpace(str[i])) i += 1;
-    var sign: i32 = 1;
-    if (str[i] == '-') {
-        sign = -1;
-        i += 1;
-    } else if (str[i] == '+') i += 1;
-    var val: i32 = 0;
-    var overflow = false;
-    while (str[i] >= '0' and str[i] <= '9') {
-        if (!overflow) {
-            const scaled = std.math.mul(i32, val, 10) catch {
-                overflow = true;
-                i += 1;
-                continue;
-            };
-            val = std.math.add(i32, scaled, @as(i32, str[i] - '0')) catch {
-                overflow = true;
-                i += 1;
-                continue;
-            };
-        }
-        i += 1;
-    }
-    if (overflow) return if (sign == -1) std.math.minInt(i32) else std.math.maxInt(i32);
-    return val *% sign;
+    return parseLong(u16, str, 10).toSigned();
 }
 
 /// Implementation status: Partially implemented
@@ -643,8 +481,7 @@ pub fn init_pctype() void {
 /// Implementation status: Partially implemented
 pub fn p_pctype() callconv(.c) *?*u16 {
     const process = @import("process.zig");
-    const g = process.ensureGuestGlobals();
-    if (g != 0) return @ptrFromInt(g + process.g_pctype_ptr);
+    if (process.guestGlobal(process.g_pctype_ptr)) |addr| return @ptrFromInt(addr);
 
     const static = struct {
         var p: ?*u16 = null;
@@ -653,98 +490,65 @@ pub fn p_pctype() callconv(.c) *?*u16 {
     return @ptrCast(@constCast(&static.p));
 }
 
+/// The `_pctype` bits of `c` under `mask`. EOF (-1) has its own table slot;
+/// anything else outside a byte has no class.
+fn pctypeBits(c: i32, mask: u16) i32 {
+    if (c < -1 or c > 255) return 0;
+    return msvcrt.msvcrt_pctype[@intCast(c + 1)] & mask;
+}
+
 /// Implementation status: Partially implemented
 pub fn isalnum(c: i32) callconv(.c) i32 {
-    if (c >= -1 and c <= 255) {
-        const index = @as(usize, @intCast(c + 1));
-        return msvcrt.msvcrt_pctype[index] & 0x0107; // _ALPHA | _DIGIT
-    }
-    return 0;
+    return pctypeBits(c, 0x0107); // _ALPHA | _DIGIT
 }
 
 /// Implementation status: Partially implemented
 pub fn isalpha(c: i32) callconv(.c) i32 {
-    if (c >= -1 and c <= 255) {
-        const index = @as(usize, @intCast(c + 1));
-        const res = msvcrt.msvcrt_pctype[index] & 0x0103; // _ALPHA | _UPPER | _LOWER
-        if (trace.enable_tracing) trace.print("MSVCRT: isalpha({d}) -> {x}\n", .{ c, res });
-        return res;
-    }
-    return 0;
+    const res = pctypeBits(c, 0x0103); // _ALPHA | _UPPER | _LOWER
+    if (trace.enable_tracing and c >= -1 and c <= 255) trace.print("MSVCRT: isalpha({d}) -> {x}\n", .{ c, res });
+    return res;
 }
 
 /// Implementation status: Partially implemented
 pub fn isdigit(c: i32) callconv(.c) i32 {
-    if (c >= -1 and c <= 255) {
-        const index = @as(usize, @intCast(c + 1));
-        return msvcrt.msvcrt_pctype[index] & 0x0004; // _DIGIT
-    }
-    return 0;
+    return pctypeBits(c, 0x0004); // _DIGIT
 }
 
 /// Implementation status: Partially implemented
 pub fn isupper(c: i32) callconv(.c) i32 {
-    if (c >= -1 and c <= 255) {
-        const index = @as(usize, @intCast(c + 1));
-        return msvcrt.msvcrt_pctype[index] & 0x0001; // _UPPER
-    }
-    return 0;
+    return pctypeBits(c, 0x0001); // _UPPER
 }
 
 /// Implementation status: Partially implemented
 pub fn islower(c: i32) callconv(.c) i32 {
-    if (c >= -1 and c <= 255) {
-        const index = @as(usize, @intCast(c + 1));
-        return msvcrt.msvcrt_pctype[index] & 0x0002; // _LOWER
-    }
-    return 0;
+    return pctypeBits(c, 0x0002); // _LOWER
 }
 
 /// Implementation status: Partially implemented
 pub fn isspace(c: i32) callconv(.c) i32 {
-    if (c >= -1 and c <= 255) {
-        const index = @as(usize, @intCast(c + 1));
-        const res = msvcrt.msvcrt_pctype[index] & 0x0008; // _SPACE
-        if (trace.enable_tracing) trace.print("MSVCRT: isspace({d}) -> {x}\n", .{ c, res });
-        return res;
-    }
-    return 0;
+    const res = pctypeBits(c, 0x0008); // _SPACE
+    if (trace.enable_tracing and c >= -1 and c <= 255) trace.print("MSVCRT: isspace({d}) -> {x}\n", .{ c, res });
+    return res;
 }
 
 /// Implementation status: Partially implemented
 pub fn isxdigit(c: i32) callconv(.c) i32 {
-    if (c >= -1 and c <= 255) {
-        const index = @as(usize, @intCast(c + 1));
-        return msvcrt.msvcrt_pctype[index] & 0x0080; // _HEX
-    }
-    return 0;
+    return pctypeBits(c, 0x0080); // _HEX
 }
 
 /// Implementation status: Partially implemented
 pub fn isprint(c: i32) callconv(.c) i32 {
-    if (c >= -1 and c <= 255) {
-        const index = @as(usize, @intCast(c + 1));
-        return msvcrt.msvcrt_pctype[index] & 0x0157; // _BLANK | _PUNCT | _ALPHA | _DIGIT
-    }
-    return 0;
+    return pctypeBits(c, 0x0157); // _BLANK | _PUNCT | _ALPHA | _DIGIT
 }
 
 /// Implementation status: Partially implemented
 pub fn ispunct(c: i32) callconv(.c) i32 {
-    if (c >= -1 and c <= 255) {
-        const index = @as(usize, @intCast(c + 1));
-        return msvcrt.msvcrt_pctype[index] & 0x0010; // _PUNCT
-    }
-    return 0;
+    return pctypeBits(c, 0x0010); // _PUNCT
 }
 
 /// Implementation status: Partially implemented
 pub fn isctype(c: i32, mask: i32) callconv(.c) i32 {
-    if (c >= -1 and c <= 255) {
-        const index = @as(usize, @intCast(c + 1));
-        return if ((msvcrt.msvcrt_pctype[index] & @as(u16, @intCast(mask & 0xFFFF))) != 0) 1 else 0;
-    }
-    return 0;
+    return @intFromBool(pctypeBits(c, @intCast(mask & 0xFFFF)) != 0);
 }
 
 /// Implementation status: Partially implemented
@@ -810,12 +614,7 @@ fn isWidePunct(wc: u16) bool {
 /// Implementation status: Partially implemented
 pub fn iswctype(c: i32, desc: i32) callconv(.c) i32 {
     const mask: u16 = @intCast(desc & 0xFFFF);
-    var res: i32 = 0;
-    if (c == -1) {
-        res = if ((msvcrt.msvcrt_pctype[0] & mask) != 0) 1 else 0;
-    } else if (c >= 0 and c <= 0xFFFF) {
-        res = if ((widePctype(@intCast(c)) & mask) != 0) 1 else 0;
-    }
+    const res = if (c == -1) @intFromBool(pctypeBits(c, mask) != 0) else iswClass(c, mask);
     if (trace.enable_tracing) trace.print("MSVCRT: iswctype({d}, {x}) -> {d}\n", .{ c, desc, res });
     return res;
 }
@@ -907,11 +706,7 @@ pub fn mbsdec(start: ?[*]const u8, current: ?[*]const u8) callconv(.c) ?[*]const
 /// --- Generic Stubs ---
 /// Implementation status: Partially implemented
 pub fn iscntrl(c: i32) callconv(.c) i32 {
-    if (c >= -1 and c <= 255) {
-        const index = @as(usize, @intCast(c + 1));
-        return msvcrt.msvcrt_pctype[index] & 0x0020; // _CONTROL
-    }
-    return 0;
+    return pctypeBits(c, 0x0020); // _CONTROL
 }
 
 /// Longest valid C floating-point prefix of `s` starting at `start`
@@ -1035,26 +830,16 @@ test "_atoldbl writes the packed x87 literal and reports range errors" {
 /// _strlwr. Folds CP1252 bytes through the same mapping tolower applies, so
 /// a string lowercased here matches the same string compared by stricmp.
 pub fn strlwr(str: ?[*:0]u8) callconv(.c) ?[*:0]u8 {
-    if (str) |s_ptr| {
-        const s = std.mem.span(s_ptr);
-        for (s) |*c| {
-            c.* = unicase.toLowerAnsiByte(c.*);
-        }
-        return s_ptr;
-    }
-    return null;
+    const s = str orelse return null;
+    for (std.mem.span(s)) |*c| c.* = unicase.toLowerAnsiByte(c.*);
+    return s;
 }
 
 /// _strupr
 pub fn strupr(str: ?[*:0]u8) callconv(.c) ?[*:0]u8 {
-    if (str) |s_ptr| {
-        const s = std.mem.span(s_ptr);
-        for (s) |*c| {
-            c.* = unicase.toUpperAnsiByte(c.*);
-        }
-        return s_ptr;
-    }
-    return null;
+    const s = str orelse return null;
+    for (std.mem.span(s)) |*c| c.* = unicase.toUpperAnsiByte(c.*);
+    return s;
 }
 
 var strtok_state: ?[*:0]u8 = null;

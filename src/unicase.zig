@@ -45,24 +45,17 @@ const pair_blocks = [_]PairBlock{
 };
 
 /// Code points whose case partner sits outside their block, so the paired
-/// helpers must leave them alone: y diaeresis (0x0178, whose partner 0x00FF is handled
-/// in toUpper/toLower), Eng (0x014A) and yo (0x04C1/0x04C2).
-const unpaired = [_]u16{ 0x014A, 0x0178, 0x04C1, 0x04C2 };
+/// helpers must leave them alone: dotted capital I (0x0130) and dotless i
+/// (0x0131), y diaeresis (0x0178, whose partner 0x00FF is handled in
+/// toUpper/toLower), Eng (0x014A) and yo (0x04C1/0x04C2).
+const unpaired = [_]u16{ 0x0130, 0x0131, 0x014A, 0x0178, 0x04C1, 0x04C2 };
 
-fn pairedCaseToUpper(c: u16) ?u16 {
-    if (pairIsUpper(c)) |is_upper| {
-        if (is_upper) return c;
-        return c -% 1;
-    }
-    return null;
+fn pairedCaseToUpper(c: u16) u16 {
+    return if (pairIsUpper(c) orelse true) c else c - 1;
 }
 
-fn pairedCaseToLower(c: u16) ?u16 {
-    if (pairIsUpper(c)) |is_upper| {
-        if (!is_upper) return c;
-        return c +% 1;
-    }
-    return null;
+fn pairedCaseToLower(c: u16) u16 {
+    return if (pairIsUpper(c) orelse false) c + 1 else c;
 }
 
 /// Simple uppercase mapping: the single code point `c` maps to, or `c` when
@@ -85,12 +78,6 @@ pub fn toUpper(c: u16) u16 {
     // Cherokee small letters: U+AB70.. and U+13F8.. pair upward.
     if (c >= 0xAB70 and c <= 0xABBF) return c - 0x97D0;
     if (c >= 0x13F8 and c <= 0x13FC) return c - 8;
-    if (c >= 0x1E00 and c <= 0x1E95) return pairedCaseToUpper(c) orelse c;
-    if (c >= 0x1EA1 and c <= 0x1EFF) return pairedCaseToUpper(c) orelse c;
-    if (c >= 0x0100 and c <= 0x017E) {
-        if (c == 0x0130 or c == 0x0131 or c == 0x0138 or c == 0x0149) return c;
-        return pairedCaseToUpper(c) orelse c;
-    }
 
     // Greek, with 0x03C2 (final sigma) mapping to 0x03A3 outside the
     // final-letter pair and 0x03D8/0x03D9 handled with their block.
@@ -107,13 +94,12 @@ pub fn toUpper(c: u16) u16 {
     // 0x0450-0x045F the lowercase of 0x0400-0x040F.
     if (c >= 0x0430 and c <= 0x044F) return c - 0x20;
     if (c >= 0x0450 and c <= 0x045F) return c - 0x50;
-    if (c >= 0x0460 and c <= 0x052F) return pairedCaseToUpper(c) orelse c;
 
     // Cherokee capitals pair downward across blocks.
     if (c >= 0x13A0 and c <= 0x13EF) return c + 0x97D0;
     if (c >= 0x13F0 and c <= 0x13F4) return c + 8;
 
-    return c;
+    return pairedCaseToUpper(c);
 }
 
 /// Simple lowercase mapping: the single code point `c` maps to, or `c` when
@@ -127,11 +113,6 @@ pub fn toLower(c: u16) u16 {
     if (c == 0x014A) return 0x0149; // Eng, whose partner has no uppercase
     if (c == 0x04C1) return 0x04C2; // yo
 
-    if (c >= 0x0100 and c <= 0x17E) {
-        if (c == 0x0130 or c == 0x0131 or c == 0x0138 or c == 0x0149) return c;
-        return pairedCaseToLower(c) orelse c;
-    }
-
     if (c >= 0x0391 and c <= 0x03A1) return c + 0x20;
     if (c >= 0x03A3 and c <= 0x03AB) return c + 0x20;
     if (c == 0x0386) return 0x03AC;
@@ -142,7 +123,6 @@ pub fn toLower(c: u16) u16 {
 
     if (c >= 0x0410 and c <= 0x042F) return c + 0x20;
     if (c >= 0x0400 and c <= 0x040F) return c + 0x50;
-    if (c >= 0x0460 and c <= 0x052F) return pairedCaseToLower(c) orelse c;
 
     if (c == 0x1E9E) return 0x00DF; // capital sharp s
     if (c == 0x212A) return 'k'; // Kelvin sign
@@ -152,10 +132,8 @@ pub fn toLower(c: u16) u16 {
     // Cherokee capitals pair downward across blocks.
     if (c >= 0x13A0 and c <= 0x13EF) return c + 0x97D0;
     if (c >= 0x13F0 and c <= 0x13F4) return c + 8;
-    if (c >= 0x1E00 and c <= 0x1E95) return pairedCaseToLower(c) orelse c;
-    if (c >= 0x1EA0 and c <= 0x1EFF) return pairedCaseToLower(c) orelse c;
 
-    return c;
+    return pairedCaseToLower(c);
 }
 
 /// Case-insensitive comparison key for one UTF-16 code unit. Case mapping is
@@ -195,13 +173,15 @@ const lower_case_only = [_]u16{ 0x00DF, 0x0131, 0x0138, 0x0149, 0x017F, 0x0180, 
 /// Letters with no case at all, neither upper nor lower.
 const case_less_letters = [_]u16{ 0x00AA, 0x00B5, 0x00BA };
 
+fn contains(set: []const u16, c: u16) bool {
+    return std.mem.findScalar(u16, set, c) != null;
+}
+
 /// Whether `c` is the upper-case member of its pair block, and null when it
 /// is in none. A block alternates upper and lower from `start`, so the parity
 /// of the offset names the case, and `upper_first` says which parity is upper.
 fn pairIsUpper(c: u16) ?bool {
-    for (unpaired) |u| {
-        if (c == u) return null;
-    }
+    if (c < 0x0100 or c > 0x1EFF or contains(&unpaired, c)) return null;
     for (pair_blocks) |b| {
         if (c < b.start or c > b.end) continue;
         return ((c - b.start) % 2 == 0) == b.upper_first;
@@ -214,9 +194,7 @@ fn pairIsUpper(c: u16) ?bool {
 pub fn isUpper(c: u16) bool {
     if (c < 0x80) return c >= 'A' and c <= 'Z';
     if (pairIsUpper(c)) |in_block| return in_block;
-    for (upper_case_only) |u| {
-        if (c == u) return true;
-    }
+    if (contains(&upper_case_only, c)) return true;
     return toUpper(c) == c and toLower(c) != c;
 }
 
@@ -225,9 +203,7 @@ pub fn isUpper(c: u16) bool {
 pub fn isLower(c: u16) bool {
     if (c < 0x80) return c >= 'a' and c <= 'z';
     if (pairIsUpper(c)) |in_block| return !in_block;
-    for (lower_case_only) |l| {
-        if (c == l) return true;
-    }
+    if (contains(&lower_case_only, c)) return true;
     return toLower(c) == c and toUpper(c) != c;
 }
 
@@ -276,11 +252,7 @@ fn isCaselessLetter(c: u16) bool {
 /// letters, or one of the caseless letters.
 pub fn isAlphabetic(c: u16) bool {
     if (c < 0x80) return (c >= 'A' and c <= 'Z') or (c >= 'a' and c <= 'z');
-    if (isUpper(c) or isLower(c)) return true;
-    for (case_less_letters) |l| {
-        if (c == l) return true;
-    }
-    return isCaselessLetter(c);
+    return isUpper(c) or isLower(c) or contains(&case_less_letters, c) or isCaselessLetter(c);
 }
 
 // --- Locale-sensitive case mapping ---
@@ -339,10 +311,7 @@ pub fn foldKeyForLocale(c: u16, lcid: u32) u16 {
     if (!usesDotlessI(lcid)) return foldKey(c);
     if (c == 'I') return 0x131;
     if (c == 0x130) return 'i';
-    if (c == 0x03C2) return 0x03C3;
-    if (c == 0x017F) return 's';
-    if (c == 0x212C) return 'b';
-    return toLower(c);
+    return foldKey(c);
 }
 
 /// Primary language IDs reachable by locale name, for the languages whose
@@ -358,19 +327,11 @@ const named_languages = [_]NamedLanguage{
 /// comparing language subtags case-insensitively as BCP-47 requires. Names
 /// whose language has no special case mapping return the emulated default.
 pub fn lcidFromLocaleName(name: []const u8) u32 {
-    const lang = name[0..@min(name.len, langSubtagLen(name))];
+    const lang = name[0 .. std.mem.findAny(u8, name, "-_") orelse name.len];
     for (named_languages) |entry| {
         if (std.ascii.eqlIgnoreCase(lang, entry.name)) return entry.lcid;
     }
     return LANG_ENGLISH_US;
-}
-
-/// Length of the language subtag: everything before the first "-" or "_".
-fn langSubtagLen(name: []const u8) usize {
-    for (name, 0..) |c, i| {
-        if (c == '-' or c == '_') return i;
-    }
-    return name.len;
 }
 
 const ansi_lower_lut: [256]u8 = blk: {

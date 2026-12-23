@@ -38,13 +38,11 @@ pub fn mktemp(template: ?*anyopaque) callconv(.c) ?*anyopaque {
         while (x_start > 0 and slice[x_start - 1] == 'X') : (x_start -= 1) {}
         const x_count = len - x_start;
 
+        // Replace backslashes with forward slashes for posix file operations,
+        // before probing so the reserved name is the name the guest receives.
+        std.mem.replaceScalar(u8, slice[0..len], '\\', '/');
+
         if (x_count > 0) {
-            // Also replace backslashes with forward slashes for posix
-            // file operations, before probing so the reserved name is
-            // the name the guest receives.
-            for (0..len) |i| {
-                if (slice[i] == '\\') slice[i] = '/';
-            }
             const chars = "0123456789abcdefghijklmnopqrstuvwxyz";
             // Probe each candidate with exclusive-create; on collision
             // advance the counter and refill. Bounded like tempnam so
@@ -63,13 +61,6 @@ pub fn mktemp(template: ?*anyopaque) callconv(.c) ?*anyopaque {
             } else {
                 return null;
             }
-            if (trace.enable_tracing) trace.print("MSVCRT: _mktemp -> '{s}'\n", .{slice[0..len]});
-            return t;
-        }
-
-        // Also replace backslashes with forward slashes for posix file operations
-        for (0..len) |i| {
-            if (slice[i] == '\\') slice[i] = '/';
         }
 
         if (trace.enable_tracing) trace.print("MSVCRT: _mktemp -> '{s}'\n", .{slice[0..len]});
@@ -93,29 +84,17 @@ pub fn splitpath(path: [*:0]const u8, drv_out: ?[*]u8, dir_out: ?[*]u8, fname_ou
     }
     if (es < de) es = s.len;
 
-    if (drv_out) |d| {
-        if (drive_len > 0) @memcpy(d[0..drive_len], s[0..drive_len]);
-        d[drive_len] = 0;
-        if (trace.enable_tracing) trace.print("MSVCRT: _splitpath drv='{s}'\n", .{d[0..drive_len]});
-    }
-    if (dir_out) |d| {
-        const dir_len = de - drive_len;
-        if (dir_len > 0) @memcpy(d[0..dir_len], s[drive_len..de]);
-        d[dir_len] = 0;
-        if (trace.enable_tracing) trace.print("MSVCRT: _splitpath dir='{s}'\n", .{d[0..dir_len]});
-    }
-    if (fname_out) |d| {
-        const fname_len = es - de;
-        if (fname_len > 0) @memcpy(d[0..fname_len], s[de..es]);
-        d[fname_len] = 0;
-        if (trace.enable_tracing) trace.print("MSVCRT: _splitpath fname='{s}'\n", .{d[0..fname_len]});
-    }
-    if (ext_out) |d| {
-        const ext_len = s.len - es;
-        if (ext_len > 0) @memcpy(d[0..ext_len], s[es..s.len]);
-        d[ext_len] = 0;
-        if (trace.enable_tracing) trace.print("MSVCRT: _splitpath ext='{s}'\n", .{d[0..ext_len]});
-    }
+    putComponent("drv", drv_out, s[0..drive_len]);
+    putComponent("dir", dir_out, s[drive_len..de]);
+    putComponent("fname", fname_out, s[de..es]);
+    putComponent("ext", ext_out, s[es..]);
+}
+
+fn putComponent(comptime name: []const u8, out: ?[*]u8, part: []const u8) void {
+    const d = out orelse return;
+    @memcpy(d[0..part.len], part);
+    d[part.len] = 0;
+    if (trace.enable_tracing) trace.print("MSVCRT: _splitpath " ++ name ++ "='{s}'\n", .{d[0..part.len]});
 }
 
 /// Implementation status: Partially implemented
@@ -285,31 +264,23 @@ pub fn getcwd(buffer_ptr: usize, maxlen: i32) callconv(.c) ?*anyopaque {
     if (cwd_len == 0) return null;
     const path = cwd_buf[0..cwd_len];
 
-    if (buffer_ptr != 0) {
+    const buf: [*]u8 = if (buffer_ptr != 0) blk: {
         // maxlen is a signed guest size; comparing usize against it directly
         // relies on the mixed-sign peer-type resolution. Spell out the
         // non-positive case and cast only once maxlen is known positive.
         if (maxlen <= 0 or path.len >= @as(usize, @intCast(maxlen))) return null;
-        const host_ptr = trace.addr(buffer_ptr);
-        const buf = @as([*]u8, @ptrFromInt(host_ptr));
-        @memcpy(buf[0..path.len], path);
-        std.mem.replaceScalar(u8, buf[0..path.len], '/', '\\');
-        buf[path.len] = 0;
-        return @ptrFromInt(host_ptr);
-    } else {
-        const stub_common = @import("../shared.zig");
-        if (getcwd_buf == null) {
-            // 1024 matches the stack cwd_buf above: the longest path getCwd
-            // can hand back, so one allocation serves every later call.
-            const raw = stub_common.raw_alloc(1024) orelse return null;
-            getcwd_buf = @as([*]u8, @ptrCast(raw));
-        }
-        const ptr = getcwd_buf.?;
-        @memcpy(ptr[0..path.len], path);
-        std.mem.replaceScalar(u8, ptr[0..path.len], '/', '\\');
-        ptr[path.len] = 0;
-        return ptr;
-    }
+        break :blk @ptrFromInt(trace.addr(buffer_ptr));
+    } else getcwd_buf orelse blk: {
+        // 1024 matches the stack cwd_buf above: the longest path getCwd
+        // can hand back, so one allocation serves every later call.
+        const raw = @import("../shared.zig").raw_alloc(1024) orelse return null;
+        getcwd_buf = @ptrCast(raw);
+        break :blk getcwd_buf.?;
+    };
+    @memcpy(buf[0..path.len], path);
+    std.mem.replaceScalar(u8, buf[0..path.len], '/', '\\');
+    buf[path.len] = 0;
+    return buf;
 }
 
 var tempnam_counter: u32 = 0;
@@ -420,16 +391,16 @@ test "tempnam skips a name left by an earlier run" {
     defer tempnam_counter = saved;
     // tempnam creates in the process cwd, so the colliding file goes
     // there and is removed on exit; the returned name must skip it.
-    const collide = "tmp_1.tmp\x00";
-    const cfd = std.os.linux.open(@ptrCast(&collide), .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o666);
+    const collide = "tmp_1.tmp";
+    const cfd = std.os.linux.open(collide, .{ .ACCMODE = .WRONLY, .CREAT = true, .CLOEXEC = true }, 0o666);
     try std.testing.expect(@as(isize, @bitCast(cfd)) >= 0);
     _ = std.os.linux.close(@as(std.os.linux.fd_t, @intCast(@as(isize, @bitCast(cfd)))));
-    defer _ = std.os.linux.unlink(@ptrCast(&collide));
-    tempnam_counter = 0;
+    defer _ = std.os.linux.unlink(collide);
+    tempnam_counter = 1;
     const got_ptr = tempnam(0, @intFromPtr("tmp\x00"));
     try std.testing.expect(got_ptr != 0);
     const got = std.mem.span(@as([*:0]const u8, @ptrFromInt(got_ptr)));
-    try std.testing.expect(!std.mem.eql(u8, got, "tmp_1.tmp"));
+    try std.testing.expectEqualStrings("tmp_2.tmp", got);
     var got_nt: [64]u8 = undefined;
     @memcpy(got_nt[0..got.len], got);
     got_nt[got.len] = 0;

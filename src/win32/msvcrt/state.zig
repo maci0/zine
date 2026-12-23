@@ -205,59 +205,51 @@ pub fn setEnvVar(name: []const u8, value: ?[]const u8) bool {
             log.err("MSVCRT: setEnvVar('{s}') name copy failed, variable not set: {t}", .{ name, err });
             return false;
         };
-        errdefer std.heap.page_allocator.free(key_dupe);
         const val_dupe = std.heap.page_allocator.dupe(u8, v) catch |err| {
             log.err("MSVCRT: setEnvVar('{s}') value copy failed, variable not set: {t}", .{ name, err });
             return false;
         };
-        errdefer std.heap.page_allocator.free(val_dupe);
-        // A delete empties the entry it used, so the name no longer matches
-        // it and this set would append a second one. Reclaim that entry
-        // instead: set/delete cycling costs one slot rather than one per cycle.
-        if (takeEnvTombstone(msvcrt_env_vars.items)) |slot| {
-            slot.* = .{ .key = key_dupe, .val = val_dupe };
-            return true;
-        }
-        if (msvcrt_env_vars.items.len >= max_env_vars) return false;
-        // The errdefers above never fire in this bool-returning fn, so a
-        // failed append must free both dupes itself.
-        msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = val_dupe }) catch |err| {
+        return addEnvEntry(.{ .key = key_dupe, .val = val_dupe }) catch |err| {
             log.err("MSVCRT: setEnvVar('{s}') append failed, variable not set: {t}", .{ name, err });
             std.heap.page_allocator.free(key_dupe);
             std.heap.page_allocator.free(val_dupe);
             return false;
         };
-        return true;
     }
     for (msvcrt_env_vars.items) |*entry| {
-        if (!entry.deleted and text_utils.eqlIgnoreCaseName(entry.key, name)) {
-            std.heap.page_allocator.free(entry.val);
-            std.heap.page_allocator.free(entry.key);
-            entry.key = "";
-            entry.val = "";
-            entry.deleted = true;
-            return true;
-        }
+        if (!text_utils.eqlIgnoreCaseName(entry.key, name)) continue;
         // Already deleted: a retried delete of the same name is a no-op, not
         // a second tombstone. Without this a setup step deleting an absent
         // variable grows the override list by one entry per attempt.
-        if (entry.deleted and text_utils.eqlIgnoreCaseName(entry.key, name)) return true;
+        if (entry.deleted) return true;
+        std.heap.page_allocator.free(entry.val);
+        std.heap.page_allocator.free(entry.key);
+        entry.* = .{ .key = "", .val = "", .deleted = true };
+        return true;
     }
     const key_dupe = std.heap.page_allocator.dupe(u8, name) catch |err| {
         log.err("MSVCRT: setEnvVar('{s}') delete-tombstone copy failed, delete not recorded: {t}", .{ name, err });
         return false;
     };
-    errdefer std.heap.page_allocator.free(key_dupe);
-    if (takeEnvTombstone(msvcrt_env_vars.items)) |slot| {
-        slot.* = .{ .key = key_dupe, .val = "", .deleted = true };
-        return true;
-    }
-    if (msvcrt_env_vars.items.len >= max_env_vars) return false;
-    msvcrt_env_vars.append(std.heap.page_allocator, .{ .key = key_dupe, .val = "", .deleted = true }) catch |err| {
+    return addEnvEntry(.{ .key = key_dupe, .val = "", .deleted = true }) catch |err| {
         log.err("MSVCRT: setEnvVar('{s}') delete-tombstone append failed, delete not recorded: {t}", .{ name, err });
         std.heap.page_allocator.free(key_dupe);
         return false;
     };
+}
+
+/// Stores a name the table does not hold yet; false when the table is full.
+/// Caller holds `env_vars_mutex`.
+fn addEnvEntry(entry: EnvVar) error{OutOfMemory}!bool {
+    // A delete empties the entry it used, so its name no longer matches it.
+    // Reclaim that entry instead of appending: set/delete cycling costs one
+    // slot rather than one per cycle.
+    if (takeEnvTombstone(msvcrt_env_vars.items)) |slot| {
+        slot.* = entry;
+        return true;
+    }
+    if (msvcrt_env_vars.items.len >= max_env_vars) return false;
+    try msvcrt_env_vars.append(std.heap.page_allocator, entry);
     return true;
 }
 
