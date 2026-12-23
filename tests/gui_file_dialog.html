@@ -170,6 +170,8 @@
             block46();
             await settleControls();
             block47();
+            await settleControls();
+            block48();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state, message box default, up-down steps, trackbar range, offline retry, control window text, control captions, deferred stylesheets, trackbar face, forced colors, error descriptions';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -1747,6 +1749,24 @@
             assert(sent.length === 0 && document.getElementById('dialog_filename').value === 'new.txt',
                 'Enter on a file row must choose that row, got ' + JSON.stringify(sent));
             hideDialog();
+        }
+
+        // block48: radio groups of a window follow its group boxes and
+        // WS_GROUP, so a check in one group leaves the other alone.
+        function block48() {
+            const add = (id, style, x, y, cx, cy, text) => receive({type: 'add_control', id, class: 'Button', style, x, y, cx, cy, text});
+            add(480, 7, 0, 0, 100, 80, 'Box');
+            add(481, 9, 10, 20, 60, 20, 'A1');
+            add(482, 9, 10, 40, 60, 20, 'A2');
+            add(483, 9 | 0x20000, 200, 0, 60, 20, 'B1');
+            add(484, 9, 200, 20, 60, 20, 'B2');
+            add(485, 9 | 0x20000, 200, 40, 60, 20, 'C1');
+            const checked = () => [...document.querySelectorAll('#controls-container input:checked')].map(el => el.dataset.id).join();
+            for (const id of [481, 483, 485]) receive({type: 'set_control_checked', id, checked: true});
+            assert(checked() === '481,483,485', 'Each group must keep its own check, got ' + checked());
+            document.querySelector('#controls-container [data-id="484"]').click();
+            assert(checked() === '481,484,485', 'A click must clear its own group only, got ' + checked());
+            document.getElementById('controls-container').remove();
         }
     </script>
 </body>

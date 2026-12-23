@@ -1387,8 +1387,8 @@ document.addEventListener('keydown', (e) => {
         dismissDialog();
     }
 });
-// The name shared by the radio buttons of one group box. A button inside a
-// group box joins that box; one inside none joins the dialog-wide group.
+// The name shared by the radio buttons of one group: the smallest group box
+// around them, split where a control with WS_GROUP starts a new group.
 function radioGroupName(item, allItems) {
     const cx = item.cx || 0, cy = item.cy || 0;
     const midX = item.x + cx / 2, midY = item.y + cy / 2;
@@ -1400,7 +1400,8 @@ function radioGroupName(item, allItems) {
         const area = gw * gh;
         if (!group || area < group.area) group = {id: other.id, area};
     }
-    return group ? 'radio-group-' + group.id : 'radio-group';
+    const start = allItems.slice(0, allItems.indexOf(item) + 1).findLast(other => other.style & 0x20000); // WS_GROUP
+    return `radio-group-${group ? group.id : ''}-${start ? start.id : ''}`;
 }
 // Pixels per dialog unit of the 8pt MS Sans Serif dialog font.
 const DIALOG_UNIT_X = 1.75;
@@ -1688,10 +1689,14 @@ editControl.addEventListener('input', () => {
     clearTimeout(textSyncTimer);
     textSyncTimer = setTimeout(() => sendMessage({ type: 'text_sync', text: editControl.value }), 150);
 });
+// The controls the guest created one by one, in order: a caption or a group
+// box names the controls that came with it, as in a dialog.
+let windowItems = [];
 function getOrCreateControlsContainer() {
     canvas.style.display = 'none';
     let c = gid('controls-container');
     if (!c) {
+        windowItems = [];
         c = div({id: 'controls-container',
             style: 'position:relative; width:100%; height:100%; background-color:var(--sys-face); overflow:hidden;'});
         canvas.parentElement.appendChild(c);
@@ -1863,6 +1868,7 @@ function connect() {
                         const ctrlContainer = getOrCreateControlsContainer();
                         setSize(ctrlContainer, dlgW, dlgH);
                         ctrlContainer.innerHTML = '';
+                        windowItems = [];
                         (msg.items || []).forEach(item => {
                             van.add(ctrlContainer, DialogControl(item, DIALOG_UNIT_X, DIALOG_UNIT_Y, msg.items));
                         });
@@ -1876,10 +1882,9 @@ function connect() {
                         // Replays stack a duplicate per id; drop the live one.
                         const prior = controlById(msg.id);
                         if (prior) prior.remove();
-                        const added = DialogControl({
-                            id: msg.id, x: msg.x, y: msg.y, cx: msg.cx, cy: msg.cy,
-                            style: msg.style, class: msg.class, text: msg.text || ''
-                        }, 1, 1);
+                        windowItems = windowItems.filter(item => item.id !== msg.id);
+                        windowItems.push(msg);
+                        const added = DialogControl(msg, 1, 1, windowItems);
                         van.add(ctrlContainer, added);
                         rememberControl(added);
                     });
