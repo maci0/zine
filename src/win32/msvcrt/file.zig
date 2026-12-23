@@ -5,6 +5,8 @@ const x86_memory = @import("../../x86/memory.zig");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const io = @import("io.zig");
+const state = @import("state.zig");
+const host_io = @import("../host_io.zig");
 
 const FILE = io.MSVCRT_FILE;
 
@@ -27,6 +29,13 @@ fn i32FromI64(v: i128) ?i32 {
     return @intCast(v);
 }
 
+fn longOrOverflow(v: i128) i32 {
+    return i32FromI64(v) orelse {
+        state.setErrno(ERRNO_EOVERFLOW);
+        return -1;
+    };
+}
+
 /// Low 32 bits of a host size for the 32-bit `struct stat` size field
 /// (offset 20). MSVC's 32-bit stat stores `long` there, so bytes past
 /// 4GiB are unrepresentable; wrap explicitly the way the native struct
@@ -35,18 +44,25 @@ fn statSize32(size: u64) u32 {
     return @truncate(size);
 }
 
+/// Fills the guest's 36-byte `struct _stat`: the st_mode type bits (high byte
+/// of the word at offset 4) and st_size; every other field reads zero.
+fn writeCrtStat(out: [*]u8, mode_type: u8, size: u64) void {
+    @memset(out[0..36], 0);
+    out[5] = mode_type;
+    std.mem.writeInt(u32, out[20..24], statSize32(size), .little);
+}
+
 /// Determines if a file has the specified access permissions.
 /// Implementation status: Fully implemented
 pub fn access(path_ptr: usize, mode: i32) callconv(.c) i32 {
     if (path_ptr == 0) {
-        @import("state.zig").setErrno(22); // EINVAL
+        state.setErrno(22); // EINVAL
         return -1;
     }
     const path = trace.c_span(path_ptr);
-    const host_io = @import("../host_io.zig");
     const result = host_io.access(path, mode);
     if (result != 0) {
-        @import("state.zig").setErrno(if (host_io.stat(path) == null) 2 else 13); // ENOENT / EACCES
+        state.setErrno(if (host_io.stat(path) == null) 2 else 13); // ENOENT / EACCES
     }
     if (trace.enable_tracing) trace.print("MSVCRT: _access('{s}', {d}) -> {d}\n", .{ path, mode, result });
     return result;
@@ -56,7 +72,7 @@ pub fn access(path_ptr: usize, mode: i32) callconv(.c) i32 {
 /// Implementation status: Partially implemented
 pub fn unlink(path_ptr: usize) callconv(.c) i32 {
     if (path_ptr == 0) {
-        @import("state.zig").setErrno(22); // EINVAL
+        state.setErrno(22); // EINVAL
         return -1;
     }
     const path = trace.c_span(path_ptr);
@@ -66,8 +82,7 @@ pub fn unlink(path_ptr: usize) callconv(.c) i32 {
         // common cause (missing file) and fall back to EIO otherwise, as
         // read/write do. posix_fs collapses the host errno, so ENOENT vs
         // EACCES cannot be distinguished past it without re-statting here.
-        const host_io = @import("../host_io.zig");
-        @import("state.zig").setErrno(if (host_io.stat(path) == null) 2 else ERRNO_EIO); // ENOENT / EIO
+        state.setErrno(if (host_io.stat(path) == null) 2 else ERRNO_EIO); // ENOENT / EIO
     }
     if (trace.enable_tracing) trace.print("MSVCRT: _unlink('{s}') -> {d}\n", .{ path, result });
     return result;
@@ -77,7 +92,7 @@ pub fn unlink(path_ptr: usize) callconv(.c) i32 {
 /// Implementation status: Partially implemented
 pub fn rename(old_ptr: usize, new_ptr: usize) callconv(.c) i32 {
     if (old_ptr == 0 or new_ptr == 0) {
-        @import("state.zig").setErrno(22); // EINVAL
+        state.setErrno(22); // EINVAL
         return -1;
     }
     const old_path = trace.c_span(old_ptr);
@@ -87,8 +102,7 @@ pub fn rename(old_ptr: usize, new_ptr: usize) callconv(.c) i32 {
         // renameWin32 fails for an existing destination (EEXIST), a missing
         // source (ENOENT), or a host error (EIO); distinguish the first two
         // by re-statting so the guest's errno-based retry logic works.
-        const host_io = @import("../host_io.zig");
-        @import("state.zig").setErrno(blk: {
+        state.setErrno(blk: {
             if (host_io.stat(new_path) != null) break :blk 17; // EEXIST
             if (host_io.stat(old_path) == null) break :blk 2; // ENOENT
             break :blk ERRNO_EIO;
@@ -117,7 +131,6 @@ pub fn sopen(path_ptr: usize, oflag: i32, shflag: i32, pmode: i32) callconv(.c) 
     const o_excl = 0x0400;
     const o_trunc = 0x0200;
 
-    const host_io = @import("../host_io.zig");
     var flags: u32 = 0;
     if ((oflag & o_creat) != 0) flags |= host_io.O_CREAT;
     // _O_EXCL with _O_CREAT is the guest's create-only-if-absent guard: a
@@ -139,9 +152,9 @@ pub fn sopen(path_ptr: usize, oflag: i32, shflag: i32, pmode: i32) callconv(.c) 
         // can tell "already created" from a generic open failure; other
         // failures keep the -1 return beside a set errno, never a bare -1.
         if ((flags & host_io.O_EXCL) != 0 and host_io.stat(path) != null) {
-            @import("state.zig").setErrno(17); // EEXIST
+            state.setErrno(17); // EEXIST
         } else {
-            @import("state.zig").setErrno(2); // ENOENT: missing file/dir is the common _open failure
+            state.setErrno(2); // ENOENT: missing file/dir is the common _open failure
         }
         if (trace.enable_tracing) trace.print("  -> failed\n", .{});
         return -1;
@@ -155,12 +168,12 @@ pub fn sopen(path_ptr: usize, oflag: i32, shflag: i32, pmode: i32) callconv(.c) 
 pub fn read(fd: i32, buffer: [*]u8, count: u32) callconv(.c) i32 {
     if (trace.enable_tracing) trace.print("MSVCRT: _read(fd={d}, count={d})\n", .{ fd, count });
     if (count == 0) return 0;
-    const file = @import("../host_io.zig").fileFromFd(fd);
+    const file = host_io.fileFromFd(fd);
     const buf = buffer;
-    const read_bytes = @import("../host_io.zig").readFromFile(file, buf[0..count]) catch |err| {
+    const read_bytes = host_io.readFromFile(file, buf[0..count]) catch |err| {
         // -1 is the documented failure return beside errno; returning it with
         // errno untouched made a failed read look like a clean -1/EOF.
-        @import("state.zig").setErrno(ERRNO_EIO);
+        state.setErrno(ERRNO_EIO);
         if (trace.enable_tracing) trace.print("MSVCRT: _read(fd={d}, count={d}) failed: {t}\n", .{ fd, count, err });
         return -1;
     };
@@ -188,12 +201,12 @@ pub fn write(fd: i32, buffer_ptr: usize, count: u32) callconv(.c) i32 {
         }
         break :blk @as([*]const u8, @ptrFromInt(trace.addr(buffer_ptr)))[0..count];
     } else @as([*]const u8, @ptrFromInt(trace.addr(buffer_ptr)))[0..count];
-    const out_file = @import("../host_io.zig").fileFromFd(fd);
-    @import("../host_io.zig").writeAllToFile(out_file, slice) catch |err| {
+    const out_file = host_io.fileFromFd(fd);
+    host_io.writeAllToFile(out_file, slice) catch |err| {
         // _write's contract is -1 plus errno; a trace-only note left the
         // guest with errno 0 beside the failure, indistinguishable from a
         // clean zero-byte write.
-        @import("state.zig").setErrno(ERRNO_EIO);
+        state.setErrno(ERRNO_EIO);
         if (trace.enable_tracing) trace.print("MSVCRT: _write(fd={d}, count={d}) failed: {t}\n", .{ fd, count, err });
         return -1;
     };
@@ -204,7 +217,7 @@ pub fn write(fd: i32, buffer_ptr: usize, count: u32) callconv(.c) i32 {
 /// Implementation status: Fully implemented
 pub fn lseek(fd: i32, offset: i32, origin: i32) callconv(.c) i32 {
     if (origin < 0 or origin > 2) return -1;
-    const file = @import("../host_io.zig").fileFromFd(fd);
+    const file = host_io.fileFromFd(fd);
     const pos = @import("../../platform.zig").lseek(file.handle, offset, @intCast(origin));
     if (pos < 0) return -1;
     return @intCast(pos);
@@ -221,7 +234,7 @@ pub fn close(fd: i32) callconv(.c) i32 {
         }
     }
     if (fd >= 3) {
-        const file = @import("../host_io.zig").fileFromFd(fd);
+        const file = host_io.fileFromFd(fd);
         if (comptime @import("builtin").target.os.tag == .linux) {
             // Raw close: std.Io.File.close goes through Io.Threaded (TLS),
             // which faults inside the compat-mode SIGSEGV dispatch handler.
@@ -229,7 +242,7 @@ pub fn close(fd: i32) callconv(.c) i32 {
             // its state is unknown) and the guest must not reuse it blindly.
             const rc = std.os.linux.close(file.handle);
             if (@as(isize, @bitCast(rc)) < 0) {
-                @import("state.zig").setErrno(ERRNO_EIO);
+                state.setErrno(ERRNO_EIO);
                 if (trace.enable_tracing) trace.print("MSVCRT: _close(fd={d}) failed, errno {t}\n", .{ fd, std.os.linux.errno(rc) });
                 return -1;
             }
@@ -253,13 +266,10 @@ pub fn fileno(file_ptr: ?*FILE) callconv(.c) i32 {
 /// Gets the current position of the file pointer.
 /// Implementation status: Fully implemented
 pub fn tell(fd: i32) callconv(.c) i32 {
-    const file = @import("../host_io.zig").fileFromFd(fd);
+    const file = host_io.fileFromFd(fd);
     const pos = @import("../../platform.zig").lseek(file.handle, 0, 1);
     if (pos < 0) return -1;
-    return i32FromI64(pos) orelse blk: {
-        @import("state.zig").setErrno(ERRNO_EOVERFLOW);
-        break :blk -1;
-    };
+    return longOrOverflow(pos);
 }
 
 /// Changes the size of a file.
@@ -269,22 +279,22 @@ pub fn chsize(fd: i32, size: i32) callconv(.c) i32 {
     // backend sees it (the non-Linux `@intCast(size)` to u64 trapped in
     // safe builds / wrapped huge in ReleaseFast).
     if (size < 0) {
-        @import("state.zig").setErrno(22); // EINVAL
+        state.setErrno(22); // EINVAL
         return -1;
     }
-    const file = @import("../host_io.zig").fileFromFd(fd);
+    const file = host_io.fileFromFd(fd);
     if (comptime @import("builtin").target.os.tag == .linux) {
         // Raw ftruncate: std.Io.File.setLength touches TLS (see _close).
         const rc = std.os.linux.ftruncate(file.handle, size);
         if (@as(isize, @bitCast(rc)) < 0) {
-            @import("state.zig").setErrno(ERRNO_EIO);
+            state.setErrno(ERRNO_EIO);
             if (trace.enable_tracing) trace.print("MSVCRT: _chsize(fd={d}, size={d}) failed, errno {t}\n", .{ fd, size, std.os.linux.errno(rc) });
             return -1;
         }
         return 0;
     }
     file.setLength(runtime.io(), @intCast(size)) catch |err| {
-        @import("state.zig").setErrno(ERRNO_EIO);
+        state.setErrno(ERRNO_EIO);
         if (trace.enable_tracing) trace.print("MSVCRT: _chsize(fd={d}, size={d}) failed: {t}\n", .{ fd, size, err });
         return -1;
     };
@@ -294,26 +304,16 @@ pub fn chsize(fd: i32, size: i32) callconv(.c) i32 {
 /// Gets the length of a file.
 /// Implementation status: Fully implemented
 pub fn filelength(fd: i32) callconv(.c) i32 {
-    const file = @import("../host_io.zig").fileFromFd(fd);
-    if (comptime @import("builtin").target.os.tag == .linux) {
-        const posix_fs = @import("../posix_fs.zig");
-        const st = posix_fs.fstatFdLinux(file.handle) orelse return -1;
-        if (trace.enable_tracing) trace.print("MSVCRT: _filelength(fd={d}) -> {d}\n", .{ fd, st.size });
-        return i32FromI64(@intCast(st.size)) orelse blk: {
-            @import("state.zig").setErrno(ERRNO_EOVERFLOW);
-            break :blk -1;
+    const file = host_io.fileFromFd(fd);
+    const size = if (comptime @import("builtin").target.os.tag == .linux)
+        (@import("../posix_fs.zig").fstatFdLinux(file.handle) orelse return -1).size
+    else
+        file.length(runtime.io()) catch {
+            if (trace.enable_tracing) trace.print("MSVCRT: _filelength(fd={d}) -> failed\n", .{fd});
+            return -1;
         };
-    }
-    if (file.length(runtime.io())) |pos| {
-        if (trace.enable_tracing) trace.print("MSVCRT: _filelength(fd={d}) -> {d}\n", .{ fd, pos });
-        return i32FromI64(@intCast(pos)) orelse blk: {
-            @import("state.zig").setErrno(ERRNO_EOVERFLOW);
-            break :blk -1;
-        };
-    } else |_| {
-        if (trace.enable_tracing) trace.print("MSVCRT: _filelength(fd={d}) -> failed\n", .{fd});
-        return -1;
-    }
+    if (trace.enable_tracing) trace.print("MSVCRT: _filelength(fd={d}) -> {d}\n", .{ fd, size });
+    return longOrOverflow(size);
 }
 
 /// Gets status information on a file.
@@ -321,17 +321,8 @@ pub fn filelength(fd: i32) callconv(.c) i32 {
 pub fn stat(path_str: [*:0]const u8, stat_out: [*]u8) callconv(.c) i32 {
     const path = std.mem.span(path_str);
 
-    const host_io = @import("../host_io.zig");
     if (host_io.stat(path)) |stat_buf| {
-        const out_buf = stat_out;
-        @memset(out_buf[0..36], 0);
-        out_buf[4] = 0x00;
-        out_buf[5] = if (stat_buf.kind == .directory) 0x40 else 0x80; // _S_IFDIR or _S_IFREG
-        const size = statSize32(stat_buf.size);
-        out_buf[20] = @intCast(size & 0xFF);
-        out_buf[21] = @intCast((size >> 8) & 0xFF);
-        out_buf[22] = @intCast((size >> 16) & 0xFF);
-        out_buf[23] = @intCast((size >> 24) & 0xFF);
+        writeCrtStat(stat_out, if (stat_buf.kind == .directory) 0x40 else 0x80, stat_buf.size); // _S_IFDIR or _S_IFREG
         if (trace.enable_tracing) trace.print("MSVCRT: _stat('{s}') -> 0 (size={d})\n", .{ path, stat_buf.size });
         return 0;
     }
@@ -342,28 +333,14 @@ pub fn stat(path_str: [*:0]const u8, stat_out: [*]u8) callconv(.c) i32 {
 /// Gets status information on an open file.
 /// Implementation status: Partially implemented
 pub fn fstat(fd: i32, stat_out: [*]u8) callconv(.c) i32 {
-    {
-        const file = @import("../host_io.zig").fileFromFd(fd);
-        const st = if (comptime @import("builtin").target.os.tag == .linux)
-            @import("../posix_fs.zig").fstatFdLinux(file.handle)
-        else
-            file.stat(runtime.io()) catch null;
-        if (st) |st_| {
-            const stat_buf = stat_out;
-            @memset(stat_buf[0..36], 0);
-            stat_buf[4] = 0x00;
-            stat_buf[5] = 0x80; // _S_IFREG
-            const size = statSize32(st_.size);
-            stat_buf[20] = @intCast(size & 0xFF);
-            stat_buf[21] = @intCast((size >> 8) & 0xFF);
-            stat_buf[22] = @intCast((size >> 16) & 0xFF);
-            stat_buf[23] = @intCast((size >> 24) & 0xFF);
-
-            if (trace.enable_tracing) trace.print("MSVCRT: _fstat(fd={d}) -> size {d}\n", .{ fd, st_.size });
-            return 0;
-        }
-    }
-    return -1;
+    const file = host_io.fileFromFd(fd);
+    const st = (if (comptime @import("builtin").target.os.tag == .linux)
+        @import("../posix_fs.zig").fstatFdLinux(file.handle)
+    else
+        file.stat(runtime.io()) catch null) orelse return -1;
+    writeCrtStat(stat_out, 0x80, st.size); // _S_IFREG
+    if (trace.enable_tracing) trace.print("MSVCRT: _fstat(fd={d}) -> size {d}\n", .{ fd, st.size });
+    return 0;
 }
 
 /// Win32 `WIN32_FIND_DATAA` (320 bytes) translated into the MSVCRT
@@ -403,7 +380,6 @@ fn stampCrtFindData(out: *align(1) CRT_FIND_DATA, fd: *align(1) @import("../cons
 /// Finds the first instance of a filename that matches the file specified in the argument.
 /// Implementation status: Partially implemented (delegates to FindFirstFileA)
 pub fn findfirst(path_ptr: usize, find_data_ptr: usize) callconv(.c) isize {
-    const state = @import("state.zig");
     if (path_ptr == 0 or find_data_ptr == 0) {
         state.setErrno(22); // EINVAL
         return -1;
@@ -433,7 +409,6 @@ pub fn findfirst(path_ptr: usize, find_data_ptr: usize) callconv(.c) isize {
 /// Finds the next name, if any, that matches the argument specified in a previous call to _findfirst.
 /// Implementation status: Partially implemented (delegates to FindNextFileA)
 pub fn findnext(handle: isize, find_data_ptr: usize) callconv(.c) i32 {
-    const state = @import("state.zig");
     if (handle < 0 or find_data_ptr == 0) {
         state.setErrno(22); // EINVAL
         return -1;
@@ -456,7 +431,7 @@ pub fn findclose(handle: isize) callconv(.c) i32 {
     if (handle < 0) return -1;
     const kernel32_file = @import("../kernel32/file.zig");
     if (kernel32_file.FindClose(@intCast(handle)) == 0) {
-        @import("state.zig").setErrno(9); // EBADF
+        state.setErrno(9); // EBADF
         return -1;
     }
     return 0;
@@ -533,11 +508,11 @@ test "_sopen _O_CREAT|_O_EXCL refuses a rerun and preserves the first file" {
     try std.testing.expect(first >= 0);
     try std.testing.expectEqual(@as(i32, 5), write(first, @intFromPtr("first"), 5));
     try std.testing.expectEqual(@as(i32, 0), close(first));
-    const saved_errno = @import("state.zig").getErrno();
-    defer @import("state.zig").setErrno(saved_errno);
-    @import("state.zig").setErrno(0);
+    const saved_errno = state.getErrno();
+    defer state.setErrno(saved_errno);
+    state.setErrno(0);
     try std.testing.expectEqual(@as(i32, -1), sopen(@intFromPtr(guard), 0x0001 | 0x0100 | 0x0400 | 0x0200, 0, 0));
-    try std.testing.expectEqual(@as(i32, 17), @import("state.zig").getErrno());
+    try std.testing.expectEqual(@as(i32, 17), state.getErrno());
     const got = try tmp.dir.readFileAlloc(runtime.io(), "guard.bin", std.testing.allocator, .limited(1024));
     defer std.testing.allocator.free(got);
     try std.testing.expectEqualStrings("first", got);
@@ -617,7 +592,7 @@ test "_findfirst enumerates matches in sorted order and _findclose releases" {
     try std.testing.expectEqual(@as(i32, 0), findnext(handle, out_ptr));
     try std.testing.expectEqualStrings("zeta" ++ ext, std.mem.sliceTo(&out.name, 0));
     try std.testing.expectEqual(@as(i32, -1), findnext(handle, out_ptr));
-    try std.testing.expectEqual(@as(i32, 2), @import("state.zig").getErrno());
+    try std.testing.expectEqual(@as(i32, 2), state.getErrno());
 
     var none_buf: [16]u8 = undefined;
     none_buf[0] = '*';
@@ -625,7 +600,7 @@ test "_findfirst enumerates matches in sorted order and _findclose releases" {
     none_buf[6] = 0;
     const none_handle = findfirst(@intFromPtr(&none_buf), out_ptr);
     try std.testing.expectEqual(@as(isize, -1), none_handle);
-    try std.testing.expectEqual(@as(i32, 2), @import("state.zig").getErrno());
+    try std.testing.expectEqual(@as(i32, 2), state.getErrno());
 
     try std.testing.expectEqual(@as(i32, 0), findclose(handle));
 }
