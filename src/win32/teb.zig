@@ -13,6 +13,26 @@ const TEB = teb_layout.TEB;
 const PEB = teb_layout.PEB;
 const RTL_USER_PROCESS_PARAMETERS = teb_layout.RTL_USER_PROCESS_PARAMETERS;
 
+/// Zeroed bytes kept below every x86_64 TEB. The TEB doubles as the host FS
+/// base while the guest runs, and thread-locals sit at negative offsets from
+/// that base, so a stub reaching one (std.Io reads `Threaded.Thread.current`
+/// on every call) lands here and sees its zero default instead of whatever is
+/// mapped, or not, below the TEB. Zig's TLS block is about 257 KiB; pages never
+/// touched cost only address space.
+const host_tls_reserve = 1 << 20;
+
+/// Zeroed TEB memory for a target whose guest reads the TEB through FS
+/// natively. x86_64 needs it below 4 GiB, where `platform.mmap` places it.
+pub fn allocNativeTeb() ![]u8 {
+    if (comptime platform.is_x86_64) {
+        const block = try platform.mmap(null, host_tls_reserve + @sizeOf(TEB), false, -1, 0, false, false);
+        return block[host_tls_reserve..];
+    }
+    const block = try std.heap.page_allocator.alloc(u8, @sizeOf(TEB));
+    @memset(block, 0);
+    return block;
+}
+
 /// Implementation status: Partially implemented
 pub fn initTEB() !*TEB {
     const kernel32_mem = @import("kernel32/mem.zig");
@@ -33,12 +53,7 @@ pub fn initTEB() !*TEB {
         @memset(slice, 0);
         break :blk @ptrCast(@alignCast(slice.ptr));
     } else blk: {
-        const slice = if (comptime platform.is_x86_64)
-            try platform.mmap(null, @sizeOf(TEB), false, -1, 0, false, false)
-        else
-            try std.heap.page_allocator.alloc(u8, @sizeOf(TEB));
-        @memset(slice, 0);
-        break :blk @ptrCast(@alignCast(slice.ptr));
+        break :blk @ptrCast(@alignCast((try allocNativeTeb()).ptr));
     };
 
     // PEB and ProcessParameters must be in the low 32-bit memory range
