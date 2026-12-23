@@ -148,7 +148,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetSystemMenu", window.stub_GetSystemMenu);
     try environment.addBuiltinExportComptime(m, "GetMessageTime", message.GetMessageTime);
     try environment.addBuiltinExportComptime(m, "IsDialogMessageA", dialog.IsDialogMessageA);
-    try environment.addBuiltinExportComptime(m, "MsgWaitForMultipleObjects", message.stub_MsgWaitForMultipleObjects);
+    try environment.addBuiltinExportComptime(m, "MsgWaitForMultipleObjects", message.MsgWaitForMultipleObjects);
     try environment.addBuiltinExportComptime(m, "GetWindowPlacement", window.GetWindowPlacement);
     try environment.addBuiltinExportComptime(m, "SetWindowPlacement", window.stub_SetWindowPlacement);
     try environment.addBuiltinExportComptime(m, "WinHelpA", dialog.stub_WinHelpA);

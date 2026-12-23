@@ -9,6 +9,8 @@ const w32 = @import("../constants.zig");
 const civil_time = @import("../civil_time.zig");
 const w32cc = @import("../../calling_convention.zig");
 const kernel32_time = @import("../kernel32/time.zig");
+const kernel32_error = @import("../kernel32/error.zig");
+const kernel32_sync = @import("../kernel32/sync.zig");
 
 pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilterMax: u32, wRemoveMsg: u32) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
@@ -1768,23 +1770,39 @@ pub fn SendMessageTimeoutA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, 
 pub fn WaitMessage() callconv(w32cc.WINAPI) i32 {
     var seen = user32.queue_event.epoch();
     // A stale epoch returns at once, yet still charges a virtual clock.
-    if (hasPendingCommand() or hasQueuedMessage() or user32.getNeedsPaint()) seen -%= 1;
+    if (queuedInput() != 0) seen -%= 1;
     _ = user32.queue_event.wait(seen, paint_interval_ns, 10 * std.time.ns_per_ms);
     return 1; // TRUE = success
 }
 
-fn hasPendingCommand() bool {
+/// QS_* kinds of the input a PeekMessage would return now.
+fn queuedInput() u32 {
+    const QS_KEY: u32 = 0x0001;
+    const QS_MOUSEMOVE: u32 = 0x0002;
+    const QS_MOUSEBUTTON: u32 = 0x0004;
+    const QS_POSTMESSAGE: u32 = 0x0008 | 0x0100; // and QS_ALLPOSTMESSAGE
+    const QS_TIMER: u32 = 0x0010;
+    const QS_PAINT: u32 = 0x0020;
+    var kinds: u32 = 0;
+    if (user32.getNeedsPaint()) kinds |= QS_PAINT;
+    if (@import("input.zig").peekDueTimer(runtime.monoMilliTimestamp()) != null) kinds |= QS_TIMER;
     user32.pending_command_mutex.lock();
     defer user32.pending_command_mutex.unlock();
-    return user32.pending_command != null;
-}
-
-/// Whether the posted-message ring is non-empty. The head/tail pair is
-/// written under pending_command_mutex; an unlocked read could tear.
-fn hasQueuedMessage() bool {
-    user32.pending_command_mutex.lock();
-    defer user32.pending_command_mutex.unlock();
-    return user32.pending_messages_head != user32.pending_messages_tail;
+    if (user32.pending_command != null) kinds |= QS_POSTMESSAGE;
+    var i = user32.pending_messages_tail;
+    while (i != user32.pending_messages_head) : (i = (i + 1) % user32.pending_messages.len) {
+        // The queue does not say whether the host or the guest posted a key
+        // or mouse message, so those count as both.
+        kinds |= switch (user32.pending_messages[i].message) {
+            w32.WM_TIMER => QS_TIMER,
+            w32.WM_PAINT => QS_PAINT,
+            w32.WM_KEYDOWN...0x0109 => QS_KEY | QS_POSTMESSAGE,
+            w32.WM_MOUSEMOVE => QS_MOUSEMOVE | QS_POSTMESSAGE,
+            w32.WM_LBUTTONDOWN...0x020E => QS_MOUSEBUTTON | QS_POSTMESSAGE,
+            else => QS_POSTMESSAGE,
+        };
+    }
+    return kinds;
 }
 
 // Message / hook
@@ -1796,25 +1814,39 @@ pub fn GetMessageTime() callconv(w32cc.WINAPI) i32 {
     return @bitCast(user32.msgTime());
 }
 
-pub fn stub_MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dwMilliseconds: u32, dwWakeMask: u32) callconv(w32cc.WINAPI) u32 {
-    _ = .{ pHandles, fWaitAll, dwWakeMask };
-    // Only the message queue is watched: the handles are never tested. Block
-    // until a post or the deadline; claiming the queue signaled any earlier
-    // makes a guest with a long timeout spin.
-    if (dwMilliseconds == 0) return if (hasQueuedMessage()) nCount else 0xFFFFFFFF; // WAIT_TIMEOUT
-    const deadline_ms: i64 = if (dwMilliseconds == 0xFFFFFFFF)
+/// Waits for any of the handles (its index is returned) or for input of a kind
+/// in `dwWakeMask` (`nCount`), or with `fWaitAll` for all handles and input
+/// together (0). Implementation status: Partially implemented (input a
+/// PeekMessage already saw still counts as new).
+pub fn MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dwMilliseconds: u32, dwWakeMask: u32) callconv(w32cc.WINAPI) u32 {
+    const INFINITE: u32 = 0xFFFFFFFF;
+    const WAIT_TIMEOUT: u32 = 258;
+    if (nCount > 63 or (nCount != 0 and pHandles == 0)) { // MAXIMUM_WAIT_OBJECTS - 1
+        kernel32_error.SetLastError(87); // ERROR_INVALID_PARAMETER
+        return 0xFFFFFFFF; // WAIT_FAILED
+    }
+    const deadline_ms: i64 = if (dwMilliseconds == INFINITE)
         std.math.maxInt(i64)
     else
         runtime.monoMilliTimestamp() + @as(i64, dwMilliseconds);
     while (true) {
         const epoch = user32.queue_event.epoch();
-        if (hasQueuedMessage()) return nCount;
-        if (runtime.monoMilliTimestamp() >= deadline_ms) return 0xFFFFFFFF; // WAIT_TIMEOUT
+        const has_input = (queuedInput() & dwWakeMask) != 0;
+        if (nCount != 0 and (fWaitAll == 0 or has_input)) {
+            const signaled = kernel32_sync.WaitForMultipleObjects(nCount, pHandles, fWaitAll, 0);
+            if (signaled != WAIT_TIMEOUT) return signaled;
+        }
+        if (has_input and (nCount == 0 or fWaitAll == 0)) return nCount;
+        if (dwMilliseconds == 0) return WAIT_TIMEOUT;
         const left_ms: u64 = @intCast(@max(0, deadline_ms - runtime.monoMilliTimestamp()));
-        const poll_ms: u64 = @min(10, left_ms);
+        if (left_ms == 0) return WAIT_TIMEOUT;
+        // A signaled handle does not wake the queue event, so a wait on
+        // handles looks again every millisecond, like WaitForMultipleObjects.
+        const poll_ms: u64 = @min(@as(u64, if (nCount != 0) 1 else 10), left_ms);
+        const limit_ms: ?u64 = if (nCount != 0) poll_ms else if (dwMilliseconds == INFINITE) null else left_ms;
         _ = user32.queue_event.wait(
             epoch,
-            if (dwMilliseconds == 0xFFFFFFFF) null else left_ms * std.time.ns_per_ms,
+            if (limit_ms) |ms| ms * std.time.ns_per_ms else null,
             poll_ms * std.time.ns_per_ms,
         );
     }
@@ -2501,7 +2533,7 @@ test "WakeEvent: a virtual clock is charged the poll and never the limit" {
     // WaitMessage and an expiring MsgWait charge what they always did.
     _ = WaitMessage();
     try testing.expectEqual(@as(i128, 1_700_000_000_010_000_010), clock.now_ns);
-    try testing.expectEqual(@as(u32, 0xFFFFFFFF), stub_MsgWaitForMultipleObjects(0, 0, 0, 25, 0));
+    try testing.expectEqual(@as(u32, 258), MsgWaitForMultipleObjects(0, 0, 0, 25, 0));
     try testing.expectEqual(@as(i128, 1_700_000_000_035_000_010), clock.now_ns);
 }
 
@@ -2520,5 +2552,89 @@ test "a post ends an infinite MsgWaitForMultipleObjects" {
     }
     const poster = try std.Thread.spawn(.{}, user32.postMessageTo, .{ 0x1234, w32.WM_USER, 0, 0 });
     defer poster.join();
-    try testing.expectEqual(@as(u32, 3), stub_MsgWaitForMultipleObjects(3, 0, 0, 0xFFFFFFFF, 0));
+    try testing.expectEqual(@as(u32, 0), MsgWaitForMultipleObjects(0, 0, 0, 0xFFFFFFFF, 0x0008));
+}
+
+/// Empties the message queue for a test; `restore` puts the old bounds back.
+const QueueSnapshot = struct {
+    head: usize,
+    tail: usize,
+    command: ?u32,
+    needs_paint: bool,
+
+    fn take() QueueSnapshot {
+        user32.pending_command_mutex.lock();
+        defer user32.pending_command_mutex.unlock();
+        const saved: QueueSnapshot = .{
+            .head = user32.pending_messages_head,
+            .tail = user32.pending_messages_tail,
+            .command = user32.pending_command,
+            .needs_paint = user32.getNeedsPaint(),
+        };
+        clearLocked();
+        return saved;
+    }
+
+    fn clear() void {
+        user32.pending_command_mutex.lock();
+        defer user32.pending_command_mutex.unlock();
+        clearLocked();
+    }
+
+    fn clearLocked() void {
+        user32.pending_messages_head = 0;
+        user32.pending_messages_tail = 0;
+        user32.pending_command = null;
+        user32.setNeedsPaint(false);
+    }
+
+    fn restore(saved: QueueSnapshot) void {
+        user32.pending_command_mutex.lock();
+        defer user32.pending_command_mutex.unlock();
+        user32.pending_messages_head = saved.head;
+        user32.pending_messages_tail = saved.tail;
+        user32.pending_command = saved.command;
+        user32.setNeedsPaint(saved.needs_paint);
+    }
+};
+
+test "MsgWaitForMultipleObjects waits for its handles, then for input" {
+    const saved = QueueSnapshot.take();
+    defer saved.restore();
+    const WAIT_TIMEOUT: u32 = 258;
+    const QS_ALLINPUT: u32 = 0xFF;
+    const events = [2]u32{
+        @intCast(kernel32_sync.CreateEventA(0, 1, 0, 0)),
+        @intCast(kernel32_sync.CreateEventA(0, 1, 0, 0)),
+    };
+    defer for (events) |h| {
+        _ = @import("../kernel32/file.zig").CloseHandle(h);
+    };
+    const handles = @intFromPtr(&events);
+
+    try testing.expectEqual(WAIT_TIMEOUT, MsgWaitForMultipleObjects(2, handles, 0, 5, QS_ALLINPUT));
+    user32.postMessageTo(0x1234, w32.WM_USER, 0, 0);
+    try testing.expectEqual(@as(u32, 2), MsgWaitForMultipleObjects(2, handles, 0, 0xFFFFFFFF, QS_ALLINPUT));
+    // fWaitAll needs every handle and input together.
+    try testing.expectEqual(WAIT_TIMEOUT, MsgWaitForMultipleObjects(2, handles, 1, 5, QS_ALLINPUT));
+    _ = kernel32_sync.SetEvent(events[1]);
+    try testing.expectEqual(@as(u32, 1), MsgWaitForMultipleObjects(2, handles, 0, 0xFFFFFFFF, QS_ALLINPUT));
+    _ = kernel32_sync.SetEvent(events[0]);
+    try testing.expectEqual(@as(u32, 0), MsgWaitForMultipleObjects(2, handles, 1, 5, QS_ALLINPUT));
+    QueueSnapshot.clear();
+    try testing.expectEqual(WAIT_TIMEOUT, MsgWaitForMultipleObjects(2, handles, 1, 5, QS_ALLINPUT));
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), MsgWaitForMultipleObjects(64, handles, 0, 0, QS_ALLINPUT));
+    try testing.expectEqual(@as(u32, 87), kernel32_error.GetLastError());
+}
+
+test "MsgWaitForMultipleObjects sees a pending command and honors the wake mask" {
+    const saved = QueueSnapshot.take();
+    defer saved.restore();
+    user32.postCommand(7);
+    try testing.expectEqual(@as(u32, 0), MsgWaitForMultipleObjects(0, 0, 0, 5, 0x0008)); // QS_POSTMESSAGE
+    try testing.expectEqual(@as(u32, 258), MsgWaitForMultipleObjects(0, 0, 0, 5, 0x0001)); // QS_KEY
+    QueueSnapshot.clear();
+    user32.postMessageTo(0, w32.WM_KEYDOWN, 'A', 0);
+    try testing.expectEqual(@as(u32, 0), MsgWaitForMultipleObjects(0, 0, 0, 5, 0x0001));
+    try testing.expectEqual(@as(u32, 258), MsgWaitForMultipleObjects(0, 0, 0, 5, 0x0002)); // QS_MOUSEMOVE
 }
