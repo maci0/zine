@@ -677,12 +677,13 @@ function showDialog(title, content, host = false, describedById = null) {
     gid('main-titlebar').classList.add('inactive');
     // Trap focus, and let Enter in a text field run the dialog's action
     // button, the way a Win32 dialog does. The button marks itself with
-    // data-dialog-default; a dialog without one ignores Enter.
+    // data-dialog-default; a dialog without one ignores Enter. A focused
+    // button or list row takes Enter itself.
     dialogOverlay.onkeydown = (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey &&
-            !e.target.closest('textarea')) {
+            !e.target.closest('textarea, button, [role="option"]')) {
             const def = dialogOverlay.querySelector('[data-dialog-default]');
-            if (def && !def.contains(e.target)) {
+            if (def) {
                 e.preventDefault();
                 def.click();
                 return;

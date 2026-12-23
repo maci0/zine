@@ -168,6 +168,8 @@
             block45();
             await settleControls();
             block46();
+            await settleControls();
+            block47();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state, message box default, up-down steps, trackbar range, offline retry, control window text, control captions, deferred stylesheets, trackbar face, forced colors, error descriptions';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -1722,6 +1724,29 @@
                 assert(click(id) === on, 'Command ' + id + (on ? ' must run once enabled' : ' must not run once disabled'));
             }
             receive({type: 'menu', menu: []});
+        }
+
+        // block47: Enter belongs to the focused button or file row, not to the
+        // dialog's default button, which would answer Yes for a focused No.
+        function block47() {
+            const enter = el => {
+                el.focus();
+                if (el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true})) &&
+                    el.tagName === 'BUTTON') el.click();
+            };
+            receive({type: 'message_box', title: 'Q', text: 'Sure?',
+                buttons: [{id: 6, label: 'Yes'}, {id: 7, label: 'No'}], default: 6, cancel: 7});
+            sent.length = 0;
+            enter([...document.querySelectorAll('#dialog-content button')][1]);
+            assert(sent.length === 1 && sent[0].id === 7, 'Enter on No must answer No, got ' + JSON.stringify(sent));
+            receive({type: 'open_file_dialog', path: 'Desktop', folders: [], files: ['old.txt', 'new.txt']});
+            sent.length = 0;
+            const [oldRow, newRow] = document.querySelectorAll('.file-item');
+            oldRow.click();
+            enter(newRow);
+            assert(sent.length === 0 && document.getElementById('dialog_filename').value === 'new.txt',
+                'Enter on a file row must choose that row, got ' + JSON.stringify(sent));
+            hideDialog();
         }
     </script>
 </body>
