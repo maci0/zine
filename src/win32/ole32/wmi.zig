@@ -428,7 +428,7 @@ test "WMI vtables hold 32-bit slots whose methods pop their own arguments" {
     try std.testing.expectEqual(@as(u32, @truncate(@intFromPtr(&wbem_services_obj.vtable))), wbem_services_obj.vtable_ptr);
 
     // Argument counts, `this` included, from wbemcli.h.
-    try com.expectArity("31162365555555555556666687", &wbem_services_obj.vtable);
+    try com.expectArity("31162365555555555555666687", &wbem_services_obj.vtable);
     try com.expectArity("311265252613233333255225133", &wbem_class_obj.vtable);
     try com.expectArity("31115323", &wbem_enum_obj.vtable);
     try com.expectArity("311232414431", &wbem_context_obj.vtable);
