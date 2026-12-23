@@ -425,14 +425,18 @@ fn createWindowExInternal(
     // first so a slot reused from a destroyed window cannot leak the old
     // window's proc/id/style into the new child (message dispatch would
     // route to a dead proc). One locked section: two guest threads
-    // creating children at once must not each reset the other's fields.
-    user32.window_info_mutex.lock();
-    defer user32.window_info_mutex.unlock();
-    if (user32.getWindowInfoLocked(child_hwnd)) |info| {
-        info.* = .{ .hwnd = child_hwnd };
-        info.style = @bitCast(dwStyle);
-        info.exstyle = @bitCast(dwExStyle);
-        info.parent = hWndParent;
+    // creating children at once must not each reset the other's fields. It
+    // ends here: the control setup below takes the lock again and calls the
+    // parent's WndProc.
+    {
+        user32.window_info_mutex.lock();
+        defer user32.window_info_mutex.unlock();
+        if (user32.getWindowInfoLocked(child_hwnd)) |info| {
+            info.* = .{ .hwnd = child_hwnd };
+            info.style = @bitCast(dwStyle);
+            info.exstyle = @bitCast(dwExStyle);
+            info.parent = hWndParent;
+        }
     }
 
     // Remember the control's initial text so GetWindowText / WM_GETTEXT read
@@ -1854,4 +1858,12 @@ test "wideToUtf8Copy cuts on a code point boundary" {
     var buf: [4]u8 = @splat(0xFF);
     const got = wideToUtf8Copy(@intFromPtr(&src), &buf);
     try testing.expectEqualStrings("ab", got);
+}
+
+test "creating a standard control child returns and records its id" {
+    const child = CreateWindowExA(0, @intFromPtr("Button"), @intFromPtr("OK"), w32.WS_CHILD, 1, 2, 30, 12, 0x456, 77, 0, 0);
+    defer _ = stub_DestroyWindow(child);
+    const info = user32.snapshotWindowInfo(child).?;
+    try testing.expectEqual(@as(i32, 77), info.id);
+    try testing.expectEqual(@as(usize, 0x456), info.parent);
 }
