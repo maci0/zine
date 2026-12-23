@@ -1102,7 +1102,7 @@ fn stub_Direct3DCreate8(SDKVersion: u32) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) {
         trace.print("D3D8: Direct3DCreate8(version={d})\n", .{SDKVersion});
         trace.print("D3D8: global_d3d8 at {x}, vtbl at {x}\n", .{ @intFromPtr(&global_d3d8), @intFromPtr(global_d3d8.lpVtbl) });
-        trace.print("D3D8: vtbl[10] CheckDeviceFormat at {x}\n", .{@intFromPtr(global_d3d8.lpVtbl.CheckDeviceFormat)});
+        trace.print("D3D8: vtbl[10] CheckDeviceFormat at {x}\n", .{global_d3d8.lpVtbl.CheckDeviceFormat});
     }
     return @intFromPtr(&global_d3d8);
 }
