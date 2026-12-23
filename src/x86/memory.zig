@@ -80,32 +80,14 @@ pub const GuestMemory = struct {
     heap_start: u32 = 0,
     heap_cursor: u32 = 0,
 
-    /// Freed guest-heap blocks. `guestAlloc` never freed, so a guest
-    /// that malloc/free-cycles consumed the fixed heap monotonically
-    /// until every alloc failed. One singly-linked list per size class
-    /// threaded through the freed memory (next offset in first 4 bytes;
-    /// 0 = none, since offsets grow from heap_start). Exact-size reuse
-    /// only: free needs no guest-visible size header, and a size class
-    /// is the ceiling.
+    /// Freed guest-heap blocks: one singly-linked list per size class (see
+    /// `sizeClass`), each block holding the offset of the next (0 = none,
+    /// since offsets grow from heap_start) and its own size.
     ///
-    /// Multiple classes replace the single exact-size scan, which walked
-    /// the whole free list on every miss, and guests cycling near-equal
-    /// block sizes (Delphi FastMM, CRT realloc loops) pay the full-list
-    /// walk per allocation. (An earlier draft of this comment cited a
-    /// "73 ms" churn-bench figure; no such bench exists in the tree or
-    /// its history, so the number was removed rather than kept as a
-    /// measurement no reader can rerun.) Classes are
-    /// powers of two from 16 B to 64 KiB (indices 0..12), plus one
-    /// overflow list (index 13) for larger blocks (which keeps the old
-    /// exact-size scan, only over overflow blocks). A block is only
-    /// reused for a request in its own class, and the freed size is
-    /// rounded UP to the class size before threading: a block carved
-    /// for class C is exactly C bytes at the bump cursor, so reusing it
-    /// for a smaller request in the same class wastes at most the class
-    /// slack, never aliases a neighbour. Freed blocks larger than their
-    /// class but smaller than the next class therefore round up — the
-    /// waste is bounded by one class step and the bump cursor still
-    /// only grows.
+    /// A block in classes 0..12 is carved and freed at exactly the class size,
+    /// so any of them serves any request of the class and reuse never aliases
+    /// a neighbour; the slack is at most one class step. The overflow list is
+    /// searched for the exact size.
     heap_free_lists: [14]u32 = @splat(0),
 
     /// Translate a virtual address to a buffer index. Return null below the
@@ -120,18 +102,14 @@ pub const GuestMemory = struct {
     /// 16 B, 32 B, 64 B, ... 64 KiB (16 << class); class 13 is the
     /// overflow list for anything larger. Kept tiny and branch-light —
     /// `guestAlloc`/`guestFreeSized` are on every guest heap operation.
-    inline fn sizeClass(aligned: u32) usize {
-        if (aligned <= 16) return 0;
-        // position of highest set bit of (aligned-1), minus 3: class
-        // size 16<<cls is then the smallest power of two >= aligned
-        // (aligned=32: 31 sets bit 4, cls 1, want 32).
-        const bit = 31 - @clz(aligned -% 1);
-        const cls = bit -% 3;
-        return if (cls >= 13) 13 else @intCast(cls);
+    inline fn sizeClass(aligned: u32) u4 {
+        return @min(28 - @as(u6, @clz(@max(aligned, 16) - 1)), 13);
     }
 
-    inline fn classSize(cls: usize) u32 {
-        return @as(u32, 16) << @intCast(cls);
+    /// The bytes a block for `aligned` takes: its class size, or for the
+    /// overflow list its own.
+    inline fn blockSize(aligned: u32, class: u4) u64 {
+        return if (class < 13) @as(u64, 16) << class else aligned;
     }
 
     /// Allocate memory from the guest heap. Returns a guest virtual address
@@ -139,70 +117,32 @@ pub const GuestMemory = struct {
     pub fn guestAlloc(self: *GuestMemory, size: u32) u32 {
         if (self.heap_start == 0) return 0; // heap not configured
 
-        const aligned_size_u64 = (@as(u64, size) + 15) & ~@as(u64, 15);
-        if (aligned_size_u64 > 0xFFFFFFFF) return 0;
-        const aligned_size: u32 = @intCast(aligned_size_u64);
-        if (aligned_size == 0) {
-            const off0 = self.heap_cursor;
-            if (off0 > self.base.len) return 0;
-            return self.base_addr +% off0;
+        const aligned = std.math.cast(u32, std.mem.alignForward(u64, size, 16)) orelse return 0;
+        if (aligned == 0) return if (self.heap_cursor > self.base.len) 0 else self.base_addr +% self.heap_cursor;
+
+        const class = sizeClass(aligned);
+        const need = blockSize(aligned, class);
+        // Reuse a freed block before advancing the cursor. The guest can
+        // still write to it, so nothing in it is trusted to be in bounds.
+        var link: *align(1) u32 = &self.heap_free_lists[class];
+        while (link.* != 0 and link.* + need <= self.base.len) {
+            const block = self.base[link.*..][0..@intCast(need)];
+            const next: *align(1) u32 = @ptrCast(block[0..4]);
+            if (class < 13 or std.mem.readInt(u32, block[4..8], .little) == need) {
+                const addr = self.base_addr +% link.*;
+                link.* = next.*;
+                @memset(block, 0);
+                return addr;
+            }
+            link = next;
         }
 
-        // Reuse a freed block before advancing the cursor. Classes
-        // 0..12 pop the head in O(1): every block on the list is exactly
-        // the class size (free rounds up, bump carves the aligned size,
-        // and a carve inside the class is promoted to the class size
-        // below before returning — see the carve note). The overflow
-        // class keeps the exact-size scan over its (rare) blocks.
-        const cls = sizeClass(aligned_size);
-        if (cls < 13) {
-            const head = self.heap_free_lists[cls];
-            if (head != 0) {
-                const need: usize = @intCast(classSize(cls));
-                if (@as(u64, head) + need <= self.base.len) {
-                    self.heap_free_lists[cls] = @intCast(std.mem.readInt(u32, self.base[head..][0..4], .little));
-                    @memset(self.base[head..][0..need], 0);
-                    return self.base_addr +% head;
-                }
-            }
-        } else {
-            var link = self.heap_free_lists[13];
-            var prev_link: *u32 = &self.heap_free_lists[13];
-            while (link != 0) {
-                const blk_end = @as(u64, link) + 8;
-                if (blk_end > self.base.len) break;
-                const blk_size = @as(u32, @intCast(std.mem.readInt(u32, self.base[link + 4 ..][0..4], .little)));
-                if (blk_size == aligned_size) {
-                    const next = @as(u32, @intCast(std.mem.readInt(u32, self.base[link..][0..4], .little)));
-                    prev_link.* = next;
-                    @memset(self.base[link..][0..aligned_size], 0);
-                    return self.base_addr +% link;
-                }
-                if (link + 4 > self.base.len) break;
-                prev_link = @ptrCast(@alignCast(&self.base[link]));
-                link = @as(u32, @intCast(std.mem.readInt(u32, self.base[link..][0..4], .little)));
-            }
-        }
-
-        const alloc_offset = self.heap_cursor;
-        // Carve the class size, not the raw aligned size, for classes
-        // 0..12: freeing later rounds up to the class size, so carving
-        // less would hand the slack to the next bump allocation and the
-        // rounded-up free would later alias it. The slack is at most
-        // one class step (worst case ~2x for sizes just over a power of
-        // two — the same ceiling the old exact-size list already paid
-        // in fragmentation, now paid once at carve time instead of
-        // per free).
-        const carve: u64 = if (cls < 13) classSize(cls) else aligned_size_u64;
-        const end = @as(u64, alloc_offset) + carve;
-
+        const start = self.heap_cursor;
+        const end = start + need;
         if (end > self.base.len) return 0; // out of memory
-
-        // Zero the allocated area
-        @memset(self.base[alloc_offset..@intCast(end)], 0);
-
+        @memset(self.base[start..@intCast(end)], 0);
         self.heap_cursor = @intCast(end);
-        return self.base_addr +% @as(u32, @intCast(alloc_offset));
+        return self.base_addr +% start;
     }
 
     /// Sized form: first 4 bytes = next offset, next 4 = aligned size.
@@ -214,22 +154,12 @@ pub const GuestMemory = struct {
         const off = guest_va - self.base_addr;
         if (off < self.heap_start or off >= self.heap_cursor) return;
         if (off & 15 != 0) return;
-        const aligned = (@as(u64, size) + 15) & ~@as(u64, 15);
-        if (aligned == 0 or aligned > 0xFFFFFFFF) return;
-        if (@as(u64, off) + aligned > self.base.len) return;
-        if (aligned < 8) return;
-        self.pushFree(off, @intCast(aligned));
-    }
-
-    fn pushFree(self: *GuestMemory, off: u32, aligned_size: u32) void {
-        const cls = sizeClass(aligned_size);
-        // Classes 0..12 store the class size (what the free list carve
-        // guarantees); the overflow class stores the exact size for the
-        // alloc-side scan above.
-        const stored: u32 = if (cls < 13) classSize(cls) else aligned_size;
-        std.mem.writeInt(u32, self.base[off..][0..4], self.heap_free_lists[cls], .little);
-        std.mem.writeInt(u32, self.base[off + 4 ..][0..4], stored, .little);
-        self.heap_free_lists[cls] = off;
+        const aligned = std.math.cast(u32, std.mem.alignForward(u64, size, 16)) orelse return;
+        if (aligned == 0 or @as(u64, off) + aligned > self.base.len) return;
+        const class = sizeClass(aligned);
+        std.mem.writeInt(u32, self.base[off..][0..4], self.heap_free_lists[class], .little);
+        std.mem.writeInt(u32, self.base[off + 4 ..][0..4], @intCast(blockSize(aligned, class)), .little);
+        self.heap_free_lists[class] = off;
     }
 
     // --- Read and write operations ---
@@ -293,38 +223,23 @@ pub const GuestMemory = struct {
         self.store(u32, addr, val);
     }
 
-    /// Fills `out` with the consecutive dwords at `addr`, `addr+4`, …,
-    /// zeroing every slot first, and returns how many landed in bounds.
-    /// One translate for the whole span instead of sixteen per-dword
-    /// checks: native-call dispatch reads the guest argument block on
-    /// every API call, where most stubs take only the first few dwords.
-    /// Dwords past the end of the readable span read as zero, exactly as
-    /// repeated `read32` returning 0 out of bounds.
+    /// Fills `out` with the consecutive dwords at `addr`, `addr+4`, … and
+    /// returns how many landed in bounds; the rest read as zero, as from
+    /// repeated `read32`. One check for the whole span when it fits, because
+    /// native-call dispatch reads the argument block on every API call.
     pub fn readDwords(self: *const GuestMemory, addr: u32, out: *[16]u32) usize {
-        @memset(out, 0);
-        if (self.native_linear) {
-            if (addr < 4096) return 0;
-            // Per-dword, as read32: the span up to +64 can cross an
-            // unmapped page at its tail, so only the dwords the address
-            // arithmetic proves in range are read natively.
-            var n: usize = 0;
-            while (n < out.len and @as(u64, addr) + @as(u64, n) * 4 + 4 <= 0x1_0000_0000) : (n += 1) {
-                out[n] = self.read32(addr +% @as(u32, @intCast(n * 4)));
-            }
-            return n;
+        if (self.hostBytes(addr, @sizeOf([16]u32))) |bytes| {
+            @memcpy(std.mem.asBytes(out), bytes);
+            return out.len;
         }
-        const a = self.translate(addr) orelse return 0;
-        if (a >= self.base.len) return 0;
-        // One translate for the whole span, one bounds comparison per
-        // dword against the remaining length (a couple of integer ops,
-        // no slice length recomputation): the only per-dword work left
-        // is the load itself.
-        const slice = self.base[a..];
-        var n: usize = 0;
-        while (n < out.len and (n + 1) * 4 <= slice.len) : (n += 1) {
-            out[n] = std.mem.readInt(u32, slice[n * 4 ..][0..4], .little);
+        for (out, 0..) |*dword, i| {
+            const bytes = self.hostBytes(addr +% @as(u32, @intCast(i * 4)), 4) orelse {
+                @memset(out[i..], 0);
+                return i;
+            };
+            dword.* = std.mem.readInt(u32, bytes, .little);
         }
-        return n;
+        return out.len;
     }
 
     /// Get a read-only slice of guest memory.
@@ -334,14 +249,7 @@ pub const GuestMemory = struct {
     /// the returned slice. A short read would be silently mistaken for guest
     /// data. Use readRangeInBounds for the cheaper predicate.
     pub inline fn readSlice(self: *const GuestMemory, addr: u32, len: u32) ?[]const u8 {
-        if (comptime can_use_native_linear) {
-            if (self.native_linear) return @as([*]const u8, @ptrFromInt(addr))[0..len];
-        }
-        if (addr < self.base_addr) return null;
-        if (@as(u64, addr) + len > 0x100000000) return null;
-        const a: usize = addr - self.base_addr;
-        if (a > self.base.len or len > self.base.len - a) return null;
-        return self.base[a..][0..len];
+        return if (self.readRangeInBounds(addr, len)) self.range(addr, len) else null;
     }
 
     /// `readSlice` for a length known at compile time.
@@ -353,10 +261,7 @@ pub const GuestMemory = struct {
     /// additionally refused when any byte of the range falls in a
     /// write-protected PE section, matching the write8/write16/write32 paths.
     pub fn writeSlice(self: *GuestMemory, addr: u32, len: u32) ?[]u8 {
-        if (self.native_linear) return @as([*]u8, @ptrFromInt(addr))[0..len];
-        if (!self.writeRangeAllowed(addr, len)) return null;
-        const a = self.translate(addr) orelse return null;
-        return self.base[a..][0..len];
+        return if (self.writeRangeAllowed(addr, len)) self.mutRange(addr, len) else null;
     }
 
     /// Register a writable address range (PE section with IMAGE_SCN_MEM_WRITE).
@@ -389,54 +294,36 @@ pub const GuestMemory = struct {
         // Reject ranges that wrap the 32-bit address space.
         if (@as(u64, addr) + len > 0x100000000) return false;
         if (self.native_linear) return addr >= 4096;
-        if (addr < self.base_addr) return false;
-        const a = addr - self.base_addr;
-        return a < self.base.len and len <= @as(u64, self.base.len) - a;
+        const a = self.translate(addr) orelse return false;
+        return a + len <= self.base.len;
     }
 
     /// True when every byte in [addr, addr+len) can be written: in bounds and
     /// not inside a write-protected PE region. Walks the writable-section
     /// intervals to cover the range exactly.
     pub fn writeRangeAllowed(self: *const GuestMemory, addr: u32, len: u64) bool {
-        if (len == 0) return true;
-        if (@as(u64, addr) + len > 0x100000000) return false;
-        if (self.native_linear) return addr >= 4096;
-        if (addr < self.base_addr) return false;
-        const start = addr - self.base_addr;
-        if (start >= self.base.len) return false;
-        if (len > self.base.len - start) return false;
-        // Outside the protected image window everything is writable.
-        if (self.pe_image_end == 0) return true;
-        const win_start = self.base_addr;
-        const win_end = self.pe_image_end;
-        if (addr >= win_end or addr + len <= win_start) return true;
-        // Range intersects the image: require full coverage by writable
-        // sections. Greedy interval walk over at most MAX_WRITABLE_SECTIONS sections.
-        var cur: u64 = if (addr < win_start) win_start else addr;
-        const end: u64 = @min(@as(u64, addr) + len, win_end);
-        var covered = true;
-        while (cur < end) {
-            var next: ?u64 = null;
+        if (!self.readRangeInBounds(addr, len)) return false;
+        // Outside the protected image everything is writable.
+        if (len == 0 or self.native_linear or addr >= self.pe_image_end) return true;
+        // Greedy walk over at most MAX_WRITABLE_SECTIONS sections.
+        var at: u64 = addr;
+        const end = @min(@as(u64, addr) + len, self.pe_image_end);
+        while (at < end) {
             for (self.writable_sections[0..self.writable_section_count]) |r| {
-                if (r[0] <= cur and cur < r[1]) {
-                    next = @max(next orelse 0, r[1]);
+                if (r[0] <= at and at < r[1]) {
+                    at = r[1];
+                    break;
                 }
-            }
-            if (next) |n| {
-                cur = n;
-            } else {
-                covered = false;
-                break;
-            }
+            } else return false;
         }
-        return covered;
+        return true;
     }
 
     /// Mutable slice over an already-validated in-bounds guest range
     /// (see readRangeInBounds/writeRangeAllowed). Both checks accept an empty
     /// range at any address, so an empty one is answered without forming a
     /// pointer from `addr`.
-    pub fn mutRange(self: *GuestMemory, addr: u32, len: usize) []u8 {
+    pub fn mutRange(self: *const GuestMemory, addr: u32, len: usize) []u8 {
         if (len == 0) return &.{};
         if (self.native_linear) return @as([*]u8, @ptrFromInt(addr))[0..len];
         const a = addr -% self.base_addr;
@@ -446,10 +333,7 @@ pub const GuestMemory = struct {
     /// Read-only slice over an already-validated in-bounds guest range; empty
     /// for `len == 0` at any address, as `mutRange`.
     pub fn range(self: *const GuestMemory, addr: u32, len: usize) []const u8 {
-        if (len == 0) return &.{};
-        if (self.native_linear) return @as([*]const u8, @ptrFromInt(addr))[0..len];
-        const a = addr -% self.base_addr;
-        return self.base[a..][0..len];
+        return self.mutRange(addr, len);
     }
 };
 
