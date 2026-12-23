@@ -1291,13 +1291,12 @@ inline fn execAlu(cpu: *Cpu, insn: *const Instruction, group: u3, b: u32) void {
     if (group != 7) writeOperand(cpu, insn, 0, result);
 }
 
-/// INC and DEC, which record their own flag operation because they leave CF
-/// out of the result.
+/// INC and DEC, which leave CF alone.
 inline fn execIncDec(cpu: *Cpu, insn: *const Instruction, comptime op: FlagOp) void {
     const val = readOperand(cpu, insn, 0);
     const result = if (op == .inc) val +% 1 else val -% 1;
     writeOperand(cpu, insn, 0, result);
-    cpu.flags.update(op, insn.op_size, result, val, 1);
+    cpu.flags.updateIncDec(op, insn.op_size, result, val);
 }
 
 /// Signed multiply of the r/m operand by `factor` into the `reg` operand.
@@ -2418,4 +2417,51 @@ test "execute: REPNZ SCASB and REPZ CMPSB bulk paths match exact flags and point
         try testing.expect(!cpu.flags.getZF());
         try testing.expect(cpu.flags.getCF()); // 'X' < 'Y'
     }
+}
+
+const status_flags = flags_mod.FLAG_CF | flags_mod.FLAG_PF | flags_mod.FLAG_AF | flags_mod.FLAG_ZF |
+    flags_mod.FLAG_SF | flags_mod.FLAG_OF;
+
+/// One instruction with EAX, ECX and EDX before and after it, and the status
+/// flags in `mask`. The expected values are what an x86 CPU gave for the same
+/// bytes and inputs.
+const HardwareCase = struct {
+    code: []const u8,
+    eax: u32 = 0,
+    ecx: u32 = 0,
+    edx: u32 = 0,
+    ef: u32 = 0,
+    out: [3]u32,
+    ef_out: u32 = 0,
+    mask: u32 = 0,
+};
+
+fn expectHardware(cases: []const HardwareCase) !void {
+    for (cases) |case| {
+        errdefer std.debug.print("instruction {x}\n", .{case.code});
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..case.code.len], case.code);
+        mem[case.code.len] = 0xF4;
+        var cpu = makeCpu(&mem);
+        cpu.eax = case.eax;
+        cpu.ecx = case.ecx;
+        cpu.edx = case.edx;
+        cpu.flags.fromEflags(case.ef);
+        run(&cpu);
+        try testing.expectEqual(case.out, [3]u32{ cpu.eax, cpu.ecx, cpu.edx });
+        try testing.expectEqual(case.ef_out, cpu.flags.toEflags() & case.mask);
+    }
+}
+
+test "execute: INC and DEC leave CF as it was" {
+    try expectHardware(&.{
+        .{ .code = &.{0x40}, .eax = 1, .ef = 1, .out = .{ 2, 0, 0 }, .ef_out = 0x01, .mask = status_flags },
+        .{ .code = &.{0x40}, .eax = 0xFFFFFFFF, .out = .{ 0, 0, 0 }, .ef_out = 0x54, .mask = status_flags },
+        .{ .code = &.{0x48}, .eax = 1, .ef = 1, .out = .{ 0, 0, 0 }, .ef_out = 0x45, .mask = status_flags },
+        .{ .code = &.{ 0xFE, 0xC0 }, .eax = 0x7F, .ef = 1, .out = .{ 0x80, 0, 0 }, .ef_out = 0x891, .mask = status_flags },
+        .{ .code = &.{ 0x66, 0xFF, 0xC8 }, .eax = 0x8000, .ef = 1, .out = .{ 0x7FFF, 0, 0 }, .ef_out = 0x815, .mask = status_flags },
+        // A borrow left by SUB reaches the SBB past a DEC: the loop of a
+        // multi-word subtraction. SUB EAX, 1; DEC ECX; SBB EDX, 0.
+        .{ .code = &.{ 0x83, 0xE8, 0x01, 0x49, 0x83, 0xDA, 0x00 }, .ecx = 5, .edx = 9, .out = .{ 0xFFFFFFFF, 4, 8 } },
+    });
 }

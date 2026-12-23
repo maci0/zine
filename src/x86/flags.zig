@@ -107,7 +107,7 @@ pub const LazyFlags = struct {
                 break :blk ((self.operand1 >> @as(u5, @truncate(shift - 1))) & 1) != 0;
             },
             .logic => false,
-            .inc, .dec => false, // INC/DEC don't affect CF
+            .inc, .dec => false, // `updateIncDec` forces the CF they keep
             .none => unreachable,
         };
     }
@@ -247,6 +247,11 @@ pub const LazyFlags = struct {
     pub fn updateWithCF(self: *LazyFlags, op: FlagOp, size: OpSize, result: u32, op1: u32, op2: u32, cf: bool) void {
         self.update(op, size, result, op1, op2);
         self.forced = .{ .cf_set = true, .cf = cf };
+    }
+
+    /// Set flags after INC or DEC, which leave CF as it was.
+    pub inline fn updateIncDec(self: *LazyFlags, op: FlagOp, size: OpSize, result: u32, op1: u32) void {
+        self.updateWithCF(op, size, result, op1, 1, self.getCF());
     }
 
     /// Replaces CF and OF, leaving the other flags as they read now.
