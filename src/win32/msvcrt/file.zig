@@ -406,7 +406,7 @@ fn stampCrtFindData(out: *align(1) CRT_FIND_DATA, fd: *align(1) @import("../cons
 
 /// Finds the first instance of a filename that matches the file specified in the argument.
 /// Implementation status: Partially implemented (delegates to FindFirstFileA)
-pub fn findfirst(path_ptr: usize, find_data_ptr: usize) callconv(.c) isize {
+pub fn findfirst(path_ptr: usize, find_data_ptr: usize) callconv(.c) i32 {
     if (path_ptr == 0 or find_data_ptr == 0) return fail(ERRNO_EINVAL);
     const pattern = trace.c_span(path_ptr);
     if (pattern.len == 0) return fail(ERRNO_EINVAL);
@@ -423,17 +423,17 @@ pub fn findfirst(path_ptr: usize, find_data_ptr: usize) callconv(.c) isize {
     }
     stampCrtFindData(@as(*align(1) CRT_FIND_DATA, @ptrFromInt(trace.addr(find_data_ptr))), &fd);
     if (trace.enable_tracing) trace.print("MSVCRT: _findfirst('{s}') -> handle {d}\n", .{ pattern, handle });
-    return @intCast(handle);
+    return @bitCast(@as(u32, @truncate(handle))); // may have the sign bit
 }
 
 /// Finds the next name, if any, that matches the argument specified in a previous call to _findfirst.
 /// Implementation status: Partially implemented (delegates to FindNextFileA)
-pub fn findnext(handle: isize, find_data_ptr: usize) callconv(.c) i32 {
-    if (handle < 0 or find_data_ptr == 0) return fail(ERRNO_EINVAL);
+pub fn findnext(handle: i32, find_data_ptr: usize) callconv(.c) i32 {
+    if (find_data_ptr == 0) return fail(ERRNO_EINVAL);
     const kernel32_file = @import("../kernel32/file.zig");
     const w32 = @import("../constants.zig");
     var fd: w32.WIN32_FIND_DATAA = .{};
-    if (kernel32_file.FindNextFileA(@intCast(handle), &fd) == 0) {
+    if (kernel32_file.FindNextFileA(@as(u32, @bitCast(handle)), &fd) == 0) {
         if (trace.enable_tracing) trace.print("MSVCRT: _findnext(handle={d}) -> -1 (exhausted)\n", .{handle});
         return fail(ERRNO_ENOENT);
     }
@@ -443,8 +443,8 @@ pub fn findnext(handle: isize, find_data_ptr: usize) callconv(.c) i32 {
 
 /// Releases a `_findfirst` search handle (`_findclose`).
 /// Implementation status: Partially implemented (delegates to FindClose)
-pub fn findclose(handle: isize) callconv(.c) i32 {
-    if (handle < 0 or @import("../kernel32/file.zig").FindClose(@intCast(handle)) == 0) return fail(ERRNO_EBADF);
+pub fn findclose(handle: i32) callconv(.c) i32 {
+    if (@import("../kernel32/file.zig").FindClose(@as(u32, @bitCast(handle))) == 0) return fail(ERRNO_EBADF);
     return 0;
 }
 
@@ -585,7 +585,7 @@ test "_findfirst enumerates matches in sorted order and _findclose releases" {
     pat_buf[5] = 0;
 
     const handle = findfirst(@intFromPtr(&pat_buf), out_ptr);
-    try std.testing.expect(handle >= 0);
+    try std.testing.expect(handle != -1);
     defer _ = findclose(handle);
     try std.testing.expectEqualStrings("alpha" ++ ext, std.mem.sliceTo(&out.name, 0));
     try std.testing.expectEqual(3, out.size);
