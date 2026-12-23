@@ -20,6 +20,7 @@ const runtime = @import("../runtime.zig");
 const shared = @import("shared.zig");
 const gdi = @import("gdi32/state.zig");
 const View = @import("gdi32/surface.zig").Surface;
+const Format = @import("gdi32/surface.zig").Format;
 const blit = @import("gdi32/surface.zig").blit;
 const BlitMode = @import("gdi32/surface.zig").BlitMode;
 const Axis = @import("gdi32/surface.zig").Axis;
@@ -40,6 +41,8 @@ const DDERR_NOPALETTEATTACHED = ddError(572);
 const DDERR_NOTAOVERLAYSURFACE = ddError(580);
 const DDERR_UNSUPPORTEDMODE = ddError(590);
 const DDERR_CANTDUPLICATE = ddError(583);
+const DDERR_INVALIDPIXELFORMAT = ddError(145);
+const DDERR_ALREADYINITIALIZED = ddError(5);
 const DDERR_UNSUPPORTED: i32 = @bitCast(@as(u32, 0x80004001));
 const DDERR_OUTOFMEMORY: i32 = @bitCast(@as(u32, 0x8007000E));
 
@@ -70,9 +73,40 @@ const IDirectDrawSurface = extern struct {
     size: usize = 0,
     /// The back buffer of a flipping chain. This surface holds a reference.
     attached: ?*IDirectDrawSurface = null,
+    /// Set by the guest. This surface holds a reference.
+    palette: ?*IDirectDrawPalette = null,
     /// From GetDC until ReleaseDC, and the bitmap selected into it.
     dc: usize = 0,
     bitmap: usize = 0,
+};
+
+/// DirectDraw palette COM object. All zero is a free slot of the pool.
+const IDirectDrawPalette = extern struct {
+    lpVtbl: ?*const IDirectDrawPaletteVtbl = null,
+    /// 0 for a free slot.
+    refs: u32 = 0,
+    caps: u32 = 0,
+    /// RGBQUADs, as the color table of a DIB. The top byte is the guest's peFlags.
+    colors: [256]u32 = @splat(0),
+
+    fn store(self: *IDirectDrawPalette, first: u32, count: u32, entries: usize) void {
+        for (self.colors[first..][0..count], @as([*]align(1) const u32, @ptrFromInt(entries))) |*color, entry| color.* = swapRedBlue(entry);
+        // The desktop keeps black and white unless the guest asks for all.
+        if (self.caps & DDPCAPS_ALLOW256 != 0) return;
+        self.colors[0] = 0;
+        self.colors[255] = 0xFFFFFF;
+    }
+};
+
+/// IDirectDrawPalette vtable.
+const IDirectDrawPaletteVtbl = extern struct {
+    QueryInterface: u32,
+    AddRef: u32,
+    Release: u32,
+    GetCaps: u32,
+    GetEntries: u32,
+    Initialize: u32,
+    SetEntries: u32,
 };
 
 /// IDirectDraw7 vtable (superset of IDirectDraw — 30 entries).
@@ -197,11 +231,13 @@ var surface_pool: [2048]IDirectDrawSurface = @splat(.{});
 /// Slots below this one have been in use.
 var surface_count: usize = 0;
 
+var palette_pool: [256]IDirectDrawPalette = @splat(.{});
+
 /// Whether the guest took the whole screen, so that primary coordinates are
 /// those of the framebuffer.
 var exclusive: bool = false;
 
-/// Guards the surface pool, the references and the pixel allocations. Guest
+/// Guards the surface and palette pools, the references and the pixel allocations. Guest
 /// threads create, flip and release surfaces concurrently. Pixels are copied
 /// outside it.
 var ddraw_mutex: runtime.Mutex = .{};
@@ -253,7 +289,105 @@ fn surface_Release(this: *IDirectDrawSurface) callconv(w32cc.WINAPI) u32 {
     if (last.dc != 0) dropDc(last.dc, last.bitmap);
     if (last.pixels) |pixels| shared.raw_free(pixels);
     if (last.attached) |back| _ = surface_Release(back);
+    if (last.palette) |palette| _ = palette_Release(palette);
     return 0;
+}
+
+const DDPCAPS_8BIT = 4;
+const DDPCAPS_ALLOW256 = 0x40;
+
+/// IDirectDraw::CreatePalette — a palette for 8bpp surfaces.
+/// Implementation status: Partially implemented (no smaller palettes, as there are no such surfaces)
+fn ddraw_CreatePalette(_: *IDirectDraw, flags: u32, entries: usize, out: *?*IDirectDrawPalette, _: usize) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("DDRAW: IDirectDraw::CreatePalette(flags=0x{x})\n", .{flags});
+    out.* = null;
+    if (entries == 0) return w32.DDERR_INVALIDPARAMS;
+    if (flags & DDPCAPS_8BIT == 0) return DDERR_UNSUPPORTED;
+    ddraw_mutex.lock();
+    defer ddraw_mutex.unlock();
+    const palette = for (&palette_pool) |*slot| {
+        if (slot.refs == 0) break slot;
+    } else return DDERR_OUTOFMEMORY;
+    palette.* = .{ .lpVtbl = &palette_vtbl, .refs = 1, .caps = flags };
+    palette.store(0, 256, entries);
+    out.* = palette;
+    return w32.DD_OK;
+}
+
+fn palette_AddRef(this: *IDirectDrawPalette) callconv(w32cc.WINAPI) u32 {
+    ddraw_mutex.lock();
+    defer ddraw_mutex.unlock();
+    this.refs += 1;
+    return this.refs;
+}
+
+fn palette_Release(this: *IDirectDrawPalette) callconv(w32cc.WINAPI) u32 {
+    ddraw_mutex.lock();
+    defer ddraw_mutex.unlock();
+    this.refs -|= 1;
+    return this.refs;
+}
+
+fn palette_GetCaps(this: *IDirectDrawPalette, out: *align(1) u32) callconv(w32cc.WINAPI) i32 {
+    const DDPCAPS_PRIMARYSURFACE = 0x10;
+    out.* = this.caps | @as(u32, if (global_primary_surface.palette == this) DDPCAPS_PRIMARYSURFACE else 0);
+    return w32.DD_OK;
+}
+
+/// Between a PALETTEENTRY and an RGBQUAD, whose red and blue change places.
+fn swapRedBlue(color: u32) u32 {
+    return (color & 0xFF00FF00) | (color >> 16 & 0xFF) | (color & 0xFF) << 16;
+}
+
+fn palette_GetEntries(this: *IDirectDrawPalette, _: u32, first: u32, count: u32, entries: usize) callconv(w32cc.WINAPI) i32 {
+    if (entries == 0 or first > 256 or count > 256 - first) return w32.DDERR_INVALIDPARAMS;
+    for (this.colors[first..][0..count], @as([*]align(1) u32, @ptrFromInt(entries))) |color, *entry| entry.* = swapRedBlue(color);
+    return w32.DD_OK;
+}
+
+/// IDirectDrawPalette::SetEntries — changes colors, on the screen too.
+/// Implementation status: Fully implemented
+fn palette_SetEntries(this: *IDirectDrawPalette, _: u32, first: u32, count: u32, entries: usize) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawPalette::SetEntries({d}, {d})\n", .{ first, count });
+    if (entries == 0 or first > 256 or count > 256 - first) return w32.DDERR_INVALIDPARAMS;
+    this.store(first, count, entries);
+    if (global_primary_surface.palette == this) paletteChanged();
+    return w32.DD_OK;
+}
+
+/// Shows the primary in its new colors. A guest that fades between two Sleeps
+/// sees every step, and one that also flips is not paced twice per frame.
+fn paletteChanged() void {
+    if (display_surface.bpp != 8) return;
+    screenChanged(null, runtime.monoMilliTimestamp() - last_present_ms >= 1000 / refresh_hz);
+}
+
+/// IDirectDrawSurface::SetPalette — attaches a palette, or none.
+/// Implementation status: Partially implemented (all surfaces show and copy in the primary's colors)
+fn surface_SetPalette(this: *IDirectDrawSurface, address: usize) callconv(w32cc.WINAPI) i32 {
+    if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::SetPalette(this=0x{x} palette=0x{x})\n", .{ @intFromPtr(this), address });
+    if (display_surface.bpp != 8) return DDERR_INVALIDPIXELFORMAT;
+    const palette: ?*IDirectDrawPalette = if (address == 0) null else for (&palette_pool) |*slot| {
+        if (@intFromPtr(slot) == address and slot.refs != 0) break slot;
+    } else return w32.DDERR_INVALIDPARAMS;
+    if (palette) |new| _ = palette_AddRef(new);
+    const old = this.palette;
+    this.palette = palette;
+    if (old) |last| _ = palette_Release(last);
+    if (this == &global_primary_surface) paletteChanged();
+    return w32.DD_OK;
+}
+
+fn surface_GetPalette(this: *IDirectDrawSurface, out: *?*IDirectDrawPalette) callconv(w32cc.WINAPI) i32 {
+    out.* = this.palette;
+    _ = palette_AddRef(this.palette orelse return DDERR_NOPALETTEATTACHED);
+    return w32.DD_OK;
+}
+
+/// Color table of an 8bpp surface: its own, else the one of the screen.
+fn colorsOf(surface: *const IDirectDrawSurface) [*]align(1) const u32 {
+    const palette = surface.palette orelse global_primary_surface.palette orelse return Format.index8.defaultPalette();
+    return &palette.colors;
 }
 
 /// Where a Direct3D 7 device draws, set by the guest. The rasterizer works in
@@ -309,7 +443,7 @@ pub fn endScene() void {
     const target = render_target orelse return display_surface.pushFrame();
     if (target != &global_primary_surface) return;
     endRender();
-    renderer.pushFrame();
+    screenChanged(null, true);
 }
 
 /// The primary covers the framebuffer.
@@ -345,20 +479,40 @@ fn memoryView(surface: *IDirectDrawSurface) ?View {
         .w = dims.w,
         .h = dims.h,
         .is_screen = false,
-        .format = if (display_surface.bpp == 16) .rgb565 else .bgr32,
+        .format = switch (display_surface.bpp) {
+            8 => .index8,
+            16 => .rgb565,
+            else => .bgr32,
+        },
+        // The same for all, so that a copy between them keeps the indices.
+        .palette = colorsOf(&global_primary_surface),
     };
 }
 
 /// What drawing on a surface changes: its pixels, or the screen for the primary.
+/// The screen has no indices, so an 8bpp primary keeps them in its pixels, which
+/// `screenChanged` converts.
 fn viewOf(surface: *IDirectDrawSurface) ?View {
-    if (surface != &global_primary_surface) return memoryView(surface);
+    if (surface != &global_primary_surface or display_surface.bpp == 8) return memoryView(surface);
     if (surface == render_target) endRender();
+    return screenView();
+}
+
+fn screenView() View {
     const screen: View = .{ .buf = renderer.global_framebuf, .w = renderer.frameWidth(), .h = renderer.frameHeight(), .is_screen = true };
     return screen.clamped();
 }
 
+/// Bits per pixel of the surfaces.
+fn surfaceDepth() u16 {
+    return switch (display_surface.bpp) {
+        8, 16 => |bpp| @intCast(bpp),
+        else => 32,
+    };
+}
+
 fn pitchOf(width: u32) u32 {
-    return @intCast(gdi.dibRowStride(width, if (display_surface.bpp == 16) 16 else 32));
+    return @intCast(gdi.dibRowStride(width, surfaceDepth()));
 }
 
 /// Part of a surface.
@@ -379,6 +533,11 @@ const Area = struct {
         return .{ .x = left - origin[0], .y = top - origin[1], .w = right - left, .h = bottom - top };
     }
 
+    /// The same pixels as a mirrored destination, whose lengths are negative.
+    fn upright(self: Area) Area {
+        return .{ .x = @min(self.x, self.x + self.w + 1), .y = @min(self.y, self.y + self.h + 1), .w = @intCast(@abs(self.w)), .h = @intCast(@abs(self.h)) };
+    }
+
     fn covers(self: Area, view: *const View) bool {
         return self.x <= 0 and self.y <= 0 and self.x + self.w >= view.w and self.y + self.h >= view.h;
     }
@@ -393,10 +552,23 @@ fn originOf(surface: *const IDirectDrawSurface) [2]i32 {
     return .{ user32.getWindowX() + frame.left, user32.getWindowY() + frame.top };
 }
 
-/// Makes a change of the primary visible: at once when `whole`, as a guest
-/// presents a frame, else with the next message, as for GDI.
-fn screenChanged(whole: bool) void {
-    if (whole) renderer.pushFrame() else renderer.markScreenDirty();
+/// When `screenChanged` last presented a frame.
+var last_present_ms: i64 = 0;
+
+/// Makes a change of an area of the primary, or of all of it, visible: at once
+/// when it is a `frame` the guest presents, else with the next message, as for GDI.
+fn screenChanged(area: ?Area, frame: bool) void {
+    if (display_surface.bpp == 8) {
+        const primary = memoryView(&global_primary_surface) orelse return;
+        const all: Area = .{ .x = 0, .y = 0, .w = primary.w, .h = primary.h };
+        const changed = area orelse all;
+        _ = blit(&screenView(), &primary, .unscaled(changed.x, changed.x, changed.w), .unscaled(changed.y, changed.y, changed.h), .{});
+    }
+    if (!frame) return renderer.markScreenDirty();
+    // The frame has what was waiting for the next message.
+    renderer.screen_dirty.store(false, .release);
+    renderer.pushFrame();
+    last_present_ms = runtime.monoMilliTimestamp();
 }
 
 /// Draws `from` of `source` on `to` of `this`, without the pixels of `key`.
@@ -412,7 +584,7 @@ fn copyArea(this: *IDirectDrawSurface, to: Area, source: *IDirectDrawSurface, fr
         .{ .dst = to.y, .dst_len = to.h, .src = from.y, .src_len = from.h },
         mode,
     );
-    if (drew and dest.is_screen) screenChanged(to.covers(&dest));
+    if (drew and this == &global_primary_surface) screenChanged(to.upright(), to.covers(&dest));
     return w32.DD_OK;
 }
 
@@ -546,6 +718,22 @@ fn ddraw_GetVerticalBlankStatus(_: *IDirectDraw, out: *align(1) u32) callconv(w3
     return w32.DD_OK;
 }
 
+/// IDirectDraw::WaitForVerticalBlank — shows what is drawn, and sleeps until the
+/// next vertical blank begins or ends.
+/// Implementation status: Partially implemented (no event)
+fn ddraw_WaitForVerticalBlank(_: *IDirectDraw, flags: u32, _: usize) callconv(w32cc.WINAPI) i32 {
+    const DDWAITVB_BLOCKBEGINEVENT = 2;
+    const DDWAITVB_BLOCKEND = 4;
+    if (flags & DDWAITVB_BLOCKBEGINEVENT != 0) return DDERR_UNSUPPORTED;
+    renderer.flushScreenIfDirty();
+    const period = std.time.ns_per_s / refresh_hz;
+    // The blank is the last twentieth of the period.
+    const end: u64 = if (flags & DDWAITVB_BLOCKEND != 0) period else period * 20 / 21;
+    const elapsed: u64 = @intCast(@mod(runtime.monoNanoTimestamp(), period));
+    runtime.pauseOrAdvance(if (elapsed < end) end - elapsed else end + period - elapsed);
+    return w32.DD_OK;
+}
+
 /// What the guest hears of video memory: surfaces are bounded by their number.
 const video_memory = 64 << 20;
 
@@ -556,6 +744,7 @@ fn ddraw_GetCaps(_: *IDirectDraw, driver: usize, emulation: usize) callconv(w32c
     const DDCAPS_3D = 1;
     const DDCAPS_BLT = 0x40;
     const DDCAPS_BLTSTRETCH = 0x200;
+    const DDCAPS_PALETTE = 0x8000;
     const DDCAPS_COLORKEY = 0x400000;
     const DDCAPS_BLTCOLORFILL = 0x4000000;
     const DDCKEYCAPS_SRCBLT = 0x200;
@@ -566,8 +755,9 @@ fn ddraw_GetCaps(_: *IDirectDraw, driver: usize, emulation: usize) callconv(w32c
         const len = @min(caps[0], 380) / 4;
         if (len < 17) return w32.DDERR_INVALIDPARAMS;
         @memset(caps[1..len], 0);
-        caps[1] = DDCAPS_3D | DDCAPS_BLT | DDCAPS_BLTSTRETCH | DDCAPS_COLORKEY | DDCAPS_BLTCOLORFILL;
+        caps[1] = DDCAPS_3D | DDCAPS_BLT | DDCAPS_BLTSTRETCH | DDCAPS_PALETTE | DDCAPS_COLORKEY | DDCAPS_BLTCOLORFILL;
         caps[3] = DDCKEYCAPS_SRCBLT;
+        caps[6] = DDPCAPS_8BIT | DDPCAPS_ALLOW256; // dwPalCaps
         caps[15] = video_memory; // dwVidMemTotal
         caps[16] = video_memory; // dwVidMemFree
     }
@@ -745,7 +935,7 @@ fn ddraw_SetDisplayMode(this: *IDirectDraw, dwWidth: u32, dwHeight: u32, dwBPP: 
     // Present (zero-size) or surface allocation with a huge size.
     if (dwWidth == 0 or dwHeight == 0 or dwWidth > 4096 or dwHeight > 4096) return w32.DDERR_INVALIDPARAMS;
     // The depths that EnumDisplayModes lists: surfaces have no other formats.
-    if (dwBPP != 16 and dwBPP != 32) return DDERR_UNSUPPORTEDMODE;
+    if (dwBPP != 8 and dwBPP != 16 and dwBPP != 32) return DDERR_UNSUPPORTEDMODE;
     display_surface.width = dwWidth;
     display_surface.height = dwHeight;
     display_surface.bpp = dwBPP;
@@ -794,15 +984,17 @@ fn ddraw_RestoreDisplayMode(this: *IDirectDraw) callconv(w32cc.WINAPI) i32 {
     return w32.DD_OK;
 }
 
-/// RGB565 for a 16-bit format, else RGB888 in 32 bits with the given alpha mask.
+/// Indices for an 8-bit format, RGB565 for a 16-bit one, else RGB888 in 32 bits with the given alpha mask.
 fn setPixelFormat(pf: *align(1) w32.DDPIXELFORMAT, bit_count: u32, alpha_mask: u32) void {
     pf.dwSize = 32;
-    pf.dwFlags = w32.DDPF_RGB;
+    const DDPF_PALETTEINDEXED8 = 0x20;
+    pf.dwFlags = w32.DDPF_RGB | @as(u32, if (bit_count == 8) DDPF_PALETTEINDEXED8 else 0);
     pf.dwRGBBitCount = bit_count;
-    pf.dwRBitMask, pf.dwGBitMask, pf.dwBBitMask, pf.dwRGBAlphaBitMask = if (bit_count == 16)
-        [4]u32{ 0xF800, 0x07E0, 0x001F, 0 }
-    else
-        [4]u32{ 0x00FF0000, 0x0000FF00, 0x000000FF, alpha_mask };
+    pf.dwRBitMask, pf.dwGBitMask, pf.dwBBitMask, pf.dwRGBAlphaBitMask = switch (bit_count) {
+        8 => [4]u32{ 0, 0, 0, 0 },
+        16 => [4]u32{ 0xF800, 0x07E0, 0x001F, 0 },
+        else => [4]u32{ 0x00FF0000, 0x0000FF00, 0x000000FF, alpha_mask },
+    };
 }
 
 /// IDirectDraw::GetDisplayMode — retrieves the current display mode.
@@ -835,10 +1027,13 @@ fn ddraw_EnumDisplayModes(this: *IDirectDraw, dwFlags: u32, lpDDSurfaceDesc: usi
     if (lpEnumCallback != 0) {
         // Enumerate several common modes Europa 1400 may want
         const modes = [_]struct { w: u32, h: u32, bpp: u32 }{
+            .{ .w = 640, .h = 480, .bpp = 8 },
             .{ .w = 640, .h = 480, .bpp = 16 },
             .{ .w = 640, .h = 480, .bpp = 32 },
+            .{ .w = 800, .h = 600, .bpp = 8 },
             .{ .w = 800, .h = 600, .bpp = 16 },
             .{ .w = 800, .h = 600, .bpp = 32 },
+            .{ .w = 1024, .h = 768, .bpp = 8 },
             .{ .w = 1024, .h = 768, .bpp = 16 },
             .{ .w = 1024, .h = 768, .bpp = 32 },
         };
@@ -894,7 +1089,7 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
         // The color is a pixel of the display mode.
         const color = fx[80 / 4];
         if (trace.enable_tracing) trace.print("DDRAW: Blt color fill = 0x{x:0>8}\n", .{color});
-        const value = if (dest.format == .rgb565)
+        const value = if (dest.format != .bgr32)
             color
         else if (display_surface.bpp == 16)
             display_surface.unpack16Pixel(@truncate(color))
@@ -902,7 +1097,7 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
             color | 0xFF000000;
         dest.fillValue(to.x, to.y, to.x + to.w, to.y + to.h, value);
         // Before the frame is drawn on it, so not worth presenting.
-        if (dest.is_screen) screenChanged(false);
+        if (this == &global_primary_surface) screenChanged(to, false);
         return w32.DD_OK;
     }
     if (dwFlags & DDBLT_DEPTHFILL != 0) {
@@ -956,12 +1151,13 @@ fn surface_Lock(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSurfaceDesc: u
     if (area.x < 0 or area.y < 0 or area.x >= view.w or area.y >= view.h) return DDERR_INVALIDRECT;
     if (this == &global_primary_surface and !this.locked) {
         this.locked = true;
-        copyWhole(&view, &(viewOf(this).?));
+        // At 8bpp they are the primary's own.
+        if (view.format != .index8) copyWhole(&view, &screenView());
     }
     describe(this, lpDDSurfaceDesc);
     const x: usize = @intCast(area.x);
     const y: usize = @intCast(area.y);
-    const bytes_per_pixel: usize = if (display_surface.bpp == 16) 2 else 4;
+    const bytes_per_pixel: usize = surfaceDepth() / 8;
     const address = @intFromPtr(view.buf.ptr) + y * pitchOf(view.w) + x * bytes_per_pixel;
     @as(*align(1) w32.DDSURFACEDESC, @ptrFromInt(lpDDSurfaceDesc)).lpSurface = @truncate(address);
     return w32.DD_OK;
@@ -987,8 +1183,8 @@ fn surface_Unlock(this: *IDirectDrawSurface, _: usize) callconv(w32cc.WINAPI) i3
     if (this.locked) {
         this.locked = false;
         if (memoryView(this)) |view| {
-            copyWhole(&(viewOf(this).?), &view);
-            screenChanged(false);
+            if (view.format != .index8) copyWhole(&screenView(), &view);
+            screenChanged(null, false);
         }
     }
     return w32.DD_OK;
@@ -1005,17 +1201,17 @@ fn surface_GetDC(this: *IDirectDrawSurface, lphDC: *u32) callconv(w32cc.WINAPI) 
     const dc = gdi.nextHandle();
     var bitmap: usize = 0;
     // A DC without a bitmap draws on the screen.
-    if (this != &global_primary_surface) {
+    if (this != &global_primary_surface or display_surface.bpp == 8) {
         const view = memoryView(this) orelse return DDERR_OUTOFMEMORY;
-        const rgb565 = view.format == .rgb565;
         bitmap = gdi.nextHandle();
         if (!gdi.registerBitmap(.{
             .handle = bitmap,
             .buffer = @intFromPtr(view.buf.ptr),
             .width = view.w,
             .height = view.h,
-            .bpp = if (rgb565) 16 else 32,
-            .rgb565 = rgb565,
+            .bpp = surfaceDepth(),
+            .rgb565 = view.format == .rgb565,
+            .palette = @intFromPtr(colorsOf(this)),
             .alloc_len = view.buf.len,
         })) return DDERR_CANTCREATEDC;
     }
@@ -1041,6 +1237,7 @@ fn surface_ReleaseDC(this: *IDirectDrawSurface, hDC: u32) callconv(w32cc.WINAPI)
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::ReleaseDC(hDC=0x{x})\n", .{hDC});
     if (hDC == 0 or this.dc != hDC) return w32.DDERR_INVALIDPARAMS;
     dropDc(this.dc, this.bitmap);
+    if (this == &global_primary_surface and this.bitmap != 0) screenChanged(null, false);
     this.dc = 0;
     this.bitmap = 0;
     return w32.DD_OK;
@@ -1070,8 +1267,8 @@ fn surface_Flip(this: *IDirectDrawSurface, lpDDSurfaceTargetOverride: usize, _: 
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::Flip (this=0x{x} override=0x{x})\n", .{ @intFromPtr(this), lpDDSurfaceTargetOverride });
     const source = if (lpDDSurfaceTargetOverride != 0) findSurface(lpDDSurfaceTargetOverride) else global_primary_surface.attached;
     const view = viewOf(source orelse return DDERR_NOTFLIPPABLE) orelse return DDERR_OUTOFMEMORY;
-    copyWhole(&(viewOf(&global_primary_surface).?), &view);
-    renderer.pushFrame();
+    copyWhole(&(viewOf(&global_primary_surface) orelse return DDERR_OUTOFMEMORY), &view);
+    screenChanged(null, true);
     return w32.DD_OK;
 }
 
@@ -1146,7 +1343,7 @@ fn describe(surface: *const IDirectDrawSurface, address: usize) void {
     desc.dwHeight = dims.h;
     desc.dwWidth = dims.w;
     desc.lPitch = pitchOf(dims.w);
-    setPixelFormat(&desc.ddpfPixelFormat, if (display_surface.bpp == 16) 16 else 32, 0xFF000000);
+    setPixelFormat(&desc.ddpfPixelFormat, surfaceDepth(), 0xFF000000);
     desc.ddsCaps.dwCaps = capsOf(surface);
 }
 
@@ -1156,7 +1353,7 @@ fn surface_GetPixelFormat(this: *IDirectDrawSurface, lpDDPixelFormat: usize) cal
     _ = this;
     if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::GetPixelFormat\n", .{});
     if (lpDDPixelFormat != 0) {
-        setPixelFormat(@ptrFromInt(lpDDPixelFormat), if (display_surface.bpp == 16) 16 else 32, 0xFF000000);
+        setPixelFormat(@ptrFromInt(lpDDPixelFormat), surfaceDepth(), 0xFF000000);
     }
     return w32.DD_OK;
 }
@@ -1164,6 +1361,7 @@ fn surface_GetPixelFormat(this: *IDirectDrawSurface, lpDDPixelFormat: usize) cal
 var clipper_vtbl: IDirectDrawClipperVtbl = undefined;
 var ddraw_vtbl: IDirectDrawVtbl = undefined;
 var ddraw1_vtbl: IDirectDrawVtbl = undefined;
+var palette_vtbl: IDirectDrawPaletteVtbl = undefined;
 var surface_vtbl: IDirectDrawSurfaceVtbl = undefined;
 
 /// Registers the DirectDraw module and its vtables.
@@ -1187,13 +1385,23 @@ pub fn register(environment: *env.Environment) !void {
         .SetHWnd = method(clipper_SetHWnd),
     };
 
+    palette_vtbl = .{
+        .QueryInterface = method(@import("com.zig").noInterface),
+        .AddRef = method(palette_AddRef),
+        .Release = method(palette_Release),
+        .GetCaps = method(palette_GetCaps),
+        .GetEntries = method(palette_GetEntries),
+        .Initialize = failing(4, DDERR_ALREADYINITIALIZED), // this,dd,flags,entries
+        .SetEntries = method(palette_SetEntries),
+    };
+
     ddraw_vtbl = .{
         .QueryInterface = method(ddraw_QueryInterface),
         .AddRef = D1,
         .Release = method(ddraw_Release),
         .Compact = D1,
         .CreateClipper = method(ddraw_CreateClipper),
-        .CreatePalette = failing(5, DDERR_UNSUPPORTED), // this,flags,entries,pal,unk
+        .CreatePalette = method(ddraw_CreatePalette), // this,flags,entries,pal,unk
         .CreateSurface = method(ddraw_CreateSurface),
         .DuplicateSurface = failing(3, DDERR_CANTDUPLICATE), // this,src,dst
         .EnumDisplayModes = method(ddraw_EnumDisplayModes),
@@ -1210,7 +1418,7 @@ pub fn register(environment: *env.Environment) !void {
         .RestoreDisplayMode = method(ddraw_RestoreDisplayMode),
         .SetCooperativeLevel = method(ddraw_SetCooperativeLevel),
         .SetDisplayMode = method(ddraw_SetDisplayMode),
-        .WaitForVerticalBlank = noop(3, null),
+        .WaitForVerticalBlank = method(ddraw_WaitForVerticalBlank), // this,flags,event
         // IDirectDraw7 extras:
         .GetAvailableVidMem = method(ddraw_GetAvailableVidMem), // this,caps,total,free
         .GetSurfaceFromDC = method(ddraw_GetSurfaceFromDC), // this,dc,surf
@@ -1242,7 +1450,7 @@ pub fn register(environment: *env.Environment) !void {
         .GetDC = method(surface_GetDC),
         .GetFlipStatus = noop(2, "DDRAW.Surf: GetFlipStatus"),
         .GetOverlayPosition = failing(3, DDERR_NOTAOVERLAYSURFACE),
-        .GetPalette = failing(2, DDERR_NOPALETTEATTACHED),
+        .GetPalette = method(surface_GetPalette),
         .GetPixelFormat = method(surface_GetPixelFormat),
         .GetSurfaceDesc = method(surface_GetSurfaceDesc),
         .Initialize = D3,
@@ -1253,7 +1461,7 @@ pub fn register(environment: *env.Environment) !void {
         .SetClipper = method(surface_SetClipper),
         .SetColorKey = method(surface_SetColorKey),
         .SetOverlayPosition = failing(3, DDERR_NOTAOVERLAYSURFACE),
-        .SetPalette = noop(2, "DDRAW.Surf: SetPalette"),
+        .SetPalette = method(surface_SetPalette),
         .Unlock = method(surface_Unlock),
         .UpdateOverlay = failing(6, DDERR_NOTAOVERLAYSURFACE),
         .UpdateOverlayDisplay = failing(2, DDERR_NOTAOVERLAYSURFACE),
@@ -1506,6 +1714,7 @@ test "DirectDraw vtables match the SDK's slot count and argument counts" {
     try register(&environment);
     const expectArity = @import("com.zig").expectArity;
     try expectArity("311423233", &clipper_vtbl);
+    try expectArity("3112545", &palette_vtbl);
     try expectArity("311145435513232222213634311343", &ddraw_vtbl);
     // SetDisplayMode of the first version has no refresh rate and no flags.
     try expectArity("311145435513232222213434311343", &ddraw1_vtbl);
@@ -1871,6 +2080,110 @@ test "the queries of DirectDraw answer or fail, and never succeed without an ans
     while (ddraw_GetScanLine(&global_ddraw, &out) != w32.DD_OK) {}
     try testing.expect(out < display_surface.height);
 
-    try testing.expectEqual(DDERR_UNSUPPORTEDMODE, ddraw_SetDisplayMode(&global_ddraw, 640, 480, 8, 0, 0));
+    try testing.expectEqual(DDERR_UNSUPPORTEDMODE, ddraw_SetDisplayMode(&global_ddraw, 640, 480, 24, 0, 0));
     try testing.expectEqual(@as(u32, 32), display_surface.bpp);
+}
+
+test "an 8bpp mode keeps indices, and the screen follows the palette" {
+    var screen: TestScreen = undefined;
+    screen.init();
+    defer screen.deinit();
+    var environment = env.Environment.init(testing.allocator);
+    defer environment.deinit();
+    try register(&environment);
+    const user32 = @import("user32/state.zig");
+    const client = .{ user32.getCurrentClientWidth(), user32.getCurrentClientHeight() };
+    defer {
+        user32.setCurrentClientWidth(client[0]);
+        user32.setCurrentClientHeight(client[1]);
+    }
+    try testing.expectEqual(w32.DD_OK, ddraw_SetDisplayMode(&global_ddraw, 16, 8, 8, 0, 0));
+
+    // PALETTEENTRYs: entry i is red i, green 1, blue 2.
+    var entries: [256]u32 = undefined;
+    for (&entries, 0..) |*entry, i| entry.* = @as(u32, @intCast(i)) | 0x00020100;
+    var made: ?*IDirectDrawPalette = null;
+    try testing.expectEqual(DDERR_UNSUPPORTED, ddraw_CreatePalette(&global_ddraw, 1, @intFromPtr(&entries), &made, 0));
+    try testing.expectEqual(@as(?*IDirectDrawPalette, null), made);
+    try testing.expectEqual(w32.DD_OK, ddraw_CreatePalette(&global_ddraw, DDPCAPS_8BIT | DDPCAPS_ALLOW256, @intFromPtr(&entries), &made, 0));
+    const palette = made.?;
+
+    var desc: w32.DDSURFACEDESC = .{};
+    var opened: ?*IDirectDrawSurface = null;
+    try testing.expectEqual(w32.DD_OK, ddraw_CreateSurface(&global_ddraw, @intFromPtr(&desc), &opened, 0));
+    const primary = opened.?;
+    defer _ = surface_Release(primary);
+    const back = primary.attached.?;
+    try testing.expectEqual(DDERR_NOPALETTEATTACHED, surface_GetPalette(primary, &made));
+    try testing.expectEqual(w32.DDERR_INVALIDPARAMS, surface_SetPalette(primary, 1));
+    try testing.expectEqual(w32.DD_OK, surface_SetPalette(primary, @intFromPtr(palette)));
+    try testing.expectEqual(w32.DD_OK, surface_GetPalette(primary, &made));
+    try testing.expectEqual(palette, made.?);
+    try testing.expectEqual(@as(u32, 2), palette_Release(palette));
+    var caps: u32 = 0;
+    try testing.expectEqual(w32.DD_OK, palette_GetCaps(palette, &caps));
+    try testing.expectEqual(@as(u32, 0x54), caps);
+
+    // The guest writes indices to the back buffer, and Flip shows their colors.
+    try testing.expectEqual(w32.DD_OK, surface_Lock(back, 0, @intFromPtr(&desc), 0, 0));
+    try testing.expectEqual([4]u32{ 16, 8, 0x60, 0 }, .{ desc.lPitch, desc.ddpfPixelFormat.dwRGBBitCount, desc.ddpfPixelFormat.dwFlags, desc.ddpfPixelFormat.dwRBitMask });
+    const pixels: [*]u8 = @ptrFromInt(@as(usize, desc.lpSurface));
+    for (pixels[0 .. 16 * 8], 0..) |*px, i| px.* = @intCast(i);
+    try testing.expectEqual(w32.DD_OK, surface_Unlock(back, 0));
+    try testing.expectEqual(w32.DD_OK, surface_Flip(primary, 0, 0));
+    try testing.expectEqual([3]u32{ 0xFF000102, 0xFF010102, 0xFF110102 }, .{ screen.frame[0], screen.frame[1], screen.frame[17] });
+
+    // Two entries of one color: a copy keeps their indices apart, in any palette.
+    entries[7] = entries[6];
+    try testing.expectEqual(w32.DD_OK, palette_SetEntries(palette, 0, 7, 1, @intFromPtr(&entries[7])));
+    try testing.expectEqual(@as(u32, 0xFF060102), screen.frame[7]);
+    const sprite = try TestScreen.surface(4, 1);
+    defer _ = surface_Release(sprite);
+    try testing.expectEqual(w32.DD_OK, ddraw_CreatePalette(&global_ddraw, DDPCAPS_8BIT, @intFromPtr(&entries), &made, 0));
+    const own = made.?;
+    try testing.expectEqual(w32.DD_OK, surface_SetPalette(sprite, @intFromPtr(own)));
+    try testing.expectEqual(@as(u32, 1), palette_Release(own));
+    memoryView(sprite).?.buf[0..4].* = .{ 6, 7, 0, 9 };
+    _ = surface_SetColorKey(sprite, DDCKEY_SRCBLT, @intFromPtr(&[2]u32{ 0, 0 }));
+    try testing.expectEqual(w32.DD_OK, surface_BltFast(primary, 1, 2, @intFromPtr(sprite), 0, 1));
+    try testing.expectEqual([6]u8{ 32, 6, 7, 35, 9, 37 }, memoryView(primary).?.buf[32..38].*);
+    try testing.expectEqual([6]u32{ 0xFF200102, 0xFF060102, 0xFF060102, 0xFF230102, 0xFF090102, 0xFF250102 }, screen.frame[32..38].*);
+
+    // New colors show without another draw.
+    try testing.expectEqual(w32.DD_OK, palette_SetEntries(palette, 0, 9, 1, @intFromPtr(&@as(u32, 0x04332211))));
+    try testing.expectEqual(@as(u32, 0xFF112233), screen.frame[36]);
+    var got: [2]u32 = undefined;
+    try testing.expectEqual(w32.DD_OK, palette_GetEntries(palette, 0, 8, 2, @intFromPtr(&got)));
+    try testing.expectEqual([2]u32{ 0x00020108, 0x04332211 }, got);
+    try testing.expectEqual(w32.DDERR_INVALIDPARAMS, palette_SetEntries(palette, 0, 255, 2, @intFromPtr(&got)));
+
+    // A fill takes an index, and a mirrored copy shows all it drew.
+    try testing.expectEqual(w32.DD_OK, surface_Blt(primary, @intFromPtr(&[4]i32{ 0, 0, 2, 1 }), 0, 0, 0x400, @intFromPtr(&fillEffect(200))));
+    try testing.expectEqual([3]u32{ 0xFFC80102, 0xFFC80102, 0xFF020102 }, screen.frame[0..3].*);
+    var mirror = fillEffect(0);
+    mirror[1] = 2; // DDBLTFX_MIRRORLEFTRIGHT
+    try testing.expectEqual(w32.DD_OK, surface_Blt(primary, @intFromPtr(&[4]i32{ 4, 0, 8, 1 }), @intFromPtr(sprite), 0, 0x800, @intFromPtr(&mirror)));
+    try testing.expectEqual([5]u32{ 0xFF112233, 0xFF000102, 0xFF060102, 0xFF060102, 0xFF080102 }, screen.frame[4..9].*);
+
+    // GDI finds the nearest color of the surface's own palette.
+    var dc: u32 = 0;
+    const drawing = @import("gdi32/drawing.zig");
+    try testing.expectEqual(w32.DD_OK, surface_GetDC(primary, &dc));
+    _ = drawing.SetPixel(dc, 15, 7, 0x000201F0);
+    try testing.expectEqual(@as(u32, 0x332211), drawing.GetPixel(dc, 36 % 16, 2));
+    try testing.expectEqual(w32.DD_OK, surface_ReleaseDC(primary, dc));
+    try testing.expectEqual(@as(u8, 0xF0), memoryView(primary).?.buf[127]);
+    try testing.expectEqual(@as(u32, 0xFFF00102), screen.frame[127]);
+    try testing.expectEqual(w32.DD_OK, surface_GetDC(sprite, &dc));
+    // Without DDPCAPS_ALLOW256 the last entry is white.
+    _ = drawing.SetPixel(dc, 0, 0, 0xFFFFFF);
+    try testing.expectEqual(w32.DD_OK, surface_ReleaseDC(sprite, dc));
+    try testing.expectEqual(@as(u8, 255), memoryView(sprite).?.buf[0]);
+
+    // The surface keeps the palette that the guest releases.
+    try testing.expectEqual(@as(u32, 1), palette_Release(palette));
+    try testing.expectEqual(w32.DD_OK, surface_SetPalette(primary, 0));
+    try testing.expectEqual(@as(u32, 0), palette.refs);
+    try testing.expectEqual(w32.DD_OK, ddraw_SetDisplayMode(&global_ddraw, 16, 8, 32, 0, 0));
+    try testing.expectEqual(DDERR_INVALIDPIXELFORMAT, surface_SetPalette(primary, @intFromPtr(own)));
 }
