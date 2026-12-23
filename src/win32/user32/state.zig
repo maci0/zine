@@ -614,7 +614,7 @@ pub const WakeEvent = struct {
     seq: std.atomic.Value(u32) = .init(0),
     waiters: std.atomic.Value(u32) = .init(0),
 
-    const has_futex = @import("builtin").target.os.tag == .linux;
+    pub const has_futex = @import("builtin").target.os.tag == .linux;
 
     pub fn epoch(self: *const WakeEvent) u32 {
         return self.seq.load(.seq_cst);
@@ -623,6 +623,7 @@ pub const WakeEvent = struct {
     /// Call after publishing the state change.
     pub fn wake(self: *WakeEvent) void {
         _ = self.seq.fetchAdd(1, .seq_cst);
+        if (self == &queue_event) runtime_mod.object_signaled.broadcast(); // MsgWaitForMultipleObjects
         if (comptime !has_futex) return;
         if (self.waiters.load(.seq_cst) == 0) return;
         _ = std.os.linux.futex_3arg(&self.seq.raw, .{ .cmd = .WAKE, .private = true }, std.math.maxInt(i32));
