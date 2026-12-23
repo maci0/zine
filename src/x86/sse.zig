@@ -31,16 +31,29 @@ fn readXmm(comptime T: type, cpu: *const Cpu, insn: *const Instruction, op_idx: 
     };
 }
 
-/// Writes operand 0 at the width of `T`. A register keeps its upper bits for
-/// u32 and has them cleared for u64.
+/// Reads the m64 or MMX register operand 1 of an instruction without the 66
+/// prefix.
+fn readMm(cpu: *const Cpu, insn: *const Instruction) u64 {
+    return if (insn.op1_kind == .reg) cpu.getMmx(insn.op1_reg) else readXmm(u64, cpu, insn, 1);
+}
+
+/// Reads operand 1 of an instruction that takes a general register or memory.
+fn readGpr(comptime T: type, cpu: *const Cpu, insn: *const Instruction) T {
+    return if (insn.op1_kind == .reg) @truncate(cpu.gprs()[insn.op1_reg]) else cpu.memory.load(T, cpu.effectiveAddress(insn));
+}
+
+/// Writes operand 0 at the width of `T`; a register keeps its other bits.
 fn writeXmm(comptime T: type, cpu: *Cpu, insn: *const Instruction, val: T) void {
     switch (insn.op0_kind) {
-        .reg => if (T == u32) setLow(cpu, insn.op0_reg, val) else {
-            cpu.xmm[insn.op0_reg] = val;
-        },
+        .reg => setLow(cpu, insn.op0_reg, val),
         .mem => cpu.memory.store(T, cpu.effectiveAddress(insn), val),
         .none, .imm, .rel => {},
     }
+}
+
+/// Writes an m64 or MMX register operand 0.
+fn writeMm(cpu: *Cpu, insn: *const Instruction, val: u64) void {
+    if (insn.op0_kind == .reg) cpu.setMmx(insn.op0_reg, val) else writeXmm(u64, cpu, insn, val);
 }
 
 /// Replaces the low bits of an XMM register, keeping the rest.
@@ -123,7 +136,8 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
                 const from_high = pfx == .none and insn.op1_kind != .mem;
                 setLow(cpu, dst, if (from_high) @as(u64, @truncate(cpu.xmm[src] >> 64)) else readXmm(u64, cpu, insn, 1));
             },
-            .pF3, .pF2 => cpu.xmm[dst] = readXmm(u128, cpu, insn, 1), // MOVSLDUP/MOVDDUP: copy
+            .pF3 => cpu.xmm[dst] = @bitCast(shuffle4(u32, @bitCast(readXmm(u128, cpu, insn, 1)), 0b10_10_00_00)), // MOVSLDUP
+            .pF2 => cpu.xmm[dst] = @bitCast(@as([2]u64, @splat(readXmm(u64, cpu, insn, 1)))), // MOVDDUP
         },
         // MOVLPS/MOVLPD store (m64, xmm)
         0x0F13 => writeXmm(u64, cpu, insn, @truncate(cpu.xmm[src])),
@@ -141,7 +155,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
                 const val: u64 = if (insn.op1_kind == .mem) readXmm(u64, cpu, insn, 1) else @truncate(cpu.xmm[src]);
                 cpu.xmm[dst] = @as(u64, @truncate(cpu.xmm[dst])) | @as(u128, val) << 64;
             },
-            .pF3, .pF2 => cpu.xmm[dst] = readXmm(u128, cpu, insn, 1), // MOVSHDUP: copy
+            .pF3, .pF2 => cpu.xmm[dst] = @bitCast(shuffle4(u32, @bitCast(readXmm(u128, cpu, insn, 1)), 0b11_11_01_01)), // MOVSHDUP
         },
         // MOVHPS/MOVHPD store (m64, xmm)
         0x0F17 => writeXmm(u64, cpu, insn, @truncate(cpu.xmm[src] >> 64)),
@@ -157,8 +171,12 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
                 setLow(cpu, dst, @as(u32, @bitCast(f)));
             },
             .pF2 => { // CVTSI2SD
-                const f: f64 = @floatFromInt(@as(i32, @bitCast(readXmm(u32, cpu, insn, 1))));
+                const f: f64 = @floatFromInt(@as(i32, @bitCast(readGpr(u32, cpu, insn))));
                 setLow(cpu, dst, @as(u64, @bitCast(f)));
+            },
+            .p66 => { // CVTPI2PD
+                const ints: [2]i32 = @bitCast(readMm(cpu, insn));
+                cpu.xmm[dst] = @bitCast([2]f64{ @floatFromInt(ints[0]), @floatFromInt(ints[1]) });
             },
             // CVTPI2PS: two packed MMX i32s become the low two f32 lanes.
             // The decoder records an MM source as `.reg`, and `readXmm`
@@ -170,15 +188,19 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
             },
         },
 
-        // CVTTPS2PI/CVTTSS2SI/CVTTSD2SI truncate; CVTPS2PI/CVTSS2SI/CVTSD2SI
-        // round per MXCSR.
+        // CVTTPS2PI/CVTTPD2PI/CVTTSS2SI/CVTTSD2SI truncate; the forms without
+        // the second T round per MXCSR.
         0x0F2C, 0x0F2D => {
             const rc = if (insn.opcode == 0x0F2C) 0b11 else mxcsrRc(cpu);
             switch (pfx) {
                 .pF3 => cpu.gprs()[dst] = floatToI32(f32, rc, @bitCast(readXmm(u32, cpu, insn, 1))),
                 .pF2 => cpu.gprs()[dst] = floatToI32(f64, rc, @bitCast(readXmm(u64, cpu, insn, 1))),
+                .p66 => {
+                    const lanes: [2]f64 = @bitCast(readXmm(u128, cpu, insn, 1));
+                    cpu.setMmx(dst, @truncate(floatsToI32(f64, rc, &lanes)));
+                },
                 // The two low f32 lanes become a packed MMX pair.
-                else => {
+                .none => {
                     const lanes: [2]f32 = @bitCast(readXmm(u64, cpu, insn, 1));
                     cpu.setMmx(dst, @truncate(floatsToI32(f32, rc, &lanes)));
                 },
@@ -200,10 +222,10 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
         0x0F51 => execUnaryFloat(cpu, insn, pfx, .sqrt),
         0x0F52 => execUnaryFloat(cpu, insn, pfx, .rsqrt),
         0x0F53 => execUnaryFloat(cpu, insn, pfx, .rcp),
-        0x0F54 => execBitwise128(cpu, insn, .@"and"), // ANDPS/ANDPD
-        0x0F55 => execBitwise128(cpu, insn, .andn), // ANDNPS/ANDNPD
-        0x0F56 => execBitwise128(cpu, insn, .@"or"), // ORPS/ORPD
-        0x0F57 => execBitwise128(cpu, insn, .xor), // XORPS/XORPD
+        0x0F54 => execPacked(cpu, insn, .p66, bitwise, .{.@"and"}), // ANDPS/ANDPD
+        0x0F55 => execPacked(cpu, insn, .p66, bitwise, .{.andn}), // ANDNPS/ANDNPD
+        0x0F56 => execPacked(cpu, insn, .p66, bitwise, .{.@"or"}), // ORPS/ORPD
+        0x0F57 => execPacked(cpu, insn, .p66, bitwise, .{.xor}), // XORPS/XORPD
         0x0F58 => execBinFloat(cpu, insn, pfx, .add),
         0x0F59 => execBinFloat(cpu, insn, pfx, .mul),
         0x0F5A => execConvertFloat(cpu, insn, pfx), // CVT*2*
@@ -231,25 +253,25 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
         0x0F6D => execPacked(cpu, insn, pfx, interleave, .{ 8, true }), // PUNPCKHQDQ
 
         0x0F6E => { // MOVD xmm/mm, r/m32
-            const val = readXmm(u32, cpu, insn, 1);
+            const val = readGpr(u32, cpu, insn);
             if (pfx == .p66) cpu.xmm[dst] = val else cpu.setMmx(dst, val);
         },
         0x0F6F => switch (pfx) {
             .p66, .pF3 => cpu.xmm[dst] = readXmm(u128, cpu, insn, 1), // MOVDQA/MOVDQU
-            .none, .pF2 => cpu.setMmx(dst, readXmm(u64, cpu, insn, 1)), // MOVQ mm
+            .none, .pF2 => cpu.setMmx(dst, readMm(cpu, insn)), // MOVQ mm
         },
 
         0x0F70 => {
             const imm: u8 = @truncate(insn.imm);
             switch (pfx) {
                 .p66 => cpu.xmm[dst] = @bitCast(shuffle4(u32, @bitCast(readXmm(u128, cpu, insn, 1)), imm)), // PSHUFD
-                .pF3, .pF2 => { // PSHUFLW, PSHUFHW
+                .pF2, .pF3 => { // PSHUFLW, PSHUFHW
                     var words: [8]u16 = @bitCast(readXmm(u128, cpu, insn, 1));
-                    const half = if (pfx == .pF3) words[0..4] else words[4..8];
+                    const half = if (pfx == .pF2) words[0..4] else words[4..8];
                     half.* = shuffle4(u16, half.*, imm);
                     cpu.xmm[dst] = @bitCast(words);
                 },
-                .none => cpu.setMmx(dst, @bitCast(shuffle4(u16, @bitCast(readXmm(u64, cpu, insn, 1)), imm))), // PSHUFW mm
+                .none => cpu.setMmx(dst, @bitCast(shuffle4(u16, @bitCast(readMm(cpu, insn)), imm))), // PSHUFW mm
             }
         },
 
@@ -264,13 +286,15 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
         0x0F77 => cpu.fpu.tag_word = 0xFFFF, // EMMS
 
         0x0F7E => switch (pfx) {
-            .p66 => writeXmm(u32, cpu, insn, @truncate(cpu.xmm[src])), // MOVD r/m32, xmm
             .pF3 => cpu.xmm[dst] = readXmm(u64, cpu, insn, 1), // MOVQ xmm, xmm/m64
-            .none, .pF2 => writeXmm(u32, cpu, insn, @truncate(cpu.getMmx(src))), // MOVD r/m32, mm
+            .p66, .none, .pF2 => { // MOVD r/m32, xmm/mm
+                const val: u32 = @truncate(if (pfx == .p66) @as(u64, @truncate(cpu.xmm[src])) else cpu.getMmx(src));
+                if (insn.op0_kind == .reg) cpu.gprs()[dst] = val else writeXmm(u32, cpu, insn, val);
+            },
         },
         0x0F7F => switch (pfx) {
             .p66, .pF3 => writeXmm(u128, cpu, insn, cpu.xmm[src]), // MOVDQA/MOVDQU store
-            .none, .pF2 => writeXmm(u64, cpu, insn, cpu.getMmx(src)), // MOVQ store
+            .none, .pF2 => writeMm(cpu, insn, cpu.getMmx(src)), // MOVQ store
         },
 
         // --- Compare + misc (0F C2-C6) ---
@@ -278,7 +302,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
         // MOVNTI m32, r32 — normal store
         0x0FC3 => if (insn.op0_kind == .mem) cpu.memory.write32(cpu.effectiveAddress(insn), cpu.gprs()[src]),
         0x0FC4 => { // PINSRW
-            const val: u16 = @truncate(readXmm(u32, cpu, insn, 1));
+            const val = readGpr(u16, cpu, insn);
             const sel: u3 = @truncate(insn.imm);
             if (pfx == .p66) {
                 var words: [8]u16 = @bitCast(cpu.xmm[dst]);
@@ -295,7 +319,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
             cpu.gprs()[dst] = if (pfx == .p66)
                 @as([8]u16, @bitCast(cpu.xmm[src]))[sel]
             else
-                @truncate(cpu.getMmx(src) >> (@as(u6, sel & 3) * 16));
+                @as([4]u16, @bitCast(cpu.getMmx(src)))[sel & 3];
         },
         0x0FC6 => { // SHUFPS/SHUFPD
             const imm: u8 = @truncate(insn.imm);
@@ -312,43 +336,50 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
         },
 
         // --- Integer SIMD ops (0F D0-FF) ---
-        0x0FD1 => execShift(cpu, pfx, dst, readXmm(u64, cpu, insn, 1), 2, .srl), // PSRLW
-        0x0FD2 => execShift(cpu, pfx, dst, readXmm(u64, cpu, insn, 1), 4, .srl), // PSRLD
-        0x0FD3 => execShift(cpu, pfx, dst, readXmm(u64, cpu, insn, 1), 8, .srl), // PSRLQ
+        0x0FD1 => execShift(cpu, insn, pfx, 2, .srl), // PSRLW
+        0x0FD2 => execShift(cpu, insn, pfx, 4, .srl), // PSRLD
+        0x0FD3 => execShift(cpu, insn, pfx, 8, .srl), // PSRLQ
         0x0FD4 => execPacked(cpu, insn, pfx, intBinOp, .{ 8, .add }), // PADDQ
         0x0FD5 => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .mullo }), // PMULLW
-        // MOVQ store (66 prefix: xmm/m64, xmm)
-        0x0FD6 => writeXmm(u64, cpu, insn, @truncate(cpu.xmm[src])),
+        0x0FD6 => switch (pfx) {
+            .pF2 => cpu.setMmx(dst, @truncate(cpu.xmm[src])), // MOVDQ2Q mm, xmm
+            .pF3 => cpu.xmm[dst] = cpu.getMmx(src), // MOVQ2DQ xmm, mm
+            // MOVQ xmm/m64, xmm: a register's upper half is cleared.
+            .p66, .none => {
+                const val: u64 = @truncate(cpu.xmm[src]);
+                if (insn.op0_kind == .reg) cpu.xmm[dst] = val else writeXmm(u64, cpu, insn, val);
+            },
+        },
         // PMOVMSKB
         0x0FD7 => cpu.gprs()[dst] = if (pfx == .p66) signMask(u8, cpu.xmm[src]) else signMask(u8, cpu.getMmx(src)),
         0x0FD8 => execPacked(cpu, insn, pfx, intBinOp, .{ 1, .subus }), // PSUBUSB
         0x0FD9 => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .subus }), // PSUBUSW
         0x0FDA => execPacked(cpu, insn, pfx, intBinOp, .{ 1, .minu }), // PMINUB
-        0x0FDB => execBitwise128(cpu, insn, .@"and"), // PAND
+        0x0FDB => execPacked(cpu, insn, pfx, bitwise, .{.@"and"}), // PAND
         0x0FDC => execPacked(cpu, insn, pfx, intBinOp, .{ 1, .addus }), // PADDUSB
         0x0FDD => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .addus }), // PADDUSW
         0x0FDE => execPacked(cpu, insn, pfx, intBinOp, .{ 1, .maxu }), // PMAXUB
-        0x0FDF => execBitwise128(cpu, insn, .andn), // PANDN
+        0x0FDF => execPacked(cpu, insn, pfx, bitwise, .{.andn}), // PANDN
         0x0FE0 => execPacked(cpu, insn, pfx, intBinOp, .{ 1, .avg }), // PAVGB
-        0x0FE1 => execShift(cpu, pfx, dst, readXmm(u64, cpu, insn, 1), 2, .sra), // PSRAW
-        0x0FE2 => execShift(cpu, pfx, dst, readXmm(u64, cpu, insn, 1), 4, .sra), // PSRAD
+        0x0FE1 => execShift(cpu, insn, pfx, 2, .sra), // PSRAW
+        0x0FE2 => execShift(cpu, insn, pfx, 4, .sra), // PSRAD
         0x0FE3 => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .avg }), // PAVGW
         0x0FE4 => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .mulhu }), // PMULHUW
         0x0FE5 => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .mulhi }), // PMULHW
         0x0FE6 => execConvertE6(cpu, insn, pfx), // CVT*
         // MOVNTDQ/MOVNTQ — non-temporal store
-        0x0FE7 => if (pfx == .p66) writeXmm(u128, cpu, insn, cpu.xmm[src]) else writeXmm(u64, cpu, insn, cpu.getMmx(src)),
+        0x0FE7 => if (pfx == .p66) writeXmm(u128, cpu, insn, cpu.xmm[src]) else writeMm(cpu, insn, cpu.getMmx(src)),
         0x0FE8 => execPacked(cpu, insn, pfx, intBinOp, .{ 1, .subs }), // PSUBSB
         0x0FE9 => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .subs }), // PSUBSW
         0x0FEA => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .mins }), // PMINSW
-        0x0FEB => execBitwise128(cpu, insn, .@"or"), // POR
+        0x0FEB => execPacked(cpu, insn, pfx, bitwise, .{.@"or"}), // POR
         0x0FEC => execPacked(cpu, insn, pfx, intBinOp, .{ 1, .adds }), // PADDSB
         0x0FED => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .adds }), // PADDSW
         0x0FEE => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .maxs }), // PMAXSW
-        0x0FEF => execBitwise128(cpu, insn, .xor), // PXOR
-        0x0FF1 => execShift(cpu, pfx, dst, readXmm(u64, cpu, insn, 1), 2, .sll), // PSLLW
-        0x0FF2 => execShift(cpu, pfx, dst, readXmm(u64, cpu, insn, 1), 4, .sll), // PSLLD
-        0x0FF3 => execShift(cpu, pfx, dst, readXmm(u64, cpu, insn, 1), 8, .sll), // PSLLQ
+        0x0FEF => execPacked(cpu, insn, pfx, bitwise, .{.xor}), // PXOR
+        0x0FF1 => execShift(cpu, insn, pfx, 2, .sll), // PSLLW
+        0x0FF2 => execShift(cpu, insn, pfx, 4, .sll), // PSLLD
+        0x0FF3 => execShift(cpu, insn, pfx, 8, .sll), // PSLLQ
         0x0FF4 => execPacked(cpu, insn, pfx, mulEven, .{}), // PMULUDQ
         0x0FF5 => execPacked(cpu, insn, pfx, mulAdd, .{}), // PMADDWD
         0x0FF6 => execPacked(cpu, insn, pfx, sumAbsDiff, .{}), // PSADBW
@@ -428,9 +459,7 @@ fn execUnaryFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, op: Unary
     switch (pfx) {
         inline else => |p| {
             const form = FloatForm(p);
-            // Known bug: the PD form reads a register even when the source is
-            // memory.
-            const src: form.Lanes = if (p == .p66) @bitCast(cpu.xmm[insn.op1_reg]) else form.source(cpu, insn);
+            const src = form.source(cpu, insn);
             var r: form.Lanes = @bitCast(cpu.xmm[insn.op0_reg]);
             // Plain IEEE division: rcp/rsqrt of +/-0 is +/-Inf on hardware
             // (sign preserved), never 0; a zero branch here turned it into a
@@ -492,7 +521,7 @@ fn execConvertFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
             cpu.xmm[dst] = @bitCast([4]f32{ @floatCast(d[0]), @floatCast(d[1]), 0, 0 });
         },
         .none => { // CVTPS2PD
-            const f: [4]f32 = @bitCast(readXmm(u128, cpu, insn, 1));
+            const f: [2]f32 = @bitCast(readXmm(u64, cpu, insn, 1));
             cpu.xmm[dst] = @bitCast([2]f64{ f[0], f[1] });
         },
     }
@@ -513,13 +542,13 @@ fn execConvertDqPs(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
 }
 
 fn execConvertE6(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
-    const src = readXmm(u128, cpu, insn, 1);
+    const src = if (pfx == .pF3) readXmm(u64, cpu, insn, 1) else readXmm(u128, cpu, insn, 1);
     const ds: [2]f64 = @bitCast(src);
     cpu.xmm[insn.op0_reg] = switch (pfx) {
         .p66 => floatsToI32(f64, mxcsrRc(cpu), &ds), // CVTPD2DQ (round per MXCSR)
         .pF2 => floatsToI32(f64, 0b11, &ds), // CVTTPD2DQ (truncate)
         .pF3 => blk: { // CVTDQ2PD
-            const ints: [4]i32 = @bitCast(src);
+            const ints: [4]i32 = @bitCast(@as(u128, src));
             break :blk @bitCast([2]f64{ @floatFromInt(ints[0]), @floatFromInt(ints[1]) });
         },
         .none => return,
@@ -543,19 +572,13 @@ fn execCmpFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
     }
 }
 
-// Bitwise 128-bit ops
+// Bitwise ops. ANDPS and its kin take XMM with or without a 66 prefix.
 
 const BitwiseOp = enum { @"and", @"or", xor, andn };
 
-fn execBitwise128(cpu: *Cpu, insn: *const Instruction, op: BitwiseOp) void {
-    const dst = insn.op0_reg;
-    switch (getPrefix(insn)) {
-        .none, .p66 => cpu.xmm[dst] = bitwise(cpu.xmm[dst], readXmm(u128, cpu, insn, 1), op),
-        .pF3, .pF2 => cpu.setMmx(dst, bitwise(cpu.getMmx(dst), readXmm(u64, cpu, insn, 1), op)), // MMX
-    }
-}
-
-fn bitwise(a: anytype, b: @TypeOf(a), op: BitwiseOp) @TypeOf(a) {
+fn bitwise(comptime total: comptime_int, a_bytes: [total]u8, b_bytes: [total]u8, op: BitwiseOp) [total]u8 {
+    const a: @Vector(total, u8) = a_bytes;
+    const b: @Vector(total, u8) = b_bytes;
     return switch (op) {
         .@"and" => a & b,
         .@"or" => a | b,
@@ -576,7 +599,7 @@ inline fn execPacked(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, compti
         cpu.xmm[dst] = @bitCast(@call(.auto, op, .{ 16, a, b } ++ args));
     } else {
         const a: [8]u8 = @bitCast(cpu.getMmx(dst));
-        const b: [8]u8 = @bitCast(readXmm(u64, cpu, insn, 1));
+        const b: [8]u8 = @bitCast(readMm(cpu, insn));
         cpu.setMmx(dst, @bitCast(@call(.auto, op, .{ 8, a, b } ++ args)));
     }
 }
@@ -645,12 +668,13 @@ fn mulEven(comptime total: comptime_int, a: [total]u8, b: [total]u8) [total]u8 {
     return @bitCast(r);
 }
 
-/// PMADDWD: sums of adjacent word products.
+/// PMADDWD: sums of adjacent word products, which wrap when all four words are
+/// -32768.
 fn mulAdd(comptime total: comptime_int, a: [total]u8, b: [total]u8) [total]u8 {
     const x: [total / 2]i16 = @bitCast(a);
     const y: [total / 2]i16 = @bitCast(b);
     var r: [total / 4]i32 = undefined;
-    for (&r, 0..) |*d, i| d.* = @as(i32, x[i * 2]) * y[i * 2] + @as(i32, x[i * 2 + 1]) * y[i * 2 + 1];
+    for (&r, 0..) |*d, i| d.* = @as(i32, x[i * 2]) * y[i * 2] +% @as(i32, x[i * 2 + 1]) * y[i * 2 + 1];
     return @bitCast(r);
 }
 
@@ -678,8 +702,12 @@ fn shuffle4(comptime T: type, src: [4]T, imm: u8) [4]T {
 
 const ShiftKind = enum { sll, srl, sra };
 
-/// PSLL/PSRL/PSRA of a register by one count for every lane.
-fn execShift(cpu: *Cpu, pfx: SsePrefix, dst: u3, count: u64, comptime elem: comptime_int, kind: ShiftKind) void {
+/// PSLL/PSRL/PSRA of a register by the count in operand 1.
+fn execShift(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, comptime elem: comptime_int, kind: ShiftKind) void {
+    shiftRegister(cpu, pfx, insn.op0_reg, if (pfx == .p66) readXmm(u64, cpu, insn, 1) else readMm(cpu, insn), elem, kind);
+}
+
+fn shiftRegister(cpu: *Cpu, pfx: SsePrefix, dst: u3, count: u64, comptime elem: comptime_int, kind: ShiftKind) void {
     if (pfx == .p66) {
         cpu.xmm[dst] = @bitCast(shiftImpl(16, elem, @bitCast(cpu.xmm[dst]), count, kind));
     } else {
@@ -693,9 +721,15 @@ fn execGroupShift(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, comptime 
         2 => .srl,
         4 => .sra,
         6 => .sll,
+        3, 7 => if (elem == 8 and pfx == .p66) { // PSRLDQ, PSLLDQ
+            const val = &cpu.xmm[insn.op0_reg];
+            const bits = @as(u7, @min(insn.imm, 15)) * 8;
+            val.* = if (insn.imm > 15) 0 else if (insn.modrm_reg == 3) val.* >> bits else val.* << bits;
+            return;
+        } else return,
         else => return,
     };
-    execShift(cpu, pfx, insn.op0_reg, insn.imm, elem, kind);
+    shiftRegister(cpu, pfx, insn.op0_reg, insn.imm, elem, kind);
 }
 
 fn shiftImpl(comptime total: comptime_int, comptime elem: comptime_int, data: [total]u8, count: u64, kind: ShiftKind) [total]u8 {
@@ -734,7 +768,7 @@ fn execMaskmov(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
     const addr = cpu.resolveSegmentAddress(insn.mem_seg, cpu.edi);
     const xmm = pfx == .p66;
     const src: [16]u8 = @bitCast(if (xmm) cpu.xmm[insn.op0_reg] else @as(u128, cpu.getMmx(insn.op0_reg)));
-    const mask: [16]u8 = @bitCast(if (xmm) readXmm(u128, cpu, insn, 1) else @as(u128, readXmm(u64, cpu, insn, 1)));
+    const mask: [16]u8 = @bitCast(if (xmm) readXmm(u128, cpu, insn, 1) else @as(u128, readMm(cpu, insn)));
     for (0..if (xmm) 16 else 8) |i| {
         if (mask[i] & 0x80 != 0) cpu.memory.write8(addr +% @as(u32, @intCast(i)), src[i]);
     }
@@ -1099,4 +1133,164 @@ test "CVTPS2PI rounds and CVTTPS2PI truncates the two low lanes into MMX" {
     const truncated: [2]i32 = @bitCast(cpu.getMmx(2));
     try testing.expectEqual(@as(i32, 1), truncated[0]);
     try testing.expectEqual(@as(i32, -1), truncated[1]);
+}
+
+/// Decodes and runs one instruction.
+fn step(cpu: *Cpu, code: []const u8) void {
+    execute(cpu, &decoder.decode(code));
+}
+
+/// A Cpu over `mem` whose MMX, XMM and general registers all differ, so a read
+/// of the wrong file shows.
+fn distinctCpu(mem: []u8) Cpu {
+    var cpu = Cpu{ .memory = .{ .base = mem } };
+    for (0..8) |i| {
+        cpu.gprs()[i] = 0x10 + @as(u32, @intCast(i));
+        cpu.setMmx(@intCast(i), 0x2000000020 + @as(u64, i) * 0x100000001);
+        cpu.xmm[i] = @as(u128, 0x4000000040) << 64 | (0x3000000030 + @as(u128, i));
+    }
+    return cpu;
+}
+
+test "MMX register forms read the MMX file" {
+    var mem: [64]u8 = @splat(0);
+    const mm1: u64 = 0x2100000021;
+    const mm0: u64 = 0x2000000020;
+    const cases = [_]struct { []const u8, u64 }{
+        .{ &.{ 0x0F, 0xFE, 0xC1 }, mm0 + mm1 }, // PADDD mm0, mm1
+        .{ &.{ 0x0F, 0x6F, 0xC1 }, mm1 }, // MOVQ mm0, mm1
+        .{ &.{ 0x0F, 0x7F, 0xC8 }, mm1 }, // MOVQ mm0, mm1 (store form)
+        .{ &.{ 0x0F, 0xDB, 0xC1 }, mm0 & mm1 }, // PAND
+        .{ &.{ 0x0F, 0xDF, 0xC1 }, ~mm0 & mm1 }, // PANDN
+        .{ &.{ 0x0F, 0xEB, 0xC1 }, mm0 | mm1 }, // POR
+        .{ &.{ 0x0F, 0xEF, 0xC1 }, mm0 ^ mm1 }, // PXOR
+        .{ &.{ 0x0F, 0xEF, 0xC0 }, 0 }, // PXOR mm0, mm0
+        .{ &.{ 0x0F, 0xF3, 0xC1 }, 0 }, // PSLLQ by a count past 63
+        .{ &.{ 0x0F, 0x70, 0xC1, 0x4E }, mm1 << 32 | mm1 >> 32 }, // PSHUFW
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("instruction {x}\n", .{case[0]});
+        var cpu = distinctCpu(&mem);
+        const xmm = cpu.xmm;
+        step(&cpu, case[0]);
+        try testing.expectEqual(case[1], cpu.getMmx(0));
+        try testing.expectEqual(xmm, cpu.xmm);
+    }
+    // MASKMOVQ mm0, mm1 takes its mask from mm1.
+    var cpu = distinctCpu(&mem);
+    cpu.edi = 8;
+    cpu.setMmx(1, 0x80);
+    step(&cpu, &.{ 0x0F, 0xF7, 0xC1 });
+    try testing.expectEqualSlices(u8, &.{ 0x20, 0 }, mem[8..10]);
+}
+
+test "MOVD, CVTSI2SS, CVTSI2SD and PINSRW take a general register" {
+    var mem: [64]u8 = @splat(0);
+    var cpu = distinctCpu(&mem);
+    step(&cpu, &.{ 0x66, 0x0F, 0x6E, 0xC1 }); // MOVD xmm0, ecx
+    try testing.expectEqual(@as(u128, 0x11), cpu.xmm[0]);
+    step(&cpu, &.{ 0x0F, 0x6E, 0xC2 }); // MOVD mm0, edx
+    try testing.expectEqual(@as(u64, 0x12), cpu.getMmx(0));
+    step(&cpu, &.{ 0x66, 0x0F, 0x7E, 0xCB }); // MOVD ebx, xmm1
+    try testing.expectEqual(@as(u32, 0x31), cpu.ebx);
+    step(&cpu, &.{ 0x0F, 0x7E, 0xCD }); // MOVD ebp, mm1
+    try testing.expectEqual(@as(u32, 0x21), cpu.ebp);
+    step(&cpu, &.{ 0xF3, 0x0F, 0x2A, 0xD1 }); // CVTSI2SS xmm2, ecx
+    try testing.expectEqual(@as(f32, 0x11), @as([4]f32, @bitCast(cpu.xmm[2]))[0]);
+    step(&cpu, &.{ 0xF2, 0x0F, 0x2A, 0xD1 }); // CVTSI2SD xmm2, ecx
+    try testing.expectEqual([2]u64{ @bitCast(@as(f64, 0x11)), 0x4000000040 }, @as([2]u64, @bitCast(cpu.xmm[2])));
+    step(&cpu, &.{ 0x66, 0x0F, 0xC4, 0xC2, 7 }); // PINSRW xmm0, edx, 7
+    try testing.expectEqual(@as(u128, 0x12) << 112 | 0x11, cpu.xmm[0]);
+    cpu.setMmx(1, 0xFFFF_EEEE_DDDD_CCCC);
+    step(&cpu, &.{ 0x0F, 0xC5, 0xC1, 1 }); // PEXTRW eax, mm1, 1
+    try testing.expectEqual(@as(u32, 0xDDDD), cpu.eax);
+}
+
+test "MOVQ, MOVNTDQ and MOVNTQ store, and MOVQ loads clear the upper half" {
+    var mem: [64]u8 align(16) = @splat(0);
+    var cpu = distinctCpu(&mem);
+    step(&cpu, &.{ 0x66, 0x0F, 0xD6, 0x0D, 0x08, 0, 0, 0 }); // MOVQ [8], xmm1
+    try testing.expectEqual(@as(u64, 0x3000000031), cpu.memory.load(u64, 8));
+    try testing.expectEqual(@as(u64, 0), cpu.memory.load(u64, 16));
+    step(&cpu, &.{ 0x66, 0x0F, 0xE7, 0x15, 0x10, 0, 0, 0 }); // MOVNTDQ [16], xmm2
+    try testing.expectEqual(cpu.xmm[2], cpu.memory.load(u128, 16));
+    step(&cpu, &.{ 0x0F, 0xE7, 0x1D, 0x20, 0, 0, 0 }); // MOVNTQ [32], mm3
+    try testing.expectEqual(cpu.getMmx(3), cpu.memory.load(u64, 32));
+    step(&cpu, &.{ 0x66, 0x0F, 0xD6, 0xC8 }); // MOVQ xmm0, xmm1 (store form)
+    try testing.expectEqual(@as(u128, 0x3000000031), cpu.xmm[0]);
+    step(&cpu, &.{ 0xF3, 0x0F, 0x7E, 0xE2 }); // MOVQ xmm4, xmm2
+    try testing.expectEqual(@as(u128, 0x3000000032), cpu.xmm[4]);
+    step(&cpu, &.{ 0xF3, 0x0F, 0x7E, 0x2D, 0x08, 0, 0, 0 }); // MOVQ xmm5, [8]
+    try testing.expectEqual(@as(u128, 0x3000000031), cpu.xmm[5]);
+    step(&cpu, &.{ 0xF2, 0x0F, 0xD6, 0xC2 }); // MOVDQ2Q mm0, xmm2
+    try testing.expectEqual(@as(u64, 0x3000000032), cpu.getMmx(0));
+    step(&cpu, &.{ 0xF3, 0x0F, 0xD6, 0xF9 }); // MOVQ2DQ xmm7, mm1
+    try testing.expectEqual(@as(u128, 0x2100000021), cpu.xmm[7]);
+}
+
+test "MOVSD between registers keeps the upper half in both encodings" {
+    var mem: [64]u8 = @splat(0);
+    for ([_][4]u8{ .{ 0xF2, 0x0F, 0x10, 0xC1 }, .{ 0xF2, 0x0F, 0x11, 0xC8 } }) |code| {
+        var cpu = distinctCpu(&mem);
+        step(&cpu, &code);
+        try testing.expectEqual(@as(u128, 0x4000000040) << 64 | 0x3000000031, cpu.xmm[0]);
+    }
+}
+
+test "PSHUFLW, PSHUFHW and the SSE3 duplicating moves pick the right lanes" {
+    var mem: [64]u8 = @splat(0);
+    var cpu = distinctCpu(&mem);
+    cpu.xmm[1] = @bitCast([8]u16{ 0, 1, 2, 3, 4, 5, 6, 7 });
+    const cases = [_]struct { []const u8, [8]u16 }{
+        .{ &.{ 0xF2, 0x0F, 0x70, 0xC1, 0x1B }, .{ 3, 2, 1, 0, 4, 5, 6, 7 } }, // PSHUFLW
+        .{ &.{ 0xF3, 0x0F, 0x70, 0xC1, 0x1B }, .{ 0, 1, 2, 3, 7, 6, 5, 4 } }, // PSHUFHW
+        .{ &.{ 0xF3, 0x0F, 0x12, 0xC1 }, .{ 0, 1, 0, 1, 4, 5, 4, 5 } }, // MOVSLDUP
+        .{ &.{ 0xF3, 0x0F, 0x16, 0xC1 }, .{ 2, 3, 2, 3, 6, 7, 6, 7 } }, // MOVSHDUP
+        .{ &.{ 0xF2, 0x0F, 0x12, 0xC1 }, .{ 0, 1, 2, 3, 0, 1, 2, 3 } }, // MOVDDUP
+    };
+    for (cases) |case| {
+        step(&cpu, case[0]);
+        try testing.expectEqual(case[1], @as([8]u16, @bitCast(cpu.xmm[0])));
+    }
+}
+
+test "PMADDWD wraps when all four words are -32768" {
+    var mem: [64]u8 = @splat(0);
+    var cpu = distinctCpu(&mem);
+    cpu.xmm[0] = @bitCast(@as([8]u16, @splat(0x8000)));
+    step(&cpu, &.{ 0x66, 0x0F, 0xF5, 0xC0 });
+    try testing.expectEqual(@as([4]u32, @splat(0x80000000)), @as([4]u32, @bitCast(cpu.xmm[0])));
+    cpu.setMmx(0, 0x8000800080008000);
+    step(&cpu, &.{ 0x0F, 0xF5, 0xC0 });
+    try testing.expectEqual(@as(u64, 0x8000000080000000), cpu.getMmx(0));
+}
+
+test "PSRLDQ and PSLLDQ shift whole bytes" {
+    var mem: [64]u8 = @splat(0);
+    var cpu = distinctCpu(&mem);
+    const val: u128 = 0x0F0E0D0C0B0A09080706050403020100;
+    for ([_]struct { u8, u8, u128 }{
+        .{ 0xD8, 3, val >> 24 },
+        .{ 0xF8, 3, val << 24 },
+        .{ 0xD8, 15, 0x0F },
+        .{ 0xF8, 16, 0 },
+    }) |case| {
+        cpu.xmm[0] = val;
+        step(&cpu, &.{ 0x66, 0x0F, 0x73, case[0], case[1] });
+        try testing.expectEqual(case[2], cpu.xmm[0]);
+    }
+}
+
+test "SQRTPD and the PD to PI conversions read memory" {
+    var mem: [64]u8 align(8) = @splat(0);
+    const lanes: [2]u64 = .{ @bitCast(@as(f64, 9)), @bitCast(@as(f64, 2.25)) };
+    var cpu = distinctCpu(&mem);
+    cpu.memory.store(u64, 16, lanes[0]);
+    cpu.memory.store(u64, 24, lanes[1]);
+    step(&cpu, &.{ 0x66, 0x0F, 0x51, 0x05, 16, 0, 0, 0 });
+    try testing.expectEqual([2]f64{ 3, 1.5 }, @as([2]f64, @bitCast(cpu.xmm[0])));
+    step(&cpu, &.{ 0x66, 0x0F, 0x2C, 0x05, 16, 0, 0, 0 }); // CVTTPD2PI
+    try testing.expectEqual([2]i32{ 9, 2 }, @as([2]i32, @bitCast(cpu.getMmx(0))));
+    step(&cpu, &.{ 0x66, 0x0F, 0x2A, 0xC0 }); // CVTPI2PD xmm0, mm0
+    try testing.expectEqual([2]f64{ 9, 2 }, @as([2]f64, @bitCast(cpu.xmm[0])));
 }

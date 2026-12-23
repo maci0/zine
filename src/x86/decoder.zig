@@ -175,7 +175,12 @@ pub fn decode(bytes: []const u8) Instruction {
         // CMPXCHG, XADD
         0x0FB0, 0x0FB1, 0x0FC0, 0x0FC1 => pos = decodeModRM(bytes, pos, &insn, .rm_reg),
         // SSE/MMX stores
-        0x0F11, 0x0F13, 0x0F17, 0x0F29, 0x0F2B, 0x0F7E, 0x0F7F, 0x0FC3 => pos = decodeModRM(bytes, pos, &insn, .rm_reg),
+        0x0F11, 0x0F13, 0x0F17, 0x0F29, 0x0F2B, 0x0F7F, 0x0FC3, 0x0FE7 => pos = decodeModRM(bytes, pos, &insn, .rm_reg),
+
+        // MOVD r/m32, xmm and MOVQ xmm, xmm/m64 (F3)
+        0x0F7E => pos = decodeModRM(bytes, pos, &insn, if (insn.rep) .reg_rm else .rm_reg),
+        // MOVQ xmm/m64, xmm; MOVDQ2Q (F2) and MOVQ2DQ (F3) load a register
+        0x0FD6 => pos = decodeModRM(bytes, pos, &insn, if (insn.rep or insn.repne) .reg_rm else .rm_reg),
 
         // ALU
         0x02, 0x03, 0x0A, 0x0B, 0x12, 0x13, 0x1A, 0x1B, 0x22, 0x23, 0x2A, 0x2B, 0x32, 0x33, 0x3A, 0x3B => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
@@ -188,7 +193,7 @@ pub fn decode(bytes: []const u8) Instruction {
         // SSE moves, conversions, compares
         0x0F10, 0x0F12, 0x0F14...0x0F16, 0x0F28, 0x0F2A, 0x0F2C...0x0F2F => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
         // SSE/MMX arithmetic, shuffles
-        0x0F50...0x0F70, 0x0F74...0x0F76, 0x0FC2, 0x0FC4...0x0FC6, 0x0FD0...0x0FFE => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
+        0x0F50...0x0F70, 0x0F74...0x0F76, 0x0FC2, 0x0FC4...0x0FC6, 0x0FD0...0x0FD5, 0x0FD7...0x0FE6, 0x0FE8...0x0FFE => pos = decodeModRM(bytes, pos, &insn, .reg_rm),
 
         // Groups 1-5
         0x80...0x83, 0xC0, 0xC1, 0xD0...0xD3, 0xF6, 0xF7, 0xFE, 0xFF => pos = decodeModRM(bytes, pos, &insn, .rm_only),
