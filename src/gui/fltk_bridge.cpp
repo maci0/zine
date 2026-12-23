@@ -84,7 +84,8 @@ static void era_input(Fl_Input* w) {
     w->selection_color(sys_sel());
 }
 
-/* 4px accent slab at the left edge of a host dialog, the FLTK twin of the
+/* Opens `win` for children (the caller ends it) and adds the 4px accent slab
+ * at the left edge of a host dialog, the FLTK twin of the
  * web host titlebar's inset slab (.win2k-titlebar.host). A flat Fl_Box is
  * the slab itself; guest dialogs never call this. */
 static void add_host_accent(Fl_Window* win) {
@@ -92,7 +93,6 @@ static void add_host_accent(Fl_Window* win) {
     Fl_Box* slab = new Fl_Box(0, 0, 4, win->h());
     slab->box(FL_FLAT_BOX);
     slab->color(zine_accent());
-    win->end();
 }
 
 /* Menubar height in pixels */
@@ -301,7 +301,7 @@ void fltk_set_title(const char* title) {
     if (g_canvas && title && title[0]) {
         char tip[576];
         snprintf(tip, sizeof(tip), "Zine guest application screen: %s", title);
-        g_canvas->tooltip(tip);
+        g_canvas->copy_tooltip(tip);
     }
 }
 
@@ -364,9 +364,9 @@ void fltk_set_framebuf(const unsigned char* rgba, int w, int h) {
     } else {
         g_image->uncache();
     }
-    if (g_canvas) {
-        g_canvas->redraw();
-    }
+    /* The controls sit on the canvas: redrawing it alone would cover them. */
+    if (g_ctrl_count > 0) g_window->redraw();
+    else if (g_canvas) g_canvas->redraw();
     delete old_image;
 }
 
@@ -686,7 +686,8 @@ static int host_message_box(const char* title, const char* text,
                 if (take >= (int)sizeof(seg)) take = (int)sizeof(seg) - 1;
                 memcpy(seg, p + off, (size_t)take);
                 seg[take] = '\0';
-                Fl_Box* line = new Fl_Box(0, 0, inner_w, line_h, seg);
+                Fl_Box* line = new Fl_Box(0, 0, inner_w, line_h);
+                line->copy_label(seg);
                 line->box(FL_NO_BOX);
                 line->align(FL_ALIGN_LEFT | FL_ALIGN_TOP);
                 line->labelcolor(FL_FOREGROUND_COLOR);
@@ -893,6 +894,7 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         /* FLTK exposes the tooltip as the AT name; a tab strip without one
            is announced as bare "tabs" (WCAG 4.1.2). */
         tabs->tooltip(label[0] ? label : "Tabs");
+        tabs->end();
         tabs->callback(ctrl_cb);
         wid = tabs;
     } else if (strstr(cls, "SysListView32") || strstr(cls, "SysTreeView32")) {
@@ -982,6 +984,10 @@ void fltk_add_control(const char* cls, int id, int x, int y, int w, int h,
         wid = bx;
     }
 
+    /* FLTK keeps the pointers it was given, and `label` ends with this call. */
+    wid->copy_label(wid->label());
+    wid->copy_tooltip(wid->tooltip());
+    g_window->add(wid);
     register_ctrl(id, wid, cls);
 
     /* Status bar: pin to the bottom on window resize */
@@ -1086,7 +1092,7 @@ void fltk_update_control_text(int id, const char* text) {
     if (dynamic_cast<Fl_Progress*>(w) || dynamic_cast<Fl_Slider*>(w) ||
         dynamic_cast<Fl_Spinner*>(w) || dynamic_cast<Fl_Hold_Browser*>(w) ||
         dynamic_cast<Fl_Tabs*>(w)) {
-        if (label[0]) w->tooltip(label);
+        if (label[0]) w->copy_tooltip(label);
         return;
     }
     if (Fl_Input* in = dynamic_cast<Fl_Input*>(w)) {
@@ -1125,7 +1131,7 @@ void fltk_update_control_value(int id, int value) {
         base[n] = 0;
         char tip[80];
         snprintf(tip, sizeof(tip), "%s, %d percent", base, value);
-        p->tooltip(tip);
+        p->copy_tooltip(tip);
     }
     Fl_Slider* sl = dynamic_cast<Fl_Slider*>(find_ctrl(id));
     if (sl) sl->value((double)value);
@@ -1224,7 +1230,8 @@ static void add_confirm_cancel(int x, int y, int w, const char* confirm, Fl_Call
 }
 
 static void add_caption(int x, int y, int w, int h, const char* text, Fl_Align align) {
-    Fl_Box* b = new Fl_Box(FL_NO_BOX, x, y, w, h, text);
+    Fl_Box* b = new Fl_Box(FL_NO_BOX, x, y, w, h, nullptr);
+    b->copy_label(text);
     era_text(b);
     b->align(align | FL_ALIGN_INSIDE);
 }
@@ -1332,7 +1339,8 @@ void fltk_set_listbox_items(int id, const char* items) {
                 if (lb) lb->add(tmp);
                 if (ch) ch->add(tmp);
                 if (tabs) {
-                    Fl_Group* g = new Fl_Group(0, 0, tabs->w(), tabs->h() - 20, tmp);
+                    Fl_Group* g = new Fl_Group(0, 0, tabs->w(), tabs->h() - 20);
+                    g->copy_label(tmp);
                     era_text(g);
                     g->color(sys_face());
                     g->selection_color(sys_face());
@@ -1525,7 +1533,8 @@ void fltk_show_dialog(const char* title, int cx, int cy) {
     save_dialog_focus();
     if (g_dialog) { delete g_dialog; g_dialog = nullptr; }
     g_dialog_default = nullptr;
-    g_dialog = new ZineDialogWindow(dlgToPx((float)cx, DLG_SCALE_X), dlgToPx((float)cy, DLG_SCALE_Y), title);
+    g_dialog = new ZineDialogWindow(dlgToPx((float)cx, DLG_SCALE_X), dlgToPx((float)cy, DLG_SCALE_Y), nullptr);
+    g_dialog->copy_label(title);
     g_dialog->begin();
 }
 
@@ -1543,7 +1552,8 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
     strip_accel(label, text ? text : "", sizeof(label));
 
     if (strstr(cls, "Button")) {
-        Fl_Button* b = new Fl_Button(px, py, pw, ph, label[0] ? label : nullptr);
+        Fl_Button* b = new Fl_Button(px, py, pw, ph);
+        if (label[0]) b->copy_label(label);
         era_button(b);
         b->callback(dialog_button_cb, (void*)(intptr_t)id);
         /* BS_DEFPUSHBUTTON (style & 0xF == 1): the Enter key runs it and
@@ -1569,7 +1579,7 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
            for a list it is unused, so name it from the caption the guest
            sent, with the generic fallback (WCAG 4.1.2). */
         const char* cap = dlg_caption_for(x, y);
-        lb->tooltip(cap ? cap : (label[0] ? label : "List"));
+        lb->copy_tooltip(cap ? cap : (label[0] ? label : "List"));
         lb->callback(menu_cb, (void*)(intptr_t)id);
     } else {
         if (strstr(cls, "Static") && label[0] && g_dlg_caption_count < 64) {
@@ -1577,7 +1587,8 @@ void fltk_add_dialog_item(const char* cls, int id, int x, int y, int cx, int cy,
             c->x = x; c->y = y;
             snprintf(c->label, sizeof(c->label), "%s", label);
         }
-        Fl_Box* bx = new Fl_Box(px, py, pw, ph, label[0] ? label : nullptr);
+        Fl_Box* bx = new Fl_Box(px, py, pw, ph);
+        if (label[0]) bx->copy_label(label);
         era_text(bx);
         bx->box(FL_FLAT_BOX);
         bx->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
