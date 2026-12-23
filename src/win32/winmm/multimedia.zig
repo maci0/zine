@@ -2,12 +2,8 @@ const std = @import("std");
 const builtin = @import("builtin");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
-const renderer = if (builtin.target.os.tag != .windows) @import("../../gui/renderer.zig") else struct {
-    pub fn setVolume(_: anytype) void {}
-    pub fn setAudioFormat(_: u32, _: u16, _: u16) void {}
-    pub fn pushAudio(_: []const u8) void {}
-};
-const dsound_stubs = @import("../dsound.zig");
+const renderer = @import("../../gui/renderer.zig");
+const dsound = @import("../dsound.zig");
 const platform = @import("../../platform.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
@@ -54,7 +50,7 @@ pub fn waveOutSetVolume(_: u32, dwVolume: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("WINMM: waveOutSetVolume(0x{x:0>8}) -> linear={d:.3}\n", .{ dwVolume, avg });
 
     // Also sync DirectSound volume state (convert linear to hundredths-of-dB)
-    dsound_stubs.setDsoundVolumeLinear(avg);
+    dsound.setDsoundVolumeLinear(avg);
 
     renderer.setVolume(avg);
     return 0; // MMSYSERR_NOERROR
@@ -312,28 +308,28 @@ pub fn stub_waveOutGetNumDevs() callconv(w32cc.WINAPI) u32 {
     return 1; // One audio device available
 }
 
-/// MMRESULT waveOutOpen(LPHWAVEOUT phwo, UINT uDeviceID, LPCWAVEFORMATEX pwfx, DWORD_PTR dwCallback, DWORD_PTR dwInstance, DWORD fdwOpen)
-/// Implementation status: Partially implemented
-/// Format from the last waveOutOpen WAVEFORMATEX, pushed to the backend
-/// on the first waveOutWrite (mirrors dsound's format_sent). Guarded by
-/// `waveout_format_mutex`: two guest threads opening/writing concurrently
-/// otherwise torn the rate/channels/bits triple (and double-sent) mid-push.
-var waveout_format: struct { rate: u32 = 22050, channels: u16 = 1, bits: u16 = 16 } = .{};
-var waveout_format_sent: bool = false;
+/// What waveOutWrite sends, from the last waveOutOpen. Guarded by
+/// `waveout_format_mutex`, as guest threads open and write concurrently.
+var waveout_format: dsound.OutputFormat = .{};
 var waveout_format_mutex: runtime.Mutex = .{};
 
-pub fn waveOutOpen(phwo: usize, _: u32, pwfx: usize, _: usize, _: usize, _: u32) callconv(w32cc.WINAPI) u32 {
+/// MMRESULT waveOutOpen(LPHWAVEOUT phwo, UINT uDeviceID, LPCWAVEFORMATEX pwfx, DWORD_PTR dwCallback, DWORD_PTR dwInstance, DWORD fdwOpen)
+/// Implementation status: Partially implemented (no callback)
+pub fn waveOutOpen(phwo: usize, _: u32, pwfx: usize, _: usize, _: usize, fdwOpen: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("WINMM: waveOutOpen\n", .{});
-    // WAVEFORMATEX: nChannels +2, nSamplesPerSec +4, wBitsPerSample +14.
-    if (pwfx != 0) {
-        const fx = @as([*]u8, @ptrFromInt(trace.addr(pwfx)));
-        waveout_format_mutex.lock();
-        defer waveout_format_mutex.unlock();
-        waveout_format.channels = @as(*align(1) u16, @ptrCast(fx + 2)).*;
-        waveout_format.rate = @as(*align(1) u32, @ptrCast(fx + 4)).*;
-        waveout_format.bits = @as(*align(1) u16, @ptrCast(fx + 14)).*;
-        waveout_format_sent = false;
-    }
+    if (pwfx == 0) return 11; // MMSYSERR_INVALPARAM
+    // Without the cbSize that a PCMWAVEFORMAT lacks.
+    const format = @as([*]align(1) const u16, @ptrFromInt(trace.addr(pwfx)))[0..8];
+    const WAVE_FORMAT_PCM = 1;
+    const opened: dsound.OutputFormat = .{ .channels = format[1], .rate = @bitCast(format[2..4].*), .bits = format[7] };
+    // The formats waveOutGetDevCaps lists, at any rate.
+    if (format[0] != WAVE_FORMAT_PCM or opened.rate == 0 or (opened.channels != 1 and opened.channels != 2) or (opened.bits != 8 and opened.bits != 16))
+        return 32; // WAVERR_BADFORMAT
+    const WAVE_FORMAT_QUERY = 1;
+    if (fdwOpen & WAVE_FORMAT_QUERY != 0) return 0; // MMSYSERR_NOERROR
+    waveout_format_mutex.lock();
+    waveout_format = opened;
+    waveout_format_mutex.unlock();
     // Write a fake handle to *phwo
     if (phwo != 0) {
         @as(*align(1) u32, @ptrFromInt(trace.addr(phwo))).* = 0xBEEF0040;
@@ -359,18 +355,10 @@ pub fn waveOutWrite(_: u32, pwh: usize, _: u32) callconv(w32cc.WINAPI) u32 {
         // WAVEHDR: lpData +0, dwBufferLength +4, dwFlags +16.
         const lp_data = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh))).*;
         const buf_len = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 4))).*;
-        {
-            waveout_format_mutex.lock();
-            defer waveout_format_mutex.unlock();
-            if (!waveout_format_sent) {
-                waveout_format_sent = true;
-                renderer.setAudioFormat(waveout_format.rate, waveout_format.channels, waveout_format.bits);
-            }
-        }
-        if (lp_data != 0 and buf_len > 0) {
-            const data = @as([*]const u8, @ptrFromInt(trace.addr(lp_data)))[0..buf_len];
-            renderer.pushAudio(data);
-        }
+        waveout_format_mutex.lock();
+        const format = waveout_format;
+        waveout_format_mutex.unlock();
+        if (lp_data != 0) dsound.pushSamples(format, @as([*]const u8, @ptrFromInt(trace.addr(lp_data)))[0..buf_len]);
         // Mark the buffer as done immediately (set WHDR_DONE flag = 0x1)
         const flags_ptr = @as(*align(1) u32, @ptrFromInt(trace.addr(pwh + 16))); // dwFlags offset in WAVEHDR
         flags_ptr.* |= 0x1; // WHDR_DONE
@@ -568,11 +556,36 @@ test "waveOutSetVolume averages channels without an f32 half-LSB loss" {
     // (32768/65535/2). The mono UI percent must round to 25, and the
     // DirectSound hundredths-of-dB must match 10^(db/2000) ~= mean.
     _ = waveOutSetVolume(0, 0x0000_8000);
-    try testing.expectEqual(@as(i32, -1204), dsound_stubs.dsoundVolume());
+    try testing.expectEqual(@as(i32, -1204), dsound.dsoundVolume());
     _ = waveOutSetVolume(0, 0x0001_8000);
-    try testing.expectEqual(@as(i32, -1204), dsound_stubs.dsoundVolume());
+    try testing.expectEqual(@as(i32, -1204), dsound.dsoundVolume());
     _ = waveOutSetVolume(0, 0xFFFF_FFFF);
-    try testing.expectEqual(@as(i32, 0), dsound_stubs.dsoundVolume());
+    try testing.expectEqual(@as(i32, 0), dsound.dsoundVolume());
     _ = waveOutSetVolume(0, 0);
-    try testing.expectEqual(@as(i32, -10000), dsound_stubs.dsoundVolume());
+    try testing.expectEqual(@as(i32, -10000), dsound.dsoundVolume());
+}
+
+test "waveOutOpen takes the PCM formats, and a query opens nothing" {
+    const saved = waveout_format;
+    defer waveout_format = saved;
+    waveout_format = .{};
+    var handle: u32 = 0;
+    const cases = [_]struct { u32, u32, u16, u16, u32, u16 }{
+        // result, flags, tag, channels, rate, bits
+        .{ 0, 1, 1, 2, 44100, 16 },
+        .{ 32, 1, 2, 2, 44100, 4 }, // WAVE_FORMAT_ADPCM
+        .{ 32, 0, 1, 2, 44100, 24 },
+        .{ 32, 0, 1, 6, 48000, 16 },
+        .{ 0, 0, 1, 2, 11025, 8 },
+    };
+    for (cases) |case| {
+        const want, const flags, const tag, const channels, const rate, const bits = case;
+        const format: w32.WAVEFORMATEX = .{ .wFormatTag = tag, .nChannels = channels, .nSamplesPerSec = rate, .wBitsPerSample = bits };
+        try std.testing.expectEqual(@as(u32, 0), handle);
+        try std.testing.expectEqual(dsound.OutputFormat{}, waveout_format);
+        try std.testing.expectEqual(want, waveOutOpen(@intFromPtr(&handle), 0, @intFromPtr(&format), 0, 0, flags));
+    }
+    try std.testing.expectEqual(dsound.OutputFormat{ .rate = 11025, .channels = 2, .bits = 8 }, waveout_format);
+    try std.testing.expect(handle != 0);
+    try std.testing.expectEqual(@as(u32, 11), waveOutOpen(@intFromPtr(&handle), 0, 0, 0, 0, 0));
 }

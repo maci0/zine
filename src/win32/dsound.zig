@@ -229,8 +229,6 @@ inline fn sampleAt(comptime bits: u16, frame: [*]const u8, channel: usize) i32 {
 fn startMixer(now: i128) void {
     if (comptime !platform.is_native) return;
     if (mixing or renderer.active_backend != .web_ui) return;
-    if (!format_sent) renderer.setAudioFormat(output_rate, 2, 16);
-    format_sent = true;
     mixed_until = now;
     mixed_len = 0;
     const thread = std.Thread.spawn(.{}, runMixer, .{}) catch |err| {
@@ -250,7 +248,7 @@ fn runMixer() void {
         const done = !mixing;
         dsound_mutex.unlock();
         // Outside the lock, as a slow client can block it.
-        renderer.pushAudio(std.mem.sliceAsBytes(samples[0..len]));
+        pushSamples(.{ .rate = output_rate, .channels = 2 }, std.mem.sliceAsBytes(samples[0..len]));
         if (done) return;
     }
 }
@@ -457,8 +455,23 @@ fn parseWaveFormatInto(buf: *SoundBufferState, fmt_addr: u32) void {
     if (trace.enable_tracing) trace.print("DSOUND:   format: {d}Hz {d}ch {d}bit\n", .{ buf.sample_rate, buf.channels, buf.bits_per_sample });
 }
 
-/// Whether the backend knows the format of the output.
-var format_sent: bool = false;
+/// Format of the samples that go to the backend.
+pub const OutputFormat = struct { rate: u32 = 22050, channels: u16 = 1, bits: u16 = 16 };
+
+/// The one the backend knows.
+var sent_format: ?OutputFormat = null;
+var sent_format_mutex: runtime.Mutex = .{};
+
+/// Sends samples. waveOut has a stream of its own, so the format can change.
+pub fn pushSamples(format: OutputFormat, samples: []const u8) void {
+    {
+        sent_format_mutex.lock();
+        defer sent_format_mutex.unlock();
+        if (!std.meta.eql(sent_format, format)) renderer.setAudioFormat(format.rate, format.channels, format.bits);
+        sent_format = format;
+    }
+    if (samples.len != 0) renderer.pushAudio(samples);
+}
 
 /// Guards the buffers and the mixer. Guest threads create, release and play
 /// buffers concurrently. Never held across `pushAudio`, an allocation or a call of
