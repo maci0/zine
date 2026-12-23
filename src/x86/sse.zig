@@ -167,7 +167,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
 
         0x0F2A => switch (pfx) {
             .pF3 => { // CVTSI2SS
-                const f: f32 = @floatFromInt(@as(i32, @bitCast(readXmm(u32, cpu, insn, 1))));
+                const f = intToSingle(cpu, @bitCast(readGpr(u32, cpu, insn)));
                 setLow(cpu, dst, @as(u32, @bitCast(f)));
             },
             .pF2 => { // CVTSI2SD
@@ -179,12 +179,9 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
                 cpu.xmm[dst] = @bitCast([2]f64{ @floatFromInt(ints[0]), @floatFromInt(ints[1]) });
             },
             // CVTPI2PS: two packed MMX i32s become the low two f32 lanes.
-            // The decoder records an MM source as `.reg`, and `readXmm`
-            // would read an XMM there, so a register source comes from the
-            // MMX alias the other MMX arms use.
-            else => {
-                const ints: [2]i32 = @bitCast(if (insn.op1_kind == .mem) readXmm(u64, cpu, insn, 1) else cpu.getMmx(src));
-                setLow(cpu, dst, @as(u64, @bitCast([2]f32{ @floatFromInt(ints[0]), @floatFromInt(ints[1]) })));
+            .none => {
+                const ints: [2]i32 = @bitCast(readMm(cpu, insn));
+                setLow(cpu, dst, @as(u64, @bitCast([2]f32{ intToSingle(cpu, ints[0]), intToSingle(cpu, ints[1]) })));
             },
         },
 
@@ -429,6 +426,11 @@ fn mxcsrRc(cpu: *const Cpu) u2 {
     return @truncate(cpu.mxcsr >> 13);
 }
 
+/// CVTSI2SS and its packed kin: an i32 rounded per MXCSR.
+fn intToSingle(cpu: *const Cpu, val: i32) f32 {
+    return fpu.toSingle(mxcsrRc(cpu), @floatFromInt(val));
+}
+
 /// `floatToI32` of each lane, packed from the low end with zeros above.
 fn floatsToI32(comptime T: type, rc: u2, lanes: []const T) u128 {
     var r: [4]u32 = @splat(0);
@@ -465,13 +467,29 @@ fn execUnaryFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, op: Unary
             // (sign preserved), never 0; a zero branch here turned it into a
             // finite 0 a guest's comparisons then treat as a real value.
             for (r[0..form.active], src[0..form.active]) |*d, f| d.* = switch (op) {
-                .sqrt => @sqrt(f),
-                .rsqrt => 1.0 / @sqrt(f),
-                .rcp => 1.0 / f,
+                .sqrt => keepNan(form.Lane, fpu.sqrt(form.Lane, mxcsrRc(cpu), f), f, f),
+                .rsqrt => keepNan(form.Lane, 1.0 / @sqrt(flushTiny(form.Lane, f)), f, f),
+                .rcp => keepNan(form.Lane, flushTiny(form.Lane, 1.0 / flushTiny(form.Lane, f)), f, f),
             };
             cpu.xmm[insn.op0_reg] = @bitCast(r);
         },
     }
+}
+
+/// RCP and RSQRT take a subnormal as a zero of its sign.
+fn flushTiny(comptime T: type, f: T) T {
+    return if (@abs(f) < std.math.floatMin(T)) f * 0 else f;
+}
+
+/// The hardware's choice of NaN for a result `r` that is one: the first
+/// operand that is a NaN, made quiet, or else the negative default. The host's
+/// own choice varies with its instruction set and with operand order, which
+/// the compiler is free to swap.
+inline fn keepNan(comptime T: type, r: T, a: T, b: T) T {
+    if (r == r) return r;
+    const Bits = @Int(.unsigned, @bitSizeOf(T));
+    const nan = if (a != a) a else if (b != b) b else -std.math.nan(T);
+    return @bitCast(@as(Bits, @bitCast(nan)) | @as(Bits, 1) << (std.math.floatFractionalBits(T) - 1));
 }
 
 const BinOp = enum { add, sub, mul, div, min, max };
@@ -482,18 +500,18 @@ fn execBinFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix, op: BinOp) 
             const form = FloatForm(p);
             const src = form.source(cpu, insn);
             var r: form.Lanes = @bitCast(cpu.xmm[insn.op0_reg]);
-            for (r[0..form.active], src[0..form.active]) |*d, b| d.* = applyBinOp(form.Lane, d.*, b, op);
+            for (r[0..form.active], src[0..form.active]) |*d, b| d.* = applyBinOp(form.Lane, mxcsrRc(cpu), d.*, b, op);
             cpu.xmm[insn.op0_reg] = @bitCast(r);
         },
     }
 }
 
-fn applyBinOp(comptime T: type, a: T, b: T, op: BinOp) T {
+inline fn applyBinOp(comptime T: type, rc: u2, a: T, b: T, op: BinOp) T {
     return switch (op) {
-        .add => a + b,
-        .sub => a - b,
-        .mul => a * b,
-        .div => a / b,
+        .add => keepNan(T, fpu.arith(T, rc, .add, a, b), a, b),
+        .sub => keepNan(T, fpu.arith(T, rc, .sub, a, b), a, b),
+        .mul => keepNan(T, fpu.arith(T, rc, .mul, a, b), a, b),
+        .div => keepNan(T, fpu.arith(T, rc, .div, a, b), a, b),
         // MINPS/MAXPS (and PD twins) return the SECOND operand when either
         // is NaN or they compare equal: MIN is `(a < b) ? a : b`, MAX is
         // `(a > b) ? a : b`. Either form yields b whenever the comparison
@@ -514,11 +532,11 @@ fn execConvertFloat(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
         },
         .pF2 => { // CVTSD2SS
             const d: f64 = @bitCast(readXmm(u64, cpu, insn, 1));
-            setLow(cpu, dst, @as(u32, @bitCast(@as(f32, @floatCast(d)))));
+            setLow(cpu, dst, @as(u32, @bitCast(fpu.toSingle(mxcsrRc(cpu), d))));
         },
         .p66 => { // CVTPD2PS
             const d: [2]f64 = @bitCast(readXmm(u128, cpu, insn, 1));
-            cpu.xmm[dst] = @bitCast([4]f32{ @floatCast(d[0]), @floatCast(d[1]), 0, 0 });
+            cpu.xmm[dst] = @bitCast([4]f32{ fpu.toSingle(mxcsrRc(cpu), d[0]), fpu.toSingle(mxcsrRc(cpu), d[1]), 0, 0 });
         },
         .none => { // CVTPS2PD
             const f: [2]f32 = @bitCast(readXmm(u64, cpu, insn, 1));
@@ -533,7 +551,7 @@ fn execConvertDqPs(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
     cpu.xmm[insn.op0_reg] = switch (pfx) {
         .none => blk: { // CVTDQ2PS
             const ints: [4]i32 = @bitCast(src);
-            break :blk @bitCast([4]f32{ @floatFromInt(ints[0]), @floatFromInt(ints[1]), @floatFromInt(ints[2]), @floatFromInt(ints[3]) });
+            break :blk @bitCast([4]f32{ intToSingle(cpu, ints[0]), intToSingle(cpu, ints[1]), intToSingle(cpu, ints[2]), intToSingle(cpu, ints[3]) });
         },
         .p66 => floatsToI32(f32, mxcsrRc(cpu), &fs), // CVTPS2DQ (round per MXCSR)
         .pF3 => floatsToI32(f32, 0b11, &fs), // CVTTPS2DQ (truncate)
@@ -545,8 +563,8 @@ fn execConvertE6(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
     const src = if (pfx == .pF3) readXmm(u64, cpu, insn, 1) else readXmm(u128, cpu, insn, 1);
     const ds: [2]f64 = @bitCast(src);
     cpu.xmm[insn.op0_reg] = switch (pfx) {
-        .p66 => floatsToI32(f64, mxcsrRc(cpu), &ds), // CVTPD2DQ (round per MXCSR)
-        .pF2 => floatsToI32(f64, 0b11, &ds), // CVTTPD2DQ (truncate)
+        .p66 => floatsToI32(f64, 0b11, &ds), // CVTTPD2DQ (truncate)
+        .pF2 => floatsToI32(f64, mxcsrRc(cpu), &ds), // CVTPD2DQ (round per MXCSR)
         .pF3 => blk: { // CVTDQ2PD
             const ints: [4]i32 = @bitCast(@as(u128, src));
             break :blk @bitCast([2]f64{ @floatFromInt(ints[0]), @floatFromInt(ints[1]) });
@@ -745,18 +763,18 @@ fn shiftImpl(comptime total: comptime_int, comptime elem: comptime_int, data: [t
     return @bitCast(lanes);
 }
 
-/// ADDSUBPD (66 0F D0) / ADDSUBPS (F2 0F D0): even lanes dst+src, odd lanes
-/// dst-src — the alternating pair the `.add`/`.sub` arms of execBinFloat use.
+/// ADDSUBPD (66 0F D0) / ADDSUBPS (F2 0F D0): even lanes dst-src, odd lanes
+/// dst+src.
 fn execAddsub(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
-    const dst = insn.op0_reg;
-    if (pfx == .pF2) { // ADDSUBPS
-        const a: [4]f32 = @bitCast(cpu.xmm[dst]);
-        const b: [4]f32 = @bitCast(readXmm(u128, cpu, insn, 1));
-        cpu.xmm[dst] = @bitCast([4]f32{ a[0] + b[0], a[1] - b[1], a[2] + b[2], a[3] - b[3] });
-    } else { // ADDSUBPD
-        const a: [2]f64 = @bitCast(cpu.xmm[dst]);
-        const b: [2]f64 = @bitCast(readXmm(u128, cpu, insn, 1));
-        cpu.xmm[dst] = @bitCast([2]f64{ a[0] + b[0], a[1] - b[1] });
+    switch (pfx) {
+        inline .p66, .pF2 => |p| {
+            const form = FloatForm(if (p == .pF2) .none else p);
+            const src = form.source(cpu, insn);
+            var r: form.Lanes = @bitCast(cpu.xmm[insn.op0_reg]);
+            for (&r, src, 0..) |*d, b, i| d.* = applyBinOp(form.Lane, mxcsrRc(cpu), d.*, b, if (i % 2 == 0) .sub else .add);
+            cpu.xmm[insn.op0_reg] = @bitCast(r);
+        },
+        .none, .pF3 => {},
     }
 }
 
@@ -799,10 +817,10 @@ test "applyBinOp: division by zero follows IEEE, not zero" {
     // Hardware DIVPS/DIVPD: x/+0 is +/-Inf (sign of x), 0/0 is NaN. A guest
     // branching on `result == HUGE_VAL` or an infinity check never fires on
     // a fabricated 0, and a later reciprocal reads 0 as a real value.
-    try testing.expectEqual(std.math.inf(f32), applyBinOp(f32, 5.0, 0.0, .div));
-    try testing.expectEqual(-std.math.inf(f64), applyBinOp(f64, -5.0, 0.0, .div));
-    try testing.expectEqual(@as(f32, 2.5), applyBinOp(f32, 5.0, 2.0, .div));
-    try testing.expect(std.math.isNan(applyBinOp(f32, 0.0, 0.0, .div)));
+    try testing.expectEqual(std.math.inf(f32), applyBinOp(f32, 0, 5.0, 0.0, .div));
+    try testing.expectEqual(-std.math.inf(f64), applyBinOp(f64, 0, -5.0, 0.0, .div));
+    try testing.expectEqual(@as(f32, 2.5), applyBinOp(f32, 0, 5.0, 2.0, .div));
+    try testing.expect(std.math.isNan(applyBinOp(f32, 0, 0.0, 0.0, .div)));
 }
 
 test "applyBinOp: MIN/MAX return the second operand on NaN, like hardware" {
@@ -812,20 +830,20 @@ test "applyBinOp: MIN/MAX return the second operand on NaN, like hardware" {
     // NaN source lane propagates and a NaN destination lane is replaced by
     // the source. Zig @min/@max returned the finite operand in both slots,
     // silently erasing NaN -- a guest branching on NaN took the wrong path.
-    try testing.expect(std.math.isNan(applyBinOp(f32, 1.0, nan32, .min)));
-    try testing.expectEqual(@as(f32, 1.0), applyBinOp(f32, nan32, 1.0, .min));
-    try testing.expect(std.math.isNan(applyBinOp(f32, 1.0, nan32, .max)));
-    try testing.expectEqual(@as(f32, 1.0), applyBinOp(f32, nan32, 1.0, .max));
-    try testing.expect(std.math.isNan(applyBinOp(f64, 1.0, nan64, .min)));
-    try testing.expectEqual(@as(f64, 1.0), applyBinOp(f64, nan64, 1.0, .max));
-    try testing.expectEqual(@as(f32, 1.0), applyBinOp(f32, 2.0, 1.0, .min));
-    try testing.expectEqual(@as(f32, 1.0), applyBinOp(f32, 1.0, 2.0, .min));
-    try testing.expectEqual(@as(f32, 2.0), applyBinOp(f32, 1.0, 2.0, .max));
-    try testing.expectEqual(@as(f32, 2.0), applyBinOp(f32, 2.0, 1.0, .max));
+    try testing.expect(std.math.isNan(applyBinOp(f32, 0, 1.0, nan32, .min)));
+    try testing.expectEqual(@as(f32, 1.0), applyBinOp(f32, 0, nan32, 1.0, .min));
+    try testing.expect(std.math.isNan(applyBinOp(f32, 0, 1.0, nan32, .max)));
+    try testing.expectEqual(@as(f32, 1.0), applyBinOp(f32, 0, nan32, 1.0, .max));
+    try testing.expect(std.math.isNan(applyBinOp(f64, 0, 1.0, nan64, .min)));
+    try testing.expectEqual(@as(f64, 1.0), applyBinOp(f64, 0, nan64, 1.0, .max));
+    try testing.expectEqual(@as(f32, 1.0), applyBinOp(f32, 0, 2.0, 1.0, .min));
+    try testing.expectEqual(@as(f32, 1.0), applyBinOp(f32, 0, 1.0, 2.0, .min));
+    try testing.expectEqual(@as(f32, 2.0), applyBinOp(f32, 0, 1.0, 2.0, .max));
+    try testing.expectEqual(@as(f32, 2.0), applyBinOp(f32, 0, 2.0, 1.0, .max));
     const neg_zero: f32 = -@as(f32, 0.0);
-    try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(applyBinOp(f32, neg_zero, 0.0, .min))));
-    try testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(applyBinOp(f32, 0.0, neg_zero, .min))));
-    try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(applyBinOp(f32, neg_zero, 0.0, .max))));
+    try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(applyBinOp(f32, 0, neg_zero, 0.0, .min))));
+    try testing.expectEqual(@as(u32, 0x8000_0000), @as(u32, @bitCast(applyBinOp(f32, 0, 0.0, neg_zero, .min))));
+    try testing.expectEqual(@as(u32, 0), @as(u32, @bitCast(applyBinOp(f32, 0, neg_zero, 0.0, .max))));
 }
 
 test "execUnaryFloat: reciprocal of zero is IEEE infinity, not zero" {
@@ -1076,10 +1094,10 @@ test "ADDSUBPS/ADDSUBPD alternate add and sub per lane" {
     };
     execute(&cpu, ps);
     const r: [4]f32 = @bitCast(cpu.xmm[0]);
-    try testing.expectEqual(@as(f32, 11), r[0]);
-    try testing.expectEqual(@as(f32, 8), r[1]);
-    try testing.expectEqual(@as(f32, 13), r[2]);
-    try testing.expectEqual(@as(f32, 6), r[3]);
+    try testing.expectEqual(@as(f32, 9), r[0]);
+    try testing.expectEqual(@as(f32, 12), r[1]);
+    try testing.expectEqual(@as(f32, 7), r[2]);
+    try testing.expectEqual(@as(f32, 14), r[3]);
 
     cpu.xmm[0] = @bitCast([2]f64{ 10, 10 });
     cpu.xmm[1] = @bitCast([2]f64{ 1, 2 });
@@ -1095,8 +1113,8 @@ test "ADDSUBPS/ADDSUBPD alternate add and sub per lane" {
     };
     execute(&cpu, pd);
     const d: [2]f64 = @bitCast(cpu.xmm[0]);
-    try testing.expectEqual(@as(f64, 11), d[0]);
-    try testing.expectEqual(@as(f64, 8), d[1]);
+    try testing.expectEqual(@as(f64, 9), d[0]);
+    try testing.expectEqual(@as(f64, 12), d[1]);
 }
 
 test "CVTPS2PI rounds and CVTTPS2PI truncates the two low lanes into MMX" {
@@ -1293,4 +1311,67 @@ test "SQRTPD and the PD to PI conversions read memory" {
     try testing.expectEqual([2]i32{ 9, 2 }, @as([2]i32, @bitCast(cpu.getMmx(0))));
     step(&cpu, &.{ 0x66, 0x0F, 0x2A, 0xC0 }); // CVTPI2PD xmm0, mm0
     try testing.expectEqual([2]f64{ 9, 2 }, @as([2]f64, @bitCast(cpu.xmm[0])));
+}
+
+test "a NaN result is the first operand's NaN, quieted, or the negative default" {
+    var mem: [64]u8 = @splat(0);
+    const a: u32 = 0x7F812345; // signaling
+    const b: u32 = 0xFFC00007;
+    const one: u32 = @bitCast(@as(f32, 1));
+    // ADDPS, SUBPS, MULPS, DIVPS, ADDSUBPS
+    for ([_][]const u8{
+        &.{ 0x0F, 0x58, 0xC1 },
+        &.{ 0x0F, 0x5C, 0xC1 },
+        &.{ 0x0F, 0x59, 0xC1 },
+        &.{ 0x0F, 0x5E, 0xC1 },
+        &.{ 0xF2, 0x0F, 0xD0, 0xC1 },
+    }) |code| {
+        errdefer std.debug.print("instruction {x}\n", .{code});
+        var cpu = distinctCpu(&mem);
+        cpu.xmm[0] = @bitCast([4]u32{ a, a, b, one });
+        cpu.xmm[1] = @bitCast([4]u32{ b, b, a, b });
+        step(&cpu, code);
+        try testing.expectEqual([4]u32{ a | 0x400000, a | 0x400000, b, b }, @as([4]u32, @bitCast(cpu.xmm[0])));
+    }
+    var cpu = distinctCpu(&mem);
+    cpu.xmm[0] = @bitCast([4]f32{ std.math.inf(f32), 0, 0, 0 });
+    step(&cpu, &.{ 0x0F, 0x5C, 0xC0 }); // SUBPS: inf - inf
+    try testing.expectEqual(@as(u32, 0xFFC00000), @as(u32, @truncate(cpu.xmm[0])));
+    cpu.xmm[0] = @bitCast([4]f32{ -1, 4, 9, 16 });
+    step(&cpu, &.{ 0x0F, 0x51, 0xC0 }); // SQRTPS
+    try testing.expectEqual([4]u32{ 0xFFC00000, 0x40000000, 0x40400000, 0x40800000 }, @as([4]u32, @bitCast(cpu.xmm[0])));
+}
+
+test "CVTPD2DQ rounds and CVTTPD2DQ truncates" {
+    var mem: [64]u8 = @splat(0);
+    var cpu = distinctCpu(&mem);
+    cpu.xmm[1] = @bitCast([2]f64{ 1.75, -2.75 });
+    step(&cpu, &.{ 0xF2, 0x0F, 0xE6, 0xC1 }); // CVTPD2DQ
+    try testing.expectEqual([4]i32{ 2, -3, 0, 0 }, @as([4]i32, @bitCast(cpu.xmm[0])));
+    step(&cpu, &.{ 0x66, 0x0F, 0xE6, 0xC1 }); // CVTTPD2DQ
+    try testing.expectEqual([4]i32{ 1, -2, 0, 0 }, @as([4]i32, @bitCast(cpu.xmm[0])));
+}
+
+test "MXCSR rounding control governs arithmetic and narrowing" {
+    var mem: [64]u8 = @splat(0);
+    for ([_]struct { u32, u32, u32, u32 }{
+        // 1/3 and sqrt(2) as f32 bits, then 0x7FFFFFFF as f32
+        .{ 0x1F80, 0x3EAAAAAB, 0x3FB504F3, 0x4F000000 },
+        .{ 0x3F80, 0x3EAAAAAA, 0x3FB504F3, 0x4EFFFFFF }, // down
+        .{ 0x5F80, 0x3EAAAAAB, 0x3FB504F4, 0x4F000000 }, // up
+        .{ 0x7F80, 0x3EAAAAAA, 0x3FB504F3, 0x4EFFFFFF }, // toward zero
+    }) |case| {
+        var cpu = distinctCpu(&mem);
+        cpu.mxcsr = case[0];
+        cpu.ecx = 0x7FFFFFFF;
+        cpu.xmm[0] = @bitCast([4]f32{ 1, 0, 0, 0 });
+        cpu.xmm[1] = @bitCast([4]f32{ 3, 0, 0, 0 });
+        cpu.xmm[2] = @bitCast([4]f32{ 2, 0, 0, 0 });
+        step(&cpu, &.{ 0xF3, 0x0F, 0x5E, 0xC1 }); // DIVSS xmm0, xmm1
+        step(&cpu, &.{ 0xF3, 0x0F, 0x51, 0xD2 }); // SQRTSS xmm2, xmm2
+        step(&cpu, &.{ 0xF3, 0x0F, 0x2A, 0xD9 }); // CVTSI2SS xmm3, ecx
+        for (cpu.xmm[0..4], [_]?u32{ case[1], null, case[2], case[3] }) |xmm, want| {
+            if (want) |bits| try testing.expectEqual(bits, @as(u32, @truncate(xmm)));
+        }
+    }
 }
