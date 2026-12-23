@@ -1169,6 +1169,7 @@ pub fn putChildDirectory(child_env: *std.process.Environ.Map, directory: ?[]cons
     const win_dir = directory orelse current[0..path_utils.copyCurrentDirectory(&current)];
     var host_buf: [1024]u8 = undefined;
     var host_dir: []const u8 = host_buf[0..path_utils.toHostPath(win_dir, &host_buf)];
+    if (host_dir.len == 0) return directory == null; // It did not fit.
     var resolved_buf: [1024]u8 = undefined;
     if (directory != null) {
         const dir = std.Io.Dir.cwd();
@@ -1179,10 +1180,10 @@ pub fn putChildDirectory(child_env: *std.process.Environ.Map, directory: ?[]cons
         opened.close(runtime.io());
     }
     var root_buf: [1024]u8 = undefined;
-    const root = root_buf[0..host_io.getCwd(&root_buf)];
+    const root = root_buf[0 .. std.Io.Dir.cwd().realPath(runtime.io(), &root_buf) catch 0];
     var absolute_buf: [2050]u8 = undefined;
-    const absolute = if (host_dir[0] == '/') host_dir else std.mem.print(&absolute_buf, "{s}/{s}", .{ root, host_dir }) catch "";
-    if (host_dir.len == 0 or absolute.len == 0 or absolute.len > @import("../../config.zig").max_guest_cwd_len) return directory == null;
+    const absolute = if (host_dir[0] == '/') host_dir else if (root.len == 0) "" else std.mem.print(&absolute_buf, "{s}/{s}", .{ root, host_dir }) catch "";
+    if (absolute.len == 0 or absolute.len > @import("../../config.zig").max_guest_cwd_len) return directory == null;
     putChildSetting(child_env, "ZINE_CWD", absolute);
     return true;
 }
@@ -3128,6 +3129,7 @@ test "a child starts in the directory it is given" {
     try std.testing.expect(putChildDirectory(&child_env, dir));
     try std.testing.expectEqualStrings(dir, child_env.get("ZINE_CWD").?);
     try std.testing.expect(!putChildDirectory(&child_env, "C:\\no such directory"));
+    try std.testing.expect(!putChildDirectory(&child_env, "C:\\" ++ @as([2000]u8, @splat('d'))));
     // Without one, where this guest is, also below C:.
     var saved: [path_utils.current_directory.len]u8 = undefined;
     const saved_len = path_utils.copyCurrentDirectory(&saved);
@@ -3135,9 +3137,12 @@ test "a child starts in the directory it is given" {
     path_utils.setCurrentDirectory("C:\\sub");
     try std.testing.expect(putChildDirectory(&child_env, null));
     var root_buf: [1024]u8 = undefined;
-    const root = root_buf[0..host_io.getCwd(&root_buf)];
+    const root = root_buf[0..try std.Io.Dir.cwd().realPath(io, &root_buf)];
     var want_buf: [1100]u8 = undefined;
     try std.testing.expectEqualStrings(try std.mem.print(&want_buf, "{s}/drive_c/sub", .{root}), child_env.get("ZINE_CWD").?);
+    // Its host path does not fit: the child starts where this process did.
+    path_utils.setCurrentDirectory("C:\\" ++ @as([1020]u8, @splat('d')));
+    try std.testing.expect(putChildDirectory(&child_env, null));
 }
 
 test "UnhandledExceptionFilter reads 32-bit exception pointers" {
