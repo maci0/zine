@@ -121,7 +121,22 @@ const Template = struct {
     cy: i32 = 0,
     items: []const Item = &.{},
 
-    const Item = struct { id: u16, style: u32, class: []const u8, text: []const u8, x: i32 = 0, y: i32 = 0, cx: i32 = 0, cy: i32 = 0 };
+    const Item = struct {
+        id: u16,
+        style: u32,
+        class: []const u8,
+        text: []const u8,
+        x: i32 = 0,
+        y: i32 = 0,
+        cx: i32 = 0,
+        cy: i32 = 0,
+        /// Its place in pixels: MapDialogRect.
+        fn pixels(item: Item) user32.RECT {
+            var rect: user32.RECT = .{ .left = item.x, .top = item.y, .right = item.x +| item.cx, .bottom = item.y +| item.cy };
+            _ = stub_MapDialogRect(0, x86_memory.hostToGuest(@intFromPtr(&rect)));
+            return rect;
+        }
+    };
 };
 
 /// Popup dialogs on screen, the one in front last. The frontends show one at a
@@ -193,7 +208,7 @@ fn addControls(hwnd: usize, hInstance: usize, template: *const Template, no_fail
             const info = user32.getWindowInfoLocked(control) orelse return true;
             // IDC_STATIC is -1, kept in 16 bits.
             const id: i32 = if (item.id == 0xFFFF) -1 else item.id;
-            info.* = .{ .hwnd = control, .id = item.id, .ctrl_id = id, .style = @bitCast(item.style | w32.WS_CHILD), .parent = hwnd, .template = true };
+            info.* = .{ .hwnd = control, .id = item.id, .ctrl_id = id, .style = @bitCast(item.style | w32.WS_CHILD), .parent = hwnd, .template = true, .rect = item.pixels() };
             if (class) |c| {
                 info.class = c.atom;
                 info.proc = c.class.lpfnWndProc;
@@ -235,6 +250,9 @@ fn createDialog(hInstance: usize, data: ?[]const u8, owner: usize, proc: usize, 
     const template = &parsed.value;
     const style, const exstyle = templateStyle(bytes);
 
+    // No class name: that of dialogs, which has no WM_CREATE for the guest.
+    const frame: Template.Item = .{ .id = 0, .style = style, .class = "", .text = template.title, .x = template.x, .y = template.y, .cx = template.cx, .cy = template.cy };
+
     // The first modal dialog has a fixed handle, which the window text calls know.
     var hwnd = DIALOG_HWND;
     if (running == null or user32.findWindowInfo(hwnd) != null) {
@@ -245,15 +263,14 @@ fn createDialog(hInstance: usize, data: ?[]const u8, owner: usize, proc: usize, 
         user32.window_info_mutex.lock();
         defer user32.window_info_mutex.unlock();
         if (user32.getWindowInfoLocked(hwnd)) |info| {
-            info.* = .{ .hwnd = hwnd, .proc = proc, .style = @bitCast(style), .exstyle = @bitCast(exstyle), .parent = owner };
+            // DialogBox shows its dialog whatever the template says.
+            info.* = .{ .hwnd = hwnd, .proc = proc, .style = @bitCast(style | if (running != null) user32.WS_VISIBLE else 0), .exstyle = @bitCast(exstyle), .parent = owner, .rect = frame.pixels() };
             std.mem.writeInt(u32, info.extra[4..8], @truncate(proc), .little); // DWL_DLGPROC
         }
     }
     if (running) |m| m.hwnd = hwnd;
     if (trace.enable_tracing) trace.print("USER32: dialog {x} owner={x} dlgproc={x} controls={d}\n", .{ hwnd, owner, proc, template.items.len });
 
-    // The class atom of dialogs. Their own class has no WM_CREATE for the guest.
-    const frame: Template.Item = .{ .id = 0, .style = style, .class = "", .text = template.title, .x = template.x, .y = template.y, .cx = template.cx, .cy = template.cy };
     if (!creationAllowed(hwnd, hInstance, owner, 0, style, exstyle, frame, false)) {
         user32.removeWindowInfo(hwnd);
         return 0;
@@ -297,8 +314,8 @@ fn creationAllowed(hwnd: usize, hInstance: usize, parent: usize, id: usize, styl
     const class = strings[256..512];
     title[ansi.fromUtf8(item.text, title[0..255]).len] = 0;
     class[ansi.fromUtf8(item.class, class[0..255]).len] = 0;
-    // Dialog units to pixels: MapDialogRect.
-    const cs = window.newCreateStruct(exstyle, style, @divTrunc(item.x * 7, 4), @divTrunc(item.y * 15, 8), @divTrunc(item.cx * 7, 4), @divTrunc(item.cy * 15, 8), parent, id, .{
+    const place = item.pixels();
+    const cs = window.newCreateStruct(exstyle, style, place.left, place.top, place.right - place.left, place.bottom - place.top, parent, id, .{
         .class = if (item.class.len == 0) WC_DIALOG else x86_memory.hostToGuest(@intFromPtr(class)),
         .name = x86_memory.hostToGuest(@intFromPtr(title)),
         .instance = hInstance,
@@ -561,7 +578,7 @@ fn sendDialogCommand(hDlg: usize, ctrl_id: u32) void {
 }
 
 const DLGKB_WS_TABSTOP: u32 = 0x00010000;
-const DLGKB_WS_VISIBLE: u32 = 0x10000000;
+const DLGKB_WS_VISIBLE = user32.WS_VISIBLE;
 const DLGKB_WS_DISABLED: u32 = 0x08000000;
 const DLGKB_BS_DEFPUSHBUTTON: u32 = 0x00000001;
 const DLGKB_IDCANCEL: u32 = 2;

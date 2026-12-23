@@ -54,6 +54,7 @@ pub const SM_CYEDGE: i32 = 2;
 
 // --- Win32 Style Constants ---
 
+pub const WS_VISIBLE: u32 = 0x10000000;
 pub const WS_BORDER: u32 = 0x00800000;
 pub const WS_CAPTION: u32 = 0x00C00000; // WS_BORDER | WS_DLGFRAME
 pub const WS_DLGFRAME: u32 = 0x00400000;
@@ -225,6 +226,8 @@ pub const WindowInfo = struct {
     class: u16 = 0,
     /// cbWndExtra bytes. Windows 9x allowed 40.
     extra: [40]u8 = @splat(0),
+    /// Its place in the parent's client area; null for the main window.
+    rect: ?RECT = null,
     /// A control of a dialog template: it paints itself.
     template: bool = false,
     // Per-window class-long storage for GetClassLong/SetClassLong:
@@ -629,7 +632,8 @@ pub fn wakeQueue() void {
 pub var pending_command: ?u32 = null;
 pub var pending_command_mutex: platform_mod.Mutex = .{};
 
-pub var pending_messages: [32]MSG = undefined;
+/// A program that posts to itself for a while must not lose its WM_QUIT.
+pub var pending_messages: [1024]MSG = undefined;
 pub var pending_messages_head: usize = 0;
 pub var pending_messages_tail: usize = 0;
 
@@ -773,10 +777,15 @@ pub fn childWithId(parent: usize, id: i32) usize {
 
 /// Posts a message to the queue targeting a specific hwnd.
 pub fn postMessageTo(hwnd: usize, message: u32, wParam: usize, lParam: isize) void {
+    _ = tryPostMessage(hwnd, message, wParam, lParam);
+}
+
+/// False when the queue is full.
+pub fn tryPostMessage(hwnd: usize, message: u32, wParam: usize, lParam: isize) bool {
     defer wakeQueue(); // After the unlock: the woken pump takes the lock.
     pending_command_mutex.lock();
     defer pending_command_mutex.unlock();
-    _ = enqueuePendingMessage(makeMsg(hwnd, message, wParam, lParam));
+    return enqueuePendingMessage(makeMsg(hwnd, message, wParam, lParam));
 }
 
 pub fn postGenericMessage(msg_id: u32, wParam: usize, lParam: isize) void {

@@ -16,42 +16,46 @@ const kernel32_time = @import("../kernel32/time.zig");
 const kernel32_error = @import("../kernel32/error.zig");
 const kernel32_sync = @import("../kernel32/sync.zig");
 
+/// The messages a GetMessage or PeekMessage call asks for.
+const Filter = struct {
+    hwnd: usize = 0,
+    min: u32 = 0,
+    max: u32 = 0,
+
+    fn inRange(filter: Filter, message: u32) bool {
+        return (filter.min == 0 and filter.max == 0) or (message >= filter.min and message <= filter.max);
+    }
+
+    /// WM_QUIT gets through every filter, a child's message through that of its
+    /// parent.
+    fn takes(filter: Filter, message: u32, hwnd: usize) bool {
+        if (message == w32.WM_QUIT) return true;
+        return filter.inRange(message) and (filter.hwnd == 0 or filter.hwnd == hwnd or window.IsChild(filter.hwnd, hwnd) != 0);
+    }
+};
+
 pub fn PeekMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilterMax: u32, wRemoveMsg: u32) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    _ = wMsgFilterMin;
-    _ = wMsgFilterMax;
+    const filter: Filter = .{ .hwnd = hWnd, .min = wMsgFilterMin, .max = wMsgFilterMax };
     const removed = (wRemoveMsg & w32.PM_REMOVE) != 0;
     while (true) {
-        const found = peekMessage(lpMsg, wRemoveMsg);
+        const found = peekMessage(lpMsg, filter, removed);
         if (found == 0 or hook.filterMessage(lpMsg, removed)) return found;
         // A keystroke the hook discards leaves the queue even after a peek.
-        if (!removed) _ = peekMessage(lpMsg, w32.PM_REMOVE);
+        if (!removed) _ = peekMessage(lpMsg, filter, true);
     }
 }
 
-fn peekMessage(lpMsg: *user32.MSG, wRemoveMsg: u32) i32 {
-    {
-        renderer.pollHostEvents();
-    }
-
-    // Scope the mutex to just the message queue checks. The WM_PAINT branch
-    // below collects its dispatch targets under the lock and runs them after
-    // releasing it (see paint_infos): a child WndProc runs guest code that
-    // may PostMessage/PeekMessage, and the spinlock is not reentrant, so
-    // dispatching under it self-deadlocked the pumping thread.
-    var paint_infos: ?@TypeOf(user32.snapshotAllWindowInfo()) = null;
-    var paint_proc: usize = 0;
+fn peekMessage(lpMsg: *user32.MSG, filter: Filter, remove: bool) i32 {
+    renderer.pollHostEvents();
+    const main_hwnd = user32.getGlobalHwnd();
+    var paint = false;
     {
         user32.pending_command_mutex.lock();
         defer user32.pending_command_mutex.unlock();
 
-        if (!user32.getHasActivated()) {
-            lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_ACTIVATE, w32.WA_ACTIVE, 0);
-
-            if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
-                if (trace.enable_tracing) trace.print("USER32: PeekMessageA -> Returning WM_ACTIVATE\n", .{});
-                user32.setHasActivated(true);
-            }
+        if (!user32.getHasActivated() and filter.takes(w32.WM_ACTIVATE, main_hwnd)) {
+            lpMsg.* = user32.makeMsg(main_hwnd, w32.WM_ACTIVATE, w32.WA_ACTIVE, 0);
+            if (remove) user32.setHasActivated(true);
             return 1;
         }
 
@@ -60,65 +64,55 @@ fn peekMessage(lpMsg: *user32.MSG, wRemoveMsg: u32) i32 {
         const AA = struct {
             var sent: bool = false;
         };
-        if (!AA.sent) {
-            lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_ACTIVATEAPP, 1, 0); // TRUE = app is being activated
-            if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
-                if (trace.enable_tracing) trace.print("USER32: PeekMessageA -> Returning WM_ACTIVATEAPP\n", .{});
-                AA.sent = true;
-            }
+        if (!AA.sent and filter.takes(w32.WM_ACTIVATEAPP, main_hwnd)) {
+            lpMsg.* = user32.makeMsg(main_hwnd, w32.WM_ACTIVATEAPP, 1, 0); // TRUE = app is being activated
+            if (remove) AA.sent = true;
             return 1;
         }
 
         if (user32.pending_command) |cmd_id| {
-            lpMsg.* = user32.commandMsg(cmd_id);
-
-            if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
-                if (trace.enable_tracing) trace.print("USER32: PeekMessageA -> Returning WM_COMMAND({d})\n", .{cmd_id});
-                user32.pending_command = null;
+            const msg = user32.commandMsg(cmd_id);
+            if (filter.takes(msg.message, msg.hwnd)) {
+                lpMsg.* = msg;
+                if (remove) user32.pending_command = null;
+                return 1;
             }
+        }
+
+        const queue = &user32.pending_messages;
+        var at = user32.pending_messages_tail;
+        while (at != user32.pending_messages_head) : (at = (at + 1) % queue.len) {
+            if (!filter.takes(queue[at].message, queue[at].hwnd)) continue;
+            lpMsg.* = queue[at];
+            if (!remove) return 1;
+            // The ones before it move up into its slot.
+            while (at != user32.pending_messages_tail) {
+                const before = (at + queue.len - 1) % queue.len;
+                queue[at] = queue[before];
+                at = before;
+            }
+            user32.pending_messages_tail = (at + 1) % queue.len;
             return 1;
         }
 
-        if (user32.pending_messages_tail != user32.pending_messages_head) {
-            lpMsg.* = user32.pending_messages[user32.pending_messages_tail];
-            if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
-                user32.pending_messages_tail = (user32.pending_messages_tail + 1) % user32.pending_messages.len;
-            }
-            return 1;
+        if (user32.getNeedsPaint() and filter.takes(w32.WM_PAINT, main_hwnd)) {
+            lpMsg.* = user32.makeMsg(main_hwnd, w32.WM_PAINT, 0, 0);
+            if (!remove) return 1;
+            user32.setNeedsPaint(false);
+            paint = true;
         }
-
-        if (user32.getNeedsPaint()) {
-            if ((wRemoveMsg & w32.PM_REMOVE) != 0) {
-                if (trace.enable_tracing) trace.print("USER32: PeekMessageA -> Dispatching WM_PAINT to all windows\n", .{});
-                user32.setNeedsPaint(false);
-
-                // Collect the child-paint targets now, dispatch after the
-                // lock drops below: callWndProcSafe runs guest code whose
-                // PostMessage/PeekMessage would re-take this non-reentrant
-                // spinlock and spin forever on the same thread.
-                paint_proc = user32.getGlobalWndproc();
-                if (paint_proc != 0) paint_infos = user32.snapshotAllWindowInfo();
-            }
-            // Return WM_PAINT for the main form
-            lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_PAINT, 0, 0);
-            return 1;
+    }
+    if (paint) {
+        // The windows with a procedure of their own paint now, with no lock held:
+        // they may post or peek. The caller gets the main window's WM_PAINT.
+        const infos = user32.snapshotAllWindowInfo();
+        for (infos.entries[0..infos.count]) |*info| {
+            if (info.proc == 0 or info.hwnd == main_hwnd) continue;
+            if (trace.enable_tracing) trace.print("USER32: WM_PAINT dispatch child hwnd={x} proc={x}\n", .{ info.hwnd, info.proc });
+            var err: u32 = 0;
+            _ = user32.callWndProcSafe(info.proc, info.hwnd, w32.WM_PAINT, 0, 0, &err);
         }
-    } // mutex released here
-
-    // Dispatch the collected child WM_PAINTs with no message-queue lock held,
-    // so a WndProc that posts or peeks re-enters freely (mirrors the modal
-    // dialog loop in dialog.zig, which dispatches outside the lock).
-    if (paint_infos) |*targets| {
-        for (targets.entries[0..targets.count]) |*info| {
-            if (info.hwnd != 0 and info.hwnd != user32.getGlobalHwnd() and !(info.template and info.proc == 0)) {
-                // Use per-window WndProc if set, else class WndProc
-                const wp = if (info.proc != 0) info.proc else paint_proc;
-                if (trace.enable_tracing) trace.print("USER32: WM_PAINT dispatch child hwnd={x} proc={x}\n", .{ info.hwnd, wp });
-                var err: u32 = 0;
-                _ = user32.callWndProcSafe(wp, info.hwnd, w32.WM_PAINT, 0, 0, &err);
-                if (trace.enable_tracing and err != 0) trace.print("USER32: WM_PAINT dispatch child hwnd={x} FAILED (err={d})\n", .{ info.hwnd, err });
-            }
-        }
+        return 1;
     }
 
     // Check for expired SetTimer-based timers — WM_TIMER has lowest priority (after WM_PAINT)
@@ -128,14 +122,13 @@ fn peekMessage(lpMsg: *user32.MSG, wRemoveMsg: u32) i32 {
     // timers fire never or continuously. Claim under timers_mutex, the
     // same lock the dispatcher thread claims with: one elapsed period is
     // one WM_TIMER, whichever producer wins it (PM_NOREMOVE only peeks).
-    const now = runtime.monoMilliTimestamp();
-    const due = if ((wRemoveMsg & w32.PM_REMOVE) != 0)
-        input.claimDueTimer(now)
-    else
-        input.peekDueTimer(now);
-    if (due) |timer| {
-        lpMsg.* = timer.message();
-        return 1;
+    // Only the message range is looked at: a timer of another window counts.
+    if (filter.inRange(w32.WM_TIMER)) {
+        const now = runtime.monoMilliTimestamp();
+        if (if (remove) input.claimDueTimer(now) else input.peekDueTimer(now)) |timer| {
+            lpMsg.* = timer.message();
+            return 1;
+        }
     }
 
     // Multimedia timer callbacks fire directly from the timer thread
@@ -159,7 +152,12 @@ fn peekMessage(lpMsg: *user32.MSG, wRemoveMsg: u32) i32 {
 pub fn TranslateMessage(lpMsg: ?*user32.MSG) callconv(w32cc.WINAPI) i32 {
     const msg = lpMsg orelse return 0;
     if (msg.message == w32.WM_KEYDOWN or msg.message == w32.WM_SYSKEYDOWN) {
-        if (charFromVk(@intCast(msg.wParam & 0xFF))) |ch| {
+        // The FLTK thread updates the shift byte from its own event callback, so
+        // the read takes the lock the table's contract names.
+        renderer.input_mutex.lock();
+        const shift = (renderer.keyboard_state[0x10] & 0x80) != 0; // VK_SHIFT
+        renderer.input_mutex.unlock();
+        if (charFromVk(@intCast(msg.wParam & 0xFF), shift)) |ch| {
             const char_msg = if (msg.message == w32.WM_SYSKEYDOWN) w32.WM_SYSCHAR else w32.WM_CHAR;
             user32.postMessageTo(@as(usize, msg.hwnd), char_msg, ch, @as(isize, @intCast(@as(i32, @bitCast(msg.lParam)))));
             return 1;
@@ -168,15 +166,8 @@ pub fn TranslateMessage(lpMsg: ?*user32.MSG) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
-/// Map a virtual key code to the character it produces (US layout), honoring
-/// the Shift state tracked in renderer.keyboard_state.
-fn charFromVk(vk: u8) ?usize {
-    // The FLTK thread updates the shift byte from its own event callback, so
-    // the read takes the lock the table's contract names.
-    renderer.input_mutex.lock();
-    const shift = (renderer.keyboard_state[0x10] & 0x80) != 0; // VK_SHIFT
-    renderer.input_mutex.unlock();
-
+/// Map a virtual key code to the character it produces (US layout).
+pub fn charFromVk(vk: u8, shift: bool) ?u8 {
     if (vk >= 0x30 and vk <= 0x39) {
         // Digits: unshifted '0'-'9', shifted ")!@#$%^&*("
         const shifted = ")!@#$%^&*(";
@@ -233,16 +224,10 @@ pub fn DispatchMessageA(lpMsg: *user32.MSG) callconv(w32cc.WINAPI) isize {
             const hwnd = @as(usize, msg.hwnd);
             const vk = msg.wParam & 0xFF;
             if ((vk == 0x20 or vk == 0x0D) and hwnd != user32.getEditHwnd()) {
-                var cls_buf: [max_control_class_len]u8 = undefined;
-                if (copyControlClass(hwnd, &cls_buf)) |cls| {
-                    if (std.ascii.eqlIgnoreCase(cls, "Button")) {
-                        if (user32.snapshotWindowInfo(hwnd)) |info| {
-                            if (trace.enable_tracing) trace.print("USER32: Button hwnd={x} activated via key {x} -> WM_COMMAND({d}) to parent {x}\n", .{ hwnd, vk, @as(u32, @intCast(info.id)), info.parent });
-                            notifyButtonParent(hwnd, info.id);
-                            return 1;
-                        }
-                    }
-                }
+                if (isButton(hwnd)) if (user32.snapshotWindowInfo(hwnd)) |info| {
+                    notifyButtonParent(hwnd, info.id);
+                    return 1;
+                };
             }
         }
 
@@ -295,6 +280,8 @@ pub fn GetMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilt
         // guest time and not after the same number of host iterations.
         if (waited_ns >= paint_interval_ns) {
             waited_ns = 0;
+            const filter: Filter = .{ .hwnd = hWnd, .min = wMsgFilterMin, .max = wMsgFilterMax };
+            if (!filter.takes(w32.WM_PAINT, user32.getGlobalHwnd())) continue;
             lpMsg.* = user32.makeMsg(user32.getGlobalHwnd(), w32.WM_PAINT, 0, 0);
             return 1;
         }
@@ -309,8 +296,9 @@ pub fn GetMessageA(lpMsg: *user32.MSG, hWnd: usize, wMsgFilterMin: u32, wMsgFilt
 pub fn PostMessageA(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("USER32: PostMessageA(hwnd={x}, Msg={x})\n", .{ hWnd, Msg });
 
-    user32.postMessageTo(if (hWnd == 0) user32.getGlobalHwnd() else hWnd, Msg, wParam, lParam);
-    return 1;
+    if (user32.tryPostMessage(if (hWnd == 0) user32.getGlobalHwnd() else hWnd, Msg, wParam, lParam)) return 1;
+    kernel32_error.SetLastError(1816); // ERROR_NOT_ENOUGH_QUOTA
+    return 0;
 }
 
 pub fn PostQuitMessage(nExitCode: i32) callconv(w32cc.WINAPI) void {
@@ -352,14 +340,13 @@ fn sendMessage(comptime api: []const u8, hWnd: usize, Msg: u32, wParam: usize, l
     }
 
     // BUTTON class: checkbox/radio state (BM_*) and simulated clicks.
-    var btn_cls_buf: [max_control_class_len]u8 = undefined;
-    if (copyControlClass(hWnd, &btn_cls_buf)) |cls| {
-        if (std.ascii.eqlIgnoreCase(cls, "Button")) {
+    if (isButton(hWnd)) {
+        {
             const bs = buttonStateAlloc(hWnd) orelse return 0;
             switch (Msg) {
                 0x00F0 => return @intCast(bs.checked), // BM_GETCHECK
                 0x00F1 => { // BM_SETCHECK
-                    const want: u32 = if (wParam != 0) 1 else 0;
+                    const want: u32 = @truncate(wParam & 3); // BST_*
                     _ = setButtonChecked(hWnd, want);
                     renderer.updateControlChecked(controlIdOf(hWnd), want != 0);
                     return 1;
@@ -403,6 +390,12 @@ fn sendMessage(comptime api: []const u8, hWnd: usize, Msg: u32, wParam: usize, l
         }
     }
 
+    return controlProc(hWnd, Msg, wParam, lParam, wide);
+}
+
+/// What a system control does with a message. SetWindowLong gives a subclassing
+/// guest 0 for its procedure, so CallWindowProc comes here for that.
+pub fn controlProc(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: bool) isize {
     if (Msg == 0x000E) return getWindowText(hWnd, 0, 0, wide); // WM_GETTEXTLENGTH
 
     // ListBox messages (LB_*)
@@ -847,9 +840,7 @@ pub fn toggleAutoButton(ctrl_id: u32) void {
     for (all_infos.entries[0..all_infos.count]) |*entry| {
         if (entry.id != @as(i32, @intCast(ctrl_id)) or (popup != 0 and entry.parent != popup)) continue;
         const hwnd = entry.hwnd;
-        var cls_buf: [max_control_class_len]u8 = undefined;
-        const cls = copyControlClass(hwnd, &cls_buf) orelse continue;
-        if (!std.ascii.eqlIgnoreCase(cls, "Button")) continue;
+        if (!isButton(hwnd)) continue;
         const bs = applyAutoButtonClickLocked(hwnd) orelse return;
         if (buttonTypeOf(hwnd) == 9) uncheckRadioGroup(hwnd);
         renderer.updateControlChecked(@intCast(ctrl_id), bs.checked != 0);
@@ -1003,15 +994,79 @@ fn listBoxAddString(st: *ListBoxState, idx: i32, text: []const u8) i32 {
     return @intCast(at);
 }
 
-/// Text of a guest item struct (HDITEM, TVINSERTSTRUCT, LVITEM, TCITEM): the
-/// string its `psz_off` field points at, or "" unless `mask_bit` marks that
-/// field valid. These structs come from the ANSI messages; the wide ones have
-/// their own numbers.
-fn guestItemText(lParam: isize, mask_off: usize, mask_bit: u32, psz_off: usize, buf: *LbText) []const u8 {
-    const item = @as([*]const u8, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)))));
-    const mask = std.mem.readInt(u32, item[mask_off..][0..4], .little);
-    const psz = std.mem.readInt(u32, item[psz_off..][0..4], .little);
-    return if ((mask & mask_bit) != 0 and psz != 0) user32.guestText(psz, false, buf) else "";
+/// Where the item struct of a common control keeps its text.
+const ItemText = struct { mask: u32 = 1, ptr: usize, size: usize };
+
+/// The messages of a common control that carry an item struct: LVITEM, TVITEM,
+/// TCITEM or HDITEM.
+const ItemOp = enum { insert, set, get };
+
+/// The wide form and the ANSI form of a message do the same but for the text.
+/// `text_only` marks the LVM_*ITEMTEXT pair, which passes the item in wParam and
+/// needs no mask.
+fn itemMessage(msg: u32) ?struct { op: ItemOp, wide: bool, text_only: bool = false } {
+    return switch (msg) {
+        0x1005, 0x1305, 0x110C, 0x1203 => .{ .op = .get, .wide = false }, // LVM_, TCM_, TVM_, HDM_GETITEMA
+        0x104B, 0x133C, 0x113E, 0x120B => .{ .op = .get, .wide = true },
+        0x1006, 0x1306, 0x110D, 0x1204 => .{ .op = .set, .wide = false }, // SETITEMA
+        0x104C, 0x133D, 0x113F, 0x120C => .{ .op = .set, .wide = true },
+        0x1007, 0x1307, 0x1100, 0x1201 => .{ .op = .insert, .wide = false }, // INSERTITEMA
+        0x104D, 0x133E, 0x1132, 0x120A => .{ .op = .insert, .wide = true },
+        0x102D => .{ .op = .get, .wide = false, .text_only = true }, // LVM_GETITEMTEXTA
+        0x1073 => .{ .op = .get, .wide = true, .text_only = true },
+        0x102E => .{ .op = .set, .wide = false, .text_only = true }, // LVM_SETITEMTEXTA
+        0x1074 => .{ .op = .set, .wide = true, .text_only = true },
+        else => null,
+    };
+}
+
+/// Partially implemented: an item has its text only. Asking for an image, a
+/// parameter or the text of a list view's other columns fails.
+fn handleItemMsg(st: *ListBoxState, class: enum { tab, list, tree, header }, msg: u32, wParam: usize, lParam: isize) ?isize {
+    const what = itemMessage(msg) orelse return null;
+    // Only these two tell a failed insertion with -1; a tree gives NULL.
+    const failed: isize = if (what.op == .insert and class != .tree) -1 else 0;
+    if (lParam == 0) return failed;
+    const layout: ItemText = switch (class) {
+        .tab => .{ .ptr = 12, .size = 16 },
+        .list => .{ .ptr = 20, .size = 24 },
+        .tree => .{ .ptr = 16, .size = 20 },
+        .header => .{ .mask = 2, .ptr = 8, .size = 16 },
+    };
+    // TVINSERTSTRUCT has the parent and the place before the item.
+    const start: usize = if (class == .tree and what.op == .insert) 8 else 0;
+    const item: [*]align(1) const u32 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)) + start));
+    // A list view and a tree name the item in the struct, not in wParam.
+    const index: i32 = switch (class) {
+        .tree => if (what.op == .insert) -1 else @bitCast(item[1] -% 1),
+        .list => if (what.text_only) w32val(wParam) else @bitCast(item[1]),
+        else => w32val(wParam),
+    };
+    const other_column = class == .list and item[2] != 0;
+    const text_ptr = item[layout.ptr / 4];
+    const LPSTR_TEXTCALLBACK = 0xFFFF_FFFF;
+    const has_text = (what.text_only or item[0] & layout.mask != 0) and text_ptr != 0 and text_ptr != LPSTR_TEXTCALLBACK;
+    var buf: LbText = undefined;
+    if (what.op == .get) {
+        if (!has_text) return 0;
+        const known = index >= 0 and index < st.count and !other_column;
+        const text = if (known) st.items[@intCast(index)][0..st.item_lens[@intCast(index)]] else "";
+        const n = copyTextToGuest(text, text_ptr, @intCast(@min(item[layout.size / 4], std.math.maxInt(i32))), what.wide);
+        return if (what.text_only) n else @intFromBool(known);
+    }
+    if (other_column) return failed;
+    const text = if (has_text) user32.guestText(text_ptr, what.wide, &buf) else "";
+    if (what.op == .insert) {
+        if (index < 0 and class != .tree) return failed;
+        const at = listBoxAddString(st, index, text);
+        return if (class == .tree) at + 1 else at; // A tree handle is never 0.
+    }
+    if (index < 0 or index >= st.count) return 0;
+    if (has_text) {
+        listBoxStoreItem(st, @intCast(index), text);
+        notifyListboxItems(st);
+    }
+    return 1;
 }
 
 /// Handle ListBox (LB_*) messages. Returns null if the message isn't LB_*.
@@ -1027,49 +1082,59 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
     if (!is_lb and !is_cb and !is_tab and !is_lv and !is_tv and !is_hdr) return null;
     const st = listBoxStateOf(hWnd) orelse return null;
     const is_common = is_tab or is_lv or is_tv or is_hdr;
+    if (is_common) if (handleItemMsg(st, if (is_tab) .tab else if (is_lv) .list else if (is_tv) .tree else .header, Msg, wParam, lParam)) |result| return result;
 
     // Normalize ComboBox (CB_*) / TabControl (TCM_*) / ListView (LVM_*) /
     // TreeView (TVM_*) / Header (HDM_*) message numbers onto the shared
     // item-list ops.
     var op: u32 = Msg;
+    var index: usize = wParam;
     if (is_hdr) {
         op = switch (Msg) {
             0x1200 => 0x018B, // HDM_GETITEMCOUNT
-            0x1201 => 0x01A5, // HDM_INSERTITEMA (HDITEM* in lParam)
             0x1202 => 0x0182, // HDM_DELETEITEM (returns TRUE)
-            0x1203 => 0x0189, // HDM_GETITEMA (HDITEM* in lParam)
-            0x1204 => return 1, // HDM_SETITEMA
-            0x120F => return 0, // HDM_ORDERTOINDEX
             else => return 0,
         };
     } else if (is_tv) {
-        op = switch (Msg) {
-            0x1100 => 0x01A4, // TVM_INSERTITEMA (TVINSERTSTRUCT* in lParam)
-            0x1101 => 0x0182, // TVM_DELETEITEM (returns TRUE)
+        op = blk: switch (Msg) {
+            0x1101 => { // TVM_DELETEITEM: the handle is in lParam
+                index = @as(u32, @truncate(@as(usize, @bitCast(lParam)))) -% 1;
+                // NULL or TVI_ROOT empties the tree.
+                break :blk if (lParam == 0 or index == 0xFFFE_FFFF) 0x0184 else 0x0182;
+            },
             0x1102 => return 1, // TVM_EXPAND
-            0x1104 => return 0, // TVM_GETITEMRECT
             0x1105 => 0x018B, // TVM_GETCOUNT
-            0x110A => return 0, // TVM_GETNEXTITEM
-            0x110B => return 1, // TVM_SELECTITEM
-            0x110C => 0x0189, // TVM_GETITEMA (TVITEM* in lParam)
+            0x110A => return if (wParam == 9) st.cursor + 1 else 0, // TVM_GETNEXTITEM: TVGN_CARET only
+            0x110B => { // TVM_SELECTITEM
+                const item = l32val(lParam) -% 1;
+                if (item < -1 or item >= st.count) return 0;
+                st.cursor = item;
+                return 1;
+            },
             else => return null,
         };
     } else if (is_lv) {
         op = switch (Msg) {
             0x1004 => 0x018B, // LVM_GETITEMCOUNT
-            0x1005 => 0x0189, // LVM_GETITEMA (LVITEM* in lParam)
-            0x1007 => 0x01A1, // LVM_INSERTITEMA (special: LVITEM* in lParam)
             0x1008 => 0x0182, // LVM_DELETEITEM (returns TRUE)
             0x1009 => 0x0184, // LVM_DELETEALLITEMS
             0x101B => 0x01A2, // LVM_INSERTCOLUMNA (count columns)
-            0x102B => { // LVM_SETITEMSTATE: select item (wParam = index)
-                const idx: usize = @intCast(wParam);
-                if (idx < st.count) st.cursor = @intCast(idx);
+            0x100C => { // LVM_GETNEXTITEM: the item after wParam, or the selected one
+                const after = w32val(wParam);
+                const next = if (lParam & 3 != 0) st.cursor else after + 1; // LVNI_FOCUSED, LVNI_SELECTED
+                return if (next > after and next < st.count) next else -1;
+            },
+            0x102B => { // LVM_SETITEMSTATE: one item is selected at most
+                const at = w32val(wParam); // -1 for all of them
+                if (lParam == 0 or at < -1 or at >= st.count) return 0;
+                const item: [*]align(1) const u32 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
+                const LVIS_SELECTED = 2;
+                if (item[4] & LVIS_SELECTED != 0) {
+                    if (item[3] & LVIS_SELECTED != 0) st.cursor = @max(at, 0) else if (at == -1 or at == st.cursor) st.cursor = -1;
+                }
                 return 1;
             },
-            0x102C => return if (st.cursor >= 0) @as(isize, 1) else 0, // LVM_GETITEMSTATE (selected)
-            0x102D => 0x0189, // LVM_GETITEMTEXTA (LVITEM* in lParam)
-            0x102E => 0x01A3, // LVM_SETITEMTEXTA (LVITEM* in lParam)
+            0x102C => return if (st.cursor >= 0 and st.cursor == w32val(wParam)) lParam & 3 else 0, // LVM_GETITEMSTATE: focused and selected
             0x1032 => return if (st.cursor >= 0) @as(isize, 1) else 0, // LVM_GETSELECTEDCOUNT
             else => return null,
         };
@@ -1080,9 +1145,7 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
             0x1304 => 0x018B, // TCM_GETITEMCOUNT
             0x1308 => 0x0182, // TCM_DELETEITEM
             0x1309 => 0x0184, // TCM_DELETEALLITEMS
-            0x1305 => 0x0189, // TCM_GETITEMA (text out via TCITEM*)
-            0x1307 => 0x01A0, // TCM_INSERTITEMA (special: TCITEM* in lParam)
-            0x1301, 0x1302, 0x1303, 0x1306, 0x130A, 0x130D, 0x130E, 0x130F, 0x1310, 0x1311, 0x1312, 0x1313 => return 0,
+            0x1301, 0x1302, 0x1303, 0x130A, 0x130D, 0x130E, 0x130F, 0x1310, 0x1311, 0x1312, 0x1313 => return 0,
             else => return null,
         };
     } else if (is_cb) {
@@ -1111,13 +1174,6 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
     switch (op) {
         0x0180 => return listBoxAddString(st, -1, user32.guestText(@bitCast(lParam), wide, &text_buf)), // LB_ADDSTRING
         0x0181 => return listBoxAddString(st, w32val(wParam), user32.guestText(@bitCast(lParam), wide, &text_buf)), // LB_INSERTSTRING
-        // Indexed inserts: wParam is a natural key, so a retry/rerun at an
-        // existing index replaces that item instead of stacking a duplicate,
-        // and returns that index. An index at/past the end appends.
-        0x01A5 => return if (lParam == 0) 0 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x2, 8, &text_buf)), // HDM_INSERTITEMA: HDITEM*
-        0x01A1 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 20, &text_buf)), // LVM_INSERTITEMA: LVITEM*
-        0x01A0 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 12, &text_buf)), // TCM_INSERTITEMA: TCITEM*
-        0x01A4 => return if (lParam == 0) 0 else listBoxAddString(st, -1, guestItemText(lParam, 8, 0x1, 24, &text_buf)), // TVM_INSERTITEMA: TVINSERTSTRUCT*
         0x01A2 => { // LVM_INSERTCOLUMNA: index is the natural key, per control.
             // A retry/rerun at an existing index replaces that column (same
             // index back, no new column); an index past the end appends.
@@ -1133,19 +1189,8 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
             st.col_counts[cols] = 1;
             return @intCast(cols);
         },
-        0x01A3 => { // LVM_SETITEMTEXTA: replace item text (LVITEM* pszText at +20)
-            const idx: usize = @intCast(wParam);
-            if (idx >= st.count or lParam == 0) return 1;
-            const item = @as([*]const u8, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)))));
-            const psz = std.mem.readInt(u32, item[20..24], .little);
-            if (psz != 0) {
-                listBoxStoreItem(st, idx, user32.guestText(psz, false, &text_buf));
-                notifyListboxItems(st);
-            }
-            return 1;
-        },
         0x0182 => { // LB_DELETESTRING
-            const idx: usize = @intCast(wParam);
+            const idx = index;
             if (idx >= st.count) return failed;
             var i = idx;
             while (i + 1 < st.count) : (i += 1) {
@@ -1170,42 +1215,23 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
         },
         0x0186 => { // LB_SETCURSEL
             const prev = st.cursor;
-            const index = w32val(wParam);
-            if (index < -1 or index >= @as(i32, @intCast(st.count))) {
+            const new = w32val(wParam);
+            if (new < -1 or new >= @as(i32, @intCast(st.count))) {
                 if (is_cb) st.cursor = -1; // Only a combo box drops its selection.
                 return -1;
             }
-            st.cursor = index;
+            st.cursor = new;
             // TCM_SETCURSEL returns the previous tab, the others the new one.
-            return if (is_tab) prev else index;
+            return if (is_tab) prev else new;
         },
         0x0188 => return st.cursor, // LB_GETCURSEL
-        0x0189 => { // LB_GETTEXT / TCM_GETITEM / LVM_GETITEMTEXTA / TVM_GETITEMA
-            var idx: usize = @intCast(wParam);
-            var dst_addr: usize = @as(usize, @bitCast(lParam));
-            if (is_common) {
-                // TCITEM*: pszText at +12; LVITEM*: +20; TVITEM*: +16; HDITEM*: +8.
-                // the output buffer (32-bit guest ptr). TVM_GETITEMA's index is
-                // in the struct's hItem field (+4), not wParam.
-                const psz_off: usize = if (is_tab) 12 else if (is_lv) 20 else if (is_tv) 16 else 8;
-                const item = @as([*]const u8, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)))));
-                if (is_tv) {
-                    const hitem = @as(*align(1) const u32, @ptrCast(item + 4)).*;
-                    idx = @intCast(hitem);
-                }
-                const psz = @as(*align(1) const u32, @ptrCast(item + psz_off)).*;
-                if (psz == 0) return 0;
-                dst_addr = @as(usize, psz);
-            }
-            if (idx >= st.count or lParam == 0) return failed;
+        0x0189 => { // LB_GETTEXT
+            if (wParam >= st.count or lParam == 0) return failed;
             // The store is UTF-8 and the guest sized its buffer from
             // LB_GETTEXTLEN, so the reply is converted to CP1252 or UTF-16
             // here, like WM_GETTEXT.
-            const item = st.items[idx][0..st.item_lens[idx]];
-            const n = copyTextToGuest(item, dst_addr, @intCast(item.len + 1), wide and !is_common);
-            // TCM_GETITEM / LVM_GETITEMTEXT return 1 on success (LB_GETTEXT
-            // returns the length).
-            return if (is_common) @as(isize, 1) else @as(isize, n);
+            const item = st.items[wParam][0..st.item_lens[wParam]];
+            return copyTextToGuest(item, @bitCast(lParam), @intCast(item.len + 1), wide);
         },
         0x018A => { // LB_GETTEXTLEN
             const idx: usize = @intCast(wParam);
@@ -1364,8 +1390,8 @@ fn statusText(hwnd: usize, wParam: usize, dst: usize, wide: bool) isize {
 /// Returns sensible default values so apps don't loop or crash.
 pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) isize {
     var class_buf: [max_control_class_len]u8 = undefined;
-    const class = copyControlClass(hWnd, &class_buf);
-    if (class != null and std.ascii.eqlIgnoreCase(class.?, "msctls_statusbar32")) {
+    const class = copyControlClass(hWnd, &class_buf) orelse "";
+    if (std.ascii.eqlIgnoreCase(class, "msctls_statusbar32")) {
         return switch (Msg) {
             0x0401, 0x040B => setStatusText(hWnd, wParam, @bitCast(lParam), Msg == 0x040B), // SB_SETTEXTA/W
             0x0402, 0x040D => statusText(hWnd, wParam, @bitCast(lParam), Msg == 0x040D), // SB_GETTEXTA/W
@@ -1401,7 +1427,7 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
         };
     }
 
-    if (class != null and std.ascii.eqlIgnoreCase(class.?, "msctls_progress32")) {
+    if (std.ascii.eqlIgnoreCase(class, "msctls_progress32")) {
         // Progress bar: PBM_* (WM_USER+1..15). Position/range updates are
         // forwarded to the renderer so the fill animates in the web/FLTK UI.
         // A full table has no record for this hwnd, so the message is ignored
@@ -1432,7 +1458,7 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
     }
 
     // UpDown control (msctls_updown32): UDM_* = WM_USER+101..115.
-    if (class != null and std.ascii.eqlIgnoreCase(class.?, "msctls_updown32")) {
+    if (std.ascii.eqlIgnoreCase(class, "msctls_updown32")) {
         const st = upDownStateOf(hWnd) orelse return 0;
         return switch (Msg) {
             0x0465 => { // UDM_SETRANGE: lParam = MAKELONG(upper, lower), signed
@@ -1465,7 +1491,7 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
     }
 
     // Trackbar control (msctls_trackbar32): TBM_* = WM_USER+0..30.
-    if (class != null and std.ascii.eqlIgnoreCase(class.?, "msctls_trackbar32")) {
+    if (std.ascii.eqlIgnoreCase(class, "msctls_trackbar32")) {
         const st = upDownStateOf(hWnd) orelse return 0; // same {pos,min,max} shape
         return switch (Msg) {
             0x0400 => st.pos, // TBM_GETPOS
@@ -1487,7 +1513,7 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
     }
 
     // DateTimePicker control (SysDateTimePick32): DTM_FIRST = 0x1000.
-    if (class != null and std.ascii.eqlIgnoreCase(class.?, "SysDateTimePick32")) {
+    if (std.ascii.eqlIgnoreCase(class, "SysDateTimePick32")) {
         return switch (Msg) {
             0x1001 => { // DTM_GETSYSTEMTIME: fill SYSTEMTIME at lParam
                 if (trace.enable_tracing) trace.print("USER32: DTM_GETSYSTEMTIME hwnd={x}\n", .{hWnd});
@@ -1518,7 +1544,7 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
 
     // MonthCal control (SysMonthCal32): MCM_FIRST = 0x1000. Cursor/today use
     // SYSTEMTIME pointers like DTM; MSVC6 returns TRUE (1) for success.
-    if (class != null and std.ascii.eqlIgnoreCase(class.?, "SysMonthCal32")) {
+    if (std.ascii.eqlIgnoreCase(class, "SysMonthCal32")) {
         return switch (Msg) {
             0x1001, 0x100D => { // MCM_GETCURSEL / MCM_GETTODAY: fill SYSTEMTIME at lParam
                 if (lParam != 0) {
@@ -1541,7 +1567,7 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
     }
 
     // Tooltip control (tooltips_class32): TTM_* = WM_USER+0..50.
-    if (class != null and (std.ascii.eqlIgnoreCase(class.?, "tooltips_class32") or std.ascii.eqlIgnoreCase(class.?, "tooltips_class"))) {
+    if (std.ascii.startsWithIgnoreCase(class, "tooltips_class")) {
         return switch (Msg) {
             0x0401 => 1, // TTM_ACTIVATE
             0x0404 => { // TTM_ADDTOOLA: lParam = TOOLINFOA* — remember the tip text
@@ -1561,7 +1587,7 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
     }
 
     // Animation control (SysAnimate32): ACM_* = WM_USER+100..103.
-    if (class != null and std.ascii.eqlIgnoreCase(class.?, "SysAnimate32")) {
+    if (std.ascii.eqlIgnoreCase(class, "SysAnimate32")) {
         return switch (Msg) {
             0x0464 => 1, // ACM_OPENA
             0x0465 => 1, // ACM_PLAY
@@ -1571,60 +1597,12 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
         };
     }
 
-    // ListView messages: LVM_FIRST = 0x1000
-    if (Msg >= 0x1000 and Msg < 0x1100) {
-        return switch (Msg) {
-            0x1004 => 0, // LVM_GETITEMCOUNT: 0 items
-            0x1005 => 0, // LVM_GETITEMA: FALSE (not found)
-            0x1006 => 1, // LVM_SETITEMA: TRUE (success)
-            0x1007 => 0, // LVM_INSERTITEMA: index 0
-            0x1008 => 1, // LVM_DELETEITEM: TRUE
-            0x1009 => 1, // LVM_DELETEALLITEMS: TRUE
-            0x101B => 0, // LVM_INSERTCOLUMNA: column index 0
-            0x101C => 0, // LVM_DELETECOLUMN: FALSE (no columns to delete)
-            0x101D => 60, // LVM_GETCOLUMNWIDTH: 60 pixels
-            0x102F => 1, // LVM_SETITEMCOUNT: TRUE
-            0x1036 => 0, // LVM_GETSELECTEDCOUNT: 0
-            0x103F => 0, // LVM_GETEXTENDEDLISTVIEWSTYLE: 0
-            0x1040 => 0, // LVM_GETSUBITEMRECT: FALSE
-            0x1041 => 0, // LVM_SUBITEMHITTEST: -1 miss
-            0x1042 => 0, // LVM_SETCOLUMNORDERARRAY
-            0x104B => 0, // LVM_GETCOLUMNORDERARRAY
-            0x104D => 0, // LVM_SETEXTENDEDLISTVIEWSTYLE
-            0x104E => 0, // LVM_GETEXTENDEDLISTVIEWSTYLE (alias)
-            0x1061 => 0, // LVM_INSERTCOLUMNW
-            0x1019 => 0, // LVM_GETCOLUMNA: FALSE (prevents infinite loop deleting columns)
-            0x105F => 0, // LVM_GETCOLUMNW: FALSE
-            0x1013 => 1, // LVM_ENSUREVISIBLE: TRUE
-            0x1015 => 1, // LVM_REDRAWITEMS: TRUE
-            else => 0,
-        };
-    }
-
-    // TabControl messages: TCM_FIRST = 0x1300
-    if (Msg >= 0x1300 and Msg < 0x1400) {
-        return switch (Msg) {
-            0x1304 => 0, // TCM_GETITEMCOUNT: 0 items
-            0x1307 => 0, // TCM_INSERTITEMA: index 0
-            0x133E => 0, // TCM_INSERTITEMW: index 0
-            0x130B => -1, // TCM_GETCURSEL: -1 (no selection)
-            0x130C => -1, // TCM_SETCURSEL: -1
-            else => 0,
-        };
-    }
-
-    // StatusBar messages: SB_* use WM_USER range 0x0400+
-    if (Msg >= 0x0400 and Msg < 0x0500) {
-        return switch (Msg) {
-            0x0404 => 1, // SB_SETPARTS: TRUE
-            0x0401 => 1, // SB_SETTEXTA: TRUE
-            0x0406 => 0, // SB_GETPARTS: 0 parts
-            0x040B => 1, // SB_SETTEXTW: TRUE
-            else => 0,
-        };
-    }
-
-    return 0;
+    return switch (Msg) {
+        0x1008, 0x1009, 0x1013, 0x1015, 0x102F => 1, // LVM_DELETEITEM, DELETEALLITEMS, ENSUREVISIBLE, REDRAWITEMS, SETITEMCOUNT
+        0x101D => 60, // LVM_GETCOLUMNWIDTH
+        0x130B, 0x130C => -1, // TCM_GETCURSEL, TCM_SETCURSEL: no selection
+        else => 0,
+    };
 }
 
 // --- UpDown / Trackbar shared {pos,min,max} state ---
@@ -1808,7 +1786,7 @@ pub fn WaitMessage() callconv(w32cc.WINAPI) i32 {
 }
 
 /// QS_* kinds of the input a PeekMessage would return now.
-fn queuedInput() u32 {
+pub fn queuedInput() u32 {
     const QS_KEY: u32 = 0x0001;
     const QS_MOUSEMOVE: u32 = 0x0002;
     const QS_MOUSEBUTTON: u32 = 0x0004;
@@ -1888,6 +1866,28 @@ pub fn MsgWaitForMultipleObjects(nCount: u32, pHandles: usize, fWaitAll: i32, dw
 // Tests
 
 const testing = std.testing;
+
+test "a filtered PeekMessage leaves the other messages in order" {
+    const saved = QueueSnapshot.take();
+    defer saved.restore();
+    user32.setHasActivated(true);
+    var msg: user32.MSG = undefined;
+    while (PeekMessageA(&msg, 0, 0, 0, w32.PM_REMOVE) != 0) {} // WM_ACTIVATEAPP
+    QueueSnapshot.clear();
+    for ([_]u32{ 0x0111, w32.WM_MOUSEMOVE, 0x0401, w32.WM_MOUSEMOVE, 0x0402 }) |id| _ = PostMessageA(0x5C30, id, 0, 0);
+    // The usual loop that throws mouse input away.
+    var mouse: u32 = 0;
+    while (PeekMessageA(&msg, 0, w32.WM_MOUSEMOVE, w32.WM_MOUSEMOVE, w32.PM_REMOVE) != 0) mouse += 1;
+    try testing.expectEqual(@as(u32, 2), mouse);
+    try testing.expectEqual(@as(i32, 0), PeekMessageA(&msg, 0x5C31, 0, 0, w32.PM_REMOVE)); // another window
+    for ([_]u32{ 0x0111, 0x0401, 0x0402 }) |id| {
+        try testing.expectEqual(@as(i32, 1), PeekMessageA(&msg, 0x5C30, 0, 0, w32.PM_REMOVE));
+        try testing.expectEqual(id, msg.message);
+    }
+    PostQuitMessage(0);
+    try testing.expectEqual(@as(i32, 1), PeekMessageA(&msg, 0x5C31, 1, 2, w32.PM_REMOVE));
+    try testing.expectEqual(w32.WM_QUIT, msg.message);
+}
 
 test "fresh DateTimePicker state shows today's date, not a fixed epoch" {
     // Freeze the guest clock at a known instant (2024-02-29 12:34:56.789 UTC,
@@ -2130,7 +2130,8 @@ test "retry: LVM_INSERTITEMA at same index twice keeps one row" {
     try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1004, 0, 0));
     const name2 = "two\x00";
     std.mem.writeInt(u32, lvi[20..24], @intCast(@intFromPtr(name2.ptr)), .little);
-    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1007, 1, lp));
+    std.mem.writeInt(u32, lvi[4..8], 1, .little); // LVITEM.iItem; wParam is always 0
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1007, 0, lp));
     try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x1004, 0, 0));
     const st = listbox_states.find(hwnd).?;
     try testing.expectEqualStrings("two", st.items[1][0..st.item_lens[1]]);
@@ -2324,7 +2325,7 @@ test "PeekMessageA and the timer thread claim one WM_TIMER occurrence once" {
 
     var msg: user32.MSG = std.mem.zeroes(user32.MSG);
     // Drain the one-shot synthetic WM_ACTIVATEAPP PeekMessageA prepends.
-    _ = PeekMessageA(&msg, 0, 0, 0, w32.PM_REMOVE);
+    _ = PeekMessageA(&msg, 0, w32.WM_ACTIVATEAPP, w32.WM_ACTIVATEAPP, w32.PM_REMOVE);
 
     // Thread side, mid-claim: holds timers_mutex and has read the due
     // timer but not yet advanced last_fire (timerThread's collect pass).
@@ -2511,9 +2512,60 @@ test "tree items append and read back through their own struct layout" {
     defer releaseControlState(hwnd);
     if (@intFromPtr("root") > 0xFFFF_FFFF) return error.SkipZigTest; // The struct holds a 32-bit pointer.
     var insert = [_]u32{ 0, 0, 1, 0, 0, 0, @truncate(@intFromPtr("root")), 0, 0, 0, 0, 0 };
-    for (0..2) |i| try testing.expectEqual(@as(isize, @intCast(i)), SendMessageA(hwnd, 0x1100, 0, @bitCast(@intFromPtr(&insert))));
+    // "Returns the HTREEITEM handle to the new item if successful, or NULL otherwise."
+    for (1..3) |i| try testing.expectEqual(@as(isize, @intCast(i)), SendMessageA(hwnd, 0x1100, 0, @bitCast(@intFromPtr(&insert))));
     try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x1100, 0, 0));
     try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x1105, 0, 0)); // TVM_GETCOUNT
+    try testing.expectEqual([3]isize{ 0, 1, 2 }, [3]isize{ SendMessageA(hwnd, 0x110A, 9, 0), SendMessageA(hwnd, 0x110B, 9, 2), SendMessageA(hwnd, 0x110A, 9, 0) });
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1101, 0, 1)); // TVM_DELETEITEM
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1105, 0, 0));
+}
+
+test "list view items are named by LVITEM and read back within the buffer" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+    const hwnd: usize = 0xB201;
+    setControlClass(hwnd, "SysListView32");
+    defer releaseControlState(hwnd);
+    var item: [10]u32 = @splat(0);
+    item[0] = 1; // LVIF_TEXT
+    const lParam: isize = @bitCast(@intFromPtr(&item));
+    for ([_]usize{ @intFromPtr("zero"), @intFromPtr(L("one")), @intFromPtr("two") }, [_]u32{ 0x1007, 0x104D, 0x1007 }, [_]u32{ 0, 1, 99 }, 0..) |text, msg, at, i| {
+        item[1] = at;
+        item[5] = @intCast(text);
+        try testing.expectEqual(@as(isize, @intCast(i)), SendMessageA(hwnd, msg, 0, lParam));
+    }
+    try testing.expectEqual(@as(isize, 3), SendMessageA(hwnd, 0x1004, 0, 0));
+    // LVM_GETITEM takes the item from the struct, LVM_GETITEMTEXT from wParam.
+    const S = struct {
+        var buf: [8]u8 = undefined; // below 4 GB, as a stack is not
+    };
+    const buf = &S.buf;
+    buf.* = @splat(0xAA);
+    item[1] = 1;
+    item[5] = @intCast(@intFromPtr(buf));
+    item[6] = 3; // cchTextMax
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1005, 0, lParam));
+    try testing.expectEqualStrings("on\x00\xAA", buf[0..4]);
+    item[6] = 8;
+    try testing.expectEqual(@as(isize, 3), SendMessageA(hwnd, 0x102D, 2, lParam));
+    try testing.expectEqualStrings("two\x00", buf[0..4]);
+    // Another column's text is not kept, and does not land in the first one.
+    item[2] = 1;
+    item[5] = @intCast(@intFromPtr("sub"));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x102E, 2, lParam));
+    item[2] = 0;
+    item[5] = @intCast(@intFromPtr(buf));
+    _ = SendMessageA(hwnd, 0x102D, 2, lParam);
+    try testing.expectEqualStrings("two\x00", buf[0..4]);
+    // LVM_SETITEMSTATE and the loop over the selection.
+    item[3] = 2;
+    item[4] = 2;
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x102B, 1, lParam));
+    try testing.expectEqual([2]isize{ 1, -1 }, [2]isize{ SendMessageA(hwnd, 0x100C, std.math.maxInt(u32), 2), SendMessageA(hwnd, 0x100C, 1, 2) });
+    item[3] = 0;
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x102B, std.math.maxInt(u32), lParam));
+    try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x100C, std.math.maxInt(u32), 2));
 }
 
 test "idle: a signal after the epoch reading ends the wait" {
