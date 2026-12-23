@@ -678,13 +678,14 @@ fn specialized(comptime shape: Instruction) Handler {
             known.op1_kind = shape.op1_kind;
             known.has_modrm = shape.has_modrm;
             known.operand_size_override = shape.operand_size_override;
+            known.address16 = shape.address16;
             executeInsn(cpu, &known, shape.opcode, eip);
         }
     }.handler;
 }
 
 /// Picks the handler for a freshly decoded instruction. The opcodes compilers
-/// emit most have one per operand shape; the rest, and a 66-prefixed or
+/// emit most have one per operand shape; the rest, and a 66- or 67-prefixed or
 /// truncated encoding of these, share `executeAny`.
 fn selectHandler(insn: *const Instruction) Handler {
     @setEvalBranchQuota(100_000);
@@ -741,7 +742,8 @@ fn selectHandler(insn: *const Instruction) Handler {
                     .{ @as(u8, opcode), modrm } ++ @as([8]u8, @splat(0)));
                 if (insn.op0_kind == shape.op0_kind and insn.op1_kind == shape.op1_kind and
                     insn.op_size == shape.op_size and insn.has_modrm == shape.has_modrm and
-                    insn.operand_size_override == shape.operand_size_override) return specialized(shape);
+                    insn.operand_size_override == shape.operand_size_override and
+                    insn.address16 == shape.address16) return specialized(shape);
             }
         },
         else => {},
@@ -912,22 +914,15 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
             if (cpu.flags.evaluateCC(cc)) applyRel(cpu, insn);
         },
 
-        // LOOP/LOOPcc/JECXZ (E0-E3)
-        0xE0 => { // LOOPNE
-            cpu.ecx -%= 1;
-            if (cpu.ecx != 0 and !cpu.flags.getZF()) applyRel(cpu, insn);
+        // LOOPNE, LOOPE, LOOP (E0-E2): a 67 prefix counts in CX.
+        0xE0...0xE2 => {
+            const size: OpSize = if (insn.address16) .word else .dword;
+            const count = (readRegSized(cpu, 1, size) -% 1) & size.mask();
+            writeRegSized(cpu, 1, count, size);
+            if (count != 0 and (opcode == 0xE2 or cpu.flags.getZF() == (opcode == 0xE1))) applyRel(cpu, insn);
         },
-        0xE1 => { // LOOPE
-            cpu.ecx -%= 1;
-            if (cpu.ecx != 0 and cpu.flags.getZF()) applyRel(cpu, insn);
-        },
-        0xE2 => { // LOOP
-            cpu.ecx -%= 1;
-            if (cpu.ecx != 0) applyRel(cpu, insn);
-        },
-        0xE3 => { // JECXZ
-            if (cpu.ecx == 0) applyRel(cpu, insn);
-        },
+        // JECXZ, or JCXZ under a 67 prefix (E3)
+        0xE3 => if (readRegSized(cpu, 1, if (insn.address16) .word else .dword) == 0) applyRel(cpu, insn),
 
         // Group 3: F6 (8-bit), F7 (32-bit)
         0xF6, 0xF7 => execGroup3(cpu, insn),
@@ -1120,7 +1115,7 @@ inline fn executeInsn(cpu: *Cpu, insn: *const Instruction, opcode: u16, eip: u32
 
         // XLAT (D7)
         0xD7 => {
-            const addr = cpu.resolveSegmentAddress(insn.seg_override orelse .ds, cpu.ebx +% cpu.getReg8(0));
+            const addr = cpu.resolveSegmentAddress(insn.seg_override orelse .ds, (cpu.ebx +% cpu.getReg8(0)) & if (insn.address16) @as(u32, 0xFFFF) else 0xFFFFFFFF);
             cpu.setReg8(0, cpu.memory.read8(addr));
         },
 
@@ -1714,6 +1709,7 @@ fn execRotate(cpu: *Cpu, insn: *const Instruction, sub_op: u3, val: u32, count: 
 /// Executes the string instructions (MOVS, CMPS, STOS, LODS, SCAS), one
 /// element or, under a repeat prefix, ECX of them.
 fn execString(cpu: *Cpu, insn: *const Instruction, size: OpSize) void {
+    if (insn.address16) return execString16(cpu, insn, size);
     const elem: u32 = size.bits() / 8;
     const delta: u32 = if (cpu.flags.getDF()) 0 -% elem else elem;
     // MOVS, STOS and LODS repeat under either prefix.
@@ -1733,6 +1729,31 @@ fn execString(cpu: *Cpu, insn: *const Instruction, size: OpSize) void {
             if (count != 0) writeAccumulator(cpu, size, readMem(cpu, cpu.esi -% delta, size));
         },
         else => execCmpsScas(cpu, insn, size, delta),
+    }
+}
+
+/// `execString` under a 67 prefix, where SI, DI and CX serve and wrap on
+/// their own: one element at a time, with the upper halves put back after it.
+fn execString16(cpu: *Cpu, insn: *const Instruction, size: OpSize) void {
+    var single = insn.*;
+    single.address16 = false;
+    single.rep = false;
+    single.repne = false;
+    const repeated = insn.rep or insn.repne;
+    while (!repeated or cpu.getReg16(1) != 0) {
+        const upper = [2]u32{ cpu.esi & 0xFFFF0000, cpu.edi & 0xFFFF0000 };
+        cpu.esi &= 0xFFFF;
+        cpu.edi &= 0xFFFF;
+        execString(cpu, &single, size);
+        cpu.esi = upper[0] | (cpu.esi & 0xFFFF);
+        cpu.edi = upper[1] | (cpu.edi & 0xFFFF);
+        if (!repeated) return;
+        cpu.setReg16(1, cpu.getReg16(1) - 1);
+        const compares = switch (insn.opcode) {
+            0xA6, 0xA7, 0xAE, 0xAF => true,
+            else => false,
+        };
+        if (compares and cpu.flags.getZF() == insn.repne) return;
     }
 }
 
@@ -2985,4 +3006,76 @@ test "x87: rounding control governs arithmetic and FST m32" {
         try testing.expectEqual(case[1], @as(u64, @bitCast(cpu.fpu.st(0))));
         try testing.expectEqual(case[2], cpu.memory.read32(0x44));
     }
+}
+
+test "execute: a 67 prefix addresses with 16-bit registers and offsets" {
+    const cases = [_]struct { []const u8, u32 }{
+        .{ &.{ 0x67, 0x8D, 0x00 }, 0x0101 }, // LEA EAX, [BX+SI], wrapping at 16 bits
+        .{ &.{ 0x67, 0x8D, 0x01 }, 0x0201 }, // [BX+DI]
+        .{ &.{ 0x67, 0x8D, 0x02 }, 0x0200 }, // [BP+SI]
+        .{ &.{ 0x67, 0x8D, 0x03 }, 0x0300 }, // [BP+DI]
+        .{ &.{ 0x67, 0x8D, 0x04 }, 0x0102 }, // [SI]
+        .{ &.{ 0x67, 0x8D, 0x45, 0xFF }, 0x0201 }, // [DI-1]
+        .{ &.{ 0x67, 0x8D, 0x06, 0x34, 0x92 }, 0x9234 }, // [disp16]
+        .{ &.{ 0x67, 0x8D, 0x46, 0x02 }, 0x0100 }, // [BP+2]
+        .{ &.{ 0x67, 0x8D, 0x87, 0x03, 0x00 }, 0x0002 }, // [BX+disp16]
+        .{ &.{ 0x67, 0xA0, 0x40, 0x00 }, 0xABCD00C3 }, // MOV AL, [0x40]
+        .{ &.{ 0x67, 0xD7 }, 0xABCD0077 }, // XLAT [BX+AL] reads 0x00FF
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("instruction {x}\n", .{case[0]});
+        var mem: [256]u8 = @splat(0);
+        @memcpy(mem[0..case[0].len], case[0]);
+        mem[case[0].len] = 0xF4;
+        mem[0x40] = 0xC3;
+        mem[0xFF] = 0x77;
+        var cpu = makeCpu(&mem);
+        cpu.eax = 0xABCD0000;
+        cpu.ebx = 0x1111FFFF;
+        cpu.ebp = 0x222200FE;
+        cpu.esi = 0x33330102;
+        cpu.edi = 0x44440202;
+        if (case[0][1] == 0xD7) cpu.ebx = 0x111100FF;
+        run(&cpu);
+        try testing.expectEqual(@as(u32, @intCast(case[0].len + 1)), cpu.eip);
+        try testing.expectEqual(case[1], cpu.eax);
+    }
+}
+
+test "execute: a 67 prefix counts LOOP, JCXZ and string ops in CX" {
+    var mem: [256]u8 = @splat(0);
+    // JCXZ +1; HLT
+    @memcpy(mem[0..5], &[_]u8{ 0x67, 0xE3, 0x01, 0xF4, 0xF4 });
+    var cpu = makeCpu(&mem);
+    cpu.ecx = 0x10000;
+    run(&cpu);
+    try testing.expectEqual(@as(u32, 5), cpu.eip);
+    // LOOP +1 falls through as CX reaches 0
+    mem[1] = 0xE2;
+    cpu = makeCpu(&mem);
+    cpu.ecx = 0x10001;
+    run(&cpu);
+    try testing.expectEqual(@as(u32, 4), cpu.eip);
+    try testing.expectEqual(@as(u32, 0x10000), cpu.ecx);
+
+    // REP MOVSW with CX = 2
+    @memcpy(mem[0..5], &[_]u8{ 0xF3, 0x67, 0x66, 0xA5, 0xF4 });
+    for (mem[0x40..0x48], 1..) |*b, i| b.* = @intCast(i);
+    cpu = makeCpu(&mem);
+    cpu.esi = 0x00110040;
+    cpu.edi = 0x00220060;
+    cpu.ecx = 0x00330002;
+    run(&cpu);
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 0, 0 }, mem[0x60..0x66]);
+    try testing.expectEqual([3]u32{ 0x00110044, 0x00220064, 0x00330000 }, [3]u32{ cpu.esi, cpu.edi, cpu.ecx });
+
+    // REPNE SCASB stops past the match with CX counted down
+    @memcpy(mem[0..4], &[_]u8{ 0xF2, 0x67, 0xAE, 0xF4 });
+    cpu = makeCpu(&mem);
+    cpu.eax = 3;
+    cpu.edi = 0x00220040;
+    cpu.ecx = 0x00330008;
+    run(&cpu);
+    try testing.expect(cpu.flags.getZF());
+    try testing.expectEqual([2]u32{ 0x00220043, 0x00330005 }, [2]u32{ cpu.edi, cpu.ecx });
 }

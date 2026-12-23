@@ -202,6 +202,7 @@ pub const Cpu = struct {
             addr +%= idx_val << insn.mem_scale;
         }
         addr +%= @bitCast(insn.mem_disp);
+        if (insn.address16) addr &= 0xFFFF;
         return self.resolveSegmentAddress(insn.mem_seg, addr);
     }
 };

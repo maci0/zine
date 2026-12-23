@@ -326,6 +326,8 @@ pub const JitCompiler = struct {
         // Width of a stack slot or register destination: `op_size` is the
         // source's for MOVZX/MOVSX, so this follows the prefix.
         const word_or_dword: t.OpSize = if (insn.operand_size_override) .word else .dword;
+        // The lowerings compute 32-bit addresses and counts.
+        if (insn.address16) return error.UnsupportedOpcode;
         switch (insn.opcode) {
             // ===== NOP =====
             0x90 => try body.appendOpcode(.nop),

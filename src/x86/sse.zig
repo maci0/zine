@@ -780,10 +780,10 @@ fn execAddsub(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
 
 /// MASKMOVDQU (66 0F F7) / MASKMOVQ (0F F7): store to DS:EDI each byte of
 /// src where the matching mask byte's sign bit is set. Source is the ModRM
-/// reg operand (op0), mask is the r/m operand (op1). EDI resolves through
-/// mem_seg like the string ops in execute.zig resolve theirs.
+/// reg operand (op0), mask is the r/m operand (op1). A segment
+/// override moves the destination, unlike that of the string ops.
 fn execMaskmov(cpu: *Cpu, insn: *const Instruction, pfx: SsePrefix) void {
-    const addr = cpu.resolveSegmentAddress(insn.mem_seg, cpu.edi);
+    const addr = cpu.resolveSegmentAddress(insn.seg_override orelse .ds, if (insn.address16) cpu.edi & 0xFFFF else cpu.edi);
     const xmm = pfx == .p66;
     const src: [16]u8 = @bitCast(if (xmm) cpu.xmm[insn.op0_reg] else @as(u128, cpu.getMmx(insn.op0_reg)));
     const mask: [16]u8 = @bitCast(if (xmm) readXmm(u128, cpu, insn, 1) else @as(u128, readMm(cpu, insn)));

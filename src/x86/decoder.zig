@@ -1,7 +1,7 @@
 //! x86 instruction decoder for the software interpreter.
 //!
 //! This module decodes variable-length x86 instructions from a byte stream
-//! into a compact, flat Instruction struct (~28 bytes). It correctly handles:
+//! into a compact, flat Instruction struct (32 bytes). It correctly handles:
 //! - Instruction prefixes (segment overrides, size overrides, repeats)
 //! - ModR/M and SIB addressing byte fields
 //! - Displacements and immediate operands
@@ -9,7 +9,7 @@
 //!
 //! The Instruction struct uses a flat layout (OpKind enum + register/memory
 //! fields) instead of tagged unions, inspired by Blink's packed RDE format.
-//! The flat layout keeps the struct at 28 bytes with no per-operand tag
+//! The flat layout keeps the struct at 32 bytes with no per-operand tag
 //! overhead, which keeps decode-cache entries dense.
 //!
 //! The decoder is designed as a standalone component used by the x86
@@ -44,7 +44,7 @@ pub const OpKind = enum(u3) {
     rel = 4,
 };
 
-/// Compact decoded instruction (28 bytes).
+/// Compact decoded instruction (32 bytes).
 pub const Instruction = struct {
     opcode: u16 = 0,
     length: u8 = 0,
@@ -63,6 +63,8 @@ pub const Instruction = struct {
     // Prefix flags (inline, no separate struct)
     seg_override: ?Segment = null,
     operand_size_override: bool = false,
+    /// 67 prefix: offsets, ECX counts and ESI/EDI wrap to 16 bits.
+    address16: bool = false,
     rep: bool = false,
     repne: bool = false,
     lock: bool = false,
@@ -106,7 +108,7 @@ pub fn decode(bytes: []const u8) Instruction {
             0x64 => insn.seg_override = .fs,
             0x65 => insn.seg_override = .gs,
             0x66 => insn.operand_size_override = true,
-            0x67 => {}, // address size override — tracked but not stored
+            0x67 => insn.address16 = true,
             else => break,
         }
         pos += 1;
@@ -254,7 +256,7 @@ pub fn decode(bytes: []const u8) Instruction {
         },
         // MOV AL/EAX, moffs keeps the offset in operand 0; the store form
         // names AL/EAX there and the offset in operand 1.
-        0xA0...0xA3 => if (readDisp32(bytes, &pos, &insn.mem_disp)) {
+        0xA0...0xA3 => if (readDisp(bytes, &pos, &insn)) {
             insn.mem_seg = insn.seg_override orelse .ds;
             if (insn.opcode < 0xA2) insn.op0_kind = .mem else insn.op1_kind = .mem;
         },
@@ -294,8 +296,20 @@ fn decodeModRM(bytes: []const u8, start_pos: usize, insn: *Instruction, dir: Mod
 
     if (mod != 3) {
         // Memory operand — store into insn.mem_* fields
+        if (insn.address16) {
+            insn.mem_base, insn.mem_index = @as([2]u4, switch (rm) {
+                0 => .{ 3, 6 }, // BX+SI
+                1 => .{ 3, 7 }, // BX+DI
+                2 => .{ 5, 6 }, // BP+SI
+                3 => .{ 5, 7 }, // BP+DI
+                4 => .{ 6, 0xF }, // SI
+                5 => .{ 7, 0xF }, // DI
+                6 => .{ if (mod == 0) 0xF else 5, 0xF }, // disp16 or BP
+                7 => .{ 3, 0xF }, // BX
+            });
+        }
         var base = rm;
-        if (rm == 4) {
+        if (rm == 4 and !insn.address16) {
             // SIB byte follows
             if (pos >= bytes.len) return pos;
             const index: u3 = @truncate(bytes[pos] >> 3);
@@ -307,9 +321,11 @@ fn decodeModRM(bytes: []const u8, start_pos: usize, insn: *Instruction, dir: Mod
             pos += 1;
         }
 
-        if (mod == 0 and base == 5) {
+        if (insn.address16) {
+            if (mod == 0 and rm == 6) _ = readDisp(bytes, &pos, insn);
+        } else if (mod == 0 and base == 5) {
             // [disp32] or [disp32 + index*scale]
-            _ = readDisp32(bytes, &pos, &insn.mem_disp);
+            _ = readDisp(bytes, &pos, insn);
         } else {
             insn.mem_base = base;
         }
@@ -324,7 +340,7 @@ fn decodeModRM(bytes: []const u8, start_pos: usize, insn: *Instruction, dir: Mod
                 pos += 1;
             }
         } else if (mod == 2) {
-            _ = readDisp32(bytes, &pos, &insn.mem_disp);
+            _ = readDisp(bytes, &pos, insn);
         }
     }
 
@@ -346,16 +362,18 @@ fn decodeModRM(bytes: []const u8, start_pos: usize, insn: *Instruction, dir: Mod
     return pos;
 }
 
-/// Read a 32-bit displacement into `disp` and advance `pos` past it; false,
-/// changing nothing, when `bytes` ends first.
-fn readDisp32(bytes: []const u8, pos: *usize, disp: *i32) bool {
-    if (pos.* + 4 > bytes.len) return false;
-    disp.* = std.mem.readInt(i32, bytes[pos.*..][0..4], .little);
-    pos.* += 4;
+/// Read a full displacement, 2 bytes under a 67 prefix and 4 otherwise, into
+/// `insn.mem_disp` and advance `pos` past it; false, changing nothing, when
+/// `bytes` ends first.
+fn readDisp(bytes: []const u8, pos: *usize, insn: *Instruction) bool {
+    const len: usize = if (insn.address16) 2 else 4;
+    if (pos.* + len > bytes.len) return false;
+    insn.mem_disp = std.mem.readVarInt(i32, bytes[pos.*..][0..len], .little);
+    pos.* += len;
     return true;
 }
 
-/// Read a zero-extended immediate of `size` into `insn.imm`, as `readDisp32`.
+/// Read a zero-extended immediate of `size` into `insn.imm`, as `readDisp`.
 fn readImm(bytes: []const u8, pos: *usize, size: OpSize, insn: *Instruction) bool {
     const len = size.bits() / 8;
     if (pos.* + len > bytes.len) return false;
