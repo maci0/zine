@@ -994,15 +994,79 @@ fn listBoxAddString(st: *ListBoxState, idx: i32, text: []const u8) i32 {
     return @intCast(at);
 }
 
-/// Text of a guest item struct (HDITEM, TVINSERTSTRUCT, LVITEM, TCITEM): the
-/// string its `psz_off` field points at, or "" unless `mask_bit` marks that
-/// field valid. These structs come from the ANSI messages; the wide ones have
-/// their own numbers.
-fn guestItemText(lParam: isize, mask_off: usize, mask_bit: u32, psz_off: usize, buf: *LbText) []const u8 {
-    const item = @as([*]const u8, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)))));
-    const mask = std.mem.readInt(u32, item[mask_off..][0..4], .little);
-    const psz = std.mem.readInt(u32, item[psz_off..][0..4], .little);
-    return if ((mask & mask_bit) != 0 and psz != 0) user32.guestText(psz, false, buf) else "";
+/// Where the item struct of a common control keeps its text.
+const ItemText = struct { mask: u32 = 1, ptr: usize, size: usize };
+
+/// The messages of a common control that carry an item struct: LVITEM, TVITEM,
+/// TCITEM or HDITEM.
+const ItemOp = enum { insert, set, get };
+
+/// The wide form and the ANSI form of a message do the same but for the text.
+/// `text_only` marks the LVM_*ITEMTEXT pair, which passes the item in wParam and
+/// needs no mask.
+fn itemMessage(msg: u32) ?struct { op: ItemOp, wide: bool, text_only: bool = false } {
+    return switch (msg) {
+        0x1005, 0x1305, 0x110C, 0x1203 => .{ .op = .get, .wide = false }, // LVM_, TCM_, TVM_, HDM_GETITEMA
+        0x104B, 0x133C, 0x113E, 0x120B => .{ .op = .get, .wide = true },
+        0x1006, 0x1306, 0x110D, 0x1204 => .{ .op = .set, .wide = false }, // SETITEMA
+        0x104C, 0x133D, 0x113F, 0x120C => .{ .op = .set, .wide = true },
+        0x1007, 0x1307, 0x1100, 0x1201 => .{ .op = .insert, .wide = false }, // INSERTITEMA
+        0x104D, 0x133E, 0x1132, 0x120A => .{ .op = .insert, .wide = true },
+        0x102D => .{ .op = .get, .wide = false, .text_only = true }, // LVM_GETITEMTEXTA
+        0x1073 => .{ .op = .get, .wide = true, .text_only = true },
+        0x102E => .{ .op = .set, .wide = false, .text_only = true }, // LVM_SETITEMTEXTA
+        0x1074 => .{ .op = .set, .wide = true, .text_only = true },
+        else => null,
+    };
+}
+
+/// Partially implemented: an item has its text only. Asking for an image, a
+/// parameter or the text of a list view's other columns fails.
+fn handleItemMsg(st: *ListBoxState, class: enum { tab, list, tree, header }, msg: u32, wParam: usize, lParam: isize) ?isize {
+    const what = itemMessage(msg) orelse return null;
+    // Only these two tell a failed insertion with -1; a tree gives NULL.
+    const failed: isize = if (what.op == .insert and class != .tree) -1 else 0;
+    if (lParam == 0) return failed;
+    const layout: ItemText = switch (class) {
+        .tab => .{ .ptr = 12, .size = 16 },
+        .list => .{ .ptr = 20, .size = 24 },
+        .tree => .{ .ptr = 16, .size = 20 },
+        .header => .{ .mask = 2, .ptr = 8, .size = 16 },
+    };
+    // TVINSERTSTRUCT has the parent and the place before the item.
+    const start: usize = if (class == .tree and what.op == .insert) 8 else 0;
+    const item: [*]align(1) const u32 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)) + start));
+    // A list view and a tree name the item in the struct, not in wParam.
+    const index: i32 = switch (class) {
+        .tree => if (what.op == .insert) -1 else @bitCast(item[1] -% 1),
+        .list => if (what.text_only) w32val(wParam) else @bitCast(item[1]),
+        else => w32val(wParam),
+    };
+    const other_column = class == .list and item[2] != 0;
+    const text_ptr = item[layout.ptr / 4];
+    const LPSTR_TEXTCALLBACK = 0xFFFF_FFFF;
+    const has_text = (what.text_only or item[0] & layout.mask != 0) and text_ptr != 0 and text_ptr != LPSTR_TEXTCALLBACK;
+    var buf: LbText = undefined;
+    if (what.op == .get) {
+        if (!has_text) return 0;
+        const known = index >= 0 and index < st.count and !other_column;
+        const text = if (known) st.items[@intCast(index)][0..st.item_lens[@intCast(index)]] else "";
+        const n = copyTextToGuest(text, text_ptr, @intCast(@min(item[layout.size / 4], std.math.maxInt(i32))), what.wide);
+        return if (what.text_only) n else @intFromBool(known);
+    }
+    if (other_column) return failed;
+    const text = if (has_text) user32.guestText(text_ptr, what.wide, &buf) else "";
+    if (what.op == .insert) {
+        if (index < 0 and class != .tree) return failed;
+        const at = listBoxAddString(st, index, text);
+        return if (class == .tree) at + 1 else at; // A tree handle is never 0.
+    }
+    if (index < 0 or index >= st.count) return 0;
+    if (has_text) {
+        listBoxStoreItem(st, @intCast(index), text);
+        notifyListboxItems(st);
+    }
+    return 1;
 }
 
 /// Handle ListBox (LB_*) messages. Returns null if the message isn't LB_*.
@@ -1018,49 +1082,59 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
     if (!is_lb and !is_cb and !is_tab and !is_lv and !is_tv and !is_hdr) return null;
     const st = listBoxStateOf(hWnd) orelse return null;
     const is_common = is_tab or is_lv or is_tv or is_hdr;
+    if (is_common) if (handleItemMsg(st, if (is_tab) .tab else if (is_lv) .list else if (is_tv) .tree else .header, Msg, wParam, lParam)) |result| return result;
 
     // Normalize ComboBox (CB_*) / TabControl (TCM_*) / ListView (LVM_*) /
     // TreeView (TVM_*) / Header (HDM_*) message numbers onto the shared
     // item-list ops.
     var op: u32 = Msg;
+    var index: usize = wParam;
     if (is_hdr) {
         op = switch (Msg) {
             0x1200 => 0x018B, // HDM_GETITEMCOUNT
-            0x1201 => 0x01A5, // HDM_INSERTITEMA (HDITEM* in lParam)
             0x1202 => 0x0182, // HDM_DELETEITEM (returns TRUE)
-            0x1203 => 0x0189, // HDM_GETITEMA (HDITEM* in lParam)
-            0x1204 => return 1, // HDM_SETITEMA
-            0x120F => return 0, // HDM_ORDERTOINDEX
             else => return 0,
         };
     } else if (is_tv) {
-        op = switch (Msg) {
-            0x1100 => 0x01A4, // TVM_INSERTITEMA (TVINSERTSTRUCT* in lParam)
-            0x1101 => 0x0182, // TVM_DELETEITEM (returns TRUE)
+        op = blk: switch (Msg) {
+            0x1101 => { // TVM_DELETEITEM: the handle is in lParam
+                index = @as(u32, @truncate(@as(usize, @bitCast(lParam)))) -% 1;
+                // NULL or TVI_ROOT empties the tree.
+                break :blk if (lParam == 0 or index == 0xFFFE_FFFF) 0x0184 else 0x0182;
+            },
             0x1102 => return 1, // TVM_EXPAND
-            0x1104 => return 0, // TVM_GETITEMRECT
             0x1105 => 0x018B, // TVM_GETCOUNT
-            0x110A => return 0, // TVM_GETNEXTITEM
-            0x110B => return 1, // TVM_SELECTITEM
-            0x110C => 0x0189, // TVM_GETITEMA (TVITEM* in lParam)
+            0x110A => return if (wParam == 9) st.cursor + 1 else 0, // TVM_GETNEXTITEM: TVGN_CARET only
+            0x110B => { // TVM_SELECTITEM
+                const item = l32val(lParam) -% 1;
+                if (item < -1 or item >= st.count) return 0;
+                st.cursor = item;
+                return 1;
+            },
             else => return null,
         };
     } else if (is_lv) {
         op = switch (Msg) {
             0x1004 => 0x018B, // LVM_GETITEMCOUNT
-            0x1005 => 0x0189, // LVM_GETITEMA (LVITEM* in lParam)
-            0x1007 => 0x01A1, // LVM_INSERTITEMA (special: LVITEM* in lParam)
             0x1008 => 0x0182, // LVM_DELETEITEM (returns TRUE)
             0x1009 => 0x0184, // LVM_DELETEALLITEMS
             0x101B => 0x01A2, // LVM_INSERTCOLUMNA (count columns)
-            0x102B => { // LVM_SETITEMSTATE: select item (wParam = index)
-                const idx: usize = @intCast(wParam);
-                if (idx < st.count) st.cursor = @intCast(idx);
+            0x100C => { // LVM_GETNEXTITEM: the item after wParam, or the selected one
+                const after = w32val(wParam);
+                const next = if (lParam & 3 != 0) st.cursor else after + 1; // LVNI_FOCUSED, LVNI_SELECTED
+                return if (next > after and next < st.count) next else -1;
+            },
+            0x102B => { // LVM_SETITEMSTATE: one item is selected at most
+                const at = w32val(wParam); // -1 for all of them
+                if (lParam == 0 or at < -1 or at >= st.count) return 0;
+                const item: [*]align(1) const u32 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
+                const LVIS_SELECTED = 2;
+                if (item[4] & LVIS_SELECTED != 0) {
+                    if (item[3] & LVIS_SELECTED != 0) st.cursor = @max(at, 0) else if (at == -1 or at == st.cursor) st.cursor = -1;
+                }
                 return 1;
             },
-            0x102C => return if (st.cursor >= 0) @as(isize, 1) else 0, // LVM_GETITEMSTATE (selected)
-            0x102D => 0x0189, // LVM_GETITEMTEXTA (LVITEM* in lParam)
-            0x102E => 0x01A3, // LVM_SETITEMTEXTA (LVITEM* in lParam)
+            0x102C => return if (st.cursor >= 0 and st.cursor == w32val(wParam)) lParam & 3 else 0, // LVM_GETITEMSTATE: focused and selected
             0x1032 => return if (st.cursor >= 0) @as(isize, 1) else 0, // LVM_GETSELECTEDCOUNT
             else => return null,
         };
@@ -1071,9 +1145,7 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
             0x1304 => 0x018B, // TCM_GETITEMCOUNT
             0x1308 => 0x0182, // TCM_DELETEITEM
             0x1309 => 0x0184, // TCM_DELETEALLITEMS
-            0x1305 => 0x0189, // TCM_GETITEMA (text out via TCITEM*)
-            0x1307 => 0x01A0, // TCM_INSERTITEMA (special: TCITEM* in lParam)
-            0x1301, 0x1302, 0x1303, 0x1306, 0x130A, 0x130D, 0x130E, 0x130F, 0x1310, 0x1311, 0x1312, 0x1313 => return 0,
+            0x1301, 0x1302, 0x1303, 0x130A, 0x130D, 0x130E, 0x130F, 0x1310, 0x1311, 0x1312, 0x1313 => return 0,
             else => return null,
         };
     } else if (is_cb) {
@@ -1102,13 +1174,6 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
     switch (op) {
         0x0180 => return listBoxAddString(st, -1, user32.guestText(@bitCast(lParam), wide, &text_buf)), // LB_ADDSTRING
         0x0181 => return listBoxAddString(st, w32val(wParam), user32.guestText(@bitCast(lParam), wide, &text_buf)), // LB_INSERTSTRING
-        // Indexed inserts: wParam is a natural key, so a retry/rerun at an
-        // existing index replaces that item instead of stacking a duplicate,
-        // and returns that index. An index at/past the end appends.
-        0x01A5 => return if (lParam == 0) 0 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x2, 8, &text_buf)), // HDM_INSERTITEMA: HDITEM*
-        0x01A1 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 20, &text_buf)), // LVM_INSERTITEMA: LVITEM*
-        0x01A0 => return if (lParam == 0) -1 else listBoxAddString(st, w32val(wParam), guestItemText(lParam, 0, 0x1, 12, &text_buf)), // TCM_INSERTITEMA: TCITEM*
-        0x01A4 => return if (lParam == 0) 0 else listBoxAddString(st, -1, guestItemText(lParam, 8, 0x1, 24, &text_buf)), // TVM_INSERTITEMA: TVINSERTSTRUCT*
         0x01A2 => { // LVM_INSERTCOLUMNA: index is the natural key, per control.
             // A retry/rerun at an existing index replaces that column (same
             // index back, no new column); an index past the end appends.
@@ -1124,19 +1189,8 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
             st.col_counts[cols] = 1;
             return @intCast(cols);
         },
-        0x01A3 => { // LVM_SETITEMTEXTA: replace item text (LVITEM* pszText at +20)
-            const idx: usize = @intCast(wParam);
-            if (idx >= st.count or lParam == 0) return 1;
-            const item = @as([*]const u8, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)))));
-            const psz = std.mem.readInt(u32, item[20..24], .little);
-            if (psz != 0) {
-                listBoxStoreItem(st, idx, user32.guestText(psz, false, &text_buf));
-                notifyListboxItems(st);
-            }
-            return 1;
-        },
         0x0182 => { // LB_DELETESTRING
-            const idx: usize = @intCast(wParam);
+            const idx = index;
             if (idx >= st.count) return failed;
             var i = idx;
             while (i + 1 < st.count) : (i += 1) {
@@ -1161,42 +1215,23 @@ fn handleListBoxMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize, wide: b
         },
         0x0186 => { // LB_SETCURSEL
             const prev = st.cursor;
-            const index = w32val(wParam);
-            if (index < -1 or index >= @as(i32, @intCast(st.count))) {
+            const new = w32val(wParam);
+            if (new < -1 or new >= @as(i32, @intCast(st.count))) {
                 if (is_cb) st.cursor = -1; // Only a combo box drops its selection.
                 return -1;
             }
-            st.cursor = index;
+            st.cursor = new;
             // TCM_SETCURSEL returns the previous tab, the others the new one.
-            return if (is_tab) prev else index;
+            return if (is_tab) prev else new;
         },
         0x0188 => return st.cursor, // LB_GETCURSEL
-        0x0189 => { // LB_GETTEXT / TCM_GETITEM / LVM_GETITEMTEXTA / TVM_GETITEMA
-            var idx: usize = @intCast(wParam);
-            var dst_addr: usize = @as(usize, @bitCast(lParam));
-            if (is_common) {
-                // TCITEM*: pszText at +12; LVITEM*: +20; TVITEM*: +16; HDITEM*: +8.
-                // the output buffer (32-bit guest ptr). TVM_GETITEMA's index is
-                // in the struct's hItem field (+4), not wParam.
-                const psz_off: usize = if (is_tab) 12 else if (is_lv) 20 else if (is_tv) 16 else 8;
-                const item = @as([*]const u8, @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam)))));
-                if (is_tv) {
-                    const hitem = @as(*align(1) const u32, @ptrCast(item + 4)).*;
-                    idx = @intCast(hitem);
-                }
-                const psz = @as(*align(1) const u32, @ptrCast(item + psz_off)).*;
-                if (psz == 0) return 0;
-                dst_addr = @as(usize, psz);
-            }
-            if (idx >= st.count or lParam == 0) return failed;
+        0x0189 => { // LB_GETTEXT
+            if (wParam >= st.count or lParam == 0) return failed;
             // The store is UTF-8 and the guest sized its buffer from
             // LB_GETTEXTLEN, so the reply is converted to CP1252 or UTF-16
             // here, like WM_GETTEXT.
-            const item = st.items[idx][0..st.item_lens[idx]];
-            const n = copyTextToGuest(item, dst_addr, @intCast(item.len + 1), wide and !is_common);
-            // TCM_GETITEM / LVM_GETITEMTEXT return 1 on success (LB_GETTEXT
-            // returns the length).
-            return if (is_common) @as(isize, 1) else @as(isize, n);
+            const item = st.items[wParam][0..st.item_lens[wParam]];
+            return copyTextToGuest(item, @bitCast(lParam), @intCast(item.len + 1), wide);
         },
         0x018A => { // LB_GETTEXTLEN
             const idx: usize = @intCast(wParam);
@@ -1563,7 +1598,7 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
     }
 
     return switch (Msg) {
-        0x1006, 0x1008, 0x1009, 0x1013, 0x1015, 0x102F => 1, // LVM_SETITEMA, DELETEITEM, DELETEALLITEMS, ENSUREVISIBLE, REDRAWITEMS, SETITEMCOUNT
+        0x1008, 0x1009, 0x1013, 0x1015, 0x102F => 1, // LVM_DELETEITEM, DELETEALLITEMS, ENSUREVISIBLE, REDRAWITEMS, SETITEMCOUNT
         0x101D => 60, // LVM_GETCOLUMNWIDTH
         0x130B, 0x130C => -1, // TCM_GETCURSEL, TCM_SETCURSEL: no selection
         else => 0,
@@ -2104,7 +2139,8 @@ test "retry: LVM_INSERTITEMA at same index twice keeps one row" {
     try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1004, 0, 0));
     const name2 = "two\x00";
     std.mem.writeInt(u32, lvi[20..24], @intCast(@intFromPtr(name2.ptr)), .little);
-    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1007, 1, lp));
+    std.mem.writeInt(u32, lvi[4..8], 1, .little); // LVITEM.iItem; wParam is always 0
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1007, 0, lp));
     try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x1004, 0, 0));
     const st = listbox_states.find(hwnd).?;
     try testing.expectEqualStrings("two", st.items[1][0..st.item_lens[1]]);
@@ -2485,9 +2521,60 @@ test "tree items append and read back through their own struct layout" {
     defer releaseControlState(hwnd);
     if (@intFromPtr("root") > 0xFFFF_FFFF) return error.SkipZigTest; // The struct holds a 32-bit pointer.
     var insert = [_]u32{ 0, 0, 1, 0, 0, 0, @truncate(@intFromPtr("root")), 0, 0, 0, 0, 0 };
-    for (0..2) |i| try testing.expectEqual(@as(isize, @intCast(i)), SendMessageA(hwnd, 0x1100, 0, @bitCast(@intFromPtr(&insert))));
+    // "Returns the HTREEITEM handle to the new item if successful, or NULL otherwise."
+    for (1..3) |i| try testing.expectEqual(@as(isize, @intCast(i)), SendMessageA(hwnd, 0x1100, 0, @bitCast(@intFromPtr(&insert))));
     try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x1100, 0, 0));
     try testing.expectEqual(@as(isize, 2), SendMessageA(hwnd, 0x1105, 0, 0)); // TVM_GETCOUNT
+    try testing.expectEqual([3]isize{ 0, 1, 2 }, [3]isize{ SendMessageA(hwnd, 0x110A, 9, 0), SendMessageA(hwnd, 0x110B, 9, 2), SendMessageA(hwnd, 0x110A, 9, 0) });
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1101, 0, 1)); // TVM_DELETEITEM
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1105, 0, 0));
+}
+
+test "list view items are named by LVITEM and read back within the buffer" {
+    if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
+    const L = std.unicode.utf8ToUtf16LeStringLiteral;
+    const hwnd: usize = 0xB201;
+    setControlClass(hwnd, "SysListView32");
+    defer releaseControlState(hwnd);
+    var item: [10]u32 = @splat(0);
+    item[0] = 1; // LVIF_TEXT
+    const lParam: isize = @bitCast(@intFromPtr(&item));
+    for ([_]usize{ @intFromPtr("zero"), @intFromPtr(L("one")), @intFromPtr("two") }, [_]u32{ 0x1007, 0x104D, 0x1007 }, [_]u32{ 0, 1, 99 }, 0..) |text, msg, at, i| {
+        item[1] = at;
+        item[5] = @intCast(text);
+        try testing.expectEqual(@as(isize, @intCast(i)), SendMessageA(hwnd, msg, 0, lParam));
+    }
+    try testing.expectEqual(@as(isize, 3), SendMessageA(hwnd, 0x1004, 0, 0));
+    // LVM_GETITEM takes the item from the struct, LVM_GETITEMTEXT from wParam.
+    const S = struct {
+        var buf: [8]u8 = undefined; // below 4 GB, as a stack is not
+    };
+    const buf = &S.buf;
+    buf.* = @splat(0xAA);
+    item[1] = 1;
+    item[5] = @intCast(@intFromPtr(buf));
+    item[6] = 3; // cchTextMax
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x1005, 0, lParam));
+    try testing.expectEqualStrings("on\x00\xAA", buf[0..4]);
+    item[6] = 8;
+    try testing.expectEqual(@as(isize, 3), SendMessageA(hwnd, 0x102D, 2, lParam));
+    try testing.expectEqualStrings("two\x00", buf[0..4]);
+    // Another column's text is not kept, and does not land in the first one.
+    item[2] = 1;
+    item[5] = @intCast(@intFromPtr("sub"));
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x102E, 2, lParam));
+    item[2] = 0;
+    item[5] = @intCast(@intFromPtr(buf));
+    _ = SendMessageA(hwnd, 0x102D, 2, lParam);
+    try testing.expectEqualStrings("two\x00", buf[0..4]);
+    // LVM_SETITEMSTATE and the loop over the selection.
+    item[3] = 2;
+    item[4] = 2;
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x102B, 1, lParam));
+    try testing.expectEqual([2]isize{ 1, -1 }, [2]isize{ SendMessageA(hwnd, 0x100C, std.math.maxInt(u32), 2), SendMessageA(hwnd, 0x100C, 1, 2) });
+    item[3] = 0;
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x102B, std.math.maxInt(u32), lParam));
+    try testing.expectEqual(@as(isize, -1), SendMessageA(hwnd, 0x100C, std.math.maxInt(u32), 2));
 }
 
 test "WakeEvent: a wake after the epoch reading ends the wait" {
