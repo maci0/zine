@@ -63,9 +63,6 @@ function queueControlsBuild(build) {
     controlsBuildQueue = (controlsBuildQueue || ensureControlsCss()).then(run, run);
     return controlsBuildQueue;
 }
-function queueControlsFill(fill) {
-    queueControlsBuild(fill);
-}
 function ensureControlsCss() {
     if (controlsCssPromise) return controlsCssPromise;
     controlsCssPromise = new Promise((resolve) => {
@@ -995,16 +992,7 @@ function markChosenRow(row) {
  * aria-controls already points at the panel, so the name follows the tab. */
 function chooseListRow(row, id, index) {
     markChosenRow(row);
-    if (row.getAttribute('role') === 'tab') {
-        const panelId = row.getAttribute('aria-controls');
-        const panel = panelId ? document.getElementById(panelId) : null;
-        if (panel) {
-            // Name it by the tab itself, in step with aria-selected,
-            // rather than a copy of the caption that can drift.
-            if (row.id) { panel.setAttribute('aria-labelledby', row.id); panel.removeAttribute('aria-label'); }
-            else panel.setAttribute('aria-label', row.textContent.trim() || 'Tab panel');
-        }
-    }
+    if (row.getAttribute('role') === 'tab') namePanelByTab(row.getAttribute('aria-controls'), row.id);
     row.focus();
     sendCommand(id);
     sendMessage({type: 'listbox_select', id, index});
@@ -1021,6 +1009,52 @@ function listKeyTarget(key, at, count) {
 }
 function clampRow(index, count) {
     return Math.max(0, Math.min(count - 1, index));
+}
+/** One row of a list, tree or tab strip, chosen by a click. */
+function ChooserRow(id, index, text, attrs) {
+    const row = div({tabindex: '-1', 'aria-selected': 'false', ...attrs, onclick: (e) => {
+        e.stopPropagation();
+        chooseListRow(row, id, index);
+    }}, text);
+    return row;
+}
+/** Replace the rows, columns, tabs or options of a guest control. */
+function fillControl(el, id, items) {
+    const refill = (parent, build) => { parent.innerHTML = ''; van.add(parent, items.map(build)); };
+    const fillRows = (attrs) => refill(el, (it, idx) => ChooserRow(id, idx, it, attrs));
+    if (el.classList.contains('win2k-listbox')) {
+        fillRows({class: 'win2k-listbox-item', role: 'option', style: 'padding:1px 4px; font-size:11px; cursor:default; white-space:nowrap; overflow:hidden;'});
+    } else if (el.classList.contains('win2k-header')) {
+        refill(el, HeaderItem);
+    } else if (el.classList.contains('win2k-treeview')) {
+        fillRows({class: 'win2k-treeview-row', role: 'treeitem'});
+    } else if (el.classList.contains('win2k-listview')) {
+        fillRows({class: 'win2k-listview-row', role: 'option'});
+    } else if (el.classList.contains('win2k-tab-control')) {
+        const panelId = 'tab-panel-' + id;
+        // Each tab carries the id its panel is named by, so aria-labelledby
+        // names the panel by the tab (WCAG 4.1.2) instead of a copied caption.
+        refill(el.querySelector('.tab-header-row'), (it, idx) => ChooserRow(id, idx, it, {
+            id: 'tab-' + id + '-' + idx, class: 'win2k-tab' + (idx === 0 ? ' active' : ''), role: 'tab',
+            tabindex: idx === 0 ? '0' : '-1', 'aria-selected': idx === 0 ? 'true' : 'false', 'aria-controls': panelId,
+            style: 'display:inline-block; padding:2px 10px; border:1px solid; border-color:var(--sys-hilight) var(--sys-shadow) var(--sys-shadow) var(--sys-hilight); font-size:11px; margin-right:2px; cursor:default; background:var(--sys-face);'}));
+        // The panel opens on the first tab, so name it now.
+        namePanelByTab(panelId, 'tab-' + id + '-0');
+    } else if (el.tagName === 'SELECT') {
+        refill(el, (it, idx) => option({value: String(idx)}, it));
+        el.onchange = (e) => {
+            sendCommand(id);
+            sendMessage({type: 'listbox_select', id, index: parseInt(e.target.value, 10) || 0});
+        };
+    }
+}
+/** Name a tab panel by the tab itself, in step with aria-selected, rather
+ * than a copy of the caption that can drift. */
+function namePanelByTab(panelId, tabId) {
+    const panel = document.getElementById(panelId);
+    if (!panel) return;
+    panel.setAttribute('aria-labelledby', tabId);
+    panel.removeAttribute('aria-label');
 }
 /** Arrow keys walk the rows of a list, tree or tab strip, and Enter or Space
  * chooses the row under focus. The rows sit at tabindex -1, so without this a
@@ -1383,6 +1417,31 @@ function radioGroupName(item, allItems) {
     }
     return group ? 'radio-group-' + group.id : 'radio-group';
 }
+// Pixels per dialog unit of the 8pt MS Sans Serif dialog font.
+const DIALOG_UNIT_X = 1.75;
+const DIALOG_UNIT_Y = 1.875;
+const SUNKEN_BORDER = 'border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);';
+/** One column of a header control. Columns are not sortable from the host: the
+ * guest owns sorting, and a host-invented click would send a listbox_select
+ * the guest never asked for. */
+function HeaderItem(name) {
+    return div({class: 'win2k-header-item', role: 'columnheader', tabindex: '-1', 'aria-sort': 'none', dir: 'auto', style: 'padding:2px 8px; font-size:11px; font-weight:bold; border-right:1px solid var(--sys-shadow); white-space:nowrap; overflow:hidden;'}, name);
+}
+/** Show an up-down's value, spoken and painted, and keep it for the next step. */
+function setSpinValue(spinEl, value) {
+    const text = String(value);
+    spinEl.textContent = text;
+    spinEl.setAttribute('aria-valuenow', text);
+    spinEl.setAttribute('aria-valuetext', text);
+    spinEl._spinValue = parseInt(text, 10);
+}
+/** Move a trackbar's slider and the readout beside it. */
+function setTrackbarValue(rangeEl, value) {
+    rangeEl.value = value;
+    rangeEl.setAttribute('aria-valuetext', String(value));
+    const readout = rangeEl.parentElement.querySelector('.win2k-trackbar-val');
+    if (readout) readout.textContent = String(value);
+}
 function DialogControl(item, scaleX, scaleY, allItems = []) {
     const px = Math.round(item.x * scaleX);
     const py = Math.round(item.y * scaleY);
@@ -1391,6 +1450,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     const cls = item.class || '';
     const sty = item.style || 0;
     const absPos = `position:absolute; left:${px}px; top:${py}px; width:${pcx}px; height:${pcy}px;`;
+    const nameOr = (fallback) => siblingCaption(item, allItems) || fallback;
     // Button
     if (cls === 'Button') {
         const bsType = sty & 0xF;
@@ -1398,27 +1458,21 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             // BS_GROUPBOX. The legend text is the group name, so strip the
             // '&' accelerator marker the caption carries: a legend reading
             // "&Options" names the group with a stray marker (WCAG 4.1.2).
-            return fieldset({style: absPos + ' border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); margin:0; padding:4px;'},
+            return fieldset({style: absPos + SUNKEN_BORDER + ' margin:0; padding:4px;'},
                 legend({style: 'font-size:11px; padding:0 4px; color:var(--sys-text);', dir: 'auto'},
                     stripAccel(item.text))
             );
         }
-        if (bsType === 2 || bsType === 3) {
-            // BS_CHECKBOX / BS_AUTOCHECKBOX. The label is the target, so it
-            // carries the 2.5.8 floor the 13px box alone falls short of.
+        const isRadio = bsType === 4 || bsType === 9; // BS_RADIOBUTTON / BS_AUTORADIOBUTTON
+        if (isRadio || bsType === 2 || bsType === 3) {
+            // BS_CHECKBOX / BS_AUTOCHECKBOX or a radio. The label is the
+            // target, so it carries the 2.5.8 floor the 13px box alone falls
+            // short of. Win32 radios are mutually exclusive inside the group
+            // box that contains them, so every button in one box shares a
+            // name. A name of the control's own id left each button in a
+            // group of one, and clicking one could never clear another.
             return label({style: absPos + ' display:flex; align-items:center; gap:4px; font-size:11px; overflow:hidden; white-space:nowrap; min-height:24px;'},
-                input({type:'checkbox', class:'win2k-check', "data-id": item.id, style:'width:13px;height:13px;margin:0;flex:none;', onclick: (e) => { e.stopPropagation(); sendCommand(item.id); }}),
-                span({style:'overflow:hidden;text-overflow:ellipsis;', dir: 'auto'}, stripAccel(item.text))
-            );
-        }
-        if (bsType === 4 || bsType === 9) {
-            // BS_RADIOBUTTON / BS_AUTORADIOBUTTON. Win32 radios are mutually
-            // exclusive inside the group box that contains them, so every
-            // button in one box shares a name. A name of the control's own id
-            // left each button in a group of one, and clicking one could never
-            // clear another.
-            return label({style: absPos + ' display:flex; align-items:center; gap:4px; font-size:11px; overflow:hidden; white-space:nowrap; min-height:24px;'},
-                input({type:'radio', class:'win2k-check', "data-id": item.id, name: radioGroupName(item, allItems), style:'width:13px;height:13px;margin:0;flex:none;', onclick: (e) => { e.stopPropagation(); sendCommand(item.id); }}),
+                input({type: isRadio ? 'radio' : 'checkbox', class:'win2k-check', "data-id": item.id, ...(isRadio && {name: radioGroupName(item, allItems)}), style:'width:13px;height:13px;margin:0;flex:none;', onclick: (e) => { e.stopPropagation(); sendCommand(item.id); }}),
                 span({style:'overflow:hidden;text-overflow:ellipsis;', dir: 'auto'}, stripAccel(item.text))
             );
         }
@@ -1432,7 +1486,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     // Static
     if (cls === 'Static') {
         const ssType = sty & 0x1F;
-        if (ssType === 3 || ssType === 14 || ssType === 0xE) {
+        if (ssType === 3 || ssType === 14) {
             if (ssType === 3 && appIconUrl.val !== "") {
                 return div({style: absPos + ` background-image:url('${appIconUrl.val}'); background-size:contain; background-repeat:no-repeat; background-position:center;`});
             }
@@ -1451,30 +1505,26 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     // Edit
     if (cls === 'Edit') {
         return input({type: 'text', class: 'win2k-edit', style: absPos, dir: 'auto', value: item.text,
-            "aria-label": siblingCaption(item, allItems) || 'Text input', "data-id": item.id});
+            "aria-label": nameOr('Text input'), "data-id": item.id});
     }
     // ListBox
     if (cls === 'ListBox') {
         return div({class: 'win2k-listbox', role: 'listbox', tabindex: '0',
-            'aria-label': siblingCaption(item, allItems) || 'List', style: absPos, "data-id": item.id});
+            'aria-label': nameOr('List'), style: absPos, "data-id": item.id});
     }
     // ComboBox. A bare select has no accessible name, so it borrows the caption
     // of the Static drawn beside it, the same way an edit box does.
     if (cls === 'ComboBox') {
         return select({class: 'win2k-combo', style: absPos, "data-id": item.id,
-            'aria-label': siblingCaption(item, allItems) || 'List'});
+            'aria-label': nameOr('List')});
     }
     // SysHeader32. Each column is a named, focusable header (WCAG 1.3.1,
     // 4.1.2): the guest updates refill the row through the same
     // handler, so the semantics live here once, not only in the
-    // initial render. Columns are not sortable from the host: the
-    // guest owns sorting, and a host-invented click would send a
-    // listbox_select the guest never asked for.
+    // initial render.
     if (cls === 'SysHeader32') {
-        const headerEl = div({"data-id": item.id, class: 'win2k-header', role: 'row', 'aria-label': siblingCaption(item, allItems) || 'Columns', style: absPos + ' display:flex; flex-direction:row; border-bottom:1px solid var(--sys-shadow); overflow:hidden;'});
-        (item.text || '').split('\n').filter(Boolean).forEach((name) => {
-            van.add(headerEl, div({class: 'win2k-header-item', role: 'columnheader', tabindex: '-1', 'aria-sort': 'none', dir: 'auto', style: 'padding:2px 8px; font-size:11px; font-weight:bold; border-right:1px solid var(--sys-shadow); white-space:nowrap; overflow:hidden;'}, name));
-        });
+        const headerEl = div({"data-id": item.id, class: 'win2k-header', role: 'row', 'aria-label': nameOr('Columns'), style: absPos + ' display:flex; flex-direction:row; border-bottom:1px solid var(--sys-shadow); overflow:hidden;'});
+        van.add(headerEl, (item.text || '').split('\n').filter(Boolean).map(HeaderItem));
         return headerEl;
     }
     // SysTabControl32. The panel is named for the active tab (WCAG 4.1.2):
@@ -1482,12 +1532,12 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     // it belonged to. chooseListRow re-syncs the name on every pick.
     if (cls === 'SysTabControl32') {
         return div({"data-id": item.id, class: 'win2k-tab-control', style: absPos},
-            div({class: 'tab-header-row', role: 'tablist', 'aria-label': siblingCaption(item, allItems) || 'Tabs'}), div({class: 'tab-content', role: 'tabpanel', id: 'tab-panel-' + item.id, tabindex: '0', 'aria-label': 'Tab panel'}));
+            div({class: 'tab-header-row', role: 'tablist', 'aria-label': nameOr('Tabs')}), div({class: 'tab-content', role: 'tabpanel', id: 'tab-panel-' + item.id, tabindex: '0', 'aria-label': 'Tab panel'}));
     }
     // SysListView32
     if (cls === 'SysListView32' || cls === 'SysListView') {
         return div({"data-id": item.id, class: 'win2k-listview', role: 'listbox', tabindex: '0',
-            'aria-label': siblingCaption(item, allItems) || 'List', style: absPos});
+            'aria-label': nameOr('List'), style: absPos});
     }
     // msctls_statusbar32
     if (cls === 'msctls_statusbar32') {
@@ -1504,7 +1554,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     // (WCAG 4.1.2). The update handler speaks the percentage as valuetext.
     if (cls === 'msctls_progress32') {
         return div({"data-id": item.id, class: 'win2k-progress', role: 'progressbar',
-            'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0', 'aria-label': siblingCaption(item, allItems) || 'Progress', style: absPos},
+            'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0', 'aria-label': nameOr('Progress'), style: absPos},
             div({class: 'win2k-progress-fill'}));
     }
     // msctls_trackbar32. The wrapper carries the trackbar class so the
@@ -1513,30 +1563,22 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     // the 24px target (WCAG 2.5.8).
     if (cls === 'msctls_trackbar32') {
         return div({"data-id": item.id, class: 'win2k-trackbar', style: absPos + ' display:flex; align-items:center; gap:4px;'},
-            input({type: 'range', min: 0, max: 100, value: 0, 'aria-label': siblingCaption(item, allItems) || 'Slider', 'aria-valuetext': '0', style: 'flex:1; min-height:24px;', oninput: (e) => {
-                e.target.setAttribute('aria-valuetext', e.target.value);
-                const sibling = e.target.parentElement.querySelector('.win2k-trackbar-val');
-                if (sibling) sibling.textContent = e.target.value;
+            input({type: 'range', min: 0, max: 100, value: 0, 'aria-label': nameOr('Slider'), 'aria-valuetext': '0', style: 'flex:1; min-height:24px;', oninput: (e) => {
+                setTrackbarValue(e.target, e.target.value);
                 sendCommand(item.id);
             }}),
             span({class: 'win2k-trackbar-val', style: 'font-size:11px; min-width:24px; text-align:right;'}, '0'));
     }
     // msctls_updown32: focusable spinbutton (WCAG 2.1.1, 4.1.2).
     if (cls === 'msctls_updown32') {
-        let spinVal = 0;
         const spinEl = span({class: 'win2k-updown-val', role: 'spinbutton', tabindex: '0',
             'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0', 'aria-valuetext': '0',
-            'aria-label': siblingCaption(item, allItems) || 'Value', style: 'font-size:11px;'}, '0');
+            'aria-label': nameOr('Value'), style: 'font-size:11px;'}, '0');
         function stepSpin(delta) {
-            spinVal = Math.max(0, Math.min(100, (spinEl._spinValue ?? spinVal) + delta));
-            spinEl.textContent = String(spinVal);
-            spinEl.setAttribute('aria-valuenow', String(spinVal));
-            spinEl.setAttribute('aria-valuetext', String(spinVal));
-            spinEl._spinValue = spinVal;
+            setSpinValue(spinEl, Math.max(0, Math.min(100, (spinEl._spinValue ?? 0) + delta)));
             sendCommand(item.id);
         }
         spinEl.addEventListener('keydown', (e) => {
-            spinVal = spinEl._spinValue ?? spinVal;
             if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' &&
                 e.key !== 'PageUp' && e.key !== 'PageDown' &&
                 e.key !== 'Home' && e.key !== 'End') return;
@@ -1548,22 +1590,18 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             const hiRaw = parseInt(spinEl.getAttribute('aria-valuemax'), 10);
             const hi = isNaN(hiRaw) ? 100 : hiRaw;
             const step = e.key === 'PageUp' ? 10 : e.key === 'PageDown' ? -10 : 1;
-            if (e.key === 'Home') spinVal = lo;
-            else if (e.key === 'End') spinVal = hi;
-            else spinVal = Math.max(lo, Math.min(hi, spinVal + (e.key === 'ArrowDown' || e.key === 'PageDown' ? -step : step)));
-            spinEl.textContent = String(spinVal);
-            spinEl.setAttribute('aria-valuenow', String(spinVal));
-            spinEl.setAttribute('aria-valuetext', String(spinVal));
-            spinEl._spinValue = spinVal;
+            const target = e.key === 'Home' ? lo : e.key === 'End' ? hi
+                : (spinEl._spinValue ?? 0) + (e.key === 'ArrowDown' || e.key === 'PageDown' ? -step : step);
+            setSpinValue(spinEl, Math.max(lo, Math.min(hi, target)));
             sendCommand(item.id);
         });
-        const spinName = siblingCaption(item, allItems) || 'Value';
+        const spinName = nameOr('Value');
         const stepBtn = (glyph, label, delta) => button({
             type: 'button', class: 'win2k-button win2k-updown-btn',
             'aria-label': label + ' ' + spinName, title: label,
             style: 'min-width:24px; min-height:24px; padding:0 4px; font-size:11px; line-height:1;',
             onclick: (e) => { e.stopPropagation(); stepSpin(delta); }}, glyph);
-        return div({"data-id": item.id, class: 'win2k-updown', style: absPos + ' display:flex; align-items:center; justify-content:center; gap:2px; border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); background:var(--sys-window);'},
+        return div({"data-id": item.id, class: 'win2k-updown', style: absPos + ' display:flex; align-items:center; justify-content:center; gap:2px; ' + SUNKEN_BORDER + ' background:var(--sys-window);'},
             stepBtn('\u25B2', 'Increase', 1), spinEl, stepBtn('\u25BC', 'Decrease', -1));
     }
     // SysDateTimePick32. A native date input replaces the inert
@@ -1574,17 +1612,17 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
     if (cls === 'SysDateTimePick32') {
         const dtpValue = /^\d{4}-\d{2}-\d{2}$/.test(item.text || '') ? item.text : '2000-01-01';
         const dtpInput = input({type: 'date', class: 'win2k-edit', value: dtpValue,
-            'aria-label': siblingCaption(item, allItems) || 'Date',
+            'aria-label': nameOr('Date'),
             'data-dtp-id': item.id,
             style: 'width:100%; height:100%; min-height:24px; font-size:11px;',
-            onchange: (e) => { sendCommand(item.id); void e; }});
-        return div({"data-id": item.id, class: 'win2k-dtp', style: absPos + ' display:flex; align-items:center; justify-content:center; border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow); background:var(--sys-window);'},
+            onchange: () => { sendCommand(item.id); }});
+        return div({"data-id": item.id, class: 'win2k-dtp', style: absPos + ' display:flex; align-items:center; justify-content:center; ' + SUNKEN_BORDER + ' background:var(--sys-window);'},
             dtpInput);
     }
     // SysTreeView32
     if (cls === 'SysTreeView32') {
         return div({"data-id": item.id, class: 'win2k-treeview', role: 'tree', tabindex: '0',
-            'aria-label': siblingCaption(item, allItems) || 'Tree', style: absPos});
+            'aria-label': nameOr('Tree'), style: absPos});
     }
     // Fallback
     if (item.text && item.text !== '') {
@@ -1601,7 +1639,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
         // Same strip as the classified Static above (WCAG 4.1.2).
         return div({style: absPos + ' white-space:pre-wrap; overflow:hidden; font-size:11px; line-height:1.3;', dir: 'auto'}, stripAccel(item.text));
     }
-    return div({style: absPos + ' border:1px solid; border-color:var(--sys-shadow) var(--sys-hilight) var(--sys-hilight) var(--sys-shadow);', "data-id": item.id});
+    return div({style: absPos + SUNKEN_BORDER, "data-id": item.id});
 }
 function toggleVolumePopup(e) {
     e.stopPropagation();
@@ -1841,27 +1879,23 @@ function connect() {
                     // the controls never paint unstyled. Builds queue in
                     // message order (see queueControlsBuild).
                     queueControlsBuild(() => {
-                        const scaleX = 1.75;
-                        const scaleY = 1.875;
-                        const dlgW = Math.round(msg.cx * scaleX);
-                        const dlgH = Math.round(msg.cy * scaleY);
+                        const dlgW = Math.round(msg.cx * DIALOG_UNIT_X);
+                        const dlgH = Math.round(msg.cy * DIALOG_UNIT_Y);
                         const container = div({style: `position:relative; width:${dlgW}px; height:${dlgH}px; background-color:var(--sys-face);`},
-                            ...(msg.items || []).map(item => DialogControl(item, scaleX, scaleY, msg.items))
+                            ...(msg.items || []).map(item => DialogControl(item, DIALOG_UNIT_X, DIALOG_UNIT_Y, msg.items))
                         );
                         showDialog(msg.title, container);
                         setDialogWidth(dlgW + 14);
                     });
                 } else if (msg.type === "show_controls") {
                     queueControlsBuild(() => {
-                        const scaleX = 1.75;
-                        const scaleY = 1.875;
-                        const dlgW = Math.round(msg.cx * scaleX);
-                        const dlgH = Math.round(msg.cy * scaleY);
+                        const dlgW = Math.round(msg.cx * DIALOG_UNIT_X);
+                        const dlgH = Math.round(msg.cy * DIALOG_UNIT_Y);
                         const ctrlContainer = getOrCreateControlsContainer();
                         setSize(ctrlContainer, dlgW, dlgH);
                         ctrlContainer.innerHTML = '';
                         (msg.items || []).forEach(item => {
-                            van.add(ctrlContainer, DialogControl(item, scaleX, scaleY, msg.items));
+                            van.add(ctrlContainer, DialogControl(item, DIALOG_UNIT_X, DIALOG_UNIT_Y, msg.items));
                         });
                         indexControls(ctrlContainer);
                         setSize(canvas.parentElement, dlgW, dlgH);
@@ -1885,7 +1919,7 @@ function connect() {
                         rememberControl(added);
                     });
                 } else if (msg.type === "update_control_text") {
-                  queueControlsFill(() => {
+                  queueControlsBuild(() => {
                     const el = controlById(msg.id);
                     if (el) {
                         // Strip Win32 '&' accelerator prefix for display
@@ -1903,33 +1937,20 @@ function connect() {
                             // routes the same way).
                             if (el.tagName === 'SELECT') { /* chosen entry: options carry it */ }
                             else el.value = displayText;
-                        } else if (el.classList.contains('win2k-progress') ||
-                                   el.classList.contains('win2k-trackbar') ||
-                                   el.classList.contains('win2k-updown') ||
-                                   el.classList.contains('win2k-dtp') ||
-                                   el.getAttribute('role') === 'progressbar' ||
-                                   el.getAttribute('role') === 'spinbutton') {
+                        } else if (el.matches('.win2k-progress, .win2k-trackbar, .win2k-updown, .win2k-dtp')) {
                             // Value control: the guest text is the current
                             // value. Speak it as the value (spinbutton /
                             // trackbar readout); never overwrite the
                             // accessible name or wipe the fill/readout, or
                             // the control renames itself to "40" (4.1.2).
+                            const text = displayText.trim();
+                            const isNumber = /^-?\d+$/.test(text);
                             const spinEl = el.querySelector('.win2k-updown-val');
-                            if (spinEl && /^-?\d+$/.test(displayText.trim())) {
-                                spinEl.textContent = displayText.trim();
-                                spinEl.setAttribute('aria-valuenow', displayText.trim());
-                                spinEl.setAttribute('aria-valuetext', displayText.trim());
-                                spinEl._spinValue = parseInt(displayText, 10);
-                            }
+                            if (spinEl && isNumber) setSpinValue(spinEl, text);
                             const rangeEl = el.querySelector('input[type=range]');
-                            if (rangeEl && /^-?\d+$/.test(displayText.trim())) {
-                                rangeEl.value = displayText.trim();
-                                rangeEl.setAttribute('aria-valuetext', displayText.trim());
-                                const valEl = el.querySelector('.win2k-trackbar-val');
-                                if (valEl) valEl.textContent = displayText.trim();
-                            }
+                            if (rangeEl && isNumber) setTrackbarValue(rangeEl, text);
                             const dtpEl = el.querySelector('input[type=date]');
-                            if (dtpEl && /^\d{4}-\d{2}-\d{2}$/.test(displayText.trim())) dtpEl.value = displayText.trim();
+                            if (dtpEl && /^\d{4}-\d{2}-\d{2}$/.test(text)) dtpEl.value = text;
                         } else if (displayText) {
                             // Caption controls (button/static/label): the
                             // text is the visible caption. An empty update
@@ -1943,7 +1964,7 @@ function connect() {
                 } else if (DIALOG_TYPES.has(msg.type)) {
                     queueDialogMessage(msg);
                 } else if (msg.type === "set_control_color") {
-                  queueControlsFill(() => {
+                  queueControlsBuild(() => {
                     // Background color from the parent's WM_CTLCOLOR handler.
                     const el = controlById(msg.id);
                     if (el) {
@@ -1953,91 +1974,12 @@ function connect() {
                     }
                   });
                 } else if (msg.type === "set_listbox_items") {
-                  queueControlsFill(() => {
-                    // Fill a listbox control with items (newline-joined string).
+                  queueControlsBuild(() => {
                     const el = controlById(msg.id);
-                    if (el && el.classList.contains('win2k-listbox')) {
-                        const items = (msg.items || '').split('\n');
-                        el.innerHTML = '';
-                        items.forEach((it, idx) => {
-                            const d = div({class: 'win2k-listbox-item', role: 'option', tabindex: '-1', 'aria-selected': 'false', style: 'padding:1px 4px; font-size:11px; cursor:default; white-space:nowrap; overflow:hidden;', onclick: (e) => {
-                                e.stopPropagation();
-                                chooseListRow(d, msg.id, idx);
-                            }}, it);
-                            el.appendChild(d);
-                        });
-                    } else if (el && el.classList.contains('win2k-header')) {
-                        const items = (msg.items || '').split('\n');
-                        el.innerHTML = '';
-                        items.forEach((it) => {
-                            const d = div({class: 'win2k-header-item', role: 'columnheader', tabindex: '-1', 'aria-sort': 'none', dir: 'auto', style: 'padding:2px 8px; font-size:11px; font-weight:bold; border-right:1px solid var(--sys-shadow); white-space:nowrap; overflow:hidden;'}, it);
-                            el.appendChild(d);
-                        });
-                    } else if (el && el.classList.contains('win2k-treeview')) {
-                        const items = (msg.items || '').split('\n');
-                        el.innerHTML = '';
-                        items.forEach((it, idx) => {
-                            const d = div({class: 'win2k-treeview-row', role: 'treeitem', tabindex: '-1', 'aria-selected': 'false', onclick: (e) => {
-                                e.stopPropagation();
-                                chooseListRow(d, msg.id, idx);
-                            }}, it);
-                            el.appendChild(d);
-                        });
-                    } else if (el && el.classList.contains('win2k-listview')) {
-                        // ListView: render items as rows
-                        const items = (msg.items || '').split('\n');
-                        el.innerHTML = '';
-                        items.forEach((it, idx) => {
-                            const d = div({class: 'win2k-listview-row', role: 'option', tabindex: '-1', 'aria-selected': 'false', onclick: (e) => {
-                                e.stopPropagation();
-                                chooseListRow(d, msg.id, idx);
-                            }}, it);
-                            el.appendChild(d);
-                        });
-                    } else if (el && el.classList.contains('win2k-tab-control')) {
-                        // Tab control: fill the header row with tab labels
-                        const items = (msg.items || '').split('\n');
-                        const header = el.querySelector('.tab-header-row');
-                        if (header) {
-                            header.innerHTML = '';
-                            items.forEach((it, idx) => {
-                                const t = div({class: 'win2k-tab' + (idx === 0 ? ' active' : ''), role: 'tab', tabindex: idx === 0 ? '0' : '-1', 'aria-selected': idx === 0 ? 'true' : 'false', 'aria-controls': el.dataset.id ? 'tab-panel-' + el.dataset.id : undefined, style: 'display:inline-block; padding:2px 10px; border:1px solid; border-color:var(--sys-hilight) var(--sys-shadow) var(--sys-shadow) var(--sys-hilight); font-size:11px; margin-right:2px; cursor:default; background:var(--sys-face);', onclick: (e) => {
-                                    e.stopPropagation();
-                                    chooseListRow(t, msg.id, idx);
-                                }}, it);
-                                header.appendChild(t);
-                                // The panel opens on the first tab, so name it now.
-                                // Give the tab the id the panel references, so
-                                // aria-labelledby names the panel by the tab
-                                // (WCAG 4.1.2) instead of a copied caption.
-                                if (el.dataset.id) {
-                                    t.id = 'tab-' + el.dataset.id + '-' + idx;
-                                    t.setAttribute('aria-controls', 'tab-panel-' + el.dataset.id);
-                                }
-                                if (idx === 0 && el.dataset.id) {
-                                    const panel = document.getElementById('tab-panel-' + el.dataset.id);
-                                    if (panel) { panel.setAttribute('aria-labelledby', t.id); panel.removeAttribute('aria-label'); }
-                                }
-                            });
-                        }
-                    } else if (el && el.tagName === 'SELECT') {
-                        // ComboBox: fill options
-                        const items = (msg.items || '').split('\n');
-                        el.innerHTML = '';
-                        items.forEach((it, idx) => {
-                            const o = document.createElement('option');
-                            o.value = String(idx);
-                            o.textContent = it;
-                            el.appendChild(o);
-                        });
-                        el.onchange = (e) => {
-                            sendCommand(msg.id);
-                            sendMessage({type: 'listbox_select', id: msg.id, index: parseInt(e.target.value, 10) || 0});
-                        };
-                    }
+                    if (el) fillControl(el, msg.id, (msg.items || '').split('\n'));
                   });
                 } else if (msg.type === "set_control_checked") {
-                  queueControlsFill(() => {
+                  queueControlsBuild(() => {
                     // Checkbox/radio checked state pushed from the backend.
                     const el = controlById(msg.id);
                     if (el && (el.type === 'checkbox' || el.type === 'radio')) {
@@ -2050,7 +1992,7 @@ function connect() {
                     const st = (controlRanges[msg.id] = controlRanges[msg.id] || {value: 0, min: 0, max: 100});
                     if (msg.type === "update_control_value") st.value = msg.value;
                     if (msg.type === "update_control_range") { st.min = msg.min; st.max = msg.max; }
-                    queueControlsFill(() => {
+                    queueControlsBuild(() => {
                     const el = controlById(msg.id);
                     if (el) {
                         const fill = el.querySelector('.win2k-progress-fill');
@@ -2081,12 +2023,7 @@ function connect() {
                             el.setAttribute('aria-valuetext', Math.round(pct) + ' percent');
                         }
                         const rangeEl = el.querySelector('input[type=range]');
-                        if (rangeEl) {
-                            rangeEl.value = st.value;
-                            rangeEl.setAttribute('aria-valuetext', String(st.value));
-                            const valEl = el.querySelector('.win2k-trackbar-val');
-                            if (valEl) valEl.textContent = String(st.value);
-                        }
+                        if (rangeEl) setTrackbarValue(rangeEl, st.value);
                         const spinEl = el.querySelector('.win2k-updown-val');
                         if (spinEl) {
                             // The guest range is the spinbutton's range too:
@@ -2094,22 +2031,15 @@ function connect() {
                             // 0..100 scale after SendMessage(UDM_SETRANGE).
                             spinEl.setAttribute('aria-valuemin', String(st.min));
                             spinEl.setAttribute('aria-valuemax', String(st.max));
-                            spinEl.textContent = String(st.value);
-                            spinEl.setAttribute('aria-valuenow', String(st.value));
-                            spinEl.setAttribute('aria-valuetext', String(st.value));
-                            spinEl._spinValue = st.value;
+                            setSpinValue(spinEl, st.value);
                         }
                     }
                     });
-                } else if (DIALOG_TYPES.has(msg.type)) {
-                    queueDialogMessage(msg);
                 } else if (msg.type === "directory_listing") {
                     // Server response to browse_directory — update the file dialog
                     if (window._fileDialogUpdate) {
                         window._fileDialogUpdate(msg.folders, msg.files, msg.path);
                     }
-                } else if (DIALOG_TYPES.has(msg.type)) {
-                    queueDialogMessage(msg);
                 } else if (msg.type === "close_dialog" || msg.type === "close_find_dialog") {
                     hideDialog();
                 } else if (msg.type === "set_edit_font") {
