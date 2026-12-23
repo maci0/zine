@@ -1190,7 +1190,7 @@ noinline fn handleUnimplementedOpcode(cpu: *Cpu, insn: *const Instruction, eip: 
     const teb_mod = teb_layout;
     var seh_head: u32 = 0;
     if (teb_mod.tebBaseAddr() != 0) {
-        seh_head = @as(*const u32, @ptrFromInt(teb_mod.tebBaseAddr())).*;
+        seh_head = cpu.memory.read32(@intCast(teb_mod.tebBaseAddr()));
     }
     if (seh_head != 0 and seh_head != 0xFFFFFFFF) {
         log.info("x86: unimplemented opcode 0x{X:0>2} at 0x{X}, dispatching to SEH", .{ insn.opcode, eip });
