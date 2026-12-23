@@ -267,7 +267,7 @@ pub const JitCompiler = struct {
     fn emitPrologue(body: *Body, state_addr: u32) !void {
         // Load mem_base first (needed for all subsequent memory accesses)
         try body.appendOpcode(.i32_const);
-        try body.appendUleb128(state_addr);
+        try body.appendIleb128(@bitCast(state_addr));
         try body.appendOpcode(.i32_load);
         try body.appendUleb128(2); // align=4
         try body.appendUleb128(host.JitCpuState.OFF_MEM_BASE);
@@ -276,7 +276,7 @@ pub const JitCompiler = struct {
 
         // Load FS segment base (TEB address) for FS-relative memory ops
         try body.appendOpcode(.i32_const);
-        try body.appendUleb128(state_addr);
+        try body.appendIleb128(@bitCast(state_addr));
         try body.appendOpcode(.i32_load);
         try body.appendUleb128(2); // align=4
         try body.appendUleb128(host.JitCpuState.OFF_FS_BASE);
@@ -286,7 +286,7 @@ pub const JitCompiler = struct {
         // Load 8 general purpose registers (EAX..EDI at offsets 0..28)
         inline for (0..8) |i| {
             try body.appendOpcode(.i32_const);
-            try body.appendUleb128(state_addr);
+            try body.appendIleb128(@bitCast(state_addr));
             try body.appendOpcode(.i32_load);
             try body.appendUleb128(2);
             try body.appendUleb128(@as(u32, i) * 4);
@@ -296,7 +296,7 @@ pub const JitCompiler = struct {
 
         // Load EFLAGS and unpack into individual flag locals
         try body.appendOpcode(.i32_const);
-        try body.appendUleb128(state_addr);
+        try body.appendIleb128(@bitCast(state_addr));
         try body.appendOpcode(.i32_load);
         try body.appendUleb128(2);
         try body.appendUleb128(host.JitCpuState.OFF_EFLAGS);
@@ -327,7 +327,7 @@ pub const JitCompiler = struct {
         // Store 8 general purpose registers
         inline for (0..8) |i| {
             try body.appendOpcode(.i32_const);
-            try body.appendUleb128(state_addr);
+            try body.appendIleb128(@bitCast(state_addr));
             try body.appendOpcode(.local_get);
             try body.appendUleb128(@as(u32, i));
             try body.appendOpcode(.i32_store);
@@ -337,7 +337,7 @@ pub const JitCompiler = struct {
 
         // Pack flag locals back into EFLAGS and store
         try body.appendOpcode(.i32_const);
-        try body.appendUleb128(state_addr);
+        try body.appendIleb128(@bitCast(state_addr));
 
         try body.appendOpcode(.i32_const);
         try body.appendIleb128(0x202); // reserved + IF
@@ -354,16 +354,16 @@ pub const JitCompiler = struct {
 
         // Store EIP = address of the first unhandled instruction
         try body.appendOpcode(.i32_const);
-        try body.appendUleb128(state_addr);
+        try body.appendIleb128(@bitCast(state_addr));
         try body.appendOpcode(.i32_const);
-        try body.appendUleb128(final_eip);
+        try body.appendIleb128(@bitCast(final_eip));
         try body.appendOpcode(.i32_store);
         try body.appendUleb128(2);
         try body.appendUleb128(host.JitCpuState.OFF_EIP);
 
         // Store status = EXIT_TO_INTERP
         try body.appendOpcode(.i32_const);
-        try body.appendUleb128(state_addr);
+        try body.appendIleb128(@bitCast(state_addr));
         try body.appendOpcode(.i32_const);
         try body.appendUleb128(host.JitCpuState.STATUS_EXIT_TO_INTERP);
         try body.appendOpcode(.i32_store);
@@ -1892,6 +1892,24 @@ test "jit compiler basic structure" {
     const wasm_first = try compiler.compile(0x1000, &first_only);
     defer std.testing.allocator.free(wasm_first);
     try expectCodeSectionGrows(wasm_first, wasm_bin);
+}
+
+test "jit compiler: i32.const operands with bit 6 of the last byte set stay positive" {
+    // i32.const takes a signed LEB128. Encoded unsigned, 0x100000 is 80 80 40
+    // and decodes as -0x100000, so the state struct would be addressed out of
+    // bounds; a high EIP (0xFFFFF000) would not decode as an i32 at all.
+    const state_addr: u32 = 0x100000;
+    var compiler = JitCompiler.init(std.testing.allocator, state_addr);
+    defer compiler.deinit();
+    const wasm_bin = try compiler.compile(0xFFFFF000, &.{0x90});
+    defer std.testing.allocator.free(wasm_bin);
+
+    const code = findSection(wasm_bin, 10) orelse return error.TestUnexpectedResult;
+    const const_op = @backingInt(wasm.Opcode.i32_const);
+    try testing.expect(std.mem.find(u8, code, &.{ const_op, 0x80, 0x80, 0xC0, 0x00 }) != null);
+    try testing.expect(std.mem.find(u8, code, &.{ const_op, 0x80, 0x80, 0x40 }) == null);
+    // EIP 0xFFFFF001 = -4095
+    try testing.expect(std.mem.find(u8, code, &.{ const_op, 0x81, 0x60 }) != null);
 }
 
 test "jit compiler push/pop" {
