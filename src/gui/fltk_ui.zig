@@ -685,7 +685,9 @@ fn fltkEventLoop() void {
 
     // Window was created + shown by init() on the main thread (before setupFS
     // switches FS to the guest TEB, so host TLS is intact there). This thread
-    // only pumps events and drains commands.
+    // only pumps events and drains commands. It owns FLTK's lock from here on:
+    // Fl::check() releases and retakes it around its poll.
+    c.fltk_lock();
     init_ready.store(true, .release);
 
     while (true) {
@@ -742,6 +744,10 @@ pub fn init(allocator: std.mem.Allocator) !void {
         return;
     }
 
+    // fltk_init took FLTK's lock on this thread, and its mutex is recursive, so
+    // only this thread can release it. Kept, the FLTK thread blocks forever in
+    // its first Fl::check().
+    c.fltk_unlock();
     const thread = try std.Thread.spawn(.{}, fltkEventLoop, .{});
     thread.detach();
 
