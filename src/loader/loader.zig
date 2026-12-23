@@ -210,13 +210,9 @@ pub fn applyReverseRelocations(
                     const patch_addr: u64 = @as(u64, block_va) + (entry & 0x0FFF);
                     if (patch_addr >= img_end) continue;
                     const patch: u32 = @intCast(patch_addr);
-                    var in_iat = false;
-                    for (iat_ranges[0..iat_range_count]) |range| {
-                        if (patch >= range[0] and patch < range[1]) {
-                            in_iat = true;
-                            break;
-                        }
-                    }
+                    const in_iat = for (iat_ranges[0..iat_range_count]) |range| {
+                        if (patch >= range[0] and patch < range[1]) break true;
+                    } else false;
                     if (in_iat) continue;
                     if (patch_addr + 4 <= img_end) {
                         const ptr = @as(*align(1) u32, @ptrCast(buf[patch..].ptr));

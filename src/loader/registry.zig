@@ -206,15 +206,9 @@ fn findModuleEntryCiLinux(dir_path: []const u8, base: []const u8, out: []u8) ?[]
     return scanDirEntriesCi(dir_path, base, out, nameMatchesModuleCi);
 }
 
-/// Open a directory portably — resolves through WASI preopened dirs for absolute paths.
+/// Opens a directory on the hosts that scan through `std.Io.Dir`; absolute WASI
+/// paths resolve through the preopened dirs.
 fn openDirPortable(path: []const u8, args: std.Io.Dir.OpenOptions) !std.Io.Dir {
-    if (comptime builtin.target.os.tag == .linux) {
-        var buf: [std.posix.PATH_MAX]u8 = undefined;
-        const rc = std.os.linux.open(nullTermBuf(path, &buf) orelse return error.NameTooLong, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
-        const fd: isize = @bitCast(rc);
-        if (fd < 0) return error.FileNotFound;
-        return std.Io.Dir{ .handle = @intCast(fd) };
-    }
     if (comptime is_wasi) {
         if (std.fs.path.isAbsolute(path)) {
             if (path_utils.resolveWasiPath(path)) |resolved| {
@@ -596,10 +590,7 @@ pub const Registry = struct {
     /// registry keys by basename), so the first one loaded wins: the answer
     /// depends on the guest's own load sequence, not on map order.
     pub fn findModuleByName(self: *Registry, name: []const u8) ?*Module {
-        var basename = name;
-        for (name, 0..) |c, i| {
-            if (c == '\\' or c == '/') basename = name[i + 1 ..];
-        }
+        const basename = name[if (std.mem.findLastAny(u8, name, "\\/")) |i| i + 1 else 0..];
         self.mutex.lock();
         defer self.mutex.unlock();
         var key_stack: [256]u8 = undefined;

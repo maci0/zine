@@ -377,15 +377,7 @@ pub const Environment = struct {
             return self.addBuiltinExportComptimeCC(dll, name, func, conv);
         }
         const conv: Convention = if (@import("../calling_convention.zig").isCdeclExport(dll, name)) .cdecl else .stdcall;
-        return self.addBuiltinExportComptimeCCRuntime(dll, name, func, conv);
-    }
-
-    /// Native-only registration with a runtime-known convention (printed
-    /// ordinal names). No WASM handler is generated, so the convention need
-    /// not be comptime-known; dispatch reads the recorded value.
-    fn addBuiltinExportComptimeCCRuntime(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, conv: Convention) !void {
-        comptime std.debug.assert(!platform.uses_guest_memory);
-        try self.putTypedExport(dll, name, func, conv, null);
+        return self.putTypedExport(dll, name, func, conv, null);
     }
 
     fn putTypedExport(self: *Environment, dll: []const u8, name: []const u8, comptime func: anytype, conv: Convention, handler: ?*const fn (*Cpu) void) !void {
@@ -564,45 +556,14 @@ pub const Environment = struct {
             if (info != .@"struct") @compileError("VTableType must be a struct");
 
             inline for (info.@"struct".field_names) |field_name| {
-                const func_ptr = @field(vtable, field_name);
-                const FuncType = @TypeOf(func_ptr);
-
-                var target_ptr: usize = 0;
-                var param_len: u32 = 0;
-
-                switch (@typeInfo(FuncType)) {
-                    .pointer => |p| {
-                        if (@typeInfo(p.child) == .@"fn") {
-                            target_ptr = @intFromPtr(func_ptr);
-                            param_len = @intCast(@typeInfo(p.child).@"fn".param_types.len);
-                        }
-                    },
-                    .optional => |opt| {
-                        if (@typeInfo(opt.child) == .pointer) {
-                            const p = @typeInfo(opt.child).pointer;
-                            if (@typeInfo(p.child) == .@"fn") {
-                                if (func_ptr) |ptr| {
-                                    target_ptr = @intFromPtr(ptr);
-                                    param_len = @intCast(@typeInfo(p.child).@"fn".param_types.len);
-                                }
-                            }
-                        }
-                    },
-                    .int => {
-                        // u32 COM vtable entries — registered individually via
-                        // thunks.comPtr() with correct param counts. Skip here.
-                    },
-                    else => {},
-                }
-
-                if (target_ptr != 0) {
-                    x86_thunks.registerNativeImport(
-                        @intCast(target_ptr),
-                        "COM",
-                        field_name,
-                        param_len * 4,
-                    );
-                }
+                const slot = @field(vtable, field_name);
+                const maybe_ptr = if (@typeInfo(@TypeOf(slot)) == .optional) slot else @as(?@TypeOf(slot), slot);
+                // u32 COM vtable entries are registered individually via
+                // thunks.comPtr() with correct param counts. Skip here.
+                const info_ptr = @typeInfo(@TypeOf(maybe_ptr.?));
+                if (comptime info_ptr != .pointer or @typeInfo(info_ptr.pointer.child) != .@"fn") continue;
+                const param_count = @typeInfo(info_ptr.pointer.child).@"fn".param_types.len;
+                if (maybe_ptr) |ptr| x86_thunks.registerNativeImport(@intFromPtr(ptr), "COM", field_name, param_count * 4);
             }
         }
     }
