@@ -221,6 +221,10 @@ pub const WindowInfo = struct {
     /// The control id the guest gave: the hMenu argument of CreateWindowEx, or
     /// the id in the dialog template. `id` is the one the frontend knows.
     ctrl_id: i32 = 0,
+    /// Atom of the registered class it was created with, 0 for a system class.
+    class: u16 = 0,
+    /// cbWndExtra bytes. Windows 9x allowed 40.
+    extra: [40]u8 = @splat(0),
     /// A control of a dialog template: it paints itself.
     template: bool = false,
     // Per-window class-long storage for GetClassLong/SetClassLong:
@@ -373,7 +377,7 @@ pub var edit_sel_end: std.atomic.Value(i32) = std.atomic.Value(i32).init(0);
 // control text uniformly (control-ization of the window text APIs).
 pub var hwnd_texts: TextStore(usize) = .{};
 
-/// Bounded UTF-8 text per window handle or dialog control id. The lock covers
+/// Bounded UTF-8 text per window handle, or per part of a status bar. The lock covers
 /// each scan and copy, and only copies leave it: `set` overwrites an entry in
 /// place and `remove` moves the last entry into the freed slot, so a slice held
 /// past the lock would read torn bytes or another window's text.

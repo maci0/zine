@@ -17,7 +17,7 @@ const SetLastError = @import("../kernel32/error.zig").SetLastError;
 
 const WH_KEYBOARD: i32 = 2;
 const WH_GETMESSAGE: i32 = 3;
-const WH_CBT: i32 = 5;
+pub const WH_CBT: i32 = 5;
 
 pub const HCBT_CREATEWND: i32 = 3;
 pub const HCBT_ACTIVATE: i32 = 5;
@@ -97,6 +97,15 @@ fn newestLocked(list: []const Hook, kind: i32, thread: u32) ?usize {
         if (list[i].kind == kind and (list[i].thread == 0 or list[i].thread == thread)) return list[i].proc;
     }
     return null;
+}
+
+/// Whether a hook of `kind` watches the calling thread.
+pub fn installed(kind: i32) bool {
+    if (hook_count.load(.acquire) == 0) return false;
+    const thread = process.GetCurrentThreadId();
+    mutex.lock();
+    defer mutex.unlock();
+    return newestLocked(hooks[0..hook_count.load(.monotonic)], kind, thread) != null;
 }
 
 /// Runs the newest hook of `kind`; 0, the answer that changes nothing, without

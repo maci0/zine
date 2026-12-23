@@ -81,6 +81,21 @@ pub fn GetSysColorBrush(nIndex: i32) callconv(w32cc.WINAPI) usize {
     return 0xB0000000 | @as(usize, @intCast(@as(u32, @bitCast(nIndex))));
 }
 
+/// The color a brush argument paints: a brush, a system color index plus one, or
+/// what GetSysColorBrush returned. Null for no or an unknown brush.
+pub fn brushColor(hbr: usize) ?u32 {
+    const index = if (hbr & ~@as(usize, 0x1F) == 0xB0000000) hbr & 0x1F else hbr -% 1;
+    if (index <= 28) return GetSysColor(@intCast(index));
+    const object = @import("../gdi32.zig").copyObject(hbr) orelse return null;
+    return if (object.obj_type == .Brush) object.data.brush.color else null;
+}
+
+test "brushColor names one color per system index" {
+    try std.testing.expectEqual(@as(?u32, 0x00FFFFFF), brushColor(6)); // COLOR_WINDOW + 1
+    try std.testing.expectEqual(@as(?u32, GetSysColor(15)), brushColor(GetSysColorBrush(15)));
+    try std.testing.expectEqual([2]?u32{ null, null }, [2]?u32{ brushColor(0), brushColor(0x7FFF_0001) });
+}
+
 pub fn stub_FlashWindow(hWnd: usize, bInvert: i32) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
     _ = bInvert;

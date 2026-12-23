@@ -11,20 +11,20 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `GetOpenFileNameA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:282` (`stubs.GetOpenFileNameA`) |
-| `GetSaveFileNameA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:289` (`stubs.GetSaveFileNameA`) |
-| `GetOpenFileNameW` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:300` (`stubs.GetOpenFileNameW`) |
-| `GetSaveFileNameW` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:307` (`stubs.GetSaveFileNameW`) |
-| `ChooseColorA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:322` (`stubs.ChooseColorA`) |
-| `ChooseFontA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:542` (`stubs.ChooseFontA`) |
-| `PrintDlgA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:630` (`stubs.PrintDlgA`) |
-| `CommDlgExtendedError` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args0`) |
-| `PageSetupDlgA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:922` (`stubs.PageSetupDlgA`) |
-| `FindTextA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:819` (`stubs.FindTextA`) |
-| `ReplaceTextA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:825` (`stubs.ReplaceTextA`) |
-| `PrintDlgW` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:636` (`stubs.PrintDlgW`) |
-| `ChooseColorW` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:322` (`stubs.ChooseColorA`) |
-| `ChooseFontW` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:548` (`stubs.ChooseFontW`) |
-| `PageSetupDlgW` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:928` (`stubs.PageSetupDlgW`) |
-| `FindTextW` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args1`) |
-| `ReplaceTextW` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args1`) |
+| `GetOpenFileNameA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:221` (`stubs.GetOpenFileNameA`) |
+| `GetSaveFileNameA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:228` (`stubs.GetSaveFileNameA`) |
+| `GetOpenFileNameW` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:235` (`stubs.GetOpenFileNameW`) |
+| `GetSaveFileNameW` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:242` (`stubs.GetSaveFileNameW`) |
+| `ChooseColorA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:253` (`stubs.ChooseColorA`) |
+| `ChooseFontA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:414` (`stubs.ChooseFontA`) |
+| `PrintDlgA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:475` (`stubs.PrintDlgA`) |
+| `CommDlgExtendedError` | stdcall | Stub | `src/win32/comdlg32.zig:16` (`stub_args(0)`) |
+| `PageSetupDlgA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:722` (`stubs.PageSetupDlgA`) |
+| `FindTextA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:650` (`stubs.FindTextA`) |
+| `ReplaceTextA` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:656` (`stubs.ReplaceTextA`) |
+| `PrintDlgW` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:481` (`stubs.PrintDlgW`) |
+| `ChooseColorW` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:253` (`stubs.ChooseColorA`) |
+| `ChooseFontW` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:420` (`stubs.ChooseFontW`) |
+| `PageSetupDlgW` | stdcall | Partially implemented | `src/win32/comdlg32/dialogs.zig:728` (`stubs.PageSetupDlgW`) |
+| `FindTextW` | stdcall | Stub | `src/win32/comdlg32.zig:25` (`stub_args(1)`) |
+| `ReplaceTextW` | stdcall | Stub | `src/win32/comdlg32.zig:26` (`stub_args(1)`) |

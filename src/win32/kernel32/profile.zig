@@ -6,6 +6,14 @@ const w32cc = @import("../../calling_convention.zig");
 const text_utils = @import("../../text_utils.zig");
 const ansi = @import("../../ansi.zig");
 const host_io = @import("../host_io.zig");
+const fail = @import("error.zig").fail;
+const ansiArg = @import("path.zig").ansiArg;
+const wideArg = @import("path.zig").wideArg;
+
+const ERROR_NOT_ENOUGH_MEMORY = 8;
+const ERROR_WRITE_FAULT = 29;
+const ERROR_READ_FAULT = 30;
+const ERROR_INVALID_PARAMETER = 87;
 
 /// Serializes the INI file surface: reads share `ini_content` below, so a
 /// concurrent one must not overwrite it between the read and the value copy,
@@ -17,6 +25,10 @@ var ini_first_buf: [16384]u8 = undefined;
 /// Holds the file last read. A larger one replaces it with a larger buffer.
 var ini_content: []u8 = &ini_first_buf;
 
+/// The file of the *Profile* functions, and of the *PrivateProfile* ones
+/// that name none.
+const win_ini = "C:\\WINDOWS\\WIN.INI";
+
 // --- INI file support ---
 
 /// Strip a leading UTF-8 BOM. Editors save INI files with one; without
@@ -27,75 +39,57 @@ fn stripUtf8Bom(content: []const u8) []const u8 {
     return content;
 }
 
+/// One line of an INI file.
+const IniLine = struct {
+    /// Where it starts in the file.
+    start: usize,
+    /// With its terminator.
+    raw: []const u8,
+    /// Without the terminator and the blanks around it.
+    text: []const u8,
+
+    /// The name in a `[section]` header, null for another line.
+    fn section(line: IniLine) ?[]const u8 {
+        if (!std.mem.startsWith(u8, line.text, "[")) return null;
+        return line.text[1 .. std.mem.findScalar(u8, line.text, ']') orelse return null];
+    }
+
+    fn isHeaderOf(line: IniLine, section_name: []const u8) bool {
+        return text_utils.eqlIgnoreCaseName(line.section() orelse return false, section_name);
+    }
+
+    /// The value of a `key=value` line of `key_name`, null for another line.
+    fn valueOf(line: IniLine, key_name: []const u8) ?[]const u8 {
+        const eq = std.mem.findScalar(u8, line.text, '=') orelse return null;
+        if (!text_utils.eqlIgnoreCaseName(std.mem.trimEnd(u8, line.text[0..eq], " \t"), key_name)) return null;
+        return std.mem.trimStart(u8, line.text[eq + 1 ..], " \t");
+    }
+};
+
+/// The line at `pos` of `content`, which moves past it; null at the end.
+fn nextIniLine(content: []const u8, pos: *usize) ?IniLine {
+    const start = pos.*;
+    if (start >= content.len) return null;
+    pos.* = if (std.mem.findScalarPos(u8, content, start, '\n')) |at| at + 1 else content.len;
+    const raw = content[start..pos.*];
+    return .{ .start = start, .raw = raw, .text = std.mem.trim(u8, raw, "\r\n \t") };
+}
+
 /// INI lookup over raw bytes: `[section]` then `key=value`, both matched
 /// case-insensitively, first match wins. The returned slice points into
-/// `content`. `lookupIniSection` below shares the line walk.
+/// `content`.
 pub fn lookupIniValue(content_in: []const u8, section_name: []const u8, key_name: []const u8) ?[]const u8 {
     const content = stripUtf8Bom(content_in);
     var in_section = false;
-    var iter = std.mem.splitScalar(u8, content, '\n');
-    while (iter.next()) |raw_line| {
-        var line = std.mem.trimEnd(u8, raw_line, "\r \t");
-        line = std.mem.trimStart(u8, line, " \t");
-        if (line.len == 0) continue;
-
-        if (line[0] == '[') {
-            if (std.mem.findScalar(u8, line, ']')) |end| {
-                const sec = line[1..end];
-                in_section = text_utils.eqlIgnoreCaseName(sec, section_name);
-            }
-            continue;
-        }
-
-        if (in_section) {
-            if (std.mem.findScalar(u8, line, '=')) |eq| {
-                const k = std.mem.trimEnd(u8, line[0..eq], " \t");
-                if (text_utils.eqlIgnoreCaseName(k, key_name)) {
-                    return std.mem.trimStart(u8, line[eq + 1 ..], " \t");
-                }
-            }
+    var pos: usize = 0;
+    while (nextIniLine(content, &pos)) |line| {
+        if (line.section() != null) {
+            in_section = line.isHeaderOf(section_name);
+        } else if (in_section) {
+            if (line.valueOf(key_name)) |value| return value;
         }
     }
     return null;
-}
-
-/// INI lookup over raw bytes: the section's `key=value` lines, each
-/// NUL-terminated into `out`, then one final NUL (the Win32 double-null
-/// layout). Returns bytes used including the final NUL, or `null` when
-/// `out` cannot hold the double NUL. A line that does not fit ends the
-/// walk, matching `GetPrivateProfileSectionA`.
-pub fn lookupIniSection(content_in: []const u8, section_name: []const u8, out: []u8) ?usize {
-    const content = stripUtf8Bom(content_in);
-    if (out.len < 2) return null;
-    const max_pos = out.len - 2;
-    var out_pos: usize = 0;
-    var in_section = false;
-    var iter = std.mem.splitScalar(u8, content, '\n');
-    while (iter.next()) |raw_line| {
-        var line = std.mem.trimEnd(u8, raw_line, "\r \t");
-        line = std.mem.trimStart(u8, line, " \t");
-        if (line.len == 0) continue;
-
-        if (line[0] == '[') {
-            if (in_section) break;
-            if (std.mem.findScalar(u8, line, ']')) |end| {
-                const sec = line[1..end];
-                in_section = text_utils.eqlIgnoreCaseName(sec, section_name);
-            }
-            continue;
-        }
-
-        if (in_section) {
-            if (line.len + 1 > max_pos - out_pos) break;
-            @memcpy(out[out_pos..][0..line.len], line);
-            out_pos += line.len;
-            out[out_pos] = 0;
-            out_pos += 1;
-        }
-    }
-    out[out_pos] = 0;
-    out[out_pos + 1] = 0;
-    return out_pos + 1;
 }
 
 /// Reads the whole INI file at `path`, or null when it cannot be opened. The
@@ -118,7 +112,7 @@ fn readIniFileLocked(path: []const u8) !?[]const u8 {
 /// `readIniFileLocked` for the lookups. A read fault is not an absent key:
 /// the guest runs on default settings then, so say why.
 fn readIniForLookupLocked(file: ?[]const u8) ?[]const u8 {
-    const path = file orelse return null;
+    const path = file orelse win_ini;
     return readIniFileLocked(path) catch |err| {
         log.err("KERNEL32: GetPrivateProfile: cannot read '{s}': {}", .{ path, err });
         return null;
@@ -138,32 +132,33 @@ fn readIniValueInto(comptime Unit: type, file: ?[]const u8, section: []const u8,
     return n;
 }
 
-/// Lists the names of the sections, or of the keys of `section`, each ended by
-/// a NUL and the list by another. Returns its length without the last NUL. A
-/// list that does not fit is cut to end in two NULs, and the length is then
-/// `out.len - 2`. Null when the file has no such section.
-fn listIniNames(comptime Unit: type, content: []const u8, section: ?[]const u8, out: []Unit) ?usize {
+/// Lists the names of the sections, or the lines of `section` or their keys,
+/// each ended by a NUL and the list by another. Comments are left out. Returns
+/// its length without the last NUL. A list that does not fit is cut to end in
+/// two NULs, and the length is then `out.len - 2`. Null when the file has no
+/// such section.
+pub fn listIni(comptime Unit: type, content: []const u8, section: ?[]const u8, what: enum { names, lines }, out: []Unit) ?usize {
     if (out.len < 2) {
         out[0] = 0;
         return 0;
     }
     var len: usize = 0;
     var found = section == null;
-    var iter = std.mem.splitScalar(u8, stripUtf8Bom(content), '\n');
-    while (iter.next()) |raw_line| {
-        const line = std.mem.trim(u8, raw_line, "\r \t");
-        if (line.len == 0 or line[0] == ';') continue;
-        const name = if (line[0] == '[') blk: {
-            if (section) |wanted| {
-                if (found) break;
-                found = isIniSectionHeader(line, wanted);
-                continue;
-            }
-            break :blk line[1 .. std.mem.findScalar(u8, line, ']') orelse continue];
-        } else if (section != null and found)
-            std.mem.trimEnd(u8, line[0 .. std.mem.findScalar(u8, line, '=') orelse continue], " \t")
-        else
+    const text = stripUtf8Bom(content);
+    var pos: usize = 0;
+    while (nextIniLine(text, &pos)) |line| {
+        if (line.text.len == 0 or line.text[0] == ';') continue;
+        const name = if (line.section()) |name| blk: {
+            const wanted = section orelse break :blk name;
+            if (found) break;
+            found = text_utils.eqlIgnoreCaseName(name, wanted);
             continue;
+        } else if (section == null or !found)
+            continue
+        else if (what == .lines)
+            line.text
+        else
+            std.mem.trimEnd(u8, line.text[0 .. std.mem.findScalar(u8, line.text, '=') orelse continue], " \t");
         const n = @min(name.len, out.len - 1 - len);
         copyUnits(Unit, out[len..][0..n], name[0..n]);
         len += n + 1;
@@ -188,14 +183,17 @@ test "a missing section or key name lists what the file has" {
         .{ "one", "b\x00a\x00\x00" },
         .{ "Two Words", "z\x00\x00" },
     }) |case| {
-        try std.testing.expectEqual(case[1].len - 1, listIniNames(u8, content, case[0], &out));
+        try std.testing.expectEqual(case[1].len - 1, listIni(u8, content, case[0], .names, &out));
         try std.testing.expectEqualStrings(case[1], out[0..case[1].len]);
         // It fits exactly, and one unit less cuts the last name.
-        try std.testing.expectEqual(case[1].len - 1, listIniNames(u8, content, case[0], out[0..case[1].len]));
-        try std.testing.expectEqual(case[1].len - 3, listIniNames(u8, content, case[0], out[0 .. case[1].len - 1]));
+        try std.testing.expectEqual(case[1].len - 1, listIni(u8, content, case[0], .names, out[0..case[1].len]));
+        try std.testing.expectEqual(case[1].len - 3, listIni(u8, content, case[0], .names, out[0 .. case[1].len - 1]));
         try std.testing.expectEqualStrings("\x00\x00", out[case[1].len - 3 .. case[1].len - 1]);
     }
-    try std.testing.expectEqual(null, listIniNames(u8, content, "Three", &out));
+    try std.testing.expectEqual(null, listIni(u8, content, "Three", .names, &out));
+    // The lines of a section come without its comments.
+    try std.testing.expectEqual(10, listIni(u8, content, "One", .lines, &out));
+    try std.testing.expectEqualStrings("b = 1\x00a=3\x00\x00", out[0..11]);
 }
 
 /// Copies CP1252 bytes into narrow or wide units, one per byte.
@@ -207,7 +205,7 @@ fn copyUnits(comptime Unit: type, out: []Unit, bytes: []const u8) void {
 /// null key lists the section's keys, a null section the sections.
 /// Implementation status: Partially implemented (supports basic key-value parsing from INI files)
 pub fn GetPrivateProfileStringA(lpAppName: usize, lpKeyName: usize, lpDefault: usize, lpReturnedString: usize, nSize: u32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
-    return profileString(u8, narrowArg(lpAppName), narrowArg(lpKeyName), trace.c_span(lpDefault), lpReturnedString, nSize, narrowArg(lpFileName));
+    return profileString(u8, ansiArg(lpAppName), ansiArg(lpKeyName), trace.c_span(lpDefault), lpReturnedString, nSize, ansiArg(lpFileName));
 }
 
 fn profileString(comptime Unit: type, section: ?[]const u8, key: ?[]const u8, default: []const Unit, lpReturnedString: usize, nSize: u32, file: ?[]const u8) u32 {
@@ -218,7 +216,7 @@ fn profileString(comptime Unit: type, section: ?[]const u8, key: ?[]const u8, de
         ini_buf_mutex.lock();
         defer ini_buf_mutex.unlock();
         const content = readIniForLookupLocked(file) orelse return copyDefault(Unit, default, out);
-        return @intCast(listIniNames(Unit, content, section, out) orelse return copyDefault(Unit, default, out));
+        return @intCast(listIni(Unit, content, section, .names, out) orelse return copyDefault(Unit, default, out));
     }
     const len = readIniValueInto(Unit, file, section.?, key.?, out[0 .. nSize - 1]) orelse return copyDefault(Unit, default, out);
     out[len] = 0;
@@ -257,7 +255,7 @@ fn parseIniInt(value: []const u8, nDefault: i32) i32 {
 /// Retrieves an integer associated with a key in the specified section of an initialization file.
 /// Implementation status: Partially implemented (supports basic key-value parsing from INI files)
 pub fn GetPrivateProfileIntA(lpAppName: usize, lpKeyName: usize, nDefault: i32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
-    return profileInt("GetPrivateProfileIntA", narrowArg(lpAppName), narrowArg(lpKeyName), nDefault, narrowArg(lpFileName));
+    return profileInt("GetPrivateProfileIntA", ansiArg(lpAppName), ansiArg(lpKeyName), nDefault, ansiArg(lpFileName));
 }
 
 fn profileInt(label: []const u8, section: ?[]const u8, key: ?[]const u8, nDefault: i32, file: ?[]const u8) u32 {
@@ -277,7 +275,7 @@ pub fn GetPrivateProfileIntW(lpAppName: usize, lpKeyName: usize, nDefault: i32, 
     var app_buf: [256]u8 = undefined;
     var key_buf: [256]u8 = undefined;
     var fname_buf: [512]u8 = undefined;
-    return profileInt("GetPrivateProfileIntW", narrowWideArg(lpAppName, &app_buf), narrowWideArg(lpKeyName, &key_buf), nDefault, narrowWideArg(lpFileName, &fname_buf));
+    return profileInt("GetPrivateProfileIntW", wideArg(lpAppName, &app_buf), wideArg(lpKeyName, &key_buf), nDefault, wideArg(lpFileName, &fname_buf));
 }
 
 test "parseIniInt: leading integer wins, junk and overflow follow Win32" {
@@ -296,7 +294,7 @@ test "parseIniInt: leading integer wins, junk and overflow follow Win32" {
 /// Retrieves all keys and values for the specified section of an INI file.
 /// Returns key=value pairs as null-terminated strings, followed by an extra null.
 pub fn GetPrivateProfileSectionA(lpAppName: usize, lpReturnedString: usize, nSize: u32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
-    return profileSection(u8, narrowArg(lpAppName), lpReturnedString, nSize, narrowArg(lpFileName));
+    return profileSection(u8, ansiArg(lpAppName), lpReturnedString, nSize, ansiArg(lpFileName));
 }
 
 /// Wide twin of `GetPrivateProfileSectionA`. `nSize` and the return value
@@ -304,7 +302,7 @@ pub fn GetPrivateProfileSectionA(lpAppName: usize, lpReturnedString: usize, nSiz
 pub fn GetPrivateProfileSectionW(lpAppName: usize, lpReturnedString: usize, nSize: u32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
     var app_buf: [256]u8 = undefined;
     var fname_buf: [1024]u8 = undefined;
-    return profileSection(u16, narrowWideArg(lpAppName, &app_buf), lpReturnedString, nSize, narrowWideArg(lpFileName, &fname_buf));
+    return profileSection(u16, wideArg(lpAppName, &app_buf), lpReturnedString, nSize, wideArg(lpFileName, &fname_buf));
 }
 
 fn profileSection(comptime Unit: type, section_name: ?[]const u8, lpReturnedString: usize, nSize: u32, file: ?[]const u8) u32 {
@@ -313,59 +311,30 @@ fn profileSection(comptime Unit: type, section_name: ?[]const u8, lpReturnedStri
     @memset(out[0..2], 0); // Double-null terminator for an empty result
 
     const section = section_name orelse return 0;
-    const path = file orelse return 0;
-    if (trace.enable_tracing) trace.print("KERNEL32: GetPrivateProfileSection{s}('{s}', buf=0x{X}, size={d}, file='{s}')\n", .{ if (Unit == u8) "A" else "W", section, lpReturnedString, nSize, path });
+    if (trace.enable_tracing) trace.print("KERNEL32: GetPrivateProfileSection{s}('{s}', buf=0x{X}, size={d}, file='{s}')\n", .{ if (Unit == u8) "A" else "W", section, lpReturnedString, nSize, file orelse win_ini });
 
     ini_buf_mutex.lock();
     defer ini_buf_mutex.unlock();
-    const content = readIniForLookupLocked(path) orelse return 0;
-    // A section never outgrows its file, but for the NULs after a last line
-    // without a newline. The lookup keeps room for one NUL more than Win32
-    // needs, and the return value leaves the final one out.
-    const lines = std.heap.page_allocator.alloc(u8, @min(@as(usize, nSize) + 1, content.len + 3)) catch return 0;
-    defer std.heap.page_allocator.free(lines);
-    const used = lookupIniSection(content, section, lines) orelse return 0;
-    copyUnits(Unit, out[0..used], lines[0..used]);
-    if (trace.enable_tracing) trace.print("  -> {d} characters\n", .{used - 1});
-    return @intCast(used - 1);
-}
-
-/// The line starting at `pos`, its terminator included, or null at the end
-/// of `content`.
-fn rawIniLine(content: []const u8, pos: usize) ?[]const u8 {
-    if (pos >= content.len) return null;
-    const last = std.mem.findScalarPos(u8, content, pos, '\n') orelse content.len - 1;
-    return content[pos .. last + 1];
-}
-
-/// Whether a trimmed `[...]` line is the header of `section_name`.
-fn isIniSectionHeader(line: []const u8, section_name: []const u8) bool {
-    const end = std.mem.findScalar(u8, line, ']') orelse return false;
-    return text_utils.eqlIgnoreCaseName(line[1..end], section_name);
+    return @intCast(listIni(Unit, readIniForLookupLocked(file) orelse return 0, section, .lines, out) orelse return 0);
 }
 
 /// Rewrites `content` with the whole `[section]` (header and its key
 /// lines) removed, in memory. The WritePrivateProfileString null-key
-/// deletion: same case-insensitive first-match section scan as
-/// `lookupIniValue`, dropping lines from the section header up to (not
-/// including) the next section header. Absent section is a no-op.
+/// deletion: same case-insensitive section scan as `lookupIniValue`,
+/// dropping lines from the section header up to (not including) the next
+/// section header. Absent section is a no-op.
 /// Returns bytes used or null when `out_buf` cannot hold the result.
 pub fn deleteIniSection(content_in: []const u8, section_name: []const u8, out_buf: []u8) ?usize {
     const content = stripUtf8Bom(content_in);
     var in_section = false;
     var w: usize = 0;
     var pos: usize = 0;
-    while (rawIniLine(content, pos)) |raw| : (pos += raw.len) {
-        var line = std.mem.trimEnd(u8, raw, "\r\n");
-        line = std.mem.trimStart(u8, line, " \t");
-        if (line.len > 0 and line[0] == '[') {
-            in_section = isIniSectionHeader(line, section_name);
-        }
-        if (!in_section) {
-            if (raw.len > out_buf.len - w) return null;
-            @memcpy(out_buf[w..][0..raw.len], raw);
-            w += raw.len;
-        }
+    while (nextIniLine(content, &pos)) |line| {
+        if (line.section() != null) in_section = line.isHeaderOf(section_name);
+        if (in_section) continue;
+        if (line.raw.len > out_buf.len - w) return null;
+        @memcpy(out_buf[w..][0..line.raw.len], line.raw);
+        w += line.raw.len;
     }
     return w;
 }
@@ -385,28 +354,20 @@ pub fn deleteIniSection(content_in: []const u8, section_name: []const u8, out_bu
 /// `out_buf` cannot hold the result.
 pub fn upsertIniValue(content_in: []const u8, section_name: []const u8, key_name: []const u8, value: ?[]const u8, out_buf: []u8) ?usize {
     const content = stripUtf8Bom(content_in);
-    // A "line" here includes its terminator: [start, next) over \n, with
-    // a trailing \r part of the terminator kept on replacement.
     var in_section = false;
     var pos: usize = 0;
-    while (rawIniLine(content, pos)) |raw| : (pos += raw.len) {
-        var line = std.mem.trimEnd(u8, raw, "\r\n");
-        line = std.mem.trimStart(u8, line, " \t");
-
-        if (line.len > 0 and line[0] == '[') {
-            if (in_section) {
-                // Key absent from the section: it goes just before this
-                // header, i.e. at `pos` in the original content.
-                return appendIniKey(content, pos, key_name, value, out_buf);
-            }
-            in_section = isIniSectionHeader(line, section_name);
-        } else if (in_section and line.len > 0) {
-            if (std.mem.findScalar(u8, line, '=')) |eq| {
-                const k = std.mem.trimEnd(u8, line[0..eq], " \t");
-                if (text_utils.eqlIgnoreCaseName(k, key_name)) {
-                    return replaceIniLine(content, pos, raw, value, out_buf);
-                }
-            }
+    while (nextIniLine(content, &pos)) |line| {
+        if (line.section() != null) {
+            // Key absent from the section: it goes just before this header.
+            if (in_section) return appendIniKey(content, line.start, key_name, value, out_buf);
+            in_section = line.isHeaderOf(section_name);
+        } else if (in_section and line.valueOf(key_name) != null) {
+            const before = content[0..line.start];
+            const new_value = value orelse return printIni(out_buf, "{s}{s}", .{ before, content[pos..] });
+            // Keep the original line's key spelling and its terminator bytes.
+            const key = line.raw[0 .. std.mem.findScalar(u8, line.raw, '=').? + 1];
+            const terminator = line.raw[std.mem.trimEnd(u8, line.raw, "\r\n").len..];
+            return printIni(out_buf, "{s}{s}{s}{s}{s}", .{ before, key, new_value, terminator, content[pos..] });
         }
     }
     if (in_section) return appendIniKey(content, content.len, key_name, value, out_buf);
@@ -425,18 +386,6 @@ fn printIni(out_buf: []u8, comptime fmt: []const u8, args: anytype) ?usize {
     return (std.mem.print(out_buf, fmt, args) catch return null).len;
 }
 
-/// Replaces the matched key line `raw` at `start` of `content`: same key
-/// spelling and terminator, new value — or nothing when deleting.
-fn replaceIniLine(content: []const u8, start: usize, raw: []const u8, value: ?[]const u8, out_buf: []u8) ?usize {
-    const before = content[0..start];
-    const after = content[start + raw.len ..];
-    const new_value = value orelse return printIni(out_buf, "{s}{s}", .{ before, after });
-    // Keep the original line's key spelling and its terminator bytes.
-    const eq = std.mem.findScalar(u8, raw, '=') orelse return null;
-    const terminator = if (std.mem.endsWith(u8, raw, "\r\n")) "\r\n" else if (std.mem.endsWith(u8, raw, "\n")) "\n" else "";
-    return printIni(out_buf, "{s}{s}{s}{s}{s}", .{ before, raw[0 .. eq + 1], new_value, terminator, after });
-}
-
 /// Inserts `key=value\n` at `insert_at` (section end), or copies content
 /// unchanged when deleting an absent key.
 fn appendIniKey(content: []const u8, insert_at: usize, key_name: []const u8, value: ?[]const u8, out_buf: []u8) ?usize {
@@ -451,12 +400,15 @@ fn appendIniKey(content: []const u8, insert_at: usize, key_name: []const u8, val
 fn replaceIniSection(content_in: []const u8, section_name: []const u8, lines: []const u8, out_buf: []u8) ?usize {
     const content = stripUtf8Bom(content_in);
     var body: ?usize = null;
+    var rest = content.len;
     var pos: usize = 0;
-    while (rawIniLine(content, pos)) |raw| : (pos += raw.len) {
-        const line = std.mem.trimStart(u8, raw, " \t");
-        if (!std.mem.startsWith(u8, line, "[")) continue;
-        if (body != null) break;
-        if (isIniSectionHeader(line, section_name)) body = pos + raw.len;
+    while (nextIniLine(content, &pos)) |line| {
+        if (line.section() == null) continue;
+        if (body != null) {
+            rest = line.start;
+            break;
+        }
+        if (line.isHeaderOf(section_name)) body = pos;
     }
     const before = content[0 .. body orelse content.len];
     var len = (if (body != null)
@@ -465,7 +417,7 @@ fn replaceIniSection(content_in: []const u8, section_name: []const u8, lines: []
         printIni(out_buf, "{s}{s}[{s}]\n", .{ before, missingNewline(before), section_name })) orelse return null;
     var iter = std.mem.tokenizeScalar(u8, lines, 0);
     while (iter.next()) |line| len += printIni(out_buf[len..], "{s}\n", .{line}) orelse return null;
-    return len + (printIni(out_buf[len..], "{s}", .{content[pos..]}) orelse return null);
+    return len + (printIni(out_buf[len..], "{s}", .{content[rest..]}) orelse return null);
 }
 
 /// Rewrites the INI file at `file_path_raw` with `bytes` (creating it when
@@ -522,8 +474,9 @@ const IniEdit = union(enum) {
 /// Applies `edit` to `[section]` of the INI file `path`, creating it when
 /// absent. Returns Win32 success (1) or 0. A retry converges on the same bytes,
 /// and one that changes nothing leaves the file untouched.
-fn editIniFile(label: []const u8, section: []const u8, edit: IniEdit, path: []const u8) i32 {
-    if (path.len == 0 or section.len == 0) return 0;
+fn editIniFile(label: []const u8, section_name: ?[]const u8, edit: IniEdit, path: []const u8) i32 {
+    const section = section_name orelse "";
+    if (path.len == 0 or section.len == 0) return fail(ERROR_INVALID_PARAMETER);
     // The read, the edit and the rewrite are one step: of two guest threads
     // writing different keys, the second would drop the first one's.
     ini_buf_mutex.lock();
@@ -531,7 +484,7 @@ fn editIniFile(label: []const u8, section: []const u8, edit: IniEdit, path: []co
 
     const stored = readIniFileLocked(path) catch |err| {
         log.err("KERNEL32: {s}: cannot read '{s}': {}", .{ label, path, err });
-        return 0;
+        return fail(ERROR_READ_FAULT);
     };
     const content = stored orelse "";
     const growth = switch (edit) {
@@ -540,10 +493,7 @@ fn editIniFile(label: []const u8, section: []const u8, edit: IniEdit, path: []co
         .section => |lines| if (lines) |text| text.len + 1 else 0,
     };
     // Besides those, an edit adds a header, separators and a newline.
-    const out = std.heap.page_allocator.alloc(u8, content.len + section.len + growth + 16) catch {
-        @import("error.zig").SetLastError(8); // ERROR_NOT_ENOUGH_MEMORY
-        return 0;
-    };
+    const out = std.heap.page_allocator.alloc(u8, content.len + section.len + growth + 16) catch return fail(ERROR_NOT_ENOUGH_MEMORY);
     defer std.heap.page_allocator.free(out);
     // The edits strip a leading BOM from their view; carry its bytes across
     // the rewrite so a write never silently de-encodes the file.
@@ -556,33 +506,32 @@ fn editIniFile(label: []const u8, section: []const u8, edit: IniEdit, path: []co
     } orelse return 0;
     const text = out[0 .. bom_len + body_len];
     if (stored != null and std.mem.eql(u8, text, content)) return 1;
-    return @intFromBool(rewriteIniFileLocked(label, path, text));
+    return if (rewriteIniFileLocked(label, path, text)) 1 else fail(ERROR_WRITE_FAULT);
 }
 
 /// Copies a string into the specified section of an initialization file. A null
 /// string deletes the key, a null key the section.
 /// Implementation status: Partially implemented (edits the host file)
 pub fn stub_WritePrivateProfileStringA(lpAppName: usize, lpKeyName: usize, lpString: usize, lpFileName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpAppName == 0 or lpFileName == 0) return 0;
-    return writeProfileString(trace.c_span(lpAppName), narrowArg(lpKeyName), narrowArg(lpString), trace.c_span(lpFileName));
+    return writeProfileString(ansiArg(lpAppName), ansiArg(lpKeyName), ansiArg(lpString), ansiArg(lpFileName));
 }
 
 /// Unicode twin of `WritePrivateProfileStringA`.
 /// Implementation status: Partially implemented (edits the host file)
 pub fn stub_WritePrivateProfileStringW(lpAppName: usize, lpKeyName: usize, lpString: usize, lpFileName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpAppName == 0 or lpFileName == 0) return 0;
-    var sec_buf: [256]u8 = undefined;
+    var app_buf: [256]u8 = undefined;
     var key_buf: [256]u8 = undefined;
     var fname_buf: [512]u8 = undefined;
-    const value: ?[]u8 = if (lpString == 0) null else narrowCopy(trace.c_span_w(lpString)) orelse return 0;
+    const value: ?[]u8 = if (lpString == 0) null else narrowCopy(trace.c_span_w(lpString)) orelse return fail(ERROR_NOT_ENOUGH_MEMORY);
     defer if (value) |text| std.heap.page_allocator.free(text);
-    return writeProfileString(wideToNarrow(lpAppName, &sec_buf), narrowWideArg(lpKeyName, &key_buf), value, wideToNarrow(lpFileName, &fname_buf));
+    return writeProfileString(wideArg(lpAppName, &app_buf), wideArg(lpKeyName, &key_buf), value, wideArg(lpFileName, &fname_buf));
 }
 
-fn writeProfileString(section: []const u8, key: ?[]const u8, value: ?[]const u8, path: []const u8) i32 {
+fn writeProfileString(section: ?[]const u8, key: ?[]const u8, value: ?[]const u8, file: ?[]const u8) i32 {
+    const path = file orelse win_ini;
     const edit: IniEdit = if (key) |k| .{ .value = .{ .key = k, .value = value } } else .{ .section = null };
     const rc = editIniFile("WritePrivateProfileString", section, edit, path);
-    if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileString('{s}', '{s}', file='{s}') -> {d}\n", .{ section, key orelse "<section>", path, rc });
+    if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileString('{s}', '{s}', file='{s}') -> {d}\n", .{ section orelse "(null)", key orelse "<section>", path, rc });
     return rc;
 }
 
@@ -598,33 +547,32 @@ fn stringListLen(comptime Unit: type, list: [*]align(1) const Unit) usize {
 /// `lpString` deletes the section.
 /// Implementation status: Partially implemented (edits the host file)
 pub fn stub_WritePrivateProfileSectionA(lpAppName: usize, lpString: usize, lpFileName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpAppName == 0 or lpFileName == 0) return 0;
     var lines: ?[]const u8 = null;
     if (lpString != 0) {
         const list: [*]const u8 = @ptrFromInt(trace.addr(lpString));
         lines = list[0..stringListLen(u8, list)];
     }
-    return writeProfileSection(trace.c_span(lpAppName), lines, trace.c_span(lpFileName));
+    return writeProfileSection(ansiArg(lpAppName), lines, ansiArg(lpFileName));
 }
 
 /// Wide twin of `WritePrivateProfileSectionA`.
 /// Implementation status: Partially implemented (edits the host file)
 pub fn stub_WritePrivateProfileSectionW(lpAppName: usize, lpString: usize, lpFileName: usize) callconv(w32cc.WINAPI) i32 {
-    if (lpAppName == 0 or lpFileName == 0) return 0;
-    var sec_buf: [256]u8 = undefined;
+    var app_buf: [256]u8 = undefined;
     var fname_buf: [512]u8 = undefined;
     var lines: ?[]u8 = null;
     if (lpString != 0) {
         const list: [*]const u16 = @ptrFromInt(trace.addr(lpString));
-        lines = narrowCopy(list[0..stringListLen(u16, list)]) orelse return 0;
+        lines = narrowCopy(list[0..stringListLen(u16, list)]) orelse return fail(ERROR_NOT_ENOUGH_MEMORY);
     }
     defer if (lines) |text| std.heap.page_allocator.free(text);
-    return writeProfileSection(wideToNarrow(lpAppName, &sec_buf), lines, wideToNarrow(lpFileName, &fname_buf));
+    return writeProfileSection(wideArg(lpAppName, &app_buf), lines, wideArg(lpFileName, &fname_buf));
 }
 
-fn writeProfileSection(section: []const u8, lines: ?[]const u8, path: []const u8) i32 {
+fn writeProfileSection(section: ?[]const u8, lines: ?[]const u8, file: ?[]const u8) i32 {
+    const path = file orelse win_ini;
     const rc = editIniFile("WritePrivateProfileSection", section, .{ .section = lines }, path);
-    if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileSection('{s}', file='{s}') -> {d}\n", .{ section, path, rc });
+    if (trace.enable_tracing) trace.print("KERNEL32: WritePrivateProfileSection('{s}', file='{s}') -> {d}\n", .{ section orelse "(null)", path, rc });
     return rc;
 }
 
@@ -639,28 +587,13 @@ fn narrowCopy(wide: []const u16) ?[]u8 {
     };
 }
 
-fn wideToNarrow(wide_ptr: usize, buf: []u8) []const u8 {
-    if (wide_ptr == 0) return "";
-    return ansi.narrowWide(trace.c_span_w(wide_ptr), buf);
-}
-
-/// A guest's narrow string argument, null when absent.
-fn narrowArg(ptr: usize) ?[]const u8 {
-    return if (ptr == 0) null else trace.c_span(ptr);
-}
-
-fn narrowWideArg(wide_ptr: usize, buf: []u8) ?[]const u8 {
-    return if (wide_ptr == 0) null else wideToNarrow(wide_ptr, buf);
-}
-
 /// Retrieves a string from the specified section in an initialization file (Unicode version).
 /// Implementation status: Partially implemented (supports basic key-value parsing from INI files)
 pub fn GetPrivateProfileStringW(lpAppName: usize, lpKeyName: usize, lpDefault: usize, lpReturnedString: usize, nSize: u32, lpFileName: usize) callconv(w32cc.WINAPI) u32 {
     var app_buf: [256]u8 = undefined;
     var key_buf: [256]u8 = undefined;
     var fname_buf: [512]u8 = undefined;
-    const default: []const u16 = if (lpDefault == 0) &.{} else trace.c_span_w(lpDefault);
-    return profileString(u16, narrowWideArg(lpAppName, &app_buf), narrowWideArg(lpKeyName, &key_buf), default, lpReturnedString, nSize, narrowWideArg(lpFileName, &fname_buf));
+    return profileString(u16, wideArg(lpAppName, &app_buf), wideArg(lpKeyName, &key_buf), trace.c_span_w(lpDefault), lpReturnedString, nSize, wideArg(lpFileName, &fname_buf));
 }
 
 test "upsertIniValue: writing the same key twice converges on one line" {
@@ -693,9 +626,8 @@ test "INI lookup skips a UTF-8 BOM before the first section" {
     const with_bom = "\xEF\xBB\xBF[Setup]\nOld=1\n";
     try std.testing.expectEqualStrings("1", lookupIniValue(with_bom, "Setup", "Old").?);
     var out: [32]u8 = undefined;
-    const used = lookupIniSection(with_bom, "Setup", &out).?;
+    try std.testing.expectEqual(6, listIni(u8, with_bom, "Setup", .lines, &out));
     try std.testing.expectEqualStrings("Old=1", std.mem.span(@as([*:0]u8, @ptrCast(&out))));
-    _ = used;
     // Upsert finds the section instead of appending a duplicate one.
     var buf: [256]u8 = undefined;
     const n = upsertIniValue(with_bom, "Setup", "Old", "2", &buf).?;
@@ -784,18 +716,36 @@ test "deleteIniSection: repeat delete is a no-op" {
     try std.testing.expectEqualStrings(buf[0..once_len], buf2[0..twice_len]);
 }
 
+// The functions without a file name use WIN.INI.
+
 /// Retrieves a string from the specified section in the Win.ini file.
-/// Implementation status: Stub (returns the default value)
-pub fn stub_GetProfileStringA(lpAppName: usize, lpKeyName: usize, lpDefault: usize, lpReturnedString: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
-    if (lpReturnedString == 0 or nSize == 0) return 0;
-    const buf = @as([*]u8, @ptrFromInt(trace.addr(lpReturnedString)));
-    const copied = copyDefault(u8, trace.c_span(lpDefault), buf[0..nSize]);
-    if (trace.enable_tracing and lpDefault != 0) {
-        const app = if (lpAppName != 0) trace.c_span(lpAppName) else "(null)";
-        const key = if (lpKeyName != 0) trace.c_span(lpKeyName) else "(null)";
-        trace.print("KERNEL32: GetProfileStringA('{s}', '{s}') -> default\n", .{ app, key });
-    }
-    return copied;
+/// Implementation status: Partially implemented (reads the host file)
+pub fn GetProfileStringA(lpAppName: usize, lpKeyName: usize, lpDefault: usize, lpReturnedString: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
+    return GetPrivateProfileStringA(lpAppName, lpKeyName, lpDefault, lpReturnedString, nSize, 0);
+}
+
+/// Unicode twin of `GetProfileStringA`.
+/// Implementation status: Partially implemented (reads the host file)
+pub fn GetProfileStringW(lpAppName: usize, lpKeyName: usize, lpDefault: usize, lpReturnedString: usize, nSize: u32) callconv(w32cc.WINAPI) u32 {
+    return GetPrivateProfileStringW(lpAppName, lpKeyName, lpDefault, lpReturnedString, nSize, 0);
+}
+
+/// Retrieves an integer from a key in the specified section of the Win.ini file.
+/// Implementation status: Partially implemented (reads the host file)
+pub fn GetProfileIntA(lpAppName: usize, lpKeyName: usize, nDefault: i32) callconv(w32cc.WINAPI) u32 {
+    return GetPrivateProfileIntA(lpAppName, lpKeyName, nDefault, 0);
+}
+
+/// Unicode twin of `GetProfileIntA`.
+/// Implementation status: Partially implemented (reads the host file)
+pub fn GetProfileIntW(lpAppName: usize, lpKeyName: usize, nDefault: i32) callconv(w32cc.WINAPI) u32 {
+    return GetPrivateProfileIntW(lpAppName, lpKeyName, nDefault, 0);
+}
+
+/// Copies a string into the specified section of the Win.ini file.
+/// Implementation status: Partially implemented (edits the host file)
+pub fn WriteProfileStringW(lpAppName: usize, lpKeyName: usize, lpString: usize) callconv(w32cc.WINAPI) i32 {
+    return stub_WritePrivateProfileStringW(lpAppName, lpKeyName, lpString, 0);
 }
 
 test "GetPrivateProfileSectionW returns the wide twin of the ANSI section" {
@@ -907,4 +857,20 @@ test "INI files past 16 KiB are read and rewritten whole" {
     try std.testing.expectEqual(1, stub_WritePrivateProfileSectionA(last_name, @intFromPtr("a=1\x00b=2\x00"), file));
     try std.testing.expectEqual(4, GetPrivateProfileStringA(last_name, 0, 0, @intFromPtr(&out), out.len, file));
     try std.testing.expectEqualStrings("a\x00b\x00\x00", out[0..5]);
+}
+
+test "the profile functions without a file name use WIN.INI" {
+    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    const lit = std.unicode.utf8ToUtf16LeStringLiteral;
+    const app = @intFromPtr(lit("windows"));
+    const key = @intFromPtr(lit("device"));
+    // Without the file the answer is the caller's default.
+    try std.testing.expectEqual(7, GetProfileIntW(app, key, 7));
+    try std.testing.expectEqual(7, GetProfileIntA(@intFromPtr("windows"), @intFromPtr("device"), 7));
+    var out: [8]u16 = undefined;
+    try std.testing.expectEqual(1, GetProfileStringW(app, key, @intFromPtr(lit("d")), @intFromPtr(&out), out.len));
+    // And without its directory a write fails.
+    @import("error.zig").SetLastError(0);
+    try std.testing.expectEqual(0, WriteProfileStringW(app, key, @intFromPtr(lit("42"))));
+    try std.testing.expectEqual(ERROR_WRITE_FAULT, @import("error.zig").GetLastError());
 }

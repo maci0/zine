@@ -11,4 +11,4 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `UnDecorateSymbolName` | stdcall | Partially implemented | `src/win32/imagehlp.zig:19` (`stub_UnDecorateSymbolName`) |
+| `UnDecorateSymbolName` | stdcall | Partially implemented | `src/win32/imagehlp.zig:23` (`stub_UnDecorateSymbolName`) |

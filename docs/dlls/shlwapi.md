@@ -3,7 +3,7 @@
 - **Registration module:** `src/win32/shlwapi.zig`
 - **Standalone DLL (`-Ddll=all`):** `src/dll/shlwapi_dll.zig`
 - **Target availability:** Linux x86/x86_64, macOS aarch64/x86_64, WASI wasm32/wasm64
-- **Total exports:** 50 (Full: 0, Partial: 50, Stub / No-op: 0, Data: 0)
+- **Total exports:** 50 (Full: 17, Partial: 15, Stub / No-op: 18, Data: 0)
 
 Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
@@ -11,53 +11,53 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `PathAppendW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:20` (`s2`) |
-| `PathCanonicalizeW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:21` (`s2`) |
-| `PathCommonPrefixW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:22` (`s3`) |
-| `PathCompactPathExW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:23` (`s3`) |
-| `PathFileExistsW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:24` (`s1`) |
-| `PathFindExtensionW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:138` (`stub_PathFindExtensionW`) |
-| `PathFindFileNameW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:124` (`stub_PathFindFileNameW`) |
-| `PathGetDriveNumberW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:163` (`stub_PathGetDriveNumberW`) |
-| `PathIsDirectoryW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:28` (`s1`) |
-| `PathIsPrefixW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:29` (`s2`) |
-| `PathIsRelativeW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:174` (`stub_PathIsRelativeW`) |
-| `PathIsRootW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:31` (`s1`) |
-| `PathIsUNCW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:32` (`s1`) |
-| `PathMatchSpecW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:33` (`s2`) |
-| `PathQuoteSpacesW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:34` (`s1`) |
-| `PathRelativePathToW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:35` (`s5`) |
-| `PathRemoveFileSpecW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:93` (`stub_PathRemoveFileSpecW`) |
-| `PathRenameExtensionW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:37` (`s2`) |
-| `PathStripToRootW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:38` (`s1`) |
-| `PathUnExpandEnvStringsW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:39` (`s3`) |
-| `PathUnquoteSpacesW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:40` (`s1`) |
-| `SHAutoComplete` | stdcall | Partially implemented | `src/win32/shlwapi.zig:43` (`s2`) |
-| `StrCatBuffA` | stdcall | Partially implemented | `src/win32/shlwapi.zig:44` (`s3`) |
-| `StrCatBuffW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:45` (`s3`) |
-| `StrCatW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:46` (`s2`) |
-| `StrChrA` | stdcall | Partially implemented | `src/win32/shlwapi.zig:47` (`s2`) |
-| `StrChrIA` | stdcall | Partially implemented | `src/win32/shlwapi.zig:48` (`s2`) |
-| `StrChrIW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:49` (`s2`) |
-| `StrChrW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:50` (`s2`) |
-| `StrCmpIW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:51` (`s2`) |
-| `StrCmpNA` | stdcall | Partially implemented | `src/win32/shlwapi.zig:52` (`s3`) |
-| `StrCmpNIA` | stdcall | Partially implemented | `src/win32/shlwapi.zig:53` (`s3`) |
-| `StrCmpNIW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:54` (`s3`) |
-| `StrCmpW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:55` (`s2`) |
-| `StrCpyNW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:56` (`s3`) |
-| `StrCpyW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:57` (`s2`) |
-| `StrDupA` | stdcall | Partially implemented | `src/win32/shlwapi.zig:76` (`stub_identity`) |
-| `StrDupW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:76` (`stub_identity`) |
-| `StrFormatByteSizeW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:60` (`s3`) |
-| `StrNCatW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:61` (`s3`) |
-| `StrRChrW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:62` (`s2`) |
-| `StrRetToBufW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:63` (`s4`) |
-| `StrStrA` | stdcall | Partially implemented | `src/win32/shlwapi.zig:64` (`s2`) |
-| `StrStrIA` | stdcall | Partially implemented | `src/win32/shlwapi.zig:65` (`s2`) |
-| `StrStrIW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:66` (`s2`) |
-| `StrStrW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:67` (`s2`) |
-| `StrTrimA` | stdcall | Partially implemented | `src/win32/shlwapi.zig:68` (`s2`) |
-| `StrTrimW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:69` (`s2`) |
-| `UrlEscapeW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:70` (`s4`) |
-| `UrlUnescapeW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:71` (`s4`) |
+| `PathAppendW` | stdcall | Stub | `src/win32/shlwapi.zig:15` (`stub_args(2)`) |
+| `PathCanonicalizeW` | stdcall | Stub | `src/win32/shlwapi.zig:16` (`stub_args(2)`) |
+| `PathCommonPrefixW` | stdcall | Stub | `src/win32/shlwapi.zig:17` (`stub_args(3)`) |
+| `PathCompactPathExW` | stdcall | Stub | `src/win32/shlwapi.zig:18` (`stub_args(4)`) |
+| `PathFileExistsW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:189` (`PathFileExistsW`) |
+| `PathFindExtensionW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:230` (`stub_PathFindExtensionW`) |
+| `PathFindFileNameW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:225` (`stub_PathFindFileNameW`) |
+| `PathGetDriveNumberW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:238` (`stub_PathGetDriveNumberW`) |
+| `PathIsDirectoryW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:194` (`PathIsDirectoryW`) |
+| `PathIsPrefixW` | stdcall | Stub | `src/win32/shlwapi.zig:24` (`stub_args(2)`) |
+| `PathIsRelativeW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:250` (`stub_PathIsRelativeW`) |
+| `PathIsRootW` | stdcall | Stub | `src/win32/shlwapi.zig:26` (`stub_args(1)`) |
+| `PathIsUNCW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:199` (`PathIsUNCW`) |
+| `PathMatchSpecW` | stdcall | Stub | `src/win32/shlwapi.zig:28` (`stub_args(2)`) |
+| `PathQuoteSpacesW` | stdcall | Stub | `src/win32/shlwapi.zig:29` (`stub_args(1)`) |
+| `PathRelativePathToW` | stdcall | Stub | `src/win32/shlwapi.zig:30` (`stub_args(5)`) |
+| `PathRemoveFileSpecW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:210` (`stub_PathRemoveFileSpecW`) |
+| `PathRenameExtensionW` | stdcall | Stub | `src/win32/shlwapi.zig:32` (`stub_args(2)`) |
+| `PathStripToRootW` | stdcall | Stub | `src/win32/shlwapi.zig:33` (`stub_args(1)`) |
+| `PathUnExpandEnvStringsW` | stdcall | Stub | `src/win32/shlwapi.zig:34` (`stub_args(3)`) |
+| `PathUnquoteSpacesW` | stdcall | Stub | `src/win32/shlwapi.zig:35` (`stub_args(1)`) |
+| `SHAutoComplete` | stdcall | Stub | `src/win32/shlwapi.zig:36` (`stub_args(2)`) |
+| `StrCatBuffA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:157` (`Str(u8).CatBuff`) |
+| `StrCatBuffW` | stdcall | Fully implemented | `src/win32/shlwapi.zig:157` (`Str(u16).CatBuff`) |
+| `StrCatW` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:1168` (`locale.lstrcatW`) |
+| `StrChrA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:132` (`Str(u8).Chr`) |
+| `StrChrIA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:136` (`Str(u8).ChrI`) |
+| `StrChrIW` | stdcall | Fully implemented | `src/win32/shlwapi.zig:136` (`Str(u16).ChrI`) |
+| `StrChrW` | stdcall | Fully implemented | `src/win32/shlwapi.zig:132` (`Str(u16).Chr`) |
+| `StrCmpIW` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:1200` (`locale.lstrcmpiW`) |
+| `StrCmpNA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:148` (`Str(u8).CmpN`) |
+| `StrCmpNIA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:152` (`Str(u8).CmpNI`) |
+| `StrCmpNIW` | stdcall | Fully implemented | `src/win32/shlwapi.zig:152` (`Str(u16).CmpNI`) |
+| `StrCmpW` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:1194` (`locale.lstrcmpW`) |
+| `StrCpyNW` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:1143` (`locale.lstrcpynW`) |
+| `StrCpyW` | stdcall | Partially implemented | `src/win32/kernel32/locale.zig:1130` (`locale.lstrcpyW`) |
+| `StrDupA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:90` (`StrDupA`) |
+| `StrDupW` | stdcall | Fully implemented | `src/win32/shlwapi.zig:95` (`StrDupW`) |
+| `StrFormatByteSizeW` | stdcall | Stub | `src/win32/shlwapi.zig:53` (`stub_args(4)`) |
+| `StrNCatW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:177` (`StrNCatW`) |
+| `StrRChrW` | stdcall | Partially implemented | `src/win32/shlwapi.zig:183` (`StrRChrW`) |
+| `StrRetToBufW` | stdcall | Stub | `src/win32/shlwapi.zig:56` (`failing(4, 0x80004001)`) |
+| `StrStrA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:140` (`Str(u8).StrStr`) |
+| `StrStrIA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:144` (`Str(u8).StrStrI`) |
+| `StrStrIW` | stdcall | Fully implemented | `src/win32/shlwapi.zig:144` (`Str(u16).StrStrI`) |
+| `StrStrW` | stdcall | Fully implemented | `src/win32/shlwapi.zig:140` (`Str(u16).StrStr`) |
+| `StrTrimA` | stdcall | Fully implemented | `src/win32/shlwapi.zig:165` (`Str(u8).Trim`) |
+| `StrTrimW` | stdcall | Fully implemented | `src/win32/shlwapi.zig:165` (`Str(u16).Trim`) |
+| `UrlEscapeW` | stdcall | Stub | `src/win32/shlwapi.zig:63` (`failing(4, 0x80004001)`) |
+| `UrlUnescapeW` | stdcall | Stub | `src/win32/shlwapi.zig:64` (`failing(4, 0x80004001)`) |
