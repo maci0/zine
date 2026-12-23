@@ -23,19 +23,13 @@ fn brushIsNull(style: i32) bool {
     return style == 1;
 }
 
-/// Alpha byte of an RGBA/BGRA word: drawn pixels are opaque.
+/// Alpha byte of a BGRA word: drawn pixels are opaque.
 const opaque_alpha: u32 = 0xFF000000;
 
-/// Swaps the red and blue bytes of a pixel word and makes it opaque: BGRX DIB
-/// pixels to the blits' RGBA, and COLORREF 0x00BBGGRR to the fills' BGRA.
-inline fn swapRedBlueOpaque(px: u32) u32 {
-    return swapBlock(1, .{px})[0];
-}
-
-inline fn swapBlock(comptime n: usize, px: @Vector(n, u32)) @Vector(n, u32) {
-    const low: @Vector(n, u32) = @splat(0xFF);
-    const half: @Vector(n, u5) = @splat(16);
-    return (px & (low << @splat(8))) | ((px >> half) & low) | ((px & low) << half) | @as(@Vector(n, u32), @splat(opaque_alpha));
+/// Surface pixel of a COLORREF: 0x00BBGGRR to opaque BGRA, the byte order of the
+/// framebuffer and of every DIB.
+inline fn colorPixel(color: u32) u32 {
+    return @byteSwap(color) >> 8 | opaque_alpha;
 }
 
 /// Raster operations the blits distinguish; every other code copies.
@@ -310,7 +304,7 @@ const DibBlit = struct {
     const lanes = std.simd.suggestVectorLength(u32) orelse 1;
 
     inline fn sample(comptime bpp: u16, palette: [*]align(1) const u32, src_row: [*]const u8, sx: usize) u32 {
-        return swapRedBlueOpaque(raw(bpp, palette, src_row, sx));
+        return raw(bpp, palette, src_row, sx) | opaque_alpha;
     }
 
     fn run(self: *const DibBlit, comptime bpp: u16, comptime op: BlitOp) void {
@@ -343,8 +337,8 @@ const DibBlit = struct {
                 if (lanes > 1 and self.src_stable) {
                     while (span - k >= lanes) : (k += lanes) {
                         var px: [lanes]u32 = undefined;
-                        inline for (&px, 0..) |*p, i| p.* = raw(bpp, palette, src_row, sx +% k +% i);
-                        op.applyBlock(lanes, dst[k..][0..lanes], swapBlock(lanes, px));
+                        inline for (&px, 0..) |*p, i| p.* = sample(bpp, palette, src_row, sx +% k +% i);
+                        op.applyBlock(lanes, dst[k..][0..lanes], px);
                     }
                 }
                 for (dst[k..], k..) |*d, i| op.apply(d, sample(bpp, palette, src_row, sx +% i));
@@ -495,7 +489,7 @@ pub const FramebufferInfo = struct {
         if (x < 0 or y < 0 or x >= @as(i32, @intCast(self.w)) or y >= @as(i32, @intCast(self.h))) return;
         const di: u32 = (@as(u32, @intCast(y)) * self.w + @as(u32, @intCast(x))) * 4;
         // color is a Win32 COLORREF (0x00BBGGRR); the framebuffer is BGRA.
-        std.mem.writeInt(u32, self.buf[di..][0..4], swapRedBlueOpaque(color), .little);
+        std.mem.writeInt(u32, self.buf[di..][0..4], colorPixel(color), .little);
     }
 
     /// Write one horizontal run `[x0, x1)` on row `y` with no per-pixel
@@ -515,7 +509,7 @@ pub const FramebufferInfo = struct {
         const row = self.buf.ptr + @as(usize, @intCast(@as(u64, @intCast(y)) * self.w + x0)) * 4;
         const n: usize = @intCast(x1 - x0);
         const words: []align(1) u32 = @ptrCast(row[0 .. n * 4]);
-        @memset(words, swapRedBlueOpaque(color));
+        @memset(words, colorPixel(color));
     }
 
     pub fn getPixel(self: *const FramebufferInfo, x: i32, y: i32) u32 {
@@ -570,7 +564,7 @@ pub const FramebufferInfo = struct {
         const y1: u64 = @min(@as(u64, self.h), @as(u64, @intCast(@max(y0, @as(i64, y) + h))));
         if (x1 <= x0 or y1 <= y0) return;
 
-        const px = swapRedBlueOpaque(color);
+        const px = colorPixel(color);
         const n: usize = @intCast(x1 - x0);
         var cy: u64 = y0;
         while (cy < y1) : (cy += 1) {
@@ -642,7 +636,8 @@ pub fn TextOutA(hdc: usize, x: i32, y: i32, lpString: usize, c: i32) callconv(w3
         const rows = font.glyphForChar(ch);
         var row: i32 = 0;
         while (row < font.glyph_height) : (row += 1) {
-            const bits = rows[@intCast(row)];
+            // The face keeps the leftmost pixel in bit 4; the walk wants it in bit 0.
+            const bits = @bitReverse(@as(u5, @truncate(rows[@intCast(row)])));
             var col: i32 = 0;
             while (col < 5) {
                 if ((bits >> @intCast(col)) & 1 == 0) {
@@ -1021,6 +1016,57 @@ fn makeDibHeader(w: i32, h: i32, bpp: u16) w32.BITMAPINFOHEADER {
     return hdr;
 }
 
+/// Saves the object and DC tables a test registers into; `restore` puts them back.
+const SavedTables = struct {
+    objects: @TypeOf(state.gdi_objects),
+    object_count: usize,
+    dcs: @TypeOf(state.dc_entries),
+    dc_count: usize,
+
+    fn take() SavedTables {
+        return .{ .objects = state.gdi_objects, .object_count = state.gdi_object_count, .dcs = state.dc_entries, .dc_count = state.dc_count };
+    }
+
+    fn restore(self: *const SavedTables) void {
+        state.gdi_objects = self.objects;
+        state.gdi_object_count = self.object_count;
+        state.dc_entries = self.dcs;
+        state.dc_count = self.dc_count;
+    }
+};
+
+/// Registers a memory DC with a caller-owned 32bpp top-down bitmap selected.
+fn testDc(pixels: []u32, w: u32) !usize {
+    const bitmap = state.nextHandle();
+    const hdc = state.nextHandle();
+    try testing.expect(state.registerDib(bitmap, @intFromPtr(pixels.ptr), w, @intCast(pixels.len / w), 32, 0, false));
+    try testing.expect(state.registerDc(hdc));
+    state.bindDcBitmap(hdc, bitmap);
+    return hdc;
+}
+
+test "TextOutA: glyphs read left to right" {
+    const saved: SavedTables = .take();
+    defer saved.restore();
+    var px: [12 * 7]u32 = @splat(0);
+    const hdc = try testDc(&px, 12);
+    state.getDc(hdc).?.bk_mode = 1; // TRANSPARENT
+    state.getDc(hdc).?.text_color = 0x00FFFFFF;
+    try testing.expectEqual(@as(i32, 1), TextOutA(hdc, 0, 0, @intFromPtr("LF"), 2));
+    const want = [7]*const [12]u8{
+        "#.....#####.",
+        "#.....#.....",
+        "#.....#.....",
+        "#.....####..",
+        "#.....#.....",
+        "#.....#.....",
+        "#####.#.....",
+    };
+    for (px, 0..) |got, i| {
+        try testing.expectEqual(@as(u32, if (want[i / 12][i % 12] == '#') 0xFFFFFFFF else 0), got);
+    }
+}
+
 test "blitDIBScaled: matches a per-pixel reference for every depth, ROP and scale" {
     var prng = std.Random.DefaultPrng.init(0xB117);
     const r = prng.random();
@@ -1067,7 +1113,7 @@ test "blitDIBScaled: matches a per-pixel reference for every depth, ROP and scal
                 else => row[sx * (bpp / 8) ..],
             };
             const out = want[@intCast((py * dest_w + px) * 4)..][0..4];
-            for (out[0..3], [3]u8{ bgr[2], bgr[1], bgr[0] }) |*d, s| d.* = switch (rop) {
+            for (out[0..3], bgr[0..3]) |*d, s| d.* = switch (rop) {
                 0x00EE0086 => d.* | s,
                 0x008800C6 => d.* & s,
                 0x00660046 => d.* ^ s,
@@ -1081,12 +1127,12 @@ test "blitDIBScaled: matches a per-pixel reference for every depth, ROP and scal
 }
 
 test "blitDIBScaled: a source overlapping the destination is read pixel by pixel" {
-    // 2x1 32bpp source at the destination's second pixel, doubled over it:
-    // each pixel reads what the previous writes left behind.
-    const header = makeDibHeader(2, -1, 32);
-    var buf: [4 * 4]u8 align(4) = .{ 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0 };
-    blitDIBScaled(@intFromPtr(&buf) + 4, @intFromPtr(&header), &buf, 4, 1, 0, 0, 0, 0, 2, 1, null, 0x00CC0020, .{ .w = 4, .h = 1 });
-    try testing.expectEqualSlices(u8, &.{ 3, 2, 1, 255, 3, 2, 1, 255, 7, 6, 5, 255, 5, 6, 7, 255 }, &buf);
+    // 3x1 32bpp source at the destination's second pixel, doubled over it: the
+    // last pair reads the third source pixel after the second overwrote it.
+    const header = makeDibHeader(3, -1, 32);
+    var px: [6]u32 = .{ 0, 0x04030201, 0x08070605, 0x0C0B0A09, 0, 0 };
+    blitDIBScaled(@intFromPtr(&px[1]), @intFromPtr(&header), std.mem.asBytes(&px), 6, 1, 0, 0, 0, 0, 3, 1, null, 0x00CC0020, .{ .w = 6, .h = 1 });
+    try testing.expectEqual([6]u32{ 0xFF030201, 0xFF030201, 0xFF070605, 0xFF070605, 0xFF070605, 0xFF070605 }, px);
 }
 
 test "blitDIBScaled: 2x upscale repeats source pixels, 1:1 unchanged" {
@@ -1099,17 +1145,15 @@ test "blitDIBScaled: 2x upscale repeats source pixels, 1:1 unchanged" {
     for (0..2) |y| {
         for (0..4) |x| {
             const di = (y * 4 + x) * 4;
-            // Dest byte order is the blit's long-standing r,g,b,255
-            // (see the 32bpp copy test above): src (10,20,30) -> (30,20,10).
-            const want: [4]u8 = if (x < 2) .{ 30, 20, 10, 255 } else .{ 60, 50, 40, 255 };
+            const want: [4]u8 = if (x < 2) .{ 10, 20, 30, 255 } else .{ 40, 50, 60, 255 };
             try testing.expectEqualSlices(u8, &want, dest[di..][0..4]);
         }
     }
     // 1:1 rect (stretch == blit size) reproduces the unscaled copy.
     @memset(&dest, 0);
     blitDIBScaled(@intFromPtr(&src_bytes), @intFromPtr(&header), &dest, 4, 2, 0, 0, 0, 0, 2, 1, null, 0x00CC0020, .{ .w = 2, .h = 1 });
-    try testing.expectEqualSlices(u8, &[_]u8{ 30, 20, 10, 255 }, dest[0..4]);
-    try testing.expectEqualSlices(u8, &[_]u8{ 60, 50, 40, 255 }, dest[4..8]);
+    try testing.expectEqualSlices(u8, &[_]u8{ 10, 20, 30, 255 }, dest[0..4]);
+    try testing.expectEqualSlices(u8, &[_]u8{ 40, 50, 60, 255 }, dest[4..8]);
     try testing.expectEqual(@as(u8, 0), dest[8]);
 }
 
@@ -1185,8 +1229,8 @@ test "blitDIBToBufferAt: destination entirely off the surface is a no-op" {
 }
 
 test "blitDIBToBufferAt: 32bpp top-down copy with clipping" {
-    // 4x2 top-down source. Source pixels are byte triplets (b,g,r); the blit
-    // writes dest in its long-standing r,g,b order and forces alpha 255.
+    // 4x2 top-down source. The blit keeps the b,g,r order of its pixels, which
+    // is the framebuffer's too, and forces alpha 255.
     var src_bytes: [8 * 4]u8 = undefined;
     for (0..8) |i| {
         src_bytes[i * 4 + 0] = @intCast(i); // B
@@ -1195,12 +1239,11 @@ test "blitDIBToBufferAt: 32bpp top-down copy with clipping" {
         src_bytes[i * 4 + 3] = 0xAA; // A (dropped by the blit)
     }
     const expectWord = struct {
-        // Dest byte order is r,g,b,255 (long-standing behavior pinned here).
         fn f(idx: usize) u32 {
             const b: u32 = @intCast(idx);
             const g: u32 = @intCast(idx * 2);
             const r: u32 = @intCast(idx * 3);
-            return 0xFF000000 | (b << 16) | (g << 8) | r;
+            return 0xFF000000 | (r << 16) | (g << 8) | b;
         }
     }.f;
 
@@ -1237,11 +1280,11 @@ test "blitDIBToBufferAt: 32bpp bottom-up row order" {
     src_bytes[2] = 0x77;
 
     blitDIBToBufferAt(@intFromPtr(&src_bytes), @intFromPtr(&header_td), &dest, 4, 2, 0, 0, 0, 0, 4, 2, null, 0x00CC0020);
-    try testing.expectEqual(@as(u32, 0xFF111177), std.mem.readInt(u32, dest[0..4], .little)); // top-down: row 0 first
+    try testing.expectEqual(@as(u32, 0xFF771111), std.mem.readInt(u32, dest[0..4], .little)); // top-down: row 0 first
 
     @memset(&dest, 0);
     blitDIBToBufferAt(@intFromPtr(&src_bytes), @intFromPtr(&header_bu), &dest, 4, 2, 0, 0, 0, 0, 4, 2, null, 0x00CC0020);
-    try testing.expectEqual(@as(u32, 0xFF111177), std.mem.readInt(u32, dest[4 * 4 ..][0..4], .little)); // bottom-up: row 0 lands last
+    try testing.expectEqual(@as(u32, 0xFF771111), std.mem.readInt(u32, dest[4 * 4 ..][0..4], .little)); // bottom-up: row 0 lands last
 }
 
 test "blitDIBToBufferAt: 4bpp row stride is padded, not the raw nibble count" {
@@ -1259,10 +1302,10 @@ test "blitDIBToBufferAt: 4bpp row stride is padded, not the raw nibble count" {
     var dest: [9 * 2 * 4]u8 = @splat(0);
 
     blitDIBToBufferAt(@intFromPtr(&src), @intFromPtr(&header_bytes), &dest, 9, 2, 0, 0, 0, 0, 9, 2, null, 0x00CC0020);
-    // Dest byte order is r,g,b,255. Row 0 col 0 is red; row 1 col 0 is red too,
+    // Row 0 col 0 is red; row 1 col 0 is red too,
     // which a 4-byte stride would have read as black.
-    try testing.expectEqual(@as(u32, 0xFF0000FF), std.mem.readInt(u32, dest[0..4], .little));
-    try testing.expectEqual(@as(u32, 0xFF0000FF), std.mem.readInt(u32, dest[9 * 4 ..][0..4], .little));
+    try testing.expectEqual(@as(u32, 0xFFFF0000), std.mem.readInt(u32, dest[0..4], .little));
+    try testing.expectEqual(@as(u32, 0xFFFF0000), std.mem.readInt(u32, dest[9 * 4 ..][0..4], .little));
     try testing.expectEqual(@as(u32, 0xFF000000), std.mem.readInt(u32, dest[4..8], .little));
 }
 

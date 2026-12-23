@@ -11,6 +11,7 @@ const dsound_stubs = @import("../dsound.zig");
 const platform = @import("../../platform.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
+const callGuest = @import("../com.zig").callGuest;
 
 /// waveOut volume: low word = left (0-0xFFFF), high word = right (0-0xFFFF).
 /// Owned here rather than in the winmm.zig registration barrel so the volume
@@ -166,12 +167,10 @@ fn waitPeriod(idx: usize, generation: u32, ns: u64) void {
     }
 }
 
-const TimeProc = *const fn (u32, u32, usize, usize, usize) callconv(w32cc.WINAPI) void;
-
 /// Runs the guest callback, which reads its TEB through FS: point FS at the
 /// TEB for the call and restore it after.
 fn fireTimer(timer: MmTimer) void {
-    const cb = @as(TimeProc, @ptrFromInt(timer.callback));
+    const args = .{ timer.id, 0, timer.user_data, 0, 0 };
     const teb = @import("../../teb_layout.zig");
     if (comptime builtin.target.cpu.arch == .x86_64) {
         if (teb.tebAddress() == 0) return;
@@ -180,7 +179,7 @@ fn fireTimer(timer: MmTimer) void {
         var saved_fs: usize = 0;
         _ = std.os.linux.syscall2(.arch_prctl, arch_get_fs, @intFromPtr(&saved_fs));
         _ = std.os.linux.syscall2(.arch_prctl, arch_set_fs, teb.tebAddress());
-        cb(timer.id, 0, timer.user_data, 0, 0);
+        _ = callGuest(timer.callback, args);
         if (trace.enable_tracing) trace.print("WINMM: TimeProc cb (timer {d})\n", .{timer.id});
         _ = std.os.linux.syscall2(.arch_prctl, arch_set_fs, saved_fs);
     } else if (comptime builtin.target.cpu.arch == .x86) {
@@ -194,7 +193,7 @@ fn fireTimer(timer: MmTimer) void {
             : [sel] "r" (teb.tebFsSelector()),
         );
         if (trace.enable_tracing) trace.print("WINMM: TimeProc (timer {d}) callback=0x{x}\n", .{ timer.id, timer.callback });
-        cb(timer.id, 0, timer.user_data, 0, 0);
+        _ = callGuest(timer.callback, args);
         if (trace.enable_tracing) trace.print("WINMM: TimeProc returned (timer {d})\n", .{timer.id});
         asm volatile ("mov %[sel], %%fs"
             :
@@ -203,7 +202,7 @@ fn fireTimer(timer: MmTimer) void {
     } else {
         // Other architectures: call without FS setup.
         if (trace.enable_tracing) trace.print("WINMM: firing TimeProc callback 0x{x} (timer {d})\n", .{ timer.callback, timer.id });
-        cb(timer.id, 0, timer.user_data, 0, 0);
+        _ = callGuest(timer.callback, args);
         if (trace.enable_tracing) trace.print("WINMM: TimeProc callback returned (timer {d})\n", .{timer.id});
     }
 }
