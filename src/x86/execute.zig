@@ -397,10 +397,15 @@ fn executeFpu(cpu: *Cpu, insn: *const Instruction) void {
             0xD9 => switch (reg) {
                 0 => cpu.fpu.push(@as(f32, @bitCast(cpu.memory.read32(addr)))), // FLD m32
                 2, 3 => { // FST/FSTP m32
-                    cpu.memory.write32(addr, @bitCast(@as(f32, @floatCast(cpu.fpu.st(0)))));
+                    cpu.memory.write32(addr, @bitCast(fpu.toSingle(cpu.fpu.rounding(), cpu.fpu.st(0))));
                     if (reg == 3) _ = cpu.fpu.pop();
                 },
+                4 => loadFpuEnv(cpu, addr), // FLDENV
                 5 => cpu.fpu.control_word = cpu.memory.read16(addr), // FLDCW
+                6 => { // FNSTENV
+                    storeFpuEnv(cpu, addr);
+                    cpu.fpu.control_word |= 0x3F;
+                },
                 7 => cpu.memory.write16(addr, cpu.fpu.control_word), // FNSTCW
                 else => {},
             },
@@ -411,22 +416,8 @@ fn executeFpu(cpu: *Cpu, insn: *const Instruction) void {
                     cpu.memory.write32(addr, @bitCast(fistToInt(i32, cpu.fpu.control_word, cpu.fpu.st(0))));
                     if (reg == 3) _ = cpu.fpu.pop();
                 },
-                5 => { // FLD m80 (80-bit extended -> f64 stack)
-                    const lo = cpu.memory.read32(addr);
-                    const hi = cpu.memory.read32(addr +% 4);
-                    const se = cpu.memory.read16(addr +% 8);
-                    cpu.fpu.push(fpu.decodeExtended(lo, hi, se));
-                },
-                7 => { // FSTP m80
-                    var lo: u32 = undefined;
-                    var hi: u32 = undefined;
-                    var se: u16 = undefined;
-                    fpu.encodeExtended(cpu.fpu.st(0), &lo, &hi, &se);
-                    cpu.memory.write32(addr, lo);
-                    cpu.memory.write32(addr +% 4, hi);
-                    cpu.memory.write16(addr +% 8, se);
-                    _ = cpu.fpu.pop();
-                },
+                5 => cpu.fpu.push(readExtended(cpu, addr)), // FLD m80
+                7 => writeExtended(cpu, addr, cpu.fpu.pop()), // FSTP m80
                 else => {},
             },
             0xDC => fpuArithSt0(cpu, reg, @bitCast(readDwordPair(cpu, addr))),
@@ -436,21 +427,31 @@ fn executeFpu(cpu: *Cpu, insn: *const Instruction) void {
                     writeDwordPair(cpu, addr, @bitCast(cpu.fpu.st(0)));
                     if (reg == 3) _ = cpu.fpu.pop();
                 },
+                4 => { // FRSTOR
+                    loadFpuEnv(cpu, addr);
+                    for (0..8) |i| cpu.fpu.stack[cpu.fpu.top +% @as(u3, @intCast(i))] = readExtended(cpu, addr +% 28 +% @as(u32, @intCast(i * 10)));
+                },
+                6 => { // FNSAVE
+                    storeFpuEnv(cpu, addr);
+                    for (0..8) |i| writeExtended(cpu, addr +% 28 +% @as(u32, @intCast(i * 10)), cpu.fpu.st(@intCast(i)));
+                    cpu.fpu.init();
+                },
                 7 => cpu.memory.write16(addr, cpu.fpu.getStatusWord()), // FNSTSW [mem]
                 else => {},
             },
-            0xDE => if (reg != 2 and reg != 3) { // FICOM/FICOMP m16 are not implemented
-                fpuArithSt0(cpu, reg, @floatFromInt(@as(i16, @bitCast(cpu.memory.read16(addr)))));
-            },
+            0xDE => fpuArithSt0(cpu, reg, @floatFromInt(@as(i16, @bitCast(cpu.memory.read16(addr))))),
             0xDF => switch (reg) {
                 0 => cpu.fpu.push(@floatFromInt(@as(i16, @bitCast(cpu.memory.read16(addr))))), // FILD m16
                 2, 3 => { // FIST/FISTP m16
                     cpu.memory.write16(addr, @bitCast(fistToInt(i16, cpu.fpu.control_word, cpu.fpu.st(0))));
                     if (reg == 3) _ = cpu.fpu.pop();
                 },
-                5 => cpu.fpu.push(@floatFromInt(@as(i64, @bitCast(readDwordPair(cpu, addr))))), // FILD m64
+                4 => cpu.fpu.push(readPackedDecimal(cpu, addr)), // FBLD
+                5 => cpu.fpu.pushInt(@bitCast(readDwordPair(cpu, addr))), // FILD m64
+                6 => writePackedDecimal(cpu, addr, fistToInt(i64, cpu.fpu.control_word, cpu.fpu.pop())), // FBSTP
                 7 => { // FISTP m64
-                    writeDwordPair(cpu, addr, @bitCast(fistToInt(i64, cpu.fpu.control_word, cpu.fpu.st(0))));
+                    const val = cpu.fpu.topInt() orelse fistToInt(i64, cpu.fpu.control_word, cpu.fpu.st(0));
+                    writeDwordPair(cpu, addr, @bitCast(val));
                     _ = cpu.fpu.pop();
                 },
                 else => {},
@@ -470,39 +471,128 @@ fn executeFpu(cpu: *Cpu, insn: *const Instruction) void {
                 cpu.fpu.setSt(0, cpu.fpu.st(i));
                 cpu.fpu.setSt(i, t);
             },
-            4 => switch (i) { // FCHS/FABS
-                0 => cpu.fpu.setSt(0, -cpu.fpu.st(0)),
-                1 => cpu.fpu.setSt(0, @abs(cpu.fpu.st(0))),
+            4 => switch (i) {
+                0 => cpu.fpu.setSt(0, -cpu.fpu.st(0)), // FCHS
+                1 => cpu.fpu.setSt(0, @abs(cpu.fpu.st(0))), // FABS
+                4 => fpuCompare(cpu, cpu.fpu.st(0), 0), // FTST
+                5 => cpu.fpu.examine(), // FXAM
                 else => {},
             },
-            5 => switch (i) { // FLDZ/FLD1
-                6 => cpu.fpu.push(0.0),
-                0 => cpu.fpu.push(1.0),
+            5 => if (i < 7) cpu.fpu.push(fpu.constants[i]), // FLD1 to FLDZ
+            6, 7 => cpu.fpu.transcendental(reg == 7, i),
+            else => {}, // FNOP (D9 D0)
+        },
+        // FCMOVcc on B, E, BE, U (DA) and their negations (DB)
+        0xDA => if (reg < 4) fpuMoveIf(cpu, i, @as(u4, reg) * 2 + 2, true) else if (reg == 5 and i == 1) { // FUCOMPP
+            fpuCompare(cpu, cpu.fpu.st(0), cpu.fpu.st(1));
+            _ = cpu.fpu.pop();
+            _ = cpu.fpu.pop();
+        },
+        0xDB => switch (reg) {
+            0...3 => fpuMoveIf(cpu, i, @as(u4, reg) * 2 + 2, false),
+            4 => switch (i) {
+                2 => cpu.fpu.status_word &= 0x7F00, // FNCLEX
+                3 => cpu.fpu.init(), // FNINIT
                 else => {},
             },
+            5, 6 => sse.compareToFlags(cpu, f64, cpu.fpu.st(0), cpu.fpu.st(i)), // FUCOMI, FCOMI
             else => {},
         },
-        0xDB => if (reg == 4 and i == 3) cpu.fpu.init(), // FNINIT (DB E3)
-        0xDC => if (fpuArith(reg, cpu.fpu.st(i), cpu.fpu.st(0))) |r| cpu.fpu.setSt(i, r),
+        // As in DE below, /4 is FSUBR and /5 FSUB.
+        0xDC => if (fpuArith(cpu, reg, cpu.fpu.st(0), cpu.fpu.st(i))) |r| cpu.fpu.setSt(i, r),
         0xDD => switch (reg) {
-            0 => cpu.fpu.setSt(i, 0), // FFREE
+            0 => cpu.fpu.free(i), // FFREE
             2, 3 => { // FST/FSTP ST(i)
                 cpu.fpu.setSt(i, cpu.fpu.st(0));
                 if (reg == 3) _ = cpu.fpu.pop();
             },
+            4, 5 => fpuArithSt0(cpu, reg - 2, cpu.fpu.st(i)), // FUCOM/FUCOMP
             else => {},
         },
         // The popping forms store ST(0) op ST(i): DE /4 is FSUBRP and /5
         // FSUBP, /6 FDIVRP and /7 FDIVP.
-        0xDE => if (fpuArith(reg, cpu.fpu.st(0), cpu.fpu.st(i))) |r| {
+        0xDE => if (fpuArith(cpu, reg, cpu.fpu.st(0), cpu.fpu.st(i))) |r| {
             cpu.fpu.setSt(i, r);
             _ = cpu.fpu.pop();
+        } else if (reg == 3 and i == 1) { // FCOMPP
+            fpuArithSt0(cpu, reg, cpu.fpu.st(1));
+            _ = cpu.fpu.pop();
         },
-        0xDF => if (reg == 4 and i == 0) { // FNSTSW AX (DF E0)
-            cpu.setReg16(0, cpu.fpu.getStatusWord());
+        0xDF => switch (reg) {
+            4 => if (i == 0) cpu.setReg16(0, cpu.fpu.getStatusWord()), // FNSTSW AX
+            5, 6 => { // FUCOMIP, FCOMIP
+                sse.compareToFlags(cpu, f64, cpu.fpu.st(0), cpu.fpu.st(i));
+                _ = cpu.fpu.pop();
+            },
+            0 => { // FFREEP
+                cpu.fpu.free(i);
+                _ = cpu.fpu.pop();
+            },
+            else => {},
         },
         else => {},
     }
+}
+
+/// FCMOVcc: copies ST(i) to ST(0) when condition `cc` reads as `wanted`.
+/// The fourth condition is unordered (parity), not sign.
+fn fpuMoveIf(cpu: *Cpu, i: u3, cc: u4, wanted: bool) void {
+    if (cpu.flags.evaluateCC(if (cc == 8) 0xA else cc) == wanted) cpu.fpu.setSt(0, cpu.fpu.st(i));
+}
+
+fn readExtended(cpu: *const Cpu, addr: u32) f64 {
+    return fpu.decodeExtended(cpu.memory.read32(addr), cpu.memory.read32(addr +% 4), cpu.memory.read16(addr +% 8));
+}
+
+fn writeExtended(cpu: *Cpu, addr: u32, val: f64) void {
+    var lo: u32 = undefined;
+    var hi: u32 = undefined;
+    var se: u16 = undefined;
+    fpu.encodeExtended(val, &lo, &hi, &se);
+    cpu.memory.write32(addr, lo);
+    cpu.memory.write32(addr +% 4, hi);
+    cpu.memory.write16(addr +% 8, se);
+}
+
+/// The 28-byte protected-mode environment: control, status and tag words,
+/// then the last instruction and operand pointers, which are not tracked.
+fn storeFpuEnv(cpu: *Cpu, addr: u32) void {
+    const words = [_]u16{ cpu.fpu.control_word, cpu.fpu.getStatusWord(), cpu.fpu.fullTagWord() };
+    for (0..7) |i| {
+        cpu.memory.write32(addr +% @as(u32, @intCast(i * 4)), if (i < words.len) 0xFFFF0000 | @as(u32, words[i]) else 0);
+    }
+}
+
+fn loadFpuEnv(cpu: *Cpu, addr: u32) void {
+    cpu.fpu.control_word = cpu.memory.read16(addr);
+    cpu.fpu.status_word = cpu.memory.read16(addr +% 4);
+    cpu.fpu.top = @truncate(cpu.fpu.status_word >> 11);
+    cpu.fpu.tag_word = cpu.memory.read16(addr +% 8);
+    cpu.fpu.exact = 0;
+}
+
+/// FBLD operand: 18 decimal digits, two to a byte, with the sign in the top
+/// bit of the tenth.
+fn readPackedDecimal(cpu: *const Cpu, addr: u32) f64 {
+    var val: i64 = 0;
+    for (0..9) |i| {
+        const pair = cpu.memory.read8(addr +% 8 -% @as(u32, @intCast(i)));
+        val = val * 100 + @as(i64, pair >> 4) * 10 + (pair & 0xF);
+    }
+    const f: f64 = @floatFromInt(val);
+    return if (cpu.memory.read8(addr +% 9) & 0x80 != 0) -f else f;
+}
+
+/// FBSTP operand; a value past 18 digits stores the packed indefinite.
+fn writePackedDecimal(cpu: *Cpu, addr: u32, val: i64) void {
+    const indefinite = @abs(val) >= 1_000_000_000_000_000_000;
+    var rest = @abs(val);
+    for (0..9) |i| {
+        const pair: u8 = @intCast(rest % 100);
+        rest /= 100;
+        cpu.memory.write8(addr +% @as(u32, @intCast(i)), if (indefinite) (if (i == 7) 0xC0 else if (i == 8) 0xFF else 0) else pair / 10 << 4 | pair % 10);
+    }
+    cpu.memory.write8(addr +% 9, if (indefinite) 0xFF else if (val < 0) 0x80 else 0);
 }
 
 /// Reads an m64 operand as two dwords, each bounds-checked on its own.
@@ -540,23 +630,24 @@ fn fpuCompare(cpu: *Cpu, a: f64, b: f64) void {
 
 /// The x87 arithmetic a ModR/M `reg` field selects: FADD, FMUL, FSUB, FSUBR,
 /// FDIV and FDIVR. Null for the comparisons (/2, /3).
-fn fpuArith(reg: u3, a: f64, b: f64) ?f64 {
+fn fpuArith(cpu: *const Cpu, reg: u3, a: f64, b: f64) ?f64 {
+    const rc = cpu.fpu.rounding();
     return switch (reg) {
-        0 => a + b,
-        1 => a * b,
+        0 => fpu.arith(f64, rc, .add, a, b),
+        1 => fpu.arith(f64, rc, .mul, a, b),
         2, 3 => null,
-        4 => a - b,
-        5 => b - a,
+        4 => fpu.arith(f64, rc, .sub, a, b),
+        5 => fpu.arith(f64, rc, .sub, b, a),
         // Masked x87: division by zero yields +/-inf (ZE flag), not a skipped op.
-        6 => a / b,
-        7 => b / a,
+        6 => fpu.arith(f64, rc, .div, a, b),
+        7 => fpu.arith(f64, rc, .div, b, a),
     };
 }
 
 /// The forms whose destination is ST(0) (D8, and the memory forms of DA, DC
 /// and DE): arithmetic, or FCOM (/2) and FCOMP (/3).
 fn fpuArithSt0(cpu: *Cpu, reg: u3, op: f64) void {
-    if (fpuArith(reg, cpu.fpu.st(0), op)) |r| return cpu.fpu.setSt(0, r);
+    if (fpuArith(cpu, reg, cpu.fpu.st(0), op)) |r| return cpu.fpu.setSt(0, r);
     fpuCompare(cpu, cpu.fpu.st(0), op);
     if (reg == 3) _ = cpu.fpu.pop();
 }
@@ -2747,6 +2838,110 @@ test "execute: a segment override reaches the source of string ops and XLAT" {
     try testing.expectEqual(@as(u32, 4), cpu.esi);
 }
 
+/// Runs `code` with `stack` in ST(0) up and checks ST(0) up afterwards. TOP
+/// must have moved by the difference in depth.
+fn expectX87(code: []const u8, stack: []const f64, out: []const f64, conditions: u16) !Cpu {
+    errdefer std.debug.print("instruction {x}\n", .{code});
+    const S = struct {
+        var mem: [256]u8 = undefined;
+    };
+    @memset(&S.mem, 0);
+    @memcpy(S.mem[0..code.len], code);
+    S.mem[code.len] = 0xF4;
+    var cpu = makeCpu(&S.mem);
+    for (0..stack.len) |i| cpu.fpu.push(stack[stack.len - 1 - i]);
+    run(&cpu);
+    for (out, 0..) |want, i| {
+        const got = cpu.fpu.st(@intCast(i));
+        // Transcendentals are good to the last few bits of an f64.
+        if (!(std.math.isNan(want) and std.math.isNan(got)))
+            try testing.expectApproxEqRel(want, got, 0x1p-50);
+    }
+    try testing.expectEqual(0 -% @as(u3, @truncate(out.len)), cpu.fpu.top);
+    try testing.expectEqual(conditions, cpu.fpu.status_word & 0x4700);
+    return cpu;
+}
+
+test "x87: FSUB ST(i), ST(0) and FDIV ST(i), ST(0) keep their operand order" {
+    _ = try expectX87(&.{ 0xDC, 0xE1 }, &.{ 2, 10 }, &.{ 2, -8 }, 0); // FSUBR ST(1), ST(0)
+    _ = try expectX87(&.{ 0xDC, 0xE9 }, &.{ 2, 10 }, &.{ 2, 8 }, 0); // FSUB ST(1), ST(0)
+    _ = try expectX87(&.{ 0xDC, 0xF1 }, &.{ 2, 10 }, &.{ 2, 0.2 }, 0); // FDIVR ST(1), ST(0)
+    _ = try expectX87(&.{ 0xDC, 0xF9 }, &.{ 2, 10 }, &.{ 2, 5 }, 0); // FDIV ST(1), ST(0)
+}
+
+test "x87: every comparison form" {
+    const nan = std.math.nan(f64);
+    _ = try expectX87(&.{ 0xD9, 0xE4 }, &.{-1}, &.{-1}, 0x0100); // FTST
+    _ = try expectX87(&.{ 0xDD, 0xE1 }, &.{ 1, 1 }, &.{ 1, 1 }, 0x4000); // FUCOM
+    _ = try expectX87(&.{ 0xDD, 0xE9 }, &.{ 1, nan }, &.{nan}, 0x4500); // FUCOMP
+    _ = try expectX87(&.{ 0xDE, 0xD9 }, &.{ 1, 2, 3 }, &.{3}, 0x0100); // FCOMPP
+    _ = try expectX87(&.{ 0xDA, 0xE9 }, &.{ 2, 1, 3 }, &.{3}, 0); // FUCOMPP
+    // FICOM word [0]: the instruction's own bytes DE 15 as an i16
+    _ = try expectX87(&.{ 0xDE, 0x15, 0, 0, 0, 0 }, &.{0x15DE}, &.{0x15DE}, 0x4000);
+    _ = try expectX87(&.{ 0xDE, 0x1D, 0, 0, 0, 0 }, &.{ 0, 7 }, &.{7}, 0x0100); // FICOMP
+    // FCOMI, FUCOMIP: EFLAGS as COMISS sets them
+    const flags = flags_mod.FLAG_CF | flags_mod.FLAG_PF | flags_mod.FLAG_ZF;
+    var cpu = try expectX87(&.{ 0xDB, 0xF1 }, &.{ 1, 2 }, &.{ 1, 2 }, 0);
+    try testing.expectEqual(flags_mod.FLAG_CF, cpu.flags.toEflags() & flags);
+    cpu = try expectX87(&.{ 0xDF, 0xE9 }, &.{ 1, nan }, &.{nan}, 0);
+    try testing.expectEqual(flags, cpu.flags.toEflags() & flags);
+}
+
+test "x87: FCMOVcc follows EFLAGS" {
+    // STC; FCMOVB ST(0), ST(1) then FCMOVNB
+    _ = try expectX87(&.{ 0xF9, 0xDA, 0xC1 }, &.{ 1, 2 }, &.{ 2, 2 }, 0);
+    _ = try expectX87(&.{ 0xF9, 0xDB, 0xC1 }, &.{ 1, 2 }, &.{ 1, 2 }, 0);
+    // XOR EAX, EAX leaves ZF and PF: FCMOVE, FCMOVU and FCMOVNU
+    _ = try expectX87(&.{ 0x31, 0xC0, 0xDA, 0xC9 }, &.{ 1, 2 }, &.{ 2, 2 }, 0);
+    _ = try expectX87(&.{ 0x31, 0xC0, 0xDA, 0xD9 }, &.{ 1, 2 }, &.{ 2, 2 }, 0);
+    _ = try expectX87(&.{ 0x31, 0xC0, 0xDB, 0xD9 }, &.{ 1, 2 }, &.{ 1, 2 }, 0);
+}
+
+test "x87: FXAM classifies ST(0)" {
+    const inf = std.math.inf(f64);
+    _ = try expectX87(&.{ 0xD9, 0xE5 }, &.{1.5}, &.{1.5}, 0x0400);
+    _ = try expectX87(&.{ 0xD9, 0xE5 }, &.{-0.0}, &.{-0.0}, 0x4200);
+    _ = try expectX87(&.{ 0xD9, 0xE5 }, &.{-inf}, &.{-inf}, 0x0700);
+    _ = try expectX87(&.{ 0xD9, 0xE5 }, &.{std.math.nan(f64)}, &.{std.math.nan(f64)}, 0x0100);
+    _ = try expectX87(&.{ 0xD9, 0xE5 }, &.{}, &.{}, 0x4100);
+}
+
+test "x87: constants, roots, remainders and transcendentals" {
+    for (fpu.constants, 0..) |want, i| _ = try expectX87(&.{ 0xD9, 0xE8 + @as(u8, @intCast(i)) }, &.{}, &.{want}, 0);
+    _ = try expectX87(&.{ 0xD9, 0xFA }, &.{ 9, 5 }, &.{ 3, 5 }, 0); // FSQRT
+    _ = try expectX87(&.{ 0xD9, 0xFC }, &.{ 2.5, 5 }, &.{ 2, 5 }, 0); // FRNDINT
+    _ = try expectX87(&.{ 0xD9, 0xF8 }, &.{ -7, 2 }, &.{ -1, 2 }, 0x4200); // FPREM: quotient 3
+    _ = try expectX87(&.{ 0xD9, 0xF5 }, &.{ -7, 2 }, &.{ 1, 2 }, 0x0100); // FPREM1: quotient 4
+    _ = try expectX87(&.{ 0xD9, 0xFD }, &.{ 1.5, 3.9 }, &.{ 12, 3.9 }, 0); // FSCALE
+    _ = try expectX87(&.{ 0xD9, 0xF4 }, &.{12}, &.{ 1.5, 3 }, 0); // FXTRACT
+    _ = try expectX87(&.{ 0xD9, 0xF0 }, &.{0.5}, &.{std.math.sqrt2 - 1.0}, 0); // F2XM1
+    _ = try expectX87(&.{ 0xD9, 0xF1 }, &.{ 8, 2 }, &.{6}, 0); // FYL2X
+    _ = try expectX87(&.{ 0xD9, 0xF9 }, &.{ 0.25, 3 }, &.{3.0 * @log2(1.25)}, 0); // FYL2XP1
+    _ = try expectX87(&.{ 0xD9, 0xF3 }, &.{ -1, 1 }, &.{0.75 * std.math.pi}, 0); // FPATAN
+    _ = try expectX87(&.{ 0xD9, 0xF2 }, &.{0.5}, &.{ 1, @tan(0.5) }, 0); // FPTAN
+    _ = try expectX87(&.{ 0xD9, 0xFB }, &.{0.5}, &.{ @cos(0.5), @sin(0.5) }, 0); // FSINCOS
+    _ = try expectX87(&.{ 0xD9, 0xFE }, &.{0x1p64}, &.{0x1p64}, 0x0400); // FSIN out of range
+}
+
+test "x87: FILD and FISTP carry a qword that no f64 holds" {
+    // FILD qword [0x40]; FILD qword [0x48]; FISTP [0x58]; FISTP [0x50]
+    var mem: [256]u8 = @splat(0);
+    const code = [_]u8{ 0xDF, 0x2D, 0x40, 0, 0, 0, 0xDF, 0x2D, 0x48, 0, 0, 0, 0xDF, 0x3D, 0x58, 0, 0, 0, 0xDF, 0x3D, 0x50, 0, 0, 0, 0xF4 };
+    @memcpy(mem[0..code.len], &code);
+    for (mem[0x40..0x50], 0x31..) |*b, i| b.* = @intCast(i);
+    var cpu = makeCpu(&mem);
+    run(&cpu);
+    try testing.expectEqualSlices(u8, mem[0x40..0x50], mem[0x50..0x60]);
+
+    // Arithmetic on the value drops the saved integer: FILD; FCHS; FISTP.
+    @memcpy(mem[0..15], &[_]u8{ 0xDF, 0x2D, 0x40, 0, 0, 0, 0xD9, 0xE0, 0xDF, 0x3D, 0x50, 0, 0, 0, 0xF4 });
+    @memset(mem[0x40..0x48], 0);
+    mem[0x40] = 5;
+    cpu = makeCpu(&mem);
+    run(&cpu);
+    try testing.expectEqual(@as(u64, 0) -% 5, cpu.memory.load(u64, 0x50));
+}
+
 test "x87: FNSAVE and FRSTOR round trip, FBSTP and FBLD pack decimals" {
     var mem: [512]u8 = @splat(0);
     // FNSAVE [0x80]; FRSTOR [0x80]
@@ -2769,4 +2964,25 @@ test "x87: FNSAVE and FRSTOR round trip, FBSTP and FBLD pack decimals" {
     run(&cpu);
     try testing.expectEqualSlices(u8, &.{ 0x67, 0x45, 0x23, 0x01, 0, 0, 0, 0, 0, 0x80 }, mem[0x40..0x4A]);
     try testing.expectEqual(@as(f64, -1234567), cpu.fpu.st(0));
+}
+
+test "x87: rounding control governs arithmetic and FST m32" {
+    // FLDCW [0x40]; FDIVP ST(1), ST(0); FST dword [0x44]
+    var mem: [256]u8 = @splat(0);
+    @memcpy(mem[0..15], &[_]u8{ 0xD9, 0x2D, 0x40, 0, 0, 0, 0xDE, 0xF9, 0xD9, 0x15, 0x44, 0, 0, 0, 0xF4 });
+    const third: u64 = @bitCast(@as(f64, 1.0 / 3.0)); // nearest is below 1/3
+    for ([_]struct { u16, u64, u32 }{
+        .{ 0x027F, third, 0x3EAAAAAB },
+        .{ 0x067F, third, 0x3EAAAAAA }, // down
+        .{ 0x0A7F, third + 1, 0x3EAAAAAB }, // up
+        .{ 0x0E7F, third, 0x3EAAAAAA }, // toward zero
+    }) |case| {
+        var cpu = makeCpu(&mem);
+        cpu.memory.write16(0x40, case[0]);
+        cpu.fpu.push(1);
+        cpu.fpu.push(3);
+        run(&cpu);
+        try testing.expectEqual(case[1], @as(u64, @bitCast(cpu.fpu.st(0))));
+        try testing.expectEqual(case[2], cpu.memory.read32(0x44));
+    }
 }

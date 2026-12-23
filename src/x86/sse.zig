@@ -81,8 +81,9 @@ fn cmpFloat(comptime T: type, a: T, b: T, pred: u3) bool {
     };
 }
 
-fn ucomiFlags(comptime T: type, a: T, b: T) u32 {
-    // Set ZF, PF, CF in EFLAGS based on unordered compare
+/// COMISS, FCOMI and their kin: ZF, PF and CF tell the relation and the other
+/// status flags are cleared.
+pub fn compareToFlags(cpu: *Cpu, comptime T: type, a: T, b: T) void {
     var ef: u32 = 0;
     if (std.math.isNan(a) or std.math.isNan(b)) {
         ef |= flags_mod.FLAG_ZF | flags_mod.FLAG_PF | flags_mod.FLAG_CF;
@@ -92,7 +93,8 @@ fn ucomiFlags(comptime T: type, a: T, b: T) u32 {
         ef |= flags_mod.FLAG_CF;
     }
     // else a > b: all clear
-    return ef;
+    cpu.flags.assignFlags(flags_mod.FLAG_ZF | flags_mod.FLAG_PF | flags_mod.FLAG_CF | flags_mod.FLAG_OF | flags_mod.FLAG_SF | flags_mod.FLAG_AF, false);
+    cpu.flags.assignFlags(ef, true);
 }
 
 // Main dispatch
@@ -184,12 +186,10 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
         },
 
         0x0F2E, 0x0F2F => { // UCOMISS/UCOMISD, COMISS/COMISD
-            cpu.flags.assignFlags(flags_mod.FLAG_ZF | flags_mod.FLAG_PF | flags_mod.FLAG_CF | flags_mod.FLAG_OF | flags_mod.FLAG_SF | flags_mod.FLAG_AF, false);
-            const ef = if (pfx == .p66 or pfx == .pF2) // *SD
-                ucomiFlags(f64, @bitCast(readXmm(u64, cpu, insn, 0)), @bitCast(readXmm(u64, cpu, insn, 1)))
+            if (pfx == .p66 or pfx == .pF2) // *SD
+                compareToFlags(cpu, f64, @bitCast(readXmm(u64, cpu, insn, 0)), @bitCast(readXmm(u64, cpu, insn, 1)))
             else // *SS
-                ucomiFlags(f32, @bitCast(readXmm(u32, cpu, insn, 0)), @bitCast(readXmm(u32, cpu, insn, 1)));
-            cpu.flags.assignFlags(ef, true);
+                compareToFlags(cpu, f32, @bitCast(readXmm(u32, cpu, insn, 0)), @bitCast(readXmm(u32, cpu, insn, 1)));
         },
 
         // Arithmetic & Logic (0F 50-5F)

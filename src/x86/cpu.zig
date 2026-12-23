@@ -176,6 +176,7 @@ pub const Cpu = struct {
 
     pub fn setMmx(self: *Cpu, idx: u3, val: u64) void {
         self.fpu.stack[idx] = @bitCast(val);
+        self.fpu.exact &= ~(@as(u8, 1) << idx);
     }
 
     // --- Segment address resolution ---
