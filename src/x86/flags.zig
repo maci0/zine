@@ -223,6 +223,13 @@ pub const LazyFlags = struct {
         self.df = (eflags & FLAG_DF) != 0;
     }
 
+    /// Replaces the six status flags.
+    pub fn setStatus(self: *LazyFlags, status: u32) void {
+        const kept = if (self.op == .none) self.raw_flags & ~FLAG_STATUS else EFLAGS_DEFAULT;
+        self.op = .none;
+        self.raw_flags = kept | status;
+    }
+
     /// Set flags after an ALU operation. `op` must name an ALU operation:
     /// `.none` means "flags were set explicitly" (see `fromEflags`), and
     /// storing it here would make the next flag read fall through to the
@@ -309,6 +316,7 @@ pub const FLAG_SF: u32 = 1 << 7;
 pub const FLAG_IF: u32 = 1 << 9;
 pub const FLAG_DF: u32 = 1 << 10;
 pub const FLAG_OF: u32 = 1 << 11;
+pub const FLAG_STATUS: u32 = FLAG_CF | FLAG_PF | FLAG_AF | FLAG_ZF | FLAG_SF | FLAG_OF;
 
 // Tests
 

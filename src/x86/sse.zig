@@ -97,17 +97,14 @@ fn cmpFloat(comptime T: type, a: T, b: T, pred: u3) bool {
 /// COMISS, FCOMI and their kin: ZF, PF and CF tell the relation and the other
 /// status flags are cleared.
 pub fn compareToFlags(cpu: *Cpu, comptime T: type, a: T, b: T) void {
-    var ef: u32 = 0;
-    if (std.math.isNan(a) or std.math.isNan(b)) {
-        ef |= flags_mod.FLAG_ZF | flags_mod.FLAG_PF | flags_mod.FLAG_CF;
-    } else if (a == b) {
-        ef |= flags_mod.FLAG_ZF;
-    } else if (a < b) {
-        ef |= flags_mod.FLAG_CF;
-    }
-    // else a > b: all clear
-    cpu.flags.assignFlags(flags_mod.FLAG_ZF | flags_mod.FLAG_PF | flags_mod.FLAG_CF | flags_mod.FLAG_OF | flags_mod.FLAG_SF | flags_mod.FLAG_AF, false);
-    cpu.flags.assignFlags(ef, true);
+    cpu.flags.setStatus(if (a > b)
+        0
+    else if (a < b)
+        flags_mod.FLAG_CF
+    else if (a == b)
+        flags_mod.FLAG_ZF
+    else
+        flags_mod.FLAG_ZF | flags_mod.FLAG_PF | flags_mod.FLAG_CF);
 }
 
 // Main dispatch
@@ -280,7 +277,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
         0x0F75 => execPacked(cpu, insn, pfx, intBinOp, .{ 2, .eq }), // PCMPEQW
         0x0F76 => execPacked(cpu, insn, pfx, intBinOp, .{ 4, .eq }), // PCMPEQD
 
-        0x0F77 => cpu.fpu.tag_word = 0xFFFF, // EMMS
+        0x0F77 => cpu.fpu.used = 0, // EMMS
 
         0x0F7E => switch (pfx) {
             .pF3 => cpu.xmm[dst] = readXmm(u64, cpu, insn, 1), // MOVQ xmm, xmm/m64
@@ -410,7 +407,7 @@ pub fn execute(cpu: *Cpu, insn: *const Instruction) void {
 fn saveState(cpu: *Cpu, addr: u32) void {
     cpu.memory.store(u16, addr, cpu.fpu.control_word);
     cpu.memory.store(u16, addr +% 2, cpu.fpu.getStatusWord());
-    cpu.memory.store(u32, addr +% 4, cpu.fpu.abridgedTagWord());
+    cpu.memory.store(u32, addr +% 4, cpu.fpu.used);
     for ([_]u32{ 0, 0, 0, 0, cpu.mxcsr, 0xFFFF }, 2..) |val, i| cpu.memory.write32(addr +% @as(u32, @intCast(i * 4)), val);
     for (0..8) |i| {
         const slot = addr +% 32 +% @as(u32, @intCast(i * 16));
@@ -420,9 +417,9 @@ fn saveState(cpu: *Cpu, addr: u32) void {
 }
 
 fn restoreState(cpu: *Cpu, addr: u32) void {
-    cpu.fpu.control_word = cpu.memory.read16(addr);
     cpu.fpu.setStatusWord(cpu.memory.read16(addr +% 2));
-    cpu.fpu.setAbridgedTagWord(cpu.memory.read8(addr +% 4));
+    cpu.fpu.setControlWord(cpu.memory.read16(addr));
+    cpu.fpu.used = cpu.memory.read8(addr +% 4);
     cpu.mxcsr = cpu.memory.read32(addr +% 24);
     for (0..8) |i| {
         const slot = addr +% 32 +% @as(u32, @intCast(i * 16));
@@ -438,13 +435,9 @@ fn restoreState(cpu: *Cpu, addr: u32) void {
 /// out-of-range results produce the integer indefinite value (0x80000000)
 /// instead of saturating.
 fn floatToI32(comptime T: type, rc: u2, f: T) u32 {
-    const t = fpu.roundPerRc(rc, @as(f64, @floatCast(f)));
-    const min_f: f64 = @floatFromInt(@as(i64, std.math.minInt(i32)));
-    // Exact power-of-two bound above maxInt avoids f64 rounding ambiguity
-    // near maxInt.
-    const max_excl: f64 = 2147483648.0;
-    if (!std.math.isFinite(t) or t < min_f or t >= max_excl) return 0x8000_0000;
-    return @bitCast(@as(i32, @intFromFloat(t)));
+    // Truncation, the usual one, needs no look at the direction.
+    if (rc == 0b11 and @abs(f) < 0x1p31) return @bitCast(@as(i32, @intFromFloat(f)));
+    return @bitCast(fpu.toInt(i32, rc, f));
 }
 
 /// Rounding-control field from MXCSR (bits 13-14), matching the x87 encoding.
@@ -1430,7 +1423,7 @@ test "FXSAVE and FXRSTOR round trip the x87 and SSE state" {
     try testing.expectEqual(before.mxcsr, cpu.mxcsr);
     try testing.expectEqual(before.fpu.stack, cpu.fpu.stack);
     try testing.expectEqual(before.fpu.top, cpu.fpu.top);
-    try testing.expectEqual(before.fpu.tag_word, cpu.fpu.tag_word);
+    try testing.expectEqual(before.fpu.used, cpu.fpu.used);
     try testing.expectEqual(@as(u16, 0x027F), cpu.fpu.control_word);
 }
 
