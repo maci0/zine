@@ -383,6 +383,7 @@ fn unregisterNativeMap(addr: usize) void {
 }
 
 fn unregisterNativeMapLocked(addr: usize) void {
+    if (addr == 0) return; // 0 marks a free slot, it is never a mapping
     for (&native_map_addrs, &native_map_sizes) |*a, *s| {
         if (a.* == addr) {
             platform.munmap(@as([*]align(4096) u8, @ptrFromInt(a.*))[0..s.*]);
@@ -1629,6 +1630,8 @@ pub fn FindFirstFileA(lpFileName_ptr: usize, lpFindFileData_ptr: *align(1) w32.W
     }
 
     if (has_wildcard) {
+        // No host name is long enough to match, and the pool cannot hold it.
+        if (pattern.len > @sizeOf(@FieldType(FindHandleState, "pattern"))) return w32.INVALID_HANDLE_VALUE;
         // Allocate a find handle from the pool
         const handle = allocFindHandle() orelse {
             if (trace.enable_tracing) trace.print("  -> FindFirstFileA: no free find handles\n", .{});
@@ -2694,6 +2697,9 @@ test "native map registry unmaps registered views" {
 
     // Unknown addresses are ignored without panicking.
     unregisterNativeMap(0xDEAD000);
+    // So is NULL, which is what a free slot holds.
+    native_map_addrs[1] = 0;
+    unregisterNativeMap(0);
     try std.testing.expect(native_map_addrs[0] == 0x1234000);
 }
 
@@ -3204,6 +3210,12 @@ test "FindFirstFile keeps the smallest names of an overfull directory" {
         const more = FindNextFileA(handle, &find_data);
         try std.testing.expectEqual(@as(i32, @intFromBool(n + 1 < MAX_FIND_ENTRIES)), more);
     }
+}
+
+test "FindFirstFile matches nothing for a pattern longer than any name" {
+    var find_data: w32.WIN32_FIND_DATAA = undefined;
+    const pattern: [300]u8 = @splat('a');
+    try std.testing.expectEqual(w32.INVALID_HANDLE_VALUE, FindFirstFileA(@intFromPtr(&pattern ++ "*"), &find_data));
 }
 
 test "FindClose frees the slot once and rejects a second close" {
