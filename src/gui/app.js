@@ -374,6 +374,14 @@ function clampWindowPosition(x, y, width) {
         y: Math.max(0, y),
     };
 }
+function setSize(el, width, height) {
+    el.style.width = width + 'px';
+    el.style.height = height + 'px';
+}
+function moveTo(el, x, y) {
+    el.style.left = x + 'px';
+    el.style.top = y + 'px';
+}
 function makeDraggable(titlebar, windowElement) {
     let dragId = null;
     let dragOffsetX = 0;
@@ -390,8 +398,7 @@ function makeDraggable(titlebar, windowElement) {
         const rect = windowElement.getBoundingClientRect();
         dragWidth = rect.width;
         windowElement.style.transform = 'none';
-        windowElement.style.left = rect.left + 'px';
-        windowElement.style.top = rect.top + 'px';
+        moveTo(windowElement, rect.left, rect.top);
         dragOffsetX = e.clientX - rect.left;
         dragOffsetY = e.clientY - rect.top;
         e.preventDefault();
@@ -401,20 +408,16 @@ function makeDraggable(titlebar, windowElement) {
     // time only for the next event to replace it. Final position is the
     // last event's, applied in the frame.
     let dragPending = null;
-    let dragQueued = false;
+    const applyDrag = perFrame(() => {
+        if (dragId === null || !dragPending) return;
+        const pos = clampWindowPosition(dragPending.x, dragPending.y, dragWidth);
+        moveTo(windowElement, pos.x, pos.y);
+        dragPending = null;
+    });
     document.addEventListener('pointermove', (e) => {
         if (dragId === null || e.pointerId !== dragId) return;
         dragPending = { x: e.clientX - dragOffsetX, y: e.clientY - dragOffsetY };
-        if (dragQueued) return;
-        dragQueued = true;
-        requestAnimationFrame(() => {
-            dragQueued = false;
-            if (dragId === null || !dragPending) return;
-            const pos = clampWindowPosition(dragPending.x, dragPending.y, dragWidth);
-            windowElement.style.left = pos.x + 'px';
-            windowElement.style.top = pos.y + 'px';
-            dragPending = null;
-        });
+        applyDrag();
     });
     const endDrag = (e) => { if (e.pointerId === dragId) dragId = null; };
     document.addEventListener('pointerup', endDrag);
@@ -422,38 +425,51 @@ function makeDraggable(titlebar, windowElement) {
 }
 makeDraggable(gid('main-titlebar'), mainWindow);
 makeDraggable(gid('dialog-titlebar'), dialogOverlay);
+/** Inner size of the container the canvas is fitted into, or null while it has none. */
+function gameArea() {
+    const container = gid('game-container');
+    const width = container.clientWidth - 4;
+    const height = container.clientHeight - 4;
+    return width > 0 && height > 0 ? { width, height } : null;
+}
 /** Fit canvas into game-container preserving aspect ratio */
 function fitCanvasNow() {
     // Read the container before writing the canvas. The old zero-size write
     // first forced the read to measure an emptied canvas, and flashed a
     // collapsed frame.
-    const container = gid('game-container');
-    const maxW = container.clientWidth - 4;
-    const maxH = container.clientHeight - 4;
-    if (maxW <= 0 || maxH <= 0) return;
+    const area = gameArea();
+    if (!area) return;
     const gameW = currentRenderWidth || 1;
     const gameH = currentRenderHeight || 1;
-    const scale = Math.min(maxW / gameW, maxH / gameH);
-    const w = Math.round(gameW * scale);
-    const h = Math.round(gameH * scale);
-    canvas.style.width = w + 'px';
-    canvas.style.height = h + 'px';
+    const scale = Math.min(area.width / gameW, area.height / gameH);
+    setSize(canvas, Math.round(gameW * scale), Math.round(gameH * scale));
+}
+/** Canvas size on screen, which is the client size the guest is told. */
+function shownCanvasSize() {
+    return {
+        width: parseInt(canvas.style.width) || canvas.width,
+        height: parseInt(canvas.style.height) || canvas.height,
+    };
+}
+function sendCanvasSize(sizeType) {
+    const { width, height } = shownCanvasSize();
+    if (width > 0 && height > 0) sendWmSize(width, height, sizeType);
 }
 // Pointermove and resize fire faster than a frame, and every pass read two
 // layout sizes after invalidating them. One fit per frame carries the same
 // final size; a caller that reads the canvas size right after must flush.
-let fitQueued = false;
+let fitPending = false;
+const fitCanvasNextFrame = perFrame(() => {
+    fitPending = false;
+    fitCanvasNow();
+});
 function fitCanvasToContainer() {
-    if (fitQueued) return;
-    fitQueued = true;
-    requestAnimationFrame(() => {
-        fitQueued = false;
-        fitCanvasNow();
-    });
+    fitPending = true;
+    fitCanvasNextFrame();
 }
 function flushFitCanvas() {
-    if (!fitQueued) return;
-    fitQueued = false;
+    if (!fitPending) return;
+    fitPending = false;
     fitCanvasNow();
 }
 (function() {
@@ -473,10 +489,8 @@ function flushFitCanvas() {
             startY = e.clientY;
             const r = mainWindow.getBoundingClientRect();
             mainWindow.style.transform = 'none';
-            mainWindow.style.left = r.left + 'px';
-            mainWindow.style.top = r.top + 'px';
-            mainWindow.style.width = r.width + 'px';
-            mainWindow.style.height = r.height + 'px';
+            moveTo(mainWindow, r.left, r.top);
+            setSize(mainWindow, r.width, r.height);
             startRect = { x: r.left, y: r.top, w: r.width, h: r.height };
             e.preventDefault();
             e.stopPropagation();
@@ -486,10 +500,11 @@ function flushFitCanvas() {
     // per-event width/height writes force layout for a size the next
     // event replaces, and fitCanvasToContainer already defers its read.
     let resizePending = null;
-    let resizeMoveQueued = false;
-    function applyResize(clientX, clientY) {
-        const dx = clientX - startX;
-        const dy = clientY - startY;
+    function applyResize() {
+        if (!resizePending) return;
+        const dx = resizePending.x - startX;
+        const dy = resizePending.y - startY;
+        resizePending = null;
         let x = startRect.x, y = startRect.y, w = startRect.w, h = startRect.h;
         if (resizeDir.includes('e')) { w = Math.max(MIN_W, startRect.w + dx); }
         if (resizeDir.includes('s')) { h = Math.max(MIN_H, startRect.h + dy); }
@@ -506,38 +521,26 @@ function flushFitCanvas() {
         // A drag of the top or left edge past the page would put the titlebar
         // out of reach, so the window stays where it can be grabbed again.
         const pos = clampWindowPosition(x, y, w);
-        x = pos.x;
-        y = pos.y;
-        mainWindow.style.left = x + 'px';
-        mainWindow.style.top = y + 'px';
-        mainWindow.style.width = w + 'px';
-        mainWindow.style.height = h + 'px';
+        moveTo(mainWindow, pos.x, pos.y);
+        setSize(mainWindow, w, h);
         fitCanvasToContainer();
     }
+    const applyResizeNextFrame = perFrame(applyResize);
     document.addEventListener('pointermove', (e) => {
         if (resizeId === null || e.pointerId !== resizeId) return;
         resizePending = { x: e.clientX, y: e.clientY };
-        if (resizeMoveQueued) return;
-        resizeMoveQueued = true;
-        requestAnimationFrame(() => {
-            resizeMoveQueued = false;
-            if (resizeId === null || !resizePending) return;
-            applyResize(resizePending.x, resizePending.y);
-            resizePending = null;
-        });
+        applyResizeNextFrame();
     });
     const endResize = (e) => {
         if (resizeId === null || e.pointerId !== resizeId) return;
         resizeId = null;
         // Apply the last frame-coalesced size before reporting it, or the
         // guest is sized to the previous frame's window.
-        if (resizePending) { applyResize(resizePending.x, resizePending.y); resizePending = null; }
+        applyResize();
         // The last coalesced fit may still be queued; apply it now so the
         // size sent to the guest is the size on screen.
         flushFitCanvas();
-        const cw = parseInt(canvas.style.width) || canvas.width;
-        const ch = parseInt(canvas.style.height) || canvas.height;
-        if (cw > 0 && ch > 0) sendWmSize(cw, ch, 0);
+        sendCanvasSize(0);
     };
     document.addEventListener('pointerup', endResize);
     document.addEventListener('pointercancel', endResize);
@@ -813,24 +816,18 @@ function updateMaximizeButton() {
 function maximizeWindow() {
     if (isMaximized) {
         if (restoreRect) {
+            const { frame, client } = restoreRect;
             mainWindow.style.transform = 'none';
-            mainWindow.style.left = restoreRect.x + 'px';
-            mainWindow.style.top = restoreRect.y + 'px';
-            mainWindow.style.width = restoreRect.w + 'px';
-            mainWindow.style.height = restoreRect.h + 'px';
-            canvas.style.width = restoreRect.clientW + 'px';
-            canvas.style.height = restoreRect.clientH + 'px';
-            sendWmSize(restoreRect.clientW, restoreRect.clientH, 0);
+            moveTo(mainWindow, frame.left, frame.top);
+            setSize(mainWindow, frame.width, frame.height);
+            setSize(canvas, client.width, client.height);
+            sendWmSize(client.width, client.height, 0);
         }
         isMaximized = false;
     } else {
-        const rect = mainWindow.getBoundingClientRect();
-        const cw = parseInt(canvas.style.width) || canvas.width;
-        const ch = parseInt(canvas.style.height) || canvas.height;
-        restoreRect = { x: rect.left, y: rect.top, w: rect.width, h: rect.height, clientW: cw, clientH: ch };
+        restoreRect = { frame: mainWindow.getBoundingClientRect(), client: shownCanvasSize() };
         mainWindow.style.transform = 'none';
-        mainWindow.style.left = '0px';
-        mainWindow.style.top = '0px';
+        moveTo(mainWindow, 0, 0);
         mainWindow.style.width = '100vw';
         // dvh tracks mobile browser chrome; the vh fallback rides inside it.
         mainWindow.style.height = 'calc(100vh - 30px)';
@@ -839,9 +836,7 @@ function maximizeWindow() {
         requestAnimationFrame(() => {
             // Already inside a frame: fit synchronously, then read it back.
             fitCanvasNow();
-            const cw = parseInt(canvas.style.width) || canvas.width;
-            const ch = parseInt(canvas.style.height) || canvas.height;
-            if (cw > 0 && ch > 0) sendWmSize(cw, ch, 2);
+            sendCanvasSize(2);
         });
     }
     updateMaximizeButton();
@@ -1785,14 +1780,8 @@ function connect() {
             const iconEl = gid(id);
             if (iconEl) iconEl.style.display = 'none';
         });
-        if (isMaximized) {
-            const container = gid('game-container');
-            const cw = container.clientWidth - 4;
-            const ch = container.clientHeight - 4;
-            if (cw > 0 && ch > 0) {
-                sendWmSize(cw, ch, 2);
-            }
-        }
+        const area = isMaximized && gameArea();
+        if (area) sendWmSize(area.width, area.height, 2);
     };
     ws.onclose = () => {
         reconnectAttempts += 1;
@@ -1836,14 +1825,12 @@ function connect() {
                     // instead of pinning the guest's pixel size on it: a
                     // 1024-wide guest on a phone viewport would push the
                     // window's right edge off-screen with no way back. The
-                    // coalesced fit runs this frame; run it now so an
+                    // fit runs now, not coalesced, so an
                     // empty container falls back to the pixel size below
                     // in the same turn instead of a frame later.
-                    flushFitCanvas();
                     fitCanvasNow();
                     if (!canvas.style.width || canvas.style.width === '0px') {
-                        canvas.style.width = currentRenderWidth + 'px';
-                        canvas.style.height = currentRenderHeight + 'px';
+                        setSize(canvas, currentRenderWidth, currentRenderHeight);
                     }
                 } else if (msg.type === "audio_format") {
                     setupAudio(msg.sampleRate, msg.channels, msg.bitsPerSample);
@@ -1933,16 +1920,13 @@ function connect() {
                         const dlgW = Math.round(msg.cx * scaleX);
                         const dlgH = Math.round(msg.cy * scaleY);
                         const ctrlContainer = getOrCreateControlsContainer();
-                        ctrlContainer.style.width = dlgW + 'px';
-                        ctrlContainer.style.height = dlgH + 'px';
+                        setSize(ctrlContainer, dlgW, dlgH);
                         ctrlContainer.innerHTML = '';
                         (msg.items || []).forEach(item => {
                             van.add(ctrlContainer, DialogControl(item, scaleX, scaleY, msg.items));
                         });
                         indexControls(ctrlContainer);
-                        const inset = canvas.parentElement;
-                        inset.style.width = dlgW + 'px';
-                        inset.style.height = dlgH + 'px';
+                        setSize(canvas.parentElement, dlgW, dlgH);
                         if (msg.title && msg.title.length > 0) {
                             document.title = msg.title;
                             setGuestText(gid('window-title'), msg.title);
@@ -2437,11 +2421,8 @@ function connect() {
                     const gameContainer = gid('game-container');
                     gameContainer.style.width = '';
                     gameContainer.style.height = '';
-                    canvas.style.width = clientWidth + 'px';
-                    canvas.style.height = clientHeight + 'px';
-                    const inset = canvas.parentElement;
-                    inset.style.width = clientWidth + 'px';
-                    inset.style.height = clientHeight + 'px';
+                    setSize(canvas, clientWidth, clientHeight);
+                    setSize(canvas.parentElement, clientWidth, clientHeight);
                 } else if (msg.type === "set_volume") {
                     audioVolume.val = (msg.volume || 0) / 100.0;
                     gid('volume-slider').value = msg.volume || 0;
@@ -2473,8 +2454,7 @@ function connect() {
                 } else if (msg.type === "resize_edit_control") {
                     const editEl = gid('edit-control');
                     if (editEl) {
-                        editEl.style.width = msg.width + 'px';
-                        editEl.style.height = msg.height + 'px';
+                        setSize(editEl, msg.width, msg.height);
                         editEl.style.left = msg.x + 'px';
                         editEl.style.top = msg.y + 'px';
                     }
@@ -2607,27 +2587,14 @@ function connect() {
 // Resize fires per pointer step while a window is dragged; coalesce to one
 // pass per frame, as the canvas fits above. The dialog width is a write of
 // the same value, so only the maximized send needs the frame.
-let resizeQueued = false;
-window.addEventListener('resize', () => {
-    if (resizeQueued) return;
-    resizeQueued = true;
-    requestAnimationFrame(() => {
-        resizeQueued = false;
-        if (dialogPreferredWidth > 0) {
-            setDialogWidth(dialogPreferredWidth);
-        }
-        if (isMaximized) {
-            const container = gid('game-container');
-            const cw = container.clientWidth - 4;
-            const ch = container.clientHeight - 4;
-            if (cw > 0 && ch > 0) {
-                canvas.style.width = cw + 'px';
-                canvas.style.height = ch + 'px';
-                sendWmSize(cw, ch, 2);
-            }
-        }
-    });
-});
+window.addEventListener('resize', perFrame(() => {
+    if (dialogPreferredWidth > 0) setDialogWidth(dialogPreferredWidth);
+    const area = isMaximized && gameArea();
+    if (area) {
+        setSize(canvas, area.width, area.height);
+        sendWmSize(area.width, area.height, 2);
+    }
+}));
 // Keystrokes aimed at a dialog control belong to that control, not the guest.
 // A stroke aimed at any host chrome — a button, a menuitem, a listbox row, a
 // spinbutton — belongs to the chrome too: forwarding it leaves the keyboard
