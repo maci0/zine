@@ -461,7 +461,7 @@ fn processDialogJson(json: []const u8, where: enum { modal, window }) void {
         var class: [64]u8 = undefined;
         var text: [512]u8 = undefined;
         add(
-            cString(&class, jsonString(o, "class")),
+            cString(&class, renderer.controlClass(jsonString(o, "class"))),
             jsonInt(i32, o, "id", 0),
             jsonInt(i32, o, "x", 0),
             jsonInt(i32, o, "y", 0),
