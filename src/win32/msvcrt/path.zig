@@ -2,6 +2,7 @@ const std = @import("std");
 const runtime = @import("../../runtime.zig");
 const trace = @import("../../trace.zig");
 const log = @import("../../log.zig");
+const state = @import("state.zig");
 
 /// MSVCRT path utilities: _splitpath, _makepath, _fullpath,
 /// _searchenv, _getcwd, _tempnam, _mktemp.
@@ -71,30 +72,39 @@ pub fn mktemp(template: ?*anyopaque) callconv(.c) ?*anyopaque {
 
 /// Implementation status: Partially implemented
 pub fn splitpath(path: [*:0]const u8, drv_out: ?[*]u8, dir_out: ?[*]u8, fname_out: ?[*]u8, ext_out: ?[*]u8) callconv(.c) void {
-    const s = std.mem.span(path);
-    if (trace.enable_tracing) trace.print("MSVCRT: _splitpath('{s}')\n", .{s});
-    var drive_len: usize = 0;
-    if (s.len >= 2 and s[1] == ':') drive_len = 2;
+    splitPathUnits(u8, "{s}", "_splitpath", std.mem.span(path), .{ drv_out, dir_out, fname_out, ext_out });
+}
 
-    var de: usize = drive_len;
-    var es: usize = s.len;
+/// Implementation status: Partially implemented
+pub fn wsplitpath(path: [*:0]const u16, drv_out: ?[*]u16, dir_out: ?[*]u16, fname_out: ?[*]u16, ext_out: ?[*]u16) callconv(.c) void {
+    splitPathUnits(u16, "{f}", "_wsplitpath", std.mem.span(path), .{ drv_out, dir_out, fname_out, ext_out });
+}
+
+/// `outs` receive the drive, directory, file name and extension.
+fn splitPathUnits(comptime T: type, comptime spec: []const u8, comptime name: []const u8, s: []const T, outs: [4]?[*]T) void {
+    const printable = struct {
+        fn of(text: []const T) if (T == u8) []const u8 else @TypeOf(std.unicode.fmtUtf16Le(&.{})) {
+            return if (T == u8) text else std.unicode.fmtUtf16Le(text);
+        }
+    }.of;
+    if (trace.enable_tracing) trace.print("MSVCRT: " ++ name ++ "('" ++ spec ++ "')\n", .{printable(s)});
+    const drive_len: usize = if (s.len >= 2 and s[1] == ':') 2 else 0;
+    var de = drive_len;
+    var es = s.len;
     for (drive_len..s.len) |i| {
         if (s[i] == '/' or s[i] == '\\') de = i + 1;
         if (s[i] == '.') es = i;
     }
     if (es < de) es = s.len;
 
-    putComponent("drv", drv_out, s[0..drive_len]);
-    putComponent("dir", dir_out, s[drive_len..de]);
-    putComponent("fname", fname_out, s[de..es]);
-    putComponent("ext", ext_out, s[es..]);
-}
-
-fn putComponent(comptime name: []const u8, out: ?[*]u8, part: []const u8) void {
-    const d = out orelse return;
-    @memcpy(d[0..part.len], part);
-    d[part.len] = 0;
-    if (trace.enable_tracing) trace.print("MSVCRT: _splitpath " ++ name ++ "='{s}'\n", .{d[0..part.len]});
+    const parts = [4][]const T{ s[0..drive_len], s[drive_len..de], s[de..es], s[es..] };
+    inline for (.{ "drv", "dir", "fname", "ext" }, parts, outs) |label, part, out| {
+        if (out) |d| {
+            @memmove(d[0..part.len], part);
+            d[part.len] = 0;
+            if (trace.enable_tracing) trace.print("MSVCRT: " ++ name ++ " " ++ label ++ "='" ++ spec ++ "'\n", .{printable(d[0..part.len])});
+        }
+    }
 }
 
 /// Implementation status: Partially implemented
@@ -268,7 +278,10 @@ pub fn getcwd(buffer_ptr: usize, maxlen: i32) callconv(.c) ?*anyopaque {
         // maxlen is a signed guest size; comparing usize against it directly
         // relies on the mixed-sign peer-type resolution. Spell out the
         // non-positive case and cast only once maxlen is known positive.
-        if (maxlen <= 0 or path.len >= @as(usize, @intCast(maxlen))) return null;
+        if (maxlen <= 0 or path.len >= @as(usize, @intCast(maxlen))) {
+            state.setErrno(34); // ERANGE
+            return null;
+        }
         break :blk @ptrFromInt(trace.addr(buffer_ptr));
     } else getcwd_buf orelse blk: {
         // 1024 matches the stack cwd_buf above: the longest path getCwd
@@ -281,6 +294,18 @@ pub fn getcwd(buffer_ptr: usize, maxlen: i32) callconv(.c) ?*anyopaque {
     std.mem.replaceScalar(u8, buf[0..path.len], '/', '\\');
     buf[path.len] = 0;
     return buf;
+}
+
+/// The current directory of a drive: 0 names the current drive, 1 A:, 3 C:.
+/// The guest has the C: drive alone, so any other fails with EACCES.
+/// Implementation status: Partially implemented
+pub fn getdcwd(drive: i32, buffer_ptr: usize, maxlen: i32) callconv(.c) ?*anyopaque {
+    if (trace.enable_tracing) trace.print("MSVCRT: _getdcwd({d}, {x}, {d})\n", .{ drive, buffer_ptr, maxlen });
+    if (drive != 0 and drive != 3) {
+        state.setErrno(13); // EACCES
+        return null;
+    }
+    return getcwd(buffer_ptr, maxlen);
 }
 
 var tempnam_counter: u32 = 0;
@@ -459,4 +484,34 @@ test "tmpnam writes into the caller buffer and returns it" {
     @memcpy(got_nt[0..got.len], got);
     got_nt[got.len] = 0;
     defer _ = std.os.linux.unlink(@ptrCast(&got_nt));
+}
+
+test "_wsplitpath and _splitpath split alike, in place too" {
+    const wide = std.unicode.utf8ToUtf16LeStringLiteral;
+    var outs: [4][32]u16 = undefined;
+    wsplitpath(wide("C:\\d\u{e9}r\\a.b.txt"), &outs[0], &outs[1], &outs[2], &outs[3]);
+    const want = [4][]const u16{ wide("C:"), wide("\\d\u{e9}r\\"), wide("a.b"), wide(".txt") };
+    for (want, &outs) |part, *out| try std.testing.expectEqualSlices(u16, part, std.mem.sliceTo(out, 0));
+
+    // The output may be the path's own buffer.
+    var path = "C:\\dir\\name.ext".*;
+    var terminated: [32:0]u8 = @splat(0);
+    @memcpy(terminated[0..path.len], &path);
+    splitpath(&terminated, null, null, &terminated, null);
+    try std.testing.expectEqualStrings("name", std.mem.sliceTo(&terminated, 0));
+}
+
+test "_getdcwd takes the drive first and knows only C:" {
+    if (comptime !@import("../../platform.zig").is_native) return error.SkipZigTest;
+    var here: [1024]u8 = undefined;
+    var there: [1024]u8 = undefined;
+    try std.testing.expect(getcwd(@intFromPtr(&here), here.len) != null);
+    for ([_]i32{ 0, 3 }) |drive| {
+        try std.testing.expectEqual(@intFromPtr(&there), @intFromPtr(getdcwd(drive, @intFromPtr(&there), there.len)));
+        try std.testing.expectEqualStrings(std.mem.sliceTo(&here, 0), std.mem.sliceTo(&there, 0));
+    }
+    try std.testing.expect(getdcwd(1, @intFromPtr(&there), there.len) == null);
+    try std.testing.expectEqual(@as(i32, 13), state.getErrno());
+    try std.testing.expect(getdcwd(0, @intFromPtr(&there), 1) == null);
+    try std.testing.expectEqual(@as(i32, 34), state.getErrno());
 }

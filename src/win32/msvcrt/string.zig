@@ -163,21 +163,41 @@ pub fn wcsdup(str: [*]const u16) callconv(.c) ?[*]u16 {
     return dupBytes(u16, str[0..wcslen(str)]);
 }
 
-/// Implementation status: Partially implemented
+/// _itoa and _ltoa.
+/// Implementation status: Fully implemented
 pub fn itoa(value: i32, buffer: [*]u8, radix: i32) callconv(.c) [*]u8 {
     if (trace.enable_tracing) trace.print("MSVCRT: _itoa(value={d}, radix={d})\n", .{ value, radix });
+    return formatLong(u8, value, buffer, radix);
+}
+
+/// Implementation status: Fully implemented
+pub fn ultoa(value: u32, buffer: [*]u8, radix: i32) callconv(.c) [*]u8 {
+    if (trace.enable_tracing) trace.print("MSVCRT: _ultoa(value={d}, radix={d})\n", .{ value, radix });
+    return formatLong(u8, value, buffer, radix);
+}
+
+/// _itow and _ltow.
+/// Implementation status: Fully implemented
+pub fn itow(value: i32, buffer: [*]u16, radix: i32) callconv(.c) [*]u16 {
+    if (trace.enable_tracing) trace.print("MSVCRT: _itow(value={d}, radix={d})\n", .{ value, radix });
+    return formatLong(u16, value, buffer, radix);
+}
+
+/// Only radix 10 signs a negative value; any other prints its two's
+/// complement bits. The caller's buffer holds 33 units, terminator included.
+fn formatLong(comptime Char: type, value: anytype, buffer: [*]Char, radix: i32) [*]Char {
     // MSVCRT accepts any radix in 2..36; a value outside that has no digit
     // set, and the empty string is the only result the caller can use.
     if (radix < 2 or radix > 36) {
         buffer[0] = 0;
         return buffer;
     }
-    var text: [33]u8 = undefined;
-    const n = std.fmt.printInt(&text, value, @intCast(radix), .lower, .{});
-    // The documented buffer is 33 bytes, terminator included: LONG_MIN in
-    // radix 2 does not fit and leaves it untouched.
-    if (n == text.len) return buffer;
-    @memcpy(buffer[0..n], text[0..n]);
+    var text: [32]u8 = undefined;
+    const n = if (radix == 10)
+        std.fmt.printInt(&text, value, 10, .lower, .{})
+    else
+        std.fmt.printInt(&text, @as(u32, @bitCast(value)), @intCast(radix), .lower, .{});
+    for (buffer[0..n], text[0..n]) |*out, c| out.* = c;
     buffer[n] = 0;
     return buffer;
 }
@@ -1054,7 +1074,7 @@ test "itoa formats any radix in 2..36 and rejects the rest" {
     try std.testing.expectEqualStrings("ff", std.mem.span(@as([*:0]u8, @ptrCast(itoa(255, @ptrCast(&buf), 16)))));
     try std.testing.expectEqualStrings("5", std.mem.span(@as([*:0]u8, @ptrCast(itoa(5, @ptrCast(&buf), 8)))));
     try std.testing.expectEqualStrings("377", std.mem.span(@as([*:0]u8, @ptrCast(itoa(255, @ptrCast(&buf), 8)))));
-    try std.testing.expectEqualStrings("-1010", std.mem.span(@as([*:0]u8, @ptrCast(itoa(-10, @ptrCast(&buf), 2)))));
+    try std.testing.expectEqualStrings("11111111111111111111111111110110", std.mem.span(@as([*:0]u8, @ptrCast(itoa(-10, @ptrCast(&buf), 2)))));
     try std.testing.expectEqualStrings("zz", std.mem.span(@as([*:0]u8, @ptrCast(itoa(1295, @ptrCast(&buf), 36)))));
     buf[1] = 'X';
     _ = itoa(5, @ptrCast(&buf), 1);
@@ -1613,4 +1633,18 @@ test "string copies within one buffer shift it as the CRT does" {
     try std.testing.expectEqualSlices(u16, &.{ 'b', 'c', 0 }, units[0..3]);
     _ = wcscat(&units, units[1..].ptr);
     try std.testing.expectEqualSlices(u16, &.{ 'b', 'c', 'c', 0 }, units[0..4]);
+}
+
+test "_itoa family: sign, unsigned and wide forms at the 32-bit limits" {
+    var buf: [33]u8 = undefined;
+    const min = std.math.minInt(i32);
+    const ones: [31]u8 = @splat('0');
+    try std.testing.expectEqualStrings("1" ++ ones, std.mem.span(@as([*:0]u8, @ptrCast(itoa(min, &buf, 2)))));
+    try std.testing.expectEqualStrings("-2147483648", std.mem.span(@as([*:0]u8, @ptrCast(itoa(min, &buf, 10)))));
+    try std.testing.expectEqualStrings("ffffffff", std.mem.span(@as([*:0]u8, @ptrCast(itoa(-1, &buf, 16)))));
+    try std.testing.expectEqualStrings("4294967295", std.mem.span(@as([*:0]u8, @ptrCast(ultoa(0xFFFF_FFFF, &buf, 10)))));
+    try std.testing.expectEqualStrings("37777777777", std.mem.span(@as([*:0]u8, @ptrCast(ultoa(0xFFFF_FFFF, &buf, 8)))));
+    var units: [33]u16 = undefined;
+    try std.testing.expectEqualSlices(u16, &.{ '-', '4', '2', 0 }, itow(-42, &units, 10)[0..4]);
+    try std.testing.expectEqualSlices(u16, &.{ 'f', 'e', 0 }, itow(254, &units, 16)[0..3]);
 }
