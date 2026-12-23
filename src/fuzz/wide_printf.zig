@@ -4,14 +4,13 @@
 //!
 //! `printf_fmt` fuzzes the shared core `x86_vsnprintf`/`sscanf_impl`
 //! directly. These three wrappers are the only other code a guest format
-//! string reaches: they narrow a wide format (`narrowWide`, 4096-unit scan,
-//! CP1252 conversion, truncation at 4095 bytes), format through the core
-//! into a fixed 4096-byte scratch, and copy the result into the guest
+//! string reaches: they format through the core, at the width of the
+//! format, into a fixed 4096-unit scratch, and copy the result into the guest
 //! buffer — counted (`_vsnwprintf`: at most `max-1` units plus NUL, `-1`
 //! when truncated) or unbounded (`swprintf`/`sprintf`: `len` units plus
 //! NUL, where `len` is the core's return into the 4096 scratch). A
 //! regression there traps on a non-ASCII wide format (surrogate pair,
-//! unmappable code point, format longer than the narrowing scan),
+//! unmappable code point),
 //! writes past the caller's window, or reports a length that disagrees
 //! with the bytes written.
 //!
@@ -39,6 +38,7 @@
 const std = @import("std");
 const fmtmod = @import("../win32/msvcrt/fmt.zig");
 const platform = @import("../platform.zig");
+const printf_fmt = @import("printf_fmt.zig");
 
 /// Seed corpus: wide formats exercising narrowing (surrogates, unmappable
 /// and accented code points, a format longer than the 4096 scan), the
@@ -56,6 +56,7 @@ pub const seeds = [_][]const u8{
     // Lone surrogates and a valid pair as raw UTF-16 handled by narrowing.
     "\xed\xa0\x80%d\xf0\x9f\x98\x80",
     "%s|%.3s|%8s",
+    "%d%n%s|%a",
     "%*d|%.*f",
     "",
 };
@@ -141,10 +142,6 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     defer platform.munmap(str_region);
     const str_base: u32 = @intCast(@intFromPtr(str_region.ptr));
 
-    @memset(str_region, 0);
-    const texts = [_][]const u8{ "seeded", "", "55 8BEC", "a long enough guest string for padding tests" };
-    for (texts, 0..) |text, i| @memcpy(str_region[i * page_size ..][0..text.len], text);
-
     var args: [arg_slots]u32 = undefined;
     buildArgs(&args, data, str_base);
     const ap = @intFromPtr(&args);
@@ -153,12 +150,14 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     var wide_fmt: [4096]u16 = undefined;
     const wide_len = @min(data.len, wide_fmt.len - 1);
     for (data[0..wide_len], 0..) |b, i| wide_fmt[i] = b;
+    printf_fmt.dropCountedStrings(u16, wide_fmt[0..wide_len]);
     wide_fmt[wide_len] = 0;
     const wide_fmt_c: [*:0]const u16 = @ptrCast(&wide_fmt);
 
     // Unbounded swprintf into a sentinel-guarded window.
     var sw_backing: [guard_units + unbounded_max + 1 + guard_units]u16 = @splat(0xEEEE);
     const sw_out = sw_backing[guard_units..][0 .. unbounded_max + 1];
+    printf_fmt.fillStrings(str_region);
     const sw_len_i = fmtmod.swprintf_impl(sw_out.ptr, wide_fmt_c, ap);
     if (sw_len_i < 0 or @as(usize, @intCast(sw_len_i)) > unbounded_max) return error.WriteOutsideWindow;
     const sw_len: usize = @intCast(sw_len_i);
@@ -173,6 +172,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     for (caps) |cap| {
         var backing: [guard_units + unbounded_max + 1 + guard_units]u16 = @splat(0xEEEE);
         const out = backing[guard_units..][0 .. unbounded_max + 1];
+        printf_fmt.fillStrings(str_region);
         const rc = fmtmod.vsnwprintf(out.ptr, cap, wide_fmt_c, @ptrCast(&args));
         const fits = sw_len < cap;
         if (fits) {
@@ -199,11 +199,13 @@ pub fn harness(allocator: std.mem.Allocator, data: []u8) Failure!void {
     var narrow_fmt: [4096]u8 = undefined;
     const narrow_len = @min(data.len, narrow_fmt.len - 1);
     @memcpy(narrow_fmt[0..narrow_len], data[0..narrow_len]);
+    printf_fmt.dropCountedStrings(u8, narrow_fmt[0..narrow_len]);
     narrow_fmt[narrow_len] = 0;
     const narrow_fmt_c: [*:0]const u8 = @ptrCast(&narrow_fmt);
 
     var sp_backing: [guard_units + unbounded_max + 1 + guard_units]u8 = @splat(0xEE);
     const sp_out = sp_backing[guard_units..][0 .. unbounded_max + 1];
+    printf_fmt.fillStrings(str_region);
     const sp_len_i = fmtmod.sprintf_impl(sp_out.ptr, narrow_fmt_c, ap);
     if (sp_len_i < 0 or @as(usize, @intCast(sp_len_i)) > unbounded_max) return error.WriteOutsideWindow;
     const sp_len: usize = @intCast(sp_len_i);
