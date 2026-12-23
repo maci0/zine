@@ -643,21 +643,25 @@ pub fn fflush(f: ?*anyopaque) callconv(.c) i32 {
     return -1; // EOF
 }
 
+/// Only a failed write-back is an error. A pipe, a console or a closed
+/// descriptor has nothing to sync, which hosts report with different codes.
 fn syncFile(file: std.Io.File) ?anyerror {
-    if (comptime @import("builtin").target.os.tag == .linux) {
-        while (true) {
-            const rc = std.os.linux.fsync(file.handle);
-            const err = std.os.linux.errno(rc);
-            switch (err) {
-                .SUCCESS => return null,
-                .INTR => continue,
-                .INVAL, .BADF => return null, // pipe/console/no fd: nothing buffered to sync
-                else => return error.WriteFailed,
-            }
+    const os = comptime @import("builtin").target.os.tag;
+    if (os == .windows) {
+        file.sync(runtime.io()) catch |err| return err;
+        return null;
+    }
+    while (true) {
+        const err = if (os == .wasi)
+            std.os.wasi.fd_sync(file.handle)
+        else
+            std.posix.errno(std.posix.system.fsync(file.handle));
+        switch (err) {
+            .INTR => continue,
+            .IO, .NOSPC, .DQUOT => return error.WriteFailed,
+            else => return null,
         }
     }
-    file.sync(runtime.io()) catch |err| return err;
-    return null;
 }
 
 /// Flushes all streams; returns the number of streams open.
