@@ -1439,7 +1439,7 @@ function DialogControl(item, scaleX, scaleY, allItems = []) {
             // BS_GROUPBOX. The legend text is the group name, so strip the
             // '&' accelerator marker the caption carries: a legend reading
             // "&Options" names the group with a stray marker (WCAG 4.1.2).
-            return fieldset({style: absPos + SUNKEN_BORDER + ' margin:0; padding:4px;'},
+            return fieldset({"data-id": item.id, style: absPos + SUNKEN_BORDER + ' margin:0; padding:4px;'},
                 legend({style: 'font-size:11px; padding:0 4px; color:var(--sys-text);', dir: 'auto'},
                     stripAccel(item.text))
             );
@@ -1887,6 +1887,9 @@ function connect() {
                         const sbPane = el.querySelector('.win2k-statusbar-pane');
                         if (sbPane) {
                             setGuestText(sbPane, displayText);
+                        } else if (el.matches('fieldset, input[type=checkbox], input[type=radio]')) {
+                            // The caption is the legend, or the text beside the box.
+                            if (displayText) setGuestText(el.querySelector('legend') || el.nextElementSibling, displayText);
                         } else if (el.matches('input, textarea, select')) {
                             // A field's text is its value, not its name: an
                             // Edit/DTP/combo update must move the value and
@@ -1895,7 +1898,8 @@ function connect() {
                             // contents (the FLTK update_control_text twin
                             // routes the same way).
                             if (el.tagName === 'SELECT') { /* chosen entry: options carry it */ }
-                            else el.value = displayText;
+                            // '&' is an accelerator mark only in a caption.
+                            else el.value = msg.text;
                         } else if (el.matches('.win2k-progress, .win2k-trackbar, .win2k-updown, .win2k-dtp')) {
                             // Value control: the guest text is the current
                             // value. Speak it as the value (spinbutton /

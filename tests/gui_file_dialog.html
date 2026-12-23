@@ -152,6 +152,8 @@
             block37();
             await settleControls();
             block38();
+            await settleControls();
+            block39();
             document.getElementById('result').textContent = 'PASS: dialogs, filter, print range, font style, start menu, name error, enter key, escape, window clamp, error text, keyboard, list selection, tabs, radio groups, row mark, control updates, frame coalesce, a11y, disconnected input, naming, offline choice retention, clipboard and touch feedback, submit validation, offline cancel, control-text routing, canvas role, groupbox legend, spinbutton value text and touch targets, spinbutton range, maximize state, font dialog errors, places current, canvas announced state, host-chrome key guard, header column semantics, spinbutton pointer buttons, font sample name, color label, look-in label, file-list hint, canvas title name, nested menu keyboard, hover expanded, disabled row inert, accelerator-marker drop, queued fills, canvas label halves, desktop icon selected state';
         } catch (error) {
             document.getElementById('result').textContent = 'FAIL: ' + error.message + ' @ ' + (error.stack || '').split('\n')[1];
@@ -1520,6 +1522,27 @@
                 assert(rows() === 'Three', cls + ' must take a fill after its text is set, got "' + rows() + '"');
             });
             document.getElementById('controls-container').remove();
+        }
+
+        // block39: a new caption reaches the text a checkbox, a radio button
+        // or a group box shows, and an edit box keeps a literal '&'.
+        function block39() {
+            receive({type: 'show_controls', cx: 200, cy: 140, items: [
+                {id: 390, class: 'Button', x: 0, y: 0, cx: 100, cy: 24, style: 3, text: 'Check'},
+                {id: 391, class: 'Button', x: 0, y: 30, cx: 100, cy: 24, style: 9, text: 'Radio'},
+                {id: 392, class: 'Button', x: 0, y: 60, cx: 100, cy: 24, style: 7, text: 'Group'},
+                {id: 393, class: 'Edit', x: 0, y: 90, cx: 100, cy: 24, style: 0, text: 'R&D'}]});
+            const root = document.getElementById('controls-container');
+            for (const id of [390, 391, 392]) receive({type: 'update_control_text', id, text: '&New ' + id});
+            const captions = [...root.querySelectorAll('label, legend')].map(el => el.textContent).join();
+            assert(captions === 'New 390,New 391,New 392', 'A caption update must show, got "' + captions + '"');
+            receive({type: 'update_control_text', id: 390, text: ''});
+            assert(root.querySelector('label').textContent === 'New 390', 'An empty update must keep the caption');
+            const edit = root.querySelector('[data-id="393"]');
+            assert(edit.value === 'R&D', 'An edit box must start with its text, got "' + edit.value + '"');
+            receive({type: 'update_control_text', id: 393, text: 'Q&A'});
+            assert(edit.value === 'Q&A', 'An edit box must keep "&" in new text, got "' + edit.value + '"');
+            root.remove();
         }
     </script>
 </body>
