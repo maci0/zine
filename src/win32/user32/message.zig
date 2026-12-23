@@ -1336,33 +1336,70 @@ fn progressStateOf(hwnd: usize) ?*ProgressState {
     return progress_states.findOrAdd(hwnd);
 }
 
+/// The parts of a status bar and their right edges (-1 = the bar's own).
+const StatusState = struct {
+    const max_parts = 256;
+    hwnd: usize,
+    parts: u16 = 1,
+    edges: [max_parts]i32 = @splat(-1),
+};
+var status_states: HwndTable(StatusState, 8) = .{};
+
+fn statusStateOf(hwnd: usize) ?*StatusState {
+    control_state_mutex.lock();
+    defer control_state_mutex.unlock();
+    return status_states.findOrAdd(hwnd);
+}
+
+/// SB_SETTEXT: the low byte of wParam is the part, the next one the style. An
+/// owner-drawn part has no text: lParam is the application's own value.
+fn setStatusText(hwnd: usize, wParam: usize, text_ptr: usize, wide: bool) isize {
+    const SBT_OWNERDRAW: usize = 0x1000;
+    if (text_ptr == 0 or (wParam & SBT_OWNERDRAW) != 0) return 1;
+    const part = wParam & 0xFF;
+    const parts = if (statusStateOf(hwnd)) |st| st.parts else 1;
+    if (part >= parts and part != 0xFF) return 0; // 0xFF: SB_SIMPLEID
+    var buf: [512]u8 = undefined;
+    const text = user32.guestText(text_ptr, wide, &buf);
+    if (part == 0) user32.hwnd_texts.set(hwnd, text);
+    // An undivided bar goes through the control's own text, which is replayed
+    // to a client that connects later.
+    if (parts == 1) renderer.updateControlText(@intCast(hwnd), text) else renderer.setStatusBarText(part, text);
+    return 1;
+}
+
 /// Handle common control messages (ListView, TabControl, StatusBar, ProgressBar, etc.)
 /// Returns sensible default values so apps don't loop or crash.
 pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isize) isize {
     var class_buf: [max_control_class_len]u8 = undefined;
     const class = copyControlClass(hWnd, &class_buf);
     if (class != null and std.ascii.eqlIgnoreCase(class.?, "msctls_statusbar32")) {
-        // Status bar: SB_* (WM_USER+0..15). Text updates are forwarded to the
-        // renderer so the web/FLTK status bar actually shows the new string.
         return switch (Msg) {
-            0x0401 => { // SB_SETTEXTA: lParam = LPCSTR text
-                if (lParam != 0) {
-                    var buf: [512]u8 = undefined;
-                    renderer.updateControlText(@intCast(hWnd), ansi.toUtf8(trace.c_span(@as(usize, @bitCast(lParam))), &buf));
-                }
-                return 1;
+            0x0401, 0x040B => setStatusText(hWnd, wParam, @bitCast(lParam), Msg == 0x040B), // SB_SETTEXTA/W
+            0x0404 => blk: { // SB_SETPARTS: wParam = count, lParam = right edges
+                if (wParam == 0 or wParam > StatusState.max_parts or lParam == 0) break :blk 0;
+                const st = statusStateOf(hWnd) orelse break :blk 0;
+                const edges: [*]align(1) const i32 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
+                @memcpy(st.edges[0..wParam], edges[0..wParam]);
+                // The frontend empties the parts it makes, and guests send this
+                // on every resize: same count, same texts.
+                if (st.parts == wParam) break :blk 1;
+                st.parts = @intCast(wParam);
+                renderer.setStatusBarParts(wParam);
+                var buf: [512]u8 = undefined;
+                const text = user32.hwnd_texts.copy(hWnd, &buf);
+                if (text.len > 0) renderer.setStatusBarText(0, text);
+                break :blk 1;
             },
-            0x040B => { // SB_SETTEXTW: lParam = LPCWSTR text
+            0x0406 => blk: { // SB_GETPARTS: wParam = capacity, lParam = right edges
+                const st = statusStateOf(hWnd) orelse break :blk 1;
+                const n = @min(wParam, st.parts);
                 if (lParam != 0) {
-                    const w = trace.c_span_w(@as(usize, @bitCast(lParam)));
-                    var buf: [512]u8 = undefined;
-                    renderer.updateControlText(@intCast(hWnd), text_utils.wideToUtf8(w, &buf));
+                    const edges: [*]align(1) i32 = @ptrFromInt(trace.addr(@as(usize, @bitCast(lParam))));
+                    @memcpy(edges[0..n], st.edges[0..n]);
                 }
-                return 1;
+                break :blk st.parts;
             },
-            0x0404 => 1, // SB_SETPARTS: TRUE
-            0x0409 => 0, // SB_GETPARTS: 0 parts
-            0x040D => 0, // SB_GETTEXTLENGTHW: 0
             else => 0,
         };
     }
@@ -1589,9 +1626,8 @@ pub fn handleCommonControlMsg(hWnd: usize, Msg: u32, wParam: usize, lParam: isiz
         return switch (Msg) {
             0x0404 => 1, // SB_SETPARTS: TRUE
             0x0401 => 1, // SB_SETTEXTA: TRUE
-            0x0409 => 0, // SB_GETPARTS: 0 parts
+            0x0406 => 0, // SB_GETPARTS: 0 parts
             0x040B => 1, // SB_SETTEXTW: TRUE
-            0x040D => 0, // SB_GETTEXTLENGTHW: 0
             else => 0,
         };
     }
@@ -1618,6 +1654,7 @@ pub fn releaseControlState(hwnd: usize) void {
     }
     button_states.remove(hwnd);
     progress_states.remove(hwnd);
+    status_states.remove(hwnd);
     updown_states.remove(hwnd);
     dtp_states.remove(hwnd);
     tooltip_states.remove(hwnd);
@@ -2754,6 +2791,33 @@ test "up-down range reaches the frontend" {
     try testing.expect(std.mem.endsWith(u8, renderer.cached_control_text_updates.getLast(), "\"min\":10,\"max\":20}"));
     _ = SendMessageA(hwnd, 0x046F, 30, 40);
     try testing.expect(std.mem.endsWith(u8, renderer.cached_control_text_updates.getLast(), "\"min\":30,\"max\":40}"));
+}
+
+test "a status bar keeps its parts and the text of the first" {
+    const saved_texts = user32.hwnd_texts;
+    defer user32.hwnd_texts = saved_texts;
+    const hwnd: usize = 0x1001C;
+    defer releaseControlState(hwnd);
+    setControlClass(hwnd, "msctls_statusbar32");
+    const guest = struct {
+        var edges = [_]i32{ 100, 200, -1 };
+        var got = [_]i32{ 7, 7, 7, 7 };
+        const text: [:0]const u8 = "Ready";
+    };
+    const edges_ptr: isize = @bitCast(@intFromPtr(&guest.edges));
+    const got_ptr: isize = @bitCast(@intFromPtr(&guest.got));
+    const text_ptr: isize = @bitCast(@intFromPtr(guest.text.ptr));
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0406, 0, 0)); // SB_GETPARTS
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0401, 0, text_ptr)); // SB_SETTEXTA
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0401, 1, text_ptr)); // no such part yet
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0404, 3, edges_ptr)); // SB_SETPARTS
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0401, 0x0202, text_ptr)); // part 2, SBT_POPOUT
+    try testing.expectEqual(@as(isize, 1), SendMessageA(hwnd, 0x0401, 0x1001, 0x1234)); // owner-drawn: not a string
+    try testing.expectEqual(@as(isize, 0), SendMessageA(hwnd, 0x0404, 257, edges_ptr));
+    try testing.expectEqual(@as(isize, 3), SendMessageA(hwnd, 0x0406, 4, got_ptr));
+    try testing.expectEqual([4]i32{ 100, 200, -1, 7 }, guest.got);
+    var buf: [512]u8 = undefined;
+    try testing.expectEqualStrings("Ready", user32.hwnd_texts.copy(hwnd, &buf));
 }
 
 test "progress bar positions stay in range and step" {
