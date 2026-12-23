@@ -3,9 +3,9 @@
 //!
 //! One input is one decorated symbol name exactly as a guest PE supplies
 //! it (an export name, or the argv entry `UNDNAME` falls back to): the
-//! `?name@@<cc><ret><params>@Z` shape the demangler recognizes, or anything
+//! `?name@@Y<cc><ret><params>@Z` shape the demangler recognizes, or anything
 //! else, which passes through verbatim. Guest chosen names reach a fixed
-//! 1024-byte scratch buffer and a 512-byte parameter scratch; the contract
+//! 1024-byte scratch buffer; the contract
 //! checked here is the one the stub relies on when it copies the result
 //! into the guest's output buffer:
 //!
@@ -13,8 +13,8 @@
 //!   and opens with a rendered return type: impossible compositions
 //!   (a length past the scratch, bytes from past the written prefix) fail;
 //! - a verbatim result is the input itself;
-//! - a long parameter list, a long leaf, and boundary type codes are the
-//!   shapes that stress both scratch buffers.
+//! - a long parameter list and a long name are the shapes that stress the
+//!   scratch buffer.
 //!
 //! The wrapper `demangleMsNameForFuzz` returns the scratch slice directly,
 //! so a composition that writes past the scratch is read back through the
@@ -28,29 +28,27 @@ const imagehlp = @import("../win32/imagehlp.zig");
 /// Seed corpus: well-formed names in every calling convention the demangler
 /// spells, a qualified name, an explicit-`void` and an unterminated
 /// parameter list, unknown type and calling-convention codes, a name too
-/// short to recognize, and the boundary shapes: params filling the
-/// parameter scratch and a leaf long enough to push the composed length
-/// against the output scratch.
+/// short to recognize, and names and parameter lists long enough to push the
+/// composed length against the output scratch.
 pub const seeds = [_][]const u8{
-    "?foo@@YGHH@Z", // __stdcall int foo(int) in MSVC spelling
+    "?foo@@YGHH@Z",
     "?foo@@YAHXZ", // explicit void parameter
     "?foo@@YAHH", // unterminated: no @Z
     "?foo@@YAHQZ", // unknown type code Q
     "?foo@@ZAHH@Z", // unknown calling convention Z
-    "?ns@foo@@YAXH@Z", // qualified name: leaf is foo
+    "?ns@foo@@YAXH@Z", // qualified name: foo::ns
     "?f@@YAXV@Z",
     "?foo@@YAH@Z", // empty parameter list
     "?foo@@", // no signature after @@
     "?f",
     "plain_name",
     "",
-    // Parameter scratch boundary: 60 int params render past 100 bytes.
-    "?f@@GHAHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH@Z",
+    // 60 int params render past 200 bytes.
+    "?f@@YGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH@Z",
     // Long leaf plus a long parameter list against the output scratch.
-    "?ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff@@GHAHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH@Z",
-    // Long leaf plus long params: composed length crosses the output scratch
-    // unless the guard reserves the rendered parameter list too.
-    "?ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff@@GHAHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH@Z",
+    "?ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff@@YGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH@Z",
+    // The composed length crosses the output scratch.
+    "?ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff@@YGHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH@Z",
 };
 
 /// Errors that mean the demangler broke its stated contract.

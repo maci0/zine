@@ -98,7 +98,7 @@ mechanism from the WASM/interpreter path. This avoids complex GDT manipulation a
 |------|--------|
 | `src/x86/compat_thunks.zig` | **NEW** — 256KB thunk pool (MAP_32BIT), signal dispatcher, iretq entry trampoline |
 | `src/platform/native.zig` | INT 0xFE detection at top of SIGSEGV handler |
-| `src/loader/loader.zig` | `patchImport` x86_64 branch — allocates INT 0xFE stubs in compat pool |
+| `src/loader/loader.zig` | `importAddress` x86_64 branch — allocates INT 0xFE stubs in compat pool |
 | `src/x86/thunks.zig` | `ThunkEntry.native_addr` widened to `usize`, added `getEntry()` |
 | `src/main.zig` | Initializes compat pool, allocates a 16MB guest stack, uses `iretq` to enter PE |
 | `src/win32/teb.zig` | TEB allocated via `platform.mmap` (MAP_32BIT) on x86_64 |
@@ -114,7 +114,7 @@ mechanism from the WASM/interpreter path. This avoids complex GDT manipulation a
 - [x] `compat_thunks.zig` — 256KB executable pool in low 4GB for `INT 0xFE` stubs
 - [x] `allocThunk(thunk_id)` — writes `CD FE + u32` and returns 32-bit address for IAT
 - [x] `allocData(src, size)` — copies data exports into pool for 32-bit guest access
-- [x] `loader.zig:patchImport` — x86_64 branch registers native thunks and allocates compat stubs
+- [x] `loader.zig:importAddress` — x86_64 branch registers native thunks and allocates compat stubs
 - [x] `thunks.zig` — `ThunkEntry.native_addr` widened to `usize`, `registerNativeThunk` takes `usize`
 
 #### Bootstrapping & Mode Transition

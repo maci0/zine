@@ -11,13 +11,13 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `ImmGetContext` | stdcall | Stub | `src/win32/imm32.zig:26` (`stub_ImmGetContext`) |
-| `ImmReleaseContext` | stdcall | Stub | `src/win32/imm32.zig:31` (`stub_ImmReleaseContext`) |
-| `ImmGetCompositionStringW` | stdcall | Stub | `src/win32/imm32.zig:36` (`stub_ImmGetCompositionStringW`) |
-| `ImmSetCompositionWindow` | stdcall | Stub | `src/win32/imm32.zig:41` (`stub_ImmSetCompositionWindow`) |
-| `ImmSetCompositionFontA` | stdcall | Stub | `src/win32/imm32.zig:46` (`stub_ImmSetCompositionFontA`) |
-| `ImmGetVirtualKey` | stdcall | Stub | `src/win32/imm32.zig:51` (`stub_ImmGetVirtualKey`) |
-| `ImmNotifyIME` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args4`) |
-| `ImmGetCompositionWindow` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args2`) |
-| `ImmAssociateContext` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args2`) |
-| `ImmGetDefaultIMEWnd` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args1`) |
+| `ImmGetContext` | stdcall | Stub | `src/win32/imm32.zig:8` (`shared.stub_args(1)`) |
+| `ImmReleaseContext` | stdcall | Stub | `src/win32/imm32.zig:9` (`shared.answering(2, 1, .{})`) |
+| `ImmGetCompositionStringW` | stdcall | Stub | `src/win32/imm32.zig:10` (`shared.stub_args(4)`) |
+| `ImmSetCompositionWindow` | stdcall | Stub | `src/win32/imm32.zig:11` (`shared.stub_args(2)`) |
+| `ImmSetCompositionFontA` | stdcall | Stub | `src/win32/imm32.zig:12` (`shared.stub_args(2)`) |
+| `ImmGetVirtualKey` | stdcall | Stub | `src/win32/imm32.zig:13` (`shared.stub_args(1)`) |
+| `ImmNotifyIME` | stdcall | Stub | `src/win32/imm32.zig:14` (`shared.stub_args(4)`) |
+| `ImmGetCompositionWindow` | stdcall | Stub | `src/win32/imm32.zig:15` (`shared.stub_args(2)`) |
+| `ImmAssociateContext` | stdcall | Stub | `src/win32/imm32.zig:16` (`shared.stub_args(2)`) |
+| `ImmGetDefaultIMEWnd` | stdcall | Stub | `src/win32/imm32.zig:17` (`shared.stub_args(1)`) |

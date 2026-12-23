@@ -11,6 +11,6 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 
 | Export | Kind | Status | Implementation |
 |--------|------|--------|----------------|
-| `_FakeCursorMove@8` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args2`) |
-| `_SetZoomRect@8` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args2`) |
-| `_InstallEventHook@4` | stdcall | Stub | `src/win32/shared.zig` (`kernel32.stub_args1`) |
+| `_FakeCursorMove@8` | stdcall | Stub | `src/win32/mag_hook.zig:8` (`stub_args(2)`) |
+| `_SetZoomRect@8` | stdcall | Stub | `src/win32/mag_hook.zig:9` (`stub_args(2)`) |
+| `_InstallEventHook@4` | stdcall | Stub | `src/win32/mag_hook.zig:10` (`stub_args(1)`) |

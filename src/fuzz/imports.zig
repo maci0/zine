@@ -67,8 +67,8 @@ const import_dir_rva: u32 = 0x300;
 /// outside the stub address, the compat pool, and any guest RVA a
 /// malformed thunk word could coincidentally hold as a resolved value.
 const iat_sentinel: u32 = 0x5A5A_5A5A;
-/// Address of the harness's stub export. On native x86 `patchImport`
-/// writes the registered native entry (this address for a non-thiscall
+/// Address of the harness's stub export. On native x86 `importAddress`
+/// returns the registered native entry (this address for a non-thiscall
 /// stub); on x86_64 compat it writes a pool thunk instead, which the
 /// contract accepts as "non-sentinel, non-zero" for the resolved slot.
 const stub_addr: usize = 0x7000_1000;
@@ -199,7 +199,7 @@ pub fn harness(allocator: std.mem.Allocator, data: []const u8) Failure!void {
 
     var environment = Environment.init(allocator);
     defer environment.deinit();
-    // addBuiltinExport stores the address verbatim; patchImport on native
+    // addBuiltinExport stores the address verbatim; importAddress on native
     // x86 then registers it and writes the registered entry (the same
     // address for a non-thiscall stub), while x86_64 compat writes a pool
     // thunk and WASM writes its thunk. The contract accepts any of those

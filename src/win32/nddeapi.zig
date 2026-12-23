@@ -2,7 +2,7 @@
 
 const env = @import("../loader/env.zig");
 const ordStr = @import("ordinals.zig").ordStr;
-const stub_args = @import("shared.zig").stub_args;
+const shared = @import("shared.zig");
 
 /// NDDEAPI.dll exports by ordinal only: the ANSI entry point at
 /// 500 + `offset` and its Unicode twin at 600 + `offset`.
@@ -22,13 +22,19 @@ pub const functions = [_]struct { name: []const u8, offset: u16, argc: usize }{
     .{ .name = "NDdeTrustedShareEnum", .offset = 13, .argc = 6 },
 };
 
+/// NDDE_NOT_IMPLEMENTED, since 0 is NDDE_NO_ERROR. The two functions of one
+/// argument return a BOOL, in which 0 means "not valid".
+pub fn stub(comptime argc: usize) @TypeOf(shared.stub_args(argc)) {
+    return shared.failing(argc, if (argc == 1) 0 else 14);
+}
+
 /// Registers NDDEAPI.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
     const m = "NDDEAPI.dll";
     inline for (functions) |function| {
         inline for (.{ 500, 600 }) |base| {
-            try environment.addBuiltinExportComptime(m, ordStr(base + function.offset), stub_args(function.argc));
+            try environment.addBuiltinExportComptime(m, ordStr(base + function.offset), stub(function.argc));
         }
     }
 }

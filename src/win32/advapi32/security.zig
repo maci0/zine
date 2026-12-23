@@ -13,27 +13,6 @@ pub fn OpenProcessToken(ProcessHandle: usize, DesiredAccess: u32, TokenHandle: ?
     return 1;
 }
 
-/// Implementation status: Partially implemented
-pub fn AdjustTokenPrivileges(TokenHandle: usize, DisableAllPrivileges: i32, NewState: usize, BufferLength: u32, PreviousState: usize, ReturnLength: usize) callconv(w32cc.WINAPI) i32 {
-    _ = TokenHandle;
-    _ = DisableAllPrivileges;
-    _ = NewState;
-    _ = BufferLength;
-    _ = PreviousState;
-    _ = ReturnLength;
-    if (trace.enable_tracing) trace.print("ADVAPI32: AdjustTokenPrivileges\n", .{});
-    return 1;
-}
-
-/// Implementation status: Stub
-pub fn stub_LookupPrivilegeValueW(lpSystemName: usize, lpName: usize, lpLuid: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpSystemName;
-    _ = lpName;
-    _ = lpLuid;
-    if (trace.enable_tracing) trace.print("ADVAPI32: LookupPrivilegeValueW -> 0\n", .{});
-    return 0;
-}
-
 /// Implementation status: Stub
 pub fn stub_GetTokenInformation(TokenHandle: usize, TokenInformationClass: u32, TokenInformation: usize, TokenInformationLength: u32, ReturnLength: usize) callconv(w32cc.WINAPI) i32 {
     _ = TokenHandle;
@@ -65,15 +44,6 @@ pub fn GetFileSecurityW(lpFileName: usize, RequestedInformation: u32, pSecurityD
         trace.writeGuestPtr(lpnLengthNeeded, 0);
     }
     if (trace.enable_tracing) trace.print("ADVAPI32: GetFileSecurityW -> 0\n", .{});
-    return 0;
-}
-
-/// Implementation status: Stub
-pub fn stub_SetFileSecurityW(lpFileName: usize, SecurityInformation: u32, pSecurityDescriptor: usize) callconv(w32cc.WINAPI) i32 {
-    _ = lpFileName;
-    _ = SecurityInformation;
-    _ = pSecurityDescriptor;
-    if (trace.enable_tracing) trace.print("ADVAPI32: SetFileSecurityW -> 0\n", .{});
     return 0;
 }
 
@@ -225,30 +195,8 @@ test "FreeSid returns NULL" {
     try std.testing.expectEqual(@as(usize, 0), FreeSid(0));
 }
 
-// Security / account lookup
-
-/// LookupAccountNameW — stub returns FALSE (not found).
-pub fn stub_LookupAccountNameW(lpSystemName: usize, lpAccountName: usize, Sid: usize, cbSid: usize, ReferencedDomainName: usize, cchReferencedDomainName: usize, peUse: usize) callconv(w32cc.WINAPI) i32 {
-    _ = .{ lpSystemName, lpAccountName, Sid, cbSid, ReferencedDomainName, cchReferencedDomainName, peUse };
-    if (trace.enable_tracing) trace.print("ADVAPI32: LookupAccountNameW -> 0\n", .{});
-    return 0;
-}
-
-/// LookupAccountSidA — stub returns FALSE (not found).
-pub fn stub_LookupAccountSidA(lpSystemName: usize, Sid: usize, Name: usize, cchName: usize, ReferencedDomainName: usize, cchReferencedDomainName: usize, peUse: usize) callconv(w32cc.WINAPI) i32 {
-    _ = .{ lpSystemName, Sid, Name, cchName, ReferencedDomainName, cchReferencedDomainName, peUse };
-    if (trace.enable_tracing) trace.print("ADVAPI32: LookupAccountSidA -> 0\n", .{});
-    return 0;
-}
-
-/// DeleteAce — stub returns TRUE.
-pub fn stub_DeleteAce(pAcl: usize, dwAceIndex: u32) callconv(w32cc.WINAPI) i32 {
-    _ = .{ pAcl, dwAceIndex };
-    if (trace.enable_tracing) trace.print("ADVAPI32: DeleteAce -> 1\n", .{});
-    return 1;
-}
-
 /// Determines whether a security descriptor grants a specified set of access rights.
+/// Implementation status: Partially implemented (grants every access asked for)
 pub fn AccessCheck(pSecurityDescriptor: usize, ClientToken: usize, DesiredAccess: u32, GenericMapping: usize, PrivilegeSet: usize, PrivilegeSetLength: usize, GrantedAccess: ?*u32, AccessStatus: ?*i32) callconv(w32cc.WINAPI) i32 {
     _ = .{ pSecurityDescriptor, ClientToken, DesiredAccess, GenericMapping, PrivilegeSet, PrivilegeSetLength };
     if (trace.enable_tracing) trace.print("ADVAPI32: AccessCheck -> TRUE (access granted)\n", .{});

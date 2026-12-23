@@ -9,7 +9,7 @@ comptime {
     _ = @import("dll_common.zig");
 
     // Window
-    @export(&window.RegisterClassA, .{ .name = "RegisterClassA" });
+    @export(&w32.user32.class.RegisterClassA, .{ .name = "RegisterClassA" });
     @export(&window.SystemParametersInfoA, .{ .name = "SystemParametersInfoA" });
 
     // Message

@@ -1,12 +1,16 @@
 //! VDMDBG.dll registration.
 
 const env = @import("../loader/env.zig");
-const kernel32 = @import("kernel32.zig");
+const stub_args = @import("shared.zig").stub_args;
+
+/// Every export, shared with the standalone DLL.
+pub const exports = .{
+    .{ "VDMTerminateTaskWOW", stub_args(2) },
+    .{ "VDMEnumTaskWOWEx", stub_args(3) },
+};
 
 /// Registers VDMDBG.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    const m = "VDMDBG.dll";
-    try environment.addBuiltinExportComptime(m, "VDMTerminateTaskWOW", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "VDMEnumTaskWOWEx", kernel32.stub_args3);
+    try environment.addBuiltinExports("VDMDBG.dll", exports);
 }

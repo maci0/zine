@@ -17,17 +17,17 @@ Back to [API_COVERAGE.md](../API_COVERAGE.md).
 | `RtlTimeToElapsedTimeFields` | stdcall | Fully implemented | `src/win32/ntdll/ntapi.zig:121` (`stubs.stub_RtlTimeToElapsedTimeFields`) |
 | `RtlElapsedTimeToTimeFields` | stdcall | Fully implemented | `src/win32/ntdll/ntapi.zig:148` (`stubs.stub_RtlElapsedTimeToTimeFields`) |
 | `VerSetConditionMask` | stdcall | Partially implemented | `src/win32/ntdll/ntapi.zig:284` (`stubs.VerSetConditionMask`) |
-| `NtOpenProcessToken` | stdcall | Stub | `src/win32/ntdll.zig:22` (`kernel32.stub_args3`) |
+| `NtOpenProcessToken` | stdcall | Stub | `src/win32/ntdll.zig:21` (`failing(3, STATUS_NOT_IMPLEMENTED)`) |
 | `RtlAllocateAndInitializeSid` | stdcall | Partially implemented | `src/win32/ntdll/ntapi.zig:325` (`stubs.RtlAllocateAndInitializeSid`) |
-| `NtQueryInformationToken` | stdcall | Stub | `src/win32/ntdll.zig:24` (`kernel32.stub_args5`) |
+| `NtQueryInformationToken` | stdcall | Stub | `src/win32/ntdll.zig:23` (`failing(5, STATUS_NOT_IMPLEMENTED)`) |
 | `RtlFreeSid` | stdcall | Fully implemented | `src/win32/ntdll/ntapi.zig:228` (`stubs.stub_RtlFreeSid`) |
 | `RtlEqualSid` | stdcall | Partially implemented | `src/win32/ntdll/ntapi.zig:348` (`stubs.RtlEqualSid`) |
 | `NtClose` | stdcall | Stub | `src/win32/ntdll/ntapi.zig:222` (`stubs.stub_NtClose`) |
 | `RtlInitUnicodeString` | stdcall | Partially implemented | `src/win32/ntdll/ntapi.zig:296` (`stubs.RtlInitUnicodeString`) |
-| `RtlUnicodeStringToInteger` | stdcall | Stub | `src/win32/ntdll.zig:29` (`kernel32.stub_args3`) |
-| `RtlLargeIntegerToChar` | stdcall | Stub | `src/win32/ntdll.zig:30` (`kernel32.stub_args4`) |
+| `RtlUnicodeStringToInteger` | stdcall | Stub | `src/win32/ntdll.zig:28` (`failing(3, STATUS_NOT_IMPLEMENTED)`) |
+| `RtlLargeIntegerToChar` | stdcall | Stub | `src/win32/ntdll.zig:29` (`failing(4, STATUS_NOT_IMPLEMENTED)`) |
 | `RtlAnsiStringToUnicodeString` | stdcall | Fully implemented | `src/win32/ntdll/ntapi.zig:67` (`stubs.stub_RtlAnsiStringToUnicodeString`) |
-| `NtOpenThread` | stdcall | Stub | `src/win32/ntdll.zig:32` (`kernel32.stub_args4`) |
+| `NtOpenThread` | stdcall | Stub | `src/win32/ntdll.zig:31` (`failing(4, STATUS_NOT_IMPLEMENTED)`) |
 | `_chkstk` | stdcall | Partially implemented | `src/win32/ntdll/ntapi.zig:357` (`@intFromPtr(stubs.stub_chkstk)`) |
 | `_alloca_probe` | stdcall | Partially implemented | `src/win32/ntdll/ntapi.zig:357` (`@intFromPtr(stubs.stub_chkstk)`) |
 | `_allmul` | stdcall | Fully implemented | `src/win32/ntdll/ntapi.zig:391` (`stubs.allmul`) |

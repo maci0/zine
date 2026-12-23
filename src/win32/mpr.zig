@@ -1,35 +1,39 @@
 //! MPR.dll (Multiple Provider Router) — Windows Networking stubs.
-//! Provides WNet* functions for network drive/resource access.
 
 const env = @import("../loader/env.zig");
-const kernel32 = @import("kernel32.zig");
+const shared = @import("shared.zig");
 
+/// The WNet functions and their argument counts.
+const functions = .{
+    .{ "WNetAddConnectionA", 3 },
+    .{ "WNetAddConnection2A", 4 },
+    .{ "WNetAddConnection2W", 4 },
+    .{ "WNetAddConnection3A", 5 },
+    .{ "WNetCancelConnectionA", 2 },
+    .{ "WNetCancelConnection2A", 3 },
+    .{ "WNetCancelConnection2W", 3 },
+    .{ "WNetGetConnectionA", 3 },
+    .{ "WNetGetConnectionW", 3 },
+    .{ "WNetOpenEnumA", 5 },
+    .{ "WNetOpenEnumW", 5 },
+    .{ "WNetEnumResourceA", 4 },
+    .{ "WNetEnumResourceW", 4 },
+    .{ "WNetCloseEnum", 1 },
+    .{ "WNetGetUniversalNameA", 4 },
+    .{ "WNetUseConnectionA", 8 },
+    .{ "WNetGetNetworkInformationA", 2 },
+    .{ "WNetGetResourceInformationA", 4 },
+    .{ "WNetGetLastErrorA", 5 },
+    .{ "WNetGetLastErrorW", 5 },
+    .{ "WNetGetUserA", 3 },
+    .{ "WNetGetProviderNameA", 3 },
+    .{ "WNetAddConnection3W", 5 },
+    .{ "WNetConnectionDialog", 2 },
+    .{ "WNetDisconnectDialog", 2 },
+};
+
+/// Every function returns ERROR_NO_NETWORK: 0 would be NO_ERROR, with which
+/// WNetEnumResource announces entries for as long as the caller asks.
 pub fn register(environment: *env.Environment) !void {
-    const m = "MPR.dll";
-    // All WNet functions return ERROR_NOT_SUPPORTED (50) or NO_ERROR (0) as stubs
-    try environment.addBuiltinExportComptime(m, "WNetAddConnectionA", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "WNetAddConnection2A", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "WNetAddConnection2W", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "WNetAddConnection3A", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "WNetCancelConnectionA", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "WNetCancelConnection2A", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "WNetCancelConnection2W", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "WNetGetConnectionA", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "WNetGetConnectionW", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "WNetOpenEnumA", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "WNetOpenEnumW", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "WNetEnumResourceA", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "WNetEnumResourceW", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "WNetCloseEnum", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "WNetGetUniversalNameA", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "WNetUseConnectionA", kernel32.stub_args8);
-    try environment.addBuiltinExportComptime(m, "WNetGetNetworkInformationA", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "WNetGetResourceInformationA", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "WNetGetLastErrorA", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "WNetGetLastErrorW", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "WNetGetUserA", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "WNetGetProviderNameA", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "WNetAddConnection3W", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "WNetConnectionDialog", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "WNetDisconnectDialog", kernel32.stub_args2);
+    inline for (functions) |f| try environment.addBuiltinExportComptime("MPR.dll", f[0], shared.failing(f[1], 1222));
 }
