@@ -27,6 +27,7 @@ comptime {
     // JIT compiler tests
     _ = @import("jit/compiler.zig");
     _ = @import("jit/host.zig");
+    _ = @import("jit/lowering_test.zig");
 
     // Loader tests
     _ = @import("loader/json_utils.zig");

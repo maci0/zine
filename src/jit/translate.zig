@@ -32,8 +32,11 @@ pub const LOCAL_FS_BASE: u32 = 16;
 pub const LOCAL_SCRATCH2: u32 = 17;
 /// Scratch local 3 (ALU operand B for CF/OF computation).
 pub const LOCAL_SCRATCH3: u32 = 18;
+/// Auxiliary Carry Flag (AF) local variable index. Only bit 4 counts, the
+/// flag's own EFLAGS position; the other bits are whatever `A ^ B ^ result` left.
+pub const LOCAL_AF: u32 = 19;
 /// Total number of local variables.
-pub const LOCAL_COUNT: u32 = 19;
+pub const LOCAL_COUNT: u32 = 20;
 
 /// EAX register index.
 pub const REG_EAX: u32 = 0;
@@ -127,16 +130,11 @@ pub fn emitTruncateToSize(body: *Body, op_size: OpSize) !void {
     }
 }
 
-/// Load operand value onto Wasm stack.
+/// Load an operand onto the Wasm stack, zero-extended from `insn.op_size`, which
+/// for MOVZX/MOVSX is the source width. Byte/word register operands read only the
+/// low 8/16 bits (e.g. `cmp al, [mem]` must not see the full EAX).
 pub fn emitLoadOperand(body: *Body, insn: *const decoder.Instruction, idx: u1) !void {
-    try emitLoadOperandSized(body, insn, idx, insn.op_size);
-}
-
-/// Load an operand at an explicit size (the MOVZX/MOVSX two-width case,
-/// where `insn.op_size` is the source width and the 66 prefix picks the
-/// destination). Byte/word register operands read only the low 8/16 bits
-/// (e.g. `cmp al, [mem]` must not see the full EAX).
-pub fn emitLoadOperandSized(body: *Body, insn: *const decoder.Instruction, idx: u1, size: OpSize) !void {
+    const size = insn.op_size;
     const kind = if (idx == 0) insn.op0_kind else insn.op1_kind;
     const reg = if (idx == 0) insn.op0_reg else insn.op1_reg;
     switch (kind) {
@@ -154,8 +152,9 @@ pub fn emitLoadOperandSized(body: *Body, insn: *const decoder.Instruction, idx: 
             try emitHostAddress(body, insn, idx);
             try emitLoad(body, size);
         },
-        .imm, .rel => try body.i32Const(@bitCast(insn.imm)),
-        .none => try body.i32Const(0),
+        .imm => try body.i32Const(@bitCast(insn.imm & size.mask())),
+        // The bytes ended before the operand, or the form has none.
+        .rel, .none => return error.UnsupportedOpcode,
     }
 }
 
@@ -210,11 +209,11 @@ pub fn emitStoreOperand(body: *Body, insn: *const decoder.Instruction, idx: u1) 
             try body.localGet(LOCAL_SCRATCH);
             try emitStore(body, insn.op_size);
         },
-        else => {},
+        else => return error.UnsupportedOpcode,
     }
 }
 
-/// Emit ZF and SF computation from the value currently on the Wasm stack.
+/// Emit ZF, SF and PF computation from the value currently on the Wasm stack.
 /// Consumes the value (drops it after computing flags).
 /// The value is truncated to `op_size` here (byte/word masked with
 /// `and 0xFF` / `and 0xFFFF`) so ZF/SF reflect the truncated result —
@@ -239,6 +238,13 @@ pub fn emitUpdateZfSf(body: *Body, op_size: OpSize) !void {
         .dword => try body.opConst(.i32_lt_s, 0),
     }
     try body.localSet(LOCAL_SF);
+    // PF = even number of set bits in the low byte
+    try body.localGet(LOCAL_SCRATCH);
+    try body.opConst(.i32_and, 0xFF);
+    try body.appendOpcode(.i32_popcnt);
+    try body.opConst(.i32_and, 1);
+    try body.appendOpcode(.i32_eqz);
+    try body.localSet(LOCAL_PF);
 }
 
 /// Emit CF=0, OF=0 (for logic ops like AND, OR, XOR, TEST).
@@ -261,11 +267,11 @@ fn emitSignOfLocal(body: *Body, op_size: OpSize, local: u32) !void {
     try body.opConst(.i32_and, 1);
 }
 
-/// Emit OF = `signs_cmp`(signA, signB) && (signR != signA), for operand A in
-/// LOCAL_SCRATCH2, operand B in LOCAL_SCRATCH3 and the result in LOCAL_SCRATCH.
-/// An add overflows on equal operand signs (`.i32_eq`), a subtract on
-/// different ones (`.i32_ne`).
-fn emitOverflow(body: *Body, op_size: OpSize, signs_cmp: wasm.Opcode) !void {
+/// Emit AF and OF = `signs_cmp`(signA, signB) && (signR != signA), for operand
+/// A in LOCAL_SCRATCH2, operand B in LOCAL_SCRATCH3 and the result in
+/// LOCAL_SCRATCH. An add overflows on equal operand signs (`.i32_eq`), a
+/// subtract on different ones (`.i32_ne`).
+pub fn emitOverflow(body: *Body, op_size: OpSize, signs_cmp: wasm.Opcode) !void {
     try emitSignOfLocal(body, op_size, LOCAL_SCRATCH2);
     try emitSignOfLocal(body, op_size, LOCAL_SCRATCH3);
     try body.appendOpcode(signs_cmp);
@@ -274,34 +280,44 @@ fn emitOverflow(body: *Body, op_size: OpSize, signs_cmp: wasm.Opcode) !void {
     try body.appendOpcode(.i32_ne);
     try body.appendOpcode(.i32_and);
     try body.localSet(LOCAL_OF);
+    // A carry into bit 4 shows as a bit that differs from A ^ B there.
+    try body.localGet(LOCAL_SCRATCH2);
+    try body.localGet(LOCAL_SCRATCH3);
+    try body.appendOpcode(.i32_xor);
+    try body.localGet(LOCAL_SCRATCH);
+    try body.appendOpcode(.i32_xor);
+    try body.localSet(LOCAL_AF);
 }
 
-/// Emit CF and OF for an add-style op (ADD, ADC).
-/// Operand A in LOCAL_SCRATCH2, operand B in LOCAL_SCRATCH3; result in LOCAL_SCRATCH.
-pub fn emitAddCfOf(body: *Body, op_size: OpSize) !void {
-    // CF: for dword, carry out = (result < A) unsigned. For byte/word the
-    // zero-extended operands make the wasm add exact, so CF = result > max.
-    try body.localGet(LOCAL_SCRATCH);
-    switch (op_size) {
-        .byte => try body.opConst(.i32_gt_u, 0xFF),
-        .word => try body.opConst(.i32_gt_u, 0xFFFF),
-        .dword => {
-            try body.localGet(LOCAL_SCRATCH2);
-            try body.appendOpcode(.i32_lt_u);
-        },
+/// Emit CF = `lhs` < `rhs` (unsigned), or with `carry_in` also when they are
+/// equal and the incoming CF is set. The locals hold zero-extended operands.
+fn emitCarry(body: *Body, lhs: u32, rhs: u32, carry_in: bool) !void {
+    try body.localGet(lhs);
+    try body.localGet(rhs);
+    try body.appendOpcode(.i32_lt_u);
+    if (carry_in) {
+        try body.localGet(lhs);
+        try body.localGet(rhs);
+        try body.appendOpcode(.i32_eq);
+        try body.localGet(LOCAL_CF);
+        try body.appendOpcode(.i32_and);
+        try body.appendOpcode(.i32_or);
     }
     try body.localSet(LOCAL_CF);
+}
+
+/// Emit CF, OF and AF for ADD, or for ADC with `carry_in`.
+/// Operand A in LOCAL_SCRATCH2, operand B in LOCAL_SCRATCH3; result in LOCAL_SCRATCH.
+pub fn emitAddFlags(body: *Body, op_size: OpSize, carry_in: bool) !void {
+    // The sum wrapped if it ended up below an operand.
+    try emitCarry(body, LOCAL_SCRATCH, LOCAL_SCRATCH2, carry_in);
     try emitOverflow(body, op_size, .i32_eq);
 }
 
-/// Emit CF and OF for a subtract-style op (SUB, SBB, CMP).
+/// Emit CF, OF and AF for SUB, CMP and NEG, or for SBB with `carry_in`.
 /// Operand A in LOCAL_SCRATCH2, operand B in LOCAL_SCRATCH3; result in LOCAL_SCRATCH.
-pub fn emitSubCfOf(body: *Body, op_size: OpSize) !void {
-    // CF = A < B (unsigned borrow)
-    try body.localGet(LOCAL_SCRATCH2);
-    try body.localGet(LOCAL_SCRATCH3);
-    try body.appendOpcode(.i32_lt_u);
-    try body.localSet(LOCAL_CF);
+pub fn emitSubFlags(body: *Body, op_size: OpSize, carry_in: bool) !void {
+    try emitCarry(body, LOCAL_SCRATCH2, LOCAL_SCRATCH3, carry_in);
     try emitOverflow(body, op_size, .i32_ne);
 }
 

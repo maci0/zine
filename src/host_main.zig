@@ -182,6 +182,24 @@ fn newI32Func(store: *c.wasm_store_t, params: usize, results: usize, callback: c
     return c.wasm_func_new(store, functype, callback);
 }
 
+/// Preopens each directory in "/" except `cwd`, which already is: Wasmer
+/// refuses to start on a repeated directory as well as on a missing one.
+fn preopenTopLevel(wasi_config: *c.wasi_config_t, cwd: []const u8) !void {
+    const io = runtime.io();
+    var root = try std.Io.Dir.openDirAbsolute(io, "/", .{ .iterate = true });
+    defer root.close(io);
+    var entries = root.iterate();
+    while (try entries.next(io)) |entry| {
+        // Follows a link such as /bin; a dangling one is skipped.
+        const stat = root.statFile(io, entry.name, .{}) catch continue;
+        if (stat.kind != .directory) continue;
+        var path_buf: [std.posix.PATH_MAX]u8 = undefined;
+        const path = try std.fmt.bufPrintSentinel(&path_buf, "/{s}", .{entry.name}, 0);
+        if (std.mem.eql(u8, path, cwd)) continue;
+        _ = c.wasi_config_preopen_dir(wasi_config, path);
+    }
+}
+
 pub fn main(init: std.process.Init) !void {
     runtime.init(init.io, init.gpa, init.minimal.environ);
     const allocator = init.arena.allocator();
@@ -299,30 +317,25 @@ pub fn main(init: std.process.Init) !void {
     c.wasi_config_inherit_stdin(wasi_config);
     c.wasi_config_inherit_stdout(wasi_config);
     c.wasi_config_inherit_stderr(wasi_config);
-    // Preopen directories for WASI filesystem access.
-    // wasmtime maps `--dir=.` to the virtual "." and `--dir=/` to "/"; mirror
-    // that with mapdir so relative paths and absolute paths both resolve.
+    // Preopen the current directory for relative paths and every top-level
+    // directory for absolute ones. Wasmer preopens "/" itself, as a virtual root
+    // that holds only the mounts below it. Adding the host's "/" would repeat the
+    // name, and Zig's WASI start-up panics on two preopens of one name.
     {
-        var cwd_buf: [4096]u8 = undefined;
-        var cwd_len: usize = 0;
-        if (std.process.currentPath(runtime.io(), &cwd_buf)) |len| {
-            cwd_len = len;
-        } else |err| {
+        var cwd_buf: [std.posix.PATH_MAX]u8 = undefined;
+        const cwd: [:0]const u8 = if (std.process.currentPath(runtime.io(), cwd_buf[0 .. cwd_buf.len - 1])) |len| blk: {
+            cwd_buf[len] = 0;
+            break :blk cwd_buf[0..len :0];
+        } else |err| blk: {
             printErr("Warning: cannot read the current directory, preopening '.' instead: {s}.\n", .{@errorName(err)});
-        }
-        const cwd = if (cwd_len > 0) cwd_buf[0..cwd_len] else ".";
-        // A "." fallback would silently rebind the preopen every relative
-        // guest path resolves against, so the run would look like the guest
-        // lost its files. Name the failure and stop instead.
-        const cwd_z = std.heap.page_allocator.dupeSentinel(u8, cwd, 0) catch |err| {
-            printErr("Error: cannot copy the current directory '{s}': {s}.\n", .{ cwd, @errorName(err) });
-            std.process.exit(1);
+            break :blk ".";
         };
-        // First preopen = fd 3 = the WASI cwd (Zig's Dir.cwd() on WASI uses
-        // fd 3), mirroring wasmtime's `--dir=.`. The "/" preopen then serves
-        // absolute paths, mirroring `--dir=/`.
-        _ = c.wasi_config_preopen_dir(wasi_config, cwd_z);
-        _ = c.wasi_config_preopen_dir(wasi_config, "/");
+        if (std.mem.eql(u8, cwd, "/"))
+            _ = c.wasi_config_mapdir(wasi_config, ".", "/")
+        else
+            _ = c.wasi_config_preopen_dir(wasi_config, cwd);
+        preopenTopLevel(wasi_config, cwd) catch |err|
+            printErr("Warning: cannot list '/', absolute guest paths may not resolve: {s}.\n", .{@errorName(err)});
     }
 
     // Inherit environment (wasi_config_env needs null-terminated C strings).
