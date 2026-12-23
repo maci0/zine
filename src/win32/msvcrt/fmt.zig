@@ -176,12 +176,13 @@ fn exactDecimal(mag: f64) ExactDecimal {
 }
 
 /// Round an exact expansion to `n` significant digits, ties to even, with
-/// the discarded tail as the sticky bit. Digits past `len` read as zero.
+/// the discarded tail as the sticky bit. Digits past `len` read as zero. With
+/// `n` zero the value becomes 0 or one unit in the place above its first digit.
 fn roundExactToSig(ex: *ExactDecimal, n: usize) void {
-    if (ex.len <= n or n == 0) return;
+    if (ex.len <= n) return;
     // The expansion has no trailing zeros, so any digit after a 5 breaks the tie.
     const tie = ex.digits[n] == 5 and ex.len == n + 1;
-    const up = if (tie) ex.digits[n - 1] % 2 == 1 else ex.digits[n] >= 5;
+    const up = if (tie) n > 0 and ex.digits[n - 1] % 2 == 1 else ex.digits[n] >= 5;
     ex.len = n;
     if (!up) return;
     var i: usize = n;
@@ -194,6 +195,7 @@ fn roundExactToSig(ex: *ExactDecimal, n: usize) void {
         ex.digits[i] = 0;
     }
     // 999.. rounds to 1000..
+    ex.len = @max(n, 1);
     ex.digits[0] = 1;
     ex.dec_exp += 1;
 }
@@ -210,7 +212,7 @@ fn emitByte(buf: []u8, idx: *usize, c: u8) void {
 fn formatFixed(exact: ExactDecimal, prec: usize, alt: bool, out: []u8) []u8 {
     var ex = exact;
     const need_i: i64 = @as(i64, ex.dec_exp) + @as(i64, @intCast(@min(prec, 100000)));
-    if (need_i > 0) roundExactToSig(&ex, @intCast(need_i));
+    if (need_i >= 0) roundExactToSig(&ex, @intCast(need_i));
     var o: usize = 0;
     if (ex.dec_exp <= 0) {
         emitByte(out, &o, '0');
@@ -1336,4 +1338,21 @@ test "UCRT snprintf reports the length the whole output needs" {
     // _snprintf: a count of zero holds nothing, so any output is an overflow.
     try testing.expectEqual(@as(i32, -1), vsnprintf(&out, 0, "%d", &args));
     try testing.expectEqual(@as(i32, 0), vsnprintf(&out, 0, "", &args));
+}
+
+test "vsnprintf %f rounds up when every kept digit is zero" {
+    var buf: [64]u8 = undefined;
+    // Each expected string is glibc's; MSVC agrees except on exact ties.
+    const cases = [_]struct { [*:0]const u8, f64, []const u8 }{
+        .{ "%.6f", 1e-6, "0.000001" },                         .{ "%.6f", 9e-7, "0.000001" },
+        .{ "%.6f", 5e-8, "0.000000" },                         .{ "%.0f", 0.6, "1" },
+        .{ "%.0f", 0.4, "0" },                                 .{ "%.0f", 0.5, "0" },
+        .{ "%.1f", 0.06, "0.1" },                              .{ "%.2f", 0.004, "0.00" },
+        .{ "%.2f", -0.006, "-0.01" },                          .{ "%#.0f", 0.75, "1." },
+        .{ "%.30f", 0.5, "0.500000000000000000000000000000" }, .{ "%.25f", 0.1, "0.1000000000000000055511151" },
+    };
+    for (cases) |case| {
+        const bits: [2]u32 = @bitCast(case[1]);
+        try testing.expectEqualStrings(case[2], buf[0..x86_vsnprintf(&buf, 64, case[0], @intFromPtr(&bits))]);
+    }
 }
