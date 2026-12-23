@@ -190,6 +190,14 @@ fn findSurfaceBufferLocked(this_addr: usize) ?usize {
     return std.mem.findScalar(usize, sbuf_keys[0..sbuf_count], this_addr);
 }
 
+/// Pixels of a pool surface, or 0 for any other address. Caller holds ddraw_mutex.
+fn surfacePixelsLocked(this_addr: usize) usize {
+    for (surface_pool[0..surface_count], 0..) |*surface, i| {
+        if (@intFromPtr(surface) == this_addr) return @as(usize, surface_widths[i]) * surface_heights[i];
+    }
+    return 0;
+}
+
 /// Look up the dimensions for a given surface pointer.
 fn getSurfaceDims(surf: *IDirectDrawSurface) struct { w: u32, h: u32 } {
     ddraw_mutex.lock();
@@ -221,7 +229,9 @@ fn getOrAllocSurfaceBuffer(this_addr: usize) ?[*]u8 {
     // allocate yet. Handing out a zero-length buffer would let a later
     // Flip publish an empty frame and Blt copy nothing, silently.
     if (w == 0 or h == 0) return null;
-    const size = @as(usize, w) * @as(usize, h) * 4;
+    // A surface may be larger than the viewport, and Lock tells the guest its
+    // full size.
+    const size = @max(@as(usize, w) * h, surfacePixelsLocked(this_addr)) * 4;
     if (@import("kernel32/state.zig").global_env != null) {
         const buf = @import("com.zig").allocLockable(size) orelse return null;
         @memset(buf, 0);
@@ -236,8 +246,8 @@ fn getOrAllocSurfaceBuffer(this_addr: usize) ?[*]u8 {
 }
 
 /// Length of the buffer `getOrAllocSurfaceBuffer` handed out for a surface.
-/// The declared surface dimensions do not bound it: a surface can be created
-/// larger than the viewport, while every buffer is viewport-sized.
+/// The declared surface dimensions do not bound it: the primary has none, and
+/// the viewport can grow after the buffer was allocated.
 fn getSurfaceBufSize(this_addr: usize) usize {
     ddraw_mutex.lock();
     defer ddraw_mutex.unlock();
@@ -633,15 +643,16 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
             const buf = getOrAllocSurfaceBuffer(@intFromPtr(this)) orelse return w32.DD_OK;
             const w = renderer.frameWidth();
             const h = renderer.frameHeight();
-            const pixels = @as(usize, w) * @as(usize, h);
-            if (pixels == 0) return w32.DD_OK;
+            if (w == 0 or h == 0) return w32.DD_OK;
+            const dims = getSurfaceDims(this);
+            const pixels = @max(@as(usize, w) * h, @as(usize, dims.w) * dims.h);
             // In 16bpp mode, fill_color is a raw 16-bit value; otherwise it is
             // a BGRX word made opaque. Seed one pixel, then double the written
             // prefix with memcpy (as renderer.fillBtnface does): log2 vectorized
             // block copies instead of a per-pixel loop over the whole surface.
             const px_bytes: usize = if (display_surface.bpp == 16) 2 else 4;
             const px: u32 = if (px_bytes == 2) fill_color else fill_color | 0xFF000000;
-            const words = buf[0 .. pixels * px_bytes];
+            const words = buf[0..@min(pixels * px_bytes, getSurfaceBufSize(@intFromPtr(this)))];
             @memcpy(words[0..px_bytes], std.mem.asBytes(&std.mem.nativeToLittle(u32, px))[0..px_bytes]);
             var filled: usize = px_bytes;
             while (filled < words.len) {
@@ -670,8 +681,8 @@ fn surface_Blt(this: *IDirectDrawSurface, lpDestRect: usize, lpDDSrcSurface_raw:
         const src_surf: *IDirectDrawSurface = @ptrFromInt(lpDDSrcSurface_raw);
         const src_dims = getSurfaceDims(src_surf);
         const bpp: u32 = if (display_surface.bpp == 16) 2 else 4;
-        // The buffers are viewport-sized; a surface can declare more pixels
-        // than that, so the copy stops at the shorter of the two.
+        // The two surfaces can differ in size, so the copy stops at the
+        // shorter buffer.
         const size = @min(
             @as(u64, src_dims.w) * src_dims.h * bpp,
             @min(
@@ -1293,6 +1304,39 @@ test "a surface handed out by Lock lies below 4 GiB" {
     const buf = getOrAllocSurfaceBuffer(key).?;
     defer _ = releaseSurfaceBuffer(key);
     try std.testing.expect(@intFromPtr(buf) <= std.math.maxInt(u32));
+}
+
+test "a surface larger than the viewport gets a buffer of its own size" {
+    const state = @import("kernel32/state.zig");
+    var environment = env.Environment.init(std.heap.page_allocator);
+    defer environment.deinit();
+    const saved_env = state.global_env;
+    state.global_env = &environment;
+    defer state.global_env = saved_env;
+    const saved_w = renderer.global_width.swap(64, .acq_rel);
+    const saved_h = renderer.global_height.swap(32, .acq_rel);
+    const saved_count = surface_count;
+    defer {
+        renderer.global_width.store(saved_w, .release);
+        renderer.global_height.store(saved_h, .release);
+        surface_count = saved_count;
+    }
+    ddraw_mutex.lock();
+    const surface = claimSurfaceLocked(128, 100).?;
+    ddraw_mutex.unlock();
+    var desc: w32.DDSURFACEDESC = .{};
+    try std.testing.expectEqual(@as(i32, w32.DD_OK), surface_Lock(surface, 0, @intFromPtr(&desc), 0, 0));
+    defer _ = releaseSurfaceBuffer(@intFromPtr(surface));
+    try std.testing.expectEqual(@as(usize, 128 * 100 * 4), getSurfaceBufSize(@intFromPtr(surface)));
+
+    // A fill after the viewport grew stays inside the buffer.
+    renderer.global_width.store(256, .release);
+    renderer.global_height.store(256, .release);
+    var fx: [80]u8 = @splat(0);
+    std.mem.writeInt(u32, fx[76..80], 0x00112233, .little);
+    try std.testing.expectEqual(@as(i32, w32.DD_OK), surface_Blt(surface, 0, 0, 0, 0x400, @intFromPtr(&fx)));
+    const pixels: [*]const u32 = @ptrFromInt(desc.lpSurface);
+    try std.testing.expectEqual(@as(u32, 0xFF112233), pixels[128 * 100 - 1]);
 }
 
 test {
