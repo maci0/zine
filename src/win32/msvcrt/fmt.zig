@@ -290,9 +290,60 @@ fn formatGeneral(exact: ExactDecimal, prec_in: usize, upper: bool, alt: bool, ou
     return text[0 .. mant_end + tail_len];
 }
 
+/// %a/%A of a non-negative magnitude, without its 0x: one integer digit, `prec`
+/// fractional ones (13 hold a double exactly) and a binary exponent.
+fn formatHexFloat(mag: f64, prec: usize, upper: bool, alt: bool, out: []u8) []u8 {
+    const bits: u64 = @bitCast(mag);
+    const exp_field: i32 = @intCast(bits >> 52);
+    var mant = bits & ((1 << 52) - 1);
+    if (exp_field != 0) mant |= 1 << 52;
+    if (prec < 13) {
+        // Round half to even at the last digit kept.
+        const drop: u6 = @intCast(4 * (13 - prec));
+        const rest = mant & ((@as(u64, 1) << drop) - 1);
+        const half = @as(u64, 1) << (drop - 1);
+        mant >>= drop;
+        if (rest > half or (rest == half and mant % 2 == 1)) mant += 1;
+        mant <<= drop;
+    }
+    var o: usize = 0;
+    emitByte(out, &o, '0' + @as(u8, @intCast(mant >> 52)));
+    if (prec > 0 or alt) emitByte(out, &o, '.');
+    for (0..prec) |i| {
+        const digit: u4 = if (i < 13) @truncate(mant >> @intCast(48 - 4 * i)) else 0;
+        emitByte(out, &o, std.fmt.digitToChar(digit, if (upper) .upper else .lower));
+    }
+    const exp = if (mag == 0) 0 else @as(i32, @max(exp_field, 1)) - 1023;
+    const suffix = std.mem.print(out[o..], "{c}{c}{d}", .{
+        @as(u8, if (upper) 'P' else 'p'), @as(u8, if (exp < 0) '-' else '+'), @abs(exp),
+    }) catch "";
+    return out[0 .. o + suffix.len];
+}
+
+/// The text of the ANSI_STRING or UNICODE_STRING a %Z argument points to: a
+/// byte length, a capacity and a buffer that need not be terminated.
+fn countedText(comptime T: type, arg: u32) []align(1) const T {
+    if (arg != 0 and arg < 0x10000) return &.{};
+    const header: *align(1) const extern struct { length: u16, capacity: u16, buffer: u32 } =
+        if (arg == 0) return guestText(T, 0, 6) else @ptrFromInt(trace.addr(arg));
+    if (header.buffer < 0x10000) return guestText(T, header.buffer, 6);
+    return @as([*]align(1) const T, @ptrFromInt(trace.addr(header.buffer)))[0 .. header.length / @sizeOf(T)];
+}
+
+/// Stores the low bytes of `bits` in an integer of the size `length` selects.
+fn storeInteger(out: usize, length: Length, bits: u64) void {
+    const dest: [*]u8 = @ptrFromInt(out);
+    const size: usize = switch (length) {
+        .char => 1,
+        .short => 2,
+        .none, .long => 4,
+        .long_long => 8,
+    };
+    @memcpy(dest[0..size], std.mem.asBytes(&bits)[0..size]);
+}
+
 /// Formats into `buf`, at most `max` bytes with the terminator, and returns
-/// the length written. Doubles are not printed by %a, and %n stores nothing:
-/// both only consume an argument.
+/// the length written, which is also what %n stores.
 /// Implementation status: Partially implemented
 pub fn x86_vsnprintf(buf: [*]u8, max: usize, format: [*:0]const u8, args_ptr: usize) usize {
     return formatInto(u8, buf, max, format, args_ptr);
@@ -448,7 +499,7 @@ fn formatInto(comptime Char: type, buf: [*]Char, max: usize, format: [*:0]const 
                 var zeros = if (precision_given) precision -| text.len else 0;
                 if (alt and c == 'o' and zeros == 0 and (no_digits or magnitude != 0)) zeros = 1;
                 oi = emitPadded(Char, buf, oi, max, field, prefix, zeros, text);
-            } else if (std.mem.findScalar(u8, "fFeEgG", c) != null) {
+            } else if (std.mem.findScalar(u8, "fFeEgGaA", c) != null) {
                 // Floating point: double is 8 bytes (2 x u32 on stack)
                 const bits: u64 = (@as(u64, args[ai + 1]) << 32) | args[ai];
                 ai += 2;
@@ -458,15 +509,17 @@ fn formatInto(comptime Char: type, buf: [*]Char, max: usize, format: [*:0]const 
                 // A float with no precision prints six fractional digits,
                 // and an explicit one (including ".0") prints exactly
                 // that many, so "$%.0f" of 3.5 reads "4" and not "3.5".
-                // The CRT caps it at 512.
-                const prec: usize = if (precision_given) @min(precision, 512) else 6;
+                // The CRT caps it at 512. %a defaults to all its digits.
+                const hex = c == 'a' or c == 'A';
+                const prec: usize = if (precision_given) @min(precision, 512) else if (hex) 13 else 6;
                 // Room for the 309 integer digits of a huge %f, the
                 // precision and an exponent.
                 var nb: [1200]u8 = undefined;
                 // NaN and infinity have no C exponent form, so they pass
                 // through spelled out, with the sign in the field and never
                 // filled with zeroes.
-                if (!std.math.isFinite(val)) field.zero_fill = false;
+                const finite = std.math.isFinite(val);
+                if (!finite) field.zero_fill = false;
                 const text: []const u8 = if (std.math.isNan(mag))
                     if (upper) "NAN" else "nan"
                 else if (std.math.isInf(mag))
@@ -474,14 +527,30 @@ fn formatInto(comptime Char: type, buf: [*]Char, max: usize, format: [*:0]const 
                 else switch (c) {
                     'f', 'F' => formatFixed(exactDecimal(mag), prec, alt, &nb),
                     'e', 'E' => formatSci(exactDecimal(mag), prec, upper, alt, &nb),
+                    'a', 'A' => formatHexFloat(mag, prec, upper, alt, &nb),
                     else => formatGeneral(exactDecimal(mag), prec, upper, alt, &nb),
                 };
-                oi = emitPadded(Char, buf, oi, max, field, signPrefix(std.math.signbit(val), force_sign, space_sign), 0, text);
+                const sign = signPrefix(std.math.signbit(val), force_sign, space_sign);
+                var prefix_buf: [3]u8 = undefined;
+                const prefix = if (hex and finite)
+                    std.mem.print(&prefix_buf, "{s}{s}", .{ sign, if (upper) "0X" else "0x" }) catch unreachable
+                else
+                    sign;
+                oi = emitPadded(Char, buf, oi, max, field, prefix, 0, text);
             } else if (c == '%') {
                 if (oi < max - 1) {
                     buf[oi] = '%';
                     oi += 1;
                 }
+            } else if (c == 'n') {
+                if (args[ai] >= 0x10000) storeInteger(trace.addr(args[ai]), length, oi);
+                ai += 1;
+            } else if (c == 'Z') {
+                oi = if (length == .long)
+                    emitPadded(Char, buf, oi, max, field, "", 0, countedText(u16, args[ai]))
+                else
+                    emitPadded(Char, buf, oi, max, field, "", 0, countedText(u8, args[ai]));
+                ai += 1;
             } else {
                 // An unsupported conversion still consumes its argument, or
                 // every conversion after it reads one slot too early.
@@ -1398,4 +1467,41 @@ test "swscanf stores wide text for %s and narrow text for %S" {
     try testing.expectEqual(@as(i32, 2), swscanf_impl(input, std.unicode.utf8ToUtf16LeStringLiteral("%s %S"), @intFromPtr(&args)));
     try testing.expectEqualSlices(u8, &.{ 0xAC, 0x20, '5', 0, 0, 0, 0xEE }, page[0..7]);
     try testing.expectEqualSlices(u8, &.{ 'o', 'k', 0, 0xEE }, page[64..68]);
+}
+
+test "sprintf %a prints the exact binary value, %n the count and %Z a counted string" {
+    if (comptime !platform.host_pointers_fit_u32 or !platform.is_native) return error.SkipZigTest;
+    var buf: [128]u8 = undefined;
+    const expectFloat = struct {
+        fn f(out: []u8, want: []const u8, format: [*:0]const u8, value: f64) !void {
+            try testing.expectEqualStrings(want, out[0..x86_vsnprintf(out.ptr, out.len, format, @intFromPtr(&value))]);
+        }
+    }.f;
+    try expectFloat(&buf, "0x1.8000000000000p+0", "%a", 1.5);
+    try expectFloat(&buf, "-0X1.999999999999AP-4", "%A", -0.1);
+    try expectFloat(&buf, "0x0.0000000000000p+0", "%a", 0);
+    try expectFloat(&buf, "0x0.0000000000001p-1022", "%a", 5e-324);
+    try expectFloat(&buf, "0x1p+1", "%.0a", 2.5);
+    try expectFloat(&buf, "0x2p+0", "%.0a", 1.5);
+    try expectFloat(&buf, "+0x001.4p+3", "%+011.1a", 10);
+    try expectFloat(&buf, "   inf", "%06a", std.math.inf(f64));
+
+    const page = try platform.mmap(null, 4096, false, -1, 0, false, false);
+    defer platform.munmap(page);
+    @memset(page, 0xEE);
+    const base: u32 = @intCast(@intFromPtr(page.ptr));
+    var args = [_]u32{ 42, base, base + 8, 0, 7 };
+    try testing.expectEqualStrings("42 7", buf[0..x86_vsnprintf(&buf, buf.len, "%d%n%hn%n %d", @intFromPtr(&args))]);
+    try testing.expectEqual(2, std.mem.readInt(u32, page[0..4], .little));
+    try testing.expectEqualSlices(u8, &.{ 2, 0, 0xEE }, page[8..11]);
+
+    // {Length, MaximumLength, Buffer}, with no terminator after the text.
+    std.mem.writeInt(u16, page[16..18], 3, .little);
+    std.mem.writeInt(u32, page[20..24], base + 32, .little);
+    @memcpy(page[32..38], "abcXYZ");
+    std.mem.writeInt(u16, page[48..50], 4, .little);
+    std.mem.writeInt(u32, page[52..56], base + 64, .little);
+    @memcpy(page[64..70], "h\x00i\x00!\x00");
+    var strings = [_]u32{ base + 16, base + 48, 0 };
+    try testing.expectEqualStrings("  abc|hi|(null)", buf[0..x86_vsnprintf(&buf, buf.len, "%5Z|%wZ|%Z", @intFromPtr(&strings))]);
 }
