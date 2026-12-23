@@ -273,6 +273,11 @@ const AUDIO_RING_SIZE = 131072;
 let audioRing = new Float32Array(AUDIO_RING_SIZE);
 let audioRingW = 0;
 let audioRingR = 0;
+// Callbacks in a row that found nothing to play. A running context keeps
+// the audio device and its render thread awake even for silence, so it is
+// suspended at the limit (about 5 s at 44.1 kHz) and the next samples resume it.
+let audioIdleCallbacks = 0;
+const AUDIO_IDLE_LIMIT = 50;
 function setupAudio(sampleRate, channels, bitsPerSample) {
     audioSampleRate = sampleRate;
     audioChannels = channels;
@@ -282,18 +287,21 @@ function setupAudio(sampleRate, channels, bitsPerSample) {
     audioGainNode = audioCtx.createGain();
     audioGainNode.gain.value = audioMuted.val ? 0.0 : audioVolume.val;
     audioProcessor = audioCtx.createScriptProcessor(4096, 0, channels);
+    audioIdleCallbacks = 0;
     audioProcessor.onaudioprocess = function(e) {
         var nch = e.outputBuffer.numberOfChannels;
-        var len = e.outputBuffer.getChannelData(0).length;
-        var needed = len * nch;
+        var outputs = Array.from({ length: nch }, (_, ch) => e.outputBuffer.getChannelData(ch));
+        var len = outputs[0].length;
         var avail = (audioRingW - audioRingR + AUDIO_RING_SIZE) % AUDIO_RING_SIZE;
-        if (avail < needed) {
-            for (var ch = 0; ch < nch; ch++) e.outputBuffer.getChannelData(ch).fill(0);
+        if (avail < len * nch) {
+            for (var output of outputs) output.fill(0);
+            if (++audioIdleCallbacks === AUDIO_IDLE_LIMIT) e.target.context.suspend().catch(function(){});
             return;
         }
+        audioIdleCallbacks = 0;
         for (var i = 0; i < len; i++) {
             for (var ch = 0; ch < nch; ch++) {
-                e.outputBuffer.getChannelData(ch)[i] = audioRing[audioRingR];
+                outputs[ch][i] = audioRing[audioRingR];
                 audioRingR = (audioRingR + 1) % AUDIO_RING_SIZE;
             }
         }
@@ -317,9 +325,15 @@ function handleAudioData(data) {
             audioRingW = (audioRingW + 1) % AUDIO_RING_SIZE;
         }
     }
+    if (audioIdleCallbacks >= AUDIO_IDLE_LIMIT) {
+        audioIdleCallbacks = 0;
+        audioCtx.resume();
+    }
 }
+// Browsers hold a new context suspended until a gesture; one suspended for
+// silence is resumed by its next samples instead.
 function resumeAudio() {
-    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+    if (audioCtx && audioCtx.state === 'suspended' && audioIdleCallbacks < AUDIO_IDLE_LIMIT) audioCtx.resume();
 }
 document.addEventListener('click', resumeAudio);
 document.addEventListener('keydown', resumeAudio);
