@@ -178,8 +178,8 @@ fn commonFileDialog(comptime C: type, lpofn_ptr: usize, is_save: bool) i32 {
     const o = ofn orelse return 0;
     if (!storeFileName(C, o, path)) return 0;
     if ((o.Flags & w32.OFN_ENABLEHOOK) != 0 and o.lpfnHook != 0) {
-        var err: u32 = 0;
-        _ = user32_state.callWndProcSafe(o.lpfnHook, 0xBEEF, w32.WM_INITDIALOG, 0, @bitCast(lpofn_ptr), &err);
+        // The structure's own address, so a hook that edits it is seen.
+        _ = @import("../com.zig").callGuest(o.lpfnHook, .{ 0xBEEF, w32.WM_INITDIALOG, 0, lpofn_ptr });
     }
     return 1;
 }

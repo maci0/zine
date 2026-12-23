@@ -8,11 +8,9 @@ const std = @import("std");
 const trace = @import("../../trace.zig");
 const w32cc = @import("../../calling_convention.zig");
 const shared = @import("../shared.zig");
-const com = @import("com.zig");
+const ole_com = @import("com.zig");
+const com = @import("../com.zig");
 const platform = @import("../../platform.zig");
-const comPtr = @import("../../x86/thunks.zig").comPtr;
-const noop = @import("../com_noop.zig").noop;
-const failing = @import("../com_noop.zig").failing;
 
 /// CLSID for WbemLocator: {4590F811-1D3A-11D0-891F-00AA004B2E24}
 pub const CLSID_WbemLocator = [16]u8{
@@ -39,7 +37,7 @@ const WBEM_E_NOT_SUPPORTED: u32 = 0x8004100C;
 
 /// A slot zine does not implement; `argc` counts `this`.
 fn unsupported(comptime argc: usize) u32 {
-    return failing(argc, WBEM_E_NOT_SUPPORTED);
+    return com.failing(argc, WBEM_E_NOT_SUPPORTED);
 }
 
 /// The interface pointer guest code holds: one 32-bit slot naming the vtable.
@@ -52,9 +50,9 @@ fn Object(comptime method_count: usize) type {
 
         fn init(self: *Self, methods: [method_count]u32) void {
             self.vtable[0..3].* = .{
-                comPtr(comQueryInterface, "IUnknown::QueryInterface"),
-                comPtr(comAddRef, "IUnknown::AddRef"),
-                comPtr(comRelease, "IUnknown::Release"),
+                com.method(comQueryInterface),
+                com.method(comAddRef),
+                com.method(comRelease),
             };
             self.vtable[3..].* = methods;
             self.vtable_ptr = @truncate(@intFromPtr(&self.vtable));
@@ -72,7 +70,7 @@ var unsecured_obj: Object(1) = .{};
 /// Fills the vtables in wbemcli.h order. The callee pops the arguments, so
 /// each slot's count is ABI.
 pub fn registerVtables() void {
-    wbem_locator_obj.init(.{comPtr(wbemLocatorConnectServer, "IWbemLocator::ConnectServer")});
+    wbem_locator_obj.init(.{com.method(wbemLocatorConnectServer)});
     wbem_services_obj.init(.{
         unsupported(6), // OpenNamespace
         unsupported(2), // CancelAsyncCall
@@ -89,9 +87,9 @@ pub fn registerVtables() void {
         unsupported(5), // PutInstanceAsync
         unsupported(5), // DeleteInstance
         unsupported(5), // DeleteInstanceAsync
-        comPtr(wbemServicesCreateInstanceEnum, "IWbemServices::CreateInstanceEnum"),
+        com.method(wbemServicesCreateInstanceEnum),
         unsupported(5), // CreateInstanceEnumAsync
-        comPtr(wbemServicesExecQuery, "IWbemServices::ExecQuery"),
+        com.method(wbemServicesExecQuery),
         unsupported(6), // ExecQueryAsync
         unsupported(6), // ExecNotificationQuery
         unsupported(6), // ExecNotificationQueryAsync
@@ -99,15 +97,15 @@ pub fn registerVtables() void {
         unsupported(7), // ExecMethodAsync
     });
     wbem_enum_obj.init(.{
-        comPtr(wbemEnumReset, "IEnumWbemClassObject::Reset"),
-        comPtr(wbemEnumNext, "IEnumWbemClassObject::Next"),
+        com.method(wbemEnumReset),
+        com.method(wbemEnumNext),
         unsupported(3), // NextAsync
         unsupported(2), // Clone
         unsupported(3), // Skip
     });
     wbem_class_obj.init(.{
         unsupported(2), // GetQualifierSet
-        comPtr(wbemClassGet, "IWbemClassObject::Get"),
+        com.method(wbemClassGet),
         unsupported(5), // Put
         unsupported(2), // Delete
         unsupported(5), // GetNames
@@ -137,13 +135,13 @@ pub fn registerVtables() void {
         unsupported(3), // GetNames
         unsupported(2), // BeginEnumeration
         unsupported(4), // Next
-        noop(1, null), // EndEnumeration
-        noop(4, null), // SetValue
-        failing(4, WBEM_E_NOT_FOUND), // GetValue
-        noop(3, null), // DeleteValue
-        noop(1, null), // DeleteAll
+        com.noop(1, null), // EndEnumeration
+        com.noop(4, null), // SetValue
+        com.failing(4, WBEM_E_NOT_FOUND), // GetValue
+        com.noop(3, null), // DeleteValue
+        com.noop(1, null), // DeleteAll
     });
-    unsecured_obj.init(.{comPtr(unsecuredCreateObjectStub, "IUnsecuredApartment::CreateObjectStub")});
+    unsecured_obj.init(.{com.method(unsecuredCreateObjectStub)});
 }
 
 // --- IWbemLocator ---
@@ -364,7 +362,7 @@ fn setVariantSmbios(pVal: usize) void {
 }
 
 fn allocBstrFromAscii(comptime str: []const u8) usize {
-    const bstr = com.allocateBstr(null, str.len) orelse return 0;
+    const bstr = ole_com.allocateBstr(null, str.len) orelse return 0;
     for (bstr[0..str.len], str) |*unit, char| unit.* = char;
     return @intFromPtr(bstr);
 }
@@ -429,24 +427,13 @@ test "WMI vtables hold 32-bit slots whose methods pop their own arguments" {
     try std.testing.expectEqual(@as(u32, @truncate(@intFromPtr(&wbem_context_obj))), ppv);
     try std.testing.expectEqual(@as(u32, @truncate(@intFromPtr(&wbem_services_obj.vtable))), wbem_services_obj.vtable_ptr);
 
-    // Argument bytes per slot, `this` included, from wbemcli.h.
-    const services = [_]u32{ 12, 4, 4, 24, 8, 12, 24, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 24, 24, 24, 24, 32, 28 };
-    const class = [_]u32{ 12, 4, 4, 8, 24, 20, 8, 20, 8, 24, 4, 12, 8, 12, 12, 12, 12, 12, 8, 20, 20, 8, 8, 20, 4, 12, 12 };
-    const enumerator = [_]u32{ 12, 4, 4, 4, 20, 12, 8, 12 };
-    const context = [_]u32{ 12, 4, 4, 8, 12, 8, 16, 4, 16, 16, 12, 4 };
-    try expectArgumentBytes(&services, &wbem_services_obj.vtable);
-    try expectArgumentBytes(&class, &wbem_class_obj.vtable);
-    try expectArgumentBytes(&enumerator, &wbem_enum_obj.vtable);
-    try expectArgumentBytes(&context, &wbem_context_obj.vtable);
-}
-
-fn expectArgumentBytes(expected: []const u32, vtable: []const u32) !void {
-    const thunks = @import("../../x86/thunks.zig");
-    try std.testing.expectEqual(expected.len, vtable.len);
-    for (expected, vtable, 0..) |bytes, method, slot| {
-        errdefer std.debug.print("vtable slot {d}\n", .{slot});
-        try std.testing.expectEqual(bytes, thunks.getImportInfo(method).param_bytes);
-    }
+    // Argument counts, `this` included, from wbemcli.h.
+    try com.expectArity("31162365555555555556666687", &wbem_services_obj.vtable);
+    try com.expectArity("311265252613233333255225133", &wbem_class_obj.vtable);
+    try com.expectArity("31115323", &wbem_enum_obj.vtable);
+    try com.expectArity("311232414431", &wbem_context_obj.vtable);
+    try com.expectArity("3119", &wbem_locator_obj.vtable);
+    try com.expectArity("3113", &unsecured_obj.vtable);
 }
 
 test "a WMI enumerator yields one object and starts over after Reset" {
