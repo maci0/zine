@@ -464,11 +464,20 @@
     bindDemoControls();
   }
 
+  let consoleScrollPending = false;
+
   function appendConsole(text, cls) {
     const el = $("demo-console");
     if (!el) return;
     el.append(cls ? makeElement("span", cls, text) : text);
-    el.scrollTop = el.scrollHeight;
+    // Reading scrollHeight lays the page out; once per frame is enough for a
+    // guest that prints a line at a time.
+    if (consoleScrollPending) return;
+    consoleScrollPending = true;
+    requestAnimationFrame(() => {
+      consoleScrollPending = false;
+      el.scrollTop = el.scrollHeight;
+    });
   }
 
   function updateInputBadge() {
