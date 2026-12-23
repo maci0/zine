@@ -8,11 +8,8 @@
   let activeDll = null;
   let fnPage = 1;
   let cachedWasmBytes = null;
-  let cachedDemoExe = null;
-  let cachedGbEmuExe = null;
-  const cachedRoms = new Map();
+  const cachedAssets = new Map();
   let activeWorker = null;
-  let activeInputSab = null;
   let activeInputView = null;
   let displayScale = 3;
   let guestWidth = 160;
@@ -52,11 +49,37 @@
     return "status-stub";
   }
 
+  function makeElement(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    el.textContent = text;
+    return el;
+  }
+
+  function makeButton(className, text, onClick) {
+    const btn = makeElement("button", className, text);
+    btn.type = "button";
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  function makeDllButton(name, stem) {
+    return makeButton("dll-btn", name, (ev) => {
+      // Overview rows navigate on click too.
+      ev.stopPropagation();
+      navigate("#dll/" + stem);
+    });
+  }
+
+  /** Appends a table cell holding `content`, a string or an element. */
+  function addCell(tr, content, className) {
+    const td = makeElement("td", className, "");
+    td.append(content);
+    tr.appendChild(td);
+  }
+
   function makeStatusPill(status) {
-    const span = document.createElement("span");
-    span.className = "status-pill " + statusClass(status);
-    span.textContent = status;
-    return span;
+    return makeElement("span", "status-pill " + statusClass(status), status);
   }
 
   function makeStackBar(counts) {
@@ -87,16 +110,11 @@
     link.href = url;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    const code = document.createElement("code");
-    code.textContent = line ? file + ":" + line : file;
-    link.appendChild(code);
+    link.appendChild(makeElement("code", "", line ? file + ":" + line : file));
     td.appendChild(link);
     if (target) {
       td.appendChild(document.createTextNode(" "));
-      const fnCode = document.createElement("span");
-      fnCode.className = "kind-tag";
-      fnCode.textContent = "(" + target + ")";
-      td.appendChild(fnCode);
+      td.appendChild(makeElement("span", "kind-tag", "(" + target + ")"));
     }
     return td;
   }
@@ -176,16 +194,12 @@
     const wrap = $("category-filters");
     wrap.textContent = "";
     for (const cat of cats) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "win2k-btn";
-      btn.textContent = cat;
-      btn.setAttribute("aria-pressed", cat === activeCategory ? "true" : "false");
-      btn.addEventListener("click", () => {
+      const btn = makeButton("win2k-btn", cat, () => {
         activeCategory = cat;
         renderCategoryFilters();
         renderOverviewTable();
       });
+      btn.setAttribute("aria-pressed", cat === activeCategory ? "true" : "false");
       wrap.appendChild(btn);
     }
   }
@@ -232,46 +246,15 @@
       tr.className = "clickable-row";
       tr.addEventListener("click", () => navigate("#dll/" + d.stem));
 
-      const tdName = document.createElement("td");
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "dll-btn";
-      btn.textContent = d.name;
-      btn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        navigate("#dll/" + d.stem);
-      });
-      tdName.appendChild(btn);
-      tr.appendChild(tdName);
-
-      const tdCat = document.createElement("td");
-      tdCat.textContent = d.category;
-      tr.appendChild(tdCat);
-
-      const tdTot = document.createElement("td");
-      tdTot.className = "num";
-      tdTot.textContent = String(d.counts.total);
-      tr.appendChild(tdTot);
-
-      const tdBar = document.createElement("td");
-      tdBar.appendChild(makeStackBar(d.counts));
-      tr.appendChild(tdBar);
-
+      addCell(tr, makeDllButton(d.name, d.stem));
+      addCell(tr, d.category);
+      addCell(tr, String(d.counts.total), "num");
+      addCell(tr, makeStackBar(d.counts));
       for (const val of [d.counts.full, d.counts.partial, d.counts.stub]) {
-        const td = document.createElement("td");
-        td.className = "num";
-        td.textContent = String(val);
-        tr.appendChild(td);
+        addCell(tr, String(val), "num");
       }
-
-      const tdStd = document.createElement("td");
-      tdStd.textContent = d.standalone ? "Yes" : "No";
-      tr.appendChild(tdStd);
-
-      const tdNotes = document.createElement("td");
-      tdNotes.textContent = d.notes;
-      tr.appendChild(tdNotes);
-
+      addCell(tr, d.standalone ? "Yes" : "No");
+      addCell(tr, d.notes);
       tbody.appendChild(tr);
     }
   }
@@ -307,10 +290,7 @@
       d.wasmOnly ? "WASM only" : "Linux / macOS / WASI",
     ];
     for (const text of chips) {
-      const span = document.createElement("span");
-      span.className = "meta-chip";
-      span.textContent = text;
-      meta.appendChild(span);
+      meta.appendChild(makeElement("span", "meta-chip", text));
     }
 
     $("detail-com-callout").classList.toggle("hidden", !d.comVtables);
@@ -343,23 +323,9 @@
     for (const e of filtered) {
       const tr = document.createElement("tr");
 
-      const tdName = document.createElement("td");
-      const code = document.createElement("code");
-      code.textContent = e[0];
-      tdName.appendChild(code);
-      tr.appendChild(tdName);
-
-      const tdKind = document.createElement("td");
-      const kSpan = document.createElement("span");
-      kSpan.className = "kind-tag";
-      kSpan.textContent = e[1];
-      tdKind.appendChild(kSpan);
-      tr.appendChild(tdKind);
-
-      const tdStatus = document.createElement("td");
-      tdStatus.appendChild(makeStatusPill(e[2]));
-      tr.appendChild(tdStatus);
-
+      addCell(tr, makeElement("code", "", e[0]));
+      addCell(tr, makeElement("span", "kind-tag", e[1]));
+      addCell(tr, makeStatusPill(e[2]));
       tr.appendChild(makeSourceCell(e[3], e[4], e[5]));
       tbody.appendChild(tr);
     }
@@ -398,32 +364,10 @@
     for (const f of slice) {
       const tr = document.createElement("tr");
 
-      const tdDll = document.createElement("td");
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "dll-btn";
-      btn.textContent = f.dllName;
-      btn.addEventListener("click", () => navigate("#dll/" + f.dllStem));
-      tdDll.appendChild(btn);
-      tr.appendChild(tdDll);
-
-      const tdName = document.createElement("td");
-      const code = document.createElement("code");
-      code.textContent = f.name;
-      tdName.appendChild(code);
-      tr.appendChild(tdName);
-
-      const tdKind = document.createElement("td");
-      const kSpan = document.createElement("span");
-      kSpan.className = "kind-tag";
-      kSpan.textContent = f.kind;
-      tdKind.appendChild(kSpan);
-      tr.appendChild(tdKind);
-
-      const tdStatus = document.createElement("td");
-      tdStatus.appendChild(makeStatusPill(f.status));
-      tr.appendChild(tdStatus);
-
+      addCell(tr, makeDllButton(f.dllName, f.dllStem));
+      addCell(tr, makeElement("code", "", f.name));
+      addCell(tr, makeElement("span", "kind-tag", f.kind));
+      addCell(tr, makeStatusPill(f.status));
       tr.appendChild(makeSourceCell(f.file, f.line, f.target));
       tbody.appendChild(tr);
     }
@@ -431,35 +375,20 @@
     const pager = $("fn-pagination");
     pager.textContent = "";
     if (totalPages > 1) {
-      const prev = document.createElement("button");
-      prev.type = "button";
-      prev.className = "win2k-btn";
-      prev.textContent = "< Previous";
-      prev.disabled = fnPage <= 1;
-      prev.addEventListener("click", () => {
-        fnPage -= 1;
-        renderFunctionsTable();
-        window.scrollTo({ top: 0, behavior: "smooth" });
-      });
-
-      const info = document.createElement("span");
-      info.className = "result-count";
-      info.textContent = "Page " + fnPage + " / " + totalPages;
-
-      const next = document.createElement("button");
-      next.type = "button";
-      next.className = "win2k-btn";
-      next.textContent = "Next >";
-      next.disabled = fnPage >= totalPages;
-      next.addEventListener("click", () => {
-        fnPage += 1;
-        renderFunctionsTable();
-        window.scrollTo({ top: 0, behavior: "smooth" });
-      });
-
-      pager.appendChild(prev);
-      pager.appendChild(info);
-      pager.appendChild(next);
+      const pageButton = (label, step, disabled) => {
+        const btn = makeButton("win2k-btn", label, () => {
+          fnPage += step;
+          renderFunctionsTable();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        });
+        btn.disabled = disabled;
+        return btn;
+      };
+      pager.append(
+        pageButton("< Previous", -1, fnPage <= 1),
+        makeElement("span", "result-count", "Page " + fnPage + " / " + totalPages),
+        pageButton("Next >", 1, fnPage >= totalPages)
+      );
     }
   }
 
@@ -536,14 +465,7 @@
   function appendConsole(text, cls) {
     const el = $("demo-console");
     if (!el) return;
-    if (cls) {
-      const span = document.createElement("span");
-      span.className = cls;
-      span.textContent = text;
-      el.appendChild(span);
-    } else {
-      el.appendChild(document.createTextNode(text));
-    }
+    el.append(cls ? makeElement("span", cls, text) : text);
     el.scrollTop = el.scrollHeight;
   }
 
@@ -663,17 +585,22 @@
     audioNextTime += buf.duration;
   }
 
+  function releaseWorker(worker) {
+    worker.terminate();
+    if (activeWorker === worker) {
+      activeWorker = null;
+      activeInputView = null;
+    }
+    $("demo-stop").disabled = true;
+  }
+
   function stopDemoWorker() {
     if (activeWorker) {
       if (activeInputView) {
         Atomics.store(activeInputView, SAB_STOP_FLAG, 1);
         Atomics.notify(activeInputView, SAB_SLEEP_LOCK, 1);
       }
-      activeWorker.terminate();
-      activeWorker = null;
-      activeInputSab = null;
-      activeInputView = null;
-      $("demo-stop").disabled = true;
+      releaseWorker(activeWorker);
       lastFps = 0;
       updateGuestStats();
       appendConsole("\n[Worker terminated by user]\n", "console-err");
@@ -698,18 +625,14 @@
     return cachedWasmBytes;
   }
 
-  async function ensureSiteAsset(path, cacheTarget) {
-    if (cacheTarget === "demo" && cachedDemoExe) return cachedDemoExe;
-    if (cacheTarget === "gbemu" && cachedGbEmuExe) return cachedGbEmuExe;
-    if (cachedRoms.has(path)) return cachedRoms.get(path);
+  async function ensureSiteAsset(path) {
+    if (cachedAssets.has(path)) return cachedAssets.get(path);
     const resp = await fetch(path);
     if (!resp.ok) {
       throw new Error(path + " not found (HTTP " + resp.status + "). Built automatically by GitHub Pages workflow.");
     }
     const bytes = new Uint8Array(await resp.arrayBuffer());
-    if (cacheTarget === "demo") cachedDemoExe = bytes;
-    else if (cacheTarget === "gbemu") cachedGbEmuExe = bytes;
-    else cachedRoms.set(path, bytes);
+    cachedAssets.set(path, bytes);
     return bytes;
   }
 
@@ -730,11 +653,9 @@
       activeWorker = worker;
       $("demo-stop").disabled = false;
 
-      activeInputSab = null;
       activeInputView = null;
       if (typeof SharedArrayBuffer !== "undefined" && window.crossOriginIsolated) {
-        activeInputSab = new SharedArrayBuffer(4096);
-        activeInputView = new Int32Array(activeInputSab);
+        activeInputView = new Int32Array(new SharedArrayBuffer(4096));
       }
 
       const canvas = $("demo-canvas");
@@ -789,39 +710,21 @@
         } else if (msg.type === "done") {
           appendConsole("\n[Process exited with status " + msg.exitCode + " in " + msg.elapsedMs + " ms]\n", "console-meta");
           setStatus("WASM run finished (exit " + msg.exitCode + ", " + msg.elapsedMs + " ms)");
-          worker.terminate();
-          if (activeWorker === worker) {
-            activeWorker = null;
-            activeInputSab = null;
-            activeInputView = null;
-          }
-          $("demo-stop").disabled = true;
+          releaseWorker(worker);
         } else if (msg.type === "error") {
           appendConsole("\n[WASM runtime error: " + msg.message + "]\n", "console-err");
           setStatus("WASM error: " + msg.message);
-          worker.terminate();
-          if (activeWorker === worker) {
-            activeWorker = null;
-            activeInputSab = null;
-            activeInputView = null;
-          }
-          $("demo-stop").disabled = true;
+          releaseWorker(worker);
         }
       };
 
       worker.onerror = (ev) => {
         appendConsole("\n[Worker error: " + ev.message + "]\n", "console-err");
         setStatus("Worker error");
-        worker.terminate();
-        if (activeWorker === worker) {
-          activeWorker = null;
-          activeInputSab = null;
-          activeInputView = null;
-        }
-        $("demo-stop").disabled = true;
+        releaseWorker(worker);
       };
 
-      worker.postMessage({ wasmBytes, args, env, files: vfsFiles, inputSab: activeInputSab });
+      worker.postMessage({ wasmBytes, args, env, files: vfsFiles, inputSab: activeInputView && activeInputView.buffer });
       if (focusCanvas && canvas) {
         canvas.focus();
       }
@@ -869,11 +772,16 @@
     $("demo-run-custom-rom").disabled = !selectedCustomRom;
   }
 
+  function showLaunchError(err) {
+    $("demo-console").textContent = "";
+    appendConsole("[Error] " + err.message + "\n", "console-err");
+  }
+
   async function launchBuiltinRom(romUrl, vfsRomName, label) {
     try {
       const [emuBytes, romBytes] = await Promise.all([
-        ensureSiteAsset("site/gbemu.exe", "gbemu"),
-        ensureSiteAsset(romUrl, null),
+        ensureSiteAsset("site/gbemu.exe"),
+        ensureSiteAsset(romUrl),
       ]);
       const titleEl = $("demo-win-title");
       if (titleEl) titleEl.textContent = "Starting " + label + "...";
@@ -886,8 +794,7 @@
         true
       );
     } catch (err) {
-      $("demo-console").textContent = "";
-      appendConsole("[Error] " + err.message + "\n", "console-err");
+      showLaunchError(err);
     }
   }
 
@@ -904,11 +811,10 @@
 
     $("demo-run-pe").addEventListener("click", async () => {
       try {
-        const exeBytes = await ensureSiteAsset("site/demo.exe", "demo");
+        const exeBytes = await ensureSiteAsset("site/demo.exe");
         await runWasmCommand(["zine", "/drive_c/demo.exe"], { "/drive_c/demo.exe": exeBytes }, false);
       } catch (err) {
-        $("demo-console").textContent = "";
-        appendConsole("[Error] " + err.message + "\n", "console-err");
+        showLaunchError(err);
       }
     });
 
@@ -1023,26 +929,18 @@
       if (!selectedCustomExe) return;
       const extraRaw = ($("demo-args").value || "").trim();
       const extra = extraRaw ? extraRaw.split(/\s+/) : [];
-      const filesObj = {};
-      for (const [k, v] of userVfsFiles.entries()) {
-        filesObj[k] = v;
-      }
-      runWasmCommand(["zine", selectedCustomExe, ...extra], filesObj, true);
+      runWasmCommand(["zine", selectedCustomExe, ...extra], Object.fromEntries(userVfsFiles), true);
     });
 
     $("demo-run-custom-rom").addEventListener("click", async () => {
       if (!selectedCustomRom) return;
       try {
-        const emuBytes = await ensureSiteAsset("site/gbemu.exe", "gbemu");
+        const emuBytes = await ensureSiteAsset("site/gbemu.exe");
         const romName = selectedCustomRom.replace(/^\/drive_c\//, "");
-        const filesObj = { "/drive_c/gbemu.exe": emuBytes };
-        for (const [k, v] of userVfsFiles.entries()) {
-          filesObj[k] = v;
-        }
+        const filesObj = { "/drive_c/gbemu.exe": emuBytes, ...Object.fromEntries(userVfsFiles) };
         await runWasmCommand(["zine", "/drive_c/gbemu.exe", "C:\\" + romName], filesObj, true);
       } catch (err) {
-        $("demo-console").textContent = "";
-        appendConsole("[Error] " + err.message + "\n", "console-err");
+        showLaunchError(err);
       }
     });
   }
