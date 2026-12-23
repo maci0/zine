@@ -20,6 +20,11 @@ const ERROR_READ_FAULT = 30;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_INVALID_ADDRESS = 487;
 const ERROR_INVALID_HANDLE = 6;
+const ERROR_NEGATIVE_SEEK = 131;
+const GENERIC_READ: u32 = 0x8000_0000;
+const GENERIC_WRITE: u32 = 0x4000_0000;
+const INVALID_SET_FILE_POINTER = 0xFFFFFFFF;
+const ERROR_NO_MORE_FILES = 18;
 const ERROR_DISK_FULL = 112;
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
@@ -263,7 +268,6 @@ pub fn CreateFileA(lpFileName_ptr: usize, dwDesiredAccess: u32, dwShareMode: u32
         // directory resolution, so avoid redundant retries here. Honor
         // dwDesiredAccess: read-only opens go straight to O_RDONLY instead of
         // probing O_RDWR first.
-        const GENERIC_WRITE: u32 = 0x4000_0000;
         const GENERIC_ALL: u32 = 0x1000_0000;
         const FILE_WRITE_DATA: u32 = 0x0002;
         const FILE_APPEND_DATA: u32 = 0x0004;
@@ -384,14 +388,16 @@ fn unregisterNativeMap(addr: usize) void {
 pub fn CreateFileMappingA(hFile: usize, lpFileMappingAttributes: usize, flProtect: u32, dwMaximumSizeHigh: u32, dwMaximumSizeLow: u32, lpName_ptr: usize) callconv(w32cc.WINAPI) usize {
     _ = lpFileMappingAttributes;
     _ = flProtect;
-    _ = dwMaximumSizeHigh;
+    return createFileMapping(hFile, @as(u64, dwMaximumSizeHigh) << 32 | dwMaximumSizeLow, if (lpName_ptr != 0) trace.c_span(lpName_ptr) else "");
+}
+
+fn createFileMapping(hFile: usize, max_size: u64, name: []const u8) usize {
     const fd = handleToFd(hFile);
-    const name = if (lpName_ptr != 0) trace.c_span(lpName_ptr) else "";
-    if (trace.enable_tracing) trace.print("KERNEL32: CreateFileMappingA(hFile={d}, max_size={d}, name='{s}')\n", .{ fd, dwMaximumSizeLow, name });
+    if (trace.enable_tracing) trace.print("KERNEL32: CreateFileMappingA(hFile={d}, max_size={d}, name='{s}')\n", .{ fd, max_size, name });
 
     // A repeat create of a live name opens the existing mapping: hand back
     // its handle, report ERROR_ALREADY_EXISTS, and never extend the file
-    // again (a retry with a larger dwMaximumSizeLow must not grow it —
+    // again (a retry with a larger size must not grow it —
     // the first create owns the size).
     {
         mapping_mutex.lock();
@@ -405,17 +411,17 @@ pub fn CreateFileMappingA(hFile: usize, lpFileMappingAttributes: usize, flProtec
     // INVALID_HANDLE_VALUE (pagefile-backed) mappings have no file to
     // extend, but still take a slot: a named repeat must find them.
     if (hFile == 0xFFFFFFFF) return alloc_mapping(-2, name) orelse 0;
-    if (dwMaximumSizeLow > 0) {
+    if (max_size > 0) {
         const file = host_io.fileFromFd(fd);
         if (host_io.statFile(file)) |stat| {
-            if (stat.size < dwMaximumSizeLow) {
-                if (trace.enable_tracing) trace.print("KERNEL32: extending file to {d}\n", .{dwMaximumSizeLow});
+            if (stat.size < max_size) {
+                if (trace.enable_tracing) trace.print("KERNEL32: extending file to {d}\n", .{max_size});
                 // A mapping of a file that was never extended faults past
                 // the current size; handing back a handle anyway makes
                 // the guest's later MapViewOfFile fail far from the cause.
                 // Fail here, where the extend is known to have failed.
-                host_io.setLength(file, @intCast(dwMaximumSizeLow)) catch |err| {
-                    log.err("CreateFileMappingA(hFile={d}, max_size={d}): extending the file failed: {t}", .{ fd, dwMaximumSizeLow, err });
+                host_io.setLength(file, max_size) catch |err| {
+                    log.err("CreateFileMappingA(hFile={d}, max_size={d}): extending the file failed: {t}", .{ fd, max_size, err });
                     kernel32_error.SetLastError(ERROR_WRITE_FAULT);
                     return 0;
                 };
@@ -693,26 +699,35 @@ pub fn CloseHandle(hObject: usize) callconv(w32cc.WINAPI) i32 {
 
 /// Moves the file pointer of the specified file.
 /// Implementation status: Partially implemented
-pub fn SetFilePointer(hFile: usize, lDistanceToMove: i32, lpDistanceToMoveHigh: usize, dwMoveMethod: u32) callconv(w32cc.WINAPI) u32 {
-    const fd = handleToFd(hFile);
-    if (trace.enable_tracing) trace.print("KERNEL32: SetFilePointer(hFile={d}, dist={d}, method={d})\n", .{ fd, lDistanceToMove, dwMoveMethod });
-
-    const file = host_io.fileFromFd(fd);
-
-    // MoveMethod 0/1/2 map directly to POSIX SEEK_SET/CUR/END.
-    if (dwMoveMethod > 2) return 0xFFFFFFFF;
-    const final_pos = if (comptime builtin.target.os.tag == .windows)
-        @as(i64, -1)
-    else
-        platform.lseek(file.handle, lDistanceToMove, dwMoveMethod);
-    if (final_pos < 0) return 0xFFFFFFFF;
-    if (lpDistanceToMoveHigh != 0) {
-        const high = @as(*i32, @ptrFromInt(lpDistanceToMoveHigh));
-        high.* = @intCast(final_pos >> 32);
-    }
+pub fn SetFilePointer(hFile: usize, lDistanceToMove: i32, lpDistanceToMoveHigh: ?*align(1) i32, dwMoveMethod: u32) callconv(w32cc.WINAPI) u32 {
+    // The high half, when given, makes the low one its unsigned continuation.
+    const distance: i64 = if (lpDistanceToMoveHigh) |high| @as(i64, high.*) << 32 | @as(u32, @bitCast(lDistanceToMove)) else lDistanceToMove;
+    const final_pos = seekFile("SetFilePointer", hFile, distance, dwMoveMethod) orelse return INVALID_SET_FILE_POINTER;
+    if (lpDistanceToMoveHigh) |high| high.* = @intCast(final_pos >> 32);
+    // A position with this low half reads as a failure unless the last error
+    // says otherwise.
+    if (@as(u32, @truncate(@as(u64, @bitCast(final_pos)))) == INVALID_SET_FILE_POINTER) kernel32_error.SetLastError(0);
 
     if (trace.enable_tracing) trace.print("KERNEL32: SetFilePointer -> {d}\n", .{final_pos});
     return @intCast(final_pos & 0xFFFFFFFF);
+}
+
+/// Moves the file pointer; null with the last error set when it cannot move.
+fn seekFile(label: []const u8, hFile: usize, distance: i64, dwMoveMethod: u32) ?i64 {
+    const fd = handleToFd(hFile);
+    if (trace.enable_tracing) trace.print("KERNEL32: {s}(hFile={d}, dist={d}, method={d})\n", .{ label, fd, distance, dwMoveMethod });
+    // MoveMethod 0/1/2 map directly to POSIX SEEK_SET/CUR/END.
+    if (dwMoveMethod > 2) {
+        kernel32_error.SetLastError(ERROR_INVALID_PARAMETER);
+        return null;
+    }
+    if (comptime builtin.target.os.tag == .windows) return null;
+    const handle = host_io.fileFromFd(fd).handle;
+    const pos = platform.lseek(handle, distance, dwMoveMethod);
+    if (pos >= 0) return pos;
+    // A handle that has a position refused this one for lying before the start.
+    kernel32_error.SetLastError(if (platform.lseek(handle, 0, 1) >= 0) ERROR_NEGATIVE_SEEK else ERROR_INVALID_HANDLE);
+    return null;
 }
 
 /// Reads data from the specified file or I/O device.
@@ -1675,13 +1690,12 @@ pub fn OpenFileMappingW(dwDesiredAccess: u32, bInheritHandle: i32, lpName: usize
 /// a wide create finds the narrow create's stored name (and vice versa)
 /// instead of reading wide bytes as CP1252 (first char + NUL).
 pub fn CreateFileMappingW(hFile: usize, lpFileMappingAttributes: usize, flProtect: u32, dwMaximumSizeHigh: u32, dwMaximumSizeLow: u32, lpName_ptr: usize) callconv(w32cc.WINAPI) usize {
-    if (lpName_ptr == 0) {
-        return CreateFileMappingA(hFile, lpFileMappingAttributes, flProtect, dwMaximumSizeHigh, dwMaximumSizeLow, 0);
-    }
+    _ = lpFileMappingAttributes;
+    _ = flProtect;
     var narrow_buf: [512]u8 = undefined;
-    const name = ansi.narrowWide(trace.c_span_w(lpName_ptr), &narrow_buf);
+    const name = if (lpName_ptr != 0) ansi.narrowWide(trace.c_span_w(lpName_ptr), &narrow_buf) else "";
     if (name.len >= 511) return 0;
-    return CreateFileMappingA(hFile, lpFileMappingAttributes, flProtect, dwMaximumSizeHigh, dwMaximumSizeLow, @intFromPtr(name.ptr));
+    return createFileMapping(hFile, @as(u64, dwMaximumSizeHigh) << 32 | dwMaximumSizeLow, name);
 }
 
 /// Retrieves file system attributes for a specified file or directory (wide-string version).
@@ -1735,21 +1749,10 @@ pub fn GetFileSizeEx(hFile: usize, lpFileSize: usize) callconv(w32cc.WINAPI) i32
 
 /// Moves the file pointer of the specified file.
 /// Implementation status: Partially implemented
-pub fn SetFilePointerEx(hFile: usize, liDistanceToMove_lo: u32, liDistanceToMove_hi: u32, lpNewFilePointer: usize, dwMoveMethod: u32) callconv(w32cc.WINAPI) i32 {
-    const fd = handleToFd(hFile);
+pub fn SetFilePointerEx(hFile: usize, liDistanceToMove_lo: u32, liDistanceToMove_hi: u32, lpNewFilePointer: ?*align(1) i64, dwMoveMethod: u32) callconv(w32cc.WINAPI) i32 {
     const distance = @as(i64, @bitCast((@as(u64, liDistanceToMove_hi) << 32) | @as(u64, liDistanceToMove_lo)));
-    if (trace.enable_tracing) trace.print("KERNEL32: SetFilePointerEx(hFile={d}, dist={d}, method={d})\n", .{ fd, distance, dwMoveMethod });
-
-    const file = host_io.fileFromFd(fd);
-
-    // MoveMethod 0/1/2 map directly to POSIX SEEK_SET/CUR/END.
-    if (dwMoveMethod > 2) return 0;
-    const seek_res = platform.lseek(file.handle, distance, dwMoveMethod);
-    if (seek_res < 0) return 0;
-
-    if (lpNewFilePointer != 0) {
-        @as(*i64, @ptrFromInt(lpNewFilePointer)).* = seek_res;
-    }
+    const pos = seekFile("SetFilePointerEx", hFile, distance, dwMoveMethod) orelse return 0;
+    if (lpNewFilePointer) |new| new.* = pos;
     return 1;
 }
 
@@ -2904,12 +2907,90 @@ fn expectFailure(code: u32, failure: usize, result: usize) !void {
     kernel32_error.SetLastError(0);
 }
 
+test "failed file calls say why" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    var dir: TestDir = try .init();
+    defer dir.deinit();
+    try dir.tmp.dir.writeFile(runtime.io(), .{ .sub_path = "here.txt", .data = "x" });
+    const Wide = struct {
+        fn z(comptime text: []const u8) usize {
+            return @intFromPtr(std.unicode.utf8ToUtf16LeStringLiteral(text));
+        }
+    };
+    const here = @intFromPtr("here.txt");
+    const gone = @intFromPtr("gone.txt");
+    const no_dir = @intFromPtr("nodir\\x.txt");
+    const new = @intFromPtr("new.txt");
+    const invalid = w32.INVALID_HANDLE_VALUE;
+    const bad_attributes: usize = w32.INVALID_FILE_ATTRIBUTES;
+    var find_a: w32.WIN32_FIND_DATAA = .{};
+    var find_w: [592]u8 = undefined;
+    kernel32_error.SetLastError(0);
+    for ([_][2]usize{ .{ gone, 2 }, .{ no_dir, 3 }, .{ 0, 87 } }) |case| {
+        const code: u32 = @intCast(case[1]);
+        try expectFailure(code, invalid, CreateFileA(case[0], GENERIC_READ, 1, 0, w32.OPEN_EXISTING, 0, 0));
+        try expectFailure(code, bad_attributes, GetFileAttributesA(case[0]));
+        try expectFailure(code, 0, @intCast(DeleteFileA(case[0])));
+        try expectFailure(code, 0, @intCast(MoveFileA(case[0], new)));
+        try expectFailure(code, invalid, FindFirstFileA(case[0], &find_a));
+    }
+    try expectFailure(3, 0, @intCast(MoveFileA(here, no_dir)));
+    try expectFailure(3, invalid, CreateFileA(no_dir, GENERIC_WRITE, 0, 0, w32.CREATE_ALWAYS, 0, 0));
+    try expectFailure(2, invalid, CreateFileW(Wide.z("gone.txt"), GENERIC_READ, 1, 0, w32.OPEN_EXISTING, 0, 0));
+    try expectFailure(3, bad_attributes, GetFileAttributesW(Wide.z("nodir\\x.txt")));
+    try expectFailure(2, 0, @intCast(DeleteFileW(Wide.z("gone.txt"))));
+    try expectFailure(3, invalid, FindFirstFileA(@intFromPtr("nodir\\*.txt"), &find_a));
+    try expectFailure(2, invalid, FindFirstFileW(Wide.z("*.none"), &find_w));
+    try expectFailure(6, 0, @intCast(FindNextFileA(invalid, &find_a)));
+
+    const search = FindFirstFileW(Wide.z("*.txt"), &find_w);
+    try std.testing.expect(search != invalid);
+    defer _ = FindClose(search);
+    try expectFailure(18, 0, @intCast(FindNextFileW(search, &find_w)));
+}
 test "the root of a drive can be searched" {
     if (comptime !platform.is_native) return error.SkipZigTest;
     var find_data: w32.WIN32_FIND_DATAA = .{};
     const search = FindFirstFileA(@intFromPtr("Z:\\*"), &find_data);
     try std.testing.expect(search != w32.INVALID_HANDLE_VALUE);
     try std.testing.expectEqual(1, FindClose(search));
+}
+
+test "file positions are 64 bits wide" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    var dir: TestDir = try .init();
+    defer dir.deinit();
+    const file = CreateFileA(@intFromPtr("big.bin"), GENERIC_READ | GENERIC_WRITE, 0, 0, w32.CREATE_ALWAYS, 0, 0);
+    try std.testing.expect(file != w32.INVALID_HANDLE_VALUE);
+    defer _ = CloseHandle(file);
+
+    // Guests align a LARGE_INTEGER to 4 bytes, not to the 8 of a host i64.
+    var words: [4]u32 align(8) = @splat(0);
+    const high: *align(1) i32 = @ptrCast(&words[1]);
+    high.* = 3;
+    try std.testing.expectEqual(5, SetFilePointer(file, 5, high, 0));
+    try std.testing.expectEqual(3, high.*);
+    const position: *align(1) i64 = @ptrCast(&words[1]);
+    try std.testing.expectEqual(1, SetFilePointerEx(file, 0, 0, position, 1));
+    try std.testing.expectEqual((3 << 32) + 5, position.*);
+    // Without a high word the low one is signed.
+    try std.testing.expectEqual(2, SetFilePointer(file, -3, null, 1));
+
+    // A position ending in 0xFFFFFFFF is told from a failure by the last error.
+    kernel32_error.SetLastError(5);
+    high.* = 0;
+    try std.testing.expectEqual(INVALID_SET_FILE_POINTER, SetFilePointer(file, -1, high, 0));
+    try std.testing.expectEqual(0, kernel32_error.GetLastError());
+    try expectFailure(ERROR_NEGATIVE_SEEK, INVALID_SET_FILE_POINTER, SetFilePointer(file, -1, null, 0));
+    try expectFailure(ERROR_INVALID_PARAMETER, INVALID_SET_FILE_POINTER, SetFilePointer(file, 0, null, 3));
+    try expectFailure(ERROR_INVALID_HANDLE, 0, @intCast(SetFilePointerEx(0x7FFF, 0, 0, null, 0)));
+
+    // The mapping's size has a high half as well; the file is sparse.
+    const mapping = CreateFileMappingA(file, 0, 4, 1, 16, 0);
+    try std.testing.expect(mapping != 0);
+    try std.testing.expectEqual(1, CloseHandle(mapping));
+    try std.testing.expectEqual(1, GetFileSizeEx(file, @intFromPtr(position)));
+    try std.testing.expectEqual((1 << 32) + 16, position.*);
 }
 test "FindFirstFile enumerates matching names in sorted order twice" {
     if (comptime !platform.is_native) return error.SkipZigTest;
