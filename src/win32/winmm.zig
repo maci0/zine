@@ -1,10 +1,51 @@
 //! Windows Multimedia (WINMM.dll) implementation.
 const std = @import("std");
 const env = @import("../loader/env.zig");
+const com = @import("com.zig");
 const trace = @import("../trace.zig");
 const renderer = @import("../gui/renderer.zig");
 const dsound_stubs = @import("dsound.zig");
 const stubs = @import("winmm/multimedia.zig");
+
+const MMSYSERR_BADDEVICEID = 2;
+const MMSYSERR_INVALHANDLE = 5;
+const MMSYSERR_NODRIVER = 6;
+const MMSYSERR_NOTSUPPORTED = 8;
+const JOYERR_UNPLUGGED = 167;
+const MCIERR_DEVICE_NOT_INSTALLED = 306;
+
+/// Functions of devices there are none of, with their argument count and result.
+const absent = .{
+    .{ "auxGetDevCapsA", "3", MMSYSERR_BADDEVICEID },
+    .{ "auxGetDevCapsW", "3", MMSYSERR_BADDEVICEID },
+    .{ "auxGetVolume", "2", MMSYSERR_BADDEVICEID },
+    .{ "auxSetVolume", "2", MMSYSERR_BADDEVICEID },
+    .{ "midiOutGetDevCapsW", "3", MMSYSERR_BADDEVICEID },
+    .{ "mixerGetDevCapsW", "3", MMSYSERR_BADDEVICEID },
+    .{ "mixerOpen", "5", MMSYSERR_BADDEVICEID },
+    .{ "waveInOpen", "6", MMSYSERR_BADDEVICEID },
+    .{ "mixerClose", "1", MMSYSERR_INVALHANDLE },
+    .{ "waveInAddBuffer", "3", MMSYSERR_INVALHANDLE },
+    .{ "waveInClose", "1", MMSYSERR_INVALHANDLE },
+    .{ "waveInPrepareHeader", "3", MMSYSERR_INVALHANDLE },
+    .{ "waveInReset", "1", MMSYSERR_INVALHANDLE },
+    .{ "waveInStart", "1", MMSYSERR_INVALHANDLE },
+    .{ "waveInUnprepareHeader", "3", MMSYSERR_INVALHANDLE },
+    .{ "joyGetDevCapsA", "3", MMSYSERR_NODRIVER },
+    .{ "mixerGetControlDetailsA", "3", MMSYSERR_NODRIVER },
+    .{ "mixerGetControlDetailsW", "3", MMSYSERR_NODRIVER },
+    .{ "mixerGetID", "3", MMSYSERR_NODRIVER },
+    .{ "mixerGetLineControlsA", "3", MMSYSERR_NODRIVER },
+    .{ "mixerGetLineControlsW", "3", MMSYSERR_NODRIVER },
+    .{ "mixerGetLineInfoA", "3", MMSYSERR_NODRIVER },
+    .{ "mixerGetLineInfoW", "3", MMSYSERR_NODRIVER },
+    .{ "mixerMessage", "4", MMSYSERR_NODRIVER },
+    .{ "mixerSetControlDetails", "3", MMSYSERR_NODRIVER },
+    .{ "waveInMessage", "4", MMSYSERR_NOTSUPPORTED },
+    .{ "waveOutMessage", "4", MMSYSERR_NOTSUPPORTED },
+    .{ "mciSendCommandA", "4", MCIERR_DEVICE_NOT_INSTALLED },
+    .{ "joyGetPosEx", "2", JOYERR_UNPLUGGED },
+};
 
 /// Registers WINMM.dll functions with the environment.
 /// Implementation status: Partially implemented
@@ -22,25 +63,12 @@ pub fn register(environment: *env.Environment) !void {
 
     const kernel32 = @import("kernel32.zig");
     try environment.addBuiltinExportComptime(m, "PlaySoundW", stubs.stub_PlaySoundA);
-    try environment.addBuiltinExportComptime(m, "auxGetDevCapsW", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "mixerGetDevCapsW", kernel32.stub_args3);
     try environment.addBuiltinExportComptime(m, "waveOutGetNumDevs", stubs.stub_waveOutGetNumDevs);
     try environment.addBuiltinExportComptime(m, "waveInGetNumDevs", kernel32.stub_args0);
     try environment.addBuiltinExportComptime(m, "mixerGetNumDevs", kernel32.stub_args0);
-    try environment.addBuiltinExportComptime(m, "mixerGetControlDetailsW", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "mixerGetLineControlsW", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "mixerSetControlDetails", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "waveOutGetDevCapsW", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "midiOutGetDevCapsW", kernel32.stub_args3);
+    try environment.addBuiltinExportComptime(m, "waveOutGetDevCapsW", stubs.waveOutGetDevCapsW);
     try environment.addBuiltinExportComptime(m, "midiOutGetNumDevs", kernel32.stub_args0);
-    try environment.addBuiltinExportComptime(m, "mixerOpen", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "mixerGetID", kernel32.stub_args3);
     try environment.addBuiltinExportComptime(m, "auxGetNumDevs", kernel32.stub_args0);
-    try environment.addBuiltinExportComptime(m, "waveOutMessage", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "waveInMessage", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "mixerClose", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "mixerGetLineInfoW", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "mixerMessage", kernel32.stub_args4);
 
     // --- MSS32.DLL required WINMM imports ---
     // waveOut functions
@@ -62,31 +90,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "midiOutPrepareHeader", kernel32.stub_args3);
     try environment.addBuiltinExportComptime(m, "midiOutUnprepareHeader", kernel32.stub_args3);
 
-    // aux functions (A variants)
-    try environment.addBuiltinExportComptime(m, "auxGetDevCapsA", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "auxGetVolume", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "auxSetVolume", kernel32.stub_args2);
-
-    // mixer functions (A variants)
-    try environment.addBuiltinExportComptime(m, "mixerGetControlDetailsA", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "mixerGetLineInfoA", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "mixerGetLineControlsA", kernel32.stub_args3);
-
-    // mci
-    try environment.addBuiltinExportComptime(m, "mciSendCommandA", kernel32.stub_args4);
-
-    // waveIn functions
-    try environment.addBuiltinExportComptime(m, "waveInOpen", kernel32.stub_args6);
-    try environment.addBuiltinExportComptime(m, "waveInClose", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "waveInReset", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "waveInStart", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "waveInAddBuffer", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "waveInPrepareHeader", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "waveInUnprepareHeader", kernel32.stub_args3);
-
-    // --- hgb.exe WINMM stubs (joystick) ---
-    try environment.addBuiltinExportComptime(m, "joyGetPosEx", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "joyGetDevCapsA", kernel32.stub_args3);
+    // There is no mixer, auxiliary, recording, MCI or joystick device.
+    inline for (absent) |e| try environment.addBuiltinExportComptime(m, e[0], @field(com.Answering(e[2], "WINMM: " ++ e[0]), e[1]));
 
     renderer.on_volume_change = &handleVolumeFromUI;
 }
@@ -129,6 +134,16 @@ test "volume: non-finite linear gain is silence, not full volume" {
     handleVolumeFromUI(1.0);
     try testing.expectEqual(@as(u32, 0xFFFF_FFFF), stubs.waveoutVolume());
     try testing.expectEqual(@as(i32, 0), dsound_stubs.dsoundVolume());
+}
+
+test "functions of absent devices do not succeed" {
+    const testing = std.testing;
+    var environment = env.Environment.init(testing.allocator);
+    defer environment.deinit();
+    try register(&environment);
+    inline for (absent) |e| try testing.expect(e[2] != 0);
+    // A guest polls the joystick until JOYERR_NOERROR, 0.
+    try testing.expectEqual(@as(usize, 167), com.Answering(JOYERR_UNPLUGGED, null).@"2"(0, 0));
 }
 
 test "volume: waveOut level rounds to nearest instead of truncating" {

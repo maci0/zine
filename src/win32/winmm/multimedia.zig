@@ -386,27 +386,36 @@ pub fn stub_waveOutUnprepareHeader(_: u32, pwh: usize, _: u32) callconv(w32cc.WI
     return 0;
 }
 
-/// MMRESULT waveOutGetDevCapsA(UINT uDeviceID, LPWAVEOUTCAPS pwoc, UINT cbwoc)
+/// MMRESULT waveOutGetDevCaps(UINT uDeviceID, LPWAVEOUTCAPS pwoc, UINT cbwoc), with
+/// the name in `Unit`s.
+fn waveOutCaps(comptime Unit: type, pwoc: usize, cbwoc: u32) u32 {
+    if (trace.enable_tracing) trace.print("WINMM: waveOutGetDevCaps" ++ (if (Unit == u8) "A" else "W") ++ "\n", .{});
+    if (pwoc == 0) return 11; // MMSYSERR_INVALPARAM
+    var caps: extern struct {
+        wMid: u16 = 1,
+        wPid: u16 = 1,
+        vDriverVersion: u32 = 0,
+        szPname: [32]Unit = @splat(0),
+        dwFormats: u32 = 0xFFF, // All standard formats
+        wChannels: u16 = 2,
+        wReserved1: u16 = 0,
+        dwSupport: u32 = 0x0C, // WAVECAPS_VOLUME | WAVECAPS_LRVOLUME
+    } = .{};
+    for ("Zine Audio", caps.szPname[0..10]) |letter, *unit| unit.* = letter;
+    const bytes = std.mem.asBytes(&caps);
+    const len = @min(cbwoc, bytes.len);
+    @memcpy(@as([*]u8, @ptrFromInt(trace.addr(pwoc)))[0..len], bytes[0..len]);
+    return 0;
+}
+
 /// Implementation status: Partially implemented
 pub fn waveOutGetDevCapsA(_: u32, pwoc: usize, cbwoc: u32) callconv(w32cc.WINAPI) u32 {
-    if (trace.enable_tracing) trace.print("WINMM: waveOutGetDevCapsA\n", .{});
-    if (pwoc != 0 and cbwoc >= 52) {
-        // Fill WAVEOUTCAPS struct
-        @memset(@as([*]u8, @ptrFromInt(trace.addr(pwoc)))[0..cbwoc], 0);
-        // wMid = 1, wPid = 1 (generic)
-        @as(*align(1) u16, @ptrFromInt(trace.addr(pwoc))).* = 1;
-        @as(*align(1) u16, @ptrFromInt(trace.addr(pwoc + 2))).* = 1;
-        // szPname = "Zine Audio"
-        const name = "Zine Audio";
-        @memcpy(@as([*]u8, @ptrFromInt(trace.addr(pwoc + 8)))[0..name.len], name);
-        // dwFormats - support common formats
-        @as(*align(1) u32, @ptrFromInt(trace.addr(pwoc + 40))).* = 0xFFF; // All standard formats
-        // wChannels = 2
-        @as(*align(1) u16, @ptrFromInt(trace.addr(pwoc + 44))).* = 2;
-        // dwSupport
-        @as(*align(1) u32, @ptrFromInt(trace.addr(pwoc + 48))).* = 0x0C; // WAVECAPS_VOLUME | WAVECAPS_LRVOLUME
-    }
-    return 0;
+    return waveOutCaps(u8, pwoc, cbwoc);
+}
+
+/// Implementation status: Partially implemented
+pub fn waveOutGetDevCapsW(_: u32, pwoc: usize, cbwoc: u32) callconv(w32cc.WINAPI) u32 {
+    return waveOutCaps(u16, pwoc, cbwoc);
 }
 
 /// Implementation status: Stub
@@ -588,4 +597,16 @@ test "waveOutOpen takes the PCM formats, and a query opens nothing" {
     try std.testing.expectEqual(dsound.OutputFormat{ .rate = 11025, .channels = 2, .bits = 8 }, waveout_format);
     try std.testing.expect(handle != 0);
     try std.testing.expectEqual(@as(u32, 11), waveOutOpen(@intFromPtr(&handle), 0, 0, 0, 0, 0));
+}
+
+test "waveOutGetDevCaps fills the structure of either width" {
+    const testing = std.testing;
+    var narrow: [14]u32 = @splat(0xAAAAAAAA);
+    try testing.expectEqual(@as(u32, 0), waveOutGetDevCapsA(0, @intFromPtr(&narrow), 52));
+    try testing.expectEqualStrings("Zine Audio\x00", std.mem.asBytes(&narrow)[8..19]);
+    try testing.expectEqual([4]u32{ 0xFFF, 2, 0x0C, 0xAAAAAAAA }, narrow[10..14].*);
+    var wide: [22]u32 = @splat(0xAAAAAAAA);
+    try testing.expectEqual(@as(u32, 0), waveOutGetDevCapsW(0, @intFromPtr(&wide), 84));
+    try testing.expectEqual([2]u32{ 'Z' | 'i' << 16, 'n' | 'e' << 16 }, wide[2..4].*);
+    try testing.expectEqual([4]u32{ 0xFFF, 2, 0x0C, 0xAAAAAAAA }, wide[18..22].*);
 }

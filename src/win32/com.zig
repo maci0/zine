@@ -71,42 +71,47 @@ pub fn failing(comptime argc: usize, comptime hresult: u32) u32 {
 }
 
 fn stub(comptime argc: usize, comptime result: u32, comptime message: ?[]const u8) u32 {
-    const by_argc = struct {
+    return method(@field(Answering(result, message), std.fmt.comptimePrint("{d}", .{argc})));
+}
+
+/// Functions named after their number of stdcall arguments, which ignore them and
+/// return `result`.
+pub fn Answering(comptime result: u32, comptime message: ?[]const u8) type {
+    return struct {
         inline fn ok() usize {
             if (message) |text| {
                 if (trace.enable_tracing) trace.print(text ++ "\n", .{});
             }
             return result;
         }
-        fn @"1"(_: usize) callconv(w32cc.WINAPI) usize {
+        pub fn @"1"(_: usize) callconv(w32cc.WINAPI) usize {
             return ok();
         }
-        fn @"2"(_: usize, _: usize) callconv(w32cc.WINAPI) usize {
+        pub fn @"2"(_: usize, _: usize) callconv(w32cc.WINAPI) usize {
             return ok();
         }
-        fn @"3"(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+        pub fn @"3"(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
             return ok();
         }
-        fn @"4"(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+        pub fn @"4"(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
             return ok();
         }
-        fn @"5"(_: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+        pub fn @"5"(_: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
             return ok();
         }
-        fn @"6"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+        pub fn @"6"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
             return ok();
         }
-        fn @"7"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+        pub fn @"7"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
             return ok();
         }
-        fn @"8"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+        pub fn @"8"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
             return ok();
         }
-        fn @"9"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+        pub fn @"9"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
             return ok();
         }
     };
-    return method(@field(by_argc, std.fmt.comptimePrint("{d}", .{argc})));
 }
 
 /// Memory for pixels or samples that Lock hands to the guest: like
@@ -126,6 +131,13 @@ pub fn noInterface(_: usize, _: usize, ppvObj: usize) callconv(w32cc.WINAPI) i32
 /// IDirect3DDevice7/8::GetInfo: S_FALSE, there are no driver statistics.
 pub fn getInfo(_: usize, _: u32, _: usize, _: u32) callconv(w32cc.WINAPI) i32 {
     return 1;
+}
+
+/// IDirect3DDevice3/7/8::ValidateDevice: any state takes one pass.
+pub fn validateDevice(_: usize, passes: usize) callconv(w32cc.WINAPI) i32 {
+    if (passes == 0) return @bitCast(@as(u32, 0x80070057)); // E_INVALIDARG
+    @as(*align(1) u32, @ptrFromInt(passes)).* = 1;
+    return 0;
 }
 
 /// Vtable entry for `func`, whose stdcall arguments the guest passes as

@@ -19,10 +19,13 @@ pub fn stub_get_timer_highest_delay() callconv(w32cc.WINAPI) u32 {
     return 1000;
 }
 
-/// Implementation status: Partially implemented
-pub fn waveOutOpen(_: usize, _: u32, _: u32, _: u32) callconv(w32cc.WINAPI) usize {
+/// S32 AIL_waveOutOpen(HDIGDRIVER *drvr, LPHWAVEOUT *lphWaveOut, S32 wDeviceID, LPWAVEFORMAT lpFormat)
+/// Fails, as nothing plays samples.
+/// Implementation status: Stub
+pub fn waveOutOpen(driver: usize, _: usize, _: u32, _: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("MSS32: AIL_waveOutOpen\n", .{});
-    return 0xBEEF0030; // Fake digital driver handle
+    if (driver != 0) @as(*align(1) u32, @ptrFromInt(trace.addr(driver))).* = 0;
+    return 6; // MMSYSERR_NODRIVER
 }
 
 /// Implementation status: Stub
@@ -44,13 +47,11 @@ pub fn stub_open_stream(_: usize, filename: usize, _: u32) callconv(w32cc.WINAPI
     return 0xBEEF0032; // Fake stream handle
 }
 
+/// void AIL_sample_ms_position(HSAMPLE S, S32 *total_milliseconds, S32 *current_milliseconds)
 /// Implementation status: Stub
-pub fn stub_noop0() callconv(w32cc.WINAPI) void {}
-/// Implementation status: Stub
-pub fn stub_noop1(_: usize) callconv(w32cc.WINAPI) void {}
-/// Implementation status: Stub
-pub fn stub_noop2(_: usize, _: usize) callconv(w32cc.WINAPI) void {}
-/// Implementation status: Stub
-pub fn stub_noop3(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) void {}
-/// Implementation status: Stub
-pub fn stub_noop5(_: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) void {}
+pub fn ms_position(_: usize, total: usize, current: usize) callconv(w32cc.WINAPI) usize {
+    for ([_]usize{ total, current }) |out| {
+        if (out != 0) @as(*align(1) u32, @ptrFromInt(trace.addr(out))).* = 0;
+    }
+    return 0;
+}
