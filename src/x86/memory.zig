@@ -227,9 +227,10 @@ pub const GuestMemory = struct {
     /// returns how many landed in bounds; the rest read as zero, as from
     /// repeated `read32`. One check for the whole span when it fits, because
     /// native-call dispatch reads the argument block on every API call.
-    pub fn readDwords(self: *const GuestMemory, addr: u32, out: *[16]u32) usize {
-        if (self.hostBytes(addr, @sizeOf([16]u32))) |bytes| {
-            @memcpy(std.mem.asBytes(out), bytes);
+    pub fn readDwords(self: *const GuestMemory, addr: u32, out: []u32) usize {
+        const len = out.len * @sizeOf(u32);
+        if (self.readRangeInBounds(addr, len)) {
+            @memcpy(std.mem.sliceAsBytes(out), self.range(addr, len));
             return out.len;
         }
         for (out, 0..) |*dword, i| {
