@@ -484,6 +484,8 @@ pub const DeviceContext = struct {
     map_mode: i32,
     /// Where LineTo starts.
     position: w32.POINT = .{},
+    /// Whether it draws on the selected bitmap only, never on the screen.
+    memory: bool = false,
 };
 
 /// A DC slot that belongs to no handle: handle 0 with the Win32 defaults for

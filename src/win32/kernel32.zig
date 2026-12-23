@@ -64,7 +64,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetFileAttributesW", kernel32_file.GetFileAttributesW);
     try environment.addBuiltinExportComptime(m, "SetFileAttributesA", kernel32_file.stub_SetFileAttributesA);
     try environment.addBuiltinExportComptime(m, "GetStdHandle", kernel32_file.GetStdHandle);
-    try environment.addBuiltinExportComptime(m, "SetStdHandle", kernel32_file.stub_SetStdHandle);
+    try environment.addBuiltinExportComptime(m, "SetStdHandle", kernel32_file.SetStdHandle);
     try environment.addBuiltinExportComptime(m, "FlushFileBuffers", kernel32_file.FlushFileBuffers);
     try environment.addBuiltinExportComptime(m, "DeleteFileA", kernel32_file.DeleteFileA);
     try environment.addBuiltinExportComptime(m, "FindFirstFileA", kernel32_file.FindFirstFileA);
@@ -149,13 +149,13 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "TerminateProcess", kernel32_process.stub_TerminateProcess);
     try environment.addBuiltinExportComptime(m, "SetPriorityClass", kernel32_process.stub_SetPriorityClass);
     try environment.addBuiltinExportComptime(m, "SetThreadPriority", kernel32_process.stub_SetThreadPriority);
-    try environment.addBuiltinExportComptime(m, "ResumeThread", kernel32_process.stub_ResumeThread);
-    try environment.addBuiltinExportComptime(m, "SuspendThread", kernel32_process.stub_SuspendThread);
+    try environment.addBuiltinExportComptime(m, "ResumeThread", kernel32_process.ResumeThread);
+    try environment.addBuiltinExportComptime(m, "SuspendThread", kernel32_process.SuspendThread);
     try environment.addBuiltinExportComptime(m, "GetProcessTimes", stub_args5);
     try environment.addBuiltinExportComptime(m, "GetThreadTimes", stub_args5);
     try environment.addBuiltinExportComptime(m, "GetExitCodeProcess", kernel32_process.GetExitCodeProcess);
     try environment.addBuiltinExportComptime(m, "DebugBreak", stub_args0);
-    try environment.addBuiltinExportComptime(m, "SetHandleInformation", kernel32_process.stub_SetHandleInformation);
+    try environment.addBuiltinExportComptime(m, "SetHandleInformation", kernel32_process.SetHandleInformation);
     try environment.addBuiltinExportComptime(m, "CreatePipe", kernel32_process.CreatePipe);
     try environment.addBuiltinExportComptime(m, "PeekNamedPipe", stub_args6); // stub — returns 0 (no data)
     try environment.addBuiltinExportComptime(m, "SetNamedPipeHandleState", stub_args4); // stub — returns 0
@@ -210,6 +210,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "CreateEventA", kernel32_sync.CreateEventA);
     try environment.addBuiltinExportComptime(m, "SetEvent", kernel32_sync.SetEvent);
     try environment.addBuiltinExportComptime(m, "ResetEvent", kernel32_sync.ResetEvent);
+    try environment.addBuiltinExportComptime(m, "PulseEvent", kernel32_sync.PulseEvent);
     try environment.addBuiltinExportComptime(m, "OpenEventA", kernel32_sync.OpenEventA);
     try environment.addBuiltinExportComptime(m, "CreateMutexA", kernel32_sync.CreateMutexA);
     try environment.addBuiltinExportComptime(m, "ReleaseMutex", kernel32_sync.ReleaseMutex);
@@ -353,7 +354,7 @@ pub fn register(environment: *env.Environment) !void {
 
     // W variants needed by win2k apps
     try environment.addBuiltinExportComptime(m, "GetModuleHandleW", kernel32_process.GetModuleHandleW);
-    try environment.addBuiltinExportComptime(m, "CreateEventW", kernel32_sync.CreateEventA);
+    try environment.addBuiltinExportComptime(m, "CreateEventW", kernel32_sync.CreateEventW);
     try environment.addBuiltinExportComptime(m, "GetStartupInfoW", kernel32_process.GetStartupInfoA);
     try environment.addBuiltinExportComptime(m, "GlobalReAlloc", kernel32_mem.GlobalReAlloc);
     try environment.addBuiltinExportComptime(m, "GetProfileIntW", stub_args3);
@@ -414,8 +415,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetDiskFreeSpaceExW", stub_args4);
     try environment.addBuiltinExportComptime(m, "GetTempPathW", kernel32_file.GetTempPathW);
     try environment.addBuiltinExportComptime(m, "GetTempFileNameW", kernel32_file.GetTempFileNameW);
-    try environment.addBuiltinExportComptime(m, "CreateMutexW", kernel32_sync.CreateMutexA);
-    try environment.addBuiltinExportComptime(m, "OpenMutexW", kernel32_sync.OpenMutexA);
+    try environment.addBuiltinExportComptime(m, "CreateMutexW", kernel32_sync.CreateMutexW);
+    try environment.addBuiltinExportComptime(m, "OpenMutexW", kernel32_sync.OpenMutexW);
     try environment.addBuiltinExportComptime(m, "SetProcessShutdownParameters", kernel32_console.stub_ret_true_2);
     try environment.addBuiltinExportComptime(m, "GetPriorityClass", kernel32_process.stub_GetPriorityClass);
     try environment.addBuiltinExportComptime(m, "SetProcessAffinityMask", kernel32_console.stub_ret_true_2);
@@ -479,12 +480,12 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "RtlCaptureStackBackTrace", stub_args4);
 
     // --- 7-Zip KERNEL32 stubs ---
-    try environment.addBuiltinExportComptime(m, "OpenEventW", kernel32_sync.OpenEventA);
+    try environment.addBuiltinExportComptime(m, "OpenEventW", kernel32_sync.OpenEventW);
     try environment.addBuiltinExportComptime(m, "OpenFileMappingW", kernel32_file.OpenFileMappingW);
     try environment.addBuiltinExportComptime(m, "GetDiskFreeSpaceW", stub_args5);
     try environment.addBuiltinExportComptime(m, "GetLogicalDriveStringsW", stub_args2);
-    try environment.addBuiltinExportComptime(m, "CreateSemaphoreW", kernel32_sync.CreateSemaphoreA);
-    try environment.addBuiltinExportComptime(m, "OpenSemaphoreW", kernel32_sync.OpenSemaphoreA);
+    try environment.addBuiltinExportComptime(m, "CreateSemaphoreW", kernel32_sync.CreateSemaphoreW);
+    try environment.addBuiltinExportComptime(m, "OpenSemaphoreW", kernel32_sync.OpenSemaphoreW);
     try environment.addBuiltinExportComptime(m, "DosDateTimeToFileTime", kernel32_time.DosDateTimeToFileTime);
 }
 

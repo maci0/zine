@@ -504,10 +504,7 @@ pub fn main(init: std.process.Init) !void {
             }
         }
 
-        // _acmdln: track guest VA for ensureGuestArgs
-        if (environment.resolveExport("MSVCRT.dll", "_acmdln")) |acmdln_exp| {
-            stubs_msvcrt.msvcrt_acmdln_guest = acmdln_exp.addr;
-        }
+        @import("win32/msvcrt/process.zig").locateCommandLineExports(&environment);
     }
 
     const browser_ui = @import("gui/browser_ui.zig");
@@ -544,20 +541,10 @@ pub fn main(init: std.process.Init) !void {
     stubs_msvcrt.global_argc = @intCast(app_args.items.len - 1);
     stubs_msvcrt.global_argv = app_args.items.ptr;
 
-    // _acmdln in guest memory, so the CRT reads it through the
-    // interpreter's address translation.
-    {
-        const cmdline_guest_va = thunk_guest_mem.guestAlloc(4096);
-        if (cmdline_guest_va != 0) {
-            _ = @import("win32/kernel32/process.zig").writeCommandLine(combined_buf[cmdline_guest_va - preferred_base ..][0..4096], app_args.items);
-            stubs_msvcrt.msvcrt_acmdln = cmdline_guest_va;
-
-            if (stubs_msvcrt.msvcrt_acmdln_guest != 0) {
-                const acmdln_offset = @as(u32, @intCast(stubs_msvcrt.msvcrt_acmdln_guest)) - preferred_base;
-                @as(*align(1) u32, @ptrCast(combined_buf[acmdln_offset..].ptr)).* = cmdline_guest_va;
-            }
-        }
-    }
+    const cmdline_buf = try allocator.alloc(u8, 4096);
+    _ = @import("win32/kernel32/process.zig").writeCommandLine(cmdline_buf, app_args.items);
+    stubs_msvcrt.msvcrt_acmdln = @intFromPtr(cmdline_buf.ptr);
+    @import("win32/msvcrt/process.zig").publishCommandLine();
 
     // Set virtual CWD so file opens resolve correctly.
     // On WASI, realpath is not available, so we default to \".\". If the host
@@ -821,6 +808,8 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     const saved_guest_memory = x86_memory.guest_memory;
     const saved_argc = stubs_msvcrt.global_argc;
     const saved_argv = stubs_msvcrt.global_argv;
+    const saved_acmdln = stubs_msvcrt.msvcrt_acmdln;
+    const saved_cmdline_exports = msvcrt_process.command_line_exports;
     const saved_thunk = loader.saveThunkState();
     const child_alloc = std.heap.page_allocator;
     var child_env = Environment.init(child_alloc);
@@ -839,6 +828,8 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
         x86_memory.guest_memory = saved_guest_memory;
         stubs_msvcrt.global_argc = saved_argc;
         stubs_msvcrt.global_argv = saved_argv;
+        stubs_msvcrt.msvcrt_acmdln = saved_acmdln;
+        msvcrt_process.command_line_exports = saved_cmdline_exports;
         loader.restoreThunkState(saved_thunk);
         // The child resolved exports into its own thunk memory; those
         // addresses are gone now, so the parent must resolve them again
@@ -919,6 +910,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
         log.err("wasm: spawn handler: relocating data exports for '{s}' failed: {}", .{ exe_path, e });
         return -1;
     };
+    msvcrt_process.locateCommandLineExports(&child_env);
 
     runner.resolveAllImports(&child_env, child_alloc) catch |e| {
         log.err("wasm: spawn handler: resolving imports for '{s}' failed: {}", .{ exe_path, e });
@@ -951,6 +943,9 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
 
     stubs_msvcrt.global_argc = @intCast(arg_strings.items.len);
     stubs_msvcrt.global_argv = child_argv_ptrs.items.ptr;
+    var child_cmdline: [4096]u8 = undefined;
+    _ = kernel32_process.writeCommandLine(&child_cmdline, child_argv_ptrs.items);
+    stubs_msvcrt.msvcrt_acmdln = @intFromPtr(&child_cmdline);
     kernel32_process.resetCommandLine();
     msvcrt_process.resetGuestArgs();
 
@@ -976,6 +971,7 @@ fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
     child_cpu.fs_base = @truncate(teb_layout.tebBaseAddr());
 
     x86_memory.guest_memory = &child_cpu.memory;
+    msvcrt_process.publishCommandLine();
 
     {
         const res_dir = child_module.parser.getNtHeaders().OptionalHeader.DataDirectory[pe.DIRECTORY_ENTRY_RESOURCE];

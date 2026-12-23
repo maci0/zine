@@ -128,7 +128,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "LineTo", drawing.LineTo);
     try environment.addBuiltinExportComptime(m, "Rectangle", drawing.Rectangle);
     try environment.addBuiltinExportComptime(m, "SetDIBitsToDevice", drawing.SetDIBitsToDevice);
-    try environment.addBuiltinExportComptime(m, "GetDIBits", drawing.stub_GetDIBits);
+    try environment.addBuiltinExportComptime(m, "GetDIBits", drawing.GetDIBits);
     try environment.addBuiltinExportComptime(m, "PatBlt", drawing.PatBlt);
     try environment.addBuiltinExportComptime(m, "ExtTextOutA", drawing.ExtTextOutA);
     try environment.addBuiltinExportComptime(m, "ExtTextOutW", drawing.ExtTextOutW);
@@ -154,7 +154,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "GetPaletteEntries", stub.stub_args(4));
     try environment.addBuiltinExportComptime(m, "GetTextExtentPointW", dc.GetTextExtentPoint32W);
     try environment.addBuiltinExportComptime(m, "PtVisible", stub.stub_args(3));
-    try environment.addBuiltinExportComptime(m, "CreateDIBitmap", stub.stub_args(6));
+    try environment.addBuiltinExportComptime(m, "CreateDIBitmap", drawing.CreateDIBitmap);
     try environment.addBuiltinExportComptime(m, "PlayMetaFile", stub.stub_args(2));
     try environment.addBuiltinExportComptime(m, "SetRectRgn", stub.stub_args(5));
     try environment.addBuiltinExportComptime(m, "FillRgn", stub.stub_args(3));
@@ -184,7 +184,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "SetDIBColorTable", object.SetDIBColorTable);
     try environment.addBuiltinExportComptime(m, "GetNearestPaletteIndex", stub.stub_args(2));
     try environment.addBuiltinExportComptime(m, "ResizePalette", stub.stub_args(2));
-    try environment.addBuiltinExportComptime(m, "SetDIBits", stub.stub_args(7));
+    try environment.addBuiltinExportComptime(m, "SetDIBits", drawing.SetDIBits);
     try environment.addBuiltinExportComptime(m, "CreateRectRgnIndirect", stub.stub_args(1));
     try environment.addBuiltinExportComptime(m, "PolyBezier", stub.stub_args(3));
     try environment.addBuiltinExportComptime(m, "LineDDA", stub.stub_args(6));

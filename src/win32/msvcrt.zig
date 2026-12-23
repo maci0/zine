@@ -33,7 +33,6 @@ pub const setErrno = state.setErrno;
 pub const releaseErrnoForCurrentThread = state.releaseErrnoForCurrentThread;
 pub const msvcrt_mb_cur_max = &state.msvcrt_mb_cur_max;
 pub const msvcrt_acmdln = &state.msvcrt_acmdln;
-pub const msvcrt_acmdln_guest = &state.msvcrt_acmdln_guest;
 pub const msvcrt_wcmdln = &state.msvcrt_wcmdln;
 pub const msvcrt_timezone = &state.msvcrt_timezone;
 pub const msvcrt_daylight = &state.msvcrt_daylight;
@@ -164,6 +163,11 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_ultoa", string.ultoa);
     try environment.addBuiltinExportComptime(m, "strtoul", string.strtoul);
     try environment.addBuiltinExportComptime(m, "strtol", string.strtol);
+    try environment.addBuiltinExportComptime(m, "_atoi64", string.atoi64);
+    try environment.addBuiltinExportComptime(m, "_strtoi64", string.strtoi64);
+    try environment.addBuiltinExportComptime(m, "_strtoui64", string.strtoui64);
+    try environment.addBuiltinExportComptime(m, "_i64toa", string.i64toa);
+    try environment.addBuiltinExportComptime(m, "_ui64toa", string.ui64toa);
     try environment.addBuiltinExportComptime(m, "strerror", misc.stub_ignore_ptr);
 
     // UCRT compatibility (for MinGW-compiled binaries that link against api-ms-win-crt-*)
@@ -174,6 +178,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "__stdio_common_vfprintf", fmt.stdio_common_vfprintf);
     try environment.addBuiltinExportComptime(m, "__stdio_common_vsprintf", fmt.stdio_common_vsprintf);
     try environment.addBuiltinExportComptime(m, "__stdio_common_vfscanf", fmt.stdio_common_vfscanf);
+    try environment.addBuiltinExportComptime(m, "__stdio_common_vsscanf", fmt.stdio_common_vsscanf);
     try environment.addBuiltinExportComptime(m, "_configure_narrow_argv", process.stub_set_app_type);
     try environment.addBuiltinExportComptime(m, "_initialize_narrow_environment", process.stub_set_app_type);
     try environment.addBuiltinExportComptime(m, "_set_new_mode", process.stub_set_app_type);
@@ -201,6 +206,11 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "wcstol", string.wcstol);
     try environment.addBuiltinExportComptime(m, "_wtoi", string.wtoi);
     try environment.addBuiltinExportComptime(m, "_wtol", string.wtoi);
+    try environment.addBuiltinExportComptime(m, "_wtoi64", string.wtoi64);
+    try environment.addBuiltinExportComptime(m, "_wcstoi64", string.wcstoi64);
+    try environment.addBuiltinExportComptime(m, "_wcstoui64", string.wcstoui64);
+    try environment.addBuiltinExportComptime(m, "_i64tow", string.i64tow);
+    try environment.addBuiltinExportComptime(m, "_ui64tow", string.ui64tow);
 
     // File I/O (fd-based)
     try environment.addBuiltinExportComptime(m, "_access", file.access);
@@ -244,7 +254,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "putc", io.fputc);
     try environment.addBuiltinExportComptime(m, "puts", fmt.puts);
     try environment.addBuiltinExportComptime(m, "fputs", fmt.fputs);
-    try environment.addBuiltinExportComptime(m, "ungetc", misc.stub_ignore_i32);
+    try environment.addBuiltinExportComptime(m, "ungetc", io.ungetc);
     try environment.addBuiltinExportComptime(m, "fflush", io.fflush);
     try environment.addBuiltinExportComptime(m, "_flushall", io._flushall);
     try environment.addBuiltinExportComptime(m, "setvbuf", io.setvbuf);
@@ -269,6 +279,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptimeVA(m, "sprintf", fmt.sprintf, 2);
     try environment.addBuiltinExportComptimeVA(m, "swprintf", fmt.swprintf, 2);
     try environment.addBuiltinExportComptimeVA(m, "sscanf", fmt.sscanf, 2);
+    try environment.addBuiltinExportComptimeVA(m, "fscanf", fmt.fscanf, 2);
+    try environment.addBuiltinExportComptimeVA(m, "scanf", fmt.scanf, 1);
     try environment.addBuiltinExportComptime(m, "tmpfile", misc.stub_ignore_ptr);
 
     // Char Types & Locale
@@ -347,6 +359,8 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_errno", misc.errno);
     try environment.addBuiltinExportComptime(m, "__doserrno", misc.errno);
     try environment.addBuiltinExportComptime(m, "_except_handler3", except.except_handler3);
+    try environment.addBuiltinExportComptime(m, "_local_unwind2", except.local_unwind2);
+    try environment.addBuiltinExportComptime(m, "_global_unwind2", except.global_unwind2);
     try environment.addBuiltinExportComptime(m, "_ftime", time_mod.ftime);
     try environment.addBuiltinExportComptime(m, "time", time_mod.time);
     try environment.addBuiltinExportComptime(m, "localtime", time_mod.localtime);
@@ -362,6 +376,10 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "srand", misc.srand);
     try environment.addBuiltinExportComptime(m, "ceil", math.ceil);
     try environment.addBuiltinExportComptime(m, "floor", math.floor);
+    try environment.addBuiltinExportComptime(m, "fmod", math.fmod);
+    try environment.addBuiltinExportComptime(m, "modf", math.modf);
+    try environment.addBuiltinExportComptime(m, "frexp", math.frexp);
+    try environment.addBuiltinExportComptime(m, "ldexp", math.ldexp);
     try environment.addBuiltinExport(m, "_ftol", @intFromPtr(math.ftol));
     try environment.addBuiltinExportComptime(m, "_flsbuf", io.fputc);
     try environment.addBuiltinExportComptime(m, "_filbuf", io.fgetc);
@@ -440,8 +458,11 @@ fn CxxThrowException(pExceptionObject: usize, pThrowInfo: usize) callconv(.c) vo
     // MSVC C++ exception: code = 0xE06D7363, 3 parameters:
     // [0] = magic (0x19930520), [1] = pExceptionObject, [2] = pThrowInfo
     const kernel32_error = @import("kernel32/error.zig");
-    var args = [3]u32{ 0x19930520, @truncate(pExceptionObject), @truncate(pThrowInfo) };
-    kernel32_error.RaiseException(0xE06D7363, 1, 3, @intFromPtr(&args));
+    const cxxeh = @import("msvcrt/cxxeh.zig");
+    var local_args: [3]u32 = undefined;
+    const args = kernel32_error.guestLocal([3]u32, &local_args);
+    args.* = cxxeh.throwArguments(pExceptionObject, pThrowInfo);
+    kernel32_error.RaiseException(cxxeh.cxx_exception, 1, 3, kernel32_error.guestAddress(args));
     // If RaiseException returns, the SEH handler handled it via RtlUnwind+longjmp.
     // The handler already transferred control to the catch block.
     // This return path is a no-op — the caller's code is no longer on the real

@@ -1,5 +1,6 @@
 const std = @import("std");
 const trace = @import("../../trace.zig");
+const x86_memory = @import("../../x86/memory.zig");
 const msvcrt = @import("state.zig");
 const unicase = @import("../../unicase.zig");
 const text_utils = @import("../../text_utils.zig");
@@ -183,8 +184,29 @@ pub fn itow(value: i32, buffer: [*]u16, radix: i32) callconv(.c) [*]u16 {
     return formatLong(u16, value, buffer, radix);
 }
 
+/// Implementation status: Fully implemented
+pub fn i64toa(value: i64, buffer: [*]u8, radix: i32) callconv(.c) [*]u8 {
+    return formatLong(u8, value, buffer, radix);
+}
+
+/// Implementation status: Fully implemented
+pub fn ui64toa(value: u64, buffer: [*]u8, radix: i32) callconv(.c) [*]u8 {
+    return formatLong(u8, value, buffer, radix);
+}
+
+/// Implementation status: Fully implemented
+pub fn i64tow(value: i64, buffer: [*]u16, radix: i32) callconv(.c) [*]u16 {
+    return formatLong(u16, value, buffer, radix);
+}
+
+/// Implementation status: Fully implemented
+pub fn ui64tow(value: u64, buffer: [*]u16, radix: i32) callconv(.c) [*]u16 {
+    return formatLong(u16, value, buffer, radix);
+}
+
 /// Only radix 10 signs a negative value; any other prints its two's
-/// complement bits. The caller's buffer holds 33 units, terminator included.
+/// complement bits. The caller's buffer holds the longest result, one digit per
+/// bit and the terminator.
 fn formatLong(comptime Char: type, value: anytype, buffer: [*]Char, radix: i32) [*]Char {
     // MSVCRT accepts any radix in 2..36; a value outside that has no digit
     // set, and the empty string is the only result the caller can use.
@@ -192,11 +214,12 @@ fn formatLong(comptime Char: type, value: anytype, buffer: [*]Char, radix: i32) 
         buffer[0] = 0;
         return buffer;
     }
-    var text: [32]u8 = undefined;
+    const Unsigned = @Int(.unsigned, @bitSizeOf(@TypeOf(value)));
+    var text: [@bitSizeOf(Unsigned)]u8 = undefined;
     const n = if (radix == 10)
         std.fmt.printInt(&text, value, 10, .lower, .{})
     else
-        std.fmt.printInt(&text, @as(u32, @bitCast(value)), @intCast(radix), .lower, .{});
+        std.fmt.printInt(&text, @as(Unsigned, @bitCast(value)), @intCast(radix), .lower, .{});
     for (buffer[0..n], text[0..n]) |*out, c| out.* = c;
     buffer[n] = 0;
     return buffer;
@@ -208,30 +231,35 @@ pub fn strtoul(str_ptr: usize, end_ptr: usize, radix: i32) callconv(.c) u32 {
     // and pins the result at ULONG_MAX, which is what the C library
     // reports. Wrapping arithmetic would fold "99999999999" to a small
     // positive value.
-    const final_val = parseNarrowLong(str_ptr, end_ptr, radix).toUnsigned();
+    const final_val = parseNarrowLong(str_ptr, end_ptr, radix).toUnsigned(u32);
     if (trace.enable_tracing) trace.print("MSVCRT: strtoul('{s}', {d}) -> {d}\n", .{ trace.c_span(str_ptr), radix, final_val });
     return final_val;
 }
 
-/// One parsed integer. `magnitude` saturates at 2^32, one past ULONG_MAX, so
-/// both conversions can tell an overflow from the largest value.
+/// One parsed integer. `magnitude` is meaningless once `overflow` is set.
 const ParsedLong = struct {
     magnitude: u64 = 0,
+    overflow: bool = false,
     negative: bool = false,
     /// Units consumed; zero when nothing converted.
     end: usize = 0,
 
-    /// strtoul: saturates at ULONG_MAX, then negates modulo 2^32.
-    fn toUnsigned(self: ParsedLong) u32 {
-        const val = std.math.lossyCast(u32, self.magnitude);
+    /// strtoul: saturates at the type's maximum, then negates modulo 2^bits.
+    fn toUnsigned(self: ParsedLong, comptime T: type) T {
+        const val = self.clamp(T, std.math.maxInt(T));
         return if (self.negative) 0 -% val else val;
     }
 
-    /// strtol: saturates at LONG_MIN and LONG_MAX. A bit-cast of the unsigned
+    /// strtol: saturates at the type's limits. A bit-cast of the unsigned
     /// result folds "99999999999" to 1215752191 and "-99999999999" to 1.
-    fn toSigned(self: ParsedLong) i32 {
-        const val: i64 = @intCast(self.magnitude);
-        return std.math.lossyCast(i32, if (self.negative) -val else val);
+    fn toSigned(self: ParsedLong, comptime T: type) T {
+        const Unsigned = @Int(.unsigned, @bitSizeOf(T));
+        const val = self.clamp(Unsigned, @as(Unsigned, std.math.maxInt(T)) + @intFromBool(self.negative));
+        return @bitCast(if (self.negative) 0 -% val else val);
+    }
+
+    fn clamp(self: ParsedLong, comptime T: type, limit: T) T {
+        return if (self.overflow) limit else @intCast(@min(self.magnitude, limit));
     }
 };
 
@@ -260,7 +288,9 @@ fn parseLong(comptime T: type, str: [*]const T, radix: i32) ParsedLong {
     // A long digit run keeps consuming and pins the result instead of
     // wrapping "99999999999" to a small positive value.
     while (digitOf(str[i], base)) |digit| {
-        parsed.magnitude = @min(parsed.magnitude * base + digit, 1 << 32);
+        const scaled, const over = @mulWithOverflow(parsed.magnitude, base);
+        parsed.magnitude, const carry = @addWithOverflow(scaled, digit);
+        parsed.overflow = parsed.overflow or over | carry != 0;
         i += 1;
         parsed.end = i;
     }
@@ -282,7 +312,7 @@ fn parseNarrowLong(str_ptr: usize, end_ptr: usize, radix: i32) ParsedLong {
 
 /// Implementation status: Partially implemented
 pub fn strtol(str_ptr: usize, end_ptr: usize, radix: i32) callconv(.c) i32 {
-    const val = parseNarrowLong(str_ptr, end_ptr, radix).toSigned();
+    const val = parseNarrowLong(str_ptr, end_ptr, radix).toSigned(i32);
     if (trace.enable_tracing) {
         trace.print("MSVCRT: strtol('{s}', {d}) -> {d}\n", .{ trace.c_span(str_ptr), radix, val });
     }
@@ -290,8 +320,23 @@ pub fn strtol(str_ptr: usize, end_ptr: usize, radix: i32) callconv(.c) i32 {
 }
 
 /// Implementation status: Partially implemented
+pub fn strtoi64(str_ptr: usize, end_ptr: usize, radix: i32) callconv(.c) i64 {
+    return parseNarrowLong(str_ptr, end_ptr, radix).toSigned(i64);
+}
+
+/// Implementation status: Partially implemented
+pub fn strtoui64(str_ptr: usize, end_ptr: usize, radix: i32) callconv(.c) u64 {
+    return parseNarrowLong(str_ptr, end_ptr, radix).toUnsigned(u64);
+}
+
+/// Implementation status: Partially implemented
+pub fn atoi64(str_ptr: usize) callconv(.c) i64 {
+    return parseNarrowLong(str_ptr, 0, 10).toSigned(i64);
+}
+
+/// Implementation status: Partially implemented
 pub fn atoi(str_ptr: usize) callconv(.c) i32 {
-    const val = parseNarrowLong(str_ptr, 0, 10).toSigned();
+    const val = parseNarrowLong(str_ptr, 0, 10).toSigned(i32);
     if (trace.enable_tracing) {
         if (str_ptr != 0) {
             trace.print("MSVCRT: atoi('{s}') -> {d} from {x}\n", .{ trace.c_span(str_ptr), val, @returnAddress() });
@@ -430,27 +475,43 @@ pub fn wcsstr(haystack: [*]const u16, needle: [*]const u16) callconv(.c) ?[*]con
     return null;
 }
 
+/// `parseLong` on the host view of a guest string, storing the guest end
+/// address in the slot at guest address `end_ptr`.
 fn parseWideLong(str: [*]const u16, end_ptr: usize, radix: i32) ParsedLong {
     const parsed = parseLong(u16, str, radix);
-    // end_ptr stays usize — writes back a guest VA for x86 code
-    if (end_ptr != 0) @as(*u32, @ptrFromInt(end_ptr)).* = @truncate(@intFromPtr(str + parsed.end));
+    if (end_ptr != 0) @as(*align(1) u32, @ptrFromInt(trace.addr(end_ptr))).* = @truncate(x86_memory.hostToGuest(@intFromPtr(str + parsed.end)));
     return parsed;
 }
 
-/// wcstol — keeps end_ptr as usize (writes guest VA back)
+/// Implementation status: Partially implemented
 pub fn wcstol(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) i32 {
-    return parseWideLong(str, end_ptr, radix).toSigned();
+    return parseWideLong(str, end_ptr, radix).toSigned(i32);
 }
 
 /// wcstoul — unsigned twin: negate modulo 2^32 and saturate at ULONG_MAX,
 /// like strtoul. Registering the signed parser here folded "2147483648"
 /// to LONG_MAX and a long digit run to 0x7FFFFFFF.
 pub fn wcstoul(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) u32 {
-    return parseWideLong(str, end_ptr, radix).toUnsigned();
+    return parseWideLong(str, end_ptr, radix).toUnsigned(u32);
+}
+
+/// Implementation status: Partially implemented
+pub fn wcstoi64(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) i64 {
+    return parseWideLong(str, end_ptr, radix).toSigned(i64);
+}
+
+/// Implementation status: Partially implemented
+pub fn wcstoui64(str: [*]const u16, end_ptr: usize, radix: i32) callconv(.c) u64 {
+    return parseWideLong(str, end_ptr, radix).toUnsigned(u64);
+}
+
+/// Implementation status: Partially implemented
+pub fn wtoi64(str: [*]const u16) callconv(.c) i64 {
+    return parseLong(u16, str, 10).toSigned(i64);
 }
 
 pub fn wtoi(str: [*]const u16) callconv(.c) i32 {
-    return parseLong(u16, str, 10).toSigned();
+    return parseLong(u16, str, 10).toSigned(i32);
 }
 
 /// Implementation status: Partially implemented
@@ -1647,4 +1708,55 @@ test "_itoa family: sign, unsigned and wide forms at the 32-bit limits" {
     var units: [33]u16 = undefined;
     try std.testing.expectEqualSlices(u16, &.{ '-', '4', '2', 0 }, itow(-42, &units, 10)[0..4]);
     try std.testing.expectEqualSlices(u16, &.{ 'f', 'e', 0 }, itow(254, &units, 16)[0..3]);
+}
+
+test "the 64-bit integer conversions keep all 64 bits and saturate at their limits" {
+    const at = struct {
+        fn of(text: [:0]const u8) usize {
+            return @intFromPtr(text.ptr);
+        }
+    }.of;
+    const max = std.math.maxInt(i64);
+    const min = std.math.minInt(i64);
+    try std.testing.expectEqual(81985529216486895, atoi64(at("81985529216486895")));
+    try std.testing.expectEqual(max, atoi64(at("9223372036854775808")));
+    try std.testing.expectEqual(min, atoi64(at(" -9223372036854775808x")));
+    try std.testing.expectEqual(min, atoi64(at("-99999999999999999999999")));
+    try std.testing.expectEqual(-0x123456789, strtoi64(at("-0x123456789"), 0, 0));
+    try std.testing.expectEqual(std.math.maxInt(u64), strtoui64(at("18446744073709551615"), 0, 10));
+    try std.testing.expectEqual(std.math.maxInt(u64), strtoui64(at("18446744073709551616"), 0, 10));
+    try std.testing.expectEqual(1, strtoui64(at("-18446744073709551615"), 0, 10));
+    // The 32-bit forms still saturate at their own limits past 2^64.
+    try std.testing.expectEqual(std.math.maxInt(i32), strtol(at("18446744073709551617"), 0, 10));
+    try std.testing.expectEqual(std.math.maxInt(u32), strtoul(at("18446744073709551617"), 0, 10));
+
+    const units = wide("-4294967297;");
+    var end: u32 = undefined;
+    try std.testing.expectEqual(-4294967297, wtoi64(&units));
+    try std.testing.expectEqual(-4294967297, wcstoi64(&units, @intFromPtr(&end), 10));
+    try std.testing.expectEqual(@as(u32, @truncate(@intFromPtr(&units))) +% 22, end);
+    try std.testing.expectEqual(0 -% @as(u64, 4294967297), wcstoui64(&units, 0, 10));
+
+    var buf: [65]u8 = undefined;
+    const text: [*:0]const u8 = @ptrCast(&buf);
+    _ = i64toa(min, &buf, 10);
+    try std.testing.expectEqualStrings("-9223372036854775808", std.mem.span(text));
+    _ = i64toa(-1, &buf, 2);
+    try std.testing.expectEqualStrings(&@as([64]u8, @splat('1')), std.mem.span(text));
+    _ = ui64toa(std.math.maxInt(u64), &buf, 10);
+    try std.testing.expectEqualStrings("18446744073709551615", std.mem.span(text));
+    var wide_buf: [65]u16 = undefined;
+    try std.testing.expectEqualSlices(u16, &wide("-5000000000"), i64tow(-5_000_000_000, &wide_buf, 10)[0..12]);
+    try std.testing.expectEqualSlices(u16, &wide("12a05f200"), ui64tow(5_000_000_000, &wide_buf, 16)[0..10]);
+}
+
+test "wcstol stores the guest address of the end, not the host's" {
+    var units = wide("12x") ++ [1]u16{0};
+    var gmem: x86_memory.GuestMemory = .{ .base = std.mem.sliceAsBytes(&units), .base_addr = 0x40_0000 };
+    const saved = x86_memory.guest_memory;
+    defer x86_memory.guest_memory = saved;
+    x86_memory.guest_memory = &gmem;
+    var end: u32 = undefined;
+    try std.testing.expectEqual(12, wcstol(&units, @intFromPtr(&end), 10));
+    try std.testing.expectEqual(0x40_0004, end);
 }

@@ -1340,3 +1340,10 @@ test "D3D8 vtables match the SDK's slot count and argument counts" {
     try expectArity("3112142436766427", &d3d8_vtbl);
     try expectArity("3111122222442325423289766765632322117333222233333333122223223344243322465965222444444333222444442", &device_vtbl);
 }
+
+test "D3DERR and DDERR constants have the SDK's values" {
+    // d3d8.h: MAKE_D3DHRESULT(n) is 0x88760000 | n; ddraw.h: E_INVALIDARG.
+    try std.testing.expectEqual(@as(u32, 0x88760000 | 2156), w32.D3DERR_INVALIDCALL);
+    try std.testing.expectEqual(@as(u32, 0x88760000 | 380), w32.D3DERR_OUTOFVIDEOMEMORY);
+    try std.testing.expectEqual(@as(u32, 0x80070057), @as(u32, @bitCast(w32.DDERR_INVALIDPARAMS)));
+}

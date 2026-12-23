@@ -326,7 +326,6 @@ pub const GuestImage = struct {
     ) !GuestImage {
         const pe_mod = @import("pe.zig");
         const x86_memory = @import("x86/memory.zig");
-        const msvcrt_state = @import("win32/msvcrt/state.zig");
         const io_mod = @import("win32/msvcrt/io.zig");
 
         const nt = main_module.parser.getNtHeaders();
@@ -372,9 +371,7 @@ pub const GuestImage = struct {
                 }
             }
         }
-        if (environment.resolveExport("MSVCRT.dll", "_acmdln")) |acmdln_exp| {
-            msvcrt_state.msvcrt_acmdln_guest = acmdln_exp.addr;
-        }
+        @import("win32/msvcrt/process.zig").locateCommandLineExports(environment);
         x86_memory.guest_memory = gmem;
 
         return .{

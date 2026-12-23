@@ -38,7 +38,7 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "_alldiv", stubs.alldiv);
 
     // String/memory functions
-    try environment.addBuiltinExportComptime(m, "RtlUnwind", stubs.stub_RtlUnwind);
+    try environment.addBuiltinExportComptime(m, "RtlUnwind", stubs.RtlUnwind);
     try environment.addBuiltinExportComptimeCC(m, "strrchr", stubs.strrchr, .cdecl);
     try environment.addBuiltinExportComptimeCC(m, "_wcsicmp", stubs.wcsicmp, .cdecl);
     try environment.addBuiltinExportComptimeCC(m, "memmove", stubs.memmove, .cdecl);

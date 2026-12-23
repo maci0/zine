@@ -91,6 +91,9 @@ comptime {
     _ = @import("win32/msvcrt/misc.zig");
     _ = @import("win32/msvcrt/fmt.zig");
     _ = @import("win32/msvcrt.zig");
+    _ = @import("win32/shell32.zig");
+    _ = @import("win32/msvcrt/cxxeh.zig");
+    _ = @import("win32/msvcrt/except.zig");
     _ = @import("win32/msvcrt/time.zig");
     _ = @import("win32/msvcp60/strstream.zig");
     _ = @import("win32/ntdll/ntapi.zig");
@@ -135,6 +138,7 @@ comptime {
     _ = @import("win32/kernel32/path.zig");
     _ = @import("win32/kernel32/profile.zig");
     _ = @import("win32/msvcrt/mem.zig");
+    _ = @import("win32/msvcrt/math.zig");
     _ = @import("win32/user32/char.zig");
     _ = @import("win32/user32/dialog.zig");
     _ = @import("win32/user32/menu.zig");

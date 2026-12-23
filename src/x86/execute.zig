@@ -31,7 +31,6 @@ const trace = @import("../trace.zig");
 const log = @import("../log.zig");
 const profiler = @import("../profiler.zig");
 const x86_memory = @import("memory.zig");
-const handoff = @import("../platform/interpreter_handoff.zig");
 const teb_layout = @import("../teb_layout.zig");
 
 const Cpu = cpu_mod.Cpu;
@@ -44,44 +43,13 @@ const Segment = cpu_mod.Segment;
 
 // Entry point
 
-/// Registers the interpreter-side handoff callbacks the Win32 stub layer
-/// reaches through `platform/interpreter_handoff.zig` instead of importing
-/// this module upward: the guest-filter runner for MSVCRT SEH, and the
-/// guest-heap allocator for its reused SEH buffers. Called lazily on first
-/// dispatch (and by every `run` entry) so no startup ordering can leave the
-/// slots null while guest code is executing.
-fn ensureHandoffRegistered() void {
-    if (handoff.run_guest_filter == null) handoff.run_guest_filter = &runGuestFilter;
-    if (handoff.guest_alloc == null) handoff.guest_alloc = &guestAllocViaMemory;
-}
-
-fn guestAllocViaMemory(size: u32) u32 {
-    const gmem = x86_memory.guest_memory orelse return 0;
-    return gmem.guestAlloc(size);
-}
-
-/// Runs one guest SEH filter on a scratch host stack, mirroring the WASM
-/// path MSVCRT's `_except_handler3` used to inline by importing this module.
-fn runGuestFilter(filter_addr: u32, frame_ebp: u32, fs_base: u32, stack: []u8) i32 {
-    var cpu = Cpu{};
-    if (x86_memory.guest_memory) |gm| cpu.memory = gm.*;
-    cpu.fs_base = fs_base;
-    cpu.esp = @truncate(@intFromPtr(stack.ptr) + stack.len - 16);
-    cpu.ebp = frame_ebp;
-    cpu.eip = filter_addr;
-    run(&cpu);
-    if (trace.enable_tracing) trace.print("SEH: wasm filter @{x} -> {d}\n", .{ filter_addr, cpu.eax });
-    return @bitCast(cpu.eax);
-}
-
 /// Continually executes instructions in the provided CPU context until the `halted` flag is set.
 /// The decode cache lives here, not on `Cpu`: cpu.zig is the low-level
 /// register/state module every stub imports, and embedding the cache
 /// there pulled decoder.zig (via decode_cache.zig) into all of them.
-/// Callers that drive `step` directly (runGuestFilter below, tests)
+/// Callers that drive `step` directly (tests)
 /// pass their own cache; `run` owns one for the whole dispatch.
 pub fn run(cpu: *Cpu) void {
-    ensureHandoffRegistered();
     var cache: DecodeCache = undefined;
     cache.reset();
     while (!cpu.halted) stepInline(cpu, &cache);

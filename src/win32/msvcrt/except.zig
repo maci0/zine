@@ -1,9 +1,10 @@
 // MSVCRT exception handling: _except_handler3, _setjmp3, longjmp,
 // _EH_prolog (x86/x64/generic variants).
 
+const std = @import("std");
 const trace = @import("../../trace.zig");
-const x86_memory = @import("../../x86/memory.zig");
 const platform = @import("../../platform.zig");
+const seh = @import("../kernel32/error.zig");
 
 // --- setjmp / longjmp / EH_prolog ---
 
@@ -97,230 +98,110 @@ fn stub_longjmp_generic(_: usize, _: i32) callconv(.c) void {
     // On WASM, longjmp is handled by the interpreter
 }
 
-/// The EXCEPTION_POINTERS except_handler3 hands to a filter. RaiseException
-/// does not nest (see raise_exception_depth), so one record serves every call.
-var exception_pointers: [2]u32 = .{ 0, 0 };
-/// Guest VA of the WASM copy, allocated on first use.
-var exception_pointers_va: u32 = 0;
-
-/// Fills the EXCEPTION_POINTERS record and returns its guest VA, or 0 when
-/// WASM guest memory has no room for it.
-fn exceptionPointers(record: u32, context: u32) u32 {
-    if (comptime platform.is_wasm) {
-        const gmem = x86_memory.guest_memory orelse return 0;
-        if (exception_pointers_va == 0) exception_pointers_va = gmem.guestAlloc(@sizeOf(@TypeOf(exception_pointers)));
-        if (exception_pointers_va == 0) return 0;
-        gmem.write32(exception_pointers_va, record);
-        gmem.write32(exception_pointers_va + 4, context);
-        return exception_pointers_va;
-    }
-    exception_pointers = .{ record, context };
-    // The native image is based at 0x70000000, so its statics are 32-bit
-    // addressable.
-    return @intCast(@intFromPtr(&exception_pointers));
-}
-
-/// --- SEH Exception Handlers ---
-/// MSVC internal exception handler that walks the scope table to find an __except filter.
+/// MSVC's handler for frames with __try blocks. Runs the filters of the blocks
+/// that enclose the exception until one takes it, and the __finally blocks the
+/// guest leaves on the way, both at the exception and when an outer frame
+/// unwinds this one.
 /// Implementation status: Fully implemented
-pub fn except_handler3(
-    exception_record_ptr: usize,
-    establisher_frame: usize,
-    context_record_ptr: usize,
-    dispatcher_context: usize,
-) callconv(.c) u32 {
-    _ = dispatcher_context;
-
-    const host_frame = trace.addr(establisher_frame);
-    const try_level_ptr = @as(*align(1) i32, @ptrFromInt(host_frame + 12));
-    const scope_table_addr = @as(*align(1) u32, @ptrFromInt(host_frame + 8)).*;
-
-    var try_level = try_level_ptr.*;
-    const frame_ebp = establisher_frame + 16; // keep as guest VA for x86 code
-
-    if (trace.enable_tracing) {
-        trace.print("SEH _except_handler3: frame=0x{X} try_level={d} scope_table=0x{X} ebp=0x{X}\n", .{ establisher_frame, try_level, scope_table_addr, frame_ebp });
-    }
-
-    if (scope_table_addr < 0x10000 or try_level < 0) {
-        if (trace.enable_tracing) trace.print("SEH _except_handler3: invalid scope table or try_level, returning ContinueSearch\n", .{});
-        return 1; // ExceptionContinueSearch
+pub fn except_handler3(record: usize, establisher_frame: usize, context: usize, _: usize) callconv(.c) u32 {
+    const frame: u32 = @truncate(establisher_frame);
+    if (trace.enable_tracing) trace.print("SEH _except_handler3: frame=0x{X} try_level={d} scope_table=0x{X}\n", .{ frame, tryLevel(frame).*, scopeTable(frame) });
+    const search = 1; // ExceptionContinueSearch
+    if (scopeTable(frame) < 0x10000) return search;
+    if (seh.isUnwinding(@truncate(record))) {
+        _ = local_unwind2(frame, -1);
+        return search;
     }
 
     // GetExceptionCode() and GetExceptionInformation() read an
     // EXCEPTION_POINTERS* from [EBP-14h]. [EBP-10h] is the registration's
     // Next link and must stay intact for the rest of the SEH walk.
-    const pointers_va = exceptionPointers(@truncate(exception_record_ptr), @truncate(context_record_ptr));
-    if (pointers_va != 0 and frame_ebp >= 0x14) {
-        @as(*align(1) u32, @ptrFromInt(trace.addr(frame_ebp -% 0x14))).* = pointers_va;
-    }
+    var local_pointers: [2]u32 = undefined;
+    const pointers = seh.guestLocal([2]u32, &local_pointers);
+    pointers.* = .{ @truncate(record), @truncate(context) };
+    seh.writeGuestU32(frame - 4, seh.guestAddress(pointers));
 
-    while (try_level >= 0) {
-        const entry_base = trace.addr(scope_table_addr + @as(u32, @intCast(try_level)) * 12);
-
-        const enclosing_level = @as(*align(1) i32, @ptrFromInt(entry_base)).*;
-        const filter_func_addr = @as(*align(1) u32, @ptrFromInt(entry_base + 4)).*;
-        const handler_func_addr = @as(*align(1) u32, @ptrFromInt(entry_base + 8)).*;
-
-        if (trace.enable_tracing) {
-            trace.print("SEH _except_handler3: level={d} enclosing={d} filter=0x{X} handler=0x{X}\n", .{ try_level, enclosing_level, filter_func_addr, handler_func_addr });
-        }
-
-        if (filter_func_addr != 0) {
-            const filter_result = call_seh_filter(filter_func_addr, frame_ebp);
-
-            if (trace.enable_tracing) {
-                trace.print("SEH _except_handler3: filter returned {d}\n", .{filter_result});
-            }
-
-            if (filter_result == 1) { // EXCEPTION_EXECUTE_HANDLER
-                try_level_ptr.* = enclosing_level;
-                if (comptime platform.is_wasm) {
-                    // Redirect the suspended interpreter to the __except block.
-                    // RaiseException stops its walk when the redirect is set.
-                    @import("../../platform/seh_state.zig").wasm_seh_redirect = .{
-                        .eip = @intCast(handler_func_addr),
-                        .esp = @intCast(frame_ebp),
-                        .ebp = @intCast(frame_ebp),
-                    };
-                    return 0; // ExceptionContinueExecution (redirect pending)
-                }
-                jump_to_seh_handler(handler_func_addr, frame_ebp);
-                unreachable;
-            } else if (filter_result == -1) { // EXCEPTION_CONTINUE_EXECUTION
-                return 0; // ExceptionContinueExecution
+    const ebp = frame + 16;
+    var level = tryLevel(frame).*;
+    while (level >= 0) {
+        const scope = scopeEntry(frame, level);
+        if (scope.filter != 0) {
+            const answer: i32 = @bitCast(seh.callGuestCode(scope.filter, ebp, 0, &.{}) orelse return 0);
+            if (trace.enable_tracing) trace.print("SEH _except_handler3: level={d} filter returned {d}\n", .{ level, answer });
+            if (answer < 0) return 0; // ExceptionContinueExecution
+            if (answer > 0) {
+                _ = seh.RtlUnwind(frame, 0, record, 0);
+                if (!local_unwind2(frame, level)) return 0;
+                tryLevel(frame).* = scope.enclosing;
+                // The __except block loads ESP from here itself.
+                seh.jumpToGuest(scope.handler, seh.readGuestU32(frame - 8), ebp);
+                return 0;
             }
         }
-
-        try_level = enclosing_level;
+        level = scope.enclosing;
     }
-
-    return 1; // ExceptionContinueSearch
+    return search;
 }
 
-const call_seh_filter = if (platform.is_x86) call_seh_filter_x86 else if (platform.is_wasm) call_seh_filter_wasm else call_seh_filter_x64;
-
-fn call_seh_filter_x86(filter_addr: usize, frame_ebp: usize) i32 {
-    return asm volatile (
-        \\push %%ebp
-        \\push %%ebx
-        \\push %%esi
-        \\push %%edi
-        \\push %%ecx
-        \\push %%edx
-        \\mov %[ebp_val], %%ebp
-        \\call *%[filter]
-        \\pop %%edx
-        \\pop %%ecx
-        \\pop %%edi
-        \\pop %%esi
-        \\pop %%ebx
-        \\pop %%ebp
-        : [result] "={eax}" (-> i32),
-        : [filter] "r" (filter_addr),
-          [ebp_val] "r" (frame_ebp),
-    );
-}
-
-fn call_seh_filter_x64(filter_addr: usize, frame_ebp: usize) i32 {
-    // On x86_64, SEH filter functions are 32-bit PE code — call via compat mode.
-    // The filter reads EBP from the stack frame to access local variables.
-    // MSVC SEH filters expect EBP to be set to the establisher frame's EBP.
-    _ = frame_ebp;
-    const compat_thunks = @import("../../x86/compat_thunks.zig");
-    const result = compat_thunks.callCompat32(@truncate(filter_addr), 0, 0, 0);
-    return @bitCast(result);
-}
-
-/// Reused guest copies of the EXCEPTION_RECORD / CONTEXT handed to a WASM
-/// SEH handler, allocated once per guest-memory instance. The dispatch walk
-/// is sequential (one handler invocation runs to its disposition before the
-/// next), so one pair serves every exception; allocating fresh copies per
-/// invocation bumped the never-rewinding guest heap cursor on each raise.
-var seh_record_va: u32 = 0;
-var seh_context_va: u32 = 0;
-
-fn sehBuffer(comptime size: usize, slot: *u32) u32 {
-    // Owner + allocation go through the handoff leaf (bound by the x86
-    // layer to the process-wide guest-memory instance), so this stub module
-    // no longer reaches into x86 memory/execute internals. The owner var
-    // itself lives in the leaf next to the callback it guards.
-    const handoff = @import("../../platform/interpreter_handoff.zig");
-    const alloc = handoff.guest_alloc orelse return 0;
-    const owner = @as(?*const anyopaque, @ptrCast(x86_memory.guest_memory));
-    if (handoff.seh_buffers_owner != owner) {
-        seh_record_va = 0;
-        seh_context_va = 0;
-        handoff.seh_buffers_owner = owner;
-    }
-    if (slot.* == 0) {
-        slot.* = alloc(@intCast(size));
-    }
-    return slot.*;
-}
-
-pub fn sehRecordVa() u32 {
-    // Size from the canonical leaf layout in teb_layout.zig, not the
-    // kernel32/error.zig aliases of it: that edge closed a cycle
-    // (error -> except -> error) for two @sizeOf lookups.
-    return sehBuffer(@sizeOf(@import("../../teb_layout.zig").EXCEPTION_RECORD), &seh_record_va);
-}
-
-pub fn sehContextVa() u32 {
-    return sehBuffer(@sizeOf(@import("../../teb_layout.zig").CONTEXT), &seh_context_va);
-}
-
-/// On WASM, SEH filter functions are x86 code at guest VAs — run them via the
-/// interpreter (mirrors callComparator's WASM path). The runner is the
-/// callback the x86 layer registered in the handoff leaf; importing
-/// `x86/execute.zig` here closed the execute <-> except cycle.
-fn call_seh_filter_wasm(filter_addr: usize, frame_ebp: usize) i32 {
-    const teb_mod = @import("../../teb_layout.zig");
-    const run_filter = @import("../../platform/interpreter_handoff.zig").run_guest_filter orelse return 1;
-    var stack: [4096]u8 = undefined;
-    const fs_base: u32 = if (teb_mod.tebBaseAddr() != 0) @intCast(teb_mod.tebBaseAddr()) else 0;
-    return run_filter(@intCast(filter_addr), @intCast(frame_ebp), fs_base, &stack);
-}
-
-/// Jumps to a SEH handler function with the specified frame EBP.
+/// Runs the __finally blocks of the frame's __try blocks from the current one
+/// out to `stop`, exclusive. False when one of them ended the thread. The
+/// compiler also calls it to leave a __try block with a return or goto.
 /// Implementation status: Fully implemented
-pub const jump_to_seh_handler = if (platform.is_x86) jump_to_seh_handler_x86 else jump_to_seh_handler_x64;
-
-fn jump_to_seh_handler_x86(handler_addr: usize, frame_ebp: usize) noreturn {
-    asm volatile (
-        \\mov %[ebp_val], %%ebp
-        \\jmp *%[handler]
-        :
-        : [handler] "r" (handler_addr),
-          [ebp_val] "r" (frame_ebp),
-    );
-    unreachable;
+pub fn local_unwind2(frame: u32, stop: i32) callconv(.c) bool {
+    while (tryLevel(frame).* >= 0 and tryLevel(frame).* != stop) {
+        const scope = scopeEntry(frame, tryLevel(frame).*);
+        tryLevel(frame).* = scope.enclosing;
+        if (scope.filter == 0) _ = seh.callGuestCode(scope.handler, frame + 16, 0, &.{}) orelse return false;
+    }
+    return true;
 }
 
-fn jump_to_seh_handler_x64(handler_addr: usize, frame_ebp: usize) noreturn {
-    // On x86_64, the SEH __except handler is 32-bit PE code that reads locals
-    // via EBP (the establisher frame pointer). We write a small trampoline in
-    // the compat pool: `mov ebp, <frame_ebp>; jmp <handler_addr>` and enter
-    // compat mode at the trampoline. ESP is set to frame_ebp - 0x200 to give
-    // the handler stack space below the frame.
-    const compat_thunks = @import("../../x86/compat_thunks.zig");
+/// Unwinds every frame above `frame`.
+/// Implementation status: Fully implemented
+pub fn global_unwind2(frame: u32) callconv(.c) void {
+    _ = seh.RtlUnwind(frame, 0, 0, 0);
+}
 
-    // Write trampoline: BD xx xx xx xx  (mov ebp, imm32)
-    //                   E9 xx xx xx xx  (jmp rel32)
-    const tramp_addr = compat_thunks.allocThunkRaw(10) orelse {
-        @import("../../platform.zig").exitProcess(1);
-    };
-    const base = @as([*]u8, @ptrFromInt(@as(usize, tramp_addr)));
-    base[0] = 0xBD; // mov ebp, imm32
-    @as(*align(1) u32, @ptrCast(base + 1)).* = @truncate(frame_ebp);
-    base[5] = 0xE9; // jmp rel32
-    const jmp_target: u32 = @truncate(handler_addr);
-    const jmp_src: u32 = tramp_addr + 10;
-    @as(*align(1) i32, @ptrCast(base + 6)).* = @bitCast(jmp_target -% jmp_src);
+/// The registration is { next, handler, scope table, try level }, EBP right
+/// after it.
+fn tryLevel(frame: u32) *align(1) i32 {
+    return @ptrFromInt(trace.addr(frame + 12));
+}
 
-    // Set ESP to the establisher frame's EBP. The __except handler
-    // resumes execution at the catch block which expects ESP near EBP.
-    // MSVC's _local_unwind / _except_handler3 restores ESP from EBP.
-    const esp: u32 = @truncate(frame_ebp);
-    compat_thunks.enterCompatMode(tramp_addr, esp);
+fn scopeTable(frame: u32) u32 {
+    return seh.readGuestU32(frame + 8);
+}
+
+/// A __try block; the filter is 0 for a __finally.
+const Scope = extern struct { enclosing: i32, filter: u32, handler: u32 };
+
+fn scopeEntry(frame: u32, level: i32) *align(1) const Scope {
+    return @ptrFromInt(trace.addr(scopeTable(frame) + @as(u32, @intCast(level)) * @sizeOf(Scope)));
+}
+
+test "_except_handler3 runs the __finally blocks of a frame it unwinds" {
+    if (comptime !seh.TestGuest.runs) return error.SkipZigTest;
+    var guest: seh.TestGuest = undefined;
+    try guest.start();
+    defer guest.stop();
+    const base = seh.TestGuest.base;
+    // shl dword [base+2000h], 4; or [base+2000h], n; mov [base+2004h], ebp; ret
+    for ([_]u8{ 1, 2 }) |n| guest.put(0x1000 + @as(u32, n) * 32, u8, "\xC1\x25\x00\x20\x00\x20\x04\x83\x0D\x00\x20\x00\x20" ++ [_]u8{n} ++ "\x89\x2D\x04\x20\x00\x20\xC3");
+    // { __finally 1 { __except { __finally 2 } } }, in the innermost block.
+    const minus_one: u32 = 0xFFFFFFFF;
+    guest.put(0x2100, u32, &.{ minus_one, 0, base + 0x1020, 0, 0xBAD, 0xBAD, 1, 0, base + 0x1040 });
+    const frame = base + 0x3000;
+    guest.put(0x3000, u32, &.{ minus_one, 0xBAD, base + 0x2100, 2 });
+    const unwind = [_]u32{ 0xC0000027, 2, 0, 0, 0 };
+    guest.put(0x2200, u32, &unwind);
+    try std.testing.expectEqual(1, except_handler3(base + 0x2200, frame, 0, 0));
+    try std.testing.expectEqual(0x21, seh.readGuestU32(base + 0x2000));
+    try std.testing.expectEqual(frame + 16, seh.readGuestU32(base + 0x2004));
+    try std.testing.expectEqual(-1, tryLevel(frame).*);
+
+    // A return out of the inner __try runs only its block.
+    tryLevel(frame).* = 2;
+    try std.testing.expect(local_unwind2(frame, 1));
+    try std.testing.expectEqual(0x212, seh.readGuestU32(base + 0x2000));
+    try std.testing.expectEqual(1, tryLevel(frame).*);
 }

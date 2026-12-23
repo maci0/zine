@@ -14,12 +14,9 @@ const PEB = teb_layout.PEB;
 const RTL_USER_PROCESS_PARAMETERS = teb_layout.RTL_USER_PROCESS_PARAMETERS;
 
 /// Zeroed TEB memory for a target whose guest reads the TEB through FS
-/// natively, followed by the exception record and context that thread's SEH
-/// handlers get pointers to. x86_64 needs both below 4 GiB, where
-/// `platform.mmap` places them.
+/// natively. x86_64 needs it below 4 GiB, where `platform.mmap` places it.
 pub fn allocNativeTeb() ![]align(4096) u8 {
-    const size = @sizeOf(TEB) + @sizeOf(teb_layout.EXCEPTION_RECORD) + @sizeOf(teb_layout.CONTEXT);
-    return platform.mmap(null, size, false, -1, 0, false, false);
+    return platform.mmap(null, @sizeOf(TEB), false, -1, 0, false, false);
 }
 
 /// Gives the calling host thread a TEB of its own in `mem`: a copy of the main
