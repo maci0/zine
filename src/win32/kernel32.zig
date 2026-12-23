@@ -466,11 +466,11 @@ pub fn register(environment: *env.Environment) !void {
     try environment.addBuiltinExportComptime(m, "EnumSystemLocalesW", kernel32_locale.EnumSystemLocalesW);
 
     // SRW locks (used by MinGW UCRT for thread-safe printf)
-    try environment.addBuiltinExportComptime(m, "AcquireSRWLockExclusive", stub_args1);
-    try environment.addBuiltinExportComptime(m, "ReleaseSRWLockExclusive", stub_args1);
-    try environment.addBuiltinExportComptime(m, "AcquireSRWLockShared", stub_args1);
-    try environment.addBuiltinExportComptime(m, "ReleaseSRWLockShared", stub_args1);
-    try environment.addBuiltinExportComptime(m, "InitializeSRWLock", stub_args1);
+    try environment.addBuiltinExportComptime(m, "AcquireSRWLockExclusive", kernel32_sync.AcquireSRWLockExclusive);
+    try environment.addBuiltinExportComptime(m, "ReleaseSRWLockExclusive", kernel32_sync.ReleaseSRWLock);
+    try environment.addBuiltinExportComptime(m, "AcquireSRWLockShared", kernel32_sync.AcquireSRWLockShared);
+    try environment.addBuiltinExportComptime(m, "ReleaseSRWLockShared", kernel32_sync.ReleaseSRWLock);
+    try environment.addBuiltinExportComptime(m, "InitializeSRWLock", kernel32_sync.InitializeSRWLock);
 
     // Toolhelp (used by MinGW CRT startup for module enumeration)
     try environment.addBuiltinExportComptime(m, "CreateToolhelp32Snapshot", noSnapshot);

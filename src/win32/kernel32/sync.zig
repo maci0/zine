@@ -199,6 +199,77 @@ pub fn DeleteCriticalSection(lpCriticalSection: usize) callconv(w32cc.WINAPI) vo
     }
 }
 
+// Slim reader/writer locks. The guest's word, which starts as 0, counts the
+// readers, or is `srw_exclusive`.
+
+const srw_exclusive = std.math.maxInt(u32);
+var srw_mutex: runtime.Mutex = .{};
+var srw_released: runtime.Condition = .{};
+
+/// Implementation status: Fully implemented
+pub fn InitializeSRWLock(lock: *align(1) u32) callconv(w32cc.WINAPI) void {
+    lock.* = 0;
+}
+
+/// Implementation status: Fully implemented
+pub fn AcquireSRWLockExclusive(lock: *align(1) u32) callconv(w32cc.WINAPI) void {
+    acquireSrw(lock, 0, srw_exclusive);
+}
+
+/// Implementation status: Fully implemented
+pub fn AcquireSRWLockShared(lock: *align(1) u32) callconv(w32cc.WINAPI) void {
+    acquireSrw(lock, srw_exclusive - 2, 1);
+}
+
+/// Adds `change` once the lock is `most` or less.
+fn acquireSrw(lock: *align(1) u32, most: u32, change: u32) void {
+    srw_mutex.lock();
+    defer srw_mutex.unlock();
+    while (lock.* > most) {
+        // A thread here runs to its end inside CreateThread, so no other can
+        // release the lock.
+        if (comptime builtin.os.tag == .wasi) return;
+        srw_released.wait(&srw_mutex, null);
+    }
+    lock.* += change;
+}
+
+/// Releases a lock of either kind.
+/// Implementation status: Fully implemented
+pub fn ReleaseSRWLock(lock: *align(1) u32) callconv(w32cc.WINAPI) void {
+    srw_mutex.lock();
+    defer srw_mutex.unlock();
+    lock.* = if (lock.* == srw_exclusive) 0 else lock.* -| 1;
+    if (lock.* == 0) srw_released.broadcast();
+}
+
+test "SRW locks admit readers together and a writer alone" {
+    const Guest = struct {
+        lock: u32 = 0xAA,
+        count: u32 = 0,
+        fn write(guest: *@This()) void {
+            for (0..2000) |_| {
+                AcquireSRWLockExclusive(&guest.lock);
+                defer ReleaseSRWLock(&guest.lock);
+                const seen = @atomicLoad(u32, &guest.count, .monotonic);
+                std.atomic.spinLoopHint();
+                @atomicStore(u32, &guest.count, seen + 1, .monotonic);
+            }
+        }
+    };
+    var guest: Guest = .{};
+    InitializeSRWLock(&guest.lock);
+    AcquireSRWLockShared(&guest.lock);
+    AcquireSRWLockShared(&guest.lock); // Another reader's.
+    const writers = [_]std.Thread{ try .spawn(.{}, Guest.write, .{&guest}), try .spawn(.{}, Guest.write, .{&guest}) };
+    ReleaseSRWLock(&guest.lock);
+    try std.testing.expectEqual(0, @atomicLoad(u32, &guest.count, .monotonic));
+    ReleaseSRWLock(&guest.lock);
+    for (writers) |writer| writer.join();
+    try std.testing.expectEqual(4000, guest.count);
+    try std.testing.expectEqual(0, guest.lock);
+}
+
 // Kernel Object Registry
 // Unified handle table for Events, Mutexes, and Semaphores.
 // WaitForSingleObject/WaitForMultipleObjects dispatch on object type.
