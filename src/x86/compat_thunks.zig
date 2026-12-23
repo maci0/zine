@@ -80,10 +80,7 @@ pub fn allocThunk(thunk_id: u32) ?u32 {
     // Write: CD FE (INT 0xFE) followed by 4-byte thunk_id
     base[offset + 0] = 0xCD;
     base[offset + 1] = 0xFE;
-    base[offset + 2] = @truncate(thunk_id);
-    base[offset + 3] = @truncate(thunk_id >> 8);
-    base[offset + 4] = @truncate(thunk_id >> 16);
-    base[offset + 5] = @truncate(thunk_id >> 24);
+    std.mem.writeInt(u32, base[offset + 2 ..][0..4], thunk_id, .little);
 
     pool_cursor += 6;
     // Align to 2 bytes for next stub
