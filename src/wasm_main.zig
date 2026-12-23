@@ -1003,7 +1003,6 @@ const jit_host_mod = @import("jit/host.zig");
 
 const build_options = @import("build_options");
 
-var global_jit_ptr: ?*jit_compiler.JitCompiler = null;
 var global_block_index_ptr: ?*jit_compiler.BlockIndex = null;
 var global_refused_index_ptr: ?*jit_compiler.BlockIndex = null;
 
@@ -1017,9 +1016,6 @@ fn flushJitCache() callconv(.c) void {
     // A full host table refuses blocks that fit again after the reset.
     if (global_refused_index_ptr) |index| {
         index.invalidateAll();
-    }
-    if (global_jit_ptr) |j| {
-        @memset(&j.block_cache_keys, jit_compiler.EMPTY_KEY);
     }
 }
 
@@ -1041,6 +1037,7 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
 
     var jit = jit_compiler.JitCompiler.init(allocator, state_addr);
     defer jit.deinit();
+    jit.body.memory = &cpu.memory;
 
     // Cache: guest_eip → host block id, validated against the x86 bytes the
     // block was compiled from. Fixed 4096-entry direct-mapped table to bound
@@ -1065,12 +1062,10 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
     var block_counts = @as([jit_compiler.BLOCK_CACHE_SLOTS]u32, @splat(0));
 
     // Register SMC invalidation hook globally
-    global_jit_ptr = &jit;
     global_block_index_ptr = &block_index;
     global_refused_index_ptr = &refused_index;
     stub_common.smc_invalidate_cache = flushJitCache;
     defer {
-        global_jit_ptr = null;
         global_block_index_ptr = null;
         global_refused_index_ptr = null;
         stub_common.smc_invalidate_cache = null;
@@ -1099,11 +1094,6 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
                 if (block_index.lookup(eip, code)) |cached| {
                     block_id = cached;
                 } else if (refused_index.lookup(eip, code) == null) {
-                    // The slot is empty, evicted, or holds stale bytes. Drop
-                    // the compile mark too, or a mark left by an earlier visit
-                    // would suppress the recompile.
-                    block_index.invalidateEip(eip);
-                    jit.invalidateEip(eip);
                     if (jit.compile(eip, code)) |wasm_bin| {
                         defer allocator.free(wasm_bin);
                         const block_len = jit.block_len;
@@ -1132,34 +1122,17 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
 
             if (block_id) |bid| {
                 // Transfer CPU state to the shared struct
-                jit_state.eax = cpu.eax;
-                jit_state.ecx = cpu.ecx;
-                jit_state.edx = cpu.edx;
-                jit_state.ebx = cpu.ebx;
-                jit_state.esp = cpu.esp;
-                jit_state.ebp = cpu.ebp;
-                jit_state.esi = cpu.esi;
-                jit_state.edi = cpu.edi;
-                jit_state.eip = eip;
+                const shared = .{ "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "eip", "fs_base" };
+                inline for (shared) |field| @field(jit_state, field) = @field(cpu, field);
                 jit_state.eflags = cpu.flags.toEflags();
                 jit_state.status = jit_host_mod.JitCpuState.STATUS_CONTINUE;
-                jit_state.fs_base = cpu.fs_base;
 
                 // Execute the compiled block via the host
                 host_wasm.call(bid);
 
                 // Read state back
-                cpu.eax = jit_state.eax;
-                cpu.ecx = jit_state.ecx;
-                cpu.edx = jit_state.edx;
-                cpu.ebx = jit_state.ebx;
-                cpu.esp = jit_state.esp;
-                cpu.ebp = jit_state.ebp;
-                cpu.esi = jit_state.esi;
-                cpu.edi = jit_state.edi;
-                cpu.eip = jit_state.eip;
+                inline for (shared) |field| @field(cpu, field) = @field(jit_state, field);
                 cpu.flags.fromEflags(jit_state.eflags);
-                cpu.fs_base = jit_state.fs_base;
 
                 blocks_executed += 1;
                 block_counts[cache_idx] +|= 1;
@@ -1172,9 +1145,9 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
                 if (c == 10 or c == 100 or c == 1000 or c == 10000) {
                     log.info("JIT: hot block EIP=0x{X} reached {d} executions", .{ eip, c });
                 }
-                // The compiled block ends at the first control-flow
-                // instruction; the interpreter must handle it, and its target
-                // will be the next block entry.
+                // The interpreter handles the instruction the block ended at:
+                // control flow, whose target is the next block entry, or one
+                // the block left early.
                 expected_next_eip = cpu.eip;
                 continue;
             }
@@ -1206,7 +1179,7 @@ fn runWithJitHost(cpu: *x86_cpu.Cpu, allocator: std.mem.Allocator, jit_max_eip: 
         if (block_counts[idx] == 0) break;
         log.info("JIT: hot block #{d}: EIP=0x{X} executed {d} times ({d}% of block calls)", .{
             j + 1,
-            block_index.keys[idx],
+            block_index.slots[idx].eip,
             block_counts[idx],
             @as(u32, @intCast((@as(u64, block_counts[idx]) * 100) / @max(blocks_executed, 1))),
         });
