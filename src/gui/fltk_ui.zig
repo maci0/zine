@@ -286,8 +286,7 @@ fn processCommand(cmd: Command) void {
                 addMenuEntries(parsed.value.array.items);
                 chosen = c.fltk_menu_popup(cm.x, cm.y);
             }
-            renderer.context_menu_result.store(@bitCast(chosen), .release);
-            renderer.context_menu_chosen.store(true, .release);
+            renderer.chooseContextMenu(@bitCast(chosen));
         },
         .enable_menu_item => |em| c.fltk_enable_menu_item(@bitCast(em.id), @intFromBool(em.enabled)),
         .check_menu_item => |cm| c.fltk_check_menu_item(@bitCast(cm.id), @intFromBool(cm.checked)),
@@ -812,7 +811,7 @@ pub fn showContextMenu(x: i32, y: i32, items_json: []const u8) void {
     const owned = g_allocator.dupe(u8, items_json) catch |e| {
         log.err("fltk: showContextMenu copy failed: {}", .{e});
         // Dismissed: the guest waits for an answer nobody else will give.
-        renderer.context_menu_chosen.store(true, .release);
+        renderer.chooseContextMenu(0);
         return;
     };
     enqueue(.{ .show_context_menu = .{ .x = x, .y = y, .json = owned } });

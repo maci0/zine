@@ -26,6 +26,7 @@ pub fn register(environment: *env.Environment) !void {
     const renderer = @import("../gui/renderer.zig");
     renderer.on_command = &handleCommand;
     renderer.on_listbox_select = &handleListboxSelect;
+    renderer.on_context_menu_chosen = &handleContextMenuChosen;
     renderer.on_resize = &handleExternalResize;
     renderer.on_key_event = &handleKeyEvent;
     renderer.on_mouse_event = &handleMouseEvent;
@@ -515,6 +516,10 @@ fn handleCommand(id: u32) void {
     const msg_mod = @import("user32/message.zig");
     msg_mod.toggleAutoButton(id);
     state.postCommand(id);
+}
+
+fn handleContextMenuChosen() void {
+    state.queue_event.wake();
 }
 
 fn handleListboxSelect(id: u32, index: i32) void {

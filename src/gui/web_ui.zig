@@ -1317,10 +1317,7 @@ fn handleMessage(object: std.json.ObjectMap, kind: []const u8, reason: []u8) err
     } else if (std.mem.eql(u8, kind, "context_menu_select")) {
         const menu_id = contextMenuId(object) orelse
             return reject(reason, "context_menu_select requires an integer field \"id\" in u32 range");
-        // Result first so a guest that observes
-        // chosen==true also observes the result.
-        renderer.context_menu_result.store(menu_id, .release);
-        renderer.context_menu_chosen.store(true, .release);
+        renderer.chooseContextMenu(menu_id);
     } else if (std.mem.eql(u8, kind, "set_volume")) {
         const pct = jsonInt(object, "volume") orelse return reject(reason, "set_volume requires an integer field \"volume\"");
         const linear = std.math.clamp(@as(f32, @floatFromInt(pct)) / 100.0, 0.0, 1.0);
