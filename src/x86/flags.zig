@@ -254,7 +254,10 @@ pub const LazyFlags = struct {
 
     /// Set flags after INC or DEC, which leave CF as it was.
     pub inline fn updateIncDec(self: *LazyFlags, op: FlagOp, size: OpSize, result: u32, op1: u32) void {
-        self.updateWithCF(op, size, result, op1, 1, self.getCF());
+        // Inline when the last CF was forced too, as between INCs and DECs.
+        const cf = if (self.forced.cf_set and self.op != .none) self.forced.cf else self.getCF();
+        self.update(op, size, result, op1, 1);
+        self.forced = .{ .cf_set = true, .cf = cf };
     }
 
     /// Replaces CF and OF, leaving the other flags as they read now.
