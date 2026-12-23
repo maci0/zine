@@ -76,9 +76,9 @@ const Vec4 = @Vector(4, f32);
 
 // ===== Z-Buffer =====
 
-var z_buffer: []f32 = &[_]f32{};
-var z_buffer_w: u32 = 0;
-var z_buffer_h: u32 = 0;
+pub var z_buffer: []f32 = &[_]f32{};
+pub var z_buffer_w: u32 = 0;
+pub var z_buffer_h: u32 = 0;
 
 /// Ensure the depth target exists for `(w, h)` without clearing existing
 /// depths.
@@ -554,6 +554,7 @@ pub fn drawPrimitives(primType: usize, vertexTypeOrFVF: usize, vertices: usize, 
     const vh = renderer.frameHeight();
     if (vw == 0 or vh == 0) return;
     ensureZBuffer(vw, vh);
+    @import("../ddraw.zig").beginRender();
 
     const is_tl = layout.transformed;
     // Use the guest viewport when set; TL (screen-space) vertices are
