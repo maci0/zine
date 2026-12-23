@@ -10,7 +10,11 @@ const loader = @import("loader/loader.zig");
 const x86_cpu = @import("x86/cpu.zig");
 const x86_execute = @import("x86/execute.zig");
 const x86_decoder = @import("x86/decoder.zig");
+const x86_memory = @import("x86/memory.zig");
+const x86_thunks = @import("x86/thunks.zig");
 const clispec = @import("clispec.zig");
+const pe = @import("pe.zig");
+const platform = @import("platform.zig");
 const log = @import("log.zig");
 const trace = @import("trace.zig");
 const Environment = @import("loader/env.zig").Environment;
@@ -130,7 +134,6 @@ pub fn registerAllStubs(environment: *Environment, not_implemented_addr: usize) 
     // templates under the emulator on native, so register the embedded stub
     // (which now handles STRINGTABLE + DIALOG) on every platform. MSPDB60's
     // stub is only needed on WASM where the real DLL cannot run.
-    const platform = @import("platform.zig");
     if (comptime platform.is_wasm) {
         try stubs_mspdb60.register(environment);
     }
@@ -240,61 +243,41 @@ fn unquotePathEntry(p: []const u8) []const u8 {
 
 /// Build a list of search paths from the host PATH environment variable.
 pub fn getHostPathDirs(allocator: std.mem.Allocator) !std.ArrayList([]const u8) {
-    const path_utils = @import("path_utils.zig");
-    var dirs: std.ArrayList([]const u8) = .empty;
     // A PATH that cannot be read is not the same as a PATH that is not set: a
     // read failure here would otherwise yield an empty search path and make
     // every later module miss look like a missing file. A genuinely unset PATH
     // is normal and stays silent.
     const host_path = runtime.environ().getAlloc(allocator, "PATH") catch |err| {
         log.warn("Cannot read PATH, module search falls back to the target's directory: {}", .{err});
-        return dirs;
+        return .empty;
     };
     defer allocator.free(host_path);
-    // The host PATH is POSIX-shaped on every claimed host (Linux, WASI):
-    // `:` separates and each entry is a host path, so a single-letter
-    // relative dir (`a:b`) is two entries. The old drive-letter guess
-    // merged those into one bogus dir; Win32-shaped values arrive via
-    // `getWin32PathDirs`, whose `;` splitting is unaffected.
-    const drive_aware = comptime builtin.target.os.tag == .windows;
-    var it = splitPathValue(host_path, drive_aware);
-    while (it.next()) |raw| {
-        const p = unquotePathEntry(raw);
-        var posix_buf: [1024]u8 = undefined;
-        if (path_utils.win32ToPosix(p, &posix_buf)) |posix_len| {
-            if (posix_len > 0) try dirs.append(allocator, try allocator.dupe(u8, posix_buf[0..posix_len]));
-        } else |err| {
-            // An untranslatable entry (over-long or empty) must not
-            // silently vanish from the search path: the module miss
-            // it causes would blame a missing file.
-            log.warn("PATH entry '{s}' cannot be translated ({t}); searching it as written", .{ p, err });
-            try dirs.append(allocator, try allocator.dupe(u8, p));
-        }
-    }
-    return dirs;
+    // The host PATH is POSIX-shaped on every claimed host (Linux, macOS, WASI),
+    // so a single-letter relative dir (`a:b`) is two entries, not a drive.
+    return translatePathDirs(allocator, host_path, comptime builtin.target.os.tag == .windows);
 }
 
 /// Build host-path search dirs from a Win32 guest PATH (a batch file's
-/// PATH): entries are `;`-separated, drive-letter colons belong to their
-/// entry, and each entry is translated to a host path. An untranslatable
-/// entry is kept as written (and logged) rather than dropped, as in
-/// `getHostPathDirs`.
+/// PATH): entries are `;`-separated and drive-letter colons belong to their
+/// entry.
 pub fn getWin32PathDirs(allocator: std.mem.Allocator, win_path: []const u8) !std.ArrayList([]const u8) {
-    const path_utils = @import("path_utils.zig");
+    return translatePathDirs(allocator, win_path, true);
+}
+
+/// Splits `value` as `splitPathValue` does and translates each entry to a host
+/// path. An entry that does not translate (over-long) is kept as written and
+/// logged: the module miss that dropping it causes would blame a missing file.
+fn translatePathDirs(allocator: std.mem.Allocator, value: []const u8, drive_aware: bool) !std.ArrayList([]const u8) {
     var dirs: std.ArrayList([]const u8) = .empty;
-    var it = splitPathValue(win_path, true);
+    var it = splitPathValue(value, drive_aware);
     while (it.next()) |raw| {
-        const p = unquotePathEntry(raw);
+        const entry = unquotePathEntry(raw);
         var posix_buf: [1024]u8 = undefined;
-        if (path_utils.win32ToPosix(p, &posix_buf)) |posix_len| {
-            const translated = posix_buf[0..posix_len];
-            // win32ToPosix maps a bare drive (`C:`) to the drive root; a
-            // relative entry stays relative. Keep the translated form.
-            try dirs.append(allocator, try allocator.dupe(u8, translated));
-        } else |err| {
-            log.warn("PATH entry '{s}' cannot be translated ({t}); searching it as written", .{ p, err });
-            try dirs.append(allocator, try allocator.dupe(u8, p));
-        }
+        const dir = if (@import("path_utils.zig").win32ToPosix(entry, &posix_buf)) |len| posix_buf[0..len] else |err| blk: {
+            log.warn("PATH entry '{s}' cannot be translated ({t}); searching it as written", .{ entry, err });
+            break :blk entry;
+        };
+        if (dir.len > 0) try dirs.append(allocator, try allocator.dupe(u8, dir));
     }
     return dirs;
 }
@@ -305,85 +288,86 @@ pub fn freeHostPathDirs(allocator: std.mem.Allocator, dirs: *std.ArrayList([]con
     dirs.deinit(allocator);
 }
 
-/// Combined guest address-space layout for targets whose host pointers cannot
-/// be handed directly to 32-bit x86 guest code (WASM and macOS). Owns the
-/// `[PE image | stack | thunks | heap]` buffer, data-export relocation, and
-/// reverse-relocation after import resolution.
+/// The guest address space on targets whose host pointers 32-bit x86 guest code
+/// cannot hold (WASM and macOS): one buffer with the PE image at its preferred
+/// base, then the stack, the thunks and the heap.
 pub const GuestImage = struct {
-    pub const THUNK_RESERVE_BYTES: u32 = 24 * 1024;
-
     combined_buf: []u8,
     preferred_base: u32,
     image_size: u32,
-    stack_size: u32,
+    /// The top of the stack, which grows down towards the image.
     thunk_base_addr: u32,
-    gmem: *@import("x86/memory.zig").GuestMemory,
+    gmem: *x86_memory.GuestMemory,
 
+    /// Allocates the buffer, makes it the current guest memory and moves the
+    /// data exports into it. Resolve the imports next, then `finalizeImage`.
     pub fn prepare(
         allocator: std.mem.Allocator,
         main_module: *Module,
         environment: *Environment,
     ) !GuestImage {
-        const pe_mod = @import("pe.zig");
-        const x86_memory = @import("x86/memory.zig");
         const io_mod = @import("win32/msvcrt/io.zig");
+        const optional_header = &main_module.parser.getNtHeaders().OptionalHeader;
+        const preferred_base = optional_header.ImageBase;
 
-        const nt = main_module.parser.getNtHeaders();
-        const preferred_base: u32 = nt.OptionalHeader.ImageBase;
-        const image_size: u32 = nt.OptionalHeader.SizeOfImage;
-        const stack_size: u32 = @intCast(pe_mod.guestStackReserve(nt.OptionalHeader.SizeOfStackReserve));
-        const heap_size: u32 = @intCast(pe_mod.guestHeapReserve(nt.OptionalHeader.SizeOfHeapReserve));
-        const total_size: usize = @as(usize, image_size) + stack_size + THUNK_RESERVE_BYTES + heap_size;
+        // Checked in u64: SizeOfImage comes from the guest's file and mapping a
+        // multi-gigabyte image succeeds, so a u32 sum could wrap to a small
+        // buffer that the offsets below then miss.
+        const image_size: u64 = main_module.mapped_memory.len;
+        const thunk_start = image_size + pe.guestStackReserve(optional_header.SizeOfStackReserve);
+        const heap_start = thunk_start + x86_thunks.THUNK_RESERVE_BYTES;
+        const total = heap_start + pe.guestHeapReserve(optional_header.SizeOfHeapReserve);
+        if (total > std.math.maxInt(u32)) return error.ImageTooLarge;
 
-        // Use platform.mmap directly rather than page_allocator.alloc: in
-        // ReleaseSafe, Allocator.alloc fills the entire 128-512 MiB region
-        // with 0xAA, eagerly faulting thousands of physical pages on startup.
-        // Anonymous mmap returns OS demand-zeroed pages with zero upfront RSS.
-        const platform = @import("platform.zig");
-        const combined_buf = try platform.mmap(null, total_size, false, -1, 0, false, false);
-        if (comptime platform.is_wasm) @memset(combined_buf, 0);
+        // Not Allocator.alloc, which fills the 128-512 MiB with 0xAA in a safe
+        // build and so commits every page. Anonymous mappings and grown WASM
+        // memory start zeroed, but a buffer freed by an earlier child does not:
+        // clear the stack here; guestAlloc clears heap blocks.
+        const combined_buf = if (comptime platform.is_wasm)
+            (std.heap.page_allocator.rawAlloc(@intCast(total), .@"1", @returnAddress()) orelse return error.OutOfMemory)[0..@intCast(total)]
+        else
+            try platform.mmap(null, @intCast(total), false, -1, 0, false, false);
+        if (comptime platform.is_wasm) @memset(combined_buf[@intCast(image_size)..@intCast(thunk_start)], 0);
+        // An unused thunk slot traps as INT3.
+        @memset(combined_buf[@intCast(thunk_start)..@intCast(heap_start)], 0xCC);
 
-        const thunk_base_addr: u32 = preferred_base +% image_size +% stack_size;
-        const gmem = try allocator.create(x86_memory.GuestMemory);
+        const self: GuestImage = .{
+            .combined_buf = combined_buf,
+            .preferred_base = preferred_base,
+            .image_size = @intCast(image_size),
+            .thunk_base_addr = preferred_base +% @as(u32, @intCast(thunk_start)),
+            .gmem = try allocator.create(x86_memory.GuestMemory),
+        };
+        const gmem = self.gmem;
         gmem.* = .{
             .base = combined_buf,
             .base_addr = preferred_base,
-            .heap_start = image_size + stack_size + THUNK_RESERVE_BYTES,
-            .heap_cursor = image_size + stack_size + THUNK_RESERVE_BYTES,
+            .heap_start = @intCast(heap_start),
+            .heap_cursor = @intCast(heap_start),
         };
-        loader.setThunkMemory(gmem, thunk_base_addr);
+        loader.setThunkMemory(gmem, self.thunk_base_addr);
+        x86_memory.guest_memory = gmem;
 
         try environment.relocateDataExports(gmem, combined_buf, preferred_base);
         if (environment.resolveExport("MSVCRT.dll", "_iob")) |iob_exp| {
             io_mod.initGuestIob(gmem, combined_buf, preferred_base, @intCast(iob_exp.addr));
         }
+        // __pioinfo[0] points to the first handle table, which needs a guest
+        // copy of its own for the CRT's _osfile checks.
         if (environment.resolveExport("MSVCRT.dll", "__pioinfo")) |pioinfo_exp| {
-            if (environment.resolveExport("MSVCRT.dll", "_nhandle")) |_| {
-                const ioinfo_size: u32 = @intCast(io_mod.ioinfo_table0.len);
-                const ioinfo_guest_va = gmem.guestAlloc(ioinfo_size);
-                if (ioinfo_guest_va != 0) {
-                    const ioinfo_offset = ioinfo_guest_va - preferred_base;
-                    @memcpy(combined_buf[ioinfo_offset..][0..ioinfo_size], &io_mod.ioinfo_table0);
-                    const pioinfo_offset = @as(u32, @intCast(pioinfo_exp.addr)) - preferred_base;
-                    const pioinfo_ptr = @as(*align(1) u32, @ptrCast(combined_buf[pioinfo_offset..].ptr));
-                    pioinfo_ptr.* = ioinfo_guest_va;
-                    io_mod.pioinfo[0] = ioinfo_guest_va;
-                }
+            const table_va = gmem.guestAlloc(io_mod.ioinfo_table0.len);
+            if (table_va != 0) {
+                @memcpy(combined_buf[table_va - preferred_base ..][0..io_mod.ioinfo_table0.len], &io_mod.ioinfo_table0);
+                gmem.write32(@intCast(pioinfo_exp.addr), table_va);
+                io_mod.pioinfo[0] = table_va;
             }
         }
         @import("win32/msvcrt/process.zig").locateCommandLineExports(environment);
-        x86_memory.guest_memory = gmem;
-
-        return .{
-            .combined_buf = combined_buf,
-            .preferred_base = preferred_base,
-            .image_size = image_size,
-            .stack_size = stack_size,
-            .thunk_base_addr = thunk_base_addr,
-            .gmem = gmem,
-        };
+        return self;
     }
 
+    /// Copies the image in once its import table is patched, undoing the
+    /// relocation Module.load applied for the address it was mapped at.
     pub fn finalizeImage(self: *const GuestImage, main_module: *Module) void {
         @memcpy(self.combined_buf[0..self.image_size], main_module.mapped_memory[0..self.image_size]);
         loader.applyReverseRelocations(
@@ -395,27 +379,27 @@ pub const GuestImage = struct {
         );
     }
 
+    /// The CPU at the entry point. Its memory is a copy that carries the heap
+    /// cursor on: point `x86_memory.guest_memory` at it before running.
     pub fn initCpu(
         self: *const GuestImage,
         main_module: *Module,
         thread_env: *@import("teb_layout.zig").TEB,
     ) x86_cpu.Cpu {
-        const pe_mod = @import("pe.zig");
-        const x86_memory = @import("x86/memory.zig");
-        const nt = main_module.parser.getNtHeaders();
-        const ep_rva = nt.OptionalHeader.AddressOfEntryPoint;
+        const optional_header = &main_module.parser.getNtHeaders().OptionalHeader;
 
+        // _chkstk and C1.DLL compare ESP against these.
         thread_env.NtTib.StackBase = self.thunk_base_addr;
         thread_env.NtTib.StackLimit = self.preferred_base +% self.image_size;
 
         var cpu = x86_cpu.Cpu{};
         cpu.memory = self.gmem.*;
-        cpu.eip = self.preferred_base +% ep_rva;
+        cpu.eip = self.preferred_base +% optional_header.AddressOfEntryPoint;
         cpu.esp = self.thunk_base_addr -% 16;
         cpu.ebp = cpu.esp;
         cpu.fs_base = @truncate(x86_memory.hostToGuest(@intFromPtr(thread_env)));
 
-        const res_dir = nt.OptionalHeader.DataDirectory[pe_mod.DIRECTORY_ENTRY_RESOURCE];
+        const res_dir = optional_header.DataDirectory[pe.DIRECTORY_ENTRY_RESOURCE];
         loader.protectImageSections(main_module.parser.sections, res_dir.VirtualAddress, res_dir.Size, &cpu.memory, self.preferred_base, self.image_size);
         return cpu;
     }
@@ -425,28 +409,15 @@ pub const GuestImage = struct {
 /// Modules are visited in load order, so the sequence of loads a run performs
 /// is the one the guest's import tables ask for.
 pub fn resolveAllImports(environment: *Environment, allocator: std.mem.Allocator) !void {
-    // One snapshot copy for the whole walk: resolving a module appends to
-    // the registry load order, and this pending list must not change under
-    // the pass. Slicing by `resolved_count` instead of re-snapshotting
-    // (and re-resolving every module) per outer loop: each module's imports
-    // resolve exactly once, in load order, and a module loaded mid-pass is
-    // picked up by the next slice rather than re-walking its predecessors.
-    var pending: std.ArrayList(*Module) = .empty;
-    defer pending.deinit(allocator);
+    // Resolving a module appends to the registry's load order, so each pass
+    // walks a snapshot and the next one starts where it ended.
     var resolved_count: usize = 0;
     while (true) {
-        const to_resolve = try environment.registry.modulesInLoadOrder(allocator);
-        defer allocator.free(to_resolve);
-        if (to_resolve.len == resolved_count) break;
-        if (resolved_count > 0) {
-            try pending.appendSlice(allocator, to_resolve[resolved_count..]);
-        } else {
-            try pending.appendSlice(allocator, to_resolve);
-        }
-        while (resolved_count < pending.items.len) {
-            try loader.resolveImports(environment, pending.items[resolved_count]);
-            resolved_count += 1;
-        }
+        const modules = try environment.registry.modulesInLoadOrder(allocator);
+        defer allocator.free(modules);
+        if (modules.len == resolved_count) return;
+        for (modules[resolved_count..]) |module| try loader.resolveImports(environment, module);
+        resolved_count = modules.len;
     }
 }
 

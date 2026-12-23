@@ -10,12 +10,10 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const platform = @import("platform.zig");
-const pe = @import("pe.zig");
 const teb = @import("win32/teb.zig");
 const teb_layout = @import("./teb_layout.zig");
 const path_utils = @import("path_utils.zig");
 const text_utils = @import("text_utils.zig");
-const Module = @import("loader/module.zig").Module;
 const Environment = @import("loader/env.zig").Environment;
 const loader = @import("loader/loader.zig");
 const x86_cpu = @import("x86/cpu.zig");
@@ -31,6 +29,9 @@ const stub_common = @import("win32/shared.zig");
 
 const runner = @import("runner.zig");
 const stubs_msvcrt = @import("win32/msvcrt/state.zig");
+const msvcrt_process = @import("win32/msvcrt/process.zig");
+const msvcrt_io = @import("win32/msvcrt/io.zig");
+const kernel32_process = @import("win32/kernel32/process.zig");
 const state = @import("win32/kernel32/state.zig");
 const x86_decoder = @import("x86/decoder.zig");
 
@@ -69,63 +70,6 @@ fn parseJitMaxEip(val: []const u8) u32 {
         std.process.exit(2);
     };
 }
-
-/// Where a guest process's image, stack, thunk table and heap sit, in that
-/// order, in its single linear-memory buffer.
-const GuestLayout = struct {
-    image_size: u32,
-    /// Offset of the thunk table, which is also the top of the stack.
-    thunk_start: u32,
-    heap_start: u32,
-    total: u32,
-
-    /// Null when the image does not fit the 32-bit guest address space.
-    fn init(module: *const Module) ?GuestLayout {
-        const optional_header = &module.parser.getNtHeaders().OptionalHeader;
-        // SizeOfImage is a field of the guest's header, and an anonymous mapping
-        // of a multi-gigabyte SizeOfImage succeeds, so the image really can be
-        // this large. The sum is therefore computed in u64 and checked: in u32 it
-        // wraps for a SizeOfImage above ~1.5GB, the wrapped allocation succeeds,
-        // and the memsets in `allocate` then write at the untruncated offsets.
-        const image_size: u64 = module.mapped_memory.len;
-        // The PE header's stack reserve, floored and capped: the fixed 64KB this
-        // used to lay out overflowed into the image below for every PE that
-        // reserved a normal 1MB, and the interpreter's bounds checks never saw it.
-        const thunk_start = image_size + pe.guestStackReserve(optional_header.SizeOfStackReserve);
-        // Sized from the thunk table (one 6-byte slot per entry, page-rounded)
-        // so enlarging MAX_THUNKS cannot silently shrink the headroom to zero.
-        const heap_start = thunk_start + x86_thunks.THUNK_RESERVE_BYTES;
-        // Heap reserve from the PE header (floored at the proved 128 MiB,
-        // capped at the old unconditional 512 MiB): MSVC c1.dll's CHeap
-        // requests multi-MB arenas (~50MB default) and LINK.EXE, spawned by
-        // CL.EXE, needs tens of MB for symbol tables and the output image (a
-        // 16MB heap produced LNK1102 "out of memory"), so a header-only size
-        // below the floor would regress; a forged 4 GiB reserve must not
-        // crowd the image out of the 2 GiB WASM max. See `guestHeapReserve`.
-        const total = heap_start + pe.guestHeapReserve(optional_header.SizeOfHeapReserve);
-        if (total > std.math.maxInt(u32)) return null;
-        return .{
-            .image_size = @intCast(image_size),
-            .thunk_start = @intCast(thunk_start),
-            .heap_start = @intCast(heap_start),
-            .total = @intCast(total),
-        };
-    }
-
-    /// Allocates the buffer with a zeroed stack and INT3 thunks. The caller
-    /// fills the image; free with `page_allocator.rawFree`.
-    fn allocate(self: GuestLayout) ?[]u8 {
-        // Use rawAlloc on page_allocator so ReleaseSafe does not poison-fill the
-        // entire 128-512 MiB heap with 0xAA (WASM memory.grow pages start zeroed,
-        // image/stack/thunks are initialized explicitly, and guestAlloc zeroes blocks).
-        const ptr = std.heap.page_allocator.rawAlloc(self.total, .@"1", @returnAddress()) orelse return null;
-        @memset(ptr[self.image_size..self.thunk_start], 0);
-        // Fill only the thunk reserve with INT3 (0xCC) for safety; do not touch
-        // the 128-512 MiB heap region beyond it (guestAlloc zeroes on allocation).
-        @memset(ptr[self.thunk_start..self.heap_start], 0xCC);
-        return ptr[0..self.total];
-    }
-};
 
 /// The entry point for the WASM build of Zine.
 /// It sets up guest memory, loads the PE, and starts the x86 interpreter.
@@ -443,69 +387,9 @@ pub fn main(init: std.process.Init) !void {
         main_module.mapped_memory.len,
     });
 
-    const preferred_base: u32 = main_module.parser.getNtHeaders().OptionalHeader.ImageBase;
-
-    const layout = GuestLayout.init(main_module) orelse {
-        log.warn("wasm: image of {d} bytes does not fit the 32-bit guest address space", .{main_module.mapped_memory.len});
-        return error.ImageTooLarge;
-    };
-    const image_size = layout.image_size;
-    const combined_buf = layout.allocate() orelse return error.OutOfMemory;
-    const thunk_base_addr = preferred_base +% layout.thunk_start;
-
-    var thunk_guest_mem = x86_memory.GuestMemory{
-        .base = combined_buf,
-        .base_addr = preferred_base,
-    };
-    loader.setThunkMemory(&thunk_guest_mem, thunk_base_addr);
-
-    // On WASM, data exports like _iob must be in guest memory (32-bit virtual
-    // addresses) so the x86 interpreter can dereference them. relocateDataExports
-    // iterates all is_data=true exports, allocates guest memory, copies data, and
-    // updates export addresses — driven entirely by registered exports.
-    {
-        // Set up guest heap early so we can guestAlloc
-        thunk_guest_mem.heap_start = layout.heap_start;
-        thunk_guest_mem.heap_cursor = thunk_guest_mem.heap_start;
-
-        // Relocate ALL data exports into guest memory in one call
-        try environment.relocateDataExports(&thunk_guest_mem, combined_buf, preferred_base);
-
-        // Post-relocation fixups for exports that need extra initialization:
-
-        // _iob: pre-allocate stdout/stderr buffers and set FILE* flags
-        const io_mod = @import("win32/msvcrt/io.zig");
-        if (environment.resolveExport("MSVCRT.dll", "_iob")) |iob_exp| {
-            io_mod.initGuestIob(&thunk_guest_mem, combined_buf, preferred_base, @intCast(iob_exp.addr));
-        }
-
-        // __pioinfo: fix up pointer from host→guest so CRT's _osfile validation works.
-        // __pioinfo[0] must point to the GUEST address of ioinfo_table0.
-        if (environment.resolveExport("MSVCRT.dll", "__pioinfo")) |pioinfo_exp| {
-            if (environment.resolveExport("MSVCRT.dll", "_nhandle")) |_| {
-                // ioinfo_table0 was also relocated as part of __pioinfo data.
-                // Allocate ioinfo_table0 separately in guest memory
-                // and patch __pioinfo[0] to point to it.
-                const ioinfo_size: u32 = @intCast(io_mod.ioinfo_table0.len);
-                const ioinfo_guest_va = thunk_guest_mem.guestAlloc(ioinfo_size);
-                if (ioinfo_guest_va != 0) {
-                    // Copy ioinfo_table0 data to guest memory
-                    const ioinfo_offset = ioinfo_guest_va - preferred_base;
-                    @memcpy(combined_buf[ioinfo_offset..][0..ioinfo_size], &io_mod.ioinfo_table0);
-
-                    // Patch __pioinfo[0] in guest memory to point to guest ioinfo_table0
-                    const pioinfo_offset = @as(u32, @intCast(pioinfo_exp.addr)) - preferred_base;
-                    const pioinfo_ptr = @as(*align(1) u32, @ptrCast(combined_buf[pioinfo_offset..].ptr));
-                    pioinfo_ptr.* = ioinfo_guest_va;
-
-                    // Also update the host copy so __p__iob-style accessors work
-                    io_mod.pioinfo[0] = ioinfo_guest_va;
-                }
-            }
-        }
-
-        @import("win32/msvcrt/process.zig").locateCommandLineExports(&environment);
-    }
+    // Data exports such as _iob move into guest memory here, where the guest can
+    // dereference them, and DLL dependencies are copied there by the import pass.
+    const image = try runner.GuestImage.prepare(allocator, main_module, &environment);
 
     const browser_ui = @import("gui/browser_ui.zig");
     if (comptime browser_ui.enabled) {
@@ -513,28 +397,9 @@ pub fn main(init: std.process.Init) !void {
         try renderer.init(allocator);
     }
 
-    // Set guest_memory BEFORE resolveAllImports so copyModuleToGuest
-    // (which copies PE DLL dependencies into the interpreter's address space)
-    // can allocate from the guest heap.
-    x86_memory.guest_memory = &thunk_guest_mem;
-
-    // Resolve imports BEFORE copying the PE into combined_buf (patches IAT in mapped_memory)
+    // Imports first: they patch the IAT that finalizeImage copies.
     try runner.resolveAllImports(&environment, allocator);
-
-    // Copy the PE image (now with patched IAT) into the combined buffer
-    @memcpy(combined_buf[0..image_size], main_module.mapped_memory[0..image_size]);
-
-    // On WASM, the PE was mapped at a host address that differs from the
-    // preferred ImageBase. Module.load applied relocations for that host address.
-    // Reverse relocations: undo Module.load's adjustments so absolute
-    // addresses match preferred_base (= GuestMemory virtual addresses).
-    loader.applyReverseRelocations(
-        combined_buf,
-        &main_module.parser,
-        image_size,
-        @truncate(main_module.image_base),
-        preferred_base,
-    );
+    image.finalizeImage(main_module);
 
     try app_args.append(allocator, null);
 
@@ -542,9 +407,9 @@ pub fn main(init: std.process.Init) !void {
     stubs_msvcrt.global_argv = app_args.items.ptr;
 
     const cmdline_buf = try allocator.alloc(u8, 4096);
-    _ = @import("win32/kernel32/process.zig").writeCommandLine(cmdline_buf, app_args.items);
+    _ = kernel32_process.writeCommandLine(cmdline_buf, app_args.items);
     stubs_msvcrt.msvcrt_acmdln = @intFromPtr(cmdline_buf.ptr);
-    @import("win32/msvcrt/process.zig").publishCommandLine();
+    msvcrt_process.publishCommandLine();
 
     // Set virtual CWD so file opens resolve correctly.
     // On WASI, realpath is not available, so we default to \".\". If the host
@@ -633,53 +498,20 @@ pub fn main(init: std.process.Init) !void {
     // On WASM, setupFS is a no-op (interpreter uses cpu.fs_base directly)
     try teb.setupFS(thread_env);
 
-    // initTEB left the stack bounds zero on WASM (no host stack to read), so
-    // `_chkstk`'s ESP comparison never fired and overflow ran into the image
-    // below. Point them at the combined-buffer stack the CPU starts on:
-    // StackBase is the top (just below thunks), StackLimit the bottom above
-    // the image, matching the native paths in main.zig.
-    thread_env.NtTib.StackBase = thunk_base_addr;
-    thread_env.NtTib.StackLimit = preferred_base +% image_size;
-
-    const ep_rva: u32 = main_module.parser.getNtHeaders().OptionalHeader.AddressOfEntryPoint;
-    if (ep_rva == 0) {
+    if (main_module.parser.getNtHeaders().OptionalHeader.AddressOfEntryPoint == 0) {
         log.fatal("No entry point found in '{s}'.", .{exe_name});
         std.process.exit(1);
     }
 
-    var cpu = x86_cpu.Cpu{};
-    cpu.memory = x86_memory.GuestMemory{
-        .base = combined_buf,
-        .base_addr = preferred_base,
-        .heap_start = layout.heap_start,
-        // Carry over heap_cursor from loading phase so runtime malloc
-        // doesn't overwrite data exports allocated during PE loading.
-        .heap_cursor = thunk_guest_mem.heap_cursor,
-    };
-    cpu.eip = preferred_base +% ep_rva;
-
-    {
-        const res_dir = main_module.parser.getNtHeaders().OptionalHeader.DataDirectory[pe.DIRECTORY_ENTRY_RESOURCE];
-        loader.protectImageSections(main_module.parser.sections, res_dir.VirtualAddress, res_dir.Size, &cpu.memory, preferred_base, image_size);
-    }
-
-    // Wire up guest heap for all stubs (VirtualAlloc, HeapAlloc, malloc, etc.)
-    // (stub_common was already imported above for the pre-resolveAllImports setup)
+    var cpu = image.initCpu(main_module, thread_env);
     x86_memory.guest_memory = &cpu.memory;
 
     // Register spawn handler so _spawnvp can load child PEs in-process
     stub_common.spawn_handler = &wasmSpawnHandler;
 
-    // Stack occupies the region between the PE image and the thunk area.
-    // ESP starts near the top of the stack region (just below thunks).
-    cpu.esp = thunk_base_addr -% 16;
-    cpu.ebp = cpu.esp;
-
-    // Point FS at the TEB for interpreter FS-relative accesses
-    cpu.fs_base = thread_env.NtTib.Self;
     // Record the TEB base so host stubs (e.g. RaiseException's SEH walk) can
     // read the guest's FS:[0] exception chain via guest memory.
-    teb_layout.setTebBaseAddr(thread_env.NtTib.Self);
+    teb_layout.setTebBaseAddr(cpu.fs_base);
 
     log.info("wasm: starting x86 interpreter at EIP=0x{X}, ESP=0x{X}, FS_BASE=0x{X}", .{
         cpu.eip,
@@ -710,287 +542,132 @@ pub fn main(init: std.process.Init) !void {
 }
 
 // WASM in-process spawn handler
-// Implements _spawnvp for WASM by loading and executing a child PE in the
-// same interpreter. Used by DUMPBIN/LIB/EDITBIN which are thin wrappers
-// that exec LINK.EXE.
 
+/// Implements _spawnvp for WASM by running a child PE to its end in the same
+/// interpreter. DUMPBIN, LIB and EDITBIN are thin wrappers that exec LINK.EXE.
+/// Returns the child's exit code, or -1 when it could not be started.
 fn wasmSpawnHandler(cmdname: []const u8, argv_ptr: usize) i32 {
-    // Resolve the PE path: convert Win32 path to POSIX
+    // Holds everything the child allocates on the host besides its images.
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    return spawnChild(arena.allocator(), cmdname, argv_ptr) catch |err| {
+        log.err("wasm: spawn handler: cannot run '{s}': {}", .{ cmdname, err });
+        return -1;
+    };
+}
+
+/// The process-wide state that names the running guest. A child gets its own
+/// and the parent's is put back once the child has ended.
+const guest_state = .{
+    &x86_memory.guest_memory,
+    &state.main_module,
+    &state.main_module_handle,
+    &stubs_msvcrt.global_argc,
+    &stubs_msvcrt.global_argv,
+    &stubs_msvcrt.msvcrt_acmdln,
+    &msvcrt_process.command_line_exports,
+    &msvcrt_io.iob_guest_addr,
+    &msvcrt_io.pioinfo[0],
+    &stub_common.child_exit_code,
+    &stub_common.child_cpu,
+};
+
+const SavedGuestState = blk: {
+    var types: [guest_state.len]type = undefined;
+    for (&types, guest_state) |*T, ptr| T.* = @TypeOf(ptr.*);
+    break :blk @Tuple(&types);
+};
+
+/// Drops what the stubs cached about the guest: resolved exports, whose thunks
+/// live in that guest's memory, and its command line and argv blocks.
+fn resetGuestCaches() void {
+    kernel32_process.resetProcCache();
+    kernel32_process.resetCommandLine();
+    msvcrt_process.resetGuestArgs();
+}
+
+fn spawnChild(allocator: std.mem.Allocator, cmdname: []const u8, argv_ptr: usize) !i32 {
+    // argv is a null-terminated array of string pointers in the parent's memory.
+    var argv: std.ArrayList(?[*:0]u8) = .empty;
+    if (argv_ptr >= 0x10000) {
+        const guest_argv: [*]const u32 = @ptrFromInt(trace.addr(argv_ptr));
+        var i: usize = 0;
+        while (guest_argv[i] != 0) : (i += 1) {
+            var arg = trace.c_span(guest_argv[i]);
+            // DUMPBIN and LIB wrap arguments in quotes for _spawnvp.
+            if (arg.len >= 2 and arg[0] == '"' and arg[arg.len - 1] == '"') arg = arg[1 .. arg.len - 1];
+            try argv.append(allocator, try allocator.dupeSentinel(u8, arg, 0));
+        }
+    }
+
+    // CL.EXE passes an empty cmdname when it cannot construct the C1.DLL path,
+    // but argv[0] still holds the bare name.
     var posix_buf: [1024]u8 = undefined;
     const posix_len = path_utils.win32ToPosix(cmdname, &posix_buf) catch 0;
     var exe_path: []const u8 = if (posix_len > 0) posix_buf[0..posix_len] else cmdname;
-
-    // If cmdname is empty, extract the intended command from argv[0].
-    // CL.EXE passes empty cmdname when it can't construct the C1.DLL path,
-    // but argv[0] still contains the bare name (e.g. "c1").
-    var argv_name_buf: [256]u8 = undefined;
-    log.info("wasmSpawnHandler: initial exe_path '{s}', argv_ptr=0x{X}", .{ exe_path, argv_ptr });
-    if (exe_path.len == 0 and argv_ptr != 0) {
-        if (argv_ptr >= 0x10000) {
-            const host_argv = trace.addr(argv_ptr);
-            var i: usize = 0;
-            while (true) {
-                const arg_va = @as(*const u32, @ptrFromInt(host_argv + i * 4)).*;
-                if (arg_va == 0) break;
-                const arg_str = trace.c_span(arg_va);
-                log.info("wasmSpawnHandler: argv[{d}] = '{s}'", .{ i, arg_str });
-                if (exe_path.len == 0 and arg_str.len > 0) {
-                    if (arg_str.len < argv_name_buf.len) {
-                        @memcpy(argv_name_buf[0..arg_str.len], arg_str);
-                        exe_path = argv_name_buf[0..arg_str.len];
-                        log.info("wasmSpawnHandler: extracted exe_path from argv[{d}]: '{s}'", .{ i, exe_path });
-                    }
-                }
-                i += 1;
-            }
-        } else {
-            log.info("wasmSpawnHandler: argv_ptr 0x{X} is < 0x10000! Why?", .{argv_ptr});
-        }
+    for (argv.items) |arg| {
+        if (exe_path.len == 0) exe_path = std.mem.span(arg.?);
     }
-
-    var resolved_buf: [1024]u8 = undefined;
-
-    // If cmdname is a bare name without path separators, try to
-    // find it in the main PE's directory (e.g. CL.EXE spawning "c1").
-    if (exe_path.len > 0 and std.mem.findScalar(u8, exe_path, '/') == null and
-        std.mem.findScalar(u8, exe_path, '\\') == null)
-    {
-        if (runtime.main_exe_dir.len > 0) {
-            const dir = runtime.main_exe_dir;
-            const dir_posix_len = path_utils.win32ToPosix(dir, &resolved_buf) catch 0;
-            if (dir_posix_len > 0) {
-                // The name is guest-supplied and reaches here unbounded when
-                // win32ToPosix could not convert it, so the joined path is
-                // refused rather than written past the end of the buffer.
-                if (dir_posix_len + exe_path.len >= resolved_buf.len) {
-                    log.err("wasm: spawn handler: child path does not fit in {d} bytes", .{resolved_buf.len});
-                    return -1;
-                }
-                @memcpy(resolved_buf[dir_posix_len..][0..exe_path.len], exe_path);
-                exe_path = resolved_buf[0 .. dir_posix_len + exe_path.len];
-            }
-        }
+    // A bare name is looked up next to the main program (CL.EXE spawning "c1").
+    if (exe_path.len > 0 and std.mem.findAny(u8, exe_path, "/\\") == null) {
+        var dir_buf: [1024]u8 = undefined;
+        const dir_len = path_utils.win32ToPosix(runtime.main_exe_dir, &dir_buf) catch 0;
+        exe_path = try std.mem.concat(allocator, u8, &.{ dir_buf[0..dir_len], exe_path });
     }
-
     log.info("wasm: spawn handler loading child PE '{s}'", .{exe_path});
 
-    // Collect argv strings from parent's guest memory (translate guest VAs).
-    // argv_ptr is a guest VA pointing to a null-terminated array of guest VA
-    // string pointers. Each must be translated through the parent's GuestMemory.
-    var arg_strings: std.ArrayList([]const u8) = .empty;
-    if (argv_ptr != 0) {
-        if (argv_ptr >= 0x10000) {
-            const host_argv_addr = trace.addr(argv_ptr);
-            const argv = @as([*]const u32, @ptrFromInt(host_argv_addr));
-            var i: usize = 0;
-            while (argv[i] != 0) : (i += 1) {
-                var s = trace.c_span(argv[i]);
-                // Strip surrounding quotes (DUMPBIN/LIB wrap args in quotes for _spawnvp)
-                if (s.len >= 2 and s[0] == '"' and s[s.len - 1] == '"') {
-                    s = s[1 .. s.len - 1];
-                }
-                const owned = std.heap.page_allocator.dupe(u8, s) catch {
-                    log.err("wasm: spawn handler: out of memory copying argument '{s}'; child not started", .{s});
-                    return -1;
-                };
-                arg_strings.append(std.heap.page_allocator, owned) catch {
-                    std.heap.page_allocator.free(owned);
-                    log.err("wasm: spawn handler: out of memory recording argument '{s}'; child not started", .{s});
-                    return -1;
-                };
-            }
-        }
-    }
-
-    // Save parent state
-    const msvcrt_process = @import("win32/msvcrt/process.zig");
-    const kernel32_process = @import("win32/kernel32/process.zig");
-    const saved_guest_memory = x86_memory.guest_memory;
-    const saved_argc = stubs_msvcrt.global_argc;
-    const saved_argv = stubs_msvcrt.global_argv;
-    const saved_acmdln = stubs_msvcrt.msvcrt_acmdln;
-    const saved_cmdline_exports = msvcrt_process.command_line_exports;
+    var saved: SavedGuestState = undefined;
+    inline for (guest_state, 0..) |ptr, i| saved[i] = ptr.*;
     const saved_thunk = loader.saveThunkState();
-    const child_alloc = std.heap.page_allocator;
-    var child_env = Environment.init(child_alloc);
-    var child_buf: ?[]u8 = null;
-    var child_argv_ptrs: std.ArrayList(?[*:0]u8) = .empty;
-
-    // The argv copies live in the parent's address space and must outlive
-    // the defer that restores it; the child only reads them.
+    const saved_teb = teb_layout.tebBaseAddr();
+    var child_env = Environment.init(allocator);
+    var image_buf: ?[]u8 = null;
     defer {
-        for (arg_strings.items) |s| std.heap.page_allocator.free(s);
-        arg_strings.deinit(std.heap.page_allocator);
-    }
-
-    defer {
-        // Restore parent state
-        x86_memory.guest_memory = saved_guest_memory;
-        stubs_msvcrt.global_argc = saved_argc;
-        stubs_msvcrt.global_argv = saved_argv;
-        stubs_msvcrt.msvcrt_acmdln = saved_acmdln;
-        msvcrt_process.command_line_exports = saved_cmdline_exports;
+        inline for (guest_state, 0..) |ptr, i| ptr.* = saved[i];
         loader.restoreThunkState(saved_thunk);
-        // The child resolved exports into its own thunk memory; those
-        // addresses are gone now, so the parent must resolve them again
-        // rather than reuse a cache entry pointing into the child image.
-        kernel32_process.resetProcCache();
-        kernel32_process.resetCommandLine();
-        msvcrt_process.resetGuestArgs();
-        // Free the child environment last: its module mappings and the
-        // child's linear memory (128 MB of it) are the bulk of what a
-        // spawning guest would otherwise strand per call.
-        for (child_argv_ptrs.items) |p| {
-            if (p) |s| std.heap.page_allocator.free(std.mem.span(s));
-        }
-        child_argv_ptrs.deinit(std.heap.page_allocator);
-        if (child_buf) |b| std.heap.page_allocator.rawFree(b, .@"1", @returnAddress());
+        teb_layout.setTebBaseAddr(saved_teb);
+        resetGuestCaches();
+        if (image_buf) |buf| std.heap.page_allocator.rawFree(buf, .@"1", @returnAddress());
         child_env.deinit();
     }
+    resetGuestCaches();
+    // Registration reads this as the address of the table to copy, and the
+    // parent's table is not in the child's memory.
+    msvcrt_io.iob_guest_addr = 0;
 
-    // Load the child PE
-    // Register all stub DLLs (same as main)
-    runner.registerAllStubs(&child_env, @intFromPtr(&not_implemented)) catch |e| {
-        log.err("wasm: spawn handler: registering stub DLLs for '{s}' failed: {}", .{ exe_path, e });
-        return -1;
-    };
-    var child_host_dirs = runner.getHostPathDirs(child_alloc) catch |e| {
-        log.err("wasm: spawn handler: host path dirs for '{s}' failed: {}", .{ exe_path, e });
-        return -1;
-    };
-    defer runner.freeHostPathDirs(child_alloc, &child_host_dirs);
-    runner.setupSearchPaths(&child_env, child_alloc, exe_path, child_host_dirs.items) catch |e| {
-        log.err("wasm: spawn handler: search paths for '{s}' failed: {}", .{ exe_path, e });
-        return -1;
-    };
-
+    try runner.registerAllStubs(&child_env, @intFromPtr(&not_implemented));
+    const host_dirs = try runner.getHostPathDirs(allocator);
+    try runner.setupSearchPaths(&child_env, allocator, exe_path, host_dirs.items);
     const exe_name = std.fs.path.basename(exe_path);
-    const child_module = child_env.registry.loadModule(exe_name) catch |err| {
-        log.err("wasm: spawn handler failed to load '{s}': {}", .{ exe_name, err });
-        return -1;
-    };
+    const child_module = try child_env.registry.loadModule(exe_name);
+    const optional_header = &child_module.parser.getNtHeaders().OptionalHeader;
+    if (optional_header.AddressOfEntryPoint == 0) return error.NoEntryPoint;
+    state.main_module = child_module;
+    state.main_module_handle = optional_header.ImageBase;
 
-    const child_layout = GuestLayout.init(child_module) orelse {
-        log.err("wasm: spawn handler: image of {d} bytes for '{s}' does not fit the 32-bit guest address space", .{ child_module.mapped_memory.len, exe_path });
-        return -1;
-    };
-    const child_image_size = child_layout.image_size;
+    const image = try runner.GuestImage.prepare(allocator, child_module, &child_env);
+    image_buf = image.combined_buf;
+    try runner.resolveAllImports(&child_env, allocator);
+    image.finalizeImage(child_module);
 
-    const pe_preferred: u32 = child_module.parser.getNtHeaders().OptionalHeader.ImageBase;
-    const has_relocs = child_module.parser.getNtHeaders().OptionalHeader.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC].Size > 0;
+    stubs_msvcrt.global_argc = @intCast(argv.items.len);
+    try argv.append(allocator, null);
+    stubs_msvcrt.global_argv = argv.items.ptr;
+    var cmdline: [4096]u8 = undefined;
+    _ = kernel32_process.writeCommandLine(&cmdline, argv.items);
+    stubs_msvcrt.msvcrt_acmdln = @intFromPtr(&cmdline);
 
-    // For fixed-base PEs (no relocation table), we need the buffer at the PE's
-    // preferred base so hardcoded addresses match host memory. But we can only
-    // do this if the parent's combined_buf doesn't overlap. If both PEs have the
-    // same preferred base, fall back to a separate buffer (child won't get correct
-    // pointer dereferences in stubs, but at least won't crash the parent).
-    child_buf = child_layout.allocate() orelse {
-        log.err("wasm: spawn handler: allocating {d} bytes for '{s}' failed: OutOfMemory", .{ child_layout.total, exe_path });
-        return -1;
-    };
-    const child_mem = child_buf.?;
-    // For relocatable PEs, use buffer host address as base.
-    // For fixed-base PEs, use preferred ImageBase (interpreter translates correctly,
-    // but raw @ptrFromInt in stubs may not work for file paths — trace.addr() handles this).
-    const child_preferred: u32 = if (has_relocs)
-        @intCast(@intFromPtr(child_mem.ptr))
-    else
-        pe_preferred;
-
-    const child_thunk_base = child_preferred +% child_layout.thunk_start;
-    var child_guest_mem = x86_memory.GuestMemory{
-        .base = child_mem,
-        .base_addr = child_preferred,
-    };
-    loader.setThunkMemory(&child_guest_mem, child_thunk_base);
-
-    child_guest_mem.heap_start = child_layout.heap_start;
-    child_guest_mem.heap_cursor = child_guest_mem.heap_start;
-    child_env.relocateDataExports(&child_guest_mem, child_mem, child_preferred) catch |e| {
-        log.err("wasm: spawn handler: relocating data exports for '{s}' failed: {}", .{ exe_path, e });
-        return -1;
-    };
-    msvcrt_process.locateCommandLineExports(&child_env);
-
-    runner.resolveAllImports(&child_env, child_alloc) catch |e| {
-        log.err("wasm: spawn handler: resolving imports for '{s}' failed: {}", .{ exe_path, e });
-        return -1;
-    };
-
-    @memcpy(child_mem[0..child_image_size], child_module.mapped_memory[0..child_image_size]);
-
-    loader.applyReverseRelocations(child_mem, &child_module.parser, child_image_size, @truncate(child_module.image_base), child_preferred);
-    loader.zeroFillBss(child_mem, child_module.parser.sections);
-
-    // Build argv as host-allocated null-terminated strings.
-    // ensureGuestArgs() reads these via std.mem.span() and copies them
-    // into the child's guest memory for the interpreter.
-    for (arg_strings.items) |s| {
-        const owned = std.heap.page_allocator.dupeSentinel(u8, s, 0) catch {
-            log.err("wasm: spawn handler: out of memory copying argument '{s}' for the child; child not started", .{s});
-            return -1;
-        };
-        child_argv_ptrs.append(std.heap.page_allocator, owned.ptr) catch {
-            std.heap.page_allocator.free(owned);
-            log.err("wasm: spawn handler: out of memory recording argument '{s}' for the child; child not started", .{s});
-            return -1;
-        };
-    }
-    child_argv_ptrs.append(std.heap.page_allocator, null) catch |e| {
-        log.err("wasm: spawn handler: recording argv terminator for '{s}' failed: {}", .{ exe_path, e });
-        return -1;
-    };
-
-    stubs_msvcrt.global_argc = @intCast(arg_strings.items.len);
-    stubs_msvcrt.global_argv = child_argv_ptrs.items.ptr;
-    var child_cmdline: [4096]u8 = undefined;
-    _ = kernel32_process.writeCommandLine(&child_cmdline, child_argv_ptrs.items);
-    stubs_msvcrt.msvcrt_acmdln = @intFromPtr(&child_cmdline);
-    kernel32_process.resetCommandLine();
-    msvcrt_process.resetGuestArgs();
-
-    // Set up child CPU
-    const ep_rva = child_module.parser.getNtHeaders().OptionalHeader.AddressOfEntryPoint;
-    if (ep_rva == 0) {
-        log.err("wasm: spawn handler: '{s}' has no entry point, cannot start it", .{exe_name});
-        return -1;
-    }
-
-    var child_cpu = x86_cpu.Cpu{};
-    child_cpu.memory = x86_memory.GuestMemory{
-        .base = child_mem,
-        .base_addr = child_preferred,
-        .heap_start = child_layout.heap_start,
-        .heap_cursor = child_guest_mem.heap_cursor,
-    };
-    child_cpu.eip = child_preferred +% ep_rva;
-    child_cpu.esp = child_thunk_base -% 16;
-    child_cpu.ebp = child_cpu.esp;
-
-    // Reuse parent's TEB
-    child_cpu.fs_base = @truncate(teb_layout.tebBaseAddr());
-
-    x86_memory.guest_memory = &child_cpu.memory;
+    var cpu = image.initCpu(child_module, try teb.initTEB());
+    x86_memory.guest_memory = &cpu.memory;
+    teb_layout.setTebBaseAddr(cpu.fs_base);
     msvcrt_process.publishCommandLine();
+    log.info("wasm: child PE '{s}' at EIP=0x{X}, ESP=0x{X}", .{ exe_name, cpu.eip, cpu.esp });
 
-    {
-        const res_dir = child_module.parser.getNtHeaders().OptionalHeader.DataDirectory[pe.DIRECTORY_ENTRY_RESOURCE];
-        loader.protectImageSections(child_module.parser.sections, res_dir.VirtualAddress, res_dir.Size, &child_cpu.memory, child_preferred, child_image_size);
-    }
-
-    log.info("wasm: child PE '{s}' at EIP=0x{X}, ESP=0x{X}", .{ exe_name, child_cpu.eip, child_cpu.esp });
-
-    // Set up child exit code capture + CPU pointer for halt
+    // ExitProcess and exit() store the code here and halt this CPU.
     var exit_code: i32 = 0;
     stub_common.child_exit_code = &exit_code;
-    stub_common.child_cpu = &child_cpu;
-    defer {
-        stub_common.child_exit_code = null;
-        stub_common.child_cpu = null;
-    }
-
-    // Run child interpreter
-    x86_execute.run(&child_cpu);
+    stub_common.child_cpu = &cpu;
+    x86_execute.run(&cpu);
 
     log.info("wasm: child PE '{s}' exited with code {d}", .{ exe_name, exit_code });
     return exit_code;
