@@ -930,7 +930,7 @@ pub fn releaseChild(cp: *ChildProc, pid: ?i32, code: u32) void {
 /// Splits the program name off a Win32 command line, as CreateProcess and the
 /// CRT's argv[0] do: a leading quote runs to its closing one, else a space or
 /// tab ends it, and no backslash escapes.
-fn splitProgram(cmd_line: []const u8) struct { program: []const u8, args: []const u8 } {
+pub fn splitProgram(cmd_line: []const u8) struct { program: []const u8, args: []const u8 } {
     const quoted = std.mem.startsWith(u8, cmd_line, "\"");
     const start = @intFromBool(quoted);
     const end = std.mem.findAnyPos(u8, cmd_line, start, if (quoted) "\"" else " \t") orelse cmd_line.len;
