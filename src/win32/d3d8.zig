@@ -131,16 +131,6 @@ var device_vtbl: [97]u32 = undefined;
 
 // --- IDirect3D8 Implementations ---
 
-fn d3d8_QueryInterface(this: *IDirect3D8, riid: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
-    _ = riid;
-    ppvObj.* = @ptrCast(this);
-    return w32.S_OK;
-}
-
-fn d3d8_AddRef(_: *IDirect3D8) callconv(w32cc.WINAPI) u32 {
-    return 1;
-}
-
 fn d3d8_GetAdapterCount(_: *IDirect3D8) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("D3D8: IDirect3D8::GetAdapterCount -> 1\n", .{});
     return 1;
@@ -708,8 +698,8 @@ fn resource_VBLock(this: *D3D8Resource, OffsetToLock: u32, SizeToLock: u32, ppbD
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
     d3d8_vtbl = com.vtable(.{
-        .QueryInterface = method(d3d8_QueryInterface),
-        .AddRef = method(d3d8_AddRef),
+        .QueryInterface = com.queryInterface("D3D8: IDirect3D8", &.{0x1DD9E8DA}),
+        .AddRef = com.addRef(),
         .Release = noop(1, null),
         .RegisterSoftwareDevice = noop(2, null), // this, pInitializeFunction
         .GetAdapterCount = method(d3d8_GetAdapterCount),

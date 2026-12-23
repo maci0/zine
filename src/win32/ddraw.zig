@@ -496,46 +496,21 @@ fn surface_BltFast(this: *IDirectDrawSurface, dwX: i32, dwY: i32, lpDDSrcSurface
 
 // --- Implementations ---
 
-/// IDirectDraw::QueryInterface — queries the object for a specific interface.
+/// QueryInterface of the DirectDraw object, which is the Direct3D object too. The
+/// first two versions of Direct3D have other vtables than the later ones.
 /// Implementation status: Partially implemented (supports IDirect3D3 and IDirect3D7)
-fn ddraw_QueryInterface(this: *anyopaque, riid: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
-    if (riid != 0) {
-        const first_dword = @as(*align(1) const u32, @ptrFromInt(riid)).*;
-        if (trace.enable_tracing) trace.print("DDRAW: QueryInterface(riid=0x{x}, guid_dword=0x{x:0>8})\n", .{ riid, first_dword });
-        if (first_dword == 0xBB223240) { // IID_IDirect3D3
-            if (trace.enable_tracing) trace.print("DDRAW: QueryInterface -> IDirect3D3\n", .{});
-            ppvObj.* = @ptrCast(&d3d7.global_d3d3);
-            return w32.S_OK;
-        }
-        if (first_dword == 0xF5049E77 or // IID_IDirect3D7
-            first_dword == 0x84E63dE0) // IID_IDirect3D
-        {
-            if (trace.enable_tracing) trace.print("DDRAW: QueryInterface -> IDirect3D7\n", .{});
-            ppvObj.* = @ptrCast(&d3d7.global_d3d7);
-            return w32.S_OK;
-        }
-        if (first_dword == 0x6C14DB80) { // IID_IDirectDraw
-            ppvObj.* = @ptrCast(&global_ddraw1);
-            return w32.S_OK;
-        }
-        if (first_dword == 0xB3A6F3E0 or // IID_IDirectDraw2
-            first_dword == 0x9C59509A or // IID_IDirectDraw4
-            first_dword == 0x15E65EC0) // IID_IDirectDraw7
-        {
-            ppvObj.* = @ptrCast(&global_ddraw);
-            return w32.S_OK;
-        }
-        if (first_dword == 0x93281502) { // IID_IDirect3DTexture2
-            if (trace.enable_tracing) trace.print("DDRAW: QueryInterface -> IDirect3DTexture2\n", .{});
-            ppvObj.* = @ptrCast(d3d7.allocTexture());
-            return w32.S_OK;
-        }
-    } else {
-        if (trace.enable_tracing) trace.print("DDRAW: QueryInterface(riid=NULL)\n", .{});
-    }
-
-    // For IUnknown and the versions of a surface, return self
-    ppvObj.* = this;
+pub fn ddraw_QueryInterface(_: *anyopaque, riid: ?*align(1) const u32, out: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
+    const iid = if (riid) |guid| guid.* else 1;
+    if (trace.enable_tracing) trace.print("DDRAW: QueryInterface(guid_dword=0x{x:0>8})\n", .{iid});
+    out.* = null;
+    out.* = switch (iid) {
+        0xBB223240 => &d3d7.global_d3d3, // IID_IDirect3D3
+        0xF5049E77 => &d3d7.global_d3d7, // IID_IDirect3D7
+        0x6C14DB80 => &global_ddraw1, // IID_IDirectDraw
+        // IID_IUnknown, IID_IDirectDraw2, IID_IDirectDraw4 and IID_IDirectDraw7
+        0, 0xB3A6F3E0, 0x9C59509A, 0x15E65EC0 => &global_ddraw,
+        else => return @bitCast(com.E_NOINTERFACE),
+    };
     return w32.S_OK;
 }
 
@@ -545,10 +520,22 @@ fn ddraw_Release(_: *anyopaque) callconv(w32cc.WINAPI) u32 {
     return 0;
 }
 
-fn surface_QueryInterface(this: *IDirectDrawSurface, riid: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
-    const result = ddraw_QueryInterface(this, riid, ppvObj);
-    if (ppvObj.* == @as(*anyopaque, this)) _ = surface_AddRef(this);
-    return result;
+fn surface_QueryInterface(this: *IDirectDrawSurface, riid: ?*align(1) const u32, out: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
+    const iid = if (riid) |guid| guid.* else 1;
+    if (trace.enable_tracing) trace.print("DDRAW: IDirectDrawSurface::QueryInterface(guid_dword=0x{x:0>8})\n", .{iid});
+    switch (iid) {
+        // IID_IUnknown and IID_IDirectDrawSurface, 2, 3, 4 and 7
+        0, 0x6C14DB81, 0x57805885, 0xDA044E00, 0x0B2B8630, 0x06675A80 => {
+            _ = surface_AddRef(this);
+            out.* = this;
+        },
+        0x93281502 => out.* = d3d7.allocTexture(), // IID_IDirect3DTexture2
+        else => {
+            out.* = null;
+            return @bitCast(com.E_NOINTERFACE);
+        },
+    }
+    return w32.S_OK;
 }
 
 /// IDirectDraw::Dummy — placeholder for unimplemented methods.
@@ -568,18 +555,6 @@ fn ddraw_Dum3(a: usize, b: usize, c: usize) callconv(w32cc.WINAPI) i32 {
 fn ddraw_Dum5(a: usize, b: usize, c: usize, d: usize, e: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("DDRAW: Dummy5(this=0x{x}, 0x{x}, 0x{x}, 0x{x}, 0x{x})\n", .{ a, b, c, d, e });
     return w32.DD_OK;
-}
-
-/// Vtable entry of a method that has the same answer for every caller, in the
-/// output pointer that is its second argument.
-fn answering(comptime answer: u32) u32 {
-    return method(struct {
-        fn func(_: usize, out: usize) callconv(w32cc.WINAPI) i32 {
-            if (out == 0) return w32.DDERR_INVALIDPARAMS;
-            @as(*align(1) u32, @ptrFromInt(out)).* = answer;
-            return w32.DD_OK;
-        }
-    }.func);
 }
 
 /// Vtable entry of a method without an answer that the guest could use.
@@ -1249,13 +1224,13 @@ pub fn register(environment: *env.Environment) !void {
     const D5 = method(ddraw_Dum5);
 
     clipper_vtbl = com.vtable(.{
-        .QueryInterface = method(ddraw_QueryInterface),
-        .AddRef = D1,
+        .QueryInterface = com.queryInterface("DDRAW: IDirectDrawClipper", &.{0x6C14DB85}),
+        .AddRef = com.addRef(),
         .Release = method(ddraw_Release),
         .GetClipList = failing(4, DDERR_NOCLIPLIST), // this,rect,rgn,size
         .GetHWnd = method(clipper_GetHWnd), // this,hwnd
         .Initialize = D3, // this,dd,flags
-        .IsClipListChanged = answering(0), // this,changed
+        .IsClipListChanged = com.answering(0), // this,changed
         .SetClipList = D3, // this,rgn,flags
         .SetHWnd = method(clipper_SetHWnd),
     });
@@ -1272,7 +1247,7 @@ pub fn register(environment: *env.Environment) !void {
 
     ddraw_vtbl = com.vtable(.{
         .QueryInterface = method(ddraw_QueryInterface),
-        .AddRef = D1,
+        .AddRef = com.addRef(),
         .Release = method(ddraw_Release),
         .Compact = D1,
         .CreateClipper = method(ddraw_CreateClipper),
@@ -1286,7 +1261,7 @@ pub fn register(environment: *env.Environment) !void {
         .GetDisplayMode = method(ddraw_GetDisplayMode),
         .GetFourCCCodes = method(ddraw_GetFourCCCodes), // this,numcodes,codes
         .GetGDISurface = method(ddraw_GetGDISurface), // this,surf
-        .GetMonitorFrequency = answering(refresh_hz), // this,freq
+        .GetMonitorFrequency = com.answering(refresh_hz), // this,freq
         .GetScanLine = method(ddraw_GetScanLine), // this,scanline
         .GetVerticalBlankStatus = method(ddraw_GetVerticalBlankStatus), // this,status
         .Initialize = D2, // this,guid
@@ -1349,12 +1324,12 @@ pub fn register(environment: *env.Environment) !void {
         .SetPrivateData = failing(5, DDERR_UNSUPPORTED),
         .GetPrivateData = failing(4, DDERR_NOTFOUND),
         .FreePrivateData = failing(2, DDERR_NOTFOUND),
-        .GetUniquenessValue = answering(0),
+        .GetUniquenessValue = com.answering(0),
         .ChangeUniquenessValue = noop(1, "DDRAW.Surf: ChangeUniquenessValue"),
         .SetPriority = noop(2, "DDRAW.Surf: SetPriority"),
-        .GetPriority = answering(0),
+        .GetPriority = com.answering(0),
         .SetLOD = noop(2, "DDRAW.Surf: SetLOD"),
-        .GetLOD = answering(0),
+        .GetLOD = com.answering(0),
     });
 
     ddraw1_vtbl = ddraw_vtbl;
@@ -1602,8 +1577,23 @@ test "DirectDraw vtables match the SDK's slot count and argument counts" {
     try std.testing.expectEqual(&ddraw1_vtbl, created.?.lpVtbl);
     var later: ?*anyopaque = null;
     const iid_ddraw2 = [4]u32{ 0xB3A6F3E0, 0x11CF2B43, 0xAA00DEA2, 0x5633B900 };
-    try std.testing.expectEqual(w32.S_OK, ddraw_QueryInterface(created.?, @intFromPtr(&iid_ddraw2), &later));
+    try std.testing.expectEqual(w32.S_OK, ddraw_QueryInterface(created.?, &iid_ddraw2[0], &later));
     try std.testing.expectEqual(@as(*anyopaque, &global_ddraw), later.?);
+    // An object without the interface would be called through the wrong slots:
+    // IDirect3D and IDirect3D2 have others than IDirect3D3, and a surface has no
+    // IDirectDrawGammaControl and no IDirect3DTexture.
+    const E_NOINTERFACE: i32 = @bitCast(@as(u32, 0x80004002));
+    for ([_]u32{ 0x3BBA0080, 0x6AAE1EC1 }) |iid| {
+        later = created;
+        try std.testing.expectEqual(E_NOINTERFACE, ddraw_QueryInterface(created.?, &iid, &later));
+        try std.testing.expectEqual(@as(?*anyopaque, null), later);
+    }
+    var surface: IDirectDrawSurface = .{ .refs = 1 };
+    for ([_]u32{ 0x69C11C3E, 0x2CDCD9E0 }) |iid|
+        try std.testing.expectEqual(E_NOINTERFACE, surface_QueryInterface(&surface, &iid, &later));
+    try std.testing.expectEqual(w32.S_OK, surface_QueryInterface(&surface, &@as(u32, 0x57805885), &later));
+    try std.testing.expectEqual(@as(?*anyopaque, &surface), later);
+    try std.testing.expectEqual(@as(u32, 2), surface.refs);
     try expectArity("3112264633433222322322231521233226232223542212222", &surface_vtbl);
 }
 

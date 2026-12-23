@@ -121,11 +121,44 @@ pub fn allocLockable(len: usize) ?[]u8 {
     return memory[0..len];
 }
 
+pub const E_NOINTERFACE: u32 = 0x80004002;
+
 /// IUnknown::QueryInterface of an object with no other interface: S_OK would
 /// send the guest through a pointer nobody wrote.
 pub fn noInterface(_: usize, _: usize, ppvObj: usize) callconv(w32cc.WINAPI) i32 {
     if (ppvObj != 0) @as(*align(1) u32, @ptrFromInt(ppvObj)).* = 0;
-    return @bitCast(@as(u32, 0x80004002)); // E_NOINTERFACE
+    return @bitCast(E_NOINTERFACE);
+}
+
+/// QueryInterface of an object that is all the interfaces `iids` (the first dwords)
+/// and IUnknown, and no other: their slots are the same as far as each goes.
+pub fn queryInterface(comptime name: []const u8, comptime iids: []const u32) u32 {
+    return method(struct {
+        fn func(this: *anyopaque, riid: ?*align(1) const u32, out: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
+            const iid = if (riid) |guid| guid.* else 1;
+            if (trace.enable_tracing) trace.print(name ++ "::QueryInterface(0x{x:0>8})\n", .{iid});
+            const known = iid == 0 or std.mem.findScalar(u32, iids, iid) != null;
+            out.* = if (known) this else null;
+            return if (known) 0 else @bitCast(E_NOINTERFACE);
+        }
+    }.func);
+}
+
+/// AddRef of an object that lives as long as the process. Its Release is a `noop`,
+/// as guests release in a loop until the count is 0.
+pub fn addRef() u32 {
+    return stub(1, 1, null);
+}
+
+/// Vtable entry of a method that has the same answer for every caller, in the
+/// output pointer that is its second argument.
+pub fn answering(comptime answer: u32) u32 {
+    return method(struct {
+        fn func(_: usize, out: ?*align(1) u32) callconv(w32cc.WINAPI) i32 {
+            (out orelse return @bitCast(@as(u32, 0x80070057))).* = answer; // E_INVALIDARG
+            return 0;
+        }
+    }.func);
 }
 
 /// IDirect3DDevice7/8::GetInfo: S_FALSE, there are no driver statistics.

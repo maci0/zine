@@ -184,21 +184,6 @@ fn vp_SetBackground(_: usize, handle: u32) callconv(w32cc.WINAPI) i32 {
 // IID_IDirect3DHALDevice = {84E63dE0-46AA-11CF-816F-0000C020156E}
 const hal_guid = [16]u8{ 0xE0, 0x3D, 0xE6, 0x84, 0xAA, 0x46, 0xCF, 0x11, 0x81, 0x6F, 0x00, 0x00, 0xC0, 0x20, 0x15, 0x6E };
 
-fn d3d7_QueryInterface(this: *IDirect3D7, riid: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
-    _ = riid;
-    if (trace.enable_tracing) trace.print("D3D7: IDirect3D7::QueryInterface\n", .{});
-    ppvObj.* = @ptrCast(this);
-    return w32.S_OK;
-}
-
-fn d3d7_AddRef(_: *IDirect3D7) callconv(w32cc.WINAPI) u32 {
-    return 1;
-}
-
-fn d3d7_Release(_: *IDirect3D7) callconv(w32cc.WINAPI) u32 {
-    return 1;
-}
-
 // D3DPRIMCAPS is 56 bytes (14 DWORDs), NOT 48!
 // Layout verified from Wine d3dcaps.h — see docs/DX_VTABLES.md
 const primitive_caps = [14]u32{
@@ -598,9 +583,9 @@ pub fn init() void {
     const N6 = noop(6, null);
 
     d3d7_vtbl = com.vtable(.{
-        .QueryInterface = method(d3d7_QueryInterface),
-        .AddRef = method(d3d7_AddRef),
-        .Release = method(d3d7_Release),
+        .QueryInterface = method(ddraw.ddraw_QueryInterface),
+        .AddRef = com.addRef(),
+        .Release = N1,
         .EnumDevices = method(d3d7_EnumDevices),
         .CreateDevice = method(d3d7_CreateDevice),
         .CreateVertexBuffer = method(d3d7_CreateVertexBuffer),
@@ -609,9 +594,9 @@ pub fn init() void {
     });
 
     d3d3_vtbl = com.vtable(.{
-        .QueryInterface = method(d3d7_QueryInterface),
-        .AddRef = method(d3d7_AddRef),
-        .Release = method(d3d7_Release),
+        .QueryInterface = method(ddraw.ddraw_QueryInterface),
+        .AddRef = com.addRef(),
+        .Release = N1,
         .EnumDevices = method(d3d3_EnumDevices),
         .CreateLight = creating(&global_light, "Light"),
         .CreateMaterial = creating(&global_material3, "Material"),

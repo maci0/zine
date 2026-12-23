@@ -53,7 +53,8 @@ const SoundBufferState = struct {
     bits_per_sample: u16 = 16,
     block_align: u16 = 4,
     bytes_per_sec: u32 = 176400,
-    allocated: bool = false,
+    /// 0 for a free slot of the pool.
+    refs: u32 = 0,
 };
 
 var buffer_pool: [MAX_SOUND_BUFFERS]SoundBufferState = @as([MAX_SOUND_BUFFERS]SoundBufferState, @splat(.{}));
@@ -76,13 +77,13 @@ inline fn findBufferLocked(this: usize) ?*SoundBufferState {
 /// Takes a slot that no buffer uses, or null. Caller holds `dsound_mutex`.
 fn claimBufferLocked() ?*SoundBufferState {
     const buf = for (buffer_pool[0..buffer_pool_count]) |*slot| {
-        if (!slot.allocated) break slot;
+        if (slot.refs == 0) break slot;
     } else blk: {
         if (buffer_pool_count == MAX_SOUND_BUFFERS) return null;
         buffer_pool_count += 1;
         break :blk &buffer_pool[buffer_pool_count - 1];
     };
-    buf.* = .{ .allocated = true };
+    buf.* = .{ .refs = 1 };
     return buf;
 }
 
@@ -254,13 +255,6 @@ const callGuest = com.callGuest;
 
 // --- IDirectSound Implementation ---
 
-fn dsound_QueryInterface(_: *anyopaque, riid: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
-    _ = riid;
-    ppvObj.* = @ptrCast(&global_dsound);
-    if (trace.enable_tracing) trace.print("DSOUND: IDirectSound::QueryInterface\n", .{});
-    return 0; // S_OK
-}
-
 /// DSCAPS, as dwords.
 const dsound_caps = [6]u32{
     96, // dwSize
@@ -300,6 +294,9 @@ fn dsound_CreateSoundBuffer(_: usize, pcDSBufferDesc: usize, ppDSBuffer: usize, 
     if (trace.enable_tracing) trace.print("DSOUND:   desc: size={d} flags={x} bytes={d} lpwfxFormat={x}\n", .{ desc.dwSize, desc.dwFlags, desc.dwBufferBytes, desc.lpwfxFormat });
     if (desc.dwFlags & w32.DSBCAPS_PRIMARYBUFFER != 0) {
         if (trace.enable_tracing) trace.print("DSOUND:   -> primary buffer\n", .{});
+        dsound_mutex.lock();
+        defer dsound_mutex.unlock();
+        primary_buffer.refs += 1;
         out.* = @truncate(@intFromPtr(&primary_buffer.com_obj));
         return 0;
     }
@@ -307,7 +304,7 @@ fn dsound_CreateSoundBuffer(_: usize, pcDSBufferDesc: usize, ppDSBuffer: usize, 
     // be written past its end.
     if (desc.dwBufferBytes < 4 or desc.dwBufferBytes > 0x0FFFFFFF) return DSERR_INVALIDPARAM;
 
-    var made: SoundBufferState = .{ .allocated = true, .com_obj = .{ .lpVtbl = @truncate(@intFromPtr(&dsbuffer_vtbl)) }, .size = desc.dwBufferBytes };
+    var made: SoundBufferState = .{ .refs = 1, .com_obj = .{ .lpVtbl = @truncate(@intFromPtr(&dsbuffer_vtbl)) }, .size = desc.dwBufferBytes };
     if (desc.lpwfxFormat != 0 and !parseWaveFormatInto(&made, desc.lpwfxFormat)) return DSERR_BADFORMAT;
     if (@import("kernel32/state.zig").global_env != null) {
         const data = com.allocLockable(made.size) orelse {
@@ -347,6 +344,7 @@ fn dsound_DuplicateSoundBuffer(_: usize, original: usize, ppDuplicate: usize) ca
     if (source == &primary_buffer) return DSERR_INVALIDPARAM;
     const copy = claimBufferLocked() orelse return DSERR_OUTOFMEMORY;
     copy.* = source.*;
+    copy.refs = 1;
     copy.playing = false;
     copy.play_cursor = 0;
     copy.play_remainder = 0;
@@ -724,13 +722,28 @@ fn dsbuffer_GetFrequency(this: usize, out: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
-/// IDirectSoundBuffer::Release — frees the buffer's slot, and its samples with the
-/// last buffer that shares them.
-/// Implementation status: Partially implemented (AddRef does not count)
+fn dsbuffer_AddRef(this: usize) callconv(w32cc.WINAPI) u32 {
+    const buf = acquire(this) orelse return 0;
+    defer dsound_mutex.unlock();
+    buf.refs += 1;
+    return buf.refs;
+}
+
+/// IDirectSoundBuffer::Release — the last one frees the buffer's slot, and its samples
+/// if no duplicate shares them.
+/// Implementation status: Fully implemented
 fn dsbuffer_Release(this: *anyopaque) callconv(w32cc.WINAPI) u32 {
     const buf = acquire(@intFromPtr(this)) orelse return 0;
+    if (buf.refs > 1) {
+        defer dsound_mutex.unlock();
+        buf.refs -= 1;
+        return buf.refs;
+    }
     const last = buf.*;
-    if (buf == &primary_buffer) buf.playing = false else buf.* = .{};
+    if (buf == &primary_buffer) {
+        buf.playing = false;
+        buf.refs = 0;
+    } else buf.* = .{};
     const shared = for (buffer_pool[0..buffer_pool_count]) |*other| {
         if (other.has_data and other.data == last.data) break true;
     } else false;
@@ -748,22 +761,22 @@ pub fn register(environment: *env.Environment) !void {
     const d3 = noop(3, "DSOUND: DummyStub3");
 
     dsound_vtbl = com.vtable(.{
-        .QueryInterface = method(dsound_QueryInterface),
-        .AddRef = d1,
+        .QueryInterface = com.queryInterface("DSOUND: IDirectSound", &.{0x279AFA83}),
+        .AddRef = com.addRef(),
         .Release = d1,
         .CreateSoundBuffer = method(dsound_CreateSoundBuffer),
         .GetCaps = method(dsound_GetCaps),
         .DuplicateSoundBuffer = method(dsound_DuplicateSoundBuffer),
         .SetCooperativeLevel = noop(3, "DSOUND: IDirectSound::SetCooperativeLevel"),
         .Compact = d1,
-        .GetSpeakerConfig = d2,
+        .GetSpeakerConfig = com.answering(4), // DSSPEAKER_STEREO
         .SetSpeakerConfig = d2,
         .Initialize = d2,
     });
 
     dsbuffer_vtbl = com.vtable(.{
         .QueryInterface = method(com.noInterface),
-        .AddRef = d1,
+        .AddRef = method(dsbuffer_AddRef),
         .Release = method(dsbuffer_Release),
         .GetCaps = method(dsbuffer_GetCaps),
         .GetCurrentPosition = method(dsbuffer_GetCurrentPosition),
@@ -949,7 +962,7 @@ test "a WAVEFORMATEX is read and written at any address" {
         buffer_pool_count = saved_pool_count;
     }
     buffer_pool_count = 1;
-    buffer_pool[0].allocated = true;
+    buffer_pool[0].refs = 1;
     const buffer = @intFromPtr(&buffer_pool[0].com_obj);
     const guest: [*]u8 = @ptrCast(@import("shared.zig").raw_alloc(bytes.len) orelse return error.OutOfMemory);
     defer @import("shared.zig").raw_free(guest);
@@ -972,7 +985,7 @@ test "CreateSoundBuffer fails instead of handing out a buffer in use" {
         buffer_pool_count = saved_pool_count;
     }
     buffer_pool_count = MAX_SOUND_BUFFERS;
-    for (&buffer_pool) |*slot| slot.allocated = true;
+    for (&buffer_pool) |*slot| slot.refs = 1;
     const desc = w32.DSBUFFERDESC{ .dwSize = 20, .dwFlags = 0, .dwBufferBytes = 4096, .dwReserved = 0, .lpwfxFormat = 0 };
     buffer = 1;
     try std.testing.expect(dsound_DuplicateSoundBuffer(0, 0, @intFromPtr(&buffer)) < 0);
@@ -991,6 +1004,19 @@ test "QueryInterface of a buffer clears the pointer and fails" {
     var object: u32 = 0x1234;
     try std.testing.expect(com.noInterface(0, 0, @intFromPtr(&object)) < 0);
     try std.testing.expectEqual(@as(u32, 0), object);
+}
+
+test "a sound buffer lives until its last reference is released" {
+    dsound_mutex.lock();
+    const buf = claimBufferLocked().?;
+    dsound_mutex.unlock();
+    buf.volume = -100;
+    const this = @intFromPtr(&buf.com_obj);
+    try std.testing.expectEqual(@as(u32, 2), dsbuffer_AddRef(this));
+    try std.testing.expectEqual(@as(u32, 1), dsbuffer_Release(@ptrFromInt(this)));
+    try std.testing.expectEqual(@as(i32, -100), buf.volume);
+    try std.testing.expectEqual(@as(u32, 0), dsbuffer_Release(@ptrFromInt(this)));
+    try std.testing.expectEqual(@as(i32, 0), buf.volume);
 }
 
 test "a sound buffer has the size the guest asked for, or none" {
@@ -1051,7 +1077,7 @@ const TestMixer = struct {
     fn init(comptime buffers: usize) TestMixer {
         const saved: TestMixer = .{ .pool = buffer_pool, .pool_count = buffer_pool_count };
         buffer_pool_count = buffers;
-        for (buffer_pool[0..buffers]) |*buf| buf.* = .{ .allocated = true };
+        for (buffer_pool[0..buffers]) |*buf| buf.* = .{ .refs = 1 };
         mixing = true;
         mixed_until = 0;
         mixed_len = 0;
@@ -1080,8 +1106,8 @@ test "the mixer loops, adds overlapping buffers and saturates" {
     var loud: [2][2]i16 = @splat(.{ 32767, -32768 });
     const mono: *SoundBufferState = &buffer_pool[0];
     const stereo: *SoundBufferState = &buffer_pool[1];
-    mono.* = .{ .allocated = true, .data = @ptrCast(&ramp), .size = 200, .channels = 1, .block_align = 2, .bytes_per_sec = output_rate * 2 };
-    stereo.* = .{ .allocated = true, .data = @ptrCast(&loud), .size = 8 };
+    mono.* = .{ .refs = 1, .data = @ptrCast(&ramp), .size = 200, .channels = 1, .block_align = 2, .bytes_per_sec = output_rate * 2 };
+    stereo.* = .{ .refs = 1, .data = @ptrCast(&loud), .size = 8 };
     startPlaying(mono, true, 0);
     var out: Output = undefined;
     try std.testing.expectEqual(@as(usize, 150), takeMixed(&out, TestMixer.at(150)));
@@ -1100,7 +1126,7 @@ test "a new position, volume, pan or frequency is heard from its time on" {
     var ramp: [1000]i16 = undefined;
     for (&ramp, 0..) |*sample, i| sample.* = @intCast(i * 10);
     const buf: *SoundBufferState = &buffer_pool[0];
-    buf.* = .{ .allocated = true, .data = @ptrCast(&ramp), .size = 2000, .channels = 1, .block_align = 2, .sample_rate = output_rate, .bytes_per_sec = output_rate * 2 };
+    buf.* = .{ .refs = 1, .data = @ptrCast(&ramp), .size = 2000, .channels = 1, .block_align = 2, .sample_rate = output_rate, .bytes_per_sec = output_rate * 2 };
     const this = @intFromPtr(&buf.com_obj);
     // Far in the future, so that the methods' own clock adds nothing.
     const start = runtime.monoNanoTimestamp() + std.time.ns_per_hour;
@@ -1158,7 +1184,7 @@ test "the last sound is sent in whole blocks, and a stalled client bounds the qu
     defer saved.deinit();
     var samples: [4]i16 = @splat(5);
     const buf: *SoundBufferState = &buffer_pool[0];
-    buf.* = .{ .allocated = true, .data = @ptrCast(&samples), .size = 8 };
+    buf.* = .{ .refs = 1, .data = @ptrCast(&samples), .size = 8 };
     startPlaying(buf, false, 0);
     var out: Output = undefined;
     try std.testing.expectEqual(@as(usize, output_block), takeMixed(&out, TestMixer.at(100)));

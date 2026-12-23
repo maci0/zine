@@ -188,17 +188,6 @@ fn instanceOf(this: *const IDirectInputDevice) [wide_instance_size / 4]u32 {
 
 // IDirectInput Implementation
 
-fn dinput_QueryInterface(this: *anyopaque, riid: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
-    _ = riid;
-    if (trace.enable_tracing) trace.print("DINPUT: QueryInterface\n", .{});
-    ppvObj.* = this;
-    return 0; // S_OK
-}
-
-fn dinput_AddRef(_: *IDirectInput) callconv(w32cc.WINAPI) u32 {
-    return 1;
-}
-
 fn dinput_CreateDevice(this: *IDirectInput, rguid: ?*align(1) const [4]u32, out: *?*IDirectInputDevice, _: usize) callconv(w32cc.WINAPI) i32 {
     out.* = null;
     var guid = (rguid orelse return @bitCast(DIERR_INVALIDPARAM)).*;
@@ -233,15 +222,6 @@ fn dinput_EnumDevices(this: *IDirectInput, class: u32, lpCallback: usize, pvRef:
 }
 
 // IDirectInputDevice Implementation
-
-fn device_QueryInterface(this: *anyopaque, _: usize, ppvObj: *?*anyopaque) callconv(w32cc.WINAPI) i32 {
-    ppvObj.* = this;
-    return 0; // S_OK
-}
-
-fn device_AddRef(_: *IDirectInputDevice) callconv(w32cc.WINAPI) u32 {
-    return 1;
-}
 
 /// Fills a DIDEVCAPS of the size the guest names: that of DirectX 3 or 5.
 fn device_GetCapabilities(this: *IDirectInputDevice, caps: ?[*]align(1) u32) callconv(w32cc.WINAPI) i32 {
@@ -367,8 +347,13 @@ var dinput8_vtbl: [11]u32 = undefined;
 /// Implementation status: Partially implemented
 pub fn initVtables() void {
     device_vtbl = com.vtable(.{
-        .QueryInterface = method(device_QueryInterface),
-        .AddRef = method(device_AddRef),
+        .QueryInterface = com.queryInterface("DINPUT: IDirectInputDevice", &.{
+            0x5944E680, 0x5944E681, // IDirectInputDeviceA and W
+            0x5944E682, 0x5944E683, // IDirectInputDevice2
+            0x57D7C6BC, 0x57D7C6BD, // IDirectInputDevice7
+            0x54D41080, 0x54D41081, // IDirectInputDevice8
+        }),
+        .AddRef = com.addRef(),
         .Release = noop(1, "DINPUT: IDirectInputDevice::Release"),
         .GetCapabilities = method(device_GetCapabilities),
         .EnumObjects = noop(4, "DINPUT: IDirectInputDevice::EnumObjects"),
@@ -402,8 +387,12 @@ pub fn initVtables() void {
     });
 
     dinput_vtbl = com.vtable(.{
-        .QueryInterface = method(dinput_QueryInterface),
-        .AddRef = method(dinput_AddRef),
+        .QueryInterface = com.queryInterface("DINPUT: IDirectInput", &.{
+            0x89521360, 0x89521361, // IDirectInputA and W
+            0x5944E662, 0x5944E663, // IDirectInput2
+            0x9A4CB684, 0x9A4CB685, // IDirectInput7
+        }),
+        .AddRef = com.addRef(),
         .Release = noop(1, "DINPUT: IDirectInput::Release"),
         .CreateDevice = method(dinput_CreateDevice),
         .EnumDevices = method(dinput_EnumDevices),
@@ -415,6 +404,7 @@ pub fn initVtables() void {
         .ConfigureDevices = failing(5, E_NOTIMPL),
     });
     dinput8_vtbl = dinput_vtbl;
+    dinput8_vtbl[0] = com.queryInterface("DINPUT: IDirectInput8", &.{ 0xBF798030, 0xBF798031 });
     dinput8_vtbl[9] = failing(6, E_NOTIMPL); // EnumDevicesBySemantics
 
     global_dinput.lpVtbl = &dinput_vtbl;
