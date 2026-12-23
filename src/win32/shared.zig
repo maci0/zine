@@ -318,10 +318,9 @@ pub fn isHostLoaderVar(key: []const u8) bool {
         if (std.ascii.startsWithIgnoreCase(key, p)) return true;
     }
     const exact = [_][]const u8{
-        "GCONV_PATH",       "LOCPATH",     "NLSPATH",
-        "LANGUAGE",         "LOCALDOMAIN", "RESOLV_HOST_CONF",
-        "NODE_OPTIONS",     "NODE_PATH",   "JAVA_TOOL_OPTIONS",
-        "JDK_JAVA_OPTIONS", "TMPDIR",
+        "GCONV_PATH",   "LOCPATH",     "NLSPATH",
+        "LANGUAGE",     "LOCALDOMAIN", "TMPDIR",
+        "NODE_OPTIONS", "NODE_PATH",   "JAVA_TOOL_OPTIONS",
     };
     for (exact) |name| {
         if (std.ascii.eqlIgnoreCase(key, name)) return true;
@@ -614,81 +613,70 @@ fn StubType(comptime argc: usize) type {
 
 /// Generates a no-op Win32 API stub taking `argc` arguments returning 0.
 pub fn stub_args(comptime argc: usize) StubType(argc) {
-    return switch (argc) {
-        0 => struct {
-            pub fn f() callconv(w32cc.WINAPI) usize {
-                traceStub(0);
-                return 0;
-            }
-        }.f,
-        1 => struct {
-            pub fn f(_: usize) callconv(w32cc.WINAPI) usize {
-                traceStub(1);
-                return 0;
-            }
-        }.f,
-        2 => struct {
-            pub fn f(_: usize, _: usize) callconv(w32cc.WINAPI) usize {
-                traceStub(2);
-                return 0;
-            }
-        }.f,
-        3 => struct {
-            pub fn f(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
-                traceStub(3);
-                return 0;
-            }
-        }.f,
-        4 => struct {
-            pub fn f(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
-                traceStub(4);
-                return 0;
-            }
-        }.f,
-        5 => struct {
-            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
-                traceStub(5);
-                return 0;
-            }
-        }.f,
-        6 => struct {
-            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
-                traceStub(6);
-                return 0;
-            }
-        }.f,
-        7 => struct {
-            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
-                traceStub(7);
-                return 0;
-            }
-        }.f,
-        8 => struct {
-            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
-                traceStub(8);
-                return 0;
-            }
-        }.f,
-        9 => struct {
-            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
-                traceStub(9);
-                return 0;
-            }
-        }.f,
-        10 => struct {
-            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
-                traceStub(10);
-                return 0;
-            }
-        }.f,
-        13 => struct {
-            pub fn f(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
-                traceStub(13);
-                return 0;
-            }
-        }.f,
-        else => @compileError("max stub unsupported"),
+    return answering(argc, 0, .{});
+}
+
+/// The same for an API where 0 means success: it returns the documented error
+/// `code`, so that a caller does not read an output the stub left unset.
+pub fn failing(comptime argc: usize, comptime code: u32) StubType(argc) {
+    return answering(argc, code, .{});
+}
+
+/// A function of `argc` stdcall arguments that ignores them and returns
+/// `result`, after recording `last_error`. Every call traces `message`, or the
+/// caller when it is null.
+pub fn answering(comptime argc: usize, comptime result: u32, comptime options: struct { last_error: ?u32 = null, message: ?[]const u8 = null }) StubType(argc) {
+    const by_argc = struct {
+        inline fn answer() usize {
+            if (options.last_error) |code| @import("kernel32/error.zig").SetLastError(code);
+            if (options.message) |text| {
+                if (text.len != 0 and trace.enable_tracing) trace.print(text ++ "\n", .{});
+            } else traceStub(argc);
+            return result;
+        }
+        fn @"0"() callconv(w32cc.WINAPI) usize {
+            return answer();
+        }
+        fn @"1"(_: usize) callconv(w32cc.WINAPI) usize {
+            return answer();
+        }
+        fn @"2"(_: usize, _: usize) callconv(w32cc.WINAPI) usize {
+            return answer();
+        }
+        fn @"3"(_: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+            return answer();
+        }
+        fn @"4"(_: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+            return answer();
+        }
+        fn @"5"(_: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+            return answer();
+        }
+        fn @"6"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+            return answer();
+        }
+        fn @"7"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+            return answer();
+        }
+        fn @"8"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+            return answer();
+        }
+        fn @"9"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+            return answer();
+        }
+        fn @"10"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+            return answer();
+        }
+        fn @"12"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+            return answer();
+        }
+        fn @"13"(_: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize, _: usize) callconv(w32cc.WINAPI) usize {
+            return answer();
+        }
     };
+    // Without std.fmt, whose comptime cost would exceed the branch quota of the
+    // callers that evaluate a whole table.
+    return @field(by_argc, if (argc < 10) &.{'0' + argc} else &.{ '1', '0' + argc - 10 });
 }
 
 /// Total pooled blocks across every class stack (test snapshot only;
@@ -697,6 +685,42 @@ fn heapFreeTotal() usize {
     var total: usize = 0;
     for (heap_free_counts) |n| total += n;
     return total;
+}
+
+test "generated stubs return their value in every arity" {
+    inline for (.{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13 }) |argc| {
+        var args: @Tuple(&@as([argc]type, @splat(usize))) = undefined;
+        inline for (&args) |*arg| arg.* = 0x1234;
+        try std.testing.expectEqual(0, @call(.auto, stub_args(argc), args));
+        try std.testing.expectEqual(1, @call(.auto, answering(argc, 1, .{}), args));
+        try std.testing.expectEqual(0x80004001, @call(.auto, failing(argc, 0x80004001), args));
+    }
+}
+
+test "unimplemented exports answer with their documented failure" {
+    // In each of these, 0 is success (or, for INVALID_HANDLE_VALUE, a handle).
+    const e_notimpl = 0x80004001;
+    inline for (.{
+        .{ @import("ntdll.zig"), "NtOpenProcessToken", 0xC0000002 },
+        .{ @import("ntdll.zig"), "RtlUnicodeStringToInteger", 0xC0000002 },
+        .{ @import("ole32.zig"), "CoGetMalloc", e_notimpl },
+        .{ @import("ole32.zig"), "StgOpenStorage", e_notimpl },
+        .{ @import("oleaut32.zig"), "VariantCopyInd", 0x80020008 }, // DISP_E_BADVARTYPE
+        .{ @import("shell32.zig"), "SHGetDesktopFolder", e_notimpl },
+        .{ @import("shell32.zig"), "ShellExecuteA", 31 }, // SE_ERR_NOASSOC
+        .{ @import("shell32.zig"), "SHFileOperationA", 120 }, // ERROR_CALL_NOT_IMPLEMENTED
+        .{ @import("shlwapi.zig"), "UrlEscapeW", e_notimpl },
+        .{ @import("icmp.zig"), "IcmpCreateFile", 0xFFFFFFFF },
+        .{ @import("advapi32.zig"), "RegEnumKeyA", 259 }, // ERROR_NO_MORE_ITEMS
+    }) |case| inline for (case[0].exports) |e| {
+        if (comptime std.mem.eql(u8, e[0], case[1])) {
+            const argc = @typeInfo(@TypeOf(e[1].*)).@"fn".param_types.len;
+            var zeros: @Tuple(&@as([argc]type, @splat(usize))) = undefined;
+            inline for (&zeros) |*arg| arg.* = 0;
+            try std.testing.expectEqual(case[2], @call(.auto, e[1], zeros));
+            break;
+        }
+    } else return error.NoSuchExport;
 }
 
 test "raw_realloc frees the old block for reuse" {

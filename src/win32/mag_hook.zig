@@ -1,13 +1,17 @@
 //! Magnification hook registration.
 
 const env = @import("../loader/env.zig");
-const kernel32 = @import("kernel32.zig");
+const stub_args = @import("shared.zig").stub_args;
+
+/// Every export, shared with the standalone DLL.
+pub const exports = .{
+    .{ "_FakeCursorMove@8", stub_args(2) },
+    .{ "_SetZoomRect@8", stub_args(2) },
+    .{ "_InstallEventHook@4", stub_args(1) },
+};
 
 /// Registers MAG_HOOK.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
-    const m = "MAG_HOOK.dll";
-    try environment.addBuiltinExportComptime(m, "_FakeCursorMove@8", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "_SetZoomRect@8", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "_InstallEventHook@4", kernel32.stub_args1);
+    try environment.addBuiltinExports("MAG_HOOK.dll", exports);
 }

@@ -6,54 +6,61 @@ const trace = @import("../trace.zig");
 const w32cc = @import("../calling_convention.zig");
 const stubs = @import("shell32/shell.zig");
 const ord = @import("ordinals.zig").SHELL32;
+const stub_args = @import("shared.zig").stub_args;
+const answering = @import("shared.zig").answering;
+const failing = @import("shared.zig").failing; // where 0 is success
+
+const E_NOTIMPL = 0x80004001;
+
+/// The exports by name, shared with the standalone DLL. CommandLineToArgvW is
+/// not among them: it needs the LocalAlloc of the embedded KERNEL32.
+pub const exports = .{
+    .{ "ShellExecuteA", failing(6, 31) }, // SE_ERR_NOASSOC; above 32 is success
+    .{ "DragFinish", stub_args(1) },
+    .{ "DragAcceptFiles", stub_args(2) },
+    .{ "DragQueryFileA", stub_args(4) },
+    .{ "DragQueryFileW", stub_args(4) },
+    .{ "SHGetFileInfoA", &stubs.SHGetFileInfoA },
+    .{ "SHGetPathFromIDListA", &stubs.stub_SHGetPathFromIDListA },
+    .{ "SHBrowseForFolderA", stub_args(1) },
+    .{ "ExtractIconA", answering(3, 0xBEEF, .{}) }, // a dummy HICON
+    .{ "Shell_NotifyIconA", answering(2, 1, .{}) }, // TRUE
+    .{ "ShellAboutW", &stubs.ShellAboutW },
+    .{ "SHAppBarMessage", stub_args(2) },
+    .{ "ShellExecuteW", failing(6, 31) }, // SE_ERR_NOASSOC; above 32 is success
+    .{ "ExtractIconW", answering(3, 0xBEEF, .{}) }, // a dummy HICON
+    .{ "Shell_NotifyIconW", answering(2, 1, .{}) }, // TRUE
+    .{ "SHGetSpecialFolderPathW", stub_args(4) },
+    // --- Unsuffixed name aliases + additional SHELL32 stubs ---
+    .{ "SHGetPathFromIDList", &stubs.stub_SHGetPathFromIDListA },
+    .{ "SHGetSpecialFolderLocation", &stubs.SHGetSpecialFolderLocation },
+    .{ "SHBrowseForFolder", stub_args(1) },
+    .{ "ShellExecuteExA", stub_args(1) },
+    .{ "SHFileOperationA", failing(1, 120) }, // ERROR_CALL_NOT_IMPLEMENTED
+    .{ "FindExecutableA", stub_args(3) },
+    .{ "FindExecutableW", stub_args(3) },
+    .{ "SHAddToRecentDocs", stub_args(2) },
+    .{ "SHBrowseForFolderW", stub_args(1) },
+    .{ "SHCreateDirectoryExW", &@import("kernel32/path.zig").SHCreateDirectoryExW },
+    .{ "ShellExecuteExW", stub_args(1) },
+    .{ "SHGetDataFromIDListW", failing(5, E_NOTIMPL) },
+    .{ "SHGetDesktopFolder", failing(1, E_NOTIMPL) },
+    .{ "SHGetFileInfoW", stub_args(5) },
+    .{ "SHGetFolderPathW", failing(5, E_NOTIMPL) },
+    .{ "SHGetPathFromIDListW", stub_args(2) },
+};
 
 /// Registers SHELL32.dll functions with the environment.
 /// Implementation status: Partially implemented
 pub fn register(environment: *env.Environment) !void {
     const m = "SHELL32.dll";
-    try environment.addBuiltinExportComptime(m, "ShellExecuteA", stubs.stub_ShellExecuteA);
-    try environment.addBuiltinExportComptime(m, "DragFinish", stubs.stub_DragFinish);
-    try environment.addBuiltinExportComptime(m, "DragAcceptFiles", stubs.stub_DragAcceptFiles);
-    try environment.addBuiltinExportComptime(m, "DragQueryFileA", stubs.stub_DragQueryFileA);
-    try environment.addBuiltinExportComptime(m, "DragQueryFileW", stubs.stub_DragQueryFileW);
-    try environment.addBuiltinExportComptime(m, "SHGetFileInfoA", stubs.SHGetFileInfoA);
-    try environment.addBuiltinExportComptime(m, "SHGetPathFromIDListA", stubs.stub_SHGetPathFromIDListA);
-    try environment.addBuiltinExportComptime(m, "SHBrowseForFolderA", stubs.stub_SHBrowseForFolderA);
-    try environment.addBuiltinExportComptime(m, "ExtractIconA", stubs.stub_ExtractIconA);
-    try environment.addBuiltinExportComptime(m, "Shell_NotifyIconA", stubs.stub_Shell_NotifyIconA);
-    try environment.addBuiltinExportComptime(m, "ShellAboutW", stubs.ShellAboutW);
-
-    const kernel32 = @import("kernel32.zig");
-    try environment.addBuiltinExportComptime(m, "SHAppBarMessage", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, ord.SHGetSpecialFolderPath, kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "ShellExecuteW", stubs.stub_ShellExecuteA);
-    try environment.addBuiltinExportComptime(m, "ExtractIconW", stubs.stub_ExtractIconA);
     try environment.addBuiltinExportComptime(m, "CommandLineToArgvW", CommandLineToArgvW);
-    try environment.addBuiltinExportComptime(m, "Shell_NotifyIconW", stubs.stub_Shell_NotifyIconA);
-    try environment.addBuiltinExportComptime(m, ord.SHRestricted, kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, ord.RunFileDlg, kernel32.stub_args6);
-    try environment.addBuiltinExportComptime(m, "SHGetSpecialFolderPathW", kernel32.stub_args4);
-
-    // --- Unsuffixed name aliases + additional SHELL32 stubs ---
-    try environment.addBuiltinExportComptime(m, "SHGetPathFromIDList", stubs.stub_SHGetPathFromIDListA);
-    try environment.addBuiltinExportComptime(m, "SHGetSpecialFolderLocation", stubs.SHGetSpecialFolderLocation);
-    try environment.addBuiltinExportComptime(m, "SHBrowseForFolder", stubs.stub_SHBrowseForFolderA);
-    try environment.addBuiltinExportComptime(m, "ShellExecuteExA", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "SHFileOperationA", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "FindExecutableA", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "FindExecutableW", kernel32.stub_args3);
-
-    try environment.addBuiltinExportComptime(m, "SHAddToRecentDocs", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, "SHBrowseForFolderW", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "SHCreateDirectoryExW", @import("kernel32/path.zig").SHCreateDirectoryExW);
-    try environment.addBuiltinExportComptime(m, "ShellExecuteExW", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "SHGetDataFromIDListW", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "SHGetDesktopFolder", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "SHGetFileInfoW", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "SHGetFolderPathW", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "SHGetPathFromIDListW", kernel32.stub_args2);
-    try environment.addBuiltinExportComptime(m, ord.SHGetNewLinkInfoW, kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, ord.LinkWindow_RegisterClass, kernel32.stub_args0);
+    try environment.addBuiltinExportComptime(m, ord.SHGetSpecialFolderPath, stub_args(4));
+    try environment.addBuiltinExportComptime(m, ord.SHRestricted, stub_args(1));
+    try environment.addBuiltinExportComptime(m, ord.RunFileDlg, stub_args(6));
+    try environment.addBuiltinExportComptime(m, ord.SHGetNewLinkInfoW, stub_args(5));
+    try environment.addBuiltinExportComptime(m, ord.LinkWindow_RegisterClass, stub_args(0));
+    try environment.addBuiltinExports(m, exports);
 }
 
 /// Splits a command line into arguments. Returns their addresses in one block
