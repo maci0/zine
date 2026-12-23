@@ -710,6 +710,17 @@ pub fn setIcon(json: []const u8) void {
 
 /// Sets the application menu from a JSON description.
 pub fn setMenu(json: []const u8) void {
+    {
+        // The states so far belong to the menu before this one.
+        cache_mutex.lock();
+        defer cache_mutex.unlock();
+        var i: usize = 0;
+        while (i < cached_control_text_updates.items.len) {
+            const old = cached_control_text_updates.items[i];
+            const is_state = std.mem.startsWith(u8, old, "{\"type\":\"enable_menu_item\"") or std.mem.startsWith(u8, old, "{\"type\":\"check_menu_item\"");
+            if (is_state) g_allocator.free(cached_control_text_updates.orderedRemove(i)) else i += 1;
+        }
+    }
     pushJson(.{ .field = &dynamic_menu_json }, json);
     toFltk(.{ .set_menu = json });
 }

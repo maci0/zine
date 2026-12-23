@@ -4,20 +4,28 @@ const log = @import("../../log.zig");
 const ansi = @import("../../ansi.zig");
 const text_utils = @import("../../text_utils.zig");
 const user32 = @import("state.zig");
+const window = @import("window.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
+const resource = @import("resource.zig");
+const RT_MENU = @import("../../pe_resources.zig").RT_MENU;
 const json_escape = @import("../../json_escape.zig");
 /// Guards the popup-menu table, item-state table, and handle counter in
 /// this module: guest threads may call menu APIs concurrently, and each is
 /// check-then-insert on its count or a read-modify-write counter.
 var menu_mutex = @import("../../runtime.zig").Mutex{};
 
-pub fn stub_GetMenu(hWnd: usize) callconv(w32cc.WINAPI) usize {
-    _ = hWnd;
-    if (trace.enable_tracing) trace.print("USER32: GetMenu\n", .{});
-    return bar_handle;
+/// The main window's menu bar, 0 for none. Written under `menu_mutex`.
+var bar: usize = 0;
+
+/// Only the main window has a menu bar.
+pub fn GetMenu(hWnd: usize) callconv(w32cc.WINAPI) usize {
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    return if (hWnd == user32.getGlobalHwnd()) bar else 0;
 }
 
+/// Changes to the bar show at once, so there is nothing left to draw.
 pub fn stub_DrawMenuBar(hWnd: usize) callconv(w32cc.WINAPI) i32 {
     _ = hWnd;
     if (trace.enable_tracing) trace.print("USER32: DrawMenuBar\n", .{});
@@ -25,123 +33,146 @@ pub fn stub_DrawMenuBar(hWnd: usize) callconv(w32cc.WINAPI) i32 {
 }
 
 pub fn SetMenu(hWnd: usize, hMenu: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hWnd;
-    if (trace.enable_tracing) trace.print("USER32: SetMenu\n", .{});
-    if (hMenu != 0) user32.setWindowHasMenu(true);
+    if (trace.enable_tracing) trace.print("USER32: SetMenu({x})\n", .{hMenu});
+    if (hWnd != user32.getGlobalHwnd()) return 0;
+    showBar(hMenu);
     return 1;
+}
+
+/// Makes `hMenu` the menu bar and hands it to the frontends, which know each
+/// submenu by its number: 1 for the first, in the order they start.
+pub fn showBar(hMenu: usize) void {
+    user32.setWindowHasMenu(hMenu != 0);
+    const renderer = @import("../../gui/renderer.zig");
+    const allocator = @import("../../runtime.zig").gpa();
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    {
+        menu_mutex.lock();
+        defer menu_mutex.unlock();
+        // main.zig shows the program's first menu before there is a window.
+        if (hMenu == 0 and bar == 0 and renderer.dynamic_menu_json == null) return;
+        bar = hMenu;
+        for (popup_menus[0..popup_menu_count]) |*pm| pm.number = null;
+        var submenus: u32 = 0;
+        out.writer.writeAll("{\"type\":\"menu\",\"menu\":") catch return;
+        writeMenuLocked(&out.writer, hMenu, 0, &submenus) catch return;
+        out.writer.writeAll("}") catch return;
+    }
+    renderer.setMenu(out.written());
+}
+
+/// The items of `hMenu` as `parseMenuResource` writes them. A menu that is in
+/// the bar already gets no second number and shows empty, which also ends a
+/// menu that contains itself. Caller holds `menu_mutex`.
+fn writeMenuLocked(writer: *std.Io.Writer, hMenu: usize, number: u32, submenus: *u32) !void {
+    try writer.writeByte('[');
+    if (findPopupMenuLocked(hMenu)) |pm| if (pm.number == null) {
+        pm.number = number;
+        for (pm.items[0..pm.count], 0..) |*it, i| {
+            if (i > 0) try writer.writeByte(',');
+            const is_popup = (it.flags & MF_POPUP) != 0;
+            try writer.print("{{\"id\":{d},\"flags\":{d},\"name\":\"", .{ if (is_popup) 0 else @max(it.id, 0), it.flags });
+            try @import("../../loader/json_utils.zig").writeJsonString(writer, it.text[0..it.len]);
+            try writer.writeByte('"');
+            if (is_popup) {
+                submenus.* += 1;
+                try writer.writeAll(",\"popup\":");
+                try writeMenuLocked(writer, @intCast(it.id), submenus.*, submenus);
+            }
+            try writer.writeByte('}');
+        }
+    };
+    try writer.writeByte(']');
+}
+
+/// Shows the bar again after a change of `hMenu`, if that is part of it.
+fn refreshBar(hMenu: usize) void {
+    menu_mutex.lock();
+    const shown = bar != 0 and (hMenu == bar or if (findPopupMenuLocked(hMenu)) |pm| pm.number != null else false);
+    const handle = bar;
+    menu_mutex.unlock();
+    if (shown) showBar(handle);
+}
+
+pub fn LoadMenuA(hInstance: usize, lpMenuName: usize) callconv(w32cc.WINAPI) usize {
+    return loadMenu(resource.find(RT_MENU, hInstance, lpMenuName, false));
+}
+
+pub fn LoadMenuW(hInstance: usize, lpMenuName: usize) callconv(w32cc.WINAPI) usize {
+    return loadMenu(resource.find(RT_MENU, hInstance, lpMenuName, true));
+}
+
+const MenuNode = struct { id: u32, name: []const u8, flags: u32, popup: ?[]const MenuNode = null };
+
+/// A menu of its own for the resource, 0 when there is none or it cannot be
+/// read. Partially implemented: MENUEX templates (version 1) are not.
+pub fn loadMenu(data: ?[]const u8) usize {
+    const bytes = data orelse return 0;
+    if (bytes.len < 2 or std.mem.readInt(u16, bytes[0..2], .little) != 0) return 0;
+    const allocator = @import("../../runtime.zig").gpa();
+    const json = @import("../../loader/menu_parser.zig").parseMenuResource(allocator, bytes) catch return 0;
+    defer allocator.free(json);
+    const parsed = std.json.parseFromSlice(struct { menu: []const MenuNode }, allocator, json, .{ .ignore_unknown_fields = true }) catch return 0;
+    defer parsed.deinit();
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    return loadItemsLocked(parsed.value.menu);
+}
+
+fn loadItemsLocked(nodes: []const MenuNode) usize {
+    const hMenu = allocMenuHandleLocked() orelse return 0;
+    for (nodes) |node| {
+        const separator = node.popup == null and node.id == 0 and node.name.len == 0;
+        const id = if (node.popup) |children| loadItemsLocked(children) else node.id;
+        const it = addItemLocked(hMenu, null) orelse break;
+        it.id = if (separator) -1 else @intCast(id);
+        it.flags = (node.flags & ~MF_END) | if (separator) MF_SEPARATOR else 0;
+        it.len = @intCast(text_utils.copyCString(&it.text, node.name));
+    }
+    return hMenu;
 }
 
 pub fn stub_DestroyMenu(hMenu: usize) callconv(w32cc.WINAPI) i32 {
-    releasePopupMenu(hMenu);
     menu_mutex.lock();
     defer menu_mutex.unlock();
-    releaseMenuHandleLocked(hMenu);
-    return 1;
+    if (hMenu == bar) bar = 0;
+    return @intFromBool(releaseMenuLocked(hMenu));
 }
 
-/// A submenu of the menu bar, or one a guest appended. LoadMenu answers with the
-/// menu bar for every resource, so a position it lacks may exist in the menu the
-/// guest meant: that gets a handle that names no items.
+pub fn IsMenu(hMenu: usize) callconv(w32cc.WINAPI) i32 {
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    return @intFromBool(menuHandleLiveLocked(hMenu) or findPopupMenuLocked(hMenu) != null);
+}
+
 pub fn GetSubMenu(hMenu: usize, nPos: i32) callconv(w32cc.WINAPI) usize {
     menu_mutex.lock();
     defer menu_mutex.unlock();
-    const pos: u32 = @bitCast(nPos);
-    if (findPopupMenuLocked(hMenu)) |pm| {
-        if (pos >= pm.count or (pm.items[pos].flags & MF_POPUP) == 0) return 0;
-        return @intCast(@max(pm.items[pos].id, 0));
-    }
-    if (findBarItemLocked(hMenu, pos, MF_BYPOSITION)) |item| if (item.submenu != 0) return submenu_handle_base + item.submenu;
-    return 0x00000AAA;
+    const found = findItemLocked(hMenu, @bitCast(nPos), MF_BYPOSITION) orelse return 0;
+    const it = found.item();
+    return if ((it.flags & MF_POPUP) != 0) @intCast(it.id) else 0;
 }
 
-// --- Items of the menu bar, from the resource the frontend shows ---
-
-pub const bar_handle: usize = 0x00000999;
-/// Plus the submenu's number: 1 for the first popup of the resource, in the order
-/// they start. The frontends number them the same way.
-const submenu_handle_base: usize = 0x0000AA00;
 /// Id under which the frontends know submenu `n`: command ids have 16 bits.
 const submenu_id_base: u32 = 0x10000;
 
-/// `menu` is the submenu the item is in, 0 for the bar; `submenu` the one it
-/// opens, 0 for a command.
-const BarItem = struct { menu: u8, submenu: u8, id: u32, flags: u32 };
-var bar_items: [256]BarItem = undefined;
-var bar_count: usize = 0;
-var bar_submenus: u8 = 0;
-var bar_loaded = false;
-
-/// Caller holds `menu_mutex`.
-fn loadBarLocked() void {
-    if (bar_loaded) return;
-    const renderer = @import("../../gui/renderer.zig");
-    const allocator = @import("../../runtime.zig").gpa();
-    const json = blk: {
-        renderer.cache_mutex.lock();
-        defer renderer.cache_mutex.unlock();
-        break :blk allocator.dupe(u8, renderer.dynamic_menu_json orelse return) catch return;
-    };
-    defer allocator.free(json);
-    bar_loaded = true;
-    const parsed = std.json.parseFromSlice(struct { menu: []const MenuNode }, allocator, json, .{ .ignore_unknown_fields = true }) catch return;
-    defer parsed.deinit();
-    addBarItemsLocked(parsed.value.menu, 0);
-}
-
-const MenuNode = struct { id: u32, flags: u32, popup: ?[]const MenuNode = null };
-
-fn addBarItemsLocked(nodes: []const MenuNode, menu: u8) void {
-    for (nodes) |node| {
-        if (bar_count == bar_items.len or bar_submenus == 255) return;
-        if (node.popup != null) bar_submenus += 1;
-        const submenu = if (node.popup != null) bar_submenus else 0;
-        bar_items[bar_count] = .{ .menu = menu, .submenu = submenu, .id = node.id, .flags = node.flags & ~MF_END };
-        bar_count += 1;
-        if (node.popup) |children| addBarItemsLocked(children, submenu);
-    }
-}
-
-/// Number of the bar's submenu `hMenu` names, 0 for the bar itself; null for any
-/// other menu, or when the program has no menu resource. Caller holds
-/// `menu_mutex`.
-fn barMenuLocked(hMenu: usize) ?u8 {
-    loadBarLocked();
-    if (bar_count == 0) return null;
-    if (hMenu == bar_handle) return 0;
-    if (hMenu <= submenu_handle_base or hMenu > submenu_handle_base + bar_submenus) return null;
-    return @intCast(hMenu - submenu_handle_base);
-}
-
-/// The menu bar item `item` names: an index into `hMenu` with MF_BYPOSITION,
-/// else a command id anywhere in the bar. Caller holds `menu_mutex`.
-fn findBarItemLocked(hMenu: usize, item: u32, flags: u32) ?*BarItem {
-    const menu = barMenuLocked(hMenu) orelse return null;
-    const by_position = (flags & MF_BYPOSITION) != 0;
-    var index: u32 = 0;
-    for (bar_items[0..bar_count]) |*it| {
-        if (!by_position) {
-            if (it.submenu == 0 and it.id == item and item != 0) return it;
-        } else if (it.menu == menu) {
-            if (index == item) return it;
-            index += 1;
-        }
-    }
-    return null;
-}
-
 // --- Popup menu content tracking (CreatePopupMenu + AppendMenu* -> TrackPopupMenu) ---
 const PopupItem = struct {
-    id: i32,
+    id: i32, // command id; the submenu's handle with MF_POPUP; -1 for a separator
     text: [256]u8,
     len: u16,
     flags: u32, // MF_* flags (CHECKED/GRAYED/DISABLED/SEPARATOR)
 };
 const PopupMenu = struct {
     hMenu: usize,
-    items: [48]PopupItem,
-    count: usize,
+    /// Owned, `count` of them in use.
+    items: []PopupItem = &.{},
+    count: usize = 0,
+    /// Its number within the menu bar, 0 for the bar itself.
+    number: ?u32 = null,
 };
-var popup_menus: [16]PopupMenu = undefined;
+var popup_menus: [MAX_LIVE_MENUS]PopupMenu = undefined;
 var popup_menu_count: usize = 0;
 
 fn findPopupMenuLocked(hMenu: usize) ?*PopupMenu {
@@ -154,17 +185,32 @@ fn findPopupMenuLocked(hMenu: usize) ?*PopupMenu {
     return null;
 }
 
+/// Makes room for one item before index `at`, or at the end; the caller fills
+/// it in. Null when the table or the host's memory is full. Caller holds
+/// `menu_mutex`.
+fn addItemLocked(hMenu: usize, at: ?usize) ?*PopupItem {
+    const pm = getOrCreatePopupMenuLocked(hMenu) orelse return null;
+    if (pm.count == pm.items.len) {
+        pm.items = @import("../../runtime.zig").gpa().realloc(pm.items, @max(8, pm.count * 2)) catch return null;
+    }
+    const index = at orelse pm.count;
+    std.mem.copyBackwards(PopupItem, pm.items[index + 1 .. pm.count + 1], pm.items[index..pm.count]);
+    pm.count += 1;
+    return &pm.items[index];
+}
+
 /// Value copy of a popup menu (sanctioned copy-out, cf.
-/// snapshotWindowInfo / copyControlClass). TrackPopupMenu once built 4 KiB
+/// snapshotWindowInfo / copyControlClass); the caller frees `items`. TrackPopupMenu once built 4 KiB
 /// of JSON from the live entry unlocked while a concurrent DestroyMenu swap-removed/reused the slot.
 fn snapshotPopupMenu(hMenu: usize) ?PopupMenu {
     menu_mutex.lock();
     defer menu_mutex.unlock();
-    const pm = findPopupMenuLocked(hMenu) orelse return null;
-    return pm.*;
+    var pm = (findPopupMenuLocked(hMenu) orelse return null).*;
+    pm.items = @import("../../runtime.zig").gpa().dupe(PopupItem, pm.items[0..pm.count]) catch return null;
+    return pm;
 }
 
-/// Null when the table holds its 16 menus already. Handing back the last one
+/// Null when the table is full. Handing back the last one
 /// instead would alias a new menu onto an unrelated one, and every item the
 /// guest appended to it would appear in the other menu. Caller holds
 /// `menu_mutex`.
@@ -173,30 +219,33 @@ fn getOrCreatePopupMenuLocked(hMenu: usize) ?*PopupMenu {
     if (popup_menu_count < popup_menus.len) {
         const pm = &popup_menus[popup_menu_count];
         popup_menu_count += 1;
-        pm.* = .{ .hMenu = hMenu, .items = undefined, .count = 0 };
+        pm.* = .{ .hMenu = hMenu };
         return pm;
     }
     log.err("USER32: cannot track popup menu 0x{x}, the {d}-menu table is full", .{ hMenu, popup_menus.len });
     return null;
 }
 
-/// Swap-remove the tracked popup menu and its per-item state. Without this
-/// DestroyMenu left the 16-entry table holding a dead handle forever, so a
+/// Drops a menu with its submenus and the state of its items. Without this
+/// DestroyMenu left the table holding a dead handle forever, so a
 /// create/append/destroy loop exhausted it and later menus showed nothing.
-fn releasePopupMenu(hMenu: usize) void {
-    menu_mutex.lock();
-    defer menu_mutex.unlock();
-    var i: usize = popup_menu_count;
-    while (i > 0) {
-        i -= 1;
-        if (popup_menus[i].hMenu != hMenu) continue;
-        popup_menu_count -= 1;
-        if (i != popup_menu_count) popup_menus[i] = popup_menus[popup_menu_count];
-        break;
-    }
+/// Returns whether there was such a menu. Caller holds `menu_mutex`.
+fn releaseMenuLocked(hMenu: usize) bool {
+    const live = releaseMenuHandleLocked(hMenu);
     for (&menu_item_states) |*s| {
         if (s.used and s.key.hMenu == hMenu) s.used = false;
     }
+    const pm = findPopupMenuLocked(hMenu) orelse return live;
+    const items = pm.items;
+    const count = pm.count;
+    // Out of the table first: a menu may contain itself.
+    popup_menu_count -= 1;
+    pm.* = popup_menus[popup_menu_count];
+    for (items[0..count]) |*it| {
+        if ((it.flags & MF_POPUP) != 0) _ = releaseMenuLocked(@intCast(it.id));
+    }
+    @import("../../runtime.zig").gpa().free(items);
+    return true;
 }
 
 const MF_SEPARATOR: u32 = 0x0800;
@@ -209,6 +258,7 @@ const at_end: u32 = std.math.maxInt(u32);
 /// same setup step replaces that item instead of stacking a second entry the
 /// user would see twice. An unknown id or an index at/past the end appends.
 fn insertPopupItem(hMenu: usize, position: u32, by_position: bool, id: i32, text: []const u8, flags: u32) bool {
+    defer refreshBar(hMenu); // After the unlock: it takes the lock.
     menu_mutex.lock();
     defer menu_mutex.unlock();
     const pm = getOrCreatePopupMenuLocked(hMenu) orelse return false;
@@ -218,12 +268,7 @@ fn insertPopupItem(hMenu: usize, position: u32, by_position: bool, id: i32, text
         if (key >= 0 and it.id == key and (separator or (it.flags & MF_SEPARATOR) == 0)) break i;
     } else pm.count;
     const inserted = separator or at == pm.count;
-    if (inserted) {
-        if (pm.count >= pm.items.len) return false;
-        std.mem.copyBackwards(PopupItem, pm.items[at + 1 .. pm.count + 1], pm.items[at..pm.count]);
-        pm.count += 1;
-    }
-    const it = &pm.items[at];
+    const it = if (inserted) addItemLocked(hMenu, at) orelse return false else &pm.items[at];
     if (inserted or id >= 0) it.id = id;
     it.flags = flags;
     it.len = @intCast(text_utils.copyCString(&it.text, text));
@@ -237,9 +282,6 @@ fn appendMenu(hMenu: usize, uFlags: u32, uIDNewItem: usize, lpNewItem: usize, wi
         const id: u32 = @intCast(uIDNewItem & 0xFFFF);
         var text_buf: [256]u8 = undefined;
         if (!insertPopupItem(hMenu, 0, false, @intCast(id), user32.guestText(lpNewItem, wide, &text_buf), uFlags)) return 0;
-        // Mirror CHECKED/GRAYED/DISABLED into the item-state table so
-        // GetMenuState reports them (like real Win32 menu construction).
-        mirrorMenuSlotFlags(menuItemKey(hMenu, id), uFlags);
     }
     return 1;
 }
@@ -263,6 +305,7 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
 
     var pm_copy = snapshotPopupMenu(hMenu) orelse return 0;
     const pm = &pm_copy;
+    defer @import("../../runtime.zig").gpa().free(pm.items);
 
     // Items JSON for the frontend: [{"id":N,"text":"...","separator":..,"disabled":..,"checked":..}]
     var items_buf: [4096]u8 = undefined;
@@ -277,7 +320,8 @@ pub fn TrackPopupMenu(hMenu: usize, uFlags: u32, x: i32, y: i32, nReserved: i32,
             @memcpy(item_json[0..separator.len], separator);
             item_len = separator.len;
         } else {
-            const disabled = (it.flags & (MF_GRAYED | MF_DISABLED)) != 0;
+            // The frontends open no menu from within this one.
+            const disabled = (it.flags & (MF_GRAYED | MF_DISABLED | MF_POPUP)) != 0;
             const checked = (it.flags & MF_CHECKED) != 0;
             const written = std.mem.print(&item_json, "{{\"id\":{d},\"text\":\"", .{it.id}) catch return 0;
             item_len = written.len;
@@ -351,6 +395,7 @@ fn findMenuSlotLocked(key: MenuItemKey) ?*MenuItemState {
     return null;
 }
 
+/// State of an item the guest never added, so that it reads back what it set.
 /// Null when the table is full: the item then has no recorded state, which
 /// reads back as no flags set. Reusing a live slot instead would report one
 /// item's flags as another's.
@@ -365,19 +410,6 @@ fn findOrAllocMenuSlotLocked(key: MenuItemKey) ?*MenuItemState {
     return null;
 }
 
-/// Replaces the CHECKED/GRAYED/DISABLED bits of `key`'s slot with those in
-/// `flags`, find-and-write in one critical section. Returning the slot for
-/// the caller to write after the lock drops let a DeleteMenu free the slot
-/// and a realloc for another item claim it in between, landing this item's
-/// flags on the wrong menu item.
-fn mirrorMenuSlotFlags(key: MenuItemKey, flags: u32) void {
-    const mask: u32 = 0x0008 | 0x0001 | 0x0002; // MF_CHECKED | MF_GRAYED | MF_DISABLED
-    menu_mutex.lock();
-    defer menu_mutex.unlock();
-    const slot = findOrAllocMenuSlotLocked(key) orelse return;
-    slot.flags = (slot.flags & ~mask) | (flags & mask);
-}
-
 const MF_POPUP: u32 = 0x0010;
 const MF_END: u32 = 0x0080;
 const MF_BYPOSITION: u32 = 0x0400;
@@ -385,49 +417,65 @@ const MF_CHECKED: u32 = 0x0008;
 const MF_GRAYED: u32 = 0x0001;
 const MF_DISABLED: u32 = 0x0002;
 
-/// The tracked item `item` names: an index with MF_BYPOSITION, else a command
-/// id. Caller holds `menu_mutex`.
-fn findPopupItemLocked(hMenu: usize, item: u32, flags: u32) ?*PopupItem {
+const Found = struct {
+    menu: *PopupMenu,
+    index: usize,
+
+    fn item(found: Found) *PopupItem {
+        return &found.menu.items[found.index];
+    }
+};
+
+/// The item `item` names: an index with MF_BYPOSITION, else a command id in the
+/// menu or its submenus. Caller holds `menu_mutex`.
+fn findItemLocked(hMenu: usize, item: u32, flags: u32) ?Found {
+    if ((flags & MF_BYPOSITION) == 0) return findCommandLocked(hMenu, item, 0);
     const pm = findPopupMenuLocked(hMenu) orelse return null;
-    if ((flags & MF_BYPOSITION) != 0) return if (item < pm.count) &pm.items[item] else null;
-    for (pm.items[0..pm.count]) |*it| {
-        if (it.id == item) return it;
+    return if (item < pm.count) .{ .menu = pm, .index = item } else null;
+}
+
+fn findCommandLocked(hMenu: usize, id: u32, depth: u32) ?Found {
+    if (depth > @import("../../loader/menu_parser.zig").max_popup_depth) return null; // It contains itself.
+    const pm = findPopupMenuLocked(hMenu) orelse return null;
+    for (pm.items[0..pm.count], 0..) |*it, i| {
+        if ((it.flags & MF_POPUP) != 0) {
+            if (findCommandLocked(@intCast(it.id), id, depth + 1)) |found| return found;
+        } else if (@as(u32, @bitCast(it.id)) == id) return .{ .menu = pm, .index = i };
     }
     return null;
 }
 
-/// State key of the item `item` names. A position with no known command id gets
-/// a key of its own: command ids have 16 bits, so bit 31 keeps the two apart.
-/// Caller holds `menu_mutex`.
-fn itemKeyLocked(hMenu: usize, item: u32, flags: u32) MenuItemKey {
-    if ((flags & MF_BYPOSITION) == 0) return menuItemKey(hMenu, item);
-    if (findPopupItemLocked(hMenu, item, flags)) |it| if (it.id >= 0) return menuItemKey(hMenu, @intCast(it.id));
-    return menuItemKey(hMenu, item | 0x8000_0000);
+/// State key of an item the menu does not have. Command ids have 16 bits, so bit
+/// 31 keeps positions apart from them.
+fn itemKey(hMenu: usize, item: u32, flags: u32) MenuItemKey {
+    return menuItemKey(hMenu, if ((flags & MF_BYPOSITION) != 0) item | 0x8000_0000 else item);
 }
 
+const not_found: u32 = std.math.maxInt(u32);
+
 /// Sets an item's `mask` bits to those in `flags` and returns the ones it had:
-/// CheckMenuItem, EnableMenuItem. Returns -1 for a position the menu lacks. A
-/// tracked popup menu shows its items' flags; the frontend holds the menu bar.
+/// CheckMenuItem, EnableMenuItem. Returns -1 for an item the menu lacks.
 fn setMenuItemState(hMenu: usize, item: u32, flags: u32, mask: u32) u32 {
-    const not_found: u32 = std.math.maxInt(u32);
     const previous, const shown_id: ?u32 = blk: {
         menu_mutex.lock();
         defer menu_mutex.unlock();
-        const by_position = (flags & MF_BYPOSITION) != 0;
-        if (findBarItemLocked(hMenu, item, flags)) |it| {
-            const previous = it.flags & mask;
-            it.flags = (it.flags & ~mask) | (flags & mask);
-            break :blk .{ previous, if (it.submenu != 0) submenu_id_base + it.submenu else if (it.id != 0) it.id else null };
-        }
-        const tracked = findPopupMenuLocked(hMenu) != null;
-        if (findPopupItemLocked(hMenu, item, flags)) |it| {
-            it.flags = (it.flags & ~mask) | (flags & mask);
-        } else if (by_position and (tracked or barMenuLocked(hMenu) != null)) break :blk .{ not_found, null };
-        const shown_id: ?u32 = if (tracked or by_position) null else item;
-        const slot = findOrAllocMenuSlotLocked(itemKeyLocked(hMenu, item, flags)) orelse break :blk .{ 0, shown_id };
-        const previous = slot.flags & mask;
-        slot.flags = (slot.flags & ~mask) | (flags & mask);
-        break :blk .{ previous, shown_id };
+        const found = findItemLocked(hMenu, item, flags) orelse {
+            if (findPopupMenuLocked(hMenu) != null) return not_found;
+            const slot = findOrAllocMenuSlotLocked(itemKey(hMenu, item, flags)) orelse return 0;
+            defer slot.flags = (slot.flags & ~mask) | (flags & mask);
+            return slot.flags & mask;
+        };
+        const it = found.item();
+        defer it.flags = (it.flags & ~mask) | (flags & mask);
+        const shown_id: ?u32 = if (found.menu.number == null)
+            null
+        else if ((it.flags & MF_POPUP) == 0)
+            if (it.id > 0) @intCast(it.id) else null
+        else if (findPopupMenuLocked(@intCast(it.id))) |submenu|
+            submenu_id_base + (submenu.number orelse break :blk .{ it.flags & mask, null })
+        else
+            null;
+        break :blk .{ it.flags & mask, shown_id };
     };
     if (shown_id) |id| {
         const renderer = @import("../../gui/renderer.zig");
@@ -446,8 +494,7 @@ var next_menu_handle: usize = 0x00001000;
 /// Live menus created here, so DestroyMenu can recycle the handle value.
 /// CreateMenu handed out a bare counter and DestroyMenu only released
 /// tracking: a create/destroy loop burned handle space forever (and the
-/// counter eventually wrapped into dummy ranges). Pool it like the
-/// 16-entry tracking table already is. Caller holds menu_mutex; null when
+/// counter eventually wrapped into dummy ranges). Caller holds menu_mutex; null when
 /// the table is full, so the full-check and the append stay one section.
 fn allocMenuHandleLocked() ?usize {
     if (live_menu_handle_count >= MAX_LIVE_MENUS) return null;
@@ -471,17 +518,18 @@ fn menuHandleLiveLocked(handle: usize) bool {
     return false;
 }
 
-const MAX_LIVE_MENUS = 64;
+const MAX_LIVE_MENUS = 128;
 var live_menu_handles: [MAX_LIVE_MENUS]usize = @splat(0);
 var live_menu_handle_count: usize = 0;
 
-fn releaseMenuHandleLocked(handle: usize) void {
+fn releaseMenuHandleLocked(handle: usize) bool {
     for (live_menu_handles[0..live_menu_handle_count], 0..) |h, i| {
         if (h != handle) continue;
         live_menu_handle_count -= 1;
         if (i != live_menu_handle_count) live_menu_handles[i] = live_menu_handles[live_menu_handle_count];
-        return;
+        return true;
     }
+    return false;
 }
 
 pub fn CreateMenu() callconv(w32cc.WINAPI) usize {
@@ -489,14 +537,6 @@ pub fn CreateMenu() callconv(w32cc.WINAPI) usize {
     defer menu_mutex.unlock();
     const handle = allocMenuHandleLocked() orelse return 0;
     if (trace.enable_tracing) trace.print("USER32: CreateMenu() -> 0x{X}\n", .{handle});
-    return handle;
-}
-
-pub fn CreatePopupMenu() callconv(w32cc.WINAPI) usize {
-    menu_mutex.lock();
-    defer menu_mutex.unlock();
-    const handle = allocMenuHandleLocked() orelse return 0;
-    if (trace.enable_tracing) trace.print("USER32: CreatePopupMenu() -> 0x{X}\n", .{handle});
     return handle;
 }
 
@@ -536,7 +576,6 @@ fn insertMenuCommon(hMenu: usize, uPosition: u32, uFlags: u32, uIDNewItem: usize
     const id: i32 = @intCast(uIDNewItem & 0xFFFF);
     const by_position = (uFlags & MF_BYPOSITION) != 0 or uPosition != uIDNewItem;
     if (!insertPopupItem(hMenu, uPosition, by_position, id, text, uFlags)) return 0;
-    mirrorMenuSlotFlags(menuItemKey(hMenu, @as(u32, @intCast(uIDNewItem & 0xFFFF))), uFlags);
     return 1;
 }
 
@@ -559,6 +598,7 @@ const MIIM_STATE: u32 = 0x01;
 const MIIM_ID: u32 = 0x02;
 const MIIM_SUBMENU: u32 = 0x04;
 const MIIM_TYPE: u32 = 0x10;
+const MIIM_DATA: u32 = 0x20;
 const MIIM_STRING: u32 = 0x40;
 const MIIM_FTYPE: u32 = 0x100;
 
@@ -589,92 +629,61 @@ fn insertMenuItem(comptime api: []const u8, hMenu: usize, item: u32, fByPosition
     var text_buf: [256]u8 = undefined;
     const text = if (has_text and (flags & MF_SEPARATOR) == 0) user32.guestText(mi.dwTypeData, wide, &text_buf) else "";
     if (!insertPopupItem(hMenu, item, fByPosition != 0, id, text, flags)) return 0;
-    if (id >= 0) mirrorMenuSlotFlags(menuItemKey(hMenu, @intCast(id)), flags);
     return 1;
 }
 
-/// Deletes a menu item (by position when MF_BYPOSITION set, else by
-/// command id), freeing its item-state slot. RemoveMenu shares this stub:
-/// it deletes the item but keeps the submenu. Previously a no-op, so a
-/// guest rebuilding a menu in a loop (delete old item, append new) grew
-/// the tracked popup list and the 64-entry item-state table until both
-/// were full for the process lifetime.
+/// Deletes a menu item, by position with MF_BYPOSITION, else by command id. A
+/// submenu it opens is destroyed with it.
 pub fn stub_DeleteMenu(hMenu: usize, uPosition: u32, uFlags: u32) callconv(w32cc.WINAPI) i32 {
-    if (trace.enable_tracing) trace.print("USER32: DeleteMenu(menu={X}, pos={d}, flags={x})\n", .{ hMenu, uPosition, uFlags });
+    return removeItem(hMenu, uPosition, uFlags, true);
+}
+
+/// DeleteMenu that leaves a submenu to the application.
+pub fn RemoveMenu(hMenu: usize, uPosition: u32, uFlags: u32) callconv(w32cc.WINAPI) i32 {
+    return removeItem(hMenu, uPosition, uFlags, false);
+}
+
+fn removeItem(hMenu: usize, item: u32, flags: u32, destroy: bool) i32 {
+    if (trace.enable_tracing) trace.print("USER32: DeleteMenu/RemoveMenu(menu={X}, pos={d}, flags={x})\n", .{ hMenu, item, flags });
+    defer refreshBar(hMenu); // After the unlock: it takes the lock.
     menu_mutex.lock();
     defer menu_mutex.unlock();
-    const pm = findPopupMenuLocked(hMenu) orelse return 1;
-    const by_position = (uFlags & MF_BYPOSITION) != 0;
-    var idx: ?usize = null;
-    for (pm.items[0..pm.count], 0..) |it, i| {
-        if (by_position) {
-            if (i == uPosition) {
-                idx = i;
-                break;
-            }
-        } else if (it.id >= 0 and @as(u32, @intCast(it.id)) == uPosition) {
-            idx = i;
-            break;
-        } else if (it.id < 0 and uPosition == 0xFFFF_FFFF) {
-            idx = i;
-            break;
-        }
-    }
-    const at = idx orelse {
-        // Nothing tracked at that key: still drop any stale item state
-        // for a by-command delete so the slot can be reused.
-        if (!by_position) {
-            if (findMenuSlotLocked(menuItemKey(hMenu, uPosition))) |s| s.used = false;
-        }
-        return 1;
-    };
-    const removed_id = pm.items[at].id;
-    var i = at;
-    while (i + 1 < pm.count) : (i += 1) pm.items[i] = pm.items[i + 1];
+    const found = findItemLocked(hMenu, item, flags) orelse return 0;
+    const removed = found.item().*;
+    const pm = found.menu;
+    std.mem.copyForwards(PopupItem, pm.items[found.index .. pm.count - 1], pm.items[found.index + 1 .. pm.count]);
     pm.count -= 1;
-    if (removed_id >= 0) {
-        if (findMenuSlotLocked(menuItemKey(hMenu, @intCast(removed_id)))) |s| s.used = false;
-    }
+    if (destroy and (removed.flags & MF_POPUP) != 0) _ = releaseMenuLocked(@intCast(removed.id));
     return 1;
 }
 
-pub fn stub_GetMenuItemCount(hMenu: usize) callconv(w32cc.WINAPI) i32 {
+/// -1 for no such menu; one that was created and has no items yet has 0.
+pub fn GetMenuItemCount(hMenu: usize) callconv(w32cc.WINAPI) i32 {
     menu_mutex.lock();
     defer menu_mutex.unlock();
-    if (barMenuLocked(hMenu)) |menu| return barItemCountLocked(menu);
-    const pm = findPopupMenuLocked(hMenu) orelse return 0;
+    const pm = findPopupMenuLocked(hMenu) orelse return if (menuHandleLiveLocked(hMenu)) 0 else -1;
     return @intCast(pm.count);
-}
-
-/// Caller holds `menu_mutex`.
-fn barItemCountLocked(menu: u8) i32 {
-    var count: i32 = 0;
-    for (bar_items[0..bar_count]) |*it| count += @intFromBool(it.menu == menu);
-    return count;
 }
 
 /// Command id of the item at `nPos`; -1 when it opens a submenu or there is none.
 pub fn GetMenuItemID(hMenu: usize, nPos: i32) callconv(w32cc.WINAPI) u32 {
-    const none: u32 = std.math.maxInt(u32);
     menu_mutex.lock();
     defer menu_mutex.unlock();
-    const pos: u32 = @bitCast(nPos);
-    if (findBarItemLocked(hMenu, pos, MF_BYPOSITION)) |it| return if (it.submenu != 0) none else it.id;
-    const it = findPopupItemLocked(hMenu, pos, MF_BYPOSITION) orelse return none;
-    if ((it.flags & MF_POPUP) != 0) return none;
-    return @intCast(@max(it.id, 0)); // A separator has the id 0.
+    const it = (findItemLocked(hMenu, @bitCast(nPos), MF_BYPOSITION) orelse return not_found).item();
+    return if ((it.flags & MF_POPUP) != 0) not_found else @intCast(@max(it.id, 0)); // A separator has the id 0.
 }
 
 pub fn GetMenuState(hMenu: usize, uId: u32, uFlags: u32) callconv(w32cc.WINAPI) u32 {
     if (trace.enable_tracing) trace.print("USER32: GetMenuState(menu={X}, id={d})\n", .{ hMenu, uId });
     menu_mutex.lock();
     defer menu_mutex.unlock();
-    if (findBarItemLocked(hMenu, uId, uFlags)) |it| {
-        if (it.submenu == 0) return it.flags;
-        const count: u32 = @intCast(barItemCountLocked(it.submenu));
-        return (it.flags & 0xFF) | count << 8; // A submenu reports its item count.
-    }
-    return if (findMenuSlotLocked(itemKeyLocked(hMenu, uId, uFlags))) |s| s.flags else 0;
+    const it = (findItemLocked(hMenu, uId, uFlags) orelse {
+        if (findPopupMenuLocked(hMenu) != null) return not_found;
+        return if (findMenuSlotLocked(itemKey(hMenu, uId, uFlags))) |s| s.flags else 0;
+    }).item();
+    if ((it.flags & MF_POPUP) == 0) return it.flags;
+    const count: u32 = if (findPopupMenuLocked(@intCast(it.id))) |submenu| @intCast(submenu.count) else 0;
+    return (it.flags & 0xFF) | count << 8; // A submenu reports its item count.
 }
 
 /// Checks one item of a group and clears the others. Implementation status:
@@ -691,23 +700,45 @@ pub fn CheckMenuRadioItem(hMenu: usize, first: u32, last: u32, check: u32, flags
     return 1;
 }
 
-/// Retrieves information about a menu item.
-/// Implementation status: Partially implemented (returns safe defaults for common fMask values)
+/// Copies an item's text and returns its length; only the length for no buffer.
+fn getMenuString(hMenu: usize, item: u32, text: usize, max: i32, flags: u32, comptime copy: fn ([]const u8, usize, i32) i32) i32 {
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    const it = (findItemLocked(hMenu, item, flags) orelse return 0).item();
+    return copy(it.text[0..it.len], text, max);
+}
+
+pub fn GetMenuStringA(hMenu: usize, uIDItem: u32, lpString: usize, cchMax: i32, flags: u32) callconv(w32cc.WINAPI) i32 {
+    return getMenuString(hMenu, uIDItem, lpString, cchMax, flags, window.copyTextA);
+}
+
+pub fn GetMenuStringW(hMenu: usize, uIDItem: u32, lpString: usize, cchMax: i32, flags: u32) callconv(w32cc.WINAPI) i32 {
+    return getMenuString(hMenu, uIDItem, lpString, cchMax, flags, window.copyTextW);
+}
+
+/// Partially implemented: bitmaps and dwItemData are not kept and read as 0.
 pub fn GetMenuItemInfoA(hMenu: usize, uItem: u32, fByPosition: i32, lpmii: usize) callconv(w32cc.WINAPI) i32 {
-    _ = hMenu;
-    if (trace.enable_tracing) trace.print("USER32: GetMenuItemInfoA(item={d}, byPos={d})\n", .{ uItem, fByPosition });
+    return getMenuItemInfo(hMenu, uItem, fByPosition, lpmii, window.copyTextA);
+}
+
+pub fn GetMenuItemInfoW(hMenu: usize, uItem: u32, fByPosition: i32, lpmii: usize) callconv(w32cc.WINAPI) i32 {
+    return getMenuItemInfo(hMenu, uItem, fByPosition, lpmii, window.copyTextW);
+}
+
+fn getMenuItemInfo(hMenu: usize, uItem: u32, fByPosition: i32, lpmii: usize, comptime copy: fn ([]const u8, usize, i32) i32) i32 {
     if (lpmii == 0) return 0;
-
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    const it = (findItemLocked(hMenu, uItem, if (fByPosition != 0) MF_BYPOSITION else 0) orelse return 0).item();
     const mi: *align(1) MENUITEMINFO = @ptrFromInt(trace.addr(lpmii));
-    if ((mi.fMask & MIIM_TYPE) != 0) mi.fType = 0; // MFT_STRING
-    if ((mi.fMask & MIIM_ID) != 0) mi.wID = uItem;
-    if ((mi.fMask & MIIM_SUBMENU) != 0) mi.hSubMenu = 0;
-    if ((mi.fMask & (MIIM_STRING | MIIM_TYPE)) != 0) {
-        if (mi.dwTypeData != 0 and mi.cch != 0) @as(*u8, @ptrFromInt(trace.addr(mi.dwTypeData))).* = 0; // empty string
-        mi.cch = 0;
-    }
-
-    return 1; // success
+    const is_popup = (it.flags & MF_POPUP) != 0;
+    if ((mi.fMask & (MIIM_TYPE | MIIM_FTYPE)) != 0) mi.fType = it.flags & MF_SEPARATOR;
+    if ((mi.fMask & MIIM_STATE) != 0) mi.fState = it.flags & (MF_GRAYED | MF_DISABLED | MF_CHECKED);
+    if ((mi.fMask & MIIM_ID) != 0) mi.wID = @intCast(@max(it.id, 0));
+    if ((mi.fMask & MIIM_SUBMENU) != 0) mi.hSubMenu = if (is_popup) @intCast(it.id) else 0;
+    if ((mi.fMask & MIIM_DATA) != 0) mi.dwItemData = 0;
+    if ((mi.fMask & (MIIM_STRING | MIIM_TYPE)) != 0) mi.cch = @intCast(copy(it.text[0..it.len], mi.dwTypeData, std.math.lossyCast(i32, mi.cch)));
+    return 1;
 }
 
 test "menu text escapes control bytes so the context-menu frame stays valid JSON" {
@@ -738,7 +769,7 @@ test "menu text replaces invalid UTF-8 bytes instead of emitting them raw" {
 }
 
 test "retry: AppendMenuA same id twice keeps one popup item" {
-    defer releasePopupMenu(0x7771);
+    defer releaseForTest(0x7771);
     const mf_string: u32 = 0x0000;
     try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 901, @intFromPtr("Open\x00".ptr)));
     try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7771, mf_string, 901, @intFromPtr("Open\x00".ptr)));
@@ -753,7 +784,7 @@ test "retry: AppendMenuA same id twice keeps one popup item" {
 }
 
 test "retry: InsertMenuA by position and by command keeps one item" {
-    defer releasePopupMenu(0x7772);
+    defer releaseForTest(0x7772);
     const mf_string: u32 = 0x0000;
     const mf_byposition: u32 = 0x0400;
     const mf_bycommand: u32 = 0x0000;
@@ -780,7 +811,7 @@ test "retry: InsertMenuA by position and by command keeps one item" {
 
 test "retry: InsertMenuItemA by position twice keeps one item" {
     if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
-    defer releasePopupMenu(0x7773);
+    defer releaseForTest(0x7773);
     var mii: MENUITEMINFO = .{ .fMask = MIIM_STATE | MIIM_ID | MIIM_STRING, .wID = 920 };
     const label = "Print\x00";
     mii.dwTypeData = @intCast(@intFromPtr(label.ptr));
@@ -800,21 +831,21 @@ test "retry: InsertMenuItemA by position twice keeps one item" {
 }
 
 test "DeleteMenu removes the item and frees its state slot" {
-    defer releasePopupMenu(0x7774);
+    defer releaseForTest(0x7774);
     const mf_string: u32 = 0x0000;
     const mf_bypposition: u32 = 0x0400;
     const mf_checked: u32 = 0x0008;
     try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7774, mf_string | mf_checked, 930, @intFromPtr("Open\x00".ptr)));
     try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7774, mf_string, 931, @intFromPtr("Save\x00".ptr)));
-    try std.testing.expectEqual(@as(i32, 2), stub_GetMenuItemCount(0x7774));
+    try std.testing.expectEqual(@as(i32, 2), GetMenuItemCount(0x7774));
     try std.testing.expectEqual(@as(u32, mf_checked), GetMenuState(0x7774, 930, 0));
     try std.testing.expectEqual(@as(i32, 1), stub_DeleteMenu(0x7774, 930, mf_string));
-    try std.testing.expectEqual(@as(i32, 1), stub_GetMenuItemCount(0x7774));
-    try std.testing.expectEqual(@as(u32, 0), GetMenuState(0x7774, 930, 0));
+    try std.testing.expectEqual(@as(i32, 1), GetMenuItemCount(0x7774));
+    try std.testing.expectEqual(not_found, GetMenuState(0x7774, 930, 0));
     try std.testing.expectEqual(@as(i32, 1), stub_DeleteMenu(0x7774, 0, mf_bypposition));
-    try std.testing.expectEqual(@as(i32, 0), stub_GetMenuItemCount(0x7774));
+    try std.testing.expectEqual(@as(i32, 0), GetMenuItemCount(0x7774));
     try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(0x7774, mf_string, 930, @intFromPtr("Open\x00".ptr)));
-    try std.testing.expectEqual(@as(i32, 1), stub_GetMenuItemCount(0x7774));
+    try std.testing.expectEqual(@as(i32, 1), GetMenuItemCount(0x7774));
 }
 
 test "CreateMenu/DestroyMenu cycle recycles handle values" {
@@ -823,8 +854,8 @@ test "CreateMenu/DestroyMenu cycle recycles handle values" {
         try std.testing.expect(h != 0);
         try std.testing.expectEqual(@as(i32, 1), stub_DestroyMenu(h));
     }
-    const a = CreatePopupMenu();
-    const b = CreatePopupMenu();
+    const a = CreateMenu();
+    const b = CreateMenu();
     try std.testing.expect(a != 0 and b != 0 and a != b);
     _ = stub_DestroyMenu(a);
     _ = stub_DestroyMenu(b);
@@ -892,8 +923,8 @@ test "concurrent menu flag mirror never writes a freed-then-reused state slot" {
     const menu_b: usize = 0x7A21;
     const id_a: u32 = 950;
     const id_b: u32 = 951;
-    defer releasePopupMenu(menu_a);
-    defer releasePopupMenu(menu_b);
+    defer releaseForTest(menu_a);
+    defer releaseForTest(menu_b);
     try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(menu_a, 0x0008, id_a, @intFromPtr("A\x00".ptr)));
     try std.testing.expectEqual(@as(i32, 1), stub_AppendMenuA(menu_b, 0, id_b, @intFromPtr("B\x00".ptr)));
 
@@ -932,7 +963,7 @@ test "concurrent menu flag mirror never writes a freed-then-reused state slot" {
 test "concurrent menu flag updates stay within serializable outcomes" {
     const hMenu: usize = 0x7A19;
     const item_id: u32 = 940;
-    defer releasePopupMenu(hMenu);
+    defer releaseForTest(hMenu);
     const rounds: u32 = 4096;
     const Ctx = struct {
         hMenu: usize,
@@ -978,7 +1009,7 @@ test "concurrent menu flag updates stay within serializable outcomes" {
 }
 
 test "InsertMenu separators move the later items down" {
-    defer releasePopupMenu(0x7774);
+    defer releaseForTest(0x7774);
     const mf_byposition: u32 = 0x0400;
     for ([_]u32{ 921, 922, 923 }) |id| _ = stub_AppendMenuA(0x7774, 0, id, @intFromPtr("Item"));
     try std.testing.expectEqual(@as(i32, 1), stub_InsertMenuA(0x7774, 1, MF_SEPARATOR | mf_byposition, 0, 0));
@@ -993,7 +1024,7 @@ test "InsertMenu separators move the later items down" {
 
 test "menu item info uses the documented 48-byte layout" {
     if (comptime !@import("../../platform.zig").host_pointers_fit_u32) return error.SkipZigTest;
-    defer releasePopupMenu(0x7775);
+    defer releaseForTest(0x7775);
     // cbSize, fMask, fType, fState, wID, hSubMenu, two bitmaps, dwItemData,
     // dwTypeData, cch, hbmpItem, as a guest lays them out.
     var raw: [12]u32 = @splat(0);
@@ -1020,12 +1051,12 @@ test "menu item info uses the documented 48-byte layout" {
     try std.testing.expectEqual(@as(u32, 0xCCCCCCCC), raw[3]);
     try std.testing.expectEqual(@as(u32, 930), raw[4]);
     try std.testing.expectEqual(@as(u32, 0xCCCCCCCC), raw[8]);
-    try std.testing.expectEqual(@as(u32, 0), raw[10]);
-    try std.testing.expectEqual(@as(u8, 0), guest.text[0]);
+    try std.testing.expectEqual(@as(u32, 3), raw[10]);
+    try std.testing.expectEqualStrings("caf\x00", &guest.text);
 }
 
 test "EnableMenuItem and CheckMenuItem change the shown popup item" {
-    defer releasePopupMenu(0x7777);
+    defer releaseForTest(0x7777);
     for ([_]usize{ 951, 952, 953 }) |id| _ = stub_AppendMenuA(0x7777, 0, id, @intFromPtr("Item"));
     try std.testing.expectEqual(@as(i32, 0), EnableMenuItem(0x7777, 951, MF_GRAYED));
     try std.testing.expectEqual(@as(i32, 1), EnableMenuItem(0x7777, 0, MF_BYPOSITION)); // the same item
@@ -1034,46 +1065,86 @@ test "EnableMenuItem and CheckMenuItem change the shown popup item" {
     _ = CheckMenuItem(0x7777, 951, MF_CHECKED);
     try std.testing.expectEqual(@as(i32, 1), CheckMenuRadioItem(0x7777, 951, 953, 953, 0));
     const menu = snapshotPopupMenu(0x7777).?;
+    defer @import("../../runtime.zig").gpa().free(menu.items);
     try std.testing.expectEqual([3]u32{ 0, MF_GRAYED, MF_CHECKED }, [3]u32{ menu.items[0].flags, menu.items[1].flags, menu.items[2].flags });
     // Position 5 of the menu bar is not command 5.
-    defer releasePopupMenu(0x7778);
+    defer releaseForTest(0x7778);
     _ = CheckMenuItem(0x7778, 5, MF_BYPOSITION | MF_CHECKED);
     try std.testing.expectEqual(@as(u32, 0), GetMenuState(0x7778, 5, 0));
     try std.testing.expectEqual(MF_CHECKED, GetMenuState(0x7778, 5, MF_BYPOSITION));
 }
 
-test "items of the menu bar are found by position" {
-    const saved = .{ bar_items, bar_count, bar_submenus, bar_loaded };
-    defer bar_items, bar_count, bar_submenus, bar_loaded = saved;
-    bar_count = 0;
-    bar_submenus = 0;
-    bar_loaded = true;
-    const file = [_]MenuNode{
-        .{ .id = 1, .flags = 0 },
-        .{ .id = 0, .flags = 0 }, // a separator
-        .{ .id = 0, .flags = MF_POPUP, .popup = &.{.{ .id = 7, .flags = MF_END }} },
-        .{ .id = 2, .flags = MF_GRAYED | MF_END },
-    };
-    addBarItemsLocked(&.{
-        .{ .id = 0, .flags = MF_POPUP, .popup = &file },
-        .{ .id = 0, .flags = MF_POPUP, .popup = &.{.{ .id = 3, .flags = MF_END }} },
-        .{ .id = 4, .flags = MF_END },
-    }, 0);
+fn releaseForTest(hMenu: usize) void {
+    menu_mutex.lock();
+    defer menu_mutex.unlock();
+    _ = releaseMenuLocked(hMenu);
+}
+
+test "a menu loaded from a resource is found by position and by command" {
     const testing = std.testing;
-    const file_menu = GetSubMenu(bar_handle, 0);
+    // MENUITEMTEMPLATEHEADER, then flags, id unless a popup, and the name.
+    const E = MF_END;
+    const template = [_]u16{ 0, 0 } ++
+        [_]u16{ MF_POPUP, 'F', 0, 0, 1, 'A', 0, 0, 0, 0 } ++ // F: A, a separator,
+        [_]u16{ MF_POPUP, 'R', 0, E, 7, 'S', 0 } ++ // R with S,
+        [_]u16{ E | MF_GRAYED, 2, 'B', 0 } ++ // and B
+        [_]u16{ MF_POPUP, 'E', 0, E, 3, 'C', 0 } ++
+        [_]u16{ E, 4, 'H', 0 };
+    const root = loadMenu(std.mem.sliceAsBytes(&template));
+    const other = loadMenu(std.mem.sliceAsBytes(&template));
+    defer _ = stub_DestroyMenu(other);
+    try testing.expect(root != 0 and other != 0 and root != other);
+    const file_menu = GetSubMenu(root, 0);
     const recent_menu = GetSubMenu(file_menu, 2);
-    try testing.expectEqual([3]i32{ 3, 4, 1 }, [3]i32{ stub_GetMenuItemCount(bar_handle), stub_GetMenuItemCount(file_menu), stub_GetMenuItemCount(recent_menu) });
+    try testing.expectEqual([3]i32{ 3, 4, 1 }, [3]i32{ GetMenuItemCount(root), GetMenuItemCount(file_menu), GetMenuItemCount(recent_menu) });
     try testing.expectEqual(@as(u32, 7), GetMenuItemID(recent_menu, 0));
-    try testing.expectEqual(@as(u32, 3), GetMenuItemID(GetSubMenu(bar_handle, 1), 0));
-    try testing.expectEqual(@as(u32, std.math.maxInt(u32)), GetMenuItemID(bar_handle, 0));
+    try testing.expectEqual(@as(u32, 3), GetMenuItemID(GetSubMenu(root, 1), 0));
+    try testing.expectEqual(not_found, GetMenuItemID(root, 0));
+    try testing.expectEqual(@as(usize, 0), GetSubMenu(root, 2));
     // The resource's own state, then the one set: by position or by command.
     try testing.expectEqual(@as(i32, 1), EnableMenuItem(file_menu, 3, MF_BYPOSITION));
-    try testing.expectEqual(@as(u32, 0), GetMenuState(bar_handle, 2, 0));
-    try testing.expectEqual(@as(u32, 0), CheckMenuItem(bar_handle, 7, MF_CHECKED));
+    try testing.expectEqual(@as(u32, 0), GetMenuState(root, 2, 0));
+    try testing.expectEqual(@as(u32, 0), CheckMenuItem(root, 7, MF_CHECKED));
     try testing.expectEqual(MF_CHECKED, GetMenuState(recent_menu, 0, MF_BYPOSITION));
-    try testing.expectEqual(@as(i32, 0), EnableMenuItem(bar_handle, 0, MF_BYPOSITION | MF_GRAYED));
-    try testing.expectEqual(@as(u32, 4 << 8 | MF_POPUP | MF_GRAYED), GetMenuState(bar_handle, 0, MF_BYPOSITION));
-    try testing.expectEqual(@as(i32, -1), EnableMenuItem(bar_handle, 9, MF_BYPOSITION));
+    try testing.expectEqual(@as(i32, 0), EnableMenuItem(root, 0, MF_BYPOSITION | MF_GRAYED));
+    try testing.expectEqual(@as(u32, 4 << 8 | MF_POPUP | MF_GRAYED), GetMenuState(root, 0, MF_BYPOSITION));
+    try testing.expectEqual(@as(i32, -1), EnableMenuItem(root, 9, MF_BYPOSITION));
+    try testing.expectEqual(@as(u32, 0), GetMenuState(other, 7, 0)); // a menu of its own
+    var text: [4]u8 = @splat(0xCC);
+    try testing.expectEqual(@as(i32, 1), GetMenuStringA(root, 7, @intFromPtr(&text), text.len, 0));
+    try testing.expectEqualStrings("S\x00", text[0..2]);
+
+    // As the menu bar: the frontends number the submenus in the order they start.
+    const saved = .{ bar, user32.getWindowHasMenu() };
+    defer {
+        bar = saved[0];
+        user32.setWindowHasMenu(saved[1]);
+    }
+    const hwnd = user32.getGlobalHwnd();
+    try testing.expectEqual(@as(i32, 1), SetMenu(hwnd, root));
+    try testing.expectEqual(root, GetMenu(hwnd));
+    const numbers = [_]?u32{ findPopupMenuLocked(root).?.number, findPopupMenuLocked(file_menu).?.number, findPopupMenuLocked(recent_menu).?.number, findPopupMenuLocked(GetSubMenu(root, 1)).?.number };
+    try testing.expectEqualSlices(?u32, &.{ 0, 1, 2, 3 }, &numbers);
+    try testing.expectEqual(@as(?u32, null), findPopupMenuLocked(other).?.number);
+
+    // A menu goes with its submenus, and out of the bar.
+    try testing.expectEqual([2]i32{ 1, 1 }, [2]i32{ IsMenu(root), IsMenu(recent_menu) });
+    try testing.expectEqual(@as(i32, 1), stub_DestroyMenu(root));
+    try testing.expectEqual([3]i32{ 0, 0, 0 }, [3]i32{ IsMenu(root), IsMenu(recent_menu), stub_DestroyMenu(root) });
+    try testing.expectEqual(@as(usize, 0), GetMenu(hwnd));
+    try testing.expectEqual(@as(i32, -1), GetMenuItemCount(file_menu));
+}
+
+test "a menu that contains itself is shown and destroyed once" {
+    const h = CreateMenu();
+    for ([_]usize{ h, 5 }, [_]u32{ MF_POPUP, 0 }) |id, flags| _ = stub_AppendMenuA(h, flags, id, @intFromPtr("Item"));
+    var out: [256]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&out);
+    var submenus: u32 = 0;
+    try writeMenuLocked(&writer, h, 0, &submenus);
+    try std.testing.expectEqualStrings("[{\"id\":0,\"flags\":16,\"name\":\"Item\",\"popup\":[]},{\"id\":5,\"flags\":0,\"name\":\"Item\"}]", writer.buffered());
+    try std.testing.expectEqual(@as(u32, 0), CheckMenuItem(h, 5, MF_CHECKED));
+    try std.testing.expectEqual(@as(i32, 1), stub_DestroyMenu(h));
 }
 
 test "TrackPopupMenu returns the command or posts it" {
@@ -1096,7 +1167,7 @@ test "TrackPopupMenu returns the command or posts it" {
     const saved_backend = renderer.active_backend;
     defer renderer.active_backend = saved_backend;
     renderer.active_backend = .browser_wasm; // Shows nothing and does not refuse.
-    defer releasePopupMenu(0x7776);
+    defer releaseForTest(0x7776);
     _ = stub_AppendMenuA(0x7776, 0, 941, @intFromPtr("Item"));
     user32.pending_command_mutex.lock();
     const saved_head = user32.pending_messages_head;
