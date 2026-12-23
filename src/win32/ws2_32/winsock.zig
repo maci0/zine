@@ -1,5 +1,5 @@
 const std = @import("std");
-const x86_memory = @import("../../x86/memory.zig");
+const shared = @import("../shared.zig");
 const trace = @import("../../trace.zig");
 const w32 = @import("../constants.zig");
 const w32cc = @import("../../calling_convention.zig");
@@ -28,7 +28,7 @@ const WSAENOTSOCK: i32 = 10038;
 const WSAEMSGSIZE: i32 = 10040;
 const WSAENOPROTOOPT: i32 = 10042;
 const WSAEPROTONOSUPPORT: i32 = 10043;
-const WSAEOPNOTSUPP: i32 = 10045;
+pub const WSAEOPNOTSUPP: i32 = 10045;
 const WSAEAFNOSUPPORT: i32 = 10047;
 const WSAEADDRINUSE: i32 = 10048;
 const WSAEADDRNOTAVAIL: i32 = 10049;
@@ -342,8 +342,11 @@ pub fn recvfrom(s: usize, buf: usize, len: i32, flags: i32, from: usize, fromlen
 /// Implementation status: Partially implemented
 pub fn closesocket(s: usize) callconv(w32cc.WINAPI) i32 {
     if (trace.enable_tracing) trace.print("WS2_32: closesocket(s={d})\n", .{s});
-    if (comptime platform.is_native) _ = linux.close(socketToFd(s));
-    return 0;
+    if (comptime platform.is_native) {
+        _ = hostResult("closesocket", linux.close(socketToFd(s))) orelse return SOCKET_ERROR;
+        return 0;
+    }
+    return wsaFail(WSAENOTSOCK);
 }
 
 /// Implementation status: Stub
@@ -351,8 +354,9 @@ pub fn stub_shutdown(s: usize, how: i32) callconv(w32cc.WINAPI) i32 {
     if (comptime platform.is_native) {
         // Win32 SD_RECEIVE=0, SD_SEND=1, SD_BOTH=2 — same as POSIX SHUT_*
         _ = hostResult("shutdown", linux.shutdown(socketToFd(s), how)) orelse return SOCKET_ERROR;
+        return 0;
     }
-    return 0;
+    return wsaFail(WSAENOTSOCK);
 }
 
 /// Guest timeval: whole seconds plus a microsecond remainder.
@@ -466,7 +470,7 @@ pub fn select(nfds: i32, readfds: usize, writefds: usize, exceptfds: usize, time
 
         return result_count;
     }
-    return 0; // no sockets ready
+    return wsaFail(WSAENOTSOCK);
 }
 
 /// Winsock's LINGER holds two u_shorts where the host's `linger` has two ints.
@@ -498,7 +502,7 @@ pub fn setsockopt(s: usize, level: i32, optname: i32, optval: usize, optlen: i32
         _ = hostResult("setsockopt", linux.setsockopt(socketToFd(s), native_level, native_optname, host_bytes.ptr, @intCast(host_bytes.len))) orelse return SOCKET_ERROR;
         return 0;
     }
-    return 0;
+    return wsaFail(WSAENOTSOCK);
 }
 
 /// Implementation status: Partially implemented
@@ -551,12 +555,11 @@ pub fn ioctlsocket(s: usize, cmd: i32, argp: usize) callconv(w32cc.WINAPI) i32 {
                 _ = hostResult(null, linux.ioctl(socketToFd(s), linux.T.FIONREAD, @intFromPtr(&available))) orelse return SOCKET_ERROR;
                 arg.* = @bitCast(available);
             },
-            else => {},
+            else => return wsaFail(WSAEINVAL),
         }
         return 0;
     }
-    // WASM fallback: no-op
-    return 0;
+    return wsaFail(WSAENOTSOCK);
 }
 
 /// Implementation status: Partially implemented
@@ -608,34 +611,28 @@ pub fn ntohs(netshort: u16) callconv(w32cc.WINAPI) u16 {
 
 // Address conversion (manual parsing to avoid std.net on WASI)
 
-/// Parse a dotted-decimal IPv4 address string into 4 octets.
-/// Returns null if the string is not a valid IPv4 address.
-fn parseIp4Manual(ip_str: []const u8) ?[4]u8 {
-    var octets: [4]u8 = undefined;
-    var octet_idx: usize = 0;
-    var cur: u16 = 0;
-    var digit_count: usize = 0;
-    for (ip_str) |ch| {
-        if (ch == '.') {
-            if (digit_count == 0 or octet_idx >= 3 or cur > 255) return null;
-            octets[octet_idx] = @intCast(cur);
-            octet_idx += 1;
-            cur = 0;
-            digit_count = 0;
-        } else if (ch >= '0' and ch <= '9') {
-            cur = cur * 10 + (ch - '0');
-            digit_count += 1;
-            if (cur > 255) return null;
-        } else return null;
+/// The bytes, in network order, of an address in the Internet's dot notation:
+/// one to four numbers, decimal, octal (0) or hexadecimal (0x), of which the
+/// last one fills the bytes that remain. Null for anything else.
+fn parseIp4(text: []const u8) ?[4]u8 {
+    var value: u32 = 0;
+    var index: u5 = 0;
+    var parts = std.mem.splitScalar(u8, text, '.');
+    while (parts.next()) |part| : (index += 1) {
+        if (index == 4 or part.len == 0 or !std.ascii.isDigit(part[0])) return null;
+        if (std.mem.findScalar(u8, part, '_') != null) return null; // parseInt skips it
+        const base: u8 = if (part[0] != '0' or part.len == 1) 10 else if (part[1] | 0x20 == 'x') 16 else 8;
+        const number = std.fmt.parseInt(u32, if (base == 16) part[2..] else part, base) catch return null;
+        const bits: u6 = if (parts.index == null) 32 - @as(u6, index) * 8 else 8;
+        if (number >> @intCast(bits - 1) > 1) return null;
+        value |= if (parts.index == null) number else number << (24 - index * 8);
     }
-    if (digit_count == 0 or octet_idx != 3 or cur > 255) return null;
-    octets[3] = @intCast(cur);
-    return octets;
+    return std.mem.toBytes(std.mem.nativeToBig(u32, value));
 }
 
 /// Implementation status: Partially implemented
 pub fn inet_addr(cp: usize) callconv(w32cc.WINAPI) u32 {
-    const octets = parseIp4Manual(trace.c_span(cp)) orelse return 0xFFFFFFFF; // INADDR_NONE
+    const octets = parseIp4(trace.c_span(cp)) orelse return 0xFFFFFFFF; // INADDR_NONE
     return @bitCast(octets);
 }
 
@@ -653,127 +650,71 @@ pub fn __WSAFDIsSet(s: usize, set: usize) callconv(w32cc.WINAPI) i32 {
     return 0;
 }
 
-var inet_ntoa_buf: [16]u8 = undefined;
-/// Guest-side storage for inet_ntoa results. Win32 returns a pointer to a
-/// single static buffer that is overwritten on every call; allocating fresh
-/// raw_alloc memory per call made a guest that formats addresses in a loop
-/// grow the (free-less) guest heap until allocation started failing.
-var inet_ntoa_guest_buf: ?[*]u8 = null;
-/// Serializes the static result buffers below (`inet_ntoa_buf`,
-/// `inet_ntoa_guest_buf`, and the hostent statics): Win32 contracts them
-/// as single-threaded caller-owned storage, but guest threads call
-/// `inet_ntoa`/`gethostbyname` concurrently, and an unlocked format can
-/// hand thread A a string thread B half-overwrote (or two lazy guest
-/// allocations race and leak one). Held only across the format/copy, never
-/// across the guest's later read of the returned pointer — that aliasing
-/// is the documented Win32 contract, not a race this lock can fix.
-var winsock_static_mutex = runtime.Mutex{};
-/// Implementation status: Partially implemented
-pub fn inet_ntoa(in_addr: u32) callconv(w32cc.WINAPI) [*:0]const u8 {
-    const bytes: [4]u8 = @bitCast(in_addr);
-    winsock_static_mutex.lock();
-    defer winsock_static_mutex.unlock();
-    const result = std.mem.print(&inet_ntoa_buf, "{d}.{d}.{d}.{d}", .{
-        bytes[0], bytes[1], bytes[2], bytes[3],
-    }) catch {
-        @memcpy(inet_ntoa_buf[0..7], "0.0.0.0");
-        inet_ntoa_buf[7] = 0;
-        return @ptrCast(&inet_ntoa_buf);
-    };
-    inet_ntoa_buf[result.len] = 0;
-    // On WASM, serve from one persistent guest-memory buffer so x86 code can
-    // read it and repeated calls don't grow the heap.
-    const shared = @import("../shared.zig");
-    if (x86_memory.guest_memory != null) {
-        if (inet_ntoa_guest_buf == null) {
-            if (shared.raw_alloc(16)) |raw| inet_ntoa_guest_buf = @as([*]u8, @ptrCast(raw));
-        }
-        if (inet_ntoa_guest_buf) |p| {
-            @memcpy(p[0..result.len], result);
-            p[result.len] = 0;
-            return @ptrCast(p);
-        }
-    }
-    return @ptrCast(&inet_ntoa_buf);
-}
-
-// DNS / hostname resolution
-
-// Static hostent buffer for gethostbyname/gethostbyaddr.
-// Win32 hostent layout (32-bit pointers):
-const WinHostent = extern struct {
+/// The results Winsock keeps in static storage and overwrites on every call: the
+/// inet_ntoa string, and a hostent with what it points to.
+const StaticResults = extern struct {
+    // The Win32 hostent, with 32-bit pointers.
     h_name: u32,
     h_aliases: u32,
     h_addrtype: i16,
     h_length: i16,
     h_addr_list: u32,
+
+    addresses: [2]u32,
+    aliases: u32,
+    address: [4]u8,
+    name: [256]u8,
+    dotted: [16]u8,
 };
+/// One block of the guest's heap, so that repeated calls do not grow it.
+var static_results: ?*StaticResults = null;
+/// Serializes the writes to `static_results`: guest threads call `inet_ntoa` and
+/// `gethostbyname` concurrently. Held only across the format or copy, never
+/// across the guest's later read of the returned pointer: that aliasing is the
+/// documented Win32 contract, not a race this lock can fix.
+var winsock_static_mutex = runtime.Mutex{};
 
-var hostent_buf: WinHostent = undefined;
-var hostent_name_buf: [256]u8 = undefined;
-var hostent_addr: u32 = 0;
-var hostent_addr_list: [2]u32 = undefined;
-var hostent_alias_list: [1]u32 = .{0};
+/// The block, for callers holding the mutex.
+fn staticResults() ?*StaticResults {
+    if (static_results == null) {
+        const memory = shared.raw_alloc(@sizeOf(StaticResults)) orelse {
+            setWsaError(WSAENOBUFS);
+            return null;
+        };
+        static_results = @ptrCast(@alignCast(memory));
+    }
+    return static_results;
+}
 
-/// Guest-side storage for the WASM hostent. Win32's gethostbyname returns a
-/// pointer to a static buffer rebuilt per call; allocating fresh raw_alloc
-/// memory per lookup grew the (free-less) guest heap by 288 bytes per call.
-var hostent_guest_buf: ?[*]u8 = null;
-
-fn fillHostent(name_str: []const u8, addr_bytes: [4]u8) usize {
+/// Implementation status: Fully implemented
+pub fn inet_ntoa(in_addr: u32) callconv(w32cc.WINAPI) usize {
+    const bytes: [4]u8 = @bitCast(in_addr);
     winsock_static_mutex.lock();
     defer winsock_static_mutex.unlock();
-    // On WASM, build the entire hostent + data in one reused guest block
-    const shared = @import("../shared.zig");
-    if (x86_memory.guest_memory != null) {
-        if (hostent_guest_buf == null) {
-            if (shared.raw_alloc(288)) |raw| hostent_guest_buf = @as([*]u8, @ptrCast(raw));
-        }
-        const base = hostent_guest_buf orelse return 0;
-        const base_addr: u32 = @truncate(shared.hostToGuest(@intFromPtr(base)));
+    const results = staticResults() orelse return 0;
+    _ = std.mem.print(&results.dotted, "{d}.{d}.{d}.{d}\x00", .{ bytes[0], bytes[1], bytes[2], bytes[3] }) catch unreachable; // 16 bytes hold every address
+    return shared.hostToGuest(@intFromPtr(&results.dotted));
+}
 
-        // Copy name string at offset 16
-        const stored = text_utils.truncateUtf8(name_str, 255);
-        @memcpy(base[16..][0..stored.len], stored);
-        base[16 + stored.len] = 0;
+// DNS / hostname resolution
 
-        // addr at offset 272
-        @as(*align(1) u32, @ptrCast(base[272..276])).* = @bitCast(addr_bytes);
-
-        // addr_list at offset 276: [ptr_to_addr, 0]
-        @as(*align(1) u32, @ptrCast(base[276..280])).* = base_addr + 272;
-        @as(*align(1) u32, @ptrCast(base[280..284])).* = 0;
-
-        // alias_list at offset 284: [0]
-        @as(*align(1) u32, @ptrCast(base[284..288])).* = 0;
-
-        // hostent struct at offset 0
-        const he = @as(*align(1) WinHostent, @ptrCast(base[0..16]));
-        he.h_name = base_addr + 16;
-        he.h_aliases = base_addr + 284;
-        he.h_addrtype = AF_INET;
-        he.h_length = 4;
-        he.h_addr_list = base_addr + 276;
-
-        return base_addr;
-    }
-
-    // Native path: use static buffers
-    const copy_len = @min(name_str.len, hostent_name_buf.len - 1);
-    @memcpy(hostent_name_buf[0..copy_len], name_str[0..copy_len]);
-    hostent_name_buf[copy_len] = 0;
-
-    hostent_addr = @bitCast(addr_bytes);
-    hostent_addr_list[0] = @intCast(@intFromPtr(&hostent_addr));
-    hostent_addr_list[1] = 0;
-
-    hostent_buf.h_name = @intCast(@intFromPtr(&hostent_name_buf));
-    hostent_buf.h_aliases = @intCast(@intFromPtr(&hostent_alias_list));
-    hostent_buf.h_addrtype = AF_INET;
-    hostent_buf.h_length = 4;
-    hostent_buf.h_addr_list = @intCast(@intFromPtr(&hostent_addr_list));
-
-    return @intFromPtr(&hostent_buf);
+fn fillHostent(name: []const u8, address: [4]u8) usize {
+    winsock_static_mutex.lock();
+    defer winsock_static_mutex.unlock();
+    const results = staticResults() orelse return 0;
+    const base: u32 = @intCast(shared.hostToGuest(@intFromPtr(results)));
+    results.h_name = base + @offsetOf(StaticResults, "name");
+    results.h_aliases = base + @offsetOf(StaticResults, "aliases");
+    results.h_addrtype = AF_INET;
+    results.h_length = 4;
+    results.h_addr_list = base + @offsetOf(StaticResults, "addresses");
+    results.addresses = .{ base + @offsetOf(StaticResults, "address"), 0 };
+    results.aliases = 0;
+    results.address = address;
+    const stored = text_utils.truncateUtf8(name, results.name.len - 1);
+    @memcpy(results.name[0..stored.len], stored);
+    results.name[stored.len] = 0;
+    return base;
 }
 
 /// Implementation status: Partially implemented
@@ -783,7 +724,7 @@ pub fn gethostbyname(name: usize) callconv(w32cc.WINAPI) usize {
     if (trace.enable_tracing) trace.print("WS2_32: gethostbyname(\"{s}\")\n", .{name_str});
 
     // Try parsing as a dotted IP address first (works on all platforms)
-    if (parseIp4Manual(name_str)) |octets| return fillHostent(name_str, octets);
+    if (parseIp4(name_str)) |octets| return fillHostent(name_str, octets);
 
     // Handle "localhost" without DNS
     if (std.mem.eql(u8, name_str, "localhost")) {
@@ -856,8 +797,11 @@ fn translateSockLevel(level: i32) i32 {
     return if (level == 0xFFFF) linux.SOL.SOCKET else level;
 }
 
-/// Translate Win32 socket option names to Linux equivalents.
-/// Win32 SOL_SOCKET-level option values differ from Linux x86.
+/// The host refuses this option as it does every unknown one (ENOPROTOOPT).
+const unknown_option = 0xFFFF;
+
+/// Translate Win32 socket option names to Linux equivalents, which differ at
+/// the SOL_SOCKET and IPPROTO_IP levels.
 fn translateSockOpt(level: i32, optname: i32) u32 {
     if (level == linux.SOL.SOCKET) {
         return switch (@as(u32, @bitCast(optname))) {
@@ -865,13 +809,32 @@ fn translateSockOpt(level: i32, optname: i32) u32 {
             0x0008 => std.posix.SO.KEEPALIVE,
             0x0020 => std.posix.SO.BROADCAST,
             0x0080 => std.posix.SO.LINGER,
+            0x0001 => std.posix.SO.DEBUG,
+            0x0002 => std.posix.SO.ACCEPTCONN,
+            0x0010 => std.posix.SO.DONTROUTE,
+            0x0100 => std.posix.SO.OOBINLINE,
             0x1001 => std.posix.SO.SNDBUF,
             0x1002 => std.posix.SO.RCVBUF,
             0x1005 => std.posix.SO.SNDTIMEO,
             0x1006 => std.posix.SO.RCVTIMEO,
             0x1007 => std.posix.SO.ERROR,
             0x1008 => std.posix.SO.TYPE,
-            else => @bitCast(optname),
+            else => unknown_option,
+        };
+    }
+    if (level == linux.IPPROTO.IP) {
+        return switch (optname) {
+            1 => linux.IP.OPTIONS,
+            2 => linux.IP.HDRINCL,
+            3 => linux.IP.TOS,
+            4 => linux.IP.TTL,
+            // Winsock 1.1 joined and left a group with 5 and 6.
+            5, 12 => linux.IP.ADD_MEMBERSHIP,
+            6, 13 => linux.IP.DROP_MEMBERSHIP,
+            9 => linux.IP.MULTICAST_IF,
+            10 => linux.IP.MULTICAST_TTL,
+            11 => linux.IP.MULTICAST_LOOP,
+            else => unknown_option,
         };
     }
     // IPPROTO_TCP level: TCP_NODELAY = 1 on both platforms
@@ -1194,4 +1157,52 @@ test "WSASetLastError round-trips through WSAGetLastError" {
 
     stub_WSASetLastError(WSAETIMEDOUT);
     try testing.expectEqual(WSAETIMEDOUT, stub_WSAGetLastError());
+}
+
+test "inet_addr takes the parts and bases of the Internet dot notation" {
+    for ([_]struct { [:0]const u8, u32 }{
+        .{ "1.2.3.4", 0x01020304 },
+        .{ "10.1.258", 0x0A010102 },
+        .{ "10.66051", 0x0A010203 },
+        .{ "2130706433", 0x7F000001 },
+        .{ "0x7F.0.0.010", 0x7F000008 },
+        .{ "0", 0 },
+        .{ "255.255.255.255", 0xFFFFFFFF },
+    }) |case| try testing.expectEqual(@byteSwap(case[1]), inet_addr(@intFromPtr(case[0].ptr)));
+    for ([_][:0]const u8{ "", "1.2.3.256", "1.256.3", "1.2.65536", "4294967296", "1..2", "1.2.3.4.5", "1.2.3.4.", "a", "08", "+1", "1_0", "0x" }) |text|
+        try testing.expectEqual(0xFFFFFFFF, inet_addr(@intFromPtr(text.ptr)));
+}
+
+test "a result in static storage is guest memory that later calls overwrite" {
+    const first = inet_ntoa(@bitCast([4]u8{ 192, 168, 100, 200 }));
+    try testing.expectEqualStrings("192.168.100.200", trace.c_span(first));
+    try testing.expectEqual(first, inet_ntoa(0));
+    try testing.expectEqualStrings("0.0.0.0", trace.c_span(first));
+    const host = gethostbyname(@intFromPtr("10.1"));
+    const results: *const StaticResults = @ptrFromInt(trace.addr(host));
+    try testing.expectEqualStrings("10.1", trace.c_span(results.h_name));
+    try testing.expectEqual([2]i16{ 2, 4 }, .{ results.h_addrtype, results.h_length });
+    const addresses: *const [2]u32 = @ptrFromInt(trace.addr(results.h_addr_list));
+    try testing.expectEqual(0, addresses[1]);
+    try testing.expectEqual([4]u8{ 10, 0, 0, 1 }, @as(*const [4]u8, @ptrFromInt(trace.addr(addresses[0]))).*);
+}
+
+test "unknown sockets, requests and options fail" {
+    if (comptime !platform.is_native) return error.SkipZigTest;
+    try testing.expectEqual(SOCKET_ERROR, closesocket(0xFFFFFFFF));
+    try testing.expectEqual(WSAENOTSOCK, getWsaError());
+    const s = socket(AF_INET, 2, 0);
+    defer _ = closesocket(s);
+    var arg: u32 = 1;
+    try testing.expectEqual(SOCKET_ERROR, ioctlsocket(s, 0x1234, @intFromPtr(&arg)));
+    try testing.expectEqual(WSAEINVAL, getWsaError());
+    try testing.expectEqual(SOCKET_ERROR, setsockopt(s, 0xFFFF, 0x0003, @intFromPtr(&arg), 4));
+    try testing.expectEqual(WSAENOPROTOOPT, getWsaError());
+    // IP_TTL
+    var ttl: u32 = 42;
+    var len: u32 = 4;
+    try testing.expectEqual(0, setsockopt(s, 0, 4, @intFromPtr(&ttl), 4));
+    ttl = 0;
+    try testing.expectEqual(0, getsockopt(s, 0, 4, @intFromPtr(&ttl), @intFromPtr(&len)));
+    try testing.expectEqual(42, ttl);
 }

@@ -1,6 +1,7 @@
 //! Winsock 2.2 (WS2_32.dll) implementation.
 const env = @import("../loader/env.zig");
 const ordinals = @import("ordinals.zig");
+const shared = @import("shared.zig");
 const stubs = @import("ws2_32/winsock.zig");
 
 /// Registers the Winsock 1.1 surface WSOCK32.dll and WS2_32.dll share,
@@ -51,19 +52,26 @@ pub fn register(environment: *env.Environment) !void {
     const m = "WS2_32.dll";
     try registerSockets(environment, m, struct {});
 
-    const kernel32 = @import("kernel32.zig");
-    try environment.addBuiltinExportComptime(m, "WSARecv", kernel32.stub_args7);
-    try environment.addBuiltinExportComptime(m, "WSASend", kernel32.stub_args7);
-    try environment.addBuiltinExportComptime(m, "WSASocketA", kernel32.stub_args6);
-    try environment.addBuiltinExportComptime(m, "WSAIoctl", kernel32.stub_args9);
-    try environment.addBuiltinExportComptime(m, "WSAEventSelect", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "WSACreateEvent", kernel32.stub_args0);
-    try environment.addBuiltinExportComptime(m, "WSAWaitForMultipleEvents", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, "WSAEnumNetworkEvents", kernel32.stub_args3);
-    try environment.addBuiltinExportComptime(m, "WSACloseEvent", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "getaddrinfo", kernel32.stub_args4);
-    try environment.addBuiltinExportComptime(m, "freeaddrinfo", kernel32.stub_args1);
-    try environment.addBuiltinExportComptime(m, "getnameinfo", kernel32.stub_args7);
-    try environment.addBuiltinExportComptime(m, "WSAStringToAddressA", kernel32.stub_args5);
-    try environment.addBuiltinExportComptime(m, ordinals.WS2_32.getprotobyname, kernel32.stub_args1);
+    // Overlapped I/O, events and name lookup by protocol fail: 0 is success.
+    try environment.addBuiltinExports(m, .{
+        .{ "WSARecv", unsupported(7) },
+        .{ "WSASend", unsupported(7) },
+        .{ "WSASocketA", unsupported(6) }, // INVALID_SOCKET
+        .{ "WSAIoctl", unsupported(9) },
+        .{ "WSAEventSelect", unsupported(3) },
+        .{ "WSACreateEvent", shared.answering(0, 0, .{ .last_error = stubs.WSAEOPNOTSUPP }) }, // WSA_INVALID_EVENT
+        .{ "WSAWaitForMultipleEvents", unsupported(5) }, // WSA_WAIT_FAILED
+        .{ "WSAEnumNetworkEvents", unsupported(3) },
+        .{ "WSACloseEvent", shared.stub_args(1) },
+        .{ "getaddrinfo", shared.failing(4, stubs.WSAEOPNOTSUPP) },
+        .{ "freeaddrinfo", shared.stub_args(1) },
+        .{ "getnameinfo", shared.failing(7, stubs.WSAEOPNOTSUPP) },
+        .{ "WSAStringToAddressA", unsupported(5) },
+        .{ ordinals.WS2_32.getprotobyname, shared.stub_args(1) },
+    });
+}
+
+/// A function that returns SOCKET_ERROR because of WSAEOPNOTSUPP.
+fn unsupported(comptime argc: usize) @TypeOf(shared.stub_args(argc)) {
+    return shared.answering(argc, 0xFFFFFFFF, .{ .last_error = stubs.WSAEOPNOTSUPP });
 }
