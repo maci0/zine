@@ -75,15 +75,6 @@ pub fn ensureZBuffer(w: u32, h: u32) void {
     }
 }
 
-/// `v` as a depth buffer stores it. The x87 keeps more bits in a register, and
-/// the depth of a pixel drawn twice must equal the stored one.
-inline fn roundedF32(v: f32) f32 {
-    if (comptime !@import("builtin").target.cpu.arch.isX86() or std.Target.x86.featureSetHas(@import("builtin").target.cpu.features, .sse)) return v;
-    var slot: f32 = undefined;
-    @as(*volatile f32, &slot).* = v;
-    return @as(*volatile f32, &slot).*;
-}
-
 /// dvZ comes from the guest / Clear call. A non-finite clear value would
 /// poison every stored depth (all compares false: blank frame). Clamp to the
 /// documented [0,1] range; non-finite -> far.
@@ -392,7 +383,7 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
             const iw = bary0 * v0.inv_w + bary1 * v1.inv_w + bary2 * v2.inv_w;
             const valid_iw = iw != 0 and std.math.isFinite(iw);
             const inv_iw: f32 = if (valid_iw) 1.0 / iw else 0.0;
-            const wide_z = if (valid_iw)
+            const z = if (valid_iw)
                 (bary0 * v0_z_iw + bary1 * v1_z_iw + bary2 * v2_z_iw) * inv_iw
             else
                 v0.z * bary0 + v1.z * bary1 + v2.z * bary2;
@@ -402,7 +393,6 @@ inline fn rasterizeTriangle(v0: ScreenVertex, v1: ScreenVertex, v2: ScreenVertex
             // Early-Z before the color interpolation and alpha test: neither
             // has a side effect, and depth is written only after both.
             const z_tested = z_enabled and idx < z_len;
-            const z = if (z_tested) roundedF32(wide_z) else wide_z;
             if (z_tested and !compare(zfunc, z, z_buffer[idx])) continue;
 
             // Per-pixel source colour: flat = v0, Gouraud = weighted vertex colours.
